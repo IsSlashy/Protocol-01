@@ -10,10 +10,13 @@ const fs = require('fs');
 //   1. Valid withdrawal works
 //   2. Wrong secret → proof fails (can't steal notes)
 //   3. Wrong nullifier_preimage → proof fails
-//   4. Note too young (deposit_epoch > min_epoch) → proof fails
+//   4. Note too young (deposit_epoch > min_epoch) → proof fails (enforce_maturity=1)
 //   5. Wrong Merkle root → proof fails
 //   6. No amount in circuit → denomination enforced by program only
 //   7. Nullifier determinism → same note always same nullifier
+//   8-12. Additional security tests (epoch boundary, path tampering, etc.)
+//   13. Emergency mode (enforce_maturity=0) bypasses epoch check
+//   14. enforce_maturity must be binary (0 or 1)
 // ============================================================
 
 let poseidon;
@@ -211,6 +214,7 @@ async function runTests() {
         nullifier: nullifier.toString(),
         min_epoch: '1005', // current epoch = 1005 + delay, so min_epoch = 1005
         token_mint: tokenMint.toString(),
+        enforce_maturity: '1', // 1 = enforce epoch check, 0 = bypass (emergency)
         // Private
         secret: secret.toString(),
         nullifier_preimage: nullifierPreimage.toString(),
@@ -259,17 +263,17 @@ async function runTests() {
     console.log();
 
     // ══════════════════════════════════════════════════════════
-    // TEST 4: Note too young (deposit_epoch > min_epoch)
+    // TEST 4: Note too young (deposit_epoch > min_epoch) with enforce_maturity=1
     // ══════════════════════════════════════════════════════════
-    console.log('TEST 4: Note too young — deposit_epoch > min_epoch');
+    console.log('TEST 4: Note too young — deposit_epoch > min_epoch (with enforce_maturity=1)');
     {
         // deposit_epoch = 1000, set min_epoch = 999 (note is newer than the cutoff)
         const badInputs = {
             ...validInputs,
-            min_epoch: '999', // min_epoch < deposit_epoch → should fail
+            min_epoch: '999', // min_epoch < deposit_epoch → should fail when enforce_maturity=1
         };
         const result = await generateAndVerify(badInputs);
-        assert(!result.valid, 'Proof with note too young is rejected');
+        assert(!result.valid, 'Proof with note too young is rejected when enforce_maturity=1');
     }
     console.log();
 
@@ -417,6 +421,38 @@ async function runTests() {
         tamperedSignals[1] = '999999999999999999'; // Replace nullifier
         const valid = await snarkjs.groth16.verify(vk, tamperedSignals, proof);
         assert(!valid, 'Tampered public signals cause verification to fail');
+    }
+    console.log();
+
+    // ══════════════════════════════════════════════════════════
+    // TEST 13: enforce_maturity=0 — emergency mode bypasses epoch check
+    // ══════════════════════════════════════════════════════════
+    console.log('TEST 13: Emergency mode — enforce_maturity=0 bypasses epoch check');
+    {
+        // deposit_epoch = 1000, min_epoch = 999 (too young)
+        // But with enforce_maturity=0, the epoch check is bypassed → should PASS
+        const emergencyInputs = {
+            ...validInputs,
+            min_epoch: '999', // min_epoch < deposit_epoch (normally would fail)
+            enforce_maturity: '0', // Emergency mode: bypass epoch check
+        };
+        const result = await generateAndVerify(emergencyInputs);
+        assert(result.success, 'Emergency mode proof generation succeeds');
+        assert(result.valid, 'Emergency mode proof with immature note verifies (epoch check bypassed)');
+    }
+    console.log();
+
+    // ══════════════════════════════════════════════════════════
+    // TEST 14: enforce_maturity must be binary (0 or 1)
+    // ══════════════════════════════════════════════════════════
+    console.log('TEST 14: enforce_maturity must be binary — value=2 should fail');
+    {
+        const invalidInputs = {
+            ...validInputs,
+            enforce_maturity: '2', // Invalid: must be 0 or 1
+        };
+        const result = await generateAndVerify(invalidInputs);
+        assert(!result.valid, 'Proof with enforce_maturity=2 is rejected (must be binary)');
     }
     console.log();
 
