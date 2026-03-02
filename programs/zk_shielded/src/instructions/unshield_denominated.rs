@@ -148,7 +148,8 @@ pub fn handler(
         ZkShieldedError::InvalidVerificationKey
     );
 
-    // Verify the ZK proof: 4 public inputs [merkle_root, nullifier, min_epoch, token_mint]
+    // Verify the ZK proof: 5 public inputs [merkle_root, nullifier, min_epoch, token_mint, enforce_maturity]
+    // Normal unshield always enforces maturity (enforce_maturity=1)
     let token_mint_bytes: [u8; 32] = pool.token_mint.to_bytes();
     let is_valid = Groth16Verifier::verify_denominated(
         &proof,
@@ -156,6 +157,7 @@ pub fn handler(
         &nullifier,
         min_epoch,
         &token_mint_bytes,
+        true, // enforce_maturity = 1 (normal unshield)
         &vk_data,
     )?;
 
