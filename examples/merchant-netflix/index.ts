@@ -37,9 +37,14 @@ import {
 // Config — swap these for your real values.
 // ---------------------------------------------------------------------------
 
+// Set RPC_URL in your environment to a Helius or Alchemy devnet/mainnet endpoint.
+// Never hardcode API keys in source files — use environment variables.
+//
+// Example (.env):
+//   RPC_URL=https://devnet.helius-rpc.com/?api-key=YOUR_KEY
 const RPC_URL =
   process.env.RPC_URL ??
-  'https://devnet.helius-rpc.com/?api-key=REDACTED_HELIUS_API_KEY';
+  'https://api.devnet.solana.com';
 
 /** Path to the merchant's signing keypair. Controls service registration. */
 const MERCHANT_KEYPAIR_PATH =
