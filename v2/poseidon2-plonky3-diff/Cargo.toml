@@ -1,0 +1,23 @@
+# Standalone workspace (excluded from v2/Cargo.toml) so that Plonky3 stays out of v2/Cargo.lock.
+[workspace]
+
+[package]
+name = "p01-poseidon2-plonky3-diff"
+version = "0.0.0"
+description = "Test-only differential of p01-poseidon2 against Plonky3's generic Poseidon2 layers (pinned git rev). Never a runtime dependency."
+edition = "2021"
+license-file = "../../LICENSE"
+publish = false
+
+[lib]
+path = "src/lib.rs"
+
+[dependencies]
+
+[dev-dependencies]
+p01-poseidon2 = { path = "../poseidon2" }
+# Plonky3 pinned to the commit fetched on 2026-09-23 (HEAD of main, committed 2026-09-22 22:31:48 +0200).
+p3-goldilocks = { git = "https://github.com/Plonky3/Plonky3", rev = "ca4da2daa2e0dfdd31419af5c870813083398955" }
+p3-poseidon2 = { git = "https://github.com/Plonky3/Plonky3", rev = "ca4da2daa2e0dfdd31419af5c870813083398955" }
+p3-field = { git = "https://github.com/Plonky3/Plonky3", rev = "ca4da2daa2e0dfdd31419af5c870813083398955" }
+p3-symmetric = { git = "https://github.com/Plonky3/Plonky3", rev = "ca4da2daa2e0dfdd31419af5c870813083398955" }

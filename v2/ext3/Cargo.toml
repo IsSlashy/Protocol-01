@@ -1,0 +1,22 @@
+[package]
+name = "p01-ext3"
+version = "0.1.0"
+description = "Goldilocks base field and its cubic extension F_p[x]/(x^3 - x - 1), no_std, no heap"
+edition.workspace = true
+license-file.workspace = true
+publish.workspace = true
+
+[lib]
+path = "src/lib.rs"
+
+[features]
+default = []
+# Enables `std`-only helpers (none in the hot path). The core is `#![no_std]`.
+std = []
+
+[dependencies]
+# none: the verifier path must be dependency-free and deterministic.
+
+[dev-dependencies]
+proptest = { version = "1", default-features = false, features = ["std"] }
+winter-math = "=0.10.2"

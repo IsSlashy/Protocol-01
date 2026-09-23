@@ -1,0 +1,7 @@
+# Python bytecode from reference/*.py runs (gate WP2+WP3 item 5)
+__pycache__/
+*.pyc
+# Build output (CARGO_TARGET_DIR normally points outside the repo)
+/target/
+/poseidon2-plonky3-diff/target/
+# *.proptest-regressions files are kept on purpose: proptest replays their seeds first.

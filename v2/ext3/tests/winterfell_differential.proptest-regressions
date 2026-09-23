@@ -1,0 +1,8 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc c51ecbea6b537fa65405d47187b49949ba764e4f9bee93d1a74d79a8004cf169 # shrinks to a = Ext3([Felt(0), Felt(0), Felt(1)]), b = Ext3([Felt(0), Felt(0), Felt(0)])
+cc 21a20ff6ff71ab69625d3b60fb0f58fa808274037e9355cbf7f187ed64c33536 # shrinks to a = Ext3([Felt(0), Felt(4294967295), Felt(9223372036854775808)]), b = Ext3([Felt(0), Felt(0), Felt(0)])
