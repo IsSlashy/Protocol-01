@@ -1,0 +1,20 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc 6deaf746f344745bc327a0175b951cec9f3adce958eae158fe5ef4ea0d0bf3af # shrinks to a = Ext3([Felt(0), Felt(0), Felt(1)]), b = Ext3([Felt(0), Felt(0), Felt(1)]), s = Felt(0)
+cc 95bf50710405fb463f54ec08774a393593eee0f8716291bb3af2d949a7481c20 # shrinks to a = Ext3([Felt(0), Felt(0), Felt(1)]), b = Ext3([Felt(0), Felt(0), Felt(1)])
+cc 0bf9ff3e28e39c46564a77c6d335f76170887ea143794000b4d5661310ea5321 # shrinks to a = Ext3([Felt(0), Felt(0), Felt(1)]), b = Ext3([Felt(0), Felt(0), Felt(1)]), c = Ext3([Felt(0), Felt(1), Felt(0)])
+cc f5e5f8cae21492f05f0ffb87c35976bd1840be019d4c7cda5298e2736f057af3 # shrinks to a = Ext3([Felt(0), Felt(0), Felt(1)])
+cc e48234cf681c22ad08c750e795525e56ed1adda588f1cd2c8e2c24758119a490 # shrinks to a = Ext3([Felt(0), Felt(0), Felt(1)]), m = 1, n = 3
+cc d6f4d8df9e80aa047264147c9b493d6e6ad42dd10d26ab8588096ac845dcc090 # shrinks to a = Ext3([Felt(0), Felt(0), Felt(1)]), b = Ext3([Felt(0), Felt(0), Felt(0)])
+cc 126483633a4c2e951ba61cb0b25a3e9c918b341854a400a580e8a897f9911f90 # shrinks to a = Ext3([Felt(0), Felt(0), Felt(1)]), b = Ext3([Felt(0), Felt(1), Felt(0)])
+cc eba903bbfdd64939fe41901c3a1c76bd6cb9ed2614734bb214b02461532940d3 # shrinks to a = Ext3([Felt(1), Felt(0), Felt(9223372036854775808)]), s = Felt(31000281391478138)
+cc 6bf215609ee9945346a81e14d4168e1ab7f34d51b4b00bcbc731443ec5bc82b2 # shrinks to a = Ext3([Felt(0), Felt(9223372036854775808), Felt(0)]), b = Ext3([Felt(0), Felt(1), Felt(0)]), c = Ext3([Felt(0), Felt(0), Felt(4294967296)])
+cc 9066529a8632cc242153d1562edfbf8c47d2e674a32df708f5805c5a3cf47480 # shrinks to a = Ext3([Felt(0), Felt(0), Felt(18446744069414584320)]), b = Ext3([Felt(0), Felt(0), Felt(9223372036854775808)])
+cc e1ebd1ed74c5e5266b2326e154a761754f8db589056f59d68198dedcddd9ac61 # shrinks to a = Ext3([Felt(0), Felt(0), Felt(9223372036854775808)])
+cc 2884bad7a9640f364cd37bb9cc33891c505371264c5e3d548893ec59d823d9cc # shrinks to a = Ext3([Felt(0), Felt(0), Felt(9223372036854775808)]), b = Ext3([Felt(0), Felt(0), Felt(0)])
+cc 7ffdd099140162bddb5080e961c25071bf04f69235b675f67bcb5ec91f479eab # shrinks to a = Ext3([Felt(0), Felt(0), Felt(9223372036854775808)]), b = Ext3([Felt(0), Felt(0), Felt(0)]), s = Felt(0)
+cc e50330b5f41a98c54ff52985a4e1165984b8c6a008dc330b1313777bea5b8896 # shrinks to a = Ext3([Felt(0), Felt(0), Felt(9223372036854775808)]), b = Ext3([Felt(0), Felt(0), Felt(1)])
