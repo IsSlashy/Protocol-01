@@ -1,0 +1,42 @@
+# Protocol 01 v2 crates: a STANDALONE workspace. It is not a member of the
+# root workspace (/Cargo.toml) and shares nothing with stark/ or programs/.
+# WP4-WP6 integrate these crates into the prover and a new verifier program.
+[workspace]
+resolver = "2"
+members = [
+    "ext3",        # WP3: p01-ext3, F_p[x]/(x^3 - x - 1) over Goldilocks
+    "transcript",  # WP3: p01-transcript-v2, Fiat-Shamir + statement digest
+    "poseidon2",   # WP2: p01-poseidon2, Poseidon2 Goldilocks t=12 (8+22), sponge, digest, tree
+]
+# WP2: the Plonky3 differential is its own workspace (own Cargo.lock), so the
+# git dependency on Plonky3 never enters this lock file or the other crates' builds.
+exclude = ["poseidon2-plonky3-diff"]
+
+[workspace.package]
+edition = "2021"
+# The repository licence (PolyForm Strict 1.0.0, copyright Volta Team) has no SPDX
+# identifier, so the crates point at the root LICENSE file, as the root workspace does.
+license-file = "../LICENSE"
+publish = false
+
+[profile.release]
+debug = false
+overflow-checks = true
+
+# WP3: winter-math 0.10.2 is only a dev-dependency oracle (ext3 differential
+# test). Its f64 `Add` computes `M - rhs.0`, which underflows when `double()`
+# has left a non-canonical Montgomery value (>= M): with overflow checks it
+# panics, without them the sum is off by 1. Its cubic `mul` SUBTRACTS such a
+# value through wrapping `Sub` and is silently off by 1 even WITH overflow
+# checks, so the checks are no safety net (v2-run/WP3-REPORT.md, finding W1).
+# Checks are off for it here so the differential can settle each disagreement
+# against the u128 reference. Our own crates keep the checks.
+[profile.release.package.winter-math]
+overflow-checks = false
+[profile.dev.package.winter-math]
+overflow-checks = false
+
+# Native timing profile for examples/bench.rs (release without overflow checks).
+[profile.measure]
+inherits = "release"
+overflow-checks = false

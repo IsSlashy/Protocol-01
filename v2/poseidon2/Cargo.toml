@@ -1,0 +1,35 @@
+[package]
+name = "p01-poseidon2"
+version = "0.1.0"
+description = "Poseidon2 over Goldilocks, width 12 (x^7, 8 full + 22 partial rounds, Horizen Labs constants): permutation, sponge, 4-felt digest, 2-to-1 tree compression; no_std core, no heap"
+edition.workspace = true
+license-file.workspace = true
+publish.workspace = true
+
+[lib]
+path = "src/lib.rs"
+
+[features]
+default = []
+# `std` only enables the constant emitters (TypeScript / JSON / Rust text). The core is `#![no_std]`.
+std = []
+
+[dependencies]
+# none: the verifier path must be dependency-free and deterministic.
+
+[[bin]]
+name = "p01-poseidon2-emit"
+path = "src/bin/emit.rs"
+required-features = ["std"]
+
+# The emitter tests need `std`. Without the feature cargo skips this target instead of compiling
+# it to 0 tests (gate WP2+WP3 item 2); CI runs `cargo test --workspace --all-features`, and
+# `cargo test -p p01-poseidon2 --test emit` without `--features std` is an error, not a pass.
+[[test]]
+name = "emit"
+path = "tests/emit.rs"
+required-features = ["std"]
+
+[[example]]
+name = "bench"
+path = "examples/bench.rs"

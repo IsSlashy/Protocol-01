@@ -1,0 +1,3 @@
+# Build output of this crate's own workspace (SPEC.md §17). CARGO_TARGET_DIR
+# should point outside the repository; this catches the case where it does not.
+/target/
