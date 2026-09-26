@@ -20,6 +20,15 @@ records them in its `manifest.json`.
 The harness is `scripts/bench/run.mts`. Section 9 shows how to replay it with one
 command.
 
+**Changes of 2026-09-23 and the runs they apply to.** After the live runs of
+the morning of 2026-09-23, this method gained rules on machine health, failed
+samples, the state of the tree on each flow's measured path, the SOL balance,
+the purchase flow, the rate-limit stall and the probes. Each of them is marked
+"from the Gate-1 commit onward": it applies to runs made from the commit tagged
+`bench-fix-g1` onward, and to no earlier run. The four runs of 2026-09-23 keep
+the text they were judged under; the note at the end of §10 says, for each of
+them, what the new rules would have caught.
+
 ## 1. What is measured
 
 | flow | where it runs | what one sample is |
@@ -32,6 +41,24 @@ command.
 | `withdrawal` | devnet | one withdrawal of a 1 SOL note on circuit 7, end to end |
 | `subscription` | devnet | one subscription paid with a 1 SOL note on circuit 7, end to end |
 | `purchase` | devnet + a deployment's API | one note-in exchange: withdraw a note to the till, claim, receive an older note |
+
+**Purchase is switched off in the source (from the Gate-1 commit onward).**
+Since close-v1 F70, the note-in exchange is off in
+`apps/web/app/api/claim-for-payment/route.ts`: its GET answer carries
+`exchange: false`, and its POST answers 403 `EXCHANGE_DISABLED` to a
+withdrawal to the till. The one exception is the operator's legacy cutoff: the
+POST still sells a note against a withdrawal whose block time is before
+`P01_EXCHANGE_LEGACY_CUTOFF` (Unix seconds), when the operator has set it, so
+that an exchange made before the switch-off can be settled. The exchange is
+therefore off unless that cutoff covers the withdrawal. An operator who sets a
+cutoff in the future would still sell notes while GET says `exchange: false`;
+the harness and `run.mts` still refuse there, because they require
+`exchange === true` (§3). On current deployments this benchmark therefore reports purchase as
+**"not measured: switched off (F70)"**, and the harness and `run.mts` refuse
+the flow before any spend (§3). Purchase becomes measurable once v2 binds the
+submitter in C7. A purchase paid by a plain wallet transfer, if the founder
+adds one, is a separately named flow, `buy`, with its own rows; it is never
+reported as `purchase`.
 
 The prover under test is the blob shipped in the repository,
 `packages/stark-prover/wasm/p01_stark_bg.wasm`: 240,172 bytes, SHA-256
@@ -100,6 +127,48 @@ parent, so a run uses one Node version throughout. `manifest.json` records
 which one, and `summary.md` names it. Results from two different Node versions
 go in two different tables.
 
+### Machine health (from the Gate-1 commit onward)
+
+The deposit run of 2026-09-23 lost two samples to native-level crashes on a
+machine that logged other access violations and corrected machine checks that
+morning (§10). Every run therefore also records the machine's health, in
+`manifest.json` under `environment.health`, with the verdict under
+`machine_health` (`verdict`, `reasons`, `accepted_unhealthy`):
+
+- free physical memory;
+- commit headroom (the commit limit minus the committed bytes);
+- WHEA-Logger events 18, 19 and 47 in the System log over the last 24 hours
+  (18: a fatal hardware error; 19: a corrected hardware error; 47: a
+  corrected memory error);
+- Application Error events (ID 1000) over the last hour.
+
+A run that is not a dry run and writes under `docs/bench/` refuses to start
+when a value that was read shows free physical memory below 8 GB
+(8,000,000,000 bytes), a commit headroom below 16 GB, or a WHEA 18 event
+logged in the last 24 hours, unless `--accept-unhealthy-machine` is given.
+That flag is recorded in the manifest (`machine_health.accepted_unhealthy`)
+and printed in `summary.md`. Corrected events (19, 47) are recorded and do
+not refuse.
+
+Each threshold is tested only on a value that was read
+(`machineHealthVerdict` in `scripts/bench/guards.mts`). A health value that
+could not be read (free physical memory, commit headroom, commit limit, the
+WHEA counts or the Application Error count left `null`), or a health query
+that failed as a whole, is recorded as a warning: `machine_health.verdict` is
+`warn` and `machine_health.reasons` says `not read: <fields>` or
+`machine health inventory failed: <error>`. Such a value neither refuses the
+run nor changes its publishability: a run whose memory or WHEA read failed can
+start, and be publishable, without the thresholds above having been checked.
+Read `machine_health` before quoting a run. This is separate from the machine
+inventory rule below.
+
+The machine inventory above (WMI) is read again once if it fails; a run whose
+inventory still fails is not publishable (§5).
+
+During the run the harness also records the free physical memory before each
+sample (`free_mem_bytes_before`) and the machine crash events logged while
+each flow ran (`machine_crash_events`).
+
 ### Founder fields
 
 Two facts only the founder can supply. Until they are filled in, the harness
@@ -151,6 +220,31 @@ Both go into `manifest.json` under `founder_fields`.
   purchase sample takes one note from that deployment's stock, so the stock
   must hold at least N + 1 notes (N samples and the warm-up).
 
+  From the Gate-1 commit onward, the purchase harness and `run.mts` both read
+  the deployment's terms (GET `/api/claim-for-payment`) and its note stock
+  (GET `/api/issue-note`), and refuse **before any spend** unless the answers
+  say all of these: `exchange === true` (any other value, or none, counts as
+  off); both routes are configured; the withdrawal floor is the expected one;
+  the token and the denomination are the flow's; and `issuableNow` is not
+  `false`. Both use the same check (`exchangeRefusal` in
+  `apps/web/lib/privacy/pool/liveExchangeGuard.ts`).
+
+  The stock check is made by `run.mts` alone (`purchasePreflight` in
+  `scripts/bench/preflight.mts`, which asks for at least N + 1 notes); the
+  harness does not check the stock size. That check has two limits:
+  `inventorySize` counts the notes the deployment was **configured** with, not
+  the ones still unissued, so passing it is necessary but not sufficient; and,
+  as the code stands, an answer whose `inventorySize` is absent or not a
+  number passes it: only a number below N + 1 refuses.
+
+  `run.mts` makes its checks at the start of the run and again right before
+  the flow; the harness makes its own before each sample's spend. Once a
+  sample has started, the flow stops
+  at the earliest refusal code the server returns (for example
+  `EXCHANGE_DISABLED`) and sends nothing more to the till. No SOL is spent on a
+  flow the server reports disabled; on the current source the refusal is the
+  whole record (§1).
+
 ### Funding: how much devnet SOL a run needs
 
 Computed, not measured, by `scripts/bench/funding.mts` from the constants the
@@ -161,12 +255,18 @@ airdrops.
 
 What the model rests on, read in the harness sources:
 
-- Each harness derives **its own pool identity** (`live-devnet-shield`,
-  `live-devnet-unshield-v4`, `live-devnet-subscribe-v4`,
-  `live-note-in-exchange`). The withdrawal and subscription flows therefore do
-  not spend the deposit flow's notes: each of their samples deposits a note of
-  its own first, unless that identity still holds an unspent one. That deposit
-  is timed apart (`shield_leg`) and is not inside the product time.
+- **Pool identities.** The deposit and withdrawal harnesses derive **the
+  same** pool identity: both sign the same derivation message with the key
+  (`buildDerivationMessage`, origin `http://localhost:3000`, devnet), and their
+  labels (`live-devnet-shield`, `live-devnet-unshield-v4`) do not enter the
+  derivation. A withdrawal run made after a deposit run therefore spends the
+  deposit run's unspent notes before it deposits any. The subscription harness
+  (`live-devnet-subscribe-v4`) and the purchase harness
+  (`live-note-in-exchange`) each derive their own identity from a hash of the
+  key and their label, so they never spend the deposit flow's notes: each of
+  their samples deposits a note of its own before it spends, unless that
+  identity still holds an unspent one. A deposit made inside a spend sample is
+  timed apart (`shield_leg`) and is not inside the product time.
 - A deposit costs the wallet 1,003,475,300 lamports for good (a measured
   devnet deposit: 1,573,486,080 pre-funded, 570,010,780 returned;
   `shieldEphemeral.ts`). It needs the full pre-fund, plus up to 0.04 SOL of
@@ -176,8 +276,13 @@ What the model rests on, read in the harness sources:
   buffer's rent comes back when the buffer is closed.
 - A withdrawal pays 0.995 SOL to a payee derived from the key. That SOL can be
   swept back by hand; the table counts it apart, as "sweepable".
-- A subscription also leaves the vault's rent (361 bytes, about 0.0034 SOL);
-  the note's value goes to the retailer.
+- A subscription moves the note's value and the vault's rent (361 bytes,
+  counted as about 0.0034 SOL) into a vault that pays a retailer derived from
+  the key. They are not lost: once the vault is used up (10 periods of 1,500
+  slots, about 42 minutes after the subscription), the retailer collects it
+  with `claim_period`, and the retailer's balance is swept back to the key
+  (recovery, below). The table counts them as spent, because they come back
+  only after the run.
 - A purchase gives the note to the deployment's till and receives an older
   note. Whether the next sample reuses the received note is not established,
   so the table takes the worst case: every sample deposits.
@@ -215,6 +320,71 @@ flows allow together in one run. A dry run (section 9) prints the same table
 for the flows it would run, and `--balance` works there too. N below 30 is not
 publishable (section 5); with less SOL, the flows run one at a time with the
 key refilled in between, each with its own N ≥ 30.
+
+**What comes back after a run (from the Gate-1 commit onward).** The table
+above counts the SOL a run spends. Part of it can be recovered after the run
+with the repository's own tools, and `funding.mts` prints those amounts under
+the table (`recoverablePlan`):
+
+- `deposit`: every note a deposit run leaves in the deposit/withdrawal
+  identity is withdrawn to the payee (0.995 SOL per note) by
+  `scripts/bench/recover.mts`, and the payee is swept back to the key;
+- `withdrawal`: the 0.995 SOL each sample pays to the payee, swept back to the
+  key (the "sweepable" column);
+- `subscription`: the note's value and the vault's rent, once every vault of
+  the run is used up, by `scripts/bench/recover-subscription.mts`;
+- `purchase`: nothing. A note withdrawn to a till stays with the deployment's
+  operator.
+
+**Measured next to the model.** The model is conservative on purpose, and its
+constants are not lowered to the measured values: a lower constant would
+weaken the balance check below. Measured on devnet on 2026-09-23, for
+comparison only:
+
+| quantity | the model counts | measured on 2026-09-23 |
+|---|---|---|
+| rent of a 0-byte account | 890,880 lamports (`rentExempt(0)` in `funding.mts`) | 650,240 lamports |
+| rent of the 361-byte subscription vault | 3,403,440 lamports, about 0.0034 SOL (`rentExempt(361)`) | 2,484,120 lamports |
+| one deposit, as the key sees it | 1,003,475,300 lamports | about 1.0032 SOL (28.088648 SOL for the 28 notes of `run-20260923T051434Z`, the crashed attempts' fees included) |
+| one subscription sample, deposit included | the deposit plus the spend budget and the vault's rent | 1,006,661,840 lamports (4,026,647,360 for the 4 samples of the 2026-09-23 smoke run, warm-up included, from the key's balance) |
+| one withdrawal of an existing note, paid by the key | the 0.002 + 0.004 SOL spend budget | 1,015,020 lamports |
+| balance held by each subscription vault of the smoke run (read on devnet; no vault has been claimed yet) | the note's value and the vault's rent | 1,002,484,120 lamports |
+| back per deposit note | a lower, conservative value (`recoverablePlan`) | 0.995 SOL to the payee, less the 1,015,020 lamports of its withdrawal |
+
+No recovery has been made yet, so the net costs below are **projections** from
+the measured parts, not measurements. A deposit would cost about 0.009 SOL net
+once its note is recovered. A subscription sample would cost about 0.0042 SOL
+net once its vault is claimed, if a claim returns the vault's balance less a
+5,000-lamport fee; that figure stays a projection until
+`recover-subscription.mts` records a real recovery.
+
+**Balance preflight (from the Gate-1 commit onward).** Before a live flow
+sends anything, `run.mts` reads the key's balance and refuses to start when it
+is below the minimum starting balance of the flows and the N it was given (the
+rule of the table above). There is no flag to bypass it. Before each sample it
+compares the balance left with what that sample needs, and stops the flow
+cleanly before a sample the balance cannot finish, rather than let a sample
+die half-way with SOL in a buffer; such a flow records `stopped_early`. The
+manifest records `live.balance_before_lamports` and
+`live.need_min_start_lamports`, and each sample its `balance_before_lamports`.
+
+**One flow per invocation, recovery in between.** When the key does not cover
+every flow at once, the flows run one per invocation of `run.mts` (`--only
+deposit`, then `--only subscription`, and so on), with the SOL recovered in
+between:
+
+- after a deposit run: `scripts/bench/recover.mts` with no flag reports the
+  identity's unspent notes and what a recovery would return, and sends
+  nothing; `recover.mts --send` then withdraws them to the payee and sweeps the
+  payee back to the key. It never deposits;
+- after a subscription run: wait until every vault the run opened is used up
+  (about 42 minutes after the last sample; the report mode prints when), then
+  `scripts/bench/recover-subscription.mts --send` claims each vault with
+  `claim_period` and sweeps the retailer back to the key;
+- after a withdrawal run: the payee sweep alone.
+
+The lamports each recovery returned are recorded next to the run they come
+from.
 
 ## 4. Cold and warm
 
@@ -257,7 +427,14 @@ sample carries.
   - the run was a dry run;
   - the machine was busy (below);
   - Node is not version 24 and no other version was accepted (`--node-accepted`);
-  - on a live flow, the RPC plan tier was not recorded (`--rpc-plan`).
+  - on a live flow, the RPC plan tier was not recorded (`--rpc-plan`);
+  - from the Gate-1 commit onward, also: the machine inventory failed after
+    one retry (§2); a tracked file on the flow's measured path was modified,
+    or a file on that path changed during the run (tree rule, below). A
+    machine health value that could not be read is not one of these reasons:
+    it is recorded as a warning in `machine_health` (§2).
+
+  The probes of §6b never enter this verdict.
 - **Machine load.** Before measuring, the harness samples CPU use across all
   logical CPUs for 3 s, and then every 2 s for as long as it runs. If the use
   was above 15 % before the run, or above 15 % on average during a flow, that
@@ -285,6 +462,54 @@ sample carries.
   stop marker, or whose test failed, is kept in the JSON and excluded from the
   statistics. The result file says how many there were. Three failures in a
   row stop that flow.
+- **Failed samples are classified, never retried (from the Gate-1 commit
+  onward).** Each failed sample carries a `failure_class` in its flow's JSON:
+  - `native_crash`: the process ended with a Windows error status
+    (0xC0000000 and above), kept as `exit_hex` (for example `0xC0000005`, an
+    access violation);
+  - `worker_crashed`: the test runner lost its worker (for example the
+    vitest fork's IPC channel closed);
+  - `test_failed`: any other failure: a check or a transaction failed.
+
+  A failed sample is never retried, and never replaced by another draw: a
+  flow with failures has that many fewer good samples, the flow's
+  `failure_classes` counts them by class, and when the good samples fall
+  below 30 the flow's `why_not` names the classes. Three failures in a row
+  still stop the flow.
+- **Resumed samples.** When a sample dies after it funded a proof buffer, the
+  next sample's harness finds that buffer and re-arms it (the harness's resume
+  path, which also returns the dead sample's SOL). Such a sample is counted
+  like any other, flagged `resumed: true` in the JSON, and the flow's count of
+  them (`resumed_counted`) is printed in `summary.md`.
+- **Tree state (from the Gate-1 commit onward).** Runs are made from a
+  dedicated, clean worktree checked out at a tagged commit, with Node 24.21.0.
+  `manifest.json` records the full list of modified tracked files
+  (`environment.tree.tracked_files_modified_list`), the lockfile's hash and
+  the versions of the packages the flows load. For each flow, the harness
+  computes its measured path: the import closure of the harness and of the
+  app code it drives, the built `dist` files it loads (for example
+  `packages/stark-prover/dist/wasm-loader.mjs`) and the wasm blob. It records
+  the SHA-256 of every file on that path at the start, before each sample and
+  at the end (`manifest.closure[<flow>]`: `start`, `end`, `modified_on_path`,
+  `changed_during_run`; per sample `closure_changed`). A modified tracked file
+  on the path, or a file on the path that changes during the run, makes the
+  flow not publishable. A modified file on no path is listed and changes no
+  verdict.
+- **Smoke runs.** N below 30 is a smoke run. It goes to `--out <scratch dir>`
+  and never under `docs/bench/`: the harness refuses that, as designed.
+- **Crash dumps (optional, off by default).** `--capture-dumps` runs every
+  live child under procdump, writing to `--dump-dir <dir>` outside the
+  repository, and turns on Node's own diagnostic reports, which go to the
+  run's private directory. Both are written only with `--capture-dumps`; a run
+  without it writes neither. A dump holds the process's memory, which includes
+  the key and the RPC URL. A Node diagnostic report holds the whole process
+  environment, which includes the RPC URL with its API key and any key
+  variable. Both are therefore handled the same way: written only outside the
+  repository (the private directory defaults to `<system temp>/styx-bench-private`,
+  §7, and neither `--dump-dir` nor `--private-dir` may point inside the
+  repository, never under `docs/bench/`), never committed, and deleted after
+  analysis. The manifest records what was captured (`capture`: `node_reports`,
+  `procdump`), never the content.
 
 ## 6. Exactly what is timed
 
@@ -343,33 +568,207 @@ not measured here (see §11).
 
 Once the live flows are done, `run.mts` runs the repository's own on-chain
 checkers on every spend the run landed (withdrawal, subscription, and the
-purchase's withdrawal to the till):
+purchase's withdrawal to the till). This subsection describes them from the
+Gate-1 commit onward; the runs of 2026-09-23 used the earlier text (§10):
 
 ```sh
 node verify/p01-verify.mjs --spend <sig> --wallet <measurement key address> \
-  --max-root-age 0 --since-slot <first slot of the run> --rpc <url>
-node verify/p01-crowd.mjs --spend <sig> --rpc <url>
+  --max-root-age 0 --since-slot <the run's starting slot> --rpc-env P01_PROBE_RPC \
+  --min-interval-ms <ms> --report-json <file>
+node verify/p01-crowd.mjs --spends <file of signatures> --rpc-env P01_PROBE_RPC \
+  --min-interval-ms <ms> --json <file>
 ```
 
-and once `node verify/p01-crowd.mjs --pool <the 1 SOL pool> --rpc <url>` for
-the crowd at the end of the run. The first slot of the run is read (read-only)
-right after the genesis check and recorded as `live.first_slot` in
-`manifest.json`; `--since-slot` then fails unless a v4 spend after that slot
-was read. Logs go to `raw/probe-verify-<flow>-<run>.log.txt`,
-`raw/probe-crowd-<flow>-<run>.log.txt` and `raw/probe-crowd-pool.log.txt`;
-exit codes (0 every probe passed, 1 a linkage survived or a channel could not
-be read, 2 the tool failed) go to `probes.json`. `--probes off` skips them and
-the manifest says so; `--probe-max <k>` probes the first k spends only.
+`p01-verify.mjs` runs once per spend. `p01-crowd.mjs` runs once per run, after
+the last `p01-verify.mjs`: with `--spends`, on a file that lists every
+probed spend, one signature per line (`raw/probe-crowd-spends.txt`), when the
+run landed at least one spend; otherwise, when the run landed no spend, with
+`--pool <pool address>` instead. It never runs both ways in one run. The
+probes are run by `scripts/bench/probes.mts`. The run's starting slot is read
+(read-only) right after the genesis check and recorded as `live.first_slot` in `manifest.json`; `--since-slot`
+then fails unless a v4 spend after that slot was read. A failed gate exits 1,
+like a set of verdicts; the report JSON tells the two apart (below). When the
+starting slot could not be read, `--since-slot` is left out (the console line
+says "--since-slot omitted" in parentheses), `since_slot` is `null` in
+`probes.json` and in every report, and no gate result is required.
+`P01_PROBE_RPC` is set by `run.mts` from the run's own RPC URL (the variable
+named by `--rpc-env`, §3); the probe children run without the rate-limit
+observer of §6c, and their own waits are in `rpc` (`backoffMs`).
+
+- **Version-1 transactions.** The v4 spends are version-1 transactions. Both
+  tools read them (every `getTransaction` asks for
+  `maxSupportedTransactionVersion`); on 2026-09-23 `p01-verify.mjs` could not,
+  and exited 2 on every spend.
+- **Pacing.** Both tools pace their reads (`--probe-min-interval-ms` on
+  `run.mts`, with a default set by the RPC plan tier) and retry a
+  rate-limited read a bounded number of times. `p01-crowd.mjs` exits 0 when it
+  measured the crowd and 2 when it could not.
+- **What is recorded.** `p01-verify.mjs` writes a report JSON: its verdicts by
+  class, its RPC counters and `since_slot`, the result of the `--since-slot`
+  gate (`null` when the gate was not asked for, `{ slot, newer, total, passed }`
+  once it ran, with `passed` `null` when the tool ended in an error before
+  the gate could run). `probes.json` carries `probes_status`, each spend's
+  verdicts (`results[].verdicts_by_class`), each spend's gate result copied
+  from its report (`results[].since_slot`: `{ slot, newer, total, passed }`,
+  or `null`), the crowd size k for each spend (`crowd`) and the RPC counters
+  (`rpc`). `probes_status` is set from the tools' exit codes, their output
+  files and the gate result in each report (`probes.mts`):
+  - `tool_failed`: at least one tool exited with a code other than 0 or 1
+    (exit 2, when a tool could not read or could not measure, is one such
+    code), or did not exit normally;
+  - `unread`: a tool exited 0 or 1 but left no JSON (a `p01-verify.mjs`
+    report, or `p01-crowd.mjs`'s `--json` file), or `--since-slot` was
+    asked for and the report of a spend does not say how the gate came out
+    (no `since_slot` result, or `passed` `null`), and no tool failed;
+  - `complete`: every tool exited 0 or 1 and left its JSON, and, when the
+    gate was asked for, every report carries its gate result;
+  - `skipped`: the run landed no spend and has no pool to probe.
+
+  A probe whose class is unread inside a report is counted under that class
+  in `verdicts_by_class`; it does not change `probes_status`.
+
+  A failed gate (`passed` is `false`) sets neither `tool_failed` nor
+  `unread`, so `probes_status` can read `complete` when the gate failed:
+  `complete` says that every tool ran and left its output, not that the
+  verdicts measure this run. A failed gate is recorded in three places:
+  `results[].since_slot` (`passed: false`); `results[].p01_verify`, which
+  then reads "`--since-slot gate FAILED: no v4 spend after slot <N> was read, so these verdicts do not measure this run (exit 1)`"
+  in place of the meaning of the exit code; and `summary.md`, whose probes
+  line then leads with "`SINCE-SLOT GATE FAILED on <n> of <m> spend(s): no v4 spend after slot <N> was read, so their verdicts do not measure this run`".
+  When the gate was asked for, that line also says on how many spends it
+  passed (`since-slot <N> passed on <x> of <m>`).
+
+  `summary.md` says **UNREAD** in plain words when `p01-verify.mjs` exited 2
+  on a spend (any code other than 0 or 1 is counted there, and the line
+  reads "`(exit 2)`"), when `p01-crowd.mjs` exited with a code other than 0 or 1,
+  when a `p01-verify.mjs` run left no report JSON, and when the gate was
+  asked for and reports carry no gate result
+  ("`UNREAD: <n> p01-verify report(s) carry no --since-slot result`").
+- **The RPC URL** is passed to both tools as the name of an environment
+  variable (`--rpc-env`), never on their command line, so it cannot appear in
+  a process list or a saved command. It is also redacted from their output.
+
+Files, in `raw/`: per spend, the log `raw/probe-verify-<flow>-<run>.log.txt`
+and the report `raw/probe-verify-<flow>-<run>.json`; once per run, the list
+`raw/probe-crowd-spends.txt` (when spends landed), the log
+`raw/probe-crowd.log.txt` and the JSON `raw/probe-crowd.json`.
+Exit codes, as `probes.json` records them:
+
+| tool | exit | recorded as |
+|---|---|---|
+| `p01-verify.mjs` | 0 | every probe passed |
+| `p01-verify.mjs` | 1 | verdicts recorded: at least one probe is not proven (its class is open, structural or unread; the tool counts an unread probe as a failure on purpose). The classes are read from the tool's report JSON, never from the exit code; an unread class is counted in `verdicts_by_class` and does not change `probes_status`. The funder probes are expected to name the measurement key (below), so exit 1 is **not** read as "a linkage survived". A failed `--since-slot` gate also exits 1: its report's `since_slot` has `passed: false`, copied to `results[].since_slot`, and `results[].p01_verify` names the failed gate in place of "verdicts recorded"; those verdicts do not measure this run |
+| `p01-verify.mjs` | 2 | the tool could not read: no verdict for that spend. `probes.json` records "UNREAD: the tool could not read" for it, and `probes_status` is `tool_failed` |
+| `p01-verify.mjs` | other, or no normal exit | `tool_failed`; `results[].p01_verify` reads "UNREAD: the tool could not read", as for exit 2 |
+| `p01-crowd.mjs` | 0 | the crowd was measured |
+| `p01-crowd.mjs` | 2 | the crowd could not be measured: `probes_status` is `tool_failed`, and `summary.md` says **UNREAD** |
+| `p01-crowd.mjs` | 1 | not produced by the tool; read like 0: its JSON is read, and a missing JSON makes `probes_status` `unread` |
+| `p01-crowd.mjs` | other than 0 or 1 | `tool_failed` (the tool itself exits only 0 or 2) |
+
+`--probes off` skips them and the manifest says so; `--probe-max <k>` probes
+the k earliest spends only, and the crowd run then lists those k.
 
 The verdicts are recorded as the tools print them. They are not a privacy
-claim of this benchmark, for one known reason: the harnesses fund each
-ephemeral from the measurement wallet, so the probes that trace who funded a
-fee payer, or look for the named wallet (P6, P8, P9 and P11 in
-`verify/p01-verify.mjs`), are expected to find the measurement key. That is what this benchmark's funding path looks like on
-chain. The relay path, which exists to avoid it, is not measured here (§11).
-The two tools read no environment variable, so the RPC URL is passed on their
-command line; it is never written to a log, and it is redacted from their
-output.
+claim of this benchmark, and they never enter the publishability verdict
+(§5), for one known reason: the harnesses fund each ephemeral from the
+measurement wallet, so the probes that trace who funded a fee payer, or look
+for the named wallet (P6, P8, P9 and P11 in `verify/p01-verify.mjs`), are
+expected to find the measurement key. That is what this benchmark's funding
+path looks like on chain. The relay path, which exists to avoid it, is not
+measured here (§11).
+
+**Re-probing an older run.** `scripts/bench/reprobe.mts --run <run dir>` reads
+a published run's signatures and manifest and probes its spends again,
+read-only, with the tools above. It writes a separate
+`<out root>/<run date>/reprobe-<timestamp>/` directory (`--out-root`, by
+default `docs/bench` of the checkout, so next to the run) holding
+`probes.json`, `raw/` and `REPROBE.json`, and never writes into the run
+directory; an output root inside the run directory is refused, and so is a key
+whose fingerprint is not the run's measurement key. `--dry-run` prints the plan
+and sends nothing. Its results change nothing in that run.
+
+### 6c. The rate-limit stall (from the Gate-1 commit onward)
+
+On the Helius Free plan, a large share of every live time was spent waiting on
+rate-limited requests and the client's back-off. The figures of 2026-09-23
+below all come from `tmp/bench-live/analyze429.mjs`, run on 2026-09-23 over
+the records of the observer added by hand that morning (§10), with the
+definition given below. In the three live runs of 2026-09-23 under
+`docs/bench`, the stall was:
+
+- `stark-pipeline`: about 79 %, process level: 2,907 s of stall
+  (`stall_ms_all_processes` in
+  `docs/bench/2026-09-23/run-20260923T032635Z/rpc-429-stall.json`) against
+  3,677 s of summed sample time, as `tmp/bench-live/FINAL-REPORT.json` states;
+- withdrawal: 63.2 % of the product time of the counted samples
+  (`stall_share_of_product_time` 0.6317 in
+  `docs/bench/2026-09-23/run-20260923T042841Z/rpc-429-stall.json`);
+- deposit: 68.7 % of the product time of the counted samples, 725 s of
+  1,056 s (`stall_share_of_product_time` 0.687 in
+  `tmp/bench-live/r3-deposit.429.json`; the committed deposit run
+  `run-20260923T051434Z` has no `rpc-429-stall.json`).
+
+The two smoke runs of that morning, kept outside `docs/bench`, gave 62.0 %
+for subscription, 64 s of 104 s over its 3 counted samples
+(`stall_share_of_product_time` 0.6201 in
+`tmp/bench-live/r4-subscription.429.json`), and about 40 % for purchase,
+136 s of 337 s observed, process level (the purchase entry of
+`tmp/bench-live/FINAL-REPORT.json`). The `tmp/bench-live/` files are in the
+founder's checkout and are not committed. On 2026-09-23 several clients retried
+without printing anything (the `@solana/kit` `sendTransaction` retries in
+`packages/stark-prover/scripts/v1-chunks.ts`, and the app's paced fetch), so
+the raw logs of those runs cannot show that time. From the Gate-1 commit
+onward, `v1-chunks.ts` prints every retry on a 429 (`retry 429 (attempt <n>,
+wait <ms> ms)`) and counts them (`retries429`, `retryWaitMs`, written by
+`live-timing.ts` as `retries_429` and `retry_wait_ms`). The app's paced fetch
+still retries without printing, so the raw logs alone still do not show the
+whole stall. The harness records it:
+
+- **The observer.** `scripts/bench/flows/net-observer.mjs` is preloaded
+  (`--import`) in every live child process, with its output directory in
+  `P01_NET_OBS_DIR`. It wraps `fetch` and records, per request, when it was
+  sent and answered, the HTTP status, whether the answer was a rate limit
+  (HTTP 429, or an HTTP 200 carrying the JSON-RPC code `-32429`) and whether
+  the fetch itself failed. It never changes a request or an answer, and it
+  writes no URL, header or body. The record format is the one of the
+  2026-09-23 observer: one `<pid>.jsonl` file per process, one line per
+  request. The files are kept under `raw/net/`.
+- **The definition.** Per process, each rate-limited request opens a stall
+  interval, from the moment it was sent to the moment the next request that
+  was neither rate limited nor a failed fetch was sent, once the limited one
+  had returned (with no such request, the interval closes when the limited
+  one returned). It is the request's own round trip plus the client's
+  back-off. The intervals are merged within each process, so requests of one
+  process waiting in parallel count once.
+- **Per sample and per flow.** A sample's stall is each observed process's
+  merged intervals, clipped to the sample's product window (from its start
+  marker to its stop marker, §6), then summed over every observed process
+  whose intervals fall in the window (`rateLimitForWindow` in
+  `scripts/bench/net.mts`). It is a sum across processes, not a union: when
+  two processes stall at the same moment, both waits count, and a sample's
+  stall can then exceed the wall time of its window. This is the definition
+  of the 2026-09-23 figures (`tmp/bench-live/analyze429.mjs`), kept so that
+  later runs compare with them.
+  Each sample records `rate_limit` (`requests`, `limited`, `fetch_errors`,
+  `stall_ms`); each flow records `stall`: the median and p90 of the per-sample
+  stall and its share of the summed product time. These flow figures cover
+  the counted samples only (`flowStallStats` in `scripts/bench/net.mts`
+  keeps the samples with `counted` true): the stall of a failed sample is
+  left out of them, both from the median and p90 and from the share, whose
+  denominator is the product time of the counted samples. The warm-up is
+  left out the same way, and for `stark-pipeline` a sample counts here only
+  when it succeeded and has a per-sample `rate_limit`. A failed sample still
+  records its own `rate_limit` when both of its markers were written (`null`
+  otherwise), so its stall can be read in its JSON row. `summary.md` prints
+  one row per flow.
+- **Recorded, never subtracted.** No figure is published as "product time
+  minus stall". The product time stays what a user waited.
+- **Limits.** Rate limits answered on the WebSocket are not seen: the
+  observer wraps `fetch` only. `stark-pipeline` gets a per-sample stall only
+  from runs whose `live-timing.ts` JSON carries sample epochs (written from the
+  Gate-1 commit onward); an earlier pipeline run has a process-level figure
+  only. The stall figures describe the RPC plan tier (Helius Free, the app's
+  public key), not the protocol.
 
 ## 7. Where results are stored
 
@@ -377,9 +776,11 @@ output.
 
 | file | content |
 |---|---|
-| `manifest.json` | machine (WMI), OS build, power plan, Node / rustc / cargo versions, commit, branch, count of modified tracked files, blob size and SHA-256, the `protocol` block of §1 (programs, pool, routes, deploy slots, the pre-v2 baseline label), the founder fields, CPU load before the run, arguments, RPC **host**, key fingerprint (4 + 4 characters), first slot of the run, start and end times, probe summary, errors |
-| `<flow>.json` | every sample in run order, its phases, the summary statistics, the cold/warm mode, `publishable` and the reasons if not |
-| `probes.json` | §6b: every spend probed, the tools' exit codes, the log paths |
+| `manifest.json` | machine (WMI), OS build, power plan, Node / rustc / cargo versions, commit, branch, count of modified tracked files, blob size and SHA-256, the `protocol` block of §1 (programs, pool, routes, deploy slots, the pre-v2 baseline label), the founder fields, CPU load before the run, arguments, RPC **host**, key fingerprint (4 + 4 characters), the run's starting slot (`live.first_slot`), start and end times, probe summary, errors. From the Gate-1 commit onward, also: the full list of modified tracked files (`environment.tree.tracked_files_modified_list`), the measured-path hashes per flow (`closure`), the machine health (`environment.health`, `machine_health`, §2), the OS architecture read in a locale-independent way (`environment.machine.os_architecture`), the capture fields (`capture`, §5), `live.balance_before_lamports` and `live.need_min_start_lamports` (§3) |
+| `<flow>.json` | every sample in run order, its phases, the summary statistics, the cold/warm mode, `publishable` and the reasons if not. From the Gate-1 commit onward, per sample: `failure_class`, `exit_hex`, `resumed`, `free_mem_bytes_before`, `balance_before_lamports`, `rate_limit`, `closure_changed`; per flow: `failure_classes`, `resumed_counted`, `stall`, `machine_crash_events`, `stopped_early`, and for subscription the `vaults` it opened and the `retailer` |
+| `probes.json` | §6b: every spend probed, the tools' exit codes, the log paths; from the Gate-1 commit onward also `probes_status`, the verdicts by class, the crowd per spend and the RPC counters |
+| `raw/net/` | from the Gate-1 commit onward: the rate-limit observer's records, one `<pid>.jsonl` per process (§6c) |
+| `rpc-429-stall.json` | only in the 2026-09-23 runs `run-20260923T032635Z` and `run-20260923T042841Z`: the rate-limit stall, computed **outside this method** by `tmp/bench-live/analyze429.mjs` from an observer added by hand, with the same definition as §6c (§10) |
 | `raw/` | every log as printed, scrubbed as described below (saved as `*.log.txt`, because the repository ignores `*.log`); the Rust bench's own JSON; the browser page's result; the probe logs |
 | `signatures.txt` | every transaction signature, in full, by flow and run |
 | `summary.md` | the tables, generated from the JSON, headed by the protocol measured, the Node version and the **verdict**: "publishable" only when the run was not a dry run, no flow failed and every flow's JSON says `publishable: true`; otherwise "NOT PUBLISHABLE" and every reason, flow by flow, exactly as the JSON records it. Every row has a `publishable` column (`yes` / `no`). A dry run writes no `summary.md` |
@@ -404,7 +805,21 @@ by `scrub.test.mts` on lines built with the harnesses' own print statements):
 - every leaf number, in every form the harnesses print one, including the two
   values a failed leaf assertion compares. A leaf given up next to the leaf
   received would link a deposit to the note that came back
-  (`apps/web/__tests__/lib/docsNoLeafJoin.test.ts`).
+  (`apps/web/__tests__/lib/docsNoLeafJoin.test.ts`);
+- from the Gate-1 commit onward, also the leaf segment of the worker job ids
+  the harnesses print (`job unshield-v4:<pool>:<leaf>:<payee>`): that segment
+  is a leaf number too.
+
+The raw logs of the withdrawal run `run-20260923T042841Z` were saved before
+that last rule, and all 31 of its `raw/withdrawal-*.log.txt` files show a leaf
+number inside a job id (`job unshield-v4:<pool>:<leaf>:<payee>`). That run
+directory was committed with those 31 logs, unredacted, in `39b08096`, and
+that commit was pushed to `master`; it has no `RESCRUB.json`.
+`scripts/bench/rescrub.mts` only redacts raw logs (the run's JSON files stay
+byte-identical and no measured value changes) and adds `RESCRUB.json`, the
+record of what it changed. It can remove the leaf numbers only from a later
+tree, in a later commit. The pushed history keeps them in `39b08096`
+whatever a later commit does; purging that history is the founder's call.
 
 The scrub keeps the timestamps, every marker the parser reads, full
 signatures and lamport amounts.
@@ -496,6 +911,14 @@ Other options:
 - `--probes on|off`, `--probe-max <k>`.
 - `--balance <SOL>`, `--purchase-reuses-note`: funding table options for a dry
   run.
+- From the Gate-1 commit onward: `--probe-min-interval-ms <ms>` (probe pacing,
+  §6b); `--accept-unhealthy-machine` (run despite a failed health check,
+  recorded, §2); `--capture-dumps` with `--dump-dir <dir>` (optional crash
+  dumps, §5). There is no flag that skips the balance preflight (§3).
+
+When the key cannot cover every flow at once, run one flow per invocation
+(`--only deposit`, then `--only subscription`, ...) and recover the SOL in
+between (§3).
 
 `--browser manual` prints a local URL to open in any browser on the same
 machine, for browsers other than Chrome or Edge.
@@ -507,6 +930,14 @@ node --test scripts/bench/stats.test.mts scripts/bench/guards.test.mts \
   scripts/bench/funding.test.mts scripts/bench/protocol.test.mts \
   scripts/bench/summary.test.mts \
   scripts/bench/flows/markers.test.mts scripts/bench/flows/scrub.test.mts
+```
+
+From the Gate-1 commit onward the suite has more files (health, preflight,
+observer, closure, probes, recovery, re-scrub); run all of them with:
+
+```sh
+node --import tsx --test --test-concurrency=4 \
+  scripts/bench/*.test.mts scripts/bench/flows/*.test.mts
 ```
 
 **Licence terms for a replay.** Read `LICENSE` at the commit you replay. Work
@@ -561,6 +992,130 @@ harness code at commit `beaa87ba`:
 12. **The protocol measured was not named.** No earlier result recorded the
     pool program, the pool or the route version it ran against.
 
+### Note on the runs of 2026-09-23
+
+Four runs were made on 2026-09-23 under the text of this file as it stood
+before the Gate-1 commit: local `run-20260923T031450Z`, `stark-pipeline`
+`run-20260923T032635Z` and withdrawal `run-20260923T042841Z`, all three
+publishable under that text, and deposit `run-20260923T051434Z`, not
+publishable (28 good samples of 30). They keep the text they were judged
+under and the verdict it gave. They are not measured again, and their JSON is
+not changed. All four run directories were committed in `39b08096` (with the
+white paper, on 2026-09-23) and pushed to `master`; the white paper there
+quotes the local, `stark-pipeline` and withdrawal runs as publishable. The rules marked "from the Gate-1 commit onward" apply to later
+runs only. What those rules would have caught, stated plainly:
+
+1. **Modified tracked files on a measured path.** The withdrawal and deposit
+   runs record commit `33b7888f` with 21 modified tracked files:
+   another session's uncommitted edits, saved in the working tree before
+   either run started. Their manifests record only the count
+   (`tracked_files_modified: 21`), not the names. The list below is
+   **reconstructed** after the runs, from the tree as it stood later (24
+   modified files) and from the files' modification times. The local and `stark-pipeline` runs record `46a8e2b0`
+   with one, `apps/mobile/.easignore`, on no measured path; the pipeline
+   process had loaded its modules before the other edits were made. It is
+   **not** true that none of the 21 was on a measured path:
+   - `apps/web/lib/privacy/pool/stark.ts` is on the measured path of the
+     withdrawal and the deposit flows (`shieldEphemeral.ts`,
+     `unshieldEphemeral.ts`, `subscribeEphemeral.ts` and `denominatedPool.ts`
+     import it). Its diff removes the unused constants for circuits 2, 4 and 5
+     (`CIRCUIT_BALANCE_PROOF`, `CIRCUIT_CONFIDENTIAL_BALANCE`,
+     `CIRCUIT_TRANSFER`) and their re-exports, removes the C4 entry of
+     `SINGLE_TX_VERIFY_CU` and rewrites a comment. The C6 and C7 entries are
+     unchanged; `SINGLE_TX_VERIFY_CU` is read in one place, by the proof's
+     circuit id; the deposit proves C6 and the withdrawal C7. The change does
+     not alter what either flow executes, but the file is on the path.
+   - `scripts/bench/env.mts` ran in the `run.mts` parent, not in the timed
+     child. Its diff only adds the `os_architecture` manifest field.
+   - The other 19 are on no measured path: the web app's i18n files (3), its
+     docs pages (2), its licences page, its footer, `next.config.mjs` (vitest
+     does not load it), 2 page tests, `stark.test.ts`, the extension's
+     `stark.ts`, the mobile `.easignore`,
+     `packages/stark-prover/deployed-verifier.json`, `package.json`,
+     `pnpm-lock.yaml`, and 3 deleted Groth16 tests under `tests/`.
+   - That list assumes `pnpm-lock.yaml` was among the modified files at run
+     time, rather than any of the three security-levels prose files
+     (`tools/security-levels/prose-ledger.tsv`,
+     `tools/security-levels/src/prose.rs`,
+     `tools/security-levels/tests/prose.rs`), whose last modification is
+     after the runs started. `pnpm-lock.yaml`'s is too, and a modification
+     time shows only the last edit, so which of these four
+     candidates were modified when the runs started cannot be told. All four
+     are on no measured path, so the conclusion holds either way.
+   - Not recorded, so provable neither way: the content of
+     `packages/stark-prover/dist/wasm-loader.mjs` at run time (it was rebuilt
+     after the runs, from an unchanged source) and any `node_modules` install
+     before the runs.
+
+   Under the tree rule of §5, a run like the withdrawal run would be marked
+   not publishable. Its verdict stands under the rule in force when it ran.
+   The run is committed and pushed in `39b08096` and quoted there as
+   publishable without this note: in `docs/WHITEPAPER.md` §7.2 (the sentence
+   that names the runs, and the withdrawal row), in its §1 sentence on the
+   withdrawal median, and in `docs/CLAIMS.md` K143. The paper says only that
+   the run's tree had 21 modified tracked files, the uncommitted edits of that
+   morning, which its manifest records; it does not say that
+   `apps/web/lib/privacy/pool/stark.ts` was on the measured path. Whether the
+   paper keeps the row and adds this note is the founder's decision.
+2. **The rate-limit stall was measured outside the method.** The
+   `rpc-429-stall.json` files of the `stark-pipeline` and withdrawal runs come
+   from an observer added by hand through `NODE_OPTIONS` and loaded in every
+   process of those runs (and of the deposit run), and from
+   `tmp/bench-live/analyze429.mjs`. It used the definition that §6c now makes
+   part of the method. It recorded times and status codes only and changed no
+   request.
+3. **Free memory.** Two runs started below the 8 GB threshold of §2: the
+   withdrawal run with 7.6 GB of free physical memory (7,632,924,672 bytes in
+   its manifest) and the deposit run with 6.4 GB (6,405,554,176 bytes, its
+   manifest's `free_memory_bytes`), which bears on the crashes of item 4. The
+   local run (21.8 GB) and the `stark-pipeline` run (21.2 GB) started above it.
+   That threshold applies to later runs only.
+4. **The deposit crashes.** Samples 14 and 15 of the deposit run died at
+   native level, both during a rate-limit back-off while uploading the proof:
+   one with the vitest fork's IPC channel closed, the other with exit
+   `0xC0000005` (an access violation). The cause is undetermined. Causes that
+   are not ruled out include:
+   - the machine: the same morning it logged other access violations in
+     unrelated programs and corrected machine checks (WHEA 19), and the run
+     started with 6.4 GB free (item 3);
+   - the rate-limit observer added outside the method
+     (`tmp/bench-live/obs429.mjs`, item 2), which wraps `fetch` and clones
+     every response. It was loaded in both crashed processes, and the report
+     of those runs says it cannot be ruled out. §6c now preloads the same code
+     (`net-observer.mjs`) in every live child, so a later crash is read with
+     that in mind.
+
+   The deposit run's manifest also records `environment.machine` as
+   `{"error":"WMI query failed"}`: its machine inventory failed. Under §2 and
+   §5, an inventory that still fails after one retry makes a run not
+   publishable, so this alone would have kept the deposit run
+   `run-20260923T051434Z` from being publishable, and the machine's state
+   that morning is not on record in it.
+
+   The resume chain, read from the raw logs, is this. Sample 15 itself re-armed the buffer
+   sample 14 left (`Rearming an existing proof buffer` at bench-t
+   1790141000565 in `raw/deposit-15.log.txt`), then died; sample 16 re-armed
+   the buffer sample 15 left, and it was counted. The harness's resume path
+   thus recovered the SOL of both dead samples. Under §5, samples 15 and 16
+   would both carry `resumed: true`.
+5. **The purchase smoke run.** A smoke run of the purchase flow against
+   styx.cash, written to a scratch directory, deposited and withdrew 3 notes
+   to the production till before the claim answered 403
+   `EXCHANGE_DISABLED`: the harness did not check the deployment's terms
+   before it spent. That harness bug is fixed (§3). The 2.985 SOL of those
+   withdrawals stayed on the till; no note came back.
+6. **The probes were unusable.** `p01-verify.mjs` exited 2 on every spend (it
+   could not read version-1 transactions) and `p01-crowd.mjs` exited 1 on the
+   rate limit. No probe verdict of those runs exists; a re-probe goes to a
+   separate `reprobe-<timestamp>/` directory (§6b).
+7. **Leaf numbers in the withdrawal run's pushed logs.** The scrub rule for
+   the leaf segment of worker job ids (§7) came after the withdrawal run
+   `run-20260923T042841Z`. Its 31 `raw/withdrawal-*.log.txt` files carry a
+   leaf number inside a job id, and they were committed unredacted in
+   `39b08096` and pushed. `scripts/bench/rescrub.mts` can redact them only
+   from a later tree; the pushed history keeps them, and purging it is the
+   founder's call (§7).
+
 ## 11. What this benchmark does not show
 
 - **v2.** This is a baseline of v1 as deployed. The v2 verifier and the v5
@@ -583,7 +1138,8 @@ harness code at commit `beaa87ba`:
   grinding is not measured.
 - **Cost in SOL.** Fees can be read back from the signatures
   (`apps/web/scripts/txCostReport.mts`), but no figure here reports them. The
-  funding table of §3 is computed from constants, not measured.
+  funding table of §3 is computed from constants, not measured; the measured
+  costs printed next to it are for comparison, not results of this method.
 - **Privacy or soundness.** Timing says nothing about what is hidden or how
   hard a proof is to forge. Security figures come only from
   `docs/SECURITY-LEVELS.md`, each with its regime.
@@ -637,8 +1193,8 @@ questions, each answer with a source:
 5. **Where the proof or attestation is checked:** inside the chain's own
    program, by an off-chain quorum, or by a vendor attestation service. When a
    source does not say, the answer is "not stated", not a guess.
-6. **Whether the enforcing code can be read, and under what terms:** open
-   source, source-available, or not published; audited or not.
+6. **Whether the enforcing code can be read, and under what terms:**
+   published source, source-available, or not published; audited or not.
 
 Styx's own row is held to the same standard: it names the deployed
 primitives (v1, not the v2 design) and carries its open findings from
