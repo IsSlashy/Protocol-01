@@ -1,0 +1,7 @@
+{
+  "flow": "withdrawal",
+  "samples": [
+    { "i": 1, "ok": true, "total_ms": 30100.5, "signature": "2xm8EGkpQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQ" },
+    { "i": 2, "ok": true, "total_ms": 31200.25, "signature": "2xm8EGkpQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQ" }
+  ]
+}

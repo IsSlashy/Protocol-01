@@ -139,6 +139,29 @@ export interface FlowSample {
   signatures: string[];
   /** The spend transaction (see FlowDef.spendLine), or null. */
   spend_signature: string | null;
+  /**
+   * The sample rearmed a proof buffer an earlier attempt left on chain
+   * (stark.ts prints 'Rearming an existing proof buffer...' through the
+   * harness progress) instead of allocating a new one. Counted, and flagged.
+   */
+  resumed: boolean;
+  /** The subscription vault PDA (harness line '  vault <pda> | service tag <tag>'), or null. */
+  vault: string | null;
+  /** The subscription retailer (the start line '  retailer <pk>'), or null. */
+  retailer: string | null;
+}
+
+const REARM = /Rearming an existing proof buffer/;
+const BASE58_KEY = '[1-9A-HJ-NP-Za-km-z]{32,44}';
+const VAULT_LINE = new RegExp(`^\\s*vault (${BASE58_KEY}) \\| service tag `);
+const RETAILER_LINE = new RegExp(`^\\s*retailer (${BASE58_KEY})\\s*$`);
+
+function firstCapture(lines: StampedLine[], re: RegExp): string | null {
+  for (const l of lines) {
+    const m = re.exec(l.text);
+    if (m) return m[1];
+  }
+  return null;
 }
 
 export function parseFlowLog(log: string, def: FlowDef): FlowSample {
@@ -183,6 +206,10 @@ export function parseFlowLog(log: string, def: FlowDef): FlowSample {
     spend_signature = l?.text.match(BASE58_SIG)?.[0] ?? null;
   }
 
+  const resumed = lines.some((l) => REARM.test(l.text));
+  const vault = firstCapture(lines, VAULT_LINE);
+  const retailer = firstCapture(lines, RETAILER_LINE);
+
   const ok = missing.length === 0;
   return {
     ok,
@@ -194,5 +221,8 @@ export function parseFlowLog(log: string, def: FlowDef): FlowSample {
     extras,
     signatures,
     spend_signature,
+    resumed,
+    vault,
+    retailer,
   };
 }

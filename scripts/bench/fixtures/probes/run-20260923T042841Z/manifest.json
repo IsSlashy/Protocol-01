@@ -1,0 +1,11 @@
+{
+  "tool": "scripts/bench/run.mts",
+  "note": "TEST FIXTURE for scripts/bench/reprobe.test.mts: the shape of a published run directory, with made-up signatures. Not a measurement.",
+  "dry_run": false,
+  "n": 2,
+  "flows": ["withdrawal"],
+  "protocol": { "pool": { "token": "SOL", "denomination_sol": 1, "pool_pda": "6NUS4E5PhQLxnYca6mCVGs3HcwXcgF1qEZtzm392jrBS", "tree_pda": "GGJQwEigkoSk3pzg6eiLtt1cu2kYfCtV5JewNJsMkNdi", "pool_version": "v3" } },
+  "live": { "cluster": "devnet", "rpc_host": "devnet.example-rpc.invalid", "key": "AAAA…ZZZZ", "api_host": null, "first_slot": 502772008 },
+  "environment": { "tree": { "commit": "0000000000000000000000000000000000000001", "branch": "fixture", "tracked_files_modified": 0 } },
+  "probes": { "spends_probed": 3, "file": "probes.json" }
+}
