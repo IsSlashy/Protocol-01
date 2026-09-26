@@ -12,6 +12,8 @@
 //!
 //! Values marked [WP5] are placeholders the AIR work must confirm; changing one
 //! moves the layout constants, which `const` asserts and `tests/skeleton.rs` pin.
+//! `tools/security-levels/tests/v2_format.rs` reads the pins at the end of
+//! this file and holds the calculator's profile R to them.
 
 use p01_transcript_v2::Params;
 
@@ -99,15 +101,20 @@ pub const FRI_DEGREE_BOUND: usize = FINAL_POLY_LEN << FRI_FOLDS;
 /// OOD values: T_c(z) and T_c(z·g) for the constrained columns, then the
 /// chunks at z. The mask columns have none.
 pub const NUM_OOD_EVALS: usize = 2 * CONSTRAINED_COLUMNS + QUOTIENT_SEGMENTS;
-/// DEEP coefficients as this skeleton implements them (question Q12, SPEC §15,
-/// is open; this is option A): gamma_c (at z), gamma'_c (at z·g), delta_j (the
-/// chunks), then beta_0, the fold-0 challenge (SPEC §5: no commitment sits
-/// between the DEEP coefficients and fold 0, so one draw yields both). R enters
-/// with coefficient 1, which is not drawn. Option B (one two-point quotient
-/// per column) would draw CONSTRAINED_COLUMNS + QUOTIENT_SEGMENTS + 1 = 40.
-pub const NUM_DEEP_COEFFS: usize = 2 * CONSTRAINED_COLUMNS + QUOTIENT_SEGMENTS + 1;
+/// DEEP coefficients, option B of question Q12 (founder decision 2026-09-23:
+/// one two-point quotient per constrained column, SPEC §6.3): gamma_c for the
+/// 31 constrained columns, delta_j for the 8 chunks, then beta_0, the fold-0
+/// challenge (SPEC §5: no commitment sits between the DEEP coefficients and
+/// fold 0, so one draw yields both). R enters with coefficient 1, which is not
+/// drawn. Option A (separate gamma_c and gamma'_c) would have drawn 71.
+pub const NUM_DEEP_COEFFS: usize = CONSTRAINED_COLUMNS + QUOTIENT_SEGMENTS + 1;
 /// Index of beta_0 inside the DEEP draw.
 pub const BETA0_INDEX: usize = NUM_DEEP_COEFFS - 1;
+/// L, the functions batched into the FRI layer-0 function D̂ = D + R, as the
+/// calculator counts them (SPEC §13): the 31 two-point column quotients, the
+/// 8 chunk quotients, and R, the affine offset with coefficient 1 (HK24 eq.
+/// (2)). `tools/security-levels` reads this pin.
+pub const BATCHED_FUNCTIONS: usize = CONSTRAINED_COLUMNS + QUOTIENT_SEGMENTS + 1;
 
 /// Verification fragments and their query groups (queries 9f .. 9f + 8, in
 /// transcript draw order).
@@ -159,4 +166,10 @@ const _: () = assert!(QUOTIENT_RANDOMIZER_LEN == 73 && QUOTIENT_STRIDE == 951);
 const _: () = assert!(QUOTIENT_STRIDE + QUOTIENT_RANDOMIZER_LEN == TRACE_LEN);
 const _: () = assert!(COMPOSITION_DEGREE_BOUND == 7_681);
 const _: () = assert!(MASK_COLUMNS == EXT_DEGREE && TRACE_TREE_WIDTH == 34);
-const _: () = assert!(NUM_OOD_EVALS == 70 && NUM_DEEP_COEFFS == 71);
+const _: () = assert!(NUM_OOD_EVALS == 70 && NUM_DEEP_COEFFS == 40);
+// The shape `tools/security-levels` models as profile R (tests/v2_format.rs
+// there reads these lines): e, n, |D0|, q, w_c, k, r, fragments, L.
+const _: () = assert!(EXT_DEGREE == 3 && TRACE_LEN == 1_024 && LDE_SIZE == 32_768);
+const _: () = assert!(NUM_QUERIES == 36 && CONSTRAINED_COLUMNS == 31 && QUOTIENT_SEGMENTS == 8);
+const _: () = assert!(FRI_FOLDS == 5 && NUM_FRAGMENTS == 4 && QUERIES_PER_FRAGMENT == 9);
+const _: () = assert!(BATCHED_FUNCTIONS == 40);

@@ -87,3 +87,16 @@ pub fn digest<H: Sha256>(
     };
     statement_digest::<H>(&s).map_err(Error::from)
 }
+
+/// The digest of a proof's statement, with the statement salt read from the
+/// proof's header: what a client puts in the VerifyFragment instruction data
+/// (SPEC §8) and what phase 2 recomputes (SPEC §9).
+pub fn digest_for_proof<H: Sha256>(
+    proof: &[u8],
+    pi: &PublicInputs,
+    deployment: &[u8; 32],
+    submitter: &[u8; 32],
+) -> Result<[u8; 32], Error> {
+    let p = crate::proof::ProofView::new(proof)?;
+    digest::<H>(pi, deployment, submitter, p.salt())
+}

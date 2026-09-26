@@ -1,9 +1,10 @@
-//! WP4 skeleton checks: the layout numbers SPEC.md states, the domain, one
+//! Unit checks of the pieces (kept from the WP4 skeleton, which is why the
+//! file has that name): the layout numbers SPEC.md states, the domain, one
 //! fold, a Merkle walk to a cap, salted leaves, the transcript shape, the
-//! hiding counts, the mask R in a trace-tree row, and (feature `prover`) the
-//! randomized quotient split. The end-to-end tests (honest proof accepted,
-//! every tampered byte refused, the simulator of SPEC §12.4) arrive with the
-//! prover and WP7.
+//! hiding counts, the mask R in a trace-tree row, option B of Q12 against its
+//! definition, and (feature `prover`) the randomized quotient split. The
+//! end-to-end tests are `round_trip.rs`, `tamper.rs`, `transcript_order.rs`,
+//! `merkle_caps.rs` and `wire.rs`; the simulator of SPEC §12.4 is WP7's.
 
 use p01_compact_v2::domain::{lde_x, lde_x_inv, OMEGA_LDE, OMEGA_TRACE, SHIFT};
 use p01_compact_v2::fri::{eval_final, fold_pair};
@@ -38,7 +39,9 @@ fn layout_matches_the_spec() {
 fn transcript_shape_is_accepted() {
     let p = transcript_params();
     assert_eq!(p.num_ood_evals, 70);
-    assert_eq!(p.num_deep_coeffs, 71);
+    // Q12 option B (founder decision 2026-09-23): gamma_0..30, delta_0..7, beta_0.
+    assert_eq!(p.num_deep_coeffs, 40);
+    assert_eq!(BATCHED_FUNCTIONS, 40);
     assert_eq!(p.commitment_bytes, 1_024);
     assert!(p01_transcript_v2::StarkTranscript::<H>::new(&[7u8; 32], p).is_ok());
 }
@@ -84,7 +87,7 @@ fn final_polynomial_is_evaluated_in_ascending_order() {
 fn a_path_reaches_its_cap_and_a_wrong_one_does_not() {
     // 64 leaves, cap of 32 nodes: one sibling per path.
     let leaves: Vec<[u8; 32]> = (0u8..64).map(|i| leaf_hash::<H>(0, &[i], &[i ^ 0xFF])).collect();
-    let cap: Vec<[u8; 32]> = leaves.chunks_exact(2).map(|p| node_hash::<H>(&p[0], &p[1])).collect();
+    let cap: Vec<[u8; 32]> = leaves.as_chunks::<2>().0.iter().map(|p| node_hash::<H>(&p[0], &p[1])).collect();
     let cap_bytes: Vec<u8> = cap.concat();
     for idx in [0usize, 1, 40, 63] {
         let path = leaves[idx ^ 1];
@@ -143,11 +146,70 @@ fn the_deep_draw_is_split_in_the_documented_order() {
     use p01_compact_v2::deep::DeepCoeffs;
     let d: [Ext3; NUM_DEEP_COEFFS] = core::array::from_fn(|i| e(i as u64, 0, 0));
     let co = DeepCoeffs::from_draw(&d);
+    // Option B of Q12: one gamma per constrained column, then the chunks'
+    // deltas, then beta_0 (SPEC §5 step 6).
     assert_eq!(co.gamma[0], d[0]);
-    assert_eq!(co.gamma_next[0], d[CONSTRAINED_COLUMNS]);
-    assert_eq!(co.delta[0], d[2 * CONSTRAINED_COLUMNS]);
-    assert_eq!(co.delta[QUOTIENT_SEGMENTS - 1], d[2 * CONSTRAINED_COLUMNS + QUOTIENT_SEGMENTS - 1]);
+    assert_eq!(co.gamma[CONSTRAINED_COLUMNS - 1], d[CONSTRAINED_COLUMNS - 1]);
+    assert_eq!(co.delta[0], d[CONSTRAINED_COLUMNS]);
+    assert_eq!(co.delta[QUOTIENT_SEGMENTS - 1], d[CONSTRAINED_COLUMNS + QUOTIENT_SEGMENTS - 1]);
     assert_eq!(co.beta0, d[NUM_DEEP_COEFFS - 1]);
+    assert_eq!(NUM_DEEP_COEFFS, CONSTRAINED_COLUMNS + QUOTIENT_SEGMENTS + 1);
+}
+
+/// Option B of Q12, checked against its definition (SPEC §6.3), written here
+/// independently of `deep.rs`: U_c is the line through (z, T_c(z)) and
+/// (z·g, T_c(z·g)) in Lagrange form, each column gets its own two-point
+/// quotient, each chunk its own one-point quotient, every division is done
+/// separately, and R is added with coefficient 1.
+#[test]
+fn the_layer0_function_is_option_b_of_q12() {
+    use p01_compact_v2::deep::{deep_at, DeepCoeffs, DeepPrecomp, OodFrame};
+    use p01_compact_v2::domain::OMEGA_TRACE;
+
+    let mut s = 0x0B0B_u64;
+    let mut felt = move || {
+        s = s.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+        Felt::from_u64_reduced(s)
+    };
+    let mut ext = || {
+        let (a, b, c) = (felt(), felt(), felt());
+        Ext3::new(a, b, c)
+    };
+    let z = ext();
+    assert!(!z.is_base());
+    let zg = z.mul_base(OMEGA_TRACE);
+    let frame = OodFrame {
+        cur: core::array::from_fn(|_| ext()),
+        next: core::array::from_fn(|_| ext()),
+        quot: core::array::from_fn(|_| ext()),
+    };
+    let d: [Ext3; NUM_DEEP_COEFFS] = core::array::from_fn(|_| ext());
+    let co = DeepCoeffs::from_draw(&d);
+    let pre = DeepPrecomp::new(z, OMEGA_TRACE, &frame, &co).expect("z·g != z");
+    let x = lde_x(4_242);
+    let row: [Felt; TRACE_TREE_WIDTH] = core::array::from_fn(|i| Felt::from_u64_reduced(1_000 + 7 * i as u64));
+    let quot: [Ext3; QUOTIENT_SEGMENTS] = core::array::from_fn(|_| ext());
+
+    let xe = Ext3::from_base(x);
+    let inv = |v: Ext3| v.inv().expect("non-zero");
+    let mut want = Ext3::ZERO;
+    for c in 0..CONSTRAINED_COLUMNS {
+        let u = frame.cur[c] * (xe - zg) * inv(z - zg) + frame.next[c] * (xe - z) * inv(zg - z);
+        want += d[c] * (Ext3::from_base(row[c]) - u) * inv((xe - z) * (xe - zg));
+    }
+    for j in 0..QUOTIENT_SEGMENTS {
+        want += d[CONSTRAINED_COLUMNS + j] * (quot[j] - frame.quot[j]) * inv(xe - z);
+    }
+    let r = Ext3::new(row[CONSTRAINED_COLUMNS], row[CONSTRAINED_COLUMNS + 1], row[CONSTRAINED_COLUMNS + 2]);
+    want += r;
+    assert_eq!(deep_at(&pre, &co, x, &row, &quot).unwrap(), want);
+
+    // The gamma of a column weighs that column's two-point quotient only: a
+    // change of T_c(z·g) moves the value, so the next-row value is bound.
+    let mut frame2 = frame;
+    frame2.next[5] += Ext3::ONE;
+    let pre2 = DeepPrecomp::new(z, OMEGA_TRACE, &frame2, &co).unwrap();
+    assert_ne!(deep_at(&pre2, &co, x, &row, &quot).unwrap(), want);
 }
 
 /// A deterministic filler for the split test (not a CSPRNG: tests only).

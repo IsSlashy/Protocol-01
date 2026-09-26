@@ -17,6 +17,15 @@
 //! shape or a v2 profile changes on purpose, the shape assertions fail before
 //! any pin does; re-run the script with the new shape and re-pin.
 //!
+//! WP4 (2026-09-23) moved the v2 profiles to the format `v2/compact-v2`
+//! implements: 34 committed columns, L = 40 batched functions (31 two-point
+//! column quotients, 8 chunks, the FRI mask R), 5 folds to a final polynomial of
+//! 32 coefficients on |D0|/32 points. The D1-gate pins below stay, on the model
+//! the D1 decision was taken with (`params::d1_gate_profiles`). The compact-v2
+//! pins come from `scratchpad/v2-run/logs/v2c-wp4/WP4-calc-indep.py` (log:
+//! `50-calc-indep.log`): the WP1 script's formulas with L passed explicitly,
+//! which reproduces every D1-gate pin below to 1e-4 before it prints a figure.
+//!
 //! The last three tests pin what is applied ON TOP of the IOP figure: the
 //! classical SHA-256 cap, the quantum line, the hash-collision lines, and the
 //! published-block entries and rendered cells built from them. Their values
@@ -70,8 +79,10 @@ fn c7() -> StarkParams {
     p
 }
 
-fn v2(label: &str, e: u32, lde: usize, bound: usize, q: usize) -> StarkParams {
-    let p = params::v2_profiles().into_iter().find(|p| p.label == label).unwrap_or_else(|| panic!("no profile {label}"));
+/// A profile as modelled at the D1 gate (DESIGN-V2: 36 columns, L = w + k = 44,
+/// a final polynomial of 32 values with degree bound 32/blowup).
+fn gate(label: &str, e: u32, lde: usize, bound: usize, q: usize) -> StarkParams {
+    let p = params::d1_gate_profiles().into_iter().find(|p| p.label == label).unwrap_or_else(|| panic!("no profile {label}"));
     let shape = (
         p.ext_degree,
         p.trace_length,
@@ -84,6 +95,27 @@ fn v2(label: &str, e: u32, lde: usize, bound: usize, q: usize) -> StarkParams {
         p.grinding_bits,
     );
     assert_eq!(shape, (e, 1024, 36, 8, lde, 32, bound, q, 16), "profile {label} changed: re-derive the pins below");
+    assert_eq!(p.batched_functions(), 44);
+    p
+}
+
+/// A v2 profile in the compact-v2 format (WP4): 34 committed columns, L = 40,
+/// 5 folds, a final polynomial of 32 coefficients on `final_size` points.
+fn v2(label: &str, e: u32, lde: usize, final_size: usize, q: usize) -> StarkParams {
+    let p = params::v2_profiles().into_iter().find(|p| p.label == label).unwrap_or_else(|| panic!("no profile {label}"));
+    let shape = (
+        p.ext_degree,
+        p.trace_length,
+        p.trace_width,
+        p.quotient_segments,
+        p.lde_size,
+        p.fri_final_poly_size,
+        p.fri_final_poly_degree_bound,
+        p.num_queries,
+        p.grinding_bits,
+    );
+    assert_eq!(shape, (e, 1024, 34, 8, lde, final_size, 32, q, 16), "profile {label} changed: re-derive the pins below");
+    assert_eq!((p.batched_functions(), p.folds()), (40, 5), "profile {label}: L and r");
     p
 }
 
@@ -174,12 +206,12 @@ fn c7_uniform_matches_the_independent_recomputation_term_by_term() {
     );
 }
 
-/// The D1 gate: Q misses the Johnson >= 100 exit, R meets it at m = 56,
-/// R-128 reaches it at m = 7.
+/// The D1 gate, on the model it was decided with: Q misses the Johnson >= 100
+/// exit, R meets it at m = 56, R-128 reaches it at m = 7.
 #[test]
-fn the_d1_profiles_match_the_independent_recomputation_term_by_term() {
+fn the_d1_gate_model_matches_the_independent_recomputation_term_by_term() {
     check(
-        &v2("Q", 2, 16384, 2, 36),
+        &gate("Q", 2, 16384, 2, 36),
         Sampler::Uniform,
         &[
             Pin {
@@ -210,7 +242,7 @@ fn the_d1_profiles_match_the_independent_recomputation_term_by_term() {
         ],
     );
     check(
-        &v2("R", 3, 32768, 1, 36),
+        &gate("R", 3, 32768, 1, 36),
         Sampler::Uniform,
         &[
             Pin {
@@ -241,7 +273,7 @@ fn the_d1_profiles_match_the_independent_recomputation_term_by_term() {
         ],
     );
     check(
-        &v2("R-128", 3, 32768, 1, 47),
+        &gate("R-128", 3, 32768, 1, 47),
         Sampler::Uniform,
         &[
             Pin {
@@ -273,6 +305,105 @@ fn the_d1_profiles_match_the_independent_recomputation_term_by_term() {
     );
 }
 
+/// The compact-v2 format (WP4): R keeps the Johnson >= 100 exit (105.42 at
+/// m = 57 under BCIKS20), Q still misses it, R-128 clears it at m = 7.
+#[test]
+fn the_compact_v2_profiles_match_the_independent_recomputation_term_by_term() {
+    check(
+        &v2("Q", 2, 16384, 512, 36),
+        Sampler::Uniform,
+        &[
+            Pin {
+                regime: Regime::UniqueDecoding,
+                m: None,
+                groups: &[(ALI, 122.0000), (DEEP, 114.8290), (BATCH, 109.8081), (FOLDS, 114.0458), (QUERY, 48.8322)],
+                total: 48.8322,
+            },
+            Pin {
+                regime: Regime::UniqueDecodingBciks20,
+                m: None,
+                groups: &[(ALI, 122.0000), (DEEP, 114.8290), (BATCH, 108.7146), (FOLDS, 114.0458), (QUERY, 48.8513)],
+                total: 48.8513,
+            },
+            Pin {
+                regime: Regime::JohnsonBciks20,
+                m: Some(3),
+                groups: &[(ALI, 118.1941), (DEEP, 111.0230), (BATCH, 77.6297), (FOLDS, 105.8706), (QUERY, 79.9432)],
+                total: 77.3653,
+            },
+            Pin {
+                regime: Regime::JohnsonBchks25,
+                m: Some(9),
+                groups: &[(ALI, 116.7535), (DEEP, 109.5825), (BATCH, 87.0578), (FOLDS, 92.3801), (QUERY, 85.1412)],
+                total: 84.7947,
+            },
+            Pin { regime: Regime::Conjectured, m: None, groups: &[(FLOOR, 111.5399), (QUERY, 160.0000)], total: 111.5399 },
+        ],
+    );
+    check(
+        &v2("R", 3, 32768, 1024, 36),
+        Sampler::Uniform,
+        &[
+            Pin {
+                regime: Regime::UniqueDecoding,
+                m: None,
+                groups: &[(ALI, 186.0000), (DEEP, 178.8290), (BATCH, 172.7606), (FOLDS, 177.0458), (QUERY, 50.3923)],
+                total: 50.3923,
+            },
+            Pin {
+                regime: Regime::UniqueDecodingBciks20,
+                m: None,
+                groups: &[(ALI, 186.0000), (DEEP, 178.8290), (BATCH, 171.7146), (FOLDS, 177.0458), (QUERY, 50.4018)],
+                total: 50.4018,
+            },
+            Pin {
+                regime: Regime::JohnsonBciks20,
+                m: Some(57),
+                groups: &[(ALI, 177.6559), (DEEP, 170.4849), (BATCH, 109.8628), (FOLDS, 164.3325), (QUERY, 105.4957)],
+                total: 105.4275,
+            },
+            Pin {
+                regime: Regime::JohnsonBchks25,
+                m: Some(1108),
+                groups: &[(ALI, 173.3870), (DEEP, 166.2160), (BATCH, 114.2255), (FOLDS, 119.5478), (QUERY, 105.9259)],
+                total: 105.9212,
+            },
+            Pin { regime: Regime::Conjectured, m: None, groups: &[(FLOOR, 174.6073), (QUERY, 196.0000)], total: 174.6073 },
+        ],
+    );
+    check(
+        &v2("R-128", 3, 32768, 1024, 47),
+        Sampler::Uniform,
+        &[
+            Pin {
+                regime: Regime::UniqueDecoding,
+                m: None,
+                groups: &[(ALI, 186.0000), (DEEP, 178.8290), (BATCH, 172.7606), (FOLDS, 177.0458), (QUERY, 60.9010)],
+                total: 60.9010,
+            },
+            Pin {
+                regime: Regime::UniqueDecodingBciks20,
+                m: None,
+                groups: &[(ALI, 186.0000), (DEEP, 178.8290), (BATCH, 171.7146), (FOLDS, 177.0458), (QUERY, 60.9135)],
+                total: 60.9135,
+            },
+            Pin {
+                regime: Regime::JohnsonBciks20,
+                m: Some(7),
+                groups: &[(ALI, 180.5945), (DEEP, 173.4235), (BATCH, 130.4329), (FOLDS, 167.2711), (QUERY, 128.7557)],
+                total: 128.3632,
+            },
+            Pin {
+                regime: Regime::JohnsonBchks25,
+                m: Some(52),
+                groups: &[(ALI, 177.7872), (DEEP, 170.6161), (BATCH, 136.2262), (FOLDS, 141.5485), (QUERY, 132.7850)],
+                total: 132.6549,
+            },
+            Pin { regime: Regime::Conjectured, m: None, groups: &[(FLOOR, 174.6073), (QUERY, 251.0000)], total: 174.6073 },
+        ],
+    );
+}
+
 // ── the lines applied on top of the IOP figure ───────────────────────────────
 
 /// (regime, IOP figure, classical figure with the SHA-256 cap, quantum line)
@@ -291,8 +422,9 @@ fn check_lines(p: &StarkParams, sampler: Sampler, lines: Lines) {
     }
 }
 
-/// The quantum line (CMS19) and the classical SHA-256 cap, on C7 as shipped
-/// and on the three D1 profiles. R's conjectured 173.64 and R-128's Johnson
+/// The quantum line (CMS19) and the classical SHA-256 cap, on C7 as shipped,
+/// on the three profiles as modelled at the D1 gate, and on the three in the
+/// compact-v2 format. R's conjectured 173.64 and R-128's Johnson
 /// 128.32 are where the classical cap binds (finding F-WP1-5); R and R-128's
 /// conjectured quantum line is where the 256/3 cap binds.
 #[test]
@@ -309,7 +441,7 @@ fn the_quantum_line_and_the_sha256_cap_match_the_independent_recomputation() {
         ],
     );
     check_lines(
-        &v2("Q", 2, 16384, 2, 36),
+        &gate("Q", 2, 16384, 2, 36),
         Sampler::Uniform,
         &[
             (Regime::UniqueDecoding, 48.8322, 48.8322, 24.4161),
@@ -319,7 +451,7 @@ fn the_quantum_line_and_the_sha256_cap_match_the_independent_recomputation() {
         ],
     );
     check_lines(
-        &v2("R", 3, 32768, 1, 36),
+        &gate("R", 3, 32768, 1, 36),
         Sampler::Uniform,
         &[
             (Regime::UniqueDecoding, 50.3923, 50.3923, 25.1961),
@@ -329,13 +461,44 @@ fn the_quantum_line_and_the_sha256_cap_match_the_independent_recomputation() {
         ],
     );
     check_lines(
-        &v2("R-128", 3, 32768, 1, 47),
+        &gate("R-128", 3, 32768, 1, 47),
         Sampler::Uniform,
         &[
             (Regime::UniqueDecoding, 60.9010, 60.9010, 30.4505),
             (Regime::JohnsonBciks20, 128.3288, 128.0000, 64.1644),
             (Regime::JohnsonBchks25, 132.5707, 128.0000, 66.2853),
             (Regime::Conjectured, 173.6423, 128.0000, 85.3333),
+        ],
+    );
+    // The compact-v2 format (WP4-calc-indep.py, the `lines` rows of 50-calc-indep.log).
+    check_lines(
+        &v2("Q", 2, 16384, 512, 36),
+        Sampler::Uniform,
+        &[
+            (Regime::UniqueDecoding, 48.8322, 48.8322, 24.4161),
+            (Regime::JohnsonBciks20, 77.3653, 77.3653, 38.6826),
+            (Regime::JohnsonBchks25, 84.7947, 84.7947, 42.3974),
+            (Regime::Conjectured, 111.5399, 111.5399, 55.7700),
+        ],
+    );
+    check_lines(
+        &v2("R", 3, 32768, 1024, 36),
+        Sampler::Uniform,
+        &[
+            (Regime::UniqueDecoding, 50.3923, 50.3923, 25.1961),
+            (Regime::JohnsonBciks20, 105.4275, 105.4275, 52.7137),
+            (Regime::JohnsonBchks25, 105.9212, 105.9212, 52.9606),
+            (Regime::Conjectured, 174.6073, 128.0000, 85.3333),
+        ],
+    );
+    check_lines(
+        &v2("R-128", 3, 32768, 1024, 47),
+        Sampler::Uniform,
+        &[
+            (Regime::UniqueDecoding, 60.9010, 60.9010, 30.4505),
+            (Regime::JohnsonBciks20, 128.3632, 128.0000, 64.1816),
+            (Regime::JohnsonBchks25, 132.6549, 128.0000, 66.3274),
+            (Regime::Conjectured, 174.6073, 128.0000, 85.3333),
         ],
     );
 }
@@ -390,9 +553,9 @@ fn the_published_block_and_the_rendered_cells_carry_the_independent_values() {
     // (row prefix, row suffix): the v1 and v2 summary rows and the hash table
     for (prefix, suffix) in [
         ("| C7 | spend |", "| 41.99 | 15.64 (m=3) | 31.21 (m=3) | 46.91 | 20.99 / 7.82 / 23.45 |"),
-        ("| Q | 2 |", "| 48.83 / 77.24 / 110.75 | 24.41 / 38.62 / 55.37 |"),
+        ("| Q | 2 |", "| 48.83 / 77.36 / 111.53 | 24.41 / 38.68 / 55.76 |"),
         ("| R | 3 |", "| 50.39 / 105.42 / 128.00 | 25.19 / 52.71 / 85.33 |"),
-        ("| R-128 | 3 |", "| 60.90 / 128.00 / 128.00 | 30.45 / 64.16 / 85.33 |"),
+        ("| R-128 | 3 |", "| 60.90 / 128.00 / 128.00 | 30.45 / 64.18 / 85.33 |"),
         ("| SHA-256 |", "| 256 | 128.00 | 85.33 |"),
         ("| Poseidon t=3, one Goldilocks element (v1) |", "| 64 | 32.00 | 21.33 |"),
         ("| Poseidon2 width 12, four Goldilocks elements (v2 design) |", "| 256 | 128.00 | 85.33 |"),
@@ -404,8 +567,8 @@ fn the_published_block_and_the_rendered_cells_carry_the_independent_values() {
     // the per-term tables' last two rows, where the caps show
     for (heading, capped, quantum) in [
         ("### C7 spend (v1, as shipped)", "| 41.99 | 15.64 | 31.21 | 46.91 |", "| 20.99 | 7.82 | 15.60 | 23.45 |"),
-        ("### R C6v2 / C7v2 shape (v2 candidate)", "| 50.39 | 105.42 | 105.88 | 128.00 |", "| 25.19 | 52.71 | 52.94 | 85.33 |"),
-        ("### R-128 C6v2 / C7v2 shape (v2 candidate)", "| 60.90 | 128.00 | 128.00 | 128.00 |", "| 30.45 | 64.16 | 66.28 | 85.33 |"),
+        ("### R C6v2 / C7v2 shape (v2 candidate)", "| 50.39 | 105.42 | 105.92 | 128.00 |", "| 25.19 | 52.71 | 52.96 | 85.33 |"),
+        ("### R-128 C6v2 / C7v2 shape (v2 candidate)", "| 60.90 | 128.00 | 128.00 | 128.00 |", "| 30.45 | 64.18 | 66.32 | 85.33 |"),
     ] {
         let start = doc.find(heading).unwrap_or_else(|| panic!("no section {heading:?}"));
         let rest = &doc[start + heading.len()..];
