@@ -23,6 +23,16 @@
  * do not. The warm-up times are written apart (`warmup` in the JSON), never
  * mixed into the samples.
  *
+ * [BENCH-FIX 2026-09-23] Every sample carries `start_epoch_ms` / `stop_epoch_ms`,
+ * the window of its timed pipeline (`pipeline_ms`: allocate to close; the prove
+ * step before it sends no request) on the clock scripts/bench/flows/stamp.setup.ts
+ * uses, `performance.timeOrigin + performance.now()`, so a 429 observer's events
+ * can be assigned to a sample. With `--v1` it also carries `retries_429` and
+ * `retry_wait_ms`, the chunk sends v1-chunks.ts retried on a 429 and the time it
+ * waited before those retries (null without `--v1`: the legacy upload path is not
+ * instrumented). This adds no wait and no request. `--dry-run` prints the sample
+ * field list and sends nothing.
+ *
  * # What it measures
  *
  * For a circuit-7 (spend: v4 withdraw, subscription) and a circuit-6 (merkle
@@ -216,6 +226,24 @@ async function fundThrowaway(connection: Connection): Promise<Keypair> {
 
 interface Stage { name: string; ms: number }
 
+/** The clock of scripts/bench/flows/stamp.setup.ts: ms since the Unix epoch, sub-millisecond, monotonic within the process. */
+const EPOCH_CLOCK = 'performance.timeOrigin + performance.now()';
+const epochMs = (perfNow: number): number => Number((performance.timeOrigin + perfNow).toFixed(1));
+
+type TimeResult = Awaited<ReturnType<typeof timeOne>>;
+
+/** One JSON sample. `--dry-run` prints its keys, so the shape shown is the shape written. */
+function buildSample(p: Proof, run: number, r: TimeResult): Record<string, unknown> {
+  return {
+    circuit: p.circuitId, label: p.label, run, bytes: p.proofBytes.length, chunks: r.chunks,
+    prove_ms: p.provingMs, pipeline_ms: r.totalMs, total_ms: p.provingMs + r.totalMs,
+    start_epoch_ms: r.startEpochMs, stop_epoch_ms: r.stopEpochMs,
+    retries_429: r.v1 ? r.v1.retries429 : null, retry_wait_ms: r.v1 ? r.v1.retryWaitMs : null,
+    stages: Object.fromEntries(r.stages.map((s) => [s.name, s.ms])),
+    verify_signatures: r.verifySignatures, slot: r.slot ?? null, success: r.success, cu: r.cu, v1: r.v1,
+  };
+}
+
 async function timeOne(connection: Connection, payer: Keypair, programId: PublicKey, proof: Proof, run: number) {
   const stages: Stage[] = [];
   let stageName = 'allocate';
@@ -232,7 +260,9 @@ async function timeOne(connection: Connection, payer: Keypair, programId: Public
     stageStart = now;
   };
   const onProgress = (s: string) => {
-    if (/Uploading proof batch 1\/|Uploading proof batch/.test(s) && stageName === 'allocate') bump('upload');
+    // v1-chunks.ts reports each 429 retry here; it is printed and changes no stage.
+    if (s.startsWith('retry 429')) console.log(`    ${s}`);
+    else if (/Uploading proof batch 1\/|Uploading proof batch/.test(s) && stageName === 'allocate') bump('upload');
     else if (/^Verifying/.test(s) && stageName !== 'verify') bump('verify');
     else if (/^Closing proof buffer/.test(s)) bump('close');
   };
@@ -252,7 +282,10 @@ async function timeOne(connection: Connection, payer: Keypair, programId: Public
       : undefined,
   });
   bump('end');
-  const totalMs = Math.round(performance.now() - t0);
+  const stop = performance.now();
+  const totalMs = Math.round(stop - t0);
+  const startEpochMs = epochMs(t0);
+  const stopEpochMs = epochMs(stop);
 
   const tx = await connection.getTransaction(result.signature, { commitment: 'confirmed', maxSupportedTransactionVersion: 1 });
   const logs = tx?.meta?.logMessages ?? [];
@@ -260,13 +293,13 @@ async function timeOne(connection: Connection, payer: Keypair, programId: Public
   const cu = logs.find((l) => l.includes('consumed'))?.trim() ?? '';
   const chunks = Math.ceil(proof.proofBytes.length / (v1 ? v1.chunkSize : 1000));
   console.log(`\n  [${proof.label}] run ${run}`);
-  const v1Note = v1 ? ` (tx v1, ${v1.chunkSize} B each, largest wire ${v1.stats.maxWireBytes} B, ${v1.stats.resends} resent, send ${v1.stats.sendMs} ms + confirm ${v1.stats.confirmMs} ms)` : '';
+  const v1Note = v1 ? ` (tx v1, ${v1.chunkSize} B each, largest wire ${v1.stats.maxWireBytes} B, ${v1.stats.resends} resent, send ${v1.stats.sendMs} ms + confirm ${v1.stats.confirmMs} ms, ${v1.stats.retries429} send(s) retried on 429 after ${v1.stats.retryWaitMs} ms of waits)` : '';
   console.log(`    bytes ${proof.proofBytes.length.toLocaleString()}  chunks ${chunks}${v1Note}  path ${LEGACY ? 'legacy PDA' : 'L2 keypair'}  phases ${NO_MERGE ? 'split' : 'merged where allowed'}  pacing ${v1 ? `v1 ${V1_WAVE}/${V1_WAVE_DELAY}ms` : PACING_NAME}`);
   console.log(`    prove ${proof.provingMs} ms | ${stages.map((s) => `${s.name} ${s.ms} ms`).join(' | ')} | STARK pipeline ${totalMs} ms | prove + pipeline ${proof.provingMs + totalMs} ms`);
   console.log(`    verify tx ${result.verifySignatures.join(', ')}`);
   console.log(`    slot ${tx?.slot ?? '?'}  verifier ${success ? 'success' : 'NO SUCCESS LINE'}  ${cu}`);
   return {
-    totalMs, stages, success, sig: result.signature, slot: tx?.slot,
+    totalMs, startEpochMs, stopEpochMs, stages, success, sig: result.signature, slot: tx?.slot,
     verifySignatures: result.verifySignatures, cu, chunks,
     v1: v1 ? { chunkSize: v1.chunkSize, ...v1.stats } : null,
   };
@@ -288,6 +321,13 @@ async function main(): Promise<void> {
   const proofs = await proveAll();
   for (const p of proofs) console.log(`  proved           ${p.label}: ${p.proofBytes.length.toLocaleString()} B in ${p.provingMs} ms (Node, shipped blob)`);
   if (DRY) {
+    // The keys of a real sample, built from the proof above and an empty pipeline result: the shape only, no figure.
+    const shape: TimeResult = {
+      totalMs: 0, startEpochMs: 0, stopEpochMs: 0, stages: [], success: false, sig: '', slot: undefined,
+      verifySignatures: [], cu: '', chunks: 0, v1: null,
+    };
+    console.log(`  epoch clock      ${EPOCH_CLOCK}`);
+    console.log(`  sample fields    ${Object.keys(buildSample(proofs[0]!, 1, shape)).join(', ')}`);
     console.log('\n  --dry-run: nothing was submitted.');
     return;
   }
@@ -315,12 +355,7 @@ async function main(): Promise<void> {
       const r = await timeOne(connection, payer, programId, p, run);
       (totals[p.label] ??= []).push(p.provingMs + r.totalMs);
       if (!r.success) console.error(`    FAIL — the verifier never logged success for ${p.label}`);
-      samples.push({
-        circuit: cid, label: p.label, run, bytes: p.proofBytes.length, chunks: r.chunks,
-        prove_ms: p.provingMs, pipeline_ms: r.totalMs, total_ms: p.provingMs + r.totalMs,
-        stages: Object.fromEntries(r.stages.map((s) => [s.name, s.ms])),
-        verify_signatures: r.verifySignatures, slot: r.slot ?? null, success: r.success, cu: r.cu, v1: r.v1,
-      });
+      samples.push(buildSample(p, run, r));
     }
   }
   const after = await connection.getBalance(payer.publicKey);
@@ -341,6 +376,7 @@ async function main(): Promise<void> {
       phases: NO_MERGE ? 'split' : 'merged where allowed',
       chunks: V1 ? { kind: 'tx v1', chunk: V1_CHUNK, wave: V1_WAVE, wave_delay_ms: V1_WAVE_DELAY } : { kind: 'legacy', pacing: PACING_NAME },
       runs: RUNS,
+      epoch_clock: EPOCH_CLOCK,
       prover_state: WARMUP_PROOFS > 0
         ? `warm: ${WARMUP_PROOFS} discarded proof(s) per circuit before the first timed proof`
         : 'cold start included: the first timed proof of the first circuit is the first wasm call of the process',
