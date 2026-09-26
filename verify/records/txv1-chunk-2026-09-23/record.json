@@ -1,0 +1,67 @@
+{
+ "note": "Recorded read-only from the public devnet endpoint on 2026-09-23 (no key). One write_proof_chunk transaction of version 1, uploaded by the fee payer of withdrawal run 1 (run-20260923T042841Z). Trimmed to the fields trimForFixture keeps, plus version.",
+ "source": {
+  "spend": "3z6yNRoWpPMwGq7DopbcXwtxn9X6N98ex3H4FG4M1RrnTPkeTwSNmmKdXTocQa6NCkkASJA2DVM4rFtwhawEGX8J",
+  "spend_version": "legacy",
+  "payer_history_len": 26
+ },
+ "signature": "4bbX4ZfFEadwCcGoBeGzCdp7YP3SWLjSCjhN2qorRwL3dZjU2uCqMq7XKfEJGsBZ72SBLEi6g9NmCHpUtmbYkzW5",
+ "version": 1,
+ "under_cap_0": {
+  "error": {
+   "code": -32015,
+   "message": "Transaction version (1) is not supported by the requesting client. Please try the request again with the following configuration parameter: \"maxSupportedTransactionVersion\": 1"
+  }
+ },
+ "result": {
+  "slot": 502772672,
+  "version": 1,
+  "meta": {
+   "err": null,
+   "loadedAddresses": {
+    "readonly": [],
+    "writable": []
+   },
+   "logMessages": [],
+   "innerInstructions": []
+  },
+  "transaction": {
+   "message": {
+    "header": {
+     "numReadonlySignedAccounts": 0,
+     "numReadonlyUnsignedAccounts": 1,
+     "numRequiredSignatures": 1
+    },
+    "accountKeys": [
+     "7Cm7kAaYkBW6ByuKn3xKWyQfWJD43rc7Cu7MUD2iHb2s",
+     "DBkza5hpmpXK3YR1gEoow2aiEy6cMaw5Q6tSe1U5ws3M",
+     "DGY37k3Jt7cbrfNa9rxyLZVcFB7S7A2NqtVpkh9fWQvs"
+    ],
+    "instructions": [
+     {
+      "programIdIndex": 2,
+      "accounts": [
+       1,
+       0
+      ],
+      "data": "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"
+     }
+    ]
+   }
+  }
+ },
+ "expect": {
+  "accountKeys": 3,
+  "programIdIndexOfChunk": 2,
+  "chunkOffset": 76800,
+  "chunkLength": 2605,
+  "dataBytes": 2621
+ },
+ "message_fields": [
+  "accountKeys",
+  "header",
+  "instructions",
+  "recentBlockhash",
+  "transactionConfig"
+ ]
+}
