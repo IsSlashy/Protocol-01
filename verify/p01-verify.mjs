@@ -208,17 +208,30 @@
  *                                                      root age at n insertions
  *   node verify/p01-verify.mjs ... --since-slot <slot>  fail unless a v4 spend
  *                                                      AFTER that slot was read
+ *   node verify/p01-verify.mjs ... --rpc-env <VAR>     the RPC URL from that
+ *                                                      variable, never on argv
+ *   node verify/p01-verify.mjs ... --min-interval-ms <n>  pacing (default 120)
+ *   node verify/p01-verify.mjs ... --report-json <file>   verdicts, classes,
+ *                                                      measures, RPC counters and
+ *                                                      the --since-slot gate
+ *
+ * Every run ends with one `rpc counters:` line: per method, the calls, HTTP
+ * 429s, JSON-RPC rate limits, network errors, backoff time and highest attempt.
  *
  * Exit code 0 = every probe passed (under --self-test: every control held).
  * 1 = a linkage survived (under --self-test: a control broke). 2 = the tool
  * itself failed — config error, unknown pool, replay miss, network dead.
+ * A failed --since-slot gate also exits 1; the report JSON's `since_slot`
+ * says which of the two it was.
  */
 
 import { createHash } from 'node:crypto';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+
+import { countingStats, formatCounters, isRateLimitError, makeRpc, redactUrls, resolveRpcUrl } from './lib/rpc.mjs';
 
 const DEFAULT_RPC = 'https://api.devnet.solana.com';
 const ZK_SHIELDED = 'GbVM5yvetrSD194Hnn1BXnR56F8ZWNKnij7DoVP9j27c';
@@ -427,67 +440,22 @@ function eventDiscriminator(name) {
   return sha256(Buffer.from(`event:${name}`, 'utf8')).subarray(0, 8);
 }
 
-const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-
 /**
- * Throttled JSON-RPC. The public devnet endpoint rate-limits hard, and it
- * signals it two different ways: HTTP 429, and a JSON-RPC error with code
- * -32429 or a "Too many requests" message. Both are retried; anything else is a
- * real error and is raised, because a verification tool that swallows a failed
- * read and calls it a clean result is worse than none.
+ * Throttled JSON-RPC: `makeRpc` in ./lib/rpc.mjs, shared with p01-crowd.mjs.
+ * The public devnet endpoint rate-limits hard, and it signals it two different
+ * ways: HTTP 429, and a JSON-RPC error with code -32429 or a "Too many
+ * requests" / "rate limited" message. Both are retried; anything else is a real
+ * error and is raised, because a verification tool that swallows a failed read
+ * and calls it a clean result is worse than none.
+ *
+ * [2026-09-23] Moved out of this file, with two changes. It used to treat any
+ * message matching /rate/i as a rate limit (so "separate" was retried seven
+ * times); it now matches only the four signals above. And it counts, per
+ * method, the calls, the 429s, the JSON-RPC rate limits, the network errors,
+ * the backoff time and the highest attempt: `formatCounters` prints them on one
+ * line at the end of every run, live and replay, and `--report-json` writes
+ * them, so a slow read is visible as waiting on the endpoint.
  */
-function makeRpc(url, { minIntervalMs = 120 } = {}) {
-  let id = 0;
-  let last = 0;
-  let calls = 0;
-  const rpc = async function rpc(method, params) {
-    for (let attempt = 0; attempt < 7; attempt++) {
-      const wait = last + minIntervalMs - Date.now();
-      if (wait > 0) await sleep(wait);
-      last = Date.now();
-      calls += 1;
-
-      let res;
-      try {
-        res = await fetch(url, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ jsonrpc: '2.0', id: ++id, method, params }),
-        });
-      } catch (e) {
-        await sleep(500 * 2 ** attempt);
-        continue;
-      }
-      if (res.status === 429) {
-        await sleep(700 * 2 ** attempt);
-        continue;
-      }
-      const text = await res.text();
-      let json;
-      try {
-        json = JSON.parse(text);
-      } catch {
-        await sleep(700 * 2 ** attempt);
-        continue;
-      }
-      if (json.error) {
-        const msg = String(json.error.message ?? '');
-        if (json.error.code === -32429 || /too many requests|rate/i.test(msg)) {
-          await sleep(700 * 2 ** attempt);
-          continue;
-        }
-        throw new Error(`${method}: ${JSON.stringify(json.error)}`);
-      }
-      return json.result;
-    }
-    throw new Error(
-      `${method}: still rate limited after 7 attempts. Public devnet is throttling; ` +
-        'pass --rpc with your own endpoint for a complete read.',
-    );
-  };
-  rpc.calls = () => calls;
-  return rpc;
-}
 
 // ---------------------------------------------------------------------------
 // Fixture record / replay
@@ -530,6 +498,10 @@ function trimForFixture(method, result) {
     const msg = result.transaction.message;
     return {
       slot: result.slot,
+      // [2026-09-23] Kept: 'legacy', 0 or 1. The proof chunks are version-1
+      // transactions today, and a record that dropped the version could not
+      // show which cap a replay needs (see makeReplayRpc).
+      ...(result.version !== undefined ? { version: result.version } : {}),
       meta: result.meta
         ? {
             err: result.meta.err ?? null,
@@ -607,6 +579,7 @@ function wrapRecorder(rpc, store) {
     return structuredClone(trimmed);
   };
   wrapped.calls = rpc.calls;
+  wrapped.stats = rpc.stats;
   return wrapped;
 }
 
@@ -627,10 +600,14 @@ function makeReplayRpc(dir) {
   const map = new Map();
   for (const c of raw.calls) map.set(callKey(c.method, c.params), c.result);
   let calls = 0;
+  const counters = countingStats();
   const rpc = async (method, params) => {
     calls += 1;
+    counters.count(method);
     const key = callKey(method, params);
     if (!map.has(key)) {
+      const lower = lowerCapAnswer(raw.calls, method, params);
+      if (lower) return structuredClone(lower.result);
       const near = raw.calls
         .filter((c) => c.method === method)
         .slice(0, 4)
@@ -650,7 +627,41 @@ function makeReplayRpc(dir) {
     return structuredClone(map.get(key));
   };
   rpc.calls = () => calls;
+  rpc.stats = counters.stats;
   return rpc;
+}
+
+/**
+ * [2026-09-23] ONE-WAY CAP COMPATIBILITY, and the only miss a replay answers.
+ *
+ * `getTx` asks for `maxSupportedTransactionVersion: 1` since 2026-09-23 (the
+ * proof chunks are version-1 transactions); every fixture recorded before holds
+ * cap-0 requests. A record holds RESULTS only, and a transaction readable under
+ * cap M' is returned identically under any higher cap, so a getTransaction miss
+ * at cap M may be answered by the record with the same signature and the same
+ * other params at the highest cap M' < M. Never from a HIGHER cap: a result
+ * recorded at cap 1 may be a version-1 transaction, which a cap-0 request is
+ * refused (-32015). Every other miss stays a hard stop. Controls: the "replay ·"
+ * cases in `selfTestReads`.
+ */
+function lowerCapAnswer(calls, method, params) {
+  if (method !== 'getTransaction' || !Array.isArray(params) || params.length !== 2) return null;
+  const [sig, cfg] = params;
+  const cap = cfg?.maxSupportedTransactionVersion;
+  if (!Number.isInteger(cap)) return null;
+  const { maxSupportedTransactionVersion: _drop, ...rest } = cfg;
+  const restKey = canon(rest);
+  let best = null;
+  for (const c of calls) {
+    if (c.method !== 'getTransaction' || !Array.isArray(c.params) || c.params.length !== 2) continue;
+    if (c.params[0] !== sig) continue;
+    const rc = c.params[1]?.maxSupportedTransactionVersion;
+    if (!Number.isInteger(rc) || rc >= cap) continue;
+    const { maxSupportedTransactionVersion: _d, ...rrest } = c.params[1];
+    if (canon(rrest) !== restKey) continue;
+    if (!best || rc > best.cap) best = { cap: rc, result: c.result };
+  }
+  return best;
 }
 
 /**
@@ -765,11 +776,28 @@ function decodeLeafInserted(logs) {
   return out;
 }
 
+/**
+ * [2026-09-23] Cap 1, not 0. Every proof chunk the current client uploads is a
+ * VERSION-1 transaction, and under cap 0 the RPC refuses it with -32015, so
+ * every live run on the bench's spends exited 2. Older fixtures hold cap-0
+ * records; `makeReplayRpc` answers them (see `lowerCapAnswer`).
+ *
+ * An RPC error is never turned into `null` here: `null` is what the RPC says
+ * about a transaction it does not have, an error is a read that failed, and the
+ * callers treat the two differently. The error names the signature.
+ */
 async function getTx(rpc, signature) {
-  return rpc('getTransaction', [
-    signature,
-    { maxSupportedTransactionVersion: 0, encoding: 'json', commitment: 'confirmed' },
-  ]);
+  try {
+    return await rpc('getTransaction', [
+      signature,
+      { maxSupportedTransactionVersion: 1, encoding: 'json', commitment: 'confirmed' },
+    ]);
+  } catch (e) {
+    const err = new Error(`${e.message} [getTransaction ${signature}]`, { cause: e });
+    if (e.rpcError) err.rpcError = e.rpcError;
+    if (e.exhausted) err.exhausted = e.exhausted;
+    throw err;
+  }
 }
 
 function accountKeysOf(tx) {
@@ -821,7 +849,7 @@ async function scanProofChunks(rpc, payer, target, { maxTx = 200, onProgress } =
   const requested = Math.min(1000, maxTx + 1);
   const sigs = await rpc('getSignaturesForAddress', [payer, { limit: requested }]);
   if (!sigs?.length) {
-    return { scanned: 0, available: 0, chunkCount: 0, bytesSeen: 0, hit: null, complete: false };
+    return { scanned: 0, available: 0, chunkCount: 0, bytesSeen: 0, hit: null, complete: false, unread: 0 };
   }
   const moreMayExist = sigs.length >= requested;
 
@@ -838,6 +866,11 @@ async function scanProofChunks(rpc, payer, target, { maxTx = 200, onProgress } =
   // Pinned by fixtures/v4-synthetic-errored, the only fixture whose payer
   // history carries errored entries.
   let errored = 0;
+  // [2026-09-23] A transaction the RPC answered null for is UNREAD. It used to
+  // be skipped like an errored one and still counted toward completeness, so a
+  // history with a hole in it could come back complete and P3 PASS. Pinned by
+  // "P3 · a null transaction ..." in `selfTestReads`.
+  let unread = 0;
 
   for (const s of sigs) {
     if (scanned >= maxTx) break;
@@ -848,7 +881,10 @@ async function scanProofChunks(rpc, payer, target, { maxTx = 200, onProgress } =
     const tx = await getTx(rpc, s.signature);
     scanned += 1;
     onProgress?.(scanned, sigs.length);
-    if (!tx) continue;
+    if (!tx) {
+      unread += 1;
+      continue;
+    }
     const keys = accountKeysOf(tx);
     for (const ix of tx.transaction.message.instructions) {
       if (keys[ix.programIdIndex] !== STARK_VERIFIER) continue;
@@ -874,6 +910,7 @@ async function scanProofChunks(rpc, payer, target, { maxTx = 200, onProgress } =
               bytesSeen,
               hit: { signature: s.signature, proofOffset: offset + i },
               complete: true,
+              unread,
             };
           }
         }
@@ -888,8 +925,10 @@ async function scanProofChunks(rpc, payer, target, { maxTx = 200, onProgress } =
     bytesSeen,
     hit: null,
     // Complete only when every entry in the payer's history was accounted for —
-    // scanned or skipped as errored — AND the RPC did not signal more pages.
-    complete: scanned + errored >= sigs.length && !moreMayExist,
+    // scanned or skipped as errored — AND the RPC did not signal more pages,
+    // AND every scanned transaction was actually read.
+    complete: scanned + errored >= sigs.length && !moreMayExist && unread === 0,
+    unread,
   };
 }
 
@@ -1619,6 +1658,16 @@ async function verifySpend(rpc, signature, opts = {}) {
           `INCONCLUSIVE, reported as a failure on purpose: no write_proof_chunk transactions were ` +
             `reachable (${coverage}). An unread channel is not a clean one. Re-run with --rpc ` +
             `pointing at an archival endpoint before believing this one.`,
+        ),
+      );
+    } else if (!proof.complete && proof.unread > 0) {
+      results.push(
+        probe(
+          'P3',
+          'uploaded proof bytes do not carry the commitment',
+          false,
+          `INCONCLUSIVE: ${proof.unread} of the payer's transactions came back null (unread), so the ` +
+            `scan did not read the whole upload (${coverage}). Re-run against an archival RPC.`,
         ),
       );
     } else if (!proof.complete) {
@@ -4359,6 +4408,348 @@ function selfTestChannelDecoders() {
   })();
 }
 
+/**
+ * [2026-09-23] THE READ CONTROL (offline): version-1 transactions, replay
+ * compatibility, the rate-limit counters, and a null transaction in P3's scan.
+ *
+ * 🚨 WHY IT EXISTS. On the morning of 2026-09-23 every p01-verify run on a live
+ * v4 spend exited 2: the proof chunks are uploaded as VERSION-1 transactions,
+ * and `getTx` asked for `maxSupportedTransactionVersion: 0`, which the RPC
+ * answers with error -32015. No fixture could see it (every committed fixture
+ * predates version-1 uploads), so every CI step stayed green while the tool
+ * could read nothing the bench produced. The v1 chunk used here is a real one,
+ * recorded read-only in verify/records/txv1-chunk-2026-09-23/.
+ *
+ * Runs on every --self-test, like the offset and channel controls: no chain,
+ * no fixture of its own, and a few child processes of this file (the exit-2
+ * path, the --since-slot report, the --rpc-env and --min-interval-ms wiring),
+ * each with fetch replaced before the tool loads, so none reaches a network.
+ */
+async function selfTestReads() {
+  console.log('\n  ── READ CONTROL (offline) ────────────────────────────────');
+  let broken = 0;
+  const check = (label, actual, want) => {
+    if (actual === want) console.log(`   ok    ${label}: ${actual}`);
+    else {
+      broken += 1;
+      console.log(`   FAIL  ${label}: got ${actual}, want ${want}`);
+    }
+  };
+  const attempt = async (label, fn) => {
+    try {
+      await fn();
+    } catch (e) {
+      broken += 1;
+      console.log(`   FAIL  ${label}: threw ${String(e?.message ?? e).split('\n')[0].slice(0, 160)}`);
+    }
+  };
+  const here = dirname(fileURLToPath(import.meta.url));
+  const record = JSON.parse(readFileSync(join(here, 'records', 'txv1-chunk-2026-09-23', 'record.json'), 'utf8'));
+  const SIG = record.signature;
+  const PAYER = record.result.transaction.message.accountKeys[0];
+  const capOf = (params) => params?.[1]?.maxSupportedTransactionVersion;
+  // A fake RPC that behaves like devnet for this one transaction: -32015 under
+  // a cap below its version, the recorded result at or above it.
+  const v1Rpc = async (method, params) => {
+    if (method === 'getSignaturesForAddress' && params[0] === PAYER) return [{ signature: SIG, err: null }];
+    if (method === 'getTransaction' && params[0] === SIG) {
+      const cap = capOf(params);
+      if (!Number.isInteger(cap) || cap < record.version) {
+        throw new Error(`getTransaction: ${JSON.stringify(record.under_cap_0.error)}`);
+      }
+      return structuredClone(record.result);
+    }
+    throw new Error(`unexpected ${method}`);
+  };
+
+  // ── 1. a version-1 chunk is read, and parsed like any other ──────────────
+  await attempt('v1 · getTx reads the recorded version-1 chunk', async () => {
+    const tx = await getTx(v1Rpc, SIG);
+    check('v1 · getTx returns the version-1 transaction', tx?.version, record.version);
+    check('v1 · accountKeysOf gives its keys', accountKeysOf(tx).length, record.expect.accountKeys);
+    const all = await scanProofChunks(v1Rpc, PAYER, null, { maxTx: 200 });
+    check('v1 · the write_proof_chunk parse finds one chunk', all.chunkCount, 1);
+    check('v1 · and reads the recorded length', all.bytesSeen, record.expect.chunkLength);
+    check('v1 · and calls a one-transaction history complete', all.complete, true);
+    // The recorded OFFSET, read through the same parse: aim the scan at the
+    // chunk's leading 8 bytes and it must report a hit at offset + 0.
+    const ix = tx.transaction.message.instructions[0];
+    const target = b58decode(ix.data).readBigUInt64LE(16);
+    const hit = await scanProofChunks(v1Rpc, PAYER, target, { maxTx: 200 });
+    check('v1 · and reads the recorded offset', hit.hit?.proofOffset, record.expect.chunkOffset);
+  });
+  await attempt('v1 · the recorded answer under cap 0 is -32015', async () => {
+    check('v1 · the record keeps the cap-0 refusal', record.under_cap_0.error.code, -32015);
+  });
+
+  // ── 1b. a recording keeps the version; a failed read names its signature ─
+  //
+  // The replay rule in makeReplayRpc and the version-1 recording both depend on
+  // trimForFixture keeping `version`, and nothing above goes through the trim.
+  // Version 0 is checked too: a truthiness test would drop it silently.
+  await attempt('trim · trimForFixture keeps result.version', async () => {
+    const as = (version) => trimForFixture('getTransaction', { ...structuredClone(record.result), version });
+    check('trim · a version-1 result keeps version 1', as(1)?.version, 1);
+    check('trim · a version-0 result keeps version 0', as(0)?.version, 0);
+    check('trim · a legacy result keeps "legacy"', as('legacy')?.version, 'legacy');
+  });
+  // A failed getTransaction must be raised, never turned into null, and must
+  // name the signature it was reading: in a walk of ~150 chunk transactions an
+  // error without it points at nothing.
+  await attempt('getTx · a failed read names its signature', async () => {
+    const rpcError = { code: -32603, message: 'Internal error' };
+    const failing = async () => {
+      const e = new Error(`getTransaction: ${JSON.stringify(rpcError)}`);
+      e.rpcError = rpcError;
+      throw e;
+    };
+    let caught = null;
+    let value;
+    try {
+      value = await getTx(failing, SIG);
+    } catch (e) {
+      caught = e;
+    }
+    check('getTx · an RPC error is raised, not returned as a value', caught !== null && value === undefined, true);
+    check('getTx · the error names its signature', String(caught?.message).includes(`[getTransaction ${SIG}]`), true);
+    check('getTx · and keeps the RPC error object', caught?.rpcError?.code, -32603);
+  });
+
+  // ── 2. replay: one-way compatibility between caps ────────────────────────
+  const tmp = mkdtempSync(join(tmpdir(), 'p01-verify-reads-'));
+  try {
+    const fixture = (name, calls) => {
+      const dir = join(tmp, name);
+      mkdirSync(dir, { recursive: true });
+      writeFileSync(join(dir, 'rpc.json'), JSON.stringify({ calls }));
+      return makeReplayRpc(dir);
+    };
+    const txParams = (cap) => [SIG, { maxSupportedTransactionVersion: cap, encoding: 'json', commitment: 'confirmed' }];
+    const missed = async (rpc, method, params) => {
+      try {
+        await rpc(method, params);
+        return false;
+      } catch (e) {
+        return /replay miss/.test(e.message);
+      }
+    };
+    const legacy = { slot: 7, meta: null, transaction: { message: { header: null, accountKeys: ['A'], instructions: [] } } };
+    await attempt('replay · a cap-1 request is served from a cap-0 record', async () => {
+      const r0 = fixture('cap0', [{ method: 'getTransaction', params: txParams(0), result: legacy }]);
+      check('replay · a cap-1 request is served from a cap-0 record', (await r0('getTransaction', txParams(1)))?.slot, 7);
+    });
+    await attempt('replay · never from a higher cap', async () => {
+      const r1 = fixture('cap1', [{ method: 'getTransaction', params: txParams(1), result: legacy }]);
+      check('replay · a cap-0 request with only a cap-1 record misses', await missed(r1, 'getTransaction', txParams(0)), true);
+    });
+    await attempt('replay · other params must match', async () => {
+      const r0 = fixture('cap0-other', [{ method: 'getTransaction', params: txParams(0), result: legacy }]);
+      const other = [SIG, { maxSupportedTransactionVersion: 1, encoding: 'base64', commitment: 'confirmed' }];
+      check('replay · a lower-cap record with another encoding misses', await missed(r0, 'getTransaction', other), true);
+      const rs = fixture('sigs', [{ method: 'getSignaturesForAddress', params: [PAYER, { limit: 201 }], result: [] }]);
+      check('replay · getSignaturesForAddress with other params misses', await missed(rs, 'getSignaturesForAddress', [PAYER, { limit: 100 }]), true);
+    });
+
+    // ── 3. a null transaction inside P3's scan is unread, never clean ──────
+    //
+    // The synthetic clean spend again, copied, with ONE payer transaction (the
+    // funding one, not a chunk) answered null. Its chunk is still read, so
+    // before 2026-09-23 the scan called the history complete and P3 PASSED on
+    // a history it had not read in full.
+    await attempt('P3 · a null transaction in the payer history is unread', async () => {
+      const src = join(here, 'fixtures', 'v4-synthetic');
+      const manifest = JSON.parse(readFileSync(join(src, 'manifest.json'), 'utf8'));
+      const rpcJson = JSON.parse(readFileSync(join(src, 'rpc.json'), 'utf8'));
+      const sigs = rpcJson.calls.find((c) => c.method === 'getSignaturesForAddress').result;
+      const nulled = sigs[sigs.length - 1].signature;
+      for (const c of rpcJson.calls) if (c.method === 'getTransaction' && c.params[0] === nulled) c.result = null;
+      const dir = join(tmp, 'v4-synthetic-null');
+      mkdirSync(dir, { recursive: true });
+      writeFileSync(join(dir, 'rpc.json'), JSON.stringify(rpcJson));
+      if (manifest.pools) registerPools(manifest.pools, 'the read control');
+      const replay = makeReplayRpc(dir);
+      const payer = rpcJson.calls.find((c) => c.method === 'getSignaturesForAddress').params[0];
+      const scan = await scanProofChunks(replay, payer, null, { maxTx: 200 });
+      check('P3 · the scan still read the chunk', scan.chunkCount, 1);
+      check('P3 · a null transaction makes the scan incomplete', scan.complete, false);
+      const report = await verifySpend(replay, manifest.spend, { maxChunkTx: 200, depositLimit: 400 });
+      const p3 = report.results.find((r) => r.id === 'P3');
+      check('P3 · reports INCONCLUSIVE, never PASS', p3 && !p3.passed && isInconclusive(p3), true);
+    });
+  } finally {
+    rmSync(tmp, { recursive: true, force: true });
+  }
+
+  // ── 4. counters: HTTP 429 twice then OK ──────────────────────────────────
+  await attempt('counters · 429 twice then OK', async () => {
+    let n = 0;
+    const fetchImpl = async () => {
+      n += 1;
+      if (n <= 2) return new Response('', { status: 429 });
+      return new Response(JSON.stringify({ jsonrpc: '2.0', id: n, result: { ok: true } }), { status: 200 });
+    };
+    const slept = [];
+    const rpc = makeRpc('http://127.0.0.1:9/', { minIntervalMs: 0, fetchImpl, sleepImpl: async (ms) => { slept.push(ms); } });
+    // The global is swapped too, so a client that ignored `fetchImpl` would
+    // still meet the same two refusals rather than the network.
+    const realFetch = globalThis.fetch;
+    globalThis.fetch = fetchImpl;
+    let res;
+    try {
+      res = await rpc('getAccountInfo', ['X', { encoding: 'base64' }]);
+    } finally {
+      globalThis.fetch = realFetch;
+    }
+    check('counters · the call still answers', res?.ok, true);
+    const s = rpc.stats().getAccountInfo;
+    check('counters · http429 counts both refusals', s?.http429, 2);
+    check('counters · backoffMs is recorded', s?.backoffMs > 0, true);
+    check('counters · maxAttempt is the third', s?.maxAttempt, 3);
+    const doc = reportJson({ reports: [], spend: 'X', rpcStats: rpc.stats(), exit: 0 });
+    const file = join(tmpdir(), `p01-verify-report-${process.pid}-${Date.now()}.json`);
+    try {
+      writeFileSync(file, JSON.stringify(doc));
+      const back = JSON.parse(readFileSync(file, 'utf8'));
+      check('counters · http429 is in the report JSON', back.rpc?.getAccountInfo?.http429, 2);
+      check('counters · backoffMs is in the report JSON', back.rpc?.getAccountInfo?.backoffMs > 0, true);
+    } finally {
+      rmSync(file, { force: true });
+    }
+  });
+  await attempt('counters · only a rate limit is retried', async () => {
+    check('rate limit · "too many requests"', isRateLimitError(200, { code: -32000, message: 'Too many requests for a specific RPC call' }), true);
+    check('rate limit · "rate limited"', isRateLimitError(200, { code: -32000, message: 'rate limited' }), true);
+    check('rate limit · -32429', isRateLimitError(200, { code: -32429, message: '' }), true);
+    check('rate limit · HTTP 429', isRateLimitError(429, null), true);
+    check('rate limit · a message merely containing "rate" is NOT one', isRateLimitError(200, { code: -32602, message: 'invalid parameter: separate' }), false);
+    check('rate limit · -32015 is NOT one', isRateLimitError(200, record.under_cap_0.error), false);
+  });
+
+  // ── 5. seven 429s: exit 2, with the counters printed ─────────────────────
+  //
+  // A child of this file, with fetch answering 429 and the timers made
+  // immediate by a preload, so the seven backoffs cost nothing.
+  await attempt('counters · 429 seven times exits 2 with counters', async () => {
+    const { spawnSync } = await import('node:child_process');
+    const preload =
+      'data:text/javascript,globalThis.fetch=async()=>new Response("",{status:429});' +
+      'globalThis.setTimeout=(f)=>{queueMicrotask(f);return 0;};';
+    const out = spawnSync(
+      process.execPath,
+      ['--import', preload, fileURLToPath(import.meta.url), '--spend', SIG, '--wallet', PAYER, '--rpc', 'http://127.0.0.1:9/'],
+      { encoding: 'utf8', timeout: 60_000 },
+    );
+    const text = `${out.stdout}${out.stderr}`;
+    check('counters · seven 429s exit 2', out.status, 2);
+    check('counters · and print the counters line', /rpc counters: .*getTransaction calls=7 http429=7/.test(text), true);
+  });
+
+  // ── 6. the --since-slot gate is in the report JSON ───────────────────────
+  //
+  // A failed gate exits 1, the same code as a run whose verdicts name a
+  // wallet. A harness that reads only the exit code and the verdicts records a
+  // spend whose probes all PASS but which predates the run as an ordinary
+  // exit 1: the warning next to a green the gate exists to stop. So the report
+  // carries the gate itself. Two children of this file replay the committed
+  // v4-stale-root fixture (its spend is at slot 1000), read-only.
+  await attempt('since-slot · the report JSON carries the gate', async () => {
+    check('since-slot · not asked: since_slot is null', reportJson({ reports: [], spend: 'X', rpcStats: {}, exit: 0 }).since_slot, null);
+    const { spawnSync } = await import('node:child_process');
+    const dir = mkdtempSync(join(tmpdir(), 'p01-verify-gate-'));
+    try {
+      const gate = (slot) => {
+        const file = join(dir, `gate-${slot}.json`);
+        const out = spawnSync(
+          process.execPath,
+          [fileURLToPath(import.meta.url), '--replay', join(here, 'fixtures', 'v4-stale-root'), '--since-slot', String(slot), '--report-json', file],
+          { encoding: 'utf8', timeout: 60_000 },
+        );
+        return { code: out.status, doc: JSON.parse(readFileSync(file, 'utf8')) };
+      };
+      const failed = gate(1000);
+      check('since-slot · a failed gate exits 1', failed.code, 1);
+      check('since-slot · a failed gate is in the report', JSON.stringify(failed.doc.since_slot), JSON.stringify({ slot: 1000, newer: 0, total: 1, passed: false }));
+      const passed = gate(999);
+      check('since-slot · a passed gate is in the report', JSON.stringify(passed.doc.since_slot), JSON.stringify({ slot: 999, newer: 1, total: 1, passed: true }));
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  // ── 7. --rpc-env and --min-interval-ms reach the client ──────────────────
+  //
+  // scripts/bench/probes.mts calls this tool with --rpc-env and
+  // --min-interval-ms only. If main() stopped reading either, every probe read
+  // would go to the public fallback endpoint (another rate limit than the one
+  // the method states), or be paced at the 120 ms default, and no other
+  // control would notice. A child of this file runs with a preload that
+  // replaces fetch (every answer is HTTP 429, so the client makes its seven
+  // attempts) and setTimeout (it records each requested delay, then fires at
+  // once). The preload writes what it saw to a file, never to the console, so
+  // the child's own output can be checked for the fake key.
+  await attempt('rpc-env · the URL comes from the variable, paced as asked', async () => {
+    const { spawnSync } = await import('node:child_process');
+    const dir = mkdtempSync(join(tmpdir(), 'p01-verify-rpcenv-'));
+    try {
+      const seenFile = join(dir, 'seen.jsonl');
+      const preload = join(dir, 'preload.mjs');
+      writeFileSync(
+        preload,
+        [
+          "import { appendFileSync } from 'node:fs';",
+          'const out = process.env.P01_SELFTEST_SEEN;',
+          'const note = (o) => appendFileSync(out, JSON.stringify(o) + "\\n");',
+          "globalThis.fetch = async (url) => { note({ url: String(url) }); return new Response('', { status: 429 }); };",
+          'globalThis.setTimeout = (f, ms) => { note({ sleep: ms }); queueMicrotask(f); return 0; };',
+          '',
+        ].join('\n'),
+      );
+      const FAKE_KEY = 'NOTAREALKEY0123';
+      const VAR = 'P01_SELFTEST_RPC_URL';
+      const url = `https://rpc.selftest.invalid/?api-key=${FAKE_KEY}`;
+      const MIN = 250;
+      const out = spawnSync(
+        process.execPath,
+        [
+          '--import', pathToFileURL(preload).href, fileURLToPath(import.meta.url),
+          '--spend', SIG, '--wallet', PAYER, '--rpc-env', VAR, '--min-interval-ms', String(MIN),
+        ],
+        { encoding: 'utf8', timeout: 60_000, env: { ...process.env, [VAR]: url, P01_SELFTEST_SEEN: seenFile } },
+      );
+      const text = `${out.stdout}${out.stderr}`;
+      const seen = readFileSync(seenFile, 'utf8').trim().split('\n').filter(Boolean).map((l) => JSON.parse(l));
+      const urls = seen.filter((o) => 'url' in o).map((o) => o.url);
+      // Backoffs are 700 ms x 2^attempt; every other requested delay is pacing.
+      const backoffs = new Set(Array.from({ length: 7 }, (_, i) => 700 * 2 ** i));
+      const pacing = seen.filter((o) => 'sleep' in o && !backoffs.has(o.sleep)).map((o) => o.sleep);
+      check('rpc-env · the child still exits 2 on seven 429s', out.status, 2);
+      check('rpc-env · fetch was called seven times', urls.length, 7);
+      check('rpc-env · every request went to the URL in the variable', urls.length > 0 && urls.every((u) => u === url), true);
+      check('rpc-env · none went to the public fallback', urls.some((u) => u.startsWith(DEFAULT_RPC)), false);
+      // Six paced gaps (attempts 2 to 7). Each asks for the interval minus the
+      // few ms the fake fetch took, so it lies in (0.6 x MIN, MIN]; the 120 ms
+      // default cannot reach 150.
+      check('rpc-env · six paced gaps were requested', pacing.length, 6);
+      check(
+        `rpc-env · each gap follows --min-interval-ms ${MIN}`,
+        pacing.length > 0 && pacing.every((ms) => ms > MIN * 0.6 && ms <= MIN),
+        true,
+      );
+      check('rpc-env · the key never prints', text.includes(FAKE_KEY), false);
+      check('rpc-env · nor the URL', text.includes('rpc.selftest.invalid/?'), false);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  console.log(
+    broken === 0
+      ? '   PASS  version-1 reads, the version trim, read errors, replay caps, counters, null chunks, the --since-slot report and the --rpc-env pacing all answer.'
+      : `   ${broken} read control(s) broken.`,
+  );
+  return broken === 0 ? 0 : 1;
+}
+
 function selfTestOffsets() {
   console.log('\n  ── OFFSET CONTROL (offline) ──────────────────────────────');
   const COMMITMENT = 0xC0FFEE0000000001n;
@@ -4680,8 +5071,70 @@ function selfTestPrintedOutput(reports, printed) {
   return broken === 0 ? 0 : 1;
 }
 
+/**
+ * [2026-09-23] `--report-json <file>`: what a run measured, for a harness to
+ * read instead of parsing the printed text. One spend (the bench passes
+ * --spend) gives { spend, kind, slot, results, rpc, exit }; a --pool run with
+ * several spends also carries `reports`. `verdict` is PASS, FAIL or
+ * INCONCLUSIVE, `class` is the printed third column (`classify`), `rpc` the
+ * per-method counters. An error run writes the same shape with no results.
+ *
+ * `since_slot` is the --since-slot gate: { slot, newer, total, passed }, null
+ * when the gate was not asked for, and newer/total/passed null when it was
+ * asked but the run ended before it (a tool error). A failed gate exits 1 like
+ * a run whose verdicts name a wallet, so a harness has to read it here.
+ */
+function reportJson({ reports, spend = null, rpcStats, exit, error = null, sinceSlot = null }) {
+  const row = (r) => ({
+    id: r.id,
+    verdict: r.passed ? 'PASS' : isInconclusive(r) ? 'INCONCLUSIVE' : 'FAIL',
+    class: classify(r).tag,
+    measure: r.measure ?? null,
+  });
+  const one = reports.length === 1 ? reports[0] : null;
+  return {
+    spend: one?.signature ?? spend,
+    kind: one?.kind ?? null,
+    slot: one?.slot ?? null,
+    results: one ? one.results.map(row) : [],
+    ...(reports.length > 1
+      ? { reports: reports.map((r) => ({ spend: r.signature, kind: r.kind, slot: r.slot, results: r.results.map(row) })) }
+      : {}),
+    since_slot: sinceSlot,
+    rpc: rpcStats ?? {},
+    exit,
+    ...(error ? { error: redactUrls(error) } : {}),
+  };
+}
+
+/** What `finish` needs, filled in by `main` as the run goes. */
+const runState = { rpc: null, reports: [], spend: null, reportFile: null, sinceSlot: null };
+
+/**
+ * Every exit of a run goes through here: the counters on one line (live and
+ * replay), the --report-json file when asked, then the exit code. Exit codes
+ * are unchanged: 0 every probe passed, 1 a linkage survived or a control
+ * broke, 2 the tool itself failed.
+ */
+function finish(code, error = null) {
+  const stats = runState.rpc?.stats?.() ?? {};
+  console.log(`\n  ${formatCounters(stats)}`);
+  if (runState.reportFile) {
+    try {
+      const doc = reportJson({ reports: runState.reports, spend: runState.spend, rpcStats: stats, exit: code, error, sinceSlot: runState.sinceSlot });
+      writeFileSync(runState.reportFile, `${JSON.stringify(doc, null, 2)}\n`);
+    } catch (e) {
+      console.error(`error: --report-json could not be written (${e.message})`);
+      code = 2;
+    }
+  }
+  process.exit(code);
+}
+
 async function main() {
   const selfTest = process.argv.includes('--self-test');
+  runState.reportFile = arg('--report-json', null);
+  runState.spend = arg('--spend', null);
   const recordDir = arg('--record', null);
   const replayDir = arg('--replay', null);
   if (recordDir && replayDir) throw new Error('--record and --replay are mutually exclusive');
@@ -4725,6 +5178,7 @@ async function main() {
   // See the gate below the reports loop: this one is about what the run LOOKED
   // at, not about what any single spend did.
   const sinceSlot = intArg('--since-slot');
+  if (sinceSlot !== null) runState.sinceSlot = { slot: sinceSlot, newer: null, total: null, passed: null };
 
   const opts = {
     maxChunkTx: Number(arg('--max-chunk-tx', '200')),
@@ -4747,6 +5201,10 @@ async function main() {
     // The command line still overrides, so anyone can point it at any address.
     wallet: arg('--wallet', null),
   };
+
+  // [2026-09-23] Pacing between requests. 120 ms stays the default; the bench
+  // passes a slower value on a rate-limited plan.
+  const minIntervalMs = wholeNumberArg('--min-interval-ms', arg('--min-interval-ms', null)) ?? 120;
 
   let rpc;
   let manifest = null;
@@ -4783,11 +5241,18 @@ async function main() {
     // --wallet to get a fixture that can support a P11 pass.
     opts.exhaustiveWalk = manifest.flags?.exhaustiveWalk === true;
     rpc = makeReplayRpc(replayDir);
+    runState.rpc = rpc;
     const sig = arg('--spend', manifest.spend);
     if (!sig) throw new Error(`${replayDir}/manifest.json names no spend`);
     signatures = [sig];
   } else {
-    rpc = makeRpc(arg('--rpc', DEFAULT_RPC));
+    // [2026-09-23] `--rpc-env <VAR>` reads the URL from that variable, so a URL
+    // carrying an API key never sits on a command line a harness logs.
+    rpc = makeRpc(
+      resolveRpcUrl({ rpcEnv: arg('--rpc-env', null), rpc: arg('--rpc', null), fallback: DEFAULT_RPC }),
+      { minIntervalMs },
+    );
+    runState.rpc = rpc;
     if (recordDir) {
       store = { seen: new Map(), calls: [] };
       rpc = wrapRecorder(rpc, store);
@@ -4816,6 +5281,7 @@ async function main() {
   for (const sig of signatures) {
     const report = await verifySpend(rpc, sig, opts);
     reports.push(report);
+    runState.reports = reports;
     const lines = [];
     printed.push(lines);
     const print = console.log;
@@ -4850,6 +5316,7 @@ async function main() {
   // than warning because a warning next to a green is read as a green.
   if (sinceSlot !== null) {
     const gate = sinceSlotVerdict(reports, sinceSlot);
+    runState.sinceSlot = { slot: sinceSlot, newer: gate.newer, total: gate.total, passed: gate.passed };
     if (!gate.passed) {
       console.log(
         `\n  --since-slot ${sinceSlot}: NONE of the ${reports.length} spend(s) examined is a v4\n` +
@@ -4857,7 +5324,7 @@ async function main() {
           '  there. Reported as a failure rather than as a green with a footnote: a probe\n' +
           '  that was never pointed at the new behaviour has not measured it.\n',
       );
-      process.exit(1);
+      finish(1);
     }
     console.log(
       `\n  --since-slot ${sinceSlot}: ${gate.newer} of ${gate.total} spend(s) examined are v4 and newer.`,
@@ -4871,11 +5338,13 @@ async function main() {
     // Same rule as the offset control: no chain, no fixture, runs every time.
     // It is the ONLY place P7's green state is ever exercised.
     const channels = await selfTestChannelDecoders();
+    // Same rule again: version-1 reads, replay caps, counters, null chunks.
+    const reads = await selfTestReads();
     const output = selfTestPrintedOutput(reports, printed);
     const probes = manifest?.expect
       ? selfTestAgainstManifest(reports[0], manifest, replayDir, printed[0])
       : selfTestLive(reports);
-    process.exit(offsets === 0 && channels === 0 && output === 0 && probes === 0 ? 0 : 1);
+    finish(offsets === 0 && channels === 0 && reads === 0 && output === 0 && probes === 0 ? 0 : 1);
   }
 
   const detected = totalFailures - totalInconclusive;
@@ -4903,10 +5372,10 @@ async function main() {
         `  Exit code 1 while anything above is not proven. A class never changes that.\n`,
     );
   }
-  process.exit(totalFailures === 0 ? 0 : 1);
+  finish(totalFailures === 0 ? 0 : 1);
 }
 
 main().catch((e) => {
-  console.error('error:', e.message);
-  process.exit(2);
+  console.error('error:', redactUrls(e.message));
+  finish(2, e.message);
 });
