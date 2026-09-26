@@ -12,9 +12,10 @@
 //!   change to either file changes the calculator's output, and then
 //!   `tests/generated_doc.rs` fails until `docs/SECURITY-LEVELS.md` is
 //!   regenerated.
-//! * **v2, the candidate profiles.** `params.rs` holds profiles Q, R and R-128
-//!   of the v2 design. They are candidates behind the D1 decision gate, not a
-//!   deployed system.
+//! * **v2.** `params.rs` holds profiles Q, R and R-128 in the format
+//!   `v2/compact-v2` implements (WP4). Profile R was decided at the D1 gate;
+//!   none of them is deployed. `tests/v2_format.rs` holds profile R to the
+//!   crate's own compile-time pins.
 //!
 //! # Commands
 //!

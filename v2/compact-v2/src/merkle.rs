@@ -63,16 +63,13 @@ pub fn node_hash<H: Sha256>(left: &[u8; 32], right: &[u8; 32]) -> [u8; 32] {
 /// compare with the cap node the walk ends on. `path` holds the siblings,
 /// starting at the leaf level. The caller passes fixed-length slices from `layout`.
 pub fn verify_to_cap<H: Sha256>(leaf: [u8; 32], index: usize, path: &[u8], cap: &[u8]) -> bool {
-    if !path.len().is_multiple_of(NODE_BYTES) || cap.len() != CAP_NODES * NODE_BYTES {
+    let (siblings, rest) = path.as_chunks::<NODE_BYTES>();
+    if !rest.is_empty() || cap.len() != CAP_NODES * NODE_BYTES {
         return false;
     }
     let mut cur = leaf;
     let mut idx = index;
-    for sib in path.chunks_exact(NODE_BYTES) {
-        let s: &[u8; 32] = match sib.try_into() {
-            Ok(s) => s,
-            Err(_) => return false,
-        };
+    for s in siblings {
         cur = if idx & 1 == 0 { node_hash::<H>(&cur, s) } else { node_hash::<H>(s, &cur) };
         idx >>= 1;
     }
@@ -101,17 +98,31 @@ impl CapTree {
                 break;
             }
             let next: alloc::vec::Vec<[u8; 32]> =
-                prev.chunks_exact(2).map(|p| node_hash::<H>(&p[0], &p[1])).collect();
+                prev.as_chunks::<2>().0.iter().map(|p| node_hash::<H>(&p[0], &p[1])).collect();
             levels.push(next);
         }
         CapTree { levels }
     }
 
+    /// Number of leaves.
+    pub fn leaves(&self) -> usize {
+        self.levels[0].len()
+    }
+
+    /// Siblings on a path from a leaf to the cap.
+    pub fn path_len(&self) -> usize {
+        self.levels.len() - 1
+    }
+
+    /// The cap nodes, in index order.
+    pub fn cap(&self) -> &[[u8; 32]] {
+        &self.levels[self.levels.len() - 1]
+    }
+
     /// The commitment: CAP_NODES × 32 bytes.
     pub fn cap_bytes(&self) -> alloc::vec::Vec<u8> {
-        let cap = &self.levels[self.levels.len() - 1];
-        let mut out = alloc::vec::Vec::with_capacity(cap.len() * NODE_BYTES);
-        for n in cap {
+        let mut out = alloc::vec::Vec::with_capacity(CAP_NODES * NODE_BYTES);
+        for n in self.cap() {
             out.extend_from_slice(n);
         }
         out
@@ -119,7 +130,7 @@ impl CapTree {
 
     /// Siblings from leaf `index` to the cap, starting at the leaf level.
     pub fn path(&self, index: usize) -> alloc::vec::Vec<u8> {
-        let mut out = alloc::vec::Vec::new();
+        let mut out = alloc::vec::Vec::with_capacity(self.path_len() * NODE_BYTES);
         let mut idx = index;
         for lvl in &self.levels[..self.levels.len() - 1] {
             out.extend_from_slice(&lvl[idx ^ 1]);

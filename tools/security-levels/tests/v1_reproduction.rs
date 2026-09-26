@@ -162,7 +162,8 @@ fn the_v1_transition_constraint_counts_fit_the_bound() {
 /// not always interior: on all eight v1 circuits (both Johnson regimes, both
 /// samplers) and on Q under BCIKS20 it is m = 3, the theorems' own lower
 /// bound, so only m + 1 is compared there. It is interior for Q under BCHKS25
-/// (m = 9), for R (56 and 492) and for R-128 (7 and 46).
+/// (m = 9), for R (57 and 1108) and for R-128 (7 and 52), in the compact-v2
+/// format (WP4). On the D1-gate model they were R 56 and 492, R-128 7 and 46.
 #[test]
 fn the_optimal_johnson_m_is_inside_the_search_range() {
     assert_eq!(calc::M_MIN, 3, "BCIKS20 Thm 5.1 and Thm 8.3 hold for m >= 3");

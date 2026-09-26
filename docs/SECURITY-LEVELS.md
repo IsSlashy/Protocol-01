@@ -11,16 +11,16 @@ Figures are truncated to two decimals, never rounded up. The integer a document 
 ## Where the parameters come from
 
 - **v1, deployed.** The eight `CircuitConfig` constants and `GRINDING_BITS` of `programs/p01_stark_verifier/src/compact_proof.rs`, and `MODULUS` of `programs/p01_stark_verifier/src/goldilocks.rs`. The calculator compiles those two files (a `#[path]` module), so it reads the verifier's own numbers, not a copy of them.
-- **v2, candidates behind decision D1.** Profiles Q, R and R-128 of the v2 design, defined in `tools/security-levels/src/params.rs`. Some of their inputs stay assumptions until the v2 AIR exists; they are marked [E] under Assumptions.
+- **v2, not deployed.** Profile R (decided at the D1 gate) and, for comparison, Q and R-128, in the format `v2/compact-v2` implements (WP4, its `SPEC.md`), defined in `tools/security-levels/src/params.rs`. `tools/security-levels/tests/v2_format.rs` reads the compile-time pins of `v2/compact-v2/src/params.rs` and fails if profile R differs from them. Three inputs stay assumptions until the v2 AIRs exist (WP5): k = 8, w_c = 31 and C <= 64; they are marked [E] under Assumptions (A7).
 
 ## Regimes
 
-Every regime lists the error terms of the protocol the verifier runs (DEEP-ALI over a batched, arity-2 FRI; Fiat-Shamir over SHA-256; grinding before the queries) and adds them up: a union bound. Notation: n trace length, w columns, k quotient segments, |D0| LDE size, rho the FRI rate the verifier enforces (final-polynomial degree bound over its size), rho+ = (n + 2)/|D0|, L = w + k functions batched with the powers of one challenge gamma, r folds, q queries, g grinding bits, C constraints, |F| the challenge field.
+Every regime lists the error terms of the protocol the verifier runs (DEEP-ALI over a batched, arity-2 FRI; Fiat-Shamir over SHA-256; grinding before the queries) and adds them up: a union bound. Notation: n trace length, w committed columns, k quotient segments, |D0| LDE size, rho the FRI rate the verifier enforces (final-polynomial degree bound over its size), rho+ = (n + 2)/|D0|, L the functions batched into the FRI layer-0 function, r folds, q queries, g grinding bits, C constraints, |F| the challenge field. In v1, L = w + k: every column's two-point DEEP quotient and every quotient segment, batched with the powers of one challenge gamma. In v2, L = w_c + k + 1 = 40: the 31 constrained columns' two-point quotients, the 8 chunks, and the FRI mask R, which enters with coefficient 1 (see A9).
 
 1. **Unique decoding (theorem).** Proximity theta = (1 - rho)/2 - 3/((1 - rho)|D0|), just inside the unique-decoding radius. Batching: BCHKS25 (eprint 2025/2055) Thm 4.1, (L - 1)(theta |D0| + 1) bad values of gamma, plus gamma = 0. Folds: BCIKS20 (eprint 2020/654) Thm 4.1, |D(i+1)| bad values per fold. ALI and DEEP: Haböck (eprint 2022/1216, version of 2024-12-17) Thm 8 with list size 1. Queries: (1 - theta)^q 2^-g.
 2. **Johnson, BCIKS20 (theorem, headline).** BCIKS20 Thm 8.3 in the batched form of Haböck Thm 2, eq. (7): (L - 1/2)(m + 1/2)^7 |D0|^2 / (3 rho^(3/2) |F|) + (2m + 1)(|D0| + 1) sum(a_i) / (sqrt(rho) |F|). ALI and DEEP: Haböck Thm 8 with list size L+ = (m + 1/2)/sqrt(rho+). Queries: (sqrt(rho+)(1 + 1/2m))^q 2^-g. The analysis parameter m >= 3 is chosen by exhaustive search over 3..65535 for the largest figure; the verifier never sees it. The public headline is this column.
 3. **Johnson, BCHKS25 (theorem, 2025, informational).** BCHKS25 Thm 4.2, whose error grows with |D| instead of |D|^2, for the batching and for each fold, composed over the rounds as the Ethereum Foundation's `soundcalc` does (BCIKS20 Thm 5.1 on a fold whose code has dimension 1, where Thm 4.2 is void). Same ALI, DEEP and query terms as regime 2. Newer and tighter than regime 2, and not the headline.
-4. **Conjectured (repository formula).** The formula of `programs/p01_stark_verifier/tests/b1_deep_binding.rs`: a field floor (8n + w + k + 1 + r|D0|)/|F| and a query term 2^-(q log2(1/rho) + g), here added as a union instead of taking their minimum. It assumes proximity gaps up to list-decoding capacity (BCIKS20 Conjecture 8.4, which the repository's comments cite as "ethSTARK Conjecture 8.4"). Counterexamples to strong forms of that conjecture were published in 2025 (Diamond and Gruen, eprint 2025/2010; Crites and Stewart, eprint 2025/2046; BCHKS25). This column is never quoted without the two theorem columns beside it.
+4. **Conjectured (repository formula).** The formula of `programs/p01_stark_verifier/tests/b1_deep_binding.rs`: a field floor (8n + L + 1 + r|D0|)/|F| (b1 writes L as w + k, the v1 value) and a query term 2^-(q log2(1/rho) + g), here added as a union instead of taking their minimum. It assumes proximity gaps up to list-decoding capacity (BCIKS20 Conjecture 8.4, which the repository's comments cite as "ethSTARK Conjecture 8.4"). Counterexamples to strong forms of that conjecture were published in 2025 (Diamond and Gruen, eprint 2025/2010; Crites and Stewart, eprint 2025/2046; BCHKS25). This column is never quoted without the two theorem columns beside it.
 5. **Quantum.** Chiesa, Manohar and Spooner (TCC 2019) prove the Fiat-Shamir (BCS) transform sound against t quantum oracle queries up to O(t^2 eps + t^3 / 2^256) for SHA-256. The quantum line is half the classical figure of its regime, capped at 256/3 = 85.33 by SHA-256. It is a floor the proof gives, not a known attack.
 6. **Hash lines.** Generic collision bounds on the nominal output size: the birthday bound (classical, output/2) and Brassard-Høyer-Tapp (quantum, output/3, with about as much quantum memory as it makes queries). In the random-oracle model the classical non-interactive figure is also capped at 256/2 by the Merkle and transcript hash.
 
@@ -32,8 +32,9 @@ Every regime lists the error terms of the protocol the verifier runs (DEEP-ALI o
 - **A4. Rate.** The FRI rate is the one the verifier enforces, `fri_final_poly_degree_bound / fri_final_poly_size`: 1/16 on every v1 circuit, never assumed from the blowup.
 - **A5. Queries.** `verify.rs` draws query positions uniformly in D0 (a u32 reduced modulo a power of two) and keeps them distinct, which can only lower the query term.
 - **A6. Union bound.** soundcalc and the ethSTARK documentation report the minimum over rounds; the union bound here is lower by up to log2 of the number of terms.
-- **A7. [E] v2 inputs.** n = 1024, w = 36, k = 8, C <= 64, a final polynomial of 32 coefficients with degree bound 32/blowup, arity-2 folds, a Poseidon2 digest of four elements. Taken from the v2 design, not from code.
+- **A7. v2 inputs.** From `v2/compact-v2` (WP4), held to its pins by `tests/v2_format.rs`: n = 1024; w = 34 committed columns, the 31 constrained ones and the 3 coordinates of R; L = 40 (option B of question Q12, one two-point quotient per constrained column); 5 arity-2 folds to a final polynomial of 32 coefficients on |D0|/32 points; a Poseidon2 digest of four elements. Profile R's 36 queries are checked in 4 fragments of 9; every query is checked by exactly one fragment and phase 2 accepts only receipts that carry the transcript state it replays itself, so the grouping moves no term. [E] until the v2 AIRs exist (WP5): k = 8 (a composition degree below 7,681), w_c = 31 and C <= 64.
 - **A8. Hashes.** The hash lines count generic attacks only. The v1 Poseidon constants have no published provenance (finding F1); nothing here covers a structural attack on them.
+- **A9. v2 batching.** v2 draws every batching coefficient as an independent element of F_p^3 (audit F02) and adds the FRI mask R with coefficient 1, an affine offset (Haböck and Al Kindi, eprint 2024/1037, eq. (2)). The batching and field-floor terms here are the formulas written for the powers of one challenge, applied with L = 40, R counted as one more function, as `v2/compact-v2/SPEC.md` §13 asks. No separate bound for independent coefficients is used.
 
 ## The v1 challenge sampler costs up to one bit
 
@@ -68,13 +69,15 @@ The column "Pinned in b1" is the floor of the repository formula, which is what 
 On every v1 circuit the BCIKS20 Johnson figure is set by its batching term, which grows with |D0|^2/|F| on a 64-bit challenge field: that is why it sits below unique decoding.
 The largest v1 figure in a theorem regime is 45.85 (C1, Unique decoding (theorem)).
 
-## v2 candidates (C6v2 and C7v2 share one shape)
+## v2 (C6v2 and C7v2 share one shape; not deployed)
 
-| Profile | e | n | w | LDE | rho | r | q | g | Unique decoding | Johnson, BCIKS20 (m) | Johnson, BCHKS25 (m) | Conjectured | With the SHA-256 cap: UD / Johnson BCIKS20 / conj. | Quantum: UD / Johnson BCIKS20 / conj. |
-|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
-| Q | 2 | 1024 | 36 | 16384 | 1/16 | 9 | 36 | 16 | 48.83 | 77.24 (m=3) | 84.76 (m=9) | 110.75 | 48.83 / 77.24 / 110.75 | 24.41 / 38.62 / 55.37 |
-| R | 3 | 1024 | 36 | 32768 | 1/32 | 10 | 36 | 16 | 50.39 | 105.42 (m=56) | 105.88 (m=492) | 173.64 | 50.39 / 105.42 / 128.00 | 25.19 / 52.71 / 85.33 |
-| R-128 | 3 | 1024 | 36 | 32768 | 1/32 | 10 | 47 | 16 | 60.90 | 128.32 (m=7) | 132.57 (m=46) | 173.64 | 60.90 / 128.00 / 128.00 | 30.45 / 64.16 / 85.33 |
+Profile R was decided at the D1 gate (2026-09-23); Q and R-128 are kept for comparison. The shape is the one `v2/compact-v2` implements (WP4): a 98,496-byte proof with 34 committed columns, L = 40, 5 folds and a final polynomial of 32 coefficients (assumption A7). The D1 decision itself was taken on the DESIGN-V2 model (36 columns, L = 44, 10 folds for R), whose figures the tests keep (`params::d1_gate_profiles`).
+
+| Profile | e | n | w | L | LDE | rho | r | q | g | Unique decoding | Johnson, BCIKS20 (m) | Johnson, BCHKS25 (m) | Conjectured | With the SHA-256 cap: UD / Johnson BCIKS20 / conj. | Quantum: UD / Johnson BCIKS20 / conj. |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| Q | 2 | 1024 | 34 | 40 | 16384 | 1/16 | 5 | 36 | 16 | 48.83 | 77.36 (m=3) | 84.79 (m=9) | 111.53 | 48.83 / 77.36 / 111.53 | 24.41 / 38.68 / 55.76 |
+| R | 3 | 1024 | 34 | 40 | 32768 | 1/32 | 5 | 36 | 16 | 50.39 | 105.42 (m=57) | 105.92 (m=1108) | 174.60 | 50.39 / 105.42 / 128.00 | 25.19 / 52.71 / 85.33 |
+| R-128 | 3 | 1024 | 34 | 40 | 32768 | 1/32 | 5 | 47 | 16 | 60.90 | 128.36 (m=7) | 132.65 (m=52) | 174.60 | 60.90 / 128.00 / 128.00 | 30.45 / 64.18 / 85.33 |
 
 The master plan's Phase 3 exit asks for at least 100 in the Johnson (theorem) regime for C6v2 and C7v2. Under BCIKS20 it is met by R and R-128 and not by Q (`tests/v2_profiles.rs`).
 For R and R-128 the conjectured column is above what SHA-256 allows a non-interactive proof: its collision bound caps the classical figure, and its quantum bound caps the quantum line at 85.33.
@@ -233,51 +236,51 @@ n = 512, w = 12, k = 8, L = 20, LDE = 8192, rho = 1/16, rho+ = 514/8192, r = 8, 
 
 ### Q C6v2 / C7v2 shape (v2 candidate)
 
-n = 1024, w = 36, k = 8, L = 44, LDE = 16384, rho = 1/16, rho+ = 1026/16384, r = 9, q = 36, g = 16, e = 2, C <= 64, challenges: uniform.
+n = 1024, w = 34, k = 8, L = 40, LDE = 16384, rho = 1/16, rho+ = 1026/16384, r = 5, q = 36, g = 16, e = 2, C <= 64, challenges: uniform.
 
 | Term | Unique decoding (theorem) | Johnson, BCIKS20 (theorem, headline) (m=3) | Johnson, BCHKS25 (theorem, 2025, informational) (m=9) | Conjectured (repository formula) |
 |---|---|---|---|---|
 | ALI | 121.99 | 118.19 | 116.75 | n/a |
 | DEEP | 114.82 | 111.02 | 109.58 | n/a |
-| FRI batching | 109.66 | 77.49 | 86.91 | n/a |
-| FRI folds (9 rounds, summed) | 114.00 | 105.02 | 92.32 | n/a |
+| FRI batching | 109.80 | 77.62 | 87.05 | n/a |
+| FRI folds (5 rounds, summed) | 114.04 | 105.87 | 92.38 | n/a |
 | FRI queries + grinding | 48.83 | 79.94 | 85.14 | 160.00 |
-| Field floor | n/a | n/a | n/a | 110.75 |
-| **All terms, union bound** | **48.83** | **77.24** | **84.76** | **110.75** |
-| With the SHA-256 cap (classical, random-oracle model) | 48.83 | 77.24 | 84.76 | 110.75 |
-| Quantum (CMS19, half, capped at 85.33) | 24.41 | 38.62 | 42.38 | 55.37 |
+| Field floor | n/a | n/a | n/a | 111.53 |
+| **All terms, union bound** | **48.83** | **77.36** | **84.79** | **111.53** |
+| With the SHA-256 cap (classical, random-oracle model) | 48.83 | 77.36 | 84.79 | 111.53 |
+| Quantum (CMS19, half, capped at 85.33) | 24.41 | 38.68 | 42.39 | 55.76 |
 
 ### R C6v2 / C7v2 shape (v2 candidate)
 
-n = 1024, w = 36, k = 8, L = 44, LDE = 32768, rho = 1/32, rho+ = 1026/32768, r = 10, q = 36, g = 16, e = 3, C <= 64, challenges: uniform.
+n = 1024, w = 34, k = 8, L = 40, LDE = 32768, rho = 1/32, rho+ = 1026/32768, r = 5, q = 36, g = 16, e = 3, C <= 64, challenges: uniform.
 
-| Term | Unique decoding (theorem) | Johnson, BCIKS20 (theorem, headline) (m=56) | Johnson, BCHKS25 (theorem, 2025, informational) (m=492) | Conjectured (repository formula) |
+| Term | Unique decoding (theorem) | Johnson, BCIKS20 (theorem, headline) (m=57) | Johnson, BCHKS25 (theorem, 2025, informational) (m=1108) | Conjectured (repository formula) |
 |---|---|---|---|---|
-| ALI | 185.99 | 177.68 | 174.55 | n/a |
-| DEEP | 178.82 | 170.51 | 167.38 | n/a |
-| FRI batching | 172.61 | 109.90 | 119.93 | n/a |
-| FRI folds (10 rounds, summed) | 177.00 | 163.35 | 113.47 | n/a |
-| FRI queries + grinding | 50.39 | 105.48 | 105.89 | 196.00 |
-| Field floor | n/a | n/a | n/a | 173.64 |
-| **All terms, union bound** | **50.39** | **105.42** | **105.88** | **173.64** |
-| With the SHA-256 cap (classical, random-oracle model) | 50.39 | 105.42 | 105.88 | 128.00 |
-| Quantum (CMS19, half, capped at 85.33) | 25.19 | 52.71 | 52.94 | 85.33 |
+| ALI | 185.99 | 177.65 | 173.38 | n/a |
+| DEEP | 178.82 | 170.48 | 166.21 | n/a |
+| FRI batching | 172.76 | 109.86 | 114.22 | n/a |
+| FRI folds (5 rounds, summed) | 177.04 | 164.33 | 119.54 | n/a |
+| FRI queries + grinding | 50.39 | 105.49 | 105.92 | 196.00 |
+| Field floor | n/a | n/a | n/a | 174.60 |
+| **All terms, union bound** | **50.39** | **105.42** | **105.92** | **174.60** |
+| With the SHA-256 cap (classical, random-oracle model) | 50.39 | 105.42 | 105.92 | 128.00 |
+| Quantum (CMS19, half, capped at 85.33) | 25.19 | 52.71 | 52.96 | 85.33 |
 
 ### R-128 C6v2 / C7v2 shape (v2 candidate)
 
-n = 1024, w = 36, k = 8, L = 44, LDE = 32768, rho = 1/32, rho+ = 1026/32768, r = 10, q = 47, g = 16, e = 3, C <= 64, challenges: uniform.
+n = 1024, w = 34, k = 8, L = 40, LDE = 32768, rho = 1/32, rho+ = 1026/32768, r = 5, q = 47, g = 16, e = 3, C <= 64, challenges: uniform.
 
-| Term | Unique decoding (theorem) | Johnson, BCIKS20 (theorem, headline) (m=7) | Johnson, BCHKS25 (theorem, 2025, informational) (m=46) | Conjectured (repository formula) |
+| Term | Unique decoding (theorem) | Johnson, BCIKS20 (theorem, headline) (m=7) | Johnson, BCHKS25 (theorem, 2025, informational) (m=52) | Conjectured (repository formula) |
 |---|---|---|---|---|
-| ALI | 185.99 | 180.59 | 177.96 | n/a |
-| DEEP | 178.82 | 173.42 | 170.79 | n/a |
-| FRI batching | 172.61 | 130.29 | 136.96 | n/a |
-| FRI folds (10 rounds, summed) | 177.00 | 166.27 | 137.26 | n/a |
-| FRI queries + grinding | 60.90 | 128.75 | 132.70 | 251.00 |
-| Field floor | n/a | n/a | n/a | 173.64 |
-| **All terms, union bound** | **60.90** | **128.32** | **132.57** | **173.64** |
+| ALI | 185.99 | 180.59 | 177.78 | n/a |
+| DEEP | 178.82 | 173.42 | 170.61 | n/a |
+| FRI batching | 172.76 | 130.43 | 136.22 | n/a |
+| FRI folds (5 rounds, summed) | 177.04 | 167.27 | 141.54 | n/a |
+| FRI queries + grinding | 60.90 | 128.75 | 132.78 | 251.00 |
+| Field floor | n/a | n/a | n/a | 174.60 |
+| **All terms, union bound** | **60.90** | **128.36** | **132.65** | **174.60** |
 | With the SHA-256 cap (classical, random-oracle model) | 60.90 | 128.00 | 128.00 | 128.00 |
-| Quantum (CMS19, half, capped at 85.33) | 30.45 | 64.16 | 66.28 | 85.33 |
+| Quantum (CMS19, half, capped at 85.33) | 30.45 | 64.18 | 66.32 | 85.33 |
 
 ## Published v1 figures
 

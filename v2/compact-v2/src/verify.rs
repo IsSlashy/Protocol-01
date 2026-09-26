@@ -4,18 +4,21 @@
 //!   statement digest (32 bytes, salted: it reveals neither the circuit nor the
 //!   public inputs) and the proof bytes, replays the whole transcript, and
 //!   checks queries 9f .. 9f + 8. Its receipt is the transcript's final state.
-//! - [`verify_phase2`]: once, in the consuming transaction. The caller
-//!   recomputes the digest from the real public inputs, the real signer and
-//!   the header's salt, replays the transcript, requires the four receipts to
-//!   carry the same final state, and checks the AIR identity at z.
+//! - [`finalize`]: once, in the consuming transaction (phase 2). It recomputes
+//!   the digest from the real public inputs, the real signer and the header's
+//!   salt, replays the transcript, requires the four receipts to carry the
+//!   same final state, and checks the AIR identity at z ([`verify_phase2`]).
 //!
 //! Fragments + phase 2 = the whole verifier: every query is checked by exactly
 //! one fragment, and the constraints are checked at z by phase 2.
+//! [`verify_proof`] runs all of it in one call (tests, off-chain checks).
 //!
 //! The hiding construction (SPEC.md §12) shows up in three places only: a
 //! 32-byte salt in every trace and quotient leaf, the three mask felts at the
 //! end of each trace-tree row (layer 0 is D̂ = D + R), and the stride m of the
 //! quotient split in phase 2.
+//!
+//! Everything here is `no_std` and allocation-free.
 
 use crate::air::AirV2;
 use crate::deep::{deep_at, DeepCoeffs, DeepPrecomp, OodFrame};
@@ -25,6 +28,7 @@ use crate::layout::fri_layer_size;
 use crate::merkle::{leaf_hash, salted_leaf_hash, tree_id, verify_to_cap};
 use crate::params::*;
 use crate::proof::ProofView;
+use crate::statement::PublicInputs;
 use crate::Error;
 use p01_ext3::{Ext3, Felt};
 use p01_transcript_v2::{Sha256, StarkTranscript};
@@ -43,7 +47,8 @@ pub struct Challenges {
     pub final_state: [u8; 32],
 }
 
-/// Replay the transcript from the header (SPEC.md §5). About 26k CU on SBF [E].
+/// Replay the transcript from the header (SPEC.md §5). About 28k CU on SBF
+/// under option B of Q12, canonicity checks included (SPEC §11) [E].
 pub fn replay_transcript<H: Sha256>(digest: &[u8; 32], p: &ProofView<'_>) -> Result<Challenges, Error> {
     let mut t = StarkTranscript::<H>::new(digest, transcript_params())?;
     t.commit_trace(p.trace_cap())?;
@@ -87,7 +92,7 @@ pub fn verify_fragment<H: Sha256>(
     let p = ProofView::new(proof)?;
     let ch = replay_transcript::<H>(digest, &p)?;
     let frame = p.ood_frame()?;
-    let pre = DeepPrecomp::new(ch.z, OMEGA_TRACE, &frame, &ch.deep);
+    let pre = DeepPrecomp::new(ch.z, OMEGA_TRACE, &frame, &ch.deep)?;
     let final_poly = p.final_poly()?;
     for q in f * QUERIES_PER_FRAGMENT..(f + 1) * QUERIES_PER_FRAGMENT {
         verify_query::<H>(&p, &ch, &pre, &final_poly, q)?;
@@ -157,9 +162,9 @@ fn verify_query<H: Sha256>(
     Ok(())
 }
 
-/// sum_{i<k} z^(i·m) q̂_i(z), with m = QUOTIENT_STRIDE (951): the value the
-/// randomized split recombines to (SPEC §6). The chunk randomizers t_i cancel
-/// in this sum, so it equals the composition polynomial q at z.
+/// sum_{i<k} z^(i·m) ĉ_i(z), with m = QUOTIENT_STRIDE (951): the value the
+/// randomized split recombines to (SPEC §6.2). The chunk randomizers t_i
+/// cancel in this sum, so it equals the composition polynomial q at z.
 pub fn recombine_quotient(z: Ext3, quot: &[Ext3; QUOTIENT_SEGMENTS]) -> Ext3 {
     let zm = z.exp_u64(QUOTIENT_STRIDE as u64);
     let mut acc = Ext3::ZERO;
@@ -195,4 +200,56 @@ pub fn receipts_match(receipts: &[FragmentReceipt; NUM_FRAGMENTS], ch: &Challeng
         .iter()
         .enumerate()
         .all(|(f, r)| r.fragment as usize == f && r.transcript_state == ch.final_state)
+}
+
+/// Phase 2 as the consuming transaction runs it (SPEC.md §9), for the AIR `A`
+/// of the circuit the public inputs name:
+///
+/// 1. the digest is recomputed from the real public inputs, the consuming
+///    program id (`deployment`), the real signer (`submitter`) and the
+///    header's statement salt;
+/// 2. the transcript is replayed from the header under that digest, and the
+///    four receipts must carry its final state (a receipt made under another
+///    digest or another header cannot);
+/// 3. the AIR identity is checked at z.
+///
+/// Returns (circuit_id, digest).
+pub fn finalize<A: AirV2, H: Sha256>(
+    proof: &[u8],
+    pi: &PublicInputs,
+    deployment: &[u8; 32],
+    submitter: &[u8; 32],
+    receipts: &[FragmentReceipt; NUM_FRAGMENTS],
+) -> Result<(u16, [u8; 32]), Error> {
+    if pi.circuit_id() != A::CIRCUIT_ID {
+        return Err(Error::PublicInputs);
+    }
+    let p = ProofView::new(proof)?;
+    let digest = crate::statement::digest::<H>(pi, deployment, submitter, p.salt())?;
+    let ch = replay_transcript::<H>(&digest, &p)?;
+    if !receipts_match(receipts, &ch) {
+        return Err(Error::Receipts);
+    }
+    let frame = p.ood_frame()?;
+    let felts = pi.to_felts()?;
+    verify_phase2::<A>(&ch, &frame, &felts)?;
+    Ok((A::CIRCUIT_ID, digest))
+}
+
+/// The whole verifier in one call: the digest from the header's salt, the 4
+/// fragments, then [`finalize`]. For tests and off-chain checks; the program
+/// runs the same pieces in separate transactions.
+pub fn verify_proof<A: AirV2, H: Sha256>(
+    proof: &[u8],
+    pi: &PublicInputs,
+    deployment: &[u8; 32],
+    submitter: &[u8; 32],
+) -> Result<(u16, [u8; 32]), Error> {
+    let p = ProofView::new(proof)?;
+    let digest = crate::statement::digest::<H>(pi, deployment, submitter, p.salt())?;
+    let mut receipts = [FragmentReceipt { fragment: 0, transcript_state: [0u8; 32] }; NUM_FRAGMENTS];
+    for (f, r) in receipts.iter_mut().enumerate() {
+        *r = verify_fragment::<H>(&digest, proof, f)?;
+    }
+    finalize::<A, H>(proof, pi, deployment, submitter, &receipts)
 }

@@ -1,21 +1,25 @@
 # p01-compact-v2: specification
 
-Status: WP4 design, revision 2, 2026-09-23. Nothing here is deployed, and the crate has not been compiled yet. This file is the contract for WP5 (the AIRs), WP6 (the verifier-v2 program), WP7 (the hiding evidence) and WP9 (the clients). Any change to a byte below changes every proof.
+Status: WP4 implemented, revision 4, 2026-09-26. Nothing here is deployed. The crate compiles for the host, `x86_64-unknown-none` and `wasm32-unknown-unknown`, it is a member of the `v2/` workspace, and its tests run (§17). This file is the contract for WP5 (the AIRs), WP6 (the verifier-v2 program), WP7 (the hiding evidence) and WP9 (the clients). Any change to a byte below changes every proof.
 
 **What revision 2 changes.** The hiding analysis of 2026-09-23 found that DESIGN-V2 and revision 1 of this spec copied v1's lift and randomizer columns. With them, v2 would inherit v1's limit: the whole view is identically distributed only outside a rank-condition event, so the defensible v1 statement is a statistical distance (2^-52.92 per certified proof), never an equality. Revision 2 adopts the construction of Haböck and Al Kindi, IACR ePrint 2024/1037 (HK24), §4.1: a randomized quotient split, a FRI mask polynomial opened only at the FRI query points, at least 150 mask rows per constrained column, no next-row openings, and salted Merkle leaves. §12 states the resulting theorem, its assumptions, the counts, the simulator and the random-oracle residual. The proof grows from 97,584 to 98,496 bytes and stays at 26 chunks.
+
+**What revision 3 changes.** (1) Question Q12 is closed: option B, one two-point quotient per constrained column (founder decision 2026-09-23). The DEEP draw is 40 coefficients, L = 40, and the calculator models this format (§13). (2) The five findings of the adversarial review of revision 2 are applied: WP5's column rule (§16), the salt bullet of §12.6, the buffer-linkability sentence of §10, the 3 × 12 statements (§10, Q1), and two stale code comments. (3) The crate is implemented: the prover (feature `prover`, §6.4), the `no_std` allocation-free verifier core (fragments, `finalize`, `verify_proof`), a test AIR of this shape (feature `test-air`, never in a verifier or client build), and the tests of §17. Two interfaces moved: the AIR's prover half is `AirProver::composition_on_lde` (q on D0, which the prover interpolates and bounds), and the statement salt is drawn inside `prove` from the prover's `Csprng`, so no API takes a salt from its caller.
+
+**What revision 4 changes.** The two verifiers of round 1 (2026-09-23) found checks that could be deleted with every test still green. Each is now covered by a test that fails on the defect it names (§17). (1) The FRI terminal check, the AIR identity inside `finalize` and `verify_proof`, and the circuit check of `finalize` each get an input that only they can refuse. (2) Every decoder refusal of audit F28 is tested at its offset, and a fragment refuses a FRI sibling sent as a non-canonical encoding of its honest value. (3) The chunk randomizers and the constrained columns' mask rows are tested at the level of `prove`: the trace, quotient and FRI commitments are recomputed from a replay of the documented draws, and perturbing only one group of draws moves the commitment that holds it. (4) One interface moved: `prove` draws the constrained columns' mask rows itself. The AIR declares its witness rows (`AirProver::WITNESS_ROWS`, at most 874), a `Trace` holds those rows only, and `prove` refuses an AIR that would leave fewer than 150 mask rows. So no API takes a mask value, a randomizer, a salt or a seed from its caller, as the rule of v1 (audit A8) requires. (5) A test-only fault path (`prover::prove_with_fault`, feature `test-air`) makes one step of the prover deviate while every other step stays honest. (6) Two wording corrections: which tests catch mutation M2 (§17), and the count of estimated inputs in `docs/SECURITY-LEVELS.md` (three, as A7 lists). (7) Three boundary tests that the break verifier listed without making them blocking: the FRI tree ids, the composition degree bound at exactly 7,681, and the prover's layer-5 degree check. (8) The gate of 2026-09-26 found three more changes that left every test green: the node tag set to 0x00 and the salt hashed after the values, each in the prover and the verifier alike, and the prover's refusal of non-zero public-input padding removed. A known-answer test now rebuilds every leaf, salt, node and cap of a real proof from raw SHA-256 and §4 alone (`tests/merkle_known_answers.rs`), and a test AIR that declares 13 public inputs under the spend circuit id makes `prove` refuse a spend statement whose padding is not zero (`tests/round_trip.rs`). No byte of the wire format and no check changed.
 
 Tags: [M] measured, with its source · [D] derived by arithmetic from [M] values · [E] estimate · [WP5] a placeholder the AIR work must confirm.
 
 Sources: DESIGN-V2 (profile R, uniform envelope), `v2/ext3` (F_p^3), `v2/transcript/SPEC.md` (Fiat-Shamir, statement digest), `v2/poseidon2/SPEC.md` (note-tree hash), the WP0f report (SBF primitive costs), v1 `stark/src/compact.rs` and `programs/p01_stark_verifier/src/*` (what is reused), `docs/UNIFORM-MASKING-2026-09-11.md` and `docs/zk-simulation-argument.md` (v1 mask counting and its lessons), `docs/SECURITY-LEVELS.md` (every security figure), the 2026-09-23 hiding analysis in the v2 run's scratchpad (`zk-proof/THEORY.md` §4, §6, §11; `ATTACKS.md` §2, §6; `ZK-PROOF-PLAN.md` §3.5), and the papers of §18.
 
-Notation: `H` = SHA-256. `‖` = concatenation. `p = 2^64 - 2^32 + 1`. `F_p^3 = F_p[x]/(x^3 - x - 1)`. Felts are 8-byte u64 little-endian, canonical (< p); F_p^3 elements are 24 bytes, `c0 ‖ c1 ‖ c2`, each canonical. Decoders refuse, never reduce (audit F28). `w_c` = constrained columns, `k` = quotient chunks, `h_p` = chunk-randomizer length, `m` = split stride, `b` = mask rows per constrained column, `R` = the FRI mask polynomial.
+Notation: `H` = SHA-256. `‖` = concatenation. `p = 2^64 - 2^32 + 1`. `F_p^3 = F_p[x]/(x^3 - x - 1)`. Felts are 8-byte u64 little-endian, canonical (< p); F_p^3 elements are 24 bytes, `c0 ‖ c1 ‖ c2`, each canonical. Decoders refuse, never reduce (audit F28): `Error::NonCanonical { offset }` names the offset of the felt, or of the 24-byte value for an F_p^3 element (`tests/decoders.rs` covers every decoded position). `w_c` = constrained columns, `k` = quotient chunks, `h_p` = chunk-randomizer length, `m` = split stride, `b` = mask rows per constrained column, `R` = the FRI mask polynomial.
 
 ## 1. Scope
 
 - One proof shape for C6v2 (insert: C, old_root, new_root, leaf_index) and C7v2 (spend: N, root, pool_tag, bind), per decision D6. The shape fixes every length, every count and the transcript schedule, so a proof, its upload and its verification fragments are identical in form for both circuits.
 - DEEP-ALI over one batched arity-2 FRI. Every challenge is in F_p^3.
 - Hiding by construction (§12). A simulator that never sees the witness outputs the whole view of the interactive proof with the identical distribution, for every witness and every challenge. The compiled proof adds a random-oracle residual of at most `q_H·N_u·2^-256 + q_H·(N_P + ν + 2)·2^-256 + q_H^2·2^-256` (§12.5). This is proven on paper here, and WP7 tests it.
-- The proof has a FIXED length: **98,496 bytes** [D] (§7), 26 chunks of 3,840 bytes.
+- The proof has a FIXED length: **98,496 bytes** [D] (§7), 26 chunks of 3,840 bytes. Every proof the prover makes has that length [M] (`tests/round_trip.rs`, both circuit shapes, several witnesses; log `40-final-workspace-test.log` in `v2-run/logs/v2c-wp4-resume/`).
 - The 36 queries are verified in **4 independent fragments** of 9 (§8). The AIR identity at the out-of-domain point is checked once, in the consuming transaction (§9).
 
 ## 2. Parameters (profile R)
@@ -35,6 +39,8 @@ Notation: `H` = SHA-256. `‖` = concatenation. `p = 2^64 - 2^32 + 1`. `F_p^3 = 
 | m (split stride) | 951 = n - h_p | this spec (§6.2) |
 | composition degree | < 7,681 = (k - 1)·m + n | this spec [WP5] |
 | C (composition coefficients drawn) | 64 for both circuits | calculator assumption A3 |
+| DEEP coefficients drawn | 40 = 31 gamma + 8 delta + beta_0 | option B of Q12, decided 2026-09-23 (§6.3) |
+| L (functions batched into layer 0) | 40 = 31 two-point column quotients + 8 chunk quotients + R | §13; `params::BATCHED_FUNCTIONS` |
 | q (queries, drawn with replacement) | 36 | profile R, transcript SPEC §3 |
 | g (grinding bits) | 16 | `GRINDING_BITS_V2` |
 | Merkle cap height | 5 (32 nodes, 1,024 bytes per commitment) | DESIGN-V2 |
@@ -68,6 +74,8 @@ Notation: `H` = SHA-256. `‖` = concatenation. `p = 2^64 - 2^32 + 1`. `F_p^3 = 
 | quotient | 2^14 pairs of 8 F_p^3 values | 14 | 9 | 2 + 32 + 384 = 418 |
 | FRI layer 1 / 2 / 3 / 4 | 8,192 / 4,096 / 2,048 / 1,024 pairs | 13 / 12 / 11 / 10 | 8 / 7 / 6 / 5 | 2 + 48 = 50 |
 
+**Known answers.** `tests/merkle_known_answers.rs` takes nothing from `merkle.rs`: it rebuilds every salt, leaf, node and cap of a real proof's six trees from raw SHA-256 (held to the published known answers of FIPS 180-2 Appendix B and of the empty message) over the byte strings of this section, with the offsets of §7 written as numbers, and compares them with the proof's caps, opened salts and opened paths. It pins the salt derivation as this crate's prover implements it; the verifier never derives a salt. WP6's hashing must reproduce these answers.
+
 **Why SHA-256 and not Poseidon2 for these trees.** SHA-256 is the `sol_sha256` syscall. WP0f measured 161 CU for a node hash and 168.4 CU per path level [M]. One Poseidon2 permutation is 736 u64 multiplies (WP2) [M]. At the measured 76.9 CU per multiply, that is about 57k CU per permutation [D], before any overhead. Six Poseidon2 paths per query would not fit a transaction. Poseidon2 is the note-tree hash: the circuit uses it for the depth-22 path, and the public inputs carry its digests (`statement.rs`). It is never computed on chain.
 
 ## 5. Transcript order
@@ -79,7 +87,7 @@ The transcript is `p01_transcript_v2::StarkTranscript` seeded with the salted st
 | commitment_bytes | 1,024 |
 | num_composition_coeffs | 64 |
 | num_ood_evals | 70 = 31 (T_c(z)) + 31 (T_c(z·g)) + 8 (ĉ_j(z)) |
-| num_deep_coeffs | 71 = 31 (gamma_c) + 31 (gamma'_c) + 8 (delta_j) + 1 (beta_0), under option A of Q12; 40 under option B (§6.3) |
+| num_deep_coeffs | 40 = 31 (gamma_c) + 8 (delta_j) + 1 (beta_0): option B of Q12 (§6.3). Option A would have drawn 71 |
 | num_fri_layers | 4 |
 | fri_final_poly_len | 32 |
 | grinding_bits | 16 |
@@ -93,13 +101,13 @@ Order, as the transcript enforces it:
 3. QUOTIENT_COMMIT: quotient cap. The chunk randomizers t_i are committed here, inside the chunks.
 4. OOD_POINT: z, in F_p^3 \ F_p.
 5. OOD_EVALS: the 70 values, in the order above. R has no OOD value.
-6. DEEP_COEFFS: gamma_0..30, gamma'_0..30, delta_0..7, beta_0. R's coefficient is 1 and is not drawn.
+6. DEEP_COEFFS: gamma_0..30, delta_0..7, beta_0. R's coefficient is 1 and is not drawn.
 7. For i = 1..4: FRI_LAYER_COMMIT (round i-1) with the cap of layer i, then FRI_FOLD (round i-1), which gives beta_i.
 8. FRI_FINAL_POLY: 32 coefficients.
 9. GRINDING: the nonce.
 10. QUERY_POSITIONS: 36 positions in [0, 32,768), in order.
 
-The hiding construction needs no new transcript step: the WP3 crate is unchanged, and only the counts above move.
+The hiding construction needs no new transcript step: the WP3 crate is unchanged, and only the counts above move. `tests/transcript_order.rs` replays this list step by step with the low-level `Transcript` (explicit step tags and rounds) and requires every challenge and the final state of `verify::replay_transcript`; it also checks that a change to one header field moves the challenges drawn after it and none drawn before it.
 
 **beta_0 comes out of the DEEP draw.** Fold 0 folds D̂, which is fixed once the two caps, the OOD values and the DEEP coefficients are fixed. No prover message sits between the DEEP coefficients and fold 0, so drawing beta_0 as one more independent element of the same challenge is equivalent to drawing it in a step of its own. v1 derives its fold-0 challenge from the same transcript state as its DEEP coefficient. The transcript API has no step for a fold without a commitment, and this lane does not own that crate. Question Q6 in §15 asks whether to add one.
 
@@ -109,7 +117,7 @@ The final transcript state, after QUERY_POSITIONS, binds the digest and every he
 
 ### 6.1 The committed trace
 
-- **Constrained columns** (31) [WP5]. Each has a set B_c of at least b = 150 rows filled from the CSPRNG. No transition or boundary constraint reads those rows, so the AIR holds whatever their values are. As a polynomial the column is then W_c + Z_{W_c}·s_c: W_c interpolates the witness rows with zeros on the mask rows, Z_{W_c} vanishes on the witness rows, and s_c is uniform on F_p[X] of degree < b. This is the row mask of v1, and it is HK24's randomizer v_H·r with Z_W in place of v_H (THEORY Lemma 1). It keeps the degree < n, where v_H·r would raise it to n + h. The constraints read rows at offsets 0 and 1 only.
+- **Constrained columns** (31) [WP5]. Each has a set B_c of at least b = 150 rows filled from the CSPRNG. In this crate B_c is the last n - `AirProver::WITNESS_ROWS` rows of every column, and `prove` fills them itself (§6.4 step 2). No transition or boundary constraint reads those rows, so the AIR holds whatever their values are. As a polynomial the column is then W_c + Z_{W_c}·s_c: W_c interpolates the witness rows with zeros on the mask rows, Z_{W_c} vanishes on the witness rows, and s_c is uniform on F_p[X] of degree < b. This is the row mask of v1, and it is HK24's randomizer v_H·r with Z_W in place of v_H (THEORY Lemma 1). It keeps the degree < n, where v_H·r would raise it to n + h. The constraints read rows at offsets 0 and 1 only.
 - **Mask columns** (3). R_0, R_1, R_2 are drawn from the CSPRNG on all n rows (`prover::draw_mask_columns`). R = R_0 + R_1·x + R_2·x^2 is then uniform on F_p^3[X] of degree < n = the FRI degree bound. No constraint reads them. They have no OOD value and no DEEP term, and they are opened only at ±x_j.
 
 ### 6.2 The randomized split of the quotient
@@ -126,20 +134,22 @@ This is HK24 eq. (8) (from PLONK, GWC19) with the stride m in place of the paper
 
 ### 6.3 The layer-0 function (never committed; the verifier evaluates it at x_j and -x_j)
 
-Option A of Q12 (what `deep.rs` implements):
+Option B of Q12, decided 2026-09-23 and implemented in `deep.rs` (one two-point quotient per column, U_c the line through (z, T_c(z)) and (z·g, T_c(z·g))):
+
+```
+D(x) = sum_c gamma_c (T_c(x) - U_c(x)) / ((x - z)(x - z·g))
+     + sum_j delta_j (ĉ_j(x) - ĉ_j(z)) / (x - z)
+D̂(x) = D(x) + R(x)
+```
+
+The verifier and the prover share one fraction (`deep::deep_fraction`): with a_z = sum gamma_c T_c(z), b_zg = sum gamma_c T_c(z·g), c_z = sum delta_j ĉ_j(z) and slope = (b_zg - a_z)/(z·g - z), all fixed per proof, D(x) = num/den with num = (sum gamma_c T_c(x) - a_z - (x - z)·slope) + (sum delta_j ĉ_j(x) - c_z)·(x - z·g) and den = (x - z)(x - z·g). `tests/skeleton.rs` checks it against the definition above, written separately (the line U_c in Lagrange form, one division per term).
+
+Option A (not taken; recorded for Q12):
 
 ```
 D(x) = sum_c gamma_c  (T_c(x) - T_c(z))   / (x - z)
      + sum_c gamma'_c (T_c(x) - T_c(z·g)) / (x - z·g)
      + sum_j delta_j  (ĉ_j(x) - ĉ_j(z))   / (x - z)
-D̂(x) = D(x) + R(x)
-```
-
-Option B of Q12 (one two-point quotient per column, U_c the line through (z, T_c(z)) and (z·g, T_c(z·g))):
-
-```
-D(x) = sum_c gamma_c (T_c(x) - U_c(x)) / ((x - z)(x - z·g))
-     + sum_j delta_j (ĉ_j(x) - ĉ_j(z)) / (x - z)
 D̂(x) = D(x) + R(x)
 ```
 
@@ -149,21 +159,23 @@ c runs over the 31 constrained columns only and j over the 8 chunks. Every drawn
 
 ### 6.4 Prover steps (`prover.rs`)
 
-1. digest = statement digest (public inputs, deployment, submitter, fresh 32-byte statement salt).
-2. Randomness from the CSPRNG: the constrained columns' mask rows (WP5's builder), R's 3 columns on all n rows, t_1..t_7, and the leaf-salt seed. About 9,300 felts and 64 bytes per proof [D].
+1. digest = statement digest (public inputs, deployment, submitter, a fresh 32-byte statement salt that `prove` draws from its `Csprng`).
+2. Randomness from the CSPRNG, all of it drawn inside `prove`, in this order: the statement salt (32 bytes); the constrained columns' mask rows, rows `AirProver::WITNESS_ROWS`..n of each column, column by column, rows ascending (31 × 150 felts for an AIR with 874 witness rows); R's 3 columns on all n rows; t_1..t_7 (73 coefficients of 3 felts each); the leaf-salt seed (32 bytes). That is 9,255 felts and 64 bytes per proof for such an AIR [D]. The caller's `Trace` holds the witness rows only, so a caller cannot supply a mask row, and `prove` refuses an AIR that leaves fewer than 150 of them (`Error::Air`). `tests/randomness.rs` replays a deterministic source in this order and recomputes every commitment from it.
 3. The 34 trace-tree columns to coefficients (inverse NTT on H), then LDE on D0 (coset NTT, WP0d's code path).
 4. Trace tree over salted pair leaves; commit the cap.
 5. Draw alpha (64).
-6. q from the AIR (WP5), degree < 7,681 (refuse otherwise). `randomized_split` gives 8 chunks of degree < n. LDE each chunk on D0 (3 base NTTs per chunk).
+6. q from the AIR: `AirProver::composition_on_lde` gives q on D0; the prover interpolates it (3 coset inverse NTTs) and refuses with `Error::Air` when a coefficient at index 7,681 or above is non-zero, which is what a witness that breaks a constraint produces (`tests/round_trip.rs`, which also checks the bound itself: a composition of degree exactly 7,681 is refused, one of degree 7,680 proves and verifies). `randomized_split` gives 8 chunks of degree < n. LDE each chunk on D0 (3 base NTTs per chunk).
 7. Quotient tree over salted pair leaves of 8 extension values; commit the cap.
 8. Draw z; evaluate T_c(z), T_c(z·g) (constrained columns only) and ĉ_j(z) from the COMMITTED polynomials (v1's B1 rule); absorb the 70 values.
-9. Draw the DEEP coefficients (71 under option A).
+9. Draw the DEEP coefficients (40, option B).
 10. D̂ = D + R on D0, with batch inversion of (x - z) and (x - z·g) over the domain.
 11. Fold with beta_0 into layer 1. For i = 1..4: tree and cap of layer i (unsalted leaves), draw beta_i, fold.
-12. Layer 5 (1,024 points) to coefficients. Assert that coefficients 32 and above are zero (the prover-side twin of the degree bound, as v1's B1 assert). Absorb the 32 coefficients.
+12. Layer 5 (1,024 points) to coefficients. Refuse (`Error::ProverInvariant`) if a coefficient at index 32 or above is non-zero (the prover-side twin of the degree bound, as v1's B1 assert; `tests/round_trip.rs` puts such a coefficient there through a test-only fault and expects the refusal). Absorb the 32 coefficients.
 13. Grind 16 bits; draw the 36 positions.
 14. Serialise (§7), each layer-0 leaf with its salt.
 15. Drop the seed, the mask draws and the randomizers. None of them may be reused by another proof.
+
+Measured [M] on the test AIR of this shape (`examples/prove_timing.rs`, 15 proofs, native release build, Windows x86_64, one thread, on a machine shared with other work): on 2026-09-26, with `prove` drawing the mask rows itself, proving median 144.57 ms (min 141.23, max 149.73), one fragment's verification median 0.062 ms, phase 2 median 0.021 ms (log `55-prove-timing.log` in `v2-run/logs/v2c-wp4-resume/`); on 2026-09-23, before the repair, 142.75 ms (min 138.42, max 149.69), 0.062 ms and 0.021 ms (log `44-prove-timing.log` in `v2-run/logs/v2c-wp4/`). The two medians differ by less than the spread of either run. The real AIRs (WP5) have their own composition cost, and wasm32 was not timed.
 
 ## 7. Wire format, byte by byte
 
@@ -232,13 +244,15 @@ c runs over the 31 constrained columns only and j over the 8 chunks. Every drawn
 - **Input:** the statement digest (32 bytes, salted, so it reveals neither the circuit nor the public inputs) and the whole proof (read-only).
 - **Work:**
   1. Replay the whole transcript from the header (§5), including the proof of work.
-  2. Precompute `sum gamma_c T_c(z)`, `sum gamma'_c T_c(z·g)` and `sum delta_j ĉ_j(z)`.
+  2. Precompute `sum gamma_c T_c(z)`, `sum gamma_c T_c(z·g)`, their slope over (z·g - z) and `sum delta_j ĉ_j(z)` (`deep::DeepPrecomp`).
   3. For each of its 9 queries: the two salted layer-0 openings to their caps, D̂ at x_j and -x_j, fold 0, then for layers 1..4 the Merkle check of the rebuilt leaf and the fold, and finally the final polynomial at the layer-5 point equal to the folded value.
 - **Output:** a receipt holding the fragment index and the transcript's final state.
 - **Independence.** No fragment reads another's output, and none writes the buffer. They can run in any order, in parallel, in the same slot.
 - **Completeness.** Four receipts with the same final state, plus phase 2, check everything a monolithic verifier checks. Every query is checked by exactly one fragment. The header is replayed by all of them and by phase 2.
 
 ## 9. Phase 2 (Finalize, in the consuming transaction)
+
+In code: `verify::finalize` (steps 1-3; it returns (circuit_id, digest)) and `verify::verify_phase2` (step 3 alone). `verify::verify_proof` runs the 4 fragments and `finalize` in one call, for tests and off-chain checks.
 
 1. Read the header from the buffer. Recompute the digest from the real public inputs (16 felts, padding must be zero), the real signer (`submitter`), the consuming program id (`deployment`, known to the verifier through the consumer PDA signer) and the header's statement salt.
 2. Replay the transcript. All four receipts must be present and must hold this replay's final state. A receipt made under any other digest or header cannot match.
@@ -251,7 +265,7 @@ Goal (founder): the fastest shield and withdrawal that break nothing. The critic
 
 | Step | Transactions | When | Why it is fast |
 |---|---|---|---|
-| A. Create buffer + init + create 4 receipt PDAs | 1 (legacy size: 2 signatures, ~8 accounts) | **while the prover runs** | The buffer size is fixed (98,560 bytes), so it can exist before the proof does. It uses a fresh random address, so it is never reused and never linkable. Init sits in the same transaction as the creation, so nobody can claim an empty buffer in between |
+| A. Create buffer + init + create 4 receipt PDAs | 1 (legacy size: 2 signatures, ~8 accounts) | **while the prover runs** | The buffer size is fixed (98,560 bytes), so it can exist before the proof does. It uses a fresh random address, so it is never reused across proofs. It is not unlinkable: the buffer authority signs its creation and all 26 WriteChunk transactions (`envelope.rs`, `BUF_AUTHORITY`, `ix::WriteChunk`) and receives the rent when the pool transaction closes it, so on chain the buffer is tied to that key and to the consuming transaction (on-chain linkage is outside the scope of §12.5). Init sits in the same transaction as the creation, so nobody can claim an empty buffer in between |
 | B. WriteChunk × 26 | 26 transaction-v1 envelopes (3,840 bytes of proof each; the last one 2,496) | all at once | **Order-free:** chunk c always lands at byte 3,840·c, and a bitmap records it. Writes to one account are serialised inside a block but can all land in the same slot; 26 × a ~30k CU limit is far below the per-account block limit (12M CU when last checked). Retries are idempotent |
 | C. VerifyFragment × 4 | 4 legacy transactions | the slot after B | The buffer is **read-only** for them, and each writes only its own receipt, so they share no write lock and can execute in parallel. With distinct fee payers they also run on different threads. They are permissionless: a copy of the transaction writes the same receipt |
 | D. Pool transaction: Finalize by CPI + insert or spend + close buffer and receipts | 1 (buffer + 4 receipts + authority + submitter + consumer PDA + the pool's own accounts: ~20 accounts, ~1,000 bytes [E], so it should fit a legacy transaction a browser wallet can sign; WP6/WP8 measure it) | the slot after C | One transaction verifies, consumes and pays back all transient rent: ~0.693 SOL [D] = buffer (128 + 98,560 bytes) × 6,960 lamports ≈ 0.687 SOL, plus 4 receipts × (128 + 80) × 6,960 ≈ 0.0058 SOL (DESIGN-V2's figure for its 158 KB proof was ~1.10 SOL) |
@@ -264,10 +278,10 @@ Goal (founder): the fastest shield and withdrawal that break nothing. The critic
 
 **Latency** [E] (to be measured in Phase 6 against the 18.6 / 20.8 / 23.0 s gate):
 
-- **Proof:** DESIGN-V2 estimated 1–2 s with the WP0d NTT. The hiding construction adds little work. The prover draws about 9,300 felts, derives 32,768 leaf salts (one SHA-256 block each: a few ms native, tens of ms in wasm32 [E]) and splits q, which only moves coefficients. It LDEs 34 base columns instead of DESIGN-V2's 36. The extension-field DEEP and FRI work roughly triples the post-commitment arithmetic, but the LDE NTTs of 34 + 24 columns at 2^15 points dominate. Measure native and wasm32.
-- **After the proof:** three stages of about one slot each (~0.4 s), plus the RPC round trips and the confirmation level the client waits for. That is about 1.2–2.5 s if each stage is sent as soon as the previous one is seen at `processed`.
+- **Proof:** DESIGN-V2 estimated 1 to 2 s with the WP0d NTT. The hiding construction adds little work. The prover draws about 9,300 felts, derives 32,768 leaf salts (one SHA-256 block each: a few ms native, tens of ms in wasm32 [E]) and splits q, which only moves coefficients. It LDEs 34 base columns instead of DESIGN-V2's 36. The extension-field DEEP and FRI work roughly triples the post-commitment arithmetic, but the LDE NTTs of 34 + 24 columns at 2^15 points dominate. Measure native and wasm32.
+- **After the proof:** three stages of about one slot each (~0.4 s), plus the RPC round trips and the confirmation level the client waits for. That is about 1.2 to 2.5 s if each stage is sent as soon as the previous one is seen at `processed`.
 - **Account creation (A):** off the critical path.
-- **Q1 and speed:** under option B of Q12 with batch inversion, a 12-query fragment is ~0.97M CU [D/E] (§11). Three fragments would then fit, which saves one transaction in the same slot and no latency. 4 × 9 stays the default.
+- **Q1 and speed:** by the estimates of §11, a 12-query fragment is under the 1.4M cap in three of the four cases: ~1.22M under option B (87%), ~1.15M under option A with batch inversion (~82%), ~0.97M under option B with batch inversion (~69%); only option A without batch inversion (~1.41M) is over. The rule is a margin rule: WP0f found the previous model off by up to +46%, so only B with batch inversion keeps a margin comparable to 4 × 9's. Three fragments would save one transaction in the same slot and no latency. 4 × 9 stays the default until WP6 measures.
 
 ## 11. Compute-unit estimates
 
@@ -275,7 +289,7 @@ Primitives [M] (WP0f, litesvm, cargo-build-sbf 3.1.9, sbpf v0): Felt mul 76.933,
 
 Per query [D] (operation counts of `verify.rs` × the primitives; parsing and loops [E]):
 
-| Part | Option A | Option B |
+| Part | Option A (not taken) | Option B (decided) |
 |---|---|---|
 | domain point x_j and 1/x_j (two ~30-multiply exponentiations) | 4.6k | 4.6k |
 | trace leaf (578 bytes, salt included) + 68 canonical felts + 9 levels | 3.0k | 3.0k |
@@ -288,7 +302,7 @@ Per query [D] (operation counts of `verify.rs` × the primitives; parsing and lo
 
 D̂ at one point [D], counted on `deep_at` as written (A) and on the two-point form of §6.3 (B):
 
-| Operation | Option A | Option B |
+| Operation | Option A (not taken) | Option B (decided) |
 |---|---|---|
 | F_p^3 × F_p multiplies (31-term inner products) | 62 × 227.1 = 14.08k | 31 × 227.1 = 7.04k |
 | F_p^3 adds (inner products, chunk sum, combine, + R(x)) | 78 × 36.5 = 2.85k | 46 × 36.5 = 1.68k |
@@ -303,7 +317,7 @@ Per fragment, fixed work [D/E]:
 - Account handling: ~10k [E].
 - Total: ~92k (A), ~101k (B).
 
-| Grouping | Option A | Option B | Share of the 1.4M cap |
+| Grouping | Option A (not taken) | Option B (decided) | Share of the 1.4M cap |
 |---|---|---|---|
 | **4 × 9 (chosen)** | **~1.08M** (92k + 9 × 110k) | **~0.94M** (101k + 9 × 93k) | ~77% (A), ~67% (B) |
 | 3 × 12 | ~1.41M: **over the cap** | ~1.22M | ~101% (A), ~87% (B) |
@@ -312,11 +326,11 @@ WP0f showed that the previous model was off by up to +46% per query when it move
 
 **Optimisations left open**, to measure in WP6:
 
-- **Batch inversion** of the 18 layer-0 denominators of a fragment (the TODO in `deep.rs`, Montgomery's trick). It takes 3 F_p^3 multiplies per point plus one `Ext3::inv` per fragment: ~-22.2k CU per query and +13.1k per fragment [D]. With it, 4 × 9 is ~0.89M (A) or ~0.75M (B), and 3 × 12 is ~1.15M (A) or ~0.97M (B).
+- **Batch inversion** of the 18 layer-0 denominators of a fragment (Montgomery's trick; the verifier core inverts per point today, the prover already batches over the whole domain in `prover::deep_layer0`). It takes 3 F_p^3 multiplies per point plus one `Ext3::inv` per fragment: ~-22.2k CU per query and +13.1k per fragment [D]. With it, 4 × 9 is ~0.89M (A) or ~0.75M (B), and 3 × 12 is ~1.15M (A) or ~0.97M (B).
 - **Lazy reduction** in the 31-term inner products. Accumulate the u128 products and reduce once per limb: ~-11k CU per query under A, ~-5.5k under B [E].
 - **gamma'_c = mu·gamma_c** (question Q4, option A only): one inner product instead of two, ~-16.5k per query [D]. It conflicts with the letter of audit F02 (independent coefficients), so it needs a decision. Option B removes the same inner product without that conflict.
 
-Phase 2 is not estimated here: it is the AIR's cost at z (Poseidon2 rounds and periodic columns in F_p^3), and WP5 owns it. The recombination with z^951 is about 34 F_p^3 multiplies (the power, then 8 products and 8 powers), ~23k. DESIGN-V2's figure is 0.35–0.5M for the whole pool transaction [E].
+Phase 2 is not estimated here: it is the AIR's cost at z (Poseidon2 rounds and periodic columns in F_p^3), and WP5 owns it. The recombination with z^951 is about 34 F_p^3 multiplies (the power, then 8 products and 8 powers), ~23k. DESIGN-V2's figure is 0.35M to 0.5M for the whole pool transaction [E].
 
 ## 12. Hiding: the theorem, its counts, the simulator, the random-oracle residual
 
@@ -324,10 +338,10 @@ Vocabulary, as in the 2026-09-23 analysis. *Identical distribution*: an algorith
 
 ### 12.1 What v1's devices could not give, and what replaces them
 
-- **v1's lift column** is the only affine route into v1's quotient. Its slope depends on column 0 (witness and mask), so the full view is identically distributed only on a rank event E_A. The best v1 statement is 2^-52.92 per proof whose challenges pass a public rank check (THEORY §4.5–§4.8). No prover change can make it exact. **v2: the randomized split (§6.2)** puts independent uniform randomizers t_i into the chunks through a public, invertible map. There is no rank condition left.
+- **v1's lift column** is the only affine route into v1's quotient. Its slope depends on column 0 (witness and mask), so the full view is identically distributed only on a rank event E_A. The best v1 statement is 2^-52.92 per proof whose challenges pass a public rank check (THEORY §4.5 to §4.8). No prover change can make it exact. **v2: the randomized split (§6.2)** puts independent uniform randomizers t_i into the chunks through a public, invertible map. There is no rank condition left.
 - **v1's randomizer column** was a trace column: opened at z and z·g, at g·x (v1 published next rows, F69), and reaching degree n - 3 only through its DEEP quotient. **v2: R** has no OOD value, is opened only at the FRI query points, and fills the whole FRI degree bound.
 - **v1's next rows** were published (F69). **v2 opens no next row.** The points g·x_j that the quotient still fixes are counted in the mask from the start (§12.3).
-- **v1's leaves were unsalted**, so its Merkle term rested on the leaves' own entropy (Lemmas 4–5 of THEORY §6). **v2 salts the trace and quotient leaves.**
+- **v1's leaves were unsalted**, so its Merkle term rested on the leaves' own entropy (Lemmas 4 and 5 of THEORY §6). **v2 salts the trace and quotient leaves.**
 
 Revision 1 of this spec copied the lift (2, then 3) and randomizer (3) columns. It would have inherited E_A. Revision 2 has no lift column and turns the 3 randomizer columns into R's coordinates.
 
@@ -349,8 +363,8 @@ Counting unit: one base-field dimension. For a polynomial with F_p coefficients,
 | each constrained column T_c (31) | F_p, degree < n | T(x_j), T(-x_j): 2 | T(g·x_j), T(-g·x_j): 2, through the recombined quotient at ±x_j | T(z), T(z·g): 2 × 3 = 6 | **4q + 6 = 150** base dims | b mask rows | eq. (10): 2(e·n_F + n_D) = 150 | 0 at b = 150 |
 | R (3 mask columns, one F_p^3 polynomial) | F_p^3, degree < n | R(x_j), R(-x_j): 2 | none | none | 2q = 72 F_p^3 values (216 base dims) | all 1,024 F_p^3 coefficients (3,072 base dims): every row random | Lemma 2: uniform on the whole FRI bound (not a count) | not a count: no row of R may be fixed |
 | each chunk ĉ_i (8) | F_p^3, degree < n | ĉ_i(x_j), ĉ_i(-x_j): 2 | none | ĉ_i(z): 1 | 2q + 1 = **73** F_p^3 values; k - 1 = 7 of the 8 chunk values are free at each point: 7 × 73 × 3 = **1,533** base dims | t_1..t_7: 73 F_p^3 coefficients each, 511 in all (1,533 base dims) | eq. (9): n_F + n_D = 73 | 0 at h_p = 73 |
-| D̂ = D + R (FRI layer 0) | F_p^3, degree < n | D̂(±x_j): computed from the rows above, not sent | none | none | — | R | Lemma 2 | — |
-| FRI layers 1–4 and the final polynomial | F_p^3 | 1 sibling per committed layer | none | none | 144 siblings + 32 coefficients | covered by R through Lemma 2 | — | layer 4 (64 coefficients against ~71 opened values) is determined by the view in almost every proof, and layer 5 is sent whole: both are public, and the simulator builds them |
+| D̂ = D + R (FRI layer 0) | F_p^3, degree < n | D̂(±x_j): computed from the rows above, not sent | none | none | not applicable: computed, not sent | R | Lemma 2 | not applicable |
+| FRI layers 1 to 4 and the final polynomial | F_p^3 | 1 sibling per committed layer | none | none | 144 siblings + 32 coefficients | covered by R through Lemma 2 | not applicable | layer 4 (64 coefficients against ~71 opened values) is determined by the view in almost every proof, and layer 5 is sent whole: both are public, and the simulator builds them |
 
 **The IOP view in all** [D]: 31 × (72 + 6) + 216 + 3 × 8 × 73 + 3 × (144 + 32) = 2,418 + 216 + 1,752 + 528 = **4,914 base-field dimensions** (upper bound, `zk::VIEW_DIMS`). With b = 150 the witness keeps at most 874 rows per column, minus WP5's gate rows.
 
@@ -366,16 +380,16 @@ Counting unit: one base-field dimension. For a polynomial with F_p coefficients,
 - **A4 (AIR shape, WP5).** (a) The constraints read rows at offsets 0 and 1 only, plus public periodic columns. (b) Every constrained column has b >= 150 mask rows that no transition or boundary constraint reads, so the AIR holds for every value of them. (c) The composition polynomial has degree < 7,681. (d) No constraint reads the 3 mask columns.
 - **A5 (view).** The wire carries exactly §7. There are no next-row openings. R has no OOD value and no DEEP term, and is opened only at ±x_j. The chunks are opened only at ±x_j and z.
 
-**Theorem H.** Under A1–A5, there is an algorithm S_v2, polynomial in n and q, that takes the public inputs and ch and never the witness, and outputs a transcript with exactly the distribution of the honest IOP view, for every witness satisfying the AIR and every ch. The statistical distance is 0: there is no rank condition and no excluded event. The same holds for the joint law of (challenges, view) when the challenges follow the protocol's laws.
+**Theorem H.** Under A1 to A5, there is an algorithm S_v2, polynomial in n and q, that takes the public inputs and ch and never the witness, and outputs a transcript with exactly the distribution of the honest IOP view, for every witness satisfying the AIR and every ch. The statistical distance is 0: there is no rank condition and no excluded event. The same holds for the joint law of (challenges, view) when the challenges follow the protocol's laws.
 
 **Proof (sketch; HK24 Lemmas 1, 2 and 4 with the changes of §12.2).**
 
 1. *Trace block.* Let P be the Galois closure of {z, z·g} ∪ {±x_j} ∪ {±g·x_j}. It has at most 6 + 4q = 150 points, and none lies in H. z ∉ F_p. D0 = 7·<omega> misses <omega>, which contains H. And z, z^p, z^(p^2), z·g, (z·g)^p, (z·g)^(p^2) are pairwise distinct. z has degree 3 over F_p, so its three conjugates differ. A conjugate of z·g equal to one of z would need z^(p^i) = g^(±1)·z for i = 1 or 2. Both cases reduce to z^p = g^(±1)·z, and then z = z^(p^3) = g^(±3)·z, so g^3 = 1, which is false (g has order 1,024). By §12.2 change 1 and HK24 Lemma 1, the values of each constrained column at P are uniform on F_p^(4q) × (F_p^3)^2 whenever b >= |P|. They are independent across columns and of everything below. The published values and the fixed values T(±g·x_j) are coordinates of this block.
 2. *R at the query points.* R is uniform on F_p^3[X] of degree < 1,024, and at most 72 points are opened, so (R(±x_j)) is uniform on (F_p^3)^72, independent of step 1.
-3. *Chunks.* At each p in {z} ∪ {±x_j} (at most 73 points), q(p) is a fixed function of the step-1 values at p and g·p (A4a) and of public data. The values (t_i(p)) at the at most 73 points are uniform (Vandermonde over F_p^3, h_p = 73). The map from them to (ĉ_0(p), …, ĉ_6(p)) minus q's blocks is triangular with diagonal p^m ≠ 0. So these 7 values per point are uniform and independent of steps 1–2. ĉ_7(p) = p^(-7m)·(q(p) - sum_{i<7} p^(i·m) ĉ_i(p)) is then fixed (§12.2 change 2, HK24 Lemma 4).
-4. *FRI.* D is a fixed function of the committed polynomials and ch, of degree < n - 1. Given steps 1–3 and R(±x_j), R is uniform on {R' : deg R' < 1,024, R'(±x_j) = given}. So D̂ = D + R is uniform on A = {F : deg F < 1,024, F(±x_j) = D(±x_j) + R(±x_j)}, whatever D is (HK24 Lemma 2, for the fixed batching coefficients). The siblings and the final polynomial are a fixed function of D̂ and the betas.
+3. *Chunks.* At each p in {z} ∪ {±x_j} (at most 73 points), q(p) is a fixed function of the step-1 values at p and g·p (A4a) and of public data. The values (t_i(p)) at the at most 73 points are uniform (Vandermonde over F_p^3, h_p = 73). The map from them to (ĉ_0(p), …, ĉ_6(p)) minus q's blocks is triangular with diagonal p^m ≠ 0. So these 7 values per point are uniform and independent of steps 1 and 2. ĉ_7(p) = p^(-7m)·(q(p) - sum_{i<7} p^(i·m) ĉ_i(p)) is then fixed (§12.2 change 2, HK24 Lemma 4).
+4. *FRI.* D is a fixed function of the committed polynomials and ch, of degree < n - 1. Given steps 1 to 3 and R(±x_j), R is uniform on {R' : deg R' < 1,024, R'(±x_j) = given}. So D̂ = D + R is uniform on A = {F : deg F < 1,024, F(±x_j) = D(±x_j) + R(±x_j)}, whatever D is (HK24 Lemma 2, for the fixed batching coefficients). The siblings and the final polynomial are a fixed function of D̂ and the betas.
 
-The honest view therefore has this law: steps 1–3 as described, and step 4 the push-forward of Uniform(A). S_v2 samples exactly this law. □
+The honest view therefore has this law: steps 1 to 3 as described, and step 4 the push-forward of Uniform(A). S_v2 samples exactly this law. □
 
 **The simulator S_v2** (input: public inputs and ch; no witness, trace, mask, randomizer or salt):
 
@@ -418,14 +432,14 @@ Numerically: at q_H = 2^64 the three terms are 2^-177, about 2^-176 and 2^-128, 
 
 **Not covered.** A quantum-random-oracle version is not derived here. Theorem H itself is information-theoretic and holds against any adversary. A one-way-to-hiding argument is expected to lose about a square root on the leaf term, which is one reason for 32-byte salts rather than 16 (Q13). The prover is not constant-time (WP2 F3, Q9). Everything that a transaction reveals outside the proof bytes (accounts, fee payer, timing, the pool instruction) is also outside the scope: those are other properties.
 
-### 12.6 What must never happen (each one voids Theorem H)
+### 12.6 What must never happen (each bullet but the last voids Theorem H; the last one voids Theorem H-ROM of §12.5)
 
-- A constrained column with fewer than 150 mask rows, or a constraint that reads a mask row.
+- A constrained column with fewer than 150 mask rows, or a constraint that reads a mask row. (`prove` refuses an AIR that declares more than 874 witness rows; that no constraint reads a mask row is WP5's to show.)
 - An AIR window wider than two rows. Each extra row offset adds 2q + 3 base dims per column.
 - A t_i with fewer than 73 coefficients, or t_i reused across proofs.
 - A row of R fixed, R opened anywhere but ±x_j, R given an OOD value, or R entering a DEEP quotient.
 - A next-row opening put back on the wire, or any other extra opening. A new opened point must enter §12.3 before it enters the wire.
-- A leaf salt that is published, reused, or derived from public data.
+- A salt failure: the salt seed revealed; the salt of an unopened leaf revealed; a salt or a seed reused across leaves or across proofs; a salt derived from public data. The salts of the opened trace and quotient leaves travel in the proof by design (§4, §7: `Q_TRACE_SALT`, `Q_QUOT_SALT`), so a check written from this bullet must not flag them. These failures void the random-oracle residual of §12.5 (Theorem H-ROM). They do not touch the IOP-level Theorem H, whose view contains no salt.
 
 ### 12.7 What WP7 measures (tests to run once the CPU is free)
 
@@ -434,30 +448,36 @@ Each test prints a positive control, so an instrument that always answers "ok" i
 - **V1, coverage of the v2 wire** (the instrument that would have caught F69). Every field element of the wire lands in exactly one named coordinate: 70 OOD values; per query 62 + 6 felts, 16 chunk values and 4 siblings; 32 coefficients; 4,914 base dims. *Mutation:* a next-row block added gives a count mismatch.
 - **V2, Lemma 1 over the Galois closure.** For each constrained column, at real positions and z, the evaluation matrix of its mask rows at the closure has rank 150. *Mutation:* b = 149 gives rank 149.
 - **V3, chunk randomizers.** The Vandermonde at the at most 73 points has rank 73. *Mutation:* h_p = 72 fails.
-- **V4, the split.** On honest proofs, sum z^(i·951) ĉ_i(z) = q(z) and every chunk has degree < n. `tests/skeleton.rs` already checks this at a point.
+- **V4, the split.** On honest proofs, sum z^(i·951) ĉ_i(z) = q(z) and every chunk has degree < n. `tests/skeleton.rs` checks the split at a point, and `tests/round_trip.rs` checks phase 2 on honest proofs of the test AIR.
 - **V5, decoupling.** R's 3n values come from the CSPRNG (a provenance guard like v1's `mask_api.rs`). *Mutations:* one row of R fixed makes one linear functional of D̂ witness-dependent, which a two-witness test detects. R also opened at z moves the V1 count.
 - **V6, relation battery.** On honest proofs and on S_v2's output: the phase-2 identity, the per-row identities at coincidences, the folds, the terminal check and the low-degree relations of layer 4. Every residual must be exactly 0.
 - **V7, S_v2 through the verifier.** With a test-only `Sha256` backend that answers programmed points, the simulated proof must verify in all 4 fragments and in phase 2.
-- **V8, distribution tests** (secondary: they cannot see an algebraic identity). Collision, one-sample χ² on the top byte, and Kolmogorov–Smirnov, honest against S_v2. *Negative control:* all-zero masks must fail.
+- **V8, distribution tests** (secondary: they cannot see an algebraic identity). Collision, one-sample χ² on the top byte, and Kolmogorov-Smirnov, honest against S_v2. *Negative control:* all-zero masks must fail.
 - **V9, reuse.** Two proofs of one witness share no 8-byte word at an equal offset outside the structural constants. Salts differ across leaves and proofs.
+
+Already in WP4, at the level of the wire format and the prover: V1's count (`tests/wire.rs`: every byte in exactly one named field, 4,914 base dims, and a next-row block moves the count), V4 (above), V9 (`tests/wire.rs`, with a positive control: the same randomness twice shares every word), and a provenance guard for the prover's own draws (`tests/randomness.rs`). The guard recomputes the trace cap from the witness rows and a replay of the documented draws (the mask rows and R included), the quotient cap and ĉ_j(z) from the split with the drawn t_i, and the FRI caps from the folds of D̂, each with a positive control. Perturbing only the mask-row draws moves the trace cap; perturbing only the randomizer draws moves the quotient cap and ĉ_j(z), and nothing drawn before them. That is the provenance part of V5 for R, and the same guard for the mask rows and the t_i. It is not V2, V3 or the two-witness test of V5, which stay WP7's. Mutation runs show that each can fail while the round trip stays green (`v2-run/logs/v2c-wp4-resume/mutations-final/`): constant salts are caught by `tests/merkle_caps.rs`, the skeleton's salted-leaf test and V9; a fixed R by V9, the salt replay and the recomputations; mask rows kept at zero with the same draws, zero chunk randomizers, t_1 kept alone, or the top coefficient of every t_i dropped, by the recomputations and the perturbation tests. WP7 owns the rest of the list and the statistical tests.
 
 ## 13. Soundness
 
-Figures come from `docs/SECURITY-LEVELS.md`, truncated, each with its regime. They cover profile R as the calculator models it: n = 1,024, w = 36, k = 8, rate 1/32, q = 36, g = 16, e = 3, **r = 10 folds**, L = w + k = 44, union bound.
+Figures come from `docs/SECURITY-LEVELS.md`, regenerated by `tools/security-levels` for this format (2026-09-23, logs `53-calculator-write.log` to `58-calculator-terms.log` in `v2-run/logs/v2c-wp4/`; regenerated again on 2026-09-26 after a wording fix that moved no figure, logs `11-calc-write.log`, `12-security-levels-doc.diff` and `53-calculator-terms.log` in `v2-run/logs/v2c-wp4-resume/`), truncated to two decimals, each with its regime, union bound over every term. The calculator models this format: n = 1,024, w = 34 committed columns (w_c = 31, plus R's 3), k = 8, rate 1/32, q = 36, g = 16, e = 3, **r = 5 folds** to a final polynomial of 32 coefficients on 1,024 points, **L = w_c + k + 1 = 40**. `tools/security-levels/tests/v2_format.rs` reads this crate's `params.rs` pins and fails if the calculator's profile R differs from them; `tests/independent_values.rs` there pins every term against an independent recomputation (`WP4-calc-indep.py`, log `50-calc-indep.log`; re-run on 2026-09-26 with identical output, resume log `54-calc-indep.log`).
 
-- **Johnson (BCIKS20, theorem, the headline):** 105 bits, classical, in the random-oracle model.
-- **Unique decoding (theorem):** 50 bits.
-- **Quantum (CMS19, half of the classical figure, capped by SHA-256):** 52 bits under Johnson.
+- **Johnson, BCIKS20 (theorem, the headline):** 105.42 (m = 57), classical, in the random-oracle model.
+- **Johnson, BCHKS25 (theorem, 2025, informational):** 105.92 (m = 1108).
+- **Unique decoding (theorem):** 50.39.
+- **Conjectured (repository formula; strong forms of the proximity-gaps conjecture it assumes had counterexamples published in 2025):** 174.60 as an IOP figure, 128.00 with the SHA-256 cap of the random-oracle model.
+- **Quantum (CMS19: half of the classical figure, capped at 256/3 by SHA-256):** 25.19 under unique decoding, 52.71 under Johnson BCIKS20, 52.96 under Johnson BCHKS25, 85.33 under the conjecture.
 
-**What this spec changes against that model.** None of the figures above describes this format until the calculator is re-run.
+The D1 condition holds: the Johnson BCIKS20 figure stays at or above 100, so q stays at 36 (the fallback would have been q toward 47, profile R-128: 128.36 in the same format). Three inputs stay [E] until WP5: k = 8, w_c = 31 and C <= 64; the calculator is re-run on the real AIRs at the end of WP5.
 
-1. **5 folds instead of 10.** The final domain is 1,024 points with a degree bound of 32, so the rate stays 1/32. The fold rounds are separate terms of the union bound, so removing five of them removes five fold terms and adds none. The query term depends on the rate, on rho+ and on q, all unchanged.
-2. **L.** The batch is the affine space R + span{f_i}: R enters with coefficient 1 (HK24 eq. (2), Aurora's masked low-degree test), and the calculator counts the offset as one more function. Option A of Q12: L = 2·w_c + k + 1 = 71. Option B: L = w_c + k + 1 = 40. Against the modelled 44, the batching term, which scales with (L - 1/2), moves by about -0.70 bit (A, log2(70.5/43.5)) or +0.14 bit (B, log2(43.5/39.5)) [D], before m is re-optimised. The conjectured field floor counts L + 1 as well.
+**What changed against the D1-gate model** (DESIGN-V2: w = 36, L = 44, 10 folds; 105.42 at m = 56 under Johnson BCIKS20). The calculator test `the_compact_v2_format_moves_r_by_what_spec_13_predicts` checks items 1 and 2 at m = 56.
+
+1. **5 folds instead of 10.** The final domain is 1,024 points with a degree bound of 32, so the rate stays 1/32. The fold rounds are separate terms of the union bound, so removing five of them removes five fold terms and adds none: at a fixed m the Johnson fold term gains exactly one bit (the summed arities halve). The query term depends on the rate, on rho+ and on q, all unchanged.
+2. **L.** The batch is the affine space R + span{f_i}: R enters with coefficient 1 (HK24 eq. (2), Aurora's masked low-degree test), and the calculator counts the offset as one more function. Option B (decided): L = w_c + k + 1 = 40. Against the gate's 44, the batching term, which scales with (L - 1/2), moves by +0.14 bit (log2(43.5/39.5)) at a fixed m. Option A would have given L = 71 and about -0.70 bit. The conjectured field floor counts L + 1 as well.
 3. **rho+ = (n + 2)/|D0| is unchanged.** Every committed polynomial has degree < n: the row mask keeps the trace below n, the stride keeps the chunks below n, and R has degree < n. Revision 1 would have needed the same. HK24's own route (degree n + h) would have changed rho+ and cost one more FRI commitment.
 4. **The DEEP identity's degree in z** is at most (k - 1)·m + n + deg Z (Z the constraints' zerofier), below the calculator's k(n + 1) + n - 1. The calculator's term stays an upper bound.
 5. **Nothing else.** The salts do not enter soundness. The t_i are part of the committed chunks, and the verifier's check is the same identity whatever the chunks are. R is committed in the trace tree, before every challenge, as HK24 Protocol 2 requires.
 
-The calculator also says that the L functions are batched "with the powers of one challenge", while v2 draws independent coefficients (audit F02). Independent coefficients are the case the batching theorems bound directly. That does not remove the L change above; the regime text should state both, and the affine offset R, on the next calculator change.
+The calculator's batching and field-floor terms are the formulas written for the powers of one challenge; v2 draws independent coefficients (audit F02) and adds R with coefficient 1. The regenerated document states both, and the affine offset R, as its assumption A9: the formulas are applied with L = 40, R counted as one more function, and no separate bound for independent coefficients is used.
 
 ## 14. What is reused from v1, and what changes
 
@@ -487,7 +507,7 @@ The calculator also says that the L functions are batched "with the powers of on
 | unsalted leaves | 32-byte salts in trace and quotient leaves |
 | lo and hi of every FRI pair | sibling only |
 | full paths, one root per tree | caps of height 5 |
-| length varies by circuit (74–95 KB) | one length, 98,496 bytes |
+| length varies by circuit (74 to 95 KB) | one length, 98,496 bytes |
 | one or two monolithic verify instructions | 4 order-free fragments + Finalize by CPI |
 | SHA-256 of the public inputs, no submitter | salted digest bound to the submitter and the deployment |
 | tree id absent from leaves | tree id in every leaf |
@@ -497,10 +517,10 @@ The calculator also says that the L functions are batched "with the powers of on
 
 | # | Question | Recommendation |
 |---|---|---|
-| Q1 | Fragments: 4 × 9 or 3 × 12 | 4 × 9: ~1.08M (A) or ~0.94M (B), under the cap either way. 3 × 12 is ~1.41M under A, over the cap. Under B with batch inversion it is ~0.97M, so it could come back after WP6 measures it |
-| Q2 | Folds: 5 (final 32 coefficients) or DESIGN-V2's 10 | 5: 20 KB smaller, fewer CU, no fold term added. Condition: the calculator re-run with 5 folds AND the L of §13 |
+| Q1 | Fragments: 4 × 9 or 3 × 12 | 4 × 9: ~1.08M (A) or ~0.94M (B), under the cap either way. 3 × 12 is under the cap in three cases (B: ~1.22M, 87%; A with batch inversion: ~1.15M, ~82%; B with batch inversion: ~0.97M, ~69%) and over it only under A without batch inversion (~1.41M). A margin rule decides, not the cap: only B with batch inversion keeps a margin comparable to 4 × 9's (WP0f found the previous model off by up to +46%). 4 × 9 stays the default until WP6 measures |
+| Q2 | Folds: 5 (final 32 coefficients) or DESIGN-V2's 10 | **Closed: 5.** 20 KB smaller, fewer CU, no fold term added. The condition is met: the calculator re-run with 5 folds and L = 40 gives 105.42 under Johnson BCIKS20 (§13) |
 | Q3 | Lift columns: 2 or 3 | **Closed: none.** The randomized split replaces them (§12.1) |
-| Q4 | gamma'_c = mu·gamma_c (option A only; ~-16.5k CU per query) | no for now, because audit F02 asks for independent coefficients; option B of Q12 gives the same saving without the conflict |
+| Q4 | gamma'_c = mu·gamma_c (option A only; ~-16.5k CU per query) | **Closed with Q12:** option B has no gamma'_c, and gives the same saving without the conflict with audit F02 |
 | Q5 | CU padding | none (§10) |
 | Q6 | beta_0 inside the DEEP draw, or a transcript step "fold without commitment" in p01-transcript-v2 | either is sound; a dedicated step is clearer and costs WP3 one enum value and new vectors |
 | Q7 | Insert race: C6v2 proves old_root → new_root, so two concurrent inserts invalidate one another and the loser must re-prove | acceptable at today's traffic (~3-4 deposits a day); WP8 decides whether to queue |
@@ -508,12 +528,12 @@ The calculator also says that the L functions are batched "with the powers of on
 | Q9 | The prover is not constant-time (WP2 F3) | out of WP4 scope; WP9 decides whether the prover needs it |
 | Q10 | `deployment` = the consuming program id (zk_shielded), seen by the verifier through the consumer PDA signer | confirm (WP3 left the field "to confirm or remove") |
 | Q11 | C6v2's 3 padding felts of public inputs | keep (uniform Finalize data); the verifier refuses non-zero padding |
-| Q12 | DEEP: separate gamma_c and gamma'_c (option A, L = 71) or one two-point quotient per column (option B, L = 40) | **Open.** How each option interacts with the construction is set out after this table. Decide with the calculator re-run and the WP6 measurement. B matches the calculator's model and is ~16.5k CU per query cheaper |
+| Q12 | DEEP: separate gamma_c and gamma'_c (option A, L = 71) or one two-point quotient per column (option B, L = 40) | **Closed: option B** (founder decision 2026-09-23), implemented. Revisit only if it breaks Theorem H or soundness, with the reason written down. How each option interacts with the construction is set out after this table |
 | Q13 | Leaf salt: 32 bytes or 16 | 32: leaf term q_H·2^-241 instead of q_H·2^-113, and room for a square-root loss in a quantum analysis. It costs 1,152 bytes per proof, still 26 chunks |
 | Q14 | Mask rows b: exactly 150 or with a margin | WP5 picks b >= 150 from its row budget. A margin keeps the theorem valid if q or the AIR window grows (each extra query needs 4 more rows), at one witness row per extra mask row |
 | Q15 | k = 8 needs a composition degree < 7,681; k = 9 allows < 8,632 | WP5 bounds the degree. k = 9 costs 1,752 bytes and a **27th chunk** (§7), one more OOD value and one more delta |
 
-**Q12, how each option interacts with the construction.**
+**Q12, how each option interacts with the construction (decided: option B).**
 
 - **What is the same under both options.** Theorem H holds unchanged. D is computed by the verifier's formula from the view, and R decouples FRI from D whatever D's form is. The mask counts are unchanged (150 per column, 73 per chunk randomizer, R on the whole bound), because the fixed points g·x_j come from the quotient, not from DEEP. The 70 OOD values, the wire format and the proof size are unchanged too.
 - **What differs.**
@@ -527,45 +547,74 @@ The calculator also says that the L functions are batched "with the powers of on
 **WP5 (the AIRs of C6v2 and C7v2).**
 
 1. Read rows at offsets 0 and 1 only (T(X), T(g·X)), plus public periodic columns (A4a).
-2. Give every committed constrained column at least 150 mask rows filled from the prover's `Csprng`. No transition or boundary constraint may read them: gate them off, including the transitions into and out of the mask block and the wrap-around (A4b). A column that must be fully determined by the witness cannot be committed; make it a public periodic column.
+2. Give every committed constrained column at least 150 mask rows. `prove` fills them from its `Csprng`: the AIR declares its witness rows (`AirProver::WITNESS_ROWS`, at most 874; the mask rows are rows WITNESS_ROWS..n of every column), and its trace builder returns those witness rows only. No transition or boundary constraint may read the mask rows: gate them off, including the transitions into and out of the mask block and the wrap-around (A4b). Three rules follow:
+   1. Every committed column keeps at least 150 rows that no constraint reads.
+   2. A column that the AIR would constrain on every row must be restructured so that those rows stay free: move its data, split it over more columns, or grow n.
+   3. Only a column whose values are the same public data for every witness (constants, round selectors, the mask-row gate) may become a public periodic column, and a public periodic column is not committed. Witness data never becomes a public column: Theorem H (A1, A4b) covers committed columns that carry at least b unread uniform rows, and nothing else.
 3. Keep the witness within 1,024 - b rows (874 at b = 150), gate rows included, and pick b (Q14).
 4. No lift columns and no randomizer columns: the three mask columns belong to the prover, not to the AIR (A4d).
 5. Bound the composition polynomial's degree below 7,681 and state the bound. Above it, k = 9 (Q15).
-6. Implement `AirV2::quotient_at_z` over the 31 constrained columns, and `AirProver::quotient_coeffs` (degree < 7,681). Confirm w_c, which moves `params.rs` and the `layout.rs` pins (§7 variants).
+6. Implement `AirV2::quotient_at_z` over the 31 constrained columns, and `AirProver`: `WITNESS_ROWS`, and `composition_on_lde`, q on D0 in natural order, from the constrained columns' LDE (`prover::TraceLde`: `cur`, `next` = position + 32, `x`). The prover interpolates it and refuses a degree of 7,681 or more. `test_air.rs` is a worked example of both halves (gated transitions with a zerofier of the enforced rows, boundary constraints on row 0). Run the tests of `tests/randomness.rs` and `tests/verifier_checks.rs` on each real AIR as well: the commitments recomputed from the witness rows and a replay of the documented draws, and the phase-2 refusal inside `finalize`. Confirm w_c, which moves `params.rs` and the `layout.rs` pins (§7 variants).
 7. Put boundary constraints on witness rows only.
 
 **WP6 (the verifier-v2 program).**
 
 1. Parse the 98,496-byte format (§7): 34-felt rows, two salts per query, 70 OOD values. The buffer is 98,560 bytes, with 26 chunks, the last one 2,496 bytes.
-2. Hash the salted trace and quotient leaves as H(0x00 ‖ id ‖ salt ‖ lo ‖ hi) and the unsalted FRI leaves as before. Salts get no canonicity check.
-3. Run DEEP over the 31 constrained columns only. Add R(x) = F_p^3(r0, r1, r2) from the row's last three felts to get D̂, and fold D̂. R gets no OOD value and no DEEP term.
+2. Hash the salted trace and quotient leaves as H(0x00 ‖ id ‖ salt ‖ lo ‖ hi) and the unsalted FRI leaves as before. Salts get no canonicity check. `tests/merkle_known_answers.rs` holds the leaves, nodes and caps of a real proof, rebuilt from raw SHA-256 and §4 alone.
+3. Run DEEP over the 31 constrained columns only, option B (`deep::deep_fraction`). Add R(x) = F_p^3(r0, r1, r2) from the row's last three felts to get D̂, and fold D̂. R gets no OOD value and no DEEP term.
 4. Phase 2: recombine the chunks with stride 951 (`recombine_quotient`).
-5. Measure the CU: option A against B (Q12), batch inversion, lazy reduction, 4 × 9 against 3 × 12 (Q1), and phase 2.
-6. Keep the fragment, receipt and Finalize envelope of §8–§10 unchanged.
+5. Measure the CU: batch inversion, lazy reduction, 4 × 9 against 3 × 12 (Q1), and phase 2.
+6. Keep the fragment, receipt and Finalize envelope of §8 to §10 unchanged.
+7. Test with real proofs before WP5: the `test-air` feature gives honest proofs of this exact shape (`test_air::TestSpendAir`, `TestInsertAir`, `HashDrbg`), and proofs with one deliberate defect (`prover::prove_with_fault`) for the program's negative tests: a final polynomial that disagrees with the last fold must fail the terminal check. The program must never accept a test-AIR proof: no `TestAir` in its AIR table, and `test-air` only in dev-dependencies.
 
-**WP7 (the hiding evidence).** V1–V9 of §12.7, as CI tests over several witnesses and real query layouts, not a hand-run `#[ignore]`. Plus the mutations named there. Then have §12 reviewed by the external audit before any public sentence relies on it.
+**WP7 (the hiding evidence).** V1 to V9 of §12.7, as CI tests over several witnesses and real query layouts, not a hand-run `#[ignore]`. Plus the mutations named there. Then have §12 reviewed by the external audit before any public sentence relies on it.
 
-**WP9 (the clients).** Implement `Csprng` over the platform CSPRNG (felts by rejection sampling). Draw the mask rows, R's 3 × 1,024 values, the 1,533 felts of the t_i, the leaf-salt seed and the statement salt fresh for every proof. Never log or persist the seed. Upload 26 chunks.
+**WP9 (the clients).** Implement `Csprng` over the platform CSPRNG (felts by rejection sampling) and hand it to every `prove` call. `prove` draws from it, fresh for every proof, the mask rows, R's 3 × 1,024 values, the 1,533 felts of the t_i, the leaf-salt seed and the statement salt. Never log or persist the seed. Upload 26 chunks.
 
-**WP3 (transcript) and the calculator lane.** WP3 needs no change beyond the counts of §5. For the calculator, the inputs of §13: 5 folds, a final polynomial of 32 on 1,024 points, L = 71 or 40 per Q12, and the DEEP degree kept.
+**WP3 (transcript) and the calculator lane.** WP3 needs no change beyond the counts of §5. The calculator models this format since WP4 (§13): 5 folds, a final polynomial of 32 on 1,024 points, L = 40, and the DEEP degree kept.
 
-## 17. Gate: the builds and tests to run later
+## 17. Gate: what was run, and what a gate re-runs
 
-Nothing in this lane was compiled or run: a live benchmark needed the CPU idle. The crate is its own workspace, so with `CARGO_TARGET_DIR` unset its build output lands in `v2/compact-v2/target/`. `v2/compact-v2/.gitignore` ignores that directory; setting `CARGO_TARGET_DIR` to a path outside the repository is still preferred. The later gate runs, from the repository root:
+Everything below ran in the worktree of branch `v2-dev`, with `CARGO_TARGET_DIR` outside the repository and rustc 1.98.1. Round 0 ran on 2026-09-23 (logs `v2-run/logs/v2c-wp4/`, numbered). The findings of the two round-1 verifiers were repaired on 2026-09-23 (`v2-run/logs/v2c-wp4-fix-r1/`; that run stopped before its final re-run), and the repair was finished and everything re-run on 2026-09-26 (`v2-run/logs/v2c-wp4-resume/`, "resume log" below). The gate of 2026-09-26 (`v2-run/logs/v2c-wp4-gate-r1/`) found three mutants that every test let through; tests for them were added the same day and everything was re-run (`v2-run/logs/v2c-wp4-fix-r2/`, "fix-r2 log" below). The crate is a member of the `v2/` workspace; its own `[workspace]` and `[profile]` tables and `.gitignore` are gone, and `v2/Cargo.lock` gained the one `p01-compact-v2` entry (no version moved).
 
-1. `cargo build --manifest-path v2/compact-v2/Cargo.toml` (creates `v2/compact-v2/Cargo.lock`; then use `--locked`).
-2. `cargo build --manifest-path v2/compact-v2/Cargo.toml --all-features`, which also builds `prover.rs` and `CapTree`.
-3. `cargo test --manifest-path v2/compact-v2/Cargo.toml --release --all-features`. `tests/skeleton.rs` has 11 tests (10 without the `prover` feature): layout numbers, transcript shape, domain orders, one fold, the final polynomial, a Merkle walk to a cap, salted leaves and salt derivation, the hiding counts, R's coordinates in a row, the DEEP draw layout, and the randomized split (degree < n, recombination at a point, refusal past the bound). The `const` asserts in `params.rs`, `layout.rs`, `envelope.rs` and `zk.rs` fail at compile time if a number here is wrong.
-4. `cargo clippy --manifest-path v2/compact-v2/Cargo.toml --all-features --all-targets -- -D warnings`.
-5. no_std check: `cargo build --manifest-path v2/compact-v2/Cargo.toml --no-default-features --target x86_64-unknown-none` (the check the WP2+WP3 gate calls the only real one), and `--target wasm32-unknown-unknown`.
-6. The v2 workspace is unaffected: `cargo test --manifest-path v2/Cargo.toml --workspace --release --all-features --locked`. The new crate is its own workspace, so this must stay green unchanged.
-7. The calculator for this format (§13). For the v2 profiles: `V2_FRI_FINAL_POLY_SIZE` = 1,024 with a degree bound of 32, and `batched_functions()` = 2·31 + 8 + 1 = 71 (option A) or 31 + 8 + 1 = 40 (option B). It feeds both the batching term and the conjectured floor. The comment on `V2_TRACE_WIDTH` (31 + 2 lift + 3 randomizer) no longer describes v2. Then run `cargo test --locked --manifest-path tools/security-levels/Cargo.toml` and regenerate `docs/SECURITY-LEVELS.md`. That is a separate lane's file; it is listed here because §13 depends on it.
-8. A wording check: no forbidden claim in `v2/compact-v2/**` (the house list).
-9. After 1–6 are green: add `"compact-v2"` to the members of `v2/Cargo.toml`, drop the crate's own `[workspace]` and `[profile]` tables, and re-run step 6.
+1. `cargo test --manifest-path v2/Cargo.toml --workspace --release --all-features --locked`: 196 passed, 0 failed, in 41 test binaries (fix-r2 log 30), of which 66 in this crate. Its test files:
+   - `skeleton.rs` (12): layout numbers, transcript shape, domains, one fold, the final polynomial, a Merkle walk, salted leaves, the hiding counts, R in a row, the DEEP draw, option B against its definition, the randomized split.
+   - `round_trip.rs` (12): honest proofs of both shapes verify in the 4 fragments and in phase 2 at exactly 98,496 bytes; phase 2 refuses another submitter, deployment, public inputs, circuit or receipts; the prover refuses a witness that breaks the AIR and accepts any mask-row value; it refuses a composition of degree exactly 7,681 and proves one of degree 7,680, refuses a layer 5 of degree 32 or more, and refuses an AIR that returns q on the wrong number of points; it refuses a statement whose padding past the AIR's public inputs is not zero (a test AIR with 13 public inputs under the spend circuit id; slot 13 alone, slot 15 alone, all three slots), and the statement with zero padding proves and verifies.
+   - `merkle_known_answers.rs` (4): SHA-256 held to published known answers (the three messages of FIPS 180-2 Appendix B and the empty message); then the trace, quotient and FRI trees of a real proof, rebuilt from raw SHA-256 and §4 alone (every salt, leaf, node and cap; the offsets of §7 written as numbers; nothing from `merkle.rs`), equal the header's six caps and every opened salt, row, sibling and path. Each tree test carries positive controls (node tag 0x00, the salt after the values, tree id 0, hi before lo, a salt in a FRI leaf), which give other caps.
+   - `verifier_checks.rs` (4): each check of the verifier on an input that only it can refuse: the terminal check (`Error::Terminal`), the AIR identity inside `finalize` and `verify_proof` with four valid receipts (`Error::Phase2Mismatch`), the circuit check of `finalize` (`Error::PublicInputs`), and a FRI sibling sent as a non-canonical encoding of its honest value (`Error::NonCanonical`).
+   - `decoders.rs` (5): every decoded position of the wire (both trace-tree rows with their mask felts, the chunk values and the four FRI siblings of every query, the 70 OOD values, the 32 final coefficients) refuses a non-canonical limb at its offset and accepts p - 1.
+   - `randomness.rs` (7): the trace, quotient and FRI commitments and the chunk values at z, recomputed from the witness rows and a replay of the documented draws, are the proof's; perturbing only the mask-row draws moves the trace cap, and perturbing only the randomizer draws moves the quotient cap and the chunk values at z and nothing drawn before them; no caller can supply a mask row; an AIR that leaves 149 mask rows is refused.
+   - `tamper.rs` (8): every byte of the proof, flipped one at a time in a release build, is refused by the check that owns it, and, on one flip per query, the other three fragments still accept.
+   - `transcript_order.rs` (2), `merkle_caps.rs` (3: caps are the level 5 below the root, every path reaches its cap node, the salts are the documented derivation from a fresh seed), `wire.rs` (4: V1's count, the tiling of fragments and chunks, V9), `ntt.rs` (5).
+
+   A debug build runs the same 66 (fix-r2 log 3a). This crate alone with default features runs 19 (fix-r2 log 31).
+2. Red before green. Round 0: option B (log 10), the prover (log 12: the body cut, 7 of 8 round-trip tests red), the workspace membership (log 40). Repair: `verifier_checks.rs` did not compile before the fault path existed (fix-r1 log 10); `randomness.rs` was red, 5 of 6 tests, while the mask rows came from the caller (fix-r1 log 11); the layer-5 test did not compile before its fault existed (resume log 20); the calculator's new count test was red on the sentence that said two (resume log 10). Then 23 mutations, each applied to the final tree, run against the whole crate and reverted with a byte comparison (resume `mutations-final/`, one log per mutation and `summary.jsonl`; a mutation whose build crashed rustc with 0xc0000005 was re-run with `-j 4`, and both logs are kept). All 23 are killed, and in every one of them the honest proofs of `round_trip.rs` still verify, so only the named tests see the defect:
+   - `M-B01`, the FRI terminal check made dead code: `the_terminal_check_refuses_a_final_polynomial_that_disagrees_with_the_last_fold`.
+   - `M-F2`, `finalize` without the AIR identity: `finalize_and_verify_proof_refuse_valid_receipts_when_the_air_identity_fails_at_z`.
+   - `M-B02`, `finalize` without its circuit check: `finalize_refuses_a_statement_of_the_other_circuit_even_with_valid_receipts`.
+   - `M-B04a` and `M-B04b`, decoders that reduce instead of refusing (audit F28): the `decoders.rs` tests of the positions each decoder reads, and for F_p^3 values the fragment test with a non-canonical FRI sibling.
+   - `M-B14`, `M-B14b` and `M-B14c`, chunk randomizers set to zero, t_1 kept alone, or the top coefficient of every t_i dropped, with the same draws: the quotient and FRI recomputations and the randomizer perturbation test.
+   - `M-B13`, mask rows kept at zero with the same draws: the trace, quotient and FRI recomputations and the mask-row perturbation test. `M-B13b`, mask rows drawn after R: the three recomputations. `M-B13c`, the 150-row bound removed: `an_air_that_leaves_fewer_than_150_mask_rows_is_refused`.
+   - `M-M2`, beta_0 taken from the head of the DEEP draw in prover and verifier alike: the skeleton's `the_deep_draw_is_split_in_the_documented_order` and the transcript replay `the_verifier_replays_the_documented_order`. Revision 3 said the replay alone caught it; that run covered two test files only.
+   - `M-B11`, one tree id for every FRI layer: the FRI recomputation.
+   - `M-B21`, the composition degree check off by one: `the_prover_bounds_the_composition_degree_at_exactly_7681`. `M-M6`, that check removed: the same test and `the_prover_refuses_a_witness_that_breaks_the_air`.
+   - `M-B22`, the layer-5 degree check removed: `the_prover_refuses_a_layer_5_of_degree_32_or_more`. `M-B23`, the length check on the AIR's q removed: `the_prover_refuses_an_air_that_returns_q_on_the_wrong_number_of_points`.
+   - `M-H1` and `M-H2`, a fault that is not applied (a check of the instrument itself): the terminal test and the layer-5 test.
+   - `M-M1`, the quotient Merkle check skipped: the four tamper tests of the fragments. `M-M3`, constant salts: the salt replay, the skeleton's salted-leaf test and V9. `M-M5`, a fragment that skips a query: the four tamper tests, the terminal test and the non-canonical sibling test. `M-M9`, a fixed R: the salt replay, the recomputations, both perturbation tests and V9.
+
+   An earlier run of 22 of these on the tree before the last test edits (resume `mutations-batch1/`) gave the same verdicts.
+
+   The gate of 2026-09-26 then found three mutants that left all 61 tests green (`v2-run/logs/v2c-wp4-gate-r1/mut/`): `N01`, node tag 0x00 in prover and verifier alike; `N03`, the salt hashed after the values in prover and verifier alike; `X5`, the prover's padding refusal removed. The same harness, with the gate's patterns character for character, ran them against the whole crate on a copy of the final tree (fix-r2 `mut-final/`, one log per mutation and `summary.jsonl`). Each is killed, and only the new tests fail: `N01`, the three tree tests of `merkle_known_answers.rs`; `N03`, its trace and quotient tests (FRI leaves carry no salt, and its FRI test stays green); `X5`, `the_prover_refuses_a_statement_whose_padding_is_not_zero`. In the same run, four more changes to the rules of §4 in `merkle.rs` are killed by the known-answer tests alone: node children swapped and hi before lo in a salted leaf, in prover and verifier alike, and the salt label changed and the salt index written big-endian, on the prover side (the verifier never derives a salt). Three partial padding checks (slot 13 skipped, slot 13 alone checked, `all` in place of `any`) are killed by the padding test alone. Written without a bound, those three checks also broke every AIR with 16 public inputs (an index past 16, or `all` over an empty slice), and 34 or 35 tests failed under each; those logs are kept too. The gate's own probe, `N21` (leaf tag 0x02), is still killed. Two earlier runs of the same mutations, on the tree before the last edits of comments, messages and one test name in the new tests (fix-r2 `mut/` and `pre-final-1/mut-final/`), gave the same verdicts.
+3. `cargo clippy -- -D warnings` on the workspace with all features and all targets (fix-r2 log 32), and on the crate with default features and all targets, with `prover` alone, and with no features (fix-r2 logs 33, 34, 35).
+4. `no_std`: `--no-default-features --target x86_64-unknown-none` (fix-r2 log 36), and the prover without `std` on the same target (fix-r2 log 37); `--target wasm32-unknown-unknown` with default features (fix-r2 log 38) and with `prover` (fix-r2 log 39).
+5. The calculator (§13): `cargo test --locked --manifest-path tools/security-levels/Cargo.toml` 86 passed (fix-r2 log 3b), `-- --check` current (fix-r2 log 3c), clippy clean (fix-r2 log 3d). Its terms (fix-r2 log 3e, identical to gate r1's log 33 and to resume log 53) and the independent script (resume log 54, identical to round 0's log 50) give the figures of §13; no repair moved a figure.
+6. A wording check of `v2/compact-v2/**`, the calculator files WP4 changed, `docs/SECURITY-LEVELS.md` and `WP4-DESIGN.md` for the house list of forbidden claims (fix-r2 log 45). Three hits remain, all on lines older than WP4 and none of them a claim: a string in `calc.rs` (line 121) that is not printed in the document, and a panic message and a slice method in `tests/design_doc_params.rs` (lines 86 and 185). The same log finds no em or en dash in that scope.
+
+The final tree was re-run end to end after the last code edit (fix-r2 logs 30 to 3e), and the tests and the calculator once more after the last edit of this file, which no build or test reads (fix-r2 log 50). A gate re-runs 1, 3, 4 and 5 with `--locked`, from the repository root.
 
 ## 18. References
 
-- [HK24] U. Haböck and Al Kindi, IACR ePrint 2024/1037, revision of 2025-02-20: Protocol 2 and eq. (2) (the FRI mask R), Lemma 1 (extension-field queries, Galois closure), Lemma 2 (decoupling), Theorem 4, §4.1 eq. (7)–(10), Lemma 4 and Theorem 7 (the canonical split, randomized), §5 (costs), footnote 3. https://eprint.iacr.org/2024/1037
+- [HK24] U. Haböck and Al Kindi, IACR ePrint 2024/1037, revision of 2025-02-20: Protocol 2 and eq. (2) (the FRI mask R), Lemma 1 (extension-field queries, Galois closure), Lemma 2 (decoupling), Theorem 4, §4.1 eq. (7) to (10), Lemma 4 and Theorem 7 (the canonical split, randomized), §5 (costs), footnote 3. https://eprint.iacr.org/2024/1037
 - [Aurora] E. Ben-Sasson, A. Chiesa, M. Riabzev, N. Spooner, M. Virza, N. Ward, EUROCRYPT 2019, IACR ePrint 2018/828: the masked low-degree test that HK24 Protocol 2 reviews. https://eprint.iacr.org/2018/828
 - [BCS16] E. Ben-Sasson, A. Chiesa, N. Spooner, *Interactive Oracle Proofs*, TCC 2016-B, IACR ePrint 2016/116: the compiler, salted Merkle leaves (§3.2, Lemma 3.4), Lemma 7.5. https://eprint.iacr.org/2016/116
 - [GWC19] A. Gabizon, Z. Williamson, O. Ciobotaru, *PLONK*, IACR ePrint 2019/953: the telescoping split HK24 eq. (8) takes. https://eprint.iacr.org/2019/953
