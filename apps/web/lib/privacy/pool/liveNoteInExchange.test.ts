@@ -57,6 +57,7 @@ import {
 import './liveWorkerShim';
 import { configurePoolHandlers, handlePoolRequest } from '../worker/poolHandlers';
 import { claimChallenge } from '../claimChallenge';
+import { exchangeRefusal } from './liveExchangeGuard';
 
 /** `handlePoolRequest` is typed over a closed union; these harness calls read
  *  fields off the responses, so each one names the shape it uses. */
@@ -140,6 +141,19 @@ describe.skipIf(!LIVE)('the note-in exchange, live', () => {
 
       const stock = await (await fetch(`${BASE}/api/issue-note`)).json();
       say(`stock   ${JSON.stringify(stock).slice(0, 160)}`);
+
+      // Refuse BEFORE any spend (2026-09-23: three withdrawals reached the
+      // production till before the POST answered 403 EXCHANGE_DISABLED, while
+      // this GET already said `exchange: false`). A resumed run whose withdrawal
+      // already landed goes on to collect what it paid for.
+      if (!held.spendSig) {
+        const refusal = exchangeRefusal(terms, stock, {
+          token: 'SOL',
+          denomination: DENOMINATION,
+          expectedFloor: EXPECTED_TILL_CREDIT,
+        });
+        if (refusal) throw new Error(`PURCHASE REFUSED BEFORE ANY SPEND: ${refusal}`);
+      }
 
       // ------------------------------------------- 1. the note to give up
       let leafIndex = held.gaveUpLeaf ?? -1;
