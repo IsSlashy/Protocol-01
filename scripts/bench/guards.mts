@@ -146,3 +146,152 @@ export function pidsForProfile(
     })
     .map((x) => x.pid);
 }
+
+// ---------------------------------------------------------------------------
+// Failed samples. The deposit run of 2026-09-23 (run-20260923T051434Z) lost
+// sample 14 to a closed vitest fork IPC channel and sample 15 to exit
+// 0xC0000005 in the middle of the chunk upload. A failed sample is classified,
+// stays failed and is never counted: no retry, no top-up, so the failure rate
+// stays visible in the verdict.
+
+export type FailureClass = 'native_crash' | 'worker_crashed' | 'test_failed';
+
+const WORKER_CRASH = /ERR_IPC_CHANNEL_CLOSED|Channel closed|Worker exited unexpectedly/;
+
+/**
+ * What ended a failed sample. The exit code is read unsigned
+ * (`code >>> 0`): Node reports a Windows NTSTATUS either as 3221225477 or as
+ * -1073741819, both 0xC0000005. Any NTSTATUS error (>= 0xC0000000) is a
+ * native crash of the process; otherwise the log decides between a worker the
+ * test runner lost and an ordinary failed test.
+ */
+export function classifyFailure(exitCode: number | null, logText: string): { failure_class: FailureClass; exit_hex: string | null } {
+  if (exitCode !== null && Number.isFinite(exitCode)) {
+    const u = exitCode >>> 0;
+    if (u >= 0xC0000000) {
+      return { failure_class: 'native_crash', exit_hex: '0x' + u.toString(16).toUpperCase().padStart(8, '0') };
+    }
+  }
+  if (WORKER_CRASH.test(logText)) return { failure_class: 'worker_crashed', exit_hex: null };
+  return { failure_class: 'test_failed', exit_hex: null };
+}
+
+const FAILURE_ORDER: FailureClass[] = ['worker_crashed', 'native_crash', 'test_failed'];
+
+/**
+ * The why_not text of a flow row: `n = <counted> < <minN>`, then the failed
+ * samples per class (worker_crashed, native_crash, test_failed), the distinct
+ * NTSTATUS codes in parentheses after native_crash.
+ */
+export function failureWhyNot(
+  counted: number,
+  minN: number,
+  failed: Array<{ failure_class: FailureClass; exit_hex: string | null }>,
+): string {
+  const head = `n = ${counted} < ${minN}`;
+  const parts: string[] = [];
+  for (const cls of FAILURE_ORDER) {
+    const of = failed.filter((f) => f.failure_class === cls);
+    if (!of.length) continue;
+    let part = `${of.length} ${cls}`;
+    if (cls === 'native_crash') {
+      const codes = [...new Set(of.map((f) => f.exit_hex).filter((h): h is string => !!h))].sort();
+      if (codes.length) part += ` (${codes.join(', ')})`;
+    }
+    parts.push(part);
+  }
+  return parts.length ? `${head}: ${parts.join(', ')}` : head;
+}
+
+// ---------------------------------------------------------------------------
+// Machine health, read before a live run (env.mts machineHealth). A machine
+// short of memory is where the native crash of 2026-09-23 happened (another
+// program held 12-29 GB); a fatal hardware error (WHEA 18) makes any timing
+// suspect. Those refuse the run unless --accept-unhealthy-machine is passed,
+// and then the verdict and every reason are recorded.
+
+export interface MachineHealth {
+  free_phys_bytes: number | null;
+  commit_free_bytes: number | null;
+  commit_limit_bytes: number | null;
+  whea_24h: { id18: number; id19: number; id47: number } | null;
+  app_errors_1h: number | null;
+  error?: string;
+}
+
+export const HEALTH_MIN_FREE_PHYS_BYTES = 8e9;
+export const HEALTH_MIN_COMMIT_FREE_BYTES = 16e9;
+
+const gb = (b: number) => `${(b / 1e9).toFixed(1)} GB`;
+
+export function machineHealthVerdict(
+  h: MachineHealth,
+  o: { acceptUnhealthy: boolean },
+): { verdict: 'ok' | 'warn' | 'refuse' | 'ok-flagged'; reasons: string[] } {
+  const refuse: string[] = [];
+  const warn: string[] = [];
+  if (h.free_phys_bytes !== null && h.free_phys_bytes < HEALTH_MIN_FREE_PHYS_BYTES) {
+    refuse.push(`free physical memory ${gb(h.free_phys_bytes)} is below ${gb(HEALTH_MIN_FREE_PHYS_BYTES)}`);
+  }
+  if (h.commit_free_bytes !== null && h.commit_free_bytes < HEALTH_MIN_COMMIT_FREE_BYTES) {
+    refuse.push(`commit headroom ${gb(h.commit_free_bytes)} is below ${gb(HEALTH_MIN_COMMIT_FREE_BYTES)}`);
+  }
+  if (h.whea_24h && h.whea_24h.id18 > 0) {
+    refuse.push(`${h.whea_24h.id18} fatal hardware error event(s) (WHEA-Logger 18) in the last 24 h`);
+  }
+  if (h.error) warn.push(`machine health inventory failed: ${h.error}`);
+  const unread = (
+    [
+      ['free_phys_bytes', h.free_phys_bytes],
+      ['commit_free_bytes', h.commit_free_bytes],
+      ['commit_limit_bytes', h.commit_limit_bytes],
+      ['whea_24h', h.whea_24h],
+      ['app_errors_1h', h.app_errors_1h],
+    ] as const
+  ).filter(([, v]) => v === null).map(([k]) => k);
+  if (unread.length) warn.push(`not read: ${unread.join(', ')}`);
+  if (h.whea_24h && h.whea_24h.id19 > 0) warn.push(`${h.whea_24h.id19} corrected hardware error event(s) (WHEA-Logger 19) in the last 24 h`);
+  if (h.whea_24h && h.whea_24h.id47 > 0) warn.push(`${h.whea_24h.id47} corrected memory error event(s) (WHEA-Logger 47) in the last 24 h`);
+  if (h.app_errors_1h !== null && h.app_errors_1h > 0) warn.push(`${h.app_errors_1h} application crash event(s) (Application Error 1000) in the last hour`);
+
+  if (refuse.length) {
+    return { verdict: o.acceptUnhealthy ? 'ok-flagged' : 'refuse', reasons: [...refuse, ...warn] };
+  }
+  return { verdict: warn.length ? 'warn' : 'ok', reasons: warn };
+}
+
+/**
+ * Reasons a run is not publishable beyond the sample count: a machine
+ * inventory that failed even after its retry, a tracked file modified on the
+ * measured path, a measured-path file that changed while the run was going.
+ */
+export function extraPublishabilityReasons(i: {
+  machineInventoryFailed: boolean;
+  modifiedOnPath: string[];
+  changedDuringRun: string[];
+}): string[] {
+  const out: string[] = [];
+  if (i.machineInventoryFailed) out.push('machine inventory failed (WMI, after one retry)');
+  for (const f of i.modifiedOnPath) out.push(`modified tracked file on the measured path: ${f}`);
+  for (const f of i.changedDuringRun) out.push(`measured-path file changed during the run: ${f}`);
+  return out.sort();
+}
+
+/**
+ * --capture-dumps (off by default): run the sample under Sysinternals procdump
+ * so an unhandled native exception leaves a full dump in the private
+ * directory. Node's own error handling keeps Windows Error Reporting from ever
+ * writing one (libuv sets SEM_NOGPFAULTERRORBOX). Asked for but not installed:
+ * the run is refused rather than silently capturing nothing.
+ */
+export function procdumpCommand(o: {
+  enabled: boolean;
+  procdumpPath: string | null;
+  dumpDir: string;
+  cmd: string;
+  args: string[];
+}): { cmd: string; args: string[] } | { refused: string } {
+  if (!o.enabled) return { cmd: o.cmd, args: o.args };
+  if (!o.procdumpPath) return { refused: 'procdump not found on PATH: --capture-dumps sends nothing' };
+  return { cmd: o.procdumpPath, args: ['-accepteula', '-ma', '-e', '-x', o.dumpDir, o.cmd, ...o.args] };
+}
