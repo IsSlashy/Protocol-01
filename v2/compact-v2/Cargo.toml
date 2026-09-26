@@ -2,17 +2,11 @@
 name = "p01-compact-v2"
 version = "0.1.0"
 description = "Protocol 01 v2 compact STARK proof, profile R: DEEP-ALI and arity-2 FRI over F_p^3, SHA-256 Merkle caps, a fixed-size wire format verified in independent fragments"
-edition = "2021"
-license-file = "../../LICENSE"
-publish = false
-# `as_chunks` in p01-transcript-v2 and `is_multiple_of` in its statement digest.
+edition.workspace = true
+license-file.workspace = true
+publish.workspace = true
+# `as_chunks` (here and in p01-transcript-v2) and `is_multiple_of`.
 rust-version = "1.88"
-
-# WP4 skeleton: its own workspace until its initial green gate, so an unfinished
-# crate cannot break `cargo test --workspace` of v2/. After that gate, add
-# "compact-v2" to the members of v2/Cargo.toml, delete this table and the
-# profile below, and switch the package fields to `workspace = true`.
-[workspace]
 
 [lib]
 path = "src/lib.rs"
@@ -25,8 +19,16 @@ default = ["sha2"]
 sha2 = ["p01-transcript-v2/sha2"]
 # Heap-backed helpers (prover Merkle trees). The verifier path never allocates.
 alloc = []
-# The prover skeleton (WP4 signatures; WP5 fills the AIR side).
+# The prover (SPEC.md §6.4). The AIR side (`AirProver`) is WP5's.
 prover = ["alloc"]
+# A test AIR of the C6v2 / C7v2 shape and a deterministic randomness source,
+# for this crate's tests and WP6's. Never enabled by a verifier or client build.
+test-air = ["prover", "sha2"]
+
+[[example]]
+name = "prove_timing"
+path = "examples/prove_timing.rs"
+required-features = ["test-air"]
 
 [dependencies]
 p01-ext3 = { path = "../ext3" }
@@ -34,7 +36,3 @@ p01-transcript-v2 = { path = "../transcript", default-features = false }
 # Poseidon2 digests are the note-tree leaves and roots that C6v2 / C7v2 take
 # as public inputs. The proof's own Merkle trees stay on SHA-256 (SPEC.md §4).
 p01-poseidon2 = { path = "../poseidon2" }
-
-[profile.release]
-debug = false
-overflow-checks = true

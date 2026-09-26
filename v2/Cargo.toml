@@ -1,12 +1,13 @@
 # Protocol 01 v2 crates: a STANDALONE workspace. It is not a member of the
 # root workspace (/Cargo.toml) and shares nothing with stark/ or programs/.
-# WP4-WP6 integrate these crates into the prover and a new verifier program.
+# WP4 builds the compact proof on them (compact-v2); WP5-WP6 add the AIRs and a new verifier program.
 [workspace]
 resolver = "2"
 members = [
     "ext3",        # WP3: p01-ext3, F_p[x]/(x^3 - x - 1) over Goldilocks
     "transcript",  # WP3: p01-transcript-v2, Fiat-Shamir + statement digest
     "poseidon2",   # WP2: p01-poseidon2, Poseidon2 Goldilocks t=12 (8+22), sponge, digest, tree
+    "compact-v2",  # WP4: p01-compact-v2, the compact proof (profile R): prover, no_std verifier core, test AIR
 ]
 # WP2: the Plonky3 differential is its own workspace (own Cargo.lock), so the
 # git dependency on Plonky3 never enters this lock file or the other crates' builds.

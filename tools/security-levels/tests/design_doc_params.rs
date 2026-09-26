@@ -120,7 +120,7 @@ fn the_proof_system_section_states_the_verifiers_fri_terminal_polynomial_per_cir
     assert!(row.contains(&format!("fold factor {}", v.arity)), "FRI row {row:?}: the verifier folds by {}", v.arity);
 
     let mut doc: BTreeMap<u8, (usize, usize)> = BTreeMap::new();
-    for clause in row.split(|c| c == ';' || c == '.').filter(|c| c.contains("coefficients")) {
+    for clause in row.split([';', '.']).filter(|c| c.contains("coefficients")) {
         let size = *integers(&clause[..clause.find("coefficients").unwrap()]).last().expect("a coefficient count");
         let after = clause.find("degree bound ").map(|i| &clause[i + "degree bound ".len()..]).expect("a degree bound");
         let bound = integers(after)[0];

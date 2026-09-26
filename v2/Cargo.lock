@@ -96,6 +96,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "p01-compact-v2"
+version = "0.1.0"
+dependencies = [
+ "p01-ext3",
+ "p01-poseidon2",
+ "p01-transcript-v2",
+]
+
+[[package]]
 name = "p01-ext3"
 version = "0.1.0"
 dependencies = [

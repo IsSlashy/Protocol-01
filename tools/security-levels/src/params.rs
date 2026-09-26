@@ -1,9 +1,10 @@
 //! The STARK parameters every figure is computed from.
 //!
 //! v1 is read from the deployed verifier's source (`compact_proof.rs`, compiled
-//! into this crate). v2 is defined HERE, and this file is meant to stay the one
-//! place the v2 numbers live: the v2 prover, the v2 verifier and the documents
-//! should take them from this module rather than restate them.
+//! into this crate). v2 is defined HERE, in the format `v2/compact-v2`
+//! implements (WP4); `tests/v2_format.rs` reads that crate's compile-time pins
+//! and fails when the two disagree. Documents take the v2 numbers from this
+//! module (through `docs/SECURITY-LEVELS.md`) rather than restate them.
 
 use crate::compact_proof::{self, CircuitConfig};
 
@@ -53,6 +54,13 @@ pub struct StarkParams {
     pub trace_length: usize,
     /// w, the number of committed trace columns.
     pub trace_width: usize,
+    /// The columns that enter the DEEP batch with a quotient of their own:
+    /// every column in v1; the constrained columns in v2 (the 3 columns of the
+    /// FRI mask R enter as ONE function, counted in `mask_polys`).
+    pub deep_columns: usize,
+    /// Functions added to the FRI layer-0 batch with coefficient 1, an affine
+    /// offset: none in v1; in v2 the FRI mask polynomial R (HK24 eq. (2)).
+    pub mask_polys: usize,
     /// k, the number of quotient segments. It bounds the AIR degree the DEEP
     /// step has to cover: `deg(Z_H * sum_j X^{jn} Q_j) <= (k + 1) n`.
     pub quotient_segments: usize,
@@ -99,11 +107,11 @@ impl StarkParams {
         ratio.trailing_zeros() / arity_log
     }
 
-    /// L, the number of functions batched into the DEEP composition with
-    /// powers of one challenge gamma: every trace column (a two-point quotient
-    /// at z and gz) and every quotient segment.
+    /// L, the number of functions batched into the FRI layer-0 function: every
+    /// DEEP column (a two-point quotient at z and gz), every quotient segment,
+    /// and the mask polynomials (coefficient 1). v1: w + k. v2: w_c + k + 1.
     pub fn batched_functions(&self) -> usize {
-        self.trace_width + self.quotient_segments
+        self.deep_columns + self.quotient_segments + self.mask_polys
     }
 
     /// log2 of the challenge field size, e * log2(p).
@@ -165,6 +173,8 @@ fn from_v1_config(id: u8, c: &CircuitConfig) -> StarkParams {
         ext_degree: 1,
         trace_length: c.trace_length,
         trace_width: c.trace_width,
+        deep_columns: c.trace_width,
+        mask_polys: 0,
         quotient_segments: c.quotient_segments,
         lde_size: c.lde_size,
         fri_final_poly_size: c.fri_final_poly_size,
@@ -189,7 +199,10 @@ pub fn v1_circuits() -> Vec<StarkParams> {
         .collect()
 }
 
-/// A v2 candidate profile, from the v2 design (DESIGN-V2 §1, "Profiles").
+/// A v2 profile: the challenge field, the blowup, the queries and the
+/// grinding. Profile R is the one decided at the D1 gate (2026-09-23); Q and
+/// R-128 stay for comparison (R-128 is the fallback if the real AIRs drop R
+/// below 100 bits in the Johnson regime).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct V2Profile {
     pub label: &'static str,
@@ -203,7 +216,7 @@ pub struct V2Profile {
 /// Profile Q: quadratic extension, blowup 16.
 pub const PROFILE_Q: V2Profile =
     V2Profile { label: "Q", ext_degree: 2, blowup: 16, num_queries: 36, grinding_bits: 16 };
-/// Profile R, the design's recommendation: cubic extension, blowup 32.
+/// Profile R, decided at the D1 gate: cubic extension, blowup 32.
 pub const PROFILE_R: V2Profile =
     V2Profile { label: "R", ext_degree: 3, blowup: 32, num_queries: 36, grinding_bits: 16 };
 /// Profile R-128: profile R with 47 queries.
@@ -212,23 +225,45 @@ pub const PROFILE_R128: V2Profile =
 
 pub const V2_PROFILES: [V2Profile; 3] = [PROFILE_Q, PROFILE_R, PROFILE_R128];
 
-/// The shared C6v2 / C7v2 shape (DESIGN-V2 §3): 31 constrained columns, 2 lift
-/// columns and 3 randomizer columns.
-pub const V2_TRACE_WIDTH: usize = 36;
-/// n for C6v2 / C7v2, with the full depth-22 path in the circuit. DESIGN-V2 §2
-/// sizes profile R at |D0| = 32768 with blowup 32.
+// ── the shared C6v2 / C7v2 shape, as `v2/compact-v2` implements it (WP4) ─────
+//
+// `tests/v2_format.rs` reads the compile-time pins of
+// `v2/compact-v2/src/params.rs` and holds profile R to them.
+
+/// The AIR's committed base-field columns (DESIGN-V2's 31). Each carries at
+/// least 150 mask rows (compact-v2 SPEC §12). [E] until the AIRs exist (WP5).
+pub const V2_CONSTRAINED_COLUMNS: usize = 31;
+/// The 3 base-field coordinates of the FRI mask polynomial R in F_p^3[X]: in
+/// the trace tree, opened only at the FRI query points, no DEEP quotient.
+pub const V2_MASK_COLUMNS: usize = 3;
+/// w, the committed trace-tree columns: 31 + 3 = 34.
+pub const V2_TRACE_WIDTH: usize = V2_CONSTRAINED_COLUMNS + V2_MASK_COLUMNS;
+/// n for C6v2 / C7v2, with the full depth-22 path in the circuit.
 pub const V2_TRACE_LENGTH: usize = 1024;
-/// [E] ASSUMED until the v2 AIR exists: 8 segments, as every v1 circuit has
-/// (a degree-7 S-box times a periodic selector).
+/// [E] ASSUMED until the v2 AIRs exist: 8 chunks, so the composition degree
+/// must stay below 7,681 (compact-v2 SPEC §6.2, Q15).
 pub const V2_QUOTIENT_SEGMENTS: usize = 8;
-/// [E] ASSUMED: C7's terminal shape. The bound is set so that the FRI rate is
-/// exactly 1 / blowup.
-pub const V2_FRI_FINAL_POLY_SIZE: usize = 32;
+/// FRI folds of arity 2 down to the final domain |D0| / 2^5.
+pub const V2_FRI_FOLDS: u32 = 5;
+/// Coefficients of the final polynomial: n / 2^5 = 32. The FRI rate is then
+/// 32 / (|D0| / 32) = 1 / blowup.
+pub const V2_FRI_FINAL_POLY_DEGREE_BOUND: usize = V2_TRACE_LENGTH >> V2_FRI_FOLDS;
+/// The functions added to the batch with coefficient 1: R.
+pub const V2_MASK_POLYS: usize = 1;
+/// The 36 queries of profile R are verified in 4 fragments of 9 (compact-v2
+/// SPEC §8). Every query is checked by exactly one fragment and phase 2 takes
+/// only receipts carrying the transcript state it replays, so the grouping
+/// moves no term.
+pub const V2_FRAGMENTS: usize = 4;
 /// Poseidon2 digest of the v2 design: 4 Goldilocks elements.
 pub const V2_DIGEST_FELTS: u32 = 4;
 
 impl V2Profile {
+    /// The profile in the compact-v2 format: L = 31 + 8 + 1 = 40 (option B of
+    /// Q12: one two-point quotient per constrained column), 5 folds, a final
+    /// polynomial of 32 coefficients on |D0| / 32 points.
     pub fn params(&self) -> StarkParams {
+        let lde_size = V2_TRACE_LENGTH * self.blowup;
         StarkParams {
             label: self.label.to_string(),
             name: "C6v2 / C7v2 shape".to_string(),
@@ -236,22 +271,48 @@ impl V2Profile {
             ext_degree: self.ext_degree,
             trace_length: V2_TRACE_LENGTH,
             trace_width: V2_TRACE_WIDTH,
+            deep_columns: V2_CONSTRAINED_COLUMNS,
+            mask_polys: V2_MASK_POLYS,
             quotient_segments: V2_QUOTIENT_SEGMENTS,
-            lde_size: V2_TRACE_LENGTH * self.blowup,
-            fri_final_poly_size: V2_FRI_FINAL_POLY_SIZE,
-            fri_final_poly_degree_bound: V2_FRI_FINAL_POLY_SIZE / self.blowup,
+            lde_size,
+            fri_final_poly_size: lde_size >> V2_FRI_FOLDS,
+            fri_final_poly_degree_bound: V2_FRI_FINAL_POLY_DEGREE_BOUND,
             fri_folding_arity: 2,
             num_queries: self.num_queries,
             grinding_bits: self.grinding_bits,
             constraint_bound: CONSTRAINT_BOUND,
             merkle_hash_bits: SHA256_BITS,
             digest_felts: V2_DIGEST_FELTS,
-            // The v2 design draws every challenge by rejection sampling.
+            // v2 draws every challenge by rejection sampling.
             sampler: Sampler::Uniform,
+        }
+    }
+
+    /// The profile as DESIGN-V2 §1 modelled it at the D1 gate: 36 columns (31
+    /// constrained, 2 lift, 3 randomizer), L = w + k = 44, and a final
+    /// polynomial of 32 values with degree bound 32 / blowup (10 folds for R).
+    /// The D1 decision was taken on these figures; the tests that pinned them
+    /// keep running on this model. It is not the format WP4 implements.
+    pub fn d1_gate_params(&self) -> StarkParams {
+        const GATE_WIDTH: usize = 36;
+        const GATE_FINAL_POLY_SIZE: usize = 32;
+        StarkParams {
+            trace_width: GATE_WIDTH,
+            deep_columns: GATE_WIDTH,
+            mask_polys: 0,
+            lde_size: V2_TRACE_LENGTH * self.blowup,
+            fri_final_poly_size: GATE_FINAL_POLY_SIZE,
+            fri_final_poly_degree_bound: GATE_FINAL_POLY_SIZE / self.blowup,
+            ..self.params()
         }
     }
 }
 
 pub fn v2_profiles() -> Vec<StarkParams> {
     V2_PROFILES.iter().map(|p| p.params()).collect()
+}
+
+/// Q, R and R-128 as the D1 decision modelled them (`V2Profile::d1_gate_params`).
+pub fn d1_gate_profiles() -> Vec<StarkParams> {
+    V2_PROFILES.iter().map(|p| p.d1_gate_params()).collect()
 }

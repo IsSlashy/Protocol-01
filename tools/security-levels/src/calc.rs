@@ -9,7 +9,8 @@
 //!
 //! Notation: n trace length, w width, k quotient segments, |D0| LDE size,
 //! rho the FRI rate (`fri_final_poly_degree_bound / fri_final_poly_size`),
-//! rho+ = (n + 2) / |D0|, L = w + k batched functions, r folding rounds of
+//! rho+ = (n + 2) / |D0|, L batched functions (`StarkParams::batched_functions`:
+//! w + k in v1, w_c + k + 1 in v2), r folding rounds of
 //! arity a = 2, q queries, g grinding bits, C constraints, |F| = p^e.
 
 use crate::params::{Sampler, StarkParams};
@@ -130,7 +131,7 @@ pub const SRC_J_QUERY: &str = "(sqrt(rho+) (1 + 1/2m))^q * 2^-g, Haböck 2022/12
 pub const SRC_J25_BATCH: &str = "BCHKS25 Thm 4.2, curve of degree L-1 on D0, plus gamma = 0";
 pub const SRC_J25_FOLD: &str =
     "BCHKS25 Thm 4.2, one line per fold on D_(i+1) (BCIKS20 Thm 5.1 where the folded code has dimension 1)";
-pub const SRC_CONJ_FLOOR: &str = "b1_deep_binding.rs: (8n + (w + k + 1) + r |D0|) / |F|";
+pub const SRC_CONJ_FLOOR: &str = "b1_deep_binding.rs: (8n + (L + 1) + r |D0|) / |F|, L = w + k in v1";
 pub const SRC_CONJ_QUERY: &str = "b1_deep_binding.rs: 2^-(q log2(1/rho) + g)";
 
 /// Probability that one of `draws` challenges lands in its bad set, the bad

@@ -1,4 +1,6 @@
-//! What phase 2 needs from an AIR (WP5 implements it for C6v2 and C7v2).
+//! What phase 2 needs from an AIR (WP5 implements it for C6v2 and C7v2; the
+//! prover's half is `prover::AirProver`, and `test_air.rs` is a worked example
+//! of both).
 //!
 //! Phase 2 checks one identity at the out-of-domain point z:
 //!
