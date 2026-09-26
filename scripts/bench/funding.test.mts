@@ -13,7 +13,7 @@ import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { K, depositNet, rentExempt, need, planNeed, maxN, samplesFor, runsFor } from './funding.mts';
+import { K, depositNet, rentExempt, need, planNeed, maxN, samplesFor, runsFor, recoverablePlan, fundingReport } from './funding.mts';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 const read = (p: string) => readFileSync(path.join(ROOT, p), 'utf8');
@@ -56,7 +56,7 @@ test('constants match the sources they cite', () => {
   assert.equal(K.pipelineFeePerRun, 855_000);
 });
 
-test('each live harness uses its own pool identity (so spend flows deposit their own notes)', () => {
+test('deposit and withdrawal share one identity; subscription and purchase each have their own', () => {
   const metas = [
     ['liveDevnetShield', /const meta = 'live-devnet-shield'/],
     ['liveDevnetUnshieldV4', /const meta = 'live-devnet-unshield-v4'/],
@@ -64,6 +64,34 @@ test('each live harness uses its own pool identity (so spend flows deposit their
     ['liveNoteInExchange', /P01_EXCHANGE_META \?\? 'live-note-in-exchange'/],
   ] as const;
   for (const [f, re] of metas) assert.match(read(`apps/web/lib/privacy/pool/${f}.test.ts`), re, f);
+
+  // Deposit and withdrawal sign the SAME page message with the SAME key, so the
+  // derived seed is the same: the meta string above is only a map key.
+  for (const f of ['liveDevnetShield', 'liveDevnetUnshieldV4']) {
+    const src = read(`apps/web/lib/privacy/pool/${f}.test.ts`);
+    assert.match(src, /buildDerivationMessage\(\{/, `${f}: buildDerivationMessage`);
+    assert.match(src, /origin: 'http:\/\/localhost:3000'/, `${f}: origin`);
+    assert.match(src, /chainTag: 'solana:devnet'/, `${f}: chainTag`);
+    assert.match(src, /nacl\.sign\.detached\(/, `${f}: nacl.sign.detached`);
+  }
+  const ph = read('apps/web/lib/privacy/worker/poolHandlers.ts');
+  assert.match(
+    ph,
+    /export function setPoolSeed\(meta: string, signature: Uint8Array, passphrase\?: string \| null\): void \{[^}]*poolSeeds\.set\(meta, derivePoolSeeds\(signature, passphrase \?\? armedPassphrase\)\);/,
+    'setPoolSeed must derive the seed from the signature (and passphrase) only; meta is the map key',
+  );
+  const calls = [...ph.matchAll(/derivePoolSeeds\(([^)]*)\)/g)].map((m) => m[1]!.trim());
+  assert.ok(calls.length > 0, 'derivePoolSeeds call not found in poolHandlers.ts');
+  for (const args of calls) assert.doesNotMatch(args, /\bmeta\b/, `derivePoolSeeds(${args}) must not take meta`);
+
+  // Subscription and purchase derive their own signature from the key and their meta.
+  for (const f of ['liveDevnetSubscribeV4', 'liveNoteInExchange']) {
+    assert.match(
+      read(`apps/web/lib/privacy/pool/${f}.test.ts`),
+      /sha256\(concatBytes\(wallet\.secretKey\.slice\(0, 32\), utf8ToBytes\(meta\)\)\)/,
+      `${f}: sha256(secret[0..32] || meta)`,
+    );
+  }
 });
 
 test('rent formula matches the known C7 buffer figure (~0.55 SOL)', () => {
@@ -110,4 +138,62 @@ test('the funding table in docs/BENCHMARK-METHOD.md is the one this module compu
   for (const [flow, x] of Object.entries(p.perFlow)) {
     assert.ok(doc.includes(`| ${f(x.net)} | ${f(x.minStart)} |`), `the ${flow} row of §3 is stale`);
   }
+});
+
+test('recoverablePlan: deposit notes come back through recover.mts', () => {
+  const r = recoverablePlan({ n: 30, flows: ['deposit'], cache: 'warm', circuits: [0, 1, 3, 6, 7] });
+  assert.equal(K.spendPayout - (K.nullifierRent + K.spendFeeBudget + K.txFee), 988_995_000);
+  assert.equal(r.perFlow.deposit!.lamports, 29_669_850_000);
+  assert.match(r.perFlow.deposit!.how, /recover\.mts/);
+  assert.equal(r.total, 29_669_850_000);
+});
+
+test('recoverablePlan: each subscription vault pays a derived retailer, swept back once used up', () => {
+  const r = recoverablePlan({ n: 30, flows: ['subscription'], cache: 'warm', circuits: [0, 1, 3, 6, 7] });
+  assert.equal(r.perFlow.subscription!.lamports, 31 * 999_995_000);
+  assert.match(r.perFlow.subscription!.how, /recover-subscription\.mts/);
+  assert.match(r.perFlow.subscription!.how, /used up/);
+  assert.equal(r.total, 31 * 999_995_000);
+});
+
+test('recoverablePlan: withdrawal is not counted here (sweepable), purchase and stark-pipeline recover nothing', () => {
+  const r = recoverablePlan({ n: 30, flows: ['stark-pipeline', 'withdrawal', 'purchase'], cache: 'warm', circuits: [0, 1, 3, 6, 7] });
+  assert.equal(r.perFlow.withdrawal, undefined);
+  assert.equal(r.perFlow['stark-pipeline']!.lamports, 0);
+  assert.equal(r.perFlow.purchase!.lamports, 0);
+  assert.equal(r.total, 0);
+});
+
+test('recoverablePlan: a withdrawal run after the deposit run spends the deposit notes before depositing (shared identity)', () => {
+  const both = recoverablePlan({ n: 30, flows: ['deposit', 'withdrawal'], cache: 'warm', circuits: [7] });
+  assert.equal(both.perFlow.deposit!.lamports, 0);
+  assert.match(both.perFlow.deposit!.how, /withdrawal/);
+  assert.equal(both.total, 0);
+});
+
+// The funding table printed before 2026-09-23 (N 30, all flows, warm, circuits
+// 0,1,3,6,7), byte for byte: the recoverable table is added AFTER it, never into it.
+const OLD_TABLE = [
+  '| flow | samples (warm-up incl.) | spent SOL | min. starting balance, flow alone | sweepable by hand | deployment stock notes |',
+  '|---|---|---|---|---|---|',
+  '| stark-pipeline | 150 | 0.128 | 0.788 | 0.000 | 0 |',
+  '| deposit | 30 | 30.104 | 30.714 | 0.000 | 0 |',
+  '| withdrawal | 31 | 31.294 | 32.085 | 30.845 | 0 |',
+  '| subscription | 31 | 31.400 | 32.000 | 0.000 | 0 |',
+  '| purchase | 31 | 31.294 | 31.898 | 0.000 | 31 |',
+  '| **all, in run order** | 273 | 124.220 | **124.824** | 30.845 | 31 |',
+].join('\n');
+
+test('fundingReport keeps the funding table unchanged and adds the recoverable table after it', () => {
+  const o = { n: 30, flows: ['stark-pipeline', 'deposit', 'withdrawal', 'subscription', 'purchase'] as const, cache: 'warm' as const, circuits: [0, 1, 3, 6, 7] };
+  const rep = fundingReport({ ...o, flows: [...o.flows] });
+  assert.ok(rep.includes(OLD_TABLE), 'the funding table changed');
+  const at = rep.indexOf('recoverable after the run, by the recovery tools');
+  assert.ok(at > rep.indexOf(OLD_TABLE) + OLD_TABLE.length - 1, 'the recoverable table must come after the funding table');
+
+  const dep = fundingReport({ n: 30, flows: ['deposit'], cache: 'warm', circuits: [0, 1, 3, 6, 7] });
+  assert.match(dep, /recoverable after the run, by the recovery tools/);
+  assert.ok(dep.includes('| deposit | 29.670 |'), 'deposit recoverable row');
+  const sub = fundingReport({ n: 30, flows: ['subscription'], cache: 'warm', circuits: [0, 1, 3, 6, 7] });
+  assert.ok(sub.includes(`| subscription | ${((31 * 999_995_000) / 1e9).toFixed(3)} |`), 'subscription recoverable row');
 });

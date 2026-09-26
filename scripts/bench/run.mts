@@ -38,6 +38,53 @@
  * scrubbed (flows/scrub.mts) of claim codes, leaf numbers and private paths
  * before it is written. Each run gets its own new private directory, so no
  * cold cache or purchase record carries over from an earlier run.
+ *
+ * Bench fix (2026-09-23; applies to runs made from the Gate-1 commit onward):
+ *
+ *   Before any flow, in main(), in this order (none has a bypass unless named):
+ *     machine health  environment.health, judged by guards.mts machineHealthVerdict;
+ *                     a non-dry run writing under docs/bench refuses on an
+ *                     unhealthy machine unless --accept-unhealthy-machine
+ *                     (recorded: manifest.machine_health, summary.md);
+ *     devnet          the RPC's genesis hash is devnet's (live.mts);
+ *     purchase        preflight.mts purchasePreflight: the deployment's two GETs
+ *                     say the note-in exchange is on (dry run: printed);
+ *     balance         preflight.mts balanceRefusal: the key covers the plan's
+ *                     minimum starting balance (no bypass flag; dry run: printed
+ *                     from --balance <SOL> or the key's balance);
+ *     armed graph     preflight.mts armedGraphRefusal: the module graph the armed
+ *                     product flows load exists (dry run: printed).
+ *   Before each product sample: the balance left covers what the rest of the
+ *   flow needs (remainingNeed), else the flow stops cleanly (stopped_early);
+ *   a purchase re-checks the deployment before its earliest sample and stops at
+ *   the earliest sample the server refused (serverRefusalCode).
+ *
+ *   Flags: --accept-unhealthy-machine; --capture-dumps [--dump-dir <dir>]
+ *   (product children run under Sysinternals procdump, dumps outside the repo,
+ *   default <private dir>/dumps; refused when procdump is not on PATH);
+ *   --probe-min-interval-ms <ms> (probe pacing; default from --rpc-plan).
+ *   --dump-dir and --private-dir are refused inside the repository.
+ *
+ *   New outputs: manifest.machine_health, manifest.capture, manifest.closure
+ *   (closure.mts: measured-path hashes at the start, before each product
+ *   sample, at the flow's end), manifest.live.balance_before_lamports and
+ *   need_min_start_lamports; per product sample failure_class and exit_hex
+ *   (guards.mts classifyFailure), resumed, free_mem_bytes_before,
+ *   balance_before_lamports, rate_limit (net.mts, from flows/net-observer.mjs
+ *   preloaded in every live child, records under raw/net/), closure_changed;
+ *   per flow failure_classes, resumed_counted, stall, machine_crash_events,
+ *   stopped_early, and for subscription vaults and retailer; probes.json from
+ *   probes.mts (the RPC URL travels in P01_PROBE_RPC, never on argv).
+ *   Failed samples are classified, never retried or replaced. Every armed
+ *   product child (with or without --capture-dumps; never stark-pipeline or
+ *   a probe) also writes Node diagnostic reports, environment excluded, to
+ *   <private dir>/node-reports (summary.mts liveChildOptionList). Under
+ *   --capture-dumps a sample counts only when the vitest summary in its log
+ *   says passed too, because the exit code is procdump's (summary.mts
+ *   productSampleOk). run.mts reads `git status` itself: when git cannot be
+ *   read, every measured flow is not publishable (summary.mts
+ *   runnerExtraReasons; manifest.tree_check). The rate-limit stall is
+ *   recorded, never subtracted. The probes never enter a verdict.
  */
 import { spawn, spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync, appendFileSync } from 'node:fs';
@@ -48,16 +95,23 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { randomBytes } from 'node:crypto';
 
+import { Connection, PublicKey } from '@solana/web3.js';
+
 import { summarize, formatSummary, type Summary } from './stats.mts';
 import { WITNESSES, LIVE_CIRCUITS } from './witnesses.mts';
-import { collectEnvironment, cpuBusyPercent, browserVersion } from './env.mts';
+import { collectEnvironment, cpuBusyPercent, browserVersion, windowsCrashEvents, porcelainList } from './env.mts';
 import { FLOWS, parseFlowLog, type FlowDef, type FlowSample } from './flows/markers.mts';
 import { checkLiveGates, assertDevnetEndpoint, redactSecrets, currentSlot, readDeploySlots, type LiveContext } from './live.mts';
-import { resolveOutDir, smallestSampleCount, makePrivateRunDir, prepareSampleFiles, nonEmptyOutRefusal, pidsForProfile } from './guards.mts';
-import { renderSummary, type Verdict } from './summary.mts';
+import { resolveOutDir, smallestSampleCount, makePrivateRunDir, prepareSampleFiles, nonEmptyOutRefusal, pidsForProfile, isUnder } from './guards.mts';
+import { classifyFailure, machineHealthVerdict, procdumpCommand, type MachineHealth, type FailureClass } from './guards.mts';
+import { renderSummary, publishabilityReasons, failureClassCounts, childNodeOptions, liveChildOptionList, productSampleOk, runnerExtraReasons, type Verdict, type FlowNotes } from './summary.mts';
 import { scrubLiveLog } from './flows/scrub.mts';
 import { readProtocol } from './protocol.mts';
-import { fundingReport, type LiveFlow } from './funding.mts';
+import { fundingReport, planNeed, sol, LAMPORTS_PER_SOL, type LiveFlow, type PlanOptions } from './funding.mts';
+import { balanceRefusal, remainingNeed, purchasePreflight, serverRefusalCode, armedGraphRefusal } from './preflight.mts';
+import { readNetEvents, rateLimitForWindow, flowStallStats, observerImportOption, type WindowRateLimit, type FlowStallStats } from './net.mts';
+import { closureSnapshot, changedBetween, modifiedOnPath, type MeasuredFlow } from './closure.mts';
+import { runProbes, probesSummaryLine, minIntervalMsForPlan } from './probes.mts';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(HERE, '../..');
@@ -86,8 +140,12 @@ function parseOnly(s: string | undefined): Flow[] {
   return [...new Set(out)];
 }
 
+/** This run's private directory once made: a refusal leaves no empty one behind. */
+let privateDirMade: string | null = null;
+
 function fail(msg: string): never {
   console.error(`\nREFUSED — ${msg}`);
+  try { if (privateDirMade && readdirSync(privateDirMade).length === 0) rmSync(privateDirMade, { recursive: true }); } catch { /* already gone */ }
   process.exit(2);
 }
 
@@ -129,8 +187,22 @@ const NODE_ACCEPTED = opt('node-accepted') === undefined ? null : Number(opt('no
 const RPC_PLAN = opt('rpc-plan') ?? null;
 const PROBES = (opt('probes') ?? 'on') === 'on';
 const PROBE_MAX = Number(opt('probe-max') ?? 0); // 0 = every spend
+const PROBE_MIN_INTERVAL_MS = opt('probe-min-interval-ms') === undefined ? null : Number(opt('probe-min-interval-ms'));
+if (PROBE_MIN_INTERVAL_MS !== null && (!Number.isInteger(PROBE_MIN_INTERVAL_MS) || PROBE_MIN_INTERVAL_MS < 0)) fail('--probe-min-interval-ms must be a non-negative integer.');
+const ACCEPT_UNHEALTHY = has('accept-unhealthy-machine');
+const CAPTURE_DUMPS = has('capture-dumps');
+if (opt('dump-dir') !== undefined && !CAPTURE_DUMPS) fail('--dump-dir only goes with --capture-dumps.');
+// Dumps hold the process memory (the key, the RPC URL); the private directory
+// holds caches, purchase records and Node reports: neither may sit in the
+// working tree, where it could be committed.
+for (const k of ['dump-dir', 'private-dir']) {
+  const v = opt(k);
+  if (v !== undefined && isUnder(ROOT, path.resolve(v))) fail(`--${k} ${path.resolve(v)} is inside the repository. Keep it outside the working tree.`);
+}
 
 const liveFlows = ONLY.filter((f) => (LIVE as readonly string[]).includes(f));
+/** The live flows the app's own harnesses measure (every live flow but stark-pipeline). */
+const productFlows = liveFlows.filter((f): f is FlowDef['id'] => f !== 'stark-pipeline');
 let live: LiveContext | undefined;
 if (liveFlows.length) {
   const g = checkLiveGates({
@@ -146,6 +218,24 @@ if (liveFlows.length) {
   }
 }
 
+/** procdump on PATH (procdump64 preferred on Windows), or null. */
+function findProcdump(): string | null {
+  const names = process.platform === 'win32' ? ['procdump64.exe', 'procdump.exe'] : ['procdump'];
+  for (const dir of (process.env.PATH ?? process.env.Path ?? '').split(path.delimiter).filter(Boolean)) {
+    for (const n of names) if (existsSync(path.join(dir, n))) return path.join(dir, n);
+  }
+  return null;
+}
+// --capture-dumps: checked before anything runs, so a run that asked for dumps
+// never measures without them (guards.mts procdumpCommand).
+const PROCDUMP = CAPTURE_DUMPS && productFlows.length ? findProcdump() : null;
+if (CAPTURE_DUMPS && productFlows.length && !PROCDUMP) {
+  const r = procdumpCommand({ enabled: true, procdumpPath: null, dumpDir: '', cmd: '', args: [] });
+  const why = 'refused' in r ? r.refused : 'procdump not found';
+  if (DRY) console.log(`\n--capture-dumps would be REFUSED: ${why}\n`);
+  else fail(`--capture-dumps: ${why}`);
+}
+
 // ------------------------------------------------------------------ helpers
 // Raw logs are written as *.log.txt: the repository's .gitignore ignores *.log
 // everywhere, and a raw log that cannot be committed cannot be published.
@@ -157,6 +247,11 @@ const RAW = path.join(OUT, 'raw');
  * run's cache, a purchase sample never resumes an earlier run's record.
  */
 const PRIVATE_DIR = makePrivateRunDir(path.resolve(opt('private-dir') ?? path.join(os.tmpdir(), 'styx-bench-private')), STARTED_AT);
+privateDirMade = PRIVATE_DIR;
+/** --capture-dumps only: where procdump writes (outside the repository, checked above). */
+const DUMP_DIR = path.resolve(opt('dump-dir') ?? path.join(PRIVATE_DIR, 'dumps'));
+/** Node diagnostic reports of the product children (--report-exclude-env: no environment in them). */
+const NODE_REPORT_DIR = path.join(PRIVATE_DIR, 'node-reports');
 const secrets = () => [live?.rpcUrl ?? '', process.env.P01_FUNDER_TICKET ?? '', process.env.P01_RELAY_TICKET ?? ''];
 
 function writeJson(name: string, value: unknown) {
@@ -254,27 +349,143 @@ function loadSince(t0: number): { mean: number; max: number; samples: number } |
   return { mean: xs.reduce((a, b) => a + b, 0) / xs.length, max: Math.max(...xs), samples: xs.length };
 }
 
-function publishability(n: number, busy: number | null, isLive = false): { publishable: boolean; why_not: string[]; cpu_busy_percent_during: ReturnType<typeof loadSince> } {
-  const why: string[] = [];
-  if (DRY) why.push('dry run');
-  if (n < MIN_PUBLISHABLE_N) why.push(`n = ${n} < ${MIN_PUBLISHABLE_N}`);
-  if (NODE_MAJOR !== PLANNED_NODE_MAJOR && NODE_ACCEPTED !== NODE_MAJOR) {
-    why.push(`Node ${process.version}: the plan names Node ${PLANNED_NODE_MAJOR}; the founder records another choice with --node-accepted ${NODE_MAJOR}`);
-  }
-  if (isLive && !RPC_PLAN) why.push('the RPC plan tier is not recorded (--rpc-plan "<provider and tier>")');
-  if (busy !== null && busy > BUSY_LIMIT_PERCENT) why.push(`machine ${busy.toFixed(0)} % busy before the run (limit ${BUSY_LIMIT_PERCENT} %)`);
+/** What publishability() adds to the old inputs (summary.mts publishabilityReasons). */
+interface VerdictMore {
+  failed?: Array<{ failure_class: FailureClass; exit_hex: string | null }>;
+  stoppedEarly?: string | null;
+}
+
+function publishability(n: number, busy: number | null, isLive = false, flow?: string, more: VerdictMore = {}): { publishable: boolean; why_not: string[]; cpu_busy_percent_during: ReturnType<typeof loadSince> } {
   const during = loadSince(flowWindowStart);
-  if (during && during.mean > BUSY_LIMIT_PERCENT) why.push(`machine ${during.mean.toFixed(0)} % busy on average during this flow (limit ${BUSY_LIMIT_PERCENT} %)`);
+  const why = publishabilityReasons({
+    dry: DRY, n, minN: MIN_PUBLISHABLE_N,
+    nodeVersion: process.version, nodeMajor: NODE_MAJOR, plannedNodeMajor: PLANNED_NODE_MAJOR, nodeAccepted: NODE_ACCEPTED,
+    isLive, rpcPlan: RPC_PLAN,
+    busyBefore: busy, busyDuringMean: during ? during.mean : null, busyLimit: BUSY_LIMIT_PERCENT,
+    failed: more.failed, stoppedEarly: more.stoppedEarly,
+    extra: flow ? extraFor(flow) : [],
+  });
   return { publishable: why.length === 0, why_not: why, cpu_busy_percent_during: during };
 }
 
 const summaryRows: Array<{ flow: string; row: string }> = [];
 /** Each flow's publishability() result, the same object its JSON carries: summary.md repeats it. */
 const verdicts: Record<string, Verdict> = {};
-function verdict(flow: string, n: number, busy: number | null, isLive = false) {
-  const v = publishability(n, busy, isLive);
+function verdict(flow: string, n: number, busy: number | null, isLive = false, more: VerdictMore = {}) {
+  const v = publishability(n, busy, isLive, flow, more);
   verdicts[flow] = { publishable: v.publishable, why_not: v.why_not };
   return v;
+}
+/** The records summary.md prints under its table, per flow (summary.mts FlowNotes). */
+const flowNotes: Record<string, FlowNotes> = {};
+
+// ------------------------------------------------------------------ tree state (closure.mts)
+/** Set in main() from the manifest's machine inventory (env.mts: WMI, retried once). */
+let machineInventoryFailed = false;
+/** Set in main(): environment.tree.tracked_files_modified_list. */
+let trackedModified: string[] = [];
+type Snapshot = ReturnType<typeof closureSnapshot>;
+interface ClosureState { start: Snapshot | null; end: Snapshot | null; modified_on_path: string[]; changed: Set<string>; error?: string }
+const closures: Partial<Record<MeasuredFlow, ClosureState>> = {};
+const isMeasured = (f: string): f is MeasuredFlow => (LIVE as readonly string[]).includes(f);
+
+/** One comparable map: every file hash, the lockfile hash, every package version. */
+function flatSnapshot(s: Snapshot): Record<string, string> {
+  return {
+    ...s.files,
+    'pnpm-lock.yaml': s.lockfile_sha256,
+    ...Object.fromEntries(Object.entries(s.packages).map(([k, v]) => [`node_modules package ${k}`, v])),
+  };
+}
+
+/** The flow's measured-path snapshot at the start of the run, and the modified tracked files on that path. */
+function closureStart(flow: MeasuredFlow) {
+  try {
+    const start = closureSnapshot(flow, ROOT);
+    closures[flow] = { start, end: null, modified_on_path: modifiedOnPath(Object.keys(start.files), trackedModified), changed: new Set() };
+  } catch (e) {
+    closures[flow] = { start: null, end: null, modified_on_path: [], changed: new Set(), error: (e as Error).message };
+  }
+}
+
+/** A new snapshot of the flow's measured path; returns what changed since the start (and remembers it). */
+function closureCheck(flow: MeasuredFlow, end = false): string[] {
+  const c = closures[flow];
+  if (!c?.start) return [];
+  try {
+    const now = closureSnapshot(flow, ROOT);
+    if (end) c.end = now;
+    const changed = changedBetween(flatSnapshot(c.start), flatSnapshot(now));
+    for (const p of changed) c.changed.add(p);
+    return changed;
+  } catch (e) {
+    c.error = (e as Error).message;
+    return [];
+  }
+}
+
+/**
+ * `git status --porcelain --untracked-files=no`, checked: env.mts reads the
+ * same command but gives an empty list when git fails, which a clean tree also
+ * gives. `ok` false: the tree could not be read.
+ */
+function readTrackedModified(root: string): { ok: boolean; list: string[] } {
+  const r = spawnSync('git', ['status', '--porcelain', '--untracked-files=no'], { cwd: root, encoding: 'utf8', windowsHide: true, timeout: 60_000 });
+  if (r.error || r.status !== 0) return { ok: false, list: [] };
+  return { ok: true, list: porcelainList(r.stdout ?? '') };
+}
+/** Set in main(): environment.tree.commit ('' when git could not be read). */
+let treeCommit = '';
+/** Set in main(): whether run.mts's own `git status` read succeeded. */
+let treeStatusReadable = false;
+
+/** The reasons beyond the old ones, for one flow (summary.mts runnerExtraReasons). */
+function extraFor(flow: string): string[] {
+  const measured = isMeasured(flow);
+  const c = measured ? closures[flow] : undefined;
+  return runnerExtraReasons({
+    machineInventoryFailed,
+    measured,
+    closure: c ? { modified_on_path: c.modified_on_path, changed: [...c.changed], error: c.error } : undefined,
+    tree: { commit: treeCommit, statusReadable: treeStatusReadable },
+  });
+}
+
+// ------------------------------------------------------------------ live children
+/** The rate-limit observer's records for one child: under raw/net/, times and codes only (flows/net-observer.mjs). */
+function netDir(name: string): string {
+  return path.join(RAW, 'net', name);
+}
+
+/**
+ * A live child's NODE_OPTIONS: the parent's without any observer preload, the
+ * observer of this run, and for a product child Node's diagnostic reports,
+ * environment excluded (the list is summary.mts liveChildOptionList, pinned by
+ * summary.test.mts (i2) and run.integration.test.mts (i)).
+ */
+function liveNodeOptions(product: boolean): string {
+  return childNodeOptions(process.env.NODE_OPTIONS, liveChildOptionList({ observerImport: observerImportOption(ROOT), product, reportDir: NODE_REPORT_DIR }));
+}
+
+/** The key's balance, read-only. */
+async function balanceLamports(rpcUrl: string, pubkey: string): Promise<number> {
+  return new Connection(rpcUrl, 'confirmed').getBalance(new PublicKey(pubkey), 'confirmed');
+}
+
+/** The funding plan of this run (funding.mts): what the balance checks compare with. */
+function livePlan(): PlanOptions {
+  return { n: N, flows: liveFlows as LiveFlow[], cache: CACHE as 'warm' | 'cold', circuits: CIRCUITS, purchaseReusesNote: has('purchase-reuses-note') };
+}
+
+/** One summary.md row for a flow's rate-limit stall: recorded, never subtracted. */
+function stallRow(flow: string, s: FlowStallStats, requests: number, what = 'product time'): string {
+  const stats = requests === 0
+    ? 'not observed: the observer recorded no request'
+    : s.counted_samples === 0
+      ? 'n 0'
+      : `n ${s.counted_samples}  median ${s.stall_ms_median}  p90 ${s.stall_ms_p90}  max ${s.stall_ms_max}`;
+  const share = s.stall_share_of_product_time === null ? '' : `${(100 * s.stall_share_of_product_time).toFixed(1)} % of the summed ${what}; `;
+  return `| ${flow} | — | rate-limit stall | ${stats} | ${share}${s.samples_with_stall} sample(s) with a stall; recorded, never subtracted |`;
 }
 const allSignatures: string[] = [];
 /** Every spend a live product flow landed, for the post-run probes. */
@@ -522,12 +733,22 @@ async function flowStarkPipeline(busy: number | null) {
   const args = [...TSX, script, '--v1', '--circuit', CIRCUITS.join(','), '--runs', String(N), '--warmup-proofs', '1', '--json', json];
   console.log(`\n[stark-pipeline] live-timing.ts --v1 --circuit ${CIRCUITS.join(',')} --runs ${N} --warmup-proofs 1 --keypair <key> --rpc-env <env> --json raw/stark-pipeline.json`);
   if (DRY || !live) return;
-  const env = { ...process.env, P01_BENCH_RPC_INTERNAL: live.rpcUrl };
+  const obsDir = netDir('stark-pipeline');
+  // The observer records every fetch of the child (times and codes only) into raw/net/stark-pipeline/.
+  const env = { ...process.env, P01_BENCH_RPC_INTERNAL: live.rpcUrl, NODE_OPTIONS: liveNodeOptions(false), P01_NET_OBS_DIR: obsDir };
   const r = await runChild(process.execPath, [...args, '--keypair', live.keyPath, '--rpc-env', 'P01_BENCH_RPC_INTERNAL'], {
     env, log: path.join(RAW, 'stark-pipeline.log.txt'), echo: true,
   });
+  closureCheck('stark-pipeline', true);
   if (r.code !== 0 || !existsSync(json)) throw new Error('stark-pipeline: live-timing failed, see raw/stark-pipeline.log.txt');
   const data = JSON.parse(readFileSync(json, 'utf8')) as { samples: Array<Record<string, any>>; warmup?: Array<{ circuit: number; prove_ms: number }>; prover_state?: string };
+  // Per sample, the stall inside its pipeline window (start_epoch_ms..stop_epoch_ms,
+  // written by live-timing.ts from the Gate-1 commit onward); null without epochs.
+  const events = readNetEvents(obsDir);
+  const rateLimit = (s: Record<string, any>): WindowRateLimit | null =>
+    typeof s.start_epoch_ms === 'number' && typeof s.stop_epoch_ms === 'number' ? rateLimitForWindow(events, { start: s.start_epoch_ms, stop: s.stop_epoch_ms }) : null;
+  const perSample = data.samples.map((s) => ({ circuit: s.circuit as number, run: s.run as number, success: !!s.success, pipeline_ms: s.pipeline_ms as number, rate_limit: rateLimit(s) }));
+  const stallOf = (xs: typeof perSample) => flowStallStats(xs.map((x) => ({ counted: x.success && x.rate_limit !== null, product_ms: x.pipeline_ms ?? 0, stall_ms: x.rate_limit?.stall_ms ?? 0 })));
   const circuits: Record<string, unknown> = {};
   let nMin = Infinity;
   for (const c of CIRCUITS) {
@@ -539,10 +760,15 @@ async function flowStarkPipeline(busy: number | null) {
       failed_runs: failed,
       prove: stat(ok.map((s) => s.prove_ms)), pipeline: stat(ok.map((s) => s.pipeline_ms)), total,
       stages: Object.fromEntries(['allocate', 'upload', 'verify', 'close'].map((k) => [k, stat(ok.map((s) => s.stages?.[k]).filter((x) => typeof x === 'number'))])),
+      stall: stallOf(perSample.filter((x) => x.circuit === c)),
     };
     for (const s of data.samples.filter((x) => x.circuit === c)) allSignatures.push(`stark-pipeline C${c} run ${s.run}: ${(s.verify_signatures ?? []).join(' ')}`);
     if (total) summaryRows.push({ flow: 'stark-pipeline', row: `| stark-pipeline | C${c} | prove + pipeline | ${formatSummary(total)} | ${failed} failed |` });
   }
+  const stall = stallOf(perSample);
+  const observed = [...events.values()].reduce((a, ev) => a + ev.length, 0);
+  summaryRows.push({ flow: 'stark-pipeline', row: stallRow('stark-pipeline', stall, observed, 'pipeline time (allocate to close)') });
+  flowNotes['stark-pipeline'] = { ...flowNotes['stark-pipeline'], stall_share: stall.stall_share_of_product_time };
   writeJson('stark-pipeline.json', {
     flow: 'stark-pipeline', rpc_host: live.rpcHost, key: live.keyFingerprint,
     what_is_timed: 'prove (wasm, Node) + allocate + upload (tx v1 chunks) + verify (phase 1 + 2) + close, each to confirmed commitment. The pool instruction that consumes the buffer is NOT included.',
@@ -552,6 +778,9 @@ async function flowStarkPipeline(busy: number | null) {
     ...verdict('stark-pipeline', nMin === Infinity ? 0 : nMin, busy, true),
     circuits,
     raw: 'raw/stark-pipeline.json',
+    stall,
+    stall_note: 'Rate-limit stall inside each sample\'s pipeline window (allocate to close; the prove step sends no request), from flows/net-observer.mjs records under raw/net/stark-pipeline/ (net.mts). Its share is of the summed pipeline time, not of prove + pipeline. Recorded, never subtracted. A sample without start/stop epochs has rate_limit null and is not counted here.',
+    rate_limit_per_sample: perSample.map((x) => ({ circuit: x.circuit, run: x.run, success: x.success, rate_limit: x.rate_limit })),
   });
 }
 
@@ -562,6 +791,9 @@ async function flowProduct(id: FlowDef['id'], busy: number | null) {
   const vitestCli = path.join(path.dirname(require.resolve('vitest/package.json')), 'vitest.mjs');
   const config = path.join(HERE, 'flows/vitest.bench.config.mts');
   const baseArgs = [vitestCli, 'run', '--config', config, def.testFile, ...(def.testName ? ['-t', def.testName] : [])];
+  // The armed command: node + baseArgs, exactly as before, unless --capture-dumps
+  // wraps it in procdump (guards.mts procdumpCommand; checked before any flow).
+  const armed = procdumpCommand({ enabled: CAPTURE_DUMPS, procdumpPath: PROCDUMP, dumpDir: DUMP_DIR, cmd: process.execPath, args: baseArgs });
   // The history cache is read only through liveWorkerShim.ts, which the deposit
   // harness does not import: --cache has no effect there, so the deposit flow
   // runs no warm-up (a warm-up deposit would lock 1 SOL and measure nothing).
@@ -579,14 +811,66 @@ async function flowProduct(id: FlowDef['id'], busy: number | null) {
     const skipped = /Tests\s+(\d+) skipped/.exec(r.out)?.[1] ?? '0';
     const stamped = r.out.includes('[bench-t ');
     console.log(`  unarmed vitest run: exit ${r.code}, ${skipped} test(s) found and skipped, timestamp setup ${stamped ? 'active' : 'not seen (the harness printed nothing)'}`);
+    // What a measuring run would spawn (the environment carries the key path and the RPC URL, never argv).
+    if ('refused' in armed) console.log(`  armed command: none (${armed.refused})`);
+    else console.log(`  armed command (argv): ${JSON.stringify([armed.cmd, ...armed.args])}`);
     return;
   }
   if (!live) return;
-  const samples: Array<FlowSample & { run: number; counted: boolean; exit: number | null; log: string }> = [];
+  if ('refused' in armed) throw new Error(armed.refused);
+  type ProductSample = FlowSample & {
+    run: number; counted: boolean; exit: number | null; log: string;
+    failure_class: FailureClass | null; exit_hex: string | null;
+    free_mem_bytes_before: number; balance_before_lamports: number;
+    rate_limit: WindowRateLimit | null; closure_changed: boolean;
+    server_refusal_code?: string | null;
+  };
+  const samples: ProductSample[] = [];
+  const plan = livePlan();
+  let stoppedEarly: { before_run: string | null; balance: number | null; need: number | null; reason: string } | null = null;
+  // Purchase: the deployment is asked again right before the earliest sample
+  // (main() asked at the start): a withdrawal to the till cannot be undone.
+  if (id === 'purchase') {
+    const refused = await purchasePreflight(live.apiBase ?? '', { n: N });
+    if (refused.length) {
+      stoppedEarly = { before_run: warmup ? 'warmup' : '1', balance: null, need: null, reason: `stopped before the earliest sample: the purchase preflight refused (${refused.join('; ')})` };
+      console.log(`  ${id}: ${stoppedEarly.reason}`);
+    }
+  }
+  mkdirSync(NODE_REPORT_DIR, { recursive: true });
+  /** Every request the observer recorded in the timed samples, inside a product window or not. */
+  let observedRequests = 0;
   let consecutiveFailures = 0;
-  for (let i = 1 - warmup; i <= N; i++) {
+  for (let i = 1 - warmup; i <= N && !stoppedEarly; i++) {
     const tag = i <= 0 ? 'warmup' : String(i);
     const log = path.join(RAW, `${id}-${tag}.log.txt`);
+    // Outside the timed window (the window is between the harness's own markers):
+    // the balance left must cover what the rest of this flow needs, else the
+    // flow stops here, cleanly, instead of dying half-way with SOL in a buffer.
+    const needLeft = remainingNeed(id as LiveFlow, plan, i - (1 - warmup));
+    let balance: number;
+    try {
+      balance = await balanceLamports(live.rpcUrl, live.pubkey);
+    } catch (e) {
+      // No sample starts on a balance nobody read; the samples so far are kept.
+      stoppedEarly = {
+        before_run: tag, balance: null, need: needLeft,
+        reason: `stopped early before run ${tag}: the balance could not be read (${redactSecrets(e instanceof Error ? e.message : String(e), secrets())})`,
+      };
+      console.log(`  ${id}: ${stoppedEarly.reason}`);
+      break;
+    }
+    if (balance < needLeft) {
+      stoppedEarly = {
+        before_run: tag, balance, need: needLeft,
+        reason: `stopped early before run ${tag}: balance ${sol(balance)} SOL is below the ${sol(needLeft)} SOL the rest of the flow needs (preflight.mts remainingNeed)`,
+      };
+      console.log(`  ${id}: ${stoppedEarly.reason}`);
+      break;
+    }
+    const closureChanged = closureCheck(id).length > 0;
+    const freeMem = os.freemem();
+    const obsDir = netDir(`${id}-${tag}`);
     // The history cache is keyed by RPC endpoint and holds wallet-side state: it
     // stays in this run's private directory, never under OUT. Cold: this
     // sample's cache file is removed first. Purchase: a record already in place
@@ -599,6 +883,10 @@ async function flowProduct(id: FlowDef['id'], busy: number | null) {
       FORCE_COLOR: '0',
       P01_LIVE_KEYPAIR: live.keyPath,
       P01_LIVE_RPC: live.rpcUrl,
+      // The rate-limit observer (times and codes only, into raw/net/<flow>-<tag>/)
+      // and Node's diagnostic reports (no environment) into the private directory.
+      NODE_OPTIONS: liveNodeOptions(true),
+      P01_NET_OBS_DIR: obsDir,
     };
     if (cacheApplies && files.cacheFile) env.P01_LIVE_HISTORY_CACHE = files.cacheFile;
     else delete env.P01_LIVE_HISTORY_CACHE;
@@ -614,85 +902,111 @@ async function flowProduct(id: FlowDef['id'], busy: number | null) {
       env.P01_LIVE_RECORD = files.recordFile!;
     }
     const record = env.P01_LIVE_RECORD;
-    const r = await runChild(process.execPath, baseArgs, {
+    const scrub = (t: string) => publishableLog(t, record ? recordSecrets(record) : []);
+    const r = await runChild(armed.cmd, armed.args, {
       cwd: WEB, env, log,
       // Every live log loses claim codes, leaf numbers and private paths
       // (flows/scrub.mts); the purchase log also loses, anywhere they appear,
       // the exact claim code, claim proof and sealed note its private record holds.
-      scrub: (t) => publishableLog(t, record ? recordSecrets(record) : []),
+      scrub,
     });
     const s = parseFlowLog(publishableLog(r.out), def);
-    const counted = i >= 1 && s.ok && r.code === 0;
-    samples.push({ ...s, run: i, counted, exit: r.code, log: path.relative(OUT, log) });
+    // Under --capture-dumps r.code is procdump's: the log's vitest summary decides too.
+    const ok = productSampleOk({ markersOk: s.ok, exitCode: r.code, captureDumps: CAPTURE_DUMPS, log: r.out });
+    const counted = i >= 1 && ok;
+    // A failed sample is classified from its exit code and its raw log (never
+    // written as is), and never retried or replaced.
+    const failure = ok ? null : classifyFailure(r.code, r.out);
+    // The stall inside the sample's product window, over every process the observer saw.
+    const netEvents = readNetEvents(obsDir);
+    if (i >= 1) for (const ev of netEvents.values()) observedRequests += ev.length;
+    const rateLimit = s.start_epoch_ms !== null && s.stop_epoch_ms !== null
+      ? rateLimitForWindow(netEvents, { start: s.start_epoch_ms, stop: s.stop_epoch_ms })
+      : null;
+    const refusalCode = id === 'purchase' && !ok ? serverRefusalCode(scrub(r.out)) : null;
+    samples.push({
+      ...s, run: i, counted, exit: r.code, log: path.relative(OUT, log),
+      failure_class: failure?.failure_class ?? null, exit_hex: failure?.exit_hex ?? null,
+      free_mem_bytes_before: freeMem, balance_before_lamports: balance,
+      rate_limit: rateLimit, closure_changed: closureChanged,
+      ...(id === 'purchase' ? { server_refusal_code: refusalCode } : {}),
+    });
     allSignatures.push(`${id} run ${tag}: ${s.signatures.join(' ')}`);
     if (s.spend_signature) spendSignatures.push({ flow: id, run: tag, counted, sig: s.spend_signature });
-    console.log(`  ${id} ${tag}: ${s.ok && r.code === 0 ? `${(s.product_ms! / 1000).toFixed(2)} s` : `FAILED (exit ${r.code}; ${s.missing.join('; ') || 'test failed'})`}`);
-    consecutiveFailures = s.ok && r.code === 0 ? 0 : consecutiveFailures + 1;
+    console.log(`  ${id} ${tag}: ${ok ? `${(s.product_ms! / 1000).toFixed(2)} s` : `FAILED (exit ${r.code}; ${s.missing.join('; ') || 'test failed'}) ${failure!.failure_class}${failure!.exit_hex ? ` ${failure!.exit_hex}` : ''}`}`);
+    if (refusalCode !== null) {
+      // The server refused this purchase: the next sample would pay for the same refusal.
+      stoppedEarly = { before_run: i < N ? String(i + 1) : null, balance: null, need: null, reason: `stopped at run ${tag}: the server refused the purchase (${refusalCode}); no further sample was paid for` };
+      console.log(`  ${id}: ${stoppedEarly.reason}`);
+      break;
+    }
+    consecutiveFailures = ok ? 0 : consecutiveFailures + 1;
     if (consecutiveFailures >= 3) { console.log(`  ${id}: three failures in a row, stopping this flow.`); break; }
   }
+  closureCheck(id, true);
   const good = samples.filter((s) => s.counted);
   const product = stat(good.map((s) => s.product_ms!));
   const phaseNames = def.phases.map((p) => p.name);
   const phases = Object.fromEntries(phaseNames.map((p) => [p, stat(good.map((s) => s.phases[p]).filter((x) => typeof x === 'number'))]));
   const extraNames = (def.extras ?? []).map((e) => e.name);
   const extras = Object.fromEntries(extraNames.map((p) => [p, stat(good.map((s) => s.extras[p]).filter((x) => typeof x === 'number'))]));
-  if (product) summaryRows.push({ flow: id, row: `| ${id} | — | product time | ${formatSummary(product)} | ${samples.filter((s) => s.run >= 1 && !s.counted).length} failed |` });
+  const failedRuns = samples.filter((s) => s.run >= 1 && !s.counted);
+  const failed = failedRuns.map((s) => ({ failure_class: s.failure_class ?? 'test_failed' as FailureClass, exit_hex: s.exit_hex }));
+  const failureClasses = failureClassCounts(failed);
+  const resumedCounted = good.filter((s) => s.resumed).length;
+  const timed = samples.filter((s) => s.run >= 1);
+  const stall = flowStallStats(timed.map((s) => ({ counted: s.counted, product_ms: s.product_ms ?? 0, stall_ms: s.rate_limit?.stall_ms ?? 0 })));
+  if (product) summaryRows.push({ flow: id, row: `| ${id} | — | product time | ${formatSummary(product)} | ${failedRuns.length} failed${resumedCounted ? `, ${resumedCounted} resumed` : ''} |` });
+  summaryRows.push({ flow: id, row: stallRow(id, stall, observedRequests) });
+  flowNotes[id] = { ...flowNotes[id], failure_classes: failureClasses, resumed_counted: resumedCounted, stall_share: stall.stall_share_of_product_time, stopped_early: stoppedEarly?.reason ?? null };
   writeJson(`${id}.json`, {
     flow: id, harness: `apps/web/${def.testFile}`, rpc_host: live.rpcHost, key: live.keyFingerprint, history_cache: cacheMode, warmup_runs: warmup,
     start_marker: String(def.start), stop_marker: String(def.stop),
-    ...verdict(id, good.length, busy, true),
-    failed_runs: samples.filter((s) => s.run >= 1 && !s.counted).length,
+    ...verdict(id, good.length, busy, true, { failed, stoppedEarly: stoppedEarly?.reason ?? null }),
+    failed_runs: failedRuns.length,
     product, phases, extras, samples,
+    failure_classes: failureClasses,
+    resumed_counted: resumedCounted,
+    stall,
+    stopped_early: stoppedEarly,
+    ...(id === 'subscription'
+      ? {
+          vaults: samples.filter((s) => s.vault).map((s) => ({ run: s.run, vault: s.vault })),
+          retailer: samples.find((s) => s.retailer)?.retailer ?? null,
+        }
+      : {}),
   });
 }
 
 // ------------------------------------------------------------------ post-run probes
 /**
- * Plan phase 6: after the live flows, on every spend the run landed,
- *   node verify/p01-verify.mjs --spend <sig> --wallet <measurement key>
- *        --max-root-age 0 --since-slot <first slot of the run> --rpc <url>
- *   node verify/p01-crowd.mjs --spend <sig> --rpc <url>
- * and once `p01-crowd.mjs --pool <the 1 SOL pool>` (the crowd at the end of
- * the run). Logs under raw/probe-*.log.txt, exit codes in probes.json.
- *
- * The verdicts are RECORDED, not claimed. The harnesses fund each ephemeral
- * from the measurement wallet directly (not through the relay), so the probes
- * that trace a funder (P6, P8, P9, P11) are expected to find the measurement
- * key: that is what this benchmark's funding path looks like on chain, not a
- * property of the relay path. The RPC URL is passed on the child's argv (the
- * two tools read no env var), never written to a log, and redacted from their
- * output.
+ * Plan phase 6, through probes.mts runProbes (moved out of this file on
+ * 2026-09-23): after the live flows, p01-verify.mjs on every spend the run
+ * landed (--probe-max caps the count) and one p01-crowd.mjs run over them.
+ * The RPC URL travels only in P01_PROBE_RPC, never on argv, and is redacted
+ * from every log (runChild). The probe children get no rate-limit observer.
+ * The verdicts are RECORDED, not claimed, and never enter a flow's verdict.
  */
-async function runProbes(firstSlot: number | null, poolPda: string | null): Promise<Record<string, unknown>> {
+async function postRunProbes(firstSlot: number | null, poolPda: string | null): Promise<{ summary: Record<string, unknown>; line: string } | { skipped: string }> {
   if (!live) return { skipped: 'no live context' };
   const spends = PROBE_MAX > 0 ? spendSignatures.slice(0, PROBE_MAX) : spendSignatures;
-  console.log(`\n[probes] p01-verify + p01-crowd on ${spends.length} spend(s)${firstSlot === null ? ' (no first slot: --since-slot omitted)' : `, --since-slot ${firstSlot}`}`);
-  const verify = path.join(ROOT, 'verify/p01-verify.mjs');
-  const crowd = path.join(ROOT, 'verify/p01-crowd.mjs');
-  const results: Array<Record<string, unknown>> = [];
-  const meaning = (c: number | null) => (c === 0 ? 'every probe passed' : c === 1 ? 'a linkage survived (or a channel could not be read)' : 'the tool failed');
-  for (const s of spends) {
-    const tag = `${s.flow}-${s.run}`;
-    const vArgs = [verify, '--spend', s.sig, '--wallet', live.pubkey, '--max-root-age', '0', ...(firstSlot === null ? [] : ['--since-slot', String(firstSlot)]), '--rpc', live.rpcUrl];
-    const v = await runChild(process.execPath, vArgs, { log: path.join(RAW, `probe-verify-${tag}.log.txt`) });
-    const c = await runChild(process.execPath, [crowd, '--spend', s.sig, '--rpc', live.rpcUrl], { log: path.join(RAW, `probe-crowd-${tag}.log.txt`) });
-    results.push({ flow: s.flow, run: s.run, counted: s.counted, spend: s.sig, p01_verify_exit: v.code, p01_verify: meaning(v.code), p01_crowd_exit: c.code, logs: [`raw/probe-verify-${tag}.log.txt`, `raw/probe-crowd-${tag}.log.txt`] });
-    console.log(`  ${tag}: p01-verify exit ${v.code} (${meaning(v.code)}), p01-crowd exit ${c.code}`);
-  }
-  let poolCrowd: number | null = null;
-  if (poolPda) poolCrowd = (await runChild(process.execPath, [crowd, '--pool', poolPda, '--rpc', live.rpcUrl], { log: path.join(RAW, 'probe-crowd-pool.log.txt') })).code;
-  const out = {
-    tools: ['verify/p01-verify.mjs', 'verify/p01-crowd.mjs'],
-    since_slot: firstSlot,
-    wallet_named: live.keyFingerprint,
-    note: 'Verdicts are recorded as printed. The harnesses fund each ephemeral from the measurement wallet directly, so the funder-tracing probes are expected to name it; the relay path is not measured (docs/BENCHMARK-METHOD.md §11).',
-    spends_probed: results.length,
-    spends_total: spendSignatures.length,
-    pool_crowd_exit: poolCrowd,
-    results,
-  };
-  writeJson('probes.json', out);
-  return { spends_probed: results.length, file: 'probes.json' };
+  const minIntervalMs = PROBE_MIN_INTERVAL_MS ?? minIntervalMsForPlan(RPC_PLAN);
+  console.log(`
+[probes] p01-verify on ${spends.length} spend(s) + p01-crowd, pacing ${minIntervalMs} ms${firstSlot === null ? ' (no first slot: --since-slot omitted)' : `, --since-slot ${firstSlot}`}`);
+  const env: NodeJS.ProcessEnv = { ...process.env, P01_PROBE_RPC: live.rpcUrl };
+  const nodeOptions = childNodeOptions(process.env.NODE_OPTIONS, []);
+  if (nodeOptions) env.NODE_OPTIONS = nodeOptions;
+  else delete env.NODE_OPTIONS;
+  delete env.P01_NET_OBS_DIR;
+  const pj = await runProbes({
+    spends, poolPda, sinceSlot: firstSlot, walletPubkey: live.pubkey, walletFingerprint: live.keyFingerprint,
+    rpcEnvVar: 'P01_PROBE_RPC', env, rpcPlan: RPC_PLAN, minIntervalMs, rawDir: RAW, repoRoot: ROOT,
+    runChild: (cmd, args, o) => runChild(cmd, args, { log: o.log, env: o.env }),
+  });
+  writeJson('probes.json', pj);
+  const line = probesSummaryLine(pj);
+  console.log(`  ${line}`);
+  return { summary: { spends_probed: pj.spends_probed, probes_status: pj.probes_status, file: 'probes.json' }, line };
 }
 
 // ------------------------------------------------------------------ main
@@ -704,6 +1018,17 @@ async function main() {
   if (busy !== null) console.log(`machine busy before the run: ${busy.toFixed(1)} % of all logical CPUs${busy > BUSY_LIMIT_PERCENT ? '  (above the limit: results will be marked not publishable)' : ''}`);
   const protocol = readProtocol(ROOT);
   if (protocol.errors.length) console.log(`protocol record incomplete: ${protocol.errors.join('; ')}`);
+  // Read from the system (env.mts), no network: the machine, the tree, the machine health.
+  const environment = collectEnvironment(ROOT);
+  machineInventoryFailed = typeof (environment.machine as { error?: unknown } | undefined)?.error === 'string';
+  const envTree = environment.tree as { commit?: string; tracked_files_modified_list?: string[] } | undefined;
+  treeCommit = envTree?.commit ?? '';
+  // The tracked-file rule must not pass because git could not be read
+  // (summary.mts runnerExtraReasons): run.mts reads git status itself, checked,
+  // and takes every file either read lists.
+  const treeRead = readTrackedModified(ROOT);
+  treeStatusReadable = treeRead.ok;
+  trackedModified = [...new Set([...(envTree?.tracked_files_modified_list ?? []), ...treeRead.list])];
   const manifest: Record<string, unknown> = {
     tool: 'scripts/bench/run.mts',
     method: 'docs/BENCHMARK-METHOD.md',
@@ -720,14 +1045,114 @@ async function main() {
       node_accepted_major: NODE_ACCEPTED,
     },
     live: live ? { cluster: 'devnet', rpc_host: live.rpcHost, key: live.keyFingerprint, api_host: live.apiBase ? new URL(live.apiBase).host : null, first_slot: null as number | null } : null,
-    environment: collectEnvironment(ROOT),
+    environment,
+    tree_check: {
+      git_status_ok: treeRead.ok,
+      commit_read: treeCommit !== '',
+      note: 'run.mts reads `git status --porcelain --untracked-files=no` itself, checked; when it or the commit cannot be read, every measured flow is not publishable (a modified tracked file on the measured path cannot be ruled out).',
+    },
   };
   writeJson('manifest.json', manifest);
+  /** A refusal before anything is spent: recorded in the manifest, then exit 2. */
+  const refuse = (msg: string): never => {
+    manifest.refused = msg;
+    writeJson('manifest.json', manifest);
+    return fail(msg);
+  };
 
-  let firstSlot: number | null = null;
+  // ---------------------------------------------------------------- preflight
+  // In this order, before any network call that could spend: machine health,
+  // the devnet endpoint, the purchase terms, the balance, the armed module graph.
+  // (1) Machine health (guards.mts). Enforced for a measuring run under docs/bench.
+  const health = environment.health as MachineHealth;
+  const hv = machineHealthVerdict(health, { acceptUnhealthy: ACCEPT_UNHEALTHY });
+  manifest.machine_health = { verdict: hv.verdict, reasons: hv.reasons, accepted_unhealthy: ACCEPT_UNHEALTHY };
+  manifest.capture = {
+    node_reports: productFlows.length > 0 && !DRY,
+    procdump: CAPTURE_DUMPS && PROCDUMP !== null && productFlows.length > 0 && !DRY,
+    node_reports_scope: 'every armed product child (deposit, withdrawal, subscription, purchase), with or without --capture-dumps; not stark-pipeline, not the probes. Written only on a fatal error or an uncaught exception, with --report-exclude-env (no environment in them), to the run\'s private directory outside the repository.',
+    procdump_scope: 'only with --capture-dumps; product children only (not stark-pipeline, not the probes); dumps to --dump-dir, outside the repository.',
+    sample_ok: CAPTURE_DUMPS
+      ? 'a product sample counts when the harness printed its markers, the child exited 0 and the vitest summary in its log says passed (under procdump the exit code is procdump\'s)'
+      : 'a product sample counts when the harness printed its markers and the child exited 0',
+  };
+  writeJson('manifest.json', manifest);
+  const underDocsBench = isUnder(path.join(ROOT, 'docs', 'bench'), OUT);
+  console.log(`machine health: ${hv.verdict}${hv.reasons.length ? ` (${hv.reasons.join('; ')})` : ''}${ACCEPT_UNHEALTHY ? ' [--accept-unhealthy-machine]' : ''}`);
+  if (hv.verdict === 'refuse') {
+    if (!DRY && underDocsBench) refuse(`machine health: ${hv.reasons.join('; ')}. Pass --accept-unhealthy-machine to run anyway (recorded in the manifest and summary.md).`);
+    console.log(DRY ? '  a measuring run under docs/bench would be REFUSED on this machine health (unless --accept-unhealthy-machine)' : '  not enforced: this run does not write under docs/bench');
+  }
+
+  // (2) The endpoint is devnet's.
   if (live && !DRY) {
     await assertDevnetEndpoint(live.rpcUrl);
     console.log(`RPC ${live.rpcHost}: genesis hash is devnet's. Measurement key ${live.keyFingerprint}.`);
+  }
+
+  // (3) Purchase: the deployment's two GETs say the exchange is on (never a POST).
+  if (liveFlows.includes('purchase')) {
+    const apiBase = live?.apiBase ?? (DRY ? opt('api-base') : undefined);
+    if (!apiBase) {
+      console.log('purchase would be REFUSED: no --api-base, so the preflight cannot read the terms of the deployment');
+    } else {
+      const refused = await purchasePreflight(apiBase, { n: N });
+      if (refused.length) {
+        if (DRY) console.log(`purchase would be REFUSED: ${refused.join('; ')}`);
+        else refuse(`purchase preflight (nothing was funded): ${refused.join('; ')}`);
+      } else {
+        console.log('purchase preflight: the deployment reports the note-in exchange on, with the expected terms and stock');
+      }
+    }
+  }
+
+  // (4) Balance: the key covers the plan's minimum starting balance (no bypass flag).
+  if (liveFlows.length) {
+    const plan = livePlan();
+    const needMin = planNeed(plan).minStart;
+    if (live && !DRY) {
+      const balance = await balanceLamports(live.rpcUrl, live.pubkey);
+      Object.assign(manifest.live as object, { balance_before_lamports: balance, need_min_start_lamports: needMin });
+      writeJson('manifest.json', manifest);
+      const refused = balanceRefusal(balance, plan);
+      if (refused) refuse(refused);
+      console.log(`balance ${sol(balance)} SOL covers the ${sol(needMin)} SOL this plan needs to start`);
+    } else if (DRY) {
+      let balance: number | null = null;
+      let from = '';
+      if (opt('balance') !== undefined) {
+        balance = Math.round(Number(opt('balance')) * LAMPORTS_PER_SOL);
+        from = '--balance';
+      } else if (live) {
+        try {
+          await assertDevnetEndpoint(live.rpcUrl);
+          balance = await balanceLamports(live.rpcUrl, live.pubkey);
+          from = `the key's balance, read on ${live.rpcHost}`;
+        } catch (e) {
+          console.log(`balance check not run: ${redactSecrets((e as Error).message, secrets())}`);
+        }
+      }
+      if (balance === null) console.log(`balance check: not run (no live context and no --balance <SOL>); the plan needs ${sol(needMin)} SOL to start`);
+      else {
+        const refused = balanceRefusal(balance, plan);
+        console.log(refused ? `balance would be REFUSED: ${refused}` : `balance check: ${sol(balance)} SOL (${from}) covers the ${sol(needMin)} SOL this plan needs to start`);
+      }
+    }
+  }
+
+  // (5) The module graph the armed product flows load exists (file checks only).
+  if (productFlows.length) {
+    const refused = armedGraphRefusal(ROOT);
+    if (refused) {
+      if (DRY) console.log(`armed module graph would be REFUSED: ${refused}`);
+      else refuse(`armed module graph: ${refused}`);
+    } else {
+      console.log('armed module graph: found (@protocol-01/stark-prover/wasm-loader and starkWasmData.ts)');
+    }
+  }
+
+  let firstSlot: number | null = null;
+  if (live && !DRY) {
     // Read-only: the slot the run starts at (for --since-slot) and which
     // deployment of each program is live.
     firstSlot = await currentSlot(live.rpcUrl);
@@ -744,7 +1169,7 @@ async function main() {
     }, opt('balance') === undefined ? undefined : Number(opt('balance')));
     writeFileSync(path.join(OUT, 'funding-plan.md'), plan + '\n');
     console.log(`\n${plan}\n`);
-    console.log(`[probes] after the live flows: p01-verify.mjs --spend <sig> --wallet <key> --max-root-age 0 --since-slot <first slot> and p01-crowd.mjs on every spend${PROBES ? '' : ' — SKIPPED (--probes off)'}`);
+    console.log(`[probes] after the live flows: p01-verify.mjs --spend <sig> --wallet <key> --max-root-age 0 --since-slot <first slot> --rpc-env P01_PROBE_RPC --min-interval-ms ${PROBE_MIN_INTERVAL_MS ?? minIntervalMsForPlan(RPC_PLAN)} --report-json on every spend, then one p01-crowd.mjs --spends <file> (scripts/bench/probes.mts)${PROBES ? '' : ' — SKIPPED (--probes off)'}`);
   }
   if (DRY && liveFlows.includes('stark-pipeline')) {
     // Proves once per circuit after one discarded warm-up, sends nothing: the live harness itself is sound.
@@ -754,10 +1179,20 @@ async function main() {
     console.log(`  live-timing --dry-run: exit ${r.code}`);
   }
 
+  // The measured path of every live flow, hashed at the start (closure.mts).
+  for (const flow of liveFlows) {
+    if (!isMeasured(flow)) continue;
+    closureStart(flow);
+    const c = closures[flow]!;
+    if (c.error) console.log(`measured path of ${flow}: could not be hashed (${c.error})`);
+    else console.log(`measured path of ${flow}: ${Object.keys(c.start!.files).length} files; modified tracked files on it: ${c.modified_on_path.length ? c.modified_on_path.join(', ') : 'none'}`);
+  }
+
   const errors: string[] = [];
   startLoadSampler();
   for (const f of ONLY) {
     flowWindowStart = Date.now();
+    const flowStartIso = new Date().toISOString();
     try {
       if (f === 'native') await flowNative(busy);
       else if (f === 'wasm-node') await flowWasmNode(busy);
@@ -769,14 +1204,32 @@ async function main() {
       errors.push(`${f}: ${m}`);
       console.error(`  ${f} FAILED: ${m}`);
     }
+    if (!DRY) {
+      // After the flow, outside every timed window: the crash events Windows
+      // logged while it ran (env.mts; times, ids, process names, codes only).
+      const events = windowsCrashEvents(flowStartIso, new Date().toISOString());
+      const file = path.join(OUT, `${f}.json`);
+      if (existsSync(file)) {
+        const j = JSON.parse(readFileSync(file, 'utf8')) as Record<string, unknown>;
+        writeJson(`${f}.json`, { ...j, machine_crash_events: events });
+      }
+      flowNotes[f] = { ...flowNotes[f], machine_crash_events: Array.isArray(events) ? events.length : events };
+      if (Array.isArray(events) && events.length) console.log(`  ${f}: ${events.length} machine crash event(s) logged during the flow`);
+    }
   }
 
   let probes: Record<string, unknown> | string = DRY ? 'dry run' : 'no live product flow';
+  let probesLine: string | null = null;
   if (live && !DRY && liveFlows.some((f) => f !== 'stark-pipeline')) {
     if (!PROBES) probes = 'SKIPPED by --probes off';
     else {
       try {
-        probes = await runProbes(firstSlot, protocol.pool?.pool_pda ?? null);
+        const p = await postRunProbes(firstSlot, protocol.pool?.pool_pda ?? null);
+        if ('skipped' in p) probes = p;
+        else {
+          probes = p.summary;
+          probesLine = p.line;
+        }
       } catch (e) {
         const m = e instanceof Error ? e.message : String(e);
         errors.push(`probes: ${m}`);
@@ -785,6 +1238,12 @@ async function main() {
     }
   }
 
+  // The measured-path record of every live flow: start, end (the flow's end), what changed.
+  const closureRecord: Record<string, unknown> = {};
+  for (const [flow, c] of Object.entries(closures)) {
+    closureRecord[flow] = { start: c!.start, end: c!.end, modified_on_path: c!.modified_on_path, changed_during_run: [...c!.changed].sort(), ...(c!.error ? { error: c!.error } : {}) };
+  }
+  if (Object.keys(closureRecord).length) manifest.closure = closureRecord;
   writeJson('manifest.json', { ...manifest, finished_at: new Date().toISOString(), cpu_busy_percent_whole_run: loadSince(0), probes, errors });
   if (allSignatures.length) writeFileSync(path.join(OUT, 'signatures.txt'), allSignatures.join('\n') + '\n');
   // summary.md carries the verdict of every flow (summary.mts): NOT PUBLISHABLE
@@ -794,18 +1253,21 @@ async function main() {
     const summary = renderSummary({
       startedAt: STARTED_AT, baseline: protocol.baseline, commit: (manifest.environment as any).tree.commit,
       n: N, coldN: COLD_N, node: process.version, dry: DRY, flows: ONLY, rows: summaryRows, verdicts, errors,
+      machineHealth: manifest.machine_health as { verdict: string; reasons: string[]; accepted_unhealthy: boolean },
+      flowNotes, probesLine,
     });
     writeFileSync(path.join(OUT, 'summary.md'), summary);
     if (/NOT PUBLISHABLE/.test(summary)) console.log('summary.md: NOT PUBLISHABLE (reasons in its heading)');
   }
   console.log(`\n${errors.length ? `${errors.length} flow(s) failed` : 'done'} — ${OUT}`);
   // A run that kept nothing private (every dry run, every local-only run) leaves no empty directory behind.
+  try { if (readdirSync(NODE_REPORT_DIR).length === 0) rmSync(NODE_REPORT_DIR, { recursive: true }); } catch { /* never made */ }
   try { if (readdirSync(PRIVATE_DIR).length === 0) rmSync(PRIVATE_DIR, { recursive: true }); } catch { /* already gone */ }
   process.exit(errors.length ? 1 : 0);
 }
 
 main().catch((e) => {
-  console.error('FAIL —', e instanceof Error ? e.message : e);
+  // A network error can carry the endpoint: never print the RPC URL or its key.
+  console.error('FAIL —', redactSecrets(e instanceof Error ? e.message : String(e), secrets()));
   process.exit(1);
 });
-

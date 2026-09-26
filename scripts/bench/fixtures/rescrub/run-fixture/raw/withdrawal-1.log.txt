@@ -1,0 +1,8 @@
+
+ RUN  v3.2.4 D:/Protocol-01/apps/web
+
+stdout | lib/privacy/pool/liveDevnetUnshieldV4.test.ts > withdrawal, live
+[bench-t 1767225600100.0]   unshield-prepare: Reading the tree...
+[bench-t 1767225600200.0]   route: v4 | job unshield-v4:6NUS4E5PhQLxnYca6mCVGs3HcwXcgF1qEZtzm392jrBS:40011:PayeeXq7mZ1ab2cD3eF4gH5iJ6kL7mN8oP9qR1sT2uV | float 612000000
+[bench-t 1767225600300.0]   WITHDRAWAL: 2xm8EGkpQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQ
+[bench-t 1767225600400.0]   the payee received 995000000 lamports (expected 995000000)

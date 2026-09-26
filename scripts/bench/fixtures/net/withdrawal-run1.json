@@ -1,0 +1,13 @@
+{
+ "source": {
+  "window": "docs/bench/2026-09-23/run-20260923T042841Z/withdrawal.json samples[run=1]",
+  "stall": "docs/bench/2026-09-23/run-20260923T042841Z/rpc-429-stall.json per_sample[run=1]",
+  "events": "tmp/bench-live/obs429/r2-withdrawal/48428.jsonl is the only observer file whose events overlap run 1; 43676.jsonl (ends before run 1) and 44624.jsonl (starts after run 1) are its neighbours, kept to show that other processes add nothing inside the window"
+ },
+ "run": 1,
+ "counted": true,
+ "start_epoch_ms": 1790137810112.9,
+ "stop_epoch_ms": 1790137840845.9,
+ "product_ms": 30733,
+ "published_stall_ms": 18272
+}
