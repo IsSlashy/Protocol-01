@@ -1,7 +1,11 @@
 import { describe, it } from 'vitest';
 import { estimateShieldPrefundLamports, findPoolV3, shieldValueLamports } from './denominatedPool';
 
-describe('capacite du flotteur', () => {
+// Appelle le site en direct : ne tourne que sur demande (P01_LIVE_TESTS=1), pour que la CI
+// ne depende pas du site ni de son quota RPC.
+const LIVE = process.env.P01_LIVE_TESTS === '1';
+
+describe.skipIf(!LIVE)('capacite du flotteur', () => {
   it('calcule depuis les fonctions que le garde-fou utilise', async () => {
     const pool = findPoolV3('SOL', 1)!;
     const worst = estimateShieldPrefundLamports(pool); // pire tirage de gigue
