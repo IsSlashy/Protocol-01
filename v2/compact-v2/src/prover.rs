@@ -1,4 +1,5 @@
-//! The prover (feature `prover`): SPEC.md §6.4, steps 1 to 15.
+//! The prover (feature `prover`): SPEC.md §6.4, steps 1 to 15, for either
+//! shape (`shape::Shape`).
 //!
 //! Reused from v1 (`stark/src/compact.rs`): the coset NTT LDE of WP0d, pair
 //! leaves (Route C), quotient chunks committed in one pair tree (B2), the
@@ -18,22 +19,24 @@
 //! ([`randomized_split`] is the pure map `prove` applies to its own draws; it
 //! is public for its tests.) Draw order inside [`prove`], for tests that
 //! replay a deterministic source: the statement salt (32 bytes); the mask
-//! rows, column by column, rows ascending (31 × 150 felts for an AIR with 874
-//! witness rows); R's 3 × 1,024 felts, column by column; the 7 × 73
-//! chunk-randomizer coefficients (3 felts each); the leaf-salt seed (32 bytes).
+//! rows, column by column, rows ascending (w_c × (n - WITNESS_ROWS) felts);
+//! R's 3 × n felts, column by column; the (k - 1) × h_p chunk-randomizer
+//! coefficients (3 felts each); the leaf-salt seed (32 bytes).
 
 use alloc::vec;
 use alloc::vec::Vec;
+use core::marker::PhantomData;
 
 use crate::air::AirV2;
 use crate::deep::{deep_fraction, mask_at, DeepCoeffs, DeepPrecomp, OodFrame};
-use crate::domain::{OMEGA_LDE, OMEGA_TRACE, SHIFT, SHIFT_INV};
+use crate::domain::{SHIFT, SHIFT_INV};
 use crate::fri::fold_pair;
 use crate::layout::*;
 use crate::merkle::{leaf_hash, leaf_salt, salted_leaf_hash, tree_id, CapTree};
 use crate::ntt;
 use crate::params::*;
-use crate::statement::PublicInputs;
+use crate::shape::{FixedArray, Shape};
+use crate::statement::PublicStatement;
 use crate::Error;
 use p01_ext3::{Ext3, Felt};
 use p01_transcript_v2::{Sha256, StarkTranscript};
@@ -50,39 +53,42 @@ pub trait Csprng {
     fn fill_bytes(&mut self, out: &mut [u8]);
 }
 
-/// The witness rows of the CONSTRAINED_COLUMNS columns: rows
-/// 0..`AirProver::WITNESS_ROWS` (row i is the point g^i of the trace domain).
-/// There is no room for the mask rows (at least `zk::MASK_ROWS_MIN` = 150 per
-/// column, never read by a constraint): [`prove`] draws them from its
-/// `Csprng`, so no caller can supply them. The three mask columns of R are not
-/// part of it either: [`prove`] draws them too.
+/// The witness rows of the constrained columns: rows 0..`AirProver::WITNESS_ROWS`
+/// (row i is the point g^i of the trace domain). There is no room for the
+/// mask rows (at least `S::MASK_ROWS_MIN` per column, never read by a
+/// constraint): [`prove`] draws them from its `Csprng`, so no caller can
+/// supply them. The three mask columns of R are not part of it either:
+/// [`prove`] draws them too.
 pub struct Trace {
     pub columns: Vec<Vec<Felt>>,
 }
 
 impl Trace {
-    /// CONSTRAINED_COLUMNS columns of exactly `witness_rows` rows each.
-    pub fn is_well_formed(&self, witness_rows: usize) -> bool {
-        self.columns.len() == CONSTRAINED_COLUMNS && self.columns.iter().all(|c| c.len() == witness_rows)
+    /// `S::CONSTRAINED_COLUMNS` columns of exactly `witness_rows` rows each.
+    pub fn is_well_formed<S: Shape>(&self, witness_rows: usize) -> bool {
+        self.columns.len() == S::CONSTRAINED_COLUMNS && self.columns.iter().all(|c| c.len() == witness_rows)
     }
 }
 
 /// Read-only view of the constrained columns' low-degree extension on D0, in
 /// natural order (position p is the point x_p = 7·omega^p), for the AIR.
-pub struct TraceLde<'a> {
+pub struct TraceLde<'a, S: Shape> {
     cols: &'a [Vec<Felt>],
     xs: &'a [Felt],
+    _shape: PhantomData<S>,
 }
 
-impl<'a> TraceLde<'a> {
-    /// A view of `cols` (the LDE_SIZE values of each constrained column on
-    /// D0, natural order) and of the points `xs` of D0. [`prove`] builds it;
-    /// an AIR's tests can build one to check `composition_on_lde` against
-    /// `AirV2::quotient_at_z`. `None` unless there are CONSTRAINED_COLUMNS
-    /// columns and every slice has LDE_SIZE values.
+impl<'a, S: Shape> TraceLde<'a, S> {
+    /// A view of `cols` (the |D0| values of each constrained column on D0,
+    /// natural order) and of the points `xs` of D0. [`prove`] builds it; an
+    /// AIR's tests can build one to check `composition_on_lde` against
+    /// `AirV2::quotient_at_z`. `None` unless there are `S::CONSTRAINED_COLUMNS`
+    /// columns and every slice has `S::LDE_SIZE` values.
     pub fn new(cols: &'a [Vec<Felt>], xs: &'a [Felt]) -> Option<Self> {
-        let ok = cols.len() == CONSTRAINED_COLUMNS && cols.iter().all(|c| c.len() == LDE_SIZE) && xs.len() == LDE_SIZE;
-        ok.then_some(TraceLde { cols, xs })
+        let ok = cols.len() == S::CONSTRAINED_COLUMNS
+            && cols.iter().all(|c| c.len() == S::LDE_SIZE)
+            && xs.len() == S::LDE_SIZE;
+        ok.then_some(TraceLde { cols, xs, _shape: PhantomData })
     }
 
     /// T_c(x_p).
@@ -93,7 +99,7 @@ impl<'a> TraceLde<'a> {
     /// T_c(g·x_p): g = omega^BLOWUP, so g·x_p is position p + BLOWUP.
     #[inline]
     pub fn next(&self, c: usize, p: usize) -> Felt {
-        self.cols[c][(p + BLOWUP) & (LDE_SIZE - 1)]
+        self.cols[c][(p + BLOWUP) & (S::LDE_SIZE - 1)]
     }
     /// x_p.
     #[inline]
@@ -106,44 +112,40 @@ impl<'a> TraceLde<'a> {
     }
 }
 
-/// The AIR's prover half (WP5 implements it for C6v2 and C7v2).
+/// The AIR's prover half (WP5 implements it for the VJS).
 pub trait AirProver: AirV2 {
     /// Rows 0..WITNESS_ROWS of every constrained column carry the witness
-    /// (gate rows included). Rows WITNESS_ROWS..TRACE_LEN are the column's
-    /// mask rows, which no transition or boundary constraint reads (A4b).
-    /// [`prove`] draws them from its `Csprng`; a `Trace` has no room for them,
-    /// so no caller can supply them. [`prove`] refuses an AIR that leaves
-    /// fewer than `zk::MASK_ROWS_MIN` = 150 of them (WITNESS_ROWS > 874).
+    /// (gate rows included). Rows WITNESS_ROWS..n are the column's mask rows,
+    /// which no transition or boundary constraint reads (A4b). [`prove`]
+    /// draws them from its `Csprng`; a `Trace` has no room for them, so no
+    /// caller can supply them. [`prove`] refuses an AIR that leaves fewer than
+    /// `S::MASK_ROWS_MIN` of them (WITNESS_ROWS > `S::MAX_WITNESS_ROWS`).
     const WITNESS_ROWS: usize;
 
     /// The composition polynomial q = sum_i alpha_i C_i / Z_i + boundary
-    /// terms, evaluated on D0 in natural order: LDE_SIZE values in F_p^3. It
-    /// must agree with `AirV2::quotient_at_z` as a polynomial. [`prove`]
+    /// terms, evaluated on D0 in natural order: |D0| values in F_p^3. It must
+    /// agree with `AirV2::quotient_at_z` as a polynomial. [`prove`]
     /// interpolates it and refuses when its degree reaches
-    /// COMPOSITION_DEGREE_BOUND (7,681): with a witness that breaks a
-    /// constraint, C_i / Z_i is not a polynomial and the interpolant has full
-    /// degree.
+    /// `S::COMPOSITION_DEGREE_BOUND`: with a witness that breaks a constraint,
+    /// C_i / Z_i is not a polynomial and the interpolant has full degree.
     fn composition_on_lde(
-        lde: &TraceLde<'_>,
-        alphas: &[Ext3; NUM_COMPOSITION_COEFFS],
-        pi: &[Felt; PI_FELTS],
+        lde: &TraceLde<'_, Self::Shape>,
+        alphas: &<Self::Shape as Shape>::Alphas,
+        pi: &<Self::Shape as Shape>::PiFelts,
     ) -> Vec<Ext3>;
 }
 
-/// One chunk randomizer t_i: h_p = 73 coefficients in F_p^3 (HK24 eq. (9)).
-pub type ChunkRandomizer = [Ext3; QUOTIENT_RANDOMIZER_LEN];
-
-/// The constrained columns of TRACE_LEN rows: the caller's witness rows
-/// 0..`witness_rows`, then the mask rows `witness_rows..TRACE_LEN` from the
-/// CSPRNG, column by column. The caller's trace has no mask rows to offer
+/// The constrained columns of n rows: the caller's witness rows
+/// 0..`witness_rows`, then the mask rows `witness_rows..n` from the CSPRNG,
+/// column by column. The caller's trace has no mask rows to offer
 /// (`Trace::is_well_formed`), so every mask row is a fresh draw (SPEC §6.1,
 /// §12.4 A1).
-pub fn draw_mask_rows<R: Csprng>(trace: &Trace, witness_rows: usize, rng: &mut R) -> Vec<Vec<Felt>> {
+pub fn draw_mask_rows<S: Shape, R: Csprng>(trace: &Trace, witness_rows: usize, rng: &mut R) -> Vec<Vec<Felt>> {
     trace
         .columns
         .iter()
         .map(|w| {
-            let mut c = vec![Felt::ZERO; TRACE_LEN];
+            let mut c = vec![Felt::ZERO; S::TRACE_LEN];
             c[..witness_rows].copy_from_slice(w);
             rng.fill_felts(&mut c[witness_rows..]);
             c
@@ -151,13 +153,13 @@ pub fn draw_mask_rows<R: Csprng>(trace: &Trace, witness_rows: usize, rng: &mut R
         .collect()
 }
 
-/// The FRI mask R: its MASK_COLUMNS coordinate columns, every one of the
-/// TRACE_LEN rows drawn from the CSPRNG. R must be uniform on the whole FRI
-/// degree bound (HK24 Lemma 2), so no row may be fixed.
-pub fn draw_mask_columns<R: Csprng>(rng: &mut R) -> Vec<Vec<Felt>> {
+/// The FRI mask R: its MASK_COLUMNS coordinate columns, every one of the n
+/// rows drawn from the CSPRNG. R must be uniform on the whole FRI degree
+/// bound (HK24 Lemma 2), so no row may be fixed.
+pub fn draw_mask_columns<S: Shape, R: Csprng>(rng: &mut R) -> Vec<Vec<Felt>> {
     (0..MASK_COLUMNS)
         .map(|_| {
-            let mut c = vec![Felt::ZERO; TRACE_LEN];
+            let mut c = vec![Felt::ZERO; S::TRACE_LEN];
             rng.fill_felts(&mut c);
             c
         })
@@ -165,9 +167,9 @@ pub fn draw_mask_columns<R: Csprng>(rng: &mut R) -> Vec<Vec<Felt>> {
 }
 
 /// The k - 1 chunk randomizers t_1 .. t_(k-1), independent and uniform on
-/// F_p^3[X] of degree < h_p.
-pub fn draw_chunk_randomizers<R: Csprng>(rng: &mut R) -> [ChunkRandomizer; QUOTIENT_SEGMENTS - 1] {
-    let mut out = [[Ext3::ZERO; QUOTIENT_RANDOMIZER_LEN]; QUOTIENT_SEGMENTS - 1];
+/// F_p^3[X] of degree < h_p: `S::QUOTIENT_RANDOMIZER_LEN` coefficients each.
+pub fn draw_chunk_randomizers<S: Shape, R: Csprng>(rng: &mut R) -> Vec<Vec<Ext3>> {
+    let mut out = vec![vec![Ext3::ZERO; S::QUOTIENT_RANDOMIZER_LEN]; QUOTIENT_SEGMENTS - 1];
     let mut buf = [Felt::ZERO; 3];
     for t in out.iter_mut() {
         for c in t.iter_mut() {
@@ -187,31 +189,33 @@ pub fn draw_salt_seed<R: Csprng>(rng: &mut R) -> [u8; 32] {
 }
 
 /// The randomized split of the composition polynomial (HK24 §4.1, eq. (8),
-/// https://eprint.iacr.org/2024/1037, with the stride m = n - h_p = 951 in
-/// place of the paper's chunk size).
+/// https://eprint.iacr.org/2024/1037, with the stride m = n - h_p in place of
+/// the paper's chunk size).
 ///
-/// `q` holds q's coefficients, ascending, at most COMPOSITION_DEGREE_BOUND of
-/// them. Blocks q_0 .. q_(k-2) take m coefficients each, and the top block
-/// q_(k-1) takes the rest (fewer than n). With t[i] standing for the paper's
-/// t_(i+1), the chunks are
+/// `q` holds q's coefficients, ascending, at most `S::COMPOSITION_DEGREE_BOUND`
+/// of them. Blocks q_0 .. q_(k-2) take m coefficients each, and the top block
+/// q_(k-1) takes the rest (fewer than n). `t` holds the k - 1 randomizers of
+/// h_p coefficients each; with t[i] standing for the paper's t_(i+1), the
+/// chunks are
 ///
 ///   ĉ_0 = q_0 + X^m·t[0],
 ///   ĉ_i = q_i - t[i-1] + X^m·t[i]   (1 <= i <= k-2),
 ///   ĉ_(k-1) = q_(k-1) - t[k-2],
 ///
 /// so sum_i X^(i·m) ĉ_i = q exactly (the t terms telescope), and every chunk
-/// has fewer than n coefficients. Each returned chunk has TRACE_LEN
-/// coefficients, ascending.
-pub fn randomized_split(
-    q: &[Ext3],
-    t: &[ChunkRandomizer; QUOTIENT_SEGMENTS - 1],
-) -> Result<Vec<Vec<Ext3>>, Error> {
-    if q.len() > COMPOSITION_DEGREE_BOUND {
+/// has fewer than n coefficients. Each returned chunk has n coefficients,
+/// ascending. Refuses `q` past the bound (`Error::Air`) and randomizers of the
+/// wrong count or length (`Error::ProverInvariant`).
+pub fn randomized_split<S: Shape>(q: &[Ext3], t: &[Vec<Ext3>]) -> Result<Vec<Vec<Ext3>>, Error> {
+    if q.len() > S::COMPOSITION_DEGREE_BOUND {
         return Err(Error::Air);
     }
-    let m = QUOTIENT_STRIDE;
+    if t.len() != QUOTIENT_SEGMENTS - 1 || t.iter().any(|ti| ti.len() != S::QUOTIENT_RANDOMIZER_LEN) {
+        return Err(Error::ProverInvariant);
+    }
+    let m = S::QUOTIENT_STRIDE;
     let k = QUOTIENT_SEGMENTS;
-    let mut chunks: Vec<Vec<Ext3>> = (0..k).map(|_| vec![Ext3::ZERO; TRACE_LEN]).collect();
+    let mut chunks: Vec<Vec<Ext3>> = (0..k).map(|_| vec![Ext3::ZERO; S::TRACE_LEN]).collect();
     for (e, c) in q.iter().enumerate() {
         let i = (e / m).min(k - 1);
         chunks[i][e - i * m] += *c;
@@ -226,11 +230,11 @@ pub fn randomized_split(
 }
 
 /// What the prover needs besides its randomness.
-pub struct ProverInput<'a> {
+pub struct ProverInput<'a, S: Shape> {
     /// The witness rows of the constrained columns (no mask rows: [`prove`]
     /// draws them).
     pub trace: &'a Trace,
-    pub public_inputs: &'a PublicInputs,
+    pub public_inputs: &'a PublicStatement<S>,
     /// The consuming program id.
     pub deployment: &'a [u8; 32],
     /// The key that will sign the consuming transaction.
@@ -239,17 +243,17 @@ pub struct ProverInput<'a> {
 
 /// The points of D0 (natural order) and their inverses for the lower half,
 /// without one field inversion per point.
-fn lde_points() -> (Vec<Felt>, Vec<Felt>) {
-    let mut xs = Vec::with_capacity(LDE_SIZE);
+fn lde_points<S: Shape>() -> (Vec<Felt>, Vec<Felt>) {
+    let mut xs = Vec::with_capacity(S::LDE_SIZE);
     let mut x = SHIFT;
-    for _ in 0..LDE_SIZE {
+    for _ in 0..S::LDE_SIZE {
         xs.push(x);
-        x *= OMEGA_LDE;
+        x *= S::OMEGA_LDE;
     }
-    let omega_inv = OMEGA_LDE.inv().expect("a root of unity is non-zero");
-    let mut xs_inv = Vec::with_capacity(PAIR_LEAVES);
+    let omega_inv = S::OMEGA_LDE.inv().expect("a root of unity is non-zero");
+    let mut xs_inv = Vec::with_capacity(S::PAIR_LEAVES);
     let mut v = SHIFT_INV;
-    for _ in 0..PAIR_LEAVES {
+    for _ in 0..S::PAIR_LEAVES {
         xs_inv.push(v);
         v *= omega_inv;
     }
@@ -291,23 +295,26 @@ fn put(out: &mut [u8], off: usize, bytes: &[u8]) {
 /// The FRI layer-0 function D̂ = D + R on D0 (SPEC §6.3, option B), with the
 /// verifier's own formula (`deep::deep_fraction`) and one batch inversion of
 /// the denominators over the domain.
-fn deep_layer0(
+fn deep_layer0<S: Shape>(
     pre: &DeepPrecomp,
-    co: &DeepCoeffs,
+    co: &DeepCoeffs<S>,
     xs: &[Felt],
     lde: &[Vec<Felt>],
     chunk_lde: &[Vec<Ext3>],
 ) -> Result<Vec<Ext3>, Error> {
-    let mut nums = Vec::with_capacity(LDE_SIZE);
-    let mut dens = Vec::with_capacity(LDE_SIZE);
-    let mut masks = Vec::with_capacity(LDE_SIZE);
+    let mut nums = Vec::with_capacity(S::LDE_SIZE);
+    let mut dens = Vec::with_capacity(S::LDE_SIZE);
+    let mut masks = Vec::with_capacity(S::LDE_SIZE);
+    let mut row = S::Row::filled(Felt::ZERO);
     for (p, &x) in xs.iter().enumerate() {
-        let row: [Felt; TRACE_TREE_WIDTH] = core::array::from_fn(|c| lde[c][p]);
+        for (c, v) in row.as_mut().iter_mut().enumerate() {
+            *v = lde[c][p];
+        }
         let quot: [Ext3; QUOTIENT_SEGMENTS] = core::array::from_fn(|j| chunk_lde[j][p]);
-        let (num, den) = deep_fraction(pre, co, x, &row, &quot);
+        let (num, den) = deep_fraction::<S>(pre, co, x, &row, &quot);
         nums.push(num);
         dens.push(den);
-        masks.push(mask_at(&row));
+        masks.push(mask_at::<S>(&row));
     }
     let inv = ntt::batch_inverse_ext(&dens).ok_or(Error::DeepDenominatorZero)?;
     Ok(nums.iter().zip(inv.iter()).zip(masks.iter()).map(|((n, i), r)| *n * *i + *r).collect())
@@ -315,7 +322,7 @@ fn deep_layer0(
 
 /// Where a test can make the prover deviate from the protocol (feature
 /// `test-air`). [`prove`] passes [`Honest`], whose hooks do nothing.
-trait StepHook {
+trait StepHook<S: Shape> {
     /// Layer 5 in coefficient form, all FINAL_DOMAIN coefficients, before the
     /// prover's degree check (step 12).
     fn layer5_coeffs(&self, _coeffs: &mut [Ext3]) {}
@@ -327,7 +334,7 @@ trait StepHook {
 /// The protocol as SPEC.md §6.4 states it.
 struct Honest;
 
-impl StepHook for Honest {}
+impl<S: Shape> StepHook<S> for Honest {}
 
 /// A deliberate defect, for the verifier's negative tests (feature
 /// `test-air` only; never in a verifier or client build). The prover applies
@@ -353,10 +360,10 @@ pub enum Fault {
 }
 
 #[cfg(feature = "test-air")]
-impl StepHook for Fault {
+impl<S: Shape> StepHook<S> for Fault {
     fn layer5_coeffs(&self, coeffs: &mut [Ext3]) {
         if let Fault::Layer5AboveBound { index, delta } = *self {
-            assert!((FINAL_POLY_LEN..FINAL_DOMAIN).contains(&index), "a coefficient above the bound");
+            assert!((S::FINAL_POLY_LEN..S::FINAL_DOMAIN).contains(&index), "a coefficient above the bound");
             coeffs[index] += delta;
         }
     }
@@ -370,74 +377,76 @@ impl StepHook for Fault {
 /// [`prove`] with one deliberate defect (feature `test-air`, tests only).
 #[cfg(feature = "test-air")]
 pub fn prove_with_fault<A: AirProver, H: Sha256, R: Csprng>(
-    input: &ProverInput<'_>,
+    input: &ProverInput<'_, A::Shape>,
     rng: &mut R,
     fault: Fault,
 ) -> Result<Vec<u8>, Error> {
-    prove_steps::<A, H, R, Fault>(input, rng, &fault)
+    prove_steps::<A::Shape, A, H, R, Fault>(input, rng, &fault)
 }
 
-/// Build a proof of exactly `layout::PROOF_BYTES` bytes (SPEC.md §6.4).
+/// Build a proof of exactly `S::PROOF_BYTES` bytes (SPEC.md §6.4), S the AIR's shape.
 ///
 /// Refuses (and publishes nothing) when the trace is not the AIR's witness
-/// rows (`Trace::is_well_formed`), when the public inputs name another circuit
-/// than `A` or carry non-zero padding, and when the composition polynomial
-/// reaches COMPOSITION_DEGREE_BOUND, which is what a witness that breaks the
-/// AIR produces.
-pub fn prove<A: AirProver, H: Sha256, R: Csprng>(input: &ProverInput<'_>, rng: &mut R) -> Result<Vec<u8>, Error> {
-    prove_steps::<A, H, R, Honest>(input, rng, &Honest)
+/// rows (`Trace::is_well_formed`), when the statement names another circuit
+/// than `A` or carries non-zero padding, and when the composition polynomial
+/// reaches `S::COMPOSITION_DEGREE_BOUND`, which is what a witness that breaks
+/// the AIR produces.
+pub fn prove<A: AirProver, H: Sha256, R: Csprng>(input: &ProverInput<'_, A::Shape>, rng: &mut R) -> Result<Vec<u8>, Error> {
+    prove_steps::<A::Shape, A, H, R, Honest>(input, rng, &Honest)
 }
 
-fn prove_steps<A: AirProver, H: Sha256, R: Csprng, K: StepHook>(
-    input: &ProverInput<'_>,
+fn prove_steps<S: Shape, A: AirProver<Shape = S>, H: Sha256, R: Csprng, K: StepHook<S>>(
+    input: &ProverInput<'_, S>,
     rng: &mut R,
     hook: &K,
 ) -> Result<Vec<u8>, Error> {
-    // The AIR must leave every constrained column at least MASK_ROWS_MIN = 150
+    let () = S::CHECK;
+    // The AIR must leave every constrained column at least S::MASK_ROWS_MIN
     // mask rows (A4b), and the caller's trace must be its witness rows.
-    if A::WITNESS_ROWS > crate::zk::MAX_WITNESS_ROWS || !input.trace.is_well_formed(A::WITNESS_ROWS) {
+    if A::WITNESS_ROWS > S::MAX_WITNESS_ROWS || !input.trace.is_well_formed::<S>(A::WITNESS_ROWS) {
         return Err(Error::Air);
     }
     // The statement names the circuit; the AIR must be that circuit's.
-    if input.public_inputs.circuit_id() != A::CIRCUIT_ID {
+    if input.public_inputs.circuit_id != A::CIRCUIT_ID {
         return Err(Error::PublicInputs);
     }
     let pi = input.public_inputs.to_felts()?;
-    if pi[A::NUM_PUBLIC_INPUTS..].iter().any(|v| !v.is_zero()) {
+    if pi.as_ref()[A::NUM_PUBLIC_INPUTS..].iter().any(|v| !v.is_zero()) {
         return Err(Error::PublicInputs);
     }
 
     // 1. The statement salt and the salted digest.
     let mut statement_salt = [0u8; 32];
     rng.fill_bytes(&mut statement_salt);
-    let digest = crate::statement::digest::<H>(input.public_inputs, input.deployment, input.submitter, &statement_salt)?;
+    let digest =
+        crate::statement::digest::<S, H>(input.public_inputs, input.deployment, input.submitter, &statement_salt)?;
 
     // 2. The prover's own randomness, in the documented order: the mask rows
     //    of the constrained columns, R's columns, the chunk randomizers, the
     //    leaf-salt seed.
-    let columns = draw_mask_rows(input.trace, A::WITNESS_ROWS, rng);
-    let mask_columns = draw_mask_columns(rng);
-    let randomizers = draw_chunk_randomizers(rng);
+    let columns = draw_mask_rows::<S, R>(input.trace, A::WITNESS_ROWS, rng);
+    let mask_columns = draw_mask_columns::<S, R>(rng);
+    let randomizers = draw_chunk_randomizers::<S, R>(rng);
     let seed = draw_salt_seed(rng);
 
-    // 3. The 34 trace-tree columns to coefficients (inverse NTT on H), then
+    // 3. The trace-tree columns to coefficients (inverse NTT on H), then
     //    their LDE on D0 = 7·<omega>.
-    let mut trace_coeffs: Vec<Vec<Felt>> = Vec::with_capacity(TRACE_TREE_WIDTH);
+    let mut trace_coeffs: Vec<Vec<Felt>> = Vec::with_capacity(S::TRACE_TREE_WIDTH);
     for mut c in columns.into_iter().chain(mask_columns) {
-        ntt::intt(&mut c, OMEGA_TRACE);
+        ntt::intt(&mut c, S::OMEGA_TRACE);
         trace_coeffs.push(c);
     }
-    let lde: Vec<Vec<Felt>> = trace_coeffs.iter().map(|c| ntt::coset_evaluate(c, LDE_LOG2, SHIFT)).collect();
-    let (xs, xs_inv) = lde_points();
+    let lde: Vec<Vec<Felt>> = trace_coeffs.iter().map(|c| ntt::coset_evaluate(c, S::LDE_LOG2, SHIFT)).collect();
+    let (xs, xs_inv) = lde_points::<S>();
 
     // 4. The trace tree over salted pair leaves; commit its cap. R is inside.
-    let mut lo = [0u8; ROW_BYTES];
-    let mut hi = [0u8; ROW_BYTES];
-    let trace_leaves: Vec<[u8; 32]> = (0..PAIR_LEAVES)
+    let mut lo = vec![0u8; S::ROW_BYTES];
+    let mut hi = vec![0u8; S::ROW_BYTES];
+    let trace_leaves: Vec<[u8; 32]> = (0..S::PAIR_LEAVES)
         .map(|j| {
             for (c, col) in lde.iter().enumerate() {
                 lo[c * FELT_BYTES..(c + 1) * FELT_BYTES].copy_from_slice(&col[j].to_le_bytes());
-                hi[c * FELT_BYTES..(c + 1) * FELT_BYTES].copy_from_slice(&col[j + PAIR_LEAVES].to_le_bytes());
+                hi[c * FELT_BYTES..(c + 1) * FELT_BYTES].copy_from_slice(&col[j + S::PAIR_LEAVES].to_le_bytes());
             }
             let salt = leaf_salt::<H>(&seed, tree_id::TRACE, j as u32);
             salted_leaf_hash::<H>(tree_id::TRACE, &salt, &lo, &hi)
@@ -445,35 +454,35 @@ fn prove_steps<A: AirProver, H: Sha256, R: Csprng, K: StepHook>(
         .collect();
     let trace_tree = CapTree::build::<H>(trace_leaves);
     let trace_cap = trace_tree.cap_bytes();
-    let mut ts = StarkTranscript::<H>::new(&digest, transcript_params())?;
+    let mut ts = StarkTranscript::<H>::new(&digest, transcript_params::<S>())?;
     ts.commit_trace(&trace_cap)?;
 
     // 5. The composition coefficients.
-    let mut alphas = [Ext3::ZERO; NUM_COMPOSITION_COEFFS];
-    ts.draw_composition_coeffs(&mut alphas)?;
+    let mut alphas = S::Alphas::filled(Ext3::ZERO);
+    ts.draw_composition_coeffs(alphas.as_mut())?;
 
     // 6. q from the AIR, its degree checked, the randomized split, the chunks' LDE.
-    let view = TraceLde { cols: &lde[..CONSTRAINED_COLUMNS], xs: &xs };
+    let view = TraceLde::<S> { cols: &lde[..S::CONSTRAINED_COLUMNS], xs: &xs, _shape: PhantomData };
     let q_evals = A::composition_on_lde(&view, &alphas, &pi);
-    if q_evals.len() != LDE_SIZE {
+    if q_evals.len() != S::LDE_SIZE {
         return Err(Error::Air);
     }
     let mut q = ntt::coset_interpolate_ext(&q_evals, SHIFT);
-    if q[COMPOSITION_DEGREE_BOUND..].iter().any(|c| !c.is_zero()) {
+    if q[S::COMPOSITION_DEGREE_BOUND..].iter().any(|c| !c.is_zero()) {
         return Err(Error::Air);
     }
-    q.truncate(COMPOSITION_DEGREE_BOUND);
-    let chunks = randomized_split(&q, &randomizers)?;
-    let chunk_lde: Vec<Vec<Ext3>> = chunks.iter().map(|c| ntt::coset_evaluate_ext(c, LDE_LOG2, SHIFT)).collect();
+    q.truncate(S::COMPOSITION_DEGREE_BOUND);
+    let chunks = randomized_split::<S>(&q, &randomizers)?;
+    let chunk_lde: Vec<Vec<Ext3>> = chunks.iter().map(|c| ntt::coset_evaluate_ext(c, S::LDE_LOG2, SHIFT)).collect();
 
     // 7. The quotient tree over salted pair leaves; commit its cap.
     let mut qlo = [0u8; QROW_BYTES];
     let mut qhi = [0u8; QROW_BYTES];
-    let quot_leaves: Vec<[u8; 32]> = (0..PAIR_LEAVES)
+    let quot_leaves: Vec<[u8; 32]> = (0..S::PAIR_LEAVES)
         .map(|j| {
             for (k, col) in chunk_lde.iter().enumerate() {
                 qlo[k * EXT_BYTES..(k + 1) * EXT_BYTES].copy_from_slice(&col[j].to_bytes());
-                qhi[k * EXT_BYTES..(k + 1) * EXT_BYTES].copy_from_slice(&col[j + PAIR_LEAVES].to_bytes());
+                qhi[k * EXT_BYTES..(k + 1) * EXT_BYTES].copy_from_slice(&col[j + S::PAIR_LEAVES].to_bytes());
             }
             let salt = leaf_salt::<H>(&seed, tree_id::QUOTIENT, j as u32);
             salted_leaf_hash::<H>(tree_id::QUOTIENT, &salt, &qlo, &qhi)
@@ -486,39 +495,44 @@ fn prove_steps<A: AirProver, H: Sha256, R: Csprng, K: StepHook>(
     // 8. z; T_c(z), T_c(z·g) (constrained columns only, not R) and ĉ_j(z),
     //    from the COMMITTED polynomials (v1's B1 rule).
     let z = ts.draw_ood_point()?;
-    let z_pows = powers(z, TRACE_LEN);
-    let zg_pows = powers(z.mul_base(OMEGA_TRACE), TRACE_LEN);
-    let frame = OodFrame {
-        cur: core::array::from_fn(|c| eval_base_at(&trace_coeffs[c], &z_pows)),
-        next: core::array::from_fn(|c| eval_base_at(&trace_coeffs[c], &zg_pows)),
-        quot: core::array::from_fn(|j| eval_ext_at(&chunks[j], &z_pows)),
-    };
-    let mut ood = vec![0u8; OOD_BYTES];
-    for (i, v) in frame.cur.iter().chain(frame.next.iter()).chain(frame.quot.iter()).enumerate() {
+    let z_pows = powers(z, S::TRACE_LEN);
+    let zg_pows = powers(z.mul_base(S::OMEGA_TRACE), S::TRACE_LEN);
+    let mut frame = OodFrame::<S>::zero();
+    for (c, v) in frame.cur.as_mut().iter_mut().enumerate() {
+        *v = eval_base_at(&trace_coeffs[c], &z_pows);
+    }
+    for (c, v) in frame.next.as_mut().iter_mut().enumerate() {
+        *v = eval_base_at(&trace_coeffs[c], &zg_pows);
+    }
+    for (j, v) in frame.quot.iter_mut().enumerate() {
+        *v = eval_ext_at(&chunks[j], &z_pows);
+    }
+    let mut ood = vec![0u8; S::OOD_BYTES];
+    for (i, v) in frame.cur.as_ref().iter().chain(frame.next.as_ref().iter()).chain(frame.quot.iter()).enumerate() {
         put(&mut ood, i * EXT_BYTES, &v.to_bytes());
     }
     ts.absorb_ood_evals(&ood)?;
 
-    // 9. The DEEP coefficients (40 under option B, beta_0 last).
-    let mut d = [Ext3::ZERO; NUM_DEEP_COEFFS];
-    ts.draw_deep_coeffs(&mut d)?;
-    let co = DeepCoeffs::from_draw(&d);
-    let pre = DeepPrecomp::new(z, OMEGA_TRACE, &frame, &co)?;
+    // 9. The DEEP coefficients (option B, beta_0 last).
+    let mut d = S::DeepDraw::filled(Ext3::ZERO);
+    ts.draw_deep_coeffs(d.as_mut())?;
+    let co = DeepCoeffs::<S>::from_draw(&d);
+    let pre = DeepPrecomp::new(z, S::OMEGA_TRACE, &frame, &co)?;
 
     // 10. D̂ = D + R on D0.
-    let layer0 = deep_layer0(&pre, &co, &xs, &lde, &chunk_lde)?;
+    let layer0 = deep_layer0::<S>(&pre, &co, &xs, &lde, &chunk_lde)?;
 
     // 11. Fold 0 into layer 1, then commit, draw and fold layers 1..=4.
-    let mut cur: Vec<Ext3> = (0..PAIR_LEAVES)
-        .map(|j| fold_pair(layer0[j], layer0[j + PAIR_LEAVES], xs_inv[j], co.beta0))
+    let mut cur: Vec<Ext3> = (0..S::PAIR_LEAVES)
+        .map(|j| fold_pair(layer0[j], layer0[j + S::PAIR_LEAVES], xs_inv[j], co.beta0))
         .collect();
-    let omega_inv = OMEGA_LDE.inv().expect("a root of unity is non-zero");
+    let omega_inv = S::OMEGA_LDE.inv().expect("a root of unity is non-zero");
     let mut layers: Vec<Vec<Ext3>> = Vec::with_capacity(FRI_COMMITTED_LAYERS);
     let mut fri_trees: Vec<CapTree> = Vec::with_capacity(FRI_COMMITTED_LAYERS);
     let mut fri_caps: Vec<Vec<u8>> = Vec::with_capacity(FRI_COMMITTED_LAYERS);
     for i in 1..=FRI_COMMITTED_LAYERS {
         let half = cur.len() / 2;
-        debug_assert_eq!(cur.len(), fri_layer_size(i));
+        debug_assert_eq!(cur.len(), fri_layer_size::<S>(i));
         let leaves: Vec<[u8; 32]> =
             (0..half).map(|pos| leaf_hash::<H>(tree_id::fri(i), &cur[pos].to_bytes(), &cur[pos + half].to_bytes())).collect();
         let tree = CapTree::build::<H>(leaves);
@@ -538,64 +552,65 @@ fn prove_steps<A: AirProver, H: Sha256, R: Csprng, K: StepHook>(
         fri_caps.push(cap);
     }
 
-    // 12. Layer 5 (1,024 points on 7^32·<g>) to coefficients; the prover-side
-    //     twin of the degree bound: coefficients 32 and above are zero.
-    debug_assert_eq!(cur.len(), FINAL_DOMAIN);
+    // 12. Layer 5 (FINAL_DOMAIN points on 7^32·<g>) to coefficients; the
+    //     prover-side twin of the degree bound: coefficients FINAL_POLY_LEN
+    //     and above are zero.
+    debug_assert_eq!(cur.len(), S::FINAL_DOMAIN);
     let mut final_coeffs = ntt::coset_interpolate_ext(&cur, SHIFT.exp(1u64 << FRI_FOLDS));
-    hook.layer5_coeffs(&mut final_coeffs);
-    if final_coeffs[FINAL_POLY_LEN..].iter().any(|c| !c.is_zero()) {
+    <K as StepHook<S>>::layer5_coeffs(hook, &mut final_coeffs);
+    if final_coeffs[S::FINAL_POLY_LEN..].iter().any(|c| !c.is_zero()) {
         return Err(Error::ProverInvariant);
     }
-    hook.final_poly(&mut final_coeffs[..FINAL_POLY_LEN]);
-    let mut final_bytes = vec![0u8; FINAL_POLY_BYTES];
-    for (i, c) in final_coeffs[..FINAL_POLY_LEN].iter().enumerate() {
+    <K as StepHook<S>>::final_poly(hook, &mut final_coeffs[..S::FINAL_POLY_LEN]);
+    let mut final_bytes = vec![0u8; S::FINAL_POLY_BYTES];
+    for (i, c) in final_coeffs[..S::FINAL_POLY_LEN].iter().enumerate() {
         put(&mut final_bytes, i * EXT_BYTES, &c.to_bytes());
     }
     ts.absorb_fri_final_poly(&final_bytes)?;
 
     // 13. Grinding, then the query positions.
     let nonce = ts.grind()?;
-    let mut positions = [0u64; NUM_QUERIES];
-    ts.draw_query_positions(&mut positions)?;
+    let mut positions = S::Positions::filled(0);
+    ts.draw_query_positions(positions.as_mut())?;
 
     // 14. Serialise: the header, then the queries in draw order.
-    let mut out = vec![0u8; PROOF_BYTES];
+    let mut out = vec![0u8; S::PROOF_BYTES];
     put(&mut out, H_MAGIC, &MAGIC);
     put(&mut out, H_VERSION, &VERSION.to_le_bytes());
-    put(&mut out, H_SHAPE, &SHAPE_R.to_le_bytes());
+    put(&mut out, H_SHAPE, &S::SHAPE_ID.to_le_bytes());
     put(&mut out, H_SALT, &statement_salt);
     put(&mut out, H_TRACE_CAP, &trace_cap);
     put(&mut out, H_QUOTIENT_CAP, &quot_cap);
     put(&mut out, H_OOD, &ood);
     for (i, cap) in fri_caps.iter().enumerate() {
-        put(&mut out, h_fri_cap(i + 1), cap);
+        put(&mut out, h_fri_cap::<S>(i + 1), cap);
     }
-    put(&mut out, H_FINAL_POLY, &final_bytes);
-    put(&mut out, H_POW_NONCE, &nonce.to_le_bytes());
+    put(&mut out, S::H_FINAL_POLY, &final_bytes);
+    put(&mut out, S::H_POW_NONCE, &nonce.to_le_bytes());
 
-    for (q, &position) in positions.iter().enumerate() {
-        let base = query_offset(q);
-        let j = (position as usize) % PAIR_LEAVES;
+    for (q, &position) in positions.as_ref().iter().enumerate() {
+        let base = query_offset::<S>(q);
+        let j = (position as usize) % S::PAIR_LEAVES;
         for (c, col) in lde.iter().enumerate() {
             put(&mut out, base + Q_TRACE_LO + c * FELT_BYTES, &col[j].to_le_bytes());
-            put(&mut out, base + Q_TRACE_HI + c * FELT_BYTES, &col[j + PAIR_LEAVES].to_le_bytes());
+            put(&mut out, base + S::Q_TRACE_HI + c * FELT_BYTES, &col[j + S::PAIR_LEAVES].to_le_bytes());
         }
-        put(&mut out, base + Q_TRACE_SALT, &leaf_salt::<H>(&seed, tree_id::TRACE, j as u32));
-        put(&mut out, base + Q_TRACE_PATH, &trace_tree.path(j));
+        put(&mut out, base + S::Q_TRACE_SALT, &leaf_salt::<H>(&seed, tree_id::TRACE, j as u32));
+        put(&mut out, base + S::Q_TRACE_PATH, &trace_tree.path(j));
         for (k, col) in chunk_lde.iter().enumerate() {
-            put(&mut out, base + Q_QUOT_LO + k * EXT_BYTES, &col[j].to_bytes());
-            put(&mut out, base + Q_QUOT_HI + k * EXT_BYTES, &col[j + PAIR_LEAVES].to_bytes());
+            put(&mut out, base + S::Q_QUOT_LO + k * EXT_BYTES, &col[j].to_bytes());
+            put(&mut out, base + S::Q_QUOT_HI + k * EXT_BYTES, &col[j + S::PAIR_LEAVES].to_bytes());
         }
-        put(&mut out, base + Q_QUOT_SALT, &leaf_salt::<H>(&seed, tree_id::QUOTIENT, j as u32));
-        put(&mut out, base + Q_QUOT_PATH, &quot_tree.path(j));
+        put(&mut out, base + S::Q_QUOT_SALT, &leaf_salt::<H>(&seed, tree_id::QUOTIENT, j as u32));
+        put(&mut out, base + S::Q_QUOT_PATH, &quot_tree.path(j));
         // FRI: fold 0 lands on position j of layer 1; at each committed layer
         // the proof carries the slot the verifier does not compute.
         let mut pos = j;
         for (i, (layer, tree)) in layers.iter().zip(fri_trees.iter()).enumerate() {
             let half = layer.len() / 2;
             let (pair, sibling) = if pos < half { (pos, layer[pos + half]) } else { (pos - half, layer[pos - half]) };
-            put(&mut out, base + q_fri_sibling(i + 1), &sibling.to_bytes());
-            put(&mut out, base + q_fri_path(i + 1), &tree.path(pair));
+            put(&mut out, base + q_fri_sibling::<S>(i + 1), &sibling.to_bytes());
+            put(&mut out, base + q_fri_path::<S>(i + 1), &tree.path(pair));
             pos = pair;
         }
     }

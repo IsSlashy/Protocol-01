@@ -1,11 +1,16 @@
 //! The prover's transforms (`ntt.rs`, feature `alloc`) against the defining
-//! sums, written here without the transform.
+//! sums, written here without the transform. The transforms do not depend on
+//! the shape; the roots of unity of each shape, and the transform at each
+//! shape's LDE size (spot-checked against the defining sum), do.
 
 #![cfg(feature = "alloc")]
 
-use p01_compact_v2::domain::{GENERATOR, OMEGA_LDE, OMEGA_TRACE, SHIFT};
+#[macro_use]
+mod each_shape;
+
+use each_shape::Expect;
+use p01_compact_v2::domain::{GENERATOR, SHIFT};
 use p01_compact_v2::ntt::*;
-use p01_compact_v2::params::{LDE_LOG2, TRACE_LEN_LOG2};
 use p01_compact_v2::{Ext3, Felt};
 
 fn felts(seed: u64, len: usize) -> Vec<Felt> {
@@ -20,36 +25,70 @@ fn felts(seed: u64, len: usize) -> Vec<Felt> {
         .collect()
 }
 
+/// f(x) for one point, by the defining sum.
+fn naive_at(coeffs: &[Felt], x: Felt) -> Felt {
+    let mut acc = Felt::ZERO;
+    let mut xp = Felt::ONE;
+    for &c in coeffs {
+        acc += c * xp;
+        xp *= x;
+    }
+    acc
+}
+
 /// f(shift·omega^i) for every i, one point at a time.
 fn naive(coeffs: &[Felt], log_size: u32, shift: Felt) -> Vec<Felt> {
     let omega = root_of_unity(log_size);
     let mut out = Vec::new();
     let mut x = shift;
     for _ in 0..1usize << log_size {
-        let mut acc = Felt::ZERO;
-        let mut xp = Felt::ONE;
-        for &c in coeffs {
-            acc += c * xp;
-            xp *= x;
-        }
-        out.push(acc);
+        out.push(naive_at(coeffs, x));
         x *= omega;
     }
     out
 }
 
+shape_tests!(
+    the_roots_of_unity_of_the_shape_have_exact_orders_and_match_its_domain,
+    coset_evaluation_at_the_lde_size_of_the_shape_matches_the_defining_sum,
+);
+
+fn the_roots_of_unity_of_the_shape_have_exact_orders_and_match_its_domain<S: Expect>() {
+    assert_eq!(root_of_unity(S::LDE_LOG2), S::OMEGA_LDE);
+    assert_eq!(root_of_unity(S::TRACE_LEN_LOG2), S::OMEGA_TRACE);
+    assert_eq!(1usize << S::LDE_LOG2, S::SPEC_LDE_SIZE);
+    assert_eq!(1usize << S::TRACE_LEN_LOG2, S::SPEC_TRACE_LEN);
+    assert_eq!(SHIFT, GENERATOR);
+}
+
+/// A polynomial of degree < n evaluated on the coset of size |D0| (the
+/// prover's LDE), checked against the defining sum at 64 positions spread over
+/// the domain, both halves included.
+fn coset_evaluation_at_the_lde_size_of_the_shape_matches_the_defining_sum<S: Expect>() {
+    let c = felts(0x1DE ^ S::LDE_LOG2 as u64, S::SPEC_TRACE_LEN);
+    let ev = coset_evaluate(&c, S::LDE_LOG2, SHIFT);
+    assert_eq!(ev.len(), S::SPEC_LDE_SIZE);
+    let omega = root_of_unity(S::LDE_LOG2);
+    let step = S::LDE_SIZE / 64;
+    for p in (0..S::LDE_SIZE).step_by(step).chain([1, S::LDE_SIZE / 2 + 1, S::LDE_SIZE - 1]) {
+        let x = SHIFT * omega.exp(p as u64);
+        assert_eq!(ev[p], naive_at(&c, x), "position {p}");
+    }
+    // And interpolation gives the coefficients back, with zeros above n.
+    let back = coset_interpolate(&ev, SHIFT);
+    assert_eq!(&back[..S::TRACE_LEN], &c[..]);
+    assert!(back[S::TRACE_LEN..].iter().all(|v| v.is_zero()));
+}
+
 #[test]
-fn roots_of_unity_have_exact_orders_and_match_the_domain_constants() {
-    for log in 0..=16u32 {
+fn roots_of_unity_have_exact_orders() {
+    for log in 0..=17u32 {
         let w = root_of_unity(log);
         assert_eq!(w.exp(1u64 << log), Felt::ONE, "log {log}");
         if log > 0 {
             assert_ne!(w.exp(1u64 << (log - 1)), Felt::ONE, "log {log}");
         }
     }
-    assert_eq!(root_of_unity(LDE_LOG2), OMEGA_LDE);
-    assert_eq!(root_of_unity(TRACE_LEN_LOG2), OMEGA_TRACE);
-    assert_eq!(SHIFT, GENERATOR);
 }
 
 #[test]

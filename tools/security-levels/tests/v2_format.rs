@@ -1,20 +1,35 @@
-//! Profile R is the format `v2/compact-v2` implements (WP4). This test reads the
-//! crate's own compile-time pins (`const _: () = assert!(NAME == value ...)` in
-//! `v2/compact-v2/src/params.rs`) and holds the calculator's profile R to them,
-//! so a change of the proof format that is not carried into the calculator (or
-//! the reverse) fails here. Numbers are read from the source text, as
-//! `tests/blinding_line.rs` reads the web client's mask.
+//! Profiles R, V48 and V36 are the formats `v2/compact-v2` implements (WP4
+//! and WP4b). This test reads the crate's own compile-time pins (`const _: () =
+//! assert!(NAME == value ...)` in `v2/compact-v2/src/params.rs`) and holds the
+//! calculator's profiles to them, so a change of the proof format that is not
+//! carried into the calculator (or the reverse) fails here. Numbers are read
+//! from the source text, as `tests/blinding_line.rs` reads the web client's
+//! mask.
+//!
+//! Since WP4b the crate pins each profile's numbers under its name
+//! (`ProfileR::TRACE_LEN == 1_024`, `ProfileV48::TRACE_LEN == 4_096`,
+//! `ProfileV36::NUM_QUERIES == 36`) and the
+//! numbers every shape shares without one (`EXT_DEGREE == 3`). The reader
+//! looks a shared name up unqualified and every other name under the
+//! profile's own name, never the reverse, so a pin removed from one profile
+//! cannot be read from the other.
 
 use std::collections::BTreeMap;
 use std::fs;
 
-use p01_security_levels::params;
+use p01_security_levels::calc::{self, Regime};
+use p01_security_levels::params::{self, Sampler, SHA256_BITS};
 use p01_security_levels::repo_root;
 
 const PARAMS_RS: &str = "v2/compact-v2/src/params.rs";
 
-/// Every `NAME == <integer>` inside a `const _: () = assert!(...);` line.
-fn pins() -> BTreeMap<String, u64> {
+/// The numbers every shape shares, pinned without a profile name.
+const SHARED: [&str; 6] = ["EXT_DEGREE", "GRINDING_BITS", "QUOTIENT_SEGMENTS", "FRI_FOLDS", "COMMITMENT_BYTES", "CAP_NODES"];
+
+/// (profile, name) -> value, for every `NAME == <integer>` and
+/// `ProfileX::NAME == <integer>` inside a `const _: () = assert!(...);` line.
+/// The profile is "" for an unqualified name.
+fn pins() -> BTreeMap<(String, String), u64> {
     let path = repo_root().join(PARAMS_RS);
     let src = fs::read_to_string(&path).unwrap_or_else(|e| panic!("{PARAMS_RS}: {e}"));
     let mut out = BTreeMap::new();
@@ -24,12 +39,17 @@ fn pins() -> BTreeMap<String, u64> {
         };
         for part in body.split("&&") {
             let Some((name, value)) = part.split_once("==") else { continue };
-            let name = name.trim();
+            let (profile, name) = match name.trim().split_once("::") {
+                Some((p, n)) if p.starts_with("Profile") && p.chars().all(|c| c.is_ascii_alphanumeric()) => (p, n),
+                Some(_) => continue,
+                None => ("", name.trim()),
+            };
             let value = value.trim().replace('_', "");
             if name.chars().all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_') {
                 if let Ok(v) = value.parse::<u64>() {
-                    let prev = out.insert(name.to_string(), v);
-                    assert!(prev.is_none() || prev == Some(v), "{name} pinned twice with different values");
+                    let key = (profile.to_string(), name.to_string());
+                    let prev = out.insert(key, v);
+                    assert!(prev.is_none() || prev == Some(v), "{profile}::{name} pinned twice with different values");
                 }
             }
         }
@@ -37,32 +57,144 @@ fn pins() -> BTreeMap<String, u64> {
     out
 }
 
-fn pin(p: &BTreeMap<String, u64>, name: &str) -> usize {
-    *p.get(name).unwrap_or_else(|| panic!("{PARAMS_RS} does not pin {name} (found {:?})", p.keys().collect::<Vec<_>>()))
-        as usize
+/// The pinned value of `name` for `profile` ("ProfileR", "ProfileV48", "ProfileV36").
+fn pin(p: &BTreeMap<(String, String), u64>, profile: &str, name: &str) -> usize {
+    let key = if SHARED.contains(&name) { (String::new(), name.to_string()) } else { (profile.to_string(), name.to_string()) };
+    *p.get(&key).unwrap_or_else(|| {
+        panic!("{PARAMS_RS} does not pin {}::{name} (found {:?})", key.0, p.keys().collect::<Vec<_>>())
+    }) as usize
+}
+
+/// The calculator's profile against the crate's pins for that profile.
+fn holds_to_the_pins(r: &params::StarkParams, profile: &str) {
+    let p = pins();
+    assert_eq!(r.ext_degree as usize, pin(&p, profile, "EXT_DEGREE"), "{profile}");
+    assert_eq!(r.trace_length, pin(&p, profile, "TRACE_LEN"), "{profile}");
+    assert_eq!(r.lde_size, pin(&p, profile, "LDE_SIZE"), "{profile}");
+    assert_eq!(r.num_queries, pin(&p, profile, "NUM_QUERIES"), "{profile}");
+    assert_eq!(r.grinding_bits as usize, pin(&p, profile, "GRINDING_BITS"), "{profile}");
+    assert_eq!(r.deep_columns, pin(&p, profile, "CONSTRAINED_COLUMNS"), "{profile}");
+    assert_eq!(r.trace_width, pin(&p, profile, "TRACE_TREE_WIDTH"), "{profile}");
+    assert_eq!(r.quotient_segments, pin(&p, profile, "QUOTIENT_SEGMENTS"), "{profile}");
+    assert_eq!(r.folds() as usize, pin(&p, profile, "FRI_FOLDS"), "{profile}");
+    assert_eq!(r.fri_final_poly_size, pin(&p, profile, "FINAL_DOMAIN"), "{profile}");
+    assert_eq!(r.fri_final_poly_degree_bound, pin(&p, profile, "FINAL_POLY_LEN"), "{profile}");
+    assert_eq!(r.batched_functions(), pin(&p, profile, "BATCHED_FUNCTIONS"), "{profile}");
+    // The DEEP draw is every batch coefficient but R's (which is 1) plus beta_0.
+    assert_eq!(pin(&p, profile, "NUM_DEEP_COEFFS"), r.batched_functions() - r.mask_polys + 1, "{profile}");
+    // The constraint bound the calculator assumes is the composition coefficients drawn.
+    assert_eq!(r.constraint_bound, pin(&p, profile, "NUM_COMPOSITION_COEFFS"), "{profile}");
+    // The Merkle and transcript hash is SHA-256: 256 bits, the 32-byte nodes
+    // of the crate's caps (COMMITMENT_BYTES / CAP_NODES). Every capped and
+    // quantum line `--terms` prints reads this field (round 1 of the WP4b
+    // verification, 2026-09-27: V48 set to 192 bits left every test green).
+    assert_eq!(r.merkle_hash_bits, 256, "{profile}: SHA-256");
+    assert_eq!(r.merkle_hash_bits as usize, 8 * pin(&p, profile, "COMMITMENT_BYTES") / pin(&p, profile, "CAP_NODES"), "{profile}");
+    // compact-v2 draws every challenge by rejection sampling: uniform over
+    // F_p^3, not the u64-mod-p sampler of v1.
+    assert_eq!(r.sampler, Sampler::Uniform, "{profile}");
+}
+
+/// Every query in exactly one fragment of at most QUERIES_PER_FRAGMENT, none empty.
+fn fragments_cover_the_queries(q: usize, fragments: usize, per_fragment: usize) {
+    assert!(fragments * per_fragment >= q, "{fragments} fragments of {per_fragment} miss a query of {q}");
+    assert!((fragments - 1) * per_fragment < q, "{fragments} fragments of {per_fragment} leave one empty for {q} queries");
 }
 
 #[test]
 fn profile_r_is_the_compact_v2_format() {
     let p = pins();
     let r = params::v2_profiles().into_iter().find(|x| x.label == "R").expect("profile R");
-    assert_eq!(r.ext_degree as usize, pin(&p, "EXT_DEGREE"));
-    assert_eq!(r.trace_length, pin(&p, "TRACE_LEN"));
-    assert_eq!(r.lde_size, pin(&p, "LDE_SIZE"));
-    assert_eq!(r.num_queries, pin(&p, "NUM_QUERIES"));
-    assert_eq!(r.grinding_bits as usize, pin(&p, "GRINDING_BITS"));
-    assert_eq!(r.deep_columns, pin(&p, "CONSTRAINED_COLUMNS"));
-    assert_eq!(r.trace_width, pin(&p, "TRACE_TREE_WIDTH"));
-    assert_eq!(r.quotient_segments, pin(&p, "QUOTIENT_SEGMENTS"));
-    assert_eq!(r.folds() as usize, pin(&p, "FRI_FOLDS"));
-    assert_eq!(r.fri_final_poly_size, pin(&p, "FINAL_DOMAIN"));
-    assert_eq!(r.fri_final_poly_degree_bound, pin(&p, "FINAL_POLY_LEN"));
-    assert_eq!(r.batched_functions(), pin(&p, "BATCHED_FUNCTIONS"));
-    // The DEEP draw is every batch coefficient but R's (which is 1) plus beta_0.
-    assert_eq!(pin(&p, "NUM_DEEP_COEFFS"), r.batched_functions() - r.mask_polys + 1);
+    holds_to_the_pins(&r, "ProfileR");
     // The fragments: every query in exactly one of them.
-    assert_eq!(params::V2_FRAGMENTS, pin(&p, "NUM_FRAGMENTS"));
-    assert_eq!(r.num_queries, params::V2_FRAGMENTS * pin(&p, "QUERIES_PER_FRAGMENT"));
+    assert_eq!(params::V2_FRAGMENTS, pin(&p, "ProfileR", "NUM_FRAGMENTS"));
+    assert_eq!(r.num_queries, params::V2_FRAGMENTS * pin(&p, "ProfileR", "QUERIES_PER_FRAGMENT"));
+    fragments_cover_the_queries(r.num_queries, params::V2_FRAGMENTS, pin(&p, "ProfileR", "QUERIES_PER_FRAGMENT"));
+}
+
+/// WP4b: the value join-split shape of SPEC-DELTA-V2-VALUE §1.2.
+#[test]
+fn profile_v48_is_the_compact_v2_format() {
+    let p = pins();
+    let v = params::v2_value_profiles().into_iter().find(|x| x.label == "V48").expect("profile V48");
+    holds_to_the_pins(&v, "ProfileV48");
+    assert_eq!(params::V2_VJS_FRAGMENTS, pin(&p, "ProfileV48", "NUM_FRAGMENTS"));
+    fragments_cover_the_queries(v.num_queries, params::V2_VJS_FRAGMENTS, pin(&p, "ProfileV48", "QUERIES_PER_FRAGMENT"));
+    // The decided shape, as SPEC-DELTA-V2-VALUE §1.2 states it.
+    assert_eq!((v.trace_length, v.lde_size, v.num_queries, v.deep_columns), (4_096, 131_072, 48, 61));
+    assert_eq!((v.fri_final_poly_degree_bound, v.fri_final_poly_size, v.folds()), (128, 4_096, 5));
+    assert_eq!((v.constraint_bound, v.batched_functions()), (256, 70));
+    assert_eq!(pin(&p, "ProfileV48", "COMPOSITION_DEGREE_BOUND"), 32_089);
+    assert_eq!(pin(&p, "ProfileV48", "PI_FELTS"), 40);
+}
+
+/// Founder decision D-V19 (2026-09-27): profile V36, the fallback of the VJS
+/// shape used only if the WP10 latency gate fails with V48, is the V48 shape
+/// with q = 36 in 6 fragments of 6 (SPEC-DELTA-V2-VALUE §1.2 and §2.1).
+#[test]
+fn profile_v36_is_the_compact_v2_format() {
+    let p = pins();
+    let f = params::v2_value_profiles().into_iter().find(|x| x.label == "V36").expect("profile V36");
+    holds_to_the_pins(&f, "ProfileV36");
+    assert_eq!(params::V2_VJS_FALLBACK_FRAGMENTS, pin(&p, "ProfileV36", "NUM_FRAGMENTS"));
+    fragments_cover_the_queries(f.num_queries, params::V2_VJS_FALLBACK_FRAGMENTS, pin(&p, "ProfileV36", "QUERIES_PER_FRAGMENT"));
+    assert_eq!((f.num_queries, params::V2_VJS_FALLBACK_QUERIES), (36, 36));
+    // Everything but q is V48's, in the calculator and in the crate.
+    let v = params::profile_v48();
+    assert_eq!((f.trace_length, f.lde_size, f.deep_columns, f.trace_width), (v.trace_length, v.lde_size, v.deep_columns, v.trace_width));
+    assert_eq!((f.fri_final_poly_degree_bound, f.fri_final_poly_size, f.folds()), (v.fri_final_poly_degree_bound, v.fri_final_poly_size, v.folds()));
+    assert_eq!((f.constraint_bound, f.batched_functions(), f.grinding_bits, f.ext_degree), (v.constraint_bound, v.batched_functions(), v.grinding_bits, v.ext_degree));
+    for name in ["TRACE_LEN", "CONSTRAINED_COLUMNS", "PI_FELTS", "NUM_COMPOSITION_COEFFS", "FINAL_POLY_LEN"] {
+        assert_eq!(pin(&p, "ProfileV36", name), pin(&p, "ProfileV48", name), "{name}");
+    }
+    assert_eq!(pin(&p, "ProfileV36", "COMPOSITION_DEGREE_BOUND"), 32_257);
+    // A fallback, not a second choice under the rule of D-V2: at q = 36 the
+    // quantum Johnson BCIKS20 line is below the target that fixes V48's q.
+    let j = calc::evaluate(&f, Regime::JohnsonBciks20, Sampler::Uniform).bits;
+    assert!(calc::quantum_bits(j, SHA256_BITS) < params::V2_VJS_QUANTUM_TARGET);
+}
+
+/// The smallest q whose quantum Johnson BCIKS20 line (the CMS19 rule) reaches
+/// the target, at the shape of profile V48 with `w_c` constrained columns.
+fn smallest_q_for(w_c: usize) -> usize {
+    let base = params::profile_v48();
+    (36..=80)
+        .find(|&q| {
+            let s = params::StarkParams {
+                num_queries: q,
+                deep_columns: w_c,
+                trace_width: w_c + base.mask_polys * 3,
+                ..base.clone()
+            };
+            let j = calc::evaluate(&s, Regime::JohnsonBciks20, Sampler::Uniform).bits;
+            calc::quantum_bits(j, SHA256_BITS) >= params::V2_VJS_QUANTUM_TARGET
+        })
+        .expect("a q in 36..=80 reaches the target")
+}
+
+/// Founder decision D-V2: q is the smallest query count whose quantum Johnson
+/// BCIKS20 line reaches 64 (48 for w_c 60 to 63, 49 for w_c 64 to 68,
+/// SPEC-DELTA-V2-VALUE §2.1). The calculator recomputes it at the w_c the
+/// crate pins, so a w_c set by WP5 without the matching q fails here.
+#[test]
+fn the_v48_query_count_is_the_calculator_rule_at_the_pinned_columns() {
+    let p = pins();
+    let w_c = pin(&p, "ProfileV48", "CONSTRAINED_COLUMNS");
+    assert_eq!(pin(&p, "ProfileV48", "NUM_QUERIES"), smallest_q_for(w_c), "w_c {w_c}");
+    // The rule's table, recomputed.
+    for w in 60..=63 {
+        assert_eq!(smallest_q_for(w), 48, "w_c {w}");
+    }
+    for w in 64..=68 {
+        assert_eq!(smallest_q_for(w), 49, "w_c {w}");
+    }
+    // At the pinned shape the quantum line reaches the target; one query less does not.
+    let v = params::profile_v48();
+    let j = calc::evaluate(&v, Regime::JohnsonBciks20, Sampler::Uniform).bits;
+    assert!(calc::quantum_bits(j, SHA256_BITS) >= params::V2_VJS_QUANTUM_TARGET);
+    let fewer = params::StarkParams { num_queries: v.num_queries - 1, ..v.clone() };
+    let j = calc::evaluate(&fewer, Regime::JohnsonBciks20, Sampler::Uniform).bits;
+    assert!(calc::quantum_bits(j, SHA256_BITS) < params::V2_VJS_QUANTUM_TARGET);
 }
 
 /// The reader is not vacuous: it finds the pins it needs, and nothing in the
@@ -70,9 +202,18 @@ fn profile_r_is_the_compact_v2_format() {
 #[test]
 fn the_pin_reader_reads_the_file() {
     let p = pins();
-    assert!(p.len() >= 15, "only {} pins read: {p:?}", p.len());
-    assert_eq!(pin(&p, "NUM_OOD_EVALS"), 70);
-    assert_eq!(pin(&p, "COMPOSITION_DEGREE_BOUND"), 7_681);
+    for profile in ["ProfileR", "ProfileV48", "ProfileV36"] {
+        let n = p.keys().filter(|(pr, _)| pr == profile).count();
+        assert!(n >= 20, "only {n} pins read for {profile}");
+    }
+    assert!(p.keys().filter(|(pr, _)| pr.is_empty()).count() >= SHARED.len());
+    assert_eq!(pin(&p, "ProfileR", "NUM_OOD_EVALS"), 70);
+    assert_eq!(pin(&p, "ProfileR", "COMPOSITION_DEGREE_BOUND"), 7_681);
+    assert_eq!(pin(&p, "ProfileV48", "NUM_OOD_EVALS"), 130);
+    assert_eq!(pin(&p, "ProfileV48", "COMPOSITION_DEGREE_BOUND"), 32_089);
+    assert_eq!(pin(&p, "ProfileV36", "NUM_QUERIES"), 36);
+    // A profile's name is required: an unqualified TRACE_LEN is not read for either.
+    assert!(!p.contains_key(&(String::new(), "TRACE_LEN".to_string())));
 }
 
 /// The document counts the v2 inputs that stay estimates in two places: the
