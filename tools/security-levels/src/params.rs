@@ -2,8 +2,8 @@
 //!
 //! v1 is read from the deployed verifier's source (`compact_proof.rs`, compiled
 //! into this crate). v2 is defined HERE, in the format `v2/compact-v2`
-//! implements (WP4); `tests/v2_format.rs` reads that crate's compile-time pins
-//! and fails when the two disagree. Documents take the v2 numbers from this
+//! implements (WP4, and profiles V48 and V36 since WP4b); `tests/v2_format.rs` reads
+//! that crate's compile-time pins and fails when the two disagree. Documents take the v2 numbers from this
 //! module (through `docs/SECURITY-LEVELS.md`) rather than restate them.
 
 use crate::compact_proof::{self, CircuitConfig};
@@ -315,4 +315,89 @@ pub fn v2_profiles() -> Vec<StarkParams> {
 /// Q, R and R-128 as the D1 decision modelled them (`V2Profile::d1_gate_params`).
 pub fn d1_gate_profiles() -> Vec<StarkParams> {
     V2_PROFILES.iter().map(|p| p.d1_gate_params()).collect()
+}
+
+// ── profile V48: the value join-split shape, as `v2/compact-v2` implements it (WP4b) ──
+//
+// SPEC-DELTA-V2-VALUE §1.2, founder decision D-V2 (2026-09-26). `tests/v2_format.rs`
+// holds it to `ProfileV48` in `v2/compact-v2/src/params.rs` and recomputes its
+// query count with the rule below. It is kept out of `v2_profiles()`, so the
+// published document is unchanged until the VJS AIR exists (WP5); `--terms`
+// prints its terms.
+
+/// [E] until the VJS AIR exists (WP5): w_c of profile V48 (SPEC-DELTA-V2-VALUE
+/// §1.2: 61; 60 if the output zero flag sits in the kind column).
+pub const V2_VJS_CONSTRAINED_COLUMNS: usize = 61;
+/// n for the VJS: its 87 permutation slots of 32 rows need n = 4,096.
+pub const V2_VJS_TRACE_LENGTH: usize = 4096;
+/// [E] C for the VJS: 256 composition coefficients (C = 64 and C = 256 give
+/// the same figure, SPEC-DELTA-V2-VALUE §1.2).
+pub const V2_VJS_CONSTRAINT_BOUND: usize = 256;
+/// Founder decision D-V2: q is the smallest query count whose quantum line
+/// (CMS19, `calc::quantum_bits`) under Johnson BCIKS20 reaches this.
+pub const V2_VJS_QUANTUM_TARGET: f64 = 64.0;
+/// The queries of profile V48 at w_c = 61: 48 by that rule (49 from w_c = 64).
+pub const V2_VJS_QUERIES: usize = 48;
+/// The 48 queries are verified in 8 fragments of 6 (SPEC-DELTA-V2-VALUE §2.2).
+/// As for profile R, every query is checked by exactly one fragment, so the
+/// grouping moves no term.
+pub const V2_VJS_FRAGMENTS: usize = 8;
+
+/// Profile V48 in the compact-v2 format: e = 3, blowup 32, 64 committed
+/// columns (61 constrained, plus R's 3), L = 61 + 8 + 1 = 70, 5 folds to a
+/// final polynomial of 128 coefficients on |D0| / 32 points, q = 48, g = 16,
+/// C <= 256.
+pub fn profile_v48() -> StarkParams {
+    let lde_size = V2_VJS_TRACE_LENGTH * 32;
+    StarkParams {
+        label: "V48".to_string(),
+        name: "VJS shape".to_string(),
+        generation: Generation::V2Candidate,
+        ext_degree: 3,
+        trace_length: V2_VJS_TRACE_LENGTH,
+        trace_width: V2_VJS_CONSTRAINED_COLUMNS + V2_MASK_COLUMNS,
+        deep_columns: V2_VJS_CONSTRAINED_COLUMNS,
+        mask_polys: V2_MASK_POLYS,
+        quotient_segments: V2_QUOTIENT_SEGMENTS,
+        lde_size,
+        fri_final_poly_size: lde_size >> V2_FRI_FOLDS,
+        fri_final_poly_degree_bound: V2_VJS_TRACE_LENGTH >> V2_FRI_FOLDS,
+        fri_folding_arity: 2,
+        num_queries: V2_VJS_QUERIES,
+        grinding_bits: 16,
+        constraint_bound: V2_VJS_CONSTRAINT_BOUND,
+        merkle_hash_bits: SHA256_BITS,
+        digest_felts: V2_DIGEST_FELTS,
+        sampler: Sampler::Uniform,
+    }
+}
+
+// ── profile V36: the fallback of the VJS shape (WP4b, founder decision D-V19) ──
+//
+// SPEC-DELTA-V2-VALUE §1.2 and §2.1 (2026-09-27): used only if the WP10
+// latency gate fails with V48 and the free levers of SPEC-DELTA §8. The V48
+// shape with q = 36. `tests/v2_format.rs` holds it to `ProfileV36` in
+// `v2/compact-v2/src/params.rs`. Like V48, it is kept out of `v2_profiles()`;
+// `--terms` prints its terms.
+
+/// The queries of profile V36 (founder decision D-V19): fixed at 36, not given
+/// by the rule of D-V2.
+pub const V2_VJS_FALLBACK_QUERIES: usize = 36;
+/// The 36 queries are verified in 6 fragments of 6 (the WP6 task text of
+/// SPEC-DELTA-V2-VALUE §13). Every query is checked by exactly one fragment.
+pub const V2_VJS_FALLBACK_FRAGMENTS: usize = 6;
+
+/// Profile V36 in the compact-v2 format: profile V48 with q = 36.
+pub fn profile_v36() -> StarkParams {
+    StarkParams {
+        label: "V36".to_string(),
+        name: "VJS fallback shape (D-V19)".to_string(),
+        num_queries: V2_VJS_FALLBACK_QUERIES,
+        ..profile_v48()
+    }
+}
+
+/// The value-pool profiles (WP4b): V48, and its fallback V36.
+pub fn v2_value_profiles() -> Vec<StarkParams> {
+    vec![profile_v48(), profile_v36()]
 }

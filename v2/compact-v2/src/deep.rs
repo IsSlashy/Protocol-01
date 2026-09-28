@@ -8,7 +8,7 @@
 //!        + sum_j delta_j (ĉ_j(x) - ĉ_j(z)) / (x - z)
 //!   D̂(x) = D(x) + R(x)
 //!
-//! c runs over the 31 constrained columns only; j over the 8 randomized
+//! c runs over the w_c constrained columns only; j over the k randomized
 //! quotient chunks. R is the FRI mask polynomial (HK24 Protocol 2, Lemma 2,
 //! https://eprint.iacr.org/2024/1037): its three coordinates are the last three
 //! felts of every trace-tree row, it has no out-of-domain value and no DEEP
@@ -24,43 +24,52 @@
 //! no next-row value T(g·x) travels.
 //!
 //! The verifier (`deep_at`) and the prover (`prover::deep_layer0`) share
-//! [`deep_fraction`], so the two cannot compute different functions.
+//! [`deep_fraction`], so the two cannot compute different functions. Every
+//! type here is generic over the proof shape (`shape::Shape`).
 
-use crate::params::{
-    BETA0_INDEX, CONSTRAINED_COLUMNS as WC, NUM_DEEP_COEFFS, QUOTIENT_SEGMENTS as K, TRACE_TREE_WIDTH as WT,
-};
+use crate::params::QUOTIENT_SEGMENTS as K;
+use crate::shape::{FixedArray, Shape};
 use crate::Error;
 use p01_ext3::{Ext3, Felt};
 
 /// The out-of-domain frame, as the header carries it.
-#[derive(Clone, Copy, Debug)]
-pub struct OodFrame {
-    /// T_c(z), c = 0..31.
-    pub cur: [Ext3; WC],
-    /// T_c(z·g), c = 0..31.
-    pub next: [Ext3; WC],
-    /// ĉ_j(z), j = 0..8.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct OodFrame<S: Shape> {
+    /// T_c(z), c = 0..w_c.
+    pub cur: S::Cols,
+    /// T_c(z·g), c = 0..w_c.
+    pub next: S::Cols,
+    /// ĉ_j(z), j = 0..k.
     pub quot: [Ext3; K],
 }
 
+impl<S: Shape> OodFrame<S> {
+    /// Every value zero (the decoder fills it).
+    pub fn zero() -> Self {
+        OodFrame { cur: S::Cols::filled(Ext3::ZERO), next: S::Cols::filled(Ext3::ZERO), quot: [Ext3::ZERO; K] }
+    }
+}
+
 /// The DEEP draw, split in its documented order (SPEC §5 step 6).
-#[derive(Clone, Copy, Debug)]
-pub struct DeepCoeffs {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DeepCoeffs<S: Shape> {
     /// One coefficient per constrained column (its two-point quotient).
-    pub gamma: [Ext3; WC],
+    pub gamma: S::Cols,
     /// One coefficient per quotient chunk.
     pub delta: [Ext3; K],
-    /// The fold-0 challenge, drawn in the same step (params::BETA0_INDEX).
+    /// The fold-0 challenge, drawn in the same step (`S::BETA0_INDEX`).
     pub beta0: Ext3,
 }
 
-impl DeepCoeffs {
-    pub fn from_draw(d: &[Ext3; NUM_DEEP_COEFFS]) -> Self {
-        let mut gamma = [Ext3::ZERO; WC];
+impl<S: Shape> DeepCoeffs<S> {
+    pub fn from_draw(draw: &S::DeepDraw) -> Self {
+        let d = draw.as_ref();
+        let wc = S::CONSTRAINED_COLUMNS;
+        let mut gamma = S::Cols::filled(Ext3::ZERO);
+        gamma.as_mut().copy_from_slice(&d[..wc]);
         let mut delta = [Ext3::ZERO; K];
-        gamma.copy_from_slice(&d[..WC]);
-        delta.copy_from_slice(&d[WC..WC + K]);
-        DeepCoeffs { gamma, delta, beta0: d[BETA0_INDEX] }
+        delta.copy_from_slice(&d[wc..wc + K]);
+        DeepCoeffs { gamma, delta, beta0: d[S::BETA0_INDEX] }
     }
 }
 
@@ -68,7 +77,8 @@ impl DeepCoeffs {
 /// a_z = sum gamma_c T_c(z), b_zg = sum gamma_c T_c(z·g), c_z = sum delta_j ĉ_j(z),
 /// and slope = (b_zg - a_z) / (z·g - z), so that sum_c gamma_c U_c(x) =
 /// a_z + (x - z)·slope.
-/// Cost [D]: 70 extension multiplies and adds and one inversion, ~63k CU (SPEC §11).
+/// Cost [D] for profile R: 70 extension multiplies and adds and one
+/// inversion, ~63k CU (SPEC §11).
 #[derive(Clone, Copy, Debug)]
 pub struct DeepPrecomp {
     pub z: Ext3,
@@ -82,10 +92,10 @@ pub struct DeepPrecomp {
 impl DeepPrecomp {
     /// `g` is the trace-domain generator. Refuses only if z·g = z, which needs
     /// z = 0: impossible for z outside F_p, kept as an error instead of a panic.
-    pub fn new(z: Ext3, g: Felt, frame: &OodFrame, co: &DeepCoeffs) -> Result<Self, Error> {
+    pub fn new<S: Shape>(z: Ext3, g: Felt, frame: &OodFrame<S>, co: &DeepCoeffs<S>) -> Result<Self, Error> {
         let mut a_z = Ext3::ZERO;
         let mut b_zg = Ext3::ZERO;
-        for ((gc, t), tn) in co.gamma.iter().zip(frame.cur.iter()).zip(frame.next.iter()) {
+        for ((gc, t), tn) in co.gamma.as_ref().iter().zip(frame.cur.as_ref().iter()).zip(frame.next.as_ref().iter()) {
             a_z += *gc * *t;
             b_zg += *gc * *tn;
         }
@@ -102,12 +112,14 @@ impl DeepPrecomp {
 /// R at a base-field point: the row's three mask felts are its coordinates
 /// (c0, c1, c2) in the basis 1, x, x^2 of `p01-ext3`.
 #[inline]
-pub fn mask_at(row: &[Felt; WT]) -> Ext3 {
-    Ext3::new(row[WC], row[WC + 1], row[WC + 2])
+pub fn mask_at<S: Shape>(row: &S::Row) -> Ext3 {
+    let r = row.as_ref();
+    let wc = S::CONSTRAINED_COLUMNS;
+    Ext3::new(r[wc], r[wc + 1], r[wc + 2])
 }
 
 /// D at `x` as a fraction (numerator, denominator), from the opened trace-tree
-/// row (only its 31 constrained felts are read) and the 8 chunk values:
+/// row (only its w_c constrained felts are read) and the k chunk values:
 ///
 ///   num = (A(x) - a_z - (x - z)·slope) + (C(x) - c_z)·(x - z·g)
 ///   den = (x - z)(x - z·g)
@@ -115,9 +127,15 @@ pub fn mask_at(row: &[Felt; WT]) -> Ext3 {
 /// with A(x) = sum gamma_c T_c(x) and C(x) = sum delta_j ĉ_j(x). Then
 /// sum_c gamma_c (T_c(x) - U_c(x)) = A(x) - a_z - (x - z)·slope, and D = num / den.
 #[inline]
-pub fn deep_fraction(pre: &DeepPrecomp, co: &DeepCoeffs, x: Felt, row: &[Felt; WT], quot: &[Ext3; K]) -> (Ext3, Ext3) {
+pub fn deep_fraction<S: Shape>(
+    pre: &DeepPrecomp,
+    co: &DeepCoeffs<S>,
+    x: Felt,
+    row: &S::Row,
+    quot: &[Ext3; K],
+) -> (Ext3, Ext3) {
     let mut a = Ext3::ZERO;
-    for (g, t) in co.gamma.iter().zip(row[..WC].iter()) {
+    for (g, t) in co.gamma.as_ref().iter().zip(row.as_ref()[..S::CONSTRAINED_COLUMNS].iter()) {
         a += g.mul_base(*t);
     }
     let mut cq = Ext3::ZERO;
@@ -132,19 +150,19 @@ pub fn deep_fraction(pre: &DeepPrecomp, co: &DeepCoeffs, x: Felt, row: &[Felt; W
 }
 
 /// D̂ = D + R at one base-field point `x`, from the opened trace-tree row and
-/// quotient values. Cost [D]: ~29.7k CU per point on SBF, ~59.5k per query
-/// (SPEC §11): one 31-term extension-by-base inner product (~7.0k), 12
-/// extension multiplies (~8.0k), ~46 extension adds (~1.7k) and one
-/// `Ext3::inv` (~13.1k, of which Felt::inv is 10.6k). SPEC §11 lists the
-/// optimisations left open (batch inversion over a fragment's 18 points).
-pub fn deep_at(
+/// quotient values. Cost [D] for profile R: ~29.7k CU per point on SBF,
+/// ~59.5k per query (SPEC §11): one 31-term extension-by-base inner product
+/// (~7.0k), 12 extension multiplies (~8.0k), ~46 extension adds (~1.7k) and
+/// one `Ext3::inv` (~13.1k, of which Felt::inv is 10.6k). SPEC §11 lists the
+/// optimisations left open (batch inversion over a fragment's points).
+pub fn deep_at<S: Shape>(
     pre: &DeepPrecomp,
-    co: &DeepCoeffs,
+    co: &DeepCoeffs<S>,
     x: Felt,
-    row: &[Felt; WT],
+    row: &S::Row,
     quot: &[Ext3; K],
 ) -> Result<Ext3, Error> {
-    let (num, den) = deep_fraction(pre, co, x, row, quot);
+    let (num, den) = deep_fraction::<S>(pre, co, x, row, quot);
     let inv = den.inv().ok_or(Error::DeepDenominatorZero)?;
-    Ok(num * inv + mask_at(row))
+    Ok(num * inv + mask_at::<S>(row))
 }

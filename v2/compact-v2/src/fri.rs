@@ -4,7 +4,6 @@
 //!   f_e(y^2) = (f(y) + f(-y)) / 2,   f_o(y^2) = (f(y) - f(-y)) / (2y),
 //! and the next layer is f'(y^2) = f_e(y^2) + beta·f_o(y^2).
 
-use crate::params::FINAL_POLY_LEN;
 use p01_ext3::{Ext3, Felt};
 
 /// 1/2 mod p = (p + 1) / 2.
@@ -21,10 +20,11 @@ pub fn fold_pair(lo: Ext3, hi: Ext3, y_inv: Felt, beta: Ext3) -> Ext3 {
     even + beta * odd
 }
 
-/// The final polynomial (ascending coefficients) at a base-field point, by Horner.
-pub fn eval_final(coeffs: &[Ext3; FINAL_POLY_LEN], y: Felt) -> Ext3 {
+/// The final polynomial (ascending coefficients, `S::FINAL_POLY_LEN` of them)
+/// at a base-field point, by Horner.
+pub fn eval_final(coeffs: &[Ext3], y: Felt) -> Ext3 {
     let mut acc = Ext3::ZERO;
-    let mut i = FINAL_POLY_LEN;
+    let mut i = coeffs.len();
     while i > 0 {
         i -= 1;
         acc = acc.mul_base(y) + coeffs[i];

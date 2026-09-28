@@ -1,7 +1,7 @@
 [package]
 name = "p01-compact-v2"
 version = "0.1.0"
-description = "Protocol 01 v2 compact STARK proof, profile R: DEEP-ALI and arity-2 FRI over F_p^3, SHA-256 Merkle caps, a fixed-size wire format verified in independent fragments"
+description = "Protocol 01 v2 compact STARK proof, profiles R, V48 and V36: DEEP-ALI and arity-2 FRI over F_p^3, SHA-256 Merkle caps, a fixed-size wire format per shape verified in independent fragments"
 edition.workspace = true
 license-file.workspace = true
 publish.workspace = true
@@ -21,7 +21,7 @@ sha2 = ["p01-transcript-v2/sha2"]
 alloc = []
 # The prover (SPEC.md §6.4). The AIR side (`AirProver`) is WP5's.
 prover = ["alloc"]
-# A test AIR of the C6v2 / C7v2 shape and a deterministic randomness source,
+# A test AIR for every shape (R, V48, V36) and a deterministic randomness source,
 # for this crate's tests and WP6's. Never enabled by a verifier or client build.
 test-air = ["prover", "sha2"]
 

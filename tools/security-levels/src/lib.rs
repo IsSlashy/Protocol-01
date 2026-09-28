@@ -13,9 +13,13 @@
 //!   `tests/generated_doc.rs` fails until `docs/SECURITY-LEVELS.md` is
 //!   regenerated.
 //! * **v2.** `params.rs` holds profiles Q, R and R-128 in the format
-//!   `v2/compact-v2` implements (WP4). Profile R was decided at the D1 gate;
-//!   none of them is deployed. `tests/v2_format.rs` holds profile R to the
-//!   crate's own compile-time pins.
+//!   `v2/compact-v2` implements (WP4), profile V48, the value join-split
+//!   shape (WP4b, founder decision D-V2), and profile V36, its fallback
+//!   (WP4b, founder decision D-V19). Profile R was decided at the D1 gate;
+//!   none of them is deployed. `tests/v2_format.rs` holds profiles R, V48
+//!   and V36 to the crate's own compile-time pins. V48 and V36 are not in
+//!   the published document until the VJS AIR exists (WP5); `--terms`
+//!   prints them.
 //!
 //! # Commands
 //!
