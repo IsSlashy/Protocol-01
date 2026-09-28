@@ -475,7 +475,8 @@ fn header(p: &StarkParams) -> String {
 /// Every term of every circuit in every regime (both samplers for v1), for logs.
 pub fn terms_report() -> String {
     let mut out = String::new();
-    let all: Vec<StarkParams> = params::v1_circuits().into_iter().chain(params::v2_profiles()).collect();
+    let all: Vec<StarkParams> =
+        params::v1_circuits().into_iter().chain(params::v2_profiles()).chain(params::v2_value_profiles()).collect();
     for p in &all {
         let _ = writeln!(out, "== {} ==", header(p));
         let samplers: &[Sampler] =

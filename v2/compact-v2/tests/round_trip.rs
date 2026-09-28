@@ -1,12 +1,15 @@
-//! End to end on the test AIR (feature `test-air`): an honest proof is
-//! exactly 98,496 bytes, verifies in each of the 4 fragments and in phase 2,
-//! for both circuit shapes; phase 2 refuses another statement; the prover
-//! refuses a witness that breaks the AIR, refuses a statement whose padding
-//! past the AIR's public inputs is not zero, and accepts any value in a mask
-//! row; the prover's two degree checks sit exactly at their bounds (a
-//! composition polynomial of degree 7,681, a layer 5 of degree 32 or more).
+//! End to end on the test AIR (feature `test-air`), on each proof shape: an
+//! honest proof has exactly the shape's length, verifies in each fragment and
+//! in phase 2, for both circuits of the shape; phase 2 refuses another
+//! statement; the prover refuses a witness that breaks the AIR, refuses a
+//! statement whose padding past the AIR's public inputs is not zero, and
+//! accepts any value in a mask row; the prover's two degree checks sit exactly
+//! at their bounds (a composition polynomial of degree COMPOSITION_DEGREE_BOUND,
+//! a layer 5 of degree FINAL_POLY_LEN or more).
 #![cfg(feature = "test-air")]
 
+#[macro_use]
+mod each_shape;
 mod common;
 
 use common::*;
@@ -15,62 +18,86 @@ use p01_compact_v2::layout::*;
 use p01_compact_v2::params::*;
 use p01_compact_v2::proof::ProofView;
 use p01_compact_v2::prover::{prove, prove_with_fault, AirProver, Fault, ProverInput, TraceLde};
-use p01_compact_v2::statement::{digest_for_proof, PublicInputs};
-use p01_compact_v2::test_air::{build_trace, HashDrbg, TestInsertAir, TestSpendAir};
+use p01_compact_v2::shape::FixedArray;
+use p01_compact_v2::statement::{digest_for_proof, PublicInputs, PublicStatement};
+use p01_compact_v2::test_air::HashDrbg;
 use p01_compact_v2::verify::{
     finalize, recombine_quotient, replay_transcript, verify_fragment, verify_phase2, verify_proof, FragmentReceipt,
 };
-use p01_compact_v2::{Error, Ext3, Felt};
-use p01_poseidon2::hash::Digest;
+use p01_compact_v2::{Error, Ext3, Felt, Shape};
 use p01_transcript_v2::Sha2Backend as H;
 
-fn receipts(digest: &[u8; 32], proof: &[u8]) -> [FragmentReceipt; NUM_FRAGMENTS] {
-    core::array::from_fn(|f| verify_fragment::<H>(digest, proof, f).unwrap_or_else(|e| panic!("fragment {f}: {e:?}")))
-}
+type Receipts<S> = <S as Shape>::Receipts;
 
-#[test]
-fn an_honest_spend_proof_verifies_in_all_four_fragments_and_in_phase_2() {
-    let proof = spend_proof();
-    assert_eq!(proof.len(), PROOF_BYTES);
-    assert_eq!(proof.len(), 98_496);
-    let digest = spend_digest(proof);
-    let r = receipts(&digest, proof);
-    for (f, rc) in r.iter().enumerate() {
-        assert_eq!(rc.fragment as usize, f);
-        assert_eq!(rc.transcript_state, r[0].transcript_state, "the four receipts carry one transcript state");
+fn receipts<S: Shape>(digest: &[u8; 32], proof: &[u8]) -> Receipts<S> {
+    let mut r = Receipts::<S>::filled(FragmentReceipt::EMPTY);
+    for (f, rc) in r.as_mut().iter_mut().enumerate() {
+        *rc = verify_fragment::<S, H>(digest, proof, f).unwrap_or_else(|e| panic!("fragment {f}: {e:?}"));
     }
-    let got = finalize::<TestSpendAir, H>(proof, &spend_pi(1), &DEPLOYMENT, &SUBMITTER, &r).expect("phase 2");
-    assert_eq!(got, (CIRCUIT_SPEND, digest));
-    assert_eq!(verify_proof::<TestSpendAir, H>(proof, &spend_pi(1), &DEPLOYMENT, &SUBMITTER), Ok(got));
+    r
 }
 
-#[test]
-fn an_honest_insert_proof_verifies_and_has_the_spend_proofs_shape() {
-    let proof = insert_proof();
-    assert_eq!(proof.len(), PROOF_BYTES);
-    let digest = digest_for_proof::<H>(proof, &insert_pi(2), &DEPLOYMENT, &SUBMITTER).unwrap();
-    let r = receipts(&digest, proof);
-    let got = finalize::<TestInsertAir, H>(proof, &insert_pi(2), &DEPLOYMENT, &SUBMITTER, &r).expect("phase 2");
-    assert_eq!(got, (CIRCUIT_INSERT, digest));
+shape_tests!(
+    an_honest_main_proof_verifies_in_every_fragment_and_in_phase_2,
+    an_honest_alt_proof_verifies_and_has_the_main_proofs_shape,
+    every_honest_proof_has_the_fixed_length_whatever_the_witness_and_the_randomness,
+    phase_2_refuses_another_statement,
+    phase_2_checks_the_air_identity_at_z,
+    the_prover_refuses_a_witness_that_breaks_the_air,
+    the_prover_refuses_a_statement_whose_padding_is_not_zero,
+    the_prover_bounds_the_composition_degree_at_exactly_its_bound,
+    the_prover_refuses_an_air_that_returns_q_on_the_wrong_number_of_points,
+    the_prover_refuses_a_layer_5_of_degree_final_poly_len_or_more,
+    a_mask_row_takes_any_value,
+);
+
+fn an_honest_main_proof_verifies_in_every_fragment_and_in_phase_2<S: Fixture>() {
+    let proof = S::main_proof();
+    assert_eq!(proof.len(), S::PROOF_BYTES);
+    assert_eq!(proof.len(), S::SPEC_PROOF_BYTES);
+    let digest = main_digest::<S>(proof);
+    let r = receipts::<S>(&digest, proof);
+    assert_eq!(r.as_ref().len(), S::SPEC_NUM_FRAGMENTS);
+    for (f, rc) in r.as_ref().iter().enumerate() {
+        assert_eq!(rc.fragment as usize, f);
+        assert_eq!(rc.transcript_state, r.as_ref()[0].transcript_state, "every receipt carries one transcript state");
+    }
+    let main = S::main_pi(1);
+    let got = finalize::<S::Main, H>(proof, &main, &DEPLOYMENT, &SUBMITTER, &r).expect("phase 2");
+    assert_eq!(got, (<S::Main as AirV2>::CIRCUIT_ID, digest));
+    assert_eq!(verify_proof::<S::Main, H>(proof, &main, &DEPLOYMENT, &SUBMITTER), Ok(got));
+}
+
+fn an_honest_alt_proof_verifies_and_has_the_main_proofs_shape<S: Fixture>() {
+    let proof = S::alt_proof();
+    assert_eq!(proof.len(), S::PROOF_BYTES);
+    let alt = S::alt_pi(2);
+    let digest = digest_for_proof::<S, H>(proof, &alt, &DEPLOYMENT, &SUBMITTER).unwrap();
+    let r = receipts::<S>(&digest, proof);
+    let got = finalize::<S::Alt, H>(proof, &alt, &DEPLOYMENT, &SUBMITTER, &r).expect("phase 2");
+    assert_eq!(got, (<S::Alt as AirV2>::CIRCUIT_ID, digest));
+    assert_ne!(<S::Alt as AirV2>::CIRCUIT_ID, <S::Main as AirV2>::CIRCUIT_ID);
     // One shape (D6): same length, same header prefix, same chunking. Nothing
     // on the wire names the circuit.
-    let spend = spend_proof();
-    assert_eq!(proof.len(), spend.len());
-    assert_eq!(proof[..H_SALT], spend[..H_SALT]);
-    assert_eq!(proof.len().div_ceil(CHUNK_BYTES), NUM_CHUNKS);
-    assert_eq!(NUM_CHUNKS, 26);
+    let main = S::main_proof();
+    assert_eq!(proof.len(), main.len());
+    assert_eq!(proof[..H_SALT], main[..H_SALT]);
+    assert_eq!(S::PAYLOAD_BYTES.div_ceil(CHUNK_BYTES), S::NUM_CHUNKS);
+    assert_eq!(S::NUM_CHUNKS, S::SPEC_NUM_CHUNKS);
 }
 
-#[test]
-fn every_honest_proof_has_the_fixed_length_whatever_the_witness_and_the_randomness() {
+fn every_honest_proof_has_the_fixed_length_whatever_the_witness_and_the_randomness<S: Fixture>() {
     for (n, run) in [(3u64, 0u64), (3, 1), (4, 0)] {
-        let p = prove_spend(n, run).expect("honest");
-        assert_eq!(p.len(), PROOF_BYTES, "witness {n}, run {run}");
-        assert!(ProofView::new(&p).is_ok());
-        assert_eq!(verify_proof::<TestSpendAir, H>(&p, &spend_pi(n), &DEPLOYMENT, &SUBMITTER).map(|v| v.0), Ok(CIRCUIT_SPEND));
+        let p = prove_main::<S>(n, run).expect("honest");
+        assert_eq!(p.len(), S::PROOF_BYTES, "witness {n}, run {run}");
+        assert!(ProofView::<S>::new(&p).is_ok());
+        assert_eq!(
+            verify_proof::<S::Main, H>(&p, &S::main_pi(n), &DEPLOYMENT, &SUBMITTER).map(|v| v.0),
+            Ok(<S::Main as AirV2>::CIRCUIT_ID)
+        );
     }
-    let p = prove_insert(5, 0).expect("honest");
-    assert_eq!(p.len(), PROOF_BYTES);
+    let p = prove_alt::<S>(5, 0).expect("honest");
+    assert_eq!(p.len(), S::PROOF_BYTES);
 }
 
 /// Phase 2 under another digest: the replay stops at the proof of work (the
@@ -80,291 +107,305 @@ fn other_statement(res: Result<(u16, [u8; 32]), Error>) -> bool {
     matches!(res, Err(Error::Transcript(p01_transcript_v2::Error::PowRejected)) | Err(Error::Receipts))
 }
 
-#[test]
-fn phase_2_refuses_another_statement() {
-    let proof = spend_proof();
-    let digest = spend_digest(proof);
-    let r = receipts(&digest, proof);
+fn phase_2_refuses_another_statement<S: Fixture>() {
+    let proof = S::main_proof();
+    let digest = main_digest::<S>(proof);
+    let r = receipts::<S>(&digest, proof);
+    let main = S::main_pi(1);
     // Another submitter, another consuming program, other public inputs: the
     // recomputed digest differs, so the replay does not reach the receipts' state.
-    assert!(other_statement(finalize::<TestSpendAir, H>(proof, &spend_pi(1), &DEPLOYMENT, &[0x11; 32], &r)));
-    assert!(other_statement(finalize::<TestSpendAir, H>(proof, &spend_pi(1), &[0x22; 32], &SUBMITTER, &r)));
-    assert!(other_statement(finalize::<TestSpendAir, H>(proof, &spend_pi(9), &DEPLOYMENT, &SUBMITTER, &r)));
-    // The insert AIR cannot finalize a spend statement.
-    assert_eq!(finalize::<TestInsertAir, H>(proof, &spend_pi(1), &DEPLOYMENT, &SUBMITTER, &r), Err(Error::PublicInputs));
+    assert!(other_statement(finalize::<S::Main, H>(proof, &main, &DEPLOYMENT, &[0x11; 32], &r)));
+    assert!(other_statement(finalize::<S::Main, H>(proof, &main, &[0x22; 32], &SUBMITTER, &r)));
+    assert!(other_statement(finalize::<S::Main, H>(proof, &S::main_pi(9), &DEPLOYMENT, &SUBMITTER, &r)));
+    // The other circuit's AIR cannot finalize a main statement.
+    assert_eq!(finalize::<S::Alt, H>(proof, &main, &DEPLOYMENT, &SUBMITTER, &r), Err(Error::PublicInputs));
     // Receipts missing, out of place, or from another proof.
     let mut swapped = r;
-    swapped.swap(0, 1);
-    assert_eq!(finalize::<TestSpendAir, H>(proof, &spend_pi(1), &DEPLOYMENT, &SUBMITTER, &swapped), Err(Error::Receipts));
+    swapped.as_mut().swap(0, 1);
+    assert_eq!(finalize::<S::Main, H>(proof, &main, &DEPLOYMENT, &SUBMITTER, &swapped), Err(Error::Receipts));
+    let last = S::NUM_FRAGMENTS - 1;
     let mut blank = r;
-    blank[3] = FragmentReceipt { fragment: 3, transcript_state: [0u8; 32] };
-    assert_eq!(finalize::<TestSpendAir, H>(proof, &spend_pi(1), &DEPLOYMENT, &SUBMITTER, &blank), Err(Error::Receipts));
-    let other = prove_spend(1, 7).expect("second proof of the same witness");
-    let other_digest = spend_digest(&other);
+    blank.as_mut()[last] = FragmentReceipt { fragment: last as u8, transcript_state: [0u8; 32] };
+    assert_eq!(finalize::<S::Main, H>(proof, &main, &DEPLOYMENT, &SUBMITTER, &blank), Err(Error::Receipts));
+    let other = prove_main::<S>(1, 7).expect("second proof of the same witness");
+    let other_digest = main_digest::<S>(&other);
     assert_ne!(other_digest, digest, "the statement salt is fresh per proof");
-    let other_r = receipts(&other_digest, &other);
-    assert_eq!(finalize::<TestSpendAir, H>(proof, &spend_pi(1), &DEPLOYMENT, &SUBMITTER, &other_r), Err(Error::Receipts));
+    let other_r = receipts::<S>(&other_digest, &other);
+    assert_eq!(finalize::<S::Main, H>(proof, &main, &DEPLOYMENT, &SUBMITTER, &other_r), Err(Error::Receipts));
     // A fragment run under another digest does not verify.
-    assert!(verify_fragment::<H>(&other_digest, proof, 0).is_err());
-    assert!(matches!(verify_fragment::<H>(&digest, proof, 4), Err(Error::BadFragment { got: 4 })));
+    assert!(verify_fragment::<S, H>(&other_digest, proof, 0).is_err());
+    let past = S::NUM_FRAGMENTS;
+    assert!(matches!(verify_fragment::<S, H>(&digest, proof, past), Err(Error::BadFragment { got }) if got == past));
 }
 
-#[test]
-fn phase_2_checks_the_air_identity_at_z() {
-    let proof = spend_proof();
-    let digest = spend_digest(proof);
-    let p = ProofView::new(proof).unwrap();
-    let ch = replay_transcript::<H>(&digest, &p).unwrap();
+fn phase_2_checks_the_air_identity_at_z<S: Fixture>() {
+    let proof = S::main_proof();
+    let digest = main_digest::<S>(proof);
+    let p = ProofView::<S>::new(proof).unwrap();
+    let ch = replay_transcript::<S, H>(&digest, &p).unwrap();
     let frame = p.ood_frame().unwrap();
-    let pi = spend_pi(1).to_felts().unwrap();
-    assert_eq!(verify_phase2::<TestSpendAir>(&ch, &frame, &pi), Ok(()));
-    // The chunks recombine with the stride 951 to q(z).
-    let q_z = <TestSpendAir as p01_compact_v2::air::AirV2>::quotient_at_z(ch.z, &frame.cur, &frame.next, &ch.alphas, &pi)
-        .unwrap();
-    assert_eq!(recombine_quotient(ch.z, &frame.quot), q_z);
+    let pi = S::main_pi(1).to_felts().unwrap();
+    assert_eq!(verify_phase2::<S::Main>(&ch, &frame, &pi), Ok(()));
+    // The chunks recombine with the shape's stride to q(z).
+    let q_z = S::Main::quotient_at_z(ch.z, &frame.cur, &frame.next, &ch.alphas, &pi).unwrap();
+    assert_eq!(recombine_quotient::<S>(ch.z, &frame.quot), q_z);
     // Any change to one chunk value, one column value at z or at z·g, or one
     // public input breaks the identity.
     let mut f2 = frame;
     f2.quot[7] += Ext3::ONE;
-    assert_eq!(verify_phase2::<TestSpendAir>(&ch, &f2, &pi), Err(Error::Phase2Mismatch));
+    assert_eq!(verify_phase2::<S::Main>(&ch, &f2, &pi), Err(Error::Phase2Mismatch));
     let mut f3 = frame;
-    f3.cur[30] += Ext3::ONE;
-    assert_eq!(verify_phase2::<TestSpendAir>(&ch, &f3, &pi), Err(Error::Phase2Mismatch));
+    f3.cur.as_mut()[S::CONSTRAINED_COLUMNS - 1] += Ext3::ONE;
+    assert_eq!(verify_phase2::<S::Main>(&ch, &f3, &pi), Err(Error::Phase2Mismatch));
     let mut f4 = frame;
-    f4.next[0] += Ext3::ONE;
-    assert_eq!(verify_phase2::<TestSpendAir>(&ch, &f4, &pi), Err(Error::Phase2Mismatch));
+    f4.next.as_mut()[0] += Ext3::ONE;
+    assert_eq!(verify_phase2::<S::Main>(&ch, &f4, &pi), Err(Error::Phase2Mismatch));
     let mut pi2 = pi;
-    pi2[15] += Felt::ONE;
-    assert_eq!(verify_phase2::<TestSpendAir>(&ch, &frame, &pi2), Err(Error::Phase2Mismatch));
-    // The insert shape's padding must be zero.
-    let mut pad = insert_pi(2).to_felts().unwrap();
-    pad[15] = Felt::ONE;
-    assert_eq!(verify_phase2::<TestInsertAir>(&ch, &frame, &pad), Err(Error::PublicInputs));
+    pi2.as_mut()[<S::Main as AirV2>::NUM_PUBLIC_INPUTS - 1] += Felt::ONE;
+    assert_eq!(verify_phase2::<S::Main>(&ch, &frame, &pi2), Err(Error::Phase2Mismatch));
+    // The other circuit's padding must be zero.
+    let mut pad = S::alt_pi(2).to_felts().unwrap();
+    assert!(<S::Alt as AirV2>::NUM_PUBLIC_INPUTS < S::PI_FELTS, "the other circuit has padding slots");
+    pad.as_mut()[S::PI_FELTS - 1] = Felt::ONE;
+    assert_eq!(verify_phase2::<S::Alt>(&ch, &frame, &pad), Err(Error::PublicInputs));
 }
 
-#[test]
-fn the_prover_refuses_a_witness_that_breaks_the_air() {
+fn the_prover_refuses_a_witness_that_breaks_the_air<S: Fixture>() {
     let mut rng = HashDrbg::new([0x42; 32]);
-    let mut trace = spend_trace(6);
+    let mut trace = main_trace::<S>(6);
     trace.columns[3][5] += Felt::ONE; // witness row 5: breaks transitions 4 -> 5 and 5 -> 6
-    let pi = spend_pi(6);
+    let pi = S::main_pi(6);
     let input = ProverInput { trace: &trace, public_inputs: &pi, deployment: &DEPLOYMENT, submitter: &SUBMITTER };
-    assert_eq!(prove::<TestSpendAir, H, _>(&input, &mut rng), Err(Error::Air));
+    assert_eq!(prove::<S::Main, H, _>(&input, &mut rng), Err(Error::Air));
 
     // Public inputs other than the witness's row 0: the boundary constraint fails.
     let mut rng = HashDrbg::new([0x43; 32]);
-    let trace = spend_trace(6);
-    let wrong = spend_pi(7);
+    let trace = main_trace::<S>(6);
+    let wrong = S::main_pi(7);
     let input = ProverInput { trace: &trace, public_inputs: &wrong, deployment: &DEPLOYMENT, submitter: &SUBMITTER };
-    assert_eq!(prove::<TestSpendAir, H, _>(&input, &mut rng), Err(Error::Air));
+    assert_eq!(prove::<S::Main, H, _>(&input, &mut rng), Err(Error::Air));
 
     // A statement of the other circuit.
-    let ipi = insert_pi(6);
-    let input = ProverInput { trace: &trace, public_inputs: &ipi, deployment: &DEPLOYMENT, submitter: &SUBMITTER };
-    assert_eq!(prove::<TestSpendAir, H, _>(&input, &mut rng), Err(Error::PublicInputs));
+    let alt = S::alt_pi(6);
+    let input = ProverInput { trace: &trace, public_inputs: &alt, deployment: &DEPLOYMENT, submitter: &SUBMITTER };
+    assert_eq!(prove::<S::Main, H, _>(&input, &mut rng), Err(Error::PublicInputs));
 }
 
-/// The insert-shaped test AIR (13 public inputs: boundary constraints on
-/// columns 0..13 of row 0) under the SPEND circuit id. A spend statement fills
-/// all 16 public-input slots, so for this AIR slots 13..16 are padding, which
-/// must be zero. A spend witness satisfies its constraints whatever those
-/// slots hold, so only the padding rule can refuse such a statement.
-struct PaddingProbeAir;
+/// The other circuit's test AIR (fewer public inputs: boundary constraints on
+/// fewer columns of row 0) under the MAIN circuit id. A main statement fills
+/// the main AIR's public-input slots, so for this AIR the slots past its own
+/// public inputs are padding, which must be zero. A main witness satisfies its
+/// constraints whatever those slots hold, so only the padding rule can refuse
+/// such a statement.
+struct PaddingProbeAir<S: Fixture>(core::marker::PhantomData<S>);
 
-impl AirV2 for PaddingProbeAir {
-    const CIRCUIT_ID: u16 = CIRCUIT_SPEND;
-    const NUM_PUBLIC_INPUTS: usize = <TestInsertAir as AirV2>::NUM_PUBLIC_INPUTS;
-    const NUM_CONSTRAINTS: usize = <TestInsertAir as AirV2>::NUM_CONSTRAINTS;
-    fn quotient_at_z(
-        z: Ext3,
-        cur: &[Ext3; CONSTRAINED_COLUMNS],
-        next: &[Ext3; CONSTRAINED_COLUMNS],
-        alphas: &[Ext3; NUM_COMPOSITION_COEFFS],
-        pi: &[Felt; PI_FELTS],
-    ) -> Result<Ext3, Error> {
-        TestInsertAir::quotient_at_z(z, cur, next, alphas, pi)
+impl<S: Fixture> AirV2 for PaddingProbeAir<S> {
+    type Shape = S;
+    const CIRCUIT_ID: u16 = <S::Main as AirV2>::CIRCUIT_ID;
+    const NUM_PUBLIC_INPUTS: usize = <S::Alt as AirV2>::NUM_PUBLIC_INPUTS;
+    const NUM_CONSTRAINTS: usize = <S::Alt as AirV2>::NUM_CONSTRAINTS;
+    fn quotient_at_z(z: Ext3, cur: &S::Cols, next: &S::Cols, alphas: &S::Alphas, pi: &S::PiFelts) -> Result<Ext3, Error> {
+        S::Alt::quotient_at_z(z, cur, next, alphas, pi)
     }
 }
 
-impl AirProver for PaddingProbeAir {
-    const WITNESS_ROWS: usize = <TestInsertAir as AirProver>::WITNESS_ROWS;
-    fn composition_on_lde(lde: &TraceLde<'_>, alphas: &[Ext3; NUM_COMPOSITION_COEFFS], pi: &[Felt; PI_FELTS]) -> Vec<Ext3> {
-        TestInsertAir::composition_on_lde(lde, alphas, pi)
+impl<S: Fixture> AirProver for PaddingProbeAir<S> {
+    const WITNESS_ROWS: usize = <S::Alt as AirProver>::WITNESS_ROWS;
+    fn composition_on_lde(lde: &TraceLde<'_, S>, alphas: &S::Alphas, pi: &S::PiFelts) -> Vec<Ext3> {
+        S::Alt::composition_on_lde(lde, alphas, pi)
     }
 }
 
-/// The spend statement of witness `n` with public-input slots 13, 14 and 15
-/// (limbs 1, 2 and 3 of `bind`) set to `pad`.
-fn spend_pi_with_padding(n: u64, pad: [u64; 3]) -> PublicInputs {
-    let PublicInputs::Spend { nullifier, root, pool_tag, bind } = spend_pi(n) else {
-        unreachable!("spend_pi returns a spend statement")
-    };
-    let bind = Digest::from_limbs([bind.limbs()[0], pad[0], pad[1], pad[2]]).expect("canonical limbs");
-    PublicInputs::Spend { nullifier, root, pool_tag, bind }
+/// The main statement of witness `n` with its limbs in the probe's padding
+/// slots replaced by `pad` (index 0 = the lowest padding slot).
+fn main_pi_with_padding<S: Fixture>(n: u64, pad: &[u64]) -> PublicStatement<S> {
+    let mut st = S::main_pi(n);
+    let lo = <S::Alt as AirV2>::NUM_PUBLIC_INPUTS;
+    for (i, v) in pad.iter().enumerate() {
+        st.limbs.as_mut()[lo + i] = *v;
+    }
+    st
 }
 
-#[test]
-fn the_prover_refuses_a_statement_whose_padding_is_not_zero() {
-    assert_eq!(<PaddingProbeAir as AirV2>::NUM_PUBLIC_INPUTS, 13);
+fn the_prover_refuses_a_statement_whose_padding_is_not_zero<S: Fixture>() {
+    let (probe_npi, main_npi) = (<PaddingProbeAir<S> as AirV2>::NUM_PUBLIC_INPUTS, <S::Main as AirV2>::NUM_PUBLIC_INPUTS);
+    assert!(probe_npi < main_npi && main_npi <= S::PI_FELTS);
+    let slots = S::PI_FELTS - probe_npi;
     let n = 16;
-    // The spend witness of `pi`: row 0 holds all 16 slots, so the probe's 13
-    // boundary constraints and every transition hold.
-    let prove_len = |pi: &PublicInputs| {
-        let trace = build_trace::<CIRCUIT_SPEND>(pi, &secret(16, n)).expect("spend witness");
+    // The main witness of `pi`: row 0 holds the main AIR's slots, so the
+    // probe's boundary constraints and every transition hold.
+    let prove_len = |pi: &PublicStatement<S>| {
+        let trace = main_trace_for::<S>(pi, n);
         let input = ProverInput { trace: &trace, public_inputs: pi, deployment: &DEPLOYMENT, submitter: &SUBMITTER };
-        prove::<PaddingProbeAir, H, _>(&input, &mut spend_rng(n, 0)).map(|p| p.len())
+        prove::<PaddingProbeAir<S>, H, _>(&input, &mut main_rng::<S>(n, 0)).map(|p| p.len())
     };
-    // A non-zero value in slot 13 only, in slot 15 only, and in all three
-    // padding slots (the plain spend statement): refused before anything is
-    // drawn or committed. Ok(98496) would be a proof of a statement that
-    // phase 2 refuses (its own padding check, SPEC §9 step 1).
-    for pad in [[1, 0, 0], [0, 0, 1]] {
-        assert_eq!(prove_len(&spend_pi_with_padding(n, pad)), Err(Error::PublicInputs), "padding {pad:?}");
+    // A non-zero value in the lowest padding slot only, in the highest only,
+    // and in the main statement's own slots (the plain main statement):
+    // refused before anything is drawn or committed. Ok(PROOF_BYTES) would be
+    // a proof of a statement that phase 2 refuses (its own padding check, SPEC
+    // §9 step 1).
+    let mut lowest = vec![0u64; slots];
+    lowest[0] = 1;
+    let mut highest = vec![0u64; slots];
+    highest[slots - 1] = 1;
+    for pad in [lowest, highest] {
+        assert_eq!(prove_len(&main_pi_with_padding::<S>(n, &pad)), Err(Error::PublicInputs), "padding {pad:?}");
     }
-    let plain = spend_pi(n);
-    assert!(plain.to_limbs()[13..].iter().all(|&l| l != 0), "the plain spend statement fills slots 13..16");
-    assert_eq!(prove_len(&plain), Err(Error::PublicInputs), "the plain spend statement");
+    let plain = S::main_pi(n);
+    assert!(plain.limbs.as_ref()[probe_npi..main_npi].iter().all(|&l| l != 0), "the plain main statement fills its own slots");
+    assert_eq!(prove_len(&plain), Err(Error::PublicInputs), "the plain main statement");
     // Control: the statement with zero padding, whose witness is built from
     // the same secret, proves, and the proof verifies under the probe AIR, so
     // the refusals above come from the padding alone.
-    let zero = spend_pi_with_padding(n, [0, 0, 0]);
-    let trace = build_trace::<CIRCUIT_SPEND>(&zero, &secret(16, n)).expect("spend witness");
+    let zero = main_pi_with_padding::<S>(n, &vec![0u64; slots]);
+    let trace = main_trace_for::<S>(&zero, n);
     let input = ProverInput { trace: &trace, public_inputs: &zero, deployment: &DEPLOYMENT, submitter: &SUBMITTER };
-    let p = prove::<PaddingProbeAir, H, _>(&input, &mut spend_rng(n, 0)).expect("zero padding proves");
-    assert_eq!(verify_proof::<PaddingProbeAir, H>(&p, &zero, &DEPLOYMENT, &SUBMITTER).map(|v| v.0), Ok(CIRCUIT_SPEND));
+    let p = prove::<PaddingProbeAir<S>, H, _>(&input, &mut main_rng::<S>(n, 0)).expect("zero padding proves");
+    assert_eq!(
+        verify_proof::<PaddingProbeAir<S>, H>(&p, &zero, &DEPLOYMENT, &SUBMITTER).map(|v| v.0),
+        Ok(<S::Main as AirV2>::CIRCUIT_ID)
+    );
 }
 
-/// The test spend AIR with X^D added to its composition polynomial (and z^D
-/// to its value at z): an AIR whose composition has degree exactly D, since
-/// the test AIR's own is 7,311 < D.
-struct DegreeProbeAir<const D: usize>;
+/// The main test AIR with X^D added to its composition polynomial (and z^D to
+/// its value at z), D = COMPOSITION_DEGREE_BOUND + OFF: an AIR whose
+/// composition has degree exactly D, since the test AIR's own is below it.
+struct DegreeProbeAir<S: Fixture, const OFF: i64>(core::marker::PhantomData<S>);
 
-impl<const D: usize> AirV2 for DegreeProbeAir<D> {
-    const CIRCUIT_ID: u16 = CIRCUIT_SPEND;
-    const NUM_PUBLIC_INPUTS: usize = <TestSpendAir as AirV2>::NUM_PUBLIC_INPUTS;
-    const NUM_CONSTRAINTS: usize = <TestSpendAir as AirV2>::NUM_CONSTRAINTS;
-    fn quotient_at_z(
-        z: Ext3,
-        cur: &[Ext3; CONSTRAINED_COLUMNS],
-        next: &[Ext3; CONSTRAINED_COLUMNS],
-        alphas: &[Ext3; NUM_COMPOSITION_COEFFS],
-        pi: &[Felt; PI_FELTS],
-    ) -> Result<Ext3, Error> {
-        Ok(TestSpendAir::quotient_at_z(z, cur, next, alphas, pi)? + z.exp_u64(D as u64))
+impl<S: Fixture, const OFF: i64> DegreeProbeAir<S, OFF> {
+    const D: u64 = (S::COMPOSITION_DEGREE_BOUND as i64 + OFF) as u64;
+}
+
+impl<S: Fixture, const OFF: i64> AirV2 for DegreeProbeAir<S, OFF> {
+    type Shape = S;
+    const CIRCUIT_ID: u16 = <S::Main as AirV2>::CIRCUIT_ID;
+    const NUM_PUBLIC_INPUTS: usize = <S::Main as AirV2>::NUM_PUBLIC_INPUTS;
+    const NUM_CONSTRAINTS: usize = <S::Main as AirV2>::NUM_CONSTRAINTS;
+    fn quotient_at_z(z: Ext3, cur: &S::Cols, next: &S::Cols, alphas: &S::Alphas, pi: &S::PiFelts) -> Result<Ext3, Error> {
+        Ok(S::Main::quotient_at_z(z, cur, next, alphas, pi)? + z.exp_u64(Self::D))
     }
 }
 
-impl<const D: usize> AirProver for DegreeProbeAir<D> {
-    const WITNESS_ROWS: usize = <TestSpendAir as AirProver>::WITNESS_ROWS;
-    fn composition_on_lde(lde: &TraceLde<'_>, alphas: &[Ext3; NUM_COMPOSITION_COEFFS], pi: &[Felt; PI_FELTS]) -> Vec<Ext3> {
-        let mut q = TestSpendAir::composition_on_lde(lde, alphas, pi);
+impl<S: Fixture, const OFF: i64> AirProver for DegreeProbeAir<S, OFF> {
+    const WITNESS_ROWS: usize = <S::Main as AirProver>::WITNESS_ROWS;
+    fn composition_on_lde(lde: &TraceLde<'_, S>, alphas: &S::Alphas, pi: &S::PiFelts) -> Vec<Ext3> {
+        let mut q = S::Main::composition_on_lde(lde, alphas, pi);
         for (v, x) in q.iter_mut().zip(lde.points()) {
-            *v += Ext3::from_base(x.exp(D as u64));
+            *v += Ext3::from_base(x.exp(Self::D));
         }
         q
     }
 }
 
-#[test]
-fn the_prover_bounds_the_composition_degree_at_exactly_7681() {
-    assert_eq!(COMPOSITION_DEGREE_BOUND, 7_681);
+fn the_prover_bounds_the_composition_degree_at_exactly_its_bound<S: Fixture>() {
+    assert_eq!(S::COMPOSITION_DEGREE_BOUND, S::SPEC_COMPOSITION_DEGREE_BOUND);
+    assert!(S::SPEC_TEST_COMPOSITION_DEGREE < S::COMPOSITION_DEGREE_BOUND - 1);
     let n = 12;
-    let (trace, pi) = (spend_trace(n), spend_pi(n));
+    let (trace, pi) = (main_trace::<S>(n), S::main_pi(n));
     let input = ProverInput { trace: &trace, public_inputs: &pi, deployment: &DEPLOYMENT, submitter: &SUBMITTER };
-    // Degree 7,680, the largest the randomized split takes (the top chunk
+    // Degree bound - 1, the largest the randomized split takes (the top chunk
     // then fills all n coefficients): the prover proves, and the proof
     // verifies under that AIR, phase 2 included.
-    let p = prove::<DegreeProbeAir<7_680>, H, _>(&input, &mut spend_rng(n, 0)).expect("degree 7,680 is below the bound");
-    assert_eq!(verify_proof::<DegreeProbeAir<7_680>, H>(&p, &pi, &DEPLOYMENT, &SUBMITTER).map(|v| v.0), Ok(CIRCUIT_SPEND));
-    // Degree 7,681 = COMPOSITION_DEGREE_BOUND: refused before anything is
-    // committed. A check that let it through would truncate q and publish a
-    // proof of another polynomial.
-    assert_eq!(prove::<DegreeProbeAir<7_681>, H, _>(&input, &mut spend_rng(n, 0)), Err(Error::Air));
+    assert_eq!(DegreeProbeAir::<S, -1>::D as usize, S::SPEC_COMPOSITION_DEGREE_BOUND - 1);
+    let p = prove::<DegreeProbeAir<S, -1>, H, _>(&input, &mut main_rng::<S>(n, 0)).expect("degree bound - 1 is below the bound");
+    assert_eq!(
+        verify_proof::<DegreeProbeAir<S, -1>, H>(&p, &pi, &DEPLOYMENT, &SUBMITTER).map(|v| v.0),
+        Ok(<S::Main as AirV2>::CIRCUIT_ID)
+    );
+    // Degree = COMPOSITION_DEGREE_BOUND: refused before anything is committed.
+    // A check that let it through would truncate q and publish a proof of
+    // another polynomial.
+    assert_eq!(DegreeProbeAir::<S, 0>::D as usize, S::SPEC_COMPOSITION_DEGREE_BOUND);
+    assert_eq!(prove::<DegreeProbeAir<S, 0>, H, _>(&input, &mut main_rng::<S>(n, 0)), Err(Error::Air));
 }
 
-/// The test spend AIR returning q on LEN points instead of LDE_SIZE (cut
-/// short or padded with zeros): a malformed AIR.
-struct WrongLengthAir<const LEN: usize>;
+/// The main test AIR returning q on LDE_SIZE + DELTA points instead of
+/// LDE_SIZE (cut short or padded with zeros), or on none (EMPTY): a malformed AIR.
+struct WrongLengthAir<S: Fixture, const DELTA: i64, const EMPTY: bool>(core::marker::PhantomData<S>);
 
-impl<const LEN: usize> AirV2 for WrongLengthAir<LEN> {
-    const CIRCUIT_ID: u16 = CIRCUIT_SPEND;
-    const NUM_PUBLIC_INPUTS: usize = <TestSpendAir as AirV2>::NUM_PUBLIC_INPUTS;
-    const NUM_CONSTRAINTS: usize = <TestSpendAir as AirV2>::NUM_CONSTRAINTS;
-    fn quotient_at_z(
-        z: Ext3,
-        cur: &[Ext3; CONSTRAINED_COLUMNS],
-        next: &[Ext3; CONSTRAINED_COLUMNS],
-        alphas: &[Ext3; NUM_COMPOSITION_COEFFS],
-        pi: &[Felt; PI_FELTS],
-    ) -> Result<Ext3, Error> {
-        TestSpendAir::quotient_at_z(z, cur, next, alphas, pi)
+impl<S: Fixture, const DELTA: i64, const EMPTY: bool> AirV2 for WrongLengthAir<S, DELTA, EMPTY> {
+    type Shape = S;
+    const CIRCUIT_ID: u16 = <S::Main as AirV2>::CIRCUIT_ID;
+    const NUM_PUBLIC_INPUTS: usize = <S::Main as AirV2>::NUM_PUBLIC_INPUTS;
+    const NUM_CONSTRAINTS: usize = <S::Main as AirV2>::NUM_CONSTRAINTS;
+    fn quotient_at_z(z: Ext3, cur: &S::Cols, next: &S::Cols, alphas: &S::Alphas, pi: &S::PiFelts) -> Result<Ext3, Error> {
+        S::Main::quotient_at_z(z, cur, next, alphas, pi)
     }
 }
 
-impl<const LEN: usize> AirProver for WrongLengthAir<LEN> {
-    const WITNESS_ROWS: usize = <TestSpendAir as AirProver>::WITNESS_ROWS;
-    fn composition_on_lde(lde: &TraceLde<'_>, alphas: &[Ext3; NUM_COMPOSITION_COEFFS], pi: &[Felt; PI_FELTS]) -> Vec<Ext3> {
-        let mut q = TestSpendAir::composition_on_lde(lde, alphas, pi);
-        q.resize(LEN, Ext3::ZERO);
+impl<S: Fixture, const DELTA: i64, const EMPTY: bool> AirProver for WrongLengthAir<S, DELTA, EMPTY> {
+    const WITNESS_ROWS: usize = <S::Main as AirProver>::WITNESS_ROWS;
+    fn composition_on_lde(lde: &TraceLde<'_, S>, alphas: &S::Alphas, pi: &S::PiFelts) -> Vec<Ext3> {
+        let mut q = S::Main::composition_on_lde(lde, alphas, pi);
+        let len = if EMPTY { 0 } else { (S::LDE_SIZE as i64 + DELTA) as usize };
+        q.resize(len, Ext3::ZERO);
         q
     }
 }
 
-#[test]
-fn the_prover_refuses_an_air_that_returns_q_on_the_wrong_number_of_points() {
+fn the_prover_refuses_an_air_that_returns_q_on_the_wrong_number_of_points<S: Fixture>() {
     let n = 14;
-    let (trace, pi) = (spend_trace(n), spend_pi(n));
+    let (trace, pi) = (main_trace::<S>(n), S::main_pi(n));
     let input = ProverInput { trace: &trace, public_inputs: &pi, deployment: &DEPLOYMENT, submitter: &SUBMITTER };
-    assert_eq!(prove::<WrongLengthAir<{ LDE_SIZE - 1 }>, H, _>(&input, &mut spend_rng(n, 0)), Err(Error::Air));
-    assert_eq!(prove::<WrongLengthAir<{ LDE_SIZE + 1 }>, H, _>(&input, &mut spend_rng(n, 0)), Err(Error::Air));
-    assert_eq!(prove::<WrongLengthAir<0>, H, _>(&input, &mut spend_rng(n, 0)), Err(Error::Air));
+    assert_eq!(prove::<WrongLengthAir<S, -1, false>, H, _>(&input, &mut main_rng::<S>(n, 0)), Err(Error::Air));
+    assert_eq!(prove::<WrongLengthAir<S, 1, false>, H, _>(&input, &mut main_rng::<S>(n, 0)), Err(Error::Air));
+    assert_eq!(prove::<WrongLengthAir<S, 0, true>, H, _>(&input, &mut main_rng::<S>(n, 0)), Err(Error::Air));
     // Control: the same AIR at the right length proves.
-    let p = prove::<WrongLengthAir<LDE_SIZE>, H, _>(&input, &mut spend_rng(n, 0)).expect("q on all of D0");
-    assert_eq!(verify_proof::<TestSpendAir, H>(&p, &pi, &DEPLOYMENT, &SUBMITTER).map(|v| v.0), Ok(CIRCUIT_SPEND));
+    let p = prove::<WrongLengthAir<S, 0, false>, H, _>(&input, &mut main_rng::<S>(n, 0)).expect("q on all of D0");
+    assert_eq!(verify_proof::<S::Main, H>(&p, &pi, &DEPLOYMENT, &SUBMITTER).map(|v| v.0), Ok(<S::Main as AirV2>::CIRCUIT_ID));
 }
 
-#[test]
-fn the_prover_refuses_a_layer_5_of_degree_32_or_more() {
+fn the_prover_refuses_a_layer_5_of_degree_final_poly_len_or_more<S: Fixture>() {
     let n = 13;
-    let (trace, pi) = (spend_trace(n), spend_pi(n));
+    let (trace, pi) = (main_trace::<S>(n), S::main_pi(n));
     let input = ProverInput { trace: &trace, public_inputs: &pi, deployment: &DEPLOYMENT, submitter: &SUBMITTER };
     // A wrong fold upstream would leave layer 5 above the degree bound. The
     // prover's twin of the verifier's degree bound refuses it, at the lowest
     // and at the highest coefficient above the bound.
-    for index in [FINAL_POLY_LEN, FINAL_DOMAIN - 1] {
+    assert_eq!((S::FINAL_POLY_LEN, S::FINAL_DOMAIN), (S::SPEC_FINAL_POLY_LEN, S::SPEC_FINAL_DOMAIN));
+    for index in [S::FINAL_POLY_LEN, S::FINAL_DOMAIN - 1] {
         let fault = Fault::Layer5AboveBound { index, delta: Ext3::ONE };
         assert_eq!(
-            prove_with_fault::<TestSpendAir, H, _>(&input, &mut spend_rng(n, 0), fault),
+            prove_with_fault::<S::Main, H, _>(&input, &mut main_rng::<S>(n, 0), fault),
             Err(Error::ProverInvariant),
             "coefficient {index} of layer 5"
         );
     }
     // Control: the same witness and randomness prove without the fault.
-    let p = prove::<TestSpendAir, H, _>(&input, &mut spend_rng(n, 0)).expect("honest");
-    assert_eq!(verify_proof::<TestSpendAir, H>(&p, &pi, &DEPLOYMENT, &SUBMITTER).map(|v| v.0), Ok(CIRCUIT_SPEND));
+    let p = prove::<S::Main, H, _>(&input, &mut main_rng::<S>(n, 0)).expect("honest");
+    assert_eq!(verify_proof::<S::Main, H>(&p, &pi, &DEPLOYMENT, &SUBMITTER).map(|v| v.0), Ok(<S::Main as AirV2>::CIRCUIT_ID));
 }
 
-#[test]
-fn a_mask_row_takes_any_value() {
+fn a_mask_row_takes_any_value<S: Fixture>() {
     // A4b: no constraint reads a mask row, so the AIR holds for every value in
     // it. Only the prover's randomness fills the mask rows, so a test source
-    // chooses the values: every mask row of column 0 is 0, of column 15 p - 1,
-    // of column 30 its own row index; the other columns keep their draws.
-    let b = TRACE_LEN - p01_compact_v2::test_air::TEST_WITNESS_ROWS;
-    let chosen = move |i: usize, v: Felt| match i / b {
-        0 => Felt::ZERO,
-        15 => -Felt::ONE,
-        30 => Felt::from_u64_reduced((TRACE_LEN - b + i % b) as u64),
-        _ => v,
+    // chooses the values: every mask row of column 0 is 0, of the middle
+    // column p - 1, of the last column its own row index; the other columns
+    // keep their draws.
+    let b = S::MASK_ROWS_MIN;
+    let (mid, last) = (S::CONSTRAINED_COLUMNS / 2, S::CONSTRAINED_COLUMNS - 1);
+    let n_rows = S::TRACE_LEN;
+    let chosen = move |i: usize, v: Felt| {
+        let col = i / b;
+        if col == 0 {
+            Felt::ZERO
+        } else if col == mid {
+            -Felt::ONE
+        } else if col == last {
+            Felt::from_u64_reduced((n_rows - b + i % b) as u64)
+        } else {
+            v
+        }
     };
-    let mut rng = Rewrite::new(HashDrbg::new([0x44; 32]), MASK_ROW_DRAWS, chosen);
-    let proof = prove_spend_with(8, &mut rng).expect("mask rows are free");
-    let pi = spend_pi(8);
-    assert_eq!(verify_proof::<TestSpendAir, H>(&proof, &pi, &DEPLOYMENT, &SUBMITTER).map(|v| v.0), Ok(CIRCUIT_SPEND));
+    let mut rng = Rewrite::new(HashDrbg::new([0x44; 32]), mask_row_draws::<S>(), chosen);
+    let proof = prove_main_with::<S, _>(8, &mut rng).expect("mask rows are free");
+    let pi = S::main_pi(8);
+    assert_eq!(verify_proof::<S::Main, H>(&proof, &pi, &DEPLOYMENT, &SUBMITTER).map(|v| v.0), Ok(<S::Main as AirV2>::CIRCUIT_ID));
 }
 
+/// Profile R's statement encodings (C6v2 and C7v2).
 #[test]
-fn the_public_input_encodings_are_the_documented_ones() {
+fn the_public_input_encodings_of_profile_r_are_the_documented_ones() {
     // Insert: C ‖ old_root ‖ new_root ‖ leaf_index ‖ 0 0 0.
     let limbs = insert_pi(3).to_limbs();
     assert_eq!(&limbs[13..], &[0, 0, 0]);
@@ -376,4 +417,12 @@ fn the_public_input_encodings_are_the_documented_ones() {
     if let PublicInputs::Spend { bind, .. } = spend_pi(3) {
         assert_eq!(&spend_pi(3).to_limbs()[12..], &bind.limbs());
     }
+    // The statement the verifier takes carries the circuit id and these limbs.
+    let st = spend_pi(3).statement();
+    assert_eq!((st.circuit_id, st.limbs), (CIRCUIT_SPEND, spend_pi(3).to_limbs()));
+    assert_eq!(insert_pi(3).statement().circuit_id, CIRCUIT_INSERT);
+    // A non-canonical limb is refused when the statement becomes felts.
+    let mut bad = st;
+    bad.limbs[4] = p01_ext3::MODULUS;
+    assert_eq!(bad.to_felts(), Err(Error::PublicInputs));
 }
