@@ -32,6 +32,7 @@ export default function WaitlistRemovedPage() {
   return (
     <StyxShell>
       <ContentMast
+        waves="sides"
         size="short"
         overline={<>Styx Protocol &middot; {t("waitlist.navLabel")}</>}
         title={t("waitlist.removedTitle")}

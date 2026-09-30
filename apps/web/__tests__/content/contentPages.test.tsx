@@ -218,9 +218,11 @@ describe('/waitlist', () => {
 });
 
 describe('/card', () => {
-  it('frames the card on the river, keeps the QR payload and both downloads', () => {
+  it('puts the card between two bands of the river, keeps the QR payload and both downloads', () => {
     const { container } = render(<CardPage />);
     expect(container.querySelector('.cx-card .cx-river')).not.toBeNull();
+    expect((container.querySelector('.cx-card') as HTMLElement).dataset.waves).toBe('sides');
+    expect(container.querySelector('.cx-card-column')?.closest('.cx-waves')).toBeNull();
     expect(screen.getByTestId('qr-code').getAttribute('data-value')).toMatch(/^BEGIN:VCARD/);
     expect(screen.getByRole('link', { name: 'Save contact' })).toHaveAttribute('href', '/slashy.vcf');
     expect(container.querySelector('a[href="/slashy-card.pdf"]')).not.toBeNull();

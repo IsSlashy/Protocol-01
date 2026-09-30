@@ -1,20 +1,19 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
 import QRCode from "react-qr-code";
 import StyxShell from "../_styx/StyxShell";
-import StyxVeil from "../_styx/StyxVeil";
-import ContentRiver from "../_content/ContentRiver";
+import MastWaves from "../_content/MastWaves";
 import "../_content/content.css";
 import "./card.css";
 
 /**
  * /card, the handed-out contact card, in the veil's language (2026-09-30).
  *
- * One screen: the river at rest (ContentRiver) behind, and the card as a sheet
- * of paper the stepped veil frames with its ragged cells (StyxVeil, frame
- * only, no fields), with its label row above and its URL line below. Until the
- * veil is drawn the page is plain paper with the card on it.
+ * One screen: the card on the paper, and the calm river in two narrow stepped
+ * bands down the screen's edges (MastWaves, pattern 3, founder 2026-09-30),
+ * never under the card; on a phone, one short band under the label row. Until
+ * the veil is drawn the page is plain paper with the card on it.
  *
  * Shape note: a one-screen vertical card, not a chapters page. It runs under
  * `chrome={false}` because it supplies its own frame, it is noindexed by
@@ -92,9 +91,6 @@ const links = [
 
 export default function CardPage() {
   const [downloaded, setDownloaded] = useState(false);
-  const stageRef = useRef<HTMLDivElement | null>(null);
-  const [veiled, setVeiled] = useState(false);
-  const onVeil = useCallback(() => setVeiled(true), []);
 
   useEffect(() => {
     if (typeof window === "undefined") return;
@@ -118,16 +114,13 @@ export default function CardPage() {
   return (
     <StyxShell chrome={false}>
       {/* The root layout already provides the <main> landmark. */}
-      <section className="cx-card" data-veil={veiled ? "drawn" : "paper"}>
+      <section className="cx-card" data-waves="sides">
+        {/* The bands fit beside the card on any screen wider than a phone. */}
+        <MastWaves pattern="sides" underQuery="(max-width: 599px)" />
         <div className="cx-card-stage">
-          {/* The box the veil lays its grid on: the stage rounded up to a
-              whole pixel (.cx-mast-fold in app/_content/content.css), so no
-              hairline of the river shows between two rows of cover. */}
-          <div ref={stageRef} className="cx-mast-fold" aria-hidden="true" />
-          <ContentRiver />
-          <div className="cx-card-column">
+          <div className="cx-card-column" data-waves-text="block">
             {/* ── Label row ─────────────────────────────────────────────── */}
-            <div className="cx-card-top" data-veil-anchor="block">
+            <div className="cx-card-top" data-waves-under="">
               {/* The design system's own type lockup, not /icon.png (the
                   Protocol 01 app icon, glow and rounded corners baked into its
                   pixels). Not a link: the page is handed out on its own and has
@@ -140,7 +133,7 @@ export default function CardPage() {
             </div>
 
             {/* ── The card: a sheet of paper on the river ─────────────────── */}
-            <div className="styx-panel cx-card-panel" data-veil-anchor="block">
+            <div className="styx-panel cx-card-panel">
               <div className="styx-panel-head">
                 <div className="cx-card-id">
                   <span className="cx-card-portrait">
@@ -228,12 +221,11 @@ export default function CardPage() {
 
             {/* ── URL line ───────────────────────────────────────────────── */}
             {/* protocol-01.dev is the domain that actually resolves. */}
-            <p className="styx-mono cx-card-url" data-veil-anchor="block">
+            <p className="styx-mono cx-card-url">
               protocol-01.dev/card
             </p>
           </div>
         </div>
-        <StyxVeil stageRef={stageRef} fields={false} reveal onDrawn={onVeil} />
       </section>
     </StyxShell>
   );

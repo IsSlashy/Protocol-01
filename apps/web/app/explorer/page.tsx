@@ -142,6 +142,7 @@ export default function ExplorerPage() {
   return (
     <StyxShell>
       <ContentMast
+        waves="corner"
         overline={t("explorer.badge")}
         before={
           <p className="cx-mast-sub">

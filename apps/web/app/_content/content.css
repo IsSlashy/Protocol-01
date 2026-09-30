@@ -11,9 +11,9 @@
 
    What this sheet adds, and only for these pages:
      - the masthead: paper, the words first, a rule with the seal, the line
-       and the notice under it (Spizz's interior pages have no scene);
-     - the river at rest and the fold box, for /card, the one page here
-       still framed on the water;
+       and the notice under it, and since 2026-09-30 the river's windows in
+       it (MastWaves: the corner pattern or the side bands);
+     - the river at rest (ContentRiver), under those windows and /card's;
      - the static veil edge (VeilEdgeStatic), drawn on the server;
      - the chapter head: the landing's mono eyebrow over a serif title;
      - facts (big serif figures on a hairline, each with its source), the log
@@ -182,18 +182,92 @@
   }
 }
 
-/* ---- The box a veil lays its grid on (/card) -------------------------------
-   The stage, its height rounded up to a whole CSS pixel, so the veil's rows
-   start on whole pixels. `100%` is the fallback where round() is unknown. */
-.cx-mast-fold {
+/* ---- The waves of a masthead (MastWaves) ---------------------------------
+   One calm river under the whole masthead and one veil over it, the words
+   above both. The room each window needs is reserved here, so nothing moves
+   when the waves arrive; until the veil is drawn the waves are hidden and the
+   masthead is its paper. The widths below are app/_content/wavesShape.ts's
+   UNDER_QUERY: keep them in step.
+
+   corner (pattern 1): the sky beside the title needs no room of its own; the
+   waves at the bottom left get four and a half cells under the words, from
+   900 px, and the masthead gives back a little of its top padding for them.
+   sides (pattern 3): the bands sit in the margins the words leave, from
+   1312 px, where a margin holds a band two cells wide and a cell of paper.
+   Under those widths either one is a band three to four cells high under the
+   title block, in six cells of room below it. */
+
+.cx-waves {
   position: absolute;
-  top: 0;
-  left: 0;
-  right: 0;
-  height: 100%;
-  height: round(up, 100%, 1px);
-  visibility: hidden;
+  inset: 0;
+  z-index: 0;
+  overflow: hidden;
   pointer-events: none;
+  visibility: hidden;
+}
+
+.cx-waves[data-drawn="true"] {
+  visibility: visible;
+}
+
+.cx-waves[data-layout="under"] .cx-river {
+  top: var(--cx-waves-river-top, 0);
+  bottom: auto;
+  height: var(--cx-waves-river-height, 100%);
+}
+
+.cx-waves-veil {
+  position: absolute;
+  left: 0;
+  top: 0;
+  z-index: 1;
+  display: block;
+  max-width: none;
+  pointer-events: none;
+  image-rendering: -moz-crisp-edges;
+  image-rendering: crisp-edges;
+  image-rendering: pixelated;
+}
+
+/* The words sit above the river and its veil. */
+[data-waves] > .styx-container,
+[data-waves] > .styx-docs-body {
+  position: relative;
+  z-index: 2;
+}
+
+/* A block of its own, so the room reserved under a title block stays inside
+   the masthead instead of collapsing out of it. */
+[data-waves] {
+  position: relative;
+  isolation: isolate;
+  display: flow-root;
+}
+
+/* /parcours opens on the shared hero, not on ContentMast. */
+@media (min-width: 900px) {
+  [data-waves="corner"] > .styx-hero {
+    padding-bottom: calc(4.5 * var(--styx-cell));
+  }
+}
+
+@media (min-width: 900px) {
+  .cx-mast[data-waves="corner"] .cx-mast-inner {
+    padding-top: clamp(2.25rem, 6svh, 4rem);
+    padding-bottom: calc(4.5 * var(--styx-cell));
+  }
+}
+
+@media (max-width: 899px) {
+  [data-waves] [data-waves-under] {
+    margin-bottom: calc(6 * var(--styx-cell));
+  }
+}
+
+@media (min-width: 900px) and (max-width: 1311px) {
+  [data-waves="sides"] [data-waves-under] {
+    margin-bottom: calc(6 * var(--styx-cell));
+  }
 }
 
 /* ---- The river at rest (ContentRiver) -------------------------------------
@@ -468,9 +542,14 @@
 
 @media print {
   .cx-river,
+  .cx-waves,
   .cx-edge,
   .styx-edge {
     display: none !important;
+  }
+
+  [data-waves] [data-waves-under] {
+    margin-bottom: 0 !important;
   }
 
   .cx-mast-inner {

@@ -1,4 +1,6 @@
 import type { ReactNode } from "react";
+import MastWaves from "./MastWaves";
+import type { WavesPattern } from "./wavesShape";
 import "./content.css";
 
 /**
@@ -15,9 +17,17 @@ import "./content.css";
  * and the window beside the app, and the veil's cells meet the reader on these
  * pages where the paper breaks into ink (the footer, the ink bands).
  *
- * A plain server-safe component: no hook, no canvas, nothing hidden before a
- * script runs. Every word is the caller's: this component adds no copy. It
- * renders the page's one h1.
+ * [2026-09-30, later] The waves came back, by the founder's choice from two
+ * mockups: `waves="corner"` (the sky at the top right beside the title, the
+ * waves at the bottom left under the words) or `waves="sides"` (a narrow band
+ * down each margin), drawn by MastWaves over the calm river, and on a phone
+ * one short band under the title. The masthead stays compact: the room each
+ * window needs is reserved here and in content.css, the words never move, and
+ * until the veil is drawn (or with no script at all) it is the paper masthead
+ * above, word for word. Without `waves` it is exactly that paper masthead.
+ *
+ * Server-safe: its only client part is MastWaves. Every word is the caller's:
+ * this component adds no copy. It renders the page's one h1.
  *
  *   <ContentMast
  *     overline="Styx Protocol · Careers"
@@ -56,6 +66,8 @@ export interface ContentMastProps {
   /** A wider right side, for a form or a panel. */
   wideAside?: boolean;
   size?: "tall" | "short";
+  /** The river's windows in the masthead (MastWaves): the corner pattern, or the side bands. */
+  waves?: WavesPattern;
   className?: string;
 }
 
@@ -74,6 +86,7 @@ export default function ContentMast({
   aside,
   wideAside = false,
   size = "tall",
+  waves,
   className,
 }: ContentMastProps) {
   const main = lede || body || actions;
@@ -83,10 +96,12 @@ export default function ContentMast({
     <section
       className={`cx-mast${className ? ` ${className}` : ""}`}
       data-size={size}
+      data-waves={waves}
       aria-labelledby={titleId}
     >
+      {waves ? <MastWaves pattern={waves} /> : null}
       <div className="styx-container cx-mast-inner">
-        <div className="cx-mast-head">
+        <div className="cx-mast-head" data-waves-text={waves ? "lines" : undefined} data-waves-under={waves ? "" : undefined}>
           {overline ? <p className="styx-overline">{overline}</p> : null}
           {before}
           <h1 id={titleId} className={`styx-h1 cx-mast-title${titleClassName ? ` ${titleClassName}` : ""}`}>
@@ -100,16 +115,17 @@ export default function ContentMast({
             className="cx-mast-body"
             data-wide={wideAside ? "true" : undefined}
             data-cols={main && side ? "2" : "1"}
+            data-waves-rule={waves ? "" : undefined}
           >
             {main ? (
-              <div className="cx-mast-main">
+              <div className="cx-mast-main" data-waves-text={waves ? "lines" : undefined}>
                 {lede ? <p className="cx-mast-lede">{lede}</p> : null}
                 {body}
                 {actions ? <div className="styx-btn-row">{actions}</div> : null}
               </div>
             ) : null}
             {side ? (
-              <div className="cx-mast-aside">
+              <div className="cx-mast-aside" data-waves-text={waves ? "block" : undefined}>
                 {aside}
                 {note ? <p className="cx-mast-note">{note}</p> : null}
               </div>

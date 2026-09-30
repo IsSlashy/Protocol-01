@@ -1,6 +1,7 @@
-/* /card: one screen, the card on the river. Role tokens of app/_styx/styx.css
-   only; the river is app/_content's. Layers as on the landing: the river
-   (z 0), the veil (z 1), the card (z 2). */
+/* /card: one screen, the card on the paper and the calm river in a band down
+   each edge (MastWaves). Role tokens of app/_styx/styx.css only; the river and
+   its veil are app/_content's. Layers: the river (z 0), the veil (z 1), the
+   card (z 2). */
 
 .cx-card {
   position: relative;
@@ -8,12 +9,18 @@
   background: var(--styx-paper);
 }
 
-.cx-card[data-veil="drawn"] {
-  background: var(--styx-ink);
+/* The bands fit beside the card from 600 px: no room is kept under the label
+   row there (content.css keeps it below 900 px for the other pages). */
+@media (min-width: 600px) {
+  .cx-card[data-waves] [data-waves-under] {
+    margin-bottom: 0;
+  }
 }
 
-.cx-card[data-veil="paper"] .cx-river {
-  visibility: hidden;
+@media (max-width: 599px) {
+  .cx-card[data-waves] [data-waves-under] {
+    margin-bottom: calc(6 * var(--styx-cell) - 1rem);
+  }
 }
 
 .cx-card-stage {
