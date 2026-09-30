@@ -7,18 +7,7 @@ import { Buffer } from "buffer";
 import nacl from "tweetnacl";
 import { sha256 } from "@noble/hashes/sha2.js";
 import { bytesToHex, utf8ToBytes } from "@noble/hashes/utils.js";
-import {
-  Coins,
-  CreditCard,
-  KeyRound,
-  Loader2,
-  Repeat,
-  Send,
-  Inbox as InboxIcon,
-  Wallet,
-  ShieldQuestion,
-  Power,
-} from "lucide-react";
+import { KeyRound, Loader2, Wallet, ShieldQuestion, Power } from "lucide-react";
 import clsx from "clsx";
 import {
   ALL_ASSETS,
@@ -40,6 +29,8 @@ import P01ConnectModal from "./P01ConnectModal";
 import Stepper from "./Stepper";
 import { truncate } from "./util";
 import { useT } from "@/i18n";
+import { useSceneHold } from "@/app/_styx/scene/useSceneHold";
+import "./styx-app.css";
 
 /**
  * Solana-only as of 2026-08-04.
@@ -256,6 +247,11 @@ export default function PayApp() {
   const onSubscribeBusy = useCallback((b: boolean) => setTabBusy("subscribe", b), [setTabBusy]);
   const onSendBusy = useCallback((b: boolean) => setTabBusy("send", b), [setTabBusy]);
   const onReceiveBusy = useCallback((b: boolean) => setTabBusy("receive", b), [setTabBusy]);
+  // UI only, and read-only: while any tab has an operation in flight, the
+  // page's animated ground (the landing's scene, the /app river) holds on its
+  // last frame, so it never competes with a proof for a core or the GPU. It
+  // publishes the flag above and nothing reads back (app/_styx/scene/busy.ts).
+  useSceneHold(Object.values(busyTabs).some(Boolean));
 
   // Always "solana" today — ALL_ASSETS is Solana-only (see the note above).
   // Kept as a variable, not inlined, so restoring a second chain is mechanical.
@@ -596,7 +592,10 @@ export default function PayApp() {
   // Measured from the running app. The page wrapper carries the matching width;
   // neither change works alone.
   return (
-    <div className="mx-auto w-full max-w-md lg:max-w-5xl">
+    // `styx-app` is the hook of the app's own sheet, components/pay/styx-app.css:
+    // the look of 2026-09-30 in the language of Spizz's front end. Classes and
+    // structure only below; no condition, handler or prop moved.
+    <div className="styx-app mx-auto w-full max-w-md md:max-w-2xl lg:max-w-5xl">
       {/* ⚠️ THE STEPPER IS FOR THE FIRST THIRTY SECONDS, AND ONLY THOSE.
           It guides connect → sign → use. Once `identity` exists both of its
           first two steps are done and it is a permanent header saying so, above
@@ -604,24 +603,26 @@ export default function PayApp() {
           every visit, telling them what they finished. It leaves when the last
           step is reached. */}
       {step < 2 && (
-        <div className="mb-6">
+        <div className="styx-app-stepper">
           <Stepper current={step} />
         </div>
       )}
 
       {/* Coin selector — always visible so users see multi-chain support */}
-      <div className="mb-4">
-        <label className="mb-1.5 block text-xs uppercase tracking-wider text-p01-text-muted">
+      <div className="styx-app-asset">
+        <label className="styx-app-asset-label block text-xs uppercase tracking-wider text-p01-text-muted">
           {t("pay.asset")}
         </label>
         <ChainCoinSelector assets={selectorAssets} selected={asset} onSelect={setAsset} />
       </div>
 
       {/* Gate 1 — connect */}
+      {/* Two columns from 1024px, where this app widens: what pressing does on
+          the left, the doors on the right, in the order the argument below
+          sets. One column below. */}
       {!chainConnected && (
-        <div className="glass space-y-4 p-7 text-center">
-          <KeyRound className="mx-auto h-8 w-8 text-p01-cyan" />
-          <div>
+        <div className="glass styx-app-gate" data-gate="connect">
+          <div className="styx-app-gate-text">
             {/* ⚠️ THIS SCREEN USED TO OPEN ON SOMEBODY ELSE'S WALLET.
                 It was titled "Connect a wallet", led with Phantom, and buried
                 the P01 key under two folds — so the product's own wallet was
@@ -635,7 +636,7 @@ export default function PayApp() {
                 extension's name asks them to identify with an object they do
                 not own. The key this app derives is still a P01 key, and the
                 sentence below says so. */}
-            <p className="font-display text-p01-text">{t("pay.connect.title")}</p>
+            <p className="styx-app-gate-title font-display text-p01-text">{t("pay.connect.title")}</p>
             {/* "post-quantum payments" is the exact phrase the page header of
                 app/(pay)/app/page.tsx forbids, and this connect card said it:
                 the signature that pays is Ed25519 and stays Ed25519. What is
@@ -670,15 +671,13 @@ export default function PayApp() {
                 The line that stays is the only one that answers the question
                 this screen actually asks, which is "what happens if I press
                 this". */}
-            <p className="mt-1 text-sm text-p01-text-muted">
+            <p className="styx-app-gate-lede text-sm text-p01-text-muted">
               {t("pay.connect.lede")}
             </p>
-            {/* The card is centred, so the summary is too — left-aligned it
-                read as a stray link under a centred paragraph. The body inside
-                goes back to the left, because five lines of prose centred is
-                unreadable. */}
-            <details className="mt-3">
-              <summary className="mx-auto cursor-pointer list-none text-xs text-p01-text-muted underline decoration-dotted underline-offset-4 hover:text-p01-cyan">
+            {/* The detail folds under the lede, left-aligned with it: the card
+                reads left to right now, words then doors. */}
+            <details className="styx-app-more">
+              <summary className="cursor-pointer list-none text-xs text-p01-text-muted underline decoration-dotted underline-offset-4 hover:text-p01-cyan">
                 {t("pay.connect.detailSummary")}
               </summary>
               <p className="mt-2 text-left text-xs text-p01-text-muted">
@@ -686,6 +685,7 @@ export default function PayApp() {
               </p>
             </details>
           </div>
+          <div className="styx-app-gate-actions">
           {/* ⚠️ ORDER IS THE ARGUMENT HERE.
               A wallet was only ever needed to make a seed recoverable and to
               sign the pre-fund; the funder does the second job now and the
@@ -772,6 +772,7 @@ export default function PayApp() {
               </p>
             </div>
           )}
+          </div>
           {/* A buyer that is not a wallet at all.
               Everything downstream already supports this: `p01Keypair` replaces
               the adapter for `solPub`, for `doSign` — nacl, locally, so there is
@@ -796,14 +797,12 @@ export default function PayApp() {
           signature prompt. A device key that is not saved yet has nothing to
           derive TO that the user could keep. */}
       {chainConnected && !identity && (!keyIsDevice || keyBackedUp) && (
-        <div className="glass space-y-4 p-6">
-          <div className="flex items-center gap-2">
-            <KeyRound className="h-5 w-5 text-p01-cyan" />
+        <div className="glass styx-app-gate" data-gate="sign">
+          <div className="styx-app-gate-text">
             {/* "Derive your private keys" is the operation's name in the
                 source. On the screen it asks a reader to know what deriving is
                 before they can decide to do it. */}
-            <p className="font-display text-p01-text">{t("pay.derive.title")}</p>
-          </div>
+            <p className="styx-app-gate-title font-display text-p01-text">{t("pay.derive.title")}</p>
           {/* ⚠️ THE COUNT IS THE ONLY THING A READER NEEDS BEFORE PRESSING,
               and it was the fourth clause of a sixty-word sentence.
               A screen that promises two prompts and shows one reads as a bug,
@@ -821,10 +820,10 @@ export default function PayApp() {
               remembered wallet cannot be recognised before it signs, so it is
               promised two prompts and asked for one. That direction is safe;
               promising one and opening two is the trap the count leads on. */}
-          <p className="text-sm text-p01-text-muted">
+          <p className="styx-app-gate-lede text-sm text-p01-text-muted">
             {ownSigner ? t("pay.derive.once") : t("pay.derive.twice")}
           </p>
-          <details className="text-left">
+          <details className="styx-app-more text-left">
             <summary className="cursor-pointer list-none text-xs text-p01-text-muted underline decoration-dotted underline-offset-4 hover:text-p01-cyan">
               {t("pay.derive.detailSummary")}
             </summary>
@@ -837,10 +836,12 @@ export default function PayApp() {
                   : t("pay.derive.neverStored"))}
             </p>
           </details>
-          <div className="flex items-start gap-2 rounded-lg border border-p01-yellow/30 bg-p01-yellow/5 p-3 text-xs text-p01-yellow">
+          <div className="styx-app-admit flex items-start gap-2 rounded-lg border border-p01-yellow/30 bg-p01-yellow/5 p-3 text-xs text-p01-yellow">
             <ShieldQuestion className="mt-0.5 h-4 w-4 shrink-0" />
             {t("pay.derive.onlyOfficial")}
           </div>
+          </div>
+          <div className="styx-app-gate-actions">
           {deriveError && <p className="text-sm text-p01-red">{deriveError}</p>}
           <button
             className="btn-primary flex w-full items-center justify-center gap-2 disabled:opacity-50"
@@ -857,18 +858,21 @@ export default function PayApp() {
               </>
             )}
           </button>
-          <button className="text-center text-xs text-p01-text-muted hover:text-p01-cyan" onClick={reset}>
+          <button className="styx-app-link text-center text-xs text-p01-text-muted hover:text-p01-cyan" onClick={reset}>
             {t("pay.derive.disconnect")}
           </button>
+          </div>
         </div>
       )}
 
       {/* Ready — tabs */}
       {chainConnected && identity && (
-        <div className="space-y-4">
-          <div className="flex items-center justify-between">
-            {/* flex-wrap: five tabs no longer fit one row inside max-w-md. */}
-            <div className="inline-flex flex-wrap rounded-lg border border-p01-border bg-p01-surface p-1">
+        <div className="styx-app-ready">
+          <div className="styx-app-toolbar">
+            {/* A row of cells, the open tab filled, as the site's tab bars are
+                (Spizz's SDK tabs). On a narrow screen the cells wrap into a
+                grid instead of scrolling sideways. */}
+            <div className="styx-app-tabs">
               {/* Pool, subscribe and subs are Solana-only: all three drive the
                   denominated pool, which exists on Solana alone.
 
@@ -883,40 +887,26 @@ export default function PayApp() {
                   key={tabId}
                   onClick={() => setTab(tabId)}
                   title={busyTabs[tabId] ? t("pay.tabs.busyTitle") : undefined}
-                  className={clsx(
-                    "inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-sm font-medium transition",
-                    tab === tabId
-                      ? "bg-p01-text text-p01-void"
-                      : "text-p01-text-muted hover:text-p01-text"
-                  )}
+                  className="styx-app-tab"
+                  data-active={tab === tabId ? "true" : undefined}
+                  aria-current={tab === tabId ? "true" : undefined}
                 >
-                  {tabId === "send" ? (
-                    <Send className="h-3.5 w-3.5" />
-                  ) : tabId === "receive" ? (
-                    <InboxIcon className="h-3.5 w-3.5" />
-                  ) : tabId === "pool" ? (
-                    <Coins className="h-3.5 w-3.5" />
-                  ) : tabId === "subscribe" ? (
-                    <Repeat className="h-3.5 w-3.5" />
-                  ) : (
-                    <CreditCard className="h-3.5 w-3.5" />
-                  )}
                   {t(TAB_LABEL_KEY[tabId])}
+                  {/* The way back to a running operation: an amber cell that
+                      blinks in two steps. It is the app's own progress, so the
+                      hold that stills the page's grounds does not still it. */}
                   {busyTabs[tabId] && (
-                    <span className="relative flex h-2 w-2" aria-label={t("pay.tabs.busyLabel")}>
-                      <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-p01-yellow opacity-75" />
-                      <span className="relative inline-flex h-2 w-2 rounded-full bg-p01-yellow" />
-                    </span>
+                    <span className="styx-app-busy" role="img" aria-label={t("pay.tabs.busyLabel")} />
                   )}
                 </button>
               ))}
             </div>
             <button
               onClick={reset}
-              className="inline-flex items-center gap-1 text-xs text-p01-text-muted hover:text-p01-red"
+              className="styx-app-wallet"
               title={solLabel}
             >
-              <Power className="h-3.5 w-3.5" /> {solLabel}
+              <Power className="h-3.5 w-3.5" aria-hidden="true" /> {solLabel}
             </button>
           </div>
 
@@ -942,7 +932,7 @@ export default function PayApp() {
                 {visited.has("send") && (
                   // The note handoff needs the pool session key and the wallet
                   // that owns the local note blobs. Solana-only, like the pools.
-                  <div className={show("send")}>
+                  <div className={clsx("styx-app-pane", show("send"))}>
                     <SendForm
                       adapter={adapter}
                       asset={asset}
@@ -957,7 +947,7 @@ export default function PayApp() {
                   // pool session key and the wallet that owns the local note
                   // store. Same nullable contract as SendForm; the panel
                   // explains a missing session itself.
-                  <div className={show("receive")}>
+                  <div className={clsx("styx-app-pane", show("receive"))}>
                     <ReceivePanel
                       adapter={adapter}
                       identity={identity}
@@ -969,7 +959,7 @@ export default function PayApp() {
                   </div>
                 )}
                 {visited.has("pool") && chain === "solana" && solPub && (
-                  <div className={show("pool")}>
+                  <div className={clsx("styx-app-pane", show("pool"))}>
                     <PoolPanel
                       meta={identity.meta}
                       owner={solPub}
@@ -987,7 +977,7 @@ export default function PayApp() {
                   // nullable on purpose: the panel reports a watch-only wallet
                   // itself, with a reason, instead of being hidden behind a
                   // generic card here.
-                  <div className={show("subscribe")}>
+                  <div className={clsx("styx-app-pane", show("subscribe"))}>
                     <SubscribePanel
                       meta={identity.meta}
                       owner={solPub}
@@ -1004,7 +994,7 @@ export default function PayApp() {
                   // demand. No signer on purpose; this tab never sends a
                   // transaction. `meta` identifies the Worker session that
                   // holds the note secrets.
-                  <div className={show("subs")}>
+                  <div className={clsx("styx-app-pane", show("subs"))}>
                     <SubscriptionsPanel
                       meta={identity.meta}
                       owner={solPub}

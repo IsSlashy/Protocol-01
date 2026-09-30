@@ -1,5 +1,7 @@
 import { Download } from "lucide-react";
 import StyxShell from "../_styx/StyxShell";
+import ContentMast from "../_content/ContentMast";
+import { InkBand } from "../_content/Chapter";
 import {
   findUnfilledPlaceholders,
   parsePaper,
@@ -14,6 +16,12 @@ import "./whitepaper.css";
  * /whitepaper, given the paper's markdown. Kept apart from page.tsx so the test
  * can render it from a fixture instead of the real file.
  *
+ * In the veil's language (2026-09-30): the content masthead (paper, the words
+ * first, as the interior pages of Spizz's front end open) carries the title,
+ * the reading time and the
+ * PDF; the contents sit on an ink band between two stepped edges; the paper is
+ * set for reading on the page's paper below.
+ *
  * Two states, and the root element says which (`data-whitepaper-state`), so
  * scripts/whitepaper-pdf.mjs can refuse to print the wrong one:
  *
@@ -22,6 +30,10 @@ import "./whitepaper.css";
  *    unfilled. NOTHING of the paper is rendered, only a "being finalised"
  *    notice, so a half-filled paper can never be read, shared or printed from
  *    this URL.
+ *
+ * Load-bearing for the print script: the page's one h1 is the paper's title,
+ * the contents heading is `<h2 id="contents">` with its text directly inside
+ * it, and the overline says "White paper" in English.
  */
 export default function WhitepaperView({
   source,
@@ -47,20 +59,19 @@ export default function WhitepaperView({
           data-whitepaper-state="pending"
           data-source-sha256={sourceSha256}
         >
-          <section className="styx-container-narrow styx-hero">
-            <p className="styx-overline">
-              <WpText k="whitepaper.overline" />
-            </p>
-            <h1 className="styx-h2" style={{ marginTop: "1.5rem" }}>
-              <WpText k="whitepaper.pendingTitle" />
-            </h1>
-            <div className="styx-hero-rule" aria-hidden="true" />
-            <div className="styx-admission" role="status">
-              <p className="styx-admission-body" style={{ margin: 0 }}>
-                <WpText k="whitepaper.pendingBody" />
-              </p>
-            </div>
-          </section>
+          <ContentMast
+            size="short"
+            overline={<WpText k="whitepaper.overline" />}
+            title={<WpText k="whitepaper.pendingTitle" />}
+            wideAside
+            aside={
+              <div className="styx-admission" role="status">
+                <p className="styx-admission-body">
+                  <WpText k="whitepaper.pendingBody" />
+                </p>
+              </div>
+            }
+          />
         </div>
       </StyxShell>
     );
@@ -75,33 +86,41 @@ export default function WhitepaperView({
         data-whitepaper-state="final"
         data-source-sha256={sourceSha256}
       >
-        <header className="styx-container-narrow wp-hero">
-          <p className="styx-overline">
-            <WpText k="whitepaper.overline" />
-          </p>
-          <h1 id="whitepaper" className="wp-title">{renderInline(paper.title, "title")}</h1>
-          <div className="styx-hero-rule" aria-hidden="true" />
-          <div className="wp-hero-meta wp-noprint">
-            {pdfAvailable ? (
+        <ContentMast
+          overline={<WpText k="whitepaper.overline" />}
+          title={renderInline(paper.title, "title")}
+          titleId="whitepaper"
+          titleClassName="wp-title"
+          note={
+            <>
+              <WpReadingMeta words={paper.words} /> &middot;{" "}
+              <WpText k="whitepaper.englishOnly" />
+            </>
+          }
+          actions={
+            pdfAvailable ? (
               <a
                 href={pdfHref}
                 download
-                className="styx-btn-ghost styx-sweep"
+                className="styx-btn wp-noprint"
                 data-testid="whitepaper-pdf"
               >
-                <Download size={13} aria-hidden="true" style={{ flex: "none" }} />
+                <Download size={13} aria-hidden="true" className="cx-icon" />
                 <WpText k="whitepaper.downloadPdf" />
               </a>
-            ) : null}
-            <span className="styx-note">
-              <WpReadingMeta words={paper.words} /> &middot;{" "}
-              <WpText k="whitepaper.englishOnly" />
-            </span>
-          </div>
-        </header>
+            ) : null
+          }
+        />
 
-        <div className="styx-container-narrow">
-          <Toc entries={paper.toc} />
+        {paper.toc.length > 0 ? (
+          <InkBand seed={3} className="wp-contents-band">
+            <div className="styx-container">
+              <Toc entries={paper.toc} />
+            </div>
+          </InkBand>
+        ) : null}
+
+        <div className="styx-container-narrow wp-body">
           <article className="wp-article" aria-labelledby="whitepaper">
             {renderBlocks(paper.blocks)}
           </article>

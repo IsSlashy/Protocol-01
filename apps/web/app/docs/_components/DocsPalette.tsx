@@ -1,34 +1,31 @@
 "use client";
 
-import {
-  useEffect,
-  useMemo,
-  useRef,
-  useState,
-  type KeyboardEvent,
-} from "react";
-import { Search, CornerDownLeft } from "lucide-react";
+import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
+import { searchDocs, searchTerms, termPattern, type SearchChapter } from "./search";
 
 /**
- * DocsPalette — the Ctrl/Cmd+K topic picker, in the Styx voice.
+ * DocsPalette: the Ctrl/Cmd+K search, as the paper sheet Spizz drew for his
+ * docs (styx-fe, src/docs/DocsSearch.tsx): high on the screen over the
+ * darkened page, the field on top, every chapter holding all the words below
+ * it with the passage they were found in, the words underlined.
  *
- * A restyle of the old components/docs/DocsSearch.tsx (deleted on 2026-09-23,
- * nothing imported it any more). The keyboard model is reproduced verbatim
- * because it IS the component:
+ * The keyboard model is the one this palette always had, because it IS the
+ * component:
+ *  - reset the query and the highlight, and focus the field, on open (focus
+ *    deferred by one frame so the field exists when focus() lands);
+ *  - an empty query lists every chapter;
+ *  - the highlight is clamped as the results shrink;
+ *  - ArrowDown / ArrowUp / Enter / Escape, each preventDefault'd;
+ *  - a pointer over a row moves the highlight to it.
  *
- *  - filter on title OR group, case-insensitive, empty query shows everything
- *  - reset query + highlight and focus the input on open, focus deferred by one
- *    animation frame so the input exists when focus() lands
- *  - clamp the highlighted row as the result set shrinks
- *  - ArrowDown / ArrowUp / Enter / Escape, each preventDefault'd
- *  - a mouse entering a row moves the highlight to it
+ * And what Spizz's search got from being a native modal <dialog>, kept here
+ * by hand (2026-09-30): Tab stays in the sheet, whose one field is its only
+ * stop, and closing it hands focus back to where it was, without scrolling.
  *
- * framer-motion is dropped rather than restyled. The old panel faded and scaled in;
- * this design does not animate a modal into place, and the AnimatePresence wrapper
- * could never run an exit animation anyway because the component returns null the
- * moment `open` goes false.
+ * What changed is what it searches: the whole chapter (its lede, its features
+ * and its code), not only the title and the group.
  */
-export type SearchItem = { id: string; title: string; group: string };
+export type SearchItem = SearchChapter;
 
 interface Props {
   open: boolean;
@@ -37,6 +34,22 @@ interface Props {
   onSelect: (id: string) => void;
   placeholder: string;
   emptyLabel: string;
+  statusAll: string;
+  statusMove: string;
+  chaptersLabel: string;
+}
+
+/** A snippet with each searched word underlined where it starts a word. */
+function Marked({ text, terms }: { text: string; terms: string[] }) {
+  if (terms.length === 0) return <>{text}</>;
+  const pieces = text.split(termPattern(terms));
+  return (
+    <>
+      {pieces.map((piece, index) =>
+        index % 2 ? <mark key={index}>{piece}</mark> : <span key={index}>{piece}</span>,
+      )}
+    </>
+  );
 }
 
 export default function DocsPalette({
@@ -46,35 +59,39 @@ export default function DocsPalette({
   onSelect,
   placeholder,
   emptyLabel,
+  statusAll,
+  statusMove,
+  chaptersLabel,
 }: Props) {
   const [query, setQuery] = useState("");
   const [active, setActive] = useState(0);
   const inputRef = useRef<HTMLInputElement>(null);
+  const listRef = useRef<HTMLUListElement>(null);
 
-  const results = useMemo(() => {
-    const q = query.trim().toLowerCase();
-    if (!q) return items;
-    return items.filter(
-      (it) =>
-        it.title.toLowerCase().includes(q) || it.group.toLowerCase().includes(q),
-    );
-  }, [query, items]);
+  const results = useMemo(() => searchDocs(query, items), [query, items]);
+  const terms = searchTerms(query);
 
-  // Reset + focus when opened.
   useEffect(() => {
-    if (open) {
-      setQuery("");
-      setActive(0);
-      // Defer focus until the modal is mounted.
-      const id = requestAnimationFrame(() => inputRef.current?.focus());
-      return () => cancelAnimationFrame(id);
-    }
+    if (!open) return;
+    const opener = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    setQuery("");
+    setActive(0);
+    const id = requestAnimationFrame(() => inputRef.current?.focus());
+    return () => {
+      cancelAnimationFrame(id);
+      opener?.focus({ preventScroll: true });
+    };
   }, [open]);
 
-  // Keep the highlighted row in range as results shrink.
   useEffect(() => {
     setActive((a) => Math.min(a, Math.max(0, results.length - 1)));
   }, [results.length]);
+
+  // Keep the highlighted row in view when the arrows move past the fold.
+  useEffect(() => {
+    const row = listRef.current?.querySelector<HTMLElement>(`[data-row="${active}"]`);
+    row?.scrollIntoView?.({ block: "nearest" });
+  }, [active]);
 
   if (!open) return null;
 
@@ -93,102 +110,79 @@ export default function DocsPalette({
     } else if (e.key === "Enter") {
       e.preventDefault();
       const hit = results[active];
-      if (hit) choose(hit.id);
+      if (hit) choose(hit.chapter.id);
     } else if (e.key === "Escape") {
       e.preventDefault();
       onClose();
+    } else if (e.key === "Tab") {
+      // The field is the sheet's only stop; the page behind is out of reach
+      // while it is open (aria-modal says so to a screen reader too).
+      e.preventDefault();
     }
   };
 
+  const status =
+    terms.length === 0
+      ? statusAll
+      : results.length === 0
+        ? emptyLabel
+        : `${results.length} ${chaptersLabel} · ${statusMove}`;
+
   return (
-    <div className="fixed inset-0 z-[80] flex items-start justify-center px-4 pt-[12vh]">
+    <div className="styx-docs-search-layer">
+      <div className="styx-docs-search-backdrop" onClick={onClose} aria-hidden="true" />
       <div
-        className="absolute inset-0"
-        style={{
-          background: "rgba(7, 7, 9, 0.82)",
-          backdropFilter: "blur(6px)",
-          WebkitBackdropFilter: "blur(6px)",
-        }}
-        onClick={onClose}
-      />
-      <div
-        className="styx-panel relative w-full max-w-lg overflow-hidden"
+        className="styx-docs-search"
+        role="dialog"
+        aria-modal="true"
+        aria-label={placeholder}
         onKeyDown={onKeyDown}
       >
-        <div
-          className="flex items-center gap-3 px-4 py-3"
-          style={{ borderBottom: "1px solid var(--styx-rule-soft)" }}
+        <input
+          ref={inputRef}
+          type="search"
+          value={query}
+          onChange={(e) => {
+            setQuery(e.target.value);
+            setActive(0);
+          }}
+          placeholder={placeholder}
+          className="styx-docs-search-input"
+          aria-controls="styx-docs-search-results"
+          aria-activedescendant={results.length ? `styx-docs-search-${active}` : undefined}
+        />
+        <ul
+          ref={listRef}
+          id="styx-docs-search-results"
+          className="styx-docs-search-results"
+          role="listbox"
+          aria-label={chaptersLabel}
         >
-          <Search
-            size={14}
-            aria-hidden="true"
-            style={{ flex: "none", color: "var(--styx-faint)" }}
-          />
-          <input
-            ref={inputRef}
-            value={query}
-            onChange={(e) => setQuery(e.target.value)}
-            placeholder={placeholder}
-            className="styx-input"
-            style={{ border: "none", background: "transparent", padding: 0 }}
-          />
-        </div>
-
-        <div className="max-h-[55vh] overflow-y-auto py-1">
-          {results.length === 0 ? (
-            <p className="styx-note styx-center" style={{ padding: "1.5rem 1rem" }}>
-              {emptyLabel}
-            </p>
-          ) : (
-            results.map((it, i) => {
-              const isActive = i === active;
-              return (
-                <button
-                  key={it.id}
-                  type="button"
-                  onMouseEnter={() => setActive(i)}
-                  onClick={() => choose(it.id)}
-                  className="flex w-full items-center justify-between gap-3 px-4 py-2.5 text-left"
-                  style={{
-                    background: isActive
-                      ? "rgba(234, 231, 223, 0.05)"
-                      : "transparent",
-                    borderLeft: `1px solid ${
-                      isActive ? "var(--styx-accent)" : "transparent"
-                    }`,
-                  }}
-                >
-                  <span className="min-w-0">
-                    <span
-                      className="block truncate"
-                      style={{
-                        fontSize: "0.9375rem",
-                        color: isActive
-                          ? "var(--styx-paper)"
-                          : "var(--styx-muted)",
-                      }}
-                    >
-                      {it.title}
-                    </span>
-                    <span
-                      className="styx-overline block"
-                      style={{ marginTop: "0.2rem" }}
-                    >
-                      {it.group}
-                    </span>
-                  </span>
-                  {isActive && (
-                    <CornerDownLeft
-                      size={13}
-                      aria-hidden="true"
-                      style={{ flex: "none", color: "var(--styx-accent)" }}
-                    />
-                  )}
-                </button>
-              );
-            })
-          )}
-        </div>
+          {results.map(({ chapter, snippet }, i) => (
+            <li
+              key={chapter.id}
+              id={`styx-docs-search-${i}`}
+              data-row={i}
+              role="option"
+              aria-selected={i === active}
+              onMouseEnter={() => setActive(i)}
+              onClick={() => choose(chapter.id)}
+            >
+              <span className="styx-docs-search-title">
+                <Marked text={chapter.title} terms={terms} />
+              </span>
+              <span className="styx-docs-search-meta">{chapter.group}</span>
+              {snippet ? (
+                <span className="styx-docs-search-snippet">
+                  <Marked text={snippet} terms={terms} />
+                </span>
+              ) : null}
+            </li>
+          ))}
+        </ul>
+        <p className="styx-docs-search-status" role="status">
+          {status}
+        </p>
       </div>
     </div>
   );

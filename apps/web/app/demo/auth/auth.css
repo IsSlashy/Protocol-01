@@ -1,0 +1,19 @@
+/* /demo/auth: the few pieces only this page has. Role tokens of
+   app/_styx/styx.css only; the masthead is app/_content's. */
+
+/* The mock's admission sits on its own paper in the lower field, so its
+   amber keeps its contrast over a grey cell. */
+.cx-auth-admission.styx-admission {
+  background: var(--styx-paper);
+}
+
+.cx-auth-admission code {
+  font-family: var(--styx-mono);
+  font-size: 0.85em;
+}
+
+/* A section's content column may shrink below its widest line of code: the
+   code panels scroll inside themselves instead of widening the page. */
+.cx-auth-col {
+  min-width: 0;
+}

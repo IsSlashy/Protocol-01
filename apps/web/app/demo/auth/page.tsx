@@ -5,6 +5,18 @@ import Link from 'next/link';
 import QRCode from 'react-qr-code';
 import StyxShell from '../../_styx/StyxShell';
 import Reveal from '../../_styx/Reveal';
+import ContentMast from '../../_content/ContentMast';
+import './auth.css';
+
+/*
+ * /demo/auth: the QR sign-in mock, in the veil's language (2026-09-30). A
+ * short content masthead (paper, the words first, as the interior pages of
+ * Spizz's front end open)
+ * carries the title, the lede and the mock's admission; the four chapters
+ * follow on paper. Presentation only: the payload, the deep link, the five
+ * minute clock, the local simulation and every string the test pins are as
+ * they were.
+ */
 
 // Protocol constants
 const PROTOCOL_VERSION = 1;
@@ -95,6 +107,7 @@ const CONSOLE_BOX: CSSProperties = {
 };
 
 const TWO_UP: CSSProperties = {
+  minWidth: 0,
   display: 'grid',
   gap: '1.5rem',
   gridTemplateColumns: 'repeat(auto-fit, minmax(min(20rem, 100%), 1fr))',
@@ -224,52 +237,53 @@ export default function AuthDemoPage() {
 
   return (
     <StyxShell>
-      {/* ── Hero ───────────────────────────────────────────────────────── */}
-      <section className="styx-container styx-hero">
-        <p className="styx-overline">
-          Styx Protocol &middot; Demo &middot; QR sign-in
-        </p>
-        <h1 className="styx-h1">
-          Sign in with <em className="styx-em styx-gleam-strong">Styx</em>.
-        </h1>
-        <div className="styx-hero-rule" aria-hidden="true" />
-        <div className="styx-hero-body">
-          <p className="styx-lede">
+      {/* ── Masthead: paper, the words first, with no scene ─────── */}
+      <ContentMast
+        size="short"
+        overline={<>Styx Protocol &middot; Demo &middot; QR sign-in</>}
+        title={
+          <>
+            Sign in with <em className="styx-em styx-gleam-strong">Styx</em>.
+          </>
+        }
+        lede={
+          <>
             This screen builds a <code>p01://auth</code> deep link, draws it as a
             QR code, and runs one sign-in session through the three states it can
             reach without a phone: pending, completed, expired.{' '}
             <strong>Everything you see happens in this browser tab.</strong>
-          </p>
-          <div className="styx-btn-row">
+          </>
+        }
+        aside={
+          <div className="styx-admission cx-auth-admission">
+            <p className="styx-admission-title">What this screen is</p>
+            <p className="styx-admission-body">
+              A mock. No signature is verified, nothing reaches a chain, and the
+              session lives only in this tab&apos;s <code>sessionStorage</code>.
+              Styx runs on Solana devnet, has not been externally audited, and has
+              no mainnet deployment.
+            </p>
+          </div>
+        }
+        actions={
+          <>
             <Link className="styx-btn-ghost" href="/docs">
               Read the docs
             </Link>
             <Link className="styx-btn-ghost" href="/">
               Back to the site
             </Link>
-          </div>
-        </div>
-
-        <div className="styx-admission" style={{ marginTop: '2.5rem' }}>
-          <p className="styx-admission-title">What this screen is</p>
-          <p className="styx-admission-body">
-            A mock. No signature is verified, nothing reaches a chain, and the
-            session lives only in this tab&apos;s <code>sessionStorage</code>.
-            Styx runs on Solana devnet, has not been audited, and has no mainnet
-            deployment.
-          </p>
-        </div>
-      </section>
+          </>
+        }
+        wideAside
+      />
 
       {/* ── 01 · Session ───────────────────────────────────────────────── */}
-      <section className="styx-section styx-section-alt">
+      <section className="styx-section cx-open">
         <div className="styx-container styx-section-grid">
-          <div className="styx-section-label">
-            <span className="styx-numeral" aria-hidden="true">
-              01
-            </span>
+          <div className="styx-section-label cx-chapter-head">
             <p className="styx-index">Session</p>
-            <h2 className="styx-h2">Configure the request.</h2>
+            <h2 className="styx-h2 cx-chapter-title">Configure the request.</h2>
           </div>
 
           <div style={TWO_UP}>
@@ -328,7 +342,7 @@ export default function AuthDemoPage() {
                             ? 'calc(100% - 1.25rem - 2px)'
                             : '2px',
                           background: requireSubscription
-                            ? 'var(--styx-paper)'
+                            ? 'var(--styx-fg)'
                             : 'var(--styx-faint)',
                           transition: 'left 0.25s ease, background 0.25s ease',
                         }}
@@ -456,15 +470,12 @@ export default function AuthDemoPage() {
       {/* ── 02 · Evidence ──────────────────────────────────────────────── */}
       <section className="styx-section">
         <div className="styx-container styx-section-grid">
-          <div className="styx-section-label">
-            <span className="styx-numeral" aria-hidden="true">
-              02
-            </span>
+          <div className="styx-section-label cx-chapter-head">
             <p className="styx-index">Evidence</p>
-            <h2 className="styx-h2">What the page actually did.</h2>
+            <h2 className="styx-h2 cx-chapter-title">What the page actually did.</h2>
           </div>
 
-          <div className="styx-stack-lg">
+          <div className="styx-stack-lg cx-auth-col">
             {deepLink && session?.status === 'pending' && (
               <div className="styx-code-panel">
                 <div className="styx-code-head">
@@ -546,17 +557,14 @@ export default function AuthDemoPage() {
       </section>
 
       {/* ── 03 · How it works ──────────────────────────────────────────── */}
-      <section className="styx-section styx-section-alt">
+      <section className="styx-section">
         <div className="styx-container styx-section-grid">
-          <div className="styx-section-label">
-            <span className="styx-numeral" aria-hidden="true">
-              03
-            </span>
+          <div className="styx-section-label cx-chapter-head">
             <p className="styx-index">How it works</p>
-            <h2 className="styx-h2">Four moves, all of them elsewhere.</h2>
+            <h2 className="styx-h2 cx-chapter-title">Four moves, all of them elsewhere.</h2>
           </div>
 
-          <div>
+          <div className="cx-auth-col">
             <div className="styx-prose">
               <p>
                 What belongs to this page happens before move one: minting a
@@ -629,15 +637,12 @@ export default function AuthDemoPage() {
       {/* ── 04 · SDK ───────────────────────────────────────────────────── */}
       <section className="styx-section">
         <div className="styx-container styx-section-grid">
-          <div className="styx-section-label">
-            <span className="styx-numeral" aria-hidden="true">
-              04
-            </span>
+          <div className="styx-section-label cx-chapter-head">
             <p className="styx-index">SDK</p>
-            <h2 className="styx-h2">The same flow from a merchant&apos;s side.</h2>
+            <h2 className="styx-h2 cx-chapter-title">The same flow from a merchant&apos;s side.</h2>
           </div>
 
-          <div>
+          <div className="cx-auth-col">
             <div className="styx-gleam-rule" aria-hidden="true" />
 
             <div className="styx-prose" style={{ marginTop: '2rem' }}>

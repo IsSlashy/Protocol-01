@@ -31,11 +31,16 @@
 
 const DEFAULT_ORIGIN = "https://protocol-01.dev";
 
+// The demo screens, the white paper and the three waitlist landings joined the
+// sweep on 2026-09-30: every one of them is served to the public, and the
+// redesign's lanes had only covered them with a rendered-text scan.
 const ROUTES = [
   "/",
   "/app",
   "/card",
   "/careers",
+  "/demo/auth",
+  "/demo/pitch",
   "/docs",
   "/explorer",
   "/extension",
@@ -48,6 +53,10 @@ const ROUTES = [
   "/terms",
   "/updates",
   "/waitlist",
+  "/waitlist/confirmed",
+  "/waitlist/invalid",
+  "/waitlist/removed",
+  "/whitepaper",
 ];
 
 /**

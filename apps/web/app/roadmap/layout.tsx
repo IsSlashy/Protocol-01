@@ -8,11 +8,11 @@ import type { Metadata } from "next";
 export const metadata: Metadata = {
   title: "Roadmap · Styx Protocol",
   description:
-    "What Styx Protocol has built, what is in progress, and what is planned. It runs on Solana devnet. It has not been audited and there is no mainnet deployment.",
+    "What Styx Protocol runs on devnet today, what was built and then paused or retired, and what is being built next. Not externally audited, and there is no mainnet deployment.",
   openGraph: {
     title: "Roadmap · Styx Protocol",
     description:
-      "Shipped, in progress and planned work on Styx Protocol. Solana devnet only, not audited.",
+      "Shipped, paused, retired, in progress and planned work on Styx Protocol. Solana devnet only, not externally audited.",
     type: "website",
   },
 };

@@ -15,13 +15,13 @@ import { loadWhitepaperSource, pdfMatchesSource } from "@/lib/whitepaper/source"
 export const metadata: Metadata = {
   title: "Documentation · Styx Protocol",
   description:
-    "Technical documentation for Styx Protocol: shielded pool, hash-based STARK proofs over Poseidon and Merkle trees, hybrid X25519 + ML-KEM-768 stealth addresses. Deployed on Solana devnet. Not audited.",
+    "Technical documentation for Styx Protocol: a shielded pool with hash-based STARK proofs checked on-chain, and hybrid X25519 + ML-KEM-768 stealth addresses keyed from an Ed25519 wallet. Solana devnet only, not externally audited.",
   // Stated here because the root layout's openGraph still carries the old brand,
   // and this route would otherwise inherit it.
   openGraph: {
     title: "Documentation · Styx Protocol",
     description:
-      "How the shielded pool, the on-chain STARK verifier and the stealth addresses actually work, including what they do not hide. Devnet, not audited.",
+      "How the shielded pool, the on-chain STARK verifier and the stealth addresses work, including what they do not hide. Devnet only, not externally audited.",
     type: "website",
   },
 };

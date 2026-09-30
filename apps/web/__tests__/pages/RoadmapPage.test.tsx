@@ -89,12 +89,22 @@ describe('RoadmapPage -- Styx Protocol development roadmap', () => {
       expect(screen.getByText('Building Private Finance')).toBeInTheDocument();
     });
 
-    it('describes the path from stealth addresses to on-chain privacy', () => {
+    // [2026-09-30, redesign docs lane] Was "Our path from stealth addresses and
+    // ZK proofs to fully on-chain privacy with no backend required." The
+    // default web shield goes through this deployment, which issues the note
+    // (docs/CLAIMS.md K10, K14), so "no backend required" promised more than
+    // v1 does. The line now says what the page lists.
+    it('says what the page lists: live, paused or retired, and next', () => {
       expect(
         screen.getByText(
-          'Our path from stealth addresses and ZK proofs to fully on-chain privacy with no backend required.',
+          'What runs on devnet today, what was built and then paused or retired, and what is being built next.',
         ),
       ).toBeInTheDocument();
+      expect(screen.queryAllByText(/no backend required/)).toHaveLength(0);
+    });
+
+    it('carries the devnet admission, with the audit that exists', () => {
+      expect(screen.getByText(/^Devnet only, test SOL, no real funds\. Not externally audited: the only review so far/)).toBeInTheDocument();
     });
   });
 
@@ -134,18 +144,27 @@ describe('RoadmapPage -- Styx Protocol development roadmap', () => {
       expect(screen.getByText('Stealth Addresses (ECDH)')).toBeInTheDocument();
     });
 
-    it('lists ZK Shielded Pool (STARK) as shipped', () => {
-      expect(screen.getByText('ZK Shielded Pool (STARK)')).toBeInTheDocument();
+    // [2026-09-30] Was "ZK Shielded Pool (STARK)": the proofs are not claimed
+    // zero-knowledge anywhere on this site (docs, Security Model), so a title
+    // may not give the pool that property either.
+    it('lists the Shielded Pool (STARK) as shipped', () => {
+      expect(screen.getByText('Shielded Pool (STARK)')).toBeInTheDocument();
+      expect(screen.queryByText('ZK Shielded Pool (STARK)')).toBeNull();
     });
 
-    it('lists On-Chain Relayer + Quantum Vault as shipped', () => {
+    // [2026-09-30, redesign claims survey G1] The relayer is deployed and no
+    // node operates it; the quantum vault that shipped beside it was closed
+    // on devnet on 2026-09-13. The title says both halves of that.
+    it('lists the On-Chain Relayer as shipped, deployed and not operated', () => {
       expandAllShippedCategories();
-      expect(screen.getByText('On-Chain Relayer + Quantum Vault')).toBeInTheDocument();
+      expect(screen.getByText('On-Chain Relayer (deployed, not operated)')).toBeInTheDocument();
+      expect(screen.queryByText('On-Chain Relayer + Quantum Vault')).toBeNull();
     });
 
-    it('lists Payment Streams as shipped', () => {
+    // [G2] Shipped once, removed on 2026-09-23 with its programs.
+    it('lists Payment Streams as shipped and removed', () => {
       expandAllShippedCategories();
-      expect(screen.getByText('Payment Streams')).toBeInTheDocument();
+      expect(screen.getByText('Payment Streams (removed 2026-09-23)')).toBeInTheDocument();
     });
 
     it('lists Jupiter Swap Integration as shipped', () => {
@@ -153,9 +172,22 @@ describe('RoadmapPage -- Styx Protocol development roadmap', () => {
       expect(screen.getByText('Jupiter Swap Integration')).toBeInTheDocument();
     });
 
-    it('lists Fiat On-Ramp (Cards + MoonPay) as shipped', () => {
+    // [G22] The fiat on-ramp named a partner and a regulated service with no
+    // source behind it in the repository; it left the list until one exists.
+    it('does not list a fiat on-ramp', () => {
       expandAllShippedCategories();
-      expect(screen.getByText('Fiat On-Ramp (Cards + MoonPay)')).toBeInTheDocument();
+      expect(screen.queryByText('Fiat On-Ramp (Cards + MoonPay)')).toBeNull();
+      expect(document.body.textContent ?? '').not.toMatch(/MoonPay/);
+    });
+
+    // [G28] Paused and retired work is marked, and not counted as in use.
+    it('marks paused and retired work on the shipped list', () => {
+      expandAllShippedCategories();
+      expect(screen.getAllByText('Paused').length).toBeGreaterThan(0);
+      expect(screen.getAllByText('Retired').length).toBeGreaterThan(0);
+      // No progress percentage: the old ring printed one, over a denominator
+      // that counted removed work as shipped.
+      expect(screen.queryByText(/^\d+%$/)).toBeNull();
     });
 
     it('lists Mobile App + Browser Extension as shipped', () => {
@@ -168,9 +200,13 @@ describe('RoadmapPage -- Styx Protocol development roadmap', () => {
       expect(screen.getByText('On-Chain Smart Contracts')).toBeInTheDocument();
     });
 
+    // [G5] Permissionless, and said with its limit: the default web shield
+    // goes through this deployment, which issues the note.
     it('describes the on-chain programs as permissionless, and never as trustless', () => {
       expandAllShippedCategories();
-      expect(screen.getByText(/Permissionless privacy on the core path/)).toBeInTheDocument();
+      const line = screen.getByText(/Permissionless on the core path/);
+      expect(line.textContent).toMatch(/goes through this deployment, which issues the note/);
+      expect(document.body.textContent ?? '').not.toMatch(/trustless/i);
     });
 
     // Was "Advanced Privacy (Decoy Transactions + Noise)". Decoy transactions
@@ -198,24 +234,35 @@ describe('RoadmapPage -- Styx Protocol development roadmap', () => {
       expect(screen.getByText('Actively building')).toBeInTheDocument();
     });
 
+    // [2026-09-30, claims survey G26] v2 is the current work (README,
+    // Security status), so it leads the phase and is the focus; the network
+    // mapping item stays in the phase.
     it('surfaces the first in-progress item as the current focus', () => {
       // The title also appears as a card below, so scope to the dashboard row.
-      // "P-01" left the title in both locales with the rest of the retired
-      // identity; the item is the same one, still first in the phase.
       const focusRow = screen.getByText('Current focus').parentElement!;
-      expect(within(focusRow).getByText('Internal Network Mapping')).toBeInTheDocument();
+      expect(within(focusRow).getByText('Styx v2')).toBeInTheDocument();
+      expect(screen.getByText('Internal Network Mapping')).toBeInTheDocument();
     });
 
     it('lists External Security Audit as in progress', () => {
       expect(screen.getByText('External Security Audit')).toBeInTheDocument();
     });
 
-    it('names the auditors and the scope of the pre-mainnet audit', () => {
+    // [G23] The line named three audit firms with no engagement recorded
+    // anywhere; naming them implied one. It now says who the review needs and
+    // what it starts from (docs/CLAIMS.md K24, K18).
+    it('describes the external review without naming firms that are not engaged', () => {
       expect(
         screen.getByText(
-          'Comprehensive audit of the four programs on the product path, the eight STARK AIRs, the on-chain FRI verifier and the published SDKs by OtterSec, Neodyme, or Trail of Bits before mainnet deployment.',
+          'An external review by independent cryptographers and Solana auditors, starting from the internal AI-assisted audit (79 confirmed findings, 1 critical), before any mainnet deployment.',
         ),
       ).toBeInTheDocument();
+      expect(document.body.textContent ?? '').not.toMatch(/OtterSec|Neodyme|Trail of Bits/);
+    });
+
+    // [G24] v1 never goes to mainnet (README, docs/CLAIMS.md K4).
+    it('says v1 never goes to mainnet', () => {
+      expect(screen.getByText(/v1 never goes to mainnet/)).toBeInTheDocument();
     });
 
     it('lists Mainnet Launch as in progress', () => {

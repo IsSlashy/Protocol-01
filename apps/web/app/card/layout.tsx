@@ -19,7 +19,7 @@ import type { Metadata } from "next";
  * /01-miku.png preview art.
  */
 const TITLE = "Slashy · Styx Protocol";
-const DESCRIPTION = "Contact card. Private payments on Solana. Devnet, not audited.";
+const DESCRIPTION = "Contact card. Private payments on Solana. Devnet, not externally audited.";
 
 export const metadata: Metadata = {
   title: TITLE,

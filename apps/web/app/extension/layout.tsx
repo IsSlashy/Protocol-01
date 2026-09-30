@@ -9,9 +9,9 @@ import type { Metadata } from "next";
  * and "not audited" is now stated here too rather than only in the footer.
  */
 export const metadata: Metadata = {
-  title: "Styx Protocol · Chrome Extension (Beta)",
+  title: "Chrome extension (paused) · Styx Protocol",
   description:
-    "How to install the Styx Protocol wallet extension on Chrome, Opera, Edge or Brave. Beta · Solana Devnet. Not audited.",
+    "The Styx Protocol wallet extension for Chrome, Opera, Edge or Brave: paused, because the current verifier rejects the proofs of its released build. Solana devnet, not externally audited.",
 };
 
 export default function ExtensionLayout({ children }: { children: React.ReactNode }) {
