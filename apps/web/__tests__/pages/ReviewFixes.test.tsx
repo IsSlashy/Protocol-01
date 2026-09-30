@@ -23,7 +23,7 @@ import RoadmapPage from '@/app/roadmap/page';
 afterEach(cleanup);
 
 describe('the header on a phone', () => {
-  it('folds the same six links behind one toggle, and opens and closes them', () => {
+  it('folds the same links behind one toggle, and opens and closes them', () => {
     render(<StyxHeader />);
     const toggle = screen.getByRole('button', { name: en.nav.menu });
     const nav = screen.getByRole('navigation');
@@ -51,6 +51,8 @@ describe('the header on a phone', () => {
     expect(toggle).toHaveAttribute('aria-expanded', 'false');
   });
 
+  // [2026-09-30] Spizz's minimal bar: four links in the wide bar, and the
+  // menu lists every destination (the rest are marked data-more).
   it('takes every label from the dictionary, so the French bar is French', () => {
     render(<StyxHeader />);
     const labels = within(screen.getByRole('navigation'))
@@ -58,15 +60,47 @@ describe('the header on a phone', () => {
       .map((a) => a.textContent);
     expect(labels).toEqual([
       en.nav.docs,
-      en.nav.roadmap,
       en.nav.sdk,
+      en.nav.roadmap,
+      en.nav.explorer,
+      en.footer.whitepaper,
+      en.footer.updates,
+      en.footer.extensionPaused,
+      en.founder.pageLabel,
       en.nav.careers,
       en.waitlist.navLabel,
-      en.founder.pageLabel,
     ]);
+    expect(within(screen.getByRole('banner')).getByRole('link', { name: en.nav.connect })).toHaveAttribute('href', '/app');
     expect(fr.waitlist.navLabel).not.toBe(en.waitlist.navLabel);
     expect(fr.founder.pageLabel).not.toBe(en.founder.pageLabel);
     expect(fr.nav.close).not.toBe(en.nav.close);
+    expect(fr.nav.connect).not.toBe(en.nav.connect);
+    expect(fr.nav.language).not.toBe(en.nav.language);
+  });
+
+  it('lists every footer destination in the menu, so a phone reaches them all', () => {
+    const { unmount } = render(<StyxFooter />);
+    const footerHrefs = Array.from(document.querySelectorAll('footer a'))
+      .map((a) => a.getAttribute('href') ?? '')
+      // The legal row, the admin entrance, the socials and /app (the bar's Connect) are not menu rows.
+      .filter((href) => href.startsWith('/') && !/^\/(privacy|terms|licenses|admin|app)\b/.test(href));
+    unmount();
+    render(<StyxHeader />);
+    const menuHrefs = within(screen.getByRole('navigation'))
+      .getAllByRole('link')
+      .map((a) => a.getAttribute('href'));
+    expect(footerHrefs.length).toBeGreaterThan(0);
+    for (const href of footerHrefs) expect(menuHrefs).toContain(href);
+  });
+
+  it('switches the language from the bar and marks the one in use', () => {
+    render(<StyxHeader />);
+    const group = within(screen.getByRole('navigation')).getByRole('group', { name: en.nav.language });
+    const french = within(group).getByRole('button', { name: 'FR' });
+    expect(french).toHaveAttribute('aria-pressed', 'false');
+    // useLocale is mocked in __tests__/setup.tsx (English, setLocale a bare spy); what is pinned here is the markup.
+    expect(within(group).getByRole('button', { name: 'EN' })).toHaveAttribute('aria-pressed', 'true');
+    expect(french).toHaveAttribute('title', en.nav.langFr);
   });
 
   it('is paper until a script has read the scroll, even over a scene', () => {

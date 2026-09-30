@@ -51,14 +51,15 @@ describe('Homepage, the Styx Protocol landing page', () => {
 
     it('displays the Styx wordmark linking home in the site header', () => {
       // Was an <img alt="Protocol 01"> pointing at /icon.png. The Styx bar sets
-      // a typographic wordmark instead: "Styx" in the serif, "Protocol" in mono.
+      // a typographic wordmark instead. Since 2026-09-30 it is Spizz's: "Styx"
+      // alone, which styx.css sets in spaced mono capitals; the link still
+      // names the whole protocol for assistive technology.
       const header = screen.getByRole('navigation').closest('header')!;
       const home = within(header).getByRole('link', {
         name: 'Styx Protocol, home',
       });
       expect(home).toHaveAttribute('href', '/');
-      expect(within(home).getByText('Styx')).toBeInTheDocument();
-      expect(within(home).getByText('Protocol')).toBeInTheDocument();
+      expect(home.textContent).toBe('Styx');
     });
 
     it('does not display the retired "PROTOCOL 01" wordmark anywhere', () => {
@@ -67,37 +68,63 @@ describe('Homepage, the Styx Protocol landing page', () => {
       expect(screen.queryByText('PROTOCOL 01')).toBeNull();
     });
 
-    it('exposes exactly the six section links in the nav, in order', () => {
+    it('exposes the four bar links first, then every other destination for the phone menu, in order', () => {
       // Replaces the "Features -> #features" assertion. The anchor nav is gone:
-      // the shared bar links to whole routes, and #features is still on this
-      // page (asserted under Page Sections) for components/Footer.tsx and for
-      // the hero button.
+      // the shared bar links to whole routes.
+      //
+      // [2026-09-30] The bar is Spizz's minimal header (founder's decision):
+      // Docs, SDK, Roadmap and Explorer in the wide bar. The rest follow in the
+      // same nav, marked data-more: the wide bar hides them (styx.css, which
+      // jsdom does not apply), the phone menu lists them, and the footer
+      // carries them too.
       const nav = screen.getByRole('navigation');
       const links = within(nav).getAllByRole('link');
       expect(links.map((l) => l.getAttribute('href'))).toEqual([
         '/docs',
-        '/roadmap',
         '/sdk-demo',
+        '/roadmap',
+        '/explorer',
+        '/whitepaper',
+        '/updates',
+        '/extension',
+        '/founder',
         '/careers',
         '/waitlist',
-        '/founder',
       ]);
       expect(links.map((l) => l.textContent)).toEqual([
         'Docs',
-        'Roadmap',
         'SDK',
+        'Roadmap',
+        'Explorer',
+        en.footer.whitepaper,
+        en.footer.updates,
+        en.footer.extensionPaused,
+        'Founder',
         'Careers',
         'Waitlist',
-        'Founder',
+      ]);
+      expect(links.filter((l) => !l.hasAttribute('data-more')).map((l) => l.textContent)).toEqual([
+        'Docs',
+        'SDK',
+        'Roadmap',
+        'Explorer',
       ]);
     });
 
-    it('has a "Try Now" navigation link pointing to /app', () => {
-      const navLinks = screen.getAllByText('Try Now');
-      const appNavLink = navLinks.find(
-        el => el.closest('a')?.getAttribute('href') === '/app'
-      );
-      expect(appNavLink).toBeDefined();
+    it('has a "Connect" link in the bar pointing to /app', () => {
+      const header = screen.getByRole('banner');
+      const connect = within(header).getByRole('link', { name: en.nav.connect });
+      expect(connect).toHaveAttribute('href', '/app');
+    });
+
+    it('offers the EN / FR switch in the bar, English pressed by default', () => {
+      const nav = screen.getByRole('navigation');
+      const group = within(nav).getByRole('group', { name: en.nav.language });
+      const english = within(group).getByRole('button', { name: 'EN' });
+      const french = within(group).getByRole('button', { name: 'FR' });
+      expect(english).toHaveAttribute('aria-pressed', 'true');
+      expect(french).toHaveAttribute('aria-pressed', 'false');
+      expect(french).toHaveAttribute('lang', 'fr');
     });
 
     it('has an "SDK" navigation link pointing to /sdk-demo', () => {
@@ -121,10 +148,11 @@ describe('Homepage, the Styx Protocol landing page', () => {
       expect(roadmapLink).toBeDefined();
     });
 
-    it('keeps the live-network pulse as the only route to /explorer', () => {
-      const explorer = screen.getByRole('link', { name: en.nav.live });
+    it('links to /explorer by name from the bar (the live pulse it replaced left on 2026-09-30)', () => {
+      const header = screen.getByRole('banner');
+      const explorer = within(header).getByRole('link', { name: en.nav.explorer });
       expect(explorer).toHaveAttribute('href', '/explorer');
-      expect(explorer).toHaveAttribute('title', en.nav.explorer);
+      expect(screen.queryByRole('link', { name: 'Live' })).toBeNull();
     });
   });
 
@@ -171,10 +199,21 @@ describe('Homepage, the Styx Protocol landing page', () => {
     // logos, film, waitlist) are gone from this route. Their components and
     // their dictionary keys were deleted on 2026-09-23, so the absence checks
     // below name the old copy as literals: it must not come back on this page.
-    it('leads with the app headline and one line under it', () => {
-      expect(screen.getByRole('heading', { level: 1, name: en.pay.page.h1 })).toBeInTheDocument();
-      expect(screen.getByText(en.pay.page.overline)).toBeInTheDocument();
-      expect(screen.getByText(`${en.hero.desc3} ${en.hero.desc4}`)).toBeInTheDocument();
+    // [2026-09-30] The headline is Spizz's, on his two lines (founder's
+    // decision), and the line under it is still ours, with the two buttons
+    // of his landing: Connect to /app and Read the docs.
+    it('leads with the two-line headline, one line under it, and the two buttons', () => {
+      const h1 = screen.getByRole('heading', { level: 1 });
+      expect(h1.textContent).toBe(`${en.landing.titleLine1} ${en.landing.titleLine2}`);
+      expect(en.landing.titleLine1).toBe('Private payments');
+      expect(en.landing.titleLine2).toBe('on Solana');
+      expect(fr.landing.titleLine1).toBe('Paiements privés');
+      expect(fr.landing.titleLine2).toBe('sur Solana');
+      expect(h1.querySelector('br')).not.toBeNull();
+      const lede = screen.getByText(`${en.hero.desc3} ${en.hero.desc4}`);
+      const aside = lede.parentElement!;
+      expect(within(aside).getByRole('link', { name: en.nav.connect })).toHaveAttribute('href', '/app');
+      expect(within(aside).getByRole('link', { name: en.hero.documentation })).toHaveAttribute('href', '/docs');
     });
     // Ported from the deleted __tests__/components/Hero.test.tsx (2026-09-23):
     // this is now the only test that pins the line under the headline word for
@@ -252,12 +291,11 @@ describe('Homepage, the Styx Protocol landing page', () => {
   });
 
   describe('App Button in Navigation', () => {
-    it('has a prominent "Try Now" CTA button in the nav, opening the app', () => {
-      const appButtons = screen.getAllByRole('link', { name: 'Try Now' });
-      const ctaButton = appButtons.find(
-        el => el.getAttribute('href') === '/app' && el.className.includes('styx-btn')
-      );
-      expect(ctaButton).toBeDefined();
+    it('has one "Connect" CTA button in the bar, opening the app', () => {
+      const header = screen.getByRole('banner');
+      const ctaButton = within(header).getByRole('link', { name: en.nav.connect });
+      expect(ctaButton).toHaveAttribute('href', '/app');
+      expect(ctaButton.className).toContain('styx-btn');
     });
 
     // The nav no longer carries a separate "Pay" link: the CTA button above is

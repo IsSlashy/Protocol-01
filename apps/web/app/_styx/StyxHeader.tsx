@@ -2,29 +2,29 @@
 
 import { memo, useCallback, useEffect, useRef, useState } from "react";
 import { usePathname } from "next/navigation";
-import { useT } from "@/i18n";
+import { useLocale, useT, type Locale } from "@/i18n";
 
 /**
- * StyxHeader: the shared navigation bar, in the veil's language (2026-09-29).
+ * StyxHeader: the shared navigation bar, Spizz's minimal header (styx-fe,
+ * src/site/SiteHeader.tsx), on every page since 2026-09-30.
  *
- * Mono words on the paper, the wordmark at the left, one call to action at
- * the right. Everything load-bearing is kept verbatim from the bar before it:
+ * Full bleed, in mono: the wordmark STYX in spaced capitals at the left; at
+ * the right Docs, SDK, Roadmap and Explorer, the language switch, and one
+ * outlined "Connect" that opens /app (class `styx-btn`, pinned). That is the
+ * founder's decision of 2026-09-30: the other destinations the bar used to
+ * carry (Careers, Waitlist, Founder, and the white paper, the updates and the
+ * extension from the footer) are in the footer and in the phone menu, which
+ * lists every destination. Every label is a dictionary key.
  *
- *  - the same nav destinations, in the same order (the home page test pins
- *    them), every label a dictionary key, so the French bar is French
- *    ("Waitlist" and "Founder" were English literals until 2026-09-30);
- *  - the live-network mark as the only route to /explorer;
- *  - one strong CTA, pointing at /app (class `styx-btn`, pinned);
- *  - FOUNDER keeps its light sweep (`styx-gleam-strong`), the Protocol 01
- *    gesture in the Styx palette.
- *
- * Below 900 px the links fold behind a Menu button and drop down under the
- * bar (review of 2026-09-30: a phone had no way to the other pages but the
- * footer). It is the SAME <nav>, shown or hidden, not a second one: the page
- * keeps exactly one navigation landmark and one copy of each link. The button
- * sits before the nav in the document, so the links follow it in the tab
- * order; Escape closes the menu and puts focus back on the button, and
- * following a link closes it too.
+ * Below 720 px (Spizz's phone width) the links fold behind a Menu button and
+ * drop down under the bar. It is the SAME <nav>, shown or hidden, not a
+ * second one: the page keeps exactly one navigation landmark and one copy of
+ * each link. The links only the menu lists are in that nav too, marked
+ * `data-more` and hidden in the wide bar by styx.css. The language switch is
+ * the nav's last item, so it sits before Connect in the wide bar and at the
+ * foot of the open menu on a phone. The button sits before the nav in the
+ * document, so the links follow it in the tab order; Escape closes the menu
+ * and puts focus back on the button, and following a link closes it too.
  *
  * `overlay` is for a page that opens on a scene (the landing): while the page
  * sits at its top the bar goes clear (data-rest="true") and rests on the
@@ -37,20 +37,64 @@ import { useT } from "@/i18n";
 const LINKS: {
   href: string;
   i18nKey: string;
+  /** Listed by the phone menu only; the wide bar leaves it to the footer. */
+  more?: boolean;
   gleam?: boolean;
 }[] = [
   { href: "/docs", i18nKey: "nav.docs" },
-  { href: "/roadmap", i18nKey: "nav.roadmap" },
   { href: "/sdk-demo", i18nKey: "nav.sdk" },
-  { href: "/careers", i18nKey: "nav.careers" },
-  { href: "/waitlist", i18nKey: "waitlist.navLabel" },
-  { href: "/founder", i18nKey: "founder.pageLabel", gleam: true },
+  { href: "/roadmap", i18nKey: "nav.roadmap" },
+  { href: "/explorer", i18nKey: "nav.explorer" },
+  { href: "/whitepaper", i18nKey: "footer.whitepaper", more: true },
+  { href: "/updates", i18nKey: "footer.updates", more: true },
+  { href: "/extension", i18nKey: "footer.extensionPaused", more: true },
+  { href: "/founder", i18nKey: "founder.pageLabel", more: true, gleam: true },
+  { href: "/careers", i18nKey: "nav.careers", more: true },
+  { href: "/waitlist", i18nKey: "waitlist.navLabel", more: true },
+];
+
+/** The two languages the site ships, each named in its own language by its title. */
+const LANGUAGES: { code: Locale; nameKey: string }[] = [
+  { code: "en", nameKey: "nav.langEn" },
+  { code: "fr", nameKey: "nav.langFr" },
 ];
 
 /** How far the page may scroll before an overlay bar turns back into paper. */
 const REST_UNTIL = 24;
 /** The width from which the links sit in the bar itself (styx.css, .styx-nav). */
-const WIDE = "(min-width: 900px)";
+const WIDE = "(min-width: 720px)";
+
+/**
+ * EN / FR, in the bar's mono. The site still picks a language by country the
+ * first time (i18n/index.tsx); a choice made here is stored in this browser
+ * and wins from then on.
+ */
+function LanguageSwitch() {
+  const { locale, setLocale, t } = useLocale();
+  return (
+    <div className="styx-lang" role="group" aria-label={t("nav.language")}>
+      {LANGUAGES.map(({ code, nameKey }, i) => (
+        <span key={code} className="styx-lang-item">
+          {i > 0 ? (
+            <span className="styx-lang-sep" aria-hidden="true">
+              /
+            </span>
+          ) : null}
+          <button
+            type="button"
+            className="styx-lang-option"
+            lang={code}
+            title={t(nameKey)}
+            aria-pressed={locale === code}
+            onClick={() => setLocale(code)}
+          >
+            {code.toUpperCase()}
+          </button>
+        </span>
+      ))}
+    </div>
+  );
+}
 
 function StyxHeader({ overlay = false }: { overlay?: boolean }) {
   const t = useT();
@@ -109,10 +153,10 @@ function StyxHeader({ overlay = false }: { overlay?: boolean }) {
       data-rest={overlay && resting && !open ? "true" : undefined}
       data-menu={open ? "open" : undefined}
     >
-      <div className="styx-container styx-header-inner">
-        <a href="/" className="styx-wordmark" aria-label="Styx Protocol, home">
-          <span className="styx-wordmark-name">Styx</span>
-          <span className="styx-wordmark-suffix">Protocol</span>
+      <div className="styx-header-inner styx-header-bar">
+        {/* Set in type, "Styx", and spaced into capitals by styx.css. */}
+        <a href="/" className="styx-header-mark" aria-label="Styx Protocol, home">
+          Styx
         </a>
 
         <button
@@ -141,6 +185,7 @@ function StyxHeader({ overlay = false }: { overlay?: boolean }) {
                 key={l.href}
                 href={l.href}
                 className={`styx-nav-link${l.gleam ? " styx-gleam-strong" : ""}`}
+                data-more={l.more ? "true" : undefined}
                 data-active={active ? "true" : undefined}
                 aria-current={active ? "page" : undefined}
                 onClick={close}
@@ -149,21 +194,12 @@ function StyxHeader({ overlay = false }: { overlay?: boolean }) {
               </a>
             );
           })}
+          <LanguageSwitch />
         </nav>
 
-        <div className="styx-header-right">
-          {/* The only route to /explorer, exactly as on the old bar. */}
-          <a href="/explorer" title={t("nav.explorer")} className="styx-chip styx-header-live">
-            <span className="styx-dot" aria-hidden="true" />
-            {t("nav.live")}
-          </a>
-          {/* No language switcher. The site ships English and French and picks
-              by country (FR, CA, CH get French), so there is nothing to choose.
-              See i18n/index.tsx and middleware.ts. */}
-          <a href="/app" className="styx-btn styx-header-cta">
-            {t("nav.tryNow")}
-          </a>
-        </div>
+        <a href="/app" className="styx-btn styx-header-cta">
+          {t("nav.connect")}
+        </a>
       </div>
     </header>
   );

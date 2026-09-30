@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
+import { useNoteBlur } from "../_styx/scene/useNoteState";
 import { sceneBudget, supportsWebGL2 } from "../_styx/sceneSupport";
 
 /**
@@ -18,6 +19,8 @@ import { sceneBudget, supportsWebGL2 } from "../_styx/sceneSupport";
  * no NTSC, a third of the landing's particles, DPR 1 on a phone and 1.5
  * elsewhere, 30 frames a second at most, a low-power GPU, and a single still
  * frame under prefers-reduced-motion. Without WebGL2 the still simply stays.
+ * The note-state blur (app/_styx/scene/noteState.ts) is the CSS stand-in here
+ * (data-notes); a page with no app on it never turns it on.
  *
  * Decorative: aria-hidden, no pointer events.
  */
@@ -28,6 +31,7 @@ export const RIVER_STILL = "/styx/calm-river.jpg";
 export default function ContentRiver() {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const [live, setLive] = useState(false);
+  const blurred = useNoteBlur();
 
   useEffect(() => {
     const canvas = canvasRef.current;
@@ -58,7 +62,12 @@ export default function ContentRiver() {
   }, []);
 
   return (
-    <div className="cx-river" data-live={live ? "true" : "false"} aria-hidden="true">
+    <div
+      className="cx-river"
+      data-live={live ? "true" : "false"}
+      data-notes={blurred ? "blur" : "clear"}
+      aria-hidden="true"
+    >
       <img
         className="cx-river-still"
         src={RIVER_STILL}

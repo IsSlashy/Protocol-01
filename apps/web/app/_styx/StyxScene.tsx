@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
+import { useNoteBlur } from "./scene/useNoteState";
 import { prefersReducedMotion, sceneBudget, supportsWebGL2, type SceneKind } from "./sceneSupport";
 
 /**
@@ -19,16 +20,22 @@ import { prefersReducedMotion, sceneBudget, supportsWebGL2, type SceneKind } fro
  *    unless the visitor prefers reduced motion (a hero only: a window beside
  *    the app keeps its poster, since a looping clip cannot hold still while
  *    the app works);
- *  - a lost context puts the poster back.
+ *  - a lost context puts the poster back;
+ *  - the grain is the note-state signal (scene/noteState.ts): the engine
+ *    fades the NTSC filter in while the page's wallet has a shield in flight
+ *    or an unspent note, and out again after the last one is spent. Where
+ *    the filter does not run (a phone, a lean device, the clip, a failed
+ *    worker) the box is marked data-grain="css" and styx-scene.css stands in
+ *    with a CSS blur and a still grain, driven by the same state (data-notes).
  *
  * What it costs is set in sceneSupport.ts and engine.ts, by `kind`: "hero"
  * (the landing, the 404, the deck's title) renders at DPR 2 at most (1.5 on a
- * phone) through the NTSC filter at 30 frames a second (20 on a phone, none
- * with Save-Data or two cores); "window" (the ferryman beside the app at
- * /app) at DPR 1.5 (1 on a phone), filtered at 20 frames a second on a desk
- * and not at all on a phone, 30 frames a second unfiltered. Either holds still
- * while the app is busy, off screen, in a hidden tab, or under
- * prefers-reduced-motion.
+ * phone), and while the signal is on through the NTSC filter at 30 frames a
+ * second (never on a phone, with Save-Data or on two cores); "window" (the
+ * ferryman beside the app at /app) at DPR 1.5 (1 on a phone), filtered at 20
+ * frames a second on a desk and not at all on a phone, 30 frames a second
+ * unfiltered. Either holds still while the app is busy, off screen, in a
+ * hidden tab, or under prefers-reduced-motion.
  *
  * Decorative for assistive technology beyond one label: the canvas is an image
  * named by `label`, the poster and the fallback clip are aria-hidden.
@@ -42,6 +49,9 @@ type Mode = "poster" | "live" | "clip";
 export default function StyxScene({ label, kind = "hero" }: { label: string; kind?: Extract<SceneKind, "hero" | "window"> }) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const [mode, setMode] = useState<Mode>("poster");
+  const blurred = useNoteBlur();
+  /** Whether the note-state blur is drawn by ntsc-rs (the engine) or by the CSS stand-in. */
+  const [grain, setGrain] = useState<"ntsc" | "css">("css");
 
   useEffect(() => {
     const canvas = canvasRef.current;
@@ -54,6 +64,7 @@ export default function StyxScene({ label, kind = "hero" }: { label: string; kin
     let stop: (() => void) | undefined;
     let cancelled = false;
     const budget = sceneBudget(kind);
+    if (budget.ntsc) setGrain("ntsc");
     import("./scene/engine")
       .then(({ startScene }) => {
         if (cancelled) return;
@@ -66,13 +77,22 @@ export default function StyxScene({ label, kind = "hero" }: { label: string; kin
             if (!cancelled) setMode("live");
           },
           onFail: () => {
-            if (!cancelled) setMode("poster");
+            if (!cancelled) {
+              setMode("poster");
+              setGrain("css");
+            }
+          },
+          onFilterLost: () => {
+            if (!cancelled) setGrain("css");
           },
         });
       })
       .catch((error: unknown) => {
         console.warn("The landing scene could not start; the poster stays:", error);
-        if (!cancelled) setMode("poster");
+        if (!cancelled) {
+          setMode("poster");
+          setGrain("css");
+        }
       });
     return () => {
       cancelled = true;
@@ -81,7 +101,13 @@ export default function StyxScene({ label, kind = "hero" }: { label: string; kin
   }, [kind]);
 
   return (
-    <div className="styx-scene" data-mode={mode} data-kind={kind}>
+    <div
+      className="styx-scene"
+      data-mode={mode}
+      data-kind={kind}
+      data-notes={blurred ? "blur" : "clear"}
+      data-grain={grain}
+    >
       {/* A plain <img>, not next/image: the still must be in the HTML at its box, with no loader in between. */}
       <img
         className="styx-scene-poster"

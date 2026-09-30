@@ -4,16 +4,32 @@ import { useCallback, useRef, useState } from "react";
 import { useT } from "@/i18n";
 import { WalletProvider } from "@/components/WalletProvider";
 import PayApp from "@/components/pay/PayApp";
-import SerifHeading from "./SerifHeading";
 import HomeHow from "./HomeHow";
 import StyxScene from "../_styx/StyxScene";
 import StyxVeil from "../_styx/StyxVeil";
+
+/** The height of Spizz's bar (styx-fe, .site-header at 1440 x 900), whose box his veil covers as text. */
+const SPIZZ_BAR = 73;
 
 /**
  * / : the landing, in the language of the front end Spizz made for Styx
  * (styx-fe), 2026-09-29. Founder's brief: Spizz's front becomes the first page,
  * and its material makes the experience; our typography and part of our
  * identity stay.
+ *
+ * [2026-09-30] The first screen is now Spizz's composition almost one to one
+ * (styx-fe, src/landing/Landing.tsx and Landing.css), by the founder's
+ * decision after comparing the two: full bleed, his headline "Private
+ * payments / on Solana" top left in the serif, one stepped window over the
+ * scene, the line and two buttons ("Connect" to /app, "Read the docs" to
+ * /docs) at the bottom right. What is not his: the line under the headline
+ * stays ours (hero.desc3 and hero.desc4, which say what the proofs are and
+ * what this deployment knows), every word is a dictionary key in both
+ * locales, the colours are our paper and ink, and the opening motion is ours
+ * (the veil's stepped reveal from master a6b7e0b9, kept by the founder's
+ * decision). The scene's NTSC grain is no longer always on: it is the
+ * note-state signal (app/_styx/scene/noteState.ts), on only while the app
+ * below has a shield in flight or holds an unspent note.
  *
  * WHAT IS ON IT, top to bottom:
  *
@@ -30,12 +46,13 @@ import StyxVeil from "../_styx/StyxVeil";
  *   4. three doors out: docs, SDK, roadmap.
  *
  * WHAT IS PINNED (__tests__/pages/Homepage.test.tsx), and so kept: the h1 is
- * pay.page.h1 under pay.page.overline, the line under it is hero.desc3 and
- * hero.desc4 in one paragraph, #app holds PayApp and the devnet line, the
+ * landing.titleLine1 and landing.titleLine2, the line under it is hero.desc3
+ * and hero.desc4 in one paragraph, #app holds PayApp and the devnet line, the
  * doors are a region named homeSimple.linksLabel with exactly those three
  * links, and there is no second navigation landmark on the page (the doors are
- * a region, not a <nav>). Spizz's own headline and paragraph are not used as
- * copy: they promised more than the code does (claims survey, A1 to A5).
+ * a region, not a <nav>). Spizz's own paragraph is not used as copy: it
+ * promised more than the code does (claims survey, A1 to A5). His headline is
+ * used since 2026-09-30: it names what the product is and claims nothing.
  *
  * Every string is a dictionary key, both locales.
  */
@@ -50,25 +67,29 @@ export default function HomeSimple() {
       <section className="styx-landing" data-veil={veiled ? "drawn" : "paper"}>
         <div ref={stageRef} className="styx-landing-stage">
           <StyxScene label={t("landing.sceneLabel")} />
-          <div className="styx-landing-head" data-veil-anchor="lines">
-            <p className="styx-overline">{t("pay.page.overline")}</p>
-            <SerifHeading level={1}>{t("pay.page.h1")}</SerifHeading>
-          </div>
+          {/* Spizz's two lines: the break is his, the space after it is only
+              there so the heading's name reads as one sentence. */}
+          <h1 className="styx-landing-title" data-veil-anchor="lines">
+            {t("landing.titleLine1")}
+            <br /> {t("landing.titleLine2")}
+          </h1>
         </div>
+        {/* Beside the stage, not in it, so a phone can let it follow the scene. */}
         <div className="styx-landing-aside" data-veil-anchor="lines">
           <p className="styx-landing-lede">
             {t("hero.desc3")} {t("hero.desc4")}
           </p>
-          <div className="styx-btn-row">
-            <a className="styx-btn" href="#app">
-              {t("landing.openApp")}
+          <div className="styx-landing-actions">
+            <a className="styx-btn" href="/app">
+              {t("nav.connect")}
             </a>
             <a className="styx-btn-ghost" href="/docs">
               {t("hero.documentation")}
             </a>
           </div>
         </div>
-        <StyxVeil stageRef={stageRef} boat topBand={64} reveal onDrawn={onVeil} />
+        {/* The band under the fixed bar is covered as Spizz's bar box is: 73 px, his bar's height. */}
+        <StyxVeil stageRef={stageRef} boat topBand={SPIZZ_BAR} reveal onDrawn={onVeil} />
       </section>
 
       <section id="app" className="styx-landing-app" aria-labelledby="landing-app-title">
