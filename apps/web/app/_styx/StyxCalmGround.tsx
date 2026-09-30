@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
+import { useNoteBlur } from "./scene/useNoteState";
 import { sceneBudget, supportsWebGL2 } from "./sceneSupport";
 
 /**
@@ -18,7 +19,9 @@ import { sceneBudget, supportsWebGL2 } from "./sceneSupport";
  * elsewhere, 30 frames a second at most, a low-power GPU, and it holds on its
  * last frame while the app is busy (useSceneHold in PayApp), while the tab is
  * hidden and while it is off screen. Under prefers-reduced-motion it stays a
- * single still frame. Without WebGL2 the still simply stays.
+ * single still frame. Without WebGL2 the still simply stays. It never runs
+ * the NTSC filter, so the note-state blur (scene/noteState.ts) is the CSS
+ * stand-in here (data-notes, styx-scene.css).
  *
  * Put it once, anywhere inside the page's StyxShell:
  *   <StyxShell><StyxCalmGround /> ... </StyxShell>
@@ -31,6 +34,7 @@ export const CALM_STILL = "/styx/calm-river.jpg";
 export default function StyxCalmGround({ className }: { className?: string }) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const [live, setLive] = useState(false);
+  const blurred = useNoteBlur();
 
   useEffect(() => {
     const canvas = canvasRef.current;
@@ -64,6 +68,7 @@ export default function StyxCalmGround({ className }: { className?: string }) {
     <div
       className={`styx-calm${className ? ` ${className}` : ""}`}
       data-live={live ? "true" : "false"}
+      data-notes={blurred ? "blur" : "clear"}
       aria-hidden="true"
     >
       <img className="styx-calm-still" src={CALM_STILL} alt="" decoding="async" />

@@ -54,6 +54,7 @@ import PoolPanel from "@/components/pay/PoolPanel";
 import NoteTag from "@/components/pay/NoteTag";
 import en from "@/i18n/en";
 import type { PoolNoteView } from "@/lib/privacy/worker/poolHandlers";
+import { isNoteBlur } from "@/app/_styx/scene/noteState";
 
 // ---------------------------------------------------------------------------
 // Stubs: only what would reach the Worker or the network.
@@ -1912,5 +1913,72 @@ describe("[flow-speed X8] a build with no funder ticket refuses a direct withdra
     await user.click(screen.getByRole("button", { name: /^Withdraw$/ }));
     await screen.findByText("Withdrew 1 SOL");
     expect(m.unshieldFromPool).toHaveBeenCalledTimes(1);
+  });
+});
+
+/**
+ * The note-state blur (founder, 2026-09-30): the page's pictures go soft while
+ * a shield is in progress and while this wallet holds an unspent note, and
+ * clear again once the last one is spent. The panel publishes the two flags
+ * it already keeps (`shielding`, the unspent list) and nothing else
+ * (app/_styx/scene/noteState.ts; the no-network, no-storage proof is in
+ * __tests__/styx-scene/note-state.test.tsx).
+ */
+describe("the note-state blur", () => {
+  it("no note: the pictures stay clear", async () => {
+    m.scanPool.mockResolvedValue({ notes: [], shieldedBalance: 0, poolSizes: [], complete: true });
+    renderPanel();
+    await waitFor(() => expect(m.scanPool).toHaveBeenCalled());
+    await screen.findByRole("button", { name: /^Shield 1 SOL$/ });
+    expect(isNoteBlur()).toBe(false);
+  });
+
+  it("a shield in progress: soft before any note is back, clear again if it ends with none", async () => {
+    m.scanPool.mockResolvedValue({ notes: [], shieldedBalance: 0, poolSizes: [], complete: true });
+    let finish: (value: unknown) => void = () => {};
+    m.shieldToPool.mockImplementation(() => new Promise((resolve, reject) => {
+      finish = () => reject(new Error("refused"));
+    }));
+    const user = userEvent.setup();
+    renderPanel();
+    await waitFor(() => expect(m.scanPool).toHaveBeenCalled());
+    expect(isNoteBlur()).toBe(false);
+    await user.click(await screen.findByRole("button", { name: /^Shield 1 SOL$/ }));
+    await chooseOwnDeposit(user);
+    await waitFor(() => expect(m.shieldToPool).toHaveBeenCalled());
+    expect(isNoteBlur()).toBe(true);
+    finish(undefined);
+    await waitFor(() => expect(isNoteBlur()).toBe(false));
+  });
+
+  it("a note held: soft", async () => {
+    renderPanel();
+    await waitForRows(1);
+    expect(isNoteBlur()).toBe(true);
+  });
+
+  it("the last note spent: clear again", async () => {
+    m.unshieldFromPool.mockResolvedValue({
+      txSig: WITHDRAWAL_SIG,
+      denomination: 1,
+      payout: "unused",
+      fundedBy: "funder",
+      version: "v4",
+    });
+    const user = userEvent.setup();
+    renderPanel();
+    await waitForRows(1);
+    expect(isNoteBlur()).toBe(true);
+    await user.click(screen.getByRole("button", { name: /^Withdraw$/ }));
+    await screen.findByText("Withdrew 1 SOL");
+    await waitFor(() => expect(isNoteBlur()).toBe(false));
+  });
+
+  it("the wallet going away (the panel unmounts) leaves the pictures clear", async () => {
+    const view = renderPanel();
+    await waitForRows(1);
+    expect(isNoteBlur()).toBe(true);
+    view.unmount();
+    expect(isNoteBlur()).toBe(false);
   });
 });

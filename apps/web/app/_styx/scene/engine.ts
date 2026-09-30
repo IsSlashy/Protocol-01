@@ -5,6 +5,7 @@ import { BOAT_WIDTH_IN_FRAME, BOW_IN_FRAME, ntscResolution, pointBudget, sceneLa
 import type { NtscRequest } from './ntsc/pipe'
 import { createScreen } from './ntsc/screen'
 import { startNtsc, type Ntsc } from './ntsc/start'
+import { createBlurMix, isNoteBlur, onNoteBlur } from './noteState'
 import type { PointFrame } from './points'
 import { createRisers } from './risers'
 import { createRiver } from './river'
@@ -19,7 +20,11 @@ import { hullHeave, type WaterFrame } from './waves'
  *  - the scene holds still, on its last frame, whenever the app is busy (busy.ts), the tab is hidden, the canvas is
  *    off screen, or the visitor prefers reduced motion (a still at STILL_TIME);
  *  - its clock only runs while it animates, so it resumes where it stopped instead of jumping ahead;
- *  - a lost WebGL context hands the page back to the poster (onFail).
+ *  - a lost WebGL context hands the page back to the poster (onFail);
+ *  - the NTSC filter is a signal, not a setting (noteState.ts, founder 2026-09-30): it runs only while this page's
+ *    wallet has a shield in flight or an unspent note, and the scene is clear otherwise. It fades in and out over
+ *    NOTE_BLUR_MS by laying the filtered picture over the clean one; a scene that is not animating shows the new
+ *    state at once, as a still.
  */
 
 export const VIDEO_SRC = '/styx/ferryman.mp4'
@@ -40,7 +45,10 @@ const INK = [7 / 255, 7 / 255, 9 / 255] as const
 export interface SceneOptions {
   /** Highest device pixel ratio the canvas renders at: 2 on a desktop, less on a phone. */
   maxPixelRatio?: number
-  /** Whether the view goes out through the NTSC filter, and at most how many filtered frames a second. */
+  /**
+   * Whether this device may run the NTSC filter at all (sceneBudget), and at most how many filtered frames a second.
+   * Allowed, it still runs only while the note-state signal is on.
+   */
   ntsc?: boolean
   ntscFps?: number
   /**
@@ -52,6 +60,8 @@ export interface SceneOptions {
   onReady?: () => void
   /** The scene cannot carry on (the WebGL context was lost): the page shows the poster instead. */
   onFail?: (reason: string) => void
+  /** The NTSC filter cannot run here after all (no worker, or it failed): the page softens the scene itself. */
+  onFilterLost?: () => void
 }
 
 /** Runs the ferryman scene on `canvas` until the returned cleanup is called. Throws if WebGL2 is unavailable. */
@@ -93,17 +103,44 @@ export function startScene(canvas: HTMLCanvasElement, options: SceneOptions = {}
   const playingVideoTime = () =>
     !video.paused && video.readyState >= video.HAVE_CURRENT_DATA ? video.currentTime : null
 
-  // The whole view goes out through ntsc-rs: filmed at broadcast resolution, filtered in a worker, and shown stretched
-  // to the canvas. The clean ferryman then goes back over it, mostly opaque, so he carries only a trace of the effect.
-  // If the filter can't run here, the scene is drawn straight to the canvas instead.
+  // With a note in the wallet the whole view goes out through ntsc-rs: filmed at broadcast resolution, filtered in a
+  // worker, and shown stretched to the canvas. The clean ferryman then goes back over it, mostly opaque, so he carries
+  // only a trace of the effect. Without a note, or if the filter can't run here, the scene is drawn straight.
   const screen = createScreen(gl)
+  const canFilter = options.ntsc !== false
   let ntsc: Ntsc | null = null
-  if (options.ntsc !== false) ntsc = startNtsc(showFiltered, stopFiltering, options.ntscFps)
+  /** The filter's share of the picture, eased toward the note-state signal. */
+  const blur = createBlurMix(isNoteBlur())
+  /** The signal turned on while the scene runs: the fade starts once the first filtered picture is back. */
+  let waitingForPicture = false
   let stillPending = false
   /** The ferryman as he was when the frame in flight was filmed, drawn back over it once it comes back filtered. */
   let filmedFerryman: FerrymanFrame | null = null
   let disposed = false
   let announced = false
+
+  /** Opens this picture's channel of the filter, if the device allows it. */
+  function openFilter() {
+    if (ntsc || !canFilter || disposed) return
+    ntsc = startNtsc(showFiltered, stopFiltering, options.ntscFps)
+    if (!ntsc) options.onFilterLost?.()
+  }
+
+  /** Closes it: from the next frame the scene is drawn straight to the canvas. */
+  function closeFilter() {
+    ntsc?.close()
+    ntsc = null
+    screen.forget()
+    filmedFerryman = null
+    stillPending = false
+    waitingForPicture = false
+  }
+
+  const filterLive = () => ntsc !== null && !ntsc.pipe.failed
+  /** Whether the canvas is the filtered picture alone, redrawn only as filtered frames come back. */
+  const fullyFiltered = (now: number) => filterLive() && blur.target === 1 && !blur.moving(now) && !waitingForPicture
+
+  if (blur.target === 1) openFilter()
 
   /** Tells the page, once, that a frame with the figure in it is up. */
   function announce(withFerryman: boolean) {
@@ -114,6 +151,16 @@ export function startScene(canvas: HTMLCanvasElement, options: SceneOptions = {}
 
   function showFiltered({ pixels, width, height }: NtscRequest) {
     if (disposed) return
+    const now = performance.now()
+    if (!fullyFiltered(now)) {
+      // Fading in or out: the picture is kept, and the next frame lays it over the clean scene.
+      screen.upload(pixels, width, height)
+      if (waitingForPicture) {
+        waitingForPicture = false
+        blur.aim(true, now)
+      }
+      return
+    }
     screen.show(pixels, width, height, canvas.width, canvas.height)
     if (filmedFerryman) ferryman.draw(filmedFerryman, 1 - FERRYMAN_FILTER_SHARE)
     announce(filmedFerryman !== null && ferryman.ready)
@@ -124,7 +171,10 @@ export function startScene(canvas: HTMLCanvasElement, options: SceneOptions = {}
   function stopFiltering(message: string) {
     console.warn('NTSC filter unavailable, showing the scene unfiltered:', message)
     ntsc?.close()
-    if (!disposed && motion.matches) renderStill()
+    waitingForPicture = false
+    if (disposed) return
+    options.onFilterLost?.()
+    if (!running()) redrawPaused()
   }
 
   const motion = window.matchMedia('(prefers-reduced-motion: reduce)')
@@ -169,16 +219,39 @@ export function startScene(canvas: HTMLCanvasElement, options: SceneOptions = {}
 
   /**
    * Films a frame: straight to the canvas, or (when the NTSC filter is running) into the offscreen picture, which is
-   * captured and sent to the filter. `still` sends the frame even if the pacing would skip it.
+   * captured and sent to the filter. `still` sends the frame even if the pacing would skip it. While the note-state
+   * blur fades in or out, the clean scene is drawn straight and the last filtered picture laid over it at its share.
    */
   function render(time: number, water: WaterFrame, now: number, still = false) {
-    if (!ntsc || ntsc.pipe.failed) {
-      gl.bindFramebuffer(gl.FRAMEBUFFER, null)
-      gl.viewport(0, 0, canvas.width, canvas.height)
-      drawScene(time, water, canvas.height)
-      announce(ferryman.ready)
+    if (!filterLive()) {
+      drawStraight(time, water)
       return
     }
+    if (fullyFiltered(now)) {
+      film(time, water, now, still)
+      return
+    }
+    const share = blur.at(now)
+    film(time, water, now, still)
+    drawStraight(time, water)
+    if (screen.hasPicture && share > 0) {
+      screen.draw(canvas.width, canvas.height, share)
+      ferryman.draw(ferrymanFrame(time, water), (1 - FERRYMAN_FILTER_SHARE) * share)
+    }
+    // Faded out: the filter closes, and the scene is drawn straight from the next frame.
+    if (blur.target === 0 && !blur.moving(now) && !waitingForPicture) closeFilter()
+  }
+
+  function drawStraight(time: number, water: WaterFrame) {
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null)
+    gl.viewport(0, 0, canvas.width, canvas.height)
+    drawScene(time, water, canvas.height)
+    announce(ferryman.ready)
+  }
+
+  /** Films a frame for the filter, if its pacing wants one now. */
+  function film(time: number, water: WaterFrame, now: number, still: boolean) {
+    if (!ntsc) return
     const { pipe } = ntsc
     // Nothing to film until the page has a size (a tab opened in the background starts at 0 × 0).
     if (screen.width === 0 || screen.height === 0) {
@@ -234,9 +307,9 @@ export function startScene(canvas: HTMLCanvasElement, options: SceneOptions = {}
   }
 
   function tick(now: number) {
-    // Unfiltered, a frame is drawn at most every frameInterval; the skipped ticks cost one comparison, and the clock
-    // simply takes the longer step on the next drawn frame. (Filtered, the pipe paces the frames itself.)
-    if (frameInterval > 0 && (!ntsc || ntsc.pipe.failed) && now - lastTick < frameInterval - 2) {
+    // Unfiltered (or fading), a frame is drawn at most every frameInterval; the skipped ticks cost one comparison, and
+    // the clock simply takes the longer step on the next drawn frame. (Filtered, the pipe paces the frames itself.)
+    if (frameInterval > 0 && !fullyFiltered(now) && now - lastTick < frameInterval - 2) {
       frameId = requestAnimationFrame(tick)
       return
     }
@@ -265,16 +338,37 @@ export function startScene(canvas: HTMLCanvasElement, options: SceneOptions = {}
     return !motion.matches && onScreen && !held && document.visibilityState !== 'hidden'
   }
 
+  /**
+   * A scene that is not animating shows the note state at once: no fade to wait for. Returns whether the canvas was
+   * caught mid-fade, so the caller puts the settled state up as a still.
+   */
+  function settleBlur() {
+    const unsettled = waitingForPicture || blur.moving(performance.now())
+    if (waitingForPicture) {
+      waitingForPicture = false
+      blur.jump(true)
+    } else {
+      blur.jump(blur.target === 1)
+    }
+    if (blur.target === 0) closeFilter()
+    return unsettled
+  }
+
   function update() {
     cancelAnimationFrame(frameId)
     if (disposed) return
+    // A shield holds the scene the moment it starts, which is also the moment the blur is asked for: the still it
+    // holds on is the blurred one, not the clean frame the fade had not yet left.
+    const unsettled = !running() && settleBlur()
     if (motion.matches) {
       video.pause()
       showPoster()
       renderStill()
     } else if (!running()) {
-      // Held: the canvas keeps its last frame and nothing more is drawn, uploaded or filtered.
+      // Held: the canvas keeps its last frame and nothing more is drawn, uploaded or filtered (one still, if the hold
+      // caught the blur mid-fade).
       video.pause()
+      if (unsettled) redrawPaused()
     } else {
       // If autoplay is blocked (e.g. iOS Low Power Mode) the poster simply stays up.
       video.play().catch(() => {})
@@ -324,6 +418,27 @@ export function startScene(canvas: HTMLCanvasElement, options: SceneOptions = {}
     update()
   })
 
+  // The note-state signal: a running scene fades, a still one is redrawn at once in the new state.
+  const releaseNotes = onNoteBlur((next) => {
+    if (disposed) return
+    if (next) openFilter()
+    if (!running()) {
+      blur.jump(next)
+      if (!next) closeFilter()
+      redrawPaused()
+      return
+    }
+    const now = performance.now()
+    if (!next) {
+      waitingForPicture = false
+      blur.aim(false, now)
+    } else if (screen.hasPicture) {
+      blur.aim(true, now)
+    } else if (blur.target === 0) {
+      waitingForPicture = true
+    }
+  })
+
   poster.addEventListener('load', onPosterLoad)
   window.addEventListener('resize', onResize)
   // The canvas can change size with no window resize (a box in a page, laid out again when its words reflow).
@@ -342,6 +457,7 @@ export function startScene(canvas: HTMLCanvasElement, options: SceneOptions = {}
     cancelAnimationFrame(resizeFrame)
     ntsc?.close()
     releaseHold()
+    releaseNotes()
     poster.removeEventListener('load', onPosterLoad)
     window.removeEventListener('resize', onResize)
     sizeWatch?.disconnect()

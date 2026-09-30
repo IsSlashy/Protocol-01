@@ -38,10 +38,12 @@ describe('DocsPage -- Privacy technologies documentation', () => {
    * new one, at the same strength.
    */
   describe('Site header', () => {
+    // [2026-09-30] Spizz's bar sets the wordmark as "Styx" alone (spaced mono
+    // capitals in styx.css); its link still names the whole protocol.
     it('renders the shared site header with the Styx Protocol wordmark', () => {
       const header = screen.getByRole('banner');
-      expect(within(header).getByText('Styx')).toBeInTheDocument();
-      expect(within(header).getByText('Protocol')).toBeInTheDocument();
+      const mark = within(header).getByText('Styx');
+      expect(mark.closest('a')).toHaveAttribute('aria-label', 'Styx Protocol, home');
     });
 
     it('exposes "Docs" in the header nav, pointing at /docs', () => {

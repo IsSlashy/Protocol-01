@@ -4,13 +4,19 @@ const en = {
     docs: 'Docs',
     roadmap: 'Roadmap',
     explorer: 'Explorer',
-    live: 'Live',
     careers: 'Careers',
-    tryNow: 'Try Now',
     sdk: 'SDK',
-    // The toggle that shows the links under the bar below 900 px (StyxHeader).
+    // The bar's one call to action, to /app, and the landing's first button
+    // (Spizz's "Connect", 2026-09-30).
+    connect: 'Connect',
+    // The toggle that shows the links under the bar below 720 px (StyxHeader).
     menu: 'Menu',
     close: 'Close',
+    // The EN / FR switch: the group's name, and each language named in its
+    // own language (the same in both dictionaries on purpose).
+    language: 'Language',
+    langEn: 'English',
+    langFr: 'Français',
   },
 
   // ── Explorer ───────────────────────────────────────────────
@@ -110,7 +116,9 @@ const en = {
     // 2026-09-29 (Spizz's front end, styx-fe): every line says what the chain
     // shows and what this deployment knows.
     sceneLabel: 'A hooded ferryman poles a boat across a river of light.',
-    openApp: 'Open the app',
+    // The headline, in Spizz's words and on his two lines (founder, 2026-09-30).
+    titleLine1: 'Private payments',
+    titleLine2: 'on Solana',
     appIndex: 'Devnet app',
     appTitle: 'The app, on devnet',
     howIndex: 'How it works',

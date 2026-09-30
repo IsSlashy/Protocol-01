@@ -58,6 +58,79 @@
   opacity: 0;
 }
 
+/* ---- The note-state blur, where ntsc-rs does not run --------------------
+   The scene's grain is a signal (scene/noteState.ts, founder 2026-09-30): on
+   while the page's wallet has a shield in flight or an unspent note, off
+   otherwise. Where the NTSC filter runs, the engine fades it in and out
+   itself. Where it does not (a phone, which never runs the grain, a lean
+   device, a worker that failed: data-grain="css"), the picture goes soft
+   with a CSS blur and a light, still grain lies over it: one tiled image,
+   drawn once, nothing animated. The same stand-in serves the river at rest
+   (.styx-calm, .cx-river) and the pool (.styx-pool). Under reduced motion it
+   is the same blur without the fade. */
+
+.styx {
+  --styx-note-fade: 0.75s;
+  --styx-note-blur: 2px;
+  /* A 160 px tile of fractal noise, white with a noisy alpha. */
+  --styx-note-grain: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='160' height='160'%3E%3Cfilter id='g'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.9' numOctaves='2' seed='7' stitchTiles='stitch'/%3E%3CfeColorMatrix values='0 0 0 0 1 0 0 0 0 1 0 0 0 0 1 0 0 0 1.6 -0.55'/%3E%3C/filter%3E%3Crect width='160' height='160' filter='url(%23g)'/%3E%3C/svg%3E");
+}
+
+.styx-scene::after,
+.styx-calm::after,
+.cx-river::after,
+.styx-pool-grain {
+  pointer-events: none;
+  opacity: 0;
+  background-image: var(--styx-note-grain);
+  background-size: 160px 160px;
+  mix-blend-mode: screen;
+  transition: opacity var(--styx-note-fade) ease;
+}
+
+.styx-scene::after,
+.styx-calm::after,
+.cx-river::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+}
+
+.styx-scene[data-grain="css"] :is(.styx-scene-canvas, .styx-scene-poster),
+.styx-calm :is(.styx-calm-canvas, .styx-calm-still),
+.cx-river :is(.cx-river-canvas, .cx-river-still),
+.styx-pool[data-grain="css"] .styx-pool-canvas {
+  transition: opacity 0.7s ease, filter var(--styx-note-fade) ease;
+}
+
+.styx-scene[data-notes="blur"][data-grain="css"] :is(.styx-scene-canvas, .styx-scene-poster),
+.styx-calm[data-notes="blur"] :is(.styx-calm-canvas, .styx-calm-still),
+.cx-river[data-notes="blur"] :is(.cx-river-canvas, .cx-river-still),
+.styx-pool[data-notes="blur"][data-grain="css"] .styx-pool-canvas {
+  filter: blur(var(--styx-note-blur));
+}
+
+.styx-scene[data-notes="blur"][data-grain="css"]::after,
+.styx-calm[data-notes="blur"]::after,
+.cx-river[data-notes="blur"]::after,
+.styx-pool[data-notes="blur"][data-grain="css"] .styx-pool-grain {
+  opacity: 0.22;
+}
+
+/* The pool's grain covers its canvas's box, under the drawing. */
+.styx-pool-grain {
+  position: absolute;
+  z-index: 0;
+  display: block;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .styx {
+    --styx-note-fade: 0s;
+  }
+}
+
 /* ---- The veil (StyxVeil) ---------------------------------------------- */
 
 .styx-veil {
@@ -110,17 +183,22 @@
 }
 
 /* ---- The landing (/) ---------------------------------------------------
-   The first screen is the scene, with the veil covering it where the words
-   sit and clearing where the ferryman is. The veil runs on below it as the
-   floor (--styx-landing-floor, 6 rows of 32 px cells or 8 of 24 px), closing
-   over the scene and fading into the paper page. Until the veil is drawn the
-   whole hero is paper with the words on it: nothing is unreadable before a
-   script runs. */
+   Spizz's first screen (styx-fe, src/landing/Landing.css), ported almost one
+   to one on 2026-09-30: the scene fills the screen, full bleed; the veil
+   covers it where the words sit and clears where the ferryman is, which
+   leaves one stepped window climbing from the lower left to the upper right;
+   the headline sits in the cover's wide top-left field, the line and its two
+   buttons in the smaller field at the bottom right. The veil runs on below it
+   as the floor
+   (--styx-landing-floor, 6 rows of 32 px cells or 4 of 24 px), closing over
+   the scene and fading into the paper page. Until the veil is drawn the whole
+   hero is paper with the words on it: nothing is unreadable before a script
+   runs. */
 
 .styx-landing {
   --styx-landing-floor: 192px;
   /* The first screen's height, as .styx-landing-stage sets it. */
-  --styx-stage-h: clamp(34rem, 100svh, 100rem);
+  --styx-stage-h: max(30rem, 100svh);
   position: relative;
   isolation: isolate;
   margin-top: -4rem;
@@ -140,81 +218,59 @@
   position: relative;
   height: 100vh;
   height: 100svh;
-  min-height: 34rem;
-  max-height: 100rem;
+  min-height: 30rem;
 }
 
-.styx-landing-head,
+.styx-landing-title,
 .styx-landing-aside {
   position: absolute;
   z-index: 2;
 }
 
-/* The headline sits in the cover's wide top-left field, on the header's own
-   left edge, and always ABOVE the ferryman: its size follows the screen's
-   height as well as its width, so on a short screen (1440 x 800) its second
-   line still ends over his head instead of under the cover's edge. The text's
-   own cells are always covered, even inside the boat's clearing
+/* His headline: 13% down the screen, on the bar's own left edge, up to 88 px,
+   in the serif's display cut (--styx-display-font, app/_styx/fonts.ts).
+   The text's own cells are always covered, even inside the boat's clearing
    (app/_styx/veil/veil.ts), so whatever the words overlap is hidden. */
-.styx-landing-head {
-  top: calc(4rem + clamp(0.75rem, 3svh, 3rem));
-  left: max(clamp(1.25rem, 5vw, 3rem), calc((100% - 76rem) / 2 + clamp(1.25rem, 5vw, 3rem)));
-  right: clamp(1.25rem, 5vw, 3rem);
+.styx .styx-landing-title {
+  top: 13vh;
+  left: 2rem;
+  margin: 0;
+  font-family: var(--styx-display-font, var(--styx-serif-font)), "Iowan Old Style", "Palatino Linotype", Georgia,
+    serif;
+  font-size: clamp(2.6rem, 6.5vw, 5.5rem);
+  font-weight: 400;
+  line-height: 1.02;
+  letter-spacing: -0.015em;
+  color: var(--styx-fg);
 }
 
-.styx-landing-head .styx-h1 {
-  margin: 1.1rem 0 0;
-  /* Two lines in both locales ("Send, receive, / shield, subscribe.",
-     "Envoyer, recevoir, / blinder, s'abonner."), balanced. */
-  max-width: 19ch;
-  font-weight: 350;
-  font-size: clamp(2.7rem, min(6.4vw, 8svh), 5.6rem);
-  line-height: 1.01;
-  letter-spacing: -0.02em;
-}
-
-.styx-landing-head .styx-overline {
-  color: var(--styx-muted);
-}
-
-/* The line and the two ways in sit in the smaller field at the bottom right,
-   above the floor, BESIDE the boat and never over it (Spizz keeps the whole
-   boat in its window). Its left edge is where the veil's clearing around the
-   boat ends, plus a cell: the scene frames the clip 70% of the stage tall and
-   centred (scene/layout.ts, styx-scene.css .styx-scene-poster), the boat
-   reaches 0.38 of that frame right of centre, and the clearing adds 3% of the
-   width (StyxVeil, CLEARING_MARGIN). So: 50% + 0.38 x 0.7 H + 3%. It holds on
-   a screen at least 29:20 and 1140 px wide, where that leaves the line about
-   18rem or more; otherwise the line follows the scene. */
+/* The line and the two ways in: his box, 2rem from the right edge, 6% of the
+   screen above its foot, 21rem wide. It is never laid over the boat: its left
+   edge stays at least a cell past the veil's clearing around him. The scene
+   frames the clip 70% of the stage tall and centred (scene/layout.ts,
+   .styx-scene-poster above), the boat reaches 0.38 of that frame right of
+   centre, and the clearing adds 3% of the width (StyxVeil, CLEARING_MARGIN):
+   so 50% + 0.38 x 0.7 H + 3%. On a wide screen his 21rem is the narrower of
+   the two; on a screen too square or too narrow for the line to keep about
+   18rem beside the boat, it follows the scene instead (below). */
 .styx-landing-aside {
-  left: calc(53% + 0.266 * var(--styx-stage-h) + var(--styx-cell) + 0.5rem);
-  right: clamp(1.25rem, 3vw, 3rem);
-  bottom: calc(var(--styx-landing-floor) + clamp(2rem, 6svh, 4.5rem));
-  max-width: 25rem;
+  left: max(calc(100% - 23rem), calc(53% + 0.266 * var(--styx-stage-h) + var(--styx-cell)));
+  right: 2rem;
+  bottom: calc(var(--styx-landing-floor) + 6vh);
 }
 
 .styx-landing-lede {
   margin: 0 0 1.25rem;
   font-family: var(--styx-serif);
-  font-size: 1.0625rem;
+  font-size: 1rem;
   line-height: 1.5;
   color: var(--styx-fg);
 }
 
-@media (max-width: 859px) {
-  .styx-landing {
-    --styx-landing-floor: 96px;
-  }
-
-  .styx-landing-stage {
-    height: 86vh;
-    height: 86svh;
-    min-height: 30rem;
-  }
-
-  .styx-landing-head {
-    top: calc(4rem + 2svh);
-  }
+.styx-landing-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.6rem;
 }
 
 /* On a phone, or a screen too square or too narrow for the boat and the line
@@ -226,12 +282,40 @@
     left: auto;
     right: auto;
     bottom: auto;
-    max-width: none;
-    padding: 1.5rem max(clamp(1.25rem, 5vw, 3rem), calc((100% - 76rem) / 2 + clamp(1.25rem, 5vw, 3rem))) 0;
+    padding: 1.5rem 2rem 0;
   }
 
   .styx-landing-lede {
     max-width: 38rem;
+  }
+}
+
+/* His phone: the headline 12% down, 1.25rem from both edges. Our line is
+   longer than his, so it follows the scene here rather than covering the
+   river under the boat; the stage leaves room for its first lines. */
+@media (max-width: 719px) {
+  .styx-landing {
+    --styx-landing-floor: 96px;
+    --styx-stage-h: max(30rem, 86svh);
+  }
+
+  .styx-landing-stage {
+    height: 86vh;
+    height: 86svh;
+  }
+
+  .styx .styx-landing-title {
+    top: 12vh;
+    left: 1.25rem;
+    right: 1.25rem;
+  }
+
+  .styx-landing-aside {
+    padding-inline: 1.25rem;
+  }
+
+  .styx-landing-lede {
+    font-size: 0.95rem;
   }
 }
 

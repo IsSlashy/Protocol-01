@@ -41,10 +41,12 @@ describe('RoadmapPage -- Styx Protocol development roadmap', () => {
     // no logo image at all, and the wordmark is set in type as "Styx" +
     // "Protocol". The identity this asserts is the only thing that changed; the
     // requirement is unchanged, the header still names the site.
+    // [2026-09-30] Spizz's bar: the wordmark is "Styx" alone, set in spaced
+    // mono capitals by styx.css, and its link names the whole protocol.
     it('displays the Styx Protocol wordmark', () => {
       const header = within(screen.getByRole('banner'));
       expect(header.getByText('Styx')).toBeInTheDocument();
-      expect(header.getByText('Protocol')).toBeInTheDocument();
+      expect(header.getByRole('link', { name: 'Styx Protocol, home' })).toBeInTheDocument();
     });
 
     it('has a "Roadmap" nav link pointing at this page', () => {

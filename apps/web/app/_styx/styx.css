@@ -1316,6 +1316,8 @@
   height: 4rem;
 }
 
+/* The wordmark of a page that sets its own bar (/parcours): a serif name and
+   a mono suffix. The footer's wordmark is this one too. */
 .styx-wordmark {
   display: flex;
   align-items: baseline;
@@ -1399,15 +1401,6 @@
   flex: none;
 }
 
-/* ---- The menu, below 900 px ----------------------------------------------
-   The same <nav> as the bar's, folded behind a toggle and dropped under the
-   bar as a sheet of paper when open (StyxHeader). The toggle comes before the
-   nav in the document, so the links follow it in the tab order; on screen it
-   sits at the right end of the bar, after the call to action. */
-.styx-nav-toggle {
-  display: none;
-}
-
 @media (max-width: 899px) {
   .styx-header-inner {
     gap: 0.6rem;
@@ -1417,6 +1410,143 @@
     order: 2;
     margin-left: auto;
     gap: 0.6rem;
+  }
+}
+
+/* The narrowest phones: a set-in-type wordmark keeps its name and drops its
+   suffix. */
+@media (max-width: 419px) {
+  .styx-header .styx-wordmark-suffix {
+    display: none;
+  }
+}
+
+/* ---- The Styx bar (StyxHeader) ------------------------------------------
+   Spizz's minimal header (styx-fe, src/site/SiteHeader.css), on every page:
+   full bleed, 2rem from the edges (1.25rem on a phone), all mono at 13 px.
+   The wordmark STYX in spaced capitals; Docs, SDK, Roadmap and Explorer; the
+   language switch; one outlined Connect. Kept at our 4rem so every page's
+   reserved space and sticky offsets still hold (his bar is 73 px). */
+.styx-header-bar {
+  padding-inline: 2rem;
+  gap: 1.75rem;
+  font-family: var(--styx-mono);
+  font-size: 0.8125rem;
+}
+
+.styx-header-mark {
+  flex: none;
+  font-family: var(--styx-mono);
+  font-size: 1rem;
+  font-weight: 500;
+  line-height: 1.25;
+  letter-spacing: 0.24em;
+  text-transform: uppercase;
+  text-decoration: none;
+  /* His #555 on white, on our paper. */
+  color: rgba(10, 10, 12, 0.66);
+}
+
+.styx-header-bar .styx-nav {
+  gap: 0.25rem 1.75rem;
+  margin-left: auto;
+}
+
+/* The words in his ink (#2a2a2a on white), darker on hover and under the page
+   you are on; the seal's rule under them stays ours. */
+.styx-header-bar .styx-nav-link {
+  letter-spacing: 0;
+  color: rgba(10, 10, 12, 0.85);
+}
+
+/* Listed by the phone menu only; in the wide bar they are the footer's. */
+.styx-header-bar .styx-nav-link[data-more="true"] {
+  display: none;
+}
+
+/* EN / FR: the language in use in ink, the other one quieter. */
+.styx-lang {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  flex: none;
+}
+
+.styx-lang-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+}
+
+.styx-lang-sep {
+  color: var(--styx-faint);
+}
+
+.styx .styx-lang-option {
+  padding: 0.35rem 0;
+  border: 0;
+  background: none;
+  font: inherit;
+  font-family: var(--styx-mono);
+  font-size: 0.8125rem;
+  letter-spacing: 0;
+  color: var(--styx-faint);
+  cursor: pointer;
+  transition: color 0.2s ease;
+}
+
+.styx .styx-lang-option:hover,
+.styx .styx-lang-option[aria-pressed="true"] {
+  color: var(--styx-fg);
+}
+
+.styx .styx-lang-option[aria-pressed="true"] {
+  text-decoration: underline;
+  text-decoration-color: var(--styx-accent);
+  text-underline-offset: 0.35em;
+}
+
+/* His Connect: outlined in ink, 0.45rem by 0.9rem, a light wash on hover. */
+.styx-header-cta.styx-btn {
+  flex: none;
+  padding: 0.45rem 0.9rem;
+  letter-spacing: 0;
+  background: transparent;
+  color: var(--styx-fg);
+  border-color: var(--styx-fg);
+}
+
+.styx-header-cta.styx-btn:hover:not(:disabled) {
+  background: rgba(10, 10, 12, 0.08);
+  border-color: var(--styx-fg);
+  color: var(--styx-fg);
+}
+
+@media (min-width: 720px) {
+  .styx-header-bar .styx-nav {
+    display: flex;
+  }
+}
+
+/* ---- The menu, below 720 px ----------------------------------------------
+   The same <nav> as the bar's, folded behind a toggle and dropped under the
+   bar as a sheet of paper when open (StyxHeader), with every destination and
+   the language switch at its foot. The toggle comes before the nav in the
+   document, so the links follow it in the tab order; on screen it sits at the
+   right end of the bar, after the call to action. */
+.styx-nav-toggle {
+  display: none;
+}
+
+@media (max-width: 719px) {
+  .styx-header-bar {
+    gap: 0.6rem;
+    padding-inline: 1.25rem;
+  }
+
+  .styx-header-bar .styx-header-cta {
+    order: 2;
+    margin-left: auto;
   }
 
   .styx-nav-toggle {
@@ -1465,7 +1595,7 @@
     outline-offset: 2px;
   }
 
-  .styx-nav[data-open="true"] {
+  .styx-header-bar .styx-nav[data-open="true"] {
     position: absolute;
     top: 100%;
     left: 0;
@@ -1474,16 +1604,17 @@
     flex-direction: column;
     align-items: stretch;
     gap: 0;
+    margin-left: 0;
     max-height: calc(100vh - 4rem);
     max-height: calc(100dvh - 4rem);
     overflow-y: auto;
-    padding: 0.35rem clamp(1.25rem, 5vw, 3rem) 1.5rem;
+    padding: 0.35rem 1.25rem 1.5rem;
     background: var(--styx-paper);
     border-top: 1px solid var(--styx-rule-soft);
     border-bottom: 1px solid var(--styx-fg);
   }
 
-  .styx-nav[data-open="true"] .styx-nav-link {
+  .styx-header-bar .styx-nav[data-open="true"] .styx-nav-link {
     display: flex;
     align-items: center;
     justify-content: space-between;
@@ -1498,7 +1629,7 @@
 
   /* The seal's square at the end of the row: the page you are on, or the
      row under the pointer. */
-  .styx-nav[data-open="true"] .styx-nav-link::after {
+  .styx-header-bar .styx-nav[data-open="true"] .styx-nav-link::after {
     position: static;
     width: 0.45rem;
     height: 0.45rem;
@@ -1507,73 +1638,24 @@
     transition: opacity 0.2s ease;
   }
 
-  .styx-nav[data-open="true"] .styx-nav-link:is(:hover, :focus-visible, [data-active="true"])::after {
+  .styx-header-bar .styx-nav[data-open="true"] .styx-nav-link:is(:hover, :focus-visible, [data-active="true"])::after {
     opacity: 1;
   }
 
   .styx .styx-header .styx-nav[data-open="true"] .styx-nav-link:focus-visible {
     outline-offset: -2px;
   }
-}
 
-/* The narrowest phones: the wordmark keeps its name and drops its suffix. */
-@media (max-width: 419px) {
-  .styx-header .styx-wordmark-suffix {
-    display: none;
+  /* The language switch closes the menu, as its own row. */
+  .styx-nav[data-open="true"] .styx-lang {
+    min-height: 3.1rem;
+    padding-top: 0.6rem;
   }
-}
 
-/* The only route to /explorer: a live square and a word. */
-.styx-header-live {
-  border-color: transparent;
-  padding-inline: 0.35rem;
-  color: var(--styx-muted);
-  text-decoration: none;
-}
-
-.styx-header-live:hover {
-  color: var(--styx-fg);
-}
-
-.styx-header-live .styx-dot {
-  animation: styx-live 2.4s ease-in-out infinite;
-  /* On its own layer, so the pulse runs on the compositor and not as a style
-     recalc on the main thread every frame. */
-  will-change: opacity;
-}
-
-@keyframes styx-live {
-  0%,
-  100% {
-    opacity: 1;
+  .styx .styx-nav[data-open="true"] .styx-lang-option {
+    padding-block: 0.6rem;
+    font-size: 0.875rem;
   }
-  50% {
-    opacity: 0.35;
-  }
-}
-
-[data-styx-hold] .styx-header-live .styx-dot {
-  animation-play-state: paused;
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .styx-header-live .styx-dot {
-    animation: none;
-  }
-}
-
-/* The header's call to action, outlined like Spizz's "Connect". */
-.styx-header-cta.styx-btn {
-  padding: 0.5rem 0.95rem;
-  background: transparent;
-  color: var(--styx-fg);
-  border-color: var(--styx-fg);
-}
-
-.styx-header-cta.styx-btn:hover {
-  background: var(--styx-inverse-bg);
-  border-color: var(--styx-inverse-bg);
-  color: var(--styx-inverse-fg);
 }
 
 /* ---- Footer ----------------------------------------------------------- */
