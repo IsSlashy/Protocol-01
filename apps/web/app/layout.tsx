@@ -2,7 +2,6 @@ import type { Metadata } from "next";
 import { Space_Grotesk, JetBrains_Mono, Inter, Noto_Sans_JP, Orbitron, Fira_Code } from "next/font/google";
 import AnalyticsExceptPrivateApp from "@/components/AnalyticsExceptPrivateApp";
 import "./globals.css";
-import DepthBackground from "@/components/DepthBackground";
 import CorruptionOverlay from "@/components/CorruptionOverlay";
 import SmoothScroll from "@/components/SmoothScroll";
 import { I18nProvider } from "@/i18n";
@@ -141,10 +140,23 @@ export default function RootLayout({
         className={`${spaceGrotesk.variable} ${jetbrainsMono.variable} ${inter.variable} ${notoSansJP.variable} ${orbitron.variable} ${firaCode.variable} font-sans antialiased bg-p01-void text-white`}
       >
         <SmoothScroll>
-          <div className="relative min-h-screen overflow-hidden">
-            {/* Deep background with layers */}
-            <DepthBackground />
+          {/* `overflow-clip`, not `overflow-hidden`: both clip, but hidden makes
+              this wrapper a scroll container, and every `position: sticky` under
+              it then stuck to a box that never scrolls (the docs rails, the
+              roadmap's phase label, the SDK tab bar, the legal contents;
+              measured on /privacy at 1440 px on 2026-09-30: the label sat at
+              44 px instead of holding at 96 px).
 
+              No background layer any more. Every route is a Styx page
+              (StyxShell paints its own paper or ink), and the old Protocol 01
+              DepthBackground ran under all of them unseen: 18 CSS animations
+              that nothing paused, a proof included, and 8 that kept running
+              under prefers-reduced-motion. Measured by the redesign review on
+              /app (dev server, 1440 x 900, CDP Performance.getMetrics,
+              2026-09-30): 117 ms of main-thread work a second with it, 31 ms
+              without; at 4x CPU throttling, 448 ms against 85 ms. The
+              component stays in components/ for its own tests. */}
+          <div className="relative min-h-screen overflow-clip">
             {/* Main content */}
             <I18nProvider>
               <main className="relative z-10">{children}</main>

@@ -16,7 +16,7 @@ import type { ReactNode } from "react";
 export const metadata: Metadata = {
   title: "Waitlist confirmed · Styx Protocol",
   description:
-    "Your address is on the Styx Protocol waitlist. Styx runs on Solana devnet and has not been audited.",
+    "Your address is on the Styx Protocol waitlist. Styx runs on Solana devnet and has not been externally audited.",
 };
 
 export default function WaitlistConfirmedLayout({

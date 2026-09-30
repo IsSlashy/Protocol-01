@@ -1,0 +1,407 @@
+/* ===========================================================================
+   /app, THE FRAME AROUND THE TOOL (2026-09-30).
+
+   The page in the language of the front end Spizz made for Styx: the head is
+   paper (the veil, ./_frame/AppVeil) with one window in it, the ferryman on
+   his river (StyxScene, the window budget), and the paper breaks into ink and
+   back along the veil's cells further down. Every colour is a role of
+   styx.css; the app's own pieces are styled in components/pay/styx-app.css.
+
+   Layers in the crossing: the window's scene (z 0), the veil (z 1), the words
+   and the app sheet (z 2). The head grid itself sets no z-index, so the scene
+   inside it can sit under the veil. Until the veil is drawn the crossing is
+   paper and the scene is hidden, so every word is readable before a script
+   runs, and without one.
+   =========================================================================== */
+
+/* ---- The chrome at rest ------------------------------------------------
+   On the tool's page the only motion is the window's scene (and it holds
+   while the app works). The header's FOUNDER sweep and the live square rest:
+   together they cost a style recalc on every frame, about 30 ms of main-thread
+   work a second at 1x on the dev server (CDP Performance.getMetrics,
+   1440 x 900, 2026-09-30). Stopped, the sweep shows its gradient's first
+   third, the plain foreground, so the word stays legible. */
+.styx-app-page .styx-header .styx-gleam-strong,
+.styx-app-page .styx-header-live .styx-dot {
+  animation: none;
+}
+
+/* ---- The crossing ----------------------------------------------------- */
+
+.styx-app-zone {
+  position: relative;
+  overflow: clip;
+  /* Under the fixed header, which rests clear on the veil's top band. */
+  margin-top: -4rem;
+  padding-top: 4rem;
+  background: var(--styx-paper);
+}
+
+.styx-app-zone[data-veil="drawn"] {
+  background: transparent;
+}
+
+.styx-app-zone[data-veil="paper"] .styx-app-window .styx-scene {
+  visibility: hidden;
+}
+
+/* One pixel per cell, scaled up square. */
+.styx-app-veil {
+  position: absolute;
+  left: 0;
+  top: 0;
+  z-index: 1;
+  display: block;
+  max-width: none;
+  pointer-events: none;
+  image-rendering: -moz-crisp-edges;
+  image-rendering: crisp-edges;
+  image-rendering: pixelated;
+}
+
+.styx-app-head {
+  position: relative;
+  display: grid;
+  padding-top: clamp(2.25rem, 6svh, 4.5rem);
+}
+
+.styx-app-words,
+.styx-app-band {
+  position: relative;
+  z-index: 2;
+}
+
+@media (min-width: 900px) {
+  .styx-app-head {
+    grid-template-columns: minmax(0, 7fr) minmax(0, 5fr);
+    column-gap: clamp(2rem, 5vw, 4rem);
+  }
+}
+
+.styx-app-words {
+  min-width: 0;
+  max-width: 46rem;
+}
+
+.styx-app-head .styx-h1 {
+  margin-top: 1.1rem;
+  font-size: clamp(2.6rem, 5.6vw, 4.6rem);
+  line-height: 1.02;
+}
+
+.styx-app-admissions {
+  display: grid;
+  gap: 0.85rem;
+  max-width: 62ch;
+  margin-top: clamp(1.5rem, 3vw, 2.25rem);
+}
+
+/* Each admission carries its own paper: the veil shades its cells grey near
+   the open water, and the amber tag must keep its contrast on any of them. */
+.styx-app-admissions .styx-app-hero-warn {
+  margin: 0;
+  padding: 0.7rem 0.95rem 0.75rem;
+  background: var(--styx-paper);
+}
+
+/* The window: the ferryman's scene fills this box, and the veil opens inside
+   it. On a phone it is a band between the words and the app, edge to edge;
+   from 900px it stands beside the words, the height of the head, running up
+   to the header's band and out to the right edge of the screen, as the sky
+   field of Spizz's landing does. */
+.styx-app-window {
+  position: relative;
+  min-height: 14rem;
+  margin: 1.5rem calc(-1 * clamp(1.25rem, 5vw, 3rem)) 0;
+}
+
+@media (min-width: 900px) {
+  .styx-app-window {
+    min-height: 0;
+    margin: calc(-1 * clamp(2.25rem, 6svh, 4.5rem))
+      calc(-1 * max(clamp(1.25rem, 5vw, 3rem), (100vw - 76rem) / 2 + clamp(1.25rem, 5vw, 3rem))) 0 0;
+  }
+}
+
+/* ---- The app sheet ---------------------------------------------------- */
+
+.styx-app-band {
+  padding-top: clamp(1.5rem, 4vw, 3rem);
+}
+
+.styx-app-sheet {
+  max-width: 68rem;
+  margin-inline: auto;
+  background: var(--styx-paper-raised);
+  border: 1px solid var(--styx-ink);
+}
+
+/* The head is ink: the sheet's name, its three chips and its folded note, like
+   the black boxes of the pool diagram. */
+.styx .styx-app-sheet-head {
+  padding: 1.1rem clamp(1rem, 3vw, 1.75rem) 1.15rem;
+  background: var(--styx-ink);
+}
+
+.styx-app-sheet-eyebrow {
+  margin: 0;
+  line-height: 1.7;
+  font-family: var(--styx-mono);
+  font-size: 0.6875rem;
+  font-weight: 500;
+  letter-spacing: 0.18em;
+  text-transform: uppercase;
+  color: var(--styx-muted);
+}
+
+.styx-app-sheet-eyebrow > :first-child {
+  margin-right: 0.9rem;
+  color: var(--styx-fg);
+  letter-spacing: 0.04em;
+}
+
+.styx-app-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  margin-top: 0.85rem;
+}
+
+.styx-app-sheet-note {
+  margin-top: 0.85rem;
+}
+
+.styx-app-sheet-note > .styx-note {
+  margin-top: 0.6rem;
+  max-width: 72ch;
+  color: var(--styx-muted);
+}
+
+.styx-app-sheet-body {
+  padding: clamp(1.25rem, 3vw, 2.25rem) clamp(1rem, 3vw, 2.25rem) clamp(1.5rem, 3.5vw, 2.5rem);
+}
+
+/* A phone: the sheet runs edge to edge, the app gets the width. */
+@media (max-width: 639px) {
+  .styx-app-band > .styx-container {
+    padding-inline: 0;
+  }
+
+  .styx-app-sheet {
+    border-left: 0;
+    border-right: 0;
+  }
+
+  .styx-app-sheet-body {
+    padding-inline: 1rem;
+  }
+}
+
+/* Where the cover runs solid and fades into the page: six cells, four on a
+   phone, where the sheet runs edge to edge and there is less to fade. */
+.styx-app-floor {
+  position: relative;
+  height: calc(6 * var(--styx-cell));
+}
+
+@media (max-width: 639px) {
+  .styx-app-floor {
+    height: calc(4 * var(--styx-cell));
+  }
+}
+
+/* ---- What it runs on -------------------------------------------------- */
+
+.styx-app-facts {
+  background: var(--styx-bg);
+  padding-block: clamp(2.5rem, 6vw, 4.5rem) clamp(3.5rem, 8vw, 5.5rem);
+}
+
+.styx-app-stats {
+  display: grid;
+  gap: 2.25rem 1.75rem;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+@media (min-width: 640px) {
+  .styx-app-stats {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (min-width: 1000px) {
+  .styx-app-stats {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+}
+
+/* Each fact under a rule in ink, like the SDK's packages. */
+.styx-app-stat {
+  display: grid;
+  align-content: start;
+  gap: 0.5rem;
+  min-width: 0;
+  padding-top: 0.9rem;
+  border-top: 1px solid var(--styx-fg);
+}
+
+.styx-app-stat-label {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  margin: 0;
+  font-family: var(--styx-mono);
+  font-size: 0.625rem;
+  letter-spacing: 0.18em;
+  text-transform: uppercase;
+  color: var(--styx-faint);
+}
+
+.styx-app-stat-label::before {
+  content: "";
+  flex: none;
+  width: 0.45rem;
+  height: 0.45rem;
+  background: var(--styx-accent);
+}
+
+.styx-app-stat-value {
+  margin: 0;
+  font-family: var(--styx-serif);
+  font-weight: var(--styx-serif-small);
+  font-size: 1.5rem;
+  line-height: 1.15;
+  color: var(--styx-fg);
+  overflow-wrap: anywhere;
+}
+
+.styx-app-stat-note {
+  margin: 0;
+  font-size: 0.8125rem;
+  line-height: 1.6;
+  color: var(--styx-muted);
+}
+
+/* ---- How it works ----------------------------------------------------- */
+
+.styx-app-how .styx-prose p.styx-app-how-lead {
+  font-family: var(--styx-serif);
+  font-size: clamp(1.2rem, 1.9vw, 1.45rem);
+  line-height: 1.45;
+  color: var(--styx-fg);
+}
+
+.styx-app-how .styx-prose p.styx-app-how-lead strong {
+  font-weight: var(--styx-serif-title);
+}
+
+.styx-app-how-links {
+  margin-top: 1.75rem;
+}
+
+/* ---- Before you sign, on ink ------------------------------------------ */
+
+.styx-app-limits {
+  padding-block: clamp(2.5rem, 6vw, 4.5rem) clamp(3rem, 7vw, 5rem);
+}
+
+.styx-app-limit-list {
+  display: grid;
+  gap: 1px;
+  margin: 2rem 0 0;
+  padding: 0;
+  list-style: none;
+  background: var(--styx-rule);
+  border: 1px solid var(--styx-rule);
+}
+
+.styx-app-limit {
+  display: grid;
+  grid-template-columns: 2.75rem minmax(0, 1fr);
+  gap: 1rem;
+  padding: 1.6rem clamp(1rem, 2.5vw, 1.75rem) 1.75rem;
+  background: var(--styx-bg);
+}
+
+/* Each limit is an admission: its number in amber. */
+.styx-app-limit-n {
+  padding-top: 0.35rem;
+  font-family: var(--styx-mono);
+  font-size: 0.75rem;
+  letter-spacing: 0.1em;
+  color: var(--styx-warn);
+}
+
+.styx-app-limit-text {
+  min-width: 0;
+}
+
+.styx-app-limit-body {
+  margin: 0;
+  max-width: 62ch;
+  color: var(--styx-muted);
+}
+
+.styx-app-limit-rows {
+  margin-top: 1rem;
+}
+
+.styx-app-limit-rows .styx-row-value {
+  color: var(--styx-fg);
+}
+
+/* A phone: each keyed row is a two-column line, the key in a column of its
+   own that it wraps inside and the value beside it, every value starting at
+   the same x, and a dotted rule under each row where the leader was (a key
+   and a value that each wrapped raggedly on their own, until 2026-09-30). */
+@media (max-width: 519px) {
+  .styx-app-limit {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 0.5rem;
+  }
+
+  .styx-app-limit-rows .styx-row {
+    display: grid;
+    grid-template-columns: minmax(0, 7.25rem) minmax(0, 1fr);
+    column-gap: 0.85rem;
+    align-items: baseline;
+    padding-block: 0.4rem;
+    border-bottom: 1px dotted var(--styx-rule);
+    line-height: 1.55;
+  }
+
+  .styx-app-limit-rows .styx-row:last-child {
+    border-bottom: 0;
+  }
+
+  .styx-app-limit-rows .styx-row-key {
+    min-width: 0;
+    overflow-wrap: break-word;
+  }
+
+  .styx-app-limit-rows .styx-row-leader {
+    display: none;
+  }
+
+  .styx-app-limit-rows .styx-row-value {
+    text-align: left;
+    overflow-wrap: anywhere;
+  }
+}
+
+/* ---- Close ------------------------------------------------------------ */
+
+.styx-app-close .styx-app-close-body {
+  margin-top: 1.5rem;
+}
+
+.styx-app-close-links {
+  margin-top: 2rem;
+}
+
+.styx-app-close .styx-app-close-note {
+  margin-top: 2rem;
+  max-width: 70ch;
+}

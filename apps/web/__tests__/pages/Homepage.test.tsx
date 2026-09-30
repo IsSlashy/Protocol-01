@@ -180,16 +180,22 @@ describe('Homepage, the Styx Protocol landing page', () => {
     // this is now the only test that pins the line under the headline word for
     // word. Since 2026-09-22 the code is source-available (PolyForm Strict
     // 1.0.0), not open source: the closing line must not claim otherwise.
+    //
+    // [2026-09-29] desc3 said "Post-quantum proofs, ... shielded pools": the
+    // proofs are hash-based, but the wallets and the stealth keys are Ed25519,
+    // and one pool takes deposits (claims survey of the redesign, F1 and A5).
+    // It now names what the proofs are and that devnet means test SOL.
     it('pins the line under the headline word for word, source available and not open source', () => {
       expect(en.hero.desc3).toBe(
-        'Post-quantum proofs, stealth addresses, shielded pools. Live on devnet.'
+        'Hash-based proofs checked on-chain, stealth addresses, a shielded pool. Live on devnet, test SOL only.'
       );
+      expect(en.hero.desc3).not.toMatch(/post.?quantum/i);
       expect(en.hero.desc4).toBe(
         'Your wallet keys stay on your device. A note this deployment hands you is not yours alone: it can spend it until you do. Source available. No KYC.'
       );
       expect(en.hero.desc4).not.toMatch(/open.?source/i);
       expect(screen.getByText(
-        'Post-quantum proofs, stealth addresses, shielded pools. Live on devnet. ' +
+        'Hash-based proofs checked on-chain, stealth addresses, a shielded pool. Live on devnet, test SOL only. ' +
         'Your wallet keys stay on your device. A note this deployment hands you is not yours alone: it can spend it until you do. Source available. No KYC.'
       )).toBeInTheDocument();
     });
@@ -217,12 +223,14 @@ describe('Homepage, the Styx Protocol landing page', () => {
       expect(screen.queryByText('Privacy Pools')).toBeNull();
       expect(screen.queryByText('Ecosystem & Technologies')).toBeNull();
     });
+    // [2026-09-29] The caveat said "Not audited. Use funds you can afford to
+    // lose.": devnet SOL has no value, and an internal audit did run, so the
+    // honest line is "no real funds" and "not externally audited" (claims
+    // survey of the redesign, E2). It is a dictionary key now, in both locales.
     it('renders the Footer, with its devnet warning and the discreet waitlist admin entrance', () => {
-      expect(
-        screen.getByText(
-          'Devnet software. Not audited. Use funds you can afford to lose.'
-        )
-      ).toBeInTheDocument();
+      expect(en.footer.caveat).toBe('Devnet only, test SOL, no real funds. Not externally audited.');
+      expect(fr.footer.caveat.length).toBeGreaterThan(0);
+      expect(screen.getByText(en.footer.caveat)).toBeInTheDocument();
       expect(screen.queryByText(/The system cannot see you/)).toBeNull();
       const admin = screen.getByRole('link', { name: 'Waitlist admin' });
       expect(admin).toHaveAttribute('href', '/admin/waitlist');

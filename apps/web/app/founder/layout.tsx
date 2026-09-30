@@ -9,11 +9,11 @@ import type { Metadata } from "next";
 export const metadata: Metadata = {
   title: "Founder · Styx Protocol",
   description:
-    "The solo developer behind Styx Protocol, formerly Protocol 01. Solana programs, hash-based STARK proofs and hybrid post-quantum stealth addresses, built alone since January 2026. Running on devnet, not audited.",
+    "The solo developer behind Styx Protocol, formerly Protocol 01. Solana programs, hash-based STARK proofs and hybrid X25519 + ML-KEM-768 stealth addresses keyed from an Ed25519 wallet, built alone since January 2026. Running on devnet, not externally audited.",
   openGraph: {
     title: "Founder · Styx Protocol",
     description:
-      "One developer building privacy infrastructure for Solana. Devnet, and not audited.",
+      "One developer building privacy infrastructure for Solana. Devnet, not externally audited.",
     type: "profile",
   },
 };

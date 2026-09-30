@@ -7,27 +7,33 @@
  * something happen?". One deliberate beat says it did, then gets out of the way.
  * The result underneath is the real content, not this.
  *
- * The animation lives in `app/globals.css` under `p01-burst-*`, not in a
- * `<style jsx>` block: styled-jsx is not transformed everywhere this component
- * is rendered, and the React warning that produces would land on every consumer
- * instead of on the author. It also runs ONCE and settles, where Tailwind's
- * `animate-ping` would keep pulsing long after the news is old, and it is gated
- * on `prefers-reduced-motion` so the mark still appears for anyone who asked
- * for less movement.
+ * [2026-09-30] The beat is the veil's cell now, not a glowing ring: a teal
+ * square seal with its check, and the eight cells around it that close in on it
+ * in three steps and clear, like the veil opening (components/pay/styx-app.css,
+ * `styx-app-burst`). It runs ONCE and settles on the seal, and under
+ * prefers-reduced-motion the seal simply appears. The old ring keyframes
+ * (`p01-burst-*` in app/globals.css) are no longer used here.
  */
 
 import { Check } from "lucide-react";
+// Its look lives in the app sheet, loaded here too so the beat renders wherever it is mounted.
+import "./styx-app.css";
+
+/** The eight cells around the seal, clockwise from the top left, and the step each closes in on. */
+const CELLS = [0, 1, 2, 1, 0, 1, 2, 1] as const;
 
 export default function SuccessBurst({ label }: { label: string }) {
   return (
-    <div className="flex flex-col items-center gap-2 py-2">
-      <span className="relative flex h-12 w-12 items-center justify-center">
-        <span className="p01-burst-ring absolute inset-0 rounded-full bg-p01-cyan/20" />
-        <span className="p01-burst-mark relative flex h-12 w-12 items-center justify-center rounded-full border border-p01-cyan bg-p01-cyan/10">
-          <Check className="h-6 w-6 text-p01-cyan" />
+    <div className="styx-app-burst">
+      <span className="styx-app-burst-mark" aria-hidden="true">
+        {CELLS.map((step, i) => (
+          <span key={i} className="styx-app-burst-cell" data-cell={i} data-step={step} />
+        ))}
+        <span className="styx-app-burst-seal">
+          <Check className="h-5 w-5" />
         </span>
       </span>
-      <p className="text-sm text-p01-text">{label}</p>
+      <p className="styx-app-burst-label">{label}</p>
     </div>
   );
 }

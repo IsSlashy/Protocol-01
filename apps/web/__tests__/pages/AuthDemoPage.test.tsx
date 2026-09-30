@@ -111,7 +111,9 @@ describe('AuthDemoPage: QR sign-in demo', () => {
       expect(admission).toMatch(/No signature is verified/);
       expect(admission).toMatch(/nothing reaches a chain/);
       expect(admission).toMatch(/Solana devnet/);
-      expect(admission).toMatch(/has not been audited/);
+      // "externally": an internal, AI-assisted audit has run (README.md,
+      // Security status); what has not happened is an external one.
+      expect(admission).toMatch(/has not been externally audited/);
       expect(admission).toMatch(/no mainnet deployment/);
     });
 

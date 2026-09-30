@@ -54,7 +54,6 @@ export async function renderWhitepaperCard(): Promise<ImageResponse> {
           position: "relative",
         }}
       >
-        {/* eslint-disable-next-line @next/next/no-img-element */}
         <img
           src={riverUrl}
           alt=""

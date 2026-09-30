@@ -88,10 +88,16 @@ describe('note maturity: no path enforces a note-age delay', () => {
 });
 
 describe('/docs does not present removed or superseded parts as current', () => {
-  it('no ~3 s shield/unshield figure; the measured times are quoted', () => {
+  // [2026-09-30, redesign docs lane, claims survey F19] The times quoted are
+  // the 2026-09-23 ones: the publishable withdrawal run of docs/WHITEPAPER.md
+  // §7.2 (30 runs, warm cache) and the README's shield timing. 18.6 s and
+  // 20.8 s were single runs with the previous prover, two of three leaving
+  // the funding step out (docs/CLAIMS.md K93), so they may not come back.
+  it('no ~3 s shield/unshield figure; the measured times are quoted with their date', () => {
     expect(s.shieldedPool.detail6).not.toMatch(/~3s|Instant/);
-    expect(s.shieldedPool.detail6).toMatch(/18\.6 s/);
-    expect(s.shieldedPool.detail6).toMatch(/20\.8 s/);
+    expect(s.shieldedPool.detail6).toMatch(/median 32\.3 s, p90 36\.2 s over 30 runs/);
+    expect(s.shieldedPool.detail6).toMatch(/2026-09-23/);
+    expect(s.shieldedPool.detail6).not.toMatch(/18\.6 s|20\.8 s/);
   });
 
   it('the relayer is not presented as a path transfers can take today', () => {

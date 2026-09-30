@@ -12,11 +12,11 @@ import type { Metadata } from "next";
 export const metadata: Metadata = {
   title: "Careers · Styx Protocol",
   description:
-    "Styx Protocol is hiring a co-founder for business development: land the first merchants on the payment SDK, build the Solana partner pipeline, and run the fundraising track.",
+    "Styx Protocol is hiring a co-founder for business development: land merchants on the payment SDK, build the Solana partner pipeline, and run the fundraising track.",
   openGraph: {
     title: "Careers · Styx Protocol",
     description:
-      "One open role: co-founder, business development. Equity, remote, Solana payments infrastructure. Devnet, not audited.",
+      "One open role: co-founder, business development. Equity, remote, Solana payments infrastructure. Devnet, not externally audited.",
     type: "website",
   },
 };
