@@ -126,6 +126,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "p01-vjs"
+version = "0.1.0"
+dependencies = [
+ "p01-compact-v2",
+ "p01-ext3",
+ "p01-poseidon2",
+ "p01-transcript-v2",
+]
+
+[[package]]
 name = "ppv-lite86"
 version = "0.2.21"
 source = "registry+https://github.com/rust-lang/crates.io-index"
