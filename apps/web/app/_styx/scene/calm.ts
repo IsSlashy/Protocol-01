@@ -47,6 +47,8 @@ export interface CalmOptions {
   maxPixelRatio?: number
   /** Scene time to start from; the still before any script runs was rendered at CALM_STILL_TIME. */
   startTime?: number
+  /** Where the horizon and the waterline land in the canvas: CALM_PLACEMENT unless a page frames it otherwise. */
+  placement?: ScenePlacement
   onReady?: () => void
   onFail?: (reason: string) => void
 }
@@ -54,11 +56,12 @@ export interface CalmOptions {
 /** Runs the calm river on `canvas` until the returned cleanup is called. Throws if WebGL2 is unavailable. */
 export function startCalmRiver(canvas: HTMLCanvasElement, options: CalmOptions = {}): () => void {
   const maxPixelRatio = options.maxPixelRatio ?? 1.5
+  const placement = options.placement ?? CALM_PLACEMENT
   const gl = webgl2(canvas, 'low-power')
   gl.clearColor(INK[0], INK[1], INK[2], 1)
   gl.enable(gl.BLEND)
 
-  let layout = sceneLayout(aspectOf(canvas), CALM_PLACEMENT)
+  let layout = sceneLayout(aspectOf(canvas), placement)
   const budget = (width: number, height: number) => Math.round(pointBudget(width, height) * BUDGET_SHARE)
   const river = createRiver(gl, budget(canvas.clientWidth || 1440, canvas.clientHeight || 900), layout.boat.z)
   const risers = createRisers(gl, layout.boat.z, RISERS)
@@ -80,7 +83,7 @@ export function startCalmRiver(canvas: HTMLCanvasElement, options: CalmOptions =
     const ratio = Math.min(window.devicePixelRatio || 1, maxPixelRatio)
     canvas.width = Math.round(width * ratio)
     canvas.height = Math.round(height * ratio)
-    layout = sceneLayout(width / height, CALM_PLACEMENT)
+    layout = sceneLayout(width / height, placement)
     const next = budget(width, height)
     if (Math.abs(next - river.count) / river.count > 0.25) river.rebuild(next)
   }
@@ -169,6 +172,9 @@ export function startCalmRiver(canvas: HTMLCanvasElement, options: CalmOptions =
     update()
   })
   window.addEventListener('resize', onResize)
+  // The canvas can change size with no window resize (a masthead laid out again when its words reflow).
+  const sizeWatch = typeof ResizeObserver === 'function' ? new ResizeObserver(onResize) : null
+  sizeWatch?.observe(canvas)
   motion.addEventListener('change', update)
   document.addEventListener('visibilitychange', update)
   canvas.addEventListener('webglcontextlost', onContextLost)
@@ -184,6 +190,7 @@ export function startCalmRiver(canvas: HTMLCanvasElement, options: CalmOptions =
     cancelAnimationFrame(resizeFrame)
     releaseHold()
     window.removeEventListener('resize', onResize)
+    sizeWatch?.disconnect()
     motion.removeEventListener('change', update)
     document.removeEventListener('visibilitychange', update)
     canvas.removeEventListener('webglcontextlost', onContextLost)

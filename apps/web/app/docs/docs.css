@@ -13,6 +13,34 @@
 .styx-docs {
   /* The native controls (the search field) follow the paper. */
   color-scheme: light;
+  position: relative;
+  isolation: isolate;
+}
+
+/* The side bands of the calm river (MastWaves, pattern 3): a zone the height
+   of the first screen at the top of the page, under the columns. On a phone,
+   and wherever the margins are too narrow for a band, one band goes under the
+   chapter title instead, in six cells of room below it (widths as
+   app/_content/wavesShape.ts, UNDER_QUERY.sides). */
+.styx-docs-waves {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  z-index: 0;
+  height: min(calc(100svh - 4rem), 46rem);
+  pointer-events: none;
+}
+
+.styx-docs > .styx-docs-body {
+  position: relative;
+  z-index: 2;
+}
+
+@media (max-width: 1311px) {
+  .styx-docs .styx-docs-title {
+    margin-bottom: calc(6 * var(--styx-cell));
+  }
 }
 
 .styx-docs-body {

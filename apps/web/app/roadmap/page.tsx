@@ -247,6 +247,7 @@ export default function RoadmapPage() {
   return (
     <StyxShell>
       <ContentMast
+        waves="corner"
         size="short"
         overline={stripChevron(t("roadmap.heroSubtitle"))}
         title={t("roadmap.heroTitle")}

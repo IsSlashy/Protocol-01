@@ -10,9 +10,12 @@ import { edgeRows } from '@/app/_styx/veil/veil';
  * no 2D canvas and no Worker.
  *
  * The masthead opens as Spizz's interior pages do (review of 2026-09-30):
- * paper, the words first, no scene, so nothing on it waits for a script and
- * the page's first content follows straight after it. It renders the page's
- * one h1, then the line on the left and the side on the right under one rule.
+ * paper, the words first, so nothing on it waits for a script and the page's
+ * first content follows straight after it. It renders the page's one h1, then
+ * the line on the left and the side on the right under one rule. Since the
+ * founder's choice of 2026-09-30 a page can ask for the calm river's windows
+ * in it (`waves`: pattern 1 "corner" or pattern 3 "sides", MastWaves); the
+ * shapes themselves are pinned in wavesShape.test.ts.
  */
 describe('ContentMast', () => {
   it('renders the words on paper, with one h1, labelled by it', () => {
@@ -37,12 +40,36 @@ describe('ContentMast', () => {
     expect(screen.getByRole('link', { name: 'Act' })).toHaveAttribute('href', '#x');
   });
 
-  it('opens on no scene: no river, no veil, nothing hidden before a script runs', () => {
+  it('without waves, opens on no scene: no river, no veil, nothing hidden before a script runs', () => {
     const { container } = render(<ContentMast title="T" lede="L" aside={<div>Side</div>} />);
     expect(container.querySelector('canvas')).toBeNull();
     expect(container.querySelector('.cx-river')).toBeNull();
     expect(container.querySelector('img')).toBeNull();
     expect(container.querySelector('[data-veil-anchor], [data-veil-clear], [data-revealed="false"]')).toBeNull();
+  });
+
+  it('with waves, lays the river and its veil behind the words, hidden until drawn, and marks what they must spare', () => {
+    const { container } = render(
+      <ContentMast waves="corner" title="T" titleId="t" lede="L" aside={<div>Side</div>} note="N" />,
+    );
+    const mast = container.querySelector('.cx-mast') as HTMLElement;
+    expect(mast.dataset.waves).toBe('corner');
+    const waves = mast.querySelector('.cx-waves') as HTMLElement;
+    expect(waves.getAttribute('aria-hidden')).toBe('true');
+    expect(waves.dataset.pattern).toBe('corner');
+    // No 2D canvas here, so the veil is never drawn and the layer stays hidden: the masthead is its paper.
+    expect(waves.dataset.drawn).toBeUndefined();
+    // The still is in the HTML, painted before the live river.
+    expect(waves.querySelector('img')?.getAttribute('src')).toBe('/styx/calm-river.jpg');
+    expect(waves.querySelectorAll('canvas')).toHaveLength(2);
+    // The words are outside the layer, and marked for the veil to keep on paper.
+    expect(screen.getByRole('heading', { level: 1 }).closest('.cx-waves')).toBeNull();
+    expect(mast.querySelector('.cx-mast-head')?.getAttribute('data-waves-text')).toBe('lines');
+    expect(mast.querySelector('.cx-mast-head')?.hasAttribute('data-waves-under')).toBe(true);
+    expect(mast.querySelector('.cx-mast-main')?.getAttribute('data-waves-text')).toBe('lines');
+    expect(mast.querySelector('.cx-mast-aside')?.getAttribute('data-waves-text')).toBe('block');
+    expect(mast.querySelector('.cx-mast-body')?.hasAttribute('data-waves-rule')).toBe(true);
+    expect(mast.querySelector('[data-revealed="false"]')).toBeNull();
   });
 
   it('puts the line on the left and the side on the right, under one rule', () => {

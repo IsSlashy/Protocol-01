@@ -20,6 +20,7 @@ export default function WaitlistHero() {
   const t = useT();
   return (
     <ContentMast
+      waves="sides"
       overline={<>Styx Protocol &middot; {t("waitlist.navLabel")}</>}
       title={t("waitlist.heroTitle")}
       titleClassName="cx-waitlist-title"

@@ -447,6 +447,7 @@ function SDKDemoContent() {
   return (
     <StyxShell>
       <ContentMast
+        waves="corner"
         size="short"
         overline={t('sdkDemo.heroKicker')}
         title={t('sdkDemo.headerTitle')}
