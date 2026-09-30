@@ -1,5 +1,6 @@
 import type { Metadata } from "next";
 import StyxShell from "./_styx/StyxShell";
+import { styxDisplay } from "./_styx/fonts";
 import HomeSimple from "./_home/HomeSimple";
 
 /**
@@ -33,7 +34,8 @@ import HomeSimple from "./_home/HomeSimple";
  *
  * chrome defaults to true: StyxHeader and StyxFooter are the site chrome, and the
  * footer keeps the discreet /admin/waitlist entrance. `overlay` lets the header
- * rest clear on the landing's veil until the page scrolls.
+ * rest clear on the landing's veil until the page scrolls. `styxDisplay` is the
+ * serif with its optical-size axis, for the headline only (see fonts.ts).
  *
  * [2026-09-29] The description names what the landing now says in words: 1 SOL
  * notes, proofs checked on-chain, and the deployment's knowledge of the older
@@ -63,7 +65,7 @@ export const metadata: Metadata = {
 
 export default function Home() {
   return (
-    <StyxShell overlay>
+    <StyxShell overlay className={styxDisplay.variable}>
       <HomeSimple />
     </StyxShell>
   );

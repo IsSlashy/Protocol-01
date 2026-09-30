@@ -15,9 +15,10 @@ const FRAGMENT = /* glsl */ `#version 300 es
 precision mediump float;
 in vec2 vUv;
 uniform sampler2D uPicture;
+uniform float uAlpha;
 out vec4 outColor;
 void main() {
-  outColor = vec4(texture(uPicture, vUv).rgb, 1.0);
+  outColor = vec4(texture(uPicture, vUv).rgb, uAlpha);
 }
 `
 
@@ -27,12 +28,38 @@ void main() {
  */
 export function createScreen(gl: WebGL2RenderingContext) {
   const program = createProgram(gl, VERTEX, FRAGMENT)
-  const uniforms = uniformLocations(gl, program, ['uPicture'])
+  const uniforms = uniformLocations(gl, program, ['uPicture', 'uAlpha'])
   const filmed = createTexture(gl)
   const shown = createTexture(gl)
   const framebuffer = gl.createFramebuffer()
   let width = 0
   let height = 0
+  let hasPicture = false
+
+  /** Keeps a filtered picture for the next `draw`, without drawing it. */
+  function upload(pixels: ArrayBuffer, pictureWidth: number, pictureHeight: number) {
+    gl.bindTexture(gl.TEXTURE_2D, shown)
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, pictureWidth, pictureHeight, 0, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array(pixels))
+    hasPicture = true
+  }
+
+  /**
+   * Draws the last filtered picture over the whole canvas: opaque by default, or at `alpha` over what is already drawn
+   * (the note-state blur fading in or out, ../noteState.ts).
+   */
+  function draw(canvasWidth: number, canvasHeight: number, alpha = 1) {
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null)
+    gl.viewport(0, 0, canvasWidth, canvasHeight)
+    if (alpha >= 1) gl.blendFunc(gl.ONE, gl.ZERO)
+    else gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA)
+    gl.useProgram(program)
+    gl.activeTexture(gl.TEXTURE0)
+    gl.bindTexture(gl.TEXTURE_2D, shown)
+    gl.uniform1i(uniforms.uPicture, 0)
+    gl.uniform1f(uniforms.uAlpha, Math.min(1, Math.max(0, alpha)))
+    gl.bindVertexArray(null)
+    gl.drawArrays(gl.TRIANGLES, 0, 3)
+  }
 
   return {
     get width() {
@@ -63,16 +90,18 @@ export function createScreen(gl: WebGL2RenderingContext) {
     },
     /** Uploads a filtered picture and draws it over the whole canvas. */
     show(pixels: ArrayBuffer, pictureWidth: number, pictureHeight: number, canvasWidth: number, canvasHeight: number) {
-      gl.bindTexture(gl.TEXTURE_2D, shown)
-      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, pictureWidth, pictureHeight, 0, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array(pixels))
-      gl.bindFramebuffer(gl.FRAMEBUFFER, null)
-      gl.viewport(0, 0, canvasWidth, canvasHeight)
-      gl.blendFunc(gl.ONE, gl.ZERO)
-      gl.useProgram(program)
-      gl.activeTexture(gl.TEXTURE0)
-      gl.uniform1i(uniforms.uPicture, 0)
-      gl.bindVertexArray(null)
-      gl.drawArrays(gl.TRIANGLES, 0, 3)
+      upload(pixels, pictureWidth, pictureHeight)
+      draw(canvasWidth, canvasHeight)
+    },
+    upload,
+    draw,
+    /** Whether a filtered picture has been uploaded since the last `forget`. */
+    get hasPicture() {
+      return hasPicture
+    },
+    /** Drops the kept picture, so a filter opened again never shows a stale one. */
+    forget() {
+      hasPicture = false
     },
     dispose() {
       gl.deleteFramebuffer(framebuffer)

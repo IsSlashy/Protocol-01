@@ -6,12 +6,14 @@ const fr: Translations = {
     docs: 'Docs',
     roadmap: 'Feuille de route',
     explorer: 'Explorer',
-    live: 'Live',
     careers: 'Recrutement',
-    tryNow: 'Essayer',
     sdk: 'SDK',
+    connect: 'Se connecter',
     menu: 'Menu',
     close: 'Fermer',
+    language: 'Langue',
+    langEn: 'English',
+    langFr: 'Français',
   },
 
   // \u2500\u2500 Explorer \u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500
@@ -97,7 +99,8 @@ const fr: Translations = {
   },
   landing: {
     sceneLabel: 'Un passeur encapuchonné mène une barque à la perche sur un fleuve de lumière.',
-    openApp: 'Ouvrir l’app',
+    titleLine1: 'Paiements privés',
+    titleLine2: 'sur Solana',
     appIndex: 'App devnet',
     appTitle: 'L’app, sur devnet',
     howIndex: 'Fonctionnement',
@@ -1980,7 +1983,7 @@ const fr: Translations = {
       busyLabel: 'opération en cours',
     },
     steps: {
-      connect: 'Connecter',
+      connect: 'Se connecter',
       connectHint: 'votre portefeuille',
       sign: 'Signer',
       signHint: 'sans gas, sans transaction',

@@ -18,12 +18,13 @@ describe('SDKDemoPage -- Developer SDK playground and widget showcase', () => {
     // "Protocol" suffix in two nodes, labelled "Styx Protocol, home". The old
     // single "PROTOCOL 01" text node no longer exists anywhere in the tree.
     // Still scoped to the banner, because the footer repeats the wordmark.
+    // [2026-09-30] Spizz's bar sets the mark as "Styx" alone, in spaced mono
+    // capitals (styx.css); the link's name still carries "Protocol".
     it('displays the Styx Protocol brand link to homepage', () => {
       const header = screen.getByRole('banner');
       const brand = within(header).getByRole('link', { name: 'Styx Protocol, home' });
       expect(brand).toHaveAttribute('href', '/');
-      expect(within(brand).getByText('Styx')).toBeInTheDocument();
-      expect(within(brand).getByText('Protocol')).toBeInTheDocument();
+      expect(brand.textContent).toBe('Styx');
     });
 
     // "SDK Demo" is also a footer link (footer.sdkDemo), so this pins the <h1>.

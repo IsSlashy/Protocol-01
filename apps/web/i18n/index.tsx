@@ -15,8 +15,9 @@ import type { Translations } from "./en";
  * Two languages, chosen by location.
  *
  * French for visitors in France, Canada and Switzerland. English everywhere
- * else. There is no language switcher in the header: the site follows the
- * visitor rather than asking.
+ * else. The site follows the visitor rather than asking; since 2026-09-30 the
+ * header also carries a discreet EN / FR switch (app/_styx/StyxHeader.tsx),
+ * and a choice made there is the stored override below.
  *
  * Japanese was removed on 2026-08-11. The dictionary is not deleted from
  * history, it lives in the Protocol 01 identity archive under

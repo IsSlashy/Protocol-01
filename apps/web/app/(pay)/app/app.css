@@ -16,13 +16,13 @@
 
 /* ---- The chrome at rest ------------------------------------------------
    On the tool's page the only motion is the window's scene (and it holds
-   while the app works). The header's FOUNDER sweep and the live square rest:
+   while the app works). The header's FOUNDER sweep rests (the phone menu
+   lists it; the live square it rested with left the bar on 2026-09-30):
    together they cost a style recalc on every frame, about 30 ms of main-thread
    work a second at 1x on the dev server (CDP Performance.getMetrics,
    1440 x 900, 2026-09-30). Stopped, the sweep shows its gradient's first
    third, the plain foreground, so the word stays legible. */
-.styx-app-page .styx-header .styx-gleam-strong,
-.styx-app-page .styx-header-live .styx-dot {
+.styx-app-page .styx-header .styx-gleam-strong {
   animation: none;
 }
 

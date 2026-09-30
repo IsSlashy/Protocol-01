@@ -17,3 +17,20 @@ export const styxSerif = Newsreader({
   display: "swap",
   variable: "--styx-serif-font",
 });
+
+/**
+ * The same face with its optical-size axis, for the landing's headline only
+ * (app/page.tsx applies it there and nowhere else). Spizz loads Newsreader
+ * with opsz 6..72, so at 88 px his headline is drawn from the display cut;
+ * the file above has no such axis and draws every size from the 16 px cut,
+ * which set "Private payments" about 6% narrower than his (measured
+ * 2026-09-30 at 1440 x 900: 628 px against 666). Kept apart so no other
+ * page's serif changes and no other page downloads it.
+ */
+export const styxDisplay = Newsreader({
+  subsets: ["latin"],
+  style: ["normal"],
+  axes: ["opsz"],
+  display: "swap",
+  variable: "--styx-display-font",
+});

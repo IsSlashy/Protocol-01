@@ -3,6 +3,8 @@
 import { useEffect, useRef, useState, type CSSProperties } from "react";
 import { useT } from "@/i18n";
 import { isSceneHeld, onSceneHold } from "./scene/busy";
+import { createBlurMix, isNoteBlur, onNoteBlur } from "./scene/noteState";
+import { useNoteBlur } from "./scene/useNoteState";
 import type { NtscRequest } from "./scene/ntsc/pipe";
 import type { Ntsc } from "./scene/ntsc/start";
 import { mulberry32 } from "./scene/points";
@@ -39,10 +41,17 @@ import { coverColor } from "./veil/veil";
  * admission. The drawing uses no leaf number: an illustration must never read
  * as a record of which note funded which.
  *
+ * The grain is the note-state signal, as on the scene (scene/noteState.ts,
+ * founder 2026-09-30): the pool goes through ntsc-rs only while this page's
+ * wallet has a shield in flight or an unspent note, fading in and out over
+ * NOTE_BLUR_MS, and is drawn clear otherwise. Where the filter does not run (a
+ * phone, a lean device, a failed worker) a CSS blur and a still grain stand in
+ * for it (styx-scene.css, data-grain="css").
+ *
  * Cost: the pool's disc is filmed at 240 lines through the page's one NTSC
- * worker (shared with the scene), which starts only once the diagram is first
- * on screen; it animates only while on screen, holds while the app is busy,
- * and shows a still under reduced motion. DPR is capped at 2.
+ * worker (shared with the scene), which starts only while the signal is on and
+ * the diagram is on screen; it animates only while on screen, holds while the
+ * app is busy, and shows a still under reduced motion. DPR is capped at 2.
  */
 
 type Point = readonly [number, number];
@@ -204,6 +213,9 @@ export default function PoolDiagram() {
     return () => query.removeEventListener("change", read);
   }, []);
   const viewWidth = narrow ? NARROW_VIEW_WIDTH : VIEW_WIDTH;
+  const blurred = useNoteBlur();
+  /** Whether the note-state blur is drawn by ntsc-rs here, or by the CSS stand-in. */
+  const [grain, setGrain] = useState<"ntsc" | "css">("css");
   const svgRef = useRef<SVGSVGElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const noteRefs = useRef<(SVGRectElement | null)[]>([]);
@@ -232,9 +244,13 @@ export default function PoolDiagram() {
     const drops = createParticles(DROP_COUNT, DROP_REACH, DROP_WANDER, random);
     const notes = createParticles(NOTE_COUNT, NOTE_REACH, NOTE_WANDER, random);
     const reduced = window.matchMedia("(prefers-reduced-motion: reduce)");
-    /** The filter starts the first time the diagram is on screen, not at mount. */
+    if (budget.ntsc) setGrain("ntsc");
+    /** The filter opens only while the note-state signal is on and the diagram is on screen, and closes once faded out. */
     let ntsc: Ntsc | null = null;
-    let ntscAsked = !budget.ntsc;
+    let asking = false;
+    let wanted = isNoteBlur();
+    /** The filtered pool's share of the picture: it moves toward 1 only once a filtered pool is back. */
+    const blur = createBlurMix(false);
     let deposit = 0;
     let spend = -1;
     let time = 0;
@@ -252,24 +268,42 @@ export default function PoolDiagram() {
     let stillAt = 0;
 
     const filtering = () => ntsc !== null && !ntsc.pipe.failed;
+    const animating = () => !reduced.matches && visible && !held && document.visibilityState !== "hidden";
+    /** Whether the canvas is the filtered pool alone, put up only as filtered frames come back. */
+    const fullyFiltered = (now: number) => filtering() && hasShown && blur.target === 1 && !blur.moving(now);
 
     function askForFilter() {
-      if (ntscAsked) return;
-      ntscAsked = true;
+      if (ntsc || asking || !budget.ntsc || !wanted || !visible) return;
+      asking = true;
       import("./scene/ntsc/start")
         .then(({ startNtsc }) => {
-          if (disposed) return;
+          asking = false;
+          if (disposed || ntsc || !wanted) return;
           ntsc = startNtsc(
             showFiltered,
             () => {
               ntsc?.close();
+              setGrain("css");
               redraw();
             },
             budget.ntscFps,
           );
+          if (!ntsc) setGrain("css");
           redraw();
         })
-        .catch(() => {});
+        .catch(() => {
+          asking = false;
+          setGrain("css");
+        });
+    }
+
+    /** Closes the filter once the blur has faded out: from then on the pool is drawn straight. */
+    function closeFilter() {
+      ntsc?.close();
+      ntsc = null;
+      hasShown = false;
+      filmed = null;
+      stillPending = false;
     }
 
     /** The note farthest from the funded one right now, so the one that leaves is plainly not the one that came in. */
@@ -333,24 +367,39 @@ export default function PoolDiagram() {
       };
     }
 
-    /** Puts a frame up: the pool on the canvas (the filtered picture, if there is one) and the crisp layer on top. */
-    function present(state: Frame) {
+    /**
+     * Puts a frame up: the pool on the canvas (the filtered picture, or the clean pool with the filtered one laid over
+     * it at the blur's share while it fades) and the crisp layer on top.
+     */
+    function present(state: Frame, now = performance.now()) {
       if (!canvas || !ctx) return;
       current = state;
+      const goal = wanted && hasShown && filtering();
+      if (animating()) blur.aim(goal, now);
+      else blur.jump(goal);
+      const share = blur.at(now);
       ctx.setTransform(1, 0, 0, 1, 0, 0);
-      if (filtering() && hasShown) {
+      const drawFiltered = (alpha: number) => {
         const scale = canvas.width / BOX.width;
-        ctx.fillStyle = INK;
-        ctx.fillRect(0, 0, canvas.width, canvas.height);
+        ctx.globalAlpha = alpha;
         // The film is bottom-up, so it goes back the right way up: stretched softly, as a TV would show it.
         ctx.translate((DISC.left - BOX.left) * scale, (DISC.bottom - BOX.top) * scale);
         ctx.scale(1, -1);
         ctx.imageSmoothingEnabled = true;
         ctx.drawImage(shown, 0, 0, DISC_WIDTH * scale, DISC_HEIGHT * scale);
         ctx.setTransform(1, 0, 0, 1, 0, 0);
+        ctx.globalAlpha = 1;
+      };
+      if (filtering() && hasShown && share >= 1) {
+        ctx.fillStyle = INK;
+        ctx.fillRect(0, 0, canvas.width, canvas.height);
+        drawFiltered(1);
       } else {
         paintPool(ctx, state, BOX.left, BOX.top, canvas.width / BOX.width, false);
+        if (filtering() && hasShown && share > 0) drawFiltered(share);
       }
+      // Faded out with no note left: the filter closes.
+      if (!wanted && share === 0 && ntsc) closeFilter();
       noteRefs.current.forEach((rect, i) => {
         const note = state.notes[i];
         place(rect, [note.x, note.y], NOTE_SIZE, note.opacity * (1 - note.inside));
@@ -377,23 +426,27 @@ export default function PoolDiagram() {
       if (disposed || !filmed || !shownCtx) return;
       shownCtx.putImageData(new ImageData(new Uint8ClampedArray(pixels), width, height), 0, 0);
       hasShown = true;
-      present(filmed);
+      // While it fades the next frame lays this picture over the clean pool; filtered, or still, it goes up now.
+      const now = performance.now();
+      if (fullyFiltered(now) || !animating()) present(filmed, now);
       if (stillPending) render(stillAt);
     }
 
     /** One frame, at `at`: straight up, or filmed for the filter (a still skips its pacing, or waits its turn). */
     function render(at: number, now = performance.now(), still = true) {
       const state = frameAt(at);
-      if (!filtering() || !ntsc) return present(state);
-      if (!ntsc.pipe.wants(now, still)) {
+      if (!filtering() || !ntsc) return present(state, now);
+      const filtered = fullyFiltered(now);
+      if (ntsc.pipe.wants(now, still)) {
+        stillPending = false;
+        filmPool(state, now);
+      } else {
         stillPending ||= still;
         stillAt = at;
-        return;
+        if (filtered) return;
       }
-      stillPending = false;
-      filmPool(state, now);
-      // Until the first filtered picture comes back, the pool shows as it is.
-      if (!hasShown) present(state);
+      // Until the first filtered picture comes back, and while the blur fades, the pool is put up every frame.
+      if (!filtered || !hasShown) present(state, now);
     }
 
     function tick(now: number) {
@@ -424,7 +477,7 @@ export default function PoolDiagram() {
     function redraw() {
       if (disposed) return;
       if (reduced.matches) render(STILL);
-      else if (!visible || held) render(time);
+      else if (!animating()) render(time);
     }
 
     // Visible means some area on screen: an edge merely touching the viewport counts as "intersecting".
@@ -453,6 +506,14 @@ export default function PoolDiagram() {
       held = next;
       update();
     });
+    // The note-state signal: on, the filter opens (now, if the diagram is on screen) and the pool fades into it; off,
+    // it fades back to the clean pool and the filter closes. A still diagram is redrawn at once in the new state.
+    const releaseNotes = onNoteBlur((next) => {
+      if (disposed) return;
+      wanted = next;
+      if (next) askForFilter();
+      redraw();
+    });
     if (svgRef.current) observer.observe(svgRef.current);
     resize.observe(canvas);
     reduced.addEventListener("change", update);
@@ -466,6 +527,7 @@ export default function PoolDiagram() {
       observer.disconnect();
       resize.disconnect();
       releaseHold();
+      releaseNotes();
       reduced.removeEventListener("change", update);
       document.removeEventListener("visibilitychange", update);
       ntsc?.close();
@@ -475,9 +537,11 @@ export default function PoolDiagram() {
   const among = t("landing.poolAmong").split("\n");
 
   return (
-    <figure className="styx-pool">
+    <figure className="styx-pool" data-notes={blurred ? "blur" : "clear"} data-grain={grain}>
       <div className="styx-pool-art">
         <canvas ref={canvasRef} className="styx-pool-canvas" style={boxStyle(viewWidth)} aria-hidden="true" />
+        {/* The still grain of the CSS stand-in, over the pool's box only (styx-scene.css). */}
+        <span className="styx-pool-grain" style={boxStyle(viewWidth)} aria-hidden="true" />
         <svg
           ref={svgRef}
           viewBox={`${VIEW_LEFT} ${VIEW_TOP} ${viewWidth} ${VIEW_HEIGHT}`}

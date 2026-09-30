@@ -86,6 +86,7 @@ import ChainIdsReveal from "./ChainIdsReveal";
 import type { NoteTag as NoteTagValue } from "@/lib/privacy/pool/noteTag";
 import { truncate } from "./util";
 import { useT } from "@/i18n";
+import { useNoteState } from "@/app/_styx/scene/useNoteState";
 
 /** The live V4 SOL pools. Shielding snaps to one of these: a denominated pool
  *  cannot hold an arbitrary amount, and that is the whole point: every note in
@@ -1559,6 +1560,11 @@ export default function PoolPanel({
   // SOL of buffer rent and minutes of upload. Trust what we did over what we
   // read; the chain scan agrees on the following pass.
   const unspent = notes.filter((n) => !n.spent && !spentLocally.has(noteKey(n)));
+  // UI only, and read-only: the page's pictures go soft while a shield runs
+  // and while this wallet holds an unspent note, and clear again once the last
+  // one is spent (founder, 2026-09-30). It publishes two flags this panel
+  // already has and nothing reads back (app/_styx/scene/noteState.ts).
+  useNoteState("pool-panel", shielding, unspent.length > 0);
   // A note handed to somebody else is still spendable by this wallet, but it
   // is no longer THEIRS to plan around: it leaves the list and the balance,
   // and sits behind one link that says how many there are (2026-09-12).
