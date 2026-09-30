@@ -1,0 +1,41 @@
+[package]
+name = "p01-vjs"
+version = "0.1.0"
+description = "Protocol 01 v2: the value join-split AIR (SPEC-DELTA-V2-VALUE sections 3 to 5, with the monthly-envelope branch) on the compact-v2 proof, profiles V48 and V36"
+edition.workspace = true
+license-file.workspace = true
+publish.workspace = true
+rust-version = "1.88"
+
+[lib]
+path = "src/lib.rs"
+
+[features]
+default = ["sha2"]
+sha2 = ["p01-compact-v2/sha2"]
+# The prover half of the AIR (`AirProver`), the witness builder and the
+# native reference of the relation that builds it.
+prover = ["p01-compact-v2/prover"]
+# Symbolic evaluation of the constraints (the value template's SMT-LIB and
+# text emitters, the exhaustive enumeration). Tests and tools only.
+std = []
+
+[[example]]
+name = "vjs_timing"
+path = "examples/vjs_timing.rs"
+required-features = ["prover", "std"]
+
+[[example]]
+name = "vjs_emit"
+path = "examples/vjs_emit.rs"
+required-features = ["std"]
+
+[dependencies]
+p01-ext3 = { path = "../ext3" }
+p01-poseidon2 = { path = "../poseidon2" }
+p01-compact-v2 = { path = "../compact-v2", default-features = false }
+p01-transcript-v2 = { path = "../transcript", default-features = false }
+
+[dev-dependencies]
+p01-compact-v2 = { path = "../compact-v2", features = ["test-air"] }
+p01-transcript-v2 = { path = "../transcript" }
