@@ -7,10 +7,15 @@ import type { ReactNode } from "react";
  *
  * It deliberately adds no chrome: page.tsx supplies its own frame through
  * StyxShell chrome={false}.
+ *
+ * Discreet: an internal tool asks search engines not to index it or follow
+ * its links (a request to crawlers, not access control; the key check in
+ * the /api/waitlist routes is the access control).
  */
 export const metadata: Metadata = {
   title: "Waitlist admin · Styx Protocol",
   description: "Internal waitlist dashboard.",
+  robots: { index: false, follow: false },
 };
 
 export default function WaitlistAdminLayout({

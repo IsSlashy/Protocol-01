@@ -1,0 +1,524 @@
+/* ===========================================================================
+   THE SCENE, THE VEIL, THE POOL: the pieces of Spizz's front end (styx-fe) in
+   the Styx system. Loaded with styx.css by StyxShell; every colour is a token
+   of styx.css.
+
+   Layers, wherever a scene is drawn: the scene (z 0), the veil (z 1), the
+   words (z 2). The veil is paper; what it leaves open is ink.
+   =========================================================================== */
+
+/* ---- The scene (StyxScene) -------------------------------------------- */
+
+/* Fills the positioned box it sits in (the landing's stage, or any other), and
+   is its own size container, so the poster's box below reads its size. */
+.styx-scene {
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  overflow: hidden;
+  container-type: size;
+  background: var(--styx-ink);
+}
+
+/* The still, in the box the live figure will occupy, so the first paint is the
+   ferryman where he will be. The scene's layout (scene/layout.ts) puts the
+   square clip 70% of the scene tall (or 1.1486 x its width, whichever is less,
+   so a portrait phone keeps the boat inside 85% of its width), centred, with
+   its waterline (0.68 down the clip) 76% down the scene; the unit test
+   "puts the poster where the live clip will be" holds the two together. The
+   clip's black is dropped by `screen`, as the shader drops it by luma. */
+.styx-scene-poster {
+  --styx-frame: min(70cqh, 114.86cqw);
+  position: absolute;
+  left: calc(50cqw - var(--styx-frame) / 2);
+  top: calc(76cqh - 0.68 * var(--styx-frame));
+  width: var(--styx-frame);
+  height: var(--styx-frame);
+  max-width: none;
+  object-fit: contain;
+  mix-blend-mode: screen;
+  transition: opacity 0.7s ease;
+}
+
+.styx-scene-canvas {
+  position: absolute;
+  inset: 0;
+  display: block;
+  width: 100%;
+  height: 100%;
+  opacity: 0;
+  transition: opacity 0.7s ease;
+}
+
+.styx-scene[data-mode="live"] .styx-scene-canvas {
+  opacity: 1;
+}
+
+.styx-scene[data-mode="live"] .styx-scene-poster {
+  opacity: 0;
+}
+
+/* ---- The veil (StyxVeil) ---------------------------------------------- */
+
+.styx-veil {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  display: block;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+}
+
+/* ---- An edge between paper and ink (StyxVeilEdge) ---------------------- */
+
+.styx-edge {
+  position: relative;
+  z-index: 1;
+  /* One pixel over the block above, so a block ending between device pixels
+     can never leave a hairline of the ground behind showing at the seam. */
+  margin-top: -1px;
+  height: calc(var(--styx-edge-rows, 8) * var(--styx-cell));
+  /* Before the cells are drawn: the same step, paper above and ink below. */
+  background: linear-gradient(
+    to bottom,
+    var(--styx-veil-deep) 0,
+    var(--styx-veil-deep) calc(var(--styx-edge-solid, 3) * var(--styx-cell)),
+    var(--styx-veil-edge) calc(var(--styx-edge-solid, 3) * var(--styx-cell)),
+    var(--styx-veil-edge) calc(100% - var(--styx-cell)),
+    var(--styx-ink) calc(100% - var(--styx-cell))
+  );
+}
+
+.styx-edge[data-into="paper"] {
+  background: linear-gradient(
+    to top,
+    var(--styx-veil-deep) 0,
+    var(--styx-veil-deep) calc(var(--styx-edge-solid, 3) * var(--styx-cell)),
+    var(--styx-veil-edge) calc(var(--styx-edge-solid, 3) * var(--styx-cell)),
+    var(--styx-veil-edge) calc(100% - var(--styx-cell)),
+    var(--styx-ink) calc(100% - var(--styx-cell))
+  );
+}
+
+.styx-edge-canvas {
+  position: absolute;
+  inset: 0;
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+/* ---- The landing (/) ---------------------------------------------------
+   The first screen is the scene, with the veil covering it where the words
+   sit and clearing where the ferryman is. The veil runs on below it as the
+   floor (--styx-landing-floor, 6 rows of 32 px cells or 8 of 24 px), closing
+   over the scene and fading into the paper page. Until the veil is drawn the
+   whole hero is paper with the words on it: nothing is unreadable before a
+   script runs. */
+
+.styx-landing {
+  --styx-landing-floor: 192px;
+  /* The first screen's height, as .styx-landing-stage sets it. */
+  --styx-stage-h: clamp(34rem, 100svh, 100rem);
+  position: relative;
+  isolation: isolate;
+  margin-top: -4rem;
+  padding-bottom: var(--styx-landing-floor);
+  background: var(--styx-paper);
+}
+
+.styx-landing[data-veil="drawn"] {
+  background: var(--styx-ink);
+}
+
+.styx-landing[data-veil="paper"] .styx-scene {
+  visibility: hidden;
+}
+
+.styx-landing-stage {
+  position: relative;
+  height: 100vh;
+  height: 100svh;
+  min-height: 34rem;
+  max-height: 100rem;
+}
+
+.styx-landing-head,
+.styx-landing-aside {
+  position: absolute;
+  z-index: 2;
+}
+
+/* The headline sits in the cover's wide top-left field, on the header's own
+   left edge, and always ABOVE the ferryman: its size follows the screen's
+   height as well as its width, so on a short screen (1440 x 800) its second
+   line still ends over his head instead of under the cover's edge. The text's
+   own cells are always covered, even inside the boat's clearing
+   (app/_styx/veil/veil.ts), so whatever the words overlap is hidden. */
+.styx-landing-head {
+  top: calc(4rem + clamp(0.75rem, 3svh, 3rem));
+  left: max(clamp(1.25rem, 5vw, 3rem), calc((100% - 76rem) / 2 + clamp(1.25rem, 5vw, 3rem)));
+  right: clamp(1.25rem, 5vw, 3rem);
+}
+
+.styx-landing-head .styx-h1 {
+  margin: 1.1rem 0 0;
+  /* Two lines in both locales ("Send, receive, / shield, subscribe.",
+     "Envoyer, recevoir, / blinder, s'abonner."), balanced. */
+  max-width: 19ch;
+  font-weight: 350;
+  font-size: clamp(2.7rem, min(6.4vw, 8svh), 5.6rem);
+  line-height: 1.01;
+  letter-spacing: -0.02em;
+}
+
+.styx-landing-head .styx-overline {
+  color: var(--styx-muted);
+}
+
+/* The line and the two ways in sit in the smaller field at the bottom right,
+   above the floor, BESIDE the boat and never over it (Spizz keeps the whole
+   boat in its window). Its left edge is where the veil's clearing around the
+   boat ends, plus a cell: the scene frames the clip 70% of the stage tall and
+   centred (scene/layout.ts, styx-scene.css .styx-scene-poster), the boat
+   reaches 0.38 of that frame right of centre, and the clearing adds 3% of the
+   width (StyxVeil, CLEARING_MARGIN). So: 50% + 0.38 x 0.7 H + 3%. It holds on
+   a screen at least 29:20 and 1140 px wide, where that leaves the line about
+   18rem or more; otherwise the line follows the scene. */
+.styx-landing-aside {
+  left: calc(53% + 0.266 * var(--styx-stage-h) + var(--styx-cell) + 0.5rem);
+  right: clamp(1.25rem, 3vw, 3rem);
+  bottom: calc(var(--styx-landing-floor) + clamp(2rem, 6svh, 4.5rem));
+  max-width: 25rem;
+}
+
+.styx-landing-lede {
+  margin: 0 0 1.25rem;
+  font-family: var(--styx-serif);
+  font-size: 1.0625rem;
+  line-height: 1.5;
+  color: var(--styx-fg);
+}
+
+@media (max-width: 859px) {
+  .styx-landing {
+    --styx-landing-floor: 96px;
+  }
+
+  .styx-landing-stage {
+    height: 86vh;
+    height: 86svh;
+    min-height: 30rem;
+  }
+
+  .styx-landing-head {
+    top: calc(4rem + 2svh);
+  }
+}
+
+/* On a phone, or a screen too square or too narrow for the boat and the line
+   to sit side by side (a 4:3 tablet, a small laptop window), the line follows
+   the scene, on the floor's paper, instead of covering the river. */
+@media (max-width: 1139px), (max-aspect-ratio: 29/20) {
+  .styx-landing-aside {
+    position: relative;
+    left: auto;
+    right: auto;
+    bottom: auto;
+    max-width: none;
+    padding: 1.5rem max(clamp(1.25rem, 5vw, 3rem), calc((100% - 76rem) / 2 + clamp(1.25rem, 5vw, 3rem))) 0;
+  }
+
+  .styx-landing-lede {
+    max-width: 38rem;
+  }
+}
+
+/* The app, on the paper. PayApp carries its own width (max-w-md, lg:max-w-5xl);
+   the band gives it room, a head, and the one amber line under it. */
+.styx-landing-app {
+  position: relative;
+  padding-block: clamp(1rem, 3vw, 2.5rem) clamp(4rem, 9vw, 7rem);
+}
+
+.styx-landing-app-head {
+  max-width: 64rem;
+  margin: 0 auto clamp(1.75rem, 4vw, 2.75rem);
+}
+
+.styx-landing-app-head .styx-h2 {
+  margin-top: 0.8rem;
+}
+
+.styx-landing-app-warn {
+  max-width: 64rem;
+  margin-inline: auto;
+  margin-top: 1.5rem;
+}
+
+/* How it works: the points on the left, the pool on the right. */
+.styx-landing-how {
+  position: relative;
+  border-top: 1px solid var(--styx-rule);
+  padding-block: clamp(4rem, 9vw, 7.5rem) clamp(4.5rem, 10vw, 8rem);
+}
+
+.styx-landing-how-inner {
+  display: grid;
+  gap: clamp(3rem, 7vw, 6rem);
+  align-items: start;
+}
+
+@media (min-width: 900px) {
+  .styx-landing-how-inner {
+    grid-template-columns: minmax(0, 1.4fr) minmax(16rem, 1fr);
+  }
+}
+
+.styx-landing-how-title {
+  margin: 1rem 0 clamp(2.5rem, 7vw, 4.5rem);
+  font-size: clamp(2.1rem, 4.2vw, 3.4rem);
+}
+
+.styx-landing-points {
+  display: grid;
+  gap: clamp(2.25rem, 6vw, 4rem);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.styx-landing-point-n {
+  display: block;
+  margin-bottom: 0.8rem;
+  font-family: var(--styx-mono);
+  font-size: 0.8125rem;
+  font-weight: 500;
+  letter-spacing: 0.04em;
+  color: var(--styx-faint);
+}
+
+.styx-landing-exchange {
+  margin-top: clamp(2.5rem, 6vw, 4rem);
+  max-width: 40rem;
+}
+
+/* Three doors out: ink cards on the paper, each one a link as a whole. */
+.styx-landing-doors {
+  padding-block: 0 clamp(4rem, 9vw, 6.5rem);
+}
+
+.styx-doors {
+  display: grid;
+  gap: 1rem;
+}
+
+@media (min-width: 860px) {
+  .styx-doors {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+
+.styx .styx-door {
+  display: grid;
+  align-content: start;
+  gap: 0.9rem;
+}
+
+.styx-door-title {
+  font-family: var(--styx-mono);
+  font-size: 0.8125rem;
+  font-weight: 500;
+  letter-spacing: 0.24em;
+  text-transform: uppercase;
+  color: var(--styx-paper);
+}
+
+.styx-door-line {
+  max-width: 34ch;
+  font-family: var(--styx-serif);
+  font-size: 1.125rem;
+  line-height: 1.45;
+  color: rgba(234, 231, 223, 0.82);
+}
+
+.styx-door::after {
+  content: "";
+  width: 0.45rem;
+  height: 0.45rem;
+  margin-top: 0.4rem;
+  background: var(--styx-cyan);
+  opacity: 0;
+  transition: opacity 0.2s ease;
+}
+
+.styx-door:hover::after,
+.styx-door:focus-visible::after {
+  opacity: 1;
+}
+
+/* ---- The pool diagram (PoolDiagram) ------------------------------------
+   480 units wide, so at full size its 30-unit cells sit close to the hero's
+   32 px ones. */
+
+.styx-pool {
+  position: relative;
+  align-self: center;
+  justify-self: center;
+  width: 100%;
+  max-width: 32rem;
+  margin: 0;
+}
+
+.styx-pool-art {
+  position: relative;
+}
+
+/* The SVG sits over the canvas the pool is painted on; its ring hides the
+   canvas's corners. */
+.styx-pool svg {
+  position: relative;
+  z-index: 1;
+  display: block;
+  width: 100%;
+  height: auto;
+  overflow: visible;
+}
+
+.styx-pool-canvas {
+  position: absolute;
+  z-index: 0;
+  display: block;
+}
+
+.styx-pool text {
+  font-family: var(--styx-mono);
+  text-anchor: middle;
+  fill: var(--styx-fg);
+}
+
+/* The boxes: ink like the channels they open onto, so each reads as one piece
+   with its channel. */
+.styx-pool-box {
+  fill: var(--styx-ink);
+  stroke: var(--styx-ink);
+  stroke-width: 1;
+}
+
+.styx-pool-water {
+  fill: var(--styx-ink);
+}
+
+.styx-pool-marker,
+.styx-pool-marker-edge,
+.styx-pool-marker-spent {
+  fill: none;
+}
+
+.styx-pool-marker {
+  stroke: #fff;
+  stroke-width: 1.5;
+}
+
+.styx-pool-marker-edge {
+  stroke: var(--styx-ink);
+  stroke-width: 3;
+}
+
+.styx-pool-marker-spent {
+  stroke: #fff;
+  stroke-width: 1;
+}
+
+.styx-pool .styx-pool-box-title {
+  font-size: 15px;
+  font-weight: 500;
+  letter-spacing: 0.06em;
+  fill: var(--styx-paper);
+}
+
+.styx-pool .styx-pool-box-note {
+  font-size: 10.5px;
+  fill: rgba(234, 231, 223, 0.74);
+}
+
+/* Beside the pool, on the cover's paper, so in full ink. */
+.styx-pool .styx-pool-caption {
+  font-size: 10.5px;
+  text-anchor: start;
+  fill: var(--styx-fg);
+}
+
+/* On a phone, the crowd's caption under the drawing instead of beside it. */
+.styx-pool-among {
+  margin: 0.9rem 0 0;
+  font-family: var(--styx-mono);
+  font-size: 0.75rem;
+  line-height: 1.5;
+  color: var(--styx-muted);
+}
+
+/* What the drawing cannot show, in amber, under it. */
+.styx-pool-issuer {
+  margin: 1.25rem 0 0;
+  padding-left: 0.9rem;
+  border-left: 3px solid var(--styx-warn-line);
+  font-size: 0.875rem;
+  line-height: 1.6;
+  color: var(--styx-fg);
+}
+
+.styx-pool-issuer-tag {
+  display: block;
+  margin-bottom: 0.3rem;
+  font-family: var(--styx-mono);
+  font-size: 0.625rem;
+  letter-spacing: 0.18em;
+  text-transform: uppercase;
+  color: var(--styx-warn);
+}
+
+@media (max-width: 899px) {
+  .styx-pool {
+    max-width: 26.7rem;
+  }
+}
+
+/* ---- The calm ground (StyxCalmGround, /app) ----------------------------
+   Fixed, full viewport, behind everything; the page's paper blocks sit on it.
+   The still is in the HTML; the canvas fades in over it once drawn. */
+
+.styx-calm {
+  position: fixed;
+  inset: 0;
+  z-index: -1;
+  pointer-events: none;
+  background: var(--styx-ink);
+}
+
+.styx-calm-still,
+.styx-calm-canvas {
+  position: absolute;
+  inset: 0;
+  display: block;
+  width: 100%;
+  height: 100%;
+  max-width: none;
+  object-fit: cover;
+}
+
+.styx-calm-canvas {
+  opacity: 0;
+  transition: opacity 0.8s ease;
+}
+
+.styx-calm[data-live="true"] .styx-calm-canvas {
+  opacity: 1;
+}
+
+/* The shell paints its paper itself; on a page that carries the calm ground,
+   that paint would sit on top of the negative-z fixed layer and hide it. */
+.styx:has(.styx-calm) {
+  background: transparent;
+}

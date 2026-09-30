@@ -23,12 +23,15 @@ import SDKDemoPage from '@/app/sdk-demo/page';
 // "Developer CANNOT pause, resume or modify!"). This suite pins that none of
 // those guarantees is printed any more.
 
-describe('SDKDemoPage -- Stream SDK tab makes no pause/modify guarantee the program breaks', () => {
+// [2026-09-30] The tab is "Subscriptions" now (it was "Stream SDK"; the stream
+// programs were closed and deleted on 2026-09-23). The panel under test is the
+// same one, and so are the guarantees it must not print.
+describe('SDKDemoPage -- Subscriptions tab makes no pause/modify guarantee the program breaks', () => {
   beforeEach(async () => {
     delete (window as unknown as Record<string, unknown>).protocol01;
     render(<SDKDemoPage />);
     const user = userEvent.setup();
-    await user.click(screen.getByRole('button', { name: 'Stream SDK' }));
+    await user.click(screen.getByRole('button', { name: 'Subscriptions' }));
     // The panel under test is on this tab; make sure we are on it.
     expect(screen.getByText('What the program does and does not allow')).toBeInTheDocument();
   });
@@ -55,6 +58,17 @@ describe('SDKDemoPage -- Stream SDK tab makes no pause/modify guarantee the prog
     expect(screen.getByText('What YOU can do')).toBeInTheDocument();
     expect(screen.getByText('What developers CANNOT do')).toBeInTheDocument();
     expect(screen.getByText('Raise your price after you subscribe')).toBeInTheDocument();
+  });
+
+  // [2026-09-30, claims survey H7 and H8] Where the tab says what the vault
+  // fixes, it says what can still move it: the upgradeable program (one
+  // operator key, docs/CLAIMS.md K33) and the replayable proof (K103).
+  it('names the upgrade key and the replay next to what the vault fixes', () => {
+    const text = document.body.textContent ?? '';
+    expect(text).toMatch(/one operator key can upgrade the program/i);
+    expect(text).toMatch(/copied pause or resume proof can be replayed by another key/i);
+    expect(text).not.toMatch(/impossible to modify without your consent/i);
+    expect(text).not.toMatch(/Netflix|Spotify/);
   });
 });
 

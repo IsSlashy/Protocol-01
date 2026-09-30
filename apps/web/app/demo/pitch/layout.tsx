@@ -10,7 +10,7 @@ import type { ReactNode } from "react";
 export const metadata: Metadata = {
   title: "Styx Protocol · Pitch",
   description:
-    "The Styx Protocol deck. Private payments on Solana: a shielded pool, hash-based STARK proofs, hybrid post-quantum stealth addresses. Devnet, and not audited.",
+    "The Styx Protocol deck. Private payments on Solana: a shielded pool, hash-based STARK proofs, hybrid X25519 + ML-KEM-768 stealth addresses keyed from an Ed25519 wallet. Devnet, not externally audited.",
 };
 
 export default function PitchLayout({ children }: { children: ReactNode }) {

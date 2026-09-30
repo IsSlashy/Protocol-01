@@ -61,3 +61,10 @@
   height: auto;
   background: var(--styx-ink);
 }
+
+/* Le titre est une phrase entière : un peu plus large et un peu plus petit
+   que la ligne d'affichage d'une page, pour tenir en quatre lignes. */
+h1.heroTitle {
+  max-width: 22ch;
+  font-size: clamp(2.4rem, 5.2vw, 4.6rem);
+}

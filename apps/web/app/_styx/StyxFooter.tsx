@@ -2,120 +2,133 @@
 
 import { ScanEye } from "lucide-react";
 import { useT } from "@/i18n";
+import StyxVeilEdge from "./StyxVeilEdge";
 
 /**
- * StyxFooter — the shared footer, in the Styx voice.
+ * StyxFooter: the shared footer, in the veil's language (2026-09-29).
  *
- * A restyle of components/Footer.tsx with the same destinations. What matters
- * to keep, and is kept:
+ * The page breaks up into ink along an edge of the veil's cells (Spizz's
+ * footer edge), and the footer sits on that ink: the protocol in brief, where
+ * everything else lives, and the fine print. What is kept, and why:
  *
- *  - the legal row: /privacy, /terms, /licenses
+ *  - the legal row: /privacy, /terms, /licenses;
  *  - **the discreet ScanEye link to /admin/waitlist**. That is the founder's
  *    own way into the waitlist dashboard. It looks like decoration and is not:
- *    drop it and the only entrance to the admin page is typing the URL.
- *  - the same i18n keys, so the three locales keep their footer copy
- *  - Discord and X, the two live socials
+ *    drop it and the only entrance to the admin page is typing the URL;
+ *  - Discord and X, the two live socials, and no GitHub link while access
+ *    runs through the waitlist (the entry below stays commented out, so
+ *    restoring it at launch is one line);
+ *  - no second `<nav>`: the columns are lists under a heading, because the home
+ *    page test counts exactly one navigation landmark (the header's).
  *
- * Deliberately dropped: the glitching Japanese easter egg and the cyan radial
- * glow rising from the base. Both are pure Protocol 01 signature — the easter
- * egg runs two intervals and a per-frame character scrambler on every page, and
- * the glow is exactly the kind of thing direction A rules out. The old footer
- * is preserved intact in the identity archive.
- *
- * GitHub stays commented out, matching the old footer's WAITLIST MODE note, so
- * restoring it at launch is one line in both files rather than a hunt.
+ * The copy, rewritten on 2026-09-29 from the claims survey of the redesign:
+ *  - the brand line names the stealth primitives instead of "post-quantum
+ *    stealth addresses" (their keys come from the Ed25519 wallet key);
+ *  - the caveat says what devnet means and that no external audit exists
+ *    ("Not audited" was wrong in the other direction: an internal audit ran);
+ *  - the copyright names its holder, Volta Team, as /LICENSE does;
+ *  - the extension is labelled paused, as it is;
+ *  - every heading and label is a dictionary key (2026-09-30: the French
+ *    footer still printed PROTOCOL, DEVELOPERS, Devnet app, Careers...).
  */
 const SECTIONS: {
-  title: string;
-  /* `labelKey`, when set, is an i18n key and wins over `label` (the English
-     fallback). Only the white paper link uses it so far. */
-  links: { label: string; labelKey?: string; href: string; external?: boolean }[];
+  /** An i18n key: the column headings were English in both locales until 2026-09-30. */
+  titleKey: string;
+  /* Every label is a dictionary key. */
+  links: { labelKey: string; href: string }[];
 }[] = [
   {
-    title: "Protocol",
+    titleKey: "footer.colProtocol",
     links: [
-      { label: "White paper", labelKey: "footer.whitepaper", href: "/whitepaper" },
-      { label: "Devnet app", href: "/app" },
-      { label: "Explorer", href: "/explorer" },
-      { label: "Roadmap", href: "/roadmap" },
-      { label: "Updates", href: "/updates" },
+      { labelKey: "footer.whitepaper", href: "/whitepaper" },
+      { labelKey: "footer.devnetApp", href: "/app" },
+      { labelKey: "footer.explorer", href: "/explorer" },
+      { labelKey: "footer.roadmap", href: "/roadmap" },
+      { labelKey: "footer.updates", href: "/updates" },
     ],
   },
   {
-    title: "Developers",
+    titleKey: "footer.colDevelopers",
     links: [
-      { label: "Documentation", href: "/docs" },
-      { label: "SDK demo", href: "/sdk-demo" },
-      { label: "Extension", href: "/extension" },
-      // WAITLIST MODE: GitHub de-emphasized while access runs through the
-      // waitlist, restore at launch:
-      // { label: "GitHub", href: "https://github.com/IsSlashy/Protocol-01-releases", external: true },
+      { labelKey: "footer.documentation", href: "/docs" },
+      { labelKey: "footer.sdkDemo", href: "/sdk-demo" },
+      { labelKey: "footer.extensionPaused", href: "/extension" },
     ],
   },
   {
-    title: "Project",
+    titleKey: "footer.colProject",
     links: [
-      { label: "Founder", href: "/founder" },
-      { label: "Careers", href: "/careers" },
-      { label: "Waitlist", href: "/waitlist" },
-      { label: "Discord", href: "https://discord.gg/EfqnVmb2dV", external: true },
-      { label: "X", href: "https://x.com/Styx_PQ", external: true },
+      { labelKey: "footer.founder", href: "/founder" },
+      { labelKey: "footer.careers", href: "/careers" },
+      { labelKey: "footer.waitlist", href: "/waitlist" },
     ],
   },
 ];
 
+/** The two live socials, at the foot of the last column: names, not words, so
+    the same in both locales. They open in a new tab. */
+const SOCIALS = [
+  { label: "Discord", href: "https://discord.gg/EfqnVmb2dV" },
+  { label: "X", href: "https://x.com/Styx_PQ" },
+  // WAITLIST MODE: GitHub de-emphasized while access runs through the
+  // waitlist, restore at launch:
+  // { label: "GitHub", href: "https://github.com/IsSlashy/Protocol-01-releases" },
+];
+
+/** The first year of the copyright notice in /LICENSE ("Copyright (c) 2025-2026 Volta Team"). */
+const FIRST_YEAR = 2025;
+
 export default function StyxFooter() {
   const t = useT();
+  const year = new Date().getFullYear();
 
   return (
-    <footer className="styx-footer">
-      <div className="styx-container">
+    <footer className="styx-footer styx-ink">
+      <StyxVeilEdge into="ink" />
+      <div className="styx-container styx-footer-body">
         <div className="styx-footer-grid">
           <div className="styx-footer-brand">
             <span className="styx-wordmark">
               <span className="styx-wordmark-name">Styx</span>
               <span className="styx-wordmark-suffix">Protocol</span>
             </span>
-            <p className="styx-footer-brand-line">
-              Private payments on Solana. Shielded pool, hash-based STARK
-              proofs, hybrid post-quantum stealth addresses. Formerly
-              Protocol 01.
-            </p>
+            <p className="styx-footer-brand-line">{t("footer.brandLine")}</p>
           </div>
 
-          {SECTIONS.map((section) => (
-            <div key={section.title}>
-              <p className="styx-footer-col-title">{section.title}</p>
+          {SECTIONS.map((section, index) => (
+            <div key={section.titleKey}>
+              <p className="styx-footer-col-title">{t(section.titleKey)}</p>
               <ul className="styx-footer-links">
                 {section.links.map((link) => (
-                  <li key={link.href + link.label}>
-                    <a
-                      className="styx-footer-link"
-                      href={link.href}
-                      {...(link.external
-                        ? { target: "_blank", rel: "noopener noreferrer" }
-                        : {})}
-                    >
-                      {link.labelKey ? t(link.labelKey) : link.label}
+                  <li key={link.href}>
+                    <a className="styx-footer-link" href={link.href}>
+                      {t(link.labelKey)}
                     </a>
                   </li>
                 ))}
+                {/* The socials close the last column, as they always have. */}
+                {index === SECTIONS.length - 1
+                  ? SOCIALS.map((social) => (
+                      <li key={social.href}>
+                        <a
+                          className="styx-footer-link"
+                          href={social.href}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                        >
+                          {social.label}
+                        </a>
+                      </li>
+                    ))
+                  : null}
               </ul>
             </div>
           ))}
         </div>
 
         <div className="styx-footer-legal">
-          <span>
-            Devnet software. Not audited. Use funds you can afford to lose.
-          </span>
-          <span
-            style={{
-              display: "inline-flex",
-              alignItems: "center",
-              gap: "1.25rem",
-            }}
-          >
+          <span className="styx-footer-caveat">{t("footer.caveat")}</span>
+          <span className="styx-footer-fine">
             <a className="styx-footer-link" href="/privacy">
               {t("footer.privacy")}
             </a>
@@ -136,7 +149,9 @@ export default function StyxFooter() {
             >
               <ScanEye size={13} aria-hidden />
             </a>
-            <span>&copy; {new Date().getFullYear()} Styx Protocol</span>
+            <span>
+              &copy; {FIRST_YEAR}-{year} Volta Team
+            </span>
           </span>
         </div>
       </div>

@@ -1,127 +1,66 @@
 "use client";
 
 /**
- * /sdk-demo, the developer playground, ported to the Styx design system.
+ * /sdk-demo, the developer playground, in the language of the front end Spizz
+ * made for Styx (styx-fe, src/sdk), 2026-09-30: the masthead on paper, with no
+ * scene, as Spizz's, the install line and its chips, the tabs in a bar that
+ * holds under the header (the open one filled in ink), each tab's panel with
+ * its mono eyebrow, ruled boxes, steps drawn as ink blocks joined like the
+ * pool diagram's channels, code on ink.
  *
- * WHAT THIS PORT DID AND DID NOT TOUCH
- *
- * Presentation only. Every fetch, every hook, every guard and every frozen
- * literal below is the original code:
+ * WHAT THIS PAGE DOES NOT TOUCH (logic, byte for byte from the page before):
  *
  *  - the page-local P01WalletProvider (NOT the global wallet provider) and the
- *    exported useP01Wallet, both consumed by four sections in this file
+ *    exported useP01Wallet, both consumed by the sections in this file
  *  - the late-injection wallet detection (immediate check + 100/500/1000/2000ms
  *    re-checks + the FROZEN "protocol01#initialized" event)
  *  - the trusted-only eager reconnect, which is what restores the
  *    "already subscribed" button state on reload
  *  - the direct calls to https://api.devnet.solana.com (the balance read,
  *    requestAirdrop, the post-airdrop refresh) and the real 0.001 SOL devnet
- *    self-transfer signed through window.protocol01. The balance read is no
- *    longer a 10 s poll, and no longer follows the silent reconnect: see
- *    "THE WALLET IS NAMED ON A PRESS" in DevnetSection.
- *  - GET /api/whitelist?wallet=… , POST /api/whitelist (three fields only:
- *    wallet, email, projectName. Website and description are deliberately NOT
- *    posted to the API) and the NEXT_PUBLIC_DISCORD_WEBHOOK mirror
+ *    self-transfer signed through window.protocol01. The balance is read on a
+ *    press only: see "THE WALLET IS NAMED ON A PRESS" in DevnetSection.
+ *  - GET /api/whitelist (wallet in a header), POST /api/whitelist (three
+ *    fields only: wallet, email, projectName) and the NEXT_PUBLIC_DISCORD_WEBHOOK
+ *    mirror
  *  - the 'SUCCESS: ' / 'ERROR: ' prefixes on airdropStatus and paymentStatus:
- *    those strings are control flow, not copy. Rename one and every success
- *    renders as an error.
+ *    those strings are control flow, not copy
  *  - P01_TREASURY, `Protocol 01 - <tier>` (the subscribe payload merchantName
- *    AND the already-subscribed matcher read the same literal, so it stays
- *    Protocol 01), intervalToSeconds, PRIVACY_PRESET / PRIVACY_OFF, and the
- *    0.01 SOL demo amount
+ *    AND the already-subscribed matcher read the same literal),
+ *    intervalToSeconds, PRIVACY_PRESET / PRIVACY_OFF, and the 0.01 SOL demo
+ *    amount
+ *  - the section ids of the access form (#sdk-access-*)
  *
- * Gone: the THEME object, every p01-* Tailwind class, framer-motion, the
- * rounded pills, the pink, the icon-in-a-rounded-box section headers and the
- * gradient arrows. Colour, type and spacing now come from app/_styx/styx.css.
+ * WHAT CHANGED BESIDES THE LOOK (the redesign's claims survey, H1 to H11):
  *
- * COPY FIXED HERE (the hardcoded strings this file owns):
- *  - the stealth sample no longer claims unlinkability, and names the sanctioned
- *    hybrid X25519 + ML-KEM-768 (FIPS 203)
- *  - the zkSPL sample says out loud that the withdrawal republishes the deposit
- *    commitment, so deposit and withdrawal are still pairable today
- *  - the WOTS+ comment no longer says "quantum-resistant" without qualification:
- *    transaction signatures stay Ed25519 and classical
- *  - network: "mainnet" flipped to "devnet" in both samples. There is no mainnet
- *    deployment.
- *  - "14 Anchor Programs" dropped (unverifiable count)
- *  - the demo subscription cards no longer wear Netflix / Spotify / ChatGPT /
- *    Adobe names with invented totals, and no longer offer a Cancel action the
- *    protocol cannot honour
- *  - the success alert no longer promises an activation this page has not
- *    verified on chain
+ *  - the "Stream SDK" tab is the Subscriptions tab: the stream and whitelist
+ *    programs were closed on devnet and deleted on 2026-09-23 (docs/CLAIMS.md
+ *    K133, K134), and P01SDK, verifyDeveloperAccess, useStreams and
+ *    STREAM_PROGRAM_ID exist nowhere in packages/*. Its samples now call what
+ *    exists: Protocol01 and the React components of p01-js, and
+ *    listVaultsForRetailer, hasActiveVaultAccessForVault and claimPeriod of
+ *    merchant-sdk, against the vaults of zk_shielded;
+ *  - the Styx wallet extension is said to be paused wherever the page needs it
+ *    (its released build makes proofs the current verifier rejects, README);
+ *  - no absolute the program cannot keep: one operator key can upgrade it, and
+ *    a copied pause or resume proof can be replayed by another key (K33, K103);
+ *  - no real company named in a negative line, no "closed ecosystem";
+ *  - npm's versions are named as older than this repository's (README).
  *
- * OVERSTATING i18n KEYS, SECOND PASS (2026-08-11)
- *
- * i18n/ is off limits, so an overstating key cannot be edited. It can be left
- * uncalled. Every key below is now uncalled by this page, each replaced by a
- * DIFFERENT existing key that says something checkable, so both locales still
- * render every slot:
- *
- *   serverless          -> beta                (this file POSTs to two endpoints)
- *   featNoApi + feat100Serverless -> roadmap.devnetOnly + rpcLabel
- *   privacySdksDesc     -> docs.heroSubtitle   ("17 packages" over a grid of 7)
- *   stealthDesc         -> sdkSpecterDesc + docs stealth detail4 (no unlinkability)
- *   zkProofsDesc        -> sdkZkDesc + docs zkProofs detail7 (no proof size)
- *   archFooter          -> explorer.circuits.subtitle (no blanket quantum claim)
- *   securityDesc        -> roadmap.disclaimer  (nothing here is guaranteed)
- *   priceSameForever    -> dropped, no substitute (see the security panel)
- *   formPrivacyNote     -> requestReviewMsg    (the POST is plaintext)
- *   simpleTermsSummary  -> priceLockedDesc     (no Netflix, no "never")
- *   onChainFooter       -> solanaDevnet + featP01Required (no "Verified")
- *
- * Still overstating and still called, because the sentence around them is a
- * comparison to ordinary subscriptions rather than a claim about this protocol:
- * simpleTermsIntro and tradSub1 both name Netflix. sdkDemo.copyright is not
- * called by this page at all; it still reads "PROTOCOL 01" in the dictionary.
- *
- * THE SERVERLESS CLAIM, THIRD PASS (2026-08-11)
- *
- * Swapping a key out of a slot works for a chip or a caption. It does not work
- * for a hero lede or a section title, where the substitute would have to be
- * copy about something else. The claim "no servers, no centralized API" is
- * false on this route in particular, because this component POSTs to
- * /api/whitelist, mirrors the same request to a Discord webhook, and gates the
- * whole Stream SDK section on a human approving that row. So eight keys are
- * queued as dictionary edits rather than as swaps, and they are still called
- * here until the edits land:
- *
- *   heroSubtitle, streamDesc, sdkIntegrationDesc, sdkIntegrationCodeTitle,
- *   onChainVerifDesc, archNoServerTitle, archNoServerDesc, widgetCodeTitle
- *
- * The hardcoded halves of the same claim are already gone from this file: the
- * SDK sample no longer says "no API keys" and "no server request" over a page
- * whose own gate is a server request, and the payment button sample no longer
- * says "no server".
+ * Tabs stay plain buttons, not an ARIA tablist: the suites query them with
+ * getByRole('button', { name: … }) and the label must remain the button's only
+ * accessible text. The arrow keys, Home and End move between them, as in
+ * Spizz's tab list. Only the active panel mounts, so switching tabs resets
+ * that panel's local state; the tests depend on the other panels' text being
+ * absent.
  */
 
-import React, { useState, useEffect, useCallback, useRef, createContext, useContext } from "react";
+import React, { useState, useEffect, useCallback, useRef, createContext, useContext, type KeyboardEvent } from "react";
 import { Connection, LAMPORTS_PER_SOL, PublicKey, SystemProgram, Transaction } from "@solana/web3.js";
 import { useT } from "@/i18n";
-import {
-  Link2,
-  FileCode,
-  Ticket,
-  Lock,
-  ShieldCheck,
-  Hand,
-  Wallet,
-  Check,
-  X,
-  AlertTriangle,
-  Ban,
-  CreditCard,
-  RefreshCw,
-  FileText,
-  Shield,
-  Copy
-} from "lucide-react";
 import StyxShell from "../_styx/StyxShell";
-import Reveal from "../_styx/Reveal";
-
-// Icon tints. Monochrome by default; the cyan seal is reserved for a check mark
-// or a status dot, exactly as in styx.css.
-const ICON_FAINT: React.CSSProperties = { color: "var(--styx-faint)", flex: "none" };
-const ICON_ACCENT: React.CSSProperties = { color: "var(--styx-accent)", flex: "none" };
+import ContentMast from "../_content/ContentMast";
+import "./sdk.css";
 
 // ============ P-01 Wallet Provider (Native) ============
 // Direct integration with Protocol 01 wallet - no other wallets allowed
@@ -456,161 +395,159 @@ export default function SDKDemoPage() {
   );
 }
 
-function SDKDemoContent() {
-  const [activeTab, setActiveTab] = useState<"devnet" | "privacy" | "streams" | "widgets" | "buttons" | "cards">("devnet");
-  const t = useT();
+type TabId = "devnet" | "privacy" | "streams" | "widgets" | "buttons" | "cards";
 
-  const tabs = [
-    { id: "devnet" as const, label: t('sdkDemo.tabDevnet') },
-    { id: "privacy" as const, label: t('sdkDemo.tabPrivacy') },
-    { id: "streams" as const, label: t('sdkDemo.tabStreams') },
-    { id: "widgets" as const, label: t('sdkDemo.tabWidgets') },
-    { id: "buttons" as const, label: t('sdkDemo.tabButtons') },
-    { id: "cards" as const, label: t('sdkDemo.tabCards') },
+function SDKDemoContent() {
+  const [activeTab, setActiveTab] = useState<TabId>("devnet");
+  const t = useT();
+  const tabsRef = useRef<HTMLDivElement>(null);
+  const panelRef = useRef<HTMLElement>(null);
+
+  const tabs: { id: TabId; label: string }[] = [
+    { id: "devnet", label: t('sdkDemo.tabDevnet') },
+    { id: "privacy", label: t('sdkDemo.tabPrivacy') },
+    { id: "streams", label: t('sdkDemo.tabStreams') },
+    { id: "widgets", label: t('sdkDemo.tabWidgets') },
+    { id: "buttons", label: t('sdkDemo.tabButtons') },
+    { id: "cards", label: t('sdkDemo.tabCards') },
   ];
+
+  function select(id: TabId) {
+    setActiveTab(id);
+    // With the bar holding under the header, the new panel should open at its
+    // start, not where the last one was.
+    // Only when the panel's start has scrolled up under the bar.
+    const bar = tabsRef.current;
+    const panel = panelRef.current;
+    if (!bar || !panel) return;
+    const barBottom = bar.getBoundingClientRect().bottom;
+    const panelTop = panel.getBoundingClientRect().top;
+    if (panelTop < barBottom - 1) {
+      window.scrollTo({ top: window.scrollY + panelTop - barBottom, behavior: "auto" });
+    }
+  }
+
+  // The arrow keys, Home and End move between tabs.
+  function onKeyDown(event: KeyboardEvent<HTMLDivElement>) {
+    const index = tabs.findIndex(({ id }) => id === activeTab);
+    const moves: Record<string, number> = {
+      ArrowRight: index + 1,
+      ArrowLeft: index - 1,
+      Home: 0,
+      End: tabs.length - 1,
+    };
+    const next = moves[event.key];
+    if (next === undefined) return;
+    event.preventDefault();
+    const { id } = tabs[(next + tabs.length) % tabs.length];
+    select(id);
+    document.getElementById(`sdk-tab-${id}`)?.focus();
+  }
 
   return (
     <StyxShell>
-      {/* ── Hero ───────────────────────────────────────────────────────── */}
-      <section className="styx-container styx-hero">
-        {/* The page's one gleam. On the kicker, never on the h1: the test pins
-            the h1 accessible name to exactly "SDK Demo", and a gradient-clipped
-            headline reads louder than this design allows. */}
-        <p className="styx-overline styx-gleam">{t('sdkDemo.heroKicker')}</p>
-        <h1 className="styx-h1">{t('sdkDemo.headerTitle')}</h1>
-
-        <div className="styx-hero-rule" aria-hidden="true" />
-
-        <div className="styx-hero-body">
-          <div className="styx-stack">
-            <p className="styx-lede">{t('sdkDemo.heroSubtitle')}</p>
-            {/* The one amber element on the page. Nothing else here earns it. */}
-            <div className="styx-admission">
-              <p className="styx-admission-title">{t('footer.copyright')}</p>
-              <p className="styx-admission-body">
-                {t('sdkDemo.noRefundTitle')} &middot; {t('sdkDemo.noRefundDesc')}
-              </p>
-            </div>
+      <ContentMast
+        size="short"
+        overline={t('sdkDemo.heroKicker')}
+        title={t('sdkDemo.headerTitle')}
+        lede={t('sdkDemo.heroSubtitle')}
+        aside={
+          <div className="styx-admission">
+            <p className="styx-admission-title">{t('sdkDemo.admissionTitle')}</p>
+            <p className="styx-admission-body">
+              {t('sdkDemo.noRefundTitle')} &middot; {t('sdkDemo.noRefundDesc')}
+            </p>
           </div>
+        }
+      />
 
-          <div className="styx-stack">
-            <div style={{ display: "flex", flexWrap: "wrap", gap: "0.6rem" }}>
-              <span className="styx-chip">
-                <span className="styx-dot" aria-hidden="true" />
-                {t('sdkDemo.tabDevnet')}
-              </span>
-              {/* Was sdkDemo.serverless, "100% Serverless". False where it
-                  stood: the developer access form in this very file POSTs to
-                  /api/whitelist and mirrors the request to a Discord webhook.
-                  sdkDemo.beta is an existing key, so both locales still work. */}
-              <span className="styx-chip">{t('sdkDemo.beta')}</span>
-              <span className="styx-chip">{t('sdkDemo.onChainVerification')}</span>
-            </div>
-            <CodeBlock title={t('sdkDemo.installCodeTitle')} code="pnpm add @protocol-01/privacy-sdk" />
-          </div>
+      {/* The install line, with what it is. */}
+      <section className="styx-sdk-install" aria-label={t('sdkDemo.installTitle')}>
+        <div className="styx-container styx-sdk-install-inner">
+          <ul className="styx-sdk-chips">
+            <li className="styx-chip">
+              <span className="styx-dot" aria-hidden="true" />
+              {t('sdkDemo.tabDevnet')}
+            </li>
+            {/* sdkDemo.beta, not the "100% Serverless" this chip once said: the
+                access form below POSTs to /api/whitelist and mirrors the request
+                to a Discord webhook. */}
+            <li className="styx-chip">{t('sdkDemo.beta')}</li>
+            <li className="styx-chip">{t('sdkDemo.onChainVerification')}</li>
+          </ul>
+          <CodeBlock
+            title={t('sdkDemo.installCodeTitle')}
+            code="pnpm add @protocol-01/specter-sdk @protocol-01/p01-js"
+          />
+          <p className="styx-sdk-note">{t('sdkDemo.installNote')}</p>
         </div>
       </section>
 
-      {/* ── Section switch ─────────────────────────────────────────────────
-          Plain buttons, not an ARIA tablist: the suite queries them with
-          getByRole('button', { name: 'Devnet' }), and the label must remain the
-          button's only accessible text.
-
-          Not sticky, deliberately. The root layout wraps every page in
-          `overflow-hidden`, which makes that div the scroll container, so a
-          sticky child sticks to a box that never scrolls (the same measurement
-          that forced .styx-header to be `fixed`). The old `sticky top-16` bar
-          never actually stuck; this reads as a static band instead of
-          pretending. */}
-      <div style={{ borderTop: "1px solid var(--styx-rule)" }}>
-        <div className="styx-container">
-          <div
-            style={{
-              display: "flex",
-              gap: "1.75rem",
-              overflowX: "auto",
-              padding: "0.9rem 0",
-            }}
-          >
-            {tabs.map((tab) => {
-              const isActive = activeTab === tab.id;
-              return (
-                <button
-                  key={tab.id}
-                  type="button"
-                  onClick={() => setActiveTab(tab.id)}
-                  className="styx-nav-link"
-                  data-active={isActive ? "true" : undefined}
-                  aria-pressed={isActive}
-                  style={{
-                    appearance: "none",
-                    background: "transparent",
-                    borderWidth: "0 0 1px",
-                    borderStyle: "solid",
-                    padding: "0.4rem 0",
-                    cursor: "pointer",
-                    flex: "none",
-                  }}
-                >
-                  {tab.label}
-                </button>
-              );
-            })}
-          </div>
-        </div>
+      <div
+        ref={tabsRef}
+        className="styx-tabs styx-sdk-tabs"
+        role="group"
+        aria-label={t('sdkDemo.headerTitle')}
+        onKeyDown={onKeyDown}
+      >
+        {tabs.map((tab) => {
+          const isActive = activeTab === tab.id;
+          return (
+            <button
+              key={tab.id}
+              id={`sdk-tab-${tab.id}`}
+              type="button"
+              onClick={() => select(tab.id)}
+              data-active={isActive ? "true" : undefined}
+              aria-pressed={isActive}
+            >
+              {tab.label}
+            </button>
+          );
+        })}
       </div>
 
-      {/* Only the active section mounts, so switching tabs resets that
-          section's local state. That is the existing behaviour and the tests
-          depend on the text of the other five sections being absent. */}
-      {activeTab === "devnet" && <DevnetSection />}
-      {activeTab === "privacy" && <PrivacySDKSection />}
-      {activeTab === "streams" && <StreamSDKSection />}
-      {activeTab === "widgets" && <WidgetsSection />}
-      {activeTab === "buttons" && <ButtonsSection />}
-      {activeTab === "cards" && <CardsSection />}
+      <section ref={panelRef} id="sdk-panel" className="styx-sdk-panel">
+        <div className="styx-container">
+          {activeTab === "devnet" && <DevnetSection />}
+          {activeTab === "privacy" && <PrivacySDKSection />}
+          {activeTab === "streams" && <StreamSDKSection />}
+          {activeTab === "widgets" && <WidgetsSection />}
+          {activeTab === "buttons" && <ButtonsSection />}
+          {activeTab === "cards" && <CardsSection />}
+        </div>
+      </section>
     </StyxShell>
   );
 }
 
-// ============ Shared section shell ============
-// Replaces the old SectionHeader: an oversized marginal numeral, the mono index
-// with its cyan tick, the serif title and the lede, in a sticky left column.
-function SectionShell({
+// ============ Shared parts ============
+
+/** The head of a tab's panel: its number and name, then its title and lede. */
+function PanelHead({
   numeral,
-  index,
+  label,
   title,
   lede,
-  children,
 }: {
   numeral: string;
-  index?: string;
+  label: string;
   title: string;
-  lede?: string;
-  children: React.ReactNode;
+  lede?: React.ReactNode;
 }) {
   return (
-    <section className="styx-section">
-      <div className="styx-container styx-section-grid">
-        <div className="styx-section-label">
-          <span className="styx-numeral" aria-hidden="true">
-            {numeral}
-          </span>
-          {index ? <p className="styx-index">{index}</p> : null}
-          <h2 className="styx-h2">{title}</h2>
-          {lede ? (
-            <p className="styx-lede" style={{ marginTop: "1.25rem" }}>
-              {lede}
-            </p>
-          ) : null}
-        </div>
-        <div className="styx-stack-lg">{children}</div>
-      </div>
-    </section>
+    <div className="styx-sdk-panel-head">
+      <p className="styx-eyebrow">
+        <span>{numeral}</span>
+        <span>{label}</span>
+      </p>
+      <h2 className="styx-sdk-title">{title}</h2>
+      {lede ? <p className="styx-sdk-lede">{lede}</p> : null}
+    </div>
   );
 }
 
-// A titled block: serif heading, one note line, then whatever evidence follows.
+/** A titled part of a panel, with a line on what it is for. */
 function Block({
   title,
   note,
@@ -621,15 +558,61 @@ function Block({
   children?: React.ReactNode;
 }) {
   return (
-    <div>
-      <h3 className="styx-h3">{title}</h3>
-      {note ? (
-        <p className="styx-card-note" style={{ maxWidth: "62ch", margin: "0 0 1.25rem" }}>
-          {note}
-        </p>
-      ) : null}
+    <section className="styx-sdk-section">
+      <h3>{title}</h3>
+      {note ? <p className="styx-sdk-note">{note}</p> : null}
       {children}
-    </div>
+    </section>
+  );
+}
+
+/** A ruled box, with a head when it has a title. */
+function Box({
+  title,
+  note,
+  children,
+}: {
+  title?: string;
+  note?: React.ReactNode;
+  children: React.ReactNode;
+}) {
+  return (
+    <section className="styx-sdk-box">
+      {title ? (
+        <div className="styx-sdk-box-head">
+          <h3>{title}</h3>
+          {note ? <p className="styx-sdk-note">{note}</p> : null}
+        </div>
+      ) : null}
+      <div className="styx-sdk-box-body">{children}</div>
+    </section>
+  );
+}
+
+/** A few numbered steps in a row, ink blocks joined like the pool diagram's channels. */
+function Steps({
+  title,
+  steps,
+  note,
+}: {
+  title: string;
+  steps: { title: string; note?: string }[];
+  note: string;
+}) {
+  return (
+    <figure className="styx-sdk-steps">
+      <figcaption className="styx-overline">{title}</figcaption>
+      <ol>
+        {steps.map((step, index) => (
+          <li key={step.title}>
+            <span className="styx-sdk-steps-n">{String(index + 1).padStart(2, "0")}</span>
+            <span className="styx-sdk-steps-title">{step.title}</span>
+            {step.note ? <span className="styx-sdk-steps-note">{step.note}</span> : null}
+          </li>
+        ))}
+      </ol>
+      <p className="styx-sdk-note">{note}</p>
+    </figure>
   );
 }
 
@@ -644,49 +627,32 @@ function PrivacySDKSection() {
     { name: "@protocol-01/rpc-config", desc: t('sdkDemo.sdkRpcConfigDesc') },
   ];
 
-  // Sub-labels are the checkable kind. The old "14 Anchor Programs" was a count
-  // no reader could verify, so it is gone. zk-sdk, zkspl-sdk and privacy-toolkit
-  // were dropped from this tab on 2026-09-23 with their source.
+  // zk-sdk, zkspl-sdk and privacy-toolkit were dropped from this tab on
+  // 2026-09-23 with their source.
   const stack = [
-    { label: t('sdkDemo.archClientSdks'), sub: "specter · p01-js · auth" },
-    { label: t('sdkDemo.archProofLayer'), sub: "STARK · Poseidon · Merkle" },
-    { label: t('sdkDemo.archOnChain'), sub: "Solana devnet" },
+    { title: t('sdkDemo.archClientSdks'), note: "specter · p01-js · auth" },
+    { title: t('sdkDemo.archProofLayer'), note: "STARK · Poseidon · Merkle" },
+    { title: t('sdkDemo.archOnChain'), note: "Solana devnet" },
   ];
 
   return (
-    <SectionShell
-      numeral="02"
-      index={t('sdkDemo.tabPrivacy')}
-      title={t('sdkDemo.privacySdksTitle')}
-      /* Was sdkDemo.privacySdksDesc, "17 TypeScript packages ...", printed
-         directly above a grid of seven. docs.heroSubtitle is an existing key
-         that says what the stack is without counting anything. */
-      lede={t('docs.heroSubtitle')}
-    >
-      <div className="styx-grid styx-grid-4">
-        {packages.map((sdk, i) => (
-          <Reveal className="styx-card styx-reveal" delay={i * 60} key={sdk.name}>
-            <p
-              className="styx-card-value"
-              style={{
-                fontFamily: "var(--styx-mono)",
-                fontSize: "0.8125rem",
-                lineHeight: 1.5,
-                wordBreak: "break-word",
-              }}
-            >
-              {sdk.name}
-            </p>
-            <p className="styx-card-note">{sdk.desc}</p>
-          </Reveal>
-        ))}
-      </div>
+    <div className="styx-sdk-stack">
+      <PanelHead
+        numeral="02"
+        label={t('sdkDemo.tabPrivacy')}
+        title={t('sdkDemo.privacySdksTitle')}
+        lede={t('docs.heroSubtitle')}
+      />
 
-      {/* The note was sdkDemo.stealthDesc: "Generate unlinkable one-time
-          addresses ... Receive funds without revealing your identity". The
-          repo's own measurements contradict both halves, so the two existing
-          keys below carry the mechanism instead: the hybrid key exchange and
-          who can detect a payment. */}
+      <ul className="styx-sdk-packages">
+        {packages.map((sdk) => (
+          <li key={sdk.name}>
+            <span className="styx-sdk-package">{sdk.name}</span>
+            <span className="styx-sdk-package-note">{sdk.desc}</span>
+          </li>
+        ))}
+      </ul>
+
       <Block
         title={t('sdkDemo.stealthTitle')}
         note={`${t('sdkDemo.sdkSpecterDesc')} · ${t('docs.sections.stealthAddresses.detail4')}`}
@@ -695,58 +661,46 @@ function PrivacySDKSection() {
           title={t('sdkDemo.stealthCodeTitle')}
           code={`import { generateStealthAddress, deriveStealthPrivateKey } from '@protocol-01/specter-sdk';
 
-// Sender: a one-time address for the recipient, from their meta-address
-// (hybrid X25519 + ML-KEM-768, FIPS 203). Off-chain, in the sender's client.
-const { address, ephemeralPubKey } = generateStealthAddress(recipientMetaAddress);
+// Sender: a one-time address for the recipient, from their meta-address.
+// An st:02 meta-address adds an ML-KEM-768 key (FIPS 203) to the X25519
+// one, and the shared secret mixes both; every key behind it still comes
+// from the recipient's Ed25519 wallet. Off-chain, in the sender's client.
+const { address, ephemeralPubKey, kemCiphertext } = generateStealthAddress(recipientMetaAddress);
 
 // Pay the one-time address. The transfer itself is an ordinary Solana
-// transaction, signed with Ed25519.
+// transaction, signed with Ed25519 by the sender's own wallet.
 await transfer(connection, payer, address, amount);
 
-// Recipient: the ephemeral key travels out of band (the sealed string the
-// app shows). With it and the viewing key, the spending key of that one
-// address is derived locally. Nothing is scanned on chain.
-const keypair = deriveStealthPrivateKey(spendingPubKey, viewingPrivateKey, ephemeralPubKey);`}
+// Recipient: the ephemeral key and the KEM ciphertext travel out of band
+// (the sealed string the app shows). With them, the viewing key and the
+// ML-KEM secret key, the spending key of that one address is derived
+// locally. Nothing is scanned on chain.
+const keypair = deriveStealthPrivateKey(
+  spendingPubKey, viewingPrivateKey, ephemeralPubKey, kemSecretKey, kemCiphertext,
+);`}
         />
       </Block>
 
-      <div>
-        <p className="styx-card-label">{t('sdkDemo.archTitle')}</p>
-        <div className="styx-grid styx-grid-3">
-          {stack.map((item, i) => (
-            <div className="styx-card" key={item.label}>
-              <p className="styx-card-label">0{i + 1}</p>
-              <p className="styx-card-value">{item.label}</p>
-              <p className="styx-card-note" style={{ fontFamily: "var(--styx-mono)", fontSize: "0.75rem" }}>
-                {item.sub}
-              </p>
-            </div>
-          ))}
-        </div>
-        {/* Was sdkDemo.archFooter, which ended on "Quantum-resistant by
-            default". Transaction signatures are Ed25519 and stay classical, so
-            that sentence covered ground the protocol does not hold.
-            explorer.circuits.subtitle is the measured description of the same
-            proof layer. */}
-        <p className="styx-note" style={{ marginTop: "1rem", fontFamily: "var(--styx-mono)" }}>
-          {t('explorer.circuits.subtitle')}
-        </p>
-      </div>
+      <Steps title={t('sdkDemo.archTitle')} steps={stack} note={t('sdkDemo.proofNote')} />
 
       <Block title={t('sdkDemo.installTitle')}>
         <CodeBlock
           title={t('sdkDemo.installCodeTitle')}
-          code={`# Core SDK
-pnpm add @protocol-01/p01-js @protocol-01/rpc-config
-
-# Privacy layer
+          code={`# Stealth addresses and the service registry
 pnpm add @protocol-01/specter-sdk
 
-# Optional: Auth
+# Pay button, subscription widgets, wallet provider
+pnpm add @protocol-01/p01-js @protocol-01/rpc-config
+
+# Server side for merchants: vaults, claims, license keys
+pnpm add @protocol-01/merchant-sdk
+
+# Optional: Login with P-01
 pnpm add @protocol-01/auth-sdk`}
         />
+        <p className="styx-sdk-note">{t('sdkDemo.installNote')}</p>
       </Block>
-    </SectionShell>
+    </div>
   );
 }
 
@@ -766,8 +720,8 @@ function DevnetSection() {
    *
    * Sweep round 1 of logs8, fix lane 2. This section used to read the balance as
    * soon as it saw a wallet and again every 10 s. The provider above reconnects
-   * silently when this origin was approved before — in the pay app, or by an
-   * earlier Connect here — so a visitor with the P01 extension who merely OPENED
+   * silently when this origin was approved before (in the pay app, or by an
+   * earlier Connect here), so a visitor with the P01 extension who merely OPENED
    * this page sent a `getBalance` naming their wallet, from their IP, to the
    * public devnet RPC (a provider other than this deployment's own), and then
    * sent it again every 10 s for as long as the tab stayed open: IP, wallet and
@@ -776,7 +730,7 @@ function DevnetSection() {
    *
    * The silent reconnect stays: it sends nothing off the device by itself and it
    * is what restores the "already subscribed" button state on a reload. What
-   * changed is who asks for the balance — a press of Connect, of Refresh beside
+   * changed is who asks for the balance: a press of Connect, of Refresh beside
    * the balance, of the airdrop or of the test payment; one read each. Pinned by
    * `__tests__/pages/SDKDemoPageNetwork.test.tsx`.
    */
@@ -897,32 +851,32 @@ function DevnetSection() {
     }
   };
 
+  const statusLine = (status: string) => (
+    <p className={status.startsWith('SUCCESS') ? 'styx-form-ok styx-sdk-status' : 'styx-form-error styx-sdk-status'}>
+      {status}
+    </p>
+  );
+
   return (
-    <SectionShell
-      numeral="01"
-      index={t('sdkDemo.tabDevnet')}
-      title={t('sdkDemo.devnetTitle')}
-      lede={t('sdkDemo.devnetDesc')}
-    >
-      {/* 1. Connect wallet. The three step titles carry their own numbers in
-          the dictionary, so no numeral is repeated beside them. */}
-      <div className="styx-panel">
-        <div className="styx-panel-head">
-          <h3 className="styx-h3" style={{ margin: 0 }}>{t('sdkDemo.connectWalletTitle')}</h3>
-        </div>
-        <div className="styx-panel-body">
+    <div className="styx-sdk-stack">
+      <PanelHead
+        numeral="01"
+        label={t('sdkDemo.tabDevnet')}
+        title={t('sdkDemo.devnetTitle')}
+        lede={t('sdkDemo.devnetDesc')}
+      />
+
+      {/* The three steps carry their own numbers in the dictionary. */}
+      <div className="styx-sdk-grid-3">
+        <Box title={t('sdkDemo.connectWalletTitle')}>
           {!walletAvailable ? (
             <>
-              <p className="styx-card-note">{t('sdkDemo.walletNotDetected')}</p>
-              <p className="styx-note" style={{ marginTop: "0.4rem" }}>
-                {t('sdkDemo.walletNotDetectedHint')}
-              </p>
+              <p className="styx-sdk-body">{t('sdkDemo.walletNotDetected')}</p>
+              <p className="styx-sdk-note">{t('sdkDemo.walletNotDetectedHint')}</p>
             </>
           ) : !connected ? (
             <>
-              <p className="styx-card-note" style={{ marginBottom: "1.25rem" }}>
-                {t('sdkDemo.connectToStart')}
-              </p>
+              <p className="styx-sdk-body">{t('sdkDemo.connectToStart')}</p>
               <P01WalletButton variant="primary" size="lg" />
             </>
           ) : (
@@ -938,51 +892,33 @@ function DevnetSection() {
                 <span className="styx-row-value">
                   {balance !== null ? `${balance.toFixed(4)} SOL` : balanceLoading ? '...' : '—'}
                 </span>
-                {/* The balance is asked for, not polled: see readBalance. Both
-                    halves of the label are existing dictionary keys (i18n/ is
-                    off limits to this file). */}
+                {/* The balance is asked for, not polled: see readBalance. */}
                 <button
                   type="button"
                   onClick={() => void readBalance()}
                   disabled={balanceLoading}
-                  className="styx-btn-ghost"
+                  className="styx-btn-ghost styx-sdk-refresh"
                   aria-label={`${t('sdkDemo.devnetBalance')}: ${t('pay.subs.refresh')}`}
-                  style={{ marginLeft: "0.6rem", padding: "0.15rem 0.5rem", fontSize: "0.7rem" }}
                 >
-                  <RefreshCw size={11} aria-hidden />
                   {t('pay.subs.refresh')}
                 </button>
               </div>
-              <p
-                className="styx-form-ok"
-                style={{ marginTop: "1rem", display: "flex", alignItems: "center", gap: "0.45rem" }}
-              >
-                <Check size={13} style={ICON_ACCENT} aria-hidden />
-                {t('sdkDemo.walletConnectedDevnet')}
-              </p>
+              <p className="styx-form-ok styx-sdk-status">{t('sdkDemo.walletConnectedDevnet')}</p>
             </>
           )}
-        </div>
-      </div>
+        </Box>
 
-      {/* 2. Faucet */}
-      <div className="styx-panel">
-        <div className="styx-panel-head">
-          <h3 className="styx-h3" style={{ margin: 0 }}>{t('sdkDemo.getDevnetSolTitle')}</h3>
-        </div>
-        <div className="styx-panel-body">
+        <Box title={t('sdkDemo.getDevnetSolTitle')}>
           {!connected ? (
-            <p className="styx-note">{t('sdkDemo.connectWalletFirst')}</p>
+            <p className="styx-sdk-note">{t('sdkDemo.connectWalletFirst')}</p>
           ) : (
-            <div className="styx-stack">
-              <p className="styx-card-note">{t('sdkDemo.devnetFaucetDesc')}</p>
-
+            <>
+              <p className="styx-sdk-body">{t('sdkDemo.devnetFaucetDesc')}</p>
               <button
                 type="button"
                 onClick={requestAirdrop}
                 disabled={airdropLoading}
-                className="styx-btn"
-                style={{ width: "100%" }}
+                className="styx-btn styx-sdk-wide"
               >
                 {airdropLoading ? (
                   <>
@@ -990,47 +926,25 @@ function DevnetSection() {
                     {t('sdkDemo.requestingAirdrop')}
                   </>
                 ) : (
-                  <>
-                    <RefreshCw size={14} aria-hidden />
-                    {t('sdkDemo.requestAirdrop')}
-                  </>
+                  t('sdkDemo.requestAirdrop')
                 )}
               </button>
-
-              {airdropStatus && (
-                <p
-                  className={airdropStatus.startsWith('SUCCESS') ? 'styx-form-ok' : 'styx-form-error'}
-                  style={{ display: "flex", alignItems: "flex-start", gap: "0.45rem", wordBreak: "break-word" }}
-                >
-                  {airdropStatus.startsWith('SUCCESS')
-                    ? <Check size={13} style={{ flex: "none", marginTop: "0.2rem" }} aria-hidden />
-                    : <X size={13} style={{ flex: "none", marginTop: "0.2rem" }} aria-hidden />}
-                  {airdropStatus}
-                </p>
-              )}
-            </div>
+              {airdropStatus && statusLine(airdropStatus)}
+            </>
           )}
-        </div>
-      </div>
+        </Box>
 
-      {/* 3. A real devnet transfer through the extension */}
-      <div className="styx-panel">
-        <div className="styx-panel-head">
-          <h3 className="styx-h3" style={{ margin: 0 }}>{t('sdkDemo.testSigningTitle')}</h3>
-        </div>
-        <div className="styx-panel-body">
+        <Box title={t('sdkDemo.testSigningTitle')}>
           {!connected ? (
-            <p className="styx-note">{t('sdkDemo.connectWalletFirst')}</p>
+            <p className="styx-sdk-note">{t('sdkDemo.connectWalletFirst')}</p>
           ) : (
-            <div className="styx-stack">
-              <p className="styx-card-note">{t('sdkDemo.testSigningDesc')}</p>
-
+            <>
+              <p className="styx-sdk-body">{t('sdkDemo.testSigningDesc')}</p>
               <button
                 type="button"
                 onClick={sendTestPayment}
                 disabled={paymentLoading}
-                className="styx-btn"
-                style={{ width: "100%" }}
+                className="styx-btn styx-sdk-wide"
               >
                 {paymentLoading ? (
                   <>
@@ -1038,50 +952,24 @@ function DevnetSection() {
                     {t('sdkDemo.waitingApproval')}
                   </>
                 ) : (
-                  <>
-                    <FileText size={14} aria-hidden />
-                    {t('sdkDemo.signTestMessage')}
-                  </>
+                  t('sdkDemo.signTestMessage')
                 )}
               </button>
-
-              {paymentStatus && (
-                <p
-                  className={paymentStatus.startsWith('SUCCESS') ? 'styx-form-ok' : 'styx-form-error'}
-                  style={{ display: "flex", alignItems: "flex-start", gap: "0.45rem", wordBreak: "break-word" }}
-                >
-                  {paymentStatus.startsWith('SUCCESS')
-                    ? <Check size={13} style={{ flex: "none", marginTop: "0.2rem" }} aria-hidden />
-                    : <X size={13} style={{ flex: "none", marginTop: "0.2rem" }} aria-hidden />}
-                  {paymentStatus}
-                </p>
-              )}
-            </div>
+              {paymentStatus && statusLine(paymentStatus)}
+            </>
           )}
-        </div>
+        </Box>
       </div>
 
-      {/* Where this actually runs */}
-      <div className="styx-panel">
-        <div className="styx-panel-body">
-          <div className="styx-row">
-            <span className="styx-row-key">{t('sdkDemo.networkLabel')}</span>
-            <span className="styx-row-leader" />
-            <span className="styx-row-value">
-              <span
-                className="styx-dot"
-                style={{ display: "inline-block", marginRight: "0.5rem" }}
-                aria-hidden="true"
-              />
-              {t('sdkDemo.solanaDevnet')}
-            </span>
-          </div>
-          <p className="styx-note" style={{ fontFamily: "var(--styx-mono)", marginTop: "0.35rem" }}>
-            {t('sdkDemo.rpcLabel')}
-          </p>
-        </div>
-      </div>
-    </SectionShell>
+      {/* Where this actually runs. */}
+      <p className="styx-sdk-network">
+        <span>
+          {t('sdkDemo.networkLabel')}{' '}
+          <strong className="styx-sdk-live">{t('sdkDemo.solanaDevnet')}</strong>
+        </span>
+        <span>{t('sdkDemo.rpcLabel')}</span>
+      </p>
+    </div>
   );
 }
 
@@ -1110,7 +998,7 @@ interface AccessRequestForm {
   website: string;
 }
 
-// ============ Stream SDK Section ============
+// ============ Subscriptions Section (the tab id stays "streams") ============
 function StreamSDKSection() {
   const t = useT();
   const { publicKey, connected, walletAvailable } = useP01Wallet();
@@ -1189,335 +1077,250 @@ function StreamSDKSection() {
     }
   };
 
+  // What the subscriptions are made of. The first card used to read "100%
+  // Serverless / No centralized API"; this component POSTs to /api/whitelist
+  // and to a Discord webhook a few lines above, so it states where the calls
+  // run instead.
   const features = [
-    // The first card used to read "100% Serverless / No centralized API". This
-    // component POSTs to /api/whitelist and to a Discord webhook a few lines
-    // above, so the card contradicted its own file. It now states where the SDK
-    // runs, which is checkable.
-    { icon: Link2, title: t('roadmap.devnetOnly'), desc: t('sdkDemo.rpcLabel') },
-    { icon: FileCode, title: t('sdkDemo.featSmartContract'), desc: t('sdkDemo.featOnChainVerif') },
-    { icon: Ticket, title: t('sdkDemo.featWhitelist'), desc: t('sdkDemo.featVerifiedDevs') },
-    { icon: Lock, title: t('sdkDemo.featClosedCircuit'), desc: t('sdkDemo.featP01Required') },
-    { icon: ShieldCheck, title: t('sdkDemo.featImmutablePricing'), desc: t('sdkDemo.featPricesLocked') },
-    { icon: Hand, title: t('sdkDemo.featCancelAnytime'), desc: t('sdkDemo.featUserControls') },
+    { title: t('roadmap.devnetOnly'), desc: t('sdkDemo.rpcLabel') },
+    { title: t('sdkDemo.featSmartContract'), desc: t('sdkDemo.featOnChainVerif') },
+    { title: t('sdkDemo.featWhitelist'), desc: t('sdkDemo.featVerifiedDevs') },
+    { title: t('sdkDemo.featClosedCircuit'), desc: t('sdkDemo.featP01Required') },
+    { title: t('sdkDemo.featImmutablePricing'), desc: t('sdkDemo.featPricesLocked') },
+    { title: t('sdkDemo.featCancelAnytime'), desc: t('sdkDemo.featUserControls') },
   ];
 
-  // The three hops a charge takes. Named for the path, not for what is absent
-  // from it: this same component also talks to /api/whitelist and to a Discord
-  // webhook, so "no server" was never this file's to say.
+  // The path a subscription's money takes, named for the path.
   const paymentPath = [
-    t('sdkDemo.archYourDapp'),
-    t('sdkDemo.archSmartContract'),
-    t('sdkDemo.archSolana'),
+    { title: t('sdkDemo.archYourDapp') },
+    { title: t('sdkDemo.archSmartContract') },
+    { title: t('sdkDemo.archSolana') },
   ];
 
   return (
-    <SectionShell
-      numeral="03"
-      index={t('sdkDemo.tabStreams')}
-      title={t('sdkDemo.streamTitle')}
-      lede={t('sdkDemo.streamDesc')}
-    >
-      {/* In simple terms */}
-      <div className="styx-panel">
-        <div className="styx-panel-head">
-          <h3 className="styx-h3" style={{ margin: 0 }}>{t('sdkDemo.simpleTermsTitle')}</h3>
+    <div className="styx-sdk-stack">
+      <PanelHead
+        numeral="03"
+        label={t('sdkDemo.tabStreams')}
+        title={t('sdkDemo.streamTitle')}
+        lede={t('sdkDemo.streamDesc')}
+      />
+
+      <Box title={t('sdkDemo.simpleTermsTitle')}>
+        <p className="styx-sdk-body">
+          <strong>{t('sdkDemo.simpleTermsIntro')}</strong>
+          {t('sdkDemo.simpleTermsIntroSuffix')}
+        </p>
+        <div className="styx-sdk-grid-2">
+          <div className="styx-sdk-cell">
+            <p className="styx-overline">{t('sdkDemo.traditionalSubs')}</p>
+            <ul className="styx-points styx-points-hollow">
+              {[t('sdkDemo.tradSub1'), t('sdkDemo.tradSub2'), t('sdkDemo.tradSub3')].map((line) => (
+                <li key={line}>{line}</li>
+              ))}
+            </ul>
+          </div>
+          <div className="styx-sdk-cell">
+            <p className="styx-overline">{t('sdkDemo.withProtocol01')}</p>
+            <ul className="styx-points">
+              {[t('sdkDemo.p01Sub1'), t('sdkDemo.p01Sub2'), t('sdkDemo.p01Sub3')].map((line) => (
+                <li key={line}>{line}</li>
+              ))}
+            </ul>
+          </div>
         </div>
-        <div className="styx-panel-body">
-          <div className="styx-prose" style={{ marginBottom: "1.5rem" }}>
-            <p>
-              <strong>{t('sdkDemo.simpleTermsIntro')}</strong>{t('sdkDemo.simpleTermsIntroSuffix')}
-            </p>
+        <p className="styx-sdk-note">
+          <span className="styx-sdk-note-tag">{t('sdkDemo.simpleTermsSummaryPrefix')}</span>{' '}
+          {t('sdkDemo.priceLockedDesc')}
+        </p>
+      </Box>
+
+      <ul className="styx-sdk-features">
+        {features.map((feature) => (
+          <li key={feature.title}>
+            <span className="styx-sdk-features-title">{feature.title}</span>
+            <span className="styx-sdk-features-note">{feature.desc}</span>
+          </li>
+        ))}
+      </ul>
+
+      <Box title={t('sdkDemo.customerProtectionTitle')}>
+        <p className="styx-sdk-body">
+          <strong>{t('sdkDemo.customerProtectionIntro')}</strong>
+          {t('sdkDemo.customerProtectionDesc1')}
+          <strong>{t('sdkDemo.customerProtectionLocked')}</strong>
+          {t('sdkDemo.customerProtectionDesc1Suffix')}
+        </p>
+        <p className="styx-sdk-body">
+          {t('sdkDemo.customerProtectionDesc2')}
+          <strong>{t('sdkDemo.customerProtectionCannotTouch')}</strong>
+          {t('sdkDemo.customerProtectionDesc2Suffix')}
+        </p>
+        <div className="styx-sdk-grid-3">
+          <div className="styx-sdk-cell">
+            <p className="styx-overline styx-sdk-mark" data-mark="check">{t('sdkDemo.youCan')}</p>
+            <p className="styx-sdk-note">{t('sdkDemo.youCanDesc')}</p>
           </div>
-          <div className="styx-grid styx-grid-2">
-            <div className="styx-card">
-              <p className="styx-card-label">{t('sdkDemo.traditionalSubs')}</p>
-              <ul style={{ listStyle: "none", margin: 0, padding: 0 }}>
-                {[t('sdkDemo.tradSub1'), t('sdkDemo.tradSub2'), t('sdkDemo.tradSub3')].map((line) => (
-                  <li key={line} className="styx-card-note" style={{ marginBottom: "0.45rem" }}>
-                    <X size={12} style={{ ...ICON_FAINT, display: "inline-block", verticalAlign: "-1px", marginRight: "0.5rem" }} aria-hidden />
-                    {line}
-                  </li>
-                ))}
-              </ul>
-            </div>
-            <div className="styx-card">
-              <p className="styx-card-label">{t('sdkDemo.withProtocol01')}</p>
-              <ul style={{ listStyle: "none", margin: 0, padding: 0 }}>
-                {[t('sdkDemo.p01Sub1'), t('sdkDemo.p01Sub2'), t('sdkDemo.p01Sub3')].map((line) => (
-                  <li key={line} className="styx-card-note" style={{ marginBottom: "0.45rem" }}>
-                    <Check size={12} style={{ ...ICON_ACCENT, display: "inline-block", verticalAlign: "-1px", marginRight: "0.5rem" }} aria-hidden />
-                    {line}
-                  </li>
-                ))}
-              </ul>
-            </div>
+          <div className="styx-sdk-cell">
+            <p className="styx-overline styx-sdk-mark" data-mark="check">{t('sdkDemo.devCan')}</p>
+            <p className="styx-sdk-note">{t('sdkDemo.devCanDesc')}</p>
           </div>
-          {/* Was sdkDemo.simpleTermsSummary: "It's like Netflix signing a
-              contract with you, they can never change the terms once you've
-              agreed." A Netflix name-drop plus an absolute promise. The summary
-              is now sdkDemo.priceLockedDesc, which states the locked price and
-              says out loud that a subscription cannot be cancelled and the
-              protocol cannot refund. */}
-          <p className="styx-note" style={{ marginTop: "1.25rem" }}>
-            <span style={{ color: "var(--styx-accent)" }}>{t('sdkDemo.simpleTermsSummaryPrefix')}</span>
-            {' '}
-            {t('sdkDemo.priceLockedDesc')}
+          <div className="styx-sdk-cell">
+            <p className="styx-overline styx-sdk-mark" data-mark="dot">{t('sdkDemo.impossible')}</p>
+            <p className="styx-sdk-note">{t('sdkDemo.impossibleDesc')}</p>
+          </div>
+        </div>
+      </Box>
+
+      {/* The developer allowlist: this site's own API, reviewed by a person. */}
+      <Box title={t('sdkDemo.devAccessTitle')} note={t('sdkDemo.devAccessDesc')}>
+        {!walletAvailable ? (
+          <p className="styx-sdk-note">{t('sdkDemo.installWalletToCheck')}</p>
+        ) : !connected ? (
+          <>
+            <p className="styx-sdk-body">{t('sdkDemo.connectToVerify')}</p>
+            <P01WalletButton variant="primary" size="lg" />
+          </>
+        ) : hasDevAccess === null ? (
+          <p className="styx-sdk-note styx-sdk-inline">
+            <LoadingSpinner />
+            {t('sdkDemo.checkingWhitelist')}
           </p>
-        </div>
-      </div>
+        ) : hasDevAccess ? (
+          <>
+            <span className="styx-chip">
+              <span className="styx-dot" aria-hidden="true" />
+              {t('sdkDemo.devAccessVerified')}
+            </span>
+            <p className="styx-sdk-note">{t('sdkDemo.devAccessFullAccess')}</p>
+          </>
+        ) : (
+          <>
+            <span className="styx-chip">{t('sdkDemo.accessNotGranted')}</span>
+            <p className="styx-sdk-note">{t('sdkDemo.walletNotWhitelisted')}</p>
 
-      {/* What the SDK is made of */}
-      <div className="styx-grid styx-grid-3">
-        {features.map((feature, i) => {
-          const IconComponent = feature.icon;
-          return (
-            <Reveal className="styx-card styx-reveal" delay={i * 60} key={feature.title}>
-              <IconComponent size={16} style={ICON_FAINT} aria-hidden />
-              <p className="styx-card-value" style={{ fontSize: "1.15rem", margin: "0.9rem 0 0.4rem" }}>
-                {feature.title}
-              </p>
-              <p className="styx-card-note" style={{ fontFamily: "var(--styx-mono)", fontSize: "0.75rem" }}>
-                {feature.desc}
-              </p>
-            </Reveal>
-          );
-        })}
-      </div>
-
-      {/* Customer protection. The one-way rule that used to sit here is now the
-          amber admission under the hero, where it cannot be scrolled past. */}
-      <div className="styx-panel">
-        <div className="styx-panel-head">
-          <h3 className="styx-h3" style={{ margin: 0 }}>{t('sdkDemo.customerProtectionTitle')}</h3>
-        </div>
-        <div className="styx-panel-body">
-          <div className="styx-prose" style={{ marginBottom: "1.5rem" }}>
-            <p>
-              <strong>{t('sdkDemo.customerProtectionIntro')}</strong>
-              {t('sdkDemo.customerProtectionDesc1')}
-              <strong>{t('sdkDemo.customerProtectionLocked')}</strong>
-              {t('sdkDemo.customerProtectionDesc1Suffix')}
-            </p>
-            <p>
-              {t('sdkDemo.customerProtectionDesc2')}
-              <strong>{t('sdkDemo.customerProtectionCannotTouch')}</strong>
-              {t('sdkDemo.customerProtectionDesc2Suffix')}
-            </p>
-          </div>
-          <div className="styx-grid styx-grid-3">
-            <div className="styx-card">
-              <p className="styx-card-label">
-                <Check size={12} style={{ ...ICON_ACCENT, display: "inline-block", verticalAlign: "-1px", marginRight: "0.4rem" }} aria-hidden />
-                {t('sdkDemo.youCan')}
-              </p>
-              <p className="styx-card-note">{t('sdkDemo.youCanDesc')}</p>
-            </div>
-            <div className="styx-card">
-              <p className="styx-card-label">
-                <Check size={12} style={{ ...ICON_ACCENT, display: "inline-block", verticalAlign: "-1px", marginRight: "0.4rem" }} aria-hidden />
-                {t('sdkDemo.devCan')}
-              </p>
-              <p className="styx-card-note">{t('sdkDemo.devCanDesc')}</p>
-            </div>
-            <div className="styx-card">
-              <p className="styx-card-label">
-                <X size={12} style={{ ...ICON_FAINT, display: "inline-block", verticalAlign: "-1px", marginRight: "0.4rem" }} aria-hidden />
-                {t('sdkDemo.impossible')}
-              </p>
-              <p className="styx-card-note">{t('sdkDemo.impossibleDesc')}</p>
-            </div>
-          </div>
-        </div>
-      </div>
-
-      {/* Developer access */}
-      <div className="styx-panel">
-        <div className="styx-panel-head">
-          <h3 className="styx-h3" style={{ margin: 0 }}>{t('sdkDemo.devAccessTitle')}</h3>
-          <p className="styx-card-note" style={{ marginTop: "0.5rem" }}>{t('sdkDemo.devAccessDesc')}</p>
-        </div>
-        <div className="styx-panel-body">
-          {!walletAvailable ? (
-            <p className="styx-note" style={{ display: "flex", alignItems: "center", gap: "0.5rem" }}>
-              <Wallet size={14} style={ICON_FAINT} aria-hidden />
-              {t('sdkDemo.installWalletToCheck')}
-            </p>
-          ) : !connected ? (
-            <>
-              <p className="styx-card-note" style={{ marginBottom: "1.25rem" }}>
-                {t('sdkDemo.connectToVerify')}
-              </p>
-              <P01WalletButton variant="primary" size="lg" />
-            </>
-          ) : hasDevAccess === null ? (
-            <p className="styx-note" style={{ display: "flex", alignItems: "center", gap: "0.5rem" }}>
-              <LoadingSpinner />
-              {t('sdkDemo.checkingWhitelist')}
-            </p>
-          ) : hasDevAccess ? (
-            <div className="styx-stack">
-              <span className="styx-chip">
-                <span className="styx-dot" aria-hidden="true" />
-                {t('sdkDemo.devAccessVerified')}
-              </span>
-              <p className="styx-note" style={{ fontFamily: "var(--styx-mono)" }}>
-                {t('sdkDemo.devAccessFullAccess')}
-              </p>
-            </div>
-          ) : (
-            <div className="styx-stack">
-              <span className="styx-chip">
-                <Ban size={11} style={ICON_FAINT} aria-hidden />
-                {t('sdkDemo.accessNotGranted')}
-              </span>
-              <p className="styx-note" style={{ fontFamily: "var(--styx-mono)" }}>
-                {t('sdkDemo.walletNotWhitelisted')}
-              </p>
-
-              {formSubmitted ? (
-                <div>
-                  <p className="styx-form-ok" style={{ display: "flex", alignItems: "center", gap: "0.45rem" }}>
-                    <Check size={13} style={ICON_ACCENT} aria-hidden />
-                    {t('sdkDemo.requestSubmitted')}
-                  </p>
-                  <p className="styx-card-note" style={{ marginTop: "0.5rem" }}>
-                    {t('sdkDemo.requestReviewMsg')}
-                    {' '}
-                    <a
-                      className="styx-link"
-                      href="https://discord.gg/EfqnVmb2dV"
-                      target="_blank"
-                      rel="noopener noreferrer"
-                    >
-                      {t('sdkDemo.fasterResponse')}
-                    </a>
-                  </p>
-                </div>
-              ) : showRequestForm ? (
-                <form onSubmit={handleSubmitRequest} className="styx-stack">
-                  <div className="styx-field">
-                    <label className="styx-label" htmlFor="sdk-access-email">
-                      {t('sdkDemo.formEmail')}
-                    </label>
-                    <input
-                      id="sdk-access-email"
-                      className="styx-input"
-                      type="email"
-                      required
-                      value={formData.email}
-                      onChange={(e) => setFormData({ ...formData, email: e.target.value })}
-                      placeholder={t('sdkDemo.formEmailPlaceholder')}
-                    />
-                  </div>
-                  <div className="styx-field">
-                    <label className="styx-label" htmlFor="sdk-access-project">
-                      {t('sdkDemo.formProjectName')}
-                    </label>
-                    <input
-                      id="sdk-access-project"
-                      className="styx-input"
-                      type="text"
-                      required
-                      value={formData.projectName}
-                      onChange={(e) => setFormData({ ...formData, projectName: e.target.value })}
-                      placeholder={t('sdkDemo.formProjectPlaceholder')}
-                    />
-                  </div>
-                  <div className="styx-field">
-                    <label className="styx-label" htmlFor="sdk-access-website">
-                      {t('sdkDemo.formWebsite')}
-                    </label>
-                    <input
-                      id="sdk-access-website"
-                      className="styx-input"
-                      type="url"
-                      value={formData.website}
-                      onChange={(e) => setFormData({ ...formData, website: e.target.value })}
-                      placeholder={t('sdkDemo.formWebsitePlaceholder')}
-                    />
-                  </div>
-                  <div className="styx-field">
-                    <label className="styx-label" htmlFor="sdk-access-desc">
-                      {t('sdkDemo.formProjectDesc')}
-                    </label>
-                    <textarea
-                      id="sdk-access-desc"
-                      className="styx-textarea"
-                      value={formData.projectDescription}
-                      onChange={(e) => setFormData({ ...formData, projectDescription: e.target.value })}
-                      placeholder={t('sdkDemo.formDescPlaceholder')}
-                      rows={3}
-                      style={{ resize: "vertical" }}
-                    />
-                  </div>
-                  <div className="styx-btn-row">
-                    <button
-                      type="button"
-                      onClick={() => setShowRequestForm(false)}
-                      className="styx-btn-ghost"
-                    >
-                      {t('sdkDemo.cancelBtn')}
-                    </button>
-                    <button type="submit" disabled={formLoading} className="styx-btn">
-                      {formLoading ? t('sdkDemo.submitting') : t('sdkDemo.submitRequest')}
-                    </button>
-                  </div>
-                  {/* Was sdkDemo.formPrivacyNote, "Your data is encrypted and
-                      stored securely". handleSubmitRequest above POSTs the
-                      email and project name as plaintext JSON to
-                      /api/whitelist, and mirrors website and description to a
-                      Discord webhook, so the page cannot say that. This says
-                      what actually happens to the request. */}
-                  <p className="styx-note">{t('sdkDemo.requestReviewMsg')}</p>
-                </form>
-              ) : (
-                <div>
-                  <button
-                    type="button"
-                    onClick={() => setShowRequestForm(true)}
-                    className="styx-btn"
+            {formSubmitted ? (
+              <div>
+                <p className="styx-form-ok">{t('sdkDemo.requestSubmitted')}</p>
+                <p className="styx-sdk-note">
+                  {t('sdkDemo.requestReviewMsg')}{' '}
+                  <a
+                    className="styx-link"
+                    href="https://discord.gg/EfqnVmb2dV"
+                    target="_blank"
+                    rel="noopener noreferrer"
                   >
-                    {t('sdkDemo.requestDevAccess')}
+                    {t('sdkDemo.fasterResponse')}
+                  </a>
+                </p>
+              </div>
+            ) : showRequestForm ? (
+              <form onSubmit={handleSubmitRequest} className="styx-stack">
+                <div className="styx-field">
+                  <label className="styx-label" htmlFor="sdk-access-email">
+                    {t('sdkDemo.formEmail')}
+                  </label>
+                  <input
+                    id="sdk-access-email"
+                    className="styx-input"
+                    type="email"
+                    required
+                    value={formData.email}
+                    onChange={(e) => setFormData({ ...formData, email: e.target.value })}
+                    placeholder={t('sdkDemo.formEmailPlaceholder')}
+                  />
+                </div>
+                <div className="styx-field">
+                  <label className="styx-label" htmlFor="sdk-access-project">
+                    {t('sdkDemo.formProjectName')}
+                  </label>
+                  <input
+                    id="sdk-access-project"
+                    className="styx-input"
+                    type="text"
+                    required
+                    value={formData.projectName}
+                    onChange={(e) => setFormData({ ...formData, projectName: e.target.value })}
+                    placeholder={t('sdkDemo.formProjectPlaceholder')}
+                  />
+                </div>
+                <div className="styx-field">
+                  <label className="styx-label" htmlFor="sdk-access-website">
+                    {t('sdkDemo.formWebsite')}
+                  </label>
+                  <input
+                    id="sdk-access-website"
+                    className="styx-input"
+                    type="url"
+                    value={formData.website}
+                    onChange={(e) => setFormData({ ...formData, website: e.target.value })}
+                    placeholder={t('sdkDemo.formWebsitePlaceholder')}
+                  />
+                </div>
+                <div className="styx-field">
+                  <label className="styx-label" htmlFor="sdk-access-desc">
+                    {t('sdkDemo.formProjectDesc')}
+                  </label>
+                  <textarea
+                    id="sdk-access-desc"
+                    className="styx-textarea"
+                    value={formData.projectDescription}
+                    onChange={(e) => setFormData({ ...formData, projectDescription: e.target.value })}
+                    placeholder={t('sdkDemo.formDescPlaceholder')}
+                    rows={3}
+                    style={{ resize: "vertical" }}
+                  />
+                </div>
+                <div className="styx-btn-row">
+                  <button type="button" onClick={() => setShowRequestForm(false)} className="styx-btn-ghost">
+                    {t('sdkDemo.cancelBtn')}
+                  </button>
+                  <button type="submit" disabled={formLoading} className="styx-btn">
+                    {formLoading ? t('sdkDemo.submitting') : t('sdkDemo.submitRequest')}
                   </button>
                 </div>
-              )}
-
-              <div className="styx-row">
-                <span className="styx-row-key">{t('sdkDemo.walletLabel')}</span>
-                <span className="styx-row-leader" />
-                <span className="styx-row-value">{publicKey}</span>
+                {/* What happens to the request: a person reads it. The POST is
+                    plaintext JSON to /api/whitelist, mirrored to a Discord
+                    webhook, so the page promises nothing about encryption. */}
+                <p className="styx-sdk-note">{t('sdkDemo.requestReviewMsg')}</p>
+              </form>
+            ) : (
+              <div>
+                <button type="button" onClick={() => setShowRequestForm(true)} className="styx-btn">
+                  {t('sdkDemo.requestDevAccess')}
+                </button>
               </div>
-            </div>
-          )}
-        </div>
-      </div>
+            )}
 
-      {/* 2. SDK integration */}
+            <div className="styx-row">
+              <span className="styx-row-key">{t('sdkDemo.walletLabel')}</span>
+              <span className="styx-row-leader" />
+              <span className="styx-row-value">{publicKey}</span>
+            </div>
+          </>
+        )}
+      </Box>
+
+      {/* 2. p01-js on a merchant's site */}
       <Block title={t('sdkDemo.sdkIntegrationTitle')} note={t('sdkDemo.sdkIntegrationDesc')}>
         <CodeBlock
           title={t('sdkDemo.sdkIntegrationCodeTitle')}
-          code={`import { P01SDK, STREAM_PROGRAM_ID } from '@protocol-01/p01-js';
+          code={`import { Protocol01 } from '@protocol-01/p01-js';
 
-// Connect with your P01 wallet. The wallet is the identity, so there
-// is no API key to provision.
-const p01 = new P01SDK({
-  wallet: connectedWallet,  // Your Protocol 01 wallet
-  network: "devnet"         // devnet is the only deployment there is
+// A merchant id and a name, no API key: the wallet approves each request.
+const p01 = new Protocol01({
+  merchantId: 'your-service',
+  merchantName: 'Your service',
+  network: 'devnet', // devnet is the only deployment there is
 });
 
-// This asks the program whether the wallet holds the Developer NFT.
-// The access panel above is a DIFFERENT gate: it calls /api/whitelist,
-// a server this site runs, and a human approves the request.
-const isAuthorized = await p01.verifyDeveloperAccess();
-
-if (!isAuthorized) {
-  throw new Error("Developer NFT required");
-}`}
+// p01-js hands every request to the Styx wallet extension, which is paused:
+// its released build makes proofs the current verifier rejects.
+await p01.connect();`}
         />
       </Block>
 
-      {/* 3. Create stream */}
+      {/* 3. The subscriber side */}
       <Block
         title={t('sdkDemo.createStreamTitle')}
         note={
@@ -1528,179 +1331,84 @@ if (!isAuthorized) {
           </>
         }
       >
-        <p
-          className="styx-note"
-          style={{
-            display: "flex",
-            alignItems: "flex-start",
-            gap: "0.6rem",
-            fontFamily: "var(--styx-mono)",
-            border: "1px solid var(--styx-rule)",
-            padding: "0.75rem 1rem",
-            marginBottom: "1.25rem",
-          }}
-        >
-          <AlertTriangle size={14} style={{ ...ICON_FAINT, marginTop: "0.15rem" }} aria-hidden />
-          {t('sdkDemo.closedCircuitWarning')}
-        </p>
-
+        <p className="styx-sdk-warning">{t('sdkDemo.closedCircuitWarning')}</p>
         <CodeBlock
           title={t('sdkDemo.createStreamCodeTitle')}
-          code={`// Create a recurring payment stream
-// Both parties must have P01 wallet!
-const stream = await p01.streams.create({
-  recipient: "p01:7xK9f...8c2e", // Must have P01 wallet
-  amount: "9.99",                 // immutable once subscribed
-  token: "USDC",
-  interval: "monthly",
-  programId: STREAM_PROGRAM_ID
+          code={`// The subscriber side, from your site: the wallet extension shows the
+// terms and the subscriber approves them there.
+const sub = await p01.createSubscription({
+  amount: 9.99,
+  interval: 'monthly',
+  description: 'Pro plan',
+  suggestedPrivacy: { amountNoise: 5, timingNoise: 2, useStealthAddress: true },
 });
 
-// The smart contract:
-// 1. Verifies your Developer NFT
-// 2. Verifies recipient has P01 wallet
-// 3. LOCKS the price in the subscription record
-// 4. Handles automatic payments at LOCKED price
-
-// Impossible for the developer to do:
-// stream.updatePrice("19.99") // ERROR: Price is immutable
-
-// Impossible for ANYONE, including the subscriber:
-// stream.cancel() // ERROR: there is no cancellation instruction.
-// A subscription is a one-way prepaid envelope. The protocol cannot
-// return money to the subscriber. A merchant may refund off-band
-// from its own wallet, but that is the merchant's own transfer.
-
-// Pause and resume are sent from the subscriber's wallet.
-// Devnet v1 caveat: the on-chain check binds a pause or resume
-// proof to the vault commitment alone, so a copied public proof
-// can be replayed by another key. Not audited.
-await p01.streams.pause({ streamId: stream.id });
-await p01.streams.resume({ streamId: stream.id });`}
+// What the vault does on chain (zk_shielded):
+// - the rate per period is written into the vault when it is opened;
+// - claim_period pays that rate, per accrued period, to the retailer
+//   named at creation, and anyone can send it;
+// - there is no cancel and no refund: a vault's money only goes to that
+//   retailer. A merchant may refund off-band from its own wallet.
+// Devnet v1: a copied pause or resume proof can be replayed by another
+// key, and one operator key can upgrade the program. Not externally
+// audited.`}
         />
       </Block>
 
-      {/* 4. On-chain verification */}
+      {/* 4. The merchant side */}
       <Block title={t('sdkDemo.onChainVerifTitle')} note={t('sdkDemo.onChainVerifDesc')}>
         <CodeBlock
           title={t('sdkDemo.onChainVerifCodeTitle')}
-          code={`// Query streams directly from blockchain
-const activeStreams = await p01.streams.query({
-  merchant: publicKey,
-  status: "active"
-});
+          code={`import { Connection } from '@solana/web3.js';
+import {
+  deriveSubscriptionVaultPda,
+  hasActiveVaultAccessForVault,
+  claimPeriod,
+} from '@protocol-01/merchant-sdk';
 
-// Each stream contains IMMUTABLE data:
-// - amount: locked at subscription time
-// - token: cannot be changed
-// - interval: fixed monthly/yearly
-// - subscribedAt: timestamp proof
+const connection = new Connection('https://api.devnet.solana.com', 'confirmed');
 
-// Verify subscription with locked price
-const subscription = await p01.streams.get(streamId);
+// Serve a request: read the ONE vault it is about, never the whole book.
+const [vault] = deriveSubscriptionVaultPda(retailer, subscriberIdBytes, tokenMint);
+const access = await hasActiveVaultAccessForVault(connection, vault, retailer, subscriberIdBytes);
+if (!access) throw new Error('no active subscription');
 
-// Pause and resume are sent from the subscriber's wallet.
-// Devnet v1: a published pause or resume proof is bound to the
-// vault commitment only and can be replayed by another key, and
-// the program is upgradeable by a single key. Not audited.
-// There is NO cancel: the protocol cannot refund a subscriber.
-await p01.streams.pause({
-  streamId: "stream_abc123",
-  // Signed by the subscriber's wallet in the normal flow
-});`}
+// Get paid: claim every accrued period in one transaction. The program
+// pays the retailer named in the vault and nobody else, so any funded
+// key can send it.
+await claimPeriod(connection, vault, retailer, { payer });`}
         />
       </Block>
 
-      {/* The three hops of the payment path. Title and caption are both queued
-          as dictionary edits: archNoServerTitle still says "No Server
-          Required" and archNoServerDesc still says "no centralized
-          infrastructure", and the claim has to leave the title as well as the
-          body or the heading keeps what the caption gave up. */}
-      <div>
-        <p className="styx-card-label">{t('sdkDemo.archNoServerTitle')}</p>
-        <div className="styx-grid styx-grid-3">
-          {paymentPath.map((label, i) => (
-            <div className="styx-card" key={label}>
-              <p className="styx-card-label">0{i + 1}</p>
-              <p className="styx-card-value">{label}</p>
-            </div>
-          ))}
-        </div>
-        <p className="styx-note" style={{ marginTop: "1rem", fontFamily: "var(--styx-mono)" }}>
-          {t('sdkDemo.archNoServerDesc')}
-        </p>
-      </div>
+      <Steps title={t('sdkDemo.archNoServerTitle')} steps={paymentPath} note={t('sdkDemo.archNoServerDesc')} />
 
-      {/* What the program does and does not let a developer do */}
-      <div className="styx-panel">
-        <div className="styx-panel-head">
-          <h3 className="styx-h3" style={{ margin: 0 }}>{t('sdkDemo.securityTitle')}</h3>
-          {/* Was sdkDemo.securityDesc: "Nobody, not us, not the developers, can
-              bypass it. Here's what's guaranteed". Nothing here is audited, so
-              nothing here is guaranteed. roadmap.disclaimer is the standing
-              admission the rest of the site uses. */}
-          <p className="styx-card-note" style={{ marginTop: "0.5rem" }}>{t('roadmap.disclaimer')}</p>
-        </div>
-        <div className="styx-panel-body">
-          <div className="styx-grid styx-grid-2">
-            <div className="styx-card">
-              <p className="styx-card-label">{t('sdkDemo.whatYouCanDo')}</p>
-              <ul style={{ listStyle: "none", margin: 0, padding: 0 }}>
-                {[
-                  // The price line that used to open this list is gone, twice
-                  // over. It was sdkDemo.priceSameForever, "Your price stays
-                  // the same, forever", which the program cannot promise past
-                  // the end of the subscription. The replacement borrowed for
-                  // it, sdkDemo.p01Sub1, is already printed a few hundred
-                  // pixels up in the "With Protocol 01" card of this same
-                  // section, so keeping it here printed one sentence twice on
-                  // one screen. The price lock still has its say opposite,
-                  // under "developers CANNOT raise your price".
-                  t('sdkDemo.cancelOneClick'),
-                  // sdkDemo.noModifyWithoutPermission ("Nobody can modify
-                  // without your permission") is no longer printed. On devnet
-                  // v1 it is false twice: pause_private_stark and
-                  // resume_private_stark accept any payer whose verified C0
-                  // buffer hashes to sha256(commitment), so a published proof
-                  // can be replayed under another key
-                  // (programs/zk_shielded/tests/c0_replay.rs), and one CLI key
-                  // with no multisig can upgrade the program
-                  // (docs/zk-simulation-argument.md). Pinned by
-                  // __tests__/pages/SDKDemoSecurityClaims.test.tsx.
-                  t('sdkDemo.viewPaymentHistory'),
-                ].map((line) => (
-                  <li key={line} className="styx-card-note" style={{ marginBottom: "0.5rem" }}>
-                    <span className="styx-check" aria-hidden="true">&#10003;</span>
-                    {line}
-                  </li>
-                ))}
-              </ul>
-            </div>
-            <div className="styx-card">
-              <p className="styx-card-label">{t('sdkDemo.whatDevsCannotDo')}</p>
-              <ul style={{ listStyle: "none", margin: 0, padding: 0 }}>
-                {[
-                  t('sdkDemo.raisePrice'),
-                  // sdkDemo.cancelWithoutYou ("Pause or end your subscription
-                  // without you") is no longer listed: anyone holding a copy of
-                  // a published C0 pause proof, the merchant included, can
-                  // pause or resume the vault again (same replay as above).
-                  // Restore it only once the program binds the C0 proof to the
-                  // subscriber's key and a fresh nonce.
-                  t('sdkDemo.changeBilling'),
-                  t('sdkDemo.chargeMore'),
-                ].map((line) => (
-                  <li key={line} className="styx-card-note" style={{ marginBottom: "0.5rem" }}>
-                    <X size={12} style={{ ...ICON_FAINT, display: "inline-block", verticalAlign: "-1px", marginRight: "0.5rem" }} aria-hidden />
-                    {line}
-                  </li>
-                ))}
-              </ul>
-            </div>
+      {/* What the program lets a developer do, and what it does not. */}
+      <Box title={t('sdkDemo.securityTitle')} note={t('docs.footerDisclaimer')}>
+        <div className="styx-sdk-grid-2">
+          <div className="styx-sdk-cell">
+            <p className="styx-overline">{t('sdkDemo.whatYouCanDo')}</p>
+            {/* sdkDemo.noModifyWithoutPermission and cancelWithoutYou were
+                deleted from both dictionaries on 2026-09-30: on devnet v1 a
+                published C0 pause or resume proof can be replayed under another
+                key (programs/zk_shielded/tests/c0_replay.rs), and one CLI key
+                can upgrade the program. Pinned by
+                __tests__/pages/SDKDemoSecurityClaims.test.tsx. */}
+            <ul className="styx-points">
+              <li>{t('sdkDemo.cancelOneClick')}</li>
+              <li>{t('sdkDemo.viewPaymentHistory')}</li>
+            </ul>
+          </div>
+          <div className="styx-sdk-cell">
+            <p className="styx-overline">{t('sdkDemo.whatDevsCannotDo')}</p>
+            <ul className="styx-points styx-points-hollow">
+              <li>{t('sdkDemo.raisePrice')}</li>
+              <li>{t('sdkDemo.changeBilling')}</li>
+              <li>{t('sdkDemo.chargeMore')}</li>
+            </ul>
           </div>
         </div>
-      </div>
-    </SectionShell>
+      </Box>
+    </div>
   );
 }
 
@@ -1708,24 +1416,17 @@ await p01.streams.pause({
 function WidgetsSection() {
   const t = useT();
   return (
-    <SectionShell
-      numeral="04"
-      index={t('sdkDemo.tabWidgets')}
-      title={t('sdkDemo.widgetsTitle')}
-      lede={`${t('sdkDemo.widgetsDesc')}${t('sdkDemo.widgetsDescHighlight')}`}
-    >
-      <div className="styx-panel">
-        <div className="styx-panel-body">
-          <p className="styx-card-label" style={{ margin: 0 }}>{t('sdkDemo.priceLocked')}</p>
-          <p className="styx-card-note" style={{ marginTop: "0.5rem" }}>{t('sdkDemo.priceLockedDesc')}</p>
-        </div>
-      </div>
+    <div className="styx-sdk-stack">
+      <PanelHead
+        numeral="04"
+        label={t('sdkDemo.tabWidgets')}
+        title={t('sdkDemo.widgetsTitle')}
+        lede={`${t('sdkDemo.widgetsDesc')}${t('sdkDemo.widgetsDescHighlight')}`}
+      />
 
-      <div className="styx-panel">
-        <div className="styx-panel-body">
-          <DemoSubscriptionWidget />
-        </div>
-      </div>
+      <Box title={t('sdkDemo.priceLocked')} note={t('sdkDemo.priceLockedDesc')}>
+        <DemoSubscriptionWidget />
+      </Box>
 
       <CodeBlock
         title={t('sdkDemo.widgetCodeTitle')}
@@ -1733,36 +1434,22 @@ function WidgetsSection() {
 
 function PricingPage() {
   return (
-    // No merchantId! Wallet connection handles identity
-    <P01Provider network="devnet">
+    <P01Provider config={{ merchantId: 'your-service', merchantName: 'Your service', network: 'devnet' }}>
       <SubscriptionWidget
-        title="Choose Your Plan"
-        programId={STREAM_PROGRAM_ID} // On-chain program
+        title="Choose your plan"
         tiers={[
-          {
-            id: 'basic',
-            name: 'Basic',
-            price: 9.99,
-            interval: 'monthly',
-            features: ['Feature 1', 'Feature 2'],
-          },
-          {
-            id: 'pro',
-            name: 'Pro',
-            price: 19.99,
-            interval: 'monthly',
-            popular: true,
-            features: ['All Basic', 'Feature 3', 'Feature 4'],
-          },
+          { id: 'basic', name: 'Basic', price: 9.99, interval: 'monthly', features: ['Feature 1', 'Feature 2'] },
+          { id: 'pro', name: 'Pro', price: 19.99, interval: 'monthly', popular: true, features: ['All of Basic', 'Feature 3'] },
         ]}
-        // Recipients must have P01 wallet!
-        onSuccess={(result) => console.log('Subscribed:', result.signature)}
+        showPrivacyOptions
+        // The wallet extension approves the subscription (it is paused).
+        onSuccess={({ tierId, subscriptionId }) => console.log(tierId, subscriptionId)}
       />
     </P01Provider>
   );
 }`}
       />
-    </SectionShell>
+    </div>
   );
 }
 
@@ -1770,103 +1457,80 @@ function PricingPage() {
 function ButtonsSection() {
   const t = useT();
   return (
-    <SectionShell numeral="05" title={t('sdkDemo.tabButtons')}>
-      {/* Wallet button */}
+    <div className="styx-sdk-stack">
+      <PanelHead numeral="05" label={t('sdkDemo.tabButtons')} title={t('sdkDemo.tabButtons')} />
+
       <Block title={t('sdkDemo.walletButtonTitle')} note={t('sdkDemo.walletButtonDesc')}>
-        <div className="styx-stack">
-          <div className="styx-panel">
-            <div className="styx-panel-body">
-              <p className="styx-card-label">{t('sdkDemo.clickToConnect')}</p>
-              <div className="styx-btn-row" style={{ alignItems: "center", marginBottom: "2rem" }}>
-                <P01WalletButton variant="primary" size="lg" />
-                <P01WalletButton variant="secondary" size="md" />
-                <P01WalletButton variant="outline" size="sm" />
-              </div>
-
-              {/* Static preview of the connected state */}
-              <p className="styx-card-label">{t('sdkDemo.connectedPreview')}</p>
-              <div className="styx-btn-row" style={{ alignItems: "center" }}>
-                <DemoWalletButton connected address="7xK9f...8c2e" isP01Wallet />
-                <DemoWalletButton connected address="3mN2p...4f1a" />
-              </div>
-            </div>
+        <Box>
+          <p className="styx-overline">{t('sdkDemo.clickToConnect')}</p>
+          <div className="styx-sdk-button-row">
+            <P01WalletButton variant="primary" size="lg" />
+            <P01WalletButton variant="secondary" size="md" />
+            <P01WalletButton variant="outline" size="sm" />
           </div>
+          <p className="styx-overline">{t('sdkDemo.connectedPreview')}</p>
+          <div className="styx-sdk-button-row">
+            <DemoWalletButton connected address="7xK9f...8c2e" isP01Wallet />
+            <DemoWalletButton connected address="3mN2p...4f1a" />
+          </div>
+        </Box>
+        <CodeBlock
+          title={t('sdkDemo.walletButtonCodeTitle')}
+          code={`import { WalletButton } from '@protocol-01/p01-js/react';
 
-          <CodeBlock
-            title={t('sdkDemo.walletButtonCodeTitle')}
-            code={`import { WalletButton } from '@protocol-01/p01-js/react';
-
-// P01 wallet only - closed ecosystem
 <WalletButton
   variant="primary"
   size="md"
-  onConnect={(pubkey) => console.log('Connected:', pubkey)}
+  onConnect={(publicKey) => console.log('Connected:', publicKey)}
   onDisconnect={() => console.log('Disconnected')}
 />`}
-          />
-        </div>
+        />
       </Block>
 
-      {/* Payment button */}
       <Block title={t('sdkDemo.paymentButtonTitle')} note={t('sdkDemo.paymentButtonDesc')}>
-        <div className="styx-stack">
-          <div className="styx-panel">
-            <div className="styx-panel-body">
-              <div className="styx-btn-row" style={{ alignItems: "center" }}>
-                <DemoPaymentButton amount={9.99} token="USDC" variant="primary" size="lg" />
-                <DemoPaymentButton amount={25} token="SOL" variant="secondary" size="md" />
-                <DemoPaymentButton amount={100} token="USDC" variant="outline" size="sm" />
-              </div>
-            </div>
+        <Box>
+          <div className="styx-sdk-button-row">
+            <DemoPaymentButton amount={9.99} token="USDC" variant="primary" size="lg" />
+            <DemoPaymentButton amount={25} token="SOL" variant="secondary" size="md" />
+            <DemoPaymentButton amount={100} token="USDC" variant="outline" size="sm" />
           </div>
+        </Box>
+        <CodeBlock
+          title={t('sdkDemo.paymentButtonCodeTitle')}
+          code={`import { PaymentButton } from '@protocol-01/p01-js/react';
 
-          <CodeBlock
-            title={t('sdkDemo.paymentButtonCodeTitle')}
-            code={`import { PaymentButton } from '@protocol-01/p01-js/react';
-
-// The transfer is submitted straight to the program on devnet
 <PaymentButton
   amount={9.99}
   token="USDC"
-  recipient="p01:7xK9..." // Must have P01 wallet
-  useStealthAddress={true}
-  onSuccess={(result) => console.log('TX:', result.signature)}
-  onError={(err) => console.error(err)}
+  description="Premium feature"
+  useStealthAddress
+  onSuccess={({ signature, paymentId }) => console.log(paymentId, signature)}
+  onError={(error) => console.error(error)}
 />`}
-          />
-        </div>
+        />
       </Block>
 
-      {/* Subscription button */}
       <Block title={t('sdkDemo.subscriptionButtonTitle')} note={t('sdkDemo.subscriptionButtonDesc')}>
-        <div className="styx-stack">
-          <div className="styx-panel">
-            <div className="styx-panel-body">
-              <div className="styx-btn-row" style={{ alignItems: "center" }}>
-                <DemoSubscriptionButton amount={15.99} interval="monthly" variant="primary" />
-                <DemoSubscriptionButton amount={149.99} interval="yearly" variant="secondary" />
-              </div>
-            </div>
+        <Box>
+          <div className="styx-sdk-button-row">
+            <DemoSubscriptionButton amount={15.99} interval="monthly" variant="primary" />
+            <DemoSubscriptionButton amount={149.99} interval="yearly" variant="secondary" />
           </div>
+        </Box>
+        <CodeBlock
+          title={t('sdkDemo.subscriptionButtonCodeTitle')}
+          code={`import { SubscriptionButton } from '@protocol-01/p01-js/react';
 
-          <CodeBlock
-            title={t('sdkDemo.subscriptionButtonCodeTitle')}
-            code={`import { SubscriptionButton, STREAM_PROGRAM_ID } from '@protocol-01/p01-js/react';
-
-// On-chain subscription via smart contract
 <SubscriptionButton
   amount={15.99}
   interval="monthly"
-  programId={STREAM_PROGRAM_ID} // On-chain program
-  recipient="p01:7xK9..." // Must have P01 wallet
   maxPayments={12}
-  useStealthAddress={true}
-  onSuccess={(result) => console.log('Stream:', result.streamId)}
+  suggestedPrivacy={{ useStealthAddress: true }}
+  onSuccess={({ subscriptionId, signature }) => console.log(subscriptionId, signature)}
 />`}
-          />
-        </div>
+        />
       </Block>
-    </SectionShell>
+    </div>
   );
 }
 
@@ -1874,22 +1538,17 @@ function ButtonsSection() {
 function CardsSection() {
   const t = useT();
   return (
-    <SectionShell
-      numeral="06"
-      index={t('sdkDemo.tabCards')}
-      title={t('sdkDemo.subscriptionCardTitle')}
-      lede={t('sdkDemo.subscriptionCardDesc')}
-    >
-      {/* Sample data, and it says so. The old cards wore Netflix, Spotify,
-          ChatGPT and Adobe names with invented totals, which read as real
-          customer records and implied partnerships that do not exist. */}
-      <div
-        style={{
-          display: "grid",
-          gap: "1.5rem",
-          gridTemplateColumns: "repeat(auto-fit, minmax(min(100%, 21rem), 1fr))",
-        }}
-      >
+    <div className="styx-sdk-stack">
+      <PanelHead
+        numeral="06"
+        label={t('sdkDemo.tabCards')}
+        title={t('sdkDemo.subscriptionCardTitle')}
+        lede={t('sdkDemo.subscriptionCardDesc')}
+      />
+
+      {/* Sample data, and it says so: no real merchant names and no invented
+          totals that would read as customer records. */}
+      <div className="styx-sdk-cards">
         <DemoSubscriptionCard
           merchantName="Sample merchant 01"
           description="Standard plan"
@@ -1925,21 +1584,20 @@ function CardsSection() {
 
       <CodeBlock
         title={t('sdkDemo.subscriptionCardCodeTitle')}
-        code={`import { SubscriptionCard, useStreams } from '@protocol-01/p01-js/react';
+        code={`import { SubscriptionCard, useP01 } from '@protocol-01/p01-js/react';
 
-// Fetch streams directly from blockchain
-const { streams } = useStreams({ wallet: publicKey });
+// The subscriptions the connected wallet holds with this merchant.
+const { subscriptions } = useP01();
 
-// Display on-chain subscription data
 // Pause and resume are the only controls: a subscription is a one-way
 // prepaid envelope and the protocol cannot refund the subscriber.
 <SubscriptionCard
-  stream={streams[0]} // On-chain stream data
-  showPauseResume={true}
+  subscription={subscriptions[0]}
+  showPauseResume
   onPauseResume={(id, state) => console.log(id, state)}
 />`}
       />
-    </SectionShell>
+    </div>
   );
 }
 
@@ -1978,111 +1636,66 @@ function DemoSubscriptionWidget() {
   ];
 
   return (
-    <div>
-      <h3 className="styx-h3" style={{ marginBottom: "0.35rem" }}>{t('sdkDemo.choosePlan')}</h3>
-      <p className="styx-card-note">{t('sdkDemo.freeTrial')}</p>
+    <div className="styx-sdk-widget">
+      <h3>{t('sdkDemo.choosePlan')}</h3>
+      <p className="styx-sdk-note">{t('sdkDemo.freeTrial')}</p>
 
       {/* Privacy toggle. Not decoration: it selects PRIVACY_PRESET or
           PRIVACY_OFF in the real subscribe() call below. */}
-      <div style={{ margin: "1.5rem 0" }}>
-        <button
-          type="button"
-          onClick={() => setEnablePrivacy(!enablePrivacy)}
-          className="styx-btn-ghost"
-          aria-pressed={enablePrivacy}
-          style={{ borderColor: enablePrivacy ? "var(--styx-accent)" : "var(--styx-rule)" }}
-        >
-          <span
-            className="styx-dot"
-            style={{ background: enablePrivacy ? "var(--styx-accent)" : "var(--styx-rule)" }}
-            aria-hidden="true"
-          />
-          <Shield size={13} style={enablePrivacy ? ICON_ACCENT : ICON_FAINT} aria-hidden />
-          {t('sdkDemo.enablePrivacy')}
-        </button>
-      </div>
+      <button
+        type="button"
+        onClick={() => setEnablePrivacy(!enablePrivacy)}
+        className="styx-btn-ghost styx-sdk-toggle"
+        aria-pressed={enablePrivacy}
+      >
+        {t('sdkDemo.enablePrivacy')}
+      </button>
 
-      <div className="styx-grid styx-grid-3">
+      <div className="styx-sdk-tiers">
         {tiers.map((tier) => (
           <div
             key={tier.id}
             onClick={() => setSelectedTier(tier.id)}
-            className="styx-card styx-sweep"
-            style={{
-              cursor: "pointer",
-              background: selectedTier === tier.id ? "var(--styx-panel-2)" : undefined,
-            }}
+            className={`styx-sdk-tier${tier.popular ? " styx-ink styx-sdk-tier-popular" : ""}`}
+            data-selected={selectedTier === tier.id ? "true" : undefined}
           >
-            <div
-              style={{
-                display: "flex",
-                alignItems: "center",
-                justifyContent: "space-between",
-                gap: "0.75rem",
-                minHeight: "1.9rem",
-              }}
-            >
-              <p className="styx-card-label" style={{ margin: 0 }}>{tier.name}</p>
+            <div className="styx-sdk-tier-head">
+              <p className="styx-overline">{tier.name}</p>
               {tier.popular && <span className="styx-chip">{t('sdkDemo.mostPopular')}</span>}
             </div>
-
-            <p
-              style={{
-                fontFamily: "var(--styx-serif)",
-                fontWeight: 300,
-                fontSize: "2.6rem",
-                lineHeight: 1,
-                letterSpacing: "-0.02em",
-                margin: "0.9rem 0 0.3rem",
-              }}
-            >
-              {tier.price}
-            </p>
-            <p className="styx-note" style={{ fontFamily: "var(--styx-mono)" }}>
-              USDC/{tier.interval}
-            </p>
-
+            <p className="styx-sdk-tier-price">{tier.price}</p>
+            <p className="styx-sdk-tier-interval">USDC/{tier.interval}</p>
             {tier.trialDays && (
-              <p className="styx-form-ok" style={{ marginTop: "0.75rem" }}>
+              <p className="styx-sdk-tier-trial">
                 {tier.trialDays} {t('sdkDemo.dayFreeTrial')}
               </p>
             )}
-
-            <ul style={{ listStyle: "none", padding: 0, margin: "1.25rem 0 1.5rem" }}>
+            <ul className="styx-points">
               {tier.features.map((feature, index) => (
-                <li key={index} className="styx-card-note" style={{ marginBottom: "0.45rem" }}>
-                  <span className="styx-check" aria-hidden="true">&#10003;</span>
-                  {feature}
-                </li>
+                <li key={index}>{feature}</li>
               ))}
             </ul>
-
             <TierWalletButton popular={tier.popular} tierName={tier.name} price={tier.price} interval={tier.interval} privacyEnabled={enablePrivacy} />
           </div>
         ))}
       </div>
 
-      <p
-        className="styx-note"
-        style={{ marginTop: "1.5rem", fontFamily: "var(--styx-mono)", display: "flex", alignItems: "center", gap: "0.45rem" }}
-      >
-        <Lock size={12} style={ICON_FAINT} aria-hidden />
-        {/* Was sdkDemo.onChainFooter: "100% On-chain · Smart Contract Verified ·
-            P01 Wallet Required". "Verified" reads as audited, and this widget's
-            own page POSTs to two endpoints, so "100% On-chain" was wrong too.
-            The two keys left are the two facts. */}
+      {/* Was "100% On-chain · Smart Contract Verified · P01 Wallet Required":
+          "Verified" reads as audited, and this page POSTs to two endpoints.
+          The two keys left are the two facts. */}
+      <p className="styx-sdk-fineprint">
         {t('sdkDemo.solanaDevnet')} &middot; {t('sdkDemo.featP01Required')}
       </p>
     </div>
   );
 }
 
-// Size differences are the only thing left of the old sizeStyles map: colour,
-// radius and weight all come from styx-btn / styx-btn-ghost now.
-const BTN_SIZE: Record<"sm" | "md" | "lg", React.CSSProperties> = {
-  sm: { padding: "0.6rem 1.1rem", fontSize: "0.6875rem" },
-  md: { padding: "0.85rem 1.7rem", fontSize: "0.75rem" },
-  lg: { padding: "1.05rem 2.1rem", fontSize: "0.8125rem" },
+// Size differences only: colour, radius and weight come from styx-btn /
+// styx-btn-ghost.
+const BTN_SIZE: Record<"sm" | "md" | "lg", string> = {
+  sm: "styx-sdk-btn-sm",
+  md: "styx-sdk-btn-md",
+  lg: "styx-sdk-btn-lg",
 };
 
 // Demo Wallet Button
@@ -2103,17 +1716,14 @@ function DemoWalletButton({
   const className = !connected && variant === "primary" ? "styx-btn" : "styx-btn-ghost";
 
   return (
-    <button type="button" className={className} style={BTN_SIZE[size]}>
+    <button type="button" className={`${className} ${BTN_SIZE[size]}`}>
       {connected ? (
         <>
-          {isP01Wallet && <Wallet size={13} aria-hidden />}
-          <span style={{ fontFamily: "var(--styx-mono)", textTransform: "none" }}>{address}</span>
+          {isP01Wallet && <span className="styx-dot" aria-hidden="true" />}
+          <span className="styx-sdk-address">{address}</span>
         </>
       ) : (
-        <>
-          <Wallet size={13} aria-hidden />
-          {t('sdkDemo.connectWallet')}
-        </>
+        t('sdkDemo.connectWallet')
       )}
     </button>
   );
@@ -2159,50 +1769,30 @@ function P01WalletButton({
       type="button"
       onClick={handleClick}
       disabled={connecting}
-      className={className}
-      style={BTN_SIZE[size]}
+      className={`${className} ${BTN_SIZE[size]}`}
     >
       {!walletAvailable ? (
-        <>
-          <Wallet size={13} aria-hidden />
-          {t('sdkDemo.installWallet')}
-        </>
+        t('sdkDemo.installWallet')
       ) : connecting ? (
         <>
           <LoadingSpinner />
           {t('sdkDemo.connecting')}
         </>
       ) : connected && publicKey ? (
-        <>
-          <Wallet size={13} aria-hidden />
-          <span style={{ fontFamily: "var(--styx-mono)", textTransform: "none" }}>
-            {truncateAddress(publicKey)}
-          </span>
-        </>
+        <span className="styx-sdk-address">{truncateAddress(publicKey)}</span>
       ) : (
-        <>
-          <Wallet size={13} aria-hidden />
-          {t('sdkDemo.connectP01')}
-        </>
+        t('sdkDemo.connectP01')
       )}
     </button>
   );
 }
 
-// Loading Spinner for buttons. Takes the current text colour, so it works on
-// styx-btn (dark ink on paper) and styx-btn-ghost (paper on ink) alike.
+// Loading Spinner for buttons. It takes the current text colour, so it works
+// on styx-btn and styx-btn-ghost alike, and stands still under reduced motion.
 function LoadingSpinner() {
   return (
-    <svg
-      width="14"
-      height="14"
-      viewBox="0 0 24 24"
-      fill="none"
-      aria-hidden="true"
-      style={{ animation: "spin 1s linear infinite", flex: "none" }}
-    >
-      <style>{`@keyframes spin { from { transform: rotate(0deg); } to { transform: rotate(360deg); } }`}</style>
-      <circle cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="3" strokeLinecap="round" strokeDasharray="32" strokeDashoffset="12" />
+    <svg className="styx-sdk-spinner" width="14" height="14" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+      <circle cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="3" strokeLinecap="square" strokeDasharray="32" strokeDashoffset="12" />
     </svg>
   );
 }
@@ -2350,14 +1940,11 @@ function TierWalletButton({ popular = false, tierName = "Basic", price = 9.99, i
       type="button"
       onClick={handleClick}
       disabled={isLoading || subscribed}
-      className={popular || subscribed ? "styx-btn" : "styx-btn-ghost"}
-      style={{ width: "100%" }}
+      className={`${popular || subscribed ? "styx-btn" : "styx-btn-ghost"} styx-sdk-wide`}
+      data-subscription-id={subscriptionId ?? undefined}
     >
       {!walletAvailable ? (
-        <>
-          <Wallet size={13} aria-hidden />
-          {t('sdkDemo.installWallet')}
-        </>
+        t('sdkDemo.installWallet')
       ) : connecting ? (
         <>
           <LoadingSpinner />
@@ -2369,22 +1956,14 @@ function TierWalletButton({ popular = false, tierName = "Basic", price = 9.99, i
           {t('sdkDemo.confirmInWallet')}
         </>
       ) : subscribed ? (
-        <>
-          <Check size={13} aria-hidden />
-          {t('sdkDemo.subscribed')}
-        </>
+        t('sdkDemo.subscribed')
       ) : connected && publicKey ? (
         <>
           {t('sdkDemo.subscribeWith')}
-          <span style={{ fontFamily: "var(--styx-mono)", textTransform: "none" }}>
-            {truncateAddress(publicKey)}
-          </span>
+          <span className="styx-sdk-address">{truncateAddress(publicKey)}</span>
         </>
       ) : (
-        <>
-          <Wallet size={13} aria-hidden />
-          {t('sdkDemo.connectP01')}
-        </>
+        t('sdkDemo.connectP01')
       )}
     </button>
   );
@@ -2406,8 +1985,7 @@ function DemoPaymentButton({
   const className = variant === "primary" ? "styx-btn" : "styx-btn-ghost";
 
   return (
-    <button type="button" className={className} style={BTN_SIZE[size]}>
-      <CreditCard size={13} aria-hidden />
+    <button type="button" className={`${className} ${BTN_SIZE[size]}`}>
       {t('sdkDemo.payAmount')} {amount} {token}
     </button>
   );
@@ -2427,8 +2005,7 @@ function DemoSubscriptionButton({
   const className = variant === "primary" ? "styx-btn" : "styx-btn-ghost";
 
   return (
-    <button type="button" className={className} style={BTN_SIZE.md}>
-      <RefreshCw size={13} aria-hidden />
+    <button type="button" className={`${className} ${BTN_SIZE.md}`}>
       {t('sdkDemo.subscribeAmount')} {amount} USDC/{interval}
     </button>
   );
@@ -2464,14 +2041,11 @@ function DemoSubscriptionCard({
   const t = useT();
 
   return (
-    <div className="styx-panel">
-      <div
-        className="styx-panel-head"
-        style={{ display: "flex", alignItems: "flex-start", justifyContent: "space-between", gap: "1rem" }}
-      >
+    <article className="styx-sdk-card">
+      <div className="styx-sdk-card-head">
         <div>
-          <p className="styx-card-value" style={{ fontSize: "1.2rem", margin: 0 }}>{merchantName}</p>
-          <p className="styx-card-note" style={{ marginTop: "0.2rem" }}>{description}</p>
+          <p className="styx-sdk-card-merchant">{merchantName}</p>
+          <p className="styx-sdk-note">{description}</p>
         </div>
         <span className="styx-chip">
           {status === "active" && <span className="styx-dot" aria-hidden="true" />}
@@ -2479,43 +2053,36 @@ function DemoSubscriptionCard({
         </span>
       </div>
 
-      <div className="styx-panel-body">
-        <div className="styx-row">
-          <span className="styx-row-key">{t('sdkDemo.amountLabel')}</span>
-          <span className="styx-row-leader" />
-          <span className="styx-row-value">
-            {amount} USDC {t('sdkDemo.perInterval')} {interval}
-          </span>
-        </div>
-        <div className="styx-row">
-          <span className="styx-row-key">{t('sdkDemo.nextPaymentLabel')}</span>
-          <span className="styx-row-leader" />
-          <span className="styx-row-value">{nextPayment}</span>
-        </div>
-        <div className="styx-row">
-          <span className="styx-row-key">{t('sdkDemo.totalPaidLabel')}</span>
-          <span className="styx-row-leader" />
-          <span className="styx-row-value">
-            {totalPaid} USDC / {periodsPaid} {t('sdkDemo.paymentsLabel')}
-          </span>
-        </div>
-
-        {privacyEnabled && (
-          <p style={{ margin: "1rem 0 0" }}>
-            <span className="styx-chip">
-              <span className="styx-dot" aria-hidden="true" />
-              {t('sdkDemo.privacyEnabled')}
-            </span>
-          </p>
-        )}
-
-        <div className="styx-btn-row" style={{ marginTop: "1.25rem" }}>
-          <button type="button" className="styx-btn-ghost" style={{ padding: "0.7rem 1.3rem" }}>
-            {t('sdkDemo.viewDetails')}
-          </button>
-        </div>
+      <div className="styx-row">
+        <span className="styx-row-key">{t('sdkDemo.amountLabel')}</span>
+        <span className="styx-row-leader" />
+        <span className="styx-row-value">
+          {amount} USDC {t('sdkDemo.perInterval')} {interval}
+        </span>
       </div>
-    </div>
+      <div className="styx-row">
+        <span className="styx-row-key">{t('sdkDemo.nextPaymentLabel')}</span>
+        <span className="styx-row-leader" />
+        <span className="styx-row-value">{nextPayment}</span>
+      </div>
+      <div className="styx-row">
+        <span className="styx-row-key">{t('sdkDemo.totalPaidLabel')}</span>
+        <span className="styx-row-leader" />
+        <span className="styx-row-value">
+          {totalPaid} USDC / {periodsPaid} {t('sdkDemo.paymentsLabel')}
+        </span>
+      </div>
+
+      {privacyEnabled && (
+        <p className="styx-sdk-card-privacy">
+          <span className="styx-chip">{t('sdkDemo.privacyEnabled')}</span>
+        </p>
+      )}
+
+      <button type="button" className="styx-btn-ghost styx-sdk-card-action">
+        {t('sdkDemo.viewDetails')}
+      </button>
+    </article>
   );
 }
 
@@ -2525,36 +2092,25 @@ function CodeBlock({ title, code }: { title: string; code: string }) {
   const [copied, setCopied] = useState(false);
 
   const copyCode = () => {
-    navigator.clipboard.writeText(code);
-    setCopied(true);
-    setTimeout(() => setCopied(false), 2000);
+    navigator.clipboard
+      ?.writeText(code)
+      .then(() => {
+        setCopied(true);
+        setTimeout(() => setCopied(false), 2000);
+      })
+      .catch(() => {});
   };
 
   return (
-    <div className="styx-code-panel">
+    <div className="styx-code-panel styx-sdk-code">
       <div className="styx-code-head">
         <span>{title}</span>
-        <button
-          type="button"
-          onClick={copyCode}
-          style={{
-            display: "inline-flex",
-            alignItems: "center",
-            gap: "0.4rem",
-            background: "transparent",
-            border: "none",
-            padding: 0,
-            font: "inherit",
-            letterSpacing: "inherit",
-            color: copied ? "var(--styx-accent)" : "inherit",
-            cursor: "pointer",
-          }}
-        >
-          {copied ? <Check size={12} aria-hidden /> : <Copy size={12} aria-hidden />}
+        <button type="button" onClick={copyCode} className="styx-sdk-copy">
           {copied ? t('sdkDemo.copied') : t('sdkDemo.copy')}
         </button>
       </div>
-      <pre className="styx-code">
+      {/* Focusable, so a keyboard can scroll a long line sideways. */}
+      <pre className="styx-code" tabIndex={0}>
         <code>{code}</code>
       </pre>
     </div>

@@ -32,6 +32,8 @@
 import type { Metadata } from 'next';
 import Link from 'next/link';
 import StyxShell from '../_styx/StyxShell';
+import VeilEdgeStatic from '../_content/VeilEdgeStatic';
+import '../_content/content.css';
 import styles from './parcours.module.css';
 import ModelViewer from './_components/ModelViewer';
 import {
@@ -43,7 +45,6 @@ import {
   RepoLine,
   Reserve,
   Section,
-  serifH1,
   SkillGrid,
   StatBand,
   Steps,
@@ -58,6 +59,7 @@ import {
   OTHER_PROJECTS,
   PROGRAMS,
   PROOF_TX,
+  RECHECKED,
   REPO,
   REPOS,
   SKILLS,
@@ -76,7 +78,7 @@ import {
 export const metadata: Metadata = {
   title: 'Ramy Chatbi, ingénieur logiciel : cryptographie appliquée et systèmes on-chain',
   description:
-    'Un vérifieur STARK écrit à la main qui tient dans le budget de calcul de Solana, onze programmes vivants sur le devnet Solana, onze paquets publiés sur npm, quatre surfaces clientes : le web, React Native, une extension Chrome MV3 et le SDK npm. Chaque chiffre renvoie à la transaction ou au fichier source qui le porte. Styx Protocol, anciennement Protocol 01.',
+    'Un vérifieur STARK écrit à la main qui tient dans le budget de calcul de Solana, quatre programmes vivants sur le devnet Solana, onze paquets publiés sur npm, quatre surfaces clientes : le web, React Native et une extension Chrome MV3 (ces deux-là en pause), et le SDK npm. Chaque chiffre renvoie à la transaction ou au fichier source qui le porte. Styx Protocol, anciennement Protocol 01.',
 };
 
 /* Les ancres restent en ASCII : un identifiant accentué dans une URL est
@@ -156,17 +158,14 @@ export default function ParcoursPage() {
                 <span className="styx-dot" aria-hidden="true" />
                 devnet
               </span>
-              <span className="styx-chip">non audité</span>
+              <span className="styx-chip">sans audit externe</span>
             </div>
 
             <p className="styx-overline" style={{ marginTop: '1.6rem' }}>
               slashy@parcours:~ $ cat PROJETS.md
             </p>
 
-            {/* serifH1 : styx.css sort les balises h1..h6 de la police du thème
-                avec un sélecteur plus spécifique que .styx-h1, donc le serif est
-                remis ici avec les jetons du système. Voir blocks.tsx. */}
-            <h1 className="styx-h1" style={serifH1}>
+            <h1 className={`styx-h1 ${styles.heroTitle}`}>
               Je construis des systèmes cryptographiques, et je publie les mesures qui{' '}
               <em className="styx-em styx-gleam-strong">me contredisent</em>.
             </h1>
@@ -178,10 +177,11 @@ export default function ParcoursPage() {
                 <p className="styx-lede">
                   Ingénieur logiciel, sept ans de développement, un master cybersécurité. Depuis
                   janvier 2026 je construis seul une couche de confidentialité pour Solana : quinze
-                  programmes on-chain, un prouveur et un vérifieur STARK écrits à la main, onze
-                  paquets publiés sur npm, quatre surfaces clientes, à savoir le web, React Native,
-                  une extension Chrome MV3 et le SDK npm. Avant cela, quatre ans de fullstack en
-                  entreprise et en freelance.
+                  programmes on-chain écrits, dont quatre vivants sur devnet aujourd&apos;hui, un
+                  prouveur et un vérifieur STARK écrits à la main, onze paquets publiés sur npm,
+                  quatre surfaces clientes, à savoir le web, React Native, une extension Chrome MV3
+                  et le SDK npm, l&apos;application mobile et l&apos;extension étant en pause. Avant
+                  cela, quatre ans de fullstack en entreprise et en freelance.
                 </p>
 
                 <div className="styx-prose">
@@ -200,10 +200,11 @@ export default function ParcoursPage() {
                 </p>
               </div>
 
-              {/* La seule ambre de la page. */}
-              <div className="styx-admission" role="note">
-                <p className="styx-admission-title">À lire en premier</p>
-                <p className="styx-admission-body">
+              {/* La seule ambre de la page : l'étiquette d'une notice sur
+                  l'encre, comme la notice du front de Spizz. */}
+              <div className="styx-notice" role="note">
+                <p className="cx-notice-tag">À lire en premier</p>
+                <p className="cx-notice-body">
                   Tout ce qui est décrit ici tourne sur le devnet Solana. Aucun déploiement mainnet,
                   aucun utilisateur en production, aucun fonds réel, aucun audit externe. Le
                   registre complet de ce qui n&apos;est pas fait est en{' '}
@@ -219,18 +220,20 @@ export default function ParcoursPage() {
               <StatBand
                 stats={[
                   ...STATS,
-                  /* Sixième carte : elle referme la grille de trois et dit la
-                     seule chose que les cinq chiffres ne disent pas. */
-                  { value: 'aucun', label: 'déploiement mainnet' },
+                  /* Sixième chiffre : il dit la seule chose que les cinq autres
+                     ne disent pas. */
+                  { value: 'aucun', label: 'déploiement mainnet', source: 'et la v1 n’ira pas (README.md)' },
                 ]}
               />
-              <p className="styx-note" style={{ marginTop: '1.1rem' }}>
-                Les onze programmes vivants sur devnet ont été revérifiés par{' '}
-                <code>getMultipleAccounts</code>{' '}sur {VERIFIED.rpc} au slot {VERIFIED.slot}, le{' '}
-                {VERIFIED.date} : les onze renvoient <code>executable: true</code>. La section 02 en
-                liste huit, ceux qui portent le chemin principal. Les versions npm ont été lues sur
-                registry.npmjs.org le même jour. Les quatre surfaces clientes sont le web, React
-                Native, l&apos;extension Chrome MV3 et le SDK npm.
+              <p className="styx-note" style={{ marginTop: '1.4rem' }}>
+                Les quatre programmes du chemin produit ont été relus par{' '}
+                <code>getMultipleAccounts</code>{' '}sur {RECHECKED.rpc} au slot {RECHECKED.slot}, le{' '}
+                {RECHECKED.date}{' '}: les quatre sont exécutables et leurs données de programme
+                présentes. Les autres programmes écrits ont été fermés sur devnet le 13 septembre
+                2026 ou retirés du dépôt le 23 septembre 2026 (docs/HISTORY.md, README.md). Les
+                versions npm ont été lues sur registry.npmjs.org le même jour. L&apos;application
+                React Native et l&apos;extension Chrome MV3 sont en pause : le vérifieur actuel
+                rejette leurs preuves.
               </p>
             </div>
           </section>
@@ -285,10 +288,10 @@ export default function ParcoursPage() {
             dek={
               <>
                 Anciennement Protocol 01. Une couche de confidentialité pour Solana. L&apos;objectif
-                : payer quelqu&apos;un sans que le montant et le destinataire soient inscrits en
-                clair et pour toujours dans un registre public. Le dépôt, lui, reste une transaction
-                Solana signée, donc le déposant y est inscrit en clair : c&apos;est une cible de
-                conception, pas un état livré. Seul, depuis janvier 2026, sans levée de fonds.
+                : qu&apos;un lecteur de la chaîne ne puisse pas rattacher une dépense au paiement qui
+                l&apos;a financée. Le montant reste public, chaque note vaut 1 SOL, et le paiement au
+                déploiement est une transaction Solana signée, en clair. Seul, depuis janvier 2026,
+                sans levée de fonds.
               </>
             }
           >
@@ -299,21 +302,23 @@ export default function ParcoursPage() {
                 Un virement Solana ordinaire publie cinq choses, à tout le monde et pour toujours :
                 qui envoie, qui reçoit, combien, quand, et le mémo. Pour un salaire, un loyer, une
                 facture fournisseur ou un abonnement, cela revient à publier sa comptabilité. Styx
-                répond par un pool blindé : on dépose une dénomination fixe, la chaîne
-                n&apos;enregistre qu&apos;un haché, et on ressort avec une preuve cryptographique
-                établissant qu&apos;on possède bien une note du pool, sans dire laquelle. Avec la
-                réserve de la{' '}
+                répond par un pool blindé : on dépose une dénomination fixe, la chaîne enregistre un
+                haché de la note (le dépôt lui-même reste public), et on ressort avec une preuve
+                cryptographique établissant qu&apos;on possède bien une note du pool, sans dire
+                laquelle. Avec les réserves de la{' '}
                 <a className="styx-link" href="#limites">
                   section 10
                 </a>
-                , qui vaut aujourd&apos;hui : le retrait republie le commitment du dépôt, donc
-                apparier un retrait à son dépôt reste possible.
+                , qui valent aujourd&apos;hui : depuis l&apos;application web le retrait passe par le
+                circuit 7 et ne publie aucun commitment, mais le déploiement qui remet la note
+                ancienne sait laquelle il a remise, et le téléphone republie encore le commitment.
               </p>
               <p>
                 Le choix structurant a été d&apos;abandonner Groth16 pour les STARK en mars 2026.
                 Groth16 demande une cérémonie de setup de confiance et repose sur des courbes
-                elliptiques, que l&apos;ordinateur quantique casse. Un STARK ne repose que sur des
-                fonctions de hachage : pas de setup, pas de couplages, rien à faire fuiter. Le prix
+                elliptiques, qu&apos;un ordinateur quantique assez grand casserait par
+                l&apos;algorithme de Shor. Un STARK ne repose que sur des fonctions de hachage :
+                pas de setup, pas de couplages, donc pas de secret de cérémonie à faire fuiter. Le prix
                 à payer, c&apos;est qu&apos;il faut alors écrire soi-même un vérifieur FRI qui
                 tienne dans le budget de calcul de la chaîne, parce qu&apos;il n&apos;en existait
                 aucun.
@@ -387,8 +392,8 @@ export default function ParcoursPage() {
                 </table>
               </div>
               <p className="styx-note" style={{ marginTop: '1rem' }}>
-                Huit des quinze programmes écrits, ceux qui portent le chemin principal.
-                L&apos;identifiant renvoie à l&apos;explorateur et{' '}
+                Les quatre programmes du chemin produit, sur les quinze écrits, relus le{' '}
+                {RECHECKED.date}. L&apos;identifiant renvoie à l&apos;explorateur et{' '}
                 <span className="styx-mono">[source]</span>{' '}au fichier qui le déclare : chaque
                 identifiant est le <code>declare_id!</code>{' '}de ce fichier. Mainnet : aucun. Si un
                 lien tombe, cette page échoue honnêtement.
@@ -586,7 +591,9 @@ export default function ParcoursPage() {
                   <Ext href={txUrl(WOTS_TX)} className="styx-link">
                     transaction ici
                   </Ext>
-                  .
+                  . Le programme de ce coffre a été fermé sur devnet le 13 septembre 2026
+                  (docs/HISTORY.md) : la transaction reste lisible, le coffre n&apos;est plus en
+                  service.
                 </p>
               </div>
             </div>
@@ -629,9 +636,9 @@ export default function ParcoursPage() {
               note={
                 <>
                   Chaque nom de paquet est un lien vers sa page npm. Versions lues sur
-                  registry.npmjs.org le {VERIFIED.date}. Cinq autres paquets de l&apos;espace de
-                  travail ne sont pas publiés et renvoient 404 : c&apos;est voulu pour l&apos;un, et
-                  un travail non fini pour les autres.
+                  registry.npmjs.org le {RECHECKED.date}. Quatre des onze ont vu leur source retirée
+                  du dépôt le 23 septembre 2026 et restent en ligne ; un paquet de l&apos;espace de
+                  travail, pay-core, le cœur de la page /pay, n&apos;est pas publié.
                 </>
               }
             />
@@ -1224,9 +1231,11 @@ export default function ParcoursPage() {
             </div>
           </Section>
 
-          {/* pied */}
-          <footer className="styx-footer">
-            <div className="styx-container">
+          {/* pied : l'encre, sous le bord en marches du voile, dessiné sur le
+              serveur (VeilEdgeStatic), comme le pied partagé du site */}
+          <footer className="styx-footer styx-ink">
+            <VeilEdgeStatic into="ink" solid={3} ragged={4} seed={5} />
+            <div className="styx-container styx-footer-body">
               <div className="styx-footer-grid">
                 <div className="styx-footer-brand">
                   <p className="styx-h3" style={{ margin: 0 }}>
@@ -1281,9 +1290,13 @@ export default function ParcoursPage() {
               </div>
               <div className="styx-footer-legal">
                 <span>
-                  Logiciel de devnet. Non audité. Aucun fonds réel, aucun utilisateur en production.
+                  Logiciel de devnet. Aucun audit externe. Aucun fonds réel, aucun utilisateur en
+                  production.
                 </span>
-                <span>Chiffres revérifiés le {VERIFIED.date}.</span>
+                <span>
+                  Programmes, paquets et commits relus le {RECHECKED.date}{' '}; les autres chiffres datent
+                  du {VERIFIED.date}.
+                </span>
               </div>
             </div>
           </footer>

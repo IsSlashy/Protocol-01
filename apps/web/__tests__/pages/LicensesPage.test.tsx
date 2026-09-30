@@ -7,6 +7,7 @@ import LicensesPage from '@/app/licenses/page';
 import {
   PROJECT_LICENSE_TEXT,
   MIT_LICENSE_TEXT_BEFORE_POLYFORM,
+  NTSC_RS_LICENSE_TEXT,
 } from '@/app/licenses/licenseText';
 
 /**
@@ -164,5 +165,45 @@ describe('/licenses: what the page says', () => {
     // circom / snarkjs left the table on 2026-09-23 with the last root
     // devDependencies and Groth16 test scripts that installed them.
     expect(screen.queryByText('circom / snarkjs')).toBeNull();
+  });
+});
+
+/**
+ * ntsc-rs, since 2026-09-29: the landing's NTSC filter is ntsc-rs compiled to
+ * WebAssembly (public/styx/ntsc.wasm, from the front end Spizz made for Styx).
+ * It is used under MIT, whose one condition is that its notice goes with it, so
+ * the notice is printed on this page and served beside the module, and both are
+ * the upstream LICENSE-MIT byte for byte: sha256 below, of LICENSE-MIT at
+ * ntsc-rs commit 0878459707800a6e8c128c6d212a58bf9cb89632 (the commit the
+ * module was built from), fetched 2026-09-30.
+ */
+const UPSTREAM_NTSC_RS_LICENSE_MIT_SHA256 =
+  'b6c8817f23d31f18786de34b7ff5ec9abb34e1cd0fac56608689dd36afcdfc82';
+
+describe('/licenses: the ntsc-rs notice travels with the module', () => {
+  it('prints the upstream MIT text of ntsc-rs, byte for byte', () => {
+    expect(createHash('sha256').update(NTSC_RS_LICENSE_TEXT, 'utf8').digest('hex')).toBe(
+      UPSTREAM_NTSC_RS_LICENSE_MIT_SHA256,
+    );
+    const { container } = render(<LicensesPage />);
+    const notice = container.querySelector('#ntsc-rs code');
+    expect(notice?.textContent).toBe(NTSC_RS_LICENSE_TEXT);
+    expect(NTSC_RS_LICENSE_TEXT).toMatch(/^Copyright © valadaptive$/m);
+  });
+
+  it('lists ntsc-rs in the third-party table, under the licence it is used under', () => {
+    render(<LicensesPage />);
+    expect(
+      screen.getByText("ntsc-rs (the landing's picture filter, /styx/ntsc.wasm)"),
+    ).toBeInTheDocument();
+    expect(screen.getByText('MIT (offered as MIT OR ISC OR Apache-2.0)')).toBeInTheDocument();
+  });
+
+  it('serves the same notice beside the module', () => {
+    const web = path.resolve(__dirname, '../..');
+    expect(existsSync(path.join(web, 'public/styx/ntsc.wasm'))).toBe(true);
+    const served = readFileSync(path.join(web, 'public/styx/third-party-notices.txt'), 'utf8');
+    expect(served).toContain(NTSC_RS_LICENSE_TEXT);
+    expect(served).toContain('0878459707800a6e8c128c6d212a58bf9cb89632');
   });
 });

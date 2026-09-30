@@ -1,0 +1,1272 @@
+/* ===========================================================================
+   THE APP, IN THE VEIL'S LANGUAGE (2026-09-30).
+
+   components/pay/* on top of the skin in app/_styx/styx-pay.css: that sheet
+   maps the Protocol 01 colours onto the Styx roles and takes out the radius,
+   the blur and the glow; this one gives the app the look of the front end
+   Spizz made for Styx. Ruled boxes and mono labels, square marks (filled for
+   what is done or chosen, hollow for what is not), cells instead of bars, ink
+   for the notices and the code, amber only for an admission, the cyan seal
+   only on marks.
+
+   Loaded by PayApp, so it follows the app to every page that mounts it (/app
+   and the landing), and it follows its ground: every colour is a role.
+
+   RULES THIS FILE KEEPS
+   - It is unlayered, and Tailwind's utilities and the legacy .card/.btn-*
+     classes are layered, so a rule here beats them at any specificity. It is
+     therefore NEVER allowed to set `display` on an element that can carry
+     Tailwind's `hidden`: that is how PayApp keeps a tab alive off screen and
+     how the panels swap their narrow and wide columns. Display is only set on
+     this file's own hook classes.
+   - Every selector starts `.styx .styx-pay`, one class more than styx-pay.css,
+     so the order the two sheets load in never decides anything.
+   - The app's own motion (the busy cell, the leading cell of a progress bar)
+     is feedback and keeps running while the page's grounds hold still for a
+     proof; everything else is off under prefers-reduced-motion.
+   =========================================================================== */
+
+/* ---- The frame of the app --------------------------------------------- */
+
+.styx .styx-pay .styx-app-stepper {
+  margin-bottom: 1.5rem;
+}
+
+/* The three steps, joined like the pool diagram's channels. */
+.styx .styx-pay .styx-app-steps {
+  display: flex;
+  align-items: stretch;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.styx .styx-pay .styx-app-step {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  min-width: 0;
+  padding: 0.65rem 0.95rem;
+  border: 1px solid var(--styx-rule);
+  color: var(--styx-faint);
+}
+
+.styx .styx-pay .styx-app-step + .styx-app-step {
+  margin-left: 1.5rem;
+}
+
+.styx .styx-pay .styx-app-step + .styx-app-step::before {
+  content: "";
+  position: absolute;
+  top: 50%;
+  right: calc(100% + 1px);
+  width: 1.5rem;
+  height: 1px;
+  background: var(--styx-rule-strong);
+}
+
+/* The strip into a step that has been reached is a channel, in ink. */
+.styx .styx-pay .styx-app-step:is([data-state="done"], [data-state="active"]) + .styx-app-step:is([data-state="done"], [data-state="active"])::before {
+  height: 0.35rem;
+  margin-top: -0.175rem;
+  background: var(--styx-fg);
+}
+
+.styx .styx-pay .styx-app-step[data-state="done"] {
+  color: var(--styx-muted);
+  border-color: var(--styx-rule-strong);
+}
+
+.styx .styx-pay .styx-app-step[data-state="active"] {
+  flex: 1 1 auto;
+  background: var(--styx-inverse-bg);
+  border-color: var(--styx-inverse-bg);
+  color: var(--styx-inverse-fg);
+}
+
+.styx .styx-pay .styx-app-step-mark {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 1.5rem;
+  height: 1.5rem;
+  border: 1px solid currentColor;
+  font-family: var(--styx-mono);
+  font-size: 0.625rem;
+  letter-spacing: 0.04em;
+}
+
+.styx .styx-pay .styx-app-step[data-state="done"] .styx-app-step-mark {
+  background: var(--styx-fg);
+  border-color: var(--styx-fg);
+  color: var(--styx-bg);
+}
+
+.styx .styx-pay .styx-app-step-text {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  line-height: 1.2;
+}
+
+.styx .styx-pay .styx-app-step-label {
+  font-family: var(--styx-serif);
+  font-size: 1rem;
+  font-weight: var(--styx-serif-small);
+  white-space: nowrap;
+}
+
+.styx .styx-pay .styx-app-step-hint {
+  margin-top: 0.2rem;
+  font-family: var(--styx-mono);
+  font-size: 0.625rem;
+  letter-spacing: 0.06em;
+  opacity: 0.72;
+}
+
+/* A phone: the steps behind and ahead shrink to their squares, and only the
+   one being worked on keeps its words. */
+@media (max-width: 639px) {
+  .styx .styx-pay .styx-app-step {
+    padding: 0.55rem;
+  }
+
+  .styx .styx-pay .styx-app-step[data-state="active"] {
+    padding-inline: 0.8rem;
+  }
+
+  .styx .styx-pay .styx-app-step + .styx-app-step {
+    margin-left: 0.9rem;
+  }
+
+  .styx .styx-pay .styx-app-step + .styx-app-step::before {
+    width: 0.9rem;
+  }
+
+  .styx .styx-pay .styx-app-step-quiet {
+    display: none;
+  }
+
+  .styx .styx-pay .styx-app-step-label {
+    white-space: normal;
+  }
+}
+
+/* The asset row: the label and the selector on one line from 640px. */
+.styx .styx-pay .styx-app-asset {
+  margin-bottom: 1.25rem;
+}
+
+@media (min-width: 640px) {
+  .styx .styx-pay .styx-app-asset {
+    display: grid;
+    grid-template-columns: auto minmax(0, 22rem);
+    justify-content: start;
+    align-items: center;
+    gap: 1.25rem;
+  }
+
+  .styx .styx-pay .styx-app-asset .styx-app-asset-label {
+    margin: 0;
+  }
+}
+
+.styx .styx-pay .styx-app-asset .styx-app-asset-label {
+  margin-bottom: 0.5rem;
+}
+
+.styx .styx-pay .styx-app-select {
+  padding: 0.5rem 0.75rem;
+  border: 1px solid var(--styx-rule-strong);
+  background: var(--styx-panel);
+  transition: border-color 0.18s ease;
+}
+
+.styx .styx-pay .styx-app-select:hover {
+  border-color: var(--styx-fg);
+  background: var(--styx-panel);
+}
+
+.styx .styx-pay .styx-app-select-menu {
+  border: 1px solid var(--styx-fg);
+  background: var(--styx-panel);
+  box-shadow: none;
+}
+
+.styx .styx-pay .styx-app-select-row + .styx-app-select-row {
+  border-top: 1px solid var(--styx-rule-soft);
+}
+
+.styx .styx-pay .styx-app-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  padding: 0.18rem 0.45rem;
+  border: 1px solid currentColor;
+  border-radius: 0;
+  background: transparent;
+  font-family: var(--styx-mono);
+  font-size: 0.5625rem;
+  font-weight: 500;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  box-shadow: none;
+}
+
+.styx .styx-pay .styx-app-badge[data-tone="seal"] {
+  color: var(--styx-seal-text);
+}
+
+.styx .styx-pay .styx-app-badge[data-tone="warn"] {
+  color: var(--styx-warn);
+}
+
+/* The two gates: connect, then sign. Words on the left, the doors on the right. */
+.styx .styx-pay .styx-app-gate {
+  display: grid;
+  gap: 1.5rem;
+  padding: clamp(1.25rem, 3vw, 2rem);
+  border: 1px solid var(--styx-fg);
+  background: var(--styx-panel);
+  text-align: left;
+}
+
+/* Side by side only once PayApp itself widens (lg:max-w-5xl): below 1024px it
+   is at most 42rem wide, and a second column there leaves the words a sliver. */
+@media (min-width: 1024px) {
+  .styx .styx-pay .styx-app-gate {
+    grid-template-columns: minmax(0, 1fr) minmax(16rem, 21rem);
+    align-items: start;
+    gap: 2rem 3rem;
+  }
+}
+
+.styx .styx-pay .styx-app-gate-text {
+  min-width: 0;
+}
+
+.styx .styx-pay .styx-app-gate .styx-app-gate-title {
+  display: flex;
+  align-items: baseline;
+  gap: 0.7rem;
+  margin: 0;
+  font-size: clamp(1.45rem, 2.4vw, 1.8rem);
+  font-weight: var(--styx-serif-title);
+  line-height: 1.15;
+  letter-spacing: -0.01em;
+}
+
+.styx .styx-pay .styx-app-gate .styx-app-gate-title::before {
+  content: "";
+  flex: none;
+  width: 0.5rem;
+  height: 0.5rem;
+  background: var(--styx-accent);
+  transform: translateY(-0.2em);
+}
+
+.styx .styx-pay .styx-app-gate .styx-app-gate-lede {
+  margin-top: 0.7rem;
+  max-width: 48ch;
+  font-size: 0.9375rem;
+  line-height: 1.6;
+}
+
+.styx .styx-pay .styx-app-more {
+  margin-top: 0.9rem;
+}
+
+.styx .styx-pay .styx-app-gate-text > .styx-app-admit {
+  margin-top: 1.1rem;
+}
+
+.styx .styx-pay .styx-app-gate-actions {
+  display: grid;
+  align-content: start;
+  gap: 0.75rem;
+  min-width: 0;
+}
+
+/* The tabs and the wallet, on one line where they fit. */
+.styx .styx-pay .styx-app-ready {
+  display: grid;
+  gap: 1.5rem;
+}
+
+.styx .styx-pay .styx-app-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: stretch;
+  justify-content: space-between;
+  gap: 0.75rem 1.25rem;
+}
+
+/* A row of cells, the open tab filled in the ground's opposite. They wrap into
+   a grid on a narrow screen; the last row's cells stretch, so no cell is empty. */
+.styx .styx-pay .styx-app-tabs {
+  display: flex;
+  flex: 1 1 34rem;
+  flex-wrap: wrap;
+  max-width: 50rem;
+  border-top: 1px solid var(--styx-rule-strong);
+  border-left: 1px solid var(--styx-rule-strong);
+}
+
+.styx .styx-pay .styx-app-tab {
+  display: inline-flex;
+  flex: 1 1 8rem;
+  align-items: center;
+  justify-content: center;
+  gap: 0.55rem;
+  min-height: 2.9rem;
+  padding: 0.75rem 0.9rem;
+  border: 0;
+  border-right: 1px solid var(--styx-rule-strong);
+  border-bottom: 1px solid var(--styx-rule-strong);
+  background: var(--styx-panel);
+  font-family: var(--styx-mono);
+  font-size: 0.6875rem;
+  font-weight: 500;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: var(--styx-muted);
+  cursor: pointer;
+  transition: background-color 0.14s ease, color 0.14s ease;
+}
+
+.styx .styx-pay .styx-app-tab:hover {
+  background: var(--styx-panel-2);
+  color: var(--styx-fg);
+}
+
+.styx .styx-pay .styx-app-tab[data-active="true"] {
+  background: var(--styx-inverse-bg);
+  color: var(--styx-inverse-fg);
+}
+
+.styx .styx-pay .styx-app-tab:focus-visible {
+  outline-offset: -4px;
+}
+
+/* The open tab is filled with ink, so the ring drawn inside it takes the
+   fill's own paper: in the ground's ink it measured 1.02:1 against the fill
+   and a keyboard user could not see focus on the open tab (review,
+   2026-09-30). */
+.styx .styx-pay .styx-app-tab[data-active="true"]:focus-visible {
+  outline-color: var(--styx-inverse-fg);
+}
+
+/* A tab with an operation running: an amber cell, blinking in two steps. */
+.styx .styx-pay .styx-app-busy {
+  flex: none;
+  width: 0.5rem;
+  height: 0.5rem;
+  background: var(--styx-warn-line);
+  animation: styx-app-blink 1.2s steps(1, end) infinite;
+}
+
+.styx .styx-pay .styx-app-tab[data-active="true"] .styx-app-busy {
+  background: var(--styx-amber);
+}
+
+@keyframes styx-app-blink {
+  0%,
+  49% {
+    opacity: 1;
+  }
+  50%,
+  100% {
+    opacity: 0.2;
+  }
+}
+
+.styx .styx-pay .styx-app-wallet {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 0.55rem;
+  padding: 0.6rem 0.85rem;
+  border: 1px solid var(--styx-rule);
+  background: transparent;
+  font-family: var(--styx-mono);
+  font-size: 0.6875rem;
+  letter-spacing: 0.04em;
+  color: var(--styx-muted);
+  cursor: pointer;
+  transition: color 0.18s ease, border-color 0.18s ease;
+}
+
+.styx .styx-pay .styx-app-wallet::before {
+  content: "";
+  flex: none;
+  width: 0.45rem;
+  height: 0.45rem;
+  background: var(--styx-accent);
+}
+
+.styx .styx-pay .styx-app-wallet:hover {
+  border-color: var(--styx-danger);
+  color: var(--styx-danger);
+}
+
+/* A tab's panel comes in stepped, the way the veil opens: four jumps. The
+   keep-alive panels are display:none while hidden, so it plays on every visit. */
+@media (prefers-reduced-motion: no-preference) {
+  .styx .styx-pay .styx-app-pane {
+    animation: styx-app-pane-in 0.24s steps(4, jump-end) both;
+  }
+}
+
+@keyframes styx-app-pane-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+/* ---- Boxes, titles, labels -------------------------------------------- */
+
+/* A box's title row: its title over a hairline, its tool at the right. */
+.styx .styx-pay .card > .flex.items-center.justify-between:first-child:has(.font-display) {
+  padding-bottom: 0.75rem;
+  border-bottom: 1px solid var(--styx-rule-soft);
+}
+
+.styx .styx-pay .card > .flex.items-center.gap-2:first-child:has(> .font-display) {
+  padding-bottom: 0.75rem;
+  border-bottom: 1px solid var(--styx-rule-soft);
+}
+
+/* Titles in a box: the serif, one size up, with the seal's square before it.
+   The line icon that stood there is dropped: Spizz's boxes name, they do not
+   illustrate. */
+.styx .styx-pay .card :is(p, span).font-display {
+  font-size: 1.0625rem;
+  line-height: 1.25;
+}
+
+.styx .styx-pay .card .flex.items-center.gap-2 > svg:has(+ .font-display) {
+  display: none;
+}
+
+.styx .styx-pay .card .flex.items-center.gap-2:not(:has(> span[class*="border-p01-cyan/60"])) > .font-display::before {
+  content: "";
+  display: inline-block;
+  width: 0.45rem;
+  height: 0.45rem;
+  margin-right: 0.65rem;
+  background: var(--styx-accent);
+  vertical-align: 0.14em;
+}
+
+/* The same square on a box whose title stands alone (the note address), and
+   on the titles of the lists outside a box ("Your notes", "Withdrawn, waiting
+   to be moved"). */
+.styx .styx-pay .card > p.font-display:first-child::before,
+.styx .styx-pay p.mb-2.font-display::before,
+.styx .styx-pay .mb-2.flex.items-center.justify-between > p.font-display::before {
+  content: "";
+  display: inline-block;
+  width: 0.45rem;
+  height: 0.45rem;
+  margin-right: 0.65rem;
+  background: var(--styx-accent);
+  vertical-align: 0.14em;
+}
+
+/* A title outside a box ("Your notes", "Withdrawn, waiting to be moved"). */
+.styx .styx-pay :is(.min-w-0, .space-y-5) > div > p.font-display.text-sm,
+.styx .styx-pay :is(.min-w-0, .space-y-5) > div > .flex > p.font-display.text-sm {
+  font-size: 1.0625rem;
+}
+
+/* The small uppercase names of fields and groups: mono, with a square. */
+.styx .styx-pay :is(label, span, p).uppercase.tracking-wider {
+  font-family: var(--styx-mono);
+  font-size: 0.6875rem;
+  font-weight: 500;
+  letter-spacing: 0.16em;
+  color: var(--styx-faint);
+}
+
+.styx .styx-pay :is(label, span.block).uppercase.tracking-wider::before {
+  content: "";
+  display: inline-block;
+  width: 0.35rem;
+  height: 0.35rem;
+  margin-right: 0.6rem;
+  background: var(--styx-fg);
+  vertical-align: 0.12em;
+}
+
+/* The line beside a disabled action that says why: quiet, and set off by a
+   hollow square, since it names what cannot happen yet. It can run to five
+   lines, so it reads in the sans rather than in mono. */
+.styx .styx-pay p.text-center.text-xs {
+  max-width: 60ch;
+  margin-inline: auto;
+  line-height: 1.6;
+}
+
+.styx .styx-pay p.text-center.text-xs::before {
+  content: "";
+  display: inline-block;
+  width: 0.4rem;
+  height: 0.4rem;
+  margin-right: 0.5rem;
+  box-sizing: border-box;
+  border: 1px solid currentColor;
+  vertical-align: 0.08em;
+}
+
+/* ---- Buttons and links ------------------------------------------------ */
+
+.styx .styx-pay .btn-primary.w-full {
+  min-height: 3.1rem;
+  padding: 0.85rem 1.25rem;
+  font-size: 0.8125rem;
+  letter-spacing: 0.04em;
+}
+
+/* The landing's doors show the seal on hover; the app's main actions do too. */
+.styx .styx-pay .btn-primary.w-full {
+  position: relative;
+}
+
+.styx .styx-pay .btn-primary.w-full::after {
+  content: "";
+  position: absolute;
+  top: 50%;
+  right: 1.15rem;
+  width: 0.45rem;
+  height: 0.45rem;
+  margin-top: -0.225rem;
+  background: var(--styx-cyan);
+  opacity: 0;
+  transition: opacity 0.2s steps(2, jump-none);
+}
+
+.styx .styx-pay .btn-primary.w-full:is(:hover, :focus-visible):not(:disabled)::after {
+  opacity: 1;
+}
+
+/* Unavailable is hollow, the way the site marks what is not done: a dashed
+   outline and the quiet text, not a grey slab. A button that is disabled
+   because it is WORKING (it carries a spinner) keeps its fill. */
+.styx .styx-pay .btn-primary:disabled {
+  background: transparent;
+  border: 1px dashed var(--styx-rule-strong);
+  color: var(--styx-faint);
+  opacity: 1;
+}
+
+.styx .styx-pay .btn-primary:disabled:has(.animate-spin) {
+  background: var(--styx-inverse-bg);
+  border: 1px solid var(--styx-inverse-bg);
+  color: var(--styx-inverse-fg);
+  opacity: 0.88;
+}
+
+.styx .styx-pay :is(.btn-secondary, .btn-ghost):disabled {
+  border-style: dashed;
+  opacity: 0.55;
+}
+
+.styx .styx-pay .btn-secondary {
+  border-color: var(--styx-fg);
+}
+
+.styx .styx-pay .btn-secondary:hover:not(:disabled) {
+  background: var(--styx-inverse-bg);
+  border-color: var(--styx-inverse-bg);
+  color: var(--styx-inverse-fg);
+}
+
+/* Text buttons and links: mono, a dotted underline in the seal colour. */
+.styx .styx-pay :is(button, a, summary)[class*="underline"]:not(.btn-primary):not(.btn-secondary):not(.btn-ghost) {
+  font-family: var(--styx-mono);
+  font-size: 0.6875rem;
+  letter-spacing: 0.02em;
+  text-align: left;
+  text-decoration-line: underline;
+  text-decoration-style: dotted;
+  text-decoration-thickness: 1px;
+  text-decoration-color: var(--styx-accent);
+  text-underline-offset: 4px;
+}
+
+.styx .styx-pay :is(button, a, summary)[class*="underline"]:not(.btn-primary):not(.btn-secondary):not(.btn-ghost):hover {
+  color: var(--styx-fg);
+  text-decoration-style: solid;
+}
+
+.styx .styx-pay button.styx-app-link {
+  justify-self: center;
+  font-family: var(--styx-mono);
+  font-size: 0.6875rem;
+  letter-spacing: 0.04em;
+  text-decoration-line: underline;
+  text-decoration-style: dotted;
+  text-decoration-color: var(--styx-rule-strong);
+  text-underline-offset: 4px;
+}
+
+.styx .styx-pay button.styx-app-link:hover {
+  color: var(--styx-danger);
+  text-decoration-color: currentColor;
+}
+
+/* The explorer links: mono evidence, the same underline. */
+.styx .styx-pay a.font-mono[href^="https://explorer"] {
+  color: var(--styx-fg);
+  text-decoration-line: underline;
+  text-decoration-style: dotted;
+  text-decoration-color: var(--styx-accent);
+  text-underline-offset: 4px;
+}
+
+/* The small tools beside a title (Rescan, Check, Refresh): mono capitals. */
+.styx .styx-pay button.inline-flex.items-center.text-xs:has(> svg.lucide-refresh-cw) {
+  font-family: var(--styx-mono);
+  font-size: 0.625rem;
+  font-weight: 500;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+}
+
+.styx .styx-pay button.inline-flex.items-center.text-xs:has(> svg.lucide-refresh-cw) > svg {
+  width: 0.75rem;
+  height: 0.75rem;
+}
+
+/* ---- Fields ----------------------------------------------------------- */
+
+.styx .styx-pay :is(input:not([type="checkbox"]):not([type="radio"]), textarea) {
+  background: var(--styx-panel-2);
+  border: 1px solid var(--styx-rule-strong);
+  color: var(--styx-fg);
+  transition: border-color 0.18s ease, box-shadow 0.18s ease;
+}
+
+.styx .styx-pay :is(input:not([type="checkbox"]):not([type="radio"]), textarea):focus {
+  border-color: var(--styx-fg);
+  box-shadow: inset 3px 0 0 var(--styx-accent);
+  outline: none;
+}
+
+.styx .styx-pay :is(input, textarea)::placeholder {
+  color: var(--styx-faint);
+}
+
+/* ---- Choices ---------------------------------------------------------- */
+
+/* A row to pick (a note, a subscription): a hairline row with a square that
+   is hollow until it is chosen and filled once it is. */
+.styx .styx-pay button[aria-pressed],
+.styx .styx-pay button.w-full.text-left.justify-between[class*="border"] {
+  position: relative;
+  padding-left: 2.4rem;
+  border-color: var(--styx-rule-strong);
+  background: var(--styx-panel);
+  transition: border-color 0.16s ease, background-color 0.16s ease;
+}
+
+.styx .styx-pay button[aria-pressed]::before,
+.styx .styx-pay button.w-full.text-left.justify-between[class*="border"]::before {
+  content: "";
+  position: absolute;
+  top: 50%;
+  left: 0.95rem;
+  width: 0.6rem;
+  height: 0.6rem;
+  margin-top: -0.3rem;
+  box-sizing: border-box;
+  border: 1px solid var(--styx-fg);
+}
+
+.styx .styx-pay button[aria-pressed]:hover:not(:disabled),
+.styx .styx-pay button.w-full.text-left.justify-between[class*="border"]:hover:not(:disabled) {
+  border-color: var(--styx-fg);
+  background: var(--styx-panel-2);
+}
+
+.styx .styx-pay button[aria-pressed="true"],
+.styx .styx-pay button.w-full.text-left.justify-between[class*="border-p01-cyan"] {
+  border-color: var(--styx-fg);
+  background: var(--styx-panel-2);
+  box-shadow: inset 3px 0 0 var(--styx-fg);
+}
+
+.styx .styx-pay button[aria-pressed="true"]::before,
+.styx .styx-pay button.w-full.text-left.justify-between[class*="border-p01-cyan"]::before {
+  background: var(--styx-fg);
+}
+
+/* The chosen row's own text stays in the foreground, not in teal. */
+.styx .styx-pay button:is([aria-pressed="true"], [class*="border-p01-cyan"]) .text-p01-cyan {
+  color: var(--styx-fg);
+}
+
+/* A fixed size to shield: a square chip; chosen is the ground's opposite. */
+.styx .styx-pay .styx-app-size {
+  border: 1px solid var(--styx-rule-strong);
+  background: var(--styx-panel);
+  color: var(--styx-muted);
+  font-family: var(--styx-mono);
+  letter-spacing: 0.02em;
+  transition: border-color 0.16s ease, background-color 0.16s ease, color 0.16s ease;
+}
+
+.styx .styx-pay .styx-app-size:hover:not(:disabled) {
+  border-color: var(--styx-fg);
+  color: var(--styx-fg);
+}
+
+.styx .styx-pay .styx-app-size[data-selected="true"] {
+  border-color: var(--styx-inverse-bg);
+  background: var(--styx-inverse-bg);
+  color: var(--styx-inverse-fg);
+}
+
+.styx .styx-pay .styx-app-size[data-selected="true"] :is(.text-p01-text-dim, .text-p01-yellow) {
+  color: inherit;
+  opacity: 0.72;
+}
+
+.styx .styx-pay .styx-app-size:disabled {
+  border-style: dashed;
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+/* ---- Folds ------------------------------------------------------------ */
+
+/* A disclosure in a box: its summary in mono with a plus that turns into a
+   minus, its points marked filled for what the path does and hollow, in amber,
+   for what it does not. */
+.styx .styx-pay details.group.border:not([class*="border-p01-red"]) {
+  border-color: var(--styx-rule-strong);
+  background: transparent;
+}
+
+.styx .styx-pay details.group.border:not([class*="border-p01-red"]) > summary {
+  font-family: var(--styx-mono);
+  font-size: 0.6875rem;
+  line-height: 1.55;
+  letter-spacing: 0.02em;
+  color: var(--styx-fg);
+}
+
+.styx .styx-pay details.group.border:not([class*="border-p01-red"]) > summary > svg.lucide-chevron-right {
+  display: none;
+}
+
+.styx .styx-pay details.group.border:not([class*="border-p01-red"]) > summary::after {
+  content: "+";
+  margin-left: auto;
+  padding-left: 0.75rem;
+  color: var(--styx-seal-text);
+}
+
+.styx .styx-pay details.group.border[open]:not([class*="border-p01-red"]) > summary::after {
+  content: "\2212";
+}
+
+.styx .styx-pay details.group.border:not([class*="border-p01-red"]) > div > p {
+  position: relative;
+  padding-left: 1.15rem;
+  color: var(--styx-muted);
+}
+
+.styx .styx-pay details.group.border:not([class*="border-p01-red"]) > div > p::before {
+  content: "";
+  position: absolute;
+  top: 0.5em;
+  left: 0.1rem;
+  width: 0.42rem;
+  height: 0.42rem;
+  box-sizing: border-box;
+  background: var(--styx-fg);
+}
+
+.styx .styx-pay details.group.border:not([class*="border-p01-red"]) > div > p.text-p01-yellow {
+  color: var(--styx-fg);
+}
+
+.styx .styx-pay details.group.border:not([class*="border-p01-red"]) > div > p.text-p01-yellow::before {
+  background: transparent;
+  border: 1px solid var(--styx-warn-line);
+}
+
+/* The lead of a fold, and its pointer to the docs, carry no mark. */
+.styx .styx-pay details.group.border:not([class*="border-p01-red"]) > div > p:is(.font-medium, [class*="/70"]) {
+  padding-left: 0;
+}
+
+.styx .styx-pay details.group.border:not([class*="border-p01-red"]) > div > p:is(.font-medium, [class*="/70"])::before {
+  content: none;
+}
+
+.styx .styx-pay details.group.border:not([class*="border-p01-red"]) > div > p.font-medium {
+  color: var(--styx-fg);
+}
+
+/* Every other fold in the app: a mono summary behind a plus. */
+.styx .styx-pay details:not(.group):not(.styx-subs-tools):not(.styx-panel-note) > summary {
+  list-style: none;
+}
+
+.styx .styx-pay details:not(.group):not(.styx-subs-tools):not(.styx-panel-note) > summary::-webkit-details-marker {
+  display: none;
+}
+
+.styx .styx-pay details:not(.group):not(.styx-subs-tools):not(.styx-panel-note) > summary::before {
+  content: "+";
+  display: inline-block;
+  width: 1.1em;
+  font-family: var(--styx-mono);
+  color: var(--styx-seal-text);
+  text-decoration: none;
+}
+
+.styx .styx-pay details[open]:not(.group):not(.styx-subs-tools):not(.styx-panel-note) > summary::before {
+  content: "\2212";
+}
+
+.styx .styx-pay details:not(.group):not(.styx-subs-tools):not(.styx-panel-note) > summary.text-xs {
+  font-family: var(--styx-mono);
+  font-size: 0.6875rem;
+  letter-spacing: 0.02em;
+}
+
+/* ---- Notices, admissions, errors -------------------------------------- */
+
+/* The mechanism's hard facts (a sealed note is money, the whole note is spent,
+   no refund, no cancel): set apart on ink, as the site's notices are, their
+   title an amber label. They were red boxes; red is kept for errors. */
+.styx .styx-pay :is(div, details)[class*="border-p01-red/30"][class*="bg-p01-red/5"],
+.styx .styx-pay :is(.styx-app-flow, .styx-app-ink, div[class*="border-p01-cyan/40"][class*="bg-p01-void"]) {
+  color-scheme: dark;
+  --styx-bg: var(--styx-ink);
+  --styx-fg: var(--styx-paper);
+  --styx-muted: rgba(234, 231, 223, 0.72);
+  --styx-faint: rgba(234, 231, 223, 0.55);
+  --styx-rule: rgba(234, 231, 223, 0.16);
+  --styx-rule-soft: rgba(234, 231, 223, 0.08);
+  --styx-rule-strong: rgba(234, 231, 223, 0.5);
+  --styx-panel: var(--styx-ink-2);
+  --styx-panel-2: var(--styx-ink-3);
+  --styx-accent: var(--styx-cyan);
+  --styx-seal-text: var(--styx-cyan);
+  --styx-warn: var(--styx-amber);
+  --styx-warn-line: var(--styx-amber);
+  --styx-warn-wash: rgba(217, 162, 74, 0.08);
+  --styx-danger: #d0675b;
+  --styx-inverse-bg: var(--styx-paper);
+  --styx-inverse-fg: var(--styx-ink);
+  --styx-hover: rgba(234, 231, 223, 0.06);
+  --color-p01-void: var(--styx-ink);
+  --color-p01-surface: var(--styx-ink-2);
+  --color-p01-surface-2: var(--styx-ink-3);
+  --color-p01-border: var(--styx-rule);
+  --color-p01-text: var(--styx-fg);
+  --color-p01-text-muted: var(--styx-muted);
+  --color-p01-text-dim: var(--styx-faint);
+  --color-p01-cyan: var(--styx-cyan);
+  --color-p01-cyan-dim: var(--styx-cyan);
+  --color-p01-yellow: var(--styx-amber);
+  --color-p01-red: var(--styx-muted);
+  background: var(--styx-ink);
+  border: 1px solid var(--styx-ink);
+  color: var(--styx-muted);
+}
+
+.styx .styx-pay :is(div, details)[class*="border-p01-red/30"][class*="bg-p01-red/5"] {
+  padding: 1.05rem 1.2rem 1.15rem;
+  line-height: 1.6;
+}
+
+.styx .styx-pay div[class*="border-p01-red/30"][class*="bg-p01-red/5"] > p.font-medium:first-child {
+  font-family: var(--styx-mono);
+  font-size: 0.6875rem;
+  font-weight: 500;
+  letter-spacing: 0.16em;
+  text-transform: uppercase;
+  color: var(--styx-amber);
+}
+
+.styx .styx-pay [class*="border-p01-red/30"][class*="bg-p01-red/5"] strong {
+  color: var(--styx-paper);
+  font-weight: 500;
+}
+
+/* The subscribe terms, folded on ink. */
+.styx .styx-pay details[class*="border-p01-red/30"][class*="bg-p01-red/5"] {
+  padding: 0;
+}
+
+.styx .styx-pay details[class*="border-p01-red/30"][class*="bg-p01-red/5"] > summary {
+  padding: 0.95rem 1.2rem;
+  color: var(--styx-paper);
+  font-weight: 500;
+}
+
+.styx .styx-pay details[class*="border-p01-red/30"][class*="bg-p01-red/5"] > summary .font-mono {
+  color: var(--styx-amber);
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+}
+
+.styx .styx-pay details[class*="border-p01-red/30"][class*="bg-p01-red/5"] > ul {
+  list-style-type: square;
+  padding: 0 1.2rem 1.1rem 2.2rem;
+}
+
+.styx .styx-pay details[class*="border-p01-red/30"][class*="bg-p01-red/5"] > ul > li::marker {
+  color: var(--styx-amber);
+}
+
+/* An admission: an amber rule and the ground's own text, the one place the
+   app uses amber for a block. */
+.styx .styx-pay :is(div, p)[class*="border-p01-yellow/"] {
+  border: 0;
+  border-left: 3px solid var(--styx-warn-line);
+  background: var(--styx-warn-wash);
+  color: var(--styx-fg);
+}
+
+.styx .styx-pay :is(div, p)[class*="border-p01-yellow/"] > svg {
+  color: var(--styx-warn);
+}
+
+.styx .styx-pay div[class*="border-p01-yellow/"] > p.text-p01-yellow:first-child {
+  font-family: var(--styx-mono);
+  font-size: 0.6875rem;
+  font-weight: 500;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: var(--styx-warn);
+}
+
+/* The operator-only boxes stay a danger outline: they are not for a buyer. */
+.styx .styx-pay div[class*="border-p01-red/50"] {
+  border: 1px solid var(--styx-danger);
+  background: transparent;
+}
+
+/* The context notes with a mark (who paid, what the key is): hairline boxes,
+   their mark squared. */
+.styx .styx-pay p.flex.items-start.rounded-lg.border {
+  border-color: var(--styx-rule);
+  background: transparent;
+}
+
+/* ---- Evidence: codes, keys, QR, the balance --------------------------- */
+
+/* A sealed note, an address: code, so on ink. */
+.styx .styx-pay code.block {
+  color-scheme: dark;
+  padding: 0.9rem 1rem;
+  border: 1px solid var(--styx-ink);
+  background: var(--styx-ink);
+  color: rgba(234, 231, 223, 0.84);
+  font-size: 0.75rem;
+  line-height: 1.6;
+}
+
+/* The license key's box: ink, the key in paper. */
+.styx .styx-pay div[class*="border-p01-cyan/40"][class*="bg-p01-void"] {
+  padding: 1rem 1.1rem;
+}
+
+.styx .styx-pay :is(p, code).break-all.text-xl {
+  color: var(--styx-fg);
+  letter-spacing: 0.02em;
+}
+
+/* A QR code keeps its white (a reader needs it) in an ink frame. */
+.styx .styx-pay .bg-white {
+  border: 1px solid var(--styx-ink);
+}
+
+/* What you hold, in the evidence voice, large. */
+.styx .styx-pay .card p.font-mono.text-2xl {
+  margin-top: 0.9rem;
+  font-size: clamp(1.9rem, 3.4vw, 2.5rem);
+  font-weight: 300;
+  line-height: 1.05;
+  letter-spacing: -0.02em;
+}
+
+/* The plain sentence of a subscription deal: a statement between two rules. */
+.styx .styx-pay div[class*="border-p01-cyan/40"][class*="bg-p01-cyan/5"] {
+  padding: 0.95rem 0;
+  border: 0;
+  border-top: 1px solid var(--styx-fg);
+  border-bottom: 1px solid var(--styx-fg);
+  background: transparent;
+  font-family: var(--styx-serif);
+  font-size: 1.0625rem;
+  line-height: 1.5;
+}
+
+.styx .styx-pay div[class*="border-p01-cyan/40"][class*="bg-p01-cyan/5"] .font-mono {
+  font-size: 0.9375rem;
+  color: var(--styx-fg);
+  border-bottom: 1px solid var(--styx-accent);
+}
+
+/* The numbered badge of the subscribe steps: a square numeral. */
+.styx .styx-pay span[class*="border-p01-cyan/60"] {
+  width: 1.5rem;
+  height: 1.5rem;
+  border-color: var(--styx-fg);
+  color: var(--styx-fg);
+  font-size: 0.625rem;
+}
+
+/* Rows in a list (notes held, payouts waiting) may wrap their actions. */
+.styx .styx-pay li.card.flex {
+  flex-wrap: wrap;
+}
+
+/* ---- A multi-minute operation ----------------------------------------- */
+
+/* On ink, the one thing on screen that moves: the phase, the time, a row of
+   cells for the share done, the phases with their marks. */
+.styx .styx-pay .card.styx-app-flow {
+  display: grid;
+  gap: 0.95rem;
+  padding: 1.15rem 1.25rem 1.2rem;
+}
+
+.styx .styx-pay .styx-app-flow-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 0.4rem 1rem;
+}
+
+.styx .styx-pay .styx-app-flow-now {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  margin: 0;
+  font-family: var(--styx-serif);
+  font-size: 1.0625rem;
+  color: var(--styx-fg);
+}
+
+.styx .styx-pay .styx-app-flow-count {
+  font-family: var(--styx-mono);
+  font-size: 0.75rem;
+  color: var(--styx-muted);
+}
+
+.styx .styx-pay .styx-app-flow-time {
+  margin: 0;
+  font-family: var(--styx-mono);
+  font-size: 0.6875rem;
+  letter-spacing: 0.06em;
+  color: var(--styx-muted);
+}
+
+.styx .styx-pay .styx-app-flow-bar {
+  display: grid;
+  grid-template-columns: repeat(24, minmax(0, 1.2rem));
+  gap: 3px;
+}
+
+.styx .styx-pay .styx-app-flow-bar > span {
+  aspect-ratio: 1;
+  box-sizing: border-box;
+  border: 1px solid var(--styx-rule-strong);
+}
+
+.styx .styx-pay .styx-app-flow-bar > span[data-state="done"] {
+  background: var(--styx-fg);
+  border-color: var(--styx-fg);
+}
+
+.styx .styx-pay .styx-app-flow-bar > span[data-state="now"] {
+  background: var(--styx-accent);
+  border-color: var(--styx-accent);
+  animation: styx-app-blink 1s steps(1, end) infinite;
+}
+
+.styx .styx-pay .styx-app-flow-phases {
+  display: grid;
+  gap: 0.35rem;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.styx .styx-pay .styx-app-flow-phases > li {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  font-size: 0.75rem;
+  color: var(--styx-faint);
+}
+
+.styx .styx-pay .styx-app-flow-phases > li[data-state="done"] {
+  color: var(--styx-muted);
+}
+
+.styx .styx-pay .styx-app-flow-phases > li[data-state="now"] {
+  color: var(--styx-fg);
+}
+
+.styx .styx-pay .styx-app-flow-mark {
+  flex: none;
+  width: 0.5rem;
+  height: 0.5rem;
+  margin-inline: 0.125rem;
+  box-sizing: border-box;
+  border: 1px solid currentColor;
+}
+
+.styx .styx-pay .styx-app-flow-phases > li[data-state="now"] .styx-app-flow-mark {
+  background: var(--styx-accent);
+  border-color: var(--styx-accent);
+  animation: styx-app-blink 1s steps(1, end) infinite;
+}
+
+.styx .styx-pay .styx-app-flow-note {
+  margin: 0;
+  font-size: 0.75rem;
+  line-height: 1.6;
+  color: var(--styx-muted);
+}
+
+.styx .styx-pay .styx-app-flow-keep {
+  display: flex;
+  align-items: center;
+  gap: 0.55rem;
+  margin: 0;
+  font-family: var(--styx-mono);
+  font-size: 0.625rem;
+  font-weight: 500;
+  letter-spacing: 0.16em;
+  text-transform: uppercase;
+  color: var(--styx-amber);
+}
+
+.styx .styx-pay .styx-app-flow-keep::before {
+  content: "";
+  flex: none;
+  width: 0.45rem;
+  height: 0.45rem;
+  box-sizing: border-box;
+  border: 1px solid var(--styx-amber);
+}
+
+/* ---- The beat when an operation lands --------------------------------- */
+
+.styx .styx-pay .styx-app-burst {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 0.8rem;
+  padding: 0.75rem 0 0.35rem;
+}
+
+.styx .styx-pay .styx-app-burst-mark {
+  position: relative;
+  display: block;
+  width: 2.5rem;
+  height: 2.5rem;
+}
+
+.styx .styx-pay .styx-app-burst-seal {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--styx-accent);
+  color: var(--styx-paper);
+}
+
+.styx .styx-pay .styx-app-burst-cell {
+  position: absolute;
+  width: 0.55rem;
+  height: 0.55rem;
+  background: var(--styx-accent);
+  opacity: 0;
+}
+
+.styx .styx-pay .styx-app-burst-cell[data-cell="0"] { left: -0.95rem; top: -0.95rem; }
+.styx .styx-pay .styx-app-burst-cell[data-cell="1"] { left: 0.975rem; top: -0.95rem; }
+.styx .styx-pay .styx-app-burst-cell[data-cell="2"] { right: -0.95rem; top: -0.95rem; }
+.styx .styx-pay .styx-app-burst-cell[data-cell="3"] { right: -0.95rem; top: 0.975rem; }
+.styx .styx-pay .styx-app-burst-cell[data-cell="4"] { right: -0.95rem; bottom: -0.95rem; }
+.styx .styx-pay .styx-app-burst-cell[data-cell="5"] { left: 0.975rem; bottom: -0.95rem; }
+.styx .styx-pay .styx-app-burst-cell[data-cell="6"] { left: -0.95rem; bottom: -0.95rem; }
+.styx .styx-pay .styx-app-burst-cell[data-cell="7"] { left: -0.95rem; top: 0.975rem; }
+
+.styx .styx-pay .styx-app-burst-label {
+  margin: 0;
+  max-width: 34ch;
+  font-family: var(--styx-serif);
+  font-size: 1.125rem;
+  line-height: 1.3;
+  text-align: center;
+  color: var(--styx-fg);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  /* The seal fills in four rows, the cells around it light in three steps and
+     clear: the veil closing on the result once, then still. */
+  .styx .styx-pay .styx-app-burst-seal {
+    animation: styx-app-seal 0.36s steps(4, jump-end) both;
+  }
+
+  .styx .styx-pay .styx-app-burst-cell {
+    animation: styx-app-burst-cell 0.84s steps(4, jump-end) both;
+  }
+
+  .styx .styx-pay .styx-app-burst-cell[data-step="1"] {
+    animation-delay: 0.1s;
+  }
+
+  .styx .styx-pay .styx-app-burst-cell[data-step="2"] {
+    animation-delay: 0.2s;
+  }
+}
+
+@keyframes styx-app-seal {
+  from {
+    clip-path: inset(100% 0 0 0);
+  }
+  to {
+    clip-path: inset(0);
+  }
+}
+
+@keyframes styx-app-burst-cell {
+  0% {
+    opacity: 0;
+  }
+  25%,
+  60% {
+    opacity: 1;
+  }
+  100% {
+    opacity: 0;
+  }
+}
+
+/* ---- Still, when asked for -------------------------------------------- */
+
+@media (prefers-reduced-motion: reduce) {
+  .styx .styx-pay :is(.styx-app-busy, .styx-app-flow-bar > span, .styx-app-flow-mark) {
+    animation: none;
+  }
+}

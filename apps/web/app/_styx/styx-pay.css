@@ -1,0 +1,351 @@
+/* ===========================================================================
+   THE PAY APP, IN THE STYX LANGUAGE.
+
+   components/pay/* predates the Styx identity and still wears the Protocol 01
+   one: `.card` and `.glass` (radius, frosted blur, drop shadows), `btn-primary`
+   as a cyan slab, and `p01-*` colour utilities everywhere.
+
+   WHY A SKIN AND NOT A REWRITE. Those classes appear thousands of times across
+   the panels, whose logic is frozen. The colour utilities compile to
+   `var(--color-p01-*)` (Tailwind v4 `@theme`), so redefining those variables
+   on one ancestor re-skins everything beneath it, and the structural rules
+   below take out the radius, the blur and the glow.
+
+   AND IT FOLLOWS ITS GROUND. Every variable below points at a ROLE of
+   styx.css, so the app renders ink on paper on the landing's paper page and
+   paper on ink inside a `styx-ink` block, with no second skin.
+
+   ⚠️ THIS IS A SKIN, AND IT SAYS SO. It does not make components/pay/* Styx
+   components; it makes them render in Styx colours and shapes. The day those
+   files are rewritten, this block is deleted rather than kept in parallel.
+
+   🚨 THE TEAL IS THE POINT. Cyan survives only as a seal: status marks, ticks,
+   check marks. The app filled the primary button and the active tab with it,
+   tinted whole disclosure boxes with it and set entire paragraphs in it. Each
+   is undone below: teal stays on the marks and comes off the surfaces and the
+   prose.
+   =========================================================================== */
+
+.styx-pay {
+  --color-p01-void: var(--styx-bg);
+  --color-p01-bg: var(--styx-bg);
+  --color-p01-dark: var(--styx-panel);
+  --color-p01-surface: var(--styx-panel);
+  --color-p01-surface-2: var(--styx-panel-2);
+  --color-p01-border: var(--styx-rule);
+  --color-p01-border-hover: var(--styx-rule-strong);
+  --color-p01-text: var(--styx-fg);
+  --color-p01-text-muted: var(--styx-muted);
+  --color-p01-text-dim: var(--styx-faint);
+  /* The seal, readable on its ground: teal marks, never teal surfaces. */
+  --color-p01-cyan: var(--styx-seal-text);
+  --color-p01-cyan-dim: var(--styx-accent);
+  --color-p01-green: var(--styx-seal-text);
+  --color-p01-bright-cyan: var(--styx-seal-text);
+  /* Amber, not #ffcc00: this system reserves one warning colour and the app
+     does not introduce a second. */
+  --color-p01-yellow: var(--styx-warn);
+  --color-p01-orange: var(--styx-warn);
+  --color-p01-red: var(--styx-danger);
+
+  font-family: var(--styx-sans);
+  color: var(--styx-fg);
+}
+
+/* ---- Shape: square corners, no glow ------------------------------------ */
+
+.styx-pay [class*="rounded"] {
+  border-radius: 0;
+}
+
+/* `.glass` is frosted glassmorphism: blur, inset highlight, two drop shadows.
+   None of that exists anywhere else on this site. A panel is a sheet raised
+   off its ground, with a hairline. */
+.styx-pay .glass,
+.styx-pay .card {
+  background: var(--styx-panel);
+  border: 1px solid var(--styx-rule);
+  border-radius: 0;
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+  box-shadow: none;
+}
+
+.styx-pay .glow-cyan,
+.styx-pay .glow-cyan-sm,
+.styx-pay .glow-cyan-lg,
+.styx-pay .text-glow-cyan {
+  box-shadow: none;
+  text-shadow: none;
+}
+
+/* ---- Buttons: the ground's opposite, square, mono ---------------------- */
+
+.styx-pay .btn-primary,
+.styx-pay .btn-secondary,
+.styx-pay .btn-ghost {
+  border-radius: 0;
+  font-family: var(--styx-mono);
+  font-weight: 400;
+  font-size: 0.8125rem;
+  letter-spacing: 0.02em;
+  text-transform: none;
+  box-shadow: none;
+}
+
+.styx-pay .btn-primary {
+  background: var(--styx-inverse-bg);
+  color: var(--styx-inverse-fg);
+  border: 1px solid var(--styx-inverse-bg);
+}
+
+.styx-pay .btn-primary:hover:not(:disabled) {
+  background: #000;
+  border-color: #000;
+  color: var(--styx-paper);
+  box-shadow: none;
+}
+
+.styx-ink .styx-pay .btn-primary:hover:not(:disabled) {
+  background: #fff;
+  border-color: #fff;
+  color: var(--styx-ink);
+}
+
+.styx-pay .btn-secondary {
+  background: transparent;
+  border: 1px solid var(--styx-rule-strong);
+  color: var(--styx-fg);
+}
+
+.styx-pay .btn-secondary:hover:not(:disabled) {
+  border-color: var(--styx-fg);
+  background: var(--styx-hover);
+  box-shadow: none;
+}
+
+.styx-pay .btn-ghost {
+  background: transparent;
+  border: 1px solid var(--styx-rule);
+  color: var(--styx-muted);
+}
+
+.styx-pay .btn-ghost:hover:not(:disabled) {
+  border-color: var(--styx-fg);
+  color: var(--styx-fg);
+}
+
+/* ---- Teal, back to being a seal ---------------------------------------- */
+
+/* A tinted box. A disclosure is a hairline and its own words; the colour on
+   the container was doing the work the sentence should do. */
+.styx-pay [class*="border-p01-cyan"] {
+  border-color: var(--styx-rule);
+}
+
+.styx-pay [class*="bg-p01-cyan/"] {
+  background-color: transparent;
+}
+
+/* Whole paragraphs set in teal: colour at that length stops being emphasis
+   and becomes the body colour of a second, competing theme. */
+.styx-pay .text-p01-cyan,
+.styx-pay [class*="text-p01-cyan/"] {
+  color: var(--styx-muted);
+}
+
+.styx-pay .text-p01-cyan strong,
+.styx-pay [class*="text-p01-cyan/"] strong,
+.styx-pay .text-p01-cyan .font-medium,
+.styx-pay [class*="text-p01-cyan/"] .font-medium {
+  color: var(--styx-fg);
+}
+
+/* The seal itself: the small marks keep the colour, because that is the one
+   job this system gives it. An icon is a few units across; a paragraph is
+   not. */
+.styx-pay svg.text-p01-cyan,
+.styx-pay svg[class*="text-p01-cyan"] {
+  color: var(--styx-seal-text);
+}
+
+/* The two fills that were cyan slabs, the selected tab and the selected row:
+   the ground's opposite, the pair the rest of the site uses for a chosen
+   thing. */
+.styx-pay [class*="bg-p01-cyan"][class*="text-p01-void"] {
+  background-color: var(--styx-inverse-bg);
+  color: var(--styx-inverse-fg);
+}
+
+/* A selected note or vendor row: a teal border over a teal wash. Marked with
+   the foreground rule and a sunk ground instead. */
+.styx-pay [class*="border-p01-cyan"][class*="bg-p01-cyan/10"] {
+  border-color: var(--styx-fg);
+  background-color: var(--styx-panel-2);
+}
+
+/* ---- Type: mono for labels, serif for the panel titles ----------------- */
+
+.styx-pay .font-display {
+  font-family: var(--styx-serif);
+  font-weight: var(--styx-serif-small);
+  letter-spacing: -0.005em;
+  text-transform: none;
+}
+
+.styx-pay .uppercase.tracking-wider,
+.styx-pay [class*="tracking-wider"].uppercase {
+  font-family: var(--styx-mono);
+  letter-spacing: 0.18em;
+}
+
+.styx-pay input,
+.styx-pay textarea,
+.styx-pay select {
+  border-radius: 0;
+}
+
+.styx-pay input:focus,
+.styx-pay textarea:focus,
+.styx-pay select:focus {
+  border-color: var(--styx-fg);
+  outline: none;
+}
+
+/* ---- The vendor picker -------------------------------------------------
+   A card grid, with the price at the size the decision is actually made on. */
+
+.styx-vendor-grid {
+  list-style: none;
+  margin: 0.9rem 0 0;
+  padding: 0;
+  display: grid;
+  gap: 1px;
+  background: var(--styx-rule-soft);
+  border: 1px solid var(--styx-rule-soft);
+}
+
+@media (min-width: 480px) {
+  .styx-vendor-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+.styx-vendor {
+  display: grid;
+  gap: 0.35rem;
+  width: 100%;
+  height: 100%;
+  padding: 0.95rem 1rem;
+  text-align: left;
+  background: var(--styx-panel);
+  border: 0;
+  cursor: pointer;
+  transition: background 0.2s ease;
+}
+
+.styx-vendor:hover:not(:disabled) {
+  background: var(--styx-panel-2);
+}
+
+.styx-vendor:disabled {
+  cursor: not-allowed;
+  opacity: 0.45;
+}
+
+/* The chosen one is marked by a rule down its edge, the way the rest of this
+   system marks a selection, not by a tinted wash. */
+.styx-vendor[data-active="true"] {
+  background: var(--styx-panel-2);
+  box-shadow: inset 3px 0 0 var(--styx-fg);
+}
+
+.styx-vendor-name {
+  font-family: var(--styx-serif);
+  font-weight: var(--styx-serif-small);
+  font-size: 1rem;
+  line-height: 1.2;
+  color: var(--styx-fg);
+}
+
+.styx-vendor-price {
+  display: flex;
+  align-items: baseline;
+  gap: 0.4rem;
+  font-family: var(--styx-mono);
+  font-size: 0.9375rem;
+  color: var(--styx-fg);
+}
+
+.styx-vendor-price i {
+  font-style: normal;
+  font-size: 0.625rem;
+  letter-spacing: 0.08em;
+  color: var(--styx-faint);
+}
+
+.styx-vendor-meta {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  font-family: var(--styx-mono);
+  font-size: 0.5625rem;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: var(--styx-faint);
+}
+
+/* The self-listed caveat. A word with its tooltip, at footnote weight: it must
+   stay readable and must never read as third-party vetting. */
+.styx-vendor-meta em {
+  font-style: normal;
+  cursor: help;
+  border-bottom: 1px dotted var(--styx-rule-strong);
+}
+
+.styx-vendor-meta em[data-third-party="true"] {
+  color: var(--styx-warn);
+  border-bottom-color: var(--styx-warn-line);
+}
+
+.styx-vendor-blocked {
+  font-size: 0.6875rem;
+  color: var(--styx-faint);
+}
+
+/* The subscriptions tab's two recovery tools, folded: open, they outweighed
+   the list the tab is named after, and neither is used on an ordinary visit. */
+.styx-subs-tools > summary {
+  list-style: none;
+  cursor: pointer;
+  padding: 0.75rem 0;
+  border-top: 1px solid var(--styx-rule-soft);
+  font-family: var(--styx-mono);
+  font-size: 0.6875rem;
+  letter-spacing: 0.06em;
+  color: var(--styx-faint);
+  transition: color 0.25s ease;
+}
+
+.styx-subs-tools > summary::-webkit-details-marker {
+  display: none;
+}
+
+.styx-subs-tools > summary::after {
+  content: " +";
+  color: var(--styx-seal-text);
+}
+
+.styx-subs-tools[open] > summary::after {
+  content: " \2212";
+}
+
+.styx-subs-tools > summary:hover {
+  color: var(--styx-fg);
+}
+
+.styx-subs-tools-body {
+  display: grid;
+  gap: 1rem;
+  padding-bottom: 0.5rem;
+}

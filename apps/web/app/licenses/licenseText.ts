@@ -101,3 +101,19 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 `;
+
+/* ntsc-rs's MIT licence, byte for byte as LICENSE-MIT reads at commit
+   0878459707800a6e8c128c6d212a58bf9cb89632, the commit /styx/ntsc.wasm was
+   built from. ntsc-rs is offered under MIT OR ISC OR Apache-2.0; the site
+   uses it under MIT, whose condition is that this notice goes with it. The
+   same text is served beside the module, in public/styx/third-party-notices.txt,
+   and __tests__/pages/LicensesPage.test.tsx holds the two together. */
+export const NTSC_RS_LICENSE_TEXT = `This license applies to all source files except those under /crates/gui.
+
+Copyright © valadaptive
+
+Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated documentation files (the “Software”), to deal in the Software without restriction, including without limitation the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and to permit persons to whom the Software is furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED “AS IS”, WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.`;

@@ -21,6 +21,8 @@ import { Check } from "lucide-react";
 import clsx from "clsx";
 
 import { useT } from "@/i18n";
+// Its look lives in the app sheet, loaded here too so the steps render wherever they are mounted.
+import "./styx-app.css";
 
 export type StepState = "done" | "active" | "todo";
 
@@ -43,58 +45,43 @@ const STEPS = [
   { label: "pay.steps.use", hint: "pay.steps.useHint" },
 ] as const;
 
+/**
+ * 4. [2026-09-30] Drawn as the steps of Spizz's front end: blocks joined by
+ *    strips, like the pool diagram's channels. The step being worked on is the
+ *    ink block, a finished step carries a filled square, the next one a hollow
+ *    one. On a narrow screen the finished and the next steps shrink to their
+ *    squares and only the current step keeps its words, so nothing truncates
+ *    to "Conn..." any more (measured at 375px before this change). The look
+ *    is in components/pay/styx-app.css; the states and the words are the ones
+ *    above.
+ */
 export default function Stepper({ current }: { current: 0 | 1 | 2 }) {
   const t = useT();
   return (
-    <ol className="flex items-center gap-2 sm:gap-3">
+    <ol className="styx-app-steps">
       {STEPS.map((step, i) => {
         const state: StepState = i < current ? "done" : i === current ? "active" : "todo";
         return (
-          <li key={step.label} className="flex min-w-0 items-center gap-2 sm:gap-3">
-            <span
-              className={clsx(
-                "flex h-6 w-6 shrink-0 items-center justify-center rounded-full border text-xs font-semibold transition-colors",
-                state === "done" && "border-p01-cyan bg-p01-cyan text-p01-void",
-                state === "active" && "border-p01-cyan text-p01-cyan glow-cyan-sm",
-                state === "todo" && "border-p01-border text-p01-text-dim",
+          <li
+            key={step.label}
+            className="styx-app-step"
+            data-state={state}
+            aria-current={state === "active" ? "step" : undefined}
+          >
+            <span className="styx-app-step-mark">
+              {state === "done" ? (
+                <Check className="h-3 w-3" aria-hidden="true" />
+              ) : (
+                `0${i + 1}`
               )}
-            >
-              {state === "done" ? <Check className="h-3.5 w-3.5" /> : i + 1}
             </span>
-
-            <span className="flex min-w-0 flex-col leading-tight">
-              <span
-                className={clsx(
-                  "truncate text-xs",
-                  state === "active" && "font-medium text-p01-text",
-                  state === "done" && "text-p01-text-muted",
-                  state === "todo" && "text-p01-text-dim",
-                )}
-              >
-                {t(step.label)}
-              </span>
+            <span className={clsx("styx-app-step-text", state !== "active" && "styx-app-step-quiet")}>
+              <span className="styx-app-step-label">{t(step.label)}</span>
               {/* The hint only ever appears on the step being worked on. On the
                   others it is noise, and on narrow screens it is noise that
                   wraps. */}
-              {state === "active" && (
-                <span className="hidden truncate text-[10px] text-p01-text-dim sm:block">
-                  {t(step.hint)}
-                </span>
-              )}
+              {state === "active" && <span className="styx-app-step-hint">{t(step.hint)}</span>}
             </span>
-
-            {/* Sibling of the step, not a child of it: this is what makes the
-                spacing even. Hidden on narrow screens, where three labels and
-                two lines do not fit. */}
-            {i < STEPS.length - 1 && (
-              <span
-                aria-hidden
-                className={clsx(
-                  "ml-1 hidden h-px w-6 shrink-0 sm:block lg:w-12",
-                  i < current ? "bg-p01-cyan/50" : "bg-p01-border",
-                )}
-              />
-            )}
           </li>
         );
       })}

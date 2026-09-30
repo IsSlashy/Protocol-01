@@ -8,23 +8,18 @@
  * Data: /api/waitlist/stats + /api/waitlist/export?format=json.
  * Internal tool: English only, no i18n, mirrors /admin conventions.
  *
- * Presentation is Styx (app/_styx/styx.css) with `chrome={false}`: this page
- * supplies its own frame. It must not render the public header or footer — the
- * footer is what links here, and StyxFooter pulls in i18n this English-only tool
- * has no business loading.
+ * Presentation is Styx with `chrome={false}` on an ink ground (2026-09-30, the
+ * redesign on the front end Spizz made for Styx; the look is ../admin.css):
+ * this page supplies its own frame. It must not render the public header or
+ * footer: the footer is what links here, and StyxFooter pulls in i18n this
+ * English-only tool has no business loading. Discreet on purpose: no scene, no
+ * veil, no gleam, no reveal, and `noindex` in ./layout.tsx.
  *
  * Careful when editing: below the login gate, `const t = stats?.totals`. That
  * `t` is the totals object, NOT the i18n translate function.
  */
 
-import {
-  useCallback,
-  useEffect,
-  useMemo,
-  useRef,
-  useState,
-  type CSSProperties,
-} from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Lock,
   RefreshCw,
@@ -38,13 +33,14 @@ import {
   AlertTriangle,
 } from "lucide-react";
 import StyxShell from "../../_styx/StyxShell";
-import Reveal from "../../_styx/Reveal";
+import "../admin.css";
 
-// Chart series: two hues only, both from the Styx palette. Paper carries the
-// larger series, the cyan seal carries the subset that sits inside it. Both are
-// legible and CVD-distinguishable on the #0d0d10 panel, and the legend repeats
-// the identity in words so it is never colour-alone.
-const CHART_SIGNUPS = "var(--styx-paper)";
+// Chart series: two hues only, both from the Styx palette. The ground's own
+// foreground (paper on this ink page) carries the larger series, the cyan seal
+// carries the subset that sits inside it. Both are legible and
+// CVD-distinguishable on the panel, and the legend repeats the identity in
+// words so it is never colour-alone.
+const CHART_SIGNUPS = "var(--styx-fg)";
 const CHART_CONFIRMED = "var(--styx-accent)";
 
 interface WaitlistRecordRow {
@@ -91,11 +87,11 @@ interface StatsPayload {
 const STORAGE_KEY = "p01-wl-admin-key";
 
 /**
- * 🚨 THE KEY LIVES FOR THE TAB, NOT FOR THE DISK.
+ * THE KEY LIVES FOR THE TAB, NOT FOR THE DISK.
  *
  * This key unlocks /api/waitlist/export: every subscriber's email, country,
  * locale, interest and dates. Held in `localStorage` it outlived the tab, the
- * session and the reboot, on the SAME ORIGIN as the pay app — so a storage or
+ * session and the reboot, on the SAME ORIGIN as the pay app, so a storage or
  * device dump of the operator's browser taken any time later, or any script
  * that can read this origin, found a live credential rather than the trace of
  * a page somebody once opened.
@@ -164,10 +160,12 @@ function authHeaders(secret: string): HeadersInit {
 /**
  * Flag image for an ISO alpha-2 code. Emoji flags do not render on Windows,
  * so this uses flagcdn's tiny PNGs (admin-only page, external fetch is fine).
+ * A plain <img>: a 20 px flag needs no loader. (The disable comment that sat
+ * here named a rule this ESLint config does not load, which is itself a lint
+ * error, so it went.)
  */
 function Flag({ cc }: { cc: string }) {
   return (
-    // eslint-disable-next-line @next/next/no-img-element
     <img
       src={`https://flagcdn.com/w20/${cc.toLowerCase()}.png`}
       alt={cc}
@@ -194,51 +192,8 @@ function fmtDate(iso: string | null): string {
   });
 }
 
-// ── Shared inline geometry (spacing only, never colour or type) ───────────
-
-/** The action bar sits in a header row, so the buttons run tighter than a CTA. */
-const ACTION_BTN: CSSProperties = { padding: "0.6rem 1.15rem" };
-
-const MONO_CELL: CSSProperties = { fontFamily: "var(--styx-mono)" };
-
-/**
- * Restores the serif voice on a REAL heading element.
- *
- * Measured 2026-08-11 in the browser: `.styx :is(h1, h2, h3, h4, h5, h6)` in
- * styx.css resets font-family/font-weight/letter-spacing, and because `:is()`
- * carries the specificity of its most specific argument, that selector scores
- * (0,1,1) while `.styx-h2` and `.styx-h3` score (0,1,0). The reset therefore
- * wins on any actual <h1>-<h6>, and `font-family: inherit` lands on Inter. The
- * kit only looks right because it demos the type scale on <p> elements.
- *
- * styx.css is a shared file and off limits here, so these headings re-assert the
- * very same tokens the classes already ask for. No new colour, no new font.
- * Reported upward: styx.css should lower that reset to `:where(...)`, which
- * scores (0,1,0) and would let every heading class win on its own.
- */
-const SERIF_H2: CSSProperties = {
-  fontFamily: "var(--styx-serif)",
-  fontWeight: "var(--styx-serif-title)" as CSSProperties["fontWeight"],
-  letterSpacing: "-0.01em",
-};
-
-const SERIF_H3: CSSProperties = {
-  fontFamily: "var(--styx-serif)",
-  fontWeight: "var(--styx-serif-small)" as CSSProperties["fontWeight"],
-  letterSpacing: "-0.005em",
-};
-
-/** styx.css has no active/pressed chip variant. Composed from tokens only. */
-function chipStyle(active: boolean): CSSProperties {
-  return active
-    ? {
-        background: "transparent",
-        cursor: "pointer",
-        borderColor: "var(--styx-accent)",
-        color: "var(--styx-paper)",
-      }
-    : { background: "transparent", cursor: "pointer" };
-}
+/** A row of the veil's cells under the gate's head: still, decorative. */
+const GATE_CELLS = [true, false, true, true, false, false, false, true, false, false];
 
 // ── KPI tile ─────────────────────────────────────────────────────────────
 
@@ -246,26 +201,19 @@ function Tile({
   icon: Icon,
   label,
   value,
-  delay = 0,
 }: {
   icon: typeof Users;
   label: string;
   value: string | number;
-  delay?: number;
 }) {
   return (
-    <Reveal className="styx-card styx-reveal" delay={delay}>
-      <p
-        className="styx-card-label"
-        style={{ display: "flex", alignItems: "center", gap: "0.5rem" }}
-      >
+    <div className="styx-card">
+      <p className="styx-card-label">
         <Icon size={12} style={{ color: "var(--styx-faint)" }} aria-hidden />
         {label}
       </p>
-      <p className="styx-card-value" style={{ margin: 0, fontSize: "2rem" }}>
-        {value}
-      </p>
-    </Reveal>
+      <p className="styx-admin-figure">{value}</p>
+    </div>
   );
 }
 
@@ -286,7 +234,7 @@ function DailyChart({ daily }: { daily: DailyPoint[] }) {
 
   const maxY = Math.max(1, ...daily.map((d) => d.signups));
   const slot = innerW / daily.length;
-  const barW = Math.max(2, (slot - 5) / 2); // 2px gap inside the pair, ≥3px between groups
+  const barW = Math.max(2, (slot - 5) / 2); // 2px gap inside the pair, 3px or more between groups
 
   const y = (v: number) => PAD_T + innerH - (v / maxY) * innerH;
   const gridSteps = [0.25, 0.5, 0.75, 1];
@@ -408,8 +356,9 @@ function DailyChart({ daily }: { daily: DailyPoint[] }) {
                   height={Math.max(d.confirmed > 0 ? 1.5 : 0, PAD_T + innerH - y(d.confirmed))}
                   style={{ fill: CHART_CONFIRMED }}
                 />
-                {/* sparse x labels: every 7th day + last */}
-                {(i % 7 === 0 || i === daily.length - 1) && (
+                {/* sparse x labels: every 7th day, and the last one unless it
+                    would sit on top of the 7th-day label just before it */}
+                {(i % 7 === 0 || (i === daily.length - 1 && i % 7 > 2)) && (
                   <text
                     x={gx + slot / 2}
                     y={H - 8}
@@ -445,11 +394,11 @@ function DailyChart({ daily }: { daily: DailyPoint[] }) {
           <div style={{ color: "var(--styx-faint)", marginBottom: "0.15rem" }}>
             {daily[hover.i].date}
           </div>
-          <div style={{ color: "var(--styx-paper)" }}>
+          <div style={{ color: "var(--styx-fg)" }}>
             <span style={{ color: CHART_SIGNUPS }}>■</span> signups{" "}
             {daily[hover.i].signups}
           </div>
-          <div style={{ color: "var(--styx-paper)" }}>
+          <div style={{ color: "var(--styx-fg)" }}>
             <span style={{ color: CHART_CONFIRMED }}>■</span> confirmed{" "}
             {daily[hover.i].confirmed}
           </div>
@@ -459,7 +408,7 @@ function DailyChart({ daily }: { daily: DailyPoint[] }) {
   );
 }
 
-// ── Band heading: the marginal numeral, sized for a dashboard ─────────────
+// ── Band heading: the band's number as one of the veil's cells ───────────
 
 function BandHead({
   numeral,
@@ -471,26 +420,13 @@ function BandHead({
   title: string;
 }) {
   return (
-    <div
-      style={{
-        display: "flex",
-        alignItems: "baseline",
-        gap: "1.25rem",
-        marginBottom: "2rem",
-      }}
-    >
-      <span
-        className="styx-numeral"
-        aria-hidden="true"
-        style={{ fontSize: "2.75rem", margin: 0, flex: "none" }}
-      >
+    <div className="styx-admin-head">
+      <span className="styx-admin-cell" aria-hidden="true">
         {numeral}
       </span>
       <div>
         <p className="styx-index">{index}</p>
-        <h2 className="styx-h3" style={{ ...SERIF_H3, margin: "0.4rem 0 0" }}>
-          {title}
-        </h2>
+        <h2 className="styx-admin-h2">{title}</h2>
       </div>
     </div>
   );
@@ -612,31 +548,26 @@ export default function WaitlistAdminPage() {
   // ── Login gate ──────────────────────────────────────────────────────────
   if (!connected) {
     return (
-      <StyxShell chrome={false}>
-        <section className="styx-container-narrow styx-hero">
+      <StyxShell chrome={false} ground="ink">
+        <div className="styx-admin-gate">
           <form
             onSubmit={(e) => {
               e.preventDefault();
               if (secret.trim()) fetchAll(secret.trim());
             }}
-            className="styx-panel styx-sweep"
-            style={{ maxWidth: "27rem", marginInline: "auto" }}
+            className="styx-panel styx-admin-gate-panel"
           >
             <div className="styx-panel-head">
               <p className="styx-overline">Styx Protocol &middot; Admin</p>
-              <h1
-                className="styx-h3"
-                style={{
-                  ...SERIF_H3,
-                  display: "flex",
-                  alignItems: "center",
-                  gap: "0.55rem",
-                  margin: "0.55rem 0 0",
-                }}
-              >
+              <h1 className="styx-admin-gate-title">
                 <Lock size={16} style={{ color: "var(--styx-faint)" }} aria-hidden />
                 Waitlist admin
               </h1>
+              <div className="styx-admin-gate-cells" aria-hidden="true">
+                {GATE_CELLS.map((on, i) => (
+                  <span key={i} data-on={on ? "true" : undefined} />
+                ))}
+              </div>
             </div>
             <div className="styx-panel-body styx-stack">
               <div className="styx-field">
@@ -662,7 +593,7 @@ export default function WaitlistAdminPage() {
               </button>
             </div>
           </form>
-        </section>
+        </div>
       </StyxShell>
     );
   }
@@ -672,33 +603,19 @@ export default function WaitlistAdminPage() {
 
   // ── Dashboard ───────────────────────────────────────────────────────────
   return (
-    <StyxShell chrome={false}>
-      {/* header */}
-      <section
-        className="styx-container"
-        style={{ paddingBlock: "clamp(2.5rem, 6vw, 4rem) clamp(1.75rem, 4vw, 2.5rem)" }}
-      >
-        <div
-          style={{
-            display: "flex",
-            alignItems: "flex-end",
-            justifyContent: "space-between",
-            flexWrap: "wrap",
-            gap: "1.5rem",
-          }}
-        >
+    <StyxShell chrome={false} ground="ink">
+      <div className="styx-container styx-admin">
+        {/* The page's own bar. */}
+        <div className="styx-admin-bar">
           <div>
             <p className="styx-overline">Styx Protocol &middot; Admin</p>
-            <h1 className="styx-h2" style={{ ...SERIF_H2, margin: "0.5rem 0 0" }}>
-              <span className="styx-gleam">Waitlist</span>
-            </h1>
+            <h1 className="styx-admin-title">Waitlist</h1>
           </div>
-          <div className="styx-btn-row">
+          <div className="styx-admin-actions">
             <button
               type="button"
               onClick={() => fetchAll(secret)}
               className="styx-btn-ghost"
-              style={ACTION_BTN}
               title="Refresh"
             >
               <RefreshCw size={12} className={loading ? "animate-spin" : ""} aria-hidden />
@@ -708,7 +625,6 @@ export default function WaitlistAdminPage() {
               type="button"
               onClick={downloadCsv}
               className="styx-btn"
-              style={ACTION_BTN}
               title="Download CSV"
             >
               <Download size={12} aria-hidden />
@@ -718,7 +634,6 @@ export default function WaitlistAdminPage() {
               type="button"
               onClick={disconnect}
               className="styx-btn-ghost"
-              style={ACTION_BTN}
               title="Disconnect"
             >
               <LogOut size={12} aria-hidden />
@@ -727,11 +642,9 @@ export default function WaitlistAdminPage() {
           </div>
         </div>
 
-        <div className="styx-gleam-rule" aria-hidden="true" style={{ marginTop: "2rem" }} />
-
         {/* config warnings */}
         {stats && (!stats.config.kv || !stats.config.resend || (t && t.mailFailures > 0)) && (
-          <div className="styx-admission" style={{ marginTop: "2rem" }}>
+          <div className="styx-admission" style={{ marginTop: "1.75rem" }}>
             <p className="styx-admission-title">
               <AlertTriangle
                 size={12}
@@ -750,67 +663,34 @@ export default function WaitlistAdminPage() {
             </p>
           </div>
         )}
-      </section>
 
-      {/* totals + chart */}
-      <section
-        className="styx-section"
-        style={{ paddingBlock: "clamp(2.5rem, 5vw, 3.5rem)" }}
-      >
-        <div className="styx-container">
+        {/* totals + chart */}
+        <section className="styx-admin-band">
           <BandHead numeral="01" index="Totals" title="Signups and confirmations." />
 
-          <div className="styx-grid styx-grid-3">
+          <div className="styx-grid styx-grid-3 styx-admin-tiles">
             <Tile icon={Users} label="Signups" value={t?.signups ?? 0} />
-            <Tile icon={MailCheck} label="Confirmed" value={t?.confirmed ?? 0} delay={60} />
-            <Tile icon={Hourglass} label="Pending" value={t?.pending ?? 0} delay={120} />
-            <Tile
-              icon={Percent}
-              label="Confirmation rate"
-              value={`${rate}%`}
-              delay={180}
-            />
-            <Tile
-              icon={TrendingUp}
-              label="Last 7 days"
-              value={stats?.last7d.signups ?? 0}
-              delay={240}
-            />
-            <Tile
-              icon={Users}
-              label="Unsubscribed"
-              value={t?.unsubscribed ?? 0}
-              delay={300}
-            />
+            <Tile icon={MailCheck} label="Confirmed" value={t?.confirmed ?? 0} />
+            <Tile icon={Hourglass} label="Pending" value={t?.pending ?? 0} />
+            <Tile icon={Percent} label="Confirmation rate" value={`${rate}%`} />
+            <Tile icon={TrendingUp} label="Last 7 days" value={stats?.last7d.signups ?? 0} />
+            <Tile icon={Users} label="Unsubscribed" value={t?.unsubscribed ?? 0} />
           </div>
 
           {/* chart */}
           {stats && (
-            <div style={{ marginTop: "2rem" }}>
+            <div style={{ marginTop: "1.5rem" }}>
               <DailyChart daily={stats.daily} />
             </div>
           )}
-        </div>
-      </section>
+        </section>
 
-      {/* entries */}
-      <section
-        className="styx-section styx-section-alt"
-        style={{ paddingBlock: "clamp(2.5rem, 5vw, 3.5rem)" }}
-      >
-        <div className="styx-container">
+        {/* entries */}
+        <section className="styx-admin-band">
           <BandHead numeral="02" index="Entries" title="Every row the export returns." />
 
           {/* filters */}
-          <div
-            style={{
-              display: "flex",
-              alignItems: "center",
-              flexWrap: "wrap",
-              gap: "0.6rem",
-              marginBottom: "1.25rem",
-            }}
-          >
+          <div className="styx-admin-filters">
             {(
               [
                 ["all", `All ${interestCounts.all}`],
@@ -823,23 +703,14 @@ export default function WaitlistAdminPage() {
               <button
                 key={k}
                 type="button"
-                className="styx-chip"
+                className="styx-chip styx-admin-filter"
                 aria-pressed={interestFilter === k}
-                style={chipStyle(interestFilter === k)}
                 onClick={() => setInterestFilter(k)}
               >
                 {label}
               </button>
             ))}
-            <span
-              aria-hidden
-              style={{
-                width: "1px",
-                height: "1.25rem",
-                background: "var(--styx-rule)",
-                marginInline: "0.3rem",
-              }}
-            />
+            <span aria-hidden className="styx-admin-divider" />
             {(
               [
                 ["all", "Any status"],
@@ -850,9 +721,8 @@ export default function WaitlistAdminPage() {
               <button
                 key={k}
                 type="button"
-                className="styx-chip"
+                className="styx-chip styx-admin-filter"
                 aria-pressed={statusFilter === k}
-                style={chipStyle(statusFilter === k)}
                 onClick={() => setStatusFilter(k)}
               >
                 {label}
@@ -864,12 +734,7 @@ export default function WaitlistAdminPage() {
               onChange={(e) => setSearch(e.target.value)}
               placeholder="Search email, source or country"
               aria-label="Search email, source or country"
-              className="styx-input styx-input-mono"
-              style={{
-                marginLeft: "auto",
-                width: "15rem",
-                padding: "0.5rem 0.8rem",
-              }}
+              className="styx-input styx-input-mono styx-admin-search"
             />
           </div>
 
@@ -898,7 +763,7 @@ export default function WaitlistAdminPage() {
               <tbody>
                 {filtered.map((r) => (
                   <tr key={r.email}>
-                    <td style={{ ...MONO_CELL, color: "var(--styx-paper)" }}>{r.email}</td>
+                    <td className="styx-mono styx-admin-strong">{r.email}</td>
                     <td>
                       {r.status === "confirmed" ? (
                         <span className="styx-chip">
@@ -916,19 +781,21 @@ export default function WaitlistAdminPage() {
                         <span style={{ color: "var(--styx-faint)" }}>–</span>
                       )}
                     </td>
-                    <td style={{ ...MONO_CELL, textTransform: "uppercase" }}>{r.locale}</td>
-                    <td style={MONO_CELL}>
+                    <td className="styx-mono" style={{ textTransform: "uppercase" }}>
+                      {r.locale}
+                    </td>
+                    <td className="styx-mono">
                       {r.country ? (
                         <Flag cc={r.country} />
                       ) : (
                         <span style={{ color: "var(--styx-faint)" }}>–</span>
                       )}
                     </td>
-                    <td style={MONO_CELL}>{r.source ?? ""}</td>
-                    <td style={{ ...MONO_CELL, whiteSpace: "nowrap" }}>
+                    <td className="styx-mono">{r.source ?? ""}</td>
+                    <td className="styx-mono" style={{ whiteSpace: "nowrap" }}>
                       {fmtDate(r.createdAt)}
                     </td>
-                    <td style={{ ...MONO_CELL, whiteSpace: "nowrap" }}>
+                    <td className="styx-mono" style={{ whiteSpace: "nowrap" }}>
                       {fmtDate(r.confirmedAt)}
                     </td>
                   </tr>
@@ -948,11 +815,16 @@ export default function WaitlistAdminPage() {
             </table>
           </div>
 
-          <p className="styx-note" style={{ ...MONO_CELL, marginTop: "1.25rem" }}>
+          <p className="styx-note styx-mono" style={{ marginTop: "1.25rem" }}>
             {stats ? `Generated ${fmtDate(stats.generatedAt)} · ${filtered.length}/${records.length} rows shown` : ""}
           </p>
+        </section>
+
+        <div className="styx-footer-legal">
+          <span>Styx Protocol &middot; internal tool, not a public page</span>
+          <span>The key lives in this tab only, and is forgotten on Exit.</span>
         </div>
-      </section>
+      </div>
     </StyxShell>
   );
 }

@@ -1,0 +1,769 @@
+/* ===========================================================================
+   /docs: the docs Spizz drew for Styx (styx-fe, src/docs/Docs.css), in the
+   Styx system. The paper page and its type, set for reading: the chapters in a
+   column that holds still on the left, the chapter on the right, notices,
+   code, the hardening panel and the pager on ink.
+
+   Every colour is a role token of app/_styx/styx.css (--styx-fg, --styx-muted,
+   --styx-rule, --styx-inverse-bg ...), so it follows its ground. Our fonts:
+   Newsreader for titles and ledes, Inter for reading, JetBrains Mono for
+   labels and evidence. Scoped by class (styx-docs-*), loaded by the page.
+   =========================================================================== */
+
+.styx-docs {
+  /* The native controls (the search field) follow the paper. */
+  color-scheme: light;
+}
+
+.styx-docs-body {
+  display: grid;
+  grid-template-columns: 16rem minmax(0, 1fr);
+  gap: clamp(2.5rem, 6vw, 6rem);
+  max-width: 76rem;
+  margin: 0 auto;
+  padding-inline: clamp(1.25rem, 5vw, 3rem);
+}
+
+/* ---- The side column --------------------------------------------------- */
+
+/* It holds still under the fixed header while the chapter scrolls, and scrolls
+   on its own when it is taller than the window. */
+.styx-docs-side {
+  position: sticky;
+  top: 4rem;
+  align-self: start;
+  box-sizing: border-box;
+  max-height: calc(100vh - 4rem);
+  max-height: calc(100dvh - 4rem);
+  overflow-y: auto;
+  margin: 0 -0.75rem;
+  padding: 2rem 0.75rem 5rem;
+  scrollbar-width: thin;
+}
+
+.styx-docs-side-bar {
+  display: flex;
+  gap: 0.5rem;
+}
+
+.styx-docs-menu-toggle {
+  display: none;
+}
+
+.styx-docs-search-open {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  min-width: 0;
+  padding: 0.55rem 0.75rem;
+  border: 1px solid var(--styx-rule-strong);
+  background: none;
+  font-family: var(--styx-mono);
+  font-size: 0.8125rem;
+  color: var(--styx-muted);
+  text-align: left;
+  cursor: pointer;
+  transition: background-color 0.12s ease, border-color 0.12s ease;
+}
+
+.styx-docs-search-open:hover {
+  background: var(--styx-hover);
+  border-color: var(--styx-fg);
+  color: var(--styx-fg);
+}
+
+.styx-docs-search-open > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.styx-docs-nav-group {
+  margin-top: 1.75rem;
+}
+
+.styx-docs-nav ul {
+  margin: 0.55rem 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.styx-docs-nav-item {
+  display: block;
+  width: calc(100% + 1.5rem);
+  margin: 0 -0.75rem;
+  padding: 0.36rem 0.75rem;
+  border: 0;
+  background: none;
+  font-family: var(--styx-serif);
+  font-size: 1rem;
+  line-height: 1.3;
+  color: var(--styx-fg);
+  text-align: left;
+  cursor: pointer;
+  transition: background-color 0.12s ease, color 0.12s ease;
+}
+
+.styx-docs-nav-item:hover {
+  background: var(--styx-hover);
+}
+
+/* The open chapter, in the ink of a filled control. */
+.styx-docs-nav-item[aria-current="true"] {
+  background: var(--styx-inverse-bg);
+  color: var(--styx-inverse-fg);
+}
+
+/* The site's one focus ring (styx.css) stands 3 px off the element, and its
+   selector outranks a plain class here: measured 2026-09-30, every override
+   below lost to it, so the ring of a chapter was cut by the column's scroll
+   box and the search field's ring crossed the sheet's edge. These carry
+   .styx and their parent, so they outrank it rather than merely follow it. */
+.styx .styx-docs-nav .styx-docs-nav-item:focus-visible {
+  outline-offset: -2px;
+}
+
+/* On the open chapter, filled in ink, the ring is paper and set in by a band
+   of ink: at the edge it would merge with the paper page (it did). */
+.styx .styx-docs-nav .styx-docs-nav-item[aria-current="true"]:focus-visible {
+  outline-color: var(--styx-inverse-fg);
+  outline-offset: -4px;
+}
+
+/* A chapter about a paused app or removed code: the text a step quieter and a
+   hollow mark in a column at the right edge, dashed when the code is gone. In
+   the column, not after the last word, so a title that wraps never leaves
+   its mark alone on a line (it did for two titles at 1440 px). */
+.styx-docs-nav-item[data-status] {
+  position: relative;
+  padding-right: 2rem;
+  color: var(--styx-muted);
+}
+
+.styx-docs-nav-item[data-status]::after {
+  content: "";
+  position: absolute;
+  /* Centred on the first line: the item's top padding, half its line. */
+  top: calc(0.36rem + 0.65em - 0.21rem);
+  right: 0.75rem;
+  width: 0.42rem;
+  height: 0.42rem;
+  box-sizing: border-box;
+  border: 1px solid currentColor;
+  opacity: 0.8;
+}
+
+.styx-docs-nav-item[data-status="removed"]::after {
+  border-style: dashed;
+}
+
+.styx-docs-nav-item[data-status][aria-current="true"] {
+  color: var(--styx-inverse-fg);
+}
+
+.styx-docs-nav-legend {
+  margin: 2rem 0 0;
+  font-family: var(--styx-mono);
+  font-size: 0.6875rem;
+  line-height: 1.6;
+  color: var(--styx-faint);
+}
+
+/* ---- The chapter ------------------------------------------------------- */
+
+.styx-docs-main {
+  min-width: 0;
+  max-width: 46rem;
+  padding: 3.5rem 0 clamp(4rem, 10vh, 7rem);
+}
+
+.styx-docs-article > * + * {
+  margin-top: 1.75rem;
+}
+
+.styx-docs-article > section > * + * {
+  margin-top: 1.25rem;
+}
+
+.styx-docs-title {
+  margin: 1rem 0 0;
+  font-family: var(--styx-serif);
+  font-weight: var(--styx-serif-title);
+  font-size: clamp(2.4rem, 5vw, 3.75rem);
+  line-height: 1.05;
+  letter-spacing: -0.015em;
+  color: var(--styx-fg);
+  text-wrap: balance;
+  overflow-wrap: break-word;
+}
+
+/* No top margin of its own: under the title the article's rhythm sets it, as
+   in Spizz's docs, where the rhythm rule comes after this one. Here it came
+   before, and the lede of the first chapter sat flush under its title
+   (measured 0 px on 2026-09-30). */
+.styx-docs-lede {
+  margin-inline: 0;
+  margin-bottom: 0;
+  font-family: var(--styx-serif);
+  font-size: 1.25rem;
+  line-height: 1.5;
+  color: var(--styx-fg);
+  max-width: 44rem;
+}
+
+/* A part of the chapter: the serif's own italic, as Spizz set it. */
+.styx-docs-heading {
+  margin: 3.25rem 0 0;
+  font-family: var(--styx-serif);
+  font-style: italic;
+  font-weight: 400;
+  font-size: 1.875rem;
+  line-height: 1.15;
+  color: var(--styx-fg);
+}
+
+.styx-docs-points {
+  font-size: 0.975rem;
+  line-height: 1.6;
+}
+
+.styx-docs-points > li {
+  overflow-wrap: anywhere;
+}
+
+/* The admission: a notice on ink, its label in amber, an amber rule. */
+.styx-docs-notice {
+  border-left: 3px solid var(--styx-amber);
+}
+
+.styx-docs-notice .styx-docs-notice-label {
+  color: var(--styx-amber);
+}
+
+.styx-docs-notice p:not(.styx-notice-label) {
+  font-size: 1rem;
+}
+
+/* The figures: a rule over each, the number in the serif, where it is read
+   from under it. */
+.styx-docs-stats {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 1rem;
+  margin-bottom: 0;
+}
+
+.styx-docs-stats > div {
+  padding-top: 0.75rem;
+  border-top: 1px solid var(--styx-fg);
+  min-width: 0;
+}
+
+.styx-docs-stats dd {
+  margin: 0;
+}
+
+.styx-docs-stat-value {
+  margin-top: 0.6rem !important;
+  font-family: var(--styx-serif);
+  font-weight: var(--styx-serif-display);
+  font-size: 3rem;
+  line-height: 1;
+  color: var(--styx-fg);
+}
+
+.styx-docs-stat-source {
+  margin-top: 0.55rem !important;
+  font-family: var(--styx-mono);
+  font-size: 0.6875rem;
+  line-height: 1.5;
+  color: var(--styx-faint);
+  overflow-wrap: anywhere;
+}
+
+/* The stack: each layer a label over its parts, the proof along the foot. */
+.styx-docs-stack {
+  margin: 1.25rem 0 0;
+}
+
+.styx-docs-stack figcaption {
+  padding-bottom: 0.75rem;
+  border-bottom: 1px solid var(--styx-fg);
+  color: var(--styx-fg);
+}
+
+.styx-docs-stack-layer {
+  display: grid;
+  grid-template-columns: 9rem minmax(0, 1fr);
+  gap: 1rem;
+  align-items: start;
+  padding: 1rem 0;
+  border-bottom: 1px solid var(--styx-rule);
+}
+
+.styx-docs-stack-layer > .styx-overline {
+  padding-top: 0.55rem;
+}
+
+.styx-docs-stack-layer ul {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.styx-docs-stack-layer li {
+  display: grid;
+  gap: 0.2rem;
+  min-width: 0;
+  max-width: 100%;
+  padding: 0.5rem 0.7rem;
+  border: 1px solid var(--styx-rule-strong);
+  background: var(--styx-panel);
+}
+
+/* A paused or off-path part: dashed, a step quieter. */
+.styx-docs-stack-layer li[data-paused="true"] {
+  border-style: dashed;
+  background: transparent;
+}
+
+.styx-docs-stack-part {
+  font-family: var(--styx-mono);
+  font-size: 0.75rem;
+  font-weight: 500;
+  color: var(--styx-fg);
+  overflow-wrap: anywhere;
+}
+
+.styx-docs-stack-note {
+  font-family: var(--styx-serif);
+  font-size: 0.9375rem;
+  line-height: 1.3;
+  color: var(--styx-muted);
+}
+
+.styx-docs-stack-layer-note {
+  margin: 0.75rem 0 0;
+  font-size: 0.8125rem;
+  line-height: 1.55;
+  color: var(--styx-warn);
+}
+
+.styx-docs-stack-footer {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem 1rem;
+  margin: 0;
+  padding-top: 1rem;
+  font-family: var(--styx-serif);
+  font-size: 1.125rem;
+  color: var(--styx-fg);
+}
+
+/* Code: always on ink. Long lines scroll sideways on a desk, and wrap on a
+   phone, where sideways scrolling a comment is no way to read it. */
+.styx-docs-code .styx-code {
+  white-space: pre;
+}
+
+.styx-docs-code .styx-code-head .styx-chip {
+  color: var(--styx-muted);
+}
+
+/* The sample's focus ring inside it, as the shared rule means it (see the
+   note on the chapter list's ring, above). */
+.styx .styx-docs-code .styx-code:focus-visible {
+  outline-offset: -2px;
+}
+
+/* Cards: a hairline in the ground's foreground, a mono label, the points. */
+.styx-docs-cards {
+  display: grid;
+  gap: 1rem;
+}
+
+.styx-docs-card {
+  padding: 1.5rem 1.5rem 1.75rem;
+  border: 1px solid var(--styx-fg);
+  min-width: 0;
+}
+
+.styx-docs-card > .styx-overline,
+.styx-docs-panel > .styx-overline {
+  margin-bottom: 1.1rem;
+  color: var(--styx-fg);
+}
+
+.styx-docs-panel {
+  padding: 1.5rem 1.5rem 1.75rem;
+}
+
+.styx-docs-panel-groups {
+  display: grid;
+  gap: 1.25rem;
+}
+
+.styx-docs-panel-groups > * + * {
+  padding-top: 1.25rem;
+  border-top: 1px solid var(--styx-rule);
+}
+
+/* ---- After the chapter: the ones either side, and the papers ------------ */
+
+.styx-docs-pager {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 1rem;
+  margin-top: clamp(4rem, 10vh, 6rem);
+}
+
+.styx-docs-pager-card {
+  display: grid;
+  align-content: start;
+  gap: 0.6rem;
+  min-width: 0;
+  padding: 1.25rem 1.5rem 1.5rem;
+  border: 0;
+  background: var(--styx-ink-2);
+  color: var(--styx-paper);
+  text-align: left;
+  cursor: pointer;
+  transition: background-color 0.12s ease;
+}
+
+.styx-docs-pager-card:hover {
+  background: #000;
+}
+
+.styx .styx-docs-pager .styx-docs-pager-card:focus-visible {
+  outline-offset: -5px;
+  outline-color: var(--styx-paper);
+}
+
+.styx-docs-pager-card .styx-overline {
+  color: rgba(234, 231, 223, 0.6);
+}
+
+.styx-docs-pager-title {
+  font-family: var(--styx-serif);
+  font-size: 1.1875rem;
+  line-height: 1.3;
+  overflow-wrap: break-word;
+}
+
+.styx-docs-pager-next {
+  grid-column: 2;
+  text-align: right;
+}
+
+.styx-docs-papers {
+  margin-top: 3.5rem;
+  padding-top: 0.9rem;
+  border-top: 1px solid var(--styx-fg);
+}
+
+.styx-docs-papers > .styx-overline {
+  color: var(--styx-fg);
+}
+
+.styx-docs-papers ul {
+  margin: 0.75rem 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.styx-docs-papers a {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 0.25rem 1rem;
+  padding: 0.85rem 0;
+  border-bottom: 1px solid var(--styx-rule);
+  color: var(--styx-fg);
+  text-decoration: none;
+}
+
+.styx-docs-papers-title {
+  font-family: var(--styx-serif);
+  font-size: 1.1875rem;
+  text-decoration: underline 1px transparent;
+  text-underline-offset: 0.2em;
+  transition: text-decoration-color 0.12s ease;
+}
+
+.styx-docs-papers a:hover .styx-docs-papers-title {
+  text-decoration-color: var(--styx-accent);
+}
+
+.styx-docs-papers-note,
+.styx-docs-papers-revision {
+  font-family: var(--styx-mono);
+  font-size: 0.75rem;
+  color: var(--styx-faint);
+}
+
+.styx-docs-papers-revision {
+  margin: 0.9rem 0 0;
+}
+
+/* ---- Search: a paper sheet high on the screen over the darkened page ---- */
+
+.styx-docs-search-layer {
+  position: fixed;
+  inset: 0;
+  z-index: 80;
+  display: flex;
+  justify-content: center;
+  align-items: flex-start;
+  padding: 12vh 1rem 2rem;
+}
+
+.styx-docs-search-backdrop {
+  position: absolute;
+  inset: 0;
+  background: rgba(7, 7, 9, 0.55);
+}
+
+.styx-docs-search {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  width: min(40rem, 100%);
+  max-height: min(34rem, calc(100dvh - 14vh - 2rem));
+  border: 1px solid var(--styx-fg);
+  background: var(--styx-paper);
+  color: var(--styx-fg);
+}
+
+.styx-docs-search-input {
+  box-sizing: border-box;
+  width: 100%;
+  padding: 1rem 1.25rem;
+  border: 0;
+  border-bottom: 1px solid var(--styx-fg);
+  background: none;
+  font-family: var(--styx-serif);
+  font-size: 1.25rem;
+  color: var(--styx-fg);
+}
+
+.styx-docs-search-input::placeholder {
+  color: var(--styx-faint);
+}
+
+/* The field is the only thing in the sheet that takes typing: its caret and
+   a heavier rule under it show where focus is, inside the sheet's edge. */
+.styx .styx-docs-search .styx-docs-search-input:focus-visible {
+  outline: none;
+  box-shadow: inset 0 -1px 0 var(--styx-fg);
+}
+
+.styx-docs-search-results {
+  flex: 1;
+  margin: 0;
+  padding: 0;
+  overflow-y: auto;
+  list-style: none;
+}
+
+.styx-docs-search-results li {
+  display: grid;
+  gap: 0.25rem;
+  padding: 0.8rem 1.25rem;
+  border-bottom: 1px solid var(--styx-rule);
+  cursor: pointer;
+}
+
+.styx-docs-search-results li[aria-selected="true"] {
+  background: var(--styx-inverse-bg);
+  color: var(--styx-inverse-fg);
+}
+
+.styx-docs-search-title {
+  font-family: var(--styx-serif);
+  font-size: 1.0625rem;
+}
+
+.styx-docs-search-meta {
+  font-family: var(--styx-mono);
+  font-size: 0.625rem;
+  letter-spacing: 0.16em;
+  text-transform: uppercase;
+  opacity: 0.7;
+}
+
+.styx-docs-search-snippet {
+  font-size: 0.875rem;
+  line-height: 1.45;
+  opacity: 0.85;
+  overflow-wrap: anywhere;
+}
+
+.styx-docs-search mark {
+  background: none;
+  color: inherit;
+  text-decoration: underline 2px;
+  text-decoration-color: var(--styx-accent);
+  text-underline-offset: 0.15em;
+}
+
+.styx-docs-search-results li[aria-selected="true"] mark {
+  text-decoration-color: var(--styx-cyan);
+}
+
+.styx-docs-search-status {
+  margin: 0;
+  padding: 0.7rem 1.25rem;
+  font-family: var(--styx-mono);
+  font-size: 0.75rem;
+  color: var(--styx-faint);
+}
+
+/* ---- Small screens: the chapters fold into a menu under a bar that holds
+   under the header ----------------------------------------------------- */
+
+@media (max-width: 860px) {
+  .styx-docs-body {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 0;
+  }
+
+  .styx-docs-side {
+    z-index: 3;
+    max-height: none;
+    overflow: visible;
+    margin: 0 calc(-1 * clamp(1.25rem, 5vw, 3rem));
+    padding: 0;
+    border-bottom: 1px solid var(--styx-rule);
+    background: var(--styx-bg);
+  }
+
+  .styx-docs-side-bar {
+    padding: 0.75rem clamp(1.25rem, 5vw, 3rem);
+  }
+
+  .styx-docs-menu-toggle {
+    display: block;
+    flex: none;
+    padding: 0.55rem 0.9rem;
+    border: 1px solid var(--styx-inverse-bg);
+    background: var(--styx-inverse-bg);
+    font-family: var(--styx-mono);
+    font-size: 0.8125rem;
+    color: var(--styx-inverse-fg);
+    cursor: pointer;
+  }
+
+  .styx-docs-search-open .styx-kbd {
+    display: none;
+  }
+
+  .styx-docs-nav {
+    position: absolute;
+    top: 100%;
+    right: 0;
+    left: 0;
+    max-height: 75vh;
+    max-height: 75dvh;
+    overflow-y: auto;
+    padding: 0 clamp(1.25rem, 5vw, 3rem) 1.75rem;
+    border-bottom: 1px solid var(--styx-fg);
+    background: var(--styx-bg);
+  }
+
+  .styx-docs-nav[data-open="false"] {
+    display: none;
+  }
+
+  .styx-docs-nav-item {
+    width: calc(100% + 2.5rem);
+    margin: 0 -1.25rem;
+    padding: 0.5rem 1.25rem;
+  }
+
+  .styx-docs-nav-item[data-status] {
+    padding-right: 2.75rem;
+  }
+
+  .styx-docs-nav-item[data-status]::after {
+    top: calc(0.5rem + 0.65em - 0.21rem);
+    right: 1.25rem;
+  }
+
+  .styx-docs-main {
+    padding-top: 2.5rem;
+  }
+
+  .styx-docs-stats {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    row-gap: 1.5rem;
+  }
+
+  .styx-docs-pager {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .styx-docs-pager-next {
+    grid-column: auto;
+  }
+
+  .styx-docs-stack-layer {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 0.6rem;
+  }
+
+  .styx-docs-stack-layer > .styx-overline {
+    padding-top: 0;
+  }
+}
+
+@media (max-width: 719px) {
+  .styx-docs-code .styx-code {
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+  }
+}
+
+@media (max-width: 480px) {
+  .styx-docs-stat-value {
+    font-size: 2.5rem;
+  }
+
+  .styx-docs-card,
+  .styx-docs-panel {
+    padding: 1.25rem;
+  }
+}
+
+/* The field's native clear button would bring the browser's blue into the
+   sheet; Escape and the backdrop already close it. */
+.styx-docs-search-input::-webkit-search-cancel-button,
+.styx-docs-search-input::-webkit-search-decoration {
+  -webkit-appearance: none;
+  appearance: none;
+}
+
+.styx-docs-search-open .styx-kbd {
+  flex: none;
+  white-space: nowrap;
+}
+
+/* The figures' labels take two lines on a desk (three on a phone), so each
+   holds that height and the numbers line up across the row. */
+.styx-docs-stats dt {
+  min-height: 2.4rem;
+}
+
+@media (max-width: 860px) {
+  .styx-docs-stats dt {
+    min-height: 3.55rem;
+  }
+}
