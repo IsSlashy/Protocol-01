@@ -33,6 +33,7 @@ import type { Metadata } from 'next';
 import Link from 'next/link';
 import StyxShell from '../_styx/StyxShell';
 import VeilEdgeStatic from '../_content/VeilEdgeStatic';
+import MastWaves from '../_content/MastWaves';
 import '../_content/content.css';
 import styles from './parcours.module.css';
 import ModelViewer from './_components/ModelViewer';
@@ -151,8 +152,12 @@ export default function ParcoursPage() {
         {/* Le layout racine fournit déjà le repère <main> ; ceci n'est que la
             cible du lien d'évitement. */}
         <div id="main">
-          {/* hero */}
-          <section className="styx-container styx-hero">
+          {/* hero, sous les vagues de la rivière calme (motif 1 : le ciel en haut à
+              droite, les vagues en bas à gauche, une bande sous le titre sur un
+              téléphone ; app/_content/MastWaves.tsx). */}
+          <div data-waves="corner">
+          <MastWaves pattern="corner" />
+          <section className="styx-container styx-hero" data-waves-text="lines">
             <div className="styx-btn-row" style={{ alignItems: 'center' }}>
               <span className="styx-chip">
                 <span className="styx-dot" aria-hidden="true" />
@@ -165,12 +170,12 @@ export default function ParcoursPage() {
               slashy@parcours:~ $ cat PROJETS.md
             </p>
 
-            <h1 className={`styx-h1 ${styles.heroTitle}`}>
+            <h1 className={`styx-h1 ${styles.heroTitle}`} data-waves-under="">
               Je construis des systèmes cryptographiques, et je publie les mesures qui{' '}
               <em className="styx-em styx-gleam-strong">me contredisent</em>.
             </h1>
 
-            <div className="styx-hero-rule" aria-hidden="true" />
+            <div className="styx-hero-rule" aria-hidden="true" data-waves-rule="" />
 
             <div className="styx-hero-body">
               <div className="styx-stack">
@@ -237,6 +242,7 @@ export default function ParcoursPage() {
               </p>
             </div>
           </section>
+          </div>
 
           {/* 01 résumé */}
           <Section

@@ -1,4 +1,5 @@
 import type { ReactNode } from "react";
+import MastWaves from "../_content/MastWaves";
 import "./legal.css";
 
 /**
@@ -13,9 +14,13 @@ import "./legal.css";
  * document (review of 2026-09-30); a document is read, so it now starts at
  * the top.
  *
- * A plain server-safe component: no hook, nothing hidden before a script
- * runs, so a reader without scripts reads exactly this. Every word is the
- * caller's: this component adds no copy.
+ * [2026-09-30, later] The founder chose side bands of the calm river for
+ * these pages (pattern 3, app/_content/wavesShape.ts): a narrow stepped band
+ * down each margin, never under a word, and on a phone one short band under
+ * the title block. Presentation only: the document's text is the caller's,
+ * word for word, and it still starts at the top. Server-safe apart from
+ * MastWaves; with no script the hero is exactly the paper it was. Every word
+ * is the caller's: this component adds no copy.
  */
 export default function LegalHero({
   overline,
@@ -29,12 +34,13 @@ export default function LegalHero({
   meta?: ReactNode;
 }) {
   return (
-    <section className="styx-legal-hero">
-      <div className="styx-container styx-legal-head">
+    <section className="styx-legal-hero" data-waves="sides">
+      <MastWaves pattern="sides" />
+      <div className="styx-container styx-legal-head" data-waves-text="lines" data-waves-under="">
         <p className="styx-overline">{overline}</p>
         <h1 className="styx-h1">{title}</h1>
         {meta ? <div className="styx-legal-meta">{meta}</div> : null}
-        <div className="styx-hero-rule styx-legal-rule" aria-hidden="true" />
+        <div className="styx-hero-rule styx-legal-rule" aria-hidden="true" data-waves-rule="" />
       </div>
     </section>
   );

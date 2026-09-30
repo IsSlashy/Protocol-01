@@ -160,9 +160,11 @@ export interface VeilShape {
   /**
    * A box (fractions of the first screen) the openings are held inside: every cell of the first screen outside it
    * is covered, whatever else. With `base` and a clearing inset from its edges, the box's edge breaks up in steps
-   * inside it and never opens past it (the window at the head of /app, whose scene fills exactly that box).
+   * inside it and never opens past it (the window at the head of /app, whose scene fills exactly that box). Several
+   * boxes hold several windows (the waves of a content page's masthead, app/_content/wavesShape.ts): a cell opens
+   * only inside one of them.
    */
-  within?: VeilAnchor
+  within?: VeilAnchor | readonly VeilAnchor[]
 }
 
 /** A `base` high enough that the cover is whole, open only around the clearings (the noise swings by 0.64 at most). */
@@ -178,6 +180,7 @@ export function buildVeil(
 ): VeilCell[][] {
   // The floor is whole rows: a page whose floor is not a whole number of cells tall gets the last one cut by its box.
   floorRows = Math.max(0, Math.ceil(floorRows))
+  const windows = within === undefined ? undefined : Array.isArray(within) ? within : [within as VeilAnchor]
   const cells: VeilCell[][] = []
   /** Cells that hold their patch of cover in place: the text and its margin. */
   const text: boolean[][] = []
@@ -220,7 +223,8 @@ export function buildVeil(
         shape +
         NOISE_WEIGHT * noise(col / NOISE_SCALE, row / NOISE_SCALE) +
         GRAIN_WEIGHT * noise(col / GRAIN_SCALE + 40, row / GRAIN_SCALE + 40)
-      const outsideBox = within !== undefined && !wholeCellInside(within, col, row, cols, rows)
+      const outsideBox =
+        windows !== undefined && !windows.some((box) => wholeCellInside(box, col, row, cols, rows))
       const covered = guaranteed || outsideBox || (!cleared && field > THRESHOLD)
       textLine[col] = guaranteed
       clearLine[col] = cleared && !outsideBox

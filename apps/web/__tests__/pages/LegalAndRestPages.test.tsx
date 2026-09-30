@@ -17,9 +17,11 @@ import { metadata as waitlistAdminMetadata } from '@/app/admin/waitlist/layout';
  *  - a legal document is readable without JavaScript: no part of /privacy,
  *    /terms or /licenses starts hidden behind a reveal (Reveal renders
  *    data-revealed="false", which styx.css sets to opacity 0);
- *  - the hero is paper with the words first, as Spizz's docs open, and no
- *    scene: no river, no veil, so the document starts at the top of the page
- *    (review of 2026-09-30) and reads the same with scripts off;
+ *  - the hero is paper with the words first, as Spizz's docs open, so the
+ *    document starts at the top of the page (review of 2026-09-30) and reads
+ *    the same with scripts off; since the founder's choice of 2026-09-30 the
+ *    calm river shows in a narrow band down each margin behind it (pattern 3,
+ *    MastWaves), a decorative layer that hides nothing and moves no word;
  *  - /terms keeps its thirteen clauses, their anchors and their numbers, and
  *    the contents on the left point at exactly those clauses;
  *  - the 404 speaks from the dictionary in both locales, keeps its two ways
@@ -47,14 +49,23 @@ describe('legal documents render in full without scripts', () => {
     ['/privacy', () => render(<PrivacyPolicy />)],
     ['/terms', () => render(<TermsPage />)],
     ['/licenses', () => render(<LicensesPage />)],
-  ])('%s opens on a paper hero with its title, and no scene', (_route, draw) => {
+  ])('%s opens on a paper hero with its title, the side bands of the river behind it', (_route, draw) => {
     const { container } = draw();
-    const hero = container.querySelector('.styx-legal-hero');
+    const hero = container.querySelector('.styx-legal-hero') as HTMLElement | null;
     expect(hero).not.toBeNull();
-    // The title is a real h1, in the hero.
-    expect(hero?.querySelector('h1')?.textContent?.trim()).toBeTruthy();
-    // No river still, no veil canvas: the document follows the title at once.
-    expect(hero?.querySelector('img, canvas, [data-veil-anchor], [data-veil-clear]')).toBeNull();
+    // The title is a real h1, in the hero, outside the decorative layer.
+    const h1 = hero?.querySelector('h1');
+    expect(h1?.textContent?.trim()).toBeTruthy();
+    expect(h1?.closest('.cx-waves')).toBeNull();
+    // Pattern 3: the river's layer is aria-hidden, and stays hidden until its veil is drawn (never, in a DOM
+    // with no 2D canvas), so the hero is paper with the words on it, as with scripts off.
+    expect(hero?.dataset.waves).toBe('sides');
+    const waves = hero?.querySelector('.cx-waves') as HTMLElement | null;
+    expect(waves?.getAttribute('aria-hidden')).toBe('true');
+    expect(waves?.dataset.drawn).toBeUndefined();
+    expect(waves?.querySelector('img')?.getAttribute('src')).toBe('/styx/calm-river.jpg');
+    // The old stage is not back: no landing veil anchors in the document.
+    expect(hero?.querySelector('[data-veil-anchor], [data-veil-clear]')).toBeNull();
   });
 });
 

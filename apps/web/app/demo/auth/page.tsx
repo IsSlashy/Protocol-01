@@ -239,6 +239,7 @@ export default function AuthDemoPage() {
     <StyxShell>
       {/* ── Masthead: paper, the words first, with no scene ─────── */}
       <ContentMast
+        waves="sides"
         size="short"
         overline={<>Styx Protocol &middot; Demo &middot; QR sign-in</>}
         title={

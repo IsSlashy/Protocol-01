@@ -169,6 +169,7 @@ export default function FounderPage() {
   return (
     <StyxShell>
       <ContentMast
+        waves="corner"
         overline={<>Styx Protocol &middot; {t('founder.pageLabel')}</>}
         before={
           <div className="cx-founder-id">

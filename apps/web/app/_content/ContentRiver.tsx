@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
+import type { ScenePlacement } from "../_styx/scene/layout";
 import { useNoteBlur } from "../_styx/scene/useNoteState";
 import { sceneBudget, supportsWebGL2 } from "../_styx/sceneSupport";
 
@@ -28,14 +29,22 @@ import { sceneBudget, supportsWebGL2 } from "../_styx/sceneSupport";
 /** The same file StyxCalmGround paints first (CALM_STILL there). */
 export const RIVER_STILL = "/styx/calm-river.jpg";
 
-export default function ContentRiver() {
+export default function ContentRiver({
+  ready = true,
+  placement,
+}: {
+  /** False until the page knows how to frame the river (MastWaves measures first): the still waits in the HTML. */
+  ready?: boolean;
+  /** Where its horizon and waterline land in its box; the calm river's own framing by default. */
+  placement?: ScenePlacement;
+} = {}) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const [live, setLive] = useState(false);
   const blurred = useNoteBlur();
 
   useEffect(() => {
     const canvas = canvasRef.current;
-    if (!canvas || !supportsWebGL2()) return;
+    if (!ready || !canvas || !supportsWebGL2()) return;
     let stop: (() => void) | undefined;
     let cancelled = false;
     const budget = sceneBudget("calm");
@@ -44,6 +53,7 @@ export default function ContentRiver() {
         if (cancelled) return;
         stop = startCalmRiver(canvas, {
           maxPixelRatio: budget.maxPixelRatio,
+          placement,
           onReady: () => {
             if (!cancelled) setLive(true);
           },
@@ -59,7 +69,9 @@ export default function ContentRiver() {
       cancelled = true;
       stop?.();
     };
-  }, []);
+    // The placement is fixed for a mounted river: MastWaves remounts it (a new key) when the framing changes.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [ready]);
 
   return (
     <div

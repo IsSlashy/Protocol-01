@@ -107,6 +107,7 @@ export default function ExtensionPage() {
   return (
     <StyxShell>
       <ContentMast
+        waves="corner"
         overline={<>Styx Protocol &middot; {t("extensionPage.badge")}</>}
         title={t("waitlist.extensionNoticeTitle")}
         titleClassName="cx-extension-title"

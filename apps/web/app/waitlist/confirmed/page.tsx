@@ -39,6 +39,7 @@ export default function WaitlistConfirmedPage() {
   return (
     <StyxShell>
       <ContentMast
+        waves="sides"
         size="short"
         overline="Styx Protocol"
         before={

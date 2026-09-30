@@ -112,6 +112,7 @@ export default function CareersPage() {
 
       <StyxShell>
         <ContentMast
+          waves="corner"
           overline={<>Styx Protocol &middot; {t("careers.badge")}</>}
           before={
             <p className="cx-careers-open">
