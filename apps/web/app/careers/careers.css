@@ -1,0 +1,104 @@
+/* /careers: the few pieces only this page has. Role tokens of
+   app/_styx/styx.css only; the masthead and the chapters are app/_content's. */
+
+.cx-careers-open {
+  margin: 1.1rem 0 0;
+}
+
+/* Two sentences in the display slot: set a little smaller than a page's
+   one-line title so the second line (the gleam) keeps its own line. */
+/* One sentence a line on a wide screen, so the title stays two lines tall. */
+.cx-mast-title.cx-careers-title {
+  max-width: 32ch;
+  font-size: clamp(2.4rem, 4.6vw, 4.2rem);
+}
+
+.cx-careers-context {
+  max-width: 64ch;
+}
+
+/* The role, on ink. */
+.cx-careers-role {
+  display: grid;
+  gap: 1.75rem;
+  min-width: 0;
+}
+
+.cx-careers-role-head {
+  display: grid;
+  gap: 1rem;
+  justify-items: start;
+  padding-bottom: 1.5rem;
+  border-bottom: 1px solid var(--styx-rule);
+}
+
+/* The role's facts: one mono line per fact, wrapping freely (a chip cannot
+   wrap, and the commitment is a sentence in both locales). */
+.cx-careers-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem 1.6rem;
+  font-family: var(--styx-mono);
+  font-size: 0.8125rem;
+  color: var(--styx-muted);
+}
+
+.cx-careers-meta li {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  min-width: 0;
+}
+
+.cx-careers-summary.styx-statement {
+  max-width: 36ch;
+}
+
+.cx-careers-subhead.styx-h3 {
+  margin: 0.5rem 0 0;
+}
+
+.cx-careers-steps.styx-steps {
+  margin-top: 0;
+}
+
+.cx-careers-steps .styx-step {
+  padding-block: 1.25rem;
+}
+
+.cx-careers-steps .styx-step-body {
+  color: var(--styx-fg);
+  font-size: 1.0625rem;
+}
+
+.cx-careers-points {
+  margin-top: 1.75rem;
+  font-size: 1.0625rem;
+}
+
+.cx-careers-not {
+  margin-top: clamp(2.5rem, 6vw, 4rem);
+  max-width: 48rem;
+}
+
+.cx-careers-not .styx-points {
+  margin-top: 0.4rem;
+  gap: 0.55rem;
+}
+
+.cx-careers-apply {
+  display: grid;
+  gap: 1.75rem;
+  align-content: start;
+  min-width: 0;
+}
+
+.cx-careers-mail.styx-btn {
+  letter-spacing: 0.02em;
+  min-width: 0;
+}
+
+.cx-careers-address {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}

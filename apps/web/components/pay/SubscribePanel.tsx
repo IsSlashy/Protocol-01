@@ -1356,7 +1356,7 @@ const ISSUANCE_UI = true;
               className="inline-flex items-center gap-1.5 text-xs text-p01-text-muted hover:text-p01-cyan disabled:opacity-50"
             >
               <RefreshCw className={scanning ? 'h-3.5 w-3.5 animate-spin' : 'h-3.5 w-3.5'} />
-              {scanning ? 'Scanning…' : 'Rescan'}
+              {scanning ? t('pay.pool.scanningLabel') : t('pay.pool.rescan')}
             </button>
           </div>
 
@@ -1418,7 +1418,7 @@ const ISSUANCE_UI = true;
                               : 'font-mono text-sm text-p01-text'
                           }
                         >
-                          {n.denomination} {n.token} note
+                          {t('pay.subscribe.noteRow').replace('{amount}', `${n.denomination} ${n.token}`)}
                         </p>
                         {/* Second plane: the note's own name, its tag. Not its
                             leaf and commitment, which the deposit published
@@ -1581,12 +1581,10 @@ const ISSUANCE_UI = true;
           <p className="flex items-start gap-2 rounded-lg border border-p01-border p-3 text-xs text-p01-text-muted">
             <ShieldAlert className="mt-0.5 h-3.5 w-3.5 shrink-0 text-p01-cyan" />
             <span>
-              <strong className="text-p01-text">{t('pay.subscribe.swapLead')}</strong>{' '}
-              Your own deposit is joined to the moment you paid — measured at under a minute, and
-              permanent. The note you get back was deposited long before you arrived, so nothing
-              on chain ties it to you. It does{' '}
-              <strong className="text-p01-text">not</strong> hide you from this deployment: we
-              hold the seed, so we can recognise every subscription bought with it.
+              <strong className="text-p01-text">{t('pay.subscribe.swapLead')}</strong>
+              {t('pay.subscribe.swapBody1')}
+              <strong className="text-p01-text">{t('pay.subscribe.swapNot')}</strong>
+              {t('pay.subscribe.swapBody2')}
             </span>
           </p>
         )}
@@ -1661,7 +1659,7 @@ const ISSUANCE_UI = true;
         >
           {submitting ? (
             <>
-              <Loader2 className="h-4 w-4 animate-spin" /> Subscribing…
+              <Loader2 className="h-4 w-4 animate-spin" /> {t('pay.subscribe.subscribing')}
             </>
           ) : service && note ? (
             <>
@@ -1833,7 +1831,7 @@ const ISSUANCE_UI = true;
             <div className="mt-3 border-t border-p01-border pt-3">
               <ChainIdsReveal key={result.txSig}>
                 <p className="font-mono text-xs text-p01-text-dim">
-                  vault{' '}
+                  {t('pay.subscribe.vaultLabel')}{' '}
                   {truncate(
                     typeof result.vaultPDA === 'string'
                       ? result.vaultPDA

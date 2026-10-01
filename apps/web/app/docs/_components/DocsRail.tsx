@@ -1,79 +1,124 @@
 "use client";
 
-import { memo } from "react";
-import { Search, X } from "lucide-react";
+import { memo, useEffect, useRef } from "react";
 
 /**
- * DocsRail — the grouped topic rail, in the Styx voice.
+ * DocsRail: the chapters in their groups, down the side of the page.
  *
- * A behaviour-identical restyle of the old components/docs/Sidebar.tsx, which was
- * deleted on 2026-09-23 once nothing imported it; this local copy is what /docs
- * mounts. Same props, same types,
- * same `memo`, same mobile-drawer contract (a selection inside the drawer also
- * closes it).
+ * Spizz's side column (styx-fe, src/docs/DocsPage.tsx and Docs.css): a search
+ * field that opens the palette, the groups as mono labels, the chapters under
+ * them in the serif, the open one filled in ink. On a small screen it folds
+ * into a bar that holds under the header, with a Menu toggle; the list drops
+ * down from it and any chapter picked closes it again.
  *
- * styx.css has no docs-shell vocabulary yet, so the geometry is Tailwind layout
- * utilities only and every colour comes from a styx class or a styx token. Nothing
- * here invents a palette.
+ * Load-bearing, and kept: every chapter is a BUTTON whose accessible name is
+ * exactly its title (the docs tests open chapters that way), rendered once, so
+ * an exact-name query can only reach this list; the open one carries
+ * aria-current. A chapter about a paused app or removed code gets a hollow
+ * mark (data-status), said in words by the legend under the list.
+ *
+ * Also from Spizz's column: the open chapter is brought into view inside the
+ * list when it is out of sight, as on a deep link to a late chapter
+ * (/docs#security) or a chapter opened from the search or the pager. Measured
+ * 2026-09-30 at 1440 x 900 before this: the column is 1,400 px tall in an
+ * 836 px window, and #security, #migration-history and #ai-agent all opened
+ * with their entry below its fold.
  */
-export type NavItem = { id: string; title: string };
+export type NavItem = { id: string; title: string; status?: "paused" | "removed" };
 export type ResolvedGroup = { label: string; items: NavItem[] };
+
+/**
+ * Scroll `box` so `item` sits in the part of it on screen, centred, when it is
+ * not already there. At the top of the page the header pushes the column's
+ * foot below the window, so only the part inside the window counts. It moves
+ * the box's own scroll, never the page's.
+ */
+function bringIntoView(box: HTMLElement, item: HTMLElement) {
+  const shown = box.getBoundingClientRect();
+  const top = Math.max(shown.top, 0);
+  const bottom = Math.min(shown.bottom, window.innerHeight);
+  const at = item.getBoundingClientRect();
+  if (bottom <= top || (at.top >= top && at.bottom <= bottom)) return;
+  box.scrollTop += at.top + at.height / 2 - (top + bottom) / 2;
+}
+
+/** Whether the element scrolls on its own: taller inside than out, and allowed to. */
+function scrollsItself(el: HTMLElement): boolean {
+  return el.scrollHeight > el.clientHeight && /auto|scroll/.test(getComputedStyle(el).overflowY);
+}
 
 interface Props {
   groups: ResolvedGroup[];
   activeId: string;
   onSelect: (id: string) => void;
   open: boolean;
-  onClose: () => void;
+  onToggle: () => void;
   onOpenSearch: () => void;
   searchLabel: string;
   searchHint: string;
+  menuLabel: string;
+  closeLabel: string;
+  navLabel: string;
+  legend: string;
 }
 
-function NavList({
+function DocsRail({
   groups,
   activeId,
   onSelect,
+  open,
+  onToggle,
   onOpenSearch,
   searchLabel,
   searchHint,
-}: Pick<
-  Props,
-  "groups" | "activeId" | "onSelect" | "onOpenSearch" | "searchLabel" | "searchHint"
->) {
-  return (
-    <div className="flex flex-col gap-8">
-      {/* Search trigger. The keyboard route (Ctrl/Cmd+K) lives on the page. */}
-      <button
-        type="button"
-        onClick={onOpenSearch}
-        className="styx-panel styx-sweep flex w-full items-center gap-2 px-3 py-2 text-left"
-      >
-        <Search
-          size={13}
-          aria-hidden="true"
-          style={{ flex: "none", color: "var(--styx-faint)" }}
-        />
-        <span className="styx-mono min-w-0 flex-1 truncate">{searchLabel}</span>
-        <kbd
-          className="styx-overline"
-          style={{
-            flex: "none",
-            border: "1px solid var(--styx-rule)",
-            padding: "0.15rem 0.4rem",
-          }}
-        >
-          {searchHint}
-        </kbd>
-      </button>
+  menuLabel,
+  closeLabel,
+  navLabel,
+  legend,
+}: Props) {
+  const sideRef = useRef<HTMLElement>(null);
+  const navRef = useRef<HTMLElement>(null);
 
-      <nav className="flex flex-col gap-7">
+  // On a desk the column scrolls on its own; on a phone the open menu does.
+  // Whichever scrolls brings the open chapter into its view.
+  useEffect(() => {
+    const side = sideRef.current;
+    const nav = navRef.current;
+    const item = nav?.querySelector<HTMLElement>('[aria-current="true"]');
+    if (!side || !nav || !item) return;
+    const box = scrollsItself(side) ? side : scrollsItself(nav) ? nav : null;
+    if (box) bringIntoView(box, item);
+  }, [activeId, open]);
+
+  return (
+    <aside ref={sideRef} className="styx-docs-side">
+      <div className="styx-docs-side-bar">
+        <button
+          type="button"
+          className="styx-docs-menu-toggle"
+          aria-expanded={open}
+          aria-controls="styx-docs-nav"
+          onClick={onToggle}
+        >
+          {open ? closeLabel : menuLabel}
+        </button>
+        <button type="button" className="styx-docs-search-open" onClick={onOpenSearch}>
+          <span>{searchLabel}</span>
+          <kbd className="styx-kbd">{searchHint}</kbd>
+        </button>
+      </div>
+
+      <nav
+        ref={navRef}
+        id="styx-docs-nav"
+        className="styx-docs-nav"
+        data-open={open ? "true" : "false"}
+        aria-label={navLabel}
+      >
         {groups.map((group) => (
-          <div key={group.label}>
-            <p className="styx-overline" style={{ paddingLeft: "0.9rem" }}>
-              {group.label}
-            </p>
-            <ul className="m-0 mt-3 flex list-none flex-col p-0">
+          <div key={group.label} className="styx-docs-nav-group">
+            <p className="styx-overline">{group.label}</p>
+            <ul>
               {group.items.map((item) => {
                 const active = item.id === activeId;
                 return (
@@ -82,13 +127,8 @@ function NavList({
                       type="button"
                       onClick={() => onSelect(item.id)}
                       aria-current={active ? "true" : undefined}
-                      className="styx-footer-link block w-full py-[0.3rem] pl-[0.85rem] text-left leading-snug"
-                      style={{
-                        borderLeft: `1px solid ${
-                          active ? "var(--styx-accent)" : "var(--styx-rule-soft)"
-                        }`,
-                        color: active ? "var(--styx-paper)" : undefined,
-                      }}
+                      data-status={item.status}
+                      className="styx-docs-nav-item"
                     >
                       {item.title}
                     </button>
@@ -98,66 +138,9 @@ function NavList({
             </ul>
           </div>
         ))}
+        <p className="styx-docs-nav-legend">{legend}</p>
       </nav>
-    </div>
-  );
-}
-
-function DocsRail(props: Props) {
-  const { open, onClose } = props;
-  return (
-    <>
-      {/* Desktop rail: a hairline separates it from the topic, never a shadow. */}
-      <aside
-        className="hidden w-60 shrink-0 lg:block"
-        style={{ borderRight: "1px solid var(--styx-rule)" }}
-      >
-        <div className="sticky top-24 max-h-[calc(100vh-8rem)] overflow-y-auto pb-10 pr-5">
-          <NavList {...props} />
-        </div>
-      </aside>
-
-      {/* Mobile drawer */}
-      {open && (
-        <div className="fixed inset-0 z-[60] lg:hidden">
-          <div
-            className="absolute inset-0"
-            style={{
-              background: "rgba(7, 7, 9, 0.82)",
-              backdropFilter: "blur(6px)",
-              WebkitBackdropFilter: "blur(6px)",
-            }}
-            onClick={onClose}
-          />
-          <div
-            className="absolute bottom-0 left-0 top-0 w-72 max-w-[80vw] overflow-y-auto p-6"
-            style={{
-              background: "var(--styx-ink)",
-              borderRight: "1px solid var(--styx-rule)",
-            }}
-          >
-            <div className="mb-5 flex justify-end">
-              <button
-                type="button"
-                onClick={onClose}
-                aria-label="Close"
-                className="styx-btn-ghost"
-                style={{ padding: "0.45rem" }}
-              >
-                <X size={14} aria-hidden="true" />
-              </button>
-            </div>
-            <NavList
-              {...props}
-              onSelect={(id) => {
-                props.onSelect(id);
-                onClose();
-              }}
-            />
-          </div>
-        </div>
-      )}
-    </>
+    </aside>
   );
 }
 

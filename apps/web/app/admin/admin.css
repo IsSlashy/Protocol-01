@@ -1,24 +1,265 @@
 /* ===========================================================================
-   /admin, page-local stylesheet.
+   /admin and /admin/waitlist, the two internal dashboards.
 
+   In the veil's language, and discreet on purpose: the whole page is ink
+   (StyxShell ground="ink"), no public header or footer, no scene, no veil, no
+   gleam, nothing that moves by itself. Mono labels, square chips, hairlines,
+   figures in the serif. Every colour is a role token of app/_styx/styx.css,
+   so the pages follow their ground and never name paper or ink as text.
+   Both routes carry `robots: noindex, nofollow` in their layouts.
+   =========================================================================== */
+
+/* ---- Frame -------------------------------------------------------------- */
+
+.styx-admin {
+  padding-bottom: 3.5rem;
+}
+
+/* The page's own bar: the wordmark, what this tool is, and its actions. */
+.styx-admin-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 1.25rem 2rem;
+  padding-block: clamp(2rem, 5vw, 3rem) 1.5rem;
+  border-bottom: 1px solid var(--styx-rule);
+}
+
+/* Headings here are two classes deep (`.styx .styx-admin-*`): styx.css resets
+   every heading with `.styx :where(h1, ...)`, one class deep, in a sheet that
+   may load after this one. */
+.styx .styx-admin-title {
+  margin: 0.8rem 0 0;
+  font-family: var(--styx-serif);
+  font-weight: var(--styx-serif-title);
+  font-size: clamp(1.6rem, 3vw, 2.1rem);
+  line-height: 1.1;
+  letter-spacing: -0.008em;
+  color: var(--styx-fg);
+}
+
+.styx-admin-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.styx-admin-actions .styx-btn,
+.styx-admin-actions .styx-btn-ghost {
+  padding: 0.55rem 1rem;
+  gap: 0.45rem;
+}
+
+/* ---- A band of the dashboard ------------------------------------------- */
+
+.styx-admin-band {
+  padding-block: clamp(2rem, 4vw, 3rem);
+  border-bottom: 1px solid var(--styx-rule);
+}
+
+.styx-admin-head {
+  display: flex;
+  align-items: baseline;
+  gap: 1rem;
+  margin-bottom: 1.5rem;
+}
+
+/* The band's number, as one of the veil's cells. */
+.styx-admin-cell {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 2.25rem;
+  height: 2.25rem;
+  flex: none;
+  border: 1px solid var(--styx-rule-strong);
+  font-family: var(--styx-mono);
+  font-size: 0.6875rem;
+  letter-spacing: 0.04em;
+  color: var(--styx-muted);
+  align-self: center;
+}
+
+.styx .styx-admin-h2 {
+  margin: 0.35rem 0 0;
+  font-family: var(--styx-serif);
+  font-weight: var(--styx-serif-small);
+  font-size: 1.35rem;
+  line-height: 1.2;
+  color: var(--styx-fg);
+}
+
+/* ---- Figures ------------------------------------------------------------ */
+
+.styx-admin-tiles .styx-card {
+  padding: 1.25rem 1.35rem 1.4rem;
+}
+
+.styx-admin-figure {
+  margin: 0;
+  font-family: var(--styx-serif);
+  font-weight: var(--styx-serif-display);
+  font-size: clamp(2rem, 3.4vw, 2.6rem);
+  line-height: 1;
+  letter-spacing: -0.02em;
+  color: var(--styx-fg);
+  font-feature-settings: "tnum" 1, "lnum" 1;
+}
+
+.styx-admin-tiles .styx-card-label {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.styx-admin-tiles .styx-card-note {
+  margin-top: 0.7rem;
+}
+
+/* Two figures a row on a phone, instead of six tiles one under another. */
+@media (max-width: 639px) {
+  .styx-admin-tiles.styx-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+/* ---- Filters: square chips, the chosen one filled ----------------------- */
+
+.styx-admin-filters {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.45rem;
+  margin-bottom: 1.1rem;
+}
+
+.styx-admin-filter {
+  background: transparent;
+  cursor: pointer;
+  transition: background-color 0.14s ease, color 0.14s ease, border-color 0.14s ease;
+}
+
+.styx-admin-filter:hover {
+  border-color: var(--styx-fg);
+  color: var(--styx-fg);
+}
+
+.styx-admin-filter[aria-pressed="true"] {
+  background: var(--styx-inverse-bg);
+  border-color: var(--styx-inverse-bg);
+  color: var(--styx-inverse-fg);
+}
+
+.styx-admin-divider {
+  width: 1px;
+  height: 1.25rem;
+  margin-inline: 0.3rem;
+  background: var(--styx-rule);
+}
+
+.styx-admin-search {
+  margin-left: auto;
+  width: 15rem;
+  max-width: 100%;
+}
+
+.styx-admin-search.styx-input {
+  padding: 0.5rem 0.8rem;
+}
+
+/* ---- Tables ------------------------------------------------------------- */
+
+.styx-admin .styx-table td {
+  vertical-align: middle;
+}
+
+.styx-admin-strong {
+  color: var(--styx-fg);
+}
+
+.styx-admin-icon-btn.styx-btn-ghost {
+  padding: 0.4rem 0.5rem;
+  gap: 0;
+}
+
+.styx-admin-small-btn.styx-btn-ghost,
+.styx-admin-small-btn.styx-btn {
+  padding: 0.45rem 0.85rem;
+  gap: 0.45rem;
+}
+
+/* ---- The gate ----------------------------------------------------------- */
+
+.styx-admin-gate {
+  display: grid;
+  place-items: center;
+  min-height: 100vh;
+  min-height: 100svh;
+  padding: 2rem clamp(1.25rem, 5vw, 3rem);
+}
+
+.styx-admin-gate-panel {
+  width: 100%;
+  max-width: 27rem;
+}
+
+.styx-admin-gate-panel .styx-panel-head {
+  display: grid;
+  gap: 0.55rem;
+}
+
+.styx .styx-admin-gate-title {
+  display: flex;
+  align-items: center;
+  gap: 0.55rem;
+  margin: 0;
+  font-family: var(--styx-serif);
+  font-weight: var(--styx-serif-small);
+  font-size: 1.45rem;
+  line-height: 1.2;
+  color: var(--styx-fg);
+}
+
+/* A row of the veil's cells under the gate's head: the one ornament, still. */
+.styx-admin-gate-cells {
+  display: flex;
+  gap: 3px;
+  margin-top: 0.4rem;
+}
+
+.styx-admin-gate-cells > span {
+  width: 8px;
+  height: 8px;
+  border: 1px solid var(--styx-rule-strong);
+}
+
+.styx-admin-gate-cells > span[data-on="true"] {
+  background: var(--styx-fg);
+  border-color: var(--styx-fg);
+}
+
+.styx-admin-gate-note {
+  margin-top: 1.25rem;
+}
+
+/* ---- Autofill ------------------------------------------------------------
    One job: stop Chrome repainting an autofilled field in its own colours.
 
    Measured on this page: `input[type=password]` matches `:-webkit-autofill`,
    computed background rgb(232, 240, 254) and computed colour rgb(0, 0, 0), so
-   `.styx-input`'s panel background and paper ink both lost and an off-white
-   slab sat in the middle of a near-black hero. Nothing in the loaded
+   `.styx-input`'s panel background and its text colour both lost and an
+   off-white slab sat in the middle of the page. Nothing in the loaded
    stylesheets addressed it.
 
    `background` cannot win that fight, the UA declaration outranks author CSS.
    A large inset shadow paints the panel colour over the box instead, and
-   -webkit-text-fill-color carries the ink, which the UA rule does not set. The
-   very long background-color transition keeps Chrome from flashing the blue
-   back when it re-fills. The Firefox spelling needs its own rule: an unknown
-   pseudo-class invalidates the whole selector list it appears in.
-
-   Page-local because app/_styx/styx.css is shared and off limits from here.
-   It belongs there eventually, next to .styx-input.
-   =========================================================================== */
+   -webkit-text-fill-color carries the text colour, which the UA rule does not
+   set. The very long background-color transition keeps Chrome from flashing
+   the blue back when it re-fills. The Firefox spelling needs its own rule: an
+   unknown pseudo-class invalidates the whole selector list it appears in.
+   The colours are the ground's roles, so the fix holds on paper and on ink. */
 
 .styx input:-webkit-autofill,
 .styx input:-webkit-autofill:hover,
@@ -26,8 +267,8 @@
 .styx input:-webkit-autofill:active {
   -webkit-box-shadow: 0 0 0 100px var(--styx-panel-2) inset;
   box-shadow: 0 0 0 100px var(--styx-panel-2) inset;
-  -webkit-text-fill-color: var(--styx-paper);
-  caret-color: var(--styx-paper);
+  -webkit-text-fill-color: var(--styx-fg);
+  caret-color: var(--styx-fg);
   transition: background-color 100000s ease-in-out 0s;
 }
 
@@ -35,7 +276,7 @@
 .styx input:autofill:hover,
 .styx input:autofill:focus {
   box-shadow: 0 0 0 100px var(--styx-panel-2) inset;
-  -webkit-text-fill-color: var(--styx-paper);
-  caret-color: var(--styx-paper);
+  -webkit-text-fill-color: var(--styx-fg);
+  caret-color: var(--styx-fg);
   filter: none;
 }

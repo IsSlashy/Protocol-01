@@ -2,26 +2,20 @@
 
 import { useT } from "@/i18n";
 import Reveal from "../_styx/Reveal";
+import { ChapterHead, Fact, Facts, InkBand } from "../_content/Chapter";
 import WaitlistExits from "./WaitlistExits";
-import { SERIF_TITLE, SERIF_SMALL } from "./serif";
 
 /**
- * The three evidence bands of /waitlist: the mechanism, the record, the project.
+ * The three evidence bands of /waitlist: the mechanism (paper), the record
+ * (ink, between two stepped edges), the project (paper).
  *
  * WHY THIS IS A CLIENT COMPONENT and not part of page.tsx. t() is a context hook
- * and page.tsx has to stay a server component so it can export metadata. These
- * bands used to be written inline up there, which made them ~1,400 words of
- * hardcoded English underneath a hero that was fully translated: a French visitor
- * got a French heading and then an English page. Moving them here is what lets
- * every sentence be a t() call. app/_home/HomeSimple.tsx is the same split for
- * the same reason.
- *
- * Every string a reader can read comes from the dictionary. The literals left in
+ * and page.tsx has to stay a server component so it can export metadata. Every
+ * sentence a reader can read comes from the dictionary. The literals left in
  * this file are the ones that are the same in every language: file paths, route
  * paths, constant names from the source, field names from the WaitlistRecord
  * interface, the enum values those fields accept, and the cron expression. They
- * are the evidence, they are rendered in the mono voice, and translating
- * `MAX_RESENDS = 5` would make it less checkable, not more.
+ * are the evidence, set in the mono voice.
  *
  * Copy rule for this page: nothing here that a reader cannot check. Every claim
  * in bands 01 and 02 is a line in app/api/waitlist/*, lib/waitlist/store.ts or
@@ -38,214 +32,121 @@ import { SERIF_TITLE, SERIF_SMALL } from "./serif";
  *     3600s, raw IP never stored                     lib/waitlist/store.ts:334
  *   - twelve fields in WaitlistRecord                lib/waitlist/store.ts:29
  */
+
+const STEPS: { title: string; body: string; evidence: string }[] = [
+  {
+    title: "waitlist.step1Title",
+    body: "waitlist.step1Body",
+    evidence: "app/api/waitlist/route.ts · MAX_RESENDS = 5",
+  },
+  {
+    title: "waitlist.step2Title",
+    body: "waitlist.step2Body",
+    evidence: "app/api/waitlist/confirm/route.ts · /waitlist/confirmed · /waitlist/invalid",
+  },
+  {
+    title: "waitlist.step3Title",
+    body: "waitlist.step3Body",
+    evidence: "app/api/waitlist/remind/route.ts · cron 0 10 * * *",
+  },
+  {
+    title: "waitlist.step4Title",
+    body: "waitlist.step4Body",
+    evidence: "app/api/waitlist/unsubscribe/route.ts · /waitlist/removed",
+  },
+  {
+    title: "waitlist.step5Title",
+    body: "waitlist.step5Body",
+    evidence: "app/api/waitlist/remind/route.ts · PURGE_DAYS = 30",
+  },
+];
+
+/**
+ * Row keys are the field names of the WaitlistRecord interface at
+ * lib/waitlist/store.ts:29, and the values are the literals the code accepts,
+ * so the panel can be diffed against the type. The three sending and
+ * confirming stamps share the `timestamps` row, which is what makes the count
+ * twelve. The last row is not a field at all, which is the whole point of it.
+ */
+const RECORD: { key: string; value?: string; valueKey?: string; redacted?: boolean }[] = [
+  { key: "email", valueKey: "waitlist.rowEmail" },
+  { key: "status", value: "pending · confirmed" },
+  { key: "tokenHash", value: "sha256(token)" },
+  { key: "interest", value: "mobile · extension · sdk" },
+  { key: "locale", value: "en · fr" },
+  { key: "source", value: "waitlist-page · ?src=" },
+  { key: "country", value: "ISO 3166-1 alpha-2" },
+  { key: "timestamps", value: "createdAt · lastSentAt · confirmedAt" },
+  { key: "remindedAt", valueKey: "waitlist.rowReminded" },
+  { key: "resendCount", valueKey: "waitlist.rowResends" },
+  { key: "ip", valueKey: "waitlist.rowIp", redacted: true },
+];
+
 export default function WaitlistBands() {
   const t = useT();
 
   return (
     <>
       {/* ── 01 · What happens after you submit ─────────────────────────── */}
-      <section className="styx-section styx-section-alt">
+      <section className="styx-section cx-open">
         <div className="styx-container styx-section-grid">
-          <div className="styx-section-label">
-            <span className="styx-numeral" aria-hidden="true">
-              01
-            </span>
-            <p className="styx-index">{t("waitlist.mechIndex")}</p>
-            <h2 className="styx-h2" style={SERIF_TITLE}>
-              {t("waitlist.mechTitle")}
-            </h2>
-          </div>
+          <ChapterHead n="01" label={t("waitlist.mechIndex")} title={t("waitlist.mechTitle")} />
           <div>
-            <div className="styx-prose">
-              <p>{t("waitlist.mechLede")}</p>
-            </div>
-
+            <p className="styx-lede">{t("waitlist.mechLede")}</p>
             {/* Each step carries one mono line naming the file that implements
                 it, so the sentence above it can stay a sentence in both locales
                 and the path stays in the evidence voice. */}
-            <ul className="styx-steps">
-              <Reveal as="li" className="styx-step styx-reveal">
-                <span className="styx-step-index">01</span>
-                <div>
-                  <h3 className="styx-h3" style={SERIF_SMALL}>
-                    {t("waitlist.step1Title")}
-                  </h3>
-                  <p className="styx-step-body">{t("waitlist.step1Body")}</p>
-                  <p className="styx-mono" style={{ margin: "0.7rem 0 0" }}>
-                    app/api/waitlist/route.ts &middot; MAX_RESENDS = 5
-                  </p>
-                </div>
-              </Reveal>
-              <Reveal as="li" className="styx-step styx-reveal" delay={80}>
-                <span className="styx-step-index">02</span>
-                <div>
-                  <h3 className="styx-h3" style={SERIF_SMALL}>
-                    {t("waitlist.step2Title")}
-                  </h3>
-                  <p className="styx-step-body">{t("waitlist.step2Body")}</p>
-                  <p className="styx-mono" style={{ margin: "0.7rem 0 0" }}>
-                    app/api/waitlist/confirm/route.ts &middot; /waitlist/confirmed
-                    &middot; /waitlist/invalid
-                  </p>
-                </div>
-              </Reveal>
-              <Reveal as="li" className="styx-step styx-reveal" delay={160}>
-                <span className="styx-step-index">03</span>
-                <div>
-                  <h3 className="styx-h3" style={SERIF_SMALL}>
-                    {t("waitlist.step3Title")}
-                  </h3>
-                  <p className="styx-step-body">{t("waitlist.step3Body")}</p>
-                  <p className="styx-mono" style={{ margin: "0.7rem 0 0" }}>
-                    app/api/waitlist/remind/route.ts &middot; cron 0 10 * * *
-                  </p>
-                </div>
-              </Reveal>
-              <Reveal as="li" className="styx-step styx-reveal" delay={240}>
-                <span className="styx-step-index">04</span>
-                <div>
-                  <h3 className="styx-h3" style={SERIF_SMALL}>
-                    {t("waitlist.step4Title")}
-                  </h3>
-                  <p className="styx-step-body">{t("waitlist.step4Body")}</p>
-                  <p className="styx-mono" style={{ margin: "0.7rem 0 0" }}>
-                    app/api/waitlist/unsubscribe/route.ts &middot;
-                    /waitlist/removed
-                  </p>
-                </div>
-              </Reveal>
-              <Reveal as="li" className="styx-step styx-reveal" delay={320}>
-                <span className="styx-step-index">05</span>
-                <div>
-                  <h3 className="styx-h3" style={SERIF_SMALL}>
-                    {t("waitlist.step5Title")}
-                  </h3>
-                  <p className="styx-step-body">{t("waitlist.step5Body")}</p>
-                  <p className="styx-mono" style={{ margin: "0.7rem 0 0" }}>
-                    app/api/waitlist/remind/route.ts &middot; PURGE_DAYS = 30
-                  </p>
-                </div>
-              </Reveal>
-            </ul>
+            <ol className="styx-steps cx-waitlist-steps">
+              {STEPS.map((step, i) => (
+                <Reveal key={step.title} as="li" className="styx-step styx-reveal" delay={i * 80}>
+                  <span className="styx-step-index">{String(i + 1).padStart(2, "0")}</span>
+                  <div>
+                    <h3 className="styx-h3">{t(step.title)}</h3>
+                    <p className="styx-step-body">{t(step.body)}</p>
+                    <p className="styx-mono cx-waitlist-evidence">{step.evidence}</p>
+                  </div>
+                </Reveal>
+              ))}
+            </ol>
           </div>
         </div>
       </section>
 
-      {/* ── 02 · What is stored ────────────────────────────────────────── */}
-      <section className="styx-section">
+      {/* ── 02 · What is stored, on ink ────────────────────────────────── */}
+      <InkBand seed={31}>
         <div className="styx-container styx-section-grid">
-          <div className="styx-section-label">
-            <span className="styx-numeral" aria-hidden="true">
-              02
-            </span>
-            <p className="styx-index">{t("waitlist.recordIndex")}</p>
-            <h2 className="styx-h2" style={SERIF_TITLE}>
-              {t("waitlist.recordTitle")}
-            </h2>
-          </div>
+          <ChapterHead n="02" label={t("waitlist.recordIndex")} title={t("waitlist.recordTitle")} />
           <div className="styx-stack-lg">
-            <div className="styx-prose">
-              <p>{t("waitlist.recordLede")}</p>
-            </div>
+            <p className="styx-lede">{t("waitlist.recordLede")}</p>
 
-            {/* Row keys are the field names of the WaitlistRecord interface at
-                lib/waitlist/store.ts:29, and the values are the literals the
-                code accepts, so the panel can be diffed against the type. The
-                three sending and confirming stamps share the `timestamps` row,
-                which is what makes the count twelve. The last row is not a field
-                at all, which is the whole point of it. */}
-            <Reveal className="styx-panel styx-reveal">
-              <div className="styx-panel-head">
-                <p className="styx-overline">
-                  WaitlistRecord &middot; lib/waitlist/store.ts
-                </p>
-                <p className="styx-h3" style={{ ...SERIF_SMALL, margin: "0.5rem 0 0" }}>
-                  {t("waitlist.recordPanelTitle")}
-                </p>
+            <Reveal className="styx-code-panel styx-reveal cx-waitlist-record">
+              <div className="styx-code-head">
+                <span>WaitlistRecord</span>
+                <span>lib/waitlist/store.ts</span>
               </div>
-              <div className="styx-panel-body">
-                <div className="styx-row">
-                  <span className="styx-row-key">email</span>
-                  <span className="styx-row-leader" />
-                  <span className="styx-row-value">{t("waitlist.rowEmail")}</span>
-                </div>
-                <div className="styx-row">
-                  <span className="styx-row-key">status</span>
-                  <span className="styx-row-leader" />
-                  <span className="styx-row-value">pending &middot; confirmed</span>
-                </div>
-                <div className="styx-row">
-                  <span className="styx-row-key">tokenHash</span>
-                  <span className="styx-row-leader" />
-                  <span className="styx-row-value">sha256(token)</span>
-                </div>
-                <div className="styx-row">
-                  <span className="styx-row-key">interest</span>
-                  <span className="styx-row-leader" />
-                  <span className="styx-row-value">
-                    mobile &middot; extension &middot; sdk
-                  </span>
-                </div>
-                <div className="styx-row">
-                  <span className="styx-row-key">locale</span>
-                  <span className="styx-row-leader" />
-                  <span className="styx-row-value">en &middot; fr</span>
-                </div>
-                <div className="styx-row">
-                  <span className="styx-row-key">source</span>
-                  <span className="styx-row-leader" />
-                  <span className="styx-row-value">
-                    waitlist-page &middot; ?src=
-                  </span>
-                </div>
-                <div className="styx-row">
-                  <span className="styx-row-key">country</span>
-                  <span className="styx-row-leader" />
-                  <span className="styx-row-value">ISO 3166-1 alpha-2</span>
-                </div>
-                <div className="styx-row">
-                  <span className="styx-row-key">timestamps</span>
-                  <span className="styx-row-leader" />
-                  <span className="styx-row-value">
-                    createdAt &middot; lastSentAt &middot; confirmedAt
-                  </span>
-                </div>
-                <div className="styx-row">
-                  <span className="styx-row-key">remindedAt</span>
-                  <span className="styx-row-leader" />
-                  <span className="styx-row-value">
-                    {t("waitlist.rowReminded")}
-                  </span>
-                </div>
-                <div className="styx-row">
-                  <span className="styx-row-key">resendCount</span>
-                  <span className="styx-row-leader" />
-                  <span className="styx-row-value">
-                    {t("waitlist.rowResends")}
-                  </span>
-                </div>
-                <div className="styx-row">
-                  <span className="styx-row-key">ip</span>
-                  <span className="styx-row-leader" />
-                  <span className="styx-row-value styx-redacted">
-                    {t("waitlist.rowIp")}
-                  </span>
-                </div>
+              <div className="cx-waitlist-record-body">
+                <p className="styx-h3">{t("waitlist.recordPanelTitle")}</p>
+                {RECORD.map((row) => (
+                  <div className="styx-row" key={row.key}>
+                    <span className="styx-row-key">{row.key}</span>
+                    <span className="styx-row-leader" />
+                    <span className={`styx-row-value${row.redacted ? " styx-redacted" : ""}`}>
+                      {row.valueKey ? t(row.valueKey) : row.value}
+                    </span>
+                  </div>
+                ))}
               </div>
             </Reveal>
 
             <div className="styx-prose">
               <p>
-                <strong>{t("waitlist.tokenNoteTitle")}</strong>{" "}
-                {t("waitlist.tokenNoteBody")}
+                <strong>{t("waitlist.tokenNoteTitle")}</strong> {t("waitlist.tokenNoteBody")}
               </p>
               <p>
-                <strong>{t("waitlist.ipNoteTitle")}</strong>{" "}
-                {t("waitlist.ipNoteBody")}
+                <strong>{t("waitlist.ipNoteTitle")}</strong> {t("waitlist.ipNoteBody")}
               </p>
               <p>
-                <strong>{t("waitlist.localeNoteTitle")}</strong>{" "}
-                {t("waitlist.localeNoteBody")}
+                <strong>{t("waitlist.localeNoteTitle")}</strong> {t("waitlist.localeNoteBody")}
               </p>
               {/* The whole sentence is the link, rather than a fragment of it
                   glued to an anchor: the word order around "privacy page"
@@ -258,45 +159,44 @@ export default function WaitlistBands() {
             </div>
           </div>
         </div>
-      </section>
+      </InkBand>
 
       {/* ── 03 · What you are joining ──────────────────────────────────── */}
-      <section className="styx-section styx-section-alt">
+      <section className="styx-section cx-open">
         <div className="styx-container styx-section-grid">
-          <div className="styx-section-label">
-            <span className="styx-numeral" aria-hidden="true">
-              03
-            </span>
-            <p className="styx-index">{t("waitlist.projectIndex")}</p>
-            <h2 className="styx-h2" style={SERIF_TITLE}>
-              {t("waitlist.projectTitle")}
-            </h2>
-          </div>
+          <ChapterHead n="03" label={t("waitlist.projectIndex")} title={t("waitlist.projectTitle")} />
           <div className="styx-stack-lg">
-            <div className="styx-grid styx-grid-4">
-              <Reveal className="styx-card styx-reveal">
-                <p className="styx-card-label">{t("waitlist.cardProofLabel")}</p>
-                <p className="styx-card-value">{t("waitlist.cardProofValue")}</p>
-                <p className="styx-card-note">{t("waitlist.cardProofNote")}</p>
-              </Reveal>
-              <Reveal className="styx-card styx-reveal" delay={80}>
-                <p className="styx-card-label">{t("waitlist.cardKemLabel")}</p>
-                {/* Notation, not copy: identical in both locales. */}
-                <p className="styx-card-value">X25519 + ML-KEM-768</p>
-                <p className="styx-card-note">{t("waitlist.cardKemNote")}</p>
-              </Reveal>
-              <Reveal className="styx-card styx-reveal" delay={160}>
-                <p className="styx-card-label">{t("waitlist.cardStatusLabel")}</p>
-                {/* The network's name, not a word. */}
-                <p className="styx-card-value">Devnet</p>
-                <p className="styx-card-note">{t("waitlist.cardStatusNote")}</p>
-              </Reveal>
-              <Reveal className="styx-card styx-reveal" delay={240}>
-                <p className="styx-card-label">{t("waitlist.cardAuditLabel")}</p>
-                <p className="styx-card-value">{t("waitlist.cardAuditValue")}</p>
-                <p className="styx-card-note">{t("waitlist.cardAuditNote")}</p>
-              </Reveal>
-            </div>
+            {/* Four facts in the section's right column: two by two, so the
+                fourth never sits alone on a row of its own. */}
+            <Facts size="text" className="cx-waitlist-facts">
+              <Fact
+                label={t("waitlist.cardProofLabel")}
+                value={t("waitlist.cardProofValue")}
+                note={t("waitlist.cardProofNote")}
+              />
+              {/* Notation, not copy: identical in both locales. The KEM's name
+                  is one token: it wraps before it, never at its hyphens. */}
+              <Fact
+                label={t("waitlist.cardKemLabel")}
+                value={
+                  <>
+                    X25519 + <span className="cx-nowrap">ML-KEM-768</span>
+                  </>
+                }
+                note={t("waitlist.cardKemNote")}
+              />
+              {/* The network's name, not a word. */}
+              <Fact
+                label={t("waitlist.cardStatusLabel")}
+                value="Devnet"
+                note={t("waitlist.cardStatusNote")}
+              />
+              <Fact
+                label={t("waitlist.cardAuditLabel")}
+                value={t("waitlist.cardAuditValue")}
+                note={t("waitlist.cardAuditNote")}
+              />
+            </Facts>
 
             <div className="styx-prose">
               <p>{t("waitlist.projectNoteSignatures")}</p>
@@ -311,15 +211,9 @@ export default function WaitlistBands() {
 
             {/* The page's single amber element. */}
             <div className="styx-admission">
-              <p className="styx-admission-title">
-                {t("waitlist.admissionTitle")}
-              </p>
-              <p className="styx-admission-body">
-                {t("waitlist.admissionBody")}
-              </p>
+              <p className="styx-admission-title">{t("waitlist.admissionTitle")}</p>
+              <p className="styx-admission-body">{t("waitlist.admissionBody")}</p>
             </div>
-
-            <div className="styx-gleam-rule" aria-hidden="true" />
 
             <WaitlistExits />
           </div>

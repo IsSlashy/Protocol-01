@@ -1,34 +1,61 @@
 /* ===========================================================================
-   STYX PROTOCOL — the shared design system.
+   STYX PROTOCOL: the shared design system.
 
    This file is the contract. Every Styx page uses these class names, so the
    site reads as one thing no matter who wrote which page. Do not fork these
-   rules into a page-local module; extend them here.
+   rules into a page-local module; extend them here (or in the two sheets that
+   sit beside it and load with it: styx-scene.css for the scene, the veil and
+   the pool diagram, styx-pay.css for the app's skin).
 
-   Direction: "the vault". Institutional, near-monochrome, editorial. Warm
-   off-white on near-black, hairline rules, one serif voice for statements,
-   mono for evidence. Cyan #39c5bb survives only as a seal: status dots,
-   section ticks, check marks, hover underlines. No glow, no grid, no glitch.
+   Direction, 2026-09-29: "the veil". The visual language of the front end
+   Spizz made for Styx (styx-fe): a paper page over an ink river, the paper
+   breaking into the ink along stepped cells, square marks, mono labels, code
+   and notices on ink. Our typography stays: Newsreader for statements, Inter
+   for reading, JetBrains Mono for evidence. Our identity stays: the ink
+   #070709 and the paper #eae7df, cyan #39c5bb only as a seal (status marks,
+   ticks, hover rules), amber #d9a24a only for an admission. No glow, no
+   gradient washes, no rounded corners.
+
+   GROUNDS. Every colour a component uses is a ROLE, resolved by the ground it
+   sits on. `.styx` is paper by default; `.styx-ink` turns any block into ink
+   and `.styx-paper` turns it back. The roles:
+
+     --styx-bg          the ground itself
+     --styx-fg          titles and strong text (ink on paper, paper on ink)
+     --styx-muted       body copy and secondary text
+     --styx-faint       labels, captions, the quietest text
+     --styx-rule        hairlines; --styx-rule-soft and --styx-rule-strong
+     --styx-panel       a sheet raised off the ground; --styx-panel-2 sunk
+     --styx-accent      the cyan seal, tuned to the ground (marks, 3:1)
+     --styx-seal-text   the seal when it has to be read as text (4.5:1)
+     --styx-warn        amber text of an admission (4.5:1 on its ground)
+     --styx-warn-line   amber rule of an admission
+     --styx-danger      an error
+     --styx-inverse-bg / --styx-inverse-fg   a filled control: the ground's
+                        opposite (a primary button, a selected tab)
+
+   Two names are brand constants and never change with the ground:
+   --styx-ink (#070709) and --styx-paper (#eae7df). Use them only when you
+   mean that exact colour; for "the text colour here" use --styx-fg.
 
    Everything is scoped under `.styx`, applied once by StyxShell. Nothing here
    leaks into the pages that still carry the Protocol 01 identity.
    =========================================================================== */
 
 .styx {
-  /* ---- Palette ---------------------------------------------------------- */
+  /* ---- Brand constants -------------------------------------------------- */
   --styx-ink: #070709;
-  --styx-panel: #0d0d10;
-  --styx-panel-2: #101014;
+  --styx-ink-2: #0d0d10;
+  --styx-ink-3: #121216;
   --styx-paper: #eae7df;
-  --styx-muted: rgba(234, 231, 223, 0.62);
-  --styx-faint: rgba(234, 231, 223, 0.4);
-  --styx-rule: rgba(234, 231, 223, 0.14);
-  --styx-rule-soft: rgba(234, 231, 223, 0.07);
-  --styx-accent: #39c5bb;
-
-  /* Amber is reserved for one thing: an admission the reader must not miss.
-     Never decorative. */
-  --styx-warn: #d9a24a;
+  --styx-paper-raised: #f3f1eb;
+  --styx-paper-sunk: #e2ded5;
+  --styx-cyan: #39c5bb;
+  --styx-amber: #d9a24a;
+  /* The veil's cover: paper deep inside it, a warm gray at its edge. The same
+     two values are in app/_styx/veil/veil.ts (COVER_DEEP, COVER_EDGE). */
+  --styx-veil-deep: #eae7df;
+  --styx-veil-edge: #a19f9a;
 
   /* ---- Voices ----------------------------------------------------------- */
   --styx-serif: var(--styx-serif-font), "Iowan Old Style", "Palatino Linotype",
@@ -42,15 +69,78 @@
   --styx-serif-title: 400;
   --styx-serif-small: 500;
 
+  /* The veil's cell, the unit the page's stepped edges are drawn in. */
+  --styx-cell: 32px;
+
   position: relative;
   min-height: 100vh;
-  background: var(--styx-ink);
-  color: var(--styx-paper);
   font-family: var(--styx-sans);
   font-size: 1rem;
   line-height: 1.7;
   overflow-x: clip;
   -webkit-font-smoothing: antialiased;
+}
+
+@media (max-width: 719px) {
+  .styx {
+    --styx-cell: 24px;
+  }
+}
+
+/* ---- Grounds ------------------------------------------------------------ */
+
+/* Paper: the page. The default of every Styx page. */
+.styx,
+.styx .styx-paper {
+  color-scheme: light;
+  --styx-bg: var(--styx-paper);
+  --styx-fg: #0a0a0c;
+  --styx-muted: rgba(10, 10, 12, 0.72);
+  --styx-faint: rgba(10, 10, 12, 0.6);
+  --styx-rule: rgba(10, 10, 12, 0.16);
+  --styx-rule-soft: rgba(10, 10, 12, 0.08);
+  --styx-rule-strong: rgba(10, 10, 12, 0.6);
+  --styx-panel: var(--styx-paper-raised);
+  --styx-panel-2: var(--styx-paper-sunk);
+  --styx-accent: #1f8f86;
+  --styx-seal-text: #17706a;
+  --styx-warn: #8a5a14;
+  --styx-warn-line: #b07a22;
+  --styx-warn-wash: rgba(176, 122, 34, 0.07);
+  --styx-danger: #a8392e;
+  --styx-inverse-bg: var(--styx-ink);
+  --styx-inverse-fg: var(--styx-paper);
+  --styx-hover: rgba(10, 10, 12, 0.06);
+  background: var(--styx-bg);
+  color: var(--styx-fg);
+}
+
+/* Ink: the river, the footer, code, notices and the ink cards. */
+.styx.styx-ink,
+.styx .styx-ink,
+.styx .styx-card-ink,
+.styx .styx-notice {
+  color-scheme: dark;
+  --styx-bg: var(--styx-ink);
+  --styx-fg: var(--styx-paper);
+  --styx-muted: rgba(234, 231, 223, 0.66);
+  --styx-faint: rgba(234, 231, 223, 0.52);
+  --styx-rule: rgba(234, 231, 223, 0.14);
+  --styx-rule-soft: rgba(234, 231, 223, 0.07);
+  --styx-rule-strong: rgba(234, 231, 223, 0.5);
+  --styx-panel: var(--styx-ink-2);
+  --styx-panel-2: var(--styx-ink-3);
+  --styx-accent: var(--styx-cyan);
+  --styx-seal-text: var(--styx-cyan);
+  --styx-warn: var(--styx-amber);
+  --styx-warn-line: var(--styx-amber);
+  --styx-warn-wash: rgba(217, 162, 74, 0.06);
+  --styx-danger: #d0675b;
+  --styx-inverse-bg: var(--styx-paper);
+  --styx-inverse-fg: var(--styx-ink);
+  --styx-hover: rgba(234, 231, 223, 0.06);
+  background: var(--styx-bg);
+  color: var(--styx-fg);
 }
 
 /* Space for the fixed header, reserved only when there is one. See the note on
@@ -84,8 +174,21 @@
 }
 
 .styx ::selection {
-  background: rgba(234, 231, 223, 0.9);
-  color: #070709;
+  background: var(--styx-fg);
+  color: var(--styx-bg);
+}
+
+/* One focus ring for the whole site: the ground's own foreground, square, set
+   off the element. No blue, no glow.
+
+   `:where()`, so the rule weighs (0,2,0) whatever element it lands on. With
+   `:is()` it weighed (0,3,0) (the `[tabindex]` argument counts) and beat every
+   class-level override on the site, the shared ones below included: a focused
+   tab's ring was clipped by the bar's sideways scroll, and a ring on a filled
+   tab or an ink card was dark on dark (measured 2026-09-30). */
+.styx :where(a, button, input, select, textarea, summary, [tabindex]):focus-visible {
+  outline: 2px solid var(--styx-fg);
+  outline-offset: 3px;
 }
 
 /* ---- Skeleton ---------------------------------------------------------- */
@@ -108,8 +211,8 @@
   top: 0;
   z-index: 100;
   padding: 0.6rem 1rem;
-  background: var(--styx-paper);
-  color: var(--styx-ink);
+  background: var(--styx-inverse-bg);
+  color: var(--styx-inverse-fg);
   font-family: var(--styx-mono);
   font-size: 0.75rem;
 }
@@ -119,14 +222,23 @@
   top: 0.5rem;
 }
 
-/* A section. `styx-section-alt` tints the band so the page reads as chapters
-   instead of one flat void — the single biggest cure for "too plain". */
+/* A section: a chapter of the page, separated by a hairline. */
 .styx-section {
   border-top: 1px solid var(--styx-rule);
   padding-block: clamp(4rem, 9vw, 7.5rem);
+  /* Its ground, painted: over the calm river (/app) a section is a paper block
+     unless the page gives it `styx-ink` or makes it clear on purpose. */
+  background: var(--styx-bg);
 }
 
+/* A band of another tone of the same ground, so a long page reads as chapters.
+   On paper it is the sunk paper; on ink, the raised ink. */
 .styx-section-alt {
+  background: var(--styx-panel-2);
+}
+
+.styx-ink .styx-section-alt,
+.styx.styx-ink .styx-section-alt {
   background: var(--styx-panel);
 }
 
@@ -134,16 +246,18 @@
  *
  * It needs its own vertical rhythm but NOT the section's border-top, because a
  * strip usually follows a hero whose rule has already done the separating.
- *
- * This class exists because `styx-container` alone was being used for the job,
- * and a container carries width and horizontal padding only. The result, seen on
- * /app and /updates: the card grid's own border landed exactly on the boundary
- * between two differently coloured grounds, so the cards read as glued to the
- * separation line, with no air above or below. Reported 2026-08-11.
- *
  * Reach for this rather than a bare container with an inline paddingBottom. */
 .styx-strip {
   padding-block: clamp(3rem, 7vw, 5rem);
+  background: var(--styx-bg);
+}
+
+/* A band: a full-width block on its own ground, with the section's rhythm but
+   no rule. Put `styx-ink` on it for an ink band inside a paper page, and let a
+   StyxVeilEdge above or below it break one ground into the other. */
+.styx-band {
+  padding-block: clamp(4rem, 9vw, 7.5rem);
+  background: var(--styx-bg);
 }
 
 .styx-section-grid {
@@ -181,6 +295,7 @@
   margin: 0;
 }
 
+/* A label with the seal's square before it: the section tick. */
 .styx-index {
   display: flex;
   align-items: center;
@@ -195,10 +310,28 @@
 
 .styx-index::before {
   content: "";
-  width: 0.9rem;
-  height: 1px;
+  width: 0.45rem;
+  height: 0.45rem;
   background: var(--styx-accent);
   flex: none;
+}
+
+/* A mono line that names where you are: the first word set in the foreground,
+   the rest quiet ("01  The app  Devnet"). */
+.styx-eyebrow {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.35rem 0.9rem;
+  margin: 0;
+  font-family: var(--styx-mono);
+  font-size: 0.8125rem;
+  letter-spacing: 0.04em;
+  color: var(--styx-faint);
+}
+
+.styx-eyebrow > :first-child {
+  font-weight: 500;
+  color: var(--styx-fg);
 }
 
 /* The oversized marginal numeral: an editorial gesture, not a crypto one. */
@@ -209,7 +342,8 @@
   font-size: clamp(3.5rem, 7vw, 5.75rem);
   line-height: 0.85;
   letter-spacing: -0.03em;
-  color: var(--styx-rule);
+  color: var(--styx-rule-strong);
+  opacity: 0.45;
   margin: 0 0 0.75rem;
   user-select: none;
 }
@@ -223,6 +357,7 @@
   letter-spacing: -0.022em;
   max-width: 19ch;
   margin: 1.75rem 0 0;
+  color: var(--styx-fg);
   text-wrap: balance;
 }
 
@@ -233,6 +368,7 @@
   line-height: 1.12;
   letter-spacing: -0.01em;
   margin: 1.1rem 0 0;
+  color: var(--styx-fg);
   text-wrap: balance;
 }
 
@@ -243,6 +379,20 @@
   line-height: 1.2;
   letter-spacing: -0.005em;
   margin: 0 0 0.7rem;
+  color: var(--styx-fg);
+}
+
+/* A statement: the large serif sentence of a point or a pull quote. */
+.styx-statement {
+  font-family: var(--styx-serif);
+  font-weight: var(--styx-serif-title);
+  font-size: clamp(1.45rem, 2.5vw, 2.05rem);
+  line-height: 1.22;
+  letter-spacing: -0.006em;
+  color: var(--styx-fg);
+  max-width: 32ch;
+  margin: 0;
+  text-wrap: pretty;
 }
 
 /* Newsreader has a true italic with its own skeleton, not a slant. It is the
@@ -256,14 +406,14 @@
 
 .styx-lede {
   font-size: clamp(1.05rem, 1.6vw, 1.2rem);
-  line-height: 1.75;
+  line-height: 1.7;
   color: var(--styx-muted);
   max-width: 56ch;
   margin: 0;
 }
 
 .styx-lede strong {
-  color: var(--styx-paper);
+  color: var(--styx-fg);
   font-weight: 500;
 }
 
@@ -281,22 +431,25 @@
 }
 
 .styx-prose strong {
-  color: var(--styx-paper);
+  color: var(--styx-fg);
   font-weight: 500;
 }
 
-.styx-prose a,
+/* A link in running text. A button placed in the prose (`styx-btn`,
+   `styx-btn-ghost`) stays a button: no underline. */
+.styx-prose a:not([class*="styx-btn"]),
 .styx-link {
-  color: var(--styx-paper);
+  color: var(--styx-fg);
   text-decoration: underline;
+  text-decoration-thickness: 1px;
   text-decoration-color: var(--styx-accent);
   text-underline-offset: 4px;
   transition: text-decoration-color 0.25s ease;
 }
 
-.styx-prose a:hover,
+.styx-prose a:not([class*="styx-btn"]):hover,
 .styx-link:hover {
-  text-decoration-color: var(--styx-paper);
+  text-decoration-color: var(--styx-fg);
 }
 
 .styx-mono {
@@ -312,32 +465,38 @@
   margin: 0;
 }
 
+.styx-kbd {
+  display: inline-block;
+  padding: 0.05rem 0.35rem;
+  border: 1px solid var(--styx-rule-strong);
+  font-family: var(--styx-mono);
+  font-size: 0.6875rem;
+  line-height: 1.4;
+  color: var(--styx-muted);
+}
+
 /* ===========================================================================
-   THE GLEAM — the one motion signature carried over from Protocol 01.
+   THE GLEAM, the one motion signature carried over from Protocol 01.
 
-   The old site swept a sharp white streak across the FOUNDER nav word
-   (`.founder-glow`): a tilted gradient band driven by background-position, so
-   the highlight travelled left to right and, because the band is angled past
-   vertical, appeared to slide downward as it went.
+   A tilted gradient band driven by background-position, so the highlight
+   travels left to right and, because the band is angled past vertical,
+   appears to slide downward as it goes. Styx cannot glow, so the streak is
+   the ground's foreground over its muted body colour, the cyan seal is a
+   single thin trailing edge, and it runs slow.
 
-   Same mechanism here, different manners. Protocol 01 ran cyan -> white ->
-   bright-cyan at 3s with a cyan drop-shadow halo. Styx cannot glow, so the
-   streak is paper-white over the muted body colour, the cyan is a single thin
-   trailing edge, and it runs slower. Angle stays past 90deg: that tilt IS the
-   downward feel.
-
-   background-position decreases over time. With background-size > 100% that
-   shifts the image left, which walks the bright band rightward across the box.
-   Reversing the direction reverses the sweep.
+   It steps at 30 frames a second (steps(), 30 per second of its duration)
+   instead of running at the display's rate: a background-position sweep is
+   repainted on the main thread every frame it moves, and on /app, the header's
+   FOUNDER sweep alone cost about 80 ms of main-thread work a second at 1x in a
+   headless Chrome whose frames run at 240 a second (CDP Performance.getMetrics
+   on the dev server, 2026-09-30), more than the window's scene. At 30 steps a
+   second the streak still reads as a glide.
 
    The gradient MUST be allowed to repeat. Measured on 2026-08-11: with
    `background-repeat: no-repeat` and a background-size of 300%, a position of
-   240% resolves to an offset of (box - image) x 2.4, which puts the whole
-   gradient off the left of the element — the text renders with a transparent
-   fill and nothing behind it, i.e. invisible. Tiling is what keeps a band under
-   the text at every point of the cycle, which is why the Protocol 01 original
-   never set background-repeat either. Every gradient below therefore starts and
-   ends on the same colour so the tiles join without a seam.
+   240% puts the whole gradient off the left of the element and the text
+   renders invisible. Every gradient below starts and ends on the same colour
+   so the tiles join without a seam.
    =========================================================================== */
 
 @keyframes styx-gleam-sweep {
@@ -354,8 +513,8 @@
     100deg,
     var(--styx-muted) 0%,
     var(--styx-muted) 40%,
-    var(--styx-paper) 47%,
-    var(--styx-paper) 50.5%,
+    var(--styx-fg) 47%,
+    var(--styx-fg) 50.5%,
     var(--styx-accent) 55%,
     var(--styx-muted) 62%,
     var(--styx-muted) 100%
@@ -365,32 +524,30 @@
   -webkit-background-clip: text;
   color: transparent;
   -webkit-text-fill-color: transparent;
-  animation: styx-gleam-sweep 4.5s linear infinite;
+  animation: styx-gleam-sweep 4.5s steps(135, end) infinite;
 }
 
-/* Loud version for a hero word: the streak reaches full paper on both flanks so
-   the word never dims below legible. */
+/* Loud version for a hero word: the streak reaches the full foreground on
+   both flanks so the word never dims below legible. */
 .styx-gleam-strong {
   background-image: linear-gradient(
     100deg,
-    var(--styx-paper) 0%,
-    var(--styx-paper) 42%,
-    #ffffff 49%,
-    #ffffff 51%,
-    var(--styx-accent) 56%,
-    var(--styx-paper) 64%,
-    var(--styx-paper) 100%
+    var(--styx-fg) 0%,
+    var(--styx-fg) 42%,
+    var(--styx-accent) 50%,
+    var(--styx-fg) 58%,
+    var(--styx-fg) 100%
   );
   background-size: 300% auto;
   background-clip: text;
   -webkit-background-clip: text;
   color: transparent;
   -webkit-text-fill-color: transparent;
-  animation: styx-gleam-sweep 5.5s linear infinite;
+  animation: styx-gleam-sweep 5.5s steps(165, end) infinite;
 }
 
-/* A highlight travelling along a hairline. The most austere form of the gesture
-   and the one that suits a rule between sections. */
+/* A highlight travelling along a hairline: the most austere form of the
+   gesture, and the one that suits a rule between sections. */
 .styx-gleam-rule {
   position: relative;
   height: 1px;
@@ -406,16 +563,16 @@
     100deg,
     transparent 0%,
     transparent 44%,
-    var(--styx-paper) 50%,
+    var(--styx-fg) 50%,
     var(--styx-accent) 53%,
     transparent 60%,
     transparent 100%
   );
   background-size: 260% 100%;
-  animation: styx-gleam-sweep 6s linear infinite;
+  animation: styx-gleam-sweep 6s steps(180, end) infinite;
 }
 
-/* A gleam that crosses a panel on hover. skewX gives it the same downward
+/* A streak that crosses a panel on hover. skewX gives it the same downward
    diagonal as the text sweep. */
 .styx-sweep {
   position: relative;
@@ -430,12 +587,7 @@
   left: -70%;
   width: 45%;
   pointer-events: none;
-  background: linear-gradient(
-    100deg,
-    transparent,
-    rgba(234, 231, 223, 0.08),
-    transparent
-  );
+  background: linear-gradient(100deg, transparent, var(--styx-hover), transparent);
   transform: skewX(-12deg);
   opacity: 0;
 }
@@ -456,6 +608,14 @@
   animation: styx-sweep-across 0.95s cubic-bezier(0.22, 0.61, 0.36, 1);
 }
 
+/* While the app is busy (a proof, a deposit, an import) the chrome's own
+   motion holds too, as the scenes do. See app/_styx/scene/busy.ts. */
+[data-styx-hold] .styx-gleam,
+[data-styx-hold] .styx-gleam-strong,
+[data-styx-hold] .styx-gleam-rule::after {
+  animation-play-state: paused;
+}
+
 /* Motion is a courtesy, not a requirement. Under reduced-motion the gleam stops
    AND drops background-clip, because clipped text with a transparent fill is
    invisible the moment the gradient stops carrying it. */
@@ -465,8 +625,8 @@
     background-image: none;
     background-clip: border-box;
     -webkit-background-clip: border-box;
-    color: var(--styx-paper);
-    -webkit-text-fill-color: var(--styx-paper);
+    color: var(--styx-fg);
+    -webkit-text-fill-color: var(--styx-fg);
     animation: none;
   }
 
@@ -482,52 +642,63 @@
   .styx-gleam,
   .styx-gleam-strong {
     background-image: none;
-    color: var(--styx-paper);
-    -webkit-text-fill-color: var(--styx-paper);
+    color: var(--styx-fg);
+    -webkit-text-fill-color: var(--styx-fg);
   }
 }
 
 /* ---- Buttons ---------------------------------------------------------- */
 
+/* A button, or a link that acts as one. Square, mono, in sentence case.
+   `styx-btn` is filled with the ground's opposite (ink on paper, paper on
+   ink); `styx-btn-ghost` is outlined in the ground's own foreground. */
 .styx-btn,
 .styx-btn-ghost {
   display: inline-flex;
   align-items: center;
   justify-content: center;
   gap: 0.6rem;
-  padding: 0.85rem 1.7rem;
+  padding: 0.72rem 1.2rem;
   font-family: var(--styx-mono);
-  font-size: 0.75rem;
-  letter-spacing: 0.12em;
-  text-transform: uppercase;
+  font-size: 0.8125rem;
+  font-weight: 400;
+  line-height: 1.4;
+  letter-spacing: 0.02em;
   text-decoration: none;
   border-radius: 0;
   cursor: pointer;
-  transition: background-color 0.3s ease, color 0.3s ease,
-    border-color 0.3s ease;
+  transition: background-color 0.18s ease, color 0.18s ease,
+    border-color 0.18s ease;
 }
 
 .styx-btn {
-  background: var(--styx-paper);
-  color: #0a0a0c;
-  border: 1px solid var(--styx-paper);
+  background: var(--styx-inverse-bg);
+  color: var(--styx-inverse-fg);
+  border: 1px solid var(--styx-inverse-bg);
 }
 
-.styx-btn:hover:not(:disabled),
-.styx-btn:focus-visible {
-  background: transparent;
+.styx-btn:hover:not(:disabled) {
+  background: #000;
+  border-color: #000;
   color: var(--styx-paper);
+}
+
+.styx-ink .styx-btn:hover:not(:disabled),
+.styx.styx-ink .styx-btn:hover:not(:disabled) {
+  background: #fff;
+  border-color: #fff;
+  color: var(--styx-ink);
 }
 
 .styx-btn-ghost {
   background: transparent;
-  color: var(--styx-paper);
-  border: 1px solid var(--styx-rule);
+  color: var(--styx-fg);
+  border: 1px solid var(--styx-rule-strong);
 }
 
-.styx-btn-ghost:hover:not(:disabled),
-.styx-btn-ghost:focus-visible {
-  border-color: var(--styx-accent);
+.styx-btn-ghost:hover:not(:disabled) {
+  background: var(--styx-hover);
+  border-color: var(--styx-fg);
 }
 
 .styx-btn:disabled,
@@ -539,7 +710,7 @@
 .styx-btn-row {
   display: flex;
   flex-wrap: wrap;
-  gap: 0.9rem;
+  gap: 0.6rem;
 }
 
 /* ---- Panels, cards, rows ---------------------------------------------- */
@@ -611,6 +782,7 @@
   font-size: 1.5rem;
   line-height: 1.15;
   margin: 0 0 0.6rem;
+  color: var(--styx-fg);
 }
 
 .styx-card-note {
@@ -618,6 +790,37 @@
   line-height: 1.6;
   color: var(--styx-muted);
   margin: 0;
+}
+
+/* An outlined card: a hairline in the foreground, no fill. */
+.styx-card-line {
+  padding: 1.5rem 1.5rem 1.75rem;
+  border: 1px solid var(--styx-fg);
+  min-width: 0;
+}
+
+/* An ink card on a paper page: a door. The whole card is the link; it darkens
+   to black on hover. Carries its own ink ground, so everything inside it
+   (labels, notes, buttons) reads as ink. */
+.styx .styx-card-ink {
+  display: block;
+  padding: 1.5rem 1.75rem 2rem;
+  background: var(--styx-ink-2);
+  color: var(--styx-paper);
+  text-decoration: none;
+  min-width: 0;
+  transition: background-color 0.16s ease;
+}
+
+.styx a.styx-card-ink:hover,
+.styx a.styx-card-ink:focus-visible {
+  background: #000;
+}
+
+/* Its focus ring inside it, in paper: outside, on the paper page, a paper ring
+   would not show. */
+.styx a.styx-card-ink:focus-visible {
+  outline-offset: -5px;
 }
 
 /* A keyed row with leader dots, as in a printed report. */
@@ -639,7 +842,8 @@
 
 .styx-row-leader {
   flex: 1;
-  border-bottom: 1px dotted var(--styx-rule);
+  border-bottom: 1px dotted var(--styx-rule-strong);
+  opacity: 0.6;
   transform: translateY(-0.3em);
   min-width: 1rem;
 }
@@ -652,10 +856,9 @@
 
 .styx-redacted {
   display: inline-block;
-  background: rgba(234, 231, 223, 0.08);
+  background: var(--styx-rule-soft);
   color: var(--styx-faint);
   padding-inline: 0.45rem;
-  border-radius: 1px;
 }
 
 /* ---- Numbered step / item list ---------------------------------------- */
@@ -689,11 +892,88 @@
   max-width: 58ch;
 }
 
+/* ---- Points: a list with square marks ---------------------------------
+   Filled for what a design does, hollow for what it concedes or rules out,
+   like the scene's particles and the veil's cells. */
+
+.styx-points {
+  display: grid;
+  gap: 0.8rem;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  line-height: 1.6;
+  color: var(--styx-muted);
+}
+
+.styx-points > li {
+  position: relative;
+  padding-left: 1.5rem;
+  overflow-wrap: break-word;
+}
+
+.styx-points > li::before {
+  content: "";
+  position: absolute;
+  top: 0.62em;
+  left: 0.15rem;
+  width: 0.45rem;
+  height: 0.45rem;
+  box-sizing: border-box;
+  background: var(--styx-fg);
+}
+
+.styx-points-hollow > li::before,
+.styx-points > li[data-mark="hollow"]::before {
+  background: transparent;
+  border: 1px solid var(--styx-fg);
+}
+
+.styx-points > li[data-mark="seal"]::before {
+  background: var(--styx-accent);
+}
+
+/* ---- A notice: a warning set apart on ink ----------------------------- */
+
+.styx .styx-notice {
+  padding: 1.5rem 1.75rem 1.6rem;
+  background: var(--styx-ink);
+  color: rgba(234, 231, 223, 0.8);
+}
+
+.styx-notice > .styx-overline,
+.styx-notice-label {
+  display: block;
+  font-family: var(--styx-mono);
+  font-size: 0.6875rem;
+  font-weight: 500;
+  letter-spacing: 0.18em;
+  text-transform: uppercase;
+  color: var(--styx-paper);
+  margin: 0;
+}
+
+.styx-notice p:not(.styx-overline):not(.styx-notice-label) {
+  margin: 0.75rem 0 0;
+  line-height: 1.6;
+}
+
 /* ---- Code ------------------------------------------------------------- */
 
+/* Code is always on ink, whatever the page: the river's black, its name along
+   the top in mono, a sideways scroll for long lines. */
 .styx-code-panel {
-  border: 1px solid var(--styx-rule);
-  background: var(--styx-panel);
+  color-scheme: dark;
+  --styx-fg: var(--styx-paper);
+  --styx-muted: rgba(234, 231, 223, 0.74);
+  --styx-faint: rgba(234, 231, 223, 0.5);
+  --styx-rule: rgba(234, 231, 223, 0.14);
+  --styx-rule-soft: rgba(234, 231, 223, 0.08);
+  --styx-accent: var(--styx-cyan);
+  --styx-seal-text: var(--styx-cyan);
+  border: 1px solid var(--styx-ink);
+  background: var(--styx-ink);
+  color: var(--styx-paper);
   min-width: 0;
 }
 
@@ -702,24 +982,28 @@
   align-items: center;
   justify-content: space-between;
   gap: 1rem;
-  padding: 0.8rem 1.25rem;
-  border-bottom: 1px solid var(--styx-rule-soft);
+  padding: 0.7rem 1.25rem;
+  border-bottom: 1px solid var(--styx-rule);
   font-family: var(--styx-mono);
-  font-size: 0.625rem;
-  letter-spacing: 0.14em;
+  font-size: 0.6875rem;
+  letter-spacing: 0.12em;
   text-transform: uppercase;
   color: var(--styx-faint);
 }
 
 .styx-code {
   margin: 0;
-  padding: 1.25rem 1.5rem 1.5rem;
+  padding: 1.15rem 1.5rem 1.35rem;
   overflow-x: auto;
   font-family: var(--styx-mono);
   font-size: 0.8125rem;
-  line-height: 1.75;
+  line-height: 1.7;
   color: var(--styx-muted);
   tab-size: 2;
+}
+
+.styx-code:focus-visible {
+  outline-offset: -2px;
 }
 
 .styx-code-comment {
@@ -727,7 +1011,7 @@
 }
 
 .styx-code-name {
-  color: var(--styx-paper);
+  color: var(--styx-fg);
 }
 
 /* ---- Forms (waitlist, admin, anything that takes input) --------------- */
@@ -753,10 +1037,10 @@
   background: var(--styx-panel-2);
   border: 1px solid var(--styx-rule);
   border-radius: 0;
-  color: var(--styx-paper);
+  color: var(--styx-fg);
   font-family: var(--styx-sans);
   font-size: 0.9375rem;
-  transition: border-color 0.25s ease;
+  transition: border-color 0.2s ease;
 }
 
 .styx-input::placeholder,
@@ -768,7 +1052,7 @@
 .styx-select:focus,
 .styx-textarea:focus {
   outline: none;
-  border-color: var(--styx-accent);
+  border-color: var(--styx-fg);
 }
 
 .styx-input-mono {
@@ -786,31 +1070,33 @@
 .styx-form-ok {
   font-family: var(--styx-mono);
   font-size: 0.75rem;
-  color: var(--styx-accent);
+  color: var(--styx-seal-text);
   margin: 0;
 }
 
 /* ---- Status marks ----------------------------------------------------- */
 
+/* A chip: a short state or tag, square, outlined. */
 .styx-chip {
   display: inline-flex;
   align-items: center;
   gap: 0.45rem;
-  padding: 0.3rem 0.7rem;
-  border: 1px solid var(--styx-rule);
-  border-radius: 999px;
+  padding: 0.28rem 0.6rem;
+  border: 1px solid var(--styx-rule-strong);
+  border-radius: 0;
   font-family: var(--styx-mono);
   font-size: 0.625rem;
-  letter-spacing: 0.16em;
+  letter-spacing: 0.14em;
   text-transform: uppercase;
   color: var(--styx-muted);
   white-space: nowrap;
 }
 
+/* The seal: a small square in cyan, the one colour this sheet allows itself
+   outside an admission. */
 .styx-dot {
-  width: 5px;
-  height: 5px;
-  border-radius: 50%;
+  width: 6px;
+  height: 6px;
   background: var(--styx-accent);
   flex: none;
 }
@@ -818,15 +1104,16 @@
 .styx-check {
   display: inline-block;
   margin-right: 0.6rem;
-  color: var(--styx-accent);
+  color: var(--styx-seal-text);
   font-family: var(--styx-mono);
   font-size: 0.8rem;
 }
 
-/* The one place amber is allowed: an admission above the fold. */
+/* The one place amber is allowed: an admission the reader must not miss. */
 .styx-admission {
-  border: 1px solid rgba(217, 162, 74, 0.45);
-  background: rgba(217, 162, 74, 0.05);
+  border: 1px solid var(--styx-warn-line);
+  border-left-width: 3px;
+  background: var(--styx-warn-wash);
   padding: 1.1rem 1.35rem;
 }
 
@@ -841,7 +1128,7 @@
 
 .styx-admission-body {
   margin: 0;
-  font-size: 0.875rem;
+  font-size: 0.9rem;
   line-height: 1.65;
   color: var(--styx-muted);
 }
@@ -862,7 +1149,7 @@
 .styx-table th {
   text-align: left;
   padding: 0.85rem 1rem;
-  border-bottom: 1px solid var(--styx-rule);
+  border-bottom: 1px solid var(--styx-fg);
   background: var(--styx-panel);
   font-family: var(--styx-mono);
   font-size: 0.625rem;
@@ -884,31 +1171,141 @@
   border-bottom: none;
 }
 
+/* ---- Tabs: a bar that holds at the top, the open tab filled ----------- */
+
+.styx-tabs {
+  position: sticky;
+  top: 4rem;
+  z-index: 3;
+  display: flex;
+  overflow-x: auto;
+  border-top: 1px solid var(--styx-rule);
+  border-bottom: 1px solid var(--styx-rule);
+  background: var(--styx-bg);
+  scrollbar-width: none;
+}
+
+.styx-tabs > :is(button, a) {
+  flex: none;
+  padding: 0.95rem 1.1rem;
+  border: 0;
+  background: none;
+  font-family: var(--styx-mono);
+  font-size: 0.75rem;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--styx-muted);
+  text-decoration: none;
+  cursor: pointer;
+  transition: background-color 0.14s ease, color 0.14s ease;
+}
+
+.styx-tabs > :is(button, a):hover {
+  color: var(--styx-fg);
+}
+
+.styx-tabs > :is(button, a):is([aria-selected="true"], [aria-current="page"], [data-active="true"]) {
+  background: var(--styx-inverse-bg);
+  color: var(--styx-inverse-fg);
+}
+
+.styx-tabs > :is(button, a):focus-visible {
+  outline-offset: -2px;
+}
+
+/* On the open tab, filled with the ground's opposite, the ring takes the fill's
+   own text colour and sits a band inside it: at the edge, in the ground's
+   foreground, it would vanish into the fill. */
+.styx-tabs > :is(button, a):is([aria-selected="true"], [aria-current="page"], [data-active="true"]):focus-visible {
+  outline-color: var(--styx-inverse-fg);
+  outline-offset: -4px;
+}
+
+/* ---- Cells: a row of squares, one per item -----------------------------
+   The veil's cell as a progress chart (Spizz's roadmap strip): filled for
+   done, half for under way, hollow for planned. Set --cells on the list. */
+
+.styx-cells {
+  display: grid;
+  grid-template-columns: repeat(var(--cells, 12), minmax(0, 1fr));
+  gap: 0.25rem;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.styx-cells > li {
+  aspect-ratio: 1;
+  box-sizing: border-box;
+  border: 1px solid var(--styx-fg);
+}
+
+.styx-cells > li[data-state="done"] {
+  background: var(--styx-fg);
+}
+
+.styx-cells > li[data-state="now"] {
+  background: var(--styx-rule-strong);
+  border-color: transparent;
+}
+
+.styx-cells > li[data-state="gone"] {
+  border-style: dashed;
+  opacity: 0.5;
+}
+
+@media (max-width: 719px) {
+  .styx-cells {
+    grid-template-columns: repeat(var(--cells-narrow, 12), minmax(0, 1fr));
+  }
+}
+
 /* ---- Header ----------------------------------------------------------- */
 
-/* Fixed, not sticky, and this is not a preference.
-   Measured on 2026-08-11: the root layout wraps every page in
-   `<div class="relative min-h-screen overflow-hidden">`. That overflow makes the
-   div a scroll container, so a sticky child sticks to a box that never scrolls —
-   the bar simply travelled off with the content (header top -792px at scrollY
-   792). `fixed` escapes it, which is why components/SiteHeader.tsx was fixed too.
-   The 4rem of space it needs is reserved on `.styx` itself, so no page has to
-   remember. */
+/* Fixed, not sticky.
+   Measured on 2026-08-11: the root layout wrapped every page in
+   `<div class="relative min-h-screen overflow-hidden">`, a scroll container, so
+   a sticky child stuck to a box that never scrolls and the bar travelled off
+   with the content. The wrapper clips with `overflow-clip` since 2026-09-30,
+   so sticky works again below it (the section labels, the tab bars, the
+   rails); the bar stays fixed all the same. The 4rem it needs is reserved on
+   `.styx-has-chrome`, so no page has to remember.
+
+   The bar is paper, in the veil's language: mono words on the cover. Over a
+   scene (the landing), StyxHeader marks it data-rest="true" while the page is
+   at its top, and it goes clear, so the veil's own cells carry it. */
 .styx-header {
   position: fixed;
   top: 0;
   left: 0;
   right: 0;
   z-index: 40;
-  /* [2026-09-12] Translucent, so the ground of the page shows through the bar:
-     on / that is the river behind the hero (founder: "le fond doit aussi être
-     pris en compte dans le header, en transparence"); on every other route the
-     ground is the ink and the bar reads exactly as before. The blur keeps the
-     nav legible over the image. */
-  background: rgba(7, 7, 9, 0.32);
-  backdrop-filter: blur(10px) saturate(1.1);
-  -webkit-backdrop-filter: blur(10px) saturate(1.1);
+  color-scheme: light;
+  --styx-bg: var(--styx-paper);
+  --styx-fg: #0a0a0c;
+  --styx-muted: rgba(10, 10, 12, 0.72);
+  --styx-faint: rgba(10, 10, 12, 0.6);
+  --styx-rule: rgba(10, 10, 12, 0.16);
+  --styx-rule-soft: rgba(10, 10, 12, 0.1);
+  --styx-rule-strong: rgba(10, 10, 12, 0.6);
+  --styx-accent: #1f8f86;
+  --styx-inverse-bg: var(--styx-ink);
+  --styx-inverse-fg: var(--styx-paper);
+  --styx-hover: rgba(10, 10, 12, 0.06);
+  color: var(--styx-fg);
+  background: rgba(234, 231, 223, 0.97);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
   border-bottom: 1px solid var(--styx-rule-soft);
+  transition: background-color 0.35s ease, border-color 0.35s ease,
+    backdrop-filter 0.35s ease;
+}
+
+.styx-header[data-rest="true"] {
+  background: transparent;
+  border-bottom-color: transparent;
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
 }
 
 .styx-header-inner {
@@ -919,27 +1316,29 @@
   height: 4rem;
 }
 
+/* The wordmark of a page that sets its own bar (/parcours): a serif name and
+   a mono suffix. The footer's wordmark is this one too. */
 .styx-wordmark {
   display: flex;
   align-items: baseline;
   gap: 0.75rem;
   text-decoration: none;
-  color: var(--styx-paper);
+  color: var(--styx-fg);
   flex: none;
 }
 
 .styx-wordmark-name {
   font-family: var(--styx-serif);
   font-weight: var(--styx-serif-title);
-  font-size: 1.45rem;
+  font-size: 1.5rem;
   line-height: 1;
-  letter-spacing: 0.01em;
+  letter-spacing: 0.005em;
 }
 
 .styx-wordmark-suffix {
   font-family: var(--styx-mono);
   font-size: 0.625rem;
-  letter-spacing: 0.22em;
+  letter-spacing: 0.24em;
   text-transform: uppercase;
   color: var(--styx-faint);
 }
@@ -947,7 +1346,7 @@
 .styx-nav {
   display: none;
   align-items: center;
-  gap: 1.75rem;
+  gap: 1.6rem;
 }
 
 @media (min-width: 900px) {
@@ -957,73 +1356,368 @@
 }
 
 .styx-nav-link {
+  position: relative;
   font-family: var(--styx-mono);
-  font-size: 0.6875rem;
-  letter-spacing: 0.14em;
-  text-transform: uppercase;
+  font-size: 0.8125rem;
+  letter-spacing: 0.01em;
   color: var(--styx-muted);
   text-decoration: none;
-  padding-block: 0.4rem;
-  border-bottom: 1px solid transparent;
-  transition: color 0.25s ease, border-color 0.25s ease;
+  padding-block: 0.35rem;
+  transition: color 0.2s ease;
   white-space: nowrap;
 }
 
-.styx-nav-link:hover,
-.styx-nav-link:focus-visible {
-  color: var(--styx-paper);
-  border-bottom-color: var(--styx-accent);
+/* The seal under the word: a cell-wide square rule that appears on hover and
+   stays under the page you are on. */
+.styx-nav-link::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: -0.05rem;
+  height: 1px;
+  background: var(--styx-accent);
+  transform: scaleX(0);
+  transform-origin: left;
+  transition: transform 0.25s ease;
 }
 
+.styx-nav-link:hover,
+.styx-nav-link:focus-visible,
 .styx-nav-link[data-active="true"] {
-  color: var(--styx-paper);
-  border-bottom-color: var(--styx-rule);
+  color: var(--styx-fg);
+}
+
+.styx-nav-link:hover::after,
+.styx-nav-link:focus-visible::after,
+.styx-nav-link[data-active="true"]::after {
+  transform: scaleX(1);
 }
 
 .styx-header-right {
   display: flex;
   align-items: center;
-  gap: 1rem;
+  gap: 0.9rem;
   flex: none;
+}
+
+@media (max-width: 899px) {
+  .styx-header-inner {
+    gap: 0.6rem;
+  }
+
+  .styx-header-right {
+    order: 2;
+    margin-left: auto;
+    gap: 0.6rem;
+  }
+}
+
+/* The narrowest phones: a set-in-type wordmark keeps its name and drops its
+   suffix. */
+@media (max-width: 419px) {
+  .styx-header .styx-wordmark-suffix {
+    display: none;
+  }
+}
+
+/* ---- The Styx bar (StyxHeader) ------------------------------------------
+   Spizz's minimal header (styx-fe, src/site/SiteHeader.css), on every page:
+   full bleed, 2rem from the edges (1.25rem on a phone), all mono at 13 px.
+   The wordmark STYX in spaced capitals; Docs, SDK, Roadmap and Explorer; the
+   language switch; one outlined Connect. Kept at our 4rem so every page's
+   reserved space and sticky offsets still hold (his bar is 73 px). */
+.styx-header-bar {
+  padding-inline: 2rem;
+  gap: 1.75rem;
+  font-family: var(--styx-mono);
+  font-size: 0.8125rem;
+}
+
+.styx-header-mark {
+  flex: none;
+  font-family: var(--styx-mono);
+  font-size: 1rem;
+  font-weight: 500;
+  line-height: 1.25;
+  letter-spacing: 0.24em;
+  text-transform: uppercase;
+  text-decoration: none;
+  /* His #555 on white, on our paper. */
+  color: rgba(10, 10, 12, 0.66);
+}
+
+.styx-header-bar .styx-nav {
+  gap: 0.25rem 1.75rem;
+  margin-left: auto;
+}
+
+/* The words in his ink (#2a2a2a on white), darker on hover and under the page
+   you are on; the seal's rule under them stays ours. */
+.styx-header-bar .styx-nav-link {
+  letter-spacing: 0;
+  color: rgba(10, 10, 12, 0.85);
+}
+
+/* Listed by the phone menu only; in the wide bar they are the footer's. */
+.styx-header-bar .styx-nav-link[data-more="true"] {
+  display: none;
+}
+
+/* EN / FR: the language in use in ink, the other one quieter. */
+.styx-lang {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  flex: none;
+}
+
+.styx-lang-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+}
+
+.styx-lang-sep {
+  color: var(--styx-faint);
+}
+
+.styx .styx-lang-option {
+  padding: 0.35rem 0;
+  border: 0;
+  background: none;
+  font: inherit;
+  font-family: var(--styx-mono);
+  font-size: 0.8125rem;
+  letter-spacing: 0;
+  color: var(--styx-faint);
+  cursor: pointer;
+  transition: color 0.2s ease;
+}
+
+.styx .styx-lang-option:hover,
+.styx .styx-lang-option[aria-pressed="true"] {
+  color: var(--styx-fg);
+}
+
+.styx .styx-lang-option[aria-pressed="true"] {
+  text-decoration: underline;
+  text-decoration-color: var(--styx-accent);
+  text-underline-offset: 0.35em;
+}
+
+/* His Connect: outlined in ink, 0.45rem by 0.9rem, a light wash on hover. */
+.styx-header-cta.styx-btn {
+  flex: none;
+  padding: 0.45rem 0.9rem;
+  letter-spacing: 0;
+  background: transparent;
+  color: var(--styx-fg);
+  border-color: var(--styx-fg);
+}
+
+.styx-header-cta.styx-btn:hover:not(:disabled) {
+  background: rgba(10, 10, 12, 0.08);
+  border-color: var(--styx-fg);
+  color: var(--styx-fg);
+}
+
+@media (min-width: 720px) {
+  .styx-header-bar .styx-nav {
+    display: flex;
+  }
+}
+
+/* ---- The menu, below 720 px ----------------------------------------------
+   The same <nav> as the bar's, folded behind a toggle and dropped under the
+   bar as a sheet of paper when open (StyxHeader), with every destination and
+   the language switch at its foot. The toggle comes before the nav in the
+   document, so the links follow it in the tab order; on screen it sits at the
+   right end of the bar, after the call to action. */
+.styx-nav-toggle {
+  display: none;
+}
+
+@media (max-width: 719px) {
+  .styx-header-bar {
+    gap: 0.6rem;
+    padding-inline: 1.25rem;
+  }
+
+  .styx-header-bar .styx-header-cta {
+    order: 2;
+    margin-left: auto;
+  }
+
+  .styx-nav-toggle {
+    order: 3;
+    display: inline-flex;
+    flex: none;
+    align-items: center;
+    gap: 0.5rem;
+    min-height: 2.25rem;
+    padding: 0.45rem 0.7rem;
+    border: 1px solid var(--styx-rule-strong);
+    border-radius: 0;
+    background: transparent;
+    font-family: var(--styx-mono);
+    font-size: 0.75rem;
+    letter-spacing: 0.02em;
+    line-height: 1;
+    color: var(--styx-fg);
+    cursor: pointer;
+    transition: background-color 0.18s ease, color 0.18s ease;
+  }
+
+  /* Three of the veil's cells, stacked: the menu's mark, filled when open. */
+  .styx-nav-toggle-mark {
+    display: block;
+    width: 0.45rem;
+    height: 0.45rem;
+    background: var(--styx-fg);
+    box-shadow: 0 -0.6rem 0 var(--styx-fg), 0 0.6rem 0 var(--styx-fg);
+    transform: scale(0.72);
+  }
+
+  .styx-nav-toggle[aria-expanded="true"] {
+    background: var(--styx-inverse-bg);
+    border-color: var(--styx-inverse-bg);
+    color: var(--styx-inverse-fg);
+  }
+
+  .styx-nav-toggle[aria-expanded="true"] .styx-nav-toggle-mark {
+    background: var(--styx-accent);
+    box-shadow: none;
+    transform: none;
+  }
+
+  .styx .styx-header .styx-nav-toggle[aria-expanded="true"]:focus-visible {
+    outline-offset: 2px;
+  }
+
+  .styx-header-bar .styx-nav[data-open="true"] {
+    position: absolute;
+    top: 100%;
+    left: 0;
+    right: 0;
+    display: flex;
+    flex-direction: column;
+    align-items: stretch;
+    gap: 0;
+    margin-left: 0;
+    max-height: calc(100vh - 4rem);
+    max-height: calc(100dvh - 4rem);
+    overflow-y: auto;
+    padding: 0.35rem 1.25rem 1.5rem;
+    background: var(--styx-paper);
+    border-top: 1px solid var(--styx-rule-soft);
+    border-bottom: 1px solid var(--styx-fg);
+  }
+
+  .styx-header-bar .styx-nav[data-open="true"] .styx-nav-link {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    min-height: 3.1rem;
+    padding: 0.55rem 0;
+    border-bottom: 1px solid var(--styx-rule-soft);
+    font-family: var(--styx-serif);
+    font-size: 1.35rem;
+    letter-spacing: 0;
+    color: var(--styx-fg);
+  }
+
+  /* The seal's square at the end of the row: the page you are on, or the
+     row under the pointer. */
+  .styx-header-bar .styx-nav[data-open="true"] .styx-nav-link::after {
+    position: static;
+    width: 0.45rem;
+    height: 0.45rem;
+    transform: none;
+    opacity: 0;
+    transition: opacity 0.2s ease;
+  }
+
+  .styx-header-bar .styx-nav[data-open="true"] .styx-nav-link:is(:hover, :focus-visible, [data-active="true"])::after {
+    opacity: 1;
+  }
+
+  .styx .styx-header .styx-nav[data-open="true"] .styx-nav-link:focus-visible {
+    outline-offset: -2px;
+  }
+
+  /* The language switch closes the menu, as its own row. */
+  .styx-nav[data-open="true"] .styx-lang {
+    min-height: 3.1rem;
+    padding-top: 0.6rem;
+  }
+
+  .styx .styx-nav[data-open="true"] .styx-lang-option {
+    padding-block: 0.6rem;
+    font-size: 0.875rem;
+  }
 }
 
 /* ---- Footer ----------------------------------------------------------- */
 
+/* The foot of every page is ink: the page breaks up into it along an edge of
+   the veil's cells (StyxVeilEdge, drawn by StyxFooter), then the protocol in
+   brief, where everything else lives, and the fine print. */
 .styx-footer {
-  border-top: 1px solid var(--styx-rule);
-  padding-block: 3rem 3.5rem;
+  position: relative;
+  padding-bottom: 2.25rem;
+}
+
+.styx-footer-body {
+  padding-top: clamp(1.5rem, 4vw, 3rem);
 }
 
 .styx-footer-grid {
   display: grid;
-  gap: 2.5rem;
+  gap: 2.5rem 2rem;
 }
 
 @media (min-width: 820px) {
   .styx-footer-grid {
-    grid-template-columns: minmax(0, 5fr) minmax(0, 3fr) minmax(0, 3fr) minmax(0, 3fr);
+    grid-template-columns: minmax(0, 1.6fr) repeat(3, minmax(0, 1fr));
     gap: 3rem;
   }
 }
 
+@media (min-width: 520px) and (max-width: 819px) {
+  .styx-footer-grid {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+
+  .styx-footer-brand {
+    grid-column: 1 / -1;
+  }
+}
+
 .styx-footer-brand {
-  max-width: 34ch;
+  max-width: 36ch;
+}
+
+.styx-footer .styx-wordmark-name {
+  font-size: 2rem;
 }
 
 .styx-footer-brand-line {
-  margin: 0.9rem 0 0;
-  font-size: 0.8125rem;
-  color: var(--styx-faint);
-  line-height: 1.7;
+  margin: 1.1rem 0 0;
+  font-family: var(--styx-serif);
+  font-size: 1rem;
+  line-height: 1.55;
+  color: var(--styx-muted);
 }
 
 .styx-footer-col-title {
   font-family: var(--styx-mono);
-  font-size: 0.625rem;
-  letter-spacing: 0.18em;
+  font-size: 0.6875rem;
+  font-weight: 500;
+  letter-spacing: 0.22em;
   text-transform: uppercase;
   color: var(--styx-faint);
-  margin: 0 0 1rem;
+  margin: 0 0 1.1rem;
 }
 
 .styx-footer-links {
@@ -1031,36 +1725,64 @@
   margin: 0;
   padding: 0;
   display: grid;
-  gap: 0.55rem;
+  gap: 0.7rem;
 }
 
 .styx-footer-link {
-  font-size: 0.875rem;
-  color: var(--styx-muted);
+  font-family: var(--styx-serif);
+  font-size: 1.0625rem;
+  color: rgba(234, 231, 223, 0.8);
   text-decoration: none;
-  transition: color 0.25s ease;
+  transition: color 0.2s ease;
 }
 
 .styx-footer-link:hover,
 .styx-footer-link:focus-visible {
   color: var(--styx-paper);
   text-decoration: underline;
+  text-decoration-thickness: 1px;
   text-decoration-color: var(--styx-accent);
   text-underline-offset: 4px;
 }
 
 .styx-footer-legal {
-  margin-top: 3rem;
+  margin-top: clamp(2.5rem, 6vw, 4rem);
   padding-top: 1.5rem;
-  border-top: 1px solid var(--styx-rule-soft);
+  border-top: 1px solid var(--styx-rule);
   display: flex;
   flex-wrap: wrap;
   justify-content: space-between;
-  gap: 0.75rem 2rem;
+  align-items: baseline;
+  gap: 0.9rem 2rem;
   font-family: var(--styx-mono);
   font-size: 0.6875rem;
-  letter-spacing: 0.06em;
+  letter-spacing: 0.05em;
   color: var(--styx-faint);
+}
+
+.styx-footer-legal .styx-footer-link {
+  font-family: var(--styx-mono);
+  font-size: 0.6875rem;
+}
+
+.styx-footer-caveat {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0.6rem;
+}
+
+.styx-footer-caveat-tag {
+  color: var(--styx-warn);
+  letter-spacing: 0.16em;
+  text-transform: uppercase;
+}
+
+.styx-footer-fine {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem 1.4rem;
 }
 
 /* ---- Hero scaffolding -------------------------------------------------- */
@@ -1069,9 +1791,9 @@
   padding-block: clamp(5rem, 12vw, 9.5rem) clamp(3.5rem, 8vw, 6rem);
 }
 
-/* The stage the river is drawn on. Full bleed behind the hero, so the current is
-   not cut off by the container's padding, and clipped so it cannot spill into
-   the section below. */
+/* The stage a scene or a ground is drawn on. Full bleed behind the hero, so it
+   is not cut off by the container's padding, and clipped so it cannot spill
+   into the section below. */
 .styx-hero-stage {
   position: relative;
   isolation: isolate;
@@ -1081,7 +1803,7 @@
 .styx-hero-rule {
   position: relative;
   height: 1px;
-  background: var(--styx-rule);
+  background: var(--styx-fg);
   margin-block: clamp(2rem, 5vw, 3.25rem);
 }
 
@@ -1089,9 +1811,9 @@
   content: "";
   position: absolute;
   left: 0;
-  top: -1px;
-  width: 3rem;
-  height: 3px;
+  top: -3px;
+  width: 7px;
+  height: 7px;
   background: var(--styx-accent);
 }
 
@@ -1167,28 +1889,17 @@
   border: 0;
 }
 
-/* ---- The /app hero -----------------------------------------------------
-   A frame around the tool, not a page in front of it. Measured 2026-09-09:
-   /app opened on a full-height hero, a four-card facts strip and two
-   paragraphs about key derivation, and the app itself started 1 492 px down.
-   The tool is the first section now, so its header is a band: shorter padding
-   than .styx-hero, the lede and the two secondary links on one row, and the
-   amber disclosure full width beneath. */
-
-.styx-app-hero {
-  padding-block: clamp(2.5rem, 5vw, 3.5rem) clamp(1.5rem, 3vw, 2.25rem);
-}
-
-
-/* The disclosure, as one line rather than a bordered block. Same sentence, same
-   amber, a third of the height — on a route whose next element is a control. */
+/* ---- An admission as one line ------------------------------------------
+   The disclosure as one line rather than a bordered block: same sentence,
+   same amber, a third of the height, where the next element is a control
+   (the /app head, the landing's app band). */
 .styx-app-hero-warn {
   margin: 1.5rem 0 0;
   padding-left: 0.9rem;
-  border-left: 2px solid var(--styx-warn);
+  border-left: 3px solid var(--styx-warn-line);
   font-size: 0.8125rem;
   line-height: 1.65;
-  color: rgba(234, 231, 223, 0.86); /* was --styx-muted: grey on grey over the field */
+  color: var(--styx-fg);
   max-width: 62ch;
 }
 
@@ -1200,221 +1911,6 @@
   letter-spacing: 0.18em;
   text-transform: uppercase;
   color: var(--styx-warn);
-}
-
-/* The headline is four verbs; it does not need the full display size the
-   landing page's statement line takes. */
-.styx-app-hero .styx-h1 {
-  font-size: clamp(2.4rem, 5vw, 4rem);
-}
-
-/* The app's own section sits directly under the page header, so it does not
-   need the full chapter padding a prose section takes. */
-#app.styx-section {
-  padding-block: clamp(2rem, 4vw, 3rem) clamp(3rem, 7vw, 5rem);
-}
-
-/* ===========================================================================
-   THE PAY APP, IN THE VAULT LANGUAGE.
-
-   WHAT THIS FIXES. components/pay/* predates the Styx identity and still wears
-   the Protocol 01 one: `.card` and `.glass` (1rem radius, frosted blur, inset
-   highlight, 40px drop shadows), `btn-primary` as a cyan slab with a glow, and
-   `p01-*` colour utilities everywhere. Dropped inside app/(pay)/app/page.tsx
-   that is a rounded, glowing, glassmorphic app sitting in a hairline vault —
-   two design languages, one screen.
-
-   WHY A SKIN AND NOT A REWRITE. Those classes appear thousands of times across
-   8,800 lines of panel. Rewriting them is a very large diff over files whose
-   logic is frozen, for a visual result this achieves in one block: the colour
-   utilities compile to `var(--color-p01-*)` (Tailwind v4 `@theme`), so
-   redefining those variables on one ancestor re-skins everything beneath it.
-   The structural rules below then take out the radius, the blur and the glow.
-
-   ⚠️ THIS IS A SKIN, AND IT SAYS SO. It does not make components/pay/* Styx
-   components; it makes them render in Styx colours and shapes. The day those
-   files are rewritten, this block is deleted rather than kept in parallel.
-
-   🚨 AND THE TEAL IS THE POINT. This sheet's own header rules that cyan
-   "survives only as a seal: status dots, section ticks, check marks, hover
-   underlines. No glow." The pay app breaks that rule in three ways, and each
-   one is undone below: it fills the primary button and the active tab with it,
-   it tints whole disclosure boxes with it, and it sets entire PARAGRAPHS in it
-   — the receive disclosure is five teal paragraphs. Teal stays on the marks and
-   comes off the surfaces and the prose.
-   =========================================================================== */
-
-.styx-pay {
-  /* The palette, remapped. Every `bg-p01-surface`, `text-p01-text-muted`,
-     `border-p01-border` in the panels resolves through these. */
-  --color-p01-void: var(--styx-ink);
-  --color-p01-dark: var(--styx-panel);
-  --color-p01-surface: var(--styx-panel);
-  --color-p01-surface-2: var(--styx-panel-2);
-  --color-p01-border: var(--styx-rule);
-  --color-p01-border-hover: rgba(234, 231, 223, 0.28);
-  --color-p01-text: var(--styx-paper);
-  --color-p01-text-muted: var(--styx-muted);
-  --color-p01-text-dim: var(--styx-faint);
-  /* Amber, not #ffcc00: this sheet reserves one warning colour and the app
-     should not introduce a second. */
-  --color-p01-yellow: var(--styx-warn);
-  --color-p01-red: #c9564a;
-
-  font-family: var(--styx-sans);
-}
-
-/* ---- Shape: the vault has no rounded corners and no glow ---------------- */
-
-.styx-pay [class*="rounded"] {
-  border-radius: 0;
-}
-
-/* `.glass` is frosted glassmorphism — blur, inset highlight, two drop shadows.
-   None of that exists anywhere else on this site. */
-.styx-pay .glass,
-.styx-pay .card {
-  /* [2026-09-12] Translucent ink with a light frost, so the page's field shows
-     through the panels instead of stopping at their edge. */
-  background: rgba(13, 13, 16, 0.72);
-  border: 1px solid var(--styx-rule-soft);
-  border-radius: 0;
-  backdrop-filter: blur(6px);
-  -webkit-backdrop-filter: blur(6px);
-  box-shadow: none;
-}
-
-.styx-pay .glow-cyan,
-.styx-pay .glow-cyan-sm,
-.styx-pay .glow-cyan-lg,
-.styx-pay .text-glow-cyan {
-  box-shadow: none;
-  text-shadow: none;
-}
-
-/* ---- Buttons: the site's primary is paper on ink, not a cyan slab ------- */
-
-.styx-pay .btn-primary,
-.styx-pay .btn-secondary,
-.styx-pay .btn-ghost {
-  border-radius: 0;
-  font-family: var(--styx-mono);
-  font-weight: 400;
-  font-size: 0.75rem;
-  letter-spacing: 0.12em;
-  text-transform: uppercase;
-  box-shadow: none;
-}
-
-.styx-pay .btn-primary {
-  background: var(--styx-paper);
-  color: var(--styx-ink);
-  border: 1px solid var(--styx-paper);
-}
-
-.styx-pay .btn-primary:hover:not(:disabled) {
-  background: #fff;
-  border-color: #fff;
-  box-shadow: none;
-}
-
-.styx-pay .btn-secondary {
-  background: transparent;
-  border: 1px solid var(--styx-rule);
-  color: var(--styx-paper);
-}
-
-.styx-pay .btn-secondary:hover:not(:disabled) {
-  border-color: var(--styx-paper);
-  background: transparent;
-  box-shadow: none;
-}
-.styx-pay .btn-ghost {
-  background: transparent;
-  border: 1px solid var(--styx-rule);
-  color: var(--styx-muted);
-}
-.styx-pay .btn-ghost:hover:not(:disabled) {
-  border-color: var(--styx-paper);
-  color: var(--styx-paper);
-}
-
-/* ---- Teal, back to being a seal ---------------------------------------- */
-
-/* A tinted box. In the vault a disclosure is a hairline and its own words; the
-   colour on the container was doing the work the sentence should do. */
-.styx-pay [class*="border-p01-cyan"] {
-  border-color: var(--styx-rule);
-}
-
-.styx-pay [class*="bg-p01-cyan/"] {
-  background-color: transparent;
-}
-
-/* Whole paragraphs set in teal. This is the worst of the three: the receive
-   disclosure is five of them, and colour at that length stops being emphasis
-   and becomes the body colour of a second, competing theme. */
-.styx-pay .text-p01-cyan,
-.styx-pay [class*="text-p01-cyan/"] {
-  color: var(--styx-muted);
-}
-
-.styx-pay .text-p01-cyan strong,
-.styx-pay [class*="text-p01-cyan/"] strong,
-.styx-pay .text-p01-cyan .font-medium,
-.styx-pay [class*="text-p01-cyan/"] .font-medium {
-  color: var(--styx-paper);
-}
-
-/* The seal itself: the small marks keep the colour, because that is the one
-   job this sheet gives it. An icon is at most 4 units across; a paragraph is
-   not. */
-.styx-pay svg.text-p01-cyan,
-.styx-pay svg[class*="text-p01-cyan"] {
-  color: var(--styx-accent);
-}
-
-/* The two fills that were cyan slabs: the primary button (above) and the
-   selected tab / selected row. Paper on ink, the same pair the rest of the
-   site uses for a chosen thing. */
-.styx-pay [class*="bg-p01-cyan"][class*="text-p01-void"] {
-  background-color: var(--styx-paper);
-  color: var(--styx-ink);
-}
-
-/* A selected note or vendor row: it was a teal border over a teal wash. The
-   vault marks a selection with the paper rule and a slightly lifted ground. */
-.styx-pay [class*="border-p01-cyan"][class*="bg-p01-cyan/10"] {
-  border-color: var(--styx-paper);
-  background-color: var(--styx-panel-2);
-}
-
-/* ---- Type: mono for labels, serif for the panel titles ----------------- */
-
-.styx-pay .font-display {
-  font-family: var(--styx-serif);
-  font-weight: var(--styx-serif-small);
-  letter-spacing: -0.005em;
-  text-transform: none;
-}
-
-.styx-pay .uppercase.tracking-wider,
-.styx-pay [class*="tracking-wider"].uppercase {
-  font-family: var(--styx-mono);
-  letter-spacing: 0.18em;
-}
-
-.styx-pay input,
-.styx-pay textarea,
-.styx-pay select {
-  border-radius: 0;
-}
-
-.styx-pay input:focus,
-.styx-pay textarea:focus,
-.styx-pay select:focus {
-  border-color: var(--styx-accent);
-  outline: none;
 }
 
 /* A folded note in a panel head: the summary reads as a line of the panel, not
@@ -1435,310 +1931,27 @@
 
 .styx-panel-note > summary::after {
   content: " +";
-  color: var(--styx-accent);
+  color: var(--styx-seal-text);
 }
 
 .styx-panel-note[open] > summary::after {
-  content: " −";
+  content: " \2212";
 }
 
 .styx-panel-note > summary:hover {
-  color: var(--styx-paper);
+  color: var(--styx-fg);
 }
 
-/* ---- The vendor picker -------------------------------------------------
-   Was six stacked rows, each printing name, badge, category, on-chain slug,
-   price and interval — the slug being a machine id nobody picks a service by.
-   A card grid, with the price at the size the decision is actually made on. */
-
-.styx-vendor-grid {
-  list-style: none;
-  margin: 0.9rem 0 0;
-  padding: 0;
-  display: grid;
-  gap: 1px;
-  background: var(--styx-rule-soft);
-  border: 1px solid var(--styx-rule-soft);
-}
-
-@media (min-width: 480px) {
-  .styx-vendor-grid {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
-}
-
-.styx-vendor {
-  display: grid;
-  gap: 0.35rem;
-  width: 100%;
-  height: 100%;
-  padding: 0.95rem 1rem;
-  text-align: left;
-  background: var(--styx-panel);
-  border: 0;
-  cursor: pointer;
-  transition: background 0.25s ease;
-}
-
-.styx-vendor:hover:not(:disabled) {
-  background: var(--styx-panel-2);
-}
-
-.styx-vendor:disabled {
-  cursor: not-allowed;
-  opacity: 0.45;
-}
-
-/* The chosen one is marked by a rule down its edge, the way the rest of this
-   sheet marks a selection — not by a tinted wash. */
-.styx-vendor[data-active="true"] {
-  background: var(--styx-panel-2);
-  box-shadow: inset 2px 0 0 var(--styx-accent);
-}
-
-.styx-vendor-name {
-  font-family: var(--styx-serif);
-  font-weight: var(--styx-serif-small);
-  font-size: 1rem;
-  line-height: 1.2;
-  color: var(--styx-paper);
-}
-
-.styx-vendor-price {
-  display: flex;
-  align-items: baseline;
-  gap: 0.4rem;
-  font-family: var(--styx-mono);
-  font-size: 0.9375rem;
-  color: var(--styx-paper);
-}
-
-.styx-vendor-price i {
-  font-style: normal;
-  font-size: 0.625rem;
-  letter-spacing: 0.08em;
-  color: var(--styx-faint);
-}
-
-.styx-vendor-meta {
-  display: flex;
-  align-items: center;
-  gap: 0.5rem;
-  font-family: var(--styx-mono);
-  font-size: 0.5625rem;
-  letter-spacing: 0.14em;
-  text-transform: uppercase;
-  color: var(--styx-faint);
-}
-
-/* The self-listed caveat. A word with its tooltip, at footnote weight: it must
-   stay readable and must never read as third-party vetting. */
-.styx-vendor-meta em {
-  font-style: normal;
-  cursor: help;
-  border-bottom: 1px dotted var(--styx-rule);
-}
-
-.styx-vendor-meta em[data-third-party="true"] {
-  color: var(--styx-warn);
-  border-bottom-color: var(--styx-warn);
-}
-
-.styx-vendor-blocked {
-  font-size: 0.6875rem;
-  color: var(--styx-faint);
-}
-
-/* The subscriptions tab's two recovery tools, folded. See the comment at the
-   fold in SubscriptionsPanel: open, they outweighed the list the tab is named
-   after, and neither is used on an ordinary visit. */
-.styx-subs-tools > summary {
-  list-style: none;
-  cursor: pointer;
-  padding: 0.75rem 0;
-  border-top: 1px solid var(--styx-rule-soft);
-  font-family: var(--styx-mono);
-  font-size: 0.6875rem;
-  letter-spacing: 0.06em;
-  color: var(--styx-faint);
-  transition: color 0.25s ease;
-}
-
-.styx-subs-tools > summary::-webkit-details-marker {
-  display: none;
-}
-
-.styx-subs-tools > summary::after {
-  content: " +";
-  color: var(--styx-accent);
-}
-
-.styx-subs-tools[open] > summary::after {
-  content: " −";
-}
-
-.styx-subs-tools > summary:hover {
-  color: var(--styx-paper);
-}
-
-.styx-subs-tools-body {
-  display: grid;
-  gap: 1rem;
-  padding-bottom: 0.5rem;
-}
-
-/* ── / as the product, 2026-09-12 ───────────────────────────────────────────
-   One headline, one line, then the app. The hero keeps the river behind it and
-   loses the split layout: centred, short, no rule, no buttons — the control
-   the buttons pointed at is the next thing on the page. */
-/* SIZED FOR THE FIRST SCREEN, 2026-09-12 (founder: "text too big, the
-   solution must be visible without scrolling on HD, Full HD, 2K, 4K"). Header
-   4rem + this hero ≈ 11rem at 720p, so the app's stepper, asset picker and
-   connect card (≈ 28rem) all sit inside a 45rem (720px) viewport. Everything
-   scales with the viewport (vh / vw) so a 4K screen gets a larger hero, not a
-   taller scroll. */
-.styx-hero-simple {
-  padding-block: clamp(1.25rem, 3vh, 2.5rem) clamp(0.75rem, 2vh, 1.5rem);
-  text-align: center;
-}
-
-.styx-hero-simple .styx-overline {
-  margin-bottom: 0.5rem;
-}
-
-.styx-hero-simple .styx-h1 {
-  margin: 0.4rem auto 0;
-  max-width: none;
-  font-size: clamp(1.8rem, 1.1vw + 1.1vh + 0.9rem, 3.2rem);
-  line-height: 1.1;
-}
-
-.styx-hero-simple-lede {
-  margin: 0.6rem auto 0;
-  max-width: 60ch;
-  font-size: clamp(0.9rem, 0.35vw + 0.7rem, 1.05rem);
-  line-height: 1.5;
-}
-
-/* The app band. PayApp carries its own width (max-w-md, lg:max-w-5xl); the
-   band only gives it room and the one amber line under it. */
-.styx-home-app {
-  padding-block: 0 clamp(2.5rem, 6vw, 4rem);
-}
-
-.styx-home-app-warn {
-  max-width: 64rem;
-  margin-inline: auto;
-  margin-top: 1.25rem;
-}
-
-/* Three quiet doors out: docs, SDK, roadmap. Hairline cards on the shared rule
-   bed, like .styx-grid, so they read as one strip rather than three boxes. */
-.styx-home-links {
-  display: grid;
-  gap: 1px;
-  background: var(--styx-rule);
-  border: 1px solid var(--styx-rule);
-  margin-bottom: clamp(3rem, 8vw, 6rem);
-}
-
-@media (min-width: 720px) {
-  .styx-home-links {
-    grid-template-columns: repeat(3, 1fr);
-  }
-}
-
-.styx-home-link {
-  display: grid;
-  gap: 0.4rem;
-  padding: 1.35rem 1.5rem;
-  background: var(--styx-panel);
-  color: inherit;
-  text-decoration: none;
-  transition: background 160ms ease;
-}
-
-.styx-home-link:hover,
-.styx-home-link:focus-visible {
-  background: var(--styx-panel-hover, var(--styx-panel));
-  outline: none;
-}
-
-.styx-home-link-title {
-  font-family: var(--styx-mono);
-  font-size: 0.75rem;
-  font-weight: 500;
-  letter-spacing: 0.16em;
-  text-transform: uppercase;
-  color: var(--styx-paper);
-}
-
-.styx-home-link-line {
-  font-size: 0.9rem;
-  line-height: 1.55;
-  color: var(--styx-muted);
-}
-
-/* ── The ground: one background for the whole page, 2026-09-12 ────────────
-   app/_styx/StyxField.tsx draws it: fixed, full viewport, behind the header,
-   the app and the footer alike.
-   [2026-09-13] Renamed from `.styx-field`: that class is the FORM FIELD
-   wrapper (line ~735, waitlist, admin, sdk-demo, styx-kit), and the fixed
-   full-viewport rule below had been turning every form field on those pages
-   into a full-screen box (founder: "bug d'affichage en arrière-plan dans la
-   page waitlist"). */
-.styx-ground {
-  position: fixed;
-  inset: 0;
-  z-index: -1;
-  pointer-events: none;
-  background: var(--styx-ink);
-}
-
-/* The shell paints the ink itself; on a page that carries the ground, that
-   paint would sit on top of a negative-z fixed layer and hide it (MEASURED:
-   canvas drawn, page black). So the shell goes clear and the ground is the
-   ink. */
-.styx:has(.styx-ground) {
-  background: transparent;
-}
-
-.styx-ground-canvas,
-.styx-ground-fallback {
-  position: absolute;
-  inset: 0;
-  width: 100%;
-  height: 100%;
-  object-fit: cover;
-}
-
-.styx-ground-fallback {
-  display: none;
-  opacity: 0.9;
-}
-
-.styx-hero-stage-simple {
-  background: transparent;
-  margin-top: -4rem;
-  padding-top: 4rem;
-}
-
-.styx-home-app {
-  position: relative;
-}
-
-/* ── The app inside the Styx frame, 2026-09-12 ────────────────────────────
+/* ── The p01 panels inside the Styx frame ────────────────────────────────
    components/pay/* are written with Tailwind utilities and the p01 tokens.
-   Inside the Styx shell those tokens are re-pointed (globals.css) and here the
-   two remaining differences of voice are folded: the display face becomes the
-   serif, and the corner radii tighten to the hairline look of the rest of the
-   site. One rule each, so every panel moves together. */
+   Inside the Styx shell the display face becomes the serif and the corner
+   radii go square, so every panel moves together. */
 .styx {
   --font-display: var(--styx-serif);
-  --radius-md: 0.2rem;
-  --radius-lg: 0.3rem;
-  --radius-xl: 0.4rem;
-  --radius-2xl: 0.5rem;
+  --radius-md: 0;
+  --radius-lg: 0;
+  --radius-xl: 0;
+  --radius-2xl: 0;
 }
 
 .styx .font-display {
@@ -1746,4 +1959,3 @@
   font-weight: var(--styx-serif-small);
   letter-spacing: -0.005em;
 }
-

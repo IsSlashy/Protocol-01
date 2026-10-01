@@ -20,7 +20,71 @@ node verify/p01-verify.mjs --spend <sig> --record verify/fixtures/<name>   # fre
 
 Exit code `0` means every probe passed (under `--self-test`: every control
 held), `1` means a linkage survived (or a control broke), `2` means the tool
-itself failed — config error, unknown pool, replay miss, network dead.
+itself failed — config error, unknown pool, replay miss, network dead, or the
+endpoint still rate-limiting after 7 attempts. Every run, live or replay, ends
+with one `rpc counters:` line (see below).
+
+## Reading today's chain: flags and counters (2026-09-23)
+
+The proof chunks the current client uploads are **version-1 transactions**. Until
+2026-09-23 every `getTransaction` here asked for `maxSupportedTransactionVersion:
+0`, the RPC refused those chunks with error `-32015`, and every live run on a
+bench spend exited `2`. All three tools now ask for version 1. A real version-1
+chunk is kept in `records/txv1-chunk-2026-09-23/` and read by the READ CONTROL
+block of every `--self-test`.
+
+New flags of `p01-verify.mjs` (every other flag and exit code is unchanged):
+
+| flag | what it does |
+|---|---|
+| `--rpc-env <VAR>` | read the RPC URL from that environment variable, so no URL (which may carry an API key) is on the command line. `--rpc <url>` still works; not both. |
+| `--min-interval-ms <n>` | pacing between requests, default 120 |
+| `--report-json <file>` | write `{ spend, kind, slot, results: [{ id, verdict, class, measure }], since_slot, rpc, exit }` on every exit; `verdict` is PASS, FAIL or INCONCLUSIVE, `class` the printed third column, `rpc` the counters; `since_slot` is the `--since-slot` gate, `{ slot, newer, total, passed }`, or null when it was not asked for. A failed gate exits 1 like verdicts that name a wallet, so read `since_slot.passed` to tell them apart |
+
+The counters, per RPC method, printed on one line at the end of every run and
+written in `rpc` of `--report-json`: `calls` (every attempt), `http429`,
+`rpcRateLimited` (JSON-RPC code -32429, "too many requests", "rate limit(ed)"),
+`fetchErrors` (network error or a body that is not JSON), `backoffMs` and
+`maxAttempt`. Only those signals are retried; an error whose message merely
+contains "rate" is a real error now (it used to be retried seven times).
+
+Two more rules, both fail closed:
+
+- **A null transaction in P3's scan is unread.** The payer history of a spend
+  with one transaction the RPC answered `null` for is not complete, and P3
+  reports INCONCLUSIVE, never PASS.
+- **Replay answers a higher cap from a lower one, never the reverse.** Fixtures
+  recorded before 2026-09-23 hold cap-0 requests. A `getTransaction` miss at cap
+  M is answered by the record with the same signature and other params at the
+  highest cap below M (a transaction readable under a lower cap is returned
+  identically under a higher one). A cap-0 request is never answered from a
+  cap-1 record, and every other miss is still a hard stop. The committed
+  fixtures replay unchanged, with no edit.
+
+`p01-crowd.mjs` (the crowd `k` at a spend):
+
+| flag | what it does |
+|---|---|
+| `--spend <sig>` / `--pool <pda>` | one spend, or the crowd as of now |
+| `--spends <file>` | one signature per line: the tree and the nullifier records are walked ONCE and `k` and the youngest-note age are computed at every spend's slot (about 400 calls in total on today's 1 SOL pool instead of that many per spend); every spend must name the same pool |
+| `--json <file>` | `{ pool, spends: [{ sig, slot, leaves, spent, k, youngest_age_slots, youngest_age_s }], truncated, unread, rpc }`, written on exit 2 too |
+| `--rpc-env <VAR>`, `--rpc <url>`, `--min-interval-ms <n>` | as above |
+| `--history-cap <n>` | stop listing a history after n signatures (default 5000) |
+
+Exit `0` means measured; `2` means it could not measure: a tree transaction came
+back `null` (printed `UNREAD <count>`), a history hit the cap, the endpoint kept
+refusing, or any other error. It used to print a smaller crowd in those two
+cases and exit `1` on errors. A nullifier record is now dated by its **oldest**
+signature (the transaction that created it), paged to the end; the youngest-note
+age is given in slots and in seconds from `blockTime`.
+
+`deposit-walk.mjs` reads version-1 transactions too, and prints the RPC host
+only.
+
+The benchmark runs these through `scripts/bench/probes.mts` (one `p01-verify`
+per spend, one `p01-crowd --spends` per run, the URL in an environment
+variable); `scripts/bench/reprobe.mts` re-runs them on a published run into a
+separate `reprobe-<ts>/` directory without writing to the run.
 
 ## Run the self-tests before believing any green
 

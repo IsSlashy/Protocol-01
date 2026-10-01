@@ -27,7 +27,8 @@ export default function ChainCoinSelector({
       <button
         type="button"
         onClick={() => setOpen((v) => !v)}
-        className="glass glass-hover flex w-full items-center justify-between gap-3 px-4 py-3"
+        className="glass glass-hover styx-app-select flex w-full items-center justify-between gap-3 px-4 py-3"
+        aria-expanded={open}
       >
         <span className="flex items-center gap-3">
           <TokenLogo symbol={selected.symbol} size={32} />
@@ -40,7 +41,7 @@ export default function ChainCoinSelector({
       </button>
 
       {open && (
-        <div className="absolute z-20 mt-2 w-full overflow-hidden rounded-xl border border-p01-border bg-p01-surface shadow-2xl">
+        <div className="styx-app-select-menu absolute z-20 mt-2 w-full overflow-hidden rounded-xl border border-p01-border bg-p01-surface shadow-2xl">
           {assets.map((a) => {
             const disabled = a.status === "coming-soon";
             return (
@@ -55,7 +56,7 @@ export default function ChainCoinSelector({
                   setOpen(false);
                 }}
                 className={clsx(
-                  "flex w-full items-center justify-between gap-3 px-4 py-3 text-left transition",
+                  "styx-app-select-row flex w-full items-center justify-between gap-3 px-4 py-3 text-left transition",
                   disabled
                     ? "cursor-not-allowed opacity-55"
                     : "hover:bg-p01-surface-2",
@@ -75,11 +76,11 @@ export default function ChainCoinSelector({
                   </span>
                 </span>
                 {disabled ? (
-                  <span className="badge badge-yellow inline-flex items-center gap-1">
+                  <span className="styx-app-badge badge badge-yellow inline-flex items-center gap-1" data-tone="warn">
                     <Lock className="h-3 w-3" /> Soon
                   </span>
                 ) : (
-                  <span className="badge badge-cyan">Live</span>
+                  <span className="styx-app-badge badge badge-cyan" data-tone="seal">Live</span>
                 )}
               </button>
             );

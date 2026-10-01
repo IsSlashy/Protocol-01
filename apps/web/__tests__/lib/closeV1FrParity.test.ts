@@ -184,9 +184,12 @@ describe('F23: no enforced maturity delay in French', () => {
 });
 
 describe('F24: removed or superseded parts are not presented as current in French', () => {
+  // [2026-09-30] The 2026-09-23 timings replaced the single runs of
+  // 2026-09-12 (claims survey F19; auditV1PublicClaims.test.ts says why).
   it('no ~3 s shield', () => {
     expect(F('docs.sections.shieldedPool.detail6')).not.toMatch(/~3s|instantané/i);
-    expect(F('docs.sections.shieldedPool.detail6')).toMatch(/18,6 s/);
+    expect(F('docs.sections.shieldedPool.detail6')).toMatch(/médiane 32,3 s, p90 36,2 s sur 30 exécutions/);
+    expect(F('docs.sections.shieldedPool.detail6')).not.toMatch(/18,6 s|20,8 s/);
   });
   it('no relayer path today', () => {
     expect(F('docs.sections.shieldedPool.desc')).not.toMatch(/^Les transferts privés peuvent passer par le relayeur/);

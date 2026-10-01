@@ -1,0 +1,84 @@
+/* /updates: the few pieces only this page has. Role tokens of
+   app/_styx/styx.css only; the masthead, the log and the chapters are
+   app/_content's. */
+
+.cx-updates-range {
+  display: grid;
+  gap: 0.6rem;
+}
+
+/* Nine squares, one per logged week, as on Spizz's roadmap strip. */
+.cx-updates-cells.styx-cells {
+  max-width: 18rem;
+  gap: 4px;
+}
+
+.cx-updates-admission {
+  padding-block: clamp(2rem, 5vw, 3rem);
+}
+
+.cx-updates-admission .styx-admission {
+  max-width: 52rem;
+}
+
+.cx-updates-body {
+  min-width: 0;
+}
+
+.cx-updates-points {
+  font-size: 1rem;
+  max-width: 68ch;
+}
+
+.cx-updates-media {
+  display: grid;
+  gap: 2rem;
+}
+
+@media (min-width: 900px) {
+  .cx-updates-media {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    align-items: start;
+  }
+}
+
+.cx-updates-video {
+  position: relative;
+  aspect-ratio: 16 / 9;
+  background: var(--styx-ink);
+}
+
+.cx-updates-video > video {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.cx-updates-play {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  height: 100%;
+  padding: 0;
+  border: 0;
+  background: none;
+  cursor: pointer;
+}
+
+.cx-updates-play > video {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  opacity: 0.4;
+}
+
+.cx-updates-play > .styx-btn {
+  position: relative;
+  z-index: 1;
+}

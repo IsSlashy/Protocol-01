@@ -1,0 +1,164 @@
+/* ===========================================================================
+   THE 404, in the veil's language.
+
+   The landing's first screen with nothing to sell: the ferryman on the river
+   under the stepped paper veil, the veil covering the number in the top-left
+   field and the way back in the bottom-right one, clearing around the boat.
+   Every colour is a role token of app/_styx/styx.css; the scene, the veil and
+   their layers are app/_styx/styx-scene.css.
+
+   Before any script runs the whole first screen is paper with the words on
+   it, and the scene is hidden: a visitor with no scripts still reads a 404
+   and still has the two ways back.
+   =========================================================================== */
+
+.styx-lost {
+  --styx-lost-floor: 192px;
+  /* The first screen's height, as .styx-lost-stage sets it. */
+  --styx-stage-h: clamp(34rem, 100svh, 100rem);
+  position: relative;
+  isolation: isolate;
+  margin-top: -4rem;
+  padding-bottom: var(--styx-lost-floor);
+  background: var(--styx-paper);
+}
+
+.styx-lost[data-veil="drawn"] {
+  background: var(--styx-ink);
+}
+
+.styx-lost[data-veil="paper"] .styx-scene {
+  visibility: hidden;
+}
+
+.styx-lost-stage {
+  position: relative;
+  height: 100vh;
+  height: 100svh;
+  min-height: 34rem;
+  max-height: 100rem;
+}
+
+.styx-lost-head,
+.styx-lost-aside {
+  position: absolute;
+  z-index: 2;
+}
+
+/* As wide as its words: the veil covers the boxes it is given, and a block
+   running the full width would pull the cover across the top of the river.
+   It must also end ABOVE the ferryman: the words' own cells are covered even
+   inside the boat's clearing, and a head that ran down to 440 px at 1440 x 900
+   cut him at the torso (review, 2026-09-30). So the number follows the
+   screen's height, and on a wide screen the words stand beside it. */
+.styx-lost-head {
+  top: calc(4rem + clamp(0.75rem, 3svh, 3rem));
+  left: max(clamp(1.25rem, 5vw, 3rem), calc((100% - 76rem) / 2 + clamp(1.25rem, 5vw, 3rem)));
+  width: fit-content;
+  max-width: calc(100% - 2 * clamp(1.25rem, 5vw, 3rem));
+}
+
+.styx-lost-head > * {
+  width: fit-content;
+}
+
+.styx-lost-head .styx-overline {
+  color: var(--styx-muted);
+}
+
+/* Two classes deep on purpose: styx.css resets every heading with
+   `.styx :where(h1, ...)`, one class deep, and this sheet may load before it. */
+.styx .styx-lost-title {
+  margin: 0.9rem 0 0;
+  font-family: var(--styx-serif);
+  font-weight: var(--styx-serif-display);
+  color: var(--styx-fg);
+}
+
+/* The number: the one oversized word on the site, Newsreader at its lightest. */
+.styx-lost-code {
+  display: block;
+  font-size: clamp(5rem, min(21vw, 18svh), 16.5rem);
+  line-height: 0.82;
+  letter-spacing: -0.045em;
+  font-feature-settings: "lnum" 1;
+}
+
+.styx-lost-words {
+  display: block;
+  margin-top: 1.1rem;
+  font-size: clamp(1.6rem, 3.4vw, 2.75rem);
+  line-height: 1.1;
+  letter-spacing: -0.012em;
+  font-style: italic;
+  font-weight: var(--styx-serif-title);
+}
+
+/* The words stand on the number's baseline, beside it: one line, well above
+   the boat, down to a phone (they wrap under it only on the narrowest). */
+.styx .styx-lost-title {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  column-gap: clamp(0.9rem, 2vw, 1.75rem);
+}
+
+.styx-lost-words {
+  margin-top: 0;
+}
+
+/* Beside the boat, never over it, as on the landing (styx-scene.css,
+   .styx-landing-aside, which explains the numbers). */
+.styx-lost-aside {
+  left: calc(53% + 0.266 * var(--styx-stage-h) + var(--styx-cell) + 0.5rem);
+  right: clamp(1.25rem, 3vw, 3rem);
+  bottom: calc(var(--styx-lost-floor) + clamp(2rem, 6svh, 4.5rem));
+  max-width: 25rem;
+}
+
+.styx-lost-lede {
+  margin: 0 0 1.25rem;
+  font-family: var(--styx-serif);
+  font-size: 1.0625rem;
+  line-height: 1.5;
+  color: var(--styx-fg);
+}
+
+.styx-lost-arrow {
+  width: 0.95rem;
+  height: 0.95rem;
+  flex: none;
+}
+
+@media (max-width: 859px) {
+  .styx-lost {
+    --styx-lost-floor: 96px;
+  }
+
+  .styx-lost-stage {
+    height: 78vh;
+    height: 78svh;
+    min-height: 28rem;
+  }
+
+  .styx-lost-head {
+    top: calc(4rem + 2svh);
+  }
+}
+
+/* On a phone, or a screen too square or too narrow for the boat and the words
+   to sit side by side, the way back follows the scene, on the floor's paper. */
+@media (max-width: 1139px), (max-aspect-ratio: 29/20) {
+  .styx-lost-aside {
+    position: relative;
+    left: auto;
+    right: auto;
+    bottom: auto;
+    max-width: none;
+    padding: 1.5rem max(clamp(1.25rem, 5vw, 3rem), calc((100% - 76rem) / 2 + clamp(1.25rem, 5vw, 3rem))) 0;
+  }
+
+  .styx-lost-lede {
+    max-width: 38rem;
+  }
+}

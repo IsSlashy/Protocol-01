@@ -11,7 +11,7 @@ import type { ReactNode } from "react";
 export const metadata: Metadata = {
   title: "SDK demo · Styx Protocol",
   description:
-    "Wallet, privacy and subscription SDK samples, running against Solana devnet. Not audited, no mainnet deployment.",
+    "Stealth addresses, merchant pay buttons and subscription vaults: SDK samples against Solana devnet. Not externally audited, no mainnet deployment.",
 };
 
 export default function SdkDemoLayout({ children }: { children: ReactNode }) {

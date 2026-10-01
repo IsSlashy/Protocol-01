@@ -1,0 +1,1 @@
+{ "note": "TEST FIXTURE: the source run's own probes.json, which a re-probe must never touch." }

@@ -1,14 +1,25 @@
 import type { Metadata } from "next";
-import Link from "next/link";
 import StyxShell from "../_styx/StyxShell";
-import Reveal from "../_styx/Reveal";
+import LegalHero from "../_legal/LegalHero";
+import LegalContents from "../_legal/LegalContents";
+import LegalPart from "../_legal/LegalPart";
+import LegalDoors from "../_legal/LegalDoors";
 /* Both licence texts are verbatim copies of files in the repository, kept in
  * ./licenseText.ts and compared with the files by
  * __tests__/pages/LicensesPage.test.tsx. */
 import {
   PROJECT_LICENSE_TEXT,
   MIT_LICENSE_TEXT_BEFORE_POLYFORM,
+  NTSC_RS_LICENSE_TEXT,
 } from "./licenseText";
+
+/* THE LOOK (2026-09-30, the redesign on the front end Spizz made for Styx): a
+   document, as /privacy and /terms are (app/_legal). A paper hero, the words
+   first, the parts and the dependency groups listed on the left,
+   the licences on the right, and the other legal documents as ink doors at
+   the foot. No licence text sits behind a reveal any more: Reveal starts its
+   element at opacity 0 until a script runs, and a licence that is invisible
+   without JavaScript is a licence the page did not show. */
 
 export const metadata: Metadata = {
   title: "Licenses and attributions | Styx Protocol",
@@ -59,7 +70,6 @@ const DEPENDENCIES = [
       { name: "@noble/hashes", license: "MIT", url: "https://github.com/paulmillr/noble-hashes" },
       { name: "@noble/post-quantum", license: "MIT", url: "https://github.com/paulmillr/noble-post-quantum" },
       { name: "tweetnacl", license: "Unlicense", url: "https://github.com/dchest/tweetnacl-js" },
-      { name: "circom / snarkjs", license: "GPL-3.0", url: "https://github.com/iden3/circom" },
     ],
   },
   {
@@ -96,6 +106,7 @@ const DEPENDENCIES = [
       { name: "Tailwind CSS", license: "MIT", url: "https://github.com/tailwindlabs/tailwindcss" },
       { name: "TypeScript", license: "Apache-2.0", url: "https://github.com/microsoft/TypeScript" },
       { name: "Vite", license: "MIT", url: "https://github.com/vitejs/vite" },
+      { name: "ntsc-rs (the landing's picture filter, /styx/ntsc.wasm)", license: "MIT (offered as MIT OR ISC OR Apache-2.0)", url: "https://github.com/ntsc-rs/ntsc-rs" },
     ],
   },
   {
@@ -115,65 +126,83 @@ const DEPENDENCY_COUNT = DEPENDENCIES.reduce(
   0,
 );
 
+/** The anchor of a dependency group, for the contents on the left. */
+function groupId(category: string) {
+  return `deps-${category.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/(^-|-$)/g, "")}`;
+}
+
 export default function Licenses() {
   return (
     <StyxShell>
-      {/* ── Hero ───────────────────────────────────────────────────────── */}
-      <section className="styx-container styx-hero">
-        <p className="styx-overline">
-          Styx Protocol &middot; Legal &middot; Licenses
-        </p>
-        <h1 className="styx-h1">
-          Licenses and <em className="styx-em">attributions</em>.
-        </h1>
-        <div className="styx-hero-rule" aria-hidden="true" />
-        <div className="styx-hero-body">
-          <p className="styx-lede">
-            Styx Protocol, formerly Protocol 01, is assembled out of other
-            people&apos;s work. This page names that work, states the licence it
-            arrives under, and links to the project itself. Rows that named a
-            package this repository does not use were deleted rather than
-            reworded. Upstream repositories still get renamed, transferred and
-            deleted, so a link here can go stale between edits; where a
-            project&apos;s own repository has disappeared, the row points at the
-            registry the dependency is installed from.
-          </p>
-          <div className="styx-btn-row" style={{ alignItems: "center" }}>
+      <LegalHero
+        overline={<>Styx Protocol &middot; Legal &middot; Licenses</>}
+        title={
+          <>
+            Licenses and <em className="styx-em">attributions</em>.
+          </>
+        }
+        meta={
+          <div className="styx-legal-chips">
             <span className="styx-chip">
               <span className="styx-dot" aria-hidden="true" />
               This repository: PolyForm Strict 1.0.0
             </span>
-            <span className="styx-chip">
-              {DEPENDENCY_COUNT} packages listed
-            </span>
+            <span className="styx-chip">{DEPENDENCY_COUNT} packages listed</span>
           </div>
-        </div>
-      </section>
+        }
+      />
 
-      {/* ── 01 · Our license ───────────────────────────────────────────── */}
-      <section className="styx-section styx-section-alt">
-        <div className="styx-container styx-section-grid">
-          <div className="styx-section-label">
-            <span className="styx-numeral" aria-hidden="true">
-              01
-            </span>
-            <p className="styx-index">Our license</p>
-            <h2 className="styx-h2">
-              This repository is{" "}
-              <span className="styx-gleam">source-available</span>.
-            </h2>
+      <div className="styx-container styx-legal-body">
+        <aside className="styx-legal-aside">
+          <LegalContents
+            label="Contents"
+            items={[
+              { id: "our-license", n: "01", title: "Our license" },
+              {
+                id: "third-party",
+                n: "02",
+                title: "Third party",
+                sub: [
+                  ...DEPENDENCIES.map((group) => ({
+                    id: groupId(group.category),
+                    title: group.category,
+                  })),
+                  { id: "ntsc-rs", title: "The ntsc-rs notice" },
+                ],
+              },
+              { id: "notice", n: "03", title: "Notice" },
+            ]}
+          />
+        </aside>
+
+        <article className="styx-legal-doc">
+          <div className="styx-legal-intro">
+            <p className="styx-legal-lede">
+              Styx Protocol, formerly Protocol 01, is assembled out of other
+              people&apos;s work. This page names that work, states the licence it
+              arrives under, and links to the project itself. Rows that named a
+              package this repository does not use were deleted rather than
+              reworded. Upstream repositories still get renamed, transferred and
+              deleted, so a link here can go stale between edits; where a
+              project&apos;s own repository has disappeared, the row points at the
+              registry the dependency is installed from.
+            </p>
           </div>
-          <div className="styx-stack-lg">
-            {P01_PACKAGES.map((pkg) => (
-              <Reveal
-                key={pkg.name}
-                className="styx-panel styx-sweep styx-reveal"
-              >
-                <div className="styx-panel-head">
+
+          {/* ── 01 · Our license ─────────────────────────────────────── */}
+          <LegalPart
+            id="our-license"
+            n="01"
+            label="Our license"
+            heading="This repository is source-available."
+          >
+            <div className="styx-legal-stack">
+              {P01_PACKAGES.map((pkg) => (
+                <div key={pkg.name} className="styx-legal-card styx-legal-card-wide">
                   <h3 className="styx-h3">{pkg.name}</h3>
                   <div
                     className="styx-btn-row"
-                    style={{ alignItems: "center", gap: "1.25rem" }}
+                    style={{ alignItems: "center", gap: "1.25rem", margin: "0.4rem 0 1rem" }}
                   >
                     <span className="styx-chip">{pkg.license}</span>
                     <a
@@ -185,207 +214,187 @@ export default function Licenses() {
                       View source
                     </a>
                   </div>
-                </div>
-                <div className="styx-panel-body">
                   <div className="styx-prose">
                     <p>{pkg.description}</p>
                   </div>
                 </div>
-              </Reveal>
-            ))}
+              ))}
 
-            <div className="styx-admission">
-              <p className="styx-admission-title">Commercial licenses</p>
-              <p className="styx-admission-body">
-                Noncommercial use needs no permission beyond the license below:
-                read the code, build it, run it, verify a proof, replay the
-                benchmark. Commercial use (including production deployment by a
-                business), changes or new works based on the code, and
-                redistribution need a separate written license from Volta Team,
-                the licensor. This page is where
-                those requests start: write to the address in the notice below.
-              </p>
-            </div>
-
-            <div className="styx-prose">
-              <p>
-                What was already published stays published under MIT. Every
-                commit of this repository before the one that replaced the MIT
-                License with PolyForm Strict, and every @protocol-01 npm version
-                published before 2026-09-22, are available under the MIT
-                License: a license already granted is not withdrawn. The
-                relicensing commit and later ones, and npm versions published
-                from 2026-09-22 on, ship under PolyForm Strict 1.0.0.
-              </p>
-            </div>
-
-            <Reveal className="styx-code-panel styx-reveal" delay={80}>
-              <div className="styx-code-head">
-                <span>PolyForm Strict License 1.0.0 &middot; /LICENSE</span>
-                <span>Verbatim</span>
+              <div className="styx-admission">
+                <p className="styx-admission-title">Commercial licenses</p>
+                <p className="styx-admission-body">
+                  Noncommercial use needs no permission beyond the license below:
+                  read the code, build it, run it, verify a proof, replay the
+                  benchmark. Commercial use (including production deployment by a
+                  business), changes or new works based on the code, and
+                  redistribution need a separate written license from Volta Team,
+                  the licensor. This page is where
+                  those requests start: write to the address in the notice below.
+                </p>
               </div>
-              <pre className="styx-code">
-                <code>{PROJECT_LICENSE_TEXT}</code>
-              </pre>
-            </Reveal>
 
-            <Reveal className="styx-code-panel styx-reveal" delay={120}>
-              <div className="styx-code-head">
-                <span>MIT License &middot; every commit before the relicense</span>
-                <span>Verbatim</span>
+              <div className="styx-prose">
+                <p>
+                  What was already published stays published under MIT. Every
+                  commit of this repository before the one that replaced the MIT
+                  License with PolyForm Strict, and every @protocol-01 npm version
+                  published before 2026-09-22, are available under the MIT
+                  License: a license already granted is not withdrawn. The
+                  relicensing commit and later ones, and npm versions published
+                  from 2026-09-22 on, ship under PolyForm Strict 1.0.0.
+                </p>
               </div>
-              <pre className="styx-code">
-                <code>{MIT_LICENSE_TEXT_BEFORE_POLYFORM}</code>
-              </pre>
-            </Reveal>
-          </div>
-        </div>
-      </section>
 
-      {/* ── 02 · Third party ───────────────────────────────────────────── */}
-      <section className="styx-section">
-        <div className="styx-container styx-section-grid">
-          <div className="styx-section-label">
-            <span className="styx-numeral" aria-hidden="true">
-              02
-            </span>
-            <p className="styx-index">Third party</p>
-            <h2 className="styx-h2">
-              {DEPENDENCY_COUNT} packages we did not write.
-            </h2>
-          </div>
-          <div className="styx-stack-lg">
-            <div className="styx-prose">
-              <p>
-                These are the direct dependencies of the wallet, the extension,
-                the web app, the Solana programs and the prover service. Each
-                row repeats the licence that project declares in its own package
-                metadata, and links to the project&apos;s repository, or to its
-                registry page where that repository no longer exists.
-              </p>
-              <p>
-                The proof stack is hash-based: winterfell, SHA-256 and
-                Poseidon, with no elliptic curve anywhere in the proof. The
-                circom / snarkjs row covers the older Groth16 tooling that the
-                repository&apos;s legacy root test scripts still install.
-              </p>
-            </div>
-
-            {DEPENDENCIES.map((group, i) => (
-              <Reveal
-                as="div"
-                key={group.category}
-                className="styx-reveal"
-                delay={i * 60}
-              >
-                <h3
-                  className="styx-h3"
-                  style={{
-                    display: "flex",
-                    alignItems: "center",
-                    gap: "0.65rem",
-                  }}
-                >
-                  <span className="styx-dot" aria-hidden="true" />
-                  {group.category}
-                </h3>
-                <div className="styx-table-wrap">
-                  <table className="styx-table">
-                    <thead>
-                      <tr>
-                        <th>Package</th>
-                        <th>License</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {group.packages.map((pkg) => (
-                        <tr key={pkg.name}>
-                          <td>
-                            <a
-                              className="styx-link"
-                              href={pkg.url}
-                              target="_blank"
-                              rel="noopener noreferrer"
-                            >
-                              {pkg.name}
-                            </a>
-                          </td>
-                          <td>
-                            <span className="styx-mono">{pkg.license}</span>
-                          </td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
+              <div className="styx-code-panel">
+                <div className="styx-code-head">
+                  <span>PolyForm Strict License 1.0.0 &middot; /LICENSE</span>
+                  <span>Verbatim</span>
                 </div>
-              </Reveal>
-            ))}
-          </div>
-        </div>
-      </section>
+                <pre className="styx-code">
+                  <code>{PROJECT_LICENSE_TEXT}</code>
+                </pre>
+              </div>
 
-      {/* ── 03 · Notice ────────────────────────────────────────────────── */}
-      <section className="styx-section styx-section-alt">
-        <div className="styx-container styx-section-grid">
-          <div className="styx-section-label">
-            <span className="styx-numeral" aria-hidden="true">
-              03
-            </span>
-            <p className="styx-index">Notice</p>
-            <h2 className="styx-h2">This list is not exhaustive.</h2>
-          </div>
-          <div className="styx-stack-lg">
-            <div className="styx-prose">
-              <p>
-                Only direct dependencies are named. A build resolves far more
-                than this, and the count changes with every lockfile. Read the
-                tables as an honest map of what the project chose, not as a
-                complete bill of materials.
-              </p>
-              <p>
-                The authoritative licence for any package is the text in that
-                package&apos;s own repository, not the identifier in our table.
-                If an attribution here is missing or wrong, write to{" "}
-                <a className="styx-link" href="mailto:legal@protocol-01.com">
-                  legal@protocol-01.com
-                </a>
-                .
-              </p>
+              <div className="styx-code-panel">
+                <div className="styx-code-head">
+                  <span>MIT License &middot; every commit before the relicense</span>
+                  <span>Verbatim</span>
+                </div>
+                <pre className="styx-code">
+                  <code>{MIT_LICENSE_TEXT_BEFORE_POLYFORM}</code>
+                </pre>
+              </div>
             </div>
+          </LegalPart>
 
-            <div className="styx-admission">
-              <p className="styx-admission-title">
-                Read this before you rely on it
-              </p>
-              <p className="styx-admission-body">
-                Two things a reader must not miss. Every package above carries
-                transitive dependencies under their own terms, which this page
-                does not enumerate, so a legal review cannot stop here. And the
-                warranty disclaimer in the licence above is meant literally:
-                this is unaudited devnet software, with no mainnet deployment.
-              </p>
+          {/* ── 02 · Third party ─────────────────────────────────────── */}
+          <LegalPart
+            id="third-party"
+            n="02"
+            label="Third party"
+            heading={`${DEPENDENCY_COUNT} packages we did not write.`}
+          >
+            <div className="styx-legal-stack">
+              <div className="styx-prose">
+                <p>
+                  These are the direct dependencies of the wallet, the extension,
+                  the web app, the Solana programs and the prover service. Each
+                  row repeats the licence that project declares in its own package
+                  metadata, and links to the project&apos;s repository, or to its
+                  registry page where that repository no longer exists.
+                </p>
+                <p>
+                  The proof stack is hash-based: winterfell, SHA-256 and
+                  Poseidon, with no elliptic curve anywhere in the proof. The
+                  older Groth16 tooling (circom, snarkjs) is no longer a
+                  dependency: the last root test scripts that installed it were
+                  removed on 2026-09-23.
+                </p>
+              </div>
+
+              {DEPENDENCIES.map((group) => (
+                <div key={group.category} id={groupId(group.category)}>
+                  <h3 className="styx-legal-group-title">{group.category}</h3>
+                  <div className="styx-table-wrap">
+                    <table className="styx-table">
+                      <thead>
+                        <tr>
+                          <th>Package</th>
+                          <th>License</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {group.packages.map((pkg) => (
+                          <tr key={pkg.name}>
+                            <td>
+                              <a
+                                className="styx-link"
+                                href={pkg.url}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                              >
+                                {pkg.name}
+                              </a>
+                            </td>
+                            <td>
+                              <span className="styx-mono">{pkg.license}</span>
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              ))}
+
+              {/* ntsc-rs is not a package the build installs: it ships as a
+                  compiled module, public/styx/ntsc.wasm, the NTSC filter over
+                  the landing's scene (added 2026-09-29 with Spizz's front end).
+                  Its licence asks for its notice to go with it, so the notice
+                  is printed here, verbatim, and served beside the module. */}
+              <div className="styx-code-panel" id="ntsc-rs">
+                <div className="styx-code-head">
+                  <span>MIT License &middot; ntsc-rs, compiled to /styx/ntsc.wasm</span>
+                  <span>Verbatim</span>
+                </div>
+                <pre className="styx-code">
+                  <code>{NTSC_RS_LICENSE_TEXT}</code>
+                </pre>
+              </div>
             </div>
-          </div>
-        </div>
-      </section>
+          </LegalPart>
 
-      {/* ── Close ──────────────────────────────────────────────────────── */}
-      <section className="styx-section">
-        <div className="styx-container">
-          <div className="styx-gleam-rule" aria-hidden="true" />
-          <div className="styx-btn-row" style={{ marginTop: "2rem" }}>
-            <Link className="styx-link styx-mono" href="/privacy">
-              Privacy policy
-            </Link>
-            <Link className="styx-link styx-mono" href="/terms">
-              Terms of service
-            </Link>
-            <Link className="styx-link styx-mono" href="/">
-              Home
-            </Link>
-          </div>
-        </div>
-      </section>
+          {/* ── 03 · Notice ──────────────────────────────────────────── */}
+          <LegalPart
+            id="notice"
+            n="03"
+            label="Notice"
+            heading="This list is not exhaustive."
+          >
+            <div className="styx-legal-stack">
+              <div className="styx-prose">
+                <p>
+                  Only direct dependencies are named. A build resolves far more
+                  than this, and the count changes with every lockfile. Read the
+                  tables as an honest map of what the project chose, not as a
+                  complete bill of materials.
+                </p>
+                <p>
+                  The authoritative licence for any package is the text in that
+                  package&apos;s own repository, not the identifier in our table.
+                  If an attribution here is missing or wrong, write to{" "}
+                  <a className="styx-link" href="mailto:legal@protocol-01.com">
+                    legal@protocol-01.com
+                  </a>
+                  .
+                </p>
+              </div>
+
+              <div className="styx-admission">
+                <p className="styx-admission-title">
+                  Read this before you rely on it
+                </p>
+                <p className="styx-admission-body">
+                  Two things a reader must not miss. Every package above carries
+                  transitive dependencies under their own terms, which this page
+                  does not enumerate, so a legal review cannot stop here. And the
+                  warranty disclaimer in the licence above is meant literally:
+                  this is unaudited devnet software, with no mainnet deployment.
+                </p>
+              </div>
+            </div>
+          </LegalPart>
+        </article>
+      </div>
+
+      {/* ── The other documents ────────────────────────────────────────── */}
+      <LegalDoors
+        doors={[
+          { href: "/privacy", title: "Privacy policy" },
+          { href: "/terms", title: "Terms of service" },
+          { href: "/", title: "Home" },
+        ]}
+      />
     </StyxShell>
   );
 }

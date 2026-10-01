@@ -1,0 +1,4 @@
+{
+  "flow": "withdrawal",
+  "samples": [{ "i": 1, "ok": true, "job": "unshield-v4:6NUS4E5PhQLxnYca6mCVGs3HcwXcgF1qEZtzm392jrBS:40013:PayeeXq7mZ1ab2cD3eF4gH5iJ6kL7mN8oP9qR1sT2uV" }]
+}
