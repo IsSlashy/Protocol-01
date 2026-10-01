@@ -1,0 +1,137 @@
+/* /card: one screen, the card on the paper and the calm river in a band down
+   each edge (MastWaves). Role tokens of app/_styx/styx.css only; the river and
+   its veil are app/_content's. Layers: the river (z 0), the veil (z 1), the
+   card (z 2). */
+
+.cx-card {
+  position: relative;
+  isolation: isolate;
+  background: var(--styx-paper);
+}
+
+/* The bands fit beside the card from 600 px: no room is kept under the label
+   row there (content.css keeps it below 900 px for the other pages). */
+@media (min-width: 600px) {
+  .cx-card[data-waves] [data-waves-under] {
+    margin-bottom: 0;
+  }
+}
+
+@media (max-width: 599px) {
+  .cx-card[data-waves] [data-waves-under] {
+    margin-bottom: calc(6 * var(--styx-cell) - 1rem);
+  }
+}
+
+.cx-card-stage {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 100vh;
+  min-height: 100svh;
+  padding: clamp(2rem, 7svh, 4.5rem) 1rem;
+}
+
+.cx-card-column {
+  position: relative;
+  z-index: 2;
+  display: grid;
+  gap: 1rem;
+  width: 100%;
+  max-width: 28rem;
+}
+
+.cx-card-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+}
+
+.cx-card-panel.styx-panel {
+  border-color: var(--styx-fg);
+}
+
+.cx-card-id {
+  display: flex;
+  align-items: center;
+  gap: 1rem;
+}
+
+.cx-card-portrait {
+  display: block;
+  flex: none;
+  width: 5rem;
+  height: 5rem;
+  overflow: hidden;
+  border: 1px solid var(--styx-fg);
+}
+
+.cx-card-portrait img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  image-rendering: pixelated;
+}
+
+.cx-card-name {
+  min-width: 0;
+}
+
+.cx-card-chip.styx-chip {
+  margin-top: 1rem;
+}
+
+.cx-card-qr {
+  padding: 1rem;
+}
+
+.cx-card-qr-code {
+  display: block;
+  width: 100%;
+  height: auto;
+}
+
+.cx-card-links {
+  border-top: 1px solid var(--styx-rule-soft);
+}
+
+.cx-card-row.styx-row {
+  text-decoration: none;
+  color: var(--styx-muted);
+}
+
+.cx-card-row.styx-row:hover {
+  color: var(--styx-fg);
+}
+
+.cx-card-actions {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0.5rem;
+  margin-top: 1.5rem;
+}
+
+.cx-card-actions > a {
+  padding: 0.8rem 1rem;
+}
+
+.cx-card-url.styx-mono {
+  margin: 0;
+  justify-self: center;
+  padding: 0.3rem 0.6rem;
+  letter-spacing: 0.14em;
+  color: var(--styx-fg);
+}
+
+/* Grid items may shrink below their content's widest word (the email row):
+   without this the panel grows past a phone's width. */
+.cx-card-column > * {
+  min-width: 0;
+}
+
+.cx-card-row .styx-row-value {
+  white-space: nowrap;
+}

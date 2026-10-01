@@ -1,0 +1,546 @@
+/* ===========================================================================
+   THE LEGAL PAGES (/privacy, /terms, /licenses), in the veil's language.
+
+   Built from the shared system (app/_styx/styx.css, styx-scene.css): every
+   colour here is a role token of that sheet, so nothing below introduces a
+   colour, a font or a radius of its own. What this sheet adds is the document:
+
+     - the hero: as Spizz's docs open, paper and the words first (the title,
+       the date, the status, the hero rule), with the document straight
+       after it (a stage of the river opened these pages until 2026-09-30);
+     - the body: the contents on the left (Spizz's docs rail: the open part
+       filled in ink), the document on the right, set for reading;
+     - the parts: a numbered cell and an italic serif heading, hairlines
+       between parts, lists as ruled rows, cards one under another, notices on
+       ink, admissions in amber;
+     - the doors: the other documents, as the landing's ink cards.
+
+   Scoped by class (styx-legal-*), loaded by the components in this folder.
+   =========================================================================== */
+
+/* ---- The hero -----------------------------------------------------------
+   As Spizz's docs open: paper, the words first, no scene. The overline, the
+   title, the date and the status, the hero rule, and the document at once. */
+
+.styx-legal-hero {
+  position: relative;
+  background: var(--styx-bg);
+}
+
+.styx-legal-head {
+  padding-top: clamp(2.5rem, 7svh, 5rem);
+}
+
+.styx-legal-head .styx-overline {
+  color: var(--styx-muted);
+}
+
+.styx-legal-head .styx-h1 {
+  margin: 1rem 0 0;
+  max-width: 16ch;
+  font-weight: 350;
+  font-size: clamp(2.75rem, 6.2vw, 5.2rem);
+  line-height: 1.02;
+  letter-spacing: -0.02em;
+}
+
+/* The date and the status, under the title, where a reader looks for them. */
+.styx-legal-meta {
+  display: grid;
+  justify-items: start;
+  gap: 0.8rem;
+  max-width: 34rem;
+  margin-top: clamp(1.25rem, 3svh, 2rem);
+}
+
+.styx-legal-rule.styx-hero-rule {
+  margin-block: clamp(1.75rem, 4.5svh, 2.75rem) 0;
+}
+
+.styx-legal-date {
+  margin: 0;
+  font-family: var(--styx-mono);
+  font-size: 0.8125rem;
+  letter-spacing: 0.02em;
+  color: var(--styx-fg);
+}
+
+.styx-legal-date > span:first-child {
+  color: var(--styx-faint);
+  margin-right: 0.5rem;
+}
+
+.styx-legal-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.45rem;
+}
+
+/* ---- The body: contents and document ----------------------------------- */
+
+.styx-legal-body {
+  display: grid;
+  gap: 2.5rem;
+  padding-block: clamp(1.5rem, 4vw, 3rem) clamp(4.5rem, 10vw, 8rem);
+}
+
+@media (min-width: 960px) {
+  .styx-legal-body {
+    grid-template-columns: 14.5rem minmax(0, 1fr);
+    column-gap: clamp(3rem, 6vw, 6rem);
+  }
+}
+
+/* The contents hold still beside a long document. (They stick only where no
+   ancestor clips them into a box of its own; elsewhere they sit at the top of
+   the column, which is still a working table of contents.) */
+.styx-legal-aside {
+  align-self: start;
+  min-width: 0;
+}
+
+@media (min-width: 960px) {
+  .styx-legal-aside {
+    position: sticky;
+    top: 5.5rem;
+    max-height: calc(100vh - 7rem);
+    overflow-y: auto;
+    /* Room for the open item's fill, as Spizz's docs column. */
+    margin-inline: -0.75rem;
+    padding: 0 0.75rem 2rem;
+    scrollbar-width: thin;
+  }
+}
+
+.styx-legal-contents-label {
+  display: flex;
+  align-items: center;
+  gap: 0.7rem;
+  margin: 0 0 1rem;
+  font-family: var(--styx-mono);
+  font-size: 0.6875rem;
+  font-weight: 500;
+  letter-spacing: 0.18em;
+  text-transform: uppercase;
+  color: var(--styx-faint);
+}
+
+.styx-legal-contents-label::before {
+  content: "";
+  width: 0.45rem;
+  height: 0.45rem;
+  background: var(--styx-accent);
+  flex: none;
+}
+
+.styx-legal-contents ol {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.styx-legal-contents a {
+  position: relative;
+  display: grid;
+  grid-template-columns: 2.1rem minmax(0, 1fr);
+  align-items: baseline;
+  margin-inline: -0.75rem;
+  padding: 0.4rem 0.75rem;
+  color: var(--styx-muted);
+  text-decoration: none;
+  transition: background-color 0.12s ease, color 0.12s ease;
+}
+
+.styx-legal-contents a:hover {
+  background: var(--styx-hover);
+  color: var(--styx-fg);
+}
+
+/* The part the reader is in, in the ink of the site's filled buttons. */
+.styx-legal-contents a[aria-current="location"] {
+  background: var(--styx-inverse-bg);
+  color: var(--styx-inverse-fg);
+}
+
+.styx-legal-contents a:focus-visible {
+  outline-offset: -2px;
+}
+
+/* On the filled item the ring inside it takes the fill's paper. */
+.styx-legal-contents a[aria-current="location"]:focus-visible {
+  outline-color: var(--styx-inverse-fg);
+  outline-offset: -4px;
+}
+
+.styx-legal-contents-n {
+  font-family: var(--styx-mono);
+  font-size: 0.6875rem;
+  letter-spacing: 0.06em;
+  opacity: 0.8;
+}
+
+.styx-legal-contents-title {
+  font-family: var(--styx-serif);
+  font-size: 1rem;
+  line-height: 1.3;
+}
+
+.styx-legal-contents-sub {
+  margin: 0.15rem 0 0.45rem;
+  padding: 0;
+  list-style: none;
+}
+
+.styx-legal-contents-sub a {
+  grid-template-columns: 2.1rem minmax(0, 1fr);
+  padding-block: 0.28rem;
+}
+
+.styx-legal-contents-sub .styx-legal-contents-title {
+  font-family: var(--styx-sans);
+  font-size: 0.8125rem;
+}
+
+/* Small screens: the contents become a row of numbered cells, the veil's
+   squares, the titles kept for assistive technology only. */
+@media (max-width: 959px) {
+  .styx-legal-contents ol:not(.styx-legal-contents-sub) {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.35rem;
+  }
+
+  .styx-legal-contents-sub {
+    display: none;
+  }
+
+  .styx-legal-contents a {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    width: 2.75rem;
+    height: 2.75rem;
+    margin: 0;
+    padding: 0;
+    border: 1px solid var(--styx-rule-strong);
+    color: var(--styx-fg);
+  }
+
+  .styx-legal-contents-n {
+    font-size: 0.75rem;
+    opacity: 1;
+  }
+
+  .styx-legal-contents-title {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    padding: 0;
+    margin: -1px;
+    overflow: hidden;
+    clip: rect(0, 0, 0, 0);
+    white-space: nowrap;
+    border: 0;
+  }
+}
+
+/* ---- The document ------------------------------------------------------- */
+
+.styx-legal-doc {
+  min-width: 0;
+  max-width: 46rem;
+}
+
+.styx-legal-intro {
+  display: grid;
+  gap: 1.5rem;
+  padding-bottom: clamp(2.5rem, 5vw, 3.5rem);
+}
+
+.styx-legal-lede {
+  margin: 0;
+  font-family: var(--styx-serif);
+  font-size: clamp(1.2rem, 1.9vw, 1.4rem);
+  line-height: 1.5;
+  color: var(--styx-fg);
+  max-width: 40rem;
+  text-wrap: pretty;
+}
+
+.styx-legal-lede strong {
+  font-weight: 500;
+}
+
+.styx-legal-part {
+  padding-block: clamp(2.5rem, 5vw, 3.75rem);
+  border-top: 1px solid var(--styx-rule);
+}
+
+.styx-legal-doc > .styx-legal-part:first-child {
+  border-top: 0;
+  padding-top: 0;
+}
+
+/* The head of a part: the numbered cell, then its label and heading. */
+.styx-legal-part-head {
+  display: grid;
+  grid-template-columns: 2.75rem minmax(0, 1fr);
+  column-gap: 1.1rem;
+  align-items: start;
+  margin-bottom: 1.75rem;
+}
+
+/* The oversized marginal numeral of the old sheet, set as one of the veil's
+   cells: an outlined square with the number in mono. Decorative
+   (aria-hidden); the heading beside it carries the number in words. */
+.styx-legal-doc .styx-numeral,
+.styx-legal-cell {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 2.75rem;
+  height: 2.75rem;
+  margin: 0.2rem 0 0;
+  border: 1px solid var(--styx-fg);
+  font-family: var(--styx-mono);
+  font-weight: 400;
+  font-size: 0.75rem;
+  line-height: 1;
+  letter-spacing: 0.04em;
+  color: var(--styx-fg);
+  opacity: 1;
+}
+
+.styx-legal-part-head .styx-index {
+  margin: 0 0 0.55rem;
+}
+
+.styx-legal-doc .styx-h2 {
+  margin: 0;
+  font-style: italic;
+  font-weight: 400;
+  font-size: clamp(1.7rem, 3vw, 2.2rem);
+  line-height: 1.15;
+  letter-spacing: -0.005em;
+}
+
+.styx-legal-doc .styx-h3 {
+  font-size: 1.25rem;
+  margin: 0 0 0.55rem;
+}
+
+.styx-legal-doc .styx-prose {
+  max-width: 64ch;
+}
+
+.styx-legal-doc .styx-prose p {
+  font-size: 1rem;
+  line-height: 1.75;
+}
+
+.styx-legal-doc .styx-prose h3 {
+  margin-top: 2.25rem;
+}
+
+.styx-legal-doc .styx-prose h3:first-child {
+  margin-top: 0;
+}
+
+.styx-legal-stack {
+  display: grid;
+  gap: 2.25rem;
+}
+
+/* Lists: ruled rows, the index in mono, as a printed schedule. */
+.styx-legal-doc .styx-steps {
+  margin: 1.5rem 0 0;
+  border-top: 1px solid var(--styx-fg);
+}
+
+.styx-legal-doc .styx-step {
+  grid-template-columns: 2.75rem minmax(0, 1fr);
+  gap: 1.1rem;
+  padding-block: 1.3rem;
+  border-bottom: 1px solid var(--styx-rule);
+}
+
+.styx-legal-doc .styx-step-index {
+  padding-top: 0.3rem;
+  font-size: 0.6875rem;
+  letter-spacing: 0.08em;
+}
+
+.styx-legal-doc .styx-step .styx-h3 {
+  font-size: 1.15rem;
+  margin-bottom: 0.3rem;
+}
+
+.styx-legal-doc .styx-step-body {
+  max-width: 62ch;
+  line-height: 1.7;
+}
+
+/* Cards one under another: their points are long and the column is set for
+   reading. Outlined in the foreground, as Spizz's docs cards. */
+.styx-legal-cards {
+  display: grid;
+  gap: 1rem;
+  margin: 0;
+}
+
+@media (min-width: 720px) {
+  .styx-legal-cards-2 {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .styx-legal-cards-3 {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+
+  .styx-legal-cards .styx-legal-card-wide {
+    grid-column: 1 / -1;
+  }
+}
+
+.styx-legal-card {
+  min-width: 0;
+  padding: 1.35rem 1.4rem 1.5rem;
+  border: 1px solid var(--styx-fg);
+}
+
+.styx-legal-card .styx-card-value {
+  font-size: 1.3rem;
+  margin-bottom: 0.55rem;
+}
+
+.styx-legal-card .styx-card-note {
+  font-size: 0.875rem;
+  line-height: 1.65;
+}
+
+/* A long card (the privacy limitations, the licence of this repository):
+   full width, its text at reading size. */
+.styx-legal-card-wide .styx-card-note {
+  font-size: 0.9375rem;
+  max-width: 62ch;
+}
+
+.styx-legal-doc .styx-notice {
+  margin: 0;
+}
+
+.styx-legal-doc .styx-notice p:not(.styx-overline):not(.styx-notice-label) {
+  font-family: var(--styx-mono);
+  font-size: 0.78rem;
+  line-height: 1.75;
+  letter-spacing: 0.01em;
+}
+
+.styx-legal-doc .styx-admission {
+  max-width: 44rem;
+}
+
+/* Licence texts: always on ink, wrapped rather than scrolled sideways, so a
+   reader never has to scroll inside a paragraph, and shown in full: no inner
+   scroll box, which the page's smooth scrolling (Lenis, root mode) would not
+   let a wheel reach. The bytes are untouched. */
+.styx-legal-doc .styx-code-panel .styx-code {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font-size: 0.78rem;
+}
+
+.styx-legal-doc .styx-table-wrap {
+  border-color: var(--styx-rule);
+}
+
+.styx-legal-doc .styx-table th {
+  background: transparent;
+}
+
+/* Two classes deep: this is an h3, and styx.css resets headings one class
+   deep (`.styx :where(h1, ...)`), in a sheet that may load after this one. */
+.styx-legal-doc .styx-legal-group-title {
+  display: flex;
+  align-items: center;
+  gap: 0.65rem;
+  margin: 0 0 0.8rem;
+  font-family: var(--styx-mono);
+  font-size: 0.6875rem;
+  font-weight: 500;
+  letter-spacing: 0.16em;
+  text-transform: uppercase;
+  color: var(--styx-fg);
+}
+
+.styx-legal-doc .styx-legal-group-title::before {
+  content: "";
+  width: 0.45rem;
+  height: 0.45rem;
+  background: var(--styx-fg);
+  flex: none;
+}
+
+.styx-legal-doc .styx-row {
+  font-size: 0.8125rem;
+}
+
+/* ---- The doors: the other documents ------------------------------------- */
+
+.styx-legal-doors {
+  padding-block: 0 clamp(4rem, 9vw, 6.5rem);
+}
+
+.styx-legal-doors .styx-door-line {
+  font-family: var(--styx-mono);
+  font-size: 0.8125rem;
+  letter-spacing: 0.02em;
+}
+
+/* ---- Print -----------------------------------------------------------------
+   A legal document gets printed. On paper it is the document alone: the title
+   and the date, then every part in one column, the licence texts in full; no
+   river, no veil, no contents rail, no doors. */
+@media print {
+  .styx-legal-hero {
+    background: none;
+  }
+
+  .styx-legal-rule,
+  .styx-legal-aside,
+  .styx-legal-doors {
+    display: none;
+  }
+
+  .styx-legal-head {
+    padding-top: 1rem;
+  }
+
+  /* The site's fixed bar would print over the top of every sheet, and the ink
+     footer after the last one; on a legal page the document prints alone. */
+  .styx:has(.styx-legal-body) .styx-header,
+  .styx:has(.styx-legal-body) .styx-footer {
+    display: none;
+  }
+
+  .styx:has(.styx-legal-body).styx-has-chrome {
+    padding-top: 0;
+  }
+
+  .styx-legal-body {
+    display: block;
+    padding-block: 1.5rem 0;
+  }
+
+  .styx-legal-doc {
+    max-width: none;
+  }
+
+  .styx-legal-part {
+    break-inside: auto;
+  }
+
+  .styx-legal-part-head {
+    break-after: avoid;
+  }
+}

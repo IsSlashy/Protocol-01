@@ -1,9 +1,12 @@
 "use client";
 
 import type { ReactNode } from "react";
-import Link from "next/link";
 import { useT } from "@/i18n";
 import StyxShell from "../_styx/StyxShell";
+import LegalHero from "../_legal/LegalHero";
+import LegalContents, { type LegalContentsItem } from "../_legal/LegalContents";
+import LegalPart from "../_legal/LegalPart";
+import LegalDoors from "../_legal/LegalDoors";
 
 /**
  * /privacy, the privacy policy, in the Styx voice.
@@ -118,21 +121,33 @@ import StyxShell from "../_styx/StyxShell";
  * and the policy's scope is the mobile app, the extension and the SDK, not this
  * website alone.
  *
- * NO Reveal ON THIS PAGE, deliberately. Reveal renders data-revealed="false" on
- * the server and flips it in an effect, and styx.css:1081 sets that state to
- * opacity 0 wherever motion is welcome. With JavaScript off the effect never
- * runs, so a visitor would get the hero, ten numerals, ten headings and none of
- * the policy text. A legal document is the one page that has to be readable
- * without JavaScript, so the section bodies are plain divs and the scroll
- * animation is given up here. The fix that keeps both belongs in Reveal.
+ * THE LOOK (2026-09-30, the redesign on the front end Spizz made for Styx). The
+ * policy is laid out as a document: a paper hero, the words first, as Spizz's
+ * docs open (app/_legal/LegalHero.tsx), the contents on the left with the part being
+ * read filled in ink, the ten parts on the right, each opened by a numbered
+ * cell and its heading, and the other two legal documents as ink doors at the
+ * foot. What the old layout carried and this one keeps:
+ *
+ *  - the ordinal stays inside every heading ("1. Our Commitment...", both
+ *    dictionaries), and the numbered cell only repeats it, aria-hidden. An
+ *    earlier pass printed the number in a 1.35:1 marginal numeral and nowhere
+ *    else a sighted reader could read it, on a policy that cites its own
+ *    numbers; PrivacyPage.test.tsx, "a reader can read the section numbers",
+ *    holds that;
+ *  - NO Reveal ON THIS PAGE, deliberately. Reveal renders data-revealed="false"
+ *    on the server and flips it in an effect, and styx.css sets that state to
+ *    opacity 0 wherever motion is welcome. A legal document is the one page
+ *    that has to be readable without JavaScript, so every part is plain HTML,
+ *    the hero included (it has no scene since 2026-09-30).
+ *
+ * The serif no longer needs the inline style this file used to carry: styx.css
+ * resets headings with `:where()` since 2026-09-29, so `.styx-h2` and
+ * `.styx-h3` win on a real heading element unaided.
  *
  * Still owed, and not fixable from inside this directory: the body copy says
- * "Protocol 01" and "P-01" while the hero directly above it says Styx Protocol,
- * and the policy is dated February 23, 2026 although its text is being rewritten
- * now. Section 5 discloses Privy, Helius and Jupiter but not Vercel,
- * @vercel/analytics or @vercel/speed-insights, all three of which load on this
- * page. Writing any of that here would ship English into the French page, so all
- * three go up as dictionary edits instead of being patched into this file.
+ * "Protocol 01" and "P-01" in places while the hero says Styx Protocol, and the
+ * policy is dated August 11, 2026 although its text has been revised since.
+ * Both are dictionary and legal edits, not presentation.
  *
  * [ANALYTICS-SCOPE 2026-08-31] "on this page" is now the precise wording and it
  * matters. The two beacons used to load on EVERY page, including `/app`, because
@@ -142,49 +157,6 @@ import StyxShell from "../_styx/StyxShell";
  * marketing routes and no longer applies to the privacy surface. Do not simplify
  * this back to "the site uses analytics".
  */
-
-/**
- * MEASURED DEFECT IN THE SHARED SHEET, worked around here, reported upstream.
- *
- * styx.css:69 opts headings out of the root stylesheet's Orbitron with
- * `.styx :is(h1, h2, h3, h4, h5, h6) { font-family: inherit; font-weight:
- * inherit; letter-spacing: normal }`. `:is()` takes the specificity of its most
- * specific argument, so that selector is (0,1,1) and it BEATS `.styx-h1`,
- * `.styx-h2` and `.styx-h3`, which are (0,1,0). Measured on this page in Chrome
- * at 1440px on 2026-08-11: `<h1 class="styx-h1">` computed to Inter while
- * `.styx-numeral` beside it, a `<span>` and so untouched by the opt-out, computed
- * to Newsreader. The sheet's own comment ("the serif is applied per class") is
- * not what ships, and every real heading on every Styx page is affected.
- *
- * The one-line fix belongs in styx.css (`:where(h1, …)` instead of
- * `:is(h1, …)`, since :where() contributes zero specificity and still beats the
- * root sheet's bare `h1`). app/_styx is off limits here, so the sheet's own
- * tokens are re-applied inline, where nothing can outrank them. Nothing is
- * invented: every value is read out of styx.css by variable wherever one exists.
- * app/explorer/page.tsx and app/(pay)/app/page.tsx reached the same workaround
- * with the same constant names, so one shared fix deletes all three at once.
- *
- * Dropping the semantic h1/h2/h3 for `<p className="styx-h1">` would also
- * restore the serif, and is refused: a policy of ten numbered sections is
- * exactly the document that needs a real heading outline.
- */
-const SERIF_H1 = {
-  fontFamily: "var(--styx-serif)",
-  fontWeight: "var(--styx-serif-display)",
-  letterSpacing: "-0.022em",
-} as const;
-
-const SERIF_H2 = {
-  fontFamily: "var(--styx-serif)",
-  fontWeight: "var(--styx-serif-title)",
-  letterSpacing: "-0.01em",
-} as const;
-
-const SERIF_H3 = {
-  fontFamily: "var(--styx-serif)",
-  fontWeight: "var(--styx-serif-small)",
-  letterSpacing: "-0.005em",
-} as const;
 
 /**
  * Stage one: the clauses cut out of the dictionary strings before rendering,
@@ -276,43 +248,20 @@ function honest(text: string): string | null {
   return UNTRUE_RESIDUE.some((residue) => residue.test(cut)) ? null : cut;
 }
 
-/**
- * A section's heading, and the marginal numeral that repeats its number.
- *
- * THE NUMBER IS PRINTED IN THE HEADING, and that is deliberate after a measured
- * regression. The ten heading strings carry their own ordinal in both
- * dictionaries ("1. Our Commitment to Privacy", "1. Notre engagement pour la
- * confidentialité"). An earlier pass moved that ordinal out of the h2 and into
- * `.styx-numeral` alone, plus a clipped `.styx-sr-only` copy, to stop the number
- * appearing twice. What that actually shipped: `.styx-numeral` declares
- * `color: var(--styx-rule)`, which is rgba(234, 231, 223, 0.14) on #070709, near
- * 1.35:1, so on a ten-section policy that cites its own numbers (3.1 to 3.4 sit
- * inside section 3, and readers say "section 4") no sighted reader could read a
- * section number at all, while a screen reader still could.
- *
- * So the h2 prints the dictionary string whole, ordinal included, at
- * --styx-paper on --styx-ink, near 18:1. The oversized numeral stays, aria-hidden
- * and faint, and it is now genuinely what the sheet calls it: an editorial
- * gesture that repeats text already visible beside it, which is the one case
- * where a 1.35:1 mark is not withholding information from anybody. Nothing here
- * touches the shared sheet, and no ordinal is hardcoded: if a heading ever loses
- * its number, no numeral renders and the heading is still whole.
- */
-function SectionLabel({ heading }: { heading: string }) {
-  const ordinal = /^\s*(\d+)\./.exec(heading)?.[1] ?? null;
+/** The ten parts of the policy, in order. Each is the id of its section and the prefix of its keys. */
+const PARTS = ["s1", "s2", "s3", "s4", "s5", "s6", "s7", "s8", "s9", "s10"] as const;
 
-  return (
-    <div className="styx-section-label">
-      {ordinal ? (
-        <span className="styx-numeral" aria-hidden="true">
-          {ordinal.padStart(2, "0")}
-        </span>
-      ) : null}
-      <h2 className="styx-h2" style={SERIF_H2}>
-        {heading}
-      </h2>
-    </div>
-  );
+/**
+ * A heading's own ordinal ("1. Our Commitment" -> "01") and the words after it.
+ *
+ * The number is read out of the heading, never hardcoded: if a heading ever
+ * loses its number, no cell is drawn and the heading still stands whole.
+ */
+function splitHeading(heading: string): { n: string | null; words: string } {
+  const match = /^\s*(\d+)\.\s*(.*)$/.exec(heading);
+  return match
+    ? { n: match[1].padStart(2, "0"), words: match[2] }
+    : { n: null, words: heading };
 }
 
 function TermStep({
@@ -328,9 +277,7 @@ function TermStep({
     <li className="styx-step">
       <span className="styx-step-index">{index}</span>
       <div>
-        <h3 className="styx-h3" style={SERIF_H3}>
-          {term}
-        </h3>
+        <h3 className="styx-h3">{term}</h3>
         <p className="styx-step-body">{desc}</p>
       </div>
     </li>
@@ -377,82 +324,85 @@ export default function PrivacyPolicy() {
   const onChainData = honest(t("privacyPolicy.s3.sub32p"));
   const waitlistStore = honest(t("privacyPolicy.s6.i3"));
 
+  /** Each part's heading, whole (ordinal included), and its number for the cell and the contents. */
+  const heads = Object.fromEntries(
+    PARTS.map((part) => {
+      const heading = t(`privacyPolicy.${part}.heading`);
+      return [part, { heading, ...splitHeading(heading) }];
+    }),
+  ) as Record<(typeof PARTS)[number], { heading: string; n: string | null; words: string }>;
+
+  const contents: LegalContentsItem[] = PARTS.map((part, i) => ({
+    id: part,
+    n: heads[part].n ?? String(i + 1).padStart(2, "0"),
+    title: heads[part].words,
+  }));
+
+  const part = (id: (typeof PARTS)[number], children: ReactNode) => (
+    <LegalPart id={id} n={heads[id].n} heading={heads[id].heading}>
+      {children}
+    </LegalPart>
+  );
+
   return (
     <StyxShell>
-      {/* ── Hero ───────────────────────────────────────────────────────── */}
-      <section className="styx-container styx-hero">
-        <p className="styx-overline">
-          Styx Protocol &middot; {t("privacyPolicy.legalBadge")}
-        </p>
-        <h1 className="styx-h1" style={SERIF_H1}>
-          {t("privacyPolicy.title")}
-        </h1>
-        <div className="styx-hero-rule" aria-hidden="true" />
-        {/* An amber admission used to sit beside this date, written in English by
-            hand. It was the one untranslated block on a page where every other
-            string is t(), so a French reader met English prose. It is gone rather
-            than restyled: the honest lines it carried about devnet, the absent
-            audit and the republished commitment need i18n keys this directory
-            cannot add, and the shared footer states the devnet and audit status on
-            every page already. */}
-        <div className="styx-hero-body">
-          {/* A date is evidence, so it sits in mono, not in a lede. */}
-          <p className="styx-mono">
-            {t("privacyPolicy.lastUpdatedLabel")}{" "}
+      <LegalHero
+        overline={<>Styx Protocol &middot; {t("privacyPolicy.legalBadge")}</>}
+        title={t("privacyPolicy.title")}
+        meta={
+          // A date is evidence, so it sits in mono, not in a lede.
+          <p className="styx-legal-date">
+            <span>{t("privacyPolicy.lastUpdatedLabel")}</span>
             {t("privacyPolicy.lastUpdatedDate")}
           </p>
-        </div>
-      </section>
+        }
+      />
 
-      {/* ── 1 · Commitment ─────────────────────────────────────────────── */}
-      <section id="s1" className="styx-section">
-        <div className="styx-container styx-section-grid">
-          <SectionLabel heading={t("privacyPolicy.s1.heading")} />
-          <div>
+      <div className="styx-container styx-legal-body">
+        <aside className="styx-legal-aside">
+          <LegalContents label={t("privacyPolicy.contents")} items={contents} />
+        </aside>
+
+        <article className="styx-legal-doc">
+          {/* ── 1 · Commitment ─────────────────────────────────────────── */}
+          {part(
+            "s1",
             <div className="styx-prose">
               <p>{t("privacyPolicy.s1.p1")}</p>
               <p>{t("privacyPolicy.s1.p2")}</p>
-            </div>
-          </div>
-        </div>
-      </section>
+            </div>,
+          )}
 
-      {/* ── 2 · What is not collected ──────────────────────────────────── */}
-      <section id="s2" className="styx-section styx-section-alt">
-        <div className="styx-container styx-section-grid">
-          <SectionLabel heading={t("privacyPolicy.s2.heading")} />
-          <div>
-            <div className="styx-prose">
-              <p>
-                {t("privacyPolicy.s2.introBefore")}{" "}
-                <strong>{t("privacyPolicy.s2.introWord")}</strong>{" "}
-                {t("privacyPolicy.s2.introAfter")}
-              </p>
-            </div>
-            <ul className="styx-steps">
-              {notCollected.map((row, i) => (
-                <TermStep
-                  key={row.term}
-                  index={String(i + 1).padStart(2, "0")}
-                  term={row.term}
-                  desc={row.desc}
-                />
-              ))}
-            </ul>
-          </div>
-        </div>
-      </section>
+          {/* ── 2 · What is not collected ──────────────────────────────── */}
+          {part(
+            "s2",
+            <>
+              <div className="styx-prose">
+                <p>
+                  {t("privacyPolicy.s2.introBefore")}{" "}
+                  <strong>{t("privacyPolicy.s2.introWord")}</strong>{" "}
+                  {t("privacyPolicy.s2.introAfter")}
+                </p>
+              </div>
+              <ul className="styx-steps">
+                {notCollected.map((row, i) => (
+                  <TermStep
+                    key={row.term}
+                    index={String(i + 1).padStart(2, "0")}
+                    term={row.term}
+                    desc={row.desc}
+                  />
+                ))}
+              </ul>
+            </>,
+          )}
 
-      {/* ── 3 · What is collected ──────────────────────────────────────── */}
-      <section id="s3" className="styx-section">
-        <div className="styx-container styx-section-grid">
-          <SectionLabel heading={t("privacyPolicy.s3.heading")} />
-          <div>
-            <div className="styx-stack-lg">
+          {/* ── 3 · What is collected ──────────────────────────────────── */}
+          {part(
+            "s3",
+            <div className="styx-legal-stack">
               <div>
-                <h3 className="styx-h3" style={SERIF_H3}>
-                  {t("privacyPolicy.s3.sub31Title")}
-                </h3>
+                <h3 className="styx-h3">{t("privacyPolicy.s3.sub31Title")}</h3>
                 <div className="styx-prose">
                   <p>{t("privacyPolicy.s3.sub31p")}</p>
                 </div>
@@ -466,9 +416,7 @@ export default function PrivacyPolicy() {
                   something here without telling them what. */}
               {onChainData ? (
                 <div>
-                  <h3 className="styx-h3" style={SERIF_H3}>
-                    {t("privacyPolicy.s3.sub32Title")}
-                  </h3>
+                  <h3 className="styx-h3">{t("privacyPolicy.s3.sub32Title")}</h3>
                   <div className="styx-prose">
                     <p>{onChainData}</p>
                   </div>
@@ -476,9 +424,7 @@ export default function PrivacyPolicy() {
               ) : null}
 
               <div>
-                <h3 className="styx-h3" style={SERIF_H3}>
-                  {t("privacyPolicy.s3.sub33Title")}
-                </h3>
+                <h3 className="styx-h3">{t("privacyPolicy.s3.sub33Title")}</h3>
                 <div className="styx-prose">
                   <p>{t("privacyPolicy.s3.sub33p")}</p>
                   <p>
@@ -491,55 +437,45 @@ export default function PrivacyPolicy() {
               </div>
 
               <div>
-                <h3 className="styx-h3" style={SERIF_H3}>
-                  {t("privacyPolicy.s3.sub34Title")}
-                </h3>
+                <h3 className="styx-h3">{t("privacyPolicy.s3.sub34Title")}</h3>
                 <div className="styx-prose">
                   <p>{t("privacyPolicy.s3.sub34p")}</p>
                 </div>
               </div>
-            </div>
-          </div>
-        </div>
-      </section>
+            </div>,
+          )}
 
-      {/* ── 4 · Architecture ───────────────────────────────────────────── */}
-      <section id="s4" className="styx-section styx-section-alt">
-        <div className="styx-container styx-section-grid">
-          <SectionLabel heading={t("privacyPolicy.s4.heading")} />
-          <div>
-            <div className="styx-prose">
-              <p>{t("privacyPolicy.s4.intro")}</p>
-            </div>
-            <ul className="styx-steps">
-              {architecture.map((row, i) => (
-                <TermStep
-                  key={row.term}
-                  index={String(i + 1).padStart(2, "0")}
-                  term={row.term}
-                  desc={row.desc}
-                />
-              ))}
-            </ul>
-          </div>
-        </div>
-      </section>
+          {/* ── 4 · Architecture ───────────────────────────────────────── */}
+          {part(
+            "s4",
+            <>
+              <div className="styx-prose">
+                <p>{t("privacyPolicy.s4.intro")}</p>
+              </div>
+              <ul className="styx-steps">
+                {architecture.map((row, i) => (
+                  <TermStep
+                    key={row.term}
+                    index={String(i + 1).padStart(2, "0")}
+                    term={row.term}
+                    desc={row.desc}
+                  />
+                ))}
+              </ul>
+            </>,
+          )}
 
-      {/* ── 5 · Third parties ──────────────────────────────────────────── */}
-      <section id="s5" className="styx-section">
-        <div className="styx-container styx-section-grid">
-          <SectionLabel heading={t("privacyPolicy.s5.heading")} />
-          <div>
-            <div className="styx-stack-lg">
+          {/* ── 5 · Third parties ──────────────────────────────────────── */}
+          {part(
+            "s5",
+            <div className="styx-legal-stack">
               <div className="styx-prose">
                 <p>{t("privacyPolicy.s5.intro")}</p>
               </div>
 
-              <div className="styx-grid styx-grid-3">
-                <div className="styx-card">
-                  <p className="styx-card-value">
-                    {t("privacyPolicy.s5.privyTerm")}
-                  </p>
+              <div className="styx-legal-cards styx-legal-cards-3">
+                <div className="styx-legal-card">
+                  <p className="styx-card-value">{t("privacyPolicy.s5.privyTerm")}</p>
                   <p className="styx-card-note">
                     {t("privacyPolicy.s5.privyDescBefore")}{" "}
                     <a
@@ -553,37 +489,25 @@ export default function PrivacyPolicy() {
                     .
                   </p>
                 </div>
-                <div className="styx-card">
-                  <p className="styx-card-value">
-                    {t("privacyPolicy.s5.heliusTerm")}
-                  </p>
-                  <p className="styx-card-note">
-                    {t("privacyPolicy.s5.heliusDesc")}
-                  </p>
+                <div className="styx-legal-card">
+                  <p className="styx-card-value">{t("privacyPolicy.s5.heliusTerm")}</p>
+                  <p className="styx-card-note">{t("privacyPolicy.s5.heliusDesc")}</p>
                 </div>
-                <div className="styx-card">
-                  <p className="styx-card-value">
-                    {t("privacyPolicy.s5.jupiterTerm")}
-                  </p>
-                  <p className="styx-card-note">
-                    {t("privacyPolicy.s5.jupiterDesc")}
-                  </p>
+                <div className="styx-legal-card">
+                  <p className="styx-card-value">{t("privacyPolicy.s5.jupiterTerm")}</p>
+                  <p className="styx-card-note">{t("privacyPolicy.s5.jupiterDesc")}</p>
                 </div>
               </div>
 
               <div className="styx-prose">
                 <p>{t("privacyPolicy.s5.outro")}</p>
               </div>
-            </div>
-          </div>
-        </div>
-      </section>
+            </div>,
+          )}
 
-      {/* ── 6 · Storage ────────────────────────────────────────────────── */}
-      <section id="s6" className="styx-section styx-section-alt">
-        <div className="styx-container styx-section-grid">
-          <SectionLabel heading={t("privacyPolicy.s6.heading")} />
-          <div>
+          {/* ── 6 · Storage ────────────────────────────────────────────── */}
+          {part(
+            "s6",
             <div className="styx-prose">
               <p>
                 <span className="styx-check" aria-hidden="true">
@@ -602,69 +526,55 @@ export default function PrivacyPolicy() {
                   is honest, discloses a store that exists, and a disclosure
                   dressed as a reassurance is how the old copy went wrong. */}
               {waitlistStore ? <p>{waitlistStore}</p> : null}
-            </div>
-          </div>
-        </div>
-      </section>
+            </div>,
+          )}
 
-      {/* ── 7 · Rights ─────────────────────────────────────────────────── */}
-      <section id="s7" className="styx-section">
-        <div className="styx-container styx-section-grid">
-          <SectionLabel heading={t("privacyPolicy.s7.heading")} />
-          <div>
-            <div className="styx-prose">
-              <p>{t("privacyPolicy.s7.intro")}</p>
-            </div>
-            <ul className="styx-steps">
-              <TermStep
-                index="01"
-                term={t("privacyPolicy.s7.keys.k1.term")}
-                desc={t("privacyPolicy.s7.keys.k1.desc")}
-              />
-              <TermStep
-                index="02"
-                term={t("privacyPolicy.s7.keys.k2.term")}
-                desc={t("privacyPolicy.s7.keys.k2.desc")}
-              />
-              <TermStep
-                index="03"
-                term={t("privacyPolicy.s7.keys.k3.term")}
-                desc={t("privacyPolicy.s7.keys.k3.desc")}
-              />
-            </ul>
-          </div>
-        </div>
-      </section>
+          {/* ── 7 · Rights ─────────────────────────────────────────────── */}
+          {part(
+            "s7",
+            <>
+              <div className="styx-prose">
+                <p>{t("privacyPolicy.s7.intro")}</p>
+              </div>
+              <ul className="styx-steps">
+                <TermStep
+                  index="01"
+                  term={t("privacyPolicy.s7.keys.k1.term")}
+                  desc={t("privacyPolicy.s7.keys.k1.desc")}
+                />
+                <TermStep
+                  index="02"
+                  term={t("privacyPolicy.s7.keys.k2.term")}
+                  desc={t("privacyPolicy.s7.keys.k2.desc")}
+                />
+                <TermStep
+                  index="03"
+                  term={t("privacyPolicy.s7.keys.k3.term")}
+                  desc={t("privacyPolicy.s7.keys.k3.desc")}
+                />
+              </ul>
+            </>,
+          )}
 
-      {/* ── 8 · Children ───────────────────────────────────────────────── */}
-      <section id="s8" className="styx-section styx-section-alt">
-        <div className="styx-container styx-section-grid">
-          <SectionLabel heading={t("privacyPolicy.s8.heading")} />
-          <div>
+          {/* ── 8 · Children ───────────────────────────────────────────── */}
+          {part(
+            "s8",
             <div className="styx-prose">
               <p>{t("privacyPolicy.s8.p")}</p>
-            </div>
-          </div>
-        </div>
-      </section>
+            </div>,
+          )}
 
-      {/* ── 9 · Changes ────────────────────────────────────────────────── */}
-      <section id="s9" className="styx-section">
-        <div className="styx-container styx-section-grid">
-          <SectionLabel heading={t("privacyPolicy.s9.heading")} />
-          <div>
+          {/* ── 9 · Changes ────────────────────────────────────────────── */}
+          {part(
+            "s9",
             <div className="styx-prose">
               <p>{t("privacyPolicy.s9.p")}</p>
-            </div>
-          </div>
-        </div>
-      </section>
+            </div>,
+          )}
 
-      {/* ── 10 · Contact ───────────────────────────────────────────────── */}
-      <section id="s10" className="styx-section styx-section-alt">
-        <div className="styx-container styx-section-grid">
-          <SectionLabel heading={t("privacyPolicy.s10.heading")} />
-          <div>
+          {/* ── 10 · Contact ───────────────────────────────────────────── */}
+          {part(
+            "s10",
             <div className="styx-prose">
               <p>
                 {t("privacyPolicy.s10.contactBefore")}{" "}
@@ -695,29 +605,19 @@ export default function PrivacyPolicy() {
                 </a>
                 .
               </p>
-            </div>
-          </div>
-        </div>
-      </section>
+            </div>,
+          )}
+        </article>
+      </div>
 
-      {/* ── Closing links ──────────────────────────────────────────────── */}
-      <section className="styx-section">
-        <div className="styx-container">
-          {/* The page's single gleam. A policy should not sparkle anywhere else. */}
-          <div className="styx-gleam-rule" aria-hidden="true" />
-          <div className="styx-btn-row" style={{ marginTop: "2.5rem" }}>
-            <Link href="/terms" className="styx-btn-ghost">
-              {t("privacyPolicy.footer.terms")}
-            </Link>
-            <Link href="/licenses" className="styx-btn-ghost">
-              {t("privacyPolicy.footer.licenses")}
-            </Link>
-            <Link href="/" className="styx-btn-ghost">
-              {t("privacyPolicy.footer.home")}
-            </Link>
-          </div>
-        </div>
-      </section>
+      {/* ── The other documents ────────────────────────────────────────── */}
+      <LegalDoors
+        doors={[
+          { href: "/terms", title: t("privacyPolicy.footer.terms") },
+          { href: "/licenses", title: t("privacyPolicy.footer.licenses") },
+          { href: "/", title: t("privacyPolicy.footer.home") },
+        ]}
+      />
     </StyxShell>
   );
 }

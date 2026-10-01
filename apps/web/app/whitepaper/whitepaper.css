@@ -1,0 +1,478 @@
+/* ===========================================================================
+   /whitepaper: long-form reading in the veil's language.
+
+   Every colour, face and rule below is a role token of app/_styx/styx.css, so
+   it follows its ground (paper by default, ink inside .styx-ink). The page is
+   the content masthead (app/_content), the contents on an ink band between two
+   stepped edges, and the paper set for reading. This file only adds what a
+   long paper needs and no other page has: a reading measure, heading rhythm
+   with anchors, contents, lists, inline code, and a print stylesheet for
+   scripts/whitepaper-pdf.mjs. Scoped to `.wp-*` classes.
+   =========================================================================== */
+
+/* ---- The masthead ------------------------------------------------------- */
+
+/* The paper's title is a sentence, not a slogan: set smaller than a page's
+   display line, so it reads in three or four lines. */
+.cx-mast-title.wp-title {
+  max-width: 24ch;
+  font-size: clamp(2.2rem, 4.5vw, 3.9rem);
+  line-height: 1.06;
+}
+
+/* ---- Contents, on the ink band ----------------------------------------- */
+
+.wp-toc {
+  display: grid;
+  gap: 1.75rem;
+}
+
+@media (min-width: 900px) {
+  .wp-toc {
+    grid-template-columns: minmax(0, 12rem) minmax(0, 1fr);
+    gap: clamp(2rem, 5vw, 5rem);
+  }
+}
+
+.wp-toc-title {
+  margin: 0;
+  padding-top: 0.2rem;
+}
+
+.wp-toc-list,
+.wp-toc-sub {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.wp-toc-list {
+  columns: 2 20rem;
+  column-gap: clamp(2rem, 4vw, 3.5rem);
+}
+
+.wp-toc-list > li {
+  break-inside: avoid;
+  padding: 0.7rem 0 0.85rem;
+  border-top: 1px solid var(--styx-rule);
+}
+
+.wp-toc-list > li > a {
+  font-family: var(--styx-serif);
+  font-size: 1.125rem;
+  line-height: 1.3;
+  color: var(--styx-fg);
+}
+
+.wp-toc-sub {
+  margin-top: 0.45rem;
+  display: grid;
+  gap: 0.25rem;
+}
+
+.wp-toc-sub a {
+  font-size: 0.875rem;
+  line-height: 1.45;
+  color: var(--styx-muted);
+}
+
+.wp-toc a {
+  text-decoration: none;
+  transition: color 0.2s ease;
+}
+
+.wp-toc a:hover,
+.wp-toc a:focus-visible {
+  color: var(--styx-fg);
+  text-decoration: underline;
+  text-decoration-thickness: 1px;
+  text-decoration-color: var(--styx-accent);
+  text-underline-offset: 4px;
+}
+
+/* ---- The article, on paper --------------------------------------------- */
+
+.wp-body {
+  padding-block: clamp(3rem, 7vw, 5rem) clamp(4rem, 9vw, 7rem);
+}
+
+.wp-article {
+  color: var(--styx-muted);
+  font-size: 1.0625rem;
+  line-height: 1.75;
+  overflow-wrap: break-word;
+}
+
+.wp-article > * {
+  max-width: 68ch;
+}
+
+/* Tables and code may use the full column. */
+.wp-article > .wp-table-wrap,
+.wp-article > .wp-code {
+  max-width: none;
+}
+
+.wp-article p {
+  margin: 0 0 1.2rem;
+}
+
+.wp-article strong {
+  color: var(--styx-fg);
+  font-weight: 600;
+}
+
+.wp-article em {
+  font-style: italic;
+}
+
+.wp-article a {
+  color: var(--styx-fg);
+  text-decoration: underline;
+  text-decoration-thickness: 1px;
+  text-decoration-color: var(--styx-accent);
+  text-underline-offset: 3px;
+  overflow-wrap: anywhere;
+}
+
+.wp-article a:hover {
+  text-decoration-color: var(--styx-fg);
+}
+
+.wp-article :not(pre) > code {
+  font-family: var(--styx-mono);
+  font-size: 0.85em;
+  color: var(--styx-fg);
+  background: var(--styx-panel-2);
+  border: 1px solid var(--styx-rule-soft);
+  padding: 0.05em 0.35em;
+  overflow-wrap: anywhere;
+}
+
+.wp-h2,
+.wp-h3,
+.wp-h4 {
+  position: relative;
+  color: var(--styx-fg);
+  font-family: var(--styx-serif);
+  text-wrap: balance;
+}
+
+/* A part opens on a full rule in the page's ink, as Spizz's hero body does. */
+.wp-h2 {
+  font-weight: var(--styx-serif-title);
+  font-size: clamp(1.75rem, 3.3vw, 2.45rem);
+  line-height: 1.12;
+  letter-spacing: -0.012em;
+  margin: 4rem 0 1.4rem;
+  padding-top: 1.35rem;
+  border-top: 1px solid var(--styx-fg);
+}
+
+.wp-article > .wp-h2:first-child {
+  margin-top: 0;
+}
+
+.wp-h3 {
+  font-weight: var(--styx-serif-small);
+  font-size: 1.4rem;
+  line-height: 1.25;
+  margin: 2.75rem 0 0.9rem;
+}
+
+.wp-h4 {
+  font-weight: var(--styx-serif-small);
+  font-size: 1.125rem;
+  margin: 2rem 0 0.75rem;
+}
+
+.wp-anchor {
+  margin-left: 0.5rem;
+  font-family: var(--styx-mono);
+  font-size: 0.7em;
+  color: var(--styx-seal-text);
+  text-decoration: none;
+  opacity: 0;
+  transition: opacity 0.2s ease;
+}
+
+.wp-h2:hover .wp-anchor,
+.wp-h3:hover .wp-anchor,
+.wp-h4:hover .wp-anchor,
+.wp-anchor:focus-visible {
+  opacity: 1;
+}
+
+@media (hover: none) {
+  .wp-anchor {
+    opacity: 0.5;
+  }
+}
+
+.wp-article ul,
+.wp-article ol {
+  margin: 0 0 1.3rem;
+  padding-left: 1.4rem;
+}
+
+/* Square marks, the scene's particles and the veil's cells. */
+.wp-article ul {
+  list-style: none;
+  padding-left: 1.5rem;
+}
+
+.wp-article ul > li {
+  position: relative;
+}
+
+.wp-article ul > li::before {
+  content: "";
+  position: absolute;
+  left: -1.35rem;
+  top: 0.66em;
+  width: 0.42rem;
+  height: 0.42rem;
+  background: var(--styx-fg);
+}
+
+.wp-article ol > li::marker {
+  font-family: var(--styx-mono);
+  font-size: 0.8em;
+  color: var(--styx-faint);
+}
+
+.wp-article li {
+  margin-bottom: 0.55rem;
+}
+
+.wp-rule {
+  border: none;
+  height: 1px;
+  background: var(--styx-rule);
+  margin: 2.5rem 0;
+}
+
+/* A rule directly before a section heading is already drawn by the heading. */
+.wp-rule:has(+ .wp-h2) {
+  display: none;
+}
+
+.wp-quote {
+  margin: 0 0 1.3rem;
+  padding: 0.25rem 0 0.25rem 1.2rem;
+  border-left: 1px solid var(--styx-fg);
+  color: var(--styx-fg);
+}
+
+/* ---- Tables and code: scroll inside, never the page -------------------- */
+
+.wp-table-wrap {
+  margin: 0.5rem 0 1.6rem;
+  -webkit-overflow-scrolling: touch;
+}
+
+.wp-table-wrap:focus-visible {
+  outline: 2px solid var(--styx-fg);
+  outline-offset: 2px;
+}
+
+.wp-table {
+  font-size: 0.8125rem;
+  line-height: 1.55;
+}
+
+.wp-table th {
+  white-space: normal;
+  min-width: 5rem;
+}
+
+.wp-table td {
+  min-width: 7rem;
+}
+
+.wp-table td:first-child {
+  color: var(--styx-fg);
+}
+
+.wp-code {
+  margin: 0.5rem 0 1.6rem;
+}
+
+.wp-code .styx-code {
+  font-size: 0.78rem;
+  white-space: pre;
+}
+
+/* ---- Back to contents: a square of ink ---------------------------------- */
+
+.wp-totop {
+  position: fixed;
+  right: clamp(0.75rem, 3vw, 1.5rem);
+  bottom: clamp(0.75rem, 3vw, 1.5rem);
+  z-index: 40;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.45rem;
+  padding: 0.55rem 0.9rem;
+  background: var(--styx-inverse-bg);
+  /* The veil's edge grey: the square stays visible over the ink contents
+     band as well as over the paper. */
+  border: 1px solid var(--styx-veil-edge);
+  color: var(--styx-inverse-fg);
+  font-family: var(--styx-mono);
+  font-size: 0.625rem;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  text-decoration: none;
+  transition: background-color 0.16s ease;
+}
+
+.wp-totop:hover,
+.wp-totop:focus-visible {
+  background: #000;
+}
+
+@media (max-width: 640px) {
+  .wp-article {
+    font-size: 1rem;
+  }
+}
+
+/* ---- Print (scripts/whitepaper-pdf.mjs) ------------------------------- */
+
+@media print {
+  @page {
+    size: A4;
+    margin: 16mm 15mm 18mm;
+  }
+
+  html,
+  body {
+    background: #fff !important;
+    color: #111 !important;
+  }
+
+  /* The same roles, as ink on white paper, on every ground of the page.
+     `body:has(.wp-root)` keeps this to the white paper even if the stylesheet
+     stays loaded after navigation. */
+  body:has(.wp-root) .styx,
+  body:has(.wp-root) .styx .styx-ink,
+  body:has(.wp-root) .styx .styx-code-panel {
+    color-scheme: light;
+    --styx-bg: #ffffff;
+    --styx-fg: #111111;
+    --styx-muted: #222222;
+    --styx-faint: #555555;
+    --styx-rule: #c9c9c9;
+    --styx-rule-soft: #e3e3e3;
+    --styx-rule-strong: #777777;
+    --styx-panel: #f6f5f2;
+    --styx-panel-2: #f1f0ec;
+    --styx-accent: #1f7f78;
+    --styx-seal-text: #1f7f78;
+    --styx-inverse-bg: #111111;
+    --styx-inverse-fg: #ffffff;
+    background: #fff;
+    color: #111;
+    min-height: 0;
+  }
+
+  body:has(.wp-root) .styx .styx-code-panel {
+    background: #f6f5f2;
+    border-color: #c9c9c9;
+  }
+
+  body:has(.wp-root) .styx-has-chrome {
+    padding-top: 0;
+  }
+
+  body:has(.wp-root) .styx-header,
+  body:has(.wp-root) .styx-footer,
+  body:has(.wp-root) .styx-skip-link,
+  body:has(.wp-root) .fixed.inset-0,
+  body:has(.wp-root) [data-corruption-overlay],
+  .wp-noprint,
+  .wp-anchor {
+    display: none !important;
+  }
+
+  .wp-contents-band {
+    padding-block: 0 1.5rem;
+  }
+
+  .cx-mast-title.wp-title {
+    font-size: 26pt;
+    max-width: none;
+  }
+
+  .wp-body {
+    padding-block: 0;
+  }
+
+  .wp-article {
+    font-size: 10.5pt;
+    line-height: 1.55;
+  }
+
+  .wp-article > * {
+    max-width: none;
+  }
+
+  .wp-h2 {
+    font-size: 17pt;
+    margin-top: 1.6rem;
+    break-after: avoid;
+  }
+
+  .wp-h3,
+  .wp-h4 {
+    font-size: 12.5pt;
+    break-after: avoid;
+  }
+
+  .wp-toc {
+    display: block;
+    break-after: page;
+  }
+
+  .wp-toc-list {
+    columns: 1;
+  }
+
+  .wp-table-wrap {
+    overflow: visible;
+    border-color: #c9c9c9;
+  }
+
+  .wp-table {
+    font-size: 8pt;
+  }
+
+  .wp-table td,
+  .wp-table th {
+    min-width: 0;
+  }
+
+  .wp-table tr,
+  .wp-code,
+  .wp-quote {
+    break-inside: avoid;
+  }
+
+  .wp-code .styx-code {
+    white-space: pre-wrap;
+    overflow: visible;
+    font-size: 7.5pt;
+  }
+
+  .wp-article :not(pre) > code {
+    background: none;
+    border: none;
+    padding: 0;
+  }
+
+  * {
+    -webkit-print-color-adjust: exact;
+    print-color-adjust: exact;
+  }
+}

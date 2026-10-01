@@ -1,0 +1,61 @@
+/* /founder: the few pieces only this page has. Role tokens of
+   app/_styx/styx.css only; the masthead and the chapters are app/_content's. */
+
+/* The portrait row above the name, on the veil's paper. */
+.cx-founder-id {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 1.1rem;
+  margin-top: 1.4rem;
+}
+
+/* The portrait is pixel art: shown with its pixels square, as the veil's
+   cells are, in a hairline frame of the page's ink. */
+.cx-founder-portrait {
+  display: block;
+  flex: none;
+  width: 7.5rem;
+  height: 7.5rem;
+  overflow: hidden;
+  border: 1px solid var(--styx-fg);
+  background: var(--styx-paper);
+}
+
+.cx-founder-portrait img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  image-rendering: pixelated;
+}
+
+.cx-founder-bio p {
+  margin: 0 0 0.5rem;
+  font-family: var(--styx-serif);
+  font-size: 1.0625rem;
+  line-height: 1.5;
+  color: var(--styx-fg);
+}
+
+.cx-founder-bio p:last-child {
+  margin-bottom: 0;
+}
+
+.cx-founder-mission {
+  display: grid;
+  gap: 1.75rem;
+  align-content: start;
+}
+
+.cx-founder-aims {
+  font-size: 1.0625rem;
+  color: var(--styx-fg);
+}
+
+@media (max-width: 859px) {
+  .cx-founder-portrait {
+    width: 6rem;
+    height: 6rem;
+  }
+}

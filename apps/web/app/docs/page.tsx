@@ -1,21 +1,35 @@
 "use client";
 
-import { useState, useEffect, useMemo } from "react";
+import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { useT } from "@/i18n";
-import {
-  Download,
-  FileText,
-  Menu,
-  Search,
-  ChevronLeft,
-  ChevronRight,
-} from "lucide-react";
+import { useWhitepaperPdfAvailable } from "@/lib/whitepaper/pdfFlag";
 import { NAV_GROUPS, TOPIC_ORDER, SPECIAL_TITLE_KEYS } from "@/components/docs/nav";
 import StyxShell from "../_styx/StyxShell";
-import Reveal from "../_styx/Reveal";
-import DocsRail, { type ResolvedGroup } from "./_components/DocsRail";
-import DocsToc, { type TocItem } from "./_components/DocsToc";
+import MastWaves from "../_content/MastWaves";
+import DocsRail, { type NavItem, type ResolvedGroup } from "./_components/DocsRail";
 import DocsPalette, { type SearchItem } from "./_components/DocsPalette";
+import "./docs.css";
+
+/**
+ * /docs, in the language of the front end Spizz made for Styx (styx-fe,
+ * src/docs), 2026-09-30: the chapters down a side column that holds still, one
+ * chapter at a time on the paper, its place in the docs as a mono eyebrow,
+ * notices and code on ink, points with square marks (filled for what a design
+ * does, hollow for what it concedes), the chapters either side as ink cards,
+ * then the papers. Our typography and our marks stay: Newsreader, Inter,
+ * JetBrains Mono, the cyan seal, amber for what the reader must not miss.
+ *
+ * The words are the dictionary's (i18n/en.ts, fr.ts), rewritten the same day
+ * from the redesign's claims survey (F1 to F45); the code samples below are
+ * this file's, and say what the code does today.
+ *
+ * Load-bearing, kept from the page before: a chapter opens from a rail button
+ * named exactly after it; the h1 is the chapter's title; `#<id>-code pre`
+ * holds each sample; the architecture chapter keeps "System Architecture" as
+ * an h2 and the security chapter "Threat Model" as an h2; the pager buttons
+ * are named "Previous <title>" and "Next <title>"; navigation is a state
+ * change plus a history.replaceState hash rewrite, so a #hash deep-links.
+ */
 
 interface TechSection {
   id: string;
@@ -31,6 +45,8 @@ interface TechSection {
    * claim, so it comes from the entry now.
    */
   statusKey?: string;
+  /** A paused app or removed code: the rail marks it hollow. */
+  status?: NavItem["status"];
 }
 
 const technologies: TechSection[] = [
@@ -38,14 +54,16 @@ const technologies: TechSection[] = [
     id: "stealth-addresses",
     i18nKey: "stealthAddresses",
     detailCount: 8,
-    codeExample: `// v1: Generate stealth address (X25519 ECDH)
+    codeExample: `// st:01 addresses: X25519 (ECDH), a fresh one-time address per payment.
 const ephemeral = Keypair.generate();
 const sharedSecret = x25519(ephemeral.secretKey, recipientPubkey);
 const stealthKey = deriveStealthKey(sharedSecret, recipientPubkey);
 
-// v2: Hybrid key encapsulation (X25519 + ML-KEM-768, FIPS 203).
-// Break one half and the other still holds. This covers the address the
-// recipient stands behind; the transaction signature is still Ed25519.
+// st:02 addresses: hybrid key encapsulation (X25519 + ML-KEM-768, FIPS 203).
+// Break one half of the key exchange and the other still holds; both keys
+// still come from the Ed25519 wallet signature. This covers the address the
+// recipient stands behind: the transfer is still signed and paid, in
+// Ed25519, by the sender's own wallet.
 const { ciphertext, sharedSecret: hybridSecret } =
   mlKem768.encapsulate(recipientMlKemPubkey);
 const combinedSecret = hkdf(x25519Secret, hybridSecret);`,
@@ -66,9 +84,10 @@ const combinedSecret = hkdf(x25519Secret, hybridSecret);`,
 // anywhere in the proof system, so Shor has nothing to attack in it.
 const starkProof = await starkProver.generateProof(secret);
 
-// Upload proof buffer -> on-chain FRI verifier -> an accepted circuit-7
-// proof measured at 889,691 CU, both phases in one transaction, on devnet
-// 2026-09-20
+// Upload proof buffer -> on-chain FRI verifier. A circuit-7 proof from the
+// shipped prover was accepted on devnet on 2026-09-23, both phases in one
+// transaction: 1,083,301 CU for the transaction (phase 1 889,882 CU,
+// phase 2 193,269 CU; packages/stark-prover/deployed-verifier.json)
 await submitStarkProof(program, proofBuffer, commitment, circuitId);
 // 8 AIRs over the Goldilocks field. DEEP-ALI quotient check at the OOD
 // point is implemented (programs/p01_stark_verifier/src/verify.rs:670-673).
@@ -83,30 +102,33 @@ await submitStarkProof(program, proofBuffer, commitment, circuitId);
     id: "shielded-pool",
     i18nKey: "shieldedPool",
     detailCount: 7,
-    codeExample: `// Shielded pool flow (v1.0.2, STARK V3)
+    statusKey: "docs.statusNotOperated",
+    codeExample: `// The relayed path as designed, and the phone's v3 withdrawal. The web
+// path, circuit 7 with the deployment funding the one-time key, is under
+// "Denominated Privacy Pools".
 // 1. User generates a STARK proof locally (no remote prover)
 const starkProof = await starkProver.generateProof(noteInputs);
 
 // 2. The instant path (p01_liquidity prefund) is disabled. The deployed
 //    program pays against a proof buffer it never checks for membership,
-//    so it can be drained (audit v1, finding F27); the SDK refuses to
-//    build the call. The proof-buffer rent is fronted in public and comes
-//    back when the buffers close.
+//    so it can be drained (audit v1, finding F27); the SDK module that built
+//    the call was deleted on 2026-09-23. The proof-buffer rent is fronted in
+//    public and comes back when the buffers close.
 
 // 3. Buffer verifies on-chain -> funds release to a one-time
 //    recipient. The unshield transaction itself names an ephemeral
 //    signer and that one-time recipient, not the user's wallet.
 const tx = await unshieldDenominatedStark({ proofBuffer, stealthRecipient });
 
-// WHAT THIS DOES NOT HIDE. The wallet pre-funds the ephemeral signer in
-// a public transfer one hop earlier, so an observer sees
+// WHAT THIS DOES NOT HIDE. On the phone the wallet pre-funds the ephemeral signer
+// in a public transfer one hop earlier, so an observer sees
 // "wallet -> ephemeral" and then "ephemeral -> one-time recipient" a
 // minute apart for a distinctive amount. On the v3 path the unshield
 // also republishes the note commitment the DEPOSIT published, so that
 // exit is publicly matchable to the deposit (measured on devnet: leaf 16,
 // commitment 8901821612542787864, present in both transactions). The v4
 // spend (circuit 7, devnet since 2026-08-25) publishes no commitment;
-// the fee payer hop above is what remains on every path.`,
+// on the web a funding hop from this deployment replaces the wallet's.`,
   },
   {
     id: "poseidon-hash",
@@ -152,19 +174,23 @@ root === computedRoot; // Must match on-chain root`,
     id: "nullifiers",
     i18nKey: "nullifiers",
     detailCount: 5,
-    codeExample: `// Nullifier computation
-const spendingKeyHash = Poseidon([spendingKey]);
-const nullifier = Poseidon([commitment, spendingKeyHash]);
-// On-chain: require(!nullifierSet.contains(nullifier))`,
+    codeExample: `// The nullifier is an input to the commitment, not a hash of it
+// (stark/src/air/spend.rs; createCommitmentV3 in the web client).
+const nullifier = hash2(nullifierPreimage, secret);
+const commitment = hash2(nullifier, hash2(blinding, tokenMint));
+// On-chain: a spend initialises the nullifier's PDA, which fails if it
+// already exists. In v1 one deposit can still be spent twice, because two
+// openings of one commitment carry two nullifiers (finding F2).`,
   },
   {
     id: "solana-integration",
     i18nKey: "solanaIntegration",
     detailCount: 6,
-    codeExample: `// v1.0.2: every spend verifies through the custom on-chain
-// FRI verifier (no Winterfell dep, Goldilocks field, SHA-256 Merkle
-// commitments; an accepted circuit-7 proof measured at 889,691 CU with
-// both phases in one transaction on devnet, 2026-09-20).
+    codeExample: `// Every spend verifies through the custom on-chain FRI verifier (no
+// Winterfell dep, Goldilocks field, SHA-256 Merkle commitments). A
+// circuit-7 proof from the shipped prover was accepted on devnet on
+// 2026-09-23, both phases in one transaction: 1,083,301 CU for the
+// transaction, phase 1 889,882 CU, phase 2 193,269 CU.
 let positions = fiat_shamir_positions(trace_root, commitment);
 for pos in positions {
     verify_merkle_path(proof, pos, trace_root)?;
@@ -183,17 +209,21 @@ for pos in positions {
     id: "private-relay",
     i18nKey: "privateRelay",
     detailCount: 6,
-    codeExample: `// On-chain relay flow (v1.0.2, STARK V3). The program is deployed;
+    statusKey: "docs.statusNotOperated",
+    codeExample: `// On-chain relay flow (STARK V3). The program is deployed; no node has
+// operated it since 2026-08-28.
 //
-// WHICH CLIENTS ACTUALLY RELAY. Mobile does. The web app relays exactly
+// WHICH CLIENTS RELAYED. The paused mobile app and extension did, through
+// the hosted nodes retired that day. The web app relays exactly
 // ONE leg, since 2026-08-21: funding the ephemeral that deposits. The
 // wallet pays this deployment in a single signature and the deployment
 // funds that key from a separate address, so the deposit transaction
 // does not name the buyer. Everything else /app sends is still
-// self-submitted from the browser, including the ~280 proof-buffer chunk
-// transactions, each under the same ephemeral key whose pubkey seeds the
-// buffer PDAs — so the IP still reaches the RPC throughout, and this
-// deployment sees the funding request and where it came from.
+// self-submitted from the browser, including the 21 proof-buffer chunk
+// transactions of a circuit-7 proof, each under the same ephemeral key
+// whose pubkey seeds the buffer PDAs: so the IP still reaches the RPC
+// throughout, and this deployment sees the funding request and where it
+// came from.
 //
 // WHAT THE RELAYER HIDES WHEN IT IS USED. The IP address and the outer
 // fee payer. Not the signer: the inner transaction is signed with the
@@ -202,7 +232,7 @@ for pos in positions {
 // transaction that lands on chain.
 //
 // 1. Client generates a STARK proof locally via the WASM prover
-//    (spending key stays on device; no remote prover fallback)
+//    (no remote prover)
 const starkProof = await starkProver.generateProof({
   secret, nullifierPreimage, merklePath, pathIndices,
 });
@@ -210,32 +240,35 @@ const starkProof = await starkProver.generateProof({
 // 2. Upload the proof to a buffer account (measured 2026-09-02: 79,405
 //    bytes on the wire for circuit 7, 94,897 for circuit 1) then call
 //    the on-chain FRI verifier (no Winterfell dep, custom Goldilocks
-//    field, SHA-256 Merkle commitments; an accepted circuit-7 proof
-//    measured at 889,691 CU, both phases in one transaction, 2026-09-20)
+//    field, SHA-256 Merkle commitments; a circuit-7 proof from the
+//    shipped prover accepted on 2026-09-23, both phases in one
+//    transaction: 1,083,301 CU, phase 1 889,882 CU, phase 2 193,269 CU)
 await submitStarkProof(program, proofBuffer, circuitId);
 
-// 3. Instruction reads the verified buffer and releases funds
-//    to a one-time stealth recipient (ECDH + ML-KEM-768 hybrid)
+// 3. Instruction reads the verified buffer and releases funds to the
+//    recipient: on the web a payout address derived for that note (HKDF
+//    of one wallet signature, no KEM); the paused apps paid a one-time
+//    stealth address
 await program.methods.unshieldDenominatedStark(...)
-  .accounts({ pool, recipient: stealthAddress, nullifierPda })
+  .accounts({ pool, recipient: payoutAddress, nullifierPda })
   .rpc();
 // Legacy snarkjs.groth16 path fully retired. See Migration History`,
   },
   {
     id: "streams-privacy",
     i18nKey: "streamsPrivacy",
-    detailCount: 6,
-    codeExample: `// Subscription with privacy noise (not ZK)
-await p01.createSubscription({
-  amount: 9.99,
-  interval: 'monthly',
-  privacyOptions: {
-    amountNoise: 10,    // 10% random variation either way
-    timingNoise: 12,    // 12 hours random delay either way
-    useStealth: true    // Pay to ephemeral address
-  }
-});
-// On-chain: payment is visible but harder to correlate`,
+    detailCount: 4,
+    statusKey: "docs.statusRemoved",
+    status: "removed",
+    codeExample: `// REMOVED on 2026-09-23. programs/stream and programs/subscription were
+// closed on devnet and deleted from this repository, with privacy-sdk's
+// stream module, so nothing here runs against a deployed program.
+//
+// What replaced them: a vault in zk_shielded, opened from a note already
+// in the pool (see Subscription Vaults). A merchant lists the vaults that
+// pay it with @protocol-01/merchant-sdk:
+import { listVaultsForRetailer } from '@protocol-01/merchant-sdk';
+const vaults = await listVaultsForRetailer(connection, retailer);`,
   },
   {
     id: "denominated-pools",
@@ -244,8 +277,8 @@ await p01.createSubscription({
     codeExample: `// Shield: the deposit is signed by an ephemeral, not by the wallet.
 //
 // UPDATED 2026-08-21. The wallet no longer funds that ephemeral. It pays
-// THIS DEPLOYMENT once — the denomination plus 0.3% protocol plus 1%
-// operator, one signature — and the deployment funds the ephemeral from
+// THIS DEPLOYMENT once (the denomination plus 0.3% protocol plus 1%
+// operator, one signature), and the deployment funds the ephemeral from
 // a different address it controls. Two transfers, neither naming both
 // ends; what still ties them is the amount and the minutes between them.
 // (SOL only. USDC deposits still use the wallet directly: the ephemeral
@@ -263,10 +296,10 @@ await program.methods.shieldDenominated(commitment, epoch)
 
 // Unshield: ephemeral signer + a one-time recipient.
 // The wallet is not the signer, the fee payer, or the payee of THIS
-// transaction. It is not absent from the flow: it pre-funded the
-// ephemeral, and on web the withdrawal explicitly refuses to pay the
-// wallet that pre-funded it, so the funds land on a derived payout
-// address the user moves on separately, when they choose to.
+// transaction: on the web the deployment's float funds the one-time key
+// (the phone app still pre-funds it from the wallet), and the withdrawal
+// refuses to pay the depositing wallet, so the funds land on a derived
+// payout address the user moves on separately, when they choose to.
 const signer = deriveEphemeralSigner();
 const recipient = derivePayoutAddress(root, pool, leafIndex); // per-note
 await program.methods.unshieldDenominatedStark(starkProof)
@@ -278,14 +311,20 @@ await program.methods.unshieldDenominatedStark(starkProof)
 // so the two are publicly matchable by anyone. Fixed denominations remove
 // the amount as a distinguisher; they do not break that link. The mobile
 // client also sweeps the one-time recipient to the wallet a few seconds
-// later, which is a convenience, not decorrelation. The web app spends a
-// recent note on circuit 7 instead, which publishes no commitment.`,
+// later, which is a convenience, not decorrelation. The web app spends
+// the note on circuit 7 instead, which publishes no commitment; the
+// deployment that issued a note still knows it.`,
   },
   {
     id: "zkspl",
     i18nKey: "zkspl",
     detailCount: 7,
-    codeExample: `// Confidential deposit: public tokens become hidden balance
+    statusKey: "docs.statusRemoved",
+    status: "removed",
+    codeExample: `// REMOVED. p01_zkspl was never deployed, and its source was deleted from
+// this repository on 2026-09-23. Kept for reference: zkspl-sdk 0.1.3 on
+// npm describes a design the program never enforced (audit F46).
+// Confidential deposit: public tokens become hidden balance
 const oldCommitment = poseidon([0, salt, owner, mint]);
 const newCommitment = poseidon([amount, newSalt, owner, mint]);
 const { proof } = await prover.prove({
@@ -303,7 +342,10 @@ const amountCommitment = poseidon([transferAmount, amountSalt]);`,
     id: "subscription-vaults",
     i18nKey: "subscriptionVaults",
     detailCount: 6,
-    codeExample: `// The subscriber opens the vault, funded from a note already in the
+    codeExample: `// The v3 instruction, proved with C1 + C3, as the paused phone app sends
+// it. The web app sends subscribe_private_stark_v4, proved with circuit 7.
+//
+// The subscriber opens the vault, funded from a note already in the
 // denominated pool. There is no retailer-side init and no wallet-keyed
 // variant: the vault PDA is seeded on subscriberCommitment, so the
 // address does not name the payer. That commitment is a caller-supplied
@@ -334,7 +376,10 @@ await program.methods.claimPeriod()
     id: "p2p-sharing",
     i18nKey: "p2pSharing",
     detailCount: 6,
-    codeExample: `// BLE: Sender (central) connects to receiver (peripheral)
+    statusKey: "docs.statusPaused",
+    status: "paused",
+    codeExample: `// The paused mobile app.
+// BLE: Sender (central) connects to receiver (peripheral)
 // 1. ECDH key exchange
 const sharedKey = x25519(senderPrivateKey, receiverPublicKey);
 
@@ -359,37 +404,35 @@ import { P01Client, fetchAllServices } from '@protocol-01/specter-sdk';
 const client = new P01Client({ cluster: 'devnet' });
 const services = await fetchAllServices(connection);  // the merchants a vault can pay
 
-// === @protocol-01/zk-sdk: ZK Shielded Pool ===
-import { ShieldedClient } from '@protocol-01/zk-sdk';
-const zkClient = new ShieldedClient({ rpcUrl, programId });
-await zkClient.shield(1_000_000_000n, notes);
-
-// === @protocol-01/zkspl-sdk: Confidential Balances ===
-import { ZkSplClient } from '@protocol-01/zkspl-sdk';
-await zkspl.deposit(amount, proof);   // Public -> confidential
-await zkspl.send(amount, recipient);  // Confidential transfer
-
 // === @protocol-01/p01-js: Merchant Integration ===
 import { Protocol01 } from '@protocol-01/p01-js';
+const p01 = new Protocol01({ merchantId: 'your-service', merchantName: 'Your service', network: 'devnet' });
+await p01.connect(); // asks the Styx wallet extension, which is paused
 await p01.createSubscription({ amount: 9.99, interval: 'monthly' });
 
-// === @protocol-01/privacy-toolkit: BN254 Poseidon, legacy Groth16 helpers ===
-// Not the pool hash: the Styx pool and its STARK proofs use Poseidon over
-// Goldilocks, and a commitment built here is not accepted there.
-import { createCommitment, getZeroHashes } from '@protocol-01/privacy-toolkit';
+// zk-sdk, zkspl-sdk and privacy-toolkit stay on npm as published, but their
+// source was deleted from this repository on 2026-09-23 and no Styx client
+// imports them, so this sample does not either. privacy-toolkit was BN254
+// Poseidon from the earlier Groth16 design, not the pool hash: the Styx pool
+// and its STARK proofs use Poseidon over Goldilocks.
 
 // === @protocol-01/auth-sdk: Auth Integration ===
 import { P01AuthClient } from '@protocol-01/auth-sdk';
 
 // === @protocol-01/rpc-config: RPC Infrastructure ===
 import { RpcConnectionManager } from '@protocol-01/rpc-config';
-const conn = RpcConnectionManager.getConnection(); // Auto-fallback chain`,
+const rpc = new RpcConnectionManager({ cluster: 'devnet' });
+const conn = await rpc.checkHealthWithFailover(); // first healthy endpoint of the chain
+// After a failed call, rpc.handleError(error) moves to the next endpoint on
+// a 429, a 502, a 503 or a failed fetch; nothing switches by itself.`,
   },
   {
     id: "auto-shield",
     i18nKey: "autoShield",
     detailCount: 7,
-    codeExample: `// Auto-Shield flow (autonomous runner)
+    statusKey: "docs.statusPaused",
+    status: "paused",
+    codeExample: `// Auto-Shield flow (autonomous runner, in the paused mobile app)
 // 1. User opens Receive, a stealth address is generated
 const seed = hmac(sha256, viewingSecretKey, "p01_auto_receive_42");
 const keypair = Keypair.fromSeed(seed);
@@ -411,7 +454,10 @@ if (balance > MIN_THRESHOLD) {
     id: "stealth-meta-addresses",
     i18nKey: "stealthMetaAddresses",
     detailCount: 7,
-    codeExample: `// Receiver: share meta-address
+    statusKey: "docs.statusPaused",
+    status: "paused",
+    codeExample: `// The paused mobile app's screens (the web app's Send takes st:02 too).
+// Receiver: share meta-address
 const keys = await getOrCreateStealthKeys();
 const metaAddress = createMetaAddress(keys);
 // yields "st:012u2trSt1XytE271..."
@@ -430,7 +476,11 @@ if (isMetaAddress(destination)) {
     id: "note-splitting",
     i18nKey: "noteSplitting",
     detailCount: 7,
-    codeExample: `// Split 1 SOL into 10 notes of 0.1 SOL
+    statusKey: "docs.statusPaused",
+    status: "paused",
+    codeExample: `// No client emits a split today: 0.1 SOL is closed to deposits by
+// policy, and splitNote() lives in the paused mobile app. For reference:
+// Split 1 SOL into 10 notes of 0.1 SOL
 const result = await splitNote(
   sourcePool,  // 1 SOL pool
   targetPool,  // 0.1 SOL pool
@@ -445,7 +495,9 @@ const result = await splitNote(
     id: "privacy-router",
     i18nKey: "privacyRouter",
     detailCount: 8,
-    codeExample: `// Start a Paranoid-level private send
+    statusKey: "docs.statusPaused",
+    status: "paused",
+    codeExample: `// Start a Paranoid-level private send (the paused mobile app)
 const route = await startPrivateRoute({
   amount: 0.1,
   destination: "7gWpzSZA...",
@@ -469,7 +521,10 @@ const route = await startPrivateRoute({
     // web, price, clipboard and datetime tools had no category. They do now,
     // and the thirteen categories add up to the 56 in AGENT_TOOLS.
     detailCount: 15,
-    codeExample: `// User: "What's my balance and shield 0.1 SOL"
+    statusKey: "docs.statusRemoved",
+    status: "removed",
+    codeExample: `// REMOVED on 2026-09-13, kept for reference.
+// User: "What's my balance and shield 0.1 SOL"
 // Agent calls tools:
 const balance = await executeTool("wallet_balance", {});
 // yields { sol: "3.69", usd: "$520.13" }
@@ -482,6 +537,7 @@ await executeTool("privacy_shield", { amount: 0.1 });
     id: "migration-history",
     i18nKey: "migrationHistory",
     detailCount: 6,
+    statusKey: "docs.statusHistory",
     codeExample: `// BEFORE: Groth16 / BN254 (retired April 2026)
 // const { proof } = await snarkjs.groth16.fullProve(
 //   inputs, "transfer.wasm", "transfer.zkey"
@@ -508,58 +564,67 @@ const proof = await starkProver.generateProof(secret);
  */
 const STARK_CIRCUIT_COUNT = 8;
 
+/** Circuits the shipped prover exports: C0, C1, C3, C6, C7 (README, "Circuits the product uses"). */
+const SHIPPED_PROVER_CIRCUITS = 5;
+
 /**
- * Programs the product path calls, each checked executable on devnet on
- * 2026-09-14 by getAccountInfo: p01_stark_verifier, zk_shielded, p01_registry,
- * p01_relayer. Not the crate count (10 under programs/): four crates declare an
- * id with no account behind it, one more is deployed but off the product
- * path, and four programs were closed on devnet on 2026-09-13
- * (docs/HANDOFF-2026-09-13.md §11).
+ * Programs the product path calls, the four the repository declares
+ * (README, Architecture; docs/CLAIMS.md K133): p01_stark_verifier, zk_shielded,
+ * p01_registry, p01_relayer.
  */
 const LIVE_PROGRAM_COUNT = 4;
 
 /**
- * The stack, layer by layer.
+ * Packages under packages/ (README tree, 2026-09-23): stark-prover, privacy-sdk,
+ * specter-sdk, merchant-sdk, auth-sdk, p01-js, rpc-config and pay-core; the
+ * last one is not published. The "11 SDKs on npm" and the "20 modules" that
+ * stood here had no source (claims survey F3).
+ */
+const REPO_PACKAGE_COUNT = 8;
+
+/**
+ * The stack, layer by layer, as Spizz drew it: the layer's name down the left,
+ * its parts as ruled cells beside it, the note of each part under its name.
  *
- * The per-layer `hex` field is gone: it carried #39c5bb, #ff2d7a, #ff77a8,
- * #00ffe5 and #ffcc00, drove the node borders, the node labels, the arrows and
- * a set of alpha suffixes, and there is no Styx equivalent to remap it onto. A
- * layer is now marked by its `styx-index` tick, which is the one place cyan is
- * allowed to appear.
+ * What the stack lists is what runs or is deployed, and each paused or
+ * off-path part says so in its own note (claims survey F4 to F13): the AI
+ * agent (removed 2026-09-13), zkSPL (never deployed, deleted), the quantum
+ * vault (closed 2026-09-13), the bundler and the crank (no program behind
+ * them) and the separate stream and subscription programs (closed and deleted
+ * 2026-09-23) left it; the period claim is the instruction anyone can send.
  */
 const docsArchLayers = [
   {
     nameKey: "docs.layerClient",
+    noteKey: "docs.layerClientNote",
     nodes: [
-      { labelKey: "docs.nodeMobileApp", subKey: "docs.nodeMobileSub" },
-      { labelKey: "docs.nodeExtension", subKey: "docs.nodeExtensionSub" },
       { labelKey: "docs.nodeWebApp", subKey: "docs.nodeWebSub" },
-      { labelKey: "docs.nodeAiAgent", subKey: "docs.nodeAiSub" },
+      { labelKey: "docs.nodeMobileApp", subKey: "docs.nodeMobileSub", paused: true },
+      { labelKey: "docs.nodeExtension", subKey: "docs.nodeExtensionSub", paused: true },
     ],
   },
   {
     nameKey: "docs.layerPrivacy",
     nodes: [
-      { labelKey: "docs.nodeAutoShield", subKey: "docs.nodeAutoShieldSub" },
-      { labelKey: "docs.nodePrivacyRouter", subKey: "docs.nodePrivacyRouterSub" },
       { labelKey: "docs.nodeMetaAddr", subKey: "docs.nodeMetaAddrSub" },
+      { labelKey: "docs.nodeAutoShield", subKey: "docs.nodeAutoShieldSub", paused: true },
+      { labelKey: "docs.nodePrivacyRouter", subKey: "docs.nodePrivacyRouterSub", paused: true },
     ],
   },
   {
     nameKey: "docs.layerSdk",
-    // The ten packages published under @protocol-01 that are part of the current
-    // stack. @protocol-01/arcium-sdk is also on npm but is NOT here: Arcium was
-    // removed from the protocol on 2026-07-17, same reason the MPC node was
-    // dropped from the protocol layer below.
+    // The seven @protocol-01 packages whose source is in this repository and
+    // that are part of the current stack. Also on npm but NOT here:
+    // arcium-sdk (Arcium was removed from the protocol on 2026-07-17, same
+    // reason the MPC node was dropped from the protocol layer below), and
+    // zk-sdk, zkspl-sdk and privacy-toolkit (source deleted on 2026-09-23, no
+    // Styx client imports them). Their i18n keys stay for the clientSdk topic.
     nodes: [
       { labelKey: "docs.nodePrivacySdk", subKey: "docs.nodePrivacySdkSub" },
       { labelKey: "docs.nodeSpecterSdk", subKey: "docs.nodeSpecterSub" },
-      { labelKey: "docs.nodeZkSdk", subKey: "docs.nodeZkSub" },
       { labelKey: "docs.nodeStarkProver", subKey: "docs.nodeStarkProverSub" },
-      { labelKey: "docs.nodeZksplSdk", subKey: "docs.nodeZksplSub" },
       { labelKey: "docs.nodeMerchantSdk", subKey: "docs.nodeMerchantSdkSub" },
       { labelKey: "docs.nodeP01Js", subKey: "docs.nodeP01JsSub" },
-      { labelKey: "docs.nodePrivacyToolkit", subKey: "docs.nodePrivacyToolkitSub" },
       { labelKey: "docs.nodeAuthSdk", subKey: "docs.nodeAuthSub" },
       { labelKey: "docs.nodeRpcConfig", subKey: "docs.nodeRpcSub" },
     ],
@@ -570,22 +635,18 @@ const docsArchLayers = [
       { labelKey: "docs.nodeStealth", subKey: "docs.nodeStealthSub" },
       { labelKey: "docs.nodeShielded", subKey: "docs.nodeShieldedSub" },
       { labelKey: "docs.nodeDenominated", subKey: "docs.nodeDenominatedSub" },
-      { labelKey: "docs.nodeNoteSplit", subKey: "docs.nodeNoteSplitSub" },
-      { labelKey: "docs.nodeZkspl", subKey: "docs.nodeZksplProtoSub" },
       { labelKey: "docs.nodePayments", subKey: "docs.nodePaymentsSub" },
-      { labelKey: "docs.nodeVaults", subKey: "docs.nodeVaultsSub" },
-      // "MPC / Arcium Cerberus" node removed 2026-07-27 — Arcium is not part of
+      { labelKey: "docs.nodeNoteSplit", subKey: "docs.nodeNoteSplitSub", paused: true },
+      // "MPC / Arcium Cerberus" node removed 2026-07-27, Arcium is not part of
       // this protocol any more. See the note on `guarantees` in SecurityTopic.
     ],
   },
   {
     nameKey: "docs.layerVerification",
     nodes: [
-      { labelKey: "docs.nodeOnChainRelayer", subKey: "docs.nodeRelayerSub" },
       { labelKey: "docs.nodeStarkVerifier", subKey: "docs.nodeStarkSub" },
-      { labelKey: "docs.nodeQuantumVault", subKey: "docs.nodeQuantumSub" },
-      { labelKey: "docs.nodeBundler", subKey: "docs.nodeBundlerSub" },
       { labelKey: "docs.nodeCrank", subKey: "docs.nodeCrankSub" },
+      { labelKey: "docs.nodeOnChainRelayer", subKey: "docs.nodeRelayerSub", paused: true },
     ],
   },
   {
@@ -598,94 +659,79 @@ const docsArchLayers = [
   },
 ];
 
-// Mirrors the old column counts so no layer reflows: 2 nodes stay paired, 4 sit
-// on one line, everything longer settles into three columns.
-function layerGridClass(count: number): string {
-  if (count <= 2) return "styx-grid-2";
-  if (count === 4) return "styx-grid-4";
-  return "styx-grid-3";
+type T = (key: string) => string;
+
+/** A chapter's place in the docs: its number and its group, in mono. */
+function Eyebrow({ n, group }: { n: number; group: string }) {
+  return (
+    <p className="styx-eyebrow styx-docs-eyebrow">
+      <span>{String(n).padStart(2, "0")}</span>
+      <span>{group}</span>
+    </p>
+  );
 }
 
-/**
- * The stack diagram.
- *
- * Rebuilt as a panel of labelled bands. Deleted with the old identity: the
- * injected <style> block and its four keyframe sets, the perspective grid, the
- * radial glow pulse, the vertical dataflow lines, the drifting particles, the
- * scanline, the vignette, the noise texture, the coloured arrow connectors and
- * the per-node onMouseEnter handlers that wrote a boxShadow halo onto
- * currentTarget. Every layer and every node survives, in order.
- *
- * One key does not: `docs.archTitle`, which held the same string as
- * `docs.archSectionTitle` and so printed the section heading twice. See the
- * note on the panel head.
- */
-function ArchitectureDiagram({ t }: { t: (key: string) => string }) {
+/** What the reader must not miss, on ink with its label in amber. */
+function Admission({ title, children }: { title: string; children: ReactNode }) {
   return (
-    <div className="styx-panel">
-      {/* No overline above the panel title. `docs.archTitle` holds the SAME
-          string as `docs.archSectionTitle` in both locales ("System
-          Architecture" in en, "Architecture systeme" in fr), and this panel
-          sits directly under the h2 built from archSectionTitle, so the
-          overline printed that heading a second time two lines below itself.
-          The panel keeps its own name, `docs.archSubtitle` ("Protocol Stack"),
-          which is the only label here that says something the h2 does not. */}
-      <div className="styx-panel-head">
-        <p className="styx-h3" style={{ margin: 0 }}>
-          {t("docs.archSubtitle")}
-        </p>
-      </div>
+    <aside className="styx-notice styx-docs-notice">
+      <p className="styx-notice-label styx-docs-notice-label">{title}</p>
+      {children}
+    </aside>
+  );
+}
 
-      <div className="styx-panel-body styx-stack-lg">
-        {docsArchLayers.map((layer) => (
-          <div key={layer.nameKey}>
-            <p className="styx-index">{t(layer.nameKey)}</p>
-            <div
-              className={`styx-grid ${layerGridClass(layer.nodes.length)}`}
-              style={{ marginTop: "0.9rem" }}
-            >
+function ArchitectureDiagram({ t }: { t: T }) {
+  return (
+    <figure className="styx-docs-stack">
+      {/* "Protocol Stack" is the panel's own name; the h2 above it is
+          "System Architecture", so neither repeats the other. */}
+      <figcaption className="styx-overline">{t("docs.archSubtitle")}</figcaption>
+      {docsArchLayers.map((layer) => (
+        <div key={layer.nameKey} className="styx-docs-stack-layer">
+          <p className="styx-overline">{t(layer.nameKey)}</p>
+          <div>
+            <ul>
               {layer.nodes.map((node) => (
-                <div
-                  key={node.labelKey}
-                  className="styx-card styx-sweep"
-                  style={{ padding: "0.9rem 1rem" }}
-                >
-                  <p
-                    className="styx-mono"
-                    style={{
-                      margin: 0,
-                      color: "var(--styx-paper)",
-                      overflowWrap: "anywhere",
-                    }}
-                  >
-                    {t(node.labelKey)}
-                  </p>
-                  <p className="styx-card-note" style={{ marginTop: "0.25rem" }}>
-                    {t(node.subKey)}
-                  </p>
-                </div>
+                <li key={node.labelKey} data-paused={"paused" in node && node.paused ? "true" : undefined}>
+                  <span className="styx-docs-stack-part">{t(node.labelKey)}</span>
+                  <span className="styx-docs-stack-note">{t(node.subKey)}</span>
+                </li>
               ))}
-            </div>
+            </ul>
+            {"noteKey" in layer && layer.noteKey ? (
+              <p className="styx-docs-stack-layer-note">{t(layer.noteKey)}</p>
+            ) : null}
           </div>
-        ))}
-      </div>
-
-      <div
-        className="flex flex-wrap items-center gap-3 px-6 py-5"
-        style={{ borderTop: "1px solid var(--styx-rule-soft)" }}
-      >
-        <span className="styx-chip">
-          <span className="styx-dot" aria-hidden="true" />
-          {t("docs.archEncrypted")}
-        </span>
+        </div>
+      ))}
+      <p className="styx-docs-stack-footer">
+        <span>{t("docs.archEncrypted")}</span>
         <span className="styx-chip">{t("docs.archFlow")}</span>
+      </p>
+    </figure>
+  );
+}
+
+function CodeSample({ id, code, badge }: { id: string; code: string; badge: string }) {
+  return (
+    <div className="styx-code-panel styx-docs-code">
+      <div className="styx-code-head">
+        <span>{id}</span>
+        <span className="styx-chip">{badge}</span>
       </div>
+      {/* The <pre> inside `#<id>-code` is load-bearing: the docs test suite
+          reads every sample through `#<id>-code pre`. Focusable, so a keyboard
+          can scroll a long line sideways. */}
+      <pre className="styx-code" tabIndex={0}>
+        {code}
+      </pre>
     </div>
   );
 }
 
-// A single technology rendered as a full docs topic (always open).
-function TechTopic({ tech, t }: { tech: TechSection; t: (key: string) => string }) {
+// A single technology rendered as a full docs chapter.
+function TechTopic({ tech, t, n, group }: { tech: TechSection; t: T; n: number; group: string }) {
   const title = t(`docs.sections.${tech.i18nKey}.title`);
   const description = t(`docs.sections.${tech.i18nKey}.desc`);
   const details = Array.from({ length: tech.detailCount }, (_, i) =>
@@ -693,341 +739,183 @@ function TechTopic({ tech, t }: { tech: TechSection; t: (key: string) => string 
   );
 
   return (
-    <article>
-      <h1
-        className="styx-h1"
-        style={{
-          margin: 0,
-          fontSize: "clamp(2rem, 4.2vw, 3.1rem)",
-          maxWidth: "26ch",
-        }}
-      >
-        {title}
-      </h1>
-      <div
-        className="styx-gleam-rule"
-        aria-hidden="true"
-        style={{ margin: "1.75rem 0 2.25rem" }}
-      />
-
+    <article className="styx-docs-article">
+      <Eyebrow n={n} group={group} />
+      <h1 className="styx-docs-title">{title}</h1>
       <section id={`${tech.id}-overview`}>
-        <p className="styx-lede">{description}</p>
+        <p className="styx-docs-lede">{description}</p>
       </section>
 
-      <section id={`${tech.id}-features`} style={{ marginTop: "3.25rem" }}>
-        <h2 className="styx-index">{t("docs.keyFeatures")}</h2>
-        <ul
-          className="m-0 flex list-none flex-col gap-2.5 p-0"
-          style={{ marginTop: "1.35rem" }}
-        >
+      <section id={`${tech.id}-features`}>
+        <h2 className="styx-docs-heading">{t("docs.keyFeatures")}</h2>
+        <ul className="styx-points styx-docs-points">
           {details.map((detail, i) => (
-            <li
-              key={i}
-              className="flex"
-              style={{
-                color: "var(--styx-muted)",
-                fontSize: "0.9375rem",
-                lineHeight: 1.65,
-              }}
-            >
-              <span className="styx-check" aria-hidden="true">
-                &#10003;
-              </span>
-              <span className="min-w-0" style={{ overflowWrap: "anywhere" }}>
-                {detail}
-              </span>
-            </li>
+            <li key={i}>{detail}</li>
           ))}
         </ul>
       </section>
 
       {tech.codeExample && (
-        <section id={`${tech.id}-code`} style={{ marginTop: "3.25rem" }}>
-          <h2 className="styx-index">{t("docs.codeExample")}</h2>
-          <div style={{ marginTop: "1.35rem" }}>
-            {/* The <pre> inside `#<id>-code` is load-bearing: the docs test suite
-                reads every sample through `#<id>-code pre`. */}
-            <Reveal className="styx-code-panel styx-reveal">
-              <div className="styx-code-head">
-                <span>{tech.id}</span>
-                <span>{t(tech.statusKey ?? "docs.footerDevnet")}</span>
-              </div>
-              <pre
-                className="styx-code"
-                style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}
-              >
-                {tech.codeExample}
-              </pre>
-            </Reveal>
-          </div>
+        <section id={`${tech.id}-code`}>
+          <h2 className="styx-docs-heading">{t("docs.codeExample")}</h2>
+          <CodeSample id={tech.id} code={tech.codeExample} badge={t(tech.statusKey ?? "docs.footerDevnet")} />
         </section>
       )}
     </article>
   );
 }
 
-// ── Special (non-technologies) topics ──────────────────────────
-function ArchitectureTopic({ t }: { t: (k: string) => string }) {
+function ArchitectureTopic({ t, n, group }: { t: T; n: number; group: string }) {
+  const stats = [
+    { label: t("docs.statCircuits"), value: STARK_CIRCUIT_COUNT, source: t("docs.statCircuitsSource") },
+    { label: t("docs.statProver"), value: SHIPPED_PROVER_CIRCUITS, source: t("docs.statProverSource") },
+    { label: t("docs.statPrograms"), value: LIVE_PROGRAM_COUNT, source: t("docs.statProgramsSource") },
+    { label: t("docs.statSdks"), value: REPO_PACKAGE_COUNT, source: t("docs.statSdksSource") },
+  ];
   return (
-    <article>
-      <h1
-        className="styx-h1"
-        style={{
-          margin: 0,
-          fontSize: "clamp(2.4rem, 5vw, 3.6rem)",
-          maxWidth: "22ch",
-        }}
-      >
-        {t("docs.heroTitle1")}{" "}
-        {/* The page's single gleam. One word, one motion signature. */}
-        <span className="styx-gleam">{t("docs.heroTitle2")}</span>
+    <article className="styx-docs-article">
+      <Eyebrow n={n} group={group} />
+      <h1 className="styx-docs-title">
+        {t("docs.heroTitle1")} {t("docs.heroTitle2")}
       </h1>
-      <div className="styx-hero-rule" aria-hidden="true" />
-      <p className="styx-lede">{t("docs.heroSubtitle")}</p>
+      <p className="styx-docs-lede">{t("docs.heroSubtitle")}</p>
 
-      {/* The one amber note on the page, and the one thing a reader of these
-          pages must not miss. Several sections below are translated copy this
-          port cannot edit (i18n/* is not ours) and a few of them still read as
-          if the deposit-to-withdrawal link were hidden. It is not.
+      {/* The one thing a reader of these pages must not miss, first: devnet,
+          no external audit, and what the pool does and does not cover. Every
+          word is a dictionary key, so French readers get it in French. */}
+      <Admission title={t("docs.footerDevnet")}>
+        <p>{t("docs.footerDisclaimer")}</p>
+        <p>{t("docs.sections.denominatedPools.desc")}</p>
+      </Admission>
 
-          Built out of keys that already exist in en.ts and fr.ts, never out of
-          literals: the first draft of this box was hardcoded English, which
-          silently served French readers an English admission, i.e. it dropped
-          the honesty note for exactly the audience that cannot check the code.
-          Adding keys is not an option here (i18n/ is off limits to this pass),
-          so the box says what the catalogue can already say in both locales:
-          devnet only, unaudited, and the deposit-to-withdrawal link is open. */}
-      <div className="styx-admission" style={{ marginTop: "2.5rem" }}>
-        <p className="styx-admission-title">{t("docs.footerDevnet")}</p>
-        <p className="styx-admission-body">{t("docs.footerDisclaimer")}</p>
-        <p className="styx-admission-body" style={{ marginTop: "0.6rem" }}>
-          {t("docs.sections.denominatedPools.desc")}
-        </p>
+      {/* Every figure with where it is read from; see the constants above. */}
+      <dl className="styx-docs-stats">
+        {stats.map((s) => (
+          <div key={s.label}>
+            <dt className="styx-overline">{s.label}</dt>
+            <dd className="styx-docs-stat-value">{s.value}</dd>
+            <dd className="styx-docs-stat-source">{s.source}</dd>
+          </div>
+        ))}
+      </dl>
+
+      <section id="architecture-diagram">
+        <h2 className="styx-docs-heading">{t("docs.archSectionTitle")}</h2>
+        <ArchitectureDiagram t={t} />
+      </section>
+    </article>
+  );
+}
+
+function SecurityTopic({ t, n, group }: { t: T; n: number; group: string }) {
+  // 'threatPatterns' and 'threatBalance' stay out: they were written when
+  // every withdrawal republished its deposit's commitment, which a web
+  // withdrawal no longer does. The three unlinkability absolutes removed on
+  // 2026-08-04 stay removed. What the threat card lists now, each a concession
+  // (hollow mark): what an observer still pairs, what the amounts reveal,
+  // what the issuer knows, the forgery floor and the audit status (claims
+  // survey F39 and F42).
+  const threats = ["threatObservers", "threatAmounts", "threatIssuer", "threatForgery", "threatAudit"];
+  // 'guaranteeMpc' removed 2026-07-27: it published "MPC threshold: 1-of-N honest
+  // node via Arcium Cerberus protocol" as a SECURITY GUARANTEE. Arcium was removed
+  // from the protocol (privacy-sdk 1.0.2 dropped the mpc module), so nothing
+  // delivered that guarantee. Do not reinstate without a deployed MPC path.
+  // Filled mark: what holds; hollow: what does not.
+  const guarantees: { key: string; holds: boolean }[] = [
+    { key: "guaranteeSound", holds: true },
+    { key: "guaranteeComplete", holds: true },
+    { key: "guaranteeZk", holds: false },
+    { key: "guaranteeNoDouble", holds: false },
+  ];
+  const harden = [
+    ["hardenSpendingKey", "hardenPin", "hardenLockout"],
+    ["hardenSecureStore", "hardenClipboard", "hardenBlur"],
+    ["hardenBackup", "hardenBiometric", "hardenLockScreen"],
+  ];
+  return (
+    <article className="styx-docs-article">
+      <Eyebrow n={n} group={group} />
+      <h1 className="styx-docs-title">{t("docs.securityTitle")}</h1>
+
+      <Admission title={`${t("docs.footerBeta")} · ${t("docs.footerDevnet")}`}>
+        <p>{t("docs.footerDisclaimer")}</p>
+      </Admission>
+
+      <div id="security-model" className="styx-docs-cards">
+        <section className="styx-docs-card">
+          <h2 className="styx-overline">{t("docs.threatModel")}</h2>
+          <ul className="styx-points styx-points-hollow styx-docs-points">
+            {threats.map((k) => (
+              <li key={k}>{t(`docs.${k}`)}</li>
+            ))}
+          </ul>
+        </section>
+        <section className="styx-docs-card">
+          <h2 className="styx-overline">{t("docs.guarantees")}</h2>
+          <ul className="styx-points styx-docs-points">
+            {guarantees.map(({ key, holds }) => (
+              <li key={key} data-mark={holds ? undefined : "hollow"}>
+                {t(`docs.${key}`)}
+              </li>
+            ))}
+          </ul>
+        </section>
       </div>
 
-      {/* Every number here is counted from the tree, not carried over from an
-          older revision:
-            8  = circuit ids the on-chain verifier accepts (0..7; 8+ returns
-                 UnsupportedCircuit), one AIR module each in stark/src/air/.
-                 Was "10 ZK Circuits", a mixed count of STARKs plus the three
-                 legacy Groth16 artifacts still sitting in the Android assets.
-            4  = programs live on devnet and on the product path (verifier,
-                 shielded pool, registry, relayer), checked by getAccountInfo
-                 on 2026-09-14. Was 14, the Cargo member count, which counted
-                 crates with no account behind them and four programs closed
-                 on 2026-09-13.
-            11 = @protocol-01 packages resolving on npm (npm view, 2026-09-14).
-                 The repo holds 16, of which pay-core is private and 4 are
-                 unpublished.
-            21 = topics rendered by this page (the `technologies` array).
-                 Was 14, i.e. the count before seven modules were added. */}
-      <div className="styx-grid styx-grid-4" style={{ marginTop: "2.5rem" }}>
-        <Reveal className="styx-card styx-reveal">
-          <p className="styx-card-label">{t("docs.statCircuits")}</p>
-          <p className="styx-card-value">{STARK_CIRCUIT_COUNT}</p>
-        </Reveal>
-        <Reveal className="styx-card styx-reveal" delay={80}>
-          <p className="styx-card-label">{t("docs.statPrograms")}</p>
-          <p className="styx-card-value">{LIVE_PROGRAM_COUNT}</p>
-        </Reveal>
-        <Reveal className="styx-card styx-reveal" delay={160}>
-          <p className="styx-card-label">{t("docs.statSdks")}</p>
-          <p className="styx-card-value">11</p>
-        </Reveal>
-        <Reveal className="styx-card styx-reveal" delay={240}>
-          <p className="styx-card-label">{t("docs.statModules")}</p>
-          <p className="styx-card-value">{technologies.length}</p>
-        </Reveal>
-      </div>
-
-      <section id="architecture-diagram" style={{ marginTop: "3.5rem" }}>
-        <h2 className="styx-index">{t("docs.archSectionTitle")}</h2>
-        <div style={{ marginTop: "1.35rem" }}>
-          <Reveal className="styx-reveal">
-            <ArchitectureDiagram t={t} />
-          </Reveal>
+      <section id="security-hardening" className="styx-ink styx-docs-panel">
+        <h2 className="styx-overline">{t("docs.securityHardening")}</h2>
+        <div className="styx-docs-panel-groups">
+          {harden.map((col, ci) => (
+            <ul key={ci} className="styx-points styx-docs-points">
+              {col.map((k) => (
+                <li key={k}>{t(`docs.${k}`)}</li>
+              ))}
+            </ul>
+          ))}
         </div>
       </section>
     </article>
   );
 }
 
-function SecurityTopic({ t }: { t: (k: string) => string }) {
-  // 'threatObservers', 'threatPatterns' and 'threatBalance' removed 2026-08-04.
-  //
-  // They published, as the security model, three absolutes the protocol is
-  // measured NOT to deliver today:
-  //   · "Blockchain observers cannot link senders and recipients" — a v3 pool
-  //     withdrawal republishes the note commitment its deposit published, so the
-  //     two are publicly matchable. Confirmed on devnet: leaf 16, commitment
-  //     8901821612542787864, present in both the deposit and the withdrawal
-  //     transaction. Circuit 7 (devnet, 2026-08-25) publishes no commitment, and
-  //     on 2026-09-01 P11 measured a buyer wallet absent from every reachable
-  //     transaction — on one spend, against one probe suite. The fee payer is
-  //     still one hop from its funder (P6, structural), so the absolute stays
-  //     retracted. On the stealth path the sender is not hidden at all — the
-  //     wallet signs and pays the transfer.
-  //   · "Spending patterns cannot be analyzed" and "Balance tracking is
-  //     impossible for third parties" — both follow from the same link. With
-  //     deposits and withdrawals matchable and pool denominations public, a
-  //     third party can reconstruct exactly that.
-  //
-  // Same treatment as 'guaranteeMpc' below: the claim is deleted from what the
-  // page renders rather than softened, because the honest replacement wording
-  // has to be added to i18n/en.ts + fr.ts (which this pass does not own) and
-  // shipping a vaguer version of a false claim is still shipping it. The site
-  // ships two locales since ja.ts was removed on 2026-08-11, so there is no
-  // third catalogue to keep in step.
-  // Reinstate only alongside a measured anonymity set greater than 1.
-  const threats = ['threatAmounts'];
-  // 'guaranteeMpc' removed 2026-07-27: it published "MPC threshold: 1-of-N honest
-  // node via Arcium Cerberus protocol" as a SECURITY GUARANTEE. Arcium was removed
-  // from the protocol (privacy-sdk 1.0.2 dropped the mpc module), so nothing
-  // delivered that guarantee. Do not reinstate without a deployed MPC path.
-  const guarantees = ['guaranteeSound', 'guaranteeComplete', 'guaranteeZk', 'guaranteeNoDouble'];
-  const harden = [
-    ['hardenSpendingKey', 'hardenPin', 'hardenLockout'],
-    ['hardenSecureStore', 'hardenClipboard', 'hardenBlur'],
-    ['hardenBackup', 'hardenBiometric', 'hardenLockScreen'],
-  ];
-  return (
-    <article>
-      <h1
-        className="styx-h1"
-        style={{
-          margin: 0,
-          fontSize: "clamp(2rem, 4.2vw, 3.1rem)",
-          maxWidth: "26ch",
-        }}
-      >
-        {t("docs.securityTitle")}
-      </h1>
-      <div
-        className="styx-gleam-rule"
-        aria-hidden="true"
-        style={{ margin: "1.75rem 0 2.25rem" }}
-      />
-
-      {/* The four guarantees below are translated copy this port cannot edit,
-          and they are absolutes about a verifier nobody has audited. Amber
-          instead of a rewrite, since rewriting would mean editing i18n/*.
-
-          Same rule as the admission on the architecture topic: existing keys
-          only. A hardcoded English paragraph here would have left French readers
-          with four unqualified absolutes and no caveat at all. */}
-      <div className="styx-admission">
-        <p className="styx-admission-title">
-          {t("docs.footerBeta")} &middot; {t("docs.footerDevnet")}
-        </p>
-        <p className="styx-admission-body">{t("docs.footerDisclaimer")}</p>
-      </div>
-
-      <div
-        id="security-model"
-        className="styx-grid styx-grid-2"
-        style={{ marginTop: "2.5rem" }}
-      >
-        <div className="styx-card">
-          <h2 className="styx-index">{t("docs.threatModel")}</h2>
-          <ul
-            className="m-0 flex list-none flex-col gap-2.5 p-0"
-            style={{ marginTop: "1.35rem" }}
-          >
-            {threats.map((k) => (
-              <li
-                key={k}
-                className="flex"
-                style={{
-                  color: "var(--styx-muted)",
-                  fontSize: "0.9375rem",
-                  lineHeight: 1.65,
-                }}
-              >
-                <span
-                  aria-hidden="true"
-                  style={{
-                    flex: "none",
-                    marginRight: "0.6rem",
-                    fontFamily: "var(--styx-mono)",
-                    color: "var(--styx-faint)",
-                  }}
-                >
-                  &middot;
-                </span>
-                <span className="min-w-0">{t(`docs.${k}`)}</span>
-              </li>
-            ))}
-          </ul>
-        </div>
-        <div className="styx-card">
-          <h2 className="styx-index">{t("docs.guarantees")}</h2>
-          <ul
-            className="m-0 flex list-none flex-col gap-2.5 p-0"
-            style={{ marginTop: "1.35rem" }}
-          >
-            {guarantees.map((k) => (
-              <li
-                key={k}
-                className="flex"
-                style={{
-                  color: "var(--styx-muted)",
-                  fontSize: "0.9375rem",
-                  lineHeight: 1.65,
-                }}
-              >
-                <span className="styx-check" aria-hidden="true">
-                  &#10003;
-                </span>
-                <span className="min-w-0">{t(`docs.${k}`)}</span>
-              </li>
-            ))}
-          </ul>
-        </div>
-      </div>
-
-      <div id="security-hardening" className="styx-panel" style={{ marginTop: "2.5rem" }}>
-        <div className="styx-panel-head">
-          <h2 className="styx-index">{t("docs.securityHardening")}</h2>
-        </div>
-        <div className="styx-panel-body">
-          <div className="grid gap-6 md:grid-cols-3">
-            {harden.map((col, ci) => (
-              <ul key={ci} className="m-0 flex list-none flex-col gap-2.5 p-0">
-                {col.map((k) => (
-                  <li
-                    key={k}
-                    className="flex"
-                    style={{
-                      color: "var(--styx-muted)",
-                      fontSize: "0.875rem",
-                      lineHeight: 1.6,
-                    }}
-                  >
-                    <span className="styx-check" aria-hidden="true">
-                      &#10003;
-                    </span>
-                    <span className="min-w-0">{t(`docs.${k}`)}</span>
-                  </li>
-                ))}
-              </ul>
-            ))}
-          </div>
-        </div>
-      </div>
-    </article>
-  );
-}
-
-// Resolve which component renders a given topic id.
-function TopicContent({ id, t }: { id: string; t: (k: string) => string }) {
-  if (id === 'architecture') return <ArchitectureTopic t={t} />;
-  if (id === 'security') return <SecurityTopic t={t} />;
+function TopicContent({ id, t, n, group }: { id: string; t: T; n: number; group: string }) {
+  if (id === "architecture") return <ArchitectureTopic t={t} n={n} group={group} />;
+  if (id === "security") return <SecurityTopic t={t} n={n} group={group} />;
   const tech = technologies.find((x) => x.id === id);
-  return tech ? <TechTopic tech={tech} t={t} /> : null;
+  return tech ? <TechTopic tech={tech} t={t} n={n} group={group} /> : null;
 }
 
-// The sidebar + content-switcher + on-this-page shell.
-function DocsBody({ t }: { t: (k: string) => string }) {
+/** Everything a chapter shows after its title, for the search. */
+function chapterPassages(id: string, t: T): string[] {
+  if (id === "architecture") {
+    return [
+      t("docs.heroSubtitle"),
+      t("docs.footerDisclaimer"),
+      t("docs.sections.denominatedPools.desc"),
+      t("docs.archSectionTitle"),
+      ...docsArchLayers.flatMap((layer) => [
+        t(layer.nameKey),
+        ...layer.nodes.flatMap((node) => [t(node.labelKey), t(node.subKey)]),
+      ]),
+    ];
+  }
+  if (id === "security") {
+    return [
+      t("docs.footerDisclaimer"),
+      ...["threatObservers", "threatAmounts", "threatIssuer", "threatForgery", "threatAudit"].map((k) => t(`docs.${k}`)),
+      ...["guaranteeSound", "guaranteeComplete", "guaranteeZk", "guaranteeNoDouble"].map((k) => t(`docs.${k}`)),
+    ];
+  }
+  const tech = technologies.find((x) => x.id === id);
+  if (!tech) return [];
+  return [
+    t(`docs.sections.${tech.i18nKey}.desc`),
+    ...Array.from({ length: tech.detailCount }, (_, i) => t(`docs.sections.${tech.i18nKey}.detail${i + 1}`)),
+    tech.codeExample ?? "",
+  ];
+}
+
+function DocsBody({ t }: { t: T }) {
   const [activeId, setActiveId] = useState<string>(TOPIC_ORDER[0]);
   const [navOpen, setNavOpen] = useState(false);
   const [searchOpen, setSearchOpen] = useState(false);
@@ -1038,48 +926,65 @@ function DocsBody({ t }: { t: (k: string) => string }) {
     return tech ? t(`docs.sections.${tech.i18nKey}.title`) : id;
   };
 
+  const groupOf = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const g of NAV_GROUPS) for (const id of g.ids) map.set(id, t(g.labelKey));
+    return map;
+  }, [t]);
+
   const groups: ResolvedGroup[] = useMemo(
     () =>
       NAV_GROUPS.map((g) => ({
         label: t(g.labelKey),
-        items: g.ids.map((id) => ({ id, title: titleFor(id) })),
+        items: g.ids.map((id) => ({
+          id,
+          title: titleFor(id),
+          status: technologies.find((x) => x.id === id)?.status,
+        })),
       })),
-    // eslint-disable-next-line react-hooks/exhaustive-deps
     [t],
   );
 
   const searchItems: SearchItem[] = useMemo(
     () =>
       NAV_GROUPS.flatMap((g) =>
-        g.ids.map((id) => ({ id, title: titleFor(id), group: t(g.labelKey) })),
+        g.ids.map((id) => ({ id, title: titleFor(id), group: t(g.labelKey), passages: chapterPassages(id, t) })),
       ),
-    // eslint-disable-next-line react-hooks/exhaustive-deps
     [t],
   );
 
-  // Open the topic referenced by the URL hash on first load (deep-links).
+  // Open the topic the URL hash names: on first load (a deep link), and when
+  // the hash changes afterwards (a link to #<topic> followed on the page, or
+  // the browser's back button over two hashes).
   useEffect(() => {
-    const h = window.location.hash.replace('#', '');
-    if (h && TOPIC_ORDER.includes(h)) setActiveId(h);
+    const open = () => {
+      const h = window.location.hash.replace("#", "");
+      if (h && TOPIC_ORDER.includes(h)) setActiveId(h);
+    };
+    open();
+    window.addEventListener("hashchange", open);
+    return () => window.removeEventListener("hashchange", open);
   }, []);
 
-  // Ctrl/Cmd+K toggles search.
+  // Ctrl/Cmd+K toggles search; the browser takes it for its own search box
+  // unless the page claims it first.
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
         e.preventDefault();
         setSearchOpen((o) => !o);
       }
     };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
   }, []);
 
   const go = (id: string) => {
     setActiveId(id);
-    if (typeof window !== 'undefined') {
-      window.history.replaceState(null, '', `#${id}`);
-      window.scrollTo({ top: 0, behavior: 'smooth' });
+    setNavOpen(false);
+    if (typeof window !== "undefined") {
+      window.history.replaceState(null, "", `#${id}`);
+      window.scrollTo({ top: 0, behavior: "smooth" });
     }
   };
 
@@ -1087,168 +992,57 @@ function DocsBody({ t }: { t: (k: string) => string }) {
   const prevId = idx > 0 ? TOPIC_ORDER[idx - 1] : null;
   const nextId = idx >= 0 && idx < TOPIC_ORDER.length - 1 ? TOPIC_ORDER[idx + 1] : null;
 
-  const toc: TocItem[] = (() => {
-    if (activeId === 'security') {
-      return [
-        { href: '#security-model', label: t('docs.threatModel') },
-        { href: '#security-hardening', label: t('docs.securityHardening') },
-      ];
-    }
-    const tech = technologies.find((x) => x.id === activeId);
-    if (tech) {
-      const items: TocItem[] = [
-        { href: `#${tech.id}-overview`, label: t('docs.overview') },
-        { href: `#${tech.id}-features`, label: t('docs.keyFeatures') },
-      ];
-      if (tech.codeExample) items.push({ href: `#${tech.id}-code`, label: t('docs.codeExample') });
-      return items;
-    }
-    return [];
-  })();
-
-  // No pt-24 here: StyxShell reserves the fixed bar's 4rem on `.styx`
-  // (`.styx-has-chrome`), and `.styx [id]` carries scroll-margin-top so anchors
-  // do not land underneath it either.
   return (
-    <div
-      className="styx-container"
-      style={{
-        paddingTop: "clamp(2.5rem, 5vw, 4rem)",
-        paddingBottom: "clamp(3rem, 6vw, 5rem)",
-      }}
-    >
-      {/* Mobile controls */}
-      <div className="mb-8 flex items-center justify-between lg:hidden">
-        <button
-          type="button"
-          onClick={() => setNavOpen(true)}
-          className="styx-btn-ghost"
-          style={{ padding: "0.55rem 0.95rem" }}
-        >
-          <Menu size={14} aria-hidden="true" />
-          {t('docs.menu')}
-        </button>
-        <button
-          type="button"
-          onClick={() => setSearchOpen(true)}
-          className="styx-btn-ghost"
-          style={{ padding: "0.55rem" }}
-          aria-label={t('docs.searchPlaceholder')}
-        >
-          <Search size={14} aria-hidden="true" />
-        </button>
+    <div className="styx-docs" data-waves-scope="">
+      {/* The side bands of the calm river down the top of the page (pattern 3, founder 2026-09-30): the zone is
+          the first screen, the words are the columns below, and on a phone the band goes under the chapter title. */}
+      <div className="styx-docs-waves" data-waves="sides">
+        <MastWaves pattern="sides" under=".styx-docs-title" />
       </div>
-
-      <div className="flex gap-8 xl:gap-10">
+      <div className="styx-docs-body" data-waves-text="lines">
         <DocsRail
           groups={groups}
           activeId={activeId}
           onSelect={go}
           open={navOpen}
-          onClose={() => setNavOpen(false)}
+          onToggle={() => setNavOpen((o) => !o)}
           onOpenSearch={() => setSearchOpen(true)}
-          searchLabel={t('docs.searchPlaceholder')}
-          searchHint={t('docs.searchHint')}
+          searchLabel={t("docs.searchPlaceholder")}
+          searchHint={t("docs.searchHint")}
+          menuLabel={t("docs.menu")}
+          closeLabel={t("docs.close")}
+          navLabel={t("docs.navLabel")}
+          legend={t("docs.statusLegend")}
         />
 
-        <main className="min-w-0 flex-1 pb-10">
-          {/* The topic's place in TOPIC_ORDER, as the marginal numeral. Decorative
-              and aria-hidden: the rail, the pager and the h1 already say where
-              the reader is, and a bare number read aloud says nothing. */}
-          {idx >= 0 && (
-            <span className="styx-numeral" aria-hidden="true">
-              {String(idx + 1).padStart(2, '0')}
-            </span>
-          )}
-          <TopicContent id={activeId} t={t} />
+        <div className="styx-docs-main">
+          <TopicContent id={activeId} t={t} n={idx + 1} group={groupOf.get(activeId) ?? ""} />
 
-          {/* Prev / Next pager. Buttons, not links: navigation here is a state
-              change plus a history.replaceState hash rewrite. Their accessible
-              names stay "Previous <title>" / "Next <title>" so an exact-name
-              query for a topic title can only reach the rail. */}
-          <div style={{ marginTop: "4rem" }}>
-            <div className="styx-gleam-rule" aria-hidden="true" />
-            <div
-              className="flex items-start justify-between gap-4"
-              style={{ marginTop: "1.75rem" }}
-            >
-              {prevId ? (
-                <button
-                  type="button"
-                  onClick={() => go(prevId)}
-                  className="styx-btn-ghost styx-sweep"
-                  style={{ padding: "0.85rem 1.25rem", textAlign: "left" }}
-                >
-                  <ChevronLeft
-                    size={14}
-                    aria-hidden="true"
-                    style={{ flex: "none", color: "var(--styx-faint)" }}
-                  />
-                  <span style={{ display: "block" }}>
-                    <span
-                      className="styx-card-label"
-                      style={{ display: "block", margin: 0 }}
-                    >
-                      {t('docs.previous')}
-                    </span>
-                    <span
-                      style={{
-                        display: "block",
-                        fontFamily: "var(--styx-sans)",
-                        fontSize: "0.875rem",
-                        letterSpacing: "normal",
-                        textTransform: "none",
-                        color: "var(--styx-paper)",
-                      }}
-                    >
-                      {titleFor(prevId)}
-                    </span>
-                  </span>
-                </button>
-              ) : (
-                <span />
-              )}
-              {nextId ? (
-                <button
-                  type="button"
-                  onClick={() => go(nextId)}
-                  className="styx-btn-ghost styx-sweep ml-auto"
-                  style={{ padding: "0.85rem 1.25rem", textAlign: "right" }}
-                >
-                  <span style={{ display: "block" }}>
-                    <span
-                      className="styx-card-label"
-                      style={{ display: "block", margin: 0 }}
-                    >
-                      {t('docs.next')}
-                    </span>
-                    <span
-                      style={{
-                        display: "block",
-                        fontFamily: "var(--styx-sans)",
-                        fontSize: "0.875rem",
-                        letterSpacing: "normal",
-                        textTransform: "none",
-                        color: "var(--styx-paper)",
-                      }}
-                    >
-                      {titleFor(nextId)}
-                    </span>
-                  </span>
-                  <ChevronRight
-                    size={14}
-                    aria-hidden="true"
-                    style={{ flex: "none", color: "var(--styx-faint)" }}
-                  />
-                </button>
-              ) : (
-                <span />
-              )}
-            </div>
-          </div>
-        </main>
+          {/* The chapters either side, as ink cards. Buttons, not links:
+              navigation is a state change plus a hash rewrite. Their accessible
+              names stay "Previous <title>" / "Next <title>", so an exact-name
+              query for a chapter title can only reach the rail. */}
+          <nav className="styx-docs-pager" aria-label={t("docs.pagerLabel")}>
+            {prevId ? (
+              <button type="button" onClick={() => go(prevId)} className="styx-docs-pager-card">
+                <span className="styx-overline">{t("docs.previous")}</span>
+                <span className="styx-docs-pager-title">{titleFor(prevId)}</span>
+              </button>
+            ) : null}
+            {nextId ? (
+              <button
+                type="button"
+                onClick={() => go(nextId)}
+                className="styx-docs-pager-card styx-docs-pager-next"
+              >
+                <span className="styx-overline">{t("docs.next")}</span>
+                <span className="styx-docs-pager-title">{titleFor(nextId)}</span>
+              </button>
+            ) : null}
+          </nav>
 
-        <DocsToc items={toc} title={t('docs.onThisPage')} />
+          <DocsPapers t={t} />
+        </div>
       </div>
 
       <DocsPalette
@@ -1256,10 +1050,50 @@ function DocsBody({ t }: { t: (k: string) => string }) {
         onClose={() => setSearchOpen(false)}
         items={searchItems}
         onSelect={go}
-        placeholder={t('docs.searchPlaceholder')}
-        emptyLabel={t('docs.searchEmpty')}
+        placeholder={t("docs.searchPlaceholder")}
+        emptyLabel={t("docs.searchStatusNone")}
+        statusAll={t("docs.searchStatusAll")}
+        statusMove={t("docs.searchStatusMove")}
+        chaptersLabel={t("docs.searchChapters")}
       />
     </div>
+  );
+}
+
+/**
+ * The papers the design is written up in: the white paper first (web page, and
+ * PDF only when the build found one printed from this exact paper), then the
+ * design document, dated by the day it was re-rendered (its PDF metadata and
+ * commit 8a102467), not by a revision month nobody could check (claims survey
+ * F45). FROZEN: /protocol-01-design-document.pdf is the real asset at
+ * apps/web/public/protocol-01-design-document.pdf; the filename keeps
+ * "protocol-01" and the `download` attribute stays.
+ */
+function DocsPapers({ t }: { t: T }) {
+  const whitepaperPdf = useWhitepaperPdfAvailable();
+  return (
+    <section className="styx-docs-papers" aria-labelledby="styx-docs-papers-title">
+      <h2 id="styx-docs-papers-title" className="styx-overline">
+        {t("docs.papersTitle")}
+      </h2>
+      <ul>
+        <li>
+          <a href="/whitepaper">
+            <span className="styx-docs-papers-title">{t("docs.whitepaper")}</span>
+            <span className="styx-docs-papers-note">
+              {t(whitepaperPdf ? "docs.whitepaperMetaPdf" : "docs.whitepaperMeta")}
+            </span>
+          </a>
+        </li>
+        <li>
+          <a href="/protocol-01-design-document.pdf" download>
+            <span className="styx-docs-papers-title">{t("docs.designDoc")}</span>
+            <span className="styx-docs-papers-note">{t("docs.designDocMeta")}</span>
+          </a>
+        </li>
+      </ul>
+      <p className="styx-docs-papers-revision">{t("docs.designDocRevision")}</p>
+    </section>
   );
 }
 
@@ -1268,40 +1102,6 @@ export default function DocsPage() {
   return (
     <StyxShell>
       <DocsBody t={t} />
-
-      {/* Design document download.
-          FROZEN: /protocol-01-design-document.pdf is the real asset at
-          apps/web/public/protocol-01-design-document.pdf. The filename carries
-          "protocol-01" and is not renamed by the rebrand; nor is the `download`
-          attribute dropped. */}
-      <section className="styx-section styx-section-alt">
-        <div className="styx-container styx-center">
-          <a
-            href="/protocol-01-design-document.pdf"
-            download
-            className="styx-btn-ghost styx-sweep"
-          >
-            <FileText size={14} aria-hidden="true" style={{ flex: "none" }} />
-            <span
-              style={{
-                fontFamily: "var(--styx-sans)",
-                fontSize: "0.9375rem",
-                letterSpacing: "normal",
-                textTransform: "none",
-              }}
-            >
-              {t('docs.designDoc')}
-            </span>
-            <span className="styx-card-label" style={{ margin: 0 }}>
-              {t('docs.designDocMeta')}
-            </span>
-            <Download size={13} aria-hidden="true" style={{ flex: "none" }} />
-          </a>
-          <p className="styx-note" style={{ marginTop: "1.1rem" }}>
-            {t('docs.designDocRevision')}
-          </p>
-        </div>
-      </section>
     </StyxShell>
   );
 }

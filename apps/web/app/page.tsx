@@ -1,10 +1,12 @@
 import type { Metadata } from "next";
 import StyxShell from "./_styx/StyxShell";
+import { styxDisplay } from "./_styx/fonts";
 import HomeSimple from "./_home/HomeSimple";
 
 /**
- * / , the landing page. Since 2026-09-12 it is the product itself: one
- * headline, the devnet app, three links (see ./_home/HomeSimple.tsx).
+ * / , the landing page: since 2026-09-29 the scene of the front end Spizz
+ * made for Styx, then the devnet app itself, how it works and three links
+ * (see ./_home/HomeSimple.tsx).
  *
  * This file is a SERVER component on purpose. The old page was "use client"
  * because it needed useT(), and a client component cannot export `metadata`,
@@ -31,11 +33,19 @@ import HomeSimple from "./_home/HomeSimple";
  * Styx-branded file in public/ to point at yet.
  *
  * chrome defaults to true: StyxHeader and StyxFooter are the site chrome, and the
- * footer keeps the discreet /admin/waitlist entrance.
+ * footer keeps the discreet /admin/waitlist entrance. `overlay` lets the header
+ * rest clear on the landing's veil until the page scrolls. `styxDisplay` is the
+ * serif with its optical-size axis, for the headline only (see fonts.ts).
+ *
+ * [2026-09-29] The description names what the landing now says in words: 1 SOL
+ * notes, proofs checked on-chain, and the deployment's knowledge of the older
+ * note it hands out (the claims survey of the redesign, E5). It no longer
+ * names ML-KEM: a description that does must also say the keys come from the
+ * Ed25519 wallet key (F65), and a link preview has no room for both.
  */
 
 const DESCRIPTION =
-  "Private payments on Solana. A shielded pool, hash-based STARK proofs over Poseidon and Merkle trees, and hybrid X25519 + ML-KEM-768 stealth addresses. Running on devnet. Not audited, and no mainnet deployment.";
+  "Private payments on Solana. 1 SOL notes in a shielded pool, hash-based STARK proofs checked on-chain, and a deployment that knows the older note it hands you. Devnet only, test SOL, not externally audited, no mainnet deployment.";
 
 export const metadata: Metadata = {
   title: "Styx Protocol: private payments on Solana",
@@ -55,7 +65,7 @@ export const metadata: Metadata = {
 
 export default function Home() {
   return (
-    <StyxShell>
+    <StyxShell overlay className={styxDisplay.variable}>
       <HomeSimple />
     </StyxShell>
   );

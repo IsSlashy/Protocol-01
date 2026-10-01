@@ -101,6 +101,14 @@ async function rpc(method, params, attempt = 0) {
 }
 
 const short = (s) => `${s.slice(0, 6)}…${s.slice(-4)}`;
+/** [2026-09-23] The host only: an RPC URL may carry an API key in its query. */
+const rpcHost = (u) => {
+  try {
+    return new URL(u).host;
+  } catch {
+    return '<unparseable url>';
+  }
+};
 
 /**
  * EVERY signature for an address, oldest LAST, paginated to the end.
@@ -152,14 +160,17 @@ function verdict(ok, label, detail) {
 }
 
 (async () => {
-  say(`\n  deposit-walk — ${RPC}`);
+  say(`\n  deposit-walk — ${rpcHost(RPC)}`);
   say(`  wallet   ${WALLET}`);
   say(`  deposit  ${DEPOSIT}\n`);
 
   // ── D1. The deposit transaction itself ────────────────────────────────────
+  // [2026-09-23] maxSupportedTransactionVersion 1 here and at D3: the current
+  // client sends version-1 transactions, which a cap-0 request is refused
+  // (-32015), and the walk used to die there with exit 2.
   const dep = await rpc('getTransaction', [
     DEPOSIT,
-    { maxSupportedTransactionVersion: 0, commitment: 'confirmed' },
+    { maxSupportedTransactionVersion: 1, commitment: 'confirmed' },
   ]);
   if (!dep) {
     say('  the deposit signature is not on this RPC. Wrong cluster, or pruned.');
@@ -201,7 +212,7 @@ function verdict(ok, label, detail) {
   } else {
     const first = await rpc('getTransaction', [
       oldest.signature,
-      { maxSupportedTransactionVersion: 0, commitment: 'confirmed' },
+      { maxSupportedTransactionVersion: 1, commitment: 'confirmed' },
     ]);
     const fkeys = first?.transaction?.message?.accountKeys ?? [];
     const i = fkeys.indexOf(ephemeral);

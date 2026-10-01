@@ -1,0 +1,87 @@
+/* /waitlist and its three landings: the few pieces only these pages have.
+   Role tokens of app/_styx/styx.css only; the masthead and the chapters are
+   app/_content's. */
+
+/* The title is a full sentence: a little smaller than a one-line title. */
+.cx-mast-title.cx-waitlist-title {
+  max-width: 18ch;
+  font-size: clamp(2.4rem, 5.2vw, 4.6rem);
+}
+
+/* The form panel on the veil's paper: the page's raised sheet, with a solid
+   edge of ink so it reads as a card set on the cover. */
+.cx-waitlist-panel.styx-panel {
+  border-color: var(--styx-fg);
+}
+
+.cx-waitlist-panel .styx-h3 {
+  margin-top: 0;
+}
+
+.cx-waitlist-steps.styx-steps {
+  margin-top: 2rem;
+}
+
+.cx-waitlist-steps .styx-h3 {
+  margin: 0.2rem 0 0.6rem;
+}
+
+.cx-waitlist-evidence {
+  margin: 0.8rem 0 0;
+  font-size: 0.75rem;
+  color: var(--styx-faint);
+  overflow-wrap: anywhere;
+}
+
+/* The record, as a code panel: the type's own names, on the river's black. */
+.cx-waitlist-record-body {
+  padding: 1.1rem 1.5rem 1.4rem;
+}
+
+.cx-waitlist-record-body .styx-h3 {
+  margin: 0 0 0.9rem;
+}
+
+.cx-waitlist-record-body .styx-row {
+  min-width: 0;
+}
+
+.cx-waitlist-record-body .styx-row-value {
+  min-width: 0;
+  white-space: nowrap;
+}
+
+@media (max-width: 639px) {
+  .cx-waitlist-record-body .styx-row {
+    flex-wrap: wrap;
+    gap: 0 0.75rem;
+    line-height: 1.7;
+    padding-block: 0.3rem;
+  }
+
+  .cx-waitlist-record-body .styx-row-leader {
+    display: none;
+  }
+
+  .cx-waitlist-record-body .styx-row-value {
+    text-align: left;
+    white-space: normal;
+  }
+}
+
+/* Band 03's four facts: two by two in the section's right column (auto-fit
+   gave three and left the fourth alone on its row at 1440 px). */
+@media (min-width: 640px) {
+  .cx-facts.cx-waitlist-facts {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+/* The landings (/waitlist/confirmed, /invalid, /removed): the evidence rows. */
+.cx-waitlist-proof {
+  max-width: 34rem;
+}
+
+.cx-waitlist-proof-body {
+  padding: 1.1rem 1.5rem 1.4rem;
+}

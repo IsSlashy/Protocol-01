@@ -20,11 +20,17 @@
  */
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 
-import { resolveOutDir, smallestSampleCount, makePrivateRunDir, prepareSampleFiles, nonEmptyOutRefusal, pidsForProfile } from './guards.mts';
+import {
+  resolveOutDir, smallestSampleCount, makePrivateRunDir, prepareSampleFiles, nonEmptyOutRefusal, pidsForProfile,
+  classifyFailure, failureWhyNot, machineHealthVerdict, extraPublishabilityReasons, procdumpCommand,
+  HEALTH_MIN_FREE_PHYS_BYTES, HEALTH_MIN_COMMIT_FREE_BYTES,
+} from './guards.mts';
+import type { MachineHealth } from './guards.mts';
 
 const W = path.win32;
 const base = { root: 'D:\\Protocol-01', date: '2026-09-22', tmpDir: 'C:\\Users\\A\\AppData\\Local\\Temp', minN: 30, pathApi: W };
@@ -164,4 +170,151 @@ test('the leftover Chrome processes of this run are found by their profile, and 
     { pid: 15, commandLine: null },
   ];
   assert.deepEqual(pidsForProfile(procs, profile), [11, 12]);
+});
+
+// ---------------------------------------------------------------------------
+// Failed samples (deposit run run-20260923T051434Z, 2026-09-23): sample 14 died
+// with the vitest fork IPC channel closed, sample 15 with exit 0xC0000005 in
+// the middle of the chunk upload. Every failed sample is classified, stays
+// failed and uncounted: no retry, no top-up.
+
+const FIX = path.join(path.dirname(fileURLToPath(import.meta.url)), 'fixtures', 'guards');
+const fixture = (f: string) => readFileSync(path.join(FIX, f), 'utf8');
+
+test('deposit-14 (vitest fork IPC channel closed, exit 1) is a worker_crashed sample', () => {
+  const log = fixture('deposit-14.tail.txt');
+  assert.match(log, /ERR_IPC_CHANNEL_CLOSED/);
+  assert.deepEqual(classifyFailure(1, log), { failure_class: 'worker_crashed', exit_hex: null });
+});
+
+test('deposit-15 (exit 3221225477 mid-upload) is a native_crash 0xC0000005', () => {
+  const log = fixture('deposit-15.tail.txt');
+  assert.doesNotMatch(log, /Test Files/);
+  assert.deepEqual(classifyFailure(3221225477, log), { failure_class: 'native_crash', exit_hex: '0xC0000005' });
+});
+
+test('a negative NTSTATUS exit code (-1073741819) normalises to native_crash 0xC0000005', () => {
+  assert.deepEqual(classifyFailure(-1073741819, ''), { failure_class: 'native_crash', exit_hex: '0xC0000005' });
+  assert.deepEqual(classifyFailure(0xC0000409, 'Error: Channel closed'), { failure_class: 'native_crash', exit_hex: '0xC0000409' });
+  assert.deepEqual(classifyFailure(0xC00000FD, ''), { failure_class: 'native_crash', exit_hex: '0xC00000FD' });
+});
+
+test('a vitest assertion failure with exit 1 is test_failed; so is exit null with a clean log', () => {
+  assert.deepEqual(classifyFailure(1, fixture('vitest-assertion.tail.txt')), { failure_class: 'test_failed', exit_hex: null });
+  assert.deepEqual(classifyFailure(null, ' RUN  v3.2.4\n Test Files  1 passed (1)\n'), { failure_class: 'test_failed', exit_hex: null });
+});
+
+test('the other worker-crash signatures are recognised', () => {
+  assert.equal(classifyFailure(1, 'Error: Channel closed').failure_class, 'worker_crashed');
+  assert.equal(classifyFailure(1, 'Error: Worker exited unexpectedly').failure_class, 'worker_crashed');
+});
+
+test("why_not names the failure classes of this morning's deposit run", () => {
+  const failed = [
+    classifyFailure(1, fixture('deposit-14.tail.txt')),
+    classifyFailure(3221225477, fixture('deposit-15.tail.txt')),
+  ];
+  assert.equal(failureWhyNot(28, 30, failed), 'n = 28 < 30: 1 worker_crashed, 1 native_crash (0xC0000005)');
+  assert.equal(failureWhyNot(28, 30, [...failed].reverse()), 'n = 28 < 30: 1 worker_crashed, 1 native_crash (0xC0000005)');
+  assert.equal(failureWhyNot(28, 30, []), 'n = 28 < 30');
+});
+
+test('why_not orders worker_crashed, native_crash, test_failed and lists distinct codes once', () => {
+  const failed = [
+    { failure_class: 'test_failed' as const, exit_hex: null },
+    { failure_class: 'native_crash' as const, exit_hex: '0xC0000409' },
+    { failure_class: 'native_crash' as const, exit_hex: '0xC0000005' },
+    { failure_class: 'native_crash' as const, exit_hex: '0xC0000005' },
+    { failure_class: 'worker_crashed' as const, exit_hex: null },
+  ];
+  assert.equal(failureWhyNot(25, 30, failed), 'n = 25 < 30: 1 worker_crashed, 3 native_crash (0xC0000005, 0xC0000409), 1 test_failed');
+});
+
+const healthy: MachineHealth = {
+  free_phys_bytes: 20e9, commit_free_bytes: 40e9, commit_limit_bytes: 80e9,
+  whea_24h: { id18: 0, id19: 0, id47: 0 }, app_errors_1h: 0,
+};
+
+test('the health thresholds are 8 GB free RAM and 16 GB commit headroom', () => {
+  assert.equal(HEALTH_MIN_FREE_PHYS_BYTES, 8e9);
+  assert.equal(HEALTH_MIN_COMMIT_FREE_BYTES, 16e9);
+});
+
+test('a machine with 4.2 GB free and 12.7 GB commit headroom is refused with 2 reasons', () => {
+  const r = machineHealthVerdict({ ...healthy, free_phys_bytes: 4.2e9, commit_free_bytes: 12.7e9 }, { acceptUnhealthy: false });
+  assert.equal(r.verdict, 'refuse');
+  assert.equal(r.reasons.length, 2, r.reasons.join('; '));
+});
+
+test('a machine with 20 GB free and 40 GB commit headroom and no WHEA event is ok', () => {
+  assert.deepEqual(machineHealthVerdict(healthy, { acceptUnhealthy: false }), { verdict: 'ok', reasons: [] });
+});
+
+test('a failed inventory is a warning, never a silent pass', () => {
+  const r = machineHealthVerdict({
+    free_phys_bytes: null, commit_free_bytes: null, commit_limit_bytes: null, whea_24h: null, app_errors_1h: null, error: 'WMI query failed',
+  }, { acceptUnhealthy: false });
+  assert.equal(r.verdict, 'warn');
+  assert.ok(r.reasons.length >= 1);
+});
+
+test('--accept-unhealthy-machine turns a refusal into ok-flagged and keeps every reason', () => {
+  const bad = { ...healthy, free_phys_bytes: 4.2e9, commit_free_bytes: 12.7e9 };
+  const refused = machineHealthVerdict(bad, { acceptUnhealthy: false });
+  const flagged = machineHealthVerdict(bad, { acceptUnhealthy: true });
+  assert.equal(flagged.verdict, 'ok-flagged');
+  assert.deepEqual(flagged.reasons, refused.reasons);
+  assert.equal(flagged.reasons.length, 2);
+});
+
+test('a WHEA-18 (fatal hardware error) in the last 24 h refuses the machine', () => {
+  const r = machineHealthVerdict({ ...healthy, whea_24h: { id18: 1, id19: 0, id47: 0 } }, { acceptUnhealthy: false });
+  assert.equal(r.verdict, 'refuse');
+  assert.equal(r.reasons.length, 1);
+});
+
+test('WHEA-19/47, application errors and unread values only warn', () => {
+  for (const h of [
+    { ...healthy, whea_24h: { id18: 0, id19: 2, id47: 0 } },
+    { ...healthy, whea_24h: { id18: 0, id19: 0, id47: 1 } },
+    { ...healthy, app_errors_1h: 3 },
+    { ...healthy, whea_24h: null },
+    { ...healthy, commit_limit_bytes: null },
+  ]) {
+    const r = machineHealthVerdict(h, { acceptUnhealthy: false });
+    assert.equal(r.verdict, 'warn', JSON.stringify(h));
+    assert.ok(r.reasons.length >= 1);
+  }
+});
+
+test('the extra publishability reasons are the pinned strings, sorted', () => {
+  assert.deepEqual(extraPublishabilityReasons({ machineInventoryFailed: false, modifiedOnPath: [], changedDuringRun: [] }), []);
+  assert.deepEqual(
+    extraPublishabilityReasons({
+      machineInventoryFailed: true,
+      modifiedOnPath: ['apps/web/lib/privacy/pool/stark.ts'],
+      changedDuringRun: ['packages/stark-prover/dist/wasm-loader.mjs'],
+    }),
+    [
+      'machine inventory failed (WMI, after one retry)',
+      'measured-path file changed during the run: packages/stark-prover/dist/wasm-loader.mjs',
+      'modified tracked file on the measured path: apps/web/lib/privacy/pool/stark.ts',
+    ],
+  );
+});
+
+test('procdump: off returns the command unchanged; on without procdump refuses; on wraps it', () => {
+  const plain = { cmd: 'node.exe', args: ['vitest', 'run', 'x.test.ts'] };
+  const pd = W.join('C:', 'tools', 'procdump.exe');
+  const dumps = W.join('D:', 'private', 'dumps');
+  assert.deepEqual(procdumpCommand({ enabled: false, procdumpPath: pd, dumpDir: dumps, ...plain }), plain);
+  assert.deepEqual(procdumpCommand({ enabled: false, procdumpPath: null, dumpDir: dumps, ...plain }), plain);
+  assert.deepEqual(
+    procdumpCommand({ enabled: true, procdumpPath: null, dumpDir: dumps, ...plain }),
+    { refused: 'procdump not found on PATH: --capture-dumps sends nothing' },
+  );
+  assert.deepEqual(
+    procdumpCommand({ enabled: true, procdumpPath: pd, dumpDir: dumps, ...plain }),
+    { cmd: pd, args: ['-accepteula', '-ma', '-e', '-x', dumps, 'node.exe', 'vitest', 'run', 'x.test.ts'] },
+  );
 });

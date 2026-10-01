@@ -7,7 +7,7 @@
  *   - the claim code, in both lines the purchase harness prints it:
  *       `claim-for-payment -> 200 {"ok":true,"claimCode":"…",…}` (the route's
  *       JSON, cut at 200 characters, so possibly cut inside the code) and
- *       `CLAIM <first 16 characters>...`. A claim code is a bearer credential
+ *       `CLAIM <leading 16 characters>...`. A claim code is a bearer credential
  *       for /api/issue-note (liveNoteInExchange.test.ts:289, 302);
  *   - the `record written to <path>` path and every other path inside the
  *     private directory: the purchase record, and the home directory, whose
@@ -16,7 +16,9 @@
  *     two values a failed leaf assertion compares. A leaf given up next to the
  *     leaf received is a funded-to-issued pair
  *     (apps/web/__tests__/lib/docsNoLeafJoin.test.ts); a leaf next to a spend
- *     signature dates the note;
+ *     signature dates the note. That includes the leaf segment of a worker job
+ *     id (`unshield-v4:<pool>:<leaf>:<payee>`, printed on every withdrawal's
+ *     `route: v4 | job …` line) and of a bare `<pool>:<leaf>` note key;
  *   - any exact value the caller names (the codes read back from the private
  *     record after the run), wherever it appears.
  *
@@ -66,6 +68,17 @@ export function scrubLiveLog(text: string, o: ScrubOptions = {}): string {
   // Leaf numbers: `leaf 117`, `(leaf 117)`, `leaf: 117`, and JSON / object fields.
   out = out.replace(/\bleaf(\s*[:#]?\s*)\d+/gi, 'leaf <omitted>');
   out = out.replace(/\b(leafIndex|gaveUpLeaf|receivedLeaf)((?:\\?["'])?\s*[:=]\s*)\d+/gi, '$1$2"<omitted>"');
+  // Worker job ids embed the leaf (or the shield counter) right after the pool
+  // address: `unshield-v4:<pool>:<leaf>[:<payee>]` (unshieldEphemeral.ts,
+  // poolHandlers.ts), `subscribe-v4:<pool>:<leaf>:<vault>`, `subscribe:<pool>:<leaf>`
+  // (subscribeEphemeral.ts), `shield:<pool>:<counter>`, `contribute:<pool>:<counter>`
+  // (shieldEphemeral.ts). The harnesses print them in `route: v4 | job <id> | …`
+  // and the relayer poll errors print them too. The pool and what follows stay.
+  out = out.replace(/\b((?:un)?shield|subscribe|contribute)(-v\d+)?:([1-9A-HJ-NP-Za-km-z]{32,44}):\d+/g, '$1$2:$3:<omitted>');
+  // A bare note key `<pool>:<leaf>` (PoolPanel.tsx, handoffs.ts, paymentBinding.ts,
+  // the issue-note KV keys). The lookbehind keeps it off the tail of a longer
+  // base58 run, so a full signature followed by `:<digits>` is left alone.
+  out = out.replace(/(?<![1-9A-HJ-NP-Za-km-z])([1-9A-HJ-NP-Za-km-z]{32,44}):\d+/g, '$1:<omitted>');
   // A failed assertion prints both values it compared, and a diff of them.
   out = out.replace(/\bexpected (-?\d+) ((?:not )?to (?:be|equal|strictly equal|deeply equal)) (-?\d+)/gi, 'expected <omitted> $2 <omitted>');
   out = out.replace(/^(\s*[-+] )-?\d+\s*$/gm, '$1<omitted>');

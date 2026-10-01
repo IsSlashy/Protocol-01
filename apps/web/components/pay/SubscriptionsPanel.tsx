@@ -251,7 +251,7 @@ function CopyButton({
         className="btn-secondary inline-flex items-center gap-1.5 px-3 py-1.5 text-xs"
       >
         {copied ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
-        {copied ? "Copied" : label}
+        {copied ? t("pay.subscribe.copied") : label}
       </button>
       {bearer ? (
         <button
@@ -857,7 +857,7 @@ export default function SubscriptionsPanel({
           onClick={() => setSelected(null)}
           className="inline-flex items-center gap-1.5 text-xs text-p01-text-muted hover:text-p01-cyan lg:hidden"
         >
-          <ArrowLeft className="h-3.5 w-3.5" /> All subscriptions
+          <ArrowLeft className="h-3.5 w-3.5" /> {t("pay.subs.backToList")}
         </button>
 
         {/* Who and where it stands */}
@@ -875,7 +875,7 @@ export default function SubscriptionsPanel({
           </div>
 
           {state.kind === "loading" && (
-            <p className="mt-3 text-sm text-p01-text-muted">Reading the vault…</p>
+            <p className="mt-3 text-sm text-p01-text-muted">{t("pay.subs.rowLoading")}</p>
           )}
 
           {state.kind === "error" && (
@@ -999,9 +999,9 @@ export default function SubscriptionsPanel({
                   rel="noreferrer"
                   className="font-mono text-xs text-p01-cyan hover:underline"
                 >
-                  vault {truncate(rec.vaultPDA, 8, 6)} ↗
+                  {t("pay.subs.idVault")} {truncate(rec.vaultPDA, 8, 6)} ↗
                 </a>
-                <CopyButton text={rec.vaultPDA} label="Copy address" />
+                <CopyButton text={rec.vaultPDA} label={t("pay.subs.copyAddress")} />
               </div>
               {rec.openTxSig && (
                 <a
@@ -1010,7 +1010,7 @@ export default function SubscriptionsPanel({
                   rel="noreferrer"
                   className="block font-mono text-xs text-p01-cyan hover:underline"
                 >
-                  opening tx {truncate(rec.openTxSig, 8, 6)} ↗
+                  {t("pay.subs.idOpeningTx")} {truncate(rec.openTxSig, 8, 6)} ↗
                 </a>
               )}
               <button

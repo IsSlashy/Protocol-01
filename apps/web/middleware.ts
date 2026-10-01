@@ -4,8 +4,9 @@ import { NextResponse, type NextRequest } from "next/server";
  * Country detection for locale selection.
  *
  * The site ships two languages: French for visitors in France, Canada and
- * Switzerland, English for everyone else. There is no language switcher; the
- * choice follows the visitor's location.
+ * Switzerland, English for everyone else. The choice follows the visitor's
+ * location until they pick one with the header's EN / FR switch, which the
+ * client stores and prefers (i18n/index.tsx).
  *
  * Why middleware rather than reading the header in the layout: calling
  * `headers()` inside the root layout would opt EVERY page out of static
