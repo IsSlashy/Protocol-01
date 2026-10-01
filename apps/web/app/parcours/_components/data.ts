@@ -3,13 +3,21 @@
  * exactement un endroit à auditer.
  *
  * Règle de la page : aucune valeur n'entre dans ce fichier sans avoir été
- * vérifiée à la source. Les onze programmes vivants ont été revérifiés par
- * `getMultipleAccounts` sur api.devnet.solana.com au slot 482 140 743, le
- * 8 août 2026 : les onze renvoient `executable: true` sous
- * BPFLoaderUpgradeab1e. La page n'en liste que huit, ceux du chemin principal,
- * et le dit là où elle donne le chiffre. Les versions npm ont été lues sur registry.npmjs.org
- * le même jour. La transaction de preuve STARK a été relue par
- * `getTransaction` : slot 481 215 821, `err: null`, 809 812 CU.
+ * vérifiée à la source, et chaque valeur porte sa date.
+ *
+ *  - Relu le 29 septembre 2026 (RECHECKED) : les quatre programmes du chemin
+ *    produit, par `getMultipleAccounts` sur api.devnet.solana.com au slot
+ *    505 697 136, tous exécutables et leurs données de programme présentes ;
+ *    les versions npm, par `npm view` sur registry.npmjs.org (onze paquets
+ *    en ligne) ; le nombre de commits, par `git rev-list --count` au commit
+ *    869de581 (27 septembre 2026).
+ *  - Relu le 8 août 2026 (VERIFIED) : la transaction de preuve STARK, par
+ *    `getTransaction` (slot 481 215 821, `err: null`, 809 812 CU), la
+ *    visibilité des dépôts GitHub, l'état des sites des clients.
+ *
+ * Les autres programmes écrits ont été fermés sur devnet le 13 septembre 2026
+ * (docs/HISTORY.md) ou supprimés du dépôt le 23 septembre 2026 (README.md,
+ * docs/CLAIMS.md K133 et K134).
  *
  * Rien ici n'est sur mainnet. Ce mot n'apparaît sur la page que pour dire
  * qu'il n'y a pas de mainnet.
@@ -34,6 +42,14 @@ export const VERIFIED = {
   rpc: 'api.devnet.solana.com',
   slot: '482 140 743',
   date: '8 août 2026',
+} as const;
+
+/** La relecture du 29 septembre 2026 : programmes, paquets npm, commits. */
+export const RECHECKED = {
+  rpc: 'api.devnet.solana.com',
+  slot: '505 697 136',
+  date: '29 septembre 2026',
+  commit: '869de581',
 } as const;
 
 /* --- dépôts, par section ----------------------------------------------------
@@ -61,7 +77,7 @@ export const REPOS = {
       label: 'programs/',
       href: `${REPO}/tree/master/programs`,
       visibility: 'public' as const,
-      note: 'les 15 programmes Anchor',
+      note: 'les 4 programmes Anchor en service',
     },
   ],
   stark: [
@@ -83,7 +99,7 @@ export const REPOS = {
       label: 'packages/',
       href: `${REPO}/tree/master/packages`,
       visibility: 'public' as const,
-      note: 'les 16 paquets',
+      note: 'les 8 paquets du dépôt',
     },
     {
       label: 'npm @protocol-01',
@@ -155,11 +171,31 @@ export const REPOS = {
 /* --- bandeau d'ouverture ---------------------------------------------------- */
 
 export const STATS = [
-  { value: '1 036', label: 'commits, monorepo principal' },
-  { value: '11', label: 'programmes vivants sur devnet' },
-  { value: '11', label: 'paquets npm publiés' },
-  { value: '809 812', label: 'unités pour une preuve acceptée' },
-  { value: '4', label: 'plateformes clientes livrées' },
+  {
+    value: '1 524',
+    label: 'commits, monorepo principal',
+    source: 'git rev-list --count, commit 869de581, 27 septembre 2026',
+  },
+  {
+    value: '4',
+    label: 'programmes vivants sur devnet',
+    source: 'getMultipleAccounts, slot 505 697 136, 29 septembre 2026',
+  },
+  {
+    value: '11',
+    label: 'paquets npm publiés',
+    source: 'npm view, registry.npmjs.org, 29 septembre 2026',
+  },
+  {
+    value: '809 812',
+    label: 'unités pour une preuve acceptée',
+    source: 'getTransaction, slot 481 215 821, preuve du 4 août 2026',
+  },
+  {
+    value: '4',
+    label: 'plateformes clientes livrées',
+    source: 'dont deux en pause (README.md)',
+  },
 ] as const;
 
 /* --- programmes Solana ------------------------------------------------------ */
@@ -187,7 +223,7 @@ export const PROGRAMS: ProgramRow[] = [
   {
     name: 'p01_relayer',
     id: '2okhzLVr6FEq5jP19KT6VurcSutx2zE4RhkRamrk5WpW',
-    role: "Réseau de relayeurs avec mise en jeu : soumission des travaux par morceaux et réputation à décroissance, pour que l'utilisateur ne signe pas lui-même la transaction du pool.",
+    role: "Réseau de relayeurs avec mise en jeu : soumission des travaux par morceaux et réputation à décroissance, conçu pour que l'utilisateur ne signe pas lui-même la transaction du pool. Déployé, et plus aucun nœud ne l'opère depuis le 28 août 2026.",
     sourcePath: 'programs/p01_relayer/src/lib.rs',
   },
   {
@@ -254,13 +290,13 @@ export const NPM_PACKAGES: NpmRow[] = [
   },
   {
     name: 'specter-sdk',
-    version: '0.4.2',
-    role: "Adresses furtives, échange hybride X25519 plus ML-KEM-768, et le signeur WOTS+ côté client.",
+    version: '0.4.3',
+    role: "Adresses furtives et registre de services, échange hybride X25519 plus ML-KEM-768 (version du dépôt 0.5.0, non publiée).",
   },
   {
     name: 'privacy-sdk',
-    version: '1.0.4',
-    role: 'Client de haut niveau du pool blindé, des notes et des adresses furtives.',
+    version: '1.0.5',
+    role: "Identité, dénominations, registre et relais, sans aucune instruction de pool (version du dépôt 2.0.0, non publiée). La 1.0.5 publiée contient encore des modules retirés, dont celui d'un programme vidable (audit F27).",
   },
   {
     name: 'privacy-toolkit',
@@ -274,8 +310,8 @@ export const NPM_PACKAGES: NpmRow[] = [
   },
   {
     name: 'stark-prover',
-    version: '0.1.2',
-    role: 'Prouveur STARK compilé en WebAssembly, celui qui tourne dans le navigateur et sur le téléphone.',
+    version: '0.1.3',
+    role: "Prouveur STARK compilé en WebAssembly. La 0.1.3 publiée précède le vérifieur déployé, qui rejette ses preuves ; la 0.2.0 du dépôt n'est pas encore publiée.",
   },
   {
     name: 'zkspl-sdk',
@@ -285,12 +321,12 @@ export const NPM_PACKAGES: NpmRow[] = [
   {
     name: 'p01-js',
     version: '0.3.2',
-    role: 'Client JavaScript généraliste du protocole.',
+    role: 'Bouton de paiement marchand et SDK navigateur (version du dépôt 0.4.0, non publiée).',
   },
   {
     name: 'auth-sdk',
     version: '0.1.1',
-    role: "Authentification par signature de portefeuille et jetons d'accès.",
+    role: "« Login with P-01 » : authentification par signature de portefeuille et jetons d'accès.",
   },
   {
     name: 'rpc-config',
@@ -425,7 +461,7 @@ export const SKILLS = [
   {
     title: 'On-chain',
     items:
-      "Solana et Anchor 0.32, conception de programmes, dérivation de PDA, comptes zéro-copie, mesure de budget de calcul, déploiement et retour arrière vérifiés par hachage. Quinze programmes écrits, onze vivants sur devnet.",
+      "Solana et Anchor 0.32, conception de programmes, dérivation de PDA, comptes zéro-copie, mesure de budget de calcul, déploiement et retour arrière vérifiés par hachage. Quinze programmes écrits, quatre vivants sur devnet aujourd'hui.",
   },
   {
     title: 'Cryptographie appliquée',
@@ -457,7 +493,7 @@ export const TIMELINE = [
     when: '2026, en cours',
     role: 'Fondateur et unique développeur',
     org: 'Styx Protocol, anciennement Protocol 01',
-    body: "Couche de confidentialité pour Solana. Quinze programmes Anchor, un prouveur et un vérifieur STARK écrits à la main, seize paquets dont onze publiés sur npm, quatre surfaces clientes. Seul, sans levée de fonds.",
+    body: "Couche de confidentialité pour Solana. Quinze programmes Anchor écrits, dont quatre vivants sur devnet, un prouveur et un vérifieur STARK écrits à la main, onze paquets publiés sur npm, quatre surfaces clientes, dont deux en pause. Seul, sans levée de fonds.",
   },
   {
     when: '2025, en cours',
@@ -506,7 +542,11 @@ export const LIMITS = [
   },
   {
     label: 'Aucun audit externe',
-    body: "Aucune partie de ce système n'a été auditée par un tiers. Les chiffres de solidité donnés plus haut sont mes propres mesures, re-dérivées par un second chemin de code indépendant, mais jamais relues par quelqu'un d'autre.",
+    body: "Aucune partie de ce système n'a été auditée par un tiers. Un audit interne, mené par des agents IA, a confirmé 79 constats, dont 1 critique (README.md, Security status). Les chiffres de solidité donnés plus haut sont mes propres mesures, re-dérivées par un second chemin de code indépendant, mais jamais relues par quelqu'un d'autre.",
+  },
+  {
+    label: 'Le point de confiance v1',
+    body: "Dans l'échange contre une note ancienne, le déploiement dérive la note qu'il vous remet : il sait laquelle est la vôtre et peut la dépenser tant que vous ne l'avez pas fait. Face à l'émetteur, la foule d'une note émise vaut un (README.md, The issuer).",
   },
   {
     label: 'Ce que la solidité vaut',
@@ -518,7 +558,7 @@ export const LIMITS = [
   },
   {
     label: "Ce qui est publié n'est pas à jour",
-    body: "Le paquet npm stark-prover 0.1.2 embarque un blob WebAssembly antérieur au vérifieur déployé, et ne peut donc produire aucune preuve que la chaîne accepte. Le code correct existe dans le dépôt, la republication n'a pas eu lieu. Je le signale ici plutôt que de laisser quelqu'un le découvrir.",
+    body: "Le paquet npm stark-prover 0.1.3 embarque un blob WebAssembly antérieur au vérifieur déployé, et ne peut donc produire aucune preuve que la chaîne accepte. Le code correct existe dans le dépôt (0.2.0), la republication n'a pas eu lieu. Je le signale ici plutôt que de laisser quelqu'un le découvrir.",
   },
   {
     label: "Une seule paire d'yeux",

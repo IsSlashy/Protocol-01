@@ -1,0 +1,130 @@
+/* /explorer: the few pieces only this page has. Role tokens of
+   app/_styx/styx.css only; the masthead and the chapters are app/_content's. */
+
+/* explorer.subtitle carries two newlines: three short sentences. */
+.cx-explorer-lede {
+  white-space: pre-line;
+}
+
+.cx-explorer-sublede {
+  align-self: end;
+}
+
+.cx-explorer-wide {
+  margin-top: clamp(2rem, 5vw, 3rem);
+}
+
+/* ---- The observer test ---------------------------------------------------- */
+
+.cx-observer-demo {
+  margin: 0 0 1.25rem;
+}
+
+.cx-observer-leg {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.cx-observer .styx-card {
+  display: grid;
+  align-content: start;
+}
+
+.cx-observer .styx-row-value {
+  min-width: 0;
+}
+
+.cx-observer-note {
+  margin: 1.5rem 0 0;
+  max-width: 72ch;
+  font-size: 0.9375rem;
+  line-height: 1.65;
+  color: var(--styx-muted);
+}
+
+/* ---- The pools, one square per note ----------------------------------- */
+
+.cx-explorer-pools {
+  display: grid;
+  gap: 1rem;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 17rem), 1fr));
+}
+
+.cx-explorer-pool.styx-card-line {
+  display: grid;
+  gap: 0.6rem;
+  color: var(--styx-fg);
+  text-decoration: none;
+  transition: background-color 0.16s ease;
+}
+
+.cx-explorer-pool.styx-card-line:hover,
+.cx-explorer-pool.styx-card-line:focus-visible {
+  background: var(--styx-hover);
+}
+
+.cx-explorer-pool-name {
+  font-family: var(--styx-serif);
+  font-weight: var(--styx-serif-small);
+  font-size: 1.5rem;
+  line-height: 1.15;
+}
+
+.cx-explorer-crowd {
+  display: grid;
+  gap: 0.5rem;
+  margin-top: 0.4rem;
+}
+
+.cx-explorer-cells.styx-cells {
+  gap: 3px;
+}
+
+.cx-explorer-cells > li.cx-cell-seal {
+  background: var(--styx-accent);
+  border-color: var(--styx-accent);
+}
+
+/* ---- The circuits, on the verifier's black -------------------------------- */
+
+.cx-explorer-circuits {
+  padding: 0.9rem 1.5rem 1.2rem;
+}
+
+.cx-explorer-circuits .styx-row-key {
+  min-width: 3ch;
+  color: var(--styx-fg);
+}
+
+.cx-explorer-circuit-name {
+  color: var(--styx-fg);
+  white-space: nowrap;
+}
+
+.cx-explorer-circuits .styx-row[data-use="web"] .styx-row-value {
+  color: var(--styx-seal-text);
+}
+
+.cx-explorer-circuits .styx-row[data-use="none"] {
+  opacity: 0.62;
+}
+
+@media (max-width: 559px) {
+  .cx-explorer-circuits .styx-row {
+    flex-wrap: wrap;
+    gap: 0 0.75rem;
+    padding-block: 0.25rem;
+  }
+
+  .cx-explorer-circuits .styx-row-leader {
+    display: none;
+  }
+
+  .cx-explorer-circuits .styx-row-value {
+    flex-basis: 100%;
+    text-align: left;
+    padding-left: calc(3ch + 0.75rem);
+    line-height: 1.5;
+  }
+}

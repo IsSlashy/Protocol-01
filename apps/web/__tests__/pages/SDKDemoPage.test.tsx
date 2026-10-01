@@ -1,5 +1,5 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { render, screen, fireEvent, waitFor, within } from '@testing-library/react';
+import { describe, it, expect, beforeEach } from 'vitest';
+import { render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import SDKDemoPage from '@/app/sdk-demo/page';
 
@@ -18,12 +18,13 @@ describe('SDKDemoPage -- Developer SDK playground and widget showcase', () => {
     // "Protocol" suffix in two nodes, labelled "Styx Protocol, home". The old
     // single "PROTOCOL 01" text node no longer exists anywhere in the tree.
     // Still scoped to the banner, because the footer repeats the wordmark.
+    // [2026-09-30] Spizz's bar sets the mark as "Styx" alone, in spaced mono
+    // capitals (styx.css); the link's name still carries "Protocol".
     it('displays the Styx Protocol brand link to homepage', () => {
       const header = screen.getByRole('banner');
       const brand = within(header).getByRole('link', { name: 'Styx Protocol, home' });
       expect(brand).toHaveAttribute('href', '/');
-      expect(within(brand).getByText('Styx')).toBeInTheDocument();
-      expect(within(brand).getByText('Protocol')).toBeInTheDocument();
+      expect(brand.textContent).toBe('Styx');
     });
 
     // "SDK Demo" is also a footer link (footer.sdkDemo), so this pins the <h1>.
@@ -62,8 +63,15 @@ describe('SDKDemoPage -- Developer SDK playground and widget showcase', () => {
       expect(screen.getByRole('button', { name: 'Privacy SDKs' })).toBeInTheDocument();
     });
 
-    it('renders the "Stream SDK" tab', () => {
-      expect(screen.getByText('Stream SDK')).toBeInTheDocument();
+    // [2026-09-30, redesign claims survey H9] Was the "Stream SDK" tab. The
+    // stream and whitelist programs were closed on devnet and deleted on
+    // 2026-09-23 (docs/CLAIMS.md K133, K134), and the SDK calls its samples
+    // made (P01SDK, verifyDeveloperAccess, useStreams, STREAM_PROGRAM_ID)
+    // exist in no package. The tab now shows the subscription vaults of the
+    // pool program, with calls that exist.
+    it('renders the "Subscriptions" tab', () => {
+      expect(screen.getByRole('button', { name: 'Subscriptions' })).toBeInTheDocument();
+      expect(screen.queryByText('Stream SDK')).toBeNull();
     });
 
     it('renders the "Widgets" tab', () => {
@@ -83,10 +91,26 @@ describe('SDKDemoPage -- Developer SDK playground and widget showcase', () => {
       expect(screen.getByText('Devnet Testing')).toBeInTheDocument();
     });
 
-    it('switches to Stream SDK tab when clicked', async () => {
+    it('switches to the Subscriptions tab when clicked', async () => {
       const user = userEvent.setup();
-      await user.click(screen.getByText('Stream SDK'));
-      expect(screen.getByText(/Stream Payments/)).toBeInTheDocument();
+      await user.click(screen.getByRole('button', { name: 'Subscriptions' }));
+      expect(screen.getByRole('heading', { level: 2, name: 'Subscription vaults' })).toBeInTheDocument();
+      // The samples call what the packages export, and nothing deleted.
+      const text = document.body.textContent ?? '';
+      expect(text).toMatch(/new Protocol01\(/);
+      expect(text).toMatch(/hasActiveVaultAccessForVault/);
+      expect(text).not.toMatch(/P01SDK|verifyDeveloperAccess|useStreams|STREAM_PROGRAM_ID/);
+      expect(text).not.toMatch(/closed ecosystem|closed circuit/i);
+    });
+
+    // The arrow keys move between the tabs, as in a tab list.
+    it('moves between tabs with the arrow keys', async () => {
+      const user = userEvent.setup();
+      screen.getByRole('button', { name: 'Devnet' }).focus();
+      await user.keyboard('{ArrowRight}');
+      expect(screen.getByRole('button', { name: 'Privacy SDKs' })).toHaveAttribute('aria-pressed', 'true');
+      await user.keyboard('{End}');
+      expect(screen.getByRole('button', { name: 'Cards' })).toHaveAttribute('aria-pressed', 'true');
     });
   });
 
@@ -95,12 +119,16 @@ describe('SDKDemoPage -- Developer SDK playground and widget showcase', () => {
       expect(screen.getByText('1. Connect Wallet')).toBeInTheDocument();
     });
 
-    it('shows "Protocol 01 wallet not detected" when extension is not installed', () => {
-      expect(screen.getByText('Protocol 01 wallet not detected')).toBeInTheDocument();
+    // [2026-09-30, claims survey H5] The extension is paused, and its
+    // released build makes proofs the current verifier rejects (README); the
+    // page no longer tells a visitor to install it, and points at /app.
+    it('says the Styx extension is paused when it is not installed', () => {
+      expect(screen.getByText('Styx wallet extension not detected: it is paused')).toBeInTheDocument();
     });
 
-    it('shows installation hint when wallet is not available', () => {
-      expect(screen.getByText(/Make sure the extension is installed and enabled/)).toBeInTheDocument();
+    it('points a visitor without the extension at the web app', () => {
+      expect(screen.getByText(/The same flows run in the web app at \/app/)).toBeInTheDocument();
+      expect(screen.queryAllByText(/Make sure the extension is installed and enabled/)).toHaveLength(0);
     });
   });
 

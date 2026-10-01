@@ -1,0 +1,471 @@
+/* ===========================================================================
+   /roadmap: Spizz's roadmap (styx-fe, src/roadmap/Roadmap.css) in the Styx
+   system. Its progress is drawn as the veil's squares, one per item: filled
+   for what is in use, hatched for what is built and paused, dashed for what
+   was retired, grey for what is being built, hollow for what is planned. The
+   same squares mark the legend and the filters, so they read as its key.
+
+   Every colour is a role token of app/_styx/styx.css; scoped by class
+   (styx-roadmap-*), loaded by the page.
+   =========================================================================== */
+
+/* ---- Where things stand ------------------------------------------------ */
+
+.styx-roadmap-progress {
+  padding-block: clamp(2.5rem, 6vw, 4rem) clamp(3rem, 8vw, 5rem);
+}
+
+.styx-roadmap-progress > .styx-container > .styx-overline {
+  color: var(--styx-fg);
+}
+
+.styx-roadmap-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 1.25rem clamp(1.5rem, 4vw, 3rem);
+  margin: 1.25rem 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.styx-roadmap-legend li {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  align-items: baseline;
+  column-gap: 0.65rem;
+  row-gap: 0.2rem;
+}
+
+/* The square before each count, in the cell's own state. */
+.styx-roadmap-legend li::before {
+  content: "";
+  grid-row: 1 / span 2;
+  align-self: start;
+  width: 0.7rem;
+  height: 0.7rem;
+  margin-top: 0.55rem;
+  box-sizing: border-box;
+  border: 1px solid var(--styx-fg);
+}
+
+.styx-roadmap-legend li[data-state="done"]::before {
+  background: var(--styx-fg);
+}
+
+.styx-roadmap-legend li[data-state="paused"]::before {
+  background: repeating-linear-gradient(135deg, var(--styx-fg) 0 2px, transparent 2px 4px);
+}
+
+.styx-roadmap-legend li[data-state="gone"]::before {
+  border-style: dashed;
+  opacity: 0.6;
+}
+
+.styx-roadmap-legend li[data-state="now"]::before {
+  background: var(--styx-rule-strong);
+  border-color: transparent;
+}
+
+.styx-roadmap-legend-count {
+  font-family: var(--styx-serif);
+  font-weight: var(--styx-serif-display);
+  font-size: clamp(2.2rem, 4.5vw, 3.25rem);
+  line-height: 1;
+  color: var(--styx-fg);
+}
+
+.styx-roadmap-legend-label {
+  grid-column: 2;
+  font-family: var(--styx-mono);
+  font-size: 0.75rem;
+  letter-spacing: 0.02em;
+  color: var(--styx-muted);
+}
+
+.styx-roadmap-cells {
+  margin-top: 2rem;
+}
+
+.styx-roadmap-cells > li[data-state="paused"] {
+  background: repeating-linear-gradient(135deg, var(--styx-fg) 0 2px, transparent 2px 4px);
+}
+
+.styx-roadmap-cells-note {
+  margin-top: 0.9rem;
+  max-width: 62ch;
+}
+
+/* The filters: the three phases, the open one filled in ink. No counts: the
+   row of figures above them says those once. */
+.styx-roadmap-filters {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 1rem;
+  margin-top: 2.5rem;
+}
+
+.styx-roadmap-filters button {
+  display: flex;
+  align-items: center;
+  min-height: 3.25rem;
+  padding: 0.9rem 1.25rem;
+  border: 1px solid var(--styx-rule-strong);
+  background: none;
+  color: var(--styx-fg);
+  text-align: left;
+  cursor: pointer;
+  transition: background-color 0.12s ease, border-color 0.12s ease, color 0.12s ease;
+}
+
+.styx-roadmap-filters button:hover {
+  border-color: var(--styx-fg);
+}
+
+.styx-roadmap-filters button[aria-pressed="true"] {
+  border-color: var(--styx-inverse-bg);
+  background: var(--styx-inverse-bg);
+  color: var(--styx-inverse-fg);
+}
+
+.styx-roadmap-filters button:focus-visible {
+  outline-offset: 3px;
+}
+
+.styx-roadmap-mark {
+  font-family: var(--styx-mono);
+  font-size: 0.6875rem;
+  font-weight: 500;
+  letter-spacing: 0.16em;
+  text-transform: uppercase;
+}
+
+/* Each filter's square, drawn in its own text colour so it holds on ink too. */
+.styx-roadmap-mark::before {
+  content: "";
+  display: inline-block;
+  width: 0.55rem;
+  height: 0.55rem;
+  margin-right: 0.55rem;
+  vertical-align: -0.02em;
+  box-sizing: border-box;
+}
+
+.styx-roadmap-mark-shipped::before {
+  background: currentColor;
+}
+
+.styx-roadmap-mark-next::before {
+  background: currentColor;
+  opacity: 0.45;
+}
+
+.styx-roadmap-mark-future::before {
+  border: 1px solid currentColor;
+}
+
+.styx-roadmap-focus {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0.5rem 1rem;
+  margin: 2rem 0 0;
+  padding-top: 1.25rem;
+  border-top: 1px solid var(--styx-rule);
+  font-family: var(--styx-serif);
+  font-size: 1.125rem;
+  color: var(--styx-fg);
+}
+
+/* ---- The open phase ---------------------------------------------------- */
+
+.styx-roadmap-numeral {
+  font-family: var(--styx-mono);
+  font-size: 0.8125rem;
+  font-weight: 500;
+  color: var(--styx-fg);
+}
+
+.styx-roadmap-phase-title.styx-h2 {
+  margin-top: 0.75rem;
+  font-size: clamp(2.2rem, 4.5vw, 3.5rem);
+  line-height: 1.05;
+}
+
+.styx-roadmap-phase-note {
+  margin-top: 1rem;
+}
+
+.styx-roadmap-paused-note {
+  margin: 1.5rem 0 0;
+  padding-left: 0.9rem;
+  border-left: 3px solid var(--styx-warn-line);
+  font-size: 0.8125rem;
+  line-height: 1.6;
+  color: var(--styx-fg);
+  max-width: 34ch;
+}
+
+.styx-roadmap-steps {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.styx-roadmap-steps li {
+  display: grid;
+  grid-template-columns: 3rem minmax(0, 1fr);
+  gap: 1rem;
+  padding: 1.5rem 0;
+  border-top: 1px solid var(--styx-rule);
+}
+
+.styx-roadmap-steps li:first-child {
+  padding-top: 0;
+  border-top: 0;
+}
+
+.styx-roadmap-step-n {
+  padding-top: 0.45rem;
+  font-family: var(--styx-mono);
+  font-size: 0.8125rem;
+  color: var(--styx-muted);
+}
+
+.styx-roadmap-steps h3 {
+  margin: 0;
+  font-family: var(--styx-serif);
+  font-weight: 400;
+  font-size: 1.5rem;
+  line-height: 1.2;
+  color: var(--styx-fg);
+}
+
+.styx-roadmap-steps p {
+  max-width: 44rem;
+  margin: 0.6rem 0 0;
+  font-size: 1rem;
+  line-height: 1.6;
+  color: var(--styx-muted);
+}
+
+/* Shipped, by category: each a ruled box that opens and closes, its square
+   filled when open. */
+.styx-roadmap-categories {
+  display: grid;
+  gap: 1rem;
+}
+
+.styx-roadmap-category {
+  border: 1px solid var(--styx-rule-strong);
+  background: var(--styx-panel);
+}
+
+.styx-roadmap-category-heading {
+  margin: 0;
+}
+
+.styx-roadmap-category-head {
+  display: flex;
+  align-items: center;
+  gap: 0.9rem;
+  width: 100%;
+  padding: 1.1rem 1.5rem;
+  border: 0;
+  background: none;
+  color: var(--styx-fg);
+  text-align: left;
+  cursor: pointer;
+}
+
+.styx-roadmap-category-head::after {
+  content: "";
+  flex: none;
+  width: 0.6rem;
+  height: 0.6rem;
+  margin-left: auto;
+  box-sizing: border-box;
+  border: 1px solid var(--styx-fg);
+}
+
+.styx-roadmap-category-head[aria-expanded="true"]::after {
+  background: var(--styx-fg);
+}
+
+/* Inside its ruled box. The selector carries .styx and the box so it outranks
+   the site's one focus ring (styx.css), which stands 3 px off the element;
+   measured 2026-09-30, the plain class lost to it. */
+.styx .styx-roadmap-category .styx-roadmap-category-head:focus-visible {
+  outline-offset: -2px;
+}
+
+.styx-roadmap-category-name {
+  font-family: var(--styx-serif);
+  font-weight: 400;
+  font-size: 1.375rem;
+  line-height: 1.2;
+}
+
+.styx-roadmap-shipped {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 1.5rem 2rem;
+  margin: 0;
+  padding: 1.5rem;
+  border-top: 1px solid var(--styx-rule);
+  list-style: none;
+}
+
+.styx-roadmap-shipped > li {
+  min-width: 0;
+}
+
+/* A shipped item: its title after a square in its state, like the scene's
+   particles. */
+.styx-roadmap-item-title {
+  position: relative;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0.35rem 0.6rem;
+  margin: 0;
+  padding-left: 1.25rem;
+  font-family: var(--styx-serif);
+  font-size: 1.125rem;
+  line-height: 1.3;
+  color: var(--styx-fg);
+}
+
+.styx-roadmap-item-title::before {
+  content: "";
+  position: absolute;
+  top: 0.45em;
+  left: 0;
+  width: 0.5rem;
+  height: 0.5rem;
+  box-sizing: border-box;
+  background: var(--styx-fg);
+}
+
+.styx-roadmap-shipped > li[data-state="paused"] .styx-roadmap-item-title::before {
+  background: repeating-linear-gradient(135deg, var(--styx-fg) 0 1.5px, transparent 1.5px 3px);
+  border: 1px solid var(--styx-fg);
+}
+
+.styx-roadmap-shipped > li[data-state="retired"] .styx-roadmap-item-title::before {
+  background: transparent;
+  border: 1px dashed var(--styx-fg);
+}
+
+.styx-roadmap-shipped > li[data-state="retired"] .styx-roadmap-item-title {
+  color: var(--styx-muted);
+}
+
+.styx-roadmap-item-state {
+  font-family: var(--styx-mono);
+  font-size: 0.5625rem;
+  padding: 0.18rem 0.45rem;
+}
+
+.styx-roadmap-item-note {
+  margin: 0.5rem 0 0 1.25rem;
+  overflow-wrap: break-word;
+  font-size: 0.9375rem;
+  line-height: 1.55;
+  color: var(--styx-muted);
+}
+
+/* ---- Build with us: the ink band ---------------------------------------- */
+
+.styx-roadmap-join .styx-h2 {
+  margin-top: 0.9rem;
+}
+
+.styx-roadmap-join-lede.styx-lede {
+  margin: 1.25rem auto 0;
+}
+
+.styx-roadmap-join-actions {
+  justify-content: center;
+  margin-top: 2.5rem;
+}
+
+/* ---- The papers --------------------------------------------------------- */
+
+.styx-roadmap-papers {
+  padding-block: clamp(2.5rem, 6vw, 4rem) clamp(3rem, 8vw, 5rem);
+}
+
+.styx-roadmap-papers .styx-overline {
+  padding-bottom: 0.9rem;
+  border-bottom: 1px solid var(--styx-fg);
+  color: var(--styx-fg);
+}
+
+.styx-roadmap-papers ul {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.styx-roadmap-papers a {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 0.25rem 1rem;
+  padding: 0.95rem 0;
+  border-bottom: 1px solid var(--styx-rule);
+  color: var(--styx-fg);
+  text-decoration: none;
+}
+
+.styx-roadmap-papers-title {
+  font-family: var(--styx-serif);
+  font-size: 1.25rem;
+  text-decoration: underline 1px transparent;
+  text-underline-offset: 0.2em;
+  transition: text-decoration-color 0.12s ease;
+}
+
+.styx-roadmap-papers a:hover .styx-roadmap-papers-title {
+  text-decoration-color: var(--styx-accent);
+}
+
+.styx-roadmap-papers-note {
+  font-family: var(--styx-mono);
+  font-size: 0.75rem;
+  color: var(--styx-faint);
+}
+
+@media (max-width: 860px) {
+  .styx-roadmap-shipped {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .styx-roadmap-filters {
+    gap: 0.5rem;
+  }
+
+  .styx-roadmap-filters button {
+    padding: 0.8rem 0.9rem;
+  }
+}
+
+@media (max-width: 480px) {
+  .styx-roadmap-mark::before {
+    display: block;
+    margin-bottom: 0.5rem;
+  }
+
+  .styx-roadmap-category-head,
+  .styx-roadmap-shipped {
+    padding-right: 1.25rem;
+    padding-left: 1.25rem;
+  }
+
+  .styx-roadmap-legend {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+

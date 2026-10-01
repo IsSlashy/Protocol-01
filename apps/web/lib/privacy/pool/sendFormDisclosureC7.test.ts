@@ -85,7 +85,7 @@ describe('the send disclosure states BOTH halves of what a withdrawal publishes'
     const copy = copyOf(SEND_FORM);
     expect(copy.length).toBeGreaterThan(2000);
     // A line that is unambiguously rendered JSX, and that the strip must keep.
-    expect(copy).toMatch(/No transaction is sent\. That is what makes it private\./);
+    expect(copy).toMatch(/No transaction is sent, so the handoff itself leaves nothing on chain\./);
     // And the strip must actually have removed the file header, which states
     // the same facts in prose and would otherwise satisfy everything below.
     expect(copy).not.toMatch(/WHAT IS CLAIMED HERE AND WHAT IS NOT/);

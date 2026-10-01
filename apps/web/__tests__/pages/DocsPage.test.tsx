@@ -38,10 +38,12 @@ describe('DocsPage -- Privacy technologies documentation', () => {
    * new one, at the same strength.
    */
   describe('Site header', () => {
+    // [2026-09-30] Spizz's bar sets the wordmark as "Styx" alone (spaced mono
+    // capitals in styx.css); its link still names the whole protocol.
     it('renders the shared site header with the Styx Protocol wordmark', () => {
       const header = screen.getByRole('banner');
-      expect(within(header).getByText('Styx')).toBeInTheDocument();
-      expect(within(header).getByText('Protocol')).toBeInTheDocument();
+      const mark = within(header).getByText('Styx');
+      expect(mark.closest('a')).toHaveAttribute('aria-label', 'Styx Protocol, home');
     });
 
     it('exposes "Docs" in the header nav, pointing at /docs', () => {
@@ -62,18 +64,29 @@ describe('DocsPage -- Privacy technologies documentation', () => {
       expect(screen.getByRole('heading', { level: 1 })).toHaveTextContent(/^Privacy Technologies$/);
     });
 
-    // REMOVED ON PURPOSE — no assertion here.
-    //
-    // This slot used to assert i18n/en.ts:965 (docs.heroSubtitle) verbatim:
-    //   "Zero-knowledge proofs, multi-party computation, and post-quantum cryptography
-    //    — delivering true financial privacy on Solana."
-    // That sentence still renders, but it makes two claims the project has retracted:
-    // multi-party computation (Arcium was removed from Protocol 01 — privacy-sdk 1.0.2
-    // dropped the mpc module, docs cleaned in 48b0cad7) and the unqualified absolute
-    // "true financial privacy". Pinning it as expected truth would mean the honesty pass
-    // has to break a green test to finish its own job, so the assertion is deleted rather
-    // than kept. The copy is the thing that needs fixing, in i18n/en.ts (+ fr.ts/ja.ts).
-    // When heroSubtitle is rewritten, add an exact assertion on the new wording here.
+    // This slot once asserted a subtitle that promised multi-party computation
+    // and "true financial privacy", and was deleted rather than kept; its note
+    // asked for an exact assertion once the line was rewritten. It was
+    // rewritten on 2026-09-30 (redesign claims survey, F1): the proofs are
+    // hash-based, which is what the page can stand behind, and "post-quantum"
+    // no longer sits on a stack whose wallets and signatures are Ed25519.
+    it('describes the stack by what it is: hash-based proofs, checked on-chain', () => {
+      expect(
+        screen.getByText(
+          'Hash-based STARK proofs, stealth addresses and a shielded pool on Solana, each proof checked on-chain.',
+        ),
+      ).toBeInTheDocument();
+    });
+
+    // The devnet admission leads the page, on ink, in the reader's language,
+    // and says the only review so far is internal (README, Security status).
+    it('opens on the devnet admission: test SOL, no external audit', () => {
+      expect(
+        screen.getByText(
+          'Test SOL only, no real funds, no mainnet. Not externally audited: the only review so far is an internal, AI-assisted audit.',
+        ),
+      ).toBeInTheDocument();
+    });
   });
 
   describe('System Architecture Diagram', () => {
@@ -87,18 +100,23 @@ describe('DocsPage -- Privacy technologies documentation', () => {
       expect(screen.getByText('Protocol Stack')).toBeInTheDocument();
     });
 
-    it('renders the Client Layer with Mobile App, Extension, Web App and AI Agent', () => {
+    // [2026-09-30, redesign claims survey F4 and F5] The AI agent was removed
+    // on 2026-09-13, so it left the stack; the mobile app and the extension
+    // stay, each saying it is paused (their released builds make proofs the
+    // current verifier rejects, README).
+    it('renders the Client Layer with the web app, and the mobile app and extension as paused', () => {
       expect(screen.getByText('Client Layer')).toBeInTheDocument();
       expect(screen.getByText('MOBILE APP')).toBeInTheDocument();
       expect(screen.getByText('EXTENSION')).toBeInTheDocument();
       expect(screen.getByText('WEB APP')).toBeInTheDocument();
-      expect(screen.getByText('AI AGENT')).toBeInTheDocument();
+      expect(screen.getByText('React Native / Expo 54, paused')).toBeInTheDocument();
+      expect(screen.getByText('Chrome MV3, paused')).toBeInTheDocument();
+      expect(screen.queryByText('AI AGENT')).toBeNull();
     });
 
     it('renders the SDK Layer as the published package names', () => {
       expect(screen.getByText('SDK Layer')).toBeInTheDocument();
       expect(screen.getByText('@protocol-01/specter-sdk')).toBeInTheDocument();
-      expect(screen.getByText('@protocol-01/zk-sdk')).toBeInTheDocument();
       expect(screen.getByText('@protocol-01/stark-prover')).toBeInTheDocument();
       // merchant-sdk is the package a merchant actually installs, and the
       // diagram omitted it entirely while labelling p01-js "Merchant SDK".
@@ -113,20 +131,39 @@ describe('DocsPage -- Privacy technologies documentation', () => {
       expect(screen.queryByText('MPC Compute')).toBeNull();
     });
 
-    it('renders the Protocol Layer with Stealth, Shielded and Payments', () => {
+    // Same rule for zk-sdk, zkspl-sdk and privacy-toolkit: still on npm, but
+    // their source was deleted on 2026-09-23 and no Styx client imports them.
+    it('does not show the three deleted SDK packages in the stack', () => {
+      expect(screen.queryByText('@protocol-01/zk-sdk')).toBeNull();
+      expect(screen.queryByText('@protocol-01/zkspl-sdk')).toBeNull();
+      expect(screen.queryByText('@protocol-01/privacy-toolkit')).toBeNull();
+    });
+
+    // [2026-09-30, claims survey F7] The stream and subscription programs were
+    // closed on devnet and deleted on 2026-09-23 (docs/CLAIMS.md K133, K134):
+    // subscriptions are vaults in the pool program now, and zkSPL, never
+    // deployed, left the stack.
+    it('renders the Protocol Layer with Stealth, Shielded and Subscriptions', () => {
       expect(screen.getByText('Protocol Layer')).toBeInTheDocument();
       expect(screen.getByText('STEALTH')).toBeInTheDocument();
       expect(screen.getByText('SHIELDED')).toBeInTheDocument();
-      expect(screen.getByText('PAYMENTS')).toBeInTheDocument();
-      expect(screen.getByText('Streams & Subscriptions')).toBeInTheDocument();
+      expect(screen.getByText('SUBSCRIPTIONS')).toBeInTheDocument();
+      expect(screen.getByText('Vaults in the pool program')).toBeInTheDocument();
+      expect(screen.queryByText('Streams & Subscriptions')).toBeNull();
+      expect(screen.queryByText('zkSPL')).toBeNull();
     });
 
-    it('renders the Verification Layer with the on-chain relayer and STARK verifier', () => {
+    // [2026-09-30, claims survey F8 to F10] The relayer is deployed and no
+    // node operates it; the quantum vault was closed on 2026-09-13; the
+    // bundler and the crank had no program behind them.
+    it('renders the Verification Layer with the STARK verifier, and the relayer as not operated', () => {
       expect(screen.getByText('Verification Layer')).toBeInTheDocument();
       expect(screen.getByText('ON-CHAIN RELAYER')).toBeInTheDocument();
-      expect(screen.getByText('On-Chain Relay Program')).toBeInTheDocument();
+      expect(screen.getByText('Relay program, deployed, not operated')).toBeInTheDocument();
       expect(screen.getByText('STARK VERIFIER')).toBeInTheDocument();
       expect(screen.getByText('FRI + Goldilocks')).toBeInTheDocument();
+      expect(screen.queryByText('QUANTUM VAULT')).toBeNull();
+      expect(screen.queryByText('BUNDLER')).toBeNull();
     });
 
     // The last assertion is LEFT FAILING ON PURPOSE — the diagram still advertises a
@@ -135,16 +172,25 @@ describe('DocsPage -- Privacy technologies documentation', () => {
     // dependencies", and the only alt_bn128 left in the Rust programs is commented-out
     // Groth16 code (programs/zk_shielded/src/compliance.rs:284). The node itself is real
     // (sub-label "ZK Verification"), so that stays asserted; the stale half does not.
+    // [2026-09-30, claims survey F11 and F12] Four programs are declared and
+    // live (README, Architecture), not fourteen; the FRI node verifies STARKs,
+    // and "ZK" is not a property this page gives the proofs.
     it('renders the Solana Blockchain layer with the program count and SPL tokens', () => {
       expect(screen.getByText('Solana Blockchain')).toBeInTheDocument();
-      expect(screen.getByText('14 PROGRAMS')).toBeInTheDocument();
+      expect(screen.getByText('4 PROGRAMS')).toBeInTheDocument();
+      expect(screen.queryByText('14 PROGRAMS')).toBeNull();
       expect(screen.getByText('SPL Tokens')).toBeInTheDocument();
-      expect(screen.getByText('ZK Verification')).toBeInTheDocument();
+      expect(screen.getByText('STARK verification')).toBeInTheDocument();
       expect(screen.queryAllByText(/alt_bn128/)).toHaveLength(0);
     });
 
-    it('shows "End-to-end encrypted" status indicator', () => {
-      expect(screen.getByText('End-to-end encrypted')).toBeInTheDocument();
+    // [2026-09-30, claims survey F13] "End-to-end encrypted" was false:
+    // deposits, payout addresses and roots are public. What runs end to end
+    // is the proof: made in the browser, checked on-chain.
+    it('shows where the proof is made and where it is checked, and no end-to-end encryption claim', () => {
+      expect(screen.getByText('Proved in the browser')).toBeInTheDocument();
+      expect(screen.getByText('checked on-chain')).toBeInTheDocument();
+      expect(screen.queryByText('End-to-end encrypted')).toBeNull();
     });
   });
 
@@ -161,11 +207,17 @@ describe('DocsPage -- Privacy technologies documentation', () => {
       expect(screen.getByText(/recipients to receive funds without revealing/)).toBeInTheDocument();
     });
 
+    // [2026-09-30, claims survey F15] "v1" and "v2" here named the st:01 and
+    // st:02 address formats, not protocol v1 and v2, so the lines say so.
     it('lists the Curve25519 implementation detail', () => {
       openTopic('Stealth Addresses (ECDH)');
-      expect(
-        screen.getByText('v1: X25519 (Curve25519) for efficiency on Solana'),
-      ).toBeInTheDocument();
+      expect(screen.getByText('st:01 addresses: X25519 (Curve25519) alone')).toBeInTheDocument();
+      expect(screen.getByText(/^st:02 addresses: X25519 \+ ML-KEM-768 \(FIPS 203\)/)).toBeInTheDocument();
+    });
+
+    it('does not hide the sender of a stealth payment', () => {
+      openTopic('Stealth Addresses (ECDH)');
+      expect(screen.getByText(/The sender is not hidden: the transfer is signed and paid by the sender/)).toBeInTheDocument();
     });
   });
 
@@ -186,13 +238,20 @@ describe('DocsPage -- Privacy technologies documentation', () => {
       ).toBeInTheDocument();
     });
 
-    it('describes the post-quantum STARK proof system over Goldilocks', () => {
+    // [2026-09-30, claims survey F16] The opening said "post-quantum" and "the
+    // only proof system in use across mobile, extension, and on-chain
+    // verifier". The proofs are hash-based; the stack is not post-quantum
+    // (Ed25519 wallets, docs/CLAIMS.md K38), and the mobile app and the
+    // extension are paused, their proofs rejected (README).
+    it('describes the hash-based STARK proof system over Goldilocks', () => {
       openTopic('STARK Proofs (Goldilocks)');
       expect(
-        screen.getByText(
-          /^Post-quantum STARK proof system over the Goldilocks field, powered by Winterfell\./,
-        ),
+        screen.getByText(/^Hash-based STARK proofs over the Goldilocks field, built with Winterfell\./),
       ).toBeInTheDocument();
+      expect(
+        screen.getByText(/The web app is the only client whose proofs the deployed verifier accepts today/),
+      ).toBeInTheDocument();
+      expect(screen.queryAllByText(/^Post-quantum STARK proof system/)).toHaveLength(0);
     });
 
     // Audit v1 round 1 (axis 8): the description said only the spend circuit
@@ -224,15 +283,35 @@ describe('DocsPage -- Privacy technologies documentation', () => {
     // accepts_client_blob_sha256_evidence_2026_09_20). 889,691 CU is phase 1
     // only (VerifyStarkProofV2); the transaction, both phases, used 1,082,158 CU
     // (getTransaction 5Kp9dMnU..., slot 501,407,541), so the line must say both.
+    //
+    // And once more on 2026-09-30 (redesign claims survey F17): the shipped
+    // blob changed on 2026-09-23 (d5583d41 -> 241caaab), and a circuit-7 proof
+    // from it was accepted that day in slot 502,692,190, both phases in one
+    // transaction: 1,083,301 CU, phase 1 889,882, phase 2 193,269
+    // (packages/stark-prover/deployed-verifier.json,
+    // accepts_client_blob_sha256_evidence_2026_09_23). The 2026-09-20 figures
+    // belong to the earlier blob and stay in that file as history.
     it('mentions the custom on-chain FRI verifier and its measured CU cost', () => {
       openTopic('STARK Proofs (Goldilocks)');
       expect(
-        screen.getByText(/both phases in one transaction at 1,082,158 CU \(phase 1 889,691 CU, phase 2 192,317 CU/),
+        screen.getByText(/accepted on devnet on 2026-09-23 with both phases in one transaction at 1,083,301 CU \(phase 1 889,882 CU, phase 2 193,269 CU/),
       ).toBeInTheDocument();
-      expect(screen.queryAllByText(/both phases in one transaction at 889,691 CU/)).toHaveLength(0);
+      expect(screen.queryAllByText(/1,082,158 CU/)).toHaveLength(0);
+      expect(screen.queryAllByText(/both phases in one transaction at 889,882 CU/)).toHaveLength(0);
       expect(screen.getByText(/redeployed on devnet 2026-09-12 in slot 497,235,406/)).toBeInTheDocument();
       expect(screen.queryAllByText(/809,812 CU/)).toHaveLength(0);
       expect(screen.queryAllByText(/slot 491,973,056/)).toHaveLength(0);
+    });
+
+    // [2026-09-30, claims survey F18] The shipped blob's proving time was
+    // measured on 2026-09-23 (docs/WHITEPAPER.md §7.2, run
+    // run-20260923T031450Z): the line says so instead of "not measured yet".
+    it('quotes the measured proving time of the shipped blob, with its date and its run size', () => {
+      openTopic('STARK Proofs (Goldilocks)');
+      expect(
+        screen.getByText(/measured locally on 2026-09-23 with 30 runs per row on an i9-14900K desktop: circuit 7 in a warm browser, median 488 ms, p90 1,297 ms/),
+      ).toBeInTheDocument();
+      expect(screen.queryAllByText(/No proving time has been measured on this blob yet/)).toHaveLength(0);
     });
 
     // The page published "124-bit soundness with DEEP-ALI" in three places. The
@@ -333,13 +412,20 @@ describe('DocsPage -- Privacy technologies documentation', () => {
     // copy. The pin now requires the date of the deployment the figure was
     // measured against, so a redeploy without a re-measure fails here.
     // Source: docs/BENCHMARK-2026-09-13.md §6 (C7, both phases in one tx).
+    //
+    // [2026-09-30, redesign claims survey F31] 890,643 CU was very likely phase
+    // 1 alone (the same record's corrected 2026-09-12 figure is 1,083,079 CU
+    // for the transaction, deployed-verifier.json), and it predates the
+    // shipped blob. The line now carries the 2026-09-23 acceptance of the
+    // shipped prover's proof, with both phases and the file it is read from.
     it('states the measured on-chain verification cost in compute units', () => {
       openTopic('Solana On-Chain Verification');
       expect(
         screen.getByText(
-          'Custom FRI verifier for STARK proofs. Goldilocks field; an accepted spend proof measured 890,643 CU with both phases in one transaction on devnet, 2026-09-12 (docs/BENCHMARK-2026-09-13.md §6)',
+          'Custom FRI verifier for STARK proofs over the Goldilocks field. A circuit-7 proof from the shipped prover was accepted on devnet on 2026-09-23 with both phases in one transaction: 1,083,301 CU (phase 1 889,882 CU, phase 2 193,269 CU; packages/stark-prover/deployed-verifier.json)',
         ),
       ).toBeInTheDocument();
+      expect(screen.queryAllByText(/890,643 CU/)).toHaveLength(0);
     });
 
     // Was left failing on purpose while en.ts advertised "verification in under
@@ -416,7 +502,7 @@ describe('DocsPage -- Privacy technologies documentation', () => {
       ).toBeInTheDocument();
     });
 
-    it('lists specter-sdk in the feature list and P01Client/ShieldedClient in the code sample', () => {
+    it('lists specter-sdk in the feature list and P01Client, not a deleted package, in the code sample', () => {
       openTopic('Client SDK Architecture');
       expect(
         screen.getByText(
@@ -426,7 +512,11 @@ describe('DocsPage -- Privacy technologies documentation', () => {
 
       const code = document.querySelector('#client-sdk-code pre') as HTMLElement;
       expect(code).toHaveTextContent("const client = new P01Client({ cluster: 'devnet' });");
-      expect(code).toHaveTextContent('const zkClient = new ShieldedClient({ rpcUrl, programId });');
+      expect(code).not.toHaveTextContent('ShieldedClient');
+      expect(code).not.toHaveTextContent('ZkSplClient');
+      // The three deleted packages are named only in the comment that says
+      // why the sample does not import them.
+      expect(code.textContent ?? '').not.toMatch(/from '@protocol-01\/(zk-sdk|zkspl-sdk|privacy-toolkit)'/);
     });
   });
 
@@ -441,9 +531,25 @@ describe('DocsPage -- Privacy technologies documentation', () => {
       expect(screen.getByRole('heading', { level: 2, name: 'Threat Model' })).toBeInTheDocument();
     });
 
-    it('shows "Guarantees" subsection', () => {
+    // [2026-09-30, claims survey F40] The card lists "Not zero-knowledge" and
+    // "Double spending, not guaranteed in v1": a heading that calls them
+    // guarantees promises more than its own lines, so it says what they are.
+    it('shows the "What holds, and what does not" subsection', () => {
       openTopic('Security Model');
-      expect(screen.getByRole('heading', { level: 2, name: 'Guarantees' })).toBeInTheDocument();
+      expect(
+        screen.getByRole('heading', { level: 2, name: 'What holds, and what does not' }),
+      ).toBeInTheDocument();
+      expect(screen.queryByRole('heading', { level: 2, name: 'Guarantees' })).toBeNull();
+    });
+
+    // [2026-09-30, claims survey F39 and F42] The threat model names what
+    // the issuer knows, the forgery floor and the audit status.
+    it('names the issuer, the forgery floor and the internal audit in the threat model', () => {
+      openTopic('Security Model');
+      expect(screen.getByText(/^Against this deployment the crowd is one/)).toBeInTheDocument();
+      expect(screen.getByText(/^Forgery: v1 draws the verifier’s challenges from the base field/)).toBeInTheDocument();
+      expect(screen.getByText(/79 confirmed findings, 1 of them critical/)).toBeInTheDocument();
+      expect(screen.queryAllByText(/Today it buys none/)).toHaveLength(0);
     });
 
     /**
@@ -482,11 +588,17 @@ describe('DocsPage -- Privacy technologies documentation', () => {
       expect(screen.getByText(/not as an absolute/i)).toBeInTheDocument();
     });
 
-    it('guarantees completeness: valid spends always produce valid proofs', () => {
+    // [2026-09-30, claims survey F41] "Valid spends always produce valid
+    // proofs" was unsourced as worded: the paused mobile build's proofs are
+    // rejected by the current verifier, and the line says so.
+    it('states completeness as a property of the proof system, with the paused build it does not cover', () => {
       openTopic('Security Model');
       expect(
-        screen.getByText('Complete: Valid spends always produce valid proofs'),
+        screen.getByText(
+          'Complete by construction of the proof system; the paused mobile build’s proofs are rejected by the current verifier',
+        ),
       ).toBeInTheDocument();
+      expect(screen.queryAllByText('Complete: Valid spends always produce valid proofs')).toHaveLength(0);
     });
 
     /**
@@ -645,21 +757,24 @@ describe('DocsPage -- Privacy technologies documentation', () => {
   });
 
   /**
-   * StyxFooter splits what the old footer said in one line: the copyright names
-   * Styx Protocol, and the devnet/unaudited admission is its own span, in
-   * stronger words than before ("Use funds you can afford to lose"). Both halves
-   * are asserted, so the rename cannot quietly take the disclaimer with it.
+   * StyxFooter splits what the old footer said in one line: the copyright, and
+   * the devnet admission as its own span. Both halves are asserted, so a
+   * restyle cannot quietly take the disclaimer with it.
+   *
+   * [2026-09-29] The copyright names its holder as /LICENSE does (Volta Team,
+   * 2025 to this year), and the admission says what devnet means and that no
+   * external audit exists (claims survey of the redesign, E2 and E3).
    */
   describe('Footer', () => {
     it('displays copyright notice', () => {
       expect(
-        screen.getByText(`© ${new Date().getFullYear()} Styx Protocol`),
+        screen.getByText(`© 2025-${new Date().getFullYear()} Volta Team`),
       ).toBeInTheDocument();
     });
 
-    it('still admits, in the footer, that this is unaudited devnet software', () => {
+    it('still admits, in the footer, that this is devnet software with no external audit', () => {
       expect(
-        screen.getByText('Devnet software. Not audited. Use funds you can afford to lose.'),
+        screen.getByText('Devnet only, test SOL, no real funds. Not externally audited.'),
       ).toBeInTheDocument();
     });
   });
@@ -708,7 +823,14 @@ describe('DocsPage -- close-v1 (audit v1 residuals)', () => {
     expect(code).not.toMatch(/\b7 AIRs\b/);
     expect(code).toMatch(/\b8 AIRs\b/);
     expect(code).not.toMatch(/878,756/);
-    expect(code).toMatch(/889,691 CU/);
+    // The current accepted-proof figure is the shipped blob's of 2026-09-23
+    // (slot 502,692,190): 889,882 CU is phase 1 alone, and the transaction,
+    // both phases, used 1,083,301 CU (deployed-verifier.json). The 2026-09-20
+    // figures (1,082,158 CU, phase 1 889,691) were the earlier blob's.
+    expect(code).toMatch(/1,083,301 CU/);
+    expect(code).toMatch(/phase 1 889,882 CU/);
+    expect(code).not.toMatch(/889,882 CU,? both phases/);
+    expect(code).not.toMatch(/1,082,158 CU/);
     // The "measured to be wrong" story is F21's false claim in comment form.
     expect(code).not.toMatch(/measured\s+(\/\/\s*)?to be wrong/);
     expect(code).toMatch(/docs\/SECURITY-LEVELS\.md/);
@@ -758,12 +880,15 @@ describe('DocsPage -- close-v1 (audit v1 residuals)', () => {
     expect(code).toMatch(/Poseidon/);
   });
 
-  it('F68: the client-SDK sample labels privacy-toolkit as BN254 Poseidon, not the pool hash, and imports what it exports', () => {
+  // privacy-toolkit's source was deleted on 2026-09-23, so the sample no
+  // longer imports it; the comment that replaces the import still says what
+  // it was (BN254 Poseidon, not the pool hash).
+  it('F68: the client-SDK sample no longer imports privacy-toolkit, and still says it is BN254, not the pool hash', () => {
     const code = codeOf('Client SDK Architecture', 'client-sdk');
     expect(code).not.toMatch(/IncrementalMerkleTree|poseidon2/);
-    const line = code.split('\n').find((l) => l.includes('=== @protocol-01/privacy-toolkit')) ?? '';
-    expect(line).toMatch(/BN254/);
-    expect(code).toMatch(/not the (Styx )?pool/i);
+    expect(code).not.toMatch(/from '@protocol-01\/privacy-toolkit'/);
+    expect(code).toMatch(/privacy-toolkit was BN254/);
+    expect(code).toMatch(/not the pool hash/i);
   });
 
   it('F21: detail10 gives the FRI configuration the verifier enforces', () => {
@@ -773,8 +898,10 @@ describe('DocsPage -- close-v1 (audit v1 residuals)', () => {
     expect(line.textContent).not.toMatch(/measured lower/);
   });
 
+  // The chapter is titled "(zkSPL, removed)" since 2026-09-30, as the AI agent
+  // chapter is: the program was never deployed and its source was deleted.
   it('F46: the zkSPL topic says threshold and conservation are not enforced', () => {
-    openTopic('Confidential Balances (zkSPL)');
+    openTopic('Confidential Balances (zkSPL, removed)');
     expect(screen.getAllByText(/not enforced/).length).toBeGreaterThanOrEqual(2);
   });
 

@@ -48,6 +48,8 @@ export interface V1UploaderOptions {
   waveDelayMs?: number;
   /** Chunk bytes per transaction; default V1_CHUNK_SIZE, `MAX_CHUNK_SIZE` (1,000) reproduces the legacy split in v1 envelopes. */
   chunkSize?: number;
+  /** A kit RPC to use instead of `createSolanaRpc(rpcUrl)`; tests pass a fake here so nothing leaves the process. */
+  rpc?: ReturnType<typeof createSolanaRpc>;
 }
 
 function u32le(n: number): Uint8Array {
@@ -66,8 +68,11 @@ export function makeV1ChunkUploader(opts: V1UploaderOptions) {
   const chunkSize = opts.chunkSize ?? V1_CHUNK_SIZE;
   const waveSize = opts.waveSize ?? 8;
   const waveDelayMs = opts.waveDelayMs ?? 100;
-  const rpc = createSolanaRpc(opts.rpcUrl);
-  const stats = { txCount: 0, maxWireBytes: 0, resends: 0, sendMs: 0, confirmMs: 0 };
+  const rpc = opts.rpc ?? createSolanaRpc(opts.rpcUrl);
+  // [BENCH-FIX 2026-09-23] retries429 / retryWaitMs count the sendTransaction
+  // retries on a 429 below, which used to be silent: a run's stall share could
+  // only be read off a process-level observer. Counting adds no wait and no request.
+  const stats = { txCount: 0, maxWireBytes: 0, resends: 0, sendMs: 0, confirmMs: 0, retries429: 0, retryWaitMs: 0 };
 
   const upload = async (
     conn: Connection,
@@ -91,7 +96,7 @@ export function makeV1ChunkUploader(opts: V1UploaderOptions) {
     }
     stats.txCount = chunks.length;
 
-    const buildAndSend = async (c: Chunk, blockhash: Awaited<ReturnType<typeof rpc.getLatestBlockhash>['send']>['value']): Promise<string> => {
+    const buildAndSend = async (c: Chunk, blockhash: Awaited<ReturnType<ReturnType<typeof rpc.getLatestBlockhash>['send']>>['value']): Promise<string> => {
       const data = new Uint8Array(8 + 4 + 4 + c.data.length);
       data.set(DISCRIMINATORS.writeProofChunk, 0);
       data.set(u32le(c.offset), 8);
@@ -131,7 +136,13 @@ export function makeV1ChunkUploader(opts: V1UploaderOptions) {
           lastErr = e;
           const msg = e instanceof Error ? e.message : String(e);
           if (!/429|Too many requests/i.test(msg)) throw e;
-          await new Promise((r) => setTimeout(r, 2500 * (attempt + 1)));
+          const waitMs = 2500 * (attempt + 1);
+          stats.retries429 += 1;
+          stats.retryWaitMs += waitMs;
+          const line = `retry 429 (attempt ${attempt + 1}, wait ${waitMs} ms)`;
+          if (onProgress) onProgress(line);
+          else console.log(line);
+          await new Promise((r) => setTimeout(r, waitMs));
         }
       }
       throw lastErr instanceof Error ? lastErr : new Error(String(lastErr));

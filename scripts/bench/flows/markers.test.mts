@@ -7,6 +7,9 @@
  */
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 import { FLOWS, parseFlowLog, stampedLines } from './markers.mts';
 
@@ -108,4 +111,43 @@ test('the spend signature the post-run probes need is the spend, never the shiel
   const buy = [`[bench-t 1.0]   SHIELD LANDED: ${SIG_B} | leaf 9`, `[bench-t 2.0]   WITHDRAWAL TO THE TILL: ${SIG_A}`].join('\n');
   assert.equal(parseFlowLog(buy, FLOWS.purchase).spend_signature, SIG_A);
   assert.equal(parseFlowLog(depositLog, FLOWS.deposit).spend_signature, null);
+});
+
+// ---------------------------------------------------------------------------
+// Resumed samples and subscription accounts (bench fix, 2026-09-23). The
+// fixtures are the stamped lines of the scrubbed deposit logs 13 and 16 of
+// run-20260923T051434Z (16 rearmed a proof buffer an earlier sample left, 13
+// allocated a new one) and hand-made subscription lines with the public
+// retailer and vault of the smoke run.
+
+const FIX = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'fixtures', 'guards');
+const fixture = (f: string) => readFileSync(path.join(FIX, f), 'utf8');
+
+test('deposit-16 rearmed an existing proof buffer: resumed', () => {
+  const s = parseFlowLog(fixture('deposit-16.stamped.txt'), FLOWS.deposit);
+  assert.equal(s.ok, true, s.missing.join('; '));
+  assert.equal(s.resumed, true);
+});
+
+test('deposit-13 allocated a new proof buffer: not resumed', () => {
+  const s = parseFlowLog(fixture('deposit-13.stamped.txt'), FLOWS.deposit);
+  assert.equal(s.ok, true, s.missing.join('; '));
+  assert.equal(s.resumed, false);
+  assert.equal(s.vault, null);
+  assert.equal(s.retailer, null);
+});
+
+test('subscription: the vault and the retailer are read from the harness lines', () => {
+  const s = parseFlowLog(fixture('subscription.stamped.txt'), FLOWS.subscription);
+  assert.equal(s.ok, true, s.missing.join('; '));
+  assert.equal(s.retailer, 'BAfjdYG1CPBr1xYEKhhRg1CBtrouAgUmeY652kif6igA');
+  assert.equal(s.vault, '94vccLKrfhSsnT3XTHZy8uLEFcrWjMqKLNKBknzpB723');
+  assert.equal(s.resumed, false);
+});
+
+test('the synthetic logs above carry no resume, vault or retailer', () => {
+  const s = parseFlowLog(depositLog, FLOWS.deposit);
+  assert.equal(s.resumed, false);
+  assert.equal(s.vault, null);
+  assert.equal(s.retailer, null);
 });

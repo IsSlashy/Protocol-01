@@ -44,11 +44,14 @@ export const NAV_GROUPS: NavGroupDef[] = [
   },
   {
     labelKey: "docs.navWallet",
+    // "quantum-wallet" was listed here with no chapter behind it: the rail
+    // printed a button named after the bare id and the topic rendered empty.
+    // The quantum wallet program was closed on devnet on 2026-09-13, so there
+    // is nothing to document; the entry went with it on 2026-09-30.
     ids: [
       "auto-shield",
       "stealth-meta-addresses",
       "ai-agent",
-      "quantum-wallet",
       "p2p-sharing",
     ],
   },

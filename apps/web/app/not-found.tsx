@@ -1,87 +1,76 @@
 "use client";
 
+import { useCallback, useRef, useState } from "react";
 import Link from "next/link";
 import { useT } from "@/i18n";
+import StyxShell from "./_styx/StyxShell";
+import StyxScene from "./_styx/StyxScene";
+import StyxVeil from "./_styx/StyxVeil";
+import "./_lost/lost.css";
 
+/**
+ * The 404, in the language of the front end Spizz made for Styx (2026-09-30).
+ *
+ * The landing's first screen with nothing to sell: the ferryman on the river,
+ * the stepped veil covering the number and the way back and clearing around
+ * the boat (app/_styx: StyxScene, StyxVeil), the shared header and footer, so
+ * a visitor who took a wrong turn lands on the site and not on a dead end.
+ *
+ * The scene is the landing's, with the landing's budget (sceneSupport.ts): the
+ * engine is its own chunk fetched after hydration, DPR is capped, the NTSC
+ * filter drops out on lean devices, everything holds in a hidden tab or off
+ * screen, and under prefers-reduced-motion the veil opens at once and the scene
+ * is a still. Before any script runs the first screen is paper with the words
+ * on it (app/_lost/lost.css).
+ *
+ * Every string is a dictionary key, both locales (notFound.*; the scene's
+ * label is the landing's own). The old page's hand-written English footer,
+ * "PROTOCOL 01 // ERROR 404", carried the retired brand and is gone.
+ */
 export default function NotFound() {
   const t = useT();
+  const stageRef = useRef<HTMLDivElement | null>(null);
+  const [veiled, setVeiled] = useState(false);
+  const onVeil = useCallback(() => setVeiled(true), []);
+
   return (
-    <div
-      className="min-h-screen flex items-center justify-center"
-      style={{ backgroundColor: "#0a0a0c", color: "#ffffff" }}
-    >
-      <div className="text-center px-6">
-        {/* Glitchy 404 */}
-        <div className="relative mb-6">
-          <h1
-            className="text-[120px] sm:text-[180px] font-black tracking-wider leading-none"
-            style={{
-              fontFamily: "var(--font-display)",
-              color: "#39c5bb",
-              textShadow: "4px 0 #ff2d7a, -4px 0 #00ffe5",
-            }}
-          >
-            404
-          </h1>
+    <StyxShell overlay>
+      <section className="styx-lost" data-veil={veiled ? "drawn" : "paper"}>
+        <div ref={stageRef} className="styx-lost-stage">
+          <StyxScene label={t("landing.sceneLabel")} />
+          <div className="styx-lost-head" data-veil-anchor="lines">
+            <p className="styx-overline">Styx Protocol &middot; 404</p>
+            <h1 className="styx-lost-title">
+              <span className="styx-lost-code">404</span>
+              <span className="styx-lost-words">{t("notFound.status")}</span>
+            </h1>
+          </div>
         </div>
-
-        {/* Status line */}
-        <div className="flex items-center justify-center gap-3 mb-6">
-          <div className="w-2 h-2 bg-[#ff2d7a]" />
-          <span
-            className="text-xs font-mono uppercase tracking-[0.4em]"
-            style={{ color: "#ff2d7a" }}
-          >
-            {t('notFound.status')}
-          </span>
+        <div className="styx-lost-aside" data-veil-anchor="lines">
+          <p className="styx-lost-lede">
+            {t("notFound.desc1")} {t("notFound.desc2")}
+          </p>
+          <div className="styx-btn-row">
+            <Link href="/" className="styx-btn">
+              <svg
+                className="styx-lost-arrow"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="1.5"
+                aria-hidden="true"
+              >
+                <path d="M19 12H5M12 19l-7-7 7-7" />
+              </svg>
+              {t("notFound.returnHome")}
+            </Link>
+            <Link href="/docs" className="styx-btn-ghost">
+              {t("notFound.documentation")}
+            </Link>
+          </div>
         </div>
-
-        {/* Description */}
-        <p
-          className="text-base font-mono mb-8 max-w-md mx-auto"
-          style={{ color: "#888892" }}
-        >
-          {t('notFound.desc1')}
-          <br />
-          {t('notFound.desc2')}
-        </p>
-
-        {/* Actions */}
-        <div className="flex items-center justify-center gap-4 flex-wrap">
-          <Link
-            href="/"
-            className="px-6 py-3 font-bold uppercase tracking-wider text-sm flex items-center gap-2 transition-colors"
-            style={{ backgroundColor: "#39c5bb", color: "#0a0a0c" }}
-          >
-            <svg
-              className="w-4 h-4"
-              viewBox="0 0 24 24"
-              fill="none"
-              stroke="currentColor"
-              strokeWidth="2"
-            >
-              <path d="M19 12H5M12 19l-7-7 7-7" />
-            </svg>
-            {t('notFound.returnHome')}
-          </Link>
-          <Link
-            href="/docs"
-            className="px-6 py-3 font-bold uppercase tracking-wider text-sm border transition-colors"
-            style={{ borderColor: "#2a2a30", color: "#888892" }}
-          >
-            {t('notFound.documentation')}
-          </Link>
-        </div>
-
-        {/* Terminal footer */}
-        <div
-          className="mt-16 font-mono text-xs"
-          style={{ color: "#555560" }}
-        >
-          <span style={{ color: "#39c5bb" }}>{">"}</span> PROTOCOL 01 // ERROR
-          404
-        </div>
-      </div>
-    </div>
+        <StyxVeil stageRef={stageRef} boat topBand={64} reveal onDrawn={onVeil} />
+      </section>
+    </StyxShell>
   );
 }

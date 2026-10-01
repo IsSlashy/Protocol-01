@@ -1,0 +1,6 @@
+[bench-t 1790141852000.0] wallet 5ZyYaB8r29K1Mjm8nuEYy7AkNQREwyAsHpb8HSHLcoS9 — 9.68000000 SOL
+[bench-t 1790141857082.9]   retailer BAfjdYG1CPBr1xYEKhhRg1CBtrouAgUmeY652kif6igA
+[bench-t 1790141860000.0]   route: v4 | float 1
+[bench-t 1790141861000.0]   funded EPH1111111111111111111111111111111111111 with 1
+[bench-t 1790141897224.0]   V4 SUBSCRIPTION LANDED: 4b5XBfdAbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+[bench-t 1790141897224.1]   vault 94vccLKrfhSsnT3XTHZy8uLEFcrWjMqKLNKBknzpB723 | service tag BAfjdYG1CPBr1xYEKhhRg1CBtrouAgUmeY652kif6igA

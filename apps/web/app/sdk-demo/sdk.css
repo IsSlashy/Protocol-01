@@ -1,0 +1,709 @@
+/* ===========================================================================
+   /sdk-demo: Spizz's SDK demo (styx-fe, src/sdk/Sdk.css) in the Styx system.
+   The paper page and its type; the install line under the masthead; the tabs
+   in a bar that holds under the header, the open one filled in ink; each
+   panel's head, its ruled boxes, the steps as ink blocks joined by ink strips
+   like the pool diagram's channels, code on ink, the most popular plan on ink.
+
+   Every colour is a role token of app/_styx/styx.css; scoped by class
+   (styx-sdk-*), loaded by the page. Emphasis in the prose is the serif's
+   italic, as Spizz set it.
+   =========================================================================== */
+
+.styx-sdk-install {
+  padding-block: clamp(1.5rem, 4vw, 2.5rem) clamp(2.5rem, 6vw, 4rem);
+}
+
+.styx-sdk-install-inner {
+  display: grid;
+  gap: 1rem;
+  max-width: 76rem;
+}
+
+@media (min-width: 900px) {
+  .styx-sdk-install-inner {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1.2fr);
+    align-items: start;
+    column-gap: clamp(2rem, 6vw, 5rem);
+  }
+
+  .styx-sdk-install-inner > .styx-sdk-chips {
+    grid-column: 1;
+    align-self: start;
+  }
+
+  .styx-sdk-install-inner > .styx-code-panel {
+    grid-column: 2;
+    grid-row: 1 / span 2;
+  }
+
+  .styx-sdk-install-inner > .styx-sdk-note {
+    grid-column: 1;
+    grid-row: 2;
+  }
+}
+
+.styx-sdk-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+/* ---- The tabs ---------------------------------------------------------- */
+
+/* The bar is the shared `.styx-tabs` (sticky under the header, the open tab
+   filled); here it lines its first tab up with the page's content. */
+.styx-sdk-tabs {
+  padding-inline: max(
+    clamp(1.25rem, 5vw, 3rem),
+    calc((100% - 76rem) / 2 + clamp(1.25rem, 5vw, 3rem))
+  );
+}
+
+/* The focus ring inside the tab and inside the code, as the shared rules
+   mean it to be. Their selectors lose to the site's one ring (styx.css),
+   which stands 3 px off the element, and the bar scrolls sideways, so it
+   clips: a focused tab showed a ring cut at its top and foot (measured
+   2026-09-30). These carry .styx so they outrank it. */
+.styx .styx-sdk-tabs > button:focus-visible,
+.styx .styx-sdk-code .styx-code:focus-visible {
+  outline-offset: -2px;
+}
+
+/* On the open tab, filled in ink, the ring is paper and set in by a band of
+   ink: at the edge it would merge with the paper bar. */
+.styx .styx-sdk-tabs > button[data-active="true"]:focus-visible {
+  outline-color: var(--styx-inverse-fg);
+  outline-offset: -4px;
+}
+
+/* ---- A panel ----------------------------------------------------------- */
+
+.styx-sdk-panel {
+  padding-block: clamp(3rem, 8vh, 5rem) clamp(4rem, 10vh, 7rem);
+}
+
+.styx-sdk-stack > * + * {
+  margin-top: clamp(2.5rem, 6vh, 3.5rem);
+}
+
+.styx-sdk-panel-head .styx-eyebrow {
+  margin: 0;
+}
+
+.styx-sdk-title {
+  margin: 1rem 0 0;
+  font-family: var(--styx-serif);
+  font-weight: var(--styx-serif-title);
+  font-size: clamp(2.2rem, 4.5vw, 3.5rem);
+  line-height: 1.05;
+  letter-spacing: -0.01em;
+  color: var(--styx-fg);
+  text-wrap: balance;
+}
+
+.styx-sdk-lede {
+  max-width: 44rem;
+  margin: 1.25rem 0 0;
+  font-family: var(--styx-serif);
+  font-size: 1.25rem;
+  line-height: 1.5;
+  color: var(--styx-fg);
+}
+
+.styx-sdk-body {
+  max-width: 44rem;
+  margin: 0;
+  font-size: 1rem;
+  line-height: 1.6;
+  color: var(--styx-fg);
+}
+
+.styx-sdk-note {
+  max-width: 44rem;
+  margin: 0;
+  font-size: 0.9375rem;
+  line-height: 1.55;
+  color: var(--styx-muted);
+}
+
+.styx-sdk-note-tag {
+  font-family: var(--styx-mono);
+  font-size: 0.75rem;
+  letter-spacing: 0.04em;
+  color: var(--styx-seal-text);
+}
+
+.styx-sdk-stack strong {
+  font-family: var(--styx-serif);
+  font-weight: inherit;
+  font-style: italic;
+  color: var(--styx-fg);
+}
+
+.styx-sdk-section > * + * {
+  margin-top: 1.25rem;
+}
+
+.styx-sdk-section > h3 {
+  margin: 0;
+  font-family: var(--styx-serif);
+  font-weight: 400;
+  font-size: 1.75rem;
+  line-height: 1.15;
+  color: var(--styx-fg);
+}
+
+.styx-sdk-section > h3 + .styx-sdk-note {
+  margin-top: 0.6rem;
+}
+
+/* A ruled box, its head over a hairline. */
+.styx-sdk-box {
+  border: 1px solid var(--styx-rule-strong);
+  background: var(--styx-panel);
+  min-width: 0;
+}
+
+.styx-sdk-box-head {
+  padding: 1.25rem 1.5rem;
+  border-bottom: 1px solid var(--styx-rule);
+}
+
+.styx-sdk-box-head h3 {
+  margin: 0;
+  font-family: var(--styx-serif);
+  font-weight: 400;
+  font-size: 1.375rem;
+  line-height: 1.2;
+  color: var(--styx-fg);
+}
+
+.styx-sdk-box-head .styx-sdk-note {
+  margin-top: 0.4rem;
+}
+
+.styx-sdk-box-body {
+  padding: 1.5rem;
+}
+
+.styx-sdk-box-body > * + * {
+  margin-top: 1.1rem;
+}
+
+.styx-sdk-grid-2,
+.styx-sdk-grid-3 {
+  display: grid;
+  gap: 1rem;
+}
+
+.styx-sdk-grid-2 {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+.styx-sdk-grid-3 {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+
+/* A cell inside a box: a label over a line or a list. */
+.styx-sdk-cell {
+  padding: 1.25rem;
+  border: 1px solid var(--styx-rule);
+  min-width: 0;
+}
+
+.styx-sdk-cell > * + * {
+  margin-top: 0.75rem;
+}
+
+.styx-sdk-cell > .styx-overline {
+  color: var(--styx-fg);
+}
+
+.styx-sdk-cell .styx-points {
+  gap: 0.5rem;
+  font-size: 0.9375rem;
+}
+
+/* A label with a square before it: filled for what is allowed, hollow for
+   what is not. */
+.styx-sdk-mark::before {
+  content: "";
+  display: inline-block;
+  width: 0.45rem;
+  height: 0.45rem;
+  margin-right: 0.5rem;
+  vertical-align: 0.05em;
+  box-sizing: border-box;
+}
+
+.styx-sdk-mark[data-mark="check"]::before {
+  background: currentColor;
+}
+
+.styx-sdk-mark[data-mark="dot"]::before {
+  border: 1px solid currentColor;
+}
+
+.styx-sdk-status {
+  overflow-wrap: anywhere;
+}
+
+.styx-sdk-inline {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.styx-sdk-wide {
+  width: 100%;
+}
+
+.styx-sdk-refresh {
+  margin-left: 0.6rem;
+  padding: 0.15rem 0.5rem;
+  font-size: 0.6875rem;
+}
+
+.styx-sdk-address {
+  font-family: var(--styx-mono);
+  text-transform: none;
+}
+
+.styx-sdk-network {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem 1.75rem;
+  font-family: var(--styx-mono);
+  font-size: 0.8125rem;
+  color: var(--styx-muted);
+}
+
+.styx-sdk-network strong {
+  font-family: var(--styx-mono);
+  font-style: normal;
+  font-weight: 500;
+}
+
+/* Something live (the network): a small filled square before it, like the
+   diagram's particles. */
+.styx-sdk-live::before {
+  content: "";
+  display: inline-block;
+  width: 0.4rem;
+  height: 0.4rem;
+  margin-right: 0.45rem;
+  vertical-align: 0.08em;
+  background: var(--styx-accent);
+}
+
+/* The packages and the features, each under a rule, like the docs' figures.
+   No top margin of their own: the panel's rhythm sets it (a `margin: 0` here
+   used to cancel it, and both lists sat flush under the part above, measured
+   0 px on 2026-09-30 against 54 px everywhere else). */
+.styx-sdk-packages,
+.styx-sdk-features {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 1.5rem 1rem;
+  margin-inline: 0;
+  margin-bottom: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.styx-sdk-features {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+
+.styx-sdk-packages li,
+.styx-sdk-features li {
+  display: grid;
+  align-content: start;
+  gap: 0.4rem;
+  padding-top: 0.75rem;
+  border-top: 1px solid var(--styx-fg);
+  min-width: 0;
+}
+
+.styx-sdk-package {
+  overflow-wrap: anywhere;
+  font-family: var(--styx-mono);
+  font-size: 0.8125rem;
+  font-weight: 500;
+  color: var(--styx-fg);
+}
+
+.styx-sdk-package-note {
+  font-size: 0.9375rem;
+  line-height: 1.45;
+  color: var(--styx-muted);
+}
+
+.styx-sdk-features-title {
+  font-family: var(--styx-serif);
+  font-size: 1.25rem;
+  color: var(--styx-fg);
+}
+
+.styx-sdk-features-note {
+  font-family: var(--styx-mono);
+  font-size: 0.75rem;
+  line-height: 1.5;
+  color: var(--styx-muted);
+}
+
+/* The steps: ink blocks joined left to right by ink strips. */
+/* No top margin of its own: the panel's rhythm sets it. */
+.styx-sdk-steps {
+  margin-inline: 0;
+  margin-bottom: 0;
+}
+
+.styx-sdk-steps figcaption {
+  color: var(--styx-fg);
+}
+
+.styx-sdk-steps ol {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 1.5rem;
+  margin: 1rem 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.styx-sdk-steps li {
+  position: relative;
+  display: grid;
+  align-content: start;
+  gap: 0.35rem;
+  padding: 1.1rem 1.25rem 1.3rem;
+  background: var(--styx-ink);
+  color: var(--styx-paper);
+}
+
+.styx-sdk-steps li + li::before {
+  content: "";
+  position: absolute;
+  top: 50%;
+  right: 100%;
+  width: 1.5rem;
+  height: 0.5rem;
+  background: var(--styx-ink);
+  transform: translateY(-50%);
+}
+
+.styx-sdk-steps-n {
+  font-family: var(--styx-mono);
+  font-size: 0.75rem;
+  color: rgba(234, 231, 223, 0.55);
+}
+
+.styx-sdk-steps-title {
+  font-family: var(--styx-serif);
+  font-size: 1.25rem;
+}
+
+.styx-sdk-steps-note {
+  font-family: var(--styx-mono);
+  font-size: 0.75rem;
+  color: rgba(234, 231, 223, 0.7);
+}
+
+.styx-sdk-steps > .styx-sdk-note {
+  margin-top: 1rem;
+}
+
+.styx-sdk-warning {
+  padding: 0.75rem 1rem;
+  border: 1px solid var(--styx-fg);
+  font-family: var(--styx-mono);
+  font-size: 0.8125rem;
+  line-height: 1.55;
+  color: var(--styx-fg);
+}
+
+/* Code panels on ink: the copy button in their head. */
+.styx-sdk-code {
+  min-width: 0;
+}
+
+.styx-sdk-copy {
+  padding: 0;
+  border: 0;
+  background: none;
+  font-family: var(--styx-mono);
+  font-size: 0.6875rem;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--styx-faint);
+  cursor: pointer;
+  transition: color 0.12s ease;
+}
+
+.styx-sdk-copy:hover {
+  color: var(--styx-paper);
+}
+
+/* Buttons in the SDK's three sizes, and in rows. */
+.styx-sdk-btn-sm {
+  padding: 0.5rem 0.9rem;
+  font-size: 0.75rem;
+}
+
+.styx-sdk-btn-md {
+  padding: 0.72rem 1.2rem;
+}
+
+.styx-sdk-btn-lg {
+  padding: 0.85rem 1.5rem;
+  font-size: 0.875rem;
+}
+
+.styx-sdk-button-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.75rem;
+}
+
+.styx-sdk-spinner {
+  flex: none;
+  animation: styx-sdk-spin 1s linear infinite;
+}
+
+@keyframes styx-sdk-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .styx-sdk-spinner {
+    animation: none;
+  }
+}
+
+/* The pricing widget, the most popular plan on ink. */
+.styx-sdk-widget h3 {
+  margin: 0;
+  font-family: var(--styx-serif);
+  font-weight: 400;
+  font-size: 1.75rem;
+  color: var(--styx-fg);
+}
+
+.styx-sdk-widget > .styx-sdk-note {
+  margin-top: 0.4rem;
+}
+
+/* The toggle's square: hollow when off, filled when on. */
+.styx-sdk-toggle {
+  margin: 1.5rem 0;
+}
+
+.styx-sdk-toggle::before {
+  content: "";
+  flex: none;
+  width: 0.6rem;
+  height: 0.6rem;
+  border: 1px solid currentColor;
+  box-sizing: border-box;
+}
+
+.styx-sdk-toggle[aria-pressed="true"]::before {
+  background: currentColor;
+}
+
+.styx-sdk-tiers {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 1rem;
+}
+
+.styx-sdk-tier {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  padding: 1.5rem;
+  border: 1px solid var(--styx-rule-strong);
+  cursor: pointer;
+  transition: border-color 0.12s ease;
+}
+
+.styx-sdk-tier[data-selected="true"] {
+  border-color: var(--styx-fg);
+}
+
+.styx-sdk-tier-popular {
+  border-color: var(--styx-ink);
+}
+
+.styx-sdk-tier-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  min-height: 1.6rem;
+}
+
+.styx-sdk-tier-head .styx-overline {
+  color: var(--styx-fg);
+}
+
+.styx-sdk-tier-price {
+  margin: 1rem 0 0;
+  font-family: var(--styx-serif);
+  font-weight: var(--styx-serif-display);
+  font-size: 3rem;
+  line-height: 1;
+  letter-spacing: -0.02em;
+  color: var(--styx-fg);
+}
+
+.styx-sdk-tier-interval,
+.styx-sdk-tier-trial {
+  margin: 0.4rem 0 0;
+  font-family: var(--styx-mono);
+  font-size: 0.75rem;
+  color: var(--styx-muted);
+}
+
+.styx-sdk-tier-trial {
+  margin-top: 0.75rem;
+  color: var(--styx-fg);
+}
+
+/* The plan's features take the free height, so the buttons line up along the
+   foot of all three plans. */
+.styx-sdk-tier .styx-points {
+  flex: 1;
+  align-content: start;
+  gap: 0.5rem;
+  margin: 1.25rem 0 1.5rem;
+  font-size: 0.9375rem;
+}
+
+.styx-sdk-fineprint {
+  margin: 1.5rem 0 0;
+  font-family: var(--styx-mono);
+  font-size: 0.75rem;
+  color: var(--styx-muted);
+}
+
+/* Cards: each subscription in a ruled card, its action at the foot. */
+.styx-sdk-cards {
+  display: grid;
+  gap: 1rem;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 19rem), 1fr));
+}
+
+.styx-sdk-card {
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+  min-width: 0;
+  padding: 1.5rem;
+  border: 1px solid var(--styx-rule-strong);
+  background: var(--styx-panel);
+  container-type: inline-size;
+}
+
+.styx-sdk-card-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 1rem;
+  margin-bottom: 0.5rem;
+}
+
+.styx-sdk-card-merchant {
+  margin: 0;
+  font-family: var(--styx-serif);
+  font-size: 1.25rem;
+  color: var(--styx-fg);
+}
+
+.styx-sdk-card-head .styx-sdk-note {
+  margin-top: 0.2rem;
+}
+
+.styx-sdk-card-privacy {
+  margin: 0.25rem 0 0;
+}
+
+.styx-sdk-card-action {
+  align-self: flex-start;
+  margin-top: auto;
+}
+
+/* Too narrow for a row on one line, a card sets each value under its label. */
+@container (max-width: 19rem) {
+  .styx-sdk-card .styx-row {
+    flex-direction: column;
+    gap: 0.15rem;
+    line-height: 1.6;
+  }
+
+  .styx-sdk-card .styx-row-leader {
+    display: none;
+  }
+
+  .styx-sdk-card .styx-row-value {
+    text-align: left;
+  }
+}
+
+@media (max-width: 860px) {
+  .styx-sdk-grid-2,
+  .styx-sdk-grid-3,
+  .styx-sdk-tiers {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .styx-sdk-packages,
+  .styx-sdk-features {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  /* The steps run down the page, joined top to bottom. */
+  .styx-sdk-steps ol {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 1rem;
+  }
+
+  .styx-sdk-steps li + li::before {
+    top: auto;
+    right: auto;
+    bottom: 100%;
+    left: 50%;
+    width: 0.5rem;
+    height: 1rem;
+    transform: translateX(-50%);
+  }
+}
+
+@media (max-width: 719px) {
+  .styx-sdk-code .styx-code {
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+  }
+}
+
+@media (max-width: 480px) {
+  .styx-sdk-packages,
+  .styx-sdk-features {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .styx-sdk-box-head,
+  .styx-sdk-box-body {
+    padding-right: 1.25rem;
+    padding-left: 1.25rem;
+  }
+}
+

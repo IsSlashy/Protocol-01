@@ -17,11 +17,11 @@ import type { ReactNode } from "react";
 export const metadata: Metadata = {
   title: "Network explorer · Styx Protocol",
   description:
-    "The aggregate, public state of the Styx shielded pool on Solana devnet: value shielded, notes per denomination pool, relayer status and the seven STARK circuits. Not audited. No mainnet deployment.",
+    "The aggregate, public state of the Styx shielded pool on Solana devnet: value shielded, notes per denomination pool and the eight STARK circuits the verifier accepts. Not externally audited. No mainnet deployment.",
   openGraph: {
     title: "Network explorer · Styx Protocol",
     description:
-      "Aggregate, public state of the Styx shielded pool on Solana devnet. Not audited. No mainnet deployment.",
+      "Aggregate, public state of the Styx shielded pool on Solana devnet. Not externally audited. No mainnet deployment.",
     type: "website",
   },
 };

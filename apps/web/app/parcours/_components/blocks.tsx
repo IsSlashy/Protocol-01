@@ -1,58 +1,26 @@
 /**
  * Blocs de présentation pour /parcours. Composants serveur : la page
- * n'embarque aucun JavaScript client.
+ * n'embarque aucun JavaScript client en dehors de la visionneuse 3D.
  *
- * Tout ce qui est visible ici sort du vocabulaire partagé de app/_styx/styx.css.
- * Aucune couleur, aucune police et aucune taille de texte n'est écrite dans ce
- * fichier : les styles en ligne qui restent ne portent que de la géométrie
- * (gouttières, colonnes, largeurs minimales de tableau) ou un jeton
- * var(--styx-*) déjà défini par le système.
+ * Dans la langue du voile (30 septembre 2026), celle du front que Spizz a fait
+ * pour Styx : papier et encre, étiquettes en monospace, marques carrées, filets
+ * d'un pixel, chiffres en grand serif sur un filet. Tout ce qui est visible ici
+ * sort du vocabulaire partagé de app/_styx/styx.css et de app/_content : aucune
+ * couleur, aucune police et aucune taille de texte n'est écrite dans ce
+ * fichier, seulement de la géométrie.
+ *
+ * Depuis que styx.css sort les titres du thème racine avec `:where()`, les
+ * classes styx-h* s'appliquent directement aux vraies balises de titre : les
+ * styles en ligne qui remettaient le serif ne servent plus. `serifH1` reste
+ * exporté, vide de sens, pour ne casser aucun import.
  *
  * ⚠ Comme dans page.tsx, les {' '} après une balise fermante sont load-bearing :
  * SWC supprime l'espace de tête d'un noeud de texte multiligne.
  */
 import type { ReactNode } from 'react';
 
-/* ---------------------------------------------------------------------------
-   La voix serif, remise à la main sur les vraies balises de titre.
-
-   styx.css sort toutes les balises h1..h6 de la police du thème racine avec
-   `.styx :is(h1, h2, h3, h4, h5, h6) { font-family: inherit; font-weight:
-   inherit; letter-spacing: normal }`. Ce sélecteur pèse (0,1,1) et `.styx-h2`
-   pèse (0,1,0) : mesuré au navigateur le 11 août 2026, un `<h2 class="styx-h2">`
-   rend donc en Inter 400, pas en Newsreader. Un `<p class="styx-h2">` rend bien
-   en serif, ce qui explique que le style guide ne l'ait pas montré.
-
-   Une page ne peut pas corriger styx.css, et remplacer les titres par des
-   paragraphes détruirait le plan du document. Les styles en ligne ci-dessous
-   remettent donc les jetons du système, jamais une valeur nouvelle. À supprimer
-   le jour où le sélecteur partagé sera corrigé (voir needsSharedClass).
---------------------------------------------------------------------------- */
-const SERIF = 'var(--styx-serif)';
-
-export const serifH1 = {
-  fontFamily: SERIF,
-  fontWeight: 'var(--styx-serif-display)',
-  letterSpacing: '-0.022em',
-} as const;
-
-export const serifH2 = {
-  fontFamily: SERIF,
-  fontWeight: 'var(--styx-serif-title)',
-  letterSpacing: '-0.01em',
-} as const;
-
-export const serifH3 = {
-  fontFamily: SERIF,
-  fontWeight: 'var(--styx-serif-small)',
-  letterSpacing: '-0.005em',
-} as const;
-
-/** Pour un styx-card-value porté par une balise de titre. */
-export const serifCard = {
-  fontFamily: SERIF,
-  fontWeight: 'var(--styx-serif-small)',
-} as const;
+/** Conservé pour la compatibilité des imports : le serif vient désormais de la classe. */
+export const serifH1 = {} as const;
 
 export function Ext({
   href,
@@ -71,9 +39,9 @@ export function Ext({
 }
 
 /* --- chapitre ---------------------------------------------------------------
- * Une section Styx : le numéral surdimensionné et le titre restent dans la
- * colonne de gauche, collés au défilement, et tout le contenu de la section
- * arrive dans la colonne de droite.
+ * Une section : dans la colonne de gauche, le numéro et le libellé en
+ * monospace (le sourcil de la page d'accueil) au-dessus du titre en serif ;
+ * tout le contenu de la section arrive dans la colonne de droite.
  * -------------------------------------------------------------------------- */
 
 export function Section({
@@ -82,37 +50,34 @@ export function Section({
   index,
   title,
   dek,
-  alt = false,
   children,
 }: {
   id?: string;
-  /** Le numéro de chapitre, purement décoratif : il est masqué aux lecteurs d'écran. */
+  /** Le numéro de chapitre. */
   idx: string;
   /** Le même libellé que dans l'index de navigation, pour se repérer. */
   index: string;
   title: string;
   dek?: ReactNode;
+  /** Conservé pour la compatibilité : toutes les sections sont désormais sur le même papier. */
   alt?: boolean;
   children: ReactNode;
 }) {
   return (
-    <section id={id} className={alt ? 'styx-section styx-section-alt' : 'styx-section'}>
+    <section id={id} className="styx-section">
       <div className="styx-container styx-section-grid">
-        <div className="styx-section-label">
-          <span className="styx-numeral" aria-hidden="true">
-            {idx}
-          </span>
-          <p className="styx-index">{index}</p>
-          <h2 className="styx-h2" style={serifH2}>
-            {title}
-          </h2>
+        <div className="styx-section-label cx-chapter-head">
+          <p className="styx-eyebrow">
+            <span>{idx}</span>
+            <span>{index}</span>
+          </p>
+          <h2 className="styx-h2 cx-chapter-title">{title}</h2>
         </div>
         {/* minmax(0, 1fr) : styx-stack-lg est une grille dont la colonne
             implicite est en `auto`, donc elle se dimensionne sur le
             min-content de ses enfants. Mesuré au navigateur : un
             styx-table-wrap contenant un tableau à min-width poussait la
-            colonne à 930 px dans une piste de 752 px, et la dernière colonne
-            du tableau sortait de l'écran au lieu de défiler dans son cadre. */}
+            colonne à 930 px dans une piste de 752 px. */}
         <div className="styx-stack-lg" style={{ gridTemplateColumns: 'minmax(0, 1fr)' }}>
           {dek ? <p className="styx-lede">{dek}</p> : null}
           {children}
@@ -127,10 +92,9 @@ export function SubHead({ children }: { children: ReactNode }) {
     <h3
       className="styx-h3"
       style={{
-        ...serifH3,
         margin: '0 0 1.1rem',
         paddingTop: '1.15rem',
-        borderTop: '1px solid var(--styx-rule)',
+        borderTop: '1px solid var(--styx-fg)',
       }}
     >
       {children}
@@ -185,28 +149,28 @@ export function RepoLine({ repos }: { repos: readonly RepoRef[] }) {
   );
 }
 
-/* --- bandeau de chiffres --------------------------------------------------- */
+/* --- bandeau de chiffres ---------------------------------------------------
+ * Un chiffre en grand serif sur un filet d'encre, son libellé, et d'où il
+ * vient, avec sa date.
+ * -------------------------------------------------------------------------- */
 
 export interface Stat {
   value: string;
   label: string;
+  source?: string;
 }
 
 export function StatBand({ stats }: { stats: readonly Stat[] }) {
   return (
-    <div className="styx-grid styx-grid-3">
+    <dl className="cx-facts">
       {stats.map((s) => (
-        <div key={s.label} className="styx-card styx-sweep">
-          <p className="styx-card-label">{s.label}</p>
-          <p
-            className="styx-card-value"
-            style={{ margin: 0, fontSize: 'clamp(1.75rem, 3.2vw, 2.4rem)', fontWeight: 300 }}
-          >
-            {s.value}
-          </p>
+        <div key={s.label} className="cx-fact">
+          <dt className="cx-fact-label">{s.label}</dt>
+          <dd className="cx-fact-value">{s.value}</dd>
+          {s.source ? <dd className="cx-fact-source">{s.source}</dd> : null}
         </div>
       ))}
-    </div>
+    </dl>
   );
 }
 
@@ -231,9 +195,7 @@ export function Register({
           <p className="styx-card-label">
             {prefix} {String(i + 1).padStart(2, '0')}
           </p>
-          <h3 className="styx-card-value" style={serifCard}>
-            {r.label}
-          </h3>
+          <h3 className="styx-card-value">{r.label}</h3>
           <p className="styx-card-note">{r.body}</p>
         </div>
       ))}
@@ -261,18 +223,14 @@ export function ProjectGrid({ projects }: { projects: readonly Project[] }) {
   return (
     <div className="styx-grid styx-grid-3">
       {projects.map((p) => (
-        <article
-          key={p.name}
-          className="styx-card styx-sweep"
-          style={{ display: 'flex', flexDirection: 'column' }}
-        >
+        <article key={p.name} className="styx-card" style={{ display: 'flex', flexDirection: 'column' }}>
           <span className="styx-chip" style={{ alignSelf: 'flex-start', marginBottom: '1rem' }}>
             {/* Le point cyan est un sceau d'état, pas une décoration : il ne
                 marque que ce qui est public et ouvrable. */}
             {p.statusKind === 'ok' ? <span className="styx-dot" aria-hidden="true" /> : null}
             {p.status}
           </span>
-          <h3 className="styx-card-value" style={{ ...serifCard, fontSize: '1.25rem' }}>
+          <h3 className="styx-card-value" style={{ fontSize: '1.25rem' }}>
             {p.name}
           </h3>
           <p className="styx-card-note" style={{ flex: 1 }}>
@@ -315,9 +273,7 @@ export function Steps({ steps }: { steps: readonly Step[] }) {
         <li key={s.no} className="styx-step">
           <span className="styx-step-index">{s.no}</span>
           <div>
-            <h3 className="styx-h3" style={serifH3}>
-              {s.name}
-            </h3>
+            <h3 className="styx-h3">{s.name}</h3>
             <p className="styx-step-body">{s.body}</p>
             {s.metaHref && s.metaLabel ? (
               <p className="styx-note" style={{ marginTop: '0.75rem' }}>
@@ -333,9 +289,9 @@ export function Steps({ steps }: { steps: readonly Step[] }) {
   );
 }
 
-/* --- liste numérotée de points ----------------------------------------------
- * Remplace les anciennes puces au tiret cyan. Le numéro est masqué aux lecteurs
- * d'écran : il ordonne l'oeil, il ne porte pas de sens.
+/* --- liste de points ---------------------------------------------------------
+ * Numérotée : le numéro est masqué aux lecteurs d'écran, il ordonne l'oeil, il
+ * ne porte pas de sens.
  * -------------------------------------------------------------------------- */
 
 export function Points({ items }: { items: readonly ReactNode[] }) {
@@ -356,18 +312,16 @@ export function Points({ items }: { items: readonly ReactNode[] }) {
 /* --- réserve ----------------------------------------------------------------
  * Ce qui n'est pas fini, ou pas défendable. L'ambre du système est dépensée une
  * seule fois, sur l'admission du hero ; ici la réserve tient par le cadre et le
- * filet, pas par la couleur, sinon plus rien ne serait signalé.
+ * filet d'encre, pas par la couleur.
  * -------------------------------------------------------------------------- */
 
 export function Reserve({ title, children }: { title: string; children: ReactNode }) {
   return (
-    <div className="styx-panel" role="note">
-      <div className="styx-panel-head">
-        <p className="styx-overline">{title}</p>
-      </div>
-      <div className="styx-panel-body">
-        <div className="styx-prose">{children}</div>
-      </div>
+    <div className="styx-card-line" role="note">
+      <p className="styx-overline" style={{ marginBottom: '0.9rem' }}>
+        {title}
+      </p>
+      <div className="styx-prose">{children}</div>
     </div>
   );
 }
@@ -385,9 +339,7 @@ export function SkillGrid({ groups }: { groups: readonly SkillGroup[] }) {
     <div className="styx-grid styx-grid-3">
       {groups.map((g) => (
         <div key={g.title} className="styx-card">
-          <h3 className="styx-h3" style={serifH3}>
-            {g.title}
-          </h3>
+          <h3 className="styx-h3">{g.title}</h3>
           <p className="styx-card-note">{g.items}</p>
           {g.note ? (
             <p className="styx-note" style={{ marginTop: '0.9rem' }}>
@@ -457,9 +409,7 @@ export function DataTable({
   caption,
   head,
   rows,
-  /** Largeur minimale avant que le cadre ne défile horizontalement. La colonne
-   *  de contenu d'une section Styx mesure environ 47rem sur un portable, donc
-   *  au-delà de cette valeur le tableau défile dans son propre cadre. */
+  /** Largeur minimale avant que le cadre ne défile horizontalement. */
   minWidth = '42rem',
   note,
 }: {

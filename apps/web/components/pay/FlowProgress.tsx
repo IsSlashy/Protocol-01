@@ -19,6 +19,11 @@ import { Check, Loader2 } from "lucide-react";
 
 import { progressFor, type FlowPhase } from "@/lib/pay/flowProgress";
 import { useT } from "@/i18n";
+// Its look lives in the app sheet, loaded here too so the bar renders wherever it is mounted.
+import "./styx-app.css";
+
+/** How many cells the bar is drawn in. */
+const FLOW_CELLS = 24;
 
 export default function FlowProgress({
   phases,
@@ -77,60 +82,58 @@ export default function FlowProgress({
     return left > 0 ? Math.round(perUnit * left) : null;
   })();
 
+  // [2026-09-30] The bar is a row of the veil's cells: filled for the share
+  // done, the leading cell blinking while the job runs, hollow for the rest.
+  // The cell count only draws; the number beside it is the real percent.
+  const filled = Math.min(FLOW_CELLS, Math.floor((percent / 100) * FLOW_CELLS));
+
   return (
-    <div className="card space-y-3 p-4">
-      <div className="flex items-baseline justify-between gap-3">
-        <p className="flex items-center gap-2 text-sm text-p01-text">
-          <Loader2 className="h-3.5 w-3.5 animate-spin text-p01-cyan" />
+    <div className="card styx-app-flow">
+      <div className="styx-app-flow-head">
+        <p className="styx-app-flow-now">
+          <Loader2 className="h-3.5 w-3.5 animate-spin text-p01-cyan" aria-hidden="true" />
           {state.current ? t(state.current.labelKey) : t("pay.flow.starting")}
           {state.detail && (
-            <span className="font-mono text-xs text-p01-text-muted">
+            <span className="styx-app-flow-count">
               {state.detail.done}/{state.detail.total}
             </span>
           )}
         </p>
-        <p className="font-mono text-xs text-p01-text-muted">
+        <p className="styx-app-flow-time">
           {Math.floor(percent)}%
-          {elapsed > 5 && ` · ${formatRemaining(Math.round(elapsed))} elapsed`}
-          {remaining !== null && ` · ~${formatRemaining(remaining)} left`}
+          {elapsed > 5 &&
+            ` · ${t("pay.flow.elapsed").replace("{time}", formatRemaining(Math.round(elapsed)))}`}
+          {remaining !== null &&
+            ` · ${t("pay.flow.left").replace("{time}", formatRemaining(remaining))}`}
         </p>
       </div>
 
       <div
-        className="h-1.5 w-full overflow-hidden rounded-full bg-p01-border"
+        className="styx-app-flow-bar"
         role="progressbar"
         aria-valuenow={Math.floor(percent)}
         aria-valuemin={0}
         aria-valuemax={100}
         aria-label={state.current ? t(state.current.labelKey) : t("pay.flow.inProgress")}
       >
-        <div
-          className="h-full rounded-full bg-p01-cyan transition-[width] duration-500 ease-out"
-          style={{ width: `${percent}%` }}
-        />
+        {Array.from({ length: FLOW_CELLS }, (_, i) => (
+          <span
+            key={i}
+            data-state={i < filled ? "done" : i === filled ? "now" : undefined}
+          />
+        ))}
       </div>
 
-      <ol className="space-y-1">
+      <ol className="styx-app-flow-phases">
         {phases.map((p, i) => {
           const done = state.index > i;
           const active = state.index === i;
           return (
-            <li
-              key={p.id}
-              className={
-                active
-                  ? "flex items-center gap-2 text-xs text-p01-text"
-                  : done
-                    ? "flex items-center gap-2 text-xs text-p01-text-muted"
-                    : "flex items-center gap-2 text-xs text-p01-text-dim"
-              }
-            >
+            <li key={p.id} data-state={done ? "done" : active ? "now" : undefined}>
               {done ? (
-                <Check className="h-3 w-3 text-p01-cyan" />
-              ) : active ? (
-                <Loader2 className="h-3 w-3 animate-spin text-p01-cyan" />
+                <Check className="h-3 w-3 text-p01-cyan" aria-hidden="true" />
               ) : (
-                <span className="h-3 w-3 rounded-full border border-current opacity-40" />
+                <span className="styx-app-flow-mark" aria-hidden="true" />
               )}
               {t(p.labelKey)}
             </li>
@@ -138,8 +141,8 @@ export default function FlowProgress({
         })}
       </ol>
 
-      {note && <p className="text-xs text-p01-text-dim">{note}</p>}
-      <p className="text-xs text-p01-text-dim">Keep this tab open.</p>
+      {note && <p className="styx-app-flow-note">{note}</p>}
+      <p className="styx-app-flow-keep">{t("pay.flow.keepOpen")}</p>
     </div>
   );
 }

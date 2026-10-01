@@ -86,6 +86,7 @@ import ChainIdsReveal from "./ChainIdsReveal";
 import type { NoteTag as NoteTagValue } from "@/lib/privacy/pool/noteTag";
 import { truncate } from "./util";
 import { useT } from "@/i18n";
+import { useNoteState } from "@/app/_styx/scene/useNoteState";
 
 /** The live V4 SOL pools. Shielding snaps to one of these: a denominated pool
  *  cannot hold an arbitrary amount, and that is the whole point: every note in
@@ -1559,6 +1560,11 @@ export default function PoolPanel({
   // SOL of buffer rent and minutes of upload. Trust what we did over what we
   // read; the chain scan agrees on the following pass.
   const unspent = notes.filter((n) => !n.spent && !spentLocally.has(noteKey(n)));
+  // UI only, and read-only: the page's pictures go soft while a shield runs
+  // and while this wallet holds an unspent note, and clear again once the last
+  // one is spent (founder, 2026-09-30). It publishes two flags this panel
+  // already has and nothing reads back (app/_styx/scene/noteState.ts).
+  useNoteState("pool-panel", shielding, unspent.length > 0);
   // A note handed to somebody else is still spendable by this wallet, but it
   // is no longer THEIRS to plan around: it leaves the list and the balance,
   // and sits behind one link that says how many there are (2026-09-12).
@@ -1705,7 +1711,7 @@ export default function PoolPanel({
             phases={SHIELD_PHASES}
             step={step}
             running={shielding}
-            note={`${shieldCost} SOL leaves your wallet in one signature: the denomination, the 0.3% protocol fee and the 1% operator fee. The refundable proof rent is this deployment's, not yours.`}
+            note={t("pay.pool.shieldFlowNote").replace("{cost}", String(shieldCost))}
           />
         </div>
       )}
@@ -1765,10 +1771,11 @@ export default function PoolPanel({
                     blockByDenomination.get(d)?.message ??
                     (shielding ? t("pay.pool.lockedWhileShielding") : undefined)
                   }
+                  data-selected={d === denomination ? "true" : undefined}
                   className={
                     d === denomination
-                      ? "rounded-lg border border-p01-cyan bg-p01-cyan/10 px-4 py-2 font-mono text-sm text-p01-cyan"
-                      : "rounded-lg border border-p01-border bg-p01-void px-4 py-2 font-mono text-sm text-p01-text-muted hover:text-p01-text disabled:opacity-50"
+                      ? "styx-app-size rounded-lg border border-p01-cyan bg-p01-cyan/10 px-4 py-2 font-mono text-sm text-p01-cyan"
+                      : "styx-app-size rounded-lg border border-p01-border bg-p01-void px-4 py-2 font-mono text-sm text-p01-text-muted hover:text-p01-text disabled:opacity-50"
                   }
                 >
                   {d} SOL
@@ -1799,10 +1806,11 @@ export default function PoolPanel({
                         block?.message ??
                         (shielding ? t("pay.pool.lockedWhileShielding") : undefined)
                       }
+                      data-selected={d === denomination ? "true" : undefined}
                       className={
                         d === denomination
-                          ? "rounded-lg border border-p01-cyan bg-p01-cyan/10 px-3 py-1.5 font-mono text-xs text-p01-cyan"
-                          : "rounded-lg border border-p01-border bg-p01-void px-3 py-1.5 font-mono text-xs text-p01-text-muted hover:text-p01-text disabled:opacity-50"
+                          ? "styx-app-size rounded-lg border border-p01-cyan bg-p01-cyan/10 px-3 py-1.5 font-mono text-xs text-p01-cyan"
+                          : "styx-app-size rounded-lg border border-p01-border bg-p01-void px-3 py-1.5 font-mono text-xs text-p01-text-muted hover:text-p01-text disabled:opacity-50"
                       }
                     >
                       {d} SOL
@@ -2165,10 +2173,18 @@ export default function PoolPanel({
 
         {exchanged && !busyNote && (
           <div className="space-y-2">
-            <SuccessBurst label={`${exchanged.denomination} SOL note exchanged`} />
+            <SuccessBurst
+              label={t("pay.pool.exchangedBurst").replace(
+                "{denomination}",
+                String(exchanged.denomination),
+              )}
+            />
             <div className="card p-4">
               <p className="font-display text-sm text-p01-text">
-                Exchanged your {exchanged.denomination} SOL note for an older one
+                {t("pay.pool.exchangedTitle").replace(
+                  "{denomination}",
+                  String(exchanged.denomination),
+                )}
               </p>
               {/* Role words only: the spent and the issued leaf side by side
                   were the join the exchange exists to break (UI-1,
@@ -2259,7 +2275,7 @@ export default function PoolPanel({
                 <p className="mt-2 flex items-start gap-2 text-xs text-p01-text-muted">
                   <TriangleAlert className="mt-0.5 h-3.5 w-3.5 shrink-0 text-p01-cyan" />
                   <span>
-                    <strong className="text-p01-text">Your wallet did not pay for this.</strong>{' '}
+                    <strong className="text-p01-text">{t("pay.pool.withdrawFunderLead")}</strong>{' '}
                     {t("pay.pool.withdrawFunderBody")}
                   </span>
                 </p>
@@ -2295,7 +2311,7 @@ export default function PoolPanel({
               )}
               <ChainIdsReveal key={withdrawn.txSig} className="mt-2">
                 <p className="font-mono text-xs text-p01-text-dim">
-                  payout {truncate(withdrawn.payout, 6, 6)}
+                  {t("pay.pool.idPayout")} {truncate(withdrawn.payout, 6, 6)}
                 </p>
                 <a
                   href={`https://explorer.solana.com/tx/${withdrawn.txSig}?cluster=devnet`}
@@ -2424,7 +2440,10 @@ export default function PoolPanel({
             {t("pay.pool.notesReady")
               .replace("{count}", String(held.length))
               .replaceAll("{plural}", held.length === 1 ? "" : "s")}
-            {storedNotes > 0 && <> · {storedNotes} encrypted backup{storedNotes === 1 ? "" : "s"} on this device</>}
+            {storedNotes > 0 &&
+              t("pay.pool.backups")
+                .replace("{count}", String(storedNotes))
+                .replaceAll("{plural}", storedNotes === 1 ? "" : "s")}
           </p>
           {notesProvisional && (
             <p className="mt-1 text-xs text-p01-text-dim">
@@ -2529,7 +2548,9 @@ export default function PoolPanel({
                   className="card flex items-center justify-between gap-3 p-3"
                 >
                   <div className="min-w-0">
-                    <p className="font-mono text-sm text-p01-text">{n.denomination} SOL note</p>
+                    <p className="font-mono text-sm text-p01-text">
+                      {t("pay.pool.noteRow").replace("{denomination}", String(n.denomination))}
+                    </p>
                     <p className="text-xs text-p01-text-muted">
                       {handedOver.has(noteKey(n))
                         ? t("pay.pool.noteSent")
@@ -2609,7 +2630,7 @@ export default function PoolPanel({
                     ) : (
                       <Download className="h-3.5 w-3.5" />
                     )}
-                    Withdraw
+                    {t("pay.pool.withdrawButton")}
                   </button>
                   {/* The relayed withdrawal.
 
@@ -2762,7 +2783,7 @@ export default function PoolPanel({
                     // different address, and the next press would still be armed.
                     setSweepHomeArmed(null);
                   }}
-                  placeholder="Destination address"
+                  placeholder={t("pay.pool.sweepPlaceholder")}
                   spellCheck={false}
                   className="w-full rounded-lg border border-p01-border bg-p01-void px-3 py-2 font-mono text-xs text-p01-text placeholder:text-p01-text-dim"
                 />
@@ -2777,7 +2798,7 @@ export default function PoolPanel({
                       <p className="font-mono text-sm text-p01-text">
                         {Number((p.lamports / 1e9).toFixed(6))} SOL
                       </p>
-                      <p className="text-xs text-p01-text-muted">Waiting to be moved.</p>
+                      <p className="text-xs text-p01-text-muted">{t("pay.pool.payoutRowWaiting")}</p>
                       {/* By its tag only: the address is the withdrawal's
                           recipient in the clear, so it waits behind the reveal
                           under the list (PoolPanel.test.tsx, "keeps each payout
@@ -2797,7 +2818,7 @@ export default function PoolPanel({
                       ) : (
                         <Download className="h-3.5 w-3.5" />
                       )}
-                      Sweep
+                      {t("pay.pool.sweepButton")}
                     </button>
                   </li>
                 ))}
@@ -2820,7 +2841,7 @@ export default function PoolPanel({
                     <span className="truncate">{truncate(p.address, 6, 6)}</span>
                   </li>
                 ))}
-                {swept && <li>sweep {truncate(swept.txSig, 8, 6)}</li>}
+                {swept && <li>{t("pay.pool.idSweep")} {truncate(swept.txSig, 8, 6)}</li>}
               </ul>
             </ChainIdsReveal>
           )}

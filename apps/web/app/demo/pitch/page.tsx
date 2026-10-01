@@ -1,76 +1,56 @@
 "use client";
 
 import type { CSSProperties, ReactElement, ReactNode } from "react";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { AnimatePresence, motion } from "framer-motion";
-import {
-  ChevronLeft,
-  ChevronRight,
-  Layers,
-  Lock,
-  Shield,
-  Smartphone,
-  Trophy,
-} from "lucide-react";
+import { ChevronLeft, ChevronRight, Layers, Lock, Shield, Smartphone, Trophy } from "lucide-react";
 import StyxShell from "../../_styx/StyxShell";
+import StyxScene from "../../_styx/StyxScene";
+import StyxVeil from "../../_styx/StyxVeil";
+import { WHOLE_COVER } from "../../_styx/veil/veil";
+import "./pitch.css";
 
 /* ---------------------------------------------------------------------------
-   The pitch deck, in the Styx voice.
+   The pitch deck, in the veil's language (2026-09-30).
 
-   Presentation only: the deck is still ten slides driven by the keyboard, with
-   the same key map, the same clamped index, the same framer-motion transition
-   and the same fullscreen toggle. `chrome={false}` is deliberate: the deck is a
-   fixed 100vh screen, so the shared header would sit on top of slide one and the
-   shared footer would hang below the fold forever. The scope still supplies the
-   tokens and opts every heading out of the root stylesheet's Orbitron.
+   Presentation: the deck is still ten slides driven by the keyboard, with the
+   same key map, the same clamped index, the same framer-motion transition and
+   the same fullscreen toggle. `chrome={false}` is deliberate: the deck is a
+   fixed 100vh screen. The title slide is the landing's first screen: the
+   ferryman on the river of light (StyxScene) under the stepped paper veil
+   (StyxVeil), the words on the veil's cells; the other nine are paper, with
+   the landing's mono eyebrows, square marks and ink panels. The position in
+   the deck is a row of the veil's squares.
 
-   The copy is where the real work is. This deck used to print an audit that does
-   not exist, a security level of 124 bits that measurement contradicts, a CU
-   figure that is both unbenchmarked and stale, program counts that disagreed
-   with each other, a device timing that was never a benchmark, and a promise of
-   "zero on-chain link to source" that the protocol does not keep. All of that is
-   gone. What replaces it is the sentence a stranger can check, plus the
-   admission the old deck never made once in ten slides.
+   The copy is where the real work is. Before 2026-08-11 this deck printed an
+   audit that did not exist and a security level of 124 bits that measurement contradicts;
+   neither is back. Every claim is the README's (README.md at 869de581) unless
+   another source is named beside it:
 
-   THREE CLAIMS CORRECTED ON 2026-08-11, each against the source. Do not put any
-   of them back.
-
-     · THE SENDER IS NOT HIDDEN, on any leg. Slide 09 used to end "your own
-       wallet appears in neither pool transaction". The wallet signs a public
-       pre-fund transfer to the ephemeral one hop before the private leg, and
-       both implementation headers say so in writing:
-       lib/privacy/pool/shieldEphemeral.ts, "It does not buy sender anonymity
-       either", and lib/privacy/pool/unshieldEphemeral.ts, "the `owner -> E`
-       pre-fund transfer is untouched and still ties the wallet to this
-       withdrawal. Do not read a fresh payout address as unlinkability."
-       app/(pay)/app/page.tsx states the same house standard.
-     · THE WITHDRAWAL IS CIRCUITS 1 AND 3, not circuit 5. Circuit 5 is the
-       transfer circuit, which no client proves since the 2026-09-23 reship.
-       programs/zk_shielded/src/instructions/unshield_denominated_stark_v3.rs
-       requires `c1_circuit_id == 1` and `c3_circuit_id == 3`. A deposit carries
-       circuit 6, merkle_update (shield_denominated_v3 binds the C6 buffer).
-     · MATURITY IS NOT ENFORCED ON CHAIN. The same V3 handler says verbatim
-       "Maturity is a UX/SDK concern in V3 (same as v2). We update bookkeeping
-       for anonymity metrics but don't enforce", there is no maturity require!,
-       and the client pins min_epoch to 0 on every path
-       (denominatedPool.ts, UNSHIELD_MIN_EPOCH = 0n).
-
-   THREE MORE CORRECTED LATER THE SAME DAY, also against the source.
-
-     · THERE IS NO 0.01 SOL BUCKET. The chapter 07 wallet illustration used to
-       list two 0.01 SOL notes. SOL_POOLS_V3 in lib/privacy/pool/denominatedPool.ts
-       holds 0.1, 1, 10, 100, 500 and 1000 SOL and nothing smaller, so the rows
-       showed a pool that does not exist and contradicted chapter 03 at the same
-       time. Illustrative data still has to be a real denomination.
-     · USDC IS THE ONLY SPL TOKEN WITH A POOL. Chapter 03 used to end its bucket
-       row with "+ SPL tokens". USDC_POOLS_V3 is the whole SPL side, and that
-       file's own type comment says a wider claim would be "the same defect one
-       layer down".
-     · A FULL UNSHIELD CANNOT COMPLETE ON A PHONE TODAY. The installed mobile
-       build carries a prover blob older than the deployed verifier, so the
-       proof it builds is rejected on chain. Chapter 07 says the prover runs on
-       the device, which is true, and now says this in the same breath, which is
-       the part that was missing.
+     · THE WEB PATH IS THE OLDER-NOTE EXCHANGE. You pay this deployment in
+       public (1 SOL, a 0.3% protocol fee and a 1% operator fee); it funds a
+       one-time key that deposits a new note and hands you an OLDER note from
+       its stock. That note was derived from the operator's seed: the
+       deployment knows which note it gave you and can spend it until you do.
+     · A WEB WITHDRAWAL OR SUBSCRIPTION RUNS ON CIRCUIT 7, which publishes a
+       nullifier and no commitment. Circuits 1 and 3 are the older pair of the
+       paused mobile app and extension, which the web app refuses. A deposit
+       carries circuit 6, merkle_update.
+     · ONLY THE 1 SOL POOL TAKES DEPOSITS. Pools exist for 0.1 to 1000 SOL
+       and for USDC; they are closed to deposits.
+     · FOUR PROGRAMS: p01_stark_verifier, zk_shielded, p01_registry and
+       p01_relayer (deployed, no node operates it since 2026-08-28), all
+       executable on devnet when read with getMultipleAccounts at slot
+       505,697,136 on 2026-09-29. The subscription program was deleted and
+       closed on 2026-09-23; the WOTS+ vault was closed on 2026-09-13
+       (docs/HISTORY.md).
+     · THE MOBILE APP AND THE EXTENSION ARE PAUSED: their released builds make
+       proofs the current verifier rejects.
+     · THE AUDIT: an internal, AI-assisted audit, 79 confirmed findings, 1 of
+       them critical; no external audit. v1 will not go to mainnet.
+     · MATURITY IS NOT ENFORCED ON CHAIN (unshield_denominated_stark_v3.rs:
+       "Maturity is a UX/SDK concern in V3"), and the client pins min_epoch to
+       0 on every path (denominatedPool.ts, UNSHIELD_MIN_EPOCH = 0n).
    --------------------------------------------------------------------------- */
 
 const POOL_PROGRAM_ID = "GbVM5yvetrSD194Hnn1BXnR56F8ZWNKnij7DoVP9j27c";
@@ -82,19 +62,12 @@ const DEV3PACK_URL = "https://hack.dev3pack.xyz";
 
 /* `styx-step` ships 2rem of vertical padding and `styx-h3` a 0.7rem heel, which
    is rhythm for a page that scrolls. A slide has one viewport and no scroll, so
-   the two step lists in this deck tighten both. Spacing only, composed from the
-   shared classes.
-
-   These two numbers are load-bearing, not taste. Measured on 2026-08-11 at
-   1280x720, the projector case: the slide box is 619px tall (720 less the
-   wrapper's 7vh top and bottom), and at 1.4rem steps the chapter 05 slide stood
-   at 747px and chapter 08 at 762px. Both clipped, and the deck has no scroll by
-   design, so the clip was silent: chapter 08 lost its "Demo" index off the top
-   and put its explorer link 28px below the fold, unreachable. Prose on both
-   slides was tightened in the same pass. If you lengthen a step body here,
-   re-measure at 720p before you commit it. */
-const STEP_TIGHT: CSSProperties = { paddingBlock: "1rem" };
-const STEP_HEAD: CSSProperties = { marginBottom: "0.35rem" };
+   the step lists in this deck tighten both. Measured on 2026-08-11 at
+   1280x720, the projector case: longer steps clipped silently, because the deck
+   has no scroll by design. If you lengthen a step body here, re-measure at
+   720p before you commit it. */
+const STEP_TIGHT: CSSProperties = { paddingBlock: "0.85rem" };
+const STEP_HEAD: CSSProperties = { marginBottom: "0.3rem" };
 
 // ----------------------------------------------------------------------------
 // Slide content
@@ -149,21 +122,7 @@ export default function PitchDeck() {
 
   return (
     <StyxShell chrome={false}>
-      <div className="relative h-screen w-full overflow-hidden">
-        {/* Progress: a hairline track with an accent fill. No gradient, no glow. */}
-        <div
-          className="fixed top-0 left-0 right-0 z-40"
-          style={{ height: "1px", background: "var(--styx-rule)" }}
-        >
-          <motion.div
-            className="h-full"
-            style={{ background: "var(--styx-accent)" }}
-            initial={false}
-            animate={{ width: `${((idx + 1) / total) * 100}%` }}
-            transition={{ duration: 0.4, ease: "easeOut" }}
-          />
-        </div>
-
+      <div className="cx-deck">
         {/* Slide */}
         <AnimatePresence mode="wait">
           <motion.div
@@ -172,56 +131,47 @@ export default function PitchDeck() {
             animate={{ opacity: 1, y: 0 }}
             exit={{ opacity: 0, y: -12 }}
             transition={{ duration: 0.35, ease: "easeOut" }}
-            className="relative z-10 flex h-full w-full items-center justify-center"
-            /* Asymmetric on purpose. The top of the screen holds a 1px progress
-               track and nothing else, while the bottom holds the fixed control
-               row: at 720p its ink runs from y 680 to 694. Symmetric 7vh padding
-               spent 50px above the fold on nothing and still let the tallest
-               slides put a line of type under that row. Measured at 1280x720:
-               this gives a 630px slide box from y 32 to y 662, so every slide
-               keeps at least 14px of air above the controls. */
-            style={{
-              paddingTop: "clamp(1.5rem, 4.5vh, 3.5rem)",
-              paddingBottom: "clamp(3.5rem, 8vh, 5.5rem)",
-            }}
+            className="cx-deck-slide"
           >
             <Slide />
           </motion.div>
         </AnimatePresence>
 
-        {/* Controls */}
-        <div className="fixed bottom-4 left-4 right-4 z-40 flex items-center justify-between gap-4">
-          {/* The root layout used to render RelayerHealthBadge fixed at the
-              bottom-left (x 14, w 75, z 50), so the deck's own label was
-              indented clear of it. That badge was removed on 2026-08-28 with
-              the relayer nodes; the padding below is now only a margin. */}
-          <div className="flex items-center gap-4" style={{ paddingLeft: "6rem" }}>
-            <span className="styx-overline">Styx Protocol // Pitch</span>
-            <span className="styx-overline" style={{ opacity: 0.7 }}>
-              F = FULLSCREEN · ←/→ NAV
-            </span>
+        {/* Controls: the label, the veil's squares for the position, the arrows.
+            On a phone the label is the short one, on one line (it wrapped and
+            was cut to "PROTOCOL // ...CH" at 390 px). */}
+        <div className="cx-deck-controls">
+          <div className="cx-deck-label">
+            <span className="styx-overline cx-deck-label-long">Styx Protocol // Pitch</span>
+            <span className="styx-overline cx-deck-label-short">Styx // Pitch</span>
+            <span className="styx-overline cx-deck-keys">F = FULLSCREEN · ←/→ NAV</span>
           </div>
-          <div className="flex items-center gap-3">
+          <div className="cx-deck-nav">
             <button
               onClick={prev}
               disabled={idx === 0}
-              className="styx-btn-ghost"
-              style={{ padding: "0.45rem" }}
+              className="styx-btn-ghost cx-deck-arrow"
               aria-label="Previous slide"
             >
               <ChevronLeft size={14} />
             </button>
-            <span className="styx-mono">
-              <span style={{ color: "var(--styx-accent)" }}>
-                {String(idx + 1).padStart(2, "0")}
-              </span>{" "}
-              / {String(total).padStart(2, "0")}
+            <ol
+              className="styx-cells cx-deck-cells"
+              aria-hidden="true"
+              style={{ "--cells": total, "--cells-narrow": total } as CSSProperties}
+            >
+              {SLIDES.map((_, i) => (
+                <li key={i} data-state={i < idx ? "done" : i === idx ? "now" : undefined} />
+              ))}
+            </ol>
+            <span className="styx-mono cx-deck-count">
+              <span className="cx-deck-count-now">{String(idx + 1).padStart(2, "0")}</span> /{" "}
+              {String(total).padStart(2, "0")}
             </span>
             <button
               onClick={next}
               disabled={idx === total - 1}
-              className="styx-btn-ghost"
-              style={{ padding: "0.45rem" }}
+              className="styx-btn-ghost cx-deck-arrow"
               aria-label="Next slide"
             >
               <ChevronRight size={14} />
@@ -237,57 +187,24 @@ export default function PitchDeck() {
 // Reusable atoms: the Styx vocabulary, not a local palette
 // ----------------------------------------------------------------------------
 
-/** The editorial chapter mark: oversized numeral, cyan tick, serif title. */
-function SlideHead({
-  numeral,
-  index,
-  title,
-}: {
-  numeral: string;
-  index: string;
-  title: ReactNode;
-}) {
+/** The chapter mark: the landing's mono eyebrow over a serif title. */
+function SlideHead({ numeral, index, title }: { numeral: string; index: string; title: ReactNode }) {
   return (
-    <div
-      style={{
-        display: "flex",
-        alignItems: "flex-start",
-        gap: "clamp(1rem, 2.5vw, 2rem)",
-      }}
-    >
-      <span
-        className="styx-numeral"
-        aria-hidden="true"
-        style={{ margin: 0, flex: "none" }}
-      >
-        {numeral}
-      </span>
-      <div style={{ minWidth: 0 }}>
-        <p className="styx-index">{index}</p>
-        <h2 className="styx-h2">{title}</h2>
-      </div>
+    <div className="cx-deck-head">
+      <p className="styx-eyebrow">
+        <span>{numeral}</span>
+        <span>{index}</span>
+      </p>
+      <h2 className="styx-h2">{title}</h2>
     </div>
   );
 }
 
-function ChipRow({
-  items,
-  center = false,
-  style,
-}: {
-  items: string[];
-  center?: boolean;
-  style?: CSSProperties;
-}) {
+function ChipRow({ items, center = false, style }: { items: string[]; center?: boolean; style?: CSSProperties }) {
   return (
     <div
       className="styx-btn-row"
-      style={{
-        alignItems: "center",
-        gap: "0.5rem",
-        justifyContent: center ? "center" : undefined,
-        ...style,
-      }}
+      style={{ alignItems: "center", gap: "0.5rem", justifyContent: center ? "center" : undefined, ...style }}
     >
       {items.map((it) => (
         <span className="styx-chip" key={it}>
@@ -302,112 +219,122 @@ function ChipRow({
 // Slides
 // ----------------------------------------------------------------------------
 
+/**
+ * The title: the landing's first screen. The ferryman on the river under the
+ * veil, which covers the head and the admission and clears around the boat.
+ * Until the veil is drawn the slide is paper with the words on it.
+ */
+/** The screens where the title stacks around a band of scene instead (pitch.css). */
+const STACKED = "(max-width: 1139px), (max-aspect-ratio: 29/20)";
+
 function Slide1Title() {
+  const stageRef = useRef<HTMLDivElement | null>(null);
+  const sceneRef = useRef<HTMLDivElement | null>(null);
+  const [veiled, setVeiled] = useState(false);
+  const onVeil = useCallback(() => setVeiled(true), []);
+  // Stacked, the band is a window: the paper covers the slide but for it, and
+  // opens inside it in steps around a core and the boat. Known once the screen
+  // is (the core is not rendered at all otherwise: a hidden box would still be
+  // measured, at the corner, as a clearing).
+  const [stacked, setStacked] = useState(false);
+  useEffect(() => {
+    if (typeof window.matchMedia !== "function") return;
+    const query: MediaQueryList | undefined = window.matchMedia(STACKED);
+    if (!query) return;
+    const update = () => setStacked(query.matches === true);
+    update();
+    query.addEventListener?.("change", update);
+    return () => query.removeEventListener?.("change", update);
+  }, []);
+
   return (
-    <div className="styx-container styx-center">
-      <p className="styx-overline">
-        Private payments on Solana &middot; Devnet &middot; Formerly Protocol 01
-      </p>
-      <h1 className="styx-h1" style={{ marginInline: "auto" }}>
-        <span className="styx-gleam-strong">Styx</span> Protocol
-      </h1>
-      <div className="styx-hero-rule" aria-hidden="true" />
-      <p className="styx-lede" style={{ marginInline: "auto" }}>
-        A solo build since January 2026. A shielded pool on Solana, proofs made
-        of hashes alone, and one-time addresses sealed with hybrid post-quantum
-        key encapsulation. <strong>It runs on devnet.</strong>
-      </p>
-      <ChipRow
-        items={["Devnet", "Not audited", "No mainnet"]}
-        center
-        style={{ marginTop: "1.75rem" }}
-      />
-      <div
-        className="styx-admission"
-        style={{
-          maxWidth: "46rem",
-          marginInline: "auto",
-          marginTop: "2rem",
-          textAlign: "left",
-        }}
-      >
-        <p className="styx-admission-title">Read this before the other nine</p>
-        <p className="styx-admission-body">
-          Styx runs on Solana devnet. It has not been audited, there is no
-          mainnet deployment, the sender is not hidden on any leg, and the link
-          between a deposit and its withdrawal is not hidden yet. Every slide
-          after this one is written to that standard: nothing here that a
-          stranger cannot check.
-        </p>
+    <div className="cx-deck-title" data-veil={veiled ? "drawn" : "paper"}>
+      <div ref={stageRef} className="cx-deck-title-stage">
+        {/* The whole slide on a wide screen; on a phone or a square screen, the
+            band between the words and the admission, so the boat is sized to
+            the room it has and stays whole in its window (pitch.css). */}
+        <div ref={sceneRef} className="cx-deck-title-scene">
+          <StyxScene label="A hooded ferryman poles a boat across a river of light." />
+          {stacked ? <div className="cx-deck-title-core" data-veil-clear="" aria-hidden="true" /> : null}
+        </div>
+        {/* Two blocks of cover, not one: the name is wide and stands above the
+            ferryman, the lead is narrow and stands left of him, so neither
+            block's box reaches into the boat's clearing (pitch.css). */}
+        <div className="cx-deck-title-head">
+          <div className="cx-deck-title-name" data-veil-anchor="block">
+            <p className="styx-overline">Private payments on Solana &middot; Devnet &middot; Formerly Protocol 01</p>
+            <h1 className="styx-h1 cx-deck-h1">
+              <span className="styx-gleam-strong">Styx</span> Protocol
+            </h1>
+          </div>
+          <div className="cx-deck-title-lead" data-veil-anchor="block">
+            <p className="cx-deck-lede">
+              A solo build since January 2026. A shielded pool on Solana, proofs made of hashes alone,
+              and one-time addresses sealed with hybrid X25519 + ML-KEM-768 key encapsulation, keyed
+              from an Ed25519 wallet. <strong>It runs on devnet.</strong>
+            </p>
+            <ChipRow items={["Devnet", "No external audit", "No mainnet"]} style={{ marginTop: "1.1rem" }} />
+          </div>
+        </div>
+        <div className="cx-deck-title-aside" data-veil-anchor="block">
+          <div className="styx-admission cx-deck-admission">
+            <p className="styx-admission-title">Read this before the other nine</p>
+            <p className="styx-admission-body">
+              Styx runs on Solana devnet, with test SOL. It has had an internal, AI-assisted audit
+              and no external one, and v1 will not go to mainnet. You pay this deployment in public;
+              the note you later spend is an older one, so a chain reader cannot match the spend to
+              your payment by its fingerprint. The deployment knows which note it gave you, and on a
+              quiet pool the timing can pair them. Every slide after this one is written to that
+              standard: nothing here that a stranger cannot check.
+            </p>
+          </div>
+          <p className="styx-mono cx-deck-trophy">
+            <Trophy size={14} aria-hidden="true" className="cx-icon" />
+            <span>
+              Second on the Dev3pack Solana track, leaderboard snapshot of 11 May 2026 (
+              <a className="styx-link" href={DEV3PACK_URL} target="_blank" rel="noopener noreferrer">
+                hack.dev3pack.xyz
+              </a>
+              ).
+            </span>
+          </p>
+        </div>
       </div>
-      <p className="styx-mono" style={{ marginTop: "1.75rem" }}>
-        <Trophy
-          size={14}
-          aria-hidden="true"
-          style={{
-            color: "var(--styx-faint)",
-            display: "inline-block",
-            verticalAlign: "-2px",
-            marginRight: "0.55rem",
-          }}
-        />
-        Second on the Dev3pack Solana track, leaderboard snapshot of 11 May 2026
-        {" ("}
-        <a
-          className="styx-link"
-          href={DEV3PACK_URL}
-          target="_blank"
-          rel="noopener noreferrer"
-        >
-          hack.dev3pack.xyz
-        </a>
-        {")."}
-      </p>
+      <StyxVeil
+        stageRef={stageRef}
+        sceneRef={sceneRef}
+        withinRef={stacked ? sceneRef : undefined}
+        base={stacked ? WHOLE_COVER : 0}
+        boat
+        reveal
+        onDrawn={onVeil}
+      />
     </div>
   );
 }
 
 function Slide2Problem() {
   const lines = [
-    {
-      label: "Sender address",
-      note: "Every wallet you have ever paid stays readable, by anyone, permanently.",
-    },
-    {
-      label: "Amount",
-      note: "In plain view in the instruction, and correlatable across chains.",
-    },
-    {
-      label: "Subscription cadence",
-      note: "A recurring charge publishes the day it starts and the day it stops.",
-    },
-    {
-      label: "Recipient",
-      note: "An address anyone can watch, cluster and label at their leisure.",
-    },
+    { label: "Sender address", note: "Every wallet you have ever paid stays readable, by anyone, permanently." },
+    { label: "Amount", note: "In plain view in the instruction, and correlatable across chains." },
+    { label: "Subscription cadence", note: "A recurring charge publishes the day it starts and the day it stops." },
+    { label: "Recipient", note: "An address anyone can watch, cluster and label at their leisure." },
   ];
   return (
-    <div className="styx-container styx-section-grid">
-      <div className="styx-section-label">
-        <span className="styx-numeral" aria-hidden="true">
-          01
-        </span>
-        <p className="styx-index">The problem</p>
-        <h2 className="styx-h2">A public ledger is a public record.</h2>
-      </div>
+    <div className="styx-container styx-section-grid cx-deck-page">
+      <SlideHead numeral="01" index="The problem" title="A public ledger is a public record." />
       <div>
-        <div className="styx-grid styx-grid-2">
+        <ul className="cx-list cx-deck-rows">
           {lines.map((l) => (
-            <div className="styx-card" key={l.label}>
-              <p className="styx-card-label">{l.label}</p>
-              <p className="styx-card-note">{l.note}</p>
-            </div>
+            <li key={l.label}>
+              <span className="cx-deck-row-label">{l.label}</span>
+              <span className="cx-deck-row-note">{l.note}</span>
+            </li>
           ))}
-        </div>
+        </ul>
         <p className="styx-note" style={{ marginTop: "1.5rem" }}>
-          None of this requires an attacker. It only requires a reader. And any
-          proof system built on elliptic curves inherits whatever Shor&apos;s
-          algorithm eventually does to curves.
+          None of this requires an attacker. It only requires a reader. And any proof system built on
+          elliptic curves inherits whatever Shor&apos;s algorithm eventually does to curves.
         </p>
       </div>
     </div>
@@ -419,38 +346,28 @@ function Slide3Stack() {
     {
       title: "Application",
       icon: <Smartphone size={15} />,
-      items: ["mobile (Expo)", "extension (Chrome MV3)", "web (Next.js 16)"],
+      items: ["web (Next.js 16)", "mobile (Expo), paused", "extension (Chrome MV3), paused"],
     },
     {
-      title: "Privacy SDK",
+      title: "SDKs",
       icon: <Layers size={15} />,
-      items: ["privacy-sdk", "specter-sdk", "p01-js", "stark-prover"],
+      items: ["stark-prover", "specter-sdk", "merchant-sdk", "p01-js"],
     },
     {
       title: "Cryptography",
       icon: <Lock size={15} />,
-      items: [
-        "Winterfell STARK",
-        "Poseidon over Goldilocks",
-        "X25519 + ML-KEM-768",
-        "Ed25519 signatures, classical",
-      ],
+      items: ["Winterfell STARK", "Poseidon over Goldilocks", "X25519 + ML-KEM-768", "Ed25519 signatures, classical"],
     },
     {
       title: "Solana programs",
       icon: <Shield size={15} />,
-      items: ["denominated_pool_v4", "p01_stark_verifier", "subscription"],
+      items: ["p01_stark_verifier", "zk_shielded", "p01_registry", "p01_relayer, not operated"],
     },
   ];
   return (
-    <div className="styx-container">
-      {/* "One contract" used to sit in this title, meaning the editorial
-          standard slide one sets. In a Solana deck, next to a row that names
-          three programs, it reads as "one smart contract" instead, which is a
-          count the deck refuses to assert two paragraphs later. Same promise,
-          the word that cannot be misread. */}
+    <div className="styx-container cx-deck-page">
       <SlideHead numeral="02" index="The stack" title="Four layers, one standard." />
-      <div className="styx-table-wrap" style={{ marginTop: "2rem" }}>
+      <div className="styx-table-wrap" style={{ marginTop: "1.75rem" }}>
         <table className="styx-table">
           <thead>
             <tr>
@@ -462,23 +379,8 @@ function Slide3Stack() {
             {layers.map((l) => (
               <tr key={l.title}>
                 <td>
-                  <span
-                    style={{
-                      display: "inline-flex",
-                      alignItems: "center",
-                      gap: "0.6rem",
-                      whiteSpace: "nowrap",
-                      color: "var(--styx-paper)",
-                      fontFamily: "var(--styx-mono)",
-                      fontSize: "0.6875rem",
-                      letterSpacing: "0.16em",
-                      textTransform: "uppercase",
-                    }}
-                  >
-                    <span
-                      aria-hidden="true"
-                      style={{ color: "var(--styx-faint)", display: "inline-flex" }}
-                    >
+                  <span className="cx-deck-layer">
+                    <span aria-hidden="true" className="cx-deck-layer-icon">
                       {l.icon}
                     </span>
                     {l.title}
@@ -492,10 +394,9 @@ function Slide3Stack() {
           </tbody>
         </table>
       </div>
-      <p className="styx-note" style={{ marginTop: "1.25rem" }}>
-        The deck does not say how many programs are deployed. The two figures the
-        old deck printed did not agree with each other, so read the ids yourself
-        on{" "}
+      <p className="styx-note" style={{ marginTop: "1.1rem" }}>
+        Four programs, all executable on devnet when read with getMultipleAccounts at slot 505,697,136
+        on 2026-09-29. Their ids are in the README&apos;s Architecture table; the pool&apos;s is on{" "}
         <a className="styx-link" href="/explorer">
           /explorer
         </a>
@@ -507,56 +408,38 @@ function Slide3Stack() {
 
 function Slide4Notes() {
   return (
-    <div className="styx-container grid items-center gap-10 lg:grid-cols-2">
+    <div className="styx-container cx-deck-page cx-deck-split">
       <div>
-        <SlideHead
-          numeral="03"
-          index="Shielded notes"
-          title="Fixed buckets, and one admission."
-        />
-        <div className="styx-prose" style={{ marginTop: "1.5rem" }}>
+        <SlideHead numeral="03" index="Shielded notes" title="1 SOL notes, and the admissions." />
+        <div className="styx-prose" style={{ marginTop: "1.35rem" }}>
           <p>
-            Every shielded note carries a canonical denomination, so inside a
-            bucket the amount you move adds no signal of its own.
+            Every note in the pool is worth 1 SOL, so inside the pool the amount you move adds no
+            signal of its own. Only the 1 SOL pool takes deposits; the other pools are closed to them.
           </p>
           <p>
             <strong>
-              From this web app, a recently deposited note is withdrawn on
-              circuit 7, which publishes no commitment: only the note&apos;s
-              63-bit blinding keeps the withdrawal apart from its deposit.
+              From this web app, the note you spend is an older one this deployment hands you, and it
+              is withdrawn on circuit 7, which publishes no commitment: on chain, only the
+              note&apos;s 63-bit blinding (docs/SECURITY-LEVELS.md) and the clock stand between
+              the withdrawal and its deposit.
             </strong>{" "}
-            The phone still republishes the commitment the deposit inserted
-            into the tree, and so does any note deposited before the blinding
-            was randomised: those withdrawals can be paired with their deposit
-            by anyone.
+            The deployment derived that note and knows which one it gave you. The phone still
+            republishes the commitment the deposit inserted into the tree, and so does any note
+            deposited before the blinding was randomised: those withdrawals can be paired with their
+            deposit by anyone.
           </p>
         </div>
-        {/* The six SOL buckets and the SPL side, read off SOL_POOLS_V3 and
-            USDC_POOLS_V3 in lib/privacy/pool/denominatedPool.ts. The old chip
-            row printed four SOL buckets and "+ SPL tokens": the plural was
-            wrong, USDC is the only SPL token with a pool this client can
-            reach, and that file's own type comment says so. */}
         <ChipRow
-          items={[
-            "0.1 SOL",
-            "1 SOL",
-            "10 SOL",
-            "100 SOL",
-            "500 SOL",
-            "1000 SOL",
-            "+ USDC",
-          ]}
-          style={{ marginTop: "1.5rem" }}
+          items={["1 SOL · open to deposits", "0.1 to 1000 SOL · closed", "USDC · closed"]}
+          style={{ marginTop: "1.25rem" }}
         />
       </div>
-      <div className="styx-panel styx-sweep">
-        <div className="styx-panel-head">
-          <p className="styx-overline">denominated_pool_v4</p>
-          <p className="styx-h3" style={{ margin: "0.5rem 0 0" }}>
-            What the chain holds.
-          </p>
+      <div className="styx-code-panel">
+        <div className="styx-code-head">
+          <span>zk_shielded</span>
+          <span>What the chain holds</span>
         </div>
-        <div className="styx-panel-body">
+        <div className="cx-deck-panel-body">
           <div className="styx-row">
             <span className="styx-row-key">Hash</span>
             <span className="styx-row-leader" />
@@ -570,33 +453,28 @@ function Slide4Notes() {
           <div className="styx-row">
             <span className="styx-row-key">Proof</span>
             <span className="styx-row-leader" />
-            <span className="styx-row-value">STARK, circuits 1 and 3</span>
+            <span className="styx-row-value">STARK, circuit 7 on the web</span>
           </div>
           <div className="styx-row">
             <span className="styx-row-key">Verifier</span>
             <span className="styx-row-leader" />
-            <span className="styx-row-value">on-chain, no trusted server</span>
+            <span className="styx-row-value">on-chain, p01_stark_verifier</span>
           </div>
           <div className="styx-row">
             <span className="styx-row-key">Pools</span>
             <span className="styx-row-leader" />
             <span className="styx-row-value">
-              <a
-                className="styx-link"
-                href={EXPLORER_URL}
-                target="_blank"
-                rel="noopener noreferrer"
-              >
+              <a className="styx-link" href={EXPLORER_URL} target="_blank" rel="noopener noreferrer">
                 read the ids
               </a>
             </span>
           </div>
           <p className="styx-note" style={{ marginTop: "1rem" }}>
-            Circuits 1 and 3 are pool_commitment and merkle_path, the two proofs
-            a withdrawal carries; a deposit carries circuit 6, merkle_update. No
-            compute-unit figure appears here. The one the old deck printed was
-            never published beside its benchmark, and later measurement
-            contradicted it.
+            Circuit 7 is the web withdrawal and subscription; circuits 1 and 3 are the older pair of the
+            paused phone app, which the web app refuses; a deposit carries circuit 6, merkle_update. A
+            circuit-7 proof from the shipped prover was accepted on devnet on 2026-09-23 at 1,083,301
+            compute units for the transaction (packages/stark-prover/deployed-verifier.json). The tree
+            depth is MERKLE_DEPTH in lib/privacy/pool/denominatedPool.ts.
           </p>
         </div>
       </div>
@@ -606,49 +484,37 @@ function Slide4Notes() {
 
 function Slide5Subscriptions() {
   return (
-    <div className="styx-container">
-      <SlideHead
-        numeral="04"
-        index="Subscriptions"
-        title="Recurring payments on a one-way vault."
-      />
-      <div
-        className="styx-gleam-rule"
-        aria-hidden="true"
-        style={{ marginTop: "2rem" }}
-      />
-      <div className="styx-grid styx-grid-2" style={{ marginTop: "2rem" }}>
-        <div className="styx-card styx-sweep">
+    <div className="styx-container cx-deck-page">
+      <SlideHead numeral="04" index="Subscriptions" title="Recurring payments on a one-way vault." />
+      <div className="styx-grid styx-grid-2" style={{ marginTop: "1.75rem" }}>
+        <div className="styx-card">
           <p className="styx-card-label">Subscriber</p>
-          <p className="styx-card-value">Keeps the keys, funds the vault</p>
+          <p className="styx-card-value">Opens the vault from a note</p>
           <p className="styx-card-note">
-            Pays a period ahead of time and proves ownership of the vault with a
-            STARK built on the device. Privy or a local keypair, either way the
-            spending key stays local.
+            The vault is opened from a note already in the pool and keyed by a commitment, never the
+            wallet. Pause and resume take a circuit-0 proof built in the browser. Devnet v1: a copied
+            pause or resume proof can be replayed by another key (audit F25).
           </p>
         </div>
-        <div className="styx-card styx-sweep">
+        <div className="styx-card">
           <p className="styx-card-label">Retailer</p>
-          <p className="styx-card-value">Registers one payout address</p>
+          <p className="styx-card-value">Named when the vault is made</p>
           <p className="styx-card-note">
-            claim_period is permissionless to send: anyone may submit the
-            transaction, and the funds can only reach the retailer address the
-            merchant registered. No keeper of yours takes custody.
+            Anyone may send claim_period, and the funds can only reach the retailer the vault names.
+            No instruction reads the registry, so a merchant checks a vault against its registry entry
+            off chain; the merchant SDK does.
           </p>
         </div>
       </div>
       <ChipRow
-        items={[
-          "STARK circuit 0 · subscriber_ownership",
-          "claim_period · no cancel, no refund",
-        ]}
+        items={["STARK circuit 0 · subscriber_ownership", "claim_period · no cancel, no refund"]}
         center
-        style={{ marginTop: "1.75rem" }}
+        style={{ marginTop: "1.5rem" }}
       />
-      <p className="styx-note" style={{ marginTop: "1.25rem", textAlign: "center" }}>
-        A subscription is one-way by ruling, not by omission: there is no
-        cancellation and no refund leg. What this does not buy is subscriber
-        anonymity, for the same published-commitment reason as slide 03.
+      <p className="styx-note" style={{ marginTop: "1.1rem", textAlign: "center" }}>
+        A subscription is one-way by ruling, not by omission: there is no cancellation and no refund
+        leg. A web subscription spends its note on circuit 7, with no commitment published; a note
+        this deployment issued is still known to it.
       </p>
     </div>
   );
@@ -656,11 +522,11 @@ function Slide5Subscriptions() {
 
 function Slide6Quantum() {
   return (
-    <div className="styx-container">
+    <div className="styx-container cx-deck-page">
       <SlideHead
         numeral="05"
-        index="The post-quantum line"
-        title="Post-quantum where we control it. Classical where the chain decides."
+        index="The quantum line"
+        title="Hash-based where we control it. Classical where the chain decides."
       />
       <ul className="styx-steps">
         <li className="styx-step" style={STEP_TIGHT}>
@@ -673,8 +539,8 @@ function Slide6Quantum() {
               <span className="styx-check" aria-hidden="true">
                 &#10003;
               </span>
-              The STARK is Poseidon hashes and Merkle trees. No elliptic curves
-              and no pairings in it, so no known quantum shortcut applies.
+              The STARK is Poseidon hashes and Merkle trees. No elliptic curves and no pairings in it,
+              so no known quantum shortcut applies to the proof.
             </p>
           </div>
         </li>
@@ -685,12 +551,10 @@ function Slide6Quantum() {
               Stealth addresses
             </h3>
             <p className="styx-step-body">
-              <span className="styx-check" aria-hidden="true">
-                &#10003;
-              </span>
-              One-time addresses, sealed with hybrid key encapsulation: X25519{" "}
-              <em>plus</em> ML-KEM-768, the lattice KEM of FIPS 203. Break one
-              half, the other still holds.
+              One-time addresses, sealed with hybrid key encapsulation: X25519 <em>plus</em> ML-KEM-768,
+              the lattice KEM of FIPS 203. Break one half of the key exchange and the other still
+              holds; both keys still come from the Ed25519 wallet signature, so a quantum computer that
+              breaks that key can recompute them.
             </p>
           </div>
         </li>
@@ -701,17 +565,16 @@ function Slide6Quantum() {
               Transaction signature
             </h3>
             <p className="styx-step-body">
-              Ed25519, and it stays Ed25519. Solana verifies nothing else, so
-              every transaction Styx sends is signed with a curve and stays
-              classical. That holds for every protocol on Solana today.
+              Ed25519, and it stays Ed25519. Solana verifies nothing else, so every transaction Styx
+              sends is signed with a curve and stays classical. That holds for every protocol on Solana
+              today.
             </p>
           </div>
         </li>
       </ul>
-      <p className="styx-note" style={{ marginTop: "1.25rem" }}>
-        No figure in bits appears on this slide. Our own measurement of the
-        folded FRI rate contradicts the arithmetic the old deck printed, so the
-        number is withdrawn rather than restated.
+      <p className="styx-note" style={{ marginTop: "1rem" }}>
+        No figure in bits appears on this slide. Every soundness figure, with its regime, is generated
+        in docs/SECURITY-LEVELS.md.
       </p>
     </div>
   );
@@ -722,17 +585,11 @@ function Slide7Hardening() {
     {
       id: "A",
       label: "Relayer wired",
-      note: "Shipped, then retired 28 Aug: 10 relay jobs in 45 days. It moved the fee payer one hop — the user's own wallet funded the ephemeral — so it never removed the payer.",
+      note: "Shipped, then retired 28 Aug: 10 relay jobs in 45 days. It moved the fee payer one hop, while the user's own wallet funded the ephemeral, so it never removed the payer.",
       state: "Retired",
       done: false,
     },
-    {
-      id: "B",
-      label: "Event scrub",
-      note: "Three leaky events removed: Shield, Unshield, Transfer V3.",
-      state: "Shipped",
-      done: true,
-    },
+    { id: "B", label: "Event scrub", note: "Three leaky events removed: Shield, Unshield, Transfer V3.", state: "Shipped", done: true },
     {
       id: "C",
       label: "Uniform proof buffers",
@@ -740,13 +597,7 @@ function Slide7Hardening() {
       state: "Shipped, leak open",
       done: false,
     },
-    {
-      id: "D",
-      label: "Confidential relay",
-      note: "Instruction scaffolded. Not deployed.",
-      state: "In design",
-      done: false,
-    },
+    { id: "D", label: "Confidential relay", note: "Instruction scaffolded. Not deployed.", state: "In design", done: false },
     {
       id: "E",
       label: "Multi-relayer rotation",
@@ -757,18 +608,14 @@ function Slide7Hardening() {
     {
       id: "F",
       label: "Hash-based vault signatures",
-      note: "A smart-contract account signed without a curve.",
-      state: "In design",
+      note: "The WOTS+ vault ran on devnet and was closed on 13 Sep 2026 (docs/HISTORY.md).",
+      state: "Closed",
       done: false,
     },
   ];
   return (
-    <div className="styx-container">
-      <SlideHead
-        numeral="06"
-        index="Transaction opacity"
-        title="What is closed, and what is still open."
-      />
+    <div className="styx-container cx-deck-page">
+      <SlideHead numeral="06" index="Transaction opacity" title="What is closed, and what is still open." />
       <div className="styx-table-wrap" style={{ marginTop: "1rem" }}>
         <table className="styx-table">
           <thead>
@@ -781,27 +628,12 @@ function Slide7Hardening() {
           <tbody>
             {phases.map((p) => (
               <tr key={p.id}>
-                <td
-                  style={{
-                    fontFamily: "var(--styx-mono)",
-                    color: "var(--styx-paper)",
-                  }}
-                >
-                  {p.id}
-                </td>
+                <td className="cx-deck-phase">{p.id}</td>
                 <td>
-                  <span style={{ color: "var(--styx-paper)" }}>{p.label}</span>
-                  <span style={{ display: "block", marginTop: "0.2rem" }}>
-                    {p.note}
-                  </span>
+                  <span className="cx-deck-phase-label">{p.label}</span>
+                  <span className="cx-deck-phase-note">{p.note}</span>
                 </td>
-                <td
-                  style={{
-                    whiteSpace: "nowrap",
-                    fontFamily: "var(--styx-mono)",
-                    fontSize: "0.75rem",
-                  }}
-                >
+                <td className="cx-deck-phase-state">
                   {p.done ? (
                     <span className="styx-check" aria-hidden="true">
                       &#10003;
@@ -815,114 +647,82 @@ function Slide7Hardening() {
         </table>
       </div>
       <p className="styx-note" style={{ marginTop: "0.75rem" }}>
-        Our own read of our own code, not an audit: Styx has not been audited.
-        One more measured leak, on no list: the instruction-data length of
-        verify_uniform at 28, 36, 52 or 60 bytes.
+        Our own read of our own code. Styx has had an internal, AI-assisted audit (79 confirmed
+        findings, 1 critical) and no external one. One more measured leak, on no list: the
+        instruction-data length of verify_uniform at 28, 36, 52 or 60 bytes.
       </p>
     </div>
   );
 }
 
 function Slide8Mobile() {
-  /* Illustrative rows, but the denominations have to be real ones: the pool
-     table in lib/privacy/pool/denominatedPool.ts has 0.1, 1, 10, 100, 500 and
-     1000 SOL and nothing smaller, so the 0.01 SOL notes this array used to show
-     were a bucket that does not exist, and they contradicted the chapter 03
-     chip row on top of that. The states are honest for the same reason: chapter
-     08 says no minimum age is enforced on chain, so a "pending 2/5" gate would
-     contradict it. Age is shown as the local label it is. */
+  /* Illustrative rows with a real denomination: 1 SOL, the one pool open to
+     deposits. No minimum age is enforced on chain, so age is shown as the
+     local label it is. */
   const notes = [
-    { d: "0.1 SOL", s: "unspent" },
     { d: "1 SOL", s: "unspent" },
-    { d: "0.1 SOL", s: "unspent · 2 epochs old" },
+    { d: "1 SOL", s: "unspent · 2 epochs old" },
+    { d: "1 SOL", s: "spent" },
   ];
   return (
-    <div className="styx-container grid items-center gap-10 lg:grid-cols-2">
+    <div className="styx-container cx-deck-page cx-deck-split">
       <div>
-        <SlideHead
-          numeral="07"
-          index="Mobile"
-          title="The prover runs on the device."
-        />
-        <div className="styx-prose" style={{ marginTop: "1.5rem" }}>
+        <SlideHead numeral="07" index="Mobile, paused" title="The prover runs on the device." />
+        <div className="styx-prose" style={{ marginTop: "1.35rem" }}>
           <p>
-            The Winterfell prover runs inside a WebView on the phone, so the
-            proof is built where the secrets already are and no witness leaves
-            the handset. <strong>No timing figure appears here:</strong> the one
-            datapoint we hold is a single circuit on a single handset, which is
-            an observation and not a benchmark.
+            The Winterfell prover runs inside a WebView on the phone, so the proof is built where the
+            secrets already are. <strong>No timing figure appears here:</strong> the one datapoint we
+            hold is a single circuit on a single handset, which is an observation and not a benchmark.
           </p>
           <p>
-            The spending key is held in the device keystore. Two known defects
-            belong on the same slide: a viewing key currently derives the
-            spending key, so the two are not separable today, and{" "}
+            The spending key is held in the device keystore. Two known defects belong on the same
+            slide: a viewing key currently derives the spending key, so the two are not separable
+            today, and{" "}
             <strong>
-              the installed mobile build carries a prover blob older than the
-              deployed verifier, so a full unshield cannot complete on a phone
-              today.
+              the released mobile build carries a prover older than the deployed verifier, so its
+              proofs are rejected. The mobile app is paused.
             </strong>
           </p>
         </div>
         <ChipRow
-          items={[
-            "WebView prover",
-            "Privy + local keypair fallback",
-            "Stealth scanner local",
-            "Expo 54 / RN 0.81",
-          ]}
-          style={{ marginTop: "1.5rem" }}
+          items={["WebView prover", "Local keypair signer", "Stealth scanner local", "Expo 54 / RN 0.81"]}
+          style={{ marginTop: "1.25rem" }}
         />
       </div>
-      <div style={{ display: "flex", justifyContent: "center" }}>
-        <div style={{ width: "min(20rem, 100%)" }}>
-          <div className="styx-panel">
-            <div
-              className="styx-panel-head"
-              style={{
-                display: "flex",
-                alignItems: "center",
-                justifyContent: "space-between",
-                gap: "1rem",
-              }}
-            >
-              <p className="styx-overline">Shielded &middot; illustration</p>
-              <Smartphone
-                size={14}
-                aria-hidden="true"
-                style={{ color: "var(--styx-faint)", flex: "none" }}
-              />
-            </div>
-            <div className="styx-panel-body">
-              {notes.map((n) => (
-                <div className="styx-row" key={`${n.d}-${n.s}`}>
-                  <span className="styx-row-key">{n.d}</span>
-                  <span className="styx-row-leader" />
-                  <span className="styx-row-value">{n.s}</span>
-                </div>
-              ))}
-              <div className="styx-row">
-                <span className="styx-row-key">total</span>
-                <span className="styx-row-leader" />
-                <span className="styx-row-value styx-redacted">
-                  known only locally
-                </span>
-              </div>
-              <button
-                type="button"
-                className="styx-btn-ghost"
-                disabled
-                aria-disabled="true"
-                style={{ marginTop: "1.5rem", width: "100%" }}
-              >
-                Unshield
-              </button>
-            </div>
+      <div className="cx-deck-phone">
+        <div className="styx-panel">
+          <div className="styx-panel-head cx-deck-phone-head">
+            <p className="styx-overline">Shielded &middot; illustration</p>
+            <Smartphone size={14} aria-hidden="true" className="cx-icon" style={{ color: "var(--styx-faint)" }} />
           </div>
-          <p className="styx-note" style={{ marginTop: "0.75rem" }}>
-            An illustration of the data model, not a live wallet. The control
-            above is inert. Age is a local label: the chain enforces no minimum.
-          </p>
+          <div className="styx-panel-body">
+            {notes.map((n) => (
+              <div className="styx-row" key={`${n.d}-${n.s}`}>
+                <span className="styx-row-key">{n.d}</span>
+                <span className="styx-row-leader" />
+                <span className="styx-row-value">{n.s}</span>
+              </div>
+            ))}
+            <div className="styx-row">
+              <span className="styx-row-key">total</span>
+              <span className="styx-row-leader" />
+              <span className="styx-row-value styx-redacted">known only locally</span>
+            </div>
+            <button
+              type="button"
+              className="styx-btn-ghost"
+              disabled
+              aria-disabled="true"
+              style={{ marginTop: "1.5rem", width: "100%" }}
+            >
+              Unshield
+            </button>
+          </div>
         </div>
+        <p className="styx-note" style={{ marginTop: "0.75rem" }}>
+          An illustration of the data model, not a live wallet. The control above is inert. Age is a
+          local label: the chain enforces no minimum.
+        </p>
       </div>
     </div>
   );
@@ -930,20 +730,9 @@ function Slide8Mobile() {
 
 function Slide9LiveDemo() {
   return (
-    <div className="styx-container">
-      <div
-        style={{
-          display: "flex",
-          alignItems: "flex-end",
-          justifyContent: "space-between",
-          gap: "1.5rem",
-        }}
-      >
-        <SlideHead
-          numeral="08"
-          index="Demo"
-          title="Three moves, on devnet, in front of you."
-        />
+    <div className="styx-container cx-deck-page">
+      <div className="cx-deck-demo-head">
+        <SlideHead numeral="08" index="Demo" title="Three moves, on devnet, in front of you." />
         <span className="styx-chip" style={{ flex: "none" }}>
           <span className="styx-dot" aria-hidden="true" />
           Devnet
@@ -954,11 +743,11 @@ function Slide9LiveDemo() {
           <span className="styx-step-index">01</span>
           <div>
             <h3 className="styx-h3" style={STEP_HEAD}>
-              Shield 0.1 SOL
+              Shield 1 SOL
             </h3>
             <p className="styx-step-body">
-              Deposit into a denominated_pool_v4 pool. One Poseidon commitment
-              becomes a leaf of the pool&apos;s Merkle tree.
+              You pay this deployment 1 SOL in public, with its fees. It funds a one-time key that
+              deposits a new note, and hands you an older note from its stock.
             </p>
           </div>
         </li>
@@ -969,9 +758,8 @@ function Slide9LiveDemo() {
               Wait before spending
             </h3>
             <p className="styx-step-body">
-              Presenter etiquette, not a chain rule: the V3 unshield has no
-              maturity check, its own comment calls maturity a UX concern, and
-              the client pins min_epoch to 0 on every path.
+              Presenter etiquette, not a chain rule: the V3 unshield has no maturity check, its own
+              comment calls maturity a UX concern, and the client pins min_epoch to 0 on every path.
             </p>
           </div>
         </li>
@@ -979,39 +767,22 @@ function Slide9LiveDemo() {
           <span className="styx-step-index">03</span>
           <div>
             <h3 className="styx-h3" style={STEP_HEAD}>
-              Unshield to a fresh address
+              Withdraw to a payout address made for that note
             </h3>
             <p className="styx-step-body">
-              Two STARK proofs authorise it, circuits 1 and 3, verified on chain.{" "}
+              One circuit-7 proof, verified on chain, with no commitment published.{" "}
               <strong>
-                What is not hidden: the withdrawal republishes the
-                deposit&apos;s commitment, so anyone can pair the two. Since
-                2026-08-21 the wallet no longer pre-funds the ephemeral signer —
-                it pays this deployment once and the deployment funds the
-                signer — so the sender is a hop further away than this slide
-                used to claim, not removed.
+                What is not hidden: your payment to this deployment and the payout address are public;
+                the deployment knows which older note it gave you and can spend it until you do; and
+                on a quiet pool the minutes between the two can pair them.
               </strong>
             </p>
           </div>
         </li>
       </ul>
-      <div
-        className="styx-btn-row"
-        style={{
-          alignItems: "center",
-          gap: "0.5rem",
-          justifyContent: "center",
-          marginTop: "1rem",
-        }}
-      >
+      <div className="styx-btn-row" style={{ alignItems: "center", gap: "0.5rem", justifyContent: "center", marginTop: "0.9rem" }}>
         <span className="styx-chip">STARK · Winterfell · Goldilocks</span>
-        <a
-          className="styx-chip"
-          href={EXPLORER_URL}
-          target="_blank"
-          rel="noopener noreferrer"
-          style={{ textDecoration: "none" }}
-        >
+        <a className="styx-chip" href={EXPLORER_URL} target="_blank" rel="noopener noreferrer" style={{ textDecoration: "none" }}>
           <span className="styx-dot" aria-hidden="true" />
           pool program · GbVM5y…j27c
         </a>
@@ -1022,68 +793,41 @@ function Slide9LiveDemo() {
 
 function Slide10Closing() {
   return (
-    <div className="styx-container-narrow styx-center">
+    <div className="styx-container-narrow styx-center cx-deck-page">
       <p className="styx-overline">Closing</p>
       <h2 className="styx-h2" style={{ marginTop: "1.25rem" }}>
-        Test it with money you can <em className="styx-em">afford</em> to lose.
+        Test it on devnet, with <em className="styx-em">test</em> SOL.
       </h2>
       <p className="styx-lede" style={{ marginInline: "auto", marginTop: "1.5rem" }}>
-        That is the honest offer a devnet can make. Shield, pay, unshield, then
-        read the programs that did it.
+        That is the honest offer a devnet can make. Shield, pay, withdraw, then read the programs that
+        did it.
       </p>
-      <div
-        className="styx-btn-row"
-        style={{ justifyContent: "center", marginTop: "2.25rem" }}
-      >
+      <div className="styx-btn-row" style={{ justifyContent: "center", marginTop: "2.25rem" }}>
         <a className="styx-btn" href="/app">
           Open the devnet app
         </a>
-        <a
-          className="styx-btn-ghost"
-          href={REPO_URL}
-          target="_blank"
-          rel="noopener noreferrer"
-        >
+        <a className="styx-btn-ghost" href={REPO_URL} target="_blank" rel="noopener noreferrer">
           Read the programs
         </a>
       </div>
-      <div
-        className="styx-mono"
-        style={{ display: "grid", gap: "0.45rem", marginTop: "2.25rem" }}
-      >
+      <div className="styx-mono" style={{ display: "grid", gap: "0.45rem", marginTop: "2.25rem" }}>
         <span>
-          <a
-            className="styx-link"
-            href={REPO_URL}
-            target="_blank"
-            rel="noopener noreferrer"
-          >
+          <a className="styx-link" href={REPO_URL} target="_blank" rel="noopener noreferrer">
             github.com/IsSlashy/Protocol-01
           </a>
         </span>
         <span>
-          <a
-            className="styx-link"
-            href={X_FOUNDER}
-            target="_blank"
-            rel="noopener noreferrer"
-          >
+          <a className="styx-link" href={X_FOUNDER} target="_blank" rel="noopener noreferrer">
             x.com/Slashy_fx
           </a>
           {" · "}
-          <a
-            className="styx-link"
-            href={X_PROJECT}
-            target="_blank"
-            rel="noopener noreferrer"
-          >
+          <a className="styx-link" href={X_PROJECT} target="_blank" rel="noopener noreferrer">
             x.com/Styx_PQ
           </a>
         </span>
       </div>
       <p className="styx-note" style={{ marginTop: "1.75rem" }}>
-        Thank you for listening. Devnet software, not audited, no mainnet
-        deployment.
+        Thank you for listening. Devnet only, not externally audited, and v1 will not go to mainnet.
       </p>
     </div>
   );
