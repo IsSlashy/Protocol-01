@@ -24,7 +24,7 @@ import {
 export const metadata: Metadata = {
   title: "Licenses and attributions | Styx Protocol",
   description:
-    "Styx Protocol, formerly Protocol 01, is source-available under the PolyForm Strict License 1.0.0. Every commit before the relicensing commit, and every npm version published before 2026-09-22, is available under the MIT License. Its dependencies keep their own licenses.",
+    "The code of Styx Protocol, formerly Protocol 01, has been private since 2026-10-02. Versions published before that date remain under the licenses they were published under. Its dependencies keep their own licenses.",
 };
 
 /* Identifier frozen: it contains "P01_". Renaming strings of that shape is how
@@ -33,10 +33,9 @@ export const metadata: Metadata = {
 const P01_PACKAGES = [
   {
     name: "Styx Protocol: core protocol and applications",
-    license: "PolyForm Strict 1.0.0",
+    license: "Private since 2026-10-02",
     description:
-      "The wallet application, browser extension, Solana programs, proof circuits and SDK sources in this repository are source-available under the PolyForm Strict License 1.0.0, with Volta Team as licensor. Anyone may read, build, run and verify them for noncommercial purposes: research, audit, replaying the benchmark. Commercial use (including production deployment by a business), changes or new works based on the code, and redistribution need a separate written license from Volta Team. Every commit before the one that replaced the MIT License with PolyForm Strict, and every npm version published before 2026-09-22, are available under the MIT License. The full texts live in LICENSE and LICENSE-MIT-BEFORE-POLYFORM at the repository root and are reproduced below, unedited.",
-    url: "https://github.com/IsSlashy/Protocol-01-releases",
+      "The code of the wallet application, the browser extension, the Solana programs, the proof circuits and the SDKs has been private since 2026-10-02. Versions published before that date remain under the licenses they were published under: the MIT License for every commit before the one that replaced the MIT License with the PolyForm Strict License 1.0.0, and for every @protocol-01 npm version published before 2026-09-22; the license of the LICENSE file, the PolyForm Strict License 1.0.0 with Volta Team as licensor, for the relicensing commit, the commits after it, and the npm versions published from 2026-09-22 on.",
   },
 ];
 
@@ -145,7 +144,7 @@ export default function Licenses() {
           <div className="styx-legal-chips">
             <span className="styx-chip">
               <span className="styx-dot" aria-hidden="true" />
-              This repository: PolyForm Strict 1.0.0
+              Code: private since 2026-10-02
             </span>
             <span className="styx-chip">{DEPENDENCY_COUNT} packages listed</span>
           </div>
@@ -194,7 +193,7 @@ export default function Licenses() {
             id="our-license"
             n="01"
             label="Our license"
-            heading="This repository is source-available."
+            heading="The code is private."
           >
             <div className="styx-legal-stack">
               {P01_PACKAGES.map((pkg) => (
@@ -205,14 +204,6 @@ export default function Licenses() {
                     style={{ alignItems: "center", gap: "1.25rem", margin: "0.4rem 0 1rem" }}
                   >
                     <span className="styx-chip">{pkg.license}</span>
-                    <a
-                      className="styx-link styx-mono"
-                      href={pkg.url}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                    >
-                      View source
-                    </a>
                   </div>
                   <div className="styx-prose">
                     <p>{pkg.description}</p>
@@ -220,28 +211,12 @@ export default function Licenses() {
                 </div>
               ))}
 
-              <div className="styx-admission">
-                <p className="styx-admission-title">Commercial licenses</p>
-                <p className="styx-admission-body">
-                  Noncommercial use needs no permission beyond the license below:
-                  read the code, build it, run it, verify a proof, replay the
-                  benchmark. Commercial use (including production deployment by a
-                  business), changes or new works based on the code, and
-                  redistribution need a separate written license from Volta Team,
-                  the licensor. This page is where
-                  those requests start: write to the address in the notice below.
-                </p>
-              </div>
-
               <div className="styx-prose">
                 <p>
-                  What was already published stays published under MIT. Every
-                  commit of this repository before the one that replaced the MIT
-                  License with PolyForm Strict, and every @protocol-01 npm version
-                  published before 2026-09-22, are available under the MIT
-                  License: a license already granted is not withdrawn. The
-                  relicensing commit and later ones, and npm versions published
-                  from 2026-09-22 on, ship under PolyForm Strict 1.0.0.
+                  Both license texts are reproduced below, unedited: the LICENSE
+                  file as it stands, and the MIT License of every commit
+                  before the relicense. For any question about licenses, write to
+                  the address in the notice below.
                 </p>
               </div>
 
@@ -377,9 +352,8 @@ export default function Licenses() {
                 <p className="styx-admission-body">
                   Two things a reader must not miss. Every package above carries
                   transitive dependencies under their own terms, which this page
-                  does not enumerate, so a legal review cannot stop here. And the
-                  warranty disclaimer in the licence above is meant literally:
-                  this is unaudited devnet software, with no mainnet deployment.
+                  does not enumerate. And this is devnet software, not externally
+                  audited, with no mainnet deployment.
                 </p>
               </div>
             </div>

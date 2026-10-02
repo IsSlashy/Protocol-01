@@ -11,7 +11,6 @@ import {
   findUnfilledPlaceholders,
   parsePaper,
   resolveHref,
-  WHITEPAPER_DOCS_BASE,
 } from '@/lib/whitepaper/markdown';
 import { loadWhitepaperSource, whitepaperPath, whitepaperSha256 } from '@/lib/whitepaper/source';
 import en from '@/i18n/en';
@@ -102,14 +101,18 @@ describe('/whitepaper: renders the paper from markdown', () => {
     expect(summary?.querySelector('a.wp-anchor')?.getAttribute('href')).toBe('#1-summary');
   });
 
-  it('renders inline markdown, and resolves relative links against docs/ on GitHub', () => {
+  it('renders inline markdown, and shows relative links as plain text (the repository is private)', () => {
     render(<WhitepaperView source={FIXTURE} pdfAvailable={false} />);
     expect(screen.getByText('bold').tagName).toBe('STRONG');
     expect(screen.getByText('italic').tagName).toBe('EM');
     expect(screen.getByText('inline code').tagName).toBe('CODE');
-    const claims = screen.getByRole('link', { name: 'claims link' });
-    expect(claims.getAttribute('href')).toBe(`${WHITEPAPER_DOCS_BASE}CLAIMS.md`);
-    expect(claims.getAttribute('rel')).toBe('noopener noreferrer');
+    // CLAIMS.md lives in the repository, private since 2026-10-02: no link.
+    expect(screen.queryByRole('link', { name: 'claims link' })).toBeNull();
+    expect(screen.getByText('claims link')).toBeInTheDocument();
+    expect(resolveHref('CLAIMS.md')).toBeNull();
+    expect(resolveHref('../README.md')).toBeNull();
+    const external = screen.getByRole('link', { name: 'https://styx.cash' });
+    expect(external.getAttribute('rel')).toBe('noopener noreferrer');
     expect(screen.getByRole('link', { name: 'https://styx.cash' }).getAttribute('href')).toBe(
       'https://styx.cash',
     );

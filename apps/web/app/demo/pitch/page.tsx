@@ -54,7 +54,6 @@ import "./pitch.css";
    --------------------------------------------------------------------------- */
 
 const POOL_PROGRAM_ID = "GbVM5yvetrSD194Hnn1BXnR56F8ZWNKnij7DoVP9j27c";
-const REPO_URL = "https://github.com/IsSlashy/Protocol-01";
 const EXPLORER_URL = `https://explorer.solana.com/address/${POOL_PROGRAM_ID}?cluster=devnet`;
 const X_FOUNDER = "https://x.com/Slashy_fx";
 const X_PROJECT = "https://x.com/Styx_PQ";
@@ -799,23 +798,15 @@ function Slide10Closing() {
         Test it on devnet, with <em className="styx-em">test</em> SOL.
       </h2>
       <p className="styx-lede" style={{ marginInline: "auto", marginTop: "1.5rem" }}>
-        That is the honest offer a devnet can make. Shield, pay, withdraw, then read the programs that
-        did it.
+        That is the honest offer a devnet can make. Shield, pay, withdraw, then read the transactions
+        that did it on a block explorer.
       </p>
       <div className="styx-btn-row" style={{ justifyContent: "center", marginTop: "2.25rem" }}>
         <a className="styx-btn" href="/app">
           Open the devnet app
         </a>
-        <a className="styx-btn-ghost" href={REPO_URL} target="_blank" rel="noopener noreferrer">
-          Read the programs
-        </a>
       </div>
       <div className="styx-mono" style={{ display: "grid", gap: "0.45rem", marginTop: "2.25rem" }}>
-        <span>
-          <a className="styx-link" href={REPO_URL} target="_blank" rel="noopener noreferrer">
-            github.com/IsSlashy/Protocol-01
-          </a>
-        </span>
         <span>
           <a className="styx-link" href={X_FOUNDER} target="_blank" rel="noopener noreferrer">
             x.com/Slashy_fx
