@@ -106,7 +106,8 @@ export function SubHead({ children }: { children: ReactNode }) {
 
 export interface RepoRef {
   label: string;
-  href: string;
+  /** Absent pour un dépôt privé : il n'est pas lié. */
+  href?: string;
   /** Vérifié via l'API GitHub le 8 aout 2026. Un dépôt privé est annoncé
    *  comme tel plutot que lié comme s'il était ouvrable. */
   visibility: 'public' | 'privé';
@@ -125,7 +126,7 @@ export function RepoLine({ repos }: { repos: readonly RepoRef[] }) {
     >
       {repos.map((r) => (
         <span
-          key={r.href}
+          key={r.label}
           style={{
             display: 'inline-flex',
             alignItems: 'center',
@@ -134,9 +135,13 @@ export function RepoLine({ repos }: { repos: readonly RepoRef[] }) {
           }}
         >
           <span className="styx-mono" style={{ minWidth: 0, wordBreak: 'break-all' }}>
-            <Ext href={r.href} className="styx-link">
-              {r.label}
-            </Ext>
+            {r.href && r.visibility === 'public' ? (
+              <Ext href={r.href} className="styx-link">
+                {r.label}
+              </Ext>
+            ) : (
+              r.label
+            )}
           </span>
           <span className="styx-chip">
             {r.visibility === 'public' ? <span className="styx-dot" aria-hidden="true" /> : null}

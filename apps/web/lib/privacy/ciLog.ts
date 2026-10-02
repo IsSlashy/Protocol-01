@@ -3,8 +3,10 @@
  *
  * WHY THIS EXISTS
  * ───────────────
- * github.com/IsSlashy/Protocol-01 is public, so the logs and the step summaries
- * of every workflow run are public with it, for as long as the runs are kept.
+ * The repository was public until 2026-10-02, and the logs and the step
+ * summaries of every workflow run were public with it, for as long as the
+ * runs are kept. It is private now; the rule stays, because a repository can
+ * be made public again and the older runs were already readable.
  * Two jobs write there: the restock tick (`.github/workflows/restock-inventory.yml`)
  * and the settlement tick (`settle-till.yml`). Ledger row E5 and map A defect 9
  * name what they used to print: the restock wallet and the float as base58, the

@@ -348,14 +348,6 @@ export default function RoadmapPage() {
           <div className="styx-btn-row styx-roadmap-join-actions">
             <a
               className="styx-btn"
-              href="https://github.com/IsSlashy/Protocol-01-releases"
-              target="_blank"
-              rel="noopener noreferrer"
-            >
-              GitHub
-            </a>
-            <a
-              className="styx-btn-ghost"
               href="https://discord.gg/EfqnVmb2dV"
               target="_blank"
               rel="noopener noreferrer"

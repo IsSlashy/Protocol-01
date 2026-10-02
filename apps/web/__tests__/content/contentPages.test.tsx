@@ -36,7 +36,8 @@ const FORBIDDEN: Array<[RegExp, string]> = [
   [/untraceab|unlinkab|trustless|no one can link|nobody can link/i, 'a property the protocol does not have'],
   [/zero[-\s]?knowledge/i, '"zero-knowledge" used as a property'],
   [/\b128[-\s]?bits?\b/i, 'a soundness figure the calculator does not give'],
-  [/open[-\s]?source/i, 'the code is source-available, not open source'],
+  [/open[-\s]?source/i, 'the code is private since 2026-10-02, not open source'],
+  [/source[-\s]available|source disponible/i, 'the code is private since 2026-10-02, not source-available'],
   // The status phrasing ("Not audited.", "not audited,"), not "we have not
   // audited what this build does", which is a statement about a check.
   [/\bnot audited[.,)]|has not been audited|\bunaudited\b/i, 'an internal audit ran: say "not externally audited"'],

@@ -322,18 +322,13 @@ describe('RoadmapPage -- Styx Protocol development roadmap', () => {
       ).toBeInTheDocument();
     });
 
-    // NOTE for whoever finishes WAITLIST MODE: commit b4ec9968 ("hide GitHub links during
-    // waitlist phase") commented the GitHub entries out of components/CTA.tsx and
-    // components/Footer.tsx and claims "the site no longer advertises it" — but it missed
-    // this one, a full-size primary GitHub button at app/roadmap/page.tsx:757. The
-    // assertion below describes what actually renders today; DELETE it (do not "fix" it)
-    // when the roadmap CTA is hidden too.
-    it('has a GitHub CTA button pointing at the releases repo', () => {
-      const links = screen.getAllByRole('link', { name: 'GitHub' });
-      const ghLink = links.find(
-        (l) => l.getAttribute('href') === 'https://github.com/IsSlashy/Protocol-01-releases',
-      );
-      expect(ghLink).toBeDefined();
+    // The GitHub CTA pointed at IsSlashy/Protocol-01-releases. The code has been
+    // private since 2026-10-02, so the button is gone and no link on the page may
+    // point at one of the project's repositories.
+    it('has no GitHub CTA and no link to the private repositories', () => {
+      expect(screen.queryByRole('link', { name: 'GitHub' })).toBeNull();
+      const hrefs = screen.getAllByRole('link').map((l) => l.getAttribute('href') ?? '');
+      expect(hrefs.filter((h) => /github\.com\/IsSlashy/i.test(h))).toEqual([]);
     });
 
     it('has a Discord CTA button', () => {

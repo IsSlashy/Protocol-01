@@ -353,7 +353,7 @@ export default function ModelViewer() {
                 <p className="styx-overline">Modele non déployé</p>
                 <p className="styx-card-note" style={{ maxWidth: '62ch' }}>
                   Les maillages sont des assets d'ULTRAKILL, un jeu commercial de New Blood
-                  Interactive. Ils tournent en local mais ne sont pas commites dans le dépôt public,
+                  Interactive. Ils tournent en local mais ne sont pas commites dans le dépôt,
                   donc ils ne sont pas servis ici. Le mod et le niveau, eux, sont mon travail.
                 </p>
               </>
