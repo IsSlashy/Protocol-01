@@ -281,12 +281,38 @@ describe('/app v2: send by link, copy the Styx address (founder 2026-10-04)', ()
     await waitFor(() => expect(button).not.toBeDisabled());
     await act(async () => fireEvent.click(button));
     const card = await screen.findByTestId('v2-claim-link');
-    expect(card.textContent).toContain('styx-claim:AbC');
+    // The card shows the /claim URL (the payment after the #); the raw link stays reachable behind its fold.
+    const url = `${window.location.origin}/claim#styx-claim:AbC`;
+    expect(screen.getByTestId('v2-claim-url').textContent).toBe(url);
+    expect(screen.getByTestId('v2-claim-raw').textContent).toBe('styx-claim:AbC');
     expect(card.textContent).toContain(s.linkWarn);
     await act(async () => fireEvent.click(within(card).getByRole('button', { name: a.copy })));
-    expect(writeText).toHaveBeenCalledWith('styx-claim:AbC');
+    expect(writeText).toHaveBeenCalledWith(url);
     expect(within(card).getByRole('button', { name: a.copied })).toBeInTheDocument();
+    // Share without the Web Share API: the ready message is copied, with the URL and no amount.
+    await act(async () => fireEvent.click(within(card).getByRole('button', { name: s.share })));
+    const message = s.shareMessage.replace('{url}', url);
+    expect(writeText).toHaveBeenLastCalledWith(message);
+    expect(message).not.toContain('0.3');
+    expect(within(card).getByText(s.shareCopied)).toBeInTheDocument();
     expect(container.textContent).not.toMatch(/\bv[12]\b/i);
+  });
+
+  it('Share uses the Web Share API where the browser has it, with the same message', async () => {
+    mockClipboard();
+    const shareFn = vi.fn(async () => undefined);
+    Object.defineProperty(navigator, 'share', { value: shareFn, configurable: true });
+    const wallet = fakeWallet({ ready: 2n * SOL });
+    wallet.send.mockResolvedValueOnce({ planId: 'pay:1', attempts: 1, slot: 9n, claimLink: 'styx-claim:Web' });
+    renderApp({ wallet, depositSigner: signer });
+    await typeByLink('0.3', ADDRESS);
+    const button = screen.getAllByRole('button', { name: s.button }).find((b) => b.className.includes('btn-primary'))!;
+    await waitFor(() => expect(button).not.toBeDisabled());
+    await act(async () => fireEvent.click(button));
+    const card = await screen.findByTestId('v2-claim-link');
+    await act(async () => fireEvent.click(within(card).getByRole('button', { name: s.share })));
+    expect(shareFn).toHaveBeenCalledWith({ text: s.shareMessage.replace('{url}', `${window.location.origin}/claim#styx-claim:Web`) });
+    Reflect.deleteProperty(navigator, 'share');
   });
 
 
@@ -297,8 +323,8 @@ describe('/app v2: send by link, copy the Styx address (founder 2026-10-04)', ()
     renderApp({ wallet, depositSigner: signer });
     await typeByLink('0.2', ADDRESS);
     await act(async () => fireEvent.click(screen.getByRole('button', { name: en.v2.schedule.button })));
-    const card = await screen.findByTestId('v2-claim-link');
-    expect(card.textContent).toContain('styx-claim:Sch');
+    await screen.findByTestId('v2-claim-link');
+    expect(screen.getByTestId('v2-claim-url').textContent).toContain('/claim#styx-claim:Sch');
     expect((wallet.planPayment as ReturnType<typeof vi.fn>).mock.calls[0][0].to).toEqual({ kind: 'claim', pkB: ADDRESS });
   });
 
