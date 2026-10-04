@@ -3,7 +3,7 @@
  * secrets in everlasting mode. Never logged, never persisted except through the
  * vault and the backups.
  */
-import { P, readU64le } from './felt.js';
+import { P, readU64le } from './felt';
 
 export interface Csprng {
   fill(out: Uint8Array): void;

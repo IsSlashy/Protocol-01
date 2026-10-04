@@ -8,9 +8,9 @@
  * queues S_262(denomination, a, 1, seq, X). The residual is shown first.
  */
 import { PublicKey, Transaction } from '@solana/web3.js';
-import { concat, fromHex, limbsCanonical, readU64le, toHex, u64le } from './felt.js';
-import { V1_POOL_DENOMINATIONS } from './constants.js';
-import { migrationPda, sweepPayout, type MigrateArgs, type V1PoolRef } from './chain/ix.js';
+import { concat, fromHex, limbsCanonical, readU64le, toHex, u64le } from './felt';
+import { V1_POOL_DENOMINATIONS } from './constants';
+import { migrationPda, sweepPayout, type MigrateArgs, type V1PoolRef } from './chain/ix';
 
 /** The v1 verifier program (C7 proof buffers): the only program an upload transaction may call, with ComputeBudget. */
 export const V1_VERIFIER = new PublicKey('DGY37k3Jt7cbrfNa9rxyLZVcFB7S7A2NqtVpkh9fWQvs');

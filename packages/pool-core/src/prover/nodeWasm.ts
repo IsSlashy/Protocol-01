@@ -5,9 +5,9 @@
 import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import type { V2Wasm } from '../hashes.js';
+import type { V2Wasm } from '../hashes';
 // @ts-ignore: generated wasm-bindgen glue (types in p01_v2.d.ts)
-import * as glue from '../../wasm/p01_v2.js';
+import * as glue from '../../wasm/p01_v2';
 
 let loaded: V2Wasm | null = null;
 

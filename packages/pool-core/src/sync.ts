@@ -10,11 +10,11 @@
  * transaction's pool log events.
  */
 import { sha256 } from '@noble/hashes/sha2.js';
-import { concat, readU64le, toHex, u32le, u64le } from './felt.js';
-import { LocalTree, type NoteHashes } from './hashes.js';
-import { parsePoolLog, type PoolLog } from './chain/logs.js';
-import { decodeWindow } from './mirror/index.js';
-import { RECORD_BYTES } from './constants.js';
+import { concat, readU64le, toHex, u32le, u64le } from './felt';
+import { LocalTree, type NoteHashes } from './hashes';
+import { parsePoolLog, type PoolLog } from './chain/logs';
+import { decodeWindow } from './mirror/index';
+import { RECORD_BYTES } from './constants';
 
 export const TXM_TAG = 'P1V2TXM';
 export const TXM_BYTES = 7 + 8 + 8 + 32 + 32 + 8 + 2 * RECORD_BYTES;

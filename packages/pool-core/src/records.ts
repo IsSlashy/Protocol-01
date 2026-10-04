@@ -6,11 +6,11 @@
  * ML-KEM ciphertexts, balance lane B6).
  */
 import { ml_kem768_x25519 } from '@noble/post-quantum/hybrid.js';
-import { concat, u64le } from './felt.js';
-import { randomBytes, type Csprng } from './rng.js';
-import { requestTag, sliceRequest } from './notes.js';
-import { selfTag } from './keys.js';
-import { RECORD_BYTES } from './constants.js';
+import { concat, u64le } from './felt';
+import { randomBytes, type Csprng } from './rng';
+import { requestTag, sliceRequest } from './notes';
+import { selfTag } from './keys';
+import { RECORD_BYTES } from './constants';
 
 export const TAG_BYTES = 16;
 export const KEM_BYTES = 1_120;

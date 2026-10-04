@@ -4,8 +4,8 @@
  * hand (the planner takes no payment). One door per deposit transaction, each
  * piece from its own one-time address, the pieces spread in time.
  */
-import type { Csprng } from './rng.js';
-import { randomBytes } from './rng.js';
+import type { Csprng } from './rng';
+import { randomBytes } from './rng';
 
 export interface TopUpPiece { door: bigint; delaySeconds: number }
 

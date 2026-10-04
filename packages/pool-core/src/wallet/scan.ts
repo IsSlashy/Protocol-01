@@ -3,13 +3,13 @@
  * query): deposits by their X, VJS outputs by their commitment (own change)
  * or by a request tag (payments received), spends by the nullifier.
  */
-import { concat, fromHex, toHex, u64le } from '../felt.js';
-import type { NoteHashes } from '../hashes.js';
-import { sliceRequest, type OwnNote } from '../notes.js';
-import { matchRequestRecord, openAmountOf } from '../records.js';
-import { openStaticRecord } from '../staticAddr.js';
-import type { SyncedEvent } from '../sync.js';
-import type { Vault, VaultEntry } from '../vault.js';
+import { concat, fromHex, toHex, u64le } from '../felt';
+import type { NoteHashes } from '../hashes';
+import { sliceRequest, type OwnNote } from '../notes';
+import { matchRequestRecord, openAmountOf } from '../records';
+import { openStaticRecord } from '../staticAddr';
+import type { SyncedEvent } from '../sync';
+import type { Vault, VaultEntry } from '../vault';
 
 export const ZERO64 = new Uint8Array(64);
 

@@ -5,9 +5,9 @@
  * key, or one padded submission. No request carries a leaf index, commitment,
  * nullifier, tag or address of the wallet (M10); there is no status query.
  */
-import type { MirrorClient } from '../sync.js';
-import type { RelayerClient } from '../wallet/types.js';
-import { SUBMISSION_BYTES } from '../relayer/submission.js';
+import type { MirrorClient } from '../sync';
+import type { RelayerClient } from '../wallet/types';
+import { SUBMISSION_BYTES } from '../relayer/submission';
 
 export type FetchLike = (url: string, init?: { method?: string; body?: Uint8Array; headers?: Record<string, string> }) => Promise<{
   ok: boolean; status: number; arrayBuffer(): Promise<ArrayBuffer>; json(): Promise<unknown>;

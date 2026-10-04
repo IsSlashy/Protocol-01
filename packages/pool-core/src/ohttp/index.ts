@@ -16,7 +16,7 @@ import { DhkemX25519HkdfSha256 } from '@hpke/dhkem-x25519';
 import { gcm } from '@noble/ciphers/aes.js';
 import { expand, extract } from '@noble/hashes/hkdf.js';
 import { sha256 } from '@noble/hashes/sha2.js';
-import { concat, toHex } from '../felt.js';
+import { concat, toHex } from '../felt';
 
 export const KEM_X25519 = 0x0020;
 export const KDF_HKDF_SHA256 = 0x0001;

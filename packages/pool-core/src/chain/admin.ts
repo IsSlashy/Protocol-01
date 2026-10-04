@@ -6,9 +6,9 @@
 import {
   ComputeBudgetProgram, PublicKey, SystemProgram, TransactionInstruction, type AccountMeta,
 } from '@solana/web3.js';
-import { concat, readU64le, u32le, u64le } from '../felt.js';
-import { C_NOTE, DOORS, F, V_EXIT, V_MIN } from '../constants.js';
-import { disc, pdas, ZK_SHIELDED } from './ix.js';
+import { concat, readU64le, u32le, u64le } from '../felt';
+import { C_NOTE, DOORS, F, V_EXIT, V_MIN } from '../constants';
+import { disc, pdas, ZK_SHIELDED } from './ix';
 
 const w = (pubkey: PublicKey): AccountMeta => ({ pubkey, isSigner: false, isWritable: true });
 const r = (pubkey: PublicKey): AccountMeta => ({ pubkey, isSigner: false, isWritable: false });

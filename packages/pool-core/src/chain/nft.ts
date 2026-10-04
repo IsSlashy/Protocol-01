@@ -5,7 +5,7 @@
  * write the low-leaf witnesses of the stage. No per-nullifier query.
  */
 import { sha256 } from '@noble/hashes/sha2.js';
-import { concat, u32le, u64le } from '../felt.js';
+import { concat, u32le, u64le } from '../felt';
 
 export const NF_DEPTH = 26;
 type H = Uint8Array;

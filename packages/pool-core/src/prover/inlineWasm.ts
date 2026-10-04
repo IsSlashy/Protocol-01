@@ -4,9 +4,9 @@
  * where no file path to the .wasm survives bundling.
  */
 // @ts-ignore: generated wasm-bindgen glue (types in p01_v2.d.ts)
-import * as glue from '../../wasm/p01_v2.js';
-import { V2_WASM_BASE64 } from './v2WasmData.js';
-import type { V2Wasm } from '../hashes.js';
+import * as glue from '../../wasm/p01_v2';
+import { V2_WASM_BASE64 } from './v2WasmData';
+import type { V2Wasm } from '../hashes';
 
 let loaded: V2Wasm | null = null;
 

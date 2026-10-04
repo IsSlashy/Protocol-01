@@ -7,10 +7,10 @@
  * direct path then shares one global bucket, as the OHTTP path always does.
  */
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
-import type { Relayer } from '../relayer/index.js';
-import type { Mirror } from '../mirror/index.js';
-import type { Gateway } from '../ohttp/index.js';
-import { handleMigrate, handleMirror, handleOhttp, handleOhttpKeys, handleRelay, handleSweep, type HttpReply } from './handlers.js';
+import type { Relayer } from '../relayer/index';
+import type { Mirror } from '../mirror/index';
+import type { Gateway } from '../ohttp/index';
+import { handleMigrate, handleMirror, handleOhttp, handleOhttpKeys, handleRelay, handleSweep, type HttpReply } from './handlers';
 
 export interface NodeServerConfig {
   relayer: Relayer;

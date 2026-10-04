@@ -8,9 +8,9 @@
  * phase-2 signer and the pool tx submitter sit next to the payment on chain.
  */
 import { PublicKey, type TransactionInstruction } from '@solana/web3.js';
-import { CHUNKS, FRAGMENTS } from '../constants.js';
-import { bytesToFelts } from '../felt.js';
-import { PHASE2_PARTS, chunkBytes, receiptsOf, verifyFragment, verifyPhase2Part, vpStageWrite, vpVjs, writeChunk, type PoolAccounts } from './ix.js';
+import { CHUNKS, FRAGMENTS } from '../constants';
+import { bytesToFelts } from '../felt';
+import { PHASE2_PARTS, chunkBytes, receiptsOf, verifyFragment, verifyPhase2Part, vpStageWrite, vpVjs, writeChunk, type PoolAccounts } from './ix';
 
 export interface FlowInput {
   submitter: PublicKey;

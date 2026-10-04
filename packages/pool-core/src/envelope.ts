@@ -5,8 +5,8 @@
  * (rb 1, proved for an epoch that starts at or after t_due). The circuit
  * enforces the time windows; these builders only assemble the witness.
  */
-import { buildAttempt, planVjs, type Attempt, type BuilderContext, type RootContext } from './vjs.js';
-import type { OwnNote } from './notes.js';
+import { buildAttempt, planVjs, type Attempt, type BuilderContext, type RootContext } from './vjs';
+import type { OwnNote } from './notes';
 
 export interface EnvelopeTerms { oS: Uint8Array; oM: Uint8Array; tDue: bigint; price: bigint; psi: Uint8Array; r: Uint8Array }
 

@@ -4,11 +4,11 @@
  * client IP reaches only the relayer's in-memory limiter of the current window;
  * nothing here logs or stores it. The mirror answers only by epoch number.
  */
-import { OHTTP_LIMIT_KEY, type Relayer } from '../relayer/index.js';
-import type { Mirror } from '../mirror/index.js';
-import { MEDIA_KEYS, MEDIA_RES, type Gateway } from '../ohttp/index.js';
-import { decodeRequest as decodeBRequest, encodeResponse as encodeBResponse } from '../ohttp/bhttp.js';
-import { MIGRATE_PATH, RELAY_PATH, SWEEP_PATH } from '../transport/http.js';
+import { OHTTP_LIMIT_KEY, type Relayer } from '../relayer/index';
+import type { Mirror } from '../mirror/index';
+import { MEDIA_KEYS, MEDIA_RES, type Gateway } from '../ohttp/index';
+import { decodeRequest as decodeBRequest, encodeResponse as encodeBResponse } from '../ohttp/bhttp';
+import { MIGRATE_PATH, RELAY_PATH, SWEEP_PATH } from '../transport/http';
 
 export interface HttpReply { status: number; body: Uint8Array | string; contentType: string }
 

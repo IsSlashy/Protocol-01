@@ -4,10 +4,10 @@
  * pool program's logs, the same for every wallet (SD 8 lever 3). Browser-safe.
  */
 import { PublicKey, type Connection } from '@solana/web3.js';
-import { readU64le } from '../felt.js';
-import { pdas, ZK_SHIELDED } from './ix.js';
-import type { PoolParams } from '../constants.js';
-import type { PoolChain } from '../wallet/types.js';
+import { readU64le } from '../felt';
+import { pdas, ZK_SHIELDED } from './ix';
+import type { PoolParams } from '../constants';
+import type { PoolChain } from '../wallet/types';
 
 export const SLOT_MS = 400;
 

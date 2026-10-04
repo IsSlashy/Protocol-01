@@ -6,7 +6,7 @@
  * WebSocket signature subscription at `confirmed`.
  */
 import { Connection } from '@solana/web3.js';
-import type { RpcLike } from './runner.js';
+import type { RpcLike } from './runner';
 
 export interface RateMeter { count429: number; waitMs: number; paceMs: number }
 export const newMeter = (): RateMeter => ({ count429: 0, waitMs: 0, paceMs: 0 });

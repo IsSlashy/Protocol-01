@@ -5,8 +5,8 @@
  * worker in the app (./worker.ts) or the wasm module in place (Node, tests).
  * The thread count never depends on the witness (M8).
  */
-import type { V2Wasm } from '../hashes.js';
-import { PROFILE_V48 } from '../constants.js';
+import type { V2Wasm } from '../hashes';
+import { PROFILE_V48 } from '../constants';
 
 export interface ProveRequest {
   witness: Uint8Array;

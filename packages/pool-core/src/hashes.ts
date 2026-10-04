@@ -3,7 +3,7 @@
  * wasm blob (crate v2/wasm). One interface, two loaders: the browser worker
  * (inlined twin, src/prover/worker.ts) and Node (src/prover/nodeWasm.ts).
  */
-import { TREE_DEPTH } from './constants.js';
+import { TREE_DEPTH } from './constants';
 
 /** The wasm exports of p01-v2-wasm (packages/pool-core/wasm/p01_v2.d.ts). */
 export interface V2Wasm {

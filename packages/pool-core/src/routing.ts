@@ -11,7 +11,7 @@
  *  - one total balance with its v1 notes and v2 funds.
  * Every route still goes through the guard (guard.ts) before anything is sent.
  */
-import { EXIT_GRID, V1_POOL_DENOMINATIONS, V_OUT_LIMIT, type PoolParams } from './constants.js';
+import { EXIT_GRID, V1_POOL_DENOMINATIONS, V_OUT_LIMIT, type PoolParams } from './constants';
 
 export interface V1NoteRef { id: string; lamports: bigint }
 

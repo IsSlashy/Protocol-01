@@ -3,7 +3,7 @@
  * and response an Oblivious HTTP gateway carries (RFC 9458 section 4). The
  * decoder accepts the truncated form (trailing empty sections left out).
  */
-import { concat } from '../felt.js';
+import { concat } from '../felt';
 
 const te = new TextEncoder();
 const td = new TextDecoder();
