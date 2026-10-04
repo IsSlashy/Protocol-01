@@ -142,10 +142,35 @@ describe('/app v2: the old-note tools, in one collapsed Advanced section', () =>
     fireEvent(advanced, new Event('toggle'));
     const tools = await waitFor(() => advanced.querySelector('[data-tools]') as HTMLElement);
     const p = en.pay.pool;
-    for (const line of [p.recoverButton, p.recoverEveryNote, p.recoveryCodeLabel, p.restoreButton, p.withdrawnWaiting, en.v2.advanced.payouts]) {
-      expect(tools.textContent).toContain(line);
-    }
-    for (const long of [p.payoutLede, p.payoutScope, p.payoutEmpty, p.howMuch]) expect(tools.textContent).not.toContain(long);
+    const v = en.v2.advanced;
+    // One row per tool: a title, a short button, and a dim one-line note where the RPC learns something.
+    const rows = [...tools.querySelectorAll('.styx-tool-row')];
+    expect(rows.map((r) => r.querySelector('.styx-tool-title')!.textContent)).toEqual([
+      v.recoverTitle,
+      v.checkAllTitle,
+      v.restoreTitle,
+      v.payoutsTitle,
+      v.payoutsAllTitle,
+    ]);
+    for (const row of rows) expect(row.querySelectorAll('button')).toHaveLength(1);
+    for (const note of [v.checkAllNote, v.payoutsAllNote, v.payouts]) expect(tools.textContent).toContain(note);
+    expect(screen.getByLabelText(v.restoreTitle)).toBeInTheDocument();
+    for (const long of [p.payoutLede, p.payoutScope, p.payoutEmpty, p.howMuch, p.recoverEveryNote]) expect(tools.textContent).not.toContain(long);
+    // Unclaimed links is one row too: not wired by this build, one dim line and no badge.
+    const unclaimed = advanced.querySelector('[data-testid="v2-unclaimed"]')!;
+    expect(unclaimed.textContent).toContain(en.v2.takeBack.notConnected);
+    expect(unclaimed.querySelector('[data-testid="v2-unclaimed-count"]')).toBeNull();
+  });
+
+  it('the tool buttons run the same checks as the classic panel', async () => {
+    renderApp({ wallet: fakeWallet(), depositSigner: null });
+    const advanced = screen.getByTestId('v2-advanced') as HTMLDetailsElement;
+    advanced.open = true;
+    fireEvent(advanced, new Event('toggle'));
+    await waitFor(() => advanced.querySelector('[data-tools]'));
+    expect(screen.getAllByRole('button', { name: en.v2.advanced.check })).toHaveLength(3);
+    expect(screen.getByRole('button', { name: en.v2.advanced.recover })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: en.v2.advanced.restore })).toBeInTheDocument();
   });
 });
 
@@ -286,8 +311,9 @@ describe('/app v2: send by link, copy the Styx address (founder 2026-10-04)', ()
         expect(dict.v2.send[k], k).not.toMatch(/\bv[12]\b/);
       }
     }
-    expect(fr.v2.send.byLink).toBe('Envoyer par lien');
-    expect(en.v2.send.byLink).toBe('Send by link');
+    expect(fr.v2.send.byLink).toBe('Par lien');
+    expect(fr.v2.send.modeDirect).toBe('Adresse ou demande');
+    expect(en.v2.send.byLink).toBe('By link');
   });
 });
 
@@ -302,5 +328,55 @@ describe('/app v2: a claim link opened as /app#claim=...', () => {
     expect(document.querySelector('.styx-app-tab[data-active="true"]')!.textContent).toBe(a.tabReceive);
     expect((screen.getByLabelText(en.v2.claim.label) as HTMLInputElement).value).toBe(link);
     expect(window.location.hash).toBe('');
+  });
+});
+
+describe('/app v2: tidier send and receive (founder polish 2026-10-04)', () => {
+  it('Send: a two-option choice under the recipient; the hint only with "By link"', () => {
+    renderApp({ wallet: fakeWallet({ ready: 2n * SOL }), depositSigner: signer });
+    const group = screen.getByRole('group', { name: en.v2.send.modeLabel });
+    const [direct, link] = within(group).getAllByRole('button');
+    expect(direct.textContent).toBe(en.v2.send.modeDirect);
+    expect(direct.getAttribute('aria-pressed')).toBe('true');
+    expect(screen.queryByText(en.v2.send.byLinkHint)).toBeNull();
+    fireEvent.click(link);
+    expect(link.getAttribute('aria-pressed')).toBe('true');
+    expect(direct.getAttribute('aria-pressed')).toBe('false');
+    expect(screen.getByText(en.v2.send.byLinkHint)).toBeInTheDocument();
+    fireEvent.click(direct);
+    expect(screen.queryByText(en.v2.send.byLinkHint)).toBeNull();
+  });
+
+  it('Receive: two cards side by side, one notice at the top of the tab, not in each card', () => {
+    const { container } = renderApp({ wallet: fakeWallet(), depositSigner: null });
+    fireEvent.click(screen.getByRole('button', { name: a.tabReceive }));
+    const grid = container.querySelector('.styx-receive-grid')!;
+    expect(grid.children).toHaveLength(2);
+    expect(within(grid.children[0] as HTMLElement).getByText(en.v2.request.title)).toBeInTheDocument();
+    expect(within(grid.children[1] as HTMLElement).getByText(en.v2.claim.title)).toBeInTheDocument();
+    // This fake core has no claim(): the notice is said once, above the cards.
+    expect(screen.getAllByText(en.v2.claim.notConnected)).toHaveLength(1);
+    expect(grid.textContent).not.toContain(en.v2.claim.notConnected);
+  });
+
+  it('Receive with no core at all: one notice, and neither card repeats it', () => {
+    const { container } = renderApp({ wallet: null, depositSigner: null });
+    fireEvent.click(screen.getByRole('button', { name: a.tabReceive }));
+    expect(screen.getByTestId('v2-receive-off').textContent).toBe(a.receiveOff);
+    const grid = container.querySelector('.styx-receive-grid')!;
+    expect(grid.textContent).not.toContain(en.v2.request.notConnected);
+  });
+
+  it('Ask for a payment: amount optional, "Create the request", then the request with Copy and its QR', async () => {
+    const writeText = vi.fn(async () => undefined);
+    Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true });
+    renderApp({ wallet: fakeWallet(), depositSigner: null });
+    fireEvent.click(screen.getByRole('button', { name: a.tabReceive }));
+    expect((screen.getByLabelText(en.v2.request.amountLabel) as HTMLInputElement).placeholder).toBe(en.v2.request.placeholder);
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: en.v2.request.button })));
+    expect(screen.getByTestId('v2-request-qr')).toBeInTheDocument();
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: en.v2.request.copy })));
+    expect(writeText).toHaveBeenCalledWith('x'.repeat(311));
+    expect(fr.v2.request.button).toBe('Créer la demande');
   });
 });
