@@ -181,14 +181,15 @@ export default function FreeAmountSend({ onBusyChange }: { onBusyChange?: (busy:
 
   if (sent) {
     return (
-      <div className="space-y-3">
+      <div className="card min-w-0 space-y-3 p-4" data-testid="v2-send-card">
+        <p className="font-display text-sm text-p01-text">{t("v2.send.title")}</p>
         <SuccessBurst label={t("v2.send.sentTitle")} />
-        <div className="card p-4">
-          <p className="font-display text-sm text-p01-text">{t("v2.send.sentTitle")}</p>
+        <div>
+          <p className="text-sm text-p01-text">{t("v2.send.sentTitle")}</p>
           <p className="mt-1 text-xs text-p01-text-muted">{t("v2.send.sentBody").replace("{slot}", String(sent.slot))}</p>
         </div>
         {sent.claimLink && (
-          <div className="card space-y-2 p-4" data-testid="v2-claim-link">
+          <div className="space-y-2 border-t border-p01-border pt-3" data-testid="v2-claim-link">
             <p className="text-xs uppercase tracking-wider text-p01-text-muted">{t("v2.send.linkTitle")}</p>
             <p className="break-all font-mono text-xs text-p01-text">{sent.claimLink}</p>
             <button
@@ -223,8 +224,9 @@ export default function FreeAmountSend({ onBusyChange }: { onBusyChange?: (busy:
   const busy = sending || running;
 
   return (
-    <div className="min-w-0 space-y-4">
-      {!wallet && <div className="card p-4 text-sm text-p01-text-muted">{t("v2.send.notConnected")}</div>}
+    <div className="card min-w-0 space-y-4 p-4" data-testid="v2-send-card">
+      <p className="font-display text-sm text-p01-text">{t("v2.send.title")}</p>
+      {!wallet && <p className="text-xs text-p01-text-muted">{t("v2.send.notConnected")}</p>}
       <AmountField
         id="p01-v2-amount"
         label={t("v2.send.amountLabel")}

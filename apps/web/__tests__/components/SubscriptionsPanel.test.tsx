@@ -22,7 +22,7 @@
  */
 
 import { describe, expect, it, vi, beforeEach } from "vitest";
-import { render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { Connection, PublicKey } from "@solana/web3.js";
 
@@ -1232,5 +1232,36 @@ describe("sweep round 1, fix lane 2: Reveal and Track name no vault to the RPC",
       [],
     );
     expect((await loadSubscriptions(null, "wallet1")).records).toHaveLength(0);
+  });
+});
+
+describe("compact (v2 /app, switch on)", () => {
+  it("empty: one card titled Your subscriptions, one dim line, track and recover as two small buttons", async () => {
+    const { container } = render(<SubscriptionsPanel compact meta="meta-test" owner={OWNER} connection={fakeConnection({ slot: 1 })} />);
+    expect(await screen.findByText(/No subscriptions tracked in this browser yet/i)).toBeInTheDocument();
+    expect(screen.getByText("Your subscriptions")).toBeInTheDocument();
+    // The two tools are small buttons; the track field opens from its own.
+    expect(screen.queryByPlaceholderText("Vault address")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Track a vault" }));
+    expect(screen.getByPlaceholderText("Vault address")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Recover subscriptions" })).toBeInTheDocument();
+    // No master-detail frame and no long tool paragraphs.
+    expect(container.querySelector("details.styx-subs-tools")).toBeNull();
+    expect(container.textContent).not.toContain("Pick a subscription");
+    expect(container.textContent).not.toMatch(/Paste a subscription vault address/);
+  });
+
+  it("a subscription is a row like Advanced, and opens its detail with a way back", async () => {
+    await seedRecord();
+    const conn = fakeConnection({ slot: START_SLOT + 1_500, accounts: { [VAULT_ADDR]: hexToBytes(DEVNET_VAULT_HEX) } });
+    const { container } = render(<SubscriptionsPanel compact meta="meta-test" owner={OWNER} connection={conn} />);
+    expect(await screen.findByText("19 of 20 periods left, about 3 hours")).toBeInTheDocument();
+    const row = container.querySelector("[data-sub-row]") as HTMLElement;
+    expect(row.className).toContain("styx-tool-row");
+    fireEvent.click(row);
+    const back = await screen.findByRole("button", { name: /All subscriptions/ });
+    expect(back.className).not.toContain("lg:hidden");
+    fireEvent.click(back);
+    expect(await screen.findByText("Your subscriptions")).toBeInTheDocument();
   });
 });

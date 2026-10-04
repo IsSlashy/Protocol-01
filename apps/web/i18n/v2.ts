@@ -5,6 +5,7 @@
  */
 export const v2En = {
   send: {
+    title: 'Send a payment',
     amountLabel: 'Amount (SOL)',
     amountPlaceholder: 'Any amount up to 10',
     toLabel: 'Receiving address',
@@ -186,6 +187,7 @@ export const v2En = {
     notConnected: 'Subscriptions are not connected in this build yet. Nothing can be subscribed from here.',
   },
   app: {
+    subsOff: 'New subscriptions are not connected in this build; the ones you already hold are below.',
     tabSend: 'Send',
     tabReceive: 'Receive',
     tabSubs: 'Subscriptions',
@@ -273,6 +275,7 @@ export const v2En = {
 
 export const v2Fr: typeof v2En = {
   send: {
+    title: 'Envoyer un paiement',
     amountLabel: 'Montant (SOL)',
     amountPlaceholder: 'Tout montant jusqu’à 10',
     toLabel: 'Adresse de réception',
@@ -454,6 +457,7 @@ export const v2Fr: typeof v2En = {
     notConnected: 'Les abonnements ne sont pas encore branchés dans cette version. Rien ne peut être souscrit d’ici.',
   },
   app: {
+    subsOff: 'Les nouveaux abonnements ne sont pas connectés dans cette version ; ceux que vous avez déjà sont ci-dessous.',
     tabSend: 'Envoyer',
     tabReceive: 'Recevoir',
     tabSubs: 'Abonnements',
