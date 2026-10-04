@@ -90,6 +90,7 @@ pub fn periodic_at_row(r: usize) -> Periodic<u64> {
 
 /// The periodic columns from the 32 row indicators I_r (I_r = 1 on the rows
 /// of a slot at offset r, 0 elsewhere).
+#[cfg_attr(target_os = "solana", inline(never))]
 pub fn periodic_from_indicators<F: Fe>(ind: &[F; SLOT_ROWS]) -> Periodic<F> {
     let mut p = Periodic {
         rc: [F::zero(); 12],
@@ -134,6 +135,19 @@ pub struct Ctx<F> {
     pub ev_inv: [F; NUM_EVENT_ROWS],
     /// Product of (x - g^r) over the reset links of each carry group.
     pub reset: [F; CARRY_GROUPS.len()],
+}
+
+impl<F: Fe> Ctx<F> {
+    /// Every entry zero (`air::ctx_into` fills it).
+    pub fn zero() -> Self {
+        let z = F::zero();
+        Ctx {
+            per: Periodic { rc: [z; 12], load: z, full: z, part: z, link: z, acc: z, hold: z, dig: z },
+            zt_inv: z,
+            ev_inv: [z; NUM_EVENT_ROWS],
+            reset: [z; CARRY_GROUPS.len()],
+        }
+    }
 }
 
 // ---- events ---------------------------------------------------------------------------
@@ -667,6 +681,7 @@ pub const NUM_TRANSITION: usize = C_EVENT;
 /// The value of every transition constraint (ids `C_ROUND` .. `C_EVENT`) on
 /// one frame, before the division by Z_T. `reset` is the product of
 /// (x - g^r) over each carry group's reset links.
+#[cfg_attr(target_os = "solana", inline(never))]
 pub fn transition_values<F: Fe>(per: &Periodic<F>, reset: &[F; CARRY_GROUPS.len()], cur: &[F; W_C], nxt: &[F; W_C]) -> [F; NUM_TRANSITION] {
     let mut v = [F::zero(); NUM_TRANSITION];
     let rounds = round_constraints(per, cur, nxt);
@@ -706,14 +721,36 @@ pub fn transition_values<F: Fe>(per: &Periodic<F>, reset: &[F; CARRY_GROUPS.len(
 }
 
 /// q at one point (the composition polynomial's value there).
+#[cfg_attr(target_os = "solana", inline(never))]
 pub fn composition<F: Fe>(ctx: &Ctx<F>, cur: &[F; W_C], nxt: &[F; W_C], p: &[F; pi::COUNT], alphas: &[Ext3]) -> Ext3 {
+    composition_transitions(ctx, cur, nxt, alphas) + composition_events(ctx, cur, nxt, p, alphas, 0, NUM_EVENT_ROWS)
+}
+
+/// The transition part of [`composition`]: sum_id alpha_id C_id / Z_T.
+#[cfg_attr(target_os = "solana", inline(never))]
+pub fn composition_transitions<F: Fe>(ctx: &Ctx<F>, cur: &[F; W_C], nxt: &[F; W_C], alphas: &[Ext3]) -> Ext3 {
     let mut t = Ext3::ZERO;
     for (id, c) in transition_values(&ctx.per, &ctx.reset, cur, nxt).iter().enumerate() {
         t += c.weigh(alphas[id]);
     }
-    let mut q = t * ctx.zt_inv.weigh(Ext3::ONE);
-    // Events, each over its own row.
-    for e in 0..NUM_EVENT_ROWS {
+    t * ctx.zt_inv.weigh(Ext3::ONE)
+}
+
+/// The event part of [`composition`] over the event rows `first..end`, each
+/// over its own row: [`composition`] is the transition part plus this over
+/// 0..NUM_EVENT_ROWS, so a verifier can split phase 2 across transactions.
+#[cfg_attr(target_os = "solana", inline(never))]
+pub fn composition_events<F: Fe>(
+    ctx: &Ctx<F>,
+    cur: &[F; W_C],
+    nxt: &[F; W_C],
+    p: &[F; pi::COUNT],
+    alphas: &[Ext3],
+    first: usize,
+    end: usize,
+) -> Ext3 {
+    let mut q = Ext3::ZERO;
+    for e in first..end.min(NUM_EVENT_ROWS) {
         let mut row = Ext3::ZERO;
         events(e, |ch, form| {
             row += eval_form(form, cur, nxt, p).weigh(alphas[C_EVENT + ch]);

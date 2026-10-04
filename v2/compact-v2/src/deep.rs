@@ -63,13 +63,19 @@ pub struct DeepCoeffs<S: Shape> {
 
 impl<S: Shape> DeepCoeffs<S> {
     pub fn from_draw(draw: &S::DeepDraw) -> Self {
+        let mut c = DeepCoeffs { gamma: S::Cols::filled(Ext3::ZERO), delta: [Ext3::ZERO; K], beta0: Ext3::ZERO };
+        c.fill_from_draw(draw);
+        c
+    }
+
+    /// [`DeepCoeffs::from_draw`] into an existing value (no copy of the whole
+    /// struct through the stack: SBF frames are 4 KB).
+    pub fn fill_from_draw(&mut self, draw: &S::DeepDraw) {
         let d = draw.as_ref();
         let wc = S::CONSTRAINED_COLUMNS;
-        let mut gamma = S::Cols::filled(Ext3::ZERO);
-        gamma.as_mut().copy_from_slice(&d[..wc]);
-        let mut delta = [Ext3::ZERO; K];
-        delta.copy_from_slice(&d[wc..wc + K]);
-        DeepCoeffs { gamma, delta, beta0: d[S::BETA0_INDEX] }
+        self.gamma.as_mut().copy_from_slice(&d[..wc]);
+        self.delta.copy_from_slice(&d[wc..wc + K]);
+        self.beta0 = d[S::BETA0_INDEX];
     }
 }
 
@@ -134,6 +140,27 @@ pub fn deep_fraction<S: Shape>(
     row: &S::Row,
     quot: &[Ext3; K],
 ) -> (Ext3, Ext3) {
+    (deep_numerator::<S>(pre, co, x, row, quot), deep_denominator(pre, x))
+}
+
+/// The denominator of [`deep_fraction`], (x - z)(x - z·g): it depends on x
+/// alone, so a fragment can invert all of its points' denominators at once
+/// (Montgomery's trick, SPEC §11 "Batch inversion").
+#[inline]
+pub fn deep_denominator(pre: &DeepPrecomp, x: Felt) -> Ext3 {
+    let xe = Ext3::from_base(x);
+    (xe - pre.z) * (xe - pre.zg)
+}
+
+/// The numerator of [`deep_fraction`].
+#[inline]
+pub fn deep_numerator<S: Shape>(
+    pre: &DeepPrecomp,
+    co: &DeepCoeffs<S>,
+    x: Felt,
+    row: &S::Row,
+    quot: &[Ext3; K],
+) -> Ext3 {
     let mut a = Ext3::ZERO;
     for (g, t) in co.gamma.as_ref().iter().zip(row.as_ref()[..S::CONSTRAINED_COLUMNS].iter()) {
         a += g.mul_base(*t);
@@ -145,8 +172,7 @@ pub fn deep_fraction<S: Shape>(
     let xe = Ext3::from_base(x);
     let d1 = xe - pre.z;
     let d2 = xe - pre.zg;
-    let num = (a - pre.a_z - d1 * pre.slope) + (cq - pre.c_z) * d2;
-    (num, d1 * d2)
+    (a - pre.a_z - d1 * pre.slope) + (cq - pre.c_z) * d2
 }
 
 /// D̂ = D + R at one base-field point `x`, from the opened trace-tree row and
@@ -165,4 +191,17 @@ pub fn deep_at<S: Shape>(
     let (num, den) = deep_fraction::<S>(pre, co, x, row, quot);
     let inv = den.inv().ok_or(Error::DeepDenominatorZero)?;
     Ok(num * inv + mask_at::<S>(row))
+}
+
+/// [`deep_at`] with the inverse of [`deep_denominator`] at `x` supplied by the
+/// caller (a fragment's batch inversion, `verify::verify_fragment_in`).
+pub fn deep_at_inv<S: Shape>(
+    pre: &DeepPrecomp,
+    co: &DeepCoeffs<S>,
+    x: Felt,
+    row: &S::Row,
+    quot: &[Ext3; K],
+    den_inv: Ext3,
+) -> Ext3 {
+    deep_numerator::<S>(pre, co, x, row, quot) * den_inv + mask_at::<S>(row)
 }

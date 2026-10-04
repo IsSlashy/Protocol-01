@@ -39,3 +39,7 @@ p01-transcript-v2 = { path = "../transcript", default-features = false }
 [dev-dependencies]
 p01-compact-v2 = { path = "../compact-v2", features = ["test-air"] }
 p01-transcript-v2 = { path = "../transcript" }
+
+[lints.rust.unexpected_cfgs]
+level = "warn"
+check-cfg = ['cfg(target_os, values("solana"))']
