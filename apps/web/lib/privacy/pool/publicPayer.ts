@@ -33,8 +33,12 @@
  */
 export const PUBLICLY_NAMED_IN_THIS_REPO: Readonly<Record<string, string>> = Object.freeze({
   '7gWpzSZALYz3Um8G7yUxaT6Av2tvw1Cn6VAhSZSB6QmU':
-    'the upgrade authority of the pool AND the verifier, TREASURY_AUTHORITY in ' +
-    'programs/zk_shielded/src/fee.rs, a live p01_relayer node, and printed in README.md',
+    'the FORMER upgrade authority of the pool AND the verifier and FORMER ' +
+    'TREASURY_AUTHORITY (rotated out 2026-10-04, founder point 11), still the ' +
+    'p01_registry admin in programs/p01_registry/src/state/service_registry.rs, ' +
+    'a live p01_relayer node, and printed in README.md',
+  '9MXYTFcskcyU5G7WGvhBwaNA5jeyg9aM95qjZPNLnLYb':
+    'TREASURY_AUTHORITY in programs/zk_shielded/src/fee.rs (rotated in 2026-10-04, founder point 11)',
   BRop3akxwuQaAHeMUC33ZyRjzLh78ENquVMgHum9TjNN:
     'the FORMER PROTOCOL_FEE_WALLET (rotated out 2026-09-09, wallet reported ' +
     'compromised). Kept per the add-never-remove rule above: it stays published ' +

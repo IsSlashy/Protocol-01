@@ -16,9 +16,10 @@ import { PoolReplica } from '../sync.js';
 import { NfModel, nfValue } from '../chain/nft.js';
 import { pdas, ZK_SHIELDED } from '../chain/ix.js';
 import { readU64le } from '../felt.js';
+import { NFT_BYTES } from '../chain/admin.js';
 import { createMirror, type Mirror } from '../mirror/index.js';
 import { connectionMirrorRpc, memoryRecordStore, rpcEpochSource } from '../mirror/rpcSource.js';
-import { createRelayer, type Relayer } from './index.js';
+import { createRelayer, type AbuseConfig, type Relayer } from './index.js';
 import { createChainRunner } from './runner.js';
 import { connectionRpc, newMeter, type RateMeter } from './rpc.js';
 import { parseConfig, readPoolAccounts, readRelayerView } from './chainView.js';
@@ -34,6 +35,8 @@ export interface ServiceConfig {
   log?: (line: string) => void;
   /** the pool's address lookup table (claims' v0 pool transactions); claims are refused without it */
   altAddress?: PublicKey;
+  /** abuse guards (founder point 10), parameters of the operator */
+  abuse?: Partial<AbuseConfig>;
 }
 
 export interface Service { relayer: Relayer; mirror: Mirror; submitter: Uint8Array; meter: RateMeter }
@@ -46,6 +49,11 @@ export function nfModelOf(replica: PoolReplica, g: number): NfModel {
 }
 
 /** Rent of the per-flow buffer account (176,416 bytes): wp6 22:50, 1,245,171,840 with its 11 receipts minus 16,425,600. */
+/** rent of a nullifier tree account (224,144 bytes) at 6,960 lamports per byte-year x 2 with its 128-byte header */
+export const NFT_RENT = (NFT_BYTES + 128) * 6_960;
+/** the tree state PDA rent and the two transactions' fees, kept above the nullifier tree rent */
+export const OPEN_TREE_MARGIN = 20_000_000;
+
 export const PER_FLOW_BUFFER_RENT = (BUFFER_BYTES + 128) * 6_960;
 
 /** The relayer's nullifier view: every landed nullifier and both nullifiers of every flow in flight. */
@@ -75,7 +83,7 @@ export function createService(c: ServiceConfig): Service {
   }
 
   const runner = createChainRunner({
-    rpcs, signer: c.signer, bufferRentLamports: c.bufferRentLamports,
+    rpcs, signer: c.signer, bufferRentLamports: c.bufferRentLamports, nftRentLamports: NFT_RENT,
     digest: (s) => w.vjs_digest(s.proof, s.statement, ZK_SHIELDED.toBytes(), submitter, PROFILE_V48),
     alt: c.altAddress ? (() => { const a = c.altAddress!; let p: Promise<AddressLookupTableAccount | null> | null = null; return () => (p ??= conn.getAddressLookupTable(a).then((r) => r.value)); })() : undefined,
     nfModel: async (g) => { await catchUp(); return nfModelOf(replica, g); },
@@ -101,15 +109,18 @@ export function createService(c: ServiceConfig): Service {
         inFlight.set(id, st);
         try { return await runner.runFlow(sub, opts); } finally { inFlight.delete(id); }
       },
+      runMigration: (m) => runner.runMigration!(m),
+      heldAt: async (pda) => BigInt(await conn.getBalance(pda, 'confirmed')),
+      runSweep: (era, x) => runner.runSweep!(era, x),
     },
     view: async () => {
       await catchUp();
       const nfs = nullifierView(replica.nullifiers, inFlight);
-      return readRelayerView(conn, { era: c.era, pool: pdas.config(c.era), nullifiers: () => nfs, inFlight: () => [...inFlight.values()], stageSlots: 10n, marginSlots: 20n, canOpenNextTree: false });
+      return readRelayerView(conn, { era: c.era, pool: pdas.config(c.era), nullifiers: () => nfs, inFlight: () => [...inFlight.values()], stageSlots: 10n, marginSlots: 20n, canOpenNextTree: (await conn.getBalance(c.signer.publicKey, 'confirmed')) >= NFT_RENT + OPEN_TREE_MARGIN });
     },
     verifyProof: (s) => w.vjs_verify(s.proof, s.statement, ZK_SHIELDED.toBytes(), submitter, PROFILE_V48),
     claimOk: (s) => (c.altAddress ? claimSigOk(s, (x) => w.vjs_digest(x.proof, x.statement, ZK_SHIELDED.toBytes(), submitter, PROFILE_V48)) : !s.claimSig && s.statement.subarray(8 * 28, 8 * 33).every((b) => b === 0)),
-    rng: platformCsprng, epochSlots: BigInt(c.epochSlots), store: c.store ?? new MemoryStore(), log: c.log, relayerKey: c.signer.publicKey,
+    rng: platformCsprng, epochSlots: BigInt(c.epochSlots), store: c.store ?? new MemoryStore(), log: c.log, relayerKey: c.signer.publicKey, abuse: c.abuse,
   });
   return { relayer, mirror, submitter, meter };
 }

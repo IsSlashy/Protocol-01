@@ -8,7 +8,7 @@ import { OHTTP_LIMIT_KEY, type Relayer } from '../relayer/index.js';
 import type { Mirror } from '../mirror/index.js';
 import { MEDIA_KEYS, MEDIA_RES, type Gateway } from '../ohttp/index.js';
 import { decodeRequest as decodeBRequest, encodeResponse as encodeBResponse } from '../ohttp/bhttp.js';
-import { MIGRATE_PATH, RELAY_PATH } from '../transport/http.js';
+import { MIGRATE_PATH, RELAY_PATH, SWEEP_PATH } from '../transport/http.js';
 
 export interface HttpReply { status: number; body: Uint8Array | string; contentType: string }
 
@@ -26,6 +26,12 @@ export async function handleRelay(relayer: Relayer, submitterKey: Uint8Array, re
 export async function handleMigrate(relayer: Relayer, req: { method: string; ip: string; body?: Uint8Array }): Promise<HttpReply> {
   if (req.method !== 'POST') return err(405, 'method');
   return bin(await relayer.migrate(req.ip, req.body ?? new Uint8Array()));
+}
+
+/** POST one sweep_migrate request (era and X of a migration PDA): the same fixed acknowledgment after the same delay. */
+export async function handleSweep(relayer: Relayer, req: { method: string; ip: string; body?: Uint8Array }): Promise<HttpReply> {
+  if (req.method !== 'POST') return err(405, 'method');
+  return bin(await relayer.sweep(req.ip, req.body ?? new Uint8Array()));
 }
 
 export async function handleMirror(mirror: Mirror, query: URLSearchParams): Promise<HttpReply> {
@@ -62,7 +68,9 @@ export async function handleOhttp(gateway: Gateway, relayer: Relayer, submitterK
     ? await handleRelay(relayer, submitterKey, { method: inner.method, ip: OHTTP_LIMIT_KEY, body: body0 })
     : inner.path === MIGRATE_PATH
       ? await handleMigrate(relayer, { method: inner.method, ip: OHTTP_LIMIT_KEY, body: body0 })
-      : err(404, 'path');
+      : inner.path === SWEEP_PATH
+        ? await handleSweep(relayer, { method: inner.method, ip: OHTTP_LIMIT_KEY, body: body0 })
+        : err(404, 'path');
   const body = typeof r.body === 'string' ? new TextEncoder().encode(r.body) : r.body;
   const res = encodeBResponse({ status: r.status, headers: [['content-type', r.contentType]], body });
   return { status: 200, body: await d.respond(res), contentType: MEDIA_RES };

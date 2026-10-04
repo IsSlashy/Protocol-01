@@ -4,22 +4,23 @@
  * routing, proving before the click (reading (b)) and the send through our
  * relayer with the retry rules R1 to R4.
  */
-import { PublicKey } from '@solana/web3.js';
+import { Keypair, PublicKey } from '@solana/web3.js';
 import { fromHex, toHex } from '../felt.js';
 import { NoteHashes } from '../hashes.js';
-import { depI, deriveKeys, msFromWords, newMasterSecret, wordsOf, type MasterKeys, type WalletMode } from '../keys.js';
+import { betaStatic, depI, deriveKeys, msFromWords, newMasterSecret, wordsOf, type MasterKeys, type WalletMode } from '../keys.js';
 import { decodeRequest, depositX, encodeRequest, freshNoteSecrets, freshRequestSecret, type OwnNote } from '../notes.js';
 import { platformCsprng, randomBytes } from '../rng.js';
-import { Vault } from '../vault.js';
+import { restoreEntries, Vault } from '../vault.js';
+import { decodeStatic, encodeStatic, staticKeys } from '../staticAddr.js';
 import { PoolReplica, SyncError, type SyncedEvent } from '../sync.js';
 import { guardSend, type GuardInput, type GuardVerdict, type PoolDeposit, type PoolExit } from '../guard.js';
 import { routeSend } from '../routing.js';
-import { encodeMigration, migrationPda } from '../migrate.js';
+import { encodeMigration, encodeSweep, migrationPda } from '../migrate.js';
 import { ROUTE_NOTICE_PLAIN } from '../transport/ohttp.js';
 import { buildAttempt, encodeStatement, planVjs, residualR4, writeHandoff, PlanError, type Attempt, type BuilderContext, type Payee, type RootContext, type VjsPlan } from '../vjs.js';
-import { encodeSubmission } from '../relayer/submission.js';
+import { decodeSubmission, encodeSubmission, type Submission } from '../relayer/submission.js';
 import { MAX_AUTO_RETRIES, V1_POOL_DENOMINATIONS, type PoolParams } from '../constants.js';
-import { noteFromEntry, scanEvents } from './scan.js';
+import { noteFromEntry, scanEvents, type StaticScan } from './scan.js';
 import type { Balance, ClaimSigner, CreatedWallet, DepositSigner, PaymentPlan, PayTo, PreparedPayment, SendResult, StyxEvent, StyxListener, StyxWalletDeps } from './types.js';
 import { claimNoteFromLink, decodeClaimLink, encodeClaimLink, type ClaimLink } from '../claim.js';
 import { PROFILE_V48 } from '../constants.js';
@@ -34,6 +35,15 @@ const CLAIM_DEFAULT_SLOTS = 216_000;
 const MS_KEY = 'wallet:ms';
 const MODE_KEY = 'wallet:mode';
 const DEP_CTR_KEY = 'wallet:depctr';
+const RESTORED_KEY = 'wallet:restored';
+/**
+ * Self-submission (SD 8 "Refusal"): what the fresh key is funded with, the per-flow buffer figure of SD 8
+ * (1,240,648,680 lamports: buffer and receipts rent plus the Solana fees), and the share of F it gets back (649,062).
+ */
+export const SELF_SUBMIT_FUND_LAMPORTS = 1_240_648_680n;
+export const SELF_SUBMIT_F_SHARE_LAMPORTS = 649_062n;
+/** after a restore from the words, the static addresses 1..STATIC_GAP are scanned even without a vault entry (M19 (iii)) */
+const STATIC_GAP = 3;
 
 export function createStyxWallet(deps: StyxWalletDeps) {
   const rng = deps.rng ?? platformCsprng;
@@ -43,12 +53,14 @@ export function createStyxWallet(deps: StyxWalletDeps) {
   const emit = (e: StyxEvent) => { for (const l of listeners) l(e); };
   let keys: MasterKeys | null = null;
   let nk: Uint8Array | null = null;
+  let msMem: Uint8Array | null = null;
   let vault: Vault | null = null;
   let mode: WalletMode = 'everlasting';
   let params: PoolParams | null = null;
   const replica = new PoolReplica(h);
   interface Running { at: Attempt; pub: Uint8Array; proof: Promise<Uint8Array>; cancel: () => void; startedAt: number }
-  interface Prep { plan: PaymentPlan; payee: Payee; startedAt: number; submitter: Uint8Array; ctx?: BuilderContext; vp?: VjsPlan; next?: Running }
+  interface GuardArgs { kind: GuardInput['kind']; amount: bigint; recipient: string | undefined; spends: OwnNote[] }
+  interface Prep { plan: PaymentPlan; payee: Payee; startedAt: number; submitter: Uint8Array; guard: GuardArgs; ctx?: BuilderContext; vp?: VjsPlan; next?: Running }
   const prepared = new Map<string, Prep>();
 
   /** Build one attempt and start its proof on the prover worker (nothing leaves the device). */
@@ -69,6 +81,7 @@ export function createStyxWallet(deps: StyxWalletDeps) {
 
   async function open(ms: Uint8Array, m: WalletMode) {
     keys = deriveKeys(ms);
+    msMem = ms;
     nk = h.nk(keys.sk);
     mode = m;
     vault = new Vault(deps.storage, deps.media, keys.bk, rng, m);
@@ -131,7 +144,9 @@ export function createStyxWallet(deps: StyxWalletDeps) {
     const addresses: string[] = [];
     const exits: PoolExit[] = [];
     const payees: { id: string; time: number }[] = [];
+    const inflows: { time: number; amount: bigint }[] = [];
     for (const e of v.all()) {
+      if (e.type === 'inflow') inflows.push({ time: Number(e.data.time), amount: BigInt(e.data.amount) });
       if ((e.type === 'deposit' || e.type === 'migration') && e.data.address) {
         addresses.push(e.data.address);
         if (e.data.landedAt) deposits.push({ address: e.data.address, door: BigInt(e.data.door), time: Number(e.data.landedAt), g: Number(e.data.g ?? '0') });
@@ -141,7 +156,7 @@ export function createStyxWallet(deps: StyxWalletDeps) {
         if (e.data.payee) payees.push({ id: e.data.payee, time: Number(e.data.landedAt) });
       }
     }
-    return { addresses, deposits, exits, inflows: [], payees };
+    return { addresses, deposits, exits, inflows, payees };
   }
 
   function rootContext(): RootContext {
@@ -166,11 +181,23 @@ export function createStyxWallet(deps: StyxWalletDeps) {
     return young && !v.youngNote ? { ...v, youngNote: true } : v;
   }
 
+  /** the static addresses to scan: those in the vault (with beta_d), and 1..STATIC_GAP after a restore from the words */
+  async function staticScan(v: Vault): Promise<StaticScan | undefined> {
+    const ms = need(msMem, 'static');
+    const known = new Map<number, Uint8Array>();
+    for (const e of v.all()) if (e.type === 'static') known.set(Number(e.data.d), fromHex(e.data.beta));
+    const restored = !!(await deps.storage.get(RESTORED_KEY));
+    const ds = new Set<number>(known.keys());
+    if (restored) for (let d = 1; d <= STATIC_GAP; d++) ds.add(d);
+    if (ds.size === 0) return undefined;
+    return { pool: deps.pool.config, keys: [...ds].map((d) => ({ d, sk: staticKeys(ms, d).sk, beta: known.get(d) })) };
+  }
+
   async function sync(): Promise<SyncedEvent[]> {
     const v = need(vault, 'sync');
     const evs = await replica.pull(deps.mirror);
     await verifySynced();
-    const hits = await scanEvents(h, nk!, v, evs, need(params, 'params').era);
+    const hits = await scanEvents(h, nk!, v, evs, need(params, 'params').era, await staticScan(v));
     for (const hit of hits) if (hit.kind === 'deposit') emit({ kind: 'depositConfirmed', noteId: hit.noteId, door: hit.v, slot: hit.slot });
     const crowd = poolData().deposits.length;
     for (const n of ownNotes()) {
@@ -220,12 +247,15 @@ export function createStyxWallet(deps: StyxWalletDeps) {
       await open(ms, m);
       return { words: wordsOf(ms), mode: m };
     },
-    async restore(o: { words: string[]; mode?: WalletMode }) {
+    /** Restore from the 24 words, and the latest backups when given (each decrypted under bk). */
+    async restore(o: { words: string[]; mode?: WalletMode; backups?: Uint8Array[] }) {
       const ms = msFromWords(o.words);
       const m = o.mode ?? 'everlasting';
       await deps.storage.put(MS_KEY, ms);
       await deps.storage.put(MODE_KEY, new TextEncoder().encode(m));
+      await deps.storage.put(RESTORED_KEY, new TextEncoder().encode('1'));
       await open(ms, m);
+      for (const b of o.backups ?? []) await vault!.importEntries(restoreEntries(keys!.bk, b));
     },
     async unlock() {
       const ms = await deps.storage.get(MS_KEY);
@@ -233,7 +263,7 @@ export function createStyxWallet(deps: StyxWalletDeps) {
       const m = new TextDecoder().decode((await deps.storage.get(MODE_KEY)) ?? new Uint8Array()) as WalletMode;
       await open(ms, m === 'recoverable' ? 'recoverable' : 'everlasting');
     },
-    lock() { keys = null; nk = null; vault = null; unsubscribeLogs?.(); unsubscribeLogs = null; },
+    lock() { keys = null; nk = null; msMem = null; vault = null; unsubscribeLogs?.(); unsubscribeLogs = null; },
     mode: () => mode,
     nk: () => need(nk, 'nk'),
     vault: () => need(vault, 'vault'),
@@ -288,7 +318,7 @@ export function createStyxWallet(deps: StyxWalletDeps) {
       const sec = await depositSecrets();
       const { x } = depositX(h, nk!, 0n, sec.beta, sec.psi, sec.r);
       const id = `mig:${toHex(x)}`;
-      await v.writePending([{ id, type: 'migration', value: note.lamports.toString(), clear: { kind: 'never' }, data: { x: toHex(x), door: note.lamports.toString(), address: `mig:${toHex(x)}`, beta: toHex(sec.beta), psi: toHex(sec.psi), r: toHex(sec.r), v1NoteId } }]);
+      await v.writePending([{ id, type: 'migration', value: note.lamports.toString(), clear: { kind: 'never' }, data: { x: toHex(x), era: p.era.toString(), door: note.lamports.toString(), address: `mig:${toHex(x)}`, beta: toHex(sec.beta), psi: toHex(sec.psi), r: toHex(sec.r), v1NoteId } }]);
       emit({ kind: 'backupWritten', ids: [id] });
       const relayerKey = new PublicKey(await deps.relayer.submitter());
       const pr = await deps.v1Prover.proveToRecipient(v1NoteId, migrationPda(p.era, x), relayerKey);
@@ -302,6 +332,25 @@ export function createStyxWallet(deps: StyxWalletDeps) {
       emit({ kind: 'migrationSent', v1NoteId, noteId: id, lamports: note.lamports });
       return id;
     },
+    /**
+     * sweep_migrate for every move into v2 that has not landed (founder 2026-10-04 points 4 and 25). Once
+     * uploaded, the v1 proof is public: when someone else lands it first through the ordinary v1 unshield,
+     * its payout (the denomination minus the 0.5% v1 fee) sits at PDA(era, X) and our relayer sweeps it
+     * into X's note, found by the next sync at the swept amount. Hands over only era and X, which the
+     * migrate request already carried. Returns the ids of the moves it asked for.
+     */
+    async sweepMigrations(): Promise<string[]> {
+      const v = need(vault, 'sweep');
+      const p = need(params, 'params');
+      if (!deps.relayer.sweep) throw new PlanError('migrate', 'sweeping a moved note is not available here');
+      const todo = v.all().filter((e) => e.type === 'migration' && !e.data.noteId && e.data.x);
+      if (todo.length) emit({ kind: 'routeNotice', ...(({ oblivious, notice }) => ({ oblivious, message: notice }))(routeInfo()) });
+      for (const e of todo) {
+        await deps.relayer.sweep(encodeSweep({ era: BigInt(e.data.era ?? p.era.toString()), x: fromHex(e.data.x) }));
+        emit({ kind: 'sweepRequested', noteId: e.id });
+      }
+      return todo.map((e) => e.id);
+    },
     /** A one-time request (never a reusable public code); its secrets are backed up BEFORE the text is returned. */
     async createRequest(o: { amountLamports?: bigint; expiry?: bigint } = {}): Promise<{ id: string; text: string }> {
       const v = need(vault, 'request');
@@ -314,6 +363,52 @@ export function createStyxWallet(deps: StyxWalletDeps) {
       await v.writePending([{ id, type: 'request', value: amount.toString(), clear: { kind: 'until-paid' }, data: { S: toHex(S), beta: toHex(beta), o: toHex(oo), amount: amount.toString() } }]);
       emit({ kind: 'backupWritten', ids: [id] });
       return { id, text: encodeRequest({ version: 1, o: oo, S, amount, expiry: o.expiry ?? 0n }) };
+    },
+    /**
+     * A static X-Wing address (advanced). Its blind beta_d (fresh in everlasting mode, derived in recoverable mode) is
+     * written to the vault and a local backup medium BEFORE the address is returned (M19 (iii) and (iv)); never cleared.
+     */
+    async staticAddress(): Promise<{ d: number; text: string }> {
+      const v = need(vault, 'static address');
+      if (v.backupState().blockNewNotes) throw new PlanError('backup', 'back up the wallet before adding new notes');
+      const ms = need(msMem, 'static address');
+      const d = 1 + v.all().filter((e) => e.type === 'static').reduce((mx, e) => Math.max(mx, Number(e.data.d)), 0);
+      const beta = mode === 'recoverable' ? betaStatic(ms, d) : freshNoteSecrets(rng).beta;
+      const o = h.owner(nk!, BigInt(d), beta);
+      const id = `static:${d}`;
+      await v.writePending([{ id, type: 'static', value: '0', clear: { kind: 'never' }, data: { d: String(d), beta: toHex(beta), o: toHex(o) } }]);
+      emit({ kind: 'backupWritten', ids: [id] });
+      return { d, text: encodeStatic({ d, o, pk: staticKeys(ms, d).pk }) };
+    },
+    /** The four costs the wallet shows before a self-submission (SD 8 "Refusal"). */
+    selfSubmitCosts() {
+      return {
+        fundLamports: SELF_SUBMIT_FUND_LAMPORTS,
+        fShareBackLamports: SELF_SUBMIT_F_SHARE_LAMPORTS,
+        lines: [
+          'The transfer that funds the new key is public: it links the paying address to this payment (and, for a payout, to its recipient).',
+          `The new key fronts ${SELF_SUBMIT_FUND_LAMPORTS} lamports for the proof buffer and the network fees and gets back ${SELF_SUBMIT_F_SHARE_LAMPORTS} lamports of the fee plus the rent refunds; moving them anywhere is a second link.`,
+          'Its fee payer and buffer differ from those of our relayer, so it hides only among other self-submitted payments.',
+          'It sends the transactions from the IP address of this device through the RPC you use.',
+        ],
+      };
+    },
+    /**
+     * Self-submission when our relayer refuses (SD 8 "Refusal"): only after the four costs were shown; a fresh key of
+     * the wallet's own (written to the vault and a local backup before it is funded) is the submitter the proof binds;
+     * `run` lands the flow from that key (createChainRunner with signer = the key, over the user's RPC).
+     */
+    async selfSubmit(plan: PaymentPlan, o: { costsShown: boolean; fund: (key: string, lamports: bigint) => Promise<void>; run: (sub: Submission, signer: Keypair) => Promise<string>; waitLandingMs?: number }): Promise<SendResult> {
+      if (!o.costsShown) throw new PlanError('costs', 'show the four costs of self-submission first');
+      const v = need(vault, 'self-submission');
+      const seed = randomBytes(rng, 32);
+      const kp = Keypair.fromSeed(seed);
+      const id = `selfkey:${kp.publicKey.toBase58()}`;
+      await v.writePending([{ id, type: 'self-key', value: '0', clear: { kind: 'never' }, data: { seed: toHex(seed), key: kp.publicKey.toBase58() } }]);
+      emit({ kind: 'backupWritten', ids: [id] });
+      await o.fund(kp.publicKey.toBase58(), SELF_SUBMIT_FUND_LAMPORTS);
+      const pp = await this.prepare(plan, { submitter: kp.publicKey.toBytes() });
+      return this.send(pp, { waitLandingMs: o.waitLandingMs, via: async (body) => { await o.run(decodeSubmission(body), kp); } });
     },
     /** Route, plan inputs and run the guard; nothing leaves the device. */
     planPayment(o: { to: PayTo; amountLamports: bigint; source?: 'v2-balance' | 'public-wallet' | 'v1-note' | 'auto' }): PaymentPlan {
@@ -331,14 +426,15 @@ export function createStyxWallet(deps: StyxWalletDeps) {
       const payee = payeeOf(o.to, o.amountLamports);
       const vp = planVjs(notes, payee, p, id);
       const spends = vp.inputs.filter((n): n is OwnNote => !!n);
-      const g = guardFor(o.to.kind === 'address' ? 'exit' : 'internal', o.amountLamports, o.to.kind === 'address' ? o.to.address : undefined, spends);
+      const ga: GuardArgs = { kind: o.to.kind === 'address' ? 'exit' : 'internal', amount: o.amountLamports, recipient: o.to.kind === 'address' ? o.to.address : undefined, spends };
+      const g = guardFor(ga.kind, ga.amount, ga.recipient, ga.spends);
       const plan: PaymentPlan = { id, route, amount: o.amountLamports, to: o.to, guard: g, fee: vp.fee, abandonLamports: vp.delta };
       if (g.youngNote) plan.youngNoteWarning = `This payment spends money that arrived less than an hour ago. ${g.crowd} other people have entered since. Topping up ahead of time makes payments harder to tie to you.`;
-      prepared.set(id, { plan, payee, startedAt: 0, submitter: new Uint8Array(32) });
+      prepared.set(id, { plan, payee, startedAt: 0, submitter: new Uint8Array(32), guard: ga });
       return plan;
     },
     /** Start proving as soon as the payment is fully specified (reading (b)); cancel discards the proof on the device. */
-    async prepare(plan: PaymentPlan): Promise<PreparedPayment> {
+    async prepare(plan: PaymentPlan, o: { submitter?: Uint8Array } = {}): Promise<PreparedPayment> {
       const st = prepared.get(plan.id);
       if (!st || plan.route.route !== 'v2') throw new PlanError('plan', 'only a planned v2 payment is prepared');
       if (plan.route.migration) throw new PlanError('migrate-first', 'move the v1 note into your private balance first (migrate), then pay once it is ready');
@@ -346,7 +442,7 @@ export function createStyxWallet(deps: StyxWalletDeps) {
         emit({ kind: 'guardHold', planId: plan.id, crowd: plan.guard.crowd, threshold: plan.guard.threshold, waitSeconds: plan.guard.waitSeconds, reasons: plan.guard.reasons.map((r) => r.detail) });
         throw new GuardHoldError(plan.guard);
       }
-      st.submitter = await deps.relayer.submitter();
+      st.submitter = o.submitter ?? await deps.relayer.submitter();
       const ri = routeInfo();
       emit({ kind: 'routeNotice', oblivious: ri.oblivious, message: ri.notice });
       st.ctx = { w: deps.w, h, rng, vault: vault!, sk: keys!.sk, nk: nk!, self: keys!.self, mode, params: params!, pool: deps.pool.config, deployment: deps.pool.deployment, submitter: st.submitter };
@@ -356,15 +452,25 @@ export function createStyxWallet(deps: StyxWalletDeps) {
       return { plan, proofStartedAt: st.startedAt, cancel: () => { st.next?.cancel(); prepared.delete(plan.id); } };
     },
     /** Send: guard first (hold never sends), then per attempt: prove, write the backup, hand to the relayer, wait for the landing. */
-    async send(pp: PreparedPayment, o: { mode?: 'immediate' | 'discreet'; waitLandingMs?: number } = {}): Promise<SendResult> {
+    async send(pp: PreparedPayment, o: { mode?: 'immediate' | 'discreet'; waitLandingMs?: number; via?: (body: Uint8Array) => Promise<unknown> } = {}): Promise<SendResult> {
       const st = prepared.get(pp.plan.id);
       if (!st || !st.ctx || !st.vp || !st.next) throw new PlanError('cancelled', 'this payment was cancelled');
-      const g = pp.plan.guard;
       const sendMode = o.mode ?? 'immediate';
-      if (g.verdict === 'hold' || (g.verdict === 'discreet' && sendMode !== 'discreet')) {
-        emit({ kind: 'guardHold', planId: pp.plan.id, crowd: g.crowd, threshold: g.threshold, waitSeconds: g.waitSeconds, reasons: g.reasons.map((r) => r.detail) });
-        throw new GuardHoldError(g);
+      // the guard runs again right before every handoff, on the record and pool data of that moment:
+      // a deposit made between the plan and the click is checked too (principal goal (b))
+      const recheck = () => {
+        const g = guardFor(st.guard.kind, st.guard.amount, st.guard.recipient, st.guard.spends);
+        if (g.verdict === 'hold' || (g.verdict === 'discreet' && sendMode !== 'discreet')) {
+          emit({ kind: 'guardHold', planId: pp.plan.id, crowd: g.crowd, threshold: g.threshold, waitSeconds: g.waitSeconds, reasons: g.reasons.map((r) => r.detail) });
+          throw new GuardHoldError(g);
+        }
+      };
+      const g0 = pp.plan.guard;
+      if (g0.verdict === 'hold' || (g0.verdict === 'discreet' && sendMode !== 'discreet')) {
+        emit({ kind: 'guardHold', planId: pp.plan.id, crowd: g0.crowd, threshold: g0.threshold, waitSeconds: g0.waitSeconds, reasons: g0.reasons.map((r) => r.detail) });
+        throw new GuardHoldError(g0);
       }
+      recheck();
       const ctx = st.ctx;
       const vp = st.vp;
       for (let attempt = 0; attempt <= MAX_AUTO_RETRIES; attempt++) {
@@ -374,6 +480,7 @@ export function createStyxWallet(deps: StyxWalletDeps) {
         const { at, pub } = cur;
         const proof = await cur.proof;
         if (!prepared.has(pp.plan.id)) { proof.fill(0); throw new PlanError('cancelled', 'this payment was cancelled'); }
+        recheck();
         await writeHandoff(ctx, vp, at); // throws when no local medium takes it: nothing is handed over
         const extra: Record<string, string> = { landedAt: '' };
         if (st.payee.kind === 'exit') { extra.exitTo = (pp.plan.to as { address: string }).address; extra.vOut = vp.vOut.toString(); }
@@ -383,7 +490,7 @@ export function createStyxWallet(deps: StyxWalletDeps) {
         const nf1 = toHex(at.statement.nf1);
         const landed = new Promise<bigint>((ok) => landings.set(nf1, ok));
         const body = encodeSubmission({ mode: sendMode, kind: 'real', statement: pub, proof, records: at.records, recipient: at.recipient });
-        await deps.relayer.submit(body);
+        if (o.via) await o.via(body); else await deps.relayer.submit(body);
         emit({ kind: 'transactionSent', planId: pp.plan.id, attempt: attempt + 1 });
         const slot = await Promise.race([landed, new Promise<null>((r) => setTimeout(() => r(null), o.waitLandingMs ?? 120_000))]);
         landings.delete(nf1);
@@ -401,6 +508,16 @@ export function createStyxWallet(deps: StyxWalletDeps) {
       throw new PlanError('ask-user', 'two automatic retries failed: ask the user');
     },
     residualR4,
+    /**
+     * Record an amount an exchange sent to one of the user's one-time addresses (SD 9: the exchange-withdrawal trap,
+     * against inflows in the local record or declared only; no per-address query). Kept in the vault, never sent anywhere.
+     */
+    async declareInflow(o: { amountLamports: bigint; time?: number }): Promise<string> {
+      const v = need(vault, 'inflow');
+      const id = `inflow:${toHex(randomBytes(rng, 8))}`;
+      await v.writePending([{ id, type: 'inflow', value: '0', clear: { kind: 'never' }, data: { amount: o.amountLamports.toString(), time: String(o.time ?? now()) } }]);
+      return id;
+    },
     /**
      * Claim an address-bound note from its link (SD 4.5): the payee proves the claim branch (PK = its key, before
      * t_exp) into a Styx note of its own, signs the statement digest with that key, and hands it to our relayer.
@@ -456,6 +573,7 @@ export function createStyxWallet(deps: StyxWalletDeps) {
       const s2 = freshNoteSecrets(rng);
       return { kind: 'claim', pkB: new PublicKey(to.pkB).toBytes(), tExp, betaRef: s1.beta, psi: s2.psi, r: s2.r, amount };
     }
+    if (to.kind === 'static') return { kind: 'static', address: decodeStatic(to.text), amount };
     const request = decodeRequest(to.text);
     if (request.amount !== 0n && request.amount !== amount) throw new PlanError('amount', 'the request names another amount');
     return { kind: 'request', request, requestId: toHex(request.S.subarray(0, 16)), amount };

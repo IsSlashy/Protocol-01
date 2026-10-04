@@ -8,9 +8,9 @@
  * queues S_262(denomination, a, 1, seq, X). The residual is shown first.
  */
 import { PublicKey, Transaction } from '@solana/web3.js';
-import { fromHex, toHex } from './felt.js';
+import { concat, fromHex, limbsCanonical, readU64le, toHex, u64le } from './felt.js';
 import { V1_POOL_DENOMINATIONS } from './constants.js';
-import { migrationPda, type MigrateArgs, type V1PoolRef } from './chain/ix.js';
+import { migrationPda, sweepPayout, type MigrateArgs, type V1PoolRef } from './chain/ix.js';
 
 /** The v1 verifier program (C7 proof buffers): the only program an upload transaction may call, with ComputeBudget. */
 export const V1_VERIFIER = new PublicKey('DGY37k3Jt7cbrfNa9rxyLZVcFB7S7A2NqtVpkh9fWQvs');
@@ -74,6 +74,37 @@ export function checkMigration(m: MigrationRequest, relayerKey: PublicKey, era: 
   }
   if (landedOrInFlight.has(toHex(m.args.nullifier))) f.push('nullifier');
   return [...new Set(f)];
+}
+
+/* ---------------- sweep_migrate (founder 2026-10-04 points 4 and 25) ---------------- */
+
+/**
+ * A request to sweep the migration PDA of (era, X): it lands a v1 payout that reached the PDA by the ordinary
+ * v1 unshield (a front-run of the public C7 proof, SD 7.4) as X's v2 note. It carries only what the migrate
+ * request already carried (era and X), in a fixed 40-byte body: era u64 LE, X 32 bytes.
+ */
+export interface SweepRequest { era: bigint; x: Uint8Array }
+export const SWEEP_BYTES = 40;
+
+export function encodeSweep(s: SweepRequest): Uint8Array {
+  if (s.x.length !== 32) throw new Error('X: 32 bytes');
+  return concat(u64le(s.era), s.x);
+}
+
+export function decodeSweep(b: Uint8Array): SweepRequest {
+  if (b.length !== SWEEP_BYTES) throw new Error('sweep request');
+  return { era: readU64le(b, 0), x: b.slice(8, 40) };
+}
+
+export type SweepFailure = 'era' | 'x' | 'low';
+
+/** The relayer's checks before it signs a sweep: the PDA's era at most the current one, canonical X limbs, at least one v1 payout held. */
+export function checkSweep(s: SweepRequest, era: bigint, held?: bigint): SweepFailure[] {
+  const f: SweepFailure[] = [];
+  if (s.era > era) f.push('era');
+  if (s.x.length !== 32 || !limbsCanonical(s.x)) f.push('x');
+  if (held !== undefined && sweepPayout(held) === null) f.push('low');
+  return f;
 }
 
 export { migrationPda };

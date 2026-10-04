@@ -51,7 +51,7 @@ export class MemoryMedium implements BackupMedium {
   async read() { return this.blob; }
 }
 
-export type EntryType = 'note' | 'vjs-attempt' | 'request' | 'link' | 'deposit' | 'migration' | 'static' | 'slot1' | 'claim-refund';
+export type EntryType = 'note' | 'vjs-attempt' | 'request' | 'link' | 'deposit' | 'migration' | 'static' | 'static-detected' | 'self-key' | 'slot1' | 'claim-refund' | 'inflow';
 
 /** When a pending entry may be cleared. */
 export type ClearRule =
@@ -170,6 +170,15 @@ export class Vault {
       this.entries = before;
       for (const n of news) this.onMedia.delete(n.id);
       throw e instanceof BackupWriteError ? e : new BackupWriteError(String(e));
+    }
+  }
+
+  /** Restore: entries read from a backup (restoreEntries) join this vault as they were; an entry already here is kept. */
+  async importEntries(entries: VaultEntry[]): Promise<void> {
+    for (const e of entries) {
+      if (this.entries.has(e.id)) continue;
+      this.entries.set(e.id, e);
+      await this.store.put(`v2e:${e.id}`, sealBackup(this.vaultKey, enc(e), this.rng));
     }
   }
 

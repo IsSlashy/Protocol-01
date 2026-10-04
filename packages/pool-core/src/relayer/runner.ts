@@ -6,13 +6,14 @@
  * transactions at `confirmed` through a WebSocket signature subscription
  * (lever 3), never HTTP polling. Every signature is the relayer's own key.
  */
+import { createOwned, NFT_BYTES, vpOpenTree } from '../chain/admin.js';
 import { createPrivateKey, sign as edSign } from 'node:crypto';
 import { Keypair, PublicKey, Transaction, TransactionMessage, VersionedTransaction, type AddressLookupTableAccount, type TransactionInstruction } from '@solana/web3.js';
 import { compileV1, encodeV1, type Lifetime } from '../chain/txv1.js';
 import { decodeStatement } from '../vjs.js';
 import { bufferPayload } from '../vjs.js';
 import { planFlow } from '../chain/flow.js';
-import { ed25519Ix, initPerFlowBuffer, vpMigrateV1, type PoolAccounts } from '../chain/ix.js';
+import { ed25519Ix, initPerFlowBuffer, vpMigrateV1, vpSweepMigrate, type PoolAccounts } from '../chain/ix.js';
 import { pkFromLimbs } from '../vjs.js';
 import type { MigrationRequest } from '../migrate.js';
 import { stagePayload, type NfModel } from '../chain/nft.js';
@@ -37,6 +38,8 @@ export interface ChainRunnerConfig {
   /** statement digest (wasm vjs_digest with deployment = zk_shielded, submitter = signer) */
   digest: (s: Submission) => Uint8Array;
   bufferRentLamports: number;
+  /** rent of a nullifier tree account (224,144 bytes), paid when the relayer opens the next tree itself (SD 8 check 5) */
+  nftRentLamports?: number;
   /** per-stage timing hook for the bench (ms) */
   onStage?: (stage: 'txA' | 'chunks' | 'verify' | 'pool', ms: number) => void;
   /** test and bench hook: every transaction sent, with its endpoint and wire size */
@@ -54,7 +57,7 @@ export function createChainRunner(cfg: ChainRunnerConfig): FlowTransport & { sen
   let rr = 0;
 
   const keyOf = (k: Keypair) => createPrivateKey({ key: Buffer.concat([Buffer.from('302e020100300506032b657004220420', 'hex'), Buffer.from(k.secretKey.subarray(0, 32))]), format: 'der', type: 'pkcs8' });
-  async function sendV0(ixs: TransactionInstruction[], rpc: RpcLike, alt: AddressLookupTableAccount): Promise<string> {
+  async function sendV0Any(ixs: TransactionInstruction[], rpc: RpcLike, alt: AddressLookupTableAccount): Promise<string> {
     const life = await rpc.latestBlockhash();
     const msg = new TransactionMessage({ payerKey: cfg.signer.publicKey, recentBlockhash: life.blockhash, instructions: ixs }).compileToV0Message([alt]);
     const tx = new VersionedTransaction(msg);
@@ -67,7 +70,7 @@ export function createChainRunner(cfg: ChainRunnerConfig): FlowTransport & { sen
     await rpc.confirmed(sig);
     return sig;
   }
-  async function send(ixs: TransactionInstruction[], extra: Keypair[], rpc: RpcLike): Promise<string> {
+  async function sendAny(ixs: TransactionInstruction[], extra: Keypair[], rpc: RpcLike): Promise<string> {
     const life = await rpc.latestBlockhash();
     // legacy when it fits (the mirror reads pool transactions with the stock decoders), v1 otherwise (the 3,840-byte chunks)
     let wire: Uint8Array | null = null;
@@ -106,16 +109,31 @@ export function createChainRunner(cfg: ChainRunnerConfig): FlowTransport & { sen
     async runMigration(m: MigrationRequest) {
       const rpc = cfg.rpcs[0];
       // the C7 uploads in order (each signed by the relayer as fee payer and buffer authority), then vp_migrate_v1
-      for (const t of m.uploads) await send(t.instructions, [], rpc);
-      return send(vpMigrateV1(cfg.signer.publicKey, m.pool, m.c7Buffer, await cfg.pa(), m.args), [], rpc);
+      for (const t of m.uploads) await sendAny(t.instructions, [], rpc);
+      return sendAny(vpMigrateV1(cfg.signer.publicKey, m.pool, m.c7Buffer, await cfg.pa(), m.args), [], rpc);
+    },
+    async runSweep(era: bigint, x: Uint8Array) {
+      // permissionless: our relayer signs and pays kappa; the leaf goes to the current era's tree
+      return sendAny(vpSweepMigrate(cfg.signer.publicKey, await cfg.pa(), era, x), [], cfg.rpcs[0]);
     },
     async runFlow(sub, opts) {
-      void opts;
+      // founder point 10 (b): a per-flow transaction limit; the flow stops before the transaction past it
+      let used = 0;
+      const take = () => { if (opts.maxTx !== undefined && ++used > opts.maxTx) throw new Error(`per-flow transaction limit ${opts.maxTx}`); };
+      const send = (ixs: TransactionInstruction[], extra: Keypair[], rpc: RpcLike) => { take(); return sendAny(ixs, extra, rpc); };
+      const sendV0 = (ixs: TransactionInstruction[], rpc: RpcLike, alt: AddressLookupTableAccount) => { take(); return sendV0Any(ixs, rpc, alt); };
       const st = decodeStatement(sub.statement);
       const pkB = st.pk.some((b) => b !== 0) ? pkFromLimbs(st.pk) : null;
       if (st.pk.some((b) => b !== 0) && (!pkB || !sub.claimSig)) throw new Error('claim without its key or signature');
       const claim = pkB && sub.claimSig ? { pk: pkB, sig: sub.claimSig } : null;
       const pa = await cfg.pa();
+      if (opts.openNextTree) {
+        // SD 8 check 5: the current tree has no room for this flow's leaves and the next one is not open
+        if (cfg.nftRentLamports === undefined) throw new Error('opening the next tree needs nftRentLamports');
+        const nft = Keypair.generate();
+        await send([createOwned(cfg.signer.publicKey, nft.publicKey, NFT_BYTES, cfg.nftRentLamports)], [nft], cfg.rpcs[0]);
+        await send([vpOpenTree(cfg.signer.publicKey, pa.era, pa.currentTree + 1, nft.publicKey)], [], cfg.rpcs[0]);
+      }
       const buffer = Keypair.generate();
       const submitter = cfg.signer.publicKey;
       await stage('txA', () => send(initPerFlowBuffer(submitter, buffer.publicKey, cfg.bufferRentLamports), [buffer], cfg.rpcs[0]));
