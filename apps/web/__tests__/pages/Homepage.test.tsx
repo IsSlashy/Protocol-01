@@ -179,11 +179,9 @@ describe('Homepage, the Styx Protocol landing page', () => {
       expect(screen.queryByRole('link', { name: 'Join Discord' })).toBeNull();
     });
 
-    it('exposes exactly Discord and X as outbound links, GitHub stays hidden in waitlist mode', () => {
-      // WAITLIST MODE (app/_styx/StyxFooter.tsx): the GitHub entry is commented
-      // out behind "GitHub de-emphasized while access runs through the waitlist,
-      // restore at launch". There is no GitHub link anywhere on this page today.
-      // When that comment is un-commented, add github.com back to this list.
+    it('exposes exactly Discord and X as outbound links, and no GitHub link', () => {
+      // The code has been private since 2026-10-02 (app/_styx/StyxFooter.tsx):
+      // there is no GitHub link anywhere on this page.
       const external = screen
         .getAllByRole('link')
         .map(l => l.getAttribute('href') ?? '')
@@ -217,25 +215,27 @@ describe('Homepage, the Styx Protocol landing page', () => {
     });
     // Ported from the deleted __tests__/components/Hero.test.tsx (2026-09-23):
     // this is now the only test that pins the line under the headline word for
-    // word. Since 2026-09-22 the code is source-available (PolyForm Strict
-    // 1.0.0), not open source: the closing line must not claim otherwise.
+    // word. Since 2026-10-02 the code is private: the closing line must claim
+    // neither open source nor source available.
     //
     // [2026-09-29] desc3 said "Post-quantum proofs, ... shielded pools": the
     // proofs are hash-based, but the wallets and the stealth keys are Ed25519,
     // and one pool takes deposits (claims survey of the redesign, F1 and A5).
     // It now names what the proofs are and that devnet means test SOL.
-    it('pins the line under the headline word for word, source available and not open source', () => {
+    it('pins the line under the headline word for word, claiming neither open source nor source available', () => {
       expect(en.hero.desc3).toBe(
         'Hash-based proofs checked on-chain, stealth addresses, a shielded pool. Live on devnet, test SOL only.'
       );
       expect(en.hero.desc3).not.toMatch(/post.?quantum/i);
       expect(en.hero.desc4).toBe(
-        'Your wallet keys stay on your device. A note this deployment hands you is not yours alone: it can spend it until you do. Source available. No KYC.'
+        'Your wallet keys stay on your device. A note this deployment hands you is not yours alone: it can spend it until you do. No KYC.'
       );
       expect(en.hero.desc4).not.toMatch(/open.?source/i);
+      expect(en.hero.desc4).not.toMatch(/source.?available/i);
+      expect(fr.hero.desc4).not.toMatch(/source disponible|open.?source/i);
       expect(screen.getByText(
         'Hash-based proofs checked on-chain, stealth addresses, a shielded pool. Live on devnet, test SOL only. ' +
-        'Your wallet keys stay on your device. A note this deployment hands you is not yours alone: it can spend it until you do. Source available. No KYC.'
+        'Your wallet keys stay on your device. A note this deployment hands you is not yours alone: it can spend it until you do. No KYC.'
       )).toBeInTheDocument();
     });
     it('renders the devnet app itself, with the devnet line under it', () => {

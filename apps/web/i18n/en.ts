@@ -109,7 +109,7 @@ const en = {
   },
   hero: {
     desc3: 'Hash-based proofs checked on-chain, stealth addresses, a shielded pool. Live on devnet, test SOL only.',
-    desc4: 'Your wallet keys stay on your device. A note this deployment hands you is not yours alone: it can spend it until you do. Source available. No KYC.',
+    desc4: 'Your wallet keys stay on your device. A note this deployment hands you is not yours alone: it can spend it until you do. No KYC.',
     documentation: 'Read the docs',
   },
   landing: {
@@ -522,7 +522,7 @@ const en = {
       },
       v2: {
         title: 'Styx v2',
-        desc: 'Designed to fix the root cause of the two worst findings, with security profile R: the Poseidon2 hash, a fingerprint of four field elements, challenges drawn from a cubic extension field and a statement bound to the key that submits it. Poseidon2 and the extension-field transcript are written and tested (WP2, WP3) outside the published repository; the circuits, prover, verifier and clients come next (README, Security status).',
+        desc: 'Designed to fix the root cause of the two worst findings, with security profile R: the Poseidon2 hash, a fingerprint of four field elements, challenges drawn from a cubic extension field and a statement bound to the key that submits it. Poseidon2 and the extension-field transcript are written and tested (WP2, WP3) on a separate development branch; the circuits, prover, verifier and clients come next (README, Security status).',
       },
       leafInsertedCanonical: {
         title: 'Universal `LeafInserted` Event',
@@ -963,7 +963,7 @@ const en = {
         detail3: '4 programs live on devnet: p01_stark_verifier, zk_shielded, p01_registry, p01_relayer. Deleted from the repository on 2026-09-23: p01_liquidity, p01_zkspl, stream, subscription, whitelist and the retired MPC program; stream, subscription, the MPC program and the old Groth16 zkSPL program were closed on devnet by that day. p01_liquidity stays deployed, its pool set inactive on 2026-09-22, and no flow calls it. Closed on devnet 2026-09-13: specter, p01_quantum_vault, p01_quantum_wallet, p01_fee_splitter',
         detail4: 'Proof upload in 21 pieces of 3,840 bytes inside 4,096-byte v1 transactions (SIMD-0385), measured on devnet 2026-09-13',
         detail5: 'Cross-program invocations for token transfers and proof verification',
-        detail6: 'Stress tests, E2E flows, SDK unit tests, Rust STARK tests; no count is quoted here, run the suites in the repository',
+        detail6: 'Stress tests, E2E flows, SDK unit tests, Rust STARK tests; no count is quoted here',
       },
       privateRelay: {
         title: 'On-Chain Relayer (deployed, not operated)',
@@ -1259,7 +1259,7 @@ const en = {
       // browser extension: paused" (their released builds make proofs the
       // current verifier rejects); "The issuer" row for the v1 trust point.
       p1: 'Solo founder, no funding, no team. Four Solana programs live on devnet, the web app that uses them, and a merchant SDK. The mobile app and the browser extension are built and paused: the current verifier rejects their proofs.',
-      p2: 'The code is source-available (PolyForm Strict 1.0.0; everything published before 2026-09-22 stays MIT). The commercial surface is the payment SDK: recurring on-chain payments a business can try today on devnet, not externally audited. A merchant registers a service and claims its periods with merchant-sdk, and subscribers pay from /app; the p01-js buttons still need the paused extension. The limits are part of the pitch: from the web app a withdrawal on the spend circuit carries no deposit commitment (measured on devnet 2026-09-12, docs/BENCHMARK-2026-09-13.md §6c); from the paused phone app, and for notes deposited before the blinding was randomised, it still republishes it; the payment to this deployment is still public and signed by your wallet, one hop before the pool; and in the older-note exchange this deployment derives the note it hands you, so it knows which one is yours and can spend it until you do.',
+      p2: 'The code has been private since 2026-10-02. The commercial surface is the payment SDK: recurring on-chain payments a business can try today on devnet, not externally audited. A merchant registers a service and claims its periods with merchant-sdk, and subscribers pay from /app; the p01-js buttons still need the paused extension. The limits are part of the pitch: from the web app a withdrawal on the spend circuit carries no deposit commitment (measured on devnet 2026-09-12, docs/BENCHMARK-2026-09-13.md §6c); from the paused phone app, and for notes deposited before the blinding was randomised, it still republishes it; the payment to this deployment is still public and signed by your wallet, one hop before the pool; and in the older-note exchange this deployment derives the note it hands you, so it knows which one is yours and can spend it until you do.',
       p3: 'What is missing is not more code. It is merchants, integration partners, and serious conversations with investors.',
     },
     rolesTitle: 'Open roles',
@@ -1301,7 +1301,6 @@ const en = {
         o1: 'Meaningful co-founder equity with standard vesting. The number is settled in a serious conversation, not published on a web page.',
         o2: 'A product that already exists and already runs, instead of a pitch deck and a promise.',
         o3: 'Full ownership of the commercial side, and a direct vote on the roadmap.',
-        o4: 'Source-available code, so your work is public and verifiable.',
       },
       applyTitle: 'How to apply',
       applyDesc:
@@ -1414,7 +1413,7 @@ const en = {
       keys: {
         k1: { term: 'Right to deletion', desc: "uninstalling the application removes all locally stored data. If you authenticated via Privy, you may request account deletion through Privy's interface." },
         k2: { term: 'Right to portability', desc: 'you can export your seed phrase at any time and import it into any compatible Solana wallet.' },
-        k3: { term: 'Right to transparency', desc: 'our smart contract source code is published on GitHub and can be checked against the on-chain programs (source-available, PolyForm Strict 1.0.0).' },
+        k3: { term: 'Right to transparency', desc: 'the Solana programs Styx calls are deployed on devnet at public addresses, and every transaction they process can be read on a block explorer. The source code has been private since 2026-10-02.' },
       },
     },
     s8: {
@@ -1539,7 +1538,7 @@ const en = {
       ctaDocs: 'Read the mechanism',
       limitsIndex: 'Before you sign',
       limitsTitle: 'Five things this page will not pretend.',
-      limitsLede: 'Each of these is checkable on a block explorer or in the source, which is the only reason it is written here. The recipient side is what this app hides. The payer side is not, and the link between a deposit and the withdrawal that spends it is hidden only in part: limit 2 says where it still holds.',
+      limitsLede: 'Each of these describes the code this app runs, and its on-chain part can be checked on a block explorer. The recipient side is what this app hides. The payer side is not, and the link between a deposit and the withdrawal that spends it is hidden only in part: limit 2 says where it still holds.',
       limit1Title: 'Your wallet signs, and it is not always on chain',
       limit1Body: 'A deposit costs your wallet one signature: a single, fully visible transaction paying this deployment, plus a 1% operator fee in the same transaction. This deployment then funds the single-use key that touches the pool, from a different address of its own — so the transaction that deposits does not name you. A withdrawal or a subscription asks the deployment to cover the whole job; when it does, your wallet is on no transaction at all, and when it cannot, the job stops before anything moves and the screen says so — your wallet never pays in its place. A deposit that cannot be relayed is refused rather than quietly falling back.',
       limit1Row1Key: 'you sign',
@@ -1590,7 +1589,7 @@ const en = {
       closeDocs: 'Documentation',
       closeExplorer: 'Live explorer',
       closeBack: 'Back to the app',
-      closeNote: 'Every claim on this page is either visible on devnet or readable in the source. Nothing about users, volume or throughput appears here, because none of it is benchmarked.',
+      closeNote: 'Every claim on this page is either visible on devnet or a description of the code this app runs. Nothing about users, volume or throughput appears here, because none of it is benchmarked.',
     },
     // ── Shared pieces of the app chrome ──────────────────────────────────
     shared: {

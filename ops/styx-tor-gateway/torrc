@@ -1,0 +1,20 @@
+# Tor as an onion service only: no SOCKS client, no relay, no exit.
+SocksPort 0
+ExitRelay 0
+DataDirectory /var/lib/tor
+Log notice stdout
+
+HiddenServiceDir /var/lib/tor/styx
+HiddenServicePort 80 127.0.0.1:8080
+HiddenServiceVersion 3
+HiddenServiceNumIntroductionPoints 3
+
+# DoS defenses (founder point 10 (c)): introduction-point rate limits, proof of work under load, stream limits.
+HiddenServiceEnableIntroDoSDefense 1
+HiddenServiceEnableIntroDoSRatePerSec 25
+HiddenServiceEnableIntroDoSBurstPerSec 200
+HiddenServicePoWDefensesEnabled 1
+HiddenServicePoWQueueRate 250
+HiddenServicePoWQueueBurst 2500
+HiddenServiceMaxStreams 32
+HiddenServiceMaxStreamsCloseCircuit 1

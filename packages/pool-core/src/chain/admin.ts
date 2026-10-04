@@ -36,11 +36,11 @@ export function createOwned(payer: PublicKey, account: PublicKey, space: number,
   return SystemProgram.createAccount({ fromPubkey: payer, newAccountPubkey: account, lamports, space, programId: ZK_SHIELDED });
 }
 
-export function vpInitEra(authority: PublicKey, era: bigint, params: bigint[], pauseHead: Uint8Array, rows: number, queue: PublicKey, cptable: PublicKey, prevConfig?: PublicKey): TransactionInstruction {
+export function vpInitEra(authority: PublicKey, era: bigint, params: bigint[], pauseHead: Uint8Array, rows: number, queue: PublicKey, cptable: PublicKey, prevConfig?: PublicKey, depositFeeBps = 0n): TransactionInstruction {
   if (params.length !== 32 || pauseHead.length !== 32) throw new Error('params: 32 u64, pause head: 32 bytes');
   const keys = [s(authority), w(pdas.config(era)), w(pdas.vault(era)), w(pdas.pot(era)), w(pdas.acc(era)), w(queue), w(cptable), r(SystemProgram.programId)];
   if (prevConfig) keys.push(w(prevConfig));
-  return new TransactionInstruction({ programId: ZK_SHIELDED, keys, data: Buffer.from(concat(disc('vp_init_era'), u64le(era), ...params.map(u64le), pauseHead, u64le(BigInt(rows)))) });
+  return new TransactionInstruction({ programId: ZK_SHIELDED, keys, data: Buffer.from(concat(disc('vp_init_era'), u64le(era), ...params.map(u64le), pauseHead, u64le(BigInt(rows)), u64le(depositFeeBps))) });
 }
 
 /** vp_open_tree(era, g): the nullifier tree account is created (NFT_BYTES, zero) in an earlier transaction. */

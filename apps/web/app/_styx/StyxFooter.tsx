@@ -16,9 +16,8 @@ import StyxVeilEdge from "./StyxVeilEdge";
  *  - **the discreet ScanEye link to /admin/waitlist**. That is the founder's
  *    own way into the waitlist dashboard. It looks like decoration and is not:
  *    drop it and the only entrance to the admin page is typing the URL;
- *  - Discord and X, the two live socials, and no GitHub link while access
- *    runs through the waitlist (the entry below stays commented out, so
- *    restoring it at launch is one line);
+ *  - Discord and X, the two live socials, and no GitHub link: the code has
+ *    been private since 2026-10-02;
  *  - no second `<nav>`: the columns are lists under a heading, because the home
  *    page test counts exactly one navigation landmark (the header's).
  *
@@ -74,9 +73,6 @@ const SECTIONS: {
 const SOCIALS = [
   { label: "Discord", href: "https://discord.gg/EfqnVmb2dV" },
   { label: "X", href: "https://x.com/Styx_PQ" },
-  // WAITLIST MODE: GitHub de-emphasized while access runs through the
-  // waitlist, restore at launch:
-  // { label: "GitHub", href: "https://github.com/IsSlashy/Protocol-01-releases" },
 ];
 
 /** The first year of the copyright notice in /LICENSE ("Copyright (c) 2025-2026 Volta Team"). */

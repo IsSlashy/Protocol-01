@@ -9,6 +9,7 @@ import { checkFreeAmount, EXIT_GRID_LAMPORTS, formatSol, parseRecipient, request
 import SuccessBurst from "../SuccessBurst";
 import { errorKey } from "@/lib/pay-v2/errors";
 import { depositPieces, missingFor, scheduleSend, type Scheduled, type ScheduleState } from "@/lib/pay-v2/scheduled";
+import { depositFee } from "@protocol-01/pool-core";
 import { AmountField, formatWait, INPUT, LABEL, PRIMARY, WARN } from "./parts";
 import SetupDialog from "./SetupDialog";
 import { claimShareMessage, claimShareUrl } from "@/lib/pay-v2/claimLink";
@@ -384,6 +385,18 @@ export default function FreeAmountSend({ onBusyChange }: { onBusyChange?: (busy:
           {missing > 0n ? t("v2.schedule.short").replace("{missing}", formatSol(missing)).replace("{deposit}", formatSol(toDeposit)) : t("v2.schedule.maturing")}
         </p>
       )}
+      {short && !running && topUp && topUp.length > 0 && (params?.depositFeeBps ?? 0n) > 0n && (() => {
+        // the treasury fee of the deposits this send makes (founder points 30 and 34), shown before the signature
+        const fee = topUp.reduce((a, d) => a + depositFee(d, params!.depositFeeBps), 0n);
+        return (
+          <p className="text-xs text-p01-text-muted" data-testid="v2-schedule-deposit-fee">
+            {t("v2.topup.fee")
+              .replace("{fee}", formatSol(fee))
+              .replace("{pct}", (Number(params!.depositFeeBps) / 100).toString())
+              .replace("{net}", formatSol(toDeposit - fee))}
+          </p>
+        );
+      })()}
       {running && schedule && <ScheduleLine state={schedule} />}
       {!running && schedule?.phase === "cancelled" && (
         <p className="text-xs text-p01-text-muted" data-testid="v2-schedule-cancelled">

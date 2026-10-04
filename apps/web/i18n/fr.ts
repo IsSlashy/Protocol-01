@@ -95,7 +95,7 @@ const fr: Translations = {
   },
   hero: {
     desc3: 'Preuves fondées sur le hachage vérifiées on-chain, adresses furtives, un pool blindé. En ligne sur devnet, SOL de test uniquement.',
-    desc4: 'Les clés de votre portefeuille restent sur votre appareil. Une note que ce déploiement vous remet n’est pas qu’à vous : il peut la dépenser tant que vous ne l’avez pas fait. Code source disponible. Sans KYC.',
+    desc4: 'Les clés de votre portefeuille restent sur votre appareil. Une note que ce déploiement vous remet n’est pas qu’à vous : il peut la dépenser tant que vous ne l’avez pas fait. Sans KYC.',
     documentation: 'Lire la doc',
   },
   landing: {
@@ -493,7 +493,7 @@ const fr: Translations = {
       },
       v2: {
         title: 'Styx v2',
-        desc: 'Conçue pour corriger la cause des deux pires constats, avec le profil de sécurité R : le hachage Poseidon2, une empreinte de quatre éléments du corps, des défis tirés dans une extension cubique du corps et un énoncé lié à la clé qui le soumet. Poseidon2 et la transcription sur l’extension sont écrits et testés (WP2, WP3) hors du dépôt publié ; les circuits, le prouveur, le vérificateur et les clients viennent ensuite (README, Security status).',
+        desc: 'Conçue pour corriger la cause des deux pires constats, avec le profil de sécurité R : le hachage Poseidon2, une empreinte de quatre éléments du corps, des défis tirés dans une extension cubique du corps et un énoncé lié à la clé qui le soumet. Poseidon2 et la transcription sur l’extension sont écrits et testés (WP2, WP3) sur une branche de développement séparée ; les circuits, le prouveur, le vérificateur et les clients viennent ensuite (README, Security status).',
       },
       leafInsertedCanonical: {
         title: '\u00c9v\u00e9nement canonique `LeafInserted`',
@@ -923,7 +923,7 @@ const fr: Translations = {
         detail3: '4 programmes en service sur devnet : p01_stark_verifier, zk_shielded, p01_registry, p01_relayer. Supprimés du dépôt le 2026-09-23 : p01_liquidity, p01_zkspl, stream, subscription, whitelist et l’ancien programme MPC ; stream, subscription, le programme MPC et l’ancien programme zkSPL Groth16 ont été fermés sur devnet à cette date. p01_liquidity reste déployé, son pool désactivé le 2026-09-22, et aucun flux ne l’appelle. Fermés sur devnet le 2026-09-13 : specter, p01_quantum_vault, p01_quantum_wallet, p01_fee_splitter',
         detail4: 'Envoi de la preuve en 21 morceaux de 3 840 octets dans des transactions v1 de 4 096 octets (SIMD-0385), mesuré sur devnet le 2026-09-13',
         detail5: 'Invocations inter-programmes pour les transferts de tokens et la v\u00e9rification des preuves',
-        detail6: 'Tests de stress, flux E2E, tests unitaires SDK, tests Rust STARK ; aucun compte n\u2019est cit\u00e9 ici, lancez les suites du d\u00e9p\u00f4t',
+        detail6: 'Tests de stress, flux E2E, tests unitaires SDK, tests Rust STARK ; aucun compte n\u2019est cit\u00e9 ici',
       },
       privateRelay: {
         title: 'Relayeur on-chain (déployé, non exploité)',
@@ -1204,7 +1204,7 @@ const fr: Translations = {
       badge: 'Où on en est',
       title: 'La version honnête',
       p1: 'Fondateur solo, pas de financement, pas d\'équipe. Quatre programmes Solana en service sur devnet, l\'application web qui s\'en sert, et un SDK marchand. L\'application mobile et l\'extension navigateur sont construites et en pause : le vérifieur actuel rejette leurs preuves.',
-      p2: "Le code est en source disponible (PolyForm Strict 1.0.0 ; chaque commit antérieur au changement de licence, et chaque version npm publiée avant le 2026-09-22, reste disponible sous MIT). La surface commerciale, c'est le SDK de paiement : des paiements on-chain récurrents qu'une entreprise peut essayer aujourd'hui sur devnet, sans audit externe. Un marchand enregistre un service et encaisse ses périodes avec merchant-sdk, et les abonnés paient depuis /app ; les boutons p01-js dépendent encore de l'extension en pause. Les limites font partie du discours : depuis l'application web, un retrait sur le circuit de dépense ne porte aucun commitment de dépôt (mesuré sur devnet le 2026-09-12, docs/BENCHMARK-2026-09-13.md §6c) ; depuis l'application mobile en pause, et pour les notes déposées avant la randomisation du blinding, il le republie encore ; le paiement à ce déploiement reste public et signé par le portefeuille de l'utilisateur, un saut avant le pool ; et dans l'échange contre une note ancienne, ce déploiement dérive la note qu'il remet : il sait laquelle est à l'utilisateur et peut la dépenser tant que celui-ci ne l'a pas fait.",
+      p2: "Le code est privé depuis le 2026-10-02. La surface commerciale, c'est le SDK de paiement : des paiements on-chain récurrents qu'une entreprise peut essayer aujourd'hui sur devnet, sans audit externe. Un marchand enregistre un service et encaisse ses périodes avec merchant-sdk, et les abonnés paient depuis /app ; les boutons p01-js dépendent encore de l'extension en pause. Les limites font partie du discours : depuis l'application web, un retrait sur le circuit de dépense ne porte aucun commitment de dépôt (mesuré sur devnet le 2026-09-12, docs/BENCHMARK-2026-09-13.md §6c) ; depuis l'application mobile en pause, et pour les notes déposées avant la randomisation du blinding, il le republie encore ; le paiement à ce déploiement reste public et signé par le portefeuille de l'utilisateur, un saut avant le pool ; et dans l'échange contre une note ancienne, ce déploiement dérive la note qu'il remet : il sait laquelle est à l'utilisateur et peut la dépenser tant que celui-ci ne l'a pas fait.",
       p3: 'Ce qui manque, ce n\'est pas du code. Ce sont des marchands, des partenaires d\'intégration et de vraies discussions avec des investisseurs.',
     },
     rolesTitle: 'Postes ouverts',
@@ -1246,7 +1246,6 @@ const fr: Translations = {
         o1: 'Une equity significative de cofondateur, avec un vesting standard. Le chiffre se discute dans un échange sérieux, il ne se publie pas sur une page web.',
         o2: 'Un produit qui existe déjà et qui tourne déjà, au lieu d\'un deck et d\'une promesse.',
         o3: 'La pleine responsabilité du côté commercial, et une voix directe sur la roadmap.',
-        o4: 'Code en source disponible : ton travail est public et vérifiable.',
       },
       applyTitle: 'Comment postuler',
       applyDesc:
@@ -1356,7 +1355,7 @@ const fr: Translations = {
       keys: {
         k1: { term: 'Droit à l\'effacement', desc: 'la désinstallation de l\'application supprime toutes les données stockées localement. Si vous vous êtes authentifié via Privy, vous pouvez demander la suppression de votre compte via l\'interface de Privy.' },
         k2: { term: 'Droit à la portabilité', desc: 'vous pouvez exporter votre phrase de récupération à tout moment et l\'importer dans n\'importe quel wallet Solana compatible.' },
-        k3: { term: 'Droit à la transparence', desc: 'le code source de nos smart contracts est publié sur GitHub et vérifiable face aux programmes on-chain (source disponible, PolyForm Strict 1.0.0).' },
+        k3: { term: 'Droit à la transparence', desc: 'les programmes Solana qu’utilise Styx sont déployés sur devnet à des adresses publiques, et chaque transaction qu’ils traitent se lit sur un explorateur de blocs. Le code source est privé depuis le 2026-10-02.' },
       },
     },
     s8: {
@@ -1452,7 +1451,7 @@ const fr: Translations = {
       ctaDocs: 'Lire le mécanisme',
       limitsIndex: 'Avant de signer',
       limitsTitle: 'Cinq choses que cette page ne fera pas semblant d’ignorer.',
-      limitsLede: 'Chacune est vérifiable sur un explorateur de blocs ou dans le code source, ce qui est la seule raison pour laquelle elle est écrite ici. C’est le côté destinataire que cette app cache. Le côté payeur, non, et le lien entre un dépôt et le retrait qui le dépense n’est caché qu’en partie : la limite 2 dit où il tient encore.',
+      limitsLede: 'Chacune décrit le code que cette app exécute, et sa partie on-chain se vérifie sur un explorateur de blocs. C’est le côté destinataire que cette app cache. Le côté payeur, non, et le lien entre un dépôt et le retrait qui le dépense n’est caché qu’en partie : la limite 2 dit où il tient encore.',
       limit1Title: 'Votre portefeuille signe, et il n’est pas toujours sur la chaîne',
       limit1Body: 'Un dépôt coûte à votre portefeuille une signature : une transaction unique, entièrement visible, qui paie ce déploiement, plus 1 % de frais d’opérateur dans la même transaction. Ce déploiement finance ensuite la clé à usage unique qui touche le pool, depuis une autre adresse à lui — la transaction qui dépose ne vous nomme donc pas. Un retrait ou un abonnement demande au déploiement de couvrir tout le travail ; quand il le fait, votre portefeuille n’est sur aucune transaction, et quand il ne le peut pas, le travail s’arrête avant que rien ne bouge et l’écran le dit — votre portefeuille ne paie jamais à sa place. Un dépôt qui ne peut pas être relayé est refusé plutôt que de retomber silencieusement sur l’autre chemin.',
       limit1Row1Key: 'vous signez',
@@ -1498,7 +1497,7 @@ const fr: Translations = {
       closeDocs: 'Documentation',
       closeExplorer: 'Explorateur en direct',
       closeBack: 'Retour à l’app',
-      closeNote: 'Chaque affirmation de cette page est soit visible sur devnet, soit lisible dans le code source. Rien sur les utilisateurs, le volume ou le débit n’apparaît ici, parce que rien de tout cela n’est mesuré.',
+      closeNote: 'Chaque affirmation de cette page est soit visible sur devnet, soit une description du code que cette app exécute. Rien sur les utilisateurs, le volume ou le débit n’apparaît ici, parce que rien de tout cela n’est mesuré.',
     },
     // ── Pièces partagées de l'app ────────────────────────────────────────
     shared: {
