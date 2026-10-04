@@ -1,0 +1,110 @@
+/**
+ * Local matching of synced events against the wallet's own vault (never a
+ * query): deposits by their X, VJS outputs by their commitment (own change)
+ * or by a request tag (payments received), spends by the nullifier.
+ */
+import { concat, fromHex, toHex, u64le } from '../felt.js';
+import type { NoteHashes } from '../hashes.js';
+import { sliceRequest, type OwnNote } from '../notes.js';
+import { matchRequestRecord, openAmountOf } from '../records.js';
+import type { SyncedEvent } from '../sync.js';
+import type { Vault, VaultEntry } from '../vault.js';
+
+export const ZERO64 = new Uint8Array(64);
+
+export function noteFromEntry(e: VaultEntry): OwnNote | null {
+  const d = e.data;
+  if (e.type !== 'note' || d.idx === undefined || d.idx === '') return null;
+  return {
+    id: e.id, v: BigInt(d.v), a: BigInt(d.a ?? '0'), kind: Number(d.kind ?? '0') as 0 | 1, okind: Number(d.okind ?? '0') as 0 | 1 | 2,
+    d: BigInt(d.d ?? '0'), beta: fromHex(d.beta), rho: fromHex(d.rho), psi: fromHex(d.psi), r: fromHex(d.r), s: fromHex(d.s),
+    cm: fromHex(d.cm), idx: Number(d.idx), g: BigInt(d.g), era: BigInt(d.era), landedAt: Number(d.landedAt ?? '0'),
+    state: d.spent === '1' ? 'spent' : 'maturing', depositAddress: d.address || undefined,
+  };
+}
+
+export interface ScanHit { noteId: string; v: bigint; kind: 'deposit' | 'change' | 'received'; slot: bigint }
+
+/**
+ * Apply synced events to the vault: own deposits and outputs become notes
+ * (confirmed), own spends are marked. Returns the new notes.
+ */
+export async function scanEvents(h: NoteHashes, nk: Uint8Array, vault: Vault, events: SyncedEvent[], era: bigint): Promise<ScanHit[]> {
+  const hits: ScanHit[] = [];
+  const byX = new Map<string, VaultEntry>();
+  const byCm = new Map<string, VaultEntry>();
+  const requests: VaultEntry[] = [];
+  const byNf = new Map<string, VaultEntry>();
+  for (const e of vault.all()) {
+    if (e.type === 'deposit' && e.data.x && !e.data.noteId) byX.set(e.data.x, e);
+    if (e.type === 'note' && e.data.cm && (e.data.idx === undefined || e.data.idx === '')) byCm.set(e.data.cm, e);
+    if (e.type === 'request' && e.data.S) requests.push(e);
+    if (e.type === 'note' && e.data.nf && e.data.spent !== '1') byNf.set(e.data.nf, e);
+  }
+  const setNf = async (id: string, n: OwnNote) => {
+    const nf = h.nullifier(nk, n.beta, n.rho, n.psi, BigInt(n.idx!), n.g!, n.era!);
+    await vault.update(id, { data: { nf: toHex(nf) } });
+  };
+  for (const ev of events) {
+    if (ev.kind === 'deposit') {
+      const dep = byX.get(toHex(ev.log.x));
+      if (!dep) continue;
+      const id = `note:${toHex(ev.log.leaf)}`;
+      const rho = concat(u64le(ev.log.seq), new Uint8Array(24));
+      const data = {
+        v: ev.log.door.toString(), a: '0', kind: '1', okind: '0', d: '0', beta: dep.data.beta, rho: toHex(rho), psi: dep.data.psi, r: dep.data.r,
+        s: toHex(ZERO64), cm: toHex(ev.log.leaf), idx: String(ev.log.idx), g: String(ev.log.tree), era: era.toString(),
+        landedAt: String(ev.meta.unixTs), address: dep.data.address ?? '',
+      };
+      await vault.writePending([{ id, type: 'note', value: ev.log.door.toString(), clear: { kind: 'never' }, data }]);
+      await vault.confirm(id);
+      await vault.update(dep.id, { status: 'confirmed', data: { noteId: id, landedAt: String(ev.meta.unixTs), g: String(ev.log.tree) } });
+      await setNf(id, noteFromEntry(vault.get(id)!)!);
+      byX.delete(toHex(ev.log.x));
+      hits.push({ noteId: id, v: ev.log.door, kind: 'deposit', slot: ev.meta.slot });
+    } else if (ev.kind === 'vjs') {
+      const l = ev.log;
+      for (const nf of [l.nf1, l.nf2]) {
+        const spent = byNf.get(toHex(nf));
+        if (spent) { await vault.update(spent.id, { data: { spent: '1' } }); byNf.delete(toHex(nf)); }
+      }
+      const cms = [l.cm1, l.cm2];
+      const idxs = [l.idx1, l.idx2];
+      const nfs = [l.nf1, l.nf2];
+      for (let j = 0; j < 2; j++) {
+        const own = byCm.get(toHex(cms[j]));
+        if (own) {
+          const data = { idx: String(idxs[j]), g: String(l.outTree), era: era.toString(), rho: toHex(nfs[j]), s: own.data.r, kind: '0', okind: '0', a: '0', landedAt: String(ev.meta.unixTs), cm: toHex(cms[j]) };
+          await vault.update(own.id, { status: 'confirmed', data });
+          await setNf(own.id, noteFromEntry(vault.get(own.id)!)!);
+          byCm.delete(toHex(cms[j]));
+          hits.push({ noteId: own.id, v: BigInt(own.data.v), kind: 'change', slot: ev.meta.slot });
+          continue;
+        }
+        for (const q of requests) {
+          if (q.data.paid === '1') continue;
+          const S = fromHex(q.data.S);
+          const i = matchRequestRecord(ev.meta.records[j], S, l.nf1, j);
+          if (i === null) continue;
+          const v = BigInt(q.data.amount) === 0n ? openAmountOf(ev.meta.records[j], S, i) : BigInt(q.data.amount);
+          const sl = sliceRequest(S);
+          const o = fromHex(q.data.o);
+          const cm = h.leaf(v, 0n, 0n, nfs[j], h.noteX(o, sl.psi, sl.r), sl.r);
+          if (toHex(cm) !== toHex(cms[j])) continue; // a tag without the matching note: ignored
+          const id = `note:${toHex(cm)}`;
+          const data = {
+            v: v.toString(), a: '0', kind: '0', okind: '0', d: '0', beta: q.data.beta, rho: toHex(nfs[j]), psi: toHex(sl.psi), r: toHex(sl.r), s: toHex(sl.r),
+            cm: toHex(cm), idx: String(idxs[j]), g: String(l.outTree), era: era.toString(), landedAt: String(ev.meta.unixTs),
+          };
+          await vault.writePending([{ id, type: 'note', value: v.toString(), clear: { kind: 'never' }, data }]);
+          await vault.confirm(id);
+          await vault.update(q.id, { data: { paid: '1' } });
+          await setNf(id, noteFromEntry(vault.get(id)!)!);
+          hits.push({ noteId: id, v, kind: 'received', slot: ev.meta.slot });
+          break;
+        }
+      }
+    }
+  }
+  return hits;
+}

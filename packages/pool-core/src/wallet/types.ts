@@ -1,0 +1,105 @@
+/** Types of the wallet facade (COORD wp9core-api.md). */
+import type { BackupMedium, BackupState, KeyValueStore } from '../vault.js';
+import type { MirrorClient } from '../sync.js';
+import type { ProverClient } from '../prover/client.js';
+import type { V2Wasm } from '../hashes.js';
+import type { Csprng } from '../rng.js';
+import type { PoolParams } from '../constants.js';
+import type { GuardVerdict } from '../guard.js';
+import type { Route, V1NoteRef } from '../routing.js';
+import type { WalletMode } from '../keys.js';
+
+/** Journey events, each emitted from the real step it names. */
+export type StyxEvent =
+  | { kind: 'walletConnected'; address: string }
+  | { kind: 'signatureGiven'; what: 'deposit'; address: string }
+  | { kind: 'depositSent'; signature: string; door: bigint }
+  | { kind: 'depositConfirmed'; noteId: string; door: bigint; slot: bigint }
+  | { kind: 'maturity'; noteId: string; secondsLeft: number; crowd: number }
+  | { kind: 'guardHold'; planId: string; crowd: number; threshold: number; waitSeconds: number | null; reasons: string[] }
+  | { kind: 'proofStarted'; planId: string }
+  | { kind: 'proofComputed'; planId: string; ms: number }
+  | { kind: 'backupWritten'; ids: string[] }
+  | { kind: 'transactionSent'; planId: string; attempt: number }
+  | { kind: 'confirmed'; planId: string; slot: bigint }
+  | { kind: 'noteReady'; noteId: string; v: bigint }
+  | { kind: 'failed'; planId?: string; reason: string; retryable: boolean };
+
+export type StyxListener = (e: StyxEvent) => void;
+
+/** Signs and sends one deposit transaction (vp_deposit) from a one-time address: a wallet adapter in a separate profile, or a one-time key. */
+export interface DepositSigner {
+  address: string;
+  sendDeposit(door: bigint, x: Uint8Array): Promise<string>;
+}
+
+/** Our relayer as the wallet reaches it: one fixed-size submission, one fixed-size answer. */
+export interface RelayerClient {
+  /** the relayer's submitter key (32 bytes): the proof binds it */
+  submitter(): Promise<Uint8Array>;
+  submit(body: Uint8Array): Promise<Uint8Array>;
+}
+
+/** Global pool reads (the same for every wallet) and the program-logs stream. */
+export interface PoolChain {
+  params(): Promise<PoolParams>;
+  clock(): Promise<{ slot: bigint; unixTs: number }>;
+  accumulator(): Promise<{ acc: Uint8Array; index: bigint }>;
+  /** one continuous subscription to the pool program's logs (the same stream for every wallet); events as window events */
+  onLogs(cb: (events: Uint8Array[]) => void): () => void;
+  /** the on-chain checkpoint-table row of checkpoint number n (a global read), null once the ring overwrote it */
+  checkpointRow?(n: bigint): Promise<{ tree: number; count: number; root: Uint8Array } | null>;
+}
+
+export interface StyxWalletDeps {
+  w: V2Wasm;
+  rng?: Csprng;
+  storage: KeyValueStore;
+  media: BackupMedium[];
+  mirror: MirrorClient;
+  relayer: RelayerClient;
+  prover: ProverClient;
+  chain: PoolChain;
+  /** pool config account (ext binds it) and the deployment (zk_shielded id), 32 bytes each */
+  pool: { config: Uint8Array; deployment: Uint8Array };
+  /** v1 notes held (the existing v1 store), for the one total balance and routing */
+  v1Notes?: () => V1NoteRef[];
+  /** v1 pool accounts a v2 exit never pays into */
+  v1PoolAccounts?: string[];
+  /** unix seconds */
+  now?: () => number;
+  /** seconds a payment takes to land after the click (immediate send), for the guard's landing estimate */
+  landingSeconds?: number;
+}
+
+export interface MaturingNote { id: string; v: bigint; secondsLeft: number; crowd: number }
+
+export interface Balance {
+  totalLamports: bigint;
+  v1: { notes: V1NoteRef[]; lamports: bigint };
+  v2: { ready: bigint; maturing: MaturingNote[]; lamports: bigint };
+  backup: BackupState;
+}
+
+export interface PaymentPlan {
+  id: string;
+  route: Route;
+  amount: bigint;
+  to: { kind: 'request'; text: string } | { kind: 'address'; address: string };
+  guard: GuardVerdict;
+  fee: bigint;
+  abandonLamports: bigint;
+  /** the payment spends a note younger than an hour: the current crowd with a plain warning */
+  youngNoteWarning?: string;
+}
+
+export interface PreparedPayment {
+  plan: PaymentPlan;
+  /** the proof was started when the payment became fully specified (reading (b)) */
+  proofStartedAt: number;
+  cancel(): void;
+}
+
+export interface SendResult { planId: string; attempts: number; slot: bigint; nf1: Uint8Array; cm: [Uint8Array, Uint8Array] }
+
+export interface CreatedWallet { words: string[]; mode: WalletMode }

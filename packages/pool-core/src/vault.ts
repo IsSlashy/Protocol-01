@@ -1,0 +1,334 @@
+/**
+ * The authenticated local vault and the backups (SPEC-DELTA 9, backups items
+ * 1 to 7; M19). New secrets are written, marked pending, to the vault AND to
+ * at least one local backup medium BEFORE the irreversible step; the step is
+ * refused when that write fails. Local media are the only places written per
+ * event; the optional online copy is padded to one size and written only by
+ * the fixed schedule (onlineTick), never by an event.
+ */
+import { xchacha20poly1305 } from '@noble/ciphers/chacha.js';
+import { hkdf } from '@noble/hashes/hkdf.js';
+import { sha256 } from '@noble/hashes/sha2.js';
+import { concat, utf8 } from './felt.js';
+import { randomBytes, type Csprng } from './rng.js';
+import {
+  BACKUP_BLOCK_LAMPORTS, BACKUP_WARN_LAMPORTS, BACKUP_WARN_SECONDS,
+} from './constants.js';
+
+export interface KeyValueStore {
+  get(key: string): Promise<Uint8Array | undefined>;
+  put(key: string, value: Uint8Array): Promise<void>;
+  delete(key: string): Promise<void>;
+  keys(): Promise<string[]>;
+}
+
+export class MemoryStore implements KeyValueStore {
+  readonly m = new Map<string, Uint8Array>();
+  async get(k: string) { return this.m.get(k); }
+  async put(k: string, v: Uint8Array) { this.m.set(k, v); }
+  async delete(k: string) { this.m.delete(k); }
+  async keys() { return [...this.m.keys()]; }
+}
+
+export interface BackupMedium {
+  id: string;
+  /** 'local': a drive, disk or a device of the user reached directly; 'online': optional padded copy */
+  kind: 'local' | 'online';
+  write(blob: Uint8Array): Promise<void>;
+  read(): Promise<Uint8Array | null>;
+}
+
+export class MemoryMedium implements BackupMedium {
+  blob: Uint8Array | null = null;
+  writes: { at: number; bytes: number }[] = [];
+  fail = false;
+  constructor(readonly id: string, readonly kind: 'local' | 'online' = 'local', private clock: () => number = () => Date.now()) {}
+  async write(b: Uint8Array) {
+    if (this.fail) throw new Error(`medium ${this.id} unavailable`);
+    this.blob = b.slice();
+    this.writes.push({ at: this.clock(), bytes: b.length });
+  }
+  async read() { return this.blob; }
+}
+
+export type EntryType = 'note' | 'vjs-attempt' | 'request' | 'link' | 'deposit' | 'migration' | 'static' | 'slot1' | 'claim-refund';
+
+/** When a pending entry may be cleared. */
+export type ClearRule =
+  | { kind: 'after-slot'; slot: number } // a VJS attempt: past its t_hi
+  | { kind: 'after-block-height'; height: number } // a deposit: past its blockhash validity
+  | { kind: 'until-paid' } // request and link secrets
+  | { kind: 'never' }; // static addresses; migrations follow their own rule
+
+export interface VaultEntry {
+  id: string;
+  type: EntryType;
+  status: 'pending' | 'confirmed';
+  /** value this entry opens (0 for a request) */
+  value: string;
+  createdAt: number;
+  clear: ClearRule;
+  /** migration only: the v1 note is spent and a v2 leaf for X was found */
+  migrationDone?: boolean;
+  data: Record<string, string>;
+}
+
+export class BackupWriteError extends Error {
+  constructor(msg: string) {
+    super(msg);
+    this.name = 'BackupWriteError';
+  }
+}
+
+export const ONLINE_COPY_BYTES = 1 << 20;
+
+export interface BackupState {
+  backedLamports: bigint;
+  unbackedLamports: bigint;
+  notInOnlineCopyLamports: bigint;
+  lastBackupAt: number | null;
+  warning: boolean;
+  blockNewNotes: boolean;
+}
+
+function enc(o: unknown): Uint8Array {
+  return utf8(JSON.stringify(o));
+}
+function dec<T>(b: Uint8Array): T {
+  return JSON.parse(new TextDecoder().decode(b)) as T;
+}
+
+export function sealBackup(bk: Uint8Array, plain: Uint8Array, rng: Csprng): Uint8Array {
+  const nonce = randomBytes(rng, 24);
+  return concat(nonce, xchacha20poly1305(bk, nonce, utf8('P01/v2/backup')).encrypt(plain));
+}
+
+export function openBackup(bk: Uint8Array, blob: Uint8Array): Uint8Array {
+  return xchacha20poly1305(bk, blob.subarray(0, 24), utf8('P01/v2/backup')).decrypt(blob.subarray(24));
+}
+
+export class Vault {
+  private entries = new Map<string, VaultEntry>();
+  /** entry id -> medium ids holding it */
+  private onMedia = new Map<string, Set<string>>();
+  private inOnline = new Set<string>();
+  private lastBackupAt: number | null = null;
+  private restoreOk = new Set<string>();
+  private readonly vaultKey: Uint8Array;
+
+  constructor(
+    private readonly store: KeyValueStore,
+    private readonly media: BackupMedium[],
+    private readonly bk: Uint8Array,
+    private readonly rng: Csprng,
+    readonly mode: 'everlasting' | 'recoverable',
+    private readonly clock: () => number = () => Date.now(),
+  ) {
+    this.vaultKey = hkdf(sha256, bk, new Uint8Array(0), utf8('P01/v2/vault'), 32);
+  }
+
+  localMedia(): BackupMedium[] {
+    return this.media.filter((m) => m.kind === 'local');
+  }
+
+  async load(): Promise<void> {
+    for (const k of await this.store.keys()) {
+      if (!k.startsWith('v2e:')) continue;
+      const b = await this.store.get(k);
+      if (!b) continue;
+      const e = dec<VaultEntry>(openBackup(this.vaultKey, b));
+      this.entries.set(e.id, e);
+    }
+  }
+
+  get(id: string): VaultEntry | undefined {
+    return this.entries.get(id);
+  }
+
+  all(): VaultEntry[] {
+    return [...this.entries.values()];
+  }
+
+  private snapshot(): Uint8Array {
+    return enc({ v: 1, entries: this.all() });
+  }
+
+  /**
+   * Write new secrets, marked pending, to the vault and to at least one local
+   * medium (everlasting mode). Throws BackupWriteError, and leaves the vault as
+   * it was, when no local medium accepted the write: the caller must not take
+   * the irreversible step.
+   */
+  async writePending(news: Omit<VaultEntry, 'status' | 'createdAt'>[]): Promise<void> {
+    const before = new Map(this.entries);
+    const now = this.clock();
+    for (const n of news) this.entries.set(n.id, { ...n, status: 'pending', createdAt: now });
+    try {
+      await this.flushLocal(news.map((n) => n.id));
+      for (const n of news) await this.store.put(`v2e:${n.id}`, sealBackup(this.vaultKey, enc(this.entries.get(n.id)), this.rng));
+    } catch (e) {
+      this.entries = before;
+      for (const n of news) this.onMedia.delete(n.id);
+      throw e instanceof BackupWriteError ? e : new BackupWriteError(String(e));
+    }
+  }
+
+  /** Update an entry's data (attempt counters, R2 and R3) with the same write-before rule. */
+  async update(id: string, patch: Partial<VaultEntry>): Promise<void> {
+    const e = this.entries.get(id);
+    if (!e) throw new Error(`no vault entry ${id}`);
+    const prev = { ...e };
+    const next = { ...e, ...patch, data: { ...e.data, ...(patch.data ?? {}) } };
+    this.entries.set(id, next);
+    try {
+      await this.flushLocal([id]);
+      await this.store.put(`v2e:${id}`, sealBackup(this.vaultKey, enc(next), this.rng));
+    } catch (err) {
+      this.entries.set(id, prev);
+      throw err instanceof BackupWriteError ? err : new BackupWriteError(String(err));
+    }
+  }
+
+  private async flushLocal(ids: string[]): Promise<void> {
+    const locals = this.localMedia();
+    if (this.mode === 'everlasting' && locals.length === 0) {
+      throw new BackupWriteError('everlasting mode needs a local backup medium');
+    }
+    if (locals.length === 0) return; // recoverable mode: secrets are re-derived from ms
+    const blob = sealBackup(this.bk, this.snapshot(), this.rng);
+    let ok = 0;
+    for (const m of locals) {
+      try {
+        await m.write(blob);
+        ok += 1;
+        for (const id of ids) {
+          const s = this.onMedia.get(id) ?? new Set<string>();
+          s.add(m.id);
+          this.onMedia.set(id, s);
+        }
+        for (const id of this.entries.keys()) {
+          const s = this.onMedia.get(id) ?? new Set<string>();
+          s.add(m.id);
+          this.onMedia.set(id, s);
+        }
+      } catch {
+        /* another local medium may still take it */
+      }
+    }
+    if (ok === 0) throw new BackupWriteError('no local backup medium accepted the write');
+    this.lastBackupAt = this.clock();
+  }
+
+  /** The sync showed the note landed. */
+  async confirm(id: string): Promise<void> {
+    const e = this.entries.get(id);
+    if (!e || e.status === 'confirmed') return;
+    await this.update(id, { status: 'confirmed' });
+  }
+
+  /**
+   * Clear pending entries that can no longer land. Migration entries stay while
+   * migrationDone is false; static entries never go; requests until paid.
+   */
+  async clearExpired(currentSlot: number, blockHeight: number): Promise<string[]> {
+    const cleared: string[] = [];
+    for (const e of this.all()) {
+      if (e.status !== 'pending') continue;
+      if (e.type === 'static') continue;
+      if (e.type === 'migration' && !e.migrationDone) continue;
+      const c = e.clear;
+      const gone =
+        (c.kind === 'after-slot' && currentSlot > c.slot) ||
+        (c.kind === 'after-block-height' && blockHeight > c.height);
+      if (!gone) continue;
+      this.entries.delete(e.id);
+      await this.store.delete(`v2e:${e.id}`);
+      cleared.push(e.id);
+    }
+    if (cleared.length) await this.flushLocal([]);
+    return cleared;
+  }
+
+  async markPaid(id: string): Promise<void> {
+    const e = this.entries.get(id);
+    if (!e) return;
+    if (e.clear.kind !== 'until-paid') throw new Error('not a request or link');
+    this.entries.delete(id);
+    await this.store.delete(`v2e:${id}`);
+    await this.flushLocal([]);
+  }
+
+  /** (5) periodic restore test: read and decrypt the latest backup of each local medium. */
+  async restoreTest(): Promise<{ medium: string; ok: boolean }[]> {
+    const out: { medium: string; ok: boolean }[] = [];
+    for (const m of this.localMedia()) {
+      let ok = false;
+      try {
+        const b = await m.read();
+        if (b) {
+          const snap = dec<{ entries: VaultEntry[] }>(openBackup(this.bk, b));
+          ok = snap.entries.every((e) => this.onMedia.get(e.id)?.has(m.id) ?? false);
+        }
+      } catch {
+        ok = false;
+      }
+      if (ok) this.restoreOk.add(m.id);
+      else this.restoreOk.delete(m.id);
+      out.push({ medium: m.id, ok });
+    }
+    return out;
+  }
+
+  /** The scheduled online copy: fixed size, called only by the fixed timer. */
+  async onlineTick(): Promise<void> {
+    const online = this.media.filter((m) => m.kind === 'online');
+    if (!online.length) return;
+    const plain = this.snapshot();
+    if (plain.length > ONLINE_COPY_BYTES - 4) throw new Error('online copy larger than its fixed size');
+    const padded = new Uint8Array(ONLINE_COPY_BYTES);
+    new DataView(padded.buffer).setUint32(0, plain.length, true);
+    padded.set(plain, 4);
+    const blob = sealBackup(this.bk, padded, this.rng);
+    for (const m of online) await m.write(blob);
+    for (const id of this.entries.keys()) this.inOnline.add(id);
+  }
+
+  backupState(): BackupState {
+    let backed = 0n;
+    let unbacked = 0n;
+    let notOnline = 0n;
+    let oldestUnbacked: number | null = null;
+    for (const e of this.all()) {
+      const v = BigInt(e.value);
+      const media = this.onMedia.get(e.id);
+      const isBacked = !!media && [...media].some((m) => this.restoreOk.has(m));
+      if (isBacked) backed += v;
+      else {
+        unbacked += v;
+        if (v > 0n) oldestUnbacked = oldestUnbacked === null ? e.createdAt : Math.min(oldestUnbacked, e.createdAt);
+      }
+      if (!this.inOnline.has(e.id)) notOnline += v;
+    }
+    const now = this.clock();
+    const warning = unbacked > BACKUP_WARN_LAMPORTS || (oldestUnbacked !== null && now - oldestUnbacked > BACKUP_WARN_SECONDS * 1000);
+    return {
+      backedLamports: backed,
+      unbackedLamports: unbacked,
+      notInOnlineCopyLamports: notOnline,
+      lastBackupAt: this.lastBackupAt,
+      warning,
+      blockNewNotes: unbacked > BACKUP_BLOCK_LAMPORTS,
+    };
+  }
+}
+
+/** Restore: the entries of a backup blob under bk (the 24 words give bk). */
+export function restoreEntries(bk: Uint8Array, blob: Uint8Array): VaultEntry[] {
+  const plain = openBackup(bk, blob);
+  // the online copy is padded: u32 length then the snapshot
+  if (plain.length === ONLINE_COPY_BYTES) {
+    const n = new DataView(plain.buffer, plain.byteOffset).getUint32(0, true);
+    return dec<{ entries: VaultEntry[] }>(plain.subarray(4, 4 + n)).entries;
+  }
+  return dec<{ entries: VaultEntry[] }>(plain).entries;
+}
