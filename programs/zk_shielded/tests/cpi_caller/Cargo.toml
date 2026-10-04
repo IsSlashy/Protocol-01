@@ -1,0 +1,18 @@
+[package]
+name = "cpi-caller"
+version = "0.1.0"
+edition = "2021"
+license-file = "../../../../LICENSE"
+publish = false
+description = "Throwaway SBF program for tests/value_pool.rs: forwards its instruction to the program in account 0 by CPI, so a test can put a vp_deposit below the top level. Never deployed."
+
+# Its own workspace root, like tests/p2_sbf_probe: built with cargo-build-sbf
+# only, never deployed, never part of the root lockfile.
+[workspace]
+
+[lib]
+crate-type = ["cdylib", "lib"]
+name = "cpi_caller"
+
+[dependencies]
+solana-program = "=2.3.0"

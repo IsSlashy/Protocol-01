@@ -36,6 +36,11 @@ solana-sha256-hasher = { version = "2.3.0", features = ["sha2"] }
 # Required for zero-copy accounts
 bytemuck = { version = "1.14", features = ["derive"] }
 
+# [WP8] The value pool computes deposit leaves and flushes its commitment tree
+# on chain with the v2 Poseidon2 (width 12, Horizen Labs constants): the same
+# no_std, dependency-free crate the VJS circuit uses (v2/poseidon2), by path.
+p01-poseidon2 = { path = "../../v2/poseidon2" }
+
 # ---------------------------------------------------------------------------
 # Lot 3: the subscription lifecycle harness (`tests/subscription_lifecycle.rs`).
 #
@@ -80,6 +85,24 @@ solana-account = "4.3"
 # this dev-only feature out of the normal graph, and dev-dependencies never
 # reach `cargo build-sbf`, so `target/deploy/zk_shielded.so` is untouched.
 p01-stark = { path = "../../stark", features = ["test-probes"] }
+# [WP8] The litesvm suites of the value pool decode litesvm's error enums by
+# type, not by Debug string (the versions litesvm 0.15.1 already pins).
+solana-transaction-error = "3.3.1"
+solana-instruction-error = "2.4.0"
+# [WP8 claims] the Clock sysvar, to set unix_timestamp for the Delta_exit cases.
+solana-clock = "3.1"
+# [WP8 claims] litesvm's "precompiles" feature needs openssl (secp256r1), which
+# does not build on this machine (no native Perl); the claim tests verify each
+# Ed25519 precompile instruction on the host with the same crate the keypairs
+# sign with, and run a no-op stand-in at the precompile's address.
+ed25519-dalek = "2.2"
+# [WP8] Real VJS proofs for the value pool's litesvm suite (tests/value_pool.rs):
+# the v2/vjs prover and its test scenarios, as the WP6 verifier suite uses them.
+p01-compact-v2 = { path = "../../v2/compact-v2", features = ["test-air", "prover"] }
+p01-vjs = { path = "../../v2/vjs", features = ["prover", "std"] }
+p01-transcript-v2 = { path = "../../v2/transcript" }
+p01-ext3 = { path = "../../v2/ext3" }
+sha2 = "0.10.9"
 
 [lints.rust.unexpected_cfgs]
 level = "allow"
