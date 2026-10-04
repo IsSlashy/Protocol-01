@@ -3,6 +3,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { Loader2 } from "lucide-react";
 import { useT } from "@/i18n";
+import { errorKey } from "@/lib/pay-v2/errors";
 import { useNoteState } from "@/app/_styx/scene/useNoteState";
 import { usePayV2 } from "@/lib/pay-v2/wire";
 import { checkFreeAmount, formatSol, splitIntoDoors } from "@/lib/pay-v2/amount";
@@ -64,7 +65,7 @@ export default function FreeAmountTopUp({ onBusyChange }: { onBusyChange?: (busy
       }
       setDone(true);
     } catch (e) {
-      setError(t("v2.topup.failed").replace("{reason}", e instanceof Error ? e.message : String(e)));
+      setError(t("v2.topup.failed").replace("{reason}", t(errorKey(e, "depositGeneric"))));
     } finally {
       setProgress(null);
       onBusyChange?.(false);

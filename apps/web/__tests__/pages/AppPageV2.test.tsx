@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { render } from '@testing-library/react';
 import en from '@/i18n/en';
+import fr from '@/i18n/fr';
 
 /**
  * /app's trust point and limits with the v2 switch (founder 2026-10-04, point 7 (2)): ON, the free-amount send's
@@ -48,6 +49,34 @@ describe('/app with the v2 switch', () => {
     expect(text).not.toContain(en.pay.page.limit2Title);
     expect(text).not.toMatch(/v2\.page\./);
     for (const s of Object.values(p)) expect(s).not.toMatch(/\bv[12]\b|unlinkab|untraceab|impossible|anonym/i);
+  });
+
+  it('ON: no two rows of one limit share a React key (gate r1 mustFix)', async () => {
+    vi.stubEnv('NEXT_PUBLIC_STYX_V2', '1');
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({ pools: [] }))));
+    const err = vi.spyOn(console, 'error').mockImplementation(() => {});
+    await renderPage();
+    const dup = err.mock.calls.filter((c) => c.some((x) => /same key/i.test(String(x))));
+    err.mockRestore();
+    vi.unstubAllGlobals();
+    expect(dup).toEqual([]);
+  });
+
+  it('ON: settings are labelled as settings, the IP lines name the private route, its fallback and Helius, the older pools have their own crowd', async () => {
+    vi.stubEnv('NEXT_PUBLIC_STYX_V2', '1');
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({ pools: [] }))));
+    const { container } = await renderPage();
+    vi.unstubAllGlobals();
+    const p = en.v2.page;
+    expect(p.limit4Row2Key).toMatch(/setting/i);
+    expect(fr.v2.page.limit4Row2Key).toMatch(/réglage/i);
+    expect(en.v2.topup.doneBody).toMatch(/setting/i);
+    expect(fr.v2.topup.doneBody).toMatch(/réglage/i);
+    expect(p.limit5Body).toMatch(/private route/i);
+    expect(p.limit5Body).toMatch(/Helius/);
+    expect(p.limit5Body).toMatch(/no private route/i);
+    expect(fr.v2.page.limit5Body).toMatch(/Helius/);
+    expect(container.querySelector('[data-testid="v2-older-pools"]')).not.toBeNull();
   });
 
   it('OFF: today\'s trust point and limits', async () => {

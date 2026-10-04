@@ -7,7 +7,9 @@ import { usePayV2 } from "@/lib/pay-v2/wire";
 import type { PaymentPlan, PreparedPayment, SendResult, Payee } from "@/lib/pay-v2/core";
 import { checkFreeAmount, EXIT_GRID_LAMPORTS, formatSol, parseRecipient, requestAmount } from "@/lib/pay-v2/amount";
 import SuccessBurst from "../SuccessBurst";
+import { errorKey } from "@/lib/pay-v2/errors";
 import { AmountField, formatWait, INPUT, LABEL, PRIMARY, WARN } from "./parts";
+import SetupDialog from "./SetupDialog";
 
 /**
  * The classic send with the v2 switch on (founder 2026-10-04, points 4 and 7): one free amount field where the note
@@ -24,7 +26,8 @@ import { AmountField, formatWait, INPUT, LABEL, PRIMARY, WARN } from "./parts";
  */
 export default function FreeAmountSend({ onBusyChange }: { onBusyChange?: (busy: boolean) => void }) {
   const t = useT();
-  const { wallet } = usePayV2();
+  const { wallet, setup } = usePayV2();
+  const [setupOpen, setSetupOpen] = useState(false);
   const [amountText, setAmountText] = useState("");
   const [toText, setToText] = useState("");
   const [discreetChosen, setDiscreetChosen] = useState(false);
@@ -71,9 +74,16 @@ export default function FreeAmountSend({ onBusyChange }: { onBusyChange?: (busy:
     try {
       return { plan: wallet.planPayment({ to, amountLamports: BigInt(a), source: "auto" }) };
     } catch (e) {
-      return { error: reasonOf(e) };
+      return { error: t(errorKey(e, "generic")) };
     }
-  }, [wallet, planKey]);
+  }, [wallet, planKey, t]);
+
+  // The first send on this device opens the create or unlock dialog (point 8) once the payment is fully typed.
+  const needsSetup = !!setup && safe(() => setup.state()) !== "ready";
+  useEffect(() => {
+    if (needsSetup && planKey) setSetupOpen(true);
+  }, [needsSetup, planKey]);
+  const route = safe(() => wallet?.route?.() ?? null);
   const plan = planned && "plan" in planned ? planned.plan : null;
   const usable = plan && plan.route.route === "v2" ? plan : null;
   const verdict = usable?.guard.verdict ?? null;
@@ -91,7 +101,7 @@ export default function FreeAmountSend({ onBusyChange }: { onBusyChange?: (busy:
         pp = p;
         setPrepared(p);
       })
-      .catch((e) => !cancelled && setError(t("v2.send.planError").replace("{reason}", reasonOf(e))))
+      .catch((e) => !cancelled && setError(t("v2.send.planError").replace("{reason}", t(errorKey(e, "generic")))))
       .finally(() => !cancelled && setProving(false));
     return () => {
       cancelled = true;
@@ -114,7 +124,7 @@ export default function FreeAmountSend({ onBusyChange }: { onBusyChange?: (busy:
       sentRef.current = true;
       setSent(result);
     } catch (e) {
-      setError(t("v2.send.failed").replace("{reason}", reasonOf(e)));
+      setError(t("v2.send.failed").replace("{reason}", t(errorKey(e, "sendGeneric"))));
     } finally {
       setSending(false);
       onBusyChange?.(false);
@@ -243,7 +253,13 @@ export default function FreeAmountSend({ onBusyChange }: { onBusyChange?: (busy:
           {sending && <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />}
           {discreet ? t("v2.send.buttonDiscreet") : t("v2.send.button")}
         </button>
+        {wallet && (
+          <p className="text-xs text-p01-text-dim" data-testid="v2-route">
+            {route?.oblivious ? t("v2.send.routePrivate") : t("v2.send.routePlain")}
+          </p>
+        )}
         {error && <p className="text-sm text-p01-red">{error}</p>}
+        {setupOpen && setup && <SetupDialog setup={setup} onClose={() => setSetupOpen(false)} />}
       </div>
 
       <div className="min-w-0 space-y-3">
@@ -264,8 +280,4 @@ function safe<T>(f: () => T): T | null {
   } catch {
     return null;
   }
-}
-
-function reasonOf(e: unknown): string {
-  return e instanceof Error ? e.message : String(e);
 }

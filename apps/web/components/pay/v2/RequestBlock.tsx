@@ -2,6 +2,7 @@
 
 import { useMemo, useState } from "react";
 import { useT } from "@/i18n";
+import { errorKey } from "@/lib/pay-v2/errors";
 import { usePayV2 } from "@/lib/pay-v2/wire";
 import { checkFreeAmount, formatSol } from "@/lib/pay-v2/amount";
 import { AmountField, PRIMARY } from "./parts";
@@ -40,7 +41,7 @@ export default function RequestBlock() {
       const r = await wallet.createRequest(check.ok ? { amountLamports: check.lamports } : {});
       setText(r.text);
     } catch (e) {
-      setError(t("v2.request.failed").replace("{reason}", e instanceof Error ? e.message : String(e)));
+      setError(t("v2.request.failed").replace("{reason}", t(errorKey(e, "requestGeneric"))));
     } finally {
       setBusy(false);
     }
