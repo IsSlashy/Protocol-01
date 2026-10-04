@@ -1,0 +1,51 @@
+/**
+ * The v2 relayer and mirror of this deployment (server only), built once from
+ * the environment: P01_V2_RELAYER_SECRET_KEY (JSON array or base58),
+ * P01_V2_RPC_URLS (comma-separated fan-out list; each provider's terms of
+ * service are an open item), P01_V2_ERA, P01_V2_FIRST_SLOT, P01_V2_EPOCH_SLOTS.
+ * P01_V2_ALT (the pool's address lookup table: claims need it),
+ * P01_V2_OHTTP_SECRET_KEY (32-byte X25519 key, hex) and P01_V2_OHTTP_KEY_ID run
+ * the OHTTP gateway (RFC 9458).
+ * Unconfigured: the routes answer 503. Nothing here logs an IP.
+ */
+import bs58 from 'bs58';
+import { Keypair, PublicKey } from '@solana/web3.js';
+import { createService, PER_FLOW_BUFFER_RENT, type Service } from '@protocol-01/pool-core/relayer/service';
+import { createGateway, type Gateway } from '@protocol-01/pool-core/ohttp';
+import { randomBytes } from 'node:crypto';
+
+let svc: Service | null | undefined;
+
+export function v2Service(): Service | null {
+  if (svc !== undefined) return svc;
+  const raw = process.env.P01_V2_RELAYER_SECRET_KEY?.trim();
+  const urls = (process.env.P01_V2_RPC_URLS ?? '').split(',').map((s) => s.trim()).filter(Boolean);
+  if (!raw || urls.length === 0) return (svc = null);
+  try {
+    const signer = Keypair.fromSecretKey(raw.startsWith('[') ? Uint8Array.from(JSON.parse(raw) as number[]) : bs58.decode(raw));
+    svc = createService({
+      rpcUrls: urls, signer, era: BigInt(process.env.P01_V2_ERA ?? '0'), firstSlot: Number(process.env.P01_V2_FIRST_SLOT ?? '0'),
+      epochSlots: Number(process.env.P01_V2_EPOCH_SLOTS ?? '750'), bufferRentLamports: PER_FLOW_BUFFER_RENT,
+      altAddress: process.env.P01_V2_ALT ? new PublicKey(process.env.P01_V2_ALT.trim()) : undefined,
+    });
+  } catch {
+    svc = null;
+  }
+  return svc;
+}
+
+/** The client address, for the in-memory limiter of the current window only. */
+export function clientIp(h: Headers): string {
+  return (h.get('x-forwarded-for') ?? '').split(',')[0].trim() || 'unknown';
+}
+
+let gw: Promise<Gateway | null> | undefined;
+
+/** The OHTTP gateway of this deployment, or null when P01_V2_OHTTP_SECRET_KEY is not set. */
+export function v2Gateway(): Promise<Gateway | null> {
+  if (gw !== undefined) return gw;
+  const hex = process.env.P01_V2_OHTTP_SECRET_KEY?.trim() ?? '';
+  if (!/^[0-9a-fA-F]{64}$/.test(hex)) return (gw = Promise.resolve(null));
+  gw = createGateway({ keyId: Number(process.env.P01_V2_OHTTP_KEY_ID ?? '1') & 0xff, secretKey: Uint8Array.from(Buffer.from(hex, 'hex')), randomBytes: (n) => new Uint8Array(randomBytes(n)) }).catch(() => null);
+  return gw;
+}

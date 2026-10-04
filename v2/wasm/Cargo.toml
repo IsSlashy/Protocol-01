@@ -1,0 +1,37 @@
+[package]
+name = "p01-v2-wasm"
+version = "0.1.0"
+description = "Protocol 01 v2: the VJS prover, its native relation and the Poseidon2 note hashes for the web client (wasm32, wasm-bindgen), profiles V48 and V36"
+edition = "2021"
+license-file = "../../LICENSE"
+publish = false
+rust-version = "1.88"
+
+# Its own workspace (its own Cargo.lock): the wasm dependencies (wasm-bindgen,
+# js-sys, getrandom) never enter v2/Cargo.lock, and the v2 workspace manifest is
+# not edited. Built by scripts/ci/wasm-repro-v2.mjs (the reproducible recipe).
+[workspace]
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+path = "src/lib.rs"
+
+[dependencies]
+p01-ext3 = { path = "../ext3" }
+p01-poseidon2 = { path = "../poseidon2" }
+p01-transcript-v2 = { path = "../transcript" }
+p01-compact-v2 = { path = "../compact-v2", features = ["prover"] }
+p01-vjs = { path = "../vjs", features = ["prover"] }
+wasm-bindgen = "=0.2.114"
+getrandom = { version = "0.2", features = ["js"] }
+
+[dev-dependencies]
+p01-compact-v2 = { path = "../compact-v2", features = ["test-air"] }
+
+[profile.release]
+debug = false
+overflow-checks = true
+opt-level = 3
+lto = true
+codegen-units = 1
+panic = "abort"

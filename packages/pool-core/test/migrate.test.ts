@@ -1,0 +1,78 @@
+/** migrate_v1 (founder 2026-10-04 point 4): the instruction for the 0.1, 1 and 10 SOL pools, the request encoding, the relayer checks. */
+import { describe, expect, it } from 'vitest';
+import { Keypair, PublicKey, SystemProgram, SYSVAR_INSTRUCTIONS_PUBKEY, Transaction } from '@solana/web3.js';
+import { disc, migrationPda, pdas, v1Pdas, vpMigrateV1, ZK_SHIELDED } from '../src/chain/ix.js';
+import { checkMigration, decodeMigration, encodeMigration, type MigrationRequest } from '../src/migrate.js';
+import { u64le } from '../src/felt.js';
+import { platformCsprng, randomBytes } from '../src/rng.js';
+import { fakeV1Prover, V1_POOLS } from './v1fake.js';
+
+const relayer = Keypair.generate().publicKey;
+const pa = { era: 2n, queue: Keypair.generate().publicKey, cptable: Keypair.generate().publicKey, nfTree: () => Keypair.generate().publicKey, currentTree: 3 };
+const SOLS = (d: bigint) => (Number(d) / 1e9).toString();
+
+async function request(lamports: bigint, era = 2n): Promise<MigrationRequest> {
+  const x = randomBytes(platformCsprng, 32);
+  const pr = await fakeV1Prover(() => [{ id: 'n', lamports }]).proveToRecipient('n', migrationPda(era, x), relayer);
+  return {
+    pool: pr.pool, c7Buffer: pr.c7Buffer, uploads: pr.uploads,
+    args: { nullifier: pr.nullifier, merkleRoot: pr.merkleRoot, subtreeRoot: pr.subtreeRoot, siblings: pr.siblings, directions: pr.directions, era, x },
+  };
+}
+
+describe('vp_migrate_v1 for each v1 native pool', () => {
+  for (const d of [100_000_000n, 1_000_000_000n, 10_000_000_000n]) {
+    it(`${SOLS(d)} SOL pool: 18 accounts in the WP8 order, the arguments in borsh, recipient = PDA(era, X)`, async () => {
+      const m = await request(d);
+      const [cu, ix] = vpMigrateV1(relayer, m.pool, m.c7Buffer, pa, m.args);
+      expect(cu.programId.toBase58()).toBe('ComputeBudget111111111111111111111111111111');
+      expect(ix.programId.equals(ZK_SHIELDED)).toBe(true);
+      const k = ix.keys;
+      expect(k.length).toBe(18);
+      const mig = migrationPda(2n, m.args.x);
+      const v1 = V1_POOLS.get(d)!;
+      const want: [PublicKey, boolean, boolean][] = [
+        [relayer, true, true], [v1.pool, false, true], [v1.tree, false, false], [v1Pdas.nullifierRecord(v1.pool, m.args.nullifier), false, true],
+        [m.c7Buffer, false, false], [SystemProgram.programId, false, false], [ZK_SHIELDED, false, false], [ZK_SHIELDED, false, false], [ZK_SHIELDED, false, false],
+        [v1Pdas.feeEscrow(v1.pool), false, true], [mig, false, true], [pdas.config(2n), false, true], [pdas.vault(2n), false, true], [pdas.pot(2n), false, true],
+        [pa.queue, false, true], [pdas.tree(2n, 3), false, true], [pdas.tree(2n, 4), false, true], [SYSVAR_INSTRUCTIONS_PUBKEY, false, false],
+      ];
+      want.forEach(([pk, sg, wr], i) => {
+        expect(k[i].pubkey.equals(pk), `account ${i}`).toBe(true);
+        expect([k[i].isSigner, k[i].isWritable], `account ${i}`).toEqual([sg, wr]);
+      });
+      const data = new Uint8Array(ix.data);
+      expect(Buffer.from(data.subarray(0, 8)).equals(Buffer.from(disc('vp_migrate_v1')))).toBe(true);
+      // nullifier, root, subtree root, Vec<u64> of 4, Vec<u8> of 4, recipient, era, X
+      expect(data.length).toBe(8 + 32 + 32 + 8 + 4 + 32 + 4 + 4 + 32 + 8 + 32);
+      const ro = 8 + 32 + 32 + 8 + 36 + 8;
+      expect(Buffer.from(data.subarray(ro, ro + 32)).equals(Buffer.from(mig.toBytes()))).toBe(true);
+      expect(Buffer.from(data.subarray(data.length - 40, data.length - 32)).equals(Buffer.from(u64le(2n)))).toBe(true);
+      const t = new Transaction({ feePayer: relayer, blockhash: '11111111111111111111111111111111', lastValidBlockHeight: 0 }).add(cu, ix);
+      const wire = t.serialize({ requireAllSignatures: false, verifySignatures: false }).length;
+      expect(wire).toBeLessThanOrEqual(1_232);
+      console.log(`WIRE vp_migrate_v1 ${SOLS(d)} SOL: ${wire} B legacy`);
+    });
+  }
+});
+
+describe('migration request and the relayer checks', () => {
+  it('encodes and decodes losslessly', async () => {
+    const m = await request(1_000_000_000n);
+    const back = decodeMigration(encodeMigration(m));
+    expect(Buffer.from(encodeMigration(back)).equals(Buffer.from(encodeMigration(m)))).toBe(true);
+  });
+  it('accepts the three pools; refuses another denomination, another era, a foreign program or signer in an upload, a nullifier in flight', async () => {
+    for (const d of [100_000_000n, 1_000_000_000n, 10_000_000_000n]) expect(checkMigration(await request(d), relayer, 2n, new Set())).toEqual([]);
+    expect(checkMigration(await request(500_000_000n), relayer, 2n, new Set())).toContain('denomination');
+    expect(checkMigration(await request(1_000_000_000n, 1n), relayer, 2n, new Set())).toContain('era');
+    const m = await request(1_000_000_000n);
+    m.uploads[0].add(SystemProgram.transfer({ fromPubkey: relayer, toPubkey: Keypair.generate().publicKey, lamports: 1_000_000_000 }));
+    expect(checkMigration(m, relayer, 2n, new Set())).toContain('upload-program');
+    const m2 = await request(1_000_000_000n);
+    m2.uploads[0].feePayer = Keypair.generate().publicKey;
+    expect(checkMigration(m2, relayer, 2n, new Set())).toContain('upload-payer');
+    const m3 = await request(1_000_000_000n);
+    expect(checkMigration(m3, relayer, 2n, new Set([Buffer.from(m3.args.nullifier).toString('hex')]))).toContain('nullifier');
+  });
+});
