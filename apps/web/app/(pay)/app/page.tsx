@@ -5,6 +5,7 @@ import StyxVeilEdge from "../../_styx/StyxVeilEdge";
 import { WalletProvider } from "@/components/WalletProvider";
 import PayApp from "@/components/pay/PayApp";
 import { getServerT } from "@/i18n/server";
+import { isStyxV2 } from "@/lib/pay-v2/switch";
 import AppVeil from "./_frame/AppVeil";
 import "./app.css";
 
@@ -247,11 +248,16 @@ const LIMITS = [1, 2, 3, 4, 5] as const;
  */
 export default async function PayPage() {
   const t = await getServerT();
+  /* v2 switch (founder 2026-10-04): ON, /app is the app alone (the header, the devnet line, the sheet with its
+     badges); the trust point, the facts, the prose, the limits and the close are not rendered. OFF, today's page
+     exactly, so every section below that reads P renders with pay.page.*. */
+  const v2 = isStyxV2();
+  const P = "pay.page";
 
   /* The keyed rows of each limit. Limit 2 carries the devnet pair itself, which
      is data rather than copy and so is not in the dictionary. */
   const rows = (n: (typeof LIMITS)[number]): [string, string][] =>
-    n === 2
+    n === 2 && P === "pay.page"
       ? [
           ["cluster", "devnet"],
           ["leaf", "16"],
@@ -259,8 +265,8 @@ export default async function PayPage() {
           [t("pay.page.limit2Row3Key"), t("pay.page.limit2Row3Value")],
         ]
       : [1, 2, 3].map((r) => [
-          t(`pay.page.limit${n}Row${r}Key`),
-          t(`pay.page.limit${n}Row${r}Value`),
+          t(`${P}.limit${n}Row${r}Key`),
+          t(`${P}.limit${n}Row${r}Value`),
         ]);
 
   return (
@@ -282,7 +288,7 @@ export default async function PayPage() {
               {t("pay.page.overline")}
             </p>
             <h1 className="styx-h1" style={SERIF_H1} data-app-veil="lines">
-              {t("pay.page.h1")}
+              {t(v2 ? "v2.page.h1" : "pay.page.h1")}
             </h1>
 
             {/* The two admissions a visitor meets before the tool: that this is
@@ -293,10 +299,12 @@ export default async function PayPage() {
                 <span className="styx-app-hero-warn-tag">{t("pay.page.devnetTag")}</span>
                 {t("pay.page.devnetBody")}
               </p>
-              <p className="styx-app-hero-warn" data-app-veil="block">
-                <span className="styx-app-hero-warn-tag">{t("pay.page.trustTag")}</span>
-                {t("pay.page.trustBody")}
-              </p>
+              {!v2 && (
+                <p className="styx-app-hero-warn" data-app-veil="block">
+                  <span className="styx-app-hero-warn-tag">{t(`${P}.trustTag`)}</span>
+                  {t(`${P}.trustBody`)}
+                </p>
+              )}
             </div>
           </div>
 
@@ -361,6 +369,11 @@ export default async function PayPage() {
         <div className="styx-app-floor" data-app-veil="floor" aria-hidden="true" />
       </section>
 
+      {/* v2 switch on (founder 2026-10-04): /app is the app alone. The header, the devnet line and the sheet's
+          badges stay ("not audited" among them); the facts strip, the prose, the limits and the close go. Off, all
+          four stay as they are. */}
+      {!v2 && (
+      <>
       {/* ── What it runs on ─────────────────────────────────────────────── */}
       <section className="styx-app-facts" aria-label={t("pay.page.factsLabel")}>
         <div className="styx-container">
@@ -439,12 +452,12 @@ export default async function PayPage() {
             </span>
             <p className="styx-index">{t("pay.page.limitsIndex")}</p>
             <h2 className="styx-h2" style={SERIF_H2}>
-              {t("pay.page.limitsTitle")}
+              {t(`${P}.limitsTitle`)}
             </h2>
           </div>
           <div>
             <div className="styx-prose">
-              <p>{t("pay.page.limitsLede")}</p>
+              <p>{t(`${P}.limitsLede`)}</p>
             </div>
 
             <ol className="styx-app-limit-list">
@@ -455,12 +468,12 @@ export default async function PayPage() {
                   </span>
                   <div className="styx-app-limit-text">
                     <h3 className="styx-h3" style={SERIF_H3}>
-                      {t(`pay.page.limit${n}Title`)}
+                      {t(`${P}.limit${n}Title`)}
                     </h3>
-                    <p className="styx-app-limit-body">{t(`pay.page.limit${n}Body`)}</p>
+                    <p className="styx-app-limit-body">{t(`${P}.limit${n}Body`)}</p>
                     <div className="styx-app-limit-rows">
-                      {rows(n).map(([key, value]) => (
-                        <div key={key} className="styx-row">
+                      {rows(n).map(([key, value], i) => (
+                        <div key={`${n}-${i}`} className="styx-row">
                           <span className="styx-row-key">{key}</span>
                           <span className="styx-row-leader" />
                           <span className="styx-row-value">{value}</span>
@@ -503,6 +516,8 @@ export default async function PayPage() {
           </p>
         </div>
       </section>
+      </>
+      )}
     </StyxShell>
   );
 }

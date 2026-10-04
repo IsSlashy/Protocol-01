@@ -20,11 +20,14 @@ import type { PoolToken } from "@/lib/privacy/pool/denominatedPool";
 import { buildDerivationMessage } from "@/lib/privacy/message";
 import { initStealthWorker } from "@/lib/privacy/workerClient";
 import ChainCoinSelector from "./ChainCoinSelector";
+import TokenLogo from "./TokenLogo";
 import SendForm from "./SendForm";
 import ReceivePanel from "./ReceivePanel";
 import PoolPanel from "./PoolPanel";
 import SubscribePanel from "@/components/pay/SubscribePanel";
 import SubscriptionsPanel from "@/components/pay/SubscriptionsPanel";
+import AppV2 from "@/components/pay/v2/AppV2";
+import { isStyxV2 } from "@/lib/pay-v2/switch";
 import P01ConnectModal from "./P01ConnectModal";
 import Stepper from "./Stepper";
 import { truncate } from "./util";
@@ -47,6 +50,8 @@ import "./styx-app.css";
  */
 const CHAIN_TAG = "solana:devnet";
 const firstLive = ALL_ASSETS.find((a) => a.status === "live") ?? ALL_ASSETS[0];
+/** v2 switch on (founder 2026-10-04): the app runs on SOL only, no asset choice. */
+const solAsset = ALL_ASSETS.find((a) => a.symbol === "SOL" && a.chainId === "solana") ?? firstLive;
 
 // "subs" is the read side of "subscribe": the vaults this browser already
 // opened, their standing and their detail. It is its own tab because reviewing
@@ -171,7 +176,7 @@ export default function PayApp() {
   }, []);
   const { connection } = useConnection();
 
-  const [asset, setAsset] = useState<Asset>(firstLive);
+  const [asset, setAsset] = useState<Asset>(isStyxV2() ? solAsset : firstLive);
   const [identities, setIdentities] = useState<Partial<Record<ChainId, DerivedIdentity>>>({});
   const [deriving, setDeriving] = useState(false);
   const [deriveError, setDeriveError] = useState<string | null>(null);
@@ -613,7 +618,18 @@ export default function PayApp() {
         <label className="styx-app-asset-label block text-xs uppercase tracking-wider text-p01-text-muted">
           {t("pay.asset")}
         </label>
-        <ChainCoinSelector assets={selectorAssets} selected={asset} onSelect={setAsset} />
+        {/* v2 switch on: SOL only, a static label with the Solana mark, no picker and no other asset. */}
+        {isStyxV2() ? (
+          <div className="glass styx-app-select flex w-full items-center gap-3 px-4 py-3" data-testid="v2-asset">
+            <TokenLogo symbol="SOL" size={32} />
+            <span className="text-left">
+              <span className="block font-mono text-sm text-p01-text">SOL</span>
+              <span className="block text-xs text-p01-text-muted">Solana</span>
+            </span>
+          </div>
+        ) : (
+          <ChainCoinSelector assets={selectorAssets} selected={asset} onSelect={setAsset} />
+        )}
       </div>
 
       {/* Gate 1 — connect */}
@@ -865,8 +881,35 @@ export default function PayApp() {
         </div>
       )}
 
+      {/* Ready, v2 switch on (founder 2026-10-04 point 21): the private balance and three tabs, Send, Receive and
+          Subscriptions, no Shield tab, the old-note tools under Advanced (components/pay/v2/AppV2.tsx). Solana only,
+          like the pools; every other chain keeps the classic send and receive below. */}
+      {chainConnected && identity && isStyxV2() && chain === "solana" && solPub && (
+        <AppV2
+          meta={identity.meta}
+          owner={solPub}
+          connection={connection}
+          signOne={signSolanaTx}
+          token={poolToken}
+          onSendBusy={onSendBusy}
+          onToolsBusy={onPoolBusy}
+          claimSigner={
+            p01Keypair
+              ? { publicKey: solPub.toBase58(), signMessage: async (m: Uint8Array) => nacl.sign.detached(m, p01Keypair.secretKey) }
+              : signMessage
+                ? { publicKey: solPub.toBase58(), signMessage }
+                : null
+          }
+          walletButton={
+            <button onClick={reset} className="styx-app-wallet" title={solLabel}>
+              <Power className="h-3.5 w-3.5" aria-hidden="true" /> {solLabel}
+            </button>
+          }
+        />
+      )}
+
       {/* Ready — tabs */}
-      {chainConnected && identity && (
+      {chainConnected && identity && !(isStyxV2() && chain === "solana" && solPub) && (
         <div className="styx-app-ready">
           <div className="styx-app-toolbar">
             {/* A row of cells, the open tab filled, as the site's tab bars are

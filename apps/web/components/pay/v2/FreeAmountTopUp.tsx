@@ -1,0 +1,142 @@
+"use client";
+
+import { useEffect, useMemo, useState } from "react";
+import { Loader2 } from "lucide-react";
+import { useT } from "@/i18n";
+import { errorKey } from "@/lib/pay-v2/errors";
+import { useNoteState } from "@/app/_styx/scene/useNoteState";
+import { usePayV2 } from "@/lib/pay-v2/wire";
+import { checkFreeAmount, formatSol, splitIntoDoors } from "@/lib/pay-v2/amount";
+import SuccessBurst from "../SuccessBurst";
+import { AmountField, PRIMARY, WARN } from "./parts";
+
+/** The smallest door (0.005 SOL): a top-up is a sum of doors, so it is a multiple of this. */
+const STEP = 5_000_000n;
+
+/**
+ * The classic Shield screen's amount with the v2 switch on (founder 2026-10-04, point 7): a free amount up to 10 SOL
+ * instead of the 1 SOL pill, deposited in the pool's doors (0.005 to 5 SOL, 1-2-5). The screen says before the click
+ * that each deposit is public (amount, time, paying wallet). A new note is blocked while more than 1 SOL is unbacked
+ * until the user overrides it explicitly (SD 9 backups, item 4), and warned above 0.1 SOL or 24 h unbacked.
+ */
+export default function FreeAmountTopUp({ onBusyChange }: { onBusyChange?: (busy: boolean) => void }) {
+  const t = useT();
+  const { wallet, depositSigner } = usePayV2();
+  const [amountText, setAmountText] = useState("");
+  const [override, setOverride] = useState(false);
+  const [progress, setProgress] = useState<{ n: number; count: number } | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [done, setDone] = useState(false);
+
+  const params = useMemo(() => safe(() => wallet?.poolParams() ?? null), [wallet]);
+  // The core's events (a deposit confirmed, a note ready, a payment landed) refresh the balance shown.
+  const [tick, setTick] = useState(0);
+  useEffect(() => wallet?.on(() => setTick((n) => n + 1)), [wallet]);
+  const balance = useMemo(() => safe(() => wallet?.balance() ?? null), [wallet, tick, done]);
+  useNoteState("pool-v2", progress !== null, !!balance && balance.v2.lamports > 0n);
+
+  const check = checkFreeAmount(amountText, { spendable: null, fee: 0n, min: 0n });
+  let alert: string | null = null;
+  if (!check.ok && check.reason !== "empty") alert = t(`v2.topup.${check.reason === "belowMin" ? "step" : check.reason}`);
+  else if (check.ok && check.lamports % STEP !== 0n) alert = t("v2.topup.step");
+
+  const target = check.ok && !alert ? check.lamports : null;
+  const plan = useMemo(() => {
+    if (target === null) return null;
+    if (wallet?.planDeposit) return safe(() => wallet.planDeposit!({ targetLamports: target }));
+    const pieces = params ? splitIntoDoors(target, params.doors) : null;
+    return pieces ? { pieces, spreadSeconds: pieces.map(() => 0) } : null;
+  }, [wallet, params, target]);
+
+  const backup = balance?.backup;
+  const blocked = !!backup?.blockNewNotes && !override;
+  const busy = progress !== null;
+  const canDeposit = !!wallet && !!depositSigner && !!plan && !blocked && !busy;
+
+  async function deposit() {
+    if (!wallet || !depositSigner || !plan || blocked || busy) return;
+    setError(null);
+    onBusyChange?.(true);
+    try {
+      for (let i = 0; i < plan.pieces.length; i++) {
+        if (i > 0 && plan.spreadSeconds[i] > 0) await new Promise((r) => setTimeout(r, plan.spreadSeconds[i] * 1000));
+        setProgress({ n: i + 1, count: plan.pieces.length });
+        await wallet.deposit(plan.pieces[i], depositSigner);
+      }
+      setDone(true);
+    } catch (e) {
+      setError(t("v2.topup.failed").replace("{reason}", t(errorKey(e, "depositGeneric"))));
+    } finally {
+      setProgress(null);
+      onBusyChange?.(false);
+    }
+  }
+
+  if (done) {
+    return (
+      <div className="space-y-2">
+        <SuccessBurst label={t("v2.topup.doneTitle")} />
+        <div className="card p-4">
+          <p className="font-display text-sm text-p01-text">{t("v2.topup.doneTitle")}</p>
+          <p className="mt-1 text-xs text-p01-text-muted">{t("v2.topup.doneBody")}</p>
+        </div>
+        <button type="button" className="btn-secondary w-full" onClick={() => (setDone(false), setAmountText(""))}>
+          {t("v2.topup.button")}
+        </button>
+      </div>
+    );
+  }
+
+  return (
+    <div className="space-y-4">
+      {!wallet && <div className="card p-4 text-sm text-p01-text-muted">{t("v2.topup.notConnected")}</div>}
+      <AmountField
+        id="p01-v2-topup"
+        label={t("v2.topup.amountLabel")}
+        value={amountText}
+        placeholder={t("v2.topup.amountPlaceholder")}
+        alert={alert}
+        disabled={busy}
+        onChange={setAmountText}
+      />
+      <p className="text-xs text-p01-text-muted">{t("v2.topup.publicLine")}</p>
+      {plan && (
+        <p className="font-mono text-xs text-p01-text-dim" data-testid="v2-pieces">
+          {t("v2.topup.pieces")
+            .replace("{count}", String(plan.pieces.length))
+            .replace("{list}", plan.pieces.map((p) => `${formatSol(p)} SOL`).join(", "))}
+        </p>
+      )}
+      {backup?.blockNewNotes ? (
+        <div className={WARN} data-testid="v2-backup-block">
+          <p>{t("v2.topup.backupBlock")}</p>
+          <label className="mt-2 flex items-center gap-2">
+            <input type="checkbox" checked={override} onChange={(e) => setOverride(e.target.checked)} />
+            {t("v2.topup.backupOverride")}
+          </label>
+        </div>
+      ) : backup?.warning ? (
+        <p className={WARN}>{t("v2.topup.backupWarn").replace("{amount}", formatSol(backup.unbackedLamports))}</p>
+      ) : null}
+      {wallet && !depositSigner && <p className="text-xs text-p01-text-dim">{t("v2.topup.noSigner")}</p>}
+      <button type="button" onClick={() => void deposit()} disabled={!canDeposit} aria-busy={busy || undefined} className={PRIMARY}>
+        {busy && <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />}
+        {t("v2.topup.button")}
+      </button>
+      {progress && (
+        <p className="text-xs text-p01-text-dim">
+          {t("v2.topup.depositing").replace("{n}", String(progress.n)).replace("{count}", String(progress.count))}
+        </p>
+      )}
+      {error && <p className="text-sm text-p01-red">{error}</p>}
+    </div>
+  );
+}
+
+function safe<T>(f: () => T): T | null {
+  try {
+    return f();
+  } catch {
+    return null;
+  }
+}

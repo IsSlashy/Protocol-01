@@ -1,3 +1,5 @@
+import { v2En } from './v2';
+
 const en = {
   // ── Navigation ─────────────────────────────────────────────
   nav: {
@@ -2137,6 +2139,8 @@ const en = {
     },
   },
 
+  // The classic app and the home with the v2 switch on (founder 2026-10-04): i18n/v2.ts.
+  v2: v2En,
 } as const;
 
 // Recursive type that mirrors the structure but allows any string values

@@ -1,0 +1,23 @@
+"use client";
+
+import { createContext, useContext } from "react";
+import type { DepositSigner, StyxWalletView, WalletSetupView } from "./core";
+
+/**
+ * Where the classic screens get the client core when the v2 switch is on. The integration provides the real wallet
+ * (createStyxWallet of @protocol-01/pool-core, unlocked) and a deposit signer through `PayV2Context.Provider`
+ * around PayApp; until then the value is null and every v2 screen says the private balance is not connected and
+ * offers no action.
+ */
+export interface PayV2Value {
+  wallet: StyxWalletView | null;
+  depositSigner: DepositSigner | null;
+  /** create or unlock at the first send (point 8); absent = the integration has not wired it */
+  setup?: WalletSetupView | null;
+}
+
+export const PayV2Context = createContext<PayV2Value>({ wallet: null, depositSigner: null });
+
+export function usePayV2(): PayV2Value {
+  return useContext(PayV2Context);
+}
