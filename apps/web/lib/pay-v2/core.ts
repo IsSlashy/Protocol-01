@@ -32,7 +32,15 @@ export interface Route {
   migration?: { v1NoteId: string; residual: string };
 }
 
-export type Payee = { kind: "request"; text: string } | { kind: "address"; address: string };
+/**
+ * Where a payment goes (core PayTo): a Styx request, a public Solana address (a payout), or a claim note bound to a
+ * Solana wallet key (SD 4.5, `send by link`): only that wallet can claim it, by signing with its key; unclaimed, the
+ * payer takes it back after expiry (core default 216,000 slots).
+ */
+export type Payee =
+  | { kind: "request"; text: string }
+  | { kind: "address"; address: string }
+  | { kind: "claim"; pkB: string; expiresInSlots?: number };
 
 export interface PaymentPlan {
   id: string;
@@ -55,6 +63,8 @@ export interface SendResult {
   planId: string;
   attempts: number;
   slot: bigint;
+  /** a claim payment: the link the payer hands the payee off chain ('styx-claim:...'); it carries the amount */
+  claimLink?: string;
 }
 
 export interface BackupState {

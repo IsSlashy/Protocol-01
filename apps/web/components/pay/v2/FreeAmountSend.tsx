@@ -27,6 +27,9 @@ import SetupDialog from "./SetupDialog";
  *  - When the private balance does not cover it and a deposit signer is connected (point 21), the send is scheduled:
  *    the missing doors are deposited (one public deposit), then it leaves by itself once the guard allows, with the
  *    expected wait on screen and a cancel until it leaves (lib/pay-v2/scheduled.ts).
+ *  - Send by link (founder 2026-10-04): for someone with no Styx, the payment is a claim note bound to their Solana
+ *    wallet address; after the send the link is shown with a Copy button and one warning line. The guard and the
+ *    scheduled send apply as to any send.
  */
 export default function FreeAmountSend({ onBusyChange }: { onBusyChange?: (busy: boolean) => void }) {
   const t = useT();
@@ -36,6 +39,8 @@ export default function FreeAmountSend({ onBusyChange }: { onBusyChange?: (busy:
   const [setupOpen, setSetupOpen] = useState(false);
   const [amountText, setAmountText] = useState("");
   const [toText, setToText] = useState("");
+  const [byLink, setByLink] = useState(false);
+  const [copied, setCopied] = useState(false);
   const [discreetChosen, setDiscreetChosen] = useState(false);
   const [prepared, setPrepared] = useState<PreparedPayment | null>(null);
   const [proving, setProving] = useState(false);
@@ -52,7 +57,9 @@ export default function FreeAmountSend({ onBusyChange }: { onBusyChange?: (busy:
   const spendable = balance ? balance.v2.ready + balance.v1.lamports : null;
   const maturing = balance ? balance.v2.maturing.reduce((s, n) => s + n.v, 0n) : 0n;
 
-  const recipient = parseRecipient(toText);
+  const parsed = parseRecipient(toText);
+  // By link, the payee is the claim note bound to the wallet address typed; a request cannot be paid by link.
+  const recipient: Payee | null = byLink ? (parsed?.kind === "address" ? { kind: "claim", pkB: parsed.address } : null) : parsed;
   const toAddress = recipient?.kind === "address";
   const limits = {
     fee: params?.F ?? 0n,
@@ -70,7 +77,7 @@ export default function FreeAmountSend({ onBusyChange }: { onBusyChange?: (busy:
   if (!check.ok && check.reason !== "empty") {
     alert = t(`v2.send.${check.reason}`).replace("{min}", formatSol(toAddress ? (params?.V_exit ?? 0n) : (params?.V_min ?? 0n)));
   } else if (toText.trim() && !recipient) {
-    alert = t("v2.send.toInvalid");
+    alert = t(byLink && parsed ? "v2.send.byLinkNeedsAddress" : "v2.send.toInvalid");
   } else if (check.ok && asked > 0n && asked !== check.lamports) {
     alert = t("v2.send.requestMismatch").replace("{amount}", formatSol(asked));
   }
@@ -157,7 +164,7 @@ export default function FreeAmountSend({ onBusyChange }: { onBusyChange?: (busy:
         setSchedule(state);
         if (state.phase === "sent") {
           sentRef.current = true;
-          setSent({ planId: "scheduled", attempts: 1, slot: state.slot });
+          setSent({ planId: "scheduled", attempts: 1, slot: state.slot, claimLink: state.claimLink });
         }
       },
     });
@@ -176,6 +183,20 @@ export default function FreeAmountSend({ onBusyChange }: { onBusyChange?: (busy:
           <p className="font-display text-sm text-p01-text">{t("v2.send.sentTitle")}</p>
           <p className="mt-1 text-xs text-p01-text-muted">{t("v2.send.sentBody").replace("{slot}", String(sent.slot))}</p>
         </div>
+        {sent.claimLink && (
+          <div className="card space-y-2 p-4" data-testid="v2-claim-link">
+            <p className="text-xs uppercase tracking-wider text-p01-text-muted">{t("v2.send.linkTitle")}</p>
+            <p className="break-all font-mono text-xs text-p01-text">{sent.claimLink}</p>
+            <button
+              type="button"
+              className="btn-secondary px-3 py-1 text-xs"
+              onClick={() => void navigator.clipboard?.writeText(sent.claimLink!).then(() => setCopied(true))}
+            >
+              {copied ? t("v2.app.copied") : t("v2.app.copy")}
+            </button>
+            <p className={WARN}>{t("v2.send.linkWarn")}</p>
+          </div>
+        )}
         <button
           type="button"
           className="btn-secondary w-full"
@@ -183,6 +204,7 @@ export default function FreeAmountSend({ onBusyChange }: { onBusyChange?: (busy:
             sentRef.current = false;
             setSent(null);
             setSchedule(null);
+            setCopied(false);
             setAmountText("");
             setToText("");
           }}
@@ -228,6 +250,11 @@ export default function FreeAmountSend({ onBusyChange }: { onBusyChange?: (busy:
           <p className="mt-1.5 text-xs text-p01-text-muted">{t("v2.send.requestAmount").replace("{amount}", formatSol(asked))}</p>
         )}
         {toAddress && <p className="mt-1.5 text-xs text-p01-text-dim">{t("v2.send.toAddress")}</p>}
+        <label className="mt-2 flex items-center gap-2 text-xs text-p01-text-muted">
+          <input type="checkbox" checked={byLink} onChange={(e) => setByLink(e.target.checked)} disabled={busy} data-testid="v2-by-link" />
+          {t("v2.send.byLink")}
+        </label>
+        {byLink && <p className="mt-1 text-xs text-p01-text-dim">{t("v2.send.byLinkHint")}</p>}
       </div>
 
       {planned && "error" in planned && <p className="text-sm text-p01-red">{t("v2.send.planError").replace("{reason}", planned.error)}</p>}
