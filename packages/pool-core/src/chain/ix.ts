@@ -7,8 +7,8 @@ import { sha256 } from '@noble/hashes/sha2.js';
 import {
   ComputeBudgetProgram, PublicKey, SystemProgram, SYSVAR_INSTRUCTIONS_PUBKEY, TransactionInstruction, type AccountMeta,
 } from '@solana/web3.js';
-import { concat, u32le, u64le, utf8 } from '../felt.js';
-import { BUFFER_BYTES, CHUNK_BYTES, CHUNKS, FRAGMENTS, LAST_CHUNK_BYTES, PAYLOAD_BYTES } from '../constants.js';
+import { concat, u32le, u64le, utf8 } from '../felt';
+import { BUFFER_BYTES, CHUNK_BYTES, CHUNKS, FRAGMENTS, LAST_CHUNK_BYTES, PAYLOAD_BYTES } from '../constants';
 
 export const ZK_SHIELDED = new PublicKey('GbVM5yvetrSD194Hnn1BXnR56F8ZWNKnij7DoVP9j27c');
 export const VERIFIER_V2 = new PublicKey('DpqfTShwGBKQVe21EDHpg6rxkWsMYVVmbMUuK33nnAJN');

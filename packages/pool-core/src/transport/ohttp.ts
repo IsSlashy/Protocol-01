@@ -7,11 +7,11 @@
  * founder item: this code is provider-agnostic. Chain reads (the mirror
  * windows, Helius) are not on this route.
  */
-import type { RelayerClient } from '../wallet/types.js';
-import { SUBMISSION_BYTES } from '../relayer/submission.js';
-import { decodeKeyConfig, encapsulateRequest, keyConfigPin, MEDIA_REQ, type FixedForTest } from '../ohttp/index.js';
-import { decodeResponse, encodeRequest } from '../ohttp/bhttp.js';
-import { httpRelayer, MIGRATE_PATH, RELAY_PATH, SWEEP_PATH, type FetchLike } from './http.js';
+import type { RelayerClient } from '../wallet/types';
+import { SUBMISSION_BYTES } from '../relayer/submission';
+import { decodeKeyConfig, encapsulateRequest, keyConfigPin, MEDIA_REQ, type FixedForTest } from '../ohttp/index';
+import { decodeResponse, encodeRequest } from '../ohttp/bhttp';
+import { httpRelayer, MIGRATE_PATH, RELAY_PATH, SWEEP_PATH, type FetchLike } from './http';
 
 export const ROUTE_NOTICE_PLAIN =
   'No private route is set: our relayer sees your IP address when it relays this payment. It keeps no record that joins your IP address to the payment.';

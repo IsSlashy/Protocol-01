@@ -5,10 +5,10 @@
  * and proves one request per message. Nothing is logged or persisted.
  */
 // @ts-ignore: generated wasm-bindgen glue (types in p01_v2.d.ts)
-import * as glue from '../../wasm/p01_v2.js';
-import { V2_WASM_BASE64 } from './v2WasmData.js';
-import { PROFILE_V48 } from '../constants.js';
-import type { V2Wasm } from '../hashes.js';
+import * as glue from '../../wasm/p01_v2';
+import { V2_WASM_BASE64 } from './v2WasmData';
+import { PROFILE_V48 } from '../constants';
+import type { V2Wasm } from '../hashes';
 
 let w: (V2Wasm & { initSync(o: { module: BufferSource }): unknown }) | null = null;
 

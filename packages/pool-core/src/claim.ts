@@ -8,10 +8,10 @@
  * refund branch (rb 1) from t_exp on. Anyone holding the link can compute the
  * claim note's nullifier and see when it is claimed or refunded (SD 4.5).
  */
-import { concat, toHex, u64le } from './felt.js';
-import { base64url, fromBase64url, type OwnNote } from './notes.js';
-import { buildAttempt, planVjs, type Attempt, type BuilderContext, type Payee, type RootContext } from './vjs.js';
-import { PROFILE_V48 } from './constants.js';
+import { concat, toHex, u64le } from './felt';
+import { base64url, fromBase64url, type OwnNote } from './notes';
+import { buildAttempt, planVjs, type Attempt, type BuilderContext, type Payee, type RootContext } from './vjs';
+import { PROFILE_V48 } from './constants';
 
 export interface ClaimTerms { pkB: Uint8Array; tExp: bigint; amount: bigint; betaRef: Uint8Array; psi: Uint8Array; r: Uint8Array }
 

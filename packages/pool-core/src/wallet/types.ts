@@ -1,14 +1,14 @@
 /** Types of the wallet facade (COORD wp9core-api.md). */
-import type { V1Prover } from '../migrate.js';
-import type { BackupMedium, BackupState, KeyValueStore } from '../vault.js';
-import type { MirrorClient } from '../sync.js';
-import type { ProverClient } from '../prover/client.js';
-import type { V2Wasm } from '../hashes.js';
-import type { Csprng } from '../rng.js';
-import type { PoolParams } from '../constants.js';
-import type { GuardVerdict } from '../guard.js';
-import type { Route, V1NoteRef } from '../routing.js';
-import type { WalletMode } from '../keys.js';
+import type { V1Prover } from '../migrate';
+import type { BackupMedium, BackupState, KeyValueStore } from '../vault';
+import type { MirrorClient } from '../sync';
+import type { ProverClient } from '../prover/client';
+import type { V2Wasm } from '../hashes';
+import type { Csprng } from '../rng';
+import type { PoolParams } from '../constants';
+import type { GuardVerdict } from '../guard';
+import type { Route, V1NoteRef } from '../routing';
+import type { WalletMode } from '../keys';
 
 /** Journey events, each emitted from the real step it names. */
 export type StyxEvent =

@@ -6,19 +6,19 @@
  * transactions at `confirmed` through a WebSocket signature subscription
  * (lever 3), never HTTP polling. Every signature is the relayer's own key.
  */
-import { createOwned, NFT_BYTES, vpOpenTree } from '../chain/admin.js';
+import { createOwned, NFT_BYTES, vpOpenTree } from '../chain/admin';
 import { createPrivateKey, sign as edSign } from 'node:crypto';
 import { Keypair, PublicKey, Transaction, TransactionMessage, VersionedTransaction, type AddressLookupTableAccount, type TransactionInstruction } from '@solana/web3.js';
-import { compileV1, encodeV1, type Lifetime } from '../chain/txv1.js';
-import { decodeStatement } from '../vjs.js';
-import { bufferPayload } from '../vjs.js';
-import { planFlow } from '../chain/flow.js';
-import { ed25519Ix, initPerFlowBuffer, vpMigrateV1, vpSweepMigrate, type PoolAccounts } from '../chain/ix.js';
-import { pkFromLimbs } from '../vjs.js';
-import type { MigrationRequest } from '../migrate.js';
-import { stagePayload, type NfModel } from '../chain/nft.js';
-import type { Submission } from './submission.js';
-import type { FlowTransport } from './index.js';
+import { compileV1, encodeV1, type Lifetime } from '../chain/txv1';
+import { decodeStatement } from '../vjs';
+import { bufferPayload } from '../vjs';
+import { planFlow } from '../chain/flow';
+import { ed25519Ix, initPerFlowBuffer, vpMigrateV1, vpSweepMigrate, type PoolAccounts } from '../chain/ix';
+import { pkFromLimbs } from '../vjs';
+import type { MigrationRequest } from '../migrate';
+import { stagePayload, type NfModel } from '../chain/nft';
+import type { Submission } from './submission';
+import type { FlowTransport } from './index';
 
 export interface RpcLike {
   readonly name: string;

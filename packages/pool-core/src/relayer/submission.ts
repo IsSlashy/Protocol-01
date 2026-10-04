@@ -3,9 +3,9 @@
  * acknowledgment that never reports a verification result. Shared by the
  * wallet (encode) and the relayer (decode); browser-safe.
  */
-import { concat } from '../felt.js';
-import { PROOF_BYTES_V48, PUBLIC_FELTS, RECORD_BYTES } from '../constants.js';
-import type { Csprng } from '../rng.js';
+import { concat } from '../felt';
+import { PROOF_BYTES_V48, PUBLIC_FELTS, RECORD_BYTES } from '../constants';
+import type { Csprng } from '../rng';
 
 export const SUBMISSION_VERSION = 2;
 export type SubmissionMode = 'immediate' | 'discreet';

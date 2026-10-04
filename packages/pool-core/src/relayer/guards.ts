@@ -8,9 +8,9 @@
  * are aggregate only: no id, no nullifier, no time finer than the hour.
  * Every limit below is a configuration parameter, not a measured figure.
  */
-import { toHex } from '../felt.js';
-import { F } from '../constants.js';
-import type { Statement } from '../vjs.js';
+import { toHex } from '../felt';
+import { F } from '../constants';
+import type { Statement } from '../vjs';
 
 export type CheapReject =
   | 'size' | 'decode' | 'fee' | 'v-out' | 'bounds' | 'era' | 'stale' | 'window' | 'nullifier-pair' | 'nullifier';

@@ -8,7 +8,7 @@
  * Written apart from guard.ts on purpose (no shared helper): brute force over
  * windows, subsets and combinations, so a bug in the guard cannot hide itself.
  */
-import type { PoolParams } from './constants.js';
+import type { PoolParams } from './constants';
 
 export interface ViewDeposit { address: string; door: bigint; time: number; g: number }
 

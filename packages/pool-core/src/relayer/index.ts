@@ -8,18 +8,18 @@
  * delay, real or cover, accepted or refused (M16); it never reports a result.
  */
 import type { PublicKey } from '@solana/web3.js';
-import { checkMigration, checkSweep, decodeMigration, decodeSweep, migrationPda, type MigrationRequest, type SweepRequest } from '../migrate.js';
-import { toHex } from '../felt.js';
-import { randomBytes, type Csprng } from '../rng.js';
-import type { KeyValueStore } from '../vault.js';
-import { preUploadChecks, type RelayerPoolView } from './checks.js';
-import { ACK_BYTES, ACK_DELAY_MS, decodeSubmission, SUBMISSION_BYTES, type Submission } from './submission.js';
-import { decodeStatement, type Statement } from '../vjs.js';
-import { cheapReject, createAdmission, DEFAULT_ABUSE, type AbuseConfig, type AbuseCounters, type CheapReject, type LocalState } from './guards.js';
+import { checkMigration, checkSweep, decodeMigration, decodeSweep, migrationPda, type MigrationRequest, type SweepRequest } from '../migrate';
+import { toHex } from '../felt';
+import { randomBytes, type Csprng } from '../rng';
+import type { KeyValueStore } from '../vault';
+import { preUploadChecks, type RelayerPoolView } from './checks';
+import { ACK_BYTES, ACK_DELAY_MS, decodeSubmission, SUBMISSION_BYTES, type Submission } from './submission';
+import { decodeStatement, type Statement } from '../vjs';
+import { cheapReject, createAdmission, DEFAULT_ABUSE, type AbuseConfig, type AbuseCounters, type CheapReject, type LocalState } from './guards';
 
-export * from './submission.js';
-export * from './checks.js';
-export * from './guards.js';
+export * from './submission';
+export * from './checks';
+export * from './guards';
 
 /** The chain side of one flow (lease or tx A, 46 chunks, 8 fragments + 3 parts, pool tx). */
 export interface FlowTransport {

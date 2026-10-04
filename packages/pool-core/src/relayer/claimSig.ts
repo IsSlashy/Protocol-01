@@ -5,8 +5,8 @@
  * in the same transaction. A missing or wrong signature never uploads.
  */
 import { createPublicKey, verify } from 'node:crypto';
-import { pkFromLimbs, decodeStatement } from '../vjs.js';
-import type { Submission } from './submission.js';
+import { pkFromLimbs, decodeStatement } from '../vjs';
+import type { Submission } from './submission';
 
 const ED_SPKI = Buffer.from('302a300506032b6570032100', 'hex');
 

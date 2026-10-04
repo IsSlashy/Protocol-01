@@ -4,9 +4,9 @@
  * nullifier copy; nothing here is about a user.
  */
 import { PublicKey, type Connection } from '@solana/web3.js';
-import { readU64le } from '../felt.js';
-import { pdas } from '../chain/ix.js';
-import type { RelayerPoolView } from './checks.js';
+import { readU64le } from '../felt';
+import { pdas } from '../chain/ix';
+import type { RelayerPoolView } from './checks';
 
 export const TREE_CAPACITY = 1 << 22;
 
@@ -52,7 +52,7 @@ export async function readRelayerView(conn: Connection, o: {
 }
 
 /** The pool accounts a deposit or a pool transaction names, read from the config and tree states. */
-export async function readPoolAccounts(conn: Connection, era: bigint): Promise<import('../chain/ix.js').PoolAccounts> {
+export async function readPoolAccounts(conn: Connection, era: bigint): Promise<import('../chain/ix').PoolAccounts> {
   const a = await conn.getAccountInfo(pdas.config(era), 'confirmed');
   if (!a) throw new Error('v2 config missing');
   const cfg = parseConfig(new Uint8Array(a.data));

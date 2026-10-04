@@ -14,12 +14,12 @@ import { chacha20poly1305 } from '@noble/ciphers/chacha.js';
 import { hkdf } from '@noble/hashes/hkdf.js';
 import { sha256 } from '@noble/hashes/sha2.js';
 import { sha3_256 } from '@noble/hashes/sha3.js';
-import { concat, u32le, u64le, utf8 } from './felt.js';
-import { xwingSeed } from './keys.js';
-import { base64url, fromBase64url } from './notes.js';
-import { randomBytes, type Csprng } from './rng.js';
-import { BODY_BYTES, KEM_BYTES, TAG_BYTES } from './records.js';
-import { RECORD_BYTES } from './constants.js';
+import { concat, u32le, u64le, utf8 } from './felt';
+import { xwingSeed } from './keys';
+import { base64url, fromBase64url } from './notes';
+import { randomBytes, type Csprng } from './rng';
+import { BODY_BYTES, KEM_BYTES, TAG_BYTES } from './records';
+import { RECORD_BYTES } from './constants';
 
 export const STATIC_VERSION = 1;
 export const STATIC_PK_BYTES = 1_216;

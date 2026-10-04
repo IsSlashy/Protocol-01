@@ -12,18 +12,18 @@
  * payer owns; a VJS never carries two outputs the payer does not own.
  */
 import { sha256 } from '@noble/hashes/sha2.js';
-import { concat, feltsToBytes, readU64le, u32le, u64le, utf8, toHex, fromHex, bytesToFelts } from './felt.js';
-import type { NoteHashes, V2Wasm } from './hashes.js';
-import { changeSecrets } from './keys.js';
-import { freshNoteSecrets, sliceRequest, ZERO32, ZERO64, type OwnNote, type RequestCode } from './notes.js';
-import { buildRecord, type RecordSpec } from './records.js';
-import { buildStaticRecord, type StaticAddress } from './staticAddr.js';
-import { randomFelts, type Csprng } from './rng.js';
-import type { Vault } from './vault.js';
+import { concat, feltsToBytes, readU64le, u32le, u64le, utf8, toHex, fromHex, bytesToFelts } from './felt';
+import type { NoteHashes, V2Wasm } from './hashes';
+import { changeSecrets } from './keys';
+import { freshNoteSecrets, sliceRequest, ZERO32, ZERO64, type OwnNote, type RequestCode } from './notes';
+import { buildRecord, type RecordSpec } from './records';
+import { buildStaticRecord, type StaticAddress } from './staticAddr';
+import { randomFelts, type Csprng } from './rng';
+import type { Vault } from './vault';
 import {
   EXIT_GRID, MAX_ATTEMPTS_PER_REQUEST, MAX_ATTEMPT_INDEX, PUBLIC_FELTS, TREE_DEPTH, V_OUT_LIMIT, WITNESS_BYTES,
   type PoolParams,
-} from './constants.js';
+} from './constants';
 
 export type Payee =
   | { kind: 'request'; request: RequestCode; requestId: string; amount: bigint }

@@ -6,23 +6,23 @@
  * no record that joins an IP, or its hash, to a submission (principal goal (c)).
  */
 import { Connection, PublicKey, type AddressLookupTableAccount, type Keypair } from '@solana/web3.js';
-import { claimSigOk } from './claimSig.js';
-import { NoteHashes } from '../hashes.js';
-import { loadV2WasmInline } from '../prover/inlineWasm.js';
-import { BUFFER_BYTES, PROFILE_V48 } from '../constants.js';
-import { platformCsprng } from '../rng.js';
-import { MemoryStore, type KeyValueStore } from '../vault.js';
-import { PoolReplica } from '../sync.js';
-import { NfModel, nfValue } from '../chain/nft.js';
-import { pdas, ZK_SHIELDED } from '../chain/ix.js';
-import { readU64le } from '../felt.js';
-import { NFT_BYTES } from '../chain/admin.js';
-import { createMirror, type Mirror } from '../mirror/index.js';
-import { connectionMirrorRpc, memoryRecordStore, rpcEpochSource } from '../mirror/rpcSource.js';
-import { createRelayer, type AbuseConfig, type Relayer } from './index.js';
-import { createChainRunner } from './runner.js';
-import { connectionRpc, newMeter, type RateMeter } from './rpc.js';
-import { parseConfig, readPoolAccounts, readRelayerView } from './chainView.js';
+import { claimSigOk } from './claimSig';
+import { NoteHashes } from '../hashes';
+import { loadV2WasmInline } from '../prover/inlineWasm';
+import { BUFFER_BYTES, PROFILE_V48 } from '../constants';
+import { platformCsprng } from '../rng';
+import { MemoryStore, type KeyValueStore } from '../vault';
+import { PoolReplica } from '../sync';
+import { NfModel, nfValue } from '../chain/nft';
+import { pdas, ZK_SHIELDED } from '../chain/ix';
+import { readU64le } from '../felt';
+import { NFT_BYTES } from '../chain/admin';
+import { createMirror, type Mirror } from '../mirror/index';
+import { connectionMirrorRpc, memoryRecordStore, rpcEpochSource } from '../mirror/rpcSource';
+import { createRelayer, type AbuseConfig, type Relayer } from './index';
+import { createChainRunner } from './runner';
+import { connectionRpc, newMeter, type RateMeter } from './rpc';
+import { parseConfig, readPoolAccounts, readRelayerView } from './chainView';
 
 export interface ServiceConfig {
   rpcUrls: readonly string[];

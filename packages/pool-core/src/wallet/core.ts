@@ -5,25 +5,25 @@
  * relayer with the retry rules R1 to R4.
  */
 import { Keypair, PublicKey } from '@solana/web3.js';
-import { fromHex, toHex } from '../felt.js';
-import { NoteHashes } from '../hashes.js';
-import { betaStatic, depI, deriveKeys, msFromWords, newMasterSecret, wordsOf, type MasterKeys, type WalletMode } from '../keys.js';
-import { decodeRequest, depositX, encodeRequest, freshNoteSecrets, freshRequestSecret, type OwnNote } from '../notes.js';
-import { platformCsprng, randomBytes } from '../rng.js';
-import { restoreEntries, Vault } from '../vault.js';
-import { decodeStatic, encodeStatic, staticKeys } from '../staticAddr.js';
-import { PoolReplica, SyncError, type SyncedEvent } from '../sync.js';
-import { guardSend, type GuardInput, type GuardVerdict, type PoolDeposit, type PoolExit } from '../guard.js';
-import { routeSend } from '../routing.js';
-import { encodeMigration, encodeSweep, migrationPda } from '../migrate.js';
-import { ROUTE_NOTICE_PLAIN } from '../transport/ohttp.js';
-import { buildAttempt, encodeStatement, planVjs, residualR4, writeHandoff, PlanError, type Attempt, type BuilderContext, type Payee, type RootContext, type VjsPlan } from '../vjs.js';
-import { decodeSubmission, encodeSubmission, type Submission } from '../relayer/submission.js';
-import { MAX_AUTO_RETRIES, V1_POOL_DENOMINATIONS, type PoolParams } from '../constants.js';
-import { noteFromEntry, scanEvents, type StaticScan } from './scan.js';
-import type { Balance, ClaimSigner, CreatedWallet, DepositSigner, PaymentPlan, PayTo, PreparedPayment, SendResult, StyxEvent, StyxListener, StyxWalletDeps } from './types.js';
-import { claimNoteFromLink, decodeClaimLink, encodeClaimLink, type ClaimLink } from '../claim.js';
-import { PROFILE_V48 } from '../constants.js';
+import { fromHex, toHex } from '../felt';
+import { NoteHashes } from '../hashes';
+import { betaStatic, depI, deriveKeys, msFromWords, newMasterSecret, wordsOf, type MasterKeys, type WalletMode } from '../keys';
+import { decodeRequest, depositX, encodeRequest, freshNoteSecrets, freshRequestSecret, type OwnNote } from '../notes';
+import { platformCsprng, randomBytes } from '../rng';
+import { restoreEntries, Vault } from '../vault';
+import { decodeStatic, encodeStatic, staticKeys } from '../staticAddr';
+import { PoolReplica, SyncError, type SyncedEvent } from '../sync';
+import { guardSend, type GuardInput, type GuardVerdict, type PoolDeposit, type PoolExit } from '../guard';
+import { routeSend } from '../routing';
+import { encodeMigration, encodeSweep, migrationPda } from '../migrate';
+import { ROUTE_NOTICE_PLAIN } from '../transport/ohttp';
+import { buildAttempt, encodeStatement, planVjs, residualR4, writeHandoff, PlanError, type Attempt, type BuilderContext, type Payee, type RootContext, type VjsPlan } from '../vjs';
+import { decodeSubmission, encodeSubmission, type Submission } from '../relayer/submission';
+import { MAX_AUTO_RETRIES, V1_POOL_DENOMINATIONS, type PoolParams } from '../constants';
+import { noteFromEntry, scanEvents, type StaticScan } from './scan';
+import type { Balance, ClaimSigner, CreatedWallet, DepositSigner, PaymentPlan, PayTo, PreparedPayment, SendResult, StyxEvent, StyxListener, StyxWalletDeps } from './types';
+import { claimNoteFromLink, decodeClaimLink, encodeClaimLink, type ClaimLink } from '../claim';
+import { PROFILE_V48 } from '../constants';
 
 export class GuardHoldError extends Error {
   constructor(readonly verdict: GuardVerdict) { super('the wallet guard holds this payment'); this.name = 'GuardHoldError'; }

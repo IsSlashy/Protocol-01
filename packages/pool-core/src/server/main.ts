@@ -15,11 +15,11 @@
 import { readFileSync } from 'node:fs';
 import { randomBytes } from 'node:crypto';
 import { Keypair, PublicKey } from '@solana/web3.js';
-import { createService, PER_FLOW_BUFFER_RENT } from '../relayer/service.js';
-import { createGateway } from '../ohttp/index.js';
-import { SUBMISSION_BYTES } from '../relayer/submission.js';
-import { createRelayerHttpServer } from './node.js';
-import type { AbuseConfig } from '../relayer/guards.js';
+import { createService, PER_FLOW_BUFFER_RENT } from '../relayer/service';
+import { createGateway } from '../ohttp/index';
+import { SUBMISSION_BYTES } from '../relayer/submission';
+import { createRelayerHttpServer } from './node';
+import type { AbuseConfig } from '../relayer/guards';
 
 function num(name: string): number | undefined {
   const v = process.env[name]?.trim();
