@@ -1,0 +1,60 @@
+import { PublicKey } from "@solana/web3.js";
+
+/**
+ * What a payee can read from a link payment before claiming it, decoded here the way lib/pay-v2/amount.ts reads a
+ * request: the screens import no @protocol-01/pool-core file. The layout is the core's encodeClaimLink
+ * (packages/pool-core/src/claim.ts on v2-wp9core): 'styx-claim:' then base64url of
+ * version 1 | v u64le | psi 64 | r 64 | oRef 32 | tExp u64le | pkB 32 | cm 32 | rho 32 (273 bytes).
+ */
+
+const PREFIX = "styx-claim:";
+const LINK_BYTES = 1 + 8 + 64 + 64 + 32 + 8 + 32 + 32 + 32;
+const AT_V = 1;
+const AT_TEXP = 1 + 8 + 64 + 64 + 32;
+const AT_PKB = AT_TEXP + 8;
+
+export interface ClaimLinkInfo {
+  text: string;
+  amount: bigint;
+  /** the last slot it can be claimed in */
+  tExp: bigint;
+  /** the Solana wallet the link is bound to (base58) */
+  wallet: string;
+}
+
+export function readClaimLink(raw: string): ClaimLinkInfo | null {
+  const text = raw.trim();
+  if (!text.startsWith(PREFIX)) return null;
+  let b: Uint8Array;
+  try {
+    const b64 = text.slice(PREFIX.length).replace(/-/g, "+").replace(/_/g, "/");
+    const bin = atob(b64 + "=".repeat((4 - (b64.length % 4)) % 4));
+    b = Uint8Array.from(bin, (c) => c.charCodeAt(0));
+  } catch {
+    return null;
+  }
+  if (b.length !== LINK_BYTES || b[0] !== 1) return null;
+  const dv = new DataView(b.buffer, b.byteOffset, b.byteLength);
+  return {
+    text,
+    amount: dv.getBigUint64(AT_V, true),
+    tExp: dv.getBigUint64(AT_TEXP, true),
+    wallet: new PublicKey(b.slice(AT_PKB, AT_PKB + 32)).toBase58(),
+  };
+}
+
+/** A link opened as /app#claim=styx-claim:...; the fragment never reaches a server. */
+export function claimLinkFromHash(hash: string): string | null {
+  const m = /^#claim=(.+)$/.exec(hash);
+  if (!m) return null;
+  try {
+    return decodeURIComponent(m[1]);
+  } catch {
+    return null;
+  }
+}
+
+/** Slots as seconds, at Solana's 400 ms slot. */
+export function slotsToSeconds(slots: bigint): number {
+  return Number(slots > 0n ? slots : 0n) * 0.4;
+}

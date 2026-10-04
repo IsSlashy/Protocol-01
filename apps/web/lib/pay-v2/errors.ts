@@ -11,9 +11,11 @@ const CODES: Record<string, string> = {
   "v2-into-v1": "intoOlder",
   "migrate-first": "migrateFirst",
   hold: "hold",
+  "claim-key": "claimKey",
+  "claim-unlanded": "claimUnlanded",
 };
 
-export type ErrorScreen = "generic" | "sendGeneric" | "depositGeneric" | "requestGeneric";
+export type ErrorScreen = "generic" | "sendGeneric" | "depositGeneric" | "requestGeneric" | "claimGeneric";
 
 /** The i18n key (under v2.errors) for an error thrown by the core on a given screen. */
 export function errorKey(e: unknown, fallback: ErrorScreen): string {
