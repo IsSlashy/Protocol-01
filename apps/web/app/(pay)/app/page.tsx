@@ -6,7 +6,6 @@ import { WalletProvider } from "@/components/WalletProvider";
 import PayApp from "@/components/pay/PayApp";
 import { getServerT } from "@/i18n/server";
 import { isStyxV2 } from "@/lib/pay-v2/switch";
-import OlderPoolsCrowd from "@/components/pay/v2/OlderPoolsCrowd";
 import AppVeil from "./_frame/AppVeil";
 import "./app.css";
 
@@ -249,9 +248,11 @@ const LIMITS = [1, 2, 3, 4, 5] as const;
  */
 export default async function PayPage() {
   const t = await getServerT();
-  /* v2 switch (founder 2026-10-04): ON, the trust point and the five limits are the free-amount send's honest set
-     (v2.page.*, i18n/v2.ts); OFF, today's text exactly. */
-  const P = isStyxV2() ? "v2.page" : "pay.page";
+  /* v2 switch (founder 2026-10-04): ON, /app is the app alone (the header, the devnet line, the sheet with its
+     badges); the trust point, the facts, the prose, the limits and the close are not rendered. OFF, today's page
+     exactly, so every section below that reads P renders with pay.page.*. */
+  const v2 = isStyxV2();
+  const P = "pay.page";
 
   /* The keyed rows of each limit. Limit 2 carries the devnet pair itself, which
      is data rather than copy and so is not in the dictionary. */
@@ -298,10 +299,12 @@ export default async function PayPage() {
                 <span className="styx-app-hero-warn-tag">{t("pay.page.devnetTag")}</span>
                 {t("pay.page.devnetBody")}
               </p>
-              <p className="styx-app-hero-warn" data-app-veil="block">
-                <span className="styx-app-hero-warn-tag">{t(`${P}.trustTag`)}</span>
-                {t(`${P}.trustBody`)}
-              </p>
+              {!v2 && (
+                <p className="styx-app-hero-warn" data-app-veil="block">
+                  <span className="styx-app-hero-warn-tag">{t(`${P}.trustTag`)}</span>
+                  {t(`${P}.trustBody`)}
+                </p>
+              )}
             </div>
           </div>
 
@@ -366,6 +369,11 @@ export default async function PayPage() {
         <div className="styx-app-floor" data-app-veil="floor" aria-hidden="true" />
       </section>
 
+      {/* v2 switch on (founder 2026-10-04): /app is the app alone. The header, the devnet line and the sheet's
+          badges stay ("not audited" among them); the facts strip, the prose, the limits and the close go. Off, all
+          four stay as they are. */}
+      {!v2 && (
+      <>
       {/* ── What it runs on ─────────────────────────────────────────────── */}
       <section className="styx-app-facts" aria-label={t("pay.page.factsLabel")}>
         <div className="styx-container">
@@ -476,7 +484,6 @@ export default async function PayPage() {
                 </li>
               ))}
             </ol>
-            {P === "v2.page" && <OlderPoolsCrowd />}
           </div>
         </div>
       </section>
@@ -509,6 +516,8 @@ export default async function PayPage() {
           </p>
         </div>
       </section>
+      </>
+      )}
     </StyxShell>
   );
 }

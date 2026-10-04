@@ -4,8 +4,8 @@ import en from '@/i18n/en';
 import fr from '@/i18n/fr';
 
 /**
- * /app's trust point and limits with the v2 switch (founder 2026-10-04, point 7 (2)): ON, the free-amount send's
- * honest set and the older-note trust point without the label "v1"; OFF, today's text.
+ * /app with the v2 switch (founder 2026-10-04): ON, the app alone, with its header, the devnet line and the sheet's
+ * badges ("not audited" among them); OFF, today's page with its trust point, facts, prose, limits and close.
  */
 
 vi.mock('@/components/pay/PayApp', () => ({ default: () => <div data-testid="pay-app-stub">pay app</div> }));
@@ -33,58 +33,43 @@ async function renderPage() {
 afterEach(() => vi.unstubAllEnvs());
 
 describe('/app with the v2 switch', () => {
-  it('ON: the five limits of the free-amount send, every key resolved, and the older-note trust point', async () => {
+  it('ON: the app alone, with its header, the devnet line and the badges, "not audited" among them', async () => {
     vi.stubEnv('NEXT_PUBLIC_STYX_V2', '1');
-    const { container } = await renderPage();
+    const { container, getByTestId } = await renderPage();
     const text = container.textContent!;
-    const p = en.v2.page;
-    for (const n of [1, 2, 3, 4, 5] as const) {
-      expect(text).toContain(p[`limit${n}Title`]);
-      expect(text).toContain(p[`limit${n}Body`]);
-      for (const r of [1, 2, 3] as const) expect(text).toContain(p[`limit${n}Row${r}Value`]);
+    const pp = en.pay.page;
+    expect(getByTestId('pay-app-stub')).toBeInTheDocument();
+    for (const kept of [pp.h1, pp.devnetTag, pp.devnetBody, pp.chipDevnet, pp.chipNotAudited, pp.chipNoMainnet]) expect(text).toContain(kept);
+    // The four lower sections and the trust point are not rendered.
+    for (const gone of [pp.trustTag, en.v2.page.trustTag, pp.factsLabel, pp.factProofLabel, pp.howTitle, pp.ctaLimits, pp.limitsTitle, en.v2.page.limitsTitle, en.v2.page.limit1Title, pp.closeTitle]) {
+      expect(text).not.toContain(gone);
     }
-    expect(text).toContain(p.trustTag);
-    expect(text).toContain(p.trustBody);
-    expect(text).not.toContain(en.pay.page.trustTag);
-    expect(text).not.toContain(en.pay.page.limit2Title);
-    expect(text).not.toMatch(/v2\.page\./);
-    for (const s of Object.values(p)) expect(s).not.toMatch(/\bv[12]\b|unlinkab|untraceab|impossible|anonym/i);
+    for (const id of ['how', 'limits']) expect(container.querySelector(`#${id}`)).toBeNull();
+    for (const cls of ['.styx-app-facts', '.styx-app-limits', '.styx-app-close', '.styx-app-limit']) expect(container.querySelector(cls)).toBeNull();
+    expect(container.querySelector('[data-testid="v2-older-pools"]')).toBeNull();
+    expect(text).not.toMatch(/\bv[12]\b/i);
+    expect(text).not.toMatch(/(pay|v2)\.page\./);
   });
 
-  it('ON: no two rows of one limit share a React key (gate r1 mustFix)', async () => {
-    vi.stubEnv('NEXT_PUBLIC_STYX_V2', '1');
-    vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({ pools: [] }))));
-    const err = vi.spyOn(console, 'error').mockImplementation(() => {});
-    await renderPage();
-    const dup = err.mock.calls.filter((c) => c.some((x) => /same key/i.test(String(x))));
-    err.mockRestore();
-    vi.unstubAllGlobals();
-    expect(dup).toEqual([]);
-  });
-
-  it('ON: settings are labelled as settings, the IP lines name the private route, its fallback and Helius, the older pools have their own crowd', async () => {
-    vi.stubEnv('NEXT_PUBLIC_STYX_V2', '1');
-    vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({ pools: [] }))));
-    const { container } = await renderPage();
-    vi.unstubAllGlobals();
-    const p = en.v2.page;
-    expect(p.limit4Row2Key).toMatch(/setting/i);
-    expect(fr.v2.page.limit4Row2Key).toMatch(/réglage/i);
+  it('ON: the words of the in-app IP line and the settings stay honest (they live in the app now)', () => {
+    expect(en.v2.send.routePlain).toMatch(/relayer sees your IP address/);
+    expect(en.v2.send.routePlain).toMatch(/Helius/);
+    expect(fr.v2.send.routePlain).toMatch(/Helius/);
     expect(en.v2.topup.doneBody).toMatch(/setting/i);
     expect(fr.v2.topup.doneBody).toMatch(/réglage/i);
-    expect(p.limit5Body).toMatch(/private route/i);
-    expect(p.limit5Body).toMatch(/Helius/);
-    expect(p.limit5Body).toMatch(/no private route/i);
-    expect(fr.v2.page.limit5Body).toMatch(/Helius/);
-    expect(container.querySelector('[data-testid="v2-older-pools"]')).not.toBeNull();
+    for (const s of Object.values(en.v2.page)) expect(s).not.toMatch(/\bv[12]\b|unlinkab|untraceab|impossible|anonym/i);
   });
 
-  it('OFF: today\'s trust point and limits', async () => {
+  it('OFF: today\'s page, with its trust point, facts, prose, limits and close', async () => {
     const { container } = await renderPage();
     const text = container.textContent!;
-    expect(text).toContain(en.pay.page.trustTag);
-    expect(text).toContain(en.pay.page.limit2Title);
+    const pp = en.pay.page;
+    for (const kept of [pp.trustTag, pp.devnetBody, pp.chipNotAudited, pp.factProofLabel, pp.howTitle, pp.limitsTitle, pp.limit2Title, pp.closeTitle]) {
+      expect(text).toContain(kept);
+    }
     expect(text).toContain('8901821612542787864');
     expect(text).not.toContain(en.v2.page.limit1Title);
+    expect(container.querySelector('#how')).not.toBeNull();
+    expect(container.querySelector('#limits')).not.toBeNull();
   });
 });
