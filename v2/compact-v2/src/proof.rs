@@ -87,8 +87,15 @@ impl<'a, S: Shape> ProofView<'a, S> {
     /// OOD frame: T_c(z) for the constrained columns c = 0..w_c, T_c(z·g) for
     /// the same, then the chunks q̂_j(z), j = 0..k. The mask columns have none.
     pub fn ood_frame(&self) -> Result<OodFrame<S>, Error> {
-        let wc = S::CONSTRAINED_COLUMNS;
         let mut f = OodFrame::<S>::zero();
+        self.ood_frame_into(&mut f)?;
+        Ok(f)
+    }
+
+    /// [`ProofView::ood_frame`] into an existing frame (a heap-held one on SBF,
+    /// whose stack frames are 4 KB).
+    pub fn ood_frame_into(&self, f: &mut OodFrame<S>) -> Result<(), Error> {
+        let wc = S::CONSTRAINED_COLUMNS;
         for (c, v) in f.cur.as_mut().iter_mut().enumerate() {
             *v = ext_at(self.b, H_OOD + c * EXT_BYTES)?;
         }
@@ -98,15 +105,21 @@ impl<'a, S: Shape> ProofView<'a, S> {
         for (j, v) in f.quot.iter_mut().enumerate() {
             *v = ext_at(self.b, H_OOD + (2 * wc + j) * EXT_BYTES)?;
         }
-        Ok(f)
+        Ok(())
     }
 
     pub fn final_poly(&self) -> Result<S::FinalPoly, Error> {
         let mut out = S::FinalPoly::filled(Ext3::ZERO);
+        self.final_poly_into(&mut out)?;
+        Ok(out)
+    }
+
+    /// [`ProofView::final_poly`] into an existing array.
+    pub fn final_poly_into(&self, out: &mut S::FinalPoly) -> Result<(), Error> {
         for (i, o) in out.as_mut().iter_mut().enumerate() {
             *o = ext_at(self.b, S::H_FINAL_POLY + i * EXT_BYTES)?;
         }
-        Ok(out)
+        Ok(())
     }
 
     pub fn query(&self, q: usize) -> QueryView<'a, S> {

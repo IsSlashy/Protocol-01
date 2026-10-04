@@ -36,3 +36,7 @@ p01-transcript-v2 = { path = "../transcript", default-features = false }
 # Poseidon2 digests are the note-tree leaves and roots that C6v2 / C7v2 take
 # as public inputs. The proof's own Merkle trees stay on SHA-256 (SPEC.md §4).
 p01-poseidon2 = { path = "../poseidon2" }
+
+[lints.rust.unexpected_cfgs]
+level = "warn"
+check-cfg = ['cfg(target_os, values("solana"))']

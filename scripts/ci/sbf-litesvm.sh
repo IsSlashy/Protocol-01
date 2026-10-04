@@ -17,6 +17,8 @@
 #   zk        every programs/zk_shielded/tests/*.rs that loads a program
 #   cu        the verifier suites that load a program (cu_budget, l2_presized_buffers,
 #             cu_microbench)
+#   v2        cargo-build-sbf p01_stark_verifier_v2 (and its cu-probe build) and
+#             the consumer mock, then the verifier_v2 and cu_v2 suites
 #
 # Environment (all optional):
 #   P01_SBF_OUT_DIR     where the .so files land   (default target/sbf-litesvm/deploy)
@@ -188,6 +190,25 @@ stage_build() {
   endgroup
   echo "--- MANIFEST"
   cat "$OUT/MANIFEST"
+}
+
+# v2: the verifier-v2 program (V48), its CU-probe build (feature cu-probe,
+# never deployed) and the test-only consumer mock that forwards finalize and
+# expire_lease by CPI as the pool does; then the verifier-v2 litesvm suites.
+stage_v2() {
+  group "v2 build (cargo-build-sbf $SOLANA_VERSION)"
+  mkdir -p "$OUT" "$LOGDIR"
+  build_one programs/p01_stark_verifier_v2/Cargo.toml p01_stark_verifier_v2 -- --locked --features cu-probe
+  mv -f "$OUT/p01_stark_verifier_v2.so" "$OUT/p01_stark_verifier_v2_cuprobe.so"
+  build_one programs/p01_stark_verifier_v2/Cargo.toml p01_stark_verifier_v2 -- --locked
+  build_one programs/p01_stark_verifier_v2/tests/consumer_mock/Cargo.toml p01_v2_consumer_mock
+  endgroup
+  local s
+  for s in verifier_v2 cu_v2; do
+    group "v2 suite $s"
+    run_suite p01_stark_verifier_v2 "$s" "P01_SBF_OUT_DIR=$(native "$OUT")"       || failures=$((failures + 1))
+    endgroup
+  done
 }
 
 require_artifact() {
@@ -508,7 +529,8 @@ for st in "${stages[@]}"; do
     build) stage_build ;;
     zk) stage_zk ;;
     cu) stage_cu ;;
-    *) die "unknown stage '$st' (selftest, toolchain, build, zk, cu)" ;;
+    v2) stage_v2 ;;
+    *) die "unknown stage '$st' (selftest, toolchain, build, zk, cu, v2)" ;;
   esac
 done
 
