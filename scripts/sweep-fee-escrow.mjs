@@ -43,7 +43,8 @@ async function main() {
   const destination = new web3.PublicKey(destStr);
 
   const adminPath = process.env.ADMIN_KEYPAIR
-    ?? nodePath.join(os.homedir(), '.config', 'solana', 'id.json');
+    // Founder 2026-10-04 point 11: the treasury key, never id.json.
+    ?? nodePath.join(os.homedir(), '.config', 'solana', 'styx-treasury-2026-10-04.json');
   const admin = loadKeypair(adminPath);
   console.log('RPC      :', RPC);
   console.log('Treasury :', admin.publicKey.toBase58());
