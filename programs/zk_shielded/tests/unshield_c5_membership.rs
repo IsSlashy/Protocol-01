@@ -558,7 +558,8 @@ fn registered_instructions() -> Vec<String> {
         .match_indices("pub fn ")
         .map(|(at, marker)| {
             let rest = &code[start + at + marker.len()..];
-            let end = rest.find('(').expect("a fn name is followed by `(`");
+            // [WP8] a generic instruction (`vp_vjs<'info>(`) ends its name at `<`
+            let end = rest.find(['(', '<']).expect("a fn name is followed by `(` or `<`");
             rest[..end].trim().to_string()
         })
         .collect()

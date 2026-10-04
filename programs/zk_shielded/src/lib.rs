@@ -41,6 +41,7 @@ pub mod fee;
 pub mod instructions;
 pub mod state;
 pub mod verifier;
+pub mod value_pool;
 
 use compliance::*;
 use instructions::*;
@@ -971,6 +972,71 @@ pub mod zk_shielded {
     pub fn check_compliance(ctx: Context<CheckCompliance>) -> Result<bool> {
         compliance::check_compliance(ctx)
     }
+
+    // ---- [WP8] the v2 value pool (value_pool/ix.rs; accounts after the signer
+    // are remaining accounts in the order of COORD wp8-interface.md) ----
+
+    pub fn vp_init_era<'info>(ctx: Context<'_, '_, 'info, 'info, VpCtx<'info>>, era: u64, params: [u64; 32], pause_head: [u8; 32], rows: u64) -> Result<()> {
+        value_pool::ix::init_era(&ctx.accounts.signer.to_account_info(), ctx.remaining_accounts, era, params, pause_head, rows)
+    }
+    pub fn vp_open_tree<'info>(ctx: Context<'_, '_, 'info, 'info, VpCtx<'info>>, era: u64, g: u32) -> Result<()> {
+        value_pool::ix::open_tree(&ctx.accounts.signer.to_account_info(), ctx.remaining_accounts, era, g)
+    }
+    pub fn vp_deposit<'info>(ctx: Context<'_, '_, 'info, 'info, VpCtx<'info>>, door: u64, x: [u64; 4]) -> Result<()> {
+        value_pool::ix::deposit(&ctx.accounts.signer.to_account_info(), ctx.remaining_accounts, door, x)
+    }
+    pub fn vp_flush<'info>(ctx: Context<'_, '_, 'info, 'info, VpCtx<'info>>) -> Result<()> {
+        value_pool::ix::flush(&ctx.accounts.signer.to_account_info(), ctx.remaining_accounts)
+    }
+    pub fn vp_checkpoint<'info>(ctx: Context<'_, '_, 'info, 'info, VpCtx<'info>>) -> Result<()> {
+        value_pool::ix::checkpoint(&ctx.accounts.signer.to_account_info(), ctx.remaining_accounts)
+    }
+    pub fn vp_stage_write<'info>(ctx: Context<'_, '_, 'info, 'info, VpCtx<'info>>, offset: u32, data: Vec<u8>) -> Result<()> {
+        value_pool::ix::stage_write(&ctx.accounts.signer.to_account_info(), ctx.remaining_accounts, offset, data)
+    }
+    pub fn vp_vjs<'info>(ctx: Context<'_, '_, 'info, 'info, VpCtx<'info>>) -> Result<()> {
+        value_pool::ix::vjs(&ctx.accounts.signer.to_account_info(), ctx.remaining_accounts)
+    }
+    pub fn vp_expire_lease<'info>(ctx: Context<'_, '_, 'info, 'info, VpCtx<'info>>) -> Result<()> {
+        value_pool::ix::expire_lease(&ctx.accounts.signer.to_account_info(), ctx.remaining_accounts)
+    }
+    pub fn vp_pause<'info>(ctx: Context<'_, '_, 'info, 'info, VpCtx<'info>>, preimage: [u8; 32]) -> Result<()> {
+        value_pool::ix::pause(&ctx.accounts.signer.to_account_info(), ctx.remaining_accounts, preimage)
+    }
+    pub fn vp_config_propose<'info>(ctx: Context<'_, '_, 'info, 'info, VpCtx<'info>>, params: [u64; 32]) -> Result<()> {
+        value_pool::ix::config_propose(&ctx.accounts.signer.to_account_info(), ctx.remaining_accounts, params)
+    }
+    pub fn vp_config_apply<'info>(ctx: Context<'_, '_, 'info, 'info, VpCtx<'info>>) -> Result<()> {
+        value_pool::ix::config_apply(&ctx.accounts.signer.to_account_info(), ctx.remaining_accounts)
+    }
+    /// [WP8] SD 7.4: a 0.1, 1 or 10 SOL native-SOL v1 note into the value pool through the
+    /// v1 unshield's own consume path (an option; v1 stays alive). The first six
+    /// arguments are the v1 unshield's, in its order.
+    #[allow(clippy::too_many_arguments)]
+    pub fn vp_migrate_v1<'info>(
+        ctx: Context<'_, '_, 'info, 'info, UnshieldDenominatedStarkV4<'info>>,
+        nullifier: [u8; 32],
+        merkle_root: [u8; 32],
+        subtree_root: u64,
+        siblings: Vec<u64>,
+        directions: Vec<u8>,
+        recipient: [u8; 32],
+        era: u64,
+        x: [u64; 4],
+    ) -> Result<()> {
+        value_pool::ix::migrate::migrate_v1(ctx, nullifier, merkle_root, subtree_root, siblings, directions, recipient, era, x)
+    }
+    /// [WP8] SD 7.4: sweep a migration PDA (one v1 payout per call).
+    pub fn vp_sweep_migrate<'info>(ctx: Context<'_, '_, 'info, 'info, VpCtx<'info>>, era: u64, x: [u64; 4]) -> Result<()> {
+        value_pool::ix::migrate::sweep_migrate(&ctx.accounts.signer.to_account_info(), ctx.remaining_accounts, era, x)
+    }
+}
+
+/// [WP8] Every value pool instruction: the signer, then remaining accounts.
+#[derive(Accounts)]
+pub struct VpCtx<'info> {
+    #[account(mut)]
+    pub signer: Signer<'info>,
 }
 
 // === PoW & research — Groth16/SNARK path, removed from production (STARK-only flow). Re-enable requires a real ceremony + VK pinning. ===

@@ -1919,6 +1919,23 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c08d65885ee38876c4f86fa503fb49d7b507c2b62552df7c70b2fce627e06381"
 
 [[package]]
+name = "p01-compact-v2"
+version = "0.1.0"
+dependencies = [
+ "p01-ext3",
+ "p01-poseidon2",
+ "p01-transcript-v2",
+]
+
+[[package]]
+name = "p01-ext3"
+version = "0.1.0"
+
+[[package]]
+name = "p01-poseidon2"
+version = "0.1.0"
+
+[[package]]
 name = "p01-stark"
 version = "0.1.0"
 dependencies = [
@@ -1939,6 +1956,24 @@ name = "p01-stark-test-support"
 version = "0.0.0"
 dependencies = [
  "p01-stark",
+]
+
+[[package]]
+name = "p01-transcript-v2"
+version = "0.1.0"
+dependencies = [
+ "p01-ext3",
+ "sha2 0.10.9",
+]
+
+[[package]]
+name = "p01-vjs"
+version = "0.1.0"
+dependencies = [
+ "p01-compact-v2",
+ "p01-ext3",
+ "p01-poseidon2",
+ "p01-transcript-v2",
 ]
 
 [[package]]
@@ -1965,6 +2000,32 @@ dependencies = [
  "litesvm",
  "p01-stark",
  "solana-address 2.6.1",
+ "solana-instruction 3.4.0",
+ "solana-instruction-error",
+ "solana-keypair",
+ "solana-message 4.4.0",
+ "solana-sha256-hasher 2.3.0",
+ "solana-signer 3.0.1",
+ "solana-transaction",
+ "solana-transaction-error 3.3.1",
+]
+
+[[package]]
+name = "p01_stark_verifier_v2"
+version = "0.1.0"
+dependencies = [
+ "anchor-lang",
+ "five8_core 0.1.2",
+ "litesvm",
+ "p01-compact-v2",
+ "p01-ext3",
+ "p01-poseidon2",
+ "p01-transcript-v2",
+ "p01-vjs",
+ "sha2 0.10.9",
+ "solana-account 4.3.1",
+ "solana-address 2.6.1",
+ "solana-compute-budget",
  "solana-instruction 3.4.0",
  "solana-instruction-error",
  "solana-keypair",
@@ -5843,18 +5904,28 @@ dependencies = [
  "anchor-lang",
  "anchor-spl",
  "bytemuck",
+ "ed25519-dalek",
  "five8_core 0.1.2",
  "litesvm",
+ "p01-compact-v2",
+ "p01-ext3",
+ "p01-poseidon2",
  "p01-stark",
+ "p01-transcript-v2",
+ "p01-vjs",
+ "sha2 0.10.9",
  "sha3",
  "solana-account 4.3.1",
  "solana-address 2.6.1",
+ "solana-clock 3.1.1",
  "solana-instruction 3.4.0",
+ "solana-instruction-error",
  "solana-keypair",
  "solana-message 4.4.0",
  "solana-sha256-hasher 2.3.0",
  "solana-signer 3.0.1",
  "solana-transaction",
+ "solana-transaction-error 3.3.1",
 ]
 
 [[package]]

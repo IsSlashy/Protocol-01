@@ -23,7 +23,7 @@
 //! Everything here is `no_std` and allocation-free.
 
 use crate::air::AirV2;
-use crate::deep::{deep_at, DeepCoeffs, DeepPrecomp, OodFrame};
+use crate::deep::{deep_at, deep_at_inv, deep_denominator, DeepCoeffs, DeepPrecomp, OodFrame};
 use crate::domain::{lde_x, lde_x_inv};
 use crate::fri::{eval_final, fold_pair};
 use crate::layout::fri_layer_size;
@@ -53,28 +53,77 @@ pub struct Challenges<S: Shape> {
 /// Replay the transcript from the header (SPEC.md §5). About 28k CU on SBF
 /// for profile R under option B of Q12, canonicity checks included (SPEC §11) [E].
 pub fn replay_transcript<S: Shape, H: Sha256>(digest: &[u8; 32], p: &ProofView<'_, S>) -> Result<Challenges<S>, Error> {
+    let mut ch = Challenges::<S>::zero();
+    replay_transcript_into::<S, H>(digest, p, &mut ch)?;
+    Ok(ch)
+}
+
+impl<S: Shape> Challenges<S> {
+    /// Every challenge zero (the replay fills it).
+    pub fn zero() -> Self {
+        Challenges {
+            alphas: S::Alphas::filled(Ext3::ZERO),
+            z: Ext3::ZERO,
+            deep: DeepCoeffs { gamma: S::Cols::filled(Ext3::ZERO), delta: [Ext3::ZERO; QUOTIENT_SEGMENTS], beta0: Ext3::ZERO },
+            betas: [Ext3::ZERO; FRI_FOLDS],
+            positions: S::Positions::filled(0),
+            final_state: [0u8; 32],
+        }
+    }
+}
+
+/// [`replay_transcript`] into an existing value. The verifier-v2 program keeps
+/// it on the heap: `Challenges` is 8,384 bytes for V48 and an SBF stack frame
+/// is 4 KB (SPEC §19.2). On an error `out` holds a partial replay.
+#[cfg_attr(target_os = "solana", inline(never))]
+pub fn replay_transcript_into<S: Shape, H: Sha256>(
+    digest: &[u8; 32],
+    p: &ProofView<'_, S>,
+    out: &mut Challenges<S>,
+) -> Result<(), Error> {
     let mut t = StarkTranscript::<H>::new(digest, transcript_params::<S>())?;
     t.commit_trace(p.trace_cap())?;
-    let mut alphas = S::Alphas::filled(Ext3::ZERO);
-    t.draw_composition_coeffs(alphas.as_mut())?;
+    t.draw_composition_coeffs(out.alphas.as_mut())?;
     t.commit_quotient(p.quotient_cap())?;
-    let z = t.draw_ood_point()?;
+    out.z = t.draw_ood_point()?;
     t.absorb_ood_evals(p.ood_bytes())?;
-    let mut d = S::DeepDraw::filled(Ext3::ZERO);
-    t.draw_deep_coeffs(d.as_mut())?;
-    let deep = DeepCoeffs::<S>::from_draw(&d);
-    let mut betas = [Ext3::ZERO; FRI_FOLDS];
-    betas[0] = deep.beta0;
-    for (i, beta) in betas.iter_mut().enumerate().skip(1) {
+    draw_deep_into::<S, H>(&mut t, &mut out.deep)?;
+    out.betas[0] = out.deep.beta0;
+    for (i, beta) in out.betas.iter_mut().enumerate().skip(1) {
         t.commit_fri_layer(p.fri_cap(i))?;
         *beta = t.draw_fri_fold()?;
     }
     t.absorb_fri_final_poly(p.final_poly_bytes())?;
     t.verify_pow(p.pow_nonce())?;
-    let mut positions = S::Positions::filled(0);
-    t.draw_query_positions(positions.as_mut())?;
-    Ok(Challenges { alphas, z, deep, betas, positions, final_state: t.state() })
+    t.draw_query_positions(out.positions.as_mut())?;
+    out.final_state = t.state();
+    Ok(())
 }
+
+#[cfg_attr(target_os = "solana", inline(never))]
+fn draw_deep_into<S: Shape, H: Sha256>(t: &mut StarkTranscript<H>, out: &mut DeepCoeffs<S>) -> Result<(), Error> {
+    let mut d = S::DeepDraw::filled(Ext3::ZERO);
+    t.draw_deep_coeffs(d.as_mut())?;
+    out.fill_from_draw(&d);
+    Ok(())
+}
+
+/// The working state of one fragment or of phase 2, held by the caller (on
+/// the heap in the verifier-v2 program, whose stack frames are 4 KB).
+pub struct Scratch<S: Shape> {
+    pub ch: Challenges<S>,
+    pub frame: OodFrame<S>,
+    pub final_poly: S::FinalPoly,
+}
+
+impl<S: Shape> Scratch<S> {
+    pub fn zero() -> Self {
+        Scratch { ch: Challenges::zero(), frame: OodFrame::zero(), final_poly: S::FinalPoly::filled(Ext3::ZERO) }
+    }
+}
+
+/// The most queries a fragment of any pinned shape holds (profile R: 9).
+pub const MAX_QUERIES_PER_FRAGMENT: usize = 9;
 
 /// What a fragment leaves on chain (SPEC.md §10, receipt account).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -90,31 +139,102 @@ impl FragmentReceipt {
 
 /// Phase 1, fragment `f` (0..NUM_FRAGMENTS): its queries (`shape::fragment_queries`).
 pub fn verify_fragment<S: Shape, H: Sha256>(digest: &[u8; 32], proof: &[u8], f: usize) -> Result<FragmentReceipt, Error> {
+    let mut s = Scratch::<S>::zero();
+    verify_fragment_in::<S, H>(digest, proof, f, &mut s, false)
+}
+
+/// [`verify_fragment`] with the caller's working state and a choice of the
+/// layer-0 inversions: `batch = false` inverts each point's DEEP denominator
+/// on its own (`deep_at`); `batch = true` inverts the fragment's 2 x QPF
+/// denominators at once (Montgomery's trick: 3 extension multiplies per point
+/// and one `Ext3::inv` per fragment, SPEC §11). Both accept and refuse the
+/// same proofs: the denominators depend on the positions alone, and the
+/// values are the same field elements.
+pub fn verify_fragment_in<S: Shape, H: Sha256>(
+    digest: &[u8; 32],
+    proof: &[u8],
+    f: usize,
+    s: &mut Scratch<S>,
+    batch: bool,
+) -> Result<FragmentReceipt, Error> {
     let () = S::CHECK;
-    if f >= S::NUM_FRAGMENTS {
+    if f >= S::NUM_FRAGMENTS || S::QUERIES_PER_FRAGMENT > MAX_QUERIES_PER_FRAGMENT {
         return Err(Error::BadFragment { got: f });
     }
     let p = ProofView::<S>::new(proof)?;
-    let ch = replay_transcript::<S, H>(digest, &p)?;
-    let frame = p.ood_frame()?;
-    let pre = DeepPrecomp::new(ch.z, S::OMEGA_TRACE, &frame, &ch.deep)?;
-    let final_poly = p.final_poly()?;
+    replay_transcript_into::<S, H>(digest, &p, &mut s.ch)?;
+    p.ood_frame_into(&mut s.frame)?;
+    let pre = DeepPrecomp::new(s.ch.z, S::OMEGA_TRACE, &s.frame, &s.ch.deep)?;
+    p.final_poly_into(&mut s.final_poly)?;
     let (first_q, end_q) = fragment_queries::<S>(f);
-    for q in first_q..end_q {
-        verify_query::<S, H>(&p, &ch, &pre, &final_poly, q)?;
+    verify_queries::<S, H>(&p, &s.ch, &pre, &s.final_poly, first_q, end_q, batch)?;
+    Ok(FragmentReceipt { fragment: f as u8, transcript_state: s.ch.final_state })
+}
+
+/// Queries `first_q..end_q` (at most MAX_QUERIES_PER_FRAGMENT of them) of a
+/// replayed proof. Public for the program's CU measurement per query.
+#[cfg_attr(target_os = "solana", inline(never))]
+pub fn verify_queries<S: Shape, H: Sha256>(
+    p: &ProofView<'_, S>,
+    ch: &Challenges<S>,
+    pre: &DeepPrecomp,
+    final_poly: &S::FinalPoly,
+    first_q: usize,
+    end_q: usize,
+    batch: bool,
+) -> Result<(), Error> {
+    if end_q < first_q || end_q - first_q > MAX_QUERIES_PER_FRAGMENT || end_q > S::NUM_QUERIES {
+        return Err(Error::BadFragment { got: first_q });
     }
-    Ok(FragmentReceipt { fragment: f as u8, transcript_state: ch.final_state })
+    if !batch {
+        for q in first_q..end_q {
+            verify_query::<S, H>(p, ch, pre, final_poly, q, None)?;
+        }
+        return Ok(());
+    }
+    let n = 2 * (end_q - first_q);
+    let mut inv = [Ext3::ZERO; 2 * MAX_QUERIES_PER_FRAGMENT];
+    for q in first_q..end_q {
+        let x = lde_x::<S>((ch.positions.as_ref()[q] as usize) % S::PAIR_LEAVES);
+        inv[2 * (q - first_q)] = deep_denominator(pre, x);
+        inv[2 * (q - first_q) + 1] = deep_denominator(pre, -x);
+    }
+    batch_inverse(&mut inv[..n])?;
+    for q in first_q..end_q {
+        let k = 2 * (q - first_q);
+        verify_query::<S, H>(p, ch, pre, final_poly, q, Some((inv[k], inv[k + 1])))?;
+    }
+    Ok(())
+}
+
+/// Montgomery's batch inversion in place: one `Ext3::inv` for the whole slice.
+fn batch_inverse(v: &mut [Ext3]) -> Result<(), Error> {
+    let mut prefix = [Ext3::ZERO; 2 * MAX_QUERIES_PER_FRAGMENT];
+    let mut acc = Ext3::ONE;
+    for (i, x) in v.iter().enumerate() {
+        prefix[i] = acc;
+        acc *= *x;
+    }
+    let mut inv = acc.inv().ok_or(Error::DeepDenominatorZero)?;
+    for i in (0..v.len()).rev() {
+        let x = v[i];
+        v[i] = inv * prefix[i];
+        inv *= x;
+    }
+    Ok(())
 }
 
 /// One query: two salted Merkle openings at layer 0, D̂ = D + R at x_j and
 /// -x_j, then the fold chain through the 4 committed layers to the final
 /// polynomial.
+#[cfg_attr(target_os = "solana", inline(never))]
 fn verify_query<S: Shape, H: Sha256>(
     p: &ProofView<'_, S>,
     ch: &Challenges<S>,
     pre: &DeepPrecomp,
     final_poly: &S::FinalPoly,
     q: usize,
+    den_inv: Option<(Ext3, Ext3)>,
 ) -> Result<(), Error> {
     let qv = p.query(q);
     let qid = q as u8;
@@ -133,8 +253,16 @@ fn verify_query<S: Shape, H: Sha256>(
     // D̂ = D + R at x_j (low slot) and -x_j (high slot).
     let x = lde_x::<S>(j);
     let x_inv = lde_x_inv::<S>(j);
-    let d_lo = deep_at::<S>(pre, &ch.deep, x, &qv.trace_lo()?, &qv.quot_lo()?)?;
-    let d_hi = deep_at::<S>(pre, &ch.deep, -x, &qv.trace_hi()?, &qv.quot_hi()?)?;
+    let (d_lo, d_hi) = match den_inv {
+        None => (
+            deep_at::<S>(pre, &ch.deep, x, &qv.trace_lo()?, &qv.quot_lo()?)?,
+            deep_at::<S>(pre, &ch.deep, -x, &qv.trace_hi()?, &qv.quot_hi()?)?,
+        ),
+        Some((inv_lo, inv_hi)) => (
+            deep_at_inv::<S>(pre, &ch.deep, x, &qv.trace_lo()?, &qv.quot_lo()?, inv_lo),
+            deep_at_inv::<S>(pre, &ch.deep, -x, &qv.trace_hi()?, &qv.quot_hi()?, inv_hi),
+        ),
+    };
 
     // Fold 0 -> layer 1, position j, point y = x_j^2.
     let mut cur = fold_pair(d_lo, d_hi, x_inv, ch.betas[0]);
@@ -184,6 +312,7 @@ pub fn recombine_quotient<S: Shape>(z: Ext3, quot: &[Ext3; QUOTIENT_SEGMENTS]) -
 
 /// Phase 2: the AIR identity at z. `ch` and `frame` come from the caller's own
 /// replay of the header under the digest it recomputed (never from a receipt).
+#[cfg_attr(target_os = "solana", inline(never))]
 pub fn verify_phase2<A: AirV2>(
     ch: &Challenges<A::Shape>,
     frame: &OodFrame<A::Shape>,
@@ -228,18 +357,31 @@ pub fn finalize<A: AirV2, H: Sha256>(
     submitter: &[u8; 32],
     receipts: &<A::Shape as Shape>::Receipts,
 ) -> Result<(u16, [u8; 32]), Error> {
+    let mut s = Scratch::<A::Shape>::zero();
+    finalize_in::<A, H>(proof, pi, deployment, submitter, receipts, &mut s)
+}
+
+/// [`finalize`] with the caller's working state (heap-held in the program).
+pub fn finalize_in<A: AirV2, H: Sha256>(
+    proof: &[u8],
+    pi: &PublicStatement<A::Shape>,
+    deployment: &[u8; 32],
+    submitter: &[u8; 32],
+    receipts: &<A::Shape as Shape>::Receipts,
+    s: &mut Scratch<A::Shape>,
+) -> Result<(u16, [u8; 32]), Error> {
     if pi.circuit_id != A::CIRCUIT_ID {
         return Err(Error::PublicInputs);
     }
     let p = ProofView::<A::Shape>::new(proof)?;
     let digest = crate::statement::digest::<A::Shape, H>(pi, deployment, submitter, p.salt())?;
-    let ch = replay_transcript::<A::Shape, H>(&digest, &p)?;
-    if !receipts_match::<A::Shape>(receipts, &ch) {
+    replay_transcript_into::<A::Shape, H>(&digest, &p, &mut s.ch)?;
+    if !receipts_match::<A::Shape>(receipts, &s.ch) {
         return Err(Error::Receipts);
     }
-    let frame = p.ood_frame()?;
+    p.ood_frame_into(&mut s.frame)?;
     let felts = pi.to_felts()?;
-    verify_phase2::<A>(&ch, &frame, &felts)?;
+    verify_phase2::<A>(&s.ch, &s.frame, &felts)?;
     Ok((A::CIRCUIT_ID, digest))
 }
 
