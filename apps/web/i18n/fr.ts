@@ -1,4 +1,5 @@
 import type { Translations } from './en';
+import { v2Fr } from './v2';
 
 const fr: Translations = {
   // ── Navigation ─────────────────────────────────────────────
@@ -2018,6 +2019,8 @@ const fr: Translations = {
     },
   },
 
+  // The classic app and the home with the v2 switch on (founder 2026-10-04): i18n/v2.ts.
+  v2: v2Fr,
 };
 
 export default fr;

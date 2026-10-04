@@ -1,0 +1,80 @@
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { render } from '@testing-library/react';
+import en from '@/i18n/en';
+import fr from '@/i18n/fr';
+
+/**
+ * /app with the v2 switch (founder 2026-10-04): ON, the app alone, with its header, the devnet line and the sheet's
+ * badges ("not audited" among them); OFF, today's page with its trust point, facts, prose, limits and close.
+ */
+
+vi.mock('@/components/pay/PayApp', () => ({ default: () => <div data-testid="pay-app-stub">pay app</div> }));
+vi.mock('@/components/WalletProvider', () => ({
+  WalletProvider: ({ children }: { children: React.ReactNode }) => <>{children}</>,
+}));
+vi.mock('@/i18n/server', async () => {
+  const dict = (await import('@/i18n/en')).default as Record<string, unknown>;
+  const lookup = (path: string): string => {
+    let current: unknown = dict;
+    for (const part of path.split('.')) {
+      if (current == null || typeof current !== 'object') return path;
+      current = (current as Record<string, unknown>)[part];
+    }
+    return typeof current === 'string' ? current : path;
+  };
+  return { getServerT: async () => lookup, getServerLocale: async () => 'en' };
+});
+
+async function renderPage() {
+  const { default: PayPage } = await import('@/app/(pay)/app/page');
+  return render(await PayPage());
+}
+
+afterEach(() => vi.unstubAllEnvs());
+
+describe('/app with the v2 switch', () => {
+  it('ON: the app alone, with its header, the devnet line and the badges, "not audited" among them', async () => {
+    vi.stubEnv('NEXT_PUBLIC_STYX_V2', '1');
+    const { container, getByTestId } = await renderPage();
+    const text = container.textContent!;
+    const pp = en.pay.page;
+    expect(getByTestId('pay-app-stub')).toBeInTheDocument();
+    for (const kept of [pp.devnetTag, pp.devnetBody, pp.chipDevnet, pp.chipNotAudited, pp.chipNoMainnet]) expect(text).toContain(kept);
+    // The title names the three tabs and no shield (founder 2026-10-04).
+    expect(container.querySelector('h1')!.textContent).toBe('Send, receive, subscribe.');
+    expect(fr.v2.page.h1).toBe('Envoyer, recevoir, s’abonner.');
+    expect(text).not.toContain(pp.h1);
+    // The four lower sections and the trust point are not rendered.
+    for (const gone of [pp.trustTag, en.v2.page.trustTag, pp.factsLabel, pp.factProofLabel, pp.howTitle, pp.ctaLimits, pp.limitsTitle, en.v2.page.limitsTitle, en.v2.page.limit1Title, pp.closeTitle]) {
+      expect(text).not.toContain(gone);
+    }
+    for (const id of ['how', 'limits']) expect(container.querySelector(`#${id}`)).toBeNull();
+    for (const cls of ['.styx-app-facts', '.styx-app-limits', '.styx-app-close', '.styx-app-limit']) expect(container.querySelector(cls)).toBeNull();
+    expect(container.querySelector('[data-testid="v2-older-pools"]')).toBeNull();
+    expect(text).not.toMatch(/\bv[12]\b/i);
+    expect(text).not.toMatch(/(pay|v2)\.page\./);
+  });
+
+  it('ON: the words of the in-app IP line and the settings stay honest (they live in the app now)', () => {
+    expect(en.v2.send.routePlain).toMatch(/relayer sees your IP address/);
+    expect(en.v2.send.routePlain).toMatch(/Helius/);
+    expect(fr.v2.send.routePlain).toMatch(/Helius/);
+    expect(en.v2.topup.doneBody).toMatch(/setting/i);
+    expect(fr.v2.topup.doneBody).toMatch(/réglage/i);
+    for (const s of Object.values(en.v2.page)) expect(s).not.toMatch(/\bv[12]\b|unlinkab|untraceab|impossible|anonym/i);
+  });
+
+  it('OFF: today\'s page, with its trust point, facts, prose, limits and close', async () => {
+    const { container } = await renderPage();
+    const text = container.textContent!;
+    const pp = en.pay.page;
+    expect(container.querySelector('h1')!.textContent).toBe(pp.h1);
+    for (const kept of [pp.trustTag, pp.devnetBody, pp.chipNotAudited, pp.factProofLabel, pp.howTitle, pp.limitsTitle, pp.limit2Title, pp.closeTitle]) {
+      expect(text).toContain(kept);
+    }
+    expect(text).toContain('8901821612542787864');
+    expect(text).not.toContain(en.v2.page.limit1Title);
+    expect(container.querySelector('#how')).not.toBeNull();
+    expect(container.querySelector('#limits')).not.toBeNull();
+  });
+});

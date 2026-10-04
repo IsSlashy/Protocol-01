@@ -1,0 +1,425 @@
+"use client";
+
+import { useEffect, useMemo, useRef, useState } from "react";
+import { Loader2 } from "lucide-react";
+import { useT } from "@/i18n";
+import { usePayV2 } from "@/lib/pay-v2/wire";
+import type { PaymentPlan, PreparedPayment, SendResult, Payee } from "@/lib/pay-v2/core";
+import { checkFreeAmount, EXIT_GRID_LAMPORTS, formatSol, parseRecipient, requestAmount } from "@/lib/pay-v2/amount";
+import SuccessBurst from "../SuccessBurst";
+import { errorKey } from "@/lib/pay-v2/errors";
+import { depositPieces, missingFor, scheduleSend, type Scheduled, type ScheduleState } from "@/lib/pay-v2/scheduled";
+import { AmountField, formatWait, INPUT, LABEL, PRIMARY, WARN } from "./parts";
+import SetupDialog from "./SetupDialog";
+import { claimShareMessage, claimShareUrl } from "@/lib/pay-v2/claimLink";
+
+/**
+ * The classic send with the v2 switch on (founder 2026-10-04, points 4 and 7): one free amount field where the note
+ * picker offered 1 SOL, and one receiving address. Every send goes through the client core's planPayment with the
+ * amount hidden in the commitment, exactly 0.1, 1 and 10 SOL included.
+ *
+ *  - The amount is checked on every keystroke against the 10 SOL cap and the private balance with the fee; a refusal
+ *    is an inline line, before any plan or proof.
+ *  - The proof starts as soon as amount and address are both valid (D-V19 reading (b)), so the click only submits;
+ *    a change of either cancels it on the device.
+ *  - The wallet guard (principal goal (b)) is shown on every send: 'hold' never submits and starts no proof;
+ *    'discreet' submits only in discreet mode, with its line on screen.
+ *  - Before the proof: the young-note crowd, the abandoned change, the residual of an older note's move.
+ *  - When the private balance does not cover it and a deposit signer is connected (point 21), the send is scheduled:
+ *    the missing doors are deposited (one public deposit), then it leaves by itself once the guard allows, with the
+ *    expected wait on screen and a cancel until it leaves (lib/pay-v2/scheduled.ts).
+ *  - The recipient field detects what was pasted and says so in one dim line (founder 2026-10-04): a Styx request
+ *    is a private payment to a sealed note; a Solana address is a direct payment to that wallet, and only then a
+ *    discreet "send a refundable link instead" turns that send into a claim note bound to the wallet (after the
+ *    send, the link with a Copy button and one warning line); anything else is not recognised and nothing is sent.
+ *    The guard and the scheduled send apply to every kind.
+ */
+export default function FreeAmountSend({ onBusyChange }: { onBusyChange?: (busy: boolean) => void }) {
+  const t = useT();
+  const { wallet, setup, depositSigner } = usePayV2();
+  const [scheduled, setScheduled] = useState<Scheduled | null>(null);
+  const [schedule, setSchedule] = useState<ScheduleState | null>(null);
+  const [setupOpen, setSetupOpen] = useState(false);
+  const [amountText, setAmountText] = useState("");
+  const [toText, setToText] = useState("");
+  const [asLink, setAsLink] = useState(false);
+  const [copied, setCopied] = useState(false);
+  const [shared, setShared] = useState(false);
+  const [discreetChosen, setDiscreetChosen] = useState(false);
+  const [prepared, setPrepared] = useState<PreparedPayment | null>(null);
+  const [proving, setProving] = useState(false);
+  const [sending, setSending] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [sent, setSent] = useState<SendResult | null>(null);
+  const sentRef = useRef(false);
+
+  const params = useMemo(() => safe(() => wallet?.poolParams() ?? null), [wallet]);
+  // The core's events (a deposit confirmed, a note ready, a payment landed) refresh the balance shown.
+  const [tick, setTick] = useState(0);
+  useEffect(() => wallet?.on(() => setTick((n) => n + 1)), [wallet]);
+  const balance = useMemo(() => safe(() => wallet?.balance() ?? null), [wallet, tick, sent]);
+  const spendable = balance ? balance.v2.ready + balance.v1.lamports : null;
+  const maturing = balance ? balance.v2.maturing.reduce((s, n) => s + n.v, 0n) : 0n;
+
+  const parsed = parseRecipient(toText);
+  // A Solana address is a direct payment unless the sender asks for a refundable link: then the payee is the claim
+  // note bound to that wallet. The choice only exists for an address.
+  const byLink = asLink && parsed?.kind === "address";
+  const recipient: Payee | null = byLink && parsed?.kind === "address" ? { kind: "claim", pkB: parsed.address } : parsed;
+  const toAddress = recipient?.kind === "address";
+  const limits = {
+    fee: params?.F ?? 0n,
+    min: toAddress ? (params?.V_exit ?? 0n) : (params?.V_min ?? 0n),
+    grid: toAddress ? EXIT_GRID_LAMPORTS : undefined,
+  };
+  const any = checkFreeAmount(amountText, { ...limits, spendable: null });
+  // Above the private balance with a wallet to deposit from: no refusal, a scheduled send (point 21).
+  const short = any.ok && spendable !== null && any.lamports + limits.fee > spendable && !!wallet && !!depositSigner;
+  const check = short ? any : checkFreeAmount(amountText, { ...limits, spendable });
+  const missing = short && any.ok ? missingFor({ amount: any.lamports, fee: limits.fee, ready: spendable ?? 0n, maturing }) : 0n;
+  const asked = recipient?.kind === "request" ? requestAmount(recipient.text) : 0n;
+
+  let alert: string | null = null;
+  if (!check.ok && check.reason !== "empty") {
+    alert = t(`v2.send.${check.reason}`).replace("{min}", formatSol(toAddress ? (params?.V_exit ?? 0n) : (params?.V_min ?? 0n)));
+  } else if (toText.trim() && !recipient) {
+    alert = t("v2.send.toInvalid");
+  } else if (check.ok && asked > 0n && asked !== check.lamports) {
+    alert = t("v2.send.requestMismatch").replace("{amount}", formatSol(asked));
+  }
+
+  // The plan's whole input as one string, so the plan is redone only when the payment itself changes.
+  const planKey = check.ok && recipient && !alert && !short ? JSON.stringify({ a: check.lamports.toString(), to: recipient }) : null;
+  const planned = useMemo((): { plan: PaymentPlan } | { error: string } | null => {
+    if (!wallet || !planKey) return null;
+    const { a, to } = JSON.parse(planKey) as { a: string; to: Payee };
+    try {
+      return { plan: wallet.planPayment({ to, amountLamports: BigInt(a), source: "auto" }) };
+    } catch (e) {
+      return { error: t(errorKey(e, "generic")) };
+    }
+  }, [wallet, planKey, t]);
+
+  // The first send on this device opens the create or unlock dialog (point 8) once the payment is fully typed.
+  const needsSetup = !!setup && safe(() => setup.state()) !== "ready";
+  const scheduleReady = short && !!recipient && !alert;
+  useEffect(() => {
+    if (needsSetup && (planKey || scheduleReady)) setSetupOpen(true);
+  }, [needsSetup, planKey, scheduleReady]);
+  const route = safe(() => wallet?.route?.() ?? null);
+  const plan = planned && "plan" in planned ? planned.plan : null;
+  const usable = plan && plan.route.route === "v2" ? plan : null;
+  const verdict = usable?.guard.verdict ?? null;
+
+  useEffect(() => {
+    if (!wallet || !usable || usable.guard.verdict === "hold") return;
+    let cancelled = false;
+    let pp: PreparedPayment | null = null;
+    setError(null);
+    setProving(true);
+    wallet
+      .prepare(usable)
+      .then((p) => {
+        if (cancelled) return p.cancel();
+        pp = p;
+        setPrepared(p);
+      })
+      .catch((e) => !cancelled && setError(t("v2.send.planError").replace("{reason}", t(errorKey(e, "generic")))))
+      .finally(() => !cancelled && setProving(false));
+    return () => {
+      cancelled = true;
+      if (pp && !sentRef.current) pp.cancel();
+      setPrepared(null);
+      setProving(false);
+    };
+  }, [wallet, usable, t]);
+
+  const discreet = verdict === "discreet" || (verdict === "send" && discreetChosen);
+  const canSend = !!wallet && !!prepared && !!usable && verdict !== "hold" && !sending && !alert;
+
+  async function submit() {
+    if (!wallet || !prepared || !usable || usable.guard.verdict === "hold" || sending) return;
+    setSending(true);
+    onBusyChange?.(true);
+    setError(null);
+    try {
+      const result = await wallet.send(prepared, { mode: discreet ? "discreet" : "immediate" });
+      sentRef.current = true;
+      setSent(result);
+    } catch (e) {
+      setError(t("v2.send.failed").replace("{reason}", t(errorKey(e, "sendGeneric"))));
+    } finally {
+      setSending(false);
+      onBusyChange?.(false);
+    }
+  }
+
+  function startSchedule() {
+    if (!wallet || !depositSigner || !scheduleReady || !any.ok || !recipient || scheduled || needsSetup) return;
+    const pieces = safe(() => depositPieces(wallet, missing));
+    if (!pieces) return setError(t("v2.schedule.failed").replace("{reason}", t("v2.errors.depositGeneric")));
+    setError(null);
+    onBusyChange?.(true);
+    const run = scheduleSend({
+      wallet,
+      signer: depositSigner,
+      to: recipient,
+      amountLamports: any.lamports,
+      pieces,
+      onState: (state) => {
+        setSchedule(state);
+        if (state.phase === "sent") {
+          sentRef.current = true;
+          setSent({ planId: "scheduled", attempts: 1, slot: state.slot, claimLink: state.claimLink });
+        }
+      },
+    });
+    setScheduled(run);
+    void run.done.finally(() => {
+      setScheduled(null);
+      onBusyChange?.(false);
+    });
+  }
+
+  if (sent) {
+    return (
+      <div className="card min-w-0 space-y-3 p-4" data-testid="v2-send-card">
+        <p className="font-display text-sm text-p01-text">{t("v2.send.title")}</p>
+        <SuccessBurst label={t("v2.send.sentTitle")} />
+        <div>
+          <p className="text-sm text-p01-text">{t("v2.send.sentTitle")}</p>
+          <p className="mt-1 text-xs text-p01-text-muted">{t("v2.send.sentBody").replace("{slot}", String(sent.slot))}</p>
+        </div>
+        {sent.claimLink && (
+          <div className="space-y-2 border-t border-p01-border pt-3" data-testid="v2-claim-link">
+            <p className="text-xs uppercase tracking-wider text-p01-text-muted">{t("v2.send.linkTitle")}</p>
+            {(() => {
+              // The /claim URL with the payment after the "#": what the payee opens, and all a crawler ever sees is
+              // /claim. The share message names no amount.
+              const url = claimShareUrl(sent.claimLink!, window.location.origin);
+              const message = claimShareMessage(t("v2.send.shareMessage"), url);
+              const share = async () => {
+                if (typeof navigator.share === "function") {
+                  try {
+                    await navigator.share({ text: message });
+                  } catch {
+                    // Dismissed by the user: nothing to do.
+                  }
+                  return;
+                }
+                await navigator.clipboard?.writeText(message);
+                setShared(true);
+              };
+              return (
+                <>
+                  <p className="break-all font-mono text-xs text-p01-text" data-testid="v2-claim-url">
+                    {url}
+                  </p>
+                  <div className="flex flex-wrap gap-2">
+                    <button
+                      type="button"
+                      className="btn-secondary px-3 py-1 text-xs"
+                      onClick={() => void navigator.clipboard?.writeText(url).then(() => setCopied(true))}
+                    >
+                      {copied ? t("v2.app.copied") : t("v2.app.copy")}
+                    </button>
+                    <button type="button" className="btn-secondary px-3 py-1 text-xs" onClick={() => void share()}>
+                      {t("v2.send.share")}
+                    </button>
+                  </div>
+                  {shared && <p className="text-xs text-p01-text-muted">{t("v2.send.shareCopied")}</p>}
+                  <p className={WARN}>{t("v2.send.linkWarn")}</p>
+                  <details className="text-xs text-p01-text-muted">
+                    <summary className="cursor-pointer">{t("v2.send.rawLink")}</summary>
+                    <p className="mt-1 break-all font-mono text-p01-text" data-testid="v2-claim-raw">
+                      {sent.claimLink}
+                    </p>
+                  </details>
+                </>
+              );
+            })()}
+          </div>
+        )}
+        <button
+          type="button"
+          className="btn-secondary w-full"
+          onClick={() => {
+            sentRef.current = false;
+            setSent(null);
+            setSchedule(null);
+            setCopied(false);
+            setShared(false);
+            setAmountText("");
+            setToText("");
+          }}
+        >
+          {t("v2.send.another")}
+        </button>
+      </div>
+    );
+  }
+
+  const running = !!scheduled;
+  const busy = sending || running;
+
+  return (
+    <div className="card min-w-0 space-y-4 p-4" data-testid="v2-send-card">
+      <p className="font-display text-sm text-p01-text">{t("v2.send.title")}</p>
+      {!wallet && <p className="text-xs text-p01-text-muted">{t("v2.send.notConnected")}</p>}
+      <AmountField
+        id="p01-v2-amount"
+        label={t("v2.send.amountLabel")}
+        value={amountText}
+        placeholder={t("v2.send.amountPlaceholder")}
+        alert={alert}
+        disabled={busy}
+        onChange={setAmountText}
+      />
+      <div>
+        <label htmlFor="p01-v2-to" className={LABEL}>
+          {t("v2.send.toLabel")}
+        </label>
+        <input
+          id="p01-v2-to"
+          value={toText}
+          onChange={(e) => setToText(e.target.value)}
+          placeholder={t("v2.send.toPlaceholder")}
+          spellCheck={false}
+          autoComplete="off"
+          autoCorrect="off"
+          autoCapitalize="off"
+          disabled={busy}
+          className={INPUT}
+        />
+        {parsed && (
+          <p className="mt-1.5 text-xs text-p01-text-dim" data-testid="v2-detected">
+            {t(parsed.kind === "request" ? "v2.send.detectRequest" : byLink ? "v2.send.detectLink" : "v2.send.detectAddress")}
+          </p>
+        )}
+        {asked > 0n && !alert && (
+          <p className="mt-1.5 text-xs text-p01-text-muted">{t("v2.send.requestAmount").replace("{amount}", formatSol(asked))}</p>
+        )}
+        {toAddress && <p className="mt-1.5 text-xs text-p01-text-dim">{t("v2.send.toAddress")}</p>}
+        {parsed?.kind === "address" && (
+          <button
+            type="button"
+            onClick={() => setAsLink(!byLink)}
+            disabled={busy}
+            className="mt-1.5 text-xs text-p01-text-muted underline underline-offset-2 hover:text-p01-cyan disabled:opacity-50"
+            data-testid="v2-by-link"
+          >
+            {byLink ? t("v2.send.linkBack") : t("v2.send.linkInstead")}
+          </button>
+        )}
+      </div>
+
+      {planned && "error" in planned && <p className="text-sm text-p01-red">{t("v2.send.planError").replace("{reason}", planned.error)}</p>}
+      {plan && plan.route.route !== "v2" && <p className={WARN}>{t("v2.send.refused")}</p>}
+
+      {usable && verdict === "hold" && (
+        <p className={WARN} data-testid="v2-guard-hold">
+          {t("v2.send.hold").replace("{crowd}", String(usable.guard.crowd)).replace("{threshold}", String(usable.guard.threshold))}{" "}
+          {usable.guard.waitSeconds === null
+            ? t("v2.send.holdNoWait")
+            : t("v2.send.holdWait").replace("{wait}", formatWait(usable.guard.waitSeconds))}{" "}
+          {t("v2.send.holdAdvice")}
+        </p>
+      )}
+      {usable?.guard.youngNote && (
+        <p className={WARN} data-testid="v2-young">
+          {t("v2.send.young").replace("{crowd}", String(usable.guard.crowd))}
+        </p>
+      )}
+      {usable?.route.migration && (
+        <p className={WARN} data-testid="v2-migration">
+          {t("v2.send.migration")}
+        </p>
+      )}
+      {usable && usable.abandonLamports > 0n && (
+        <p className="text-xs text-p01-text-muted" data-testid="v2-abandon">
+          {t("v2.send.abandon").replace("{amount}", formatSol(usable.abandonLamports))}
+        </p>
+      )}
+      {usable && <p className="text-xs text-p01-text-dim">{t("v2.send.fee").replace("{fee}", formatSol(usable.fee))}</p>}
+
+      {verdict === "send" && (
+        <label className="flex items-center gap-2 text-xs text-p01-text-muted">
+          <input type="checkbox" checked={discreetChosen} onChange={(e) => setDiscreetChosen(e.target.checked)} disabled={sending} />
+          {t("v2.send.discreetToggle")}
+        </label>
+      )}
+      {discreet && <p className="text-xs text-p01-text-muted">{t("v2.send.discreetLine")}</p>}
+
+      {proving && (
+        <p className="flex items-center gap-1.5 text-xs text-p01-text-dim">
+          <Loader2 className="h-3.5 w-3.5 animate-spin" /> {t("v2.send.proving")}
+        </p>
+      )}
+      {prepared && !sending && <p className="text-xs text-p01-cyan">{t("v2.send.ready")}</p>}
+
+      {short && !running && (
+        <p className={WARN} data-testid="v2-schedule-short">
+          {missing > 0n ? t("v2.schedule.short").replace("{missing}", formatSol(missing)) : t("v2.schedule.maturing")}
+        </p>
+      )}
+      {running && schedule && <ScheduleLine state={schedule} />}
+      {!running && schedule?.phase === "cancelled" && (
+        <p className="text-xs text-p01-text-muted" data-testid="v2-schedule-cancelled">
+          {t("v2.schedule.cancelled")}
+        </p>
+      )}
+      {!running && schedule?.phase === "failed" && (
+        <p className="text-sm text-p01-red">{t("v2.schedule.failed").replace("{reason}", t(errorKey(schedule.error, "sendGeneric")))}</p>
+      )}
+
+      {running ? (
+        schedule?.phase !== "leaving" && (
+          <button type="button" className="btn-secondary w-full" onClick={() => scheduled?.cancel()} data-testid="v2-schedule-cancel">
+            {t("v2.schedule.cancel")}
+          </button>
+        )
+      ) : short ? (
+        <button type="button" onClick={startSchedule} disabled={!scheduleReady || needsSetup} className={PRIMARY}>
+          {t("v2.schedule.button")}
+        </button>
+      ) : (
+        <button type="button" onClick={() => void submit()} disabled={!canSend} aria-busy={sending || undefined} className={PRIMARY}>
+          {sending && <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />}
+          {discreet ? t("v2.send.buttonDiscreet") : t("v2.send.button")}
+        </button>
+      )}
+      {running && <p className="text-xs text-p01-text-dim">{t("v2.schedule.keepOpen")}</p>}
+      {wallet && (
+        <p className="text-xs text-p01-text-dim" data-testid="v2-route">
+          {route?.oblivious ? t("v2.send.routePrivate") : t("v2.send.routePlain")}
+        </p>
+      )}
+      {error && <p className="text-sm text-p01-red">{error}</p>}
+      {setupOpen && setup && <SetupDialog setup={setup} onClose={() => setSetupOpen(false)} />}
+    </div>
+  );
+}
+
+/** Where a scheduled send stands, in one line. */
+function ScheduleLine({ state }: { state: ScheduleState }) {
+  const t = useT();
+  let text = "";
+  if (state.phase === "depositing") text = t("v2.schedule.depositing").replace("{n}", String(state.n)).replace("{count}", String(state.count));
+  else if (state.phase === "waiting")
+    text = state.waitSeconds === null ? t("v2.schedule.waitingUnknown") : t("v2.schedule.waiting").replace("{wait}", formatWait(state.waitSeconds));
+  else if (state.phase === "leaving") text = t("v2.schedule.leaving");
+  if (!text) return null;
+  return (
+    <p className="flex items-center gap-1.5 text-xs text-p01-cyan" data-testid="v2-schedule-state" role="status">
+      <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" /> {text}
+    </p>
+  );
+}
+
+function safe<T>(f: () => T): T | null {
+  try {
+    return f();
+  } catch {
+    return null;
+  }
+}

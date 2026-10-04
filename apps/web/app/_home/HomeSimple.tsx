@@ -4,6 +4,7 @@ import { useCallback, useRef, useState } from "react";
 import { useT } from "@/i18n";
 import { WalletProvider } from "@/components/WalletProvider";
 import PayApp from "@/components/pay/PayApp";
+import { isStyxV2 } from "@/lib/pay-v2/switch";
 import HomeHow from "./HomeHow";
 import StyxScene from "../_styx/StyxScene";
 import StyxVeil from "../_styx/StyxVeil";
@@ -77,7 +78,7 @@ export default function HomeSimple() {
         {/* Beside the stage, not in it, so a phone can let it follow the scene. */}
         <div className="styx-landing-aside" data-veil-anchor="lines">
           <p className="styx-landing-lede">
-            {t("hero.desc3")} {t("hero.desc4")}
+            {t("hero.desc3")} {t(isStyxV2() ? "v2.hero.desc4" : "hero.desc4")}
           </p>
           <div className="styx-landing-actions">
             <a className="styx-btn" href="/app">

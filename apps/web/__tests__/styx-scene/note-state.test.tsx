@@ -222,6 +222,12 @@ describe('where the grain is drawn', () => {
     // The fade lays the filtered picture over the clean one at its share.
     expect(engine).toMatch(/screen\.draw\(canvas\.width, canvas\.height, share\)/);
     expect(pool).toMatch(/drawFiltered\(share\)/);
+    // The v2 diagram (behind the switch) fades its disc by the same signal, through the same worker.
+    const poolV2 = readFileSync(path.join(root, 'PoolDiagramV2.tsx'), 'utf8');
+    expect(poolV2).toMatch(/onNoteBlur\(/);
+    expect(poolV2).toMatch(/createBlurMix\(/);
+    expect(poolV2).toMatch(/drawFiltered\(share\)/);
+    expect(poolV2).not.toMatch(/ntscSwitch|isNtscWanted/);
     // No toggle anywhere, and nothing stored for it.
     expect(() => readFileSync(path.join(root, 'StyxNtscToggle.tsx'))).toThrow();
     expect(() => readFileSync(path.join(root, 'scene/ntscSwitch.ts'))).toThrow();

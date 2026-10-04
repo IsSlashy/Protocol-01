@@ -1263,6 +1263,118 @@
   }
 }
 
+/* ---- /app with the v2 switch on (components/pay/v2) --------------------
+   The Advanced section as one collapsed row and a list of tool rows (a title, a dim one-line note,
+   a short button on the right), and the two Receive cards side by side from
+   768px. Classes used only by the v2 screens, so the classic app is
+   unchanged. */
+
+.styx .styx-pay .styx-adv {
+  border-top: 1px solid var(--styx-rule);
+}
+
+/* The fold's plus is the app's own (every other fold's ::before). */
+.styx .styx-pay .styx-adv > summary {
+  display: flex;
+  align-items: center;
+  padding: 0.85rem 0;
+  list-style: none;
+  font-family: var(--styx-mono);
+  font-size: 0.6875rem;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: var(--styx-muted);
+  cursor: pointer;
+}
+
+.styx .styx-pay .styx-adv > summary:hover {
+  color: var(--styx-fg);
+}
+
+.styx .styx-pay .styx-tool-list {
+  display: grid;
+}
+
+.styx .styx-pay .styx-tool-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+  padding: 0.75rem 0;
+  border-top: 1px solid var(--styx-rule-soft);
+}
+
+.styx .styx-pay .styx-tool-title {
+  display: block;
+  font-size: 0.875rem;
+  color: var(--styx-fg);
+}
+
+.styx .styx-pay .styx-tool-note {
+  margin-top: 0.15rem;
+  font-size: 0.75rem;
+  color: var(--styx-faint);
+}
+
+.styx .styx-pay .styx-tool-input {
+  width: 100%;
+  margin-top: 0.4rem;
+  padding: 0.35rem 0.6rem;
+  border: 1px solid var(--styx-rule-strong);
+  background: var(--styx-panel);
+  font-family: var(--styx-mono);
+  font-size: 0.75rem;
+  color: var(--styx-fg);
+}
+
+.styx .styx-pay .styx-tool-btn {
+  flex: none;
+  padding: 0.4rem 0.85rem;
+  border: 1px solid var(--styx-rule-strong);
+  background: var(--styx-panel);
+  font-family: var(--styx-mono);
+  font-size: 0.625rem;
+  font-weight: 500;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--styx-fg);
+  cursor: pointer;
+}
+
+.styx .styx-pay .styx-tool-btn:hover:not(:disabled) {
+  border-color: var(--styx-fg);
+}
+
+.styx .styx-pay .styx-tool-btn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.styx .styx-pay .styx-badge {
+  display: inline-flex;
+  min-width: 1.3rem;
+  justify-content: center;
+  margin-left: 0.5rem;
+  padding: 0.05rem 0.35rem;
+  background: var(--styx-inverse-bg);
+  font-family: var(--styx-mono);
+  font-size: 0.625rem;
+  color: var(--styx-inverse-fg);
+  vertical-align: middle;
+}
+
+.styx .styx-pay .styx-receive-grid {
+  display: grid;
+  gap: 1rem;
+  align-items: start;
+}
+
+@media (min-width: 768px) {
+  .styx .styx-pay .styx-receive-grid {
+    grid-template-columns: 1fr 1fr;
+  }
+}
+
 /* ---- Still, when asked for -------------------------------------------- */
 
 @media (prefers-reduced-motion: reduce) {

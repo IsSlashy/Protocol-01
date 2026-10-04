@@ -144,3 +144,27 @@ describe("the connect gate offers every door the browser actually has", () => {
     expect(screen.queryByRole("button", { name: /^connect /i })).toBeNull();
   });
 });
+
+describe("the asset with the v2 switch (founder 2026-10-04: SOL only)", () => {
+  it("ON: a static SOL label with the Solana mark, no picker, no USDC anywhere", () => {
+    vi.stubEnv("NEXT_PUBLIC_STYX_V2", "1");
+    walletState = { wallets: [phantom], connected: false };
+    const { container } = render(<PayApp />);
+    const label = screen.getByTestId("v2-asset");
+    expect(label.tagName).toBe("DIV");
+    expect(label.textContent).toContain("SOL");
+    expect(label.textContent).toContain("Solana");
+    expect(screen.getByRole("img", { name: "Solana" })).toBeInTheDocument();
+    expect(label.querySelector("button")).toBeNull();
+    expect(container.querySelector("button[aria-expanded]")).toBeNull();
+    expect(container.textContent).not.toMatch(/USDC|USD Coin/);
+    vi.unstubAllEnvs();
+  });
+
+  it("OFF: the asset picker as today", () => {
+    walletState = { wallets: [phantom], connected: false };
+    const { container } = render(<PayApp />);
+    expect(screen.queryByTestId("v2-asset")).toBeNull();
+    expect(container.querySelector("button[aria-expanded]")).not.toBeNull();
+  });
+});
