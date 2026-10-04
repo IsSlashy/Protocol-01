@@ -9,6 +9,10 @@ members = [
     # [A8] dev-only feature shim; see stark/test-support/Cargo.toml.
     "stark/test-support",
 ]
+# v2/ is its own workspace (v2/Cargo.toml). Without this, a path dependency on
+# one of its crates (the value pool uses v2/poseidon2) would become a member of
+# this workspace and inherit its package fields from here instead of v2's.
+exclude = ["v2"]
 
 resolver = "2"
 
