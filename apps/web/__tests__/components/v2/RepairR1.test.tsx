@@ -123,9 +123,10 @@ describe('the classic Subscribe button opens the subscriptions flow (founder poi
     expect(screen.queryByRole('button')).toBeNull();
   });
 
-  it('PayApp mounts the pane on the Subscribe and Subscriptions tabs when the switch is on', () => {
-    const src = readFileSync(path.join(__dirname, '../../../components/pay/PayApp.tsx'), 'utf8');
-    expect(src).toMatch(/isStyxV2\(\)\s*\?\s*\(?\s*<SubscriptionsV2Pane view="subscribe"/);
-    expect(src).toMatch(/isStyxV2\(\)\s*\?\s*\(?\s*<SubscriptionsV2Pane view="manage"/);
+  it('switch on, /app is AppV2 and its Subscriptions tab mounts the pane when the entry is wired (point 21)', () => {
+    const payApp = readFileSync(path.join(__dirname, '../../../components/pay/PayApp.tsx'), 'utf8');
+    expect(payApp).toMatch(/isStyxV2\(\) && chain === "solana" && solPub && \(\s*<AppV2/);
+    const appV2 = readFileSync(path.join(__dirname, '../../../components/pay/v2/AppV2.tsx'), 'utf8');
+    expect(appV2).toMatch(/if \(v2\) return <SubscriptionsV2Pane view="subscribe" \/>/);
   });
 });
