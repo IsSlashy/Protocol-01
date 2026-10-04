@@ -228,7 +228,16 @@ function StyxAddress() {
 
 /** v2 subscriptions when the integration provides them (their own switch), else the subscriptions already held. */
 function SubscriptionsTab(props: { meta: string; owner: PublicKey; connection: Connection }) {
+  const t = useT();
   const v2 = useSubscriptionsV2();
   if (v2) return <SubscriptionsV2Pane view="subscribe" />;
-  return <SubscriptionsPanel meta={props.meta} owner={props.owner} connection={props.connection} />;
+  // Like Receive: what this build has not connected is said once, at the top of the tab.
+  return (
+    <div className="space-y-4">
+      <p className="text-xs text-p01-text-muted" data-testid="v2-subs-off">
+        {t("v2.app.subsOff")}
+      </p>
+      <SubscriptionsPanel compact meta={props.meta} owner={props.owner} connection={props.connection} />
+    </div>
+  );
 }

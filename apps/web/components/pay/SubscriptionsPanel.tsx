@@ -347,10 +347,17 @@ export default function SubscriptionsPanel({
   meta,
   owner,
   connection,
+  compact = false,
 }: {
   meta: string;
   owner: PublicKey;
   connection: Connection;
+  /**
+   * v2 switch on (founder 2026-10-04): /app's Subscriptions tab in the Receive cards' style, one "Your
+   * subscriptions" card with the list as rows, a one-line empty state and the track and recover tools as two small
+   * buttons; a row opens the same detail. Off, the classic master-detail panel, unchanged.
+   */
+  compact?: boolean;
 }) {
   /* Every sentence in this panel used to be English written into the JSX,
      on a site that serves French by country. They are `pay.subs.*` now; see
@@ -706,6 +713,8 @@ export default function SubscriptionsPanel({
 
   // ── Track a vault by address ─────────────────────────────────────────────
   const [trackAddr, setTrackAddr] = useState("");
+  /** compact layout: the track field opens from its small button */
+  const [trackOpen, setTrackOpen] = useState(false);
   const [tracking, setTracking] = useState(false);
   const [trackError, setTrackError] = useState<string | null>(null);
 
@@ -855,7 +864,11 @@ export default function SubscriptionsPanel({
         {/* Back exists only below lg; on lg the list stays on screen. */}
         <button
           onClick={() => setSelected(null)}
-          className="inline-flex items-center gap-1.5 text-xs text-p01-text-muted hover:text-p01-cyan lg:hidden"
+          className={
+            compact
+              ? "inline-flex items-center gap-1.5 text-xs text-p01-text-muted hover:text-p01-cyan"
+              : "inline-flex items-center gap-1.5 text-xs text-p01-text-muted hover:text-p01-cyan lg:hidden"
+          }
         >
           <ArrowLeft className="h-3.5 w-3.5" /> {t("pay.subs.backToList")}
         </button>
@@ -1094,6 +1107,106 @@ export default function SubscriptionsPanel({
             {t("pay.subs.untrack")}
           </button>
         </details>
+      </div>
+    );
+  }
+
+  // ── Compact (v2 /app): one card, rows, two small tools ────────────────────
+  if (compact) {
+    return (
+      <div className="space-y-4" data-compact="subs">
+        {keyOnClipboard && !revealedKey ? (
+          <div className="card flex flex-wrap items-center gap-x-3 gap-y-1 p-3 text-xs text-p01-text-muted">
+            <span>{t("pay.shared.clipboardNote")}</span>
+            <button type="button" onClick={clearKeyNow} className="underline hover:text-p01-cyan">
+              {t("pay.shared.clipboardClear")}
+            </button>
+          </div>
+        ) : null}
+        {selectedRec ? (
+          renderDetail(selectedRec)
+        ) : (
+          <div className="card space-y-3 p-4">
+            <div className="flex items-center justify-between gap-3">
+              {/* In the skin's title wrapper, so it carries the same small square as the Receive cards' titles. */}
+              <div className="flex items-center gap-2">
+                <p className="font-display text-sm text-p01-text">{t("pay.subs.listTitle")}</p>
+              </div>
+              <button type="button" onClick={() => void refresh()} disabled={refreshing} className="styx-tool-btn">
+                {refreshing ? t("pay.subs.reading") : t("pay.subs.refresh")}
+              </button>
+            </div>
+            {(staleWorker || lostSession) && <StaleWorkerNotice lostSession={lostSession && !staleWorker} />}
+            {records.length === 0 && !staleWorker && !lostSession && (
+              <p className="text-xs text-p01-text-dim">{t("pay.subs.empty")}</p>
+            )}
+            {records.length > 0 && (
+              <div className="styx-tool-list">
+                {records.map((rec) => {
+                  const state = live[rec.vaultPDA] ?? { kind: "loading" as const };
+                  const summary =
+                    state.kind === "open" ? summarizeSubscription(toPeriodState(state.decoded), currentSlot ?? 0n) : null;
+                  return (
+                    <button
+                      key={rec.vaultPDA}
+                      type="button"
+                      onClick={() => setSelected(rec.vaultPDA)}
+                      className="styx-tool-row w-full text-left"
+                      data-sub-row=""
+                    >
+                      <span className="min-w-0">
+                        <span className="styx-tool-title truncate">{merchantName(rec)}</span>
+                        <span className="styx-tool-note block truncate">
+                          {state.kind === "loading" && t("pay.subs.rowLoading")}
+                          {state.kind === "closed" && t("pay.subs.rowClosed")}
+                          {state.kind === "error" && t("pay.subs.rowError")}
+                          {summary && plainStanding(summary, t)}
+                        </span>
+                      </span>
+                      <span className="flex shrink-0 items-center gap-2">
+                        {state.kind === "closed" ? <ClosedBadge /> : summary ? <StatusBadge status={summary.status} /> : null}
+                        <span className="font-mono text-xs text-p01-text-muted">
+                          {rec.denomination} {rec.token}
+                        </span>
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+            <div className="flex flex-wrap gap-2 pt-1">
+              <button type="button" onClick={() => setTrackOpen((o) => !o)} className="styx-tool-btn" aria-expanded={trackOpen}>
+                {t("pay.subs.trackTitle")}
+              </button>
+              <button type="button" onClick={() => void handleRecover()} disabled={recovering} className="styx-tool-btn">
+                {recovering ? t("pay.subs.recoverScanning") : t("pay.subs.recoverButton")}
+              </button>
+            </div>
+            {trackOpen && (
+              <div className="flex gap-2">
+                <input
+                  value={trackAddr}
+                  onChange={(e) => setTrackAddr(e.target.value)}
+                  placeholder={t("pay.subs.trackPlaceholder")}
+                  aria-label={t("pay.subs.trackTitle")}
+                  spellCheck={false}
+                  className="styx-tool-input mt-0 min-w-0 flex-1"
+                />
+                <button
+                  type="button"
+                  onClick={() => void handleTrack()}
+                  disabled={tracking || trackAddr.trim().length === 0}
+                  className="styx-tool-btn"
+                >
+                  {t("pay.subs.trackButton")}
+                </button>
+              </div>
+            )}
+            {trackError && <p className="text-xs text-p01-red">{trackError}</p>}
+            {recoverNote && <p className="text-xs text-p01-text-muted">{recoverNote}</p>}
+            {recoverError && <p className="text-xs text-p01-red">{recoverError}</p>}
+          </div>
+        )}
       </div>
     );
   }

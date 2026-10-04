@@ -37,7 +37,13 @@ vi.mock('@/lib/pay/handoffs', () => ({
   recordHandoff: async () => undefined,
   forgetHandoff: async () => undefined,
 }));
-vi.mock('@/components/pay/SubscriptionsPanel', () => ({ default: () => <div data-testid="older-subs">older subscriptions</div> }));
+vi.mock('@/components/pay/SubscriptionsPanel', () => ({
+  default: (props: { compact?: boolean }) => (
+    <div data-testid="older-subs" data-compact={String(!!props.compact)}>
+      older subscriptions
+    </div>
+  ),
+}));
 
 const connection = {
   rpcEndpoint: 'https://fake.test',
@@ -425,5 +431,26 @@ describe('/app v2: tidier send and receive (founder polish 2026-10-04)', () => {
     await act(async () => fireEvent.click(screen.getByRole('button', { name: en.v2.request.copy })));
     expect(writeText).toHaveBeenCalledWith('x'.repeat(311));
     expect(fr.v2.request.button).toBe('Créer la demande');
+  });
+});
+
+describe('/app v2: Send and Subscriptions match Receive (founder 2026-10-04)', () => {
+  it('Send is one card with the same header style as the Receive cards', () => {
+    renderApp({ wallet: fakeWallet({ ready: SOL }), depositSigner: signer });
+    const card = screen.getByTestId('v2-send-card');
+    expect(card.className).toContain('card');
+    const title = card.querySelector('.font-display')!;
+    expect(title.textContent).toBe(en.v2.send.title);
+    expect(within(card).getByLabelText(en.v2.send.amountLabel)).toBeInTheDocument();
+    expect(within(card).getByLabelText(en.v2.send.toLabel)).toBeInTheDocument();
+    expect(fr.v2.send.title).toBe('Envoyer un paiement');
+  });
+
+  it('Subscriptions: the notice once at the top, then the compact panel', () => {
+    renderApp({ wallet: fakeWallet(), depositSigner: null });
+    fireEvent.click(screen.getByRole('button', { name: a.tabSubs }));
+    expect(screen.getByTestId('v2-subs-off').textContent).toBe(a.subsOff);
+    expect(screen.getAllByText(a.subsOff)).toHaveLength(1);
+    expect(screen.getByTestId('older-subs').getAttribute('data-compact')).toBe('true');
   });
 });
