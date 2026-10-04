@@ -1,0 +1,76 @@
+/**
+ * Operator and crank instructions of the value pool (COORD wp8-interface v2,
+ * items 1, 2, 4, 5): era opening, tree opening (the relayer opens the next tree
+ * itself, SD 8 check 5), the permissionless flush and the checkpoint. Node only.
+ */
+import {
+  ComputeBudgetProgram, PublicKey, SystemProgram, TransactionInstruction, type AccountMeta,
+} from '@solana/web3.js';
+import { concat, readU64le, u32le, u64le } from '../felt.js';
+import { C_NOTE, DOORS, F, V_EXIT, V_MIN } from '../constants.js';
+import { disc, pdas, ZK_SHIELDED } from './ix.js';
+
+const w = (pubkey: PublicKey): AccountMeta => ({ pubkey, isSigner: false, isWritable: true });
+const r = (pubkey: PublicKey): AccountMeta => ({ pubkey, isSigner: false, isWritable: false });
+const s = (pubkey: PublicKey): AccountMeta => ({ pubkey, isSigner: true, isWritable: true });
+
+export const QUEUE_BYTES = 41_024;
+export const NFT_BYTES = 224_144;
+export const cptableBytes = (rows: number) => 32 + 64 * rows;
+export const FLUSH_CU = 1_400_000;
+
+/** The params block P (32 x u64), launch values of wp8-interface ("vp::launch_params"); overrides by index name. */
+export function launchParams(o: Partial<{ E: bigint; L_out: bigint; L_fee: bigint; tvl: bigint; delay: bigint; claims: bigint; migCap: bigint; deltaDep: bigint; deltaExit: bigint }> = {}): bigint[] {
+  const E = o.E ?? 750n;
+  const P = new Array<bigint>(32).fill(0n);
+  P[0] = 0n; P[1] = F; P[2] = C_NOTE; P[3] = V_MIN; P[4] = V_EXIT; P[5] = 469n; P[6] = 10_000_000n; P[7] = 150n;
+  P[8] = o.deltaDep ?? 0n; P[9] = o.deltaExit ?? 0n; P[10] = 0n; P[11] = E; P[12] = 2n * E;
+  P[13] = o.L_out ?? 100_000_000_000n; P[14] = o.L_fee ?? 20_000n * F; P[15] = o.tvl ?? 1_000_000_000_000n; P[16] = o.delay ?? 3_024_000n;
+  P[17] = 1_400_000n; P[18] = 0n; P[19] = o.migCap ?? 100_000_000_000n; P[20] = o.claims ?? 0n; P[21] = BigInt(DOORS.length);
+  DOORS.forEach((d, k) => { P[22 + k] = d; });
+  return P;
+}
+
+/** CreateAccount of a program-owned keypair account (queue, checkpoint table, nullifier tree). */
+export function createOwned(payer: PublicKey, account: PublicKey, space: number, lamports: number): TransactionInstruction {
+  return SystemProgram.createAccount({ fromPubkey: payer, newAccountPubkey: account, lamports, space, programId: ZK_SHIELDED });
+}
+
+export function vpInitEra(authority: PublicKey, era: bigint, params: bigint[], pauseHead: Uint8Array, rows: number, queue: PublicKey, cptable: PublicKey, prevConfig?: PublicKey): TransactionInstruction {
+  if (params.length !== 32 || pauseHead.length !== 32) throw new Error('params: 32 u64, pause head: 32 bytes');
+  const keys = [s(authority), w(pdas.config(era)), w(pdas.vault(era)), w(pdas.pot(era)), w(pdas.acc(era)), w(queue), w(cptable), r(SystemProgram.programId)];
+  if (prevConfig) keys.push(w(prevConfig));
+  return new TransactionInstruction({ programId: ZK_SHIELDED, keys, data: Buffer.from(concat(disc('vp_init_era'), u64le(era), ...params.map(u64le), pauseHead, u64le(BigInt(rows)))) });
+}
+
+/** vp_open_tree(era, g): the nullifier tree account is created (NFT_BYTES, zero) in an earlier transaction. */
+export function vpOpenTree(payer: PublicKey, era: bigint, g: number, nfTree: PublicKey): TransactionInstruction {
+  const keys = [s(payer), w(pdas.config(era)), w(pdas.tree(era, g)), w(nfTree), r(SystemProgram.programId)];
+  return new TransactionInstruction({ programId: ZK_SHIELDED, keys, data: Buffer.from(concat(disc('vp_open_tree'), u64le(era), u32le(g))) });
+}
+
+/** One vp_flush (at most 13 permutations); call until the queue head reaches its tail. */
+export function vpFlush(payer: PublicKey, era: bigint, queue: PublicKey, headTree: number): TransactionInstruction[] {
+  const keys = [s(payer), r(pdas.config(era)), w(pdas.pot(era)), w(queue), w(pdas.tree(era, headTree))];
+  return [ComputeBudgetProgram.setComputeUnitLimit({ units: FLUSH_CU }), new TransactionInstruction({ programId: ZK_SHIELDED, keys, data: Buffer.from(disc('vp_flush')) })];
+}
+
+export function vpCheckpoint(payer: PublicKey, era: bigint, cptable: PublicKey, currentTree: number, queue: PublicKey): TransactionInstruction[] {
+  const keys = [s(payer), w(pdas.config(era)), w(cptable), r(pdas.tree(era, currentTree)), r(queue)];
+  return [ComputeBudgetProgram.setComputeUnitLimit({ units: 400_000 }), new TransactionInstruction({ programId: ZK_SHIELDED, keys, data: Buffer.from(disc('vp_checkpoint')) })];
+}
+
+/** Queue state: head, tail, boundary, boundary tree (wp8-interface queue layout). */
+export function queueState(b: Uint8Array): { head: bigint; tail: bigint; boundary: bigint; boundaryTree: number } {
+  return { head: readU64le(b, 16), tail: readU64le(b, 24), boundary: readU64le(b, 32), boundaryTree: Number(readU64le(b, 40)) };
+}
+
+/** The tree the next flush writes: boundary_tree while head < boundary, else the current tree. */
+export function headTree(q: ReturnType<typeof queueState>, currentTree: number): number {
+  return q.head < q.boundary ? q.boundaryTree : currentTree;
+}
+
+/** config: current_tree (664) and open_trees (672). */
+export function treesOf(config: Uint8Array): { current: number; open: number } {
+  return { current: Number(readU64le(config, 664)), open: Number(readU64le(config, 672)) };
+}

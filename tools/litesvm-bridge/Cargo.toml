@@ -1,0 +1,29 @@
+# Test-only bridge: litesvm (the real zk_shielded and verifier v2 .so files) behind
+# a line protocol on stdin/stdout, so the TypeScript client core (pool-core) can be
+# driven end to end against the real programs (lane wp9core, gate r1 item 4).
+# Its own workspace; Cargo.lock copied from the root so every version matches.
+[package]
+name = "litesvm-bridge"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[workspace]
+
+[dependencies]
+litesvm = "0.15.1"
+five8_core = { version = "0.1.2", features = ["std"] }
+solana-instruction = "3.4"
+solana-message = "4.2"
+solana-transaction = "4.1"
+solana-signature = "3"
+solana-address = { version = "2.6", features = ["curve25519", "decode", "std"] }
+solana-account = "4.3"
+solana-clock = "3.1"
+serde_json = "1"
+base64 = "0.22"
+bs58 = "0.5"
+# v1 note planting for migrate_v1 (the same planting as programs/zk_shielded/tests/value_pool.rs)
+zk_shielded = { path = "../../programs/zk_shielded", features = ["no-entrypoint"] }
+anchor-lang = { version = "0.32.1", features = ["init-if-needed"] }
+sha2 = "0.10.9"

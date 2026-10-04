@@ -25,6 +25,7 @@ import {
  */
 describe('the live harnesses refuse a publicly named fee payer', () => {
   const ADMIN = '7gWpzSZALYz3Um8G7yUxaT6Av2tvw1Cn6VAhSZSB6QmU';
+  const TREASURY_NOW = '9MXYTFcskcyU5G7WGvhBwaNA5jeyg9aM95qjZPNLnLYb';
   const STRANGER = 'GwX3VTnGRkLpY4uQ6tJCx8yh4rkJTeiCHp7cQw3uN5Cm';
 
   it('refuses the CLI default key, which is the upgrade authority', () => {
@@ -69,10 +70,18 @@ describe('the live harnesses refuse a publicly named fee payer', () => {
       join(__dirname, '../../../../../programs/zk_shielded/src/fee.rs'),
       'utf8',
     );
+    const registryRs = readFileSync(
+      join(__dirname, '../../../../../programs/p01_registry/src/state/service_registry.rs'),
+      'utf8',
+    );
+    // The treasury key fee.rs pins today (founder point 11, 2026-10-04) is listed.
+    expect(PUBLICLY_NAMED_IN_THIS_REPO).toHaveProperty(TREASURY_NOW);
+    expect(feeRs).toContain(TREASURY_NOW);
     for (const [address, why] of Object.entries(PUBLICLY_NAMED_IN_THIS_REPO)) {
-      expect(feeRs, `${address} is listed as "${why}" but fee.rs never mentions it`).toContain(
-        address,
-      );
+      expect(
+        feeRs + registryRs,
+        `${address} is listed as "${why}" but neither fee.rs nor service_registry.rs mentions it`,
+      ).toContain(address);
     }
     expect(Object.keys(PUBLICLY_NAMED_IN_THIS_REPO).length).toBeGreaterThanOrEqual(2);
   });
