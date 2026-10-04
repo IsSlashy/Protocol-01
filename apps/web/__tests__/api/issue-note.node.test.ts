@@ -1451,7 +1451,10 @@ describe('the rows that name a code and a payment together', () => {
         );
         expect(MINTED_BY_HAND).toMatch(/^[0-9a-f]{16}$/);
       } else {
-        expect(value.replace(/\$\{[^}]+\}/g, SIG), `${file} writes a shape case 5 does not mint`).toBe(
+        // founder 2026-10-04 point 3: a claim for another pool than the default carries `|d=<denomination>` after
+        // the signature (lib/privacy/treasuryDenominations.ts); the sweep's signature regex stops before it.
+        expect(value, `${file} must bind the claim to its denomination`).toContain('${mintedDenominationSuffix(');
+        expect(value.replace(/\$\{mintedDenominationSuffix\([^}]*\)\}/, '').replace(/\$\{[^}]+\}/g, SIG), `${file} writes a shape case 5 does not mint`).toBe(
           `\`${MINTED_NOW}\``,
         );
       }
@@ -2894,6 +2897,8 @@ describe('the server-log check itself', () => {
       '@/lib/privacy/pool/kvPoolHistory',
       '@/lib/privacy/pool/noteBlinding',
       '@/lib/privacy/pool/noteCrypto',
+      // founder 2026-10-04 point 3: pure env parsing, no console, fs or fetch of its own.
+      '@/lib/privacy/treasuryDenominations',
       '@/lib/privacy/treasurySeeds',
       '@/lib/waitlist/store',
       '@solana/web3.js',

@@ -37,6 +37,9 @@ export interface ServiceConfig {
   altAddress?: PublicKey;
   /** abuse guards (founder point 10), parameters of the operator */
   abuse?: Partial<AbuseConfig>;
+  /** wall-clock milliseconds per chain slot the relayer ages its cached view by (default 400); a local
+   *  chain whose clock moves only when the test warps it passes Infinity (no aging) */
+  slotMs?: number;
 }
 
 export interface Service { relayer: Relayer; mirror: Mirror; submitter: Uint8Array; meter: RateMeter }
@@ -120,7 +123,7 @@ export function createService(c: ServiceConfig): Service {
     },
     verifyProof: (s) => w.vjs_verify(s.proof, s.statement, ZK_SHIELDED.toBytes(), submitter, PROFILE_V48),
     claimOk: (s) => (c.altAddress ? claimSigOk(s, (x) => w.vjs_digest(x.proof, x.statement, ZK_SHIELDED.toBytes(), submitter, PROFILE_V48)) : !s.claimSig && s.statement.subarray(8 * 28, 8 * 33).every((b) => b === 0)),
-    rng: platformCsprng, epochSlots: BigInt(c.epochSlots), store: c.store ?? new MemoryStore(), log: c.log, relayerKey: c.signer.publicKey, abuse: c.abuse,
+    rng: platformCsprng, epochSlots: BigInt(c.epochSlots), store: c.store ?? new MemoryStore(), log: c.log, relayerKey: c.signer.publicKey, abuse: c.abuse, slotMs: c.slotMs,
   });
   return { relayer, mirror, submitter, meter };
 }

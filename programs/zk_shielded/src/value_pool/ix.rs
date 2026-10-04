@@ -657,6 +657,7 @@ pub fn vjs<'info>(signer: &Ai<'info>, rem: &[Ai<'info>]) -> Result<()> {
     chk_key(acc, &stored_key(&c, C_ACC), M_ACC, era)?;
     let (tin, tout) = (rd128(&c, C_TOTAL_IN), rd128(&c, C_TOTAL_OUT));
     let (lim_epoch, lim_pay, lim_fee) = (rd(&c, C_LIM_EPOCH), rd(&c, C_LIM_PAY), rd(&c, C_LIM_FEE));
+    let share = rd(&c, C_TSHARE);
     drop(c);
     require!(g <= cur_g, VpError::TreeIndex);
     chk_key(tree_g, &tree_key(era, g), M_TRE, era)?;
@@ -738,12 +739,19 @@ pub fn vjs<'info>(signer: &Ai<'info>, rem: &[Ai<'info>]) -> Result<()> {
         claim_sig(ixs, &pi[pi::PK..pi::PK + 5], &digest)?;
     }
 
-    // payouts: v_out to the recipient; F as 2 kappa to the pot and the rest to the submitter
+    // payouts: v_out to the recipient; F as 2 kappa to the pot, the treasury share (point 19, 0 at launch) to
+    // TREASURY_AUTHORITY, named as the last account only when the share is not 0, and the rest to the submitter
     if v_out > 0 {
         move_lamports(vault, recipient, v_out)?;
     }
     move_lamports(vault, pot, 2 * KAPPA)?;
-    move_lamports(vault, signer, fee - 2 * KAPPA)?;
+    require!(share <= fee - 2 * KAPPA, VpError::ConfigInvariant);
+    if share > 0 {
+        let treasury = rem.last().ok_or(error!(VpError::Account))?;
+        require!(*treasury.key == crate::fee::TREASURY_AUTHORITY, VpError::Account);
+        move_lamports(vault, treasury, share)?;
+    }
+    move_lamports(vault, signer, fee - 2 * KAPPA - share)?;
     let (tin2, tout2) = {
         let mut c = config.try_borrow_mut_data()?;
         let tout2 = tout + v_out as u128 + fee as u128;
@@ -989,15 +997,17 @@ pub fn pause<'info>(_signer: &Ai<'info>, rem: &[Ai<'info>], preimage: [u8; 32]) 
     Ok(())
 }
 
-/// rem: [config (w)], signer = the config authority.
-pub fn config_propose<'info>(signer: &Ai<'info>, rem: &[Ai<'info>], params: [u64; N_PARAMS]) -> Result<()> {
+/// rem: [config (w)], signer = the config authority. The treasury share (point 19) is proposed with the block.
+pub fn config_propose<'info>(signer: &Ai<'info>, rem: &[Ai<'info>], params: [u64; N_PARAMS], treasury_share: u64) -> Result<()> {
     let config = rem.first().ok_or(error!(VpError::Account))?;
     cfg_era(config)?;
     let mut c = config.try_borrow_mut_data()?;
     require!(stored_key(&c, C_AUTH) == *signer.key, VpError::Authority);
     let cur = rd_params(&c, C_P);
     validate_params(&params, Some(cur[P_VMIN]))?;
+    validate_treasury_share(&params, treasury_share)?;
     wr_params(&mut c, C_PEND, &params);
+    wr(&mut c, C_TSHARE_PEND, treasury_share);
     wr(&mut c, C_PEND_SLOT, Clock::get()?.slot + cur[P_DELAY].max(1));
     Ok(())
 }
@@ -1011,6 +1021,8 @@ pub fn config_apply<'info>(_signer: &Ai<'info>, rem: &[Ai<'info>]) -> Result<()>
     require!(at != 0 && Clock::get()?.slot >= at, VpError::ConfigDelay);
     let p = rd_params(&c, C_PEND);
     wr_params(&mut c, C_P, &p);
+    let share = rd(&c, C_TSHARE_PEND);
+    wr(&mut c, C_TSHARE, share);
     wr(&mut c, C_PEND_SLOT, 0);
     Ok(())
 }

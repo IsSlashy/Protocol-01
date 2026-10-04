@@ -8,6 +8,7 @@ import { SubscriptionsV2Context } from '@/components/pay/v2/SubscriptionsV2Pane'
 import { PayV2Context, type PayV2Value } from '@/lib/pay-v2/wire';
 import type { DepositSigner, GuardVerdict, PaymentPlan, StyxWalletView } from '@/lib/pay-v2/core';
 import { missingFor } from '@/lib/pay-v2/scheduled';
+import { planPaymentTopUp } from '../../../../../packages/pool-core/src/topup';
 
 /**
  * /app with the v2 switch on (founder 2026-10-04 point 21): the private balance and three tabs, no Shield tab, the
@@ -76,6 +77,8 @@ function fakeWallet(o: { ready?: bigint; maturing?: { v: bigint; secondsLeft: nu
     send: vi.fn(async () => ({ planId: 'pay:1', attempts: 1, slot: 777n })),
     createRequest: vi.fn(async () => ({ id: 'r', text: 'x'.repeat(311) })),
     deposit: vi.fn(async () => 'sig'),
+    // the core's planner over this balance (one ready note): at most two doors, one VJS
+    planPaymentTopUp: vi.fn((x: { amountLamports: bigint }) => planPaymentTopUp({ amountLamports: x.amountLamports, params: wallet.poolParams() as never, notes: o.ready ? [o.ready] : [] })),
     on: vi.fn((l: (e: { kind: string }) => void) => {
       listeners.add(l);
       return () => listeners.delete(l);
@@ -196,13 +199,14 @@ describe('/app v2: the scheduled send', () => {
     const wallet = fakeWallet({ ready: SOL / 2n, guards: [HOLD, SEND] });
     renderApp({ wallet, depositSigner: signer });
     await typePayment('1');
-    // 1 SOL + 0.005 fee - 0.5 ready = 0.505 SOL short.
-    expect(screen.getByTestId('v2-schedule-short').textContent).toBe(en.v2.schedule.short.replace('{missing}', '0.505'));
+    // 1 SOL + 0.005 fee - 0.5 ready = 0.505 SOL short; one VJS spends at most two notes, so the core plans ONE 1 SOL
+    // door next to the 0.5 SOL note (0.5 + 0.005 would make three notes no VJS can spend), and the screen says so.
+    expect(screen.getByTestId('v2-schedule-short').textContent).toBe(en.v2.schedule.short.replace('{missing}', '0.505').replace('{deposit}', '1'));
     expect(screen.queryByRole('alert')).toBeNull();
     expect(wallet.planPayment).not.toHaveBeenCalled();
     await act(async () => fireEvent.click(screen.getByRole('button', { name: en.v2.schedule.button })));
     await waitFor(() => expect(screen.getByTestId('v2-schedule-state').textContent).toContain(en.v2.schedule.waiting.replace('{wait}', '10 min')));
-    expect(wallet.deposit.mock.calls.map((c) => c[0])).toEqual([500_000_000n, 5_000_000n]);
+    expect(wallet.deposit.mock.calls.map((c) => c[0])).toEqual([SOL]);
     expect(wallet.send).not.toHaveBeenCalled();
     expect(screen.getByTestId('v2-schedule-cancel')).toBeInTheDocument();
     expect(screen.getByText(en.v2.schedule.keepOpen)).toBeInTheDocument();
@@ -210,6 +214,19 @@ describe('/app v2: the scheduled send', () => {
     await waitFor(() => expect(screen.getByText(en.v2.send.sentBody.replace('{slot}', '777'))).toBeInTheDocument());
     expect(wallet.send).toHaveBeenCalledTimes(1);
     expect(wallet.send.mock.calls[0][1]).toEqual({ mode: 'immediate' });
+  });
+
+  it('a discreet verdict: the scheduled send goes out in discreet mode, never immediate (verify:integrate r1, mutant S2)', async () => {
+    const DISCREET: GuardVerdict = { verdict: 'discreet', crowd: 22, threshold: 20, reasons: [], waitSeconds: 120, youngNote: false };
+    const wallet = fakeWallet({ ready: 0n, guards: [HOLD, DISCREET] });
+    renderApp({ wallet, depositSigner: signer });
+    await typePayment('0.2');
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: en.v2.schedule.button })));
+    await waitFor(() => expect(screen.getByTestId('v2-schedule-state')).toBeInTheDocument());
+    expect(wallet.send).not.toHaveBeenCalled();
+    await act(async () => wallet.emit());
+    await waitFor(() => expect(wallet.send).toHaveBeenCalledTimes(1));
+    expect(wallet.send.mock.calls[0][1]).toEqual({ mode: 'discreet' });
   });
 
   it('cancel while it waits: nothing is sent and the deposit stays in the private balance', async () => {

@@ -1097,6 +1097,7 @@ fn value_pool_end_to_end() {
         for v in pp {
             a.extend_from_slice(&v.to_le_bytes());
         }
+        a.extend_from_slice(&0u64.to_le_bytes()); // treasury share (point 19): 0
         let ix = vp_ix("vp_config_propose", &who.pubkey(), vec![AccountMeta::new(pl.config(), false)], &a);
         pl.send(&[ix], &[who])
     };
@@ -1162,6 +1163,158 @@ fn value_pool_end_to_end() {
     let ix = pl.deposit_ix(&alice.pubkey(), 5_000_000, [9, 9, 9, 9]);
     pl.refused(&[ix], &[&alice], code::NEXT_TREE, "tree full, next tree not open");
     let _ = (out_bob, code::RECIPIENT);
+}
+
+/// The treasury share of F (founder 2026-10-04 point 19): proposed with the parameter block, applied only after
+/// the delay, bounded by F - 2 kappa; one real-proof VJS per share value, with the balances that move.
+const TREASURY: &str = "9MXYTFcskcyU5G7WGvhBwaNA5jeyg9aM95qjZPNLnLYb";
+
+fn propose_ix(pl: &Pool, who: &Address, pp: [u64; 32], share: u64) -> Instruction {
+    let mut a = vec![];
+    for v in pp {
+        a.extend_from_slice(&v.to_le_bytes());
+    }
+    a.extend_from_slice(&share.to_le_bytes());
+    vp_ix("vp_config_propose", who, vec![AccountMeta::new(pl.config(), false)], &a)
+}
+
+struct ShareRun {
+    relayer: i128,
+    treasury: i128,
+    pot: i128,
+    cu: u64,
+    missing_treasury: Option<u32>,
+}
+
+fn treasury_run(tag: &str, share: u64) -> ShareRun {
+    let mut pl = fresh_pool();
+    let params = vp::launch_params();
+    let treasury = Address::from_str(TREASURY).unwrap();
+    pl.svm.airdrop(&treasury, 1_000_000_000).unwrap();
+    if share > 0 {
+        let auth = pl.payer.insecure_clone();
+        let ix = propose_ix(&pl, &auth.pubkey(), params, share);
+        pl.must(&[ix], &[&auth], "propose share");
+        assert_eq!(rd(&pl.data(&pl.config()), vp::C_TSHARE), 0, "{tag}: not active before apply");
+        assert_eq!(rd(&pl.data(&pl.config()), vp::C_TSHARE_PEND), share);
+        pl.warp(pl.slot + params[vp::P_DELAY]);
+        let ix = vp_ix("vp_config_apply", &pl.payer.pubkey(), vec![AccountMeta::new(pl.config(), false)], &[]);
+        pl.must(&[ix], &[], "apply share");
+        assert_eq!(rd(&pl.data(&pl.config()), vp::C_TSHARE), share, "{tag}: active after apply");
+    }
+    let alice = depositor(&mut pl);
+    let (sk_a, _) = vjs::key(&format!("ts-alice-{tag}"));
+    let (sk_b, _) = vjs::key(&format!("ts-bob-{tag}"));
+    let q_tail = rd(&pl.data(&pl.queue), vp::Q_TAIL);
+    let mut note = deposit_note(&format!("ts-note-{tag}"), &sk_a, DOOR_1SOL, q_tail);
+    let (_, seq, _) = pl.deposit(&alice, DOOR_1SOL, x_of(&note, &sk_a)).unwrap();
+    note.idx = seq as u32;
+    pl.flush_all();
+    let (_, row0) = pl.checkpoint();
+    let (f_, vmin) = (params[vp::P_F], params[vp::P_VMIN]);
+    let (out_bob, _) = owned_output(&format!("ts-bob-out-{tag}"), &sk_b, vmin);
+    let (out_chg, _) = owned_output(&format!("ts-chg-{tag}"), &sk_a, DOOR_1SOL - vmin - f_);
+    let w = Witness { sk: sk_a, inputs: [note, vjs::dummy_input(&format!("ts-d-{tag}"))], outputs: [out_bob, out_chg], delta: 0 };
+    pl.warp(pl.row(row0).2 + 10);
+    let fl = pl.prove(&format!("treasury-{tag}"), w, row0, 0, Address::default());
+    let buf = pl.upload(&fl, None);
+    let none = Address::default();
+    let rel = pl.relayer.insecure_clone();
+    let mut missing_treasury = None;
+    if share > 0 {
+        // the share is not 0 and the treasury account is not named last: refused
+        pl.stage(&rel, &fl.pi, fl.row, 0, &fl.nfs);
+        let ix = pl.vjs_ix(&rel.pubkey(), 0, &none, &buf, &rel.pubkey());
+        missing_treasury = pl.send_raw(&[ix_cu(CU_LIMIT), ix], &[&rel], &rel).err().map(|e| e.code().unwrap_or(0));
+        // another account named last: refused the same way
+        pl.stage(&rel, &fl.pi, fl.row, 0, &fl.nfs);
+        let mut ix = pl.vjs_ix(&rel.pubkey(), 0, &none, &buf, &rel.pubkey());
+        ix.accounts.push(AccountMeta::new(alice.pubkey(), false));
+        assert_eq!(pl.send_raw(&[ix_cu(CU_LIMIT), ix], &[&rel], &rel).err().map(|e| e.code()), Some(Some(code::ACCOUNT)), "{tag}: a wrong treasury");
+    }
+    let (r0, t0, p0) = (pl.bal(&rel.pubkey()) as i128, pl.bal(&treasury) as i128, pl.bal(&pl.pot()) as i128);
+    pl.stage(&rel, &fl.pi, fl.row, 0, &fl.nfs);
+    let (r1s, p1s) = (pl.bal(&rel.pubkey()) as i128, pl.bal(&pl.pot()) as i128);
+    let mut ix = pl.vjs_ix(&rel.pubkey(), 0, &none, &buf, &rel.pubkey());
+    if share > 0 {
+        ix.accounts.push(AccountMeta::new(treasury, false));
+    }
+    let sent = pl.send_raw(&[ix_cu(CU_LIMIT), ix], &[&rel], &rel).unwrap_or_else(|e| panic!("{tag}: vjs {:?} {:#?}", e.err, &e.logs[e.logs.len().saturating_sub(12)..]));
+    let _ = (r0, p0);
+    ShareRun {
+        relayer: pl.bal(&rel.pubkey()) as i128 - r1s,
+        treasury: pl.bal(&treasury) as i128 - t0,
+        pot: pl.bal(&pl.pot()) as i128 - p1s,
+        cu: sent.cu,
+        missing_treasury,
+    }
+}
+
+#[test]
+fn value_pool_treasury_share() {
+    let params = vp::launch_params();
+    let f_ = params[vp::P_F];
+    // the bound: above F - 2 kappa refused at the proposal; F - 2 kappa itself accepted; not the authority refused
+    let mut pl = fresh_pool();
+    let auth = pl.payer.insecure_clone();
+    let ix = propose_ix(&pl, &auth.pubkey(), params, f_ - 2 * vp::KAPPA + 1);
+    pl.refused(&[ix], &[&auth], code::CONFIG, "share above F - 2 kappa");
+    let stranger = Keypair::new();
+    pl.svm.airdrop(&stranger.pubkey(), 1_000_000_000).unwrap();
+    let ix = propose_ix(&pl, &stranger.pubkey(), params, 1);
+    pl.refused(&[ix], &[&stranger], code::AUTHORITY, "share by a stranger");
+    let ix = propose_ix(&pl, &auth.pubkey(), params, f_ - 2 * vp::KAPPA);
+    pl.must(&[ix], &[&auth], "share at the bound");
+    // before the delay the apply is refused and the share stays 0
+    let ix = vp_ix("vp_config_apply", &pl.payer.pubkey(), vec![AccountMeta::new(pl.config(), false)], &[]);
+    pl.refused(&[ix], &[], code::CONFIG_DELAY, "apply before the delay");
+    assert_eq!(rd(&pl.data(&pl.config()), vp::C_TSHARE), 0);
+
+    let zero = treasury_run("zero", 0);
+    let share = 100_000u64;
+    let some = treasury_run("some", share);
+    measure(&format!("vp_vjs internal, treasury share 0: cu={}; share {share} lamports with the treasury account: cu={} (cap 1,399,850; /1.46 = 958,801)", zero.cu, some.cu));
+    assert_eq!(zero.treasury, 0, "share 0 pays the treasury nothing");
+    assert_eq!(zero.pot, 2 * vp::KAPPA as i128);
+    assert_eq!(some.pot, 2 * vp::KAPPA as i128);
+    assert_eq!(some.treasury, share as i128, "the treasury gets exactly the share");
+    assert_eq!(zero.relayer - some.relayer, share as i128, "the submitter gets the rest of F");
+    assert_eq!(some.missing_treasury, Some(code::ACCOUNT), "share > 0 without the treasury account");
+    assert!(some.cu <= 1_399_850 * 100 / 146);
+    // a share above F - 2 kappa in the config (only reachable by a bad write; the proposal refuses it) fails closed
+    let over = treasury_run_patched("over", f_ - 2 * vp::KAPPA + 1);
+    assert_eq!(over, Some(code::CONFIG), "share above the bound at the VJS");
+}
+
+/// One VJS with the treasury share written straight into the config (bypassing the proposal's bound).
+fn treasury_run_patched(tag: &str, share: u64) -> Option<u32> {
+    let mut pl = fresh_pool();
+    let params = vp::launch_params();
+    let treasury = Address::from_str(TREASURY).unwrap();
+    pl.svm.airdrop(&treasury, 1_000_000_000).unwrap();
+    let cfg = pl.config();
+    pl.patch(&cfg, |d| d[vp::C_TSHARE..vp::C_TSHARE + 8].copy_from_slice(&share.to_le_bytes()));
+    let alice = depositor(&mut pl);
+    let (sk_a, _) = vjs::key(&format!("ts-alice-{tag}"));
+    let (sk_b, _) = vjs::key(&format!("ts-bob-{tag}"));
+    let q_tail = rd(&pl.data(&pl.queue), vp::Q_TAIL);
+    let mut note = deposit_note(&format!("ts-note-{tag}"), &sk_a, DOOR_1SOL, q_tail);
+    let (_, seq, _) = pl.deposit(&alice, DOOR_1SOL, x_of(&note, &sk_a)).unwrap();
+    note.idx = seq as u32;
+    pl.flush_all();
+    let (_, row0) = pl.checkpoint();
+    let (f_, vmin) = (params[vp::P_F], params[vp::P_VMIN]);
+    let (out_bob, _) = owned_output(&format!("ts-bob-out-{tag}"), &sk_b, vmin);
+    let (out_chg, _) = owned_output(&format!("ts-chg-{tag}"), &sk_a, DOOR_1SOL - vmin - f_);
+    let w = Witness { sk: sk_a, inputs: [note, vjs::dummy_input(&format!("ts-d-{tag}"))], outputs: [out_bob, out_chg], delta: 0 };
+    pl.warp(pl.row(row0).2 + 10);
+    let fl = pl.prove(&format!("treasury-{tag}"), w, row0, 0, Address::default());
+    let buf = pl.upload(&fl, None);
+    let rel = pl.relayer.insecure_clone();
+    pl.stage(&rel, &fl.pi, fl.row, 0, &fl.nfs);
+    let mut ix = pl.vjs_ix(&rel.pubkey(), 0, &Address::default(), &buf, &rel.pubkey());
+    ix.accounts.push(AccountMeta::new(treasury, false));
+    pl.send_raw(&[ix_cu(CU_LIMIT), ix], &[&rel], &rel).err().map(|e| e.code().unwrap_or(0))
 }
 
 fn fresh_pool() -> Pool {

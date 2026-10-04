@@ -1,0 +1,73 @@
+/**
+ * Founder 2026-10-04 points 26 and 27: under Tor (a .onion origin, or the Tor Browser signal confirmed by reaching
+ * our .onion relayer) the submissions AND every chain read go to the relayer's .onion endpoint; the browser makes
+ * no request to any RPC host directly. Outside Tor nothing changes.
+ */
+import { describe, expect, it } from 'vitest';
+import { Connection, PublicKey } from '@solana/web3.js';
+import { httpMirror, httpRelayer, type FetchLike } from '@protocol-01/pool-core';
+import { detectTorBase, routesFor, torSignal } from './torRoute';
+
+const ONION = 'http://' + 'a'.repeat(56) + '.onion';
+const CSV = `https://styx.cash,${ONION}`;
+const HELIUS = 'https://devnet.helius-rpc.com/?api-key=K';
+const TOR_UA = 'Mozilla/5.0 (Windows NT 10.0; rv:128.0) Gecko/20100101 Firefox/128.0';
+
+describe('Tor detection', () => {
+  it('reads a .onion origin, or the Tor Browser fingerprint, and nothing else', () => {
+    expect(torSignal({ hostname: 'a'.repeat(56) + '.onion', userAgent: 'x', timeZone: 'Europe/Paris' })).toBe(true);
+    expect(torSignal({ hostname: 'styx.cash', userAgent: TOR_UA, timeZone: 'UTC' })).toBe(true);
+    expect(torSignal({ hostname: 'styx.cash', userAgent: TOR_UA, timeZone: 'Europe/Paris' })).toBe(false);
+    expect(torSignal({ hostname: 'styx.cash', userAgent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/140.0 Safari/537.36', timeZone: 'UTC' })).toBe(false);
+  });
+
+  it('routes through the .onion relayer only when it answers; no .onion configured means no Tor route', async () => {
+    const env = { hostname: 'styx.cash', userAgent: TOR_UA, timeZone: 'UTC', origin: 'https://styx.cash' };
+    expect(await detectTorBase({ ...env, endpointsCsv: CSV, probe: async () => true })).toBe(ONION);
+    expect(await detectTorBase({ ...env, endpointsCsv: CSV, probe: async () => false })).toBeNull();
+    expect(await detectTorBase({ ...env, endpointsCsv: 'https://styx.cash', probe: async () => true })).toBeNull();
+    // a page served from the .onion itself needs no probe
+    const onionPage = { hostname: 'a'.repeat(56) + '.onion', userAgent: 'x', timeZone: 'UTC', origin: ONION };
+    expect(await detectTorBase({ ...onionPage, endpointsCsv: CSV, probe: async () => { throw new Error('no probe'); } })).toBe(ONION);
+    // a normal browser never probes
+    const normal = { hostname: 'styx.cash', userAgent: 'Chrome', timeZone: 'Europe/Paris', origin: 'https://styx.cash' };
+    const probed: string[] = [];
+    expect(await detectTorBase({ ...normal, endpointsCsv: CSV, probe: async (u) => { probed.push(u); return true; } })).toBeNull();
+    expect(probed).toEqual([]);
+  });
+
+  it('outside Tor: the RPC, the relayer and the mirror stay as they were', () => {
+    const r = routesFor(null, { defaultRpc: HELIUS, origin: 'https://styx.cash', endpointsCsv: CSV });
+    expect(r.rpc).toBe(HELIUS);
+    expect(r.relayerEndpoints[0]).toBe('https://styx.cash');
+    expect(r.mirrorBase).toBe('https://styx.cash');
+  });
+
+  it('under a simulated Tor origin the browser makes no request to any RPC host directly: reads, sends and the mirror all go to the .onion relayer', async () => {
+    const r = routesFor(ONION, { defaultRpc: HELIUS, origin: 'https://styx.cash', endpointsCsv: CSV });
+    const hosts: string[] = [];
+    const recording = async (url: string | URL | Request, init?: RequestInit) => {
+      const u = new URL(String(url));
+      hosts.push(u.host);
+      const body = init?.body ? JSON.parse(String(init.body)) : {};
+      const method = (Array.isArray(body) ? body[0] : body).method;
+      const result = method === 'getSlot' ? 42
+        : method === 'getLatestBlockhash' ? { context: { slot: 1 }, value: { blockhash: '11111111111111111111111111111111', lastValidBlockHeight: 9 } }
+          : { context: { slot: 1 }, value: null };
+      return new Response(JSON.stringify({ jsonrpc: '2.0', id: (Array.isArray(body) ? body[0] : body).id, result }), { status: 200, headers: { 'content-type': 'application/json' } });
+    };
+    const conn = new Connection(r.rpc, { commitment: 'confirmed', fetch: recording as typeof fetch, disableRetryOnRateLimit: true });
+    expect(await conn.getSlot()).toBe(42);
+    await conn.getAccountInfo(new PublicKey(new Uint8Array(32).fill(3)));
+    await conn.getLatestBlockhash();
+    const fetchFn: FetchLike = async (url) => {
+      hosts.push(new URL(url).host);
+      return { ok: true, status: 200, arrayBuffer: async () => new ArrayBuffer(0), json: async () => ({}) };
+    };
+    await httpMirror(r.mirrorBase, fetchFn).lastCompletedEpoch().catch(() => undefined);
+    await httpRelayer(r.relayerEndpoints[0], fetchFn).submitter().catch(() => undefined);
+    expect(hosts.length).toBeGreaterThanOrEqual(5);
+    expect(new Set(hosts)).toEqual(new Set([new URL(ONION).host]));
+    expect(r.rpc).toBe(`${ONION}/api/v2/read`);
+  });
+});

@@ -7,6 +7,7 @@ import { clientIp, rateLimitAdvisories } from '@/lib/net/clientIp';
 import { notePaidCodeKey, relayPaymentContributionKey } from '@/lib/privacy/paymentBinding';
 import { relayEphemeralTagKey } from '@/lib/privacy/claimChallenge';
 import { activeTreasurySeed, treasurySeeds } from '@/lib/privacy/treasurySeeds';
+import { inventoryDenominations, leavesSpecFor, mintedClaimDenomination } from '@/lib/privacy/treasuryDenominations';
 import {
   createCommitmentV3,
   deriveNoteMaterial,
@@ -397,8 +398,8 @@ const treasurySeed = activeTreasurySeed;
  * client ask for what exists instead of guessing.
  */
 function inventoryDenomination(): number {
-  const raw = Number(process.env.P01_TREASURY_NOTE_DENOMINATION ?? '');
-  return Number.isFinite(raw) && raw > 0 ? raw : 0.1;
+  // The default (first) of the served denominations (founder 2026-10-04 point 3: 0.1, 1 and 10 SOL, each its own stock).
+  return inventoryDenominations(0.1)[0];
 }
 
 /**
@@ -429,9 +430,10 @@ const MAX_INVENTORY_LEAVES = 512;
  * stock and it is fatal for a stock that is supposed to refill, which is why
  * `inventoryLeaves` below unions it with a set this process can WRITE.
  */
-function seededInventoryLeaves(): number[] {
+function seededInventoryLeaves(denomination: number = inventoryDenomination()): number[] {
   const out: number[] = [];
-  for (const piece of (process.env.P01_TREASURY_NOTE_LEAVES ?? '').split(',')) {
+  // Per pool: leaf indices only mean something inside one tree (treasuryDenominations.ts).
+  for (const piece of leavesSpecFor(denomination, 0.1).split(',')) {
     const s = piece.trim();
     // 🚨 THE EMPTY-STRING FILTER IS LOAD-BEARING, and it was missing.
     // `''.split(',')` is `['']`, and `Number('')` is 0 — an integer, and >= 0.
@@ -602,7 +604,8 @@ async function inventoryLeaves(
   poolKey?: string,
   discovered?: number[],
 ): Promise<number[]> {
-  const seeded = seededInventoryLeaves();
+  const ofPool = poolKey ? getPoolsForTokenV3('SOL').find((p) => p.poolPDA.toBase58() === poolKey) : undefined;
+  const seeded = seededInventoryLeaves(ofPool?.denomination ?? inventoryDenomination());
   if (!poolKey) return seeded;
   const acquired = await acquiredInventoryLeaves(poolKey);
   // ⛔ NOT CUT HERE ANY MORE. The union used to be sliced to 512 before a single
@@ -756,8 +759,8 @@ async function sampleIssuableNow(
  * The sample, when this bucket has none, is scheduled here and runs after the
  * reply (see "[READY-1]" above).
  */
-async function readIssuableNow(kv: KvLike): Promise<boolean | null> {
-  const pool = getPoolsForTokenV3('SOL').find((p) => p.denomination === inventoryDenomination());
+async function readIssuableNow(kv: KvLike, denomination: number = inventoryDenomination()): Promise<boolean | null> {
+  const pool = getPoolsForTokenV3('SOL').find((p) => p.denomination === denomination);
   if (!pool) return null;
   const key = KV_READINESS_PREFIX + pool.poolPDA.toBase58();
   const bucket = Math.floor(Date.now() / READINESS_BUCKET_MS);
@@ -793,14 +796,17 @@ async function readIssuableNow(kv: KvLike): Promise<boolean | null> {
   return null;
 }
 
-export async function GET() {
+export async function GET(request?: NextRequest) {
+  // ?denomination= asks about one served pool's stock (founder 2026-10-04 point 3); the default pool otherwise.
+  const asked = request ? new URL(request.url).searchParams.get('denomination') : null;
+  const denominationAsked = asked && inventoryDenominations(0.1).includes(Number(asked)) ? Number(asked) : inventoryDenomination();
   // Readiness, in the shape /api/fund-ephemeral uses: every way this is switched
   // off is silent at the point of use, so it has to be answerable in advance.
   const seed = treasurySeed();
   // No pool here to scope the acquired set to, and the readiness question is
   // about CONFIGURATION anyway: a deployment with an empty seeded list has
   // nothing to start from, whatever it may take in later.
-  const leaves = await inventoryLeaves();
+  const leaves = seededInventoryLeaves(denominationAsked);
   const kv = getStore();
   const reasons: string[] = [];
   if (!seed) reasons.push('P01_TREASURY_POOL_SEED holds no well-formed 64-hex seed (one, or several comma-separated).');
@@ -808,7 +814,7 @@ export async function GET() {
   if (!process.env.P01_FUNDER_TICKET) reasons.push('P01_FUNDER_TICKET is unset.');
   if (!kv) reasons.push('No durable KV store, so issued notes cannot be tracked and this refuses.');
   // [READY-1] One KV read, no chain: see readIssuableNow.
-  const issuableNow = reasons.length === 0 && kv ? await readIssuableNow(kv) : null;
+  const issuableNow = reasons.length === 0 && kv ? await readIssuableNow(kv, denominationAsked) : null;
   return NextResponse.json({
     ok: true,
     configured: reasons.length === 0,
@@ -818,7 +824,9 @@ export async function GET() {
     issuableNow,
     // The client asks for THIS, rather than assuming. Leaf indices only mean
     // something inside one pool.
-    denomination: inventoryDenomination(),
+    denomination: denominationAsked,
+    // every pool this treasury serves, each with its own stock (founder 2026-10-04 point 3)
+    denominations: inventoryDenominations(0.1),
     token: 'SOL',
     reasons,
     // Never folded into `configured` (__tests__/lib/rateLimitKey.test.ts).
@@ -866,9 +874,10 @@ export async function POST(request: NextRequest) {
   // claim is consumed. Without this the leaf indices would be looked up in the
   // wrong tree and fail on the on-chain check — after the claim was spent, for a
   // reason that reads like a derivation bug rather than a mismatched pool.
-  if (denomination !== inventoryDenomination()) {
-    return bad(400, `this deployment issues ${inventoryDenomination()} ${token} notes`, {
+  if (!inventoryDenominations(0.1).includes(denomination)) {
+    return bad(400, `this deployment issues ${inventoryDenominations(0.1).join(', ')} ${token} notes`, {
       denomination: inventoryDenomination(),
+      denominations: inventoryDenominations(0.1),
     });
   }
 
@@ -1040,6 +1049,15 @@ export async function POST(request: NextRequest) {
     }
     return res;
   };
+
+  // A claim buys a note of the denomination it was sold for, never another pool's (founder 2026-10-04 point 3):
+  // a 0.1 SOL payment must not redeem a 10 SOL note. The claim goes back, so the right request can follow.
+  const claimDenomination = mintedClaimDenomination(minted, 0.1);
+  if (claimDenomination !== denomination) {
+    return release(
+      bad(400, `this claim buys a ${claimDenomination} ${token} note`, { denomination: claimDenomination }),
+    );
+  }
 
   /**
    * The one answer every exhaustion gives a caller who is not the operator

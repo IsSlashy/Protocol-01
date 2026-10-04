@@ -179,11 +179,12 @@ describe('the deposit engine refuses a closed pool', () => {
     // harder reason than policy: a deposit needs denomination*1.003 + ~0.57 SOL
     // of proof rent up front and the relay refuses anything over 2.5 SOL, so it
     // would take the buyer's money and land nothing, 100% of the time.
+    // 2026-10-04 (founder point 3): 0.1, 1 and 10 SOL are open, the relay cap is 11 SOL; 100 SOL is the closed exemplar.
     const err = await handlePoolRequest({
       kind: 'poolShieldPrepare',
       meta: META,
       token: 'SOL',
-      denomination: 10,
+      denomination: 100,
     }).then(
       () => null,
       (e: Error) => e,
@@ -204,7 +205,7 @@ describe('the deposit engine refuses a closed pool', () => {
   });
 
   it('rejects every closed SOL denomination and every USDC one', async () => {
-    for (const denomination of [10, 100, 500, 1000]) {
+    for (const denomination of [100, 500, 1000]) {
       const err = await handlePoolRequest({
         kind: 'poolShieldPrepare',
         meta: META,
@@ -260,14 +261,13 @@ describe('the deposit engine refuses a closed pool', () => {
 // ---------------------------------------------------------------------------
 
 describe('closing the entrance narrows the default exit, and only the default', () => {
-  it('scans ONLY 1 SOL by default, and the omitted notes are real', async () => {
-    const pool = findPoolV3('SOL', 10)!;
-    expect(isClosed(pool), 'the 10 SOL pool must be closed to deposits').toBe(true);
-    // And 1 SOL must be the ONLY open one, asserted here so a change that opens
-    // a second denomination cannot pass quietly - splitting the set is the
-    // failure this pins.
-    expect(isClosed(findPoolV3('SOL', 1)!), '1 SOL is the one open pool').toBe(false);
-    expect(isClosed(findPoolV3('SOL', 0.1)!), '0.1 SOL must stay closed').toBe(true);
+  it('scans the 0.1, 1 and 10 SOL pools by default (founder 2026-10-04 point 3: the held notes of each pay through migrate_v1), and only those', async () => {
+    const pool = findPoolV3('SOL', 100)!;
+    expect(isClosed(pool), 'the 100 SOL pool must be closed to deposits').toBe(true);
+    // The three open pools, asserted so a change that opens a fourth cannot pass quietly.
+    expect(isClosed(findPoolV3('SOL', 1)!), '1 SOL is open').toBe(false);
+    expect(isClosed(findPoolV3('SOL', 0.1)!), '0.1 SOL is open').toBe(false);
+    expect(isClosed(findPoolV3('SOL', 10)!), '10 SOL is open').toBe(false);
 
     await handlePoolRequest({ kind: 'poolScan', meta: META, token: 'SOL' });
 
@@ -284,31 +284,31 @@ describe('closing the entrance narrows the default exit, and only the default', 
     // Deduplicated: the recorder fires once per DERIVATION, not once per pool,
     // and the assertion is about which pools were reached.
     expect(
-      [...new Set(seen.scanned)],
+      [...new Set(seen.scanned)].sort(),
       'the default scan reached a pool it should not',
-    ).toEqual([POOL_1]);
+    ).toEqual([POOL_0_1, POOL_1, POOL_10].sort());
 
     // ⛔ AND THE NARROWING MUST STAY A NARROWING. The moment the omitted pools
     // stop being reachable by name, 53 notes are not slow to find — they are
     // gone, and that is a different decision than the one taken here.
     seen.scanned.length = 0;
-    await handlePoolRequest({ kind: 'poolScan', meta: META, token: 'SOL', denomination: 0.1 });
-    expect([...new Set(seen.scanned)], '0.1 must still be scannable by name').toEqual([POOL_0_1]);
+    await handlePoolRequest({ kind: 'poolScan', meta: META, token: 'SOL', denomination: 100 });
+    expect([...new Set(seen.scanned)], '100 must still be scannable by name').toEqual([findPoolV3('SOL', 100)!.poolPDA.toBase58()]);
   });
 
   it('scans a closed pool when it is asked for by denomination', async () => {
     // The premise, asserted rather than assumed: without it this test would
     // pass while nothing is closed at all, and go on passing after a change
     // that closes the read path — a green test about a case that never occurs.
-    expect(isClosed(findPoolV3('SOL', 10)!)).toBe(true);
+    expect(isClosed(findPoolV3('SOL', 100)!)).toBe(true);
 
     await handlePoolRequest({
       kind: 'poolScan',
       meta: META,
       token: 'SOL',
-      denomination: 10,
+      denomination: 100,
     });
-    expect(seen.scanned).toContain(findPoolV3('SOL', 10)!.poolPDA.toBase58());
+    expect(seen.scanned).toContain(findPoolV3('SOL', 100)!.poolPDA.toBase58());
   });
 });
 
@@ -318,7 +318,7 @@ describe('closing the entrance narrows the default exit, and only the default', 
 
 describe('a closed pool stays resolvable', () => {
   it('resolves by (token, denomination)', () => {
-    const pool = findPoolV3('SOL', 10);
+    const pool = findPoolV3('SOL', 100);
     expect(pool).toBeDefined();
     expect(isClosed(pool!)).toBe(true);
     // The reopened campaign pool must still resolve too — closing and opening
@@ -329,7 +329,7 @@ describe('a closed pool stays resolvable', () => {
 
     // The over-cap pools too: `poolScanLocal` and `subscriptionRecovery` resolve
     // a note's pool this way, and an unresolvable pool drops the note silently.
-    for (const denomination of [10, 100, 500, 1000]) {
+    for (const denomination of [100, 500, 1000]) {
       const p = findPoolV3('SOL', denomination);
       expect(p, `${denomination} SOL must still resolve`).toBeDefined();
       expect(isClosed(p!)).toBe(true);
@@ -352,7 +352,8 @@ describe('a closed pool stays resolvable', () => {
     // ONE open, and that is the point (founder, 2026-08-21). An anonymity set
     // does not add across denominations, it splits, so every deposit lands in
     // the 1 SOL pool - the one the frozen demo spends from.
-    expect(ALL_POOLS_V3.filter(isClosed).length).toBe(ALL_POOLS_V3.length - 1);
+    // Three open since 2026-10-04 (founder point 3): 0.1, 1 and 10 SOL, each its own set.
+    expect(ALL_POOLS_V3.filter(isClosed).length).toBe(ALL_POOLS_V3.length - 3);
   });
 });
 
@@ -366,17 +367,17 @@ describe('float recovery still covers closed pools', () => {
     // worth nothing while no pool is closed. The exemplar moved from 0.1 to 10
     // SOL on 2026-08-21 when 0.1 reopened as the campaign target; 10 stays
     // closed because the relay physically cannot fund a deposit that size.
-    expect(isClosed(findPoolV3('SOL', 10)!)).toBe(true);
+    expect(isClosed(findPoolV3('SOL', 100)!)).toBe(true);
 
     const res = await handlePoolRequest({
       kind: 'poolRecover',
       meta: META,
       token: 'SOL',
-      denomination: 10,
+      denomination: 100,
       ownerPubkey: OWNER.toBase58(),
     });
 
-    expect(seen.stuckFloat).toContain(findPoolV3('SOL', 10)!.poolPDA.toBase58());
+    expect(seen.stuckFloat).toContain(findPoolV3('SOL', 100)!.poolPDA.toBase58());
     expect(res.keys).toBeGreaterThan(0);
   });
 
@@ -394,7 +395,7 @@ describe('float recovery still covers closed pools', () => {
     // denominations rather than adding. Still a strict subset of the recovery
     // ladder, which must keep every pool whatever the deposit side says.
     const forDeposit = denominatedPool.poolsOpenForDeposit('SOL').map((p) => p.denomination);
-    expect(forDeposit).toEqual([1]);
+    expect(forDeposit).toEqual([0.1, 1, 10]);
     expect(forDeposit.length).toBeLessThan(forRecovery.length);
     for (const d of forDeposit) expect(forRecovery).toContain(d);
   });

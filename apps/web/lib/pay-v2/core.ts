@@ -2,8 +2,8 @@
  * The part of the client core (lane wp9core, @protocol-01/pool-core, COORD wp9core-api.md) the classic screens call,
  * as local types with the core's own names and shapes (packages/pool-core/src/wallet/types.ts, guard.ts, routing.ts
  * on branch v2-wp9core). The web app does not import the package here; the integration wires the real wallet in
- * lib/pay-v2/wire.ts. `planDeposit` is the note's name for a call the core does not have yet (planTopUp is its pure
- * helper); the top-up screen falls back to splitting the amount into the pool's doors itself when it is absent.
+ * lib/pay-v2/wire.ts. `planDeposit` is the note's name for a standing-target top-up (planTopUp is its pure helper);
+ * the scheduled send of a payment takes its doors from `planPaymentTopUp` alone (at most two doors, one VJS).
  */
 
 export interface GuardReason {
@@ -99,6 +99,8 @@ export interface DepositPlan {
 export interface DepositSigner {
   address: string;
   sendDeposit(door: bigint, x: Uint8Array): Promise<string>;
+  /** several doors under one wallet approval, one transaction each (founder 2026-10-04 point 22) */
+  sendDeposits?(items: { door: bigint; x: Uint8Array }[]): Promise<string[]>;
 }
 
 export interface StyxWalletView {
@@ -109,7 +111,11 @@ export interface StyxWalletView {
   send(pp: PreparedPayment, o?: { mode?: "immediate" | "discreet" }): Promise<SendResult>;
   createRequest(o?: { amountLamports?: bigint }): Promise<{ id: string; text: string }>;
   planDeposit?(o: { targetLamports: bigint }): DepositPlan;
+  /** the doors a scheduled send deposits so that ONE VJS (two inputs, one tree) pays it; [] covered; null impossible */
+  planPaymentTopUp?(o: { amountLamports: bigint }): bigint[] | null;
   deposit(door: bigint, signer: DepositSigner): Promise<string>;
+  /** every door's secrets backed up first, then one wallet approval when the signer allows it */
+  depositMany?(doors: bigint[], signer: DepositSigner): Promise<string[]>;
   on(listener: (e: { kind: string }) => void): () => void;
   /** the submission route; absent or not oblivious = our relayer sees the IP when it relays */
   route?(): RouteView;
@@ -127,6 +133,12 @@ export interface StyxWalletView {
    */
   claimRefunds?(): ClaimRefundView[];
   refundClaim?(id: string): Promise<SendResult>;
+  /** A scheduled send survives a page reload (founder 2026-10-04 point 22): saved at its start, cleared at its end. */
+  scheduleStore?: {
+    load(): Promise<{ to: Payee; amountLamports: string } | null>;
+    save(s: { to: Payee; amountLamports: string }): Promise<void>;
+    clear(): Promise<void>;
+  };
 }
 
 /** The payee's Solana key signing the claim's statement digest (core ClaimSigner). */
@@ -148,6 +160,8 @@ export interface ClaimRefundView {
 /** wallet.route() of the core (founder point 9): oblivious = the private route (OHTTP) is configured for submissions. */
 export interface RouteView {
   oblivious: boolean;
+  /** the core's route notice (under Tor it names Tor: founder 2026-10-04 point 27) */
+  notice?: string;
 }
 
 /** A backup medium the core offers (createStyxWallet deps.media); everlasting mode needs a local one. */

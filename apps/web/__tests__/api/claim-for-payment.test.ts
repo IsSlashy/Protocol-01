@@ -407,6 +407,39 @@ describe('a claim is only sold against a payment that really landed', () => {
     expect(kv.incr).not.toHaveBeenCalled();
   });
 
+  it('prices each served pool at its own denomination and binds the claim to it (founder 2026-10-04 point 3)', async () => {
+    vi.stubEnv('P01_TREASURY_NOTE_DENOMINATION', '1,0.1,10');
+    // A 1 SOL payment does not buy a 10 SOL note, and is not consumed.
+    let kv = store();
+    mockGetStore.mockReturnValue(kv);
+    mockGetTransaction.mockResolvedValue(paidTx(1_003_000_000));
+    let { POST } = await route();
+    let res = await POST(post({ signature: SIG, proof: proofFor(SIG), denomination: 10 }));
+    expect(res.status).toBe(402);
+    expect((await res.json()).priceLamports).toBe(10_000_000_000);
+    expect(kv.incr).not.toHaveBeenCalled();
+    // A pool the treasury does not serve is refused.
+    res = await POST(post({ signature: SIG, proof: proofFor(SIG), denomination: 100 }));
+    expect(res.status).toBe(400);
+    // 10 SOL paid for a 10 SOL note: the claim row names its denomination.
+    kv = store();
+    mockGetStore.mockReturnValue(kv);
+    mockGetTransaction.mockResolvedValue(paidTx(10_003_000_000));
+    ({ POST } = await route());
+    res = await POST(post({ signature: SIG, proof: proofFor(SIG), denomination: 10 }));
+    expect(res.status).toBe(200);
+    const code = (await res.json()).claimCode;
+    expect(kv.data.get(`p01:note:claim-minted:${code}`)).toBe(`payment:${SIG}|d=10`);
+    // The default pool keeps the legacy row shape.
+    kv = store();
+    mockGetStore.mockReturnValue(kv);
+    mockGetTransaction.mockResolvedValue(paidTx(1_003_000_000));
+    ({ POST } = await route());
+    res = await POST(post({ signature: SIG, proof: proofFor(SIG) }));
+    expect(res.status).toBe(200);
+    expect(kv.data.get(`p01:note:claim-minted:${(await res.json()).claimCode}`)).toBe(`payment:${SIG}`);
+  });
+
   it('⚠️ accepts an OVERPAYMENT, because refusing it would keep the money', async () => {
     mockGetStore.mockReturnValue(store());
     mockGetTransaction.mockResolvedValue(paidTx(5_000_000_000));

@@ -35,6 +35,12 @@ export type StyxListener = (e: StyxEvent) => void;
 export interface DepositSigner {
   address: string;
   sendDeposit(door: bigint, x: Uint8Array): Promise<string>;
+  /**
+   * Several doors under one wallet approval (founder 2026-10-04 point 22), where the signer allows it: one
+   * transaction per door (the pool takes exactly one deposit per transaction), signed together. One signature
+   * string per item, in order.
+   */
+  sendDeposits?(items: { door: bigint; x: Uint8Array }[]): Promise<string[]>;
 }
 
 /** Our relayer as the wallet reaches it: one fixed-size submission, one fixed-size answer. */
@@ -130,3 +136,11 @@ export type PayTo =
 export interface ClaimSigner { publicKey: string; signMessage(message: Uint8Array): Promise<Uint8Array> }
 
 export interface CreatedWallet { words: string[]; mode: WalletMode }
+
+/** A link payment this wallet made (vault 'claim-refund'): taken back by refundClaim(id) after tExp when unclaimed. */
+export interface ClaimRefund {
+  id: string; lamports: bigint; tExp: bigint;
+  /** the Solana key the link is bound to (base58) */
+  wallet: string;
+  landed: boolean; claimed: boolean; refunded: boolean;
+}

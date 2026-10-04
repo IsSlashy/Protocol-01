@@ -92,7 +92,7 @@ export default function SetupDialog({ setup, onClose }: { setup: WalletSetupView
               {media.map((m) => (
                 <label key={m.id} className="flex items-center gap-2 text-xs text-p01-text">
                   <input type="radio" name="p01-v2-medium" checked={medium === m.id} onChange={() => setMedium(m.id)} disabled={busy} />
-                  {m.label}
+                  {t(m.label)}
                 </label>
               ))}
             </fieldset>

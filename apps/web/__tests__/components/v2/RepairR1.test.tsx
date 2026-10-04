@@ -125,7 +125,8 @@ describe('the classic Subscribe button opens the subscriptions flow (founder poi
 
   it('switch on, /app is AppV2 and its Subscriptions tab mounts the pane when the entry is wired (point 21)', () => {
     const payApp = readFileSync(path.join(__dirname, '../../../components/pay/PayApp.tsx'), 'utf8');
-    expect(payApp).toMatch(/isStyxV2\(\) && chain === "solana" && solPub && \(\s*<AppV2/);
+    // the integration wraps AppV2 in the real client core (lib/v2/live/PayV2Live)
+    expect(payApp).toMatch(/isStyxV2\(\) && chain === "solana" && solPub && \(\s*<PayV2Live meta=\{identity\.meta\} owner=\{solPub\} connection=\{connection\} signOne=\{signSolanaTx\} signAll=\{signSolanaTxs\}>\s*<AppV2/);
     const appV2 = readFileSync(path.join(__dirname, '../../../components/pay/v2/AppV2.tsx'), 'utf8');
     expect(appV2).toMatch(/if \(v2\) return <SubscriptionsV2Pane view="subscribe" \/>/);
   });

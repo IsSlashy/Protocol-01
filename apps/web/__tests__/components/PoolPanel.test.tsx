@@ -1954,7 +1954,8 @@ describe("the note-state blur", () => {
   it("a note held: soft", async () => {
     renderPanel();
     await waitForRows(1);
-    expect(isNoteBlur()).toBe(true);
+    // the flag is published by useNoteState's effect, after the rows render
+    await waitFor(() => expect(isNoteBlur()).toBe(true));
   });
 
   it("the last note spent: clear again", async () => {
@@ -1968,7 +1969,8 @@ describe("the note-state blur", () => {
     const user = userEvent.setup();
     renderPanel();
     await waitForRows(1);
-    expect(isNoteBlur()).toBe(true);
+    // the flag is published by useNoteState's effect, after the rows render
+    await waitFor(() => expect(isNoteBlur()).toBe(true));
     await user.click(screen.getByRole("button", { name: /^Withdraw$/ }));
     await screen.findByText("Withdrew 1 SOL");
     await waitFor(() => expect(isNoteBlur()).toBe(false));
@@ -1977,7 +1979,8 @@ describe("the note-state blur", () => {
   it("the wallet going away (the panel unmounts) leaves the pictures clear", async () => {
     const view = renderPanel();
     await waitForRows(1);
-    expect(isNoteBlur()).toBe(true);
+    // the flag is published by useNoteState's effect, after the rows render
+    await waitFor(() => expect(isNoteBlur()).toBe(true));
     view.unmount();
     expect(isNoteBlur()).toBe(false);
   });

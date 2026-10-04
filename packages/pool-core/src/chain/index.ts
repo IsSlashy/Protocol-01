@@ -3,3 +3,4 @@ export * from './ix';
 export * from './flow';
 export * from './logs';
 export * from './nft';
+export { readPoolAccounts } from '../relayer/chainView';

@@ -764,6 +764,8 @@ export function resetDeploymentAddresses(): void {
 export interface JobContributionRef {
   token: 'SOL' | 'USDC';
   leafIndex: number;
+  /** the pool the contribution lands in (founder 2026-10-04 point 3: 0.1, 1 and 10 SOL) */
+  denomination?: number;
 }
 
 export interface JobFundingRequest {

@@ -1,4 +1,3 @@
-import { splitIntoDoors } from "./amount";
 import type { DepositSigner, Payee, StyxWalletView } from "./core";
 
 /**
@@ -35,11 +34,16 @@ export function missingFor(o: { amount: bigint; fee: bigint; ready: bigint; matu
   return ((short + DOOR_STEP - 1n) / DOOR_STEP) * DOOR_STEP;
 }
 
-/** The doors a deposit of `target` is made of: the core's planDeposit when it has one, the pool's doors otherwise. */
-export function depositPieces(wallet: StyxWalletView, target: bigint): bigint[] | null {
-  if (target <= 0n) return [];
-  if (wallet.planDeposit) return wallet.planDeposit({ targetLamports: target }).pieces;
-  return splitIntoDoors(target, wallet.poolParams().doors);
+/**
+ * The doors the scheduled send of `pay` deposits when `missing` > 0: the core's planPaymentTopUp, which keeps the
+ * payment to one VJS (at most two notes of one tree) and avoids a top-up that adds up to the payment (SD 9). A
+ * greedy split into doors would leave three or more notes no VJS can spend, so without the core's planner nothing is
+ * scheduled (null).
+ */
+export function depositPieces(wallet: StyxWalletView, missing: bigint, pay: { amountLamports: bigint }): bigint[] | null {
+  if (missing <= 0n) return [];
+  if (!wallet.planPaymentTopUp) return null;
+  return wallet.planPaymentTopUp({ amountLamports: pay.amountLamports });
 }
 
 const WAITING_CODES = new Set(["insufficient", "hold"]);
@@ -91,11 +95,19 @@ export function scheduleSend(o: {
   }
 
   async function run() {
-    for (let i = 0; i < o.pieces.length; i++) {
+    if (o.pieces.length > 1 && wallet.depositMany && o.signer.sendDeposits) {
+      // every door under one wallet approval (founder 2026-10-04 point 22)
       if (cancelled) return o.onState({ phase: "cancelled", deposited });
-      o.onState({ phase: "depositing", n: i + 1, count: o.pieces.length });
-      await wallet.deposit(o.pieces[i], o.signer);
+      o.onState({ phase: "depositing", n: o.pieces.length, count: o.pieces.length });
+      await wallet.depositMany(o.pieces, o.signer);
       deposited = true;
+    } else {
+      for (let i = 0; i < o.pieces.length; i++) {
+        if (cancelled) return o.onState({ phase: "cancelled", deposited });
+        o.onState({ phase: "depositing", n: i + 1, count: o.pieces.length });
+        await wallet.deposit(o.pieces[i], o.signer);
+        deposited = true;
+      }
     }
     for (;;) {
       if (cancelled) return o.onState({ phase: "cancelled", deposited });
@@ -105,6 +117,14 @@ export function scheduleSend(o: {
       } catch (e) {
         const code = typeof e === "object" && e !== null && "code" in e ? String((e as { code: unknown }).code) : "";
         if (!WAITING_CODES.has(code)) throw e;
+        const wait = maturityWait(wallet);
+        o.onState({ phase: "waiting", waitSeconds: wait });
+        await nap(Math.min(o.recheckMs ?? RECHECK_MS, (wait ?? Infinity) * 1000));
+        continue;
+      }
+      // The core answers a balance that only maturing notes cover with a refused plan ('insufficient'), not a throw:
+      // wait for the maturity like the thrown case above.
+      if (plan.route.route === "refused" && WAITING_CODES.has(plan.route.reason ?? "")) {
         const wait = maturityWait(wallet);
         o.onState({ phase: "waiting", waitSeconds: wait });
         await nap(Math.min(o.recheckMs ?? RECHECK_MS, (wait ?? Infinity) * 1000));

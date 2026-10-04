@@ -720,6 +720,41 @@ describe('the refusals that come before the gate', () => {
     expect(counters.size).toBe(0);
   });
 
+  it('serves each pool it is configured for, and a claim buys a note of its own denomination only (founder 2026-10-04 point 3)', async () => {
+    vi.stubEnv('P01_TREASURY_NOTE_DENOMINATION', '0.1,1,10');
+    // The claim goes back on this refusal (verify:integrate r1, mutant T12): the store forgets the claim's use, so
+    // the buyer can ask again for the pool the claim was sold for.
+    const kv = { ...fakeKv(), del: vi.fn(async (key: string) => void counters.delete(key)) };
+    mockGetStore.mockReturnValue(kv);
+    // The fake store's minted value is the legacy shape, which is the default denomination (0.1 here): a 10 SOL
+    // request with it is refused, and the refusal names the claim's own denomination, not the pool check.
+    const res = await POST(req(goodBody({ denomination: 10 })));
+    expect(res.status).toBe(400);
+    const body = await res.json();
+    expect(body.error).toMatch(/this claim buys a 0\.1 SOL note/);
+    expect(body.denomination).toBe(0.1);
+    expect(kv.incr).toHaveBeenCalledWith(`p01:note:claim:${CLAIM}`);
+    expect(kv.del).toHaveBeenCalledWith(`p01:note:claim:${CLAIM}`);
+    expect(counters.has(`p01:note:claim:${CLAIM}`)).toBe(false);
+    mockGetStore.mockReturnValue(fakeKv());
+    // A pool the treasury does not serve is still refused before the claim is touched.
+    counters = new Map();
+    const res100 = await POST(req(goodBody({ denomination: 100 })));
+    expect(res100.status).toBe(400);
+    expect(counters.size).toBe(0);
+  });
+
+  it('lets a claim minted for 10 SOL past the denomination checks, onto the 10 SOL stock (founder 2026-10-04 point 3)', async () => {
+    vi.stubEnv('P01_TREASURY_NOTE_DENOMINATION', '0.1,1,10');
+    const kv = fakeKv();
+    mockGetStore.mockReturnValue({ ...kv, get: vi.fn(async (key: string) => (key.startsWith('p01:note:claim-minted:') ? 'payment:SIG|d=10' : null)) });
+    const res = await POST(req(goodBody({ denomination: 10 })));
+    const body = await res.json();
+    expect(body.error ?? '').not.toMatch(/this claim buys|this deployment issues/);
+    // the plain leaf list belongs to the default pool (0.1): the 10 SOL pool has no stock configured here
+    expect(res.status).toBe(503);
+  });
+
   it('429s an IP over its hourly allowance', async () => {
     mockRateLimitExceeded.mockResolvedValue(true);
     const res = await POST(req(goodBody()));
@@ -895,6 +930,8 @@ describe('READY-1: whether a note is issuable now, sampled once per 10-minute bu
       'advisories',
       'configured',
       'denomination',
+      // the served pools (founder 2026-10-04 point 3): configuration, not a clock
+      'denominations',
       'inventorySize',
       'issuableNow',
       'note',

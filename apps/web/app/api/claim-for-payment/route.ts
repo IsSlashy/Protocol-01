@@ -15,12 +15,14 @@ import {
   relayReturnOwner,
 } from '@/lib/privacy/claimChallenge';
 import { activeTreasurySeed } from '@/lib/privacy/treasurySeeds';
+import { inventoryDenominations, mintedDenominationSuffix, pickInventoryDenomination } from '@/lib/privacy/treasuryDenominations';
 import {
   UNSHIELD_FEE_BPS,
   UNSHIELD_V4_DISCRIMINATOR,
   UNSHIELD_V4_RELAYED_DISCRIMINATOR,
   ZK_SHIELDED_PROGRAM_ID,
   fetchPoolCommitments,
+  getPoolsForTokenV3,
   type OnChainCommitment,
 } from '@/lib/privacy/pool/denominatedPool';
 import {
@@ -103,11 +105,12 @@ export type PaymentKind = 'transfer' | 'pool-withdrawal';
  * out of pocket with nothing. Underpayment is refused WITHOUT consuming the
  * payment, so they can top up and present the new transaction.
  */
-function priceLamports(): number {
+function priceLamports(denomination: number = inventoryDenominations(1)[0]): number {
+  // P01_NOTE_PRICE_LAMPORTS prices the default pool only; every other served pool (0.1, 1 and 10 SOL since
+  // founder 2026-10-04 point 3) is priced at its own denomination.
   const raw = Number(process.env.P01_NOTE_PRICE_LAMPORTS ?? '');
-  if (Number.isInteger(raw) && raw > 0) return raw;
-  const denom = Number(process.env.P01_TREASURY_NOTE_DENOMINATION ?? '1');
-  return Math.round((Number.isFinite(denom) && denom > 0 ? denom : 1) * 1e9);
+  if (Number.isInteger(raw) && raw > 0 && denomination === inventoryDenominations(1)[0]) return raw;
+  return Math.round(denomination * 1e9);
 }
 
 /**
@@ -334,6 +337,14 @@ export async function POST(request: NextRequest) {
   const proof = typeof body.proof === 'string' ? body.proof.trim() : '';
   if (!signature) return bad(400, 'signature is required: the transaction that paid the till');
   if (!proof) return bad(400, 'proof is required: sign the challenge with the paying wallet');
+  // The pool the claim buys a note of: a served denomination, the default one when none is named.
+  const denomination = pickInventoryDenomination((body as { denomination?: unknown }).denomination, 1);
+  if (denomination === null) {
+    return bad(400, `this deployment sells ${inventoryDenominations(1).join(', ')} SOL notes`, {
+      denominations: inventoryDenominations(1),
+    });
+  }
+  let claimDenomination = denomination;
 
   const connection = new Connection(
     process.env.P01_FUNDER_RPC ?? 'https://api.devnet.solana.com',
@@ -449,7 +460,7 @@ export async function POST(request: NextRequest) {
     }
   }
 
-  const price = priceLamports();
+  const price = priceLamports(denomination);
   const floor = kind === 'pool-withdrawal' ? withdrawalFloorLamports(price) : price;
   if (received < floor) {
     return bad(402, 'that transaction paid the till less than a note costs', {
@@ -526,6 +537,11 @@ export async function POST(request: NextRequest) {
   if (!earnedCode) {
     const relayed = await relayedContribution(kv, connection, signature, body);
     if (relayed instanceof NextResponse) return relayed;
+    // A relayed contribution buys a note of the pool it was deposited in, whatever the request named.
+    if (relayed) {
+      const ofPool = getPoolsForTokenV3('SOL').find((p) => p.poolPDA.toBase58() === relayed.poolKey);
+      if (ofPool) claimDenomination = ofPool.denomination;
+    }
   }
 
   // One payment, one claim, and the SAME claim on a retry.
@@ -560,7 +576,7 @@ export async function POST(request: NextRequest) {
           // a liability to be timed out.
           // Written as the literal key, not through `mintedKey`: the writer scan
           // in `issue-note.node.test.ts` reads the shape off this very line.
-          await kv.set(`p01:note:claim-minted:${claimCode}`, `payment:${signature}`);
+          await kv.set(`p01:note:claim-minted:${claimCode}`, `payment:${signature}${mintedDenominationSuffix(claimDenomination, 1)}`);
           await kv.set(notePaidCodeKey(signature), claimCode);
         } catch {
           for (const k of [mintedKey, notePaidCodeKey(signature), paidKey]) {
@@ -677,7 +693,7 @@ async function relayedContribution(
       hint: 'contribution: { token, leafIndex } from the reservation this payment funded.',
     });
   }
-  const pool = resolveContributionPool(contribution.token);
+  const pool = resolveContributionPool(contribution.token, contribution.denomination);
   if (!pool) return bad(503, `no ${contribution.token} pool is configured for contributions`);
   const poolKey = pool.poolPDA.toBase58();
   const expected = contributionBinding(poolKey, contribution.leafIndex);

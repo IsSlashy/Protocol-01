@@ -1,0 +1,204 @@
+/**
+ * The client core (createStyxWallet of @protocol-01/pool-core) as the classic screens call it (lib/pay-v2/core.ts
+ * StyxWalletView and WalletSetupView). What this layer adds, and nothing else:
+ * - create or unlock at the first send, with the backup medium chosen in the dialog (M19: the vault is written to it
+ *   before anything irreversible; without it every irreversible step is refused by the core);
+ * - a held v1 note pays through migrate_v1 into v2 first, on the click, never before it: prepare() does not prove a
+ *   plan that needs a move, send() moves the notes, then waits for the moved notes to mature and sends through the
+ *   same guarded schedule as a scheduled send (lib/pay-v2/scheduled.ts);
+ * - the static Styx address made once and kept (its blind is backed up by the core before the text exists);
+ * - the take-back of unclaimed link payments (core claimRefunds / refundClaim).
+ */
+import type { PoolParams, StyxWallet } from "@protocol-01/pool-core";
+import type {
+  BalanceView, ClaimRefundView, ClaimSignerView, DepositSigner, PaymentPlan, Payee, PoolParamsView, PreparedPayment,
+  SendResult, StyxWalletView, WalletSetupView,
+} from "@/lib/pay-v2/core";
+import { scheduleSend } from "@/lib/pay-v2/scheduled";
+import type { ChosenMedium, MediumTarget } from "./backupMedia";
+import type { RawStore } from "./idbStore";
+
+const ADDRESS_KEY = "v2:static-address";
+const SCHEDULE_KEY = "v2:scheduled-send";
+const MS_KEY = "wallet:ms";
+
+export interface SavedSchedule {
+  to: Payee;
+  amountLamports: string;
+}
+
+export interface LiveWallet {
+  view(): StyxWalletView & LiveExtras;
+  setup: WalletSetupView;
+  /** true once created or unlocked with a backup medium in place */
+  ready(): boolean;
+  /** pull the completed windows from the mirror (the core verifies them); events wake the screens */
+  sync(): Promise<void>;
+}
+
+export interface LiveExtras {
+  /** a scheduled send survives a reload (founder point 22): saved at its start, cleared when it ends */
+  scheduleStore: { load(): Promise<SavedSchedule | null>; save(s: SavedSchedule): Promise<void>; clear(): Promise<void> };
+}
+
+export async function liveWallet(o: {
+  core: StyxWallet;
+  /** the pool parameters read from the chain before any unlock (the screens' limits) */
+  chainParams: PoolParams | null;
+  medium: ChosenMedium;
+  store: RawStore;
+}): Promise<LiveWallet> {
+  const { core, medium, store } = o;
+  let open = false;
+  let hasMs = !!(await store.get(MS_KEY));
+  let chosen = !!(await store.getAny("v2:backup-target"));
+  let address: string | null = ((await store.getAny(ADDRESS_KEY)) as string | undefined) ?? null;
+  const local = new Set<(e: { kind: string }) => void>();
+  const ping = (kind: string) => {
+    for (const l of local) l({ kind });
+  };
+  const moving = new WeakSet<PreparedPayment>();
+
+  async function afterOpen() {
+    open = true;
+    hasMs = true;
+    chosen = true;
+    ping("walletReady");
+    try {
+      await core.sync();
+    } catch {
+      /* the next periodic sync retries */
+    }
+    if (!address) {
+      try {
+        address = (await core.staticAddress()).text;
+        await store.putAny(ADDRESS_KEY, address);
+      } catch {
+        address = null;
+      }
+    }
+    ping("walletReady");
+  }
+
+  function params(): PoolParams | null {
+    try {
+      return core.poolParams();
+    } catch {
+      return o.chainParams;
+    }
+  }
+
+  const setup: WalletSetupView = {
+    state: () => (open && medium.target() ? "ready" : hasMs && chosen ? "locked" : "none"),
+    media: () => medium.offers().map((m) => ({ id: m.id, kind: "local" as const, label: m.label })),
+    async create({ mode }) {
+      const made = await core.create({ mode });
+      hasMs = true;
+      return { words: made.words };
+    },
+    async writeBackup(mediumId) {
+      await medium.choose(mediumId as MediumTarget);
+      // the whole vault to the chosen medium now (rejects when the write fails), then read it back
+      await core.vault().writePending([]);
+      await core.vault().restoreTest();
+      await afterOpen();
+    },
+    async unlock() {
+      await core.unlock();
+      if (!(await medium.resume())) throw new Error("the backup medium is not available");
+      await afterOpen();
+    },
+  };
+
+  const scheduleStore: LiveExtras["scheduleStore"] = {
+    async load() {
+      const raw = (await store.getAny(SCHEDULE_KEY)) as string | undefined;
+      return raw ? (JSON.parse(raw) as SavedSchedule) : null;
+    },
+    save: (s) => store.putAny(SCHEDULE_KEY, JSON.stringify(s)),
+    clear: () => store.delete(SCHEDULE_KEY),
+  };
+
+  function view(): StyxWalletView & LiveExtras {
+    const v: StyxWalletView & LiveExtras = {
+      scheduleStore,
+      balance(): BalanceView {
+        if (!open) throw new Error("locked");
+        return core.balance() as BalanceView;
+      },
+      poolParams(): PoolParamsView {
+        const p = params();
+        if (!p) throw new Error("no pool parameters yet");
+        return { F: p.F, V_min: p.V_min, V_exit: p.V_exit, C_note: p.C_note, doors: p.doors };
+      },
+      planPayment(x) {
+        return core.planPayment(x as Parameters<StyxWallet["planPayment"]>[0]) as unknown as PaymentPlan;
+      },
+      async prepare(plan) {
+        if (plan.route.migration) {
+          // a move into v2 happens on the click (send), never on the paste
+          const pp: PreparedPayment = { plan, proofStartedAt: 0, cancel() {} };
+          moving.add(pp);
+          return pp;
+        }
+        return (await core.prepare(plan as unknown as Parameters<StyxWallet["prepare"]>[0])) as unknown as PreparedPayment;
+      },
+      async send(pp, opt) {
+        if (!moving.has(pp)) return (await core.send(pp as unknown as Parameters<StyxWallet["send"]>[0], opt)) as SendResult;
+        const m = pp.plan.route.migration as { v1NoteId: string; v1NoteIds?: string[] };
+        for (const id of m.v1NoteIds ?? [m.v1NoteId]) await core.migrate(id, { residualShown: true });
+        await scheduleStore.save({ to: pp.plan.to, amountLamports: pp.plan.amount.toString() });
+        return await new Promise<SendResult>((ok, fail) => {
+          const run = scheduleSend({
+            wallet: v, signer: NO_DEPOSIT, to: pp.plan.to, amountLamports: pp.plan.amount, pieces: [],
+            onState: (s) => {
+              if (s.phase === "sent") ok({ planId: "moved", attempts: 1, slot: s.slot, claimLink: s.claimLink });
+              if (s.phase === "failed") fail(s.error);
+              if (s.phase === "cancelled") fail(Object.assign(new Error("cancelled"), { code: "cancelled" }));
+            },
+          });
+          void run.done.finally(() => void scheduleStore.clear());
+        });
+      },
+      createRequest: (x) => core.createRequest(x),
+      deposit: (door: bigint, signer: DepositSigner) => core.deposit(door, signer),
+      depositMany: (doors: bigint[], signer: DepositSigner) => core.depositMany(doors, signer),
+      planPaymentTopUp: (x: { amountLamports: bigint }) => core.planPaymentTopUp(x),
+      on(listener) {
+        local.add(listener);
+        const off = core.on(listener);
+        return () => {
+          local.delete(listener);
+          off();
+        };
+      },
+      route: () => ({ oblivious: core.route().oblivious, notice: core.route().notice }),
+      address: () => (open ? address ?? "" : ""),
+      claim: (link: string, signer: ClaimSignerView) => core.claim(link, signer) as Promise<SendResult>,
+      claimRefunds(): ClaimRefundView[] {
+        if (!open) return [];
+        return core.claimRefunds().map((c) => ({ id: c.id, lamports: c.lamports, tExp: c.tExp, wallet: c.wallet, claimed: c.claimed || c.refunded }));
+      },
+      refundClaim: (id: string) => core.refundClaim(id) as Promise<SendResult>,
+    };
+    return v;
+  }
+
+  return {
+    view,
+    setup,
+    ready: () => open,
+    async sync() {
+      if (!open) return;
+      await core.sync();
+    },
+  };
+}
+
+/** A scheduled send that only waits (pieces []) never deposits: its signer is never called. */
+const NO_DEPOSIT: DepositSigner = {
+  address: "",
+  sendDeposit: async () => {
+    throw new Error("no deposit in a resumed or moved send");
+  },
+};
