@@ -879,6 +879,13 @@ export default function PayApp() {
           token={poolToken}
           onSendBusy={onSendBusy}
           onToolsBusy={onPoolBusy}
+          claimSigner={
+            p01Keypair
+              ? { publicKey: solPub.toBase58(), signMessage: async (m: Uint8Array) => nacl.sign.detached(m, p01Keypair.secretKey) }
+              : signMessage
+                ? { publicKey: solPub.toBase58(), signMessage }
+                : null
+          }
           walletButton={
             <button onClick={reset} className="styx-app-wallet" title={solLabel}>
               <Power className="h-3.5 w-3.5" aria-hidden="true" /> {solLabel}

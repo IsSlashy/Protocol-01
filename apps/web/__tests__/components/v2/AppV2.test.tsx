@@ -290,3 +290,17 @@ describe('/app v2: send by link, copy the Styx address (founder 2026-10-04)', ()
     expect(en.v2.send.byLink).toBe('Send by link');
   });
 });
+
+describe('/app v2: a claim link opened as /app#claim=...', () => {
+  it('lands on Receive with the link in the claim spot, and drops the fragment from the address bar', () => {
+    const b = new Uint8Array(273);
+    b[0] = 1;
+    new DataView(b.buffer).setBigUint64(1, 400_000_000n, true);
+    const link = `styx-claim:${Buffer.from(b).toString('base64url')}`;
+    window.history.replaceState(null, '', `/app#claim=${encodeURIComponent(link)}`);
+    renderApp({ wallet: fakeWallet(), depositSigner: null });
+    expect(document.querySelector('.styx-app-tab[data-active="true"]')!.textContent).toBe(a.tabReceive);
+    expect((screen.getByLabelText(en.v2.claim.label) as HTMLInputElement).value).toBe(link);
+    expect(window.location.hash).toBe('');
+  });
+});

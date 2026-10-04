@@ -118,6 +118,31 @@ export interface StyxWalletView {
    * addresses as not built yet; absent, the tab offers the payment request alone.
    */
   address?(): string;
+  /** The core's wallet.claim(linkText, signer): the payee claims a link payment into their private balance. */
+  claim?(link: string, signer: ClaimSignerView): Promise<SendResult>;
+  /**
+   * The link payments this wallet made that it can take back (the vault's 'claim-refund' openings, backed up at the
+   * handoff), and the take-back itself around the core's buildClaimRefund. Neither is a wallet-level call in the core
+   * yet (wp9core-api.md CLAIMS); the integration wires them, and the screen says so while they are absent.
+   */
+  claimRefunds?(): ClaimRefundView[];
+  refundClaim?(id: string): Promise<SendResult>;
+}
+
+/** The payee's Solana key signing the claim's statement digest (core ClaimSigner). */
+export interface ClaimSignerView {
+  publicKey: string;
+  signMessage(message: Uint8Array): Promise<Uint8Array>;
+}
+
+export interface ClaimRefundView {
+  id: string;
+  lamports: bigint;
+  /** the last slot the payee can claim in; the payer takes it back after it */
+  tExp: bigint;
+  /** the Solana wallet the link is bound to (base58) */
+  wallet: string;
+  claimed: boolean;
 }
 
 /** wallet.route() of the core (founder point 9): oblivious = the private route (OHTTP) is configured for submissions. */
