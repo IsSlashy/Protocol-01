@@ -3,7 +3,7 @@
  * Landings are learned from one continuous subscription to the program's logs,
  * matched locally (SD 9 "Sync"): no per-note or per-address query.
  */
-import { readU64le } from '../felt.js';
+import { readU64le } from '../felt';
 
 export type PoolLog =
   | { kind: 'deposit'; seq: bigint; door: bigint; x: Uint8Array; leaf: Uint8Array; tree: number; idx: number; migrated?: boolean }

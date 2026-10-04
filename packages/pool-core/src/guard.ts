@@ -15,7 +15,7 @@
  * (flooding by many wallets inflates it); it counts distinct funding addresses,
  * never notes. Pure: no I/O.
  */
-import { GUARD_THRESHOLD, GUARD_WINDOW_SECONDS, type PoolParams } from './constants.js';
+import { GUARD_THRESHOLD, GUARD_WINDOW_SECONDS, type PoolParams } from './constants';
 
 export interface PoolDeposit {
   address: string;

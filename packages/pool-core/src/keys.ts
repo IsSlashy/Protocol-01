@@ -7,8 +7,8 @@ import { generateMnemonic, mnemonicToEntropy, entropyToMnemonic, validateMnemoni
 import { wordlist } from '@scure/bip39/wordlists/english';
 import { hkdf } from '@noble/hashes/hkdf.js';
 import { sha256 } from '@noble/hashes/sha2.js';
-import { concat, feltsFrom, feltsToBytes, u32le, u64le, utf8 } from './felt.js';
-import { randomBytes, type Csprng } from './rng.js';
+import { concat, feltsFrom, feltsToBytes, u32le, u64le, utf8 } from './felt';
+import { randomBytes, type Csprng } from './rng';
 
 export type WalletMode = 'everlasting' | 'recoverable';
 

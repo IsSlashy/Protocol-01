@@ -2,10 +2,10 @@
  * The relayer's pre-upload checks (SD 8, items 1 to 6), pure: nothing is leased
  * or uploaded unless every check passes (M18).
  */
-import { toHex } from '../felt.js';
-import { F } from '../constants.js';
-import { computeExt, decodeStatement, type Statement } from '../vjs.js';
-import type { Submission } from './submission.js';
+import { toHex } from '../felt';
+import { F } from '../constants';
+import { computeExt, decodeStatement, type Statement } from '../vjs';
+import type { Submission } from './submission';
 
 export interface RelayerPoolView {
   era: bigint;

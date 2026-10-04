@@ -2,10 +2,10 @@
  * Notes, leaves, nullifiers (SPEC-DELTA 4.2, 4.4) and one-time requests (4.3).
  */
 import { sha256 } from '@noble/hashes/sha2.js';
-import { concat, limbsCanonical, readU64le, u64le, utf8 } from './felt.js';
-import type { NoteHashes } from './hashes.js';
-import { randomBytes, randomCanonicalLimbs, randomFelts, type Csprng } from './rng.js';
-import { feltsToBytes } from './felt.js';
+import { concat, limbsCanonical, readU64le, u64le, utf8 } from './felt';
+import type { NoteHashes } from './hashes';
+import { randomBytes, randomCanonicalLimbs, randomFelts, type Csprng } from './rng';
+import { feltsToBytes } from './felt';
 
 export const ZERO32 = new Uint8Array(32);
 export const ZERO64 = new Uint8Array(64);

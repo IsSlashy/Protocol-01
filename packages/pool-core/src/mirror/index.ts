@@ -5,7 +5,7 @@
  * per-commitment, per-nullifier or per-tag query exists. Landings reach the
  * wallet through one continuous program-logs stream, the same for every wallet.
  */
-import { concat, u32le } from '../felt.js';
+import { concat, u32le } from '../felt';
 
 /** [E] window size: one completed epoch's pool events, padded */
 export const WINDOW_BYTES = 1 << 18;

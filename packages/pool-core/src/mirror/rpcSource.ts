@@ -11,10 +11,10 @@
  */
 import { createHash } from 'node:crypto';
 import { PublicKey } from '@solana/web3.js';
-import { CHUNKS, LAST_CHUNK_BYTES, RECORD_BYTES } from '../constants.js';
-import { encodeTxMeta } from '../sync.js';
-import { VERIFIER_V2, ZK_SHIELDED } from '../chain/ix.js';
-import type { EpochSource } from './index.js';
+import { CHUNKS, LAST_CHUNK_BYTES, RECORD_BYTES } from '../constants';
+import { encodeTxMeta } from '../sync';
+import { VERIFIER_V2, ZK_SHIELDED } from '../chain/ix';
+import type { EpochSource } from './index';
 
 export interface RawTx {
   slot: number;

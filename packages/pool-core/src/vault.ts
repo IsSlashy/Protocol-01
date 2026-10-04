@@ -9,11 +9,11 @@
 import { xchacha20poly1305 } from '@noble/ciphers/chacha.js';
 import { hkdf } from '@noble/hashes/hkdf.js';
 import { sha256 } from '@noble/hashes/sha2.js';
-import { concat, utf8 } from './felt.js';
-import { randomBytes, type Csprng } from './rng.js';
+import { concat, utf8 } from './felt';
+import { randomBytes, type Csprng } from './rng';
 import {
   BACKUP_BLOCK_LAMPORTS, BACKUP_WARN_LAMPORTS, BACKUP_WARN_SECONDS,
-} from './constants.js';
+} from './constants';
 
 export interface KeyValueStore {
   get(key: string): Promise<Uint8Array | undefined>;
