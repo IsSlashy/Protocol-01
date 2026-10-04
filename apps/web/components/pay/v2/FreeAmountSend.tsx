@@ -11,6 +11,7 @@ import { errorKey } from "@/lib/pay-v2/errors";
 import { depositPieces, missingFor, scheduleSend, type Scheduled, type ScheduleState } from "@/lib/pay-v2/scheduled";
 import { AmountField, formatWait, INPUT, LABEL, PRIMARY, WARN } from "./parts";
 import SetupDialog from "./SetupDialog";
+import { claimShareMessage, claimShareUrl } from "@/lib/pay-v2/claimLink";
 
 /**
  * The classic send with the v2 switch on (founder 2026-10-04, points 4 and 7): one free amount field where the note
@@ -43,6 +44,7 @@ export default function FreeAmountSend({ onBusyChange }: { onBusyChange?: (busy:
   const [toText, setToText] = useState("");
   const [asLink, setAsLink] = useState(false);
   const [copied, setCopied] = useState(false);
+  const [shared, setShared] = useState(false);
   const [discreetChosen, setDiscreetChosen] = useState(false);
   const [prepared, setPrepared] = useState<PreparedPayment | null>(null);
   const [proving, setProving] = useState(false);
@@ -191,15 +193,51 @@ export default function FreeAmountSend({ onBusyChange }: { onBusyChange?: (busy:
         {sent.claimLink && (
           <div className="space-y-2 border-t border-p01-border pt-3" data-testid="v2-claim-link">
             <p className="text-xs uppercase tracking-wider text-p01-text-muted">{t("v2.send.linkTitle")}</p>
-            <p className="break-all font-mono text-xs text-p01-text">{sent.claimLink}</p>
-            <button
-              type="button"
-              className="btn-secondary px-3 py-1 text-xs"
-              onClick={() => void navigator.clipboard?.writeText(sent.claimLink!).then(() => setCopied(true))}
-            >
-              {copied ? t("v2.app.copied") : t("v2.app.copy")}
-            </button>
-            <p className={WARN}>{t("v2.send.linkWarn")}</p>
+            {(() => {
+              // The /claim URL with the payment after the "#": what the payee opens, and all a crawler ever sees is
+              // /claim. The share message names no amount.
+              const url = claimShareUrl(sent.claimLink!, window.location.origin);
+              const message = claimShareMessage(t("v2.send.shareMessage"), url);
+              const share = async () => {
+                if (typeof navigator.share === "function") {
+                  try {
+                    await navigator.share({ text: message });
+                  } catch {
+                    // Dismissed by the user: nothing to do.
+                  }
+                  return;
+                }
+                await navigator.clipboard?.writeText(message);
+                setShared(true);
+              };
+              return (
+                <>
+                  <p className="break-all font-mono text-xs text-p01-text" data-testid="v2-claim-url">
+                    {url}
+                  </p>
+                  <div className="flex flex-wrap gap-2">
+                    <button
+                      type="button"
+                      className="btn-secondary px-3 py-1 text-xs"
+                      onClick={() => void navigator.clipboard?.writeText(url).then(() => setCopied(true))}
+                    >
+                      {copied ? t("v2.app.copied") : t("v2.app.copy")}
+                    </button>
+                    <button type="button" className="btn-secondary px-3 py-1 text-xs" onClick={() => void share()}>
+                      {t("v2.send.share")}
+                    </button>
+                  </div>
+                  {shared && <p className="text-xs text-p01-text-muted">{t("v2.send.shareCopied")}</p>}
+                  <p className={WARN}>{t("v2.send.linkWarn")}</p>
+                  <details className="text-xs text-p01-text-muted">
+                    <summary className="cursor-pointer">{t("v2.send.rawLink")}</summary>
+                    <p className="mt-1 break-all font-mono text-p01-text" data-testid="v2-claim-raw">
+                      {sent.claimLink}
+                    </p>
+                  </details>
+                </>
+              );
+            })()}
           </div>
         )}
         <button
@@ -210,6 +248,7 @@ export default function FreeAmountSend({ onBusyChange }: { onBusyChange?: (busy:
             setSent(null);
             setSchedule(null);
             setCopied(false);
+            setShared(false);
             setAmountText("");
             setToText("");
           }}
