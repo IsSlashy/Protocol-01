@@ -1,0 +1,31 @@
+[package]
+name = "p2-sbf-probe"
+version = "0.1.0"
+edition = "2021"
+license-file = "../../../../LICENSE"
+publish = false
+description = "Throwaway SBF program that prices one Poseidon2 permutation (p01-poseidon2, width 12) and the hashes the value pool runs on chain. Driven by tests/poseidon2_sbf_cu.rs. Never deployed."
+
+# Its own workspace root, like p01_stark_verifier/tests/cu_microbench_probe: built
+# with cargo-build-sbf only, never deployed, and its one dependency is the v2
+# Poseidon2 crate by path, so it never touches the root lockfile.
+[workspace]
+
+[lib]
+crate-type = ["cdylib", "lib"]
+name = "p2_sbf_probe"
+
+[dependencies]
+p01-poseidon2 = { path = "../../../../v2/poseidon2" }
+
+# Mirrors the root workspace's release profile: overflow checks change the
+# emitted multiply, so the probe prices the same code the pool runs.
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+overflow-checks = true
+
+[profile.release.build-override]
+opt-level = 3
+codegen-units = 1
