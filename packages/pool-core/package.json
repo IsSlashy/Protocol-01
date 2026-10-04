@@ -38,7 +38,8 @@
   ],
   "scripts": {
     "typecheck": "tsc --noEmit",
-    "test": "vitest run && vitest run -c vitest.timing.config.ts"
+    "test": "vitest run && vitest run -c vitest.timing.config.ts",
+    "test:litesvm": "vitest run -c vitest.litesvm.config.ts"
   },
   "dependencies": {
     "@hpke/core": "1.9.0",

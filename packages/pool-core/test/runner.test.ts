@@ -1,6 +1,6 @@
 /** Chain runner: fan-out over endpoints (lever 1), stage order, one signer, WebSocket-style confirmations. */
 import { describe, expect, it } from 'vitest';
-import { AddressLookupTableAccount, Keypair, type TransactionInstruction } from '@solana/web3.js';
+import { AddressLookupTableAccount, Keypair, SystemProgram, type TransactionInstruction } from '@solana/web3.js';
 import { createChainRunner, type RpcLike } from '../src/relayer/runner.js';
 import { NfModel } from '../src/chain/nft.js';
 import { CHUNKS, FRAGMENTS, PROOF_BYTES_V48, RECORD_BYTES } from '../src/constants.js';
@@ -111,3 +111,35 @@ describe('chain runner', () => {
   });
 });
 
+
+describe('chain runner: opening the next tree (SD 8 check 5)', () => {
+  it('with openNextTree the relayer creates the next nullifier tree and sends vp_open_tree(g + 1) before tx A; without it, nothing extra', async () => {
+    const run = async (open: boolean) => {
+      const log: Sent[] = [];
+      const clock = { t: 0 };
+      const signer = Keypair.generate();
+      const runner = createChainRunner({
+        rpcs: ['a', 'b'].map((n) => fakeRpc(n, clock)), signer, bufferRentLamports: 1, digest: () => new Uint8Array(32), rowOf: async () => 3n,
+        nfModel: async () => new NfModel(), nftRentLamports: 1_560_000_000,
+        pa: async () => ({ era: 0n, queue: Keypair.generate().publicKey, cptable: Keypair.generate().publicKey, nfTree: () => Keypair.generate().publicKey, currentTree: 4 }),
+        onSend: (name, ixs, bytes) => log.push({ name, ixs, bytes, at: clock.t }),
+      });
+      const statement = randomCanonicalLimbs(platformCsprng, 40);
+      statement.fill(0, 21 * 8, 22 * 8); statement.fill(0, 28 * 8, 33 * 8);
+      const sub: Submission = { mode: 'immediate', kind: 'real', statement, proof: randomBytes(platformCsprng, PROOF_BYTES_V48), records: [new Uint8Array(RECORD_BYTES), new Uint8Array(RECORD_BYTES)], recipient: new Uint8Array(32) };
+      await runner.runFlow(sub, { openNextTree: open, endpoints: [] });
+      return log;
+    };
+    const plain = await run(false);
+    const opened = await run(true);
+    expect(opened.length).toBe(plain.length + 2);
+    const create = opened[0].ixs.find((ix) => ix.programId.equals(SystemProgram.programId))!;
+    expect(create).toBeDefined();
+    expect(create.data.readUInt32LE(0)).toBe(0); // CreateAccount
+    expect(create.data.readBigUInt64LE(12)).toBe(224_144n); // space of a nullifier tree
+    const open = opened[1].ixs.find((ix) => ix.programId.equals(ZK_SHIELDED))!;
+    expect(Buffer.from(open.data.subarray(0, 8))).toEqual(Buffer.from(disc('vp_open_tree')));
+    expect(open.data.readUInt32LE(16)).toBe(5); // g = current tree + 1
+    expect(open.keys[3].pubkey.equals(create.keys[1].pubkey)).toBe(true);
+  });
+});

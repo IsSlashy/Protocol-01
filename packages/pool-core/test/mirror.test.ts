@@ -11,7 +11,7 @@ import { concat, u32le } from '../src/felt.js';
 import { parseConfig, queueFree, treeRoom, TREE_CAPACITY } from '../src/relayer/chainView.js';
 import { u64le } from '../src/felt.js';
 import { platformCsprng, randomBytes } from '../src/rng.js';
-import { RECORD_BYTES } from '../src/constants.js';
+import { CHUNKS, LAST_CHUNK_BYTES, RECORD_BYTES } from '../src/constants.js';
 import { h, w } from './fixture.js';
 import { SimPool } from './simpool.js';
 
@@ -122,5 +122,36 @@ describe('wallet replica against a tampered or reordered mirror (X30, X31)', () 
     expect(() => rep.apply(encodeWindow(0n, []))).toThrow(/out of order/);
     rep.apply(encodeWindow(1n, []));
     expect(rep.nextEpoch).toBe(2n);
+  });
+});
+
+describe('mirror: records of a VJS landed by another submitter (chunk reader)', () => {
+  const rb = (n: number) => randomBytes(platformCsprng, n);
+  const ascii = (t: string) => new TextEncoder().encode(t);
+  it('a VJS whose records are not in our store gets them from the last write_chunk on its buffer, checked against the landed hash', async () => {
+    const recs: [Uint8Array, Uint8Array] = [rb(RECORD_BYTES), rb(RECORD_BYTES)];
+    const log = concat(ascii('P1V2VJS'), u32le(0), rb(32), rb(32), rb(32), rb(32), u32le(0), u32le(0), u32le(1), u64le(0n), u64le(1n), sha256(concat(recs[0], recs[1])), u64le(0n));
+    const keys = Array.from({ length: 20 }, () => Keypair.generate().publicKey.toBase58());
+    const buffer = keys[15];
+    const last = concat(rb(LAST_CHUNK_BYTES - 2 * RECORD_BYTES), recs[0], recs[1]);
+    const wc = (c: number, data: Uint8Array) => concat(Uint8Array.of(c), u32le(data.length), data);
+    // a last chunk whose records do not hash to the landed value is skipped
+    const onBuffer = [wc(CHUNKS - 2, rb(3_840)), wc(CHUNKS - 1, rb(LAST_CHUNK_BYTES)), wc(CHUNKS - 1, last)];
+    const asked: string[] = [];
+    const tx: RawTx = { slot: 10_005, blockTime: 1_800_000_005, err: null, logMessages: [`Program data: ${b64(log)}`], accountKeys: keys, vjsAccounts: keys.map((_, i) => i), preBalances: keys.map(() => 0), postBalances: keys.map(() => 0) };
+    const rpc: MirrorRpc = {
+      finalizedSlot: async () => 10_000 + 750 + 10,
+      signatures: async (_p, o) => (o.before ? [] : [{ signature: 'pool', slot: 10_005, err: null }]),
+      transaction: async (s) => (s === 'pool' ? tx : null),
+      chunkData: async (b, before) => { asked.push(`${b}<${before}`); return b === buffer && before === 'pool' ? onBuffer : []; },
+    };
+    const store = memoryRecordStore();
+    const out = await rpcEpochSource(rpc, { epochSlots: 750, firstSlot: 10_000, records: store }).events(0n);
+    const meta = decodeTxMeta(out[0])!;
+    expect(asked).toEqual([`${buffer}<pool`]);
+    expect(meta.records[0]).toEqual(recs[0]);
+    expect(meta.records[1]).toEqual(recs[1]);
+    // the replica accepts the window (records match the landed hash)
+    expect(() => new PoolReplica(h).apply(encodeWindow(0n, out))).not.toThrow();
   });
 });

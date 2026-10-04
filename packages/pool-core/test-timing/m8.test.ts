@@ -9,6 +9,10 @@ import { buildAttempt, encodeStatement, planVjs } from '../src/vjs.js';
 import { DEFAULT_POOL_PARAMS as P, PROFILE_V48, PROOF_BYTES_V48 } from '../src/constants.js';
 import { builder, makeRequest, makeTree, makeWallet, rootCtx, w } from '../test/fixture.js';
 
+/** Hand the event loop back between proofs: vitest's worker RPC (onTaskUpdate) times out
+ *  when one test blocks the loop for the whole run (gate r1: 52 to 118 s). */
+const yieldLoop = () => new Promise<void>((r) => setTimeout(r, 0));
+
 describe('M8 proving time by amount (real proofs, alone on the machine)', () => {
   it('the medians of an exit at V_exit, an exit of 0.9 SOL and a request of 0.37 SOL stay within 1.3x', async () => {
     const wal = makeWallet();
@@ -24,9 +28,11 @@ describe('M8 proving time by amount (real proofs, alone on the machine)', () => 
     const times: Record<string, number[]> = { small: [], large: [], request: [] };
     // one warm-up proof, not counted
     { const at = await buildAttempt(ctx, plans.small, rootCtx(tree)); w.vjs_prove(at.witness, encodeStatement(at.statement), ctx.deployment, ctx.submitter, PROFILE_V48); }
+    await yieldLoop();
     for (let rep = 0; rep < ROUNDS; rep++) {
       const order = rep % 2 === 0 ? Object.keys(plans) : Object.keys(plans).reverse();
       for (const k of order) {
+        await yieldLoop();
         const at = await buildAttempt(ctx, plans[k as keyof typeof plans], rootCtx(tree));
         const pub = encodeStatement(at.statement);
         const t0 = performance.now();
