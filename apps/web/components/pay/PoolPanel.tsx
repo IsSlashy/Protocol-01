@@ -347,6 +347,9 @@ export default function PoolPanel({
   >(null);
   const [recovering, setRecovering] = useState(false);
   const [recovered, setRecovered] = useState<string | null>(null);
+  /** v2 Advanced (`tools`): "Find my funds" is running, and has run at least once (its summary shows). */
+  const [finding, setFinding] = useState(false);
+  const [found, setFound] = useState(false);
   /**
    * What this deposit is for, asked before it happens.
    *
@@ -1941,31 +1944,40 @@ export default function PoolPanel({
   );
 
   if (tools) {
-    const toolBusy = recovering || shielding || !!busyNote;
-    const payoutBusy = !!sweeping || !!busyNote;
+    // "Find my funds" (founder 2026-10-04): the recover check and the payout check, each in its every-note form,
+    // which covers the default one (every note's key read, spent and unspent payouts), so one press runs all four.
+    const findFunds = async () => {
+      setFinding(true);
+      setFound(false);
+      try {
+        await handleRecover(true);
+        await handleShowPayouts(true);
+      } finally {
+        setFinding(false);
+        setFound(true);
+      }
+    };
+    const blocked = finding || recovering || shielding || !!busyNote || !!sweeping;
     return (
       <div className="styx-tool-list" data-tools="old-notes">
         <div className="styx-tool-row">
           <div className="min-w-0">
-            <p className="styx-tool-title">{t("v2.advanced.recoverTitle")}</p>
-            {recovered ? (
-              <p className="styx-tool-note text-p01-cyan">{recovered}</p>
-            ) : recovering && step ? (
-              <p className="styx-tool-note">{step}</p>
+            <p className="styx-tool-title">{t("v2.advanced.findTitle")}</p>
+            <p className="styx-tool-note">{t("v2.advanced.findNote")}</p>
+            {finding && step ? <p className="styx-tool-note">{step}</p> : null}
+            {found && !finding ? (
+              <p className="styx-tool-note text-p01-cyan" data-testid="v2-find-summary">
+                {recovered ? `${recovered} ` : ""}
+                {payouts.length > 0
+                  ? t("v2.advanced.foundPayouts").replace("{count}", String(payouts.length))
+                  : sweepError
+                    ? ""
+                    : t("v2.advanced.noPayouts")}
+              </p>
             ) : null}
           </div>
-          {/* Arrows, never `onClick={handleRecover}`: the event would arrive as `everyNote`. */}
-          <button type="button" className="styx-tool-btn" onClick={() => void handleRecover(false)} disabled={toolBusy}>
-            {recovering ? t("v2.advanced.working") : t("v2.advanced.recover")}
-          </button>
-        </div>
-        <div className="styx-tool-row">
-          <div className="min-w-0">
-            <p className="styx-tool-title">{t("v2.advanced.checkAllTitle")}</p>
-            <p className="styx-tool-note">{t("v2.advanced.checkAllNote")}</p>
-          </div>
-          <button type="button" className="styx-tool-btn" onClick={() => void handleRecover(true)} disabled={toolBusy}>
-            {t("v2.advanced.check")}
+          <button type="button" className="styx-tool-btn" onClick={() => void findFunds()} disabled={blocked}>
+            {finding ? t("v2.advanced.working") : t("v2.advanced.find")}
           </button>
         </div>
         <form
@@ -2004,24 +2016,6 @@ export default function PoolPanel({
             {t("v2.advanced.restore")}
           </button>
         </form>
-        <div className="styx-tool-row">
-          <div className="min-w-0">
-            <p className="styx-tool-title">{t("v2.advanced.payoutsTitle")}</p>
-            <p className="styx-tool-note">{t("v2.advanced.payouts")}</p>
-          </div>
-          <button type="button" className="styx-tool-btn" onClick={() => void handleShowPayouts(false)} disabled={payoutBusy}>
-            {t("v2.advanced.check")}
-          </button>
-        </div>
-        <div className="styx-tool-row">
-          <div className="min-w-0">
-            <p className="styx-tool-title">{t("v2.advanced.payoutsAllTitle")}</p>
-            <p className="styx-tool-note">{t("v2.advanced.payoutsAllNote")}</p>
-          </div>
-          <button type="button" className="styx-tool-btn" onClick={() => void handleShowPayouts(true)} disabled={payoutBusy}>
-            {t("v2.advanced.check")}
-          </button>
-        </div>
         {payouts.length > 0 && <div className="pt-3">{payoutRows}</div>}
         {payoutAfter}
         {error && <p className="pt-2 text-sm text-p01-red">{error}</p>}
