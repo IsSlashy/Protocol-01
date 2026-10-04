@@ -84,7 +84,7 @@ const updates: WeekUpdate[] = [
       "DEEP-ALI composition wired across the circuits. The soundness figure published here at the time was wrong: the FRI rate was later measured at one half rather than one sixteenth, and the verifier had no DEEP binding yet. The number is withdrawn, not restated",
       "Merkle-Update AIR verifying on-chain inside Solana's compute limit. The compute-unit figure once quoted here is stale and is not repeated",
       "p01_liquidity deployed on devnet as the unshield liquidity pool. It was found drainable later (audit F27), and its pool was set inactive on 2026-09-22",
-      "The WASM prover, the extension and SDK v2 all ported to the new circuits. No test count is quoted here; run the suite in the repository. The only on-device proving figure ever measured is circuit 3 at 1,482 ms on 2026-08-03 (docs/HISTORY.md), and a withdrawal still does not complete on a phone with the installed build, so on-device proving is unfinished rather than shipped",
+      "The WASM prover, the extension and SDK v2 all ported to the new circuits. No test count is quoted here. The only on-device proving figure ever measured is circuit 3 at 1,482 ms on 2026-08-03 (docs/HISTORY.md), and a withdrawal still does not complete on a phone with the installed build, so on-device proving is unfinished rather than shipped",
     ],
   },
   {

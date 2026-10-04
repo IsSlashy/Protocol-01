@@ -158,7 +158,7 @@ pub const P_DOORS: usize = 22;
 pub const N_PARAMS: usize = 32;
 
 // ---- config (888 bytes) ----
-pub const CFG_SIZE: usize = 904;
+pub const CFG_SIZE: usize = 920;
 pub const C_AUTH: usize = 16;
 pub const C_P: usize = 48;
 pub const C_PEND: usize = 304;
@@ -187,6 +187,12 @@ pub const C_CLOSED: usize = 880;
 /// vp_config_propose then vp_config_apply after the delay, with the parameter block.
 pub const C_TSHARE: usize = 888;
 pub const C_TSHARE_PEND: usize = 896;
+/// Treasury fee on every v2 deposit, basis points (founder 2026-10-04 points 30 and 34): written at init_era,
+/// changed only through vp_config_propose then vp_config_apply after the delay, bounded by DEPOSIT_FEE_BPS_MAX.
+pub const C_DFEE: usize = 904;
+pub const C_DFEE_PEND: usize = 912;
+/// Hard upper bound of the deposit fee: 5 %.
+pub const DEPOSIT_FEE_BPS_MAX: u64 = 500;
 
 pub const VLT_SIZE: usize = 16;
 pub const POT_SIZE: usize = 24;
@@ -358,6 +364,24 @@ pub fn validate_treasury_share(p: &[u64; N_PARAMS], share: u64) -> Result<()> {
     Ok(())
 }
 
+/// The treasury fee of a deposit of `door` lamports at `bps` basis points, rounded up (never in the
+/// depositor's favour); the note is minted for door - fee.
+pub fn deposit_fee(door: u64, bps: u64) -> u64 {
+    ((door as u128 * bps as u128 + 9_999) / 10_000) as u64
+}
+
+/// The deposit fee bound (points 30 and 34): at most DEPOSIT_FEE_BPS_MAX, and every door still mints a note
+/// strictly above F + V_min + the deposit cost (the no-loss floor of SD 7.6 G3 that doors_for applies to doors).
+pub fn validate_deposit_fee(p: &[u64; N_PARAMS], bps: u64) -> Result<()> {
+    require!(bps <= DEPOSIT_FEE_BPS_MAX, VpError::ConfigInvariant);
+    let floor = p[P_F] + p[P_VMIN] + DEPOSIT_COST;
+    let n = (p[P_NDOORS] as usize).min(10);
+    for &d in &p[P_DOORS..P_DOORS + n] {
+        require!(d - deposit_fee(d, bps) > floor, VpError::ConfigInvariant);
+    }
+    Ok(())
+}
+
 /// The launch parameter block (C.5, five-minute parameters).
 pub fn launch_params() -> [u64; N_PARAMS] {
     let mut p = [0u64; N_PARAMS];
@@ -400,5 +424,18 @@ mod tests {
         assert_eq!(p[P_DOORS + 9], 5_000_000_000);
         assert_eq!(v_exit_for(650_000), 1_600_000);
         assert_eq!(v_exit_for(600_000), 1_500_000);
+    }
+    #[test]
+    fn deposit_fee_rounds_up_and_is_bounded() {
+        assert_eq!(deposit_fee(1_000_000_000, 100), 10_000_000);
+        assert_eq!(deposit_fee(5_000_000, 100), 50_000);
+        assert_eq!(deposit_fee(1, 1), 1);
+        assert_eq!(deposit_fee(10_001, 1), 2);
+        assert_eq!(deposit_fee(10_000, 1), 1);
+        assert_eq!(deposit_fee(5_000_000_000, 0), 0);
+        let p = launch_params();
+        validate_deposit_fee(&p, 100).unwrap();
+        validate_deposit_fee(&p, DEPOSIT_FEE_BPS_MAX).unwrap();
+        assert!(validate_deposit_fee(&p, DEPOSIT_FEE_BPS_MAX + 1).is_err());
     }
 }

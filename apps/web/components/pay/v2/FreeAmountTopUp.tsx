@@ -7,6 +7,7 @@ import { errorKey } from "@/lib/pay-v2/errors";
 import { useNoteState } from "@/app/_styx/scene/useNoteState";
 import { usePayV2 } from "@/lib/pay-v2/wire";
 import { checkFreeAmount, formatSol, splitIntoDoors } from "@/lib/pay-v2/amount";
+import { depositFee } from "@protocol-01/pool-core";
 import SuccessBurst from "../SuccessBurst";
 import { AmountField, PRIMARY, WARN } from "./parts";
 
@@ -107,6 +108,19 @@ export default function FreeAmountTopUp({ onBusyChange }: { onBusyChange?: (busy
             .replace("{list}", plan.pieces.map((p) => `${formatSol(p)} SOL`).join(", "))}
         </p>
       )}
+      {plan && (params?.depositFeeBps ?? 0n) > 0n && (() => {
+        // the treasury fee (founder points 30 and 34), shown before the user signs
+        const fee = plan.pieces.reduce((a, p) => a + depositFee(p, params!.depositFeeBps), 0n);
+        const total = plan.pieces.reduce((a, p) => a + p, 0n);
+        return (
+          <p className="text-xs text-p01-text-muted" data-testid="v2-deposit-fee">
+            {t("v2.topup.fee")
+              .replace("{fee}", formatSol(fee))
+              .replace("{pct}", (Number(params!.depositFeeBps) / 100).toString())
+              .replace("{net}", formatSol(total - fee))}
+          </p>
+        );
+      })()}
       {backup?.blockNewNotes ? (
         <div className={WARN} data-testid="v2-backup-block">
           <p>{t("v2.topup.backupBlock")}</p>

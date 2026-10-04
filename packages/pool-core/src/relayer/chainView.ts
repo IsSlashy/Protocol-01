@@ -65,6 +65,7 @@ export async function readPoolAccounts(conn: Connection, era: bigint): Promise<i
   return {
     era, queue: new PublicKey(cfg.queue), cptable: new PublicKey(cfg.cptable), currentTree: cfg.currentTree,
     treasuryShare: cd.length >= 896 ? readU64le(cd, 888) : 0n,
+    depositFeeBps: cd.length >= 912 ? readU64le(cd, 904) : 0n,
     nfTree: (g) => { const k = trees.get(g); if (!k) throw new Error(`nullifier tree of ${g} unknown`); return k; },
   };
 }

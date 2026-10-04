@@ -11,10 +11,15 @@ import {
 } from '@/app/licenses/licenseText';
 
 /**
- * /licenses, after the relicense of 2026-09-22.
+ * /licenses, after the relicense of 2026-09-22 and the closing of the code on
+ * 2026-10-02.
  *
- * The project's own code moved from MIT to the PolyForm Strict License 1.0.0
- * (source-available, noncommercial). Three facts must stay true on this page:
+ * The project's own code moved from MIT to the PolyForm Strict License 1.0.0,
+ * and on 2026-10-02 its repositories were made private. The page states only
+ * facts: the code is private since that date, and versions published before it
+ * remain under the licenses they were published under. Licensing questions are
+ * for the founder's lawyer, so the page carries no reading of what a licence
+ * permits. Three facts about the texts must also stay true:
  *
  *  1. The licence it prints is the file in the repository, byte for byte. A
  *     paraphrase presented as a licence is a misrepresentation (the page once
@@ -117,25 +122,55 @@ describe('/licenses: the licence texts are the files, verbatim', () => {
 });
 
 describe('/licenses: what the page says', () => {
-  it('names PolyForm Strict 1.0.0 as the licence of this repository', () => {
+  it('says the code has been private since 2026-10-02', () => {
     render(<LicensesPage />);
-    expect(screen.getByText(/This repository: PolyForm Strict 1\.0\.0/)).toBeInTheDocument();
+    expect(screen.getByText(/Code: private since 2026-10-02/)).toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: 'The code is private.' })).toBeInTheDocument();
+    expect(pageText()).toMatch(/has been private since 2026-10-02/);
+  });
+
+  it('says versions published before that date keep the licenses they were published under', () => {
+    render(<LicensesPage />);
+    const text = pageText();
+    expect(text).toMatch(/Versions published before that date remain under the licenses they were published under/);
+    // MIT before the relicense, the LICENSE file (PolyForm Strict) after it.
+    expect(text).toMatch(/the MIT License for every commit before the one that replaced the MIT License/);
+    expect(text).toMatch(/the license of the LICENSE file, the PolyForm Strict License 1\.0\.0/);
     expect(screen.getByText('PolyForm Strict License 1.0.0 · /LICENSE')).toBeInTheDocument();
   });
 
-  it('no longer presents the repository as MIT or as open source', () => {
-    render(<LicensesPage />);
+  it('no longer presents the code as readable, as MIT or as open source', () => {
+    const { container } = render(<LicensesPage />);
     const text = pageText();
     expect(text).not.toMatch(/This repository: MIT/);
     expect(text).not.toMatch(/This repository is MIT/);
     expect(text).not.toMatch(/redistribute freely/i);
     expect(text).not.toMatch(/open source/i);
+    expect(text).not.toMatch(/source[-\s]available/i);
+    expect(text).not.toMatch(/read the code|View source/i);
+    const hrefs = [...container.querySelectorAll('a')].map((a) => a.getAttribute('href') ?? '');
+    expect(hrefs.filter((h) => /github\.com\/IsSlashy/i.test(h))).toEqual([]);
+  });
+
+  it('adds no reading of what the licences permit (an open item for the lawyer)', () => {
+    const { container } = render(<LicensesPage />);
+    // The page's own words only: the verbatim licence texts in <pre> say
+    // "noncommercial" themselves, and they are quoted, not read.
+    const prose = [...container.querySelectorAll('p, h1, h2, h3, span')]
+      .filter((el) => !el.closest('pre'))
+      .map((el) => el.textContent ?? '')
+      .join('\n');
+    expect(prose).toMatch(/has been private since 2026-10-02/);
+    const text = prose;
+    expect(text).not.toMatch(/noncommercial/i);
+    expect(text).not.toMatch(/written license from Volta Team/);
+    expect(text).not.toMatch(/not withdrawn/);
   });
 
   it('says plainly that the MIT copies stay MIT', () => {
     render(<LicensesPage />);
     expect(screen.getByText('MIT License · every commit before the relicense')).toBeInTheDocument();
-    expect(pageText()).toMatch(/are available under the MIT License/);
+    expect(pageText()).toMatch(/remain under the licenses they were published under: the MIT License/);
   });
 
   it('puts the MIT boundary at the relicensing commit, not at a pinned hash', () => {
@@ -148,16 +183,6 @@ describe('/licenses: what the page says', () => {
     expect(text).toMatch(/before the one that replaced the MIT License/);
   });
 
-  it('says what needs a commercial license, and that noncommercial verification does not', () => {
-    render(<LicensesPage />);
-    const text = pageText();
-    expect(text).toMatch(/noncommercial/i);
-    expect(text).toMatch(/written license from Volta Team/);
-    // PolyForm Strict ties the need for a licence to commercial purpose, not
-    // to "production": a noncommercial organisation may run it in production.
-    expect(text).not.toMatch(/Commercial use, production deployment/);
-    expect(text).toMatch(/Commercial use \(including production deployment by a business\)/);
-  });
 
   it('keeps the third-party table', () => {
     render(<LicensesPage />);

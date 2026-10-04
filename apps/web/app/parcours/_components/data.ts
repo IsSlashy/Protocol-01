@@ -24,7 +24,6 @@
  */
 
 export const GITHUB = 'https://github.com/IsSlashy';
-export const REPO = 'https://github.com/IsSlashy/Protocol-01';
 export const EMAIL = 'amirramy.chatbi@gmail.com';
 
 export const explorerUrl = (id: string): string =>
@@ -32,8 +31,6 @@ export const explorerUrl = (id: string): string =>
 
 export const txUrl = (sig: string): string =>
   `https://explorer.solana.com/tx/${sig}?cluster=devnet`;
-
-export const sourceUrl = (path: string): string => `${REPO}/blob/master/${path}`;
 
 export const npmUrl = (pkg: string): string =>
   `https://www.npmjs.com/package/@protocol-01/${pkg}`;
@@ -54,13 +51,15 @@ export const RECHECKED = {
 
 /* --- dépôts, par section ----------------------------------------------------
  * Visibilité vérifiée via l'API GitHub le 8 août 2026 : 9 dépôts publics,
- * 3 privés. Un dépôt privé est annoncé comme tel plutôt que présenté comme
- * s'il était ouvrable.
+ * 3 privés. Le 2 octobre 2026, le dépôt Protocol-01 et les autres dépôts du
+ * projet sont passés en privé. Un dépôt privé est annoncé comme tel, sans
+ * lien, plutôt que présenté comme s'il était ouvrable.
  * -------------------------------------------------------------------------- */
 
 export interface RepoRef {
   label: string;
-  href: string;
+  /** Absent pour un dépôt privé : il n'est pas lié. */
+  href?: string;
   visibility: 'public' | 'privé';
   note?: string;
 }
@@ -69,36 +68,31 @@ export const REPOS = {
   styx: [
     {
       label: 'IsSlashy/Protocol-01',
-      href: REPO,
-      visibility: 'public' as const,
-      note: 'le monorepo entier',
+      visibility: 'privé' as const,
+      note: 'le monorepo entier, privé depuis le 2 octobre 2026',
     },
     {
       label: 'programs/',
-      href: `${REPO}/tree/master/programs`,
-      visibility: 'public' as const,
+      visibility: 'privé' as const,
       note: 'les 4 programmes Anchor en service',
     },
   ],
   stark: [
     {
       label: 'stark/',
-      href: `${REPO}/tree/master/stark`,
-      visibility: 'public' as const,
+      visibility: 'privé' as const,
       note: 'le prouveur',
     },
     {
       label: 'programs/p01_stark_verifier/',
-      href: `${REPO}/tree/master/programs/p01_stark_verifier`,
-      visibility: 'public' as const,
+      visibility: 'privé' as const,
       note: 'le vérifieur on-chain',
     },
   ],
   sdk: [
     {
       label: 'packages/',
-      href: `${REPO}/tree/master/packages`,
-      visibility: 'public' as const,
+      visibility: 'privé' as const,
       note: 'les 8 paquets du dépôt',
     },
     {
@@ -139,7 +133,6 @@ export const REPOS = {
   portfolio: [
     {
       label: 'IsSlashy/slashy-exe',
-      href: `${GITHUB}/slashy-exe`,
       visibility: 'privé' as const,
       note: 'le code reste fermé',
     },
@@ -204,7 +197,6 @@ export interface ProgramRow {
   name: string;
   id: string;
   role: string;
-  sourcePath?: string;
 }
 
 export const PROGRAMS: ProgramRow[] = [
@@ -212,25 +204,21 @@ export const PROGRAMS: ProgramRow[] = [
     name: 'p01_stark_verifier',
     id: 'DGY37k3Jt7cbrfNa9rxyLZVcFB7S7A2NqtVpkh9fWQvs',
     role: "Vérifieur STARK on-chain, écrit à la main : contraintes Poseidon et Merkle sur le corps Goldilocks, test de bas degré FRI, liaison DEEP-ALI hors domaine. Aucune courbe elliptique, aucun setup de confiance.",
-    sourcePath: 'programs/p01_stark_verifier/src/lib.rs',
   },
   {
     name: 'zk_shielded',
     id: 'GbVM5yvetrSD194Hnn1BXnR56F8ZWNKnij7DoVP9j27c',
     role: "Pool blindé : les dépôts se font à dénomination fixe et sont stockés comme des commitments Poseidon insérés dans un arbre de Merkle, le retrait est conditionné à une preuve STARK. Porte aussi les coffres d'abonnement. 383 comptes de test créés par moi sur devnet, aucun utilisateur.",
-    sourcePath: 'programs/zk_shielded/src/lib.rs',
   },
   {
     name: 'p01_relayer',
     id: '2okhzLVr6FEq5jP19KT6VurcSutx2zE4RhkRamrk5WpW',
     role: "Réseau de relayeurs avec mise en jeu : soumission des travaux par morceaux et réputation à décroissance, conçu pour que l'utilisateur ne signe pas lui-même la transaction du pool. Déployé, et plus aucun nœud ne l'opère depuis le 28 août 2026.",
-    sourcePath: 'programs/p01_relayer/src/lib.rs',
   },
   {
     name: 'p01_registry',
     id: 'QaQwpvBi1EQpevNE21D2oNBHFsLtoLwa7aXH26zRhQB',
     role: "Registre des services marchands : la seule source publiée à laquelle un SDK peut comparer un coffre d'abonnement pour savoir s'il correspond à une vraie vente.",
-    sourcePath: 'programs/p01_registry/src/lib.rs',
   },
 ];
 // p01-fee-splitter (UdxXEvcA…) left this list on 2026-09-14: the program was
@@ -347,22 +335,16 @@ export const STEPS = [
     no: '01',
     name: 'Dépôt',
     body: "L'utilisateur dépose une dénomination fixe. Ce que la chaîne enregistre est un commitment Poseidon inséré dans un arbre de Merkle : un haché, pas un propriétaire.",
-    metaLabel: 'zk_shielded [source]',
-    metaHref: sourceUrl('programs/zk_shielded/src/lib.rs'),
   },
   {
     no: '02',
     name: 'Adresse',
     body: "Le marchand est désigné par le haché de son adresse de collecte, lue dans le registre des services. La dépense publie le nullificateur, la racine et ce haché : ni le commitment du dépôt, ni le portefeuille du payeur.",
-    metaLabel: 'p01_registry [source]',
-    metaHref: sourceUrl('programs/p01_registry/src/lib.rs'),
   },
   {
     no: '03',
     name: 'Preuve',
     body: "Une preuve STARK établit que le retrait dépense une vraie note de l'arbre, en n'utilisant que des hachés : contraintes Poseidon sur Goldilocks, contrôlées par FRI. Aucune courbe elliptique dans la preuve.",
-    metaLabel: 'stark/src/air [source]',
-    metaHref: `${REPO}/tree/master/stark/src/air`,
   },
   {
     no: '04',
@@ -387,19 +369,17 @@ export interface ProjectCard {
 export const OTHER_PROJECTS: ProjectCard[] = [
   {
     name: 'PQ-Attest',
-    status: 'public',
-    statusKind: 'ok',
+    status: 'privé',
+    statusKind: 'neutral',
     body: "Journal de transparence post-quantique pour l'inférence IA confidentielle. Journal Merkle en ajout seul au format RFC 6962, signé en SLH-DSA, cosignatures de témoins contre les vues divergentes, vérifieur client en WebAssembly, ancrage on-chain optionnel.",
     stack: 'Rust, WebAssembly, SLH-DSA, X-Wing, RFC 6962, Solana',
-    links: [{ label: 'code', href: `${GITHUB}/PQ-Attest-Transparency` }],
   },
   {
     name: 'specter-strk20',
-    status: 'public',
-    statusKind: 'ok',
+    status: 'privé',
+    statusKind: 'neutral',
     body: "Découverte de destinataire post-quantique (ML-KEM-768) pour le format de chiffrement STRK20. Une seule graine, deux chaînes : Starknet et Solana, vérifié on-chain. Démo de buildathon.",
     stack: 'TypeScript, Starknet, Solana, ML-KEM-768',
-    links: [{ label: 'code', href: `${GITHUB}/specter-strk20` }],
   },
   {
     name: 'solana-security-checklist',
@@ -415,7 +395,6 @@ export const OTHER_PROJECTS: ProjectCard[] = [
     statusKind: 'neutral',
     body: "Un agent autonome ne peut pas passer de KYC, il n'a pas de passeport. J'ai conçu une conformité par paliers de montant, et surtout écrit le circuit qui prouve qu'une adresse n'est PAS dans une liste de sanctions. Ma première version était fausse : elle acceptait deux feuilles quelconques encadrant l'adresse, ce qui ne prouve rien. Corrigé en engageant une liste chaînée triée dans l'arbre, pour forcer les deux feuilles à être réellement voisines.",
     stack: 'Circom, TypeScript, arbre de Merkle indexé, Poseidon',
-    links: [{ label: 'code', href: `${GITHUB}/p01-ows-zkkyc` }],
   },
   {
     name: 'ULTRAKILL DamageTweaker',

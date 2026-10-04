@@ -97,7 +97,7 @@ export default function TermsOfService() {
         meta={
           <>
             <p className="styx-legal-date">
-              <span>Last updated:</span>September 22, 2026
+              <span>Last updated:</span>October 2, 2026
             </p>
             <div className="styx-legal-chips">
               <span className="styx-chip">
@@ -127,11 +127,13 @@ export default function TermsOfService() {
               <strong>The software runs on devnet and has not been audited.</strong>
             </p>
             <p className="styx-note">
-              First published February 23, 2026. Revised on the date above:
+              First published February 23, 2026. Revised on September 22, 2026:
               renamed from Protocol 01 to Styx Protocol, and in the same pass
               the clauses that described the software more generously than it
               behaves were corrected. Clauses 2, 4, 6.2, 7, 10 and 11 changed.
-              This note is the record of that revision.
+              This note is the record of that revision. Revised again on
+              October 2, 2026: clause 6.2 now states that the source code is
+              private.
             </p>
             <div className="styx-admission">
               <p className="styx-admission-title">Read this first</p>
@@ -268,17 +270,13 @@ export default function TermsOfService() {
 
               <h3 className="styx-h3">6.2 Current License</h3>
               <p>
-                Styx Protocol is source-available under the{" "}
+                The source code of Styx Protocol has been private since October 2,
+                2026. Versions published before that date remain under the
+                licenses they were published under. The{" "}
                 <strong>PolyForm Strict License 1.0.0</strong>, with Volta Team as
-                licensor. It covers the repository from the commit that replaced
-                the MIT License with it onward, and every @protocol-01 npm version
-                published from September 22, 2026 on. You may read, build, run and
-                verify the software for noncommercial purposes, such as research,
-                audit or replaying the benchmark, and for the other permitted
-                purposes the license defines. Commercial use (including production
-                deployment by a business), changes or new works based on the
-                software, and distribution need a separate written license from
-                Volta Team; see{" "}
+                licensor, is the license of the LICENSE file from the commit that
+                replaced the MIT License with it onward, and of every @protocol-01
+                npm version published from September 22, 2026 on; see{" "}
                 <Link href="/licenses" className="styx-link">
                   https://styx.cash/licenses
                 </Link>

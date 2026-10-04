@@ -15,18 +15,15 @@ import type { ReactNode } from "react";
  * WHY IT IS SAFE. It never emits raw HTML: every node is a React element, so any
  * `<` in the source is text, and HTML comments are dropped before parsing (they
  * hold the paper's editing notes). Links are limited to http(s), mailto and
- * in-page anchors; a relative link (the paper points at `CLAIMS.md` and other
- * files next to it) is resolved against the repository's docs/ folder on GitHub,
- * because /whitepaper has no CLAIMS.md next to it.
+ * in-page anchors. A relative link (the paper points at `CLAIMS.md` and other
+ * files next to it) is shown as plain text: those files live in the repository,
+ * which has been private since 2026-10-02, and /whitepaper has no CLAIMS.md
+ * next to it.
  *
  * WHAT IT DOES NOT DO, ON PURPOSE: nested lists, setext headings, reference
  * links, raw HTML blocks, footnotes. If the paper ever needs one, extend this
  * file and its test (__tests__/pages/WhitepaperPage.test.tsx) together.
  */
-
-/** Relative links in the paper are relative to docs/ in the repository. */
-export const WHITEPAPER_DOCS_BASE =
-  "https://github.com/IsSlashy/Protocol-01/blob/master/docs/";
 
 export type Align = "left" | "center" | "right" | null;
 
@@ -386,12 +383,8 @@ export function resolveHref(raw: string): string | null {
   if (href.startsWith("#")) return href;
   if (/^(https?:|mailto:)/i.test(href)) return href;
   if (/^[a-z][a-z0-9+.-]*:/i.test(href)) return null; // javascript:, data:, ...
-  if (href.startsWith("//")) return null;
-  try {
-    return new URL(href, WHITEPAPER_DOCS_BASE).toString();
-  } catch {
-    return null;
-  }
+  // Relative: a file of the private repository, so plain text.
+  return null;
 }
 
 // ---------------------------------------------------------------------------

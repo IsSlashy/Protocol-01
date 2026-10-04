@@ -52,6 +52,8 @@ export interface PoolAccounts {
   currentTree: number;
   /** the treasury share of F per VJS (config, founder 2026-10-04 point 19); when not 0 the VJS names the treasury last */
   treasuryShare?: bigint;
+  /** the treasury fee on a deposit, basis points (config, founder points 30 and 34); when not 0 the deposit names the treasury last */
+  depositFeeBps?: bigint;
 }
 
 /** TREASURY_AUTHORITY of programs/zk_shielded/src/fee.rs (rotated 2026-10-04, founder point 11). */
@@ -66,6 +68,7 @@ export function vpDeposit(signer: PublicKey, pa: PoolAccounts, door: bigint, x: 
     s(signer), w(pdas.config(pa.era)), w(pdas.vault(pa.era)), w(pdas.pot(pa.era)), w(pa.queue),
     w(pdas.tree(pa.era, pa.currentTree)), w(pdas.tree(pa.era, pa.currentTree + 1)), r(SYSVAR_INSTRUCTIONS_PUBKEY), r(SystemProgram.programId),
   ];
+  if ((pa.depositFeeBps ?? 0n) > 0n) keys.push(w(TREASURY_AUTHORITY));
   return [ComputeBudgetProgram.setComputeUnitLimit({ units: DEPOSIT_CU }), new TransactionInstruction({ programId: ZK_SHIELDED, keys, data: Buffer.from(data) })];
 }
 

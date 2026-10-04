@@ -689,10 +689,10 @@ export default function AuthDemoPage() {
             </Reveal>
 
             <p className="styx-note" style={{ marginTop: '1rem' }}>
-              Checkable: <code>P01AuthClient</code>, <code>createSession()</code>{' '}
+              <code>P01AuthClient</code>, <code>createSession()</code>{' '}
               and <code>waitForCompletion()</code> all exist in{' '}
-              <code>packages/auth-sdk/src/client.ts</code> in this repository.
-              The sample mirrors that file. Whether the package is published to
+              <code>packages/auth-sdk/src/client.ts</code>, in a repository
+              that has been private since 2026-10-02. The sample mirrors that file. Whether the package is published to
               npm under that name is not something this page claims.
             </p>
           </div>

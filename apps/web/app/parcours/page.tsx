@@ -61,7 +61,6 @@ import {
   PROGRAMS,
   PROOF_TX,
   RECHECKED,
-  REPO,
   REPOS,
   SKILLS,
   STATS,
@@ -72,14 +71,13 @@ import {
   WOTS_TX,
   explorerUrl,
   npmUrl,
-  sourceUrl,
   txUrl,
 } from './_components/data';
 
 export const metadata: Metadata = {
   title: 'Ramy Chatbi, ingénieur logiciel : cryptographie appliquée et systèmes on-chain',
   description:
-    'Un vérifieur STARK écrit à la main qui tient dans le budget de calcul de Solana, quatre programmes vivants sur le devnet Solana, onze paquets publiés sur npm, quatre surfaces clientes : le web, React Native et une extension Chrome MV3 (ces deux-là en pause), et le SDK npm. Chaque chiffre renvoie à la transaction ou au fichier source qui le porte. Styx Protocol, anciennement Protocol 01.',
+    'Un vérifieur STARK écrit à la main qui tient dans le budget de calcul de Solana, quatre programmes vivants sur le devnet Solana, onze paquets publiés sur npm, quatre surfaces clientes : le web, React Native et une extension Chrome MV3 (ces deux-là en pause), et le SDK npm. Chaque chiffre porte sa source : une transaction, un paquet npm ou un fichier du dépôt, privé depuis le 2 octobre 2026. Styx Protocol, anciennement Protocol 01.',
 };
 
 /* Les ancres restent en ASCII : un identifiant accentué dans une URL est
@@ -191,8 +189,9 @@ export default function ParcoursPage() {
 
                 <div className="styx-prose">
                   <p>
-                    Cette page ne demande pas d&apos;être crue. Chaque chiffre renvoie à la
-                    transaction, au paquet npm ou au fichier source qui le porte, et ce qui ne
+                    Cette page ne demande pas d&apos;être crue. Chaque chiffre porte sa
+                    source (une transaction, un paquet npm, ou un fichier du dépôt, privé depuis
+                    le 2 octobre 2026), et ce qui ne
                     marche pas est écrit dans le même corps de texte que ce qui marche.
                   </p>
                 </div>
@@ -352,7 +351,7 @@ export default function ParcoursPage() {
                 <table className="styx-table" style={{ minWidth: '44rem', tableLayout: 'fixed' }}>
                   <caption className="styx-sr-only">
                     Programmes déployés sur le devnet Solana. L&apos;identifiant renvoie à
-                    l&apos;explorateur, le lien source au fichier qui le déclare.
+                    l&apos;explorateur.
                   </caption>
                   <colgroup>
                     <col style={{ width: '26%' }} />
@@ -376,13 +375,6 @@ export default function ParcoursPage() {
                           >
                             {p.name}
                           </span>
-                          {p.sourcePath ? (
-                            <p className="styx-mono" style={{ margin: '0.35rem 0 0' }}>
-                              <Ext href={sourceUrl(p.sourcePath)} className="styx-link">
-                                [source]
-                              </Ext>
-                            </p>
-                          ) : null}
                         </td>
                         <td>
                           <span className="styx-mono" style={{ wordBreak: 'break-all' }}>
@@ -399,9 +391,8 @@ export default function ParcoursPage() {
               </div>
               <p className="styx-note" style={{ marginTop: '1rem' }}>
                 Les quatre programmes du chemin produit, sur les quinze écrits, relus le{' '}
-                {RECHECKED.date}. L&apos;identifiant renvoie à l&apos;explorateur et{' '}
-                <span className="styx-mono">[source]</span>{' '}au fichier qui le déclare : chaque
-                identifiant est le <code>declare_id!</code>{' '}de ce fichier. Mainnet : aucun. Si un
+                {RECHECKED.date}. L&apos;identifiant renvoie à l&apos;explorateur. Mainnet :
+                aucun. Si un
                 lien tombe, cette page échoue honnêtement.
               </p>
             </div>
@@ -1121,7 +1112,7 @@ export default function ParcoursPage() {
             idx="09"
             index="Autres"
             title="Autres projets"
-            dek="Ce qui est public et se lit, ce qui a été construit pour un hackathon, et ce qui sort du domaine crypto."
+            dek="Ce qui est public, ce qui a été construit pour un hackathon, et ce qui sort du domaine crypto."
           >
             <RepoLine repos={REPOS.autres} />
             <ProjectGrid projects={OTHER_PROJECTS} />
@@ -1208,20 +1199,6 @@ export default function ParcoursPage() {
                 </pre>
               </div>
 
-              <div className="styx-code-panel">
-                <div className="styx-code-head">
-                  <span>Les identifiants de la page sont ceux de la source</span>
-                  <span>github</span>
-                </div>
-                <pre className="styx-code">
-                  <code>
-                    <span className="styx-code-comment">$</span>
-                    {` git clone ${REPO}\n`}
-                    <span className="styx-code-comment">$</span>
-                    {' grep -rn "declare_id" programs/*/src/lib.rs'}
-                  </code>
-                </pre>
-              </div>
             </div>
 
             <div className="styx-btn-row">

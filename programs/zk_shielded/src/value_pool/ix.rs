@@ -124,10 +124,11 @@ fn all_zero(d: &[u8]) -> bool {
 // ------------------------------------------------------------------ init_era
 
 /// rem: [config, vault, pot, acc, queue, cptable, system, (previous era's config when era > 0)]
-pub fn init_era<'info>(signer: &Ai<'info>, rem: &[Ai<'info>], era: u64, params: [u64; N_PARAMS], pause_head: [u8; 32], rows: u64) -> Result<()> {
+pub fn init_era<'info>(signer: &Ai<'info>, rem: &[Ai<'info>], era: u64, params: [u64; N_PARAMS], pause_head: [u8; 32], rows: u64, deposit_fee_bps: u64) -> Result<()> {
     require!(rem.len() >= 7, VpError::Account);
     let (config, vault, pot, acc, queue, cpt, system) = (&rem[0], &rem[1], &rem[2], &rem[3], &rem[4], &rem[5], &rem[6]);
     validate_params(&params, None)?;
+    validate_deposit_fee(&params, deposit_fee_bps)?;
     require!(rows >= 2 && rows <= 4096, VpError::ConfigInvariant);
     require!(queue.owner == &crate::ID && queue.data_len() == Q_SIZE && all_zero(&queue.try_borrow_data()?), VpError::Account);
     require!(cpt.owner == &crate::ID && cpt.data_len() == ck_size(rows as usize) && all_zero(&cpt.try_borrow_data()?), VpError::Account);
@@ -162,6 +163,7 @@ pub fn init_era<'info>(signer: &Ai<'info>, rem: &[Ai<'info>], era: u64, params: 
     wr32(&mut d, C_AUTH, &signer.key.to_bytes());
     wr_params(&mut d, C_P, &params);
     wr32(&mut d, C_PAUSE_HEAD, &pause_head);
+    wr(&mut d, C_DFEE, deposit_fee_bps);
     for (o, k) in [(C_VAULT, vault.key), (C_POT, pot.key), (C_QUEUE, queue.key), (C_CPT, cpt.key), (C_ACC, acc.key)] {
         wr32(&mut d, o, &k.to_bytes());
     }
@@ -274,12 +276,15 @@ fn tvl_check(c: &[u8], add: u64) -> Result<()> {
 
 // ------------------------------------------------------------------- deposit
 
-/// rem: [config (w), vault (w), pot (w), queue (w), current tree (w), next tree (w), instructions sysvar, system]
+/// rem: [config (w), vault (w), pot (w), queue (w), current tree (w), next tree (w), instructions sysvar, system,
+/// TREASURY_AUTHORITY (w, only when the deposit fee is not 0: founder points 30 and 34)]. The note is minted
+/// for door - fee; the fee goes to the treasury; the log's amount field carries the minted value.
 pub fn deposit<'info>(signer: &Ai<'info>, rem: &[Ai<'info>], door: u64, x: [u64; 4]) -> Result<()> {
     require!(rem.len() >= 8, VpError::Account);
     let (config, vault, pot, queue, cur, next, ixs, system) = (&rem[0], &rem[1], &rem[2], &rem[3], &rem[4], &rem[5], &rem[6], &rem[7]);
     let era = cfg_era(config)?;
     let p;
+    let fee;
     {
         let c = config.try_borrow_data()?;
         require!(rd(&c, C_PAUSED) == 0, VpError::Paused);
@@ -290,20 +295,27 @@ pub fn deposit<'info>(signer: &Ai<'info>, rem: &[Ai<'info>], door: u64, x: [u64;
         p = rd_params(&c, C_P);
         let n = p[P_NDOORS] as usize;
         require!(p[P_DOORS..P_DOORS + n].contains(&door), VpError::Door);
-        tvl_check(&c, door)?;
+        fee = deposit_fee(door, rd(&c, C_DFEE));
+        tvl_check(&c, door - fee)?;
     }
+    let value = door - fee;
     one_deposit(ixs)?;
     let xd = canonical4(&x)?;
     let target = place(config, queue, cur, next, era)?;
-    pay(signer, vault, system, door)?;
+    pay(signer, vault, system, value)?;
     pay(signer, pot, system, KAPPA)?;
+    if fee > 0 {
+        let treasury = rem.get(8).ok_or(error!(VpError::Account))?;
+        require!(*treasury.key == crate::fee::TREASURY_AUTHORITY, VpError::Account);
+        pay(signer, treasury, system, fee)?;
+    }
     let (seq, idx, leaf);
     {
         let mut q = queue.try_borrow_mut_data()?;
         let mut t = target.try_borrow_mut_data()?;
         let s = rd(&q, Q_TAIL);
         let l = x.as_slice();
-        let m = [door, p[P_ASSET], 1, s, 0, 0, 0, l[0], l[1], l[2], l[3], 0, 0, 0, 0, 0, 0, 0, 0];
+        let m = [value, p[P_ASSET], 1, s, 0, 0, 0, l[0], l[1], l[2], l[3], 0, 0, 0, 0, 0, 0, 0, 0];
         let lf = hash_elements(Domain::sponge(262).unwrap(), &m).map_err(|_| error!(VpError::NonCanonical))?;
         leaf = lf.to_bytes();
         let r = enqueue(&mut q, &mut t, &leaf)?;
@@ -314,13 +326,13 @@ pub fn deposit<'info>(signer: &Ai<'info>, rem: &[Ai<'info>], door: u64, x: [u64;
     {
         let mut c = config.try_borrow_mut_data()?;
         let tin = rd128(&c, C_TOTAL_IN);
-        wr128(&mut c, C_TOTAL_IN, tin + door as u128);
+        wr128(&mut c, C_TOTAL_IN, tin + value as u128);
         tree_g = rd(&c, C_CUR_TREE);
     }
     let mut log = Vec::with_capacity(7 + 8 + 8 + 32 + 32 + 8);
     log.extend_from_slice(b"P1V2DEP");
     log.extend_from_slice(&seq.to_le_bytes());
-    log.extend_from_slice(&door.to_le_bytes());
+    log.extend_from_slice(&value.to_le_bytes());
     log.extend_from_slice(&xd.to_bytes());
     log.extend_from_slice(&leaf);
     log.extend_from_slice(&(tree_g as u32).to_le_bytes());
@@ -998,7 +1010,7 @@ pub fn pause<'info>(_signer: &Ai<'info>, rem: &[Ai<'info>], preimage: [u8; 32]) 
 }
 
 /// rem: [config (w)], signer = the config authority. The treasury share (point 19) is proposed with the block.
-pub fn config_propose<'info>(signer: &Ai<'info>, rem: &[Ai<'info>], params: [u64; N_PARAMS], treasury_share: u64) -> Result<()> {
+pub fn config_propose<'info>(signer: &Ai<'info>, rem: &[Ai<'info>], params: [u64; N_PARAMS], treasury_share: u64, deposit_fee_bps: u64) -> Result<()> {
     let config = rem.first().ok_or(error!(VpError::Account))?;
     cfg_era(config)?;
     let mut c = config.try_borrow_mut_data()?;
@@ -1006,8 +1018,10 @@ pub fn config_propose<'info>(signer: &Ai<'info>, rem: &[Ai<'info>], params: [u64
     let cur = rd_params(&c, C_P);
     validate_params(&params, Some(cur[P_VMIN]))?;
     validate_treasury_share(&params, treasury_share)?;
+    validate_deposit_fee(&params, deposit_fee_bps)?;
     wr_params(&mut c, C_PEND, &params);
     wr(&mut c, C_TSHARE_PEND, treasury_share);
+    wr(&mut c, C_DFEE_PEND, deposit_fee_bps);
     wr(&mut c, C_PEND_SLOT, Clock::get()?.slot + cur[P_DELAY].max(1));
     Ok(())
 }
@@ -1023,6 +1037,8 @@ pub fn config_apply<'info>(_signer: &Ai<'info>, rem: &[Ai<'info>]) -> Result<()>
     wr_params(&mut c, C_P, &p);
     let share = rd(&c, C_TSHARE_PEND);
     wr(&mut c, C_TSHARE, share);
+    let dfee = rd(&c, C_DFEE_PEND);
+    wr(&mut c, C_DFEE, dfee);
     wr(&mut c, C_PEND_SLOT, 0);
     Ok(())
 }
