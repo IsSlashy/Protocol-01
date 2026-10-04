@@ -1,0 +1,59 @@
+[package]
+name = "p01_stark_verifier_v2"
+version = "0.1.0"
+description = "Protocol 01 v2: the verifier program of the value join-split (VJS) proof shape"
+edition = "2021"
+rust-version = "1.88"
+license-file.workspace = true
+
+[lib]
+crate-type = ["cdylib", "lib"]
+name = "p01_stark_verifier_v2"
+
+[features]
+no-entrypoint = []
+no-idl = []
+no-log-ix-name = []
+cpi = ["no-entrypoint"]
+default = []
+idl-build = ["anchor-lang/idl-build"]
+# The V36 fallback shape of D-V19 (V48 by default).
+shape-v36 = []
+# CU measurement instruction (probe_queries); never in the deployed build.
+cu-probe = []
+
+[dependencies]
+anchor-lang = "0.32.1"
+solana-sha256-hasher = { version = "2.3.0", features = ["sha2"] }
+p01-ext3 = { path = "../../v2/ext3" }
+p01-transcript-v2 = { path = "../../v2/transcript", default-features = false }
+p01-compact-v2 = { path = "../../v2/compact-v2", default-features = false }
+p01-vjs = { path = "../../v2/vjs", default-features = false }
+
+[lints.rust.unexpected_cfgs]
+level = "allow"
+check-cfg = [
+    'cfg(feature, values("anchor-debug", "custom-heap", "custom-panic"))',
+    'cfg(target_os, values("solana"))',
+]
+
+# Dev-dependencies never reach cargo-build-sbf (resolver 2): the test AIR, the
+# prover and litesvm stay out of the program.
+[dev-dependencies]
+p01-compact-v2 = { path = "../../v2/compact-v2", features = ["test-air", "prover"] }
+p01-vjs = { path = "../../v2/vjs", features = ["prover", "std"] }
+p01-transcript-v2 = { path = "../../v2/transcript" }
+p01-poseidon2 = { path = "../../v2/poseidon2" }
+litesvm = "0.15.1"
+five8_core = { version = "0.1.2", features = ["std"] }
+solana-keypair = "3.1"
+solana-signer = "3.0"
+solana-transaction-error = "3.3.1"
+solana-instruction-error = "2.4.0"
+solana-instruction = "3.4"
+solana-message = "4.2"
+solana-transaction = "4.1"
+solana-address = { version = "2.6", features = ["curve25519", "decode", "std"] }
+sha2 = "0.10.9"
+solana-account = "4.3"
+solana-compute-budget = "4.1"
