@@ -1,0 +1,127 @@
+/**
+ * The mirror's source of pool events (Node only): the pool program's
+ * transactions of each completed epoch, read once from an RPC, turned into the
+ * window events the wallet replays (a TXM meta then the pool's own log fields).
+ * The records of a VJS come from the record store our relayer fills (keyed by
+ * their hash, which the wallet checks against the landed log); a VJS that
+ * another submitter landed has no records here until the chunk reader exists
+ * (open item, named in the gate report). The queries here are the mirror's
+ * own, by program and epoch, never by a wallet's address or note.
+ */
+import { createHash } from 'node:crypto';
+import { PublicKey } from '@solana/web3.js';
+import { RECORD_BYTES } from '../constants.js';
+import { encodeTxMeta } from '../sync.js';
+import { ZK_SHIELDED } from '../chain/ix.js';
+import type { EpochSource } from './index.js';
+
+export interface RawTx {
+  slot: number;
+  blockTime: number | null;
+  err: unknown;
+  logMessages: string[];
+  accountKeys: string[];
+  /** the vp_vjs instruction's account indices, when present */
+  vjsAccounts?: number[];
+  preBalances: number[];
+  postBalances: number[];
+}
+
+export interface MirrorRpc {
+  finalizedSlot(): Promise<number>;
+  /** newest first, like getSignaturesForAddress */
+  signatures(program: PublicKey, opts: { before?: string; limit: number }): Promise<{ signature: string; slot: number; err: unknown }[]>;
+  transaction(signature: string): Promise<RawTx | null>;
+}
+
+export interface RecordStore {
+  put(records: [Uint8Array, Uint8Array]): void;
+  get(hashHex: string): [Uint8Array, Uint8Array] | undefined;
+}
+
+export function memoryRecordStore(): RecordStore {
+  const m = new Map<string, [Uint8Array, Uint8Array]>();
+  return {
+    put(r) { m.set(createHash('sha256').update(r[0]).update(r[1]).digest('hex'), r); },
+    get: (h) => m.get(h),
+  };
+}
+
+const VJS_RECIPIENT_INDEX = 12;
+const ZREC = new Uint8Array(RECORD_BYTES);
+
+export function rpcEpochSource(rpc: MirrorRpc, o: { epochSlots: number; firstSlot: number; records: RecordStore; program?: PublicKey }): EpochSource {
+  const program = o.program ?? ZK_SHIELDED;
+  const startOf = (e: bigint) => o.firstSlot + Number(e) * o.epochSlots;
+  return {
+    async lastCompletedEpoch() {
+      const fin = await rpc.finalizedSlot();
+      return BigInt(Math.floor((fin - o.firstSlot) / o.epochSlots) - 1);
+    },
+    async events(e) {
+      const lo = startOf(e);
+      const hi = lo + o.epochSlots;
+      const sigs: string[] = [];
+      let before: string | undefined;
+      for (;;) {
+        const page = await rpc.signatures(program, { before, limit: 1_000 });
+        if (page.length === 0) break;
+        for (const s of page) if (!s.err && s.slot >= lo && s.slot < hi) sigs.push(s.signature);
+        before = page[page.length - 1].signature;
+        if (page[page.length - 1].slot < lo) break;
+      }
+      sigs.reverse(); // landing order
+      const out: Uint8Array[] = [];
+      for (const sig of sigs) {
+        const tx = await rpc.transaction(sig);
+        if (!tx || tx.err) continue;
+        const fields: Uint8Array[] = [];
+        for (const line of tx.logMessages) {
+          const m = /^Program data: (.+)$/.exec(line);
+          if (m) for (const f of m[1].split(' ')) fields.push(new Uint8Array(Buffer.from(f, 'base64')));
+        }
+        const pool = fields.filter((f) => f.length > 7 && /^P1V2(DEP|VJS|FLB|CKP)$/.test(String.fromCharCode(...f.subarray(0, 7))));
+        if (pool.length === 0) continue;
+        const vjs = pool.find((f) => String.fromCharCode(...f.subarray(0, 7)) === 'P1V2VJS');
+        let recipient: Uint8Array = new Uint8Array(32);
+        let vOut = 0n;
+        let records: [Uint8Array, Uint8Array] = [ZREC, ZREC];
+        if (vjs) {
+          const hashHex = Buffer.from(vjs.subarray(167, 199)).toString('hex');
+          records = o.records.get(hashHex) ?? records;
+          const ri = tx.vjsAccounts?.[VJS_RECIPIENT_INDEX];
+          if (ri !== undefined && ri !== 0) {
+            const delta = tx.postBalances[ri] - tx.preBalances[ri];
+            if (delta > 0) { recipient = new PublicKey(tx.accountKeys[ri]).toBytes(); vOut = BigInt(delta); }
+          }
+        }
+        out.push(encodeTxMeta({ slot: BigInt(tx.slot), unixTs: tx.blockTime ?? 0, feePayer: new PublicKey(tx.accountKeys[0]).toBytes(), recipient, vOut, records }));
+        out.push(...pool);
+      }
+      return out;
+    },
+  };
+}
+
+/** MirrorRpc over @solana/web3.js (finalized reads; the pool transactions are legacy, see relayer/runner.ts). */
+export function connectionMirrorRpc(conn: import('@solana/web3.js').Connection): MirrorRpc {
+  const vjsDisc = createHash('sha256').update('global:vp_vjs').digest().subarray(0, 8);
+  return {
+    finalizedSlot: () => conn.getSlot('finalized'),
+    async signatures(program, opts) {
+      const r = await conn.getSignaturesForAddress(program, { before: opts.before, limit: opts.limit }, 'finalized');
+      return r.map((s) => ({ signature: s.signature, slot: s.slot, err: s.err }));
+    },
+    async transaction(sig) {
+      const t = await conn.getTransaction(sig, { commitment: 'finalized', maxSupportedTransactionVersion: 0 });
+      if (!t || !t.meta) return null;
+      const keys = t.transaction.message.getAccountKeys().staticAccountKeys.map((k) => k.toBase58());
+      const pidx = keys.indexOf(ZK_SHIELDED.toBase58());
+      const ix = t.transaction.message.compiledInstructions.find((c) => c.programIdIndex === pidx && Buffer.from(c.data.subarray(0, 8)).equals(vjsDisc));
+      return {
+        slot: t.slot, blockTime: t.blockTime ?? null, err: t.meta.err, logMessages: t.meta.logMessages ?? [], accountKeys: keys,
+        vjsAccounts: ix?.accountKeyIndexes, preBalances: t.meta.preBalances, postBalances: t.meta.postBalances,
+      };
+    },
+  };
+}

@@ -1,0 +1,51 @@
+/**
+ * One VJS flow on chain (wp6-interface 22:50): stage 0 lease or tx A, stage 1
+ * the 46 write_chunk, stage 2 the 8 verify_fragment and 3 verify_phase2_part
+ * (parallel), stage 3 the pool transaction (nullifier-witness stage writes,
+ * then vp_vjs whose finalize CPI closes or releases the buffer): 59
+ * transactions. Every signer here is the relayer's key (or a one-time key
+ * never funded from the sender's wallet): the buffer authority or lessee, the
+ * phase-2 signer and the pool tx submitter sit next to the payment on chain.
+ */
+import { PublicKey, type TransactionInstruction } from '@solana/web3.js';
+import { CHUNKS, FRAGMENTS } from '../constants.js';
+import { bytesToFelts } from '../felt.js';
+import { PHASE2_PARTS, chunkBytes, receiptsOf, verifyFragment, verifyPhase2Part, vpStageWrite, vpVjs, writeChunk, type PoolAccounts } from './ix.js';
+
+export interface FlowInput {
+  submitter: PublicKey;
+  buffer: PublicKey;
+  /** leased buffer: its lease record and the live nonce; per-flow when absent */
+  lease?: { record: PublicKey; nonce: bigint };
+  payload: Uint8Array;
+  statement: Uint8Array;
+  digest: Uint8Array;
+  pa: PoolAccounts;
+  g: number;
+  recipient: PublicKey;
+  /** the nullifier-witness stage payload (chain/nft.ts stagePayload) */
+  stage: Uint8Array;
+}
+
+export interface FlowPlan {
+  chunks: TransactionInstruction[][];
+  verify: TransactionInstruction[][];
+  pool: TransactionInstruction[][];
+}
+
+/** max bytes of one vp_stage_write payload (fits a legacy tx with its accounts) */
+export const STAGE_WRITE_BYTES = 900;
+
+export function planFlow(f: FlowInput): FlowPlan {
+  const lr = f.lease?.record;
+  const chunks = Array.from({ length: CHUNKS }, (_, c) => [writeChunk(f.submitter, f.buffer, c, chunkBytes(f.payload, c), lr)]);
+  const receipts = receiptsOf(f.buffer, f.lease?.nonce);
+  const verify: TransactionInstruction[][] = [];
+  for (let k = 0; k < FRAGMENTS; k++) verify.push(verifyFragment(f.submitter, f.buffer, receipts[k], f.digest, k, lr));
+  const pub = bytesToFelts(f.statement);
+  for (let p = 0; p < PHASE2_PARTS; p++) verify.push(verifyPhase2Part(f.submitter, f.buffer, pub, f.submitter, p, lr, f.lease?.nonce));
+  const pool: TransactionInstruction[][] = [];
+  for (let o = 0; o < f.stage.length; o += STAGE_WRITE_BYTES) pool.push([vpStageWrite(f.submitter, o, f.stage.slice(o, o + STAGE_WRITE_BYTES))]);
+  pool.push(vpVjs({ submitter: f.submitter, pa: f.pa, g: f.g, recipient: f.recipient, buffer: f.buffer, rentTo: f.submitter, receipts, leaseRecord: lr }));
+  return { chunks, verify, pool };
+}

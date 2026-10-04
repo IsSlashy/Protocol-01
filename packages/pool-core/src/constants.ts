@@ -1,0 +1,101 @@
+/**
+ * Pool constants of the value pool, tree mode (SPEC-DELTA-V2-VALUE 7.6, 1.2, 6)
+ * and the five-minute parameters (founder 2026-09-28). Everything time-related
+ * is a parameter (PoolParams), never a constant baked into a proof.
+ */
+
+export const LAMPORTS_PER_SOL = 1_000_000_000n;
+
+/** Flat fee F of every VJS (D-V11, tree mode). */
+export const F = 650_000n;
+/** Smallest exit payout (tree mode). */
+export const V_EXIT = 1_600_000n;
+/** Exit grid: 0.0001 SOL. */
+export const EXIT_GRID = 100_000n;
+/** Exit payouts are below 2^40. */
+export const V_OUT_LIMIT = 1n << 40n;
+/** Smallest created note (tree mode, public input 37). */
+export const V_MIN = 2_250_000n;
+/** Per-note cap (D-V6). */
+export const C_NOTE = 10_000_000_000n;
+/** kappa: what a deposit pays to the fee pot. */
+export const KAPPA = 469n;
+/** Deposit doors (7.6): 0.005 SOL to 5 SOL, 1-2-5. 0.001 and 0.002 are refused. */
+export const DOORS: readonly bigint[] = [
+  5_000_000n, 10_000_000n, 20_000_000n, 50_000_000n, 100_000_000n,
+  200_000_000n, 500_000_000n, 1_000_000_000n, 2_000_000_000n, 5_000_000_000n,
+];
+/** The two amounts that keep the v1 path (founder 2026-09-28). */
+export const V1_AMOUNTS: readonly bigint[] = [1_000_000_000n, 100_000_000n];
+
+/** Commitment tree depth (2^22 positions). */
+export const TREE_DEPTH = 22;
+/** Profile V48 shape (WP5 as built, brief C.1). */
+export const PROOF_BYTES_V48 = 173_664;
+export const RECORD_BYTES = 1_344;
+export const BUFFER_HEADER_BYTES = 64;
+export const BUFFER_BYTES = 176_416;
+export const PAYLOAD_BYTES = PROOF_BYTES_V48 + 2 * RECORD_BYTES; // 176,352
+export const CHUNK_BYTES = 3_840;
+export const CHUNKS = 46;
+export const LAST_CHUNK_BYTES = PAYLOAD_BYTES - (CHUNKS - 1) * CHUNK_BYTES; // 3,552
+export const FRAGMENTS = 8;
+export const CIRCUIT_ID = 8;
+export const PROFILE_V48 = 48;
+/** Public inputs: 40 felts. */
+export const PUBLIC_FELTS = 40;
+/** Witness bytes of the wasm codec (v2/wasm/src/codec.rs). */
+export const WITNESS_BYTES = 8 * (4 + 2 * (4 + 1 + 12 + 5 + 4 + 1 + 4 + 8 + 8 + 8 + 1 + 4 * TREE_DEPTH) + 2 * (2 + 4 + 8 + 8) + 1);
+
+/** Wallet guard (D-V12 and principal goal (b)). */
+export const GUARD_THRESHOLD = 20;
+/** Window over which the sender's own deposits are checked [E: 7 days]. */
+export const GUARD_WINDOW_SECONDS = 7 * 24 * 3600;
+
+/** Backups (SD 9 backups items 3 and 4). */
+export const BACKUP_WARN_LAMPORTS = 100_000_000n;
+export const BACKUP_WARN_SECONDS = 24 * 3600;
+export const BACKUP_BLOCK_LAMPORTS = 1_000_000_000n;
+
+/** Retries (SD 8 "Forced retries"): at most two automatic retries, three attempts per request. */
+export const MAX_AUTO_RETRIES = 2;
+export const MAX_ATTEMPTS_PER_REQUEST = 3;
+/** Recoverable mode: attempt index is a u8 (R2): a 256th attempt is refused. */
+export const MAX_ATTEMPT_INDEX = 255;
+
+/** Pool parameters: configuration, never circuit constants. */
+export interface PoolParams {
+  /** asset index a */
+  a: bigint;
+  F: bigint;
+  V_min: bigint;
+  V_exit: bigint;
+  C_note: bigint;
+  doors: readonly bigint[];
+  /** epoch length E in slots (five-minute decision: 750) */
+  epochSlots: number;
+  /** discreet window W = 2E in slots */
+  windowSlots: number;
+  /** slot duration in milliseconds (400 on Solana) */
+  slotMs: number;
+  /** maturity of a fresh deposit in seconds (at most 300, founder) */
+  maturitySeconds: number;
+  /** era and current tree */
+  era: bigint;
+  g: bigint;
+}
+
+export const DEFAULT_POOL_PARAMS: PoolParams = {
+  a: 0n,
+  F,
+  V_min: V_MIN,
+  V_exit: V_EXIT,
+  C_note: C_NOTE,
+  doors: DOORS,
+  epochSlots: 750,
+  windowSlots: 1_500,
+  slotMs: 400,
+  maturitySeconds: 300,
+  era: 0n,
+  g: 0n,
+};

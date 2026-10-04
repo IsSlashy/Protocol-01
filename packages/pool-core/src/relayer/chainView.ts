@@ -1,0 +1,68 @@
+/**
+ * The relayer's view of the pool for its pre-upload checks (SD 8), read from
+ * the global pool accounts (wp8-interface v2 offsets) and the relayer's own
+ * nullifier copy; nothing here is about a user.
+ */
+import { PublicKey, type Connection } from '@solana/web3.js';
+import { readU64le } from '../felt.js';
+import { pdas } from '../chain/ix.js';
+import type { RelayerPoolView } from './checks.js';
+
+export const TREE_CAPACITY = 1 << 22;
+
+export interface PoolLayoutRead {
+  era: bigint; epochSlots: bigint; L_out: bigint; L_fee: bigint; limEpoch: bigint; limPayouts: bigint; limFees: bigint;
+  currentTree: number; queue: Uint8Array; cptable: Uint8Array;
+}
+
+export function parseConfig(b: Uint8Array): PoolLayoutRead {
+  if (String.fromCharCode(...b.subarray(0, 7)) !== 'P1V2CFG') throw new Error('not a v2 config');
+  const P = (i: number) => readU64le(b, 48 + 8 * i);
+  return {
+    era: readU64le(b, 8), epochSlots: P(11), L_out: P(13), L_fee: P(14), limEpoch: readU64le(b, 640), limPayouts: readU64le(b, 648),
+    limFees: readU64le(b, 656), currentTree: Number(readU64le(b, 664)), queue: b.slice(760, 792), cptable: b.slice(792, 824),
+  };
+}
+
+export function queueFree(b: Uint8Array): number {
+  const head = readU64le(b, 16); const tail = readU64le(b, 24); const cap = readU64le(b, 48);
+  return Number(cap - (tail - head));
+}
+
+export function treeRoom(b: Uint8Array): number {
+  return TREE_CAPACITY - Number(readU64le(b, 56));
+}
+
+export async function readRelayerView(conn: Connection, o: {
+  era: bigint; pool: PublicKey; nullifiers: () => Set<string>; inFlight: () => { vOut: bigint; fee: bigint }[];
+  stageSlots: bigint; marginSlots: bigint; canOpenNextTree: boolean;
+}): Promise<RelayerPoolView> {
+  const [cfgAcc, slot] = await Promise.all([conn.getAccountInfo(pdas.config(o.era), 'confirmed'), conn.getSlot('confirmed')]);
+  if (!cfgAcc) throw new Error('v2 config missing');
+  const c = parseConfig(new Uint8Array(cfgAcc.data));
+  const [q, cur, next] = await conn.getMultipleAccountsInfo([new PublicKey(c.queue), pdas.tree(o.era, c.currentTree), pdas.tree(o.era, c.currentTree + 1)], 'confirmed');
+  const sameEpoch = c.epochSlots > 0n && c.limEpoch === BigInt(slot) / c.epochSlots;
+  return {
+    era: c.era, nullifiers: o.nullifiers(),
+    epoch: { payouts: sameEpoch ? c.limPayouts : 0n, fees: sameEpoch ? c.limFees : 0n, L_out: c.L_out, L_fee: c.L_fee },
+    inFlight: o.inFlight(), queueFree: q ? queueFree(new Uint8Array(q.data)) : 0, currentTreeRoom: cur ? treeRoom(new Uint8Array(cur.data)) : 0,
+    nextTreeOpen: !!next, canOpenNextTree: o.canOpenNextTree, slot: BigInt(slot), stageSlots: o.stageSlots, marginSlots: o.marginSlots,
+    pool: o.pool.toBytes(),
+  };
+}
+
+/** The pool accounts a deposit or a pool transaction names, read from the config and tree states. */
+export async function readPoolAccounts(conn: Connection, era: bigint): Promise<import('../chain/ix.js').PoolAccounts> {
+  const a = await conn.getAccountInfo(pdas.config(era), 'confirmed');
+  if (!a) throw new Error('v2 config missing');
+  const cfg = parseConfig(new Uint8Array(a.data));
+  const trees = new Map<number, PublicKey>();
+  for (const g of [cfg.currentTree, Math.max(0, cfg.currentTree - 1)]) {
+    const t = await conn.getAccountInfo(pdas.tree(era, g), 'confirmed');
+    if (t) trees.set(g, new PublicKey(new Uint8Array(t.data).slice(24, 56)));
+  }
+  return {
+    era, queue: new PublicKey(cfg.queue), cptable: new PublicKey(cfg.cptable), currentTree: cfg.currentTree,
+    nfTree: (g) => { const k = trees.get(g); if (!k) throw new Error(`nullifier tree of ${g} unknown`); return k; },
+  };
+}
