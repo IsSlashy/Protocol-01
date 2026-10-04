@@ -1,17 +1,24 @@
 import { mulberry32 } from "../scene/points";
-import { CELL, createParticles, CYCLE, DISC, inside, LEAVES, particleAt, POOL, poolMoment } from "../veil/pool";
+import { CELL, createParticles, DISC, inside, particleAt, POOL } from "../veil/pool";
+import { BIRTH, CURL, DOORS, PAY_IN, SPLIT, type Point } from "./shape";
 
 /*
- * The moving parts of the v2 pool diagram (PoolDiagramV2.tsx), pure so they can be tested without a canvas.
- * Same eddy, same cycle and same channels as the v1 diagram (PoolDiagram.tsx); the story differs:
+ * The moving parts of the v2 pool diagram (PoolDiagramV2.tsx), pure so they can be tested without a canvas. Same
+ * eddy, drops and notes as the v1 diagram (PoolDiagram.tsx); the story is "the crowd and the split" (founder
+ * 2026-10-04):
  *
- *  - a deposit comes in through the top door (its amount and time are public, and the box says so);
+ *  - three deposits come down three channels, one after the other, and join the crowd (their boxes say their amounts;
+ *    the deposits are public);
  *  - every note in the pool is the same gray square with no number: notes of different hidden amounts look alike;
- *  - a payment: one note leaves through the bottom channel for the receiver, and a change note splits off in the
- *    channel and flows back into the pool. Nothing drawn carries an amount.
+ *  - the payment: several notes light up at once, the crowd it may have come from. None of them leaves or fades: the
+ *    lit set is the message. A sealed note is born at the bottom mouth, goes down to the receiver, and its change
+ *    splits off in the channel and curls back into the pool, where it fades to the same gray as the rest.
+ *
+ * The crowd keeps a constant size: at the start of each cycle the four oldest notes fade where they are and come back
+ * as that cycle's three deposits and its change. They are never notes that were lit in the cycle before.
  */
 
-export type Point = readonly [number, number];
+export type { Point };
 type Rgb = readonly [number, number, number];
 
 export const DROP_COUNT = 380;
@@ -19,37 +26,63 @@ const DROP_REACH = POOL.r + 22;
 const DROP_WANDER = 14;
 export const DROP_LIGHT = [0.3, 0.6, 1];
 export const DROP_RGB = "209, 230, 255";
+/** The crowd, and one more square for the sealed note on its way to the receiver. */
 export const NOTE_COUNT = 16;
+export const SQUARE_COUNT = NOTE_COUNT + 1;
 export const NOTE_SIZE = 5;
 const NOTE_REACH = 100;
 const NOTE_WANDER = 10;
+/** How many notes light up at the payment. */
+export const LIT_COUNT = 6;
+/** No lit note within this distance of the mouth when the payment is born there. */
+const CLEAR_OF_BIRTH = 45;
 
-export const FUND_OUT: Point = [POOL.cx, LEAVES.top.y + LEAVES.top.height + 14];
-const POOL_IN: Point = [POOL.cx, DISC.top + CELL];
-const POOL_OUT: Point = [POOL.cx, DISC.bottom - CELL];
-export const PAY_IN: Point = [POOL.cx, LEAVES.bottom.y - 8];
-/** Where the change note parts from the paying one, in the bottom channel. */
-const SPLIT: Point = [POOL.cx, DISC.bottom + CELL];
-/** The moment shown under reduced motion: the paying note at the receiver's box, the change note on its way back. */
-export const V2_STILL = 7.6;
+/** One cycle of the story, in seconds. */
+export const CYCLE = 11;
+const FADE_OUT: Point = [0, 1];
+/** Each deposit: fading in at its box, then down its channel into the pool. */
+const DEPOSIT_AT = [1.0, 1.5, 2.0];
+const DEPOSIT_SHOW = 0.4;
+const DEPOSIT_TRAVEL = 1.4;
+/** A deposit stays white this long after it arrives, then fades to gray over the next. */
+const SETTLE = [0.2, 1.4];
+const LIT_ON: Point = [5.4, 5.8];
+const LIT_OFF: Point = [7.8, 8.6];
+const BORN: Point = [6.0, 6.4];
+const TO_SPLIT: Point = [6.4, 7.0];
+const TO_RECEIVER: Point = [7.0, 8.2];
+const CHANGE_BACK: Point = [7.0, 8.6];
+const CHANGE_SETTLE: Point = [8.6, 9.8];
+const RECEIVED: Point = [8.0, 8.6];
+const GONE: Point = [10.2, 10.7];
+/**
+ * The moment shown under reduced motion: the crowd lit, the sealed note on its way down to the receiver, and the
+ * change on its curl back.
+ */
+export const V2_STILL = 7.7;
 
 const NOTE: Rgb = [185, 185, 185];
 const WHITE: Rgb = [255, 255, 255];
 
 export interface V2Frame {
   drops: { x: number; y: number; size: number; level: 0 | 1 | 2 }[];
-  /** Each note, how far it is into the pool (the canvas paints that share, the crisp layer the rest), and its marking. */
+  /** Each square (the crowd, then the sealed note), how far it is into the pool (the canvas paints that share, the crisp layer the rest), and its marking. */
   notes: { x: number; y: number; fill: string; opacity: number; inside: number; marked: number }[];
-  funded: { point: Point; opacity: number };
+  /** The frames round the lit notes. */
+  lit: { point: Point; opacity: number }[];
   paid: { point: Point; opacity: number };
   change: { point: Point; opacity: number };
-  fundBox: number;
+  /** The deposit boxes' and the receiver box's stroke widths. */
+  depositBoxes: number[];
   payBox: number;
 }
 
 export function mix(from: Rgb, to: Rgb, amount: number) {
   return `rgb(${from.map((value, i) => Math.round(value + (to[i] - value) * amount)).join(",")})`;
 }
+
+const length = (points: readonly Point[]) =>
+  points.slice(1).reduce((sum, point, i) => sum + Math.hypot(point[0] - points[i][0], point[1] - points[i][1]), 0);
 
 /** The point `progress` (0..1) of the way along a path of straight segments. */
 export function alongPath(points: readonly Point[], progress: number): Point {
@@ -65,108 +98,167 @@ export function alongPath(points: readonly Point[], progress: number): Point {
   return points[points.length - 1];
 }
 
-const ramp = (t: number, from: number, to: number) => Math.min(1, Math.max(0, (t - from) / (to - from)));
+const ramp = (t: number, [from, to]: Point) => Math.min(1, Math.max(0, (t - from) / (to - from)));
 const ease = (p: number) => p * p * (3 - 2 * p);
 
-/** The diagram's motion: the eddy, which note is deposited, which one pays and which one comes back as change. */
+/** Who does what in one cycle: the three deposits, the change, and the lit crowd. */
+interface Roles {
+  deposits: number[];
+  change: number;
+  lit: number[];
+}
+
+/** The diagram's motion: the eddy, and the roles each cycle hands out. */
 export function createV2Motion() {
   const random = mulberry32(7);
   const drops = createParticles(DROP_COUNT, DROP_REACH, DROP_WANDER, random);
   const notes = createParticles(NOTE_COUNT, NOTE_REACH, NOTE_WANDER, random);
-  let deposit = 0;
-  let pay = -1;
-  let change = -1;
+  /** The crowd, oldest first. */
+  let queue = notes.map((_, i) => i);
+  let count = 0;
+  let roles = nextRoles();
   let time = 0;
 
-  /** The note farthest from `note` right now (and the next farthest), so the one that leaves is plainly not the one that came in. */
-  function farthest(note: number, at: number, skip: number) {
-    const home = particleAt(notes[note], at);
-    let best = -1;
-    let bestDistance = -1;
-    notes.forEach((other, i) => {
-      const { x, y } = particleAt(other, at);
-      const distance = Math.hypot(x - home.x, y - home.y);
-      if (i !== note && i !== skip && distance > bestDistance) {
-        best = i;
-        bestDistance = distance;
-      }
+  /**
+   * The four oldest come back as this cycle's deposits and change; the lit crowd is drawn from the rest, never from
+   * the next cycle's four oldest (so a lit note never fades soon after) nor the change (still to be born). It is
+   * spread over the disc, each lit note as far from the others as the eddy allows when the payment is born, and none
+   * near the mouth it is born at, so no lit note reads as the one it came from.
+   */
+  function nextRoles(): Roles {
+    const arrivals = queue.slice(0, 4);
+    queue = [...queue.slice(4), ...arrivals];
+    const cycle = count++;
+    const pick = mulberry32(101 + cycle);
+    const at = cycle * CYCLE + BORN[0];
+    const where = new Map(notes.map((note, i) => [i, particleAt(note, at)]));
+    const apart = (i: number, j: number) => Math.hypot(where.get(i)!.x - where.get(j)!.x, where.get(i)!.y - where.get(j)!.y);
+    // Short paths: the change is the arrival the eddy brings nearest the mouth as its curl ends, and each door's
+    // deposit the remaining arrival nearest that door's mouth when it lands.
+    const near = (i: number, time: number, [x, y]: Point) => {
+      const p = particleAt(notes[i], cycle * CYCLE + time);
+      return Math.hypot(p.x - x, p.y - y);
+    };
+    const pool = [...arrivals];
+    const change = pool.splice(nearest(pool, (i) => near(i, CHANGE_BACK[1], BIRTH)), 1)[0];
+    const deposits = DOORS.map((door, d) => {
+      const landed = DEPOSIT_AT[d] + DEPOSIT_SHOW + DEPOSIT_TRAVEL;
+      return pool.splice(nearest(pool, (i) => near(i, landed, door.path[2])), 1)[0];
+    });
+    const candidates = queue
+      .slice(4)
+      .filter((i) => i !== change && Math.hypot(where.get(i)!.x - BIRTH[0], where.get(i)!.y - BIRTH[1]) > CLEAR_OF_BIRTH);
+    const lit = candidates.splice(Math.floor(pick() * candidates.length), 1);
+    while (lit.length < LIT_COUNT && candidates.length) {
+      let best = 0;
+      candidates.forEach((i, k) => {
+        if (Math.min(...lit.map((j) => apart(i, j))) > Math.min(...lit.map((j) => apart(candidates[best], j)))) best = k;
+      });
+      lit.push(...candidates.splice(best, 1));
+    }
+    return { deposits, change, lit };
+  }
+
+  /** The index in `items` with the smallest `cost`. */
+  function nearest(items: number[], cost: (i: number) => number) {
+    let best = 0;
+    items.forEach((item, k) => {
+      if (cost(item) < cost(items[best])) best = k;
     });
     return best;
   }
 
   function frameAt(at: number): V2Frame {
-    const moment = poolMoment(at);
-    if (moment.selected > 0 && pay < 0) {
-      pay = farthest(deposit, at, -1);
-      change = farthest(deposit, at, pay);
-    }
-    let funded = { point: FUND_OUT, opacity: 0 };
-    let paid = { point: PAY_IN, opacity: 0 };
-    let changed = { point: SPLIT, opacity: 0 };
-    const back = ease(ramp(moment.exit, 0.35, 1));
-    const noteFrames = notes.map((note, i) => {
+    const t = at % CYCLE < 0 ? (at % CYCLE) + CYCLE : at % CYCLE;
+    const fade = 1 - ramp(t, FADE_OUT);
+    const litLevel = ramp(t, LIT_ON) * (1 - ramp(t, LIT_OFF));
+    const born = ramp(t, BORN);
+    const gone = 1 - ramp(t, GONE);
+    const back = ease(ramp(t, CHANGE_BACK));
+    const depositBoxes = DOORS.map(() => 1);
+    let change = { point: BIRTH, opacity: 0 };
+    const lit: V2Frame["lit"] = [];
+
+    const crowd = notes.map((note, i) => {
       const { x, y } = particleAt(note, at);
       let point: Point = [x, y];
       let opacity = 1;
       let marked = 0;
       let depth = 1;
-      if (i === deposit) {
-        if (moment.enter < 1) {
-          const channel = POOL_IN[1] - FUND_OUT[1];
-          const travelled = moment.enter * (channel + Math.hypot(x - POOL_IN[0], y - POOL_IN[1]));
-          point = alongPath([FUND_OUT, POOL_IN, point], moment.enter);
-          opacity = moment.enterVisible;
-          if (travelled < channel) depth = inside(point[1], DISC.top, DISC.bottom);
-        }
-        marked = moment.marked;
-        funded = { point, opacity: Math.min(moment.enterVisible, moment.marked) };
-      } else if (i === pay) {
-        marked = moment.selected;
-        if (moment.exit > 0) {
-          const toMouth = Math.hypot(POOL_OUT[0] - x, POOL_OUT[1] - y);
-          const travelled = moment.exit * (toMouth + PAY_IN[1] - POOL_OUT[1]);
-          point = alongPath([point, POOL_OUT, PAY_IN], moment.exit);
-          opacity = moment.exitVisible;
-          if (travelled > toMouth) depth = inside(point[1], DISC.top, DISC.bottom);
-        }
-        paid = { point, opacity: moment.selected * moment.exitVisible };
-      } else if (i === change) {
-        // The note the payment spends is gone once it is picked; its change is born in the channel and flows back in.
-        if (moment.exit <= 0.35) {
-          opacity = 1 - moment.selected;
-          if (moment.exit > 0) opacity = 0;
+      const door = roles.deposits.indexOf(i);
+      if (door >= 0) {
+        const start = DEPOSIT_AT[door];
+        if (t < start) {
+          opacity = fade;
         } else {
-          point = alongPath([SPLIT, POOL_OUT, point], back);
-          depth = back >= 1 ? 1 : inside(point[1], DISC.top, DISC.bottom);
-          changed = { point, opacity: back < 1 ? 1 : moment.exitVisible * (1 - ramp(at % CYCLE, 7.6, 9)) };
+          const show = ramp(t, [start, start + DEPOSIT_SHOW]);
+          const travel = ease(ramp(t, [start + DEPOSIT_SHOW, start + DEPOSIT_SHOW + DEPOSIT_TRAVEL]));
+          const arrived = start + DEPOSIT_SHOW + DEPOSIT_TRAVEL;
+          marked = 1 - ramp(t, [arrived + SETTLE[0], arrived + SETTLE[0] + SETTLE[1]]);
+          if (travel < 1) {
+            const path = [...DOORS[door].path, point];
+            const mouth = length(path.slice(0, 2));
+            point = alongPath(path, travel);
+            opacity = show;
+            depth = Math.min(1, Math.max(0, (travel * length(path) - mouth) / CELL));
+          }
+          depositBoxes[door] = 1 + show * (1 - travel);
+        }
+      } else if (i === roles.change) {
+        if (t < BORN[0]) {
+          opacity = fade;
+        } else if (t < CHANGE_BACK[0]) {
+          // Born with the sealed note, one square with it until the split.
+          point = alongPath([BIRTH, SPLIT], ease(ramp(t, TO_SPLIT)));
+          opacity = born;
+          marked = 1;
+          depth = inside(point[1], DISC.top, DISC.bottom);
+        } else {
+          point = back < 1 ? alongPath([...CURL, point], back) : point;
+          marked = 1 - ramp(t, CHANGE_SETTLE);
+          depth = back < 1 ? inside(point[1], DISC.top, DISC.bottom) : 1;
+          change = { point, opacity: marked };
         }
       }
-      const fill = mix(NOTE, WHITE, marked);
-      return { x: point[0], y: point[1], fill, opacity, inside: depth, marked };
+      // A deposit of this cycle can be among the lit: by then it is in the crowd, as gray as the rest.
+      if (roles.lit.includes(i)) {
+        marked = Math.max(marked, litLevel);
+        lit.push({ point, opacity: litLevel });
+      }
+      return { x: point[0], y: point[1], fill: mix(NOTE, WHITE, marked), opacity, inside: depth, marked };
     });
+
+    // The sealed note: born at the mouth, down to the split, then on to the receiver's box.
+    const paidPoint = t < TO_RECEIVER[0] ? alongPath([BIRTH, SPLIT], ease(ramp(t, TO_SPLIT))) : alongPath([SPLIT, PAY_IN], ease(ramp(t, TO_RECEIVER)));
+    const paidOpacity = t < BORN[0] ? 0 : born * gone;
+    const sealed = {
+      x: paidPoint[0],
+      y: paidPoint[1],
+      fill: mix(NOTE, WHITE, 1),
+      opacity: paidOpacity,
+      inside: inside(paidPoint[1], DISC.top, DISC.bottom),
+      marked: 1,
+    };
+
     return {
       drops: drops.map((drop) => ({ ...particleAt(drop, at), size: drop.size })),
-      notes: noteFrames,
-      funded,
-      paid,
-      change: changed,
-      fundBox: 1 + moment.enterVisible * (1 - moment.enter),
-      payBox: 1 + moment.valid,
+      notes: [...crowd, sealed],
+      lit,
+      paid: { point: paidPoint, opacity: paidOpacity },
+      change,
+      depositBoxes,
+      payBox: 1 + ramp(t, RECEIVED) * gone,
     };
   }
 
-  /** Advances the clock; a new cycle takes the note that just left round as the next deposit. */
+  /** Advances the clock; each new cycle hands out new roles. */
   function step(dt: number) {
-    if (Math.floor((time + dt) / CYCLE) > Math.floor(time / CYCLE)) {
-      if (pay >= 0) deposit = pay;
-      pay = -1;
-      change = -1;
-    }
+    if (Math.floor((time + dt) / CYCLE) > Math.floor(time / CYCLE)) roles = nextRoles();
     time += dt;
     return time;
   }
 
-  return { frameAt, step, time: () => time };
+  return { frameAt, step, time: () => time, roles: () => roles };
 }
 
 /**

@@ -133,7 +133,16 @@ const AMOUNTS_HIDDEN = [
   /(cache|masque)(nt)? les montants/i,
 ];
 
-const AMOUNTS_HIDDEN_ALLOWED = new Map<string, string>([]);
+const AMOUNTS_HIDDEN_ALLOWED = new Map<string, string>([
+  [
+    'v2.diagram.payNote',
+    'Shown only with the v2 switch on: a v2 payment note carries a free amount the chain does not show (v2.landing.any says the same). Founder wording 2026-10-04, "une note scellée, montant caché".',
+  ],
+  [
+    'v2.landing.exchange',
+    'Shown only with the v2 switch on: "amount hidden" is said of the v2 payment that follows the move; the move of a held 0.1/1/10 SOL note is said in the same string to keep the older limits. Founder wording 2026-10-04.',
+  ],
+]);
 
 // ---------------------------------------------------------------------------
 // Rule 4 - unlinkability vocabulary

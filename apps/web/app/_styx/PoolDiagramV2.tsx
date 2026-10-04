@@ -8,42 +8,45 @@ import { useNoteBlur } from "./scene/useNoteState";
 import type { NtscRequest } from "./scene/ntsc/pipe";
 import type { Ntsc } from "./scene/ntsc/start";
 import { sceneBudget } from "./sceneSupport";
-import { CELL, CHANNELS, DISC, LEAVES, POOL, poolCells } from "./veil/pool";
+import { CELL, DISC } from "./veil/pool";
 import { coverColor } from "./veil/veil";
-import { createV2Motion, NOTE_COUNT, NOTE_SIZE, paintPool, V2_STILL, type Point, type V2Frame } from "./poolV2/frame";
+import { createV2Motion, LIT_COUNT, NOTE_SIZE, paintPool, SQUARE_COUNT, V2_STILL, type Point, type V2Frame } from "./poolV2/frame";
+import { CAPTIONS, DOORS, NARROW_VIEW, OUT_CHANNEL, RECEIVER, shapeCells, VIEW } from "./poolV2/shape";
 
 /*
- * The pool diagram for v2 (founder 2026-10-04, point 6), in the drawing language and with the machinery of
- * PoolDiagram.tsx (Spizz's drawing): the veil's cover around the black, the two channels, the eddy of drops and
- * notes, the disc filmed through the page's one NTSC worker while the note-state signal is on (the CSS stand-in
- * otherwise), the busy hold, animation only while on screen, a still under reduced motion, DPR capped at 2.
+ * The pool diagram for v2 (founder 2026-10-04, storyboard "the crowd and the split"), in the drawing language and
+ * with the machinery of PoolDiagram.tsx (Spizz's drawing): the veil's cover around the black, the channels, the eddy
+ * of drops and notes, the disc filmed through the page's one NTSC worker while the note-state signal is on (the CSS
+ * stand-in otherwise), the busy hold, animation only while on screen, a still under reduced motion, DPR capped at 2.
  *
- * The story is v2's: a deposit through the top door, whose amount and time are public; notes of different hidden
- * amounts drawn identical, with no number on any of them; a payment that sends one sealed note to the receiver while
- * its change flows back into the pool. In amber, what the drawing cannot show. Every word is a dictionary key
- * (v2.diagram.*), and the drawing carries no digit at all (pool-diagram-v2.test.tsx).
+ * The story is v2's, with no exchange in it: three deposits come down three channels, their amounts and times
+ * public; inside, notes of different hidden amounts drawn identical, with no number on any of them; at the payment
+ * several notes light up at once (which one paid?), then one sealed note goes down to the receiver while its change
+ * curls back into the pool. No note is drawn leaving: the lit set is the message. In amber, what the drawing cannot
+ * show. Every word is a dictionary key (v2.diagram.*); the only digits drawn are the deposit boxes' public amounts
+ * (pool-diagram-v2.test.tsx).
+ *
+ * Cost: what moves (the notes, their frames, the doors' pulse) is a second SVG on its own layer over the still one,
+ * and a frame writes only the attributes that changed, so the cover's cells and the words are drawn once. Measured
+ * against PoolDiagram in the lane's frame-cost logs (100 to 103, 2026-10-04).
  */
 
-const RING = poolCells().filter((cell) => !cell.open && cell.depth < 1);
+const RING = shapeCells().filter((cell) => !cell.open && cell.depth < 1);
+const CHANNELS = [...DOORS.flatMap((door) => door.channel), OUT_CHANNEL];
 const DISC_WIDTH = DISC.right - DISC.left;
 const DISC_HEIGHT = DISC.bottom - DISC.top;
 const MARKER_SIZE = 13;
+/** The out channel runs a little way into the pool, so snapping edges to whole pixels can't open a seam. */
 const CHANNEL_OVERLAP = 2;
-const CAPTION_LEFT = DISC.right + 2 * CELL + 12;
-const VIEW_LEFT = DISC.left - 2 * CELL;
-const VIEW_TOP = LEAVES.top.y - 2 * CELL;
-const VIEW_WIDTH = 480;
-const NARROW_VIEW_WIDTH = DISC.right + 2 * CELL - VIEW_LEFT;
 const NARROW_QUERY = "(max-width: 599px)";
-const VIEW_HEIGHT = LEAVES.bottom.y + LEAVES.bottom.height + 2 * CELL - VIEW_TOP;
 const BLEED = 2;
 const BOX = { left: DISC.left - BLEED, top: DISC.top - BLEED, width: DISC_WIDTH + 2 * BLEED, height: DISC_HEIGHT + 2 * BLEED };
-function boxStyle(viewWidth: number): CSSProperties {
+function boxStyle(view: typeof VIEW): CSSProperties {
   return {
-    left: `${((BOX.left - VIEW_LEFT) / viewWidth) * 100}%`,
-    top: `${((BOX.top - VIEW_TOP) / VIEW_HEIGHT) * 100}%`,
-    width: `${(BOX.width / viewWidth) * 100}%`,
-    height: `${(BOX.height / VIEW_HEIGHT) * 100}%`,
+    left: `${((BOX.left - view.left) / view.width) * 100}%`,
+    top: `${((BOX.top - view.top) / view.height) * 100}%`,
+    width: `${(BOX.width / view.width) * 100}%`,
+    height: `${(BOX.height / view.height) * 100}%`,
   };
 }
 const FILM_LINES = 240;
@@ -51,10 +54,23 @@ const FILM_SCALE = FILM_LINES / DISC_HEIGHT;
 const MAX_PIXEL_RATIO = 2;
 const INK = "#070709";
 
+/** The last value written to each attribute, so a frame only touches what changed (most markers sit hidden). */
+const written = new WeakMap<Element, Record<string, string>>();
+function write(el: Element, name: string, value: string) {
+  let last = written.get(el);
+  if (!last) written.set(el, (last = {}));
+  if (last[name] === value) return;
+  last[name] = value;
+  el.setAttribute(name, value);
+}
+
 function place(rect: SVGRectElement | null, [x, y]: Point, size: number, opacity: number) {
-  rect?.setAttribute("x", (x - size / 2).toFixed(2));
-  rect?.setAttribute("y", (y - size / 2).toFixed(2));
-  rect?.setAttribute("opacity", opacity.toFixed(3));
+  if (!rect) return;
+  const shown = opacity.toFixed(3);
+  write(rect, "opacity", shown);
+  if (shown === "0.000") return;
+  write(rect, "x", (x - size / 2).toFixed(2));
+  write(rect, "y", (y - size / 2).toFixed(2));
 }
 
 export default function PoolDiagramV2() {
@@ -68,17 +84,17 @@ export default function PoolDiagramV2() {
     query.addEventListener("change", read);
     return () => query.removeEventListener("change", read);
   }, []);
-  const viewWidth = narrow ? NARROW_VIEW_WIDTH : VIEW_WIDTH;
+  const view = narrow ? NARROW_VIEW : VIEW;
   const blurred = useNoteBlur();
   const [grain, setGrain] = useState<"ntsc" | "css">("css");
   const svgRef = useRef<SVGSVGElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const noteRefs = useRef<(SVGRectElement | null)[]>([]);
-  const fundedRef = useRef<SVGRectElement>(null);
+  const litRefs = useRef<(SVGRectElement | null)[]>([]);
   const changeRef = useRef<SVGRectElement>(null);
   const paidRefs = useRef<(SVGRectElement | null)[]>([]);
-  const fundBoxRef = useRef<SVGRectElement>(null);
-  const payBoxRef = useRef<SVGRectElement>(null);
+  const depositBoxRefs = useRef<(SVGRectElement | null)[]>([]);
+  const payBoxRef = useRef<SVGRectElement | null>(null);
 
   useEffect(() => {
     const canvas = canvasRef.current;
@@ -181,13 +197,16 @@ export default function PoolDiagramV2() {
       noteRefs.current.forEach((rect, i) => {
         const note = state.notes[i];
         place(rect, [note.x, note.y], NOTE_SIZE, note.opacity * (1 - note.inside));
-        rect?.setAttribute("fill", note.fill);
+        if (rect) write(rect, "fill", note.fill);
       });
-      place(fundedRef.current, state.funded.point, MARKER_SIZE, state.funded.opacity);
+      litRefs.current.forEach((rect, i) => {
+        const lit = state.lit[i];
+        place(rect, lit ? lit.point : [0, 0], MARKER_SIZE, lit ? lit.opacity : 0);
+      });
       place(changeRef.current, state.change.point, MARKER_SIZE, state.change.opacity);
       for (const marker of paidRefs.current) place(marker, state.paid.point, MARKER_SIZE, state.paid.opacity);
-      fundBoxRef.current?.setAttribute("stroke-width", state.fundBox.toFixed(2));
-      payBoxRef.current?.setAttribute("stroke-width", state.payBox.toFixed(2));
+      depositBoxRefs.current.forEach((rect, i) => rect && write(rect, "stroke-width", state.depositBoxes[i].toFixed(2)));
+      if (payBoxRef.current) write(payBoxRef.current, "stroke-width", state.payBox.toFixed(2));
     }
 
     function filmPool(state: V2Frame, now: number) {
@@ -296,14 +315,14 @@ export default function PoolDiagramV2() {
     };
   }, []);
 
-  const among = t("v2.diagram.among").split("\n");
+  const amounts = t("v2.diagram.depositAmounts").split("\n");
 
   return (
     <figure className="styx-pool" data-notes={blurred ? "blur" : "clear"} data-grain={grain} data-variant="v2">
       <div className="styx-pool-art">
-        <canvas ref={canvasRef} className="styx-pool-canvas" style={boxStyle(viewWidth)} aria-hidden="true" />
-        <span className="styx-pool-grain" style={boxStyle(viewWidth)} aria-hidden="true" />
-        <svg ref={svgRef} viewBox={`${VIEW_LEFT} ${VIEW_TOP} ${viewWidth} ${VIEW_HEIGHT}`} role="img" aria-label={t("v2.diagram.aria")}>
+        <canvas ref={canvasRef} className="styx-pool-canvas" style={boxStyle(view)} aria-hidden="true" />
+        <span className="styx-pool-grain" style={boxStyle(view)} aria-hidden="true" />
+        <svg ref={svgRef} viewBox={`${view.left} ${view.top} ${view.width} ${view.height}`} role="img" aria-label={t("v2.diagram.aria")}>
           <g shapeRendering="crispEdges">
             {RING.map((cell) => (
               <rect key={`${cell.x},${cell.y}`} x={cell.x} y={cell.y} width={CELL} height={CELL} fill={coverColor(cell.depth)} />
@@ -315,39 +334,60 @@ export default function PoolDiagramV2() {
                 key={i}
                 className="styx-pool-water"
                 x={channel.x}
-                y={i === 0 ? channel.y : channel.y - CHANNEL_OVERLAP}
+                y={channel === OUT_CHANNEL ? channel.y - CHANNEL_OVERLAP : channel.y}
                 width={channel.width}
-                height={channel.height + CHANNEL_OVERLAP}
+                height={channel.height + (channel === OUT_CHANNEL ? CHANNEL_OVERLAP : 0)}
               />
             ))}
           </g>
 
-          <rect ref={fundBoxRef} className="styx-pool-box" {...LEAVES.top} />
-          <text className="styx-pool-box-title" x={POOL.cx} y={LEAVES.top.y + 28}>
-            {t("v2.diagram.depositTitle")}
-          </text>
-          <text className="styx-pool-box-note" x={POOL.cx} y={LEAVES.top.y + 48}>
+          <text className="styx-pool-caption styx-pool-caption-mid" x={CAPTIONS.deposits[0]} y={CAPTIONS.deposits[1]}>
             {t("v2.diagram.depositNote")}
           </text>
-
-          {narrow
-            ? null
-            : among.map((line, i) => (
-                <text key={i} className="styx-pool-caption" x={CAPTION_LEFT} y={POOL.cy - ((among.length - 1) * 14) / 2 + i * 14 + 3}>
-                  {line}
+          {DOORS.map(({ box }, i) => {
+            const mid = box.x + box.width / 2;
+            return (
+              <g key={i} data-deposit="">
+                <rect className="styx-pool-box" {...box} />
+                <text className="styx-pool-box-title" x={mid} y={box.y + 26}>
+                  {t("v2.diagram.depositTitle")}
                 </text>
-              ))}
+                <text className="styx-pool-box-amount" x={mid} y={box.y + 46}>
+                  {amounts[i]}
+                </text>
+              </g>
+            );
+          })}
 
-          <rect ref={payBoxRef} className="styx-pool-box" {...LEAVES.bottom} />
-          <text className="styx-pool-box-title" x={POOL.cx} y={LEAVES.bottom.y + 28}>
+          <text className="styx-pool-caption styx-pool-caption-end" x={CAPTIONS.which[0]} y={CAPTIONS.which[1]}>
+            {t("v2.diagram.which")}
+          </text>
+          <text className="styx-pool-caption" x={CAPTIONS.change[0]} y={CAPTIONS.change[1]}>
+            {t("v2.diagram.change")}
+          </text>
+
+          <rect className="styx-pool-box" {...RECEIVER} />
+          <text className="styx-pool-box-title" x={RECEIVER.x + RECEIVER.width / 2} y={RECEIVER.y + 28}>
             {t("v2.diagram.payTitle")}
           </text>
-          <text className="styx-pool-box-note" x={POOL.cx} y={LEAVES.bottom.y + 48}>
+          <text className="styx-pool-box-note" x={RECEIVER.x + RECEIVER.width / 2} y={RECEIVER.y + 48}>
             {t("v2.diagram.payNote")}
           </text>
-
+        </svg>
+        <svg className="styx-pool-live" viewBox={`${view.left} ${view.top} ${view.width} ${view.height}`} aria-hidden="true">
+          {[...DOORS.map((door) => door.box), RECEIVER].map((box, i) => (
+            <rect
+              key={i}
+              ref={(rect) => {
+                if (i < DOORS.length) depositBoxRefs.current[i] = rect;
+                else payBoxRef.current = rect;
+              }}
+              className="styx-pool-box-pulse"
+              {...box}
+            />
+          ))}
           <g shapeRendering="crispEdges">
-            {Array.from({ length: NOTE_COUNT }, (_, i) => (
+            {Array.from({ length: SQUARE_COUNT }, (_, i) => (
               <rect
                 key={i}
                 data-note=""
@@ -359,11 +399,24 @@ export default function PoolDiagramV2() {
                 opacity={0}
               />
             ))}
-            <rect ref={fundedRef} className="styx-pool-marker" width={MARKER_SIZE} height={MARKER_SIZE} opacity={0} />
-            <rect ref={changeRef} className="styx-pool-marker" width={MARKER_SIZE} height={MARKER_SIZE} opacity={0} />
+            {Array.from({ length: LIT_COUNT }, (_, i) => (
+              <rect
+                key={i}
+                data-lit=""
+                ref={(rect) => {
+                  litRefs.current[i] = rect;
+                }}
+                className="styx-pool-marker"
+                width={MARKER_SIZE}
+                height={MARKER_SIZE}
+                opacity={0}
+              />
+            ))}
+            <rect ref={changeRef} data-change="" className="styx-pool-marker" width={MARKER_SIZE} height={MARKER_SIZE} opacity={0} />
             {["styx-pool-marker-edge", "styx-pool-marker-spent"].map((className, i) => (
               <rect
                 key={className}
+                data-paid=""
                 ref={(rect) => {
                   paidRefs.current[i] = rect;
                 }}
@@ -376,11 +429,7 @@ export default function PoolDiagramV2() {
           </g>
         </svg>
       </div>
-      {narrow ? (
-        <p className="styx-pool-among" aria-hidden="true">
-          {among.join(" ")}
-        </p>
-      ) : null}
+      <p className="styx-pool-among">{t("v2.diagram.among")}</p>
       <p className="styx-pool-among styx-pool-receiver">{t("v2.diagram.receiver")}</p>
       <figcaption className="styx-pool-issuer">
         <span className="styx-pool-issuer-tag">{t("v2.diagram.limitsTag")}</span>
