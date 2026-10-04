@@ -6,6 +6,7 @@ import { WalletProvider } from "@/components/WalletProvider";
 import PayApp from "@/components/pay/PayApp";
 import { getServerT } from "@/i18n/server";
 import { isStyxV2 } from "@/lib/pay-v2/switch";
+import OlderPoolsCrowd from "@/components/pay/v2/OlderPoolsCrowd";
 import AppVeil from "./_frame/AppVeil";
 import "./app.css";
 
@@ -463,8 +464,8 @@ export default async function PayPage() {
                     </h3>
                     <p className="styx-app-limit-body">{t(`${P}.limit${n}Body`)}</p>
                     <div className="styx-app-limit-rows">
-                      {rows(n).map(([key, value]) => (
-                        <div key={key} className="styx-row">
+                      {rows(n).map(([key, value], i) => (
+                        <div key={`${n}-${i}`} className="styx-row">
                           <span className="styx-row-key">{key}</span>
                           <span className="styx-row-leader" />
                           <span className="styx-row-value">{value}</span>
@@ -475,6 +476,7 @@ export default async function PayPage() {
                 </li>
               ))}
             </ol>
+            {P === "v2.page" && <OlderPoolsCrowd />}
           </div>
         </div>
       </section>

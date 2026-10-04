@@ -25,6 +25,8 @@ import ReceivePanel from "./ReceivePanel";
 import PoolPanel from "./PoolPanel";
 import SubscribePanel from "@/components/pay/SubscribePanel";
 import SubscriptionsPanel from "@/components/pay/SubscriptionsPanel";
+import SubscriptionsV2Pane from "@/components/pay/v2/SubscriptionsV2Pane";
+import { isStyxV2 } from "@/lib/pay-v2/switch";
 import P01ConnectModal from "./P01ConnectModal";
 import Stepper from "./Stepper";
 import { truncate } from "./util";
@@ -978,14 +980,18 @@ export default function PayApp() {
                   // itself, with a reason, instead of being hidden behind a
                   // generic card here.
                   <div className={clsx("styx-app-pane", show("subscribe"))}>
-                    <SubscribePanel
-                      meta={identity.meta}
-                      owner={solPub}
-                      connection={connection}
-                      signOne={signSolanaTx}
-                      token={poolToken}
-                      onBusyChange={onSubscribeBusy}
-                    />
+                    {isStyxV2() ? (
+                      <SubscriptionsV2Pane view="subscribe" />
+                    ) : (
+                      <SubscribePanel
+                        meta={identity.meta}
+                        owner={solPub}
+                        connection={connection}
+                        signOne={signSolanaTx}
+                        token={poolToken}
+                        onBusyChange={onSubscribeBusy}
+                      />
+                    )}
                   </div>
                 )}
                 {visited.has("subs") && chain === "solana" && solPub && (
@@ -995,11 +1001,15 @@ export default function PayApp() {
                   // transaction. `meta` identifies the Worker session that
                   // holds the note secrets.
                   <div className={clsx("styx-app-pane", show("subs"))}>
-                    <SubscriptionsPanel
-                      meta={identity.meta}
-                      owner={solPub}
-                      connection={connection}
-                    />
+                    {isStyxV2() ? (
+                      <SubscriptionsV2Pane view="manage" />
+                    ) : (
+                      <SubscriptionsPanel
+                        meta={identity.meta}
+                        owner={solPub}
+                        connection={connection}
+                      />
+                    )}
                   </div>
                 )}
               </>
