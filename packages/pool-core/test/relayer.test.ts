@@ -1,0 +1,189 @@
+/** Relayer: principal goal (c), M9, M16 (responses), M18 (pre-upload checks), discreet window. */
+import { describe, expect, it } from 'vitest';
+import { sha256 } from '@noble/hashes/sha2.js';
+import {
+  ACK_BYTES, ACK_DELAY_MS, coverSubmission, createRelayer, encodeSubmission, preUploadChecks,
+  type RelayerPoolView, type Submission,
+} from '../src/relayer/index.js';
+import { computeExt, encodeStatement, type Statement } from '../src/vjs.js';
+import { F, PROOF_BYTES_V48, RECORD_BYTES } from '../src/constants.js';
+import { platformCsprng, randomBytes } from '../src/rng.js';
+import { toHex } from '../src/felt.js';
+import { MemoryStore } from '../src/vault.js';
+import { nullifierView } from '../src/relayer/service.js';
+
+const POOL = new Uint8Array(32).fill(7);
+const rb = (n: number) => randomBytes(platformCsprng, n);
+
+function makeSub(over: Partial<Statement> = {}, mode: 'immediate' | 'discreet' = 'immediate'): Submission {
+  const records: [Uint8Array, Uint8Array] = [rb(RECORD_BYTES), rb(RECORD_BYTES)];
+  const recipient = new Uint8Array(32);
+  const st: Statement = {
+    root: rb(32), nf1: rb(32), nf2: rb(32), cm1: rb(32), cm2: rb(32),
+    a: 0n, vOut: 0n, fee: F, cNote: 10_000_000_000n, bDep: 10n, bExit: 10n, tLo: 1_000n, tHi: 3_000n,
+    pk: new Uint8Array(40), ext: new Uint8Array(32), vMin: 2_000_000n, g: 0n, era: 0n, ...over,
+  };
+  st.ext = over.ext ?? computeExt(POOL, recipient, records[0], records[1], st.era, st.g);
+  return { mode, kind: 'real', statement: encodeStatement(st), proof: rb(PROOF_BYTES_V48), records, recipient };
+}
+
+function view(over: Partial<RelayerPoolView> = {}): RelayerPoolView {
+  return {
+    era: 0n, nullifiers: new Set(), epoch: { payouts: 0n, fees: 0n, L_out: 100_000_000_000n, L_fee: 1_000_000_000n },
+    inFlight: [], queueFree: 64, currentTreeRoom: 1_000, nextTreeOpen: false, canOpenNextTree: true,
+    slot: 1_100n, stageSlots: 10n, marginSlots: 20n, pool: POOL, ...over,
+  };
+}
+
+const settle = async () => { for (let i = 0; i < 20; i++) await new Promise((r) => setTimeout(r, 0)); };
+
+function harness(v: () => RelayerPoolView = () => view(), verify = true) {
+  const flows: Submission[] = [];
+  const logs: string[] = [];
+  const waits: number[] = [];
+  const store = new MemoryStore();
+  const relayer = createRelayer({
+    endpoints: ['https://a.example', 'https://b.example'],
+    transport: { runFlow: async (s) => { flows.push(s); return 'sig' + flows.length; } },
+    view: async () => v(), verifyProof: () => verify, rng: platformCsprng, epochSlots: 750n, store,
+    now: () => 0, sleep: async (ms) => { waits.push(ms); }, rateWindowMs: 60_000, ratePerWindow: 3,
+    log: (l) => logs.push(l),
+  });
+  return { relayer, flows, logs, waits, store };
+}
+
+describe('relayer: principal goal (c) and M9', () => {
+  it('no store entry and no log line carries an IP or its hash after a run', async () => {
+    const H = harness();
+    const ips = ['203.0.113.7', '198.51.100.23', '2001:db8::1'];
+    for (const ip of ips) {
+      await H.relayer.submit(ip, encodeSubmission(makeSub()));
+      await H.relayer.submit(ip, encodeSubmission(makeSub({}, 'discreet')));
+      await H.relayer.submit(ip, coverSubmission(platformCsprng));
+    }
+    await settle();
+    expect(H.flows.length).toBe(3);
+    const needles = ips.flatMap((ip) => [ip, toHex(sha256(new TextEncoder().encode(ip)))]);
+    const dump: string[] = [...H.logs];
+    for (const k of await H.store.keys()) {
+      dump.push(k, new TextDecoder().decode((await H.store.get(k))!));
+    }
+    expect(dump.length).toBeGreaterThan(3);
+    for (const n of needles) for (const line of dump) expect(line.includes(n)).toBe(false);
+    // stored discreet entries carry no time finer than the window: only the release slot and the body
+    for (const k of await H.store.keys()) {
+      expect(Object.keys(JSON.parse(new TextDecoder().decode((await H.store.get(k))!))).sort()).toEqual(['at', 'body']);
+    }
+  });
+
+  it('M9: the fields received are listed by name; the IP is not a stored field', async () => {
+    const H = harness();
+    await H.relayer.submit('203.0.113.7', encodeSubmission(makeSub()));
+    await settle();
+    expect([...H.relayer.receivedFields()].sort()).toEqual(['kind', 'mode', 'proof', 'recipient', 'record_1', 'record_2', 'statement']);
+  });
+});
+
+describe('relayer: M16 responses', () => {
+  it('real, refused, cover, malformed and rate-limited submissions get one size after one fixed delay', async () => {
+    const H = harness(() => view(), true);
+    const bad = harness(() => view(), false);
+    const answers = [
+      await H.relayer.submit('ip1', encodeSubmission(makeSub())),
+      await bad.relayer.submit('ip1', encodeSubmission(makeSub())),
+      await H.relayer.submit('ip1', coverSubmission(platformCsprng)),
+      await H.relayer.submit('ip1', new Uint8Array(17)),
+      await H.relayer.submit('ip1', encodeSubmission(makeSub())), // over the 3-per-window limit
+    ];
+    await settle();
+    for (const a of answers) expect(a.length).toBe(ACK_BYTES);
+    expect([...H.waits, ...bad.waits]).toEqual(Array(5).fill(ACK_DELAY_MS));
+    expect(H.flows.length).toBe(1);
+    expect(bad.flows.length).toBe(0);
+    expect(H.logs).toContain('refused: rate');
+  });
+});
+
+describe('relayer: M18 pre-upload checks refuse before any upload', () => {
+  const cases: [string, () => Submission, Partial<RelayerPoolView>, string][] = [
+    ['limiter (payouts)', () => makeSub({ vOut: 5_000_000_000n }), { epoch: { payouts: 99_000_000_000n, fees: 0n, L_out: 100_000_000_000n, L_fee: 1_000_000_000n } }, 'limiter'],
+    ['limiter (in flight counted)', () => makeSub({ vOut: 1_000_000_000n }), { inFlight: [{ vOut: 99_500_000_000n, fee: F }] }, 'limiter'],
+    ['queue', () => makeSub(), { queueFree: 1 }, 'queue'],
+    ['tree room, next tree not open, cannot open', () => makeSub(), { currentTreeRoom: 1, canOpenNextTree: false }, 'tree-room'],
+    ['era', () => makeSub({ era: 1n }), {}, 'era'],
+    ['t_hi margin', () => makeSub({ tHi: 1_120n }), {}, 'thi-margin'],
+    ['fee', () => makeSub({ fee: F - 1n }), {}, 'fee'],
+    ['ext (record swapped)', () => { const s = makeSub(); s.records = [s.records[1], s.records[0]]; return s; }, {}, 'ext'],
+    ['ext (recipient swapped)', () => { const s = makeSub(); s.recipient = new Uint8Array(32).fill(3); return s; }, {}, 'ext'],
+  ];
+  for (const [name, mk, v, fail] of cases) {
+    it(name, async () => {
+      const sub = mk();
+      const res = preUploadChecks(sub, view(v), () => true);
+      expect(res.ok).toBe(false);
+      expect(res.failures).toContain(fail);
+      const H = harness(() => view(v));
+      await H.relayer.submit('ip', encodeSubmission(sub));
+      await settle();
+      expect(H.flows.length).toBe(0);
+    });
+  }
+  it('a known nullifier (spent or in flight) is refused', () => {
+    const sub = makeSub();
+    const nf = toHex(sub.statement.slice(32, 64));
+    expect(preUploadChecks(sub, view({ nullifiers: new Set([nf]) }), () => true).failures).toContain('nullifier');
+  });
+  it('an invalid proof is refused', () => {
+    expect(preUploadChecks(makeSub(), view(), () => false).failures).toContain('proof');
+  });
+  it('a full current tree with the next one closed: the relayer opens it itself', () => {
+    const r = preUploadChecks(makeSub(), view({ currentTreeRoom: 1 }), () => true);
+    expect(r.ok).toBe(true);
+    expect(r.openNextTree).toBe(true);
+  });
+});
+
+describe('relayer: discreet send window', () => {
+  it('releases at a slot of [t_lo + E, t_hi - margin - stages], never before', async () => {
+    const H = harness();
+    for (let n = 0; n < 12; n++) await H.relayer.submit('ip' + n, encodeSubmission(makeSub({}, 'discreet')));
+    await settle();
+    expect(H.flows.length).toBe(0);
+    const ats: bigint[] = [];
+    for (const k of await H.store.keys()) ats.push(BigInt(JSON.parse(new TextDecoder().decode((await H.store.get(k))!)).at));
+    expect(ats.length).toBe(12);
+    for (const a of ats) { expect(a >= 1_750n).toBe(true); expect(a <= 3_000n - 30n).toBe(true); }
+    expect(await H.relayer.tick(1_749n)).toEqual([]);
+    await H.relayer.tick(3_000n);
+    expect(H.flows.length).toBe(12);
+  });
+  it('a discreet submission after t_lo + E is refused', async () => {
+    const H = harness(() => view({ slot: 1_800n }));
+    await H.relayer.submit('ip', encodeSubmission(makeSub({}, 'discreet')));
+    await settle();
+    expect((await H.store.keys()).length).toBe(0);
+    expect(H.logs).toContain('refused: discreet-late');
+  });
+});
+
+describe('relayer: double spend checks on both nullifiers (X23, X24, X29)', () => {
+  it('nf_2 already landed or in flight is refused; nf_1 equal to nf_2 is refused; a fresh pair passes', () => {
+    const ok = makeSub();
+    expect(preUploadChecks(ok, view(), () => true).ok).toBe(true);
+    const nf2 = ok.statement.slice(64, 96);
+    expect(preUploadChecks(ok, view({ nullifiers: new Set([toHex(nf2)]) }), () => true).failures).toContain('nullifier');
+    const same = rb(32);
+    expect(preUploadChecks(makeSub({ nf1: same, nf2: same }), view(), () => true).failures).toContain('nullifier');
+  });
+  it('the service view holds both nullifiers of every flow in flight, so a second VJS spending either is refused', () => {
+    const a = makeSub();
+    const inFlight = new Map([[toHex(a.statement.slice(32, 64)), { nf2: toHex(a.statement.slice(64, 96)) }]]);
+    const nfs = nullifierView(['00'.repeat(32)], inFlight);
+    expect(nfs.size).toBe(3);
+    // another submission whose nf_1 is the in-flight nf_2
+    const b = makeSub({ nf1: a.statement.slice(64, 96) });
+    expect(preUploadChecks(b, view({ nullifiers: nfs }), () => true).failures).toContain('nullifier');
+    const c = makeSub({ nf2: a.statement.slice(32, 64) });
+    expect(preUploadChecks(c, view({ nullifiers: nfs }), () => true).failures).toContain('nullifier');
+  });
+});

@@ -1,0 +1,248 @@
+/**
+ * Instructions of the value pool (zk_shielded vp_*, COORD wp8-interface v2) and
+ * of the verifier v2 (COORD wp6-interface v1). Anchor: discriminator =
+ * sha256("global:<name>")[..8], borsh args.
+ */
+import { sha256 } from '@noble/hashes/sha2.js';
+import {
+  ComputeBudgetProgram, PublicKey, SystemProgram, SYSVAR_INSTRUCTIONS_PUBKEY, TransactionInstruction, type AccountMeta,
+} from '@solana/web3.js';
+import { concat, u32le, u64le, utf8 } from '../felt.js';
+import { BUFFER_BYTES, CHUNK_BYTES, CHUNKS, FRAGMENTS, LAST_CHUNK_BYTES, PAYLOAD_BYTES } from '../constants.js';
+
+export const ZK_SHIELDED = new PublicKey('GbVM5yvetrSD194Hnn1BXnR56F8ZWNKnij7DoVP9j27c');
+export const VERIFIER_V2 = new PublicKey('DpqfTShwGBKQVe21EDHpg6rxkWsMYVVmbMUuK33nnAJN');
+export const VERIFY_CU = 1_400_000;
+export const DEPOSIT_CU = 310_000;
+/** wp6-interface 22:50: 8 fragment receipts + 3 phase-2 part receipts per buffer */
+export const RECEIPTS = 11;
+export const PHASE2_PARTS = 3;
+
+export function disc(name: string): Uint8Array {
+  return sha256(utf8(`global:${name}`)).slice(0, 8);
+}
+
+const w = (pubkey: PublicKey): AccountMeta => ({ pubkey, isSigner: false, isWritable: true });
+const r = (pubkey: PublicKey): AccountMeta => ({ pubkey, isSigner: false, isWritable: false });
+const s = (pubkey: PublicKey): AccountMeta => ({ pubkey, isSigner: true, isWritable: true });
+
+/* ---------------- PDAs ---------------- */
+
+const pda = (seeds: Uint8Array[], program = ZK_SHIELDED) => PublicKey.findProgramAddressSync(seeds, program)[0];
+export const pdas = {
+  config: (era: bigint) => pda([utf8('p01v2-config'), u64le(era)]),
+  vault: (era: bigint) => pda([utf8('p01v2-vault'), u64le(era)]),
+  pot: (era: bigint) => pda([utf8('p01v2-pot'), u64le(era)]),
+  acc: (era: bigint) => pda([utf8('p01v2-acc'), u64le(era)]),
+  tree: (era: bigint, g: number) => pda([utf8('p01v2-tree'), u64le(era), u32le(g)]),
+  stage: (submitter: PublicKey) => pda([utf8('p01v2-stage'), submitter.toBytes()]),
+  consumer: () => pda([utf8('p01v2-consumer')]),
+  receipt: (buffer: PublicKey, f: number) => pda([utf8('p01v2-rcpt'), buffer.toBytes(), Uint8Array.of(f)], VERIFIER_V2),
+  leasedReceipt: (buffer: PublicKey, nonce: bigint, f: number) => pda([utf8('p01v2-lrcpt'), buffer.toBytes(), u64le(nonce), Uint8Array.of(f)], VERIFIER_V2),
+  lease: (buffer: PublicKey) => pda([utf8('p01v2-lease'), buffer.toBytes()], VERIFIER_V2),
+};
+
+/** Addresses a pool transaction names; the keypair accounts come from the config and tree states. */
+export interface PoolAccounts {
+  era: bigint;
+  queue: PublicKey;
+  cptable: PublicKey;
+  /** nullifier tree of tree g, by g */
+  nfTree: (g: number) => PublicKey;
+  currentTree: number;
+}
+
+/* ---------------- value pool ---------------- */
+
+export function vpDeposit(signer: PublicKey, pa: PoolAccounts, door: bigint, x: bigint[]): TransactionInstruction[] {
+  if (x.length !== 4) throw new Error('X: 4 limbs');
+  const data = concat(disc('vp_deposit'), u64le(door), ...x.map(u64le));
+  const keys = [
+    s(signer), w(pdas.config(pa.era)), w(pdas.vault(pa.era)), w(pdas.pot(pa.era)), w(pa.queue),
+    w(pdas.tree(pa.era, pa.currentTree)), w(pdas.tree(pa.era, pa.currentTree + 1)), r(SYSVAR_INSTRUCTIONS_PUBKEY), r(SystemProgram.programId),
+  ];
+  return [ComputeBudgetProgram.setComputeUnitLimit({ units: DEPOSIT_CU }), new TransactionInstruction({ programId: ZK_SHIELDED, keys, data: Buffer.from(data) })];
+}
+
+export function vpStageWrite(signer: PublicKey, offset: number, bytes: Uint8Array): TransactionInstruction {
+  const data = concat(disc('vp_stage_write'), u32le(offset), u32le(bytes.length), bytes);
+  return new TransactionInstruction({ programId: ZK_SHIELDED, keys: [s(signer), w(pdas.stage(signer)), r(SystemProgram.programId)], data: Buffer.from(data) });
+}
+
+export interface VjsAccounts {
+  submitter: PublicKey;
+  pa: PoolAccounts;
+  g: number;
+  /** recipient of an exit; any account (the submitter) when v_out = 0 */
+  recipient: PublicKey;
+  buffer: PublicKey;
+  rentTo: PublicKey;
+  receipts: PublicKey[];
+  leaseRecord?: PublicKey;
+}
+
+export function vpVjs(a: VjsAccounts, cuLimit = VERIFY_CU): TransactionInstruction[] {
+  if (a.receipts.length !== RECEIPTS) throw new Error('11 receipts');
+  const era = a.pa.era;
+  const keys: AccountMeta[] = [
+    s(a.submitter), w(pdas.config(era)), w(pdas.vault(era)), w(pdas.pot(era)), w(a.pa.queue), r(a.pa.cptable), w(pdas.acc(era)),
+    w(pdas.tree(era, a.g)), w(a.pa.nfTree(a.g)), w(pdas.tree(era, a.pa.currentTree)), w(pdas.tree(era, a.pa.currentTree + 1)),
+    w(pdas.stage(a.submitter)), w(a.recipient), r(SYSVAR_INSTRUCTIONS_PUBKEY), r(VERIFIER_V2), w(a.buffer), w(a.rentTo), r(pdas.consumer()),
+    ...a.receipts.map(w),
+  ];
+  if (a.leaseRecord) keys.push(w(a.leaseRecord));
+  return [ComputeBudgetProgram.setComputeUnitLimit({ units: cuLimit }), new TransactionInstruction({ programId: ZK_SHIELDED, keys, data: Buffer.from(disc('vp_vjs')) })];
+}
+
+/* ---------------- verifier v2 ---------------- */
+
+/** Per-flow tx A: CreateAccount of the 176,416-byte buffer (top level) + init_buffer creating the 11 receipts. */
+export function initPerFlowBuffer(authority: PublicKey, buffer: PublicKey, rentLamports: number): TransactionInstruction[] {
+  const create = SystemProgram.createAccount({ fromPubkey: authority, newAccountPubkey: buffer, lamports: rentLamports, space: BUFFER_BYTES, programId: VERIFIER_V2 });
+  const receipts = Array.from({ length: RECEIPTS }, (_, f) => w(pdas.receipt(buffer, f)));
+  const init = new TransactionInstruction({
+    programId: VERIFIER_V2,
+    keys: [s(authority), { pubkey: buffer, isSigner: true, isWritable: true }, r(SystemProgram.programId), ...receipts],
+    data: Buffer.from(disc('init_buffer')),
+  });
+  return [create, init];
+}
+
+export function chunkBytes(payload: Uint8Array, chunk: number): Uint8Array {
+  if (payload.length !== PAYLOAD_BYTES) throw new Error(`payload ${payload.length} bytes, expected ${PAYLOAD_BYTES}`);
+  const len = chunk === CHUNKS - 1 ? LAST_CHUNK_BYTES : CHUNK_BYTES;
+  return payload.slice(CHUNK_BYTES * chunk, CHUNK_BYTES * chunk + len);
+}
+
+export function writeChunk(signer: PublicKey, buffer: PublicKey, chunk: number, data: Uint8Array, leaseRecord?: PublicKey): TransactionInstruction {
+  const keys = [s(signer), w(buffer)];
+  if (leaseRecord) keys.push(r(leaseRecord));
+  return new TransactionInstruction({ programId: VERIFIER_V2, keys, data: Buffer.from(concat(disc('write_chunk'), Uint8Array.of(chunk), u32le(data.length), data)) });
+}
+
+export function verifyFragment(payer: PublicKey, buffer: PublicKey, receipt: PublicKey, digest: Uint8Array, fragment: number, leaseRecord?: PublicKey): TransactionInstruction[] {
+  if (digest.length !== 32) throw new Error('digest: 32 bytes');
+  const keys = [s(payer), r(buffer), w(receipt)];
+  if (leaseRecord) keys.push(r(leaseRecord));
+  return [
+    ComputeBudgetProgram.setComputeUnitLimit({ units: VERIFY_CU }),
+    new TransactionInstruction({ programId: VERIFIER_V2, keys, data: Buffer.from(concat(disc('verify_fragment'), digest, Uint8Array.of(fragment))) }),
+  ];
+}
+
+/** verify_phase2_part (wp6 22:50): payer MUST be the buffer authority or the live lessee; submitter = the pool tx signer. */
+export function verifyPhase2Part(payer: PublicKey, buffer: PublicKey, publicInputs: readonly bigint[], submitter: PublicKey, part: number, leaseRecord?: PublicKey, nonce?: bigint): TransactionInstruction[] {
+  if (publicInputs.length !== 40) throw new Error('40 public inputs');
+  if (part < 0 || part >= PHASE2_PARTS) throw new Error('part < 3');
+  const receipt = leaseRecord ? pdas.leasedReceipt(buffer, nonce ?? 0n, FRAGMENTS + part) : pdas.receipt(buffer, FRAGMENTS + part);
+  const keys = [s(payer), r(buffer), w(receipt)];
+  if (leaseRecord) keys.push(r(leaseRecord));
+  return [
+    ComputeBudgetProgram.setComputeUnitLimit({ units: VERIFY_CU }),
+    new TransactionInstruction({ programId: VERIFIER_V2, keys, data: Buffer.from(concat(disc('verify_phase2_part'), ...publicInputs.map(u64le), submitter.toBytes(), Uint8Array.of(part))) }),
+  ];
+}
+
+/** The receipts a pool tx names, in order f = 0..10 (per-flow or leased of the live nonce). */
+export function receiptsOf(buffer: PublicKey, nonce?: bigint): PublicKey[] {
+  return Array.from({ length: RECEIPTS }, (_, f) => (nonce === undefined ? pdas.receipt(buffer, f) : pdas.leasedReceipt(buffer, nonce, f)));
+}
+
+/* ---------------- migrate_v1 (wp8-interface 11; founder 2026-10-04 point 4: the 0.1, 1 and 10 SOL pools) ---------------- */
+
+export const MIGRATE_CU = 600_000;
+/** The v1 native-SOL pool a v1 note sits in (its PDAs come from the web app's v1 pool table). */
+export interface V1PoolRef { denomination: bigint; pool: PublicKey; tree: PublicKey }
+
+export const v1Pdas = {
+  nullifierRecord: (pool: PublicKey, nullifier: Uint8Array) => pda([utf8('nullifier'), pool.toBytes(), nullifier]),
+  feeEscrow: (pool: PublicKey) => pda([utf8('fee_escrow'), pool.toBytes()]),
+};
+
+/** recipient of the C7 proof and of the migration: PDA("P01/v2/migrate", u64le(era), X as 4 u64le limbs) under zk_shielded */
+export function migrationPda(era: bigint, x: Uint8Array): PublicKey {
+  if (x.length !== 32) throw new Error('X: 32 bytes');
+  return pda([utf8('P01/v2/migrate'), u64le(era), x]);
+}
+
+export interface MigrateArgs {
+  nullifier: Uint8Array; merkleRoot: Uint8Array; subtreeRoot: bigint; siblings: bigint[]; directions: number[];
+  era: bigint; x: Uint8Array;
+}
+
+/**
+ * vp_migrate_v1: the v1 unshield_denominated_stark_v4 accounts (token program,
+ * pool vault and recipient token account passed as the program id: none), the
+ * migration PDA as remaining[0], then config, vault, pot, queue, current tree,
+ * next tree and the instructions sysvar: 18 accounts. Signer = the C7 buffer
+ * authority (our relayer).
+ */
+export function vpMigrateV1(payer: PublicKey, v1: V1PoolRef, c7Buffer: PublicKey, pa: PoolAccounts, a: MigrateArgs): TransactionInstruction[] {
+  if (a.nullifier.length !== 32 || a.merkleRoot.length !== 32) throw new Error('nullifier and root: 32 bytes');
+  if (a.siblings.length !== a.directions.length) throw new Error('siblings and directions');
+  const mig = migrationPda(a.era, a.x);
+  const vec64 = concat(u32le(a.siblings.length), ...a.siblings.map(u64le));
+  const vec8 = concat(u32le(a.directions.length), Uint8Array.from(a.directions));
+  const data = concat(disc('vp_migrate_v1'), a.nullifier, a.merkleRoot, u64le(a.subtreeRoot), vec64, vec8, mig.toBytes(), u64le(a.era), a.x);
+  const keys: AccountMeta[] = [
+    s(payer), w(v1.pool), r(v1.tree), w(v1Pdas.nullifierRecord(v1.pool, a.nullifier)), r(c7Buffer), r(SystemProgram.programId),
+    r(ZK_SHIELDED), r(ZK_SHIELDED), r(ZK_SHIELDED), w(v1Pdas.feeEscrow(v1.pool)),
+    w(mig), w(pdas.config(a.era)), w(pdas.vault(a.era)), w(pdas.pot(a.era)), w(pa.queue),
+    w(pdas.tree(a.era, pa.currentTree)), w(pdas.tree(a.era, pa.currentTree + 1)), r(SYSVAR_INSTRUCTIONS_PUBKEY),
+  ];
+  return [ComputeBudgetProgram.setComputeUnitLimit({ units: MIGRATE_CU }), new TransactionInstruction({ programId: ZK_SHIELDED, keys, data: Buffer.from(data) })];
+}
+
+/* ---------------- sweep_migrate (wp8-interface 12; founder 2026-10-04 points 4 and 25) ---------------- */
+
+/** WP8 measured 306,008 CU on litesvm (wp8-interface 12) */
+export const SWEEP_CU = 400_000;
+/** What the v1 unshield pays its recipient for a 10, 1 and 0.1 SOL note (denomination minus 0.5%), largest first (migrate.rs SWEEP_P). */
+export const SWEEP_PAYOUTS: readonly bigint[] = [9_950_000_000n, 995_000_000n, 99_500_000n];
+
+/** The payout one sweep_migrate takes from a PDA holding `held` lamports, or null when it holds less than the smallest. */
+export function sweepPayout(held: bigint): bigint | null {
+  return SWEEP_PAYOUTS.find((a) => held >= a) ?? null;
+}
+
+/**
+ * vp_sweep_migrate(era, X): [signer, config, vault, pot, queue, current tree, next tree (all of the CURRENT era pa.era),
+ * migration PDA of (era, X), instructions sysvar, system]. era is the PDA's own era, at most the current one.
+ */
+export function vpSweepMigrate(signer: PublicKey, pa: PoolAccounts, era: bigint, x: Uint8Array): TransactionInstruction[] {
+  if (x.length !== 32) throw new Error('X: 32 bytes');
+  if (era > pa.era) throw new Error('sweep: the PDA era is above the current era');
+  const data = concat(disc('vp_sweep_migrate'), u64le(era), x);
+  const e = pa.era;
+  const keys = [
+    s(signer), w(pdas.config(e)), w(pdas.vault(e)), w(pdas.pot(e)), w(pa.queue), w(pdas.tree(e, pa.currentTree)), w(pdas.tree(e, pa.currentTree + 1)),
+    w(migrationPda(era, x)), r(SYSVAR_INSTRUCTIONS_PUBKEY), r(SystemProgram.programId),
+  ];
+  return [ComputeBudgetProgram.setComputeUnitLimit({ units: SWEEP_CU }), new TransactionInstruction({ programId: ZK_SHIELDED, keys, data: Buffer.from(data) })];
+}
+
+/** The pool's static addresses for its lookup table (one per era; a claim's v0 pool transaction loads them). */
+export function poolLookupAddresses(pa: PoolAccounts): PublicKey[] {
+  const e = pa.era;
+  return [
+    pdas.config(e), pdas.vault(e), pdas.pot(e), pdas.acc(e), pa.queue, pa.cptable, pdas.consumer(), VERIFIER_V2, SYSVAR_INSTRUCTIONS_PUBKEY,
+    ...Array.from({ length: 4 }, (_, k) => pdas.tree(e, pa.currentTree + k)), ...Array.from({ length: 4 }, (_, k) => pa.nfTree(pa.currentTree + k)),
+  ];
+}
+
+/* ---------------- claims: the Ed25519 precompile instruction (SD 7.3 step 4, WP8 claim_sig) ---------------- */
+
+export const ED25519_PROGRAM = new PublicKey('Ed25519SigVerify111111111111111111111111111');
+
+/** One signature with its key and its 32-byte message inside the instruction itself (every instruction index u16::MAX). */
+export function ed25519Ix(pk: Uint8Array, sig: Uint8Array, msg: Uint8Array): TransactionInstruction {
+  if (pk.length !== 32 || sig.length !== 64 || msg.length !== 32) throw new Error('ed25519: key 32, signature 64, message 32 bytes');
+  const PK = 16;
+  const SIG = PK + 32;
+  const MSG = SIG + 64;
+  const head = new Uint8Array(16);
+  const dv = new DataView(head.buffer);
+  head[0] = 1;
+  [SIG, 0xffff, PK, 0xffff, MSG, 32, 0xffff].forEach((v, i) => dv.setUint16(2 + 2 * i, v, true));
+  return new TransactionInstruction({ programId: ED25519_PROGRAM, keys: [], data: Buffer.from(concat(head, pk, sig, msg)) });
+}

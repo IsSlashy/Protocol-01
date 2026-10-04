@@ -1,0 +1,119 @@
+/**
+ * A value pool on litesvm with the real programs, driven through pool-core's own
+ * code: the operator opens era 0 and tree 0 (chain/admin.ts), the crank flushes
+ * and checkpoints, depositors send real wire transactions, and our relayer and
+ * mirror run as createService over the local RPC (test/litesvm/shim.ts).
+ */
+import { Connection, Keypair, PublicKey, Transaction, type TransactionInstruction } from '@solana/web3.js';
+import { Bridge, startShim, type BridgeIx, type Shim } from './shim.js';
+import { createOwned, cptableBytes, headTree, launchParams, NFT_BYTES, QUEUE_BYTES, queueState, treesOf, vpCheckpoint, vpFlush, vpInitEra, vpOpenTree } from '../../src/chain/admin.js';
+import { pdas, vpDeposit, VERIFIER_V2, ZK_SHIELDED } from '../../src/chain/ix.js';
+import { readU64le } from '../../src/felt.js';
+import { readPoolAccounts } from '../../src/relayer/chainView.js';
+import { createService, PER_FLOW_BUFFER_RENT, type Service } from '../../src/relayer/service.js';
+import { connectionPoolChain } from '../../src/chain/poolChain.js';
+import type { PoolChain } from '../../src/wallet/types.js';
+
+export const ERA = 0n;
+export const E = 750;
+export const ROWS = 64;
+export const SLOT0 = 10_000;
+
+export function need(name: string): string {
+  const v = process.env[name];
+  if (!v) throw new Error(`${name} is required (the litesvm suite never skips)`);
+  return v;
+}
+
+export const toBridge = (ixs: TransactionInstruction[]): BridgeIx[] => ixs.map((ix) => ({
+  p: ix.programId.toBase58(), a: ix.keys.map((k) => [k.pubkey.toBase58(), k.isSigner, k.isWritable] as [string, boolean, boolean]), d: Buffer.from(ix.data).toString('base64'),
+}));
+
+export interface World {
+  shim: Shim; bridge: Bridge; relayerLog: string[]; conn: Connection; operator: Keypair; relayerKey: Keypair; svc: Service;
+  slot: number; unix: number;
+  must(ixs: TransactionInstruction[], what: string, payer?: Keypair): Promise<{ cu: number; logs: string[] }>;
+  /** a real wire transaction signed by `signers` (first = fee payer), sent through the RPC */
+  sendWire(ixs: TransactionInstruction[], signers: Keypair[]): Promise<string>;
+  warp(slots: number): Promise<void>;
+  crank(): Promise<number>;
+  checkpoint(): Promise<void>;
+  /** x: the 32-byte digest (4 u64 LE limbs) the wallet hands over */
+  depositAs(who: Keypair, door: bigint, x: Uint8Array): Promise<string>;
+  chain(): PoolChain;
+  close(): Promise<void>;
+}
+
+export async function startWorld(): Promise<World> {
+  const bridge = new Bridge(need('P01_LITESVM_BRIDGE'));
+  await bridge.call('add_program', { program: ZK_SHIELDED.toBase58(), path: need('P01_ZK_SO') });
+  await bridge.call('add_program', { program: VERIFIER_V2.toBase58(), path: need('P01_VERIFIER_V2_SO') });
+  const shim = await startShim(bridge);
+  const conn = new Connection(shim.url, { commitment: 'confirmed', wsEndpoint: shim.wsUrl });
+  const operator = Keypair.generate();
+  const relayerKey = Keypair.generate();
+  await bridge.call('airdrop', { to: operator.publicKey.toBase58(), lamports: 1_000_000_000_000 });
+  await bridge.call('airdrop', { to: relayerKey.publicKey.toBase58(), lamports: 100_000_000_000 });
+  const rent = async (n: number) => (await bridge.call<{ lamports: number }>('rent', { len: n })).lamports;
+
+  const wd: World = {
+    shim, bridge, relayerLog: [], conn, operator, relayerKey, svc: null as unknown as Service, slot: SLOT0, unix: Math.floor(Date.now() / 1000),
+    async must(ixs, what, payer = operator) {
+      const r = await shim.exec(payer.publicKey.toBase58(), toBridge(ixs));
+      if (!r.ok) throw new Error(`${what} failed: ${r.err}\n${r.logs.slice(-8).join('\n')}`);
+      return { cu: r.cu, logs: r.logs };
+    },
+    async sendWire(ixs, signers) {
+      const { blockhash } = await conn.getLatestBlockhash();
+      const tx = new Transaction({ feePayer: signers[0].publicKey, recentBlockhash: blockhash }).add(...ixs);
+      tx.sign(...signers);
+      const sig = await conn.sendRawTransaction(tx.serialize(), { skipPreflight: true });
+      const st = (await conn.getSignatureStatus(sig)).value;
+      if (!st || st.err) throw new Error(`tx ${sig} failed: ${JSON.stringify(st?.err)}\n${shim.landed.at(-1)?.logs.slice(-8).join('\n')}`);
+      return sig;
+    },
+    async warp(slots) {
+      wd.slot += slots; wd.unix += Math.round((slots * 400) / 1000);
+      await bridge.call('clock_set', { slot: wd.slot, unix: wd.unix });
+    },
+    async crank() {
+      let n = 0;
+      for (;;) {
+        const cfg = (await bridge.get(pdas.config(ERA)))!.data;
+        const qk = new PublicKey(cfg.slice(760, 792));
+        const q = queueState((await bridge.get(qk))!.data);
+        if (q.head === q.tail) return n;
+        await wd.must(vpFlush(operator.publicKey, ERA, qk, headTree(q, treesOf(cfg).current)), 'vp_flush');
+        n++;
+      }
+    },
+    async checkpoint() {
+      await wd.crank();
+      await wd.warp(E);
+      const cfg = (await bridge.get(pdas.config(ERA)))!.data;
+      await wd.must(vpCheckpoint(operator.publicKey, ERA, new PublicKey(cfg.slice(792, 824)), treesOf(cfg).current, new PublicKey(cfg.slice(760, 792))), 'vp_checkpoint');
+    },
+    async depositAs(who, door, x) {
+      const pa = await readPoolAccounts(conn, ERA);
+      const limbs = [0, 1, 2, 3].map((i) => readU64le(x, 8 * i));
+      return wd.sendWire(vpDeposit(who.publicKey, pa, door, limbs), [who]);
+    },
+    chain() {
+      const base = connectionPoolChain(conn, ERA);
+      return { ...base, clock: async () => ({ slot: BigInt(wd.slot), unixTs: wd.unix }) };
+    },
+    async close() { await shim.close(); },
+  };
+  await bridge.call('clock_set', { slot: wd.slot, unix: wd.unix });
+
+  // era 0: queue and checkpoint table, then vp_init_era, then tree 0 with its nullifier tree
+  const q = Keypair.generate(); const c = Keypair.generate(); const n0 = Keypair.generate();
+  await wd.must([createOwned(operator.publicKey, q.publicKey, QUEUE_BYTES, await rent(QUEUE_BYTES)), createOwned(operator.publicKey, c.publicKey, cptableBytes(ROWS), await rent(cptableBytes(ROWS)))], 'create queue and checkpoint table');
+  await wd.must([vpInitEra(operator.publicKey, ERA, launchParams({ E: BigInt(E) }), new Uint8Array(32).fill(0x5a), ROWS, q.publicKey, c.publicKey)], 'vp_init_era');
+  await wd.must([createOwned(operator.publicKey, n0.publicKey, NFT_BYTES, await rent(NFT_BYTES))], 'create nullifier tree 0');
+  await wd.must([vpOpenTree(operator.publicKey, ERA, 0, n0.publicKey)], 'vp_open_tree 0');
+  await wd.checkpoint();
+
+  wd.svc = createService({ rpcUrls: [shim.url], signer: relayerKey, era: ERA, firstSlot: SLOT0, epochSlots: E, bufferRentLamports: PER_FLOW_BUFFER_RENT, log: (l) => { wd.relayerLog.push(l); if (process.env.P01_LITESVM_VERBOSE) console.log(`[relayer] ${l}`); } });
+  return wd;
+}

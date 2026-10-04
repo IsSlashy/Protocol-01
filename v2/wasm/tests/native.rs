@@ -1,0 +1,92 @@
+//! The client blob's Rust surface, natively: the byte codec round-trips every
+//! fixture of p01-vjs, a proof made through `prove_vjs_with` verifies through
+//! `verify_vjs_bytes` (positive control) and fails on any changed statement
+//! felt, a witness outside the relation is refused before any proving work,
+//! and decoders refuse non-canonical felts.
+#[path = "../../vjs/tests/common/mod.rs"]
+#[allow(unused_imports, dead_code)]
+mod common;
+
+use common::*;
+use p01_compact_v2::params::{ProfileV48, CIRCUIT_VJS};
+use p01_compact_v2::shape::{FixedArray, Shape};
+use p01_compact_v2::statement::{digest_for_proof, PublicStatement};
+use p01_transcript_v2::Sha2Backend as H;
+use p01_v2_wasm::codec::{decode_public, decode_witness, encode_public, encode_witness, CodecError, PUBLIC_BYTES, WITNESS_BYTES};
+use p01_v2_wasm::{digest_vjs_bytes, prove_vjs_with, verify_vjs_bytes, OsCsprng};
+
+#[test]
+fn the_codec_round_trips_every_fixture() {
+    for (name, sc) in contrasting() {
+        let wb = encode_witness(&sc.w);
+        assert_eq!(wb.len(), WITNESS_BYTES, "{name}");
+        assert_eq!(decode_witness(&wb).unwrap(), sc.w, "{name}: witness");
+        let pb = encode_public(&sc.p);
+        assert_eq!(pb.len(), PUBLIC_BYTES, "{name}");
+        assert_eq!(decode_public(&pb).unwrap(), sc.p, "{name}: statement");
+    }
+}
+
+#[test]
+fn a_proof_made_through_the_blob_surface_verifies_and_binds_every_felt() {
+    let sc = payment();
+    let (wb, pb) = (encode_witness(&sc.w), encode_public(&sc.p));
+    let proof = prove_vjs_with(&wb, &pb, &DEPLOYMENT, &SUBMITTER, 48, &mut rng("blob-surface")).expect("honest proof");
+    assert_eq!(proof.len(), ProfileV48::PROOF_BYTES);
+    // Positive control: the honest statement verifies.
+    verify_vjs_bytes(&proof, &pb, &DEPLOYMENT, &SUBMITTER, 48).expect("verifies");
+    // Each of the 40 felts changed after proving is refused.
+    for k in 0..40 {
+        let mut bad = pb.clone();
+        let v = u64::from_le_bytes(bad[8 * k..8 * k + 8].try_into().unwrap());
+        let nv = if v == 0 { 1 } else { v - 1 };
+        bad[8 * k..8 * k + 8].copy_from_slice(&nv.to_le_bytes());
+        assert!(verify_vjs_bytes(&proof, &bad, &DEPLOYMENT, &SUBMITTER, 48).is_err(), "felt {k} changed still verifies");
+    }
+    // Another submitter or deployment: refused.
+    assert!(verify_vjs_bytes(&proof, &pb, &DEPLOYMENT, &[0x11; 32], 48).is_err());
+    assert!(verify_vjs_bytes(&proof, &pb, &[0x22; 32], &SUBMITTER, 48).is_err());
+    // The digest the relayer puts in VerifyFragment is the proof's own.
+    let limbs = sc.p.to_limbs();
+    let mut l = <<ProfileV48 as Shape>::PiLimbs as FixedArray<u64>>::filled(0);
+    l.as_mut().copy_from_slice(&limbs);
+    let st = PublicStatement::<ProfileV48>::new(CIRCUIT_VJS, l);
+    let want = digest_for_proof::<ProfileV48, H>(&proof, &st, &DEPLOYMENT, &SUBMITTER).unwrap();
+    assert_eq!(digest_vjs_bytes(&proof, &pb, &DEPLOYMENT, &SUBMITTER, 48).unwrap(), want);
+}
+
+#[test]
+fn the_os_csprng_proves_too() {
+    let sc = envelope_creation();
+    let (wb, pb) = (encode_witness(&sc.w), encode_public(&sc.p));
+    let a = prove_vjs_with(&wb, &pb, &DEPLOYMENT, &SUBMITTER, 48, &mut OsCsprng).expect("honest proof");
+    let b = prove_vjs_with(&wb, &pb, &DEPLOYMENT, &SUBMITTER, 48, &mut OsCsprng).expect("honest proof");
+    verify_vjs_bytes(&a, &pb, &DEPLOYMENT, &SUBMITTER, 48).expect("verifies");
+    verify_vjs_bytes(&b, &pb, &DEPLOYMENT, &SUBMITTER, 48).expect("verifies");
+    assert_ne!(a, b, "two proofs of one witness share their randomness");
+}
+
+#[test]
+fn a_witness_outside_the_relation_is_refused_before_proving() {
+    let mut sc = payment();
+    sc.w.outputs[1].v += 1; // the balance is off by one lamport
+    let e = prove_vjs_with(&encode_witness(&sc.w), &encode_public(&sc.p), &DEPLOYMENT, &SUBMITTER, 48, &mut rng("bad")).unwrap_err();
+    assert!(e.starts_with("witness outside the relation"), "{e}");
+    // Positive control: the same witness with the honest value proves.
+    let sc = payment();
+    assert!(prove_vjs_with(&encode_witness(&sc.w), &encode_public(&sc.p), &DEPLOYMENT, &SUBMITTER, 48, &mut rng("good")).is_ok());
+}
+
+#[test]
+fn decoders_refuse_non_canonical_felts_and_wrong_lengths() {
+    let sc = payment();
+    let mut wb = encode_witness(&sc.w);
+    // sk limb 0 set to p (non-canonical).
+    wb[0..8].copy_from_slice(&0xFFFF_FFFF_0000_0001u64.to_le_bytes());
+    assert_eq!(decode_witness(&wb).unwrap_err(), CodecError::NonCanonical { offset: 0 });
+    assert!(matches!(decode_witness(&wb[..WITNESS_BYTES - 8]), Err(CodecError::Length { .. })));
+    let mut pb = encode_public(&sc.p);
+    pb[8..16].copy_from_slice(&u64::MAX.to_le_bytes());
+    assert_eq!(decode_public(&pb).unwrap_err(), CodecError::NonCanonical { offset: 8 });
+    assert!(prove_vjs_with(&encode_witness(&sc.w), &encode_public(&sc.p), &DEPLOYMENT, &SUBMITTER, 47, &mut rng("p")).is_err());
+}

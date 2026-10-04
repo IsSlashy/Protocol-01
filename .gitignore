@@ -75,6 +75,8 @@ apps/mobile/android/app/build/
 /services/
 /tools/*
 !/tools/security-levels/
+# test-only: litesvm behind a line protocol for the pool-core real-program suite (wp9core)
+!/tools/litesvm-bridge/
 /p01/
 .test-runner/
 
