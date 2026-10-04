@@ -13,6 +13,11 @@ export type SubscriptionsView = "subscribe" | "manage";
  */
 export const SubscriptionsV2Context = createContext<ComponentType<{ view: SubscriptionsView }> | null>(null);
 
+/** The entry the integration provides, or null while v2 subscriptions are not wired (their own switch). */
+export function useSubscriptionsV2() {
+  return useContext(SubscriptionsV2Context);
+}
+
 export default function SubscriptionsV2Pane({ view }: { view: SubscriptionsView }) {
   const t = useT();
   const Entry = useContext(SubscriptionsV2Context);

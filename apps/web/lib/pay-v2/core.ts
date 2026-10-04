@@ -103,6 +103,11 @@ export interface StyxWalletView {
   on(listener: (e: { kind: string }) => void): () => void;
   /** the submission route; absent or not oblivious = our relayer sees the IP when it relays */
   route?(): RouteView;
+  /**
+   * The receiver's static Styx address, for the Receive tab (founder point 21). wp9core-api.md lists static X-Wing
+   * addresses as not built yet; absent, the tab offers the payment request alone.
+   */
+  address?(): string;
 }
 
 /** wallet.route() of the core (founder point 9): oblivious = the private route (OHTTP) is configured for submissions. */
