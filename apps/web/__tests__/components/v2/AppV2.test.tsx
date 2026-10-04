@@ -215,3 +215,78 @@ describe('/app v2: the words', () => {
     expect(within(document.body).queryByText(/v2/)).toBeNull();
   });
 });
+
+describe('/app v2: send by link, copy the Styx address (founder 2026-10-04)', () => {
+  const s = en.v2.send;
+  function mockClipboard() {
+    const writeText = vi.fn(async () => undefined);
+    Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true });
+    return writeText;
+  }
+  async function typeByLink(amount: string, to: string) {
+    fireEvent.click(screen.getByTestId('v2-by-link'));
+    fireEvent.change(screen.getByLabelText(s.amountLabel), { target: { value: amount } });
+    fireEvent.change(screen.getByLabelText(s.toLabel), { target: { value: to } });
+  }
+
+  it('pays a claim note bound to the wallet address, then shows the link with Copy and one warning line', async () => {
+    const writeText = mockClipboard();
+    const wallet = fakeWallet({ ready: 2n * SOL });
+    wallet.send.mockResolvedValueOnce({ planId: 'pay:1', attempts: 1, slot: 9n, claimLink: 'styx-claim:AbC' });
+    const { container } = renderApp({ wallet, depositSigner: signer });
+    await typeByLink('0.3', ADDRESS);
+    expect(screen.getByText(s.byLinkHint)).toBeInTheDocument();
+    await waitFor(() => expect(wallet.planPayment).toHaveBeenCalled());
+    expect((wallet.planPayment as ReturnType<typeof vi.fn>).mock.calls.at(-1)![0].to).toEqual({ kind: 'claim', pkB: ADDRESS });
+    expect(screen.queryByText(s.toAddress)).toBeNull();
+    const button = screen.getAllByRole('button', { name: s.button }).find((b) => b.className.includes('btn-primary'))!;
+    await waitFor(() => expect(button).not.toBeDisabled());
+    await act(async () => fireEvent.click(button));
+    const card = await screen.findByTestId('v2-claim-link');
+    expect(card.textContent).toContain('styx-claim:AbC');
+    expect(card.textContent).toContain(s.linkWarn);
+    await act(async () => fireEvent.click(within(card).getByRole('button', { name: a.copy })));
+    expect(writeText).toHaveBeenCalledWith('styx-claim:AbC');
+    expect(within(card).getByRole('button', { name: a.copied })).toBeInTheDocument();
+    expect(container.textContent).not.toMatch(/\bv[12]\b/i);
+  });
+
+  it('by link, a payment request is refused in one line: a link needs a wallet address', async () => {
+    const request = Buffer.from(Uint8Array.from({ length: 233 }, (_, i) => (i === 0 ? 1 : 7))).toString('base64url');
+    renderApp({ wallet: fakeWallet({ ready: 2n * SOL }), depositSigner: signer });
+    await typeByLink('0.3', request);
+    expect(screen.getByRole('alert').textContent).toBe(s.byLinkNeedsAddress);
+  });
+
+  it('by link above the balance: the scheduled send carries the claim and shows the link when it leaves', async () => {
+    mockClipboard();
+    const wallet = fakeWallet({ ready: 0n, guards: [SEND] });
+    wallet.send.mockResolvedValueOnce({ planId: 'pay:1', attempts: 1, slot: 9n, claimLink: 'styx-claim:Sch' });
+    renderApp({ wallet, depositSigner: signer });
+    await typeByLink('0.2', ADDRESS);
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: en.v2.schedule.button })));
+    const card = await screen.findByTestId('v2-claim-link');
+    expect(card.textContent).toContain('styx-claim:Sch');
+    expect((wallet.planPayment as ReturnType<typeof vi.fn>).mock.calls[0][0].to).toEqual({ kind: 'claim', pkB: ADDRESS });
+  });
+
+  it('Receive: the Styx address has a Copy button', async () => {
+    const writeText = mockClipboard();
+    renderApp({ wallet: fakeWallet({ address: 'styx1abc' }), depositSigner: null });
+    fireEvent.click(screen.getByRole('button', { name: a.tabReceive }));
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: a.copy })));
+    expect(writeText).toHaveBeenCalledWith('styx1abc');
+    expect(screen.getByRole('button', { name: a.copied })).toBeInTheDocument();
+  });
+
+  it('the new lines are one line each, in both locales', () => {
+    for (const dict of [en, fr]) {
+      for (const k of ['byLink', 'byLinkHint', 'byLinkNeedsAddress', 'linkTitle', 'linkWarn'] as const) {
+        expect(dict.v2.send[k].length, k).toBeLessThanOrEqual(160);
+        expect(dict.v2.send[k], k).not.toMatch(/\bv[12]\b/);
+      }
+    }
+    expect(fr.v2.send.byLink).toBe('Envoyer par lien');
+    expect(en.v2.send.byLink).toBe('Send by link');
+  });
+});
