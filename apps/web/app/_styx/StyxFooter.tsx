@@ -2,6 +2,7 @@
 
 import { ScanEye } from "lucide-react";
 import { useT } from "@/i18n";
+import { isStyxV2 } from "@/lib/pay-v2/switch";
 import StyxVeilEdge from "./StyxVeilEdge";
 
 /**
@@ -28,6 +29,8 @@ import StyxVeilEdge from "./StyxVeilEdge";
  *    ("Not audited" was wrong in the other direction: an internal audit ran);
  *  - the copyright names its holder, Volta Team, as /LICENSE does;
  *  - the extension is labelled paused, as it is;
+ *  - with the v2 switch on, the brand line is the founder's one sentence
+ *    (2026-10-04); off, it is unchanged;
  *  - every heading and label is a dictionary key (2026-09-30: the French
  *    footer still printed PROTOCOL, DEVELOPERS, Devnet app, Careers...).
  */
@@ -92,7 +95,7 @@ export default function StyxFooter() {
               <span className="styx-wordmark-name">Styx</span>
               <span className="styx-wordmark-suffix">Protocol</span>
             </span>
-            <p className="styx-footer-brand-line">{t("footer.brandLine")}</p>
+            <p className="styx-footer-brand-line">{t(isStyxV2() ? "v2.footer.brandLine" : "footer.brandLine")}</p>
           </div>
 
           {SECTIONS.map((section, index) => (
