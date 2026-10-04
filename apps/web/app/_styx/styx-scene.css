@@ -534,6 +534,51 @@
   fill: var(--styx-fg);
 }
 
+/* The v2 diagram (PoolDiagramV2): the deposits' caption centred over their
+   row, "which one paid?" ending at the out channel, each deposit's public
+   amount under its title. On a phone the words grow a little, so they read at
+   the drawing's smaller scale. */
+.styx-pool .styx-pool-caption-mid {
+  text-anchor: middle;
+}
+
+.styx-pool .styx-pool-caption-end {
+  text-anchor: end;
+}
+
+.styx-pool .styx-pool-box-amount {
+  font-size: 12px;
+  fill: var(--styx-paper);
+}
+
+/* What moves (the notes, their frames, the doors' pulse) lies on a layer of
+   its own over the still drawing, so a moving frame never makes the browser
+   redraw the cover's cells and the words (frame-cost log 102, 2026-10-04). */
+.styx-pool svg.styx-pool-live {
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  height: 100%;
+  pointer-events: none;
+  will-change: transform;
+}
+
+.styx-pool-box-pulse {
+  fill: none;
+  stroke: var(--styx-ink);
+  stroke-width: 1;
+}
+
+@media (max-width: 599px) {
+  .styx-pool[data-variant="v2"] :is(.styx-pool-caption, .styx-pool-box-amount) {
+    font-size: 13px;
+  }
+
+  .styx-pool[data-variant="v2"] .styx-pool-box-note {
+    font-size: 12px;
+  }
+}
+
 /* On a phone, the crowd's caption under the drawing instead of beside it. */
 .styx-pool-among {
   margin: 0.9rem 0 0;

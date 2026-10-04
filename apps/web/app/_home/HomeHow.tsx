@@ -2,6 +2,8 @@
 
 import { useT } from "@/i18n";
 import PoolDiagram from "../_styx/PoolDiagram";
+import PoolDiagramV2 from "../_styx/PoolDiagramV2";
+import { isStyxV2 } from "@/lib/pay-v2/switch";
 
 /**
  * How it works, on the landing: three plain points beside the pool, animated
@@ -15,10 +17,14 @@ import PoolDiagram from "../_styx/PoolDiagram";
  */
 export default function HomeHow() {
   const t = useT();
+  // v2 switch (founder 2026-10-04, points 5 and 6, then the lighter copy): ON, the three v2 points and PoolDiagramV2,
+  // no amber block; OFF, today's words, the older-note exchange block and the v1 diagram, unchanged.
+  const v2 = isStyxV2();
+  const L = v2 ? "v2.landing" : "landing";
   const points = [
-    { n: "01", text: t("landing.how1") },
-    { n: "02", text: t("landing.how2") },
-    { n: "03", text: t("landing.how3") },
+    { n: "01", text: t(`${L}.how1`) },
+    { n: "02", text: t(`${L}.how2`) },
+    { n: "03", text: t(`${L}.how3`) },
   ];
 
   return (
@@ -42,12 +48,16 @@ export default function HomeHow() {
               </li>
             ))}
           </ol>
-          <div className="styx-admission styx-landing-exchange">
-            <p className="styx-admission-title">{t("landing.exchangeTag")}</p>
-            <p className="styx-admission-body">{t("landing.exchange")}</p>
-          </div>
+          {/* v2 switch on (founder 2026-10-04): no amber block here, the points and the diagram say it. Off: the
+              older-note exchange's admission, as today. */}
+          {!v2 && (
+            <div className="styx-admission styx-landing-exchange">
+              <p className="styx-admission-title">{t(`${L}.exchangeTag`)}</p>
+              <p className="styx-admission-body">{t(`${L}.exchange`)}</p>
+            </div>
+          )}
         </div>
-        <PoolDiagram />
+        {v2 ? <PoolDiagramV2 /> : <PoolDiagram />}
       </div>
     </section>
   );

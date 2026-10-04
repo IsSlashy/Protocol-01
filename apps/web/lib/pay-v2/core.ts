@@ -1,0 +1,171 @@
+/**
+ * The part of the client core (lane wp9core, @protocol-01/pool-core, COORD wp9core-api.md) the classic screens call,
+ * as local types with the core's own names and shapes (packages/pool-core/src/wallet/types.ts, guard.ts, routing.ts
+ * on branch v2-wp9core). The web app does not import the package here; the integration wires the real wallet in
+ * lib/pay-v2/wire.ts. `planDeposit` is the note's name for a call the core does not have yet (planTopUp is its pure
+ * helper); the top-up screen falls back to splitting the amount into the pool's doors itself when it is absent.
+ */
+
+export interface GuardReason {
+  code: string;
+  blocking: boolean;
+  crowd?: number;
+  detail: string;
+}
+
+export interface GuardVerdict {
+  verdict: "send" | "discreet" | "hold";
+  /** the smallest crowd any check found (distinct funding addresses) */
+  crowd: number;
+  threshold: number;
+  reasons: GuardReason[];
+  /** expected wait at the current entry rate; null when the rate is zero */
+  waitSeconds: number | null;
+  youngNote: boolean;
+}
+
+export interface Route {
+  route: "v1" | "v2" | "refused";
+  reason?: string;
+  v1NoteId?: string;
+  needsDeposit?: boolean;
+  migration?: { v1NoteId: string; residual: string };
+}
+
+/**
+ * Where a payment goes (core PayTo): a Styx request, a public Solana address (a payout), or a claim note bound to a
+ * Solana wallet key (SD 4.5, `send by link`): only that wallet can claim it, by signing with its key; unclaimed, the
+ * payer takes it back after expiry (core default 216,000 slots).
+ */
+export type Payee =
+  | { kind: "request"; text: string }
+  | { kind: "address"; address: string }
+  | { kind: "claim"; pkB: string; expiresInSlots?: number };
+
+export interface PaymentPlan {
+  id: string;
+  route: Route;
+  amount: bigint;
+  to: Payee;
+  guard: GuardVerdict;
+  fee: bigint;
+  abandonLamports: bigint;
+  youngNoteWarning?: string;
+}
+
+export interface PreparedPayment {
+  plan: PaymentPlan;
+  proofStartedAt: number;
+  cancel(): void;
+}
+
+export interface SendResult {
+  planId: string;
+  attempts: number;
+  slot: bigint;
+  /** a claim payment: the link the payer hands the payee off chain ('styx-claim:...'); it carries the amount */
+  claimLink?: string;
+}
+
+export interface BackupState {
+  backedLamports: bigint;
+  unbackedLamports: bigint;
+  notInOnlineCopyLamports: bigint;
+  lastBackupAt: number | null;
+  warning: boolean;
+  blockNewNotes: boolean;
+}
+
+export interface BalanceView {
+  totalLamports: bigint;
+  v1: { notes: { id: string; lamports: bigint }[]; lamports: bigint };
+  v2: { ready: bigint; maturing: { id: string; v: bigint; secondsLeft: number; crowd: number }[]; lamports: bigint };
+  backup: BackupState;
+}
+
+export interface PoolParamsView {
+  F: bigint;
+  V_min: bigint;
+  V_exit: bigint;
+  C_note: bigint;
+  doors: readonly bigint[];
+}
+
+export interface DepositPlan {
+  pieces: bigint[];
+  spreadSeconds: number[];
+}
+
+export interface DepositSigner {
+  address: string;
+  sendDeposit(door: bigint, x: Uint8Array): Promise<string>;
+}
+
+export interface StyxWalletView {
+  balance(): BalanceView;
+  poolParams(): PoolParamsView;
+  planPayment(o: { to: Payee; amountLamports: bigint; source?: "v2-balance" | "public-wallet" | "v1-note" | "auto" }): PaymentPlan;
+  prepare(plan: PaymentPlan): Promise<PreparedPayment>;
+  send(pp: PreparedPayment, o?: { mode?: "immediate" | "discreet" }): Promise<SendResult>;
+  createRequest(o?: { amountLamports?: bigint }): Promise<{ id: string; text: string }>;
+  planDeposit?(o: { targetLamports: bigint }): DepositPlan;
+  deposit(door: bigint, signer: DepositSigner): Promise<string>;
+  on(listener: (e: { kind: string }) => void): () => void;
+  /** the submission route; absent or not oblivious = our relayer sees the IP when it relays */
+  route?(): RouteView;
+  /**
+   * The receiver's static Styx address, for the Receive tab (founder point 21). wp9core-api.md lists static X-Wing
+   * addresses as not built yet; absent, the tab offers the payment request alone.
+   */
+  address?(): string;
+  /** The core's wallet.claim(linkText, signer): the payee claims a link payment into their private balance. */
+  claim?(link: string, signer: ClaimSignerView): Promise<SendResult>;
+  /**
+   * The link payments this wallet made that it can take back (the vault's 'claim-refund' openings, backed up at the
+   * handoff), and the take-back itself around the core's buildClaimRefund. Neither is a wallet-level call in the core
+   * yet (wp9core-api.md CLAIMS); the integration wires them, and the screen says so while they are absent.
+   */
+  claimRefunds?(): ClaimRefundView[];
+  refundClaim?(id: string): Promise<SendResult>;
+}
+
+/** The payee's Solana key signing the claim's statement digest (core ClaimSigner). */
+export interface ClaimSignerView {
+  publicKey: string;
+  signMessage(message: Uint8Array): Promise<Uint8Array>;
+}
+
+export interface ClaimRefundView {
+  id: string;
+  lamports: bigint;
+  /** the last slot the payee can claim in; the payer takes it back after it */
+  tExp: bigint;
+  /** the Solana wallet the link is bound to (base58) */
+  wallet: string;
+  claimed: boolean;
+}
+
+/** wallet.route() of the core (founder point 9): oblivious = the private route (OHTTP) is configured for submissions. */
+export interface RouteView {
+  oblivious: boolean;
+}
+
+/** A backup medium the core offers (createStyxWallet deps.media); everlasting mode needs a local one. */
+export interface BackupMediumView {
+  id: string;
+  kind: "local" | "online";
+  label: string;
+}
+
+/**
+ * Create or unlock of the private balance at the first send (founder 2026-10-04 point 8). `create` is the core's
+ * create({ mode }) (24 words from a CSPRNG); `writeBackup` writes the vault to the chosen medium and rejects when the
+ * write fails; `unlock` is the core's unlock(passphrase?). The integration builds this from createStyxWallet.
+ */
+export interface WalletSetupView {
+  state(): "none" | "locked" | "ready";
+  media(): BackupMediumView[];
+  create(o: { mode: "everlasting" | "recoverable" }): Promise<{ words: string[] }>;
+  writeBackup(mediumId: string): Promise<void>;
+  unlock(passphrase?: string): Promise<void>;
+}
