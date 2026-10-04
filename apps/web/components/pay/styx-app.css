@@ -1264,56 +1264,10 @@
 }
 
 /* ---- /app with the v2 switch on (components/pay/v2) --------------------
-   A small segmented choice in the tab cells' language, the Advanced section
-   as one collapsed row and a list of tool rows (a title, a dim one-line note,
+   The Advanced section as one collapsed row and a list of tool rows (a title, a dim one-line note,
    a short button on the right), and the two Receive cards side by side from
    768px. Classes used only by the v2 screens, so the classic app is
    unchanged. */
-
-.styx .styx-pay .styx-seg {
-  display: inline-flex;
-  border: 1px solid var(--styx-rule-strong);
-}
-
-/* `[aria-pressed]` in each selector: it outranks the picker-row skin above
-   (a padded row with a square and an inset bar), which these cells are not. */
-.styx .styx-pay .styx-seg > button[aria-pressed] {
-  padding: 0.45rem 0.85rem;
-  border: 0;
-  box-shadow: none;
-  background: var(--styx-panel);
-  font-family: var(--styx-mono);
-  font-size: 0.625rem;
-  font-weight: 500;
-  letter-spacing: 0.14em;
-  text-transform: uppercase;
-  color: var(--styx-muted);
-  cursor: pointer;
-  transition: background-color 0.14s ease, color 0.14s ease;
-}
-
-.styx .styx-pay .styx-seg > button[aria-pressed] + button[aria-pressed] {
-  border-left: 1px solid var(--styx-rule-strong);
-}
-
-.styx .styx-pay .styx-seg > button[aria-pressed="false"]:hover:not(:disabled) {
-  background: var(--styx-panel-2);
-  color: var(--styx-fg);
-}
-
-.styx .styx-pay .styx-seg > button[aria-pressed]::before {
-  content: none;
-}
-
-.styx .styx-pay .styx-seg > button[aria-pressed="true"],
-.styx .styx-pay .styx-seg > button[aria-pressed="true"]:hover:not(:disabled) {
-  background: var(--styx-inverse-bg);
-  color: var(--styx-inverse-fg);
-}
-
-.styx .styx-pay .styx-seg > button[aria-pressed="true"]:focus-visible {
-  outline-color: var(--styx-inverse-fg);
-}
 
 .styx .styx-pay .styx-adv {
   border-top: 1px solid var(--styx-rule);
