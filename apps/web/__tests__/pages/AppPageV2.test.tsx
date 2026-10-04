@@ -39,7 +39,11 @@ describe('/app with the v2 switch', () => {
     const text = container.textContent!;
     const pp = en.pay.page;
     expect(getByTestId('pay-app-stub')).toBeInTheDocument();
-    for (const kept of [pp.h1, pp.devnetTag, pp.devnetBody, pp.chipDevnet, pp.chipNotAudited, pp.chipNoMainnet]) expect(text).toContain(kept);
+    for (const kept of [pp.devnetTag, pp.devnetBody, pp.chipDevnet, pp.chipNotAudited, pp.chipNoMainnet]) expect(text).toContain(kept);
+    // The title names the three tabs and no shield (founder 2026-10-04).
+    expect(container.querySelector('h1')!.textContent).toBe('Send, receive, subscribe.');
+    expect(fr.v2.page.h1).toBe('Envoyer, recevoir, s’abonner.');
+    expect(text).not.toContain(pp.h1);
     // The four lower sections and the trust point are not rendered.
     for (const gone of [pp.trustTag, en.v2.page.trustTag, pp.factsLabel, pp.factProofLabel, pp.howTitle, pp.ctaLimits, pp.limitsTitle, en.v2.page.limitsTitle, en.v2.page.limit1Title, pp.closeTitle]) {
       expect(text).not.toContain(gone);
@@ -64,6 +68,7 @@ describe('/app with the v2 switch', () => {
     const { container } = await renderPage();
     const text = container.textContent!;
     const pp = en.pay.page;
+    expect(container.querySelector('h1')!.textContent).toBe(pp.h1);
     for (const kept of [pp.trustTag, pp.devnetBody, pp.chipNotAudited, pp.factProofLabel, pp.howTitle, pp.limitsTitle, pp.limit2Title, pp.closeTitle]) {
       expect(text).toContain(kept);
     }

@@ -85,6 +85,7 @@ export const v2En = {
     notConnected: 'The private balance is not connected in this build yet.',
   },
   page: {
+    h1: 'Send, receive, subscribe.',
     trustTag: 'Older notes',
     trustBody: 'Held 0.1, 1 and 10 SOL notes stay yours; to pay, they first move into your private balance, with the limits of those older notes.',
     limitsTitle: 'Five things this page will not pretend.',
@@ -312,6 +313,7 @@ export const v2Fr: typeof v2En = {
     notConnected: 'Le solde privé n’est pas encore connecté dans cette version.',
   },
   page: {
+    h1: 'Envoyer, recevoir, s’abonner.',
     trustTag: 'Notes plus anciennes',
     trustBody: 'Les notes de 0,1, 1 et 10 SOL que vous détenez restent à vous ; pour payer, elles passent d’abord dans votre solde privé, avec les limites de ces anciennes notes.',
     limitsTitle: 'Cinq choses que cette page ne prétendra pas.',
