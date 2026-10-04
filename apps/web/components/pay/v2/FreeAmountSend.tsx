@@ -246,15 +246,19 @@ export default function FreeAmountSend({ onBusyChange }: { onBusyChange?: (busy:
           disabled={busy}
           className={INPUT}
         />
+        <div className="styx-seg mt-2" role="group" aria-label={t("v2.send.modeLabel")}>
+          <button type="button" aria-pressed={!byLink} onClick={() => setByLink(false)} disabled={busy}>
+            {t("v2.send.modeDirect")}
+          </button>
+          <button type="button" aria-pressed={byLink} onClick={() => setByLink(true)} disabled={busy} data-testid="v2-by-link">
+            {t("v2.send.byLink")}
+          </button>
+        </div>
+        {byLink && <p className="mt-1.5 text-xs text-p01-text-dim">{t("v2.send.byLinkHint")}</p>}
         {asked > 0n && !alert && (
           <p className="mt-1.5 text-xs text-p01-text-muted">{t("v2.send.requestAmount").replace("{amount}", formatSol(asked))}</p>
         )}
         {toAddress && <p className="mt-1.5 text-xs text-p01-text-dim">{t("v2.send.toAddress")}</p>}
-        <label className="mt-2 flex items-center gap-2 text-xs text-p01-text-muted">
-          <input type="checkbox" checked={byLink} onChange={(e) => setByLink(e.target.checked)} disabled={busy} data-testid="v2-by-link" />
-          {t("v2.send.byLink")}
-        </label>
-        {byLink && <p className="mt-1 text-xs text-p01-text-dim">{t("v2.send.byLinkHint")}</p>}
       </div>
 
       {planned && "error" in planned && <p className="text-sm text-p01-red">{t("v2.send.planError").replace("{reason}", planned.error)}</p>}

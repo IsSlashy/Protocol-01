@@ -65,6 +65,9 @@ export default function AppV2(props: {
   const { onSendBusy } = props;
   useEffect(() => onSendBusy?.(sendBusy), [sendBusy, onSendBusy]);
   const show = (id: V2Tab) => (tab === id ? undefined : "hidden");
+  // Receive says once, at its top, what this build has not connected (not inside each card).
+  const { wallet } = usePayV2();
+  const receiveOff = !wallet ? t("v2.app.receiveOff") : !wallet.claim ? t("v2.claim.notConnected") : null;
 
   return (
     <div className="styx-app-ready" data-variant="v2">
@@ -94,9 +97,17 @@ export default function AppV2(props: {
       )}
       {visited.has("receive") && (
         <div className={clsx("styx-app-pane space-y-4", show("receive"))}>
+          {receiveOff && (
+            <p className="text-xs text-p01-text-muted" data-testid="v2-receive-off">
+              {receiveOff}
+            </p>
+          )}
           <StyxAddress />
-          <RequestBlock />
-          <ClaimBlock signer={props.claimSigner ?? null} slot={slot} initialLink={openedLink} />
+          {/* Two cards, side by side from 768px: ask for a payment, claim a link. */}
+          <div className="styx-receive-grid">
+            <RequestBlock inlineNotice={false} />
+            <ClaimBlock signer={props.claimSigner ?? null} slot={slot} initialLink={openedLink} inlineNotice={false} />
+          </div>
         </div>
       )}
       {visited.has("subs") && (
@@ -106,17 +117,15 @@ export default function AppV2(props: {
       )}
 
       <details
-        className="styx-app-more mt-6 text-sm"
+        className="styx-adv"
         data-testid="v2-advanced"
         onToggle={(e) => {
           if ((e.currentTarget as HTMLDetailsElement).open) setToolsOpened(true);
         }}
       >
-        <summary className="cursor-pointer text-xs uppercase tracking-wider text-p01-text-muted hover:text-p01-cyan">
-          {t("v2.app.advanced")}
-        </summary>
+        <summary>{t("v2.app.advanced")}</summary>
         {toolsOpened && (
-          <div className="mt-3 space-y-6">
+          <div className="pb-2">
             <UnclaimedLinks slot={slot} />
             <PoolPanel
               tools
