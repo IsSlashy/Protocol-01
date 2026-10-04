@@ -6,7 +6,7 @@
  */
 import type { Csprng } from './rng';
 import { randomBytes } from './rng';
-import type { PoolParams } from './constants';
+import { mintedValue, type PoolParams } from './constants';
 import { sumMatches } from './guard';
 
 /**
@@ -35,10 +35,15 @@ export function planPaymentTopUp(o: { amountLamports: bigint; params: PoolParams
   }
   let best: { pieces: bigint[]; key: [number, number, bigint, number] } | null = null;
   for (const s of sets) {
-    const dep = s.pieces.reduce((a, b) => a + b, 0n);
+    // a door mints door - fee (founder points 30 and 34); the guard checks both the public door sum and the minted sum
+    const doorSum = s.pieces.reduce((a, b) => a + b, 0n);
+    const dep = s.pieces.reduce((a, b) => a + mintedValue(b, p.depositFeeBps), 0n);
     const total = dep + s.with;
     if (total < need || total - need > p.C_note) continue;
-    const telling = sumMatches(dep, o.amountLamports, p) || s.pieces.some((d) => sumMatches(d, o.amountLamports, p)) || (s.with > 0n && sumMatches(total, o.amountLamports, p));
+    const telling =
+      sumMatches(dep, o.amountLamports, p) || sumMatches(doorSum, o.amountLamports, p) ||
+      s.pieces.some((d) => sumMatches(d, o.amountLamports, p) || sumMatches(mintedValue(d, p.depositFeeBps), o.amountLamports, p)) ||
+      (s.with > 0n && sumMatches(total, o.amountLamports, p));
     const ch = total - need;
     const key: [number, number, bigint, number] = [telling ? 1 : 0, ch === 0n || ch >= p.V_min ? 0 : 1, dep, s.pieces.length];
     if (!best || less(key, best.key)) best = { pieces: s.pieces, key };

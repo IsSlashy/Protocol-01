@@ -40,6 +40,8 @@ mod claims;
 mod guards;
 #[path = "value_pool/v1pools.rs"]
 mod v1pools;
+#[path = "value_pool/deposit_fee.rs"]
+mod deposit_fee;
 
 #[path = "../../../v2/vjs/tests/common/mod.rs"]
 #[allow(dead_code)]
@@ -233,6 +235,8 @@ struct Pool {
     slot: u64,
     pause_chain: Vec<[u8; 32]>,
     check_roots: bool,
+    /// deposit fee in basis points written at init_era (points 30 and 34); deposits name the treasury when > 0
+    dfee: u64,
 }
 
 impl Pool {
@@ -271,6 +275,7 @@ impl Pool {
             slot: 10_000,
             pause_chain: chain,
             check_roots: true,
+            dfee: 0,
         }
     }
 
@@ -349,6 +354,11 @@ impl Pool {
     }
 
     fn init_era(&mut self, params: [u64; 32]) -> Sent {
+        let dfee = self.dfee;
+        self.init_era_fee(params, dfee).unwrap()
+    }
+
+    fn init_era_fee(&mut self, params: [u64; 32], dfee: u64) -> Result<Sent, Failed> {
         let q = Keypair::new();
         let c = Keypair::new();
         let p = self.payer.pubkey();
@@ -363,6 +373,7 @@ impl Pool {
         }
         args.extend_from_slice(&self.pause_chain[0]);
         args.extend_from_slice(&ROWS.to_le_bytes());
+        args.extend_from_slice(&dfee.to_le_bytes());
         let rem = vec![
             AccountMeta::new(self.config(), false),
             AccountMeta::new(self.vault(), false),
@@ -376,10 +387,11 @@ impl Pool {
         if self.era > 0 {
             rem.push(AccountMeta::new(cfg_pda(self.era - 1), false));
         }
-        let s = self.must(&[vp_ix("vp_init_era", &p, rem, &args)], &[], "vp_init_era");
+        let s = self.send(&[vp_ix("vp_init_era", &p, rem, &args)], &[])?;
         self.queue = q.pubkey();
         self.cpt = c.pubkey();
-        s
+        self.dfee = dfee;
+        Ok(s)
     }
 
     fn open_tree(&mut self, g: u64) -> Result<Sent, Failed> {
@@ -421,6 +433,10 @@ impl Pool {
             AccountMeta::new_readonly(sysvar_ixs(), false),
             AccountMeta::new_readonly(system_id(), false),
         ];
+        let mut rem = rem;
+        if self.dfee > 0 {
+            rem.push(AccountMeta::new(Address::from_str(TREASURY).unwrap(), false));
+        }
         vp_ix("vp_deposit", who, rem, &args)
     }
 
@@ -1098,6 +1114,7 @@ fn value_pool_end_to_end() {
             a.extend_from_slice(&v.to_le_bytes());
         }
         a.extend_from_slice(&0u64.to_le_bytes()); // treasury share (point 19): 0
+        a.extend_from_slice(&0u64.to_le_bytes()); // deposit fee bps (point 30): 0 in this test
         let ix = vp_ix("vp_config_propose", &who.pubkey(), vec![AccountMeta::new(pl.config(), false)], &a);
         pl.send(&[ix], &[who])
     };
@@ -1175,6 +1192,7 @@ fn propose_ix(pl: &Pool, who: &Address, pp: [u64; 32], share: u64) -> Instructio
         a.extend_from_slice(&v.to_le_bytes());
     }
     a.extend_from_slice(&share.to_le_bytes());
+    a.extend_from_slice(&0u64.to_le_bytes()); // deposit fee bps (point 30): 0 in the share tests
     vp_ix("vp_config_propose", who, vec![AccountMeta::new(pl.config(), false)], &a)
 }
 

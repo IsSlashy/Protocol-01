@@ -1,0 +1,11 @@
+# Railway service "styx-tor-gateway" in project p01-spend-relayer (founder point 28). Not deployed by WP10:
+# the founder deploys it. App sleeping stays OFF: an onion service must stay connected to Tor.
+[build]
+builder = "DOCKERFILE"
+dockerfilePath = "Dockerfile"
+
+[deploy]
+sleepApplication = false
+restartPolicyType = "ON_FAILURE"
+restartPolicyMaxRetries = 10
+numReplicas = 1

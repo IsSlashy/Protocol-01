@@ -46,6 +46,7 @@ fn value_pool_guards() {
         }
         args.extend_from_slice(&pl.pause_chain[0]);
         args.extend_from_slice(&ROWS.to_le_bytes());
+        args.extend_from_slice(&0u64.to_le_bytes()); // deposit fee bps (point 30)
         let rem = vec![
             AccountMeta::new(cfg_pda(1), false),
             AccountMeta::new(era_pda(b"p01v2-vault", 1), false),

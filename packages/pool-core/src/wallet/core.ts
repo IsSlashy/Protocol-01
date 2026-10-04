@@ -20,7 +20,7 @@ import { encodeMigration, encodeSweep, migrationPda } from '../migrate';
 import { ROUTE_NOTICE_PLAIN } from '../transport/ohttp';
 import { buildAttempt, encodeStatement, planVjs, residualR4, writeHandoff, PlanError, type Attempt, type BuilderContext, type Payee, type RootContext, type VjsPlan } from '../vjs';
 import { decodeSubmission, encodeSubmission, type Submission } from '../relayer/submission';
-import { MAX_AUTO_RETRIES, V1_POOL_DENOMINATIONS, type PoolParams } from '../constants';
+import { MAX_AUTO_RETRIES, mintedValue, V1_POOL_DENOMINATIONS, type PoolParams } from '../constants';
 import { noteFromEntry, scanEvents, type StaticScan } from './scan';
 import type { Balance, ClaimRefund, ClaimSigner, CreatedWallet, DepositSigner, PaymentPlan, PayTo, PreparedPayment, SendResult, StyxEvent, StyxListener, StyxWalletDeps } from './types';
 import { claimNoteFromLink, decodeClaimLink, encodeClaimLink, refundNote, type ClaimLink } from '../claim';
@@ -301,7 +301,7 @@ export function createStyxWallet(deps: StyxWalletDeps) {
       const sec = await depositSecrets();
       const { x } = depositX(h, nk!, 0n, sec.beta, sec.psi, sec.r);
       const id = `dep:${toHex(x)}`;
-      await v.writePending([{ id, type: 'deposit', value: door.toString(), clear: { kind: 'never' }, data: { x: toHex(x), door: door.toString(), address: signer.address, beta: toHex(sec.beta), psi: toHex(sec.psi), r: toHex(sec.r) } }]);
+      await v.writePending([{ id, type: 'deposit', value: mintedValue(door, p.depositFeeBps).toString(), clear: { kind: 'never' }, data: { x: toHex(x), door: door.toString(), address: signer.address, beta: toHex(sec.beta), psi: toHex(sec.psi), r: toHex(sec.r) } }]);
       emit({ kind: 'backupWritten', ids: [id] });
       const sig = await signer.sendDeposit(door, x);
       emit({ kind: 'signatureGiven', what: 'deposit', address: signer.address });
@@ -325,7 +325,7 @@ export function createStyxWallet(deps: StyxWalletDeps) {
         const sec = await depositSecrets();
         const { x } = depositX(h, nk!, 0n, sec.beta, sec.psi, sec.r);
         items.push({ door, x });
-        entries.push({ id: `dep:${toHex(x)}`, type: 'deposit', value: door.toString(), clear: { kind: 'never' }, data: { x: toHex(x), door: door.toString(), address: signer.address, beta: toHex(sec.beta), psi: toHex(sec.psi), r: toHex(sec.r) } });
+        entries.push({ id: `dep:${toHex(x)}`, type: 'deposit', value: mintedValue(door, p.depositFeeBps).toString(), clear: { kind: 'never' }, data: { x: toHex(x), door: door.toString(), address: signer.address, beta: toHex(sec.beta), psi: toHex(sec.psi), r: toHex(sec.r) } });
       }
       await v.writePending(entries);
       emit({ kind: 'backupWritten', ids: entries.map((e) => e.id) });

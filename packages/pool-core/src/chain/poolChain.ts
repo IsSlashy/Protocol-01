@@ -22,6 +22,7 @@ export function paramsFromConfig(b: Uint8Array): PoolParams {
     // a fresh note is spendable once the next checkpoint names it: at most one epoch (founder: 5 minutes)
     maturitySeconds: Math.max(Number(P(8)), Math.ceil((epochSlots * SLOT_MS) / 1000)),
     era: readU64le(b, 8), g: readU64le(b, 664),
+    depositFeeBps: b.length >= 912 ? readU64le(b, 904) : 0n,
   };
 }
 

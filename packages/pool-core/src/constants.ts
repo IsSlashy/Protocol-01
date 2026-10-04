@@ -83,6 +83,19 @@ export interface PoolParams {
   /** era and current tree */
   era: bigint;
   g: bigint;
+  /** treasury fee on a deposit, basis points (config; founder points 30 and 34: 100 at launch); absent = 0 */
+  depositFeeBps?: bigint;
+}
+
+/** The treasury fee of a deposit of `door` lamports, rounded up as the program does (value_pool::deposit_fee). */
+export function depositFee(door: bigint, bps: bigint | undefined): bigint {
+  const b = bps ?? 0n;
+  return (door * b + 9_999n) / 10_000n;
+}
+
+/** The value of the note a deposit of `door` mints: door - fee. */
+export function mintedValue(door: bigint, bps: bigint | undefined): bigint {
+  return door - depositFee(door, bps);
 }
 
 export const DEFAULT_POOL_PARAMS: PoolParams = {

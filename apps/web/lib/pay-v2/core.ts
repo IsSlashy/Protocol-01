@@ -89,6 +89,8 @@ export interface PoolParamsView {
   V_exit: bigint;
   C_note: bigint;
   doors: readonly bigint[];
+  /** treasury fee on a deposit, basis points (founder points 30 and 34); absent = 0 */
+  depositFeeBps?: bigint;
 }
 
 export interface DepositPlan {
