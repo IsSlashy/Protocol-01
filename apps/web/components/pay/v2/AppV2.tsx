@@ -12,6 +12,10 @@ import SubscriptionsPanel from "../SubscriptionsPanel";
 import FreeAmountSend from "./FreeAmountSend";
 import RequestBlock from "./RequestBlock";
 import SubscriptionsV2Pane, { useSubscriptionsV2 } from "./SubscriptionsV2Pane";
+import ClaimBlock from "./ClaimBlock";
+import UnclaimedLinks from "./UnclaimedLinks";
+import type { ClaimSignerView } from "@/lib/pay-v2/core";
+import { claimLinkFromHash } from "@/lib/pay-v2/claimLink";
 import { formatWait } from "./parts";
 
 /**
@@ -20,7 +24,9 @@ import { formatWait } from "./parts";
  * not cover deposits the missing part itself and leaves when the guard allows (FreeAmountSend). The old-note tools
  * sit in one collapsed Advanced section, one line each (PoolPanel `tools`), mounted only once it is opened so their
  * scans never run on a plain visit. Subscriptions shows the v2 flow when the integration provides it, and the
- * existing subscriptions of the older pools otherwise (v2 subscriptions stay behind their own switch).
+ * existing subscriptions of the older pools otherwise (v2 subscriptions stay behind their own switch). A link payment
+ * is claimed from Receive (ClaimBlock, also opened by /app#claim=...); the payer takes back an unclaimed one under
+ * Advanced once it has expired (UnclaimedLinks).
  */
 
 type V2Tab = "send" | "receive" | "subs";
@@ -38,12 +44,21 @@ export default function AppV2(props: {
   token: PoolToken;
   /** The connected wallet's button (disconnect), drawn at the end of the tab bar as in the classic app. */
   walletButton: ReactNode;
+  /** The connected wallet as the payee of a link payment: its address and its message signer. */
+  claimSigner?: ClaimSignerView | null;
   onSendBusy?: (busy: boolean) => void;
   onToolsBusy?: (busy: boolean) => void;
 }) {
   const t = useT();
-  const [tab, setTab] = useState<V2Tab>("send");
-  const [visited, setVisited] = useState<ReadonlySet<V2Tab>>(() => new Set<V2Tab>(["send"]));
+  // A link opened as /app#claim=styx-claim:... lands on Receive with the link in the claim spot; the fragment is then
+  // dropped from the address bar so the link does not stay in the page's history entry.
+  const [openedLink] = useState(() => (typeof window === "undefined" ? null : claimLinkFromHash(window.location.hash)));
+  useEffect(() => {
+    if (openedLink) window.history.replaceState(null, "", window.location.pathname + window.location.search);
+  }, [openedLink]);
+  const [tab, setTab] = useState<V2Tab>(openedLink ? "receive" : "send");
+  const [visited, setVisited] = useState<ReadonlySet<V2Tab>>(() => new Set<V2Tab>([openedLink ? "receive" : "send"]));
+  const slot = useSlot(props.connection);
   const [sendBusy, setSendBusy] = useState(false);
   const [toolsOpened, setToolsOpened] = useState(false);
   useEffect(() => setVisited((prev) => (prev.has(tab) ? prev : new Set([...prev, tab]))), [tab]);
@@ -81,6 +96,7 @@ export default function AppV2(props: {
         <div className={clsx("styx-app-pane space-y-4", show("receive"))}>
           <StyxAddress />
           <RequestBlock />
+          <ClaimBlock signer={props.claimSigner ?? null} slot={slot} initialLink={openedLink} />
         </div>
       )}
       {visited.has("subs") && (
@@ -100,7 +116,8 @@ export default function AppV2(props: {
           {t("v2.app.advanced")}
         </summary>
         {toolsOpened && (
-          <div className="mt-3">
+          <div className="mt-3 space-y-6">
+            <UnclaimedLinks slot={slot} />
             <PoolPanel
               tools
               token={props.token}
@@ -115,6 +132,27 @@ export default function AppV2(props: {
       </details>
     </div>
   );
+}
+
+/** The chain's current slot, read every 30 s while /app is open: what a link's expiry is measured against. */
+function useSlot(connection: Connection): bigint | null {
+  const [slot, setSlot] = useState<bigint | null>(null);
+  useEffect(() => {
+    if (typeof connection.getSlot !== "function") return;
+    let live = true;
+    const read = () =>
+      connection
+        .getSlot()
+        .then((s) => live && setSlot(BigInt(s)))
+        .catch(() => undefined);
+    void read();
+    const timer = setInterval(read, 30_000);
+    return () => {
+      live = false;
+      clearInterval(timer);
+    };
+  }, [connection]);
+  return slot;
 }
 
 /** The private balance, one line, and what is still maturing on a second. */
