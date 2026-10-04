@@ -288,7 +288,7 @@ export default async function PayPage() {
               {t("pay.page.overline")}
             </p>
             <h1 className="styx-h1" style={SERIF_H1} data-app-veil="lines">
-              {t("pay.page.h1")}
+              {t(v2 ? "v2.page.h1" : "pay.page.h1")}
             </h1>
 
             {/* The two admissions a visitor meets before the tool: that this is
