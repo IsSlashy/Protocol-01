@@ -7,6 +7,7 @@ import fr from '@/i18n/fr';
 import PoolDiagram from '@/app/_styx/PoolDiagram';
 import PoolDiagramV2 from '@/app/_styx/PoolDiagramV2';
 import HomeHow from '@/app/_home/HomeHow';
+import StyxFooter from '@/app/_styx/StyxFooter';
 import { createV2Motion, CYCLE, LIT_COUNT, NOTE_COUNT, V2_STILL } from '@/app/_styx/poolV2/frame';
 import { BIRTH, DOORS, OUT_CHANNEL, RECEIVER } from '@/app/_styx/poolV2/shape';
 import { DISC, POOL } from '@/app/_styx/veil/pool';
@@ -183,12 +184,31 @@ describe('the home How it works and the switch', () => {
   it('ON: the older-notes block says held notes stay yours and move before they pay, with no exchange left in it', () => {
     expect(fr.v2.landing.exchangeTag).toBe('Vos anciennes notes');
     expect(fr.v2.landing.exchange).toMatch(/restent à vous/);
-    expect(fr.v2.landing.exchange).toMatch(/garde les limites de l’ancienne version/);
+    expect(fr.v2.landing.exchange).toMatch(/garde les limites de ces anciennes notes/);
+    expect(en.v2.landing.exchange).toMatch(/keeps the limits of those older notes/);
     expect(en.v2.landing.exchangeTag).toBe('Your older notes');
     expect(en.v2.landing.exchange).toMatch(/stay yours/);
     for (const s of [en.v2.landing.exchangeTag, en.v2.landing.exchange, fr.v2.landing.exchangeTag, fr.v2.landing.exchange]) {
       expect(s).not.toMatch(/exchange|échange|hands you|vous remet/i);
     }
+  });
+
+  it('ON: the three points say it simply, with no word on audits or on the code being private (founder 2026-10-04)', () => {
+    expect(fr.v2.landing.how1).toBe('La chaîne voit chaque dépôt et chaque paiement. Styx est conçu pour qu’elle ne voie ni de quel dépôt vient un paiement, ni son montant.');
+    expect(fr.v2.landing.how3).toBe('Vérifié par Solana : un programme on-chain contrôle chaque preuve en entier, sans comité ni enclave.');
+    expect(en.v2.landing.how2).toBe('STARK proofs computed on your device, with no secret setup ceremony. Each payment is sealed for its recipient alone, with post-quantum encryption (ML-KEM-768).');
+    for (const dict of [en, fr]) {
+      for (const k of ['how1', 'how2', 'how3'] as const) expect(dict.v2.landing[k], k).not.toMatch(/audit|privé|private|2026/i);
+    }
+  });
+
+  it('the footer brand line: one sentence with the switch on, today\'s line with it off', () => {
+    const off = render(<StyxFooter />).container.querySelector('.styx-footer-brand-line')!;
+    expect(off.textContent).toBe(en.footer.brandLine);
+    vi.stubEnv('NEXT_PUBLIC_STYX_V2', '1');
+    const on = render(<StyxFooter />).container.querySelector('.styx-footer-brand-line')!;
+    expect(on.textContent).toBe('Private payments on Solana.');
+    expect(fr.v2.footer.brandLine).toBe('Paiements privés sur Solana.');
   });
 
   it('OFF: today\'s home, the v1 diagram and its words, unchanged', () => {

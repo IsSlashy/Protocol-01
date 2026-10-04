@@ -174,13 +174,13 @@ export const v2En = {
     notConnected: 'Subscriptions are not connected in this build yet. Nothing can be subscribed from here.',
   },
   landing: {
-    how1: 'The chain shows every deposit and every payment. What it is built not to show is which deposit a payment came from, or how much it moved.',
-    how2: 'STARK proofs, with no trusted setup, made on your device. Each payment note is sealed with hybrid X25519 + ML-KEM-768.',
-    how3: 'Built to be checked: the white paper and its claims ledger are public. The code is private since 2026-10-02. Not externally audited.',
+    how1: 'The chain sees every deposit and every payment. Styx is built so it sees neither which deposit a payment came from, nor its amount.',
+    how2: 'STARK proofs computed on your device, with no secret setup ceremony. Each payment is sealed for its recipient alone, with post-quantum encryption (ML-KEM-768).',
+    how3: 'Checked by Solana: an on-chain program verifies every proof in full, with no committee and no enclave.',
     anyTag: 'Any amount',
     any: 'Type any amount up to 10 SOL. The chain does not show it. The receiver sees what they got, not the wallet it came from. Your deposit into Styx stays public: its amount and its time.',
     exchangeTag: 'Your older notes',
-    exchange: 'The notes you already hold in the 0.1, 1 and 10 SOL pools stay yours. To pay, the app first moves them into your private balance, then the payment goes out like the others, amount hidden. The move itself keeps the limits of the older version.',
+    exchange: 'The notes you already hold in the 0.1, 1 and 10 SOL pools stay yours. To pay, the app first moves them into your private balance, then the payment goes out like the others, amount hidden. The move itself keeps the limits of those older notes.',
   },
   diagram: {
     aria: 'Three deposits enter the pool through public doors. Inside, every note looks the same, whatever it holds. At a payment several notes light up at once: one sealed note leaves for the receiver and the change flows back into the pool.',
@@ -195,6 +195,9 @@ export const v2En = {
     receiver: 'The receiver sees what they got, not which deposit or wallet it came from.',
     limitsTag: 'What the drawing cannot show',
     limits: 'On a quiet pool, timing and amount guesses can still pair a deposit and a payment; the app holds a send that would make that easy. Our relayer sees your IP address when it relays.',
+  },
+  footer: {
+    brandLine: 'Private payments on Solana.',
   },
 };
 
@@ -369,13 +372,13 @@ export const v2Fr: typeof v2En = {
     notConnected: 'Les abonnements ne sont pas encore branchés dans cette version. Rien ne peut être souscrit d’ici.',
   },
   landing: {
-    how1: 'La chaîne montre chaque dépôt et chaque paiement. Ce qu’elle est faite pour ne pas montrer, c’est de quel dépôt vient un paiement, ni combien il a déplacé.',
-    how2: 'Des preuves STARK, sans trusted setup, faites sur votre appareil. Chaque note de paiement est scellée en hybride X25519 + ML-KEM-768.',
-    how3: 'Fait pour être vérifié : le white paper et son registre des affirmations sont publics. Le code est privé depuis le 2026-10-02. Pas d’audit externe.',
+    how1: 'La chaîne voit chaque dépôt et chaque paiement. Styx est conçu pour qu’elle ne voie ni de quel dépôt vient un paiement, ni son montant.',
+    how2: 'Des preuves STARK calculées sur votre appareil, sans cérémonie secrète. Chaque paiement est scellé pour son seul destinataire, avec un chiffrement post-quantique (ML-KEM-768).',
+    how3: 'Vérifié par Solana : un programme on-chain contrôle chaque preuve en entier, sans comité ni enclave.',
     anyTag: 'N’importe quel montant',
     any: 'Saisissez n’importe quel montant jusqu’à 10 SOL. La chaîne ne l’affiche pas. Le destinataire voit ce qu’il a reçu, pas le wallet d’où cela vient. Votre dépôt dans Styx reste public : son montant et son heure.',
     exchangeTag: 'Vos anciennes notes',
-    exchange: 'Les notes que vous détenez déjà dans les pools de 0,1, 1 et 10 SOL restent à vous. Pour payer, l’app les fait d’abord passer dans votre solde privé, puis le paiement part comme les autres, montant caché. Le passage lui-même garde les limites de l’ancienne version.',
+    exchange: 'Les notes que vous détenez déjà dans les pools de 0,1, 1 et 10 SOL restent à vous. Pour payer, l’app les fait d’abord passer dans votre solde privé, puis le paiement part comme les autres, montant caché. Le passage lui-même garde les limites de ces anciennes notes.',
   },
   diagram: {
     aria: 'Trois dépôts entrent dans la pool par des portes publiques. Dedans, toutes les notes se ressemblent, quoi qu’elles contiennent. Au paiement, plusieurs notes s’allument en même temps : une note scellée part vers le destinataire et la monnaie retourne dans la pool.',
@@ -390,5 +393,8 @@ export const v2Fr: typeof v2En = {
     receiver: 'Le destinataire voit ce qu’il a reçu, pas de quel dépôt ni de quel wallet cela vient.',
     limitsTag: 'Ce que le dessin ne peut pas montrer',
     limits: 'Sur une pool calme, des suppositions sur l’heure et le montant peuvent encore apparier un dépôt et un paiement ; l’app retient un envoi qui rendrait cela facile. Notre relayeur voit votre adresse IP quand il relaie.',
+  },
+  footer: {
+    brandLine: 'Paiements privés sur Solana.',
   },
 };
