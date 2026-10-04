@@ -64,6 +64,8 @@ import NoteTag from "./NoteTag";
 import { localizePoolError } from "./errorCodes";
 import { formatAmount, timeAgo, truncate } from "./util";
 import { useT } from "@/i18n";
+import { isStyxV2 } from "@/lib/pay-v2/switch";
+import RequestBlock from "./v2/RequestBlock";
 
 /**
  * The stealth-payment inbox is PARKED, not deleted. Founder call, 2026-08-05.
@@ -473,6 +475,8 @@ export default function ReceivePanel({
 
   return (
     <div className="space-y-4">
+      {/* v2 switch ON (founder 2026-10-04): ask for a free amount; the receive address below stays for older notes. */}
+      {isStyxV2() && <RequestBlock />}
       {!poolReady ? (
         <div className="card p-4 text-sm text-p01-text-muted">
           {t("pay.receive.gate")}

@@ -1,0 +1,231 @@
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { act, render, screen, waitFor, fireEvent } from '@testing-library/react';
+import en from '@/i18n/en';
+import FreeAmountSend from '@/components/pay/v2/FreeAmountSend';
+import SendForm from '@/components/pay/SendForm';
+import { PayV2Context } from '@/lib/pay-v2/wire';
+import type { GuardVerdict, PaymentPlan, StyxWalletView } from '@/lib/pay-v2/core';
+import type { Asset, ChainStealthAdapter } from '@/lib/privacy/chains/types';
+
+/**
+ * The classic send with v2 on: one free amount field in place of the 1 SOL note,
+ * every send through v2, the guard on every send, the proof started before the click.
+ */
+
+const ADDRESS = '7gWpzSZALYz3Um8G7yUxaT6Av2tvw1Cn6VAhSZSB6QmU';
+const REQUEST = Buffer.from(Uint8Array.from({ length: 233 }, (_, i) => (i === 0 ? 1 : 7))).toString('base64url');
+const REQ_OPEN = (() => {
+  const raw = Uint8Array.from({ length: 233 }, (_, i) => (i === 0 ? 1 : 7));
+  raw.fill(0, 217, 225);
+  return Buffer.from(raw).toString('base64url');
+})();
+
+const SEND: GuardVerdict = { verdict: 'send', crowd: 41, threshold: 20, reasons: [], waitSeconds: null, youngNote: false };
+
+function fakeWallet(over: Partial<PaymentPlan> = {}, guard: GuardVerdict = SEND) {
+  const cancel = vi.fn();
+  const order: string[] = [];
+  const wallet: StyxWalletView & { cancel: typeof cancel; order: string[] } = {
+    cancel,
+    order,
+    balance: vi.fn(() => ({
+      totalLamports: 3_000_000_000n,
+      v1: { notes: [{ id: 'a', lamports: 1_000_000_000n }], lamports: 1_000_000_000n },
+      v2: { ready: 2_000_000_000n, maturing: [], lamports: 2_000_000_000n },
+      backup: { backedLamports: 0n, unbackedLamports: 0n, notInOnlineCopyLamports: 0n, lastBackupAt: null, warning: false, blockNewNotes: false },
+    })),
+    poolParams: vi.fn(() => ({ F: 650_000n, V_min: 2_250_000n, V_exit: 1_600_000n, C_note: 10_000_000_000n, doors: [] })),
+    planPayment: vi.fn((o) => {
+      order.push('plan');
+      return { id: 'pay:1', route: { route: 'v2' }, amount: o.amountLamports, to: o.to, guard, fee: 650_000n, abandonLamports: 0n, ...over } as PaymentPlan;
+    }),
+    prepare: vi.fn(async (plan: PaymentPlan) => {
+      order.push('prepare');
+      return { plan, proofStartedAt: 1, cancel };
+    }),
+    send: vi.fn(async () => {
+      order.push('send');
+      return { planId: 'pay:1', attempts: 1, slot: 123n };
+    }),
+    createRequest: vi.fn(),
+    deposit: vi.fn(),
+    on: vi.fn(() => () => {}),
+  };
+  return wallet;
+}
+
+function renderSend(wallet: StyxWalletView | null) {
+  return render(
+    <PayV2Context.Provider value={{ wallet, depositSigner: null }}>
+      <FreeAmountSend />
+    </PayV2Context.Provider>,
+  );
+}
+
+const s = en.v2.send;
+const amountField = () => screen.getByLabelText(s.amountLabel);
+const toField = () => screen.getByLabelText(s.toLabel);
+const sendButton = () => screen.getByRole('button', { name: new RegExp(`^(${s.button}|${s.buttonDiscreet})$`) });
+
+afterEach(() => vi.unstubAllEnvs());
+
+describe('the free amount send', () => {
+  it('refuses above 10 SOL and above the private balance with an inline line, before any plan or proof', () => {
+    const w = fakeWallet();
+    renderSend(w);
+    fireEvent.change(toField(), { target: { value: REQUEST } });
+    fireEvent.change(amountField(), { target: { value: '12' } });
+    expect(screen.getByRole('alert').textContent).toBe(s.overCap);
+    fireEvent.change(amountField(), { target: { value: '3' } });
+    expect(screen.getByRole('alert').textContent).toBe(s.overBalance);
+    expect(w.planPayment).not.toHaveBeenCalled();
+    expect(w.prepare).not.toHaveBeenCalled();
+    expect(sendButton()).toBeDisabled();
+  });
+
+  it('starts the proof once amount and address are valid, so the click only submits; exactly 1 SOL goes the same way', async () => {
+    const w = fakeWallet();
+    renderSend(w);
+    fireEvent.change(amountField(), { target: { value: '1' } });
+    expect(w.planPayment).not.toHaveBeenCalled();
+    fireEvent.change(toField(), { target: { value: REQ_OPEN } });
+    await waitFor(() => expect(w.prepare).toHaveBeenCalledTimes(1));
+    expect(w.planPayment).toHaveBeenCalledWith({ to: { kind: 'request', text: REQ_OPEN }, amountLamports: 1_000_000_000n, source: 'auto' });
+    await waitFor(() => expect(sendButton()).toBeEnabled());
+    expect(w.send).not.toHaveBeenCalled();
+    await act(async () => fireEvent.click(sendButton()));
+    expect(w.order).toEqual(['plan', 'prepare', 'send']);
+    expect(w.send).toHaveBeenCalledWith(expect.objectContaining({ proofStartedAt: 1 }), { mode: 'immediate' });
+    await screen.findByText(s.sentBody.replace('{slot}', '123'));
+  });
+
+  it('pays a public address on the 0.0001 SOL grid only', async () => {
+    const w = fakeWallet();
+    renderSend(w);
+    fireEvent.change(toField(), { target: { value: ADDRESS } });
+    fireEvent.change(amountField(), { target: { value: '0.12345' } });
+    expect(screen.getByRole('alert').textContent).toBe(s.grid);
+    expect(w.planPayment).not.toHaveBeenCalled();
+    fireEvent.change(amountField(), { target: { value: '0.1234' } });
+    await waitFor(() => expect(w.planPayment).toHaveBeenCalledWith({ to: { kind: 'address', address: ADDRESS }, amountLamports: 123_400_000n, source: 'auto' }));
+  });
+
+  it('never submits on hold: shows crowd, threshold and wait, and starts no proof', async () => {
+    const w = fakeWallet({}, { verdict: 'hold', crowd: 3, threshold: 20, reasons: [], waitSeconds: 600, youngNote: false });
+    renderSend(w);
+    fireEvent.change(amountField(), { target: { value: '0.5' } });
+    fireEvent.change(toField(), { target: { value: REQ_OPEN } });
+    const hold = await screen.findByTestId('v2-guard-hold');
+    expect(hold.textContent).toContain('3');
+    expect(hold.textContent).toContain('20');
+    expect(hold.textContent).toContain('10 min');
+    expect(sendButton()).toBeDisabled();
+    fireEvent.click(sendButton());
+    expect(w.prepare).not.toHaveBeenCalled();
+    expect(w.send).not.toHaveBeenCalled();
+  });
+
+  it('never submits a plan whose verdict turned to hold after its proof started', async () => {
+    const w = fakeWallet({}, { ...SEND });
+    renderSend(w);
+    fireEvent.change(amountField(), { target: { value: '0.5' } });
+    fireEvent.change(toField(), { target: { value: REQ_OPEN } });
+    await waitFor(() => expect(sendButton()).toBeEnabled());
+    (vi.mocked(w.planPayment).mock.results[0].value as PaymentPlan).guard.verdict = 'hold';
+    fireEvent.click(screen.getByLabelText(s.discreetToggle));
+    expect(sendButton()).toBeDisabled();
+    await act(async () => fireEvent.click(sendButton()));
+    expect(w.send).not.toHaveBeenCalled();
+  });
+
+  it('a discreet verdict sends only in discreet mode, with its line on screen', async () => {
+    const w = fakeWallet({}, { ...SEND, verdict: 'discreet', crowd: 12 });
+    renderSend(w);
+    fireEvent.change(amountField(), { target: { value: '0.5' } });
+    fireEvent.change(toField(), { target: { value: REQ_OPEN } });
+    await waitFor(() => expect(sendButton()).toBeEnabled());
+    expect(sendButton().textContent).toBe(s.buttonDiscreet);
+    expect(screen.getByText(s.discreetLine)).toBeInTheDocument();
+    await act(async () => fireEvent.click(sendButton()));
+    expect(w.send).toHaveBeenCalledWith(expect.anything(), { mode: 'discreet' });
+  });
+
+  it('shows the young-note crowd, the abandoned change and the residual of an older note before the proof, and never the words v1 or v2', async () => {
+    const w = fakeWallet(
+      { abandonLamports: 1_000_000n, route: { route: 'v2', migration: { v1NoteId: 'a', residual: 'Moving this v1 note' } } },
+      { ...SEND, youngNote: true, crowd: 7 },
+    );
+    const { container } = renderSend(w);
+    fireEvent.change(amountField(), { target: { value: '0.5' } });
+    fireEvent.change(toField(), { target: { value: REQ_OPEN } });
+    await waitFor(() => expect(w.prepare).toHaveBeenCalled());
+    expect(screen.getByTestId('v2-young').textContent).toContain('7');
+    expect(screen.getByTestId('v2-abandon').textContent).toContain('0.001');
+    expect(screen.getByTestId('v2-migration').textContent).toBe(s.migration);
+    expect(container.textContent).not.toMatch(/\bv[12]\b/i);
+  });
+
+  it('cancels the proof on the device when the amount changes after it started', async () => {
+    const w = fakeWallet();
+    renderSend(w);
+    fireEvent.change(amountField(), { target: { value: '0.5' } });
+    fireEvent.change(toField(), { target: { value: REQ_OPEN } });
+    await waitFor(() => expect(w.prepare).toHaveBeenCalledTimes(1));
+    fireEvent.change(amountField(), { target: { value: '0.6' } });
+    await waitFor(() => expect(w.cancel).toHaveBeenCalled());
+    await waitFor(() => expect(w.prepare).toHaveBeenCalledTimes(2));
+  });
+
+  it('never proves or sends a plan the core did not route through the pool with the amount hidden', async () => {
+    for (const route of ['v1', 'refused'] as const) {
+      const w = fakeWallet({ route: { route } });
+      const { unmount } = renderSend(w);
+      fireEvent.change(amountField(), { target: { value: '1' } });
+      fireEvent.change(toField(), { target: { value: REQ_OPEN } });
+      await waitFor(() => expect(w.planPayment).toHaveBeenCalled());
+      expect(screen.getByText(s.refused)).toBeInTheDocument();
+      fireEvent.click(sendButton());
+      expect(sendButton()).toBeDisabled();
+      expect(w.prepare).not.toHaveBeenCalled();
+      expect(w.send).not.toHaveBeenCalled();
+      unmount();
+    }
+  });
+
+  it('holds to the amount a request names', () => {
+    const raw = Uint8Array.from({ length: 233 }, (_, i) => (i === 0 ? 1 : 7));
+    raw.fill(0, 217, 225);
+    new DataView(raw.buffer).setBigUint64(217, 500_000_000n, true);
+    const asking = Buffer.from(raw).toString('base64url');
+    const w = fakeWallet();
+    renderSend(w);
+    fireEvent.change(toField(), { target: { value: asking } });
+    fireEvent.change(amountField(), { target: { value: '0.4' } });
+    expect(screen.getByRole('alert').textContent).toBe(s.requestMismatch.replace('{amount}', '0.5'));
+    expect(w.planPayment).not.toHaveBeenCalled();
+    expect(sendButton()).toBeDisabled();
+  });
+
+  it('says plainly when the private balance is not connected, and offers no send', () => {
+    renderSend(null);
+    expect(screen.getByText(s.notConnected)).toBeInTheDocument();
+    expect(sendButton()).toBeDisabled();
+  });
+});
+
+describe('SendForm and the switch', () => {
+  const props = { adapter: { quoteFees: () => ({ networkFee: 0.000005, protocolFee: 0, minSend: 0.002, estTime: '~10s', approvals: 1 }) } as unknown as ChainStealthAdapter, asset: { symbol: 'SOL', chain: 'solana' } as unknown as Asset, meta: null, owner: null };
+
+  it('ON: the free amount field replaces the note picker', () => {
+    vi.stubEnv('NEXT_PUBLIC_STYX_V2', '1');
+    render(<SendForm {...props} />);
+    expect(screen.getByLabelText(s.amountLabel)).toBeInTheDocument();
+    expect(screen.queryByText(en.pay.send.gate)).toBeNull();
+  });
+
+  it('OFF: today\'s classic send, no free amount field', () => {
+    render(<SendForm {...props} />);
+    expect(screen.queryByLabelText(s.amountLabel)).toBeNull();
+    expect(screen.getByText(en.pay.send.gate)).toBeInTheDocument();
+  });
+});

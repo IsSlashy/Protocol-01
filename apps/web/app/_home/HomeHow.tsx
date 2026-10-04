@@ -2,6 +2,8 @@
 
 import { useT } from "@/i18n";
 import PoolDiagram from "../_styx/PoolDiagram";
+import PoolDiagramV2 from "../_styx/PoolDiagramV2";
+import { isStyxV2 } from "@/lib/pay-v2/switch";
 
 /**
  * How it works, on the landing: three plain points beside the pool, animated
@@ -15,10 +17,14 @@ import PoolDiagram from "../_styx/PoolDiagram";
  */
 export default function HomeHow() {
   const t = useT();
+  // v2 switch (founder 2026-10-04, points 5 and 6): ON, the any-amount points, the any-amount block first, the
+  // older-note exchange second, and PoolDiagramV2; OFF, today's words and the v1 diagram, unchanged.
+  const v2 = isStyxV2();
+  const L = v2 ? "v2.landing" : "landing";
   const points = [
-    { n: "01", text: t("landing.how1") },
-    { n: "02", text: t("landing.how2") },
-    { n: "03", text: t("landing.how3") },
+    { n: "01", text: t(`${L}.how1`) },
+    { n: "02", text: t(`${L}.how2`) },
+    { n: "03", text: t(`${L}.how3`) },
   ];
 
   return (
@@ -42,12 +48,18 @@ export default function HomeHow() {
               </li>
             ))}
           </ol>
+          {v2 && (
+            <div className="styx-admission styx-landing-exchange">
+              <p className="styx-admission-title">{t("v2.landing.anyTag")}</p>
+              <p className="styx-admission-body">{t("v2.landing.any")}</p>
+            </div>
+          )}
           <div className="styx-admission styx-landing-exchange">
-            <p className="styx-admission-title">{t("landing.exchangeTag")}</p>
-            <p className="styx-admission-body">{t("landing.exchange")}</p>
+            <p className="styx-admission-title">{t(`${L}.exchangeTag`)}</p>
+            <p className="styx-admission-body">{t(`${L}.exchange`)}</p>
           </div>
         </div>
-        <PoolDiagram />
+        {v2 ? <PoolDiagramV2 /> : <PoolDiagram />}
       </div>
     </section>
   );
