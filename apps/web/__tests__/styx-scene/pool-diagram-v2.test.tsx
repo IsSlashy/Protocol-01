@@ -199,6 +199,10 @@ describe('the home How it works and the switch', () => {
 
   it('ON: the hero line no longer carries the code status; the footer does, in small text', () => {
     for (const dict of [en, fr]) expect(dict.v2.hero.desc4).not.toMatch(/2026-10-02|KYC/);
+    // Nor the older-note exchange, which v2 no longer has (founder 2026-10-04).
+    expect(en.v2.hero.desc4).toBe('Your wallet keys stay on your device.');
+    expect(fr.v2.hero.desc4).toBe('Les clés de votre portefeuille restent sur votre appareil.');
+    for (const dict of [en, fr]) expect(dict.v2.hero.desc4).not.toMatch(/exchange|échange|older note|note ancienne/i);
     expect(en.v2.footer.codeNote).toBe('Code private since 2026-10-02. No KYC.');
     expect(fr.v2.footer.codeNote).toBe('Code privé depuis le 2026-10-02. Sans KYC.');
     expect(render(<StyxFooter />).container.querySelector('[data-testid="footer-code-note"]')).toBeNull();

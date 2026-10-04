@@ -150,7 +150,7 @@ export const v2En = {
     olderPoolsNa: 'no reading',
   },
   hero: {
-    desc4: 'Your wallet keys stay on your device. An older note this deployment hands you in the exchange is not yours alone: it can spend it until you do.',
+    desc4: 'Your wallet keys stay on your device.',
   },
   setup: {
     title: 'Your private balance on this device',
@@ -440,7 +440,7 @@ export const v2Fr: typeof v2En = {
     olderPoolsNa: 'pas de lecture',
   },
   hero: {
-    desc4: 'Les clés de votre portefeuille restent sur votre appareil. Une note ancienne que ce déploiement vous remet lors de l’échange n’est pas qu’à vous : il peut la dépenser tant que vous ne l’avez pas fait.',
+    desc4: 'Les clés de votre portefeuille restent sur votre appareil.',
   },
   setup: {
     title: 'Votre solde privé sur cet appareil',
