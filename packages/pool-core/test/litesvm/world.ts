@@ -4,10 +4,10 @@
  * and checkpoints, depositors send real wire transactions, and our relayer and
  * mirror run as createService over the local RPC (test/litesvm/shim.ts).
  */
-import { Connection, Keypair, PublicKey, Transaction, type TransactionInstruction } from '@solana/web3.js';
+import { AddressLookupTableProgram, Connection, Keypair, PublicKey, Transaction, type TransactionInstruction } from '@solana/web3.js';
 import { Bridge, startShim, type BridgeIx, type Shim } from './shim.js';
 import { createOwned, cptableBytes, headTree, launchParams, NFT_BYTES, QUEUE_BYTES, queueState, treesOf, vpCheckpoint, vpFlush, vpInitEra, vpOpenTree } from '../../src/chain/admin.js';
-import { pdas, vpDeposit, VERIFIER_V2, ZK_SHIELDED } from '../../src/chain/ix.js';
+import { pdas, poolLookupAddresses, vpDeposit, VERIFIER_V2, ZK_SHIELDED } from '../../src/chain/ix.js';
 import { readU64le } from '../../src/felt.js';
 import { readPoolAccounts } from '../../src/relayer/chainView.js';
 import { createService, PER_FLOW_BUFFER_RENT, type Service } from '../../src/relayer/service.js';
@@ -44,10 +44,14 @@ export interface World {
   close(): Promise<void>;
 }
 
-export async function startWorld(): Promise<World> {
+/** o.alt: the pool's address lookup table exists and the relayer uses it (claims need it: v0 pool transactions).
+ * o.claims: the claims switch on in the era's parameters, and the Ed25519 precompile stand-in (P01_CPI_CALLER_SO, a
+ * no-op program; the shim checks every Ed25519 instruction on the host first). */
+export async function startWorld(o: { alt?: boolean; claims?: boolean } = {}): Promise<World> {
   const bridge = new Bridge(need('P01_LITESVM_BRIDGE'));
   await bridge.call('add_program', { program: ZK_SHIELDED.toBase58(), path: need('P01_ZK_SO') });
   await bridge.call('add_program', { program: VERIFIER_V2.toBase58(), path: need('P01_VERIFIER_V2_SO') });
+  if (o.claims) await bridge.call('add_program', { program: 'Ed25519SigVerify111111111111111111111111111', path: need('P01_CPI_CALLER_SO') });
   const shim = await startShim(bridge);
   const conn = new Connection(shim.url, { commitment: 'confirmed', wsEndpoint: shim.wsUrl });
   const operator = Keypair.generate();
@@ -109,11 +113,30 @@ export async function startWorld(): Promise<World> {
   // era 0: queue and checkpoint table, then vp_init_era, then tree 0 with its nullifier tree
   const q = Keypair.generate(); const c = Keypair.generate(); const n0 = Keypair.generate();
   await wd.must([createOwned(operator.publicKey, q.publicKey, QUEUE_BYTES, await rent(QUEUE_BYTES)), createOwned(operator.publicKey, c.publicKey, cptableBytes(ROWS), await rent(cptableBytes(ROWS)))], 'create queue and checkpoint table');
-  await wd.must([vpInitEra(operator.publicKey, ERA, launchParams({ E: BigInt(E) }), new Uint8Array(32).fill(0x5a), ROWS, q.publicKey, c.publicKey)], 'vp_init_era');
+  await wd.must([vpInitEra(operator.publicKey, ERA, launchParams({ E: BigInt(E), ...(o.claims ? { claims: 1n } : {}) }), new Uint8Array(32).fill(0x5a), ROWS, q.publicKey, c.publicKey)], 'vp_init_era');
   await wd.must([createOwned(operator.publicKey, n0.publicKey, NFT_BYTES, await rent(NFT_BYTES))], 'create nullifier tree 0');
   await wd.must([vpOpenTree(operator.publicKey, ERA, 0, n0.publicKey)], 'vp_open_tree 0');
   await wd.checkpoint();
 
-  wd.svc = createService({ rpcUrls: [shim.url], signer: relayerKey, era: ERA, firstSlot: SLOT0, epochSlots: E, bufferRentLamports: PER_FLOW_BUFFER_RENT, log: (l) => { wd.relayerLog.push(l); if (process.env.P01_LITESVM_VERBOSE) console.log(`[relayer] ${l}`); } });
+  let altAddress: PublicKey | undefined;
+  if (o.alt) {
+    // the lookup table account as the ALT program stores it: 56-byte meta (type 1, never deactivated, authority set), then the addresses
+    const pa = await readPoolAccounts(conn, ERA);
+    // only tree 0 is open here: a nullifier tree not yet opened takes a placeholder slot (it stays a static key)
+    const addrs = poolLookupAddresses({ ...pa, nfTree: (g: number) => { try { return pa.nfTree(g); } catch { return PublicKey.default; } } });
+    const data = new Uint8Array(56 + 32 * addrs.length);
+    const dv = new DataView(data.buffer);
+    dv.setUint32(0, 1, true);
+    dv.setBigUint64(4, 0xffff_ffff_ffff_ffffn, true);
+    data[21] = 1;
+    data.set(operator.publicKey.toBytes(), 22);
+    addrs.forEach((a, i) => data.set(a.toBytes(), 56 + 32 * i));
+    altAddress = Keypair.generate().publicKey;
+    await bridge.call('set_account', { key: altAddress.toBase58(), lamports: await rent(data.length), data: Buffer.from(data).toString('base64'), owner: AddressLookupTableProgram.programId.toBase58() });
+  }
+  // the litesvm clock moves only when the test warps it: the relayer must not age its cached view by wall time
+  // (it did, and under load refused valid statements as 'stale', gate integrate r1); a newer statement still
+  // triggers its refresh (refreshForNewer)
+  wd.svc = createService({ rpcUrls: [shim.url], signer: relayerKey, era: ERA, firstSlot: SLOT0, epochSlots: E, bufferRentLamports: PER_FLOW_BUFFER_RENT, altAddress, slotMs: Number.POSITIVE_INFINITY, log: (l) => { wd.relayerLog.push(l); if (process.env.P01_LITESVM_VERBOSE) console.log(`[relayer] ${l}`); } });
   return wd;
 }

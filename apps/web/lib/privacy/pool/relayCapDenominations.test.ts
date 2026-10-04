@@ -58,7 +58,7 @@ describe('the relay cap is mirrored from the route that enforces it', () => {
     const m = src.match(/MAX_RELAY_LAMPORTS\s*=\s*([0-9_]+)/);
     expect(m, 'MAX_RELAY_LAMPORTS must still exist in the relay route').not.toBeNull();
     expect(cap()).toBe(Number(m![1].replace(/_/g, '')));
-    expect(cap()).toBe(2_500_000_000);
+    expect(cap()).toBe(11_000_000_000);
   });
 });
 
@@ -79,35 +79,36 @@ describe('the shield prefund estimate is the real cost model', () => {
     expect(estimate(oneSol)).toBeGreaterThanOrEqual(1_003_000_000 + MEASURED_RENT_LEG);
   });
 
-  it('puts the 1 SOL pool under the cap and every larger pool over it', () => {
+  it('puts the 0.1, 1 and 10 SOL pools under the cap and every larger pool over it (founder 2026-10-04 point 3)', () => {
     const byDenom = (d: number) => SOL_POOLS_V3.find((p) => p.denomination === d)!;
 
     expect(estimate(byDenom(0.1))).toBeLessThan(cap());
     expect(estimate(byDenom(1))).toBeLessThan(cap());
-    for (const d of [10, 100, 500, 1000]) {
+    expect(estimate(byDenom(10))).toBeLessThan(cap());
+    for (const d of [100, 500, 1000]) {
       expect(estimate(byDenom(d)), `${d} SOL must exceed the relay cap`).toBeGreaterThan(
         cap(),
       );
     }
   });
 
-  it('binds between 1 and 10 SOL, which is why only 1 SOL survives', () => {
+  it('binds between 10 and 100 SOL, which is why the 0.1, 1 and 10 SOL pools are the ones open', () => {
     // Not an exact figure: the bare arithmetic binds at ~1.92 SOL and the
     // jitter headroom pulls it to ~1.87. What matters, and what this pins, is
     // that the ceiling sits above the demo pool and far below the next rung.
     const ceiling = denominatedPool.maxRelayableDenomination('SOL');
-    expect(ceiling).toBeGreaterThan(1);
-    expect(ceiling).toBeLessThan(10);
+    expect(ceiling).toBeGreaterThan(10);
+    expect(ceiling).toBeLessThan(100);
   });
 });
 
 describe('an over-cap denomination is not selectable', () => {
-  it('offers exactly the 1 SOL pool for deposit', () => {
+  it('offers exactly the 0.1, 1 and 10 SOL pools for deposit (founder 2026-10-04 point 3)', () => {
     // One denomination, by decision (founder, 2026-08-21): a set splits across
     // denominations rather than adding, and this is the one the frozen demo
     // spends from. Everything above 1 SOL is out for a harder reason - the
     // relay cannot fund it - which is the property this file exists for.
-    expect(openForDeposit().map((p) => p.denomination)).toEqual([1]);
+    expect(openForDeposit().map((p) => p.denomination)).toEqual([0.1, 1, 10]);
   });
 
   it('never offers a denomination the relay would refuse', () => {
@@ -128,7 +129,9 @@ describe('an over-cap denomination is not selectable', () => {
     const byDenom = (d: number) => SOL_POOLS_V3.find((p) => p.denomination === d)!;
 
     // Open, servable: nothing to say.
+    expect(denominatedPool.depositBlockFor(byDenom(0.1))).toBeNull();
     expect(denominatedPool.depositBlockFor(byDenom(1))).toBeNull();
+    expect(denominatedPool.depositBlockFor(byDenom(10))).toBeNull();
 
     // Closed but well within the relay's reach: the honest reason is the
     // closure, not the arithmetic.
@@ -155,10 +158,10 @@ describe('an over-cap denomination is not selectable', () => {
     // Over the cap: that reason WINS over the flag, because it is the fact that
     // stays true if someone flips the flag back. A pool reopened by hand must
     // still not be offered while the relay cannot fund it.
-    for (const d of [10, 100, 500, 1000]) {
+    for (const d of [100, 500, 1000]) {
       const block = denominatedPool.depositBlockFor(byDenom(d))!;
       expect(block.reason, `${d} SOL`).toBe('over-relay-cap');
-      expect(block.message).toMatch(/2\.5|relay/i);
+      expect(block.message).toMatch(/11|relay/i);
       expect(block.message.length).toBeGreaterThan(20);
     }
   });

@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useMemo } from "react";
+import React, { useEffect, useMemo, useState } from "react";
 import {
   ConnectionProvider,
   WalletProvider as SolanaWalletProvider,
@@ -14,6 +14,8 @@ import {
   TorusWalletAdapter,
 } from "@solana/wallet-adapter-wallets";
 import { RpcConnectionManager, type SolanaCluster } from "@protocol-01/rpc-config";
+import { routesFor, torBaseOnce } from "@/lib/net/torRoute";
+import { isStyxV2 } from "@/lib/pay-v2/switch";
 
 /**
  * \U0001f6a8 A LOCAL COPY, BECAUSE THE PACKAGE'S OWN STYLESHEET FETCHES A FONT.
@@ -40,6 +42,14 @@ export function WalletProvider({
   network = "devnet",
 }: WalletProviderProps) {
   // RPC endpoint — prefer Helius if NEXT_PUBLIC_HELIUS_API_KEY is set, else public RPC
+  // Under Tor (founder 2026-10-04 point 27, v2 switch on): every read goes through our relayer's .onion read path.
+  const [torBase, setTorBase] = useState<string | null>(null);
+  useEffect(() => {
+    if (!isStyxV2()) return;
+    let gone = false;
+    void torBaseOnce().then((b) => { if (!gone) setTorBase(b); });
+    return () => { gone = true; };
+  }, []);
   const endpoint = useMemo(() => {
     const heliusApiKey = process.env.NEXT_PUBLIC_HELIUS_API_KEY;
     const mgr = new RpcConnectionManager({
@@ -47,8 +57,9 @@ export function WalletProvider({
       commitment: "confirmed",
       heliusApiKey: heliusApiKey || undefined,
     });
-    return mgr.getCurrentEndpoint().http;
-  }, [network]);
+    const origin = typeof window === "undefined" ? "" : window.location.origin;
+    return routesFor(torBase, { defaultRpc: mgr.getCurrentEndpoint().http, origin, endpointsCsv: process.env.NEXT_PUBLIC_P01_V2_RELAYER_ENDPOINTS ?? "" }).rpc;
+  }, [network, torBase]);
 
   // Wallets to support
   const wallets = useMemo(
@@ -65,7 +76,6 @@ export function WalletProvider({
   return (
     <ConnectionProvider endpoint={endpoint}>
       <SolanaWalletProvider wallets={wallets} autoConnect>
-        {/* @ts-ignore React 19 type compatibility with wallet adapter */}
         <WalletModalProvider>{children}</WalletModalProvider>
       </SolanaWalletProvider>
     </ConnectionProvider>

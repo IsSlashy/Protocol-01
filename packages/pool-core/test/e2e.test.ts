@@ -383,6 +383,9 @@ describe('end to end: deposit, request, guard, prove before the click, send, rec
       const moved = A.wal.notes().filter((n) => n.state === 'ready');
       expect(moved.map((n) => n.v)).toEqual([D]);
       expect(A.wal.balance().v2.ready).toBe(D);
+      // the moved note leaves the v1 balance even while the v1 list still names it: never counted or moved twice
+      expect(A.wal.balance().v1.lamports).toBe(0n);
+      expect(A.wal.balance().totalLamports).toBe(D);
       if (D !== 1_000_000_000n) continue;
       const req = await B.wal.createRequest({ amountLamports: 370_000_000n });
       const plan = A.wal.planPayment({ to: { kind: 'request', text: req.text }, amountLamports: 370_000_000n });
@@ -428,6 +431,63 @@ describe('end to end: deposit, request, guard, prove before the click, send, rec
     await B.wal.sync();
     // the claimed value, less the fee, is now a Styx note of B's own
     expect(B.wal.notes().some((n) => n.v === 250_000_000n - 650_000n && toHex(n.cm!) === toHex(got.cm[0]))).toBe(true);
+  }, 900_000);
+  it('link payments at the wallet level: claimRefunds() lists them; a claimed link shows claimed; an unclaimed one is refused before expiry and taken back after it, once (real proofs)', async () => {
+    const W = world();
+    const A = W.mk(); const B = W.mk();
+    await A.wal.create(); await B.wal.create();
+    const oneTime = new PublicKey(randomBytes(platformCsprng, 32));
+    await A.wal.deposit(1_000_000_000n, { address: oneTime.toBase58(), sendDeposit: async (door, x) => W.sim.deposit(oneTime.toBytes(), door, x) });
+    W.sim.endEpoch(); crowd(W.sim); W.sim.endEpoch(); W.sim.endEpoch();
+    W.setClock(W.sim.unixTs + 400);
+    await A.wal.sync();
+    const keyOf = (k: Keypair) => createPrivateKey({ key: Buffer.concat([Buffer.from('302e020100300506032b657004220420', 'hex'), Buffer.from(k.secretKey.subarray(0, 32))]), format: 'der', type: 'pkcs8' });
+    const signerOf = (k: Keypair) => ({ publicKey: k.publicKey.toBase58(), signMessage: async (m: Uint8Array) => new Uint8Array(edSign(null, m, keyOf(k))) });
+    const bob = Keypair.generate(); const carol = Keypair.generate();
+    // link 1 (default expiry) for bob, who claims it
+    const p1 = A.wal.planPayment({ to: { kind: 'claim', pkB: bob.publicKey.toBase58() }, amountLamports: 200_000_000n });
+    const r1 = await A.wal.send(await A.wal.prepare(p1), { waitLandingMs: 30_000 });
+    W.sim.endEpoch(); crowd(W.sim, 5); W.sim.endEpoch();
+    W.setClock(W.sim.unixTs + 400);
+    await A.wal.sync(); await B.wal.sync();
+    await B.wal.claim(r1.claimLink!, signerOf(bob), { waitLandingMs: 30_000 });
+    // link 2 (expires one slot past its maturity) for carol, who never claims it
+    const p2 = A.wal.planPayment({ to: { kind: 'claim', pkB: carol.publicKey.toBase58(), expiresInSlots: 1 }, amountLamports: 150_000_000n });
+    expect(p2.guard.verdict).toBe('send');
+    const r2 = await A.wal.send(await A.wal.prepare(p2), { waitLandingMs: 30_000 });
+    W.sim.endEpoch();
+    await A.wal.sync();
+    const list = A.wal.claimRefunds();
+    expect(list.length).toBe(2);
+    const l1 = list.find((x) => x.lamports === 200_000_000n)!;
+    const l2 = list.find((x) => x.lamports === 150_000_000n)!;
+    expect(l1).toMatchObject({ wallet: bob.publicKey.toBase58(), landed: true, claimed: true, refunded: false });
+    expect(l2).toMatchObject({ wallet: carol.publicKey.toBase58(), claimed: false, refunded: false });
+    // before the expiry the wallet refuses the take-back, nothing reaches the relayer
+    expect(l2.landed).toBe(true);
+    const before = W.requests.length;
+    await expect(A.wal.refundClaim(l2.id)).rejects.toThrow(/wait for the expiry/);
+    expect(W.requests.length).toBe(before);
+    W.sim.endEpoch(); W.sim.endEpoch(); W.sim.endEpoch();
+    W.setClock(W.sim.unixTs + 400);
+    await A.wal.sync();
+    const readyBefore = A.wal.balance().v2.ready + A.wal.balance().v2.maturing.reduce((s, n) => s + n.v, 0n);
+    await A.wal.vault().restoreTest();
+    const landedBefore = W.sim.landed.length;
+    const back = await A.wal.refundClaim(l2.id, { waitLandingMs: 30_000 });
+    expect(W.sim.landed.length).toBe(landedBefore + 1);
+    W.sim.endEpoch();
+    await A.wal.sync();
+    expect(A.wal.notes().some((n) => n.v === 150_000_000n - 650_000n && toHex(n.cm!) === toHex(back.cm[0]))).toBe(true);
+    const after = A.wal.balance().v2.ready + A.wal.balance().v2.maturing.reduce((s, n) => s + n.v, 0n);
+    expect(after - readyBefore).toBe(150_000_000n - 650_000n);
+    expect(A.wal.claimRefunds().find((x) => x.id === l2.id)).toMatchObject({ refunded: true, claimed: false });
+    await expect(A.wal.refundClaim(l2.id)).rejects.toThrow(/already taken back/);
+    // carol can no longer claim it after the expiry and the take-back: nothing lands
+    const C = W.mk(); await C.wal.create(); await C.wal.sync();
+    const landedNow = W.sim.landed.length;
+    await expect(C.wal.claim(r2.claimLink!, signerOf(carol), { waitLandingMs: 500 })).rejects.toThrow();
+    expect(W.sim.landed.length).toBe(landedNow);
   }, 900_000);
   it('send re-runs the guard before the handoff: a deposit made between plan and send is checked, and holds (gate r1 item 6)', async () => {
     const W = world();
@@ -631,5 +691,67 @@ describe('sweep_migrate: the wallet call (founder 2026-10-04 point 25)', () => {
     W.sim.endEpoch();
     await A.wal.sync();
     expect(await A.wal.sweepMigrations()).toEqual([`mig:${xOld}`]);
+  }, 120_000);
+});
+
+describe('several doors under one wallet approval (founder 2026-10-04 point 22)', () => {
+  it('depositMany writes every new secret before the signer is asked, then asks once for all the doors; each door lands as its own deposit', async () => {
+    const W = world();
+    const A = W.mk();
+    await A.wal.create();
+    const oneTime = new PublicKey(randomBytes(platformCsprng, 32));
+    const calls: number[] = [];
+    let pendingAtCall = -1;
+    const sigs = await A.wal.depositMany([500_000_000n, 200_000_000n, 50_000_000n], {
+      address: oneTime.toBase58(),
+      sendDeposit: async () => { throw new Error('one approval for all the doors, not one per door'); },
+      sendDeposits: async (items) => {
+        calls.push(items.length);
+        pendingAtCall = A.wal.vault().all().filter((e) => e.type === 'deposit').length;
+        return items.map((it) => W.sim.deposit(oneTime.toBytes(), it.door, it.x));
+      },
+    });
+    expect(calls).toEqual([3]);
+    expect(pendingAtCall).toBe(3);
+    expect(sigs.length).toBe(3);
+    W.sim.endEpoch(); crowd(W.sim); W.sim.endEpoch(); W.sim.endEpoch();
+    W.setClock(W.sim.unixTs + 400);
+    await A.wal.sync();
+    expect(A.wal.balance().v2.ready).toBe(750_000_000n);
+    await A.wal.vault().restoreTest(); // the backup read back, as the app does (X14)
+    // a signer without sendDeposits is asked once per door, as before
+    const per: bigint[] = [];
+    await A.wal.depositMany([100_000_000n, 100_000_000n], { address: oneTime.toBase58(), sendDeposit: async (door, x) => { per.push(door); return W.sim.deposit(oneTime.toBytes(), door, x); } });
+    expect(per).toEqual([100_000_000n, 100_000_000n]);
+    // a door outside the list is refused before anything is written
+    await expect(A.wal.depositMany([3_000_000n], { address: oneTime.toBase58(), sendDeposit: async () => 'x' })).rejects.toThrow(/doors/);
+  }, 120_000);
+
+  it('depositMany refuses before any signature with more than 1 SOL unbacked (M19, X14), and a signer answering for another number of doors is an error (verify:integrate r1, mutants W6 and W7)', async () => {
+    const W = world();
+    const A = W.mk();
+    await A.wal.create();
+    const oneTime = new PublicKey(randomBytes(platformCsprng, 32));
+    const lands = (door: bigint, x: Uint8Array) => W.sim.deposit(oneTime.toBytes(), door, x);
+    await A.wal.depositMany([1_000_000_000n, 500_000_000n], { address: oneTime.toBase58(), sendDeposit: async (d, x) => lands(d, x) });
+    expect(A.wal.balance().backup.blockNewNotes).toBe(true);
+    let asked = 0;
+    const before = A.wal.vault().all().length;
+    const err = await A.wal.depositMany([500_000_000n, 200_000_000n], {
+      address: oneTime.toBase58(),
+      sendDeposit: async () => { asked++; return 'x'; },
+      sendDeposits: async (items) => { asked++; return items.map(() => 'x'); },
+    }).catch((e: unknown) => e);
+    expect((err as { name?: string }).name).toBe('PlanError');
+    expect((err as { code?: string }).code).toBe('backup');
+    expect(asked).toBe(0);
+    expect(A.wal.vault().all().length).toBe(before);
+    await A.wal.vault().restoreTest();
+    // three doors, two signatures back: the call fails instead of reporting deposits it cannot name
+    await expect(A.wal.depositMany([100_000_000n, 100_000_000n, 50_000_000n], {
+      address: oneTime.toBase58(),
+      sendDeposit: async () => { throw new Error('one approval for all the doors'); },
+      sendDeposits: async (items) => items.slice(1).map((it) => lands(it.door, it.x)),
+    })).rejects.toThrow(/another number of deposits/);
   }, 120_000);
 });

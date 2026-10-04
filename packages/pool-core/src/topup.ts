@@ -6,6 +6,50 @@
  */
 import type { Csprng } from './rng';
 import { randomBytes } from './rng';
+import type { PoolParams } from './constants';
+import { sumMatches } from './guard';
+
+/**
+ * The top-up of a scheduled send (founder 2026-10-04 point 21): the doors to deposit so that ONE VJS (at most two
+ * inputs, one tree) pays `amount` + F. `notes` are the sender's unspent notes (ready or maturing) of the tree the next
+ * deposit lands in; a piece may pair with one of them. Order: a top-up that does not add up to the payment (SD 9:
+ * never R(a + F), never a change below V_min) before one that does; then a change of 0 or at least V_min; then the
+ * smallest deposit; then fewer pieces. A telling top-up is kept only when nothing else covers it: the guard then holds
+ * the send until enough other funders show the same sum. [] when the notes already cover it; null when no top-up of
+ * at most two doors can (above 2 x the largest door less what one note brings).
+ */
+export function planPaymentTopUp(o: { amountLamports: bigint; params: PoolParams; notes: readonly bigint[] }): bigint[] | null {
+  const p = o.params;
+  const need = o.amountLamports + p.F;
+  const vs = o.notes.filter((v) => v > 0n);
+  for (let i = 0; i < vs.length; i++) {
+    if (vs[i] >= need) return [];
+    for (let j = i + 1; j < vs.length; j++) if (vs[i] + vs[j] >= need) return [];
+  }
+  const doors = [...p.doors].sort((a, b) => (a < b ? 1 : a > b ? -1 : 0));
+  const sets: { pieces: bigint[]; with: bigint }[] = [];
+  for (let i = 0; i < doors.length; i++) {
+    sets.push({ pieces: [doors[i]], with: 0n });
+    for (const n of vs) sets.push({ pieces: [doors[i]], with: n });
+    for (let j = i; j < doors.length; j++) sets.push({ pieces: [doors[i], doors[j]], with: 0n });
+  }
+  let best: { pieces: bigint[]; key: [number, number, bigint, number] } | null = null;
+  for (const s of sets) {
+    const dep = s.pieces.reduce((a, b) => a + b, 0n);
+    const total = dep + s.with;
+    if (total < need || total - need > p.C_note) continue;
+    const telling = sumMatches(dep, o.amountLamports, p) || s.pieces.some((d) => sumMatches(d, o.amountLamports, p)) || (s.with > 0n && sumMatches(total, o.amountLamports, p));
+    const ch = total - need;
+    const key: [number, number, bigint, number] = [telling ? 1 : 0, ch === 0n || ch >= p.V_min ? 0 : 1, dep, s.pieces.length];
+    if (!best || less(key, best.key)) best = { pieces: s.pieces, key };
+  }
+  return best ? best.pieces : null;
+}
+
+function less(a: [number, number, bigint, number], b: [number, number, bigint, number]): boolean {
+  for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return a[i] < b[i];
+  return false;
+}
 
 export interface TopUpPiece { door: bigint; delaySeconds: number }
 

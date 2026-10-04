@@ -1003,8 +1003,8 @@ pub mod zk_shielded {
     pub fn vp_pause<'info>(ctx: Context<'_, '_, 'info, 'info, VpCtx<'info>>, preimage: [u8; 32]) -> Result<()> {
         value_pool::ix::pause(&ctx.accounts.signer.to_account_info(), ctx.remaining_accounts, preimage)
     }
-    pub fn vp_config_propose<'info>(ctx: Context<'_, '_, 'info, 'info, VpCtx<'info>>, params: [u64; 32]) -> Result<()> {
-        value_pool::ix::config_propose(&ctx.accounts.signer.to_account_info(), ctx.remaining_accounts, params)
+    pub fn vp_config_propose<'info>(ctx: Context<'_, '_, 'info, 'info, VpCtx<'info>>, params: [u64; 32], treasury_share: u64) -> Result<()> {
+        value_pool::ix::config_propose(&ctx.accounts.signer.to_account_info(), ctx.remaining_accounts, params, treasury_share)
     }
     pub fn vp_config_apply<'info>(ctx: Context<'_, '_, 'info, 'info, VpCtx<'info>>) -> Result<()> {
         value_pool::ix::config_apply(&ctx.accounts.signer.to_account_info(), ctx.remaining_accounts)

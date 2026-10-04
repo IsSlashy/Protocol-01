@@ -61,8 +61,10 @@ export async function readPoolAccounts(conn: Connection, era: bigint): Promise<i
     const t = await conn.getAccountInfo(pdas.tree(era, g), 'confirmed');
     if (t) trees.set(g, new PublicKey(new Uint8Array(t.data).slice(24, 56)));
   }
+  const cd = new Uint8Array(a.data);
   return {
     era, queue: new PublicKey(cfg.queue), cptable: new PublicKey(cfg.cptable), currentTree: cfg.currentTree,
+    treasuryShare: cd.length >= 896 ? readU64le(cd, 888) : 0n,
     nfTree: (g) => { const k = trees.get(g); if (!k) throw new Error(`nullifier tree of ${g} unknown`); return k; },
   };
 }

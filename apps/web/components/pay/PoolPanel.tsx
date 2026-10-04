@@ -1115,7 +1115,7 @@ export default function PoolPanel({
        * ("issuableNow false with no choice: nothing is paid", "no answer from
        * the deployment: no own deposit without a choice").
        */
-      const stock = treasuryMode || choice ? null : await fetchIssuableNote();
+      const stock = treasuryMode || choice ? null : await fetchIssuableNote(denomination);
       if (!treasuryMode && !choice && (!stock || stock.issuableNow === false)) {
         setReadinessAsk(stock ? "notYet" : "unknown");
         return;

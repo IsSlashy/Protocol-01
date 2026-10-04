@@ -1008,9 +1008,9 @@ describe('blinded-only fast pass (progressive scan)', () => {
 });
 
 describe('what a scan sweeps when no denomination is named', () => {
-  it('reads the 1 SOL pool and no other', () => {
+  it('reads the 0.1, 1 and 10 SOL pools and no other (founder 2026-10-04 point 3)', () => {
     const pools = getPoolsToScanByDefault('SOL');
-    expect(pools.map((p) => p.denomination)).toEqual([1]);
+    expect(pools.map((p) => p.denomination)).toEqual([0.1, 1, 10]);
   });
 
   it('🚨 leaves the 0.1 pool REACHABLE by name, which is the whole design', () => {

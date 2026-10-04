@@ -77,6 +77,9 @@ export default function FreeAmountSend({ onBusyChange }: { onBusyChange?: (busy:
   const short = any.ok && spendable !== null && any.lamports + limits.fee > spendable && !!wallet && !!depositSigner;
   const check = short ? any : checkFreeAmount(amountText, { ...limits, spendable });
   const missing = short && any.ok ? missingFor({ amount: any.lamports, fee: limits.fee, ready: spendable ?? 0n, maturing }) : 0n;
+  // the doors the core plans for this payment (at most two, one VJS); what the screen shows is what will be deposited
+  const topUp = missing > 0n && wallet && any.ok ? safe(() => depositPieces(wallet, missing, { amountLamports: any.lamports })) : null;
+  const toDeposit = topUp && topUp.length ? topUp.reduce((s, d) => s + d, 0n) : missing;
   const asked = recipient?.kind === "request" ? requestAmount(recipient.text) : 0n;
 
   let alert: string | null = null;
@@ -156,15 +159,33 @@ export default function FreeAmountSend({ onBusyChange }: { onBusyChange?: (busy:
 
   function startSchedule() {
     if (!wallet || !depositSigner || !scheduleReady || !any.ok || !recipient || scheduled || needsSetup) return;
-    const pieces = safe(() => depositPieces(wallet, missing));
+    const pieces = topUp;
     if (!pieces) return setError(t("v2.schedule.failed").replace("{reason}", t("v2.errors.depositGeneric")));
+    runSchedule(recipient, any.lamports, pieces);
+  }
+
+  // A scheduled send saved before a reload resumes once the wallet is open: what was deposited stays deposited, so it
+  // only waits for the guard (pieces []).
+  const resumed = useRef(false);
+  useEffect(() => {
+    if (resumed.current || !wallet?.scheduleStore || !depositSigner || needsSetup || scheduled || sent) return;
+    resumed.current = true;
+    void wallet.scheduleStore
+      .load()
+      .then((saved) => saved && runSchedule(saved.to, BigInt(saved.amountLamports), []))
+      .catch(() => {});
+  }, [wallet, depositSigner, needsSetup]);
+
+  function runSchedule(to: Payee, amountLamports: bigint, pieces: bigint[]) {
+    if (!wallet || !depositSigner) return;
     setError(null);
     onBusyChange?.(true);
+    void wallet.scheduleStore?.save({ to, amountLamports: amountLamports.toString() }).catch(() => {});
     const run = scheduleSend({
       wallet,
       signer: depositSigner,
-      to: recipient,
-      amountLamports: any.lamports,
+      to,
+      amountLamports,
       pieces,
       onState: (state) => {
         setSchedule(state);
@@ -176,6 +197,7 @@ export default function FreeAmountSend({ onBusyChange }: { onBusyChange?: (busy:
     });
     setScheduled(run);
     void run.done.finally(() => {
+      void wallet.scheduleStore?.clear().catch(() => {});
       setScheduled(null);
       onBusyChange?.(false);
     });
@@ -359,7 +381,7 @@ export default function FreeAmountSend({ onBusyChange }: { onBusyChange?: (busy:
 
       {short && !running && (
         <p className={WARN} data-testid="v2-schedule-short">
-          {missing > 0n ? t("v2.schedule.short").replace("{missing}", formatSol(missing)) : t("v2.schedule.maturing")}
+          {missing > 0n ? t("v2.schedule.short").replace("{missing}", formatSol(missing)).replace("{deposit}", formatSol(toDeposit)) : t("v2.schedule.maturing")}
         </p>
       )}
       {running && schedule && <ScheduleLine state={schedule} />}
@@ -391,7 +413,7 @@ export default function FreeAmountSend({ onBusyChange }: { onBusyChange?: (busy:
       {running && <p className="text-xs text-p01-text-dim">{t("v2.schedule.keepOpen")}</p>}
       {wallet && (
         <p className="text-xs text-p01-text-dim" data-testid="v2-route">
-          {route?.oblivious ? t("v2.send.routePrivate") : t("v2.send.routePlain")}
+          {route?.oblivious && (route.notice ?? "").includes("Tor") ? t("v2.send.routeTor") : route?.oblivious ? t("v2.send.routePrivate") : t("v2.send.routePlain")}
         </p>
       )}
       {error && <p className="text-sm text-p01-red">{error}</p>}

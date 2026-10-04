@@ -382,7 +382,7 @@ export const SOL_POOLS_V3: PoolConfig[] = [
     // Measured 2026-08-21: 41 leaves, 12 unspent notes. They stay scannable,
     // spendable, subscribable and sweepable — closing an entrance is not closing
     // an exit, and the read paths below never consult this flag.
-    deposits: 'closed',
+    deposits: 'open', // reopened by the founder 2026-10-04 (point 3)
   },
   {
     token: 'SOL', tokenMint: NATIVE_SOL_MINT, denomination: 1, decimals: 9,
@@ -421,7 +421,7 @@ export const SOL_POOLS_V3: PoolConfig[] = [
     // attempts would take the money and land nothing. `depositBlockFor` blocks
     // it on the arithmetic too, which is what stays true if this flag is
     // flipped back by hand.
-    deposits: 'closed',
+    deposits: 'open', // reopened by the founder 2026-10-04 (point 3)
   },
   {
     token: 'SOL', tokenMint: NATIVE_SOL_MINT, denomination: 100, decimals: 9,
@@ -579,8 +579,10 @@ export function getPoolsForTokenV3(token: 'SOL' | 'USDC'): PoolConfig[] {
  * scans, spends, subscribes and sweeps exactly as before. Closing an entrance
  * is not closing an exit, and neither is narrowing a default.
  */
+// 2026-10-04 (founder point 3 and 4): the 0.1, 1 and 10 SOL pools are open again and a held note of each pays
+// through migrate_v1, so a default scan reads all three.
 export const DEFAULT_SCAN_DENOMINATIONS: Readonly<Record<string, number[]>> = {
-  SOL: [1],
+  SOL: [0.1, 1, 10],
   USDC: [],
 };
 
@@ -630,7 +632,8 @@ export function findPoolV3(token: 'SOL' | 'USDC', denomination: number): PoolCon
  * red — instead of this picker quietly offering a denomination the relay would
  * refuse.
  */
-export const MAX_RELAY_LAMPORTS = 2_500_000_000;
+// 11 SOL since 2026-10-04 (founder point 3: the 0.1, 1 and 10 SOL pools reopen); mirrored in relay-to-buyer.
+export const MAX_RELAY_LAMPORTS = 11_000_000_000;
 
 /**
  * The non-denomination half of a shield's pre-fund: proof-buffer rent, the

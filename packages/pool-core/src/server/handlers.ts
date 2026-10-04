@@ -79,3 +79,4 @@ export async function handleOhttp(gateway: Gateway, relayer: Relayer, submitterK
 export function handleOhttpKeys(gateway: Gateway): HttpReply {
   return { status: 200, body: gateway.keysMedia, contentType: MEDIA_KEYS };
 }
+export { createReadGuard, handleRead, READ_METHODS, type ReadGuard } from './read';

@@ -232,7 +232,8 @@ describe('the ordinary contribution, now signed', () => {
   it('tells the funder which reservation the payment is for', async () => {
     await contribute();
     const req = fundEphemeralForJob.mock.calls[0]![0] as Record<string, unknown>;
-    expect(req.contribution).toEqual({ token: 'SOL', leafIndex: LEAF });
+    // the pool is named too (founder 2026-10-04 point 3: each served pool binds its own leaves)
+    expect(req.contribution).toEqual({ token: 'SOL', leafIndex: LEAF, denomination: 1 });
     expect(req.relayThroughDeployment).toBe(true);
   });
 

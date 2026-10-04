@@ -517,7 +517,7 @@ export interface ClaimForPaymentOutcome {
 export async function claimForPayment(params: {
   signature: string;
   proof: string;
-  contribution?: { token: PoolToken; leafIndex: number };
+  contribution?: { token: PoolToken; leafIndex: number; denomination?: number };
   /**
    * [close-v1 F11] The deposit key a relayed contribution's payment funded,
    * and its signature over `relayEphemeralChallenge`. The route mints for a
@@ -629,7 +629,7 @@ const CONFIRM_RETRIES_NOT_ON_TREE = 2;
 const CONFIRM_RETRY_DELAY_MS = 1_000;
 
 async function confirmContribution(
-  body: { action: 'confirm'; token: PoolToken; leafIndex: number; paymentSignature: string; proof: string },
+  body: { action: 'confirm'; token: PoolToken; denomination?: number; leafIndex: number; paymentSignature: string; proof: string },
 ): Promise<Record<string, unknown>> {
   for (let attempt = 0; ; attempt += 1) {
     const { ok, status, json } = await contributeApiAnswer(body);
@@ -879,6 +879,7 @@ async function collectContributionClaim(
     const confirmed = await contributeApi({
       action: 'confirm',
       token,
+      denomination: pending.denomination,
       leafIndex,
       paymentSignature,
       proof,
@@ -895,7 +896,7 @@ async function collectContributionClaim(
     const claimed = await claimForPayment({
       signature: paymentSignature,
       proof,
-      contribution: { token, leafIndex },
+      contribution: { token, leafIndex, denomination: pending.denomination },
       ephemeral: await relayEphemeralProof(meta, pending.token, pending.denomination, leafIndex, paymentSignature),
       onProgress,
     });
@@ -1004,7 +1005,7 @@ export async function contributeToPool(params: ContributeParams): Promise<Contri
   // (`pool/contributeFallback.test.ts`, "refuses before any payment when the
   // record could not be sealed").
   const [reserved, session] = await Promise.all([
-    contributeApi({ action: 'reserve', token }),
+    contributeApi({ action: 'reserve', token, denomination }),
     storeSession(meta),
   ]);
   const leafIndex = Number(reserved.leafIndex);
@@ -1104,7 +1105,7 @@ export async function contributeToPool(params: ContributeParams): Promise<Contri
     // So the relay binds the payment to THIS leaf once the lamports move: the
     // confirm and the fallback both check it, and neither can be pointed at
     // somebody else's reservation.
-    contribution: { token, leafIndex },
+    contribution: { token, leafIndex, denomination },
     relayTermsPrefetch: termsPrefetch,
   }).finally(() => {
     // Awaited inside, or never needed (a refusal came first): either way done.
@@ -1159,6 +1160,7 @@ export async function contributeToPool(params: ContributeParams): Promise<Contri
     const confirmed = await confirmContribution({
       action: 'confirm',
       token,
+      denomination,
       leafIndex: done.leafIndex,
       paymentSignature: funding.paymentSignature,
       proof: relayProof ?? (await walletClaimProof(signMessage, funding.paymentSignature)),
@@ -1187,7 +1189,7 @@ export async function contributeToPool(params: ContributeParams): Promise<Contri
       const claimed = await claimForPayment({
         signature: funding.paymentSignature,
         proof: relayProof ?? (await walletClaimProof(signMessage, funding.paymentSignature)),
-        contribution: { token, leafIndex },
+        contribution: { token, leafIndex, denomination },
         // [close-v1 F11] The route sells a relayed payment only once the key
         // the relay funded has given the float back.
         ephemeral: await relayEphemeralProof(meta, token, denomination, leafIndex, funding.paymentSignature),
@@ -2551,13 +2553,14 @@ export async function deriveAnonymousBuyer(params: {
  * "READY-1"). The pool panel stops before paying on false and on a null
  * return (`__tests__/components/PoolPanel.test.tsx` "READY-1").
  */
-export async function fetchIssuableNote(): Promise<{
+export async function fetchIssuableNote(denomination?: number): Promise<{
   denomination: number;
   token: PoolToken;
   issuableNow: boolean | null;
 } | null> {
   try {
-    const res = await fetch('/api/issue-note', { method: 'GET' });
+    // founder 2026-10-04 point 3: each served pool (0.1, 1, 10 SOL) has its own stock, asked for by name
+    const res = await fetch(denomination === undefined ? '/api/issue-note' : `/api/issue-note?denomination=${denomination}`, { method: 'GET' });
     const body: {
       ok?: boolean;
       configured?: boolean;

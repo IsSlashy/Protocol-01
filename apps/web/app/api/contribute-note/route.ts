@@ -5,6 +5,7 @@ import nacl from 'tweetnacl';
 import { getStore, rateLimitExceeded } from '@/lib/waitlist/store';
 import { clientIp } from '@/lib/net/clientIp';
 import { activeTreasurySeed } from '@/lib/privacy/treasurySeeds';
+import { inventoryDenominations, mintedDenominationSuffix, pickInventoryDenomination } from '@/lib/privacy/treasuryDenominations';
 import { claimChallenge } from '@/lib/privacy/claimChallenge';
 import {
   CONTRIB_ABANDONED_KEY,
@@ -188,6 +189,8 @@ export async function GET() {
     ok: true,
     accepting: Boolean(seed) && Boolean(getStore()),
     denomination: inventoryDenomination(),
+    // every pool a note can be contributed to (founder 2026-10-04 point 3), each exchanging only its own notes
+    denominations: inventoryDenominations(0.1),
     note:
       'Contribute a leaf the treasury owns, collect a different and older note. The note you ' +
       'deposit is never yours: you cannot spend it, and there is nothing to double-spend. The ' +
@@ -211,6 +214,7 @@ export async function POST(request: NextRequest) {
     commitment?: unknown;
     paymentSignature?: unknown;
     proof?: unknown;
+    denomination?: unknown;
   };
   try {
     body = await request.json();
@@ -223,7 +227,12 @@ export async function POST(request: NextRequest) {
   }
 
   const token = body.token === 'USDC' ? 'USDC' : 'SOL';
-  const denomination = inventoryDenomination();
+  const denomination = pickInventoryDenomination(body.denomination, 0.1);
+  if (denomination === null) {
+    return bad(400, `this deployment takes ${inventoryDenominations(0.1).join(', ')} ${token} contributions`, {
+      denominations: inventoryDenominations(0.1),
+    });
+  }
   const pool = getPoolsForTokenV3(token).find((p) => p.denomination === denomination);
   if (!pool) return bad(503, `no ${denomination} ${token} pool is configured`);
   // The contribution is a DEPOSIT. A pool closed to deposits cannot take one,
@@ -742,7 +751,7 @@ export async function POST(request: NextRequest) {
      * `issue-note` parses the signature back out of this value to sweep the
      * trail at redemption, so the `payment:<sig>` shape is load-bearing.
      */
-    await kv.set(`p01:note:claim-minted:${claimCode}`, `payment:${paymentSignature}`);
+    await kv.set(`p01:note:claim-minted:${claimCode}`, `payment:${paymentSignature}${mintedDenominationSuffix(denomination, 0.1)}`);
   } catch {
     // The inventory row is left: the leaf IS the treasury's and on the tree,
     // and every replay path records it too. Everything that pays is removed.

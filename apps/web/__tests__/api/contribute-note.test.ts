@@ -66,7 +66,7 @@ import {
   pubkeyToField,
 } from '@/lib/privacy/pool/denominatedPool';
 import { deriveNoteBlinding } from '@/lib/privacy/pool/noteBlinding';
-import { POST } from '@/app/api/contribute-note/route';
+import { GET, POST } from '@/app/api/contribute-note/route';
 
 const TICKET = 'test-ticket';
 const SEED_HEX = 'ab'.repeat(32);
@@ -237,6 +237,25 @@ describe('the pool this suite rests on', () => {
   it('is open to deposits, or nothing can be contributed at all', () => {
     expect(POOL, 'no SOL pool accepts deposits').toBeTruthy();
     expect(POOL.deposits).toBe('open');
+  });
+});
+
+describe('each served pool takes its own contributions (founder 2026-10-04 point 3)', () => {
+  it('reserves in the pool the request names, refuses one the treasury does not serve, and says which it serves', async () => {
+    vi.stubEnv('P01_TREASURY_NOTE_DENOMINATION', `${POOL.denomination},0.1,10`);
+    const { fetchPoolCommitments } = await import('@/lib/privacy/pool/denominatedPool');
+    const asked: string[] = [];
+    vi.mocked(fetchPoolCommitments).mockImplementation((async (_c: unknown, pda: { toBase58(): string }) => {
+      asked.push(pda.toBase58());
+      return tree([{ leafIndex: 5, commitment: 888n }]);
+    }) as never);
+    const ten = (await import('@/lib/privacy/pool/denominatedPool')).getPoolsForTokenV3('SOL').find((p) => p.denomination === 10)!;
+    const res = await POST(req({ action: 'reserve', denomination: 10 }));
+    expect(res.status, JSON.stringify(await res.clone().json())).toBe(200);
+    expect(asked).toContain(ten.poolPDA.toBase58());
+    expect((await POST(req({ action: 'reserve', denomination: 100 }))).status).toBe(400);
+    const body = await (await GET()).json();
+    expect(body.denominations).toEqual([...new Set([POOL.denomination, 0.1, 10])]);
   });
 });
 
