@@ -26,6 +26,7 @@ export type StyxEvent =
   | { kind: 'noteReady'; noteId: string; v: bigint }
   | { kind: 'failed'; planId?: string; reason: string; retryable: boolean }
   | { kind: 'migrationSent'; v1NoteId: string; noteId: string; lamports: bigint }
+  | { kind: 'sweepRequested'; noteId: string }
   | { kind: 'routeNotice'; oblivious: boolean; message: string };
 
 export type StyxListener = (e: StyxEvent) => void;
@@ -43,6 +44,8 @@ export interface RelayerClient {
   submit(body: Uint8Array): Promise<Uint8Array>;
   /** migrate_v1 of one v1 note (POST /api/v2/migrate): one fixed answer, never a result */
   migrate?(body: Uint8Array): Promise<Uint8Array>;
+  /** sweep_migrate of one migration PDA (POST /api/v2/sweep, body era and X): one fixed answer, never a result */
+  sweep?(body: Uint8Array): Promise<Uint8Array>;
   /** how this client reaches the relayer: over OHTTP, or plainly (then the notice says the relayer sees the IP) */
   route?: { oblivious: boolean; notice: string };
 }
@@ -118,6 +121,8 @@ export interface SendResult {
 /** Where a payment goes: a Styx request, a public address (an exit), or an address-bound claim note for a Solana key (SD 4.5). */
 export type PayTo =
   | { kind: 'request'; text: string }
+  /** a static X-Wing address (advanced, SD 4.3) */
+  | { kind: 'static'; text: string }
   | { kind: 'address'; address: string }
   | { kind: 'claim'; pkB: string; expiresInSlots?: number };
 

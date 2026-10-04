@@ -1,0 +1,92 @@
+/**
+ * The relayer as its own Node HTTP service, apart from the Vercel site (founder
+ * decision 2026-10-04 point 10 (e)): if it goes down, styx.cash and the v1
+ * flows keep working. Slow-loris and oversized requests are cut by time and
+ * size limits before any handler runs. With ipMode 'none' (behind Tor, or
+ * whenever the operator wants it) the socket address is never read: the
+ * direct path then shares one global bucket, as the OHTTP path always does.
+ */
+import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
+import type { Relayer } from '../relayer/index.js';
+import type { Mirror } from '../mirror/index.js';
+import type { Gateway } from '../ohttp/index.js';
+import { handleMigrate, handleMirror, handleOhttp, handleOhttpKeys, handleRelay, handleSweep, type HttpReply } from './handlers.js';
+
+export interface NodeServerConfig {
+  relayer: Relayer;
+  submitterKey: Uint8Array;
+  mirror?: Mirror;
+  gateway?: Gateway;
+  /** 'socket': the direct path's in-memory limiter reads the socket address (never stored); 'none': never read */
+  ipMode: 'socket' | 'none';
+  /** largest request body accepted (a padded submission or its OHTTP encapsulation) */
+  maxBodyBytes: number;
+  /** whole request (headers and body) must arrive within this */
+  requestTimeoutMs: number;
+  headersTimeoutMs: number;
+  maxConnections: number;
+}
+
+export const GLOBAL_DIRECT_KEY = 'direct-global';
+
+function readBody(req: IncomingMessage, max: number, deadlineMs: number): Promise<Uint8Array | null> {
+  return new Promise((resolve) => {
+    const parts: Buffer[] = [];
+    let n = 0;
+    let done = false;
+    const finish = (v: Uint8Array | null) => { if (done) return; done = true; clearTimeout(t); resolve(v); };
+    const t = setTimeout(() => { req.destroy(); finish(null); }, deadlineMs);
+    const declared = Number(req.headers['content-length'] ?? NaN);
+    if (Number.isFinite(declared) && declared > max) { req.destroy(); finish(null); return; }
+    req.on('data', (c: Buffer) => {
+      n += c.length;
+      if (n > max) { req.destroy(); finish(null); return; }
+      parts.push(c);
+    });
+    req.on('end', () => finish(new Uint8Array(Buffer.concat(parts))));
+    req.on('error', () => finish(null));
+    req.on('close', () => finish(null));
+  });
+}
+
+function send(res: ServerResponse, r: HttpReply) {
+  const body = typeof r.body === 'string' ? Buffer.from(r.body) : Buffer.from(r.body);
+  res.writeHead(r.status, { 'content-type': r.contentType, 'cache-control': 'no-store', 'content-length': body.length });
+  res.end(body);
+}
+
+export function createRelayerHttpServer(cfg: NodeServerConfig): Server {
+  // the timeouts are checked every connectionsCheckingInterval: keep it short so a slow-loris socket is cut in time
+  const server = createServer({ requestTimeout: cfg.requestTimeoutMs, headersTimeout: cfg.headersTimeoutMs, connectionsCheckingInterval: Math.min(500, cfg.headersTimeoutMs) }, async (req, res) => {
+    try {
+      const url = new URL(req.url ?? '/', 'http://relayer.invalid');
+      const method = req.method ?? 'GET';
+      const ip = cfg.ipMode === 'socket' ? (req.socket.remoteAddress ?? GLOBAL_DIRECT_KEY) : GLOBAL_DIRECT_KEY;
+      const body = method === 'POST' ? await readBody(req, cfg.maxBodyBytes, cfg.requestTimeoutMs) : undefined;
+      if (method === 'POST' && body === null) { if (!res.headersSent && !res.destroyed) send(res, { status: 413, body: '', contentType: 'text/plain' }); return; }
+      switch (url.pathname) {
+        case '/api/v2/relay': return send(res, await handleRelay(cfg.relayer, cfg.submitterKey, { method, ip, body: body ?? undefined }));
+        case '/api/v2/migrate': return send(res, await handleMigrate(cfg.relayer, { method, ip, body: body ?? undefined }));
+        case '/api/v2/sweep': return send(res, await handleSweep(cfg.relayer, { method, ip, body: body ?? undefined }));
+        case '/api/v2/mirror':
+          if (!cfg.mirror) return send(res, { status: 404, body: '', contentType: 'text/plain' });
+          return send(res, await handleMirror(cfg.mirror, url.searchParams));
+        case '/api/v2/ohttp':
+          if (!cfg.gateway || method !== 'POST') return send(res, { status: 404, body: '', contentType: 'text/plain' });
+          return send(res, await handleOhttp(cfg.gateway, cfg.relayer, cfg.submitterKey, body ?? new Uint8Array()));
+        case '/api/v2/ohttp-keys':
+          if (!cfg.gateway) return send(res, { status: 404, body: '', contentType: 'text/plain' });
+          return send(res, handleOhttpKeys(cfg.gateway));
+        default: return send(res, { status: 404, body: '', contentType: 'text/plain' });
+      }
+    } catch {
+      if (!res.headersSent && !res.destroyed) send(res, { status: 500, body: '', contentType: 'text/plain' });
+    }
+  });
+  server.requestTimeout = cfg.requestTimeoutMs;
+  server.headersTimeout = cfg.headersTimeoutMs;
+  server.keepAliveTimeout = 2_000;
+  server.maxConnections = cfg.maxConnections;
+  server.maxHeadersCount = 32;
+  return server;
+}

@@ -5,6 +5,8 @@ export default defineConfig({
   test: {
     include: ['test-timing/**/*.test.ts'],
     environment: 'node',
+    // a child process, not a worker thread: the proofs run synchronously in wasm
+    pool: 'forks',
     fileParallelism: false,
     maxWorkers: 1,
     minWorkers: 1,

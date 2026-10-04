@@ -11,7 +11,7 @@ import type { RelayerClient } from '../wallet/types.js';
 import { SUBMISSION_BYTES } from '../relayer/submission.js';
 import { decodeKeyConfig, encapsulateRequest, keyConfigPin, MEDIA_REQ, type FixedForTest } from '../ohttp/index.js';
 import { decodeResponse, encodeRequest } from '../ohttp/bhttp.js';
-import { httpRelayer, MIGRATE_PATH, RELAY_PATH, type FetchLike } from './http.js';
+import { httpRelayer, MIGRATE_PATH, RELAY_PATH, SWEEP_PATH, type FetchLike } from './http.js';
 
 export const ROUTE_NOTICE_PLAIN =
   'No private route is set: our relayer sees your IP address when it relays this payment. It keeps no record that joins your IP address to the payment.';
@@ -79,6 +79,9 @@ export function ohttpRelayer(r: OhttpRoute, fetchFn: FetchLike, fixed?: FixedFor
     },
     async migrate(body) {
       return call('POST', body, MIGRATE_PATH);
+    },
+    async sweep(body) {
+      return call('POST', body, SWEEP_PATH);
     },
   };
 }

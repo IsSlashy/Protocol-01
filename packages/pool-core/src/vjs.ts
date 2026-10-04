@@ -17,6 +17,7 @@ import type { NoteHashes, V2Wasm } from './hashes.js';
 import { changeSecrets } from './keys.js';
 import { freshNoteSecrets, sliceRequest, ZERO32, ZERO64, type OwnNote, type RequestCode } from './notes.js';
 import { buildRecord, type RecordSpec } from './records.js';
+import { buildStaticRecord, type StaticAddress } from './staticAddr.js';
 import { randomFelts, type Csprng } from './rng.js';
 import type { Vault } from './vault.js';
 import {
@@ -30,7 +31,9 @@ export type Payee =
   | { kind: 'merge' }
   | { kind: 'envelope'; o: Uint8Array; psi: Uint8Array; r: Uint8Array; amount: bigint }
   /** an address-bound claim note for pk_B (okind 1): o = S_260(pk_B || o_ref || t_exp), the payer keeps beta_ref for the refund */
-  | { kind: 'claim'; pkB: Uint8Array; tExp: bigint; betaRef: Uint8Array; psi: Uint8Array; r: Uint8Array; amount: bigint };
+  | { kind: 'claim'; pkB: Uint8Array; tExp: bigint; betaRef: Uint8Array; psi: Uint8Array; r: Uint8Array; amount: bigint }
+  /** a static X-Wing address (advanced): okind 0 to o_d, psi and r fresh per attempt, the opening in an X-Wing record */
+  | { kind: 'static'; address: StaticAddress; amount: bigint };
 
 export interface VjsPlan {
   id: string;
@@ -69,7 +72,7 @@ export function planVjs(notes: OwnNote[], payee: Payee, p: PoolParams, id: strin
     if (!exitAmountOk(payee.amount, p)) throw new PlanError('exit-grid', 'an exit is exact, on the 0.0001 SOL grid and at least V_exit');
     if (payee.recipient.length !== 32) throw new PlanError('recipient', 'recipient: 32 bytes');
     vOut = payee.amount;
-  } else if (payee.kind === 'request' || payee.kind === 'envelope' || payee.kind === 'claim') {
+  } else if (payee.kind === 'request' || payee.kind === 'envelope' || payee.kind === 'claim' || payee.kind === 'static') {
     if (payee.amount < p.V_min || payee.amount > p.C_note) throw new PlanError('note-range', 'a created note is at least V_min and at most C_note');
     payeeNote = payee.amount;
   }
@@ -377,6 +380,13 @@ export async function buildAttempt(ctx: BuilderContext, plan: VjsPlan, rc: RootC
       notOwned += 1;
       break;
     }
+    case 'static': {
+      const s = freshNoteSecrets(rng); // drawn again at every attempt (4.3)
+      out0 = { v: plan.payeeNote, okind: 0n, o: plan.payee.address.o, psi: s.psi, r: s.r };
+      rec0Spec = { kind: 'filler' }; // replaced by the X-Wing record once cm_1 is known
+      notOwned += 1;
+      break;
+    }
     case 'exit':
       out0 = ownedOutput(0, 0n, nf1);
       rec0Spec = { kind: 'filler' };
@@ -405,6 +415,9 @@ export async function buildAttempt(ctx: BuilderContext, plan: VjsPlan, rc: RootC
   if (toHex(derived.nf1) !== toHex(nf1)) throw new Error('nf_1 mismatch between the wallet and the circuit');
   derived.root = rc.root; // the checkpoint root the VJS names
   const records: [Uint8Array, Uint8Array] = [buildRecord(rec0Spec, rng), buildRecord(rec1Spec, rng)];
+  if (plan.payee.kind === 'static') {
+    records[0] = buildStaticRecord(plan.payee.address, { nf1: derived.nf1, j: 0, cm: derived.cm1, pool: ctx.pool, v: plan.payeeNote, psi: out0.psi, r: out0.r }, rng);
+  }
   derived.ext = computeExt(ctx.pool, recipient, records[0], records[1], rc.era, rc.g);
   const pub = encodeStatement(derived);
   const check = ctx.w.vjs_check(witness, pub);

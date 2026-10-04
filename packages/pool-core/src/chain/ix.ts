@@ -193,6 +193,34 @@ export function vpMigrateV1(payer: PublicKey, v1: V1PoolRef, c7Buffer: PublicKey
   return [ComputeBudgetProgram.setComputeUnitLimit({ units: MIGRATE_CU }), new TransactionInstruction({ programId: ZK_SHIELDED, keys, data: Buffer.from(data) })];
 }
 
+/* ---------------- sweep_migrate (wp8-interface 12; founder 2026-10-04 points 4 and 25) ---------------- */
+
+/** WP8 measured 306,008 CU on litesvm (wp8-interface 12) */
+export const SWEEP_CU = 400_000;
+/** What the v1 unshield pays its recipient for a 10, 1 and 0.1 SOL note (denomination minus 0.5%), largest first (migrate.rs SWEEP_P). */
+export const SWEEP_PAYOUTS: readonly bigint[] = [9_950_000_000n, 995_000_000n, 99_500_000n];
+
+/** The payout one sweep_migrate takes from a PDA holding `held` lamports, or null when it holds less than the smallest. */
+export function sweepPayout(held: bigint): bigint | null {
+  return SWEEP_PAYOUTS.find((a) => held >= a) ?? null;
+}
+
+/**
+ * vp_sweep_migrate(era, X): [signer, config, vault, pot, queue, current tree, next tree (all of the CURRENT era pa.era),
+ * migration PDA of (era, X), instructions sysvar, system]. era is the PDA's own era, at most the current one.
+ */
+export function vpSweepMigrate(signer: PublicKey, pa: PoolAccounts, era: bigint, x: Uint8Array): TransactionInstruction[] {
+  if (x.length !== 32) throw new Error('X: 32 bytes');
+  if (era > pa.era) throw new Error('sweep: the PDA era is above the current era');
+  const data = concat(disc('vp_sweep_migrate'), u64le(era), x);
+  const e = pa.era;
+  const keys = [
+    s(signer), w(pdas.config(e)), w(pdas.vault(e)), w(pdas.pot(e)), w(pa.queue), w(pdas.tree(e, pa.currentTree)), w(pdas.tree(e, pa.currentTree + 1)),
+    w(migrationPda(era, x)), r(SYSVAR_INSTRUCTIONS_PUBKEY), r(SystemProgram.programId),
+  ];
+  return [ComputeBudgetProgram.setComputeUnitLimit({ units: SWEEP_CU }), new TransactionInstruction({ programId: ZK_SHIELDED, keys, data: Buffer.from(data) })];
+}
+
 /** The pool's static addresses for its lookup table (one per era; a claim's v0 pool transaction loads them). */
 export function poolLookupAddresses(pa: PoolAccounts): PublicKey[] {
   const e = pa.era;

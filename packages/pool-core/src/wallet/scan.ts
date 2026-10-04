@@ -7,6 +7,7 @@ import { concat, fromHex, toHex, u64le } from '../felt.js';
 import type { NoteHashes } from '../hashes.js';
 import { sliceRequest, type OwnNote } from '../notes.js';
 import { matchRequestRecord, openAmountOf } from '../records.js';
+import { openStaticRecord } from '../staticAddr.js';
 import type { SyncedEvent } from '../sync.js';
 import type { Vault, VaultEntry } from '../vault.js';
 
@@ -23,14 +24,46 @@ export function noteFromEntry(e: VaultEntry): OwnNote | null {
   };
 }
 
-export interface ScanHit { noteId: string; v: bigint; kind: 'deposit' | 'change' | 'received'; slot: bigint }
+export interface ScanHit { noteId: string; v: bigint; kind: 'deposit' | 'change' | 'received' | 'static-detected'; slot: bigint }
+
+/** Static addresses to scan: X-Wing secret of each d, and its blind when the vault holds it (else detection only). */
+export interface StaticScan { pool: Uint8Array; keys: { d: number; sk: Uint8Array; beta?: Uint8Array }[] }
+
+/** A detected static-address payment becomes a spendable note once beta_d is known and the commitment checks. */
+async function staticNote(h: NoteHashes, nk: Uint8Array, vault: Vault, det: Record<string, string>, beta: Uint8Array): Promise<string | null> {
+  const v = BigInt(det.v);
+  const psi = fromHex(det.psi);
+  const r = fromHex(det.r);
+  const o = h.owner(nk, BigInt(det.d), beta);
+  const cm = h.leaf(v, 0n, 0n, fromHex(det.rho), h.noteX(o, psi, r), r);
+  if (toHex(cm) !== det.cm) return null; // a record without the matching note: ignored
+  const id = `note:${det.cm}`;
+  if (vault.get(id)) return id;
+  const data = {
+    v: det.v, a: '0', kind: '0', okind: '0', d: det.d, beta: toHex(beta), rho: det.rho, psi: det.psi, r: det.r, s: det.r,
+    cm: det.cm, idx: det.idx, g: det.g, era: det.era, landedAt: det.landedAt,
+  };
+  await vault.writePending([{ id, type: 'note', value: det.v, clear: { kind: 'never' }, data }]);
+  await vault.confirm(id);
+  const nf = h.nullifier(nk, beta, fromHex(det.rho), psi, BigInt(det.idx), BigInt(det.g), BigInt(det.era));
+  await vault.update(id, { data: { nf: toHex(nf) } });
+  return id;
+}
 
 /**
  * Apply synced events to the vault: own deposits and outputs become notes
  * (confirmed), own spends are marked. Returns the new notes.
  */
-export async function scanEvents(h: NoteHashes, nk: Uint8Array, vault: Vault, events: SyncedEvent[], era: bigint): Promise<ScanHit[]> {
+export async function scanEvents(h: NoteHashes, nk: Uint8Array, vault: Vault, events: SyncedEvent[], era: bigint, statics?: StaticScan): Promise<ScanHit[]> {
   const hits: ScanHit[] = [];
+  // detections made from the words alone become notes once the backed-up blind is back (M19 (iii))
+  for (const e of vault.all()) {
+    if (e.type !== 'static-detected' || e.data.noteId) continue;
+    const k = statics?.keys.find((x) => String(x.d) === e.data.d && x.beta);
+    if (!k) continue;
+    const id = await staticNote(h, nk, vault, e.data, k.beta!);
+    if (id) { await vault.update(e.id, { data: { noteId: id } }); hits.push({ noteId: id, v: BigInt(e.data.v), kind: 'received', slot: 0n }); }
+  }
   const byX = new Map<string, VaultEntry>();
   const byCm = new Map<string, VaultEntry>();
   const requests: VaultEntry[] = [];
@@ -81,6 +114,7 @@ export async function scanEvents(h: NoteHashes, nk: Uint8Array, vault: Vault, ev
           hits.push({ noteId: own.id, v: BigInt(own.data.v), kind: 'change', slot: ev.meta.slot });
           continue;
         }
+        let found = false;
         for (const q of requests) {
           if (q.data.paid === '1') continue;
           const S = fromHex(q.data.S);
@@ -101,6 +135,22 @@ export async function scanEvents(h: NoteHashes, nk: Uint8Array, vault: Vault, ev
           await vault.update(q.id, { data: { paid: '1' } });
           await setNf(id, noteFromEntry(vault.get(id)!)!);
           hits.push({ noteId: id, v, kind: 'received', slot: ev.meta.slot });
+          found = true;
+          break;
+        }
+        if (found || !statics) continue;
+        for (const k of statics.keys) {
+          const got = openStaticRecord(ev.meta.records[j], k.sk, { nf1: l.nf1, j, cm: cms[j], pool: statics.pool });
+          if (!got || got.d !== k.d) continue;
+          const det = {
+            v: got.v.toString(), d: String(got.d), psi: toHex(got.psi), r: toHex(got.r), rho: toHex(nfs[j]), cm: toHex(cms[j]),
+            idx: String(idxs[j]), g: String(l.outTree), era: era.toString(), landedAt: String(ev.meta.unixTs),
+          };
+          const did = `sdet:${det.cm}`;
+          if (!vault.get(did)) await vault.writePending([{ id: did, type: 'static-detected', value: det.v, clear: { kind: 'never' }, data: det }]);
+          const id = k.beta ? await staticNote(h, nk, vault, det, k.beta) : null;
+          if (id) await vault.update(did, { data: { noteId: id } });
+          hits.push({ noteId: id ?? did, v: got.v, kind: id ? 'received' : 'static-detected', slot: ev.meta.slot });
           break;
         }
       }
