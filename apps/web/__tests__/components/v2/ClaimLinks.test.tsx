@@ -150,3 +150,15 @@ describe('the words', () => {
     expect(fr.v2.takeBack.button).toBe('Reprendre');
   });
 });
+
+describe('the Unclaimed links row', () => {
+  it('carries a count badge when some are open, and none at zero', () => {
+    const one: ClaimRefundView[] = [{ id: 'a', lamports: SOL, tExp: 10n, wallet: PAYEE, claimed: false }];
+    const { unmount } = withCore({ wallet: wallet({ claimRefunds: () => one, refundClaim: vi.fn() }), depositSigner: null }, <UnclaimedLinks slot={1n} />);
+    expect(screen.getByTestId('v2-unclaimed-count').textContent).toBe('1');
+    unmount();
+    withCore({ wallet: wallet({ claimRefunds: () => [], refundClaim: vi.fn() }), depositSigner: null }, <UnclaimedLinks slot={1n} />);
+    expect(screen.queryByTestId('v2-unclaimed-count')).toBeNull();
+    expect(screen.queryByRole('listitem')).toBeNull();
+  });
+});

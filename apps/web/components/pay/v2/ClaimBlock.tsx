@@ -17,7 +17,13 @@ import SetupDialog from "./SetupDialog";
  * private balance. A wallet that is not the bound one is said plainly before any call (and the core's 'claim-key' is
  * mapped to the same words); an expired link cannot be claimed and says the payer can take it back.
  */
-export default function ClaimBlock(props: { signer: ClaimSignerView | null; slot: bigint | null; initialLink?: string | null }) {
+export default function ClaimBlock(props: {
+  signer: ClaimSignerView | null;
+  slot: bigint | null;
+  initialLink?: string | null;
+  /** off: the page around it says once what is not connected (/app Receive) */
+  inlineNotice?: boolean;
+}) {
   const t = useT();
   const { wallet, setup } = usePayV2();
   const [text, setText] = useState(props.initialLink ?? "");
@@ -59,7 +65,7 @@ export default function ClaimBlock(props: { signer: ClaimSignerView | null; slot
   return (
     <div className="card space-y-3 p-4" data-testid="v2-claim">
       <p className="font-display text-sm text-p01-text">{t("v2.claim.title")}</p>
-      {wallet && !wallet.claim && <p className="text-xs text-p01-text-muted">{t("v2.claim.notConnected")}</p>}
+      {wallet && !wallet.claim && props.inlineNotice !== false && <p className="text-xs text-p01-text-muted">{t("v2.claim.notConnected")}</p>}
       <div>
         <label htmlFor="p01-v2-claim" className={LABEL}>
           {t("v2.claim.label")}

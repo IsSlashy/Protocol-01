@@ -1700,6 +1700,104 @@ export default function PoolPanel({
       ? t("pay.pool.pausedWithdrawal")
       : null;
 
+  // The payout list and what follows it (the last sweep, the ids behind their reveal, the error), shared by the
+  // classic panel and the tools rows.
+  const payoutRows = (
+        <>
+          {sweepReason && <p className="mb-2 text-xs text-p01-text-dim">{sweepReason}</p>}
+          {/* There was a "My wallet" button here that prefilled the
+              connected address in one click. It is gone on purpose.
+
+              The withdrawal's recipient is a cleartext 32-byte instruction
+              argument, so a stranger reads this payout address straight out
+              of the spend and then reads its next transaction. Sweeping
+              home is therefore the single action that undoes the whole
+              payout-address mechanism, in three RPC calls, on the same
+              transaction the rest of this effort is trying to detach from
+              the user. Offering it as the one-click option made the worst
+              destination the easiest one — that is not a default, it is a
+              recommendation.
+
+              It is still allowed: typing the address works, and `handleSweep`
+              asks for one explicit confirmation first. What is removed is
+              doing it by momentum. */}
+          <div className="mb-2">
+            <input
+              value={sweepTo}
+              onChange={(e) => {
+                setSweepTo(e.target.value);
+                // Editing the field withdraws the confirmation. Otherwise a
+                // user could confirm sending home, change their mind, type a
+                // different address, and the next press would still be armed.
+                setSweepHomeArmed(null);
+              }}
+              placeholder={t("pay.pool.sweepPlaceholder")}
+              spellCheck={false}
+              className="w-full rounded-lg border border-p01-border bg-p01-void px-3 py-2 font-mono text-xs text-p01-text placeholder:text-p01-text-dim"
+            />
+          </div>
+          <ul className="space-y-2">
+            {payouts.map((p) => (
+              <li
+                key={p.address}
+                className="card flex items-center justify-between gap-3 p-3"
+              >
+                <div className="min-w-0">
+                  <p className="font-mono text-sm text-p01-text">
+                    {Number((p.lamports / 1e9).toFixed(6))} SOL
+                  </p>
+                  <p className="text-xs text-p01-text-muted">{t("pay.pool.payoutRowWaiting")}</p>
+                  {/* By its tag only: the address is the withdrawal's
+                      recipient in the clear, so it waits behind the reveal
+                      under the list (PoolPanel.test.tsx, "keeps each payout
+                      address off the rows until asked"). */}
+                  <p className="flex min-w-0 items-center gap-2 truncate font-mono text-xs text-p01-text-dim">
+                    <NoteTag tag={p.tag} />
+                  </p>
+                </div>
+                <button
+                  onClick={() => handleSweep(p)}
+                  disabled={!!sweeping || !!busyNote || shielding}
+                  title={sweepReason ?? undefined}
+                  className="btn-secondary inline-flex items-center gap-2 px-4 py-2 text-xs disabled:opacity-50"
+                >
+                  {sweeping === p.address ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  ) : (
+                    <Download className="h-3.5 w-3.5" />
+                  )}
+                  {t("pay.pool.sweepButton")}
+                </button>
+              </li>
+            ))}
+          </ul>
+        </>
+  );
+  const payoutAfter = (
+    <>
+      {swept && <p className="mt-2 text-xs text-p01-cyan">{swept.text}</p>}
+      {/* The payout addresses and the last sweep's transaction, one click
+          away. Keyed on what it lists, so a new list or a new sweep starts
+          closed. */}
+      {(payouts.length > 0 || swept) && (
+        <ChainIdsReveal
+          key={[...payouts.map((p) => p.address), swept?.txSig ?? ""].join(",")}
+          className="mt-2"
+        >
+          <ul className="space-y-1 font-mono text-xs text-p01-text-dim">
+            {payouts.map((p) => (
+              <li key={p.address} className="flex min-w-0 items-center gap-2">
+                <NoteTag tag={p.tag} />
+                <span className="truncate">{truncate(p.address, 6, 6)}</span>
+              </li>
+            ))}
+            {swept && <li>{t("pay.pool.idSweep")} {truncate(swept.txSig, 8, 6)}</li>}
+          </ul>
+        </ChainIdsReveal>
+      )}
+      {sweepError && <p className="mt-2 text-xs text-p01-red">{sweepError}</p>}
+    </>
+  );
   // The old-note tools, written once: the classic panel shows them in its columns, and with the v2 switch on
   // (founder 2026-10-04 point 21) /app shows only them, inside its Advanced section (`tools`).
   const recoverTools = (
@@ -1812,19 +1910,6 @@ export default function PoolPanel({
             {t("pay.pool.checkPayouts")}
           </button>
         </div>
-        {tools ? (
-          <p className="mb-2 text-xs text-p01-text-dim">
-            {t("v2.advanced.payouts")}{" "}
-            <button
-              onClick={() => void handleShowPayouts(true)}
-              disabled={!!sweeping || !!busyNote}
-              className="text-p01-text-dim underline underline-offset-2 hover:text-p01-cyan disabled:opacity-50"
-            >
-              {t("pay.pool.checkPayoutsEveryNote")}
-            </button>
-          </p>
-        ) : (
-          <>
           <p className="mb-2 text-xs text-p01-text-muted">
             {t("pay.pool.payoutLede")}
           </p>
@@ -1842,115 +1927,104 @@ export default function PoolPanel({
               {t("pay.pool.checkPayoutsEveryNote")}
             </button>
           </p>
-          </>
-        )}
 
         {payouts.length === 0 ? (
           <p className="text-xs text-p01-text-dim">
-            {t(tools ? "v2.advanced.payoutsEmpty" : "pay.pool.payoutEmpty")}
+            {t("pay.pool.payoutEmpty")}
           </p>
         ) : (
-          <>
-            {sweepReason && <p className="mb-2 text-xs text-p01-text-dim">{sweepReason}</p>}
-            {/* There was a "My wallet" button here that prefilled the
-                connected address in one click. It is gone on purpose.
-
-                The withdrawal's recipient is a cleartext 32-byte instruction
-                argument, so a stranger reads this payout address straight out
-                of the spend and then reads its next transaction. Sweeping
-                home is therefore the single action that undoes the whole
-                payout-address mechanism, in three RPC calls, on the same
-                transaction the rest of this effort is trying to detach from
-                the user. Offering it as the one-click option made the worst
-                destination the easiest one — that is not a default, it is a
-                recommendation.
-
-                It is still allowed: typing the address works, and `handleSweep`
-                asks for one explicit confirmation first. What is removed is
-                doing it by momentum. */}
-            <div className="mb-2">
-              <input
-                value={sweepTo}
-                onChange={(e) => {
-                  setSweepTo(e.target.value);
-                  // Editing the field withdraws the confirmation. Otherwise a
-                  // user could confirm sending home, change their mind, type a
-                  // different address, and the next press would still be armed.
-                  setSweepHomeArmed(null);
-                }}
-                placeholder={t("pay.pool.sweepPlaceholder")}
-                spellCheck={false}
-                className="w-full rounded-lg border border-p01-border bg-p01-void px-3 py-2 font-mono text-xs text-p01-text placeholder:text-p01-text-dim"
-              />
-            </div>
-            <ul className="space-y-2">
-              {payouts.map((p) => (
-                <li
-                  key={p.address}
-                  className="card flex items-center justify-between gap-3 p-3"
-                >
-                  <div className="min-w-0">
-                    <p className="font-mono text-sm text-p01-text">
-                      {Number((p.lamports / 1e9).toFixed(6))} SOL
-                    </p>
-                    <p className="text-xs text-p01-text-muted">{t("pay.pool.payoutRowWaiting")}</p>
-                    {/* By its tag only: the address is the withdrawal's
-                        recipient in the clear, so it waits behind the reveal
-                        under the list (PoolPanel.test.tsx, "keeps each payout
-                        address off the rows until asked"). */}
-                    <p className="flex min-w-0 items-center gap-2 truncate font-mono text-xs text-p01-text-dim">
-                      <NoteTag tag={p.tag} />
-                    </p>
-                  </div>
-                  <button
-                    onClick={() => handleSweep(p)}
-                    disabled={!!sweeping || !!busyNote || shielding}
-                    title={sweepReason ?? undefined}
-                    className="btn-secondary inline-flex items-center gap-2 px-4 py-2 text-xs disabled:opacity-50"
-                  >
-                    {sweeping === p.address ? (
-                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                    ) : (
-                      <Download className="h-3.5 w-3.5" />
-                    )}
-                    {t("pay.pool.sweepButton")}
-                  </button>
-                </li>
-              ))}
-            </ul>
-          </>
+          payoutRows
         )}
-        {swept && <p className="mt-2 text-xs text-p01-cyan">{swept.text}</p>}
-        {/* The payout addresses and the last sweep's transaction, one click
-            away. Keyed on what it lists, so a new list or a new sweep starts
-            closed. */}
-        {(payouts.length > 0 || swept) && (
-          <ChainIdsReveal
-            key={[...payouts.map((p) => p.address), swept?.txSig ?? ""].join(",")}
-            className="mt-2"
-          >
-            <ul className="space-y-1 font-mono text-xs text-p01-text-dim">
-              {payouts.map((p) => (
-                <li key={p.address} className="flex min-w-0 items-center gap-2">
-                  <NoteTag tag={p.tag} />
-                  <span className="truncate">{truncate(p.address, 6, 6)}</span>
-                </li>
-              ))}
-              {swept && <li>{t("pay.pool.idSweep")} {truncate(swept.txSig, 8, 6)}</li>}
-            </ul>
-          </ChainIdsReveal>
-        )}
-        {sweepError && <p className="mt-2 text-xs text-p01-red">{sweepError}</p>}
+        {payoutAfter}
       </div>
     </>
   );
 
   if (tools) {
+    const toolBusy = recovering || shielding || !!busyNote;
+    const payoutBusy = !!sweeping || !!busyNote;
     return (
-      <div className="space-y-4" data-tools="old-notes">
-        {recoverTools}
-        {error && <p className="text-sm text-p01-red">{error}</p>}
-        {payoutTools}
+      <div className="styx-tool-list" data-tools="old-notes">
+        <div className="styx-tool-row">
+          <div className="min-w-0">
+            <p className="styx-tool-title">{t("v2.advanced.recoverTitle")}</p>
+            {recovered ? (
+              <p className="styx-tool-note text-p01-cyan">{recovered}</p>
+            ) : recovering && step ? (
+              <p className="styx-tool-note">{step}</p>
+            ) : null}
+          </div>
+          {/* Arrows, never `onClick={handleRecover}`: the event would arrive as `everyNote`. */}
+          <button type="button" className="styx-tool-btn" onClick={() => void handleRecover(false)} disabled={toolBusy}>
+            {recovering ? t("v2.advanced.working") : t("v2.advanced.recover")}
+          </button>
+        </div>
+        <div className="styx-tool-row">
+          <div className="min-w-0">
+            <p className="styx-tool-title">{t("v2.advanced.checkAllTitle")}</p>
+            <p className="styx-tool-note">{t("v2.advanced.checkAllNote")}</p>
+          </div>
+          <button type="button" className="styx-tool-btn" onClick={() => void handleRecover(true)} disabled={toolBusy}>
+            {t("v2.advanced.check")}
+          </button>
+        </div>
+        <form
+          className="styx-tool-row"
+          onSubmit={(e) => {
+            e.preventDefault();
+            void handleRestore();
+          }}
+        >
+          <div className="min-w-0 flex-1">
+            <label htmlFor="p01-recovery-code" className="styx-tool-title">
+              {t("v2.advanced.restoreTitle")}
+            </label>
+            <input
+              id="p01-recovery-code"
+              value={restoreCode}
+              onChange={(e) => setRestoreCode(e.target.value)}
+              placeholder={t("pay.pool.recoveryCodeLabel")}
+              autoComplete="off"
+              spellCheck={false}
+              className="styx-tool-input"
+            />
+            {restoreOutcome ? (
+              restoreOutcome.ok ? (
+                <p className="styx-tool-note flex items-center gap-2 text-p01-cyan">
+                  {t("pay.pool.restoredNote")} <NoteTag tag={restoreOutcome.tag} />
+                </p>
+              ) : (
+                <p className="styx-tool-note text-p01-red">{restoreOutcome.message}</p>
+              )
+            ) : restoring && step ? (
+              <p className="styx-tool-note">{step}</p>
+            ) : null}
+          </div>
+          <button type="submit" className="styx-tool-btn" disabled={restoring || shielding || !!busyNote}>
+            {t("v2.advanced.restore")}
+          </button>
+        </form>
+        <div className="styx-tool-row">
+          <div className="min-w-0">
+            <p className="styx-tool-title">{t("v2.advanced.payoutsTitle")}</p>
+            <p className="styx-tool-note">{t("v2.advanced.payouts")}</p>
+          </div>
+          <button type="button" className="styx-tool-btn" onClick={() => void handleShowPayouts(false)} disabled={payoutBusy}>
+            {t("v2.advanced.check")}
+          </button>
+        </div>
+        <div className="styx-tool-row">
+          <div className="min-w-0">
+            <p className="styx-tool-title">{t("v2.advanced.payoutsAllTitle")}</p>
+            <p className="styx-tool-note">{t("v2.advanced.payoutsAllNote")}</p>
+          </div>
+          <button type="button" className="styx-tool-btn" onClick={() => void handleShowPayouts(true)} disabled={payoutBusy}>
+            {t("v2.advanced.check")}
+          </button>
+        </div>
+        {payouts.length > 0 && <div className="pt-3">{payoutRows}</div>}
+        {payoutAfter}
+        {error && <p className="pt-2 text-sm text-p01-red">{error}</p>}
       </div>
     );
   }
