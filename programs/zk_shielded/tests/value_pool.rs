@@ -1,0 +1,2023 @@
+//! [WP8] The v2 value pool end to end in litesvm with the real .so files of
+//! zk_shielded and p01_stark_verifier_v2, and real VJS proofs from v2/vjs.
+//!
+//! P01_ZK_SO: the zk_shielded .so under test; P01_VERIFIER_V2_SO: the
+//! verifier v2 .so (WP6). P01_V2_MEASURE: a file the measurements append to.
+#![allow(clippy::too_many_arguments)]
+
+use std::str::FromStr;
+
+use litesvm::LiteSVM;
+use p01_compact_v2::envelope::buffer_account_bytes;
+use p01_compact_v2::layout::chunk_range;
+use p01_compact_v2::params::ProfileV48;
+use p01_compact_v2::prover::{prove, ProverInput};
+use p01_compact_v2::shape::Shape;
+use p01_compact_v2::statement::digest_for_proof;
+use p01_ext3::Felt;
+use p01_poseidon2::hash::Digest as P2Digest;
+use p01_transcript_v2::Sha2Backend as H;
+use p01_vjs::native::{self, Input, Output, Public, Witness, D4};
+use p01_vjs::trace::{build, Hooks};
+use p01_vjs::VjsAir;
+use sha2::{Digest, Sha256};
+use solana_account::Account;
+use solana_address::Address;
+use solana_instruction::{AccountMeta, Instruction};
+use solana_instruction_error::InstructionError;
+use solana_keypair::Keypair;
+use solana_message::Message;
+use solana_signer::Signer;
+use solana_transaction::Transaction;
+use solana_transaction_error::TransactionError;
+use zk_shielded::value_pool::{self as vp, nft};
+
+// [WP8 repair 2026-10-04] claims (switch on), the guards of the verifier's
+// surviving mutants, and the v1 pools 0.1 / 1 / 10 SOL alive and migrating.
+#[path = "value_pool/claims.rs"]
+mod claims;
+#[path = "value_pool/guards.rs"]
+mod guards;
+#[path = "value_pool/v1pools.rs"]
+mod v1pools;
+
+#[path = "../../../v2/vjs/tests/common/mod.rs"]
+#[allow(dead_code)]
+mod vjs;
+
+type S = ProfileV48;
+const NUM_CHUNKS: usize = <S as Shape>::NUM_CHUNKS;
+const NUM_FRAGMENTS: usize = <S as Shape>::NUM_FRAGMENTS;
+/// Phase 2 runs in 3 permissionless parts (p01_stark_verifier_v2 NUM_PARTS).
+const NUM_PARTS: usize = 3;
+const NUM_RECEIPTS: usize = NUM_FRAGMENTS + NUM_PARTS;
+const BUFFER_BYTES: usize = buffer_account_bytes::<S>();
+const CU_LIMIT: u32 = 1_400_000;
+const ROWS: u64 = 168;
+const DOOR_1SOL: u64 = 1_000_000_000;
+
+// ---- error codes (VpError offset 9100) ----
+mod code {
+    pub const ACCOUNT: u32 = 9100;
+    pub const CONFIG: u32 = 9102;
+    pub const VALUE_BOUND: u32 = 9103;
+    pub const PAUSED: u32 = 9104;
+    pub const DOOR: u32 = 9105;
+    pub const ONE_DEPOSIT: u32 = 9106;
+    pub const QUEUE_FULL: u32 = 9109;
+    pub const NEXT_TREE: u32 = 9110;
+    pub const OPEN_TREE: u32 = 9111;
+    pub const CP_EARLY: u32 = 9113;
+    pub const ROW: u32 = 9115;
+    pub const ROOT: u32 = 9116;
+    pub const WINDOW: u32 = 9117;
+    pub const BOUND: u32 = 9118;
+    pub const PINNED: u32 = 9119;
+    pub const PK: u32 = 9120;
+    pub const SAME_NF: u32 = 9121;
+    pub const LOW_CHANGED: u32 = 9123;
+    pub const NOT_IN_GAP: u32 = 9126;
+    pub const VOUT: u32 = 9127;
+    pub const RECIPIENT: u32 = 9128;
+    pub const EXT: u32 = 9129;
+    pub const TURNSTILE: u32 = 9130;
+    pub const LIMIT_OUT: u32 = 9131;
+    pub const LIMIT_FEE: u32 = 9132;
+    pub const COMPUTE: u32 = 9133;
+    pub const PAUSE_PRE: u32 = 9136;
+    pub const CONFIG_DELAY: u32 = 9137;
+    pub const AUTHORITY: u32 = 9139;
+}
+
+fn pool_id() -> Address {
+    Address::from_str("GbVM5yvetrSD194Hnn1BXnR56F8ZWNKnij7DoVP9j27c").unwrap()
+}
+fn verifier_id() -> Address {
+    Address::from_str("DpqfTShwGBKQVe21EDHpg6rxkWsMYVVmbMUuK33nnAJN").unwrap()
+}
+fn system_id() -> Address {
+    Address::from_str("11111111111111111111111111111111").unwrap()
+}
+fn sysvar_ixs() -> Address {
+    Address::from_str("Sysvar1nstructions1111111111111111111111111").unwrap()
+}
+fn cb_id() -> Address {
+    Address::from_str("ComputeBudget111111111111111111111111111111").unwrap()
+}
+fn disc(name: &str) -> [u8; 8] {
+    let h = Sha256::digest(format!("global:{name}").as_bytes());
+    h[..8].try_into().unwrap()
+}
+fn sha(b: &[u8]) -> [u8; 32] {
+    Sha256::digest(b).into()
+}
+fn pda(seeds: &[&[u8]]) -> Address {
+    Address::find_program_address(seeds, &pool_id()).0
+}
+fn cfg_pda(era: u64) -> Address {
+    pda(&[b"p01v2-config", &era.to_le_bytes()])
+}
+fn tree_pda(era: u64, g: u64) -> Address {
+    pda(&[b"p01v2-tree", &era.to_le_bytes(), &(g as u32).to_le_bytes()])
+}
+fn consumer() -> Address {
+    pda(&[b"p01v2-consumer"])
+}
+fn stage_pda(sub: &Address) -> Address {
+    pda(&[b"p01v2-stage", sub.as_ref()])
+}
+fn rcpt(buffer: &Address, f: u8) -> Address {
+    Address::find_program_address(&[b"p01v2-rcpt", buffer.as_ref(), &[f]], &verifier_id()).0
+}
+fn rd(d: &[u8], o: usize) -> u64 {
+    u64::from_le_bytes(d[o..o + 8].try_into().unwrap())
+}
+fn rd128(d: &[u8], o: usize) -> u128 {
+    u128::from_le_bytes(d[o..o + 16].try_into().unwrap())
+}
+fn f(v: u64) -> Felt {
+    Felt::from_u64_reduced(v)
+}
+fn d4_of_bytes(b: &[u8]) -> D4 {
+    let d = P2Digest::from_bytes(b.try_into().unwrap()).unwrap();
+    d.limbs().map(|l| Felt::from_canonical(l).unwrap())
+}
+fn limbs(x: &D4) -> [u64; 4] {
+    x.map(|v| v.as_u64())
+}
+
+fn measure(line: &str) {
+    eprintln!("[measure] {line}");
+    if let Ok(p) = std::env::var("P01_V2_MEASURE") {
+        use std::io::Write;
+        if let Ok(mut fh) = std::fs::OpenOptions::new().create(true).append(true).open(p) {
+            let _ = writeln!(fh, "{line}");
+        }
+    }
+}
+
+fn ix_create(from: &Address, to: &Address, lamports: u64, space: u64, owner: &Address) -> Instruction {
+    let mut data = vec![0u8, 0, 0, 0];
+    data.extend_from_slice(&lamports.to_le_bytes());
+    data.extend_from_slice(&space.to_le_bytes());
+    data.extend_from_slice(owner.as_ref());
+    Instruction { program_id: system_id(), accounts: vec![AccountMeta::new(*from, true), AccountMeta::new(*to, true)], data }
+}
+fn ix_transfer(from: &Address, to: &Address, lamports: u64) -> Instruction {
+    let mut data = vec![2u8, 0, 0, 0];
+    data.extend_from_slice(&lamports.to_le_bytes());
+    Instruction { program_id: system_id(), accounts: vec![AccountMeta::new(*from, true), AccountMeta::new(*to, false)], data }
+}
+fn ix_cu(units: u32) -> Instruction {
+    let mut data = vec![2u8];
+    data.extend_from_slice(&units.to_le_bytes());
+    Instruction { program_id: cb_id(), accounts: vec![], data }
+}
+fn vp_ix(name: &str, signer: &Address, rem: Vec<AccountMeta>, args: &[u8]) -> Instruction {
+    let mut data = disc(name).to_vec();
+    data.extend_from_slice(args);
+    let mut accounts = vec![AccountMeta::new(*signer, true)];
+    accounts.extend(rem);
+    Instruction { program_id: pool_id(), accounts, data }
+}
+
+struct Sent {
+    cu: u64,
+    size: usize,
+    accounts: usize,
+}
+#[derive(Debug)]
+struct Failed {
+    err: TransactionError,
+    logs: Vec<String>,
+}
+impl Failed {
+    fn code(&self) -> Option<u32> {
+        match &self.err {
+            TransactionError::InstructionError(_, InstructionError::Custom(c)) => Some(*c),
+            _ => None,
+        }
+    }
+}
+
+/// A note the test can spend: its input template (without idx and siblings).
+#[derive(Clone, Copy)]
+struct Note {
+    input: Input,
+    sk: D4,
+    tree: u64,
+    idx: u32,
+}
+
+/// A real VJS flow: public inputs, proof payload, digest.
+#[derive(Clone)]
+struct Flow {
+    pi: [u64; 40],
+    payload: Vec<u8>,
+    digest: [u8; 32],
+    row: u64,
+    recipient: Address,
+    nfs: [[u8; 32]; 2],
+}
+
+struct Pool {
+    svm: LiteSVM,
+    payer: Keypair,
+    relayer: Keypair,
+    era: u64,
+    queue: Address,
+    cpt: Address,
+    nfts: Vec<Address>,
+    leaves: Vec<Vec<D4>>, // per tree, in position order (host model)
+    nfm: Vec<nft::model::Model>,
+    slot: u64,
+    pause_chain: Vec<[u8; 32]>,
+    check_roots: bool,
+}
+
+impl Pool {
+    fn new() -> Self {
+        let mut svm = LiteSVM::new().with_transaction_history(0);
+        let zk = std::env::var("P01_ZK_SO").expect("P01_ZK_SO names the zk_shielded .so");
+        let ve = std::env::var("P01_VERIFIER_V2_SO").expect("P01_VERIFIER_V2_SO names the verifier v2 .so");
+        let zkb = std::fs::read(&zk).unwrap();
+        let veb = std::fs::read(&ve).unwrap();
+        eprintln!("[so] zk_shielded {} sha256 {}", zkb.len(), hex(&sha(&zkb)));
+        eprintln!("[so] verifier_v2 {} sha256 {}", veb.len(), hex(&sha(&veb)));
+        svm.add_program(pool_id(), &zkb).unwrap();
+        svm.add_program(verifier_id(), &veb).unwrap();
+        let payer = Keypair::new();
+        let relayer = Keypair::new_from_array([0x22; 32]);
+        svm.airdrop(&payer.pubkey(), 100_000_000_000_000).unwrap();
+        svm.airdrop(&relayer.pubkey(), 100_000_000_000).unwrap();
+        svm.warp_to_slot(10_000);
+        // pause chain: head = sha^3(seed)
+        let mut chain = vec![[0x5Au8; 32]];
+        for _ in 0..4 {
+            let h = sha(chain.last().unwrap());
+            chain.push(h);
+        }
+        chain.reverse(); // chain[0] = head, chain[i+1] = preimage of chain[i]
+        Pool {
+            svm,
+            payer,
+            relayer,
+            era: 0,
+            queue: Address::default(),
+            cpt: Address::default(),
+            nfts: vec![],
+            leaves: vec![],
+            nfm: vec![],
+            slot: 10_000,
+            pause_chain: chain,
+            check_roots: true,
+        }
+    }
+
+    fn send_raw(&mut self, ixs: &[Instruction], signers: &[&Keypair], payer: &Keypair) -> Result<Sent, Failed> {
+        let msg = Message::new(ixs, Some(&payer.pubkey()));
+        let mut ss: Vec<&Keypair> = vec![payer];
+        for s in signers {
+            if s.pubkey() != payer.pubkey() {
+                ss.push(s);
+            }
+        }
+        if let Err((i, c)) = claims::host_ed25519(ixs) {
+            let logs = vec![format!("host Ed25519 precompile check: instruction {i} refused with {c}")];
+            return Err(Failed { err: TransactionError::InstructionError(i, InstructionError::Custom(c)), logs });
+        }
+        self.svm.expire_blockhash();
+        let tx = Transaction::new(&ss, msg.clone(), self.svm.latest_blockhash());
+        let size = 1 + 64 * tx.signatures.len() + msg.serialize().len();
+        let accounts = msg.account_keys.len();
+        match self.svm.send_transaction(tx) {
+            Ok(m) => Ok(Sent { cu: m.compute_units_consumed, size, accounts }),
+            Err(fl) => Err(Failed { err: fl.err, logs: fl.meta.logs }),
+        }
+    }
+    fn send(&mut self, ixs: &[Instruction], signers: &[&Keypair]) -> Result<Sent, Failed> {
+        let mut all = vec![ix_cu(CU_LIMIT)];
+        all.extend_from_slice(ixs);
+        let payer = self.payer.insecure_clone();
+        self.send_raw(&all, signers, &payer)
+    }
+    fn must(&mut self, ixs: &[Instruction], signers: &[&Keypair], what: &str) -> Sent {
+        match self.send(ixs, signers) {
+            Ok(s) => s,
+            Err(fl) => panic!("{what} failed: {:?}\n{:#?}", fl.err, &fl.logs[fl.logs.len().saturating_sub(14)..]),
+        }
+    }
+    fn refused(&mut self, ixs: &[Instruction], signers: &[&Keypair], code: u32, what: &str) {
+        match self.send(ixs, signers) {
+            Ok(_) => panic!("{what}: accepted, expected {code}"),
+            Err(fl) => assert_eq!(fl.code(), Some(code), "{what}: {:?}\n{:#?}", fl.err, &fl.logs[fl.logs.len().saturating_sub(10)..]),
+        }
+    }
+    fn warp(&mut self, slot: u64) {
+        self.slot = slot;
+        self.svm.warp_to_slot(slot);
+    }
+    fn data(&self, a: &Address) -> Vec<u8> {
+        self.svm.get_account(a).map(|x| x.data).unwrap_or_default()
+    }
+    fn bal(&self, a: &Address) -> u64 {
+        self.svm.get_balance(a).unwrap_or(0)
+    }
+    fn rent(&self, n: usize) -> u64 {
+        self.svm.minimum_balance_for_rent_exemption(n)
+    }
+    fn patch(&mut self, a: &Address, edit: impl Fn(&mut Vec<u8>)) {
+        let mut acc: Account = self.svm.get_account(a).unwrap();
+        edit(&mut acc.data);
+        self.svm.set_account(*a, acc).unwrap();
+    }
+
+    fn config(&self) -> Address {
+        cfg_pda(self.era)
+    }
+    fn vault(&self) -> Address {
+        pda(&[b"p01v2-vault", &self.era.to_le_bytes()])
+    }
+    fn pot(&self) -> Address {
+        pda(&[b"p01v2-pot", &self.era.to_le_bytes()])
+    }
+    fn acc(&self) -> Address {
+        pda(&[b"p01v2-acc", &self.era.to_le_bytes()])
+    }
+    fn cur_tree(&self) -> u64 {
+        rd(&self.data(&self.config()), vp::C_CUR_TREE)
+    }
+
+    fn init_era(&mut self, params: [u64; 32]) -> Sent {
+        let q = Keypair::new();
+        let c = Keypair::new();
+        let p = self.payer.pubkey();
+        let ixs = vec![
+            ix_create(&p, &q.pubkey(), self.rent(vp::Q_SIZE), vp::Q_SIZE as u64, &pool_id()),
+            ix_create(&p, &c.pubkey(), self.rent(vp::ck_size(ROWS as usize)), vp::ck_size(ROWS as usize) as u64, &pool_id()),
+        ];
+        self.must(&ixs, &[&q, &c], "create queue and checkpoint table");
+        let mut args = self.era.to_le_bytes().to_vec();
+        for v in params {
+            args.extend_from_slice(&v.to_le_bytes());
+        }
+        args.extend_from_slice(&self.pause_chain[0]);
+        args.extend_from_slice(&ROWS.to_le_bytes());
+        let rem = vec![
+            AccountMeta::new(self.config(), false),
+            AccountMeta::new(self.vault(), false),
+            AccountMeta::new(self.pot(), false),
+            AccountMeta::new(self.acc(), false),
+            AccountMeta::new(q.pubkey(), false),
+            AccountMeta::new(c.pubkey(), false),
+            AccountMeta::new_readonly(system_id(), false),
+        ];
+        let mut rem = rem;
+        if self.era > 0 {
+            rem.push(AccountMeta::new(cfg_pda(self.era - 1), false));
+        }
+        let s = self.must(&[vp_ix("vp_init_era", &p, rem, &args)], &[], "vp_init_era");
+        self.queue = q.pubkey();
+        self.cpt = c.pubkey();
+        s
+    }
+
+    fn open_tree(&mut self, g: u64) -> Result<Sent, Failed> {
+        let n = Keypair::new();
+        let p = self.payer.pubkey();
+        let r = self.rent(nft::NFT_SIZE);
+        self.must(&[ix_create(&p, &n.pubkey(), r, nft::NFT_SIZE as u64, &pool_id())], &[&n], "create nullifier tree");
+        let mut args = self.era.to_le_bytes().to_vec();
+        args.extend_from_slice(&(g as u32).to_le_bytes());
+        let rem = vec![
+            AccountMeta::new(self.config(), false),
+            AccountMeta::new(tree_pda(self.era, g), false),
+            AccountMeta::new(n.pubkey(), false),
+            AccountMeta::new_readonly(system_id(), false),
+        ];
+        let s = self.send(&[vp_ix("vp_open_tree", &p, rem, &args)], &[])?;
+        while self.nfts.len() <= g as usize {
+            self.nfts.push(Address::default());
+            self.leaves.push(vec![]);
+            self.nfm.push(nft::model::Model::default());
+        }
+        self.nfts[g as usize] = n.pubkey();
+        Ok(s)
+    }
+
+    fn deposit_ix(&self, who: &Address, door: u64, x: [u64; 4]) -> Instruction {
+        let g = self.cur_tree();
+        let mut args = door.to_le_bytes().to_vec();
+        for l in x {
+            args.extend_from_slice(&l.to_le_bytes());
+        }
+        let rem = vec![
+            AccountMeta::new(self.config(), false),
+            AccountMeta::new(self.vault(), false),
+            AccountMeta::new(self.pot(), false),
+            AccountMeta::new(self.queue, false),
+            AccountMeta::new(tree_pda(self.era, g), false),
+            AccountMeta::new(tree_pda(self.era, g + 1), false),
+            AccountMeta::new_readonly(sysvar_ixs(), false),
+            AccountMeta::new_readonly(system_id(), false),
+        ];
+        vp_ix("vp_deposit", who, rem, &args)
+    }
+
+    /// Deposit for a note; returns (seq, tree, idx) and records the leaf.
+    fn deposit(&mut self, who: &Keypair, door: u64, x: [u64; 4]) -> Result<(Sent, u64, u64), Failed> {
+        let q = self.data(&self.queue);
+        let seq = rd(&q, vp::Q_TAIL);
+        let ix = self.deposit_ix(&who.pubkey(), door, x);
+        let s = self.send(&[ix], &[who])?;
+        let q = self.data(&self.queue);
+        let o = vp::Q_ENTRIES + vp::Q_ENTRY * (seq % vp::Q_CAP) as usize;
+        let leaf = d4_of_bytes(&q[o..o + 32]);
+        let g = self.cur_tree();
+        self.leaves[g as usize].push(leaf);
+        Ok((s, seq, g))
+    }
+
+    fn flush_once(&mut self) -> Result<Sent, Failed> {
+        let q = self.data(&self.queue);
+        let (head, b, bt) = (rd(&q, vp::Q_HEAD), rd(&q, vp::Q_BOUNDARY), rd(&q, vp::Q_BTREE));
+        let g = if head < b { bt } else { self.cur_tree() };
+        let rem = vec![
+            AccountMeta::new_readonly(self.config(), false),
+            AccountMeta::new(self.pot(), false),
+            AccountMeta::new(self.queue, false),
+            AccountMeta::new(tree_pda(self.era, g), false),
+        ];
+        let p = self.payer.pubkey();
+        self.send(&[vp_ix("vp_flush", &p, rem, &[])], &[])
+    }
+
+    /// Flush every queued leaf; returns the CU of each transaction.
+    fn flush_all(&mut self) -> Vec<u64> {
+        let mut cus = vec![];
+        loop {
+            let q = self.data(&self.queue);
+            if rd(&q, vp::Q_HEAD) == rd(&q, vp::Q_TAIL) {
+                break;
+            }
+            let s = self.flush_once().unwrap_or_else(|fl| panic!("flush: {:?} {:#?}", fl.err, &fl.logs[fl.logs.len().saturating_sub(8)..]));
+            cus.push(s.cu);
+            self.svm.expire_blockhash();
+        }
+        // the crank's roots equal the host model's
+        for g in 0..if self.check_roots { self.leaves.len() } else { 0 } {
+            let t = self.data(&tree_pda(self.era, g as u64));
+            if t.is_empty() || t[0..8] != *b"P1V2TRE\0" || rd(&t, 8) != self.era {
+                continue;
+            }
+            let n = rd(&t, vp::T_LEAVES) as usize;
+            let want = host_root(&self.leaves[g][..n]);
+            assert_eq!(d4_of_bytes(&t[vp::T_ROOT..vp::T_ROOT + 32]), want, "tree {g} root after flush");
+        }
+        cus
+    }
+
+    fn checkpoint_ix(&self) -> Instruction {
+        let g = self.cur_tree();
+        let rem = vec![
+            AccountMeta::new(self.config(), false),
+            AccountMeta::new(self.cpt, false),
+            AccountMeta::new_readonly(tree_pda(self.era, g), false),
+            AccountMeta::new_readonly(self.queue, false),
+        ];
+        vp_ix("vp_checkpoint", &self.payer.pubkey(), rem, &[])
+    }
+    /// A checkpoint; returns (sent, its row index).
+    fn checkpoint(&mut self) -> (Sent, u64) {
+        let ix = self.checkpoint_ix();
+        let s = self.must(&[ix], &[], "checkpoint");
+        let n = rd(&self.data(&self.config()), vp::C_CP_COUNT);
+        (s, (n - 1) % ROWS)
+    }
+    fn row(&self, r: u64) -> (u64, u64, u64, [u8; 32]) {
+        let k = self.data(&self.cpt);
+        let o = vp::CK_BASE + vp::CK_ROW * r as usize;
+        let tree = u32::from_le_bytes(k[o..o + 4].try_into().unwrap()) as u64;
+        let count = u32::from_le_bytes(k[o + 4..o + 8].try_into().unwrap()) as u64;
+        (tree, count, rd(&k, o + 8), k[o + 32..o + 64].try_into().unwrap())
+    }
+
+    /// Upload a flow into a fresh per-flow buffer (tx A, 46 chunks, 8 fragments).
+    fn upload(&mut self, fl: &Flow, records_override: Option<&[u8]>) -> Address {
+        let buf = Keypair::new();
+        let rel = self.relayer.insecure_clone();
+        let r = self.rent(BUFFER_BYTES);
+        let mut init = vec![
+            AccountMeta::new(rel.pubkey(), true),
+            AccountMeta::new(buf.pubkey(), true),
+            AccountMeta::new_readonly(system_id(), false),
+        ];
+        for fr in 0..NUM_RECEIPTS as u8 {
+            init.push(AccountMeta::new(rcpt(&buf.pubkey(), fr), false));
+        }
+        let ixs = vec![
+            ix_create(&rel.pubkey(), &buf.pubkey(), r, BUFFER_BYTES as u64, &verifier_id()),
+            Instruction { program_id: verifier_id(), accounts: init, data: disc("init_buffer").to_vec() },
+        ];
+        self.must(&ixs, &[&rel, &buf], "init per-flow buffer");
+        let mut payload = fl.payload.clone();
+        if let Some(rec) = records_override {
+            let n = payload.len();
+            payload[n - rec.len()..].copy_from_slice(rec);
+        }
+        for c in 0..NUM_CHUNKS {
+            let (a, b) = chunk_range::<S>(c);
+            let mut data = disc("write_chunk").to_vec();
+            data.push(c as u8);
+            data.extend_from_slice(&((b - a) as u32).to_le_bytes());
+            data.extend_from_slice(&payload[a..b]);
+            let ix = Instruction {
+                program_id: verifier_id(),
+                accounts: vec![AccountMeta::new(rel.pubkey(), true), AccountMeta::new(buf.pubkey(), false)],
+                data,
+            };
+            self.must(&[ix], &[&rel], "write_chunk");
+        }
+        for fr in 0..NUM_FRAGMENTS as u8 {
+            let mut data = disc("verify_fragment").to_vec();
+            data.extend_from_slice(&fl.digest);
+            data.push(fr);
+            let ix = Instruction {
+                program_id: verifier_id(),
+                accounts: vec![
+                    AccountMeta::new(self.payer.pubkey(), true),
+                    AccountMeta::new_readonly(buf.pubkey(), false),
+                    AccountMeta::new(rcpt(&buf.pubkey(), fr), false),
+                ],
+                data,
+            };
+            self.must(&[ix], &[], "verify_fragment");
+        }
+        for part in 0..NUM_PARTS as u8 {
+            let mut data = disc("verify_phase2_part").to_vec();
+            for v in &fl.pi {
+                data.extend_from_slice(&v.to_le_bytes());
+            }
+            data.extend_from_slice(&rel.pubkey().to_bytes());
+            data.push(part);
+            let ix = Instruction {
+                program_id: verifier_id(),
+                accounts: vec![
+                    // WP6 (21:06): a part is signed by the buffer authority
+                    AccountMeta::new(rel.pubkey(), true),
+                    AccountMeta::new_readonly(buf.pubkey(), false),
+                    AccountMeta::new(rcpt(&buf.pubkey(), NUM_FRAGMENTS as u8 + part), false),
+                ],
+                data,
+            };
+            self.must(&[ix], &[&rel], "verify_phase2_part");
+        }
+        buf.pubkey()
+    }
+
+    /// Write the vjs stage of the relayer: public inputs, row, R_w, witnesses.
+    fn stage(&mut self, who: &Keypair, pi: &[u64; 40], row: u64, g: u64, nfs: &[[u8; 32]; 2]) {
+        let m = &self.nfm[g as usize];
+        let (lo, hi) = if nfs[0] < nfs[1] { (nfs[0], nfs[1]) } else { (nfs[1], nfs[0]) };
+        let z = nft::zeros();
+        let r_w = m.root();
+        let wl = m.witness(m.low(&lo));
+        let wh = m.witness(m.low(&hi));
+        let mut b = vec![];
+        for v in pi {
+            b.extend_from_slice(&v.to_le_bytes());
+        }
+        b.extend_from_slice(&row.to_le_bytes());
+        b.extend_from_slice(&r_w);
+        b.extend_from_slice(&nft::encode_witness(&wl, &z));
+        b.extend_from_slice(&nft::encode_witness(&wh, &z));
+        let st = stage_pda(&who.pubkey());
+        static ONCE: std::sync::Once = std::sync::Once::new();
+        ONCE.call_once(|| {
+            let n = 1 + NUM_CHUNKS + NUM_FRAGMENTS + NUM_PARTS + b.len().div_ceil(800) + 1;
+            measure(&format!("relayer transactions per VJS with a per-flow buffer: init_buffer 1 + write_chunk {NUM_CHUNKS} + verify_fragment {NUM_FRAGMENTS} + verify_phase2_part {NUM_PARTS} + vp_stage_write {} ({} B) + vp_vjs 1 = {n}", b.len().div_ceil(800), b.len()));
+        });
+        for (k, chunk) in b.chunks(800).enumerate() {
+            let mut args = ((k * 800) as u32).to_le_bytes().to_vec();
+            args.extend_from_slice(&(chunk.len() as u32).to_le_bytes());
+            args.extend_from_slice(chunk);
+            let rem = vec![AccountMeta::new(st, false), AccountMeta::new_readonly(system_id(), false)];
+            let ix = vp_ix("vp_stage_write", &who.pubkey(), rem, &args);
+            self.must(&[ix], &[who], "stage_write");
+        }
+    }
+
+    fn vjs_ix(&self, who: &Address, g: u64, recipient: &Address, buffer: &Address, rent_to: &Address) -> Instruction {
+        let cur = self.cur_tree();
+        let mut rem = vec![
+            AccountMeta::new(self.config(), false),
+            AccountMeta::new(self.vault(), false),
+            AccountMeta::new(self.pot(), false),
+            AccountMeta::new(self.queue, false),
+            AccountMeta::new_readonly(self.cpt, false),
+            AccountMeta::new(self.acc(), false),
+            AccountMeta::new(tree_pda(self.era, g), false),
+            AccountMeta::new(self.nfts[g as usize], false),
+            AccountMeta::new(tree_pda(self.era, cur), false),
+            AccountMeta::new(tree_pda(self.era, cur + 1), false),
+            AccountMeta::new(stage_pda(who), false),
+            AccountMeta::new(*recipient, false),
+            AccountMeta::new_readonly(sysvar_ixs(), false),
+            AccountMeta::new_readonly(verifier_id(), false),
+            AccountMeta::new(*buffer, false),
+            AccountMeta::new(*rent_to, false),
+            AccountMeta::new_readonly(consumer(), false),
+        ];
+        for fr in 0..NUM_RECEIPTS as u8 {
+            rem.push(AccountMeta::new(rcpt(buffer, fr), false));
+        }
+        vp_ix("vp_vjs", who, rem, &[])
+    }
+
+    /// Stage and submit a flow from the relayer; on success, update the host models.
+    fn submit(&mut self, fl: &Flow, buffer: &Address, pi: &[u64; 40], recipient: &Address) -> Result<Sent, Failed> {
+        self.submit_with(fl, buffer, pi, recipient, &[])
+    }
+    /// As submit, with `pre` (an Ed25519 precompile instruction) before the vjs.
+    fn submit_with(&mut self, fl: &Flow, buffer: &Address, pi: &[u64; 40], recipient: &Address, pre: &[Instruction]) -> Result<Sent, Failed> {
+        let rel = self.relayer.insecure_clone();
+        let g = pi[38];
+        self.stage(&rel, pi, fl.row, g, &fl.nfs);
+        let ix = self.vjs_ix(&rel.pubkey(), g, recipient, buffer, &rel.pubkey());
+        let mut all = vec![ix_cu(CU_LIMIT)];
+        all.extend_from_slice(pre);
+        all.push(ix);
+        let r = self.send_raw(&all, &[&rel], &rel);
+        if r.is_ok() {
+            self.nfm[g as usize].insert_pair(&fl.nfs[0], &fl.nfs[1]);
+            let cur = self.cur_tree() as usize;
+            self.leaves[cur].push([f(pi[12]), f(pi[13]), f(pi[14]), f(pi[15])]);
+            self.leaves[cur].push([f(pi[16]), f(pi[17]), f(pi[18]), f(pi[19])]);
+        }
+        r
+    }
+
+    /// The monitor's differences (M11): vault - (rent + in - out), pot - (rent + kappa unflushed + surplus).
+    fn monitor(&self) -> (i128, i128) {
+        let c = self.data(&self.config());
+        let q = self.data(&self.queue);
+        let pot = self.data(&self.pot());
+        let unflushed = (rd(&q, vp::Q_TAIL) - rd(&q, vp::Q_HEAD)) as i128;
+        let dv = self.bal(&self.vault()) as i128 - (self.rent(vp::VLT_SIZE) as i128 + rd128(&c, vp::C_TOTAL_IN) as i128 - rd128(&c, vp::C_TOTAL_OUT) as i128);
+        let dp = self.bal(&self.pot()) as i128 - (self.rent(vp::POT_SIZE) as i128 + 469 * unflushed + rd(&pot, vp::POT_SURPLUS) as i128);
+        (dv, dp)
+    }
+
+    // ---- proofs ----
+
+    /// Prove a witness against checkpoint row `row` of tree g; outputs to the
+    /// current tree. Returns the flow (payload with records of `tag`).
+    fn prove(&self, tag: &str, w: Witness, row: u64, v_out: u64, recipient: Address) -> Flow {
+        self.prove_with(tag, w, row, v_out, recipient, &|_| {})
+    }
+    /// As prove, with `edit` applied to the configured public inputs (PK, B_dep, B_exit).
+    fn prove_with(&self, tag: &str, mut w: Witness, row: u64, v_out: u64, recipient: Address, edit: &dyn Fn(&mut Public)) -> Flow {
+        let (rt, count, slot, _root) = self.row(row);
+        let g = w.inputs.iter().find(|i| !i.is_dummy()).map(|_| rt).unwrap_or(rt);
+        let leaves = &self.leaves[g as usize][..count as usize];
+        let (_, sibs) = vjs::tree(&leaves.iter().enumerate().map(|(i, l)| (i as u32, *l)).collect::<Vec<_>>());
+        for inp in w.inputs.iter_mut() {
+            if !inp.is_dummy() {
+                inp.siblings = sibs[inp.idx as usize];
+            }
+        }
+        let p = launch_public(g, self.era, slot, count, v_out);
+        let recs = records(tag);
+        let rcp = if v_out > 0 { recipient.to_bytes() } else { [0u8; 32] };
+        let ext = vp::ix::ext_limbs(&self.config().to_bytes(), &rcp, &recs[..1344], &recs[1344..], self.era, g);
+        let mut base = p;
+        base.ext = ext.map(f);
+        edit(&mut base);
+        let pub_ = native::derive_public(&w, &base);
+        if let Err(v) = native::check(&w, &pub_) {
+            panic!("{tag}: witness not in R_VJS: {v:?}");
+        }
+        let built = build(&w, &pub_, &mut Hooks::default());
+        let st = vjs::statement::<S>(&built.public);
+        let pool = pool_id().to_bytes();
+        let sub = self.relayer.pubkey().to_bytes();
+        let input = ProverInput { trace: &built.trace, public_inputs: &st, deployment: &pool, submitter: &sub };
+        let t = std::time::Instant::now();
+        let proof = prove::<VjsAir<S>, H, _>(&input, &mut vjs::rng(&format!("wp8-{tag}"))).expect("prove");
+        eprintln!("[fixture] {tag}: proved in {} ms", t.elapsed().as_millis());
+        let digest = digest_for_proof::<S, H>(&proof, &st, &pool, &sub).unwrap();
+        let mut payload = proof;
+        payload.extend_from_slice(&recs);
+        let pi = pub_.to_limbs();
+        let nfs = [vp::ix::nf_value(&pi[4..8]), vp::ix::nf_value(&pi[8..12])];
+        let _ = w.delta;
+        Flow { pi, payload, digest, row, recipient, nfs }
+    }
+}
+
+fn hex(b: &[u8]) -> String {
+    b.iter().map(|x| format!("{x:02x}")).collect()
+}
+
+fn host_root(leaves: &[D4]) -> D4 {
+    if leaves.is_empty() {
+        return native::digest_felts(&p01_poseidon2::tree::ZEROS_V2[22]);
+    }
+    let v: Vec<(u32, D4)> = leaves.iter().enumerate().map(|(i, l)| (i as u32, *l)).collect();
+    vjs::tree(&v).0
+}
+
+fn records(tag: &str) -> Vec<u8> {
+    let mut v = Vec::with_capacity(2688);
+    let mut i = 0u32;
+    while v.len() < 2688 {
+        v.extend_from_slice(&Sha256::digest(format!("wp8-record-{tag}-{i}").as_bytes()));
+        i += 1;
+    }
+    v.truncate(2688);
+    v
+}
+
+/// The statement's configured inputs at the launch parameters (K = 0, Delta = 0:
+/// B = the row's count).
+fn launch_public(g: u64, era: u64, t_lo: u64, count: u64, _v_out: u64) -> Public {
+    let p = vp::launch_params();
+    Public {
+        root: [Felt::ZERO; 4],
+        nf: [[Felt::ZERO; 4]; 2],
+        cm: [[Felt::ZERO; 4]; 2],
+        a: p[vp::P_ASSET],
+        v_out: _v_out,
+        fee: p[vp::P_F],
+        c_note: p[vp::P_CNOTE],
+        b_dep: count,
+        b_exit: count,
+        t_lo,
+        t_hi: t_lo + p[vp::P_W],
+        pk: [Felt::ZERO; 5],
+        ext: [Felt::ZERO; 4],
+        v_min: p[vp::P_VMIN],
+        g,
+        era,
+    }
+}
+
+/// A deposit note of value v owned by sk (kind 1, okind 0, rho = (seq, 0, 0, 0)).
+fn deposit_note(tag: &str, sk: &D4, v: u64, seq: u64) -> Input {
+    let mut i = vjs::styx_input(tag, v, 1, 0);
+    i.rho = [f(seq), Felt::ZERO, Felt::ZERO, Felt::ZERO];
+    i.s = [Felt::ZERO; 8];
+    let _ = sk;
+    i
+}
+
+/// An output to a key we hold, and the input that spends it once created at slot j.
+fn owned_output(tag: &str, sk: &D4, v: u64) -> (Output, Input) {
+    let nk = native::nk(sk);
+    let mut r = vjs::Felts::new(&format!("own-{tag}"));
+    let d = f(3);
+    let beta: [Felt; 12] = r.arr();
+    let psi: [Felt; 8] = r.arr();
+    let rr: [Felt; 8] = r.arr();
+    let o = native::owner(&nk, d, &beta);
+    let out = Output { v, okind: 0, o, psi, r: rr };
+    let inp = Input {
+        v,
+        kind: 0,
+        okind: 0,
+        rb: 0,
+        d,
+        beta,
+        pk: [Felt::ZERO; 5],
+        o_ref: [Felt::ZERO; 4],
+        t_exp: Felt::ZERO,
+        rho: [Felt::ZERO; 4], // set to nf_j once known
+        psi,
+        r: rr,
+        s: rr,
+        idx: 0,
+        siblings: [[Felt::ZERO; 4]; 22],
+    };
+    (out, inp)
+}
+
+fn x_of(inp: &Input, sk: &D4) -> [u64; 4] {
+    limbs(&inp.x(&native::nk(sk)))
+}
+
+// =====================================================================================
+
+/// The whole flow; the pool transactions land (phase 2 by CPI to the real verifier).
+#[test]
+fn value_pool_end_to_end() {
+    let mut pl = Pool::new();
+    let params = vp::launch_params();
+    let s = pl.init_era(params);
+    measure(&format!("vp_init_era cu={} size={} accounts={}", s.cu, s.size, s.accounts));
+    for (name, n) in [("config", vp::CFG_SIZE), ("vault", vp::VLT_SIZE), ("fee pot", vp::POT_SIZE), ("queue", vp::Q_SIZE), ("tree state", vp::T_SIZE), ("nullifier tree", nft::NFT_SIZE), ("accumulator", vp::A_SIZE), ("stage", vp::STG_SIZE), ("checkpoint table 168 rows", vp::ck_size(168)), ("checkpoint table 2016 rows", vp::ck_size(2016))] {
+        measure(&format!("account {name}: {n} bytes, rent {} lamports", pl.rent(n)));
+    }
+    let s0 = pl.open_tree(0).unwrap();
+    measure(&format!("vp_open_tree cu={} size={}", s0.cu, s0.size));
+    // open_tree(2) while tree 0 is current: refused
+    let e = pl.open_tree(2).err().expect("open_tree(2) refused");
+    assert_eq!(e.code(), Some(code::OPEN_TREE));
+    pl.nfts.truncate(1);
+    pl.leaves.truncate(1);
+    pl.nfm.truncate(1);
+    pl.open_tree(1).unwrap();
+
+    // ---- deposits: doors, one per transaction, pause ----
+    let alice = Keypair::new();
+    pl.svm.airdrop(&alice.pubkey(), 50_000_000_000).unwrap();
+    let (sk_a, _) = vjs::key("wp8-alice");
+    for bad in [1_000_000u64, 2_000_000] {
+        let ix = pl.deposit_ix(&alice.pubkey(), bad, [1, 2, 3, 4]);
+        pl.refused(&[ix], &[&alice], code::DOOR, "door 0.001 / 0.002 SOL");
+    }
+    let two = [pl.deposit_ix(&alice.pubkey(), 5_000_000, [1, 2, 3, 4]), pl.deposit_ix(&alice.pubkey(), 5_000_000, [1, 2, 3, 5])];
+    pl.refused(&two, &[&alice], code::ONE_DEPOSIT, "two deposits in one transaction");
+    let ix = pl.deposit_ix(&alice.pubkey(), 5_000_000, [vp::GL_P, 0, 0, 0]);
+    pl.refused(&[ix], &[&alice], 9107, "non-canonical X");
+    // pause with a wrong preimage, then a real pause
+    let cfg = pl.config();
+    let pause = |pre: [u8; 32], who: &Address| vp_ix("vp_pause", who, vec![AccountMeta::new(cfg, false)], &pre);
+    pl.refused(&[pause([9u8; 32], &alice.pubkey())], &[&alice], code::PAUSE_PRE, "pause wrong preimage");
+    let pre1 = pl.pause_chain[1];
+    pl.must(&[pause(pre1, &alice.pubkey())], &[&alice], "pause");
+    let ix = pl.deposit_ix(&alice.pubkey(), 5_000_000, [1, 2, 3, 4]);
+    pl.refused(&[ix], &[&alice], code::PAUSED, "deposit while paused");
+    let pre2 = pl.pause_chain[2];
+    let sp = pl.must(&[pause(pre2, &alice.pubkey())], &[&alice], "resume");
+    measure(&format!("vp_pause cu={}", sp.cu));
+
+    // the 0.005 SOL door: accepted
+    let small = deposit_note("wp8-small", &sk_a, 5_000_000, 0);
+    let (sd, seq_small, _) = pl.deposit(&alice, 5_000_000, x_of(&small, &sk_a)).unwrap();
+    assert_eq!(seq_small, 0);
+    measure(&format!("vp_deposit cu={} size={} accounts={}", sd.cu, sd.size, sd.accounts));
+
+    // the 1 SOL note alice will spend
+    let q_tail = rd(&pl.data(&pl.queue), vp::Q_TAIL);
+    let mut note = deposit_note("wp8-alice-1sol", &sk_a, DOOR_1SOL, q_tail);
+    let dep_slot = pl.slot;
+    let (_, seq1, g1) = pl.deposit(&alice, DOOR_1SOL, x_of(&note, &sk_a)).unwrap();
+    assert_eq!((seq1, g1), (1, 0));
+    note.idx = 1;
+    assert_eq!(pl.monitor(), (0, 0), "monitor after deposits");
+
+    // ---- flush (crank) and checkpoint ----
+    let cus = pl.flush_all();
+    measure(&format!("vp_flush one aligned batch of 2 leaves at position 0 (22 permutations): tx cu {:?}", cus));
+    assert_eq!(pl.monitor(), (0, 0), "monitor after flush");
+    let (sc, row0) = pl.checkpoint();
+    measure(&format!("vp_checkpoint cu={}", sc.cu));
+    let ix = pl.checkpoint_ix();
+    pl.refused(&[ix], &[], code::CP_EARLY, "checkpoint within E");
+    let cp_slot = pl.row(row0).2;
+    measure(&format!("five-minute: deposit slot {dep_slot}, flushed and checkpointed at slot {cp_slot} (E = 750 slots)"));
+
+    // ---- VJS 1: alice pays bob V_min, keeps the change (same-gap pair on the sentinel) ----
+    let (sk_b, _) = vjs::key("wp8-bob");
+    let f_ = params[vp::P_F];
+    let vmin = params[vp::P_VMIN];
+    let (out_bob, mut in_bob) = owned_output("bob", &sk_b, vmin);
+    let (out_chg, mut in_chg) = owned_output("alice-change", &sk_a, DOOR_1SOL - vmin - f_);
+    let w1 = Witness { sk: sk_a, inputs: [note, vjs::dummy_input("wp8-d1")], outputs: [out_bob, out_chg], delta: 0 };
+    pl.warp(cp_slot + 10);
+    let fl1 = pl.prove("pay", w1, row0, 0, Address::default());
+
+    // the WP5 break case: one note in both slots (nf_1 = nf_2), outputs 300,000,000 and 1,699,350,000
+    let w_dup = Witness {
+        sk: sk_a,
+        inputs: [note, note],
+        outputs: [vjs::output("dup-0", 300_000_000, 0), vjs::output("dup-1", 2 * DOOR_1SOL - 300_000_000 - f_, 0)],
+        delta: 0,
+    };
+    let fl_dup = pl.prove("dup", w_dup, row0, 0, Address::default());
+    assert_eq!(fl_dup.nfs[0], fl_dup.nfs[1], "the break case has nf_1 = nf_2");
+    let buf_dup = pl.upload(&fl_dup, None);
+    let rel = pl.relayer.pubkey();
+    match pl.submit(&fl_dup, &buf_dup, &fl_dup.pi.clone(), &Address::default()) {
+        Ok(_) => panic!("nf_1 = nf_2 accepted"),
+        Err(e) => assert_eq!(e.code(), Some(code::SAME_NF), "{:?}", e.err),
+    }
+
+    // pinned public inputs on fl1's statement (refused before the CPI)
+    let buf1 = pl.upload(&fl1, None);
+    let none = Address::default();
+    let cases: Vec<(&str, usize, i64, u32)> = vec![
+        ("B_dep - 1", 24, -1, code::BOUND),
+        ("B_dep + 1", 24, 1, code::BOUND),
+        ("B_exit - 1", 25, -1, code::BOUND),
+        ("t_lo not an epoch start", 26, 1, code::WINDOW),
+        ("t_hi - t_lo not W", 27, 1, code::WINDOW),
+        ("V_min", 37, 10_000, code::PINNED),
+        ("fee", 22, 1, code::PINNED),
+        ("C_note", 23, -1, code::PINNED),
+        ("root", 0, 1, code::ROOT),
+        ("PK not zero (switch off)", 28, 1, code::PK),
+        ("v_out below V_exit on the grid", 21, 1_500_000, code::VOUT),
+        ("v_out off the grid", 21, 1_650_000, code::VOUT),
+        ("v_out at 2^40 on the grid", 21, 1_099_511_700_000, code::VALUE_BOUND),
+        ("ext", 33, 1, code::EXT),
+    ];
+    for (what, k, dv, c) in cases {
+        let mut pi = fl1.pi;
+        pi[k] = (pi[k] as i64 + dv) as u64;
+        match pl.submit(&fl1, &buf1, &pi, &none) {
+            Ok(_) => panic!("{what}: accepted"),
+            Err(e) => assert_eq!(e.code(), Some(c), "{what}: {:?} {:#?}", e.err, &e.logs[e.logs.len().saturating_sub(6)..]),
+        }
+    }
+    // v_out close to p (p - 84,321 rounded down to the grid): the range error, not the turnstile's
+    let mut pi = fl1.pi;
+    pi[21] = 18_446_744_069_414_500_000;
+    assert_eq!(pl.submit(&fl1, &buf1, &pi, &none).err().unwrap().code(), Some(code::VALUE_BOUND), "v_out near p");
+    // era: the statement naming era 1 (no such config)
+    let mut pi = fl1.pi;
+    pi[39] = 1;
+    assert_eq!(pl.submit(&fl1, &buf1, &pi, &none).err().unwrap().code(), Some(code::ACCOUNT), "era 1");
+    // public input 38 = another tree of the era (tree 1): its root is not the row's
+    let mut pi = fl1.pi;
+    pi[38] = 1;
+    assert!(pl.submit(&fl1, &buf1, &pi, &none).is_err(), "g = 1");
+    // step 0: a VJS naming tree 0 with tree 1's tree state and nullifier tree, then with
+    // tree 0's state and tree 1's nullifier tree: refused as an account mismatch (the tree
+    // PDA of (era, g) and the nullifier tree the state names)
+    for (what, swap_tree) in [("tree 1's state and nullifier tree", true), ("tree 1's nullifier tree", false)] {
+        let relk = pl.relayer.insecure_clone();
+        pl.stage(&relk, &fl1.pi, row0, 0, &fl1.nfs);
+        let mut ix = pl.vjs_ix(&rel, 0, &none, &buf1, &rel);
+        if swap_tree {
+            ix.accounts[7] = AccountMeta::new(tree_pda(pl.era, 1), false);
+        }
+        ix.accounts[8] = AccountMeta::new(pl.nfts[1], false);
+        let e = pl.send_raw(&[ix_cu(CU_LIMIT), ix], &[&relk], &relk).err().expect(what);
+        assert_eq!(e.code(), Some(code::ACCOUNT), "{what}");
+    }
+    // the checkpoint row of another number
+    let mut fl_badrow = fl1.clone();
+    fl_badrow.row = row0 + 1;
+    assert_eq!(pl.submit(&fl_badrow, &buf1, &fl1.pi.clone(), &none).err().unwrap().code(), Some(code::ROW), "empty row");
+    // compute-budget instructions not the fixed values
+    {
+        let relk = pl.relayer.insecure_clone();
+        pl.stage(&relk, &fl1.pi, row0, 0, &fl1.nfs);
+        let ix = pl.vjs_ix(&rel, 0, &none, &buf1, &rel);
+        let e = pl.send_raw(&[ix_cu(1_300_000), ix], &[&relk], &relk).err().unwrap();
+        assert_eq!(e.code(), Some(code::COMPUTE));
+    }
+    // a different submitter (its own stage) with fl1's statement: refused by the verifier (digest binds the submitter)
+    {
+        let mallory = Keypair::new();
+        pl.svm.airdrop(&mallory.pubkey(), 10_000_000_000).unwrap();
+        pl.stage(&mallory, &fl1.pi, row0, 0, &fl1.nfs);
+        let ix = pl.vjs_ix(&mallory.pubkey(), 0, &none, &buf1, &rel);
+        assert!(pl.send_raw(&[ix_cu(CU_LIMIT), ix], &[&mallory], &mallory).is_err(), "submitter not the signer");
+    }
+    // ext mismatch through the records: fl1's proof with other records in its buffer
+    {
+        let buf_rec = pl.upload(&fl1, Some(&records("other")));
+        assert_eq!(pl.submit(&fl1, &buf_rec, &fl1.pi.clone(), &none).err().unwrap().code(), Some(code::EXT), "records");
+    }
+
+    // honest landing
+    let vault_before = pl.bal(&pl.vault());
+    let rel_before = pl.bal(&rel);
+    let s1 = pl.submit(&fl1, &buf1, &fl1.pi.clone(), &none).unwrap_or_else(|e| panic!("vjs 1: {:?} {:#?}", e.err, &e.logs[e.logs.len().saturating_sub(16)..]));
+    measure(&format!("vp_vjs internal (CPI finalize, same-gap insert) cu={} size={} accounts={} slot={} (cap 1,399,850; /1.46 = 958,801)", s1.cu, s1.size, s1.accounts, pl.slot));
+    assert_eq!(vault_before - pl.bal(&pl.vault()), f_, "the vault pays F");
+    assert!(pl.bal(&rel) > rel_before, "the submitter's part of F (and the buffer rent) reach the relayer");
+    assert_eq!(pl.monitor(), (0, 0), "monitor after vjs 1");
+    let nft0 = pl.data(&pl.nfts[0]);
+    assert_eq!(rd(&nft0, nft::N_NEXT), 3, "sentinel + two nullifiers");
+    assert_eq!(&nft0[nft::N_ROOT..nft::N_ROOT + 32], &pl.nfm[0].root(), "nullifier root = host model");
+
+    // double spend: the same proof uploaded again, witnesses on the current root
+    let buf1b = pl.upload(&fl1, None);
+    assert_eq!(pl.submit(&fl1, &buf1b, &fl1.pi.clone(), &none).err().unwrap().code(), Some(code::NOT_IN_GAP), "double spend");
+    // ... and with its original (pre-insert) witnesses: rule 2
+    {
+        let relk = pl.relayer.insecure_clone();
+        let mut old = nft::model::Model::default();
+        std::mem::swap(&mut old, &mut pl.nfm[0]);
+        pl.stage(&relk, &fl1.pi, row0, 0, &fl1.nfs);
+        std::mem::swap(&mut old, &mut pl.nfm[0]);
+        let ix = pl.vjs_ix(&rel, 0, &none, &buf1b, &rel);
+        let e = pl.send_raw(&[ix_cu(CU_LIMIT), ix], &[&relk], &relk).err().unwrap();
+        assert_eq!(e.code(), Some(code::LOW_CHANGED), "replay with the pre-insert witness");
+    }
+
+    // ---- VJS 2: bob's V_min note exits alone as V_exit (every created note can leave alone) ----
+    let cus = pl.flush_all();
+    measure(&format!("vp_flush 2 leaves after vjs 1: tx cu {:?}", cus));
+    pl.warp(cp_slot + 760);
+    let (_, row1) = pl.checkpoint();
+    in_bob.rho = d4_of_bytes(&P2Digest::from_limbs(fl1.pi[4..8].try_into().unwrap()).unwrap().to_bytes());
+    in_bob.idx = 2;
+    in_chg.rho = d4_of_bytes(&P2Digest::from_limbs(fl1.pi[8..12].try_into().unwrap()).unwrap().to_bytes());
+    in_chg.idx = 3;
+    let vexit = params[vp::P_VEXIT];
+    let carol = Keypair::new();
+    let w2 = Witness {
+        sk: sk_b,
+        inputs: [in_bob, vjs::dummy_input("wp8-d2")],
+        outputs: [vjs::output("z0", 0, 0), vjs::output("z1", 0, 0)],
+        delta: 0,
+    };
+    pl.warp(pl.row(row1).2 + 5);
+    let fl2 = pl.prove("exit-vmin", w2, row1, vexit, carol.pubkey());
+    let buf2 = pl.upload(&fl2, None);
+    // recipient an era account: refused
+    for era_acc in [pl.vault(), pl.pot(), pl.config()] {
+        assert_eq!(pl.submit(&fl2, &buf2, &fl2.pi.clone(), &era_acc).err().unwrap().code(), Some(code::RECIPIENT), "era recipient");
+    }
+    // another recipient than the one bound in ext
+    assert_eq!(pl.submit(&fl2, &buf2, &fl2.pi.clone(), &Keypair::new().pubkey()).err().unwrap().code(), Some(code::EXT));
+    // B_exit = count_e on an exit: refused only if it differs; with K = 0 and Delta = 0 it equals; set Delta via the turnstile instead:
+    // turnstile: v_out far above total_in (the limiter is above it)
+    let mut pi = fl2.pi;
+    pi[21] = 99_000_000_000;
+    assert_eq!(pl.submit(&fl2, &buf2, &pi, &carol.pubkey()).err().unwrap().code(), Some(code::TURNSTILE), "turnstile");
+    // limiter: fees of the epoch at L_fee (counters patched), then payouts
+    let cfgk = pl.config();
+    let epoch = pl.slot / params[vp::P_E];
+    let saved = pl.data(&cfgk);
+    pl.patch(&cfgk, |d| {
+        d[vp::C_LIM_EPOCH..vp::C_LIM_EPOCH + 8].copy_from_slice(&epoch.to_le_bytes());
+        d[vp::C_LIM_FEE..vp::C_LIM_FEE + 8].copy_from_slice(&(params[vp::P_LFEE] - f_ + 1).to_le_bytes());
+    });
+    assert_eq!(pl.submit(&fl2, &buf2, &fl2.pi.clone(), &carol.pubkey()).err().unwrap().code(), Some(code::LIMIT_FEE), "L_fee");
+    pl.patch(&cfgk, |d| {
+        d[vp::C_LIM_FEE..vp::C_LIM_FEE + 8].copy_from_slice(&0u64.to_le_bytes());
+        d[vp::C_LIM_PAY..vp::C_LIM_PAY + 8].copy_from_slice(&(params[vp::P_LOUT] - vexit + 1).to_le_bytes());
+    });
+    assert_eq!(pl.submit(&fl2, &buf2, &fl2.pi.clone(), &carol.pubkey()).err().unwrap().code(), Some(code::LIMIT_OUT), "L_out");
+    pl.patch(&cfgk, |d| d.copy_from_slice(&saved));
+
+    let s2 = pl.submit(&fl2, &buf2, &fl2.pi.clone(), &carol.pubkey()).unwrap_or_else(|e| panic!("vjs 2: {:?} {:#?}", e.err, &e.logs[e.logs.len().saturating_sub(16)..]));
+    measure(&format!("vp_vjs exit (different gaps) cu={} size={} accounts={}", s2.cu, s2.size, s2.accounts));
+    assert_eq!(pl.bal(&carol.pubkey()), vexit, "the exit pays V_exit");
+    assert_eq!(pl.monitor(), (0, 0), "monitor after the exit");
+
+    // ---- donation step: 1 lamport to the vault and to the pot; everything still runs ----
+    let p = pl.payer.pubkey();
+    let (v, po) = (pl.vault(), pl.pot());
+    pl.must(&[ix_transfer(&p, &v, 1), ix_transfer(&p, &po, 1)], &[], "donation");
+    assert_eq!(pl.monitor(), (1, 1));
+    pl.flush_all();
+    assert_eq!(pl.monitor(), (1, 1), "after a flush that follows the donation");
+
+    // ---- VJS 3 after the donation: alice's change pays dave, internal, then flush ----
+    pl.warp(pl.slot + 760);
+    let (_, row2) = pl.checkpoint();
+    let (sk_d, _) = vjs::key("wp8-dave");
+    let (out_d, _) = owned_output("dave", &sk_d, 400_000_000);
+    let (out_c2, _) = owned_output("alice-change-2", &sk_a, in_chg.v - 400_000_000 - f_);
+    let w3 = Witness { sk: sk_a, inputs: [vjs::dummy_input("wp8-d3"), in_chg], outputs: [out_d, out_c2], delta: 0 };
+    pl.warp(pl.row(row2).2 + 3);
+    let fl3 = pl.prove("pay-2", w3, row2, 0, none);
+    let buf3 = pl.upload(&fl3, None);
+    let s3 = pl.submit(&fl3, &buf3, &fl3.pi.clone(), &none).unwrap_or_else(|e| panic!("vjs 3: {:?} {:#?}", e.err, &e.logs[e.logs.len().saturating_sub(16)..]));
+    measure(&format!("vp_vjs internal after donation cu={}", s3.cu));
+    assert_eq!(pl.monitor(), (1, 1));
+    pl.flush_all();
+
+    // ---- window: a landing after t_hi ----
+    let fl3b = fl3.clone();
+    pl.warp(pl.row(row2).2 + params[vp::P_W] + 1);
+    let buf3b = pl.upload(&fl3b, None);
+    assert_eq!(pl.submit(&fl3b, &buf3b, &fl3b.pi.clone(), &none).err().unwrap().code(), Some(code::WINDOW), "after t_hi");
+
+    // ---- configuration: invariants, delay ----
+    let auth = pl.payer.insecure_clone();
+    let prop = |pl: &mut Pool, pp: [u64; 32], who: &Keypair| {
+        let mut a = vec![];
+        for v in pp {
+            a.extend_from_slice(&v.to_le_bytes());
+        }
+        let ix = vp_ix("vp_config_propose", &who.pubkey(), vec![AccountMeta::new(pl.config(), false)], &a);
+        pl.send(&[ix], &[who])
+    };
+    let mut bad = params;
+    bad[vp::P_F] = 650_001; // F + V_exit above the era's V_min
+    assert_eq!(prop(&mut pl, bad, &auth).err().unwrap().code(), Some(code::CONFIG), "F 650,001");
+    let mut bad = params;
+    bad[vp::P_F] = 1 << 40;
+    assert_eq!(prop(&mut pl, bad, &auth).err().unwrap().code(), Some(code::VALUE_BOUND), "F >= 2^40");
+    let mut bad = params;
+    bad[vp::P_VMIN] = 2_300_000;
+    assert_eq!(prop(&mut pl, bad, &auth).err().unwrap().code(), Some(code::CONFIG), "V_min raised");
+    let mut bad = params;
+    bad[vp::P_F] = 600_000; // without the matching V_exit
+    assert_eq!(prop(&mut pl, bad, &auth).err().unwrap().code(), Some(code::CONFIG), "F without V_exit");
+    let mut bad = params;
+    bad[vp::P_DOORS] = 2_000_000; // a door at or below F + V_min + 5,469
+    assert_eq!(prop(&mut pl, bad, &auth).err().unwrap().code(), Some(code::CONFIG), "door 0.002");
+    let stranger = Keypair::new();
+    pl.svm.airdrop(&stranger.pubkey(), 1_000_000_000).unwrap();
+    assert_eq!(prop(&mut pl, params, &stranger).err().unwrap().code(), Some(code::AUTHORITY), "not the authority");
+    let mut good = params;
+    good[vp::P_F] = 600_000;
+    good[vp::P_VEXIT] = 1_500_000;
+    let sprop = prop(&mut pl, good, &auth).unwrap();
+    measure(&format!("vp_config_propose cu={}", sprop.cu));
+    let apply = |pl: &Pool| vp_ix("vp_config_apply", &pl.payer.pubkey(), vec![AccountMeta::new(pl.config(), false)], &[]);
+    let ix = apply(&pl);
+    pl.refused(&[ix], &[], code::CONFIG_DELAY, "apply before the delay");
+    pl.warp(pl.slot + params[vp::P_DELAY]);
+    let ix = apply(&pl);
+    let sa = pl.must(&[ix], &[], "apply after the delay");
+    measure(&format!("vp_config_apply cu={}", sa.cu));
+
+    // ---- queue full: 1,024 unflushed entries (head patched back) ----
+    let qk = pl.queue;
+    let qd = pl.data(&qk);
+    let head = rd(&qd, vp::Q_HEAD);
+    pl.patch(&qk, |d| {
+        let t = head + 1024;
+        d[vp::Q_TAIL..vp::Q_TAIL + 8].copy_from_slice(&t.to_le_bytes());
+    });
+    let ix = pl.deposit_ix(&alice.pubkey(), 5_000_000, [7, 7, 7, 7]);
+    pl.refused(&[ix], &[&alice], code::QUEUE_FULL, "deposit with a full queue");
+    pl.patch(&qk, |d| d.copy_from_slice(&qd));
+
+    // ---- rollover: tree 0 at 2^22 - 1 positions, tree 1 open: the next deposit closes tree 0 ----
+    let t0 = tree_pda(0, 0);
+    pl.patch(&t0, |d| {
+        let a = (1u64 << 22) - 1;
+        d[vp::T_ASSIGNED..vp::T_ASSIGNED + 8].copy_from_slice(&a.to_le_bytes());
+    });
+    let (_, _, g_after) = pl.deposit(&alice, 5_000_000, [8, 8, 8, 8]).unwrap();
+    assert_eq!(g_after, 1, "the close moved the deposit to tree 1");
+    let t0d = pl.data(&t0);
+    assert_eq!(rd(&t0d, vp::T_CLOSED), 1);
+    // tree 2 not open: closing tree 1 is refused
+    let t1 = tree_pda(0, 1);
+    pl.patch(&t1, |d| {
+        let a = (1u64 << 22) - 1;
+        d[vp::T_ASSIGNED..vp::T_ASSIGNED + 8].copy_from_slice(&a.to_le_bytes());
+    });
+    let ix = pl.deposit_ix(&alice.pubkey(), 5_000_000, [9, 9, 9, 9]);
+    pl.refused(&[ix], &[&alice], code::NEXT_TREE, "tree full, next tree not open");
+    let _ = (out_bob, code::RECIPIENT);
+}
+
+fn fresh_pool() -> Pool {
+    let mut pl = Pool::new();
+    pl.init_era(vp::launch_params());
+    pl.open_tree(0).unwrap();
+    pl.open_tree(1).unwrap();
+    pl
+}
+
+fn depositor(pl: &mut Pool) -> Keypair {
+    let k = Keypair::new();
+    pl.svm.airdrop(&k.pubkey(), 900_000_000_000).unwrap();
+    k
+}
+
+/// Flush cost per aligned batch size (SD 7.2, 6.3 note): transactions and CU.
+#[test]
+fn value_pool_flush_cu_per_batch() {
+    let mut pl = fresh_pool();
+    let al = depositor(&mut pl);
+    let mut n = 0u64;
+    // positions: 1 leaf at 0, 1 at 1, then 2 at 2, 4 at 4, 8 at 8, 16 at 16, 32 at 32
+    for k in [1u64, 1, 2, 4, 8, 16, 32] {
+        for _ in 0..k {
+            n += 1;
+            pl.deposit(&al, 5_000_000, [n, 1, 2, 3]).unwrap();
+        }
+        let payer = pl.payer.pubkey();
+        let before = pl.bal(&payer);
+        let cus = pl.flush_all();
+        let paid = pl.bal(&payer) + 5_000 * cus.len() as u64 - before;
+        measure(&format!(
+            "flush batch of {k}: {} tx, cu {:?}, total {} CU, kappa paid {} lamports (469 x {k}), base fees {} lamports",
+            cus.len(),
+            cus,
+            cus.iter().sum::<u64>(),
+            paid,
+            5_000 * cus.len() as u64
+        ));
+        assert_eq!(paid, 469 * k, "the pot pays kappa per flushed leaf");
+        assert_eq!(pl.monitor(), (0, 0));
+    }
+}
+
+/// The rollover (SD 7.2, 12.4 "Rollover"): close at fewer than two free
+/// positions, checkpoint refused while the closed tree drains, final count
+/// and root, the next checkpoint's row names tree 1.
+#[test]
+fn value_pool_rollover_drain_and_final() {
+    let mut pl = fresh_pool();
+    pl.check_roots = false;
+    let al = depositor(&mut pl);
+    let t0 = tree_pda(0, 0);
+    let near = (1u64 << 22) - 4;
+    pl.patch(&t0, |d| {
+        for o in [vp::T_ASSIGNED, vp::T_LEAVES, vp::T_ROOT_COUNT] {
+            d[o..o + 8].copy_from_slice(&near.to_le_bytes());
+        }
+    });
+    for i in 0..3u64 {
+        let (_, _, g) = pl.deposit(&al, 5_000_000, [i + 1, 0, 0, 0]).unwrap();
+        assert_eq!(g, 0);
+    }
+    // 2^22 - 1 positions used: the next deposit closes tree 0 (one unused position)
+    let (_, _, g) = pl.deposit(&al, 5_000_000, [9, 0, 0, 0]).unwrap();
+    assert_eq!(g, 1);
+    assert_eq!(rd(&pl.data(&t0), vp::T_CLOSED), 1);
+    assert_eq!(rd(&pl.data(&t0), vp::T_FINAL), 0, "not final while its leaves are queued");
+    let ix = pl.checkpoint_ix();
+    pl.refused(&[ix], &[], 9114, "checkpoint while tree 0 drains");
+    pl.flush_all();
+    let t0d = pl.data(&t0);
+    assert_eq!(rd(&t0d, vp::T_FINAL), 1);
+    assert_eq!(rd(&t0d, vp::T_FCOUNT), (1 << 22) - 1);
+    assert_eq!(&t0d[vp::T_FROOT..vp::T_FROOT + 32], &t0d[vp::T_ROOT..vp::T_ROOT + 32]);
+    let (_, row) = pl.checkpoint();
+    let (tree, count, _, _) = pl.row(row);
+    assert_eq!((tree, count), (1, 1), "the row describes tree 1");
+    // tree 2 may be opened now (current + 1), tree 3 not
+    pl.open_tree(2).unwrap();
+    assert_eq!(pl.open_tree(3).err().unwrap().code(), Some(9111));
+    // open_tree with an account of the wrong size: refused
+    let bad = Keypair::new();
+    let p = pl.payer.pubkey();
+    let r = pl.rent(nft::NFT_SIZE - 8);
+    pl.must(&[ix_create(&p, &bad.pubkey(), r, (nft::NFT_SIZE - 8) as u64, &pool_id())], &[&bad], "create");
+    let mut args = 0u64.to_le_bytes().to_vec();
+    args.extend_from_slice(&3u32.to_le_bytes());
+    let rem = vec![
+        AccountMeta::new(pl.config(), false),
+        AccountMeta::new(tree_pda(0, 3), false),
+        AccountMeta::new(bad.pubkey(), false),
+        AccountMeta::new_readonly(system_id(), false),
+    ];
+    pl.refused(&[vp_ix("vp_open_tree", &p, rem, &args)], &[], 9111, "open_tree wrong size");
+    measure("rollover: tree 0 closed at 4,194,303 positions, drained, final; checkpoint refused while draining, accepted after with tree 1");
+}
+
+/// Era isolation (7.3 step 0, 7.5 open_era): era 1 closes era 0 to deposits;
+/// an era-scoped account of era 0 in an era-1 instruction is refused.
+#[test]
+fn value_pool_era_isolation() {
+    let mut pl = fresh_pool();
+    let al = depositor(&mut pl);
+    pl.deposit(&al, 5_000_000, [1, 1, 1, 1]).unwrap();
+    pl.flush_all();
+    let (q0, v0) = (pl.queue, pl.vault());
+    pl.era = 1;
+    pl.nfts.clear();
+    pl.leaves.clear();
+    pl.nfm.clear();
+    pl.init_era(vp::launch_params());
+    pl.open_tree(0).unwrap();
+    pl.open_tree(1).unwrap();
+    pl.era = 0;
+    let q1 = pl.queue;
+    pl.queue = q0;
+    let ix = pl.deposit_ix(&al.pubkey(), 5_000_000, [2, 2, 2, 2]);
+    pl.refused(&[ix], &[&al], 9140, "deposit into the closed era 0");
+    pl.era = 1;
+    pl.queue = q1;
+    pl.deposit(&al, 5_000_000, [3, 3, 3, 3]).unwrap();
+    // era 0's queue, vault or tree state in an era-1 deposit
+    for (pos, acc, what) in [(4usize, q0, "era-0 queue"), (2, v0, "era-0 vault"), (5, tree_pda(0, 0), "era-0 tree state")] {
+        let mut ix = pl.deposit_ix(&al.pubkey(), 5_000_000, [4, 4, 4, 4]);
+        ix.accounts[pos] = AccountMeta::new(acc, false);
+        pl.refused(&[ix], &[&al], 9100, what);
+    }
+    // a flush naming era 1's config with era 0's tree
+    let rem = vec![
+        AccountMeta::new_readonly(pl.config(), false),
+        AccountMeta::new(pl.pot(), false),
+        AccountMeta::new(pl.queue, false),
+        AccountMeta::new(tree_pda(0, 0), false),
+    ];
+    let p = pl.payer.pubkey();
+    pl.refused(&[vp_ix("vp_flush", &p, rem, &[])], &[], 9100, "flush with era 0's tree");
+    pl.flush_all();
+    assert_eq!(pl.monitor(), (0, 0));
+}
+
+/// Leases (6.9, 12.4 "Leases" and the fee-pot surplus): expire_lease before
+/// expiry refused, after it the bond and the stale receipts' rent reach the
+/// pot and its surplus counter, the monitor's pot difference stays 0.
+#[test]
+fn value_pool_expire_lease_surplus() {
+    let mut pl = fresh_pool();
+    let p = pl.payer.insecure_clone();
+    let buf = Keypair::new();
+    let r = pl.rent(BUFFER_BYTES);
+    let lease_rec = Address::find_program_address(&[b"p01v2-lease", buf.pubkey().as_ref()], &verifier_id()).0;
+    let ixs = vec![
+        ix_create(&p.pubkey(), &buf.pubkey(), r, BUFFER_BYTES as u64, &verifier_id()),
+        Instruction {
+            program_id: verifier_id(),
+            accounts: vec![
+                AccountMeta::new(p.pubkey(), true),
+                AccountMeta::new(buf.pubkey(), true),
+                AccountMeta::new(lease_rec, false),
+                AccountMeta::new_readonly(system_id(), false),
+            ],
+            data: disc("init_pool_buffer").to_vec(),
+        },
+    ];
+    pl.must(&ixs, &[&buf], "init pool buffer");
+    let rel = pl.relayer.insecure_clone();
+    let bk = buf.pubkey();
+    let lrc = move |n: u64, fr: u8| Address::find_program_address(&[b"p01v2-lrcpt", bk.as_ref(), &n.to_le_bytes(), &[fr]], &verifier_id()).0;
+    let mut acc = vec![
+        AccountMeta::new(rel.pubkey(), true),
+        AccountMeta::new(buf.pubkey(), false),
+        AccountMeta::new(lease_rec, false),
+        AccountMeta::new_readonly(system_id(), false),
+    ];
+    for fr in 0..NUM_RECEIPTS as u8 {
+        acc.push(AccountMeta::new(lrc(1, fr), false));
+    }
+    let mut data = disc("lease").to_vec();
+    data.extend_from_slice(&10_000_000u64.to_le_bytes());
+    data.extend_from_slice(&150u64.to_le_bytes());
+    pl.must(&[Instruction { program_id: verifier_id(), accounts: acc, data }], &[&rel], "lease");
+    let exp_ix = |pl: &Pool| {
+        let mut rem = vec![
+            AccountMeta::new_readonly(pl.config(), false),
+            AccountMeta::new(pl.pot(), false),
+            AccountMeta::new_readonly(verifier_id(), false),
+            AccountMeta::new_readonly(bk, false),
+            AccountMeta::new(lease_rec, false),
+            AccountMeta::new_readonly(consumer(), false),
+        ];
+        for fr in 0..NUM_RECEIPTS as u8 {
+            rem.push(AccountMeta::new(lrc(1, fr), false));
+        }
+        vp_ix("vp_expire_lease", &pl.payer.pubkey(), rem, &[])
+    };
+    let ix = exp_ix(&pl);
+    assert!(pl.send(&[ix], &[]).is_err(), "expire_lease before expiry");
+    let to = pl.slot + 151;
+    pl.warp(to);
+    let pot = pl.pot();
+    let pot_before = pl.bal(&pot);
+    let ix = exp_ix(&pl);
+    let s = pl.must(&[ix], &[], "expire_lease after expiry");
+    let moved = pl.bal(&pot) - pot_before;
+    let surplus = rd(&pl.data(&pot), vp::POT_SURPLUS);
+    measure(&format!("vp_expire_lease cu={} moved {moved} lamports to the pot (bond 10,000,000 + 11 receipts' rent), surplus {surplus}", s.cu));
+    assert_eq!(surplus, moved);
+    assert!(moved > 10_000_000);
+    assert_eq!(pl.monitor(), (0, 0), "monitor after expire_lease");
+}
+
+/// SD 12.4 nullifier tree (ix): an empty slot opened as the low leaf (index at
+/// next_index, the (0, 0, 0) preimage, whose gap holds every value) is refused by
+/// rule 3 (EmptySlot), so a landed nullifier cannot be inserted twice through it.
+#[test]
+fn value_pool_nf_empty_slot_low_leaf() {
+    let mut pl = fresh_pool();
+    let p = vp::launch_params();
+    let al = depositor(&mut pl);
+    let (sk, _) = vjs::key("wp8-empty");
+    let mut n = deposit_note("wp8-empty-1sol", &sk, DOOR_1SOL, 0);
+    let (_, q, _) = pl.deposit(&al, DOOR_1SOL, x_of(&n, &sk)).unwrap();
+    n.idx = q as u32;
+    pl.flush_all();
+    pl.warp(pl.slot + 1);
+    let (_, row0) = pl.checkpoint();
+    pl.warp(pl.row(row0).2 + 5);
+    let v = DOOR_1SOL - p[vp::P_F];
+    let w = Witness { sk, inputs: [n, vjs::dummy_input("wp8-empty-d")], outputs: [vjs::output("e0", v - 300_000_000, 0), vjs::output("e1", 300_000_000, 0)], delta: 0 };
+    let fl = pl.prove("empty-slot", w, row0, 0, Address::default());
+    pl.land(&fl, "honest vjs");
+    // replay through a forged empty slot: both witnesses at index next_index
+    let m = &pl.nfm[0];
+    let next = 3u64;
+    assert_eq!(rd(&pl.data(&pl.nfts[0]), nft::N_NEXT), next);
+    let forged = nft::Witness { index: next, value: [0u8; 32], next_index: 0, next_value: [0u8; 32], sibs: m.root_and_sibs(next).1 };
+    let z = nft::zeros();
+    let mut b = vec![];
+    for x in &fl.pi {
+        b.extend_from_slice(&x.to_le_bytes());
+    }
+    b.extend_from_slice(&fl.row.to_le_bytes());
+    b.extend_from_slice(&m.root());
+    b.extend_from_slice(&nft::encode_witness(&forged, &z));
+    b.extend_from_slice(&nft::encode_witness(&forged, &z));
+    let rel = pl.relayer.insecure_clone();
+    let st = stage_pda(&rel.pubkey());
+    for (k, chunk) in b.chunks(800).enumerate() {
+        let mut args = ((k * 800) as u32).to_le_bytes().to_vec();
+        args.extend_from_slice(&(chunk.len() as u32).to_le_bytes());
+        args.extend_from_slice(chunk);
+        let rem = vec![AccountMeta::new(st, false), AccountMeta::new_readonly(system_id(), false)];
+        let ix = vp_ix("vp_stage_write", &rel.pubkey(), rem, &args);
+        pl.must(&[ix], &[&rel], "stage_write forged");
+    }
+    let buf = pl.upload(&fl, None);
+    let ix = pl.vjs_ix(&rel.pubkey(), 0, &Address::default(), &buf, &rel.pubkey());
+    let e = pl.send_raw(&[ix_cu(CU_LIMIT), ix], &[&rel], &rel).err().expect("forged empty slot refused");
+    assert_eq!(e.code(), Some(9124), "rule 3 (EmptySlot)");
+    // rule 1: the sentinel's pre-insert content (0, 0, 0) over the current root's path: not a member
+    let m = &pl.nfm[0];
+    let stale = nft::Witness { index: 0, value: [0u8; 32], next_index: 0, next_value: [0u8; 32], sibs: m.root_and_sibs(0).1 };
+    let mut b2 = b[..320 + 8].to_vec();
+    b2.extend_from_slice(&m.root());
+    b2.extend_from_slice(&nft::encode_witness(&stale, &z));
+    b2.extend_from_slice(&nft::encode_witness(&stale, &z));
+    for (k, chunk) in b2.chunks(800).enumerate() {
+        let mut args = ((k * 800) as u32).to_le_bytes().to_vec();
+        args.extend_from_slice(&(chunk.len() as u32).to_le_bytes());
+        args.extend_from_slice(chunk);
+        let rem = vec![AccountMeta::new(st, false), AccountMeta::new_readonly(system_id(), false)];
+        let ix = vp_ix("vp_stage_write", &rel.pubkey(), rem, &args);
+        pl.must(&[ix], &[&rel], "stage_write stale");
+    }
+    let buf = pl.upload(&fl, None);
+    let ix = pl.vjs_ix(&rel.pubkey(), 0, &Address::default(), &buf, &rel.pubkey());
+    let e = pl.send_raw(&[ix_cu(CU_LIMIT), ix], &[&rel], &rel).err().expect("stale low leaf refused");
+    assert_eq!(e.code(), Some(9125), "rule 1 (NotMember)");
+    assert_eq!(pl.monitor(), (0, 0));
+}
+
+// ---- monthly envelopes (SUBS 4.7, 12.4) with real proofs ----
+
+/// The envelope `env` created as `out` at position idx with rho = the creating
+/// slot's nullifier, spent by branch rb (0 take-back, 1 draw).
+fn env_in(env: &vjs::Envelope, out: &Output, nf: &[u64], idx: u32, rb: u64) -> Input {
+    let mut i = env.input("wp8-env", out.v, idx, rb);
+    i.psi = out.psi;
+    i.r = out.r;
+    i.s = out.r;
+    i.rho = d4_of_bytes(&P2Digest::from_limbs(nf.try_into().unwrap()).unwrap().to_bytes());
+    i
+}
+
+impl Pool {
+    /// Whether the witness is in R_VJS against row `row` (a proof can be produced).
+    fn producible(&self, w: Witness, row: u64) -> bool {
+        self.producible_with(w, row, 0, &|_| {})
+    }
+    fn producible_with(&self, mut w: Witness, row: u64, v_out: u64, edit: &dyn Fn(&mut Public)) -> bool {
+        let (rt, count, slot, _) = self.row(row);
+        let leaves = &self.leaves[rt as usize][..count as usize];
+        let (_, sibs) = vjs::tree(&leaves.iter().enumerate().map(|(i, l)| (i as u32, *l)).collect::<Vec<_>>());
+        for inp in w.inputs.iter_mut() {
+            if !inp.is_dummy() {
+                inp.siblings = sibs[inp.idx as usize];
+            }
+        }
+        let recs = records("producible");
+        let mut base = launch_public(rt, self.era, slot, count, v_out);
+        base.ext = vp::ix::ext_limbs(&self.config().to_bytes(), &[0u8; 32], &recs[..1344], &recs[1344..], self.era, rt).map(f);
+        edit(&mut base);
+        native::check(&w, &native::derive_public(&w, &base)).is_ok()
+    }
+    fn land(&mut self, fl: &Flow, what: &str) -> Sent {
+        let buf = self.upload(fl, None);
+        let none = Address::default();
+        self.submit(fl, &buf, &fl.pi.clone(), &none).unwrap_or_else(|e| panic!("{what}: {:?} {:#?}", e.err, &e.logs[e.logs.len().saturating_sub(12)..]))
+    }
+    fn land_err(&mut self, fl: &Flow) -> Option<u32> {
+        let buf = self.upload(fl, None);
+        let none = Address::default();
+        self.submit(fl, &buf, &fl.pi.clone(), &none).err().expect("refused").code()
+    }
+}
+
+/// SUBS 12.4 monthly envelopes in litesvm with real proofs: an early draw cannot
+/// be produced; the draw of two subscribers' envelopes in one VJS at the earliest
+/// allowed epoch lands inside [t_lo, t_hi] with one output of 2P - F; the same
+/// statement after t_hi is refused (window); an overdraw cannot be produced; a
+/// second draw of a drawn envelope and a draw after a take-back are refused by
+/// the nullifier tree; the take-back lands; the floors hold throughout (M11).
+#[test]
+fn value_pool_envelope_draws() {
+    let mut pl = fresh_pool();
+    let p = vp::launch_params();
+    let (f_, w_) = (p[vp::P_F], p[vp::P_W]);
+    const P: u64 = 50_000_000;
+    let s1 = depositor(&mut pl);
+    let s2 = depositor(&mut pl);
+    // the subscribers' 1 SOL notes
+    let k1 = vjs::envelope("wp8-a", 0).sk_s;
+    let k2 = vjs::envelope("wp8-c", 0).sk_s;
+    let mut n1 = deposit_note("wp8-sub1", &k1, DOOR_1SOL, 0);
+    let mut n2 = deposit_note("wp8-sub2", &k2, DOOR_1SOL, 1);
+    let (_, q1, _) = pl.deposit(&s1, DOOR_1SOL, x_of(&n1, &k1)).unwrap();
+    let (_, q2, _) = pl.deposit(&s2, DOOR_1SOL, x_of(&n2, &k2)).unwrap();
+    n1.idx = q1 as u32;
+    n2.idx = q2 as u32;
+    pl.flush_all();
+    pl.warp(pl.slot + 1);
+    let (_, row0) = pl.checkpoint();
+    let s0 = pl.row(row0).2;
+    // envelope A (sub 1, due at row 2), B (sub 1, due after row 1's window), C (sub 2, merchant of A, due at row 2)
+    let t_a = s0 + 1520;
+    let t_b = s0 + 760 + w_ + 1;
+    let ea = vjs::envelope("wp8-a", t_a);
+    let eb = vjs::envelope("wp8-a", t_b);
+    let mut ec = vjs::envelope("wp8-c", t_a);
+    ec.sk_d = ea.sk_d;
+    ec.d_m = ea.d_m;
+    ec.beta_m = ea.beta_m;
+    ec.o_m = ea.o_m;
+    let mut oa = vjs::output("wp8-env-a", P, 2);
+    oa.o = ea.owner();
+    let vb = DOOR_1SOL - P - f_;
+    let mut ob = vjs::output("wp8-env-b", vb, 2);
+    ob.o = eb.owner();
+    let mut oc = vjs::output("wp8-env-c", P, 2);
+    oc.o = ec.owner();
+    let w = Witness { sk: k1, inputs: [n1, vjs::dummy_input("wp8-ed1")], outputs: [oa, ob], delta: 0 };
+    pl.warp(s0 + 10);
+    let cr1 = pl.prove("env-create-1", w, row0, 0, Address::default());
+    let sc = pl.land(&cr1, "creation 1");
+    measure(&format!("vp_vjs envelope creation cu={} size={}", sc.cu, sc.size));
+    let w = Witness { sk: k2, inputs: [n2, vjs::dummy_input("wp8-ed2")], outputs: [oc, vjs::output("wp8-c-chg", vb, 0)], delta: 0 };
+    let cr2 = pl.prove("env-create-2", w, row0, 0, Address::default());
+    pl.land(&cr2, "creation 2");
+    assert_eq!(pl.monitor(), (0, 0), "monitor after creations");
+    // positions: deposits 0, 1; creation 1 outputs 2, 3; creation 2 outputs 4, 5
+    let ia = env_in(&ea, &oa, &cr1.pi[4..8], 2, 1);
+    let ib0 = env_in(&eb, &ob, &cr1.pi[8..12], 3, 0);
+    let ib1 = env_in(&eb, &ob, &cr1.pi[8..12], 3, 1);
+    let ic = env_in(&ec, &oc, &cr2.pi[4..8], 4, 1);
+    pl.flush_all();
+    let r1 = s0 + 760;
+    pl.warp(r1);
+    let (_, row1) = pl.checkpoint();
+    pl.warp(r1 + 5);
+    // early: a draw of A at row 1 (t_lo = t_due - 760) cannot be produced
+    let draw_ac = |tag: &str, out: u64| Witness {
+        sk: ea.sk_d,
+        inputs: [ia, ic],
+        outputs: [vjs::output(&format!("{tag}-svc"), out, 0), vjs::output(&format!("{tag}-z"), 2 * P - f_ - out, 0)],
+        delta: 0,
+    };
+    assert!(!pl.producible(draw_ac("early", 2 * P - f_), row1), "early draw producible");
+    // the take-back of B at row 1 (t_hi = t_due - 1) lands
+    let wtb = Witness { sk: eb.sk_s, inputs: [ib0, vjs::dummy_input("wp8-tbd")], outputs: [vjs::output("wp8-tb", vb - f_, 0), vjs::output("wp8-tbz", 0, 0)], delta: 0 };
+    let tb = pl.prove("env-takeback-b", wtb, row1, 0, Address::default());
+    let st = pl.land(&tb, "take-back B");
+    measure(&format!("vp_vjs envelope take-back cu={}", st.cu));
+    // the earliest allowed epoch: row 2 with t_lo = t_due
+    pl.flush_all();
+    let r2 = r1 + 760;
+    pl.warp(r2);
+    let (_, row2) = pl.checkpoint();
+    assert_eq!(pl.row(row2).2, t_a);
+    // overdraw: 2P - F + 1 cannot be produced
+    let mut over = draw_ac("over", 2 * P - f_);
+    over.outputs[0].v += 1;
+    assert!(!pl.producible(over, row2), "overdraw producible");
+    let late = pl.prove("env-draw-late", draw_ac("late", 2 * P - f_ - 3_000_000), row2, 0, Address::default());
+    let ok = pl.prove("env-draw-ac", draw_ac("ac", 2 * P - f_), row2, 0, Address::default());
+    pl.warp(r2 + 5);
+    let sd = pl.land(&ok, "draw of A and C");
+    measure(&format!("vp_vjs envelope draw of two envelopes, one output 2P - F = {} cu={}", 2 * P - f_, sd.cu));
+    assert_eq!(pl.monitor(), (0, 0), "monitor after the draw");
+    pl.warp(r2 + w_ + 1);
+    assert_eq!(pl.land_err(&late), Some(code::WINDOW), "draw after t_hi");
+    // a second draw of A (later epoch) and a draw of B after its take-back: nullifier
+    pl.flush_all();
+    let r3 = r2 + w_ + 2;
+    pl.warp(r3);
+    let (_, row3) = pl.checkpoint();
+    pl.warp(r3 + 5);
+    let w2 = Witness { sk: ea.sk_d, inputs: [ia, vjs::dummy_input("wp8-dd")], outputs: [vjs::output("dd", P - f_, 0), vjs::output("ddz", 0, 0)], delta: 0 };
+    let dd = pl.prove("env-double-draw", w2, row3, 0, Address::default());
+    assert_eq!(dd.nfs[0], ok.nfs[0], "same envelope nullifier");
+    assert_eq!(pl.land_err(&dd), Some(code::NOT_IN_GAP), "double draw");
+    assert!(pl.row(row3).2 >= t_b);
+    let wb = Witness { sk: eb.sk_d, inputs: [ib1, vjs::dummy_input("wp8-db")], outputs: [vjs::output("db", vb - f_, 0), vjs::output("dbz", 0, 0)], delta: 0 };
+    let db = pl.prove("env-draw-after-takeback", wb, row3, 0, Address::default());
+    assert_eq!(db.nfs[0], tb.nfs[0], "draw and take-back share the nullifier");
+    assert_eq!(pl.land_err(&db), Some(code::NOT_IN_GAP), "draw after take-back");
+    pl.flush_all();
+    assert_eq!(pl.monitor(), (0, 0), "monitor at the end");
+}
+
+// =====================================================================================
+// migrate_v1 and sweep_migrate (SD 7.4, 12.4 Migration; v1 stays alive, both an option).
+// The v1 C7 buffers are planted as the v1 suites do (eras_and_depth.rs): on a cluster
+// only the v1 verifier can write them.
+// =====================================================================================
+
+use anchor_lang::{AnchorDeserialize, AnchorSerialize, Discriminator};
+use zk_shielded::errors::ZkShieldedError;
+use zk_shielded::state::spend_root::resolve_pool_root;
+use zk_shielded::state::{DenominatedPoolV3, MerkleTreeStateV3, NullifierRecord};
+
+const V1_VERIFIER: &str = "DGY37k3Jt7cbrfNa9rxyLZVcFB7S7A2NqtVpkh9fWQvs";
+const PROOF_BUF_DISC: [u8; 8] = [71, 133, 225, 94, 9, 130, 40, 161];
+const P_GL: u64 = 0xFFFF_FFFF_0000_0001;
+const TVL_CAP: u32 = 9108;
+const MIG_RECIPIENT: u32 = 9142;
+const MIG_POOL: u32 = 9143;
+const SWEEP_LOW: u32 = 9144;
+const MIG_CAP: u32 = 9145;
+
+fn zk_err(e: ZkShieldedError) -> u32 {
+    6000 + e as u32
+}
+fn apk(a: &Address) -> anchor_lang::prelude::Pubkey {
+    anchor_lang::prelude::Pubkey::from(a.to_bytes())
+}
+fn nf32(n: u64) -> [u8; 32] {
+    let mut b = [0u8; 32];
+    b[..8].copy_from_slice(&n.to_le_bytes());
+    b
+}
+fn mig_pda(era: u64, x: &[u64; 4]) -> Address {
+    let mut xb = [0u8; 32];
+    for i in 0..4 {
+        xb[8 * i..8 * i + 8].copy_from_slice(&x[i].to_le_bytes());
+    }
+    pda(&[b"P01/v2/migrate", &era.to_le_bytes(), &xb])
+}
+fn era_args(era: u64, x: [u64; 4]) -> Vec<u8> {
+    let mut a = era.to_le_bytes().to_vec();
+    for l in x {
+        a.extend_from_slice(&l.to_le_bytes());
+    }
+    a
+}
+
+struct V1 {
+    pool: Address,
+    tree: Address,
+    denom: u64,
+}
+#[derive(Clone)]
+struct V1Note {
+    nf: u64,
+    sub: u64,
+    sibs: Vec<u64>,
+    dirs: Vec<u8>,
+    root: [u8; 32],
+}
+
+impl Pool {
+    /// The REAL init_denominated_pool_v3, era 0.
+    fn v1_pool(&mut self, mint: Address, denom: u64) -> V1 {
+        let (p, _) = DenominatedPoolV3::pool_pda(&apk(&mint), denom, 0, &apk(&pool_id()));
+        let pool = Address::from(p.to_bytes());
+        let tree = Address::find_program_address(&[MerkleTreeStateV3::SEED_PREFIX, pool.as_ref()], &pool_id()).0;
+        let mut data = disc("init_denominated_pool_v3").to_vec();
+        data.extend_from_slice(&[0u8; 32]);
+        data.extend_from_slice(mint.as_ref());
+        data.extend_from_slice(&denom.to_le_bytes());
+        data.extend_from_slice(&1u64.to_le_bytes());
+        let rent_sysvar = Address::from_str("SysvarRent111111111111111111111111111111111").unwrap();
+        let accounts = vec![
+            AccountMeta::new(self.payer.pubkey(), true),
+            AccountMeta::new(pool, false),
+            AccountMeta::new(tree, false),
+            AccountMeta::new_readonly(system_id(), false),
+            AccountMeta::new_readonly(rent_sysvar, false),
+        ];
+        self.must(&[Instruction { program_id: pool_id(), accounts, data }], &[], "init_denominated_pool_v3");
+        V1 { pool, tree, denom }
+    }
+    fn v1_state(&self, v: &V1) -> DenominatedPoolV3 {
+        let d = self.data(&v.pool);
+        let mut sl: &[u8] = &d[8..];
+        DenominatedPoolV3::deserialize(&mut sl).unwrap()
+    }
+    /// A v1 note in `v`: its 11-level subtree root walked to a root the pool
+    /// publishes, the pool's balance and counters as a v1 shield leaves them.
+    fn v1_note(&mut self, v: &V1, nf: u64) -> V1Note {
+        let mut st = self.v1_state(v);
+        let levels = (st.tree_depth - 11) as usize;
+        let sub = 1_000_000 + nf;
+        let sibs: Vec<u64> = (0..levels as u64).map(|i| 7_000 + 31 * i + nf).collect();
+        let dirs: Vec<u8> = (0..levels).map(|i| (i % 2) as u8).collect();
+        let r = resolve_pool_root(sub, &sibs, &dirs, st.tree_depth).unwrap();
+        let mut root = [0u8; 32];
+        root[..8].copy_from_slice(&r.to_le_bytes());
+        st.update_root(root);
+        st.total_shielded += v.denom;
+        st.note_count += 1;
+        let mut acc: Account = self.svm.get_account(&v.pool).unwrap();
+        let len = acc.data.len();
+        let mut d = DenominatedPoolV3::DISCRIMINATOR.to_vec();
+        st.serialize(&mut d).unwrap();
+        d.resize(len, 0);
+        acc.data = d;
+        acc.lamports += v.denom;
+        self.svm.set_account(v.pool, acc).unwrap();
+        V1Note { nf, sub, sibs, dirs, root }
+    }
+    /// A verified C7 buffer (phase 1 and 2) over (nf, subtree root, sha256(payee)).
+    fn c7_buffer(&mut self, authority: &Address, nf: u64, sub: u64, payee: &Address) -> Address {
+        let mut pb = [0u8; 48];
+        pb[..8].copy_from_slice(&nf.to_le_bytes());
+        pb[8..16].copy_from_slice(&sub.to_le_bytes());
+        pb[16..48].copy_from_slice(&sha(payee.as_ref()));
+        let mut d = vec![0u8; 83];
+        d[..8].copy_from_slice(&PROOF_BUF_DISC);
+        d[8..40].copy_from_slice(authority.as_ref());
+        d[40] = 7;
+        d[49] = 1;
+        d[50..82].copy_from_slice(&sha(&pb));
+        d[82] = 1;
+        let buf = Address::new_unique();
+        let acc = Account { lamports: self.rent(83), data: d, owner: Address::from_str(V1_VERIFIER).unwrap(), executable: false, rent_epoch: 0 };
+        self.svm.set_account(buf, acc).unwrap();
+        buf
+    }
+    /// The v1 unshield v4 accounts and arguments (vp_migrate_v1 shares them).
+    #[allow(clippy::too_many_arguments)]
+    fn v1_ix(&self, name: &str, payer: &Address, v: &V1, n: &V1Note, nf: [u8; 32], buf: &Address, to: &Address, extra: &[u8], rem: Vec<AccountMeta>) -> Instruction {
+        let nrec = Address::find_program_address(&[NullifierRecord::SEED_PREFIX, v.pool.as_ref(), nf.as_ref()], &pool_id()).0;
+        let escrow = Address::find_program_address(&[b"fee_escrow", v.pool.as_ref()], &pool_id()).0;
+        let mut data = disc(name).to_vec();
+        data.extend_from_slice(&nf);
+        data.extend_from_slice(&n.root);
+        data.extend_from_slice(&n.sub.to_le_bytes());
+        data.extend_from_slice(&(n.sibs.len() as u32).to_le_bytes());
+        for s in &n.sibs {
+            data.extend_from_slice(&s.to_le_bytes());
+        }
+        data.extend_from_slice(&(n.dirs.len() as u32).to_le_bytes());
+        data.extend_from_slice(&n.dirs);
+        data.extend_from_slice(to.as_ref());
+        data.extend_from_slice(extra);
+        let mut accounts = vec![
+            AccountMeta::new(*payer, true),
+            AccountMeta::new(v.pool, false),
+            AccountMeta::new_readonly(v.tree, false),
+            AccountMeta::new(nrec, false),
+            AccountMeta::new_readonly(*buf, false),
+            AccountMeta::new_readonly(system_id(), false),
+            AccountMeta::new_readonly(pool_id(), false),
+            AccountMeta::new_readonly(pool_id(), false),
+            AccountMeta::new_readonly(pool_id(), false),
+            AccountMeta::new(escrow, false),
+            AccountMeta::new(*to, false),
+        ];
+        accounts.extend(rem);
+        Instruction { program_id: pool_id(), accounts, data }
+    }
+    fn unshield_ix(&self, payer: &Address, v: &V1, n: &V1Note, buf: &Address, to: &Address) -> Instruction {
+        self.v1_ix("unshield_denominated_stark_v4", payer, v, n, nf32(n.nf), buf, to, &[], vec![])
+    }
+    #[allow(clippy::too_many_arguments)]
+    fn migrate_ix(&self, payer: &Address, v: &V1, n: &V1Note, nf: [u8; 32], buf: &Address, to: &Address, era: u64, x: [u64; 4]) -> Instruction {
+        let g = self.cur_tree();
+        let rem = vec![
+            AccountMeta::new(self.config(), false),
+            AccountMeta::new(self.vault(), false),
+            AccountMeta::new(self.pot(), false),
+            AccountMeta::new(self.queue, false),
+            AccountMeta::new(tree_pda(self.era, g), false),
+            AccountMeta::new(tree_pda(self.era, g + 1), false),
+            AccountMeta::new_readonly(sysvar_ixs(), false),
+        ];
+        self.v1_ix("vp_migrate_v1", payer, v, n, nf, buf, to, &era_args(era, x), rem)
+    }
+    fn sweep_ix(&self, who: &Address, era: u64, x: [u64; 4]) -> Instruction {
+        let g = self.cur_tree();
+        let rem = vec![
+            AccountMeta::new(self.config(), false),
+            AccountMeta::new(self.vault(), false),
+            AccountMeta::new(self.pot(), false),
+            AccountMeta::new(self.queue, false),
+            AccountMeta::new(tree_pda(self.era, g), false),
+            AccountMeta::new(tree_pda(self.era, g + 1), false),
+            AccountMeta::new(mig_pda(era, &x), false),
+            AccountMeta::new_readonly(sysvar_ixs(), false),
+            AccountMeta::new_readonly(system_id(), false),
+        ];
+        vp_ix("vp_sweep_migrate", who, rem, &era_args(era, x))
+    }
+    /// The leaf the last instruction queued: checked against S_262(v, a, 1, seq, X)
+    /// and recorded in the host model.
+    fn take_mig_leaf(&mut self, seq: u64, v: u64, x: [u64; 4]) {
+        let q = self.data(&self.queue);
+        assert_eq!(rd(&q, vp::Q_TAIL), seq + 1, "one leaf queued");
+        let o = vp::Q_ENTRIES + vp::Q_ENTRY * (seq % vp::Q_CAP) as usize;
+        let a = vp::launch_params()[vp::P_ASSET];
+        let m = [v, a, 1, seq, 0, 0, 0, x[0], x[1], x[2], x[3], 0, 0, 0, 0, 0, 0, 0, 0];
+        let want = p01_poseidon2::hash::hash_elements(p01_poseidon2::hash::Domain::sponge(262).unwrap(), &m).unwrap().to_bytes();
+        assert_eq!(&q[o..o + 32], &want[..], "the leaf is S_262(v, a, 1, seq, X) at v = {v}");
+        let g = self.cur_tree();
+        self.leaves[g as usize].push(d4_of_bytes(&want));
+    }
+    fn tin(&self) -> u128 {
+        rd128(&self.data(&self.config()), vp::C_TOTAL_IN)
+    }
+    fn qtail(&self) -> u64 {
+        rd(&self.data(&self.queue), vp::Q_TAIL)
+    }
+}
+
+/// SD 12.4 Migration, with v1 alive: every refusal of the list, the honest
+/// 1 SOL migration, the re-uploaded proof swept from the PDA, the sweep rules,
+/// and a PDA of an earlier era swept into the current one.
+#[test]
+fn value_pool_migrate_v1_and_sweep() {
+    let mut pl = fresh_pool();
+    let sol = Address::from([0u8; 32]);
+    let v1 = pl.v1_pool(sol, 1_000_000_000);
+    let v05 = pl.v1_pool(sol, 500_000_000);
+    let spl = pl.v1_pool(Address::new_unique(), 1_000_000_000);
+    let mg = depositor(&mut pl);
+    let other = depositor(&mut pl);
+    let era = pl.era;
+    let x = [11, 12, 13, 14];
+    let to = mig_pda(era, &x);
+
+    let a = pl.v1_note(&v1, 5_001);
+    // a C7 proof bound to another payee
+    let b = pl.c7_buffer(&mg.pubkey(), a.nf, a.sub, &other.pubkey());
+    let ix = pl.migrate_ix(&mg.pubkey(), &v1, &a, nf32(a.nf), &b, &to, era, x);
+    pl.refused(&[ix], &[&mg], zk_err(ZkShieldedError::InvalidProof), "migrate_v1 bound to another payee");
+    // the proof of PDA(era, X) replayed with a swapped X
+    let b = pl.c7_buffer(&mg.pubkey(), a.nf, a.sub, &to);
+    let ix = pl.migrate_ix(&mg.pubkey(), &v1, &a, nf32(a.nf), &b, &to, era, [21, 22, 23, 24]);
+    pl.refused(&[ix], &[&mg], MIG_RECIPIENT, "migrate_v1 with a swapped X");
+    // the PDA of a swapped X named as recipient: the proof does not bind it
+    let to2 = mig_pda(era, &[21, 22, 23, 24]);
+    let ix = pl.migrate_ix(&mg.pubkey(), &v1, &a, nf32(a.nf), &b, &to2, era, [21, 22, 23, 24]);
+    pl.refused(&[ix], &[&mg], zk_err(ZkShieldedError::InvalidProof), "migrate_v1 recipient re-pointed");
+    // canonicalisation: upper 24 bytes not zero; the second encoding n + p
+    let mut hi = nf32(a.nf);
+    hi[9] = 1;
+    let ix = pl.migrate_ix(&mg.pubkey(), &v1, &a, hi, &b, &to, era, x);
+    pl.refused(&[ix], &[&mg], zk_err(ZkShieldedError::InvalidProof), "nullifier upper bytes");
+    let bp = pl.c7_buffer(&mg.pubkey(), a.nf + P_GL, a.sub, &to);
+    let ix = pl.migrate_ix(&mg.pubkey(), &v1, &a, nf32(a.nf + P_GL), &bp, &to, era, x);
+    pl.refused(&[ix], &[&mg], zk_err(ZkShieldedError::SpendNonCanonicalFelt), "nullifier n + p");
+    // an invented leaf: eleven attacker-built levels, a root the pool never published
+    let mut fake = a.clone();
+    fake.sub = 424_242;
+    let fr = resolve_pool_root(fake.sub, &fake.sibs, &fake.dirs, pl.v1_state(&v1).tree_depth).unwrap();
+    fake.root = nf32(fr);
+    let bf = pl.c7_buffer(&mg.pubkey(), 777_001, fake.sub, &to);
+    let ix = pl.migrate_ix(&mg.pubkey(), &v1, &fake, nf32(777_001), &bf, &to, era, x);
+    pl.refused(&[ix], &[&mg], zk_err(ZkShieldedError::InvalidMerkleRoot), "invented leaf");
+    // a native pool outside {0.1, 1, 10} SOL (0.5 SOL) and an SPL-token pool (the
+    // 0.1, 1 and 10 SOL pools: value_pool_v1_pool_* below, founder 2026-10-04 point 4)
+    let n05 = pl.v1_note(&v05, 5_002);
+    let b05 = pl.c7_buffer(&mg.pubkey(), n05.nf, n05.sub, &to);
+    let ix = pl.migrate_ix(&mg.pubkey(), &v05, &n05, nf32(n05.nf), &b05, &to, era, x);
+    pl.refused(&[ix], &[&mg], MIG_POOL, "migrate_v1 from a 0.5 SOL pool");
+    // a migrate_v1 naming another era than the current one (its PDA, its proof)
+    let to_e1 = mig_pda(1, &x);
+    let b_e1 = pl.c7_buffer(&mg.pubkey(), a.nf, a.sub, &to_e1);
+    let ix = pl.migrate_ix(&mg.pubkey(), &v1, &a, nf32(a.nf), &b_e1, &to_e1, 1, x);
+    pl.refused(&[ix], &[&mg], MIG_RECIPIENT, "migrate_v1 naming era 1 while era 0 is current");
+    let nspl = pl.v1_note(&spl, 5_003);
+    let bspl = pl.c7_buffer(&mg.pubkey(), nspl.nf, nspl.sub, &to);
+    let ix = pl.migrate_ix(&mg.pubkey(), &spl, &nspl, nf32(nspl.nf), &bspl, &to, era, x);
+    pl.refused(&[ix], &[&mg], MIG_POOL, "migrate_v1 from an SPL-token pool");
+    // paused, then the stage TVL cap
+    let cfg = pl.config();
+    let pause = |pre: [u8; 32], who: &Address| vp_ix("vp_pause", who, vec![AccountMeta::new(cfg, false)], &pre);
+    let (p1, p2) = (pl.pause_chain[1], pl.pause_chain[2]);
+    pl.must(&[pause(p1, &mg.pubkey())], &[&mg], "pause");
+    let ix = pl.migrate_ix(&mg.pubkey(), &v1, &a, nf32(a.nf), &b, &to, era, x);
+    pl.refused(&[ix], &[&mg], code::PAUSED, "migrate_v1 while paused");
+    pl.svm.airdrop(&mig_pda(era, &[1, 1, 1, 1]), 995_000_000).unwrap();
+    let ix = pl.sweep_ix(&other.pubkey(), era, [1, 1, 1, 1]);
+    pl.refused(&[ix], &[&other], code::PAUSED, "sweep while paused");
+    pl.must(&[pause(p2, &mg.pubkey())], &[&mg], "resume");
+    let tvl_off = vp::C_P + 8 * vp::P_TVL;
+    let cap = rd(&pl.data(&cfg), tvl_off);
+    let room = (pl.tin() - rd128(&pl.data(&cfg), vp::C_TOTAL_OUT)) as u64 + 999_999_999;
+    pl.patch(&cfg, |d| d[tvl_off..tvl_off + 8].copy_from_slice(&room.to_le_bytes()));
+    let ix = pl.migrate_ix(&mg.pubkey(), &v1, &a, nf32(a.nf), &b, &to, era, x);
+    pl.refused(&[ix], &[&mg], TVL_CAP, "migrate_v1 above the TVL cap");
+    let room2 = room - 999_999_999 + 994_999_999;
+    pl.patch(&cfg, |d| d[tvl_off..tvl_off + 8].copy_from_slice(&room2.to_le_bytes()));
+    let ix = pl.sweep_ix(&other.pubkey(), era, [1, 1, 1, 1]);
+    pl.refused(&[ix], &[&other], TVL_CAP, "sweep above the TVL cap");
+    pl.patch(&cfg, |d| d[tvl_off..tvl_off + 8].copy_from_slice(&cap.to_le_bytes()));
+
+    // the honest migration: exactly 1 SOL from the v1 pool to the vault, total_in and the leaf
+    let (pool_l, vault_l, tin, seq) = (pl.bal(&v1.pool), pl.bal(&pl.vault()), pl.tin(), pl.qtail());
+    let st0 = pl.v1_state(&v1);
+    let ix = pl.migrate_ix(&mg.pubkey(), &v1, &a, nf32(a.nf), &b, &to, era, x);
+    let s = pl.must(&[ix], &[&mg], "migrate_v1");
+    measure(&format!("vp_migrate_v1 cu={} size={} accounts={}", s.cu, s.size, s.accounts));
+    let st1 = pl.v1_state(&v1);
+    assert_eq!(pool_l - pl.bal(&v1.pool), 1_000_000_000, "v1 pool lamports fall by exactly 1 SOL");
+    assert_eq!(pl.bal(&pl.vault()) - vault_l, 1_000_000_000, "vault grows by exactly 1 SOL");
+    assert_eq!(pl.tin() - tin, 1_000_000_000, "total_in grows by exactly 1 SOL");
+    assert_eq!((st0.total_shielded - st1.total_shielded, st0.note_count - st1.note_count), (1_000_000_000, 1));
+    assert_eq!(pl.bal(&to), 0, "nothing paid to the migration PDA");
+    pl.take_mig_leaf(seq, 1_000_000_000, x);
+    // the per-epoch migration cap: 1.5 SOL; 1 SOL migrated this epoch, a second 1 SOL refused
+    let mig_off = vp::C_P + 8 * vp::P_MIGCAP;
+    let mcap = rd(&pl.data(&cfg), mig_off);
+    pl.patch(&cfg, |d| d[mig_off..mig_off + 8].copy_from_slice(&1_500_000_000u64.to_le_bytes()));
+    let n6 = pl.v1_note(&v1, 5_006);
+    let x6 = [61, 62, 63, 64];
+    let to6 = mig_pda(era, &x6);
+    let b6 = pl.c7_buffer(&mg.pubkey(), n6.nf, n6.sub, &to6);
+    let ix = pl.migrate_ix(&mg.pubkey(), &v1, &n6, nf32(n6.nf), &b6, &to6, era, x6);
+    pl.refused(&[ix], &[&mg], MIG_CAP, "migrate_v1 past the epoch's migration cap");
+    pl.patch(&cfg, |d| d[mig_off..mig_off + 8].copy_from_slice(&mcap.to_le_bytes()));
+    let seq6 = pl.qtail();
+    let ix = pl.migrate_ix(&mg.pubkey(), &v1, &n6, nf32(n6.nf), &b6, &to6, era, x6);
+    pl.must(&[ix], &[&mg], "the same migrate_v1 under the launch cap");
+    pl.take_mig_leaf(seq6, 1_000_000_000, x6);
+    // the same NullifierRecord: no unshield after a migration, no second migration
+    let bu = pl.c7_buffer(&mg.pubkey(), a.nf, a.sub, &other.pubkey());
+    let ix = pl.unshield_ix(&mg.pubkey(), &v1, &a, &bu, &other.pubkey());
+    assert!(pl.send(&[ix], &[&mg]).is_err(), "v1 unshield after migrate_v1 accepted");
+    let ix = pl.migrate_ix(&mg.pubkey(), &v1, &a, nf32(a.nf), &b, &to, era, x);
+    assert!(pl.send(&[ix], &[&mg]).is_err(), "migrate_v1 replayed");
+    // an unshield first, then migrate_v1 of the same note
+    let n2 = pl.v1_note(&v1, 5_004);
+    let r = Keypair::new().pubkey();
+    let bu = pl.c7_buffer(&mg.pubkey(), n2.nf, n2.sub, &r);
+    let ix = pl.unshield_ix(&mg.pubkey(), &v1, &n2, &bu, &r);
+    pl.must(&[ix], &[&mg], "v1 unshield (v1 alive)");
+    let bm = pl.c7_buffer(&mg.pubkey(), n2.nf, n2.sub, &to);
+    let ix = pl.migrate_ix(&mg.pubkey(), &v1, &n2, nf32(n2.nf), &bm, &to, era, x);
+    assert!(pl.send(&[ix], &[&mg]).is_err(), "migrate_v1 after the unshield accepted");
+
+    // the migrant's public proof re-uploaded by another key and consumed by the
+    // ordinary v1 unshield to PDA(era, X3): the payout lands at the PDA, sweep_migrate recovers it
+    let x3 = [31, 32, 33, 34];
+    let to3 = mig_pda(era, &x3);
+    let n3 = pl.v1_note(&v1, 5_005);
+    let b3 = pl.c7_buffer(&other.pubkey(), n3.nf, n3.sub, &to3);
+    let ix = pl.unshield_ix(&other.pubkey(), &v1, &n3, &b3, &to3);
+    pl.must(&[ix], &[&other], "v1 unshield of the migrant's proof to the PDA");
+    assert_eq!(pl.bal(&to3), 995_000_000, "the v1 payout at the PDA");
+    let (vault_l, tin, seq) = (pl.bal(&pl.vault()), pl.tin(), pl.qtail());
+    let s = pl.must(&[pl.sweep_ix(&other.pubkey(), era, x3)], &[&other], "sweep_migrate");
+    measure(&format!("vp_sweep_migrate cu={} size={} accounts={}", s.cu, s.size, s.accounts));
+    assert_eq!(pl.bal(&pl.vault()) - vault_l, 995_000_000);
+    assert_eq!(pl.tin() - tin, 995_000_000);
+    assert_eq!(pl.bal(&to3), 0);
+    pl.take_mig_leaf(seq, 995_000_000, x3);
+    pl.refused(&[pl.sweep_ix(&other.pubkey(), era, x3)], &[&other], SWEEP_LOW, "second sweep");
+    let bm3 = pl.c7_buffer(&mg.pubkey(), n3.nf, n3.sub, &to3);
+    let ix = pl.migrate_ix(&mg.pubkey(), &v1, &n3, nf32(n3.nf), &bm3, &to3, era, x3);
+    assert!(pl.send(&[ix], &[&mg]).is_err(), "migrate_v1 of a note swept already");
+
+    // the sweep rules: below 99,500,000; 1.5 SOL; 995,500,000 (dust to the pot surplus);
+    // 9,950,000,000 (the 10 SOL pool's payout, founder 2026-10-04 point 4); 2^40
+    let p = pl.payer.insecure_clone();
+    let fund = |pl: &mut Pool, x: [u64; 4], l: u64| {
+        let ix = ix_transfer(&p.pubkey(), &mig_pda(era, &x), l);
+        pl.must(&[ix], &[], "fund a migration PDA");
+    };
+    fund(&mut pl, [41, 0, 0, 0], 99_499_999);
+    pl.refused(&[pl.sweep_ix(&other.pubkey(), era, [41, 0, 0, 0])], &[&other], SWEEP_LOW, "sweep below 99,500,000");
+    let cases: [([u64; 4], u64, u64, u64, u64); 5] = [
+        ([42, 0, 0, 0], 1_500_000_000, 995_000_000, 505_000_000, 0),
+        ([43, 0, 0, 0], 995_500_000, 995_000_000, 0, 500_000),
+        ([45, 0, 0, 0], 9_950_000_000, 9_950_000_000, 0, 0),
+        ([46, 0, 0, 0], 9_949_999_999, 995_000_000, 8_954_999_999, 0),
+        ([44, 0, 0, 0], 1 << 40, 9_950_000_000, (1 << 40) - 9_950_000_000, 0),
+    ];
+    for (xx, held, moved, left, dust) in cases {
+        fund(&mut pl, xx, held);
+        let (vault_l, surplus, seq) = (pl.bal(&pl.vault()), rd(&pl.data(&pl.pot()), vp::POT_SURPLUS), pl.qtail());
+        pl.must(&[pl.sweep_ix(&other.pubkey(), era, xx)], &[&other], "sweep");
+        assert_eq!(pl.bal(&pl.vault()) - vault_l, moved, "sweep of {held}");
+        assert_eq!(pl.bal(&mig_pda(era, &xx)), left, "left at the PDA after a sweep of {held}");
+        assert_eq!(rd(&pl.data(&pl.pot()), vp::POT_SURPLUS) - surplus, dust, "pot surplus after a sweep of {held}");
+        pl.take_mig_leaf(seq, moved, xx);
+    }
+    pl.must(&[pl.sweep_ix(&other.pubkey(), era, [44, 0, 0, 0])], &[&other], "second sweep of 2^40");
+    let seq = pl.qtail() - 1;
+    pl.svm.expire_blockhash();
+    pl.take_mig_leaf(seq, 9_950_000_000, [44, 0, 0, 0]);
+    pl.flush_all();
+    assert_eq!(pl.monitor(), (0, 0), "monitor after the migrations and sweeps");
+
+    // a PDA of era 0 swept after era 1 replaced it: into era 1's vault, total_in and tree
+    let x5 = [51, 52, 53, 54];
+    fund(&mut pl, x5, 995_000_000);
+    pl.era = 1;
+    pl.nfts.clear();
+    pl.leaves.clear();
+    pl.nfm.clear();
+    pl.init_era(vp::launch_params());
+    pl.open_tree(0).unwrap();
+    pl.open_tree(1).unwrap();
+    let (vault_l, tin, seq) = (pl.bal(&pl.vault()), pl.tin(), pl.qtail());
+    pl.must(&[pl.sweep_ix(&other.pubkey(), 0, x5)], &[&other], "sweep of an era-0 PDA into era 1");
+    assert_eq!((pl.bal(&pl.vault()) - vault_l, pl.tin() - tin), (995_000_000, 995_000_000));
+    pl.take_mig_leaf(seq, 995_000_000, x5);
+    // a PDA of a later era than the current one: refused
+    fund(&mut pl, x5, 995_000_000);
+    let mut ix = pl.sweep_ix(&other.pubkey(), 0, x5);
+    ix.accounts[7] = AccountMeta::new(mig_pda(2, &x5), false);
+    ix.data[8..16].copy_from_slice(&2u64.to_le_bytes());
+    pl.svm.airdrop(&mig_pda(2, &x5), 995_000_000).unwrap();
+    pl.refused(&[ix], &[&other], MIG_RECIPIENT, "sweep of a later era's PDA");
+    pl.flush_all();
+    assert_eq!(pl.monitor(), (0, 0), "era 1 monitor");
+}
