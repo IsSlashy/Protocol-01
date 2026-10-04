@@ -129,10 +129,12 @@ describe('take back an unclaimed link (the payer)', () => {
     await waitFor(() => expect(screen.getByText(tb.done)).toBeInTheDocument());
   });
 
-  it('not wired by the integration yet: one line, no button', () => {
-    withCore({ wallet: wallet(), depositSigner: null }, <UnclaimedLinks slot={1n} />);
-    expect(screen.getByText(tb.notConnected)).toBeInTheDocument();
-    expect(screen.queryByRole('button')).toBeNull();
+  it('not wired by the integration yet, or none open: nothing at all is drawn', () => {
+    const { container, unmount } = withCore({ wallet: wallet(), depositSigner: null }, <UnclaimedLinks slot={1n} />);
+    expect(container.innerHTML).toBe('');
+    unmount();
+    const none = withCore({ wallet: wallet({ claimRefunds: () => [], refundClaim: vi.fn() }), depositSigner: null }, <UnclaimedLinks slot={1n} />);
+    expect(none.container.innerHTML).toBe('');
   });
 });
 

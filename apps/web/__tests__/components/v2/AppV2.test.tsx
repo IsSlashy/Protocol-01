@@ -24,7 +24,12 @@ vi.mock('@/lib/privacy/shieldClient', async (importOriginal) => {
     scanPool: async () => ({ notes: [], shieldedBalance: 0, poolSizes: [], complete: true }),
     scanPoolLocal: async () => ({ kind: 'poolScanLocal', notes: [], skipped: 0 }),
     loadPayouts: async () => [],
+    recoverStuckFunds: (...a: unknown[]) => recoverStuckFunds(...a),
   };
+});
+const recoverStuckFunds = vi.fn(async (...args: unknown[]) => {
+  void args;
+  return { keys: 0, lamports: 0, repaidToFunder: 0, closedBuffers: 0, refused: [], skippedNotes: 0 };
 });
 vi.mock('@/lib/pay/handoffs', () => ({
   HANDOFFS_CHANGED_EVENT: 'p01:handoffs-changed',
@@ -132,45 +137,46 @@ describe('/app v2: the private balance and three tabs', () => {
   });
 });
 
-describe('/app v2: the old-note tools, in one collapsed Advanced section', () => {
-  it('is closed and mounts nothing until opened; then the four tools, one line each, no long paragraph', async () => {
-    renderApp({ wallet: fakeWallet(), depositSigner: null });
+describe('/app v2: Advanced in two buttons (founder 2026-10-04)', () => {
+  async function openAdvanced() {
     const advanced = screen.getByTestId('v2-advanced') as HTMLDetailsElement;
     expect(advanced.open).toBe(false);
     expect(advanced.querySelector('[data-tools]')).toBeNull();
     advanced.open = true;
     fireEvent(advanced, new Event('toggle'));
-    const tools = await waitFor(() => advanced.querySelector('[data-tools]') as HTMLElement);
-    const p = en.pay.pool;
+    return { advanced, tools: await waitFor(() => advanced.querySelector('[data-tools]') as HTMLElement) };
+  }
+
+  it('is closed and mounts nothing until opened; then two rows, Find my funds and Restore with a code, one button each', async () => {
+    renderApp({ wallet: fakeWallet(), depositSigner: null });
+    const { advanced, tools } = await openAdvanced();
     const v = en.v2.advanced;
-    // One row per tool: a title, a short button, and a dim one-line note where the RPC learns something.
     const rows = [...tools.querySelectorAll('.styx-tool-row')];
-    expect(rows.map((r) => r.querySelector('.styx-tool-title')!.textContent)).toEqual([
-      v.recoverTitle,
-      v.checkAllTitle,
-      v.restoreTitle,
-      v.payoutsTitle,
-      v.payoutsAllTitle,
-    ]);
+    expect(rows.map((r) => r.querySelector('.styx-tool-title')!.textContent)).toEqual([v.findTitle, v.restoreTitle]);
     for (const row of rows) expect(row.querySelectorAll('button')).toHaveLength(1);
-    for (const note of [v.checkAllNote, v.payoutsAllNote, v.payouts]) expect(tools.textContent).toContain(note);
+    expect(tools.textContent).toContain(v.findNote);
     expect(screen.getByLabelText(v.restoreTitle)).toBeInTheDocument();
-    for (const long of [p.payoutLede, p.payoutScope, p.payoutEmpty, p.howMuch, p.recoverEveryNote]) expect(tools.textContent).not.toContain(long);
-    // Unclaimed links is one row too: not wired by this build, one dim line and no badge.
-    const unclaimed = advanced.querySelector('[data-testid="v2-unclaimed"]')!;
-    expect(unclaimed.textContent).toContain(en.v2.takeBack.notConnected);
-    expect(unclaimed.querySelector('[data-testid="v2-unclaimed-count"]')).toBeNull();
+    const p = en.pay.pool;
+    for (const long of [p.payoutLede, p.payoutScope, p.payoutEmpty, p.howMuch, p.recoverEveryNote, p.checkPayoutsEveryNote]) expect(tools.textContent).not.toContain(long);
+    // No unclaimed links (and none wired by this fake core): the row is not there at all.
+    expect(advanced.querySelector('[data-testid="v2-unclaimed"]')).toBeNull();
+    expect(advanced.querySelectorAll('button')).toHaveLength(2);
   });
 
-  it('the tool buttons run the same checks as the classic panel', async () => {
+  it('Find my funds runs the every-note recover and the every-note payout check, then one summary', async () => {
+    recoverStuckFunds.mockClear();
     renderApp({ wallet: fakeWallet(), depositSigner: null });
-    const advanced = screen.getByTestId('v2-advanced') as HTMLDetailsElement;
-    advanced.open = true;
-    fireEvent(advanced, new Event('toggle'));
-    await waitFor(() => advanced.querySelector('[data-tools]'));
-    expect(screen.getAllByRole('button', { name: en.v2.advanced.check })).toHaveLength(3);
-    expect(screen.getByRole('button', { name: en.v2.advanced.recover })).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: en.v2.advanced.restore })).toBeInTheDocument();
+    const { tools } = await openAdvanced();
+    await act(async () => fireEvent.click(within(tools).getByRole('button', { name: en.v2.advanced.find })));
+    await waitFor(() => expect(screen.getByTestId('v2-find-summary')).toBeInTheDocument());
+    // Every pool searched, every note's key read: the default check is inside it.
+    expect(recoverStuckFunds).toHaveBeenCalled();
+    for (const call of recoverStuckFunds.mock.calls) expect(call[5]).toEqual({ everyNote: true });
+    expect(screen.getByTestId('v2-find-summary').textContent).toContain(en.pay.pool.recoverNothing);
+    // The payout check ran too: this test wallet cannot sign a message, so it says so below and the summary does not
+    // claim that nothing is waiting.
+    expect(tools.textContent).toContain(en.pay.pool.errCannotSignMsgPayout);
+    expect(screen.getByTestId('v2-find-summary').textContent).not.toContain(en.v2.advanced.noPayouts);
   });
 });
 
