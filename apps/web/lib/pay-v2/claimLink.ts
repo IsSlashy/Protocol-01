@@ -54,6 +54,31 @@ export function claimLinkFromHash(hash: string): string | null {
   }
 }
 
+/**
+ * The link to hand to a payee: the site's /claim page with the payment after the "#". A fragment never leaves the
+ * browser, so a chat app's crawler fetching the URL to draw its preview gets /claim alone, the same for every link.
+ */
+export function claimShareUrl(link: string, origin: string): string {
+  return `${origin}/claim#${link}`;
+}
+
+/** The ready message the payer shares (founder 2026-10-04): the URL only, never the amount. */
+export function claimShareMessage(template: string, url: string): string {
+  return template.replace("{url}", url);
+}
+
+/** The link in a /claim fragment ("#styx-claim:..." or "#claim=styx-claim:..."); null when there is none. */
+export function claimLinkFromFragment(hash: string): string | null {
+  let text = hash.replace(/^#/, "");
+  try {
+    text = decodeURIComponent(text);
+  } catch {
+    // Not percent-encoded as expected: read it as it is.
+  }
+  text = text.replace(/^claim=/, "").trim();
+  return text ? text : null;
+}
+
 /** Slots as seconds, at Solana's 400 ms slot. */
 export function slotsToSeconds(slots: bigint): number {
   return Number(slots > 0n ? slots : 0n) * 0.4;

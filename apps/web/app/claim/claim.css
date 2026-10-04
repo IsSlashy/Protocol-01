@@ -1,0 +1,78 @@
+/* ---- /claim (v2 switch on): a link payment opened ----------------------
+   The words on the left, the ferryman's river in a window on the right from
+   900px; on a phone the window is a band under the words. Paper and ink, as
+   the /app header. */
+
+.styx-claim {
+  padding-block: clamp(2.5rem, 7svh, 5rem) clamp(3rem, 8svh, 6rem);
+}
+
+.styx-claim-grid {
+  display: grid;
+  gap: 2rem;
+  align-items: center;
+}
+
+@media (min-width: 900px) {
+  .styx-claim-grid {
+    grid-template-columns: minmax(0, 7fr) minmax(0, 5fr);
+    column-gap: clamp(2rem, 5vw, 4rem);
+  }
+}
+
+.styx-claim-words {
+  min-width: 0;
+  max-width: 40rem;
+}
+
+.styx-claim .styx-claim-title {
+  margin-top: 1rem;
+  font-size: clamp(2.6rem, 6vw, 4.8rem);
+  line-height: 1.02;
+}
+
+.styx-claim-line {
+  margin-top: 1rem;
+  font-size: 1.0625rem;
+  line-height: 1.5;
+  color: var(--styx-fg);
+}
+
+.styx-claim-line + .styx-claim-line {
+  margin-top: 0.35rem;
+}
+
+.styx-claim-dim {
+  color: var(--styx-muted);
+}
+
+.styx-claim-actions {
+  margin-top: clamp(1.5rem, 3vw, 2.25rem);
+}
+
+.styx-claim .styx-claim-button {
+  min-width: 16rem;
+  justify-content: center;
+}
+
+.styx-claim-discover {
+  margin-top: 1.5rem;
+  font-size: 0.875rem;
+  color: var(--styx-muted);
+}
+
+.styx-claim-discover-link {
+  color: var(--styx-fg);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+/* The river: the scene fills this box. */
+.styx-claim-window {
+  position: relative;
+  min-height: 16rem;
+  aspect-ratio: 4 / 3;
+  overflow: hidden;
+  border: 1px solid var(--styx-ink);
+  background: var(--styx-ink);
+}
