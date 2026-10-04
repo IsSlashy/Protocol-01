@@ -1,0 +1,271 @@
+"use client";
+
+import { useEffect, useMemo, useRef, useState } from "react";
+import { Loader2 } from "lucide-react";
+import { useT } from "@/i18n";
+import { usePayV2 } from "@/lib/pay-v2/wire";
+import type { PaymentPlan, PreparedPayment, SendResult, Payee } from "@/lib/pay-v2/core";
+import { checkFreeAmount, EXIT_GRID_LAMPORTS, formatSol, parseRecipient, requestAmount } from "@/lib/pay-v2/amount";
+import SuccessBurst from "../SuccessBurst";
+import { AmountField, formatWait, INPUT, LABEL, PRIMARY, WARN } from "./parts";
+
+/**
+ * The classic send with the v2 switch on (founder 2026-10-04, points 4 and 7): one free amount field where the note
+ * picker offered 1 SOL, and one receiving address. Every send goes through the client core's planPayment with the
+ * amount hidden in the commitment, exactly 0.1, 1 and 10 SOL included.
+ *
+ *  - The amount is checked on every keystroke against the 10 SOL cap and the private balance with the fee; a refusal
+ *    is an inline line, before any plan or proof.
+ *  - The proof starts as soon as amount and address are both valid (D-V19 reading (b)), so the click only submits;
+ *    a change of either cancels it on the device.
+ *  - The wallet guard (principal goal (b)) is shown on every send: 'hold' never submits and starts no proof;
+ *    'discreet' submits only in discreet mode, with its line on screen.
+ *  - Before the proof: the young-note crowd, the abandoned change, the residual of an older note's move.
+ */
+export default function FreeAmountSend({ onBusyChange }: { onBusyChange?: (busy: boolean) => void }) {
+  const t = useT();
+  const { wallet } = usePayV2();
+  const [amountText, setAmountText] = useState("");
+  const [toText, setToText] = useState("");
+  const [discreetChosen, setDiscreetChosen] = useState(false);
+  const [prepared, setPrepared] = useState<PreparedPayment | null>(null);
+  const [proving, setProving] = useState(false);
+  const [sending, setSending] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [sent, setSent] = useState<SendResult | null>(null);
+  const sentRef = useRef(false);
+
+  const params = useMemo(() => safe(() => wallet?.poolParams() ?? null), [wallet]);
+  // The core's events (a deposit confirmed, a note ready, a payment landed) refresh the balance shown.
+  const [tick, setTick] = useState(0);
+  useEffect(() => wallet?.on(() => setTick((n) => n + 1)), [wallet]);
+  const balance = useMemo(() => safe(() => wallet?.balance() ?? null), [wallet, tick, sent]);
+  const spendable = balance ? balance.v2.ready + balance.v1.lamports : null;
+  const maturing = balance ? balance.v2.maturing.reduce((s, n) => s + n.v, 0n) : 0n;
+  const maturingMinutes = balance ? Math.max(1, ...balance.v2.maturing.map((n) => Math.ceil(n.secondsLeft / 60))) : 1;
+
+  const recipient = parseRecipient(toText);
+  const toAddress = recipient?.kind === "address";
+  const check = checkFreeAmount(amountText, {
+    spendable,
+    fee: params?.F ?? 0n,
+    min: toAddress ? (params?.V_exit ?? 0n) : (params?.V_min ?? 0n),
+    grid: toAddress ? EXIT_GRID_LAMPORTS : undefined,
+  });
+  const asked = recipient?.kind === "request" ? requestAmount(recipient.text) : 0n;
+
+  let alert: string | null = null;
+  if (!check.ok && check.reason !== "empty") {
+    alert = t(`v2.send.${check.reason}`).replace("{min}", formatSol(toAddress ? (params?.V_exit ?? 0n) : (params?.V_min ?? 0n)));
+  } else if (toText.trim() && !recipient) {
+    alert = t("v2.send.toInvalid");
+  } else if (check.ok && asked > 0n && asked !== check.lamports) {
+    alert = t("v2.send.requestMismatch").replace("{amount}", formatSol(asked));
+  }
+
+  // The plan's whole input as one string, so the plan is redone only when the payment itself changes.
+  const planKey = check.ok && recipient && !alert ? JSON.stringify({ a: check.lamports.toString(), to: recipient }) : null;
+  const planned = useMemo((): { plan: PaymentPlan } | { error: string } | null => {
+    if (!wallet || !planKey) return null;
+    const { a, to } = JSON.parse(planKey) as { a: string; to: Payee };
+    try {
+      return { plan: wallet.planPayment({ to, amountLamports: BigInt(a), source: "auto" }) };
+    } catch (e) {
+      return { error: reasonOf(e) };
+    }
+  }, [wallet, planKey]);
+  const plan = planned && "plan" in planned ? planned.plan : null;
+  const usable = plan && plan.route.route === "v2" ? plan : null;
+  const verdict = usable?.guard.verdict ?? null;
+
+  useEffect(() => {
+    if (!wallet || !usable || usable.guard.verdict === "hold") return;
+    let cancelled = false;
+    let pp: PreparedPayment | null = null;
+    setError(null);
+    setProving(true);
+    wallet
+      .prepare(usable)
+      .then((p) => {
+        if (cancelled) return p.cancel();
+        pp = p;
+        setPrepared(p);
+      })
+      .catch((e) => !cancelled && setError(t("v2.send.planError").replace("{reason}", reasonOf(e))))
+      .finally(() => !cancelled && setProving(false));
+    return () => {
+      cancelled = true;
+      if (pp && !sentRef.current) pp.cancel();
+      setPrepared(null);
+      setProving(false);
+    };
+  }, [wallet, usable, t]);
+
+  const discreet = verdict === "discreet" || (verdict === "send" && discreetChosen);
+  const canSend = !!wallet && !!prepared && !!usable && verdict !== "hold" && !sending && !alert;
+
+  async function submit() {
+    if (!wallet || !prepared || !usable || usable.guard.verdict === "hold" || sending) return;
+    setSending(true);
+    onBusyChange?.(true);
+    setError(null);
+    try {
+      const result = await wallet.send(prepared, { mode: discreet ? "discreet" : "immediate" });
+      sentRef.current = true;
+      setSent(result);
+    } catch (e) {
+      setError(t("v2.send.failed").replace("{reason}", reasonOf(e)));
+    } finally {
+      setSending(false);
+      onBusyChange?.(false);
+    }
+  }
+
+  if (sent) {
+    return (
+      <div className="space-y-3">
+        <SuccessBurst label={t("v2.send.sentTitle")} />
+        <div className="card p-4">
+          <p className="font-display text-sm text-p01-text">{t("v2.send.sentTitle")}</p>
+          <p className="mt-1 text-xs text-p01-text-muted">{t("v2.send.sentBody").replace("{slot}", String(sent.slot))}</p>
+        </div>
+        <button
+          type="button"
+          className="btn-secondary w-full"
+          onClick={() => {
+            sentRef.current = false;
+            setSent(null);
+            setAmountText("");
+            setToText("");
+          }}
+        >
+          {t("v2.send.another")}
+        </button>
+      </div>
+    );
+  }
+
+  return (
+    <div className="grid gap-5 lg:grid-cols-2">
+      <div className="min-w-0 space-y-4">
+        {!wallet && <div className="card p-4 text-sm text-p01-text-muted">{t("v2.send.notConnected")}</div>}
+        {spendable !== null && (
+          <p className="text-xs text-p01-text-muted">
+            {t("v2.send.balance").replace("{amount}", formatSol(spendable))}
+            {maturing > 0n && (
+              <span className="block text-p01-text-dim">
+                {t("v2.send.maturing").replace("{amount}", formatSol(maturing)).replace("{minutes}", String(maturingMinutes))}
+              </span>
+            )}
+          </p>
+        )}
+        <AmountField
+          id="p01-v2-amount"
+          label={t("v2.send.amountLabel")}
+          value={amountText}
+          placeholder={t("v2.send.amountPlaceholder")}
+          alert={alert}
+          disabled={sending}
+          onChange={setAmountText}
+        />
+        <div>
+          <label htmlFor="p01-v2-to" className={LABEL}>
+            {t("v2.send.toLabel")}
+          </label>
+          <input
+            id="p01-v2-to"
+            value={toText}
+            onChange={(e) => setToText(e.target.value)}
+            placeholder={t("v2.send.toPlaceholder")}
+            spellCheck={false}
+            autoComplete="off"
+            autoCorrect="off"
+            autoCapitalize="off"
+            disabled={sending}
+            className={INPUT}
+          />
+          {asked > 0n && !alert && (
+            <p className="mt-1.5 text-xs text-p01-text-muted">{t("v2.send.requestAmount").replace("{amount}", formatSol(asked))}</p>
+          )}
+          {toAddress && <p className="mt-1.5 text-xs text-p01-text-dim">{t("v2.send.toAddress")}</p>}
+        </div>
+
+        {planned && "error" in planned && <p className="text-sm text-p01-red">{t("v2.send.planError").replace("{reason}", planned.error)}</p>}
+        {plan && plan.route.route !== "v2" && <p className={WARN}>{t("v2.send.refused")}</p>}
+
+        {usable && verdict === "hold" && (
+          <div className={WARN} data-testid="v2-guard-hold">
+            <p className="font-medium">{t("v2.send.holdTitle")}</p>
+            <p className="mt-1">
+              {t("v2.send.hold").replace("{crowd}", String(usable.guard.crowd)).replace("{threshold}", String(usable.guard.threshold))}
+            </p>
+            <p className="mt-1">
+              {usable.guard.waitSeconds === null
+                ? t("v2.send.holdNoWait")
+                : t("v2.send.holdWait").replace("{wait}", formatWait(usable.guard.waitSeconds))}
+            </p>
+            <p className="mt-1">{t("v2.send.holdAdvice")}</p>
+          </div>
+        )}
+        {usable?.guard.youngNote && (
+          <p className={WARN} data-testid="v2-young">
+            {t("v2.send.young").replace("{crowd}", String(usable.guard.crowd))}
+          </p>
+        )}
+        {usable?.route.migration && (
+          <p className={WARN} data-testid="v2-migration">
+            {t("v2.send.migration")}
+          </p>
+        )}
+        {usable && usable.abandonLamports > 0n && (
+          <p className="text-xs text-p01-text-muted" data-testid="v2-abandon">
+            {t("v2.send.abandon").replace("{amount}", formatSol(usable.abandonLamports))}
+          </p>
+        )}
+        {usable && <p className="text-xs text-p01-text-dim">{t("v2.send.fee").replace("{fee}", formatSol(usable.fee))}</p>}
+
+        {verdict === "send" && (
+          <label className="flex items-center gap-2 text-xs text-p01-text-muted">
+            <input type="checkbox" checked={discreetChosen} onChange={(e) => setDiscreetChosen(e.target.checked)} disabled={sending} />
+            {t("v2.send.discreetToggle")}
+          </label>
+        )}
+        {discreet && <p className="text-xs text-p01-text-muted">{t("v2.send.discreetLine")}</p>}
+
+        {proving && (
+          <p className="flex items-center gap-1.5 text-xs text-p01-text-dim">
+            <Loader2 className="h-3.5 w-3.5 animate-spin" /> {t("v2.send.proving")}
+          </p>
+        )}
+        {prepared && !sending && <p className="text-xs text-p01-cyan">{t("v2.send.ready")}</p>}
+
+        <button type="button" onClick={() => void submit()} disabled={!canSend} aria-busy={sending || undefined} className={PRIMARY}>
+          {sending && <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />}
+          {discreet ? t("v2.send.buttonDiscreet") : t("v2.send.button")}
+        </button>
+        {error && <p className="text-sm text-p01-red">{error}</p>}
+      </div>
+
+      <div className="min-w-0 space-y-3">
+        <div className="card p-4 text-xs text-p01-text-muted">
+          <p className="font-display text-sm text-p01-text">{t("v2.page.limit1Title")}</p>
+          <p className="mt-1">{t("v2.page.limit1Body")}</p>
+          <p className="mt-3 font-display text-sm text-p01-text">{t("v2.page.limit4Title")}</p>
+          <p className="mt-1">{t("v2.page.limit4Body")}</p>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function safe<T>(f: () => T): T | null {
+  try {
+    return f();
+  } catch {
+    return null;
+  }
+}
+
+function reasonOf(e: unknown): string {
+  return e instanceof Error ? e.message : String(e);
+}
