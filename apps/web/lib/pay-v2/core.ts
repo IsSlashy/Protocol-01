@@ -101,4 +101,31 @@ export interface StyxWalletView {
   planDeposit?(o: { targetLamports: bigint }): DepositPlan;
   deposit(door: bigint, signer: DepositSigner): Promise<string>;
   on(listener: (e: { kind: string }) => void): () => void;
+  /** the submission route; absent or not oblivious = our relayer sees the IP when it relays */
+  route?(): RouteView;
+}
+
+/** wallet.route() of the core (founder point 9): oblivious = the private route (OHTTP) is configured for submissions. */
+export interface RouteView {
+  oblivious: boolean;
+}
+
+/** A backup medium the core offers (createStyxWallet deps.media); everlasting mode needs a local one. */
+export interface BackupMediumView {
+  id: string;
+  kind: "local" | "online";
+  label: string;
+}
+
+/**
+ * Create or unlock of the private balance at the first send (founder 2026-10-04 point 8). `create` is the core's
+ * create({ mode }) (24 words from a CSPRNG); `writeBackup` writes the vault to the chosen medium and rejects when the
+ * write fails; `unlock` is the core's unlock(passphrase?). The integration builds this from createStyxWallet.
+ */
+export interface WalletSetupView {
+  state(): "none" | "locked" | "ready";
+  media(): BackupMediumView[];
+  create(o: { mode: "everlasting" | "recoverable" }): Promise<{ words: string[] }>;
+  writeBackup(mediumId: string): Promise<void>;
+  unlock(passphrase?: string): Promise<void>;
 }
