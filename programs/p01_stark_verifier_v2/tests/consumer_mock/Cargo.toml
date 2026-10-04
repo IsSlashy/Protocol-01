@@ -1,0 +1,27 @@
+[package]
+name = "p01-v2-consumer-mock"
+version = "0.1.0"
+edition = "2021"
+license-file = "../../../../LICENSE"
+publish = false
+description = "Test-only SBF program loaded by the verifier-v2 litesvm suites at zk_shielded's address: it forwards finalize and expire_lease by CPI signed by the consumer PDA [b\"p01v2-consumer\"], as the pool does. Never deployed."
+
+# Its own workspace root (like p01_stark_verifier/tests/c7_probe): built with
+# cargo-build-sbf, never a member of the Protocol-01 workspace.
+[workspace]
+
+[lib]
+crate-type = ["cdylib", "lib"]
+name = "p01_v2_consumer_mock"
+
+[dependencies]
+solana-program = "=2.3.0"
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+overflow-checks = true
+
+[lints.rust.unexpected_cfgs]
+level = "allow"

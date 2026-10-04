@@ -48,6 +48,7 @@ const _: () = assert!(ProfileV48::OMEGA_TRACE.as_u64() == ProfileV36::OMEGA_TRAC
 
 /// The 32 row indicators I_r at a point x off the trace domain:
 /// I_r(x) = (x^n - 1) / (32 (g^(-128 r) x^128 - 1)).
+#[cfg_attr(target_os = "solana", inline(never))]
 pub fn row_indicators<F: Fe + PartialEq>(x: F, g: Felt, inv: impl Fn(&mut [F; SLOT_ROWS]) -> bool) -> Option<[F; SLOT_ROWS]> {
     let mut y = x;
     for _ in 0..7 {
@@ -72,6 +73,7 @@ pub fn row_indicators<F: Fe + PartialEq>(x: F, g: Felt, inv: impl Fn(&mut [F; SL
 }
 
 /// Montgomery's batch inversion in place, over any Fe with a scalar inverse.
+#[cfg_attr(target_os = "solana", inline(never))]
 pub fn batch_inv_in_place<F: Fe + PartialEq, const N: usize>(v: &mut [F; N], inv1: impl Fn(F) -> Option<F>) -> bool {
     let mut prefix = [F::one(); N];
     let mut acc = F::one();
@@ -130,10 +132,25 @@ pub fn ctx_at_z(z: Ext3, g: Felt) -> Result<Ctx<Ext3>, Error> {
 
 /// [`ctx_at_z`] for any [`Invert`] type.
 pub fn ctx_at<F: Invert>(z: F, g: Felt) -> Result<Ctx<F>, Error> {
-    let inv1 = |v: F| v.invert();
-    let ind = row_indicators(z, g, |d| batch_inv_in_place(d, inv1)).ok_or(Error::Air)?;
-    let per = constraints::periodic_from_indicators(&ind);
-    // 1/Z_T = prod_{i >= W - 1} (z - g^i) / (z^n - 1).
+    let mut c = Ctx::zero();
+    ctx_into(z, g, &mut c)?;
+    Ok(c)
+}
+
+/// [`ctx_at`] into an existing context (no copy of the whole context through
+/// the stack: SBF frames are 4 KB).
+#[cfg_attr(target_os = "solana", inline(never))]
+pub fn ctx_into<F: Invert>(z: F, g: Felt, out: &mut Ctx<F>) -> Result<(), Error> {
+    periodic_into(z, g, &mut out.per)?;
+    out.zt_inv = zt_inv_at(z, g)?;
+    ev_inv_into(z, g, &mut out.ev_inv)?;
+    reset_into(z, g, &mut out.reset);
+    Ok(())
+}
+
+/// 1/Z_T at z: prod_{i >= W - 1} (z - g^i) / (z^n - 1).
+#[cfg_attr(target_os = "solana", inline(never))]
+pub fn zt_inv_at<F: Invert>(z: F, g: Felt) -> Result<F, Error> {
     let zn1 = z.pow(TRACE_ROWS as u64) - F::one();
     let mut excl = F::one();
     let mut gi = g.exp((WITNESS_ROWS - 1) as u64);
@@ -141,22 +158,82 @@ pub fn ctx_at<F: Invert>(z: F, g: Felt) -> Result<Ctx<F>, Error> {
         excl = excl * (z - F::felt(gi));
         gi *= g;
     }
-    let zt_inv = excl * zn1.invert().ok_or(Error::Air)?;
-    let mut ev_inv = [F::zero(); NUM_EVENT_ROWS];
-    for (e, v) in ev_inv.iter_mut().enumerate() {
+    Ok(excl * zn1.invert().ok_or(Error::Air)?)
+}
+
+/// 1 / (z - g^(r_e)) for each event row.
+#[cfg_attr(target_os = "solana", inline(never))]
+pub fn ev_inv_into<F: Invert>(z: F, g: Felt, out: &mut [F; NUM_EVENT_ROWS]) -> Result<(), Error> {
+    let inv1 = |v: F| v.invert();
+    for (e, v) in out.iter_mut().enumerate() {
         *v = z - F::felt(g.exp(EVENT_ROWS[e] as u64));
     }
-    if !batch_inv_in_place(&mut ev_inv, inv1) {
+    if !batch_inv_in_place(out, inv1) {
         return Err(Error::Air);
     }
-    let reset = core::array::from_fn(|k| {
+    Ok(())
+}
+
+/// The product of (z - g^r) over the reset links of each carry group.
+#[cfg_attr(target_os = "solana", inline(never))]
+pub fn reset_into<F: Invert>(z: F, g: Felt, out: &mut [F; CARRY_GROUPS.len()]) {
+    for (k, r) in out.iter_mut().enumerate() {
         let mut prod = F::one();
         for &s in CARRY_GROUPS[k].resets {
             prod = prod * (z - F::felt(g.exp(link_row(s) as u64)));
         }
-        prod
-    });
-    Ok(Ctx { per, zt_inv, ev_inv, reset })
+        *r = prod;
+    }
+}
+
+/// Phase 2 split across transactions (the AIR identity at z measured at
+/// 1,854,859 CU on SBF for V48, over the 1,399,850 CU a program gets per
+/// transaction): the sum of the parts is `VjsAir::quotient_at_z`.
+/// Part 0: the transition constraints over Z_T (periodic columns, resets,
+/// 1/Z_T); parts 1 and 2: the event rows 0..PHASE2_EVENT_SPLIT and
+/// PHASE2_EVENT_SPLIT..48.
+pub const PHASE2_PARTS: usize = 3;
+pub const PHASE2_EVENT_SPLIT: usize = 24;
+
+/// Part `part` (< PHASE2_PARTS) of q(z) for the frame (cur, nxt) at z.
+#[cfg_attr(target_os = "solana", inline(never))]
+pub fn quotient_part_at_z(
+    part: usize,
+    z: Ext3,
+    g: Felt,
+    cur: &[Ext3; W_C],
+    nxt: &[Ext3; W_C],
+    alphas: &[Ext3],
+    pi: &[Felt],
+) -> Result<Ext3, Error> {
+    if pi.len() < pi::COUNT {
+        return Err(Error::PublicInputs);
+    }
+    let mut ctx = Ctx::zero();
+    match part {
+        0 => {
+            periodic_into(z, g, &mut ctx.per)?;
+            reset_into(z, g, &mut ctx.reset);
+            ctx.zt_inv = zt_inv_at(z, g)?;
+            Ok(constraints::composition_transitions(&ctx, cur, nxt, alphas))
+        }
+        1 | 2 => {
+            ev_inv_into(z, g, &mut ctx.ev_inv)?;
+            let p: [Ext3; pi::COUNT] = core::array::from_fn(|k| Ext3::from_base(pi[k]));
+            let (a, b) = if part == 1 { (0, PHASE2_EVENT_SPLIT) } else { (PHASE2_EVENT_SPLIT, NUM_EVENT_ROWS) };
+            Ok(constraints::composition_events(&ctx, cur, nxt, &p, alphas, a, b))
+        }
+        _ => Err(Error::Air),
+    }
+}
+
+/// The periodic columns at z (the row indicators, then their combination).
+#[cfg_attr(target_os = "solana", inline(never))]
+pub fn periodic_into<F: Invert>(z: F, g: Felt, out: &mut constraints::Periodic<F>) -> Result<(), Error> {
+    let inv1 = |v: F| v.invert();
+    let ind = row_indicators(z, g, |d| batch_inv_in_place(d, inv1)).ok_or(Error::Air)?;
+    *out = constraints::periodic_from_indicators(&ind);
+    Ok(())
 }
 
 impl<S: Shape> AirV2 for VjsAir<S> {
@@ -167,12 +244,19 @@ impl<S: Shape> AirV2 for VjsAir<S> {
 
     fn quotient_at_z(z: Ext3, cur: &S::Cols, next: &S::Cols, alphas: &S::Alphas, pi: &S::PiFelts) -> Result<Ext3, Error> {
         let () = Self::FITS;
-        let ctx = ctx_at_z(z, S::OMEGA_TRACE)?;
-        let cur: [Ext3; W_C] = core::array::from_fn(|c| cur.as_ref()[c]);
-        let nxt: [Ext3; W_C] = core::array::from_fn(|c| next.as_ref()[c]);
-        let p: [Ext3; pi::COUNT] = core::array::from_fn(|k| Ext3::from_base(pi.as_ref()[k]));
-        Ok(constraints::composition(&ctx, &cur, &nxt, &p, alphas.as_ref()))
+        // Borrowed in place (no copy): SBF stack frames are 4 KB.
+        let cur = <&[Ext3; W_C]>::try_from(&cur.as_ref()[..W_C]).map_err(|_| Error::Air)?;
+        let nxt = <&[Ext3; W_C]>::try_from(&next.as_ref()[..W_C]).map_err(|_| Error::Air)?;
+        quotient_at_z_cols(z, S::OMEGA_TRACE, cur, nxt, alphas.as_ref(), pi.as_ref())
     }
+}
+
+#[cfg_attr(target_os = "solana", inline(never))]
+fn quotient_at_z_cols(z: Ext3, g: Felt, cur: &[Ext3; W_C], nxt: &[Ext3; W_C], alphas: &[Ext3], pi: &[Felt]) -> Result<Ext3, Error> {
+    let mut ctx = Ctx::zero();
+    ctx_into(z, g, &mut ctx)?;
+    let p: [Ext3; pi::COUNT] = core::array::from_fn(|k| Ext3::from_base(pi[k]));
+    Ok(constraints::composition(&ctx, cur, nxt, &p, alphas))
 }
 
 #[cfg(feature = "prover")]

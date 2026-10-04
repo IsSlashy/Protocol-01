@@ -3,6 +3,7 @@ members = [
     "programs/zk_shielded",
     "programs/p01_relayer",
     "programs/p01_stark_verifier",
+    "programs/p01_stark_verifier_v2",
     "programs/p01_registry",
     "stark",
     # [A8] dev-only feature shim; see stark/test-support/Cargo.toml.
@@ -13,6 +14,10 @@ resolver = "2"
 
 [workspace.package]
 rust-version = "1.84"
+# The v2 crates (v2/, their own workspace) are path dependencies of
+# programs/p01_stark_verifier_v2 and inherit these two keys from here.
+edition = "2021"
+publish = false
 # PolyForm Strict 1.0.0 has no SPDX identifier, so crates point at the file.
 license-file = "LICENSE"
 
