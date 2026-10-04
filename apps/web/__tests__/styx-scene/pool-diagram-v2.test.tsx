@@ -3,12 +3,19 @@ import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from 'vitest';
 import { act, render, screen, within } from '@testing-library/react';
 import en from '@/i18n/en';
+import fr from '@/i18n/fr';
+import PoolDiagram from '@/app/_styx/PoolDiagram';
 import PoolDiagramV2 from '@/app/_styx/PoolDiagramV2';
 import HomeHow from '@/app/_home/HomeHow';
-import { createV2Motion, V2_STILL } from '@/app/_styx/poolV2/frame';
+import { createV2Motion, CYCLE, LIT_COUNT, NOTE_COUNT, V2_STILL } from '@/app/_styx/poolV2/frame';
+import { BIRTH, DOORS, OUT_CHANNEL, RECEIVER } from '@/app/_styx/poolV2/shape';
+import { DISC, POOL } from '@/app/_styx/veil/pool';
 import { setNoteState } from '@/app/_styx/scene/noteState';
 
-/** The v2 pool diagram (founder 2026-10-04 point 6) and the home How it works behind the switch (point 5). */
+/**
+ * The v2 pool diagram, "the crowd and the split" (founder storyboard 2026-10-04), and the home How it works behind
+ * the switch.
+ */
 
 let getContext: MockInstance;
 beforeEach(() => {
@@ -21,14 +28,17 @@ afterEach(() => {
 });
 
 const d = en.v2.diagram;
+const inCrowd = (p: { x: number; y: number }) => Math.hypot(p.x - POOL.cx, p.y - POOL.cy) < POOL.r;
 
 describe('PoolDiagramV2', () => {
-  it('names the deposit door, the identical notes and the sealed payment, and says in amber what it cannot show', () => {
+  it('names the three deposit doors, the receiver and the split, and says in amber what it cannot show', () => {
     const { container } = render(<PoolDiagramV2 />);
     const art = screen.getByRole('img', { name: d.aria });
-    for (const text of [d.depositTitle, d.depositNote, d.payTitle, d.payNote, ...d.among.split('\n')]) {
+    for (const text of [d.depositNote, d.payTitle, d.payNote, d.which, d.change, ...d.depositAmounts.split('\n')]) {
       expect(within(art).getByText(text)).toBeInTheDocument();
     }
+    expect(within(art).getAllByText(d.depositTitle)).toHaveLength(3);
+    expect(container.querySelector('.styx-pool-among')!.textContent).toBe(d.among);
     expect(container.querySelector('.styx-pool-receiver')!.textContent).toBe(d.receiver);
     const caption = container.querySelector('figcaption.styx-pool-issuer')!;
     expect(caption.textContent).toContain(d.limitsTag);
@@ -36,15 +46,38 @@ describe('PoolDiagramV2', () => {
     expect(getContext).not.toHaveBeenCalled();
   });
 
-  it('draws no number at all: no amount on a note, no leaf', () => {
+  it('has several deposit boxes, each with its own channel into the disc, and one channel down to the receiver', () => {
     const { container } = render(<PoolDiagramV2 />);
-    const svg = container.querySelector('svg')!;
-    expect(svg.textContent).not.toMatch(/\d/);
-    expect(svg.getAttribute('aria-label')).not.toMatch(/leaf\s*\d/i);
+    expect(container.querySelectorAll('[data-deposit] rect.styx-pool-box')).toHaveLength(3);
+    expect(DOORS).toHaveLength(3);
+    for (const door of DOORS) {
+      const bottom = door.channel[door.channel.length - 1];
+      // The channel starts under its box and its last cell touches the disc.
+      expect(door.channel[0].y).toBe(door.box.y + door.box.height);
+      expect(bottom.y + bottom.height).toBeGreaterThanOrEqual(DISC.top);
+      expect(door.path[1][1]).toBeGreaterThanOrEqual(DISC.top);
+    }
+    expect(OUT_CHANNEL.y).toBe(DISC.bottom);
+    expect(RECEIVER.y).toBe(OUT_CHANNEL.y + OUT_CHANNEL.height);
+    expect(container.querySelectorAll('rect.styx-pool-water')).toHaveLength(DOORS.flatMap((door) => door.channel).length + 1);
+  });
+
+  it('draws no number on any note: the only digits are the deposits\' public amounts', () => {
+    const { container } = render(<PoolDiagramV2 />);
+    const svg = container.querySelector('svg')!.cloneNode(true) as SVGSVGElement;
+    expect(svg.getAttribute('aria-label')).not.toMatch(/\d/);
+    // What moves is a second, silent layer: no words in it at all.
+    const live = container.querySelector('svg.styx-pool-live')!;
+    expect(live.getAttribute('aria-hidden')).toBe('true');
+    expect(live.textContent).toBe('');
+    expect(live.getAttribute('viewBox')).toBe(svg.getAttribute('viewBox'));
     // Every note is the same square: one size, no label.
-    const notes = [...svg.querySelectorAll('rect[data-note]')];
-    expect(notes.length).toBeGreaterThan(10);
+    const notes = [...live.querySelectorAll('rect[data-note]')];
+    expect(notes.length).toBe(NOTE_COUNT + 1);
     expect(new Set(notes.map((n) => `${n.getAttribute('width')}x${n.getAttribute('height')}`)).size).toBe(1);
+    for (const note of notes) expect(note.textContent).toBe('');
+    for (const amount of svg.querySelectorAll('.styx-pool-box-amount')) amount.remove();
+    expect(svg.textContent).not.toMatch(/\d/);
   });
 
   it('follows the note-state blur signal', () => {
@@ -63,26 +96,78 @@ describe('PoolDiagramV2', () => {
       expect(src, String(re)).toMatch(re);
     }
   });
+});
 
-  it('a payment: the paying note leaves for the receiver and a change note flows back in; every note the same gray', () => {
+describe('the v2 motion: the crowd and the split', () => {
+  it('the reduced-motion still shows the lit crowd and both outgoing paths, the same on every call', () => {
+    const f = createV2Motion().frameAt(V2_STILL);
+    expect(f.lit).toHaveLength(LIT_COUNT);
+    for (const lit of f.lit) expect(lit.opacity).toBe(1);
+    // The sealed note on its way down the out channel, the change on its curl back.
+    expect(f.paid.opacity).toBe(1);
+    expect(f.paid.point[1]).toBeGreaterThan(DISC.bottom);
+    expect(f.paid.point[1]).toBeLessThan(RECEIVER.y);
+    expect(f.change.opacity).toBe(1);
+    expect(f.change.point[1]).toBeLessThan(f.paid.point[1]);
+    expect(createV2Motion().frameAt(V2_STILL)).toEqual(createV2Motion().frameAt(V2_STILL));
+  });
+
+  it('over three cycles: deposits come down every door, several notes light at once, the paid note reaches the receiver, the change returns gray', () => {
     const m = createV2Motion();
-    const seen = { pay: false, changeIn: false };
-    for (let at = 0; at < 30; at += 0.05) {
+    const seen = { doors: new Set<number>(), maxLit: 0, received: 0, changeBack: 0 };
+    for (let at = 0; at < 3 * CYCLE; at += 0.05) {
       const f = m.frameAt(at);
-      if (f.paid.opacity > 0.5 && f.paid.point[1] > 400) seen.pay = true;
-      if (f.change.opacity > 0.5) seen.changeIn = true;
-      const fills = new Set(f.notes.filter((n) => n.marked === 0).map((n) => n.fill));
-      expect(fills.size).toBeLessThanOrEqual(1);
+      const { deposits, change } = m.roles();
+      deposits.forEach((note, door) => {
+        if (f.notes[note].opacity > 0.5 && f.notes[note].y < DISC.top) seen.doors.add(door);
+      });
+      seen.maxLit = Math.max(seen.maxLit, f.lit.filter((l) => l.opacity === 1).length);
+      if (f.paid.opacity > 0.5 && f.paid.point[1] > RECEIVER.y - 10) seen.received++;
+      if (f.change.opacity > 0 && inCrowd(f.notes[change])) seen.changeBack++;
+      // Every note not marked is the same gray: no amount shows in a colour.
+      expect(new Set(f.notes.filter((n) => n.marked === 0).map((n) => n.fill)).size).toBeLessThanOrEqual(1);
       m.step(0.05);
     }
-    expect(seen).toEqual({ pay: true, changeIn: true });
-    // The still is a fixed moment, the same on every call.
-    expect(createV2Motion().frameAt(V2_STILL)).toEqual(createV2Motion().frameAt(V2_STILL));
+    expect([...seen.doors].sort()).toEqual([0, 1, 2]);
+    expect(seen.maxLit).toBeGreaterThanOrEqual(3);
+    expect(seen.received).toBeGreaterThan(0);
+    expect(seen.changeBack).toBeGreaterThan(0);
+    // By the end of a cycle the change is one more gray note in the crowd.
+    const end = createV2Motion();
+    const settled = end.frameAt(CYCLE - 0.3).notes[end.roles().change];
+    expect(settled.marked).toBe(0);
+    expect(settled.opacity).toBe(1);
+  });
+
+  it('no particle reads as the one spent: every lit note stays in the crowd, visible, through the payment and to the end of the cycle', () => {
+    const m = createV2Motion();
+    for (let cycle = 0; cycle < 4; cycle++) {
+      const { lit, deposits, change } = m.roles();
+      expect(new Set(lit).size).toBe(LIT_COUNT);
+      expect(lit).not.toContain(change);
+      const start = cycle * CYCLE;
+      // Where the payment is born, no lit note stands beside it.
+      const born = m.frameAt(start + 6.0);
+      for (const i of lit) expect(Math.hypot(born.notes[i].x - BIRTH[0], born.notes[i].y - BIRTH[1])).toBeGreaterThan(40);
+      for (let at = start + 4.5; at < start + CYCLE; at += 0.1) {
+        const f = m.frameAt(at);
+        for (const i of lit) {
+          expect(f.notes[i].opacity).toBe(1);
+          expect(f.notes[i].inside).toBe(1);
+          expect(inCrowd(f.notes[i])).toBe(true);
+        }
+      }
+      // The four that make room at the next cycle's start are none of this cycle's lit notes.
+      m.step(CYCLE);
+      const next = m.roles();
+      for (const i of [...next.deposits, next.change]) expect(lit).not.toContain(i);
+      expect(new Set([...deposits, change]).size).toBe(4);
+    }
   });
 });
 
 describe('the home How it works and the switch', () => {
-  it('ON: the v2 points, the any-amount block first, the older-note exchange second, and PoolDiagramV2', () => {
+  it('ON: the v2 points, the any-amount block first, the older-notes block second, and PoolDiagramV2', () => {
     vi.stubEnv('NEXT_PUBLIC_STYX_V2', '1');
     const { container } = render(<HomeHow />);
     const text = container.textContent!;
@@ -92,6 +177,18 @@ describe('the home How it works and the switch', () => {
     expect(text.indexOf(en.v2.landing.any)).toBeLessThan(text.indexOf(en.v2.landing.exchange));
     expect(screen.getByRole('img', { name: d.aria })).toBeInTheDocument();
     expect(text).not.toMatch(/\bv[12]\b/i);
+    expect(text).not.toContain(en.landing.exchange);
+  });
+
+  it('ON: the older-notes block says held notes stay yours and move before they pay, with no exchange left in it', () => {
+    expect(fr.v2.landing.exchangeTag).toBe('Vos anciennes notes');
+    expect(fr.v2.landing.exchange).toMatch(/restent à vous/);
+    expect(fr.v2.landing.exchange).toMatch(/garde les limites de l’ancienne version/);
+    expect(en.v2.landing.exchangeTag).toBe('Your older notes');
+    expect(en.v2.landing.exchange).toMatch(/stay yours/);
+    for (const s of [en.v2.landing.exchangeTag, en.v2.landing.exchange, fr.v2.landing.exchangeTag, fr.v2.landing.exchange]) {
+      expect(s).not.toMatch(/exchange|échange|hands you|vous remet/i);
+    }
   });
 
   it('OFF: today\'s home, the v1 diagram and its words, unchanged', () => {
@@ -101,5 +198,10 @@ describe('the home How it works and the switch', () => {
       expect(container.textContent).toContain(en.landing[k]);
     }
     expect(screen.queryByRole('img', { name: d.aria })).toBeNull();
+    // The figure HomeHow renders with the switch off is exactly the v1 PoolDiagram.
+    const figure = container.querySelector('figure.styx-pool')!;
+    expect(figure.hasAttribute('data-variant')).toBe(false);
+    const alone = render(<PoolDiagram />).container.querySelector('figure.styx-pool')!;
+    expect(figure.outerHTML).toBe(alone.outerHTML);
   });
 });
