@@ -47,6 +47,11 @@ export const v2En = {
     sentBody: 'Landed at slot {slot}.',
     another: 'Send another payment',
     notConnected: 'Private balance not connected in this build.',
+    byLink: 'Send by link',
+    byLinkHint: 'For someone with no Styx: paste their Solana wallet address; they claim the payment from the link.',
+    byLinkNeedsAddress: 'A link is tied to a Solana wallet address: paste that address.',
+    linkTitle: 'Payment link',
+    linkWarn: 'Only the wallet at that address can claim it with this link; unclaimed before it expires, you can take it back.',
   },
   topup: {
     amountLabel: 'How much (SOL)',
@@ -275,6 +280,11 @@ export const v2Fr: typeof v2En = {
     sentBody: 'Arrivé au slot {slot}.',
     another: 'Envoyer un autre paiement',
     notConnected: 'Solde privé non connecté dans cette version.',
+    byLink: 'Envoyer par lien',
+    byLinkHint: 'Pour quelqu’un sans Styx : collez l’adresse de son wallet Solana ; il réclame le paiement depuis le lien.',
+    byLinkNeedsAddress: 'Un lien est lié à une adresse de wallet Solana : collez cette adresse.',
+    linkTitle: 'Lien de paiement',
+    linkWarn: 'Seul le wallet à cette adresse peut le réclamer avec ce lien ; non réclamé avant expiration, vous pouvez le reprendre.',
   },
   topup: {
     amountLabel: 'Combien (SOL)',

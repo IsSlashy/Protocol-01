@@ -21,7 +21,7 @@ export type ScheduleState =
   | { phase: "depositing"; n: number; count: number }
   | { phase: "waiting"; waitSeconds: number | null }
   | { phase: "leaving" }
-  | { phase: "sent"; slot: bigint }
+  | { phase: "sent"; slot: bigint; claimLink?: string }
   | { phase: "cancelled"; deposited: boolean }
   | { phase: "failed"; error: unknown; deposited: boolean };
 
@@ -120,7 +120,7 @@ export function scheduleSend(o: {
       o.onState({ phase: "leaving" });
       const prepared = await wallet.prepare(plan);
       const result = await wallet.send(prepared, { mode: plan.guard.verdict === "discreet" ? "discreet" : "immediate" });
-      return o.onState({ phase: "sent", slot: result.slot });
+      return o.onState({ phase: "sent", slot: result.slot, claimLink: result.claimLink });
     }
   }
 
