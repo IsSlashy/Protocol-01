@@ -246,21 +246,26 @@ pub struct UnshieldDenominatedStarkV4<'info> {
     pub fee_escrow: SystemAccount<'info>,
 }
 
-pub fn handler(
-    ctx: Context<UnshieldDenominatedStarkV4>,
+/// [WP8] What the v1 consume path hands back to its payout.
+pub struct V1Consumed {
+    pub amount: u64,
+    pub pool_era: u16,
+    pub clock: Clock,
+}
+
+/// [WP8] The v1 consume path, shared by this unshield and by the value pool's
+/// `vp_migrate_v1` (SD 7.4 step 3): the same function, not a copy, so the two
+/// cannot drift. Every check of the v1 spend runs here and no lamport moves;
+/// the payout belongs to the caller, then `finish_v1_consume`.
+pub fn consume_v1(
+    ctx: &mut Context<'_, '_, '_, '_, UnshieldDenominatedStarkV4<'_>>,
     nullifier: [u8; 32],
     merkle_root: [u8; 32],
     subtree_root: u64,
-    siblings: Vec<u64>,
-    directions: Vec<u8>,
-    recipient: [u8; 32],
-    // Set ONLY by `unshield_denominated_stark_v4_relayed`. The original
-    // instruction passes a literal `false`, so its behaviour cannot drift from
-    // what it was before this parameter existed — the two paths are the same
-    // code, and "unchanged when nobody relays" is true by construction rather
-    // than by a test that could rot.
-    relayed: bool,
-) -> Result<()> {
+    siblings: &[u64],
+    directions: &[u8],
+    recipient: &Pubkey,
+) -> Result<V1Consumed> {
     // [ERAS 2026-09-06] Replaces the `seeds = [...]` constraint on the pool.
     let pool_era = ctx.accounts.merkle_tree.era;
     ctx.accounts.denominated_pool.require_pool_pda(
@@ -268,19 +273,10 @@ pub fn handler(
         pool_era,
         ctx.program_id,
     )?;
-    let recipient_account = ctx
-        .remaining_accounts
-        .first()
-        .ok_or(ZkShieldedError::MissingRecipient)?;
-    require!(
-        recipient_account.key() == Pubkey::new_from_array(recipient),
-        ZkShieldedError::MismatchedRecipient
-    );
 
     let clock = Clock::get()?;
     let pool = &mut ctx.accounts.denominated_pool;
     let amount = pool.denomination;
-    let is_native_sol = pool.token_mint == system_program::ID;
 
     require!(
         pool.total_shielded >= amount,
@@ -374,7 +370,7 @@ pub fn handler(
 
     {
         let nullifier_u64 = u64::from_le_bytes(nullifier[..8].try_into().unwrap());
-        let pub_buf = c7_pub_bytes(nullifier_u64, subtree_root, recipient_account.key);
+        let pub_buf = c7_pub_bytes(nullifier_u64, subtree_root, recipient);
         let expected_hash = solana_sha256_hasher::hashv(&[&pub_buf]).to_bytes();
         require!(c7_inputs_hash == expected_hash, ZkShieldedError::InvalidProof);
     }
@@ -388,8 +384,8 @@ pub fn handler(
     // -----------------------------------------------------------------------
     let derived = spend_root::resolve_pool_root(
         subtree_root,
-        &siblings,
-        &directions,
+        siblings,
+        directions,
         pool.tree_depth,
     )
     .map_err(spend_root_error)?;
@@ -406,6 +402,59 @@ pub fn handler(
         pool.is_valid_root(&merkle_root),
         ZkShieldedError::InvalidMerkleRoot
     );
+    let _ = (current_epoch, dynamic_delay);
+    Ok(V1Consumed { amount, pool_era, clock })
+}
+
+/// [WP8] The pool counters of a consumed v1 note, shared with `vp_migrate_v1`.
+pub fn finish_v1_consume(pool: &mut DenominatedPoolV3, amount: u64, now: i64) -> Result<()> {
+    pool.total_shielded = pool
+        .total_shielded
+        .checked_sub(amount)
+        .ok_or(ZkShieldedError::ArithmeticOverflow)?;
+    pool.note_count = pool
+        .note_count
+        .checked_sub(1)
+        .ok_or(ZkShieldedError::ArithmeticOverflow)?;
+    pool.last_tx_at = now;
+    pool.mature_note_count = pool.mature_note_count.saturating_sub(1);
+    Ok(())
+}
+
+pub fn handler(
+    mut ctx: Context<UnshieldDenominatedStarkV4>,
+    nullifier: [u8; 32],
+    merkle_root: [u8; 32],
+    subtree_root: u64,
+    siblings: Vec<u64>,
+    directions: Vec<u8>,
+    recipient: [u8; 32],
+    // Set ONLY by `unshield_denominated_stark_v4_relayed`. The original
+    // instruction passes a literal `false`, so its behaviour cannot drift from
+    // what it was before this parameter existed — the two paths are the same
+    // code, and "unchanged when nobody relays" is true by construction rather
+    // than by a test that could rot.
+    relayed: bool,
+) -> Result<()> {
+    let remaining = ctx.remaining_accounts;
+    let recipient_account = remaining
+        .first()
+        .ok_or(ZkShieldedError::MissingRecipient)?;
+    require!(
+        recipient_account.key() == Pubkey::new_from_array(recipient),
+        ZkShieldedError::MismatchedRecipient
+    );
+    let V1Consumed { amount, pool_era, clock } = consume_v1(
+        &mut ctx,
+        nullifier,
+        merkle_root,
+        subtree_root,
+        &siblings,
+        &directions,
+        recipient_account.key,
+    )?;
+    let pool = &mut ctx.accounts.denominated_pool;
+    let is_native_sol = pool.token_mint == system_program::ID;
 
     // -----------------------------------------------------------------------
     // Transfer funds with protocol fee (0.5%), and — on the relayed path only
@@ -570,21 +619,12 @@ pub fn handler(
         }
     }
 
-    pool.total_shielded = pool
-        .total_shielded
-        .checked_sub(amount)
-        .ok_or(ZkShieldedError::ArithmeticOverflow)?;
-    pool.note_count = pool
-        .note_count
-        .checked_sub(1)
-        .ok_or(ZkShieldedError::ArithmeticOverflow)?;
-    pool.last_tx_at = clock.unix_timestamp;
-    pool.mature_note_count = pool.mature_note_count.saturating_sub(1);
+    finish_v1_consume(pool, amount, clock.unix_timestamp)?;
 
     // Phase B: no flavored event — the `NullifierRecord` PDA already is the
     // public "this nullifier was spent" marker, and re-emitting it as an event
     // leaked `recipient`.
-    let _ = (amount, unshield_fee, current_epoch, dynamic_delay, nullifier);
+    let _ = (amount, unshield_fee, nullifier);
 
     Ok(())
 }
