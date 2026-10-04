@@ -1368,7 +1368,7 @@ dependencies = [
  "ff",
  "rand 0.8.5",
  "rand_core 0.6.4",
- "rand_xorshift",
+ "rand_xorshift 0.3.0",
  "subtle",
 ]
 
@@ -1919,6 +1919,27 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c08d65885ee38876c4f86fa503fb49d7b507c2b62552df7c70b2fce627e06381"
 
 [[package]]
+name = "p01-compact-v2"
+version = "0.1.0"
+dependencies = [
+ "p01-ext3",
+ "p01-poseidon2",
+ "p01-transcript-v2",
+]
+
+[[package]]
+name = "p01-ext3"
+version = "0.1.0"
+dependencies = [
+ "proptest",
+ "winter-math",
+]
+
+[[package]]
+name = "p01-poseidon2"
+version = "0.1.0"
+
+[[package]]
 name = "p01-stark"
 version = "0.1.0"
 dependencies = [
@@ -1939,6 +1960,25 @@ name = "p01-stark-test-support"
 version = "0.0.0"
 dependencies = [
  "p01-stark",
+]
+
+[[package]]
+name = "p01-transcript-v2"
+version = "0.1.0"
+dependencies = [
+ "p01-ext3",
+ "proptest",
+ "sha2 0.10.9",
+]
+
+[[package]]
+name = "p01-vjs"
+version = "0.1.0"
+dependencies = [
+ "p01-compact-v2",
+ "p01-ext3",
+ "p01-poseidon2",
+ "p01-transcript-v2",
 ]
 
 [[package]]
@@ -1965,6 +2005,32 @@ dependencies = [
  "litesvm",
  "p01-stark",
  "solana-address 2.6.1",
+ "solana-instruction 3.4.0",
+ "solana-instruction-error",
+ "solana-keypair",
+ "solana-message 4.4.0",
+ "solana-sha256-hasher 2.3.0",
+ "solana-signer 3.0.1",
+ "solana-transaction",
+ "solana-transaction-error 3.3.1",
+]
+
+[[package]]
+name = "p01_stark_verifier_v2"
+version = "0.1.0"
+dependencies = [
+ "anchor-lang",
+ "five8_core 0.1.2",
+ "litesvm",
+ "p01-compact-v2",
+ "p01-ext3",
+ "p01-poseidon2",
+ "p01-transcript-v2",
+ "p01-vjs",
+ "sha2 0.10.9",
+ "solana-account 4.3.1",
+ "solana-address 2.6.1",
+ "solana-compute-budget",
  "solana-instruction 3.4.0",
  "solana-instruction-error",
  "solana-keypair",
@@ -2105,6 +2171,21 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8fd00f0bb2e90d81d1044c2b32617f68fcb9fa3bb7640c23e9c748e53fb30934"
 dependencies = [
  "unicode-ident",
+]
+
+[[package]]
+name = "proptest"
+version = "1.11.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4b45fcc2344c680f5025fe57779faef368840d0bd1f42f216291f0dc4ace4744"
+dependencies = [
+ "bitflags",
+ "num-traits",
+ "rand 0.9.5",
+ "rand_chacha 0.9.0",
+ "rand_xorshift 0.4.0",
+ "regex-syntax",
+ "unarray",
 ]
 
 [[package]]
@@ -2255,6 +2336,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d25bf25ec5ae4a3f1b92f929810509a2f53d7dca2f50b794ff57e3face536c8f"
 dependencies = [
  "rand_core 0.6.4",
+]
+
+[[package]]
+name = "rand_xorshift"
+version = "0.4.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "513962919efc330f829edb2535844d1b912b0fbe2ca165d613e4e8788bb05a5a"
+dependencies = [
+ "rand_core 0.9.5",
 ]
 
 [[package]]
@@ -5470,6 +5560,12 @@ name = "typenum"
 version = "1.19.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "562d481066bde0658276a35467c4af00bdc6ee726305698a55b86e61d7ad82bb"
+
+[[package]]
+name = "unarray"
+version = "0.1.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "eaea85b334db583fe3274d12b4cd1880032beab409c0d774be044d4480ab9a94"
 
 [[package]]
 name = "unicode-ident"
