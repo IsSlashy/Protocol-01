@@ -26,11 +26,11 @@ export interface RelayerPoolView {
   pool: Uint8Array;
 }
 
-export type CheckFailure = 'proof' | 'nullifier' | 'era' | 'limiter' | 'queue' | 'tree-room' | 'thi-margin' | 'ext' | 'fee';
+export type CheckFailure = 'proof' | 'nullifier' | 'era' | 'limiter' | 'queue' | 'tree-room' | 'thi-margin' | 'ext' | 'fee' | 'claim-sig';
 
 export interface CheckResult { ok: boolean; failures: CheckFailure[]; statement: Statement; openNextTree: boolean }
 
-export function preUploadChecks(sub: Submission, view: RelayerPoolView, verifyProof: (s: Submission) => boolean): CheckResult {
+export function preUploadChecks(sub: Submission, view: RelayerPoolView, verifyProof: (s: Submission) => boolean, claimOk: (s: Submission) => boolean = (s) => !s.claimSig && decodeStatement(s.statement).pk.every((b) => b === 0)): CheckResult {
   const st = decodeStatement(sub.statement);
   const failures: CheckFailure[] = [];
   // ext binds the recipient and both records: a swapped record or recipient never uploads
@@ -38,6 +38,8 @@ export function preUploadChecks(sub: Submission, view: RelayerPoolView, verifyPr
   if (toHex(ext) !== toHex(st.ext)) failures.push('ext');
   if (st.fee !== F) failures.push('fee');
   if (!verifyProof(sub)) failures.push('proof');
+  // a claim (PK not zero) uploads only with pk_B's valid signature over the statement digest
+  if (!claimOk(sub)) failures.push('claim-sig');
   if (view.nullifiers.has(toHex(st.nf1)) || view.nullifiers.has(toHex(st.nf2)) || toHex(st.nf1) === toHex(st.nf2)) failures.push('nullifier');
   if (st.era !== view.era) failures.push('era');
   const flyOut = view.inFlight.reduce((s, x) => s + x.vOut, 0n);

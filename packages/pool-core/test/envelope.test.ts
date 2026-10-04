@@ -7,7 +7,7 @@ import { LocalTree } from '../src/hashes.js';
 import { concat } from '../src/felt.js';
 import { PROFILE_V48 } from '../src/constants.js';
 import { platformCsprng } from '../src/rng.js';
-import { builder, h, makeTree, makeWallet, rootCtx, w } from './fixture.js';
+import { builder, h, makeTree, makeWallet, rootCtx, w, tick } from './fixture.js';
 
 describe('monthly envelopes (okind 2)', () => {
   it('creation proves; take-back before t_due and draw from t_due prove and verify; the wrong side or the wrong time is refused', async () => {
@@ -19,6 +19,7 @@ describe('monthly envelopes (okind 2)', () => {
     const price = 50_000_000n; const tDue = 5_000n;
     const { psi, r } = freshNoteSecrets(platformCsprng);
     const cr = await buildEnvelopeCreation(sCtx, notes, { oS, oM, tDue, price, psi, r }, rootCtx(tree), 'env-create');
+    await tick();
     const proof = w.vjs_prove(cr.witness, encodeStatement(cr.statement), sCtx.deployment, sCtx.submitter, PROFILE_V48);
     expect(w.vjs_verify(proof, encodeStatement(cr.statement), sCtx.deployment, sCtx.submitter, PROFILE_V48)).toBe(true);
     // the envelope lands as output 0 of that VJS
@@ -35,6 +36,7 @@ describe('monthly envelopes (okind 2)', () => {
     const dr = await buildDraw(mCtx, env('svc'), after, 'draw');
     for (const [at, ctx] of [[tb, sCtx], [dr, mCtx]] as const) {
       const pub = encodeStatement(at.statement);
+      await tick();
       const p = w.vjs_prove(at.witness, pub, ctx.deployment, ctx.submitter, PROFILE_V48);
       expect(w.vjs_verify(p, pub, ctx.deployment, ctx.submitter, PROFILE_V48)).toBe(true);
     }

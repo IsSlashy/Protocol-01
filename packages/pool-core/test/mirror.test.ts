@@ -4,7 +4,10 @@ import { Keypair } from '@solana/web3.js';
 import { createMirror, decodeWindow, WINDOW_BYTES } from '../src/mirror/index.js';
 import { memoryRecordStore, rpcEpochSource, type MirrorRpc, type RawTx } from '../src/mirror/rpcSource.js';
 import { handleMirror } from '../src/server/handlers.js';
-import { decodeTxMeta, PoolReplica } from '../src/sync.js';
+import { decodeTxMeta, encodeTxMeta, PoolReplica } from '../src/sync.js';
+import { encodeWindow } from '../src/mirror/index.js';
+import { sha256 } from '@noble/hashes/sha2.js';
+import { concat, u32le } from '../src/felt.js';
 import { parseConfig, queueFree, treeRoom, TREE_CAPACITY } from '../src/relayer/chainView.js';
 import { u64le } from '../src/felt.js';
 import { platformCsprng, randomBytes } from '../src/rng.js';
@@ -95,5 +98,29 @@ describe('relayer chain view parsers (wp8-interface v2 offsets)', () => {
     const t = new Uint8Array(1_168); t.set(u64le(100n), 56);
     expect(treeRoom(t)).toBe(TREE_CAPACITY - 100);
     expect(() => parseConfig(new Uint8Array(888))).toThrow();
+  });
+});
+
+describe('wallet replica against a tampered or reordered mirror (X30, X31)', () => {
+  const rb = (n: number) => randomBytes(platformCsprng, n);
+  const ascii = (t: string) => new TextEncoder().encode(t);
+  function vjsWindow(epoch: bigint, records: [Uint8Array, Uint8Array], landedHashOf: [Uint8Array, Uint8Array]) {
+    const meta = encodeTxMeta({ slot: 10_000n, unixTs: 1_800_000_000, feePayer: rb(32), recipient: new Uint8Array(32), vOut: 0n, records });
+    const log = concat(ascii('P1V2VJS'), u32le(0), rb(32), rb(32), rb(32), rb(32), u32le(0), u32le(0), u32le(1), u64le(0n), u64le(1n), sha256(concat(landedHashOf[0], landedHashOf[1])), u64le(0n));
+    return encodeWindow(epoch, [meta, log]);
+  }
+  it('records that do not match the landed hash are refused', () => {
+    const r: [Uint8Array, Uint8Array] = [rb(RECORD_BYTES), rb(RECORD_BYTES)];
+    expect(() => new PoolReplica(h).apply(vjsWindow(0n, r, r))).not.toThrow();
+    const swapped: [Uint8Array, Uint8Array] = [r[1], r[0]];
+    expect(() => new PoolReplica(h).apply(vjsWindow(0n, swapped, r))).toThrow(/records do not match/);
+  });
+  it('windows apply in epoch order only: a skipped or repeated window is refused', () => {
+    const rep = new PoolReplica(h);
+    expect(() => rep.apply(encodeWindow(1n, []))).toThrow(/out of order/);
+    rep.apply(encodeWindow(0n, []));
+    expect(() => rep.apply(encodeWindow(0n, []))).toThrow(/out of order/);
+    rep.apply(encodeWindow(1n, []));
+    expect(rep.nextEpoch).toBe(2n);
   });
 });

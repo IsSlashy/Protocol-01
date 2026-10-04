@@ -10,6 +10,8 @@ import { concat, u64le } from '../src/felt.js';
 import type { BuilderContext, RootContext } from '../src/vjs.js';
 
 export const w = loadV2WasmNode();
+/** Let the event loop run (timers, I/O, the test runner's RPC) before a blocking proof. */
+export const tick = () => new Promise<void>((ok) => setTimeout(ok, 0));
 export const h = new NoteHashes(w);
 
 export function makeWallet(mode: 'everlasting' | 'recoverable' = 'everlasting', rng: Csprng = platformCsprng) {
@@ -24,7 +26,7 @@ export function makeWallet(mode: 'everlasting' | 'recoverable' = 'everlasting', 
 export type Wallet = ReturnType<typeof makeWallet>;
 
 /** A tree holding `fillers` foreign deposits and the given own deposit notes. */
-export function makeTree(wallet: Wallet, doors: bigint[], fillers = 3) {
+export function makeTree(wallet: Wallet, doors: bigint[], fillers = 3, at: { g?: bigint; era?: bigint } = {}) {
   const tree = new LocalTree(h);
   const notes: OwnNote[] = [];
   let seq = 0n;
@@ -43,7 +45,7 @@ export function makeTree(wallet: Wallet, doors: bigint[], fillers = 3) {
     notes.push({
       id: `dep${n}`, v: door, a: 0n, kind: 1, okind: 0, d: 0n, beta: s.beta,
       rho: concat(u64le(seq), new Uint8Array(24)), psi: s.psi, r: s.r, s: new Uint8Array(64),
-      cm: leaf, idx, g: 0n, era: 0n, landedAt: 1_000, state: 'ready',
+      cm: leaf, idx, g: at.g ?? 0n, era: at.era ?? 0n, landedAt: 1_000, state: 'ready',
     });
     seq += 1n;
   });
@@ -51,8 +53,8 @@ export function makeTree(wallet: Wallet, doors: bigint[], fillers = 3) {
   return { tree, notes };
 }
 
-export function rootCtx(tree: LocalTree): RootContext {
-  return { root: tree.root(), siblings: (i) => tree.siblings(i), tLo: 1_000n, tHi: 2_500n, bDep: BigInt(tree.size), bExit: BigInt(tree.size), g: 0n, era: 0n };
+export function rootCtx(tree: LocalTree, at: { g?: bigint; era?: bigint } = {}): RootContext {
+  return { root: tree.root(), siblings: (i) => tree.siblings(i), tLo: 1_000n, tHi: 2_500n, bDep: BigInt(tree.size), bExit: BigInt(tree.size), g: at.g ?? 0n, era: at.era ?? 0n };
 }
 
 export function builder(wallet: Wallet, extra: Partial<BuilderContext> = {}): BuilderContext {

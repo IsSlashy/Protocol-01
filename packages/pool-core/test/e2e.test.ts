@@ -6,10 +6,15 @@
  */
 import { describe, expect, it } from 'vitest';
 import { PublicKey } from '@solana/web3.js';
-import { createProverClient, inlineBackend } from '../src/prover/client.js';
+import { createProverClient, inlineBackend, type ProverClient } from '../src/prover/client.js';
 import { createStyxWallet, type StyxEvent } from '../src/wallet.js';
 import { createRelayer } from '../src/relayer/index.js';
-import { handleMirror, handleRelay } from '../src/server/handlers.js';
+import { handleMigrate, handleMirror, handleRelay } from '../src/server/handlers.js';
+import type { V1Prover } from '../src/migrate.js';
+import { claimSigOk } from '../src/relayer/claimSig.js';
+import { createPrivateKey, sign as edSign } from 'node:crypto';
+import { Keypair } from '@solana/web3.js';
+import { fakeV1Prover } from './v1fake.js';
 import { httpMirror, httpRelayer, type FetchLike } from '../src/transport/http.js';
 import { MemoryMedium, MemoryStore } from '../src/vault.js';
 import { platformCsprng, randomBytes } from '../src/rng.js';
@@ -25,7 +30,8 @@ function world() {
   const relayer = createRelayer({
     endpoints: ['https://rpc-a.example', 'https://rpc-b.example'], transport: sim.transport(SUBMITTER), view: async () => sim.view(),
     verifyProof: (s) => w.vjs_verify(s.proof, s.statement, sim.deployment, SUBMITTER, PROFILE_V48),
-    rng: platformCsprng, epochSlots: 750n, store: new MemoryStore(), sleep: async () => {},
+    rng: platformCsprng, epochSlots: 750n, store: new MemoryStore(), sleep: async () => {}, relayerKey: new PublicKey(SUBMITTER),
+    claimOk: (s) => claimSigOk(s, (x) => w.vjs_digest(x.proof, x.statement, sim.deployment, SUBMITTER, PROFILE_V48)),
   });
   const mirror = sim.mirror();
   const requests: { url: string; body?: Uint8Array; at: number }[] = [];
@@ -34,18 +40,20 @@ function world() {
     const u = new URL(url);
     const r = u.pathname === '/api/v2/relay'
       ? await handleRelay(relayer, SUBMITTER, { method: init?.method ?? 'GET', ip: '203.0.113.9', body: init?.body })
-      : await handleMirror(mirror, u.searchParams);
+      : u.pathname === '/api/v2/migrate'
+        ? await handleMigrate(relayer, { method: init?.method ?? 'GET', ip: '203.0.113.9', body: init?.body })
+        : await handleMirror(mirror, u.searchParams);
     const b = typeof r.body === 'string' ? new TextEncoder().encode(r.body) : r.body;
     return { ok: r.status === 200, status: r.status, arrayBuffer: async () => b.slice().buffer, json: async () => JSON.parse(new TextDecoder().decode(b)) };
   };
   let clock = sim.unixTs;
-  const mk = (o: { noRow?: boolean } = {}) => {
+  const mk = (o: { noRow?: boolean; prover?: ProverClient; v1Notes?: () => { id: string; lamports: bigint }[]; v1Prover?: V1Prover } = {}) => {
     const events: StyxEvent[] = [];
     const medium = new MemoryMedium('usb');
     const wal = createStyxWallet({
       w, storage: new MemoryStore(), media: [medium], mirror: httpMirror('https://styx.test', fetchFn),
-      relayer: httpRelayer('https://styx.test', fetchFn), prover: createProverClient(inlineBackend(w)), chain: o.noRow ? { ...sim.chain(), checkpointRow: undefined } : sim.chain(),
-      pool: { config: sim.config, deployment: sim.deployment }, now: () => clock,
+      relayer: httpRelayer('https://styx.test', fetchFn), prover: o.prover ?? createProverClient(inlineBackend(w)), chain: o.noRow ? { ...sim.chain(), checkpointRow: undefined } : sim.chain(),
+      pool: { config: sim.config, deployment: sim.deployment }, now: () => clock, v1Notes: o.v1Notes, v1Prover: o.v1Prover,
     });
     wal.on((e) => events.push(e));
     return { wal, events, medium };
@@ -185,7 +193,11 @@ describe('end to end: deposit, request, guard, prove before the click, send, rec
     await A.wal.sync();
     const plan = A.wal.planPayment({ to: { kind: 'address', address: new PublicKey(randomBytes(platformCsprng, 32)).toBase58() }, amountLamports: 250_000_000n });
     W.sim.landVjs = () => { throw new Error('dropped'); };
+    const sentEvents = () => A.events.filter((e) => e.kind === 'transactionSent').length;
     await expect(A.wal.send(await A.wal.prepare(plan), { waitLandingMs: 500 })).rejects.toThrow(/ask the user/);
+    // the first attempt and at most two automatic retries: three submissions, never a fourth
+    expect(sentEvents()).toBe(3);
+    expect(W.requests.filter((r) => r.body && r.url.includes('/api/v2/relay')).length).toBe(3);
     const pending = () => A.wal.vault().all().filter((e) => e.status === 'pending' && (e.type === 'vjs-attempt' || e.id.startsWith('out:'))).length;
     const before = pending();
     expect(before).toBeGreaterThan(0);
@@ -293,4 +305,126 @@ describe('end to end: deposit, request, guard, prove before the click, send, rec
     const D = W.mk({ noRow: true }); await D.wal.create();
     await expect(D.wal.sync()).rejects.toThrow(/synced leaves/);
   }, 600_000);
+
+  it('a cancel that lands while the proof is computing discards it: nothing reaches the relayer (X12)', async () => {
+    const W = world();
+    let release!: () => void;
+    const gate = new Promise<void>((r) => { release = r; });
+    const inner = createProverClient(inlineBackend(w));
+    // a worker that finishes its proof even though the cancel came first (the race the wallet must handle)
+    const gated: ProverClient = { start(req) { const j = inner.start(req); return { id: j.id, done: gate.then(() => j.done), cancel: () => {}, get cancelled() { return false; } }; } };
+    const A = W.mk({ prover: gated }); const B = W.mk();
+    await A.wal.create(); await B.wal.create();
+    const oneTime = new PublicKey(randomBytes(platformCsprng, 32));
+    await A.wal.deposit(1_000_000_000n, { address: oneTime.toBase58(), sendDeposit: async (door, x) => W.sim.deposit(oneTime.toBytes(), door, x) });
+    W.sim.endEpoch(); crowd(W.sim); W.sim.endEpoch(); W.sim.endEpoch();
+    W.setClock(W.sim.unixTs + 400);
+    await A.wal.sync();
+    const req = await B.wal.createRequest({ amountLamports: 120_000_000n });
+    const pp = await A.wal.prepare(A.wal.planPayment({ to: { kind: 'request', text: req.text }, amountLamports: 120_000_000n }));
+    const sending = A.wal.send(pp, { waitLandingMs: 2_000 });
+    await new Promise((r) => setTimeout(r, 20));
+    pp.cancel();
+    release();
+    await expect(sending).rejects.toThrow(/cancelled/);
+    expect(W.requests.some((r) => r.body)).toBe(false);
+    expect(W.sim.landed.length).toBe(0);
+  }, 600_000);
+
+  it('more than 1 SOL of unbacked notes blocks new notes until a restore test passes (X14)', async () => {
+    const W = world();
+    const A = W.mk();
+    await A.wal.create();
+    const dep = async (door: bigint) => {
+      const oneTime = new PublicKey(randomBytes(platformCsprng, 32));
+      return A.wal.deposit(door, { address: oneTime.toBase58(), sendDeposit: async (d, x) => W.sim.deposit(oneTime.toBytes(), d, x) });
+    };
+    await dep(1_000_000_000n);
+    expect(A.wal.balance().backup.blockNewNotes).toBe(false);
+    await dep(500_000_000n);
+    expect(A.wal.balance().backup.blockNewNotes).toBe(true);
+    await expect(dep(500_000_000n)).rejects.toThrow(/back up/);
+    await expect(A.wal.createRequest({ amountLamports: 10_000_000n })).rejects.toThrow(/back up/);
+    await A.wal.vault().restoreTest();
+    expect(A.wal.balance().backup.blockNewNotes).toBe(false);
+    await dep(500_000_000n);
+  }, 120_000);
+
+  it('migrate_v1 of a held v1 note of 0.1, 1 and 10 SOL: residual first, backup before the v1 proof and the handoff, the note lands in v2; the moved 1 SOL note pays with a real proof', async () => {
+    for (const D of [100_000_000n, 1_000_000_000n, 10_000_000_000n]) {
+      const W = world();
+      const v1 = [{ id: `v1-${D}`, lamports: D }];
+      const seen: { recipient: PublicKey; at: number }[] = [];
+      let writesAtProve = -1;
+      let A!: ReturnType<typeof W.mk>;
+      A = W.mk({ v1Notes: () => v1, v1Prover: fakeV1Prover(() => v1, seen, () => { writesAtProve = A.medium.writes.length; }) });
+      const B = W.mk();
+      await A.wal.create(); await B.wal.create();
+      await expect(A.wal.migrate(v1[0].id, { residualShown: false })).rejects.toThrow(/residual/);
+      // a failed backup write stops the move before the v1 proof is made or handed over
+      A.medium.fail = true;
+      await expect(A.wal.migrate(v1[0].id, { residualShown: true })).rejects.toThrow();
+      A.medium.fail = false;
+      expect(seen.length).toBe(0);
+      expect(W.requests.some((r) => r.url.includes('/api/v2/migrate'))).toBe(false);
+      const before = A.medium.writes.length;
+      const noteId = await A.wal.migrate(v1[0].id, { residualShown: true });
+      expect(writesAtProve).toBeGreaterThan(before);
+      expect(A.events.some((e) => e.kind === 'migrationSent' && e.lamports === D)).toBe(true);
+      expect(W.requests.filter((r) => r.url.includes('/api/v2/migrate')).length).toBe(1);
+      for (let i = 0; i < 50 && W.sim.migrations.length === 0; i++) await new Promise((r) => setTimeout(r, 10));
+      expect(W.sim.migrations).toEqual([{ denomination: D, x: noteId.slice(4) }]);
+      W.sim.endEpoch(); crowd(W.sim); W.sim.endEpoch(); W.sim.endEpoch();
+      W.setClock(W.sim.unixTs + 400);
+      await A.wal.sync();
+      const moved = A.wal.notes().filter((n) => n.state === 'ready');
+      expect(moved.map((n) => n.v)).toEqual([D]);
+      expect(A.wal.balance().v2.ready).toBe(D);
+      if (D !== 1_000_000_000n) continue;
+      const req = await B.wal.createRequest({ amountLamports: 370_000_000n });
+      const plan = A.wal.planPayment({ to: { kind: 'request', text: req.text }, amountLamports: 370_000_000n });
+      expect(plan.guard.verdict).toBe('send');
+      const res = await A.wal.send(await A.wal.prepare(plan), { waitLandingMs: 30_000 });
+      expect(res.attempts).toBe(1);
+      W.sim.endEpoch();
+      await B.wal.sync();
+      expect(B.wal.notes().some((n) => n.v === 370_000_000n)).toBe(true);
+    }
+  }, 900_000);
+
+  it('a claim payment: the payer pays an address-bound note for a Solana key and gets the link; the key holder claims it into its own note (real proofs, signature checked by the pool)', async () => {
+    const W = world();
+    const A = W.mk(); const B = W.mk();
+    await A.wal.create(); await B.wal.create();
+    const oneTime = new PublicKey(randomBytes(platformCsprng, 32));
+    await A.wal.deposit(1_000_000_000n, { address: oneTime.toBase58(), sendDeposit: async (door, x) => W.sim.deposit(oneTime.toBytes(), door, x) });
+    W.sim.endEpoch(); crowd(W.sim); W.sim.endEpoch(); W.sim.endEpoch();
+    W.setClock(W.sim.unixTs + 400);
+    await A.wal.sync();
+    const bob = Keypair.generate();
+    const plan = A.wal.planPayment({ to: { kind: 'claim', pkB: bob.publicKey.toBase58() }, amountLamports: 250_000_000n });
+    expect(plan.guard.verdict).toBe('send');
+    const res = await A.wal.send(await A.wal.prepare(plan), { waitLandingMs: 30_000 });
+    expect(res.claimLink).toMatch(/^styx-claim:/);
+    // the refund opening was backed up with the handoff
+    expect(A.wal.vault().all().some((e) => e.type === 'claim-refund' && e.value === '250000000')).toBe(true);
+    W.sim.endEpoch(); W.sim.endEpoch();
+    await B.wal.sync();
+    const keyOf = (k: Keypair) => createPrivateKey({ key: Buffer.concat([Buffer.from('302e020100300506032b657004220420', 'hex'), Buffer.from(k.secretKey.subarray(0, 32))]), format: 'der', type: 'pkcs8' });
+    const signerOf = (k: Keypair) => ({ publicKey: k.publicKey.toBase58(), signMessage: async (m: Uint8Array) => new Uint8Array(edSign(null, m, keyOf(k))) });
+    // another key cannot use the link
+    await expect(B.wal.claim(res.claimLink!, signerOf(Keypair.generate()))).rejects.toThrow(/another key/);
+    // a wrong signature with the right public key never lands (the relayer refuses it before any upload)
+    const liar = { publicKey: bob.publicKey.toBase58(), signMessage: async () => new Uint8Array(64).fill(9) };
+    await expect(B.wal.claim(res.claimLink!, liar, { waitLandingMs: 500 })).rejects.toThrow(/did not land/);
+    const landedBefore = W.sim.landed.length;
+    const got = await B.wal.claim(res.claimLink!, signerOf(bob), { waitLandingMs: 30_000 });
+    expect(W.sim.landed.length).toBe(landedBefore + 1);
+    expect(B.events.some((e) => e.kind === 'signatureGiven' && e.what === 'claim')).toBe(true);
+    W.sim.endEpoch();
+    await B.wal.sync();
+    // the claimed value, less the fee, is now a Styx note of B's own
+    expect(B.wal.notes().some((n) => n.v === 250_000_000n - 650_000n && toHex(n.cm!) === toHex(got.cm[0]))).toBe(true);
+  }, 900_000);
 });
+

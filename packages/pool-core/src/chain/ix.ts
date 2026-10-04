@@ -147,3 +147,74 @@ export function verifyPhase2Part(payer: PublicKey, buffer: PublicKey, publicInpu
 export function receiptsOf(buffer: PublicKey, nonce?: bigint): PublicKey[] {
   return Array.from({ length: RECEIPTS }, (_, f) => (nonce === undefined ? pdas.receipt(buffer, f) : pdas.leasedReceipt(buffer, nonce, f)));
 }
+
+/* ---------------- migrate_v1 (wp8-interface 11; founder 2026-10-04 point 4: the 0.1, 1 and 10 SOL pools) ---------------- */
+
+export const MIGRATE_CU = 600_000;
+/** The v1 native-SOL pool a v1 note sits in (its PDAs come from the web app's v1 pool table). */
+export interface V1PoolRef { denomination: bigint; pool: PublicKey; tree: PublicKey }
+
+export const v1Pdas = {
+  nullifierRecord: (pool: PublicKey, nullifier: Uint8Array) => pda([utf8('nullifier'), pool.toBytes(), nullifier]),
+  feeEscrow: (pool: PublicKey) => pda([utf8('fee_escrow'), pool.toBytes()]),
+};
+
+/** recipient of the C7 proof and of the migration: PDA("P01/v2/migrate", u64le(era), X as 4 u64le limbs) under zk_shielded */
+export function migrationPda(era: bigint, x: Uint8Array): PublicKey {
+  if (x.length !== 32) throw new Error('X: 32 bytes');
+  return pda([utf8('P01/v2/migrate'), u64le(era), x]);
+}
+
+export interface MigrateArgs {
+  nullifier: Uint8Array; merkleRoot: Uint8Array; subtreeRoot: bigint; siblings: bigint[]; directions: number[];
+  era: bigint; x: Uint8Array;
+}
+
+/**
+ * vp_migrate_v1: the v1 unshield_denominated_stark_v4 accounts (token program,
+ * pool vault and recipient token account passed as the program id: none), the
+ * migration PDA as remaining[0], then config, vault, pot, queue, current tree,
+ * next tree and the instructions sysvar: 18 accounts. Signer = the C7 buffer
+ * authority (our relayer).
+ */
+export function vpMigrateV1(payer: PublicKey, v1: V1PoolRef, c7Buffer: PublicKey, pa: PoolAccounts, a: MigrateArgs): TransactionInstruction[] {
+  if (a.nullifier.length !== 32 || a.merkleRoot.length !== 32) throw new Error('nullifier and root: 32 bytes');
+  if (a.siblings.length !== a.directions.length) throw new Error('siblings and directions');
+  const mig = migrationPda(a.era, a.x);
+  const vec64 = concat(u32le(a.siblings.length), ...a.siblings.map(u64le));
+  const vec8 = concat(u32le(a.directions.length), Uint8Array.from(a.directions));
+  const data = concat(disc('vp_migrate_v1'), a.nullifier, a.merkleRoot, u64le(a.subtreeRoot), vec64, vec8, mig.toBytes(), u64le(a.era), a.x);
+  const keys: AccountMeta[] = [
+    s(payer), w(v1.pool), r(v1.tree), w(v1Pdas.nullifierRecord(v1.pool, a.nullifier)), r(c7Buffer), r(SystemProgram.programId),
+    r(ZK_SHIELDED), r(ZK_SHIELDED), r(ZK_SHIELDED), w(v1Pdas.feeEscrow(v1.pool)),
+    w(mig), w(pdas.config(a.era)), w(pdas.vault(a.era)), w(pdas.pot(a.era)), w(pa.queue),
+    w(pdas.tree(a.era, pa.currentTree)), w(pdas.tree(a.era, pa.currentTree + 1)), r(SYSVAR_INSTRUCTIONS_PUBKEY),
+  ];
+  return [ComputeBudgetProgram.setComputeUnitLimit({ units: MIGRATE_CU }), new TransactionInstruction({ programId: ZK_SHIELDED, keys, data: Buffer.from(data) })];
+}
+
+/** The pool's static addresses for its lookup table (one per era; a claim's v0 pool transaction loads them). */
+export function poolLookupAddresses(pa: PoolAccounts): PublicKey[] {
+  const e = pa.era;
+  return [
+    pdas.config(e), pdas.vault(e), pdas.pot(e), pdas.acc(e), pa.queue, pa.cptable, pdas.consumer(), VERIFIER_V2, SYSVAR_INSTRUCTIONS_PUBKEY,
+    ...Array.from({ length: 4 }, (_, k) => pdas.tree(e, pa.currentTree + k)), ...Array.from({ length: 4 }, (_, k) => pa.nfTree(pa.currentTree + k)),
+  ];
+}
+
+/* ---------------- claims: the Ed25519 precompile instruction (SD 7.3 step 4, WP8 claim_sig) ---------------- */
+
+export const ED25519_PROGRAM = new PublicKey('Ed25519SigVerify111111111111111111111111111');
+
+/** One signature with its key and its 32-byte message inside the instruction itself (every instruction index u16::MAX). */
+export function ed25519Ix(pk: Uint8Array, sig: Uint8Array, msg: Uint8Array): TransactionInstruction {
+  if (pk.length !== 32 || sig.length !== 64 || msg.length !== 32) throw new Error('ed25519: key 32, signature 64, message 32 bytes');
+  const PK = 16;
+  const SIG = PK + 32;
+  const MSG = SIG + 64;
+  const head = new Uint8Array(16);
+  const dv = new DataView(head.buffer);
+  head[0] = 1;
+  [SIG, 0xffff, PK, 0xffff, MSG, 32, 0xffff].forEach((v, i) => dv.setUint16(2 + 2 * i, v, true));
+  return new TransactionInstruction({ programId: ED25519_PROGRAM, keys: [], data: Buffer.from(concat(head, pk, sig, msg)) });
+}
