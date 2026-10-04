@@ -57,7 +57,11 @@ export class Bridge {
   close() { this.proc.kill(); }
 }
 
-interface Landed { sig: string; slot: number; unix: number; ok: boolean; err?: string; logs: string[]; keys: string[]; legacy: unknown | null; fee: number }
+interface Landed { sig: string; slot: number; unix: number; ok: boolean; err?: string; logs: string[]; keys: string[]; legacy: unknown | null; fee: number;
+  /** for the forensics harness (verify/receiver-forensics.mjs): the decoded instructions, payer, signers, CU and lookup tables */
+  payer: string; signers: string[]; ixs: BridgeIx[]; cu: number; alts: string[]; version: 'legacy' | 0;
+  /** lamports of every named account before and after (only with P01_FORENSICS_OUT set) */
+  bal?: { keys: string[]; pre: number[]; post: number[] } }
 
 const ED25519_PROGRAM = 'Ed25519SigVerify111111111111111111111111111';
 
@@ -152,9 +156,12 @@ export async function startShim(bridge: Bridge): Promise<Shim> {
   let subId = 1;
   let counter = 0;
 
-  async function record(d: ReturnType<typeof decodeWire>, r: ExecResult, sigOverride?: string): Promise<Landed> {
+  const named = (d: { keys: string[]; ixs: BridgeIx[] }) => [...new Set([...d.keys, ...d.ixs.flatMap((ix) => ix.a.map((x) => x[0]))])];
+  const lamportsOf = async (ks: string[]) => Promise.all(ks.map(async (k) => (await bridge.get(k))?.lamports ?? 0));
+  async function record(d: ReturnType<typeof decodeWire>, r: ExecResult, sigOverride?: string, alts: string[] = [], bal?: Landed['bal']): Promise<Landed> {
     const sig = sigOverride ?? (d.sig === bs58.encode(new Uint8Array(64)) ? bs58.encode(Buffer.from(`synthetic-${++counter}`.padEnd(64, '.'))) : d.sig);
-    const l: Landed = { sig, slot: r.slot, unix: r.unix, ok: r.ok, err: r.err, logs: r.logs, keys: d.keys, legacy: d.legacy, fee: 5_000 * d.header.s };
+    const l: Landed = { sig, slot: r.slot, unix: r.unix, ok: r.ok, err: r.err, logs: r.logs, keys: d.keys, legacy: d.legacy, fee: 5_000 * d.header.s,
+      payer: d.payer, signers: d.keys.slice(0, d.header.s), ixs: d.ixs, cu: r.cu, alts, version: alts.length || !d.legacy ? 0 : 'legacy', bal };
     landed.push(l); bySig.set(sig, l);
     for (const [id, s] of subs) {
       if (s.kind === 'sig' && s.key === sig) {
@@ -206,8 +213,11 @@ export async function startShim(bridge: Bridge): Promise<Shim> {
           const c = await bridge.call<{ slot: number; unix: number }>('clock');
           return (await record(d, { ok: false, err: `InstructionError(${bad.i}, Custom(${bad.code}))`, logs: [`host Ed25519 precompile check: instruction ${bad.i} refused with ${bad.code}`], cu: 0, slot: c.slot, unix: c.unix })).sig;
         }
+        const ks = process.env.P01_FORENSICS_OUT ? named(d) : null;
+        const pre = ks ? await lamportsOf(ks) : null;
         const r = await bridge.call<ExecResult>('exec', { payer: d.payer, ixs: d.ixs });
-        return (await record(d, r)).sig;
+        const bal = ks && pre ? { keys: ks, pre, post: await lamportsOf(ks) } : undefined;
+        return (await record(d, r, undefined, [...tables.keys()], bal)).sig;
       }
       case 'getSignatureStatuses': {
         const c = await ctx();
