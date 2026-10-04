@@ -29,7 +29,8 @@ import StyxVeilEdge from "./StyxVeilEdge";
  *    ("Not audited" was wrong in the other direction: an internal audit ran);
  *  - the copyright names its holder, Volta Team, as /LICENSE does;
  *  - the extension is labelled paused, as it is;
- *  - with the v2 switch on, the brand line is the founder's one sentence
+ *  - with the v2 switch on, the brand line is the founder's one sentence and
+ *    the legal row adds the code's status (private since 2026-10-02, no KYC)
  *    (2026-10-04); off, it is unchanged;
  *  - every heading and label is a dictionary key (2026-09-30: the French
  *    footer still printed PROTOCOL, DEVELOPERS, Devnet app, Careers...).
@@ -131,6 +132,12 @@ export default function StyxFooter() {
 
         <div className="styx-footer-legal">
           <span className="styx-footer-caveat">{t("footer.caveat")}</span>
+          {/* v2 switch on: the code's status in small text here, moved out of the home's hero line. */}
+          {isStyxV2() && (
+            <span className="styx-footer-caveat" data-testid="footer-code-note">
+              {t("v2.footer.codeNote")}
+            </span>
+          )}
           <span className="styx-footer-fine">
             <a className="styx-footer-link" href="/privacy">
               {t("footer.privacy")}

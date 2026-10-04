@@ -17,8 +17,8 @@ import { isStyxV2 } from "@/lib/pay-v2/switch";
  */
 export default function HomeHow() {
   const t = useT();
-  // v2 switch (founder 2026-10-04, points 5 and 6): ON, the any-amount points, the any-amount block first, the
-  // older-note exchange second, and PoolDiagramV2; OFF, today's words and the v1 diagram, unchanged.
+  // v2 switch (founder 2026-10-04, points 5 and 6, then the lighter copy): ON, the three v2 points and PoolDiagramV2,
+  // no amber block; OFF, today's words, the older-note exchange block and the v1 diagram, unchanged.
   const v2 = isStyxV2();
   const L = v2 ? "v2.landing" : "landing";
   const points = [
@@ -48,16 +48,14 @@ export default function HomeHow() {
               </li>
             ))}
           </ol>
-          {v2 && (
+          {/* v2 switch on (founder 2026-10-04): no amber block here, the points and the diagram say it. Off: the
+              older-note exchange's admission, as today. */}
+          {!v2 && (
             <div className="styx-admission styx-landing-exchange">
-              <p className="styx-admission-title">{t("v2.landing.anyTag")}</p>
-              <p className="styx-admission-body">{t("v2.landing.any")}</p>
+              <p className="styx-admission-title">{t(`${L}.exchangeTag`)}</p>
+              <p className="styx-admission-body">{t(`${L}.exchange`)}</p>
             </div>
           )}
-          <div className="styx-admission styx-landing-exchange">
-            <p className="styx-admission-title">{t(`${L}.exchangeTag`)}</p>
-            <p className="styx-admission-body">{t(`${L}.exchange`)}</p>
-          </div>
         </div>
         {v2 ? <PoolDiagramV2 /> : <PoolDiagram />}
       </div>

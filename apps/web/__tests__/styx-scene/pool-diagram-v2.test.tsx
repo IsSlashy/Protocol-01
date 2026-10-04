@@ -44,6 +44,7 @@ describe('PoolDiagramV2', () => {
     const caption = container.querySelector('figcaption.styx-pool-issuer')!;
     expect(caption.textContent).toContain(d.limitsTag);
     expect(caption.textContent).toContain(d.limits);
+    expect(caption.textContent).toContain(d.limits2);
     expect(getContext).not.toHaveBeenCalled();
   });
 
@@ -168,29 +169,43 @@ describe('the v2 motion: the crowd and the split', () => {
 });
 
 describe('the home How it works and the switch', () => {
-  it('ON: the v2 points, the any-amount block first, the older-notes block second, and PoolDiagramV2', () => {
+  it('ON: the three v2 points and PoolDiagramV2, with no amber block (no "Any amount", no "Your older notes")', () => {
     vi.stubEnv('NEXT_PUBLIC_STYX_V2', '1');
     const { container } = render(<HomeHow />);
     const text = container.textContent!;
-    for (const k of ['how1', 'how2', 'how3', 'anyTag', 'any', 'exchangeTag', 'exchange'] as const) {
-      expect(text, k).toContain(en.v2.landing[k]);
-    }
-    expect(text.indexOf(en.v2.landing.any)).toBeLessThan(text.indexOf(en.v2.landing.exchange));
+    for (const k of ['how1', 'how2', 'how3'] as const) expect(text, k).toContain(en.v2.landing[k]);
     expect(screen.getByRole('img', { name: d.aria })).toBeInTheDocument();
+    expect(container.querySelector('.styx-landing-exchange')).toBeNull();
+    for (const gone of ['Any amount', 'Your older notes', en.landing.exchangeTag, en.landing.exchange]) expect(text).not.toContain(gone);
     expect(text).not.toMatch(/\bv[12]\b/i);
-    expect(text).not.toContain(en.landing.exchange);
   });
 
-  it('ON: the older-notes block says held notes stay yours and move before they pay, with no exchange left in it', () => {
-    expect(fr.v2.landing.exchangeTag).toBe('Vos anciennes notes');
-    expect(fr.v2.landing.exchange).toMatch(/restent à vous/);
-    expect(fr.v2.landing.exchange).toMatch(/garde les limites de ces anciennes notes/);
-    expect(en.v2.landing.exchange).toMatch(/keeps the limits of those older notes/);
-    expect(en.v2.landing.exchangeTag).toBe('Your older notes');
-    expect(en.v2.landing.exchange).toMatch(/stay yours/);
-    for (const s of [en.v2.landing.exchangeTag, en.v2.landing.exchange, fr.v2.landing.exchangeTag, fr.v2.landing.exchange]) {
-      expect(s).not.toMatch(/exchange|échange|hands you|vous remet/i);
+  it('ON: the diagram words, simplified, keep the honest limits (founder 2026-10-04)', () => {
+    expect(fr.v2.diagram.among).toBe('Toutes les notes se ressemblent. Au paiement, plusieurs s’allument en même temps.');
+    expect(en.v2.diagram.among).toBe('Every note looks the same. At a payment, several light up at once.');
+    expect(fr.v2.diagram.receiver).toBe('Le destinataire voit ce qu’il reçoit, pas d’où ça vient.');
+    expect(en.v2.diagram.receiver).toBe('The receiver sees what they get, not where it came from.');
+    expect(fr.v2.diagram.limitsTag).toBe('Ce que le dessin ne montre pas');
+    expect(en.v2.diagram.limitsTag).toBe('What the drawing does not show');
+    // The two limits stay said: timing and amount on a quiet pool, and the relayer seeing the IP.
+    expect(en.v2.diagram.limits).toMatch(/quiet pool.*timing and amount.*waits/);
+    expect(en.v2.diagram.limits2).toMatch(/relayer sees your IP address/);
+    expect(fr.v2.diagram.limits).toMatch(/pool calme.*l’heure et le montant.*attend/);
+    expect(fr.v2.diagram.limits2).toMatch(/voit votre adresse IP/);
+    for (const dict of [en, fr]) {
+      for (const [k, v] of Object.entries(dict.v2.diagram)) expect(v, k).not.toMatch(/\bv[12]\b|unlinkab|untraceab|impossible|anonym/i);
     }
+  });
+
+  it('ON: the hero line no longer carries the code status; the footer does, in small text', () => {
+    for (const dict of [en, fr]) expect(dict.v2.hero.desc4).not.toMatch(/2026-10-02|KYC/);
+    expect(en.v2.footer.codeNote).toBe('Code private since 2026-10-02. No KYC.');
+    expect(fr.v2.footer.codeNote).toBe('Code privé depuis le 2026-10-02. Sans KYC.');
+    expect(render(<StyxFooter />).container.querySelector('[data-testid="footer-code-note"]')).toBeNull();
+    vi.stubEnv('NEXT_PUBLIC_STYX_V2', '1');
+    const note = render(<StyxFooter />).container.querySelector('[data-testid="footer-code-note"]')!;
+    expect(note.textContent).toBe(en.v2.footer.codeNote);
+    expect(note.className).toBe('styx-footer-caveat');
   });
 
   it('ON: the three points say it simply, with no word on audits or on the code being private (founder 2026-10-04)', () => {
