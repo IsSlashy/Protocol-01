@@ -48,6 +48,13 @@ describe('S8 period check and displayed values', () => {
     expect(checkOffer(signOffer(body({ R_ret: 1_000 }), rk.secretKey), pool).errors).toContain('retention');
     expect(checkOffer(signOffer(body({ R_ret: 100 * 216_000 }), rk.secretKey), pool).warnings).toContain('retention-short');
   });
+  it('refuses an expired offer, at and after its expiry (verify r1: offer-expired)', () => {
+    expect(checkOffer(signOffer(body({ expiry: 1_000 }), rk.secretKey), pool).errors).toContain('expired');
+    expect(checkOffer(signOffer(body({ expiry: 999 }), rk.secretKey), pool).errors).toContain('expired');
+    expect(checkOffer(signOffer(body(), rk.secretKey), { ...pool, nowUnix: 5_000 }).errors).toContain('expired');
+    // control: a live offer has no error
+    expect(checkOffer(signOffer(body({ expiry: 1_001 }), rk.secretKey), pool).errors).toEqual([]);
+  });
 });
 
 describe('S16 receipt-key anchor', () => {

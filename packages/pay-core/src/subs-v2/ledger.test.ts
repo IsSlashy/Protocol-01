@@ -191,6 +191,41 @@ describe('S5 ledger', () => {
   });
 });
 
+describe('S5 ledger binding (verify r1 targeted mutants)', () => {
+  it('an envelope whose t_due is off the anchor + m T schedule is never credited (ledger-anchor-month)', () => {
+    for (const off of [1, -1, T]) {
+      const l = started();
+      l.addEnvelope({ run: 0, m: 1, tDue: 100 + T + off, cm: 'e1' });
+      l.landed('e1', 5_000);
+      l.advance(100 + 2 * T + 2 * T);
+      expect(l.rows.get('e1')!.paid, `off ${off}`).toBe(false);
+      expect(l.placed).toEqual([[100, 100 + T]]);
+    }
+    // control: the on-schedule month is credited
+    const l = started();
+    l.addEnvelope({ run: 0, m: 1, tDue: 100 + T, cm: 'e1' });
+    l.landed('e1', 5_000);
+    l.advance(100 + T + 10);
+    expect(l.rows.get('e1')!.paid).toBe(true);
+  });
+  it('the same commitment added twice is refused and never resets or credits its row again (ledger-dup-cm)', () => {
+    const l = started();
+    expect(l.addEnvelope({ run: 0, m: 1, tDue: 100 + T, cm: 'e1' })).toBe(true);
+    l.landed('e1', 5_000);
+    l.advance(100 + T + 10);
+    const placed = JSON.stringify(l.placed);
+    const paid = l.paidCount();
+    // the wallet replay of the same opening, and a replay naming another month
+    expect(l.addEnvelope({ run: 0, m: 1, tDue: 100 + T, cm: 'e1' })).toBe(false);
+    expect(l.addEnvelope({ run: 0, m: 2, tDue: 100 + 2 * T, cm: 'e1' })).toBe(false);
+    expect(l.rows.get('e1')!).toMatchObject({ m: 1, decided: true, paid: true });
+    l.advance(100 + 3 * T);
+    expect(l.paidCount()).toBe(paid);
+    expect(JSON.stringify(l.placed)).toBe(placed);
+    expect(l.valueHolds()).toBe(true);
+  });
+});
+
 describe('I4 restart (targeted mutant)', () => {
   it('a restart places the bank from max(t, e_tok), never under a grace token still out', () => {
     const l = started();

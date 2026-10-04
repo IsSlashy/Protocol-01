@@ -136,6 +136,28 @@ describe('S6 authority of control messages (targeted mutants)', () => {
     expect(srv.reveal(sid, 1, 'pause', new Uint8Array(), w.links(1).d)).toBe('refused');
     expect(srv.consumed).toBe(0);
   });
+  it('a commit with a wrong chain link is refused and keeps nothing (verify r1: chain-commit-link)', () => {
+    const w = new WalletChains(randomBytes(32), 0, 16);
+    const srv = new ServerChains(w.heads().hc, w.heads().hd, 0);
+    const C = msgCommitment(sid, 0, 1, 'pause', new Uint8Array(), w.links(1).d);
+    // a link of another position, and a random link: neither hashes to the head
+    expect(srv.commit(1, C, w.links(2).c).kind).toBe('refused');
+    expect(srv.commit(1, C, randomBytes(32)).kind).toBe('refused');
+    expect(srv.reveal(sid, 1, 'pause', new Uint8Array(), w.links(1).d)).toBe('refused');
+    // control: the right link is accepted
+    expect(srv.commit(1, C, w.links(1).c).kind).toBe('accepted');
+  });
+  it('a reveal of another action than the committed one is refused (verify r1: chain-msg-commitment)', () => {
+    const w = new WalletChains(randomBytes(32), 0, 16);
+    const srv = new ServerChains(w.heads().hc, w.heads().hd, 0);
+    const d1 = w.links(1).d;
+    expect(srv.commit(1, msgCommitment(sid, 0, 1, 'pause', new Uint8Array(), d1), w.links(1).c).kind).toBe('accepted');
+    expect(srv.reveal(sid, 1, 'stop', new Uint8Array(), d1)).toBe('refused');
+    expect(srv.reveal(sid, 1, 'pause', new Uint8Array([1]), d1)).toBe('refused');
+    expect(srv.consumed).toBe(0);
+    // control: the committed action applies
+    expect(srv.reveal(sid, 1, 'pause', new Uint8Array(), d1)).toBe('applied');
+  });
   it('a control receipt not signed by the pinned receipt key is not accepted', async () => {
     const w = new WalletChains(randomBytes(32), 0, 16);
     const srv = new ServerChains(w.heads().hc, w.heads().hd, 0);
