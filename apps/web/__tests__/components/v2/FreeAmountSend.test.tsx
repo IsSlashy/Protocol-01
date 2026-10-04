@@ -4,7 +4,8 @@ import en from '@/i18n/en';
 import FreeAmountSend from '@/components/pay/v2/FreeAmountSend';
 import SendForm from '@/components/pay/SendForm';
 import { PayV2Context } from '@/lib/pay-v2/wire';
-import type { GuardVerdict, PaymentPlan, StyxWalletView } from '@/lib/pay-v2/core';
+import type { GuardVerdict, PaymentPlan, PreparedPayment, StyxWalletView } from '@/lib/pay-v2/core';
+import { formatSol } from '@/lib/pay-v2/amount';
 import type { Asset, ChainStealthAdapter } from '@/lib/privacy/chains/types';
 
 /**
@@ -204,6 +205,75 @@ describe('the free amount send', () => {
     expect(screen.getByRole('alert').textContent).toBe(s.requestMismatch.replace('{amount}', '0.5'));
     expect(w.planPayment).not.toHaveBeenCalled();
     expect(sendButton()).toBeDisabled();
+  });
+
+  it('m09: notes still maturing are not spendable: above ready plus older notes is refused inline, before any plan or proof', () => {
+    const w = fakeWallet();
+    vi.mocked(w.balance).mockReturnValue({
+      totalLamports: 3_500_000_000n,
+      v1: { notes: [{ id: 'a', lamports: 1_000_000_000n }], lamports: 1_000_000_000n },
+      v2: { ready: 500_000_000n, maturing: [{ id: 'm', v: 2_000_000_000n, secondsLeft: 120, crowd: 5 }], lamports: 2_500_000_000n },
+      backup: { backedLamports: 0n, unbackedLamports: 0n, notInOnlineCopyLamports: 0n, lastBackupAt: null, warning: false, blockNewNotes: false },
+    });
+    renderSend(w);
+    fireEvent.change(toField(), { target: { value: REQ_OPEN } });
+    // ready 0.5 + older 1 = 1.5 SOL spendable; 2 SOL plus the fee is above it, below lamports + older notes (3.5).
+    fireEvent.change(amountField(), { target: { value: '2' } });
+    expect(screen.getByRole('alert').textContent).toBe(s.overBalance);
+    expect(w.planPayment).not.toHaveBeenCalled();
+    expect(w.prepare).not.toHaveBeenCalled();
+    expect(sendButton()).toBeDisabled();
+  });
+
+  it('m10: an amount covered only by an older note plus ready funds is accepted, planned with source auto, residual shown', async () => {
+    const w = fakeWallet({ route: { route: 'v2', migration: { v1NoteId: 'a', residual: 'Moving this v1 note' } } });
+    vi.mocked(w.balance).mockReturnValue({
+      totalLamports: 1_200_000_000n,
+      v1: { notes: [{ id: 'a', lamports: 1_000_000_000n }], lamports: 1_000_000_000n },
+      v2: { ready: 200_000_000n, maturing: [], lamports: 200_000_000n },
+      backup: { backedLamports: 0n, unbackedLamports: 0n, notInOnlineCopyLamports: 0n, lastBackupAt: null, warning: false, blockNewNotes: false },
+    });
+    renderSend(w);
+    fireEvent.change(toField(), { target: { value: REQ_OPEN } });
+    fireEvent.change(amountField(), { target: { value: '1.1' } });
+    expect(screen.queryByRole('alert')).toBeNull();
+    await waitFor(() => expect(w.prepare).toHaveBeenCalledTimes(1));
+    expect(w.planPayment).toHaveBeenCalledWith({ to: { kind: 'request', text: REQ_OPEN }, amountLamports: 1_100_000_000n, source: 'auto' });
+    expect(screen.getByTestId('v2-migration').textContent).toBe(s.migration);
+  });
+
+  it('m12: a payout to a public address may go down to V_exit; a request keeps V_min', async () => {
+    const w = fakeWallet();
+    renderSend(w);
+    // V_exit 0.0016 < 0.002 < V_min 0.00225, on the 0.0001 grid.
+    fireEvent.change(toField(), { target: { value: ADDRESS } });
+    fireEvent.change(amountField(), { target: { value: '0.0015' } });
+    expect(screen.getByRole('alert').textContent).toBe(s.belowMin.replace('{min}', formatSol(1_600_000n)));
+    expect(w.planPayment).not.toHaveBeenCalled();
+    fireEvent.change(amountField(), { target: { value: '0.002' } });
+    expect(screen.queryByRole('alert')).toBeNull();
+    await waitFor(() => expect(w.planPayment).toHaveBeenCalledWith({ to: { kind: 'address', address: ADDRESS }, amountLamports: 2_000_000n, source: 'auto' }));
+    fireEvent.change(toField(), { target: { value: REQ_OPEN } });
+    expect(screen.getByRole('alert').textContent).toBe(s.belowMin.replace('{min}', formatSol(2_250_000n)));
+    expect(w.planPayment).toHaveBeenCalledTimes(1);
+  });
+
+  it('m13: a proof that resolves after the amount changed is cancelled on the device', async () => {
+    const w = fakeWallet();
+    const lateCancel = vi.fn();
+    let release: () => void = () => {};
+    vi.mocked(w.prepare).mockImplementationOnce(
+      (plan: PaymentPlan) => new Promise<PreparedPayment>((res) => { release = () => res({ plan, proofStartedAt: 1, cancel: lateCancel }); }),
+    );
+    renderSend(w);
+    fireEvent.change(amountField(), { target: { value: '0.5' } });
+    fireEvent.change(toField(), { target: { value: REQ_OPEN } });
+    await waitFor(() => expect(w.prepare).toHaveBeenCalledTimes(1));
+    fireEvent.change(amountField(), { target: { value: '0.6' } });
+    await waitFor(() => expect(w.prepare).toHaveBeenCalledTimes(2));
+    expect(lateCancel).not.toHaveBeenCalled();
+    await act(async () => release());
+    expect(lateCancel).toHaveBeenCalledTimes(1);
   });
 
   it('says plainly when the private balance is not connected, and offers no send', () => {
