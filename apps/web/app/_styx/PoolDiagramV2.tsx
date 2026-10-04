@@ -433,7 +433,8 @@ export default function PoolDiagramV2() {
       <p className="styx-pool-among styx-pool-receiver">{t("v2.diagram.receiver")}</p>
       <figcaption className="styx-pool-issuer">
         <span className="styx-pool-issuer-tag">{t("v2.diagram.limitsTag")}</span>
-        {t("v2.diagram.limits")}
+        <span className="block">{t("v2.diagram.limits")}</span>
+        <span className="block">{t("v2.diagram.limits2")}</span>
       </figcaption>
     </figure>
   );

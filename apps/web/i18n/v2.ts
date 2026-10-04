@@ -150,7 +150,7 @@ export const v2En = {
     olderPoolsNa: 'no reading',
   },
   hero: {
-    desc4: 'Your wallet keys stay on your device. An older note this deployment hands you in the exchange is not yours alone: it can spend it until you do. The code is private since 2026-10-02. No KYC.',
+    desc4: 'Your wallet keys stay on your device. An older note this deployment hands you in the exchange is not yours alone: it can spend it until you do.',
   },
   setup: {
     title: 'Your private balance on this device',
@@ -271,10 +271,6 @@ export const v2En = {
     how1: 'The chain sees every deposit and every payment. Styx is built so it sees neither which deposit a payment came from, nor its amount.',
     how2: 'STARK proofs computed on your device, with no secret setup ceremony. Each payment is sealed for its recipient alone, with post-quantum encryption (ML-KEM-768).',
     how3: 'Checked by Solana: an on-chain program verifies every proof in full, with no committee and no enclave.',
-    anyTag: 'Any amount',
-    any: 'Type any amount up to 10 SOL. The chain does not show it. The receiver sees what they got, not the wallet it came from. Your deposit into Styx stays public: its amount and its time.',
-    exchangeTag: 'Your older notes',
-    exchange: 'The notes you already hold in the 0.1, 1 and 10 SOL pools stay yours. To pay, the app first moves them into your private balance, then the payment goes out like the others, amount hidden. The move itself keeps the limits of those older notes.',
   },
   diagram: {
     aria: 'Three deposits enter the pool through public doors. Inside, every note looks the same, whatever it holds. At a payment several notes light up at once: one sealed note leaves for the receiver and the change flows back into the pool.',
@@ -285,13 +281,15 @@ export const v2En = {
     payNote: 'one sealed note, amount hidden',
     which: 'which one paid?',
     change: 'the change flows back',
-    among: 'Inside, notes of any amount, all drawn alike. At a payment several light up at once: the chain is built not to show which one paid.',
-    receiver: 'The receiver sees what they got, not which deposit or wallet it came from.',
-    limitsTag: 'What the drawing cannot show',
-    limits: 'On a quiet pool, timing and amount guesses can still pair a deposit and a payment; the app holds a send that would make that easy. Our relayer sees your IP address when it relays.',
+    among: 'Every note looks the same. At a payment, several light up at once.',
+    receiver: 'The receiver sees what they get, not where it came from.',
+    limitsTag: 'What the drawing does not show',
+    limits: 'On a quiet pool, timing and amount can still give a payment away, so the app waits before sending.',
+    limits2: 'Our relayer sees your IP address when it relays.',
   },
   footer: {
     brandLine: 'Private payments on Solana.',
+    codeNote: 'Code private since 2026-10-02. No KYC.',
   },
 };
 
@@ -442,7 +440,7 @@ export const v2Fr: typeof v2En = {
     olderPoolsNa: 'pas de lecture',
   },
   hero: {
-    desc4: 'Les clés de votre portefeuille restent sur votre appareil. Une note ancienne que ce déploiement vous remet lors de l’échange n’est pas qu’à vous : il peut la dépenser tant que vous ne l’avez pas fait. Le code est privé depuis le 2026-10-02. Sans KYC.',
+    desc4: 'Les clés de votre portefeuille restent sur votre appareil. Une note ancienne que ce déploiement vous remet lors de l’échange n’est pas qu’à vous : il peut la dépenser tant que vous ne l’avez pas fait.',
   },
   setup: {
     title: 'Votre solde privé sur cet appareil',
@@ -563,10 +561,6 @@ export const v2Fr: typeof v2En = {
     how1: 'La chaîne voit chaque dépôt et chaque paiement. Styx est conçu pour qu’elle ne voie ni de quel dépôt vient un paiement, ni son montant.',
     how2: 'Des preuves STARK calculées sur votre appareil, sans cérémonie secrète. Chaque paiement est scellé pour son seul destinataire, avec un chiffrement post-quantique (ML-KEM-768).',
     how3: 'Vérifié par Solana : un programme on-chain contrôle chaque preuve en entier, sans comité ni enclave.',
-    anyTag: 'N’importe quel montant',
-    any: 'Saisissez n’importe quel montant jusqu’à 10 SOL. La chaîne ne l’affiche pas. Le destinataire voit ce qu’il a reçu, pas le wallet d’où cela vient. Votre dépôt dans Styx reste public : son montant et son heure.',
-    exchangeTag: 'Vos anciennes notes',
-    exchange: 'Les notes que vous détenez déjà dans les pools de 0,1, 1 et 10 SOL restent à vous. Pour payer, l’app les fait d’abord passer dans votre solde privé, puis le paiement part comme les autres, montant caché. Le passage lui-même garde les limites de ces anciennes notes.',
   },
   diagram: {
     aria: 'Trois dépôts entrent dans la pool par des portes publiques. Dedans, toutes les notes se ressemblent, quoi qu’elles contiennent. Au paiement, plusieurs notes s’allument en même temps : une note scellée part vers le destinataire et la monnaie retourne dans la pool.',
@@ -577,12 +571,14 @@ export const v2Fr: typeof v2En = {
     payNote: 'une note scellée, montant caché',
     which: 'laquelle a payé ?',
     change: 'la monnaie retourne',
-    among: 'Dedans, des notes de tout montant, toutes dessinées pareil. Au paiement, plusieurs s’allument en même temps : la chaîne est faite pour ne pas montrer laquelle a payé.',
-    receiver: 'Le destinataire voit ce qu’il a reçu, pas de quel dépôt ni de quel wallet cela vient.',
-    limitsTag: 'Ce que le dessin ne peut pas montrer',
-    limits: 'Sur une pool calme, des suppositions sur l’heure et le montant peuvent encore apparier un dépôt et un paiement ; l’app retient un envoi qui rendrait cela facile. Notre relayeur voit votre adresse IP quand il relaie.',
+    among: 'Toutes les notes se ressemblent. Au paiement, plusieurs s’allument en même temps.',
+    receiver: 'Le destinataire voit ce qu’il reçoit, pas d’où ça vient.',
+    limitsTag: 'Ce que le dessin ne montre pas',
+    limits: 'Sur un pool calme, l’heure et le montant peuvent encore trahir un paiement : l’app attend alors avant d’envoyer.',
+    limits2: 'Notre relais voit votre adresse IP quand il relaie.',
   },
   footer: {
     brandLine: 'Paiements privés sur Solana.',
+    codeNote: 'Code privé depuis le 2026-10-02. Sans KYC.',
   },
 };
