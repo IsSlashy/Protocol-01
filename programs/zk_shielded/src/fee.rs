@@ -21,16 +21,17 @@ pub const PROTOCOL_FEE_WALLET: Pubkey = Pubkey::new_from_array([
 ]);
 
 /// Treasury authority — only this signer can call `sweep_fee_escrow` to drain
-/// accumulated fees out of any `fee_escrow` PDA. Set to admin/devnet key.
+/// accumulated fees out of any `fee_escrow` PDA.
 ///
-/// Address: 7gWpzSZALYz3Um8G7yUxaT6Av2tvw1Cn6VAhSZSB6QmU (devnet admin)
+/// Address: 9MXYTFcskcyU5G7WGvhBwaNA5jeyg9aM95qjZPNLnLYb (the devnet treasury
+/// key rotated on 2026-10-04, founder point 11; it replaced 7gWpzSZ...).
 ///
 /// Mainnet TODO: rotate to a multisig or governance-controlled key before launch.
 pub const TREASURY_AUTHORITY: Pubkey = Pubkey::new_from_array([
-    0x63, 0x45, 0x7f, 0xc3, 0xeb, 0xa4, 0x0e, 0x69,
-    0x13, 0x9c, 0xea, 0xa0, 0xaa, 0x19, 0x96, 0xa4,
-    0x9d, 0xe9, 0xae, 0x35, 0x37, 0x16, 0x3e, 0x16,
-    0xb0, 0xb8, 0x42, 0xda, 0xd8, 0xdd, 0x62, 0xd7,
+    0x7c, 0x1f, 0xa5, 0x57, 0x76, 0xdb, 0x54, 0x35,
+    0x65, 0xef, 0x59, 0xee, 0x6d, 0x6c, 0x0f, 0xd1,
+    0xad, 0x1c, 0xdd, 0xc6, 0x97, 0xe7, 0x65, 0xa6,
+    0x6c, 0xa3, 0x8d, 0x0d, 0x3c, 0xd9, 0x4b, 0xac,
 ]);
 
 /// Seed prefix for the per-pool `fee_escrow` PDA.
@@ -128,4 +129,18 @@ pub fn calculate_fee(denomination: u64, fee_bps: u64) -> (u64, u64) {
 /// V3 instruction account structs).
 pub fn derive_fee_escrow(pool: &Pubkey) -> (Pubkey, u8) {
     Pubkey::find_program_address(&[FEE_ESCROW_SEED_PREFIX, pool.as_ref()], &crate::ID)
+}
+
+#[cfg(test)]
+mod treasury_tests {
+    use super::*;
+
+    /// Founder 2026-10-04 point 11: the treasury key rotated to 9MXYTFcs...
+    #[test]
+    fn treasury_authority_is_the_rotated_key() {
+        assert_eq!(
+            TREASURY_AUTHORITY.to_string(),
+            "9MXYTFcskcyU5G7WGvhBwaNA5jeyg9aM95qjZPNLnLYb"
+        );
+    }
 }
