@@ -80,6 +80,39 @@ describe('the free amount top-up', () => {
     expect(button).toBeEnabled();
   });
 
+  it('m20: waits the plan\'s spreadSeconds between deposit pieces', async () => {
+    vi.useFakeTimers();
+    try {
+      const w = { ...wallet(), planDeposit: vi.fn(() => ({ pieces: [1_000_000_000n, 250_000_000n], spreadSeconds: [0, 30] })) };
+      renderWith(<FreeAmountTopUp />, w);
+      fireEvent.change(screen.getByLabelText(t.amountLabel), { target: { value: '1.25' } });
+      await act(async () => fireEvent.click(screen.getByRole('button', { name: t.button })));
+      await act(() => vi.advanceTimersByTimeAsync(0));
+      expect(w.deposit).toHaveBeenCalledTimes(1);
+      await act(() => vi.advanceTimersByTimeAsync(29_900));
+      expect(w.deposit).toHaveBeenCalledTimes(1);
+      await act(() => vi.advanceTimersByTimeAsync(200));
+      expect(w.deposit).toHaveBeenCalledTimes(2);
+      expect(w.deposit).toHaveBeenNthCalledWith(2, 250_000_000n, signer);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('m21: when the wallet provides planDeposit, the core\'s pieces are shown and deposited, not the UI\'s door split', async () => {
+    const core = [500_000_000n, 500_000_000n, 200_000_000n, 50_000_000n];
+    const w = { ...wallet(), planDeposit: vi.fn(() => ({ pieces: core, spreadSeconds: [0, 0, 0, 0] })) };
+    renderWith(<FreeAmountTopUp />, w);
+    fireEvent.change(screen.getByLabelText(t.amountLabel), { target: { value: '1.25' } });
+    expect(w.planDeposit).toHaveBeenCalledWith({ targetLamports: 1_250_000_000n });
+    expect(screen.getByTestId('v2-pieces').textContent).toBe(
+      t.pieces.replace('{count}', '4').replace('{list}', '0.5 SOL, 0.5 SOL, 0.2 SOL, 0.05 SOL'),
+    );
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: t.button })));
+    await waitFor(() => expect(w.deposit).toHaveBeenCalledTimes(4));
+    expect(vi.mocked(w.deposit).mock.calls.map((c) => (c as unknown[])[0])).toEqual(core);
+  });
+
   it('offers no deposit without a signer or a connected private balance', () => {
     renderWith(<FreeAmountTopUp />, wallet(), null);
     fireEvent.change(screen.getByLabelText(t.amountLabel), { target: { value: '0.5' } });
