@@ -20,6 +20,7 @@ import type { PoolToken } from "@/lib/privacy/pool/denominatedPool";
 import { buildDerivationMessage } from "@/lib/privacy/message";
 import { initStealthWorker } from "@/lib/privacy/workerClient";
 import ChainCoinSelector from "./ChainCoinSelector";
+import TokenLogo from "./TokenLogo";
 import SendForm from "./SendForm";
 import ReceivePanel from "./ReceivePanel";
 import PoolPanel from "./PoolPanel";
@@ -49,6 +50,8 @@ import "./styx-app.css";
  */
 const CHAIN_TAG = "solana:devnet";
 const firstLive = ALL_ASSETS.find((a) => a.status === "live") ?? ALL_ASSETS[0];
+/** v2 switch on (founder 2026-10-04): the app runs on SOL only, no asset choice. */
+const solAsset = ALL_ASSETS.find((a) => a.symbol === "SOL" && a.chainId === "solana") ?? firstLive;
 
 // "subs" is the read side of "subscribe": the vaults this browser already
 // opened, their standing and their detail. It is its own tab because reviewing
@@ -173,7 +176,7 @@ export default function PayApp() {
   }, []);
   const { connection } = useConnection();
 
-  const [asset, setAsset] = useState<Asset>(firstLive);
+  const [asset, setAsset] = useState<Asset>(isStyxV2() ? solAsset : firstLive);
   const [identities, setIdentities] = useState<Partial<Record<ChainId, DerivedIdentity>>>({});
   const [deriving, setDeriving] = useState(false);
   const [deriveError, setDeriveError] = useState<string | null>(null);
@@ -615,7 +618,18 @@ export default function PayApp() {
         <label className="styx-app-asset-label block text-xs uppercase tracking-wider text-p01-text-muted">
           {t("pay.asset")}
         </label>
-        <ChainCoinSelector assets={selectorAssets} selected={asset} onSelect={setAsset} />
+        {/* v2 switch on: SOL only, a static label with the Solana mark, no picker and no other asset. */}
+        {isStyxV2() ? (
+          <div className="glass styx-app-select flex w-full items-center gap-3 px-4 py-3" data-testid="v2-asset">
+            <TokenLogo symbol="SOL" size={32} />
+            <span className="text-left">
+              <span className="block font-mono text-sm text-p01-text">SOL</span>
+              <span className="block text-xs text-p01-text-muted">Solana</span>
+            </span>
+          </div>
+        ) : (
+          <ChainCoinSelector assets={selectorAssets} selected={asset} onSelect={setAsset} />
+        )}
       </div>
 
       {/* Gate 1 — connect */}
