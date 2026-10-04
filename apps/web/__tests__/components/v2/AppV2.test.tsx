@@ -248,10 +248,11 @@ describe('/app v2: send by link, copy the Styx address (founder 2026-10-04)', ()
     Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true });
     return writeText;
   }
+  /** A Solana address is a direct payment until "Send a refundable link instead" is pressed. */
   async function typeByLink(amount: string, to: string) {
-    fireEvent.click(screen.getByTestId('v2-by-link'));
     fireEvent.change(screen.getByLabelText(s.amountLabel), { target: { value: amount } });
     fireEvent.change(screen.getByLabelText(s.toLabel), { target: { value: to } });
+    fireEvent.click(screen.getByRole('button', { name: s.linkInstead }));
   }
 
   it('pays a claim note bound to the wallet address, then shows the link with Copy and one warning line', async () => {
@@ -260,7 +261,7 @@ describe('/app v2: send by link, copy the Styx address (founder 2026-10-04)', ()
     wallet.send.mockResolvedValueOnce({ planId: 'pay:1', attempts: 1, slot: 9n, claimLink: 'styx-claim:AbC' });
     const { container } = renderApp({ wallet, depositSigner: signer });
     await typeByLink('0.3', ADDRESS);
-    expect(screen.getByText(s.byLinkHint)).toBeInTheDocument();
+    expect(screen.getByTestId('v2-detected').textContent).toBe(s.detectLink);
     await waitFor(() => expect(wallet.planPayment).toHaveBeenCalled());
     expect((wallet.planPayment as ReturnType<typeof vi.fn>).mock.calls.at(-1)![0].to).toEqual({ kind: 'claim', pkB: ADDRESS });
     expect(screen.queryByText(s.toAddress)).toBeNull();
@@ -276,12 +277,6 @@ describe('/app v2: send by link, copy the Styx address (founder 2026-10-04)', ()
     expect(container.textContent).not.toMatch(/\bv[12]\b/i);
   });
 
-  it('by link, a payment request is refused in one line: a link needs a wallet address', async () => {
-    const request = Buffer.from(Uint8Array.from({ length: 233 }, (_, i) => (i === 0 ? 1 : 7))).toString('base64url');
-    renderApp({ wallet: fakeWallet({ ready: 2n * SOL }), depositSigner: signer });
-    await typeByLink('0.3', request);
-    expect(screen.getByRole('alert').textContent).toBe(s.byLinkNeedsAddress);
-  });
 
   it('by link above the balance: the scheduled send carries the claim and shows the link when it leaves', async () => {
     mockClipboard();
@@ -306,14 +301,15 @@ describe('/app v2: send by link, copy the Styx address (founder 2026-10-04)', ()
 
   it('the new lines are one line each, in both locales', () => {
     for (const dict of [en, fr]) {
-      for (const k of ['byLink', 'byLinkHint', 'byLinkNeedsAddress', 'linkTitle', 'linkWarn'] as const) {
+      for (const k of ['detectRequest', 'detectAddress', 'detectLink', 'linkInstead', 'linkBack', 'toInvalid', 'linkTitle', 'linkWarn'] as const) {
         expect(dict.v2.send[k].length, k).toBeLessThanOrEqual(160);
         expect(dict.v2.send[k], k).not.toMatch(/\bv[12]\b/);
       }
     }
-    expect(fr.v2.send.byLink).toBe('Par lien');
-    expect(fr.v2.send.modeDirect).toBe('Adresse ou demande');
-    expect(en.v2.send.byLink).toBe('By link');
+    expect(fr.v2.send.linkInstead).toBe('Envoyer plutôt un lien remboursable');
+    expect(fr.v2.send.linkBack).toBe('Revenir au paiement direct');
+    expect(fr.v2.send.toInvalid).toBe('Adresse ou demande non reconnue.');
+    expect(en.v2.send.linkInstead).toBe('Send a refundable link instead');
   });
 });
 
@@ -332,19 +328,64 @@ describe('/app v2: a claim link opened as /app#claim=...', () => {
 });
 
 describe('/app v2: tidier send and receive (founder polish 2026-10-04)', () => {
-  it('Send: a two-option choice under the recipient; the hint only with "By link"', () => {
+  // An open request (no amount named), so any amount typed can pay it.
+  const REQUEST = (() => {
+    const raw = Uint8Array.from({ length: 233 }, (_, i) => (i === 0 ? 1 : 7));
+    raw.fill(0, 217, 225);
+    return Buffer.from(raw).toString('base64url');
+  })();
+  const typeTo = (to: string) => fireEvent.change(screen.getByLabelText(en.v2.send.toLabel), { target: { value: to } });
+
+  it('Send detects a Styx request: one dim line, a private payment, no refundable-link option', async () => {
+    const wallet = fakeWallet({ ready: 2n * SOL });
+    renderApp({ wallet, depositSigner: signer });
+    fireEvent.change(screen.getByLabelText(en.v2.send.amountLabel), { target: { value: '0.3' } });
+    typeTo(REQUEST);
+    expect(screen.getByTestId('v2-detected').textContent).toBe(en.v2.send.detectRequest);
+    expect(screen.queryByRole('button', { name: en.v2.send.linkInstead })).toBeNull();
+    expect(screen.queryByText(en.v2.send.toAddress)).toBeNull();
+    await waitFor(() => expect(wallet.planPayment).toHaveBeenCalled());
+    expect((wallet.planPayment as ReturnType<typeof vi.fn>).mock.calls.at(-1)![0].to).toEqual({ kind: 'request', text: REQUEST });
+  });
+
+  it('Send detects a Solana address: a direct payment by default, the public line, and the discreet link option', async () => {
+    const wallet = fakeWallet({ ready: 2n * SOL });
+    renderApp({ wallet, depositSigner: signer });
+    fireEvent.change(screen.getByLabelText(en.v2.send.amountLabel), { target: { value: '0.3' } });
+    typeTo(ADDRESS);
+    expect(screen.getByTestId('v2-detected').textContent).toBe(en.v2.send.detectAddress);
+    expect(screen.getByText(en.v2.send.toAddress)).toBeInTheDocument();
+    await waitFor(() => expect(wallet.planPayment).toHaveBeenCalled());
+    expect((wallet.planPayment as ReturnType<typeof vi.fn>).mock.calls.at(-1)![0].to).toEqual({ kind: 'address', address: ADDRESS });
+    // The refundable link, then back to the direct payment.
+    fireEvent.click(screen.getByRole('button', { name: en.v2.send.linkInstead }));
+    expect(screen.getByTestId('v2-detected').textContent).toBe(en.v2.send.detectLink);
+    expect(screen.queryByText(en.v2.send.toAddress)).toBeNull();
+    await waitFor(() => expect((wallet.planPayment as ReturnType<typeof vi.fn>).mock.calls.at(-1)![0].to).toEqual({ kind: 'claim', pkB: ADDRESS }));
+    fireEvent.click(screen.getByRole('button', { name: en.v2.send.linkBack }));
+    expect(screen.getByTestId('v2-detected').textContent).toBe(en.v2.send.detectAddress);
+    await waitFor(() => expect((wallet.planPayment as ReturnType<typeof vi.fn>).mock.calls.at(-1)![0].to).toEqual({ kind: 'address', address: ADDRESS }));
+  });
+
+  it('Send: anything else is not recognised, in one line, and nothing can be sent', () => {
+    const wallet = fakeWallet({ ready: 2n * SOL });
+    renderApp({ wallet, depositSigner: signer });
+    fireEvent.change(screen.getByLabelText(en.v2.send.amountLabel), { target: { value: '0.3' } });
+    typeTo('hello there');
+    expect(screen.getByRole('alert').textContent).toBe(en.v2.send.toInvalid);
+    expect(screen.queryByTestId('v2-detected')).toBeNull();
+    expect(screen.queryByRole('button', { name: en.v2.send.linkInstead })).toBeNull();
+    expect(wallet.planPayment).not.toHaveBeenCalled();
+    const send = screen.getAllByRole('button', { name: en.v2.send.button }).find((b) => b.className.includes('btn-primary'))!;
+    expect(send).toBeDisabled();
+  });
+
+  it('a link chosen for one address does not carry over to a request pasted next', () => {
     renderApp({ wallet: fakeWallet({ ready: 2n * SOL }), depositSigner: signer });
-    const group = screen.getByRole('group', { name: en.v2.send.modeLabel });
-    const [direct, link] = within(group).getAllByRole('button');
-    expect(direct.textContent).toBe(en.v2.send.modeDirect);
-    expect(direct.getAttribute('aria-pressed')).toBe('true');
-    expect(screen.queryByText(en.v2.send.byLinkHint)).toBeNull();
-    fireEvent.click(link);
-    expect(link.getAttribute('aria-pressed')).toBe('true');
-    expect(direct.getAttribute('aria-pressed')).toBe('false');
-    expect(screen.getByText(en.v2.send.byLinkHint)).toBeInTheDocument();
-    fireEvent.click(direct);
-    expect(screen.queryByText(en.v2.send.byLinkHint)).toBeNull();
+    typeTo(ADDRESS);
+    fireEvent.click(screen.getByRole('button', { name: en.v2.send.linkInstead }));
+    typeTo(REQUEST);
+    expect(screen.getByTestId('v2-detected').textContent).toBe(en.v2.send.detectRequest);
   });
 
   it('Receive: two cards side by side, one notice at the top of the tab, not in each card', () => {

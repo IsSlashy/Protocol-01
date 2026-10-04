@@ -27,9 +27,11 @@ import SetupDialog from "./SetupDialog";
  *  - When the private balance does not cover it and a deposit signer is connected (point 21), the send is scheduled:
  *    the missing doors are deposited (one public deposit), then it leaves by itself once the guard allows, with the
  *    expected wait on screen and a cancel until it leaves (lib/pay-v2/scheduled.ts).
- *  - Send by link (founder 2026-10-04): for someone with no Styx, the payment is a claim note bound to their Solana
- *    wallet address; after the send the link is shown with a Copy button and one warning line. The guard and the
- *    scheduled send apply as to any send.
+ *  - The recipient field detects what was pasted and says so in one dim line (founder 2026-10-04): a Styx request
+ *    is a private payment to a sealed note; a Solana address is a direct payment to that wallet, and only then a
+ *    discreet "send a refundable link instead" turns that send into a claim note bound to the wallet (after the
+ *    send, the link with a Copy button and one warning line); anything else is not recognised and nothing is sent.
+ *    The guard and the scheduled send apply to every kind.
  */
 export default function FreeAmountSend({ onBusyChange }: { onBusyChange?: (busy: boolean) => void }) {
   const t = useT();
@@ -39,7 +41,7 @@ export default function FreeAmountSend({ onBusyChange }: { onBusyChange?: (busy:
   const [setupOpen, setSetupOpen] = useState(false);
   const [amountText, setAmountText] = useState("");
   const [toText, setToText] = useState("");
-  const [byLink, setByLink] = useState(false);
+  const [asLink, setAsLink] = useState(false);
   const [copied, setCopied] = useState(false);
   const [discreetChosen, setDiscreetChosen] = useState(false);
   const [prepared, setPrepared] = useState<PreparedPayment | null>(null);
@@ -58,8 +60,10 @@ export default function FreeAmountSend({ onBusyChange }: { onBusyChange?: (busy:
   const maturing = balance ? balance.v2.maturing.reduce((s, n) => s + n.v, 0n) : 0n;
 
   const parsed = parseRecipient(toText);
-  // By link, the payee is the claim note bound to the wallet address typed; a request cannot be paid by link.
-  const recipient: Payee | null = byLink ? (parsed?.kind === "address" ? { kind: "claim", pkB: parsed.address } : null) : parsed;
+  // A Solana address is a direct payment unless the sender asks for a refundable link: then the payee is the claim
+  // note bound to that wallet. The choice only exists for an address.
+  const byLink = asLink && parsed?.kind === "address";
+  const recipient: Payee | null = byLink && parsed?.kind === "address" ? { kind: "claim", pkB: parsed.address } : parsed;
   const toAddress = recipient?.kind === "address";
   const limits = {
     fee: params?.F ?? 0n,
@@ -77,7 +81,7 @@ export default function FreeAmountSend({ onBusyChange }: { onBusyChange?: (busy:
   if (!check.ok && check.reason !== "empty") {
     alert = t(`v2.send.${check.reason}`).replace("{min}", formatSol(toAddress ? (params?.V_exit ?? 0n) : (params?.V_min ?? 0n)));
   } else if (toText.trim() && !recipient) {
-    alert = t(byLink && parsed ? "v2.send.byLinkNeedsAddress" : "v2.send.toInvalid");
+    alert = t("v2.send.toInvalid");
   } else if (check.ok && asked > 0n && asked !== check.lamports) {
     alert = t("v2.send.requestMismatch").replace("{amount}", formatSol(asked));
   }
@@ -246,19 +250,26 @@ export default function FreeAmountSend({ onBusyChange }: { onBusyChange?: (busy:
           disabled={busy}
           className={INPUT}
         />
-        <div className="styx-seg mt-2" role="group" aria-label={t("v2.send.modeLabel")}>
-          <button type="button" aria-pressed={!byLink} onClick={() => setByLink(false)} disabled={busy}>
-            {t("v2.send.modeDirect")}
-          </button>
-          <button type="button" aria-pressed={byLink} onClick={() => setByLink(true)} disabled={busy} data-testid="v2-by-link">
-            {t("v2.send.byLink")}
-          </button>
-        </div>
-        {byLink && <p className="mt-1.5 text-xs text-p01-text-dim">{t("v2.send.byLinkHint")}</p>}
+        {parsed && (
+          <p className="mt-1.5 text-xs text-p01-text-dim" data-testid="v2-detected">
+            {t(parsed.kind === "request" ? "v2.send.detectRequest" : byLink ? "v2.send.detectLink" : "v2.send.detectAddress")}
+          </p>
+        )}
         {asked > 0n && !alert && (
           <p className="mt-1.5 text-xs text-p01-text-muted">{t("v2.send.requestAmount").replace("{amount}", formatSol(asked))}</p>
         )}
         {toAddress && <p className="mt-1.5 text-xs text-p01-text-dim">{t("v2.send.toAddress")}</p>}
+        {parsed?.kind === "address" && (
+          <button
+            type="button"
+            onClick={() => setAsLink(!byLink)}
+            disabled={busy}
+            className="mt-1.5 text-xs text-p01-text-muted underline underline-offset-2 hover:text-p01-cyan disabled:opacity-50"
+            data-testid="v2-by-link"
+          >
+            {byLink ? t("v2.send.linkBack") : t("v2.send.linkInstead")}
+          </button>
+        )}
       </div>
 
       {planned && "error" in planned && <p className="text-sm text-p01-red">{t("v2.send.planError").replace("{reason}", planned.error)}</p>}
