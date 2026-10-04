@@ -87,6 +87,8 @@ import type { NoteTag as NoteTagValue } from "@/lib/privacy/pool/noteTag";
 import { truncate } from "./util";
 import { useT } from "@/i18n";
 import { useNoteState } from "@/app/_styx/scene/useNoteState";
+import { isStyxV2 } from "@/lib/pay-v2/switch";
+import FreeAmountTopUp from "./v2/FreeAmountTopUp";
 
 /** The live V4 SOL pools. Shielding snaps to one of these: a denominated pool
  *  cannot hold an arbitrary amount, and that is the whole point: every note in
@@ -1728,6 +1730,11 @@ export default function PoolPanel({
 
       {/* ── Action column: what you came here to do ───────────────────────── */}
       <div className="min-w-0 space-y-5">
+        {/* v2 switch ON (founder 2026-10-04): a free amount top-up where the pills offered 1 SOL. OFF: unchanged. */}
+        {isStyxV2() ? (
+          <FreeAmountTopUp onBusyChange={onBusyChange} />
+        ) : (
+        <>
         {/* Denomination */}
         <div>
           {/* "Denomination" is the protocol's word for it. What the control
@@ -2169,6 +2176,8 @@ export default function PoolPanel({
               ) : null}
             </div>
           </div>
+        )}
+        </>
         )}
 
         {exchanged && !busyNote && (

@@ -124,6 +124,8 @@ import type {
   TxRef,
 } from "@/lib/privacy/chains/types";
 import type { PoolNoteView } from "@/lib/privacy/worker/poolHandlers";
+import { isStyxV2 } from "@/lib/pay-v2/switch";
+import FreeAmountSend from "./v2/FreeAmountSend";
 import {
   loadEncryptedNotes,
   knownSpentNoteKeys,
@@ -429,7 +431,8 @@ export default function SendForm({
   }, [meta, owner]);
 
   useEffect(() => {
-    if (mode === "note" && poolReady) void rescan();
+    // With the v2 switch on, the send reads the client core, not the note scan.
+    if (mode === "note" && poolReady && !isStyxV2()) void rescan();
   }, [mode, poolReady, rescan]);
 
   // `spent` on a locally-painted note is a default, not a reading, so also drop
@@ -801,7 +804,10 @@ export default function SendForm({
       )}
 
       {mode === "note" ? (
-        !poolReady ? (
+        // v2 switch ON (founder 2026-10-04): a free amount field where the note picker offered 1 SOL.
+        isStyxV2() ? (
+          <FreeAmountSend onBusyChange={onBusyChange} />
+        ) : !poolReady ? (
           <div className="card p-4 text-sm text-p01-text-muted">
             {t("pay.send.gate")}
           </div>
