@@ -158,7 +158,7 @@ pub const P_DOORS: usize = 22;
 pub const N_PARAMS: usize = 32;
 
 // ---- config (888 bytes) ----
-pub const CFG_SIZE: usize = 888;
+pub const CFG_SIZE: usize = 904;
 pub const C_AUTH: usize = 16;
 pub const C_P: usize = 48;
 pub const C_PEND: usize = 304;
@@ -183,6 +183,10 @@ pub const C_MIG_EPOCH: usize = 856;
 pub const C_MIG_IN: usize = 864;
 pub const C_V1_INFLOW: usize = 872;
 pub const C_CLOSED: usize = 880;
+/// Treasury share of F per VJS, lamports (founder 2026-10-04 point 19): 0 at launch, changed only through
+/// vp_config_propose then vp_config_apply after the delay, with the parameter block.
+pub const C_TSHARE: usize = 888;
+pub const C_TSHARE_PEND: usize = 896;
 
 pub const VLT_SIZE: usize = 16;
 pub const POT_SIZE: usize = 24;
@@ -344,6 +348,13 @@ pub fn validate_params(p: &[u64; N_PARAMS], era_vmin: Option<u64>) -> Result<()>
     require!(p[P_CLAIMS] <= 1, VpError::ConfigInvariant);
     require!(p[P_CULIM] > 0 && p[P_CULIM] <= 1_400_000, VpError::ConfigInvariant);
     require!(p[P_ASSET] < GL_P, VpError::ConfigInvariant);
+    Ok(())
+}
+
+/// The treasury share bound (founder 2026-10-04 point 19): the share comes out of F after the 2 kappa of the
+/// fee pot, so it never exceeds F - 2 kappa; F itself, V_min and V_exit (SD 7.6) are unchanged by it.
+pub fn validate_treasury_share(p: &[u64; N_PARAMS], share: u64) -> Result<()> {
+    require!(p[P_F] >= 2 * KAPPA && share <= p[P_F] - 2 * KAPPA, VpError::ConfigInvariant);
     Ok(())
 }
 

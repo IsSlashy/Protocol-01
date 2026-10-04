@@ -100,6 +100,19 @@ describe('the free amount send', () => {
     await screen.findByText(s.sentBody.replace('{slot}', '123'));
   });
 
+  it('names the route the payment takes: plain, private, or Tor (founder 2026-10-04 point 27)', () => {
+    for (const [route, line] of [
+      [{ oblivious: false }, s.routePlain],
+      [{ oblivious: true, notice: 'Private route (OHTTP)' }, s.routePrivate],
+      [{ oblivious: true, notice: 'Through Tor: our relayer and the RPC do not see your IP.' }, s.routeTor],
+    ] as const) {
+      const w = { ...fakeWallet(), route: () => route } as StyxWalletView;
+      const { unmount } = renderSend(w);
+      expect(screen.getByTestId('v2-route').textContent).toBe(line);
+      unmount();
+    }
+  });
+
   it('pays a public address on the 0.0001 SOL grid only', async () => {
     const w = fakeWallet();
     renderSend(w);
@@ -280,6 +293,38 @@ describe('the free amount send', () => {
     renderSend(null);
     expect(screen.getByText(s.notConnected)).toBeInTheDocument();
     expect(sendButton()).toBeDisabled();
+  });
+});
+
+describe('the scheduled send across a reload (founder point 22)', () => {
+  it('a send saved before the reload resumes once the wallet is open: no new deposit, the guard decides, then it leaves and the saved entry is cleared', async () => {
+    const w = fakeWallet();
+    const saved = { to: { kind: 'request' as const, text: REQUEST }, amountLamports: '400000000' };
+    const store = { load: vi.fn(async () => saved), save: vi.fn(async () => {}), clear: vi.fn(async () => {}) };
+    const signer = { address: ADDRESS, sendDeposit: vi.fn(async () => 'sig') };
+    render(
+      <PayV2Context.Provider value={{ wallet: { ...w, scheduleStore: store }, depositSigner: signer }}>
+        <FreeAmountSend />
+      </PayV2Context.Provider>,
+    );
+    await waitFor(() => expect(w.send).toHaveBeenCalledTimes(1));
+    expect(store.load).toHaveBeenCalledTimes(1);
+    expect(signer.sendDeposit).not.toHaveBeenCalled();
+    expect(w.planPayment).toHaveBeenCalledWith(expect.objectContaining({ amountLamports: 400_000_000n, to: saved.to }));
+    await waitFor(() => expect(store.clear).toHaveBeenCalled());
+  });
+
+  it('nothing saved: nothing is planned or sent at mount', async () => {
+    const w = fakeWallet();
+    const store = { load: vi.fn(async () => null), save: vi.fn(async () => {}), clear: vi.fn(async () => {}) };
+    render(
+      <PayV2Context.Provider value={{ wallet: { ...w, scheduleStore: store }, depositSigner: { address: ADDRESS, sendDeposit: vi.fn() } }}>
+        <FreeAmountSend />
+      </PayV2Context.Provider>,
+    );
+    await waitFor(() => expect(store.load).toHaveBeenCalledTimes(1));
+    expect(w.planPayment).not.toHaveBeenCalled();
+    expect(w.send).not.toHaveBeenCalled();
   });
 });
 

@@ -27,6 +27,9 @@ import PoolPanel from "./PoolPanel";
 import SubscribePanel from "@/components/pay/SubscribePanel";
 import SubscriptionsPanel from "@/components/pay/SubscriptionsPanel";
 import AppV2 from "@/components/pay/v2/AppV2";
+import dynamic from "next/dynamic";
+// The real client core (wasm prover, vault, relayer, mirror) loads only with the v2 switch on, in the browser.
+const PayV2Live = dynamic(() => import("@/lib/v2/live/PayV2Live"), { ssr: false });
 import { isStyxV2 } from "@/lib/pay-v2/switch";
 import P01ConnectModal from "./P01ConnectModal";
 import Stepper from "./Stepper";
@@ -371,6 +374,16 @@ export default function PayApp() {
     }
     return signTransaction ?? null;
   }, [p01Keypair, signTransaction]);
+  // several v2 door deposits under one wallet approval (founder 2026-10-04 point 22)
+  const signSolanaTxs = useMemo(() => {
+    if (p01Keypair) {
+      return async (txs: Transaction[]) => {
+        txs.forEach((tx) => tx.partialSign(p01Keypair));
+        return txs;
+      };
+    }
+    return signAllTransactions ?? null;
+  }, [p01Keypair, signAllTransactions]);
 
   const chainConnected = solConnected;
   const step: 0 | 1 | 2 = !chainConnected ? 0 : !identity ? 1 : 2;
@@ -885,6 +898,7 @@ export default function PayApp() {
           Subscriptions, no Shield tab, the old-note tools under Advanced (components/pay/v2/AppV2.tsx). Solana only,
           like the pools; every other chain keeps the classic send and receive below. */}
       {chainConnected && identity && isStyxV2() && chain === "solana" && solPub && (
+        <PayV2Live meta={identity.meta} owner={solPub} connection={connection} signOne={signSolanaTx} signAll={signSolanaTxs}>
         <AppV2
           meta={identity.meta}
           owner={solPub}
@@ -906,6 +920,7 @@ export default function PayApp() {
             </button>
           }
         />
+        </PayV2Live>
       )}
 
       {/* Ready — tabs */}

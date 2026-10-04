@@ -14,8 +14,9 @@ type WebSocket = { send(d: string): void; on(e: string, f: (m: unknown) => void)
 // ws 7 (hoisted here) has Server, newer ones WebSocketServer
 const WebSocketServer = ((WS as unknown as { WebSocketServer?: unknown; Server?: unknown }).WebSocketServer ?? (WS as unknown as { Server: unknown }).Server) as new (o: { host: string; port: number }) => { on(e: 'connection', f: (ws: WebSocket) => void): void; clients: Set<WebSocket>; close(cb: () => void): void };
 import bs58 from 'bs58';
+import { ed25519Verify } from '../../src/relayer/claimSig.js';
 import { getCompiledTransactionMessageDecoder, getTransactionDecoder } from '@solana/kit';
-import { ComputeBudgetProgram, PublicKey, Transaction, TransactionInstruction } from '@solana/web3.js';
+import { AddressLookupTableAccount, ComputeBudgetProgram, PublicKey, Transaction, TransactionInstruction } from '@solana/web3.js';
 
 export interface BridgeIx { p: string; a: [string, boolean, boolean][]; d: string }
 export interface ExecResult { ok: boolean; err?: string; logs: string[]; cu: number; slot: number; unix: number }
@@ -58,21 +59,63 @@ export class Bridge {
 
 interface Landed { sig: string; slot: number; unix: number; ok: boolean; err?: string; logs: string[]; keys: string[]; legacy: unknown | null; fee: number }
 
-/** Decode any wire transaction (legacy, v0 without lookups, v1) into its fee payer and instructions. */
-export function decodeWire(wire: Uint8Array): { sig: string; payer: string; ixs: BridgeIx[]; keys: string[]; header: { s: number; rs: number; ru: number }; legacy: unknown | null } {
+const ED25519_PROGRAM = 'Ed25519SigVerify111111111111111111111111111';
+
+/**
+ * The Ed25519 precompile's check, on the host (as the WP8 Rust suite does): litesvm here runs no precompile, so the
+ * shim verifies every Ed25519 instruction before sending (each offset in the instruction it names, u16::MAX =
+ * itself) and a no-op stand-in runs at the precompile's address. Codes as the precompile's: 2 signature, 3 offsets, 4 size.
+ */
+export function hostEd25519(ixs: BridgeIx[]): { i: number; code: number } | null {
+  const data = ixs.map((x) => Uint8Array.from(Buffer.from(x.d, 'base64')));
+  for (let i = 0; i < ixs.length; i++) {
+    if (ixs[i].p !== ED25519_PROGRAM) continue;
+    const d = data[i];
+    if (d.length < 2) return { i, code: 4 };
+    for (let s = 0; s < d[0]; s++) {
+      const o = 2 + 14 * s;
+      if (d.length < o + 14) return { i, code: 4 };
+      const u = (k: number) => d[o + k] | (d[o + k + 1] << 8);
+      const at = (ixk: number, off: number, n: number) => { const src = ixk === 0xffff ? d : data[ixk]; return src && off + n <= src.length ? src.subarray(off, off + n) : null; };
+      const sig = at(u(2), u(0), 64); const pk = at(u(6), u(4), 32); const msg = at(u(12), u(8), u(10));
+      if (!sig || !pk || !msg) return { i, code: 3 };
+      if (!ed25519Verify(pk, msg, sig)) return { i, code: 2 };
+    }
+  }
+  return null;
+}
+
+/** The lookup tables a wire transaction loads (v0), so the shim can read them before decoding. */
+export function lookupTablesOf(wire: Uint8Array): string[] {
+  const tx = getTransactionDecoder().decode(wire);
+  const msg = getCompiledTransactionMessageDecoder().decode(tx.messageBytes) as unknown as { addressTableLookups?: { lookupTableAddress: string }[] };
+  return (msg.addressTableLookups ?? []).map((l) => String(l.lookupTableAddress));
+}
+
+/** Decode any wire transaction (legacy, v0, v1) into its fee payer and instructions; a v0 lookup is resolved from
+ * `tables` (address -> its addresses) into the full key list: static, then loaded writable, then loaded readonly. */
+export function decodeWire(wire: Uint8Array, tables: Map<string, string[]> = new Map()): { sig: string; payer: string; ixs: BridgeIx[]; keys: string[]; header: { s: number; rs: number; ru: number }; legacy: unknown | null } {
   const tx = getTransactionDecoder().decode(wire);
   const msg = getCompiledTransactionMessageDecoder().decode(tx.messageBytes) as unknown as {
     version: 'legacy' | 0 | 1; header: { numSignerAccounts: number; numReadonlySignerAccounts: number; numReadonlyNonSignerAccounts: number };
     staticAccounts: string[]; instructions: { programAddressIndex: number; accountIndices?: number[]; data?: Uint8Array }[];
-    addressTableLookups?: unknown[]; lifetimeToken: string;
+    addressTableLookups?: { lookupTableAddress: string; writableIndexes?: number[]; readonlyIndexes?: number[]; writableIndices?: number[]; readonlyIndices?: number[] }[]; lifetimeToken: string;
     instructionHeaders?: { programAccountIndex: number }[]; instructionPayloads?: { instructionAccountIndices: number[]; instructionData: Uint8Array }[];
     configMask?: number; configValues?: { kind: string; value: number | bigint }[];
   };
-  if (msg.addressTableLookups && msg.addressTableLookups.length) throw new Error('lookup tables are not served by this harness');
+  const loadedW: string[] = [];
+  const loadedR: string[] = [];
+  for (const l of msg.addressTableLookups ?? []) {
+    const t = tables.get(String(l.lookupTableAddress));
+    if (!t) throw new Error(`lookup table ${String(l.lookupTableAddress)} not loaded`);
+    for (const i of l.writableIndexes ?? l.writableIndices ?? []) loadedW.push(t[i]);
+    for (const i of l.readonlyIndexes ?? l.readonlyIndices ?? []) loadedR.push(t[i]);
+  }
   const h = msg.header;
   const n = msg.staticAccounts.length;
+  msg.staticAccounts = [...msg.staticAccounts, ...loadedW, ...loadedR];
   const signer = (i: number) => i < h.numSignerAccounts;
-  const writable = (i: number) => (i < h.numSignerAccounts ? i < h.numSignerAccounts - h.numReadonlySignerAccounts : i < n - h.numReadonlyNonSignerAccounts);
+  const writable = (i: number) => (i >= n ? i < n + loadedW.length : i < h.numSignerAccounts ? i < h.numSignerAccounts - h.numReadonlySignerAccounts : i < n - h.numReadonlyNonSignerAccounts);
   // v1 (SIMD-0385) splits each instruction into a header and a payload; legacy and v0 keep one list
   const list = msg.version === 1
     ? msg.instructionHeaders!.map((hd, i) => ({ programAddressIndex: hd.programAccountIndex, accountIndices: msg.instructionPayloads![i].instructionAccountIndices, data: msg.instructionPayloads![i].instructionData }))
@@ -151,7 +194,18 @@ export async function startShim(bridge: Bridge): Promise<Shim> {
       case 'getMultipleAccounts': return { context: await ctx(), value: await Promise.all((params[0] as string[]).map(async (k) => acct(await bridge.get(k)))) };
       case 'sendTransaction': {
         const wire = Uint8Array.from(Buffer.from(String(params[0]), 'base64'));
-        const d = decodeWire(wire);
+        const tables = new Map<string, string[]>();
+        for (const a of lookupTablesOf(wire)) {
+          const acc = await bridge.get(a);
+          if (!acc) throw new Error(`lookup table ${a} missing`);
+          tables.set(a, AddressLookupTableAccount.deserialize(acc.data).addresses.map((k) => k.toBase58()));
+        }
+        const d = decodeWire(wire, tables);
+        const bad = hostEd25519(d.ixs);
+        if (bad) {
+          const c = await bridge.call<{ slot: number; unix: number }>('clock');
+          return (await record(d, { ok: false, err: `InstructionError(${bad.i}, Custom(${bad.code}))`, logs: [`host Ed25519 precompile check: instruction ${bad.i} refused with ${bad.code}`], cu: 0, slot: c.slot, unix: c.unix })).sig;
+        }
         const r = await bridge.call<ExecResult>('exec', { payer: d.payer, ixs: d.ixs });
         return (await record(d, r)).sig;
       }

@@ -373,7 +373,7 @@ describe('the payment must have credited the TILL, not the float', () => {
     // The over-cap refusal echoes `received` back, and it is the only place this
     // route states the figure out loud, so a fee that had bled into the till's
     // delta would be visible here as `+ FEE` and nowhere else.
-    const OVER_CAP = 2_600_000_000;
+    const OVER_CAP = 11_100_000_000; // over the 11 SOL cap (founder 2026-10-04 point 3)
     paymentTx({ [TILL]: OVER_CAP, [FEE_WALLET]: FEE });
     const res = await route.POST(payment());
     const body = await res.json();
@@ -497,7 +497,7 @@ describe('the client learns this relay’s ceilings from this relay', () => {
   // PORTE 2, the half that lives on the server. A cap the client also carries is
   // a cap that drifts: an operator lowering it here would not lower it there,
   // and every buyer between the two numbers pays first and is refused after.
-  // MEASURED FROM SOURCE: MAX_RELAY_LAMPORTS 2_500_000_000, and
+  // MEASURED FROM SOURCE: MAX_RELAY_LAMPORTS 11_000_000_000 (2026-10-04), and
   // MAX_RENT_SUBSIDY_LAMPORTS RECALIBRATED 2026-08-21 from 1_500_000_000 to
   // 650_000_000 — see the derivation on the constant itself.
 
@@ -508,7 +508,7 @@ describe('the client learns this relay’s ceilings from this relay', () => {
     expect(body.till).toBe(TILL);
     expect(body.feeWallet).toBe(FEE_WALLET);
     expect(body.funder).toBe(FUNDER);
-    expect(body.maxRelayLamports).toBe(2_500_000_000);
+    expect(body.maxRelayLamports).toBe(11_000_000_000);
     // What the float holds, so a client can refuse BEFORE the buyer pays rather
     // than meet the shortfall as a 502 afterwards.
     expect(body.funderLamports).toBe(5_000_000_000);
@@ -646,10 +646,10 @@ describe('what the float actually pays out per call', () => {
 
   it('bounds one call by the relay cap, which is what F actually sends', async () => {
     paymentTx({ [TILL]: VALUE, [FEE_WALLET]: FEE });
-    const res = await route.POST(payment({ requiredLamports: 2_500_000_001 }));
+    const res = await route.POST(payment({ requiredLamports: 11_000_000_001 }));
     const body = await res.json();
     expect(res.status).toBe(400);
-    expect(body.cap).toBe(2_500_000_000);
+    expect(body.cap).toBe(11_000_000_000);
     expect(mockDel).toHaveBeenCalledTimes(1);
   });
 

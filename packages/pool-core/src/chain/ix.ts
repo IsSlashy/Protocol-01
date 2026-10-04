@@ -50,7 +50,12 @@ export interface PoolAccounts {
   /** nullifier tree of tree g, by g */
   nfTree: (g: number) => PublicKey;
   currentTree: number;
+  /** the treasury share of F per VJS (config, founder 2026-10-04 point 19); when not 0 the VJS names the treasury last */
+  treasuryShare?: bigint;
 }
+
+/** TREASURY_AUTHORITY of programs/zk_shielded/src/fee.rs (rotated 2026-10-04, founder point 11). */
+export const TREASURY_AUTHORITY = new PublicKey('9MXYTFcskcyU5G7WGvhBwaNA5jeyg9aM95qjZPNLnLYb');
 
 /* ---------------- value pool ---------------- */
 
@@ -91,6 +96,7 @@ export function vpVjs(a: VjsAccounts, cuLimit = VERIFY_CU): TransactionInstructi
     ...a.receipts.map(w),
   ];
   if (a.leaseRecord) keys.push(w(a.leaseRecord));
+  if ((a.pa.treasuryShare ?? 0n) > 0n) keys.push(w(TREASURY_AUTHORITY));
   return [ComputeBudgetProgram.setComputeUnitLimit({ units: cuLimit }), new TransactionInstruction({ programId: ZK_SHIELDED, keys, data: Buffer.from(disc('vp_vjs')) })];
 }
 

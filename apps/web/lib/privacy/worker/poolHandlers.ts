@@ -20,6 +20,7 @@
  * dropped once the job finishes.
  */
 
+import { handlePoolMigrateV1Prove, type PoolMigrateV1ProveRequest, type PoolMigrateV1ProveResponse } from './poolMigrateV1';
 import { Connection, PublicKey } from '@solana/web3.js';
 import { bytesToHex, concatBytes, utf8ToBytes } from '@noble/hashes/utils.js';
 import { hkdf } from '@noble/hashes/hkdf.js';
@@ -1139,6 +1140,7 @@ export type PoolRequest =
   | PoolSubscribeExecuteRequest
   | PoolUnshieldPrepareRequest
   | PoolUnshieldExecuteRequest
+  | PoolMigrateV1ProveRequest
   | PoolScanLocalRequest;
 
 export interface PoolShieldPrepareResponse {
@@ -1530,6 +1532,7 @@ export type PoolResponse =
   | PoolSubscribeExecuteResponse
   | PoolUnshieldPrepareResponse
   | PoolUnshieldExecuteResponse
+  | PoolMigrateV1ProveResponse
   | PoolScanLocalResponse;
 
 export type PoolResponseFor<R extends PoolRequest> = Extract<PoolResponse, { kind: R['kind'] }>;
@@ -4776,6 +4779,9 @@ export async function handlePoolRequest<R extends PoolRequest>(
       break;
     case 'poolUnshieldExecute':
       res = await handlePoolUnshieldExecute(req, onProgress);
+      break;
+    case 'poolMigrateV1Prove':
+      res = await handlePoolMigrateV1Prove(req, (r) => locateOwnedNote(r, onProgress));
       break;
     default: {
       const _exhaustive: never = req;

@@ -38,7 +38,8 @@ describe('the note inventory can grow at runtime', () => {
     // Anti-vacuity. If the seeded reader vanished, every assertion below could
     // pass while the route served nothing at all.
     expect(code, 'the configured-leaf reader is gone').toMatch(
-      /function\s+seededInventoryLeaves\s*\(\s*\)/,
+      // per pool since founder 2026-10-04 point 3: the reader takes the pool's denomination
+      /function\s+seededInventoryLeaves\s*\(\s*denomination\b[^)]*\)/,
     );
     expect(code, 'it stopped reading P01_TREASURY_NOTE_LEAVES').toContain(
       'P01_TREASURY_NOTE_LEAVES',
@@ -50,7 +51,7 @@ describe('the note inventory can grow at runtime', () => {
       /async\s+function\s+acquiredInventoryLeaves\s*\(/,
     );
     expect(code, 'the union is gone — the inventory is env-only again').toMatch(
-      /function\s+inventoryLeaves\s*\([\s\S]{0,80}?\)[\s\S]{0,400}?seededInventoryLeaves\s*\(\s*\)/,
+      /function\s+inventoryLeaves\s*\([\s\S]{0,80}?\)[\s\S]{0,400}?seededInventoryLeaves\s*\(/,
     );
     expect(code, 'the union no longer reads the acquired set').toMatch(
       /inventoryLeaves[\s\S]{0,400}?acquiredInventoryLeaves\s*\(/,
@@ -71,7 +72,8 @@ describe('the note inventory can grow at runtime', () => {
     // ever starts scoping the readiness check to a pool, the check stops
     // answering the question it exists to answer.
     expect(code, 'the readiness check now depends on runtime state').toMatch(
-      /const\s+leaves\s*=\s*await\s+inventoryLeaves\s*\(\s*\)/,
+      // the configured list of the asked pool (founder 2026-10-04 point 3), never the acquired set
+      /const\s+leaves\s*=\s*seededInventoryLeaves\s*\(\s*denominationAsked\s*\)/,
     );
   });
 

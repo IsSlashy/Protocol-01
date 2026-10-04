@@ -76,7 +76,8 @@ const DEVNET_GENESIS = 'EtWTRABZaYq6iMfeYKouRu166VU2xqa1wcaWoxPkrZBG';
  * what bounds the damage if the ticket leaks before anyone notices the devnet
  * guard is the only other thing standing there.
  */
-const MAX_RELAY_LAMPORTS = 2_500_000_000;
+// 11 SOL: the 0.1, 1 and 10 SOL pools reopen (founder 2026-10-04 point 3); the global hourly cap stays.
+const MAX_RELAY_LAMPORTS = 11_000_000_000;
 
 /** Namespaces this route's rate-limit buckets away from every other route's. */
 const RATE_SALT = 'p01:relay-to-buyer:v1';
@@ -129,7 +130,7 @@ const RELAYS_PER_IP_PER_HOUR = (() => {
  *
  * After, the value lands at R and F is credited NOTHING by the buyer. F's cash
  * outflow per call is now the WHOLE of `required`, and the only thing bounding
- * it is MAX_RELAY_LAMPORTS (2.5 SOL). This constant survives with a narrower
+ * it is MAX_RELAY_LAMPORTS (11 SOL). This constant survives with a narrower
  * meaning — HOW MUCH OF THIS JOB DID THE BUYER NOT PAY FOR, measured at R's
  * index — which is an accounting bound between R and F, not a bound on F's
  * balance.
@@ -806,7 +807,7 @@ export async function POST(request: NextRequest) {
   if (body.contribution !== undefined && body.contribution !== null) {
     const ref = parseContributionRef(body.contribution);
     if (!ref) return bad(400, 'contribution must be { token, leafIndex } with a non-negative integer leaf');
-    const pool = resolveContributionPool(ref.token);
+    const pool = resolveContributionPool(ref.token, ref.denomination);
     if (!pool) return bad(503, `no ${ref.token} pool is configured for contributions`);
     binding = contributionBinding(pool.poolPDA.toBase58(), ref.leafIndex);
     bindingTarget = { pool, leafIndex: ref.leafIndex };
