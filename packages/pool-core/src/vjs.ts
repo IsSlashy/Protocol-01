@@ -28,7 +28,9 @@ export type Payee =
   | { kind: 'request'; request: RequestCode; requestId: string; amount: bigint }
   | { kind: 'exit'; recipient: Uint8Array; amount: bigint }
   | { kind: 'merge' }
-  | { kind: 'envelope'; o: Uint8Array; psi: Uint8Array; r: Uint8Array; amount: bigint };
+  | { kind: 'envelope'; o: Uint8Array; psi: Uint8Array; r: Uint8Array; amount: bigint }
+  /** an address-bound claim note for pk_B (okind 1): o = S_260(pk_B || o_ref || t_exp), the payer keeps beta_ref for the refund */
+  | { kind: 'claim'; pkB: Uint8Array; tExp: bigint; betaRef: Uint8Array; psi: Uint8Array; r: Uint8Array; amount: bigint };
 
 export interface VjsPlan {
   id: string;
@@ -67,7 +69,7 @@ export function planVjs(notes: OwnNote[], payee: Payee, p: PoolParams, id: strin
     if (!exitAmountOk(payee.amount, p)) throw new PlanError('exit-grid', 'an exit is exact, on the 0.0001 SOL grid and at least V_exit');
     if (payee.recipient.length !== 32) throw new PlanError('recipient', 'recipient: 32 bytes');
     vOut = payee.amount;
-  } else if (payee.kind === 'request' || payee.kind === 'envelope') {
+  } else if (payee.kind === 'request' || payee.kind === 'envelope' || payee.kind === 'claim') {
     if (payee.amount < p.V_min || payee.amount > p.C_note) throw new PlanError('note-range', 'a created note is at least V_min and at most C_note');
     payeeNote = payee.amount;
   }
@@ -112,6 +114,26 @@ export function planVjs(notes: OwnNote[], payee: Payee, p: PoolParams, id: strin
     delta: clean ? 0n : ch,
     fee: p.F,
   };
+}
+
+/** PK as the circuit takes it (5 felts, 40 bytes): a 32-byte Ed25519 key in 4 limbs of 7 bytes and one of 4, little-endian (WP8 claim_sig). */
+export function pkLimbs(pk: Uint8Array): Uint8Array {
+  if (pk.length !== 32) throw new Error('pk: 32 bytes');
+  const out = new Uint8Array(40);
+  for (let i = 0; i < 5; i++) out.set(pk.subarray(7 * i, 7 * i + (i < 4 ? 7 : 4)), 8 * i);
+  return out;
+}
+
+/** The 32-byte key back from its 5 limbs; null when a limb is out of range (WP8 claim_sig refuses it). */
+export function pkFromLimbs(l: Uint8Array): Uint8Array | null {
+  if (l.length !== 40) return null;
+  const out = new Uint8Array(32);
+  for (let i = 0; i < 5; i++) {
+    const n = i < 4 ? 7 : 4;
+    if (l.subarray(8 * i + n, 8 * i + 8).some((b) => b !== 0)) return null;
+    out.set(l.subarray(8 * i, 8 * i + n), 7 * i);
+  }
+  return out;
 }
 
 /* ---------------- witness and statement encoding (v2/wasm/src/codec.rs) ---------------- */
@@ -289,6 +311,15 @@ export async function buildAttempt(ctx: BuilderContext, plan: VjsPlan, rc: RootC
         idx: n.idx, siblings: rc.siblings(n.idx),
       };
     }
+    if (n.okind === 1) {
+      if (!n.claim) throw new PlanError('claim', 'a claim note input needs its terms');
+      // the payer holds o_ref's preimage (refund, rb 1); anyone else spends it as the payee (claim, rb 0: PK's signature)
+      const rb = toHex(h.owner(ctx.nk, n.d, n.beta)) === toHex(n.claim.oRef) ? 1n : 0n;
+      return {
+        v: n.v, kind: BigInt(n.kind), okind: 1n, rb, d: n.d, beta: n.beta, pk: pkLimbs(n.claim.pkB), oRef: n.claim.oRef, tExp: n.claim.tExp,
+        rho: n.rho, psi: n.psi, r: n.r, s: n.s, idx: n.idx, siblings: rc.siblings(n.idx),
+      };
+    }
     return {
       v: n.v, kind: BigInt(n.kind), okind: BigInt(n.okind), rb: 0n, d: n.d, beta: n.beta,
       pk: new Uint8Array(40), oRef: ZERO32, tExp: 0n, rho: n.rho, psi: n.psi, r: n.r, s: n.s,
@@ -338,6 +369,14 @@ export async function buildAttempt(ctx: BuilderContext, plan: VjsPlan, rc: RootC
       rec0Spec = ctx.mode === 'recoverable' ? { kind: 'self-recoverable', self: ctx.self, nf1, j: 0, i } : { kind: 'self-everlasting' };
       break;
     }
+    case 'claim': {
+      const oRef = h.owner(ctx.nk, 0n, plan.payee.betaRef);
+      out0 = { v: plan.payeeNote, okind: 1n, o: h.claimOwner(pkLimbs(plan.payee.pkB), oRef, plan.payee.tExp), psi: plan.payee.psi, r: plan.payee.r };
+      // the opening travels off chain (the link); the record is a filler
+      rec0Spec = { kind: 'filler' };
+      notOwned += 1;
+      break;
+    }
     case 'exit':
       out0 = ownedOutput(0, 0n, nf1);
       rec0Spec = { kind: 'filler' };
@@ -359,7 +398,8 @@ export async function buildAttempt(ctx: BuilderContext, plan: VjsPlan, rc: RootC
   const base: Statement = {
     root: rc.root, nf1: ZERO32, nf2: ZERO32, cm1: ZERO32, cm2: ZERO32,
     a: p.a, vOut: plan.vOut, fee: p.F, cNote: p.C_note, bDep: rc.bDep, bExit: rc.bExit, tLo: rc.tLo, tHi: rc.tHi,
-    pk: new Uint8Array(40), ext: ZERO32, vMin: p.V_min, g: rc.g, era: rc.era,
+    // PK: pk_B when an input is claimed (rb 0), else zero (SD 5.1 inputs 28 to 32)
+    pk: ins.find((x) => x.okind === 1n && x.rb === 0n)?.pk ?? new Uint8Array(40), ext: ZERO32, vMin: p.V_min, g: rc.g, era: rc.era,
   };
   const derived = decodeStatement(ctx.w.vjs_derive_public(witness, encodeStatement(base)));
   if (toHex(derived.nf1) !== toHex(nf1)) throw new Error('nf_1 mismatch between the wallet and the circuit');
@@ -396,6 +436,14 @@ export async function writeHandoff(ctx: BuilderContext, plan: VjsPlan, at: Attem
     clear: { kind: 'after-slot', slot: tHi },
     data: { nf1: toHex(at.statement.nf1), nf2: toHex(at.statement.nf2), cm1: toHex(at.statement.cm1), cm2: toHex(at.statement.cm2), tHi: String(tHi) },
   });
+  if (plan.payee.kind === 'claim') {
+    // the payer's refund opening (SD 9 backups: claim-note refund openings included), before the handoff
+    const pc = plan.payee;
+    entries.push({
+      id: `refund:${toHex(at.statement.cm1)}`, type: 'claim-refund', value: pc.amount.toString(), clear: { kind: 'never' },
+      data: { cm: toHex(at.statement.cm1), rho: toHex(at.statement.nf1), v: pc.amount.toString(), psi: toHex(pc.psi), r: toHex(pc.r), betaRef: toHex(pc.betaRef), oRef: toHex(ctx.h.owner(ctx.nk, 0n, pc.betaRef)), pkB: toHex(pc.pkB), tExp: pc.tExp.toString(), g: at.statement.g.toString(), era: at.statement.era.toString() },
+    });
+  }
   const nextS1: Slot1State = { ...at.slot1, attempts: at.i + 1 };
   if (at.slot1Fresh || !ctx.vault.get(slot1Key(at.slot1.noteId))) {
     entries.push({ id: slot1Key(at.slot1.noteId), type: 'slot1', value: '0', clear: { kind: 'never' }, data: { state: JSON.stringify(nextS1) } });

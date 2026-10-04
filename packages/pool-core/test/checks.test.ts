@@ -11,7 +11,7 @@ import { DEFAULT_POOL_PARAMS as P, DOORS, F, PROFILE_V48, PROOF_BYTES_V48, RECOR
 import { platformCsprng, randomBytes } from '../src/rng.js';
 import { Keypair } from '@solana/web3.js';
 import { NfModel } from '../src/chain/nft.js';
-import { builder, h, makeRequest, makeTree, makeWallet, rootCtx, w } from './fixture.js';
+import { builder, h, makeRequest, makeTree, makeWallet, rootCtx, w, tick } from './fixture.js';
 
 const words8 = (b: Uint8Array, aligned = true) => {
   const s = new Set<string>();
@@ -83,12 +83,11 @@ describe('M15 payer view (everlasting, 12-felt owner blind)', () => {
   });
 });
 
-describe('M13 randomness reuse and M1 shapes, M8 proving time (real proofs)', () => {
-  it('two attempts of one VJS share no 8-byte word in proofs, records or owned secrets; proof, submission and flow shapes are fixed; proving time does not depend on the amounts', async () => {
+describe('M13 randomness reuse and M1 shapes (real proofs; M8 timing runs alone in test-timing/)', () => {
+  it('two attempts of one VJS share no 8-byte word in proofs, records or owned secrets; proof, submission and flow shapes are fixed', async () => {
     const wal = makeWallet();
     const { tree, notes } = makeTree(wal, [1_000_000_000n, 2_000_000_000n]);
     const ctx = builder(wal);
-    const times: Record<string, number[]> = { small: [], large: [], request: [] };
     const proofs: Uint8Array[] = [];
     const subs: Uint8Array[] = [];
     const flows: number[] = [];
@@ -104,10 +103,8 @@ describe('M13 randomness reuse and M1 shapes, M8 proving time (real proofs)', ()
       for (const [k, plan] of Object.entries(plans)) {
         const at = await buildAttempt(ctx, plan, rootCtx(tree));
         const pub = encodeStatement(at.statement);
-        await new Promise((r) => setTimeout(r, 50));
-        const t0 = performance.now();
+        await tick();
         const proof = w.vjs_prove(at.witness, pub, ctx.deployment, ctx.submitter, PROFILE_V48);
-        times[k].push(performance.now() - t0);
         await writeHandoff(ctx, plan, at);
         expect(proof.length).toBe(PROOF_BYTES_V48);
         if (k === 'request') { proofs.push(proof); recs.push(...at.records); for (const o of at.owned) owned.push(o.beta, o.psi, o.r); }
@@ -134,12 +131,6 @@ describe('M13 randomness reuse and M1 shapes, M8 proving time (real proofs)', ()
     expect(new Set(subs.map((s) => s.length))).toEqual(new Set([SUBMISSION_BYTES]));
     expect(new Set(flows).size).toBe(1);
     expect(Math.floor(flows[0] / 1_000)).toBe(CHUNKS);
-    // M8: medians within noise
-    const med = (xs: number[]) => [...xs].sort((a, b) => a - b)[Math.floor(xs.length / 2)];
-    const m = Object.fromEntries(Object.entries(times).map(([k, v]) => [k, med(v)]));
-    console.log(`M8 proving ms (median of 2): exit V_exit ${m.small.toFixed(0)}, exit 0.9 SOL ${m.large.toFixed(0)}, request 0.37 SOL ${m.request.toFixed(0)}`);
-    const vals = Object.values(m);
-    expect(Math.max(...vals) / Math.min(...vals)).toBeLessThan(1.3);
   }, 900_000);
 });
 

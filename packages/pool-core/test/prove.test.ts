@@ -6,7 +6,7 @@
 import { describe, expect, it } from 'vitest';
 import { buildAttempt, encodeStatement, planVjs, writeHandoff } from '../src/vjs.js';
 import { DEFAULT_POOL_PARAMS as P, PROFILE_V48, PROOF_BYTES_V48 } from '../src/constants.js';
-import { builder, makeTree, makeWallet, rootCtx, w } from './fixture.js';
+import { builder, makeTree, makeWallet, rootCtx, w, tick } from './fixture.js';
 
 describe('wasm prover (V48)', () => {
   it('proves, verifies, and a failed attempt\'s proof does not verify against the retry (M13)', async () => {
@@ -17,6 +17,7 @@ describe('wasm prover (V48)', () => {
     const a1 = await buildAttempt(ctx, plan, rootCtx(tree));
     const pub1 = encodeStatement(a1.statement);
     const t0 = performance.now();
+    await tick();
     const proof = w.vjs_prove(a1.witness, pub1, ctx.deployment, ctx.submitter, PROFILE_V48);
     const ms = performance.now() - t0;
     console.log(`PROVE_MS wasm32 single-thread node: ${ms.toFixed(0)} ms, ${proof.length} bytes`);

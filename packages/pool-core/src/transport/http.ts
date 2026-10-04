@@ -15,6 +15,7 @@ export type FetchLike = (url: string, init?: { method?: string; body?: Uint8Arra
 
 export const MIRROR_PATH = '/api/v2/mirror';
 export const RELAY_PATH = '/api/v2/relay';
+export const MIGRATE_PATH = '/api/v2/migrate';
 
 async function bytes(r: Awaited<ReturnType<FetchLike>>, what: string): Promise<Uint8Array> {
   if (!r.ok) throw new Error(`${what}: HTTP ${r.status}`);
@@ -46,6 +47,9 @@ export function httpRelayer(base: string, fetchFn: FetchLike): RelayerClient {
     async submit(body) {
       if (body.length !== SUBMISSION_BYTES) throw new Error('submission size');
       return bytes(await fetchFn(`${base}${RELAY_PATH}`, { method: 'POST', body, headers: { 'content-type': 'application/octet-stream' } }), 'relayer ack');
+    },
+    async migrate(body) {
+      return bytes(await fetchFn(`${base}${MIGRATE_PATH}`, { method: 'POST', body, headers: { 'content-type': 'application/json' } }), 'relayer ack');
     },
   };
 }

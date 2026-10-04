@@ -22,3 +22,6 @@ export { loadV2WasmInline } from './prover/inlineWasm.js';
 export * from './topup.js';
 export { connectionPoolChain, paramsFromConfig } from './chain/poolChain.js';
 export * from './envelope.js';
+export * from './claim.js';
+export { encodeMigration, decodeMigration, type V1Prover, type V1MigrationProof } from './migrate.js';
+export * from './transport/ohttp.js';

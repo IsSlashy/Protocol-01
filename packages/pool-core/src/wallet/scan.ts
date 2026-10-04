@@ -36,7 +36,7 @@ export async function scanEvents(h: NoteHashes, nk: Uint8Array, vault: Vault, ev
   const requests: VaultEntry[] = [];
   const byNf = new Map<string, VaultEntry>();
   for (const e of vault.all()) {
-    if (e.type === 'deposit' && e.data.x && !e.data.noteId) byX.set(e.data.x, e);
+    if ((e.type === 'deposit' || e.type === 'migration') && e.data.x && !e.data.noteId) byX.set(e.data.x, e);
     if (e.type === 'note' && e.data.cm && (e.data.idx === undefined || e.data.idx === '')) byCm.set(e.data.cm, e);
     if (e.type === 'request' && e.data.S) requests.push(e);
     if (e.type === 'note' && e.data.nf && e.data.spent !== '1') byNf.set(e.data.nf, e);

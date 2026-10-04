@@ -1,11 +1,12 @@
 /** Chain runner: fan-out over endpoints (lever 1), stage order, one signer, WebSocket-style confirmations. */
 import { describe, expect, it } from 'vitest';
-import { Keypair, type TransactionInstruction } from '@solana/web3.js';
+import { AddressLookupTableAccount, Keypair, type TransactionInstruction } from '@solana/web3.js';
 import { createChainRunner, type RpcLike } from '../src/relayer/runner.js';
 import { NfModel } from '../src/chain/nft.js';
 import { CHUNKS, FRAGMENTS, PROOF_BYTES_V48, RECORD_BYTES } from '../src/constants.js';
 import { platformCsprng, randomBytes, randomCanonicalLimbs } from '../src/rng.js';
-import { PHASE2_PARTS, VERIFIER_V2, ZK_SHIELDED } from '../src/chain/ix.js';
+import { disc, ED25519_PROGRAM, PHASE2_PARTS, poolLookupAddresses, VERIFIER_V2, ZK_SHIELDED } from '../src/chain/ix.js';
+import { pkLimbs } from '../src/vjs.js';
 import type { Submission } from '../src/relayer/submission.js';
 
 type Sent = { name: string; ixs: TransactionInstruction[]; bytes: number; at: number };
@@ -35,6 +36,7 @@ describe('chain runner', () => {
     });
     const statement = randomCanonicalLimbs(platformCsprng, 40);
     statement.fill(0, 21 * 8, 22 * 8); // v_out = 0: internal payment
+    statement.fill(0, 28 * 8, 33 * 8); // PK = 0: not a claim
     const sub: Submission = { mode: 'immediate', kind: 'real', statement, proof: randomBytes(platformCsprng, PROOF_BYTES_V48), records: [new Uint8Array(RECORD_BYTES), new Uint8Array(RECORD_BYTES)], recipient: new Uint8Array(32) };
     const sig = await runner.runFlow(sub, { openNextTree: false, endpoints: [] });
     expect(sig.length).toBeGreaterThan(0);
@@ -57,8 +59,55 @@ describe('chain runner', () => {
     // the submitter key signs every transaction and pays its fee
     for (const l of log) { expect(l.bytes).toBeLessThanOrEqual(4_096); expect(l.ixs.every((ix) => ix.keys.filter((k) => k.isSigner).every((k) => k.pubkey.equals(signer.publicKey) || l === log[0]))).toBe(true); }
     expect(runner.sent.size).toBe(3);
+    // wp6-interface 22:50: tx A + 46 write_chunk + 8 verify_fragment + 3 verify_phase2_part + the pool txs (stage writes, vp_vjs)
+    expect(log.length).toBe(1 + CHUNKS + FRAGMENTS + PHASE2_PARTS + poolTxs.length);
+    const parts = verifyTxs.filter((v) => Buffer.from(v.ixs[1].data.subarray(0, 8)).equals(Buffer.from(disc('verify_phase2_part'))));
+    expect(parts.length).toBe(3);
+    for (const [k, v] of parts.entries()) {
+      const ix = v.ixs[1];
+      // payer = the buffer authority (the relayer key), receipt f = 8 + part, submitter = the pool tx signer
+      expect(ix.keys[0].pubkey.equals(signer.publicKey) && ix.keys[0].isSigner).toBe(true);
+      expect(ix.data[ix.data.length - 1]).toBe(k);
+      expect(Buffer.from(ix.data.subarray(8 + 320, 8 + 352)).equals(Buffer.from(signer.publicKey.toBytes()))).toBe(true);
+      expect(ix.data.length).toBe(8 + 320 + 32 + 1);
+    }
+    // the pool tx names the 11 receipts
+    const vjsIx = poolTxs[poolTxs.length - 1].ixs.find((ix) => ix.programId.equals(ZK_SHIELDED))!;
+    expect(vjsIx.keys.length).toBe(18 + 11);
     // the pool transactions travel as legacy transactions (the mirror reads them with the stock decoders)
     for (const p of poolTxs) expect(p.bytes, `pool tx ${p.bytes} B`).toBeLessThanOrEqual(1_232);
     console.log(`WIRE vp_vjs ${poolTxs[poolTxs.length - 1].bytes} B, chunk max ${Math.max(...chunkTxs.map((c) => c.bytes))} B`);
   });
+
+  it('a claim: the pool transaction carries the Ed25519 instruction and goes as v0 through the lookup table; without the table it is refused', async () => {
+    const clock = { t: 0 };
+    const signer = Keypair.generate();
+    const sentWire: { ixs: TransactionInstruction[]; bytes: number }[] = [];
+    const pa = { era: 0n, queue: Keypair.generate().publicKey, cptable: Keypair.generate().publicKey, nfTree: () => Keypair.generate().publicKey, currentTree: 0 };
+    const nfTree = Keypair.generate().publicKey;
+    const paFixed = { ...pa, nfTree: () => nfTree };
+    const alt = new AddressLookupTableAccount({ key: Keypair.generate().publicKey, state: { deactivationSlot: BigInt('18446744073709551615'), lastExtendedSlot: 0, lastExtendedSlotStartIndex: 0, authority: signer.publicKey, addresses: poolLookupAddresses(paFixed) } });
+    const mk = (withAlt: boolean) => createChainRunner({
+      rpcs: [fakeRpc('a', clock)], signer, bufferRentLamports: 1, digest: () => new Uint8Array(32).fill(5), rowOf: async () => 3n,
+      nfModel: async () => new NfModel(), pa: async () => paFixed, alt: withAlt ? async () => alt : undefined,
+      onSend: (_n, ixs, bytes) => sentWire.push({ ixs, bytes }),
+    });
+    const statement = randomCanonicalLimbs(platformCsprng, 40);
+    statement.fill(0, 21 * 8, 22 * 8);
+    const pkB = Keypair.generate().publicKey.toBytes();
+    statement.set(pkLimbs(pkB), 28 * 8);
+    const sub: Submission = { mode: 'immediate', kind: 'real', statement, proof: randomBytes(platformCsprng, PROOF_BYTES_V48), records: [new Uint8Array(RECORD_BYTES), new Uint8Array(RECORD_BYTES)], recipient: new Uint8Array(32), claimSig: randomBytes(platformCsprng, 64) };
+    await expect(mk(false).runFlow(sub, { openNextTree: false, endpoints: [] })).rejects.toThrow(/lookup table/);
+    sentWire.length = 0;
+    await mk(true).runFlow(sub, { openNextTree: false, endpoints: [] });
+    const last = sentWire[sentWire.length - 1];
+    const ed = last.ixs.find((ix) => ix.programId.equals(ED25519_PROGRAM))!;
+    expect(Buffer.from(ed.data.subarray(16, 48)).equals(Buffer.from(pkB))).toBe(true);
+    expect(Buffer.from(ed.data.subarray(48, 112)).equals(Buffer.from(sub.claimSig!))).toBe(true);
+    expect(Buffer.from(ed.data.subarray(112, 144)).equals(Buffer.alloc(32, 5))).toBe(true);
+    expect(last.bytes).toBeLessThanOrEqual(1_232);
+    // a claim without its signature never reaches the chain
+    await expect(mk(true).runFlow({ ...sub, claimSig: undefined }, { openNextTree: false, endpoints: [] })).rejects.toThrow(/signature/);
+  });
 });
+

@@ -7,6 +7,8 @@
  * a random id. Every answer is one fixed-size acknowledgment after one fixed
  * delay, real or cover, accepted or refused (M16); it never reports a result.
  */
+import type { PublicKey } from '@solana/web3.js';
+import { checkMigration, decodeMigration, type MigrationRequest } from '../migrate.js';
 import { toHex } from '../felt.js';
 import { randomBytes, type Csprng } from '../rng.js';
 import type { KeyValueStore } from '../vault.js';
@@ -20,6 +22,8 @@ export * from './checks.js';
 export interface FlowTransport {
   /** runs the whole flow; chunk and fragment sends fan out over the endpoint list; resolves with the pool tx signature */
   runFlow(sub: Submission, opts: { openNextTree: boolean; endpoints: readonly string[] }): Promise<string>;
+  /** migrate_v1: the C7 uploads signed as buffer authority, then vp_migrate_v1; resolves with its signature */
+  runMigration?(m: MigrationRequest): Promise<string>;
 }
 
 export interface RelayerConfig {
@@ -28,6 +32,8 @@ export interface RelayerConfig {
   transport: FlowTransport;
   view: () => Promise<RelayerPoolView>;
   verifyProof: (s: Submission) => boolean;
+  /** claims: the signature check (relayer/claimSig.ts claimSigOk with the statement digest); without it a claim is refused */
+  claimOk?: (s: Submission) => boolean;
   rng: Csprng;
   /** discreet window per epoch: [t_lo + E, t_hi - margin] in slots */
   epochSlots: bigint;
@@ -36,17 +42,26 @@ export interface RelayerConfig {
   sleep?: (ms: number) => Promise<void>;
   rateWindowMs?: number;
   ratePerWindow?: number;
+  /** the OHTTP path's one global bucket per window (no client address there) */
+  ohttpPerWindow?: number;
   log?: (line: string) => void;
+  /** the relayer's key (fee payer and C7 buffer authority of a migration) */
+  relayerKey?: PublicKey;
 }
 
 export interface Relayer {
   /** ip is used only by the in-memory limiter of the current window */
   submit(ip: string, body: Uint8Array): Promise<Uint8Array>;
+  /** migrate_v1 request (one v1 note into v2): the same fixed answer after the same delay */
+  migrate(ip: string, body: Uint8Array): Promise<Uint8Array>;
   /** M9: every field the relayer received, by name (never the IP: it is listed as received, not stored) */
   receivedFields(): readonly string[];
   /** releases discreet submissions whose slot has come */
   tick(slot: bigint): Promise<string[]>;
 }
+
+/** The limiter key of every submission that came through the OHTTP gateway. */
+export const OHTTP_LIMIT_KEY = 'ohttp-gateway';
 
 export function createRelayer(cfg: RelayerConfig): Relayer {
   const now = cfg.now ?? (() => Date.now());
@@ -65,7 +80,21 @@ export function createRelayer(cfg: RelayerConfig): Relayer {
     if (wdx !== limiterWindow) { limiterWindow = wdx; limiter = new Map(); }
     const c = (limiter.get(ip) ?? 0) + 1;
     limiter.set(ip, c);
-    return c <= perWindow;
+    return c <= (ip === OHTTP_LIMIT_KEY ? cfg.ohttpPerWindow ?? 600 : perWindow);
+  }
+
+  const migrating = new Set<string>();
+  async function handleMigration(body: Uint8Array): Promise<void> {
+    let m: MigrationRequest;
+    try { m = decodeMigration(body); } catch { log('refused: migration decode'); return; }
+    fields.add('migration');
+    if (!cfg.transport.runMigration || !cfg.relayerKey) { log('refused: migration not served'); return; }
+    const view = await cfg.view();
+    const fails = checkMigration(m, cfg.relayerKey, view.era, migrating);
+    if (fails.length) { log(`refused: migration ${fails.join(',')}`); return; }
+    const nf = toHex(m.args.nullifier);
+    migrating.add(nf);
+    try { await cfg.transport.runMigration(m); } catch (e) { log(`migration failed: ${(e as Error).message}`); } finally { migrating.delete(nf); }
   }
 
   async function handle(body: Uint8Array): Promise<void> {
@@ -75,7 +104,7 @@ export function createRelayer(cfg: RelayerConfig): Relayer {
     for (const f of ['mode', 'kind', 'statement', 'proof', 'record_1', 'record_2', 'recipient']) fields.add(f);
     if (sub.kind === 'cover') return;
     const view = await cfg.view();
-    const res = preUploadChecks(sub, view, cfg.verifyProof);
+    const res = preUploadChecks(sub, view, cfg.verifyProof, cfg.claimOk);
     if (!res.ok) { log(`refused: ${res.failures.join(',')}`); return; }
     if (sub.mode === 'discreet') {
       const st = res.statement;
@@ -115,6 +144,14 @@ export function createRelayer(cfg: RelayerConfig): Relayer {
       if (wait > 0) await sleep(wait);
       return ack();
     },
+    async migrate(ip, body) {
+      const t0 = now();
+      if (allow(ip)) void handleMigration(body).catch((e) => log(`error: ${(e as Error).message}`));
+      else log('refused: rate');
+      const wait = ACK_DELAY_MS - (now() - t0);
+      if (wait > 0) await sleep(wait);
+      return ack();
+    },
     receivedFields: () => [...fields],
     async tick(slot) {
       const out: string[] = [];
@@ -127,7 +164,7 @@ export function createRelayer(cfg: RelayerConfig): Relayer {
         await cfg.store.delete(k);
         const sub = decodeSubmission(Uint8Array.from(body.match(/../g)!.map((x) => parseInt(x, 16))));
         const view = await cfg.view();
-        const res = preUploadChecks(sub, view, cfg.verifyProof);
+        const res = preUploadChecks(sub, view, cfg.verifyProof, cfg.claimOk);
         if (!res.ok) { log(`refused at release: ${res.failures.join(',')}`); continue; }
         await run(sub, res.openNextTree, []);
         out.push(k);

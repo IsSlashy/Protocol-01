@@ -25,8 +25,8 @@ export const DOORS: readonly bigint[] = [
   5_000_000n, 10_000_000n, 20_000_000n, 50_000_000n, 100_000_000n,
   200_000_000n, 500_000_000n, 1_000_000_000n, 2_000_000_000n, 5_000_000_000n,
 ];
-/** The two amounts that keep the v1 path (founder 2026-09-28). */
-export const V1_AMOUNTS: readonly bigint[] = [1_000_000_000n, 100_000_000n];
+/** The v1 native-SOL pools whose notes migrate_v1 moves into v2 (founder 2026-10-04 points 3 and 4); no send takes a v1 path. */
+export const V1_POOL_DENOMINATIONS: readonly bigint[] = [100_000_000n, 1_000_000_000n, 10_000_000_000n];
 
 /** Commitment tree depth (2^22 positions). */
 export const TREE_DEPTH = 22;

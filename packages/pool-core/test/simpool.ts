@@ -11,12 +11,16 @@ import { LocalTree, type NoteHashes, type V2Wasm } from '../src/hashes.js';
 import { depositLeaf } from '../src/notes.js';
 import { accStep, encodeTxMeta } from '../src/sync.js';
 import { parsePoolLog } from '../src/chain/logs.js';
-import { computeExt, decodeStatement } from '../src/vjs.js';
+import { computeExt, decodeStatement, pkFromLimbs } from '../src/vjs.js';
+import { ed25519Verify } from '../src/relayer/claimSig.js';
 import { createMirror } from '../src/mirror/index.js';
 import type { FlowTransport, RelayerPoolView } from '../src/relayer/index.js';
 import type { Submission } from '../src/relayer/submission.js';
 import type { PoolChain } from '../src/wallet/types.js';
-import { DEFAULT_POOL_PARAMS } from '../src/constants.js';
+import { DEFAULT_POOL_PARAMS, V1_POOL_DENOMINATIONS } from '../src/constants.js';
+import { PublicKey } from '@solana/web3.js';
+import { migrationPda, vpMigrateV1 } from '../src/chain/ix.js';
+import type { MigrationRequest } from '../src/migrate.js';
 
 const ZREC = new Uint8Array(1_344);
 const ascii = (s: string) => new TextEncoder().encode(s);
@@ -59,11 +63,37 @@ export class SimPool {
     return `depsig${idx}`;
   }
 
+  readonly v1Spent = new Set<string>();
+  migrations: { denomination: bigint; x: string }[] = [];
+
+  /** Lands vp_migrate_v1 as WP8 does: the 0.1, 1 and 10 SOL pools, recipient PDA(era, X), the v1 nullifier once, leaf S_262(denomination, 0, 1, seq, X). */
+  migrate(m: MigrationRequest, submitter: Uint8Array): string {
+    if (!V1_POOL_DENOMINATIONS.includes(m.pool.denomination)) throw new Error('MigratePool');
+    if (m.args.era !== 0n) throw new Error('MigrateRecipient');
+    const nf = toHex(m.args.nullifier);
+    if (this.v1Spent.has(nf)) throw new Error('v1 nullifier record exists');
+    const ix = vpMigrateV1(new PublicKey(submitter), m.pool, m.c7Buffer, { era: 0n, queue: PublicKey.default, cptable: PublicKey.default, nfTree: () => PublicKey.default, currentTree: 0 }, m.args)[1];
+    if (!ix.keys[10].pubkey.equals(migrationPda(m.args.era, m.args.x))) throw new Error('MigrateRecipient');
+    this.v1Spent.add(nf);
+    const leaf = depositLeaf(this.h, m.pool.denomination, 0n, this.seq, m.args.x);
+    const idx = this.tree.append(leaf);
+    this.push(this.meta(submitter), concat(ascii('P1V2MIG'), u64le(this.seq), u64le(m.pool.denomination), m.args.x, leaf, u32le(0), u32le(idx)));
+    this.seq += 1n;
+    this.unixTs += 1;
+    this.migrations.push({ denomination: m.pool.denomination, x: toHex(m.args.x) });
+    return `migsig${idx}`;
+  }
+
   /** Lands a relayed VJS submitted by `submitter`; throws as the pool program would refuse. */
   landVjs(sub: Submission, submitter: Uint8Array): string {
     const st = decodeStatement(sub.statement);
     if (!this.w.vjs_verify(sub.proof, sub.statement, this.deployment, submitter, PROFILE_V48)) throw new Error('proof');
     if (!this.roots.has(toHex(st.root))) throw new Error('root');
+    if (st.pk.some((b) => b !== 0)) {
+      // SD 7.3 step 4: the Ed25519 precompile verifies PK's signature over the statement digest
+      const pk = pkFromLimbs(st.pk);
+      if (!pk || !sub.claimSig || !ed25519Verify(pk, this.w.vjs_digest(sub.proof, sub.statement, this.deployment, submitter, PROFILE_V48), sub.claimSig)) throw new Error('ClaimSig');
+    }
     const ext = computeExt(this.config, sub.recipient, sub.records[0], sub.records[1], st.era, st.g);
     if (toHex(ext) !== toHex(st.ext)) throw new Error('ext');
     for (const nf of [st.nf1, st.nf2]) if (this.nullifiers.has(toHex(nf))) throw new Error('double spend');
@@ -112,7 +142,7 @@ export class SimPool {
   }
 
   transport(submitter: Uint8Array): FlowTransport {
-    return { runFlow: async (s) => this.landVjs(s, submitter) };
+    return { runFlow: async (s) => this.landVjs(s, submitter), runMigration: async (m) => this.migrate(m, submitter) };
   }
 
   view(): RelayerPoolView {

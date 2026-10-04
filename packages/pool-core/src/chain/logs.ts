@@ -6,7 +6,7 @@
 import { readU64le } from '../felt.js';
 
 export type PoolLog =
-  | { kind: 'deposit'; seq: bigint; door: bigint; x: Uint8Array; leaf: Uint8Array; tree: number; idx: number }
+  | { kind: 'deposit'; seq: bigint; door: bigint; x: Uint8Array; leaf: Uint8Array; tree: number; idx: number; migrated?: boolean }
   | {
       kind: 'vjs'; g: number; nf1: Uint8Array; nf2: Uint8Array; cm1: Uint8Array; cm2: Uint8Array; outTree: number;
       idx1: number; idx2: number; seq1: bigint; seq2: bigint; recordsHash: Uint8Array; nfNextIndexBefore: bigint;
@@ -25,6 +25,9 @@ export function parsePoolLog(b: Uint8Array): PoolLog | null {
     case 'P1V2DEP':
       if (b.length !== 7 + 8 + 8 + 32 + 32 + 4 + 4) return null;
       return { kind: 'deposit', seq: readU64le(b, 7), door: readU64le(b, 15), x: d(23), leaf: d(55), tree: u32(b, 87), idx: u32(b, 91) };
+    case 'P1V2MIG': // migrate_v1 and sweep_migrate: "P1V2MIG" seq value X L tree idx, the deposit layout
+      if (b.length !== 7 + 8 + 8 + 32 + 32 + 4 + 4) return null;
+      return { kind: 'deposit', seq: readU64le(b, 7), door: readU64le(b, 15), x: d(23), leaf: d(55), tree: u32(b, 87), idx: u32(b, 91), migrated: true };
     case 'P1V2VJS':
       if (b.length !== 7 + 4 + 4 * 32 + 4 + 4 + 4 + 8 + 8 + 32 + 8) return null;
       return {

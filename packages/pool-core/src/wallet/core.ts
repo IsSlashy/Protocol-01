@@ -14,17 +14,23 @@ import { Vault } from '../vault.js';
 import { PoolReplica, SyncError, type SyncedEvent } from '../sync.js';
 import { guardSend, type GuardInput, type GuardVerdict, type PoolDeposit, type PoolExit } from '../guard.js';
 import { routeSend } from '../routing.js';
+import { encodeMigration, migrationPda } from '../migrate.js';
+import { ROUTE_NOTICE_PLAIN } from '../transport/ohttp.js';
 import { buildAttempt, encodeStatement, planVjs, residualR4, writeHandoff, PlanError, type Attempt, type BuilderContext, type Payee, type RootContext, type VjsPlan } from '../vjs.js';
 import { encodeSubmission } from '../relayer/submission.js';
-import { MAX_AUTO_RETRIES, type PoolParams } from '../constants.js';
+import { MAX_AUTO_RETRIES, V1_POOL_DENOMINATIONS, type PoolParams } from '../constants.js';
 import { noteFromEntry, scanEvents } from './scan.js';
-import type { Balance, CreatedWallet, DepositSigner, PaymentPlan, PreparedPayment, SendResult, StyxEvent, StyxListener, StyxWalletDeps } from './types.js';
+import type { Balance, ClaimSigner, CreatedWallet, DepositSigner, PaymentPlan, PayTo, PreparedPayment, SendResult, StyxEvent, StyxListener, StyxWalletDeps } from './types.js';
+import { claimNoteFromLink, decodeClaimLink, encodeClaimLink, type ClaimLink } from '../claim.js';
+import { PROFILE_V48 } from '../constants.js';
 
 export class GuardHoldError extends Error {
   constructor(readonly verdict: GuardVerdict) { super('the wallet guard holds this payment'); this.name = 'GuardHoldError'; }
 }
 
 const YOUNG_SECONDS = 3_600;
+/** default claim lifetime past its maturity: about one day of 400 ms slots (keep t_exp short, D-V13) */
+const CLAIM_DEFAULT_SLOTS = 216_000;
 const MS_KEY = 'wallet:ms';
 const MODE_KEY = 'wallet:mode';
 const DEP_CTR_KEY = 'wallet:depctr';
@@ -80,6 +86,21 @@ export function createStyxWallet(deps: StyxWalletDeps) {
     });
   }
 
+  /** A deposit note's secrets: fresh from the CSPRNG (everlasting), or the next derived set (recoverable). */
+  async function depositSecrets() {
+    let sec = freshNoteSecrets(rng);
+    if (mode === 'recoverable') {
+      const ctr = BigInt(new TextDecoder().decode((await deps.storage.get(DEP_CTR_KEY)) ?? new TextEncoder().encode('0')));
+      sec = { ...sec, ...depI(keys!.ms, ctr) };
+      await deps.storage.put(DEP_CTR_KEY, new TextEncoder().encode((ctr + 1n).toString()));
+    }
+    return sec;
+  }
+
+  function routeInfo() {
+    return deps.relayer.route ?? { oblivious: false, notice: ROUTE_NOTICE_PLAIN };
+  }
+
   function ownNotes(): OwnNote[] {
     const v = need(vault, 'notes');
     const cp = replica.latestCheckpoint();
@@ -97,7 +118,8 @@ export function createStyxWallet(deps: StyxWalletDeps) {
     const deposits: PoolDeposit[] = [];
     const exits: PoolExit[] = [];
     for (const ev of replica.events) {
-      if (ev.kind === 'deposit') deposits.push({ address: new PublicKey(ev.meta.feePayer).toBase58(), door: ev.log.door, time: ev.meta.unixTs, g: ev.log.tree });
+      // a migration's payer is our relayer for everyone: each migrated note counts as its own source
+      if (ev.kind === 'deposit') deposits.push({ address: ev.log.migrated ? `mig:${toHex(ev.log.x)}` : new PublicKey(ev.meta.feePayer).toBase58(), door: ev.log.door, time: ev.meta.unixTs, g: ev.log.tree });
       if (ev.kind === 'vjs' && ev.meta.vOut > 0n) exits.push({ recipient: new PublicKey(ev.meta.recipient).toBase58(), amount: ev.meta.vOut, time: ev.meta.unixTs });
     }
     return { deposits, exits };
@@ -110,7 +132,7 @@ export function createStyxWallet(deps: StyxWalletDeps) {
     const exits: PoolExit[] = [];
     const payees: { id: string; time: number }[] = [];
     for (const e of v.all()) {
-      if (e.type === 'deposit' && e.data.address) {
+      if ((e.type === 'deposit' || e.type === 'migration') && e.data.address) {
         addresses.push(e.data.address);
         if (e.data.landedAt) deposits.push({ address: e.data.address, door: BigInt(e.data.door), time: Number(e.data.landedAt), g: Number(e.data.g ?? '0') });
       }
@@ -237,12 +259,7 @@ export function createStyxWallet(deps: StyxWalletDeps) {
       const p = need(params, 'params');
       if (!p.doors.includes(door)) throw new PlanError('door', 'deposits are made in doors only');
       if (v.backupState().blockNewNotes) throw new PlanError('backup', 'back up the wallet before adding new notes');
-      let sec = freshNoteSecrets(rng);
-      if (mode === 'recoverable') {
-        const ctr = BigInt(new TextDecoder().decode((await deps.storage.get(DEP_CTR_KEY)) ?? new TextEncoder().encode('0')));
-        sec = { ...sec, ...depI(keys!.ms, ctr) };
-        await deps.storage.put(DEP_CTR_KEY, new TextEncoder().encode((ctr + 1n).toString()));
-      }
+      const sec = await depositSecrets();
       const { x } = depositX(h, nk!, 0n, sec.beta, sec.psi, sec.r);
       const id = `dep:${toHex(x)}`;
       await v.writePending([{ id, type: 'deposit', value: door.toString(), clear: { kind: 'never' }, data: { x: toHex(x), door: door.toString(), address: signer.address, beta: toHex(sec.beta), psi: toHex(sec.psi), r: toHex(sec.r) } }]);
@@ -251,6 +268,39 @@ export function createStyxWallet(deps: StyxWalletDeps) {
       emit({ kind: 'signatureGiven', what: 'deposit', address: signer.address });
       emit({ kind: 'depositSent', signature: sig, door });
       return sig;
+    },
+    /** How this wallet reaches our relayer, with the line the user sees before a send. */
+    route: routeInfo,
+    /**
+     * migrate_v1 of one held v1 note of the 0.1, 1 or 10 SOL pool into v2 (founder 2026-10-04 point 4): the
+     * residual is shown first; the new note's secrets are written to the vault and a local medium BEFORE the
+     * v1 proof bound to PDA(era, X) is made or handed to the relayer (M19). Returns the new note's id; it
+     * lands as a deposit of the denomination and matures like one.
+     */
+    async migrate(v1NoteId: string, o: { residualShown: boolean }): Promise<string> {
+      if (!o.residualShown) throw new PlanError('residual', 'show the migration residual before moving a v1 note');
+      const v = need(vault, 'migrate');
+      const p = need(params, 'params');
+      if (!deps.v1Prover || !deps.relayer.migrate) throw new PlanError('migrate', 'moving v1 notes is not available here');
+      const note = (deps.v1Notes?.() ?? []).find((n) => n.id === v1NoteId);
+      if (!note || !V1_POOL_DENOMINATIONS.includes(note.lamports)) throw new PlanError('migrate', 'only a v1 note of the 0.1, 1 or 10 SOL pool moves into v2');
+      if (v.backupState().blockNewNotes) throw new PlanError('backup', 'back up the wallet before adding new notes');
+      const sec = await depositSecrets();
+      const { x } = depositX(h, nk!, 0n, sec.beta, sec.psi, sec.r);
+      const id = `mig:${toHex(x)}`;
+      await v.writePending([{ id, type: 'migration', value: note.lamports.toString(), clear: { kind: 'never' }, data: { x: toHex(x), door: note.lamports.toString(), address: `mig:${toHex(x)}`, beta: toHex(sec.beta), psi: toHex(sec.psi), r: toHex(sec.r), v1NoteId } }]);
+      emit({ kind: 'backupWritten', ids: [id] });
+      const relayerKey = new PublicKey(await deps.relayer.submitter());
+      const pr = await deps.v1Prover.proveToRecipient(v1NoteId, migrationPda(p.era, x), relayerKey);
+      if (pr.pool.denomination !== note.lamports) throw new PlanError('migrate', 'the v1 proof names another pool');
+      const body = encodeMigration({
+        pool: pr.pool, c7Buffer: pr.c7Buffer, uploads: pr.uploads,
+        args: { nullifier: pr.nullifier, merkleRoot: pr.merkleRoot, subtreeRoot: pr.subtreeRoot, siblings: pr.siblings, directions: pr.directions, era: p.era, x },
+      });
+      emit({ kind: 'routeNotice', ...(({ oblivious, notice }) => ({ oblivious, message: notice }))(routeInfo()) });
+      await deps.relayer.migrate(body);
+      emit({ kind: 'migrationSent', v1NoteId, noteId: id, lamports: note.lamports });
+      return id;
     },
     /** A one-time request (never a reusable public code); its secrets are backed up BEFORE the text is returned. */
     async createRequest(o: { amountLamports?: bigint; expiry?: bigint } = {}): Promise<{ id: string; text: string }> {
@@ -266,7 +316,7 @@ export function createStyxWallet(deps: StyxWalletDeps) {
       return { id, text: encodeRequest({ version: 1, o: oo, S, amount, expiry: o.expiry ?? 0n }) };
     },
     /** Route, plan inputs and run the guard; nothing leaves the device. */
-    planPayment(o: { to: { kind: 'request'; text: string } | { kind: 'address'; address: string }; amountLamports: bigint; source?: 'v2-balance' | 'public-wallet' | 'v1-note' | 'auto' }): PaymentPlan {
+    planPayment(o: { to: PayTo; amountLamports: bigint; source?: 'v2-balance' | 'public-wallet' | 'v1-note' | 'auto' }): PaymentPlan {
       const p = need(params, 'params');
       const notes = ownNotes();
       const v2Ready = notes.filter((n) => n.state === 'ready').reduce((s, n) => s + n.v, 0n);
@@ -275,10 +325,6 @@ export function createStyxWallet(deps: StyxWalletDeps) {
         v2Ready, v1Notes: deps.v1Notes?.() ?? [], publicLamports: 0n, params: p, v1PoolAccounts: deps.v1PoolAccounts ?? [],
       });
       const id = `pay:${toHex(randomBytes(rng, 8))}`;
-      if (route.route === 'v1') {
-        const g = guardFor('v1', o.amountLamports, o.to.kind === 'address' ? o.to.address : undefined, []);
-        return { id, route, amount: o.amountLamports, to: o.to, guard: g, fee: 0n, abandonLamports: 0n };
-      }
       if (route.route === 'refused') {
         return { id, route, amount: o.amountLamports, to: o.to, guard: { verdict: 'hold', crowd: 0, threshold: 0, reasons: [], waitSeconds: null, youngNote: false }, fee: p.F, abandonLamports: 0n };
       }
@@ -295,11 +341,14 @@ export function createStyxWallet(deps: StyxWalletDeps) {
     async prepare(plan: PaymentPlan): Promise<PreparedPayment> {
       const st = prepared.get(plan.id);
       if (!st || plan.route.route !== 'v2') throw new PlanError('plan', 'only a planned v2 payment is prepared');
+      if (plan.route.migration) throw new PlanError('migrate-first', 'move the v1 note into your private balance first (migrate), then pay once it is ready');
       if (plan.guard.verdict === 'hold') {
         emit({ kind: 'guardHold', planId: plan.id, crowd: plan.guard.crowd, threshold: plan.guard.threshold, waitSeconds: plan.guard.waitSeconds, reasons: plan.guard.reasons.map((r) => r.detail) });
         throw new GuardHoldError(plan.guard);
       }
       st.submitter = await deps.relayer.submitter();
+      const ri = routeInfo();
+      emit({ kind: 'routeNotice', oblivious: ri.oblivious, message: ri.notice });
       st.ctx = { w: deps.w, h, rng, vault: vault!, sk: keys!.sk, nk: nk!, self: keys!.self, mode, params: params!, pool: deps.pool.config, deployment: deps.pool.deployment, submitter: st.submitter };
       st.vp = planVjs(ownNotes(), st.payee, params!, plan.id);
       st.next = await startAttempt(st.ctx, st.vp, st.submitter, plan.id);
@@ -342,7 +391,9 @@ export function createStyxWallet(deps: StyxWalletDeps) {
           await vault!.update(`attempt:${vp.id}:${at.i}`, { data: { landedAt: String(now()) } });
           prepared.delete(pp.plan.id);
           emit({ kind: 'confirmed', planId: pp.plan.id, slot });
-          return { planId: pp.plan.id, attempts: attempt + 1, slot, nf1: at.statement.nf1, cm: [at.statement.cm1, at.statement.cm2] };
+          const out: SendResult = { planId: pp.plan.id, attempts: attempt + 1, slot, nf1: at.statement.nf1, cm: [at.statement.cm1, at.statement.cm2] };
+          if (st.payee.kind === 'claim') out.claimLink = encodeClaimLink(claimLinkOf(st.payee, at));
+          return out;
         }
         emit({ kind: 'failed', planId: pp.plan.id, reason: residualR4, retryable: attempt < MAX_AUTO_RETRIES });
       }
@@ -350,10 +401,61 @@ export function createStyxWallet(deps: StyxWalletDeps) {
       throw new PlanError('ask-user', 'two automatic retries failed: ask the user');
     },
     residualR4,
+    /**
+     * Claim an address-bound note from its link (SD 4.5): the payee proves the claim branch (PK = its key, before
+     * t_exp) into a Styx note of its own, signs the statement digest with that key, and hands it to our relayer.
+     * The key and the claim time are public on chain; the amount stays hidden.
+     */
+    async claim(linkText: string, signer: ClaimSigner, o: { waitLandingMs?: number } = {}): Promise<SendResult> {
+      const v = need(vault, 'claim');
+      const p = need(params, 'params');
+      const link = decodeClaimLink(linkText);
+      if (new PublicKey(signer.publicKey).toBase58() !== new PublicKey(link.pkB).toBase58()) throw new PlanError('claim-key', 'this link is bound to another key');
+      const cmHex = toHex(link.cm);
+      const ev = replica.events.find((e) => e.kind === 'vjs' && (toHex(e.log.cm1) === cmHex || toHex(e.log.cm2) === cmHex));
+      if (!ev || ev.kind !== 'vjs') throw new PlanError('claim-unlanded', 'the claim note has not landed yet: sync first');
+      const idx = toHex(ev.log.cm1) === cmHex ? ev.log.idx1 : ev.log.idx2;
+      const note = claimNoteFromLink(link, { idx, g: BigInt(ev.log.outTree), era: p.era, landedAt: ev.meta.unixTs });
+      if (v.backupState().blockNewNotes) throw new PlanError('backup', 'back up the wallet before adding new notes');
+      const submitter = await deps.relayer.submitter();
+      const ri = routeInfo();
+      emit({ kind: 'routeNotice', oblivious: ri.oblivious, message: ri.notice });
+      const ctx: BuilderContext = { w: deps.w, h, rng, vault: v, sk: keys!.sk, nk: nk!, self: keys!.self, mode, params: p, pool: deps.pool.config, deployment: deps.pool.deployment, submitter };
+      const id = `claim:${toHex(randomBytes(rng, 8))}`;
+      const vp = planVjs([note], { kind: 'merge' }, p, id);
+      const run = await startAttempt(ctx, vp, submitter, id);
+      const proof = await run.proof;
+      const sig = await signer.signMessage(deps.w.vjs_digest(proof, run.pub, deps.pool.deployment, submitter, PROFILE_V48));
+      emit({ kind: 'signatureGiven', what: 'claim', address: signer.publicKey });
+      await writeHandoff(ctx, vp, run.at);
+      const nf1 = toHex(run.at.statement.nf1);
+      const landed = new Promise<bigint>((ok) => landings.set(nf1, ok));
+      await deps.relayer.submit(encodeSubmission({ mode: 'immediate', kind: 'real', statement: run.pub, proof, records: run.at.records, recipient: run.at.recipient, claimSig: sig }));
+      emit({ kind: 'transactionSent', planId: id, attempt: 1 });
+      const slot = await Promise.race([landed, new Promise<null>((r) => setTimeout(() => r(null), o.waitLandingMs ?? 120_000))]);
+      landings.delete(nf1);
+      if (slot === null) { emit({ kind: 'failed', planId: id, reason: residualR4, retryable: true }); throw new PlanError('ask-user', 'the claim did not land: ask the user'); }
+      emit({ kind: 'confirmed', planId: id, slot });
+      return { planId: id, attempts: 1, slot, nf1: run.at.statement.nf1, cm: [run.at.statement.cm1, run.at.statement.cm2] };
+    },
   };
+
+  function claimLinkOf(pc: Extract<Payee, { kind: 'claim' }>, at: Attempt): ClaimLink {
+    return { v: pc.amount, psi: pc.psi, r: pc.r, oRef: h.owner(nk!, 0n, pc.betaRef), tExp: pc.tExp, pkB: pc.pkB, cm: at.statement.cm1, rho: at.statement.nf1 };
+  }
 
   function payeeOf(to: PaymentPlan['to'], amount: bigint): Payee {
     if (to.kind === 'address') return { kind: 'exit', recipient: new PublicKey(to.address).toBytes(), amount };
+    if (to.kind === 'claim') {
+      const cp = replica.latestCheckpoint();
+      const p = need(params, 'params');
+      if (!cp) throw new PlanError('no-checkpoint', 'no checkpoint yet: sync first');
+      // t_exp after the claim maturity (the creation's t_hi plus the epochs that checkpoint the note); keep it short (D-V13)
+      const tExp = cp.slot + BigInt(p.windowSlots) + BigInt(to.expiresInSlots ?? CLAIM_DEFAULT_SLOTS);
+      const s1 = freshNoteSecrets(rng);
+      const s2 = freshNoteSecrets(rng);
+      return { kind: 'claim', pkB: new PublicKey(to.pkB).toBytes(), tExp, betaRef: s1.beta, psi: s2.psi, r: s2.r, amount };
+    }
     const request = decodeRequest(to.text);
     if (request.amount !== 0n && request.amount !== amount) throw new PlanError('amount', 'the request names another amount');
     return { kind: 'request', request, requestId: toHex(request.S.subarray(0, 16)), amount };

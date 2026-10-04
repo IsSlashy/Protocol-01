@@ -1,0 +1,92 @@
+/**
+ * The wallet's route to our relayer (founder decision 2026-10-04 points 9 and
+ * 10): through a configurable third-party Oblivious HTTP relay when one is set
+ * (the relay sees the IP, not the content; our gateway sees the content, not
+ * the IP), plainly otherwise, and then the wallet says so before it sends.
+ * Which OHTTP relay provider to use, its terms and its cost are an open
+ * founder item: this code is provider-agnostic. Chain reads (the mirror
+ * windows, Helius) are not on this route.
+ */
+import type { RelayerClient } from '../wallet/types.js';
+import { SUBMISSION_BYTES } from '../relayer/submission.js';
+import { decodeKeyConfig, encapsulateRequest, keyConfigPin, MEDIA_REQ, type FixedForTest } from '../ohttp/index.js';
+import { decodeResponse, encodeRequest } from '../ohttp/bhttp.js';
+import { httpRelayer, MIGRATE_PATH, RELAY_PATH, type FetchLike } from './http.js';
+
+export const ROUTE_NOTICE_PLAIN =
+  'No private route is set: our relayer sees your IP address when it relays this payment. It keeps no record that joins your IP address to the payment.';
+export const ROUTE_NOTICE_OHTTP =
+  'Private route on: our relayer does not see your IP address. The relay in between sees your IP address but not the payment. Helius still sees your IP address when the app reads the chain.';
+
+const ONION_V3 = /^[a-z2-7]{56}\.onion$/;
+
+/** An endpoint of the relayer list: https anywhere, http only for a v3 .onion service or this machine. */
+export function relayerEndpointOk(url: string): boolean {
+  let u: URL;
+  try { u = new URL(url); } catch { return false; }
+  if (u.username || u.password || u.search || u.hash) return false;
+  const host = u.hostname.toLowerCase();
+  if (host.endsWith('.onion')) return ONION_V3.test(host) && (u.protocol === 'http:' || u.protocol === 'https:');
+  if (u.protocol === 'https:') return true;
+  return u.protocol === 'http:' && (host === 'localhost' || host === '127.0.0.1');
+}
+
+/** Comma-separated endpoint list; refuses the whole list on one bad entry. */
+export function parseRelayerEndpoints(csv: string): string[] {
+  const list = csv.split(',').map((s) => s.trim().replace(/\/$/, '')).filter(Boolean);
+  for (const e of list) if (!relayerEndpointOk(e)) throw new Error(`relayer endpoint refused: ${e}`);
+  return list;
+}
+
+export interface OhttpRoute {
+  /** the third-party OHTTP relay resource URL (it forwards to our gateway) */
+  relayUrl: string;
+  /** our gateway's key config (bytes of one config, application/ohttp-keys entry) */
+  keyConfig: Uint8Array;
+  /** SHA-256 of keyConfig, pinned in the client build; a mismatch refuses the route */
+  pin: string;
+  /** authority of the inner request (our relayer's host) */
+  authority: string;
+}
+
+export type RoutedRelayer = RelayerClient & { route: { oblivious: boolean; notice: string } };
+
+/** The relayer over OHTTP: every request (the key read and each submission) is encapsulated. */
+export function ohttpRelayer(r: OhttpRoute, fetchFn: FetchLike, fixed?: FixedForTest): RoutedRelayer {
+  if (keyConfigPin(r.keyConfig) !== r.pin.toLowerCase()) throw new Error('OHTTP key config does not match the pinned key');
+  if (!relayerEndpointOk(r.relayUrl)) throw new Error('OHTTP relay URL refused');
+  const cfg = decodeKeyConfig(r.keyConfig);
+  let submitter: Uint8Array | null = null;
+  async function call(method: 'GET' | 'POST', body: Uint8Array, path = RELAY_PATH): Promise<Uint8Array> {
+    const inner = encodeRequest({ method, scheme: 'https', authority: r.authority, path, headers: method === 'POST' ? [['content-type', 'application/octet-stream']] : [], body });
+    const { encRequest, openResponse } = await encapsulateRequest(cfg, inner, fixed);
+    const res = await fetchFn(r.relayUrl, { method: 'POST', body: encRequest, headers: { 'content-type': MEDIA_REQ } });
+    if (!res.ok) throw new Error(`OHTTP relay: HTTP ${res.status}`);
+    const out = decodeResponse(await openResponse(new Uint8Array(await res.arrayBuffer())));
+    if (out.status !== 200) throw new Error(`relayer over OHTTP: HTTP ${out.status}`);
+    return out.body;
+  }
+  return {
+    route: { oblivious: true, notice: ROUTE_NOTICE_OHTTP },
+    async submitter() {
+      if (!submitter) submitter = await call('GET', new Uint8Array(0));
+      if (submitter.length !== 32) throw new Error('relayer key: 32 bytes');
+      return submitter;
+    },
+    async submit(body) {
+      if (body.length !== SUBMISSION_BYTES) throw new Error('submission size');
+      return call('POST', body);
+    },
+    async migrate(body) {
+      return call('POST', body, MIGRATE_PATH);
+    },
+  };
+}
+
+/** The route the wallet uses: OHTTP when configured, else plain with its notice (never silent). */
+export function relayerRoute(o: { endpoints: string[]; ohttp?: OhttpRoute | null }, fetchFn: FetchLike): RoutedRelayer {
+  if (o.ohttp) return ohttpRelayer(o.ohttp, fetchFn);
+  const base = o.endpoints[0];
+  if (!base || !relayerEndpointOk(base)) throw new Error('no usable relayer endpoint');
+  return { ...httpRelayer(base, fetchFn), route: { oblivious: false, notice: ROUTE_NOTICE_PLAIN } };
+}
