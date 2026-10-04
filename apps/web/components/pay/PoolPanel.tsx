@@ -179,6 +179,7 @@ export default function PoolPanel({
   signMessage: signMessageProp,
   token,
   onBusyChange,
+  tools = false,
 }: {
   token: PoolToken;
   meta: string;
@@ -201,6 +202,12 @@ export default function PoolPanel({
    * died and starting a second one, which would lock a second proof buffer.
    */
   onBusyChange?: (busy: boolean) => void;
+  /**
+   * v2 switch on (founder 2026-10-04 point 21): only the old-note tools (recover a failed attempt, check every
+   * note, restore by recovery code, withdrawn payouts waiting to be moved), one short line each, for /app's
+   * Advanced section. Off, the classic panel, unchanged.
+   */
+  tools?: boolean;
 }) {
   /* Every sentence in this panel used to be English written into the JSX,
      on a site that serves French by country. They are `pay.pool.*` now; see
@@ -1693,6 +1700,261 @@ export default function PoolPanel({
       ? t("pay.pool.pausedWithdrawal")
       : null;
 
+  // The old-note tools, written once: the classic panel shows them in its columns, and with the v2 switch on
+  // (founder 2026-10-04 point 21) /app shows only them, inside its Advanced section (`tools`).
+  const recoverTools = (
+    <>
+      <div className="flex items-center justify-between gap-3 text-xs">
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+          {/* An arrow, never `onClick={handleRecover}`: the event would
+              arrive as `everyNote` (`PoolPanel.test.tsx`, "the default
+              click asks for no deep check; …"). */}
+          <button
+            onClick={() => void handleRecover(false)}
+            disabled={recovering || shielding || !!busyNote}
+            className="text-p01-text-muted underline-offset-2 hover:text-p01-cyan hover:underline disabled:opacity-50"
+          >
+            {recovering
+              ? t("pay.pool.recoverChecking")
+              : t("pay.pool.recoverButton")}
+          </button>
+          <button
+            onClick={() => void handleRecover(true)}
+            disabled={recovering || shielding || !!busyNote}
+            className="text-p01-text-dim underline-offset-2 hover:text-p01-cyan hover:underline disabled:opacity-50"
+          >
+            {t("pay.pool.recoverEveryNote")}
+          </button>
+        </div>
+        {recovered ? (
+          <span className="text-p01-cyan">{recovered}</span>
+        ) : shielding || busyNote ? (
+          <span className="text-p01-text-dim">{t("pay.pool.pausedMove")}</span>
+        ) : null}
+      </div>
+      {recovering && step && (
+        <p className="text-center text-xs text-p01-text-dim">{step}</p>
+      )}
+      {/* "Restore the note": the recovery code an issued note's card hands
+          over (`IssuedNoteOnlyCopy`), typed back in. The issuer replays the
+          reply it kept for that code, and only this wallet's pool seed opens
+          it. Nothing is paid. */}
+      <form
+        className="space-y-1 text-xs"
+        onSubmit={(e) => {
+          e.preventDefault();
+          void handleRestore();
+        }}
+      >
+        <label htmlFor="p01-recovery-code" className="block text-p01-text-muted">
+          {t("pay.pool.recoveryCodeLabel")}
+        </label>
+        <div className="flex gap-2">
+          <input
+            id="p01-recovery-code"
+            value={restoreCode}
+            onChange={(e) => setRestoreCode(e.target.value)}
+            autoComplete="off"
+            spellCheck={false}
+            className="min-w-0 flex-1 rounded border border-p01-border bg-transparent px-2 py-1 font-mono text-xs text-p01-text"
+          />
+          <button
+            type="submit"
+            disabled={restoring || shielding || !!busyNote}
+            className="btn-secondary px-3 py-1 text-xs disabled:cursor-not-allowed disabled:opacity-50"
+          >
+            {t("pay.pool.restoreButton")}
+          </button>
+        </div>
+        {restoreOutcome ? (
+          restoreOutcome.ok ? (
+            <p className="flex items-center gap-2 text-p01-cyan">
+              {t("pay.pool.restoredNote")} <NoteTag tag={restoreOutcome.tag} />
+            </p>
+          ) : (
+            <p className="text-p01-red">{restoreOutcome.message}</p>
+          )
+        ) : null}
+        {restoring && step && <p className="text-p01-text-dim">{step}</p>}
+      </form>
+    </>
+  );
+  const payoutTools = (
+    <>
+      {/* Payout addresses.
+          Deliberately its own section rather than a line on the withdrawal
+          receipt: the funds sit here until the user moves them, and a balance
+          the user cannot see is a balance they have lost. Two independent
+          ways to find these addresses are unioned in `refreshPayouts`, the
+          local record and re-derivation from the note list, so neither a
+          cleared browser nor a pruning RPC hides one. */}
+      <div>
+        <div className="mb-2 flex items-center justify-between gap-3">
+          <p className="font-display text-sm text-p01-text">
+            {t("pay.pool.withdrawnWaiting")}
+          </p>
+          {/* Arrows, never `onClick={handleShowPayouts}`: the click event
+              would arrive as `everyNote` and be truthy, which is the trap
+              the RECOVER-1 buttons carry the same note about. */}
+          <button
+            onClick={() => void handleShowPayouts(false)}
+            disabled={!!sweeping || !!busyNote}
+            title={
+              sweeping
+                ? t("pay.pool.pausedSweep")
+                : busyNote
+                  ? t("pay.pool.pausedWithdrawal")
+                  : undefined
+            }
+            className="inline-flex items-center gap-1.5 text-xs text-p01-text-muted hover:text-p01-cyan disabled:opacity-50"
+          >
+            <RefreshCw className="h-3.5 w-3.5" />
+            {t("pay.pool.checkPayouts")}
+          </button>
+        </div>
+        {tools ? (
+          <p className="mb-2 text-xs text-p01-text-dim">
+            {t("v2.advanced.payouts")}{" "}
+            <button
+              onClick={() => void handleShowPayouts(true)}
+              disabled={!!sweeping || !!busyNote}
+              className="text-p01-text-dim underline underline-offset-2 hover:text-p01-cyan disabled:opacity-50"
+            >
+              {t("pay.pool.checkPayoutsEveryNote")}
+            </button>
+          </p>
+        ) : (
+          <>
+          <p className="mb-2 text-xs text-p01-text-muted">
+            {t("pay.pool.payoutLede")}
+          </p>
+          <p className="mb-2 text-xs text-p01-text-dim">
+            {t("pay.pool.payoutScope")}{" "}
+            {/* [sweep 1, records 25 + 31] The deep check, labelled with what
+                it sends, exactly as RECOVER-1's "Check every note" is. It is
+                the only path that re-derives the payout address of a note
+                still sitting in the pool. */}
+            <button
+              onClick={() => void handleShowPayouts(true)}
+              disabled={!!sweeping || !!busyNote}
+              className="text-p01-text-dim underline underline-offset-2 hover:text-p01-cyan disabled:opacity-50"
+            >
+              {t("pay.pool.checkPayoutsEveryNote")}
+            </button>
+          </p>
+          </>
+        )}
+
+        {payouts.length === 0 ? (
+          <p className="text-xs text-p01-text-dim">
+            {t(tools ? "v2.advanced.payoutsEmpty" : "pay.pool.payoutEmpty")}
+          </p>
+        ) : (
+          <>
+            {sweepReason && <p className="mb-2 text-xs text-p01-text-dim">{sweepReason}</p>}
+            {/* There was a "My wallet" button here that prefilled the
+                connected address in one click. It is gone on purpose.
+
+                The withdrawal's recipient is a cleartext 32-byte instruction
+                argument, so a stranger reads this payout address straight out
+                of the spend and then reads its next transaction. Sweeping
+                home is therefore the single action that undoes the whole
+                payout-address mechanism, in three RPC calls, on the same
+                transaction the rest of this effort is trying to detach from
+                the user. Offering it as the one-click option made the worst
+                destination the easiest one — that is not a default, it is a
+                recommendation.
+
+                It is still allowed: typing the address works, and `handleSweep`
+                asks for one explicit confirmation first. What is removed is
+                doing it by momentum. */}
+            <div className="mb-2">
+              <input
+                value={sweepTo}
+                onChange={(e) => {
+                  setSweepTo(e.target.value);
+                  // Editing the field withdraws the confirmation. Otherwise a
+                  // user could confirm sending home, change their mind, type a
+                  // different address, and the next press would still be armed.
+                  setSweepHomeArmed(null);
+                }}
+                placeholder={t("pay.pool.sweepPlaceholder")}
+                spellCheck={false}
+                className="w-full rounded-lg border border-p01-border bg-p01-void px-3 py-2 font-mono text-xs text-p01-text placeholder:text-p01-text-dim"
+              />
+            </div>
+            <ul className="space-y-2">
+              {payouts.map((p) => (
+                <li
+                  key={p.address}
+                  className="card flex items-center justify-between gap-3 p-3"
+                >
+                  <div className="min-w-0">
+                    <p className="font-mono text-sm text-p01-text">
+                      {Number((p.lamports / 1e9).toFixed(6))} SOL
+                    </p>
+                    <p className="text-xs text-p01-text-muted">{t("pay.pool.payoutRowWaiting")}</p>
+                    {/* By its tag only: the address is the withdrawal's
+                        recipient in the clear, so it waits behind the reveal
+                        under the list (PoolPanel.test.tsx, "keeps each payout
+                        address off the rows until asked"). */}
+                    <p className="flex min-w-0 items-center gap-2 truncate font-mono text-xs text-p01-text-dim">
+                      <NoteTag tag={p.tag} />
+                    </p>
+                  </div>
+                  <button
+                    onClick={() => handleSweep(p)}
+                    disabled={!!sweeping || !!busyNote || shielding}
+                    title={sweepReason ?? undefined}
+                    className="btn-secondary inline-flex items-center gap-2 px-4 py-2 text-xs disabled:opacity-50"
+                  >
+                    {sweeping === p.address ? (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    ) : (
+                      <Download className="h-3.5 w-3.5" />
+                    )}
+                    {t("pay.pool.sweepButton")}
+                  </button>
+                </li>
+              ))}
+            </ul>
+          </>
+        )}
+        {swept && <p className="mt-2 text-xs text-p01-cyan">{swept.text}</p>}
+        {/* The payout addresses and the last sweep's transaction, one click
+            away. Keyed on what it lists, so a new list or a new sweep starts
+            closed. */}
+        {(payouts.length > 0 || swept) && (
+          <ChainIdsReveal
+            key={[...payouts.map((p) => p.address), swept?.txSig ?? ""].join(",")}
+            className="mt-2"
+          >
+            <ul className="space-y-1 font-mono text-xs text-p01-text-dim">
+              {payouts.map((p) => (
+                <li key={p.address} className="flex min-w-0 items-center gap-2">
+                  <NoteTag tag={p.tag} />
+                  <span className="truncate">{truncate(p.address, 6, 6)}</span>
+                </li>
+              ))}
+              {swept && <li>{t("pay.pool.idSweep")} {truncate(swept.txSig, 8, 6)}</li>}
+            </ul>
+          </ChainIdsReveal>
+        )}
+        {sweepError && <p className="mt-2 text-xs text-p01-red">{sweepError}</p>}
+      </div>
+    </>
+  );
+
+  if (tools) {
+    return (
+      <div className="space-y-4" data-tools="old-notes">
+        {recoverTools}
+        {error && <p className="text-sm text-p01-red">{error}</p>}
+        {payoutTools}
+      </div>
+    );
+  }
+
   return (
     // Two columns from lg so the action never sinks below the fold on a 1080p
     // screen: the doing on the left, in the wider track, and the context on
@@ -2335,79 +2597,7 @@ export default function PoolPanel({
           </div>
         )}
 
-        <div className="flex items-center justify-between gap-3 text-xs">
-          <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
-            {/* An arrow, never `onClick={handleRecover}`: the event would
-                arrive as `everyNote` (`PoolPanel.test.tsx`, "the default
-                click asks for no deep check; …"). */}
-            <button
-              onClick={() => void handleRecover(false)}
-              disabled={recovering || shielding || !!busyNote}
-              className="text-p01-text-muted underline-offset-2 hover:text-p01-cyan hover:underline disabled:opacity-50"
-            >
-              {recovering
-                ? t("pay.pool.recoverChecking")
-                : t("pay.pool.recoverButton")}
-            </button>
-            <button
-              onClick={() => void handleRecover(true)}
-              disabled={recovering || shielding || !!busyNote}
-              className="text-p01-text-dim underline-offset-2 hover:text-p01-cyan hover:underline disabled:opacity-50"
-            >
-              {t("pay.pool.recoverEveryNote")}
-            </button>
-          </div>
-          {recovered ? (
-            <span className="text-p01-cyan">{recovered}</span>
-          ) : shielding || busyNote ? (
-            <span className="text-p01-text-dim">{t("pay.pool.pausedMove")}</span>
-          ) : null}
-        </div>
-        {recovering && step && (
-          <p className="text-center text-xs text-p01-text-dim">{step}</p>
-        )}
-        {/* "Restore the note": the recovery code an issued note's card hands
-            over (`IssuedNoteOnlyCopy`), typed back in. The issuer replays the
-            reply it kept for that code, and only this wallet's pool seed opens
-            it. Nothing is paid. */}
-        <form
-          className="space-y-1 text-xs"
-          onSubmit={(e) => {
-            e.preventDefault();
-            void handleRestore();
-          }}
-        >
-          <label htmlFor="p01-recovery-code" className="block text-p01-text-muted">
-            {t("pay.pool.recoveryCodeLabel")}
-          </label>
-          <div className="flex gap-2">
-            <input
-              id="p01-recovery-code"
-              value={restoreCode}
-              onChange={(e) => setRestoreCode(e.target.value)}
-              autoComplete="off"
-              spellCheck={false}
-              className="min-w-0 flex-1 rounded border border-p01-border bg-transparent px-2 py-1 font-mono text-xs text-p01-text"
-            />
-            <button
-              type="submit"
-              disabled={restoring || shielding || !!busyNote}
-              className="btn-secondary px-3 py-1 text-xs disabled:cursor-not-allowed disabled:opacity-50"
-            >
-              {t("pay.pool.restoreButton")}
-            </button>
-          </div>
-          {restoreOutcome ? (
-            restoreOutcome.ok ? (
-              <p className="flex items-center gap-2 text-p01-cyan">
-                {t("pay.pool.restoredNote")} <NoteTag tag={restoreOutcome.tag} />
-              </p>
-            ) : (
-              <p className="text-p01-red">{restoreOutcome.message}</p>
-            )
-          ) : null}
-          {restoring && step && <p className="text-p01-text-dim">{step}</p>}
-        </form>
+        {recoverTools}
       </div>
 
       {/* ── Context column: what you hold and what it reveals ─────────────── */}
@@ -2710,152 +2900,7 @@ export default function PoolPanel({
           </div>
         )}
 
-        {/* Payout addresses.
-            Deliberately its own section rather than a line on the withdrawal
-            receipt: the funds sit here until the user moves them, and a balance
-            the user cannot see is a balance they have lost. Two independent
-            ways to find these addresses are unioned in `refreshPayouts`, the
-            local record and re-derivation from the note list, so neither a
-            cleared browser nor a pruning RPC hides one. */}
-        <div>
-          <div className="mb-2 flex items-center justify-between gap-3">
-            <p className="font-display text-sm text-p01-text">
-              {t("pay.pool.withdrawnWaiting")}
-            </p>
-            {/* Arrows, never `onClick={handleShowPayouts}`: the click event
-                would arrive as `everyNote` and be truthy, which is the trap
-                the RECOVER-1 buttons carry the same note about. */}
-            <button
-              onClick={() => void handleShowPayouts(false)}
-              disabled={!!sweeping || !!busyNote}
-              title={
-                sweeping
-                  ? t("pay.pool.pausedSweep")
-                  : busyNote
-                    ? t("pay.pool.pausedWithdrawal")
-                    : undefined
-              }
-              className="inline-flex items-center gap-1.5 text-xs text-p01-text-muted hover:text-p01-cyan disabled:opacity-50"
-            >
-              <RefreshCw className="h-3.5 w-3.5" />
-              {t("pay.pool.checkPayouts")}
-            </button>
-          </div>
-          <p className="mb-2 text-xs text-p01-text-muted">
-            {t("pay.pool.payoutLede")}
-          </p>
-          <p className="mb-2 text-xs text-p01-text-dim">
-            {t("pay.pool.payoutScope")}{" "}
-            {/* [sweep 1, records 25 + 31] The deep check, labelled with what
-                it sends, exactly as RECOVER-1's "Check every note" is. It is
-                the only path that re-derives the payout address of a note
-                still sitting in the pool. */}
-            <button
-              onClick={() => void handleShowPayouts(true)}
-              disabled={!!sweeping || !!busyNote}
-              className="text-p01-text-dim underline underline-offset-2 hover:text-p01-cyan disabled:opacity-50"
-            >
-              {t("pay.pool.checkPayoutsEveryNote")}
-            </button>
-          </p>
-
-          {payouts.length === 0 ? (
-            <p className="text-xs text-p01-text-dim">
-              {t("pay.pool.payoutEmpty")}
-            </p>
-          ) : (
-            <>
-              {sweepReason && <p className="mb-2 text-xs text-p01-text-dim">{sweepReason}</p>}
-              {/* There was a "My wallet" button here that prefilled the
-                  connected address in one click. It is gone on purpose.
-
-                  The withdrawal's recipient is a cleartext 32-byte instruction
-                  argument, so a stranger reads this payout address straight out
-                  of the spend and then reads its next transaction. Sweeping
-                  home is therefore the single action that undoes the whole
-                  payout-address mechanism, in three RPC calls, on the same
-                  transaction the rest of this effort is trying to detach from
-                  the user. Offering it as the one-click option made the worst
-                  destination the easiest one — that is not a default, it is a
-                  recommendation.
-
-                  It is still allowed: typing the address works, and `handleSweep`
-                  asks for one explicit confirmation first. What is removed is
-                  doing it by momentum. */}
-              <div className="mb-2">
-                <input
-                  value={sweepTo}
-                  onChange={(e) => {
-                    setSweepTo(e.target.value);
-                    // Editing the field withdraws the confirmation. Otherwise a
-                    // user could confirm sending home, change their mind, type a
-                    // different address, and the next press would still be armed.
-                    setSweepHomeArmed(null);
-                  }}
-                  placeholder={t("pay.pool.sweepPlaceholder")}
-                  spellCheck={false}
-                  className="w-full rounded-lg border border-p01-border bg-p01-void px-3 py-2 font-mono text-xs text-p01-text placeholder:text-p01-text-dim"
-                />
-              </div>
-              <ul className="space-y-2">
-                {payouts.map((p) => (
-                  <li
-                    key={p.address}
-                    className="card flex items-center justify-between gap-3 p-3"
-                  >
-                    <div className="min-w-0">
-                      <p className="font-mono text-sm text-p01-text">
-                        {Number((p.lamports / 1e9).toFixed(6))} SOL
-                      </p>
-                      <p className="text-xs text-p01-text-muted">{t("pay.pool.payoutRowWaiting")}</p>
-                      {/* By its tag only: the address is the withdrawal's
-                          recipient in the clear, so it waits behind the reveal
-                          under the list (PoolPanel.test.tsx, "keeps each payout
-                          address off the rows until asked"). */}
-                      <p className="flex min-w-0 items-center gap-2 truncate font-mono text-xs text-p01-text-dim">
-                        <NoteTag tag={p.tag} />
-                      </p>
-                    </div>
-                    <button
-                      onClick={() => handleSweep(p)}
-                      disabled={!!sweeping || !!busyNote || shielding}
-                      title={sweepReason ?? undefined}
-                      className="btn-secondary inline-flex items-center gap-2 px-4 py-2 text-xs disabled:opacity-50"
-                    >
-                      {sweeping === p.address ? (
-                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                      ) : (
-                        <Download className="h-3.5 w-3.5" />
-                      )}
-                      {t("pay.pool.sweepButton")}
-                    </button>
-                  </li>
-                ))}
-              </ul>
-            </>
-          )}
-          {swept && <p className="mt-2 text-xs text-p01-cyan">{swept.text}</p>}
-          {/* The payout addresses and the last sweep's transaction, one click
-              away. Keyed on what it lists, so a new list or a new sweep starts
-              closed. */}
-          {(payouts.length > 0 || swept) && (
-            <ChainIdsReveal
-              key={[...payouts.map((p) => p.address), swept?.txSig ?? ""].join(",")}
-              className="mt-2"
-            >
-              <ul className="space-y-1 font-mono text-xs text-p01-text-dim">
-                {payouts.map((p) => (
-                  <li key={p.address} className="flex min-w-0 items-center gap-2">
-                    <NoteTag tag={p.tag} />
-                    <span className="truncate">{truncate(p.address, 6, 6)}</span>
-                  </li>
-                ))}
-                {swept && <li>{t("pay.pool.idSweep")} {truncate(swept.txSig, 8, 6)}</li>}
-              </ul>
-            </ChainIdsReveal>
-          )}
-          {sweepError && <p className="mt-2 text-xs text-p01-red">{sweepError}</p>}
-        </div>
+        {payoutTools}
       </div>
     </div>
   );

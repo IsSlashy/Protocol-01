@@ -1,0 +1,136 @@
+import { splitIntoDoors } from "./amount";
+import type { DepositSigner, Payee, StyxWalletView } from "./core";
+
+/**
+ * The scheduled send of /app with the v2 switch on (founder 2026-10-04 point 21): when the private balance does not
+ * cover a payment, the send deposits the missing doors from the connected wallet, then leaves by itself as soon as the
+ * wallet guard allows (maturity and crowd). It is built only from the core's names in wp9core-api.md: planDeposit,
+ * deposit, planPayment and its guard verdict (waitSeconds), prepare, send, on. The guard is never bypassed: a 'hold'
+ * verdict waits, a 'discreet' one sends in discreet mode, and only 'send' or 'discreet' ever reaches wallet.send.
+ *
+ * It runs while the page is open. Surviving a reload (the deposit done, the send still waiting) is the integration's
+ * part: it can resume a schedule by calling scheduleSend with no pieces left to deposit.
+ */
+
+/** The smallest door (0.005 SOL): what a deposit is rounded up to. */
+export const DOOR_STEP = 5_000_000n;
+/** How often a waiting send asks the guard again when no event of the core wakes it first. */
+const RECHECK_MS = 30_000;
+
+export type ScheduleState =
+  | { phase: "depositing"; n: number; count: number }
+  | { phase: "waiting"; waitSeconds: number | null }
+  | { phase: "leaving" }
+  | { phase: "sent"; slot: bigint }
+  | { phase: "cancelled"; deposited: boolean }
+  | { phase: "failed"; error: unknown; deposited: boolean };
+
+/**
+ * What must be deposited before a payment can leave: the amount and its fee, less what is ready and what is still
+ * maturing, rounded up to the smallest door. 0 when what is maturing already covers it.
+ */
+export function missingFor(o: { amount: bigint; fee: bigint; ready: bigint; maturing: bigint }): bigint {
+  const short = o.amount + o.fee - o.ready - o.maturing;
+  if (short <= 0n) return 0n;
+  return ((short + DOOR_STEP - 1n) / DOOR_STEP) * DOOR_STEP;
+}
+
+/** The doors a deposit of `target` is made of: the core's planDeposit when it has one, the pool's doors otherwise. */
+export function depositPieces(wallet: StyxWalletView, target: bigint): bigint[] | null {
+  if (target <= 0n) return [];
+  if (wallet.planDeposit) return wallet.planDeposit({ targetLamports: target }).pieces;
+  return splitIntoDoors(target, wallet.poolParams().doors);
+}
+
+const WAITING_CODES = new Set(["insufficient", "hold"]);
+
+/** The longest maturity left on the balance, in seconds, or null when nothing is maturing. */
+function maturityWait(wallet: StyxWalletView): number | null {
+  try {
+    const left = wallet.balance().v2.maturing.map((n) => n.secondsLeft);
+    return left.length ? Math.max(...left) : null;
+  } catch {
+    return null;
+  }
+}
+
+export interface Scheduled {
+  /** Stops the send if it has not started to leave; what was deposited stays in the private balance. */
+  cancel(): void;
+  done: Promise<void>;
+}
+
+export function scheduleSend(o: {
+  wallet: StyxWalletView;
+  signer: DepositSigner;
+  to: Payee;
+  amountLamports: bigint;
+  pieces: bigint[];
+  onState(state: ScheduleState): void;
+  recheckMs?: number;
+}): Scheduled {
+  const { wallet } = o;
+  let cancelled = false;
+  let leaving = false;
+  let deposited = false;
+  let wake: (() => void) | null = null;
+
+  /** Resolves on the next core event, after `ms`, or at a cancel, whichever comes first. */
+  function nap(ms: number) {
+    return new Promise<void>((resolve) => {
+      const timer = setTimeout(done, ms);
+      const off = wallet.on(() => done());
+      wake = done;
+      function done() {
+        clearTimeout(timer);
+        off();
+        wake = null;
+        resolve();
+      }
+    });
+  }
+
+  async function run() {
+    for (let i = 0; i < o.pieces.length; i++) {
+      if (cancelled) return o.onState({ phase: "cancelled", deposited });
+      o.onState({ phase: "depositing", n: i + 1, count: o.pieces.length });
+      await wallet.deposit(o.pieces[i], o.signer);
+      deposited = true;
+    }
+    for (;;) {
+      if (cancelled) return o.onState({ phase: "cancelled", deposited });
+      let plan;
+      try {
+        plan = wallet.planPayment({ to: o.to, amountLamports: o.amountLamports, source: "auto" });
+      } catch (e) {
+        const code = typeof e === "object" && e !== null && "code" in e ? String((e as { code: unknown }).code) : "";
+        if (!WAITING_CODES.has(code)) throw e;
+        const wait = maturityWait(wallet);
+        o.onState({ phase: "waiting", waitSeconds: wait });
+        await nap(Math.min(o.recheckMs ?? RECHECK_MS, (wait ?? Infinity) * 1000));
+        continue;
+      }
+      if (plan.route.route !== "v2") throw Object.assign(new Error("refused"), { code: plan.route.reason ?? "refused" });
+      if (plan.guard.verdict === "hold") {
+        o.onState({ phase: "waiting", waitSeconds: plan.guard.waitSeconds });
+        await nap(Math.min(o.recheckMs ?? RECHECK_MS, (plan.guard.waitSeconds ?? Infinity) * 1000));
+        continue;
+      }
+      leaving = true;
+      o.onState({ phase: "leaving" });
+      const prepared = await wallet.prepare(plan);
+      const result = await wallet.send(prepared, { mode: plan.guard.verdict === "discreet" ? "discreet" : "immediate" });
+      return o.onState({ phase: "sent", slot: result.slot });
+    }
+  }
+
+  const done = run().catch((error) => o.onState({ phase: "failed", error, deposited }));
+  return {
+    cancel() {
+      if (leaving) return;
+      cancelled = true;
+      wake?.();
+    },
+    done,
+  };
+}

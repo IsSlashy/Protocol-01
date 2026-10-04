@@ -1,0 +1,217 @@
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import type { Connection, PublicKey } from '@solana/web3.js';
+import en from '@/i18n/en';
+import fr from '@/i18n/fr';
+import AppV2 from '@/components/pay/v2/AppV2';
+import { SubscriptionsV2Context } from '@/components/pay/v2/SubscriptionsV2Pane';
+import { PayV2Context, type PayV2Value } from '@/lib/pay-v2/wire';
+import type { DepositSigner, GuardVerdict, PaymentPlan, StyxWalletView } from '@/lib/pay-v2/core';
+import { missingFor } from '@/lib/pay-v2/scheduled';
+
+/**
+ * /app with the v2 switch on (founder 2026-10-04 point 21): the private balance and three tabs, no Shield tab, the
+ * scheduled send when a deposit is needed, the old-note tools under one collapsed Advanced section.
+ */
+
+vi.mock('@/lib/privacy/shieldClient', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/lib/privacy/shieldClient')>();
+  return {
+    ...actual,
+    loadEncryptedNotes: async () => [],
+    knownSpentNoteKeys: async () => ({ keys: new Set<string>(), staleWorker: false, lostSession: false }),
+    resolveSpentNotes: async () => ({ spent: [] }),
+    scanPool: async () => ({ notes: [], shieldedBalance: 0, poolSizes: [], complete: true }),
+    scanPoolLocal: async () => ({ kind: 'poolScanLocal', notes: [], skipped: 0 }),
+    loadPayouts: async () => [],
+  };
+});
+vi.mock('@/lib/pay/handoffs', () => ({
+  HANDOFFS_CHANGED_EVENT: 'p01:handoffs-changed',
+  handoffKeys: async () => ({ keys: new Set<string>(), staleWorker: false, lostSession: false }),
+  recordHandoff: async () => undefined,
+  forgetHandoff: async () => undefined,
+}));
+vi.mock('@/components/pay/SubscriptionsPanel', () => ({ default: () => <div data-testid="older-subs">older subscriptions</div> }));
+
+const connection = {
+  rpcEndpoint: 'https://fake.test',
+  getBalance: async () => 0,
+  getAccountInfo: async () => null,
+  getMultipleAccountsInfo: async (keys: unknown[]) => keys.map(() => null),
+} as unknown as Connection;
+const OWNER = { toBase58: () => '7gWpzSZALYz3Um8G7yUxaT6Av2tvw1Cn6VAhSZSB6QmU', equals: () => false } as unknown as PublicKey;
+const ADDRESS = '7gWpzSZALYz3Um8G7yUxaT6Av2tvw1Cn6VAhSZSB6QmU';
+const SOL = 1_000_000_000n;
+const HOLD: GuardVerdict = { verdict: 'hold', crowd: 4, threshold: 20, reasons: [], waitSeconds: 600, youngNote: false };
+const SEND: GuardVerdict = { verdict: 'send', crowd: 31, threshold: 20, reasons: [], waitSeconds: null, youngNote: false };
+
+function fakeWallet(o: { ready?: bigint; maturing?: { v: bigint; secondsLeft: number }[]; guards?: GuardVerdict[]; address?: string } = {}) {
+  const listeners = new Set<(e: { kind: string }) => void>();
+  const guards = [...(o.guards ?? [SEND])];
+  const wallet = {
+    balance: vi.fn(() => ({
+      totalLamports: o.ready ?? 0n,
+      v1: { notes: [], lamports: 0n },
+      v2: { ready: o.ready ?? 0n, maturing: (o.maturing ?? []).map((m, i) => ({ id: `m${i}`, crowd: 3, ...m })), lamports: o.ready ?? 0n },
+      backup: { backedLamports: 0n, unbackedLamports: 0n, notInOnlineCopyLamports: 0n, lastBackupAt: null, warning: false, blockNewNotes: false },
+    })),
+    poolParams: vi.fn(() => ({ F: 5_000_000n, V_min: 2_250_000n, V_exit: 1_600_000n, C_note: 10n * SOL, doors: [5n * SOL, 2n * SOL, SOL, 500_000_000n, 200_000_000n, 100_000_000n, 50_000_000n, 20_000_000n, 10_000_000n, 5_000_000n] })),
+    planPayment: vi.fn((p: { to: PaymentPlan['to']; amountLamports: bigint }) => {
+      const guard = guards.length > 1 ? guards.shift()! : guards[0];
+      return { id: 'pay:1', route: { route: 'v2' }, amount: p.amountLamports, to: p.to, guard, fee: 5_000_000n, abandonLamports: 0n } as PaymentPlan;
+    }),
+    prepare: vi.fn(async (plan: PaymentPlan) => ({ plan, proofStartedAt: 1, cancel: vi.fn() })),
+    send: vi.fn(async () => ({ planId: 'pay:1', attempts: 1, slot: 777n })),
+    createRequest: vi.fn(async () => ({ id: 'r', text: 'x'.repeat(311) })),
+    deposit: vi.fn(async () => 'sig'),
+    on: vi.fn((l: (e: { kind: string }) => void) => {
+      listeners.add(l);
+      return () => listeners.delete(l);
+    }),
+    address: o.address ? () => o.address! : undefined,
+    emit(kind = 'noteReady') {
+      for (const l of [...listeners]) l({ kind });
+    },
+  };
+  return wallet as unknown as StyxWalletView & { emit(kind?: string): void; deposit: ReturnType<typeof vi.fn>; send: ReturnType<typeof vi.fn> };
+}
+
+const signer: DepositSigner = { address: ADDRESS, sendDeposit: vi.fn(async () => 'sig') };
+
+function renderApp(value: PayV2Value) {
+  return render(
+    <PayV2Context.Provider value={value}>
+      <AppV2 meta="meta-1" owner={OWNER} connection={connection} signOne={null} token="SOL" walletButton={<button>wallet</button>} />
+    </PayV2Context.Provider>,
+  );
+}
+
+afterEach(() => vi.clearAllMocks());
+
+const a = en.v2.app;
+
+describe('/app v2: the private balance and three tabs', () => {
+  it('shows the private balance and Send, Receive, Subscriptions, with no Shield or Top up tab', () => {
+    const { container } = renderApp({ wallet: fakeWallet({ ready: 2n * SOL, maturing: [{ v: SOL / 2n, secondsLeft: 240 }] }), depositSigner: signer });
+    expect(screen.getByTestId('v2-balance').textContent).toContain('2 SOL');
+    expect(screen.getByTestId('v2-balance').textContent).toContain(a.balanceMaturing.replace('{amount}', '0.5').replace('{wait}', '4 min'));
+    const tabs = [...container.querySelectorAll('.styx-app-tab')].map((b) => b.textContent);
+    expect(tabs).toEqual([a.tabSend, a.tabReceive, a.tabSubs]);
+    for (const gone of [en.pay.tabs.pool, en.v2.topup.amountLabel, en.v2.topup.button]) expect(container.textContent).not.toContain(gone);
+    expect(container.textContent).not.toMatch(/\bv[12]\b/i);
+  });
+
+  it('with no core wired, says the balance is not connected in one line', () => {
+    renderApp({ wallet: null, depositSigner: null });
+    expect(screen.getByTestId('v2-balance').textContent).toContain(a.balanceOff);
+  });
+
+  it('Receive: the payment request, and the Styx address when the core has one', () => {
+    renderApp({ wallet: fakeWallet({ address: 'styx1abc' }), depositSigner: null });
+    fireEvent.click(screen.getByRole('button', { name: a.tabReceive }));
+    expect(screen.getByText(en.v2.request.title)).toBeInTheDocument();
+    expect(screen.getByText('styx1abc')).toBeInTheDocument();
+  });
+
+  it('Subscriptions: the subscriptions already held until v2 subscriptions are wired, then their flow', () => {
+    const first = renderApp({ wallet: fakeWallet(), depositSigner: null });
+    fireEvent.click(screen.getByRole('button', { name: a.tabSubs }));
+    expect(screen.getByTestId('older-subs')).toBeInTheDocument();
+    first.unmount();
+    const Entry = ({ view }: { view: string }) => <div data-testid="subs-entry">{view}</div>;
+    render(
+      <SubscriptionsV2Context.Provider value={Entry}>
+        <PayV2Context.Provider value={{ wallet: fakeWallet(), depositSigner: null }}>
+          <AppV2 meta="m" owner={OWNER} connection={connection} signOne={null} token="SOL" walletButton={null} />
+        </PayV2Context.Provider>
+      </SubscriptionsV2Context.Provider>,
+    );
+    fireEvent.click(screen.getByRole('button', { name: a.tabSubs }));
+    expect(screen.getByTestId('subs-entry').textContent).toBe('subscribe');
+  });
+});
+
+describe('/app v2: the old-note tools, in one collapsed Advanced section', () => {
+  it('is closed and mounts nothing until opened; then the four tools, one line each, no long paragraph', async () => {
+    renderApp({ wallet: fakeWallet(), depositSigner: null });
+    const advanced = screen.getByTestId('v2-advanced') as HTMLDetailsElement;
+    expect(advanced.open).toBe(false);
+    expect(advanced.querySelector('[data-tools]')).toBeNull();
+    advanced.open = true;
+    fireEvent(advanced, new Event('toggle'));
+    const tools = await waitFor(() => advanced.querySelector('[data-tools]') as HTMLElement);
+    const p = en.pay.pool;
+    for (const line of [p.recoverButton, p.recoverEveryNote, p.recoveryCodeLabel, p.restoreButton, p.withdrawnWaiting, en.v2.advanced.payouts]) {
+      expect(tools.textContent).toContain(line);
+    }
+    for (const long of [p.payoutLede, p.payoutScope, p.payoutEmpty, p.howMuch]) expect(tools.textContent).not.toContain(long);
+  });
+});
+
+describe('/app v2: the scheduled send', () => {
+  async function typePayment(amount: string) {
+    fireEvent.change(screen.getByLabelText(en.v2.send.amountLabel), { target: { value: amount } });
+    fireEvent.change(screen.getByLabelText(en.v2.send.toLabel), { target: { value: ADDRESS } });
+  }
+
+  it('above the private balance: says what is missing, deposits it, waits for the guard with the expected wait, then sends', async () => {
+    const wallet = fakeWallet({ ready: SOL / 2n, guards: [HOLD, SEND] });
+    renderApp({ wallet, depositSigner: signer });
+    await typePayment('1');
+    // 1 SOL + 0.005 fee - 0.5 ready = 0.505 SOL short.
+    expect(screen.getByTestId('v2-schedule-short').textContent).toBe(en.v2.schedule.short.replace('{missing}', '0.505'));
+    expect(screen.queryByRole('alert')).toBeNull();
+    expect(wallet.planPayment).not.toHaveBeenCalled();
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: en.v2.schedule.button })));
+    await waitFor(() => expect(screen.getByTestId('v2-schedule-state').textContent).toContain(en.v2.schedule.waiting.replace('{wait}', '10 min')));
+    expect(wallet.deposit.mock.calls.map((c) => c[0])).toEqual([500_000_000n, 5_000_000n]);
+    expect(wallet.send).not.toHaveBeenCalled();
+    expect(screen.getByTestId('v2-schedule-cancel')).toBeInTheDocument();
+    expect(screen.getByText(en.v2.schedule.keepOpen)).toBeInTheDocument();
+    await act(async () => wallet.emit());
+    await waitFor(() => expect(screen.getByText(en.v2.send.sentBody.replace('{slot}', '777'))).toBeInTheDocument());
+    expect(wallet.send).toHaveBeenCalledTimes(1);
+    expect(wallet.send.mock.calls[0][1]).toEqual({ mode: 'immediate' });
+  });
+
+  it('cancel while it waits: nothing is sent and the deposit stays in the private balance', async () => {
+    const wallet = fakeWallet({ ready: 0n, guards: [HOLD] });
+    renderApp({ wallet, depositSigner: signer });
+    await typePayment('0.2');
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: en.v2.schedule.button })));
+    await waitFor(() => expect(screen.getByTestId('v2-schedule-cancel')).toBeInTheDocument());
+    await act(async () => fireEvent.click(screen.getByTestId('v2-schedule-cancel')));
+    await waitFor(() => expect(screen.getByTestId('v2-schedule-cancelled').textContent).toBe(en.v2.schedule.cancelled));
+    expect(wallet.send).not.toHaveBeenCalled();
+    expect(wallet.prepare).not.toHaveBeenCalled();
+  });
+
+  it('with no deposit signer, the classic refusal stays: nothing is scheduled', async () => {
+    renderApp({ wallet: fakeWallet({ ready: 0n }), depositSigner: null });
+    await typePayment('1');
+    expect(screen.getByRole('alert').textContent).toBe(en.v2.send.overBalance);
+    expect(screen.queryByRole('button', { name: en.v2.schedule.button })).toBeNull();
+  });
+
+  it('rounds what is missing up to the smallest door and counts what is still maturing', () => {
+    expect(missingFor({ amount: SOL, fee: 5_000_000n, ready: 0n, maturing: 0n })).toBe(1_005_000_000n);
+    expect(missingFor({ amount: 1_000_000_001n, fee: 0n, ready: 0n, maturing: 0n })).toBe(1_005_000_000n);
+    expect(missingFor({ amount: SOL, fee: 5_000_000n, ready: SOL / 2n, maturing: SOL })).toBe(0n);
+  });
+});
+
+describe('/app v2: the words', () => {
+  it('one short line per element, in both locales, never v1 or v2', () => {
+    for (const dict of [en, fr]) {
+      for (const block of [dict.v2.app, dict.v2.schedule, dict.v2.advanced, dict.v2.send]) {
+        for (const [k, s] of Object.entries(block)) {
+          expect(s, k).not.toMatch(/\n/);
+          expect(s.length, k).toBeLessThanOrEqual(160);
+          expect(s, k).not.toMatch(/\bv[12]\b|unlinkab|untraceab|impossible|anonym/i);
+        }
+      }
+    }
+    expect(within(document.body).queryByText(/v2/)).toBeNull();
+  });
+});

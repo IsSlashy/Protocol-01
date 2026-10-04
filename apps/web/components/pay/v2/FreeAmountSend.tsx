@@ -8,6 +8,7 @@ import type { PaymentPlan, PreparedPayment, SendResult, Payee } from "@/lib/pay-
 import { checkFreeAmount, EXIT_GRID_LAMPORTS, formatSol, parseRecipient, requestAmount } from "@/lib/pay-v2/amount";
 import SuccessBurst from "../SuccessBurst";
 import { errorKey } from "@/lib/pay-v2/errors";
+import { depositPieces, missingFor, scheduleSend, type Scheduled, type ScheduleState } from "@/lib/pay-v2/scheduled";
 import { AmountField, formatWait, INPUT, LABEL, PRIMARY, WARN } from "./parts";
 import SetupDialog from "./SetupDialog";
 
@@ -23,10 +24,15 @@ import SetupDialog from "./SetupDialog";
  *  - The wallet guard (principal goal (b)) is shown on every send: 'hold' never submits and starts no proof;
  *    'discreet' submits only in discreet mode, with its line on screen.
  *  - Before the proof: the young-note crowd, the abandoned change, the residual of an older note's move.
+ *  - When the private balance does not cover it and a deposit signer is connected (point 21), the send is scheduled:
+ *    the missing doors are deposited (one public deposit), then it leaves by itself once the guard allows, with the
+ *    expected wait on screen and a cancel until it leaves (lib/pay-v2/scheduled.ts).
  */
 export default function FreeAmountSend({ onBusyChange }: { onBusyChange?: (busy: boolean) => void }) {
   const t = useT();
-  const { wallet, setup } = usePayV2();
+  const { wallet, setup, depositSigner } = usePayV2();
+  const [scheduled, setScheduled] = useState<Scheduled | null>(null);
+  const [schedule, setSchedule] = useState<ScheduleState | null>(null);
   const [setupOpen, setSetupOpen] = useState(false);
   const [amountText, setAmountText] = useState("");
   const [toText, setToText] = useState("");
@@ -45,16 +51,19 @@ export default function FreeAmountSend({ onBusyChange }: { onBusyChange?: (busy:
   const balance = useMemo(() => safe(() => wallet?.balance() ?? null), [wallet, tick, sent]);
   const spendable = balance ? balance.v2.ready + balance.v1.lamports : null;
   const maturing = balance ? balance.v2.maturing.reduce((s, n) => s + n.v, 0n) : 0n;
-  const maturingMinutes = balance ? Math.max(1, ...balance.v2.maturing.map((n) => Math.ceil(n.secondsLeft / 60))) : 1;
 
   const recipient = parseRecipient(toText);
   const toAddress = recipient?.kind === "address";
-  const check = checkFreeAmount(amountText, {
-    spendable,
+  const limits = {
     fee: params?.F ?? 0n,
     min: toAddress ? (params?.V_exit ?? 0n) : (params?.V_min ?? 0n),
     grid: toAddress ? EXIT_GRID_LAMPORTS : undefined,
-  });
+  };
+  const any = checkFreeAmount(amountText, { ...limits, spendable: null });
+  // Above the private balance with a wallet to deposit from: no refusal, a scheduled send (point 21).
+  const short = any.ok && spendable !== null && any.lamports + limits.fee > spendable && !!wallet && !!depositSigner;
+  const check = short ? any : checkFreeAmount(amountText, { ...limits, spendable });
+  const missing = short && any.ok ? missingFor({ amount: any.lamports, fee: limits.fee, ready: spendable ?? 0n, maturing }) : 0n;
   const asked = recipient?.kind === "request" ? requestAmount(recipient.text) : 0n;
 
   let alert: string | null = null;
@@ -67,7 +76,7 @@ export default function FreeAmountSend({ onBusyChange }: { onBusyChange?: (busy:
   }
 
   // The plan's whole input as one string, so the plan is redone only when the payment itself changes.
-  const planKey = check.ok && recipient && !alert ? JSON.stringify({ a: check.lamports.toString(), to: recipient }) : null;
+  const planKey = check.ok && recipient && !alert && !short ? JSON.stringify({ a: check.lamports.toString(), to: recipient }) : null;
   const planned = useMemo((): { plan: PaymentPlan } | { error: string } | null => {
     if (!wallet || !planKey) return null;
     const { a, to } = JSON.parse(planKey) as { a: string; to: Payee };
@@ -80,9 +89,10 @@ export default function FreeAmountSend({ onBusyChange }: { onBusyChange?: (busy:
 
   // The first send on this device opens the create or unlock dialog (point 8) once the payment is fully typed.
   const needsSetup = !!setup && safe(() => setup.state()) !== "ready";
+  const scheduleReady = short && !!recipient && !alert;
   useEffect(() => {
-    if (needsSetup && planKey) setSetupOpen(true);
-  }, [needsSetup, planKey]);
+    if (needsSetup && (planKey || scheduleReady)) setSetupOpen(true);
+  }, [needsSetup, planKey, scheduleReady]);
   const route = safe(() => wallet?.route?.() ?? null);
   const plan = planned && "plan" in planned ? planned.plan : null;
   const usable = plan && plan.route.route === "v2" ? plan : null;
@@ -131,6 +141,33 @@ export default function FreeAmountSend({ onBusyChange }: { onBusyChange?: (busy:
     }
   }
 
+  function startSchedule() {
+    if (!wallet || !depositSigner || !scheduleReady || !any.ok || !recipient || scheduled || needsSetup) return;
+    const pieces = safe(() => depositPieces(wallet, missing));
+    if (!pieces) return setError(t("v2.schedule.failed").replace("{reason}", t("v2.errors.depositGeneric")));
+    setError(null);
+    onBusyChange?.(true);
+    const run = scheduleSend({
+      wallet,
+      signer: depositSigner,
+      to: recipient,
+      amountLamports: any.lamports,
+      pieces,
+      onState: (state) => {
+        setSchedule(state);
+        if (state.phase === "sent") {
+          sentRef.current = true;
+          setSent({ planId: "scheduled", attempts: 1, slot: state.slot });
+        }
+      },
+    });
+    setScheduled(run);
+    void run.done.finally(() => {
+      setScheduled(null);
+      onBusyChange?.(false);
+    });
+  }
+
   if (sent) {
     return (
       <div className="space-y-3">
@@ -145,6 +182,7 @@ export default function FreeAmountSend({ onBusyChange }: { onBusyChange?: (busy:
           onClick={() => {
             sentRef.current = false;
             setSent(null);
+            setSchedule(null);
             setAmountText("");
             setToText("");
           }}
@@ -155,122 +193,143 @@ export default function FreeAmountSend({ onBusyChange }: { onBusyChange?: (busy:
     );
   }
 
+  const running = !!scheduled;
+  const busy = sending || running;
+
   return (
-    <div className="grid gap-5 lg:grid-cols-2">
-      <div className="min-w-0 space-y-4">
-        {!wallet && <div className="card p-4 text-sm text-p01-text-muted">{t("v2.send.notConnected")}</div>}
-        {spendable !== null && (
-          <p className="text-xs text-p01-text-muted">
-            {t("v2.send.balance").replace("{amount}", formatSol(spendable))}
-            {maturing > 0n && (
-              <span className="block text-p01-text-dim">
-                {t("v2.send.maturing").replace("{amount}", formatSol(maturing)).replace("{minutes}", String(maturingMinutes))}
-              </span>
-            )}
-          </p>
-        )}
-        <AmountField
-          id="p01-v2-amount"
-          label={t("v2.send.amountLabel")}
-          value={amountText}
-          placeholder={t("v2.send.amountPlaceholder")}
-          alert={alert}
-          disabled={sending}
-          onChange={setAmountText}
+    <div className="min-w-0 space-y-4">
+      {!wallet && <div className="card p-4 text-sm text-p01-text-muted">{t("v2.send.notConnected")}</div>}
+      <AmountField
+        id="p01-v2-amount"
+        label={t("v2.send.amountLabel")}
+        value={amountText}
+        placeholder={t("v2.send.amountPlaceholder")}
+        alert={alert}
+        disabled={busy}
+        onChange={setAmountText}
+      />
+      <div>
+        <label htmlFor="p01-v2-to" className={LABEL}>
+          {t("v2.send.toLabel")}
+        </label>
+        <input
+          id="p01-v2-to"
+          value={toText}
+          onChange={(e) => setToText(e.target.value)}
+          placeholder={t("v2.send.toPlaceholder")}
+          spellCheck={false}
+          autoComplete="off"
+          autoCorrect="off"
+          autoCapitalize="off"
+          disabled={busy}
+          className={INPUT}
         />
-        <div>
-          <label htmlFor="p01-v2-to" className={LABEL}>
-            {t("v2.send.toLabel")}
-          </label>
-          <input
-            id="p01-v2-to"
-            value={toText}
-            onChange={(e) => setToText(e.target.value)}
-            placeholder={t("v2.send.toPlaceholder")}
-            spellCheck={false}
-            autoComplete="off"
-            autoCorrect="off"
-            autoCapitalize="off"
-            disabled={sending}
-            className={INPUT}
-          />
-          {asked > 0n && !alert && (
-            <p className="mt-1.5 text-xs text-p01-text-muted">{t("v2.send.requestAmount").replace("{amount}", formatSol(asked))}</p>
-          )}
-          {toAddress && <p className="mt-1.5 text-xs text-p01-text-dim">{t("v2.send.toAddress")}</p>}
-        </div>
+        {asked > 0n && !alert && (
+          <p className="mt-1.5 text-xs text-p01-text-muted">{t("v2.send.requestAmount").replace("{amount}", formatSol(asked))}</p>
+        )}
+        {toAddress && <p className="mt-1.5 text-xs text-p01-text-dim">{t("v2.send.toAddress")}</p>}
+      </div>
 
-        {planned && "error" in planned && <p className="text-sm text-p01-red">{t("v2.send.planError").replace("{reason}", planned.error)}</p>}
-        {plan && plan.route.route !== "v2" && <p className={WARN}>{t("v2.send.refused")}</p>}
+      {planned && "error" in planned && <p className="text-sm text-p01-red">{t("v2.send.planError").replace("{reason}", planned.error)}</p>}
+      {plan && plan.route.route !== "v2" && <p className={WARN}>{t("v2.send.refused")}</p>}
 
-        {usable && verdict === "hold" && (
-          <div className={WARN} data-testid="v2-guard-hold">
-            <p className="font-medium">{t("v2.send.holdTitle")}</p>
-            <p className="mt-1">
-              {t("v2.send.hold").replace("{crowd}", String(usable.guard.crowd)).replace("{threshold}", String(usable.guard.threshold))}
-            </p>
-            <p className="mt-1">
-              {usable.guard.waitSeconds === null
-                ? t("v2.send.holdNoWait")
-                : t("v2.send.holdWait").replace("{wait}", formatWait(usable.guard.waitSeconds))}
-            </p>
-            <p className="mt-1">{t("v2.send.holdAdvice")}</p>
-          </div>
-        )}
-        {usable?.guard.youngNote && (
-          <p className={WARN} data-testid="v2-young">
-            {t("v2.send.young").replace("{crowd}", String(usable.guard.crowd))}
-          </p>
-        )}
-        {usable?.route.migration && (
-          <p className={WARN} data-testid="v2-migration">
-            {t("v2.send.migration")}
-          </p>
-        )}
-        {usable && usable.abandonLamports > 0n && (
-          <p className="text-xs text-p01-text-muted" data-testid="v2-abandon">
-            {t("v2.send.abandon").replace("{amount}", formatSol(usable.abandonLamports))}
-          </p>
-        )}
-        {usable && <p className="text-xs text-p01-text-dim">{t("v2.send.fee").replace("{fee}", formatSol(usable.fee))}</p>}
+      {usable && verdict === "hold" && (
+        <p className={WARN} data-testid="v2-guard-hold">
+          {t("v2.send.hold").replace("{crowd}", String(usable.guard.crowd)).replace("{threshold}", String(usable.guard.threshold))}{" "}
+          {usable.guard.waitSeconds === null
+            ? t("v2.send.holdNoWait")
+            : t("v2.send.holdWait").replace("{wait}", formatWait(usable.guard.waitSeconds))}{" "}
+          {t("v2.send.holdAdvice")}
+        </p>
+      )}
+      {usable?.guard.youngNote && (
+        <p className={WARN} data-testid="v2-young">
+          {t("v2.send.young").replace("{crowd}", String(usable.guard.crowd))}
+        </p>
+      )}
+      {usable?.route.migration && (
+        <p className={WARN} data-testid="v2-migration">
+          {t("v2.send.migration")}
+        </p>
+      )}
+      {usable && usable.abandonLamports > 0n && (
+        <p className="text-xs text-p01-text-muted" data-testid="v2-abandon">
+          {t("v2.send.abandon").replace("{amount}", formatSol(usable.abandonLamports))}
+        </p>
+      )}
+      {usable && <p className="text-xs text-p01-text-dim">{t("v2.send.fee").replace("{fee}", formatSol(usable.fee))}</p>}
 
-        {verdict === "send" && (
-          <label className="flex items-center gap-2 text-xs text-p01-text-muted">
-            <input type="checkbox" checked={discreetChosen} onChange={(e) => setDiscreetChosen(e.target.checked)} disabled={sending} />
-            {t("v2.send.discreetToggle")}
-          </label>
-        )}
-        {discreet && <p className="text-xs text-p01-text-muted">{t("v2.send.discreetLine")}</p>}
+      {verdict === "send" && (
+        <label className="flex items-center gap-2 text-xs text-p01-text-muted">
+          <input type="checkbox" checked={discreetChosen} onChange={(e) => setDiscreetChosen(e.target.checked)} disabled={sending} />
+          {t("v2.send.discreetToggle")}
+        </label>
+      )}
+      {discreet && <p className="text-xs text-p01-text-muted">{t("v2.send.discreetLine")}</p>}
 
-        {proving && (
-          <p className="flex items-center gap-1.5 text-xs text-p01-text-dim">
-            <Loader2 className="h-3.5 w-3.5 animate-spin" /> {t("v2.send.proving")}
-          </p>
-        )}
-        {prepared && !sending && <p className="text-xs text-p01-cyan">{t("v2.send.ready")}</p>}
+      {proving && (
+        <p className="flex items-center gap-1.5 text-xs text-p01-text-dim">
+          <Loader2 className="h-3.5 w-3.5 animate-spin" /> {t("v2.send.proving")}
+        </p>
+      )}
+      {prepared && !sending && <p className="text-xs text-p01-cyan">{t("v2.send.ready")}</p>}
 
+      {short && !running && (
+        <p className={WARN} data-testid="v2-schedule-short">
+          {missing > 0n ? t("v2.schedule.short").replace("{missing}", formatSol(missing)) : t("v2.schedule.maturing")}
+        </p>
+      )}
+      {running && schedule && <ScheduleLine state={schedule} />}
+      {!running && schedule?.phase === "cancelled" && (
+        <p className="text-xs text-p01-text-muted" data-testid="v2-schedule-cancelled">
+          {t("v2.schedule.cancelled")}
+        </p>
+      )}
+      {!running && schedule?.phase === "failed" && (
+        <p className="text-sm text-p01-red">{t("v2.schedule.failed").replace("{reason}", t(errorKey(schedule.error, "sendGeneric")))}</p>
+      )}
+
+      {running ? (
+        schedule?.phase !== "leaving" && (
+          <button type="button" className="btn-secondary w-full" onClick={() => scheduled?.cancel()} data-testid="v2-schedule-cancel">
+            {t("v2.schedule.cancel")}
+          </button>
+        )
+      ) : short ? (
+        <button type="button" onClick={startSchedule} disabled={!scheduleReady || needsSetup} className={PRIMARY}>
+          {t("v2.schedule.button")}
+        </button>
+      ) : (
         <button type="button" onClick={() => void submit()} disabled={!canSend} aria-busy={sending || undefined} className={PRIMARY}>
           {sending && <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />}
           {discreet ? t("v2.send.buttonDiscreet") : t("v2.send.button")}
         </button>
-        {wallet && (
-          <p className="text-xs text-p01-text-dim" data-testid="v2-route">
-            {route?.oblivious ? t("v2.send.routePrivate") : t("v2.send.routePlain")}
-          </p>
-        )}
-        {error && <p className="text-sm text-p01-red">{error}</p>}
-        {setupOpen && setup && <SetupDialog setup={setup} onClose={() => setSetupOpen(false)} />}
-      </div>
-
-      <div className="min-w-0 space-y-3">
-        <div className="card p-4 text-xs text-p01-text-muted">
-          <p className="font-display text-sm text-p01-text">{t("v2.page.limit1Title")}</p>
-          <p className="mt-1">{t("v2.page.limit1Body")}</p>
-          <p className="mt-3 font-display text-sm text-p01-text">{t("v2.page.limit4Title")}</p>
-          <p className="mt-1">{t("v2.page.limit4Body")}</p>
-        </div>
-      </div>
+      )}
+      {running && <p className="text-xs text-p01-text-dim">{t("v2.schedule.keepOpen")}</p>}
+      {wallet && (
+        <p className="text-xs text-p01-text-dim" data-testid="v2-route">
+          {route?.oblivious ? t("v2.send.routePrivate") : t("v2.send.routePlain")}
+        </p>
+      )}
+      {error && <p className="text-sm text-p01-red">{error}</p>}
+      {setupOpen && setup && <SetupDialog setup={setup} onClose={() => setSetupOpen(false)} />}
     </div>
+  );
+}
+
+/** Where a scheduled send stands, in one line. */
+function ScheduleLine({ state }: { state: ScheduleState }) {
+  const t = useT();
+  let text = "";
+  if (state.phase === "depositing") text = t("v2.schedule.depositing").replace("{n}", String(state.n)).replace("{count}", String(state.count));
+  else if (state.phase === "waiting")
+    text = state.waitSeconds === null ? t("v2.schedule.waitingUnknown") : t("v2.schedule.waiting").replace("{wait}", formatWait(state.waitSeconds));
+  else if (state.phase === "leaving") text = t("v2.schedule.leaving");
+  if (!text) return null;
+  return (
+    <p className="flex items-center gap-1.5 text-xs text-p01-cyan" data-testid="v2-schedule-state" role="status">
+      <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" /> {text}
+    </p>
   );
 }
 

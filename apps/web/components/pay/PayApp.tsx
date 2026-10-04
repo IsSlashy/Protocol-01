@@ -25,7 +25,7 @@ import ReceivePanel from "./ReceivePanel";
 import PoolPanel from "./PoolPanel";
 import SubscribePanel from "@/components/pay/SubscribePanel";
 import SubscriptionsPanel from "@/components/pay/SubscriptionsPanel";
-import SubscriptionsV2Pane from "@/components/pay/v2/SubscriptionsV2Pane";
+import AppV2 from "@/components/pay/v2/AppV2";
 import { isStyxV2 } from "@/lib/pay-v2/switch";
 import P01ConnectModal from "./P01ConnectModal";
 import Stepper from "./Stepper";
@@ -867,8 +867,28 @@ export default function PayApp() {
         </div>
       )}
 
+      {/* Ready, v2 switch on (founder 2026-10-04 point 21): the private balance and three tabs, Send, Receive and
+          Subscriptions, no Shield tab, the old-note tools under Advanced (components/pay/v2/AppV2.tsx). Solana only,
+          like the pools; every other chain keeps the classic send and receive below. */}
+      {chainConnected && identity && isStyxV2() && chain === "solana" && solPub && (
+        <AppV2
+          meta={identity.meta}
+          owner={solPub}
+          connection={connection}
+          signOne={signSolanaTx}
+          token={poolToken}
+          onSendBusy={onSendBusy}
+          onToolsBusy={onPoolBusy}
+          walletButton={
+            <button onClick={reset} className="styx-app-wallet" title={solLabel}>
+              <Power className="h-3.5 w-3.5" aria-hidden="true" /> {solLabel}
+            </button>
+          }
+        />
+      )}
+
       {/* Ready — tabs */}
-      {chainConnected && identity && (
+      {chainConnected && identity && !(isStyxV2() && chain === "solana" && solPub) && (
         <div className="styx-app-ready">
           <div className="styx-app-toolbar">
             {/* A row of cells, the open tab filled, as the site's tab bars are
@@ -980,18 +1000,14 @@ export default function PayApp() {
                   // itself, with a reason, instead of being hidden behind a
                   // generic card here.
                   <div className={clsx("styx-app-pane", show("subscribe"))}>
-                    {isStyxV2() ? (
-                      <SubscriptionsV2Pane view="subscribe" />
-                    ) : (
-                      <SubscribePanel
-                        meta={identity.meta}
-                        owner={solPub}
-                        connection={connection}
-                        signOne={signSolanaTx}
-                        token={poolToken}
-                        onBusyChange={onSubscribeBusy}
-                      />
-                    )}
+                    <SubscribePanel
+                      meta={identity.meta}
+                      owner={solPub}
+                      connection={connection}
+                      signOne={signSolanaTx}
+                      token={poolToken}
+                      onBusyChange={onSubscribeBusy}
+                    />
                   </div>
                 )}
                 {visited.has("subs") && chain === "solana" && solPub && (
@@ -1001,15 +1017,11 @@ export default function PayApp() {
                   // transaction. `meta` identifies the Worker session that
                   // holds the note secrets.
                   <div className={clsx("styx-app-pane", show("subs"))}>
-                    {isStyxV2() ? (
-                      <SubscriptionsV2Pane view="manage" />
-                    ) : (
-                      <SubscriptionsPanel
-                        meta={identity.meta}
-                        owner={solPub}
-                        connection={connection}
-                      />
-                    )}
+                    <SubscriptionsPanel
+                      meta={identity.meta}
+                      owner={solPub}
+                      connection={connection}
+                    />
                   </div>
                 )}
               </>
