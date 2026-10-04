@@ -1,0 +1,52 @@
+/**
+ * The relayer's pre-upload checks (SD 8, items 1 to 6), pure: nothing is leased
+ * or uploaded unless every check passes (M18).
+ */
+import { toHex } from '../felt.js';
+import { F } from '../constants.js';
+import { computeExt, decodeStatement, type Statement } from '../vjs.js';
+import type { Submission } from './submission.js';
+
+export interface RelayerPoolView {
+  era: bigint;
+  /** hex nullifiers present in the relayer's copy of the nullifier trees, and those in flight */
+  nullifiers: Set<string>;
+  epoch: { payouts: bigint; fees: bigint; L_out: bigint; L_fee: bigint };
+  inFlight: { vOut: bigint; fee: bigint }[];
+  queueFree: number;
+  currentTreeRoom: number;
+  nextTreeOpen: boolean;
+  /** the relayer can open the next tree itself (about 1.5616 SOL of rent) */
+  canOpenNextTree: boolean;
+  slot: bigint;
+  /** slots the three stages take (upload, fragments + parts, pool tx) */
+  stageSlots: bigint;
+  marginSlots: bigint;
+  /** the pool account (32 bytes) ext binds */
+  pool: Uint8Array;
+}
+
+export type CheckFailure = 'proof' | 'nullifier' | 'era' | 'limiter' | 'queue' | 'tree-room' | 'thi-margin' | 'ext' | 'fee';
+
+export interface CheckResult { ok: boolean; failures: CheckFailure[]; statement: Statement; openNextTree: boolean }
+
+export function preUploadChecks(sub: Submission, view: RelayerPoolView, verifyProof: (s: Submission) => boolean): CheckResult {
+  const st = decodeStatement(sub.statement);
+  const failures: CheckFailure[] = [];
+  // ext binds the recipient and both records: a swapped record or recipient never uploads
+  const ext = computeExt(view.pool, sub.recipient, sub.records[0], sub.records[1], st.era, st.g);
+  if (toHex(ext) !== toHex(st.ext)) failures.push('ext');
+  if (st.fee !== F) failures.push('fee');
+  if (!verifyProof(sub)) failures.push('proof');
+  if (view.nullifiers.has(toHex(st.nf1)) || view.nullifiers.has(toHex(st.nf2)) || toHex(st.nf1) === toHex(st.nf2)) failures.push('nullifier');
+  if (st.era !== view.era) failures.push('era');
+  const flyOut = view.inFlight.reduce((s, x) => s + x.vOut, 0n);
+  const flyFee = view.inFlight.reduce((s, x) => s + x.fee, 0n);
+  if (view.epoch.payouts + flyOut + st.vOut > view.epoch.L_out || view.epoch.fees + flyFee + st.fee > view.epoch.L_fee) failures.push('limiter');
+  const need = 2 * (view.inFlight.length + 1);
+  if (view.queueFree < need) failures.push('queue');
+  const openNextTree = view.currentTreeRoom < need && !view.nextTreeOpen;
+  if (openNextTree && !view.canOpenNextTree) failures.push('tree-room');
+  if (st.tHi - view.slot < view.stageSlots + view.marginSlots) failures.push('thi-margin');
+  return { ok: failures.length === 0, failures, statement: st, openNextTree };
+}

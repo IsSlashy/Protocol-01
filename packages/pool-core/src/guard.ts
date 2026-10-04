@@ -1,0 +1,275 @@
+/**
+ * The wallet guard (principal goal (b), SPEC-DELTA 9 exit-guard row, D-V12).
+ *
+ * Hard rule, every send, the v1 path included: before a payment the wallet
+ * computes what the receiver could link from the amount and the exact second it
+ * will see, against every combination of the sender's own recent deposits (the
+ * 5-minute maturity included) and the crowd that entered the pool since. Below
+ * the threshold the verdict is 'hold' (never sent silently) or 'discreet' (only
+ * when a later landing inside the discreet window clears it, and only after the
+ * user sees the line).
+ *
+ * Inputs, and only these: bulk-synced pool data (every deposit's address, door,
+ * time and tree; every exit's recipient, amount and time) and the wallet's own
+ * local record. No per-address query anywhere. Every figure is an upper bound
+ * (flooding by many wallets inflates it); it counts distinct funding addresses,
+ * never notes. Pure: no I/O.
+ */
+import { GUARD_THRESHOLD, GUARD_WINDOW_SECONDS, type PoolParams } from './constants.js';
+
+export interface PoolDeposit {
+  address: string;
+  door: bigint;
+  /** unix seconds of the landing */
+  time: number;
+  /** tree index the deposit leaf went to */
+  g: number;
+}
+export interface PoolExit { recipient: string; amount: bigint; time: number }
+
+export interface GuardInput {
+  kind: 'internal' | 'exit' | 'v1';
+  /** what the receiver sees: the payee note's value, the exit's v_out, or the v1 denomination */
+  amount: bigint;
+  /** lower bound of the landing second the receiver will see (unix seconds) */
+  landingTime: number;
+  /** earliest landing of the discreet send (t_lo + E), when the discreet option exists */
+  discreetEarliestLanding?: number;
+  /** tree the VJS names */
+  g: number;
+  params: PoolParams;
+  /** exit recipient or a stable id of the private payee (local record only) */
+  recipient?: string;
+  own: {
+    addresses: string[];
+    deposits: PoolDeposit[];
+    exits: PoolExit[];
+    /** declared exchange inflows to one-time addresses */
+    inflows: { time: number; amount: bigint }[];
+    payees: { id: string; time: number }[];
+  };
+  pool: { deposits: PoolDeposit[]; exits: PoolExit[] };
+  threshold?: number;
+  windowSeconds?: number;
+}
+
+export type ReasonCode =
+  | 'crowd' | 'timing' | 'top-up-sum' | 'top-up-combo' | 'exchange-inflow' | 'payee-edge' | 'recurrence' | 'fiat-clock' | 'young-note';
+
+export interface GuardReason { code: ReasonCode; blocking: boolean; crowd?: number; detail: string }
+
+export interface GuardVerdict {
+  verdict: 'send' | 'discreet' | 'hold';
+  /** the smallest crowd any check found, the sender included (distinct funding addresses) */
+  crowd: number;
+  threshold: number;
+  reasons: GuardReason[];
+  /** expected wait at the current entry rate; null when the rate is zero */
+  waitSeconds: number | null;
+  youngNote: boolean;
+}
+
+const YOUNG_SECONDS = 3_600;
+const MAX_OWN_SUBSET_DEPOSITS = 12;
+
+/** R(x): the smallest cover of x by at most two doors (SD 9), or null. */
+export function coverR(x: bigint, doors: readonly bigint[]): bigint | null {
+  let best: bigint | null = null;
+  const consider = (s: bigint) => { if (s >= x && (best === null || s < best)) best = s; };
+  for (let i = 0; i < doors.length; i++) {
+    consider(doors[i]);
+    for (let j = i; j < doors.length; j++) consider(doors[i] + doors[j]);
+  }
+  return best;
+}
+
+/**
+ * A deposit sum that gives the amount away: R(a + F), or a sum that pays a + F
+ * with a change below V_min (abandoned, so no change note hides the rest).
+ */
+export function sumMatches(sum: bigint, amount: bigint, p: PoolParams): boolean {
+  const need = amount + p.F;
+  const r = coverR(need, p.doors);
+  return sum === r || (sum >= need && sum < need + p.V_min);
+}
+
+function mature(d: PoolDeposit, T: number, p: PoolParams): boolean {
+  return d.time <= T - p.maturitySeconds;
+}
+
+/** per-address subset sums by DP over the door unit (every door is a multiple of the gcd) */
+function gcdAll(xs: readonly bigint[]): bigint {
+  const g2 = (a: bigint, b: bigint): bigint => (b === 0n ? a : g2(b, a % b));
+  return xs.reduce((a, b) => g2(a, b), 0n) || 1n;
+}
+
+function addressHasMatchingSubset(doors: bigint[], amount: bigint, p: PoolParams, unit: bigint): boolean {
+  const need = amount + p.F;
+  const hi = need + p.V_min; // exclusive upper bound of the near-exact range
+  const r = coverR(need, p.doors);
+  const cap = (r !== null && r > hi ? r : hi) / unit + 1n;
+  if (cap > 100_000n) return false;
+  const n = Number(cap);
+  const reach = new Uint8Array(n + 1);
+  reach[0] = 1;
+  for (const d of doors) {
+    const u = Number(d / unit);
+    for (let s = n; s >= u; s--) if (reach[s - u]) reach[s] = 1;
+  }
+  for (let s = 1; s <= n; s++) if (reach[s] && sumMatches(BigInt(s) * unit, amount, p)) return true;
+  return false;
+}
+
+/** Distinct addresses (outside `exclude`) with a matching subset of their deposits in [from, to]. */
+function perAddressMatchers(deps: PoolDeposit[], from: number, to: number, amount: bigint, p: PoolParams, exclude: Set<string>, cap: number): number {
+  const unit = gcdAll(p.doors);
+  const by = new Map<string, bigint[]>();
+  for (const d of deps) {
+    if (d.time < from || d.time > to || exclude.has(d.address)) continue;
+    const a = by.get(d.address) ?? [];
+    a.push(d.door);
+    by.set(d.address, a);
+  }
+  let n = 0;
+  for (const doors of by.values()) {
+    if (addressHasMatchingSubset(doors, amount, p, unit)) n++;
+    if (n >= cap) break;
+  }
+  return n;
+}
+
+/**
+ * Distinct addresses (outside `exclude`) that take part in a combination of
+ * exactly `size` deposits (any addresses) with time span at most `span`, inside
+ * [from, to], whose sum matches.
+ */
+function comboMatchers(deps: PoolDeposit[], size: number, span: number, from: number, to: number, amount: bigint, p: PoolParams, exclude: Set<string>, cap: number): number {
+  const xs = deps.filter((d) => d.time >= from && d.time <= to).sort((a, b) => a.time - b.time);
+  const found = new Set<string>();
+  const add = (ds: PoolDeposit[]) => { for (const d of ds) if (!exclude.has(d.address)) found.add(d.address); };
+  const n = xs.length;
+  const byDoor = new Map<bigint, number[]>();
+  xs.forEach((d, i) => byDoor.set(d.door, [...(byDoor.get(d.door) ?? []), i]));
+  const doorVals = [...byDoor.keys()];
+  for (let i = 0; i < n && found.size < cap; i++) {
+    for (let j = i + 1; j < n && xs[j].time - xs[i].time <= span; j++) {
+      const s2 = xs[i].door + xs[j].door;
+      if (size === 2) {
+        if (sumMatches(s2, amount, p)) add([xs[i], xs[j]]);
+        continue;
+      }
+      for (const dv of doorVals) {
+        if (!sumMatches(s2 + dv, amount, p)) continue;
+        for (const k of byDoor.get(dv)!) if (k > j && xs[k].time - xs[i].time <= span) add([xs[i], xs[j], xs[k]]);
+      }
+    }
+  }
+  return found.size;
+}
+
+function sigFigures(lamports: bigint): number {
+  let s = lamports.toString().replace(/0+$/, '');
+  return s.length;
+}
+
+interface Eval { crowd: number; reasons: GuardReason[] }
+
+function evaluate(inp: GuardInput, T: number): Eval {
+  const p = inp.params;
+  const threshold = inp.threshold ?? GUARD_THRESHOLD;
+  const window = inp.windowSeconds ?? GUARD_WINDOW_SECONDS;
+  const ownSet = new Set(inp.own.addresses);
+  for (const d of inp.own.deposits) ownSet.add(d.address);
+  const inTree = inp.pool.deposits.filter((d) => d.g === inp.g && mature(d, T, p));
+  const reasons: GuardReason[] = [];
+  let crowd = Number.POSITIVE_INFINITY;
+  const note = (r: GuardReason) => { reasons.push(r); if (r.crowd !== undefined) crowd = Math.min(crowd, r.crowd); };
+
+  // (1) the funder set: distinct other addresses with mature deposits in the tree, in the window
+  const others = new Set(inTree.filter((d) => d.time >= T - window && !ownSet.has(d.address)).map((d) => d.address));
+  note({ code: 'crowd', blocking: others.size + 1 < threshold, crowd: others.size + 1, detail: `${others.size + 1} distinct funders with mature notes in tree ${inp.g}` });
+
+  // (2) timing: funders who entered since the sender's latest mature deposit in this tree
+  const ownMature = inp.own.deposits.filter((d) => d.g === inp.g && mature(d, T, p));
+  if (ownMature.length) {
+    const tS = Math.max(...ownMature.map((d) => d.time));
+    const since = new Set(inTree.filter((d) => d.time >= tS && !ownSet.has(d.address)).map((d) => d.address));
+    note({ code: 'timing', blocking: since.size + 1 < threshold, crowd: since.size + 1, detail: `${since.size} other funders entered since your last deposit` });
+  }
+
+  // (3) top-up trap: any subset of the own recent deposits (whatever the addresses) whose sum matches
+  const ownRecent = ownMature.filter((d) => d.time >= T - window).sort((a, b) => b.time - a.time).slice(0, MAX_OWN_SUBSET_DEPOSITS);
+  const m = ownRecent.length;
+  let worstSum = Number.POSITIVE_INFINITY;
+  let worstCombo = Number.POSITIVE_INFINITY;
+  for (let mask = 1; mask < 1 << m; mask++) {
+    const U = ownRecent.filter((_, i) => mask & (1 << i));
+    const sum = U.reduce((s, d) => s + d.door, 0n);
+    if (!sumMatches(sum, inp.amount, p)) continue;
+    const tMin = Math.min(...U.map((d) => d.time));
+    const tMax = Math.max(...U.map((d) => d.time));
+    const addrs = new Set(U.map((d) => d.address));
+    const cap = threshold;
+    if (addrs.size === 1) {
+      // per-address subset: others with a matching subset in [tMin, T - maturity]
+      const n = perAddressMatchers(inTree, tMin, T - p.maturitySeconds, inp.amount, p, ownSet, cap);
+      worstSum = Math.min(worstSum, n + 1);
+    }
+    if (U.length <= 3 && U.length >= 2) {
+      const n = comboMatchers(inTree, U.length, tMax - tMin, tMin, T - p.maturitySeconds, inp.amount, p, ownSet, cap);
+      worstCombo = Math.min(worstCombo, n + 1);
+    } else if (U.length > 3 && addrs.size > 1) {
+      // a wide cross-address subset: only the deposits of the same interval hide it
+      const n = new Set(inTree.filter((d) => d.time >= tMin && d.time <= tMax && !ownSet.has(d.address)).map((d) => d.address)).size;
+      worstCombo = Math.min(worstCombo, n + 1);
+    }
+    if (U.length === 1) {
+      // a single deposit is both a per-address subset and a one-piece cover
+      const n = perAddressMatchers(inTree, tMin, T - p.maturitySeconds, inp.amount, p, ownSet, cap);
+      worstSum = Math.min(worstSum, n + 1);
+    }
+  }
+  if (worstSum !== Number.POSITIVE_INFINITY)
+    note({ code: 'top-up-sum', blocking: worstSum < threshold, crowd: worstSum, detail: `your recent deposits add up to this payment; ${worstSum} funders show the same sum` });
+  if (worstCombo !== Number.POSITIVE_INFINITY)
+    note({ code: 'top-up-combo', blocking: worstCombo < threshold, crowd: worstCombo, detail: `deposits close in time add up to this payment; ${worstCombo} funders take part in such sums` });
+
+  // (4) exits and v1: payee edges and the exchange-withdrawal trap
+  if (inp.kind !== 'internal' && inp.recipient !== undefined) {
+    if (ownSet.has(inp.recipient)) note({ code: 'payee-edge', blocking: true, crowd: 1, detail: 'the recipient is one of your own deposit addresses' });
+    if (inp.own.inflows.some((f) => inp.amount >= f.amount - p.F && inp.amount <= f.amount + p.F))
+      note({ code: 'exchange-inflow', blocking: true, crowd: 1, detail: 'the amount equals an exchange withdrawal you received, within the fee' });
+  }
+  // (5) recurrence and the fiat clock: shown, not blocking
+  if (inp.recipient !== undefined && (inp.own.payees.some((x) => x.id === inp.recipient) || inp.own.exits.some((x) => x.recipient === inp.recipient)))
+    reasons.push({ code: 'recurrence', blocking: false, detail: 'you paid this payee before: it can tell the payments come from one person' });
+  if (inp.kind === 'exit' && sigFigures(inp.amount) > 6)
+    reasons.push({ code: 'fiat-clock', blocking: false, detail: 'the amount has more significant figures than needed' });
+  return { crowd: crowd === Number.POSITIVE_INFINITY ? 0 : crowd, reasons };
+}
+
+/** The guard verdict. Pure. Never returns 'send' when a blocking check is under the threshold. */
+export function guardSend(inp: GuardInput): GuardVerdict {
+  const threshold = inp.threshold ?? GUARD_THRESHOLD;
+  const window = inp.windowSeconds ?? GUARD_WINDOW_SECONDS;
+  const T = inp.landingTime;
+  const now = evaluate(inp, T);
+  const youngTimes = inp.own.deposits.filter((d) => d.g === inp.g && T - d.time < YOUNG_SECONDS);
+  const youngNote = youngTimes.length > 0;
+  if (youngNote) now.reasons.push({ code: 'young-note', blocking: false, crowd: now.crowd, detail: `a recent top-up: ${now.crowd} funders in the crowd now; top up ahead of time next time` });
+  const blocked = now.reasons.some((r) => r.blocking);
+  if (!blocked) return { verdict: 'send', crowd: now.crowd, threshold, reasons: now.reasons, waitSeconds: 0, youngNote };
+
+  // a later landing in the discreet window lets the deposits of the last minutes mature
+  if (inp.discreetEarliestLanding !== undefined && inp.discreetEarliestLanding > T) {
+    const later = evaluate(inp, inp.discreetEarliestLanding);
+    if (!later.reasons.some((r) => r.blocking))
+      return { verdict: 'discreet', crowd: later.crowd, threshold, reasons: later.reasons, waitSeconds: inp.discreetEarliestLanding - T, youngNote };
+  }
+  // expected wait: missing funders at the entry rate of the window
+  const recent = new Set(inp.pool.deposits.filter((d) => d.g === inp.g && d.time >= T - window && d.time <= T).map((d) => d.address));
+  const rate = recent.size / window;
+  const missing = Math.max(1, threshold - now.crowd);
+  const waitSeconds = rate > 0 ? Math.ceil(missing / rate) + inp.params.maturitySeconds : null;
+  return { verdict: 'hold', crowd: now.crowd, threshold, reasons: now.reasons, waitSeconds, youngNote };
+}

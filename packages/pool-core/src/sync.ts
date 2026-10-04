@@ -1,0 +1,159 @@
+/**
+ * Bulk sync (SD 9 "Sync"): the wallet pulls the same fixed windows as every
+ * other wallet (one per completed epoch), verifies them against the pool
+ * accumulator, keeps local trees and builds its Merkle witnesses locally. No
+ * per-note, per-address, per-nullifier or per-tag query exists here.
+ *
+ * A window holds, per pool transaction, one mirror meta event (P1V2TXM, built
+ * by the mirror from the public transaction: slot, block time, fee payer, exit
+ * recipient and v_out, and for a VJS its two records) followed by the
+ * transaction's pool log events.
+ */
+import { sha256 } from '@noble/hashes/sha2.js';
+import { concat, readU64le, toHex, u32le, u64le } from './felt.js';
+import { LocalTree, type NoteHashes } from './hashes.js';
+import { parsePoolLog, type PoolLog } from './chain/logs.js';
+import { decodeWindow } from './mirror/index.js';
+import { RECORD_BYTES } from './constants.js';
+
+export const TXM_TAG = 'P1V2TXM';
+export const TXM_BYTES = 7 + 8 + 8 + 32 + 32 + 8 + 2 * RECORD_BYTES;
+
+export interface TxMeta {
+  slot: bigint;
+  unixTs: number;
+  /** fee payer of the transaction (base58 is the caller's business; 32 bytes here) */
+  feePayer: Uint8Array;
+  recipient: Uint8Array;
+  vOut: bigint;
+  /** the two records of a VJS (zero bytes otherwise) */
+  records: [Uint8Array, Uint8Array];
+}
+
+export function encodeTxMeta(m: TxMeta): Uint8Array {
+  const ts = new Uint8Array(8);
+  new DataView(ts.buffer).setBigInt64(0, BigInt(m.unixTs), true);
+  const out = concat(new TextEncoder().encode(TXM_TAG), u64le(m.slot), ts, m.feePayer, m.recipient, u64le(m.vOut), m.records[0], m.records[1]);
+  if (out.length !== TXM_BYTES) throw new Error('tx meta size');
+  return out;
+}
+
+export function decodeTxMeta(b: Uint8Array): TxMeta | null {
+  if (b.length !== TXM_BYTES || new TextDecoder().decode(b.subarray(0, 7)) !== TXM_TAG) return null;
+  const unixTs = Number(new DataView(b.buffer, b.byteOffset).getBigInt64(15, true));
+  const o = 23;
+  return {
+    slot: readU64le(b, 7), unixTs, feePayer: b.slice(o, o + 32), recipient: b.slice(o + 32, o + 64), vOut: readU64le(b, o + 64),
+    records: [b.slice(o + 72, o + 72 + RECORD_BYTES), b.slice(o + 72 + RECORD_BYTES, o + 72 + 2 * RECORD_BYTES)],
+  };
+}
+
+/** acc' = SHA-256(acc || u64le index || u32le g || cm_1 || cm_2 || SHA-256(record_1 || record_2) || nf_1 || nf_2) */
+export function accStep(acc: Uint8Array, index: bigint, l: Extract<PoolLog, { kind: 'vjs' }>): Uint8Array {
+  return sha256(concat(acc, u64le(index), u32le(l.g), l.cm1, l.cm2, l.recordsHash, l.nf1, l.nf2));
+}
+
+export type SyncedEvent =
+  | { kind: 'deposit'; log: Extract<PoolLog, { kind: 'deposit' }>; meta: TxMeta }
+  | { kind: 'vjs'; log: Extract<PoolLog, { kind: 'vjs' }>; meta: TxMeta }
+  | { kind: 'checkpoint'; log: Extract<PoolLog, { kind: 'checkpoint' }> };
+
+export interface MirrorClient {
+  lastCompletedEpoch(): Promise<bigint>;
+  window(e: bigint): Promise<Uint8Array>;
+}
+
+export class SyncError extends Error {
+  constructor(msg: string) { super(msg); this.name = 'SyncError'; }
+}
+
+/** The wallet's copy of the pool: trees, nullifiers, checkpoints, the accumulator. */
+export class PoolReplica {
+  readonly trees = new Map<number, LocalTree>();
+  /** leaves by tree, by position (positions are handed out at queue time) */
+  private readonly pending = new Map<number, Map<number, Uint8Array>>();
+  readonly nullifiers = new Set<string>();
+  readonly checkpoints: Extract<PoolLog, { kind: 'checkpoint' }>[] = [];
+  readonly events: SyncedEvent[] = [];
+  acc: Uint8Array = new Uint8Array(32);
+  accIndex = 0n;
+  nextEpoch = 0n;
+
+  constructor(private readonly h: NoteHashes) {}
+
+  tree(g: number): LocalTree {
+    let t = this.trees.get(g);
+    if (!t) { t = new LocalTree(this.h); this.trees.set(g, t); }
+    return t;
+  }
+
+  private place(g: number, idx: number, leaf: Uint8Array) {
+    const p = this.pending.get(g) ?? new Map<number, Uint8Array>();
+    p.set(idx, leaf);
+    this.pending.set(g, p);
+    const t = this.tree(g);
+    while (p.has(t.size)) { const l = p.get(t.size)!; p.delete(t.size); t.append(l); }
+  }
+
+  /** Apply one window's bytes; returns the events it held. */
+  apply(windowBytes: Uint8Array): SyncedEvent[] {
+    const { epoch, events } = decodeWindow(windowBytes);
+    if (epoch !== this.nextEpoch) throw new SyncError(`window ${epoch} out of order (expected ${this.nextEpoch})`);
+    const out: SyncedEvent[] = [];
+    let meta: TxMeta | null = null;
+    for (const ev of events) {
+      const m = decodeTxMeta(ev);
+      if (m) { meta = m; continue; }
+      const log = parsePoolLog(ev);
+      if (!log) continue;
+      if (log.kind === 'deposit') {
+        if (!meta) throw new SyncError('deposit without its transaction meta');
+        this.place(log.tree, log.idx, log.leaf);
+        out.push({ kind: 'deposit', log, meta });
+      } else if (log.kind === 'vjs') {
+        if (!meta) throw new SyncError('vjs without its transaction meta');
+        if (toHex(sha256(concat(meta.records[0], meta.records[1]))) !== toHex(log.recordsHash)) throw new SyncError('records do not match the landed hash');
+        this.place(log.outTree, log.idx1, log.cm1);
+        this.place(log.outTree, log.idx2, log.cm2);
+        this.nullifiers.add(toHex(log.nf1));
+        this.nullifiers.add(toHex(log.nf2));
+        this.acc = accStep(this.acc, this.accIndex, log);
+        this.accIndex += 1n;
+        out.push({ kind: 'vjs', log, meta });
+      } else if (log.kind === 'checkpoint') {
+        this.checkpoints.push(log);
+        out.push({ kind: 'checkpoint', log });
+      }
+    }
+    this.nextEpoch = epoch + 1n;
+    this.events.push(...out);
+    return out;
+  }
+
+  /** Verify the replica against the on-chain accumulator (a global account, the same read for every wallet). */
+  verify(acc: { acc: Uint8Array; index: bigint }): void {
+    if (acc.index !== this.accIndex || toHex(acc.acc) !== toHex(this.acc)) throw new SyncError('replica does not match the pool accumulator');
+  }
+
+  latestCheckpoint() {
+    return this.checkpoints.length ? this.checkpoints[this.checkpoints.length - 1] : null;
+  }
+
+  /** The checkpointed view of tree g with its first `count` leaves (witnesses against a checkpoint root). */
+  treeAt(g: number, count: number): LocalTree {
+    const full = this.tree(g);
+    if (count > full.size) throw new SyncError('checkpoint ahead of the replica');
+    const t = new LocalTree(this.h);
+    for (let i = 0; i < count; i++) t.append(full.leafAt(i)!);
+    return t;
+  }
+
+  /** Sync every completed epoch from the mirror (fixed windows), then verify. */
+  async pull(mirror: MirrorClient, accumulator?: () => Promise<{ acc: Uint8Array; index: bigint }>): Promise<SyncedEvent[]> {
+    const last = await mirror.lastCompletedEpoch();
+    const out: SyncedEvent[] = [];
+    while (this.nextEpoch <= last) out.push(...this.apply(await mirror.window(this.nextEpoch)));
+    if (accumulator) this.verify(await accumulator());
+    return out;
+  }
+}

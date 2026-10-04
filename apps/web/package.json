@@ -14,6 +14,7 @@
     "@noble/hashes": "^2.2.0",
     "@noble/post-quantum": "^0.6.1",
     "@protocol-01/pay-core": "workspace:*",
+    "@protocol-01/pool-core": "workspace:*",
     "@protocol-01/rpc-config": "workspace:*",
     "@protocol-01/stark-prover": "workspace:*",
     "@solana/kit": "8.3.0",
