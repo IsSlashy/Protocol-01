@@ -27,6 +27,9 @@
     "./relayer/service": "./src/relayer/service.ts",
     "./server": "./src/server/handlers.ts",
     "./transport": "./src/transport/http.ts",
+    "./transport/ohttp": "./src/transport/ohttp.ts",
+    "./ohttp": "./src/ohttp/index.ts",
+    "./migrate": "./src/migrate.ts",
     "./wasm/node": "./src/prover/nodeWasm.ts"
   },
   "files": [
@@ -35,9 +38,11 @@
   ],
   "scripts": {
     "typecheck": "tsc --noEmit",
-    "test": "vitest run"
+    "test": "vitest run && vitest run -c vitest.timing.config.ts"
   },
   "dependencies": {
+    "@hpke/core": "1.9.0",
+    "@hpke/dhkem-x25519": "1.8.0",
     "@noble/ciphers": "^2.2.0",
     "@noble/hashes": "^2.2.0",
     "@noble/post-quantum": "^0.6.1",

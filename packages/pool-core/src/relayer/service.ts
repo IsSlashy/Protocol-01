@@ -5,10 +5,11 @@
  * the caller, never logged), the era and the epoch origin. The service keeps
  * no record that joins an IP, or its hash, to a submission (principal goal (c)).
  */
-import { Connection, PublicKey, type Keypair } from '@solana/web3.js';
+import { Connection, PublicKey, type AddressLookupTableAccount, type Keypair } from '@solana/web3.js';
+import { claimSigOk } from './claimSig.js';
 import { NoteHashes } from '../hashes.js';
 import { loadV2WasmInline } from '../prover/inlineWasm.js';
-import { PROFILE_V48 } from '../constants.js';
+import { BUFFER_BYTES, PROFILE_V48 } from '../constants.js';
 import { platformCsprng } from '../rng.js';
 import { MemoryStore, type KeyValueStore } from '../vault.js';
 import { PoolReplica } from '../sync.js';
@@ -31,6 +32,8 @@ export interface ServiceConfig {
   bufferRentLamports: number;
   store?: KeyValueStore;
   log?: (line: string) => void;
+  /** the pool's address lookup table (claims' v0 pool transactions); claims are refused without it */
+  altAddress?: PublicKey;
 }
 
 export interface Service { relayer: Relayer; mirror: Mirror; submitter: Uint8Array; meter: RateMeter }
@@ -40,6 +43,16 @@ export function nfModelOf(replica: PoolReplica, g: number): NfModel {
   const m = new NfModel();
   for (const ev of replica.events) if (ev.kind === 'vjs' && ev.log.g === g) m.insertPair(nfValue(ev.log.nf1), nfValue(ev.log.nf2));
   return m;
+}
+
+/** Rent of the per-flow buffer account (176,416 bytes): wp6 22:50, 1,245,171,840 with its 11 receipts minus 16,425,600. */
+export const PER_FLOW_BUFFER_RENT = (BUFFER_BYTES + 128) * 6_960;
+
+/** The relayer's nullifier view: every landed nullifier and both nullifiers of every flow in flight. */
+export function nullifierView(landed: Iterable<string>, inFlight: ReadonlyMap<string, { nf2: string }>): Set<string> {
+  const nfs = new Set(landed);
+  for (const [nf1, f] of inFlight) { nfs.add(nf1); nfs.add(f.nf2); }
+  return nfs;
 }
 
 export function createService(c: ServiceConfig): Service {
@@ -52,7 +65,7 @@ export function createService(c: ServiceConfig): Service {
   const mirror = createMirror(rpcEpochSource(connectionMirrorRpc(new Connection(c.rpcUrls[0], 'finalized')), { epochSlots: c.epochSlots, firstSlot: c.firstSlot, records, program: ZK_SHIELDED }));
   const replica = new PoolReplica(new NoteHashes(w));
   const submitter = c.signer.publicKey.toBytes();
-  const inFlight = new Map<string, { vOut: bigint; fee: bigint }>();
+  const inFlight = new Map<string, { vOut: bigint; fee: bigint; nf2: string }>();
 
   async function catchUp() { await replica.pull(mirror); }
   async function cfgRead() {
@@ -64,6 +77,7 @@ export function createService(c: ServiceConfig): Service {
   const runner = createChainRunner({
     rpcs, signer: c.signer, bufferRentLamports: c.bufferRentLamports,
     digest: (s) => w.vjs_digest(s.proof, s.statement, ZK_SHIELDED.toBytes(), submitter, PROFILE_V48),
+    alt: c.altAddress ? (() => { const a = c.altAddress!; let p: Promise<AddressLookupTableAccount | null> | null = null; return () => (p ??= conn.getAddressLookupTable(a).then((r) => r.value)); })() : undefined,
     nfModel: async (g) => { await catchUp(); return nfModelOf(replica, g); },
     async rowOf(tLo) {
       const cfg = await cfgRead();
@@ -83,19 +97,19 @@ export function createService(c: ServiceConfig): Service {
       async runFlow(sub, opts) {
         records.put(sub.records); // the mirror serves them by hash; the wallet checks them against the landed log
         const id = Buffer.from(sub.statement.subarray(32, 64)).toString('hex');
-        const st = { vOut: readU64le(sub.statement, 8 * 21), fee: readU64le(sub.statement, 8 * 22) };
+        const st = { vOut: readU64le(sub.statement, 8 * 21), fee: readU64le(sub.statement, 8 * 22), nf2: Buffer.from(sub.statement.subarray(64, 96)).toString('hex') };
         inFlight.set(id, st);
         try { return await runner.runFlow(sub, opts); } finally { inFlight.delete(id); }
       },
     },
     view: async () => {
       await catchUp();
-      const nfs = new Set(replica.nullifiers);
-      for (const k of inFlight.keys()) nfs.add(k);
+      const nfs = nullifierView(replica.nullifiers, inFlight);
       return readRelayerView(conn, { era: c.era, pool: pdas.config(c.era), nullifiers: () => nfs, inFlight: () => [...inFlight.values()], stageSlots: 10n, marginSlots: 20n, canOpenNextTree: false });
     },
     verifyProof: (s) => w.vjs_verify(s.proof, s.statement, ZK_SHIELDED.toBytes(), submitter, PROFILE_V48),
-    rng: platformCsprng, epochSlots: BigInt(c.epochSlots), store: c.store ?? new MemoryStore(), log: c.log,
+    claimOk: (s) => (c.altAddress ? claimSigOk(s, (x) => w.vjs_digest(x.proof, x.statement, ZK_SHIELDED.toBytes(), submitter, PROFILE_V48)) : !s.claimSig && s.statement.subarray(8 * 28, 8 * 33).every((b) => b === 0)),
+    rng: platformCsprng, epochSlots: BigInt(c.epochSlots), store: c.store ?? new MemoryStore(), log: c.log, relayerKey: c.signer.publicKey,
   });
   return { relayer, mirror, submitter, meter };
 }

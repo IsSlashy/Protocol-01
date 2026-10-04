@@ -7,12 +7,14 @@
  * (lever 3), never HTTP polling. Every signature is the relayer's own key.
  */
 import { createPrivateKey, sign as edSign } from 'node:crypto';
-import { Keypair, PublicKey, Transaction, type TransactionInstruction } from '@solana/web3.js';
+import { Keypair, PublicKey, Transaction, TransactionMessage, VersionedTransaction, type AddressLookupTableAccount, type TransactionInstruction } from '@solana/web3.js';
 import { compileV1, encodeV1, type Lifetime } from '../chain/txv1.js';
 import { decodeStatement } from '../vjs.js';
 import { bufferPayload } from '../vjs.js';
 import { planFlow } from '../chain/flow.js';
-import { initPerFlowBuffer, type PoolAccounts } from '../chain/ix.js';
+import { ed25519Ix, initPerFlowBuffer, vpMigrateV1, type PoolAccounts } from '../chain/ix.js';
+import { pkFromLimbs } from '../vjs.js';
+import type { MigrationRequest } from '../migrate.js';
 import { stagePayload, type NfModel } from '../chain/nft.js';
 import type { Submission } from './submission.js';
 import type { FlowTransport } from './index.js';
@@ -39,6 +41,11 @@ export interface ChainRunnerConfig {
   onStage?: (stage: 'txA' | 'chunks' | 'verify' | 'pool', ms: number) => void;
   /** test and bench hook: every transaction sent, with its endpoint and wire size */
   onSend?: (rpc: string, ixs: TransactionInstruction[], wireBytes: number) => void;
+  /**
+   * The pool's address lookup table (created once by the operator, WP10): a claim's pool transaction carries the
+   * Ed25519 precompile instruction and only fits 1,232 bytes as a v0 transaction through it. Without it a claim is refused.
+   */
+  alt?: () => Promise<AddressLookupTableAccount | null>;
 }
 
 export function createChainRunner(cfg: ChainRunnerConfig): FlowTransport & { sent: Map<string, number> } {
@@ -47,6 +54,19 @@ export function createChainRunner(cfg: ChainRunnerConfig): FlowTransport & { sen
   let rr = 0;
 
   const keyOf = (k: Keypair) => createPrivateKey({ key: Buffer.concat([Buffer.from('302e020100300506032b657004220420', 'hex'), Buffer.from(k.secretKey.subarray(0, 32))]), format: 'der', type: 'pkcs8' });
+  async function sendV0(ixs: TransactionInstruction[], rpc: RpcLike, alt: AddressLookupTableAccount): Promise<string> {
+    const life = await rpc.latestBlockhash();
+    const msg = new TransactionMessage({ payerKey: cfg.signer.publicKey, recentBlockhash: life.blockhash, instructions: ixs }).compileToV0Message([alt]);
+    const tx = new VersionedTransaction(msg);
+    tx.sign([cfg.signer]);
+    const wire = tx.serialize();
+    if (wire.length > 1_232) throw new Error(`v0 transaction ${wire.length} bytes`);
+    cfg.onSend?.(rpc.name, ixs, wire.length);
+    const sig = await rpc.sendRaw(wire);
+    sent.set(rpc.name, (sent.get(rpc.name) ?? 0) + 1);
+    await rpc.confirmed(sig);
+    return sig;
+  }
   async function send(ixs: TransactionInstruction[], extra: Keypair[], rpc: RpcLike): Promise<string> {
     const life = await rpc.latestBlockhash();
     // legacy when it fits (the mirror reads pool transactions with the stock decoders), v1 otherwise (the 3,840-byte chunks)
@@ -83,9 +103,18 @@ export function createChainRunner(cfg: ChainRunnerConfig): FlowTransport & { sen
 
   return {
     sent,
+    async runMigration(m: MigrationRequest) {
+      const rpc = cfg.rpcs[0];
+      // the C7 uploads in order (each signed by the relayer as fee payer and buffer authority), then vp_migrate_v1
+      for (const t of m.uploads) await send(t.instructions, [], rpc);
+      return send(vpMigrateV1(cfg.signer.publicKey, m.pool, m.c7Buffer, await cfg.pa(), m.args), [], rpc);
+    },
     async runFlow(sub, opts) {
       void opts;
       const st = decodeStatement(sub.statement);
+      const pkB = st.pk.some((b) => b !== 0) ? pkFromLimbs(st.pk) : null;
+      if (st.pk.some((b) => b !== 0) && (!pkB || !sub.claimSig)) throw new Error('claim without its key or signature');
+      const claim = pkB && sub.claimSig ? { pk: pkB, sig: sub.claimSig } : null;
       const pa = await cfg.pa();
       const buffer = Keypair.generate();
       const submitter = cfg.signer.publicKey;
@@ -101,7 +130,14 @@ export function createChainRunner(cfg: ChainRunnerConfig): FlowTransport & { sen
       return stage('pool', async () => {
         const pool = cfg.rpcs[0];
         let sig = '';
-        for (const ixs of plan.pool) sig = await send(ixs, [], pool);
+        for (const [k, ixs] of plan.pool.entries()) {
+          if (k === plan.pool.length - 1 && claim) {
+            // the claim: pk_B's signature over the digest, verified by the Ed25519 precompile in the pool transaction
+            const alt = cfg.alt ? await cfg.alt() : null;
+            if (!alt) throw new Error('a claim needs the pool lookup table (P01_V2_ALT)');
+            sig = await sendV0([ixs[0], ed25519Ix(claim.pk, claim.sig, cfg.digest(sub)), ...ixs.slice(1)], pool, alt);
+          } else sig = await send(ixs, [], pool);
+        }
         return sig;
       });
     },

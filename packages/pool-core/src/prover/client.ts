@@ -69,7 +69,8 @@ export function createProverClient(backend: ProverBackend, clock: () => number =
 export function inlineBackend(w: V2Wasm): ProverBackend {
   return {
     async prove(r) {
-      await Promise.resolve();
+      // a macrotask yield: the host's event loop (timers, I/O, a test runner's RPC) runs before the blocking proof
+      await new Promise((ok) => setTimeout(ok, 0));
       return w.vjs_prove(r.witness, r.statement, r.deployment, r.submitter, PROFILE_V48);
     },
   };

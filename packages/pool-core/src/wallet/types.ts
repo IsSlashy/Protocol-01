@@ -1,4 +1,5 @@
 /** Types of the wallet facade (COORD wp9core-api.md). */
+import type { V1Prover } from '../migrate.js';
 import type { BackupMedium, BackupState, KeyValueStore } from '../vault.js';
 import type { MirrorClient } from '../sync.js';
 import type { ProverClient } from '../prover/client.js';
@@ -12,7 +13,7 @@ import type { WalletMode } from '../keys.js';
 /** Journey events, each emitted from the real step it names. */
 export type StyxEvent =
   | { kind: 'walletConnected'; address: string }
-  | { kind: 'signatureGiven'; what: 'deposit'; address: string }
+  | { kind: 'signatureGiven'; what: 'deposit' | 'claim'; address: string }
   | { kind: 'depositSent'; signature: string; door: bigint }
   | { kind: 'depositConfirmed'; noteId: string; door: bigint; slot: bigint }
   | { kind: 'maturity'; noteId: string; secondsLeft: number; crowd: number }
@@ -23,7 +24,9 @@ export type StyxEvent =
   | { kind: 'transactionSent'; planId: string; attempt: number }
   | { kind: 'confirmed'; planId: string; slot: bigint }
   | { kind: 'noteReady'; noteId: string; v: bigint }
-  | { kind: 'failed'; planId?: string; reason: string; retryable: boolean };
+  | { kind: 'failed'; planId?: string; reason: string; retryable: boolean }
+  | { kind: 'migrationSent'; v1NoteId: string; noteId: string; lamports: bigint }
+  | { kind: 'routeNotice'; oblivious: boolean; message: string };
 
 export type StyxListener = (e: StyxEvent) => void;
 
@@ -38,6 +41,10 @@ export interface RelayerClient {
   /** the relayer's submitter key (32 bytes): the proof binds it */
   submitter(): Promise<Uint8Array>;
   submit(body: Uint8Array): Promise<Uint8Array>;
+  /** migrate_v1 of one v1 note (POST /api/v2/migrate): one fixed answer, never a result */
+  migrate?(body: Uint8Array): Promise<Uint8Array>;
+  /** how this client reaches the relayer: over OHTTP, or plainly (then the notice says the relayer sees the IP) */
+  route?: { oblivious: boolean; notice: string };
 }
 
 /** Global pool reads (the same for every wallet) and the program-logs stream. */
@@ -66,6 +73,8 @@ export interface StyxWalletDeps {
   v1Notes?: () => V1NoteRef[];
   /** v1 pool accounts a v2 exit never pays into */
   v1PoolAccounts?: string[];
+  /** the web app's v1 prover: the C7 proof of a held v1 note bound to a migration PDA (migrate_v1) */
+  v1Prover?: V1Prover;
   /** unix seconds */
   now?: () => number;
   /** seconds a payment takes to land after the click (immediate send), for the guard's landing estimate */
@@ -85,7 +94,7 @@ export interface PaymentPlan {
   id: string;
   route: Route;
   amount: bigint;
-  to: { kind: 'request'; text: string } | { kind: 'address'; address: string };
+  to: PayTo;
   guard: GuardVerdict;
   fee: bigint;
   abandonLamports: bigint;
@@ -100,6 +109,19 @@ export interface PreparedPayment {
   cancel(): void;
 }
 
-export interface SendResult { planId: string; attempts: number; slot: bigint; nf1: Uint8Array; cm: [Uint8Array, Uint8Array] }
+export interface SendResult {
+  planId: string; attempts: number; slot: bigint; nf1: Uint8Array; cm: [Uint8Array, Uint8Array];
+  /** a claim payment: the link the payer hands the payee off chain (it carries the amount and the opening) */
+  claimLink?: string;
+}
+
+/** Where a payment goes: a Styx request, a public address (an exit), or an address-bound claim note for a Solana key (SD 4.5). */
+export type PayTo =
+  | { kind: 'request'; text: string }
+  | { kind: 'address'; address: string }
+  | { kind: 'claim'; pkB: string; expiresInSlots?: number };
+
+/** The payee's Solana key signing the claim's statement digest (a wallet adapter's signMessage over raw bytes). */
+export interface ClaimSigner { publicKey: string; signMessage(message: Uint8Array): Promise<Uint8Array> }
 
 export interface CreatedWallet { words: string[]; mode: WalletMode }

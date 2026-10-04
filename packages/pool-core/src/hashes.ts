@@ -40,6 +40,10 @@ export class NoteHashes {
   owner(nk: Uint8Array, d: bigint, beta: Uint8Array): Uint8Array {
     return this.w.p2_owner(nk, d, beta);
   }
+  /** S_260(pk || o_ref || t_exp): owner of an address-bound claim note (okind 1); pk as 5 felts (40 bytes) */
+  claimOwner(pk: Uint8Array, oRef: Uint8Array, tExp: bigint): Uint8Array {
+    return this.w.p2_claim_owner(pk, oRef, tExp);
+  }
   /** S_265 owner of a monthly envelope (okind 2) */
   envOwner(oS: Uint8Array, oM: Uint8Array, tDue: bigint): Uint8Array {
     return this.w.p2_env_owner(oS, oM, tDue);

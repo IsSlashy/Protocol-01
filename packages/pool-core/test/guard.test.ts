@@ -6,7 +6,7 @@
  * wins must be one the guard holds; a link found on a sent payment fails the test.
  */
 import { describe, expect, it } from 'vitest';
-import { guardSend, coverR, type GuardInput, type PoolDeposit } from '../src/guard.js';
+import { guardSend, coverR, sumMatches, type GuardInput, type PoolDeposit } from '../src/guard.js';
 import { attackReceiverView, type ReceiverView } from '../src/adversary.js';
 import { DEFAULT_POOL_PARAMS, F, V_MIN } from '../src/constants.js';
 
@@ -198,6 +198,76 @@ describe('guard: single checks', () => {
       pool: { deposits: [own, ...fresh], exits: [] },
     }));
     expect(v.verdict).toBe('discreet');
+  });
+});
+
+describe('guard: own addresses, the window, the near-exact sum, the fee, wide subsets, the discreet re-check', () => {
+  const own = (addresses: string[], deposits: PoolDeposit[] = []) => ({ addresses, deposits, exits: [], inflows: [], payees: [] });
+  it('the crowd never counts the own addresses of the sender (X01)', () => {
+    // 25 of the wallet's own earlier one-time addresses and 5 others: the crowd is 6, not 31
+    const mine = Array.from({ length: 25 }, (_, k) => ({ address: `old${k}`, door: 50_000_000n, time: 900_000 + k, g: 0 }));
+    const others = crowdOf(5, 900_100, 10, 50_000_000n);
+    const v = guardSend(baseInput({ own: own(mine.map((d) => d.address)), pool: { deposits: [...mine, ...others], exits: [] } }));
+    expect(v.reasons.find((r) => r.code === 'crowd')?.crowd).toBe(6);
+    expect(v.verdict).toBe('hold');
+  });
+  it('the crowd counts only funders of the last 7 days (X02)', () => {
+    const T = 2_000_000;
+    const old = crowdOf(30, T - 8 * 24 * 3600, 60, 50_000_000n);
+    const v = guardSend(baseInput({ landingTime: T, pool: { deposits: old, exits: [] } }));
+    expect(v.reasons.find((r) => r.code === 'crowd')?.crowd).toBe(1);
+    expect(v.verdict).toBe('hold');
+  });
+  it('sumMatches: the near-exact range (change below V_min) gives the amount away (X04)', () => {
+    // 0.8 SOL of deposits paying need = 0.799 SOL: R(need) is 1 SOL, but the 0.001 SOL left is below V_min
+    const a = 799_000_000n - F;
+    expect(coverR(a + F, p.doors)).toBe(SOL);
+    expect(sumMatches(800_000_000n, a, p)).toBe(true);
+    expect(sumMatches(799_000_000n + V_MIN, a, p)).toBe(false);
+  });
+  it('sumMatches: the fee is part of the need (X05)', () => {
+    // paying exactly 1 SOL needs 1 SOL + F: R = 1.005 SOL matches, 1 SOL alone does not
+    expect(sumMatches(1_005_000_000n, SOL, p)).toBe(true);
+    expect(sumMatches(SOL, SOL, p)).toBe(false);
+  });
+  it('a wide subset (4 deposits from 4 addresses) that matches holds when no other funder deposited in its interval (X07)', () => {
+    const mine = [
+      { address: 'm1', door: 500_000_000n, time: 500_000, g: 0 },
+      { address: 'm2', door: 200_000_000n, time: 500_100, g: 0 },
+      { address: 'm3', door: 100_000_000n, time: 500_200, g: 0 },
+      { address: 'm4', door: 50_000_000n, time: 500_300, g: 0 },
+    ];
+    const others = crowdOf(30, 600_000, 60, 5_000_000n);
+    const v = guardSend(baseInput({ amount: 849_000_000n - F, own: own(mine.map((d) => d.address), mine), pool: { deposits: [...mine, ...others], exits: [] } }));
+    expect(v.reasons.find((r) => r.code === 'top-up-combo')?.blocking).toBe(true);
+    expect(v.verdict).toBe('hold');
+  });
+  it('discreet only when the later landing clears every check: a quiet pool stays on hold (X08)', () => {
+    const T = 1_000_000;
+    const v = guardSend(baseInput({ landingTime: T, discreetEarliestLanding: T + 600, pool: { deposits: crowdOf(5, T - 50_000, 100, SOL), exits: [] } }));
+    expect(v.verdict).toBe('hold');
+  });
+  it('own addresses never cover a per-address sum (X09)', () => {
+    // the wallet's single 1 SOL deposit pays 0.9 SOL (R = 1 SOL); 25 of its own old addresses hold 1 SOL each
+    const me = { address: 'me', door: SOL, time: 500_000, g: 0 };
+    const old = Array.from({ length: 25 }, (_, k) => ({ address: `old${k}`, door: SOL, time: 500_100 + k, g: 0 }));
+    const others = crowdOf(30, 600_000, 60, 5_000_000n);
+    const v = guardSend(baseInput({ amount: 900_000_000n, own: own(['me', ...old.map((d) => d.address)], [me]), pool: { deposits: [me, ...old, ...others], exits: [] } }));
+    expect(v.reasons.find((r) => r.code === 'top-up-sum')?.crowd).toBe(1);
+    expect(v.verdict).toBe('hold');
+  });
+  it('own addresses never cover a combination (X10)', () => {
+    const a = 1_126_700_000n;
+    const mine = [{ address: 'me1', door: SOL, time: 500_000, g: 0 }, { address: 'me2', door: 200_000_000n, time: 500_120, g: 0 }];
+    const oldPairs: PoolDeposit[] = [];
+    for (let k = 0; k < 12; k++) {
+      oldPairs.push({ address: `oa${k}`, door: SOL, time: 520_000 + 1_000 * k, g: 0 });
+      oldPairs.push({ address: `ob${k}`, door: 200_000_000n, time: 520_060 + 1_000 * k, g: 0 });
+    }
+    const others = crowdOf(30, 600_000, 60, 5_000_000n);
+    const v = guardSend(baseInput({ amount: a, own: own(['me1', 'me2', ...oldPairs.map((d) => d.address)], mine), pool: { deposits: [...mine, ...oldPairs, ...others], exits: [] } }));
+    expect(v.reasons.find((r) => r.code === 'top-up-combo')?.crowd).toBe(1);
+    expect(v.verdict).toBe('hold');
   });
 });
 

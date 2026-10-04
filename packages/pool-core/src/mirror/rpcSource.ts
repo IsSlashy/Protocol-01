@@ -80,7 +80,7 @@ export function rpcEpochSource(rpc: MirrorRpc, o: { epochSlots: number; firstSlo
           const m = /^Program data: (.+)$/.exec(line);
           if (m) for (const f of m[1].split(' ')) fields.push(new Uint8Array(Buffer.from(f, 'base64')));
         }
-        const pool = fields.filter((f) => f.length > 7 && /^P1V2(DEP|VJS|FLB|CKP)$/.test(String.fromCharCode(...f.subarray(0, 7))));
+        const pool = fields.filter((f) => f.length > 7 && /^P1V2(DEP|MIG|VJS|FLB|CKP)$/.test(String.fromCharCode(...f.subarray(0, 7))));
         if (pool.length === 0) continue;
         const vjs = pool.find((f) => String.fromCharCode(...f.subarray(0, 7)) === 'P1V2VJS');
         let recipient: Uint8Array = new Uint8Array(32);
@@ -115,7 +115,9 @@ export function connectionMirrorRpc(conn: import('@solana/web3.js').Connection):
     async transaction(sig) {
       const t = await conn.getTransaction(sig, { commitment: 'finalized', maxSupportedTransactionVersion: 0 });
       if (!t || !t.meta) return null;
-      const keys = t.transaction.message.getAccountKeys().staticAccountKeys.map((k) => k.toBase58());
+      // v0 (a claim's pool transaction through the lookup table): static keys, then the loaded writable and readonly ones
+      const all = t.transaction.message.getAccountKeys({ accountKeysFromLookups: t.meta.loadedAddresses ?? undefined });
+      const keys = [...all.staticAccountKeys, ...(all.accountKeysFromLookups?.writable ?? []), ...(all.accountKeysFromLookups?.readonly ?? [])].map((k) => k.toBase58());
       const pidx = keys.indexOf(ZK_SHIELDED.toBase58());
       const ix = t.transaction.message.compiledInstructions.find((c) => c.programIdIndex === pidx && Buffer.from(c.data.subarray(0, 8)).equals(vjsDisc));
       return {

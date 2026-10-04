@@ -10,6 +10,7 @@ import { F, PROOF_BYTES_V48, RECORD_BYTES } from '../src/constants.js';
 import { platformCsprng, randomBytes } from '../src/rng.js';
 import { toHex } from '../src/felt.js';
 import { MemoryStore } from '../src/vault.js';
+import { nullifierView } from '../src/relayer/service.js';
 
 const POOL = new Uint8Array(32).fill(7);
 const rb = (n: number) => randomBytes(platformCsprng, n);
@@ -20,7 +21,7 @@ function makeSub(over: Partial<Statement> = {}, mode: 'immediate' | 'discreet' =
   const st: Statement = {
     root: rb(32), nf1: rb(32), nf2: rb(32), cm1: rb(32), cm2: rb(32),
     a: 0n, vOut: 0n, fee: F, cNote: 10_000_000_000n, bDep: 10n, bExit: 10n, tLo: 1_000n, tHi: 3_000n,
-    pk: rb(40), ext: new Uint8Array(32), vMin: 2_000_000n, g: 0n, era: 0n, ...over,
+    pk: new Uint8Array(40), ext: new Uint8Array(32), vMin: 2_000_000n, g: 0n, era: 0n, ...over,
   };
   st.ext = over.ext ?? computeExt(POOL, recipient, records[0], records[1], st.era, st.g);
   return { mode, kind: 'real', statement: encodeStatement(st), proof: rb(PROOF_BYTES_V48), records, recipient };
@@ -162,5 +163,27 @@ describe('relayer: discreet send window', () => {
     await settle();
     expect((await H.store.keys()).length).toBe(0);
     expect(H.logs).toContain('refused: discreet-late');
+  });
+});
+
+describe('relayer: double spend checks on both nullifiers (X23, X24, X29)', () => {
+  it('nf_2 already landed or in flight is refused; nf_1 equal to nf_2 is refused; a fresh pair passes', () => {
+    const ok = makeSub();
+    expect(preUploadChecks(ok, view(), () => true).ok).toBe(true);
+    const nf2 = ok.statement.slice(64, 96);
+    expect(preUploadChecks(ok, view({ nullifiers: new Set([toHex(nf2)]) }), () => true).failures).toContain('nullifier');
+    const same = rb(32);
+    expect(preUploadChecks(makeSub({ nf1: same, nf2: same }), view(), () => true).failures).toContain('nullifier');
+  });
+  it('the service view holds both nullifiers of every flow in flight, so a second VJS spending either is refused', () => {
+    const a = makeSub();
+    const inFlight = new Map([[toHex(a.statement.slice(32, 64)), { nf2: toHex(a.statement.slice(64, 96)) }]]);
+    const nfs = nullifierView(['00'.repeat(32)], inFlight);
+    expect(nfs.size).toBe(3);
+    // another submission whose nf_1 is the in-flight nf_2
+    const b = makeSub({ nf1: a.statement.slice(64, 96) });
+    expect(preUploadChecks(b, view({ nullifiers: nfs }), () => true).failures).toContain('nullifier');
+    const c = makeSub({ nf2: a.statement.slice(32, 64) });
+    expect(preUploadChecks(c, view({ nullifiers: nfs }), () => true).failures).toContain('nullifier');
   });
 });
