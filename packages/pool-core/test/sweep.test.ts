@@ -12,6 +12,7 @@ import { P, u64le } from '../src/felt.js';
 import { createChainRunner } from '../src/relayer/runner.js';
 import { NfModel } from '../src/chain/nft.js';
 import { MemoryStore } from '../src/vault.js';
+import type { BudgetConfig } from '../src/relayer/guards.js';
 import { platformCsprng, randomBytes } from '../src/rng.js';
 
 const signer = Keypair.generate().publicKey;
@@ -97,7 +98,7 @@ function view(era = 3n): RelayerPoolView {
 }
 const settle = async () => { for (let i = 0; i < 40; i++) await new Promise((r) => setTimeout(r, 0)); };
 
-function harness(o: { held?: Map<string, bigint>; migrationFails?: boolean; serve?: boolean } = {}) {
+function harness(o: { held?: Map<string, bigint>; migrationFails?: boolean; serve?: boolean; budget?: BudgetConfig } = {}) {
   const held = o.held ?? new Map<string, bigint>();
   const sweeps: { era: bigint; x: string; pda: string }[] = [];
   const reads: string[] = [];
@@ -117,7 +118,7 @@ function harness(o: { held?: Map<string, bigint>; migrationFails?: boolean; serv
     },
     view: async () => view(), verifyProof: () => true, rng: platformCsprng, epochSlots: 750n, store: new MemoryStore(),
     now: () => 0, sleep: async (ms) => { waits.push(ms); }, rateWindowMs: 60_000, ratePerWindow: 50, log: (l) => logs.push(l),
-    relayerKey: Keypair.generate().publicKey,
+    relayerKey: Keypair.generate().publicKey, budget: o.budget,
   });
   return { relayer, held, sweeps, reads, migrations, logs, waits };
 }
@@ -217,5 +218,43 @@ describe('chain runner: runSweep', () => {
     expect(ix.keys[7].pubkey.equals(migrationPda(1n, x))).toBe(true);
     expect(Buffer.from(new Uint8Array(ix.data).subarray(8, 16)).equals(Buffer.from(u64le(1n)))).toBe(true);
     expect(sent[0].bytes).toBeLessThanOrEqual(1_232);
+  });
+});
+
+describe('the lifetime loss bound covers migrations and sweeps too (verify:wp10b: the 16 SOL bound)', () => {
+  const SOL = 1_000_000_000n;
+  const budget = (chainWorth: () => Promise<bigint>): BudgetConfig => ({
+    balance: async () => 16n * SOL, lockedRent: () => 0n, chainWorth, perFlowLamports: 1_241_035_040n, floorLamports: 0n, stopLossWorthLamports: 15n * SOL,
+  });
+  it('under the stop-loss read from the chain, a migration and a sweep send nothing', async () => {
+    const x = xOf();
+    const H = harness({ migrationFails: true, budget: budget(async () => 15n * SOL) });
+    H.held.set(migrationPda(3n, x).toBase58(), 995_000_000n);
+    await H.relayer.migrate('ip', encodeMigration(migration(3n, x)));
+    await H.relayer.sweep('ip', encodeSweep({ era: 3n, x }));
+    await new Promise((r) => setTimeout(r, 30)); await settle();
+    expect(H.migrations.length).toBe(0);
+    expect(H.sweeps).toEqual([]);
+    expect(H.logs.filter((l) => l === 'shed: budget (stop-loss)').length).toBe(2);
+  });
+  it('a chain worth that cannot be read stops them (fail closed)', async () => {
+    const x = xOf();
+    const H = harness({ budget: budget(async () => { throw new Error('503'); }) });
+    H.held.set(migrationPda(3n, x).toBase58(), 995_000_000n);
+    await H.relayer.migrate('ip', encodeMigration(migration(3n, x)));
+    await H.relayer.sweep('ip', encodeSweep({ era: 3n, x }));
+    await new Promise((r) => setTimeout(r, 30)); await settle();
+    expect(H.migrations.length).toBe(0);
+    expect(H.sweeps).toEqual([]);
+  });
+  it('above the stop-loss they run', async () => {
+    const x = xOf();
+    const H = harness({ budget: budget(async () => 16n * SOL) });
+    H.held.set(migrationPda(3n, x).toBase58(), 995_000_000n);
+    await H.relayer.migrate('ip', encodeMigration(migration(3n, x)));
+    await H.relayer.sweep('ip', encodeSweep({ era: 3n, x }));
+    await new Promise((r) => setTimeout(r, 30)); await settle();
+    expect(H.migrations.length).toBe(1);
+    expect(H.sweeps.length).toBe(1);
   });
 });

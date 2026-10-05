@@ -36,11 +36,16 @@ import {
 } from '@solana/web3.js';
 import nacl from 'tweetnacl';
 
-import { handlePoolRequest } from '@/lib/privacy/worker/poolHandlers';
+import { configurePoolHandlers, handlePoolRequest } from '@/lib/privacy/worker/poolHandlers';
 import { buildDerivationMessage } from '@/lib/privacy/message';
 
 const LIVE = process.env.P01_LIVE_BUY === '1';
 const BASE = process.env.P01_BASE ?? 'https://protocol-01.dev';
+// WP10b: the pool the claim buys a note of (0.1, 1 or 10 SOL; founder point 3 of 2026-10-04), 1 by default
+const DENOM = Number(process.env.P01_LIVE_DENOMINATION ?? '1');
+// a protected preview deployment: Vercel's automation bypass header on every request to BASE (never printed)
+const BYPASS: Record<string, string> = process.env.P01_VERCEL_BYPASS ? { 'x-vercel-protection-bypass': process.env.P01_VERCEL_BYPASS } : {};
+const fetch = (url: string, init: RequestInit = {}) => globalThis.fetch(url, { ...init, headers: { ...(init.headers as Record<string, string> | undefined), ...BYPASS } });
 
 function say(s: string) {
   // eslint-disable-next-line no-console
@@ -68,6 +73,9 @@ describe.skipIf(!LIVE)('buying a note that was deposited before you arrived', ()
         ),
       );
       const conn = new Connection(process.env.P01_LIVE_RPC!, 'confirmed');
+      // the worker's own RPC (WP10b devnet finding: never configured here, so the import step at 5 could not read
+      // the pool's history and refused every note this test bought)
+      configurePoolHandlers(process.env.P01_LIVE_RPC!);
       say(`buyer   ${wallet.publicKey.toBase58()}`);
 
       // ── 1. What does a note cost, and where does the money go? ────────────
@@ -86,7 +94,7 @@ describe.skipIf(!LIVE)('buying a note that was deposited before you arrived', ()
           SystemProgram.transfer({
             fromPubkey: wallet.publicKey,
             toPubkey: till,
-            lamports: terms.priceLamports,
+            lamports: DENOM === 1 ? terms.priceLamports : Math.round(DENOM * 1e9),
           }),
         ),
         [wallet],
@@ -108,7 +116,7 @@ describe.skipIf(!LIVE)('buying a note that was deposited before you arrived', ()
         const res = await fetch(`${BASE}/api/claim-for-payment`, {
           method: 'POST',
           headers: { 'content-type': 'application/json' },
-          body: JSON.stringify({ signature: paySig, proof }),
+          body: JSON.stringify({ signature: paySig, proof, denomination: DENOM }),
         });
         claim = await res.json();
         // 404 means the deployment's RPC has not caught up with ours yet. That
@@ -153,7 +161,7 @@ describe.skipIf(!LIVE)('buying a note that was deposited before you arrived', ()
         body: JSON.stringify({
           recipientAddress: ident.address,
           token: 'SOL',
-          denomination: 1,
+          denomination: DENOM,
           claimCode: claim.claimCode,
         }),
       });
@@ -196,7 +204,7 @@ describe.skipIf(!LIVE)('buying a note that was deposited before you arrived', ()
       } as never)) as { note: { leafIndex: number; denomination: number }; merklePath?: string };
       say(`5. OPENED ${imported.note.denomination} SOL  path ${imported.merklePath ?? '?'}`);
       expect(typeof imported.note.leafIndex, 'the blob opened to no leaf').toBe('number');
-      expect(imported.note.denomination).toBe(1);
+      expect(imported.note.denomination).toBe(DENOM);
       // A stored path means the eventual spend needs no history rebuild — the
       // difference between a subscription that proves in seconds and one that
       // walks the pool first.

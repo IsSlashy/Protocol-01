@@ -42,8 +42,8 @@ function view(over: Partial<RelayerPoolView> = {}): RelayerPoolView {
 
 const settle = async (n = 50) => { for (let i = 0; i < n; i++) await new Promise((r) => setTimeout(r, 0)); };
 
-function harness(o: { abuse?: Partial<AbuseConfig>; flowMs?: number; fail?: () => boolean; clock?: { t: number } } = {}) {
-  const clock = o.clock ?? { t: 1_000_000 };
+function harness(o: { abuse?: Partial<AbuseConfig>; flowMs?: number; fail?: () => boolean; clock?: { t: number; slot?: bigint } } = {}) {
+  const clock: { t: number; slot?: bigint } = o.clock ?? { t: 1_000_000 };
   const calls = { view: 0, verify: 0, flows: [] as Submission[], running: 0, maxConcurrent: 0 };
   const logs: string[] = [];
   const relayer = createRelayer({
@@ -59,7 +59,7 @@ function harness(o: { abuse?: Partial<AbuseConfig>; flowMs?: number; fail?: () =
         } finally { calls.running--; }
       },
     },
-    view: async () => { calls.view++; return view(); },
+    view: async () => { calls.view++; return view(clock.slot !== undefined ? { slot: clock.slot } : {}); },
     verifyProof: () => { calls.verify++; return true; },
     rng: platformCsprng, epochSlots: 750n, store: new MemoryStore(), now: () => clock.t, sleep: async () => {},
     ratePerWindow: 1_000_000, ohttpPerWindow: 1_000_000, log: (l) => logs.push(l),
@@ -154,8 +154,11 @@ describe('(b) limits without identity', () => {
     await settle();
     expect(H.calls.flows.length).toBe(3);
     expect(H.relayer.counters().shed.hourly).toBe(1);
-    H.clock.t += 3_600_000;
-    await H.relayer.submit('x', encodeSubmission(makeSub())); await settle();
+    // an hour later the chain has moved 9,000 slots (400 ms each): the next statement names a window current then. It
+    // used to reuse the old window, accepted only because the cached view was aged from the newer read time (fixed in
+    // the WP10b repair: a view is aged from its own read time, verify:wp10b I12)
+    H.clock.t += 3_600_000; H.clock.slot = 1_100n + 9_000n;
+    await H.relayer.submit('x', encodeSubmission(makeSub({ tLo: 10_000n, tHi: 11_500n }))); await settle();
     expect(H.calls.flows.length).toBe(4);
   });
 

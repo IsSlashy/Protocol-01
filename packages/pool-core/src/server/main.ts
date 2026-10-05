@@ -9,7 +9,10 @@
  * (host:port, default 127.0.0.1:8787, so a Tor onion service or a reverse proxy
  * sits in front), P01_V2_IP_MODE ('none' by default: the socket address is never
  * read), and the abuse limits P01_V2_MAX_RUNNING, P01_V2_MAX_QUEUED,
- * P01_V2_FLOWS_PER_HOUR, P01_V2_FLOAT_LAMPORTS_PER_HOUR, P01_V2_FLOW_COST_LAMPORTS.
+ * P01_V2_FLOWS_PER_HOUR, P01_V2_FLOAT_LAMPORTS_PER_HOUR, P01_V2_FLOW_COST_LAMPORTS; P01_V2_SPARE_BUFFER=1 keeps
+ * one per-flow buffer made ahead (WP10b); the fixed budget P01_V2_BUDGET_LAMPORTS (default 16 SOL),
+ * P01_V2_MAX_LOSS_LAMPORTS (default 1 SOL; the stop-loss is their difference, on by default, read from the chain),
+ * P01_V2_STOP_LOSS_LAMPORTS (overrides it), P01_V2_FLOOR_LAMPORTS, P01_V2_LOSS_LAMPORTS_PER_DAY, P01_V2_BUDGET_WAIT_MS.
  * It logs no IP and no submission content.
  */
 import { readFileSync } from 'node:fs';
@@ -19,7 +22,7 @@ import { createService, PER_FLOW_BUFFER_RENT } from '../relayer/service';
 import { createGateway } from '../ohttp/index';
 import { SUBMISSION_BYTES } from '../relayer/submission';
 import { createRelayerHttpServer } from './node';
-import type { AbuseConfig } from '../relayer/guards';
+import { budgetFromEnv, type AbuseConfig } from '../relayer/guards';
 
 function num(name: string): number | undefined {
   const v = process.env[name]?.trim();
@@ -37,12 +40,19 @@ export async function main(): Promise<void> {
   if (num('P01_V2_FLOWS_PER_HOUR') !== undefined) abuse.flowsPerHour = num('P01_V2_FLOWS_PER_HOUR');
   if (process.env.P01_V2_FLOAT_LAMPORTS_PER_HOUR) abuse.floatLamportsPerHour = BigInt(process.env.P01_V2_FLOAT_LAMPORTS_PER_HOUR.trim());
   if (process.env.P01_V2_FLOW_COST_LAMPORTS) abuse.flowCostLamports = BigInt(process.env.P01_V2_FLOW_COST_LAMPORTS.trim());
+  if (process.env.P01_V2_LOSS_LAMPORTS_PER_DAY) abuse.lossLamportsPerDay = BigInt(process.env.P01_V2_LOSS_LAMPORTS_PER_DAY.trim());
   const svc = createService({
     rpcUrls: urls, signer, era: BigInt(process.env.P01_V2_ERA ?? '0'), firstSlot: num('P01_V2_FIRST_SLOT') ?? 0,
     epochSlots: num('P01_V2_EPOCH_SLOTS') ?? 750, bufferRentLamports: PER_FLOW_BUFFER_RENT,
     altAddress: process.env.P01_V2_ALT ? new PublicKey(process.env.P01_V2_ALT.trim()) : undefined, abuse,
+    spareBuffer: process.env.P01_V2_SPARE_BUFFER === '1', // WP10b: one buffer made ahead (long-running relayer only)
+    stageCommitment: process.env.P01_V2_STAGE_COMMITMENT === 'processed' ? 'processed' : undefined,
     log: (l) => console.log(l),
+    // one fixed budget (founder 2026-10-05): the floor kept free, the stop-loss (on by default), the longest wait
+    budget: budgetFromEnv(process.env),
   });
+  // a stop (redeploy, scale-down) gives the spare buffer's rent back; the reaper of the next start covers a kill
+  process.once('SIGTERM', () => { svc.stop(); void svc.closeSpare().catch(() => {}).finally(() => process.exit(0)); });
   const hex = process.env.P01_V2_OHTTP_SECRET_KEY?.trim() ?? '';
   const gateway = /^[0-9a-fA-F]{64}$/.test(hex)
     ? await createGateway({ keyId: (num('P01_V2_OHTTP_KEY_ID') ?? 1) & 0xff, secretKey: Uint8Array.from(Buffer.from(hex, 'hex')), randomBytes: (n) => new Uint8Array(randomBytes(n)) })
