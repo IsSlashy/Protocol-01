@@ -155,3 +155,29 @@ describe('mirror: records of a VJS landed by another submitter (chunk reader)', 
     expect(() => new PoolReplica(h).apply(encodeWindow(0n, out))).not.toThrow();
   });
 });
+
+describe('replica pull (WP10 devnet finding, run-live-3c)', () => {
+  it('a pull that takes long keeps going until it reaches the epoch completed when it ends, not when it started', async () => {
+    let last = 3n;
+    const client = {
+      lastCompletedEpoch: async () => last,
+      // each window takes "a while": the chain completes one more epoch per fetched window until epoch 9
+      window: async (e: bigint) => { if (last < 9n) last += 1n; return encodeWindow(e, []); },
+    };
+    const rep = new PoolReplica(h);
+    await rep.pull(client);
+    expect(rep.nextEpoch).toBe(10n);
+  });
+});
+
+describe('replica pull, concurrent (WP10 devnet finding, run-live-4m: "window 323 out of order")', () => {
+  it('two pulls at once on one replica (the relayer view and its nullifier model) both succeed, each window applied once', async () => {
+    const client = {
+      lastCompletedEpoch: async () => 5n,
+      window: async (e: bigint) => { await new Promise((r) => setTimeout(r, 5)); return encodeWindow(e, []); },
+    };
+    const rep = new PoolReplica(h);
+    await Promise.all([rep.pull(client), rep.pull(client), rep.pull(client)]);
+    expect(rep.nextEpoch).toBe(6n);
+  });
+});

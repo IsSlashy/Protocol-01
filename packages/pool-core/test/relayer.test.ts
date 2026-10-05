@@ -10,7 +10,10 @@ import { F, PROOF_BYTES_V48, RECORD_BYTES } from '../src/constants.js';
 import { platformCsprng, randomBytes } from '../src/rng.js';
 import { toHex } from '../src/felt.js';
 import { MemoryStore } from '../src/vault.js';
-import { nullifierView } from '../src/relayer/service.js';
+import { liveNullifiers, nfModelWithTail, nullifierView } from '../src/relayer/service.js';
+import { PoolReplica } from '../src/sync.js';
+import { NfModel, nfValue } from '../src/chain/nft.js';
+import { h } from './fixture.js';
 
 const POOL = new Uint8Array(32).fill(7);
 const rb = (n: number) => randomBytes(platformCsprng, n);
@@ -113,6 +116,7 @@ describe('relayer: M18 pre-upload checks refuse before any upload', () => {
     ['era', () => makeSub({ era: 1n }), {}, 'era'],
     ['t_hi margin', () => makeSub({ tHi: 1_120n }), {}, 'thi-margin'],
     ['fee', () => makeSub({ fee: F - 1n }), {}, 'fee'],
+    ['fee above F (verify:wp10:r3 V3)', () => makeSub({ fee: F + 1n }), {}, 'fee'],
     ['ext (record swapped)', () => { const s = makeSub(); s.records = [s.records[1], s.records[0]]; return s; }, {}, 'ext'],
     ['ext (recipient swapped)', () => { const s = makeSub(); s.recipient = new Uint8Array(32).fill(3); return s; }, {}, 'ext'],
   ];
@@ -185,5 +189,67 @@ describe('relayer: double spend checks on both nullifiers (X23, X24, X29)', () =
     expect(preUploadChecks(b, view({ nullifiers: nfs }), () => true).failures).toContain('nullifier');
     const c = makeSub({ nf2: a.statement.slice(32, 64) });
     expect(preUploadChecks(c, view({ nullifiers: nfs }), () => true).failures).toContain('nullifier');
+  });
+  it('WP10 devnet finding (claim diagnosis F4): the view reads the live sets, so once a failed flow leaves, its retry with the same nullifiers is not refused', () => {
+    const a = makeSub();
+    const landed = new Set(['00'.repeat(32)]);
+    const inFlight = new Map([[toHex(a.statement.slice(32, 64)), { nf2: toHex(a.statement.slice(64, 96)) }]]);
+    const nfs = liveNullifiers(landed, inFlight);
+    const v = view({ nullifiers: nfs });
+    expect(preUploadChecks(makeSub({ nf1: a.statement.slice(64, 96) }), v, () => true).failures).toContain('nullifier');
+    inFlight.clear(); // the flow failed and left
+    expect(preUploadChecks(a, v, () => true).ok).toBe(true);
+    landed.add(toHex(a.statement.slice(32, 64))); // it landed after all
+    expect(preUploadChecks(a, v, () => true).failures).toContain('nullifier');
+  });
+});
+
+describe('relayer nullifier view: landed through this relayer, and in flight (verify:wp10:r3 V23, V24)', () => {
+  it('an nf1 landed through this relayer but not yet in the synced view is refused', async () => {
+    const H = harness();
+    const a = makeSub();
+    await H.relayer.submit('ip-a', encodeSubmission(a));
+    await settle();
+    expect(H.flows.length).toBe(1);
+    // the replica (the view) has not seen the landing yet; a second VJS with the same nf1 and a fresh nf2
+    const b = makeSub({ nf1: a.statement.slice(32, 64) });
+    await H.relayer.submit('ip-b', encodeSubmission(b));
+    await settle();
+    expect(H.flows.length).toBe(1);
+  });
+  it('the live view refuses an nf1 that is in flight', () => {
+    const a = makeSub();
+    const inFlight = new Map([[toHex(a.statement.slice(32, 64)), { nf2: toHex(a.statement.slice(64, 96)) }]]);
+    const v = view({ nullifiers: liveNullifiers(new Set(), inFlight) });
+    expect(preUploadChecks(makeSub({ nf1: a.statement.slice(32, 64) }), v, () => true).failures).toContain('nullifier');
+    expect(preUploadChecks(makeSub({ nf2: a.statement.slice(32, 64) }), v, () => true).failures).toContain('nullifier');
+  });
+});
+
+describe('the relayer nullifier model with the confirmed tail (WP10 devnet finding, 9123)', () => {
+  const vjsLog = (nfNextIndexBefore: bigint) => ({
+    kind: 'vjs' as const, g: 0, nf1: rb(32).map((b, i) => (i === 0 ? b & 0x0f : b)), nf2: rb(32).map((b, i) => (i === 0 ? b & 0x0f : b)), cm1: rb(32), cm2: rb(32), outTree: 0,
+    idx1: 0, idx2: 1, seq1: 0n, seq2: 0n, recordsHash: rb(32), nfNextIndexBefore,
+  });
+  it('applies the tail in nullifier-index order and stops at a hole, never past it', () => {
+    const rep = new PoolReplica(h);
+    const a = vjsLog(1n); const b = vjsLog(3n); const hole = vjsLog(7n);
+    const m = nfModelWithTail(rep, 0, [hole, b, a]);
+    expect(m.leaves.length).toBe(5); // the sentinel, then a and b (two leaves each); the entry after the hole is left out
+    const ref = new NfModel(); ref.insertPair(nfValue(a.nf1), nfValue(a.nf2)); ref.insertPair(nfValue(b.nf1), nfValue(b.nf2));
+    expect(toHex(m.root())).toBe(toHex(ref.root()));
+    // another tree's entries are not this tree's
+    expect(nfModelWithTail(rep, 1, [a, b]).leaves.length).toBe(1);
+  });
+  it('a tail entry the replica already holds is skipped, so the fresh entry behind it is still applied (verify:wp10:r3 V10)', () => {
+    const rep = new PoolReplica(h);
+    const a = vjsLog(1n); const b = vjsLog(3n);
+    // the replica's completed epochs already hold a
+    rep.events.push({ kind: 'vjs', log: a, meta: undefined as never });
+    rep.nullifiers.add(toHex(a.nf1)); rep.nullifiers.add(toHex(a.nf2));
+    const m = nfModelWithTail(rep, 0, [a, b]);
+    expect(m.leaves.length).toBe(5);
+    const ref = new NfModel(); ref.insertPair(nfValue(a.nf1), nfValue(a.nf2)); ref.insertPair(nfValue(b.nf1), nfValue(b.nf2));
+    expect(toHex(m.root())).toBe(toHex(ref.root()));
   });
 });
