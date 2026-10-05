@@ -26,6 +26,9 @@ import type { Balance, ClaimRefund, ClaimSigner, CreatedWallet, DepositSigner, P
 import { claimNoteFromLink, decodeClaimLink, encodeClaimLink, refundNote, type ClaimLink } from '../claim';
 import { PROFILE_V48 } from '../constants';
 
+/** slots kept between the discreet hand-over and t_lo + E: the proof, the request and the relayer's view */
+const DISCREET_MARGIN_SLOTS = 40n;
+
 export class GuardHoldError extends Error {
   constructor(readonly verdict: GuardVerdict) { super('the wallet guard holds this payment'); this.name = 'GuardHoldError'; }
 }
@@ -516,7 +519,7 @@ export function createStyxWallet(deps: StyxWalletDeps) {
       return { plan, proofStartedAt: st.startedAt, cancel: () => { st.next?.cancel(); prepared.delete(plan.id); } };
     },
     /** Send: guard first (hold never sends), then per attempt: prove, write the backup, hand to the relayer, wait for the landing. */
-    async send(pp: PreparedPayment, o: { mode?: 'immediate' | 'discreet'; waitLandingMs?: number; via?: (body: Uint8Array) => Promise<unknown> } = {}): Promise<SendResult> {
+    async send(pp: PreparedPayment, o: { mode?: 'immediate' | 'discreet'; waitLandingMs?: number; via?: (body: Uint8Array) => Promise<unknown>; discreetWaitMs?: number; discreetPollMs?: number } = {}): Promise<SendResult> {
       const st = prepared.get(pp.plan.id);
       if (!st || !st.ctx || !st.vp || !st.next) throw new PlanError('cancelled', 'this payment was cancelled');
       const sendMode = o.mode ?? 'immediate';
@@ -539,7 +542,26 @@ export function createStyxWallet(deps: StyxWalletDeps) {
       const vp = st.vp;
       for (let attempt = 0; attempt <= MAX_AUTO_RETRIES; attempt++) {
         if (!prepared.has(pp.plan.id)) throw new PlanError('cancelled', 'this payment was cancelled');
-        const cur: Running = attempt === 0 ? st.next! : await startAttempt(ctx, vp, st.submitter, pp.plan.id);
+        // a retry syncs first so it names the newest checkpoint: the failed attempt's window may be too old for the
+        // relayer's freshness check (WP10 devnet finding, run-live-3a: three 'stale' refusals in a row)
+        if (attempt > 0) { try { await sync(); } catch { /* a failed sync leaves the state already synced */ } }
+        let cur: Running = attempt === 0 ? st.next! : await startAttempt(ctx, vp, st.submitter, pp.plan.id);
+        // a discreet statement must reach the relayer before t_lo + E, and the newest checkpoint a wallet can name
+        // is often older than that (it shows once its epoch completes): wait for a fresh one and re-prove on it,
+        // never hand over a late one (WP10 devnet finding, run-live-6d: "refused: discreet-late")
+        if (sendMode === 'discreet') {
+          const e = BigInt(need(params, 'params').epochSlots);
+          const until = Date.now() + (o.discreetWaitMs ?? 900_000);
+          for (;;) {
+            const { slot } = await deps.chain.clock();
+            if (slot + DISCREET_MARGIN_SLOTS < cur.at.statement.tLo + e) break;
+            if (Date.now() > until) { cur.cancel(); throw new PlanError('discreet-late', 'no checkpoint is fresh enough for a discreet send yet: try again in a few minutes'); }
+            await new Promise((r) => setTimeout(r, o.discreetPollMs ?? 5_000));
+            try { await sync(); } catch { /* the state already synced */ }
+            const cp = replica.latestCheckpoint();
+            if (cp && cp.slot > cur.at.statement.tLo) { cur.cancel(); cur = await startAttempt(ctx, vp, st.submitter, pp.plan.id); }
+          }
+        }
         st.next = cur;
         const { at, pub } = cur;
         const proof = await cur.proof;
@@ -560,6 +582,10 @@ export function createStyxWallet(deps: StyxWalletDeps) {
         landings.delete(nf1);
         if (slot !== null) {
           await vault!.update(`attempt:${vp.id}:${at.i}`, { data: { landedAt: String(now()) } });
+          // the landing consumed both nullifiers: the inputs are spent now, not only once the synced windows show the
+          // pool transaction (WP10 devnet finding: a second payment in the same epoch picked the spent note again)
+          const used = new Set([toHex(at.statement.nf1), toHex(at.statement.nf2)]);
+          for (const e of vault!.all()) if (e.type === 'note' && e.data.spent !== '1' && e.data.nf && used.has(e.data.nf)) await vault!.update(e.id, { data: { spent: '1' } });
           prepared.delete(pp.plan.id);
           emit({ kind: 'confirmed', planId: pp.plan.id, slot });
           const out: SendResult = { planId: pp.plan.id, attempts: attempt + 1, slot, nf1: at.statement.nf1, cm: [at.statement.cm1, at.statement.cm2] };

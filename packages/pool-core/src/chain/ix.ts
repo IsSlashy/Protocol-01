@@ -117,6 +117,12 @@ export function initPerFlowBuffer(authority: PublicKey, buffer: PublicKey, rentL
   return [create, init];
 }
 
+/** close_per_flow: an abandoned per-flow flow; the buffer and its 11 receipts close, all rent back to the authority. */
+export function closePerFlow(authority: PublicKey, buffer: PublicKey): TransactionInstruction {
+  const receipts = Array.from({ length: RECEIPTS }, (_, f) => w(pdas.receipt(buffer, f)));
+  return new TransactionInstruction({ programId: VERIFIER_V2, keys: [s(authority), w(buffer), ...receipts], data: Buffer.from(disc('close_per_flow')) });
+}
+
 export function chunkBytes(payload: Uint8Array, chunk: number): Uint8Array {
   if (payload.length !== PAYLOAD_BYTES) throw new Error(`payload ${payload.length} bytes, expected ${PAYLOAD_BYTES}`);
   const len = chunk === CHUNKS - 1 ? LAST_CHUNK_BYTES : CHUNK_BYTES;

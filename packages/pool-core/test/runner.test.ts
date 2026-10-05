@@ -143,3 +143,33 @@ describe('chain runner: opening the next tree (SD 8 check 5)', () => {
     expect(open.keys[3].pubkey.equals(create.keys[1].pubkey)).toBe(true);
   });
 });
+
+describe('chain runner: an abandoned flow gives its per-flow buffer back (WP10 devnet run-live-2c)', () => {
+  it('the pool transaction fails: the runner sends close_per_flow for the buffer and its 11 receipts, then rethrows', async () => {
+    const clock = { t: 0 };
+    const signer = Keypair.generate();
+    const sent: TransactionInstruction[][] = [];
+    let failNext = false;
+    const base = fakeRpc('a', clock);
+    const rpc: RpcLike = { ...base, sendRaw: async (wire) => { if (failNext) { failNext = false; throw new Error('{"InstructionError":[1,{"Custom":9123}]}'); } return base.sendRaw(wire); } };
+    const runner = createChainRunner({
+      rpcs: [rpc], signer, bufferRentLamports: 1_228_000_000, digest: () => new Uint8Array(32), rowOf: async () => 3n,
+      nfModel: async () => new NfModel(),
+      pa: async () => ({ era: 0n, queue: Keypair.generate().publicKey, cptable: Keypair.generate().publicKey, nfTree: () => Keypair.generate().publicKey, currentTree: 0 }),
+      onSend: (_n, ixs) => { sent.push(ixs); if (ixs.some((ix) => ix.programId.equals(ZK_SHIELDED) && Buffer.from(ix.data.subarray(0, 8)).equals(Buffer.from(disc('vp_vjs'))))) failNext = true; },
+    });
+    const statement = randomCanonicalLimbs(platformCsprng, 40);
+    statement.fill(0, 21 * 8, 22 * 8);
+    statement.fill(0, 28 * 8, 33 * 8);
+    const sub: Submission = { mode: 'immediate', kind: 'real', statement, proof: randomBytes(platformCsprng, PROOF_BYTES_V48), records: [new Uint8Array(RECORD_BYTES), new Uint8Array(RECORD_BYTES)], recipient: new Uint8Array(32) };
+    await expect(runner.runFlow(sub, { openNextTree: false, endpoints: [] })).rejects.toThrow(/9123/);
+    const buffer = sent[0].find((ix) => ix.programId.equals(SystemProgram.programId))!.keys[1].pubkey;
+    const last = sent[sent.length - 1];
+    const close = last.find((ix) => ix.programId.equals(VERIFIER_V2) && Buffer.from(ix.data.subarray(0, 8)).equals(Buffer.from(disc('close_per_flow'))));
+    expect(close).toBeDefined();
+    expect(close!.keys[0].pubkey.equals(signer.publicKey)).toBe(true);
+    expect(close!.keys[0].isSigner).toBe(true);
+    expect(close!.keys[1].pubkey.equals(buffer)).toBe(true);
+    expect(close!.keys.length).toBe(2 + FRAGMENTS + PHASE2_PARTS);
+  });
+});

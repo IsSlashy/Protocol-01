@@ -275,8 +275,23 @@ export class Vault {
       try {
         const b = await m.read();
         if (b) {
+          // what the medium holds, read back: an entry counts as on it when the copy read back equals the entry now
+          // (WP10 devnet finding: after a restart the in-memory record of this session's writes is empty)
           const snap = dec<{ entries: VaultEntry[] }>(openBackup(this.bk, b));
-          ok = snap.entries.every((e) => this.onMedia.get(e.id)?.has(m.id) ?? false);
+          const same = (x: VaultEntry, y: VaultEntry) => x.value === y.value && x.status === y.status && x.type === y.type && x.migrationDone === y.migrationDone && JSON.stringify(x.data) === JSON.stringify(y.data);
+          const read = new Map(snap.entries.map((e) => [e.id, e]));
+          ok = true;
+          for (const [id, cur] of this.entries) {
+            const got = read.get(id);
+            if (got && same(got, cur)) {
+              const s = this.onMedia.get(id) ?? new Set<string>();
+              s.add(m.id);
+              this.onMedia.set(id, s);
+            } else {
+              this.onMedia.get(id)?.delete(m.id);
+              ok = false;
+            }
+          }
         }
       } catch {
         ok = false;

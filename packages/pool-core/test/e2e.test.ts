@@ -9,6 +9,7 @@ import { PublicKey } from '@solana/web3.js';
 import { createProverClient, inlineBackend, type ProverClient } from '../src/prover/client.js';
 import { createStyxWallet, type StyxEvent } from '../src/wallet.js';
 import { createRelayer } from '../src/relayer/index.js';
+import { decodeSubmission } from '../src/relayer/submission.js';
 import { handleMigrate, handleMirror, handleRelay, handleSweep } from '../src/server/handlers.js';
 import { decodeSweep, type V1Prover } from '../src/migrate.js';
 import { claimSigOk } from '../src/relayer/claimSig.js';
@@ -118,6 +119,60 @@ describe('end to end: deposit, request, guard, prove before the click, send, rec
     expect(new Set(wins).size).toBe(4);
   }, 600_000);
 
+  it('WP10 devnet finding: a second payment in the same epoch does not reuse the note the first one spent', async () => {
+    const W = world();
+    const A = W.mk(); const B = W.mk();
+    await A.wal.create(); await B.wal.create();
+    const oneTime = new PublicKey(randomBytes(platformCsprng, 32));
+    for (let k = 0; k < 2; k++) await A.wal.deposit(1_000_000_000n, { address: oneTime.toBase58(), sendDeposit: async (door, x) => W.sim.deposit(oneTime.toBytes(), door, x) });
+    W.sim.endEpoch();
+    crowd(W.sim);
+    W.sim.endEpoch(); W.sim.endEpoch();
+    W.setClock(W.sim.unixTs + 400);
+    await A.wal.sync(); await B.wal.sync();
+    expect(A.wal.balance().v2.ready).toBe(2_000_000_000n);
+    for (let k = 0; k < 2; k++) {
+      // no epoch ends between the two payments: the synced windows do not show the first landing yet
+      await A.wal.sync(); await B.wal.sync();
+      const req = await B.wal.createRequest({ amountLamports: 370_000_000n });
+      const plan = A.wal.planPayment({ to: { kind: 'request', text: req.text }, amountLamports: 370_000_000n });
+      const res = await A.wal.send(await A.wal.prepare(plan), { waitLandingMs: 5_000 });
+      expect(res.attempts, `payment ${k}`).toBe(1);
+    }
+    expect(new Set(W.sim.landed.map((l) => l.nf1)).size).toBe(2);
+  }, 600_000);
+
+  it('verify:wp10:r3 V15: a landing marks BOTH inputs spent; the next payment in the same epoch does not pick the second one (nf2)', async () => {
+    const W = world();
+    const A = W.mk(); const B = W.mk();
+    await A.wal.create(); await B.wal.create();
+    const oneTime = new PublicKey(randomBytes(platformCsprng, 32));
+    for (let k = 0; k < 3; k++) await A.wal.vault().restoreTest().then(() => A.wal.deposit(1_000_000_000n, { address: oneTime.toBase58(), sendDeposit: async (door, x) => W.sim.deposit(oneTime.toBytes(), door, x) }));
+    W.sim.endEpoch();
+    crowd(W.sim);
+    W.sim.endEpoch(); W.sim.endEpoch();
+    W.setClock(W.sim.unixTs + 400);
+    await A.wal.sync(); await B.wal.sync();
+    await A.wal.vault().restoreTest();
+    expect(A.wal.balance().v2.ready).toBe(3_000_000_000n);
+    // 1.2 SOL needs two 1 SOL notes (their 2 SOL sum is not R(1.2 SOL + F) = 1.5 SOL, so the guard lets it go): nf1 and nf2 are both real inputs
+    const req1 = await B.wal.createRequest({ amountLamports: 1_200_000_000n });
+    const res1 = await A.wal.send(await A.wal.prepare(A.wal.planPayment({ to: { kind: 'request', text: req1.text }, amountLamports: 1_200_000_000n })), { waitLandingMs: 5_000 });
+    expect(res1.attempts).toBe(1);
+    // no epoch ends: the synced windows do not show the landing, only the landing itself marked the inputs
+    const spent = A.wal.notes().filter((n) => n.state === 'spent' && n.v === 1_000_000_000n);
+    expect(spent.length).toBe(2);
+    const left = A.wal.notes().filter((n) => n.state === 'ready');
+    expect(left.map((n) => n.v)).toEqual([1_000_000_000n]);
+    const before = W.sim.nullifiers.size;
+    await A.wal.vault().restoreTest(); await B.wal.vault().restoreTest();
+    const req2 = await B.wal.createRequest({ amountLamports: 370_000_000n });
+    const res2 = await A.wal.send(await A.wal.prepare(A.wal.planPayment({ to: { kind: 'request', text: req2.text }, amountLamports: 370_000_000n })), { waitLandingMs: 5_000 });
+    expect(res2.attempts).toBe(1);
+    expect(W.sim.nullifiers.size).toBe(before + 2);
+    expect(A.wal.notes().filter((n) => n.state === 'spent' && n.v === 1_000_000_000n).length).toBe(3);
+  }, 600_000);
+
   it('cancel discards the proof on the device: nothing reaches the relayer', async () => {
     const W = world();
     const A = W.mk(); const B = W.mk();
@@ -185,6 +240,81 @@ describe('end to end: deposit, request, guard, prove before the click, send, rec
     await A.wal.sync();
     expect(A.wal.balance().v2.lamports).toBe(1_000_000_000n - 250_000_000n - plan.fee - plan.abandonLamports);
   }, 600_000);
+  it('WP10 devnet finding (run-live-3a): a retry syncs first and names the newest checkpoint, not the one of the failed attempt', async () => {
+    const W = world();
+    const A = W.mk();
+    await A.wal.create();
+    const oneTime = new PublicKey(randomBytes(platformCsprng, 32));
+    await A.wal.deposit(1_000_000_000n, { address: oneTime.toBase58(), sendDeposit: async (door, x) => W.sim.deposit(oneTime.toBytes(), door, x) });
+    W.sim.endEpoch(); crowd(W.sim); W.sim.endEpoch(); W.sim.endEpoch();
+    W.setClock(W.sim.unixTs + 400);
+    await A.wal.sync();
+    const to = new PublicKey(randomBytes(platformCsprng, 32)).toBase58();
+    const plan = A.wal.planPayment({ to: { kind: 'address', address: to }, amountLamports: 250_000_000n });
+    const orig = W.sim.landVjs.bind(W.sim);
+    const tLo: bigint[] = [];
+    let drop = 1;
+    W.sim.landVjs = (sub, k) => {
+      tLo.push(new DataView(sub.statement.buffer, sub.statement.byteOffset).getBigUint64(8 * 26, true));
+      // the first flow fails while the chain moves on one checkpoint
+      if (drop-- > 0) { W.sim.endEpoch(); throw new Error('dropped'); }
+      return orig(sub, k);
+    };
+    const res = await A.wal.send(await A.wal.prepare(plan), { waitLandingMs: 3_000 });
+    expect(res.attempts).toBe(2);
+    expect(tLo.length).toBe(2);
+    expect(tLo[1]).toBeGreaterThan(tLo[0]);
+  }, 600_000);
+
+  it('WP10 devnet finding (run-live-6d): a discreet send waits for a checkpoint fresh enough instead of handing over a late one', async () => {
+    const W = world();
+    const A = W.mk();
+    await A.wal.create();
+    const oneTime = new PublicKey(randomBytes(platformCsprng, 32));
+    await A.wal.deposit(1_000_000_000n, { address: oneTime.toBase58(), sendDeposit: async (door, x) => W.sim.deposit(oneTime.toBytes(), door, x) });
+    W.sim.endEpoch(); crowd(W.sim); W.sim.endEpoch(); W.sim.endEpoch();
+    W.setClock(W.sim.unixTs + 400);
+    await A.wal.sync();
+    // the newest visible checkpoint is E = 750 slots old here: the relayer refuses a discreet statement on it
+    const lateSlot = W.sim.slot - 750n;
+    const plan = A.wal.planPayment({ to: { kind: 'address', address: new PublicKey(randomBytes(platformCsprng, 32)).toBase58() }, amountLamports: 250_000_000n });
+    const tLos: bigint[] = [];
+    const pp = await A.wal.prepare(plan);
+    // a moment later a fresh checkpoint is visible and the clock sits early in its epoch
+    setTimeout(() => { W.sim.endEpoch(); W.sim.slot -= 700n; }, 300);
+    await A.wal.send(pp, { mode: 'discreet', waitLandingMs: 200, discreetPollMs: 100, via: async (b) => {
+      const st = decodeSubmission(b).statement;
+      tLos.push(new DataView(st.buffer, st.byteOffset).getBigUint64(8 * 26, true));
+    } }).catch(() => null);
+    expect(tLos.length).toBeGreaterThan(0);
+    expect(tLos[0]).toBeGreaterThan(lateSlot);
+  }, 600_000);
+
+  it('verify:wp10:r3 V16: a discreet hand-over that would fall within the margin before t_lo + E waits and re-proves', async () => {
+    const W = world();
+    const A = W.mk();
+    await A.wal.create();
+    const oneTime = new PublicKey(randomBytes(platformCsprng, 32));
+    await A.wal.deposit(1_000_000_000n, { address: oneTime.toBase58(), sendDeposit: async (door, x) => W.sim.deposit(oneTime.toBytes(), door, x) });
+    W.sim.endEpoch(); crowd(W.sim); W.sim.endEpoch(); W.sim.endEpoch();
+    W.setClock(W.sim.unixTs + 400);
+    await A.wal.sync();
+    // the newest visible checkpoint sits at slot cp; the clock is 20 slots before cp + E: still inside the window,
+    // but within the 40-slot margin, so the statement could reach the relayer after t_lo + E
+    const cp = W.sim.slot - 750n;
+    W.sim.slot = cp + 730n;
+    const plan = A.wal.planPayment({ to: { kind: 'address', address: new PublicKey(randomBytes(platformCsprng, 32)).toBase58() }, amountLamports: 250_000_000n });
+    const tLos: bigint[] = [];
+    const pp = await A.wal.prepare(plan);
+    setTimeout(() => { W.sim.endEpoch(); W.sim.slot -= 700n; }, 300);
+    await A.wal.send(pp, { mode: 'discreet', waitLandingMs: 200, discreetPollMs: 100, via: async (b) => {
+      const st = decodeSubmission(b).statement;
+      tLos.push(new DataView(st.buffer, st.byteOffset).getBigUint64(8 * 26, true));
+    } }).catch(() => null);
+    expect(tLos.length).toBeGreaterThan(0);
+    expect(tLos[0]).toBeGreaterThan(cp);
+  }, 600_000);
+
   it('a pending attempt is kept until the synced windows pass its t_hi, whatever the clock says (no deletion of a note that may have landed)', async () => {
     const W = world();
     const A = W.mk();
@@ -223,6 +353,8 @@ describe('end to end: deposit, request, guard, prove before the click, send, rec
     const req = await B.wal.createRequest({ amountLamports: 120_000_000n });
     const plan = A.wal.planPayment({ to: { kind: 'request', text: req.text }, amountLamports: 120_000_000n });
     plan.guard = { ...plan.guard, verdict: 'discreet' };
+    // the clock early in the newest checkpoint's epoch, where the relayer accepts a discreet statement (t_lo + E)
+    W.sim.slot -= 700n;
     const pp = await A.wal.prepare(plan);
     await expect(A.wal.send(pp)).rejects.toThrow(/guard/);
     expect(W.requests.some((r) => r.body)).toBe(false);
