@@ -28,7 +28,9 @@
  *   npx tsx scripts/contributeAndCollect.mts --go            # does it
  *   npx tsx scripts/contributeAndCollect.mts --go --base https://...  # against prod
  */
-import { readFileSync } from 'node:fs';
+// the proof runs in Node: the same Worker shim restockTreasury.mts loads (WP10b devnet finding: 'Worker is not defined')
+import './../lib/privacy/pool/liveWorkerShim';
+import { readFileSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { Connection, Keypair, PublicKey, SystemProgram, Transaction, sendAndConfirmTransaction } from '@solana/web3.js';
 import { sha256 } from '@noble/hashes/sha2.js';
@@ -45,6 +47,9 @@ const argOf = (flag: string, fallback: string) => {
   return i >= 0 && process.argv[i + 1] ? process.argv[i + 1] : fallback;
 };
 const BASE = argOf('--base', 'http://127.0.0.1:3000').replace(/\/$/, '');
+// a protected preview deployment: Vercel's automation bypass header on every request (WP10b; never printed)
+const BYPASS: Record<string, string> = process.env.P01_VERCEL_BYPASS ? { 'x-vercel-protection-bypass': process.env.P01_VERCEL_BYPASS } : {};
+const fetch = (url: string, init: RequestInit = {}) => globalThis.fetch(url, { ...init, headers: { ...(init.headers as Record<string, string> | undefined), ...BYPASS } });
 
 /**
  * Mirrors `OPERATOR_FEE_BPS` in `lib/privacy/pool/ephemeralFunder.ts`: one
@@ -147,7 +152,8 @@ async function main() {
   console.log(`note address  ${recipientAddress.slice(0, 28)}...\n`);
 
   // ── 1. reserve ────────────────────────────────────────────────────────────
-  const reserved = await post('/api/contribute-note', { action: 'reserve', token: 'SOL' }, ticket);
+  // every call names the pool (WP10b devnet finding: without it a 0.1 SOL run reserved the default pool's next leaf)
+  const reserved = await post('/api/contribute-note', { action: 'reserve', token: 'SOL', denomination }, ticket);
   const leafIndex = Number(reserved.leafIndex);
   const commitment = BigInt(String(reserved.commitment));
   console.log(`1. reserved   leaf ${leafIndex}, commitment ${commitment.toString().slice(0, 20)}...`);
@@ -191,6 +197,12 @@ async function main() {
   const paySig = await sendAndConfirmTransaction(connection, pay, [payer], { commitment: 'confirmed' });
   console.log(`   ${paySig}\n`);
 
+  // Signed: the relay and the claim go only to whoever can sign as the wallet that paid (WP10b devnet finding: the
+  // relay now refuses a contribution without this proof, 401 'a payer proof is required')
+  const proof = Buffer.from(
+    nacl.sign.detached(new Uint8Array(Buffer.from(claimChallenge(paySig), 'utf8')), payer.secretKey),
+  ).toString('base64');
+
   // ── 4. the float funds the ephemeral, and binds the payment to the leaf ───
   console.log('4. asking the float to fund the ephemeral...');
   const relayed = await post(
@@ -199,7 +211,8 @@ async function main() {
       paymentSignature: paySig,
       buyerPubkey: ctx.ephemeral.publicKey.toBase58(),
       requiredLamports: ctx.requiredLamports,
-      contribution: { token: 'SOL', leafIndex },
+      contribution: { token: 'SOL', leafIndex, denomination },
+      proof,
     },
     ticket,
   );
@@ -215,16 +228,14 @@ async function main() {
 
   // ── 6. confirm, which mints the claim ─────────────────────────────────────
   //
-  // Signed: the claim goes only to whoever can sign as the wallet that paid.
-  const proof = Buffer.from(
-    nacl.sign.detached(new Uint8Array(Buffer.from(claimChallenge(paySig), 'utf8')), payer.secretKey),
-  ).toString('base64');
   const confirmed = await post(
     '/api/contribute-note',
-    { action: 'confirm', token: 'SOL', leafIndex, paymentSignature: paySig, proof },
+    { action: 'confirm', token: 'SOL', denomination, leafIndex, paymentSignature: paySig, proof },
     ticket,
   );
   const claimCode = String(confirmed.claimCode);
+  // kept outside the repository so a failed collect can be finished without paying again (never printed)
+  if (process.env.P01_LIVE_RECORD) writeFileSync(process.env.P01_LIVE_RECORD, JSON.stringify({ claimCode, leafIndex, paySig, denomination }));
   console.log(`6. confirmed  claim ${claimCode.slice(0, 12)}...${confirmed.replayed ? ' (replayed)' : ''}\n`);
 
   // ── 7. collect a DIFFERENT note ───────────────────────────────────────────
@@ -233,9 +244,10 @@ async function main() {
     { claimCode, recipientAddress, token: 'SOL', denomination },
     ticket,
   );
-  const note = decodeShareableNote(
-    new TextDecoder().decode(decryptNote(noteSeed, String(issued.sealedNote))),
-  );
+  // the issuer seals a padded JSON handoff of the note (paddedHandoff in worker/poolHandlers.ts), older issuers the
+  // shareable string (WP10b devnet finding: 'Invalid character' on the padded JSON)
+  const opened = new TextDecoder().decode(decryptNote(noteSeed, String(issued.sealedNote))).trim();
+  const note = (opened.startsWith('{') ? JSON.parse(opened) : decodeShareableNote(opened)) as { leafIndex: number };
 
   console.log('-'.repeat(72));
   console.log(`you contributed   leaf ${leafIndex}`);

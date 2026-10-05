@@ -40,40 +40,62 @@ export function rateAwareFetch(meter: () => RateMeter, base: FetchFn = fetch, op
 export function connectionRpc(name: string, url: string, meter: () => RateMeter, wsUrl?: string, o: { pollMs?: number; timeoutMs?: number } = {}): RpcLike & { connection: Connection } {
   // WP10 devnet finding (run-live-3d): a confirmation the WebSocket never reported held a flow forever; the status
   // is polled too, and a transaction not confirmed by the deadline (past its blockhash life) fails the flow
-  const pollMs = o.pollMs ?? 2_000;
+  // WP10b: one batched getSignatureStatuses per poll for every pending signature, every 400 ms by default (a stage of
+  // 46 chunks was a 2 s per-signature poll each: the poll interval was the floor of the stage)
+  const pollMs = o.pollMs ?? 400;
   const timeoutMs = o.timeoutMs ?? 90_000;
   const connection = new Connection(url, {
     commitment: 'confirmed', wsEndpoint: wsUrl, disableRetryOnRateLimit: true,
     fetch: rateAwareFetch(meter) as unknown as typeof fetch,
   });
+  const pending = new Map<string, { level: 'processed' | 'confirmed'; settle: (err: unknown) => void }>();
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  let polling = false;
+  const schedule = (delay: number) => {
+    if (timer || polling || pending.size === 0) return;
+    timer = setTimeout(() => { timer = null; void pollOnce(); }, delay);
+  };
+  async function pollOnce(): Promise<void> {
+    polling = true;
+    try {
+      const sigs = [...pending.keys()];
+      for (let i = 0; i < sigs.length; i += 256) {
+        const part = sigs.slice(i, i + 256);
+        const r = await connection.getSignatureStatuses(part);
+        r.value.forEach((v, k) => {
+          const p = pending.get(part[k]);
+          if (!p || !v) return;
+          if (v.confirmationStatus === 'confirmed' || v.confirmationStatus === 'finalized' || (p.level === 'processed' && v.confirmationStatus === 'processed')) p.settle(v.err);
+        });
+      }
+    } catch { /* the next poll reads again */ } finally {
+      polling = false;
+      schedule(pollMs);
+    }
+  }
   return {
     name, connection,
     async latestBlockhash() { return connection.getLatestBlockhash('confirmed'); },
     // the RPC node rebroadcasts until the blockhash expires (a dropped transaction is common on devnet)
     async sendRaw(tx) { return connection.sendRawTransaction(tx, { skipPreflight: true }); },
-    confirmed(signature) {
+    confirmed(signature, level = 'confirmed') {
       return new Promise<void>((ok, fail) => {
         let done = false;
-        let poll: ReturnType<typeof setTimeout> | undefined;
         const settle = (err: unknown, timeout = false) => {
           if (done) return;
           done = true;
-          clearTimeout(poll); clearTimeout(deadline);
+          pending.delete(signature);
+          clearTimeout(deadline);
           void connection.removeSignatureListener(id).catch(() => {});
           if (timeout) fail(new Error(`tx ${signature}: not confirmed within ${timeoutMs} ms`));
           else if (err) fail(new Error(`tx ${signature}: ${JSON.stringify(err)}`));
           else ok();
         };
-        const id = connection.onSignature(signature, (r) => settle(r.err), 'confirmed');
+        const id = connection.onSignature(signature, (r) => settle(r.err), level);
         const deadline = setTimeout(() => settle(null, true), timeoutMs);
         // status reads: a landing before the subscription, or one the WebSocket never reports (relayer side only)
-        const read = () => {
-          void connection.getSignatureStatus(signature).then((s) => {
-            const v = s.value;
-            if (v && (v.confirmationStatus === 'confirmed' || v.confirmationStatus === 'finalized')) settle(v.err);
-          }).catch(() => {}).finally(() => { if (!done) poll = setTimeout(read, pollMs); });
-        };
-        read();
+        pending.set(signature, { level, settle });
+        schedule(0);
       });
     },
   };

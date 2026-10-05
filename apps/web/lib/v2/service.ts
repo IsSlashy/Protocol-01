@@ -10,7 +10,7 @@
  */
 import bs58 from 'bs58';
 import { Keypair, PublicKey } from '@solana/web3.js';
-import { createService, PER_FLOW_BUFFER_RENT, type Service } from '@protocol-01/pool-core/relayer/service';
+import { budgetFromEnv, createService, PER_FLOW_BUFFER_RENT, type Service } from '@protocol-01/pool-core/relayer/service';
 import { createGateway, type Gateway } from '@protocol-01/pool-core/ohttp';
 import { randomBytes } from 'node:crypto';
 
@@ -27,6 +27,10 @@ export function v2Service(): Service | null {
       rpcUrls: urls, signer, era: BigInt(process.env.P01_V2_ERA ?? '0'), firstSlot: Number(process.env.P01_V2_FIRST_SLOT ?? '0'),
       epochSlots: Number(process.env.P01_V2_EPOCH_SLOTS ?? '750'), bufferRentLamports: PER_FLOW_BUFFER_RENT,
       altAddress: process.env.P01_V2_ALT ? new PublicKey(process.env.P01_V2_ALT.trim()) : undefined,
+      // one fixed budget (founder 2026-10-05): the floor kept free and the stop-loss, ON by default (16 SOL budget,
+      // 1 SOL lifetime loss) and read from the chain, so every serverless instance and every cold start shares it
+      budget: budgetFromEnv(process.env),
+      abuse: process.env.P01_V2_LOSS_LAMPORTS_PER_DAY ? { lossLamportsPerDay: BigInt(process.env.P01_V2_LOSS_LAMPORTS_PER_DAY.trim()) } : undefined,
     });
   } catch {
     svc = null;

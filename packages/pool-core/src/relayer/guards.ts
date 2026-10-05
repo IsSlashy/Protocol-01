@@ -9,12 +9,46 @@
  * Every limit below is a configuration parameter, not a measured figure.
  */
 import { toHex } from '../felt';
-import { F } from '../constants';
+import { F, KAPPA } from '../constants';
 import type { Statement } from '../vjs';
 
 export type CheapReject =
   | 'size' | 'decode' | 'fee' | 'v-out' | 'bounds' | 'era' | 'stale' | 'window' | 'nullifier-pair' | 'nullifier';
-export type Shed = 'queue' | 'breaker' | 'hourly' | 'float' | 'discreet-full';
+export type Shed = 'queue' | 'breaker' | 'hourly' | 'float' | 'discreet-full' | 'budget' | 'loss';
+
+/**
+ * One fixed budget for the relayer key (founder 2026-10-05 ~21:30, "16 SOL soit le seul budget"): a flow starts only
+ * when the key's worth covers every running flow plus this one above the floor, else it waits for a running flow to
+ * give its buffer rent back. Worth = balance + the rent locked in the key's own open buffers (it comes back).
+ */
+export interface BudgetConfig {
+  /** the relayer key's balance, read at `confirmed` */
+  balance: () => Promise<bigint>;
+  /** rent now locked in this relayer's own open buffers (tx A landed, buffer not yet closed); it comes back */
+  lockedRent: () => bigint;
+  /** what one flow may need at most: buffer rent + every transaction fee of the flow */
+  perFlowLamports: bigint;
+  /** lamports that stay free after every running flow's need is reserved */
+  floorLamports: bigint;
+  /**
+   * the lifetime loss bound: a flow starts only when the key's worth ON CHAIN, less the fees of every flow this
+   * instance runs and of this one, stays at or above it; 0 or unset = off (createService callers; the operator entry
+   * points set it through budgetFromEnv, on by default). It holds across restarts and instances because it is read
+   * from the chain each time, not kept in memory (verify:wp10b v06-restart-repro).
+   */
+  stopLossWorthLamports?: bigint;
+  /**
+   * the key's worth as the chain sees it: its balance plus the rent of EVERY open per-flow buffer of the key, whichever
+   * instance holds it (it comes back); the stop-loss reads it. Unset: balance() + lockedRent(). A read error stops.
+   */
+  chainWorth?: () => Promise<bigint>;
+  /** a flow waits at most this long for the budget (default 60 s), and never past its statement's window */
+  maxWaitMs?: number;
+  /** wait between two balance reads (default 1 s) */
+  pollMs?: number;
+  /** real-time wait (tests inject a clock) */
+  wait?: (ms: number) => Promise<void>;
+}
 
 export interface AbuseConfig {
   /** flows running at once */
@@ -33,6 +67,35 @@ export interface AbuseConfig {
   maxDiscreetStored: number;
   /** circuit breaker: this many failed flows within windowMs opens it for cooldownMs */
   breaker: { failures: number; windowMs: number; cooldownMs: number };
+  /**
+   * daily net-loss cap (founder 2026-10-05 ~21:30): the fees of failed flows, net of what landed flows earned over
+   * their own fees, may not pass this per clock day; past it new flows are shed as 'loss' with nothing sent
+   */
+  lossLamportsPerDay: bigint;
+  /** what one landed flow pays the relayer key on chain: F - 2 kappa (the treasury share is 0 at launch) */
+  flowEarnLamports: bigint;
+}
+
+/** the one budget injected in the relayer key (founder 2026-10-05 ~21:30: "16 sol soit le seul budget") */
+export const DEFAULT_BUDGET_LAMPORTS = 16_000_000_000n;
+/** what the key may lose over its whole life before nothing starts any more: a parameter, not a measurement */
+export const DEFAULT_MAX_LOSS_LAMPORTS = 1_000_000_000n;
+
+/**
+ * The operator's fixed budget from the environment, the stop-loss ON by default: P01_V2_STOP_LOSS_LAMPORTS when set
+ * (it must be above 0), else P01_V2_BUDGET_LAMPORTS (default 16 SOL) minus P01_V2_MAX_LOSS_LAMPORTS (default 1 SOL).
+ * A key funded below the stop-loss runs nothing: set the budget to what was injected.
+ */
+export function budgetFromEnv(env: Record<string, string | undefined>): { floorLamports?: bigint; stopLossWorthLamports: bigint; maxWaitMs?: number } {
+  const big = (k: string) => { const v = env[k]?.trim(); return v ? BigInt(v) : undefined; };
+  const explicit = big('P01_V2_STOP_LOSS_LAMPORTS');
+  if (explicit !== undefined && explicit <= 0n) throw new Error('P01_V2_STOP_LOSS_LAMPORTS must be above 0 (the stop-loss cannot be turned off)');
+  const budget = big('P01_V2_BUDGET_LAMPORTS') ?? DEFAULT_BUDGET_LAMPORTS;
+  const maxLoss = big('P01_V2_MAX_LOSS_LAMPORTS') ?? DEFAULT_MAX_LOSS_LAMPORTS;
+  const stop = explicit ?? budget - maxLoss;
+  if (stop <= 0n) throw new Error('P01_V2_MAX_LOSS_LAMPORTS must be below P01_V2_BUDGET_LAMPORTS');
+  const wait = env.P01_V2_BUDGET_WAIT_MS?.trim();
+  return { floorLamports: big('P01_V2_FLOOR_LAMPORTS'), stopLossWorthLamports: stop, maxWaitMs: wait ? Number(wait) : undefined };
 }
 
 /** Defaults [E]: parameters, set by the operator (WP10 recipe), not measurements. */
@@ -45,6 +108,8 @@ export const DEFAULT_ABUSE: AbuseConfig = {
   flowCostLamports: 300_000n,
   maxDiscreetStored: 256,
   breaker: { failures: 8, windowMs: 60_000, cooldownMs: 30_000 },
+  lossLamportsPerDay: 250_000_000n,
+  flowEarnLamports: F - 2n * KAPPA,
 };
 
 /** What the cheap check reads: local state only (the last cached view and the relayer's own sets). */
@@ -91,6 +156,8 @@ export interface AbuseCounters {
   running: number;
   maxQueuedSeen: number;
   breakerOpen: boolean;
+  /** net loss of the current clock day (failed flows' fees minus landed flows' margin); negative = a gain */
+  lossToday: bigint;
 }
 
 /** Admission control: bounded queue, breaker, hourly caps, float cap. In memory, aggregate only. */
@@ -98,7 +165,10 @@ export function createAdmission(cfg: AbuseConfig, now: () => number) {
   let hour = -1;
   let flowsHour = 0;
   let floatHour = 0n;
+  let day = -1;
+  let lossDay = 0n;
   let running = 0;
+  let drainWaiters: (() => void)[] = [];
   const queue: (() => Promise<void>)[] = [];
   const failures: number[] = [];
   let openUntil = 0;
@@ -106,13 +176,15 @@ export function createAdmission(cfg: AbuseConfig, now: () => number) {
   const c: AbuseCounters = {
     received: 0,
     rejected: { size: 0, decode: 0, fee: 0, 'v-out': 0, bounds: 0, era: 0, stale: 0, window: 0, 'nullifier-pair': 0, nullifier: 0 },
-    shed: { queue: 0, breaker: 0, hourly: 0, float: 0, 'discreet-full': 0 },
+    shed: { queue: 0, breaker: 0, hourly: 0, float: 0, 'discreet-full': 0, budget: 0, loss: 0 },
     flows: { started: 0, landed: 0, failed: 0, txCut: 0 },
-    floatCommitted: 0n, queued: 0, running: 0, maxQueuedSeen: 0, breakerOpen: false,
+    floatCommitted: 0n, queued: 0, running: 0, maxQueuedSeen: 0, breakerOpen: false, lossToday: 0n,
   };
   const roll = () => {
     const h = Math.floor(now() / 3_600_000);
     if (h !== hour) { hour = h; flowsHour = 0; floatHour = 0n; }
+    const d = Math.floor(now() / 86_400_000);
+    if (d !== day) { day = d; lossDay = 0n; }
   };
   const breakerState = (): 'closed' | 'open' | 'half-open' => {
     if (openUntil === 0) return 'closed';
@@ -124,12 +196,20 @@ export function createAdmission(cfg: AbuseConfig, now: () => number) {
       const job = queue.shift()!;
       running++;
       c.queued = queue.length; c.running = running;
-      void job().finally(() => { running--; c.running = running; pump(); });
+      void job().finally(() => {
+        running--; c.running = running; pump();
+        if (running === 0 && queue.length === 0) { const w = drainWaiters; drainWaiters = []; for (const r of w) r(); }
+      });
     }
   }
 
   return {
-    counters: (): AbuseCounters => (roll(), { ...c, rejected: { ...c.rejected }, shed: { ...c.shed }, flows: { ...c.flows }, floatCommitted: floatHour, breakerOpen: breakerState() === 'open' }),
+    counters: (): AbuseCounters => (roll(), { ...c, rejected: { ...c.rejected }, shed: { ...c.shed }, flows: { ...c.flows }, floatCommitted: floatHour, breakerOpen: breakerState() === 'open', lossToday: lossDay }),
+    /** resolves once no admitted job is queued or running */
+    drained(): Promise<void> {
+      if (running === 0 && queue.length === 0) return Promise.resolve();
+      return new Promise<void>((r) => drainWaiters.push(r));
+    },
     received() { c.received++; },
     rejected(r: CheapReject) { c.rejected[r]++; },
     shed(s: Shed) { c.shed[s]++; },
@@ -155,12 +235,16 @@ export function createAdmission(cfg: AbuseConfig, now: () => number) {
       roll();
       if (flowsHour + 1 > cfg.flowsPerHour) { c.shed.hourly++; return 'hourly'; }
       if (floatHour + cost > cfg.floatLamportsPerHour) { c.shed.float++; return 'float'; }
+      if (lossDay + cost > cfg.lossLamportsPerDay) { c.shed.loss++; return 'loss'; }
       flowsHour++; floatHour += cost; c.flows.started++;
       return null;
     },
     /** a flow's outcome feeds the breaker */
-    outcome(ok: boolean, txCut = false) {
+    outcome(ok: boolean, txCut = false, cost: bigint = cfg.flowCostLamports, earned: bigint = cfg.flowEarnLamports) {
       if (txCut) c.flows.txCut++;
+      roll();
+      // the day's net loss: a failed flow's fees count in full, a landed flow's margin over its fees counts against it
+      lossDay += ok ? cost - earned : cost;
       if (ok) {
         c.flows.landed++;
         if (openUntil !== 0) { openUntil = 0; halfOpenTrial = false; failures.length = 0; }

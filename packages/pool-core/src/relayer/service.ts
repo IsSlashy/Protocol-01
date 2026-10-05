@@ -5,7 +5,7 @@
  * the caller, never logged), the era and the epoch origin. The service keeps
  * no record that joins an IP, or its hash, to a submission (principal goal (c)).
  */
-import { Connection, PublicKey, type AddressLookupTableAccount, type Keypair } from '@solana/web3.js';
+import { Connection, PublicKey, Transaction, type AddressLookupTableAccount, type Keypair } from '@solana/web3.js';
 import { claimSigOk } from './claimSig';
 import { NoteHashes } from '../hashes';
 import { loadV2WasmInline } from '../prover/inlineWasm';
@@ -14,7 +14,10 @@ import { platformCsprng } from '../rng';
 import { MemoryStore, type KeyValueStore } from '../vault';
 import { PoolReplica } from '../sync';
 import { NfModel, nfValue } from '../chain/nft';
-import { pdas, ZK_SHIELDED } from '../chain/ix';
+import { closePerFlow, pdas, VERIFIER_V2, ZK_SHIELDED } from '../chain/ix';
+import { DEFAULT_ABUSE } from './guards';
+export { budgetFromEnv } from './guards';
+import { reapOrphans } from './reaper';
 import { readU64le } from '../felt';
 import { poolLogsOf, type PoolLog } from '../chain/logs';
 import { NFT_BYTES } from '../chain/admin';
@@ -44,9 +47,35 @@ export interface ServiceConfig {
   /** how often the service releases the discreet submissions whose slot has come (relayer.tick), in ms; 0 = never
    * (default 2,000). WP10 devnet finding: nothing called tick, so a discreet send was stored and never sent. */
   tickMs?: number;
+  /** WP10b: keep one per-flow buffer made ahead (a long-running relayer only; see ChainRunnerConfig.spareBuffer) */
+  spareBuffer?: boolean;
+  /** WP10b opt-in: chunk, stage and verify transactions wait for `processed` (ChainRunnerConfig.stageCommitment) */
+  stageCommitment?: 'processed' | 'confirmed';
+  /** WP10b bench hook: per-stage timing of each flow (ms) */
+  onStage?: (stage: 'txA' | 'chunks' | 'verify' | 'pool', ms: number) => void;
+  /**
+   * One fixed budget for the relayer key (founder 2026-10-05 ~21:30). Always on: a flow starts only when the key's
+   * worth covers it and every running flow above floorLamports (default 0), else it waits up to maxWaitMs (default
+   * 60 s); below stopLossWorthLamports nothing starts. It is read from the chain (balance + every open per-flow buffer
+   * of the key), so it holds across restarts and instances; off when unset here, ON by default at the operator entry
+   * points (server/main.ts, apps/web lib/v2/service.ts) through budgetFromEnv: 16 SOL budget, 1 SOL lifetime loss.
+   */
+  budget?: { floorLamports?: bigint; stopLossWorthLamports?: bigint; maxWaitMs?: number };
+  /** the orphan-buffer reaper: at start, then every reapEveryMs (default 300,000; 0 = off) */
+  reapEveryMs?: number;
+  /** a per-flow buffer younger than this is never reaped (default 3,000 slots: past the 1,500-slot window) */
+  reapMinAgeSlots?: number;
 }
 
-export interface Service { relayer: Relayer; mirror: Mirror; submitter: Uint8Array; meter: RateMeter; stop: () => void }
+export interface Service {
+  relayer: Relayer; mirror: Mirror; submitter: Uint8Array; meter: RateMeter; stop: () => void;
+  /** makes the spare buffer now (spareBuffer only) */
+  warm: () => Promise<void>;
+  /** closes the spare buffer, its rent back to the relayer key (call before a long-running relayer stops) */
+  closeSpare: () => Promise<void>;
+  /** one reaper pass now: closes the key's orphan per-flow buffers; the number closed and the lamports back */
+  reap: () => Promise<{ closed: number; lamports: number }>;
+}
 
 /** Nullifier model of tree g, replayed from the landed VJS in landing order. */
 export function nfModelOf(replica: PoolReplica, g: number): NfModel {
@@ -78,6 +107,9 @@ export const NFT_RENT = (NFT_BYTES + 128) * 6_960;
 export const OPEN_TREE_MARGIN = 20_000_000;
 
 export const PER_FLOW_BUFFER_RENT = (BUFFER_BYTES + 128) * 6_960;
+/** the 11 per-flow receipts init_buffer creates, measured on devnet 2026-10-05 (WP10b b12-reaper-live: tx A took
+ *  1,240,745,040 = buffer 1,228,746,240 + receipts 11,988,800 + two signature fees) */
+export const PER_FLOW_RECEIPTS_RENT = 11_988_800;
 
 /** The relayer's nullifier view: every landed nullifier and both nullifiers of every flow in flight. */
 export function nullifierView(landed: Iterable<string>, inFlight: ReadonlyMap<string, { nf2: string }>): Set<string> {
@@ -138,8 +170,10 @@ export function createService(c: ServiceConfig): Service {
     return parseConfig(new Uint8Array(a.data));
   }
 
+  /** what one flow may need at most: buffer and receipts rent (it comes back) + the fees of every transaction */
+  const perFlow = BigInt(c.bufferRentLamports + PER_FLOW_RECEIPTS_RENT) + (c.abuse?.flowCostLamports ?? DEFAULT_ABUSE.flowCostLamports);
   const runner = createChainRunner({
-    rpcs, signer: c.signer, bufferRentLamports: c.bufferRentLamports, nftRentLamports: NFT_RENT,
+    rpcs, signer: c.signer, bufferRentLamports: c.bufferRentLamports, receiptsRentLamports: PER_FLOW_RECEIPTS_RENT, nftRentLamports: NFT_RENT,
     digest: (s) => w.vjs_digest(s.proof, s.statement, ZK_SHIELDED.toBytes(), submitter, PROFILE_V48),
     alt: c.altAddress ? (() => { const a = c.altAddress!; let p: Promise<AddressLookupTableAccount | null> | null = null; return () => (p ??= conn.getAddressLookupTable(a).then((r) => r.value)); })() : undefined,
     nfModel: async (g) => { await catchUp(); return nfModelWithTail(replica, g, await vjsTail()); },
@@ -153,6 +187,7 @@ export function createService(c: ServiceConfig): Service {
       return (cp.number - 1n) % rows;
     },
     pa: () => readPoolAccounts(conn, c.era),
+    spareBuffer: c.spareBuffer, onStage: c.onStage, stageCommitment: c.stageCommitment,
   });
 
   const relayer = createRelayer({
@@ -177,6 +212,27 @@ export function createService(c: ServiceConfig): Service {
     verifyProof: (s) => w.vjs_verify(s.proof, s.statement, ZK_SHIELDED.toBytes(), submitter, PROFILE_V48),
     claimOk: (s) => (c.altAddress ? claimSigOk(s, (x) => w.vjs_digest(x.proof, x.statement, ZK_SHIELDED.toBytes(), submitter, PROFILE_V48)) : !s.claimSig && s.statement.subarray(8 * 28, 8 * 33).every((b) => b === 0)),
     rng: platformCsprng, epochSlots: BigInt(c.epochSlots), store: c.store ?? new MemoryStore(), log: c.log, relayerKey: c.signer.publicKey, abuse: c.abuse, slotMs: c.slotMs,
+    budget: {
+      balance: async () => BigInt(await conn.getBalance(c.signer.publicKey, 'confirmed')),
+      lockedRent: () => runner.lockedRent!(),
+      // the stop-loss reads the chain: the key's balance and the rent of every open per-flow buffer of the key, held by
+      // this instance, another one, or a killed one the reaper has not closed yet (all of it comes back to the key)
+      chainWorth: async () => {
+        const [bal, accs] = await Promise.all([
+          conn.getBalance(c.signer.publicKey, 'confirmed'),
+          conn.getProgramAccounts(VERIFIER_V2, {
+            commitment: 'confirmed', dataSlice: { offset: 48, length: 1 },
+            filters: [{ dataSize: BUFFER_BYTES }, { memcmp: { offset: 8, bytes: c.signer.publicKey.toBase58() } }],
+          }),
+        ]);
+        return BigInt(bal) + accs.filter((a) => (a.account.data[0] & 2) === 0).reduce((s, a) => s + BigInt(a.account.lamports), 0n);
+      },
+      perFlowLamports: perFlow,
+      // a spare buffer is made after each flow with no flow reserving it: keep one more flow's need free for it
+      floorLamports: (c.budget?.floorLamports ?? 0n) + (c.spareBuffer ? perFlow : 0n),
+      stopLossWorthLamports: c.budget?.stopLossWorthLamports,
+      maxWaitMs: c.budget?.maxWaitMs,
+    },
   });
   let ticking = false;
   const ticker = (c.tickMs ?? 2_000) > 0 ? setInterval(() => {
@@ -185,5 +241,56 @@ export function createService(c: ServiceConfig): Service {
     void conn.getSlot('confirmed').then((slot) => relayer.tick(BigInt(slot))).catch((e) => c.log?.(`tick: ${(e as Error).message.slice(0, 120)}`)).finally(() => { ticking = false; });
   }, c.tickMs ?? 2_000) : null;
   (ticker as { unref?: () => void } | null)?.unref?.();
-  return { relayer, mirror, submitter, meter, stop: () => { if (ticker) clearInterval(ticker); } };
+
+  // the orphan-buffer reaper: per-flow buffers of this key (authority at header offset 8, not protocol-owned)
+  async function reap(): Promise<{ closed: number; lamports: number }> {
+    const accs = await conn.getProgramAccounts(VERIFIER_V2, {
+      commitment: 'confirmed', dataSlice: { offset: 0, length: 64 },
+      filters: [{ dataSize: BUFFER_BYTES }, { memcmp: { offset: 8, bytes: c.signer.publicKey.toBase58() } }],
+    });
+    const perFlowBufs = accs.filter((a) => (a.account.data[48] & 2) === 0);
+    // the book forgets what is no longer on chain (a pool transaction that landed while its confirmation failed)
+    const onChain = new Set(perFlowBufs.map((a) => a.pubkey.toBase58()));
+    runner.forget!([...runner.lockedBuffers!()].filter((k) => !onChain.has(k) && !runner.liveBuffers!().has(k)));
+    const closedKeys: string[] = [];
+    const r = await reapOrphans({
+      listBuffers: async () => perFlowBufs.map((a) => ({ pubkey: a.pubkey, lamports: a.account.lamports })),
+      createdSlot: async (b) => {
+        const sigs = await conn.getSignaturesForAddress(b, { limit: 1_000 }, 'confirmed');
+        return sigs.length ? sigs[sigs.length - 1].slot : null;
+      },
+      slot: () => conn.getSlot('confirmed'),
+      close: async (b) => {
+        const lt = await conn.getLatestBlockhash('confirmed');
+        const tx = new Transaction({ feePayer: c.signer.publicKey, blockhash: lt.blockhash, lastValidBlockHeight: lt.lastValidBlockHeight }).add(closePerFlow(c.signer.publicKey, b));
+        tx.sign(c.signer);
+        const sig = await conn.sendRawTransaction(tx.serialize(), { skipPreflight: false });
+        const res = await conn.confirmTransaction({ signature: sig, ...lt }, 'confirmed');
+        if (res.value.err) throw new Error(`close_per_flow: ${JSON.stringify(res.value.err)}`);
+        closedKeys.push(b.toBase58());
+        return sig;
+      },
+      live: () => runner.liveBuffers!(),
+      minAgeSlots: c.reapMinAgeSlots ?? 3_000,
+      log: c.log,
+    });
+    runner.forget!(closedKeys);
+    return { closed: r.closed, lamports: r.lamports };
+  }
+  let reaping = false;
+  const reapSafe = () => {
+    if (reaping) return;
+    reaping = true;
+    void reap().catch((e) => c.log?.(`reaper: ${(e as Error).message.slice(0, 120)}`)).finally(() => { reaping = false; });
+  };
+  const reapEvery = c.reapEveryMs ?? 300_000;
+  const reaper = reapEvery > 0 ? setInterval(reapSafe, reapEvery) : null;
+  (reaper as { unref?: () => void } | null)?.unref?.();
+  if (reapEvery > 0) reapSafe(); // a restarted relayer gives back what its previous run left open
+
+  return {
+    relayer, mirror, submitter, meter,
+    stop: () => { if (ticker) clearInterval(ticker); if (reaper) clearInterval(reaper); },
+    warm: () => runner.warm!(), closeSpare: () => runner.closeSpare!(), reap,
+  };
 }

@@ -15,7 +15,7 @@ import type { KeyValueStore } from '../vault';
 import { preUploadChecks, type RelayerPoolView } from './checks';
 import { ACK_BYTES, ACK_DELAY_MS, decodeSubmission, SUBMISSION_BYTES, type Submission } from './submission';
 import { decodeStatement, type Statement } from '../vjs';
-import { cheapReject, createAdmission, DEFAULT_ABUSE, type AbuseConfig, type AbuseCounters, type CheapReject, type LocalState } from './guards';
+import { cheapReject, createAdmission, DEFAULT_ABUSE, type AbuseConfig, type AbuseCounters, type BudgetConfig, type CheapReject, type LocalState } from './guards';
 
 export * from './submission';
 export * from './checks';
@@ -64,6 +64,8 @@ export interface RelayerConfig {
   viewMaxAgeMs?: number;
   /** real-time wait before the next view refresh a newer statement waits for (default setTimeout; tests inject a clock) */
   refreshWait?: (ms: number) => Promise<void>;
+  /** one fixed budget for the relayer key (founder 2026-10-05): flows wait for it instead of failing */
+  budget?: BudgetConfig;
 }
 
 export interface Relayer {
@@ -81,7 +83,21 @@ export interface Relayer {
   screen(body: Uint8Array): CheapReject | null;
   /** (g) aggregate counters: numbers by reason, no id, no nullifier, no address, no time finer than the hour */
   counters(): AbuseCounters;
+  /** resolves once every submission received so far has been refused, shed, stored for a discreet release, or has
+   *  ended on chain: a serverless host awaits it after the ack so the detached flow is never frozen mid-way */
+  idle(): Promise<void>;
 }
+
+/** RPC-side failures that say nothing about the submission itself */
+const TRANSIENT = /fetch failed|ECONNRESET|ETIMEDOUT|EAI_AGAIN|socket hang up|timed? ?out|\b(?:429|502|503|504)\b|block height exceeded|Blockhash not found|TransactionExpired/i;
+/** errors the program gave about the submission itself: final whatever else the text carries */
+const PROGRAM_ERROR = /custom program error|InstructionError/;
+
+/** an error and its cause (a network failure's code), one line, no submission data */
+const errText = (e: unknown): string => {
+  const c = (e as { cause?: { code?: string; message?: string } }).cause;
+  return `${(e as Error).message}${c ? ` (${c.code ?? ''} ${c.message ?? ''})`.slice(0, 120) : ''}`;
+};
 
 /** The limiter key of every submission that came through the OHTTP gateway. */
 export const OHTTP_LIMIT_KEY = 'ohttp-gateway';
@@ -114,9 +130,15 @@ export function createRelayer(cfg: RelayerConfig): Relayer {
   // local state of the cheap path: the last view (refreshed in the background, one fetch at a time) and our own sets
   let cached: { view: RelayerPoolView; at: number } | null = null;
   let fetching: Promise<RelayerPoolView> | null = null;
+  // when each view was read: a view is aged from its OWN read time, never from a newer refresh that landed meanwhile
+  // (verify:wp10b I12: an old view aged from the new read time looked fresh and a stale statement was sent again)
+  const fetchedAt = new WeakMap<RelayerPoolView, number>();
   function refresh(): Promise<RelayerPoolView> {
     if (!fetching) {
-      fetching = cfg.view().then((v) => { cached = { view: v, at: now() }; return v; }).finally(() => { fetching = null; });
+      // one more read on a transient network failure (a kept-alive socket the server had closed: ECONNRESET), so a
+      // submission is never dropped by one reset connection (WP10b litesvm and devnet 'fetch failed')
+      const keep = (v: RelayerPoolView) => { cached = { view: v, at: now() }; fetchedAt.set(v, cached.at); return v; };
+      fetching = cfg.view().then(keep, (e) => { if (!TRANSIENT.test(errText(e))) throw e; return cfg.view().then(keep); }).finally(() => { fetching = null; });
     }
     return fetching;
   }
@@ -151,7 +173,8 @@ export function createRelayer(cfg: RelayerConfig): Relayer {
   const reserve = (st: Statement) => { inFlight.add(toHex(st.nf1)); inFlight.add(toHex(st.nf2)); };
   const release = (st: Statement) => { inFlight.delete(toHex(st.nf1)); inFlight.delete(toHex(st.nf2)); };
   function localState(v: RelayerPoolView): LocalState {
-    const age = cached ? Math.max(0, Math.floor((now() - cached.at) / slotMs)) : 0;
+    const at = fetchedAt.get(v) ?? cached?.at;
+    const age = at !== undefined ? Math.max(0, Math.floor((now() - at) / slotMs)) : 0;
     return {
       era: v.era, slot: v.slot + BigInt(age), stageSlots: v.stageSlots, marginSlots: v.marginSlots,
       known: (h) => landedNf.has(h) || v.nullifiers.has(h), inFlight: (h) => inFlight.has(h), bounds: cfg.bounds,
@@ -188,14 +211,15 @@ export function createRelayer(cfg: RelayerConfig): Relayer {
         const view = await localView();
         const fails = checkMigration(m, cfg.relayerKey!, view.era, new Set());
         if (fails.length) { log(`refused: migration ${fails.join(',')}`); return; }
+        if (await stopLossShed(abuse.flowCostLamports)) return;
         const sh = adm.commit();
         if (sh) { log(`shed: ${sh}`); return; }
         try {
           await cfg.transport.runMigration!(m);
           landedNf.add(nf);
-          adm.outcome(true);
+          adm.outcome(true, false, abuse.flowCostLamports, 0n);
         } catch (e) {
-          adm.outcome(false);
+          adm.outcome(false, false, abuse.flowCostLamports, 0n);
           log(`migration failed: ${(e as Error).message}`);
           // SD 7.4: the C7 proof is public once uploaded; when someone landed it first through the ordinary
           // v1 unshield, its payout sits at PDA(era, X) and sweep_migrate turns it into X's note
@@ -220,14 +244,15 @@ export function createRelayer(cfg: RelayerConfig): Relayer {
       if (pre.length) { log(`refused: sweep ${pre.join(',')}`); return; }
       const low = checkSweep(s, view.era, await cfg.transport.heldAt!(migrationPda(s.era, s.x)));
       if (low.length) { log(`refused: sweep ${low.join(',')}`); return; }
+      if (await stopLossShed(SWEEP_COST)) return;
       const sh = adm.commit(SWEEP_COST);
       if (sh) { log(`shed: ${sh}`); return; }
       try {
         await cfg.transport.runSweep!(s.era, s.x);
-        adm.outcome(true);
+        adm.outcome(true, false, SWEEP_COST, 0n);
         log('swept');
       } catch (e) {
-        adm.outcome(false);
+        adm.outcome(false, false, SWEEP_COST, 0n);
         log(`sweep failed: ${(e as Error).message}`);
       }
     } finally { sweeping.delete(key); }
@@ -243,6 +268,9 @@ export function createRelayer(cfg: RelayerConfig): Relayer {
   }
 
   let discreetStored = 0;
+  // the handlers in progress (parse, cheap checks, admission), for idle()
+  const handling = new Set<Promise<void>>();
+  const track = (p: Promise<void>) => { handling.add(p); void p.finally(() => handling.delete(p)); };
   async function handle(body: Uint8Array): Promise<void> {
     adm.received();
     const p = parse(body);
@@ -292,18 +320,80 @@ export function createRelayer(cfg: RelayerConfig): Relayer {
     if (shed) { release(st); log(`shed: ${shed}`); }
   }
 
+  // the budget reserved by the flows running now (one perFlowLamports each, from start to end)
+  let reserved = 0;
+  /** the lifetime loss bound: the chain worth, less the fees of the flows running here and of this job, under the stop-loss */
+  function underStopLoss(chain: bigint, cost: bigint): boolean {
+    const stop = cfg.budget?.stopLossWorthLamports;
+    return !!stop && chain - BigInt(reserved) * abuse.flowCostLamports - cost < stop;
+  }
+  /** the same bound for a migration or a sweep (they hold no flow budget): true when the job must not start */
+  async function stopLossShed(cost: bigint): Promise<boolean> {
+    const b = cfg.budget;
+    if (!b?.stopLossWorthLamports) return false;
+    let chain: bigint;
+    try { chain = b.chainWorth ? await b.chainWorth() : (await b.balance()) + b.lockedRent(); } catch { adm.shed('budget'); log('shed: budget (worth unread)'); return true; }
+    if (underStopLoss(chain, cost)) { adm.shed('budget'); log('shed: budget (stop-loss)'); return true; }
+    return false;
+  }
+  /** waits until the key's worth covers every running flow plus this one above the floor; nothing is sent meanwhile */
+  async function awaitBudget(st: Statement): Promise<boolean> {
+    const b = cfg.budget;
+    if (!b) return true;
+    const wait = b.wait ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
+    const deadline = now() + (b.maxWaitMs ?? 60_000);
+    for (let first = true; ; first = false) {
+      if (!first) {
+        // the statement must still land after the wait: t_hi past the stages and the margin
+        const v = await localView();
+        const s = localState(v);
+        if (st.tHi < s.slot + s.stageSlots + s.marginSlots) { log('refused: stale after budget wait'); return false; }
+      }
+      // an RPC error on either read leaves worth at -1: nothing starts, the flow waits, then is shed (fail closed)
+      let worth: bigint;
+      let chain = -1n;
+      try {
+        worth = (await b.balance()) + b.lockedRent();
+        chain = b.stopLossWorthLamports ? (b.chainWorth ? await b.chainWorth() : worth) : worth;
+      } catch { worth = -1n; }
+      if (worth >= 0n && underStopLoss(chain, abuse.flowCostLamports)) {
+        adm.shed('budget'); log('shed: budget (stop-loss)'); return false;
+      }
+      if (worth >= 0n && worth - BigInt(reserved + 1) * b.perFlowLamports >= b.floorLamports) { reserved++; return true; }
+      if (now() >= deadline) { adm.shed('budget'); log('shed: budget'); return false; }
+      await wait(b.pollMs ?? 1_000);
+    }
+  }
+
   async function run(sub: Submission, st: Statement, openNextTree: boolean): Promise<void> {
-    const sh = adm.commit();
-    if (sh) { log(`shed: ${sh}`); return; }
+    if (!(await awaitBudget(st))) return;
     try {
-      const sig = await cfg.transport.runFlow(sub, { openNextTree, endpoints: cfg.endpoints, maxTx: abuse.maxTxPerFlow });
-      remember(st);
-      adm.outcome(true);
-      log(`landed: ${sig}`);
-    } catch (e) {
-      const msg = (e as Error).message;
-      adm.outcome(false, /per-flow transaction limit/.test(msg));
-      log(`flow failed: ${msg}`);
+      // at most two runs: a flow cut by a transient RPC failure (network, rate limit, an expired blockhash) runs once
+      // more at once, while its window still lands; a program error is final. The wallet only learns of a failure by
+      // its landing timeout (WP10b l16: 195 s for one payment), the relayer knows at once.
+      for (let tries = 0; tries < 2; tries++) {
+        if (tries > 0) {
+          const s = localState(await localView());
+          if (st.tHi < s.slot + s.stageSlots + s.marginSlots) { log('refused: stale before retry'); return; }
+          log('retry: transient');
+        }
+        const sh = adm.commit();
+        if (sh) { log(`shed: ${sh}`); return; }
+        try {
+          const sig = await cfg.transport.runFlow(sub, { openNextTree, endpoints: cfg.endpoints, maxTx: abuse.maxTxPerFlow });
+          remember(st);
+          adm.outcome(true);
+          log(`landed: ${sig}`);
+          return;
+        } catch (e) {
+          const msg = (e as Error).message;
+          adm.outcome(false, /per-flow transaction limit/.test(msg));
+          log(`flow failed: ${msg}`);
+          if (!TRANSIENT.test(msg) || PROGRAM_ERROR.test(msg)) return;
+        }
+      }
+    } finally {
+      if (cfg.budget) reserved--;
     }
   }
 
@@ -312,7 +402,7 @@ export function createRelayer(cfg: RelayerConfig): Relayer {
       const t0 = now();
       if (allow(ip)) {
         // the flow runs detached: the answer never waits for, nor reports, the outcome
-        void handle(body).catch((e) => log(`error: ${(e as Error).message}`));
+        track(handle(body).catch((e) => log(`error: ${errText(e)}`)));
       } else {
         log('refused: rate');
       }
@@ -322,7 +412,7 @@ export function createRelayer(cfg: RelayerConfig): Relayer {
     },
     async migrate(ip, body) {
       const t0 = now();
-      if (allow(ip)) void handleMigration(body).catch((e) => log(`error: ${(e as Error).message}`));
+      if (allow(ip)) track(handleMigration(body).catch((e) => log(`error: ${(e as Error).message}`)));
       else log('refused: rate');
       const wait = ACK_DELAY_MS - (now() - t0);
       if (wait > 0) await sleep(wait);
@@ -330,7 +420,7 @@ export function createRelayer(cfg: RelayerConfig): Relayer {
     },
     async sweep(ip, body) {
       const t0 = now();
-      if (allow(ip)) void handleSweep(body).catch((e) => log(`error: ${(e as Error).message}`));
+      if (allow(ip)) track(handleSweep(body).catch((e) => log(`error: ${(e as Error).message}`)));
       else log('refused: rate');
       const wait = ACK_DELAY_MS - (now() - t0);
       if (wait > 0) await sleep(wait);
@@ -346,6 +436,14 @@ export function createRelayer(cfg: RelayerConfig): Relayer {
       return cached ? cheapReject(p.st, localState(cached.view)) : null;
     },
     counters: () => adm.counters(),
+    async idle() {
+      // the handlers admit their jobs after an await or two: drain until nothing new was admitted meanwhile
+      for (;;) {
+        while (handling.size) await Promise.all([...handling]);
+        await adm.drained();
+        if (!handling.size) return;
+      }
+    },
     async tick(slot) {
       const out: string[] = [];
       for (const k of await cfg.store.keys()) {
