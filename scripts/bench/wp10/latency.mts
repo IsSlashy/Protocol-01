@@ -36,7 +36,9 @@ const wmeter = newMeter();
 const conn = new Connection(url, { commitment: 'confirmed', disableRetryOnRateLimit: true, fetch: rateAwareFetch(() => wmeter) as unknown as typeof fetch });
 if ((await conn.getGenesisHash()) !== DEVNET_GENESIS) throw new Error('not devnet: refusing');
 const payer = loadKey(a.payer);
-const svc = createService({ rpcUrls: [url], signer: loadKey(a['relayer-key']), era: 0n, firstSlot: Number(a['first-slot'] ?? 0), epochSlots: 750, bufferRentLamports: await conn.getMinimumBalanceForRentExemption(BUFFER_BYTES) /* the cluster's rent */, altAddress: a.alt ? new PublicKey(a.alt) : undefined, log: (l) => { if (a.verbose) console.log(`[relayer] ${l}`); } });
+// WP10b: --spare 1 keeps one buffer made ahead (ChainRunnerConfig.spareBuffer); every flow's stage times go to its record
+let curStages: [string, number][] = [];
+const svc = createService({ spareBuffer: a.spare === '1', stageCommitment: a.processed === '1' ? 'processed' : undefined, onStage: (st, ms) => { curStages.push([st, Math.round(ms)]); }, rpcUrls: [url], signer: loadKey(a['relayer-key']), era: 0n, firstSlot: Number(a['first-slot'] ?? 0), epochSlots: 750, bufferRentLamports: await conn.getMinimumBalanceForRentExemption(BUFFER_BYTES) /* the cluster's rent */, altAddress: a.alt ? new PublicKey(a.alt) : undefined, log: (l) => { if (a.verbose) console.log(`[relayer] ${l}`); } });
 const w = loadV2WasmInline();
 const out: Record<string, unknown> = existsSync(a.out ?? '') ? JSON.parse(readFileSync(a.out, 'utf8')) : { plan, startedAt: new Date().toISOString(), payer: payer.publicKey.toBase58(), deposits: [], spends: [], samples: [], held: [] };
 out.sweeps ??= [];
@@ -147,6 +149,8 @@ async function spend(kind: Kind, amount: bigint, o: { measure?: boolean; mode?: 
     const pp = await A.prepare(p);
     await new Promise((r) => setTimeout(r, Number(a['review-ms'] ?? 3000)));
     const before = { r: { ...svc.meter }, w: { ...wmeter } };
+    if (a.spare === '1') await svc.warm();
+    curStages = [];
     const click = performance.now();
     const r = await A.send(pp, { mode: o.mode ?? 'immediate', waitLandingMs: o.mode === 'discreet' ? 1_500_000 : 180_000 });
     const userMs = performance.now() - click;
@@ -154,7 +158,7 @@ async function spend(kind: Kind, amount: bigint, o: { measure?: boolean; mode?: 
     const wait = (svc.meter.waitMs - before.r.waitMs) + (svc.meter.paceMs - before.r.paceMs) + (wmeter.waitMs - before.w.waitMs) + (wmeter.paceMs - before.w.paceMs);
     const nf1 = Buffer.from(r.nf1).toString('hex');
     const found = await findVjs(nf1);
-    const rec = { kind, mode: o.mode ?? 'immediate', amount, crowd: p.guard.crowd, userMs: Math.round(userMs), rpcWaitMs: Math.round(Math.min(wait, userMs)), count429: svc.meter.count429 - before.r.count429 + wmeter.count429 - before.w.count429, proveTotalMs: proveMs, proveAfterClickMs: Math.round(Math.max(0, proofDoneAt - click)), slot: r.slot, nf1, sig: found?.sig, cu: found?.cu, at: new Date().toISOString() };
+    const rec = { kind, mode: o.mode ?? 'immediate', amount, crowd: p.guard.crowd, userMs: Math.round(userMs), rpcWaitMs: Math.round(Math.min(wait, userMs)), count429: svc.meter.count429 - before.r.count429 + wmeter.count429 - before.w.count429, proveTotalMs: proveMs, proveAfterClickMs: Math.round(Math.max(0, proofDoneAt - click)), stages: curStages, spare: a.spare === '1', processed: a.processed === '1', slot: r.slot, nf1, sig: found?.sig, cu: found?.cu, at: new Date().toISOString() };
     push('spends', rec);
     if (o.measure) push('samples', { flow: o.mode === 'discreet' ? 'payment-discreet' : kind === 'exit' ? 'payment-exit' : 'payment-internal', userMs, rpcWaitMs: Math.min(wait, userMs), count429: rec.count429, proveTotalMs: proveMs, proveAfterClickMs: rec.proveAfterClickMs } as V2Sample);
     if (a['deploy-md'] && rec.sig) {
@@ -236,5 +240,6 @@ const flows = (['deposit', 'payment-internal', 'payment-discreet'] as const).fil
 out.report = reportLines(plan, flows.map((f) => reportFlow(f, out.samples as V2Sample[])));
 out.endedAt = new Date().toISOString();
 save();
+try { await svc.closeSpare(); } catch (e) { console.error(`closeSpare: ${(e as Error).message.slice(0, 200)}`); }
 for (const l of out.report as string[]) console.log(l);
 process.exit(0);
