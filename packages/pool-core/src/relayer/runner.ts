@@ -13,7 +13,7 @@ import { compileV1, encodeV1, type Lifetime } from '../chain/txv1';
 import { decodeStatement } from '../vjs';
 import { bufferPayload } from '../vjs';
 import { planFlow } from '../chain/flow';
-import { ed25519Ix, initPerFlowBuffer, vpMigrateV1, vpSweepMigrate, type PoolAccounts } from '../chain/ix';
+import { closePerFlow, ed25519Ix, initPerFlowBuffer, vpMigrateV1, vpSweepMigrate, type PoolAccounts } from '../chain/ix';
 import { pkFromLimbs } from '../vjs';
 import type { MigrationRequest } from '../migrate';
 import { stagePayload, type NfModel } from '../chain/nft';
@@ -119,7 +119,9 @@ export function createChainRunner(cfg: ChainRunnerConfig): FlowTransport & { sen
     async runFlow(sub, opts) {
       // founder point 10 (b): a per-flow transaction limit; the flow stops before the transaction past it
       let used = 0;
-      const take = () => { if (opts.maxTx !== undefined && ++used > opts.maxTx) throw new Error(`per-flow transaction limit ${opts.maxTx}`); };
+      // the last slot of the limit is kept for the close_per_flow of an abandoned flow, so even a cut flow sends at
+      // most maxTx transactions and its buffer rent still comes back
+      const take = () => { if (opts.maxTx !== undefined && ++used > opts.maxTx - 1) throw new Error(`per-flow transaction limit ${opts.maxTx}`); };
       const send = (ixs: TransactionInstruction[], extra: Keypair[], rpc: RpcLike) => { take(); return sendAny(ixs, extra, rpc); };
       const sendV0 = (ixs: TransactionInstruction[], rpc: RpcLike, alt: AddressLookupTableAccount) => { take(); return sendV0Any(ixs, rpc, alt); };
       const st = decodeStatement(sub.statement);
@@ -137,6 +139,15 @@ export function createChainRunner(cfg: ChainRunnerConfig): FlowTransport & { sen
       const buffer = Keypair.generate();
       const submitter = cfg.signer.publicKey;
       await stage('txA', () => send(initPerFlowBuffer(submitter, buffer.publicKey, cfg.bufferRentLamports), [buffer], cfg.rpcs[0]));
+      try {
+        return await afterTxA();
+      } catch (e) {
+        // an abandoned flow: the buffer and its receipts close, the rent comes back (best effort; a pool transaction
+        // that did land has already closed the buffer, and this close then fails harmlessly)
+        try { await sendAny([closePerFlow(submitter, buffer.publicKey)], [], cfg.rpcs[0]); } catch { /* reported by the flow error */ }
+        throw e;
+      }
+      async function afterTxA(): Promise<string> {
       const model = await cfg.nfModel(Number(st.g));
       const plan = planFlow({
         submitter, buffer: buffer.publicKey, payload: bufferPayload(sub.proof, sub.records), statement: sub.statement,
@@ -158,6 +169,7 @@ export function createChainRunner(cfg: ChainRunnerConfig): FlowTransport & { sen
         }
         return sig;
       });
+      }
     },
   };
 }

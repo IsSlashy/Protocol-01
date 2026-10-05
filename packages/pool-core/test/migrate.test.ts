@@ -57,6 +57,13 @@ describe('vp_migrate_v1 for each v1 native pool', () => {
 });
 
 describe('migration request and the relayer checks', () => {
+  it('WP10 devnet finding (liveDevnetMigrateV1): a real C7 upload batch (1,000-byte legacy chunks of the proof, its resizes, init and finalize, about 100 transactions) decodes; past the bound it is refused', async () => {
+    const m = await request(100_000_000n);
+    const one = m.uploads[0];
+    const big = { ...m, uploads: Array.from({ length: 110 }, () => one) };
+    expect(decodeMigration(encodeMigration(big)).uploads.length).toBe(110);
+    expect(() => decodeMigration(encodeMigration({ ...m, uploads: Array.from({ length: 161 }, () => one) }))).toThrow(/migration request/);
+  });
   it('encodes and decodes losslessly', async () => {
     const m = await request(1_000_000_000n);
     const back = decodeMigration(encodeMigration(m));

@@ -37,7 +37,11 @@ export function rateAwareFetch(meter: () => RateMeter, base: FetchFn = fetch, op
 }
 
 /** An RpcLike over @solana/web3.js: HTTP through the metered fetch, confirmations over the WebSocket. */
-export function connectionRpc(name: string, url: string, meter: () => RateMeter, wsUrl?: string): RpcLike & { connection: Connection } {
+export function connectionRpc(name: string, url: string, meter: () => RateMeter, wsUrl?: string, o: { pollMs?: number; timeoutMs?: number } = {}): RpcLike & { connection: Connection } {
+  // WP10 devnet finding (run-live-3d): a confirmation the WebSocket never reported held a flow forever; the status
+  // is polled too, and a transaction not confirmed by the deadline (past its blockhash life) fails the flow
+  const pollMs = o.pollMs ?? 2_000;
+  const timeoutMs = o.timeoutMs ?? 90_000;
   const connection = new Connection(url, {
     commitment: 'confirmed', wsEndpoint: wsUrl, disableRetryOnRateLimit: true,
     fetch: rateAwareFetch(meter) as unknown as typeof fetch,
@@ -45,17 +49,31 @@ export function connectionRpc(name: string, url: string, meter: () => RateMeter,
   return {
     name, connection,
     async latestBlockhash() { return connection.getLatestBlockhash('confirmed'); },
-    async sendRaw(tx) { return connection.sendRawTransaction(tx, { skipPreflight: true, maxRetries: 0 }); },
+    // the RPC node rebroadcasts until the blockhash expires (a dropped transaction is common on devnet)
+    async sendRaw(tx) { return connection.sendRawTransaction(tx, { skipPreflight: true }); },
     confirmed(signature) {
       return new Promise<void>((ok, fail) => {
         let done = false;
-        const settle = (err: unknown) => { if (done) return; done = true; if (err) fail(new Error(`tx ${signature}: ${JSON.stringify(err)}`)); else ok(); };
+        let poll: ReturnType<typeof setTimeout> | undefined;
+        const settle = (err: unknown, timeout = false) => {
+          if (done) return;
+          done = true;
+          clearTimeout(poll); clearTimeout(deadline);
+          void connection.removeSignatureListener(id).catch(() => {});
+          if (timeout) fail(new Error(`tx ${signature}: not confirmed within ${timeoutMs} ms`));
+          else if (err) fail(new Error(`tx ${signature}: ${JSON.stringify(err)}`));
+          else ok();
+        };
         const id = connection.onSignature(signature, (r) => settle(r.err), 'confirmed');
-        // one status read after subscribing covers a landing that came before the subscription (relayer side only)
-        void connection.getSignatureStatus(signature).then((s) => {
-          const v = s.value;
-          if (v && (v.confirmationStatus === 'confirmed' || v.confirmationStatus === 'finalized')) { void connection.removeSignatureListener(id); settle(v.err); }
-        }).catch(() => {});
+        const deadline = setTimeout(() => settle(null, true), timeoutMs);
+        // status reads: a landing before the subscription, or one the WebSocket never reports (relayer side only)
+        const read = () => {
+          void connection.getSignatureStatus(signature).then((s) => {
+            const v = s.value;
+            if (v && (v.confirmationStatus === 'confirmed' || v.confirmationStatus === 'finalized')) settle(v.err);
+          }).catch(() => {}).finally(() => { if (!done) poll = setTimeout(read, pollMs); });
+        };
+        read();
       });
     },
   };

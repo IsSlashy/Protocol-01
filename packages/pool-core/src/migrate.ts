@@ -42,9 +42,13 @@ export function encodeMigration(m: MigrationRequest): Uint8Array {
   return new TextEncoder().encode(JSON.stringify(j));
 }
 
+/** The upload transactions one migration may make our relayer pay for: a real C7 batch is about 100 (1,000-byte
+ * legacy chunks of the proof, its resizes, init and finalize; WP10 devnet finding, 64 refused it). */
+export const MAX_MIGRATION_UPLOADS = 160;
+
 export function decodeMigration(b: Uint8Array): MigrationRequest {
   const j = JSON.parse(new TextDecoder().decode(b));
-  if (j.v !== 1 || !Array.isArray(j.uploads) || j.uploads.length > 64) throw new Error('migration request');
+  if (j.v !== 1 || !Array.isArray(j.uploads) || j.uploads.length > MAX_MIGRATION_UPLOADS) throw new Error('migration request');
   return {
     pool: { denomination: BigInt(j.denomination), pool: new PublicKey(j.pool), tree: new PublicKey(j.tree) },
     args: {

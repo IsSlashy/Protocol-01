@@ -82,6 +82,10 @@ describe('(a) cheap rejection first, from local state only', () => {
     expect(cheapReject(decodeStatement(makeSub({ tLo: 0n, tHi: 1_500n }).statement), { ...local, slot: 1_480n })).toBe('stale');
     expect(cheapReject(decodeStatement(makeSub({ tLo: 0n, tHi: 1_500n }).statement), { ...local, slot: 1_460n })).toBeNull();
   });
+  it('stale: a window that starts in the future (t_lo above slot + 2) is refused; slot + 2 is the edge (verify:wp10:r3 V9)', () => {
+    expect(cheapReject(decodeStatement(makeSub({ tLo: 1_103n, tHi: 2_603n }).statement), local)).toBe('stale');
+    expect(cheapReject(decodeStatement(makeSub({ tLo: 1_102n, tHi: 2_602n }).statement), local)).toBeNull();
+  });
   it('a nullifier spent, in flight, or repeated in the pair is refused; a fresh one passes', () => {
     const s = makeSub();
     const st = decodeOf(s);

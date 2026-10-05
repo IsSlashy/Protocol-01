@@ -148,11 +148,25 @@ export class PoolReplica {
     return t;
   }
 
-  /** Sync every completed epoch from the mirror (fixed windows), then verify. */
+  private pulling: Promise<unknown> | null = null;
+
+  /** Sync every completed epoch from the mirror (fixed windows), then verify. One pull at a time per replica: a
+   * second caller waits for the running one, then pulls what is left (WP10 devnet finding: the relayer's view
+   * refresh and its nullifier model pulled at once and one applied a window twice). */
   async pull(mirror: MirrorClient, accumulator?: () => Promise<{ acc: Uint8Array; index: bigint }>): Promise<SyncedEvent[]> {
-    const last = await mirror.lastCompletedEpoch();
+    while (this.pulling) await this.pulling.catch(() => {});
+    const p = this.pullOnce(mirror, accumulator);
+    this.pulling = p;
+    try { return await p; } finally { if (this.pulling === p) this.pulling = null; }
+  }
+
+  private async pullOnce(mirror: MirrorClient, accumulator?: () => Promise<{ acc: Uint8Array; index: bigint }>): Promise<SyncedEvent[]> {
     const out: SyncedEvent[] = [];
-    while (this.nextEpoch <= last) out.push(...this.apply(await mirror.window(this.nextEpoch)));
+    // until caught up with the epoch completed when the pull ends: a long pull must not leave the newest checkpoint
+    // behind (WP10 devnet finding: a payment named a checkpoint already older than its window allows)
+    for (let last = await mirror.lastCompletedEpoch(); this.nextEpoch <= last; last = await mirror.lastCompletedEpoch()) {
+      while (this.nextEpoch <= last) out.push(...this.apply(await mirror.window(this.nextEpoch)));
+    }
     if (accumulator) this.verify(await accumulator());
     return out;
   }

@@ -40,7 +40,7 @@ export const DEFAULT_ABUSE: AbuseConfig = {
   maxRunning: 4,
   maxQueued: 32,
   flowsPerHour: 600,
-  maxTxPerFlow: 1 + 46 + 8 + 3 + 4,
+  maxTxPerFlow: 1 + 46 + 8 + 3 + 4 + 1, // + 1: the close_per_flow of an abandoned flow (WP10)
   floatLamportsPerHour: 200_000_000n,
   flowCostLamports: 300_000n,
   maxDiscreetStored: 256,
