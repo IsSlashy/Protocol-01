@@ -10,7 +10,9 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import type { Relayer } from '../relayer/index';
 import type { Mirror } from '../mirror/index';
 import type { Gateway } from '../ohttp/index';
-import { handleMigrate, handleMirror, handleOhttp, handleOhttpKeys, handleRelay, handleSweep, type HttpReply } from './handlers';
+import { handleMigrate, handleMirror, handleOhttp, handleOhttpKeys, handleRelay, handleSweep, type HttpReply, handleStatus, powRefusal } from './handlers';
+import { POW_HEADER, POW_PATH, type PowGate } from '../pow';
+import { POW_LIMIT_KEY } from '../relayer/index';
 
 export interface NodeServerConfig {
   relayer: Relayer;
@@ -25,6 +27,8 @@ export interface NodeServerConfig {
   requestTimeoutMs: number;
   headersTimeoutMs: number;
   maxConnections: number;
+  /** WP10c (point 47b): the anonymous proof of work, checked on every POST before any handler runs */
+  pow?: PowGate;
 }
 
 export const GLOBAL_DIRECT_KEY = 'direct-global';
@@ -61,13 +65,22 @@ export function createRelayerHttpServer(cfg: NodeServerConfig): Server {
     try {
       const url = new URL(req.url ?? '/', 'http://relayer.invalid');
       const method = req.method ?? 'GET';
-      const ip = cfg.ipMode === 'socket' ? (req.socket.remoteAddress ?? GLOBAL_DIRECT_KEY) : GLOBAL_DIRECT_KEY;
+      // with the proof of work on, the IP-less direct path no longer shares the small per-key bucket (one spammer
+      // blocked everyone): the work itself paces it, under the global admission caps
+      const ip = cfg.ipMode === 'socket' ? (req.socket.remoteAddress ?? GLOBAL_DIRECT_KEY) : cfg.pow ? POW_LIMIT_KEY : GLOBAL_DIRECT_KEY;
       const body = method === 'POST' ? await readBody(req, cfg.maxBodyBytes, cfg.requestTimeoutMs) : undefined;
       if (method === 'POST' && body === null) { if (!res.headersSent && !res.destroyed) send(res, { status: 413, body: '', contentType: 'text/plain' }); return; }
+      if (url.pathname === POW_PATH) return cfg.pow ? send(res, { status: 200, body: JSON.stringify(cfg.pow.challenge()), contentType: 'application/json' }) : send(res, { status: 404, body: '', contentType: 'text/plain' });
+      if (cfg.pow && method === 'POST') {
+        const h = req.headers[POW_HEADER];
+        const why = cfg.pow.check(Array.isArray(h) ? h[0] : h, body ?? new Uint8Array());
+        if (why) return send(res, powRefusal(cfg.pow, why));
+      }
       switch (url.pathname) {
         case '/api/v2/relay': return send(res, await handleRelay(cfg.relayer, cfg.submitterKey, { method, ip, body: body ?? undefined }));
         case '/api/v2/migrate': return send(res, await handleMigrate(cfg.relayer, { method, ip, body: body ?? undefined }));
         case '/api/v2/sweep': return send(res, await handleSweep(cfg.relayer, { method, ip, body: body ?? undefined }));
+        case '/api/v2/status': return send(res, handleStatus(cfg.relayer, url.searchParams));
         case '/api/v2/mirror':
           if (!cfg.mirror) return send(res, { status: 404, body: '', contentType: 'text/plain' });
           return send(res, await handleMirror(cfg.mirror, url.searchParams));

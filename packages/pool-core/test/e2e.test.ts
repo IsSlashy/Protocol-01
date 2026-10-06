@@ -9,8 +9,8 @@ import { PublicKey } from '@solana/web3.js';
 import { createProverClient, inlineBackend, type ProverClient } from '../src/prover/client.js';
 import { createStyxWallet, type StyxEvent } from '../src/wallet.js';
 import { createRelayer } from '../src/relayer/index.js';
-import { decodeSubmission } from '../src/relayer/submission.js';
-import { handleMigrate, handleMirror, handleRelay, handleSweep } from '../src/server/handlers.js';
+import { decodeSubmission, type Submission } from '../src/relayer/submission.js';
+import { handleMigrate, handleMirror, handleRelay, handleStatus, handleSweep } from '../src/server/handlers.js';
 import { decodeSweep, type V1Prover } from '../src/migrate.js';
 import { claimSigOk } from '../src/relayer/claimSig.js';
 import { createPrivateKey, sign as edSign } from 'node:crypto';
@@ -46,7 +46,9 @@ function world() {
         ? await handleMigrate(relayer, { method: init?.method ?? 'GET', ip: '203.0.113.9', body: init?.body })
         : u.pathname === '/api/v2/sweep'
           ? await handleSweep(relayer, { method: init?.method ?? 'GET', ip: '203.0.113.9', body: init?.body })
-          : await handleMirror(mirror, u.searchParams);
+          : u.pathname === '/api/v2/status'
+            ? handleStatus(relayer, u.searchParams)
+            : await handleMirror(mirror, u.searchParams);
     const b = typeof r.body === 'string' ? new TextEncoder().encode(r.body) : r.body;
     return { ok: r.status === 200, status: r.status, arrayBuffer: async () => b.slice().buffer, json: async () => JSON.parse(new TextDecoder().decode(b)) };
   };
@@ -886,4 +888,40 @@ describe('several doors under one wallet approval (founder 2026-10-04 point 22)'
       sendDeposits: async (items) => items.slice(1).map((it) => lands(it.door, it.x)),
     })).rejects.toThrow(/another number of deposits/);
   }, 120_000);
+});
+
+describe('WP10c: the wallet follows its job on the worker (the live flood of 2026-10-06)', () => {
+  async function ready() {
+    const W = world();
+    const A = W.mk();
+    await A.wal.create();
+    const oneTime = new PublicKey(randomBytes(platformCsprng, 32));
+    await A.wal.deposit(1_000_000_000n, { address: oneTime.toBase58(), sendDeposit: async (door, x) => W.sim.deposit(oneTime.toBytes(), door, x) });
+    W.sim.endEpoch(); crowd(W.sim); W.sim.endEpoch(); W.sim.endEpoch();
+    W.setClock(W.sim.unixTs + 400);
+    await A.wal.sync();
+    const to = new PublicKey(randomBytes(platformCsprng, 32)).toBase58();
+    const plan = A.wal.planPayment({ to: { kind: 'address', address: to }, amountLamports: 250_000_000n });
+    return { W, A, plan };
+  }
+  it('a job queued longer than the landing wait is waited for (no second proof while the worker says queued or running), with its position shown', async () => {
+    const { W, A, plan } = await ready();
+    const orig = W.sim.landVjs.bind(W.sim);
+    let flows = 0;
+    W.sim.landVjs = ((sub: Submission, k: Uint8Array) => { flows++; return new Promise<string>((ok) => setTimeout(() => ok(orig(sub, k)), 2_500)); }) as unknown as typeof W.sim.landVjs;
+    const res = await A.wal.send(await A.wal.prepare(plan), { waitLandingMs: 500, statusPollMs: 100 });
+    expect(res.attempts).toBe(1);
+    expect(flows).toBe(1);
+    expect(A.events.some((e) => e.kind === 'queued')).toBe(true);
+  }, 600_000);
+  it('a job the worker refuses or fails is proved again at once, not after the whole landing wait', async () => {
+    const { W, A, plan } = await ready();
+    const orig = W.sim.landVjs.bind(W.sim);
+    let drop = 1;
+    W.sim.landVjs = (sub, k) => { if (drop-- > 0) throw new Error('flow cut'); return orig(sub, k); };
+    const t0 = Date.now();
+    const res = await A.wal.send(await A.wal.prepare(plan), { waitLandingMs: 120_000, statusPollMs: 100 });
+    expect(res.attempts).toBe(2);
+    expect(Date.now() - t0).toBeLessThan(60_000);
+  }, 600_000);
 });

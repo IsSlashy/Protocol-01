@@ -106,7 +106,7 @@ export const DEFAULT_POOL_PARAMS: PoolParams = {
   C_note: C_NOTE,
   doors: DOORS,
   epochSlots: 750,
-  windowSlots: 1_500,
+  windowSlots: 2_250, // W = 3E (WP10c, founder point 51)
   slotMs: 400,
   maturitySeconds: 300,
   era: 0n,

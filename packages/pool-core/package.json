@@ -27,6 +27,8 @@
     "./relayer/service": "./src/relayer/service.ts",
     "./server": "./src/server/handlers.ts",
     "./transport": "./src/transport/http.ts",
+    "./pow": "./src/pow.ts",
+    "./transport/pow": "./src/transport/pow.ts",
     "./transport/ohttp": "./src/transport/ohttp.ts",
     "./ohttp": "./src/ohttp/index.ts",
     "./migrate": "./src/migrate.ts",

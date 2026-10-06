@@ -20,6 +20,8 @@ type Ai<'info> = AccountInfo<'info>;
 
 #[path = "migrate.rs"]
 pub mod migrate;
+#[path = "reserve.rs"]
+pub mod reserve;
 
 fn pda(seeds: &[&[u8]]) -> (Pubkey, u8) {
     Pubkey::find_program_address(seeds, &crate::ID)
@@ -706,13 +708,15 @@ pub fn vjs<'info>(signer: &Ai<'info>, rem: &[Ai<'info>]) -> Result<()> {
     let verifier = &rem[IX_VERIFIER];
     let buffer = &rem[IX_BUFFER];
     require!(verifier.key == &VERIFIER_V2 && buffer.owner == &VERIFIER_V2, VpError::Verifier);
-    let (rec_hash, ext) = {
+    let (rec_hash, ext, leased) = {
         let b = buffer.try_borrow_data()?;
         require!(b.len() == BUF_SIZE, VpError::Verifier);
+        // WP10c: whether a lease record follows the receipts, read now: the CPI below closes a per-flow buffer
+        let leased = b[48] & 2 != 0;
         let r1 = &b[BUF_REC0..BUF_REC0 + REC_LEN];
         let r2 = &b[BUF_REC1..BUF_REC1 + REC_LEN];
         let rcp = if v_out > 0 { recipient.key.to_bytes() } else { [0u8; 32] };
-        (hashv(&[r1, r2]).to_bytes(), ext_limbs(&config.key.to_bytes(), &rcp, r1, r2, era, g))
+        (hashv(&[r1, r2]).to_bytes(), ext_limbs(&config.key.to_bytes(), &rcp, r1, r2, era, g), leased)
     };
     require!(pi[pi::EXT..pi::EXT + 4] == ext, VpError::Ext);
 
@@ -749,6 +753,12 @@ pub fn vjs<'info>(signer: &Ai<'info>, rem: &[Ai<'info>]) -> Result<()> {
     // step 4: PK not zero (a claim): PK's Ed25519 signature over the statement digest
     if !pk_zero {
         claim_sig(ixs, &pi[pi::PK..pi::PK + 5], &digest)?;
+    }
+    // WP10c: the two nullifier reservations, made by this submitter, follow the receipts (and the lease record)
+    {
+        let at = IX_RCPT + N_RCPT + leased as usize;
+        require!(rem.len() >= at + 2, VpError::Reservation);
+        reserve::consume(signer, &rem[at], &rem[at + 1], era, &nf1, &nf2)?;
     }
 
     // payouts: v_out to the recipient; F as 2 kappa to the pot, the treasury share (point 19, 0 at launch) to

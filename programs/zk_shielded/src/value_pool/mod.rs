@@ -105,6 +105,10 @@ pub enum VpError {
     MigCap, // 9145
     #[msg("value pool: PK is not zero and no Ed25519 precompile instruction verifies PK over the statement digest")]
     ClaimSig, // 9146
+    #[msg("value pool: nullifier reserved by a live reservation")]
+    Reserved, // 9147
+    #[msg("value pool: nullifier reservation missing, not the submitter's, or not expired")]
+    Reservation, // 9148
 }
 
 // ---- magics ----
@@ -263,6 +267,18 @@ pub const REC_LEN: usize = 1_344;
 /// phase-2 parts (p01_stark_verifier_v2 NUM_RECEIPTS).
 pub const N_RCPT: usize = 11;
 
+// ---- WP10c nullifier reservation: PDA [S_RES, era u64le, nf value (32)], owner zk_shielded ----
+pub const M_RES: &[u8; 8] = b"P1V2RES\0";
+pub const S_RES: &[u8] = b"p01v2-nfres";
+/// magic 8, era 8, payer 32, expiry slot 8, bond 8, bump 1, pad 7
+pub const RES_SIZE: usize = 72;
+pub const R_PAYER: usize = 16;
+pub const R_EXPIRY: usize = 48;
+pub const R_BOND: usize = 56;
+pub const R_BUMP: usize = 64;
+/// the bond a reservation holds, forfeited to the fee pot when it expires unused
+pub const RES_BOND_LAMPORTS: u64 = 1_000_000;
+
 pub const KAPPA: u64 = 469;
 pub const RENT_EMPTY: u64 = 890_880;
 pub const DEPOSIT_COST: u64 = 5_469;
@@ -346,7 +362,9 @@ pub fn validate_params(p: &[u64; N_PARAMS], era_vmin: Option<u64>) -> Result<()>
         let want = if i < n { doors[i] } else { 0 };
         require!(p[P_DOORS + i] == want, VpError::ConfigInvariant);
     }
-    require!(p[P_E] > 0 && p[P_W] == 2 * p[P_E], VpError::ConfigInvariant);
+    // WP10c (founder point 51): a window of two or three checkpoints (3 at launch: one missed checkpoint of the crank
+    // no longer expires an edge proof)
+    require!(p[P_E] > 0 && (p[P_W] == 2 * p[P_E] || p[P_W] == 3 * p[P_E]), VpError::ConfigInvariant);
     require!(p[P_DDEP] <= 86_400 && p[P_DEXIT] <= 86_400, VpError::ConfigInvariant);
     require!(p[P_LOUT] >= p[P_CNOTE] && p[P_LFEE] >= 64 * p[P_F], VpError::ConfigInvariant);
     require!(p[P_BOND] == 10_000_000 && p[P_LEASE] > 0 && p[P_LEASE] <= 150, VpError::ConfigInvariant);
@@ -397,7 +415,7 @@ pub fn launch_params() -> [u64; N_PARAMS] {
     p[P_DEXIT] = 0;
     p[P_K] = 0;
     p[P_E] = 750;
-    p[P_W] = 1_500;
+    p[P_W] = 2_250; // 3E (WP10c, founder point 51)
     p[P_LOUT] = 100_000_000_000;
     p[P_LFEE] = 20_000 * 650_000;
     p[P_TVL] = 1_000_000_000_000;
@@ -424,6 +442,19 @@ mod tests {
         assert_eq!(p[P_DOORS + 9], 5_000_000_000);
         assert_eq!(v_exit_for(650_000), 1_600_000);
         assert_eq!(v_exit_for(600_000), 1_500_000);
+    }
+    /// WP10c (founder point 51): a window of three checkpoints at launch; two stays valid; nothing else is
+    #[test]
+    fn window_of_three_checkpoints() {
+        let mut p = launch_params();
+        assert_eq!(p[P_W], 3 * p[P_E]);
+        validate_params(&p, None).unwrap();
+        p[P_W] = 2 * p[P_E];
+        validate_params(&p, None).unwrap();
+        for w in [p[P_E], 4 * p[P_E], 3 * p[P_E] + 1, 0] {
+            p[P_W] = w;
+            assert!(validate_params(&p, None).is_err(), "W = {w} accepted");
+        }
     }
     #[test]
     fn deposit_fee_rounds_up_and_is_bounded() {

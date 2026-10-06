@@ -3,7 +3,8 @@
  * Every request is one of: the mirror's last completed epoch, one fixed window
  * by epoch number (the same windows for every wallet), the relayer's submitter
  * key, or one padded submission. No request carries a leaf index, commitment,
- * nullifier, tag or address of the wallet (M10); there is no status query.
+ * nullifier, tag or address of the wallet (M10). WP10c: the one status query names a job by the hash of the sender's
+ * own statement, sent to the relayer that already received that statement (nothing new for it to learn).
  */
 import type { MirrorClient } from '../sync';
 import type { RelayerClient } from '../wallet/types';
@@ -23,7 +24,17 @@ async function bytes(r: Awaited<ReturnType<FetchLike>>, what: string): Promise<U
   return new Uint8Array(await r.arrayBuffer());
 }
 
-export function httpMirror(base: string, fetchFn: FetchLike): MirrorClient {
+export function httpMirror(base: string, fetchFn: FetchLike, o: { retryMs?: number } = {}): MirrorClient {
+  // WP10c (live flood 2026-10-06): a busy mirror (503) or a dropped connection is tried again, 3 times at most
+  const retry = async (url: string): Promise<Awaited<ReturnType<FetchLike>>> => {
+    for (let k = 0; ; k++) {
+      try {
+        const r = await fetchFn(url);
+        if (r.status !== 503 || k >= 3) return r;
+      } catch (e) { if (k >= 3) throw e; }
+      await new Promise((ok) => setTimeout(ok, (o.retryMs ?? 1_000) * 2 ** k));
+    }
+  };
   return {
     async lastCompletedEpoch() {
       const r = await fetchFn(`${base}${MIRROR_PATH}?last=1`);
@@ -32,7 +43,7 @@ export function httpMirror(base: string, fetchFn: FetchLike): MirrorClient {
       return BigInt(j.epoch);
     },
     async window(e) {
-      return bytes(await fetchFn(`${base}${MIRROR_PATH}?epoch=${e.toString()}`), 'mirror window');
+      return bytes(await retry(`${base}${MIRROR_PATH}?epoch=${e.toString()}`), 'mirror window');
     },
   };
 }
@@ -48,6 +59,12 @@ export function httpRelayer(base: string, fetchFn: FetchLike): RelayerClient {
     async submit(body) {
       if (body.length !== SUBMISSION_BYTES) throw new Error('submission size');
       return bytes(await fetchFn(`${base}${RELAY_PATH}`, { method: 'POST', body, headers: { 'content-type': 'application/octet-stream' } }), 'relayer ack');
+    },
+    async status(id) {
+      if (!/^[0-9a-f]{32}$/.test(id)) throw new Error('job id');
+      const r = await fetchFn(`${base}/api/v2/status?id=${id}`);
+      if (!r.ok) throw new Error(`relayer status: HTTP ${r.status}`);
+      return (await r.json()) as { state: string; reason?: string; position?: number };
     },
     async migrate(body) {
       return bytes(await fetchFn(`${base}${MIGRATE_PATH}`, { method: 'POST', body, headers: { 'content-type': 'application/json' } }), 'relayer ack');

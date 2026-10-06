@@ -237,6 +237,8 @@ struct Pool {
     check_roots: bool,
     /// deposit fee in basis points written at init_era (points 30 and 34); deposits name the treasury when > 0
     dfee: u64,
+    /// WP10c: the nullifier values each submitter staged last (its vp_vjs names their two reservations)
+    staged: std::cell::RefCell<std::collections::HashMap<Address, [[u8; 32]; 2]>>,
 }
 
 impl Pool {
@@ -276,6 +278,7 @@ impl Pool {
             pause_chain: chain,
             check_roots: true,
             dfee: 0,
+            staged: Default::default(),
         }
     }
 
@@ -621,6 +624,26 @@ impl Pool {
             let ix = vp_ix("vp_stage_write", &who.pubkey(), rem, &args);
             self.must(&[ix], &[who], "stage_write");
         }
+        // WP10c: a flow's first transaction reserves its two nullifiers for its submitter (vp_vjs consumes them); a
+        // reservation another submitter already holds is left as it is (the test then sees what vp_vjs does)
+        let n1 = vp::ix::nf_value(&pi[vp::ix::pi::NF1..vp::ix::pi::NF1 + 4]);
+        let n2 = vp::ix::nf_value(&pi[vp::ix::pi::NF2..vp::ix::pi::NF2 + 4]);
+        self.staged.borrow_mut().insert(who.pubkey(), [n1, n2]);
+        let mut args = self.era.to_le_bytes().to_vec();
+        for v in &pi[vp::ix::pi::NF1..vp::ix::pi::NF1 + 4] { args.extend_from_slice(&v.to_le_bytes()); }
+        for v in &pi[vp::ix::pi::NF2..vp::ix::pi::NF2 + 4] { args.extend_from_slice(&v.to_le_bytes()); }
+        let rem = vec![
+            AccountMeta::new_readonly(self.config(), false), AccountMeta::new(self.pot(), false), AccountMeta::new_readonly(system_id(), false),
+            AccountMeta::new(self.res_pda(&n1), false), AccountMeta::new(self.res_pda(&n2), false),
+            AccountMeta::new(who.pubkey(), false), AccountMeta::new(who.pubkey(), false),
+        ];
+        if let Err(e) = self.send_raw(&[vp_ix("vp_reserve", &who.pubkey(), rem, &args)], &[who], who) {
+            if std::env::var("P01_DEBUG_RESERVE").is_ok() { eprintln!("vp_reserve refused: {:?} {:?}", e.err, &e.logs[e.logs.len().saturating_sub(4)..]); }
+        }
+    }
+
+    fn res_pda(&self, nf: &[u8; 32]) -> Address {
+        pda(&[vp::S_RES, &self.era.to_le_bytes(), nf])
     }
 
     fn vjs_ix(&self, who: &Address, g: u64, recipient: &Address, buffer: &Address, rent_to: &Address) -> Instruction {
@@ -646,6 +669,11 @@ impl Pool {
         ];
         for fr in 0..NUM_RECEIPTS as u8 {
             rem.push(AccountMeta::new(rcpt(buffer, fr), false));
+        }
+        // WP10c: the two reservations of the submitter's staged nullifiers follow the receipts
+        if let Some([n1, n2]) = self.staged.borrow().get(who).copied() {
+            rem.push(AccountMeta::new(self.res_pda(&n1), false));
+            rem.push(AccountMeta::new(self.res_pda(&n2), false));
         }
         vp_ix("vp_vjs", who, rem, &[])
     }

@@ -16,7 +16,7 @@ export interface FlowInput {
   submitter: PublicKey;
   buffer: PublicKey;
   /** leased buffer: its lease record and the live nonce; per-flow when absent */
-  lease?: { record: PublicKey; nonce: bigint };
+  lease?: { record: PublicKey; nonce: bigint; operator?: boolean };
   payload: Uint8Array;
   statement: Uint8Array;
   digest: Uint8Array;
@@ -25,6 +25,8 @@ export interface FlowInput {
   recipient: PublicKey;
   /** the nullifier-witness stage payload (chain/nft.ts stagePayload) */
   stage: Uint8Array;
+  /** WP10c: the two nullifier reservations of this submitter (chain/operator.ts) */
+  reservations?: readonly PublicKey[];
 }
 
 export interface FlowPlan {
@@ -38,7 +40,8 @@ export const STAGE_WRITE_BYTES = 900;
 
 export function planFlow(f: FlowInput): FlowPlan {
   const lr = f.lease?.record;
-  const chunks = Array.from({ length: CHUNKS }, (_, c) => [writeChunk(f.submitter, f.buffer, c, chunkBytes(f.payload, c), lr)]);
+  // WP10c: an operator buffer's chunks name no lease record (its writer is its authority; a 3,840-byte chunk leaves no room)
+  const chunks = Array.from({ length: CHUNKS }, (_, c) => [writeChunk(f.submitter, f.buffer, c, chunkBytes(f.payload, c), f.lease?.operator ? undefined : lr)]);
   const receipts = receiptsOf(f.buffer, f.lease?.nonce);
   const verify: TransactionInstruction[][] = [];
   for (let k = 0; k < FRAGMENTS; k++) verify.push(verifyFragment(f.submitter, f.buffer, receipts[k], f.digest, k, lr));
@@ -46,6 +49,6 @@ export function planFlow(f: FlowInput): FlowPlan {
   for (let p = 0; p < PHASE2_PARTS; p++) verify.push(verifyPhase2Part(f.submitter, f.buffer, pub, f.submitter, p, lr, f.lease?.nonce));
   const pool: TransactionInstruction[][] = [];
   for (let o = 0; o < f.stage.length; o += STAGE_WRITE_BYTES) pool.push([vpStageWrite(f.submitter, o, f.stage.slice(o, o + STAGE_WRITE_BYTES))]);
-  pool.push(vpVjs({ submitter: f.submitter, pa: f.pa, g: f.g, recipient: f.recipient, buffer: f.buffer, rentTo: f.submitter, receipts, leaseRecord: lr }));
+  pool.push(vpVjs({ submitter: f.submitter, pa: f.pa, g: f.g, recipient: f.recipient, buffer: f.buffer, rentTo: f.submitter, receipts, leaseRecord: lr, reservations: f.reservations }));
   return { chunks, verify, pool };
 }
