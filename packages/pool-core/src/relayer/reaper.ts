@@ -45,3 +45,29 @@ export async function reapOrphans(d: ReaperDeps): Promise<ReapResult> {
   if (r.closed || r.failed) d.log?.(`reaper: closed ${r.closed} orphan buffers (${r.lamports} lamports back), ${r.failed} failed`);
   return r;
 }
+
+/** WP10c: the relayer key's own nullifier reservations (zk_shielded), each with its expiry slot */
+export interface ReservationReaperDeps {
+  list: () => Promise<{ pubkey: PublicKey; expiry: bigint; lamports: number }[]>;
+  slot: () => Promise<number>;
+  /** vp_expire_reservation signed by the key; its rent back to the key, its bond to the fee pot */
+  expire: (res: PublicKey) => Promise<string>;
+  log?: (line: string) => void;
+}
+
+/**
+ * Expires every reservation of the key past its expiry. A reservation made at slot s expires at s + W >= t_hi of its
+ * statement, so past it no flow can consume it: expiring it touches nothing live.
+ */
+export async function reapReservations(d: ReservationReaperDeps): Promise<{ expired: number; live: number; failed: number }> {
+  const r = { expired: 0, live: 0, failed: 0 };
+  const list = await d.list();
+  if (list.length === 0) return r;
+  const now = BigInt(await d.slot());
+  for (const x of list) {
+    if (now <= x.expiry) { r.live++; continue; }
+    try { await d.expire(x.pubkey); r.expired++; } catch (e) { r.failed++; d.log?.(`reaper: expire failed: ${(e as Error).message.split('\n')[0].slice(0, 120)}`); }
+  }
+  if (r.expired || r.failed) d.log?.(`reaper: expired ${r.expired} reservations of the key (rent back, bond to the fee pot), ${r.failed} failed`);
+  return r;
+}

@@ -760,8 +760,13 @@ fn the_account_layouts_are_the_documented_bytes() {
         raw[48] = flags;
         assert_eq!(BufferHeader::from_bytes(&raw).map(|x| x.is_protocol_owned()), Ok(protocol_owned), "flags {flags:#04x}");
     }
-    for bit in 2..8 {
-        for kind in [0x01u8, 0x03] {
+    // WP10c: bit 2 is the operator flag, valid only on a protocol-owned buffer (0x07); every higher bit is refused.
+    raw[48] = 0x07;
+    assert_eq!(BufferHeader::from_bytes(&raw).map(|x| (x.is_protocol_owned(), x.is_operator())), Ok((true, true)));
+    raw[48] = 0x05;
+    assert_eq!(BufferHeader::from_bytes(&raw), Err(LeaseError::Layout), "the operator bit on a per-flow buffer");
+    for bit in 3..8 {
+        for kind in [0x01u8, 0x03, 0x07] {
             raw[48] = kind | (1 << bit);
             assert_eq!(BufferHeader::from_bytes(&raw), Err(LeaseError::Layout), "flags {:#04x}", raw[48]);
         }

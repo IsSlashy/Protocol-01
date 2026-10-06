@@ -101,3 +101,36 @@ fn cu_of_phase_2_step_by_step() {
         100.0 * total as f64 / CU_CAP as f64
     ));
 }
+
+/// WP10c repair (verifier mustFix 1): the deployed verify_fragment on a LEASED
+/// buffer (the relayer's path: lease record + leased receipt, both address
+/// checks) keeps the WP6 margin rule, worst fragment x 1.46 under the
+/// 1,399,850 cap (958,801 CU), with room for the proof-to-proof spread seen in
+/// the floods: the fixture's worst fragment was below the flood maxima by up to
+/// PROOF_SPREAD (litesvm floods t33..t39 and the verifier's t01: 958,475 to
+/// 959,048; live devnet 959,243), so the fixture must stay that far under.
+#[test]
+fn leased_verify_fragment_keeps_the_wp6_margin_with_the_proof_spread() {
+    const MARGIN_CAP: u64 = CU_CAP * 100 / 146;
+    const PROOF_SPREAD: u64 = 1_000;
+    let mut rig = Rig::new();
+    let sub = submitter();
+    let owner = Keypair::new();
+    rig.fund(&owner, 10_000_000_000);
+    let buf = rig.create_pool_buffer(&owner);
+    let mut worst = 0u64;
+    for name in ["payment", "merge", "envelope_creation", "envelope_draw"] {
+        let fl = flow(name);
+        let (nonce, _) = rig.lease(&sub, &buf);
+        rig.write_all(&sub, &buf, true, &fl.payload);
+        let rs = leased_receipts(&buf, nonce);
+        let frags = rig.verify_all(&buf, &rs, true, &fl);
+        let w = frags[..NUM_FRAGMENTS].iter().map(|s| s.cu).max().unwrap();
+        measure(&format!("leased verify_fragment {name}: worst of 8 = {w} CU (tx total, cu-limit ix included)"));
+        worst = worst.max(w);
+        rig.try_finalize(0, &buf, &sub.pubkey(), &sub, &rs, Some(&lease_record(&buf)), 8, &fl.limbs)
+            .unwrap_or_else(|f| panic!("{name}: {:?} {:#?}", f.err, f.logs));
+    }
+    measure(&format!("leased verify_fragment worst {worst} CU; margin cap {MARGIN_CAP}; room {}", MARGIN_CAP as i64 - worst as i64));
+    assert!(worst + PROOF_SPREAD <= MARGIN_CAP, "verify_fragment {worst} + spread {PROOF_SPREAD} over the WP6 margin cap {MARGIN_CAP}");
+}

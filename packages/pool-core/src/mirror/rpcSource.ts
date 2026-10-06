@@ -51,6 +51,38 @@ export function memoryRecordStore(): RecordStore {
   };
 }
 
+/**
+ * WP10c durable worker: the records kept in memory AND written to `store` under rec:<hash>, so a restarted worker
+ * still serves the records of every flow it landed before (load() reads them back once, at start).
+ */
+export function persistentRecordStore(store: { put(k: string, v: Uint8Array): Promise<void>; get(k: string): Promise<Uint8Array | undefined>; keys(): Promise<string[]> }): RecordStore & { load(): Promise<number> } {
+  const m = new Map<string, [Uint8Array, Uint8Array]>();
+  return {
+    put(r) {
+      const h = createHash('sha256').update(r[0]).update(r[1]).digest('hex');
+      if (m.has(h)) return;
+      m.set(h, r);
+      const v = new Uint8Array(4 + r[0].length + r[1].length);
+      new DataView(v.buffer).setUint32(0, r[0].length, true);
+      v.set(r[0], 4); v.set(r[1], 4 + r[0].length);
+      void store.put(`rec:${h}`, v).catch(() => {});
+    },
+    get: (h) => m.get(h),
+    async load() {
+      let n = 0;
+      for (const k of await store.keys()) {
+        if (!k.startsWith('rec:')) continue;
+        const v = await store.get(k);
+        if (!v || v.length < 4) continue;
+        const a = new DataView(v.buffer, v.byteOffset).getUint32(0, true);
+        m.set(k.slice(4), [v.slice(4, 4 + a), v.slice(4 + a)]);
+        n++;
+      }
+      return n;
+    },
+  };
+}
+
 const VJS_RECIPIENT_INDEX = 12;
 const VJS_BUFFER_INDEX = 15;
 const CHUNK_SCAN = 120;
@@ -72,6 +104,10 @@ const ZREC = new Uint8Array(RECORD_BYTES);
 export function rpcEpochSource(rpc: MirrorRpc, o: { epochSlots: number; firstSlot: number; records: RecordStore; program?: PublicKey }): EpochSource {
   const program = o.program ?? ZK_SHIELDED;
   const startOf = (e: bigint) => o.firstSlot + Number(e) * o.epochSlots;
+  const scan: { desc: { signature: string; slot: number; err: unknown }[]; done: boolean } = { desc: [], done: false };
+  // the scan is shared: one update at a time (fifty wallets asking at once appended the same pages fifty times)
+  let scanLock: Promise<void> = Promise.resolve();
+  const locked = <T>(f: () => Promise<T>): Promise<T> => { const r = scanLock.then(f); scanLock = r.then(() => {}, () => {}); return r; };
   return {
     async lastCompletedEpoch() {
       const fin = await rpc.finalizedSlot();
@@ -80,15 +116,31 @@ export function rpcEpochSource(rpc: MirrorRpc, o: { epochSlots: number; firstSlo
     async events(e) {
       const lo = startOf(e);
       const hi = lo + o.epochSlots;
-      const sigs: string[] = [];
-      let before: string | undefined;
-      for (;;) {
-        const page = await rpc.signatures(program, { before, limit: 1_000 });
-        if (page.length === 0) break;
-        for (const s of page) if (!s.err && s.slot >= lo && s.slot < hi) sigs.push(s.signature);
-        before = page[page.length - 1].signature;
-        if (page[page.length - 1].slot < lo) break;
-      }
+      // WP10c: one shared scan of the program's signatures (newest first): older epochs extend it backwards, a newer
+      // epoch reads only what landed since its top (a fresh worker re-paged the whole history for every epoch)
+      const sigs = await locked(async () => {
+        if (scan.desc.length === 0 || scan.desc[0].slot < hi) {
+          const fresh: typeof scan.desc = [];
+          let before: string | undefined;
+          const top = scan.desc[0]?.signature;
+          const topSlot = scan.desc[0]?.slot ?? -1;
+          outer: for (;;) {
+            const page = await rpc.signatures(program, { before, limit: 1_000 });
+            if (page.length === 0) { if (!top) scan.done = true; break; }
+            for (const s of page) { if (s.signature === top || s.slot < topSlot) break outer; fresh.push(s); }
+            before = page[page.length - 1].signature;
+            if (!top && page[page.length - 1].slot < lo) break;
+          }
+          scan.desc = [...fresh, ...scan.desc];
+        }
+        while (!scan.done && scan.desc[scan.desc.length - 1].slot >= lo) {
+          const page = await rpc.signatures(program, { before: scan.desc[scan.desc.length - 1].signature, limit: 1_000 });
+          if (page.length === 0) { scan.done = true; break; }
+          scan.desc.push(...page);
+        }
+        const seen = new Set<string>();
+        return scan.desc.filter((s) => !s.err && s.slot >= lo && s.slot < hi && !seen.has(s.signature) && (seen.add(s.signature), true)).map((s) => s.signature);
+      });
       sigs.reverse(); // landing order
       const out: Uint8Array[] = [];
       for (const sig of sigs) {

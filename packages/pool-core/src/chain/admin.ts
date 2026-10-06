@@ -20,11 +20,11 @@ export const cptableBytes = (rows: number) => 32 + 64 * rows;
 export const FLUSH_CU = 1_400_000;
 
 /** The params block P (32 x u64), launch values of wp8-interface ("vp::launch_params"); overrides by index name. */
-export function launchParams(o: Partial<{ E: bigint; L_out: bigint; L_fee: bigint; tvl: bigint; delay: bigint; claims: bigint; migCap: bigint; deltaDep: bigint; deltaExit: bigint }> = {}): bigint[] {
+export function launchParams(o: Partial<{ E: bigint; windowCheckpoints: bigint; L_out: bigint; L_fee: bigint; tvl: bigint; delay: bigint; claims: bigint; migCap: bigint; deltaDep: bigint; deltaExit: bigint }> = {}): bigint[] {
   const E = o.E ?? 750n;
   const P = new Array<bigint>(32).fill(0n);
   P[0] = 0n; P[1] = F; P[2] = C_NOTE; P[3] = V_MIN; P[4] = V_EXIT; P[5] = 469n; P[6] = 10_000_000n; P[7] = 150n;
-  P[8] = o.deltaDep ?? 0n; P[9] = o.deltaExit ?? 0n; P[10] = 0n; P[11] = E; P[12] = 2n * E;
+  P[8] = o.deltaDep ?? 0n; P[9] = o.deltaExit ?? 0n; P[10] = 0n; P[11] = E; P[12] = (o.windowCheckpoints ?? 3n) * E; // W = 3E (WP10c, founder point 51); 2 still valid
   P[13] = o.L_out ?? 100_000_000_000n; P[14] = o.L_fee ?? 20_000n * F; P[15] = o.tvl ?? 1_000_000_000_000n; P[16] = o.delay ?? 3_024_000n;
   P[17] = 1_400_000n; P[18] = 0n; P[19] = o.migCap ?? 100_000_000_000n; P[20] = o.claims ?? 0n; P[21] = BigInt(DOORS.length);
   DOORS.forEach((d, k) => { P[22 + k] = d; });
@@ -73,4 +73,24 @@ export function headTree(q: ReturnType<typeof queueState>, currentTree: number):
 /** config: current_tree (664) and open_trees (672). */
 export function treesOf(config: Uint8Array): { current: number; open: number } {
   return { current: Number(readU64le(config, 664)), open: Number(readU64le(config, 672)) };
+}
+
+/** vp_config_propose(params, treasury_share, deposit_fee_bps): the authority proposes; applied after P_DELAY slots */
+export function vpConfigPropose(authority: PublicKey, era: bigint, params: bigint[], treasuryShare: bigint, depositFeeBps: bigint): TransactionInstruction {
+  if (params.length !== 32) throw new Error('params: 32 values');
+  return new TransactionInstruction({ programId: ZK_SHIELDED, keys: [s(authority), w(pdas.config(era))], data: Buffer.from(concat(disc('vp_config_propose'), ...params.map(u64le), u64le(treasuryShare), u64le(depositFeeBps))) });
+}
+
+/** vp_config_apply: anyone, once the proposal's delay has passed */
+export function vpConfigApply(signer: PublicKey, era: bigint): TransactionInstruction {
+  return new TransactionInstruction({ programId: ZK_SHIELDED, keys: [s(signer), w(pdas.config(era))], data: Buffer.from(disc('vp_config_apply')) });
+}
+
+/** the live params block and the pending one, the treasury share and the deposit fee of a config account */
+export function readConfigParams(cfg: Uint8Array): { params: bigint[]; pending: bigint[]; pendingSlot: bigint; treasuryShare: bigint; depositFeeBps: bigint } {
+  const at = (o: number) => readU64le(cfg, o);
+  return {
+    params: Array.from({ length: 32 }, (_, i) => at(48 + 8 * i)), pending: Array.from({ length: 32 }, (_, i) => at(304 + 8 * i)),
+    pendingSlot: at(560), treasuryShare: at(888), depositFeeBps: at(904),
+  };
 }

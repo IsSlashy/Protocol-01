@@ -13,6 +13,8 @@
  * one per-flow buffer made ahead (WP10b); the fixed budget P01_V2_BUDGET_LAMPORTS (default 16 SOL),
  * P01_V2_MAX_LOSS_LAMPORTS (default 1 SOL; the stop-loss is their difference, on by default, read from the chain),
  * P01_V2_STOP_LOSS_LAMPORTS (overrides it), P01_V2_FLOOR_LAMPORTS, P01_V2_LOSS_LAMPORTS_PER_DAY, P01_V2_BUDGET_WAIT_MS.
+ * WP10c: P01_V2_POW_SECRET (64 hex, shared with the Vercel routes) turns the proof of work on (P01_V2_POW_BASE_BITS 16,
+ * P01_V2_POW_MAX_BITS 20, P01_V2_POW_RATE_PER_MINUTE 120).
  * It logs no IP and no submission content.
  */
 import { readFileSync } from 'node:fs';
@@ -22,7 +24,22 @@ import { createService, PER_FLOW_BUFFER_RENT } from '../relayer/service';
 import { createGateway } from '../ohttp/index';
 import { SUBMISSION_BYTES } from '../relayer/submission';
 import { createRelayerHttpServer } from './node';
-import { budgetFromEnv, type AbuseConfig } from '../relayer/guards';
+import { budgetFromEnv, DEFAULT_ABUSE, type AbuseConfig } from '../relayer/guards';
+import { createPowGate, powSecretFromHex } from '../pow';
+import { FileStore } from './fileStore';
+import { createCrank } from './crank';
+import { Connection, Transaction, type TransactionInstruction } from '@solana/web3.js';
+
+/** one legacy transaction, signed by `signers` (the first pays), confirmed */
+async function sendLegacy(conn: Connection, ixs: TransactionInstruction[], signers: Keypair[]): Promise<string> {
+  const lt = await conn.getLatestBlockhash('confirmed');
+  const tx = new Transaction({ feePayer: signers[0].publicKey, blockhash: lt.blockhash, lastValidBlockHeight: lt.lastValidBlockHeight }).add(...ixs);
+  tx.sign(...signers);
+  const sig = await conn.sendRawTransaction(tx.serialize(), { skipPreflight: false });
+  const r = await conn.confirmTransaction({ signature: sig, blockhash: lt.blockhash, lastValidBlockHeight: lt.lastValidBlockHeight }, 'confirmed');
+  if (r.value.err) throw new Error(`tx ${sig}: ${JSON.stringify(r.value.err)}`);
+  return sig;
+}
 
 function num(name: string): number | undefined {
   const v = process.env[name]?.trim();
@@ -41,7 +58,13 @@ export async function main(): Promise<void> {
   if (process.env.P01_V2_FLOAT_LAMPORTS_PER_HOUR) abuse.floatLamportsPerHour = BigInt(process.env.P01_V2_FLOAT_LAMPORTS_PER_HOUR.trim());
   if (process.env.P01_V2_FLOW_COST_LAMPORTS) abuse.flowCostLamports = BigInt(process.env.P01_V2_FLOW_COST_LAMPORTS.trim());
   if (process.env.P01_V2_LOSS_LAMPORTS_PER_DAY) abuse.lossLamportsPerDay = BigInt(process.env.P01_V2_LOSS_LAMPORTS_PER_DAY.trim());
+  // WP10c durable worker: the accepted jobs and discreet sends persist here (a Railway volume), the operator buffers
+  // of this key, the precheck headroom, and the crank with its refill
+  const stateDir = process.env.P01_V2_STATE_DIR?.trim();
+  const operatorBuffers = (process.env.P01_V2_OPERATOR_BUFFERS ?? '').split(',').map((x) => x.trim()).filter(Boolean).map((x) => new PublicKey(x));
+  const budget = budgetFromEnv(process.env);
   const svc = createService({
+    store: stateDir ? new FileStore(stateDir) : undefined, operatorBuffers, headroomSlots: num('P01_V2_HEADROOM_SLOTS'),
     rpcUrls: urls, signer, era: BigInt(process.env.P01_V2_ERA ?? '0'), firstSlot: num('P01_V2_FIRST_SLOT') ?? 0,
     epochSlots: num('P01_V2_EPOCH_SLOTS') ?? 750, bufferRentLamports: PER_FLOW_BUFFER_RENT,
     altAddress: process.env.P01_V2_ALT ? new PublicKey(process.env.P01_V2_ALT.trim()) : undefined, abuse,
@@ -49,19 +72,51 @@ export async function main(): Promise<void> {
     stageCommitment: process.env.P01_V2_STAGE_COMMITMENT === 'processed' ? 'processed' : undefined,
     log: (l) => console.log(l),
     // one fixed budget (founder 2026-10-05): the floor kept free, the stop-loss (on by default), the longest wait
-    budget: budgetFromEnv(process.env),
+    budget: { ...budget, maxWaitMs: budget.maxWaitMs ?? 600_000 },
   });
+  if (!stateDir) console.log('v2 worker: no P01_V2_STATE_DIR, jobs are kept in memory only');
+  const rec = await svc.recover();
+  console.log(`v2 worker: recovered ${rec.released} lease(s), resumed ${rec.resumed} job(s)`);
+  const crankFile = process.env.P01_V2_CRANK_KEYPAIR_FILE?.trim();
+  if (crankFile) {
+    const crankKey = Keypair.fromSecretKey(Uint8Array.from(JSON.parse(readFileSync(crankFile, 'utf8')) as number[]));
+    const conn = new Connection(urls[0], 'confirmed');
+    const big = (k: string, d: bigint) => { const v = process.env[k]?.trim(); return v ? BigInt(v) : d; };
+    const crank = createCrank({
+      conn, crank: crankKey, era: BigInt(process.env.P01_V2_ERA ?? '0'), send: (ixs, signers) => sendLegacy(conn, ixs, signers),
+      keepAliveSlots: big('P01_V2_CRANK_KEEPALIVE_SLOTS', 1_050n), log: (l) => console.log(l),
+      refill: {
+        from: signer, minLamports: big('P01_V2_CRANK_MIN_LAMPORTS', 20_000_000n), targetLamports: big('P01_V2_CRANK_TARGET_LAMPORTS', 50_000_000n),
+        maxPerDayLamports: big('P01_V2_CRANK_MAX_PER_DAY_LAMPORTS', 50_000_000n), fund: (a) => svc.canSpend(a),
+      },
+    });
+    let busy = false;
+    const t = setInterval(() => {
+      if (busy) return;
+      busy = true;
+      void crank.tick().catch((e) => console.log(`crank: ${(e as Error).message.slice(0, 160)}`)).finally(() => { busy = false; });
+    }, num('P01_V2_CRANK_EVERY_MS') ?? 4_000);
+    process.once('SIGTERM', () => clearInterval(t));
+  }
   // a stop (redeploy, scale-down) gives the spare buffer's rent back; the reaper of the next start covers a kill
   process.once('SIGTERM', () => { svc.stop(); void svc.closeSpare().catch(() => {}).finally(() => process.exit(0)); });
   const hex = process.env.P01_V2_OHTTP_SECRET_KEY?.trim() ?? '';
   const gateway = /^[0-9a-fA-F]{64}$/.test(hex)
     ? await createGateway({ keyId: (num('P01_V2_OHTTP_KEY_ID') ?? 1) & 0xff, secretKey: Uint8Array.from(Buffer.from(hex, 'hex')), randomBytes: (n) => new Uint8Array(randomBytes(n)) })
     : undefined;
+  // WP10c (point 47b): the anonymous proof of work on every POST; its difficulty follows the queue and the request rate
+  const powSecret = powSecretFromHex(process.env.P01_V2_POW_SECRET);
+  const maxQueued = abuse.maxQueued ?? DEFAULT_ABUSE.maxQueued;
+  const pow = powSecret ? createPowGate({
+    secret: powSecret, baseBits: num('P01_V2_POW_BASE_BITS') ?? 16, maxBits: num('P01_V2_POW_MAX_BITS') ?? 20, ratePerMinute: num('P01_V2_POW_RATE_PER_MINUTE') ?? 120,
+    load: () => { const c = svc.relayer.counters(); return (c.queued + c.running) / (maxQueued + (abuse.maxRunning ?? DEFAULT_ABUSE.maxRunning)); },
+  }) : undefined;
+  if (!pow) console.log('v2 worker: no P01_V2_POW_SECRET, the proof of work is OFF');
   const [host, port] = (process.env.P01_V2_LISTEN ?? '127.0.0.1:8787').split(':');
   const server = createRelayerHttpServer({
     relayer: svc.relayer, mirror: svc.mirror, gateway, submitterKey: svc.submitter,
     ipMode: process.env.P01_V2_IP_MODE === 'socket' ? 'socket' : 'none',
-    maxBodyBytes: SUBMISSION_BYTES + 4_096, requestTimeoutMs: 10_000, headersTimeoutMs: 5_000, maxConnections: 1_024,
+    maxBodyBytes: SUBMISSION_BYTES + 4_096, requestTimeoutMs: 10_000, headersTimeoutMs: 5_000, maxConnections: 1_024, pow,
   });
   server.listen(Number(port), host, () => console.log(`v2 relayer listening on ${host}:${port}`));
 }

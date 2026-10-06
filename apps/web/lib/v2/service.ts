@@ -31,6 +31,8 @@ export function v2Service(): Service | null {
       // 1 SOL lifetime loss) and read from the chain, so every serverless instance and every cold start shares it
       budget: budgetFromEnv(process.env),
       abuse: process.env.P01_V2_LOSS_LAMPORTS_PER_DAY ? { lossLamportsPerDay: BigInt(process.env.P01_V2_LOSS_LAMPORTS_PER_DAY.trim()) } : undefined,
+      // WP10c: with the durable worker configured, this instance serves the mirror only: no discreet ticker, no reaper
+      ...(process.env.P01_V2_WORKER_URL?.trim() ? { tickMs: 0, reapEveryMs: 0 } : {}),
     });
   } catch {
     svc = null;

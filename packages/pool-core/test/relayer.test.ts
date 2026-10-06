@@ -2,7 +2,7 @@
 import { describe, expect, it } from 'vitest';
 import { sha256 } from '@noble/hashes/sha2.js';
 import {
-  ACK_BYTES, ACK_DELAY_MS, coverSubmission, createRelayer, encodeSubmission, preUploadChecks,
+  ACK_BYTES, ACK_DELAY_MS, coverSubmission, createRelayer, jobIdOf, encodeSubmission, preUploadChecks,
   type RelayerPoolView, type Submission,
 } from '../src/relayer/index.js';
 import { computeExt, encodeStatement, type Statement } from '../src/vjs.js';
@@ -40,7 +40,7 @@ function view(over: Partial<RelayerPoolView> = {}): RelayerPoolView {
 
 const settle = async () => { for (let i = 0; i < 20; i++) await new Promise((r) => setTimeout(r, 0)); };
 
-function harness(v: () => RelayerPoolView = () => view(), verify = true) {
+function harness(v: () => RelayerPoolView = () => view(), verify = true, over: Partial<Parameters<typeof createRelayer>[0]> = {}) {
   const flows: Submission[] = [];
   const logs: string[] = [];
   const waits: number[] = [];
@@ -50,7 +50,7 @@ function harness(v: () => RelayerPoolView = () => view(), verify = true) {
     transport: { runFlow: async (s) => { flows.push(s); return 'sig' + flows.length; } },
     view: async () => v(), verifyProof: () => verify, rng: platformCsprng, epochSlots: 750n, store,
     now: () => 0, sleep: async (ms) => { waits.push(ms); }, rateWindowMs: 60_000, ratePerWindow: 3,
-    log: (l) => logs.push(l),
+    log: (l) => logs.push(l), ...over,
   });
   return { relayer, flows, logs, waits, store };
 }
@@ -161,6 +161,15 @@ describe('relayer: discreet send window', () => {
     await H.relayer.tick(3_000n);
     expect(H.flows.length).toBe(12);
   });
+  it('WP10c: with the precheck headroom set, every release slot leaves that headroom before t_hi (200 sends)', async () => {
+    const H = harness(() => view(), true, { discreetHeadroomSlots: 150n, abuse: { maxDiscreetStored: 512, maxQueued: 512 } });
+    for (let n = 0; n < 200; n++) await H.relayer.submit('ip' + n, encodeSubmission(makeSub({}, 'discreet')));
+    await settle();
+    const ats: bigint[] = [];
+    for (const k of await H.store.keys()) if (k.startsWith('discreet:')) ats.push(BigInt(JSON.parse(new TextDecoder().decode((await H.store.get(k))!)).at));
+    expect(ats.length).toBe(200);
+    for (const a of ats) { expect(a >= 1_750n).toBe(true); expect(a <= 3_000n - 150n).toBe(true); }
+  });
   it('a discreet submission after t_lo + E is refused', async () => {
     const H = harness(() => view({ slot: 1_800n }));
     await H.relayer.submit('ip', encodeSubmission(makeSub({}, 'discreet')));
@@ -253,3 +262,45 @@ describe('the relayer nullifier model with the confirmed tail (WP10 devnet findi
     expect(toHex(m.root())).toBe(toHex(ref.root()));
   });
 });
+
+describe('WP10c: the status of a job the worker retries (live flood 2026-10-06, S80)', () => {
+  it('a transient failure followed by the retry keeps the job running (never failed in between), then landed', async () => {
+    const seen: string[] = [];
+    let calls = 0;
+    let relayer!: ReturnType<typeof createRelayer>;
+    const sub = makeSub();
+    const id = jobIdOf(sub.statement);
+    relayer = createRelayer({
+      endpoints: ['https://a.example'],
+      transport: { runFlow: async () => { calls++; seen.push(relayer.status(id).state); if (calls === 1) throw new Error('fetch failed'); return 'sig'; } },
+      view: async () => view(), verifyProof: () => true, rng: platformCsprng, epochSlots: 750n, store: new MemoryStore(),
+      now: () => 0, sleep: async () => {}, rateWindowMs: 60_000, ratePerWindow: 30, log: () => {},
+    });
+    await relayer.submit('ip', encodeSubmission(sub));
+    await relayer.idle();
+    expect(calls).toBe(2);
+    expect(seen).toEqual(['running', 'running']);
+    expect(relayer.status(id).state).toBe('landed');
+  });
+});
+
+describe('WP10c: the pool bounds come from the chain view (service.ts passed none)', () => {
+  it('a statement whose C_note or window differs from the chain config is refused before any verification', async () => {
+    let verified = 0;
+    const bounds = { cNote: 10_000_000_000n, vMin: 2_000_000n, vExit: 1_600_000n, windowSlots: 2_000n };
+    const relayer = createRelayer({
+      endpoints: ['https://a.example'], transport: { runFlow: async () => 'sig' },
+      view: async () => ({ ...view(), bounds }), verifyProof: () => { verified++; return true; }, rng: platformCsprng, epochSlots: 750n,
+      store: new MemoryStore(), now: () => 0, sleep: async () => {}, rateWindowMs: 60_000, ratePerWindow: 30, log: () => {},
+    });
+    const wrongNote = makeSub({ cNote: 9_000_000_000n });
+    const wrongWindow = makeSub({ tLo: 1_000n, tHi: 2_500n });
+    await relayer.submit('ip', encodeSubmission(wrongNote));
+    await relayer.submit('ip', encodeSubmission(wrongWindow));
+    await relayer.idle();
+    expect(relayer.status(jobIdOf(wrongNote.statement))).toMatchObject({ state: 'refused', reason: 'bounds' });
+    expect(relayer.status(jobIdOf(wrongWindow.statement))).toMatchObject({ state: 'refused', reason: 'window' });
+    expect(verified).toBe(0);
+  });
+});
+

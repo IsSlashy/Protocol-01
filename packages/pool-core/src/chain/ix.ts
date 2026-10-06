@@ -87,6 +87,8 @@ export interface VjsAccounts {
   rentTo: PublicKey;
   receipts: PublicKey[];
   leaseRecord?: PublicKey;
+  /** WP10c: the two nullifier reservations of this submitter (chain/operator.ts reservationPda), after the lease record */
+  reservations?: readonly PublicKey[];
 }
 
 export function vpVjs(a: VjsAccounts, cuLimit = VERIFY_CU): TransactionInstruction[] {
@@ -99,6 +101,7 @@ export function vpVjs(a: VjsAccounts, cuLimit = VERIFY_CU): TransactionInstructi
     ...a.receipts.map(w),
   ];
   if (a.leaseRecord) keys.push(w(a.leaseRecord));
+  for (const k of a.reservations ?? []) keys.push(w(k));
   if ((a.pa.treasuryShare ?? 0n) > 0n) keys.push(w(TREASURY_AUTHORITY));
   return [ComputeBudgetProgram.setComputeUnitLimit({ units: cuLimit }), new TransactionInstruction({ programId: ZK_SHIELDED, keys, data: Buffer.from(disc('vp_vjs')) })];
 }

@@ -22,6 +22,8 @@ export type StyxEvent =
   | { kind: 'proofComputed'; planId: string; ms: number }
   | { kind: 'backupWritten'; ids: string[] }
   | { kind: 'transactionSent'; planId: string; attempt: number }
+  /** WP10c: the payment's place at the relayer: n >= 1 waits for a free buffer (1 = next), 0 = being sent now */
+  | { kind: 'queued'; planId: string; position: number }
   | { kind: 'confirmed'; planId: string; slot: bigint }
   | { kind: 'noteReady'; noteId: string; v: bigint }
   | { kind: 'failed'; planId?: string; reason: string; retryable: boolean }
@@ -52,6 +54,9 @@ export interface RelayerClient {
   migrate?(body: Uint8Array): Promise<Uint8Array>;
   /** sweep_migrate of one migration PDA (POST /api/v2/sweep, body era and X): one fixed answer, never a result */
   sweep?(body: Uint8Array): Promise<Uint8Array>;
+  /** WP10c: the state of one job on the worker, by the id the sender computes from its own statement (no other
+   * input); the same relayer already saw the submission. Absent: the wallet waits on the chain alone. */
+  status?(id: string): Promise<{ state: string; reason?: string; position?: number }>;
   /** how this client reaches the relayer: over OHTTP, or plainly (then the notice says the relayer sees the IP) */
   route?: { oblivious: boolean; notice: string };
 }

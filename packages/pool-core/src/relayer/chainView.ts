@@ -13,6 +13,8 @@ export const TREE_CAPACITY = 1 << 22;
 export interface PoolLayoutRead {
   era: bigint; epochSlots: bigint; L_out: bigint; L_fee: bigint; limEpoch: bigint; limPayouts: bigint; limFees: bigint;
   currentTree: number; queue: Uint8Array; cptable: Uint8Array;
+  /** WP10c: C_note, V_min, V_exit and W of the live parameter block */
+  cNote: bigint; vMin: bigint; vExit: bigint; windowSlots: bigint;
 }
 
 export function parseConfig(b: Uint8Array): PoolLayoutRead {
@@ -21,6 +23,7 @@ export function parseConfig(b: Uint8Array): PoolLayoutRead {
   return {
     era: readU64le(b, 8), epochSlots: P(11), L_out: P(13), L_fee: P(14), limEpoch: readU64le(b, 640), limPayouts: readU64le(b, 648),
     limFees: readU64le(b, 656), currentTree: Number(readU64le(b, 664)), queue: b.slice(760, 792), cptable: b.slice(792, 824),
+    cNote: P(2), vMin: P(3), vExit: P(4), windowSlots: P(12),
   };
 }
 
@@ -47,7 +50,7 @@ export async function readRelayerView(conn: Connection, o: {
     epoch: { payouts: sameEpoch ? c.limPayouts : 0n, fees: sameEpoch ? c.limFees : 0n, L_out: c.L_out, L_fee: c.L_fee },
     inFlight: o.inFlight(), queueFree: q ? queueFree(new Uint8Array(q.data)) : 0, currentTreeRoom: cur ? treeRoom(new Uint8Array(cur.data)) : 0,
     nextTreeOpen: !!next, canOpenNextTree: o.canOpenNextTree, slot: BigInt(slot), stageSlots: o.stageSlots, marginSlots: o.marginSlots,
-    pool: o.pool.toBytes(),
+    pool: o.pool.toBytes(), bounds: { cNote: c.cNote, vMin: c.vMin, vExit: c.vExit, windowSlots: c.windowSlots },
   };
 }
 

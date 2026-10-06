@@ -758,3 +758,70 @@ fn close_per_flow_refuses_foreign_receipts() {
     assert_eq!(rig.owner(&x), None);
     assert_eq!(snapshot(&rig, &all), before, "victims unchanged after the honest close");
 }
+
+fn ix_init_operator_buffer(operator: &Address, buffer: &Address) -> solana_instruction::Instruction {
+    let mut ix = ix_init_pool_buffer(operator, buffer);
+    ix.data = disc("init_operator_buffer").to_vec();
+    ix
+}
+
+fn ix_release_lease(operator: &Address, buffer: &Address, receipts: &[Address]) -> solana_instruction::Instruction {
+    let mut accounts = vec![
+        solana_instruction::AccountMeta::new(*operator, true),
+        solana_instruction::AccountMeta::new(*buffer, false),
+        solana_instruction::AccountMeta::new(lease_record(buffer), false),
+    ];
+    accounts.extend(receipts_meta(receipts));
+    solana_instruction::Instruction { program_id: verifier_id(), accounts, data: disc("release_lease").to_vec() }
+}
+
+/// WP10c repair (verifier mustFix: survivor V02): release_lease checks every receipt slot against the lease's own
+/// receipts. Another flow's receipts, a per-flow buffer, a lease record or a pool buffer in a receipt slot is refused,
+/// and every such account keeps its lamports and data; the operator's own receipts then release it.
+#[test]
+fn release_lease_refuses_foreign_receipts() {
+    let mut rig = Rig::new();
+    let op = Keypair::new();
+    rig.fund(&op, 10_000_000_000);
+    let bk = Keypair::new();
+    let buf = bk.pubkey();
+    let rent = rig.svm.minimum_balance_for_rent_exemption(BUFFER_BYTES);
+    rig.must(
+        &[ix_create_account(&op.pubkey(), &buf, rent, BUFFER_BYTES as u64, &verifier_id()), ix_init_operator_buffer(&op.pubkey(), &buf)],
+        &[&op, &bk],
+        "create operator buffer",
+    );
+    let (n, _) = rig.lease(&op, &buf);
+    let own = leased_receipts(&buf, n);
+    let (vbuf, pool, vn, all) = victims(&mut rig);
+    let before = snapshot(&rig, &all);
+    let own_before = snapshot(&rig, &own);
+    let op_before = rig.balance(&op.pubkey());
+    let mut cases: Vec<(&str, Vec<Address>)> = vec![
+        ("another buffer's per-flow receipts", per_flow_receipts(&vbuf)),
+        ("another live lease's receipts", leased_receipts(&pool, vn)),
+    ];
+    for (f, what, acc) in [
+        (0usize, "another flow's receipt in slot 0", leased_receipts(&pool, vn)[0]),
+        (5, "a per-flow buffer in a receipt slot", vbuf),
+        (2, "a lease record in a receipt slot", lease_record(&pool)),
+        (9, "a pool buffer in a receipt slot", pool),
+        (10, "another buffer's per-flow receipt in the last slot", per_flow_receipts(&vbuf)[10]),
+    ] {
+        let mut rs = own.clone();
+        rs[f] = acc;
+        cases.push((what, rs));
+    }
+    for (what, rs) in &cases {
+        rig.refused(&[ix_release_lease(&op.pubkey(), &buf, rs)], &[&op], code::RECEIPT, what);
+        assert_eq!(snapshot(&rig, &all), before, "{what}: victims unchanged");
+        assert_eq!(snapshot(&rig, &own), own_before, "{what}: own receipts unchanged");
+        assert_eq!(rig.balance(&op.pubkey()), op_before, "{what}: nothing to the operator");
+        assert_eq!(rig.lease_state(&buf), 1, "{what}: lease not freed");
+    }
+    // control: its own receipts release it, bond and receipts' rent back to the operator
+    rig.must(&[ix_release_lease(&op.pubkey(), &buf, &own)], &[&op], "release own");
+    assert_eq!(rig.lease_state(&buf), 0);
+    assert_eq!(rig.balance(&op.pubkey()), op_before + LEASE_BOND + rig.receipts_rent());
+    assert_eq!(snapshot(&rig, &all), before, "victims unchanged after the honest release");
+}

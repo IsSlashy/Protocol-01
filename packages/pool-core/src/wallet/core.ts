@@ -6,6 +6,7 @@
  */
 import { Keypair, PublicKey } from '@solana/web3.js';
 import { fromHex, toHex } from '../felt';
+import { sha256 } from '@noble/hashes/sha2.js';
 import { NoteHashes } from '../hashes';
 import { betaStatic, depI, deriveKeys, msFromWords, newMasterSecret, wordsOf, type MasterKeys, type WalletMode } from '../keys';
 import { decodeRequest, depositX, encodeRequest, freshNoteSecrets, freshRequestSecret, type OwnNote } from '../notes';
@@ -203,6 +204,42 @@ export function createStyxWallet(deps: StyxWalletDeps) {
     if (restored) for (let d = 1; d <= STATIC_GAP; d++) ds.add(d);
     if (ds.size === 0) return undefined;
     return { pool: deps.pool.config, keys: [...ds].map((d) => ({ d, sk: staticKeys(ms, d).sk, beta: known.get(d) })) };
+  }
+
+  /** WP10c: the job id of a statement on the worker (relayer/index.ts jobIdOf), computed on the device */
+  const jobIdHex = (statement: Uint8Array) => toHex(sha256(statement).subarray(0, 16));
+
+  /**
+   * WP10c (the live flood of 2026-10-06): wait for a landing while following the job on the worker when it serves
+   * a status. Queued or running: the wait goes on past waitLandingMs (up to queueWaitMs), so a long queue never makes
+   * the wallet prove again for a job still on its way; refused or failed: return at once, so the next attempt proves
+   * on the newest checkpoint without waiting out the landing wait. Without a status, the chain alone decides.
+   */
+  async function waitLanding(landed: Promise<bigint>, id: string, planId: string, tHi: bigint, o: { waitLandingMs?: number; statusPollMs?: number; queueWaitMs?: number }): Promise<bigint | null> {
+    const t0 = Date.now();
+    const soft = t0 + (o.waitLandingMs ?? 120_000);
+    const hard = t0 + Math.max(o.queueWaitMs ?? 1_800_000, o.waitLandingMs ?? 120_000);
+    const poll = o.statusPollMs ?? 2_000;
+    let lastPos = -1;
+    for (;;) {
+      const left = Math.min(poll, Math.max(0, soft - Date.now()) || poll);
+      const r = await Promise.race([landed, new Promise<null>((ok) => setTimeout(() => ok(null), left))]);
+      if (r !== null) return r;
+      let s: { state: string; reason?: string; position?: number } | null = null;
+      if (deps.relayer.status) s = await deps.relayer.status(id).catch(() => null);
+      // a refusal because the note is already in flight or reserved (an earlier attempt of this payment, still on its
+      // way) is waited out like a running job: the earlier attempt may land (its landing resolves this wait)
+      const inFlight = !!s && s.state === 'refused' && /^(nullifier|reserved)$/.test((s as { reason?: string }).reason ?? '');
+      if (s && (s.state === 'refused' || s.state === 'failed') && !inFlight) return null;
+      // in flight elsewhere: waited for up to the landing wait only (the earlier attempt may be a held discreet one)
+      if (inFlight && Date.now() >= soft) return null;
+      const alive = !!s && (s.state === 'queued' || s.state === 'running' || s.state === 'landed' || inFlight);
+      const pos = s?.state === 'running' ? 0 : s?.state === 'queued' && typeof s.position === 'number' ? s.position : -1;
+      if (pos >= 0 && pos !== lastPos) { lastPos = pos; emit({ kind: 'queued', planId, position: pos }); }
+      if (Date.now() >= (alive ? hard : soft)) return null;
+      // a job still listed past its statement's t_hi can no longer land
+      if (alive && s!.state !== 'landed') { const c = await deps.chain.clock().catch(() => null); if (c && c.slot > tHi) return null; }
+    }
   }
 
   async function sync(): Promise<SyncedEvent[]> {
@@ -519,7 +556,7 @@ export function createStyxWallet(deps: StyxWalletDeps) {
       return { plan, proofStartedAt: st.startedAt, cancel: () => { st.next?.cancel(); prepared.delete(plan.id); } };
     },
     /** Send: guard first (hold never sends), then per attempt: prove, write the backup, hand to the relayer, wait for the landing. */
-    async send(pp: PreparedPayment, o: { mode?: 'immediate' | 'discreet'; waitLandingMs?: number; via?: (body: Uint8Array) => Promise<unknown>; discreetWaitMs?: number; discreetPollMs?: number } = {}): Promise<SendResult> {
+    async send(pp: PreparedPayment, o: { mode?: 'immediate' | 'discreet'; waitLandingMs?: number; via?: (body: Uint8Array) => Promise<unknown>; discreetWaitMs?: number; discreetPollMs?: number; statusPollMs?: number; queueWaitMs?: number } = {}): Promise<SendResult> {
       const st = prepared.get(pp.plan.id);
       if (!st || !st.ctx || !st.vp || !st.next) throw new PlanError('cancelled', 'this payment was cancelled');
       const sendMode = o.mode ?? 'immediate';
@@ -578,7 +615,7 @@ export function createStyxWallet(deps: StyxWalletDeps) {
         const body = encodeSubmission({ mode: sendMode, kind: 'real', statement: pub, proof, records: at.records, recipient: at.recipient });
         if (o.via) await o.via(body); else await deps.relayer.submit(body);
         emit({ kind: 'transactionSent', planId: pp.plan.id, attempt: attempt + 1 });
-        const slot = await Promise.race([landed, new Promise<null>((r) => setTimeout(() => r(null), o.waitLandingMs ?? 120_000))]);
+        const slot = await waitLanding(landed, jobIdHex(pub), pp.plan.id, at.statement.tHi, o);
         landings.delete(nf1);
         if (slot !== null) {
           await vault!.update(`attempt:${vp.id}:${at.i}`, { data: { landedAt: String(now()) } });

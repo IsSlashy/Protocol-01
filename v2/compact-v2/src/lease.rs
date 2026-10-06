@@ -41,7 +41,7 @@
 
 use crate::envelope::{
     BUFFER_DISCRIMINATOR, BUF_AUTHORITY, BUF_CHUNK_BITMAP, BUF_DISCRIMINATOR, BUF_FLAGS, BUF_PROOF, FLAG_INITIALISED,
-    FLAG_PROTOCOL_OWNED, RECEIPT_SEED,
+    FLAG_OPERATOR, FLAG_PROTOCOL_OWNED, RECEIPT_SEED,
 };
 use crate::shape::Shape;
 use p01_transcript_v2::Sha256;
@@ -50,6 +50,11 @@ use p01_transcript_v2::Sha256;
 pub const LEASE_BOND_LAMPORTS: u64 = 10_000_000;
 /// The longest lease: 150 slots after the lease, about 60 s [E].
 pub const LEASE_MAX_SLOTS: u64 = 150;
+/// WP10c: the longest lease of an operator buffer, the launch proof window W
+/// (3E = 2,250 slots, zk_shielded launch_params P_W), so a flow slowed by the
+/// network can still land within its window. zk_shielded's value_pool test
+/// an_operator_lease_spans_the_launch_proof_window fails if W grows past it.
+pub const OPERATOR_LEASE_MAX_SLOTS: u64 = 2_250;
 
 // ---- lease record account (owner: verifier v2): PDA [LEASE_SEED, buffer] ----
 pub const LEASE_SEED: &[u8] = b"p01v2-lease";
@@ -143,6 +148,13 @@ impl BufferHeader {
     pub fn is_protocol_owned(&self) -> bool {
         self.flags & FLAG_PROTOCOL_OWNED != 0
     }
+    /// WP10c: an operator buffer (protocol-owned, leased by its authority alone).
+    pub fn operator(authority: [u8; 32]) -> Self {
+        BufferHeader { authority, chunk_bitmap: 0, flags: FLAG_INITIALISED | FLAG_PROTOCOL_OWNED | FLAG_OPERATOR }
+    }
+    pub fn is_operator(&self) -> bool {
+        self.flags & FLAG_OPERATOR != 0
+    }
 
     pub fn to_bytes(&self) -> [u8; BUF_PROOF] {
         let mut b = [0u8; BUF_PROOF];
@@ -158,7 +170,10 @@ impl BufferHeader {
             return Err(LeaseError::Layout);
         }
         let flags = b[BUF_FLAGS];
-        if flags & FLAG_INITIALISED == 0 || flags & !(FLAG_INITIALISED | FLAG_PROTOCOL_OWNED) != 0 {
+        if flags & FLAG_INITIALISED == 0 || flags & !(FLAG_INITIALISED | FLAG_PROTOCOL_OWNED | FLAG_OPERATOR) != 0 {
+            return Err(LeaseError::Layout);
+        }
+        if flags & FLAG_OPERATOR != 0 && flags & FLAG_PROTOCOL_OWNED == 0 {
             return Err(LeaseError::Layout);
         }
         if b[BUF_FLAGS + 1..BUF_PROOF].iter().any(|&x| x != 0) {
@@ -235,10 +250,14 @@ impl Lease {
         if self.leased {
             return Err(LeaseError::NotFree);
         }
+        if header.is_operator() && lessee != &header.authority {
+            return Err(LeaseError::NotAuthority);
+        }
         if bond_paid != LEASE_BOND_LAMPORTS {
             return Err(LeaseError::Bond { paid: bond_paid });
         }
-        if slots == 0 || slots > LEASE_MAX_SLOTS {
+        let max = if header.is_operator() { OPERATOR_LEASE_MAX_SLOTS } else { LEASE_MAX_SLOTS };
+        if slots == 0 || slots > max {
             return Err(LeaseError::Duration { slots });
         }
         let nonce = self.nonce.checked_add(1).ok_or(LeaseError::Layout)?;
@@ -281,6 +300,30 @@ impl Lease {
     /// the lease can still be used (up to its expiry slot); afterwards the
     /// buffer is free, the bond is forfeited to the fee pot, and the stale
     /// receipts close with their rent to the fee pot.
+    /// WP10c clean abort of an operator buffer's lease by its lessee (the
+    /// operator), live or past its expiry: the bond and the receipts' rent go
+    /// back to the operator and the buffer is free for the next flow.
+    pub fn release_operator(&mut self, header: &BufferHeader, signer: &[u8; 32]) -> Result<Settlement, LeaseError> {
+        if !header.is_operator() {
+            return Err(LeaseError::WrongBuffer);
+        }
+        if !self.leased {
+            return Err(LeaseError::NotLeased);
+        }
+        if signer != &self.lessee {
+            return Err(LeaseError::NotLessee);
+        }
+        self.release()
+    }
+    /// `expire` with the buffer kind: refused on an operator buffer (nobody
+    /// else can lease it, so an expired operator lease blocks no one; its
+    /// operator releases it with `release_operator`).
+    pub fn expire_checked(&mut self, header: &BufferHeader, now: u64) -> Result<Settlement, LeaseError> {
+        if header.is_operator() {
+            return Err(LeaseError::WrongBuffer);
+        }
+        self.expire(now)
+    }
     pub fn expire(&mut self, now: u64) -> Result<Settlement, LeaseError> {
         if !self.leased {
             return Err(LeaseError::NotLeased);
@@ -358,7 +401,13 @@ pub fn write_chunk<S: Shape>(
     if chunk >= S::NUM_CHUNKS {
         return Err(LeaseError::ChunkIndex { chunk });
     }
-    if header.is_protocol_owned() {
+    if header.is_operator() {
+        // WP10c: an operator buffer is written by its authority (its only possible lessee); the lease's emptied
+        // bitmap and nonce still decide what its pool transaction accepts
+        if signer != &header.authority {
+            return Err(LeaseError::NotAuthority);
+        }
+    } else if header.is_protocol_owned() {
         let lease = lease.ok_or(LeaseError::NotLeased)?;
         if &lease.buffer != buffer {
             return Err(LeaseError::WrongBuffer);

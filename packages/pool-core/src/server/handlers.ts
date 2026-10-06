@@ -9,8 +9,15 @@ import type { Mirror } from '../mirror/index';
 import { MEDIA_KEYS, MEDIA_RES, type Gateway } from '../ohttp/index';
 import { decodeRequest as decodeBRequest, encodeResponse as encodeBResponse } from '../ohttp/bhttp';
 import { MIGRATE_PATH, RELAY_PATH, SWEEP_PATH } from '../transport/http';
+import type { PowGate, PowRefusal } from '../pow';
+export { createPowGate, powSecretFromHex, POW_HEADER, POW_PATH, type PowGate } from '../pow';
 
 export interface HttpReply { status: number; body: Uint8Array | string; contentType: string }
+
+/** WP10c (point 47b): a refused proof of work: 428 with the bucket's shared challenge (nothing about the body) */
+export function powRefusal(g: PowGate, why: PowRefusal): HttpReply {
+  return { status: 428, body: JSON.stringify({ error: why, ...g.challenge() }), contentType: 'application/json' };
+}
 
 const bin = (b: Uint8Array): HttpReply => ({ status: 200, body: b, contentType: 'application/octet-stream' });
 const err = (status: number, m: string): HttpReply => ({ status, body: JSON.stringify({ error: m }), contentType: 'application/json' });
@@ -34,6 +41,13 @@ export async function handleSweep(relayer: Relayer, req: { method: string; ip: s
   return bin(await relayer.sweep(req.ip, req.body ?? new Uint8Array()));
 }
 
+/** WP10c: GET ?id=<32 hex> (jobIdOf of the sender's own statement): its state and queue position, nothing else */
+export function handleStatus(relayer: Relayer, query: URLSearchParams): HttpReply {
+  const id = query.get('id') ?? '';
+  if (!/^[0-9a-f]{32}$/.test(id)) return err(400, 'id');
+  return { status: 200, body: JSON.stringify(relayer.status(id)), contentType: 'application/json' };
+}
+
 export async function handleMirror(mirror: Mirror, query: URLSearchParams): Promise<HttpReply> {
   if (query.get('last') !== null) {
     return { status: 200, body: JSON.stringify({ epoch: (await mirror.lastCompletedEpoch()).toString() }), contentType: 'application/json' };
@@ -42,8 +56,13 @@ export async function handleMirror(mirror: Mirror, query: URLSearchParams): Prom
   if (e === null || !/^\d{1,19}$/.test(e)) return err(400, 'epoch');
   try {
     return bin(await mirror.window(BigInt(e)));
-  } catch {
-    return err(404, 'epoch not completed');
+  } catch (x) {
+    const m = (x as Error).message ?? '';
+    if (/not completed/.test(m)) return err(404, 'epoch not completed');
+    // WP10c: an internal failure (an RPC error while building the window) is not 'not completed': 503, so the wallet
+    // retries, and the operator sees why (no client data in this line)
+    console.warn(`mirror: epoch ${e}: ${m.slice(0, 200)}`);
+    return err(503, 'mirror busy');
   }
 }
 
