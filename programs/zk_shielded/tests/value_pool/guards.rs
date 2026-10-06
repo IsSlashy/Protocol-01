@@ -209,3 +209,16 @@ fn value_pool_guards() {
     pl.flush_all();
     assert_eq!(pl.monitor(), (0, 0), "monitor after the guards");
 }
+
+/// WP10c gate r1: the operator lease (verifier v2) must span the launch proof window W, or a flow slowed after its
+/// tx A loses its lease (Expired) while its proof is still valid, and with it its fees and reservation bonds.
+#[test]
+fn an_operator_lease_spans_the_launch_proof_window() {
+    let w = vp::launch_params()[vp::P_W];
+    assert!(
+        p01_compact_v2::lease::OPERATOR_LEASE_MAX_SLOTS >= w,
+        "operator lease {} shorter than W {}",
+        p01_compact_v2::lease::OPERATOR_LEASE_MAX_SLOTS,
+        w
+    );
+}

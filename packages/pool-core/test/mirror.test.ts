@@ -28,7 +28,7 @@ describe('mirror from RPC', () => {
     const evs = sim.epochs.get(0n)!;
     let k = 0;
     for (let i = 0; i < evs.length; i++) {
-      const isMeta = evs[i].length > 7 && String.fromCharCode(...evs[i].subarray(0, 7)) === 'P1V2TXM';
+      const isMeta = evs[i].length > 7 && ['P1V2TXM', 'P1V2TXS'].includes(String.fromCharCode(...evs[i].subarray(0, 7)));
       const meta = isMeta ? decodeTxMeta(evs[i])! : null;
       const pool = isMeta ? evs[i + 1] : evs[i];
       if (isMeta) i++;

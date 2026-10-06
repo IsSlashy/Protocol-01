@@ -265,7 +265,10 @@ fn value_pool_claims() {
     let (s1, s2) = (s0 + 760, s0 + 760 + 1_520);
     let s3 = s2 + 760;
     let t_exp1 = s0 + 100_000;
-    let t_exp2 = s3 + 1_000;
+    // WP10c (point 51): the window W is now 3E (2,250); the second claim note keeps the same place in the timeline
+    // as with W = 1,500: after row 2's t_hi, before row 3's, and before row 5's t_lo
+    let w_extra = vp::launch_params()[vp::P_W] - 1_500;
+    let t_exp2 = s3 + 1_000 + w_extra;
 
     // VJS A (PK = 0): alice creates two claim notes for bob's key, V_min with a far
     // expiry and the rest with an expiry inside row 3's window
@@ -426,7 +429,7 @@ fn value_pool_claims() {
     assert_eq!(pl.bal(&bob_addr), vexit, "the payee's address receives V_exit");
     assert_eq!(pl.monitor(), (0, 0), "monitor after the claim");
 
-    // the second claim note, expiry s3 + 1,000: a claim at row 3 (t_hi = s3 + 1,500)
+    // the second claim note, expiry s3 + 1,000 (+ W - 1,500): a claim at row 3 (t_hi = s3 + W)
     // and a refund at rows 3 and 4 (t_lo < t_exp) cannot be produced; at row 5 the
     // refund lands
     let v2_out = (v2 - f_) / 100_000 * 100_000;
@@ -446,9 +449,9 @@ fn value_pool_claims() {
     assert!(!pl.producible(wr(rf), row3), "refund before expiry at row 3");
     let row4 = pl.checkpoint_at(s3 + 760);
     assert!(!pl.producible(wr(rf), row4), "refund before expiry at row 4 (t_lo < t_exp)");
-    let row5 = pl.checkpoint_at(s3 + 1_520);
+    let row5 = pl.checkpoint_at(s3 + 1_520 + w_extra);
     let bd5 = pl.host_bound(row5, k, 0);
-    pl.tick(s3 + 1_525);
+    pl.tick(s3 + 1_525 + w_extra);
     assert!(pl.producible_with(wr(rf), row5, 0, &|p| p.b_dep = bd5), "refund after expiry");
     let flr = pl.prove_with("refund", wr(rf), row5, 0, Address::default(), &|p| p.b_dep = bd5);
     pl.land(&flr, "refund after expiry");

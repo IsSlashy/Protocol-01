@@ -18,6 +18,10 @@ import { RECORD_BYTES } from './constants';
 
 export const TXM_TAG = 'P1V2TXM';
 export const TXM_BYTES = 7 + 8 + 8 + 32 + 32 + 8 + 2 * RECORD_BYTES;
+/** WP10c: the meta of a transaction without records (a deposit, a flush, a checkpoint): the same fields, no records
+ * (2,688 zero bytes less per transaction, so a busy epoch takes fewer window pages) */
+export const TXS_TAG = 'P1V2TXS';
+export const TXS_BYTES = 7 + 8 + 8 + 32 + 32 + 8;
 
 export interface TxMeta {
   slot: bigint;
@@ -33,18 +37,21 @@ export interface TxMeta {
 export function encodeTxMeta(m: TxMeta): Uint8Array {
   const ts = new Uint8Array(8);
   new DataView(ts.buffer).setBigInt64(0, BigInt(m.unixTs), true);
+  if (m.records.every((r) => r.every((x) => x === 0))) return concat(new TextEncoder().encode(TXS_TAG), u64le(m.slot), ts, m.feePayer, m.recipient, u64le(m.vOut));
   const out = concat(new TextEncoder().encode(TXM_TAG), u64le(m.slot), ts, m.feePayer, m.recipient, u64le(m.vOut), m.records[0], m.records[1]);
   if (out.length !== TXM_BYTES) throw new Error('tx meta size');
   return out;
 }
 
 export function decodeTxMeta(b: Uint8Array): TxMeta | null {
-  if (b.length !== TXM_BYTES || new TextDecoder().decode(b.subarray(0, 7)) !== TXM_TAG) return null;
+  const tag = b.length >= 7 ? new TextDecoder().decode(b.subarray(0, 7)) : '';
+  const short = tag === TXS_TAG && b.length === TXS_BYTES;
+  if (!short && (b.length !== TXM_BYTES || tag !== TXM_TAG)) return null;
   const unixTs = Number(new DataView(b.buffer, b.byteOffset).getBigInt64(15, true));
   const o = 23;
   return {
     slot: readU64le(b, 7), unixTs, feePayer: b.slice(o, o + 32), recipient: b.slice(o + 32, o + 64), vOut: readU64le(b, o + 64),
-    records: [b.slice(o + 72, o + 72 + RECORD_BYTES), b.slice(o + 72 + RECORD_BYTES, o + 72 + 2 * RECORD_BYTES)],
+    records: short ? [new Uint8Array(RECORD_BYTES), new Uint8Array(RECORD_BYTES)] : [b.slice(o + 72, o + 72 + RECORD_BYTES), b.slice(o + 72 + RECORD_BYTES, o + 72 + 2 * RECORD_BYTES)],
   };
 }
 

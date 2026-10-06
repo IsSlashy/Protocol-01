@@ -997,6 +997,14 @@ pub mod zk_shielded {
     pub fn vp_vjs<'info>(ctx: Context<'_, '_, 'info, 'info, VpCtx<'info>>) -> Result<()> {
         value_pool::ix::vjs(&ctx.accounts.signer.to_account_info(), ctx.remaining_accounts)
     }
+    /// WP10c: reserve the two nullifiers of a VJS flow for its submitter (the flow's first transaction).
+    pub fn vp_reserve<'info>(ctx: Context<'_, '_, 'info, 'info, VpCtx<'info>>, era: u64, nf1: [u64; 4], nf2: [u64; 4]) -> Result<()> {
+        value_pool::ix::reserve::reserve(&ctx.accounts.signer.to_account_info(), ctx.remaining_accounts, era, nf1, nf2)
+    }
+    /// WP10c: an expired, unused reservation: bond to the fee pot, rent to its payer (permissionless).
+    pub fn vp_expire_reservation<'info>(ctx: Context<'_, '_, 'info, 'info, VpCtx<'info>>) -> Result<()> {
+        value_pool::ix::reserve::expire(&ctx.accounts.signer.to_account_info(), ctx.remaining_accounts)
+    }
     pub fn vp_expire_lease<'info>(ctx: Context<'_, '_, 'info, 'info, VpCtx<'info>>) -> Result<()> {
         value_pool::ix::expire_lease(&ctx.accounts.signer.to_account_info(), ctx.remaining_accounts)
     }

@@ -49,7 +49,9 @@ describe('chain runner', () => {
     expect([...per.values()].sort()).toEqual([15, 15, 16]);
     const verifyTxs = log.filter((l) => prog(l).equals(VERIFIER_V2) && l.ixs.length === 2 && l !== log[0]);
     expect(verifyTxs.length).toBe(FRAGMENTS + PHASE2_PARTS);
-    const poolTxs = log.filter((l) => prog(l).equals(ZK_SHIELDED));
+    // WP10c: tx A carries vp_reserve (the two nullifier reservations) after init_buffer
+    expect(prog(log[0]).equals(ZK_SHIELDED) && Buffer.from(log[0].ixs[log[0].ixs.length - 1].data.subarray(0, 8)).equals(Buffer.from(disc('vp_reserve')))).toBe(true);
+    const poolTxs = log.filter((l) => prog(l).equals(ZK_SHIELDED) && l !== log[0]);
     expect(poolTxs.length).toBeGreaterThanOrEqual(2);
     // order: every chunk after tx A confirmed, every verify after the last chunk, the pool txs last
     const lastChunk = Math.max(...chunkTxs.map((c) => c.at));
@@ -73,7 +75,10 @@ describe('chain runner', () => {
     }
     // the pool tx names the 11 receipts
     const vjsIx = poolTxs[poolTxs.length - 1].ixs.find((ix) => ix.programId.equals(ZK_SHIELDED))!;
-    expect(vjsIx.keys.length).toBe(18 + 11);
+    expect(vjsIx.keys.length).toBe(18 + 11 + 2);
+    // WP10c: the two reservations of tx A, last
+    const reserveIx = log[0].ixs[log[0].ixs.length - 1];
+    expect(vjsIx.keys.slice(-2).map((k) => k.pubkey.toBase58())).toEqual([reserveIx.keys[4].pubkey.toBase58(), reserveIx.keys[5].pubkey.toBase58()]);
     // the pool transactions travel as legacy transactions (the mirror reads them with the stock decoders)
     for (const p of poolTxs) expect(p.bytes, `pool tx ${p.bytes} B`).toBeLessThanOrEqual(1_232);
     console.log(`WIRE vp_vjs ${poolTxs[poolTxs.length - 1].bytes} B, chunk max ${Math.max(...chunkTxs.map((c) => c.bytes))} B`);
@@ -151,7 +156,8 @@ describe('chain runner: an abandoned flow gives its per-flow buffer back (WP10 d
     const sent: TransactionInstruction[][] = [];
     let failNext = false;
     const base = fakeRpc('a', clock);
-    const rpc: RpcLike = { ...base, sendRaw: async (wire) => { if (failNext) { failNext = false; throw new Error('{"InstructionError":[1,{"Custom":9123}]}'); } return base.sendRaw(wire); } };
+    // a program error that no retry can fix (9121 VOut; WP10c retries 9123, a stale nullifier witness, see below)
+    const rpc: RpcLike = { ...base, sendRaw: async (wire) => { if (failNext) { failNext = false; throw new Error('{"InstructionError":[1,{"Custom":9121}]}'); } return base.sendRaw(wire); } };
     const runner = createChainRunner({
       rpcs: [rpc], signer, bufferRentLamports: 1_228_000_000, digest: () => new Uint8Array(32), rowOf: async () => 3n,
       nfModel: async () => new NfModel(),
@@ -162,7 +168,7 @@ describe('chain runner: an abandoned flow gives its per-flow buffer back (WP10 d
     statement.fill(0, 21 * 8, 22 * 8);
     statement.fill(0, 28 * 8, 33 * 8);
     const sub: Submission = { mode: 'immediate', kind: 'real', statement, proof: randomBytes(platformCsprng, PROOF_BYTES_V48), records: [new Uint8Array(RECORD_BYTES), new Uint8Array(RECORD_BYTES)], recipient: new Uint8Array(32) };
-    await expect(runner.runFlow(sub, { openNextTree: false, endpoints: [] })).rejects.toThrow(/9123/);
+    await expect(runner.runFlow(sub, { openNextTree: false, endpoints: [] })).rejects.toThrow(/9121/);
     const buffer = sent[0].find((ix) => ix.programId.equals(SystemProgram.programId))!.keys[1].pubkey;
     const last = sent[sent.length - 1];
     const close = last.find((ix) => ix.programId.equals(VERIFIER_V2) && Buffer.from(ix.data.subarray(0, 8)).equals(Buffer.from(disc('close_per_flow'))));
@@ -171,5 +177,45 @@ describe('chain runner: an abandoned flow gives its per-flow buffer back (WP10 d
     expect(close!.keys[0].isSigner).toBe(true);
     expect(close!.keys[1].pubkey.equals(buffer)).toBe(true);
     expect(close!.keys.length).toBe(2 + FRAGMENTS + PHASE2_PARTS);
+  });
+});
+
+describe('chain runner: a stale nullifier witness (WP10c live flood, 2026-10-06: LowLeafChanged 9123)', () => {
+  async function run(failures: number) {
+    const clock = { t: 0 };
+    const signer = Keypair.generate();
+    const sent: TransactionInstruction[][] = [];
+    let fails = failures; let failNext = false; let models = 0;
+    const base = fakeRpc('a', clock);
+    const rpc: RpcLike = { ...base, sendRaw: async (wire) => { if (failNext) { failNext = false; fails--; throw new Error('{"InstructionError":[1,{"Custom":9123}]}'); } return base.sendRaw(wire); } };
+    const isVjs = (ixs: TransactionInstruction[]) => ixs.some((ix) => ix.programId.equals(ZK_SHIELDED) && Buffer.from(ix.data.subarray(0, 8)).equals(Buffer.from(disc('vp_vjs'))));
+    const runner = createChainRunner({
+      rpcs: [rpc], signer, bufferRentLamports: 1_228_000_000, digest: () => new Uint8Array(32), rowOf: async () => 3n,
+      nfModel: async () => { models++; return new NfModel(); },
+      pa: async () => ({ era: 0n, queue: Keypair.generate().publicKey, cptable: Keypair.generate().publicKey, nfTree: () => Keypair.generate().publicKey, currentTree: 0 }),
+      onSend: (_n, ixs) => { sent.push(ixs); if (isVjs(ixs) && fails > 0) failNext = true; },
+    });
+    const statement = randomCanonicalLimbs(platformCsprng, 40);
+    statement.fill(0, 21 * 8, 22 * 8);
+    statement.fill(0, 28 * 8, 33 * 8);
+    const sub: Submission = { mode: 'immediate', kind: 'real', statement, proof: randomBytes(platformCsprng, PROOF_BYTES_V48), records: [new Uint8Array(RECORD_BYTES), new Uint8Array(RECORD_BYTES)], recipient: new Uint8Array(32) };
+    const r = await runner.runFlow(sub, { openNextTree: false, endpoints: [] }).then(() => 'landed', (e: Error) => e.message);
+    const stageWrite = (ixs: TransactionInstruction[]) => ixs.some((ix) => ix.programId.equals(ZK_SHIELDED) && Buffer.from(ix.data.subarray(0, 8)).equals(Buffer.from(disc('vp_stage_write'))));
+    return { r, vjs: sent.filter(isVjs).length, stages: sent.filter(stageWrite).length, models };
+  }
+  it('the pool transaction fails with 9123: the runner re-reads the nullifier model, re-stages it and sends the pool transaction again', async () => {
+    const one = await run(1);
+    const none = await run(0);
+    expect(none.r).toBe('landed');
+    expect(one.r).toBe('landed');
+    expect(one.vjs).toBe(2);
+    // the retry reads the model once more than a flow without one, and stages it again
+    expect(one.models).toBe(none.models + 1);
+    expect(one.stages).toBe(2 * none.stages);
+  });
+  it('at most two such retries: a third 9123 fails the flow', async () => {
+    const three = await run(3);
+    expect(three.r).toMatch(/9123/);
+    expect(three.vjs).toBe(3);
   });
 });

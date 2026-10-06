@@ -9,6 +9,8 @@ import { Bridge, startShim, type BridgeIx, type Shim } from './shim.js';
 import { createOwned, cptableBytes, headTree, launchParams, NFT_BYTES, QUEUE_BYTES, queueState, treesOf, vpCheckpoint, vpFlush, vpInitEra, vpOpenTree } from '../../src/chain/admin.js';
 import { pdas, poolLookupAddresses, vpDeposit, VERIFIER_V2, ZK_SHIELDED } from '../../src/chain/ix.js';
 import { readU64le } from '../../src/felt.js';
+import { initOperatorBuffer } from '../../src/chain/operator.js';
+import { BUFFER_BYTES } from '../../src/constants.js';
 import { readPoolAccounts } from '../../src/relayer/chainView.js';
 import { createService, PER_FLOW_BUFFER_RENT, type Service } from '../../src/relayer/service.js';
 import { connectionPoolChain } from '../../src/chain/poolChain.js';
@@ -42,12 +44,16 @@ export interface World {
   depositAs(who: Keypair, door: bigint, x: Uint8Array): Promise<string>;
   chain(): PoolChain;
   close(): Promise<void>;
+  /** WP10c: the relayer key's operator buffers */
+  operatorBuffers: PublicKey[];
+  /** WP10c: another relayer process on the same key, buffers and table (a restarted worker) */
+  newService(over?: Partial<Parameters<typeof createService>[0]>): Service;
 }
 
 /** o.alt: the pool's address lookup table exists and the relayer uses it (claims need it: v0 pool transactions).
  * o.claims: the claims switch on in the era's parameters, and the Ed25519 precompile stand-in (P01_CPI_CALLER_SO, a
  * no-op program; the shim checks every Ed25519 instruction on the host first). */
-export async function startWorld(o: { alt?: boolean; claims?: boolean } = {}): Promise<World> {
+export async function startWorld(o: { alt?: boolean; claims?: boolean; operatorBuffers?: number; svc?: Partial<Parameters<typeof createService>[0]> } = {}): Promise<World> {
   const bridge = new Bridge(need('P01_LITESVM_BRIDGE'));
   await bridge.call('add_program', { program: ZK_SHIELDED.toBase58(), path: need('P01_ZK_SO') });
   await bridge.call('add_program', { program: VERIFIER_V2.toBase58(), path: need('P01_VERIFIER_V2_SO') });
@@ -61,7 +67,7 @@ export async function startWorld(o: { alt?: boolean; claims?: boolean } = {}): P
   const rent = async (n: number) => (await bridge.call<{ lamports: number }>('rent', { len: n })).lamports;
 
   const wd: World = {
-    shim, bridge, relayerLog: [], conn, operator, relayerKey, svc: null as unknown as Service, slot: SLOT0, unix: Math.floor(Date.now() / 1000),
+    shim, bridge, relayerLog: [], conn, operator, relayerKey, svc: null as unknown as Service, operatorBuffers: [], newService: null as unknown as World['newService'], slot: SLOT0, unix: Math.floor(Date.now() / 1000),
     async must(ixs, what, payer = operator) {
       const r = await shim.exec(payer.publicKey.toBase58(), toBridge(ixs));
       if (!r.ok) throw new Error(`${what} failed: ${r.err}\n${r.logs.slice(-8).join('\n')}`);
@@ -118,8 +124,18 @@ export async function startWorld(o: { alt?: boolean; claims?: boolean } = {}): P
   await wd.must([vpOpenTree(operator.publicKey, ERA, 0, n0.publicKey)], 'vp_open_tree 0');
   await wd.checkpoint();
 
+  // WP10c: the relayer's operator buffers (2, as on devnet), made once by the relayer key; the pool transaction of a
+  // flow on them names the lease record and two reservations, so it goes as a v0 transaction through the table
+  const nOp = o.operatorBuffers ?? 2;
+  const operatorBuffers: PublicKey[] = [];
+  for (let i = 0; i < nOp; i++) {
+    const b = Keypair.generate();
+    await wd.must(initOperatorBuffer(relayerKey.publicKey, b.publicKey, await rent(BUFFER_BYTES)), 'init_operator_buffer', operator);
+    operatorBuffers.push(b.publicKey);
+  }
+  wd.operatorBuffers = operatorBuffers;
   let altAddress: PublicKey | undefined;
-  if (o.alt) {
+  if (o.alt ?? nOp > 0) {
     // the lookup table account as the ALT program stores it: 56-byte meta (type 1, never deactivated, authority set), then the addresses
     const pa = await readPoolAccounts(conn, ERA);
     // only tree 0 is open here: a nullifier tree not yet opened takes a placeholder slot (it stays a static key)
@@ -137,6 +153,8 @@ export async function startWorld(o: { alt?: boolean; claims?: boolean } = {}): P
   // the litesvm clock moves only when the test warps it: the relayer must not age its cached view by wall time
   // (it did, and under load refused valid statements as 'stale', gate integrate r1); a newer statement still
   // triggers its refresh (refreshForNewer)
-  wd.svc = createService({ rpcUrls: [shim.url], signer: relayerKey, era: ERA, firstSlot: SLOT0, epochSlots: E, bufferRentLamports: PER_FLOW_BUFFER_RENT, altAddress, slotMs: Number.POSITIVE_INFINITY, log: (l) => { wd.relayerLog.push(l); if (process.env.P01_LITESVM_VERBOSE) console.log(`[relayer] ${l}`); } });
+  const base = { rpcUrls: [shim.url], signer: relayerKey, era: ERA, firstSlot: SLOT0, epochSlots: E, bufferRentLamports: PER_FLOW_BUFFER_RENT, altAddress, slotMs: Number.POSITIVE_INFINITY, operatorBuffers, ...o.svc, log: (l: string) => { wd.relayerLog.push(l); if (process.env.P01_LITESVM_VERBOSE) console.log(`[relayer] ${l}`); } };
+  wd.newService = (over = {}) => createService({ ...base, ...over });
+  wd.svc = createService(base);
   return wd;
 }

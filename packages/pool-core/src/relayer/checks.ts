@@ -24,6 +24,8 @@ export interface RelayerPoolView {
   marginSlots: bigint;
   /** the pool account (32 bytes) ext binds */
   pool: Uint8Array;
+  /** WP10c: the pool constants of the chain config (C_note, V_min, V_exit, W) for the cheap checks */
+  bounds?: { cNote: bigint; vMin: bigint; vExit: bigint; windowSlots: bigint };
 }
 
 export type CheckFailure = 'proof' | 'nullifier' | 'era' | 'limiter' | 'queue' | 'tree-room' | 'thi-margin' | 'ext' | 'fee' | 'claim-sig';

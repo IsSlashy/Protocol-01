@@ -42,6 +42,9 @@ pub const BUF_FLAGS: usize = 48;
 pub const FLAG_INITIALISED: u8 = 0x01;
 /// Flag bit 1: a protocol-owned buffer, reused under leases (`lease.rs`).
 pub const FLAG_PROTOCOL_OWNED: u8 = 0x02;
+/// Flag bit 2 (WP10c): an operator buffer, a protocol-owned buffer that only
+/// its authority leases, with a clean abort and no expiry to the fee pot.
+pub const FLAG_OPERATOR: u8 = 0x04;
 /// 15 reserved bytes (zero), then the payload: the proof, then the records.
 pub const BUF_PROOF: usize = 64;
 

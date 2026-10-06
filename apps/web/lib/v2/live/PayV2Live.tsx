@@ -23,6 +23,8 @@ import { liveWallet, type LiveWallet } from "./adapter";
 import { v1Bridge } from "./v1Bridge";
 import { routesFor, torBaseOnce } from "@/lib/net/torRoute";
 import { httpRelayer } from "@protocol-01/pool-core";
+import { powFetch } from "@protocol-01/pool-core/transport/pow";
+import { workerPowSolver } from "./powSolver";
 
 const SYNC_MS = 20_000;
 
@@ -121,14 +123,16 @@ export default function PayV2Live(props: {
       const tor = await torBaseOnce();
       const routes = routesFor(tor, { defaultRpc: connection.rpcEndpoint, origin, endpointsCsv: process.env.NEXT_PUBLIC_P01_V2_RELAYER_ENDPOINTS || origin });
       const endpoints = parseRelayerEndpoints(routes.relayerEndpoints.join(","));
+      // WP10c (point 47b): every relayer POST carries the anonymous proof of work, solved in a Web Worker
+      const relayFetch = powFetch(browserFetch, workerPowSolver());
       const core = createStyxWallet({
         w: loadV2WasmInline(),
         storage: store,
         media: [medium],
         mirror: httpMirror(routes.mirrorBase, browserFetch),
         relayer: tor
-          ? { ...httpRelayer(tor, browserFetch), route: { oblivious: true, notice: "Through Tor: our relayer and the RPC do not see your IP." } }
-          : relayerRoute({ endpoints, ohttp: ohttpFromEnv(endpoints[0] ?? origin) }, browserFetch),
+          ? { ...httpRelayer(tor, relayFetch), route: { oblivious: true, notice: "Through Tor: our relayer and the RPC do not see your IP." } }
+          : relayerRoute({ endpoints, ohttp: ohttpFromEnv(endpoints[0] ?? origin) }, relayFetch),
         prover: createProverClient(workerBackend(() => new Worker(new URL("./prover.worker.ts", import.meta.url), { type: "module" }))),
         chain,
         pool: { config: pdas.config(era).toBytes(), deployment: ZK_SHIELDED.toBytes() },

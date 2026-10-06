@@ -78,6 +78,11 @@ export function connectionRpc(name: string, url: string, meter: () => RateMeter,
     async latestBlockhash() { return connection.getLatestBlockhash('confirmed'); },
     // the RPC node rebroadcasts until the blockhash expires (a dropped transaction is common on devnet)
     async sendRaw(tx) { return connection.sendRawTransaction(tx, { skipPreflight: true }); },
+    async status(signature) {
+      const v = (await connection.getSignatureStatuses([signature], { searchTransactionHistory: true })).value[0];
+      if (!v || !(v.confirmationStatus === 'confirmed' || v.confirmationStatus === 'finalized')) return null;
+      return v.err ? 'err' : 'ok';
+    },
     confirmed(signature, level = 'confirmed') {
       return new Promise<void>((ok, fail) => {
         let done = false;

@@ -93,3 +93,25 @@ describe('the runner tracks its open buffers (lockedRent and live)', () => {
     expect(S.runner.lockedRent!()).toBe(0n);
   });
 });
+
+/**
+ * WP10c: a reservation of the relayer key left by a flow that did not land (a network event after its first
+ * transaction) holds its rent and bond. Once past its expiry (then past the statement's t_hi: no flow can consume it
+ * any more), the reaper expires it: the rent comes back to the key, the bond (1,000,000) goes to the fee pot, the
+ * bounded residual of point 45. A live reservation is never touched.
+ */
+describe('the reservation reaper', () => {
+  it('expires only the key\'s reservations past their expiry; goes on past a failed expire', async () => {
+    const { reapReservations } = await import('../src/relayer/reaper.js');
+    const mk = () => Keypair.generate().publicKey;
+    const old = mk(); const live = mk(); const stuck = mk();
+    const done: string[] = [];
+    const r = await reapReservations({
+      list: async () => [{ pubkey: old, expiry: 9_000n, lamports: 1_501_000 }, { pubkey: live, expiry: 10_500n, lamports: 1_501_000 }, { pubkey: stuck, expiry: 1n, lamports: 1_501_000 }],
+      slot: async () => 10_000,
+      expire: async (p) => { if (p.equals(stuck)) throw new Error('rpc down'); done.push(p.toBase58()); return 'sig'; },
+    });
+    expect(done).toEqual([old.toBase58()]);
+    expect(r).toEqual({ expired: 1, live: 1, failed: 1 });
+  });
+});

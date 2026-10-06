@@ -10,7 +10,7 @@ import { createOwned, NFT_BYTES, vpOpenTree } from '../chain/admin';
 import { createPrivateKey, sign as edSign } from 'node:crypto';
 import { Keypair, PublicKey, Transaction, TransactionMessage, VersionedTransaction, type AddressLookupTableAccount, type TransactionInstruction } from '@solana/web3.js';
 import { compileV1, encodeV1, type Lifetime } from '../chain/txv1';
-import { decodeStatement } from '../vjs';
+import { decodeStatement, type Statement } from '../vjs';
 import { bufferPayload } from '../vjs';
 import { planFlow, STAGE_WRITE_BYTES } from '../chain/flow';
 import { closePerFlow, ed25519Ix, initPerFlowBuffer, vpMigrateV1, vpStageWrite, vpSweepMigrate, type PoolAccounts } from '../chain/ix';
@@ -19,6 +19,9 @@ import type { MigrationRequest } from '../migrate';
 import { stagePayload, type NfModel } from '../chain/nft';
 import type { Submission } from './submission';
 import type { FlowTransport } from './index';
+import { decodeLease, decodeReservation, LEASE_BOND, leaseBuffer, OPERATOR_LEASE_MAX_SLOTS, releaseLease, RES_BOND, RES_RENT, reservationPda, vpReserve } from '../chain/operator';
+import { pdas } from '../chain/ix';
+import type { OperatorPool } from './operatorPool';
 
 export interface RpcLike {
   readonly name: string;
@@ -26,7 +29,22 @@ export interface RpcLike {
   sendRaw(tx: Uint8Array): Promise<string>;
   /** resolves once the signature is `confirmed` (or `processed` when asked; WebSocket subscription); rejects on a transaction error */
   confirmed(signature: string, level?: 'processed' | 'confirmed'): Promise<void>;
+  /** WP10c: the status of a signature already sent ('ok' landed, 'err' landed and failed, null unknown) */
+  status?(signature: string): Promise<'ok' | 'err' | null>;
 }
+
+const B58 = '123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz';
+/** base58 of bytes (a transaction signature) */
+export function b58(bytes: Uint8Array): string {
+  let n = 0n;
+  for (const b of bytes) n = (n << 8n) | BigInt(b);
+  let out = '';
+  while (n > 0n) { out = B58[Number(n % 58n)] + out; n /= 58n; }
+  for (const b of bytes) { if (b !== 0) break; out = '1' + out; }
+  return out;
+}
+/** errors the program gave about the transaction itself: never retried */
+const PROGRAM_ERROR = /custom program error|InstructionError|"Custom"/;
 
 export interface ChainRunnerConfig {
   rpcs: readonly RpcLike[];
@@ -65,7 +83,27 @@ export interface ChainRunnerConfig {
    * wallet retries; no value moves before vp_vjs. Default `confirmed`.
    */
   stageCommitment?: 'processed' | 'confirmed';
+  /**
+   * WP10c (founder point 45): the operator buffers this key reuses (lease at tx A, released by the pool transaction
+   * or by a clean abort). Without it the flow makes a per-flow buffer (a self-submitting wallet's one-time key).
+   */
+  operatorPool?: OperatorPool;
+  /** WP10c: raw account read (lease records, reservations); null when the account does not exist */
+  account?: (k: PublicKey) => Promise<Uint8Array | null>;
+  /** WP10c: the current slot (an expired reservation is taken over) */
+  slot?: () => Promise<bigint>;
+  /** WP10c: a transaction not confirmed after this long is sent again as is (same signature; default 8,000 ms, 0 = never) */
+  rebroadcastMs?: number;
+  /** WP10c: attempts per transaction when a failure is not a program error (re-signed with a fresh blockhash; default 3) */
+  sendAttempts?: number;
+  /** WP10c: operator events (lease, release, retry), no submission data */
+  log?: (line: string) => void;
+  /** WP10c item 3: every vp_vjs precondition on the chain as it is now; a reason refuses the flow before any transaction */
+  precheck?: (st: Statement) => Promise<string | null>;
 }
+
+interface Reservations { ix: TransactionInstruction | null; keys: PublicKey[]; landed: () => Promise<boolean> }
+const toHexId = (b: Uint8Array) => Buffer.from(b.subarray(0, 16)).toString('hex');
 
 export interface BufferBook {
   /** rent now out in this runner's own open per-flow buffers (it comes back on landing or close) */
@@ -109,6 +147,8 @@ export function createChainRunner(cfg: ChainRunnerConfig): FlowTransport & Buffe
   const locked = new Set<string>();
   const opened = (b: Keypair) => { const k = b.publicKey.toBase58(); live.add(k); locked.add(k); };
   const perBuffer = BigInt(cfg.bufferRentLamports + (cfg.receiptsRentLamports ?? 0));
+  // WP10c: the float out in operator leases and reservations of this runner's flows (back at the pool transaction)
+  let opOut = 0n;
   // the spare buffer (opt-in): made by the relayer key ahead of the next flow
   let spare: Promise<Keypair> | null = null;
   function makeSpare(): Promise<Keypair> {
@@ -119,44 +159,79 @@ export function createChainRunner(cfg: ChainRunnerConfig): FlowTransport & Buffe
   }
 
   const keyOf = (k: Keypair) => createPrivateKey({ key: Buffer.concat([Buffer.from('302e020100300506032b657004220420', 'hex'), Buffer.from(k.secretKey.subarray(0, 32))]), format: 'der', type: 'pkcs8' });
-  async function sendV0Any(ixs: TransactionInstruction[], rpc: RpcLike, alt: AddressLookupTableAccount, level?: 'processed' | 'confirmed'): Promise<string> {
-    const lt = await life();
-    const msg = new TransactionMessage({ payerKey: cfg.signer.publicKey, recentBlockhash: lt.blockhash, instructions: ixs }).compileToV0Message([alt]);
-    const tx = new VersionedTransaction(msg);
-    tx.sign([cfg.signer]);
-    const wire = tx.serialize();
-    if (wire.length > 1_232) throw new Error(`v0 transaction ${wire.length} bytes`);
-    cfg.onSend?.(rpc.name, ixs, wire.length);
-    const sig = await rpc.sendRaw(wire);
-    sent.set(rpc.name, (sent.get(rpc.name) ?? 0) + 1);
-    await (level ? rpc.confirmed(sig, level) : rpc.confirmed(sig));
-    return sig;
+  /**
+   * WP10c: one transaction until it lands. A transaction not confirmed after rebroadcastMs is sent again as is (same
+   * signature, so it can land once only). A failure that is not a program error (a dropped transaction, an expired
+   * blockhash, a network or rate-limit error) is checked against the chain (the signature's status, then `landed`)
+   * and only then re-signed with a fresh blockhash, at most sendAttempts times: the old signature can no longer land
+   * once its confirmation wait (90 s) is past its blockhash life. A program error is final.
+   */
+  async function robust(build: () => Promise<{ wire: Uint8Array; sig: string }>, ixs: TransactionInstruction[], rpc: RpcLike, level?: 'processed' | 'confirmed', landed?: () => Promise<boolean>): Promise<string> {
+    const attempts = cfg.sendAttempts ?? 3;
+    let last: unknown = null;
+    for (let a = 0; a < attempts; a++) {
+      if (a > 0) bh = null; // a fresh blockhash for the re-signed transaction
+      const built = await build();
+      const wire = built.wire;
+      let sig = built.sig;
+      cfg.onSend?.(rpc.name, ixs, wire.length);
+      const every = cfg.rebroadcastMs ?? 8_000;
+      let timer: ReturnType<typeof setInterval> | null = null;
+      try {
+        sig = (await rpc.sendRaw(wire)) || sig; // the endpoint's own name for it when it answers
+        sent.set(rpc.name, (sent.get(rpc.name) ?? 0) + 1);
+        if (every > 0) timer = setInterval(() => { void rpc.sendRaw(wire).catch(() => {}); }, every);
+        await (level ? rpc.confirmed(sig, level) : rpc.confirmed(sig));
+        return sig;
+      } catch (e) {
+        last = e;
+        if (PROGRAM_ERROR.test((e as Error).message)) throw e;
+        const st = rpc.status ? await rpc.status(sig).catch(() => null) : null;
+        if (st === 'ok') return sig;
+        if (st === 'err') throw e;
+        if (landed && (await landed().catch(() => false))) return sig;
+        cfg.log?.(`send: attempt ${a + 1} not landed (${(e as Error).message.slice(0, 120)})`);
+      } finally {
+        if (timer) clearInterval(timer);
+      }
+    }
+    throw last instanceof Error ? last : new Error(String(last));
   }
-  async function sendAny(ixs: TransactionInstruction[], extra: Keypair[], rpc: RpcLike, level?: 'processed' | 'confirmed'): Promise<string> {
+  async function sendV0Any(ixs: TransactionInstruction[], rpc: RpcLike, alt: AddressLookupTableAccount, level?: 'processed' | 'confirmed', landed?: () => Promise<boolean>): Promise<string> {
+    return robust(async () => {
+      const lt = await life();
+      const msg = new TransactionMessage({ payerKey: cfg.signer.publicKey, recentBlockhash: lt.blockhash, instructions: ixs }).compileToV0Message([alt]);
+      const tx = new VersionedTransaction(msg);
+      tx.sign([cfg.signer]);
+      const wire = tx.serialize();
+      if (wire.length > 1_232) throw new Error(`v0 transaction ${wire.length} bytes`);
+      return { wire, sig: b58(tx.signatures[0]) };
+    }, ixs, rpc, level, landed);
+  }
+  async function sendAny(ixs: TransactionInstruction[], extra: Keypair[], rpc: RpcLike, level?: 'processed' | 'confirmed', landed?: () => Promise<boolean>): Promise<string> {
+    return robust(() => wireOf(ixs, extra), ixs, rpc, level, landed);
+  }
+  async function wireOf(ixs: TransactionInstruction[], extra: Keypair[]): Promise<{ wire: Uint8Array; sig: string }> {
     const lt = await life();
     // legacy when it fits (the mirror reads pool transactions with the stock decoders), v1 otherwise (the 3,840-byte chunks)
-    let wire: Uint8Array | null = null;
     try {
       const tx = new Transaction({ feePayer: cfg.signer.publicKey, blockhash: lt.blockhash, lastValidBlockHeight: lt.lastValidBlockHeight }).add(...ixs);
       tx.sign(cfg.signer, ...extra);
-      wire = new Uint8Array(tx.serialize());
-    } catch {
-      wire = null;
-    }
-    if (!wire) {
-      const signers = new Map([cfg.signer, ...extra].map((k) => [k.publicKey.toBase58(), keyOf(k)]));
-      const { messageBytes, signers: order } = compileV1(ixs, cfg.signer.publicKey, lt);
-      wire = encodeV1(messageBytes, order, (a) => {
-        const k = signers.get(a);
-        if (!k) throw new Error(`no key for signer ${a}`);
-        return new Uint8Array(edSign(null, messageBytes, k));
-      });
-    }
-    cfg.onSend?.(rpc.name, ixs, wire.length);
-    const sig = await rpc.sendRaw(wire);
-    sent.set(rpc.name, (sent.get(rpc.name) ?? 0) + 1);
-    await (level ? rpc.confirmed(sig, level) : rpc.confirmed(sig));
-    return sig;
+      const wire = new Uint8Array(tx.serialize());
+      return { wire, sig: b58(tx.signature!) };
+    } catch { /* too large for a legacy transaction: v1 */ }
+    const signers = new Map([cfg.signer, ...extra].map((k) => [k.publicKey.toBase58(), keyOf(k)]));
+    const payer = cfg.signer.publicKey.toBase58();
+    const { messageBytes, signers: order } = compileV1(ixs, cfg.signer.publicKey, lt);
+    let sig = '';
+    const wire = encodeV1(messageBytes, order, (a) => {
+      const k = signers.get(a);
+      if (!k) throw new Error(`no key for signer ${a}`);
+      const sg = new Uint8Array(edSign(null, messageBytes, k));
+      if (a === payer) sig = b58(sg);
+      return sg;
+    });
+    return { wire, sig };
   }
   const next = () => cfg.rpcs[rr++ % cfg.rpcs.length];
   async function stage<T>(name: 'txA' | 'chunks' | 'verify' | 'pool', f: () => Promise<T>): Promise<T> {
@@ -166,9 +241,42 @@ export function createChainRunner(cfg: ChainRunnerConfig): FlowTransport & Buffe
     return out;
   }
 
+  async function leaseOf(buf: PublicKey) {
+    if (!cfg.account) throw new Error('operator buffers need the account reader');
+    const d = await cfg.account(pdas.lease(buf));
+    const rec = d ? decodeLease(d) : null;
+    if (!rec) throw new Error(`operator buffer ${buf.toBase58()}: no lease record`);
+    return rec;
+  }
+  /**
+   * WP10c: the reservation step of a flow's first transaction. Both nullifiers already reserved by this key past the
+   * proof's t_hi (a retried flow): nothing to send. A live reservation of another key: the flow stops before any
+   * transaction. An expired one is taken over (its payer gets its rent back, its bond goes to the fee pot).
+   */
+  async function reservationStep(st: { nf1: Uint8Array; nf2: Uint8Array }, era: bigint, tHi: bigint): Promise<Reservations> {
+    const me = cfg.signer.publicKey;
+    const keys = [reservationPda(era, st.nf1), reservationPda(era, st.nf2)];
+    const landed = async () => {
+      if (!cfg.account) return false;
+      const ds = await Promise.all(keys.map((k) => cfg.account!(k)));
+      return ds.every((d) => { const x = d ? decodeReservation(d) : null; return !!x && x.payer.equals(me); });
+    };
+    if (!cfg.account) return { ix: vpReserve(me, era, st.nf1, st.nf2), keys, landed };
+    const now = cfg.slot ? await cfg.slot() : 0n;
+    const cur = (await Promise.all(keys.map((k) => cfg.account!(k)))).map((d) => (d ? decodeReservation(d) : null));
+    if (cur.every((x) => x && x.payer.equals(me) && x.expiry >= tHi)) return { ix: null, keys, landed };
+    const prev: [PublicKey?, PublicKey?] = [undefined, undefined];
+    cur.forEach((x, i) => {
+      if (!x) return;
+      if (now <= x.expiry) throw new Error(`nullifier reserved until slot ${x.expiry}${x.payer.equals(me) ? ' (by this key, short of t_hi)' : ''}`);
+      prev[i] = x.payer;
+    });
+    return { ix: vpReserve(me, era, st.nf1, st.nf2, prev), keys, landed };
+  }
+
   return {
     sent,
-    lockedRent: () => BigInt(locked.size) * perBuffer,
+    lockedRent: () => BigInt(locked.size) * perBuffer + opOut,
     liveBuffers: () => live,
     lockedBuffers: () => locked,
     forget(buffers) { for (const k of buffers) { locked.delete(k); live.delete(k); } },
@@ -203,18 +311,25 @@ export function createChainRunner(cfg: ChainRunnerConfig): FlowTransport & Buffe
       // the last slot of the limit is kept for the close_per_flow of an abandoned flow, so even a cut flow sends at
       // most maxTx transactions and its buffer rent still comes back
       const take = () => { if (opts.maxTx !== undefined && ++used > opts.maxTx - 1) throw new Error(`per-flow transaction limit ${opts.maxTx}`); };
-      const send = (ixs: TransactionInstruction[], extra: Keypair[], rpc: RpcLike, level?: 'processed' | 'confirmed') => { take(); return sendAny(ixs, extra, rpc, level); };
+      const send = (ixs: TransactionInstruction[], extra: Keypair[], rpc: RpcLike, level?: 'processed' | 'confirmed', landed?: () => Promise<boolean>) => { take(); return sendAny(ixs, extra, rpc, level, landed); };
       const mid = cfg.stageCommitment === 'processed' ? 'processed' as const : undefined;
-      const sendV0 = (ixs: TransactionInstruction[], rpc: RpcLike, alt: AddressLookupTableAccount) => { take(); return sendV0Any(ixs, rpc, alt); };
+      const sendV0 = (ixs: TransactionInstruction[], rpc: RpcLike, alt: AddressLookupTableAccount, landed?: () => Promise<boolean>) => { take(); return sendV0Any(ixs, rpc, alt, undefined, landed); };
       const st = decodeStatement(sub.statement);
       const pkB = st.pk.some((b) => b !== 0) ? pkFromLimbs(st.pk) : null;
       if (st.pk.some((b) => b !== 0) && (!pkB || !sub.claimSig)) throw new Error('claim without its key or signature');
       const claim = pkB && sub.claimSig ? { pk: pkB, sig: sub.claimSig } : null;
+      // WP10c item 3: nothing is sent for a flow the chain would refuse (zero transactions, a reason the client can use);
+      // a flow that waited for an operator buffer is checked again once it holds one (its window may have run out)
+      const gate = async () => { const why = cfg.precheck ? await cfg.precheck(st) : null; if (why) throw new Error(`precheck: ${why}`); };
+      if (!cfg.operatorPool) await gate();
       // WP10b: the reads the flow needs start now and overlap tx A (pool accounts, checkpoint row, nullifier model)
       const paP = cfg.pa();
       const rowP = cfg.rowOf(st.tLo);
-      const modelP = cfg.nfModel(Number(st.g));
-      for (const p of [paP, rowP, modelP] as Promise<unknown>[]) p.catch(() => {});
+      for (const p of [paP, rowP] as Promise<unknown>[]) p.catch(() => {});
+      // WP10c: the nullifier model is read once the flow holds its buffer, while its tx A confirms: a model read when
+      // the job started was stale after a wait in the buffer queue (the litesvm and live floods: 9123 on queued flows)
+      let modelP: Promise<NfModel> | null = null;
+      const readModel = () => { const m = cfg.nfModel(Number(st.g)); m.catch(() => {}); return m; };
       const pa = await paP;
       if (opts.openNextTree) {
         // SD 8 check 5: the current tree has no room for this flow's leaves and the next one is not open
@@ -224,23 +339,30 @@ export function createChainRunner(cfg: ChainRunnerConfig): FlowTransport & Buffe
         await send([vpOpenTree(cfg.signer.publicKey, pa.era, pa.currentTree + 1, nft.publicKey)], [], cfg.rpcs[0]);
       }
       const submitter = cfg.signer.publicKey;
+      const rpc0 = cfg.rpcs[0];
+      // WP10c: the two nullifier reservations ride in the flow's first transaction (vp_vjs refuses a flow without them)
+      if (cfg.operatorPool) return operatorFlow();
+      modelP = readModel();
+      const res = await reservationStep(st, pa.era, st.tHi);
       let buffer: Keypair;
       const ready = cfg.spareBuffer ? spare : null;
       if (ready) spare = null;
       const made = ready ? await ready.catch(() => null) : null;
       if (made) {
-        take(); // the spare stands for this flow's tx A in the per-flow limit
         buffer = made;
-        cfg.onStage?.('txA', 0);
+        // the spare stands for this flow's tx A in the per-flow limit; its reservations go alone
+        if (res.ix) await stage('txA', () => send([res.ix!], [], rpc0, undefined, res.landed));
+        else { take(); cfg.onStage?.('txA', 0); }
       } else {
         buffer = Keypair.generate();
         const b = buffer;
-        await stage('txA', () => send(initPerFlowBuffer(submitter, b.publicKey, cfg.bufferRentLamports), [b], cfg.rpcs[0]));
+        const exists = async () => (cfg.account ? (await cfg.account(b.publicKey)) !== null : false);
+        await stage('txA', () => send([...initPerFlowBuffer(submitter, b.publicKey, cfg.bufferRentLamports), ...(res.ix ? [res.ix] : [])], [b], rpc0, undefined, exists));
         opened(b);
       }
       const key = buffer.publicKey.toBase58();
       try {
-        const sig = await afterTxA();
+        const sig = await afterTxA(buffer.publicKey, undefined, res.keys);
         live.delete(key); locked.delete(key); // the pool transaction closed the buffer
         return sig;
       } catch (e) {
@@ -248,17 +370,64 @@ export function createChainRunner(cfg: ChainRunnerConfig): FlowTransport & Buffe
         // an abandoned flow: the buffer and its receipts close, the rent comes back (best effort; a pool transaction
         // that did land has already closed the buffer, and this close then fails harmlessly). A close that fails
         // leaves the buffer in the book as locked and not live: the reaper closes it later.
-        try { await sendAny([closePerFlow(submitter, buffer.publicKey)], [], cfg.rpcs[0]); locked.delete(key); } catch { /* reported by the flow error */ }
+        try { await sendAny([closePerFlow(submitter, buffer.publicKey)], [], rpc0); locked.delete(key); } catch { /* reported by the flow error */ }
         throw e;
       } finally {
         if (cfg.spareBuffer && !spare) spare = makeSpare();
       }
-      async function afterTxA(): Promise<string> {
+
+      /** WP10c: an operator buffer of the fixed set: wait for it, lease it with the reservations in one transaction */
+      async function operatorFlow(): Promise<string> {
+        const loan = await cfg.operatorPool!.acquire(opts.jobId ?? toHexId(st.nf1));
+        cfg.log?.(`operator: buffer ${loan.buffer.toBase58().slice(0, 8)} taken`);
+        modelP = readModel();
+        let r: Reservations;
+        try {
+          await gate();
+          r = await reservationStep(st, pa.era, st.tHi);
+        } catch (e) { loan.release(); throw e; }
+        const buf = loan.buffer;
+        const record = pdas.lease(buf);
+        let nonce: bigint | null = null;
+        let held = 0n;
+        try {
+          const rec = await leaseOf(buf);
+          if (rec.leased) {
+            // a lease of this key left by a flow that did not end (a killed worker): the clean abort gives it all back
+            if (!rec.lessee.equals(submitter)) throw new Error('operator buffer leased by another key');
+            await sendAny([releaseLease(submitter, buf, rec.nonce)], [], rpc0, undefined, async () => !(await leaseOf(buf)).leased);
+          }
+          const n = rec.nonce + 1n;
+          const leasedNow = async () => { const x = await leaseOf(buf); return x.leased && x.nonce === n && x.lessee.equals(submitter); };
+          await stage('txA', () => send([leaseBuffer(submitter, buf, n, OPERATOR_LEASE_MAX_SLOTS), ...(r.ix ? [r.ix] : [])], [], rpc0, undefined, leasedNow));
+          nonce = n;
+          const out = LEASE_BOND + BigInt(cfg.receiptsRentLamports ?? 0) + (r.ix ? 2n * (RES_RENT + RES_BOND) : 0n);
+          opOut += out;
+          held = out;
+          const sig = await afterTxA(buf, { record, nonce: n, operator: true }, r.keys);
+          nonce = null; // the pool transaction released the lease (bond and receipts back)
+          return sig;
+        } catch (e) {
+          cfg.log?.(`operator: flow cut (${(e as Error).message.slice(0, 160)})`);
+          if (nonce !== null) {
+            const n = nonce;
+            // the clean abort (bond and receipts' rent back); if it fails, the next flow on this buffer (or the
+            // worker's start) releases it, since only this key can lease it
+            try { await sendAny([releaseLease(submitter, buf, n)], [], rpc0, undefined, async () => !(await leaseOf(buf)).leased); } catch { /* recovered later */ }
+          }
+          throw e;
+        } finally {
+          opOut -= held;
+          loan.release();
+        }
+      }
+
+      async function afterTxA(bufferKey: PublicKey, lease: { record: PublicKey; nonce: bigint; operator?: boolean } | undefined, reservations: PublicKey[]): Promise<string> {
       const row = await rowP;
       const plan = planFlow({
-        submitter, buffer: buffer.publicKey, payload: bufferPayload(sub.proof, sub.records), statement: sub.statement,
+        submitter, buffer: bufferKey, lease, payload: bufferPayload(sub.proof, sub.records), statement: sub.statement,
         digest: cfg.digest(sub), pa, g: Number(st.g), recipient: st.vOut > 0n ? new PublicKey(sub.recipient) : submitter,
-        stage: stagePayload(sub.statement, row, await modelP, st.nf1, st.nf2),
+        stage: stagePayload(sub.statement, row, await (modelP ?? readModel()), st.nf1, st.nf2), reservations,
       });
       const vjsIxs = plan.pool[plan.pool.length - 1];
       // the stage writes never touch the buffer: they go out with the chunks, under the stage lock (one stage PDA
@@ -272,20 +441,33 @@ export function createChainRunner(cfg: ChainRunnerConfig): FlowTransport & Buffe
             stageTxs = [];
             for (let o = 0; o < fresh.length; o += STAGE_WRITE_BYTES) stageTxs.push([vpStageWrite(submitter, o, fresh.slice(o, o + STAGE_WRITE_BYTES))]);
           }
-          for (const ixs of stageTxs) await send(ixs, [], cfg.rpcs[0], mid);
+          for (const ixs of stageTxs) await send(ixs, [], rpc0, mid);
         })();
         stageDone.catch(() => {});
         await stage('chunks', () => Promise.all(plan.chunks.map((ixs) => send(ixs, [], next(), mid))));
         await stage('verify', () => Promise.all([...plan.verify.map((ixs) => send(ixs, [], next(), mid)), stageDone]));
+        // the pool transaction landed when its reservations are gone (consumed by it alone)
+        const vjsLanded = cfg.account ? async () => (await cfg.account!(reservations[0])) === null : undefined;
         return await stage('pool', async () => {
-          const pool = cfg.rpcs[0];
+          const alt = cfg.alt ? await cfg.alt() : null;
           if (claim) {
             // the claim: pk_B's signature over the digest, verified by the Ed25519 precompile in the pool transaction
-            const alt = cfg.alt ? await cfg.alt() : null;
             if (!alt) throw new Error('a claim needs the pool lookup table (P01_V2_ALT)');
-            return sendV0([vjsIxs[0], ed25519Ix(claim.pk, claim.sig, cfg.digest(sub)), ...vjsIxs.slice(1)], pool, alt);
+            return sendV0([vjsIxs[0], ed25519Ix(claim.pk, claim.sig, cfg.digest(sub)), ...vjsIxs.slice(1)], rpc0, alt, vjsLanded);
           }
-          return send(vjsIxs, [], pool);
+          // WP10c: with the lease record and the two reservations the pool transaction is a v0 one through the table
+          // WP10c live flood (2026-10-06): a VJS confirmed seconds before can be missing from the open-epoch tail the
+          // witness was built on; the program then refuses the stale low leaf (9123) and nothing else changed: the
+          // runner re-reads the model, re-stages it and sends the pool transaction again, at most twice
+          for (let k = 0; ; k++) {
+            try {
+              return await (alt ? sendV0(vjsIxs, rpc0, alt, vjsLanded) : send(vjsIxs, [], rpc0, undefined, vjsLanded));
+            } catch (e) {
+              if (k >= 2 || !/"Custom":9123(?!\d)|Custom\(9123\)/.test((e as Error).message ?? '')) throw e;
+              const fresh = stagePayload(sub.statement, row, await cfg.nfModel(Number(st.g)), st.nf1, st.nf2);
+              for (let o = 0; o < fresh.length; o += STAGE_WRITE_BYTES) await send([vpStageWrite(submitter, o, fresh.slice(o, o + STAGE_WRITE_BYTES))], [], rpc0, mid);
+            }
+          }
         });
       } finally {
         lock.release();

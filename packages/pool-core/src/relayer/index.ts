@@ -17,6 +17,7 @@ import { ACK_BYTES, ACK_DELAY_MS, decodeSubmission, SUBMISSION_BYTES, type Submi
 import { decodeStatement, type Statement } from '../vjs';
 import { cheapReject, createAdmission, DEFAULT_ABUSE, type AbuseConfig, type AbuseCounters, type BudgetConfig, type CheapReject, type LocalState } from './guards';
 
+import { sha256 } from '@noble/hashes/sha2.js';
 export * from './submission';
 export * from './checks';
 export * from './guards';
@@ -24,13 +25,30 @@ export * from './guards';
 /** The chain side of one flow (lease or tx A, 46 chunks, 8 fragments + 3 parts, pool tx). */
 export interface FlowTransport {
   /** runs the whole flow; chunk and fragment sends fan out over the endpoint list; resolves with the pool tx signature */
-  runFlow(sub: Submission, opts: { openNextTree: boolean; endpoints: readonly string[]; maxTx?: number }): Promise<string>;
+  runFlow(sub: Submission, opts: { openNextTree: boolean; endpoints: readonly string[]; maxTx?: number; jobId?: string }): Promise<string>;
   /** migrate_v1: the C7 uploads signed as buffer authority, then vp_migrate_v1; resolves with its signature */
   runMigration?(m: MigrationRequest): Promise<string>;
   /** sweep_migrate: the lamports a migration PDA holds (one RPC read) */
   heldAt?(pda: PublicKey): Promise<bigint>;
   /** sweep_migrate of PDA(era, X) into the current era; resolves with its signature */
   runSweep?(era: bigint, x: Uint8Array): Promise<string>;
+  /** WP10c: the job's place in the operator buffer queue (0 holding a buffer, n >= 1 waiting), null when unknown */
+  position?(jobId: string): number | null;
+}
+
+/** WP10c: what a sender may learn of its own job, by the id only it and the relayer can compute (jobIdOf) */
+export interface JobStatus {
+  state: 'queued' | 'running' | 'landed' | 'refused' | 'failed' | 'discreet' | 'unknown';
+  /** jobs ahead of it (0 once it runs or holds a buffer) */
+  position?: number;
+  /** a reason the client can act on (a precheck reason, 'reserved', 'stale', ...) */
+  reason?: string;
+  signature?: string;
+}
+
+/** WP10c: the job id of a submission: the first 16 bytes of SHA-256 of its statement, hex (no IP, no time) */
+export function jobIdOf(statement: Uint8Array): string {
+  return Buffer.from(sha256(statement).subarray(0, 16)).toString('hex');
 }
 
 export interface RelayerConfig {
@@ -64,6 +82,8 @@ export interface RelayerConfig {
   viewMaxAgeMs?: number;
   /** real-time wait before the next view refresh a newer statement waits for (default setTimeout; tests inject a clock) */
   refreshWait?: (ms: number) => Promise<void>;
+  /** WP10c: the precheck headroom in slots; a discreet release slot is chosen at least this far before t_hi */
+  discreetHeadroomSlots?: bigint;
   /** one fixed budget for the relayer key (founder 2026-10-05): flows wait for it instead of failing */
   budget?: BudgetConfig;
 }
@@ -79,6 +99,13 @@ export interface Relayer {
   receivedFields(): readonly string[];
   /** releases discreet submissions whose slot has come */
   tick(slot: bigint): Promise<string[]>;
+  /** WP10c: the status of one job by its id (jobIdOf of its statement) */
+  status(id: string): JobStatus;
+  /**
+   * WP10c durable worker: after a restart, the jobs accepted before it (persisted in the store) run again through
+   * every check, and the stored discreet sends are counted again. Returns the number of jobs taken back.
+   */
+  resume(): Promise<number>;
   /** (a) the cheap path alone, synchronous: the reason a body is refused before any work, or null */
   screen(body: Uint8Array): CheapReject | null;
   /** (g) aggregate counters: numbers by reason, no id, no nullifier, no address, no time finer than the hour */
@@ -101,6 +128,8 @@ const errText = (e: unknown): string => {
 
 /** The limiter key of every submission that came through the OHTTP gateway. */
 export const OHTTP_LIMIT_KEY = 'ohttp-gateway';
+/** WP10c: the one bucket of the direct path when every POST carries a proof of work (point 47b) */
+export const POW_LIMIT_KEY = 'pow-global';
 
 export function createRelayer(cfg: RelayerConfig): Relayer {
   const now = cfg.now ?? (() => Date.now());
@@ -119,7 +148,7 @@ export function createRelayer(cfg: RelayerConfig): Relayer {
     if (wdx !== limiterWindow) { limiterWindow = wdx; limiter = new Map(); }
     const c = (limiter.get(ip) ?? 0) + 1;
     limiter.set(ip, c);
-    return c <= (ip === OHTTP_LIMIT_KEY ? cfg.ohttpPerWindow ?? 600 : perWindow);
+    return c <= (ip === OHTTP_LIMIT_KEY || ip === POW_LIMIT_KEY ? cfg.ohttpPerWindow ?? 600 : perWindow);
   }
 
   const abuse: AbuseConfig = { ...DEFAULT_ABUSE, ...cfg.abuse };
@@ -162,6 +191,16 @@ export function createRelayer(cfg: RelayerConfig): Relayer {
     return cached.view;
   }
   const inFlight = new Set<string>();
+  // WP10c: the status of recent jobs by id (bounded, an hour at most; no IP, no submission content)
+  const jobs = new Map<string, { s: JobStatus; at: number }>();
+  const JOBS_MAX = 10_000;
+  function mark(id: string, s: JobStatus): void {
+    jobs.delete(id);
+    jobs.set(id, { s, at: now() });
+    while (jobs.size > JOBS_MAX) jobs.delete(jobs.keys().next().value as string);
+  }
+  const persist = async (id: string, body: Uint8Array) => { await cfg.store.put(`job:${id}`, new TextEncoder().encode(toHex(body))); };
+  const unpersist = async (id: string) => { await cfg.store.delete(`job:${id}`).catch(() => {}); };
   const landedNf = new Set<string>();
   const LANDED_MAX = 200_000;
   const remember = (st: Statement) => {
@@ -177,7 +216,7 @@ export function createRelayer(cfg: RelayerConfig): Relayer {
     const age = at !== undefined ? Math.max(0, Math.floor((now() - at) / slotMs)) : 0;
     return {
       era: v.era, slot: v.slot + BigInt(age), stageSlots: v.stageSlots, marginSlots: v.marginSlots,
-      known: (h) => landedNf.has(h) || v.nullifiers.has(h), inFlight: (h) => inFlight.has(h), bounds: cfg.bounds,
+      known: (h) => landedNf.has(h) || v.nullifiers.has(h), inFlight: (h) => inFlight.has(h), bounds: cfg.bounds ?? v.bounds,
     };
   }
   /** the part of the cheap checks that needs no state at all (field bounds, the pair of nullifiers) */
@@ -288,36 +327,45 @@ export function createRelayer(cfg: RelayerConfig): Relayer {
       v = await refreshForNewer();
       local = cheapReject(st, localState(v));
     }
-    if (local) { reject(local); return; }
+    const id = jobIdOf(sub.statement);
+    if (local) { reject(local); mark(id, { state: 'refused', reason: local }); await unpersist(id); return; }
     // (b) one in-flight submission per nullifier; the bounded queue and the breaker come before any verification
     reserve(st);
+    // WP10c: an accepted job is persisted before anything runs, so a restarted worker finishes it (resume)
+    await persist(id, body);
+    mark(id, { state: 'queued' });
     const shed = adm.admit(async () => {
       let keep = false;
       try {
         const view = await localView();
         const res = preUploadChecks(sub, view, cfg.verifyProof, cfg.claimOk);
-        if (!res.ok) { log(`refused: ${res.failures.join(',')}`); return; }
+        if (!res.ok) { log(`refused: ${res.failures.join(',')}`); mark(id, { state: 'refused', reason: res.failures.join(',') }); return; }
         if (sub.mode === 'discreet') {
           if (discreetStored >= abuse.maxDiscreetStored) { adm.shed('discreet-full'); log('shed: discreet-full'); return; }
           if (view.slot >= st.tLo + cfg.epochSlots) { log('refused: discreet-late'); return; }
           const lo = st.tLo + cfg.epochSlots;
-          const hi = st.tHi - view.marginSlots - view.stageSlots;
+          // WP10c: a release must still pass the precheck headroom (the measured p99 flow plus a margin) at its slot
+          const tail = view.marginSlots + view.stageSlots;
+          const hi = st.tHi - (cfg.discreetHeadroomSlots && cfg.discreetHeadroomSlots > tail ? cfg.discreetHeadroomSlots : tail);
           if (hi < lo) { log('refused: discreet-window'); return; }
           const span = hi - lo + 1n;
           const r = BigInt('0x' + toHex(randomBytes(cfg.rng, 8))) % span;
-          const id = toHex(randomBytes(cfg.rng, 16));
-          await cfg.store.put(`discreet:${id}`, new TextEncoder().encode(JSON.stringify({ at: (lo + r).toString(), body: toHex(body) })));
+          const did = toHex(randomBytes(cfg.rng, 16));
+          await cfg.store.put(`discreet:${did}`, new TextEncoder().encode(JSON.stringify({ at: (lo + r).toString(), body: toHex(body) })));
           discreetStored++;
           keep = true; // its nullifiers stay in flight until its release
+          // the job's own id (a shadowed random id was marked before: the job showed 'queued' for its whole wait)
+          mark(id, { state: 'discreet' });
           log('queued: discreet');
           return;
         }
-        await run(sub, st, res.openNextTree);
+        await run(sub, st, res.openNextTree, id);
       } finally {
         if (!keep) release(st);
+        await unpersist(id);
       }
     });
-    if (shed) { release(st); log(`shed: ${shed}`); }
+    if (shed) { release(st); log(`shed: ${shed}`); mark(id, { state: 'refused', reason: `shed-${shed}` }); await unpersist(id); }
   }
 
   // the budget reserved by the flows running now (one perFlowLamports each, from start to end)
@@ -365,8 +413,9 @@ export function createRelayer(cfg: RelayerConfig): Relayer {
     }
   }
 
-  async function run(sub: Submission, st: Statement, openNextTree: boolean): Promise<void> {
-    if (!(await awaitBudget(st))) return;
+  async function run(sub: Submission, st: Statement, openNextTree: boolean, id = jobIdOf(sub.statement)): Promise<void> {
+    if (!(await awaitBudget(st))) { mark(id, { state: 'refused', reason: 'budget' }); return; }
+    mark(id, { state: 'running' });
     try {
       // at most two runs: a flow cut by a transient RPC failure (network, rate limit, an expired blockhash) runs once
       // more at once, while its window still lands; a program error is final. The wallet only learns of a failure by
@@ -374,22 +423,29 @@ export function createRelayer(cfg: RelayerConfig): Relayer {
       for (let tries = 0; tries < 2; tries++) {
         if (tries > 0) {
           const s = localState(await localView());
-          if (st.tHi < s.slot + s.stageSlots + s.marginSlots) { log('refused: stale before retry'); return; }
+          if (st.tHi < s.slot + s.stageSlots + s.marginSlots) { log('refused: stale before retry'); mark(id, { state: 'failed', reason: 'stale' }); return; }
           log('retry: transient');
         }
         const sh = adm.commit();
-        if (sh) { log(`shed: ${sh}`); return; }
+        if (sh) { log(`shed: ${sh}`); mark(id, { state: 'refused', reason: `shed-${sh}` }); return; }
         try {
-          const sig = await cfg.transport.runFlow(sub, { openNextTree, endpoints: cfg.endpoints, maxTx: abuse.maxTxPerFlow });
+          const sig = await cfg.transport.runFlow(sub, { openNextTree, endpoints: cfg.endpoints, maxTx: abuse.maxTxPerFlow, jobId: id });
           remember(st);
           adm.outcome(true);
           log(`landed: ${sig}`);
+          mark(id, { state: 'landed', signature: sig });
           return;
         } catch (e) {
           const msg = (e as Error).message;
-          adm.outcome(false, /per-flow transaction limit/.test(msg));
+          // a refusal before any transaction (precheck, a live reservation of another key) is not a failure of ours
+          const before = /^precheck: |^nullifier reserved/.test(msg);
+          if (!before) adm.outcome(false, /per-flow transaction limit/.test(msg));
           log(`flow failed: ${msg}`);
-          if (!TRANSIENT.test(msg) || PROGRAM_ERROR.test(msg)) return;
+          // WP10c (live flood, S80): a flow about to run again stays 'running'; a 'failed' read meanwhile made the
+          // wallet prove again, and the worker then refused the new proof for the same note (in flight)
+          const again = tries === 0 && TRANSIENT.test(msg) && !PROGRAM_ERROR.test(msg);
+          mark(id, again ? { state: 'running' } : { state: before ? 'refused' : 'failed', reason: before ? msg.replace(/^precheck: /, '').replace(/^nullifier reserved.*/, 'reserved') : 'chain' });
+          if (!again) return;
         }
       }
     } finally {
@@ -427,6 +483,36 @@ export function createRelayer(cfg: RelayerConfig): Relayer {
       return ack();
     },
     receivedFields: () => [...fields],
+    status(id) {
+      const j = jobs.get(id);
+      if (!j || now() - j.at > 3_600_000) return { state: 'unknown' };
+      if (j.s.state === 'queued') {
+        let ahead = 0;
+        for (const [k, v] of jobs) { if (k === id) break; if (v.s.state === 'queued') ahead++; }
+        return { state: 'queued', position: ahead + 1 };
+      }
+      if (j.s.state === 'running') {
+        const p = cfg.transport.position?.(id);
+        return { state: 'running', position: p ?? 0 };
+      }
+      return { ...j.s };
+    },
+    async resume() {
+      let n = 0;
+      discreetStored = (await cfg.store.keys()).filter((k) => k.startsWith('discreet:')).length;
+      for (const k of await cfg.store.keys()) {
+        if (!k.startsWith('job:')) continue;
+        const v = await cfg.store.get(k);
+        await cfg.store.delete(k);
+        if (!v) continue;
+        const hex = new TextDecoder().decode(v);
+        const body = Uint8Array.from(hex.match(/../g) ?? [], (x) => parseInt(x, 16));
+        n++;
+        track(handle(body).catch((e) => log(`error: ${errText(e)}`)));
+      }
+      if (n) log(`resumed: ${n} job(s)`);
+      return n;
+    },
     screen(body) {
       const p = parse(body);
       if (typeof p === 'string') return p;

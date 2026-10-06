@@ -226,9 +226,7 @@ fn read_lease(rec: &AccountInfo, buffer: &Pubkey) -> Result<(Lease, u8)> {
     let lease = Lease::from_bytes(&d).map_err(|_| error!(VerifierError::BadAccount))?;
     let bump = d[LEASE_BUMP];
     drop(d);
-    let addr = Pubkey::create_program_address(&[LEASE_SEED, buffer.as_ref(), &[bump]], &crate::ID)
-        .map_err(|_| error!(VerifierError::BadAccount))?;
-    require_keys_eq!(addr, *rec.key, VerifierError::BadAccount);
+    require!(is_pda(rec.key, &[LEASE_SEED, buffer.as_ref(), &[bump]]), VerifierError::BadAccount);
     require!(lease.buffer == key_bytes(buffer), VerifierError::WrongBuffer);
     Ok((lease, bump))
 }
@@ -255,15 +253,33 @@ impl Kind {
     }
 }
 
-fn receipt_address(kind: Kind, buffer: &Pubkey, f: u8, bump: u8) -> Result<Pubkey> {
-    let r = match kind {
-        Kind::PerFlow => Pubkey::create_program_address(&[RECEIPT_SEED, buffer.as_ref(), &[f], &[bump]], &crate::ID),
-        Kind::Leased(n) => Pubkey::create_program_address(
-            &[LEASED_RECEIPT_SEED, buffer.as_ref(), &n.to_le_bytes(), &[f], &[bump]],
-            &crate::ID,
-        ),
-    };
-    r.map_err(|_| error!(VerifierError::Receipt))
+/// WP10c repair (CU): true when `key` is the address `create_program_address(seeds, crate::ID)` returns, the
+/// seeds ending with the stored bump. One `sol_sha256` over the same bytes Solana hashes for a PDA (the seeds, the
+/// program id, "ProgramDerivedAddress") instead of `create_program_address` (1,500 CU each, two per
+/// verify_fragment). The curve test that `create_program_address` adds is not needed here: every caller has already
+/// checked that the account is owned by this program, and an account at a hash output that happened to be on the
+/// curve could only have been created by the holder of its private key, which nobody can derive from a hash output;
+/// this program itself only ever creates PDAs at bumps from find_program_address (off the curve).
+fn is_pda(key: &Pubkey, seeds: &[&[u8]]) -> bool {
+    // our seed lists have at most 5 entries (the leased receipt); Solana refuses a seed over 32 bytes
+    const MAX_SEEDS: usize = 5;
+    if seeds.len() > MAX_SEEDS || seeds.iter().any(|s| s.len() > 32) {
+        return false;
+    }
+    let mut parts: [&[u8]; MAX_SEEDS + 2] = [&[]; MAX_SEEDS + 2];
+    parts[..seeds.len()].copy_from_slice(seeds);
+    let id = crate::ID;
+    parts[seeds.len()] = id.as_ref();
+    parts[seeds.len() + 1] = PDA_MARKER;
+    solana_sha256_hasher::hashv(&parts[..seeds.len() + 2]).to_bytes() == key.to_bytes()
+}
+const PDA_MARKER: &[u8] = b"ProgramDerivedAddress";
+
+fn receipt_matches(kind: Kind, key: &Pubkey, buffer: &Pubkey, f: u8, bump: u8) -> bool {
+    match kind {
+        Kind::PerFlow => is_pda(key, &[RECEIPT_SEED, buffer.as_ref(), &[f], &[bump]]),
+        Kind::Leased(n) => is_pda(key, &[LEASED_RECEIPT_SEED, buffer.as_ref(), &n.to_le_bytes(), &[f], &[bump]]),
+    }
 }
 
 fn find_receipt(kind: Kind, buffer: &Pubkey, f: u8) -> (Pubkey, u8) {
@@ -290,7 +306,7 @@ fn read_receipt(acc: &AccountInfo, kind: Kind, buffer: &Pubkey, f: u8) -> Result
     let mut ts = [0u8; 32];
     ts.copy_from_slice(&d[RCPT_TRANSCRIPT_STATE..RCPT_TRANSCRIPT_STATE + 32]);
     drop(d);
-    require_keys_eq!(receipt_address(kind, buffer, f, bump)?, *acc.key, VerifierError::Receipt);
+    require!(receipt_matches(kind, acc.key, buffer, f, bump), VerifierError::Receipt);
     Ok((state, ts))
 }
 
@@ -452,6 +468,24 @@ pub mod p01_stark_verifier_v2 {
         write_lease(&rec, &Lease::new(key_bytes(buffer.key)), bump)
     }
 
+    /// WP10c: an operator buffer (protocol-owned, leased by its authority alone,
+    /// reused flow after flow) and its lease record; the signer is the operator.
+    pub fn init_operator_buffer<'info>(ctx: Context<'_, '_, 'info, 'info, InitPoolBuffer<'info>>) -> Result<()> {
+        let buffer = ctx.accounts.buffer.to_account_info();
+        init_header(&buffer, BufferHeader::operator(key_bytes(ctx.accounts.authority.key)))?;
+        let rec = ctx.accounts.lease_record.to_account_info();
+        let (addr, bump) = Pubkey::find_program_address(&[LEASE_SEED, buffer.key.as_ref()], &crate::ID);
+        require_keys_eq!(addr, *rec.key, VerifierError::BadAccount);
+        create_pda(
+            &ctx.accounts.authority.to_account_info(),
+            &rec,
+            &ctx.accounts.system_program.to_account_info(),
+            LEASE_ACCOUNT_BYTES,
+            &[LEASE_SEED, buffer.key.as_ref(), &[bump]],
+        )?;
+        write_lease(&rec, &Lease::new(key_bytes(buffer.key)), bump)
+    }
+
     /// lease(buffer) (rule 1 and 3): fresh nonce, bond held by the lease
     /// record, bitmap emptied, the 8 receipts of the new nonce created (rent
     /// from the lessee). rem: those receipts.
@@ -493,7 +527,8 @@ pub mod p01_stark_verifier_v2 {
         let mut header = read_buffer(&buffer)?;
         let c = chunk as usize;
         require!(c < NUM_CHUNKS && data.len() == chunk_len::<S>(c), VerifierError::ChunkIndex);
-        let lease = if header.is_protocol_owned() {
+        // WP10c: an operator buffer's writer is its authority (no lease record: a chunk transaction has no room)
+        let lease = if header.is_protocol_owned() && !header.is_operator() {
             let rec = ctx.remaining_accounts.first().ok_or(VerifierError::NotLeased)?;
             Some(read_lease(rec, buffer.key)?.0)
         } else {
@@ -694,7 +729,7 @@ pub mod p01_stark_verifier_v2 {
         require!(header.is_protocol_owned(), VerifierError::WrongBuffer);
         let (mut l, bump) = read_lease(&rec, buffer.key)?;
         let now = Clock::get()?.slot;
-        let s = l.expire(now).map_err(lerr)?;
+        let s = l.expire_checked(&header, now).map_err(lerr)?;
         let kind = Kind::Leased(s.receipts_of_nonce);
         let rem = ctx.remaining_accounts;
         require!(rem.len() >= NUM_RECEIPTS, VerifierError::Receipt);
@@ -708,6 +743,47 @@ pub mod p01_stark_verifier_v2 {
             total = total.checked_add(close(acc, &pot)?).ok_or(VerifierError::Internal)?;
         }
         set_return_data(&total.to_le_bytes());
+        Ok(())
+    }
+
+    /// WP10c clean abort of an operator buffer's lease, by the operator, live
+    /// or past its expiry: the bond and the lease's receipts' rent go back to
+    /// the operator; the buffer is free for the next flow. rem: the 11
+    /// receipts of the lease's nonce.
+    pub fn release_lease<'info>(ctx: Context<'_, '_, 'info, 'info, ReleaseLease<'info>>) -> Result<()> {
+        let buffer = ctx.accounts.buffer.to_account_info();
+        let rec = ctx.accounts.lease_record.to_account_info();
+        let op = ctx.accounts.lessee.to_account_info();
+        let header = read_buffer(&buffer)?;
+        let (mut l, bump) = read_lease(&rec, buffer.key)?;
+        let s = l.release_operator(&header, &key_bytes(op.key)).map_err(lerr)?;
+        let kind = Kind::Leased(s.receipts_of_nonce);
+        let rem = ctx.remaining_accounts;
+        require!(rem.len() >= NUM_RECEIPTS, VerifierError::Receipt);
+        for (f, acc) in rem.iter().take(NUM_RECEIPTS).enumerate() {
+            read_receipt(acc, kind, buffer.key, f as u8)?;
+        }
+        write_lease(&rec, &l, bump)?;
+        move_lamports(&rec, &op, s.bond)?;
+        for acc in rem.iter().take(NUM_RECEIPTS) {
+            close(acc, &op)?;
+        }
+        Ok(())
+    }
+
+    /// WP10c: the operator closes its FREE operator buffer and its lease record;
+    /// all their rent goes back to it (capacity given back to the budget).
+    pub fn close_operator_buffer<'info>(ctx: Context<'_, '_, 'info, 'info, ReleaseLease<'info>>) -> Result<()> {
+        let buffer = ctx.accounts.buffer.to_account_info();
+        let rec = ctx.accounts.lease_record.to_account_info();
+        let op = ctx.accounts.lessee.to_account_info();
+        let header = read_buffer(&buffer)?;
+        require!(header.is_operator(), VerifierError::WrongBuffer);
+        require!(key_bytes(op.key) == header.authority, VerifierError::NotAuthority);
+        let (l, _) = read_lease(&rec, buffer.key)?;
+        require!(!l.leased, VerifierError::NotFree);
+        close(&rec, &op)?;
+        close(&buffer, &op)?;
         Ok(())
     }
 
@@ -950,6 +1026,16 @@ pub struct ExpireLease<'info> {
 }
 
 #[derive(Accounts)]
+pub struct ReleaseLease<'info> {
+    #[account(mut)]
+    pub lessee: Signer<'info>,
+    #[account(mut)]
+    pub buffer: UncheckedAccount<'info>,
+    #[account(mut)]
+    pub lease_record: UncheckedAccount<'info>,
+}
+
+#[derive(Accounts)]
 pub struct ClosePerFlow<'info> {
     #[account(mut)]
     pub authority: Signer<'info>,
@@ -963,4 +1049,49 @@ pub struct ClosePerFlow<'info> {
 pub struct Probe<'info> {
     /// CHECK: probe.
     pub buffer: UncheckedAccount<'info>,
+}
+
+#[cfg(test)]
+mod pda_tests {
+    use super::*;
+
+    /// is_pda accepts exactly the address create_program_address returns for the same seeds and bump, for both
+    /// receipt families and the lease record, and refuses another bump, another seed, another key and an over-long seed.
+    #[test]
+    fn is_pda_matches_create_program_address() {
+        for i in 0..64u8 {
+            let buffer = Pubkey::new_from_array([i.wrapping_mul(37).wrapping_add(1); 32]);
+            let n = 1_000u64 + i as u64;
+            let f = i % 11;
+            let lists: [Vec<Vec<u8>>; 3] = [
+                vec![LEASE_SEED.to_vec(), buffer.to_bytes().to_vec()],
+                vec![RECEIPT_SEED.to_vec(), buffer.to_bytes().to_vec(), vec![f]],
+                vec![LEASED_RECEIPT_SEED.to_vec(), buffer.to_bytes().to_vec(), n.to_le_bytes().to_vec(), vec![f]],
+            ];
+            for seeds in lists.iter() {
+                let refs: Vec<&[u8]> = seeds.iter().map(|s| s.as_slice()).collect();
+                let (key, bump) = Pubkey::find_program_address(&refs, &crate::ID);
+                let mut with = refs.clone();
+                let b = [bump];
+                with.push(&b);
+                assert_eq!(Pubkey::create_program_address(&with, &crate::ID).unwrap(), key);
+                assert!(is_pda(&key, &with), "the PDA is accepted");
+                // another bump: a different address (refused against this key)
+                let ob = [bump.wrapping_sub(1)];
+                let mut other = refs.clone();
+                other.push(&ob);
+                assert!(!is_pda(&key, &other), "another bump is refused");
+                // another seed value
+                let mut alt = seeds.clone();
+                alt[1][0] ^= 1;
+                let mut altr: Vec<&[u8]> = alt.iter().map(|s| s.as_slice()).collect();
+                altr.push(&b);
+                assert!(!is_pda(&key, &altr), "another buffer is refused");
+                // another key
+                assert!(!is_pda(&Pubkey::new_from_array([0xab; 32]), &with), "another key is refused");
+            }
+        }
+        let long = [0u8; 33];
+        assert!(!is_pda(&Pubkey::default(), &[&long]), "a seed over 32 bytes is refused");
+    }
 }
