@@ -21,7 +21,7 @@ import { encodeMigration, encodeSweep, migrationPda } from '../migrate';
 import { ROUTE_NOTICE_PLAIN } from '../transport/ohttp';
 import { buildAttempt, encodeStatement, planVjs, residualR4, writeHandoff, PlanError, pkLimbs, type Attempt, type BuilderContext, type Payee, type RootContext, type VjsPlan } from '../vjs';
 import { decodeSubmission, encodeSubmission, type Submission } from '../relayer/submission';
-import { MAX_AUTO_RETRIES, mintedValue, V1_POOL_DENOMINATIONS, type PoolParams } from '../constants';
+import { MAX_AUTO_RETRIES, mintedValue, OWN_EXIT_CAP_MAX_SECONDS, OWN_EXIT_CAP_MIN_SECONDS, V1_POOL_DENOMINATIONS, type PoolParams } from '../constants';
 import { noteFromEntry, scanEvents, type RecoverScan, type StaticScan } from './scan';
 import type { Balance, ClaimRefund, CreatedWallet, DepositSigner, PaymentPlan, PayTo, PreparedPayment, SendResult, StyxEvent, StyxListener, StyxWalletDeps } from './types';
 import { claimNoteFromLink, decodeClaimLink, encodeClaimLink, newLinkKey, refundNote, type ClaimLink } from '../claim';
@@ -103,6 +103,20 @@ export function createStyxWallet(deps: StyxWalletDeps) {
   const landings = new Map<string, (slot: bigint) => void>();
   /** the wallet the app connected (walletConnected): a payout to it is the user's own withdrawal (point 82) */
   let connected: string | null = null;
+  /**
+   * Point 84: the own withdrawals the user clicked, by destination: the moment of the click and the time limit drawn for
+   * it. Local and in memory only; set by withdraw and exitDiluted (never by a caller's value), gone when it ends.
+   */
+  const clicks = new Map<string, { at: number; cap: number }>();
+  function click(address: string): { at: number; cap: number } {
+    const had = clicks.get(address);
+    if (had) return had;
+    const b = randomBytes(rng, 4);
+    const u = (((b[0] << 24) >>> 0) + (b[1] << 16) + (b[2] << 8) + b[3]) / 4_294_967_296;
+    const c = { at: now(), cap: OWN_EXIT_CAP_MIN_SECONDS + Math.floor(u * (OWN_EXIT_CAP_MAX_SECONDS - OWN_EXIT_CAP_MIN_SECONDS + 1)) };
+    clicks.set(address, c);
+    return c;
+  }
   let unsubscribeLogs: (() => void) | null = null;
 
   const need = <T>(x: T | null, what: string): T => { if (x === null) throw new Error(`${what}: unlock the wallet first`); return x; };
@@ -279,7 +293,14 @@ export function createStyxWallet(deps: StyxWalletDeps) {
     const v = guardSend({ kind, amount, landingTime, discreetEarliestLanding, g, params: p, recipient, own: ownRecord(), pool: poolData(), ownWithdrawal: own, releaseKey });
     const young = spends.some((n) => (n.landedAt ?? 0) > now() - YOUNG_SECONDS);
     const seen = young && !v.youngNote ? { ...v, youngNote: true } : v;
-    const out: GuardVerdict = own || seen.verdict === 'send' ? seen : { ...seen, verdict: 'send', notice: true, waitSeconds: 0 };
+    let out: GuardVerdict = own || seen.verdict === 'send' ? seen : { ...seen, verdict: 'send', notice: true, waitSeconds: 0 };
+    // Point 84 (founder 2026-10-07): the user's own withdrawal waits for the guard at most until the time limit drawn at
+    // its click (withdraw, exitDiluted); before the click, a hold says it would wait at most the longest limit
+    if (own && seen.verdict === 'hold') {
+      const c = clicks.get(recipient!);
+      if (c && now() >= c.at + c.cap) out = { ...seen, verdict: 'send', capped: true, waitSeconds: 0 };
+      else out = { ...seen, waitSeconds: Math.min(seen.waitSeconds ?? Number.POSITIVE_INFINITY, c ? c.at + c.cap - now() : OWN_EXIT_CAP_MAX_SECONDS) };
+    }
     // WP10d point 55: the decision goes to the local listeners only (the flow record); nothing is sent anywhere
     emit({
       kind: 'guardDecision', planId, phase, payment: kind, verdict: out.verdict, crowd: out.crowd, threshold: out.threshold, waitSeconds: out.waitSeconds,
@@ -820,12 +841,47 @@ export function createStyxWallet(deps: StyxWalletDeps) {
     },
     residualR4,
     /**
+     * Point 84 (founder 2026-10-07): the user's own withdrawal of `amountLamports` to `address`, from the click. While the
+     * guard holds it (the deposit crowd, or the exit crowd after a received payment) nothing is proved or handed over:
+     * it waits, re-checked after each sync, and leaves at the latest at the time limit drawn at the click
+     * (OWN_EXIT_CAP_MIN_SECONDS to OWN_EXIT_CAP_MAX_SECONDS, the CSPRNG; no caller sets it). Then it is proved and sent
+     * like any payment, the plain warnings confirmed by the caller as for prepare. A payout to someone else's address is
+     * a send and leaves at once (point 82). `signal` cancels it while it waits.
+     */
+    async withdraw(o: { address: string; amountLamports: bigint; confirmSelfLink?: boolean; confirmExactExit?: boolean; signal?: AbortSignal; onHold?: (h: { leavesBy: number; guard: GuardVerdict }) => void; pollMs?: number; waitLandingMs?: number }): Promise<SendResult> {
+      need(params, 'params');
+      const c = click(o.address);
+      const stop = () => { if (o.signal?.aborted) throw new PlanError('cancelled', 'this withdrawal was cancelled'); };
+      try {
+        for (;;) {
+          stop();
+          const plan = this.planPayment({ to: { kind: 'address', address: o.address }, amountLamports: o.amountLamports });
+          if (plan.route.route !== 'v2') throw new PlanError(plan.route.reason ?? 'plan', 'this withdrawal cannot be paid from the private balance as it stands');
+          if (plan.guard.verdict !== 'hold') {
+            const pp = await this.prepare(plan, { confirmSelfLink: o.confirmSelfLink, confirmExactExit: o.confirmExactExit });
+            if (o.signal?.aborted) { pp.cancel(); stop(); }
+            return await this.send(pp, { mode: plan.guard.verdict === 'discreet' ? 'discreet' : 'immediate', waitLandingMs: o.waitLandingMs });
+          }
+          emit({ kind: 'guardHold', planId: plan.id, crowd: plan.guard.crowd, threshold: plan.guard.threshold, waitSeconds: plan.guard.waitSeconds, reasons: plan.guard.reasons.map((r) => r.detail) });
+          o.onHold?.({ leavesBy: c.at + c.cap, guard: plan.guard });
+          const ms = Math.min(o.pollMs ?? 20_000, Math.max(0, c.at + c.cap - now()) * 1000);
+          await new Promise<void>((r) => { const t = setTimeout(r, ms); o.signal?.addEventListener('abort', () => { clearTimeout(t); r(); }, { once: true }); });
+          stop();
+          try { await sync(); } catch { /* the state already synced */ }
+        }
+      } finally {
+        clicks.delete(o.address);
+      }
+    },
+    /**
      * WP10d point 58: withdraw `amountLamports` to `address` as standard-size exits (linkChecks.dilutedExit), each one
      * a discreet send (a random landing inside its window, shared with every other discreet exit), one after the other;
      * the rest stays private. Each part goes through the guard and the self-link confirmation like any exit. No
-     * trusted party: the relayer only releases each part at the random slot the wallet's statement allows.
+     * trusted party: the relayer only releases each part at the random slot the wallet's statement allows. Point 84: a
+     * part the guard holds waits at most its time limit (OWN_EXIT_CAP_MIN_SECONDS to OWN_EXIT_CAP_MAX_SECONDS) from the
+     * moment it is due; the start of the first part within EXIT_SPREAD_SECONDS is kept (WP10e point 65).
      */
-    async exitDiluted(o: { address: string; amountLamports: bigint; confirmSelfLink?: boolean; onSchedule?: (startsAt: number[]) => void; readyWaitMs?: number; holdWaitMs?: number; pollMs?: number; waitLandingMs?: number; discreetWaitMs?: number; discreetPollMs?: number; queueWaitMs?: number; onPiece?: (k: number, r: SendResult) => void }): Promise<{ pieces: bigint[]; kept: bigint; results: SendResult[] }> {
+    async exitDiluted(o: { address: string; amountLamports: bigint; confirmSelfLink?: boolean; onSchedule?: (startsAt: number[]) => void; readyWaitMs?: number; pollMs?: number; waitLandingMs?: number; discreetWaitMs?: number; discreetPollMs?: number; queueWaitMs?: number; onPiece?: (k: number, r: SendResult) => void }): Promise<{ pieces: bigint[]; kept: bigint; results: SendResult[] }> {
       need(params, 'params');
       const d = dilutionFor(o.address, o.amountLamports);
       dilutions.delete(`${o.address}:${o.amountLamports}`);
@@ -843,27 +899,31 @@ export function createStyxWallet(deps: StyxWalletDeps) {
       for (let k = 0; k < d.pieces.length; k++) {
         while (now() < startsAt[k]) await new Promise((r) => setTimeout(r, Math.min(60_000, (startsAt[k] - now()) * 1000)));
         const until = Date.now() + (o.readyWaitMs ?? 900_000);
-        // WP10f item 3: a part the guard holds (the exit crowd after a received payment, or any crowd check) is waited
-        // out here, re-checked after each sync, never sent while held; past holdWaitMs the user is asked
-        const holdUntil = Date.now() + (o.holdWaitMs ?? 48 * 3_600_000);
-        let plan: PaymentPlan | null = null;
-        for (;;) {
-          try { plan = this.planPayment({ to: { kind: 'address', address: o.address }, amountLamports: d.pieces[k] }); } catch (e) { if (!(e instanceof PlanError) || e.code !== 'insufficient') throw e; plan = null; }
-          if (plan && plan.route.route === 'v2' && plan.guard.verdict !== 'hold') break;
-          if (plan && plan.route.route === 'v2') {
-            emit({ kind: 'guardHold', planId: plan.id, crowd: plan.guard.crowd, threshold: plan.guard.threshold, waitSeconds: plan.guard.waitSeconds, reasons: plan.guard.reasons.map((r) => r.detail) });
-            if (Date.now() > holdUntil) throw new GuardHoldError(plan.guard);
-          } else if (Date.now() > until) throw new PlanError('not-ready', `part ${k + 1} of ${d.pieces.length}: the change of the previous part is not ready yet; try again in a few minutes`);
-          await new Promise((r) => setTimeout(r, o.pollMs ?? 20_000));
-          try { await sync(); } catch { /* the state already synced */ }
+        // WP10f item 3 and point 84: a part the guard holds (the exit crowd after a received payment, or any crowd
+        // check) is waited out here, re-checked after each sync, never sent while held, and leaves at the latest at the
+        // time limit drawn when the part is due (click; no caller sets it)
+        const c = click(o.address);
+        try {
+          let plan: PaymentPlan | null = null;
+          for (;;) {
+            try { plan = this.planPayment({ to: { kind: 'address', address: o.address }, amountLamports: d.pieces[k] }); } catch (e) { if (!(e instanceof PlanError) || e.code !== 'insufficient') throw e; plan = null; }
+            if (plan && plan.route.route === 'v2' && plan.guard.verdict !== 'hold') break;
+            if (plan && plan.route.route === 'v2') emit({ kind: 'guardHold', planId: plan.id, crowd: plan.guard.crowd, threshold: plan.guard.threshold, waitSeconds: plan.guard.waitSeconds, reasons: plan.guard.reasons.map((r) => r.detail) });
+            else if (Date.now() > until) throw new PlanError('not-ready', `part ${k + 1} of ${d.pieces.length}: the change of the previous part is not ready yet; try again in a few minutes`);
+            const left = c.at + c.cap - now();
+            await new Promise((r) => setTimeout(r, plan && left > 0 ? Math.min(o.pollMs ?? 20_000, left * 1000) : o.pollMs ?? 20_000));
+            try { await sync(); } catch { /* the state already synced */ }
+          }
+          // the wallet's own shifted part: its amount was drawn to match no received payment (WP10e item 4), so the
+          // exact-exit warning, which is about the amount the user typed, does not apply to it
+          if (plan.exactExit === 'equals-received') throw new PlanError('exact-exit', 'this part would complete a received payment at that wallet: the withdrawal stopped');
+          const pp = await this.prepare(plan, { confirmSelfLink: o.confirmSelfLink, confirmExactExit: true });
+          const r = await this.send(pp, { mode: 'discreet', waitLandingMs: o.waitLandingMs, discreetWaitMs: o.discreetWaitMs, discreetPollMs: o.discreetPollMs, queueWaitMs: o.queueWaitMs });
+          results.push(r);
+          o.onPiece?.(k, r);
+        } finally {
+          clicks.delete(o.address);
         }
-        // the wallet's own shifted part: its amount was drawn to match no received payment (WP10e item 4), so the
-        // exact-exit warning, which is about the amount the user typed, does not apply to it
-        if (plan.exactExit === 'equals-received') throw new PlanError('exact-exit', 'this part would complete a received payment at that wallet: the withdrawal stopped');
-        const pp = await this.prepare(plan, { confirmSelfLink: o.confirmSelfLink, confirmExactExit: true });
-        const r = await this.send(pp, { mode: 'discreet', waitLandingMs: o.waitLandingMs, discreetWaitMs: o.discreetWaitMs, discreetPollMs: o.discreetPollMs, queueWaitMs: o.queueWaitMs });
-        results.push(r);
-        o.onPiece?.(k, r);
         try { await sync(); } catch { /* the state already synced */ }
       }
       return { pieces: d.pieces, kept: d.kept, results };

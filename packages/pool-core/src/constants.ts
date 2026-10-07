@@ -60,6 +60,14 @@ export const GUARD_WINDOW_SECONDS = 7 * 24 * 3600;
  */
 export const EXIT_CROWD_MIN = 1;
 export const EXIT_CROWD_SPREAD = 39;
+/**
+ * Point 84 (founder 2026-10-07): the user's own withdrawal waits for the guard at most about 10 minutes. It leaves at
+ * the latest at a time limit after the click, drawn per withdrawal uniformly in [OWN_EXIT_CAP_MIN_SECONDS,
+ * OWN_EXIT_CAP_MAX_SECONDS] (the CSPRNG), so that the limit is not a fixed tell. Constants of the core (point 64): no
+ * caller sets them.
+ */
+export const OWN_EXIT_CAP_MIN_SECONDS = 8 * 60;
+export const OWN_EXIT_CAP_MAX_SECONDS = 12 * 60;
 
 /** Backups (SD 9 backups items 3 and 4). */
 export const BACKUP_WARN_LAMPORTS = 100_000_000n;
