@@ -502,3 +502,96 @@ describe('/app v2: Send and Subscriptions match Receive (founder 2026-10-04)', (
     expect(screen.getByTestId('older-subs').getAttribute('data-compact')).toBe('true');
   });
 });
+
+describe('/app v2: a private balance not set up or locked on this device (hotfix 2026-10-07)', () => {
+  const u = en.v2.setup;
+  // The live adapter (lib/v2/live/adapter.ts): balance() throws until the vault is open, and the core refuses a
+  // request before it (need(vault, 'request'), a plain Error with no code); 'ready' once the backup is written.
+  function gated(state: 'none' | 'locked') {
+    let st: 'none' | 'locked' | 'ready' = state;
+    const base = fakeWallet({ ready: 2n * SOL });
+    const wallet = {
+      ...base,
+      balance: vi.fn(() => {
+        if (st !== 'ready') throw new Error('locked');
+        return base.balance();
+      }),
+      createRequest: vi.fn(async () => {
+        if (st !== 'ready') throw new Error('request: unlock the wallet first');
+        return { id: 'r', text: 'REQ-TEXT' };
+      }),
+    } as unknown as StyxWalletView & { createRequest: ReturnType<typeof vi.fn> };
+    const setup = {
+      state: () => st,
+      media: () => [{ id: 'file', kind: 'local' as const, label: 'A file on this computer' }],
+      create: vi.fn(async () => ({ words: Array.from({ length: 24 }, (_, i) => `word${i + 1}`) })),
+      writeBackup: vi.fn(async () => {
+        st = 'ready';
+      }),
+      unlock: vi.fn(async () => {
+        st = 'ready';
+      }),
+    };
+    return { wallet, setup };
+  }
+
+  it('not set up: the balance card says so in plain words with a button to set it up, not "not connected"', async () => {
+    const { wallet, setup } = gated('none');
+    renderApp({ wallet, depositSigner: null, setup });
+    const card = screen.getByTestId('v2-balance');
+    expect(card.textContent).toContain(a.balanceNone);
+    expect(card.textContent).not.toContain(a.balanceOff);
+    fireEvent.click(within(card).getByRole('button', { name: a.balanceSetup }));
+    const dialog = await screen.findByRole('dialog');
+    expect(dialog.textContent).toContain(u.wordsBody);
+    fireEvent.click(screen.getByLabelText(u.lossAck));
+    fireEvent.click(screen.getByRole('button', { name: u.create }));
+    await screen.findByText('word1');
+    fireEvent.click(screen.getByLabelText(u.wordsAck));
+    fireEvent.click(screen.getByRole('button', { name: u.finish }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    expect(screen.getByTestId('v2-balance').textContent).toContain('2 SOL');
+    expect(screen.getByTestId('v2-balance').textContent).not.toContain(a.balanceNone);
+  });
+
+  it('locked: the balance card says it is locked, with an Unlock button that opens the unlock dialog', async () => {
+    const { wallet, setup } = gated('locked');
+    renderApp({ wallet, depositSigner: null, setup });
+    const card = screen.getByTestId('v2-balance');
+    expect(card.textContent).toContain(a.balanceLocked);
+    expect(card.textContent).not.toContain(a.balanceOff);
+    fireEvent.click(within(card).getByRole('button', { name: a.balanceUnlock }));
+    const dialog = await screen.findByRole('dialog');
+    expect(dialog.textContent).toContain(u.unlockTitle);
+    fireEvent.click(within(dialog).getByRole('button', { name: u.unlock }));
+    await waitFor(() => expect(screen.getByTestId('v2-balance').textContent).toContain('2 SOL'));
+  });
+
+  it('Receive, "Create the request" with 10 SOL on a fresh device: the setup dialog, then the request, never the generic error', async () => {
+    const { wallet, setup } = gated('none');
+    renderApp({ wallet, depositSigner: null, setup });
+    fireEvent.click(screen.getByRole('button', { name: a.tabReceive }));
+    fireEvent.change(screen.getByLabelText(en.v2.request.amountLabel), { target: { value: '10' } });
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: en.v2.request.button })));
+    await screen.findByRole('dialog');
+    expect(wallet.createRequest).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByLabelText(u.lossAck));
+    fireEvent.click(screen.getByRole('button', { name: u.create }));
+    await screen.findByText('word1');
+    fireEvent.click(screen.getByLabelText(u.wordsAck));
+    fireEvent.click(screen.getByRole('button', { name: u.finish }));
+    expect(await screen.findByText('REQ-TEXT')).toBeInTheDocument();
+    expect(wallet.createRequest).toHaveBeenCalledWith({ amountLamports: 10n * SOL });
+    expect(document.body.textContent).not.toContain(en.v2.errors.requestGeneric);
+  });
+
+  it('the new lines exist in EN and FR, in plain words, with no dashes', () => {
+    for (const dict of [en, fr]) {
+      for (const k of ['balanceNone', 'balanceLocked', 'balanceSetup', 'balanceUnlock'] as const) {
+        expect(dict.v2.app[k], k).toBeTruthy();
+        expect(dict.v2.app[k], k).not.toMatch(/[\u2013\u2014]/);
+      }
+    }
+    expect(fr.v2.app.balanceNone).not.toBe(en.v2.app.balanceNone);
+  });
+});

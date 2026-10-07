@@ -6,22 +6,26 @@ import { useT } from "@/i18n";
 import { errorKey } from "@/lib/pay-v2/errors";
 import { usePayV2 } from "@/lib/pay-v2/wire";
 import { checkFreeAmount, formatSol } from "@/lib/pay-v2/amount";
-import { AmountField, PRIMARY } from "./parts";
+import { AmountField, PRIMARY, setupState } from "./parts";
+import SetupDialog from "./SetupDialog";
 
 /**
  * Ask for a payment with the v2 switch on: an optional free amount up to 10 SOL (empty = the payer chooses), then the
  * core's createRequest, whose secrets are backed up before the text is returned (wp9core-api). The text is shown for
  * the user to pass on, with a Copy button and its QR code; it carries no address of the receiver's public wallet.
+ * Like a send and a claim, a device with no private balance open yet gets the create or unlock dialog first (point 8;
+ * the core refuses a request before it), and the request is made once the balance is open (hotfix 2026-10-07).
  * `inlineNotice` off: the page around it says once that the private balance is not connected (/app Receive).
  */
 export default function RequestBlock({ inlineNotice = true }: { inlineNotice?: boolean }) {
   const t = useT();
-  const { wallet } = usePayV2();
+  const { wallet, setup } = usePayV2();
   const [amountText, setAmountText] = useState("");
   const [text, setText] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
+  const [setupOpen, setSetupOpen] = useState(false);
 
   const min = useMemo(() => {
     try {
@@ -36,6 +40,7 @@ export default function RequestBlock({ inlineNotice = true }: { inlineNotice?: b
 
   async function ask() {
     if (!wallet || !canAsk) return;
+    if (setup && setupState(setup) !== "ready") return setSetupOpen(true);
     setBusy(true);
     setError(null);
     setCopied(false);
@@ -47,6 +52,12 @@ export default function RequestBlock({ inlineNotice = true }: { inlineNotice?: b
     } finally {
       setBusy(false);
     }
+  }
+
+  // The dialog closes once the balance is open (the request goes on) or on "Not now" (nothing is asked).
+  function closeSetup() {
+    setSetupOpen(false);
+    if (setupState(setup) === "ready") void ask();
   }
 
   return (
@@ -84,6 +95,7 @@ export default function RequestBlock({ inlineNotice = true }: { inlineNotice?: b
         </div>
       )}
       {error && <p className="text-sm text-p01-red">{error}</p>}
+      {setupOpen && setup && <SetupDialog setup={setup} onClose={closeSetup} />}
     </div>
   );
 }
