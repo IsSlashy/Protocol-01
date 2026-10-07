@@ -680,7 +680,7 @@ const V2_PROGRAMS = [
 ];
 /** Each figure is set in the pool's config or measured on devnet; its note says which, and when. */
 const V2_FIGURES = ["deposit", "depositFee", "payFee", "cap", "fresh", "speed"] as const;
-const V2_TODAY = [1, 2, 3, 4, 5, 6, 7] as const;
+const V2_TODAY = [1, 2, 3, 4, 5, 6, 7, 8] as const;
 const V2_BUILT = [1, 2, 3, 4, 5] as const;
 const V2_LIMITS = [1, 2, 3, 4, 5] as const;
 
