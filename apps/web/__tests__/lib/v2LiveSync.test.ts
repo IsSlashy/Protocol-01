@@ -185,3 +185,33 @@ describe('the backup file says what it is (founder 2026-10-07)', () => {
     vi.unstubAllGlobals();
   });
 });
+
+describe('plug and play in the adapter (founder 2026-10-07 point 78)', () => {
+  it('ready from the start with no setup step; sync, progress and events are those of the private balance', async () => {
+    const f = fakeCore();
+    const listeners = new Set<(e: { kind: string }) => void>();
+    const pb = {
+      wallet: f.core,
+      created: true,
+      sync: vi.fn(async () => {}),
+      syncState: () => ({ phase: 'syncing', done: 3, total: 10, startedAt: 1, everSynced: false, error: null }),
+      on: (l: (e: { kind: string }) => void) => (listeners.add(l), () => listeners.delete(l)),
+    };
+    const live = await liveWallet({ core: f.core as never, chainParams: null, medium: fakeMedium(), store: rawStore(), plug: pb as never });
+    expect(live.setup.state()).toBe('ready');
+    expect(live.ready()).toBe(true);
+    expect(live.view().syncState!()).toMatchObject({ phase: 'syncing', done: 3, total: 10 });
+    const seen: string[] = [];
+    live.view().on((e) => seen.push(e.kind));
+    listeners.forEach((l) => l({ kind: 'syncProgress' }));
+    expect(seen).toContain('syncProgress');
+    await live.sync();
+    live.view().resync!();
+    expect(pb.sync).toHaveBeenCalledTimes(2);
+    expect(f.core.sync).not.toHaveBeenCalled();
+    await flush();
+    await flush();
+    expect(f.core.staticAddress).toHaveBeenCalledTimes(1);
+    expect(live.view().address!()).toBe('styx-static-address');
+  });
+});
