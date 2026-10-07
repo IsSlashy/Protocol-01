@@ -6,7 +6,7 @@ import fr from '@/i18n/fr';
 import AppV2 from '@/components/pay/v2/AppV2';
 import { SubscriptionsV2Context } from '@/components/pay/v2/SubscriptionsV2Pane';
 import { PayV2Context, type PayV2Value } from '@/lib/pay-v2/wire';
-import type { DepositSigner, GuardVerdict, PaymentPlan, StyxWalletView } from '@/lib/pay-v2/core';
+import type { DepositSigner, GuardVerdict, PaymentPlan, StyxWalletView, SyncView } from '@/lib/pay-v2/core';
 import { missingFor } from '@/lib/pay-v2/scheduled';
 import { planPaymentTopUp } from '../../../../../packages/pool-core/src/topup';
 
@@ -544,6 +544,8 @@ describe('/app v2: a private balance not set up or locked on this device (hotfix
     fireEvent.click(within(card).getByRole('button', { name: a.balanceSetup }));
     const dialog = await screen.findByRole('dialog');
     expect(dialog.textContent).toContain(u.wordsBody);
+    // the backup file is sealed: one line says it looks unreadable on purpose and restores only with the 24 words
+    expect(dialog.textContent).toContain(u.fileNote);
     fireEvent.click(screen.getByLabelText(u.lossAck));
     fireEvent.click(screen.getByRole('button', { name: u.create }));
     await screen.findByText('word1');
@@ -593,5 +595,84 @@ describe('/app v2: a private balance not set up or locked on this device (hotfix
       }
     }
     expect(fr.v2.app.balanceNone).not.toBe(en.v2.app.balanceNone);
+  });
+});
+
+describe('/app v2: the first sync runs in the background (hotfix 2026-10-07)', () => {
+  function syncing(view: Partial<SyncView>) {
+    const base = fakeWallet({ ready: 2n * SOL });
+    let st: SyncView = { phase: 'syncing', done: 0, total: null, startedAt: Date.now() - 12_000, everSynced: false, error: null, ...view };
+    const resync = vi.fn(() => {
+      st = { ...st, phase: 'syncing', error: null };
+      base.emit('syncState');
+    });
+    const wallet = Object.assign(base, { syncState: () => st, resync });
+    const set = (v: Partial<SyncView>) => act(() => {
+      st = { ...st, ...v };
+      base.emit('syncState');
+    });
+    return { wallet, resync, set };
+  }
+
+  it('before the first sync ends: one line with the progress and the time so far, not an amount', () => {
+    const { wallet } = syncing({ done: 300, total: 1200 });
+    renderApp({ wallet, depositSigner: null });
+    const card = screen.getByTestId('v2-balance');
+    expect(card.textContent).toContain(a.syncing.replace('{pct}', '25').replace('{elapsed}', '12 s'));
+    expect(card.textContent).not.toContain('SOL');
+  });
+
+  it('before the mirror says how far it goes: the line with the time so far only', () => {
+    const { wallet } = syncing({ total: null });
+    renderApp({ wallet, depositSigner: null });
+    expect(screen.getByTestId('v2-balance').textContent).toContain(a.syncingStart.replace('{elapsed}', '12 s'));
+  });
+
+  it('a failed first sync: the plain reason and Try again, which runs it again; never a spinner', () => {
+    const { wallet, resync, set } = syncing({ phase: 'failed', error: 'network' });
+    renderApp({ wallet, depositSigner: null });
+    const card = screen.getByTestId('v2-balance');
+    expect(card.textContent).toContain(a.syncFailedNetwork);
+    fireEvent.click(within(card).getByRole('button', { name: a.syncRetry }));
+    expect(resync).toHaveBeenCalledTimes(1);
+    expect(screen.getByTestId('v2-balance').textContent).toContain(a.syncingStart.replace('{elapsed}', '12 s'));
+    set({ phase: 'failed', error: 'check' });
+    expect(screen.getByTestId('v2-balance').textContent).toContain(a.syncFailedCheck);
+  });
+
+  it('once synced: the amount; a later failure adds the plain line and Try again under it', () => {
+    const { wallet, set } = syncing({ phase: 'synced', everSynced: true });
+    renderApp({ wallet, depositSigner: null });
+    expect(screen.getByTestId('v2-balance').textContent).toContain('2 SOL');
+    set({ phase: 'failed', error: 'network' });
+    const card = screen.getByTestId('v2-balance');
+    expect(card.textContent).toContain('2 SOL');
+    expect(card.textContent).toContain(a.syncFailedNetwork);
+    expect(within(card).getByRole('button', { name: a.syncRetry })).toBeInTheDocument();
+  });
+
+  it('Send waits for the first sync (an unsynced balance would read as empty): no plan, one plain line; it plans once synced', () => {
+    const { wallet, set } = syncing({ done: 10, total: 1200 });
+    renderApp({ wallet, depositSigner: signer });
+    fireEvent.change(screen.getByLabelText(en.v2.send.amountLabel), { target: { value: '0.5' } });
+    fireEvent.change(screen.getByLabelText(en.v2.send.toLabel), { target: { value: ADDRESS } });
+    expect(screen.getByText(en.v2.send.syncWait)).toBeInTheDocument();
+    expect(wallet.planPayment).not.toHaveBeenCalled();
+    expect(screen.queryByRole('button', { name: en.v2.schedule.button })).toBeNull();
+    set({ phase: 'synced', everSynced: true, done: 1200 });
+    expect(screen.queryByText(en.v2.send.syncWait)).toBeNull();
+    expect(wallet.planPayment).toHaveBeenCalled();
+  });
+
+  it('the new lines exist in EN and FR, one line each, with no dashes', () => {
+    for (const dict of [en, fr]) {
+      for (const s of [dict.v2.app.syncing, dict.v2.app.syncingStart, dict.v2.app.syncFailedNetwork, dict.v2.app.syncFailedCheck, dict.v2.app.syncRetry, dict.v2.send.syncWait, dict.v2.setup.fileNote]) {
+        expect(s).toBeTruthy();
+        expect(s).not.toMatch(new RegExp(`[${String.fromCharCode(0x2013, 0x2014, 10)}]`));
+        expect(s.length).toBeLessThanOrEqual(160);
+      }
+    }
+    expect(en.v2.setup.fileNote).toMatch(/encrypted on purpose/);
+    expect(en.v2.setup.fileNote).toMatch(/24 words/);
   });
 });

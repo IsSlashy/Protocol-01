@@ -19,7 +19,7 @@ import { PayV2Context, type PayV2Value } from "@/lib/pay-v2/wire";
 import type { DepositSigner } from "@/lib/pay-v2/core";
 import { chosenMedium } from "./backupMedia";
 import { idbStore } from "./idbStore";
-import { liveWallet, type LiveWallet } from "./adapter";
+import { liveWallet, meteredMirror, MIRROR_TIMEOUT_MS, timedFetch, type LiveWallet } from "./adapter";
 import { v1Bridge } from "./v1Bridge";
 import { routesFor, torBaseOnce } from "@/lib/net/torRoute";
 import { httpRelayer } from "@protocol-01/pool-core";
@@ -136,11 +136,13 @@ export default function PayV2Live(props: {
       const endpoints = parseRelayerEndpoints(routes.relayerEndpoints.join(","));
       // WP10c (point 47b): every relayer POST carries the anonymous proof of work, solved in a Web Worker
       const relayFetch = powFetch(browserFetch, workerPowSolver());
+      // the mirror read in time (a window that does not answer is tried again) and counted (the sync's progress)
+      const metered = meteredMirror(httpMirror(routes.mirrorBase, timedFetch(browserFetch, MIRROR_TIMEOUT_MS)));
       const core = createStyxWallet({
         w: loadV2WasmInline(),
         storage: store,
         media: [medium],
-        mirror: httpMirror(routes.mirrorBase, browserFetch),
+        mirror: metered.mirror,
         relayer: tor
           ? { ...httpRelayer(tor, relayFetch), route: { oblivious: true, notice: "Through Tor: our relayer and the RPC do not see your IP." } }
           : relayerRoute({ endpoints, ohttp: ohttpRouteFromEnv(endpoints[0] ?? origin) }, relayFetch),
@@ -155,7 +157,7 @@ export default function PayV2Live(props: {
         }),
         v1Prover: v1.prover,
       });
-      const lw = await liveWallet({ core, chainParams, medium, store });
+      const lw = await liveWallet({ core, chainParams, medium, store, meter: metered.meter });
       if (gone) return;
       core.connect(ownerKey);
       const off = core.on((e) => {
