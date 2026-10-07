@@ -6,7 +6,7 @@ import { useT } from "@/i18n";
 import { usePayV2 } from "@/lib/pay-v2/wire";
 import { errorKey } from "@/lib/pay-v2/errors";
 import { formatSol } from "@/lib/pay-v2/amount";
-import { slotsToSeconds } from "@/lib/pay-v2/claimLink";
+import { claimShareUrl, slotsToSeconds } from "@/lib/pay-v2/claimLink";
 import { formatWait } from "./parts";
 
 /**
@@ -73,7 +73,7 @@ export default function UnclaimedLinks({ slot }: { slot: bigint | null }) {
                   <button
                     type="button"
                     className="styx-tool-note underline underline-offset-2"
-                    onClick={() => void navigator.clipboard?.writeText(c.link!)}
+                    onClick={() => void navigator.clipboard?.writeText(claimShareUrl(c.link!, window.location.origin))}
                     data-testid="v2-takeback-copy"
                   >
                     {t("v2.takeBack.copy")}

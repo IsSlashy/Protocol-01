@@ -115,7 +115,8 @@ describe('the user\'s own Styx address', () => {
     renderApp({ wallet: wallet({ address: STATIC }), depositSigner: null });
     const copy = screen.getByRole('button', { name: en.v2.app.copyAddress });
     await act(async () => fireEvent.click(copy));
-    expect(writeText).toHaveBeenCalledWith(STATIC);
+    // its clickable link since 2026-10-07 (ShareLinks.test.tsx)
+    expect(writeText).toHaveBeenCalledWith(`http://localhost:3000/pay#address=${STATIC}`);
     expect(await screen.findByRole('button', { name: en.v2.app.copiedAddress })).toBeInTheDocument();
   });
 

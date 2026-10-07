@@ -27,6 +27,7 @@ import PoolPanel from "./PoolPanel";
 import SubscribePanel from "@/components/pay/SubscribePanel";
 import SubscriptionsPanel from "@/components/pay/SubscriptionsPanel";
 import AppV2 from "@/components/pay/v2/AppV2";
+import PayIntentNote from "@/components/pay/v2/PayIntentNote";
 import dynamic from "next/dynamic";
 // The real client core (wasm prover, vault, relayer, mirror) loads only with the v2 switch on, in the browser.
 const PayV2Live = dynamic(() => import("@/lib/v2/live/PayV2Live"), { ssr: false });
@@ -692,6 +693,9 @@ export default function PayApp() {
           <ChainCoinSelector assets={selectorAssets} selected={asset} onSelect={setAsset} />
         )}
       </div>
+
+      {/* Opened from a /pay link (founder 2026-10-07): what is being paid, above the connect and sign steps. */}
+      {isStyxV2() && step < 2 && <PayIntentNote />}
 
       {/* Gate 1 — connect */}
       {/* Two columns from 1024px, where this app widens: what pressing does on
