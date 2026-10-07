@@ -59,9 +59,10 @@ describe('/app with the v2 switch', () => {
   });
 
   it('ON: the words of the in-app IP line and the settings stay honest (they live in the app now)', () => {
-    expect(en.v2.send.routePlain).toMatch(/relayer sees your IP address/);
-    expect(en.v2.send.routePlain).toMatch(/Helius/);
-    expect(fr.v2.send.routePlain).toMatch(/Helius/);
+    expect(en.v2.send.routePlain).toMatch(/relayer sees your IP when it relays/);
+    // point 86: the reads and deposits go through our website; Helius sees only our servers
+    expect(en.v2.send.routePlain).toMatch(/Reads and deposits go through our website, which sees your IP and their content\. Helius sees only our servers/);
+    expect(fr.v2.send.routePlain).toMatch(/Lectures et dépôts passent par notre site, qui voit votre IP et leur contenu\. Helius ne voit que nos serveurs/);
     // WP10e point 64: no privacy setting; the 5-minute rule is the same for everyone and still not a measurement
     expect(en.v2.topup.doneBody).toMatch(/the same for everyone, not a measurement/);
     expect(fr.v2.topup.doneBody).toMatch(/la même pour tous, pas une mesure/);

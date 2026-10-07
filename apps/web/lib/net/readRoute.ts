@@ -1,0 +1,117 @@
+/**
+ * The app's chain reads with the v2 switch on (founder 2026-10-07 point 86: no user IP may reach Helius).
+ *
+ * The app's Connection points at our own site (/api/v2/read) and carries a fetch of its own: every JSON-RPC call
+ * (reads, the wallet-signed deposit, its confirmation) is sealed to the worker's gateway key and posted to the site's
+ * read relay (/api/v2/ohttp-read). The site sees the IP and a sealed body; the worker sees the read and only the
+ * site's address; Helius sees only the worker. When this build has no OHTTP key, or the site or the worker has no
+ * read route (an older worker), the calls go to the site's plain read proxy instead: the site then sees the IP and
+ * the read, Helius still only our servers, and kind() says 'site' so the route line says so. No WebSocket is opened:
+ * confirmations are polled (usePollingConfirmation) and landings come from a polled feed (pool-core poolChain).
+ */
+import { Connection } from "@solana/web3.js";
+// the subpaths, not the package index: this module also runs in the stealth worker (keep its bundle small)
+import { ohttpReader, plainReader, ReadRouteMissing, type JsonRpcReader } from "@protocol-01/pool-core/transport/ohttpRead";
+import type { FetchLike } from "@protocol-01/pool-core/transport";
+import type { OhttpRoute } from "@protocol-01/pool-core/transport/ohttp";
+// aliased: a plain function despite its name (it patches one Connection), not a React hook
+import { usePollingConfirmation as pollConfirmations } from "@/lib/privacy/worker/pollingConfirm";
+
+export type ReadKind = "ohttp" | "site";
+export const SITE_READ_PATH = "/api/v2/read";
+
+/** The RPC endpoint of the app: our site's read path with the v2 switch on (Tor keeps its .onion read path). */
+export function appRpc(o: { v2: boolean; torBase: string | null; origin: string; fallback: string }): { endpoint: string; routed: boolean } {
+  if (o.torBase) return { endpoint: `${o.torBase}${SITE_READ_PATH}`, routed: false };
+  if (!o.v2) return { endpoint: o.fallback, routed: false };
+  return { endpoint: `${o.origin}${SITE_READ_PATH}`, routed: true };
+}
+
+export interface ReadRoute {
+  /** the Connection's endpoint: our site's plain read proxy (a call that escaped the fetch below would still land here) */
+  endpoint: string;
+  /** never opened; on our site, so a stray subscription can only fail against it, never reach a third party */
+  wsEndpoint: string;
+  /** web3.js ConnectionConfig.fetch */
+  fetch: typeof fetch;
+  kind(): ReadKind;
+  onKind(cb: (k: ReadKind) => void): () => void;
+  /** a Connection on this route, its confirmations polled */
+  connection(): Connection;
+}
+
+function fetchLike(f: typeof fetch): FetchLike {
+  return async (url, init) => {
+    const r = await f(url, { method: init?.method, body: init?.body ? init.body.slice().buffer : undefined, headers: init?.headers, cache: "no-store" });
+    return { ok: r.ok, status: r.status, arrayBuffer: () => r.arrayBuffer(), json: () => r.json() };
+  };
+}
+
+export function createReadRoute(o: { origin: string; ohttp: OhttpRoute | null; fetchFn?: typeof fetch }): ReadRoute {
+  const base = o.fetchFn ?? ((input: RequestInfo | URL, init?: RequestInit) => globalThis.fetch(input, init));
+  const endpoint = `${o.origin}${SITE_READ_PATH}`;
+  const site = plainReader(endpoint, fetchLike(base));
+  let sealed: JsonRpcReader | null = null;
+  try {
+    sealed = o.ohttp ? ohttpReader(o.ohttp, fetchLike(base)) : null;
+  } catch {
+    sealed = null; // a key config that does not match its pin: no OHTTP read route in this build
+  }
+  let kind: ReadKind = sealed ? "ohttp" : "site";
+  const listeners = new Set<(k: ReadKind) => void>();
+  async function read(text: string) {
+    if (kind === "ohttp" && sealed) {
+      try {
+        return await sealed(text);
+      } catch (e) {
+        if (!(e instanceof ReadRouteMissing)) throw e;
+        // the site or the worker has no OHTTP read route: the plain proxy from now on, and the screens say so
+        if (kind === "ohttp") {
+          kind = "site";
+          for (const l of listeners) l(kind);
+        }
+      }
+    }
+    return site(text);
+  }
+  const routedFetch = (async (_input: RequestInfo | URL, init?: RequestInit) => {
+    const body = init?.body;
+    const text = typeof body === "string" ? body : body ? await new Response(body as BodyInit).text() : "";
+    const r = await read(text);
+    return new Response(r.body, { status: r.status, headers: { "content-type": "application/json" } });
+  }) as typeof fetch;
+  let conn: Connection | null = null;
+  const wsEndpoint = `${o.origin.replace(/^http/, "ws")}${SITE_READ_PATH}`;
+  return {
+    endpoint,
+    wsEndpoint,
+    fetch: routedFetch,
+    kind: () => kind,
+    onKind(cb) {
+      listeners.add(cb);
+      return () => listeners.delete(cb);
+    },
+    connection() {
+      conn ??= pollConfirmations(new Connection(endpoint, { commitment: "confirmed", fetch: routedFetch, wsEndpoint, disableRetryOnRateLimit: false }));
+      return conn;
+    },
+  };
+}
+
+/** The OHTTP route of the reads in this build (the gateway key of the submissions), or null. */
+export function ohttpReadRouteFromEnv(origin: string): OhttpRoute | null {
+  const keyHex = process.env.NEXT_PUBLIC_P01_V2_OHTTP_KEY_CONFIG;
+  const pin = process.env.NEXT_PUBLIC_P01_V2_OHTTP_KEY_PIN;
+  if (!keyHex || !pin || !/^([0-9a-fA-F]{2})+$/.test(keyHex.trim())) return null;
+  const relay = process.env.NEXT_PUBLIC_P01_V2_OHTTP_READ_RELAY_URL || "/api/v2/ohttp-read";
+  const keyConfig = Uint8Array.from(keyHex.trim().match(/../g) ?? [], (b) => parseInt(b, 16));
+  return { relayUrl: new URL(relay, origin).toString(), keyConfig, pin, authority: new URL(origin).host };
+}
+
+let page: ReadRoute | null = null;
+/** The one read route of this page (browser only): the Connection, the v2 core and the route line share it. */
+export function pageReadRoute(): ReadRoute | null {
+  if (typeof window === "undefined") return null;
+  page ??= createReadRoute({ origin: window.location.origin, ohttp: ohttpReadRouteFromEnv(window.location.origin) });
+  return page;
+}

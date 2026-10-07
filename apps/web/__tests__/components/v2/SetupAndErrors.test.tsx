@@ -68,7 +68,7 @@ function fakeWallet(opts: { prepareError?: unknown; sendError?: unknown; oblivio
     deposit: vi.fn(),
     on: () => () => {},
   };
-  if (opts.oblivious !== undefined) w.route = () => ({ oblivious: opts.oblivious! });
+  if (opts.oblivious !== undefined) w.route = () => ({ oblivious: opts.oblivious!, reads: opts.oblivious ? 'ohttp' : 'site' });
   return w;
 }
 
@@ -186,15 +186,28 @@ describe('the first-send dialog (point 8)', () => {
 });
 
 describe('the route line about the IP address (point 9)', () => {
-  it('private route on: the relayer does not see the IP, Helius still does for reads', async () => {
+  it('private route on (point 86): our website sees the IP, not what is sent or read; the relayer opens it without the IP; Helius sees only the relayer', async () => {
     renderSend({ wallet: fakeWallet({ oblivious: true }), depositSigner: null });
     startSend();
     expect(await screen.findByText(s.routePrivate)).toBeTruthy();
     expect(screen.queryByText(s.routePlain)).toBeNull();
-    expect(s.routePrivate).toMatch(/Helius/);
-    // launch (point 74): the OHTTP relay is our own website, so the line says that it sees the IP, not the payment
-    expect(s.routePrivate).toMatch(/website[^.]*sees your IP, not the payment/);
-    expect(fr.v2.send.routePrivate).toMatch(/site[^.]*voit votre IP, pas le paiement/);
+    // launch (point 74): the OHTTP relay is our own website, so the line says that it sees the IP, not the payment;
+    // point 86: the reads and the deposits take the same sealed route
+    expect(s.routePrivate).toMatch(/Payment, reads and deposits go sealed via our website: it sees your IP, not their content\. Our relayer opens them without your IP\./);
+    expect(s.routePrivate).toMatch(/Helius sees only our relayer/);
+    expect(fr.v2.send.routePrivate).toMatch(/Paiement, lectures et dépôts scellés via notre site : il voit votre IP, pas leur contenu\. Notre relayeur les ouvre sans votre IP\./);
+    expect(fr.v2.send.routePrivate).toMatch(/Helius ne voit que lui/);
+  });
+
+  it('point 86: no route line, in EN or FR, says that Helius sees the IP; none claims Tor outside Tor', () => {
+    for (const d of [en.v2.send, fr.v2.send]) {
+      for (const k of ['routePrivate', 'routePrivateSiteReads', 'routePlain', 'routeShortPrivate', 'routeShortPlain', 'routeTor'] as const) {
+        expect(d[k], k).toBeTruthy();
+        expect(d[k], k).not.toMatch(/Helius (still )?sees (your IP|it)|Helius la voit(?! pas)|Helius voit votre/);
+      }
+      for (const k of ['routePrivate', 'routePrivateSiteReads', 'routePlain', 'routeShortPrivate', 'routeShortPlain'] as const) expect(d[k], k).not.toMatch(/\bTor\b/);
+    }
+    for (const d of [en.v2.page, fr.v2.page]) expect(d.limit5Body).not.toMatch(/Helius[^.]*(still )?sees your IP address for reads|voit toujours votre adresse IP/);
   });
 
   it('no private route set (or unknown): the fallback line says the relayer sees the IP', async () => {
@@ -236,5 +249,6 @@ describe('core errors on screen', () => {
     for (const k of Object.keys(en.v2.setup)) expect((fr.v2.setup as Record<string, string>)[k]).toBeTruthy();
     expect(fr.v2.send.routePrivate).toMatch(/Helius/);
     expect(fr.v2.send.routePlain).toBeTruthy();
+    expect(fr.v2.send.routePrivateSiteReads).toBeTruthy();
   });
 });

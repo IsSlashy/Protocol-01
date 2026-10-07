@@ -140,7 +140,7 @@ describe('a shorter /app (founder 12:20, "beaucoup trop long")', () => {
   });
 
   it('Send says the route in one short line; the rest is folded under it', async () => {
-    const w = { ...wallet(), route: () => ({ oblivious: true }) } as unknown as StyxWalletView;
+    const w = { ...wallet(), route: () => ({ oblivious: true, reads: 'ohttp' }) } as unknown as StyxWalletView;
     withCore({ wallet: w, depositSigner: null }, <FreeAmountSend />);
     const route = screen.getByTestId('v2-route') as HTMLDetailsElement;
     expect(route.tagName).toBe('DETAILS');

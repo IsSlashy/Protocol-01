@@ -216,3 +216,17 @@ describe('pacedFetch read lane (proposal D)', () => {
     expect(started).toHaveLength(6);
   });
 });
+
+describe('pacedFetch over a given transport (founder point 86)', () => {
+  it('calls the fetch it was given, never the global one: the worker reads go through the read route of our site', async () => {
+    const global = vi.fn(async () => new Response('{"jsonrpc":"2.0","id":1,"result":1}', { status: 200 }));
+    vi.stubGlobal('fetch', global);
+    const routed = vi.fn(async () => new Response('{"jsonrpc":"2.0","id":1,"result":2}', { status: 200 }));
+    const paced = createPacedFetch(undefined, routed as unknown as typeof fetch);
+    const r = await paced('https://styx.test/api/v2/read', { method: 'POST', body: rpcBody('getSlot') });
+    expect(await r.json()).toEqual({ jsonrpc: '2.0', id: 1, result: 2 });
+    expect(routed).toHaveBeenCalledTimes(1);
+    expect(global).not.toHaveBeenCalled();
+    vi.unstubAllGlobals();
+  });
+});

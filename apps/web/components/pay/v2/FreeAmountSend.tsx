@@ -659,7 +659,8 @@ export default function FreeAmountSend({
           // a shorter page (founder 2026-10-07): one short line, the rest folded under it
           <details className="text-xs text-p01-text-dim" data-testid="v2-route">
             <summary className="cursor-pointer">{t(route?.oblivious ? "v2.send.routeShortPrivate" : "v2.send.routeShortPlain")}</summary>
-            <p className="mt-1">{t(route?.oblivious ? "v2.send.routePrivate" : "v2.send.routePlain")}</p>
+            {/* point 86: sealed reads only when the read route says so; otherwise the line of the site's plain proxy */}
+            <p className="mt-1">{t(!route?.oblivious ? "v2.send.routePlain" : route.reads === "ohttp" ? "v2.send.routePrivate" : "v2.send.routePrivateSiteReads")}</p>
           </details>
         ))}
       {error && <p className="text-sm text-p01-red">{error}</p>}

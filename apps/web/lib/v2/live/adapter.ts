@@ -82,6 +82,8 @@ export async function liveWallet(o: {
   stallMs?: number;
   /** plug and play: the private balance pool-core opened (its core is `core`); no setup step, its own sync */
   plug?: PrivateBalance;
+  /** point 86: where the chain reads and deposits go now (lib/net/readRoute.ts kind()); absent under Tor */
+  reads?: () => "ohttp" | "site";
 }): Promise<LiveWallet> {
   const { core, medium, store, plug } = o;
   let open = !!plug;
@@ -248,7 +250,7 @@ export async function liveWallet(o: {
           off();
         };
       },
-      route: () => ({ oblivious: core.route().oblivious, notice: core.route().notice }),
+      route: () => ({ oblivious: core.route().oblivious, notice: core.route().notice, ...(o.reads ? { reads: o.reads() } : {}) }),
       address: () => (open ? address ?? "" : ""),
       claim: (link: string) => core.claim(link) as Promise<SendResult>,
       exitDiluted: (x) => core.exitDiluted(x) as Promise<{ pieces: bigint[]; kept: bigint; results: SendResult[] }>,
