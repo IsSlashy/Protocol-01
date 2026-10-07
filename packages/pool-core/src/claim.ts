@@ -6,12 +6,14 @@
  * public, t_hi < t_exp, and an Ed25519 signature by pk_B over the statement
  * digest in the same pool transaction. The payer can take it back with the
  * refund branch (rb 1) from t_exp on. Anyone holding the link can compute the
- * claim note's nullifier and see when it is claimed or refunded (SD 4.5).
+ * claim note's nullifier and see when it is claimed or refunded (SD 4.5). Since WP10e pk_B is a one-time key the
+ * payer's wallet draws and the link carries (a bearer link, see below).
  */
 import { concat, toHex, u64le } from './felt';
 import { base64url, fromBase64url, type OwnNote } from './notes';
 import { buildAttempt, planVjs, type Attempt, type BuilderContext, type Payee, type RootContext } from './vjs';
 import { PROFILE_V48 } from './constants';
+import { ed25519 } from '@noble/curves/ed25519.js';
 
 export interface ClaimTerms { pkB: Uint8Array; tExp: bigint; amount: bigint; betaRef: Uint8Array; psi: Uint8Array; r: Uint8Array }
 
@@ -41,12 +43,30 @@ export function claimMessage(w: { vjs_digest(proof: Uint8Array, pub: Uint8Array,
 
 /* ---------------- the link (off chain) ---------------- */
 
-export interface ClaimLink { v: bigint; psi: Uint8Array; r: Uint8Array; oRef: Uint8Array; tExp: bigint; pkB: Uint8Array; cm: Uint8Array; rho: Uint8Array }
+/**
+ * WP10e point 63 (founder 2026-10-07): a claim link is a BEARER link. The payer's wallet draws a one-time Ed25519 key
+ * (`key`, 32 bytes from the CSPRNG); the claim note is owned by its public key (pkB), and the link carries the key
+ * itself. Whoever holds the link redeems it by signing with that key, so no key of the payee ever reaches the chain,
+ * and a link is like cash: it must be shared privately. The payer, who made the link, still sees the redemption moment
+ * (WP10d r65: it computes the claim note's nullifier from its own link and the public landing data); that is inherent.
+ * Format 2 carries the key; format 1 (bound to a payee's wallet key) is refused.
+ */
+export interface ClaimLink { v: bigint; psi: Uint8Array; r: Uint8Array; oRef: Uint8Array; tExp: bigint; pkB: Uint8Array; key?: Uint8Array; cm: Uint8Array; rho: Uint8Array }
 
 const LINK_BYTES = 1 + 8 + 64 + 64 + 32 + 8 + 32 + 32 + 32;
+const LINK_FORMAT = 2;
 
-export function encodeClaimLink(l: ClaimLink): string {
-  const b = concat(Uint8Array.of(1), u64le(l.v), l.psi, l.r, l.oRef, u64le(l.tExp), l.pkB, l.cm, l.rho);
+/** a fresh one-time link key and its public key (the note's PK) */
+export function newLinkKey(rand: (n: number) => Uint8Array): { key: Uint8Array; pkB: Uint8Array } {
+  const key = rand(32);
+  if (key.length !== 32) throw new Error('link key size');
+  return { key, pkB: ed25519.getPublicKey(key) };
+}
+
+export function encodeClaimLink(l: Omit<ClaimLink, 'pkB'> & { pkB?: Uint8Array }): string {
+  if (!l.key || l.key.length !== 32) throw new Error('a claim link carries its one-time key');
+  if (l.pkB && toHex(l.pkB) !== toHex(ed25519.getPublicKey(l.key))) throw new Error('claim link key');
+  const b = concat(Uint8Array.of(LINK_FORMAT), u64le(l.v), l.psi, l.r, l.oRef, u64le(l.tExp), l.key, l.cm, l.rho);
   if (b.length !== LINK_BYTES) throw new Error('claim link size');
   return `styx-claim:${base64url(b)}`;
 }
@@ -54,14 +74,17 @@ export function encodeClaimLink(l: ClaimLink): string {
 export function decodeClaimLink(text: string): ClaimLink {
   if (!text.startsWith('styx-claim:')) throw new Error('not a claim link');
   const b = fromBase64url(text.slice(11));
-  if (b.length !== LINK_BYTES || b[0] !== 1) throw new Error('claim link');
+  if (b.length !== LINK_BYTES) throw new Error('claim link');
+  if (b[0] === 1) throw new Error('an older link format, bound to a wallet key: ask the payer for a new link');
+  if (b[0] !== LINK_FORMAT) throw new Error('claim link');
   const dv = new DataView(b.buffer, b.byteOffset);
   let o = 1;
   const take = (n: number) => { const x = b.slice(o, o + n); o += n; return x; };
   const v = dv.getBigUint64(o, true); o += 8;
   const psi = take(64); const r = take(64); const oRef = take(32);
   const tExp = dv.getBigUint64(o, true); o += 8;
-  return { v, psi, r, oRef, tExp, pkB: take(32), cm: take(32), rho: take(32) };
+  const key = take(32);
+  return { v, psi, r, oRef, tExp, key, pkB: ed25519.getPublicKey(key), cm: take(32), rho: take(32) };
 }
 
 /** The claim note as the payee spends it, once its leaf position is known (from the landed VJS log, matched by cm). */

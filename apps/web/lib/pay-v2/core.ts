@@ -33,14 +33,15 @@ export interface Route {
 }
 
 /**
- * Where a payment goes (core PayTo): a Styx request, a public Solana address (a payout), or a claim note bound to a
- * Solana wallet key (SD 4.5, `send by link`): only that wallet can claim it, by signing with its key; unclaimed, the
- * payer takes it back after expiry (core default 216,000 slots).
+ * Where a payment goes (core PayTo): a Styx request, a public Solana address (a payout), or a payment link (SD 4.5;
+ * WP10e point 63, a bearer link): the payer's wallet draws a one-time key that travels inside the link, so whoever
+ * holds the link can claim it, once, and no wallet of the payee appears on chain; unclaimed, the payer takes it back
+ * after expiry (core default 216,000 slots). The payer still sees when it is claimed.
  */
 export type Payee =
   | { kind: "request"; text: string }
   | { kind: "address"; address: string }
-  | { kind: "claim"; pkB: string; expiresInSlots?: number };
+  | { kind: "claim"; expiresInSlots?: number };
 
 export interface PaymentPlan {
   id: string;
@@ -55,7 +56,8 @@ export interface PaymentPlan {
   selfLink?: { kind: "own-deposit-wallet" | "funder"; address: string };
   /** WP10d point 58: an exact exit its amount gives away (prepare needs confirmExactExit), and the standard-part plan */
   exactExit?: "not-standard" | "equals-received";
-  dilution?: { pieces: bigint[]; kept: bigint };
+  /** WP10e item 4: the shifted exit (total on the 0.0001 SOL grid, kept private or topped up from the rest of the balance) */
+  dilution?: { pieces: bigint[]; kept: bigint; total: bigint; topUp: bigint; noOtherBalance: boolean };
   /** WP10d point 59 (warn only): the requester could link this payment by time to a deposit made after the request */
   requestTime?: { ownDepositsAfter: number; othersSince: number; threshold: number };
 }
@@ -114,12 +116,11 @@ export interface DepositSigner {
   funders?(): Promise<string[]>;
 }
 
-/** WP10d point 58: a withdrawal in standard parts, each a discreet exit, the rest kept private */
+/** WP10d point 58, WP10e item 4: the shifted withdrawal, a discreet exit at a random moment, the rest kept private */
 export interface DilutedExitView {
   address: string;
   amountLamports: bigint;
   confirmSelfLink?: boolean;
-  spreadSeconds?: number;
   onSchedule?: (startsAt: number[]) => void;
   onPiece?: (k: number, r: SendResult) => void;
 }
@@ -129,7 +130,7 @@ export interface StyxWalletView {
   poolParams(): PoolParamsView;
   planPayment(o: { to: Payee; amountLamports: bigint; source?: "v2-balance" | "public-wallet" | "v1-note" | "auto" }): PaymentPlan;
   prepare(plan: PaymentPlan, o?: { confirmSelfLink?: boolean; confirmExactExit?: boolean }): Promise<PreparedPayment>;
-  /** WP10d point 58: withdraw in standard parts (absent: the screen offers the exact exit after the warning only) */
+  /** WP10d point 58, WP10e item 4: withdraw the shifted amount (absent: the screen offers the exact exit after the warning only) */
   exitDiluted?(o: DilutedExitView): Promise<{ pieces: bigint[]; kept: bigint; results: SendResult[] }>;
   send(pp: PreparedPayment, o?: { mode?: "immediate" | "discreet" }): Promise<SendResult>;
   createRequest(o?: { amountLamports?: bigint }): Promise<{ id: string; text: string }>;
@@ -147,8 +148,8 @@ export interface StyxWalletView {
    * addresses as not built yet; absent, the tab offers the payment request alone.
    */
   address?(): string;
-  /** The core's wallet.claim(linkText, signer): the payee claims a link payment into their private balance. */
-  claim?(link: string, signer: ClaimSignerView, o?: { confirmSelfLink?: boolean }): Promise<SendResult>;
+  /** The core's wallet.claim(linkText): the holder of a link claims it into their private balance (the link's key signs). */
+  claim?(link: string): Promise<SendResult>;
   /**
    * The link payments this wallet made that it can take back (the vault's 'claim-refund' openings, backed up at the
    * handoff), and the take-back itself around the core's buildClaimRefund. Neither is a wallet-level call in the core
@@ -164,19 +165,13 @@ export interface StyxWalletView {
   };
 }
 
-/** The payee's Solana key signing the claim's statement digest (core ClaimSigner). */
-export interface ClaimSignerView {
-  publicKey: string;
-  signMessage(message: Uint8Array): Promise<Uint8Array>;
-}
-
 export interface ClaimRefundView {
   id: string;
   lamports: bigint;
   /** the last slot the payee can claim in; the payer takes it back after it */
   tExp: bigint;
-  /** the Solana wallet the link is bound to (base58) */
-  wallet: string;
+  /** the bearer link again, to copy (null when this device did not make it) */
+  link: string | null;
   claimed: boolean;
 }
 

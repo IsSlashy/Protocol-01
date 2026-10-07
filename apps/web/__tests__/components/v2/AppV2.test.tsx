@@ -277,22 +277,23 @@ describe('/app v2: send by link, copy the Styx address (founder 2026-10-04)', ()
     Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true });
     return writeText;
   }
-  /** A Solana address is a direct payment until "Send a refundable link instead" is pressed. */
+  /** A Solana address is a direct payment until "Send a payment link instead" is pressed (then no recipient: a bearer link). */
   async function typeByLink(amount: string, to: string) {
     fireEvent.change(screen.getByLabelText(s.amountLabel), { target: { value: amount } });
     fireEvent.change(screen.getByLabelText(s.toLabel), { target: { value: to } });
     fireEvent.click(screen.getByRole('button', { name: s.linkInstead }));
   }
 
-  it('pays a claim note bound to the wallet address, then shows the link with Copy and one warning line', async () => {
+  it('pays by a bearer link (WP10e point 63: no payee key), with the warning before the send, then shows the link with Copy and one warning line', async () => {
     const writeText = mockClipboard();
     const wallet = fakeWallet({ ready: 2n * SOL });
     wallet.send.mockResolvedValueOnce({ planId: 'pay:1', attempts: 1, slot: 9n, claimLink: 'styx-claim:AbC' });
     const { container } = renderApp({ wallet, depositSigner: signer });
     await typeByLink('0.3', ADDRESS);
     expect(screen.getByTestId('v2-detected').textContent).toBe(s.detectLink);
+    expect(screen.getByTestId('v2-link-before').textContent).toBe(s.linkBefore);
     await waitFor(() => expect(wallet.planPayment).toHaveBeenCalled());
-    expect((wallet.planPayment as ReturnType<typeof vi.fn>).mock.calls.at(-1)![0].to).toEqual({ kind: 'claim', pkB: ADDRESS });
+    expect((wallet.planPayment as ReturnType<typeof vi.fn>).mock.calls.at(-1)![0].to).toEqual({ kind: 'claim' });
     expect(screen.queryByText(s.toAddress)).toBeNull();
     const button = screen.getAllByRole('button', { name: s.button }).find((b) => b.className.includes('btn-primary'))!;
     await waitFor(() => expect(button).not.toBeDisabled());
@@ -342,7 +343,7 @@ describe('/app v2: send by link, copy the Styx address (founder 2026-10-04)', ()
     await act(async () => fireEvent.click(screen.getByRole('button', { name: en.v2.schedule.button })));
     await screen.findByTestId('v2-claim-link');
     expect(screen.getByTestId('v2-claim-url').textContent).toContain('/claim#styx-claim:Sch');
-    expect((wallet.planPayment as ReturnType<typeof vi.fn>).mock.calls[0][0].to).toEqual({ kind: 'claim', pkB: ADDRESS });
+    expect((wallet.planPayment as ReturnType<typeof vi.fn>).mock.calls[0][0].to).toEqual({ kind: 'claim' });
   });
 
   it('Receive: the Styx address has a Copy button', async () => {
@@ -356,15 +357,16 @@ describe('/app v2: send by link, copy the Styx address (founder 2026-10-04)', ()
 
   it('the new lines are one line each, in both locales', () => {
     for (const dict of [en, fr]) {
-      for (const k of ['detectRequest', 'detectAddress', 'detectLink', 'linkInstead', 'linkBack', 'toInvalid', 'linkTitle', 'linkWarn'] as const) {
+      for (const k of ['detectRequest', 'detectAddress', 'detectLink', 'linkInstead', 'linkBack', 'toInvalid', 'linkTitle', 'linkWarn', 'linkBefore'] as const) {
         expect(dict.v2.send[k].length, k).toBeLessThanOrEqual(160);
         expect(dict.v2.send[k], k).not.toMatch(/\bv[12]\b/);
       }
     }
-    expect(fr.v2.send.linkInstead).toBe('Envoyer plutôt un lien remboursable');
-    expect(fr.v2.send.linkBack).toBe('Revenir au paiement direct');
+    // WP10e point 63: a payment link (a bearer link), no longer bound to an address
+    expect(fr.v2.send.linkInstead).toBe('Envoyer plutôt un lien de paiement');
+    expect(fr.v2.send.linkBack).toBe('Revenir à un destinataire');
     expect(fr.v2.send.toInvalid).toBe('Adresse ou demande non reconnue.');
-    expect(en.v2.send.linkInstead).toBe('Send a refundable link instead');
+    expect(en.v2.send.linkInstead).toBe('Send a payment link instead');
   });
 });
 
@@ -412,11 +414,11 @@ describe('/app v2: tidier send and receive (founder polish 2026-10-04)', () => {
     expect(screen.getByText(en.v2.send.toAddress)).toBeInTheDocument();
     await waitFor(() => expect(wallet.planPayment).toHaveBeenCalled());
     expect((wallet.planPayment as ReturnType<typeof vi.fn>).mock.calls.at(-1)![0].to).toEqual({ kind: 'address', address: ADDRESS });
-    // The refundable link, then back to the direct payment.
+    // The payment link, then back to the direct payment.
     fireEvent.click(screen.getByRole('button', { name: en.v2.send.linkInstead }));
     expect(screen.getByTestId('v2-detected').textContent).toBe(en.v2.send.detectLink);
     expect(screen.queryByText(en.v2.send.toAddress)).toBeNull();
-    await waitFor(() => expect((wallet.planPayment as ReturnType<typeof vi.fn>).mock.calls.at(-1)![0].to).toEqual({ kind: 'claim', pkB: ADDRESS }));
+    await waitFor(() => expect((wallet.planPayment as ReturnType<typeof vi.fn>).mock.calls.at(-1)![0].to).toEqual({ kind: 'claim' }));
     fireEvent.click(screen.getByRole('button', { name: en.v2.send.linkBack }));
     expect(screen.getByTestId('v2-detected').textContent).toBe(en.v2.send.detectAddress);
     await waitFor(() => expect((wallet.planPayment as ReturnType<typeof vi.fn>).mock.calls.at(-1)![0].to).toEqual({ kind: 'address', address: ADDRESS }));
@@ -435,10 +437,13 @@ describe('/app v2: tidier send and receive (founder polish 2026-10-04)', () => {
     expect(send).toBeDisabled();
   });
 
-  it('a link chosen for one address does not carry over to a request pasted next', () => {
+  it('a link does not carry over to a request pasted next: link mode has no recipient field, and Back restores it (WP10e)', () => {
     renderApp({ wallet: fakeWallet({ ready: 2n * SOL }), depositSigner: signer });
     typeTo(ADDRESS);
     fireEvent.click(screen.getByRole('button', { name: en.v2.send.linkInstead }));
+    expect(screen.queryByLabelText(en.v2.send.toLabel)).toBeNull();
+    expect(screen.getByTestId('v2-detected').textContent).toBe(en.v2.send.detectLink);
+    fireEvent.click(screen.getByRole('button', { name: en.v2.send.linkBack }));
     typeTo(REQUEST);
     expect(screen.getByTestId('v2-detected').textContent).toBe(en.v2.send.detectRequest);
   });

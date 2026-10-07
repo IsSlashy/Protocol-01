@@ -1,34 +1,30 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
-import { PublicKey } from '@solana/web3.js';
 import en from '@/i18n/en';
 import fr from '@/i18n/fr';
 import ClaimBlock from '@/components/pay/v2/ClaimBlock';
 import UnclaimedLinks from '@/components/pay/v2/UnclaimedLinks';
 import { PayV2Context, type PayV2Value } from '@/lib/pay-v2/wire';
-import type { ClaimRefundView, ClaimSignerView, StyxWalletView } from '@/lib/pay-v2/core';
+import type { ClaimRefundView, StyxWalletView } from '@/lib/pay-v2/core';
 import { claimLinkFromHash, readClaimLink } from '@/lib/pay-v2/claimLink';
 
 /**
  * Claim a link payment, and take back an unclaimed one (founder 2026-10-04): the payee's claim screen in Receive and
- * the payer's list under Advanced, both with the v2 switch on.
+ * the payer's list under Advanced, both with the v2 switch on. WP10e point 63: a link is a bearer link (format 2, its
+ * one-time key inside); the screen asks no wallet signer and says that a link is like cash and that the sender sees
+ * when it is claimed.
  */
 
-// The real keys: the global setup stubs PublicKey, and a link's bound wallet is decoded from its 32 bytes.
-vi.unmock('@solana/web3.js');
-
-const PAYEE = '7gWpzSZALYz3Um8G7yUxaT6Av2tvw1Cn6VAhSZSB6QmU';
-const OTHER = '11111111111111111111111111111111';
 const SOL = 1_000_000_000n;
 
-/** A link in the core's layout (claim.ts encodeClaimLink): 1 | v | psi 64 | r 64 | oRef 32 | tExp | pkB 32 | cm 32 | rho 32. */
-function makeLink(v: bigint, tExp: bigint, payee = PAYEE): string {
+/** A link in the core's layout (claim.ts encodeClaimLink): 2 | v | psi 64 | r 64 | oRef 32 | tExp | key 32 | cm 32 | rho 32. */
+function makeLink(v: bigint, tExp: bigint, format = 2): string {
   const b = new Uint8Array(273);
   const dv = new DataView(b.buffer);
-  b[0] = 1;
+  b[0] = format;
   dv.setBigUint64(1, v, true);
   dv.setBigUint64(1 + 8 + 64 + 64 + 32, tExp, true);
-  b.set(new PublicKey(payee).toBytes(), 1 + 8 + 64 + 64 + 32 + 8);
+  b.fill(7, 1 + 8 + 64 + 64 + 32 + 8, 1 + 8 + 64 + 64 + 32 + 8 + 32);
   return `styx-claim:${Buffer.from(b).toString('base64url')}`;
 }
 
@@ -46,7 +42,6 @@ function wallet(over: Partial<StyxWalletView> = {}): StyxWalletView {
   } as unknown as StyxWalletView;
 }
 
-const signer = (publicKey = PAYEE): ClaimSignerView => ({ publicKey, signMessage: vi.fn(async () => new Uint8Array(64)) });
 const withCore = (value: PayV2Value, node: React.ReactNode) => render(<PayV2Context.Provider value={value}>{node}</PayV2Context.Provider>);
 const c = en.v2.claim;
 const tb = en.v2.takeBack;
@@ -54,55 +49,61 @@ const tb = en.v2.takeBack;
 afterEach(() => vi.clearAllMocks());
 
 describe('reading a link', () => {
-  it('reads the amount, the expiry and the bound wallet; anything else is not a link', () => {
+  it('reads the amount and the expiry, and no wallet (a bearer link); a format-1 link and anything else are not links', () => {
     const info = readClaimLink(makeLink(250_000_000n, 9_000n));
-    expect(info).toMatchObject({ amount: 250_000_000n, tExp: 9_000n, wallet: PAYEE });
+    expect(info).toMatchObject({ amount: 250_000_000n, tExp: 9_000n });
+    expect(info && 'wallet' in info).toBe(false);
+    expect(readClaimLink(makeLink(250_000_000n, 9_000n, 1))).toBeNull();
     expect(readClaimLink('styx-claim:abc')).toBeNull();
-    expect(readClaimLink(PAYEE)).toBeNull();
+    expect(readClaimLink('7gWpzSZALYz3Um8G7yUxaT6Av2tvw1Cn6VAhSZSB6QmU')).toBeNull();
     expect(claimLinkFromHash(`#claim=${encodeURIComponent(makeLink(1n, 2n))}`)).toBe(makeLink(1n, 2n));
     expect(claimLinkFromHash('#other')).toBeNull();
   });
 });
 
 describe('claim a link (the payee)', () => {
-  it('shows the amount and the bound wallet, then claims with the connected wallet', async () => {
+  it('shows the amount and the bearer warning, then claims with the link alone (no wallet signer)', async () => {
     const claim = vi.fn(async () => ({ planId: 'c', attempts: 1, slot: 5n }));
-    const s = signer();
-    withCore({ wallet: wallet({ claim }), depositSigner: null }, <ClaimBlock signer={s} slot={1_000n} />);
+    withCore({ wallet: wallet({ claim }), depositSigner: null }, <ClaimBlock slot={1_000n} />);
     const link = makeLink(250_000_000n, 9_000n);
     fireEvent.change(screen.getByLabelText(c.label), { target: { value: link } });
-    expect(screen.getByTestId('v2-claim-amount').textContent).toBe(c.amount.replace('{amount}', '0.25').replace('{wallet}', '7gWp…6QmU'));
+    expect(screen.getByTestId('v2-claim-amount').textContent).toBe(c.amount.replace('{amount}', '0.25'));
+    expect(screen.getByTestId('v2-claim-bearer').textContent).toBe(c.bearer);
     await act(async () => fireEvent.click(screen.getByRole('button', { name: c.button })));
-    expect(claim).toHaveBeenCalledWith(link, s);
+    expect(claim).toHaveBeenCalledWith(link);
     expect(screen.getByTestId('v2-claim-done').textContent).toBe(c.done.replace('{amount}', '0.25'));
   });
 
-  it('another wallet connected: says which wallet to connect, and claims nothing', () => {
-    const claim = vi.fn();
-    withCore({ wallet: wallet({ claim }), depositSigner: null }, <ClaimBlock signer={signer(OTHER)} slot={1_000n} initialLink={makeLink(SOL, 9_000n)} />);
-    expect(screen.getByTestId('v2-claim-wrong').textContent).toBe(c.wrongWallet.replace('{wallet}', '7gWp…6QmU'));
-    expect(screen.getByRole('button', { name: c.button })).toBeDisabled();
-    expect(claim).not.toHaveBeenCalled();
+  it('the bearer warning says, in both locales, that a link is like cash and that the sender sees when it is claimed', () => {
+    for (const dict of [en, fr]) expect(dict.v2.claim.bearer.length).toBeGreaterThan(40);
+    expect(en.v2.claim.bearer).toMatch(/cash/);
+    expect(en.v2.claim.bearer).toMatch(/sender can see when/);
+    expect(fr.v2.claim.bearer).toMatch(/argent liquide/);
+    expect(fr.v2.claim.bearer).toMatch(/voit quand/);
+    expect(en.v2.send.linkWarn).toMatch(/like cash/);
+    expect(en.v2.send.linkWarn).toMatch(/see when it is claimed/);
+    expect(fr.v2.send.linkWarn).toMatch(/argent liquide/);
+    expect(fr.v2.send.linkWarn).toMatch(/verrez quand il est réclamé/);
   });
 
   it('an expired link: says it can no longer be claimed and that the payer can take it back', () => {
-    withCore({ wallet: wallet({ claim: vi.fn() }), depositSigner: null }, <ClaimBlock signer={signer()} slot={9_001n} initialLink={makeLink(SOL, 9_000n)} />);
+    withCore({ wallet: wallet({ claim: vi.fn() }), depositSigner: null }, <ClaimBlock slot={9_001n} initialLink={makeLink(SOL, 9_000n)} />);
     expect(screen.getByTestId('v2-claim-expired').textContent).toBe(c.expired);
     expect(screen.getByRole('button', { name: c.button })).toBeDisabled();
   });
 
-  it('the core refusing the key (claim-key) is said in the same plain words, never the raw message', async () => {
+  it('the core refusing a changed link (claim-link) is said in plain words, never the raw message', async () => {
     const claim = vi.fn(async () => {
-      throw Object.assign(new Error('this link is bound to another key'), { code: 'claim-key' });
+      throw Object.assign(new Error('this link does not open the note it names: it was changed'), { code: 'claim-link' });
     });
-    withCore({ wallet: wallet({ claim }), depositSigner: null }, <ClaimBlock signer={signer()} slot={1n} initialLink={makeLink(SOL, 9_000n)} />);
+    withCore({ wallet: wallet({ claim }), depositSigner: null }, <ClaimBlock slot={1n} initialLink={makeLink(SOL, 9_000n)} />);
     await act(async () => fireEvent.click(screen.getByRole('button', { name: c.button })));
     expect(screen.getByText(c.failed.replace('{reason}', en.v2.errors.claimKey))).toBeInTheDocument();
-    expect(document.body.textContent).not.toContain('bound to another key');
+    expect(document.body.textContent).not.toContain('does not open the note');
   });
 
   it('not a link: one line; the core without claim: one line', () => {
-    withCore({ wallet: wallet(), depositSigner: null }, <ClaimBlock signer={signer()} slot={1n} />);
+    withCore({ wallet: wallet(), depositSigner: null }, <ClaimBlock slot={1n} />);
     expect(screen.getByText(c.notConnected)).toBeInTheDocument();
     fireEvent.change(screen.getByLabelText(c.label), { target: { value: 'hello' } });
     expect(screen.getByRole('alert').textContent).toBe(c.invalid);
@@ -111,9 +112,9 @@ describe('claim a link (the payee)', () => {
 
 describe('take back an unclaimed link (the payer)', () => {
   const list: ClaimRefundView[] = [
-    { id: 'old', lamports: 300_000_000n, tExp: 900n, wallet: PAYEE, claimed: false },
-    { id: 'new', lamports: SOL, tExp: 10_000n, wallet: PAYEE, claimed: false },
-    { id: 'gone', lamports: SOL, tExp: 500n, wallet: PAYEE, claimed: true },
+    { id: 'old', lamports: 300_000_000n, tExp: 900n, link: makeLink(300_000_000n, 900n), claimed: false },
+    { id: 'new', lamports: SOL, tExp: 10_000n, link: null, claimed: false },
+    { id: 'gone', lamports: SOL, tExp: 500n, link: makeLink(SOL, 500n), claimed: true },
   ];
 
   it('lists the unclaimed ones; Take back only once expired, through the take-back', async () => {
@@ -121,7 +122,9 @@ describe('take back an unclaimed link (the payer)', () => {
     withCore({ wallet: wallet({ claimRefunds: () => list, refundClaim }), depositSigner: null }, <UnclaimedLinks slot={1_000n} />);
     const rows = screen.getAllByRole('listitem');
     expect(rows).toHaveLength(2);
-    expect(rows[0].textContent).toContain(tb.row.replace('{amount}', '0.3').replace('{wallet}', '7gWp…6QmU'));
+    expect(rows[0].textContent).toContain(tb.row.replace('{amount}', '0.3'));
+    // the payer can copy its own bearer link again; a link this device did not make has no copy
+    expect(screen.getAllByTestId('v2-takeback-copy')).toHaveLength(1);
     expect(screen.getAllByRole('button', { name: tb.button })).toHaveLength(1);
     expect(rows[1].textContent).toContain(tb.waiting.replace('{wait}', '60 min'));
     await act(async () => fireEvent.click(screen.getByRole('button', { name: tb.button })));
@@ -155,7 +158,7 @@ describe('the words', () => {
 
 describe('the Unclaimed links row', () => {
   it('carries a count badge when some are open, and none at zero', () => {
-    const one: ClaimRefundView[] = [{ id: 'a', lamports: SOL, tExp: 10n, wallet: PAYEE, claimed: false }];
+    const one: ClaimRefundView[] = [{ id: 'a', lamports: SOL, tExp: 10n, link: null, claimed: false }];
     const { unmount } = withCore({ wallet: wallet({ claimRefunds: () => one, refundClaim: vi.fn() }), depositSigner: null }, <UnclaimedLinks slot={1n} />);
     expect(screen.getByTestId('v2-unclaimed-count').textContent).toBe('1');
     unmount();
@@ -165,24 +168,15 @@ describe('the Unclaimed links row', () => {
   });
 });
 
-describe('WP10d point 54: a link bound to one of the user deposit wallets or their funders', () => {
-  it('the core flags the self-link: a plain dialog; cancel claims nothing; continue claims with the confirmation', async () => {
-    const claim = vi.fn(async (_l: string, _s: ClaimSignerView, o?: { confirmSelfLink?: boolean }) => {
-      if (!o?.confirmSelfLink) throw Object.assign(new Error('self'), { code: 'self-link' });
-      return { planId: 'c', attempts: 1, slot: 5n };
-    });
-    const s = signer();
+describe('WP10e point 63: a bearer link needs no self-link step', () => {
+  it('claims at the first click with the link alone; no dialog', async () => {
+    const claim = vi.fn(async () => ({ planId: 'c', attempts: 1, slot: 5n }));
     const link = makeLink(250_000_000n, 9_000n);
-    withCore({ wallet: wallet({ claim }), depositSigner: null }, <ClaimBlock signer={s} slot={1_000n} initialLink={link} />);
+    withCore({ wallet: wallet({ claim }), depositSigner: null }, <ClaimBlock slot={1_000n} initialLink={link} />);
     await act(async () => fireEvent.click(screen.getByRole('button', { name: c.button })));
-    const dlg = screen.getByRole('alertdialog');
-    expect(dlg.textContent).toContain(en.v2.links.selfClaim.replace('{address}', PAYEE));
-    fireEvent.click(screen.getByRole('button', { name: en.v2.links.selfCancel }));
     expect(screen.queryByRole('alertdialog')).toBeNull();
-    expect(screen.queryByTestId('v2-claim-done')).toBeNull();
-    await act(async () => fireEvent.click(screen.getByRole('button', { name: c.button })));
-    await act(async () => fireEvent.click(screen.getByRole('button', { name: en.v2.links.selfConfirm })));
-    expect(claim).toHaveBeenLastCalledWith(link, s, { confirmSelfLink: true });
+    expect(claim).toHaveBeenCalledTimes(1);
+    expect(claim).toHaveBeenLastCalledWith(link);
     expect(screen.getByTestId('v2-claim-done')).toBeInTheDocument();
   });
 });

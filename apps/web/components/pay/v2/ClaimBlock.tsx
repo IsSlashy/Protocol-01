@@ -4,7 +4,6 @@ import { useState } from "react";
 import { Loader2 } from "lucide-react";
 import { useT } from "@/i18n";
 import { usePayV2 } from "@/lib/pay-v2/wire";
-import type { ClaimSignerView } from "@/lib/pay-v2/core";
 import { errorKey } from "@/lib/pay-v2/errors";
 import { formatSol } from "@/lib/pay-v2/amount";
 import { readClaimLink, slotsToSeconds } from "@/lib/pay-v2/claimLink";
@@ -13,12 +12,12 @@ import SetupDialog from "./SetupDialog";
 
 /**
  * Claim a link payment (founder 2026-10-04), in Receive: the link pasted here, or opened as /app#claim=..., shows its
- * amount and the wallet it is bound to; the connected wallet signs and the core's wallet.claim moves it into the
- * private balance. A wallet that is not the bound one is said plainly before any call (and the core's 'claim-key' is
- * mapped to the same words); an expired link cannot be claimed and says the payer can take it back.
+ * amount; the core's wallet.claim signs with the one-time key the link carries (WP10e point 63, a bearer link) and
+ * moves it into the private balance. No wallet signature is asked and no wallet of the holder appears on chain. The
+ * screen says plainly that a link is like cash and that the sender can see when it is claimed. An expired link cannot
+ * be claimed and says the payer can take it back.
  */
 export default function ClaimBlock(props: {
-  signer: ClaimSignerView | null;
   slot: bigint | null;
   initialLink?: string | null;
   /** off: the page around it says once what is not connected (/app Receive) */
@@ -31,29 +30,22 @@ export default function ClaimBlock(props: {
   const [error, setError] = useState<string | null>(null);
   const [done, setDone] = useState<bigint | null>(null);
   const [setupOpen, setSetupOpen] = useState(false);
-  // WP10d point 54: the core refused a link bound to one of the user's deposit wallets or their funders until confirmed
-  const [selfLink, setSelfLink] = useState(false);
 
   const link = text.trim() ? readClaimLink(text) : null;
-  const short = (w: string) => `${w.slice(0, 4)}…${w.slice(-4)}`;
-  const wrongWallet = !!link && !!props.signer && props.signer.publicKey !== link.wallet;
   const expired = !!link && props.slot !== null && props.slot > link.tExp;
   const needsSetup = !!setup && safeState(setup) !== "ready";
-  const canClaim = !!wallet?.claim && !!props.signer && !!link && !wrongWallet && !expired && !busy;
+  const canClaim = !!wallet?.claim && !!link && !expired && !busy;
 
-  async function claim(confirmSelfLink = false) {
-    if (!wallet?.claim || !props.signer || !link || !canClaim) return;
+  async function claim() {
+    if (!wallet?.claim || !link || !canClaim) return;
     if (needsSetup) return setSetupOpen(true);
     setBusy(true);
     setError(null);
-    setSelfLink(false);
     try {
-      if (confirmSelfLink) await wallet.claim(link.text, props.signer, { confirmSelfLink: true });
-      else await wallet.claim(link.text, props.signer);
+      await wallet.claim(link.text);
       setDone(link.amount);
     } catch (e) {
-      if (typeof e === "object" && e !== null && (e as { code?: unknown }).code === "self-link") setSelfLink(true);
-      else setError(t("v2.claim.failed").replace("{reason}", t(errorKey(e, "claimGeneric"))));
+      setError(t("v2.claim.failed").replace("{reason}", t(errorKey(e, "claimGeneric"))));
     } finally {
       setBusy(false);
     }
@@ -96,12 +88,12 @@ export default function ClaimBlock(props: {
       )}
       {link && (
         <p className="text-xs text-p01-text-muted" data-testid="v2-claim-amount">
-          {t("v2.claim.amount").replace("{amount}", formatSol(link.amount)).replace("{wallet}", short(link.wallet))}
+          {t("v2.claim.amount").replace("{amount}", formatSol(link.amount))}
         </p>
       )}
-      {wrongWallet && link && (
-        <p className={WARN} data-testid="v2-claim-wrong">
-          {t("v2.claim.wrongWallet").replace("{wallet}", short(link.wallet))}
+      {link && !expired && (
+        <p className={WARN} data-testid="v2-claim-bearer">
+          {t("v2.claim.bearer")}
         </p>
       )}
       {expired && (
@@ -116,20 +108,6 @@ export default function ClaimBlock(props: {
         {busy && <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />}
         {busy ? t("v2.claim.claiming") : t("v2.claim.button")}
       </button>
-      {selfLink && link && (
-        <div role="alertdialog" aria-labelledby="v2-claim-self-title" className={WARN} data-testid="v2-claim-self-link">
-          <p id="v2-claim-self-title" className="font-medium">{t("v2.links.selfTitle")}</p>
-          <p>{t("v2.links.selfClaim").replace("{address}", link.wallet)}</p>
-          <div className="mt-2 flex gap-2">
-            <button type="button" className="btn-secondary" onClick={() => setSelfLink(false)}>
-              {t("v2.links.selfCancel")}
-            </button>
-            <button type="button" className="btn-secondary" onClick={() => void claim(true)}>
-              {t("v2.links.selfConfirm")}
-            </button>
-          </div>
-        </div>
-      )}
       {error && <p className="text-sm text-p01-red">{error}</p>}
       {setupOpen && setup && <SetupDialog setup={setup} onClose={() => setSetupOpen(false)} />}
     </div>

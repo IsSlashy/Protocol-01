@@ -189,7 +189,8 @@ describe('forensic case (point 58): the payer knows the amount and the time and 
       SPREAD = EXIT_SPREAD_SECONDS;
     });
   }
-  for (const [others, spread] of [[60, EXIT_SPREAD_SECONDS], [200, EXIT_SPREAD_SECONDS]] as const) {
+  // the 6 h acceptance of WP10d, kept on a 6 h span (the product span is 2 h since WP10e point 65: see below)
+  for (const [others, spread] of [[60, 21_600], [200, 21_600]] as const) {
     it(`diluted exits, ${others} other users of the same wallet over 12 hours, spread ${spread} s: the target is always a candidate; the amount attacker a1 still beats chance (OPEN founder item, point 58)`, () => {
       SPREAD = spread;
       const N = 300;
@@ -213,6 +214,39 @@ describe('forensic case (point 58): the payer knows the amount and the time and 
       const pin = A1_PIN[others];
       expect(st.a1RankOne).toBeLessThanOrEqual(pin.rankOne);
       expect(st.a1Margins).toBeLessThanOrEqual(pin.margins);
+    });
+  }
+});
+
+/**
+ * WP10e point 65 (founder 2026-10-07): the product span EXIT_SPREAD_SECONDS is 2 h. Measured on the same deterministic
+ * case (logs/v2f-wp10e/x01-poolcore-all.log, 2026-10-07): the time attacker a2 is at rank 1 in 141 of 300 trials
+ * (chance 55) at 60 other users and 40 of 300 (chance 17) at 200; the amount attacker a1 in 86 (chance 17) and 68
+ * (chance 5). Both beat chance: the 6 h bound above does NOT hold at 2 h. This is the founder's trade-off, reported, not
+ * an acceptance; the pins only forbid a regression.
+ */
+const SPAN_2H_PIN: Record<number, { a1RankOne: number; a1Margins: number; a2RankOne: number }> = { 60: { a1RankOne: 86, a1Margins: 44, a2RankOne: 141 }, 200: { a1RankOne: 68, a1Margins: 7, a2RankOne: 40 } };
+describe('WP10e point 65: diluted exits on the product span (2 h), measured against chance', () => {
+  for (const others of [60, 200] as const) {
+    it(`${others} other users, spread EXIT_SPREAD_SECONDS: the target is always a candidate; the measured ranks are pinned (above chance, founder item)`, () => {
+      expect(EXIT_SPREAD_SECONDS).toBe(7_200);
+      SPREAD = EXIT_SPREAD_SECONDS;
+      const N = 300;
+      const st = { a1RankOne: 0, a1Chance: 0, a1Margins: 0, a2RankOne: 0, a2Chance: 0, a2InSet: 0 };
+      const sets2: number[] = [];
+      for (let s = 1; s <= N; s++) {
+        const t = trial(1_000 * others + s, others, false);
+        if (t.a1.rank !== null) { st.a1Chance += 1 / t.a1.set; if (t.a1.rank === 1) st.a1RankOne++; if (t.a1.margin) st.a1Margins++; }
+        if (t.a2.rank !== null) { st.a2InSet++; sets2.push(t.a2.set); st.a2Chance += 1 / t.a2.set; if (t.a2.rank === 1) st.a2RankOne++; }
+      }
+      const med = sets2.sort((a, b) => a - b)[Math.floor(sets2.length / 2)];
+      console.log(`WP10E-EXIT-2H ${JSON.stringify({ others, spread: SPREAD, trials: N, ...st, a1Chance: Math.round(st.a1Chance), a2Chance: Math.round(st.a2Chance), a2SetMin: Math.min(...sets2), a2SetMedian: med })}`);
+      expect(st.a2InSet).toBe(N);
+      expect(med).toBeGreaterThan(3);
+      const pin = SPAN_2H_PIN[others];
+      expect(st.a1RankOne).toBeLessThanOrEqual(pin.a1RankOne);
+      expect(st.a1Margins).toBeLessThanOrEqual(pin.a1Margins);
+      expect(st.a2RankOne).toBeLessThanOrEqual(pin.a2RankOne);
     });
   }
 });
