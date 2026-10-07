@@ -11,7 +11,7 @@ import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { Transaction, type Connection, type PublicKey } from "@solana/web3.js";
 import {
   connectionPoolChain, createProverClient, createStyxWallet, httpMirror, loadV2WasmInline, parseRelayerEndpoints,
-  readU64le, relayerRoute, workerBackend, type FetchLike, type OhttpRoute, type PoolParams,
+  readU64le, relayerRoute, workerBackend, type FetchLike, type PoolParams,
 } from "@protocol-01/pool-core";
 import { pdas, readPoolAccounts, vpDeposit, ZK_SHIELDED } from "@protocol-01/pool-core/chain";
 import { findPoolV3 } from "@/lib/privacy/pool/denominatedPool";
@@ -25,20 +25,12 @@ import { routesFor, torBaseOnce } from "@/lib/net/torRoute";
 import { httpRelayer } from "@protocol-01/pool-core";
 import { powFetch } from "@protocol-01/pool-core/transport/pow";
 import { workerPowSolver } from "./powSolver";
+import { ohttpRouteFromEnv } from "./ohttpRoute";
 
 const SYNC_MS = 20_000;
 
 export function v2Era(): bigint {
   return BigInt(process.env.NEXT_PUBLIC_P01_V2_ERA || "0");
-}
-
-/** The OHTTP route of the build (founder point 9), or null: then the relayer sees the IP and the screens say so. */
-export function ohttpFromEnv(origin: string): OhttpRoute | null {
-  const relayUrl = process.env.NEXT_PUBLIC_P01_V2_OHTTP_RELAY_URL;
-  const keyHex = process.env.NEXT_PUBLIC_P01_V2_OHTTP_KEY_CONFIG;
-  const pin = process.env.NEXT_PUBLIC_P01_V2_OHTTP_KEY_PIN;
-  if (!relayUrl || !keyHex || !pin) return null;
-  return { relayUrl, keyConfig: Uint8Array.from(Buffer.from(keyHex, "hex")), pin, authority: new URL(origin).host };
 }
 
 export const browserFetch: FetchLike = async (url, init) => {
@@ -151,7 +143,7 @@ export default function PayV2Live(props: {
         mirror: httpMirror(routes.mirrorBase, browserFetch),
         relayer: tor
           ? { ...httpRelayer(tor, relayFetch), route: { oblivious: true, notice: "Through Tor: our relayer and the RPC do not see your IP." } }
-          : relayerRoute({ endpoints, ohttp: ohttpFromEnv(endpoints[0] ?? origin) }, relayFetch),
+          : relayerRoute({ endpoints, ohttp: ohttpRouteFromEnv(endpoints[0] ?? origin) }, relayFetch),
         prover: createProverClient(workerBackend(() => new Worker(new URL("./prover.worker.ts", import.meta.url), { type: "module" }))),
         chain,
         pool: { config: pdas.config(era).toBytes(), deployment: ZK_SHIELDED.toBytes() },

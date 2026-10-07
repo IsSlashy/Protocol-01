@@ -192,6 +192,9 @@ describe('the route line about the IP address (point 9)', () => {
     expect(await screen.findByText(s.routePrivate)).toBeTruthy();
     expect(screen.queryByText(s.routePlain)).toBeNull();
     expect(s.routePrivate).toMatch(/Helius/);
+    // launch (point 74): the OHTTP relay is our own website, so the line says that it sees the IP, not the payment
+    expect(s.routePrivate).toMatch(/website[^.]*sees your IP, not the payment/);
+    expect(fr.v2.send.routePrivate).toMatch(/site[^.]*voit votre IP, pas le paiement/);
   });
 
   it('no private route set (or unknown): the fallback line says the relayer sees the IP', async () => {
