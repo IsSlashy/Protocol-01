@@ -22,6 +22,8 @@ export interface GuardVerdict {
   /** expected wait at the current entry rate; null when the rate is zero */
   waitSeconds: number | null;
   youngNote: boolean;
+  /** point 82: a send whose crowd is small leaves anyway; the screen shows the short notice */
+  notice?: boolean;
 }
 
 export interface Route {
