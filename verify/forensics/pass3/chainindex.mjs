@@ -32,7 +32,7 @@ export function recordsFromChunk(data) {
 
 export function indexTx(t, programs) {
   const names = t.ixs.filter((ix) => programs.includes(ix.program)).map(ixName).filter(Boolean);
-  const row = { sig: t.sig, slot: t.slot, time: t.time, ok: t.ok, feePayer: t.feePayer, signers: t.signers, kind: names.find((n) => n.startsWith('vp_')) ?? names[0] ?? 'other', ixs: names, cu: t.cu, cuLimit: t.cuLimit, fee: t.fee, nKeys: t.keys.length, version: t.version };
+  const row = { sig: t.sig, slot: t.slot, time: t.time, ok: t.ok, feePayer: t.feePayer, signers: t.signers, kind: names.find((n) => n.startsWith('vp_')) ?? names[0] ?? 'other', ixs: names, cu: t.cu, cuLimit: t.cuLimit, cuPrice: t.cuPrice, nIxs: t.ixs.length, fee: t.fee, nKeys: t.keys.length, version: t.version };
   const dep = t.ixs.find((ix) => ixName(ix) === 'vp_deposit');
   if (dep) { row.door = Number(Buffer.from(dep.data).readBigUInt64LE(8)); row.x = Buffer.from(dep.data.subarray(16, 48)).toString('hex'); row.payerDelta = t.deltas?.[t.feePayer] ?? null; }
   const vjs = t.ixs.find((ix) => ixName(ix) === 'vp_vjs');

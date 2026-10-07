@@ -57,10 +57,13 @@ export function publicChecks(index) {
   const shapes = deps.reduce((m, d) => { const s = limbShape(d.x); m[s] = (m[s] ?? 0) + 1; return m; }, {});
   const xDup = deps.length - new Set(deps.map((d) => d.x)).size;
   const doors = deps.reduce((m, d) => ((m[d.door] = (m[d.door] ?? 0) + 1), m), {});
+  // transaction shape of a deposit: a wallet that adds its own priority fee signs a third instruction and pays more
+  const depositShapes = deps.reduce((m, d) => { const k = `ixs=${d.nIxs} cuPrice=${d.cuPrice === null || d.cuPrice === undefined ? 'none' : 'set'} fee=${d.fee === 5000 ? '5000' : 'other'}`; m[k] ??= { n: 0, wallets: new Set() }; m[k].n++; m[k].wallets.add(d.feePayer); return m; }, {});
+  for (const v of Object.values(depositShapes)) v.wallets = v.wallets.size;
   const recs = vjs.flatMap((r) => r.records ?? []);
   return {
     range: { from: index.from, to: index.to, firstSlot: index.firstSlot, lastSlot: index.lastSlot }, counts: { deposits: deps.length, depositors: byW.size, vjs: vjs.length, internal: internal.length, exits: exits.length },
-    splitDeposits: split, doors, depositXLimbTopBits: shapes, depositXDuplicates: xDup,
+    splitDeposits: split, doors, depositShapes, depositXLimbTopBits: shapes, depositXDuplicates: xDup,
     cu: { internal: cu(internal), exits: cu(exits), withEd25519: cu(vjs.filter((r) => r.ed25519)), byRelayer: Object.fromEntries([...relayers].map((k) => [k, cu(vjs.filter((r) => r.feePayer === k))])) },
     vjsShape: { nKeys: [...new Set(vjs.map((r) => r.nKeys))], vjsAccounts: [...new Set(vjs.map((r) => r.vjsAccounts))], cuLimit: [...new Set(vjs.map((r) => r.cuLimit))], ed25519: vjs.filter((r) => r.ed25519).length, internalDelta: [...new Set(internal.map((r) => r.recipientDelta))] },
     exitCrowd, records: { all: recordStats(recs), first: recordStats(vjs.map((r) => r.records?.[0]).filter(Boolean)), second: recordStats(vjs.map((r) => r.records?.[1]).filter(Boolean)) },
