@@ -346,12 +346,12 @@ describe('/app v2: send by link, copy the Styx address (founder 2026-10-04)', ()
     expect((wallet.planPayment as ReturnType<typeof vi.fn>).mock.calls[0][0].to).toEqual({ kind: 'claim' });
   });
 
-  it('Receive: the Styx address has a Copy button', async () => {
+  it('Receive: the Styx address has a Copy button (its clickable link since 2026-10-07)', async () => {
     const writeText = mockClipboard();
     renderApp({ wallet: fakeWallet({ address: 'styx1abc' }), depositSigner: null });
     fireEvent.click(screen.getByRole('button', { name: a.tabReceive }));
     await act(async () => fireEvent.click(screen.getByRole('button', { name: a.copy })));
-    expect(writeText).toHaveBeenCalledWith('styx1abc');
+    expect(writeText).toHaveBeenCalledWith('http://localhost:3000/pay#address=styx1abc');
     expect(screen.getByRole('button', { name: a.copied })).toBeInTheDocument();
   });
 
@@ -477,7 +477,8 @@ describe('/app v2: tidier send and receive (founder polish 2026-10-04)', () => {
     await act(async () => fireEvent.click(screen.getByRole('button', { name: en.v2.request.button })));
     expect(screen.getByTestId('v2-request-qr')).toBeInTheDocument();
     await act(async () => fireEvent.click(screen.getByRole('button', { name: en.v2.request.copy })));
-    expect(writeText).toHaveBeenCalledWith('x'.repeat(311));
+    // the clickable link since 2026-10-07; the raw text is folded under it (ShareLinks.test.tsx)
+    expect(writeText).toHaveBeenCalledWith(`http://localhost:3000/pay#request=${'x'.repeat(311)}`);
     expect(fr.v2.request.button).toBe('Créer la demande');
   });
 });

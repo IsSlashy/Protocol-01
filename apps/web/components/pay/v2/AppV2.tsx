@@ -17,6 +17,7 @@ import SubscriptionsV2Pane, { useSubscriptionsV2 } from "./SubscriptionsV2Pane";
 import ClaimBlock from "./ClaimBlock";
 import UnclaimedLinks from "./UnclaimedLinks";
 import { claimLinkFromHash } from "@/lib/pay-v2/claimLink";
+import { payShareUrl, readPayFragment } from "@/lib/pay-v2/payLink";
 import { formatElapsed, formatWait, setupState } from "./parts";
 import SetupDialog from "./SetupDialog";
 import { FreshBackupButton } from "./FreshBackup";
@@ -56,9 +57,12 @@ export default function AppV2(props: {
   // A link opened as /app#claim=styx-claim:... lands on Receive with the link in the claim spot; the fragment is then
   // dropped from the address bar so the link does not stay in the page's history entry.
   const [openedLink] = useState(() => (typeof window === "undefined" ? null : claimLinkFromHash(window.location.hash)));
+  // A /pay link's "Connect wallet to pay" (founder 2026-10-07) opens /app#request=... or /app#address=...: Send opens
+  // with the recipient filled in, and the amount too when the request names one; the fragment is dropped the same way.
+  const [openedPay] = useState(() => (typeof window === "undefined" ? null : readPayFragment(window.location.hash)));
   useEffect(() => {
-    if (openedLink) window.history.replaceState(null, "", window.location.pathname + window.location.search);
-  }, [openedLink]);
+    if (openedLink || openedPay) window.history.replaceState(null, "", window.location.pathname + window.location.search);
+  }, [openedLink, openedPay]);
   const [tab, setTab] = useState<V2Tab>(openedLink ? "receive" : "send");
   const [visited, setVisited] = useState<ReadonlySet<V2Tab>>(() => new Set<V2Tab>([openedLink ? "receive" : "send"]));
   const slot = useSlot(props.connection);
@@ -97,7 +101,11 @@ export default function AppV2(props: {
 
       {visited.has("send") && (
         <div className={clsx("styx-app-pane", show("send"))}>
-          <FreeAmountSend onBusyChange={setSendBusy} />
+          <FreeAmountSend
+            onBusyChange={setSendBusy}
+            initialTo={openedPay?.text}
+            initialAmount={openedPay && openedPay.amount > 0n ? formatSol(openedPay.amount) : undefined}
+          />
         </div>
       )}
       {visited.has("receive") && (
@@ -314,11 +322,16 @@ function PrivateBalance() {
   );
 }
 
-/** The static Styx address, when the core has one (wp9core: not built yet). */
+/**
+ * The static Styx address, when the core has one (wp9core: not built yet). The QR and Copy are its clickable link
+ * (founder 2026-10-07 16:10: https://<site>/pay#address=..., the address after the "#"), which opens Styx for whoever
+ * has it; the raw address stays folded with its own copy, for a Styx app that takes it as text.
+ */
 function StyxAddress() {
   const t = useT();
   const { wallet } = usePayV2();
   const [copied, setCopied] = useState(false);
+  const [rawCopied, setRawCopied] = useState(false);
   let address: string | null = null;
   try {
     address = wallet?.address?.() ?? null;
@@ -326,22 +339,31 @@ function StyxAddress() {
     address = null;
   }
   if (!address) return null;
+  const url = payShareUrl("address", address, window.location.origin);
   return (
     <div className="card space-y-2 p-4">
       <p className="text-xs uppercase tracking-wider text-p01-text-muted">{t("v2.app.addressLabel")}</p>
       {/* 1,671 characters: copied and scanned, never typed; shown short, the full text folded (a shorter page) */}
       <div className="flex flex-col items-start gap-3 sm:flex-row">
         <div className="shrink-0 bg-white p-2" data-testid="v2-address-qr">
-          <QRCode value={address} size={160} level="L" />
+          <QRCode value={url} size={160} level="L" />
         </div>
         <div className="w-full min-w-0 space-y-1">
           <p className="font-mono text-xs text-p01-text" data-testid="v2-address-short">
             {address.length > 24 ? `${address.slice(0, 10)}...${address.slice(-8)}` : address}
           </p>
+          <p className="text-xs text-p01-text-muted">{t("v2.app.addressLinkNote")}</p>
           {address.length > 24 && (
             <details className="text-xs text-p01-text-dim" data-testid="v2-address-full">
               <summary className="cursor-pointer">{t("v2.app.showAddress")}</summary>
               <p className="mt-1 break-all font-mono text-p01-text">{address}</p>
+              <button
+                type="button"
+                className="btn-secondary mt-1 px-3 py-1 text-xs"
+                onClick={() => void navigator.clipboard?.writeText(address!).then(() => setRawCopied(true))}
+              >
+                {rawCopied ? t("v2.app.copied") : t("v2.request.rawCopy")}
+              </button>
             </details>
           )}
         </div>
@@ -349,7 +371,7 @@ function StyxAddress() {
       <button
         type="button"
         className="btn-secondary px-3 py-1 text-xs"
-        onClick={() => void navigator.clipboard?.writeText(address!).then(() => setCopied(true))}
+        onClick={() => void navigator.clipboard?.writeText(url).then(() => setCopied(true))}
       >
         {copied ? t("v2.app.copied") : t("v2.app.copy")}
       </button>
@@ -357,7 +379,7 @@ function StyxAddress() {
   );
 }
 
-/** Next to the wallet button: copies the user's Styx address (founder 2026-10-07), once the core has one. */
+/** Next to the wallet button: copies the clickable link of the user's Styx address (founder 2026-10-07), once the core has one. */
 function CopyAddressButton() {
   const t = useT();
   const { wallet } = usePayV2();
@@ -380,7 +402,7 @@ function CopyAddressButton() {
       className="styx-app-wallet"
       aria-label={copied ? t("v2.app.copiedAddress") : t("v2.app.copyAddress")}
       title={t("v2.app.copyAddress")}
-      onClick={() => void navigator.clipboard?.writeText(address!).then(() => setCopied(true))}
+      onClick={() => void navigator.clipboard?.writeText(payShareUrl("address", address!, window.location.origin)).then(() => setCopied(true))}
     >
       <Copy className="h-3.5 w-3.5" aria-hidden="true" /> {copied ? t("v2.app.copiedAddress") : t("v2.app.copyAddressShort")}
     </button>

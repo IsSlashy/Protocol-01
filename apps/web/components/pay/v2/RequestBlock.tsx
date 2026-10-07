@@ -6,14 +6,17 @@ import { useT } from "@/i18n";
 import { errorKey, isBackupRefusal } from "@/lib/pay-v2/errors";
 import { usePayV2 } from "@/lib/pay-v2/wire";
 import { checkFreeAmount, formatSol } from "@/lib/pay-v2/amount";
+import { payShareUrl } from "@/lib/pay-v2/payLink";
 import { AmountField, PRIMARY, setupState } from "./parts";
 import SetupDialog from "./SetupDialog";
 import { FreshBackupButton } from "./FreshBackup";
 
 /**
  * Ask for a payment with the v2 switch on: an optional free amount up to 10 SOL (empty = the payer chooses), then the
- * core's createRequest, whose secrets are backed up before the text is returned (wp9core-api). The text is shown for
- * the user to pass on, with a Copy button and its QR code; it carries no address of the receiver's public wallet.
+ * core's createRequest, whose secrets are backed up before the text is returned (wp9core-api). The request is shown as
+ * its clickable link (founder 2026-10-07 16:10: https://<site>/pay#request=..., the request after the "#" only), with
+ * Copy and the QR of that link; the raw text stays folded under "Copy the raw text" for a Styx app that takes it as
+ * text. It carries no address of the receiver's public wallet.
  * Like a send and a claim, a device with no private balance open yet gets the create or unlock dialog first (point 8;
  * the core refuses a request before it), and the request is made once the balance is open (hotfix 2026-10-07).
  * `inlineNotice` off: the page around it says once that the private balance is not connected (/app Receive).
@@ -26,7 +29,10 @@ export default function RequestBlock({ inlineNotice = true }: { inlineNotice?: b
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
+  const [rawCopied, setRawCopied] = useState(false);
   const [setupOpen, setSetupOpen] = useState(false);
+  // the request as its clickable link (founder 2026-10-07 16:10), on this site's own origin, the request after the "#"
+  const url = text ? payShareUrl("request", text, window.location.origin) : null;
   const [backupRefused, setBackupRefused] = useState(false);
 
   const min = useMemo(() => {
@@ -47,6 +53,7 @@ export default function RequestBlock({ inlineNotice = true }: { inlineNotice?: b
     setError(null);
     setBackupRefused(false);
     setCopied(false);
+    setRawCopied(false);
     try {
       const r = await wallet.createRequest(check.ok ? { amountLamports: check.lamports } : {});
       setText(r.text);
@@ -80,22 +87,41 @@ export default function RequestBlock({ inlineNotice = true }: { inlineNotice?: b
       <button type="button" onClick={() => void ask()} disabled={!canAsk} className={PRIMARY}>
         {t("v2.request.button")}
       </button>
-      {text && (
+      {text && url && (
         <div className="space-y-2">
           <p className="text-xs text-p01-text-muted">{t("v2.request.ready")}</p>
           <div className="flex flex-col items-start gap-3 sm:flex-row">
             <div className="shrink-0 bg-white p-2" data-testid="v2-request-qr">
-              <QRCode value={text} size={112} />
+              <QRCode value={url} size={128} level="L" />
             </div>
-            <p className="w-full min-w-0 break-all rounded border border-p01-border bg-p01-void p-2 font-mono text-xs text-p01-text">{text}</p>
+            <a
+              href={url}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="w-full min-w-0 break-all rounded border border-p01-border bg-p01-void p-2 font-mono text-xs text-p01-cyan underline-offset-2 hover:underline"
+              data-testid="v2-request-link"
+            >
+              {url}
+            </a>
           </div>
           <button
             type="button"
             className="btn-secondary inline-flex items-center gap-2 px-3 py-1.5 text-xs"
-            onClick={() => void navigator.clipboard?.writeText(text).then(() => setCopied(true))}
+            onClick={() => void navigator.clipboard?.writeText(url).then(() => setCopied(true))}
           >
             {copied ? t("v2.request.copied") : t("v2.request.copy")}
           </button>
+          <details className="text-xs text-p01-text-dim" data-testid="v2-request-raw">
+            <summary className="cursor-pointer">{t("v2.request.rawSummary")}</summary>
+            <p className="mt-1 break-all font-mono text-p01-text">{text}</p>
+            <button
+              type="button"
+              className="btn-secondary mt-1 px-3 py-1 text-xs"
+              onClick={() => void navigator.clipboard?.writeText(text).then(() => setRawCopied(true))}
+            >
+              {rawCopied ? t("v2.request.copied") : t("v2.request.rawCopy")}
+            </button>
+          </details>
         </div>
       )}
       {error && <p className="text-sm text-p01-red">{error}</p>}

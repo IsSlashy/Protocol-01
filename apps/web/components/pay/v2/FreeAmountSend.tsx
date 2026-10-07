@@ -2,6 +2,7 @@
 
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Loader2 } from "lucide-react";
+import QRCode from "react-qr-code";
 import { useT } from "@/i18n";
 import { usePayV2 } from "@/lib/pay-v2/wire";
 import type { PaymentPlan, PreparedPayment, SendResult, Payee } from "@/lib/pay-v2/core";
@@ -41,14 +42,23 @@ export const DILUTED_SPREAD_SECONDS = EXIT_SPREAD_SECONDS;
  *    the screen says before and after the send that a link is like cash and that the payer sees when it is claimed.
  *    The guard and the scheduled send apply to every kind.
  */
-export default function FreeAmountSend({ onBusyChange }: { onBusyChange?: (busy: boolean) => void }) {
+export default function FreeAmountSend({
+  onBusyChange,
+  initialTo,
+  initialAmount,
+}: {
+  onBusyChange?: (busy: boolean) => void;
+  /** filled in from a /pay link (founder 2026-10-07): the request or Styx address, and the amount a request names */
+  initialTo?: string;
+  initialAmount?: string;
+}) {
   const t = useT();
   const { wallet, setup, depositSigner } = usePayV2();
   const [scheduled, setScheduled] = useState<Scheduled | null>(null);
   const [schedule, setSchedule] = useState<ScheduleState | null>(null);
   const [setupOpen, setSetupOpen] = useState(false);
-  const [amountText, setAmountText] = useState("");
-  const [toText, setToText] = useState("");
+  const [amountText, setAmountText] = useState(initialAmount ?? "");
+  const [toText, setToText] = useState(initialTo ?? "");
   const [asLink, setAsLink] = useState(false);
   const [copied, setCopied] = useState(false);
   const [shared, setShared] = useState(false);
@@ -294,9 +304,14 @@ export default function FreeAmountSend({ onBusyChange }: { onBusyChange?: (busy:
               };
               return (
                 <>
-                  <p className="break-all font-mono text-xs text-p01-text" data-testid="v2-claim-url">
-                    {url}
-                  </p>
+                  <div className="flex flex-col items-start gap-3 sm:flex-row">
+                    <div className="shrink-0 bg-white p-2" data-testid="v2-claim-qr">
+                      <QRCode value={url} size={128} level="L" />
+                    </div>
+                    <p className="w-full min-w-0 break-all font-mono text-xs text-p01-text" data-testid="v2-claim-url">
+                      {url}
+                    </p>
+                  </div>
                   <div className="flex flex-wrap gap-2">
                     <button
                       type="button"
