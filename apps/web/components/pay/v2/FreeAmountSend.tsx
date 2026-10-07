@@ -570,11 +570,18 @@ export default function FreeAmountSend({ onBusyChange }: { onBusyChange?: (busy:
         </button>
       )}
       {running && <p className="text-xs text-p01-text-dim">{t("v2.schedule.keepOpen")}</p>}
-      {wallet && (
-        <p className="text-xs text-p01-text-dim" data-testid="v2-route">
-          {route?.oblivious && (route.notice ?? "").includes("Tor") ? t("v2.send.routeTor") : route?.oblivious ? t("v2.send.routePrivate") : t("v2.send.routePlain")}
-        </p>
-      )}
+      {wallet &&
+        (route?.oblivious && (route.notice ?? "").includes("Tor") ? (
+          <p className="text-xs text-p01-text-dim" data-testid="v2-route">
+            {t("v2.send.routeTor")}
+          </p>
+        ) : (
+          // a shorter page (founder 2026-10-07): one short line, the rest folded under it
+          <details className="text-xs text-p01-text-dim" data-testid="v2-route">
+            <summary className="cursor-pointer">{t(route?.oblivious ? "v2.send.routeShortPrivate" : "v2.send.routeShortPlain")}</summary>
+            <p className="mt-1">{t(route?.oblivious ? "v2.send.routePrivate" : "v2.send.routePlain")}</p>
+          </details>
+        ))}
       {error && <p className="text-sm text-p01-red">{error}</p>}
       {error && backupRefused && <FreshBackupButton onDone={() => void submit()} />}
       {setupOpen && setup && <SetupDialog setup={setup} onClose={() => setSetupOpen(false)} />}

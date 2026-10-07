@@ -328,12 +328,22 @@ function StyxAddress() {
   return (
     <div className="card space-y-2 p-4">
       <p className="text-xs uppercase tracking-wider text-p01-text-muted">{t("v2.app.addressLabel")}</p>
-      {/* 1,671 characters: shown, copied and scanned, never typed */}
+      {/* 1,671 characters: copied and scanned, never typed; shown short, the full text folded (a shorter page) */}
       <div className="flex flex-col items-start gap-3 sm:flex-row">
         <div className="shrink-0 bg-white p-2" data-testid="v2-address-qr">
           <QRCode value={address} size={160} level="L" />
         </div>
-        <p className="w-full min-w-0 break-all font-mono text-xs text-p01-text">{address}</p>
+        <div className="w-full min-w-0 space-y-1">
+          <p className="font-mono text-xs text-p01-text" data-testid="v2-address-short">
+            {address.length > 24 ? `${address.slice(0, 10)}...${address.slice(-8)}` : address}
+          </p>
+          {address.length > 24 && (
+            <details className="text-xs text-p01-text-dim" data-testid="v2-address-full">
+              <summary className="cursor-pointer">{t("v2.app.showAddress")}</summary>
+              <p className="mt-1 break-all font-mono text-p01-text">{address}</p>
+            </details>
+          )}
+        </div>
       </div>
       <button
         type="button"
