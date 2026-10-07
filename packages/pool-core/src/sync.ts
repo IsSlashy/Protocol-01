@@ -137,6 +137,18 @@ export class PoolReplica {
     return out;
   }
 
+  /** Forget every synced window (kept windows that failed the check are read again from the network). */
+  reset(): void {
+    this.trees.clear();
+    this.pending.clear();
+    this.nullifiers.clear();
+    this.checkpoints.length = 0;
+    this.events.length = 0;
+    this.acc = new Uint8Array(32);
+    this.accIndex = 0n;
+    this.nextEpoch = 0n;
+  }
+
   /** Verify the replica against the on-chain accumulator (a global account, the same read for every wallet). */
   verify(acc: { acc: Uint8Array; index: bigint }): void {
     if (acc.index !== this.accIndex || toHex(acc.acc) !== toHex(this.acc)) throw new SyncError('replica does not match the pool accumulator');

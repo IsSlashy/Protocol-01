@@ -1,0 +1,503 @@
+/**
+ * The private balance in one or two calls (founder 2026-10-07 point 78, "plug and play"; a partner app such as Loofta
+ * should not feel it). Framework-free: no React, DOM or Next; the caller injects a key-value storage, the wallet
+ * deps of createStyxWallet and a local key.
+ *
+ *   const localKey = localKeyFromSignature(await signer.signMessage(utf8(unlockMessage({ domain, address }))), address);
+ *   const pb = await openPrivateBalance({ deps, storage, windows, localKey });
+ *
+ * What it does, and nothing else:
+ * - creates the private balance silently on the first open, in RECOVERABLE mode, from a master secret drawn from the
+ *   CSPRNG (never from a wallet signature; SPEC-DELTA 4.1), and opens it by itself on the next ones;
+ * - keeps that master secret on the device sealed under the local key (XChaCha20-Poly1305), a key derived from the
+ *   wallet's signature of a fixed message: it only seals the local copy, it is never a protocol secret, and the 24
+ *   words do not depend on it;
+ * - syncs in the background (never awaited by an open), with its progress, a plain failure kind and a stall limit;
+ * - keeps the completed mirror windows (public, the same for every wallet) so a reopen fetches only the new epochs;
+ *   every window, kept or fetched, goes through the core's sync and its check against the chain exactly as before,
+ *   and a failed check drops the kept windows and starts again from the network;
+ * - says whether the 24 words were noted (the backup reminder), and restores from the 24 words.
+ */
+import { xchacha20poly1305 } from '@noble/ciphers/chacha.js';
+import { concat, utf8 } from './felt';
+import { platformCsprng, randomBytes, type Csprng } from './rng';
+import { deriveKeys, msFromWords, wordsOf } from './keys';
+import { Vault, type KeyValueStore } from './vault';
+import type { MirrorClient } from './sync';
+import type { FetchLike } from './transport/http';
+import { createStyxWallet, type StyxWallet } from './wallet/core';
+import type { StyxEvent, StyxWalletDeps } from './wallet/types';
+
+/** The core's storage keys this module seals (the master secret, the mode and the counters), and its own. */
+const SEALED_PREFIXES = ['wallet:', 'easy:'];
+const MS_KEY = 'wallet:ms';
+const NOTED_KEY = 'easy:words-noted';
+
+export { localKeyFromSignature, unlockMessage } from './localKey';
+
+/** The 24 words given do not open the private balance this device keeps: nothing was changed. */
+export class RestoreMismatchError extends Error {
+  readonly code = 'mismatch';
+  constructor() {
+    super('these 24 words do not open the private balance kept on this device');
+    this.name = 'RestoreMismatchError';
+  }
+}
+
+/** A restore refused before anything changed: `invalid-words` (not 24 valid BIP-39 words) or `not-empty`. */
+export class RestoreRefusedError extends Error {
+  constructor(readonly code: 'invalid-words' | 'not-empty', msg: string) {
+    super(msg);
+    this.name = 'RestoreRefusedError';
+  }
+}
+
+function wordsChecked(words: string[]): Uint8Array {
+  try {
+    return msFromWords(words);
+  } catch {
+    throw new RestoreRefusedError('invalid-words', 'the 24 words are not valid');
+  }
+}
+
+export class WrongLocalKeyError extends Error {
+  constructor() {
+    super('the private balance on this device was sealed by another wallet signature');
+    this.name = 'WrongLocalKeyError';
+  }
+}
+
+/** The storage the core reads, with the master secret and this module's keys sealed under the local key. */
+export function sealedStorage(inner: KeyValueStore, localKey: Uint8Array, rng: Csprng = platformCsprng): KeyValueStore {
+  if (localKey.length !== 32) throw new Error('local key: 32 bytes');
+  const sealed = (k: string) => SEALED_PREFIXES.some((p) => k.startsWith(p));
+  const aead = (k: string, nonce: Uint8Array) => xchacha20poly1305(localKey, nonce, utf8(`P01/v2/local:${k}`));
+  return {
+    async get(k) {
+      const b = await inner.get(k);
+      if (!b || !sealed(k)) return b;
+      try {
+        return aead(k, b.subarray(0, 24)).decrypt(b.subarray(24));
+      } catch {
+        throw new WrongLocalKeyError();
+      }
+    },
+    async put(k, v) {
+      if (!sealed(k)) return inner.put(k, v);
+      const nonce = randomBytes(rng, 24);
+      return inner.put(k, concat(nonce, aead(k, nonce).encrypt(v)));
+    },
+    delete: (k) => inner.delete(k),
+    keys: () => inner.keys(),
+  };
+}
+
+/** What the mirror reported and what was fetched: the sync's progress, and the time of the last move. */
+export interface SyncMeter {
+  last: bigint | null;
+  next: bigint;
+  movedAt: number;
+  onMove: (() => void) | null;
+}
+
+/** The mirror as the core reads it, counted. */
+export function meteredMirror(m: MirrorClient): { mirror: MirrorClient; meter: SyncMeter } {
+  const meter: SyncMeter = { last: null, next: 0n, movedAt: Date.now(), onMove: null };
+  const moved = () => {
+    meter.movedAt = Date.now();
+    meter.onMove?.();
+  };
+  return {
+    meter,
+    mirror: {
+      async lastCompletedEpoch() {
+        const e = await m.lastCompletedEpoch();
+        meter.last = e;
+        moved();
+        return e;
+      },
+      async window(e) {
+        const b = await m.window(e);
+        if (e + 1n > meter.next) meter.next = e + 1n;
+        moved();
+        return b;
+      },
+    },
+  };
+}
+
+/** A fetch whose answer (headers, then body) must come within `ms`, else it fails like a dropped connection. */
+export function timedFetch(f: FetchLike, ms: number): FetchLike {
+  return async (url, init) => {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const late = new Promise<never>((_ok, fail) => {
+      timer = setTimeout(() => fail(new Error(`no answer within ${ms} ms`)), ms);
+    });
+    late.catch(() => {});
+    const within = <T>(p: Promise<T>) => Promise.race([p, late]);
+    const body = <T>(p: Promise<T>) => within(p).finally(() => clearTimeout(timer));
+    const r = await within(f(url, init)).catch((e: unknown) => {
+      clearTimeout(timer);
+      throw e;
+    });
+    return { ok: r.ok, status: r.status, arrayBuffer: () => body(r.arrayBuffer()), json: () => body(r.json()) };
+  };
+}
+
+const CHUNK = 64n;
+
+/**
+ * Completed mirror windows kept in `store`, 64 to a record, so a reopen reads them from the device; a window not
+ * kept is fetched with up to `prefetch` of the next ones at once (the same windows every wallet fetches). Nothing is
+ * trusted here: the core applies kept windows exactly like fetched ones and its sync checks them against the chain.
+ */
+export function cachedMirror(m: MirrorClient, store: KeyValueStore, o: { prefetch?: number } = {}): MirrorClient & { clear(): Promise<void>; isNetworkFailure(e: unknown): boolean } {
+  const prefetch = BigInt(Math.max(1, o.prefetch ?? 8));
+  const chunks = new Map<bigint, (Uint8Array | undefined)[]>();
+  const inflight = new Map<bigint, Promise<Uint8Array>>();
+  let last: bigint | null = null;
+  const key = (c: bigint) => `mirror:win:${c.toString()}`;
+  // the errors the network gave (a kept window that fails the check is not one of them)
+  const failures = new WeakSet<object>();
+  const mark = (e: unknown) => {
+    if (typeof e === 'object' && e !== null) failures.add(e);
+    throw e;
+  };
+
+  async function chunkOf(c: bigint) {
+    let ws = chunks.get(c);
+    if (ws) return ws;
+    ws = decodeChunk((await store.get(key(c)).catch(() => undefined)) ?? null);
+    chunks.set(c, ws);
+    return ws;
+  }
+  async function keep(e: bigint, b: Uint8Array) {
+    const c = e / CHUNK;
+    const ws = await chunkOf(c);
+    ws[Number(e % CHUNK)] = b;
+    // a record is written when it is full, and the newest one at each window it gains (prefetched windows land out
+    // of order); a crash only costs a refetch
+    const full = ws.filter(Boolean).length === Number(CHUNK);
+    if (full || (last !== null && c === last / CHUNK)) await store.put(key(c), encodeChunk(ws)).catch(() => {});
+  }
+  function fetchOne(e: bigint): Promise<Uint8Array> {
+    let p = inflight.get(e);
+    if (!p) {
+      p = m.window(e).catch(mark).then(async (b) => {
+        await keep(e, b);
+        return b;
+      });
+      p.finally(() => inflight.delete(e)).catch(() => {});
+      inflight.set(e, p);
+    }
+    return p;
+  }
+  return {
+    async lastCompletedEpoch() {
+      last = await m.lastCompletedEpoch().catch(mark);
+      return last;
+    },
+    async window(e) {
+      const ws = await chunkOf(e / CHUNK);
+      const kept = ws[Number(e % CHUNK)];
+      if (kept) return kept;
+      const end = last !== null && last < e + prefetch - 1n ? last : e + prefetch - 1n;
+      for (let k = e + 1n; k <= end; k++) {
+        const cs = await chunkOf(k / CHUNK);
+        if (!cs[Number(k % CHUNK)]) fetchOne(k).catch(() => {});
+      }
+      return fetchOne(e);
+    },
+    isNetworkFailure: (e) => typeof e === 'object' && e !== null && failures.has(e),
+    async clear() {
+      chunks.clear();
+      for (const k of await store.keys()) if (k.startsWith('mirror:win:')) await store.delete(k);
+    },
+  };
+}
+
+function encodeChunk(ws: (Uint8Array | undefined)[]): Uint8Array {
+  const parts: Uint8Array[] = [];
+  for (let i = 0; i < Number(CHUNK); i++) {
+    const w = ws[i];
+    const len = new Uint8Array(4);
+    new DataView(len.buffer).setUint32(0, w ? w.length + 1 : 0, true);
+    parts.push(len);
+    if (w) parts.push(w);
+  }
+  return concat(...parts);
+}
+
+function decodeChunk(b: Uint8Array | null): (Uint8Array | undefined)[] {
+  const ws: (Uint8Array | undefined)[] = new Array(Number(CHUNK)).fill(undefined);
+  if (!b) return ws;
+  try {
+    const dv = new DataView(b.buffer, b.byteOffset, b.byteLength);
+    let at = 0;
+    for (let i = 0; i < Number(CHUNK); i++) {
+      const n = dv.getUint32(at, true);
+      at += 4;
+      if (n > 0) {
+        ws[i] = b.slice(at, at + n - 1);
+        at += n - 1;
+      }
+    }
+    return ws;
+  } catch {
+    return new Array(Number(CHUNK)).fill(undefined); // an unreadable record is fetched again
+  }
+}
+
+/** The sync with the pool, as the screens show it. */
+export interface SyncState {
+  /** idle before the first run, syncing while one runs, synced once one completed, failed when the last one stopped */
+  phase: 'idle' | 'syncing' | 'synced' | 'failed';
+  /** completed windows this device holds, and how many the mirror has (null until it said) */
+  done: number;
+  total: number | null;
+  startedAt: number | null;
+  /** at least one run completed: until then the balance is not known */
+  everSynced: boolean;
+  /** why the last run stopped: the network (no answer in time, an HTTP error) or the check against the chain */
+  error: 'network' | 'check' | null;
+}
+
+/** a run with no new window and no answer for this long ends as failed (it may still land later) */
+export const STALL_MS = 90_000;
+/** one mirror read (headers and body) that does not answer in this long fails; the mirror client tries it again */
+export const MIRROR_TIMEOUT_MS = 30_000;
+const PROGRESS_MS = 500;
+
+/**
+ * One sync at a time in the background (a second caller joins the running one), its state, and progress events at
+ * most every 500 ms. `sync` is the core's sync; `held` the windows the core holds (replica.nextEpoch).
+ */
+export function syncRunner(o: { sync: () => Promise<unknown>; held: () => bigint; meter?: SyncMeter; stallMs?: number; onChange: (kind: 'syncState' | 'syncProgress') => void }) {
+  const stallMs = o.stallMs ?? STALL_MS;
+  const st: Omit<SyncState, 'done' | 'total'> = { phase: 'idle', startedAt: null, everSynced: false, error: null };
+  let running: Promise<void> | null = null;
+  let lastPing = 0;
+  if (o.meter) {
+    o.meter.onMove = () => {
+      if (Date.now() - lastPing < PROGRESS_MS) return;
+      lastPing = Date.now();
+      o.onChange('syncProgress');
+    };
+  }
+  function state(): SyncState {
+    const held = o.held();
+    const next = o.meter && o.meter.next > held ? o.meter.next : held;
+    const total = o.meter?.last != null ? Number(o.meter.last) + 1 : null;
+    return { ...st, done: total !== null ? Math.min(Number(next), total) : Number(next), total };
+  }
+  function run(): Promise<void> {
+    if (running) return running;
+    Object.assign(st, { phase: 'syncing', startedAt: Date.now(), error: null });
+    o.onChange('syncState');
+    const startedAt = Date.now();
+    const work = o.sync().then(
+      () => void Object.assign(st, { phase: 'synced', everSynced: true, error: null }),
+      (e: unknown) => {
+        Object.assign(st, { phase: 'failed', error: (e as { name?: string } | null)?.name === 'SyncError' ? 'check' : 'network' });
+        throw e;
+      },
+    );
+    const stalled = new Promise<never>((_ok, fail) => {
+      const timer = setInterval(() => {
+        if (Date.now() - Math.max(startedAt, o.meter?.movedAt ?? 0) > stallMs) {
+          clearInterval(timer);
+          fail(new Error('the sync made no progress'));
+        }
+      }, 1_000);
+      work.then(() => clearInterval(timer), () => clearInterval(timer));
+    });
+    const r: Promise<void> = Promise.race([work, stalled])
+      .catch((e: unknown) => {
+        if (st.phase === 'syncing') Object.assign(st, { phase: 'failed', error: 'network' });
+        throw e;
+      })
+      .finally(() => {
+        if (running === r) running = null;
+        o.onChange('syncState');
+      });
+    // a run that ends after its stall still counts, and wakes the screens
+    work.then(() => o.onChange('syncState'), () => {});
+    running = r;
+    return r;
+  }
+  return { run, state };
+}
+
+export interface BackupReminder {
+  /** the user said the 24 words are written down */
+  wordsNoted: boolean;
+  /** the private balance holds funds while the words are not noted: say it louder */
+  urgent: boolean;
+}
+
+export interface PrivateBalance {
+  /** the open core: requests, payments, claims, deposits */
+  readonly wallet: StyxWallet;
+  /** this open made a new private balance */
+  readonly created: boolean;
+  sync(): Promise<void>;
+  syncState(): SyncState;
+  backup(): BackupReminder;
+  /** the 24 words of this private balance (show them only on the user's request) */
+  words(): Promise<string[]>;
+  markWordsNoted(): Promise<void>;
+  /** a restore here replaces nothing of value: no note, request or deposit in this private balance yet */
+  canRestore(): boolean;
+  /** rebuild from the 24 words: everything is found again by scanning the pool */
+  restore(words: string[]): Promise<void>;
+  on(listener: (e: { kind: string }) => void): () => void;
+  close(): void;
+}
+
+export interface OpenOptions {
+  /** createStyxWallet's deps; storage, media and mirror are this module's */
+  deps: Omit<StyxWalletDeps, 'storage' | 'media'>;
+  /** the private balance's own storage (one per wallet address) */
+  storage: KeyValueStore;
+  /** the completed mirror windows (public, may be shared by every private balance of the device) */
+  windows?: KeyValueStore;
+  localKey: Uint8Array;
+  stallMs?: number;
+}
+
+/**
+ * Restore from the 24 words where the device keeps a balance it cannot open (WrongLocalKeyError) or keeps none: the
+ * entries kept must open under these words, else RestoreMismatchError and nothing is changed.
+ */
+export async function restorePrivateBalance(o: OpenOptions & { words: string[] }): Promise<PrivateBalance> {
+  return openPrivateBalance({ ...o, restoreWords: o.words });
+}
+
+/**
+ * Open the private balance of this device under `localKey`: create it (recoverable mode) when the storage holds
+ * none, else open it. Never waits for the sync. Throws WrongLocalKeyError when the storage was sealed under another
+ * key (another wallet, or a wallet whose signature changed): the caller offers a restore from the 24 words.
+ */
+export async function openPrivateBalance(o: OpenOptions & { restoreWords?: string[] }): Promise<PrivateBalance> {
+  const storage = sealedStorage(o.storage, o.localKey, o.deps.rng);
+  const listeners = new Set<(e: { kind: string }) => void>();
+  const ping = (kind: string) => {
+    for (const l of [...listeners]) l({ kind });
+  };
+  const cached = o.windows ? cachedMirror(o.deps.mirror, o.windows) : null;
+  const metered = meteredMirror(cached ?? o.deps.mirror);
+  let core = build();
+  let created = false;
+  let noted = false;
+
+  function build() {
+    const c = createStyxWallet({ ...o.deps, storage, media: [], mirror: metered.mirror });
+    c.on((e: StyxEvent) => ping(e.kind));
+    return c;
+  }
+
+  /** the words, checked; the entries kept here must open under them (`wipe`: the caller knows they hold nothing) */
+  async function restoreInto(words: string[], wipe: boolean) {
+    const ms = wordsChecked(words);
+    if (wipe) {
+      for (const k of await o.storage.keys()) if (k.startsWith('v2e:')) await o.storage.delete(k);
+    } else {
+      try {
+        await new Vault(o.storage, [], deriveKeys(ms).bk, o.deps.rng ?? platformCsprng, 'recoverable').load();
+      } catch {
+        throw new RestoreMismatchError();
+      }
+    }
+    core.lock();
+    for (const k of await o.storage.keys()) if (SEALED_PREFIXES.some((p) => k.startsWith(p))) await o.storage.delete(k);
+    metered.meter.next = 0n;
+    core = build();
+    await core.restore({ words: wordsOf(ms), mode: 'recoverable' });
+    await storage.put(NOTED_KEY, utf8('1'));
+    noted = true;
+    created = false;
+  }
+
+  if (o.restoreWords) {
+    await restoreInto(o.restoreWords, false);
+  } else if (await o.storage.get(MS_KEY)) {
+    await storage.get(MS_KEY); // throws WrongLocalKeyError under another key
+    await core.unlock();
+    noted = !!(await storage.get(NOTED_KEY));
+  } else {
+    await core.create({ mode: 'recoverable' });
+    created = true;
+  }
+
+  let retried = false;
+  async function syncOnce() {
+    const c = core;
+    try {
+      await c.sync();
+    } catch (e) {
+      // a core a restore replaced meanwhile failed because it was closed: nothing to report or recover
+      if (c !== core) return;
+      // kept windows that fail (the chain check, or a record that does not read) are dropped, and the pool is read
+      // again from the network, once, into the same core; a network failure is only reported
+      if (!cached || retried || cached.isNetworkFailure(e)) throw e;
+      retried = true;
+      await cached.clear();
+      c.replica.reset();
+      metered.meter.next = 0n;
+      await c.sync();
+    }
+  }
+  // one runner per core: a restore starts a fresh one rather than joining a run of the core it replaced
+  const newRunner = () => syncRunner({ sync: syncOnce, held: () => core.replica.nextEpoch, meter: metered.meter, stallMs: o.stallMs, onChange: ping });
+  let runner = newRunner();
+  runner.run().catch(() => {});
+
+  const holdsValue = () => core.vault().all().some((e) => e.type !== 'static');
+  return {
+    get wallet() {
+      return core;
+    },
+    get created() {
+      return created;
+    },
+    sync: () => runner.run(),
+    syncState: () => runner.state(),
+    backup() {
+      let funds = false;
+      try {
+        funds = core.balance().totalLamports > 0n;
+      } catch {
+        funds = false;
+      }
+      return { wordsNoted: noted, urgent: !noted && funds };
+    },
+    async words() {
+      const ms = await storage.get(MS_KEY);
+      if (!ms) throw new Error('no private balance on this device');
+      return wordsOf(ms);
+    },
+    async markWordsNoted() {
+      await storage.put(NOTED_KEY, utf8('1'));
+      noted = true;
+      ping('backupState');
+    },
+    canRestore: () => !holdsValue(),
+    async restore(words) {
+      wordsChecked(words);
+      if (holdsValue()) throw new RestoreRefusedError('not-empty', 'this private balance already holds notes or requests: a restore here would replace them');
+      // the balance made on this device holds nothing yet (its static address only): it goes
+      await restoreInto(words, true);
+      ping('walletReady');
+      runner = newRunner();
+      runner.run().catch(() => {});
+    },
+    on(l) {
+      listeners.add(l);
+      return () => listeners.delete(l);
+    },
+    close() {
+      core.lock();
+      listeners.clear();
+    },
+  };
+}
