@@ -11,7 +11,7 @@ import { claimLinkFromFragment, claimShareMessage, claimShareUrl } from '@/lib/p
  * in the URL's fragment, and the page reads it there.
  */
 
-// The real keys: the global setup stubs PublicKey, and the bound wallet is decoded from the link's 32 bytes.
+// WP10e point 63: a bearer link (format 2) carries its one-time key; the page shows no wallet.
 vi.unmock('@solana/web3.js');
 
 let slot = 1_000;
@@ -34,13 +34,12 @@ const root = path.resolve(__dirname, '../../app/claim');
 
 /** A link in the core's layout: 1 | v | psi 64 | r 64 | oRef 32 | tExp | pkB 32 | cm 32 | rho 32. */
 async function makeLink(v: bigint, tExp: bigint) {
-  const { PublicKey } = await import('@solana/web3.js');
   const b = new Uint8Array(273);
   const dv = new DataView(b.buffer);
-  b[0] = 1;
+  b[0] = 2;
   dv.setBigUint64(1, v, true);
   dv.setBigUint64(1 + 8 + 64 + 64 + 32, tExp, true);
-  b.set(new PublicKey(PAYEE).toBytes(), 1 + 8 + 64 + 64 + 32 + 8);
+  b.fill(7, 1 + 8 + 64 + 64 + 32 + 8, 1 + 8 + 64 + 64 + 32 + 8 + 32);
   return `styx-claim:${Buffer.from(b).toString('base64url')}`;
 }
 
@@ -63,13 +62,13 @@ describe('/claim metadata: generic, the same for every link', () => {
     const meta = await generateMetadata();
     const all = JSON.stringify(meta);
     expect(meta.title).toBe('Someone sent you SOL on Styx');
-    expect(meta.description).toBe('Open the link to claim them with your wallet. A private payment on Solana.');
+    expect(meta.description).toBe('Open the link to claim them. A private payment on Solana.');
     expect(meta.openGraph).toMatchObject({ url: 'https://styx.cash/claim', title: meta.title });
     expect(meta.twitter).toMatchObject({ card: 'summary_large_image' });
     expect(all).not.toMatch(/styx-claim|\d+([.,]\d+)?\s*SOL|[1-9A-HJ-NP-Za-km-z]{32,44}/);
     expect(meta.robots).toMatchObject({ index: false });
     expect(fr.v2.claimPage.metaTitle).toBe('Quelqu’un vous a envoyé des SOL sur Styx');
-    expect(fr.v2.claimPage.metaDescription).toBe('Ouvrez le lien pour les réclamer avec votre wallet. Paiement privé sur Solana.');
+    expect(fr.v2.claimPage.metaDescription).toBe('Ouvrez le lien pour les réclamer. Paiement privé sur Solana.');
   });
 
   it('the route reads no path segment or query, only the fragment in the browser; the card is static', () => {
@@ -86,11 +85,13 @@ describe('/claim metadata: generic, the same for every link', () => {
 });
 
 describe('/claim page: the link read from the fragment', () => {
-  it('a valid link: the amount for you, the bound wallet, the time left, one Claim button, one line to discover Styx', async () => {
+  it('a valid link: the amount for you, the bearer line (like cash, the sender sees when), the time left, one Claim button, one line to discover Styx', async () => {
     const link = await makeLink(500_000_000n, 1_000n + 9_000n);
     const { container } = await renderLanding(`#${link}`);
     expect((await screen.findByTestId('claim-amount')).textContent).toBe(c.amount.replace('{amount}', '0.5'));
-    expect(screen.getByText(c.wallet.replace('{wallet}', '7gWp…6QmU'))).toBeInTheDocument();
+    expect(screen.getByTestId('claim-bearer').textContent).toBe(c.wallet);
+    expect(c.wallet).toMatch(/like cash/i);
+    expect(c.wallet).toMatch(/sender can see when/);
     expect(await screen.findByText(c.timeLeft.replace('{wait}', '60 min'))).toBeInTheDocument();
     expect(screen.getAllByRole('button')).toHaveLength(1);
     expect(screen.getByRole('button', { name: c.button })).toBeInTheDocument();
@@ -139,7 +140,7 @@ describe('the share message', () => {
       expect(message).toContain(url);
       expect(message.replace(url, '')).not.toMatch(/\d/);
     }
-    expect(fr.v2.send.shareMessage).toBe('Je t’ai envoyé des SOL sur Styx. Ouvre ce lien pour les réclamer avec ton wallet : {url}');
+    expect(fr.v2.send.shareMessage).toBe('Je t’ai envoyé des SOL sur Styx. Ouvre ce lien pour les réclamer : {url}');
   });
 });
 

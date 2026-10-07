@@ -14,7 +14,6 @@ import RequestBlock from "./RequestBlock";
 import SubscriptionsV2Pane, { useSubscriptionsV2 } from "./SubscriptionsV2Pane";
 import ClaimBlock from "./ClaimBlock";
 import UnclaimedLinks from "./UnclaimedLinks";
-import type { ClaimSignerView } from "@/lib/pay-v2/core";
 import { claimLinkFromHash } from "@/lib/pay-v2/claimLink";
 import { formatWait } from "./parts";
 
@@ -44,8 +43,6 @@ export default function AppV2(props: {
   token: PoolToken;
   /** The connected wallet's button (disconnect), drawn at the end of the tab bar as in the classic app. */
   walletButton: ReactNode;
-  /** The connected wallet as the payee of a link payment: its address and its message signer. */
-  claimSigner?: ClaimSignerView | null;
   onSendBusy?: (busy: boolean) => void;
   onToolsBusy?: (busy: boolean) => void;
 }) {
@@ -106,7 +103,7 @@ export default function AppV2(props: {
           {/* Two cards, side by side from 768px: ask for a payment, claim a link. */}
           <div className="styx-receive-grid">
             <RequestBlock inlineNotice={false} />
-            <ClaimBlock signer={props.claimSigner ?? null} slot={slot} initialLink={openedLink} inlineNotice={false} />
+            <ClaimBlock slot={slot} initialLink={openedLink} inlineNotice={false} />
           </div>
         </div>
       )}

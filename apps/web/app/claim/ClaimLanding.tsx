@@ -11,8 +11,9 @@ import { formatWait } from "@/components/pay/v2/parts";
 
 /**
  * The claim page's content: the link read from the fragment, here in the browser, then "{amount} SOL for you", the
- * wallet it is bound to, the time left, and one Claim button that opens /app on Receive with the link in its claim
- * card (/app#claim=..., the fragment again), where the payee connects that wallet and the core's wallet.claim runs.
+ * bearer line (WP10e point 63: whoever holds the link claims it, like cash; the sender sees when), the time left, and
+ * one Claim button that opens /app on Receive with the link in its claim card (/app#claim=..., the fragment again),
+ * where the core's wallet.claim runs with the link's own one-time key.
  * With no link, a damaged one or an expired one, a plain state saying so. One line invites a newcomer to the home.
  */
 export default function ClaimLanding() {
@@ -46,7 +47,6 @@ export default function ClaimLanding() {
   const expired = !!info && slot !== null && slot > info.tExp;
   const amount = info ? formatSol(info.amount) : "";
   const shown = locale === "fr" ? amount.replace(".", ",") : amount;
-  const short = (w: string) => `${w.slice(0, 4)}…${w.slice(-4)}`;
 
   let body;
   if (link === undefined) {
@@ -72,7 +72,7 @@ export default function ClaimLanding() {
         <h1 className="styx-h1 styx-claim-title" data-testid="claim-amount">
           {t("v2.claimPage.amount").replace("{amount}", shown)}
         </h1>
-        <p className="styx-claim-line">{t("v2.claimPage.wallet").replace("{wallet}", short(info.wallet))}</p>
+        <p className="styx-claim-line" data-testid="claim-bearer">{t("v2.claimPage.wallet")}</p>
         {slot !== null && (
           <p className="styx-claim-line styx-claim-dim">
             {t("v2.claimPage.timeLeft").replace("{wait}", formatWait(slotsToSeconds(info.tExp - slot)))}

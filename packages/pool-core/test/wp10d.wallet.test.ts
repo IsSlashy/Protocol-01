@@ -15,6 +15,8 @@ import { decodeStatement, pkFromLimbs } from '../src/vjs.js';
 import { ed25519Verify } from '../src/relayer/claimSig.js';
 import { PlanError } from '../src/vjs.js';
 import { PROFILE_V48 } from '../src/constants.js';
+import { decodeClaimLink } from '../src/claim.js';
+import { EXIT_SHIFT_BPS } from '../src/linkChecks.js';
 import { w } from './fixture.js';
 import { crowd, fresh, SUBMITTER, world } from './world.js';
 
@@ -104,13 +106,18 @@ describe('WP10d point 54: self-link confirmation', () => {
 });
 
 describe('WP10d point 58: exits that their amount gives away', () => {
-  it('an exact non-standard exit needs the confirmation; the diluted plan splits it into standard parts', async () => {
+  it('an exact non-standard exit needs the confirmation; the default plan is the shifted exit (WP10e item 4: any amount on the grid, no standard sizes)', async () => {
     const W = world();
     const A = W.mk();
     await funded(W, A);
     const plan = A.wal.planPayment({ to: { kind: 'address', address: fresh().toBase58() }, amountLamports: 250_000_000n });
     expect(plan.exactExit).toBe('not-standard');
-    expect(plan.dilution).toEqual({ pieces: [200_000_000n, 50_000_000n], kept: 0n });
+    const dd = plan.dilution!;
+    expect(dd.pieces).toEqual([dd.total]);
+    expect(dd.total % 100_000n).toBe(0n);
+    expect(dd.total).toBeGreaterThanOrEqual(250_000_000n - (250_000_000n * BigInt(EXIT_SHIFT_BPS)) / 10_000n - 100_000n);
+    expect(dd.total).toBeLessThanOrEqual(250_000_000n + (250_000_000n * BigInt(EXIT_SHIFT_BPS)) / 10_000n);
+    expect(dd.total + dd.kept - dd.topUp).toBe(250_000_000n);
     expect(await code(A.wal.prepare(plan))).toBe('exact-exit');
     (await A.wal.prepare(plan, { confirmExactExit: true })).cancel();
     expect(A.wal.planPayment({ to: { kind: 'address', address: fresh().toBase58() }, amountLamports: 200_000_000n }).exactExit).toBeUndefined();
@@ -133,13 +140,16 @@ describe('WP10d point 58: exits that their amount gives away', () => {
     const parts = exact.dilution!;
     const total = parts.pieces.reduce((a, b) => a + b, 0n);
     expect(total).toBeLessThan(370_000_000n - BigInt(parts.pieces.length) * 650_000n - 1_000_000n);
-    for (const x of parts.pieces) expect([5_000_000_000n, 2_000_000_000n, 1_000_000_000n, 500_000_000n, 200_000_000n, 100_000_000n, 50_000_000n, 20_000_000n, 10_000_000n]).toContain(x);
+    // WP10e item 4: a shifted total on the 0.0001 SOL grid (no standard sizes); no other balance, so it shifts down
+    for (const x of parts.pieces) expect(x % 100_000n).toBe(0n);
+    expect(parts.topUp).toBe(0n);
     exact.dilution && expect(parts.kept + total).toBe(369_300_000n);
-    // the first part goes out as its own exit (immediate here: the discreet release is covered by the e2e suite)
+    // the first part goes out as its own exit (immediate here: the discreet release is covered by the e2e suite); it is
+    // not an exact match of the received payment, and exitDiluted confirms its own parts
     const first = B.wal.planPayment({ to: { kind: 'address', address: to }, amountLamports: parts.pieces[0] });
-    expect(first.exactExit).toBeUndefined();
+    expect(first.exactExit).not.toBe('equals-received');
     const before = W.sim.landed.length;
-    await B.wal.send(await B.wal.prepare(first), { waitLandingMs: 30_000 });
+    await B.wal.send(await B.wal.prepare(first, { confirmExactExit: true }), { waitLandingMs: 30_000 });
     expect(W.sim.landed.length).toBe(before + 1);
   }, 600_000);
 });
@@ -233,7 +243,7 @@ describe('WP10d item 3: the guard compares own and pool deposits in the same uni
 
 /** targeted mutants m08 and m15 of the WP10d run (logs/v2f-wp10d/mut): each survived until these tests named it */
 describe('WP10d mutants m08, m15 and m22', () => {
-  it('m22: without a span given, the first part is scheduled at a random moment of EXIT_SPREAD_SECONDS, never at once', async () => {
+  it('m22: the first part is scheduled at a random moment of EXIT_SPREAD_SECONDS (2 h, WP10e point 65), never at once', async () => {
     const W = world();
     const A = W.mk(); const B = W.mk();
     await funded(W, A);
@@ -249,30 +259,30 @@ describe('WP10d mutants m08, m15 and m22', () => {
       const e = await B.wal.exitDiluted({ address: fresh().toBase58(), amountLamports: 369_300_000n, onSchedule: (at) => { firsts.push(at[0] - t); throw new Error('stop'); } }).catch((x) => x);
       expect(String(e)).toMatch(/stop/);
     }
-    for (const d of firsts) expect(d >= 0 && d <= 6 * 3_600).toBe(true);
-    // eight draws of a 21,600 s span: all at 0 has a chance of 21,600^-8
+    for (const d of firsts) expect(d >= 0 && d <= 2 * 3_600).toBe(true);
+    // eight draws of a 7,200 s span: all at 0 has a chance of 7,200^-8
     expect(firsts.some((d) => d > 0)).toBe(true);
   }, 600_000);
 
   const keyOf = (k: Keypair) => createPrivateKey({ key: Buffer.concat([Buffer.from('302e020100300506032b657004220420', 'hex'), Buffer.from(k.secretKey.subarray(0, 32))]), format: 'der', type: 'pkcs8' });
   const signerOf = (k: Keypair) => ({ publicKey: k.publicKey.toBase58(), signMessage: async (m: Uint8Array) => new Uint8Array(edSign(null, m, keyOf(k))) });
 
-  it('m08: a link bound to the payee own deposit wallet is claimed only after the confirmation', async () => {
+  it('m08 (WP10e point 63): a bearer link never names a wallet of the holder, so a payee with a deposit wallet claims it with no self-link step', async () => {
     const W = world();
     const A = W.mk(); const B = W.mk();
     await funded(W, A); // A pays
-    const own = Keypair.generate(); // B deposits from this wallet, then a link to it is claimed
+    const own = Keypair.generate(); // B deposits from this wallet; the link names a one-time key, never this wallet
     await B.wal.create();
     await B.wal.deposit(10_000_000n, { address: own.publicKey.toBase58(), sendDeposit: async (d, x) => W.sim.deposit(own.publicKey.toBytes(), d, x) });
-    const res = await A.wal.send(await A.wal.prepare(A.wal.planPayment({ to: { kind: 'claim', pkB: own.publicKey.toBase58() }, amountLamports: 250_000_000n })), { waitLandingMs: 30_000 });
+    const res = await A.wal.send(await A.wal.prepare(A.wal.planPayment({ to: { kind: 'claim' }, amountLamports: 250_000_000n })), { waitLandingMs: 30_000 });
     W.sim.endEpoch(); W.sim.endEpoch();
     await B.wal.sync();
-    expect(await code(B.wal.claim(res.claimLink!, signerOf(own), { waitLandingMs: 30_000 }))).toBe('self-link');
-    const got = await B.wal.claim(res.claimLink!, signerOf(own), { waitLandingMs: 30_000, confirmSelfLink: true });
+    expect(Buffer.from(decodeClaimLink(res.claimLink!).pkB).equals(Buffer.from(own.publicKey.toBytes()))).toBe(false);
+    const got = await B.wal.claim(res.claimLink!, { waitLandingMs: 30_000 });
     expect(got.slot).toBeGreaterThan(0n);
   }, 600_000);
 
-  it('m15: exitDiluted hands each part over as a discreet send unless told otherwise', async () => {
+  it('m15: exitDiluted hands each part over as a discreet send (WP10e point 64: always; the caller has no mode)', async () => {
     const W = world();
     const A = W.mk(); const B = W.mk();
     await funded(W, A);
@@ -286,7 +296,7 @@ describe('WP10d mutants m08, m15 and m22', () => {
     W.sim.endEpoch(); W.sim.slot -= 700n; W.setClock(W.sim.unixTs);
     await B.wal.sync();
     const before = W.requests.length;
-    const run = B.wal.exitDiluted({ address: fresh().toBase58(), amountLamports: 369_300_000n, spreadSeconds: 0, waitLandingMs: 2_000, discreetWaitMs: 2_000, discreetPollMs: 100, queueWaitMs: 2_000 }).catch((e) => e);
+    const run = B.wal.exitDiluted({ address: fresh().toBase58(), amountLamports: 369_300_000n, onSchedule: (at) => W.setClock(at[0]), waitLandingMs: 2_000, discreetWaitMs: 2_000, discreetPollMs: 100, queueWaitMs: 2_000 }).catch((e) => e);
     for (let i = 0; i < 600 && !W.requests.slice(before).some((r) => r.body && r.url.includes('/api/v2/relay')); i++) await new Promise((r) => setTimeout(r, 100));
     const first = W.requests.slice(before).find((r) => r.body && r.url.includes('/api/v2/relay'));
     if (!first) throw new Error(`no hand-over: ${String(await run)}`);
@@ -342,11 +352,10 @@ describe('WP10d: a claimed amount stays a received payment after its attempt is 
     const A = W.mk(); const B = W.mk();
     await funded(W, A);
     await B.wal.create();
-    const bob = Keypair.generate();
-    const res = await A.wal.send(await A.wal.prepare(A.wal.planPayment({ to: { kind: 'claim', pkB: bob.publicKey.toBase58() }, amountLamports: 250_000_000n })), { waitLandingMs: 30_000 });
+    const res = await A.wal.send(await A.wal.prepare(A.wal.planPayment({ to: { kind: 'claim' }, amountLamports: 250_000_000n })), { waitLandingMs: 30_000 });
     W.sim.endEpoch(); W.sim.endEpoch();
     await B.wal.sync();
-    await B.wal.claim(res.claimLink!, signerOf(bob), { waitLandingMs: 30_000 });
+    await B.wal.claim(res.claimLink!, { waitLandingMs: 30_000 });
     for (let k = 0; k < 6; k++) W.sim.endEpoch();
     crowd(W.sim); W.sim.endEpoch(); W.sim.endEpoch();
     W.setClock(W.sim.unixTs + 400);
@@ -363,21 +372,21 @@ describe('WP10d verify mutants v17 and v19', () => {
     const W = world({ params: { claimsOn: true } });
     const A = W.mk();
     const dep = await funded(W, A);
-    const bob = Keypair.generate();
     const payees = [fresh(), fresh()];
     const settle = async () => { W.sim.endEpoch(); W.sim.endEpoch(); W.setClock(W.sim.unixTs + 400); await A.wal.sync(); };
     for (const to of payees) {
       await A.wal.send(await A.wal.prepare(A.wal.planPayment({ to: { kind: 'address', address: to.toBase58() }, amountLamports: 100_000_000n })), { waitLandingMs: 30_000 });
       await settle();
     }
-    await A.wal.send(await A.wal.prepare(A.wal.planPayment({ to: { kind: 'claim', pkB: bob.publicKey.toBase58() }, amountLamports: 100_000_000n })), { waitLandingMs: 30_000 });
+    const cl = await A.wal.send(await A.wal.prepare(A.wal.planPayment({ to: { kind: 'claim' }, amountLamports: 100_000_000n })), { waitLandingMs: 30_000 });
+    const linkPk = decodeClaimLink(cl.claimLink!).pkB;
     const pks = W.requests.filter((r) => r.body && new URL(r.url).pathname === '/api/v2/relay')
       .map((r) => Buffer.from(pkFromLimbs(decodeStatement(decodeSubmission(r.body!).statement).pk)!).toString('hex'));
     expect(pks.length).toBe(3);
     const hex = (b: Uint8Array) => Buffer.from(b).toString('hex');
     // the claim link spends no claim note, so it too names a one-time pad key (its claim key sits in the output owner)
     expect(new Set(pks).size).toBe(3);
-    const known = [hex(dep.toBytes()), hex(bob.publicKey.toBytes()), hex(SUBMITTER), ...payees.map((k) => hex(k.toBytes()))];
+    const known = [hex(dep.toBytes()), hex(linkPk), hex(SUBMITTER), ...payees.map((k) => hex(k.toBytes()))];
     for (const pad of pks) expect(known).not.toContain(pad);
   }, 600_000);
 

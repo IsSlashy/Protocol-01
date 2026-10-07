@@ -7,7 +7,6 @@
  */
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { Keypair, PublicKey } from '@solana/web3.js';
-import { createPrivateKey, sign as edSign } from 'node:crypto';
 import { createStyxWallet } from '../../src/wallet.js';
 import { createProverClient, inlineBackend } from '../../src/prover/client.js';
 import { handleMirror, handleRelay } from '../../src/server/handlers.js';
@@ -16,6 +15,7 @@ import { MemoryMedium, MemoryStore } from '../../src/vault.js';
 import { pdas, ZK_SHIELDED } from '../../src/chain/ix.js';
 import { platformCsprng, randomBytes } from '../../src/rng.js';
 import { attackReceiverView } from '../../src/adversary.js';
+import { base64url, fromBase64url } from '../../src/notes.js';
 import { w } from '../fixture.js';
 import { ERA, startWorld, type World } from './world.js';
 
@@ -46,8 +46,6 @@ async function fund(lamports: number): Promise<Keypair> {
   return k;
 }
 const blind = () => randomBytes(platformCsprng, 32).map((b, j) => (j % 8 === 7 ? b & 0x3f : b));
-const keyOf = (k: Keypair) => createPrivateKey({ key: Buffer.concat([Buffer.from('302e020100300506032b657004220420', 'hex'), Buffer.from(k.secretKey.subarray(0, 32))]), format: 'der', type: 'pkcs8' });
-const signerOf = (k: Keypair) => ({ publicKey: k.publicKey.toBase58(), signMessage: async (m: Uint8Array) => new Uint8Array(edSign(null, m, keyOf(k))) });
 
 beforeAll(async () => { W = await startWorld({ alt: true, claims: true }); }, 120_000);
 afterAll(async () => { await W?.close(); });
@@ -67,9 +65,8 @@ describe('claims on the real programs (litesvm)', () => {
     await A.sync(); await B.sync();
     await A.vault().restoreTest();
 
-    // link payment of 0.25 SOL bound to bob's key
-    const bob = Keypair.generate();
-    const plan = A.planPayment({ to: { kind: 'claim', pkB: bob.publicKey.toBase58() }, amountLamports: 250_000_000n });
+    // link payment of 0.25 SOL: a bearer link (WP10e point 63), its one-time key drawn by A's wallet
+    const plan = A.planPayment({ to: { kind: 'claim' }, amountLamports: 250_000_000n });
     expect(plan.route.route).toBe('v2');
     expect(plan.guard.verdict).toBe('send');
     const before = W.shim.landed.length;
@@ -83,13 +80,16 @@ describe('claims on the real programs (litesvm)', () => {
     await A.sync(); await B.sync();
     await A.vault().restoreTest();
 
-    await expect(B.claim(res.claimLink!, signerOf(Keypair.generate()))).rejects.toThrow();
-    const c = await B.claim(res.claimLink!, signerOf(bob), { waitLandingMs: 60_000 });
+    // a changed key in the link opens no note: refused
+    const raw = fromBase64url(res.claimLink!.slice(11));
+    raw.set(Keypair.generate().secretKey.subarray(0, 32), 1 + 8 + 64 + 64 + 32 + 8);
+    await expect(B.claim(`styx-claim:${base64url(raw)}`)).rejects.toThrow();
+    const c = await B.claim(res.claimLink!, { waitLandingMs: 60_000 });
     expect(c.attempts).toBe(1);
     await W.crank(); await W.checkpoint();
     await A.sync(); await B.sync();
     expect(B.balance().v2.lamports).toBe(250_000_000n - plan.fee);
-    expect(A.claimRefunds()).toEqual([expect.objectContaining({ lamports: 250_000_000n, wallet: bob.publicKey.toBase58(), claimed: true, refunded: false })]);
+    expect(A.claimRefunds()).toEqual([expect.objectContaining({ lamports: 250_000_000n, link: res.claimLink, claimed: true, refunded: false })]);
 
     // the adversarial receiver on exactly what bob's wallet synced: amount, landing time, every deposit's funder
     const evs = B.replica.events;
@@ -107,8 +107,7 @@ describe('claims on the real programs (litesvm)', () => {
     expect(held.includes(oneTime.publicKey.toBase58())).toBe(false);
 
     // an unclaimed link with a short expiry: refused before it, taken back after it
-    const carol = Keypair.generate();
-    const plan2 = A.planPayment({ to: { kind: 'claim', pkB: carol.publicKey.toBase58(), expiresInSlots: 1_500 }, amountLamports: 100_000_000n });
+    const plan2 = A.planPayment({ to: { kind: 'claim', expiresInSlots: 1_500 }, amountLamports: 100_000_000n });
     expect(plan2.guard.verdict).toBe('send');
     await A.send(await A.prepare(plan2), { waitLandingMs: 120_000 });
     await W.crank(); await W.checkpoint();

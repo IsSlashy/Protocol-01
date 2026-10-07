@@ -10,7 +10,7 @@ import { handleMirror, handleRelay, handleStatus } from '../src/server/handlers.
 import { claimSigOk } from '../src/relayer/claimSig.js';
 import { httpMirror, httpRelayer, type FetchLike } from '../src/transport/http.js';
 import { MemoryMedium, MemoryStore, type KeyValueStore } from '../src/vault.js';
-import { platformCsprng, randomBytes } from '../src/rng.js';
+import { platformCsprng, randomBytes, type Csprng } from '../src/rng.js';
 import { DEFAULT_POOL_PARAMS, PROFILE_V48, type PoolParams } from '../src/constants.js';
 import { h, w } from './fixture.js';
 import { SimPool } from './simpool.js';
@@ -40,13 +40,13 @@ export function world(o: { params?: Partial<PoolParams>; store?: KeyValueStore; 
   };
   let clock = sim.unixTs;
   const params = { ...DEFAULT_POOL_PARAMS, ...(o.params ?? {}) };
-  const mk = (mo: { wrapRelayer?: (r: ReturnType<typeof httpRelayer>) => ReturnType<typeof httpRelayer> } = {}) => {
+  const mk = (mo: { wrapRelayer?: (r: ReturnType<typeof httpRelayer>) => ReturnType<typeof httpRelayer>; rng?: Csprng } = {}) => {
     const events: StyxEvent[] = [];
     const chain = { ...sim.chain(), params: async () => params };
     const wal = createStyxWallet({
       w, storage: new MemoryStore(), media: [new MemoryMedium('usb')], mirror: httpMirror('https://styx.test', fetchFn),
       relayer: (mo.wrapRelayer ?? ((r) => r))(httpRelayer('https://styx.test', fetchFn)), prover: createProverClient(inlineBackend(w)), chain,
-      pool: { config: sim.config, deployment: sim.deployment }, now: () => clock,
+      pool: { config: sim.config, deployment: sim.deployment }, now: () => clock, ...(mo.rng ? { rng: mo.rng } : {}),
     });
     wal.on((e) => events.push(e));
     return { wal, events };

@@ -49,8 +49,6 @@ export interface GuardInput {
     payees: { id: string; time: number }[];
   };
   pool: { deposits: PoolDeposit[]; exits: PoolExit[] };
-  threshold?: number;
-  windowSeconds?: number;
 }
 
 export type ReasonCode =
@@ -176,8 +174,9 @@ interface Eval { crowd: number; reasons: GuardReason[] }
 
 function evaluate(inp: GuardInput, T: number): Eval {
   const p = inp.params;
-  const threshold = inp.threshold ?? GUARD_THRESHOLD;
-  const window = inp.windowSeconds ?? GUARD_WINDOW_SECONDS;
+  // WP10e point 64: constants of the core, the same for everyone; no caller can loosen them
+  const threshold = GUARD_THRESHOLD;
+  const window = GUARD_WINDOW_SECONDS;
   const ownSet = new Set(inp.own.addresses);
   for (const d of inp.own.deposits) ownSet.add(d.address);
   const inTree = inp.pool.deposits.filter((d) => d.g === inp.g && mature(d, T, p));
@@ -259,8 +258,9 @@ function evaluate(inp: GuardInput, T: number): Eval {
 
 /** The guard verdict. Pure. Never returns 'send' when a blocking check is under the threshold. */
 export function guardSend(inp: GuardInput): GuardVerdict {
-  const threshold = inp.threshold ?? GUARD_THRESHOLD;
-  const window = inp.windowSeconds ?? GUARD_WINDOW_SECONDS;
+  // WP10e point 64: constants of the core, the same for everyone; no caller can loosen them
+  const threshold = GUARD_THRESHOLD;
+  const window = GUARD_WINDOW_SECONDS;
   const T = inp.landingTime;
   const now = evaluate(inp, T);
   const youngTimes = inp.own.deposits.filter((d) => d.g === inp.g && T - d.time < YOUNG_SECONDS);

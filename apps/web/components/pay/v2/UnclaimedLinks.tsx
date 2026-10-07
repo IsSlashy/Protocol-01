@@ -12,7 +12,7 @@ import { formatWait } from "./parts";
 /**
  * The payer's link payments nobody has claimed yet, as one row of the Advanced list (founder 2026-10-04), shown only
  * while there is at least one (nothing at all otherwise, wired or not): the title with a count badge, and under it one
- * line per unclaimed link with its amount and bound wallet, and "Take back" once it has expired, through the take-back the
+ * line per unclaimed link with its amount and a copy of the bearer link, and "Take back" once it has expired, through the take-back the
  * integration wires around the core's buildClaimRefund (StyxWalletView.claimRefunds and refundClaim). Before expiry
  * only the payee can claim it.
  */
@@ -47,7 +47,6 @@ export default function UnclaimedLinks({ slot }: { slot: bigint | null }) {
     }
   }
 
-  const short = (w: string) => `${w.slice(0, 4)}…${w.slice(-4)}`;
   if (!wired || open.length === 0) return null;
   return (
     <div data-testid="v2-unclaimed">
@@ -69,9 +68,17 @@ export default function UnclaimedLinks({ slot }: { slot: bigint | null }) {
           return (
             <li key={c.id} className="flex items-center justify-between gap-3 py-1 text-xs">
               <div className="min-w-0">
-                <p className="font-mono text-p01-text">
-                  {t("v2.takeBack.row").replace("{amount}", formatSol(c.lamports)).replace("{wallet}", short(c.wallet))}
-                </p>
+                <p className="font-mono text-p01-text">{t("v2.takeBack.row").replace("{amount}", formatSol(c.lamports))}</p>
+                {c.link && (
+                  <button
+                    type="button"
+                    className="styx-tool-note underline underline-offset-2"
+                    onClick={() => void navigator.clipboard?.writeText(c.link!)}
+                    data-testid="v2-takeback-copy"
+                  >
+                    {t("v2.takeBack.copy")}
+                  </button>
+                )}
                 {!expired && slot !== null && (
                   <p className="styx-tool-note">{t("v2.takeBack.waiting").replace("{wait}", formatWait(slotsToSeconds(c.tExp - slot)))}</p>
                 )}

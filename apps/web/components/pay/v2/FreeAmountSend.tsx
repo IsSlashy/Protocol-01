@@ -33,9 +33,10 @@ export const DILUTED_SPREAD_SECONDS = EXIT_SPREAD_SECONDS;
  *    the missing doors are deposited (one public deposit), then it leaves by itself once the guard allows, with the
  *    expected wait on screen and a cancel until it leaves (lib/pay-v2/scheduled.ts).
  *  - The recipient field detects what was pasted and says so in one dim line (founder 2026-10-04): a Styx request
- *    is a private payment to a sealed note; a Solana address is a direct payment to that wallet, and only then a
- *    discreet "send a refundable link instead" turns that send into a claim note bound to the wallet (after the
- *    send, the link with a Copy button and one warning line); anything else is not recognised and nothing is sent.
+ *    is a private payment to a sealed note; a Solana address is a direct payment to that wallet; anything else is not
+ *    recognised and nothing is sent. A discreet "send a payment link instead" replaces the recipient with a bearer
+ *    link (WP10e point 63): the wallet draws its one-time key, the link carries it, whoever holds the link claims it;
+ *    the screen says before and after the send that a link is like cash and that the payer sees when it is claimed.
  *    The guard and the scheduled send apply to every kind.
  */
 export default function FreeAmountSend({ onBusyChange }: { onBusyChange?: (busy: boolean) => void }) {
@@ -66,10 +67,9 @@ export default function FreeAmountSend({ onBusyChange }: { onBusyChange?: (busy:
   const maturing = balance ? balance.v2.maturing.reduce((s, n) => s + n.v, 0n) : 0n;
 
   const parsed = parseRecipient(toText);
-  // A Solana address is a direct payment unless the sender asks for a refundable link: then the payee is the claim
-  // note bound to that wallet. The choice only exists for an address.
-  const byLink = asLink && parsed?.kind === "address";
-  const recipient: Payee | null = byLink && parsed?.kind === "address" ? { kind: "claim", pkB: parsed.address } : parsed;
+  // A payment link (WP10e point 63) needs no recipient: the wallet draws the link's one-time key.
+  const byLink = asLink;
+  const recipient: Payee | null = byLink ? { kind: "claim" } : parsed;
   const toAddress = recipient?.kind === "address";
   const limits = {
     fee: params?.F ?? 0n,
@@ -161,7 +161,6 @@ export default function FreeAmountSend({ onBusyChange }: { onBusyChange?: (busy:
         address: usable.to.address,
         amountLamports: usable.amount,
         confirmSelfLink: conf.self || undefined,
-        spreadSeconds: DILUTED_SPREAD_SECONDS,
         onSchedule: (at) => setDiluted({ n, k: 0, startsAt: at[0] ?? null, done: false }),
         onPiece: (k) => setDiluted((d) => (d ? { ...d, k: k + 1 } : d)),
       });
@@ -336,31 +335,40 @@ export default function FreeAmountSend({ onBusyChange }: { onBusyChange?: (busy:
         onChange={setAmountText}
       />
       <div>
-        <label htmlFor="p01-v2-to" className={LABEL}>
-          {t("v2.send.toLabel")}
-        </label>
-        <input
-          id="p01-v2-to"
-          value={toText}
-          onChange={(e) => setToText(e.target.value)}
-          placeholder={t("v2.send.toPlaceholder")}
-          spellCheck={false}
-          autoComplete="off"
-          autoCorrect="off"
-          autoCapitalize="off"
-          disabled={busy}
-          className={INPUT}
-        />
-        {parsed && (
+        {!byLink && (
+          <>
+            <label htmlFor="p01-v2-to" className={LABEL}>
+              {t("v2.send.toLabel")}
+            </label>
+            <input
+              id="p01-v2-to"
+              value={toText}
+              onChange={(e) => setToText(e.target.value)}
+              placeholder={t("v2.send.toPlaceholder")}
+              spellCheck={false}
+              autoComplete="off"
+              autoCorrect="off"
+              autoCapitalize="off"
+              disabled={busy}
+              className={INPUT}
+            />
+          </>
+        )}
+        {(byLink || parsed) && (
           <p className="mt-1.5 text-xs text-p01-text-dim" data-testid="v2-detected">
-            {t(parsed.kind === "request" ? "v2.send.detectRequest" : byLink ? "v2.send.detectLink" : "v2.send.detectAddress")}
+            {t(byLink ? "v2.send.detectLink" : parsed!.kind === "request" ? "v2.send.detectRequest" : "v2.send.detectAddress")}
+          </p>
+        )}
+        {byLink && !sent && (
+          <p className={`mt-1.5 ${WARN}`} data-testid="v2-link-before">
+            {t("v2.send.linkBefore")}
           </p>
         )}
         {asked > 0n && !alert && (
           <p className="mt-1.5 text-xs text-p01-text-muted">{t("v2.send.requestAmount").replace("{amount}", formatSol(asked))}</p>
         )}
         {toAddress && <p className="mt-1.5 text-xs text-p01-text-dim">{t("v2.send.toAddress")}</p>}
-        {parsed?.kind === "address" && (
+        {(byLink || !toText.trim() || parsed?.kind === "address") && (
           <button
             type="button"
             onClick={() => setAsLink(!byLink)}
@@ -409,12 +417,16 @@ export default function FreeAmountSend({ onBusyChange }: { onBusyChange?: (busy:
           <p id="v2-exact-title" className="font-medium">{t("v2.links.exactTitle")}</p>
           <p>{t(usable.exactExit === "equals-received" ? "v2.links.exactReceived" : "v2.links.exactNotStandard").replace("{amount}", formatSol(usable.amount))}</p>
           {usable.dilution && usable.dilution.pieces.length > 0 ? (
-            <p>
-              {t("v2.links.exactDiluted")
-                .replace("{pieces}", usable.dilution.pieces.map((x) => formatSol(x)).join(" + "))
-                .replace("{spread}", formatWait(DILUTED_SPREAD_SECONDS))
-                .replace("{kept}", formatSol(usable.dilution.kept))}
-            </p>
+            <>
+              <p>
+                {t(usable.dilution.topUp > 0n ? "v2.links.exactShiftedUp" : "v2.links.exactShiftedDown")
+                  .replace("{total}", formatSol(usable.dilution.total))
+                  .replace("{spread}", formatWait(DILUTED_SPREAD_SECONDS))
+                  .replace("{kept}", formatSol(usable.dilution.kept))
+                  .replace("{topUp}", formatSol(usable.dilution.topUp))}
+              </p>
+              {usable.dilution.noOtherBalance && <p>{t("v2.links.exactAloneWarning")}</p>}
+            </>
           ) : (
             <p>{t("v2.links.exactNoParts")}</p>
           )}

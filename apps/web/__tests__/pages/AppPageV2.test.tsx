@@ -59,8 +59,10 @@ describe('/app with the v2 switch', () => {
     expect(en.v2.send.routePlain).toMatch(/relayer sees your IP address/);
     expect(en.v2.send.routePlain).toMatch(/Helius/);
     expect(fr.v2.send.routePlain).toMatch(/Helius/);
-    expect(en.v2.topup.doneBody).toMatch(/setting/i);
-    expect(fr.v2.topup.doneBody).toMatch(/réglage/i);
+    // WP10e point 64: no privacy setting; the 5-minute rule is the same for everyone and still not a measurement
+    expect(en.v2.topup.doneBody).toMatch(/the same for everyone, not a measurement/);
+    expect(fr.v2.topup.doneBody).toMatch(/la même pour tous, pas une mesure/);
+    for (const dict of [en, fr]) for (const s of [dict.v2.topup.doneBody, dict.v2.page.limit4Row2Key]) expect(s).not.toMatch(/setting|réglage/i);
     for (const s of Object.values(en.v2.page)) expect(s).not.toMatch(/\bv[12]\b|unlinkab|untraceab|impossible|anonym/i);
   });
 

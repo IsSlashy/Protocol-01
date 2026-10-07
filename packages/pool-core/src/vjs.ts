@@ -31,7 +31,8 @@ export type Payee =
   | { kind: 'merge' }
   | { kind: 'envelope'; o: Uint8Array; psi: Uint8Array; r: Uint8Array; amount: bigint }
   /** an address-bound claim note for pk_B (okind 1): o = S_260(pk_B || o_ref || t_exp), the payer keeps beta_ref for the refund */
-  | { kind: 'claim'; pkB: Uint8Array; tExp: bigint; betaRef: Uint8Array; psi: Uint8Array; r: Uint8Array; amount: bigint }
+  /** linkKey: the one-time key a bearer link carries (WP10e point 63); pkB is its public key */
+  | { kind: 'claim'; pkB: Uint8Array; linkKey?: Uint8Array; tExp: bigint; betaRef: Uint8Array; psi: Uint8Array; r: Uint8Array; amount: bigint }
   /** a static X-Wing address (advanced): okind 0 to o_d, psi and r fresh per attempt, the opening in an X-Wing record */
   | { kind: 'static'; address: StaticAddress; amount: bigint };
 
@@ -461,7 +462,7 @@ export async function writeHandoff(ctx: BuilderContext, plan: VjsPlan, at: Attem
     const pc = plan.payee;
     entries.push({
       id: `refund:${toHex(at.statement.cm1)}`, type: 'claim-refund', value: pc.amount.toString(), clear: { kind: 'never' },
-      data: { cm: toHex(at.statement.cm1), rho: toHex(at.statement.nf1), v: pc.amount.toString(), psi: toHex(pc.psi), r: toHex(pc.r), betaRef: toHex(pc.betaRef), oRef: toHex(ctx.h.owner(ctx.nk, 0n, pc.betaRef)), pkB: toHex(pc.pkB), tExp: pc.tExp.toString(), g: at.statement.g.toString(), era: at.statement.era.toString() },
+      data: { cm: toHex(at.statement.cm1), rho: toHex(at.statement.nf1), v: pc.amount.toString(), psi: toHex(pc.psi), r: toHex(pc.r), betaRef: toHex(pc.betaRef), oRef: toHex(ctx.h.owner(ctx.nk, 0n, pc.betaRef)), pkB: toHex(pc.pkB), ...(pc.linkKey ? { linkKey: toHex(pc.linkKey) } : {}), tExp: pc.tExp.toString(), g: at.statement.g.toString(), era: at.statement.era.toString() },
     });
   }
   const nextS1: Slot1State = { ...at.slot1, attempts: at.i + 1 };

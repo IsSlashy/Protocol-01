@@ -11,7 +11,7 @@
  */
 import type { PoolParams, StyxWallet } from "@protocol-01/pool-core";
 import type {
-  BalanceView, ClaimRefundView, ClaimSignerView, DepositSigner, PaymentPlan, Payee, PoolParamsView, PreparedPayment,
+  BalanceView, ClaimRefundView, DepositSigner, PaymentPlan, Payee, PoolParamsView, PreparedPayment,
   SendResult, StyxWalletView, WalletSetupView,
 } from "@/lib/pay-v2/core";
 import { scheduleSend } from "@/lib/pay-v2/scheduled";
@@ -208,11 +208,11 @@ export async function liveWallet(o: {
       },
       route: () => ({ oblivious: core.route().oblivious, notice: core.route().notice }),
       address: () => (open ? address ?? "" : ""),
-      claim: (link: string, signer: ClaimSignerView, opt?: { confirmSelfLink?: boolean }) => core.claim(link, signer, opt) as Promise<SendResult>,
+      claim: (link: string) => core.claim(link) as Promise<SendResult>,
       exitDiluted: (x) => core.exitDiluted(x) as Promise<{ pieces: bigint[]; kept: bigint; results: SendResult[] }>,
       claimRefunds(): ClaimRefundView[] {
         if (!open) return [];
-        return core.claimRefunds().map((c) => ({ id: c.id, lamports: c.lamports, tExp: c.tExp, wallet: c.wallet, claimed: c.claimed || c.refunded }));
+        return core.claimRefunds().map((c) => ({ id: c.id, lamports: c.lamports, tExp: c.tExp, link: c.link, claimed: c.claimed || c.refunded }));
       },
       refundClaim: (id: string) => core.refundClaim(id) as Promise<SendResult>,
     };
