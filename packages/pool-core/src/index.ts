@@ -26,3 +26,5 @@ export * from './envelope';
 export * from './claim';
 export { encodeMigration, decodeMigration, encodeSweep, decodeSweep, type SweepRequest, type V1Prover, type V1MigrationProof } from './migrate';
 export * from './transport/ohttp';
+// the plug-and-play private balance (founder 2026-10-07 point 78)
+export * from './easy';
