@@ -1,6 +1,7 @@
 import { decodeStatic } from "@protocol-01/pool-core";
 import { PublicKey } from "@solana/web3.js";
 import type { Payee } from "./core";
+import { payLinkFromUrl } from "./payLink";
 
 /**
  * The free amount of the classic screens with v2 on (founder 2026-10-04, point 4): any amount the user types, up to
@@ -43,10 +44,13 @@ export function checkFreeAmount(
   return { ok: true, lamports: v };
 }
 
-/** A Solana address (a payout to a public address) or a Styx payment request, or null. */
+/** A Solana address (a payout to a public address), a Styx request or a Styx address (raw or as its https link), or null. */
 export function parseRecipient(text: string): Payee | null {
   const s = text.trim();
   if (!s) return null;
+  // a clickable /pay link (founder 2026-10-07 16:10), read with the core's decoders
+  const link = payLinkFromUrl(s);
+  if (link) return link.kind === "request" ? { kind: "request", text: link.text } : { kind: "static", text: link.text };
   if (/^[A-Za-z0-9_-]{311}$/.test(s) && decode(s)?.length === REQUEST_RAW_BYTES) return { kind: "request", text: s };
   // a Styx address (founder 2026-10-07): the core's own decoder checks its version and length
   if (/^[A-Za-z0-9_-]{1600,1700}$/.test(s)) {

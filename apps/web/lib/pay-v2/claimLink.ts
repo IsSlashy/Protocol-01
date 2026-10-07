@@ -21,7 +21,12 @@ export interface ClaimLinkInfo {
 }
 
 export function readClaimLink(raw: string): ClaimLinkInfo | null {
-  const text = raw.trim();
+  let text = raw.trim();
+  // its https form (https://<site>/claim#styx-claim:...) pasted whole: the link is the fragment
+  if (/^https?:\/\//i.test(text)) {
+    const at = text.indexOf("#");
+    text = (at < 0 ? null : claimLinkFromFragment(text.slice(at))) ?? "";
+  }
   if (!text.startsWith(PREFIX)) return null;
   let b: Uint8Array;
   try {
