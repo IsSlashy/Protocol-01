@@ -51,6 +51,15 @@ export const WITNESS_BYTES = 8 * (4 + 2 * (4 + 1 + 12 + 5 + 4 + 1 + 4 + 8 + 8 + 
 export const GUARD_THRESHOLD = 20;
 /** Window over which the sender's own deposits are checked [E: 7 days]. */
 export const GUARD_WINDOW_SECONDS = 7 * 24 * 3600;
+/**
+ * WP10f item 3 (forensics pass 2, L3 and L4: the payer knows when it paid, and the payee's withdrawal was the only exit
+ * in its window): the user's own withdrawal of a private balance that received payments leaves only once at least
+ * EXIT_CROWD_MIN + U{0..EXIT_CROWD_SPREAD} withdrawals to other wallets landed since the latest payment received (drawn
+ * once per received payment, from a wallet secret): never alone in its window, placed uniformly among the next 40.
+ * Constants of the core (point 64), chosen by measurement (test/wp10f.measure.test.ts). Point 84 bounds the wait.
+ */
+export const EXIT_CROWD_MIN = 1;
+export const EXIT_CROWD_SPREAD = 39;
 
 /** Backups (SD 9 backups items 3 and 4). */
 export const BACKUP_WARN_LAMPORTS = 100_000_000n;

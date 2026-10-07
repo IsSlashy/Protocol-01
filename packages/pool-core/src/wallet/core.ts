@@ -236,8 +236,12 @@ export function createStyxWallet(deps: StyxWalletDeps) {
     const exits: PoolExit[] = [];
     const payees: { id: string; time: number }[] = [];
     const inflows: { time: number; amount: bigint }[] = [];
+    // WP10f item 3: when payments reached this wallet (a received note's landing, a redeemed link's landing)
+    const received: { time: number }[] = [];
     for (const e of v.all()) {
       if (e.type === 'inflow') inflows.push({ time: Number(e.data.time), amount: BigInt(e.data.amount) });
+      if (e.type === 'note' && e.data.received === '1' && e.data.landedAt) received.push({ time: Number(e.data.landedAt) });
+      if (e.type === 'received' && e.data.at) received.push({ time: Number(e.data.at) });
       if ((e.type === 'deposit' || e.type === 'migration') && e.data.address) {
         addresses.push(e.data.address);
         if (e.data.landedAt) deposits.push({ address: e.data.address, door: BigInt(e.data.door), time: Number(e.data.landedAt), g: Number(e.data.g ?? '0') });
@@ -247,7 +251,7 @@ export function createStyxWallet(deps: StyxWalletDeps) {
         if (e.data.payee) payees.push({ id: e.data.payee, time: Number(e.data.landedAt) });
       }
     }
-    return { addresses, deposits, exits, inflows, payees };
+    return { addresses, deposits, exits, inflows, payees, received };
   }
 
   function rootContext(): RootContext {
@@ -267,12 +271,14 @@ export function createStyxWallet(deps: StyxWalletDeps) {
     const g = cp ? cp.tree : Number(p.g);
     const landingTime = now() + (deps.landingSeconds ?? 5);
     const discreetEarliestLanding = cp ? Number(cp.unixTs) + Math.ceil((p.epochSlots * p.slotMs) / 1000) : undefined;
-    const v = guardSend({ kind, amount, landingTime, discreetEarliestLanding, g, params: p, recipient, own: ownRecord(), pool: poolData() });
+    // Point 82 (founder 2026-10-07): the SENDER never waits. A send of any kind leaves at once; a small crowd is the
+    // notice, never a hold or a discreet delay. Only the user's own withdrawal keeps the exit guard (and, WP10f item 3,
+    // the exit crowd, its target drawn from a wallet secret that is never sent anywhere).
+    const own = kind === 'exit' && recipient !== undefined && ownWithdrawal(recipient);
+    const releaseKey = sha256(new Uint8Array([...need(nk, 'keys'), ...new TextEncoder().encode('p01-guard-release-key')]));
+    const v = guardSend({ kind, amount, landingTime, discreetEarliestLanding, g, params: p, recipient, own: ownRecord(), pool: poolData(), ownWithdrawal: own, releaseKey });
     const young = spends.some((n) => (n.landedAt ?? 0) > now() - YOUNG_SECONDS);
     const seen = young && !v.youngNote ? { ...v, youngNote: true } : v;
-    // Point 82 (founder 2026-10-07): the SENDER never waits. A send of any kind leaves at once; a small crowd is the
-    // notice, never a hold or a discreet delay. Only the user's own withdrawal keeps the exit guard.
-    const own = kind === 'exit' && recipient !== undefined && ownWithdrawal(recipient);
     const out: GuardVerdict = own || seen.verdict === 'send' ? seen : { ...seen, verdict: 'send', notice: true, waitSeconds: 0 };
     // WP10d point 55: the decision goes to the local listeners only (the flow record); nothing is sent anywhere
     emit({
@@ -819,7 +825,7 @@ export function createStyxWallet(deps: StyxWalletDeps) {
      * the rest stays private. Each part goes through the guard and the self-link confirmation like any exit. No
      * trusted party: the relayer only releases each part at the random slot the wallet's statement allows.
      */
-    async exitDiluted(o: { address: string; amountLamports: bigint; confirmSelfLink?: boolean; onSchedule?: (startsAt: number[]) => void; readyWaitMs?: number; pollMs?: number; waitLandingMs?: number; discreetWaitMs?: number; discreetPollMs?: number; queueWaitMs?: number; onPiece?: (k: number, r: SendResult) => void }): Promise<{ pieces: bigint[]; kept: bigint; results: SendResult[] }> {
+    async exitDiluted(o: { address: string; amountLamports: bigint; confirmSelfLink?: boolean; onSchedule?: (startsAt: number[]) => void; readyWaitMs?: number; holdWaitMs?: number; pollMs?: number; waitLandingMs?: number; discreetWaitMs?: number; discreetPollMs?: number; queueWaitMs?: number; onPiece?: (k: number, r: SendResult) => void }): Promise<{ pieces: bigint[]; kept: bigint; results: SendResult[] }> {
       need(params, 'params');
       const d = dilutionFor(o.address, o.amountLamports);
       dilutions.delete(`${o.address}:${o.amountLamports}`);
@@ -837,11 +843,17 @@ export function createStyxWallet(deps: StyxWalletDeps) {
       for (let k = 0; k < d.pieces.length; k++) {
         while (now() < startsAt[k]) await new Promise((r) => setTimeout(r, Math.min(60_000, (startsAt[k] - now()) * 1000)));
         const until = Date.now() + (o.readyWaitMs ?? 900_000);
+        // WP10f item 3: a part the guard holds (the exit crowd after a received payment, or any crowd check) is waited
+        // out here, re-checked after each sync, never sent while held; past holdWaitMs the user is asked
+        const holdUntil = Date.now() + (o.holdWaitMs ?? 48 * 3_600_000);
         let plan: PaymentPlan | null = null;
         for (;;) {
           try { plan = this.planPayment({ to: { kind: 'address', address: o.address }, amountLamports: d.pieces[k] }); } catch (e) { if (!(e instanceof PlanError) || e.code !== 'insufficient') throw e; plan = null; }
-          if (plan && plan.route.route === 'v2') break;
-          if (Date.now() > until) throw new PlanError('not-ready', `part ${k + 1} of ${d.pieces.length}: the change of the previous part is not ready yet; try again in a few minutes`);
+          if (plan && plan.route.route === 'v2' && plan.guard.verdict !== 'hold') break;
+          if (plan && plan.route.route === 'v2') {
+            emit({ kind: 'guardHold', planId: plan.id, crowd: plan.guard.crowd, threshold: plan.guard.threshold, waitSeconds: plan.guard.waitSeconds, reasons: plan.guard.reasons.map((r) => r.detail) });
+            if (Date.now() > holdUntil) throw new GuardHoldError(plan.guard);
+          } else if (Date.now() > until) throw new PlanError('not-ready', `part ${k + 1} of ${d.pieces.length}: the change of the previous part is not ready yet; try again in a few minutes`);
           await new Promise((r) => setTimeout(r, o.pollMs ?? 20_000));
           try { await sync(); } catch { /* the state already synced */ }
         }
@@ -908,7 +920,7 @@ export function createStyxWallet(deps: StyxWalletDeps) {
       if (slot === null) { emit({ kind: 'failed', planId: id, reason: residualR4, retryable: true }); throw new PlanError('ask-user', 'the claim did not land: ask the user'); }
       // WP10d point 58: a received amount (the exit checks keep the wallet from withdrawing it exactly); its own entry,
       // never cleared, since the attempt entry goes once the windows pass its t_hi (live finding 2026-10-07)
-      await v.writePending([{ id: `received:${cmHex}`, type: 'received', value: '0', clear: { kind: 'never' }, data: { v: link.v.toString() } }]).catch(() => {});
+      await v.writePending([{ id: `received:${cmHex}`, type: 'received', value: '0', clear: { kind: 'never' }, data: { v: link.v.toString(), at: String(now()) } }]).catch(() => {});
       emit({ kind: 'confirmed', planId: id, slot });
       return { planId: id, attempts: 1, slot, nf1: run.at.statement.nf1, cm: [run.at.statement.cm1, run.at.statement.cm2] };
     },

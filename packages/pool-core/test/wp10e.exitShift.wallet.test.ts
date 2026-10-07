@@ -7,7 +7,7 @@
 import { describe, expect, it } from 'vitest';
 import { EXIT_GRID, EXIT_SHIFT_BPS, matchesReceived, RECEIVED_MATCH_TOLERANCE } from '../src/linkChecks.js';
 import { F, V_EXIT } from '../src/constants.js';
-import { crowd, fresh, world } from './world.js';
+import { crowd, exitCrowd, fresh, world } from './world.js';
 
 type W = ReturnType<typeof world>;
 type M = ReturnType<W['mk']>;
@@ -30,7 +30,7 @@ describe('WP10e item 4: the shifted exit in the wallet core', () => {
     const X = 370_000_000n;
     const req = await B.wal.createRequest({ amountLamports: X });
     await A.wal.send(await A.wal.prepare(A.wal.planPayment({ to: { kind: 'request', text: req.text }, amountLamports: X })), { waitLandingMs: 30_000 });
-    W.sim.endEpoch(); crowd(W.sim); W.sim.endEpoch(); W.sim.endEpoch();
+    W.sim.endEpoch(); crowd(W.sim); exitCrowd(W.sim); W.sim.endEpoch(); W.sim.endEpoch();
     W.setClock(W.sim.unixTs + 400);
     await B.wal.sync();
     expect(B.wal.balance().v2.ready).toBe(X);
@@ -52,7 +52,7 @@ describe('WP10e item 4: the shifted exit in the wallet core', () => {
     const part = B.wal.planPayment({ to: { kind: 'address', address: to }, amountLamports: d.total });
     expect(part.exactExit).not.toBe('equals-received');
     await B.wal.send(await B.wal.prepare(part, { confirmExactExit: true }), { waitLandingMs: 30_000 });
-    W.sim.endEpoch(); crowd(W.sim); W.sim.endEpoch(); W.sim.endEpoch();
+    W.sim.endEpoch(); crowd(W.sim); exitCrowd(W.sim); W.sim.endEpoch(); W.sim.endEpoch();
     W.setClock(W.sim.unixTs + 400);
     await B.wal.sync();
     expect(B.wal.balance().v2.ready).toBe(X - d.total - F);
@@ -69,7 +69,7 @@ describe('WP10e item 4: the shifted exit in the wallet core', () => {
   async function paid(W: W, A: M, B: M, X: bigint) {
     const req = await B.wal.createRequest({ amountLamports: X });
     await A.wal.send(await A.wal.prepare(A.wal.planPayment({ to: { kind: 'request', text: req.text }, amountLamports: X })), { waitLandingMs: 30_000 });
-    W.sim.endEpoch(); crowd(W.sim); W.sim.endEpoch(); W.sim.endEpoch();
+    W.sim.endEpoch(); crowd(W.sim); exitCrowd(W.sim); W.sim.endEpoch(); W.sim.endEpoch();
     W.setClock(W.sim.unixTs + 400);
     await B.wal.sync(); await A.wal.sync();
   }
@@ -86,7 +86,7 @@ describe('WP10e item 4: the shifted exit in the wallet core', () => {
     const A1 = X - 2n * F - 4_000_000n;
     const p1 = B.wal.planPayment({ to: { kind: 'address', address: D }, amountLamports: A1 });
     await B.wal.send(await B.wal.prepare(p1, { confirmExactExit: true }), { waitLandingMs: 30_000 });
-    W.sim.endEpoch(); crowd(W.sim); W.sim.endEpoch(); W.sim.endEpoch();
+    W.sim.endEpoch(); crowd(W.sim); exitCrowd(W.sim); W.sim.endEpoch(); W.sim.endEpoch();
     W.setClock(W.sim.unixTs + 400);
     await B.wal.sync();
     expect(B.wal.balance().v2.ready).toBe(X - A1 - F);

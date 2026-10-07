@@ -18,7 +18,7 @@ import { DEFAULT_POOL_PARAMS, GUARD_THRESHOLD, PROFILE_V48 } from '../src/consta
 import { w } from './fixture.js';
 import { base64url, fromBase64url } from '../src/notes.js';
 import { toHex } from '../src/felt.js';
-import { crowd, fresh, SUBMITTER, world } from './world.js';
+import { crowd, exitCrowd, fresh, SUBMITTER, world } from './world.js';
 
 type W = ReturnType<typeof world>;
 type M = ReturnType<W['mk']>;
@@ -178,7 +178,7 @@ describe('WP10e point 63: bearer claim links end to end (real proofs, simulated 
     await B.wal.create(); await B.wal.sync();
     const req = await B.wal.createRequest({ amountLamports: 370_000_000n });
     await A.wal.send(await A.wal.prepare(A.wal.planPayment({ to: { kind: 'request', text: req.text }, amountLamports: 370_000_000n })), { waitLandingMs: 30_000 });
-    W.sim.endEpoch(); crowd(W.sim); W.sim.endEpoch(); W.sim.endEpoch();
+    W.sim.endEpoch(); crowd(W.sim); exitCrowd(W.sim); W.sim.endEpoch(); W.sim.endEpoch();
     W.setClock(W.sim.unixTs + 400);
     await B.wal.sync();
     const firsts: number[] = [];
