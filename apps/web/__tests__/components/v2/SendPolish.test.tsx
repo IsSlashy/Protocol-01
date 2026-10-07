@@ -130,3 +130,25 @@ describe('while a scheduled send runs (found in the browser spend proof)', () =>
     expect(document.body.textContent).not.toContain(s.planError.replace('{reason}', en.v2.errors.generic));
   });
 });
+
+describe('point 82: a scheduled send waits only for its deposit to be usable, and says so', () => {
+  it('after the deposit, while the next checkpoint does not hold it yet: the checkpoint line, never "enough traffic"', async () => {
+    const w = wallet({ ready: 0n }) as unknown as Record<string, unknown>;
+    Object.assign(w, {
+      planPaymentTopUp: vi.fn(() => [20_000_000n]),
+      planPayment: vi.fn((p: { to: PaymentPlan['to']; amountLamports: bigint }) => {
+        // the core answers a deposit not yet in a checkpoint with a refused plan: insufficient (it is maturing)
+        return { id: 'p', route: { route: 'refused', reason: 'insufficient' }, amount: p.amountLamports, to: p.to, fee: 650_000n, abandonLamports: 0n, guard: { verdict: 'hold', crowd: 0, threshold: 0, reasons: [], waitSeconds: null, youngNote: false } } as PaymentPlan;
+      }),
+    });
+    const sw = w as unknown as StyxWalletView;
+    renderSend(sw);
+    fireEvent.change(screen.getByLabelText(s.amountLabel), { target: { value: '0.005' } });
+    fireEvent.change(screen.getByLabelText(s.toLabel), { target: { value: REQUEST } });
+    fireEvent.click(await screen.findByRole('button', { name: en.v2.schedule.button }));
+    const line = await screen.findByTestId('v2-schedule-state');
+    await waitFor(() => expect(line.textContent).toContain(en.v2.schedule.waitingDeposit));
+    expect(document.body.textContent).not.toContain(en.v2.schedule.waitingUnknown);
+    expect(fr.v2.schedule.waitingDeposit).toBeTruthy();
+  });
+});
