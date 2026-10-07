@@ -8,7 +8,7 @@ import { Keypair, PublicKey } from '@solana/web3.js';
 import { fromHex, toHex } from '../felt';
 import { sha256 } from '@noble/hashes/sha2.js';
 import { NoteHashes } from '../hashes';
-import { betaStatic, depI, deriveKeys, msFromWords, newMasterSecret, wordsOf, type MasterKeys, type WalletMode } from '../keys';
+import { betaI, betaStatic, depI, deriveKeys, msFromWords, newMasterSecret, reqI, wordsOf, type MasterKeys, type WalletMode } from '../keys';
 import { decodeRequest, depositX, encodeRequest, freshNoteSecrets, freshRequestSecret, type OwnNote } from '../notes';
 import { platformCsprng, randomBytes } from '../rng';
 import { restoreEntries, Vault } from '../vault';
@@ -22,7 +22,7 @@ import { ROUTE_NOTICE_PLAIN } from '../transport/ohttp';
 import { buildAttempt, encodeStatement, planVjs, residualR4, writeHandoff, PlanError, pkLimbs, type Attempt, type BuilderContext, type Payee, type RootContext, type VjsPlan } from '../vjs';
 import { decodeSubmission, encodeSubmission, type Submission } from '../relayer/submission';
 import { MAX_AUTO_RETRIES, mintedValue, V1_POOL_DENOMINATIONS, type PoolParams } from '../constants';
-import { noteFromEntry, scanEvents, type StaticScan } from './scan';
+import { noteFromEntry, scanEvents, type RecoverScan, type StaticScan } from './scan';
 import type { Balance, ClaimRefund, CreatedWallet, DepositSigner, PaymentPlan, PayTo, PreparedPayment, SendResult, StyxEvent, StyxListener, StyxWalletDeps } from './types';
 import { claimNoteFromLink, decodeClaimLink, encodeClaimLink, newLinkKey, refundNote, type ClaimLink } from '../claim';
 import { PROFILE_V48 } from '../constants';
@@ -41,7 +41,16 @@ const YOUNG_SECONDS = 3_600;
 const CLAIM_DEFAULT_SLOTS = 216_000;
 const MS_KEY = 'wallet:ms';
 const MODE_KEY = 'wallet:mode';
+/** recoverable mode: the next index i of an own note or a request (beta_i with dep_i or req_i, SPEC-DELTA 4.1) */
 const DEP_CTR_KEY = 'wallet:depctr';
+/**
+ * recoverable mode: the gap. The scan covers 2 x RECOVER_GAP indices past the last one found (a request nobody paid
+ * leaves a hole), and an index found that this device did not hand out (a restore, another device) moves its next
+ * index RECOVER_GAP past it, so a request handed out before but not paid yet is never handed out again.
+ */
+const RECOVER_GAP = 20n;
+/** recoverable mode: the first index the recovery scan looks at (one past the last one found from the words) */
+const SCAN_FROM_KEY = 'wallet:scanfrom';
 const RESTORED_KEY = 'wallet:restored';
 /**
  * Self-submission (SD 8 "Refusal"): what the fresh key is funded with, the per-flow buffer figure of SD 8
@@ -122,15 +131,42 @@ export function createStyxWallet(deps: StyxWalletDeps) {
     });
   }
 
-  /** A deposit note's secrets: fresh from the CSPRNG (everlasting), or the next derived set (recoverable). */
+  /** recoverable mode: the next index i, shared by own notes and requests so that no beta_i serves twice */
+  async function readNumber(key: string): Promise<bigint> {
+    return BigInt(new TextDecoder().decode((await deps.storage.get(key)) ?? new TextEncoder().encode('0')));
+  }
+  const readIndex = () => readNumber(DEP_CTR_KEY);
+  async function nextIndex(): Promise<bigint> {
+    const i = await readIndex();
+    await deps.storage.put(DEP_CTR_KEY, new TextEncoder().encode((i + 1n).toString()));
+    return i;
+  }
+
+  /** A deposit note's secrets: fresh from the CSPRNG (everlasting), or beta_i, psi and r of dep_i (recoverable). */
   async function depositSecrets() {
     let sec = freshNoteSecrets(rng);
     if (mode === 'recoverable') {
-      const ctr = BigInt(new TextDecoder().decode((await deps.storage.get(DEP_CTR_KEY)) ?? new TextEncoder().encode('0')));
-      sec = { ...sec, ...depI(keys!.ms, ctr) };
-      await deps.storage.put(DEP_CTR_KEY, new TextEncoder().encode((ctr + 1n).toString()));
+      const i = await nextIndex();
+      sec = { ...sec, beta: betaI(keys!.ms, i), ...depI(keys!.ms, i) };
     }
     return sec;
+  }
+
+  /**
+   * Recoverable mode (SPEC-DELTA 4.1, "recovery from the 24 words finds everything by scanning"): the deposits and
+   * requests of the indices from `from` to 2 x RECOVER_GAP past it, matched by the scan like vault entries.
+   */
+  function recoverScan(from: bigint): RecoverScan {
+    const ms = keys!.ms;
+    const deposits = new Map<string, { i: bigint; beta: Uint8Array; psi: Uint8Array; r: Uint8Array }>();
+    const requests: { i: bigint; S: Uint8Array; beta: Uint8Array; o: Uint8Array }[] = [];
+    for (let i = from; i < from + 2n * RECOVER_GAP; i++) {
+      const beta = betaI(ms, i);
+      const { psi, r } = depI(ms, i);
+      deposits.set(toHex(depositX(h, nk!, 0n, beta, psi, r).x), { i, beta, psi, r });
+      requests.push({ i, S: reqI(ms, i), beta, o: h.owner(nk!, 0n, beta) });
+    }
+    return { deposits, requests };
   }
 
   /** the v1 notes held, less those already moved into v2 (a 'migration' entry names its v1 note): never counted or moved twice */
@@ -292,7 +328,9 @@ export function createStyxWallet(deps: StyxWalletDeps) {
     const ds = new Set<number>(known.keys());
     if (restored) for (let d = 1; d <= STATIC_GAP; d++) ds.add(d);
     if (ds.size === 0) return undefined;
-    return { pool: deps.pool.config, keys: [...ds].map((d) => ({ d, sk: staticKeys(ms, d).sk, beta: known.get(d) })) };
+    // recoverable mode: beta_d derives from ms, so a payment to a static address is spendable from the words alone
+    const blind = (d: number) => known.get(d) ?? (mode === 'recoverable' ? betaStatic(ms, d) : undefined);
+    return { pool: deps.pool.config, keys: [...ds].map((d) => ({ d, sk: staticKeys(ms, d).sk, beta: blind(d) })) };
   }
 
   /** WP10c: the job id of a statement on the worker (relayer/index.ts jobIdOf), computed on the device */
@@ -337,7 +375,20 @@ export function createStyxWallet(deps: StyxWalletDeps) {
     const v = need(vault, 'sync');
     const evs = await replica.pull(deps.mirror);
     await verifySynced();
-    const hits = await scanEvents(h, nk!, v, evs, need(params, 'params').era, await staticScan(v));
+    const era = need(params, 'params').era;
+    const statics = await staticScan(v);
+    let from = mode === 'recoverable' ? await readNumber(SCAN_FROM_KEY) : 0n;
+    const hits = await scanEvents(h, nk!, v, evs, era, statics, mode === 'recoverable' ? recoverScan(from) : undefined);
+    // recoverable mode: an index found moves the window, and the same events are scanned again until none is new
+    for (;;) {
+      if (mode !== 'recoverable') break;
+      const found = hits.reduce((mx, x) => (x.index !== undefined && x.index + 1n > mx ? x.index + 1n : mx), 0n);
+      if (found <= from) break;
+      from = found;
+      await deps.storage.put(SCAN_FROM_KEY, new TextEncoder().encode(from.toString()));
+      if ((await readIndex()) < found + RECOVER_GAP) await deps.storage.put(DEP_CTR_KEY, new TextEncoder().encode((found + RECOVER_GAP).toString()));
+      hits.push(...(await scanEvents(h, nk!, v, evs, era, statics, recoverScan(from))));
+    }
     for (const hit of hits) if (hit.kind === 'deposit') emit({ kind: 'depositConfirmed', noteId: hit.noteId, door: hit.v, slot: hit.slot });
     const crowd = poolData().deposits.length;
     for (const n of ownNotes()) {
@@ -394,6 +445,8 @@ export function createStyxWallet(deps: StyxWalletDeps) {
       await deps.storage.put(MS_KEY, ms);
       await deps.storage.put(MODE_KEY, new TextEncoder().encode(m));
       await deps.storage.put(RESTORED_KEY, new TextEncoder().encode('1'));
+      // recoverable mode: the indices handed out before are not known yet; new ones start past the first gap
+      if (m === 'recoverable') await deps.storage.put(DEP_CTR_KEY, new TextEncoder().encode(RECOVER_GAP.toString()));
       await open(ms, m);
       for (const b of o.backups ?? []) await vault!.importEntries(restoreEntries(keys!.bk, b));
     },
@@ -541,8 +594,10 @@ export function createStyxWallet(deps: StyxWalletDeps) {
     async createRequest(o: { amountLamports?: bigint; expiry?: bigint } = {}): Promise<{ id: string; text: string }> {
       const v = need(vault, 'request');
       if (v.backupState().blockNewNotes) throw new PlanError('backup', 'back up the wallet before adding new notes');
-      const beta = freshNoteSecrets(rng).beta; // a fresh 12-felt owner blind per request
-      const S = freshRequestSecret(rng);
+      // a fresh 12-felt owner blind and request secret per request; recoverable mode: beta_i and req_i of the next index
+      const i = mode === 'recoverable' ? await nextIndex() : null;
+      const beta = i !== null ? betaI(need(msMem, 'request'), i) : freshNoteSecrets(rng).beta;
+      const S = i !== null ? reqI(need(msMem, 'request'), i) : freshRequestSecret(rng);
       const oo = h.owner(nk!, 0n, beta);
       const amount = o.amountLamports ?? 0n;
       const id = `req:${toHex(randomBytes(rng, 8))}`;

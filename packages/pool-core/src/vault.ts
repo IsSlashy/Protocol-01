@@ -318,6 +318,8 @@ export class Vault {
   }
 
   backupState(): BackupState {
+    // recoverable mode with no local medium: every secret derives from ms, so the 24 words are the backup
+    const derived = this.mode === 'recoverable' && this.localMedia().length === 0;
     let backed = 0n;
     let unbacked = 0n;
     let notOnline = 0n;
@@ -325,7 +327,7 @@ export class Vault {
     for (const e of this.all()) {
       const v = atRisk(e);
       const media = this.onMedia.get(e.id);
-      const isBacked = !!media && [...media].some((m) => this.restoreOk.has(m));
+      const isBacked = derived || (!!media && [...media].some((m) => this.restoreOk.has(m)));
       if (isBacked) backed += v;
       else {
         unbacked += v;
