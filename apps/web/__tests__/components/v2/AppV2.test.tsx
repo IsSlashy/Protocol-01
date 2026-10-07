@@ -676,3 +676,37 @@ describe('/app v2: the first sync runs in the background (hotfix 2026-10-07)', (
     expect(en.v2.setup.fileNote).toMatch(/24 words/);
   });
 });
+
+describe('/app v2: value not in a checked backup is shown at once (phase 1c)', () => {
+  function unbacked(lamports: bigint, medium: 'file' | 'download' | null) {
+    const base = fakeWallet({ ready: 2n * SOL });
+    const wallet = Object.assign(base, {
+      balance: () => ({ ...(fakeWallet({ ready: 2n * SOL }).balance() as object), backup: { backedLamports: 0n, unbackedLamports: lamports, notInOnlineCopyLamports: 0n, lastBackupAt: null, warning: lamports > 0n, blockNewNotes: lamports > SOL } }),
+    }) as unknown as StyxWalletView;
+    const setup = {
+      state: () => 'ready' as const, media: () => [], create: vi.fn(), writeBackup: vi.fn(), unlock: vi.fn(),
+      backupMedium: () => medium, saveFreshBackup: vi.fn(async () => {}), checkBackup: vi.fn(async () => true),
+    };
+    return { wallet, setup };
+  }
+
+  it('a deposit landed and not in a checked backup yet: the card says how much and offers the fresh backup', async () => {
+    const { wallet, setup } = unbacked(1_500_000_000n, 'download');
+    renderApp({ wallet, depositSigner: null, setup });
+    const card = screen.getByTestId('v2-balance');
+    expect(card.textContent).toContain(en.v2.fresh.unbacked.replace('{amount}', '1.5'));
+    fireEvent.click(within(card).getByRole('button', { name: en.v2.fresh.button }));
+    expect(await screen.findByRole('dialog')).toBeTruthy();
+    await waitFor(() => expect(setup.saveFreshBackup).toHaveBeenCalled());
+  });
+
+  it('everything checked, or no backup medium at all: no line', () => {
+    const a = unbacked(0n, 'download');
+    const first = renderApp({ wallet: a.wallet, depositSigner: null, setup: a.setup });
+    expect(screen.queryByText(en.v2.fresh.button)).toBeNull();
+    first.unmount();
+    const b = unbacked(1_500_000_000n, null);
+    renderApp({ wallet: b.wallet, depositSigner: null, setup: b.setup });
+    expect(screen.queryByText(en.v2.fresh.button)).toBeNull();
+  });
+});

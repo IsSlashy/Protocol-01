@@ -3,11 +3,12 @@
 import { useMemo, useState } from "react";
 import QRCode from "react-qr-code";
 import { useT } from "@/i18n";
-import { errorKey } from "@/lib/pay-v2/errors";
+import { errorKey, isBackupRefusal } from "@/lib/pay-v2/errors";
 import { usePayV2 } from "@/lib/pay-v2/wire";
 import { checkFreeAmount, formatSol } from "@/lib/pay-v2/amount";
 import { AmountField, PRIMARY, setupState } from "./parts";
 import SetupDialog from "./SetupDialog";
+import { FreshBackupButton } from "./FreshBackup";
 
 /**
  * Ask for a payment with the v2 switch on: an optional free amount up to 10 SOL (empty = the payer chooses), then the
@@ -26,6 +27,7 @@ export default function RequestBlock({ inlineNotice = true }: { inlineNotice?: b
   const [error, setError] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
   const [setupOpen, setSetupOpen] = useState(false);
+  const [backupRefused, setBackupRefused] = useState(false);
 
   const min = useMemo(() => {
     try {
@@ -43,12 +45,14 @@ export default function RequestBlock({ inlineNotice = true }: { inlineNotice?: b
     if (setup && setupState(setup) !== "ready") return setSetupOpen(true);
     setBusy(true);
     setError(null);
+    setBackupRefused(false);
     setCopied(false);
     try {
       const r = await wallet.createRequest(check.ok ? { amountLamports: check.lamports } : {});
       setText(r.text);
     } catch (e) {
       setError(t("v2.request.failed").replace("{reason}", t(errorKey(e, "requestGeneric"))));
+      setBackupRefused(isBackupRefusal(e));
     } finally {
       setBusy(false);
     }
@@ -95,6 +99,7 @@ export default function RequestBlock({ inlineNotice = true }: { inlineNotice?: b
         </div>
       )}
       {error && <p className="text-sm text-p01-red">{error}</p>}
+      {error && backupRefused && <FreshBackupButton onDone={() => void ask()} />}
       {setupOpen && setup && <SetupDialog setup={setup} onClose={closeSetup} />}
     </div>
   );

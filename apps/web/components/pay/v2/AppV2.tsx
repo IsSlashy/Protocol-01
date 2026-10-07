@@ -17,6 +17,7 @@ import UnclaimedLinks from "./UnclaimedLinks";
 import { claimLinkFromHash } from "@/lib/pay-v2/claimLink";
 import { formatElapsed, formatWait, setupState } from "./parts";
 import SetupDialog from "./SetupDialog";
+import { FreshBackupButton } from "./FreshBackup";
 
 /**
  * /app with the v2 switch on (founder 2026-10-04 point 21, "trop d'info"): the private balance and three tabs, Send,
@@ -204,6 +205,15 @@ function PrivateBalance() {
   const maturing = balance ? balance.v2.maturing.reduce((s, n) => s + n.v, 0n) : 0n;
   const wait = balance && balance.v2.maturing.length ? Math.max(...balance.v2.maturing.map((n) => n.secondsLeft)) : 0;
   const elapsed = formatElapsed(Date.now() - (sync?.startedAt ?? Date.now()));
+  // a wallet with a backup medium (made with the setup dialog): what is not in a checked backup yet
+  const hasMedium = (() => {
+    try {
+      return !!setup?.backupMedium?.();
+    } catch {
+      return false;
+    }
+  })();
+  const unbacked = hasMedium && balance ? balance.backup.unbackedLamports : 0n;
   const syncLine =
     sync && sync.phase !== "failed" && sync.phase !== "synced"
       ? sync.total
@@ -246,6 +256,13 @@ function PrivateBalance() {
             <p className="mt-1 text-xs text-p01-text-dim">
               {t("v2.app.balanceMaturing").replace("{amount}", formatSol(maturing)).replace("{wait}", formatWait(wait))}
             </p>
+          )}
+          {unbacked > 0n && (
+            // phase 1c: value that landed but is not in a checked backup yet is said at once, with the fresh backup
+            <div className="mt-2 flex flex-wrap items-center gap-3" data-testid="v2-unbacked">
+              <p className="text-xs text-p01-yellow">{t("v2.fresh.unbacked").replace("{amount}", formatSol(unbacked))}</p>
+              <FreshBackupButton onDone={() => setTick((n) => n + 1)} />
+            </div>
           )}
           {syncFailed}
         </>
