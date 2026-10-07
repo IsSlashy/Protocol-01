@@ -77,9 +77,13 @@ export default function FreeAmountSend({ onBusyChange }: { onBusyChange?: (busy:
     grid: toAddress ? EXIT_GRID_LAMPORTS : undefined,
   };
   const any = checkFreeAmount(amountText, { ...limits, spendable: null });
+  const needsSetup = !!setup && safe(() => setup.state()) !== "ready";
+  // Hotfix 2026-10-07: until the first sync of an open balance ends, its notes read as empty, so nothing is planned
+  // (a plan would offer a deposit the user may not need); the screen says it waits.
+  const syncWait = !needsSetup && !!wallet?.syncState && safe(() => wallet.syncState!().everSynced) !== true;
   // Above the private balance with a wallet to deposit from: no refusal, a scheduled send (point 21).
-  const short = any.ok && spendable !== null && any.lamports + limits.fee > spendable && !!wallet && !!depositSigner;
-  const check = short ? any : checkFreeAmount(amountText, { ...limits, spendable });
+  const short = !syncWait && any.ok && spendable !== null && any.lamports + limits.fee > spendable && !!wallet && !!depositSigner;
+  const check = short || syncWait ? any : checkFreeAmount(amountText, { ...limits, spendable });
   const missing = short && any.ok ? missingFor({ amount: any.lamports, fee: limits.fee, ready: spendable ?? 0n, maturing }) : 0n;
   // the doors the core plans for this payment (at most two, one VJS); what the screen shows is what will be deposited
   const topUp = missing > 0n && wallet && any.ok ? safe(() => depositPieces(wallet, missing, { amountLamports: any.lamports })) : null;
@@ -96,7 +100,7 @@ export default function FreeAmountSend({ onBusyChange }: { onBusyChange?: (busy:
   }
 
   // The plan's whole input as one string, so the plan is redone only when the payment itself changes.
-  const planKey = check.ok && recipient && !alert && !short ? JSON.stringify({ a: check.lamports.toString(), to: recipient }) : null;
+  const planKey = check.ok && recipient && !alert && !short && !syncWait ? JSON.stringify({ a: check.lamports.toString(), to: recipient }) : null;
   const planned = useMemo((): { plan: PaymentPlan } | { error: string } | null => {
     if (!wallet || !planKey) return null;
     const { a, to } = JSON.parse(planKey) as { a: string; to: Payee };
@@ -108,7 +112,6 @@ export default function FreeAmountSend({ onBusyChange }: { onBusyChange?: (busy:
   }, [wallet, planKey, t]);
 
   // The first send on this device opens the create or unlock dialog (point 8) once the payment is fully typed.
-  const needsSetup = !!setup && safe(() => setup.state()) !== "ready";
   const scheduleReady = short && !!recipient && !alert;
   useEffect(() => {
     if (needsSetup && (planKey || scheduleReady)) setSetupOpen(true);
@@ -205,13 +208,13 @@ export default function FreeAmountSend({ onBusyChange }: { onBusyChange?: (busy:
   // only waits for the guard (pieces []).
   const resumed = useRef(false);
   useEffect(() => {
-    if (resumed.current || !wallet?.scheduleStore || !depositSigner || needsSetup || scheduled || sent) return;
+    if (resumed.current || !wallet?.scheduleStore || !depositSigner || needsSetup || syncWait || scheduled || sent) return;
     resumed.current = true;
     void wallet.scheduleStore
       .load()
       .then((saved) => saved && runSchedule(saved.to, BigInt(saved.amountLamports), []))
       .catch(() => {});
-  }, [wallet, depositSigner, needsSetup]);
+  }, [wallet, depositSigner, needsSetup, syncWait]);
 
   function runSchedule(to: Payee, amountLamports: bigint, pieces: bigint[]) {
     if (!wallet || !depositSigner) return;
@@ -381,6 +384,11 @@ export default function FreeAmountSend({ onBusyChange }: { onBusyChange?: (busy:
         )}
       </div>
 
+      {syncWait && any.ok && recipient && (
+        <p className={WARN} data-testid="v2-sync-wait">
+          {t("v2.send.syncWait")}
+        </p>
+      )}
       {planned && "error" in planned && <p className="text-sm text-p01-red">{t("v2.send.planError").replace("{reason}", planned.error)}</p>}
       {plan && plan.route.route !== "v2" && <p className={WARN}>{t("v2.send.refused")}</p>}
 

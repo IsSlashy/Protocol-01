@@ -15,7 +15,7 @@ import SubscriptionsV2Pane, { useSubscriptionsV2 } from "./SubscriptionsV2Pane";
 import ClaimBlock from "./ClaimBlock";
 import UnclaimedLinks from "./UnclaimedLinks";
 import { claimLinkFromHash } from "@/lib/pay-v2/claimLink";
-import { formatWait, setupState } from "./parts";
+import { formatElapsed, formatWait, setupState } from "./parts";
 import SetupDialog from "./SetupDialog";
 
 /**
@@ -165,15 +165,34 @@ function useSlot(connection: Connection): bigint | null {
 /**
  * The private balance, one line, and what is still maturing on a second. Before the create or unlock dialog has run
  * on this device the core has no balance to read: the card says so and opens that dialog (hotfix 2026-10-07); "Not
- * connected in this build" stays for a build with no core wired.
+ * connected in this build" stays for a build with no core wired. Once open, the first sync runs in the background:
+ * until it ends the card shows its progress instead of an amount, and a stopped sync says why, with Try again.
  */
 function PrivateBalance() {
   const t = useT();
   const { wallet, setup } = usePayV2();
   const [tick, setTick] = useState(0);
+  const [, setSyncTick] = useState(0);
   const [setupOpen, setSetupOpen] = useState(false);
-  useEffect(() => wallet?.on(() => setTick((n) => n + 1)), [wallet]);
+  // progress events redraw the sync line only; every other event can change the balance
+  useEffect(
+    () => wallet?.on((e) => (e.kind === "syncProgress" ? setSyncTick((n) => n + 1) : setTick((n) => n + 1))),
+    [wallet],
+  );
   const state = setupState(setup);
+  const sync = (() => {
+    try {
+      return wallet?.syncState?.() ?? null;
+    } catch {
+      return null;
+    }
+  })();
+  // the time so far moves once a second while a sync runs
+  useEffect(() => {
+    if (sync?.phase !== "syncing") return;
+    const timer = setInterval(() => setSyncTick((n) => n + 1), 1_000);
+    return () => clearInterval(timer);
+  }, [sync?.phase]);
   const balance = useMemo(() => {
     try {
       return wallet?.balance() ?? null;
@@ -184,6 +203,21 @@ function PrivateBalance() {
   const ready = balance ? balance.v2.ready + balance.v1.lamports : null;
   const maturing = balance ? balance.v2.maturing.reduce((s, n) => s + n.v, 0n) : 0n;
   const wait = balance && balance.v2.maturing.length ? Math.max(...balance.v2.maturing.map((n) => n.secondsLeft)) : 0;
+  const elapsed = formatElapsed(Date.now() - (sync?.startedAt ?? Date.now()));
+  const syncLine =
+    sync && sync.phase !== "failed" && sync.phase !== "synced"
+      ? sync.total
+        ? t("v2.app.syncing").replace("{pct}", String(Math.floor((sync.done * 100) / sync.total))).replace("{elapsed}", elapsed)
+        : t("v2.app.syncingStart").replace("{elapsed}", elapsed)
+      : null;
+  const syncFailed = sync?.phase === "failed" && (
+    <div className="mt-1 flex flex-wrap items-center gap-3" data-testid="v2-sync-failed">
+      <p className="text-xs text-p01-yellow">{t(sync.error === "check" ? "v2.app.syncFailedCheck" : "v2.app.syncFailedNetwork")}</p>
+      <button type="button" className="btn-secondary px-3 py-1 text-xs" onClick={() => wallet?.resync?.()}>
+        {t("v2.app.syncRetry")}
+      </button>
+    </div>
+  );
   return (
     <div className="card mb-4 p-4" data-testid="v2-balance">
       <p className="text-xs uppercase tracking-wider text-p01-text-muted">{t("v2.app.balanceLabel")}</p>
@@ -196,6 +230,15 @@ function PrivateBalance() {
         </div>
       ) : ready === null ? (
         <p className="mt-1 text-sm text-p01-text-muted">{t("v2.app.balanceOff")}</p>
+      ) : sync && !sync.everSynced ? (
+        // the balance is not known before the first sync ends: its progress, or why it stopped
+        syncLine ? (
+          <p className="mt-1 text-sm text-p01-text-muted" data-testid="v2-syncing" aria-live="polite">
+            {syncLine}
+          </p>
+        ) : (
+          syncFailed
+        )
       ) : (
         <>
           <p className="mt-1 font-mono text-2xl text-p01-text">{formatSol(ready)} SOL</p>
@@ -204,6 +247,7 @@ function PrivateBalance() {
               {t("v2.app.balanceMaturing").replace("{amount}", formatSol(maturing)).replace("{wait}", formatWait(wait))}
             </p>
           )}
+          {syncFailed}
         </>
       )}
       {setupOpen && setup && <SetupDialog setup={setup} onClose={() => setSetupOpen(false)} />}

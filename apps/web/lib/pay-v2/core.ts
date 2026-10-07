@@ -157,12 +157,32 @@ export interface StyxWalletView {
    */
   claimRefunds?(): ClaimRefundView[];
   refundClaim?(id: string): Promise<SendResult>;
+  /**
+   * The private balance's sync with the pool, run in the background once the balance is open (hotfix 2026-10-07: it
+   * never holds a dialog or a screen); `resync` starts it again after a failure. Absent: the integration shows none.
+   */
+  syncState?(): SyncView;
+  resync?(): void;
   /** A scheduled send survives a page reload (founder 2026-10-04 point 22): saved at its start, cleared at its end. */
   scheduleStore?: {
     load(): Promise<{ to: Payee; amountLamports: string } | null>;
     save(s: { to: Payee; amountLamports: string }): Promise<void>;
     clear(): Promise<void>;
   };
+}
+
+export interface SyncView {
+  /** idle before the first run, syncing while one runs, synced once one completed, failed when the last one stopped */
+  phase: "idle" | "syncing" | "synced" | "failed";
+  /** the completed mirror windows this device holds, and how many the mirror has (null until it said) */
+  done: number;
+  total: number | null;
+  /** when the current or last run started (ms since the epoch) */
+  startedAt: number | null;
+  /** at least one run completed since the balance was opened: until then the balance is not known */
+  everSynced: boolean;
+  /** why the last run stopped: the network (no answer in time, an HTTP error) or the check against the chain */
+  error: "network" | "check" | null;
 }
 
 export interface ClaimRefundView {
