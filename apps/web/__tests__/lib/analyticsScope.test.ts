@@ -183,7 +183,12 @@ function entriesFor(page: string): string[] {
 const TARGET = join(WEB, PAY_APP);
 const ALL_PAGES = pagesUnder(join(WEB, 'app'));
 const PAY_ROUTES = ALL_PAGES.filter((p) => entriesFor(p).some((e) => reaches(e, TARGET))).map(routeOf);
-const OTHER_ROUTES = ALL_PAGES.map(routeOf).filter((r) => !PAY_ROUTES.includes(r));
+/**
+ * The pages a payment link opens (founder 2026-10-07): the payment sits in their fragment, so they report nothing
+ * either, though they do not render the pay app. Named here, not derived: a fragment is not in the import graph.
+ */
+const LINK_ROUTES = ['/pay', '/claim'];
+const OTHER_ROUTES = ALL_PAGES.map(routeOf).filter((r) => !PAY_ROUTES.includes(r) && !LINK_ROUTES.includes(r));
 
 beforeEach(() => {
   seen.analyticsProps.length = 0;
@@ -255,6 +260,24 @@ describe('analytics never mount on the privacy app', () => {
     // `usePathname()` is null outside the App Router. A guard that cannot tell
     // where it is has to assume the private answer.
     expect(beaconsAt(null)).toEqual([]);
+  });
+
+  it('no beacon mounts on a page a payment link opens, and no event reports a fragment', () => {
+    // Anti-vacuity: both pages exist, so the exclusion is about real routes.
+    for (const route of LINK_ROUTES) expect(ALL_PAGES.map(routeOf), route).toContain(route);
+    for (const path of ['/pay', '/pay/', '/claim', '/claim/']) {
+      expect(beaconsAt(path), `a beacon mounts at ${path}`).toEqual([]);
+    }
+    beaconsAt('/docs');
+    for (const filter of [seen.analyticsProps.at(-1)?.beforeSend, seen.speedProps.at(-1)?.beforeSend] as ((e: {
+      type: string;
+      url: string;
+    }) => { url: string } | null)[]) {
+      expect(filter({ type: 'pageview', url: 'https://styx.cash/pay#request=AAAA' })).toBeNull();
+      expect(filter({ type: 'pageview', url: 'https://styx.cash/claim#styx-claim:AAAA' })).toBeNull();
+      // a script that kept a fragment past a client-side navigation still reports none
+      expect(filter({ type: 'pageview', url: 'https://styx.cash/docs#request=AAAA' })?.url).toBe('https://styx.cash/docs');
+    }
   });
 
   /**
