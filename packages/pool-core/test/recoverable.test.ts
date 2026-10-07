@@ -76,3 +76,58 @@ describe('recoverable mode: the words alone (SPEC-DELTA 4.1)', () => {
     expect(B.wal.balance().v2.lamports).toBe(300_000_000n);
   }, 600_000);
 });
+
+describe('recoverable mode: everything from the words alone (decision 79)', () => {
+  const unspent = (m: { wal: { notes(): { cm?: Uint8Array; v: bigint; state: string }[] } }) =>
+    m.wal.notes().filter((n) => n.state !== 'spent').map((n) => `${Buffer.from(n.cm!).toString('hex')}:${n.v}`).sort();
+  async function settle(W: W, ...ms: { wal: { sync(): Promise<unknown> } }[]) {
+    W.sim.endEpoch(); crowd(W.sim); W.sim.endEpoch(); W.sim.endEpoch();
+    W.setClock(W.sim.unixTs + 400);
+    for (const m of ms) await m.wal.sync();
+  }
+
+  it('a deposit, the change of three payments, open and fixed request payments and a static payment come back with the same notes and values, and spend', async () => {
+    const W = world();
+    const A = W.mk();
+    const B = W.mk();
+    const { words: wordsA } = await A.wal.create({ mode: 'recoverable' });
+    const { words: wordsB } = await B.wal.create({ mode: 'recoverable' });
+    await A.wal.sync();
+    await B.wal.sync();
+    await A.wal.deposit(SOL, depositor(W));
+    await A.wal.deposit(SOL, depositor(W));
+    const open = await B.wal.createRequest({});
+    const fixed = await B.wal.createRequest({ amountLamports: 200_000_000n });
+    const stat = (await B.wal.staticAddress()).text;
+    await settle(W, A, B);
+    const pay = async (to: Parameters<typeof A.wal.planPayment>[0]['to'], amount: bigint) => {
+      await A.wal.send(await A.wal.prepare(A.wal.planPayment({ to, amountLamports: amount })), { waitLandingMs: 30_000 });
+      await settle(W, A, B);
+    };
+    await pay({ kind: 'request', text: open.text }, 300_000_000n);
+    await pay({ kind: 'request', text: fixed.text }, 200_000_000n);
+    await pay({ kind: 'static', text: stat }, 100_000_000n);
+    const a = unspent(A);
+    const b = unspent(B);
+    expect(B.wal.balance().v2.lamports).toBe(600_000_000n);
+    expect(a.length).toBeGreaterThan(0);
+    // a new device for each, the words alone
+    const A2 = W.mk();
+    const B2 = W.mk();
+    await A2.wal.restore({ words: wordsA, mode: 'recoverable' });
+    await B2.wal.restore({ words: wordsB, mode: 'recoverable' });
+    await A2.wal.sync();
+    await B2.wal.sync();
+    expect(unspent(A2)).toEqual(a);
+    expect(unspent(B2)).toEqual(b);
+    expect(B2.wal.balance().v2.lamports).toBe(600_000_000n);
+    // still spendable: the restored payee pays a fresh request of a third wallet
+    const C = W.mk();
+    await C.wal.create();
+    await C.wal.sync();
+    const toC = await C.wal.createRequest({});
+    await B2.wal.send(await B2.wal.prepare(B2.wal.planPayment({ to: { kind: 'request', text: toC.text }, amountLamports: 150_000_000n })), { waitLandingMs: 30_000 });
+    await settle(W, C);
+    expect(C.wal.balance().v2.lamports).toBe(150_000_000n);
+  }, 900_000);
+});

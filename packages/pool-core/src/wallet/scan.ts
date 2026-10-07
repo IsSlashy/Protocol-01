@@ -7,7 +7,9 @@ import { PublicKey } from '@solana/web3.js';
 import { concat, fromHex, toHex, u64le } from '../felt';
 import type { NoteHashes } from '../hashes';
 import { sliceRequest, type OwnNote } from '../notes';
-import { matchRequestRecord, openAmountOf } from '../records';
+import { matchRequestRecord, openAmountOf, selfValueOf } from '../records';
+import { changeSecrets, selfTag } from '../keys';
+import { TAG_BYTES } from '../records';
 import { openStaticRecord } from '../staticAddr';
 import type { SyncedEvent } from '../sync';
 import type { Vault, VaultEntry } from '../vault';
@@ -35,7 +37,12 @@ export interface ScanHit {
 export interface RecoverScan {
   deposits: Map<string, { i: bigint; beta: Uint8Array; psi: Uint8Array; r: Uint8Array }>;
   requests: { i: bigint; S: Uint8Array; beta: Uint8Array; o: Uint8Array }[];
+  /** the seed of change secrets: an own change is found by its self tag, its value read under the self pad (79) */
+  self?: Uint8Array;
 }
+
+/** recoverable mode: the attempt indices a change is looked for under (each retry of one note takes the next one) */
+export const SELF_ATTEMPTS = 16;
 
 /** Static addresses to scan: X-Wing secret of each d, and its blind when the vault holds it (else detection only). */
 export interface StaticScan { pool: Uint8Array; keys: { d: number; sk: Uint8Array; beta?: Uint8Array }[] }
@@ -187,6 +194,32 @@ export async function scanEvents(h: NoteHashes, nk: Uint8Array, vault: Vault, ev
           }
           found = true;
           break;
+        }
+        // recoverable mode, from the words alone: an own change (or merge output) by its self tag, value under the pad
+        if (!found && recover?.self) {
+          for (let i = 0; i < SELF_ATTEMPTS && !found; i++) {
+            const tag = selfTag(recover.self, l.nf1, j, i);
+            let eq = true;
+            for (let k = 0; k < TAG_BYTES; k++) if (tag[k] !== ev.meta.records[j][k]) eq = false;
+            if (!eq) continue;
+            const sec = changeSecrets(recover.self, l.nf1, j, i);
+            const v = selfValueOf(ev.meta.records[j], recover.self, l.nf1, j, i);
+            const o = h.owner(nk, 0n, sec.beta);
+            const cm = h.leaf(v, 0n, 0n, nfs[j], h.noteX(o, sec.psi, sec.r), sec.r);
+            if (toHex(cm) !== toHex(cms[j])) continue; // a self tag without the matching note: ignored
+            const id = `note:${toHex(cm)}`;
+            if (!vault.get(id)) {
+              const data = {
+                v: v.toString(), a: '0', kind: '0', okind: '0', d: '0', beta: toHex(sec.beta), rho: toHex(nfs[j]), psi: toHex(sec.psi), r: toHex(sec.r), s: toHex(sec.r),
+                cm: toHex(cm), idx: String(idxs[j]), g: String(l.outTree), era: era.toString(), landedAt: String(ev.meta.unixTs),
+              };
+              await vault.writePending([{ id, type: 'note', value: v.toString(), clear: { kind: 'never' }, data }]);
+              await vault.confirm(id);
+              await setNf(id, noteFromEntry(vault.get(id)!)!);
+              hits.push({ noteId: id, v, kind: 'change', slot: ev.meta.slot });
+            }
+            found = true;
+          }
         }
         if (found || !statics) continue;
         for (const k of statics.keys) {
