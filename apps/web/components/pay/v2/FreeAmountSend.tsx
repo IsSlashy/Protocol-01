@@ -606,6 +606,9 @@ function ScheduleLine({ state }: { state: ScheduleState }) {
   const t = useT();
   let text = "";
   if (state.phase === "depositing") text = t("v2.schedule.depositing").replace("{n}", String(state.n)).replace("{count}", String(state.count));
+  else if (state.phase === "waiting" && state.reason === "deposit")
+    // point 82: a send waits only for the protocol, the next checkpoint holding its deposit
+    text = state.waitSeconds === null ? t("v2.schedule.waitingDeposit") : t("v2.schedule.waitingDepositIn").replace("{wait}", formatWait(state.waitSeconds));
   else if (state.phase === "waiting")
     text = state.waitSeconds === null ? t("v2.schedule.waitingUnknown") : t("v2.schedule.waiting").replace("{wait}", formatWait(state.waitSeconds));
   else if (state.phase === "leaving") text = t("v2.schedule.leaving");

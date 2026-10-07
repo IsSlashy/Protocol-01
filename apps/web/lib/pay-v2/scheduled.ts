@@ -19,7 +19,8 @@ const RECHECK_MS = 30_000;
 
 export type ScheduleState =
   | { phase: "depositing"; n: number; count: number }
-  | { phase: "waiting"; waitSeconds: number | null }
+  // reason (point 82): 'deposit', the next checkpoint must hold the deposit (protocol); 'crowd', an own withdrawal held
+  | { phase: "waiting"; waitSeconds: number | null; reason?: "deposit" | "crowd" }
   | { phase: "leaving" }
   | { phase: "sent"; slot: bigint; claimLink?: string }
   | { phase: "cancelled"; deposited: boolean }
@@ -122,7 +123,7 @@ export function scheduleSend(o: {
         const code = typeof e === "object" && e !== null && "code" in e ? String((e as { code: unknown }).code) : "";
         if (!WAITING_CODES.has(code)) throw e;
         const wait = maturityWait(wallet);
-        o.onState({ phase: "waiting", waitSeconds: wait });
+        o.onState({ phase: "waiting", waitSeconds: wait, reason: "deposit" });
         await nap(Math.min(o.recheckMs ?? RECHECK_MS, (wait ?? Infinity) * 1000));
         continue;
       }
@@ -130,13 +131,13 @@ export function scheduleSend(o: {
       // wait for the maturity like the thrown case above.
       if (plan.route.route === "refused" && WAITING_CODES.has(plan.route.reason ?? "")) {
         const wait = maturityWait(wallet);
-        o.onState({ phase: "waiting", waitSeconds: wait });
+        o.onState({ phase: "waiting", waitSeconds: wait, reason: "deposit" });
         await nap(Math.min(o.recheckMs ?? RECHECK_MS, (wait ?? Infinity) * 1000));
         continue;
       }
       if (plan.route.route !== "v2") throw Object.assign(new Error("refused"), { code: plan.route.reason ?? "refused" });
       if (plan.guard.verdict === "hold") {
-        o.onState({ phase: "waiting", waitSeconds: plan.guard.waitSeconds });
+        o.onState({ phase: "waiting", waitSeconds: plan.guard.waitSeconds, reason: "crowd" });
         await nap(Math.min(o.recheckMs ?? RECHECK_MS, (plan.guard.waitSeconds ?? Infinity) * 1000));
         continue;
       }
