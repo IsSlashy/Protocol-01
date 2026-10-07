@@ -258,7 +258,11 @@ export default function UpdatesPage() {
           {isStyxV2() ? (
             <p className="styx-admission-body" data-testid="updates-v2">
               Since 2026-10-07, Styx v2 runs on Solana devnet at styx.cash. What it changes since v1, line by line
-              with the test or the devnet log behind each, is in the <a href="/changelog">v2 changelog</a>.
+              with the test or the devnet log behind each, is in the{" "}
+              <a href="/changelog" className="styx-link">
+                v2 changelog
+              </a>
+              .
             </p>
           ) : null}
         </div>
