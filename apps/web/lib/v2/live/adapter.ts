@@ -80,6 +80,8 @@ export async function liveWallet(o: {
   /** the counted mirror the core reads (meteredMirror): the sync's progress; absent, done follows the replica only */
   meter?: SyncMeter;
   stallMs?: number;
+  /** the waits before a failed sync runs again by itself (pool-core SYNC_RETRY_MS by default) */
+  retryMs?: readonly number[];
   /** plug and play: the private balance pool-core opened (its core is `core`); no setup step, its own sync */
   plug?: PrivateBalance;
   /** point 86: where the chain reads and deposits go now (lib/net/readRoute.ts kind()); absent under Tor */
@@ -110,7 +112,7 @@ export async function liveWallet(o: {
   // The sync in the background, one run at a time: the private balance's own, or a runner over the core.
   const runner = plug
     ? null
-    : syncRunner({ sync: () => core.sync(), held: () => core.replica?.nextEpoch ?? 0n, meter: o.meter, stallMs: o.stallMs, onChange: ping });
+    : syncRunner({ sync: () => core.sync(), held: () => core.replica?.nextEpoch ?? 0n, meter: o.meter, stallMs: o.stallMs, retryMs: o.retryMs, onChange: ping });
   const syncView = () => (plug ? plug.syncState() : runner!.state());
   const runSync = (): Promise<void> => (plug ? plug.sync() : open ? runner!.run() : Promise.resolve());
   if (plug) plug.on((e) => PLUG_EVENTS.has(e.kind) && ping(e.kind));

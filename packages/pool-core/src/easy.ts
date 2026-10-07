@@ -267,13 +267,16 @@ export const STALL_MS = 90_000;
 /** one mirror read (headers and body) that does not answer in this long fails; the mirror client tries it again */
 export const MIRROR_TIMEOUT_MS = 30_000;
 const PROGRESS_MS = 500;
+/** a run that fails on the network is run again by itself after these waits before it reports the failure */
+export const SYNC_RETRY_MS: readonly number[] = [5_000, 15_000, 45_000];
 
 /**
  * One sync at a time in the background (a second caller joins the running one), its state, and progress events at
  * most every 500 ms. `sync` is the core's sync; `held` the windows the core holds (replica.nextEpoch).
  */
-export function syncRunner(o: { sync: () => Promise<unknown>; held: () => bigint; meter?: SyncMeter; stallMs?: number; onChange: (kind: 'syncState' | 'syncProgress') => void }) {
+export function syncRunner(o: { sync: () => Promise<unknown>; held: () => bigint; meter?: SyncMeter; stallMs?: number; retryMs?: readonly number[]; onChange: (kind: 'syncState' | 'syncProgress') => void }) {
   const stallMs = o.stallMs ?? STALL_MS;
+  const retryMs = o.retryMs ?? SYNC_RETRY_MS;
   const st: Omit<SyncState, 'done' | 'total'> = { phase: 'idle', startedAt: null, everSynced: false, error: null };
   let running: Promise<void> | null = null;
   let lastPing = 0;
@@ -294,34 +297,44 @@ export function syncRunner(o: { sync: () => Promise<unknown>; held: () => bigint
     if (running) return running;
     Object.assign(st, { phase: 'syncing', startedAt: Date.now(), error: null });
     o.onChange('syncState');
-    const startedAt = Date.now();
-    const work = o.sync().then(
-      () => void Object.assign(st, { phase: 'synced', everSynced: true, error: null }),
-      (e: unknown) => {
-        Object.assign(st, { phase: 'failed', error: (e as { name?: string } | null)?.name === 'SyncError' ? 'check' : 'network' });
-        throw e;
-      },
-    );
-    const stalled = new Promise<never>((_ok, fail) => {
-      const timer = setInterval(() => {
-        if (Date.now() - Math.max(startedAt, o.meter?.movedAt ?? 0) > stallMs) {
-          clearInterval(timer);
-          fail(new Error('the sync made no progress'));
-        }
-      }, 1_000);
-      work.then(() => clearInterval(timer), () => clearInterval(timer));
-    });
-    const r: Promise<void> = Promise.race([work, stalled])
-      .catch((e: unknown) => {
-        if (st.phase === 'syncing') Object.assign(st, { phase: 'failed', error: 'network' });
-        throw e;
-      })
-      .finally(() => {
-        if (running === r) running = null;
-        o.onChange('syncState');
+    // one attempt: the core's sync against the stall limit
+    const once = (): Promise<void> => {
+      const startedAt = Date.now();
+      const work = o.sync().then(() => void Object.assign(st, { phase: 'synced', everSynced: true, error: null }));
+      // an attempt that ends after its stall still counts, and wakes the screens
+      work.then(() => o.onChange('syncState'), () => {});
+      const stalled = new Promise<never>((_ok, fail) => {
+        const timer = setInterval(() => {
+          if (Date.now() - Math.max(startedAt, o.meter?.movedAt ?? 0) > stallMs) {
+            clearInterval(timer);
+            fail(new Error('the sync made no progress'));
+          }
+        }, Math.min(1_000, stallMs));
+        work.then(() => clearInterval(timer), () => clearInterval(timer));
       });
-    // a run that ends after its stall still counts, and wakes the screens
-    work.then(() => o.onChange('syncState'), () => {});
+      return Promise.race([work, stalled]);
+    };
+    // a network failure or a stall is run again by itself, after retryMs[k], before it is reported (production
+    // 2026-10-07: one 500 of the worker's ?last=1 showed "Syncing stopped" right after a landed send); a failed check
+    // against the chain is reported at once
+    // read through a call: an attempt that stalled may still land while the next one waits
+    const synced = () => st.phase === 'synced';
+    const attempt = (k: number): Promise<void> =>
+      once().catch(async (e: unknown) => {
+        if (synced()) return;
+        const check = (e as { name?: string } | null)?.name === 'SyncError';
+        if (check || k >= retryMs.length) {
+          Object.assign(st, { phase: 'failed', error: check ? 'check' : 'network' });
+          throw e;
+        }
+        await new Promise((ok) => setTimeout(ok, retryMs[k]));
+        if (synced()) return;
+        return attempt(k + 1);
+      });
+    const r: Promise<void> = attempt(0).finally(() => {
+      if (running === r) running = null;
+      o.onChange('syncState');
+    });
     running = r;
     return r;
   }
@@ -363,6 +376,8 @@ export interface OpenOptions {
   windows?: KeyValueStore;
   localKey: Uint8Array;
   stallMs?: number;
+  /** the waits before a failed sync runs again by itself (SYNC_RETRY_MS by default) */
+  retryMs?: readonly number[];
 }
 
 /**
@@ -448,7 +463,7 @@ export async function openPrivateBalance(o: OpenOptions & { restoreWords?: strin
     }
   }
   // one runner per core: a restore starts a fresh one rather than joining a run of the core it replaced
-  const newRunner = () => syncRunner({ sync: syncOnce, held: () => core.replica.nextEpoch, meter: metered.meter, stallMs: o.stallMs, onChange: ping });
+  const newRunner = () => syncRunner({ sync: syncOnce, held: () => core.replica.nextEpoch, meter: metered.meter, stallMs: o.stallMs, retryMs: o.retryMs, onChange: ping });
   let runner = newRunner();
   runner.run().catch(() => {});
 

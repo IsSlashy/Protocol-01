@@ -52,10 +52,10 @@ function fakeCore() {
   return { core, runs };
 }
 
-async function openWith(o: { state?: 'none' | 'locked'; stallMs?: number; meter?: ReturnType<typeof meteredMirror>['meter'] } = {}) {
+async function openWith(o: { state?: 'none' | 'locked'; stallMs?: number; retryMs?: readonly number[]; meter?: ReturnType<typeof meteredMirror>['meter'] } = {}) {
   const f = fakeCore();
   const store = rawStore(o.state === 'locked' ? { 'wallet:ms': new Uint8Array(32).fill(7), 'v2:backup-target': 'download' } : {});
-  const live = await liveWallet({ core: f.core as never, chainParams: null, medium: fakeMedium(), store, meter: o.meter, stallMs: o.stallMs });
+  const live = await liveWallet({ core: f.core as never, chainParams: null, medium: fakeMedium(), store, meter: o.meter, stallMs: o.stallMs, retryMs: o.retryMs });
   const events: string[] = [];
   live.view().on((e) => events.push(e.kind));
   return { ...f, live, events };
@@ -106,8 +106,22 @@ describe('the setup dialog closes before the first sync (hotfix 2026-10-07)', ()
     expect(A.live.view().syncState!().phase).toBe('synced');
   });
 
+  it('production 2026-10-07: a network failure runs the sync again by itself, and the card keeps saying syncing', async () => {
+    const A = await openWith({ state: 'locked', retryMs: [10] });
+    await A.live.setup.unlock();
+    A.runs[0].fail(new Error('mirror: HTTP 500'));
+    await flush();
+    expect(A.live.view().syncState!().phase).toBe('syncing');
+    await new Promise((ok) => setTimeout(ok, 30));
+    expect(A.core.sync).toHaveBeenCalledTimes(2);
+    A.runs[1].ok();
+    await flush();
+    expect(A.live.view().syncState!()).toMatchObject({ phase: 'synced', everSynced: true, error: null });
+  });
+
+  // retryMs [] = what the card shows once the runner's own retries are spent (pool-core test/syncRetry.test.ts covers them)
   it('a failed sync says whether the network or the check failed, and resync runs it again', async () => {
-    const A = await openWith({ state: 'locked' });
+    const A = await openWith({ state: 'locked', retryMs: [] });
     await A.live.setup.unlock();
     A.runs[0].fail(new Error('mirror: HTTP 502'));
     await flush();
@@ -121,7 +135,7 @@ describe('the setup dialog closes before the first sync (hotfix 2026-10-07)', ()
 
   it('a sync with no progress for the stall time ends as failed instead of spinning, and still lands if it finishes later', async () => {
     vi.useFakeTimers();
-    const A = await openWith({ state: 'locked', stallMs: 5_000 });
+    const A = await openWith({ state: 'locked', stallMs: 5_000, retryMs: [] });
     await A.live.setup.unlock();
     expect(A.live.view().syncState!().phase).toBe('syncing');
     await vi.advanceTimersByTimeAsync(7_000);
