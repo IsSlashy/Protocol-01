@@ -61,10 +61,21 @@ describe('the free amount top-up', () => {
     expect(screen.getByTestId('v2-pieces').textContent).toContain('1 SOL');
     expect(screen.getByTestId('v2-pieces').textContent).toContain('0.2 SOL');
     expect(screen.getByTestId('v2-pieces').textContent).toContain('0.05 SOL');
+    // WP10f item 2: several doors from one wallet never go at once (they would publish the amount): the screen says so
+    // and the second door waits at least an hour
+    expect(screen.getByTestId('v2-spread').textContent).toBe(t.spread);
     await act(async () => fireEvent.click(screen.getByRole('button', { name: t.button })));
-    await waitFor(() => expect(w.deposit).toHaveBeenCalledTimes(3));
+    await waitFor(() => expect(w.deposit).toHaveBeenCalledTimes(1));
     expect(w.deposit).toHaveBeenNthCalledWith(1, 1_000_000_000n, signer);
-    await screen.findByText(t.doneBody);
+    await new Promise((r) => setTimeout(r, 300));
+    expect(w.deposit).toHaveBeenCalledTimes(1);
+  });
+
+  it('WP10f item 2: a one-door top-up shows no spread line', () => {
+    renderWith(<FreeAmountTopUp />, wallet());
+    fireEvent.change(screen.getByLabelText(t.amountLabel), { target: { value: '0.05' } });
+    expect(screen.getByTestId('v2-pieces').textContent).toContain('0.05 SOL');
+    expect(screen.queryByTestId('v2-spread')).toBeNull();
   });
 
   it('blocks a new note while more than 1 SOL is unbacked, until the user overrides it explicitly', async () => {

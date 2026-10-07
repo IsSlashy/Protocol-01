@@ -112,7 +112,7 @@ function world() {
     }
   };
   const mature = (o: { rich?: boolean } = {}) => { sim.endEpoch(); crowd(); if (o.rich) richCrowd(); sim.endEpoch(); sim.endEpoch(); clock = sim.unixTs + 400; };
-  return { sim, bodies, mk, signer: () => signerFor(sim), crowd, mature, setClock: (t: number) => { clock = t; } };
+  return { sim, bodies, mk, signer: () => signerFor(sim), crowd, mature, setClock: (t: number) => { clock = t; }, clock: () => clock };
 }
 
 /**
@@ -368,28 +368,36 @@ describe('the classic /app on the real client core (lib/v2/live)', () => {
     expect(B.core.notes().some((n) => n.v === 400_000_000n)).toBe(true);
   }, 600_000);
 
-  it('scheduled send of several doors: every secret backed up first, then ONE wallet approval for all the doors (founder 2026-10-04 point 22)', async () => {
+  // WP10f item 2 (founder points 75 to 77 and 83; forensics pass 2: 10M + 50M doors from one wallet in the same second
+  // published the amount): this replaces the single approval for all the doors of founder point 22
+  it('scheduled send of several doors: ONE door now, the next one only after a random wait of 1 to 6 hours, never several at once (WP10f item 2)', async () => {
     const W = world();
     const A = await W.mk(); const B = await W.mk();
     for (const x of [A, B]) { await x.live.setup.create({ mode: 'everlasting' }); await x.live.setup.writeBackup('file'); }
     const v = A.live.view();
     const req = await B.live.view().createRequest({ amountLamports: 600_000_000n });
     const addr = new PublicKey(randomBytes(platformCsprng, 32));
-    const approvals: number[] = [];
+    const single: bigint[] = [];
+    const batches: number[] = [];
     const signer: DepositSigner = {
       address: addr.toBase58(),
-      sendDeposit: async () => { throw new Error('one approval for all the doors'); },
-      sendDeposits: async (items) => { approvals.push(items.length); return items.map((it) => W.sim.deposit(addr.toBytes(), it.door, it.x)); },
+      sendDeposit: async (door, x) => { single.push(door); return W.sim.deposit(addr.toBytes(), door, x); },
+      sendDeposits: async (items) => { batches.push(items.length); return items.map((it) => W.sim.deposit(addr.toBytes(), it.door, it.x)); },
     };
     const states: ScheduleState[] = [];
     const run = scheduleSend({ wallet: v, signer, to: { kind: 'request', text: req.text }, amountLamports: 600_000_000n, pieces: [500_000_000n, 200_000_000n], onState: (st) => states.push(st), recheckMs: 20 });
-    for (let i = 0; i < 200 && !states.some((st) => st.phase === 'waiting'); i++) await new Promise((r) => setTimeout(r, 10));
-    expect(approvals).toEqual([2]);
+    for (let i = 0; i < 300 && !states.some((st) => st.phase === 'depositing' && st.n === 2 && st.nextInSeconds !== undefined); i++) await new Promise((r) => setTimeout(r, 10));
+    await new Promise((r) => setTimeout(r, 200));
+    expect(batches).toEqual([]);
+    expect(single).toEqual([500_000_000n]);
+    const wait = states.find((st) => st.phase === 'depositing' && st.n === 2 && st.nextInSeconds !== undefined) as { nextInSeconds: number } | undefined;
+    expect(wait?.nextInSeconds).toBeGreaterThanOrEqual(3_600);
+    expect(wait?.nextInSeconds).toBeLessThanOrEqual(6 * 3_600);
+    // the core refuses two doors from one wallet at once whatever the caller does
+    await expect(v.depositMany!([10_000_000n, 5_000_000n], signer)).rejects.toThrow(/several doors/);
     run.cancel();
     await run.done;
-    W.mature();
-    await A.live.sync();
-    expect(A.core.balance().v2.ready).toBe(700_000_000n);
+    expect(single).toEqual([500_000_000n]);
   }, 300_000);
 
   it('a quiet pool (point 82): the scheduled send leaves at once with the notice; the user\'s own withdrawal is held and nothing of it reaches the relayer', async () => {
@@ -438,7 +446,10 @@ describe('the classic /app on the real client core (lib/v2/live)', () => {
     const telling = sumMatches(sum, amount, p) || pieces!.some((d) => sumMatches(d, amount, p));
     const signer = W.signer();
     const states: ScheduleState[] = [];
-    const run = scheduleSend({ wallet: v, signer, to, amountLamports: amount, pieces: pieces!, onState: (s) => states.push(s), recheckMs: 20 });
+    // WP10f item 2: the second door goes 1 to 6 hours after the first (the core refuses it sooner); here the wait is
+    // shortened in real time and the wallet clock moved on by the hour the core asks for
+    const sv = { ...v, depositSpreadSeconds: () => 0.05, deposit: async (d: bigint, sg: DepositSigner) => { const r = await v.deposit(d, sg); W.setClock(W.clock() + 3_700); return r; } };
+    const run = scheduleSend({ wallet: sv, signer, to, amountLamports: amount, pieces: pieces!, onState: (s) => states.push(s), recheckMs: 20 });
     for (let i = 0; i < 300 && !states.some((s) => s.phase === 'waiting' || s.phase === 'failed'); i++) await new Promise((r) => setTimeout(r, 10));
     expect(states.some((s) => s.phase === 'failed')).toBe(false);
     // (WP10d point 57: a top-up that does not tell needs funders able to pay the amount; a telling one waits for the
