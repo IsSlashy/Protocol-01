@@ -25,19 +25,21 @@ async function bytes(r: Awaited<ReturnType<FetchLike>>, what: string): Promise<U
 }
 
 export function httpMirror(base: string, fetchFn: FetchLike, o: { retryMs?: number } = {}): MirrorClient {
-  // WP10c (live flood 2026-10-06): a busy mirror (503) or a dropped connection is tried again, 3 times at most
+  // WP10c (live flood 2026-10-06): a busy mirror (503) or a dropped connection is tried again, 3 times at most.
+  // Production 2026-10-07 14:11Z: the worker's ?last=1 answered 500 once (its finalized-slot read failed) and the wallet's
+  // sync stopped on it: every 5xx is tried again, ?last=1 included.
   const retry = async (url: string): Promise<Awaited<ReturnType<FetchLike>>> => {
     for (let k = 0; ; k++) {
       try {
         const r = await fetchFn(url);
-        if (r.status !== 503 || k >= 3) return r;
+        if (r.status < 500 || k >= 3) return r;
       } catch (e) { if (k >= 3) throw e; }
       await new Promise((ok) => setTimeout(ok, (o.retryMs ?? 1_000) * 2 ** k));
     }
   };
   return {
     async lastCompletedEpoch() {
-      const r = await fetchFn(`${base}${MIRROR_PATH}?last=1`);
+      const r = await retry(`${base}${MIRROR_PATH}?last=1`);
       if (!r.ok) throw new Error(`mirror: HTTP ${r.status}`);
       const j = (await r.json()) as { epoch: string };
       return BigInt(j.epoch);
