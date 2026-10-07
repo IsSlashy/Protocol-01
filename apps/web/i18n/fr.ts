@@ -1,5 +1,6 @@
 import type { Translations } from './en';
 import { v2Fr } from './v2';
+import { v2SiteFr } from './v2site';
 
 const fr: Translations = {
   // ── Navigation ─────────────────────────────────────────────
@@ -108,7 +109,7 @@ const fr: Translations = {
     howTitle: 'Comment fonctionne Styx',
     how1: 'La chaîne montre chaque dépôt et chaque dépense. Ce qu’elle est conçue pour ne pas montrer, c’est de quel dépôt vient une dépense.',
     how2: 'Des STARK, sans setup de confiance. Des adresses furtives hybrides X25519 + ML-KEM-768, dérivées d’un portefeuille Ed25519.',
-    how3: 'Conçu pour être vérifié : le livre blanc, son registre des affirmations et les commandes pour reconstruire le prouveur sont publics. Pas d’audit externe.',
+    how3: 'Conçu pour être vérifié : le livre blanc et son registre des affirmations sont publics ; le code est privé depuis le 2026-10-02. Pas d’audit externe.',
     exchangeTag: 'Dans l’échange contre une note ancienne',
     exchange: 'Votre 1 SOL finance une note dans un pool blindé et vous dépensez une autre note, plus ancienne : un lecteur de la chaîne ne peut pas rapprocher votre dépense de votre paiement par son empreinte. Le déploiement qui vous remet cette note sait laquelle c’est et peut la dépenser tant que vous ne l’avez pas fait, et sur un pool calme le moment des opérations peut encore les apparier.',
     poolNewTitle: 'NOUVELLE NOTE',
@@ -2020,6 +2021,8 @@ const fr: Translations = {
 
   // The classic app and the home with the v2 switch on (founder 2026-10-04): i18n/v2.ts.
   v2: v2Fr,
+  // Le site autour de la v2, interrupteur allumé (docs essentials, 2026-10-07) : i18n/v2site.ts.
+  v2site: v2SiteFr,
 };
 
 export default fr;

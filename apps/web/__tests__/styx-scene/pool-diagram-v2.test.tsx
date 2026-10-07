@@ -187,10 +187,12 @@ describe('the home How it works and the switch', () => {
     expect(en.v2.diagram.receiver).toBe('The receiver sees what they get, not where it came from.');
     expect(fr.v2.diagram.limitsTag).toBe('Ce que le dessin ne montre pas');
     expect(en.v2.diagram.limitsTag).toBe('What the drawing does not show');
-    // The two limits stay said: timing and amount on a quiet pool, and the relayer seeing the IP.
-    expect(en.v2.diagram.limits).toMatch(/quiet pool.*timing and amount.*waits/);
-    expect(en.v2.diagram.limits2).toMatch(/relayer sees your IP address/);
-    expect(fr.v2.diagram.limits).toMatch(/pool calme.*l’heure et le montant.*attend/);
+    // The two limits stay said: timing and amount on a quiet pool, now with sends that leave at once (founder point 82,
+    // 2026-10-07), and who sees the IP address (the site relays it on styx.cash since point 74).
+    expect(en.v2.diagram.limits).toMatch(/quiet pool.*timing and amount.*leave at once/);
+    expect(en.v2.diagram.limits).not.toMatch(/waits before sending/);
+    expect(en.v2.diagram.limits2).toMatch(/sees your IP address/);
+    expect(fr.v2.diagram.limits).toMatch(/pool calme.*l’heure et le montant.*partent tout de suite/);
     expect(fr.v2.diagram.limits2).toMatch(/voit votre adresse IP/);
     for (const dict of [en, fr]) {
       for (const [k, v] of Object.entries(dict.v2.diagram)) expect(v, k).not.toMatch(/\bv[12]\b|unlinkab|untraceab|impossible|anonym/i);
@@ -215,7 +217,8 @@ describe('the home How it works and the switch', () => {
   it('ON: the three points say it simply, with no word on audits or on the code being private (founder 2026-10-04)', () => {
     expect(fr.v2.landing.how1).toBe('La chaîne voit chaque dépôt et chaque paiement. Styx est conçu pour qu’elle ne voie ni de quel dépôt vient un paiement, ni son montant.');
     expect(fr.v2.landing.how3).toBe('Vérifié par Solana : un programme on-chain contrôle chaque preuve en entier, sans comité ni enclave.');
-    expect(en.v2.landing.how2).toBe('STARK proofs computed on your device, with no secret setup ceremony. Each payment is sealed for its recipient alone, with post-quantum encryption (ML-KEM-768).');
+    // the post-quantum claim scoped to what uses it: the records of a payment to a Styx address (docs essentials, 2026-10-07)
+    expect(en.v2.landing.how2).toBe('STARK proofs computed on your device, with no secret setup ceremony. A payment to a Styx address is sealed for its recipient with post-quantum encryption, ML-KEM-768, combined with X25519.');
     for (const dict of [en, fr]) {
       for (const k of ['how1', 'how2', 'how3'] as const) expect(dict.v2.landing[k], k).not.toMatch(/audit|privé|private|2026/i);
     }
