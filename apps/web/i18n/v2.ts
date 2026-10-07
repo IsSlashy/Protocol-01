@@ -250,6 +250,11 @@ export const v2En = {
     claim: 'this link note is missing its terms',
     attempts: 'this note was tried too many times',
     amount: 'the request names another amount',
+    depositRejected: 'the wallet did not approve the deposit; nothing was sent',
+    depositFailed: 'the deposit did not go through; your balance shows what landed',
+    planFailed: 'the payment could not be planned; nothing was sent',
+    proveFailed: 'the proof could not be made on this device; nothing was sent',
+    sendFailed: 'the relayer did not take the payment; your balance shows whether anything left',
   },
   fresh: {
     button: 'Save a fresh backup',
@@ -658,6 +663,11 @@ export const v2Fr: typeof v2En = {
     claim: 'il manque à cette note de lien ses conditions',
     attempts: 'cette note a été essayée trop de fois',
     amount: 'la demande indique un autre montant',
+    depositRejected: 'le portefeuille n’a pas approuvé le dépôt ; rien n’a été envoyé',
+    depositFailed: 'le dépôt n’est pas passé ; votre solde montre ce qui est arrivé',
+    planFailed: 'le paiement n’a pas pu être préparé ; rien n’a été envoyé',
+    proveFailed: 'la preuve n’a pas pu être faite sur cet appareil ; rien n’a été envoyé',
+    sendFailed: 'le relayeur n’a pas pris le paiement ; votre solde montre si quelque chose est parti',
   },
   fresh: {
     button: 'Enregistrer une nouvelle sauvegarde',
