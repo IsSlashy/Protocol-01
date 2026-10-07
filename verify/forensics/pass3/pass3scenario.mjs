@@ -73,7 +73,7 @@ export function buildPass3({ index, wp10f, plan, manifest, relayers }) {
   for (const f of recorded.filter((x) => x.kind === 'exit')) exits.push({ who: f.from, to: f.to, sigs: sigOf(f), asked: f.asked, run: 'WP10f', inferred: f.inferred ?? null, heldSeconds: f.heldSeconds ?? null });
 
   // ---- browser and founder flows (manifest) ----
-  for (const [p, v] of Object.entries(manifest.persons)) { persons[p] = { role: v.role, site: v.site ?? null }; for (const w of v.wallets) own(depositorOf(w), p); for (const w of v.exitWallets ?? []) own(w, p); }
+  for (const [p, v] of Object.entries(manifest.persons)) { persons[p] = { role: v.role, site: v.site ?? null }; for (const w of v.wallets) own(depositorOf(w), p); for (const w of [...(v.exitWallets ?? []), ...(v.testSetupWallets ?? [])]) own(w, p); }
   const mdeps = new Map();
   for (const d of manifest.deposits) { const s = full(d.sig); used.add(s); if (!mdeps.has(d.person)) mdeps.set(d.person, []); mdeps.get(d.person).push(s); }
   const wal = (p) => manifest.persons[p].wallets.map(depositorOf);
@@ -132,7 +132,7 @@ async function main() {
   Object.assign(sc.truth.owners, b.owners);
   for (const f of b.flows) if (sc.truth.cases[f.id]) Object.assign(sc.truth.cases[f.id], { meta: f.meta ?? null, txs: f.txs });
   sc.truth.persons = b.persons; sc.truth.ownWithdrawals = b.ownWithdrawals; sc.truth.notLanded = manifest.notLanded;
-  sc.truth.testSetup = { crowdDeposits: crowdOk.length, crowdLabel: manifest.crowd.label, wp10fFillers: 'F001-F115 and hops H1-H5 (WP10f ground truth funding.jsonl)', edges: ['bench -> intermediates -> every browser payer (fund logs)', 'IA wallet GwWVHAZM funded IL wallet AUS4oCDu directly (iproute fund-L.log)', 'intermediate CwtcNi funded IA and IB', 'IB1 funded SPA and crowd c01-c10'] };
+  sc.truth.testSetup = { crowdDeposits: crowdOk.length, crowdLabel: manifest.crowd.label, wp10fFillers: 'F001-F115 and hops H1-H5 (WP10f ground truth funding.jsonl)', edges: ['bench -> intermediates -> every browser payer (fund logs)', 'IA wallet GwWVHAZM funded IL wallet AUS4oCDu directly (iproute fund-L.log)', 'intermediate CwtcNi funded IA and IB', 'IB1 funded SPA and crowd c01-c10', ...Object.entries(manifest.persons).filter(([, v]) => v.testSetupNote).map(([p, v]) => `${p}: ${v.testSetupWallets.join(', ')}: ${v.testSetupNote}`)] };
   sc.truth.unknown = [...b.unknown, ...left.map((d) => d.sig)];
   // the views carry opaque case ids in chain order (a name like "pay-IA-IRA" would hand the attacker the pair)
   const slotOf = new Map(index.rows.map((r) => [r.sig, r.slot]));
