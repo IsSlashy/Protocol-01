@@ -141,6 +141,8 @@ export interface StyxWalletView {
   planDeposit?(o: { targetLamports: bigint }): DepositPlan;
   /** the doors a scheduled send deposits so that ONE VJS (two inputs, one tree) pays it; [] covered; null impossible */
   planPaymentTopUp?(o: { amountLamports: bigint }): bigint[] | null;
+  /** WP10f item 2: a random wait (seconds) before the next deposit of one wallet: never several doors at once */
+  depositSpreadSeconds?(): number;
   deposit(door: bigint, signer: DepositSigner): Promise<string>;
   /** every door's secrets backed up first, then one wallet approval when the signer allows it */
   depositMany?(doors: bigint[], signer: DepositSigner): Promise<string[]>;

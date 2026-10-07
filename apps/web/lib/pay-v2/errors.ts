@@ -24,6 +24,9 @@ const CODES: Record<string, string> = {
   "exact-exit": "exactExit",
   envelope: "envelope",
   door: "door",
+  // WP10f item 2: one door per deposit action, the next one from the same wallet an hour later at least
+  "deposit-spacing": "depositSpacing",
+  "deposit-split": "depositSplit",
   unflushed: "unflushed",
   "two-foreign": "twoForeign",
   tree: "tree",

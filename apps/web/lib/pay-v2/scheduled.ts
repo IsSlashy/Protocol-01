@@ -18,7 +18,8 @@ export const DOOR_STEP = 5_000_000n;
 const RECHECK_MS = 30_000;
 
 export type ScheduleState =
-  | { phase: "depositing"; n: number; count: number }
+  // nextInSeconds (WP10f item 2): the wait drawn before door n, when it is not the first
+  | { phase: "depositing"; n: number; count: number; nextInSeconds?: number }
   // reason (point 82): 'deposit', the next checkpoint must hold the deposit (protocol); 'crowd', an own withdrawal held
   | { phase: "waiting"; waitSeconds: number | null; reason?: "deposit" | "crowd" }
   | { phase: "leaving" }
@@ -99,19 +100,21 @@ export function scheduleSend(o: {
   }
 
   async function run() {
-    if (o.pieces.length > 1 && wallet.depositMany && o.signer.sendDeposits) {
-      // every door under one wallet approval (founder 2026-10-04 point 22)
+    // WP10f item 2 (forensics pass 2: 10M + 50M doors from one wallet in the same second published the amount; this
+    // replaces the single approval of founder point 22): one door at a time, the next one after a random wait of 1 to
+    // 6 hours drawn by the core; the core refuses a second door from the same wallet within the hour anyway
+    for (let i = 0; i < o.pieces.length; i++) {
       if (cancelled) return o.onState({ phase: "cancelled", deposited });
-      o.onState({ phase: "depositing", n: o.pieces.length, count: o.pieces.length });
-      await wallet.depositMany(o.pieces, o.signer);
-      deposited = true;
-    } else {
-      for (let i = 0; i < o.pieces.length; i++) {
+      if (i > 0) {
+        const s = wallet.depositSpreadSeconds?.() ?? 3_600;
+        const until = Date.now() + s * 1000;
+        o.onState({ phase: "depositing", n: i + 1, count: o.pieces.length, nextInSeconds: s });
+        while (!cancelled && Date.now() < until) await nap(until - Date.now());
         if (cancelled) return o.onState({ phase: "cancelled", deposited });
-        o.onState({ phase: "depositing", n: i + 1, count: o.pieces.length });
-        await wallet.deposit(o.pieces[i], o.signer);
-        deposited = true;
       }
+      o.onState({ phase: "depositing", n: i + 1, count: o.pieces.length });
+      await wallet.deposit(o.pieces[i], o.signer);
+      deposited = true;
     }
     for (;;) {
       if (cancelled) return o.onState({ phase: "cancelled", deposited });
