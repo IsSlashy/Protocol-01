@@ -1,4 +1,5 @@
 import { v2En } from './v2';
+import { v2SiteEn } from './v2site';
 
 const en = {
   // ── Navigation ─────────────────────────────────────────────
@@ -127,7 +128,7 @@ const en = {
     howTitle: 'How Styx works',
     how1: 'The chain shows every deposit and every spend. What it is built not to show is which deposit a spend came from.',
     how2: 'STARKs, with no trusted setup. Hybrid X25519 + ML-KEM-768 stealth addresses, keyed from an Ed25519 wallet.',
-    how3: 'Built to be checked: the white paper, its claims ledger and the commands to rebuild the prover are public. Not externally audited.',
+    how3: 'Built to be checked: the white paper and its claims ledger are public; the code has been private since 2026-10-02. Not externally audited.',
     exchangeTag: 'In the older-note exchange',
     exchange: 'Your 1 SOL funds a note in a shielded pool and you spend a different, older one, so a chain reader cannot match your spend to your payment by its fingerprint. The deployment that hands you that note knows which one it is and can spend it until you do, and on a quiet pool the timing can still pair them.',
     poolNewTitle: 'NEW NOTE',
@@ -2140,6 +2141,8 @@ const en = {
 
   // The classic app and the home with the v2 switch on (founder 2026-10-04): i18n/v2.ts.
   v2: v2En,
+  // The site around v2 with the switch on (docs essentials, 2026-10-07): i18n/v2site.ts.
+  v2site: v2SiteEn,
 } as const;
 
 // Recursive type that mirrors the structure but allows any string values
