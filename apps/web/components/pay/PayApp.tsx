@@ -31,6 +31,7 @@ import dynamic from "next/dynamic";
 // The real client core (wasm prover, vault, relayer, mirror) loads only with the v2 switch on, in the browser.
 const PayV2Live = dynamic(() => import("@/lib/v2/live/PayV2Live"), { ssr: false });
 import { isStyxV2 } from "@/lib/pay-v2/switch";
+import { localKeyFromSignature, unlockMessage } from "@protocol-01/pool-core/local-key";
 import P01ConnectModal from "./P01ConnectModal";
 import Stepper from "./Stepper";
 import { truncate } from "./util";
@@ -351,7 +352,13 @@ export default function PayApp() {
   // A derived identity belongs to ONE wallet — drop it (and the worker's
   // secret sessions) whenever that chain's wallet disconnects or switches.
   const solWalletKey = solPub ? solPub.toBase58() : null;
+  // Plug and play (founder 2026-10-07 points 78 and 80): the v2 private balance's local key, from a SECOND signature
+  // over its own message (pool-core unlockMessage), asked right after "Sign to create your keys". Memory only, dropped
+  // with the identity; it seals the device's copy of the balance's master secret, which is random from the CSPRNG.
+  const [v2LocalKey, setV2LocalKey] = useState<Uint8Array | null>(null);
+  const [v2Signing, setV2Signing] = useState(false);
   useEffect(() => {
+    setV2LocalKey(null);
     setIdentities((prev) => {
       if (!prev.solana) return prev;
       void clearStealthSessions();
@@ -556,6 +563,12 @@ export default function PayApp() {
       // worker holds the derived keys.
       sig.fill(0);
       setIdentities((prev) => ({ ...prev, solana: derived }));
+      // the private balance opens with its own signature, right after; a wallet that serialises its prompts needs
+      // the first one torn down first (the 250 ms yield above)
+      if (isStyxV2()) {
+        await new Promise((r) => setTimeout(r, 250));
+        void openV2Balance();
+      }
     } catch (e) {
       setDeriveError((e as Error).message || "Signature rejected.");
     } finally {
@@ -563,7 +576,42 @@ export default function PayApp() {
     }
   }
 
+  /** The private balance's own signature (decision 80): unlockMessage, which says it moves no funds. */
+  const signV2Message = useCallback(async (): Promise<Uint8Array | null> => {
+    const doSign = p01Keypair ? async (m: Uint8Array) => nacl.sign.detached(m, p01Keypair.secretKey) : signMessage;
+    if (!solPub || !doSign) return null;
+    const sig = await doSign(new TextEncoder().encode(unlockMessage({ domain: window.location.origin, address: solPub.toBase58() })));
+    const k = localKeyFromSignature(sig, solPub.toBase58());
+    sig.fill(0);
+    return k;
+  }, [p01Keypair, signMessage, solPub]);
+
+  /** Opens (or makes) the private balance: one signature; refused, the card offers to sign again. */
+  const openV2Balance = useCallback(async (): Promise<boolean> => {
+    setV2Signing(true);
+    try {
+      const k = await signV2Message();
+      if (k) setV2LocalKey(k);
+      return !!k;
+    } catch {
+      return false;
+    } finally {
+      setV2Signing(false);
+    }
+  }, [signV2Message]);
+
+  /**
+   * Before the v2 private balance shows its 24 words: the connected wallet signs the private balance's message again,
+   * and the key it gives must be the one in memory (the person at the screen holds this wallet). It sends nothing.
+   */
+  const confirmV2Wallet = useCallback(async (): Promise<boolean> => {
+    if (!v2LocalKey) return false;
+    const k = await signV2Message();
+    return !!k && k.length === v2LocalKey.length && k.every((x, i) => x === v2LocalKey[i]);
+  }, [signV2Message, v2LocalKey]);
+
   function reset() {
+    setV2LocalKey(null);
     setIdentities({});
     void clearStealthSessions();
     // ⚠️ A DEVICE KEY IS NOT DROPPED HERE, and that is deliberate.
@@ -898,7 +946,17 @@ export default function PayApp() {
           Subscriptions, no Shield tab, the old-note tools under Advanced (components/pay/v2/AppV2.tsx). Solana only,
           like the pools; every other chain keeps the classic send and receive below. */}
       {chainConnected && identity && isStyxV2() && chain === "solana" && solPub && (
-        <PayV2Live meta={identity.meta} owner={solPub} connection={connection} signOne={signSolanaTx} signAll={signSolanaTxs}>
+        <PayV2Live
+          meta={identity.meta}
+          owner={solPub}
+          connection={connection}
+          signOne={signSolanaTx}
+          signAll={signSolanaTxs}
+          localKey={v2LocalKey}
+          confirmWallet={confirmV2Wallet}
+          openWithSignature={openV2Balance}
+          signing={v2Signing}
+        >
         <AppV2
           meta={identity.meta}
           owner={solPub}

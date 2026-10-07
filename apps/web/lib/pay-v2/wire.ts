@@ -1,7 +1,7 @@
 "use client";
 
 import { createContext, useContext } from "react";
-import type { DepositSigner, StyxWalletView, WalletSetupView } from "./core";
+import type { DepositSigner, PrivateBalanceView, StyxWalletView, WalletSetupView } from "./core";
 
 /**
  * Where the classic screens get the client core when the v2 switch is on. The integration provides the real wallet
@@ -14,6 +14,8 @@ export interface PayV2Value {
   depositSigner: DepositSigner | null;
   /** create or unlock at the first send (point 8); absent = the integration has not wired it */
   setup?: WalletSetupView | null;
+  /** the plug-and-play private balance; absent for a balance made the earlier way (the setup dialog) */
+  privateBalance?: PrivateBalanceView | null;
 }
 
 export const PayV2Context = createContext<PayV2Value>({ wallet: null, depositSigner: null });

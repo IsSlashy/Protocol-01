@@ -6,8 +6,14 @@
  * this deployment (over OHTTP when it is configured, else plainly with the notice that the relayer sees the IP), the
  * pool read from the chain, the connected wallet as the deposit signer, and the held v1 notes from the privacy worker
  * for migrate_v1. Nothing here runs with the switch off: PayApp mounts it only when isStyxV2().
+ *
+ * Plug and play (founder 2026-10-07 point 78): a device whose earlier store holds no private balance gets one made
+ * and opened by pool-core (openPrivateBalance, recoverable mode, no setup step, no backup file), sealed under the
+ * local key PayApp derives from the "Sign to create your keys" signature, one store per wallet address, the completed
+ * mirror windows kept in a store of their own. A balance made the earlier way (the setup dialog, a backup file) keeps
+ * opening as before.
  */
-import { useEffect, useMemo, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Transaction, type Connection, type PublicKey } from "@solana/web3.js";
 import {
   connectionPoolChain, createProverClient, createStyxWallet, httpMirror, loadV2WasmInline, parseRelayerEndpoints,
@@ -15,11 +21,14 @@ import {
 } from "@protocol-01/pool-core";
 import { pdas, readPoolAccounts, vpDeposit, ZK_SHIELDED } from "@protocol-01/pool-core/chain";
 import { findPoolV3 } from "@/lib/privacy/pool/denominatedPool";
+import { openPrivateBalance, restorePrivateBalance, type OpenOptions, type PrivateBalance } from "@protocol-01/pool-core/easy";
+import { sha256 } from "@noble/hashes/sha2.js";
+import { bytesToHex, utf8ToBytes } from "@noble/hashes/utils.js";
 import { PayV2Context, type PayV2Value } from "@/lib/pay-v2/wire";
-import type { DepositSigner } from "@/lib/pay-v2/core";
+import type { DepositSigner, PrivateBalanceView } from "@/lib/pay-v2/core";
 import { chosenMedium } from "./backupMedia";
 import { idbStore } from "./idbStore";
-import { liveWallet, meteredMirror, MIRROR_TIMEOUT_MS, timedFetch, type LiveWallet } from "./adapter";
+import { ADDRESS_KEY, FLOW_RECORD_KEY, liveWallet, meteredMirror, MIRROR_TIMEOUT_MS, SCHEDULE_KEY, timedFetch, type LiveWallet } from "./adapter";
 import { v1Bridge } from "./v1Bridge";
 import { routesFor, torBaseOnce } from "@/lib/net/torRoute";
 import { httpRelayer } from "@protocol-01/pool-core";
@@ -28,6 +37,15 @@ import { workerPowSolver } from "./powSolver";
 import { ohttpRouteFromEnv } from "./ohttpRoute";
 
 const SYNC_MS = 20_000;
+/** the store of a private balance made the earlier way (setup dialog, backup file), one per browser */
+const EARLIER_STORE = "styx-v2-wallet";
+/** the completed mirror windows (public, the same for every wallet), kept for every balance of this browser */
+const WINDOWS_STORE = "styx-v2-windows";
+
+/** The plug-and-play balance of one wallet on this device: its own store, named by a short hash of the address. */
+export function balanceStoreName(owner: string): string {
+  return `styx-v2-pb-${bytesToHex(sha256(utf8ToBytes(`P01/v2/store:${owner}`))).slice(0, 16)}`;
+}
 
 export function v2Era(): bigint {
   return BigInt(process.env.NEXT_PUBLIC_P01_V2_ERA || "0");
@@ -107,20 +125,45 @@ export default function PayV2Live(props: {
   connection: Connection;
   signOne: ((tx: Transaction) => Promise<Transaction>) | null;
   signAll?: ((txs: Transaction[]) => Promise<Transaction[]>) | null;
+  /** plug and play: the local key from the wallet's signature (memory only); null = the earlier flow */
+  localKey?: Uint8Array | null;
+  /** a fresh signature of the connected wallet, checked against the local key (before the 24 words are shown) */
+  confirmWallet?: (() => Promise<boolean>) | null;
+  /** decision 80: asks the private balance's own signature (again); with it, there is no setup step at all */
+  openWithSignature?: (() => Promise<boolean>) | null;
+  signing?: boolean;
   children: ReactNode;
 }) {
-  const { meta, owner, connection, signOne, signAll } = props;
+  const { meta, owner, connection, signOne, signAll, localKey } = props;
   const [live, setLive] = useState<LiveWallet | null>(null);
   const [version, setVersion] = useState(0);
+  const [plugged, setPlugged] = useState<{ cannotOpen: boolean; waiting?: boolean } | null>(null);
+  const openRef = useRef(props.openWithSignature);
+  openRef.current = props.openWithSignature;
+  const pbRef = useRef<PrivateBalance | null>(null);
+  const restoreRef = useRef<((words: string[]) => Promise<void>) | null>(null);
+  const confirmRef = useRef(props.confirmWallet);
+  confirmRef.current = props.confirmWallet;
   const ownerKey = owner.toBase58();
 
   useEffect(() => {
     let gone = false;
-    let stopSync: (() => void) | null = null;
+    let stop: (() => void) | null = null;
     (async () => {
       const era = v2Era();
       const origin = window.location.origin;
-      const store = idbStore("styx-v2-wallet");
+      const earlier = idbStore(EARLIER_STORE);
+      const madeEarlier = !!(await earlier.get("wallet:ms"));
+      // decision 80: no setup step; until the private balance's signature is given the card says so and asks again
+      if (!madeEarlier && !localKey && openRef.current) {
+        if (!gone) {
+          setLive(null);
+          setPlugged({ cannotOpen: false, waiting: true });
+        }
+        return;
+      }
+      const plug = !!localKey && !madeEarlier;
+      const store = plug ? idbStore(balanceStoreName(ownerKey)) : earlier;
       const medium = chosenMedium(store);
       const v1 = v1Bridge(meta, ownerKey);
       const chain = connectionPoolChain(connection, era);
@@ -136,13 +179,10 @@ export default function PayV2Live(props: {
       const endpoints = parseRelayerEndpoints(routes.relayerEndpoints.join(","));
       // WP10c (point 47b): every relayer POST carries the anonymous proof of work, solved in a Web Worker
       const relayFetch = powFetch(browserFetch, workerPowSolver());
-      // the mirror read in time (a window that does not answer is tried again) and counted (the sync's progress)
-      const metered = meteredMirror(httpMirror(routes.mirrorBase, timedFetch(browserFetch, MIRROR_TIMEOUT_MS)));
-      const core = createStyxWallet({
+      // the mirror read in time (a window that does not answer is tried again)
+      const timedMirror = httpMirror(routes.mirrorBase, timedFetch(browserFetch, MIRROR_TIMEOUT_MS));
+      const deps = {
         w: loadV2WasmInline(),
-        storage: store,
-        media: [medium],
-        mirror: metered.mirror,
         relayer: tor
           ? { ...httpRelayer(tor, relayFetch), route: { oblivious: true, notice: "Through Tor: our relayer and the RPC do not see your IP." } }
           : relayerRoute({ endpoints, ohttp: ohttpRouteFromEnv(endpoints[0] ?? origin) }, relayFetch),
@@ -156,42 +196,127 @@ export default function PayV2Live(props: {
           return p ? [p.poolPDA.toBase58()] : [];
         }),
         v1Prover: v1.prover,
-      });
-      const lw = await liveWallet({ core, chainParams, medium, store, meter: metered.meter });
-      if (gone) return;
-      core.connect(ownerKey);
-      const off = core.on((e) => {
-        if (e.kind === "migrationSent") void lw.sync().catch(() => {});
-      });
-      lw.view().on((e) => {
-        if (e.kind === "walletReady") {
-          setVersion((n) => n + 1);
-          void v1.refresh().then(() => setVersion((n) => n + 1)).catch(() => {});
-        }
-      });
-      const timer = setInterval(() => void lw.sync().catch(() => {}), SYNC_MS);
-      stopSync = () => {
-        clearInterval(timer);
-        off();
-        core.lock();
       };
-      setLive(lw);
+
+      /** the screens around one open core; returns how to stop them */
+      function attach(lw: LiveWallet, core: { connect(a: string): void; on(l: (e: { kind: string }) => void): () => void }, close: () => void) {
+        core.connect(ownerKey);
+        const off = core.on((e) => {
+          if (e.kind === "migrationSent") void lw.sync().catch(() => {});
+        });
+        lw.view().on((e) => {
+          if (e.kind === "walletReady") {
+            setVersion((n) => n + 1);
+            void v1.refresh().then(() => setVersion((n) => n + 1)).catch(() => {});
+          }
+        });
+        const timer = setInterval(() => void lw.sync().catch(() => {}), SYNC_MS);
+        return () => {
+          clearInterval(timer);
+          off();
+          close();
+        };
+      }
+
+      if (!plug) {
+        // a private balance made the earlier way: the setup dialog creates or unlocks it, with its backup medium
+        const metered = meteredMirror(timedMirror);
+        const core = createStyxWallet({ ...deps, storage: store, media: [medium], mirror: metered.mirror });
+        const lw = await liveWallet({ core, chainParams, medium, store, meter: metered.meter });
+        if (gone) return;
+        stop = attach(lw, core, () => core.lock());
+        setPlugged(null);
+        setLive(lw);
+        return;
+      }
+
+      // plug and play: made or opened by pool-core, no step; the module counts and keeps the windows itself
+      const open: OpenOptions = { deps: { ...deps, mirror: timedMirror }, storage: store, windows: idbStore(WINDOWS_STORE), localKey: localKey! };
+      // the screens around the private balance; the balance itself is closed only when this unmounts
+      const show = async (pb: PrivateBalance) => {
+        if (gone) return pb.close();
+        stop?.();
+        pbRef.current = pb;
+        const lw = await liveWallet({ core: pb.wallet, chainParams, medium, store, plug: pb });
+        if (gone) return;
+        stop = attach(lw, pb.wallet, () => {});
+        setPlugged({ cannotOpen: false });
+        setLive(lw);
+      };
+      restoreRef.current = async (words) => {
+        const pb = pbRef.current;
+        // the balance made here is replaced only while it holds nothing; one this signature cannot open must open
+        // under the words (pool-core refuses, with a code, before anything changes)
+        if (pb && !pb.canRestore()) throw Object.assign(new Error("this private balance holds notes or requests"), { code: "not-empty" });
+        if (pb) await pb.restore(words);
+        const next = pb ?? (await restorePrivateBalance({ ...open, words }));
+        // the screens' own keys of the balance that was here (its static address, a scheduled send, the flow record)
+        for (const k of [ADDRESS_KEY, SCHEDULE_KEY, FLOW_RECORD_KEY]) await store.delete(k).catch(() => {});
+        await show(next);
+      };
+      try {
+        await show(await openPrivateBalance(open));
+      } catch (e) {
+        if ((e as { name?: string } | null)?.name !== "WrongLocalKeyError") throw e;
+        // kept here under another signature of this wallet: only its 24 words open it
+        if (!gone) setPlugged({ cannotOpen: true });
+      }
     })().catch(() => setLive(null));
     return () => {
       gone = true;
-      stopSync?.();
+      stop?.();
+      pbRef.current?.close();
+      pbRef.current = null;
+      restoreRef.current = null;
     };
-  }, [meta, ownerKey, connection]);
+  }, [meta, ownerKey, connection, localKey]);
+
+  const privateBalance = useMemo((): PrivateBalanceView | null => {
+    if (!plugged) return null;
+    const pb = () => {
+      if (!pbRef.current) throw new Error("the private balance is not open");
+      return pbRef.current;
+    };
+    if (plugged.waiting) {
+      return {
+        cannotOpen: false,
+        signToOpen: async () => void (await openRef.current?.()),
+        signing: !!props.signing,
+        backup: () => ({ wordsNoted: true, urgent: false }),
+        confirm: async () => false,
+        words: async () => [],
+        markWordsNoted: async () => {},
+        canRestore: () => false,
+        restore: async () => {
+          throw Object.assign(new Error("not open yet"), { code: "not-open" });
+        },
+      };
+    }
+    return {
+      cannotOpen: plugged.cannotOpen,
+      backup: () => pb().backup(),
+      confirm: async () => (confirmRef.current ? confirmRef.current() : false),
+      words: () => pb().words(),
+      markWordsNoted: () => pb().markWordsNoted(),
+      canRestore: () => (pbRef.current ? pbRef.current.canRestore() : plugged.cannotOpen),
+      restore: (words) => {
+        if (!restoreRef.current) return Promise.reject(new Error("not ready"));
+        return restoreRef.current(words);
+      },
+    };
+    // `version` and `live` re-create it after a restore
+  }, [plugged, live, version, props.signing]);
 
   const value = useMemo((): PayV2Value => {
-    if (!live) return { wallet: null, depositSigner: null, setup: null };
+    if (!live) return { wallet: null, depositSigner: null, setup: null, privateBalance };
     return {
       wallet: live.view(),
       setup: live.setup,
+      privateBalance,
       depositSigner: signOne ? walletDepositSigner({ connection, owner, era: v2Era(), signOne, signAll: signAll ?? null }) : null,
     };
     // `version` re-creates the view after an unlock so the screens re-plan with the open wallet
-  }, [live, version, signOne, signAll, connection, ownerKey]);
+  }, [live, version, signOne, signAll, connection, ownerKey, privateBalance]);
 
   return <PayV2Context.Provider value={value}>{props.children}</PayV2Context.Provider>;
 }

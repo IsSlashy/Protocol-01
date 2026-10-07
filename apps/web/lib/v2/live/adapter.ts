@@ -10,81 +10,31 @@
  * - the take-back of unclaimed link payments (core claimRefunds / refundClaim);
  * - the sync with the pool in the background once the balance is open (hotfix 2026-10-07): create and unlock no
  *   longer wait for the first sync of every window, the screens read its progress, a failure is said with a retry,
- *   and a run that makes no progress for STALL_MS ends as failed instead of spinning.
+ *   and a run that makes no progress for STALL_MS ends as failed instead of spinning (pool-core easy.ts syncRunner);
+ * - plug and play (founder 2026-10-07 point 78): with `plug`, the private balance pool-core opened by itself
+ *   (openPrivateBalance: recoverable mode, no setup step, its own background sync); this layer only adds the screens'
+ *   extras around it.
  */
-import type { FetchLike, MirrorClient, PoolParams, StyxWallet } from "@protocol-01/pool-core";
+import type { PoolParams, StyxWallet } from "@protocol-01/pool-core";
+import { syncRunner, type PrivateBalance, type SyncMeter } from "@protocol-01/pool-core/easy";
 import type {
   BalanceView, ClaimRefundView, DepositSigner, PaymentPlan, Payee, PoolParamsView, PreparedPayment,
-  SendResult, StyxWalletView, SyncView, WalletSetupView,
+  SendResult, StyxWalletView, WalletSetupView,
 } from "@/lib/pay-v2/core";
 import { scheduleSend } from "@/lib/pay-v2/scheduled";
 import type { ChosenMedium, MediumTarget } from "./backupMedia";
 import type { RawStore } from "./idbStore";
 
-const ADDRESS_KEY = "v2:static-address";
-const SCHEDULE_KEY = "v2:scheduled-send";
+export { meteredMirror, timedFetch, STALL_MS, MIRROR_TIMEOUT_MS, type SyncMeter } from "@protocol-01/pool-core/easy";
+
+export const ADDRESS_KEY = "v2:static-address";
+export const SCHEDULE_KEY = "v2:scheduled-send";
 const MS_KEY = "wallet:ms";
 /** WP10d point 55: the wallet-guard decisions, in this browser's own store only (never sent anywhere) */
 export const FLOW_RECORD_KEY = "v2:flow-record";
 const FLOW_RECORD_MAX = 500;
-/** a sync with no new window and no answer for this long ends as failed (it may still land later) */
-export const STALL_MS = 90_000;
-/** one mirror read (headers and body) that does not answer in this long fails, and httpMirror tries it again */
-export const MIRROR_TIMEOUT_MS = 30_000;
-/** progress events to the screens, at most this often */
-const PROGRESS_MS = 500;
-
-/** What the mirror has completed and what this device has fetched, read by the sync state (its progress). */
-export interface SyncMeter {
-  last: bigint | null;
-  next: bigint;
-  movedAt: number;
-  onMove: (() => void) | null;
-}
-
-/** The mirror as the core reads it, counted: the last completed epoch it reported and the next window to fetch. */
-export function meteredMirror(m: MirrorClient): { mirror: MirrorClient; meter: SyncMeter } {
-  const meter: SyncMeter = { last: null, next: 0n, movedAt: Date.now(), onMove: null };
-  const moved = () => {
-    meter.movedAt = Date.now();
-    meter.onMove?.();
-  };
-  return {
-    meter,
-    mirror: {
-      async lastCompletedEpoch() {
-        const e = await m.lastCompletedEpoch();
-        meter.last = e;
-        moved();
-        return e;
-      },
-      async window(e) {
-        const b = await m.window(e);
-        if (e + 1n > meter.next) meter.next = e + 1n;
-        moved();
-        return b;
-      },
-    },
-  };
-}
-
-/** A fetch whose answer (headers, then body) must come within `ms`, else it fails like a dropped connection. */
-export function timedFetch(f: FetchLike, ms: number): FetchLike {
-  return async (url, init) => {
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    const late = new Promise<never>((_ok, fail) => {
-      timer = setTimeout(() => fail(new Error(`no answer within ${ms} ms`)), ms);
-    });
-    late.catch(() => {});
-    const within = <T>(p: Promise<T>) => Promise.race([p, late]);
-    const body = <T>(p: Promise<T>) => within(p).finally(() => clearTimeout(timer));
-    const r = await within(f(url, init)).catch((e: unknown) => {
-      clearTimeout(timer);
-      throw e;
-    });
-    return { ok: r.ok, status: r.status, arrayBuffer: () => body(r.arrayBuffer()), json: () => body(r.json()) };
-  };
-}
+/** the events of the plug-and-play balance itself (the core's own events reach the screens directly) */
+const PLUG_EVENTS = new Set(["syncState", "syncProgress", "backupState", "walletReady"]);
 
 /** One wallet-guard decision as the local flow record keeps it (the core's guardDecision event). */
 export interface GuardDecisionRecord {
@@ -130,10 +80,11 @@ export async function liveWallet(o: {
   /** the counted mirror the core reads (meteredMirror): the sync's progress; absent, done follows the replica only */
   meter?: SyncMeter;
   stallMs?: number;
+  /** plug and play: the private balance pool-core opened (its core is `core`); no setup step, its own sync */
+  plug?: PrivateBalance;
 }): Promise<LiveWallet> {
-  const { core, medium, store } = o;
-  const stallMs = o.stallMs ?? STALL_MS;
-  let open = false;
+  const { core, medium, store, plug } = o;
+  let open = !!plug;
   let hasMs = !!(await store.get(MS_KEY));
   let chosen = !!(await store.getAny("v2:backup-target"));
   let address: string | null = ((await store.getAny(ADDRESS_KEY)) as string | undefined) ?? null;
@@ -154,75 +105,33 @@ export async function liveWallet(o: {
       .catch(() => {});
   });
 
-  // The sync in the background: one run at a time (a second caller joins it), its state for the screens.
-  const sync: SyncView = { phase: "idle", done: 0, total: null, startedAt: null, everSynced: false, error: null };
-  let running: Promise<void> | null = null;
-  let lastPing = 0;
-  if (o.meter) {
-    o.meter.onMove = () => {
-      if (Date.now() - lastPing < PROGRESS_MS) return;
-      lastPing = Date.now();
-      ping("syncProgress");
-    };
+  // The sync in the background, one run at a time: the private balance's own, or a runner over the core.
+  const runner = plug
+    ? null
+    : syncRunner({ sync: () => core.sync(), held: () => core.replica?.nextEpoch ?? 0n, meter: o.meter, stallMs: o.stallMs, onChange: ping });
+  const syncView = () => (plug ? plug.syncState() : runner!.state());
+  const runSync = (): Promise<void> => (plug ? plug.sync() : open ? runner!.run() : Promise.resolve());
+  if (plug) plug.on((e) => PLUG_EVENTS.has(e.kind) && ping(e.kind));
+
+  /** the static Styx address, made once and kept (never waited for by a screen) */
+  async function makeAddress() {
+    if (address) return;
+    try {
+      address = (await core.staticAddress()).text;
+      await store.putAny(ADDRESS_KEY, address);
+    } catch {
+      address = null;
+    }
+    ping("walletReady");
   }
-  function syncView(): SyncView {
-    const held = core.replica?.nextEpoch ?? 0n;
-    const next = o.meter && o.meter.next > held ? o.meter.next : held;
-    const total = o.meter?.last != null ? Number(o.meter.last) + 1 : null;
-    return { ...sync, done: total !== null ? Math.min(Number(next), total) : Number(next), total };
-  }
-  function runSync(): Promise<void> {
-    if (!open) return Promise.resolve();
-    if (running) return running;
-    Object.assign(sync, { phase: "syncing", startedAt: Date.now(), error: null });
-    ping("syncState");
-    const startedAt = Date.now();
-    const work = core.sync().then(
-      () => void Object.assign(sync, { phase: "synced", everSynced: true, error: null }),
-      (e: unknown) => {
-        Object.assign(sync, { phase: "failed", error: (e as { name?: string } | null)?.name === "SyncError" ? "check" : "network" });
-        throw e;
-      },
-    );
-    // over for the screens when it ends, or when nothing moved for stallMs (it may still land later)
-    const stalled = new Promise<never>((_ok, fail) => {
-      const timer = setInterval(() => {
-        if (Date.now() - Math.max(startedAt, o.meter?.movedAt ?? 0) > stallMs) {
-          clearInterval(timer);
-          fail(new Error("the sync made no progress"));
-        }
-      }, 1_000);
-      work.then(() => clearInterval(timer), () => clearInterval(timer));
-    });
-    const run: Promise<void> = Promise.race([work, stalled])
-      .catch((e: unknown) => {
-        if (sync.phase === "syncing") Object.assign(sync, { phase: "failed", error: "network" });
-        throw e;
-      })
-      .finally(() => {
-        if (running === run) running = null;
-        ping("syncState");
-      });
-    // a run that ends after its stall still counts, and wakes the screens
-    work.then(() => ping("syncState"), () => {});
-    running = run;
-    return run;
-  }
+  if (plug) void makeAddress();
 
   async function afterOpen() {
     open = true;
     hasMs = true;
     chosen = true;
     ping("walletReady");
-    if (!address) {
-      try {
-        address = (await core.staticAddress()).text;
-        await store.putAny(ADDRESS_KEY, address);
-      } catch {
-        address = null;
-      }
-    }
-    ping("walletReady");
+    await makeAddress();
     // never awaited: the dialog closes now and the balance card shows the sync
     runSync().catch(() => {});
   }
@@ -236,7 +145,7 @@ export async function liveWallet(o: {
   }
 
   const setup: WalletSetupView = {
-    state: () => (open && medium.target() ? "ready" : hasMs && chosen ? "locked" : "none"),
+    state: () => (plug || (open && medium.target()) ? "ready" : hasMs && chosen ? "locked" : "none"),
     media: () => medium.offers().map((m) => ({ id: m.id, kind: "local" as const, label: m.label })),
     async create({ mode }) {
       const made = await core.create({ mode });

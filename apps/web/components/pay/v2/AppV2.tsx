@@ -18,6 +18,8 @@ import { claimLinkFromHash } from "@/lib/pay-v2/claimLink";
 import { formatElapsed, formatWait, setupState } from "./parts";
 import SetupDialog from "./SetupDialog";
 import { FreshBackupButton } from "./FreshBackup";
+import BackupReminder from "./BackupReminder";
+import RestoreDialog from "./RestoreDialog";
 
 /**
  * /app with the v2 switch on (founder 2026-10-04 point 21, "trop d'info"): the private balance and three tabs, Send,
@@ -71,6 +73,7 @@ export default function AppV2(props: {
   return (
     <div className="styx-app-ready" data-variant="v2">
       <PrivateBalance />
+      <BackupReminder />
       <div className="styx-app-toolbar">
         <div className="styx-app-tabs">
           {TABS.map(({ id, key }) => (
@@ -168,13 +171,17 @@ function useSlot(connection: Connection): bigint | null {
  * on this device the core has no balance to read: the card says so and opens that dialog (hotfix 2026-10-07); "Not
  * connected in this build" stays for a build with no core wired. Once open, the first sync runs in the background:
  * until it ends the card shows its progress instead of an amount, and a stopped sync says why, with Try again.
+ * Plug and play (founder 2026-10-07 point 78): "Restore my private balance" from the 24 words, offered while a
+ * restore would replace nothing, and the only way in when this browser keeps a balance the signature cannot open.
  */
 function PrivateBalance() {
   const t = useT();
-  const { wallet, setup } = usePayV2();
+  const { wallet, setup, privateBalance } = usePayV2();
   const [tick, setTick] = useState(0);
   const [, setSyncTick] = useState(0);
   const [setupOpen, setSetupOpen] = useState(false);
+  const [restoreOpen, setRestoreOpen] = useState(false);
+  const [restored, setRestored] = useState(false);
   // progress events redraw the sync line only; every other event can change the balance
   useEffect(
     () => wallet?.on((e) => (e.kind === "syncProgress" ? setSyncTick((n) => n + 1) : setTick((n) => n + 1))),
@@ -228,10 +235,36 @@ function PrivateBalance() {
       </button>
     </div>
   );
+  const canRestore = (() => {
+    try {
+      return !!privateBalance && (privateBalance.cannotOpen || privateBalance.canRestore());
+    } catch {
+      return false;
+    }
+  })();
+  const restoreLink = canRestore && (
+    <button type="button" className="mt-2 text-xs text-p01-text-muted underline underline-offset-2 hover:text-p01-cyan" onClick={() => setRestoreOpen(true)}>
+      {t("v2.restore.link")}
+    </button>
+  );
   return (
     <div className="card mb-4 p-4" data-testid="v2-balance">
       <p className="text-xs uppercase tracking-wider text-p01-text-muted">{t("v2.app.balanceLabel")}</p>
-      {ready === null && (state === "none" || state === "locked") ? (
+      {privateBalance?.signToOpen ? (
+        // decision 80: no setup step; the private balance waits only for its own signature
+        privateBalance.signing ? (
+          <p className="mt-1 text-sm text-p01-text-muted">{t("v2.app.signingNow")}</p>
+        ) : (
+          <div className="mt-1 flex flex-wrap items-center gap-3" data-testid="v2-sign-to-open">
+            <p className="text-sm text-p01-text-muted">{t("v2.app.signToOpen")}</p>
+            <button type="button" className="btn-secondary px-3 py-1 text-xs" onClick={() => void privateBalance.signToOpen?.()}>
+              {t("v2.app.signToOpenButton")}
+            </button>
+          </div>
+        )
+      ) : privateBalance?.cannotOpen ? (
+        <p className="mt-1 text-sm text-p01-text-muted">{t("v2.app.cannotOpen")}</p>
+      ) : ready === null && (state === "none" || state === "locked") ? (
         <div className="mt-1 flex flex-wrap items-center gap-3" data-testid="v2-balance-setup">
           <p className="text-sm text-p01-text-muted">{t(state === "locked" ? "v2.app.balanceLocked" : "v2.app.balanceNone")}</p>
           <button type="button" className="btn-secondary px-3 py-1 text-xs" onClick={() => setSetupOpen(true)}>
@@ -267,7 +300,12 @@ function PrivateBalance() {
           {syncFailed}
         </>
       )}
+      {restored && <p className="mt-1 text-xs text-p01-cyan">{t("v2.restore.done")}</p>}
+      {restoreLink}
       {setupOpen && setup && <SetupDialog setup={setup} onClose={() => setSetupOpen(false)} />}
+      {restoreOpen && privateBalance && (
+        <RestoreDialog pb={privateBalance} onClose={() => setRestoreOpen(false)} onDone={() => (setRestoreOpen(false), setRestored(true))} />
+      )}
     </div>
   );
 }
