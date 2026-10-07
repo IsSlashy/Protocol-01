@@ -10,7 +10,9 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import type { Relayer } from '../relayer/index';
 import type { Mirror } from '../mirror/index';
 import type { Gateway } from '../ohttp/index';
-import { handleMigrate, handleMirror, handleOhttp, handleOhttpKeys, handleRelay, handleSweep, type HttpReply, handleStatus, powRefusal } from './handlers';
+import { handleMigrate, handleMirror, handleOhttp, handleOhttpKeys, handleOhttpRead, handleRelay, handleSweep, type HttpReply, handleStatus, powRefusal, type ReadPath } from './handlers';
+import { sameToken } from './read';
+import { OHTTP_READ_PATH, READ_RELAY_HEADER } from '../transport/ohttpRead';
 import { POW_HEADER, POW_PATH, type PowGate } from '../pow';
 import { POW_LIMIT_KEY } from '../relayer/index';
 
@@ -29,6 +31,12 @@ export interface NodeServerConfig {
   maxConnections: number;
   /** WP10c (point 47b): the anonymous proof of work, checked on every POST before any handler runs */
   pow?: PowGate;
+  /**
+   * Point 86: the OHTTP read gateway (OHTTP_READ_PATH), with the gateway above. A read needs no proof of work: the
+   * site's relay limits reads per address before it forwards, and `relayToken` (server/read.ts readRelayToken), when
+   * set, keeps every other caller out; the read path's own guards (allow-list, sizes, global caps) apply after it.
+   */
+  read?: ReadPath & { relayToken?: string | null };
 }
 
 export const GLOBAL_DIRECT_KEY = 'direct-global';
@@ -71,6 +79,13 @@ export function createRelayerHttpServer(cfg: NodeServerConfig): Server {
       const body = method === 'POST' ? await readBody(req, cfg.maxBodyBytes, cfg.requestTimeoutMs) : undefined;
       if (method === 'POST' && body === null) { if (!res.headersSent && !res.destroyed) send(res, { status: 413, body: '', contentType: 'text/plain' }); return; }
       if (url.pathname === POW_PATH) return cfg.pow ? send(res, { status: 200, body: JSON.stringify(cfg.pow.challenge()), contentType: 'application/json' }) : send(res, { status: 404, body: '', contentType: 'text/plain' });
+      // point 86: the read gateway answers only the site's relay (its token), before the proof of work it does not need
+      if (url.pathname === OHTTP_READ_PATH) {
+        if (!cfg.gateway || !cfg.read || method !== 'POST') return send(res, { status: 404, body: '', contentType: 'text/plain' });
+        const h = req.headers[READ_RELAY_HEADER];
+        if (cfg.read.relayToken && !sameToken(Array.isArray(h) ? h[0] : h, cfg.read.relayToken)) return send(res, { status: 403, body: '', contentType: 'text/plain' });
+        return send(res, await handleOhttpRead(cfg.gateway, cfg.read, body ?? new Uint8Array()));
+      }
       if (cfg.pow && method === 'POST') {
         const h = req.headers[POW_HEADER];
         const why = cfg.pow.check(Array.isArray(h) ? h[0] : h, body ?? new Uint8Array());

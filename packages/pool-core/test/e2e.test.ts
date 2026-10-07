@@ -25,6 +25,7 @@ import { betaStatic, msFromWords } from '../src/keys.js';
 import { PROFILE_V48 } from '../src/constants.js';
 import { h, w } from './fixture.js';
 import { SimPool } from './simpool.js';
+import type { PoolChain } from '../src/wallet/types.js';
 
 const SUBMITTER = new PublicKey(new Uint8Array(32).fill(21)).toBytes();
 
@@ -54,12 +55,12 @@ function world() {
     return { ok: r.status === 200, status: r.status, arrayBuffer: async () => b.slice().buffer, json: async () => JSON.parse(new TextDecoder().decode(b)) };
   };
   let clock = sim.unixTs;
-  const mk = (o: { noRow?: boolean; prover?: ProverClient; v1Notes?: () => { id: string; lamports: bigint }[]; v1Prover?: V1Prover; wrapRelayer?: (r: ReturnType<typeof httpRelayer>) => ReturnType<typeof httpRelayer> } = {}) => {
+  const mk = (o: { noRow?: boolean; prover?: ProverClient; v1Notes?: () => { id: string; lamports: bigint }[]; v1Prover?: V1Prover; wrapRelayer?: (r: ReturnType<typeof httpRelayer>) => ReturnType<typeof httpRelayer>; wrapChain?: (c: PoolChain) => PoolChain } = {}) => {
     const events: StyxEvent[] = [];
     const medium = new MemoryMedium('usb');
     const wal = createStyxWallet({
       w, storage: new MemoryStore(), media: [medium], mirror: httpMirror('https://styx.test', fetchFn),
-      relayer: (o.wrapRelayer ?? ((r) => r))(httpRelayer('https://styx.test', fetchFn)), prover: o.prover ?? createProverClient(inlineBackend(w)), chain: o.noRow ? { ...sim.chain(), checkpointRow: undefined } : sim.chain(),
+      relayer: (o.wrapRelayer ?? ((r) => r))(httpRelayer('https://styx.test', fetchFn)), prover: o.prover ?? createProverClient(inlineBackend(w)), chain: (o.wrapChain ?? ((c) => c))(o.noRow ? { ...sim.chain(), checkpointRow: undefined } : sim.chain()),
       pool: { config: sim.config, deployment: sim.deployment }, now: () => clock, v1Notes: o.v1Notes, v1Prover: o.v1Prover,
     });
     wal.on((e) => events.push(e));
@@ -120,6 +121,30 @@ describe('end to end: deposit, request, guard, prove before the click, send, rec
     // both wallets asked for the same windows (the same bytes for every wallet)
     const wins = W.requests.filter((r) => r.url.includes('epoch=')).map((r) => r.url);
     expect(new Set(wins).size).toBe(4);
+  }, 600_000);
+
+  it('point 86: the core tells the chain when it awaits a landing (a polled feed reads only then), and the landing still resolves', async () => {
+    const W = world();
+    let awaiting: (() => boolean) | null = null;
+    const seen: boolean[] = [];
+    const A = W.mk({
+      wrapChain: (c) => ({ ...c, onLogs: (cb, active) => { awaiting = active ?? null; return c.onLogs(cb); } }),
+      wrapRelayer: (r) => ({ ...r, submit: async (body: Uint8Array) => { seen.push(awaiting!()); return r.submit(body); } }),
+    });
+    const B = W.mk();
+    await A.wal.create(); await B.wal.create();
+    expect(awaiting).not.toBeNull();
+    const oneTime = new PublicKey(randomBytes(platformCsprng, 32));
+    await A.wal.deposit(1_000_000_000n, { address: oneTime.toBase58(), sendDeposit: async (door, x) => W.sim.deposit(oneTime.toBytes(), door, x) });
+    W.sim.endEpoch(); crowd(W.sim); W.sim.endEpoch(); W.sim.endEpoch();
+    W.setClock(W.sim.unixTs + 400);
+    await A.wal.sync(); await B.wal.sync();
+    expect(awaiting!()).toBe(false); // open, synced, nothing in flight: a polled feed reads nothing
+    const req = await B.wal.createRequest({ amountLamports: 370_000_000n });
+    const res = await A.wal.send(await A.wal.prepare(A.wal.planPayment({ to: { kind: 'request', text: req.text }, amountLamports: 370_000_000n })), { waitLandingMs: 30_000 });
+    expect(res.attempts).toBe(1);
+    expect(seen).toEqual([true]); // at the hand-over the landing was awaited
+    expect(awaiting!()).toBe(false); // and no longer once it landed
   }, 600_000);
 
   it('WP10 devnet finding: a second payment in the same epoch does not reuse the note the first one spent', async () => {

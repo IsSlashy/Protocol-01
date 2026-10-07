@@ -136,7 +136,8 @@ export function createStyxWallet(deps: StyxWalletDeps) {
     await vault.load();
     params = await deps.chain.params();
     unsubscribeLogs?.();
-    // landings learned from one continuous subscription to the pool program's logs, matched locally
+    // landings learned from one continuous subscription to the pool program's logs, matched locally; a polled feed
+    // (point 86, no WebSocket) reads only while a landing is awaited
     unsubscribeLogs = deps.chain.onLogs((events) => {
       for (const ev of events) {
         if (ev.length < 7 || new TextDecoder().decode(ev.subarray(0, 7)) !== 'P1V2VJS') continue;
@@ -144,7 +145,7 @@ export function createStyxWallet(deps: StyxWalletDeps) {
         const done = landings.get(nf1);
         if (done) void deps.chain.clock().then((c) => done(c.slot));
       }
-    });
+    }, () => landings.size > 0);
   }
 
   /** recoverable mode: the next index i, shared by own notes and requests so that no beta_i serves twice */
