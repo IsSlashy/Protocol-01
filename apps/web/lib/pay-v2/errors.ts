@@ -44,7 +44,41 @@ const CODES: Record<string, string> = {
   claim: "claim",
   attempts: "attempts",
   amount: "amount",
+  // the steps of a scheduled send, for an error the core or the wallet gave no code (stageError)
+  "deposit-rejected": "depositRejected",
+  "deposit-failed": "depositFailed",
+  "plan-failed": "planFailed",
+  "prove-failed": "proveFailed",
+  "send-failed": "sendFailed",
 };
+
+/**
+ * An error a step gave no code (a wallet rejection, an RPC or relayer failure, a prover crash): the step's code, so the
+ * screen says which step stopped; the wallet guard at send time is the hold line. The underlying error goes to the
+ * console, redacted, so a user can copy it to us (founder 2026-10-07).
+ */
+export function stageError(stage: "deposit" | "plan" | "prove" | "send", e: unknown): unknown {
+  console.warn(`[styx] the scheduled send stopped (${stage}): ${redactError(e)}`);
+  if (typeof e === "object" && e !== null && "code" in e && (e as { code: unknown }).code) return e;
+  const name = typeof e === "object" && e !== null && "name" in e ? String((e as { name: unknown }).name) : "";
+  const message = e instanceof Error ? e.message : String(e);
+  const code =
+    name === "GuardHoldError" ? "hold"
+    : stage === "deposit" ? (/reject|denied|declin|cancel/i.test(message) ? "deposit-rejected" : "deposit-failed")
+    : `${stage}-failed`;
+  return Object.assign(new Error(message), { code, cause: e });
+}
+
+/** An error as one line safe to paste: no api key, long keys and signatures cut, at most 400 characters. */
+export function redactError(e: unknown): string {
+  const code = typeof e === "object" && e !== null && "code" in e ? `[${String((e as { code: unknown }).code)}] ` : "";
+  const raw = e instanceof Error ? `${e.name}: ${e.message}` : String(e);
+  return (code + raw)
+    .replace(/api-key=[^&\s"']+/gi, "api-key=<redacted>")
+    .replace(/[1-9A-HJ-NP-Za-km-z]{32,}/g, (m) => `${m.slice(0, 4)}...`)
+    .replace(/[0-9a-fA-F]{32,}/g, (m) => `${m.slice(0, 4)}...`)
+    .slice(0, 400);
+}
 
 /** The core refused because more than 1 SOL is not in a checked backup: the screen offers a fresh backup (phase 1c). */
 export function isBackupRefusal(e: unknown): boolean {
