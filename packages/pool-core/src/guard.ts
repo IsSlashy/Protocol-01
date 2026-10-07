@@ -80,6 +80,11 @@ export interface GuardVerdict {
    * by time). Set by the wallet, never by guardSend; absent on the user's own withdrawal, which keeps its hold.
    */
   notice?: boolean;
+  /**
+   * Point 84: the user's own withdrawal leaves at its time limit although a check still holds it (few others withdrew
+   * or entered). Set by the wallet, never by guardSend.
+   */
+  capped?: boolean;
 }
 
 const YOUNG_SECONDS = 3_600;
