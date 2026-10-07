@@ -90,5 +90,7 @@ export type ErrorScreen = "generic" | "sendGeneric" | "depositGeneric" | "reques
 /** The i18n key (under v2.errors) for an error thrown by the core on a given screen. */
 export function errorKey(e: unknown, fallback: ErrorScreen): string {
   const code = typeof e === "object" && e !== null && "code" in e ? String((e as { code: unknown }).code) : null;
+  // the core's guard refusal carries a name, not a code (core.ts GuardHoldError)
+  if (!code && typeof e === "object" && e !== null && (e as { name?: unknown }).name === "GuardHoldError") return "v2.errors.hold";
   return `v2.errors.${(code && CODES[code]) || fallback}`;
 }
