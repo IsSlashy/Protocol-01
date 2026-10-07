@@ -7,11 +7,12 @@ import { usePayV2 } from "@/lib/pay-v2/wire";
 import type { PaymentPlan, PreparedPayment, SendResult, Payee } from "@/lib/pay-v2/core";
 import { checkFreeAmount, EXIT_GRID_LAMPORTS, formatSol, parseRecipient, requestAmount } from "@/lib/pay-v2/amount";
 import SuccessBurst from "../SuccessBurst";
-import { errorKey } from "@/lib/pay-v2/errors";
+import { errorKey, isBackupRefusal } from "@/lib/pay-v2/errors";
 import { depositPieces, missingFor, scheduleSend, type Scheduled, type ScheduleState } from "@/lib/pay-v2/scheduled";
 import { depositFee, EXIT_SPREAD_SECONDS } from "@protocol-01/pool-core";
 import { AmountField, formatWait, INPUT, LABEL, PRIMARY, WARN } from "./parts";
 import SetupDialog from "./SetupDialog";
+import { FreshBackupButton } from "./FreshBackup";
 import { claimShareMessage, claimShareUrl } from "@/lib/pay-v2/claimLink";
 
 /** WP10d point 58: the first standard part leaves at a random moment of this span (the page stays open) */
@@ -55,6 +56,7 @@ export default function FreeAmountSend({ onBusyChange }: { onBusyChange?: (busy:
   const [proving, setProving] = useState(false);
   const [sending, setSending] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [backupRefused, setBackupRefused] = useState(false);
   const [sent, setSent] = useState<SendResult | null>(null);
   const sentRef = useRef(false);
 
@@ -185,12 +187,14 @@ export default function FreeAmountSend({ onBusyChange }: { onBusyChange?: (busy:
     setSending(true);
     onBusyChange?.(true);
     setError(null);
+    setBackupRefused(false);
     try {
       const result = await wallet.send(prepared, { mode: discreet ? "discreet" : "immediate" });
       sentRef.current = true;
       setSent(result);
     } catch (e) {
       setError(t("v2.send.failed").replace("{reason}", t(errorKey(e, "sendGeneric"))));
+      setBackupRefused(isBackupRefusal(e));
     } finally {
       setSending(false);
       onBusyChange?.(false);
@@ -520,6 +524,7 @@ export default function FreeAmountSend({ onBusyChange }: { onBusyChange?: (busy:
       {!running && schedule?.phase === "failed" && (
         <p className="text-sm text-p01-red">{t("v2.schedule.failed").replace("{reason}", t(errorKey(schedule.error, "sendGeneric")))}</p>
       )}
+      {!running && schedule?.phase === "failed" && isBackupRefusal(schedule.error) && <FreshBackupButton onDone={startSchedule} />}
 
       {running ? (
         schedule?.phase !== "leaving" && (
@@ -544,6 +549,7 @@ export default function FreeAmountSend({ onBusyChange }: { onBusyChange?: (busy:
         </p>
       )}
       {error && <p className="text-sm text-p01-red">{error}</p>}
+      {error && backupRefused && <FreshBackupButton onDone={() => void submit()} />}
       {setupOpen && setup && <SetupDialog setup={setup} onClose={() => setSetupOpen(false)} />}
     </div>
   );

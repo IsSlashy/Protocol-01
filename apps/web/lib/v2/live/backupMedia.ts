@@ -5,8 +5,9 @@
  * - "file": a file the user picks through the File System Access API (this computer or a USB drive), rewritten at
  *   each change and read back by the vault's restore test; its handle is kept in IndexedDB and its permission asked
  *   again at unlock;
- * - "download": a file download at each change, where the picker does not exist. It cannot be read back, so the
- *   vault's restore test never passes on it and the core's unbacked-value rule (X14) applies.
+ * - "download": a file download at each change, where the picker does not exist. The page cannot read it back by
+ *   itself, so the vault's restore test passes only once the user picks the saved file back (readBack, phase 1c
+ *   2026-10-07: "Save a fresh backup"); until then the core's unbacked-value rule (X14) applies.
  * Before a target is chosen every write fails, so nothing irreversible can happen without a backup.
  */
 import type { BackupMedium } from "@protocol-01/pool-core";
@@ -46,11 +47,14 @@ export interface ChosenMedium extends BackupMedium {
   choose(t: MediumTarget): Promise<void>;
   /** restore the saved choice at unlock (asks the file permission again; call from a click) */
   resume(): Promise<boolean>;
+  /** download medium: the saved file the user picked back, what the restore test reads (kept in memory only) */
+  readBack(blob: Uint8Array): void;
 }
 
 export function chosenMedium(store: RawStore, win: (PickerWindow & Partial<Window>) | null = typeof window === "undefined" ? null : (window as PickerWindow & Window)): ChosenMedium {
   let target: MediumTarget | null = null;
   let handle: FileHandleLike | null = null;
+  let pickedBack: Uint8Array | null = null;
 
   function download(blob: Uint8Array) {
     const doc = win?.document;
@@ -106,7 +110,11 @@ export function chosenMedium(store: RawStore, win: (PickerWindow & Partial<Windo
       if (target === "download") return download(blob);
       throw new Error("no backup medium chosen yet");
     },
+    readBack(blob) {
+      pickedBack = blob.slice();
+    },
     async read() {
+      if (target === "download") return pickedBack;
       if (target !== "file" || !handle) return null;
       return new Uint8Array(await (await handle.getFile()).arrayBuffer());
     },

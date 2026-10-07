@@ -4,11 +4,12 @@ import { useState } from "react";
 import { Loader2 } from "lucide-react";
 import { useT } from "@/i18n";
 import { usePayV2 } from "@/lib/pay-v2/wire";
-import { errorKey } from "@/lib/pay-v2/errors";
+import { errorKey, isBackupRefusal } from "@/lib/pay-v2/errors";
 import { formatSol } from "@/lib/pay-v2/amount";
 import { readClaimLink, slotsToSeconds } from "@/lib/pay-v2/claimLink";
 import { formatWait, INPUT, LABEL, PRIMARY, WARN } from "./parts";
 import SetupDialog from "./SetupDialog";
+import { FreshBackupButton } from "./FreshBackup";
 
 /**
  * Claim a link payment (founder 2026-10-04), in Receive: the link pasted here, or opened as /app#claim=..., shows its
@@ -30,6 +31,7 @@ export default function ClaimBlock(props: {
   const [error, setError] = useState<string | null>(null);
   const [done, setDone] = useState<bigint | null>(null);
   const [setupOpen, setSetupOpen] = useState(false);
+  const [backupRefused, setBackupRefused] = useState(false);
 
   const link = text.trim() ? readClaimLink(text) : null;
   const expired = !!link && props.slot !== null && props.slot > link.tExp;
@@ -41,11 +43,13 @@ export default function ClaimBlock(props: {
     if (needsSetup) return setSetupOpen(true);
     setBusy(true);
     setError(null);
+    setBackupRefused(false);
     try {
       await wallet.claim(link.text);
       setDone(link.amount);
     } catch (e) {
       setError(t("v2.claim.failed").replace("{reason}", t(errorKey(e, "claimGeneric"))));
+      setBackupRefused(isBackupRefusal(e));
     } finally {
       setBusy(false);
     }
@@ -109,6 +113,7 @@ export default function ClaimBlock(props: {
         {busy ? t("v2.claim.claiming") : t("v2.claim.button")}
       </button>
       {error && <p className="text-sm text-p01-red">{error}</p>}
+      {error && backupRefused && <FreshBackupButton onDone={() => void claim()} />}
       {setupOpen && setup && <SetupDialog setup={setup} onClose={() => setSetupOpen(false)} />}
     </div>
   );

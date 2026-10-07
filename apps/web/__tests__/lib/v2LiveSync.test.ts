@@ -32,6 +32,7 @@ function fakeMedium(): ChosenMedium {
     resume: async () => ((t = 'download'), true),
     write: async () => {},
     read: async () => null,
+    readBack: () => {},
   } as ChosenMedium;
 }
 

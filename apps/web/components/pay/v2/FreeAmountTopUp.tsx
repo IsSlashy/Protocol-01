@@ -3,7 +3,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { Loader2 } from "lucide-react";
 import { useT } from "@/i18n";
-import { errorKey } from "@/lib/pay-v2/errors";
+import { errorKey, isBackupRefusal } from "@/lib/pay-v2/errors";
 import { useNoteState } from "@/app/_styx/scene/useNoteState";
 import { usePayV2 } from "@/lib/pay-v2/wire";
 import { checkFreeAmount, formatSol, splitIntoDoors } from "@/lib/pay-v2/amount";
@@ -11,6 +11,7 @@ import { depositFee } from "@protocol-01/pool-core";
 import SuccessBurst from "../SuccessBurst";
 import { AmountField, PRIMARY, WARN, setupState } from "./parts";
 import SetupDialog from "./SetupDialog";
+import { FreshBackupButton } from "./FreshBackup";
 
 /** The smallest door (0.005 SOL): a top-up is a sum of doors, so it is a multiple of this. */
 const STEP = 5_000_000n;
@@ -32,6 +33,7 @@ export default function FreeAmountTopUp({ onBusyChange }: { onBusyChange?: (busy
   const [error, setError] = useState<string | null>(null);
   const [done, setDone] = useState(false);
   const [setupOpen, setSetupOpen] = useState(false);
+  const [backupRefused, setBackupRefused] = useState(false);
 
   const params = useMemo(() => safe(() => wallet?.poolParams() ?? null), [wallet]);
   // The core's events (a deposit confirmed, a note ready, a payment landed) refresh the balance shown.
@@ -62,6 +64,7 @@ export default function FreeAmountTopUp({ onBusyChange }: { onBusyChange?: (busy
     if (!wallet || !depositSigner || !plan || blocked || busy) return;
     if (setup && setupState(setup) !== "ready") return setSetupOpen(true);
     setError(null);
+    setBackupRefused(false);
     onBusyChange?.(true);
     try {
       for (let i = 0; i < plan.pieces.length; i++) {
@@ -72,6 +75,7 @@ export default function FreeAmountTopUp({ onBusyChange }: { onBusyChange?: (busy
       setDone(true);
     } catch (e) {
       setError(t("v2.topup.failed").replace("{reason}", t(errorKey(e, "depositGeneric"))));
+      setBackupRefused(isBackupRefusal(e));
     } finally {
       setProgress(null);
       onBusyChange?.(false);
@@ -133,6 +137,10 @@ export default function FreeAmountTopUp({ onBusyChange }: { onBusyChange?: (busy
             <input type="checkbox" checked={override} onChange={(e) => setOverride(e.target.checked)} />
             {t("v2.topup.backupOverride")}
           </label>
+          {/* phase 1c: the way out of the block, a fresh backup checked (the core refuses new notes until then) */}
+          <div className="mt-2">
+            <FreshBackupButton onDone={() => setTick((n) => n + 1)} />
+          </div>
         </div>
       ) : backup?.warning ? (
         <p className={WARN}>{t("v2.topup.backupWarn").replace("{amount}", formatSol(backup.unbackedLamports))}</p>
@@ -148,6 +156,7 @@ export default function FreeAmountTopUp({ onBusyChange }: { onBusyChange?: (busy
         </p>
       )}
       {error && <p className="text-sm text-p01-red">{error}</p>}
+      {error && backupRefused && <FreshBackupButton onDone={() => void deposit()} />}
       {setupOpen && setup && <SetupDialog setup={setup} onClose={() => setSetupOpen(false)} />}
     </div>
   );

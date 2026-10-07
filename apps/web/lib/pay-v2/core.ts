@@ -220,4 +220,12 @@ export interface WalletSetupView {
   create(o: { mode: "everlasting" | "recoverable" }): Promise<{ words: string[] }>;
   writeBackup(mediumId: string): Promise<void>;
   unlock(passphrase?: string): Promise<void>;
+  /**
+   * Phase 1c (founder, production 2026-10-07): "Save a fresh backup". The medium chosen for the backups (null: none);
+   * the whole vault written to it again (a new file for the download medium); then its restore test, which for the
+   * download medium reads the saved file the user picked back. True when the backup opens and holds every entry.
+   */
+  backupMedium?(): "file" | "download" | null;
+  saveFreshBackup?(): Promise<void>;
+  checkBackup?(readBack?: Uint8Array): Promise<boolean>;
 }

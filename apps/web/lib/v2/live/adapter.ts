@@ -253,7 +253,20 @@ export async function liveWallet(o: {
     async unlock() {
       await core.unlock();
       if (!(await medium.resume())) throw new Error("the backup medium is not available");
+      // the restore test's result lives in memory: run it again, or a file-medium wallet is blocked over 1 SOL after
+      // every reload (phase 1c); a download cannot be read back until the user picks it (checkBackup)
+      await core.vault().restoreTest().catch(() => []);
       await afterOpen();
+    },
+    backupMedium: () => medium.target(),
+    async saveFreshBackup() {
+      await core.vault().writePending([]);
+    },
+    async checkBackup(readBack) {
+      if (readBack && medium.target() === "download") medium.readBack(readBack);
+      const r = await core.vault().restoreTest();
+      ping("backupState");
+      return r.length > 0 && r.every((x) => x.ok);
     },
   };
 
