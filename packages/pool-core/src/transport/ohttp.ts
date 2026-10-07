@@ -20,6 +20,21 @@ export const ROUTE_NOTICE_PLAIN =
 export const ROUTE_NOTICE_OHTTP =
   'Private route on: our relayer does not see your IP address. The relay in between sees your IP address but not the payment.';
 
+/**
+ * Forensics pass 3 (2026-10-07): sealed requests reached the site in 3 size classes, so the relay could tell flow types
+ * apart. Each inner Binary HTTP request is padded with zeros to one size per method before it is sealed; RFC 9292
+ * padding after the message is ignored by the gateway's decoder.
+ */
+export const OHTTP_POST_PAD = SUBMISSION_BYTES + 1_024;
+export const OHTTP_GET_PAD = 512;
+export function padInner(inner: Uint8Array, method: 'GET' | 'POST'): Uint8Array {
+  const size = method === 'POST' ? OHTTP_POST_PAD : OHTTP_GET_PAD;
+  if (inner.length >= size) return inner;
+  const out = new Uint8Array(size);
+  out.set(inner);
+  return out;
+}
+
 const ONION_V3 = /^[a-z2-7]{56}\.onion$/;
 
 /** An endpoint of the relayer list: https anywhere, http only for a v3 .onion service or this machine. */
@@ -61,7 +76,7 @@ export function ohttpRelayer(r: OhttpRoute, fetchFn: FetchLike, fixed?: FixedFor
   let submitter: Uint8Array | null = null;
   async function call(method: 'GET' | 'POST', body: Uint8Array, path = RELAY_PATH): Promise<Uint8Array> {
     const inner = encodeRequest({ method, scheme: 'https', authority: r.authority, path, headers: method === 'POST' ? [['content-type', 'application/octet-stream']] : [], body });
-    const { encRequest, openResponse } = await encapsulateRequest(cfg, inner, fixed);
+    const { encRequest, openResponse } = await encapsulateRequest(cfg, padInner(inner, method), fixed);
     const res = await fetchFn(r.relayUrl, { method: 'POST', body: encRequest, headers: { 'content-type': MEDIA_REQ } });
     if (!res.ok) throw new Error(`OHTTP relay: HTTP ${res.status}`);
     const out = decodeResponse(await openResponse(new Uint8Array(await res.arrayBuffer())));
