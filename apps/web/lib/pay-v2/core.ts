@@ -51,6 +51,13 @@ export interface PaymentPlan {
   fee: bigint;
   abandonLamports: bigint;
   youngNoteWarning?: string;
+  /** WP10d point 54: the address is one of the user's deposit wallets or funded one (prepare needs confirmSelfLink) */
+  selfLink?: { kind: "own-deposit-wallet" | "funder"; address: string };
+  /** WP10d point 58: an exact exit its amount gives away (prepare needs confirmExactExit), and the standard-part plan */
+  exactExit?: "not-standard" | "equals-received";
+  dilution?: { pieces: bigint[]; kept: bigint };
+  /** WP10d point 59 (warn only): the requester could link this payment by time to a deposit made after the request */
+  requestTime?: { ownDepositsAfter: number; othersSince: number; threshold: number };
 }
 
 export interface PreparedPayment {
@@ -103,13 +110,27 @@ export interface DepositSigner {
   sendDeposit(door: bigint, x: Uint8Array): Promise<string>;
   /** several doors under one wallet approval, one transaction each (founder 2026-10-04 point 22) */
   sendDeposits?(items: { door: bigint; x: Uint8Array }[]): Promise<string[]>;
+  /** WP10d point 54: the wallets that funded this deposit wallet (kept in the local vault only) */
+  funders?(): Promise<string[]>;
+}
+
+/** WP10d point 58: a withdrawal in standard parts, each a discreet exit, the rest kept private */
+export interface DilutedExitView {
+  address: string;
+  amountLamports: bigint;
+  confirmSelfLink?: boolean;
+  spreadSeconds?: number;
+  onSchedule?: (startsAt: number[]) => void;
+  onPiece?: (k: number, r: SendResult) => void;
 }
 
 export interface StyxWalletView {
   balance(): BalanceView;
   poolParams(): PoolParamsView;
   planPayment(o: { to: Payee; amountLamports: bigint; source?: "v2-balance" | "public-wallet" | "v1-note" | "auto" }): PaymentPlan;
-  prepare(plan: PaymentPlan): Promise<PreparedPayment>;
+  prepare(plan: PaymentPlan, o?: { confirmSelfLink?: boolean; confirmExactExit?: boolean }): Promise<PreparedPayment>;
+  /** WP10d point 58: withdraw in standard parts (absent: the screen offers the exact exit after the warning only) */
+  exitDiluted?(o: DilutedExitView): Promise<{ pieces: bigint[]; kept: bigint; results: SendResult[] }>;
   send(pp: PreparedPayment, o?: { mode?: "immediate" | "discreet" }): Promise<SendResult>;
   createRequest(o?: { amountLamports?: bigint }): Promise<{ id: string; text: string }>;
   planDeposit?(o: { targetLamports: bigint }): DepositPlan;
@@ -127,7 +148,7 @@ export interface StyxWalletView {
    */
   address?(): string;
   /** The core's wallet.claim(linkText, signer): the payee claims a link payment into their private balance. */
-  claim?(link: string, signer: ClaimSignerView): Promise<SendResult>;
+  claim?(link: string, signer: ClaimSignerView, o?: { confirmSelfLink?: boolean }): Promise<SendResult>;
   /**
    * The link payments this wallet made that it can take back (the vault's 'claim-refund' openings, backed up at the
    * handoff), and the take-back itself around the core's buildClaimRefund. Neither is a wallet-level call in the core

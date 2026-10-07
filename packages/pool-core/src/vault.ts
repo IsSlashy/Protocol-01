@@ -51,7 +51,7 @@ export class MemoryMedium implements BackupMedium {
   async read() { return this.blob; }
 }
 
-export type EntryType = 'note' | 'vjs-attempt' | 'request' | 'link' | 'deposit' | 'migration' | 'static' | 'static-detected' | 'self-key' | 'slot1' | 'claim-refund' | 'inflow';
+export type EntryType = 'note' | 'vjs-attempt' | 'request' | 'link' | 'deposit' | 'migration' | 'static' | 'static-detected' | 'self-key' | 'slot1' | 'claim-refund' | 'inflow' | 'received';
 
 /** When a pending entry may be cleared. */
 export type ClearRule =

@@ -164,3 +164,25 @@ describe('the Unclaimed links row', () => {
     expect(screen.queryByRole('listitem')).toBeNull();
   });
 });
+
+describe('WP10d point 54: a link bound to one of the user deposit wallets or their funders', () => {
+  it('the core flags the self-link: a plain dialog; cancel claims nothing; continue claims with the confirmation', async () => {
+    const claim = vi.fn(async (_l: string, _s: ClaimSignerView, o?: { confirmSelfLink?: boolean }) => {
+      if (!o?.confirmSelfLink) throw Object.assign(new Error('self'), { code: 'self-link' });
+      return { planId: 'c', attempts: 1, slot: 5n };
+    });
+    const s = signer();
+    const link = makeLink(250_000_000n, 9_000n);
+    withCore({ wallet: wallet({ claim }), depositSigner: null }, <ClaimBlock signer={s} slot={1_000n} initialLink={link} />);
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: c.button })));
+    const dlg = screen.getByRole('alertdialog');
+    expect(dlg.textContent).toContain(en.v2.links.selfClaim.replace('{address}', PAYEE));
+    fireEvent.click(screen.getByRole('button', { name: en.v2.links.selfCancel }));
+    expect(screen.queryByRole('alertdialog')).toBeNull();
+    expect(screen.queryByTestId('v2-claim-done')).toBeNull();
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: c.button })));
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: en.v2.links.selfConfirm })));
+    expect(claim).toHaveBeenLastCalledWith(link, s, { confirmSelfLink: true });
+    expect(screen.getByTestId('v2-claim-done')).toBeInTheDocument();
+  });
+});

@@ -11,6 +11,7 @@ export * from './notes';
 export * from './records';
 export * from './vault';
 export * from './guard';
+export { EXIT_SPREAD_SECONDS, STANDARD_EXIT_SIZES } from './linkChecks';
 export * from './routing';
 export * from './vjs';
 export * from './sync';

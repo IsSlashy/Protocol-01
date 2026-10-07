@@ -18,6 +18,12 @@ export type StyxEvent =
   | { kind: 'depositConfirmed'; noteId: string; door: bigint; slot: bigint }
   | { kind: 'maturity'; noteId: string; secondsLeft: number; crowd: number }
   | { kind: 'guardHold'; planId: string; crowd: number; threshold: number; waitSeconds: number | null; reasons: string[] }
+  /**
+   * WP10d point 55: every wallet-guard decision, for the LOCAL flow record only (never sent to a server, never logged
+   * remotely): the phase (plan, the check before the hand-over, the re-check after the proof), the verdict, the crowd,
+   * the threshold, the expected wait and every reason with its own crowd.
+   */
+  | { kind: 'guardDecision'; planId: string; phase: 'plan' | 'send' | 'recheck'; payment: 'internal' | 'exit' | 'v1'; verdict: 'send' | 'discreet' | 'hold'; crowd: number; threshold: number; waitSeconds: number | null; reasons: { code: string; blocking: boolean; crowd?: number; detail: string }[]; at: number }
   | { kind: 'proofStarted'; planId: string }
   | { kind: 'proofComputed'; planId: string; ms: number }
   | { kind: 'backupWritten'; ids: string[] }
@@ -43,6 +49,12 @@ export interface DepositSigner {
    * string per item, in order.
    */
   sendDeposits?(items: { door: bigint; x: Uint8Array }[]): Promise<string[]>;
+  /**
+   * WP10d point 54: the wallets that funded this deposit wallet, read by the app from the deposit wallet's own
+   * history at deposit time (the same RPC that already reads that wallet). Kept in the vault only, so the wallet can
+   * warn before an exit or a claim back to them.
+   */
+  funders?(): Promise<string[]>;
 }
 
 /** Our relayer as the wallet reaches it: one fixed-size submission, one fixed-size answer. */
@@ -114,6 +126,13 @@ export interface PaymentPlan {
   abandonLamports: bigint;
   /** the payment spends a note younger than an hour: the current crowd with a plain warning */
   youngNoteWarning?: string;
+  /** WP10d point 54: the exit goes back to one of the user's deposit wallets or a wallet that funded one (prepare needs confirmSelfLink) */
+  selfLink?: { kind: 'own-deposit-wallet' | 'funder'; address: string };
+  /** WP10d point 58: an exact exit can be matched by its amount (prepare needs confirmExactExit); the diluted plan instead */
+  exactExit?: 'not-standard' | 'equals-received';
+  dilution?: { pieces: bigint[]; kept: bigint };
+  /** WP10d point 59 (warn only): the requester could link this payment to a deposit made after its request, by time */
+  requestTime?: { ownDepositsAfter: number; othersSince: number; threshold: number };
 }
 
 export interface PreparedPayment {

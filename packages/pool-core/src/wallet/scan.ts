@@ -41,7 +41,7 @@ async function staticNote(h: NoteHashes, nk: Uint8Array, vault: Vault, det: Reco
   if (vault.get(id)) return id;
   const data = {
     v: det.v, a: '0', kind: '0', okind: '0', d: det.d, beta: toHex(beta), rho: det.rho, psi: det.psi, r: det.r, s: det.r,
-    cm: det.cm, idx: det.idx, g: det.g, era: det.era, landedAt: det.landedAt,
+    cm: det.cm, idx: det.idx, g: det.g, era: det.era, landedAt: det.landedAt, received: '1',
   };
   await vault.writePending([{ id, type: 'note', value: det.v, clear: { kind: 'never' }, data }]);
   await vault.confirm(id);
@@ -128,7 +128,7 @@ export async function scanEvents(h: NoteHashes, nk: Uint8Array, vault: Vault, ev
           const id = `note:${toHex(cm)}`;
           const data = {
             v: v.toString(), a: '0', kind: '0', okind: '0', d: '0', beta: q.data.beta, rho: toHex(nfs[j]), psi: toHex(sl.psi), r: toHex(sl.r), s: toHex(sl.r),
-            cm: toHex(cm), idx: String(idxs[j]), g: String(l.outTree), era: era.toString(), landedAt: String(ev.meta.unixTs),
+            cm: toHex(cm), idx: String(idxs[j]), g: String(l.outTree), era: era.toString(), landedAt: String(ev.meta.unixTs), received: '1',
           };
           await vault.writePending([{ id, type: 'note', value: v.toString(), clear: { kind: 'never' }, data }]);
           await vault.confirm(id);

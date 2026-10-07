@@ -28,6 +28,7 @@ import { createStyxWallet } from '../../../packages/pool-core/src/wallet.ts';
 import { createProverClient, inlineBackend } from '../../../packages/pool-core/src/prover/client.ts';
 import { loadV2WasmInline } from '../../../packages/pool-core/src/prover/inlineWasm.ts';
 import type { BackupMedium, KeyValueStore } from '../../../packages/pool-core/src/vault.ts';
+import { assertNoSweepBack } from '../noSweepBack.mts';
 
 const a = args();
 const conn = new Connection(rpcUrl(a['rpc-env']), { commitment: 'confirmed' });
@@ -218,6 +219,7 @@ for (let i = 0; i < senders.length; i++) {
       const P2 = R.poolParams();
       const amt = ((BigInt(ready) - BigInt(P2.F)) / 100_000n) * 100_000n;
       if (amt < BigInt(P2.V_exit)) { await sleep(15_000); continue; }
+      assertNoSweepBack(exits[i], `exit of R${i + 1}`); // WP10d point 54
       f2 = await pay(R, { kind: 'address', address: exits[i] }, amt, []);
       flow({ id: `wp10-f${i + 1}-exit`, kind: 'exit', txs: f2.txs, poolTxs: [f2.txs[f2.txs.length - 1]], amount: amt, fee: f2.p.fee, at: new Date().toISOString(),
         sender: { person: `R${i + 1}`, wallets: [], notes: R.vault().all() },

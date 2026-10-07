@@ -248,6 +248,13 @@ export interface BuilderContext {
   submitter: Uint8Array;
   /** a test hook only: mutate builder behaviour for positive controls */
   faults?: { redrawDummyEachAttempt?: boolean; restartCounterPerVjs?: boolean };
+  /**
+   * WP10d point 60 (b): a one-time Ed25519 key (32 bytes) named as PK when no input is claimed, so that every VJS
+   * carries a PK and its signature like a claim redemption does (same instructions, fees and deltas on chain). The
+   * circuit leaves PK free when no input is a claim (template claim_or_take_back); the program then checks the
+   * signature (claim_sig). Only when the pool's claims switch is on.
+   */
+  padPk?: Uint8Array;
 }
 
 /** An attempt: everything the proof and the submission need; not yet written to backup. */
@@ -408,8 +415,8 @@ export async function buildAttempt(ctx: BuilderContext, plan: VjsPlan, rc: RootC
   const base: Statement = {
     root: rc.root, nf1: ZERO32, nf2: ZERO32, cm1: ZERO32, cm2: ZERO32,
     a: p.a, vOut: plan.vOut, fee: p.F, cNote: p.C_note, bDep: rc.bDep, bExit: rc.bExit, tLo: rc.tLo, tHi: rc.tHi,
-    // PK: pk_B when an input is claimed (rb 0), else zero (SD 5.1 inputs 28 to 32)
-    pk: ins.find((x) => x.okind === 1n && x.rb === 0n)?.pk ?? new Uint8Array(40), ext: ZERO32, vMin: p.V_min, g: rc.g, era: rc.era,
+    // PK: pk_B when an input is claimed (rb 0), else the one-time pad key when claims are on (WP10d), else zero (SD 5.1 inputs 28 to 32)
+    pk: ins.find((x) => x.okind === 1n && x.rb === 0n)?.pk ?? (ctx.padPk ? pkLimbs(ctx.padPk) : new Uint8Array(40)), ext: ZERO32, vMin: p.V_min, g: rc.g, era: rc.era,
   };
   const derived = decodeStatement(ctx.w.vjs_derive_public(witness, encodeStatement(base)));
   if (toHex(derived.nf1) !== toHex(nf1)) throw new Error('nf_1 mismatch between the wallet and the circuit');

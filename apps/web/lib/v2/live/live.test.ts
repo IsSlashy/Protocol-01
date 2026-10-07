@@ -103,7 +103,15 @@ function world() {
     return { address: addr.toBase58(), sendDeposit: async (door, x) => sim2.deposit(addr.toBytes(), door, x) };
   };
   const crowd = (n = 25) => { for (let i = 0; i < n; i++) sim.deposit(randomBytes(platformCsprng, 32), 500_000_000n, randomBytes(platformCsprng, 32).map((b, k) => (k % 8 === 7 ? b & 0x3f : b))); };
-  const mature = () => { sim.endEpoch(); crowd(); sim.endEpoch(); sim.endEpoch(); clock = sim.unixTs + 400; };
+  // WP10d point 57: the guard counts only the funders that could have paid the amount; the tests that pay up to
+  // 10 SOL add funders holding 5 + 5 + 1 SOL each
+  const richCrowd = (n = 25) => {
+    for (let i = 0; i < n; i++) {
+      const who = randomBytes(platformCsprng, 32);
+      for (const door of [5_000_000_000n, 5_000_000_000n, 1_000_000_000n]) sim.deposit(who, door, randomBytes(platformCsprng, 32).map((b, k) => (k % 8 === 7 ? b & 0x3f : b)));
+    }
+  };
+  const mature = (o: { rich?: boolean } = {}) => { sim.endEpoch(); crowd(); if (o.rich) richCrowd(); sim.endEpoch(); sim.endEpoch(); clock = sim.unixTs + 400; };
   return { sim, bodies, mk, signer: () => signerFor(sim), crowd, mature, setClock: (t: number) => { clock = t; } };
 }
 
@@ -151,7 +159,7 @@ describe('the classic /app on the real client core (lib/v2/live)', () => {
     const v = A.live.view();
     const senderAddrs: string[] = [];
     for (let i = 0; i < 4; i++) { const sg = W.signer(); senderAddrs.push(sg.address); await v.deposit(5n * SOL, sg); }
-    W.mature();
+    W.mature({ rich: true });
     await A.live.sync();
     await A.core.vault().restoreTest();
     expect(v.balance().v2.ready).toBe(20n * SOL);
@@ -193,7 +201,7 @@ describe('the classic /app on the real client core (lib/v2/live)', () => {
       const v1 = [{ id: `v1-${D}`, lamports: D }];
       const A = await W.mk({ v1 }); const B = await W.mk();
       for (const x of [A, B]) { await x.live.setup.create({ mode: 'everlasting' }); await x.live.setup.writeBackup('file'); }
-      W.mature();
+      W.mature({ rich: true });
       await A.live.sync();
       const v = A.live.view();
       expect(v.balance().v1.lamports).toBe(D);
@@ -208,7 +216,7 @@ describe('the classic /app on the real client core (lib/v2/live)', () => {
       for (let i = 0; i < 200 && W.sim.migrations.length === 0; i++) await new Promise((r) => setTimeout(r, 10));
       expect(W.sim.migrations.map((m) => m.denomination)).toEqual([D]);
       expect(await A.store.getAny('v2:scheduled-send')).toBeTruthy();
-      W.mature();
+      W.mature({ rich: true });
       await A.live.sync();
       const res = await sending;
       expect(res.slot).toBeGreaterThan(0n);
@@ -228,7 +236,7 @@ describe('the classic /app on the real client core (lib/v2/live)', () => {
     for (const x of [A, B]) { await x.live.setup.create({ mode: 'everlasting' }); await x.live.setup.writeBackup('file'); }
     const v = A.live.view();
     await v.deposit(500_000_000n, W.signer());
-    W.mature();
+    W.mature({ rich: true });
     await A.live.sync();
     const req = await B.live.view().createRequest({ amountLamports: 10n * SOL });
     const plan = v.planPayment({ to: { kind: 'request', text: req.text }, amountLamports: 10n * SOL, source: 'auto' });
@@ -236,7 +244,7 @@ describe('the classic /app on the real client core (lib/v2/live)', () => {
     const before = W.bodies.length;
     const sending = v.send(await v.prepare(plan), { mode: 'immediate' });
     for (let i = 0; i < 200 && W.sim.migrations.length === 0; i++) await new Promise((r) => setTimeout(r, 10));
-    W.mature();
+    W.mature({ rich: true });
     await A.live.sync();
     const res = await sending;
     expect(res.slot).toBeGreaterThan(0n);
@@ -281,6 +289,48 @@ describe('the classic /app on the real client core (lib/v2/live)', () => {
     expect(B.core.notes().some((n) => n.v === 250_000_000n - 650_000n)).toBe(true);
     expect(v.claimRefunds!()).toEqual([expect.objectContaining({ lamports: 250_000_000n, wallet: bob.publicKey.toBase58(), claimed: true })]);
   }, 600_000);
+
+  it('WP10d point 55: every guard decision goes to the local flow record (plan, send, re-check) with its numbers, and no request carries it', async () => {
+    const W = world();
+    const A = await W.mk(); const B = await W.mk();
+    for (const x of [A, B]) { await x.live.setup.create({ mode: 'everlasting' }); await x.live.setup.writeBackup('file'); }
+    const v = A.live.view();
+    await v.deposit(SOL, W.signer());
+    W.mature();
+    await A.live.sync(); await B.live.sync();
+    const req = await B.live.view().createRequest({ amountLamports: 300_000_000n });
+    const plan = v.planPayment({ to: { kind: 'request', text: req.text }, amountLamports: 300_000_000n, source: 'auto' });
+    expect(plan.guard.verdict).not.toBe('hold');
+    const before = W.bodies.length;
+    await v.send(await v.prepare(plan), { mode: plan.guard.verdict === 'discreet' ? 'discreet' : 'immediate' });
+    const rec = (await v.flowRecord()).filter((r) => r.planId === plan.id);
+    expect(rec.map((r) => r.phase)).toEqual(['plan', 'send', 'recheck']);
+    for (const r of rec) {
+      expect(r.verdict).toBe(plan.guard.verdict);
+      expect(r.crowd).toBe(plan.guard.crowd);
+      expect(r.threshold).toBe(20);
+      expect(r.reasons.map((x) => x.code)).toContain('crowd');
+      expect(typeof r.at).toBe('number');
+    }
+    // the record never leaves: no body sent to the relayer or the mirror holds its words
+    const sent = W.bodies.slice(before).map((b) => Buffer.from(b).toString('latin1'));
+    for (const b of sent) for (const word of ['guardDecision', 'crowd', 'threshold', plan.id]) expect(b.includes(word)).toBe(false);
+    // a quiet pool: the hold is recorded with its blocking reasons
+    const quiet = world();
+    const Q = await quiet.mk(); const R = await quiet.mk();
+    for (const x of [Q, R]) { await x.live.setup.create({ mode: 'everlasting' }); await x.live.setup.writeBackup('file'); }
+    await Q.live.view().deposit(SOL, quiet.signer());
+    quiet.sim.endEpoch(); quiet.sim.endEpoch(); quiet.sim.endEpoch(); quiet.setClock(quiet.sim.unixTs + 400);
+    await Q.live.sync();
+    const req2 = await R.live.view().createRequest({ amountLamports: 300_000_000n });
+    const held = Q.live.view().planPayment({ to: { kind: 'request', text: req2.text }, amountLamports: 300_000_000n, source: 'auto' });
+    expect(held.guard.verdict).toBe('hold');
+    const hrec = (await Q.live.view().flowRecord()).filter((r) => r.planId === held.id);
+    expect(hrec).toHaveLength(1);
+    expect(hrec[0]).toMatchObject({ phase: 'plan', verdict: 'hold', threshold: 20 });
+    expect(hrec[0].crowd).toBeLessThan(20);
+    expect(hrec[0].reasons.some((x) => x.blocking)).toBe(true);
+  }, 300_000);
 
   it('a plan that must move a v1 note first still carries the real guard verdict: a quiet pool holds it', async () => {
     const W = world();
@@ -387,7 +437,9 @@ describe('the classic /app on the real client core (lib/v2/live)', () => {
     const run = scheduleSend({ wallet: v, signer, to, amountLamports: amount, pieces: pieces!, onState: (s) => states.push(s), recheckMs: 20 });
     for (let i = 0; i < 300 && !states.some((s) => s.phase === 'waiting' || s.phase === 'failed'); i++) await new Promise((r) => setTimeout(r, 10));
     expect(states.some((s) => s.phase === 'failed')).toBe(false);
-    W.mature(); await A.live.sync();
+    // (WP10d point 57: a top-up that does not tell needs funders able to pay the amount; a telling one waits for the
+    // 22 funders below, who show the same sum and can pay it)
+    W.mature({ rich: !telling }); await A.live.sync();
     await A.core.vault().restoreTest();
     if (telling) {
       // only two doors cover it and they add up to R(a + F): the guard holds until other funders show the same sum

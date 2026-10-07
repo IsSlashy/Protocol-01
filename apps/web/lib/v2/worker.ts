@@ -8,7 +8,12 @@ export function workerUrl(): string | null {
   return u ? u.replace(/\/+$/, '') : null;
 }
 
-const MAX_BODY = 64 * 1024;
+/**
+ * The largest body forwarded: one padded submission (pool-core SUBMISSION_BYTES, 176,772 B) or its OHTTP
+ * encapsulation, the same bound as the worker's own (server/main.ts maxBodyBytes). WP10d: it was 64 KiB, so every
+ * real payment through Vercel was refused with 413 (found live 2026-10-06; __tests__/api/v2WorkerForward.test.ts).
+ */
+const MAX_BODY = 176_772 + 4_096;
 
 /** POST (or GET) to the worker's route; null when the worker did not answer (the route answers 503) */
 export async function forward(path: string, method: 'GET' | 'POST', body?: Uint8Array, query = '', extra: Record<string, string> = {}): Promise<Response | null> {
