@@ -13,7 +13,8 @@
     "./chains/solana": "./src/chains/solana.ts",
     "./chains/starknet": "./src/chains/starknet.ts",
     "./worker/workerCore": "./src/worker/workerCore.ts",
-    "./worker/messages": "./src/worker/messages.ts"
+    "./worker/messages": "./src/worker/messages.ts",
+    "./subs-v2": "./src/subs-v2/index.ts"
   },
   "files": [
     "src",
