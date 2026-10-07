@@ -3,6 +3,7 @@
  * query): deposits by their X, VJS outputs by their commitment (own change)
  * or by a request tag (payments received), spends by the nullifier.
  */
+import { PublicKey } from '@solana/web3.js';
 import { concat, fromHex, toHex, u64le } from '../felt';
 import type { NoteHashes } from '../hashes';
 import { sliceRequest, type OwnNote } from '../notes';
@@ -24,7 +25,17 @@ export function noteFromEntry(e: VaultEntry): OwnNote | null {
   };
 }
 
-export interface ScanHit { noteId: string; v: bigint; kind: 'deposit' | 'change' | 'received' | 'static-detected'; slot: bigint }
+export interface ScanHit {
+  noteId: string; v: bigint; kind: 'deposit' | 'change' | 'received' | 'static-detected'; slot: bigint;
+  /** recoverable mode: the index i a note was found under from the words alone */
+  index?: bigint;
+}
+
+/** Recoverable mode: the derived deposits (by X) and requests (S_i) of a window of indices, found with no vault entry. */
+export interface RecoverScan {
+  deposits: Map<string, { i: bigint; beta: Uint8Array; psi: Uint8Array; r: Uint8Array }>;
+  requests: { i: bigint; S: Uint8Array; beta: Uint8Array; o: Uint8Array }[];
+}
 
 /** Static addresses to scan: X-Wing secret of each d, and its blind when the vault holds it (else detection only). */
 export interface StaticScan { pool: Uint8Array; keys: { d: number; sk: Uint8Array; beta?: Uint8Array }[] }
@@ -54,7 +65,7 @@ async function staticNote(h: NoteHashes, nk: Uint8Array, vault: Vault, det: Reco
  * Apply synced events to the vault: own deposits and outputs become notes
  * (confirmed), own spends are marked. Returns the new notes.
  */
-export async function scanEvents(h: NoteHashes, nk: Uint8Array, vault: Vault, events: SyncedEvent[], era: bigint, statics?: StaticScan): Promise<ScanHit[]> {
+export async function scanEvents(h: NoteHashes, nk: Uint8Array, vault: Vault, events: SyncedEvent[], era: bigint, statics?: StaticScan, recover?: RecoverScan): Promise<ScanHit[]> {
   const hits: ScanHit[] = [];
   // detections made from the words alone become notes once the backed-up blind is back (M19 (iii))
   for (const e of vault.all()) {
@@ -80,6 +91,23 @@ export async function scanEvents(h: NoteHashes, nk: Uint8Array, vault: Vault, ev
   };
   for (const ev of events) {
     if (ev.kind === 'deposit') {
+      const found = !byX.has(toHex(ev.log.x)) ? recover?.deposits.get(toHex(ev.log.x)) : undefined;
+      if (found && !vault.get(`note:${toHex(ev.log.leaf)}`)) {
+        // recoverable mode, from the words alone: the deposit of index i, its secrets derived again
+        const id = `note:${toHex(ev.log.leaf)}`;
+        const rho = concat(u64le(ev.log.seq), new Uint8Array(24));
+        const address = ev.log.migrated ? '' : new PublicKey(ev.meta.feePayer).toBase58();
+        const data = {
+          v: ev.log.door.toString(), a: '0', kind: '1', okind: '0', d: '0', beta: toHex(found.beta), rho: toHex(rho), psi: toHex(found.psi), r: toHex(found.r),
+          s: toHex(ZERO64), cm: toHex(ev.log.leaf), idx: String(ev.log.idx), g: String(ev.log.tree), era: era.toString(),
+          landedAt: String(ev.meta.unixTs), address, index: found.i.toString(),
+        };
+        await vault.writePending([{ id, type: 'note', value: ev.log.door.toString(), clear: { kind: 'never' }, data }]);
+        await vault.confirm(id);
+        await setNf(id, noteFromEntry(vault.get(id)!)!);
+        hits.push({ noteId: id, v: ev.log.door, kind: 'deposit', slot: ev.meta.slot, index: found.i });
+        continue;
+      }
       const dep = byX.get(toHex(ev.log.x));
       if (!dep) continue;
       const id = `note:${toHex(ev.log.leaf)}`;
@@ -135,6 +163,28 @@ export async function scanEvents(h: NoteHashes, nk: Uint8Array, vault: Vault, ev
           await vault.update(q.id, { data: { paid: '1' } });
           await setNf(id, noteFromEntry(vault.get(id)!)!);
           hits.push({ noteId: id, v, kind: 'received', slot: ev.meta.slot });
+          found = true;
+          break;
+        }
+        // recoverable mode, from the words alone: a payment to request i (an open amount carries its value)
+        for (const q of found ? [] : recover?.requests ?? []) {
+          const i = matchRequestRecord(ev.meta.records[j], q.S, l.nf1, j);
+          if (i === null) continue;
+          const v = openAmountOf(ev.meta.records[j], q.S, i);
+          const sl = sliceRequest(q.S);
+          const cm = h.leaf(v, 0n, 0n, nfs[j], h.noteX(q.o, sl.psi, sl.r), sl.r);
+          if (toHex(cm) !== toHex(cms[j])) continue; // a fixed amount is not in the record: not found from the words
+          const id = `note:${toHex(cm)}`;
+          if (!vault.get(id)) {
+            const data = {
+              v: v.toString(), a: '0', kind: '0', okind: '0', d: '0', beta: toHex(q.beta), rho: toHex(nfs[j]), psi: toHex(sl.psi), r: toHex(sl.r), s: toHex(sl.r),
+              cm: toHex(cm), idx: String(idxs[j]), g: String(l.outTree), era: era.toString(), landedAt: String(ev.meta.unixTs), received: '1', index: q.i.toString(),
+            };
+            await vault.writePending([{ id, type: 'note', value: v.toString(), clear: { kind: 'never' }, data }]);
+            await vault.confirm(id);
+            await setNf(id, noteFromEntry(vault.get(id)!)!);
+            hits.push({ noteId: id, v, kind: 'received', slot: ev.meta.slot, index: q.i });
+          }
           found = true;
           break;
         }
