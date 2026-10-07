@@ -27,6 +27,7 @@ import type { CSSProperties } from "react";
 import { Briefcase, Clock, Mail, MapPin, MessageCircle, PieChart, Zap } from "lucide-react";
 import { useT } from "@/i18n";
 import StyxShell from "../_styx/StyxShell";
+import { statusKey } from "../_content/status";
 import Reveal from "../_styx/Reveal";
 import ContentMast from "../_content/ContentMast";
 import { ChapterHead, InkBand } from "../_content/Chapter";
@@ -155,8 +156,8 @@ export default function CareersPage() {
           }
           note={
             <span className="cx-status">
-              <span className="cx-status-tag">{t("contentStatus.tag")}</span>
-              {t("contentStatus.body")}
+              <span className="cx-status-tag">{t(statusKey("tag"))}</span>
+              {t(statusKey("body"))}
             </span>
           }
           wideAside

@@ -4,7 +4,9 @@ import { useEffect, useState, type CSSProperties } from "react";
 import { useT } from "@/i18n";
 import type { NetworkMetrics } from "@/lib/metrics/types";
 import { STARK_CIRCUIT_LIST } from "@/lib/metrics/types";
+import { isStyxV2 } from "@/lib/pay-v2/switch";
 import StyxShell from "../_styx/StyxShell";
+import { statusKey } from "../_content/status";
 import Reveal from "../_styx/Reveal";
 import ContentMast from "../_content/ContentMast";
 import { ChapterHead, Fact, Facts, InkBand } from "../_content/Chapter";
@@ -165,8 +167,14 @@ export default function ExplorerPage() {
         lede={<span className="cx-explorer-lede">{t("explorer.subtitle")}</span>}
         note={
           <span className="cx-status">
-            <span className="cx-status-tag">{t("contentStatus.tag")}</span>
-            {t("contentStatus.body")}
+            <span className="cx-status-tag">{t(statusKey("tag"))}</span>
+            {t(statusKey("body"))}
+            {/* v2 switch on: the figures below are the v1 pools'; the v2 counter is the explorer rework (point 52). */}
+            {isStyxV2() ? (
+              <span className="block" data-testid="explorer-v1-note">
+                {t("v2site.explorer.v1Note")}
+              </span>
+            ) : null}
           </span>
         }
         wideAside

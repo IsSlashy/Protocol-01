@@ -3,7 +3,8 @@
 import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { useT } from "@/i18n";
 import { useWhitepaperPdfAvailable } from "@/lib/whitepaper/pdfFlag";
-import { NAV_GROUPS, TOPIC_ORDER, SPECIAL_TITLE_KEYS } from "@/components/docs/nav";
+import { NAV_GROUPS, SPECIAL_TITLE_KEYS, type NavGroupDef } from "@/components/docs/nav";
+import { isStyxV2 } from "@/lib/pay-v2/switch";
 import StyxShell from "../_styx/StyxShell";
 import MastWaves from "../_content/MastWaves";
 import DocsRail, { type NavItem, type ResolvedGroup } from "./_components/DocsRail";
@@ -661,6 +662,121 @@ const docsArchLayers = [
 
 type T = (key: string) => string;
 
+/**
+ * The v2 chapter (docs essentials, 2026-10-07), first in the rail with the v2 switch on: the status, what the app does
+ * today (founder point 82: sends leave at once; own withdrawals keep their guard), the dated figures, the two programs
+ * v2 runs on, how it is built with the post-quantum claim scoped, the five limits of the v2 app, and the changelog.
+ * Off, the docs are today's v1 chapters only.
+ */
+const V2_GROUP: NavGroupDef = { labelKey: "v2site.docs.navGroup", ids: ["v2"] };
+function navGroups(): NavGroupDef[] {
+  return isStyxV2() ? [V2_GROUP, ...NAV_GROUPS] : NAV_GROUPS;
+}
+
+/** The devnet programs v2 runs on (WP10-DEPLOY sections 3 and 5; read executable on 2026-10-07, slot 508,483,072). */
+const V2_PROGRAMS = [
+  { id: "GbVM5yvetrSD194Hnn1BXnR56F8ZWNKnij7DoVP9j27c", labelKey: "v2site.docs.poolLabel", noteKey: "v2site.docs.poolNote" },
+  { id: "DpqfTShwGBKQVe21EDHpg6rxkWsMYVVmbMUuK33nnAJN", labelKey: "v2site.docs.verifierLabel", noteKey: "v2site.docs.verifierNote" },
+];
+/** Each figure is set in the pool's config or measured on devnet; its note says which, and when. */
+const V2_FIGURES = ["deposit", "depositFee", "payFee", "cap", "fresh", "speed"] as const;
+const V2_TODAY = [1, 2, 3, 4, 5, 6, 7] as const;
+const V2_BUILT = [1, 2, 3, 4, 5] as const;
+const V2_LIMITS = [1, 2, 3, 4, 5] as const;
+
+function V2Topic({ t, n, group }: { t: T; n: number; group: string }) {
+  return (
+    <article className="styx-docs-article" data-testid="docs-v2">
+      <Eyebrow n={n} group={group} />
+      <h1 className="styx-docs-title">{t("v2site.docs.title")}</h1>
+      <p className="styx-docs-lede">{t("v2site.docs.lede")}</p>
+
+      <Admission title={t("v2site.docs.statusTitle")}>
+        <p>{t("v2site.docs.statusBody")}</p>
+      </Admission>
+
+      <section id="v2-today">
+        <h2 className="styx-docs-heading">{t("v2site.docs.todayTitle")}</h2>
+        <ul className="styx-points styx-docs-points">
+          {V2_TODAY.map((i) => (
+            <li key={i}>{t(`v2site.docs.today${i}`)}</li>
+          ))}
+        </ul>
+      </section>
+
+      <section id="v2-figures">
+        <h2 className="styx-docs-heading">{t("v2site.docs.figuresTitle")}</h2>
+        <dl className="styx-docs-stats">
+          {V2_FIGURES.map((k) => (
+            <div key={k}>
+              <dt className="styx-overline">{t(`v2site.docs.${k}Label`)}</dt>
+              <dd className="styx-docs-stat-value">{t(`v2site.docs.${k}Value`)}</dd>
+              <dd className="styx-docs-stat-source">{t(`v2site.docs.${k}Note`)}</dd>
+            </div>
+          ))}
+        </dl>
+      </section>
+
+      <section id="v2-programs">
+        <h2 className="styx-docs-heading">{t("v2site.docs.programsTitle")}</h2>
+        <ul className="styx-points styx-docs-points">
+          {V2_PROGRAMS.map((p) => (
+            <li key={p.id}>
+              {t(p.labelKey)}:{" "}
+              <a
+                href={`https://explorer.solana.com/address/${p.id}?cluster=devnet`}
+                target="_blank"
+                rel="noopener noreferrer"
+                style={{ wordBreak: "break-all" }}
+              >
+                <code>{p.id}</code>
+              </a>
+              . {t(p.noteKey)}
+            </li>
+          ))}
+        </ul>
+      </section>
+
+      <section id="v2-built">
+        <h2 className="styx-docs-heading">{t("v2site.docs.builtTitle")}</h2>
+        <ul className="styx-points styx-docs-points">
+          {V2_BUILT.map((i) => (
+            <li key={i}>{t(`v2site.docs.built${i}`)}</li>
+          ))}
+        </ul>
+      </section>
+
+      {/* What it concedes, hollow marks, in the app's own five limits (i18n v2.page.limit*). */}
+      <section id="v2-limits">
+        <h2 className="styx-docs-heading">{t("v2site.docs.limitsTitle")}</h2>
+        <ul className="styx-points styx-points-hollow styx-docs-points">
+          {V2_LIMITS.map((i) => (
+            <li key={i}>
+              <strong>{t(`v2.page.limit${i}Title`)}.</strong> {t(`v2.page.limit${i}Body`)}
+            </li>
+          ))}
+        </ul>
+      </section>
+
+      <p className="styx-docs-lede" id="v2-changelog">
+        {t("v2site.docs.changelogLead")} <a href="/changelog">{t("v2site.docs.changelogLink")}</a>.
+      </p>
+    </article>
+  );
+}
+
+function v2Passages(t: T): string[] {
+  return [
+    t("v2site.docs.lede"),
+    t("v2site.docs.statusBody"),
+    ...V2_TODAY.map((i) => t(`v2site.docs.today${i}`)),
+    ...V2_FIGURES.flatMap((k) => [t(`v2site.docs.${k}Label`), t(`v2site.docs.${k}Value`), t(`v2site.docs.${k}Note`)]),
+    ...V2_PROGRAMS.flatMap((p) => [t(p.labelKey), p.id, t(p.noteKey)]),
+    ...V2_BUILT.map((i) => t(`v2site.docs.built${i}`)),
+    ...V2_LIMITS.flatMap((i) => [t(`v2.page.limit${i}Title`), t(`v2.page.limit${i}Body`)]),
+  ];
+}
+
 /** A chapter's place in the docs: its number and its group, in mono. */
 function Eyebrow({ n, group }: { n: number; group: string }) {
   return (
@@ -879,6 +995,7 @@ function SecurityTopic({ t, n, group }: { t: T; n: number; group: string }) {
 }
 
 function TopicContent({ id, t, n, group }: { id: string; t: T; n: number; group: string }) {
+  if (id === "v2") return <V2Topic t={t} n={n} group={group} />;
   if (id === "architecture") return <ArchitectureTopic t={t} n={n} group={group} />;
   if (id === "security") return <SecurityTopic t={t} n={n} group={group} />;
   const tech = technologies.find((x) => x.id === id);
@@ -887,6 +1004,7 @@ function TopicContent({ id, t, n, group }: { id: string; t: T; n: number; group:
 
 /** Everything a chapter shows after its title, for the search. */
 function chapterPassages(id: string, t: T): string[] {
+  if (id === "v2") return v2Passages(t);
   if (id === "architecture") {
     return [
       t("docs.heroSubtitle"),
@@ -916,11 +1034,15 @@ function chapterPassages(id: string, t: T): string[] {
 }
 
 function DocsBody({ t }: { t: T }) {
+  // The rail with the v2 chapter first when the switch is on; the order drives the pager and the hash links.
+  const NAV = navGroups();
+  const TOPIC_ORDER = NAV.flatMap((g) => g.ids);
   const [activeId, setActiveId] = useState<string>(TOPIC_ORDER[0]);
   const [navOpen, setNavOpen] = useState(false);
   const [searchOpen, setSearchOpen] = useState(false);
 
   const titleFor = (id: string): string => {
+    if (id === "v2") return t("v2site.docs.title");
     if (SPECIAL_TITLE_KEYS[id]) return t(SPECIAL_TITLE_KEYS[id]);
     const tech = technologies.find((x) => x.id === id);
     return tech ? t(`docs.sections.${tech.i18nKey}.title`) : id;
@@ -928,13 +1050,13 @@ function DocsBody({ t }: { t: T }) {
 
   const groupOf = useMemo(() => {
     const map = new Map<string, string>();
-    for (const g of NAV_GROUPS) for (const id of g.ids) map.set(id, t(g.labelKey));
+    for (const g of NAV) for (const id of g.ids) map.set(id, t(g.labelKey));
     return map;
   }, [t]);
 
   const groups: ResolvedGroup[] = useMemo(
     () =>
-      NAV_GROUPS.map((g) => ({
+      NAV.map((g) => ({
         label: t(g.labelKey),
         items: g.ids.map((id) => ({
           id,
@@ -947,7 +1069,7 @@ function DocsBody({ t }: { t: T }) {
 
   const searchItems: SearchItem[] = useMemo(
     () =>
-      NAV_GROUPS.flatMap((g) =>
+      NAV.flatMap((g) =>
         g.ids.map((id) => ({ id, title: titleFor(id), group: t(g.labelKey), passages: chapterPassages(id, t) })),
       ),
     [t],

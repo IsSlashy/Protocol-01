@@ -297,7 +297,7 @@ export default async function PayPage() {
             <div className="styx-app-admissions">
               <p className="styx-app-hero-warn" data-app-veil="block">
                 <span className="styx-app-hero-warn-tag">{t("pay.page.devnetTag")}</span>
-                {t("pay.page.devnetBody")}
+                {t(v2 ? "v2site.app.devnetBody" : "pay.page.devnetBody")}
               </p>
               {!v2 && (
                 <p className="styx-app-hero-warn" data-app-veil="block">

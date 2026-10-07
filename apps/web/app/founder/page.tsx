@@ -1,7 +1,9 @@
 "use client";
 
 import { useT } from "@/i18n";
+import { isStyxV2 } from "@/lib/pay-v2/switch";
 import StyxShell from "../_styx/StyxShell";
+import { statusKey } from "../_content/status";
 import Reveal from "../_styx/Reveal";
 import ContentMast from "../_content/ContentMast";
 import { ChapterHead, Fact, Facts, InkBand } from "../_content/Chapter";
@@ -66,15 +68,23 @@ const daysSinceStart = () => Math.floor((Date.now() - PROJECT_START.getTime()) /
  * Architecture); the apps and their status are the README's. The source lines
  * are paths and dates, which read the same in both locales; the notes are keys.
  */
+const V2 = isStyxV2();
 const stats: { value: string; labelKey: string; noteKey?: string; source?: string }[] = [
   { value: "7+", labelKey: "yearsCode", source: "2019 →" },
-  {
-    value: "4",
-    labelKey: "programs",
-    noteKey: "programs",
-    source: "devnet · getMultipleAccounts · slot 505,697,136 · 2026-09-29",
-  },
-  { value: "8", labelKey: "circuits", source: "stark/src/air" },
+  // v2 switch on: the verifier v2 joined the four on 2026-10-04; the five read executable on devnet with
+  // getMultipleAccounts at slot 508,483,072 on 2026-10-07 (docs essentials). The v2 payment circuit is the one AIR
+  // of v2/vjs (CIRCUIT_VJS), beside the eight of stark/src/air.
+  V2
+    ? { value: "5", labelKey: "programs", noteKey: "v2programs", source: "devnet · getMultipleAccounts · slot 508,483,072 · 2026-10-07" }
+    : {
+        value: "4",
+        labelKey: "programs",
+        noteKey: "programs",
+        source: "devnet · getMultipleAccounts · slot 505,697,136 · 2026-09-29",
+      },
+  V2
+    ? { value: "9", labelKey: "circuits", noteKey: "v2circuits", source: "stark/src/air · v2/vjs" }
+    : { value: "8", labelKey: "circuits", source: "stark/src/air" },
   { value: String(daysSinceStart()), labelKey: "days", source: "2026-01-18 →" },
   { value: "1", labelKey: "dev" },
   { value: "3", labelKey: "apps", noteKey: "apps", source: "README.md" },
@@ -228,8 +238,8 @@ export default function FounderPage() {
         }
         note={
           <span className="cx-status">
-            <span className="cx-status-tag">{t('contentStatus.tag')}</span>
-            {t('contentStatus.body')}
+            <span className="cx-status-tag">{t(statusKey("tag"))}</span>
+            {t(statusKey("body"))}
           </span>
         }
         wideAside
@@ -249,7 +259,7 @@ export default function FounderPage() {
                   key={s.labelKey}
                   label={t(`founder.stats.${s.labelKey}`)}
                   value={s.value}
-                  note={s.noteKey ? t(`founder.statsNote.${s.noteKey}`) : undefined}
+                  note={s.noteKey ? t(s.noteKey.startsWith("v2") ? `v2site.founder.${s.noteKey}` : `founder.statsNote.${s.noteKey}`) : undefined}
                   source={s.source}
                 />
               ))}

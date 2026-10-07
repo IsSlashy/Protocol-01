@@ -78,7 +78,7 @@ export default function HomeSimple() {
         {/* Beside the stage, not in it, so a phone can let it follow the scene. */}
         <div className="styx-landing-aside" data-veil-anchor="lines">
           <p className="styx-landing-lede">
-            {t("hero.desc3")} {t(isStyxV2() ? "v2.hero.desc4" : "hero.desc4")}
+            {t(isStyxV2() ? "v2site.hero.desc3" : "hero.desc3")} {t(isStyxV2() ? "v2.hero.desc4" : "hero.desc4")}
           </p>
           <div className="styx-landing-actions">
             <a className="styx-btn" href="/app">
@@ -114,7 +114,7 @@ export default function HomeSimple() {
           </div>
           <p className="styx-app-hero-warn styx-landing-app-warn">
             <span className="styx-app-hero-warn-tag">{t("pay.page.devnetTag")}</span>
-            {t("homeSimple.devnetShort")}
+            {t(isStyxV2() ? "v2site.home.devnetShort" : "homeSimple.devnetShort")}
           </p>
         </div>
       </section>

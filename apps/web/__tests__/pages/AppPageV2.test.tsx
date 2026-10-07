@@ -39,7 +39,10 @@ describe('/app with the v2 switch', () => {
     const text = container.textContent!;
     const pp = en.pay.page;
     expect(getByTestId('pay-app-stub')).toBeInTheDocument();
-    for (const kept of [pp.devnetTag, pp.devnetBody, pp.chipDevnet, pp.chipNotAudited, pp.chipNoMainnet]) expect(text).toContain(kept);
+    for (const kept of [pp.devnetTag, pp.chipDevnet, pp.chipNotAudited, pp.chipNoMainnet]) expect(text).toContain(kept);
+    // the devnet line with the launch date (docs essentials, 2026-10-07)
+    expect(text).toContain(en.v2site.app.devnetBody);
+    expect(text).not.toContain(pp.devnetBody);
     // The title names the three tabs and no shield (founder 2026-10-04).
     expect(container.querySelector('h1')!.textContent).toBe('Send, receive, subscribe.');
     expect(fr.v2.page.h1).toBe('Envoyer, recevoir, s’abonner.');
