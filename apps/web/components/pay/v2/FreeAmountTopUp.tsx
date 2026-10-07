@@ -52,7 +52,8 @@ export default function FreeAmountTopUp({ onBusyChange }: { onBusyChange?: (busy
     if (target === null) return null;
     if (wallet?.planDeposit) return safe(() => wallet.planDeposit!({ targetLamports: target }));
     const pieces = params ? splitIntoDoors(target, params.doors) : null;
-    return pieces ? { pieces, spreadSeconds: pieces.map(() => 0) } : null;
+    // WP10f item 2: never several doors at once from one wallet (the core refuses it): an hour at least between two
+    return pieces ? { pieces, spreadSeconds: pieces.map((_, i) => (i === 0 ? 0 : 3_600)) } : null;
   }, [wallet, params, target]);
 
   const backup = balance?.backup;
@@ -115,6 +116,11 @@ export default function FreeAmountTopUp({ onBusyChange }: { onBusyChange?: (busy
           {t("v2.topup.pieces")
             .replace("{count}", String(plan.pieces.length))
             .replace("{list}", plan.pieces.map((p) => `${formatSol(p)} SOL`).join(", "))}
+        </p>
+      )}
+      {plan && plan.pieces.length > 1 && (
+        <p className="text-xs text-p01-text-muted" data-testid="v2-spread">
+          {t("v2.topup.spread")}
         </p>
       )}
       {plan && (params?.depositFeeBps ?? 0n) > 0n && (() => {

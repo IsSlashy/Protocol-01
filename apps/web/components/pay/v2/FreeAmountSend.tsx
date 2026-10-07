@@ -620,7 +620,10 @@ export default function FreeAmountSend({
 function ScheduleLine({ state }: { state: ScheduleState }) {
   const t = useT();
   let text = "";
-  if (state.phase === "depositing") text = t("v2.schedule.depositing").replace("{n}", String(state.n)).replace("{count}", String(state.count));
+  if (state.phase === "depositing" && state.nextInSeconds !== undefined)
+    // WP10f item 2: the next door of one wallet waits 1 to 6 hours (several at once would show the amount)
+    text = t("v2.schedule.nextDeposit").replace("{n}", String(state.n)).replace("{count}", String(state.count)).replace("{wait}", formatWait(state.nextInSeconds));
+  else if (state.phase === "depositing") text = t("v2.schedule.depositing").replace("{n}", String(state.n)).replace("{count}", String(state.count));
   else if (state.phase === "waiting" && state.reason === "deposit")
     // point 82: a send waits only for the protocol, the next checkpoint holding its deposit
     text = state.waitSeconds === null ? t("v2.schedule.waitingDeposit") : t("v2.schedule.waitingDepositIn").replace("{wait}", formatWait(state.waitSeconds));
