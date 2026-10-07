@@ -16,7 +16,7 @@ export function workerUrl(): string | null {
 const MAX_BODY = 176_772 + 4_096;
 
 /** POST (or GET) to the worker's route; null when the worker did not answer (the route answers 503) */
-export async function forward(path: string, method: 'GET' | 'POST', body?: Uint8Array, query = '', extra: Record<string, string> = {}): Promise<Response | null> {
+export async function forward(path: string, method: 'GET' | 'POST', body?: Uint8Array, query = '', extra: Record<string, string> = {}, timeoutMs = 15_000): Promise<Response | null> {
   const base = workerUrl();
   if (!base) return null;
   if (body && body.length > MAX_BODY) return new Response('', { status: 413 });
@@ -25,7 +25,7 @@ export async function forward(path: string, method: 'GET' | 'POST', body?: Uint8
       method,
       body: method === 'POST' ? (body ?? new Uint8Array(0)).slice().buffer : undefined,
       headers: method === 'POST' ? { 'content-type': 'application/octet-stream', ...extra } : {},
-      signal: AbortSignal.timeout(15_000),
+      signal: AbortSignal.timeout(timeoutMs),
       cache: 'no-store',
     });
     const out = new Uint8Array(await r.arrayBuffer());

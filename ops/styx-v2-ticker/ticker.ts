@@ -7,7 +7,8 @@
  * Environment (Railway variables): P01_V2_RELAYER_SECRET_KEY (JSON byte array of this service's own devnet fee
  * key; written once to a 0600 file in the container, never printed), P01_V2_RPC_URLS, P01_V2_FIRST_SLOT,
  * P01_V2_ALT, P01_V2_LISTEN (0.0.0.0:<PORT>); WP10c: P01_V2_STATE_DIR (on the volume), P01_V2_OPERATOR_BUFFERS,
- * P01_V2_POW_SECRET, P01_V2_CRANK_SECRET_KEY (written to a 0600 file like the relayer key), the budget variables. Every minute it logs its own resource use (rss, heap, CPU share)
+ * P01_V2_POW_SECRET, P01_V2_CRANK_SECRET_KEY (written to a 0600 file like the relayer key), the budget variables; launch
+ * (point 74): P01_V2_OHTTP_SECRET_KEY and P01_V2_OHTTP_KEY_ID make this worker the OHTTP gateway (the Vercel site relays). Every minute it logs its own resource use (rss, heap, CPU share)
  * so the bill can be estimated from measurements; it logs no IP and no submission content.
  */
 import { mkdtempSync, writeFileSync } from 'node:fs';
