@@ -287,7 +287,7 @@ export const v2En = {
     notConnected: 'Subscriptions are not connected in this build yet. Nothing can be subscribed from here.',
   },
   app: {
-    subsOff: 'New subscriptions are not connected in this build; the ones you already hold are below.',
+    subsOff: 'Subscriptions are parked while we rework them in depth: new subscriptions are not available for now. Subscriptions you already hold keep running below.',
     tabSend: 'Send',
     tabReceive: 'Receive',
     tabSubs: 'Subscriptions',
@@ -745,7 +745,7 @@ export const v2Fr: typeof v2En = {
     notConnected: 'Les abonnements ne sont pas encore branchés dans cette version. Rien ne peut être souscrit d’ici.',
   },
   app: {
-    subsOff: 'Les nouveaux abonnements ne sont pas connectés dans cette version ; ceux que vous avez déjà sont ci-dessous.',
+    subsOff: 'Les abonnements sont mis en pause pour un travail plus approfondi : les nouveaux abonnements ne sont pas disponibles pour le moment. Ceux que vous avez déjà continuent ci-dessous.',
     tabSend: 'Envoyer',
     tabReceive: 'Recevoir',
     tabSubs: 'Abonnements',
