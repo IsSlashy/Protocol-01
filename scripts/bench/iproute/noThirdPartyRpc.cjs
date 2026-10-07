@@ -139,7 +139,8 @@ async function openApp(a) {
   await P.page.fill('#p01-v2-amount', AMOUNT);
   await P.page.fill('#p01-v2-to', address);
   await P.page.waitForTimeout(4_000);
-  const routeLine = await P.page.locator('[data-testid=v2-route]').innerText().catch(() => '');
+  // the short line and the folded one (textContent: a closed <details> hides its body from innerText)
+  const routeLine = await P.page.locator('[data-testid=v2-route]').evaluate((e) => e.textContent ?? '').catch(() => '');
   phase = 'deposit';
   await P.page.getByRole('button', { name: 'Schedule the send' }).click();
   await until(P.page, /Scheduled: leaves|Leaving now|Landed at slot/, 5 * 60_000, 'the deposit');
