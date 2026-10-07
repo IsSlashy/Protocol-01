@@ -15,7 +15,8 @@
  * (flooding by many wallets inflates it); it counts distinct funding addresses,
  * never notes. Pure: no I/O.
  */
-import { GUARD_THRESHOLD, GUARD_WINDOW_SECONDS, mintedValue, type PoolParams } from './constants';
+import { sha256 } from '@noble/hashes/sha2.js';
+import { EXIT_CROWD_MIN, EXIT_CROWD_SPREAD, GUARD_THRESHOLD, GUARD_WINDOW_SECONDS, mintedValue, type PoolParams } from './constants';
 
 export interface PoolDeposit {
   address: string;
@@ -47,12 +48,21 @@ export interface GuardInput {
     /** declared exchange inflows to one-time addresses */
     inflows: { time: number; amount: bigint }[];
     payees: { id: string; time: number }[];
+    /** WP10f item 3: landing times of the payments this wallet received (local record only) */
+    received?: { time: number }[];
   };
   pool: { deposits: PoolDeposit[]; exits: PoolExit[] };
+  /** point 82: an exit that is the user's OWN withdrawal (the exit-crowd check is for it only; a send never waits) */
+  ownWithdrawal?: boolean;
+  /**
+   * WP10f item 3: a wallet secret (never sent anywhere) from which the exit-crowd target is drawn, once per received
+   * payment. The wallet always passes it; without it the target is the bare minimum (EXIT_CROWD_MIN).
+   */
+  releaseKey?: Uint8Array;
 }
 
 export type ReasonCode =
-  | 'crowd' | 'timing' | 'top-up-sum' | 'top-up-combo' | 'exchange-inflow' | 'payee-edge' | 'recurrence' | 'fiat-clock' | 'young-note';
+  | 'crowd' | 'timing' | 'top-up-sum' | 'top-up-combo' | 'exchange-inflow' | 'payee-edge' | 'recurrence' | 'fiat-clock' | 'young-note' | 'exit-crowd';
 
 export interface GuardReason { code: ReasonCode; blocking: boolean; crowd?: number; detail: string }
 
@@ -73,6 +83,24 @@ export interface GuardVerdict {
 }
 
 const YOUNG_SECONDS = 3_600;
+
+/** a uniform draw in [0, n] from the wallet secret and a tag (sha256, first 6 bytes; the bias is below 2^-40) */
+function draw(key: Uint8Array, tag: string, n: number): number {
+  const h = sha256(new Uint8Array([...key, ...new TextEncoder().encode(tag)]));
+  let x = 0;
+  for (let i = 0; i < 6; i++) x = x * 256 + h[i];
+  return x % (n + 1);
+}
+
+/**
+ * WP10f item 3: the number of withdrawals to other wallets an own withdrawal waits for after the latest received
+ * payment, uniform in [EXIT_CROWD_MIN, EXIT_CROWD_MIN + EXIT_CROWD_SPREAD]. Stable across rechecks and restarts (no
+ * state), unknown to anyone without the wallet secret.
+ */
+export function exitCrowdTarget(key: Uint8Array | undefined, receivedAt: number): number {
+  if (!key) return EXIT_CROWD_MIN;
+  return EXIT_CROWD_MIN + draw(key, `p01-exit-release:${receivedAt}`, EXIT_CROWD_SPREAD);
+}
 const MAX_OWN_SUBSET_DEPOSITS = 12;
 
 /** R(x): the smallest cover of x by at most two doors (SD 9), or null. */
@@ -253,6 +281,16 @@ function evaluate(inp: GuardInput, T: number): Eval {
     if (inp.own.inflows.some((f) => inp.amount >= f.amount - p.F && inp.amount <= f.amount + p.F))
       note({ code: 'exchange-inflow', blocking: true, crowd: 1, detail: 'the amount equals an exchange withdrawal you received, within the fee' });
   }
+  // (4b) WP10f item 3: the user's own withdrawal of received money waits until enough withdrawals to other wallets
+  // landed since the latest payment received (the payer knows when it paid): never alone in its window
+  const received = inp.own.received ?? [];
+  if (inp.kind === 'exit' && inp.ownWithdrawal && received.length) {
+    const tR = Math.max(...received.map((x) => x.time));
+    const need = exitCrowdTarget(inp.releaseKey, tR);
+    const mine = new Set([...inp.own.exits.map((x) => x.recipient), ...(inp.recipient !== undefined ? [inp.recipient] : [])]);
+    const others = new Set(inp.pool.exits.filter((x) => x.time > tR && x.time <= T && !mine.has(x.recipient)).map((x) => x.recipient));
+    note({ code: 'exit-crowd', blocking: others.size < need, crowd: others.size + 1, detail: `${others.size} withdrawals to other wallets landed since your latest received payment` });
+  }
   // (5) recurrence and the fiat clock: shown, not blocking
   if (inp.recipient !== undefined && (inp.own.payees.some((x) => x.id === inp.recipient) || inp.own.exits.some((x) => x.recipient === inp.recipient)))
     reasons.push({ code: 'recurrence', blocking: false, detail: 'you paid this payee before: it can tell the payments come from one person' });
@@ -280,10 +318,16 @@ export function guardSend(inp: GuardInput): GuardVerdict {
     if (!later.reasons.some((r) => r.blocking))
       return { verdict: 'discreet', crowd: later.crowd, threshold, reasons: later.reasons, waitSeconds: inp.discreetEarliestLanding - T, youngNote };
   }
-  // expected wait: missing funders at the entry rate of the window
-  const recent = new Set(inp.pool.deposits.filter((d) => d.g === inp.g && d.time >= T - window && d.time <= T).map((d) => d.address));
+  // expected wait: missing funders at the entry rate of the window (missing withdrawals at the exit rate when only the
+  // exit crowd holds)
+  const ex = now.reasons.find((r) => r.code === 'exit-crowd' && r.blocking);
+  const onlyExit = !!ex && now.reasons.every((r) => !r.blocking || r.code === 'exit-crowd');
+  const recent = onlyExit
+    ? new Set(inp.pool.exits.filter((x) => x.time >= T - window && x.time <= T).map((x) => x.recipient))
+    : new Set(inp.pool.deposits.filter((d) => d.g === inp.g && d.time >= T - window && d.time <= T).map((d) => d.address));
   const rate = recent.size / window;
-  const missing = Math.max(1, threshold - now.crowd);
-  const waitSeconds = rate > 0 ? Math.ceil(missing / rate) + inp.params.maturitySeconds : null;
+  const tR = Math.max(0, ...(inp.own.received ?? []).map((x) => x.time));
+  const missing = onlyExit ? Math.max(1, exitCrowdTarget(inp.releaseKey, tR) - (ex!.crowd! - 1)) : Math.max(1, threshold - now.crowd);
+  const waitSeconds = rate > 0 ? Math.ceil(missing / rate) + (onlyExit ? 0 : inp.params.maturitySeconds) : null;
   return { verdict: 'hold', crowd: now.crowd, threshold, reasons: now.reasons, waitSeconds, youngNote };
 }

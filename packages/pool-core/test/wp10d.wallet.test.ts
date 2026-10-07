@@ -18,7 +18,7 @@ import { PROFILE_V48 } from '../src/constants.js';
 import { decodeClaimLink } from '../src/claim.js';
 import { EXIT_SHIFT_BPS } from '../src/linkChecks.js';
 import { w } from './fixture.js';
-import { crowd, fresh, SUBMITTER, world } from './world.js';
+import { crowd, exitCrowd, fresh, SUBMITTER, world } from './world.js';
 
 type W = ReturnType<typeof world>;
 type M = ReturnType<W['mk']>;
@@ -137,7 +137,7 @@ describe('WP10d point 58: exits that their amount gives away', () => {
     await B.wal.create(); await B.wal.sync();
     const req = await B.wal.createRequest({ amountLamports: 370_000_000n });
     await A.wal.send(await A.wal.prepare(A.wal.planPayment({ to: { kind: 'request', text: req.text }, amountLamports: 370_000_000n })), { waitLandingMs: 30_000 });
-    W.sim.endEpoch(); crowd(W.sim); W.sim.endEpoch(); W.sim.endEpoch();
+    W.sim.endEpoch(); crowd(W.sim); exitCrowd(W.sim); W.sim.endEpoch(); W.sim.endEpoch();
     W.setClock(W.sim.unixTs + 400);
     await B.wal.sync();
     expect(B.wal.balance().v2.ready).toBe(370_000_000n);
@@ -259,7 +259,7 @@ describe('WP10d mutants m08, m15 and m22', () => {
     await B.wal.create(); await B.wal.sync();
     const req = await B.wal.createRequest({ amountLamports: 370_000_000n });
     await A.wal.send(await A.wal.prepare(A.wal.planPayment({ to: { kind: 'request', text: req.text }, amountLamports: 370_000_000n })), { waitLandingMs: 30_000 });
-    W.sim.endEpoch(); crowd(W.sim); W.sim.endEpoch(); W.sim.endEpoch();
+    W.sim.endEpoch(); crowd(W.sim); exitCrowd(W.sim); W.sim.endEpoch(); W.sim.endEpoch();
     W.setClock(W.sim.unixTs + 400);
     await B.wal.sync();
     const firsts: number[] = [];
@@ -298,7 +298,7 @@ describe('WP10d mutants m08, m15 and m22', () => {
     await B.wal.create(); await B.wal.sync();
     const req = await B.wal.createRequest({ amountLamports: 370_000_000n });
     await A.wal.send(await A.wal.prepare(A.wal.planPayment({ to: { kind: 'request', text: req.text }, amountLamports: 370_000_000n })), { waitLandingMs: 30_000 });
-    W.sim.endEpoch(); crowd(W.sim); W.sim.endEpoch(); W.sim.endEpoch();
+    W.sim.endEpoch(); crowd(W.sim); exitCrowd(W.sim); W.sim.endEpoch(); W.sim.endEpoch();
     W.setClock(W.sim.unixTs + 400);
     await B.wal.sync();
     // a checkpoint fresh enough for a discreet window (as the e2e discreet tests do)
@@ -366,7 +366,7 @@ describe('WP10d: a claimed amount stays a received payment after its attempt is 
     await B.wal.sync();
     await B.wal.claim(res.claimLink!, { waitLandingMs: 30_000 });
     for (let k = 0; k < 6; k++) W.sim.endEpoch();
-    crowd(W.sim); W.sim.endEpoch(); W.sim.endEpoch();
+    crowd(W.sim); exitCrowd(W.sim); W.sim.endEpoch(); W.sim.endEpoch();
     W.setClock(W.sim.unixTs + 400);
     await B.wal.sync();
     expect(B.wal.vault().all().some((e) => e.type === 'vjs-attempt')).toBe(false);
