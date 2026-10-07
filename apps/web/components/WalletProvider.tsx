@@ -58,8 +58,9 @@ export function WalletProvider({
     const origin = typeof window === "undefined" ? "" : window.location.origin;
     // v2 on, not under Tor: our site, never a third-party RPC (the Helius key is not even read)
     if (isStyxV2() && !torBase && origin) return appRpc({ v2: true, torBase: null, origin, fallback: "" });
-    // a v2 build folds this to undefined at build time, so the key is not even in its bundle (point 86)
-    const heliusApiKey = isStyxV2() ? undefined : process.env.NEXT_PUBLIC_HELIUS_API_KEY;
+    // a v2 build folds this to undefined at build time, so the key is not even in its bundle (point 86): both sides are
+    // literals Next inlines (isStyxV2() is a call the minifier does not fold, measured in the 2026-10-07 build)
+    const heliusApiKey = process.env.NEXT_PUBLIC_STYX_V2 === "1" ? undefined : process.env.NEXT_PUBLIC_HELIUS_API_KEY;
     const mgr = new RpcConnectionManager({
       cluster: network as SolanaCluster,
       commitment: "confirmed",
