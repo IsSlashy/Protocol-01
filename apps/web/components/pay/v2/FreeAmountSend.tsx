@@ -208,6 +208,37 @@ export default function FreeAmountSend({
   const discreet = verdict === "discreet" || (verdict === "send" && discreetChosen);
   const canSend = !!wallet && !!prepared && !!usable && !held && !sending && !alert && !blocked && !diluted;
 
+  // Point 84 (founder 2026-10-07): a held own withdrawal leaves at the latest about 10 minutes after the click. The
+  // core's withdraw waits for the exit guard until a time limit it draws (8 to 12 minutes); nothing is proved or sent
+  // while it waits, and Cancel stops it.
+  const [withdrawing, setWithdrawing] = useState<{ leavesBy: number | null; ctl: AbortController } | null>(null);
+  const canWithdraw = !!wallet?.withdraw && !!usable && usable.to.kind === "address" && held && !sending && !alert && !blocked && !diluted && !withdrawing;
+
+  async function withdrawHeld() {
+    if (!wallet?.withdraw || !usable || usable.to.kind !== "address" || !canWithdraw) return;
+    const ctl = new AbortController();
+    setWithdrawing({ leavesBy: null, ctl });
+    onBusyChange?.(true);
+    setError(null);
+    try {
+      const result = await wallet.withdraw({
+        address: usable.to.address,
+        amountLamports: usable.amount,
+        confirmSelfLink: conf.self || undefined,
+        confirmExactExit: conf.exact || undefined,
+        signal: ctl.signal,
+        onHold: (h) => setWithdrawing((w) => (w ? { ...w, leavesBy: h.leavesBy } : w)),
+      });
+      sentRef.current = true;
+      setSent(result);
+    } catch (e) {
+      if (!ctl.signal.aborted) setError(t("v2.send.failed").replace("{reason}", t(errorKey(e, "sendGeneric"))));
+    } finally {
+      setWithdrawing(null);
+      onBusyChange?.(false);
+    }
+  }
+
   async function submit() {
     if (!wallet || !prepared || !usable || held || sending) return;
     setSending(true);
@@ -357,7 +388,7 @@ export default function FreeAmountSend({
   }
 
   const running = !!scheduled;
-  const busy = sending || running;
+  const busy = sending || running || !!withdrawing;
 
   return (
     <div className="card min-w-0 space-y-4 p-4" data-testid="v2-send-card">
@@ -448,7 +479,21 @@ export default function FreeAmountSend({
           {usable.guard.waitSeconds === null
             ? t("v2.send.holdNoWait")
             : t("v2.send.holdWait").replace("{wait}", formatWait(usable.guard.waitSeconds))}{" "}
-          {t("v2.send.holdAdvice")}
+          {!withdrawing && t("v2.send.holdAdvice")}
+        </p>
+      )}
+      {usable && held && wallet?.withdraw && (
+        // point 84: the short notice when few others withdrew (or entered), before the click
+        <p className="text-xs text-p01-text-muted" data-testid="v2-own-cap">
+          {t(usable.guard.reasons.some((r) => r.code === "exit-crowd" && r.blocking) ? "v2.send.ownCapExits" : "v2.send.ownCapCrowd")}
+        </p>
+      )}
+      {withdrawing && (
+        <p className="flex items-center gap-1.5 text-xs text-p01-cyan" role="status" data-testid="v2-own-leaving">
+          <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />{" "}
+          {withdrawing.leavesBy === null
+            ? t("v2.send.proving")
+            : t("v2.send.ownLeaving").replace("{wait}", formatWait(Math.max(0, withdrawing.leavesBy - Math.floor(Date.now() / 1000))))}
         </p>
       )}
       {usable?.guard.youngNote && (
@@ -589,6 +634,14 @@ export default function FreeAmountSend({
       ) : short ? (
         <button type="button" onClick={startSchedule} disabled={!scheduleReady || needsSetup} className={PRIMARY}>
           {t("v2.schedule.button")}
+        </button>
+      ) : withdrawing ? (
+        <button type="button" className="btn-secondary w-full" onClick={() => withdrawing.ctl.abort()} data-testid="v2-own-cancel">
+          {t("v2.schedule.cancel")}
+        </button>
+      ) : held && wallet?.withdraw ? (
+        <button type="button" onClick={() => void withdrawHeld()} disabled={!canWithdraw} className={PRIMARY} data-testid="v2-own-withdraw">
+          {t("v2.send.withdraw")}
         </button>
       ) : (
         <button type="button" onClick={() => void submit()} disabled={!canSend} aria-busy={sending || undefined} className={PRIMARY}>
