@@ -16,7 +16,7 @@ import { decodeStatic, encodeStatic, staticKeys } from '../staticAddr';
 import { PoolReplica, SyncError, type SyncedEvent } from '../sync';
 import { guardSend, type GuardInput, type GuardVerdict, type PoolDeposit, type PoolExit } from '../guard';
 import { routeSend } from '../routing';
-import { planPaymentTopUp } from '../topup';
+import { planPaymentTopUp, planTopUp, SPREAD_MAX_S, SPREAD_MIN_S } from '../topup';
 import { encodeMigration, encodeSweep, migrationPda } from '../migrate';
 import { ROUTE_NOTICE_PLAIN } from '../transport/ohttp';
 import { buildAttempt, encodeStatement, planVjs, residualR4, writeHandoff, PlanError, pkLimbs, type Attempt, type BuilderContext, type Payee, type RootContext, type VjsPlan } from '../vjs';
@@ -499,17 +499,27 @@ export function createStyxWallet(deps: StyxWalletDeps) {
       const v2L = ready + maturing.reduce((s, n) => s + n.v, 0n);
       return { totalLamports: v1L + v2L, v1: { notes: v1, lamports: v1L }, v2: { ready, maturing, lamports: v2L }, backup: need(vault, 'vault').backupState() };
     },
-    /** Deposit one door from a one-time address. The new secrets are written, pending, to the vault and a local medium BEFORE the signature. */
+    /**
+     * Deposit one door from a one-time address. The new secrets are written, pending, to the vault and a local medium BEFORE the signature.
+     * WP10f item 2 (forensics pass 2: 10M + 50M doors from one wallet in the same second published the amount): one door
+     * per deposit action, and a wallet that deposited less than SPREAD_MIN_S ago is refused; several doors go spread over
+     * time (planDeposit, depositSpreadSeconds).
+     */
     async deposit(door: bigint, signer: DepositSigner): Promise<string> {
       const v = need(vault, 'deposit');
       const p = need(params, 'params');
       if (!p.doors.includes(door)) throw new PlanError('door', 'deposits are made in doors only');
       if (v.backupState().blockNewNotes) throw new PlanError('backup', 'back up the wallet before adding new notes');
+      const last = v.all().filter((e) => e.type === 'deposit' && e.data.address === signer.address).reduce((m, e) => Math.max(m, Number(e.data.sentAt || e.data.landedAt || 0)), 0);
+      if (last > 0 && now() - last < SPREAD_MIN_S) {
+        const mins = Math.ceil((SPREAD_MIN_S - (now() - last)) / 60);
+        throw new PlanError('deposit-spacing', `one deposit per wallet at a time: several deposits at once would show the amount; this wallet can deposit again in ${mins} min`);
+      }
       const sec = await depositSecrets();
       const { x } = depositX(h, nk!, 0n, sec.beta, sec.psi, sec.r);
       const id = `dep:${toHex(x)}`;
       const funders = await fundersOf(signer);
-      await v.writePending([{ id, type: 'deposit', value: mintedValue(door, p.depositFeeBps).toString(), clear: { kind: 'never' }, data: { x: toHex(x), door: door.toString(), address: signer.address, beta: toHex(sec.beta), psi: toHex(sec.psi), r: toHex(sec.r), funders } }]);
+      await v.writePending([{ id, type: 'deposit', value: mintedValue(door, p.depositFeeBps).toString(), clear: { kind: 'never' }, data: { x: toHex(x), door: door.toString(), address: signer.address, beta: toHex(sec.beta), psi: toHex(sec.psi), r: toHex(sec.r), funders, sentAt: String(now()) } }]);
       emit({ kind: 'backupWritten', ids: [id] });
       const sig = await signer.sendDeposit(door, x);
       emit({ kind: 'signatureGiven', what: 'deposit', address: signer.address });
@@ -517,41 +527,28 @@ export function createStyxWallet(deps: StyxWalletDeps) {
       return sig;
     },
     /**
-     * Several doors from one one-time address: every new secret is written, pending, to the vault and a local
-     * medium BEFORE the wallet is asked; then one approval for all of them when the signer offers sendDeposits,
-     * else one per door. Each door is its own vp_deposit transaction.
+     * WP10f item 2 (replaces the single approval for several doors of founder point 22): several doors from one wallet
+     * at once publish their sum, so more than one door is refused before anything is written or asked; one door is a
+     * deposit. Further doors go one at a time, hours apart (planDeposit, depositSpreadSeconds).
      */
     async depositMany(doors: bigint[], signer: DepositSigner): Promise<string[]> {
-      const v = need(vault, 'deposit');
-      const p = need(params, 'params');
       if (doors.length === 0) return [];
-      if (!doors.every((d) => p.doors.includes(d))) throw new PlanError('door', 'deposits are made in doors only');
-      if (v.backupState().blockNewNotes) throw new PlanError('backup', 'back up the wallet before adding new notes');
-      const items: { door: bigint; x: Uint8Array }[] = [];
-      const entries: Parameters<typeof v.writePending>[0] = [];
-      const funders = await fundersOf(signer);
-      for (const door of doors) {
-        const sec = await depositSecrets();
-        const { x } = depositX(h, nk!, 0n, sec.beta, sec.psi, sec.r);
-        items.push({ door, x });
-        entries.push({ id: `dep:${toHex(x)}`, type: 'deposit', value: mintedValue(door, p.depositFeeBps).toString(), clear: { kind: 'never' }, data: { x: toHex(x), door: door.toString(), address: signer.address, beta: toHex(sec.beta), psi: toHex(sec.psi), r: toHex(sec.r), funders } });
-      }
-      await v.writePending(entries);
-      emit({ kind: 'backupWritten', ids: entries.map((e) => e.id) });
-      const sigs: string[] = [];
-      if (signer.sendDeposits && items.length > 1) {
-        const got = await signer.sendDeposits(items);
-        if (got.length !== items.length) throw new Error('the signer answered for another number of deposits');
-        emit({ kind: 'signatureGiven', what: 'deposit', address: signer.address });
-        sigs.push(...got);
-      } else {
-        for (const it of items) {
-          sigs.push(await signer.sendDeposit(it.door, it.x));
-          emit({ kind: 'signatureGiven', what: 'deposit', address: signer.address });
-        }
-      }
-      items.forEach((it, i) => emit({ kind: 'depositSent', signature: sigs[i], door: it.door }));
-      return sigs;
+      if (doors.length > 1) throw new PlanError('deposit-split', 'several doors from one wallet at once would show the amount: deposit them one at a time, hours apart (planDeposit)');
+      return [await this.deposit(doors[0], signer)];
+    },
+    /**
+     * WP10f item 2: the doors of a top-up of `targetLamports`, largest first, each after a random spread of
+     * SPREAD_MIN_S to SPREAD_MAX_S (the CSPRNG) since the previous one: spreadSeconds[0] = 0.
+     */
+    planDeposit(o: { targetLamports: bigint }): { pieces: bigint[]; spreadSeconds: number[] } {
+      const p = need(params, 'params');
+      const ps = planTopUp({ targetLamports: o.targetLamports, balanceLamports: 0n, doors: p.doors, rng });
+      return { pieces: ps.map((x) => x.door), spreadSeconds: ps.map((x, i) => (i === 0 ? 0 : x.delaySeconds - ps[i - 1].delaySeconds)) };
+    },
+    /** WP10f item 2: a random wait between two deposits of one wallet, SPREAD_MIN_S to SPREAD_MAX_S (the CSPRNG) */
+    depositSpreadSeconds(): number {
+      const b = randomBytes(rng, 4);
+      return SPREAD_MIN_S + Math.floor(((((b[0] << 24) >>> 0) + (b[1] << 16) + (b[2] << 8) + b[3]) / 4_294_967_296) * (SPREAD_MAX_S - SPREAD_MIN_S));
     },
     /** The doors a scheduled send deposits so that one VJS pays `amountLamports` (topup.planPaymentTopUp over the unspent notes of the tree the next deposit lands in). */
     planPaymentTopUp(o: { amountLamports: bigint }): bigint[] | null {

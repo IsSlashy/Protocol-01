@@ -13,10 +13,11 @@ import { sumMatches } from './guard';
  * The top-up of a scheduled send (founder 2026-10-04 point 21): the doors to deposit so that ONE VJS (at most two
  * inputs, one tree) pays `amount` + F. `notes` are the sender's unspent notes (ready or maturing) of the tree the next
  * deposit lands in; a piece may pair with one of them. Order: a top-up that does not add up to the payment (SD 9:
- * never R(a + F), never a change below V_min) before one that does; then a change of 0 or at least V_min; then the
- * smallest deposit; then fewer pieces. A telling top-up is kept only when nothing else covers it: the guard then holds
- * the send until enough other funders show the same sum. [] when the notes already cover it; null when no top-up of
- * at most two doors can (above 2 x the largest door less what one note brings).
+ * never R(a + F), never a change below V_min) before one that does; then a change of 0 or at least V_min; then fewer
+ * pieces (WP10f item 2: several doors from one wallet publish their sum, and the change of a larger door stays in the
+ * private balance); then the smallest deposit. A telling top-up is kept only when nothing else covers it. [] when the
+ * notes already cover it; null when no top-up of at most two doors can (above 2 x the largest door less what one note
+ * brings).
  */
 export function planPaymentTopUp(o: { amountLamports: bigint; params: PoolParams; notes: readonly bigint[] }): bigint[] | null {
   const p = o.params;
@@ -33,7 +34,7 @@ export function planPaymentTopUp(o: { amountLamports: bigint; params: PoolParams
     for (const n of vs) sets.push({ pieces: [doors[i]], with: n });
     for (let j = i; j < doors.length; j++) sets.push({ pieces: [doors[i], doors[j]], with: 0n });
   }
-  let best: { pieces: bigint[]; key: [number, number, bigint, number] } | null = null;
+  let best: { pieces: bigint[]; key: [number, number, number, bigint] } | null = null;
   for (const s of sets) {
     // a door mints door - fee (founder points 30 and 34); the guard checks both the public door sum and the minted sum
     const doorSum = s.pieces.reduce((a, b) => a + b, 0n);
@@ -45,13 +46,13 @@ export function planPaymentTopUp(o: { amountLamports: bigint; params: PoolParams
       s.pieces.some((d) => sumMatches(d, o.amountLamports, p) || sumMatches(mintedValue(d, p.depositFeeBps), o.amountLamports, p)) ||
       (s.with > 0n && sumMatches(total, o.amountLamports, p));
     const ch = total - need;
-    const key: [number, number, bigint, number] = [telling ? 1 : 0, ch === 0n || ch >= p.V_min ? 0 : 1, dep, s.pieces.length];
+    const key: [number, number, number, bigint] = [telling ? 1 : 0, ch === 0n || ch >= p.V_min ? 0 : 1, s.pieces.length, dep];
     if (!best || less(key, best.key)) best = { pieces: s.pieces, key };
   }
   return best ? best.pieces : null;
 }
 
-function less(a: [number, number, bigint, number], b: [number, number, bigint, number]): boolean {
+function less(a: [number, number, number, bigint], b: [number, number, number, bigint]): boolean {
   for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return a[i] < b[i];
   return false;
 }
