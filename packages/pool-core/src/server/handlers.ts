@@ -52,7 +52,14 @@ export function handleStatus(relayer: Relayer, query: URLSearchParams): HttpRepl
 
 export async function handleMirror(mirror: Mirror, query: URLSearchParams): Promise<HttpReply> {
   if (query.get('last') !== null) {
-    return { status: 200, body: JSON.stringify({ epoch: (await mirror.lastCompletedEpoch()).toString() }), contentType: 'application/json' };
+    try {
+      return { status: 200, body: JSON.stringify({ epoch: (await mirror.lastCompletedEpoch()).toString() }), contentType: 'application/json' };
+    } catch (x) {
+      // 2026-10-07: an RPC error behind ?last=1 answered a bare 500 (production log 14:11:14Z); it is the same transient
+      // failure as a window build, so 503 like there: the wallet retries it (no client data in this line)
+      console.warn(`mirror: last: ${((x as Error).message ?? '').slice(0, 200)}`);
+      return err(503, 'mirror busy');
+    }
   }
   const e = query.get('epoch');
   if (e === null || !/^\d{1,19}$/.test(e)) return err(400, 'epoch');
