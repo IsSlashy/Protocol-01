@@ -148,6 +148,9 @@ export default function FreeAmountSend({
   // connected wallet, an earlier exit wallet, or a deposit wallet or its funders) can still be held, and only it
   // carries the exact-amount check and the shifted withdrawal (pool-core wallet/core.ts guardFor, linkChecks).
   const held = verdict === "hold";
+  // Point 87: the funders whose deposits could cover the amount plus fees (the guard's crowd check, the sender included);
+  // when few, the receiver could also find the sender by the amount. A notice only, no hold.
+  const amountCrowd = usable?.guard.reasons.find((r) => r.code === "crowd" && r.blocking && r.crowd !== undefined)?.crowd ?? null;
 
   // WP10d points 54 and 58: an exit back to the user's own wallets, or an exact exit that its amount gives away, is
   // built only after the user accepted the plain warning (per payment: a new amount or address asks again)
@@ -431,6 +434,17 @@ export default function FreeAmountSend({
               disabled={busy}
               className={INPUT}
             />
+            {depositSigner && (
+              <button
+                type="button"
+                onClick={() => setToText(depositSigner.address)}
+                disabled={busy}
+                className="mt-1.5 text-xs text-p01-text-muted underline underline-offset-2 hover:text-p01-cyan disabled:opacity-50"
+                data-testid="v2-to-my-wallet"
+              >
+                {t("v2.send.toMyWallet")}
+              </button>
+            )}
           </>
         )}
         {(byLink || parsed) && (
@@ -471,6 +485,11 @@ export default function FreeAmountSend({
       {usable && usable.guard.notice && (
         <p className="text-xs text-p01-text-muted" data-testid="v2-guard-notice">
           {t("v2.send.smallCrowd").replace("{entered}", countPhrase(t, usable.guard.crowd, "v2.send.enteredOne", "v2.send.enteredMany"))}
+        </p>
+      )}
+      {usable && usable.guard.notice && amountCrowd !== null && (
+        <p className="text-xs text-p01-text-muted" data-testid="v2-guard-amount-notice">
+          {t("v2.send.smallAmountCrowd").replace("{n}", String(amountCrowd))}
         </p>
       )}
       {usable && held && (

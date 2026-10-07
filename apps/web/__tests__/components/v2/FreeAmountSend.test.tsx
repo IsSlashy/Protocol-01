@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { act, render, screen, waitFor, fireEvent } from '@testing-library/react';
 import en from '@/i18n/en';
+import fr from '@/i18n/fr';
 import FreeAmountSend from '@/components/pay/v2/FreeAmountSend';
 import SendForm from '@/components/pay/SendForm';
 import { PayV2Context } from '@/lib/pay-v2/wire';
@@ -384,5 +385,61 @@ describe('SendForm and the switch', () => {
     render(<SendForm {...props} />);
     expect(screen.queryByLabelText(s.amountLabel)).toBeNull();
     expect(screen.getByText(en.pay.send.gate)).toBeInTheDocument();
+  });
+});
+
+describe('small UX batch', () => {
+  it('To my wallet fills the receiving address with the connected wallet, and the plan is an own withdrawal', async () => {
+    const w = fakeWallet({}, { verdict: 'hold', crowd: 3, threshold: 20, reasons: [], waitSeconds: 600, youngNote: false });
+    w.withdraw = vi.fn();
+    render(
+      <PayV2Context.Provider value={{ wallet: w, depositSigner: { address: ADDRESS, sendDeposit: vi.fn() } }}>
+        <FreeAmountSend />
+      </PayV2Context.Provider>,
+    );
+    fireEvent.change(amountField(), { target: { value: '0.5' } });
+    fireEvent.click(screen.getByTestId('v2-to-my-wallet'));
+    expect((toField() as HTMLInputElement).value).toBe(ADDRESS);
+    await waitFor(() => expect(w.planPayment).toHaveBeenCalledWith({ to: { kind: 'address', address: ADDRESS }, amountLamports: 500_000_000n, source: 'auto' }));
+    expect(await screen.findByTestId('v2-own-withdraw')).toBeInTheDocument();
+  });
+
+  it('To my wallet is absent without a connected wallet', () => {
+    renderSend(fakeWallet());
+    expect(screen.queryByTestId('v2-to-my-wallet')).toBeNull();
+  });
+
+  const crowdGuard = (n: number): GuardVerdict => ({
+    verdict: 'send',
+    notice: n < 20,
+    crowd: n,
+    threshold: 20,
+    reasons: [{ code: 'crowd', blocking: n < 20, crowd: n, detail: `${n} funders` }],
+    waitSeconds: 0,
+    youngNote: false,
+  });
+
+  it('point 87: a small crowd that could cover the amount adds the amount line', async () => {
+    renderSend(fakeWallet({}, crowdGuard(4)));
+    fireEvent.change(amountField(), { target: { value: '0.5' } });
+    fireEvent.change(toField(), { target: { value: ADDRESS } });
+    const line = await screen.findByTestId('v2-guard-amount-notice');
+    expect(line.textContent).toBe(s.smallAmountCrowd.replace('{n}', '4'));
+    expect(screen.queryByTestId('v2-guard-hold')).toBeNull();
+  });
+
+  it('point 87: a large crowd shows neither line', async () => {
+    const w = fakeWallet({}, crowdGuard(41));
+    renderSend(w);
+    fireEvent.change(amountField(), { target: { value: '0.5' } });
+    fireEvent.change(toField(), { target: { value: ADDRESS } });
+    await waitFor(() => expect(w.planPayment).toHaveBeenCalled());
+    expect(screen.queryByTestId('v2-guard-notice')).toBeNull();
+    expect(screen.queryByTestId('v2-guard-amount-notice')).toBeNull();
+  });
+
+  it('copy: the claim line is a deadline, in EN and FR', () => {
+    expect(en.v2.claim.expires).toBe('You have about {wait} to claim it. Claiming takes a few seconds.');
+    expect(fr.v2.claim.expires).toBe('Vous avez environ {wait} pour l’encaisser. L’encaissement prend quelques secondes.');
   });
 });
