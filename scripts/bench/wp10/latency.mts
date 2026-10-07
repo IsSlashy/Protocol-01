@@ -28,8 +28,11 @@ import { createProverClient, inlineBackend } from '../../../packages/pool-core/s
 import { loadV2WasmInline } from '../../../packages/pool-core/src/prover/inlineWasm.ts';
 import type { BackupMedium, KeyValueStore } from '../../../packages/pool-core/src/vault.ts';
 import { newMeter, rateAwareFetch } from '../../../packages/pool-core/src/relayer/rpc.ts';
+import { assertNoSweepBack } from '../noSweepBack.mts';
 
 const a = args();
+// WP10d point 54: an exit never goes back to the bench or any of our keys (no sweep back, ever)
+if (a['exit-to']) assertNoSweepBack(a['exit-to'], '--exit-to');
 const url = rpcUrl(a['rpc-env']);
 const plan = a.plan ?? 'Helius Developer';
 const wmeter = newMeter();

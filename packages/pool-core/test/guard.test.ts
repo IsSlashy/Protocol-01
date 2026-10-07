@@ -205,17 +205,43 @@ describe('guard: own addresses, the window, the near-exact sum, the fee, wide su
   const own = (addresses: string[], deposits: PoolDeposit[] = []) => ({ addresses, deposits, exits: [], inflows: [], payees: [] });
   it('the crowd never counts the own addresses of the sender (X01)', () => {
     // 25 of the wallet's own earlier one-time addresses and 5 others: the crowd is 6, not 31
-    const mine = Array.from({ length: 25 }, (_, k) => ({ address: `old${k}`, door: 50_000_000n, time: 900_000 + k, g: 0 }));
-    const others = crowdOf(5, 900_100, 10, 50_000_000n);
+    // (WP10d point 57: every deposit here can fund the 0.3 SOL payment, so only the own-address rule leaves 25 out)
+    const mine = Array.from({ length: 25 }, (_, k) => ({ address: `old${k}`, door: 500_000_000n, time: 900_000 + k, g: 0 }));
+    const others = crowdOf(5, 900_100, 10, 500_000_000n);
     const v = guardSend(baseInput({ own: own(mine.map((d) => d.address)), pool: { deposits: [...mine, ...others], exits: [] } }));
     expect(v.reasons.find((r) => r.code === 'crowd')?.crowd).toBe(6);
     expect(v.verdict).toBe('hold');
   });
   it('the crowd counts only funders of the last 7 days (X02)', () => {
+    // mutant v04 of the WP10d verify: each old funder can pay the 0.3 SOL payment (0.5 SOL door), so only the
+    // 7-day window leaves the 30 of them out
     const T = 2_000_000;
-    const old = crowdOf(30, T - 8 * 24 * 3600, 60, 50_000_000n);
+    const old = crowdOf(30, T - 8 * 24 * 3600, 60, 500_000_000n);
     const v = guardSend(baseInput({ landingTime: T, pool: { deposits: old, exits: [] } }));
     expect(v.reasons.find((r) => r.code === 'crowd')?.crowd).toBe(1);
+    expect(v.verdict).toBe('hold');
+    // the same 30 funders inside the window make the crowd
+    const recent = crowdOf(30, T - 24 * 3600, 60, 500_000_000n);
+    expect(guardSend(baseInput({ landingTime: T, pool: { deposits: recent, exits: [] } })).reasons.find((r) => r.code === 'crowd')?.crowd).toBe(31);
+  });
+  it('the crowd threshold is exact: 18 eligible funders (crowd 19) hold, 19 (crowd 20) send (mutant v01)', () => {
+    const T = 2_000_000;
+    const at = (n: number) => guardSend(baseInput({ landingTime: T, pool: { deposits: crowdOf(n, T - 24 * 3600, 60, 500_000_000n), exits: [] } }));
+    const lo = at(18);
+    expect(lo.reasons.find((r) => r.code === 'crowd')).toMatchObject({ crowd: 19, blocking: true });
+    expect(lo.verdict).toBe('hold');
+    const hi = at(19);
+    expect(hi.reasons.find((r) => r.code === 'crowd')).toMatchObject({ crowd: 20, blocking: false });
+    expect(hi.verdict).toBe('send');
+  });
+  it('timing counts from the LATEST own deposit: 25 eligible funders between two own deposits, none after, block (mutant v07)', () => {
+    const T = 2_000_000;
+    const t1 = T - 20_000; const t2 = T - 5_000;
+    const mine = [{ address: 'me', door: SOL, time: t1, g: 0 }, { address: 'me', door: SOL, time: t2, g: 0 }];
+    const between = crowdOf(25, t1 + 100, 100, 500_000_000n);
+    const v = guardSend(baseInput({ landingTime: T, own: own(['me'], mine), pool: { deposits: [...mine, ...between], exits: [] } }));
+    expect(v.reasons.find((r) => r.code === 'crowd')).toMatchObject({ crowd: 26, blocking: false });
+    expect(v.reasons.find((r) => r.code === 'timing')).toMatchObject({ crowd: 1, blocking: true });
     expect(v.verdict).toBe('hold');
   });
   it('sumMatches: the near-exact range (change below V_min) gives the amount away (X04)', () => {

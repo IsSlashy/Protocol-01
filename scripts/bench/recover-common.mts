@@ -38,6 +38,7 @@ import { concatBytes, utf8ToBytes } from '@noble/hashes/utils.js';
 
 import { DEVNET_GENESIS_HASH, redactSecrets } from './live.mts';
 import { scrubLiveLog } from './flows/scrub.mts';
+import { assertNoSweepBack } from './noSweepBack.mts';
 
 export const HARNESS_PAYEE_TAG = 'p01:v4-harness-payee:v1';
 export const SUBSCRIBE_RETAILER_TAG = 'p01:v4-subscribe-retailer:v1';
@@ -94,6 +95,8 @@ export type SweepFn = (connection: Connection, from: Keypair, to: PublicKey, o: 
  * reads one balance and sends nothing.
  */
 export const sweep: SweepFn = async (connection, from, to, o) => {
+  // WP10d point 54: never back to our keys (an exit or payee swept to the bench joins them on chain); refused before any read
+  if (o.send) assertNoSweepBack(to.toBase58(), `the sweep of ${from.publicKey.toBase58()}`);
   const balance = await connection.getBalance(from.publicKey, 'confirmed');
   const amount = sweepAmount(balance);
   const base = { from: from.publicKey.toBase58(), to: to.toBase58(), balance, amount };

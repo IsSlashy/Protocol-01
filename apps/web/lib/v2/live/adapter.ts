@@ -21,6 +21,23 @@ import type { RawStore } from "./idbStore";
 const ADDRESS_KEY = "v2:static-address";
 const SCHEDULE_KEY = "v2:scheduled-send";
 const MS_KEY = "wallet:ms";
+/** WP10d point 55: the wallet-guard decisions, in this browser's own store only (never sent anywhere) */
+export const FLOW_RECORD_KEY = "v2:flow-record";
+const FLOW_RECORD_MAX = 500;
+
+/** One wallet-guard decision as the local flow record keeps it (the core's guardDecision event). */
+export interface GuardDecisionRecord {
+  kind: "guardDecision";
+  planId: string;
+  phase: "plan" | "send" | "recheck";
+  payment: string;
+  verdict: string;
+  crowd: number;
+  threshold: number;
+  waitSeconds: number | null;
+  reasons: { code: string; blocking: boolean; crowd?: number; detail: string }[];
+  at: number;
+}
 
 export interface SavedSchedule {
   to: Payee;
@@ -39,6 +56,8 @@ export interface LiveWallet {
 export interface LiveExtras {
   /** a scheduled send survives a reload (founder point 22): saved at its start, cleared when it ends */
   scheduleStore: { load(): Promise<SavedSchedule | null>; save(s: SavedSchedule): Promise<void>; clear(): Promise<void> };
+  /** WP10d point 55: the guard decisions kept in this browser (the local flow record), oldest first */
+  flowRecord(): Promise<GuardDecisionRecord[]>;
 }
 
 export async function liveWallet(o: {
@@ -58,6 +77,17 @@ export async function liveWallet(o: {
     for (const l of local) l({ kind });
   };
   const moving = new WeakSet<PreparedPayment>();
+
+  // WP10d point 55: every guard decision goes to the local flow record, one write after the other; nothing leaves
+  let recordChain: Promise<void> = Promise.resolve();
+  const readRecord = async () => ((await store.getAny(FLOW_RECORD_KEY)) as GuardDecisionRecord[] | undefined) ?? [];
+  core.on((e) => {
+    if (e.kind !== "guardDecision") return;
+    const entry = { ...(e as unknown as GuardDecisionRecord) };
+    recordChain = recordChain
+      .then(async () => store.putAny(FLOW_RECORD_KEY, [...(await readRecord()), entry].slice(-FLOW_RECORD_MAX)))
+      .catch(() => {});
+  });
 
   async function afterOpen() {
     open = true;
@@ -122,6 +152,10 @@ export async function liveWallet(o: {
   function view(): StyxWalletView & LiveExtras {
     const v: StyxWalletView & LiveExtras = {
       scheduleStore,
+      async flowRecord() {
+        await recordChain;
+        return readRecord();
+      },
       balance(): BalanceView {
         if (!open) throw new Error("locked");
         return core.balance() as BalanceView;
@@ -134,14 +168,14 @@ export async function liveWallet(o: {
       planPayment(x) {
         return core.planPayment(x as Parameters<StyxWallet["planPayment"]>[0]) as unknown as PaymentPlan;
       },
-      async prepare(plan) {
+      async prepare(plan, opt) {
         if (plan.route.migration) {
           // a move into v2 happens on the click (send), never on the paste
           const pp: PreparedPayment = { plan, proofStartedAt: 0, cancel() {} };
           moving.add(pp);
           return pp;
         }
-        return (await core.prepare(plan as unknown as Parameters<StyxWallet["prepare"]>[0])) as unknown as PreparedPayment;
+        return (await core.prepare(plan as unknown as Parameters<StyxWallet["prepare"]>[0], opt)) as unknown as PreparedPayment;
       },
       async send(pp, opt) {
         if (!moving.has(pp)) return (await core.send(pp as unknown as Parameters<StyxWallet["send"]>[0], opt)) as SendResult;
@@ -174,7 +208,8 @@ export async function liveWallet(o: {
       },
       route: () => ({ oblivious: core.route().oblivious, notice: core.route().notice }),
       address: () => (open ? address ?? "" : ""),
-      claim: (link: string, signer: ClaimSignerView) => core.claim(link, signer) as Promise<SendResult>,
+      claim: (link: string, signer: ClaimSignerView, opt?: { confirmSelfLink?: boolean }) => core.claim(link, signer, opt) as Promise<SendResult>,
+      exitDiluted: (x) => core.exitDiluted(x) as Promise<{ pieces: bigint[]; kept: bigint; results: SendResult[] }>,
       claimRefunds(): ClaimRefundView[] {
         if (!open) return [];
         return core.claimRefunds().map((c) => ({ id: c.id, lamports: c.lamports, tExp: c.tExp, wallet: c.wallet, claimed: c.claimed || c.refunded }));

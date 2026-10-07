@@ -31,6 +31,8 @@ export default function ClaimBlock(props: {
   const [error, setError] = useState<string | null>(null);
   const [done, setDone] = useState<bigint | null>(null);
   const [setupOpen, setSetupOpen] = useState(false);
+  // WP10d point 54: the core refused a link bound to one of the user's deposit wallets or their funders until confirmed
+  const [selfLink, setSelfLink] = useState(false);
 
   const link = text.trim() ? readClaimLink(text) : null;
   const short = (w: string) => `${w.slice(0, 4)}…${w.slice(-4)}`;
@@ -39,16 +41,19 @@ export default function ClaimBlock(props: {
   const needsSetup = !!setup && safeState(setup) !== "ready";
   const canClaim = !!wallet?.claim && !!props.signer && !!link && !wrongWallet && !expired && !busy;
 
-  async function claim() {
+  async function claim(confirmSelfLink = false) {
     if (!wallet?.claim || !props.signer || !link || !canClaim) return;
     if (needsSetup) return setSetupOpen(true);
     setBusy(true);
     setError(null);
+    setSelfLink(false);
     try {
-      await wallet.claim(link.text, props.signer);
+      if (confirmSelfLink) await wallet.claim(link.text, props.signer, { confirmSelfLink: true });
+      else await wallet.claim(link.text, props.signer);
       setDone(link.amount);
     } catch (e) {
-      setError(t("v2.claim.failed").replace("{reason}", t(errorKey(e, "claimGeneric"))));
+      if (typeof e === "object" && e !== null && (e as { code?: unknown }).code === "self-link") setSelfLink(true);
+      else setError(t("v2.claim.failed").replace("{reason}", t(errorKey(e, "claimGeneric"))));
     } finally {
       setBusy(false);
     }
@@ -111,6 +116,20 @@ export default function ClaimBlock(props: {
         {busy && <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />}
         {busy ? t("v2.claim.claiming") : t("v2.claim.button")}
       </button>
+      {selfLink && link && (
+        <div role="alertdialog" aria-labelledby="v2-claim-self-title" className={WARN} data-testid="v2-claim-self-link">
+          <p id="v2-claim-self-title" className="font-medium">{t("v2.links.selfTitle")}</p>
+          <p>{t("v2.links.selfClaim").replace("{address}", link.wallet)}</p>
+          <div className="mt-2 flex gap-2">
+            <button type="button" className="btn-secondary" onClick={() => setSelfLink(false)}>
+              {t("v2.links.selfCancel")}
+            </button>
+            <button type="button" className="btn-secondary" onClick={() => void claim(true)}>
+              {t("v2.links.selfConfirm")}
+            </button>
+          </div>
+        </div>
+      )}
       {error && <p className="text-sm text-p01-red">{error}</p>}
       {setupOpen && setup && <SetupDialog setup={setup} onClose={() => setSetupOpen(false)} />}
     </div>

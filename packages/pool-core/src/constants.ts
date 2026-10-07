@@ -85,6 +85,8 @@ export interface PoolParams {
   g: bigint;
   /** treasury fee on a deposit, basis points (config; founder points 30 and 34: 100 at launch); absent = 0 */
   depositFeeBps?: bigint;
+  /** the D-V13 claims switch (P_CLAIMS = 1); absent = off. On: every VJS names a PK (WP10d point 60 (b)) */
+  claimsOn?: boolean;
 }
 
 /** The treasury fee of a deposit of `door` lamports, rounded up as the program does (value_pool::deposit_fee). */
