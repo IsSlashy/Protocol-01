@@ -185,6 +185,29 @@ export interface SyncView {
   error: "network" | "check" | null;
 }
 
+/**
+ * The plug-and-play private balance (founder 2026-10-07 point 78, pool-core easy.ts): made on the first connect with
+ * no step, opened by the wallet's signature, restored from the 24 words alone. The screens only show its state.
+ */
+export interface PrivateBalanceView {
+  /** the 24 words are written down; urgent: the balance holds funds while they are not */
+  backup(): { wordsNoted: boolean; urgent: boolean };
+  /** asks the connected wallet for one signature (it sends nothing) before the words are shown */
+  confirm(): Promise<boolean>;
+  words(): Promise<string[]>;
+  markWordsNoted(): Promise<void>;
+  /** a restore here replaces nothing of value */
+  canRestore(): boolean;
+  /** rejects with a `code`: invalid-words, not-empty or mismatch (nothing changed), else it failed */
+  restore(words: string[]): Promise<void>;
+  /** this browser keeps a private balance this wallet's signature cannot open: only a restore opens it */
+  cannotOpen: boolean;
+  /** the private balance waits for its signature (refused or not given yet): asks the wallet again */
+  signToOpen?: () => Promise<void>;
+  /** the wallet is asking for that signature right now */
+  signing?: boolean;
+}
+
 export interface ClaimRefundView {
   id: string;
   lamports: bigint;
