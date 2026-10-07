@@ -6,9 +6,10 @@
 //! Soundness: every satisfying assignment of the value, flag and bit columns
 //! meets the properties: integer balance; every output 0 or in
 //! [V_min, C_note]; 0 <= delta < V_min; idx < B_exit, and idx < B_dep for a
-//! deposit note; the time of both branches (rb 0: t_exp > t_hi; rb 1:
-//! t_lo >= t_exp); the authority of the claim, take-back, refund and draw
-//! branches. The bits of a range check are boolean, so a check holds exactly
+//! deposit note; the time of the three branches (rb 0: t_exp > t_hi; rb 1:
+//! t_lo >= t_exp; rb 2, an envelope only: t_lo >= t_exp + G, decision 92, with
+//! G = 2 slots at this width); the authority of the claim, take-back, refund
+//! and draw branches (the draw: o_ref and pk_4 equal PK). The bits of a range check are boolean, so a check holds exactly
 //! when its quantity is below 2^W, and its bits are then that quantity's
 //! digits: enumerating the quantity over [0, 2^W) is enumerating every
 //! boolean assignment of its bits. Each property is checked over every
@@ -17,7 +18,7 @@
 //!
 //! Flips: each constraint removed in turn (a booleanity: its leaf then ranges
 //! over the field, searched over a wider set that includes wrapping values).
-//! Every one admits a counterexample to a property except the 24 listed in
+//! Every one admits a counterexample to a property except the 22 listed in
 //! `EXPECTED_WITHOUT_COUNTEREXAMPLE`, which the other constraints imply (the
 //! output value checks, implied by the cap and the minimum) or which no
 //! property reads (flag hygiene); the SMT variants at W = 4 give the same list.
@@ -32,6 +33,8 @@ const W: usize = 4;
 const DIG: usize = W / 2;
 const DEPTH: usize = 3;
 const T_BITS: u32 = 6;
+/// G at this width (`instance::grace_for`).
+const G: u64 = 2;
 
 fn f(v: u64) -> Felt {
     Felt::from_u64_reduced(v)
@@ -65,6 +68,7 @@ fn zero_vars() -> Vars<Felt> {
         t_lo: z,
         t_hi: z,
         pk_pub: [z; 5],
+        grace: f(G),
     }
 }
 
@@ -375,7 +379,7 @@ fn p5(i: usize, removed: Option<Tag>) -> Search {
     let checks = [Check::Time(iu)];
     let tags = tags_of(|t| check_tags(&checks)(t) || matches!(t, Tag::Okind(k) | Tag::Rb(k) if k == iu));
     let ok_dom = if removed == Some(Tag::Okind(iu)) { wide_flag() } else { range(3) };
-    let rb_dom = if removed == Some(Tag::Rb(iu)) { wide_flag() } else { range(2) };
+    let rb_dom = if removed == Some(Tag::Rb(iu)) { wide_flag() } else { range(3) };
     let t_dom = if removed.and_then(tag_check).is_some_and(|c| checks.contains(&c)) {
         let mut v = range(1 << T_BITS);
         v.extend((1..=8).map(|k| f(MODULUS - k)));
@@ -402,7 +406,8 @@ fn p5(i: usize, removed: Option<Tag>) -> Search {
                         s.satisfying += 1;
                         let tv = t.as_u64();
                         let active = !ok.is_zero();
-                        if (active && rb.is_zero() && tv <= t_hi) || (active && rb == Felt::ONE && t_lo < tv) {
+                        let r = rb.as_u64();
+                        if (active && r == 0 && tv <= t_hi) || (active && r == 1 && t_lo < tv) || (active && r == 2 && t_lo < tv + G) || (r == 2 && ok.as_u64() != 2) {
                             s.violation = true;
                             return s;
                         }
@@ -421,7 +426,7 @@ fn p6(i: usize, removed: Option<Tag>) -> Search {
         matches!(t, Tag::ClaimOrTakeBack(k, 0) | Tag::Claim4(k) | Tag::RefundOrDraw(k, 0) | Tag::Okind(k) | Tag::Rb(k) if k == iu)
     });
     let ok_dom = if removed == Some(Tag::Okind(iu)) { wide_flag() } else { range(3) };
-    let rb_dom = if removed == Some(Tag::Rb(iu)) { wide_flag() } else { range(2) };
+    let rb_dom = if removed == Some(Tag::Rb(iu)) { wide_flag() } else { range(3) };
     let fd = range(3);
     let mut x = zero_vars();
     let mut buf = Vec::new();
@@ -447,9 +452,11 @@ fn p6(i: usize, removed: Option<Tag>) -> Search {
                                     }
                                     s.satisfying += 1;
                                     let (o, r) = (ok.as_u64(), rb.as_u64());
-                                    let bad = (o == 2 && r == 0 && pk != t1)
-                                        || (o != 0 && r == 1 && oref != t1)
-                                        || (o == 1 && r == 0 && (pk != pkp || pk4 != pkp4));
+                                    let bad = (o == 2 && r != 1 && pk != t1)
+                                        || (o == 1 && r == 1 && oref != t1)
+                                        || (o == 2 && r == 1 && (oref != pkp || pk4 != pkp4))
+                                        || (o == 1 && r == 0 && (pk != pkp || pk4 != pkp4))
+                                        || (r == 2 && o != 2);
                                     if bad {
                                         s.violation = true;
                                         return s;
@@ -466,11 +473,12 @@ fn p6(i: usize, removed: Option<Tag>) -> Search {
 }
 
 /// The constraints the other constraints imply, or that no property reads:
-/// the same 24 as the SMT variants at W = 4 (`logs/v2c-wp5`).
-const EXPECTED_WITHOUT_COUNTEREXAMPLE: usize = 24;
+/// 22 (24 before decision 92: rb's own constraint now bounds rb to the branch
+/// pairs the selectors are exact on, so removing it admits a counterexample).
+const EXPECTED_WITHOUT_COUNTEREXAMPLE: usize = 22;
 
 fn expected_without_counterexample(t: Tag) -> bool {
-    matches!(t, Tag::Rb(_) | Tag::RbWithOkind(_) | Tag::KindWithOkind(_) | Tag::Zero(_) | Tag::OkindOut(_))
+    matches!(t, Tag::RbWithOkind(_) | Tag::KindWithOkind(_) | Tag::Zero(_) | Tag::OkindOut(_))
         || tag_check(t).is_some_and(|c| matches!(c, Check::Out(_)))
 }
 
@@ -637,7 +645,7 @@ fn flip_branches(i: usize, removed: Tag) -> bool {
     let t_wide = matches!(tag_check(removed), Some(Check::Time(k)) if k == iu);
     let doms = vec![
         if removed == Tag::Okind(iu) { wide_flag() } else { range(3) },
-        if removed == Tag::Rb(iu) { wide_flag() } else { range(2) },
+        if removed == Tag::Rb(iu) { wide_flag() } else { range(3) },
         with(fs(&[0, 1, 5, 6, 7, 63]), t_wide, fs(&[MODULUS - 1])),
         fs(&[0, 5, 6, 7, 63]),
         fs(&[0, 5, 6, 7, 63]),
@@ -674,9 +682,10 @@ fn flip_branches(i: usize, removed: Tag) -> bool {
             return false;
         }
         let (o, r, t, tl, th) = (a[0].as_u64(), a[1].as_u64(), a[2].as_u64(), a[3].as_u64(), a[4].as_u64());
-        let p5 = !(o != 0 && r == 0 && t <= th) && !(o != 0 && r == 1 && tl < t);
-        let p6 = !(o == 2 && r == 0 && a[5] != a[6])
-            && !(o != 0 && r == 1 && a[8] != a[6])
+        let p5 = !(o != 0 && r == 0 && t <= th) && !(o != 0 && r == 1 && tl < t) && !(o != 0 && r == 2 && tl < t + G) && !(r == 2 && o != 2);
+        let p6 = !(o == 2 && r != 1 && a[5] != a[6])
+            && !(o == 1 && r == 1 && a[8] != a[6])
+            && !(o == 2 && r == 1 && (a[8] != a[7] || a[9] != a[10]))
             && !(o == 1 && r == 0 && (a[5] != a[7] || a[9] != a[10]));
         !(p5 && p6)
     })

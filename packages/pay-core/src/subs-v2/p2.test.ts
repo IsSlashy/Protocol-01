@@ -13,7 +13,7 @@ describe('Poseidon2 TS twin against p01-vjs native.rs KATs', () => {
       expect(nk).toEqual(d4(c.nk));
       const owner = ownerDigest(nk, b(c.d), arr(c.beta));
       expect(owner).toEqual(d4(c.owner));
-      const env = envOwner(owner, d4(c.o_m), b(c.t_due));
+      const env = envOwner(owner, arr(c.pk_m), b(c.t_due));
       expect(env).toEqual(d4(c.env_owner));
       const x = noteX(env, arr(c.psi), arr(c.r));
       expect(x).toEqual(d4(c.x));

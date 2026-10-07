@@ -148,6 +148,14 @@ pub struct Vars<F> {
     pub t_lo: F,
     pub t_hi: F,
     pub pk_pub: [F; 5],
+    /// G of the grace take-back (decision 92): [`grace_for`] of the width.
+    pub grace: F,
+}
+
+/// G at a range width: the AIR's [`tpl::GRACE_SLOTS`] at W = 40; 2 slots at the small widths of the exhaustive
+/// enumeration and the small SMT problems, so that every time branch is reachable there.
+pub fn grace_for(w_bits: usize) -> u64 {
+    if w_bits as u32 == tpl::W_AIR { tpl::GRACE_SLOTS } else { 2 }
 }
 
 impl<F: Fe> Vars<F> {
@@ -169,6 +177,7 @@ impl<F: Fe> Vars<F> {
             t_hi: self.t_hi,
             c_note: self.c_note,
             v_min: self.v_min,
+            grace: self.grace,
         };
         let input = |q: &mut QInputs<F>, i: usize| {
             q.value = self.v[i];
@@ -225,7 +234,7 @@ pub fn instance_into<F: Fe>(x: &Vars<F>, w_bits: usize, depth: usize, out: &mut 
     for i in 0..2 {
         let iu = i as u8;
         out.push((Tag::Kind(iu), tpl::boolean(x.kind[i])));
-        out.push((Tag::Rb(iu), tpl::boolean(x.rb[i])));
+        out.push((Tag::Rb(iu), tpl::rb_domain(x.rb[i], x.okind[i])));
         out.push((Tag::Okind(iu), tpl::okind_domain(x.okind[i])));
         out.push((Tag::RbWithOkind(iu), tpl::rb_only_with_okind(x.rb[i], x.okind[i])));
         out.push((Tag::KindWithOkind(iu), tpl::kind_only_with_okind0(x.kind[i], x.okind[i])));
@@ -242,7 +251,7 @@ pub fn instance_into<F: Fe>(x: &Vars<F>, w_bits: usize, depth: usize, out: &mut 
         }
         out.push((Tag::Claim4(iu), tpl::claim_only(x.okind[i], x.rb[i], x.pk[i][4], x.pk_pub[4])));
         for k in 0..4 {
-            out.push((Tag::RefundOrDraw(iu, k as u8), tpl::refund_or_draw(x.okind[i], x.rb[i], x.o_ref[i][k], x.t1[i][k])));
+            out.push((Tag::RefundOrDraw(iu, k as u8), tpl::refund_or_draw(x.okind[i], x.rb[i], x.o_ref[i][k], x.t1[i][k], x.pk_pub[k])));
         }
     }
     for j in 0..2 {
@@ -311,5 +320,6 @@ pub fn symbolic(w_bits: usize, depth: usize) -> Vars<crate::sym::Sym> {
         t_lo: l("t_lo"),
         t_hi: l("t_hi"),
         pk_pub: core::array::from_fn(|k| l(&format!("PK.{k}"))),
+        grace: Sym::cst(grace_for(w_bits)),
     }
 }

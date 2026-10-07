@@ -21,7 +21,7 @@ import { buildStaticRecord, type StaticAddress } from './staticAddr';
 import { randomFelts, type Csprng } from './rng';
 import type { Vault } from './vault';
 import {
-  EXIT_GRID, MAX_ATTEMPTS_PER_REQUEST, MAX_ATTEMPT_INDEX, PUBLIC_FELTS, TREE_DEPTH, V_OUT_LIMIT, WITNESS_BYTES,
+  ENVELOPE_GRACE_SLOTS, EXIT_GRID, MAX_ATTEMPTS_PER_REQUEST, MAX_ATTEMPT_INDEX, PUBLIC_FELTS, TREE_DEPTH, V_OUT_LIMIT, WITNESS_BYTES,
   type PoolParams,
 } from './constants';
 
@@ -313,12 +313,14 @@ export async function buildAttempt(ctx: BuilderContext, plan: VjsPlan, rc: RootC
     if (n.idx === undefined) throw new PlanError('unflushed', 'note not in a tree yet');
     if (n.okind === 2) {
       if (!n.env) throw new PlanError('envelope', 'an envelope input needs its terms');
-      const t1 = toHex(h.owner(ctx.nk, n.d, n.beta));
-      const rb = t1 === toHex(n.env.oM) ? 1n : t1 === toHex(n.env.oS) ? 0n : -1n;
-      if (rb < 0n) throw new PlanError('envelope', 'this wallet is neither the subscriber nor the service of this envelope');
+      // decision 92: the subscriber (its own o_S) takes back before t_due (rb 0) or from t_due + G (rb 2); anyone else
+      // draws (rb 1) with PK = the merchant's key, needing no Styx key of the envelope
+      const own = toHex(h.owner(ctx.nk, n.d, n.beta)) === toHex(n.env.oS);
+      const rb = !own ? 1n : rc.tLo >= n.env.tDue + ENVELOPE_GRACE_SLOTS ? 2n : 0n;
+      const limbs = pkLimbs(n.env.pkM);
       return {
         v: n.v, kind: BigInt(n.kind), okind: 2n, rb, d: n.d, beta: n.beta,
-        pk: concat(n.env.oS, new Uint8Array(8)), oRef: n.env.oM, tExp: n.env.tDue, rho: n.rho, psi: n.psi, r: n.r, s: n.s,
+        pk: concat(n.env.oS, limbs.subarray(32, 40)), oRef: limbs.subarray(0, 32), tExp: n.env.tDue, rho: n.rho, psi: n.psi, r: n.r, s: n.s,
         idx: n.idx, siblings: rc.siblings(n.idx),
       };
     }
@@ -418,7 +420,11 @@ export async function buildAttempt(ctx: BuilderContext, plan: VjsPlan, rc: RootC
     root: rc.root, nf1: ZERO32, nf2: ZERO32, cm1: ZERO32, cm2: ZERO32,
     a: p.a, vOut: plan.vOut, fee: p.F, cNote: p.C_note, bDep: rc.bDep, bExit: rc.bExit, tLo: rc.tLo, tHi: rc.tHi,
     // PK: pk_B when an input is claimed (rb 0), else the one-time pad key when claims are on (WP10d), else zero (SD 5.1 inputs 28 to 32)
-    pk: ins.find((x) => x.okind === 1n && x.rb === 0n)?.pk ?? (ctx.padPk ? pkLimbs(ctx.padPk) : new Uint8Array(40)), ext: ZERO32, vMin: p.V_min, g: rc.g, era: rc.era,
+    // decision 92: a draw names the merchant's key (its o_ref and pk_4 limbs)
+    pk: ins.find((x) => x.okind === 1n && x.rb === 0n)?.pk
+      ?? (() => { const d = ins.find((x) => x.okind === 2n && x.rb === 1n); return d ? concat(d.oRef, d.pk.subarray(32, 40)) : undefined; })()
+      ?? (ctx.padPk ? pkLimbs(ctx.padPk) : new Uint8Array(40)),
+    ext: ZERO32, vMin: p.V_min, g: rc.g, era: rc.era,
   };
   const derived = decodeStatement(ctx.w.vjs_derive_public(witness, encodeStatement(base)));
   if (toHex(derived.nf1) !== toHex(nf1)) throw new Error('nf_1 mismatch between the wallet and the circuit');

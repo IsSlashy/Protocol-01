@@ -9,7 +9,7 @@ import { randomBytes } from './codec';
 const P = 1_000_000_000n;
 const F = 650_000n;
 const opening = (m: number): EnvelopeOpening => ({
-  run: 0, m, P, tDue: 6_480_000 * (m + 1), oS: randomFelts(4) as unknown as D4, oM: randomFelts(4) as unknown as D4,
+  run: 0, m, P, tDue: 6_480_000 * (m + 1), oS: randomFelts(4) as unknown as D4, pkM: randomFelts(5),
   psi: randomFelts(8), r: randomFelts(8), rho: randomFelts(4) as unknown as D4, a: 0n,
 });
 const input = (o: EnvelopeOpening, branch: 'takeback' | 'draw', tree = 0): EnvelopeInput => ({
@@ -30,13 +30,13 @@ describe('an opening must open the landed commitment', () => {
       { ...msg, m: msg.m + 1, tDue: msg.tDue + 6_480_000 },
       { ...msg, cm: other.cm },
     ];
-    for (const t of tampered) expect(openingFromMessage(t, P, o.oM, 0n)).toBeNull();
-    // the merchant's own o_M, price and asset are part of the commitment too
-    expect(openingFromMessage(msg, P + 1n, o.oM, 0n)).toBeNull();
-    expect(openingFromMessage(msg, P, opening(0).oM, 0n)).toBeNull();
+    for (const t of tampered) expect(openingFromMessage(t, P, o.pkM, 0n)).toBeNull();
+    // the merchant's own pk_M, price and asset are part of the commitment too
+    expect(openingFromMessage(msg, P + 1n, o.pkM, 0n)).toBeNull();
+    expect(openingFromMessage(msg, P, opening(0).pkM, 0n)).toBeNull();
   });
   it('control: the genuine message opens its commitment', () => {
-    expect(openingFromMessage(msg, P, o.oM, 0n)).not.toBeNull();
+    expect(openingFromMessage(msg, P, o.pkM, 0n)).not.toBeNull();
   });
 });
 

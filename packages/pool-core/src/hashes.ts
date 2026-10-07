@@ -17,7 +17,7 @@ export interface V2Wasm {
   p2_nk(sk: Uint8Array): Uint8Array;
   p2_owner(nk: Uint8Array, d: bigint, beta: Uint8Array): Uint8Array;
   p2_claim_owner(pk: Uint8Array, o_ref: Uint8Array, t_exp: bigint): Uint8Array;
-  p2_env_owner(o_s: Uint8Array, o_m: Uint8Array, t_due: bigint): Uint8Array;
+  p2_env_owner(o_s: Uint8Array, pk_m: Uint8Array, t_due: bigint): Uint8Array;
   p2_note_x(o: Uint8Array, psi: Uint8Array, r: Uint8Array): Uint8Array;
   p2_leaf(v: bigint, a: bigint, tag: bigint, rho: Uint8Array, x: Uint8Array, s: Uint8Array): Uint8Array;
   p2_nf_styx(nk: Uint8Array, beta: Uint8Array, rho: Uint8Array, psi: Uint8Array, idx: bigint, g: bigint, era: bigint): Uint8Array;
@@ -45,8 +45,9 @@ export class NoteHashes {
     return this.w.p2_claim_owner(pk, oRef, tExp);
   }
   /** S_265 owner of a monthly envelope (okind 2) */
-  envOwner(oS: Uint8Array, oM: Uint8Array, tDue: bigint): Uint8Array {
-    return this.w.p2_env_owner(oS, oM, tDue);
+  /** S_265(o_S ‖ pk_M4 ‖ pk_M0..3 ‖ t_due); pkMLimbs: the merchant's key in its 5 statement limbs (vjs pkLimbs) */
+  envOwner(oS: Uint8Array, pkMLimbs: Uint8Array, tDue: bigint): Uint8Array {
+    return this.w.p2_env_owner(oS, pkMLimbs, tDue);
   }
   /** X = S_261(o || psi || r) */
   noteX(o: Uint8Array, psi: Uint8Array, r: Uint8Array): Uint8Array {

@@ -1119,13 +1119,16 @@ export function createStyxWallet(deps: StyxWalletDeps) {
      *  - create: one envelope (okind 2) of value `price` and owner `o` from own notes (`noteIds`, else the planner's
      *    pick); the envelope's opening is fixed across attempts (its rho is nf_1 of slot 1), the change or the dummy is
      *    redrawn at every attempt; one envelope per VJS.
-     *  - spend: one or two landed envelopes, each with this wallet's d and beta for o_S (take-back, rb 0, lands before
-     *    t_due) or o_M (draw, rb 1, from t_due); the output is this wallet's own note worth the sum less F.
+     *  - spend: one or two landed envelopes. The subscriber's wallet (its d and beta for o_S) takes them back before
+     *    t_due (rb 0) or from t_due + G (rb 2); any other wallet holding the openings draws them from t_due (rb 1,
+     *    decision 92): the statement names the merchant's key as PK and `sign` returns the merchant's Ed25519
+     *    signature over the statement digest, which fixes the outputs; `to` names the merchant's static address, which
+     *    receives the sum less F. A take-back's output is this wallet's own note worth the sum less F.
      * The circuit enforces the time windows and the sides; the builder refuses a witness outside the relation.
      */
     async sendEnvelopeVjs(spec:
       | { kind: 'create'; o: Uint8Array; psi: Uint8Array; r: Uint8Array; price: bigint; noteIds?: string[] }
-      | { kind: 'spend'; envelopes: OwnNote[] },
+      | { kind: 'spend'; envelopes: OwnNote[]; sign?: (digest: Uint8Array) => Promise<Uint8Array>; to?: PayTo },
     o: { waitLandingMs?: number } = {}): Promise<SendResult & { nf2: Uint8Array; idx: [number, number] | null; g: bigint; era: bigint }> {
       const v = need(vault, 'envelope');
       const p = need(params, 'params');
@@ -1142,22 +1145,32 @@ export function createStyxWallet(deps: StyxWalletDeps) {
         // exactly the envelopes named (the planner would keep only one of two): the sum less F to this wallet
         const sum = es.reduce((s, e) => s + e.v, 0n);
         if (sum - p.F < p.V_min) throw new PlanError('note-range', 'an envelope spend leaves at least V_min');
-        vp = { id, inputs: [{ ...es[0], state: 'ready' }, es[1] ? { ...es[1], state: 'ready' } : null], payee: { kind: 'merge' }, payeeNote: 0n, vOut: 0n, change: sum - p.F, delta: 0n, fee: p.F };
+        const inputs: VjsPlan['inputs'] = [{ ...es[0], state: 'ready' }, es[1] ? { ...es[1], state: 'ready' } : null];
+        const drawing = es.some((e) => toHex(h.owner(nk!, e.d, e.beta)) !== toHex(e.env!.oS));
+        if (drawing && (!spec.sign || spec.to?.kind !== 'static')) throw new PlanError('envelope', 'a draw names the static address of the merchant and needs the signature of its key');
+        vp = drawing
+          ? { id, inputs, payee: payeeOf(spec.to!, sum - p.F), payeeNote: sum - p.F, vOut: 0n, change: 0n, delta: 0n, fee: p.F }
+          : { id, inputs, payee: { kind: 'merge' }, payeeNote: 0n, vOut: 0n, change: sum - p.F, delta: 0n, fee: p.F };
       }
+      const draw = spec.kind === 'spend' && vp.payee.kind === 'static';
       const submitter = await deps.relayer.submitter();
       const ri = routeInfo();
       emit({ kind: 'routeNotice', oblivious: ri.oblivious, message: ri.notice });
       for (let attempt = 0; attempt <= MAX_AUTO_RETRIES; attempt++) {
         if (attempt > 0) { try { await sync(); } catch { /* the state already synced */ } }
         const ctx: BuilderContext = { w: deps.w, h, rng, vault: v, sk: keys!.sk, nk: nk!, self: keys!.self, mode, params: p, pool: deps.pool.config, deployment: deps.pool.deployment, submitter };
-        const pad = padKey();
+        // a draw's PK is the merchant's key (its signature below), never a pad key
+        const pad = draw ? undefined : padKey();
         if (pad) ctx.padPk = ed25519.getPublicKey(pad);
         const run = await startAttempt(ctx, vp, submitter, id);
         const proof = await run.proof;
         await writeHandoff(ctx, vp, run.at); // throws when no local medium takes it: nothing is handed over
         const nf1 = toHex(run.at.statement.nf1);
         const landed = new Promise<bigint>((ok) => landings.set(nf1, ok));
-        await deps.relayer.submit(encodeSubmission({ mode: 'immediate', kind: 'real', statement: run.pub, proof, records: run.at.records, recipient: run.at.recipient, claimSig: padSig(pad, proof, run.pub, submitter) }));
+        const claimSig = draw && spec.kind === 'spend'
+          ? await spec.sign!(deps.w.vjs_digest(proof, run.pub, deps.pool.deployment, submitter, PROFILE_V48))
+          : padSig(pad, proof, run.pub, submitter);
+        await deps.relayer.submit(encodeSubmission({ mode: 'immediate', kind: 'real', statement: run.pub, proof, records: run.at.records, recipient: run.at.recipient, claimSig }));
         emit({ kind: 'transactionSent', planId: id, attempt: attempt + 1 });
         const slot = await waitLanding(landed, jobIdHex(run.pub), id, run.at.statement.tHi, o);
         landings.delete(nf1);

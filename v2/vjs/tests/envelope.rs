@@ -20,6 +20,8 @@ fn f(v: u64) -> Felt {
 }
 
 const PRICE: u64 = 50_000_000;
+/// G of decision 92 (30 days of 400 ms slots), as the AIR holds it.
+const GRACE: u64 = 6_480_000;
 
 /// A draw of `env` (service key, rb 1) at the fixtures' epoch; the envelope
 /// note's secrets come from `note`, the outputs' from `tag`.
@@ -30,7 +32,7 @@ fn draw_note(env: &Envelope, note: &str, tag: &str, out: u64) -> Scenario {
         outputs: [output(&format!("{tag}-svc"), out, 0), output(&format!("{tag}-zero"), 0, 0)],
         delta: 0,
     };
-    Scenario { w, p: base_public() }.finish()
+    Scenario { w, p: env.draw_public() }.finish()
 }
 
 fn draw_of(env: &Envelope, tag: &str, out: u64) -> Scenario {
@@ -50,6 +52,13 @@ fn take_back_note(env: &Envelope, note: &str, tag: &str) -> Scenario {
 
 fn take_back_of(env: &Envelope, tag: &str) -> Scenario {
     take_back_note(env, tag, tag)
+}
+
+/// A take-back after the grace (subscriber key, rb 2): t_lo >= t_due + G.
+fn grace_take_back(env: &Envelope, tag: &str) -> Scenario {
+    let mut sc = take_back_note(env, tag, tag);
+    sc.w.inputs[0].rb = 2;
+    sc.finish()
 }
 
 fn time_refusal(x: &p01_vjs::trace::Failure) -> bool {
@@ -93,17 +102,69 @@ fn a_take_back_with_the_service_key_is_refused() {
 }
 
 #[test]
-fn a_draw_with_the_subscriber_key_is_refused() {
-    // T1 = o_S with rb 1: the subscriber tries the service's branch.
-    let env = envelope("sub-draw", T_LO - 100);
-    let mut sc = draw_of(&env, "sub-draw", PRICE - FEE);
-    sc.w.sk = env.sk_s;
-    sc.w.inputs[0].d = env.d_s;
-    sc.w.inputs[0].beta = env.beta_s;
+fn a_draw_needs_no_styx_key_only_the_merchant_key_as_pk() {
+    // Decision 92: whoever holds the opening builds the draw (our relayer, with any key of its own); the statement
+    // names the merchant's key as PK and the program checks its signature over the statement.
+    let env = envelope("pk-draw", T_LO - 100);
+    let mut sc = draw_of(&env, "pk-draw", PRICE - FEE);
+    let (relayer_sk, _) = key("relayer-of-pk-draw");
+    sc.w.sk = relayer_sk;
     let sc = sc.finish();
-    refused(&honest(&sc), "draw by the subscriber", |x| {
-        is_form(x, |y| matches!(y, Form::LoadRefundOrDraw(_) | Form::LoadRefundOrDraw3))
-    });
+    accepted(&honest(&sc), "a draw proved by a third key, PK = the merchant's key");
+}
+
+#[test]
+fn a_draw_whose_pk_is_not_the_envelopes_merchant_key_is_refused() {
+    let env = envelope("other-pk", T_LO - 100);
+    for k in [0usize, 3, 4] {
+        let mut sc = draw_of(&env, "other-pk", PRICE - FEE);
+        sc.p.pk[k] = sc.p.pk[k] + one();
+        let sc = sc.finish();
+        refused(&honest(&sc), "PK differs from the merchant key fixed in the envelope", |x| {
+            is_form(x, |y| matches!(y, Form::LoadRefundOrDraw(_) | Form::LoadRefundOrDraw3 | Form::LoadClaim4))
+        });
+    }
+    // the subscriber's own key cannot stand for the merchant's
+    let mut sc = draw_of(&env, "other-pk", PRICE - FEE);
+    sc.p.pk = [env.o_s[0], env.o_s[1], env.o_s[2], env.o_s[3], f(0)];
+    let sc = sc.finish();
+    refused(&honest(&sc), "PK = the subscriber's digest", |x| is_form(x, |y| matches!(y, Form::LoadRefundOrDraw(_) | Form::LoadRefundOrDraw3 | Form::LoadClaim4)));
+}
+
+#[test]
+fn a_grace_take_back_lands_from_t_due_plus_g_and_not_one_slot_earlier() {
+    let g = GRACE;
+    let due = envelope("grace", T_LO - g);
+    accepted(&honest(&grace_take_back(&due, "grace")), "t_lo = t_due + G");
+    let early = envelope("grace-early", T_LO - g + 1);
+    refused(&honest(&grace_take_back(&early, "grace-early")), "t_lo = t_due + G - 1", time_refusal);
+}
+
+#[test]
+fn a_grace_take_back_by_another_key_is_refused() {
+    let env = envelope("grace-key", T_LO - GRACE);
+    let mut sc = grace_take_back(&env, "grace-key");
+    sc.w.sk = env.sk_d;
+    sc.w.inputs[0].d = env.d_m;
+    sc.w.inputs[0].beta = env.beta_m;
+    let sc = sc.finish();
+    refused(&honest(&sc), "grace take-back by the drawer's key", |x| is_form(x, |y| matches!(y, Form::LoadClaimOrTakeBack(_))));
+}
+
+#[test]
+fn rb_2_is_refused_outside_an_envelope() {
+    let mut sc = payment();
+    sc.w.inputs[0].rb = 2;
+    let sc = sc.finish();
+    refused(&honest(&sc), "rb 2, okind 0", |x| is_form(x, |y| matches!(y, Form::RbBool | Form::RbWithOkind)));
+    let mut sc = claim();
+    sc.w.inputs[0].rb = 2;
+    let sc = sc.finish();
+    refused(&honest(&sc), "rb 2, okind 1", |x| is_form(x, |y| y == Form::RbBool));
+    let mut sc = envelope_draw();
+    sc.w.inputs[0].rb = 3;
+    let sc = sc.finish();
+    refused(&honest(&sc), "rb 3, okind 2", |x| is_form(x, |y| y == Form::RbBool));
 }
 
 #[test]
@@ -205,7 +266,7 @@ fn two_envelopes_of_one_key_by_one_branch_in_one_vjs_are_accepted() {
         delta: 0,
     };
     accepted(&honest(&Scenario { w, p: base_public() }.finish()), "two take-backs");
-    // Both by the draw branch (the service's key).
+    // Both by the draw branch (one merchant key as PK).
     let d1 = envelope("dpair", T_LO - 10);
     let mut d2 = envelope("dpair", T_LO - 20);
     d2.t_due = f(T_LO - 20);
@@ -215,7 +276,18 @@ fn two_envelopes_of_one_key_by_one_branch_in_one_vjs_are_accepted() {
         outputs: [output("dpair-svc", 2 * PRICE - FEE, 0), output("dpair-zero", 0, 0)],
         delta: 0,
     };
-    accepted(&honest(&Scenario { w, p: base_public() }.finish()), "a paired draw");
+    accepted(&honest(&Scenario { w, p: d1.draw_public() }.finish()), "a paired draw");
+    // Two merchants' envelopes cannot share one draw: one PK.
+    let other = envelope("dpair-other", T_LO - 20);
+    let w = Witness {
+        sk: d1.sk_d,
+        inputs: [d1.input("dpair-1", PRICE, 32, 1), other.input("dpair-3", PRICE, 34, 1)],
+        outputs: [output("dpair-svc", 2 * PRICE - FEE, 0), output("dpair-zero", 0, 0)],
+        delta: 0,
+    };
+    refused(&honest(&Scenario { w, p: d1.draw_public() }.finish()), "two merchants in one draw", |x| {
+        is_form(x, |y| matches!(y, Form::LoadRefundOrDraw(_) | Form::LoadRefundOrDraw3 | Form::LoadClaim4))
+    });
 }
 
 #[test]
@@ -250,4 +322,13 @@ fn a_double_draw_and_a_draw_after_a_take_back_publish_one_nullifier() {
     let tb = tb.finish();
     accepted(&honest(&tb), "take-back before the due slot");
     assert_eq!(tb.p.nf[0], a.p.nf[0], "a draw after the take-back reuses its nullifier");
+    // Decision 92: the grace take-back of the same envelope also spends that nullifier, so a period the merchant
+    // drew can never be taken back, and a period taken back after the grace can no longer be drawn.
+    let mut gr = take_back_note(&env, "double-note", "double-grace");
+    gr.w.inputs[0].rb = 2;
+    gr.p.t_lo = T_LO + GRACE;
+    gr.p.t_hi = gr.p.t_lo + 2 * EPOCH;
+    let gr = gr.finish();
+    accepted(&honest(&gr), "grace take-back");
+    assert_eq!(gr.p.nf[0], a.p.nf[0], "the grace take-back and the draw publish one nullifier");
 }

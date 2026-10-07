@@ -76,9 +76,10 @@ pub fn claim_owner(pk: &[Felt; 5], o_ref: &D4, t_exp: Felt) -> D4 {
     let m: [Felt; len::T2 as usize] = cat(&[pk, o_ref, &[t_exp]]);
     sponge(dom::CLAIMOWNER, &m)
 }
-/// T2 of a monthly envelope: S_265(o_S ‖ 0 ‖ o_M ‖ t_due).
-pub fn env_owner(o_s: &D4, o_m: &D4, t_due: Felt) -> D4 {
-    let m: [Felt; len::T2 as usize] = cat(&[o_s, &[Felt::ZERO], o_m, &[t_due]]);
+/// T2 of a monthly envelope: S_265(o_S ‖ pk_M4 ‖ pk_M0..3 ‖ t_due), pk_M the merchant's Ed25519 key in 5 limbs
+/// (decision 92: the draw names it as PK; the envelope's earlier o_M slot holds it).
+pub fn env_owner(o_s: &D4, pk_m: &[Felt; 5], t_due: Felt) -> D4 {
+    let m: [Felt; len::T2 as usize] = cat(&[o_s, &[pk_m[4]], &pk_m[..4], &[t_due]]);
     sponge(dom::ENVOWNER, &m)
 }
 /// X = S_261(o ‖ psi ‖ r).
@@ -111,13 +112,14 @@ pub struct Input {
     pub kind: u64,
     /// 0: Styx key, 1: address-bound claim note, 2: monthly envelope.
     pub okind: u64,
-    /// okind 1: 0 claim, 1 refund. okind 2: 0 take-back, 1 draw.
+    /// okind 1: 0 claim, 1 refund. okind 2: 0 take-back before t_due, 1 draw (PK = the merchant's key), 2 take-back
+    /// from t_due + G (decision 92).
     pub rb: u64,
     /// What T1 absorbs: d_i and beta_i (okind 0), d_ref_i and beta_ref_i
     /// (okind 1), the prover's own d and beta (okind 2).
     pub d: Felt,
     pub beta: [Felt; 12],
-    /// What T2 absorbs: (pk, o_ref, t_exp) for okind 1; ((o_S, 0), o_M, t_due) for okind 2.
+    /// What T2 absorbs: (pk, o_ref, t_exp) for okind 1; ((o_S, pk_M4), pk_M0..3, t_due) for okind 2.
     pub pk: [Felt; 5],
     pub o_ref: D4,
     pub t_exp: Felt,
@@ -341,7 +343,7 @@ pub fn check(w: &Witness, p: &Public) -> Result<(), Violation> {
     let one = Felt::ONE;
     for (i, inp) in w.inputs.iter().enumerate() {
         let (kind, okind, rb) = (f(inp.kind), f(inp.okind), f(inp.rb));
-        let flags_ok = inp.kind <= 1 && inp.rb <= 1 && inp.okind <= 2 && !(inp.okind == 0 && inp.rb == 1)
+        let flags_ok = inp.kind <= 1 && (inp.rb <= 1 || (inp.rb == 2 && inp.okind == 2)) && inp.okind <= 2 && !(inp.okind == 0 && inp.rb != 0)
             && !(inp.kind == 1 && inp.okind != 0);
         if !flags_ok {
             return Err(Violation::Flags(i));
@@ -351,12 +353,16 @@ pub fn check(w: &Witness, p: &Public) -> Result<(), Violation> {
         match (inp.okind, inp.rb) {
             (1, 0) if inp.pk != p.pk => return Err(Violation::Claim(i)),
             (1, 1) if inp.o_ref != t1 => return Err(Violation::Refund(i)),
-            (2, 0) if inp.pk[..4] != t1[..] => return Err(Violation::TakeBack(i)),
-            (2, 1) if inp.o_ref != t1 => return Err(Violation::Draw(i)),
+            (2, 0) | (2, 2) if inp.pk[..4] != t1[..] => return Err(Violation::TakeBack(i)),
+            (2, 1) if inp.o_ref[..] != p.pk[..4] || inp.pk[4] != p.pk[4] => return Err(Violation::Draw(i)),
             _ => {}
         }
         if inp.okind != 0 {
-            let q = if inp.rb == 0 { inp.t_exp - f(p.t_hi) - one } else { f(p.t_lo) - inp.t_exp };
+            let q = match inp.rb {
+                0 => inp.t_exp - f(p.t_hi) - one,
+                1 => f(p.t_lo) - inp.t_exp,
+                _ => f(p.t_lo) - inp.t_exp - f(crate::template::GRACE_SLOTS),
+            };
             if !in_range(q) {
                 return Err(Violation::Time(i));
             }

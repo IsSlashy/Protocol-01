@@ -186,13 +186,13 @@ pub enum Form {
     LoadTag,
     /// nxt load 2 = 2 okind' (an output's tag: kind 0).
     LoadTagOut,
-    /// T2a, positions 0..4: claim pk = PK, take-back pk = T1 (cur state).
+    /// T2a, positions 0..4: claim pk = PK, take-back (rb 0 or 2) pk = T1 (cur state).
     LoadClaimOrTakeBack(u8),
-    /// T2a, position 4: claim pk_4 = PK_4.
+    /// T2a, position 4: claim and draw pk_4 = PK_4.
     LoadClaim4,
-    /// T2a, positions 5..8: refund or draw o_ref_(0..3) = T1 (cur state).
+    /// T2a, positions 5..8: refund o_ref_(0..3) = T1 (cur state), draw o_ref_(0..3) = PK_(0..3).
     LoadRefundOrDraw(u8),
-    /// T2b, position 0: refund or draw o_ref_3 = T1_3 (AUX).
+    /// T2b, position 0: refund o_ref_3 = T1_3 (AUX), draw o_ref_3 = PK_3.
     LoadRefundOrDraw3,
     /// Xa, positions 0..4: o = T1 (AUX) for okind 0, T2 (cur state) otherwise.
     LoadOwner(u8),
@@ -586,6 +586,7 @@ fn q_inputs<F: Fe>(cur: &[F; W_C], nxt: &[F; W_C], p: &[F; pi::COUNT]) -> QInput
         t_hi: p[pi::T_HI],
         c_note: p[pi::C_NOTE],
         v_min: p[pi::V_MIN],
+        grace: F::cst(tpl::GRACE_SLOTS),
     }
 }
 
@@ -616,8 +617,8 @@ pub fn eval_form<F: Fe>(form: Form, cur: &[F; W_C], nxt: &[F; W_C], p: &[F; pi::
             tpl::claim_or_take_back(o, rb, nxt[L + k], p[pi::PK + k], cur[S + k])
         }
         Form::LoadClaim4 => tpl::claim_only(o, rb, nxt[L + 4], p[pi::PK + 4]),
-        Form::LoadRefundOrDraw(k) => tpl::refund_or_draw(o, rb, nxt[L + k as usize], cur[S + k as usize - 5]),
-        Form::LoadRefundOrDraw3 => tpl::refund_or_draw(o, rb, nxt[L], cur[AUX + 3]),
+        Form::LoadRefundOrDraw(k) => tpl::refund_or_draw(o, rb, nxt[L + k as usize], cur[S + k as usize - 5], p[pi::PK + k as usize - 5]),
+        Form::LoadRefundOrDraw3 => tpl::refund_or_draw(o, rb, nxt[L], cur[AUX + 3], p[pi::PK + 3]),
         Form::LoadOwner(k) => {
             let k = k as usize;
             nxt[L + k] - cur[S + k] - is_ok0(o) * (cur[AUX + k] - cur[S + k])
@@ -634,7 +635,7 @@ pub fn eval_form<F: Fe>(form: Form, cur: &[F; W_C], nxt: &[F; W_C], p: &[F; pi::
         Form::Membership(k) => (cur[VALUE] + o) * (cur[S + k as usize] - p[pi::ROOT + k as usize]),
         Form::Range(q) => cur[RACC] - tpl::quantity(q, &q_inputs(cur, nxt, p)),
         Form::KindBool => tpl::boolean(cur[KIND]),
-        Form::RbBool => tpl::boolean(rb),
+        Form::RbBool => tpl::rb_domain(rb, o),
         Form::OkindDomain => tpl::okind_domain(o),
         Form::RbWithOkind => tpl::rb_only_with_okind(rb, o),
         Form::KindWithOkind => tpl::kind_only_with_okind0(cur[KIND], o),

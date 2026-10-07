@@ -284,7 +284,8 @@ fn two_payments_of_one_sender_to_two_receivers_share_no_word_of_their_proofs() {
 struct Year {
     sk_s: D4,
     nk_s: D4,
-    o_m: D4,
+    /// the merchant's Ed25519 key in 5 limbs (decision 92)
+    pk_m: [Felt; 5],
 }
 
 const PRICE: u64 = 50_000_000;
@@ -293,10 +294,9 @@ const PERIOD: u64 = 6_480_000;
 impl Year {
     fn new() -> Self {
         let (sk_s, nk_s) = key("year-subscriber");
-        let (_, nk_d) = key("year-merchant");
         let mut r = Felts::new("year-plan");
-        let o_m = native::owner(&nk_d, f(22), &r.arr());
-        Year { sk_s, nk_s, o_m }
+        let pk_m: [Felt; 5] = core::array::from_fn(|k| if k < 4 { f(0x00FF_FFFF_FFFF_FFFF & r.next().as_u64()) } else { f(0x5EED) });
+        Year { sk_s, nk_s, pk_m }
     }
     fn o_s(&self, m: u64) -> D4 {
         let mut r = Felts::new(&format!("year-o_s-{m}"));
@@ -308,7 +308,7 @@ impl Year {
     fn creation(&self, m: u64) -> Scenario {
         let v_in = 200_000_000;
         let mut env = output(&format!("year-envelope-{m}"), PRICE, 2);
-        env.o = native::env_owner(&self.o_s(m), &self.o_m, self.t_due(m));
+        env.o = native::env_owner(&self.o_s(m), &self.pk_m, self.t_due(m));
         let w = Witness {
             sk: self.sk_s,
             inputs: [styx_input(&format!("year-note-{m}"), v_in, 0, 200 + m as u32), dummy_input(&format!("year-dummy-{m}"))],
@@ -335,7 +335,7 @@ fn a_merchant_that_holds_a_year_of_envelopes_finds_no_value_of_the_subscriber_an
         merchant.statement(&sc.p);
         merchant.opening(&sc.w.outputs[0]);
         merchant.felts_of(&y.o_s(m));
-        merchant.felts_of(&y.o_m);
+        merchant.felts_of(&y.pk_m);
         merchant.felts_of(&[y.t_due(m)]);
         // The subscriber's values of this creation: its key, the input note
         // and the dummy, and its change (output 2); the envelope (output 1)

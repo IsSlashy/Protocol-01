@@ -244,10 +244,11 @@ pub fn p2_claim_owner(pk: &[u8], o_ref: &[u8], t_exp: u64) -> Result<Vec<u8>, Js
     Ok(out4(&native::claim_owner(&fixed::<5>(pk, "pk")?, &d4(o_ref, "o_ref")?, felt(t_exp, "t_exp")?)))
 }
 
-/// S_265(o_S ‖ 0 ‖ o_M ‖ t_due): owner of a monthly envelope.
+/// S_265(o_S ‖ pk_M4 ‖ pk_M0..3 ‖ t_due): owner of a monthly envelope, pk_M the merchant's Ed25519 key in its 5
+/// statement limbs (decision 92: the draw names it as PK).
 #[wasm_bindgen]
-pub fn p2_env_owner(o_s: &[u8], o_m: &[u8], t_due: u64) -> Result<Vec<u8>, JsError> {
-    Ok(out4(&native::env_owner(&d4(o_s, "o_S")?, &d4(o_m, "o_M")?, felt(t_due, "t_due")?)))
+pub fn p2_env_owner(o_s: &[u8], pk_m: &[u8], t_due: u64) -> Result<Vec<u8>, JsError> {
+    Ok(out4(&native::env_owner(&d4(o_s, "o_S")?, &fixed::<5>(pk_m, "pk_M")?, felt(t_due, "t_due")?)))
 }
 
 /// X = S_261(o ‖ psi ‖ r).

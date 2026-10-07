@@ -16,7 +16,7 @@ const T = 30 * DAY;
 let seed = 3;
 const rng = () => ((seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0) / 2 ** 32);
 const opening = (m: number, tDue: number): EnvelopeOpening => ({
-  run: 0, m, P, tDue, oS: randomFelts(4) as unknown as D4, oM: randomFelts(4) as unknown as D4, psi: randomFelts(8), r: randomFelts(8), rho: randomFelts(4) as unknown as D4, a: 0n,
+  run: 0, m, P, tDue, oS: randomFelts(4) as unknown as D4, pkM: randomFelts(5), psi: randomFelts(8), r: randomFelts(8), rho: randomFelts(4) as unknown as D4, a: 0n,
 });
 
 function source(n: number, landings: Map<string, number>): OpeningSource {
@@ -72,7 +72,7 @@ describe('merchant SDK v2: draw service (S10)', () => {
 
 describe('merchant SDK v2: reference license HTTP server', () => {
   it('serves the offer and a registration; the code keeps no client address (principal goal (c))', async () => {
-    const plan = createMerchantPlan({ merchantId: 'm', planId: 'p', P, T_days: 30, url: 'https://lic.test', nk_D: randomFelts(4) as unknown as D4, expiryUnix: 4e9 });
+    const plan = createMerchantPlan({ merchantId: 'm', planId: 'p', P, T_days: 30, url: 'https://lic.test', merchantPk: new Uint8Array(32).fill(7), expiryUnix: 4e9 });
     const ls = new LicenseServer({ offer: plan.offer, receiptSk: plan.receiptSk, xwingSk: plan.xwingSk, a: 0n, now: () => 1_000, storage: { writeOpening: async () => {} } });
     const srv = createLicenseHttpServer(ls).listen(0);
     await new Promise((r) => srv.once('listening', r));

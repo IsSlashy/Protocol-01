@@ -257,15 +257,21 @@ fn a_kind_of_p_minus_1_is_refused_by_its_bit_constraint() {
 
 #[test]
 fn an_rb_of_2_is_refused_by_its_bit_constraint() {
-    // A refund note whose pk is the public PK, spent with rb = 2: both
-    // authority checks hold and the mixed time expression is in range.
+    // A refund note whose pk is the public PK, spent with rb = 2: rb 2 belongs
+    // to an envelope only (decision 92). Its domain constraint refuses it; the
+    // branch selectors, exact only on the allowed (okind, rb) pairs, make the
+    // authority loads fail too.
     let mut sc = refund();
     sc.p.pk = sc.w.inputs[0].pk;
     sc.w.inputs[0].rb = 2;
     sc.w.inputs[0].t_exp = f(T_LO);
     let sc = sc.finish();
-    let fails = refused(&honest(&sc), "rb 2", |x| is_form(x, |y| y == Form::RbBool));
-    only(&fails, |x| is_form(x, |y| y == Form::RbBool));
+    refused(&honest(&sc), "rb 2 on a refund", |x| is_form(x, |y| y == Form::RbBool));
+    // rb 3 on an envelope: outside {0, 1, 2}.
+    let mut sc = envelope_draw();
+    sc.w.inputs[0].rb = 3;
+    let sc = sc.finish();
+    refused(&honest(&sc), "rb 3 on an envelope", |x| is_form(x, |y| y == Form::RbBool));
 }
 
 #[test]

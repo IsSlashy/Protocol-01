@@ -15,7 +15,7 @@ const URL = 'https://lic.test';
 
 function world(o: { failOpeningWrite?: boolean } = {}) {
   const fc = fakeCore({ notes: Array.from({ length: 8 }, (_, i) => ({ id: `seed${i}`, v: P + 650_000n, g: 0, idx: 0, era: 0, kind: 1 })) });
-  const plan = createMerchantPlan({ merchantId: 'm', planId: 'monthly', P, T_days: 30, url: URL, nk_D: randomFelts(4) as unknown as D4, expiryUnix: 4e9 });
+  const plan = createMerchantPlan({ merchantId: 'm', planId: 'monthly', P, T_days: 30, url: URL, merchantPk: new Uint8Array(32).fill(7), expiryUnix: 4e9 });
   const writes: string[] = [];
   const server = new LicenseServer({
     offer: plan.offer, receiptSk: plan.receiptSk, xwingSk: plan.xwingSk, a: 0n, now: () => fc.chain.slot,

@@ -13,8 +13,8 @@ export interface OfferBody {
   T_days: number;
   /** period, slots */
   T: number;
-  /** o_M as 4 felts, decimal strings */
-  o_M: [string, string, string, string];
+  /** pk_M: the merchant's Ed25519 key as its 5 statement limbs, decimal strings (decision 92: the draw's PK) */
+  pk_M: [string, string, string, string, string];
   G_c: number;
   R_ret: number;
   url: string;

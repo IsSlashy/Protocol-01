@@ -11,7 +11,8 @@ export interface EnvelopeOpening {
   P: bigint;
   tDue: number;
   oS: D4;
-  oM: D4;
+  /** the merchant's Ed25519 key in its 5 statement limbs (decision 92) */
+  pkM: Felt[];
   psi: Felt[];
   r: Felt[];
   /** nf of the creation's slot-1 input */
@@ -23,7 +24,7 @@ export interface EnvelopeOpening {
 export const ENVELOPE_TAG = 4n;
 
 export const subscriberOwner = (nk: D4, s: EnvSecrets): D4 => ownerDigest(nk, s.d_S, s.beta_S);
-export const envelopeOwner = (o: EnvelopeOpening): D4 => envOwner(o.oS, o.oM, BigInt(o.tDue));
+export const envelopeOwner = (o: EnvelopeOpening): D4 => envOwner(o.oS, o.pkM, BigInt(o.tDue));
 export const envelopeLeaf = (o: EnvelopeOpening): D4 =>
   leafOf(o.P, o.a, ENVELOPE_TAG, o.rho, noteX(envelopeOwner(o), o.psi, o.r), o.r);
 export const envelopeCm = (o: EnvelopeOpening): string => d4Hex(envelopeLeaf(o));
@@ -77,11 +78,11 @@ export async function openOpening(serverXwingSk: Uint8Array, sealed: Uint8Array)
   }
 }
 
-/** the server's view: the opening with the plan's P, o_M and the pool's a; null when cm does not match */
-export function openingFromMessage(m: OpeningMessage, P: bigint, oM: D4, a: bigint): EnvelopeOpening | null {
+/** the server's view: the opening with the plan's P, pk_M and the pool's a; null when cm does not match */
+export function openingFromMessage(m: OpeningMessage, P: bigint, pkM: Felt[], a: bigint): EnvelopeOpening | null {
   if (m.oS.length !== 4 || m.psi.length !== 8 || m.r.length !== 8 || m.rho.length !== 4) return null;
   const o: EnvelopeOpening = {
-    run: m.run, m: m.m, P, tDue: m.tDue, oS: b(m.oS) as unknown as D4, oM, psi: b(m.psi), r: b(m.r),
+    run: m.run, m: m.m, P, tDue: m.tDue, oS: b(m.oS) as unknown as D4, pkM, psi: b(m.psi), r: b(m.r),
     rho: b(m.rho) as unknown as D4, a,
   };
   return envelopeCm(o) === m.cm ? o : null;

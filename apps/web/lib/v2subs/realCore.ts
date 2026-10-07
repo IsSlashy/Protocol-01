@@ -3,7 +3,7 @@
 // computed in the core (nk never leaves it), the lane's records in the core's vault, and each sync's landed outputs
 // and nullifiers. Every read goes through the core's own sync (the app's sealed read route, point 86): nothing here
 // opens a connection of its own.
-import { bytesToFelts, feltsToBytes, type OwnNote, type StyxWallet } from '@protocol-01/pool-core';
+import { bytesToFelts, feltsToBytes, pkFromLimbs, type OwnNote, type StyxWallet } from '@protocol-01/pool-core';
 import { d4Hex, envelopeLeaf, type D4, type EnvelopeInput, type Felt } from '@protocol-01/pay-core/subs-v2';
 import type { MatureNote, SubsCore } from './coreAdapter';
 
@@ -43,7 +43,7 @@ export function realSubsCore(wallet: StyxWallet, o: RealCoreOptions): SubsCore {
     const r = bytes(op.r);
     return {
       id: `env:${hexOf(cm)}`, v: op.P, a: op.a, kind: 0, okind: 2, d: e.d, beta: bytes(e.beta), rho: bytes(op.rho), psi: bytes(op.psi), r, s: r,
-      cm, idx: at.idx, g: at.g, era: wallet.subsPool().era, state: 'ready', env: { oS: bytes(op.oS), oM: bytes(op.oM), tDue: BigInt(op.tDue) },
+      cm, idx: at.idx, g: at.g, era: wallet.subsPool().era, state: 'ready', env: { oS: bytes(op.oS), pkM: pkFromLimbs(bytes(op.pkM))!, tDue: BigInt(op.tDue) },
     };
   }
 

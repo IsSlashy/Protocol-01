@@ -363,6 +363,7 @@ pub fn build(w: &Witness, base: &Public, hooks: &mut Hooks) -> Built {
                     t_hi: p[pi::T_HI],
                     c_note: p[pi::C_NOTE],
                     v_min: p[pi::V_MIN],
+                    grace: Felt::from_u64_reduced(tpl::GRACE_SLOTS),
                 };
                 tpl::quantity(q, &x).as_u64()
             }

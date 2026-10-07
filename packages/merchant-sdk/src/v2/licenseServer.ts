@@ -3,7 +3,7 @@
 // never K, a_r, the control seed, the collection key or any blind.
 import {
   ServerChains, SubLedger, aRhash, b3hex, bytesToHex, envelopeNf, hexToBytes, offerHash, openOpening,
-  openingFromMessage, signReceipt, type Action, type CommitBody, type ControlBody, type D4, type EnvelopeBody,
+  openingFromMessage, signReceipt, type Action, type CommitBody, type ControlBody, type D4, type EnvelopeBody, type Felt,
   type EnvelopeOpening, type Receipt, type RegistrationBody, type SignedOffer,
 } from '../../../pay-core/src/subs-v2/index';
 
@@ -45,10 +45,10 @@ export class LicenseServer {
   private readonly landedCm = new Map<string, { slot: number; idx: number; g: number; era: number }>();
   private readonly nfSlot = new Map<string, number>();
   frontier = 0;
-  private readonly oM: D4;
+  private readonly pkM: Felt[];
 
   constructor(private readonly cfg: LicenseServerConfig) {
-    this.oM = cfg.offer.body.o_M.map((x) => BigInt(x)) as unknown as D4;
+    this.pkM = cfg.offer.body.pk_M.map((x) => BigInt(x));
   }
 
   offer(): SignedOffer {
@@ -84,7 +84,7 @@ export class LicenseServer {
     if (!s || aRhash(msg.a_r) !== s.bAr) return err('auth');
     let o: EnvelopeOpening | null = null;
     try {
-      o = openingFromMessage(msg, this.cfg.offer.body.P, this.oM, this.cfg.a);
+      o = openingFromMessage(msg, this.cfg.offer.body.P, this.pkM, this.cfg.a);
     } catch {
       o = null;
     }

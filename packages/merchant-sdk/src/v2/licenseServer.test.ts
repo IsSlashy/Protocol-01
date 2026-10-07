@@ -11,7 +11,7 @@ import { createMerchantPlan } from './plan';
 const P = 1_000_000_000n;
 const T = 30 * DAY;
 const mkPlan = (planId = 'p') =>
-  createMerchantPlan({ merchantId: 'm', planId, P, T_days: 30, url: 'https://lic.test', nk_D: randomFelts(4) as unknown as D4, expiryUnix: 4e9 });
+  createMerchantPlan({ merchantId: 'm', planId, P, T_days: 30, url: 'https://lic.test', merchantPk: new Uint8Array(32).fill(7), expiryUnix: 4e9 });
 
 function setup() {
   const plan = mkPlan();
@@ -21,9 +21,9 @@ function setup() {
   const a_r = randomBytes(32);
   const { hc, hd } = new WalletChains(randomBytes(32), 0, 16).heads();
   const reg = { sid: bytesToHex(sid), bK: b3hex(randomBytes(32)), bAr: aRhash(bytesToHex(a_r)), hc: bytesToHex(hc), hd: bytesToHex(hd), offerHash: offerHash(plan.offer.body) };
-  const oM = plan.offer.body.o_M.map((x) => BigInt(x)) as unknown as D4;
+  const pkM = plan.offer.body.pk_M.map((x) => BigInt(x));
   const opening = (m: number, tDue: number): EnvelopeOpening => ({
-    run: 0, m, P, tDue, oS: randomFelts(4) as unknown as D4, oM, psi: randomFelts(8), r: randomFelts(8), rho: randomFelts(4) as unknown as D4, a: 0n,
+    run: 0, m, P, tDue, oS: randomFelts(4) as unknown as D4, pkM, psi: randomFelts(8), r: randomFelts(8), rho: randomFelts(4) as unknown as D4, a: 0n,
   });
   const send = async (o: EnvelopeOpening, ar = a_r) => ls.envelope(bytesToHex(await sealOpening(hexOf(plan.offer.body.xwingPk), openingMessage(sid, ar, o))));
   return { plan, clock, ls, sid, a_r, reg, opening, send };

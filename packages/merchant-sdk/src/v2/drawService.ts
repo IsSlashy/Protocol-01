@@ -26,7 +26,7 @@ export interface MerchantBackup {
 
 export interface DrawServiceConfig {
   source: OpeningSource;
-  /** the collection key's diversifier and blind of the plan (o_M = S_258(nk_D || d_M || beta_M)) */
+  /** the drawer's own d and beta: no part of a draw's authority since decision 92 (PK = the merchant's key) */
   d_M: Felt;
   beta_M: Felt[];
   F: bigint;

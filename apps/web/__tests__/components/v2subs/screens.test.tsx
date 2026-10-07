@@ -10,7 +10,7 @@ import { SubsError } from '@/lib/v2subs/envelopeOps';
 
 const F = 650_000n;
 const offerOf = (P: bigint, T_days: number): SignedOffer =>
-  createMerchantPlan({ merchantId: 'm', planId: 'p', P, T_days, url: 'https://lic.test', nk_D: randomFelts(4) as unknown as D4, expiryUnix: 4e9 }).offer;
+  createMerchantPlan({ merchantId: 'm', planId: 'p', P, T_days, url: 'https://lic.test', merchantPk: new Uint8Array(32).fill(7), expiryUnix: 4e9 }).offer;
 const noWallet = { subscribe: vi.fn(), registrationHeldUntil: null };
 
 describe('v2 subscribe screen', () => {

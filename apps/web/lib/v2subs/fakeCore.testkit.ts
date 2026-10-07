@@ -63,7 +63,7 @@ export function fakeCore(opts: { a?: bigint; notes?: MatureNote[]; latency?: num
           if (i >= 0) notes.splice(i, 1);
         } else {
           const o = inp.opening;
-          const leaf = leafOf(o.P, o.a, 4n, o.rho, noteX(envOwner(o.oS, o.oM, BigInt(o.tDue)), o.psi, o.r), o.r);
+          const leaf = leafOf(o.P, o.a, 4n, o.rho, noteX(envOwner(o.oS, o.pkM, BigInt(o.tDue)), o.psi, o.r), o.r);
           const e = chain.landed.find((l) => l.cm === d4Hex(leaf));
           nfs.push(d4Hex(nfClaim(leaf, o.rho, o.psi, BigInt(e?.idx ?? 0), BigInt(e?.g ?? 0), BigInt(e?.era ?? 0))));
         }

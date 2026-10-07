@@ -103,7 +103,7 @@ fn an_envelope_is_drawn_and_taken_back_at_its_bounds_with_five_minute_epochs() {
             outputs: [output(&format!("{tag}-out"), PRICE - FEE, 0), output(&format!("{tag}-zero"), 0, 0)],
             delta: 0,
         };
-        let mut sc = Scenario { w, p: base_public() };
+        let mut sc = Scenario { w, p: if rb == 1 { env.draw_public() } else { base_public() } };
         five_minutes(&mut sc.p, 1_000);
         sc.finish()
     };
@@ -134,5 +134,5 @@ fn the_frozen_hourly_values_pass_through_the_same_code() {
         outputs: [output("hourly-out", PRICE - FEE, 0), output("hourly-zero", 0, 0)],
         delta: 0,
     };
-    accepted(&honest(&Scenario { w, p: base_public() }.finish()), "a draw under the hourly values");
+    accepted(&honest(&Scenario { w, p: env.draw_public() }.finish()), "a draw under the hourly values");
 }

@@ -77,8 +77,24 @@ export const ownerDigest = (nk: D4, d: Felt, beta: readonly Felt[]): D4 => {
   if (beta.length !== 12) throw new Error('p2: beta is 12 felts');
   return sponge(DOM.OWNER, [...nk, d, ...beta]);
 };
-/** The owner of a monthly envelope: S_265(o_S || 0 || o_M || t_due). */
-export const envOwner = (oS: D4, oM: D4, tDue: Felt): D4 => sponge(DOM.ENVOWNER, [...oS, 0n, ...oM, tDue]);
+/**
+ * The owner of a monthly envelope (decision 92): S_265(o_S || pk_M4 || pk_M0..3 || t_due), pk_M the merchant's Ed25519
+ * key in its 5 statement limbs (pkLimbsOf): the draw names it as PK and the program checks its signature.
+ */
+export const envOwner = (oS: D4, pkM: readonly Felt[], tDue: Felt): D4 => {
+  if (pkM.length !== 5) throw new Error('p2: pk_M is 5 limbs');
+  return sponge(DOM.ENVOWNER, [...oS, pkM[4], pkM[0], pkM[1], pkM[2], pkM[3], tDue]);
+};
+/** An Ed25519 key (32 bytes) as the statement's 5 PK limbs: 4 of 7 bytes, the top one of 4 (pool-core pkLimbs). */
+export const pkLimbsOf = (pk: Uint8Array): Felt[] => {
+  if (pk.length !== 32) throw new Error('p2: pk is 32 bytes');
+  return Array.from({ length: 5 }, (_, i) => {
+    let x = 0n;
+    const n = i < 4 ? 7 : 4;
+    for (let k = n - 1; k >= 0; k--) x = (x << 8n) | BigInt(pk[7 * i + k]);
+    return x;
+  });
+};
 /** X = S_261(o || psi || r). */
 export const noteX = (o: D4, psi: readonly Felt[], r: readonly Felt[]): D4 => sponge(DOM.NOTEX, [...o, ...psi, ...r]);
 /** L = S_262(v || a || tag || rho || X || s). */

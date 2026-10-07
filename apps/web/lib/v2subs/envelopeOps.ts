@@ -46,7 +46,7 @@ export async function prepareEnvelope(
   const rho = await core.nullifierOf(ins[0].id);
   const opening: EnvelopeOpening = {
     run: rec.sched.run, m, P, tDue, oS: core.ownerDigest(secrets.d_S, secrets.beta_S),
-    oM: rec.offer.body.o_M.map((x) => BigInt(x)) as unknown as D4, psi: secrets.psi, r: secrets.r, rho, a: pool.a,
+    pkM: rec.offer.body.pk_M.map((x) => BigInt(x)), psi: secrets.psi, r: secrets.r, rho, a: pool.a,
   };
   const cm = envelopeCm(opening);
   // the full opening before anything leaves the device; a failed write defers the creation

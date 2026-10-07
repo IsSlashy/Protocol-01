@@ -53,7 +53,7 @@ export interface World {
 /** o.alt: the pool's address lookup table exists and the relayer uses it (claims need it: v0 pool transactions).
  * o.claims: the claims switch on in the era's parameters, and the Ed25519 precompile stand-in (P01_CPI_CALLER_SO, a
  * no-op program; the shim checks every Ed25519 instruction on the host first). */
-export async function startWorld(o: { alt?: boolean; claims?: boolean; operatorBuffers?: number; svc?: Partial<Parameters<typeof createService>[0]> } = {}): Promise<World> {
+export async function startWorld(o: { alt?: boolean; claims?: boolean; operatorBuffers?: number; svc?: Partial<Parameters<typeof createService>[0]>; slot0?: number } = {}): Promise<World> {
   const bridge = new Bridge(need('P01_LITESVM_BRIDGE'));
   await bridge.call('add_program', { program: ZK_SHIELDED.toBase58(), path: need('P01_ZK_SO') });
   await bridge.call('add_program', { program: VERIFIER_V2.toBase58(), path: need('P01_VERIFIER_V2_SO') });
@@ -67,7 +67,7 @@ export async function startWorld(o: { alt?: boolean; claims?: boolean; operatorB
   const rent = async (n: number) => (await bridge.call<{ lamports: number }>('rent', { len: n })).lamports;
 
   const wd: World = {
-    shim, bridge, relayerLog: [], conn, operator, relayerKey, svc: null as unknown as Service, operatorBuffers: [], newService: null as unknown as World['newService'], slot: SLOT0, unix: Math.floor(Date.now() / 1000),
+    shim, bridge, relayerLog: [], conn, operator, relayerKey, svc: null as unknown as Service, operatorBuffers: [], newService: null as unknown as World['newService'], slot: o.slot0 ?? SLOT0, unix: Math.floor(Date.now() / 1000),
     async must(ixs, what, payer = operator) {
       const r = await shim.exec(payer.publicKey.toBase58(), toBridge(ixs));
       if (!r.ok) throw new Error(`${what} failed: ${r.err}\n${r.logs.slice(-8).join('\n')}`);

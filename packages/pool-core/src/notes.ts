@@ -37,8 +37,12 @@ export interface OwnNote {
   /** unix seconds at landing (deposit or VJS) */
   landedAt?: number;
   state: NoteState;
-  /** okind 2 (a monthly envelope): its terms; the spender proves o_S (take-back, rb 0) or o_M (draw, rb 1) with its own d and beta */
-  env?: { oS: Uint8Array; oM: Uint8Array; tDue: bigint };
+  /**
+   * okind 2 (a monthly envelope): its terms (decision 92). The subscriber proves o_S with its own d and beta to take it
+   * back before t_due (rb 0) or from t_due + G (rb 2); anyone holding the opening draws it from t_due (rb 1) with PK =
+   * pkM, the merchant's Ed25519 key, whose signature over the statement the program checks.
+   */
+  env?: { oS: Uint8Array; pkM: Uint8Array; tDue: bigint };
   /** okind 1 (an address-bound claim note, SD 4.5): pk_B (32 bytes), the payer's refund owner o_ref, t_exp (slot); the payee claims (rb 0, PK = pk_B, t_hi < t_exp), the payer refunds (rb 1, t_lo >= t_exp) with its own d_ref and beta_ref as d and beta */
   claim?: { pkB: Uint8Array; oRef: Uint8Array; tExp: bigint };
   /** deposit door address (one-time) when a deposit */

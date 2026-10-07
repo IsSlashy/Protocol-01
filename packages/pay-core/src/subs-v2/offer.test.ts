@@ -12,7 +12,7 @@ const pool = { F, V_min, C_note: 10_000_000_000n, nowUnix: 1_000 };
 
 function body(over: Partial<OfferBody> = {}): OfferBody {
   return {
-    version: 1, merchantId: 'm1', planId: 'p1', P: 1_000_000_000n, T_days: 30, T: 6_480_000, o_M: ['1', '2', '3', '4'],
+    version: 1, merchantId: 'm1', planId: 'p1', P: 1_000_000_000n, T_days: 30, T: 6_480_000, pk_M: ['1', '2', '3', '4', '5'],
     G_c: 9_000, R_ret: 78_840_000, url: 'https://lic.example', receiptPk: bytesToHex(rk.publicKey),
     xwingPk: bytesToHex(xk.publicKey), expiry: 2_000, ...over,
   };
@@ -61,7 +61,7 @@ describe('S16 receipt-key anchor', () => {
   const genuine = signOffer(body(), rk.secretKey);
   const fp = fingerprint(rk.publicKey);
   const relayKey = receiptKeygen();
-  const relayOffer = signOffer(body({ receiptPk: bytesToHex(relayKey.publicKey), o_M: ['9', '9', '9', '9'] }), relayKey.secretKey);
+  const relayOffer = signOffer(body({ receiptPk: bytesToHex(relayKey.publicKey), pk_M: ['9', '9', '9', '9', '9'] }), relayKey.secretKey);
 
   it('a link fingerprint is compared automatically; a mismatch refuses the offer', () => {
     expect(checkOffer(genuine, { ...pool, linkFingerprint: fp }).anchored).toBe(true);
@@ -76,9 +76,9 @@ describe('S16 receipt-key anchor', () => {
     expect(r.anchored).toBe(false);
   });
 
-  it('later offers of the same merchant are checked against the pinned key, o_M included', () => {
+  it('later offers of the same merchant are checked against the pinned key, pk_M included', () => {
     expect(checkOffer(relayOffer, { ...pool, pinnedReceiptPk: genuine.body.receiptPk }).errors).toContain('pinned-key-mismatch');
-    const tampered = { ...genuine, body: { ...genuine.body, o_M: ['9', '9', '9', '9'] as [string, string, string, string] } };
+    const tampered = { ...genuine, body: { ...genuine.body, pk_M: ['9', '9', '9', '9', '9'] as [string, string, string, string, string] } };
     expect(checkOffer(tampered, { ...pool, pinnedReceiptPk: genuine.body.receiptPk }).errors).toContain('signature');
   });
 });

@@ -66,6 +66,12 @@ export const EXIT_CROWD_SPREAD = 39;
  * OWN_EXIT_CAP_MAX_SECONDS] (the CSPRNG), so that the limit is not a fixed tell. Constants of the core (point 64): no
  * caller sets them.
  */
+/**
+ * G of a monthly envelope (founder decision 92, 2026-10-07), in slots, as the circuit holds it (p01-vjs
+ * template::GRACE_SLOTS): from t_due + G the subscriber may take back an envelope nobody drew. 30 days of 400 ms slots.
+ */
+export const ENVELOPE_GRACE_SLOTS = 6_480_000n;
+
 export const OWN_EXIT_CAP_MIN_SECONDS = 8 * 60;
 export const OWN_EXIT_CAP_MAX_SECONDS = 12 * 60;
 

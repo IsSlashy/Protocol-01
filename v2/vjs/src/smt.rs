@@ -6,10 +6,12 @@
 //! the integers with the modulus explicit: E = k p for a fresh integer k, every
 //! field leaf an integer in [0, p). The problem is then linear:
 //!
-//! - a bit, a zero flag, kind and rb take the values {0, 1}, and okind
-//!   {0, 1, 2}: the root sets of b (b - 1) and o (o - 1)(o - 2) over the field
-//!   F_p (a polynomial of degree d over a field has at most d roots; p is
-//!   prime). Those constraints are discharged by these domains;
+//! - a bit, a zero flag and kind take the values {0, 1}, and okind {0, 1, 2}:
+//!   the root sets of b (b - 1) and o (o - 1)(o - 2) over the field F_p (a
+//!   polynomial of degree d over a field has at most d roots; p is prime).
+//!   Those constraints are discharged by these domains. rb takes {0, 1, 2}, the
+//!   roots of rb (rb - 1)(rb - 2); its own constraint rb (rb - 1)(rb - 2 [okind
+//!   = 2]) stays, split over rb and okind (decision 92: rb 2 for an envelope);
 //! - a constraint that multiplies a flag or an okind by another leaf is split
 //!   over the flag's values, each branch linear;
 //! - a booleanity on an expression (the Merkle direction idx_l - 2 idx_(l+1))
@@ -86,7 +88,7 @@ fn domain_of(name: &str, o: &Options) -> Domain {
     if name.starts_with("b.") {
         return Domain::Set(vec![0, 1]);
     }
-    if is_okind(name) {
+    if is_okind(name) || name == "rb1" || name == "rb2" {
         return Domain::Set(vec![0, 1, 2]);
     }
     if is_flag(name) {
@@ -115,7 +117,7 @@ fn removed_leaf(o: &Options) -> Option<String> {
 
 /// A constraint whose leaf's domain replaces it (root sets over F_p).
 fn discharged_by_domain(t: Tag) -> bool {
-    matches!(t, Tag::Bit(..) | Tag::Kind(_) | Tag::Rb(_) | Tag::Okind(_) | Tag::Zero(_) | Tag::OkindOut(_))
+    matches!(t, Tag::Bit(..) | Tag::Kind(_) | Tag::Okind(_) | Tag::Zero(_) | Tag::OkindOut(_))
 }
 
 fn int(c: i128) -> String {
@@ -255,6 +257,7 @@ pub fn emit(o: &Options) -> String {
 }
 
 fn properties(o: &Options) -> String {
+    let g = instance::grace_for(o.w_bits);
     let mut p: Vec<String> = Vec::new();
     p.push("(= (+ v1 v2) (+ w1 w2 v_out fee delta))".into());
     for j in 1..=2 {
@@ -266,9 +269,12 @@ fn properties(o: &Options) -> String {
         p.push(format!("(=> (not (= kind{i} 0)) (< idx{i}.0 B_dep))"));
         p.push(format!("(=> (and (not (= okind{i} 0)) (= rb{i} 0)) (> t_exp{i} t_hi))"));
         p.push(format!("(=> (and (not (= okind{i} 0)) (= rb{i} 1)) (>= t_lo t_exp{i}))"));
+        p.push(format!("(=> (and (not (= okind{i} 0)) (= rb{i} 2)) (>= t_lo (+ t_exp{i} {g})))"));
+        p.push(format!("(=> (= rb{i} 2) (= okind{i} 2))"));
         let eq = |a: &str, b: &str, n: usize| (0..n).map(|k| format!("(= {a}{i}.{k} {b}.{k})")).collect::<Vec<_>>().join(" ");
-        p.push(format!("(=> (and (= okind{i} 2) (= rb{i} 0)) (and {}))", eq("pk", &format!("T1_{i}"), 4)));
-        p.push(format!("(=> (and (not (= okind{i} 0)) (= rb{i} 1)) (and {}))", eq("o_ref", &format!("T1_{i}"), 4)));
+        p.push(format!("(=> (and (= okind{i} 2) (not (= rb{i} 1))) (and {}))", eq("pk", &format!("T1_{i}"), 4)));
+        p.push(format!("(=> (and (= okind{i} 1) (= rb{i} 1)) (and {}))", eq("o_ref", &format!("T1_{i}"), 4)));
+        p.push(format!("(=> (and (= okind{i} 2) (= rb{i} 1)) (and {} (= pk{i}.4 PK.4)))", eq("o_ref", "PK", 4)));
         p.push(format!("(=> (and (= okind{i} 1) (= rb{i} 0)) (and {}))", eq("pk", "PK", 5)));
     }
     let _ = o;

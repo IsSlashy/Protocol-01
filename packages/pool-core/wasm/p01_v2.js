@@ -22,16 +22,17 @@ export function p2_claim_owner(pk, o_ref, t_exp) {
 }
 
 /**
- * S_265(o_S ‖ 0 ‖ o_M ‖ t_due): owner of a monthly envelope.
+ * S_265(o_S ‖ pk_M4 ‖ pk_M0..3 ‖ t_due): owner of a monthly envelope, pk_M the merchant's Ed25519 key in its 5
+ * statement limbs (decision 92: the draw names it as PK).
  * @param {Uint8Array} o_s
- * @param {Uint8Array} o_m
+ * @param {Uint8Array} pk_m
  * @param {bigint} t_due
  * @returns {Uint8Array}
  */
-export function p2_env_owner(o_s, o_m, t_due) {
+export function p2_env_owner(o_s, pk_m, t_due) {
     const ptr0 = passArray8ToWasm0(o_s, wasm.__wbindgen_malloc);
     const len0 = WASM_VECTOR_LEN;
-    const ptr1 = passArray8ToWasm0(o_m, wasm.__wbindgen_malloc);
+    const ptr1 = passArray8ToWasm0(pk_m, wasm.__wbindgen_malloc);
     const len1 = WASM_VECTOR_LEN;
     const ret = wasm.p2_env_owner(ptr0, len0, ptr1, len1, t_due);
     if (ret[3]) {

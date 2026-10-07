@@ -288,44 +288,51 @@ pub struct Envelope {
     pub d_s: Felt,
     pub beta_s: [Felt; 12],
     pub o_s: D4,
+    /// The drawer's key (anyone holding the opening, our relayer): its T1 plays no part in a draw (decision 92).
     pub sk_d: D4,
     pub d_m: Felt,
     pub beta_m: [Felt; 12],
-    pub o_m: D4,
+    /// The merchant's Ed25519 key, 5 limbs (4 of 56 bits, the top one of 32): the draw's PK, fixed in the envelope.
+    pub pk_m: [Felt; 5],
     pub t_due: Felt,
 }
 
 pub fn envelope(tag: &str, t_due: u64) -> Envelope {
     let (sk_s, nk_s) = key(&format!("subscriber-{tag}"));
-    let (sk_d, nk_d) = key(&format!("service-{tag}"));
+    let (sk_d, _) = key(&format!("service-{tag}"));
     let mut r = Felts::new(&format!("env-{tag}"));
     let (d_s, beta_s) = (f(21), r.arr());
     let (d_m, beta_m) = (f(22), r.arr());
     let o_s = native::owner(&nk_s, d_s, &beta_s);
-    let o_m = native::owner(&nk_d, d_m, &beta_m);
-    Envelope { nk_s, sk_s, d_s, beta_s, o_s, sk_d, d_m, beta_m, o_m, t_due: f(t_due) }
+    let pk_m: [Felt; 5] = core::array::from_fn(|k| if k < 4 { f(0x00FF_FFFF_FFFF_FFFF & r.next().as_u64()) } else { f(0x5EED) });
+    Envelope { nk_s, sk_s, d_s, beta_s, o_s, sk_d, d_m, beta_m, pk_m, t_due: f(t_due) }
 }
 
 impl Envelope {
-    /// The envelope as an input note, spent by the take-back (rb 0) or the draw (rb 1).
+    /// The envelope as an input note, spent by the take-back (rb 0 before t_due, rb 2 from t_due + G) or the draw
+    /// (rb 1). T2 absorbs (o_S, pk_M4) at positions 0..4 and pk_M0..3 at 5..8 (decision 92).
     pub fn input(&self, tag: &str, price: u64, idx: u32, rb: u64) -> Input {
         let mut inp = styx_input(tag, price, 0, idx);
         inp.okind = 2;
         inp.rb = rb;
-        inp.pk = [self.o_s[0], self.o_s[1], self.o_s[2], self.o_s[3], Felt::ZERO];
-        inp.o_ref = self.o_m;
+        inp.pk = [self.o_s[0], self.o_s[1], self.o_s[2], self.o_s[3], self.pk_m[4]];
+        inp.o_ref = [self.pk_m[0], self.pk_m[1], self.pk_m[2], self.pk_m[3]];
         inp.t_exp = self.t_due;
-        if rb == 0 {
-            inp.d = self.d_s;
-            inp.beta = self.beta_s;
-        } else {
+        if rb == 1 {
             inp.d = self.d_m;
             inp.beta = self.beta_m;
+        } else {
+            inp.d = self.d_s;
+            inp.beta = self.beta_s;
         }
         inp
     }
     pub fn owner(&self) -> D4 {
-        native::env_owner(&self.o_s, &self.o_m, self.t_due)
+        self.input("owner", 0, 0, 0).t2()
+    }
+    /// The statement of a draw names the merchant's key as PK.
+    pub fn draw_public(&self) -> Public {
+        Public { pk: self.pk_m, ..base_public() }
     }
 }
 
@@ -356,7 +363,7 @@ pub fn envelope_draw() -> Scenario {
         outputs: [output("svc-note", price - FEE, 0), output("svc-zero", 0, 0)],
         delta: 0,
     };
-    Scenario { w, p: base_public() }.finish()
+    Scenario { w, p: env.draw_public() }.finish()
 }
 
 /// A take-back: the subscriber spends an envelope before its due slot (rb 0).
@@ -476,7 +483,7 @@ pub fn two_envelopes(rb: u64) -> Scenario {
         outputs: [output("two-out", 2 * price - FEE, 0), output("two-zero", 0, 0)],
         delta: 0,
     };
-    Scenario { w, p: base_public() }.finish()
+    Scenario { w, p: if rb == 1 { e1.draw_public() } else { base_public() } }.finish()
 }
 
 /// The honest scenarios and the contrasting witnesses of M8 (SPEC-DELTA-V2-VALUE
