@@ -1,5 +1,7 @@
 # @protocol-01/rpc-config
 
+> **Status (2026-10-07): current, generic.** 0.1.2 in this repository and on npm (npm checked 2026-10-07). A Solana RPC connection manager with priority failover; it carries no privacy property. The styx.cash web app still uses it for its connection, but with Styx v2 on, the app's reads go through our own site and worker, never from the browser to an RPC provider (point 86, 2026-10-07).
+
 Smart RPC connection manager for Solana with priority-based failover.
 
 ## Install

@@ -1,5 +1,7 @@
 # @protocol-01/p01-js
 
+> **Status (2026-10-07): v1 only, legacy.** 0.4.0 in this repository is not published; npm holds 0.3.2 (npm checked 2026-10-07), so `npm install @protocol-01/p01-js` installs 0.3.2. The pay buttons hand requests to the P01 wallet extension, which is paused, and the subscriptions it describes are the v1 ones; v2 subscriptions are parked (2026-10-07). It does not reach the Styx v2 private balance: for v2, use `@protocol-01/pool-core`. Devnet only, not externally audited.
+
 Merchant SDK for integrating Protocol 01 privacy-first crypto payments and Stream Secure subscriptions. Includes a vanilla JavaScript client, React components, a service registry, and built-in security primitives.
 
 ## Installation

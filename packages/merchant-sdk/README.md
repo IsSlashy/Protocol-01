@@ -1,5 +1,7 @@
 # @protocol-01/merchant-sdk
 
+> **Status (2026-10-07): v1 only.** 0.1.3 in this repository and on npm (npm checked 2026-10-07). It works with the v1 subscription vaults of the zk_shielded program on Solana devnet. v2 subscriptions are parked for deeper work (2026-10-07), so nothing here applies to the Styx v2 private balance; a partner integrating v2 payments uses `@protocol-01/pool-core` (see its README). Devnet only, not externally audited.
+
 Server-side SDK for merchants integrating Protocol 01 subscriptions on Solana.
 
 Register a service on-chain, detect incoming ZK payments, check a subscriber's
@@ -47,9 +49,9 @@ Two consequences for your integration:
 
 ## Status
 
-**This package is not yet published to npm.**
+**0.1.3 is on npm (checked 2026-10-07); the code in this repository may differ from it.**
 
-The programs are currently live on **devnet only** — mainnet deployment is pending.  Until the packages are published, use one of the two paths below to install:
+The programs are live on **devnet only**; there is no mainnet deployment. To install what is in this repository instead of npm, use one of the two paths below:
 
 ### Option A — npm pack (recommended for integration testing)
 

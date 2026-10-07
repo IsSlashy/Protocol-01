@@ -43,9 +43,9 @@ describe('/app with the v2 switch', () => {
     // the devnet line with the launch date (docs essentials, 2026-10-07)
     expect(text).toContain(en.v2site.app.devnetBody);
     expect(text).not.toContain(pp.devnetBody);
-    // The title names the three tabs and no shield (founder 2026-10-04).
-    expect(container.querySelector('h1')!.textContent).toBe('Send, receive, subscribe.');
-    expect(fr.v2.page.h1).toBe('Envoyer, recevoir, s’abonner.');
+    // The title names the two tabs and no shield (founder 2026-10-04; subscriptions parked, point 95).
+    expect(container.querySelector('h1')!.textContent).toBe('Send and receive.');
+    expect(fr.v2.page.h1).toBe('Envoyer et recevoir.');
     expect(text).not.toContain(pp.h1);
     // The four lower sections and the trust point are not rendered.
     for (const gone of [pp.trustTag, en.v2.page.trustTag, pp.factsLabel, pp.factProofLabel, pp.howTitle, pp.ctaLimits, pp.limitsTitle, en.v2.page.limitsTitle, en.v2.page.limit1Title, pp.closeTitle]) {

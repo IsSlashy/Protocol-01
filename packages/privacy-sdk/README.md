@@ -10,6 +10,8 @@ Built by [Protocol 01](https://styx.cash)
 
 </div>
 
+> **Status (2026-10-07): v1 only.** 2.0.0 in this repository is not published; npm holds 1.0.5 (npm checked 2026-10-07), so `npm install @protocol-01/privacy-sdk` installs 1.0.5. It holds v1 helpers (the stealth meta-address registry, the relay client, denominations) and no pool instruction; it has nothing for the Styx v2 private balance, which is `@protocol-01/pool-core`. Devnet only, not externally audited.
+
 ## Status (2026-09-23): read before you build on it
 
 - **This SDK does not move funds in the shielded pool.** 2.0.0 removed the
@@ -264,4 +266,4 @@ published from 2026-09-22 on ship under PolyForm Strict 1.0.0.
 
 ---
 
-[Website](https://styx.cash) · [Twitter](https://x.com/Styx_PQ) · [Discord](https://discord.gg/EfqnVmb2dV) · [GitHub](https://github.com/IsSlashy/Protocol-01)
+[Website](https://styx.cash) · [Twitter](https://x.com/Styx_PQ) · [Discord](https://discord.gg/EfqnVmb2dV)

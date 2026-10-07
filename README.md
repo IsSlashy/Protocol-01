@@ -8,239 +8,216 @@
   <strong>Private payments on Solana, with hash-based STARK proofs.</strong><br/>
   <a href="https://styx.cash">Website</a> &middot;
   <a href="https://styx.cash/docs">Docs</a> &middot;
-  <a href="https://x.com/Styx_PQ">X @Styx_PQ</a> &middot;
-  <a href="https://discord.gg/EfqnVmb2dV">Discord</a>
+  <a href="https://styx.cash/whitepaper">White paper</a> &middot;
+  <a href="https://styx.cash/changelog">Changelog</a> &middot;
+  <a href="https://x.com/Styx_PQ">X @Styx_PQ</a>
 </p>
 
-> **Status: devnet only. Not externally audited. v1 has known limits (below); v2 is being built.**
+> **Status (2026-10-07): Styx v2 has run on Solana devnet at styx.cash since 2026-10-07, 10:11 Paris time. Devnet
+> only: test SOL, no real funds, no mainnet deployment. Not externally audited.** v1 stays deployed on devnet as the
+> fallback and will not go to mainnet. Every figure below names its source and date; the sources are
+> [`docs/CHANGELOG-v2.md`](docs/CHANGELOG-v2.md) and [`docs/WHITEPAPER-v2.md`](docs/WHITEPAPER-v2.md), whose claims
+> ledger is [`docs/CLAIMS-v2.md`](docs/CLAIMS-v2.md).
 
 ## What Styx does
 
-Styx is a shielded pool for SOL on Solana. You deposit a fixed amount (1 SOL) and get back a
-*note*: a secret only your wallet can open, which says "one unit of this pool is yours".
-Every deposit or spend comes with a STARK proof that your browser computes locally. The proof
-is built from hashes only (no elliptic curves, no trusted setup), and a verifier program on
-Solana checks it before the pool moves any money. When you deposit through the web app, your
-money funds a note the deployment (the operator running styx.cash, with its till and its stock of notes) keeps, and you are handed a different, *older* note: you
-contribute one and collect an older one, so the note you later spend is not the one your
-deposit made. The aim is to hide which deposit a withdrawal or a subscription spends, and so
-who paid, from anyone reading the chain. It does not hide that you used Styx, how much (every
-note is 1 SOL), or when, and it does not hide your note from the deployment that issued it.
+Styx v2 gives you one private balance for SOL on Solana. It pays any amount up to 10 SOL: to a Styx address, to a
+payment request, as a payment link that whoever holds it can claim with no wallet, or to an ordinary Solana address.
+
+- **Money enters through public deposits,** in ten sizes from 0.005 to 5 SOL. Each deposit shows its size, its time and
+  the wallet that paid it (pool settings, devnet, 2026-10-04).
+- **A payment is one pool transaction carrying a proof.** Your browser computes a STARK proof that you own notes worth
+  enough; the verifier program `p01_stark_verifier_v2` checks it in full on chain. The chain does not show the amount,
+  and the receiver sees what they got, not which deposit or wallet it came from.
+- **Your wallet does not sign your payments.** Our relayer signs and pays each pool transaction.
+- **A payment to a Styx address** is sealed for its receiver with ML-KEM-768 combined with X25519; every record on
+  chain has the same size and shape.
+- **No browser request reaches Helius** (since 2026-10-07). The app's payments, reads and deposits go through styx.cash
+  as sealed messages (Oblivious HTTP) to our worker: the site sees your IP address and not the content, the worker sees
+  the content and not your IP address. Styx runs both, so this split holds only while their logs are never joined.
 
 ```
-User generates a STARK proof (Rust prover compiled to WASM, Goldilocks field, Poseidon hash)
-    -> the proof is uploaded in chunks and checked by the on-chain FRI verifier
-        -> the pool program applies the deposit, withdrawal or subscription
-            -> a withdrawal pays a fresh address, one per note, which the web app
-               derives by HKDF from one Ed25519 wallet signature (no KEM involved)
+deposit from your wallet (public: size, time, wallet) -> notes in the pool, owned by your private balance
+payment: your browser proves (STARK over Poseidon2, no trusted setup)
+    -> a sealed request through styx.cash (the OHTTP relay) to our worker (the gateway and relayer)
+        -> the relayer submits; p01_stark_verifier_v2 checks the proof on chain
+            -> zk_shielded spends the notes and writes sealed records of one size
 ```
 
 ## Try it (devnet)
 
-The web app at **[styx.cash/app](https://styx.cash/app)** is the only client whose proofs the
-deployed verifier accepts today.
+1. Set your wallet to **devnet** and get free devnet SOL from [faucet.solana.com](https://faucet.solana.com).
+2. Open [styx.cash/app](https://styx.cash/app) and connect. The app asks for two signatures: one makes your keys, one
+   unlocks the copy of your private balance kept encrypted in this browser. Neither sends a transaction or costs
+   anything.
+3. **Receive:** share a payment request or your Styx address. **Send:** the app deposits what the payment needs, one
+   deposit at a time, then pays. **To my wallet** withdraws to the wallet you connected.
+4. When the app reminds you, write down the 24 words: they alone restore the private balance.
 
-1. Set your wallet (Phantom, Solflare, Coinbase Wallet, Ledger or Torus) to **devnet**.
-2. Get free devnet SOL: `solana airdrop 2 <your address> --url devnet`, or
-   [faucet.solana.com](https://faucet.solana.com). A deposit needs a little over 1 SOL.
-3. Open [styx.cash/app](https://styx.cash/app), connect, and **shield** 1 SOL. You sign one
-   public transaction to the deployment (1 SOL, a 0.3% protocol fee and a 1% operator fee);
-   the deployment funds a one-time key that makes the pool deposit, and hands you an older
-   note when it has one in stock. When it has none, the app says so and offers a plain
-   deposit, labelled as linked to your wallet. The older note you receive was derived from the
-   operator's seed, not yours: your wallet cannot rebuild it, and it lives only in this
-   browser's storage. Clearing that storage loses it (the app warns about this).
-4. **Withdraw** it to a payout address derived for that note alone, or **subscribe** to a demo
-   service with it. A withdrawal pays 0.995 SOL (a 0.5% fee). Your wallet is on neither
-   transaction when the deployment covers the fees. The payout address is public, so do not
-   sweep it back to the wallet that deposited: that joins the two halves again (see the limits
-   below).
+Fees (pool settings, devnet, 2026-10-04): a deposit pays 1 % to the Styx treasury plus Solana fees; a payment or a
+withdrawal pays 0.00065 SOL from the private balance, and the relayer pays the Solana fees.
 
-How long it takes, measured on devnet on 2026-09-23 (one or two runs each, so not a benchmark):
-a shield took about **37 s** end to end, of which about 13.5 s is Styx's own work and the rest
-is waiting on the rate limit of the Helius Free-plan RPC; a withdrawal took about **32 s**, a
-subscription about **37.5 s**. A benchmark with at least 30 runs per flow is coming; its
-method is in [`docs/BENCHMARK-METHOD.md`](docs/BENCHMARK-METHOD.md).
+Speed (devnet, from [`docs/CHANGELOG-v2.md`](docs/CHANGELOG-v2.md)): 30 payments from a funded balance, 2026-10-06,
+median 20.0 s and p90 33.0 s from the click to the landing (before the private route was on); one payment through the
+private route, 2026-10-07, 32.5 s; one payment from an empty private balance, one deposit included, 2026-10-07, 134 s.
 
-**Mobile app and browser extension: paused.** Their released builds (the Android APK tagged
-v1.0.3 and the extension ZIP) produce proofs the current verifier rejects.
+Subscriptions are parked for deeper work (2026-10-07): v2 is send and receive.
 
-## What it protects, and what it does not
+## What v2 does not hide
 
-**What v1 does protect**
+- **Deposits are public:** their size, their time and the wallet that paid.
+- **Timing in quiet periods.** Sends leave at once. When few people deposited since your deposit, a receiver who knows
+  the amount and the minute could match your payment to your deposit by its time; when few depositors could cover the
+  amount, by the amount. The app says so before you send. This is an accepted limit (founder decisions of 2026-10-07),
+  not a protection.
+- **Your own withdrawals** wait at most about 10 minutes for others to withdraw; when few do, they can still be matched by
+  their time. A withdrawal to an ordinary Solana address shows that address and the amount.
+- **The sender of a payment link** sees when it is claimed.
+- **On devnet, most of the crowd you hide in is our own test wallets.** There is no Tor address yet.
 
-- **Your deposit and your withdrawal are two different notes.** When you shield on the web
-  app, your SOL funds a note the deployment keeps, and you receive an *older* note that an
-  earlier payment funded. What you later withdraw or subscribe with is that older note, so
-  nothing on chain ties your spend to your own payment.
-- **The note's fingerprint never appears on chain when you spend.** A web withdrawal or
-  subscription runs on circuit 7, which publishes a one-time tag (the nullifier) and not the
-  note's commitment (pinned by `packages/stark-prover/src/wireFormat.test.ts`, "publishes six
-  felts and NOT the note commitment"). A chain observer cannot match a spend to a deposit by
-  its fingerprint.
-- What still links things is listed below and in [`docs/LEAK-LEDGER.md`](docs/LEAK-LEDGER.md):
-  the deployment knows which note it handed you, the minutes between your payment and your
-  spend (how much that tells depends on traffic), the payout address, and the proof-hiding
-  caveat F69.
-- **The pool deposit is not signed by your wallet.** A one-time key signs it, funded by the
-  deployment (except the plain deposit offered when no older note is in stock, labelled as such). A web withdrawal pays a per-note address, never your connected wallet.
-- **A web withdrawal does not republish the deposit's fingerprint.** It runs on circuit 7,
-  which publishes a nullifier and no note commitment, so the commitment cannot be matched to
-  its deposit, assuming the proof bytes reveal nothing about the note, which is not yet established (F69, next bullet); that match is as hard as searching the note's blinding, a cost stated in
-  [`docs/SECURITY-LEVELS.md`](docs/SECURITY-LEVELS.md) ("The note blinding"). The withdrawal
-  still publishes other things that narrow it down (the "What a spend still shows" row below).
-- **The proof bytes are masked.** Every circuit carries a blinding mask, each committed value
-  of a proof is measured uniform in it, and no private input has been recovered from a masked
-  proof. That is all that is claimed: the simulation argument in
-  [`docs/zk-simulation-argument.md`](docs/zk-simulation-argument.md) does not hold as written,
-  because every proof publishes the next-row openings it treats as hidden (audit finding F69).
+The full list is the "Known limits" section of [`docs/CHANGELOG-v2.md`](docs/CHANGELOG-v2.md).
 
-**What v1 does NOT protect** (the full list, about 110 channels, is
-[`docs/LEAK-LEDGER.md`](docs/LEAK-LEDGER.md), in French)
-
-| Limit | In plain words | Details |
-|---|---|---|
-| Double-spend | **One deposit can be withdrawn twice.** Protection against it is not guaranteed in v1: an audit agent found such a pair in under half an hour on one desktop. A note's fingerprint (its commitment) is one field element, so a birthday search of about 2^32 Poseidon evaluations (generic collision bound, classical) finds two notes with the same fingerprint, and one deposit can then be withdrawn twice. Nullifier records stop one nullifier from being spent twice, not this. Fixed by design in v2. | ledger F2, audit F03 (critical); [`docs/SECURITY-LEVELS.md`](docs/SECURITY-LEVELS.md), "Hash-collision lines" |
-| Forgery floor | v1 draws the verifier's random challenges from the base field (about 2^64 values), so a forger can re-roll them until one lands where it wants and have a false statement accepted. The search splits across machines, so it is within reach of an attacker who can rent enough of them. v2 is designed to draw them from a cubic extension field (nearly 2^192 values). | audit F52 (high); [`docs/SECURITY-LEVELS.md`](docs/SECURITY-LEVELS.md), per circuit and per regime |
-| Proof not bound to its sender | On some paths a copied proof can be submitted by someone else: in the note-in exchange, whoever pays the fee of the withdrawal to the till gets the claim code, and the older C1 + C3 withdrawal pair binds no payee (the web app refuses that pair). | audit F70, F05 |
-| The issuer | The deployment derives every note it hands out from its own seed, so it can tell which note is yours and could spend it. Against the issuer, your crowd is one. | [`docs/LEAK-LEDGER.md`](docs/LEAK-LEDGER.md), D5 |
-| Your wallet, one hop away | You pay the deployment in public, and it funds the one-time key. The amount and the minutes between the two transfers link them. | [`docs/LEAK-LEDGER.md`](docs/LEAK-LEDGER.md), families B and D |
-| What a spend still shows | The payout address is written into the withdrawal in the clear: whoever reads it reaches wherever you sweep the money, and sweeping it back to the wallet that deposited joins the two halves by hand. A spend also publishes its Merkle directions and siblings (which of 8 positions the note sits in) and the pool root it names, which bounds how old the note is. | [`docs/LEAK-LEDGER.md`](docs/LEAK-LEDGER.md), B2 (payout in the clear), B4 (open), B11 (web residual) |
-| Small crowd | Devnet traffic is light, so the time between a deposit and a spend can narrow down which note is yours. | [`docs/LEAK-LEDGER.md`](docs/LEAK-LEDGER.md) |
-| Phone withdrawals | A withdrawal from the paused mobile app, or of a note deposited before the blinding was randomised, republishes the commitment, so anyone can match it to its deposit. | [`docs/SECURITY-LEVELS.md`](docs/SECURITY-LEVELS.md), "The note blinding" |
-| Accepted by design | The RPC provider (Helius for now) sees your IP and both halves of a flow. The 1 SOL denomination is public. Deposits are public. A deposit and a spend close together in time can be paired. | [`docs/LEAK-LEDGER.md`](docs/LEAK-LEDGER.md), family D |
-| Quantum | The proofs are hash-based, but Solana signs with Ed25519 only, and the web app's note keys and payout addresses are derived from one Ed25519 wallet signature, so they are only as safe as that wallet secret. A quantum computer that breaks Ed25519 takes the wallet. | [`docs/HACKATHON.md`](docs/HACKATHON.md), TL;DR |
-
-Every soundness figure, with its regime and assumptions, is generated in
-[`docs/SECURITY-LEVELS.md`](docs/SECURITY-LEVELS.md). The only one this README quotes is the
-v1 collision line in the Double-spend row.
+**Post-quantum, scoped.** The proofs are hash-based STARKs (Poseidon2, no elliptic curve in the proof, no trusted
+setup). A payment to a Styx address is sealed with ML-KEM-768 combined with X25519. Your own records are hidden under keys
+derived from your private balance's random secret, which is drawn on the device and never derived from a wallet
+signature; that hiding is computational, resting on the hash function. Solana signatures stay Ed25519: your wallet signs
+your deposits, and a quantum computer that breaks Ed25519 takes that wallet. The key that seals the browser's copy of
+the balance comes from a wallet signature; the 24 words do not depend on it.
 
 ## Security status
 
-v1 has had an **internal, AI-assisted audit** run with Claude Opus 5.5: 79 confirmed findings,
-1 of them critical (the double-spend above). It is **not an external human audit**; an external
-review is the next step. The white paper that reports the audit, `docs/WHITEPAPER.md`, is being
-finalised and will be linked here once it is committed. v1 will not go to mainnet.
-
-**v2** is designed to fix the root cause of the two worst findings, fingerprints and
-challenges packed into one small field element; it is decided and not built. Its design uses
-security profile R: the Poseidon2 hash (width 12), a fingerprint of four field elements, every challenge drawn from a cubic extension field (rate
-1/32, 36 queries, 16 grinding zeros), a statement bound to the key that submits it, and a new
-verifier program. The Poseidon2 hash (WP2) and the extension-field transcript (WP3) are implemented and tested in a v2 workspace that is not yet published in this repository;
-the v2 circuits, prover, verifier and clients come next. The design figures of profile R are in
-[`docs/SECURITY-LEVELS.md`](docs/SECURITY-LEVELS.md) ("v2 candidates").
+v2's evidence is internal: unit, end-to-end and litesvm tests on the real programs, targeted mutation runs, and three
+internal attack passes on the live devnet traffic. The third (2026-10-07; 1,222 pool transactions, 64 scored cases,
+four viewpoints, three attackers) found no structural or record link between a payer and a payee; every right guess
+came from the accepted timing and amount limits above, or from a tie through Helius closed the same day. Two fixes made
+after it, one deposit shape and one size for sealed requests, are in production with their live checks pending. **There
+has been no external audit.** Before any mainnet launch: an external review, an attack test on the new record format,
+and a pass that trims the programs' size and launch cost. The design (security profile R: Poseidon2, a four-element
+fingerprint, verifier challenges from a cubic extension field) and its figures are in
+[`docs/WHITEPAPER-v2.md`](docs/WHITEPAPER-v2.md).
 
 ## Architecture
 
-**Programs on devnet** (the `declare_id!` of each crate, the same in `Anchor.toml`):
+**Programs on devnet:**
 
 | Program | Devnet id | Role |
 |---|---|---|
-| `p01_stark_verifier` | `DGY37k3Jt7cbrfNa9rxyLZVcFB7S7A2NqtVpkh9fWQvs` | FRI verifier written for Solana; accepts the eight v1 circuits |
-| `zk_shielded` | `GbVM5yvetrSD194Hnn1BXnR56F8ZWNKnij7DoVP9j27c` | the pool: shield, withdraw, subscribe, pause, resume, claim |
-| `p01_registry` | `QaQwpvBi1EQpevNE21D2oNBHFsLtoLwa7aXH26zRhQB` | merchant services and stealth meta-addresses |
-| `p01_relayer` | `2okhzLVr6FEq5jP19KT6VurcSutx2zE4RhkRamrk5WpW` | relay jobs; deployed, but no node operates it |
+| `zk_shielded` | `GbVM5yvetrSD194Hnn1BXnR56F8ZWNKnij7DoVP9j27c` | the pool: v2 deposits, payments, claims and the move of v1 notes; it still holds the v1 pools. Upgraded for v2 on 2026-10-04, last on 2026-10-06 |
+| `p01_stark_verifier_v2` | `DpqfTShwGBKQVe21EDHpg6rxkWsMYVVmbMUuK33nnAJN` | the v2 verifier. Deployed 2026-10-04, last upgraded 2026-10-06 |
+| `p01_stark_verifier` | `DGY37k3Jt7cbrfNa9rxyLZVcFB7S7A2NqtVpkh9fWQvs` | the v1 verifier (eight v1 circuits) |
+| `p01_registry` | `QaQwpvBi1EQpevNE21D2oNBHFsLtoLwa7aXH26zRhQB` | v1 merchant services and stealth meta-addresses |
+| `p01_relayer` | `2okhzLVr6FEq5jP19KT6VurcSutx2zE4RhkRamrk5WpW` | deployed, not operated |
 
-A subscription pays the retailer named when the vault was created.
-No instruction reads the registry, so a merchant must check a vault against its registry entry
-off chain (the merchant SDK does). There is no cancel and no refund: a vault's money can only
-go to that retailer.
-
-**Circuits the product uses** (the shipped prover exports exactly these five):
-
-- **C0** subscriber ownership: proves you own a subscription vault without naming a wallet
-  (pause, resume).
-- **C1** pool commitment and **C3** Merkle path: the older withdrawal pair of the paused mobile
-  app and extension; the web app refuses it.
-- **C6** Merkle update: the deposit (shield).
-- **C7** spend: the web withdrawal and subscription, with no commitment published.
-
-C2, C4 and C5 have no caller since 2026-09-23 and stay in the verifier until the v2 redeploy.
-
-**The shipped prover blob** is `packages/stark-prover/wasm/p01_stark_bg.wasm`, 240,172 bytes,
-SHA-256 `241caaab…`. A circuit-7 proof from it was accepted on devnet (slot 502,692,190).
-
-| Parameter | Value |
-|---|---|
-| Field and hash | Goldilocks (`p = 2^64 − 2^32 + 1`), Poseidon |
-| Configured FRI parameters | 22 queries on C0 `subscriber_ownership`, C3 `merkle_path`, C4 `confidential_balance`, C5 `transfer`, C6 `merkle_update` and C7 `spend`; 27 on C1 `pool_commitment` and C2 `balance_proof`; blowup 16; FRI rate 1/16 enforced by the verifier on every circuit (final-polynomial degree bound over its size); grinding `GRINDING_BITS = 22`. Read from `programs/p01_stark_verifier/src/compact_proof.rs` |
+**Off chain:** the web app at styx.cash (Vercel) is the Oblivious HTTP relay and the read proxy; the worker on Railway
+(`ops/styx-v2-ticker`, code in `packages/pool-core/src/server`) is the gateway, the relayer, the checkpoint crank and the
+mirror of the pool's public windows.
 
 ```
 Protocol-01/
-├── apps/
-│   ├── web/                Next.js app at styx.cash (the live client)
-│   ├── mobile/             Expo wallet (paused)
-│   └── extension/          Chrome MV3 wallet (paused)
-├── packages/               TypeScript packages, published under @protocol-01
-│   ├── stark-prover/       WASM prover and on-chain submitter (repo 0.2.0, npm 0.1.3)
-│   ├── privacy-sdk/        identity, denominations, registry and relay helpers; no pool instruction (repo 2.0.0, npm 1.0.5)
-│   ├── specter-sdk/        stealth addresses and service registry (repo 0.5.0, npm 0.4.3)
-│   ├── merchant-sdk/       server side for merchants: register, payments, vaults (0.1.3)
-│   ├── auth-sdk/           "Login with P-01" (0.1.1)
-│   ├── p01-js/             merchant pay button and browser SDK (repo 0.4.0, npm 0.3.2)
-│   ├── rpc-config/         shared RPC connection manager (0.1.2)
-│   └── pay-core/           core of the /pay page (not published)
-├── programs/               the four Anchor programs above
-├── stark/                  Rust prover and the eight v1 AIRs, compiled to WASM
-├── tools/security-levels/  generates docs/SECURITY-LEVELS.md
-└── verify/                 p01-verify.mjs: chain probes and frozen replay fixtures
+├── apps/web/                  Next.js app at styx.cash (the live client; v2 behind NEXT_PUBLIC_STYX_V2=1)
+├── packages/
+│   ├── pool-core/             the v2 core: wallet, plug-and-play API, prover client, chain, transports, worker (unpublished)
+│   ├── pay-core/              internal, v1 stealth adapters of the web app (unpublished)
+│   ├── stark-prover/          the v1 prover (v1 only)
+│   ├── privacy-sdk/ specter-sdk/ merchant-sdk/ auth-sdk/ p01-js/   v1 only (see each README)
+│   └── rpc-config/            Solana RPC failover helper
+├── v2/                        the v2 Rust workspace: Poseidon2, the extension-field transcript, the v2 circuit and its WASM
+├── programs/                  the Anchor programs above
+├── stark/                     the v1 Rust prover and its eight AIRs
+├── ops/styx-v2-ticker/        the worker's build and Railway settings
+└── tools/, verify/            the soundness-figure generator and chain probes
 ```
 
-The pool instructions the web app sends are built in `apps/web/lib/privacy/pool`, not by
-`privacy-sdk`. `@protocol-01/stark-prover` 0.1.3 on npm predates the current verifier, which
-rejects its proofs; 0.2.0 is not published yet.
+Each package README says whether it is current, v1 only or legacy, and what is on npm (checked 2026-10-07).
+
+## For partners: the private balance in two calls
+
+`@protocol-01/pool-core/easy` opens a private balance with one wallet signature and no setup step. It is not published
+on npm: partners use it from this repository. Full API and what to tell your users:
+[`packages/pool-core/README.md`](packages/pool-core/README.md).
+
+```ts
+import { unlockMessage, localKeyFromSignature, openPrivateBalance } from '@protocol-01/pool-core/easy';
+
+const msg = new TextEncoder().encode(unlockMessage({ domain: 'your.app', address }));
+const localKey = localKeyFromSignature(await wallet.signMessage(msg), address);
+const pb = await openPrivateBalance({ deps, storage, windows, localKey });
+
+const { text } = await pb.wallet.createRequest({ amountLamports: 50_000_000n });   // receive 0.05 SOL
+const plan = pb.wallet.planPayment({ to: { kind: 'request', text: theirRequest }, amountLamports: 20_000_000n });
+await pb.wallet.send(await pb.wallet.prepare(plan));                                // pay 0.02 SOL
+```
+
+Any partner integration raises questions this repository does not answer: whether running or embedding a payment
+relay, a custodial-looking flow or a merchant service needs a licence or registration where the partner operates, and
+what the partner must disclose to its users. Those are for counsel.
+
+## v1, the devnet fallback
+
+v1 moved fixed notes of 0.1, 1 or 10 SOL (earlier 1 SOL only) through the same `zk_shielded` program and the v1 verifier.
+It stays on devnet as the fallback: v1 notes you hold count in your v2 balance and move into v2 when a send needs them.
+Notes of the closed 100, 500 and 1,000 SOL pools cannot move. v1 will not go to mainnet. Its internal, AI-assisted
+audit reported 79 confirmed findings, one critical; its full leak list is [`docs/LEAK-LEDGER.md`](docs/LEAK-LEDGER.md)
+(in French), its paper [`docs/WHITEPAPER.md`](docs/WHITEPAPER.md).
+
+A v1 subscription pays the retailer named when the vault was created. No instruction reads the registry, so a
+merchant must check a vault against its registry entry off chain (the merchant SDK does). There is no cancel and no
+refund: a vault's money can only go to that retailer.
+
+| Limit | In plain words | Details |
+|---|---|---|
+| Double-spend | **One v1 deposit can be withdrawn twice.** Protection against it is not guaranteed in v1: a note's fingerprint is one field element, so a birthday search of about 2^32 Poseidon evaluations (generic collision bound, classical) finds two notes with the same fingerprint. Addressed by design in v2 (a four-element fingerprint). | ledger F2, audit F03 (critical); [`docs/SECURITY-LEVELS.md`](docs/SECURITY-LEVELS.md), "Hash-collision lines" |
+| Forgery floor | v1 draws the verifier's challenges from the base field (about 2^64 values); v2 draws them from a cubic extension field. | audit F52 (high); [`docs/SECURITY-LEVELS.md`](docs/SECURITY-LEVELS.md) |
+| The issuer | The v1 deployment derives every note it hands out from its own seed, so it can tell which note is yours. | [`docs/LEAK-LEDGER.md`](docs/LEAK-LEDGER.md), D5 |
 
 ### zkSPL: removed
 
-The confidential-SPL program `p01_zkspl` was not deployed on devnet, and it was deleted from the
-repo on 2026-09-23. `@protocol-01/zkspl-sdk` 0.1.3 stays on npm and describes a design the
-program never enforced: the `prove_balance` threshold was not enforced, and neither was
-conservation on `withdraw`, so a holder could have withdrawn any amount the vault held (audit
-F46). Do not use it.
+The confidential-SPL program `p01_zkspl` was not deployed on devnet, and it was deleted from the repository on
+2026-09-23. `@protocol-01/zkspl-sdk` 0.1.3 stays on npm and describes a design the program never enforced: the
+`prove_balance` threshold was not enforced, and neither was conservation on `withdraw`, so a holder could have withdrawn
+any amount the vault held (audit F46). Do not use it.
 
 ## Developers
 
-**Prerequisites:** Node.js 24 (`.node-version`), pnpm 9.15.9 (`packageManager`), Rust stable,
-Anchor 0.32.1 and Solana CLI 3.1.9 for the programs (`Anchor.toml`). Rebuilding the prover blob
-byte for byte needs the pinned toolchain in the header of `scripts/ci/wasm-repro.mjs` (rustc
-1.98.1, wasm-pack 0.14.0, wasm-bindgen 0.2.114, binaryen version_117) on Windows x64.
+**Prerequisites:** Node.js 24 (`.node-version`), pnpm 9.15.9 (`packageManager`), Rust stable, Anchor 0.32.1 and Solana
+CLI 3.1.9 for the programs (`Anchor.toml`).
 
 ```bash
-git clone https://github.com/IsSlashy/Protocol-01.git && cd Protocol-01
 pnpm install
 
-pnpm --filter @protocol-01/web dev          # the web app on localhost
-pnpm --filter @protocol-01/web test         # web unit tests (vitest)
-pnpm --filter @protocol-01/web test:pool    # pool client tests
-pnpm --filter @protocol-01/web build        # production build
-pnpm --filter @protocol-01/stark-prover test
+# the web app with v2 on (it needs a worker, below)
+cd apps/web && NEXT_PUBLIC_STYX_V2=1 npx next dev
 
-cargo test -p p01-stark --release                                     # prover and AIRs
-cargo test --locked --manifest-path tools/security-levels/Cargo.toml  # soundness figures and prose checks
-bash scripts/ci/sbf-litesvm.sh                                        # build the programs, run litesvm suites
+# tests
+cd apps/web && npx vitest run && npx vitest run -c vitest.ui.config.ts && npx vitest run -c vitest.pool.config.mts
+cd packages/pool-core && npx vitest run && npx vitest run -c vitest.timing.config.ts && npx vitest run -c vitest.litesvm.config.ts
+
+# a production build with v2 on
+cd apps/web && NEXT_PUBLIC_STYX_V2=1 npx next build
 ```
 
-**Check the prover blob and the deployed verifier yourself:**
+**Running v2 locally on devnet** takes a worker and the web app pointed at it:
 
-```bash
-node scripts/ci/wasm-repro.mjs                                             # rebuild the blob, compare byte for byte
-node packages/stark-prover/scripts/deployed-verifier-check.mjs             # blob matches the record of the deployment
-node packages/stark-prover/scripts/deployed-verifier-check.mjs --verify-onchain  # re-read the verifier from devnet
-```
+- The worker: `npx tsx packages/pool-core/src/server/main.ts`, with a devnet relayer keypair you fund
+  (`P01_V2_RELAYER_KEYPAIR_FILE`), `P01_V2_RPC_URLS`, `P01_V2_FIRST_SLOT=507493399`, `P01_V2_EPOCH_SLOTS=750`,
+  `P01_V2_ALT=AUzwyFpMXPqhYjtN9LjVcGN6oLWZg8MPrbqF5SQ2Akbq`, `P01_V2_STATE_DIR`, `P01_V2_LISTEN=127.0.0.1:<port>`, and a
+  `P01_V2_POW_SECRET` (64 hex) shared with the web app. Every variable and its default is in the header of
+  `packages/pool-core/src/server/main.ts`.
+- The web app: `NEXT_PUBLIC_STYX_V2=1`, `P01_V2_WORKER_URL=http://127.0.0.1:<port>`, the same `P01_V2_POW_SECRET`,
+  `P01_V2_RPC_URLS`, `P01_V2_FIRST_SLOT`, `P01_V2_EPOCH_SLOTS`, `P01_V2_ALT`, `P01_V2_ERA=0` and `NEXT_PUBLIC_P01_V2_ERA=0`.
+  Without the OHTTP key variables the app uses the plain route and says so before each send.
+- `scripts/bench/wp10d/worker.sh` and `scripts/bench/wp10d/web.sh` are the recipes we use on our own machine (their paths
+  are ours; read them before running).
 
-`verify/p01-verify.mjs` walks real devnet transactions and prints what an observer can link.
-Security reports: [`SECURITY.md`](SECURITY.md). Past corrections and events:
-[`docs/HISTORY.md`](docs/HISTORY.md); the old roadmap: [`docs/ROADMAP-ARCHIVE.md`](docs/ROADMAP-ARCHIVE.md).
+Security reports: [`SECURITY.md`](SECURITY.md). Past corrections and events: [`docs/HISTORY.md`](docs/HISTORY.md).
 
 ## License
 
-Copyright &copy; 2025-2026 Volta Team. Source-available under the
-[PolyForm Strict License 1.0.0](./LICENSE). You may read, build, run and audit the code, verify
-its proofs and replay the benchmark, for noncommercial purposes. Commercial use, production
-deployment, changes, derivative works and redistribution need a written license from Volta
-Team: [styx.cash/licenses](https://styx.cash/licenses), legal@protocol-01.com.
+Copyright &copy; 2025-2026 Volta Team. The repository has been private since 2026-10-02. The code
+is licensed under the [PolyForm Strict License 1.0.0](./LICENSE): reading, building, running and auditing it for
+noncommercial purposes. Commercial use, production deployment, changes, derivative works and redistribution need a
+written license from Volta Team: [styx.cash/licenses](https://styx.cash/licenses), legal@protocol-01.com.
 
-What was published under MIT stays MIT: every commit of this repository before the relicensing
-commit, and every `@protocol-01` npm version published before 2026-09-22, are available under
-the MIT License ([`LICENSE-MIT-BEFORE-POLYFORM`](./LICENSE-MIT-BEFORE-POLYFORM)). That grant is
-not withdrawn.
+What was published under MIT stays MIT: every commit of this repository before the relicensing commit, and every
+`@protocol-01` npm version published before 2026-09-22, are available under the MIT License
+([`LICENSE-MIT-BEFORE-POLYFORM`](./LICENSE-MIT-BEFORE-POLYFORM)). That grant is not withdrawn.
