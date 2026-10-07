@@ -727,6 +727,7 @@ function V2Topic({ t, n, group }: { t: T; n: number; group: string }) {
                 href={`https://explorer.solana.com/address/${p.id}?cluster=devnet`}
                 target="_blank"
                 rel="noopener noreferrer"
+                className="styx-link"
                 style={{ wordBreak: "break-all" }}
               >
                 <code>{p.id}</code>
@@ -759,7 +760,8 @@ function V2Topic({ t, n, group }: { t: T; n: number; group: string }) {
       </section>
 
       <p className="styx-docs-lede" id="v2-changelog">
-        {t("v2site.docs.changelogLead")} <a href="/changelog">{t("v2site.docs.changelogLink")}</a>.
+        {t("v2site.docs.changelogLead")}{" "}
+        <a href="/changelog" className="styx-link">{t("v2site.docs.changelogLink")}</a>.
       </p>
     </article>
   );
