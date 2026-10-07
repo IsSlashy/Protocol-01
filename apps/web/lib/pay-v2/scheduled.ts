@@ -1,4 +1,5 @@
 import type { DepositSigner, Payee, StyxWalletView } from "./core";
+import { stageError } from "./errors";
 
 /**
  * The scheduled send of /app with the v2 switch on (founder 2026-10-04 point 21): when the private balance does not
@@ -77,6 +78,8 @@ export function scheduleSend(o: {
   let cancelled = false;
   let leaving = false;
   let deposited = false;
+  // the step running, named in a failure that has no code of its own (founder 2026-10-07)
+  let stage: "deposit" | "plan" | "prove" | "send" = "deposit";
   let wake: (() => void) | null = null;
 
   /** Resolves on the next core event, after `ms`, or at a cancel, whichever comes first. */
@@ -111,6 +114,7 @@ export function scheduleSend(o: {
     }
     for (;;) {
       if (cancelled) return o.onState({ phase: "cancelled", deposited });
+      stage = "plan";
       let plan;
       try {
         plan = wallet.planPayment({ to: o.to, amountLamports: o.amountLamports, source: "auto" });
@@ -138,13 +142,15 @@ export function scheduleSend(o: {
       }
       leaving = true;
       o.onState({ phase: "leaving" });
+      stage = "prove";
       const prepared = await wallet.prepare(plan);
+      stage = "send";
       const result = await wallet.send(prepared, { mode: plan.guard.verdict === "discreet" ? "discreet" : "immediate" });
       return o.onState({ phase: "sent", slot: result.slot, claimLink: result.claimLink });
     }
   }
 
-  const done = run().catch((error) => o.onState({ phase: "failed", error, deposited }));
+  const done = run().catch((error) => o.onState({ phase: "failed", error: stageError(stage, error), deposited }));
   return {
     cancel() {
       if (leaving) return;
