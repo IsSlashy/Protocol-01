@@ -3,6 +3,8 @@
 import { useEffect, useMemo, useState, type ReactNode } from "react";
 import type { Connection, PublicKey, Transaction } from "@solana/web3.js";
 import clsx from "clsx";
+import QRCode from "react-qr-code";
+import { Copy } from "lucide-react";
 import { useT } from "@/i18n";
 import { usePayV2 } from "@/lib/pay-v2/wire";
 import { formatSol } from "@/lib/pay-v2/amount";
@@ -89,6 +91,7 @@ export default function AppV2(props: {
             </button>
           ))}
         </div>
+        <CopyAddressButton />
         {props.walletButton}
       </div>
 
@@ -325,7 +328,13 @@ function StyxAddress() {
   return (
     <div className="card space-y-2 p-4">
       <p className="text-xs uppercase tracking-wider text-p01-text-muted">{t("v2.app.addressLabel")}</p>
-      <p className="break-all font-mono text-xs text-p01-text">{address}</p>
+      {/* 1,671 characters: shown, copied and scanned, never typed */}
+      <div className="flex flex-col items-start gap-3 sm:flex-row">
+        <div className="shrink-0 bg-white p-2" data-testid="v2-address-qr">
+          <QRCode value={address} size={160} level="L" />
+        </div>
+        <p className="w-full min-w-0 break-all font-mono text-xs text-p01-text">{address}</p>
+      </div>
       <button
         type="button"
         className="btn-secondary px-3 py-1 text-xs"
@@ -334,6 +343,36 @@ function StyxAddress() {
         {copied ? t("v2.app.copied") : t("v2.app.copy")}
       </button>
     </div>
+  );
+}
+
+/** Next to the wallet button: copies the user's Styx address (founder 2026-10-07), once the core has one. */
+function CopyAddressButton() {
+  const t = useT();
+  const { wallet } = usePayV2();
+  const [copied, setCopied] = useState(false);
+  let address: string | null = null;
+  try {
+    address = wallet?.address?.() || null;
+  } catch {
+    address = null;
+  }
+  useEffect(() => {
+    if (!copied) return;
+    const timer = setTimeout(() => setCopied(false), 2_000);
+    return () => clearTimeout(timer);
+  }, [copied]);
+  if (!address) return null;
+  return (
+    <button
+      type="button"
+      className="styx-app-wallet"
+      aria-label={copied ? t("v2.app.copiedAddress") : t("v2.app.copyAddress")}
+      title={t("v2.app.copyAddress")}
+      onClick={() => void navigator.clipboard?.writeText(address!).then(() => setCopied(true))}
+    >
+      <Copy className="h-3.5 w-3.5" aria-hidden="true" /> {copied ? t("v2.app.copiedAddress") : t("v2.app.copyAddressShort")}
+    </button>
   );
 }
 

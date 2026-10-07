@@ -1,3 +1,4 @@
+import { decodeStatic } from "@protocol-01/pool-core";
 import { PublicKey } from "@solana/web3.js";
 import type { Payee } from "./core";
 
@@ -47,6 +48,15 @@ export function parseRecipient(text: string): Payee | null {
   const s = text.trim();
   if (!s) return null;
   if (/^[A-Za-z0-9_-]{311}$/.test(s) && decode(s)?.length === REQUEST_RAW_BYTES) return { kind: "request", text: s };
+  // a Styx address (founder 2026-10-07): the core's own decoder checks its version and length
+  if (/^[A-Za-z0-9_-]{1600,1700}$/.test(s)) {
+    try {
+      decodeStatic(s);
+      return { kind: "static", text: s };
+    } catch {
+      return null;
+    }
+  }
   if (/^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(s)) {
     try {
       return { kind: "address", address: new PublicKey(s).toBase58() };
