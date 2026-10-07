@@ -136,6 +136,12 @@ export interface StyxWalletView {
   prepare(plan: PaymentPlan, o?: { confirmSelfLink?: boolean; confirmExactExit?: boolean }): Promise<PreparedPayment>;
   /** WP10d point 58, WP10e item 4: withdraw the shifted amount (absent: the screen offers the exact exit after the warning only) */
   exitDiluted?(o: DilutedExitView): Promise<{ pieces: bigint[]; kept: bigint; results: SendResult[] }>;
+  /**
+   * Point 84 (founder 2026-10-07): the user's own withdrawal from the click. While the exit guard holds it, nothing is
+   * proved or sent; it leaves at the latest at a time limit the core draws (8 to 12 minutes), `leavesBy` in unix
+   * seconds. The plain warnings are confirmed as for prepare; `signal` cancels it while it waits.
+   */
+  withdraw?(o: { address: string; amountLamports: bigint; confirmSelfLink?: boolean; confirmExactExit?: boolean; signal?: AbortSignal; onHold?: (h: { leavesBy: number }) => void }): Promise<SendResult>;
   send(pp: PreparedPayment, o?: { mode?: "immediate" | "discreet" }): Promise<SendResult>;
   createRequest(o?: { amountLamports?: bigint }): Promise<{ id: string; text: string }>;
   planDeposit?(o: { targetLamports: bigint }): DepositPlan;

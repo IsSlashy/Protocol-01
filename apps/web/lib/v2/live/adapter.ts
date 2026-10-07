@@ -252,6 +252,7 @@ export async function liveWallet(o: {
       address: () => (open ? address ?? "" : ""),
       claim: (link: string) => core.claim(link) as Promise<SendResult>,
       exitDiluted: (x) => core.exitDiluted(x) as Promise<{ pieces: bigint[]; kept: bigint; results: SendResult[] }>,
+      withdraw: (x) => core.withdraw(x) as Promise<SendResult>,
       claimRefunds(): ClaimRefundView[] {
         if (!open) return [];
         return core.claimRefunds().map((c) => ({ id: c.id, lamports: c.lamports, tExp: c.tExp, link: c.link, claimed: c.claimed || c.refunded }));
