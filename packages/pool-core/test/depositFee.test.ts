@@ -20,7 +20,7 @@ describe('deposit fee', () => {
   it('vp_deposit names the treasury last only when the fee is not 0', () => {
     const k = () => Keypair.generate().publicKey;
     const pa: PoolAccounts = { era: 0n, queue: k(), cptable: k(), nfTree: () => k(), currentTree: 0 };
-    const keys = (p: PoolAccounts) => vpDeposit(k(), p, SOL, [1n, 2n, 3n, 4n])[1].keys.map((m) => m.pubkey.toBase58());
+    const keys = (p: PoolAccounts) => vpDeposit(k(), p, SOL, [1n, 2n, 3n, 4n]).at(-1)!.keys.map((m) => m.pubkey.toBase58());
     expect(keys(pa)).not.toContain(TREASURY_AUTHORITY.toBase58());
     expect(keys({ ...pa, depositFeeBps: 0n })).toHaveLength(9);
     const withFee = keys({ ...pa, depositFeeBps: 100n });
