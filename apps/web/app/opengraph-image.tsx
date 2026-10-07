@@ -19,7 +19,7 @@ import { join } from "node:path";
  */
 export const size = { width: 1200, height: 630 };
 export const contentType = "image/png";
-export const alt = "Styx: pay anyone on Solana, privately. A river of light with one cyan note crossing it.";
+export const alt = "Styx: pay anyone on Solana, privately. The Styx river of light, one cyan note crossing it.";
 
 export default async function OpengraphImage() {
   // [VISUALS 2026-09-12] The river of light generated for the home page, as
@@ -49,19 +49,6 @@ export default async function OpengraphImage() {
           width={1200}
           height={675}
           style={{ position: "absolute", left: 0, top: -22, width: 1200, height: 675, opacity: 0.6, objectFit: "cover" }}
-        />
-        {/* The note crossing: one cyan light on the river, as on the home page */}
-        <div
-          style={{
-            position: "absolute",
-            left: 842,
-            top: 404,
-            width: 14,
-            height: 14,
-            borderRadius: 999,
-            background: "#00ffe5",
-            boxShadow: "0 0 18px 6px rgba(0,255,229,0.55), 0 0 60px 22px rgba(57,197,187,0.28)",
-          }}
         />
         {/* Wordmark */}
         <div style={{ display: "flex", alignItems: "baseline", gap: 20 }}>
