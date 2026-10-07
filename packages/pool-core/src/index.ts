@@ -26,6 +26,8 @@ export * from './envelope';
 export * from './claim';
 export { encodeMigration, decodeMigration, encodeSweep, decodeSweep, type SweepRequest, type V1Prover, type V1MigrationProof } from './migrate';
 export * from './transport/ohttp';
+// point 86: the app's chain reads over OHTTP (or the site's plain read proxy)
+export { batched, ohttpReader, plainReader, ReadRouteMissing, OHTTP_READ_PATH, READ_PATH, READ_REQUEST_UNIT, responseBucket, type JsonRpcReader, type ReadReply } from './transport/ohttpRead';
 // the Styx static address codec, for the screens that recognise an address before paying it
 export { decodeStatic, encodeStatic, STATIC_RAW_BYTES, STATIC_VERSION, type StaticAddress } from './staticAddr';
 // the plug-and-play private balance (founder 2026-10-07 point 78)

@@ -15,6 +15,9 @@
  * P01_V2_STOP_LOSS_LAMPORTS (overrides it), P01_V2_FLOOR_LAMPORTS, P01_V2_LOSS_LAMPORTS_PER_DAY, P01_V2_BUDGET_WAIT_MS.
  * WP10c: P01_V2_POW_SECRET (64 hex, shared with the Vercel routes) turns the proof of work on (P01_V2_POW_BASE_BITS 16,
  * P01_V2_POW_MAX_BITS 20, P01_V2_POW_RATE_PER_MINUTE 120).
+ * Point 86: with the OHTTP gateway on, the worker also answers the app's chain reads sealed to it (OHTTP_READ_PATH),
+ * from the first P01_V2_RPC_URLS entry, only through the site's relay when P01_V2_POW_SECRET is set (its derived relay
+ * token), under P01_V2_READ_PER_HOUR (default 60,000, one count per request or batch) and P01_V2_READ_MAX_IN_FLIGHT (32).
  * It logs no IP and no submission content.
  */
 import { readFileSync } from 'node:fs';
@@ -26,6 +29,7 @@ import { SUBMISSION_BYTES } from '../relayer/submission';
 import { createRelayerHttpServer } from './node';
 import { budgetFromEnv, DEFAULT_ABUSE, type AbuseConfig } from '../relayer/guards';
 import { createPowGate, powSecretFromHex } from '../pow';
+import { createReadGuard, readRelayToken } from './read';
 import { FileStore } from './fileStore';
 import { createCrank } from './crank';
 import { Connection, Transaction, type TransactionInstruction } from '@solana/web3.js';
@@ -112,11 +116,22 @@ export async function main(): Promise<void> {
     load: () => { const c = svc.relayer.counters(); return (c.queued + c.running) / (maxQueued + (abuse.maxRunning ?? DEFAULT_ABUSE.maxRunning)); },
   }) : undefined;
   if (!pow) console.log('v2 worker: no P01_V2_POW_SECRET, the proof of work is OFF');
+  // point 86: the app's chain reads, sealed to the gateway by the browser and relayed by the site; the RPC URL and its
+  // key stay here (never in a reply: handleRead answers 'upstream' on any error)
+  const read = gateway ? {
+    upstream: async (text: string) => {
+      const res = await fetch(urls[0], { method: 'POST', headers: { 'content-type': 'application/json' }, body: text, signal: AbortSignal.timeout(20_000) });
+      return { status: res.status, body: await res.text() };
+    },
+    guard: createReadGuard({ perHour: num('P01_V2_READ_PER_HOUR') ?? 60_000, maxInFlight: num('P01_V2_READ_MAX_IN_FLIGHT') ?? 32 }),
+    relayToken: powSecret ? readRelayToken(powSecret) : null,
+  } : undefined;
+  if (gateway && !powSecret) console.log('v2 worker: the OHTTP read path takes reads from any caller (no P01_V2_POW_SECRET, no relay token)');
   const [host, port] = (process.env.P01_V2_LISTEN ?? '127.0.0.1:8787').split(':');
   const server = createRelayerHttpServer({
     relayer: svc.relayer, mirror: svc.mirror, gateway, submitterKey: svc.submitter,
     ipMode: process.env.P01_V2_IP_MODE === 'socket' ? 'socket' : 'none',
-    maxBodyBytes: SUBMISSION_BYTES + 4_096, requestTimeoutMs: 10_000, headersTimeoutMs: 5_000, maxConnections: 1_024, pow,
+    maxBodyBytes: SUBMISSION_BYTES + 4_096, requestTimeoutMs: 10_000, headersTimeoutMs: 5_000, maxConnections: 1_024, pow, read,
   });
   server.listen(Number(port), host, () => console.log(`v2 relayer listening on ${host}:${port}`));
 }
