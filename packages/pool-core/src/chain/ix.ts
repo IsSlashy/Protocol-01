@@ -14,6 +14,8 @@ export const ZK_SHIELDED = new PublicKey('GbVM5yvetrSD194Hnn1BXnR56F8ZWNKnij7DoV
 export const VERIFIER_V2 = new PublicKey('DpqfTShwGBKQVe21EDHpg6rxkWsMYVVmbMUuK33nnAJN');
 export const VERIFY_CU = 1_400_000;
 export const DEPOSIT_CU = 310_000;
+/** forensics pass 3 (2026-10-07): one fixed price on every deposit, so a wallet that adds a price only when none is set leaves the shape uniform (310 lamports at the limit) */
+export const DEPOSIT_CU_PRICE_MICROLAMPORTS = 1_000;
 /** wp6-interface 22:50: 8 fragment receipts + 3 phase-2 part receipts per buffer */
 export const RECEIPTS = 11;
 export const PHASE2_PARTS = 3;
@@ -69,7 +71,11 @@ export function vpDeposit(signer: PublicKey, pa: PoolAccounts, door: bigint, x: 
     w(pdas.tree(pa.era, pa.currentTree)), w(pdas.tree(pa.era, pa.currentTree + 1)), r(SYSVAR_INSTRUCTIONS_PUBKEY), r(SystemProgram.programId),
   ];
   if ((pa.depositFeeBps ?? 0n) > 0n) keys.push(w(TREASURY_AUTHORITY));
-  return [ComputeBudgetProgram.setComputeUnitLimit({ units: DEPOSIT_CU }), new TransactionInstruction({ programId: ZK_SHIELDED, keys, data: Buffer.from(data) })];
+  return [
+    ComputeBudgetProgram.setComputeUnitLimit({ units: DEPOSIT_CU }),
+    ComputeBudgetProgram.setComputeUnitPrice({ microLamports: DEPOSIT_CU_PRICE_MICROLAMPORTS }),
+    new TransactionInstruction({ programId: ZK_SHIELDED, keys, data: Buffer.from(data) }),
+  ];
 }
 
 export function vpStageWrite(signer: PublicKey, offset: number, bytes: Uint8Array): TransactionInstruction {
