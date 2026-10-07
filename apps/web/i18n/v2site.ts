@@ -83,6 +83,10 @@ export const v2SiteEn = {
     v1Body: 'It was written before Styx v2, which has run on Solana devnet since 2026-10-07. What v2 changes is in the changelog; the v2 white paper comes next.',
     changelogLink: 'Read the v2 changelog',
   },
+  founder: {
+    v2programs: 'zk_shielded and p01_stark_verifier_v2 run Styx v2; p01_stark_verifier and p01_registry serve v1, and p01_relayer is deployed and not operated.',
+    v2circuits: 'The eight v1 circuits and the one v2 payment circuit.',
+  },
   explorer: {
     v1Note: 'The figures below count the v1 pools. Styx v2 has run on devnet since 2026-10-07; its own counter comes next.',
   },
@@ -170,6 +174,10 @@ export const v2SiteFr: typeof v2SiteEn = {
     v1Title: 'Ce livre blanc décrit la v1',
     v1Body: 'Il a été écrit avant Styx v2, qui tourne sur le devnet Solana depuis le 2026-10-07. Ce que change la v2 est dans le journal des versions ; le livre blanc v2 suit.',
     changelogLink: 'Lire le journal des versions v2',
+  },
+  founder: {
+    v2programs: 'zk_shielded et p01_stark_verifier_v2 font tourner Styx v2 ; p01_stark_verifier et p01_registry servent la v1, et p01_relayer est déployé mais pas exploité.',
+    v2circuits: 'Les huit circuits v1 et le circuit de paiement v2.',
   },
   explorer: {
     v1Note: 'Les chiffres ci-dessous comptent les pools v1. Styx v2 tourne sur le devnet depuis le 2026-10-07 ; son propre compteur suit.',
