@@ -27,8 +27,9 @@ export const DILUTED_SPREAD_SECONDS = EXIT_SPREAD_SECONDS;
  *    is an inline line, before any plan or proof.
  *  - The proof starts as soon as amount and address are both valid (D-V19 reading (b)), so the click only submits;
  *    a change of either cancels it on the device.
- *  - The wallet guard (principal goal (b)) is shown on every send: 'hold' never submits and starts no proof;
- *    'discreet' submits only in discreet mode, with its line on screen.
+ *  - The wallet guard is shown on every send. Point 82 (founder 2026-10-07): a payment inside the pool leaves at
+ *    once and a 'hold' is one short notice that the receiver could match it by time; a withdrawal to a Solana address
+ *    keeps its guard ('hold' never submits and starts no proof). 'discreet' submits only in discreet mode.
  *  - Before the proof: the young-note crowd, the abandoned change, the residual of an older note's move.
  *  - When the private balance does not cover it and a deposit signer is connected (point 21), the send is scheduled:
  *    the missing doors are deposited (one public deposit), then it leaves by itself once the guard allows, with the
@@ -131,6 +132,9 @@ export default function FreeAmountSend({ onBusyChange }: { onBusyChange?: (busy:
   const plan = planned && "plan" in planned ? planned.plan : null;
   const usable = plan && plan.route.route === "v2" ? plan : null;
   const verdict = usable?.guard.verdict ?? null;
+  // Point 82 (founder 2026-10-07): a payment inside the pool leaves at once, like v1; a small crowd is one short
+  // notice that the receiver could match it by time. A withdrawal to a Solana address keeps its guard.
+  const held = verdict === "hold" && usable?.to.kind === "address";
 
   // WP10d points 54 and 58: an exit back to the user's own wallets, or an exact exit that its amount gives away, is
   // built only after the user accepted the plain warning (per payment: a new amount or address asks again)
@@ -142,7 +146,7 @@ export default function FreeAmountSend({ onBusyChange }: { onBusyChange?: (busy:
   const [diluted, setDiluted] = useState<{ n: number; k: number; startsAt: number | null; done: boolean } | null>(null);
 
   useEffect(() => {
-    if (!wallet || !usable || usable.guard.verdict === "hold" || blocked) return;
+    if (!wallet || !usable || (usable.guard.verdict === "hold" && usable.to.kind === "address") || blocked) return;
     let cancelled = false;
     let pp: PreparedPayment | null = null;
     setError(null);
@@ -189,10 +193,10 @@ export default function FreeAmountSend({ onBusyChange }: { onBusyChange?: (busy:
   }
 
   const discreet = verdict === "discreet" || (verdict === "send" && discreetChosen);
-  const canSend = !!wallet && !!prepared && !!usable && verdict !== "hold" && !sending && !alert && !blocked && !diluted;
+  const canSend = !!wallet && !!prepared && !!usable && !held && !sending && !alert && !blocked && !diluted;
 
   async function submit() {
-    if (!wallet || !prepared || !usable || usable.guard.verdict === "hold" || sending) return;
+    if (!wallet || !prepared || !usable || (usable.guard.verdict === "hold" && usable.to.kind === "address") || sending) return;
     setSending(true);
     onBusyChange?.(true);
     setError(null);
@@ -415,7 +419,12 @@ export default function FreeAmountSend({ onBusyChange }: { onBusyChange?: (busy:
       {planned && "error" in planned && <p className="text-sm text-p01-red">{t("v2.send.planError").replace("{reason}", planned.error)}</p>}
       {plan && plan.route.route !== "v2" && <p className={WARN}>{t("v2.send.refused")}</p>}
 
-      {usable && verdict === "hold" && (
+      {usable && verdict === "hold" && !held && (
+        <p className="text-xs text-p01-text-muted" data-testid="v2-guard-notice">
+          {t("v2.send.smallCrowd").replace("{entered}", countPhrase(t, usable.guard.crowd, "v2.send.enteredOne", "v2.send.enteredMany"))}
+        </p>
+      )}
+      {usable && held && (
         <p className={WARN} data-testid="v2-guard-hold">
           {t("v2.send.hold").replace("{entered}", countPhrase(t, usable.guard.crowd, "v2.send.enteredOne", "v2.send.enteredMany")).replace("{threshold}", String(usable.guard.threshold))}{" "}
           {usable.guard.waitSeconds === null

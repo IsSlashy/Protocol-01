@@ -16,6 +16,8 @@ export interface PayV2Value {
   setup?: WalletSetupView | null;
   /** the plug-and-play private balance; absent for a balance made the earlier way (the setup dialog) */
   privateBalance?: PrivateBalanceView | null;
+  /** the integration is still opening the private balance (the screens say so, never "not connected") */
+  opening?: boolean;
 }
 
 export const PayV2Context = createContext<PayV2Value>({ wallet: null, depositSigner: null });

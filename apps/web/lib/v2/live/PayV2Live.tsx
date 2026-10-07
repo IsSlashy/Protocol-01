@@ -138,6 +138,7 @@ export default function PayV2Live(props: {
   const [live, setLive] = useState<LiveWallet | null>(null);
   const [version, setVersion] = useState(0);
   const [plugged, setPlugged] = useState<{ cannotOpen: boolean; waiting?: boolean } | null>(null);
+  const [opening, setOpening] = useState(true);
   const openRef = useRef(props.openWithSignature);
   openRef.current = props.openWithSignature;
   const pbRef = useRef<PrivateBalance | null>(null);
@@ -149,6 +150,7 @@ export default function PayV2Live(props: {
   useEffect(() => {
     let gone = false;
     let stop: (() => void) | null = null;
+    setOpening(true);
     (async () => {
       const era = v2Era();
       const origin = window.location.origin;
@@ -261,7 +263,9 @@ export default function PayV2Live(props: {
         // kept here under another signature of this wallet: only its 24 words open it
         if (!gone) setPlugged({ cannotOpen: true });
       }
-    })().catch(() => setLive(null));
+    })()
+      .catch(() => setLive(null))
+      .finally(() => !gone && setOpening(false));
     return () => {
       gone = true;
       stop?.();
@@ -308,7 +312,7 @@ export default function PayV2Live(props: {
   }, [plugged, live, version, props.signing]);
 
   const value = useMemo((): PayV2Value => {
-    if (!live) return { wallet: null, depositSigner: null, setup: null, privateBalance };
+    if (!live) return { wallet: null, depositSigner: null, setup: null, privateBalance, opening };
     return {
       wallet: live.view(),
       setup: live.setup,
@@ -316,7 +320,7 @@ export default function PayV2Live(props: {
       depositSigner: signOne ? walletDepositSigner({ connection, owner, era: v2Era(), signOne, signAll: signAll ?? null }) : null,
     };
     // `version` re-creates the view after an unlock so the screens re-plan with the open wallet
-  }, [live, version, signOne, signAll, connection, ownerKey, privateBalance]);
+  }, [live, version, signOne, signAll, connection, ownerKey, privateBalance, opening]);
 
   return <PayV2Context.Provider value={value}>{props.children}</PayV2Context.Provider>;
 }
