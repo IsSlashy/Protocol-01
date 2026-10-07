@@ -103,7 +103,7 @@ export default function WhitepaperView({
                 </p>
                 <p className="styx-admission-body">
                   <WpText k="v2site.whitepaper.v1Body" />{" "}
-                  <a href="/changelog">
+                  <a href="/changelog" className="styx-link">
                     <WpText k="v2site.whitepaper.changelogLink" />
                   </a>
                 </p>
