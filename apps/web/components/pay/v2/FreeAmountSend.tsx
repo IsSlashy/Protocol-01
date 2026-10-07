@@ -112,7 +112,8 @@ export default function FreeAmountSend({ onBusyChange }: { onBusyChange?: (busy:
   }
 
   // The plan's whole input as one string, so the plan is redone only when the payment itself changes.
-  const planKey = check.ok && recipient && !alert && !short && !syncWait ? JSON.stringify({ a: check.lamports.toString(), to: recipient }) : null;
+  // a running scheduled send carries the payment alone: no second, direct plan once its deposit lands
+  const planKey = check.ok && recipient && !alert && !short && !syncWait && !scheduled ? JSON.stringify({ a: check.lamports.toString(), to: recipient }) : null;
   const planned = useMemo((): { plan: PaymentPlan } | { error: string } | null => {
     if (!wallet || !planKey) return null;
     const { a, to } = JSON.parse(planKey) as { a: string; to: Payee };
