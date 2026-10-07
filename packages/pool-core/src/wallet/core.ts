@@ -1045,6 +1045,81 @@ export function createStyxWallet(deps: StyxWalletDeps) {
       emit({ kind: 'confirmed', planId: id, slot });
       return { planId: id, attempts: 1, slot, nf1: run.at.statement.nf1, cm: [run.at.statement.cm1, run.at.statement.cm2] };
     },
+    /** SUBS 1.1: the owner digest S_258(nk || d || beta) of this wallet: a subscriber's o_S, or a merchant's collection o_M. */
+    ownerDigest(d: bigint, beta: Uint8Array): Uint8Array {
+      return h.owner(need(nk, 'owner'), d, beta);
+    },
+    /** SUBS 1.3: the nullifier of an own unspent note, the rho of an envelope created with that note in slot 1. */
+    nullifierOf(noteId: string): Uint8Array {
+      const n = ownNotes().find((x) => x.id === noteId);
+      if (!n || n.idx === undefined || n.g === undefined || n.era === undefined || n.okind !== 0) throw new PlanError('no-note', 'no such landed note on this device');
+      return h.nullifier(nk!, n.beta, n.rho, n.psi, BigInt(n.idx), n.g, n.era);
+    },
+    /** where a VJS output landed (its leaf index and tree), from the synced VJS logs, or null */
+    landingOf(cm: Uint8Array): { idx: number; g: bigint } | null {
+      return claimLanding(cm);
+    },
+    /**
+     * SUBS 1.3 and 1.6 (wp9subs): one VJS of the subscription lane, immediate send through our relayer.
+     *  - create: one envelope (okind 2) of value `price` and owner `o` from own notes (`noteIds`, else the planner's
+     *    pick); the envelope's opening is fixed across attempts (its rho is nf_1 of slot 1), the change or the dummy is
+     *    redrawn at every attempt; one envelope per VJS.
+     *  - spend: one or two landed envelopes, each with this wallet's d and beta for o_S (take-back, rb 0, lands before
+     *    t_due) or o_M (draw, rb 1, from t_due); the output is this wallet's own note worth the sum less F.
+     * The circuit enforces the time windows and the sides; the builder refuses a witness outside the relation.
+     */
+    async sendEnvelopeVjs(spec:
+      | { kind: 'create'; o: Uint8Array; psi: Uint8Array; r: Uint8Array; price: bigint; noteIds?: string[] }
+      | { kind: 'spend'; envelopes: OwnNote[] },
+    o: { waitLandingMs?: number } = {}): Promise<SendResult & { idx: [number, number] | null; g: bigint; era: bigint }> {
+      const v = need(vault, 'envelope');
+      const p = need(params, 'params');
+      if (v.backupState().blockNewNotes) throw new PlanError('backup', 'back up the wallet before adding new notes');
+      const id = `${spec.kind === 'create' ? 'envelope' : 'envspend'}:${toHex(randomBytes(rng, 8))}`;
+      let vp: VjsPlan;
+      if (spec.kind === 'create') {
+        const mine = ownNotes().filter((n) => n.state === 'ready' && (!spec.noteIds || spec.noteIds.includes(n.id)));
+        vp = planVjs(mine, { kind: 'envelope', o: spec.o, psi: spec.psi, r: spec.r, amount: spec.price }, p, id);
+        if (vp.delta > 0n) throw new PlanError('insufficient', 'a creation never gives change away: no input set leaves 0 or at least V_min');
+      } else {
+        const es = spec.envelopes;
+        if (es.length < 1 || es.length > 2 || es.some((e) => e.okind !== 2 || !e.env || e.idx === undefined)) throw new PlanError('envelope', 'one or two landed envelopes, with their terms');
+        // exactly the envelopes named (the planner would keep only one of two): the sum less F to this wallet
+        const sum = es.reduce((s, e) => s + e.v, 0n);
+        if (sum - p.F < p.V_min) throw new PlanError('note-range', 'an envelope spend leaves at least V_min');
+        vp = { id, inputs: [{ ...es[0], state: 'ready' }, es[1] ? { ...es[1], state: 'ready' } : null], payee: { kind: 'merge' }, payeeNote: 0n, vOut: 0n, change: sum - p.F, delta: 0n, fee: p.F };
+      }
+      const submitter = await deps.relayer.submitter();
+      const ri = routeInfo();
+      emit({ kind: 'routeNotice', oblivious: ri.oblivious, message: ri.notice });
+      for (let attempt = 0; attempt <= MAX_AUTO_RETRIES; attempt++) {
+        if (attempt > 0) { try { await sync(); } catch { /* the state already synced */ } }
+        const ctx: BuilderContext = { w: deps.w, h, rng, vault: v, sk: keys!.sk, nk: nk!, self: keys!.self, mode, params: p, pool: deps.pool.config, deployment: deps.pool.deployment, submitter };
+        const pad = padKey();
+        if (pad) ctx.padPk = ed25519.getPublicKey(pad);
+        const run = await startAttempt(ctx, vp, submitter, id);
+        const proof = await run.proof;
+        await writeHandoff(ctx, vp, run.at); // throws when no local medium takes it: nothing is handed over
+        const nf1 = toHex(run.at.statement.nf1);
+        const landed = new Promise<bigint>((ok) => landings.set(nf1, ok));
+        await deps.relayer.submit(encodeSubmission({ mode: 'immediate', kind: 'real', statement: run.pub, proof, records: run.at.records, recipient: run.at.recipient, claimSig: padSig(pad, proof, run.pub, submitter) }));
+        emit({ kind: 'transactionSent', planId: id, attempt: attempt + 1 });
+        const slot = await waitLanding(landed, jobIdHex(run.pub), id, run.at.statement.tHi, o);
+        landings.delete(nf1);
+        if (slot === null) { emit({ kind: 'failed', planId: id, reason: residualR4, retryable: attempt < MAX_AUTO_RETRIES }); continue; }
+        const used = new Set([nf1, toHex(run.at.statement.nf2)]);
+        for (const e of v.all()) if (e.type === 'note' && e.data.spent !== '1' && e.data.nf && used.has(e.data.nf)) await v.update(e.id, { data: { spent: '1' } });
+        emit({ kind: 'confirmed', planId: id, slot });
+        // the leaf indices show once the landing's epoch is in the synced windows (landingOf then)
+        const l1 = claimLanding(run.at.statement.cm1);
+        const l2 = claimLanding(run.at.statement.cm2);
+        return {
+          planId: id, attempts: attempt + 1, slot, nf1: run.at.statement.nf1, cm: [run.at.statement.cm1, run.at.statement.cm2],
+          idx: l1 && l2 ? [l1.idx, l2.idx] : null, g: run.at.statement.g, era: run.at.statement.era,
+        };
+      }
+      throw new PlanError('ask-user', 'two automatic retries failed: ask the user');
+    },
   };
 
   /** where a claim note landed (its leaf index and tree), from the synced VJS logs, or null */
