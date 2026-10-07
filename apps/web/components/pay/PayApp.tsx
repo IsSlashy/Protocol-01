@@ -19,6 +19,7 @@ import type { Asset, ChainId, DerivedIdentity } from "@/lib/privacy/chains/types
 import type { PoolToken } from "@/lib/privacy/pool/denominatedPool";
 import { buildDerivationMessage } from "@/lib/privacy/message";
 import { initStealthWorker } from "@/lib/privacy/workerClient";
+import { pageReadRoute } from "@/lib/net/readRoute";
 import ChainCoinSelector from "./ChainCoinSelector";
 import TokenLogo from "./TokenLogo";
 import SendForm from "./SendForm";
@@ -299,9 +300,10 @@ export default function PayApp() {
     (!!p01Extension &&
       wallets.some((w) => w.adapter.connected && /protocol\s*01/i.test(w.adapter.name)));
 
-  // Boot the stealth Web Worker (secret holder) and point it at our RPC.
+  // Boot the stealth Web Worker (secret holder) and point it at our RPC. With the v2 switch on (point 86) that is our
+  // site's read route, and the worker builds the same sealed route for its own reads.
   useEffect(() => {
-    initStealthWorker({ rpcUrl: connection.rpcEndpoint, cluster: "devnet" });
+    initStealthWorker({ rpcUrl: connection.rpcEndpoint, cluster: "devnet", routedReads: connection.rpcEndpoint === pageReadRoute()?.endpoint });
   }, [connection.rpcEndpoint]);
 
   // Expose the active Solana wallet to the (secret-free) adapter so it can

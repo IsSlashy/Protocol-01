@@ -1656,7 +1656,8 @@ type PreparedSubscribeJob =
 
 const preparedSubscribes = new Map<string, PreparedSubscribeJob>();
 
-export function configurePoolHandlers(rpcUrl: string): void {
+/** `fetchFn` (point 86): the read route of our site, when the app's reads are routed (stealth.worker.ts). */
+export function configurePoolHandlers(rpcUrl: string, fetchFn?: typeof fetch): void {
   // Paced transport: a shield is ~150 chunk uploads plus polling, which public
   // devnet RPC answers with 429 if fired at full speed. See pacedFetch.ts.
   // Polling confirmation: a Worker has no working WebSocket subscription client
@@ -1666,7 +1667,7 @@ export function configurePoolHandlers(rpcUrl: string): void {
   connection = usePollingConfirmation(
     new Connection(rpcUrl, {
       commitment: 'confirmed',
-      fetch: createPacedFetch(),
+      fetch: createPacedFetch(undefined, fetchFn),
     }),
   );
 }

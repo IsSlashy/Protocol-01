@@ -184,6 +184,8 @@ vi.mock('@solana/wallet-adapter-react', () => ({
     },
   }),
   ConnectionProvider: ({ children }: { children: React.ReactNode }) => children,
+  // components/WalletProvider.tsx provides its own Connection (point 86: the v2 read route)
+  ConnectionContext: { Provider: ({ children }: { children: React.ReactNode }) => children },
   WalletProvider: ({ children }: { children: React.ReactNode }) => children,
 }));
 

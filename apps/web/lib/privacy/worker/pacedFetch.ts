@@ -81,7 +81,11 @@ function isFastRead(input: RequestInfo | URL, init?: RequestInit): boolean {
   }
 }
 
-export function createPacedFetch(minIntervalMs = MIN_INTERVAL_MS): typeof fetch {
+/**
+ * `base` (point 86): the transport under the pacer, the worker's read route of our site (lib/net/readRoute.ts) when
+ * the app's reads are routed; the global fetch otherwise (looked up at each call, as before).
+ */
+export function createPacedFetch(minIntervalMs = MIN_INTERVAL_MS, base?: typeof fetch): typeof fetch {
   // Requests queue on this chain, so at most one is in flight. Each waits the
   // floor of ITS OWN class, counted from the moment the previous request (its
   // retries included) finished.
@@ -99,7 +103,7 @@ export function createPacedFetch(minIntervalMs = MIN_INTERVAL_MS): typeof fetch 
       for (let attempt = 0; attempt < MAX_ATTEMPTS; attempt++) {
         if (attempt > 0) await sleep(300 * 2 ** (attempt - 1));
         try {
-          const res = await fetch(input, init);
+          const res = await (base ?? fetch)(input, init);
           if (res.status === 429) {
             lastError = new Error('RPC rate limit (429)');
             continue;

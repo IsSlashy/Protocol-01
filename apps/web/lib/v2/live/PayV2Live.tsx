@@ -31,12 +31,15 @@ import { idbStore } from "./idbStore";
 import { ADDRESS_KEY, FLOW_RECORD_KEY, liveWallet, meteredMirror, MIRROR_TIMEOUT_MS, SCHEDULE_KEY, timedFetch, type LiveWallet } from "./adapter";
 import { v1Bridge } from "./v1Bridge";
 import { routesFor, torBaseOnce } from "@/lib/net/torRoute";
+import { pageReadRoute } from "@/lib/net/readRoute";
 import { httpRelayer } from "@protocol-01/pool-core";
 import { powFetch } from "@protocol-01/pool-core/transport/pow";
 import { workerPowSolver } from "./powSolver";
 import { ohttpRouteFromEnv } from "./ohttpRoute";
 
 const SYNC_MS = 20_000;
+/** point 86: how often the landing feed reads while a landing is awaited (no WebSocket on our read route) */
+const LANDING_POLL_MS = 2_000;
 /** the store of a private balance made the earlier way (setup dialog, backup file), one per browser */
 const EARLIER_STORE = "styx-v2-wallet";
 /** the completed mirror windows (public, the same for every wallet), kept for every balance of this browser */
@@ -150,6 +153,7 @@ export default function PayV2Live(props: {
   useEffect(() => {
     let gone = false;
     let stop: (() => void) | null = null;
+    let offReads: (() => void) | null = null;
     setOpening(true);
     (async () => {
       const era = v2Era();
@@ -168,7 +172,13 @@ export default function PayV2Live(props: {
       const store = plug ? idbStore(balanceStoreName(ownerKey)) : earlier;
       const medium = chosenMedium(store);
       const v1 = v1Bridge(meta, ownerKey);
-      const chain = connectionPoolChain(connection, era);
+      // point 86: on our read route (no WebSocket) the landings come from a polled feed, read only while one is awaited
+      const reads = pageReadRoute();
+      const routed = !!reads && connection.rpcEndpoint === reads.endpoint;
+      const chain = connectionPoolChain(connection, era, routed ? { pollLogsMs: LANDING_POLL_MS } : {});
+      const readsKind = routed ? () => reads!.kind() : undefined;
+      // the route line follows a fall back of the reads to the site's plain proxy
+      if (routed) offReads = reads!.onKind(() => setVersion((n) => n + 1));
       let chainParams: PoolParams | null = null;
       try {
         chainParams = await chain.params();
@@ -224,7 +234,7 @@ export default function PayV2Live(props: {
         // a private balance made the earlier way: the setup dialog creates or unlocks it, with its backup medium
         const metered = meteredMirror(timedMirror);
         const core = createStyxWallet({ ...deps, storage: store, media: [medium], mirror: metered.mirror });
-        const lw = await liveWallet({ core, chainParams, medium, store, meter: metered.meter });
+        const lw = await liveWallet({ core, chainParams, medium, store, meter: metered.meter, reads: readsKind });
         if (gone) return;
         stop = attach(lw, core, () => core.lock());
         setPlugged(null);
@@ -239,7 +249,7 @@ export default function PayV2Live(props: {
         if (gone) return pb.close();
         stop?.();
         pbRef.current = pb;
-        const lw = await liveWallet({ core: pb.wallet, chainParams, medium, store, plug: pb });
+        const lw = await liveWallet({ core: pb.wallet, chainParams, medium, store, plug: pb, reads: readsKind });
         if (gone) return;
         stop = attach(lw, pb.wallet, () => {});
         setPlugged({ cannotOpen: false });
@@ -269,6 +279,7 @@ export default function PayV2Live(props: {
     return () => {
       gone = true;
       stop?.();
+      offReads?.();
       pbRef.current?.close();
       pbRef.current = null;
       restoreRef.current = null;

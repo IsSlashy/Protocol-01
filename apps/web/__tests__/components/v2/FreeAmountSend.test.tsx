@@ -100,11 +100,15 @@ describe('the free amount send', () => {
     await screen.findByText(s.sentBody.replace('{slot}', '123'));
   });
 
-  it('names the route the payment takes: plain, private, or Tor (founder 2026-10-04 point 27)', () => {
+  it('names the route the payment takes: plain, private, or Tor (founder 2026-10-04 point 27), and where the reads go (point 86)', () => {
     // a shorter page (founder 2026-10-07): the short line shows, the full line is folded under it (Tor is short already)
     for (const [route, line, short] of [
-      [{ oblivious: false }, s.routePlain, s.routeShortPlain],
-      [{ oblivious: true, notice: 'Private route (OHTTP)' }, s.routePrivate, s.routeShortPrivate],
+      [{ oblivious: false, reads: 'site' }, s.routePlain, s.routeShortPlain],
+      [{ oblivious: true, notice: 'Private route (OHTTP)', reads: 'ohttp' }, s.routePrivate, s.routeShortPrivate],
+      // the reads fell back to the site's plain proxy (no OHTTP read route at the worker): the line says the site sees them
+      [{ oblivious: true, notice: 'Private route (OHTTP)', reads: 'site' }, s.routePrivateSiteReads, s.routeShortPrivate],
+      // a route that does not say where the reads go gets the line of the plain proxy, never the sealed one
+      [{ oblivious: true, notice: 'Private route (OHTTP)' }, s.routePrivateSiteReads, s.routeShortPrivate],
       [{ oblivious: true, notice: 'Through Tor: our relayer and the RPC do not see your IP.' }, s.routeTor, null],
     ] as const) {
       const w = { ...fakeWallet(), route: () => route } as StyxWalletView;

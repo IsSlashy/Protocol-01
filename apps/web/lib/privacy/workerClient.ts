@@ -18,7 +18,7 @@ import {
   type WorkerRequest,
   type ResponseFor,
 } from '@protocol-01/pay-core';
-import type { StealthWorkerIn, StealthWorkerOut } from './worker/stealth.worker';
+import type { StealthWorkerConfig, StealthWorkerIn, StealthWorkerOut } from './worker/stealth.worker';
 import type { PoolRequest, PoolResponseFor } from './worker/poolHandlers';
 
 interface Pending {
@@ -89,7 +89,7 @@ const KINDS_THAT_CAN_HAVE_SPENT: ReadonlySet<string> = new Set([
 ]);
 
 let worker: Worker | null = null;
-let lastCfg: SolanaWorkerConfig | null = null;
+let lastCfg: StealthWorkerConfig | null = null;
 let nextId = 1;
 const pending = new Map<number, Pending>();
 
@@ -220,7 +220,7 @@ export function poolRequest<R extends PoolRequest>(
  * on every render — the worker is created once (or recreated after a crash) and
  * later calls only reconfigure the RPC connection.
  */
-export function initStealthWorker(cfg: SolanaWorkerConfig): void {
+export function initStealthWorker(cfg: StealthWorkerConfig): void {
   if (typeof window === 'undefined') return;
   lastCfg = cfg;
   ensureWorker();

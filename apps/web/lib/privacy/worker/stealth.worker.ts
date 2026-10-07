@@ -17,6 +17,7 @@ import type {
   WorkerRequest,
   WorkerResponse,
 } from '@protocol-01/pay-core/worker/messages';
+import { createReadRoute, ohttpReadRouteFromEnv } from '@/lib/net/readRoute';
 import {
   clearPoolState,
   configurePoolHandlers,
@@ -26,9 +27,16 @@ import {
   type PoolResponse,
 } from './poolHandlers';
 
+/**
+ * The worker's configuration. `routedReads` (founder 2026-10-07 point 86): the app's reads go through our site (the
+ * v2 read route, lib/net/readRoute.ts); the worker then builds the same route for its own Connections, so its reads
+ * never reach a third-party RPC either.
+ */
+export type StealthWorkerConfig = SolanaWorkerConfig & { routedReads?: boolean };
+
 /** Main thread -> worker. */
 export type StealthWorkerIn =
-  | { id: number; type: 'config'; cfg: SolanaWorkerConfig }
+  | { id: number; type: 'config'; cfg: StealthWorkerConfig }
   | { id: number; type: 'request'; req: WorkerRequest }
   | { id: number; type: 'pool'; req: PoolRequest };
 
@@ -56,8 +64,11 @@ self.onmessage = async (e: MessageEvent<StealthWorkerIn>) => {
   const msg = e.data;
   try {
     if (msg.type === 'config') {
-      configureWorkerCore(msg.cfg);
-      configurePoolHandlers(msg.cfg.rpcUrl);
+      const { routedReads, ...cfg } = msg.cfg;
+      const origin = (self as unknown as { location: Location }).location.origin;
+      const routed = routedReads ? createReadRoute({ origin, ohttp: ohttpReadRouteFromEnv(origin) }).fetch : undefined;
+      configureWorkerCore({ ...cfg, fetch: routed });
+      configurePoolHandlers(cfg.rpcUrl, routed);
       post({ id: msg.id, ok: true, res: null });
       return;
     }
