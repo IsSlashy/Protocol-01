@@ -70,7 +70,7 @@ On styx.cash, the site relays each payment as a sealed message (Oblivious HTTP):
 
 ### 2.5 The RPC provider (Helius today)
 
-Since 2026-10-07 the app reads the chain, sends your deposits and waits for your payments through our site; your browser opens no connection to Helius, which sees only our servers. [W35] Reads go sealed to our worker once the worker offers its read route; until then the site passes them on in clear and sees your IP address and what is read, and the line before you send says which. [W36] Your wallet extension may contact its own servers when it shows you a transaction to sign. [W37] Before this change, until 2026-10-07 14:44Z, Helius could tie each web user's IP address to its deposit wallet, and the site's submission timing could tie that address to the payment (section 5.4). [W38]
+Since 2026-10-07 the app reads the chain, sends your deposits and waits for your payments through our site; your browser opens no connection to Helius, which sees only our servers. [W35] Reads go sealed to our worker's read route, live since 2026-10-07 at about 18:25 Paris; when that route is unavailable, the site passes them on in clear and sees your IP address and what is read, and the line before you send says which. [W36] Your wallet extension may contact its own servers when it shows you a transaction to sign. [W37] Before this change, until 2026-10-07 14:44Z, Helius could tie each web user's IP address to its deposit wallet, and the site's submission timing could tie that address to the payment (section 5.4). [W38]
 
 ### 2.6 A device thief
 

@@ -1,5 +1,7 @@
 # @protocol-01/specter-sdk
 
+> **Status (2026-10-07): v1 only, legacy.** 0.5.0 in this repository is not published; npm holds 0.4.3 (npm checked 2026-10-07), so `npm install @protocol-01/specter-sdk` installs 0.4.3. The `specter` program behind its announcements, claims and streams was closed on devnet on 2026-09-13 (below). It has nothing for the Styx v2 private balance, which is `@protocol-01/pool-core`.
+
 TypeScript SDK for Protocol 01 on Solana: wallet and stealth-key derivation, the on-chain service registry, the relay module and private subscriptions through the shielded pool.
 
 **0.5.0 (2026-09-13).** The on-chain `specter` program that carried stealth announcements, stealth claims and payment streams was closed on devnet on 2026-09-13 (`FgKhXakZGsd4PdiGgACYy8gwj1JLMYA691yQr2PhUNfL`). Every function that sent it an instruction or read its accounts is gone from this package; `CHANGELOG.md` lists them. The stealth key math stays, as client-side derivation only. Private payments are the shielded pool's job (`createPrivateSubscription` below).

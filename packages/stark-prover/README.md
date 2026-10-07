@@ -1,5 +1,7 @@
 # @protocol-01/stark-prover
 
+> **Status (2026-10-07): v1 only.** The prover of the eight v1 circuits and the v1 verifier (p01_stark_verifier). 0.2.0 in this repository is not published; npm holds 0.1.3 (npm checked 2026-10-07), which predates the current v1 verifier, so its proofs are rejected. Styx v2 uses its own prover and verifier (p01_stark_verifier_v2); the v2 prover ships in `@protocol-01/pool-core`. Devnet only, not externally audited.
+
 STARK proof generator and on-chain upload protocol for Protocol 01 / Styx.
 Hash-based (Poseidon over the Goldilocks field, FRI), no trusted setup, no
 elliptic curves in the proof. It is the prover of the Styx apps (web,

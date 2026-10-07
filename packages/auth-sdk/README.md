@@ -1,5 +1,7 @@
 # @protocol-01/auth-sdk
 
+> **Status (2026-10-07): v1 only, legacy.** 0.1.1 in this repository and on npm (npm checked 2026-10-07). "Login with Protocol 01" rests on the P01 mobile app, which is paused, and on v1 subscription vaults; v2 subscriptions are parked for deeper work (2026-10-07). It is not maintained for Styx v2: do not start a new integration on it. Devnet only, not externally audited.
+
 Authentication SDK for "Login with Protocol 01". Users scan a QR code with the P01 mobile app, confirm with biometrics, and authenticate using their blockchain wallet and subscription status. Includes both a client SDK (for frontends) and a server SDK (for backend verification).
 
 ## Installation
