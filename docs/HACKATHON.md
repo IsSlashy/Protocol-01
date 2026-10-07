@@ -1,15 +1,31 @@
-# Styx (formerly Protocol 01) — Evaluator Guide
+# Styx (formerly Protocol 01): Evaluator Guide
 
 > Quick start for Colosseum Frontier judges (Superteam IE / Quantum Ireland track) and for anyone evaluating a grant application.
 > Narrative and market story: the [pitch deck](https://protocol-01.dev/pitch-deck.pdf). Technical write-up: the [design document](https://protocol-01.dev/protocol-01-design-document.pdf) and the root [`README.md`](../README.md).
 > Every figure on this page names the document it was measured in; the latest numbers are in [`BENCHMARK-2026-09-13.md`](./BENCHMARK-2026-09-13.md).
 
 This page is built to let an evaluator confirm in five minutes that the project exists, runs, and ships what the application claims.
-Last checked against devnet and the npm registry on 2026-09-14.
+The v2 section below was checked on 2026-10-07; the v1 sections after it describe v1 as checked against devnet and the npm registry on 2026-09-14.
 
 ---
 
-## TL;DR (30 seconds)
+## Styx v2 in two minutes (2026-10-07)
+
+- **Live on Solana devnet at [styx.cash](https://styx.cash) since 2026-10-07, 10:11 Paris time.** Test SOL only, no mainnet, not externally audited. v1 stays on devnet as the fallback and will not go to mainnet. Every v2 line names its test or devnet record in [`CHANGELOG-v2.md`](./CHANGELOG-v2.md); the design, the measurements and the limits are in [`WHITEPAPER-v2.md`](./WHITEPAPER-v2.md), each fact backed by a row of [`CLAIMS-v2.md`](./CLAIMS-v2.md).
+- One private balance pays any amount up to 10 SOL to a Styx address, a payment request, a payment link or a Solana address. Deposits are public, in ten sizes from 0.005 to 5 SOL (pool settings, 2026-10-04).
+- Each payment carries a STARK proof made in the browser (Poseidon2, a four-element fingerprint, challenges from a cubic extension field) and checked in full on chain by `p01_stark_verifier_v2`. Our relayer signs and pays the pool transaction, so the user's wallet does not sign it.
+- A payment to a Styx address is sealed with ML-KEM-768 combined with X25519. The private balance's secret is drawn on the device, not derived from a wallet signature; Solana signatures, and so the deposits, stay Ed25519.
+- No browser request reaches Helius: payments, reads and deposits go sealed through styx.cash (an Oblivious HTTP relay) to our worker. Styx runs both, so the split holds only while their logs are never joined.
+- Measured (devnet): 30 payments from a funded balance, median 20.0 s, p90 33.0 s (2026-10-06); one payment through the private route 32.5 s (2026-10-07).
+- Limits, stated in the app: sends leave at once, so in quiet periods a receiver could match a payment to its deposit by its time or its amount; the sender of a link sees when it is claimed; on devnet most of the crowd is our own test wallets. The third internal attack pass (2026-10-07) found no link between payer and payee beyond those accepted limits; it was internal, not an external audit.
+- Try it: open [styx.cash/app](https://styx.cash/app) with a devnet wallet, connect (two signatures, no transaction), then Receive or Send. Subscriptions are parked for deeper work (2026-10-07).
+
+---
+
+## TL;DR of v1 (30 seconds, as of 2026-09-14)
+
+v1 is now the devnet fallback. The lines below describe it as it was before v2.
+
 
 - Private payments on Solana: a shielded pool where the proof is hash-based (STARK over Goldilocks / Poseidon, no trusted setup) and the stealth-address key exchange is hybrid X25519 + ML-KEM-768, the NIST post-quantum KEM. Those keys are derived from the Ed25519 wallet, not drawn on their own: the SDK derives the stealth ML-KEM seed from the same mnemonic seed as the Ed25519 keys, and the web app's note-encryption keys come from one Ed25519 wallet signature, so the keys are only as safe as that Ed25519 wallet secret: post-quantum describes the choice of primitives, not the key custody. The web withdrawal pays an address derived by HKDF from an Ed25519 wallet signature, with no KEM at all.
 - Three Anchor programs on the product path, live on devnet (verifier, shielded pool, registry), and the relayer program deployed beside them with no node operating it, so every spend is submitted by the spender's own one-time key. No other program is left in the repo (see the table below).
@@ -24,13 +40,13 @@ Last checked against devnet and the npm registry on 2026-09-14.
 
 - Pitched in person at Dogpatch Labs Dublin on 2026-04-27.
 - Aligns directly with Quantum Ireland's mission of post-quantum readiness, applied to a shipped Solana product rather than a research paper.
-- The commercial wedge is private recurring subscriptions for any merchant, registered on-chain through `p01_registry`.
+- The commercial wedge of v1 was private recurring subscriptions for any merchant, registered on-chain through `p01_registry`. v2 subscriptions are parked for deeper work (2026-10-07).
 
 ---
 
-## Try it in 5 minutes
+## Try v1 in 5 minutes (as of 2026-09-14)
 
-Pick one of the three options below. They are independent.
+For v2, use [styx.cash/app](https://styx.cash/app) (above). The options below describe v1. They are independent.
 
 ### Option A. Use the web app (fastest)
 
@@ -42,7 +58,7 @@ The web app on `master` carries a prover blob the verifier deployed on 2026-09-1
 
 ### Option A'. Install the Android APK
 
-1. Grab the latest APK from [GitHub Releases](https://github.com/IsSlashy/Protocol-01/releases/latest) (latest tag v1.0.3, 2026-06-16; the launcher still shows "Protocol 01", the build predates the rename).
+1. The mobile app is paused and no download link is given here (latest tag v1.0.3, 2026-06-16; the launcher still shows "Protocol 01", the build predates the rename).
 2. Install on a physical Android device, Android 10 / API 29 or newer (allow "Install from unknown sources" when prompted).
 3. Create a wallet, save the 12-word seed, set a PIN; the Privacy tab shields on devnet and the Streams tab subscribes to a seeded demo merchant.
 
@@ -50,11 +66,9 @@ The web app on `master` carries a prover blob the verifier deployed on 2026-09-1
 
 ### Option B. Inspect and build the code
 
-Prerequisites: Node 22+, pnpm 10.34.0, Rust 1.94 + Anchor CLI 0.32.1, Solana CLI 2.2.14, JDK 17.
+The repository has been private since 2026-10-02. With access, the prerequisites and commands of the root [`README.md`](../README.md) ("Developers") apply; the v1 ones were:
 
 ```bash
-git clone https://github.com/IsSlashy/Protocol-01.git
-cd Protocol-01
 pnpm install
 
 pnpm dev:web        # Next.js marketing site + docs at http://localhost:3000
@@ -76,8 +90,9 @@ Every link below points to Solana Explorer on devnet.
 
 | Program | Role | Devnet program id |
 | --- | --- | --- |
-| `p01_stark_verifier` | On-chain FRI/STARK verifier written for Solana, 8 circuits; redeployed 2026-09-12, slot 497,235,406, 801,457 bytes | [`DGY37k3Jt7cbrfNa9rxyLZVcFB7S7A2NqtVpkh9fWQvs`](https://explorer.solana.com/address/DGY37k3Jt7cbrfNa9rxyLZVcFB7S7A2NqtVpkh9fWQvs?cluster=devnet) |
-| `zk_shielded` | Shielded pool: shield, unshield v4, subscribe v4, pause, resume, permissionless claim | [`GbVM5yvetrSD194Hnn1BXnR56F8ZWNKnij7DoVP9j27c`](https://explorer.solana.com/address/GbVM5yvetrSD194Hnn1BXnR56F8ZWNKnij7DoVP9j27c?cluster=devnet) |
+| `p01_stark_verifier_v2` | The v2 verifier, deployed 2026-10-04, last upgraded 2026-10-06 | [`DpqfTShwGBKQVe21EDHpg6rxkWsMYVVmbMUuK33nnAJN`](https://explorer.solana.com/address/DpqfTShwGBKQVe21EDHpg6rxkWsMYVVmbMUuK33nnAJN?cluster=devnet) |
+| `p01_stark_verifier` | The v1 on-chain FRI/STARK verifier written for Solana, 8 circuits; redeployed 2026-09-12, slot 497,235,406, 801,457 bytes | [`DGY37k3Jt7cbrfNa9rxyLZVcFB7S7A2NqtVpkh9fWQvs`](https://explorer.solana.com/address/DGY37k3Jt7cbrfNa9rxyLZVcFB7S7A2NqtVpkh9fWQvs?cluster=devnet) |
+| `zk_shielded` | Shielded pool: the v2 private balance since 2026-10-04 (upgraded; last upgraded 2026-10-06), and the v1 pools: shield, unshield v4, subscribe v4, pause, resume, permissionless claim | [`GbVM5yvetrSD194Hnn1BXnR56F8ZWNKnij7DoVP9j27c`](https://explorer.solana.com/address/GbVM5yvetrSD194Hnn1BXnR56F8ZWNKnij7DoVP9j27c?cluster=devnet) |
 | `p01_registry` | On-chain merchant registry + stealth meta-address directory | [`QaQwpvBi1EQpevNE21D2oNBHFsLtoLwa7aXH26zRhQB`](https://explorer.solana.com/address/QaQwpvBi1EQpevNE21D2oNBHFsLtoLwa7aXH26zRhQB?cluster=devnet) |
 | `p01_relayer` | Relay program (deployed; no hosted node operates it since 2026-08-28) | [`2okhzLVr6FEq5jP19KT6VurcSutx2zE4RhkRamrk5WpW`](https://explorer.solana.com/address/2okhzLVr6FEq5jP19KT6VurcSutx2zE4RhkRamrk5WpW?cluster=devnet) |
 
@@ -118,22 +133,22 @@ Groth16 was fully retired during the March 2026 migration; the legacy Circom cir
 
 ## Where to focus your review
 
-These five paths give the densest view of the work in the shortest time.
+For v2: [`packages/pool-core/`](../packages/pool-core/) (the client core, its plug-and-play API and the worker), [`programs/p01_stark_verifier_v2/`](../programs/p01_stark_verifier_v2/) (the v2 verifier) and [`v2/`](../v2/) (Poseidon2, the extension-field transcript and the v2 circuit). For v1, these five paths give the densest view of the work in the shortest time.
 
-- [`programs/p01_stark_verifier/`](../programs/p01_stark_verifier/) — an on-chain FRI/STARK verifier written for Solana, eight circuits, Goldilocks field; C7 spend verified at 890,643 CU in one merged transaction with blob `0ad6d7f1` (`BENCHMARK-2026-09-13.md` §6); with `d5583d41` at 889,691 CU for phase 1 plus 192,317 CU for phase 2 (1,082,158 CU for the transaction); with `241caaab` at 889,882 CU for phase 1 plus 193,269 CU for phase 2 (1,083,301 CU for the transaction).
-- [`stark/`](../stark/) — STARK prover (Goldilocks arithmetic from winterfell 0.10), Poseidon AIRs, blinding masks, the X5 uniformity test (`stark/src/compact/zk_hiding.rs`), WASM build that the web, extension and mobile clients consume.
-- [`programs/p01_registry/`](../programs/p01_registry/) — service registry, the surface that turns the privacy layer into a private subscriptions product.
-- [`programs/zk_shielded/`](../programs/zk_shielded/) — shielded pool, STARK-only since March 2026, including subscribe / pause / resume; there is no cancel and no refund, by design (README, "Service Registry + Private Subscriptions").
-- [`apps/web/`](../apps/web/) — the client that carries the current prover blob; the live devnet flows timed in the benchmark are its `liveDevnet*.test.ts`.
+- [`programs/p01_stark_verifier/`](../programs/p01_stark_verifier/): an on-chain FRI/STARK verifier written for Solana, eight circuits, Goldilocks field; C7 spend verified at 890,643 CU in one merged transaction with blob `0ad6d7f1` (`BENCHMARK-2026-09-13.md` §6); with `d5583d41` at 889,691 CU for phase 1 plus 192,317 CU for phase 2 (1,082,158 CU for the transaction); with `241caaab` at 889,882 CU for phase 1 plus 193,269 CU for phase 2 (1,083,301 CU for the transaction).
+- [`stark/`](../stark/): STARK prover (Goldilocks arithmetic from winterfell 0.10), Poseidon AIRs, blinding masks, the X5 uniformity test (`stark/src/compact/zk_hiding.rs`), WASM build that the web, extension and mobile clients consume.
+- [`programs/p01_registry/`](../programs/p01_registry/): service registry, the surface that turns the privacy layer into a private subscriptions product.
+- [`programs/zk_shielded/`](../programs/zk_shielded/): shielded pool, STARK-only since March 2026, including subscribe / pause / resume; there is no cancel and no refund, by design (README, "Service Registry + Private Subscriptions").
+- [`apps/web/`](../apps/web/): the client that carries the current prover blob; the live devnet flows timed in the benchmark are its `liveDevnet*.test.ts`.
 
 ---
 
 ## Licensing for evaluation
 
-This repository is source-available under the
+This repository has been private since 2026-10-02; its code is licensed under the
 [PolyForm Strict License 1.0.0](../LICENSE). Cloning the repo, running
 `pnpm install`, building the APK, installing it on a test device, running it
-and evaluating it are permitted for noncommercial purposes — for judges and for
+and evaluating it are permitted for noncommercial purposes, for judges and for
 everyone else. Redistribution, changes or derivative works, and commercial use
 need a written license from Volta Team
 ([styx.cash/licenses](https://styx.cash/licenses)). (An earlier
@@ -151,7 +166,6 @@ available under the MIT License:
 - Author: Slashy Fx (Volta Team)
 - Twitter / X: [@Styx_PQ](https://x.com/Styx_PQ)
 - Discord: [discord.gg/EfqnVmb2dV](https://discord.gg/EfqnVmb2dV)
-- GitHub: [IsSlashy/Protocol-01](https://github.com/IsSlashy/Protocol-01)
-- Website: [protocol-01.dev](https://protocol-01.dev)
+- Website: [styx.cash](https://styx.cash)
 
 For partnership, investment, or licensing questions outside of the hackathon evaluation, reach out via X DM or Discord.
