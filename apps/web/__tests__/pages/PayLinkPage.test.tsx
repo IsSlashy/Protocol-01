@@ -178,10 +178,11 @@ describe('/pay with the v2 switch off, and the old /pay redirect', () => {
 
   it('next.config keeps the /pay -> /app redirect only while the switch is off', async () => {
     const { default: config } = await import('../../next.config.mjs');
+    const redirects = config.redirects!;
     vi.stubEnv('NEXT_PUBLIC_STYX_V2', '');
-    expect(await config.redirects()).toEqual([{ source: '/pay', destination: '/app', permanent: true }]);
+    expect(await redirects()).toEqual([{ source: '/pay', destination: '/app', permanent: true }]);
     vi.stubEnv('NEXT_PUBLIC_STYX_V2', '1');
-    expect(await config.redirects()).toEqual([]);
+    expect(await redirects()).toEqual([]);
   });
 });
 
