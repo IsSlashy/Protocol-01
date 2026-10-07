@@ -1,25 +1,33 @@
 #!/usr/bin/env node
-// Print https://styx.cash/whitepaper, as built locally, to
-// apps/web/public/styx-whitepaper.pdf with headless Edge or Chrome.
+// Print a white paper edition, as built locally, to apps/web/public with
+// headless Edge or Chrome (2026-10-07: two editions):
+//
+//   --edition v2 (the default): https://styx.cash/whitepaper, built with
+//     NEXT_PUBLIC_STYX_V2=1, from docs/WHITEPAPER-v2.md, to
+//     public/styx-whitepaper-v2.pdf and public/styx-whitepaper-v2.pdf.json;
+//   --edition v1: https://styx.cash/whitepaper/v1, from docs/WHITEPAPER.md, to
+//     public/styx-whitepaper.pdf and public/styx-whitepaper.pdf.json.
 //
 // RUN IT AFTER A LOCAL PRODUCTION BUILD, never instead of one:
 //
-//   pnpm --filter @protocol-01/web build          (or `next build` in apps/web)
+//   NEXT_PUBLIC_STYX_V2=1 npx next build          (in apps/web)
 //   node apps/web/scripts/whitepaper-pdf.mjs      (starts `next start`, prints, stops it)
+//   node apps/web/scripts/whitepaper-pdf.mjs --edition v1
 //   node apps/web/scripts/whitepaper-pdf.mjs --url http://localhost:3000
 //                                                 (uses a server you already started)
 //
-// Then commit BOTH public/styx-whitepaper.pdf and public/styx-whitepaper.pdf.json.
-// The page offers "Download PDF" only when the sha256 recorded in that .json
-// matches the committed docs/WHITEPAPER.md (lib/whitepaper/source.ts), so a PDF
-// of an older draft is never linked next to a newer page.
+// Then commit BOTH the PDF and its .json. The page offers "Download PDF" only
+// when the sha256 recorded in that .json matches the committed paper
+// (lib/whitepaper/source.ts), so a PDF of an older draft is never linked next
+// to a newer page.
 //
 // It refuses, with a non-zero exit and nothing written, when:
 //   - there is no production build (.next/BUILD_ID missing),
 //   - the page shows the "being finalised" notice (a {{BENCH:...}} or
 //     {{AUDIT_STATUS}} placeholder is still unfilled),
-//   - the build is stale: the page was built from a different
-//     docs/WHITEPAPER.md than the one on disk now,
+//   - the build is stale: the page was built from a different paper than the
+//     one on disk now (a build with the v2 switch off shows v1 at /whitepaper,
+//     so --edition v2 refuses it here),
 //   - the page, as the browser renders it after hydration, is not in English
 //     (see "English only" below),
 //   - the browser produced no PDF, or something that is not a PDF.
@@ -57,9 +65,6 @@ import { fileURLToPath } from 'node:url';
 
 const WEB = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const REPO = resolve(WEB, '..', '..');
-const SOURCE = join(REPO, 'docs', 'WHITEPAPER.md');
-const OUT_PDF = join(WEB, 'public', 'styx-whitepaper.pdf');
-const OUT_MANIFEST = join(WEB, 'public', 'styx-whitepaper.pdf.json');
 const MIN_PDF_BYTES = 50_000;
 
 function fail(msg, code = 1) {
@@ -76,6 +81,19 @@ function argValue(name) {
 }
 const externalUrl = argValue('--url');
 const port = Number(argValue('--port') ?? 3917);
+
+// Keep in step with EDITIONS in lib/whitepaper/source.ts.
+const EDITIONS = {
+  v1: { source: 'docs/WHITEPAPER.md', route: '/whitepaper/v1', pdf: 'styx-whitepaper.pdf' },
+  v2: { source: 'docs/WHITEPAPER-v2.md', route: '/whitepaper', pdf: 'styx-whitepaper-v2.pdf' },
+};
+const edition = argValue('--edition') ?? 'v2';
+const EDITION = EDITIONS[edition];
+if (!EDITION) fail(`--edition must be v1 or v2, not "${edition}".`);
+const SOURCE_REL = EDITION.source;
+const SOURCE = join(REPO, ...SOURCE_REL.split('/'));
+const OUT_PDF = join(WEB, 'public', EDITION.pdf);
+const OUT_MANIFEST = join(WEB, 'public', `${EDITION.pdf}.json`);
 
 // ---- The source, and the same sha256 the page computes ----------------------
 // Keep in step with whitepaperSha256() in lib/whitepaper/source.ts: LF line
@@ -162,7 +180,7 @@ if (!base) {
   });
 }
 
-const pageUrl = `${base}/whitepaper`;
+const pageUrl = `${base}${EDITION.route}`;
 // What the browser loads: forced to English (see "English only" above).
 const printUrl = `${pageUrl}?lang=en`;
 
@@ -174,17 +192,26 @@ const state = /data-whitepaper-state="(final|pending)"/.exec(html)?.[1];
 if (state !== 'final') {
   fail(
     state === 'pending'
-      ? 'The page shows "being finalised": docs/WHITEPAPER.md still has an unfilled {{BENCH:...}} or {{AUDIT_STATUS}} placeholder. Nothing printed.'
+      ? `The page shows "being finalised": ${SOURCE_REL} still has an unfilled {{BENCH:...}} or {{AUDIT_STATUS}} placeholder. Nothing printed.`
       : `Could not find data-whitepaper-state on ${pageUrl}. Is this the right server?`,
     2,
+  );
+}
+
+const builtEdition = /data-whitepaper-edition="(v1|v2)"/.exec(html)?.[1];
+if (builtEdition !== edition) {
+  fail(
+    `${pageUrl} shows the ${builtEdition ?? '(unknown)'} paper, not ${edition}. ` +
+      'For v2, build with NEXT_PUBLIC_STYX_V2=1. Nothing printed.',
+    3,
   );
 }
 
 const builtSha = /data-source-sha256="([0-9a-f]{64})"/.exec(html)?.[1];
 if (builtSha !== sha256) {
   fail(
-    `Stale build: the page was built from a docs/WHITEPAPER.md with sha256 ${builtSha ?? '(none)'}, ` +
-      `the file on disk is ${sha256}. Rebuild, then run this again. Nothing printed.`,
+    `Stale build: the page at ${pageUrl} was built from a paper with sha256 ${builtSha ?? '(none)'}, ` +
+      `${SOURCE_REL} on disk is ${sha256}. Rebuild (with NEXT_PUBLIC_STYX_V2=1 for v2), then run this again. Nothing printed.`,
     3,
   );
 }
@@ -308,7 +335,7 @@ writeFileSync(
   OUT_MANIFEST,
   JSON.stringify(
     {
-      source: 'docs/WHITEPAPER.md',
+      source: SOURCE_REL,
       sha256,
       bytes: pdf.length,
       pdfSha256: createHash('sha256').update(pdf).digest('hex'),
