@@ -710,3 +710,20 @@ describe('/app v2: value not in a checked backup is shown at once (phase 1c)', (
     expect(screen.queryByText(en.v2.fresh.button)).toBeNull();
   });
 });
+
+describe('/app v2: opening the private balance (no "not connected" flash)', () => {
+  it('while the balance opens: a neutral line, not "Not connected in this build", and no off notice on Receive', () => {
+    renderApp({ wallet: null, depositSigner: null, opening: true });
+    const card = screen.getByTestId('v2-balance');
+    expect(card.textContent).toContain(a.opening);
+    expect(card.textContent).not.toContain(a.balanceOff);
+    fireEvent.click(screen.getByRole('button', { name: a.tabReceive }));
+    expect(screen.queryByTestId('v2-receive-off')).toBeNull();
+  });
+
+  it('once it failed to open: the off line again', () => {
+    renderApp({ wallet: null, depositSigner: null, opening: false });
+    expect(screen.getByTestId('v2-balance').textContent).toContain(a.balanceOff);
+    expect(fr.v2.app.opening).toBeTruthy();
+  });
+});

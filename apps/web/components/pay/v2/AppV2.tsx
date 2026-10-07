@@ -69,8 +69,8 @@ export default function AppV2(props: {
   useEffect(() => onSendBusy?.(sendBusy), [sendBusy, onSendBusy]);
   const show = (id: V2Tab) => (tab === id ? undefined : "hidden");
   // Receive says once, at its top, what this build has not connected (not inside each card).
-  const { wallet } = usePayV2();
-  const receiveOff = !wallet ? t("v2.app.receiveOff") : !wallet.claim ? t("v2.claim.notConnected") : null;
+  const { wallet, opening } = usePayV2();
+  const receiveOff = !wallet ? (opening ? null : t("v2.app.receiveOff")) : !wallet.claim ? t("v2.claim.notConnected") : null;
 
   return (
     <div className="styx-app-ready" data-variant="v2">
@@ -179,7 +179,7 @@ function useSlot(connection: Connection): bigint | null {
  */
 function PrivateBalance() {
   const t = useT();
-  const { wallet, setup, privateBalance } = usePayV2();
+  const { wallet, setup, privateBalance, opening } = usePayV2();
   const [tick, setTick] = useState(0);
   const [, setSyncTick] = useState(0);
   const [setupOpen, setSetupOpen] = useState(false);
@@ -275,7 +275,8 @@ function PrivateBalance() {
           </button>
         </div>
       ) : ready === null ? (
-        <p className="mt-1 text-sm text-p01-text-muted">{t("v2.app.balanceOff")}</p>
+        // while the integration opens it: a neutral line, never "not connected" (founder 2026-10-07)
+        <p className="mt-1 text-sm text-p01-text-muted">{t(opening && !wallet ? "v2.app.opening" : "v2.app.balanceOff")}</p>
       ) : sync && !sync.everSynced ? (
         // the balance is not known before the first sync ends: its progress, or why it stopped
         syncLine ? (
