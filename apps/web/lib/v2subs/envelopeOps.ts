@@ -3,7 +3,7 @@
 // opening sealed to the license server, take envelopes back.
 import {
   buildCreation, buildTakeBack, bytesToHex, envelopeCm, envelopeNf, envelopeOwner, freshEnvSecrets, hexToBytes,
-  merchantInput, openingMessage, ownerDigest, pairByTree, recoverableEnvSecrets, sealOpening, verifyReceipt,
+  merchantInput, openingMessage, pairByTree, recoverableEnvSecrets, sealOpening, verifyReceipt,
   type D4, type EnvelopeBody, type EnvelopeOpening, type OwnInput, type Receipt, type WalletEnv,
 } from '@protocol-01/pay-core/subs-v2';
 import type { MatureNote, SubsCore } from './coreAdapter';
@@ -45,7 +45,7 @@ export async function prepareEnvelope(
     rec.mode === 'recoverable' && ms ? recoverableEnvSecrets(ms, hexToBytes(rec.sid), rec.sched.run, m, c) : freshEnvSecrets();
   const rho = await core.nullifierOf(ins[0].id);
   const opening: EnvelopeOpening = {
-    run: rec.sched.run, m, P, tDue, oS: ownerDigest(core.nk(), secrets.d_S, secrets.beta_S),
+    run: rec.sched.run, m, P, tDue, oS: core.ownerDigest(secrets.d_S, secrets.beta_S),
     oM: rec.offer.body.o_M.map((x) => BigInt(x)) as unknown as D4, psi: secrets.psi, r: secrets.r, rho, a: pool.a,
   };
   const cm = envelopeCm(opening);

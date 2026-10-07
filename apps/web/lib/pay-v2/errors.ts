@@ -39,6 +39,7 @@ const CODES: Record<string, string> = {
   plan: "plan",
   "not-ready": "notReady",
   "no-refund": "noRefund",
+  "no-note": "noNote",
   "fresh-request": "freshRequest",
   "exit-too-small": "exitTooSmall",
   "discreet-late": "discreetLate",

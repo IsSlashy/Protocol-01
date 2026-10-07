@@ -8,7 +8,7 @@ import { Keypair, PublicKey } from '@solana/web3.js';
 import { fromHex, toHex } from '../felt';
 import { sha256 } from '@noble/hashes/sha2.js';
 import { NoteHashes } from '../hashes';
-import { betaI, betaStatic, depI, deriveKeys, msFromWords, newMasterSecret, reqI, wordsOf, type MasterKeys, type WalletMode } from '../keys';
+import { betaI, betaStatic, depI, deriveKeys, hk, msFromWords, newMasterSecret, reqI, wordsOf, type MasterKeys, type WalletMode } from '../keys';
 import { decodeRequest, depositX, encodeRequest, freshNoteSecrets, freshRequestSecret, type OwnNote } from '../notes';
 import { platformCsprng, randomBytes } from '../rng';
 import { restoreEntries, Vault } from '../vault';
@@ -118,6 +118,8 @@ export function createStyxWallet(deps: StyxWalletDeps) {
     return c;
   }
   let unsubscribeLogs: (() => void) | null = null;
+  /** SUBS: listeners of each sync's landed outputs and nullifiers (onSync) */
+  const syncFeeds = new Set<(b: SubsSyncBatch) => void>();
 
   const need = <T>(x: T | null, what: string): T => { if (x === null) throw new Error(`${what}: unlock the wallet first`); return x; };
 
@@ -450,6 +452,16 @@ export function createStyxWallet(deps: StyxWalletDeps) {
     // clear a note that landed in an epoch the mirror has not completed yet
     const synced = replica.latestCheckpoint();
     if (synced) await v.clearExpired(Number(synced.slot), 0);
+    if (syncFeeds.size) {
+      const batch: SubsSyncBatch = { frontier: synced ? synced.slot : 0n, landed: [], nullifiers: [] };
+      for (const ev of evs) {
+        if (ev.kind !== 'vjs') continue;
+        const g = BigInt(ev.log.outTree);
+        batch.landed.push({ cm: ev.log.cm1, idx: ev.log.idx1, g, slot: ev.meta.slot }, { cm: ev.log.cm2, idx: ev.log.idx2, g, slot: ev.meta.slot });
+        batch.nullifiers.push({ nf: ev.log.nf1, slot: ev.meta.slot }, { nf: ev.log.nf2, slot: ev.meta.slot });
+      }
+      for (const f of syncFeeds) { try { f(batch); } catch { /* a listener never breaks the sync */ } }
+    }
     return evs;
   }
 
@@ -1060,6 +1072,49 @@ export function createStyxWallet(deps: StyxWalletDeps) {
       return claimLanding(cm);
     },
     /**
+     * SUBS (point 13): the subscription lane's seed, HKDF of the master secret under its own label (never the spend
+     * key, never the master secret itself); recoverable from the 24 words like every other derived secret.
+     */
+    subsSeed(): Uint8Array {
+      return hk(need(msMem, 'subscriptions'), new TextEncoder().encode('P01/v2/subs/seed'), 32);
+    },
+    /** SUBS: the pool figures a subscription plans with, and the newest synced checkpoint slot */
+    subsPool(): { a: bigint; F: bigint; V_min: bigint; C_note: bigint; E: number; W: number; slotMs: number; era: bigint; syncedSlot: bigint } {
+      const p = need(params, 'params');
+      const cp = replica.latestCheckpoint();
+      return { a: p.a, F: p.F, V_min: p.V_min, C_note: p.C_note, E: p.epochSlots, W: p.windowSlots, slotMs: p.slotMs, era: p.era, syncedSlot: cp ? cp.slot : 0n };
+    },
+    /**
+     * SUBS (decision 88): the wallet guard on an envelope creation as a result, never a hold or an error. Point 82's
+     * instant sends do not apply here: the subscription lane waits while ok is false.
+     */
+    envelopeGuard(amount: bigint): { ok: boolean; crowd: number; threshold: number; waitSeconds: number | null } {
+      const p = need(params, 'params');
+      const cp = replica.latestCheckpoint();
+      const releaseKey = sha256(new Uint8Array([...need(nk, 'keys'), ...new TextEncoder().encode('p01-guard-release-key')]));
+      const v = guardSend({ kind: 'internal', amount, landingTime: now() + (deps.landingSeconds ?? 5), g: cp ? cp.tree : Number(p.g), params: p, own: ownRecord(), pool: poolData(), ownWithdrawal: false, releaseKey });
+      return { ok: v.verdict === 'send', crowd: v.crowd, threshold: v.threshold, waitSeconds: v.waitSeconds };
+    },
+    /** SUBS: each sync's landed outputs (cm, leaf index, tree, slot) and nullifiers, matched locally by the lane */
+    onSync(cb: (b: SubsSyncBatch) => void): () => void {
+      syncFeeds.add(cb);
+      return () => { syncFeeds.delete(cb); };
+    },
+    /** SUBS: the lane's records in the vault (kept, never cleared by time); the write rejects when no local medium takes it */
+    subsRecords: {
+      async put(id: string, bytes: Uint8Array): Promise<void> {
+        const v = need(vault, 'subscriptions');
+        const data = { b: toHex(bytes) };
+        if (v.get(`subs:${id}`)) await v.update(`subs:${id}`, { data });
+        else await v.writePending([{ id: `subs:${id}`, type: 'subs', value: '0', clear: { kind: 'never' }, data }]);
+      },
+      async confirm(id: string): Promise<void> { await need(vault, 'subscriptions').confirm(`subs:${id}`); },
+      async clear(id: string): Promise<void> { const v = need(vault, 'subscriptions'); if (v.get(`subs:${id}`)) await v.update(`subs:${id}`, { data: { b: '', cleared: '1' } }); },
+      all(): { id: string; bytes: Uint8Array }[] {
+        return need(vault, 'subscriptions').all().filter((e) => e.type === 'subs' && e.data.cleared !== '1').map((e) => ({ id: e.id.slice(5), bytes: fromHex(e.data.b) }));
+      },
+    },
+    /**
      * SUBS 1.3 and 1.6 (wp9subs): one VJS of the subscription lane, immediate send through our relayer.
      *  - create: one envelope (okind 2) of value `price` and owner `o` from own notes (`noteIds`, else the planner's
      *    pick); the envelope's opening is fixed across attempts (its rho is nf_1 of slot 1), the change or the dummy is
@@ -1071,7 +1126,7 @@ export function createStyxWallet(deps: StyxWalletDeps) {
     async sendEnvelopeVjs(spec:
       | { kind: 'create'; o: Uint8Array; psi: Uint8Array; r: Uint8Array; price: bigint; noteIds?: string[] }
       | { kind: 'spend'; envelopes: OwnNote[] },
-    o: { waitLandingMs?: number } = {}): Promise<SendResult & { idx: [number, number] | null; g: bigint; era: bigint }> {
+    o: { waitLandingMs?: number } = {}): Promise<SendResult & { nf2: Uint8Array; idx: [number, number] | null; g: bigint; era: bigint }> {
       const v = need(vault, 'envelope');
       const p = need(params, 'params');
       if (v.backupState().blockNewNotes) throw new PlanError('backup', 'back up the wallet before adding new notes');
@@ -1115,7 +1170,7 @@ export function createStyxWallet(deps: StyxWalletDeps) {
         const l2 = claimLanding(run.at.statement.cm2);
         return {
           planId: id, attempts: attempt + 1, slot, nf1: run.at.statement.nf1, cm: [run.at.statement.cm1, run.at.statement.cm2],
-          idx: l1 && l2 ? [l1.idx, l2.idx] : null, g: run.at.statement.g, era: run.at.statement.era,
+          idx: l1 && l2 ? [l1.idx, l2.idx] : null, g: run.at.statement.g, era: run.at.statement.era, nf2: run.at.statement.nf2,
         };
       }
       throw new PlanError('ask-user', 'two automatic retries failed: ask the user');
@@ -1156,4 +1211,11 @@ export function createStyxWallet(deps: StyxWalletDeps) {
 }
 
 export type StyxWallet = ReturnType<typeof createStyxWallet>;
+/** SUBS: one sync's landed outputs and nullifiers (onSync) */
+export interface SubsSyncBatch {
+  /** the newest synced checkpoint slot */
+  frontier: bigint;
+  landed: { cm: Uint8Array; idx: number; g: bigint; slot: bigint }[];
+  nullifiers: { nf: Uint8Array; slot: bigint }[];
+}
 export { fromHex };

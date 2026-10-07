@@ -1,7 +1,7 @@
 // What the subscription wallet needs from the client core (wp9core, @protocol-01/pool-core).
 // An interface: the integration step plugs the real core (vjs.buildEnvelopeCreation,
 // buildTakeBack, buildDraw, notes.ownerDigest, the wallet's backups, sync and guard).
-import type { D4, VjsSpec } from '@protocol-01/pay-core/subs-v2';
+import type { D4, Felt, VjsSpec } from '@protocol-01/pay-core/subs-v2';
 
 export interface MatureNote {
   id: string;
@@ -28,8 +28,8 @@ export interface SyncBatch {
 }
 
 export interface SubsCore {
-  /** the wallet's nullifier key (4 felts) */
-  nk(): D4;
+  /** S_258(nk || d || beta) of this wallet (o_S of an envelope); nk itself never leaves the core */
+  ownerDigest(d: bigint, beta: Felt[]): D4;
   backup: {
     /** vault + local medium; REJECTS when the local medium write fails */
     writePending(id: string, bytes: Uint8Array): Promise<void>;

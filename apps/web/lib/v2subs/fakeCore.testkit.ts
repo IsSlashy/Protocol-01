@@ -1,7 +1,7 @@
 // Test kit: a simulated client core and chain for the subscription wallet tests (never wired into
 // the app). Commitments and nullifiers are the real Poseidon2 values of pay-core/subs-v2.
 import {
-  d4Hex, envOwner, leafOf, noteX, nfClaim, randomFelts, type D4, type VjsSpec,
+  d4Hex, envOwner, leafOf, noteX, nfClaim, ownerDigest, randomFelts, type D4, type VjsSpec,
 } from '@protocol-01/pay-core/subs-v2';
 import type { MatureNote, SubsCore, SyncBatch } from './coreAdapter';
 
@@ -27,7 +27,7 @@ export function fakeCore(opts: { a?: bigint; notes?: MatureNote[]; latency?: num
   let onSend: ((spec: VjsSpec) => void) | null = null;
 
   const core: SubsCore = {
-    nk: () => nk,
+    ownerDigest: (d, beta) => ownerDigest(nk, d, beta),
     backup: {
       async writePending(id, bytes) {
         if (failBackup) throw new Error('medium unreachable');
