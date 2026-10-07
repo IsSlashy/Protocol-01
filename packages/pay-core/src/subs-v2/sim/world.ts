@@ -50,6 +50,8 @@ export interface Observed {
   subs: SubView[];
   /** the creation VJS id of each envelope cm (the merchant knows its envelopes' creations) */
   creationOf: Map<string, number>;
+  /** every envelope created: its subscription, due slot and creation landing (the projections of views.ts) */
+  envelopes: Array<{ cm: string; sid: string; tDue: number; created: number }>;
 }
 
 export interface Truth {
@@ -97,7 +99,7 @@ export function simulate(cfg: SimConfig = SIM_DEFAULT, p: SubsParams = DEFAULT_P
   const T = 30 * DAY;
   const P = 100_000_000n;
   const F = 650_000n;
-  const obs: Observed = { deposits: [], vjs: [], draws: [], subs: [], creationOf: new Map() };
+  const obs: Observed = { deposits: [], vjs: [], draws: [], subs: [], creationOf: new Map(), envelopes: [] };
   const truth: Truth = { addrOf: new Map(), walletOf: new Map(), subOfCm: new Map() };
   let vjsId = 0;
   const vjs = (slot: number) => {
@@ -289,6 +291,7 @@ export function simulate(cfg: SimConfig = SIM_DEFAULT, p: SubsParams = DEFAULT_P
       s.sched.envs.push({ run: s.sched.run, m: pl.m, tDue, state: 'landed', receipt: true, handoff: at, tree: 0, openingSent: true });
       s.view.creations.push(landed);
       obs.creationOf.set(cm, id);
+      obs.envelopes.push({ cm, sid: s.sched.id, tDue, created: landed });
       truth.subOfCm.set(cm, s.sched.id);
       dst.lastLanding.set(s.sched.id, landed);
       event(s.sched.id, landed);
