@@ -26,5 +26,7 @@ export * from './envelope';
 export * from './claim';
 export { encodeMigration, decodeMigration, encodeSweep, decodeSweep, type SweepRequest, type V1Prover, type V1MigrationProof } from './migrate';
 export * from './transport/ohttp';
+// the Styx static address codec, for the screens that recognise an address before paying it
+export { decodeStatic, encodeStatic, STATIC_RAW_BYTES, STATIC_VERSION, type StaticAddress } from './staticAddr';
 // the plug-and-play private balance (founder 2026-10-07 point 78)
 export * from './easy';
