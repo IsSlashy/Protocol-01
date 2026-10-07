@@ -16,7 +16,15 @@ export type MediumTarget = "file" | "download";
 
 const CHOICE_KEY = "v2:backup-target";
 const HANDLE_KEY = "v2:backup-handle";
-const FILE_NAME = "styx-private-balance.backup";
+
+/**
+ * The backup file's name (founder 2026-10-07): what it is, the day it was written, and its own extension. Its content
+ * is the vault sealed under a key of the 24 words, so it looks unreadable on purpose (the setup dialog says so).
+ */
+export function backupFileName(at: Date = new Date()): string {
+  const two = (n: number) => String(n).padStart(2, "0");
+  return `styx-private-backup-${at.getFullYear()}-${two(at.getMonth() + 1)}-${two(at.getDate())}.styx`;
+}
 
 interface WritableLike {
   write(data: Blob | BufferSource): Promise<void>;
@@ -50,7 +58,7 @@ export function chosenMedium(store: RawStore, win: (PickerWindow & Partial<Windo
     const url = URL.createObjectURL(new Blob([blob.slice().buffer], { type: "application/octet-stream" }));
     const a = doc.createElement("a");
     a.href = url;
-    a.download = FILE_NAME;
+    a.download = backupFileName();
     doc.body.appendChild(a);
     a.click();
     a.remove();
@@ -70,7 +78,7 @@ export function chosenMedium(store: RawStore, win: (PickerWindow & Partial<Windo
     async choose(t) {
       if (t === "file") {
         if (!win?.showSaveFilePicker) throw new Error("no file picker in this browser");
-        handle = await win.showSaveFilePicker({ suggestedName: FILE_NAME });
+        handle = await win.showSaveFilePicker({ suggestedName: backupFileName() });
         await store.putAny(HANDLE_KEY, handle);
       }
       target = t;

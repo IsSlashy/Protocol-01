@@ -96,6 +96,7 @@ export default function SetupDialog({ setup, onClose }: { setup: WalletSetupView
                 </label>
               ))}
             </fieldset>
+            <p className="text-xs text-p01-text-dim">{t("v2.setup.fileNote")}</p>
             <label className="flex items-start gap-2 text-xs text-p01-text-muted">
               <input type="checkbox" checked={lossAck} onChange={(e) => setLossAck(e.target.checked)} disabled={busy} />
               {t("v2.setup.lossAck")}

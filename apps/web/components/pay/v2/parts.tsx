@@ -70,6 +70,12 @@ export function setupState(setup: WalletSetupView | null | undefined): "none" | 
   }
 }
 
+/** Time so far: seconds under a minute, then whole minutes. */
+export function formatElapsed(ms: number): string {
+  const s = Math.max(0, Math.floor(ms / 1000));
+  return s < 60 ? `${s} s` : `${Math.floor(s / 60)} min`;
+}
+
 /** Seconds as a short wait: minutes, or hours past two hours. */
 export function formatWait(seconds: number): string {
   const minutes = Math.max(1, Math.ceil(seconds / 60));
