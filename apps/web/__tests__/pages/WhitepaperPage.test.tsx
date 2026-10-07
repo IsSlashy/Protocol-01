@@ -12,7 +12,13 @@ import {
   parsePaper,
   resolveHref,
 } from '@/lib/whitepaper/markdown';
-import { loadWhitepaperSource, whitepaperPath, whitepaperSha256 } from '@/lib/whitepaper/source';
+import {
+  currentEdition,
+  loadWhitepaperSource,
+  pdfPublicPath,
+  whitepaperPath,
+  whitepaperSha256,
+} from '@/lib/whitepaper/source';
 import en from '@/i18n/en';
 import fr from '@/i18n/fr';
 
@@ -412,5 +418,85 @@ describe('/whitepaper: the PDF is printed in English', () => {
     expect(script).toContain('"Contents"');
     expect(fr.whitepaper.contents).toBe('Sommaire');
     expect(en.whitepaper.contents).toBe('Contents');
+  });
+});
+
+/**
+ * The v2 edition (2026-10-07). With the v2 switch on, /whitepaper renders
+ * docs/WHITEPAPER-v2.md and /whitepaper/v1 keeps the v1 paper; each has its own
+ * PDF. The v2 paper backs every fact with a row of docs/CLAIMS-v2.md and keeps
+ * to the project's wording rules.
+ */
+describe('/whitepaper: the v2 edition', () => {
+  afterEach(() => {
+    vi.unstubAllEnvs();
+  });
+
+  it('follows the v2 switch: v2 at /whitepaper when on, v1 when off', () => {
+    expect(currentEdition()).toBe('v1');
+    vi.stubEnv('NEXT_PUBLIC_STYX_V2', '1');
+    expect(currentEdition()).toBe('v2');
+    expect(pdfPublicPath('v2')).toBe('/styx-whitepaper-v2.pdf');
+    expect(pdfPublicPath('v1')).toBe('/styx-whitepaper.pdf');
+    expect(whitepaperPath('v2')).toMatch(/WHITEPAPER-v2\.md$/);
+  });
+
+  it('renders the committed v2 paper, final, with sections 1 to 10 in the contents', () => {
+    const source = loadWhitepaperSource('v2');
+    expect(findUnfilledPlaceholders(source)).toEqual([]);
+    const { container } = render(<WhitepaperView source={source} edition="v2" pdfAvailable={false} />);
+    expect(paperState(container)).toBe('final');
+    expect(container.querySelector('[data-whitepaper-edition]')?.getAttribute('data-whitepaper-edition')).toBe('v2');
+    const toc = screen.getByTestId('whitepaper-toc');
+    for (let n = 1; n <= 10; n++) {
+      expect(within(toc).getByRole('link', { name: new RegExp(`^${n}\. `) })).toBeInTheDocument();
+    }
+    expect(within(toc).getByRole('link', { name: /v1 and v2 compared/ })).toBeInTheDocument();
+  });
+
+  it('points to the v1 paper, outside the print', () => {
+    render(<WhitepaperView source={loadWhitepaperSource('v2')} edition="v2" pdfAvailable={false} />);
+    const note = screen.getByTestId('whitepaper-v2-note');
+    expect(note.className).toContain('wp-noprint');
+    expect(within(note).getByRole('link').getAttribute('href')).toBe('/whitepaper/v1');
+    expect(screen.queryByTestId('whitepaper-v1-note')).toBeNull();
+  });
+
+  it('has its UI strings in English and French', () => {
+    for (const key of ['v2Title', 'v2Body', 'v1PaperLink', 'v2PaperLink'] as const) {
+      expect(en.v2site.whitepaper[key].trim()).not.toBe('');
+      expect(fr.v2site.whitepaper[key].trim()).not.toBe('');
+    }
+  });
+
+  it('backs every tag with a row of docs/CLAIMS-v2.md, and every row is used', () => {
+    const paper = loadWhitepaperSource('v2');
+    const claims = readFileSync(path.resolve(path.dirname(whitepaperPath('v2')), 'CLAIMS-v2.md'), 'utf8');
+    const used = new Set(Array.from(paper.matchAll(/\bW(\d+)\b/g), (m) => Number(m[1])));
+    const rows = new Set(Array.from(claims.matchAll(/^\| W(\d+) \|/gm), (m) => Number(m[1])));
+    expect(used.size).toBeGreaterThan(100);
+    expect([...used].filter((n) => !rows.has(n))).toEqual([]);
+    expect([...rows].filter((n) => !used.has(n))).toEqual([]);
+  });
+
+  it('keeps to the wording rules: no forbidden property words, no code-host link, no dash punctuation', () => {
+    const paper = loadWhitepaperSource('v2');
+    expect(paper).not.toMatch(
+      /zero.?knowledge|untraceable|unlinkable|trustless|\bfirst\b|impossible|128 bits|everlasting|github|open.?source/i,
+    );
+    // The live-claims rules of scripts/check-live-claims.mjs, on the paper itself.
+    expect(paper).not.toMatch(/amounts?[^.<>]{0,40}\bhidden\b|\bhidden\b[^.<>]{0,40}amounts?/i);
+    expect(paper).not.toMatch(/post[-\s]?quantum[^.<>]{0,30}(transaction|payment|signature)/i);
+    expect(paper).not.toMatch(/(transaction|payment|signature)[^.<>]{0,30}post[-\s]?quantum/i);
+    expect(paper).not.toMatch(/[–—]/);
+    expect(paper).toMatch(/devnet/i);
+  });
+
+  it('the PDF script prints v2 from /whitepaper and v1 from /whitepaper/v1, each with its manifest', () => {
+    const script = readFileSync(path.resolve(__dirname, '../../scripts/whitepaper-pdf.mjs'), 'utf8');
+    expect(script).toContain("v1: { source: 'docs/WHITEPAPER.md', route: '/whitepaper/v1', pdf: 'styx-whitepaper.pdf' }");
+    expect(script).toContain("v2: { source: 'docs/WHITEPAPER-v2.md', route: '/whitepaper', pdf: 'styx-whitepaper-v2.pdf' }");
+    expect(script).toContain("argValue('--edition') ?? 'v2'");
+    expect(script).toContain('data-whitepaper-edition');
   });
 });

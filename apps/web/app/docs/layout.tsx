@@ -1,7 +1,7 @@
 import type { Metadata } from "next";
 import type { ReactNode } from "react";
 import { WhitepaperPdfFlag } from "@/lib/whitepaper/pdfFlag";
-import { loadWhitepaperSource, pdfMatchesSource } from "@/lib/whitepaper/source";
+import { currentEdition, loadWhitepaperSource, pdfMatchesSource } from "@/lib/whitepaper/source";
 
 /**
  * /docs is a "use client" page, so it cannot export metadata itself. This layout
@@ -37,7 +37,9 @@ export const metadata: Metadata = {
  */
 function whitepaperPdfAvailable(): boolean {
   try {
-    return pdfMatchesSource(loadWhitepaperSource());
+    // The /docs button opens /whitepaper, so it asks about the edition that page shows.
+    const edition = currentEdition();
+    return pdfMatchesSource(loadWhitepaperSource(edition), edition);
   } catch {
     return false;
   }

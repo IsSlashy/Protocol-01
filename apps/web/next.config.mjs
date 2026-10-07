@@ -16,7 +16,9 @@ const nextConfig = {
   // static too). A missing file throws and fails the build: see
   // lib/whitepaper/source.ts.
   outputFileTracingIncludes: {
-    "/whitepaper": ["../../docs/WHITEPAPER.md"],
+    // With the v2 switch on it renders docs/WHITEPAPER-v2.md, and /whitepaper/v1 keeps v1 (2026-10-07).
+    "/whitepaper": ["../../docs/WHITEPAPER.md", "../../docs/WHITEPAPER-v2.md"],
+    "/whitepaper/v1": ["../../docs/WHITEPAPER.md"],
     // /changelog renders docs/CHANGELOG-v2.md the same way (lib/changelog/source.ts).
     "/changelog": ["../../docs/CHANGELOG-v2.md"],
   },

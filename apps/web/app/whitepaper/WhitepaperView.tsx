@@ -11,6 +11,7 @@ import {
 } from "@/lib/whitepaper/markdown";
 import { WpReadingMeta, WpText } from "./WpText";
 import { isStyxV2 } from "@/lib/pay-v2/switch";
+import type { WhitepaperEdition } from "@/lib/whitepaper/source";
 import "./whitepaper.css";
 
 /**
@@ -41,6 +42,7 @@ export default function WhitepaperView({
   pdfAvailable,
   pdfHref = "/styx-whitepaper.pdf",
   sourceSha256,
+  edition = "v1",
 }: {
   source: string;
   /** True only when the PDF on disk was printed from this exact source. */
@@ -49,6 +51,8 @@ export default function WhitepaperView({
   /** sha256 of the source (LF line endings). scripts/whitepaper-pdf.mjs checks
       it against docs/WHITEPAPER.md, so a stale build is never printed. */
   sourceSha256?: string;
+  /** Which paper this is: the note beside the title points to the other edition. */
+  edition?: WhitepaperEdition;
 }) {
   const pending = findUnfilledPlaceholders(source);
 
@@ -86,6 +90,7 @@ export default function WhitepaperView({
       <div
         className="wp-root"
         data-whitepaper-state="final"
+        data-whitepaper-edition={edition}
         data-source-sha256={sourceSha256}
       >
         <ContentMast
@@ -95,14 +100,31 @@ export default function WhitepaperView({
           titleId="whitepaper"
           titleClassName="wp-title"
           aside={
-            // v2 switch on (docs essentials, 2026-10-07): this paper is v1's; the site says so, the PDF does not carry it
-            isStyxV2() ? (
+            // The v2 paper points back to v1 (2026-10-07); with the v2 switch on, the v1 paper says it is v1's and
+            // points to v2 and the changelog. The site says so; the PDF does not carry it.
+            edition === "v2" ? (
+              <div className="styx-admission wp-noprint" data-testid="whitepaper-v2-note">
+                <p className="styx-admission-title">
+                  <WpText k="v2site.whitepaper.v2Title" />
+                </p>
+                <p className="styx-admission-body">
+                  <WpText k="v2site.whitepaper.v2Body" />{" "}
+                  <a href="/whitepaper/v1" className="styx-link">
+                    <WpText k="v2site.whitepaper.v1PaperLink" />
+                  </a>
+                </p>
+              </div>
+            ) : isStyxV2() ? (
               <div className="styx-admission wp-noprint" data-testid="whitepaper-v1-note">
                 <p className="styx-admission-title">
                   <WpText k="v2site.whitepaper.v1Title" />
                 </p>
                 <p className="styx-admission-body">
                   <WpText k="v2site.whitepaper.v1Body" />{" "}
+                  <a href="/whitepaper" className="styx-link">
+                    <WpText k="v2site.whitepaper.v2PaperLink" />
+                  </a>
+                  {" · "}
                   <a href="/changelog" className="styx-link">
                     <WpText k="v2site.whitepaper.changelogLink" />
                   </a>

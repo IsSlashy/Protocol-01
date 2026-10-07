@@ -1,10 +1,12 @@
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
+import { isStyxV2 } from "@/lib/pay-v2/switch";
 import { normalizeNewlines } from "./markdown";
 
 /**
- * docs/WHITEPAPER.md, read from disk when /whitepaper is prerendered.
+ * docs/WHITEPAPER.md (v1) and docs/WHITEPAPER-v2.md (v2), read from disk when
+ * /whitepaper and /whitepaper/v1 are prerendered.
  *
  * HOW THE FILE REACHES VERCEL. The paper lives at the repository root, outside
  * apps/web. Vercel clones the whole monorepo and runs `next build` from
@@ -22,30 +24,50 @@ import { normalizeNewlines } from "./markdown";
  * a different case, handled by the page: see findUnfilledPlaceholders.)
  */
 
+/**
+ * The two editions (2026-10-07). v1 is docs/WHITEPAPER.md, the paper of
+ * 2026-09-23; v2 is docs/WHITEPAPER-v2.md, the protocol as it runs on devnet
+ * since 2026-10-07. Each has its own PDF and manifest. With the v2 switch on,
+ * /whitepaper shows v2 and /whitepaper/v1 keeps v1; with it off (the classic
+ * site, or a rollback), /whitepaper shows v1 as before.
+ */
+export type WhitepaperEdition = "v1" | "v2";
+
+const EDITIONS: Record<WhitepaperEdition, { file: string; pdf: string; manifest: string }> = {
+  v1: { file: "WHITEPAPER.md", pdf: "/styx-whitepaper.pdf", manifest: "styx-whitepaper.pdf.json" },
+  v2: { file: "WHITEPAPER-v2.md", pdf: "/styx-whitepaper-v2.pdf", manifest: "styx-whitepaper-v2.pdf.json" },
+};
+
+/** The edition /whitepaper shows in this build. */
+export function currentEdition(): WhitepaperEdition {
+  return isStyxV2() ? "v2" : "v1";
+}
+
 /** Where the paper may be, most likely first. apps/web is the normal cwd. */
-function candidates(): string[] {
+function candidates(edition: WhitepaperEdition): string[] {
   const cwd = process.cwd();
+  const file = EDITIONS[edition].file;
   return [
-    join(cwd, "..", "..", "docs", "WHITEPAPER.md"),
+    join(cwd, "..", "..", "docs", file),
     // `next build` run from the repository root with a path argument.
-    join(cwd, "docs", "WHITEPAPER.md"),
+    join(cwd, "docs", file),
   ];
 }
 
-export function whitepaperPath(): string {
-  const tried = candidates();
+export function whitepaperPath(edition: WhitepaperEdition = "v1"): string {
+  const tried = candidates(edition);
   const found = tried.find((p) => existsSync(p));
   if (!found) {
     throw new Error(
-      `[whitepaper] docs/WHITEPAPER.md not found. /whitepaper is rendered from that ` +
+      `[whitepaper] docs/${EDITIONS[edition].file} not found. The white paper page is rendered from that ` +
         `file at build time and must not be published empty. Looked in:\n  ${tried.join("\n  ")}`,
     );
   }
   return found;
 }
 
-export function loadWhitepaperSource(): string {
-  const file = whitepaperPath();
+export function loadWhitepaperSource(edition: WhitepaperEdition = "v1"): string {
+  const file = whitepaperPath(edition);
   const text = normalizeNewlines(readFileSync(file, "utf8")).replace(/^﻿/, "");
   if (text.trim().length === 0) {
     throw new Error(`[whitepaper] ${file} is empty. Refusing to build /whitepaper.`);
@@ -70,19 +92,23 @@ export function whitepaperSha256(source: string): string {
     .digest("hex");
 }
 
-/** Written by scripts/whitepaper-pdf.mjs next to public/styx-whitepaper.pdf. */
-export const PDF_PUBLIC_PATH = "/styx-whitepaper.pdf";
-const PDF_MANIFEST = "styx-whitepaper.pdf.json";
+/** Written by scripts/whitepaper-pdf.mjs next to public/styx-whitepaper.pdf (v1). */
+export const PDF_PUBLIC_PATH = EDITIONS.v1.pdf;
+
+/** An edition's PDF: /styx-whitepaper.pdf (v1), /styx-whitepaper-v2.pdf (v2). */
+export function pdfPublicPath(edition: WhitepaperEdition): string {
+  return EDITIONS[edition].pdf;
+}
 
 /**
- * True when public/styx-whitepaper.pdf exists AND was printed from this exact
+ * True when the edition's PDF in public/ exists AND was printed from this exact
  * paper. A PDF of an older draft is never offered next to a newer page: the
  * link simply does not render until the PDF is printed again.
  */
-export function pdfMatchesSource(source: string): boolean {
+export function pdfMatchesSource(source: string, edition: WhitepaperEdition = "v1"): boolean {
   const dir = join(process.cwd(), "public");
-  const pdf = join(dir, PDF_PUBLIC_PATH.slice(1));
-  const manifest = join(dir, PDF_MANIFEST);
+  const pdf = join(dir, EDITIONS[edition].pdf.slice(1));
+  const manifest = join(dir, EDITIONS[edition].manifest);
   if (!existsSync(pdf) || !existsSync(manifest)) return false;
   try {
     const recorded = JSON.parse(readFileSync(manifest, "utf8")) as { sha256?: unknown };

@@ -81,8 +81,12 @@ export const v2SiteEn = {
   },
   whitepaper: {
     v1Title: 'This paper describes v1',
-    v1Body: 'It was written before Styx v2, which has run on Solana devnet since 2026-10-07. What v2 changes is in the changelog; the v2 white paper comes next.',
+    v1Body: 'It was written before Styx v2, which has run on Solana devnet since 2026-10-07. The v2 white paper describes v2 as it runs and compares the two; what changed release by release is in the changelog.',
     changelogLink: 'Read the v2 changelog',
+    v2PaperLink: 'Read the v2 white paper',
+    v2Title: 'Styx v2, as it runs on devnet',
+    v2Body: 'This edition describes v2 on Solana devnet on 2026-10-07: not externally audited, no mainnet. The v1 paper of 2026-09-23 stays online.',
+    v1PaperLink: 'Read the v1 white paper',
   },
   founder: {
     v2programs: 'zk_shielded and p01_stark_verifier_v2 run Styx v2; p01_stark_verifier and p01_registry serve v1, and p01_relayer is deployed and not operated.',
@@ -174,8 +178,12 @@ export const v2SiteFr: typeof v2SiteEn = {
   },
   whitepaper: {
     v1Title: 'Ce livre blanc décrit la v1',
-    v1Body: 'Il a été écrit avant Styx v2, qui tourne sur le devnet Solana depuis le 2026-10-07. Ce que change la v2 est dans le journal des versions ; le livre blanc v2 suit.',
+    v1Body: 'Il a été écrit avant Styx v2, qui tourne sur le devnet Solana depuis le 2026-10-07. Le livre blanc v2 décrit la v2 telle qu’elle tourne et compare les deux ; le détail des versions est dans le journal des versions.',
     changelogLink: 'Lire le journal des versions v2',
+    v2PaperLink: 'Lire le livre blanc v2',
+    v2Title: 'Styx v2, telle qu’elle tourne sur devnet',
+    v2Body: 'Cette édition décrit la v2 sur le devnet Solana au 2026-10-07 : pas d’audit externe, pas de mainnet. Le livre blanc v1 du 2026-09-23 reste en ligne.',
+    v1PaperLink: 'Lire le livre blanc v1',
   },
   founder: {
     v2programs: 'zk_shielded et p01_stark_verifier_v2 font tourner Styx v2 ; p01_stark_verifier et p01_registry servent la v1, et p01_relayer est déployé mais pas exploité.',
