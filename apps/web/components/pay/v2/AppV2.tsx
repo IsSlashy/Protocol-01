@@ -36,10 +36,13 @@ import RestoreDialog from "./RestoreDialog";
  */
 
 type V2Tab = "send" | "receive" | "subs";
+// Point 95 (founder 2026-10-07): subscriptions are parked for deeper work; v2 is send and receive. The tab and its
+// code stay for the day they come back (set SUBS_PARKED to false).
+const SUBS_PARKED = true;
 const TABS: { id: V2Tab; key: string }[] = [
   { id: "send", key: "v2.app.tabSend" },
   { id: "receive", key: "v2.app.tabReceive" },
-  { id: "subs", key: "v2.app.tabSubs" },
+  ...(SUBS_PARKED ? [] : [{ id: "subs" as const, key: "v2.app.tabSubs" }]),
 ];
 
 export default function AppV2(props: {
@@ -127,6 +130,12 @@ export default function AppV2(props: {
         <div className={clsx("styx-app-pane", show("subs"))}>
           <SubscriptionsTab meta={props.meta} owner={props.owner} connection={props.connection} />
         </div>
+      )}
+
+      {SUBS_PARKED && (
+        <p className="mt-4 text-xs text-p01-text-muted" data-testid="v2-subs-parked">
+          {t("v2.app.subsParked")}
+        </p>
       )}
 
       <details
