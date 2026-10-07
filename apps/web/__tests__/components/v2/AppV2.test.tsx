@@ -106,12 +106,13 @@ afterEach(() => vi.clearAllMocks());
 const a = en.v2.app;
 
 describe('/app v2: the private balance and three tabs', () => {
-  it('shows the private balance and Send, Receive, Subscriptions, with no Shield or Top up tab', () => {
+  it('shows the private balance and Send and Receive, subscriptions parked (point 95), with no Shield or Top up tab', () => {
     const { container } = renderApp({ wallet: fakeWallet({ ready: 2n * SOL, maturing: [{ v: SOL / 2n, secondsLeft: 240 }] }), depositSigner: signer });
     expect(screen.getByTestId('v2-balance').textContent).toContain('2 SOL');
     expect(screen.getByTestId('v2-balance').textContent).toContain(a.balanceMaturing.replace('{amount}', '0.5').replace('{wait}', '4 min'));
     const tabs = [...container.querySelectorAll('.styx-app-tab')].map((b) => b.textContent);
-    expect(tabs).toEqual([a.tabSend, a.tabReceive, a.tabSubs]);
+    expect(tabs).toEqual([a.tabSend, a.tabReceive]);
+    expect(screen.getByTestId('v2-subs-parked').textContent).toBe(a.subsParked);
     for (const gone of [en.pay.tabs.pool, en.v2.topup.amountLabel, en.v2.topup.button]) expect(container.textContent).not.toContain(gone);
     expect(container.textContent).not.toMatch(/\bv[12]\b/i);
   });
@@ -128,7 +129,8 @@ describe('/app v2: the private balance and three tabs', () => {
     expect(screen.getByText('styx1abc')).toBeInTheDocument();
   });
 
-  it('Subscriptions: the subscriptions already held until v2 subscriptions are wired, then their flow', () => {
+  // Point 95: subscriptions are parked, so there is no Subscriptions tab to click; kept for the day they come back.
+  it.skip('Subscriptions: the subscriptions already held until v2 subscriptions are wired, then their flow', () => {
     const first = renderApp({ wallet: fakeWallet(), depositSigner: null });
     fireEvent.click(screen.getByRole('button', { name: a.tabSubs }));
     expect(screen.getByTestId('older-subs')).toBeInTheDocument();
@@ -495,7 +497,7 @@ describe('/app v2: Send and Subscriptions match Receive (founder 2026-10-04)', (
     expect(fr.v2.send.title).toBe('Envoyer un paiement');
   });
 
-  it('Subscriptions: the notice once at the top, then the compact panel', () => {
+  it.skip('Subscriptions: the notice once at the top, then the compact panel (parked, point 95)', () => {
     renderApp({ wallet: fakeWallet(), depositSigner: null });
     fireEvent.click(screen.getByRole('button', { name: a.tabSubs }));
     expect(screen.getByTestId('v2-subs-off').textContent).toBe(a.subsOff);
