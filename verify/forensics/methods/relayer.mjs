@@ -34,9 +34,14 @@ export async function run(ctx) {
   }
   // a named payer maps onto a party when it is that party or one of its funders
   const hits = [];
+  // a payer maps onto a party only as the party itself or one of its own wallets: not one of our keys, not a funder
+  // shared by hubMin or more parties (the bench funds nearly every devnet wallet: it identifies no one)
+  const inTrees = new Map();
+  for (const tr of ctx.fundingTrees?.values() ?? []) for (const n of tr.keys()) inTrees.set(n, (inTrees.get(n) ?? 0) + 1);
+  const ours = new Set(ctx.cfg.ours ?? []);
   for (const p of ctx.parties.values()) {
     const tree = ctx.fundingTrees?.get(p.addr);
-    const ids = tree ? [...tree.keys()] : [p.addr];
+    const ids = tree ? [...tree.keys()].filter((i) => i === p.addr || (!ours.has(i) && (inTrees.get(i) ?? 0) < ctx.hubMin)) : [p.addr];
     const ev = ids.flatMap((i) => (named.get(i) ?? []).map((e) => `${i}: ${e}`));
     if (ev.length) hits.push({ addr: p.addr, evidence: ev.slice(0, 3) });
   }

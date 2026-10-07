@@ -36,7 +36,7 @@ export async function runAttack({ view, rpcEnv, cache, env = process.env, onCase
   const viewpoint = /(receiver|sender|observer)-view/.exec(view)?.[1];
   if (!viewpoint) throw new Error('the view folder must be <receiver|sender|observer>-view');
   const source = pub.chain === 'rpc'
-    ? rpcSource({ url: resolveRpcUrl({ rpcEnv, env }), cacheDir: refuseTruth(cache ?? 'D:/Protocol-01-HQ/forensics-cache'), minIntervalMs: pub.cfg.minIntervalMs ?? 40 })
+    ? rpcSource({ url: resolveRpcUrl({ rpcEnv, env }), cacheDir: refuseTruth(cache ?? 'D:/Protocol-01-HQ/forensics-cache'), minIntervalMs: pub.cfg.minIntervalMs ?? 40, snapshot: pub.cfg.snapshot ?? null })
     : localSource(json(refuseTruth(join(view, pub.chain))));
   const out = [];
   for (const h of held) {
@@ -55,9 +55,9 @@ async function main() {
   } else if (cmd === 'attack') {
     const { results, stats } = await runAttack({
       view: flag('view'), rpcEnv: flag('rpc-env'), cache: flag('cache'),
-      onCase: (r) => console.log(`case ${r.case}: ${Object.values(r.sides).map((s) => `${s.side} U=${s.universe} structural=${s.structuralSet} statistical=${s.statisticalSet} combined=${s.combined} bits=${s.bitsLost.toFixed(2)}`).join(' | ')}`),
+      onCase: (r) => console.log(`case ${r.case}: ${Object.values(r.sides).map((s) => `${s.side} U=${s.universe} structural=${s.structuralSet} testSetup=${s.testSetupSet ?? 0} statistical=${s.statisticalSet} combined=${s.combined} bits=${s.bitsLost.toFixed(2)} deepest=${s.perMethod.funding?.deepest ?? '-'}`).join(' | ')} ms=${r.ms}`),
     });
-    writeFileSync(flag('out'), JSON.stringify({ results, stats }, null, 1));
+    writeFileSync(flag('out'), JSON.stringify({ results, stats }));
     console.log(`rpc/reads: ${JSON.stringify(stats.perMethod ? { requests: stats.requests, cacheHits: stats.cacheHits } : stats)}`);
   } else if (cmd === 'v1-scenario') {
     // the truth builder for our v1 devnet bench runs (reads the chain; the attacker never runs this)
@@ -78,7 +78,7 @@ async function main() {
     const { score } = await import('./forensics/score.mjs');
     const rows = score(json(flag('results')).results, json(flag('truth')));
     writeFileSync(flag('out'), JSON.stringify(rows, null, 1));
-    for (const r of rows) console.log(`${r.case} ${r.viewpoint}/${r.side}: ${r.cls} rank=${r.rank} structuralLink=${r.structuralLink} U=${r.universe} combined=${r.combined} bits=${r.bitsLost}${r.control ? ` control=${r.control}` : ''}`);
+    for (const r of rows) console.log(`${r.case} ${r.viewpoint}/${r.side}: ${r.cls} rank=${r.rank} structuralLink=${r.structuralLink} testSetupPath=${r.testSetupPath} U=${r.universe} combined=${r.combined} bits=${r.bitsLost}${r.control ? ` control=${r.control}` : ''}`);
   } else {
     console.error('usage: receiver-forensics.mjs split|attack|score ...');
     process.exit(2);

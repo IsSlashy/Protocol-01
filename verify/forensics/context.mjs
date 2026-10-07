@@ -35,6 +35,7 @@ async function poolTxs(source, cfg, from, to) {
   const out = []; const seen = new Set();
   for (const acct of cfg.listAccounts ?? cfg.programs) {
     const h = await source.history(acct, { cap: cfg.listCap ?? 3000 });
+    await source.prefetch?.(h.filter((s) => s.ok && s.time !== null && s.time >= from && s.time <= to).map((s) => s.sig));
     for (const s of h) {
       if (seen.has(s.sig) || !s.ok || s.time === null || s.time < from || s.time > to) continue;
       seen.add(s.sig);
@@ -52,7 +53,8 @@ export async function buildContext({ viewpoint, side, held, source, cfg }) {
   const T0 = Math.min(...anchors.map((t) => t.time));
   const W = cfg.windowS ?? 7 * 86_400;
   const anchorSigs = new Set(anchors.map((t) => t.sig));
-  const txs = await poolTxs(source, cfg, T0 - W, T + W);
+  // nothing before notBefore can be a party of this pool (the v2 upgrade of 2026-10-04): the listing starts there
+  const txs = await poolTxs(source, cfg, Math.max(T0 - W, cfg.notBefore ?? -Infinity), T + W);
   const infra = new Set([...cfg.programs, ...(cfg.infra ?? []), SYSTEM, COMPUTE_BUDGET]);
   const isInfra = (a) => infra.has(a) || SYSVAR.test(a);
   // auto infra: named by the deposits of 3 or more distinct depositors (pool state, trees, queues)
@@ -63,8 +65,11 @@ export async function buildContext({ viewpoint, side, held, source, cfg }) {
   // self: the viewpoint's own addresses; given: addresses it was handed by design (the payee key a claim link binds)
   const self = new Set([...(held.self ?? []), ...(held.given ?? [])].filter((a) => !isInfra(a)));
   const parties = new Map();
+  const ours = new Set(cfg.ours ?? []);
   const add = (addr, t, role, amount = null, data = null) => {
     if (isInfra(addr) || self.has(addr)) return;
+    // our own keys are candidates only where they deposited (the bench was a test sender); never as pool actors
+    if (ours.has(addr) && !/^deposit/.test(role) && !parties.has(addr)) return;
     if (!parties.has(addr)) parties.set(addr, { addr, events: [] });
     parties.get(addr).events.push({ sig: t.sig, time: t.time, slot: t.slot, role, amount, data });
   };

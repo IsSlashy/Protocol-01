@@ -1,7 +1,8 @@
 /** Funding edges, read from the OLDEST end of an address's history (deposit-walk.mjs trap). */
 
 export async function fundersOf(ctx, addr) {
-  ctx.memo ??= new Map();
+  // memoized on the source: every case of a run shares the chain's funding edges
+  ctx.memo = ctx.source.fundMemo ??= new Map();
   const k = `f:${addr}`;
   if (ctx.memo.has(k)) return ctx.memo.get(k);
   const h = await ctx.source.history(addr, { cap: ctx.cfg.fundingHistoryCap ?? 1000 });
@@ -20,7 +21,8 @@ export async function fundersOf(ctx, addr) {
     if (!ins.length && !created && !(t.deltas && t.deltas[addr] > 0 && t.feePayer !== addr)) continue;
     read++;
     for (const x of ins) out.push({ from: x.from, sig: t.sig, time: t.time, lamports: x.lamports });
-    if (!ins.length && t.deltas?.[addr] > 0) out.push({ from: t.feePayer, sig: t.sig, time: t.time, lamports: t.deltas[addr], inferred: true });
+    // a credit with no transfer: the fee payer is its source, except in a pool transaction (the pool's vault paid it)
+    if (!ins.length && t.deltas?.[addr] > 0 && !t.programs.some((p) => ctx.cfg.programs.includes(p))) out.push({ from: t.feePayer, sig: t.sig, time: t.time, lamports: t.deltas[addr], inferred: true });
   }
   ctx.memo.set(k, out);
   return out;
@@ -47,13 +49,17 @@ export async function fundingTree(ctx, start, depth = ctx.cfg.fundingDepth ?? 3)
   return seen;
 }
 
-/** The non-infra accounts of the held transactions: signers, fee payers, created accounts and their funders, close destinations, transfer endpoints. */
+/** The accounts of the held transactions an attacker walks: signers, fee payers, created accounts and their funders,
+ * close destinations, transfer endpoints, every account, the Ed25519 keys, the derived keys it was given, and OUR
+ * keys among them (the relayer, crank, buffers: founder point 39), never the pool's own accounts or the viewpoint's. */
 export function heldAccounts(ctx) {
   const s = new Set();
+  const ours = new Set(ctx.cfg.ours ?? []);
   for (const t of ctx.anchors) {
-    for (const a of [...t.signers, t.feePayer, ...t.created.flatMap((c) => [c.funder, c.account]), ...t.closes.flatMap((c) => [c.account, c.dest]), ...t.transfers.flatMap((x) => [x.from, x.to]), ...t.keys]) {
-      if (!ctx.isInfra(a) && !ctx.self.has(a)) s.add(a);
+    for (const a of [...t.signers, t.feePayer, ...t.created.flatMap((c) => [c.funder, c.account]), ...t.closes.flatMap((c) => [c.account, c.dest]), ...t.transfers.flatMap((x) => [x.from, x.to]), ...t.keys, ...(t.edKeys ?? [])]) {
+      if ((ours.has(a) || !ctx.isInfra(a)) && !ctx.self.has(a)) s.add(a);
     }
   }
+  for (const a of ctx.held.derived ?? []) s.add(a);
   return s;
 }

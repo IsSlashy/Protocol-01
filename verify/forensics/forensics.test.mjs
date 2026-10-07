@@ -116,7 +116,7 @@ test('the attacker never opens a ground-truth file; the scorer does', async () =
   assert.ok(opened.length >= 9, 'the spy saw the attacker read its views');
   assert.deepEqual(opened.filter((p) => /ground-truth|truth\.json/.test(p)), []);
   assert.throws(() => refuseTruth(out.truth));
-  for (const f of ['attack.mjs', 'context.mjs', 'source.mjs', ...['direct', 'funding', 'timing', 'amount', 'fingerprint', 'relayer', 'record'].map((m) => `methods/${m}.mjs`)]) {
+  for (const f of ['attack.mjs', 'context.mjs', 'source.mjs', 'walk.mjs', ...['direct', 'funding', 'timing', 'amount', 'fingerprint', 'relayer', 'operator', 'record'].map((m) => `methods/${m}.mjs`)]) {
     const src = readFileSync(new URL(f, import.meta.url), 'utf8');
     assert.ok(!/score\.mjs|truth\.json|ground-truth['"`/]/.test(src), `${f} must not reference the scorer or ground truth`);
   }

@@ -16,7 +16,15 @@ export async function run(ctx) {
   const cap = ctx.cfg.directCap ?? 40;
   const heldList = [...held].slice(0, cap);
   const heldSigs = new Map();
-  for (const a of heldList) heldSigs.set(a, new Set((await ctx.source.history(a, { cap: ctx.cfg.directHistoryCap ?? 2000 })).map((s) => s.sig)));
+  // our keys (founder point 39) are read over their whole history: a party co-named with our relayer anywhere is found
+  const ours = new Set(ctx.cfg.ours ?? []);
+  for (const a of heldList) heldSigs.set(a, new Set((await ctx.source.history(a, { cap: ours.has(a) ? (ctx.cfg.oursHistoryCap ?? 60_000) : (ctx.cfg.directHistoryCap ?? 2000) })).map((s) => s.sig)));
+  // the bench funding one of our keys is the devnet test setup (point 43): labelled, not counted
+  const ts = ctx.cfg.testSetup;
+  // our operator keys sign every relayed flow: co-named with them in a pool transaction says nothing (one relayer at
+  // launch, D-V17); co-named with them anywhere else (a transfer, a funding) is checked like any account
+  const poolSigs = new Set(ctx.txs.map((t) => t.sig));
+  const tsTag = (a, p) => (ts && ts.keys.includes(a) && ts.funders.includes(p) ? ' [test setup: bench common funder]' : '');
   // a held account co-named with hubMin or more parties is shared (a pool tree, a leased buffer): a hub, not a link
   const co = new Map();
   for (const p of ctx.parties.values()) {
@@ -30,7 +38,7 @@ export async function run(ctx) {
     }
     const mine = new Set([...(await ctx.source.history(p.addr, { cap: ctx.cfg.directHistoryCap ?? 2000 })).map((s) => s.sig), ...p.events.map((e) => e.sig)]);
     for (const [a, sigs] of heldSigs) {
-      for (const s of sigs) if (mine.has(s)) { if (!co.has(a)) co.set(a, []); co.get(a).push({ addr: p.addr, ev: `co-named with ${a} in ${s}${anchorSigs.has(s) ? ' (held)' : ''}${design(s)}` }); break; }
+      for (const s of sigs) if (mine.has(s) && !(ours.has(a) && poolSigs.has(s))) { if (!co.has(a)) co.set(a, []); co.get(a).push({ addr: p.addr, ev: `co-named with ${a} in ${s}${anchorSigs.has(s) ? ' (held)' : ''}${design(s)}${tsTag(a, p.addr)}` }); break; }
     }
   }
   // so is a program's account (no wallet) that hubMin or more other pool transactions of the window name (pool state)

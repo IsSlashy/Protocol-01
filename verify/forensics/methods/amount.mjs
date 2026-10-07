@@ -14,9 +14,10 @@ function sums(xs, k) {
 }
 
 export async function run(ctx) {
-  const amt = ctx.held.amount ?? null;
-  if (amt === null) return { hits: [], consistent: null, tried: 'no amount held: nothing to match' };
-  const fee = ctx.held.fee ?? 0;
+  // records may carry lamports as strings: compare numbers, never concatenate strings
+  const amt = ctx.held.amount === null || ctx.held.amount === undefined || ctx.held.amount === '' ? null : Number(ctx.held.amount);
+  if (amt === null || Number.isNaN(amt)) return { hits: [], consistent: null, tried: 'no amount held: nothing to match' };
+  const fee = Number(ctx.held.fee ?? 0) || 0;
   const ok = new Set();
   let unknown = 0;
   for (const p of ctx.parties.values()) {

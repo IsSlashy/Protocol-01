@@ -13,11 +13,16 @@ import { join } from 'node:path';
 import { makeRpc } from '../lib/rpc.mjs';
 import { fromLocal, fromRpc, namesOf } from './model.mjs';
 
-export function cached(cacheDir, rpc) {
+// answers that change as the chain grows (the newest history page, an account today) carry the snapshot tag in their
+// cache key: a run with a new tag reads them again, a rerun with the same tag reads the disk
+const MOVING = new Set(['getSignaturesForAddress', 'getAccountInfo']);
+
+export function cached(cacheDir, rpc, { snapshot = null } = {}) {
   mkdirSync(cacheDir, { recursive: true });
   let hits = 0;
   const call = async (method, params) => {
-    const f = join(cacheDir, `${createHash('sha256').update(JSON.stringify([method, params])).digest('hex').slice(0, 40)}.json`);
+    const key = snapshot && MOVING.has(method) ? [method, params, snapshot] : [method, params];
+    const f = join(cacheDir, `${createHash('sha256').update(JSON.stringify(key)).digest('hex').slice(0, 40)}.json`);
     const raise = (rpcError) => { const e = new Error(`${method}: ${JSON.stringify(rpcError)}`); e.rpcError = rpcError; throw e; };
     if (existsSync(f)) { hits++; const c = JSON.parse(readFileSync(f, 'utf8')); return c?.__rpcError ? raise(c.__rpcError) : c; }
     let r;
@@ -30,14 +35,21 @@ export function cached(cacheDir, rpc) {
   return call;
 }
 
-export function rpcSource({ url, cacheDir, minIntervalMs = 40, historyCap = 20_000, rpcImpl }) {
+export function rpcSource({ url, cacheDir, minIntervalMs = 40, historyCap = 20_000, rpcImpl, snapshot = null }) {
   const rpc = rpcImpl ?? makeRpc(url, { minIntervalMs });
-  const call = cached(cacheDir, rpc);
+  const call = cached(cacheDir, rpc, { snapshot });
   const txs = new Map();
   const hist = new Map();
   const unread = [];
-  return {
+  const src = {
     kind: 'rpc',
+    /** reads many transactions with `concurrency` requests in flight (each still paced and cached): the RPC's
+     * latency, not its rate limit, bounds a sequential walk */
+    async prefetch(sigs, concurrency = 16) {
+      const todo = [...new Set(sigs)].filter((s) => !txs.has(s));
+      let i = 0;
+      await Promise.all(Array.from({ length: Math.min(concurrency, todo.length) }, async () => { while (i < todo.length) await src.tx(todo[i++]); }));
+    },
     async tx(sig) {
       if (!txs.has(sig)) {
         let t = null;
@@ -77,6 +89,7 @@ export function rpcSource({ url, cacheDir, minIntervalMs = 40, historyCap = 20_0
     all: () => null,
     stats: () => ({ requests: rpc.calls?.() ?? null, cacheHits: call.hits(), unread: unread.length, perMethod: rpc.stats?.() ?? null }),
   };
+  return src;
 }
 
 /** records: what a local run wrote: the litesvm landed transactions (an array), or { landed, accounts } where
@@ -91,6 +104,7 @@ export function localSource(records) {
   let reads = 0;
   return {
     kind: 'local',
+    async prefetch() {},
     async tx(sig) { reads++; return bySig.get(sig) ?? null; },
     async history(addr) { reads++; return (byAddr.get(addr) ?? []).map((t) => ({ sig: t.sig, slot: t.slot, time: t.time, ok: t.ok })); },
     async account(addr) { reads++; return accounts ? (accounts[addr] ?? null) : undefined; },
