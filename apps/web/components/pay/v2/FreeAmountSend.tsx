@@ -10,7 +10,7 @@ import SuccessBurst from "../SuccessBurst";
 import { errorKey, isBackupRefusal } from "@/lib/pay-v2/errors";
 import { depositPieces, missingFor, scheduleSend, type Scheduled, type ScheduleState } from "@/lib/pay-v2/scheduled";
 import { depositFee, EXIT_SPREAD_SECONDS } from "@protocol-01/pool-core";
-import { AmountField, formatWait, INPUT, LABEL, PRIMARY, WARN } from "./parts";
+import { AmountField, countPhrase, formatWait, INPUT, LABEL, PRIMARY, WARN } from "./parts";
 import SetupDialog from "./SetupDialog";
 import { FreshBackupButton } from "./FreshBackup";
 import { claimShareMessage, claimShareUrl } from "@/lib/pay-v2/claimLink";
@@ -87,6 +87,15 @@ export default function FreeAmountSend({ onBusyChange }: { onBusyChange?: (busy:
   const short = !syncWait && any.ok && spendable !== null && any.lamports + limits.fee > spendable && !!wallet && !!depositSigner;
   const check = short || syncWait ? any : checkFreeAmount(amountText, { ...limits, spendable });
   const missing = short && any.ok ? missingFor({ amount: any.lamports, fee: limits.fee, ready: spendable ?? 0n, maturing }) : 0n;
+  // Max (founder 2026-10-07): the private balance less the fee, on the 0.0001 SOL grid for a withdrawal
+  const maxAmount = (() => {
+    if (spendable === null || spendable <= limits.fee) return null;
+    const m = spendable - limits.fee;
+    const v = limits.grid ? (m / limits.grid) * limits.grid : m;
+    return v >= limits.min ? v : null;
+  })();
+  // a shortfall that is only the fee: the smaller amount first, never a public top-up for the fee alone
+  const feeOnly = short && any.ok && spendable !== null && any.lamports <= spendable && maxAmount !== null;
   // the doors the core plans for this payment (at most two, one VJS); what the screen shows is what will be deposited
   const topUp = missing > 0n && wallet && any.ok ? safe(() => depositPieces(wallet, missing, { amountLamports: any.lamports })) : null;
   const toDeposit = topUp && topUp.length ? topUp.reduce((s, d) => s + d, 0n) : missing;
@@ -341,6 +350,16 @@ export default function FreeAmountSend({ onBusyChange }: { onBusyChange?: (busy:
         disabled={busy}
         onChange={setAmountText}
       />
+      {maxAmount !== null && (
+        <button
+          type="button"
+          onClick={() => setAmountText(formatSol(maxAmount))}
+          disabled={busy}
+          className="-mt-2 text-xs text-p01-text-muted underline underline-offset-2 hover:text-p01-cyan disabled:opacity-50"
+        >
+          {t("v2.send.max")}
+        </button>
+      )}
       <div>
         {!byLink && (
           <>
@@ -398,7 +417,7 @@ export default function FreeAmountSend({ onBusyChange }: { onBusyChange?: (busy:
 
       {usable && verdict === "hold" && (
         <p className={WARN} data-testid="v2-guard-hold">
-          {t("v2.send.hold").replace("{crowd}", String(usable.guard.crowd)).replace("{threshold}", String(usable.guard.threshold))}{" "}
+          {t("v2.send.hold").replace("{entered}", countPhrase(t, usable.guard.crowd, "v2.send.enteredOne", "v2.send.enteredMany")).replace("{threshold}", String(usable.guard.threshold))}{" "}
           {usable.guard.waitSeconds === null
             ? t("v2.send.holdNoWait")
             : t("v2.send.holdWait").replace("{wait}", formatWait(usable.guard.waitSeconds))}{" "}
@@ -407,7 +426,7 @@ export default function FreeAmountSend({ onBusyChange }: { onBusyChange?: (busy:
       )}
       {usable?.guard.youngNote && (
         <p className={WARN} data-testid="v2-young">
-          {t("v2.send.young").replace("{crowd}", String(usable.guard.crowd))}
+          {t("v2.send.young").replace("{entered}", countPhrase(t, usable.guard.crowd, "v2.send.enteredOne", "v2.send.enteredMany"))}
         </p>
       )}
       {usable?.selfLink && needSelf && (
@@ -465,7 +484,7 @@ export default function FreeAmountSend({ onBusyChange }: { onBusyChange?: (busy:
       )}
       {usable?.requestTime && (
         <div className={WARN} data-testid="v2-request-time">
-          <p>{t("v2.links.requestTime").replace("{others}", String(usable.requestTime.othersSince))}</p>
+          <p>{t("v2.links.requestTime").replace("{deposited}", countPhrase(t, usable.requestTime.othersSince, "v2.links.depositedOne", "v2.links.depositedMany"))}</p>
           <button type="button" className="btn-secondary mt-2" onClick={() => { setToText(""); setAmountText(""); }}>
             {t("v2.links.requestWait")}
           </button>
@@ -498,6 +517,14 @@ export default function FreeAmountSend({ onBusyChange }: { onBusyChange?: (busy:
       )}
       {prepared && !sending && <p className="text-xs text-p01-cyan">{t("v2.send.ready")}</p>}
 
+      {feeOnly && !running && maxAmount !== null && (
+        <div className={WARN} data-testid="v2-fee-only">
+          <p>{t("v2.send.feeOnly").replace("{amount}", formatSol(maxAmount))}</p>
+          <button type="button" className="btn-secondary mt-2 px-3 py-1 text-xs" onClick={() => setAmountText(formatSol(maxAmount))}>
+            {t("v2.send.feeOnlyButton").replace("{amount}", formatSol(maxAmount))}
+          </button>
+        </div>
+      )}
       {short && !running && (
         <p className={WARN} data-testid="v2-schedule-short">
           {missing > 0n ? t("v2.schedule.short").replace("{missing}", formatSol(missing)).replace("{deposit}", formatSol(toDeposit)) : t("v2.schedule.maturing")}

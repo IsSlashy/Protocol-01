@@ -70,6 +70,11 @@ export function setupState(setup: WalletSetupView | null | undefined): "none" | 
   }
 }
 
+/** A count in its own phrase, one or many (founder 2026-10-07: "1 person", never "1 people"). */
+export function countPhrase(t: (k: string) => string, n: number, one: string, many: string): string {
+  return t(n === 1 ? one : many).replace("{n}", String(n));
+}
+
 /** Time so far: seconds under a minute, then whole minutes. */
 export function formatElapsed(ms: number): string {
   const s = Math.max(0, Math.floor(ms / 1000));
