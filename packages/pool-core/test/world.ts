@@ -59,6 +59,11 @@ export function crowd(sim: SimPool, n = 25, door = 500_000_000n) {
   for (let i = 0; i < n; i++) sim.deposit(randomBytes(platformCsprng, 32), door, randomBytes(platformCsprng, 32).map((b, k) => (k % 8 === 7 ? b & 0x3f : b)));
 }
 
+/** WP10f: `n` withdrawals by other users to fresh wallets (the exit-crowd rule waits for them after a received payment) */
+export function exitCrowd(sim: SimPool, n = 41, vOut = 30_000_000n) {
+  for (let i = 0; i < n; i++) sim.otherExit(randomBytes(platformCsprng, 32), vOut, () => randomBytes(platformCsprng, 32));
+}
+
 export function fresh(): PublicKey {
   return new PublicKey(randomBytes(platformCsprng, 32));
 }

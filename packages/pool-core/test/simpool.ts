@@ -118,6 +118,28 @@ export class SimPool {
     return `vjssig${this.accIndex}`;
   }
 
+  /**
+   * WP10f test support: a withdrawal by someone else (a VJS with v_out > 0 to `recipient`), landed without a proof: the
+   * crowd of other withdrawals the exit-crowd rule waits for. Random canonical nullifiers and commitments.
+   */
+  otherExit(recipient: Uint8Array, vOut: bigint, rnd: () => Uint8Array): string {
+    const felt = () => rnd().map((b, k) => (k % 8 === 7 ? b & 0x3f : b));
+    const [nf1, nf2, cm1, cm2] = [felt(), felt(), felt(), felt()];
+    const i1 = this.tree.append(cm1); const i2 = this.tree.append(cm2);
+    const log = concat(
+      ascii('P1V2VJS'), u32le(0), nf1, nf2, cm1, cm2, u32le(0), u32le(i1), u32le(i2),
+      u64le(this.seq), u64le(this.seq + 1n), sha256(concat(ZREC, ZREC)), u64le(0n),
+    );
+    this.seq += 2n;
+    const parsed = parsePoolLog(log);
+    if (!parsed || parsed.kind !== 'vjs') throw new Error('log');
+    this.acc = accStep(this.acc, this.accIndex, parsed); this.accIndex += 1n;
+    this.push(this.meta(new Uint8Array(32).fill(21), recipient, vOut), log);
+    this.unixTs += 1;
+    for (const l of this.listeners) l([log]);
+    return `exitsig${this.accIndex}`;
+  }
+
   endEpoch() {
     this.cpNumber += 1n;
     const ts = new Uint8Array(8); new DataView(ts.buffer).setBigInt64(0, BigInt(this.unixTs), true);

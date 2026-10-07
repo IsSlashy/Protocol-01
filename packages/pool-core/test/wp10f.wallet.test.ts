@@ -3,7 +3,7 @@
  * in the same second published the amount): one door per deposit action. Item 3 (exits): see the exit-crowd tests below.
  */
 import { describe, expect, it } from 'vitest';
-import { fresh, world } from './world.js';
+import { crowd, exitCrowd, fresh, world } from './world.js';
 
 describe('WP10f item 2: one amount is never published as several doors from one wallet at once', () => {
   it('depositMany refuses more than one door; a second door from the same wallet within an hour is refused; after it, accepted', async () => {
@@ -50,4 +50,97 @@ describe('WP10f item 2: one amount is never published as several doors from one 
     expect(new Set(ds).size).toBeGreaterThan(10);
     expect(new Set(Array.from({ length: 20 }, () => A.wal.planDeposit({ targetLamports: 60_000_000n }).spreadSeconds[1])).size).toBeGreaterThan(10);
   }, 60_000);
+});
+
+type W = ReturnType<typeof world>;
+type M = ReturnType<W['mk']>;
+
+const settle = async (W: W, ...ms: M[]) => {
+  W.sim.endEpoch(); W.sim.endEpoch();
+  W.setClock(W.sim.unixTs + 400);
+  for (const m of ms) await m.wal.sync();
+};
+
+/** A deposits 1 SOL, a crowd of 25 deposits after it, B is created, everything settles */
+async function payer(W: W, A: M, B: M) {
+  await A.wal.create();
+  const dep = fresh();
+  await A.wal.deposit(1_000_000_000n, { address: dep.toBase58(), sendDeposit: async (d, x) => W.sim.deposit(dep.toBytes(), d, x) });
+  W.sim.endEpoch(); crowd(W.sim);
+  await B.wal.create();
+  await settle(W, A, B);
+}
+
+describe('WP10f item 3: the user\'s own withdrawal of received money waits for other withdrawals', () => {
+  it('a payee withdraws to its own wallet right after a request payment: held (exit-crowd); after 40 withdrawals by others: sent', async () => {
+    const W = world();
+    const A = W.mk(); const B = W.mk();
+    await payer(W, A, B);
+    const X = 300_000_000n;
+    const req = await B.wal.createRequest({ amountLamports: X });
+    await A.wal.send(await A.wal.prepare(A.wal.planPayment({ to: { kind: 'request', text: req.text }, amountLamports: X })), { waitLandingMs: 30_000 });
+    await settle(W, A, B);
+    expect(B.wal.balance().v2.ready).toBe(X);
+    const to = fresh().toBase58();
+    B.wal.connect(to);
+    const plan = B.wal.planPayment({ to: { kind: 'address', address: to }, amountLamports: 100_000_000n });
+    expect(plan.guard.verdict).toBe('hold');
+    expect(plan.guard.reasons.find((r) => r.code === 'exit-crowd')).toMatchObject({ blocking: true, crowd: 1 });
+    await expect(B.wal.prepare(plan)).rejects.toThrow();
+    // point 82: the same amount to someone else's address is a send and leaves at once, with no exit-crowd reason
+    const other = B.wal.planPayment({ to: { kind: 'address', address: fresh().toBase58() }, amountLamports: 100_000_000n });
+    expect(other.guard.verdict).toBe('send');
+    expect(other.guard.reasons.some((r) => r.code === 'exit-crowd')).toBe(false);
+    exitCrowd(W.sim, 40);
+    await settle(W, B);
+    const later = B.wal.planPayment({ to: { kind: 'address', address: to }, amountLamports: 100_000_000n });
+    expect(later.guard.reasons.find((r) => r.code === 'exit-crowd')?.blocking).toBe(false);
+    expect(later.guard.verdict).toBe('send');
+  }, 300_000);
+
+  it('the holder of a redeemed bearer link is held the same way (the payer sees the redemption moment)', async () => {
+    const W = world();
+    const A = W.mk(); const H = W.mk();
+    await payer(W, A, H);
+    const res = await A.wal.send(await A.wal.prepare(A.wal.planPayment({ to: { kind: 'claim' }, amountLamports: 250_000_000n })), { waitLandingMs: 30_000 });
+    await settle(W, A, H);
+    await H.wal.claim(res.claimLink!, { waitLandingMs: 30_000 });
+    await settle(W, H);
+    const to = fresh().toBase58();
+    H.wal.connect(to);
+    const plan = H.wal.planPayment({ to: { kind: 'address', address: to }, amountLamports: 100_000_000n });
+    expect(plan.guard.reasons.find((r) => r.code === 'exit-crowd')?.blocking).toBe(true);
+    expect(plan.guard.verdict).toBe('hold');
+  }, 300_000);
+});
+
+describe('WP10f item 3: exitDiluted waits out the exit crowd instead of failing', () => {
+  it('held on exit-crowd: no hand-over while no other withdrawal landed; once 40 others withdraw, the part is handed over', async () => {
+    const W = world();
+    const A = W.mk(); const B = W.mk();
+    await payer(W, A, B);
+    const req = await B.wal.createRequest({ amountLamports: 370_000_000n });
+    await A.wal.send(await A.wal.prepare(A.wal.planPayment({ to: { kind: 'request', text: req.text }, amountLamports: 370_000_000n })), { waitLandingMs: 30_000 });
+    await settle(W, A, B);
+    W.sim.endEpoch(); W.sim.slot -= 700n; W.setClock(W.sim.unixTs);
+    await B.wal.sync();
+    const before = W.requests.length;
+    const holds: string[] = [];
+    B.wal.on((e) => { if (e.kind === 'guardHold') holds.push(e.reasons.join('|')); });
+    const relays = () => W.requests.slice(before).filter((r) => r.body && r.url.includes('/api/v2/relay'));
+    const to = fresh().toBase58();
+    B.wal.connect(to);
+    const run = B.wal.exitDiluted({ address: to, amountLamports: 369_300_000n, onSchedule: (at) => W.setClock(at[0]), pollMs: 100, waitLandingMs: 2_000, discreetWaitMs: 2_000, discreetPollMs: 100, queueWaitMs: 2_000 }).catch((e) => e);
+    let early: unknown = null;
+    void run.then((x) => { early = x; });
+    for (let i = 0; i < 30; i++) await new Promise((r) => setTimeout(r, 100));
+    expect(early).toBeNull(); // still waiting, not failed
+    expect(relays().length).toBe(0);
+    expect(holds.some((x) => /withdrawals to other wallets/.test(x))).toBe(true);
+    exitCrowd(W.sim, 40);
+    W.sim.endEpoch(); W.sim.slot -= 700n; W.setClock(W.sim.unixTs);
+    for (let i = 0; i < 600 && relays().length === 0; i++) await new Promise((r) => setTimeout(r, 100));
+    expect(relays().length).toBeGreaterThan(0);
+    await run;
+  }, 600_000);
 });
