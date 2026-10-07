@@ -363,7 +363,7 @@ export default function FreeAmountSend({ onBusyChange }: { onBusyChange?: (busy:
         )}
         {(byLink || parsed) && (
           <p className="mt-1.5 text-xs text-p01-text-dim" data-testid="v2-detected">
-            {t(byLink ? "v2.send.detectLink" : parsed!.kind === "request" ? "v2.send.detectRequest" : "v2.send.detectAddress")}
+            {t(byLink ? "v2.send.detectLink" : parsed!.kind === "request" ? "v2.send.detectRequest" : parsed!.kind === "static" ? "v2.send.detectStatic" : "v2.send.detectAddress")}
           </p>
         )}
         {byLink && !sent && (

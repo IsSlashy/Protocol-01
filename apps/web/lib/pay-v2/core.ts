@@ -41,6 +41,8 @@ export interface Route {
 export type Payee =
   | { kind: "request"; text: string }
   | { kind: "address"; address: string }
+  // a Styx static address (founder 2026-10-07): an internal payment, the payee found by its X-Wing record
+  | { kind: "static"; text: string }
   | { kind: "claim"; expiresInSlots?: number };
 
 export interface PaymentPlan {
