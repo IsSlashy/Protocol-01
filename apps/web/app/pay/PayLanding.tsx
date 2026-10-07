@@ -37,7 +37,6 @@ export default function PayLanding({ forward }: { forward?: (url: string) => voi
     window.addEventListener("hashchange", reread);
     return () => window.removeEventListener("hashchange", reread);
     // read once, at mount: `forward` is a test seam, not a dependency
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   const expired = !!link && payLinkExpired(link, Date.now() / 1000);
