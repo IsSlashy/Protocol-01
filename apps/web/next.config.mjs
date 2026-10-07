@@ -17,6 +17,8 @@ const nextConfig = {
   // lib/whitepaper/source.ts.
   outputFileTracingIncludes: {
     "/whitepaper": ["../../docs/WHITEPAPER.md"],
+    // /changelog renders docs/CHANGELOG-v2.md the same way (lib/changelog/source.ts).
+    "/changelog": ["../../docs/CHANGELOG-v2.md"],
   },
   // The app moved from /pay to /app. The old path has been the live demo link
   // since launch — it is in the handoff docs, in chat history, and in whatever
