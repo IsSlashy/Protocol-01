@@ -20,7 +20,7 @@ Section 1 is written to be read on its own. Section 8 compares v1 and v2 in one 
 
 **Why it is different.** The proof uses hash functions only (SHA-256 and Poseidon2), no elliptic curves and no secret setup ceremony, and a verifier program written for Solana checks every proof in full on chain, spread over several transactions. [W7, W19] Records for a Styx address are sealed with ML-KEM-768 combined with X25519. [W20] Your Solana wallet, its signatures and your deposits stay Ed25519, which a large quantum computer would break; section 4.4 sets out exactly what rests on which assumption. [W21]
 
-**Where it stands.** Devnet only, not externally audited, no mainnet. [W1, W2] v2 subscriptions are being built and are not live. [W22]
+**Where it stands.** Devnet only, not externally audited, no mainnet. [W1, W2] Subscriptions are parked for deeper work (founder decision, 2026-10-07): v2 is send and receive; subscriptions already held in the older pools keep running. [W22]
 
 **How fast.** 30 payments from a funded balance through our hosted worker took a median of 20.0 s from the click to the landing (p90 33.0 s) on 2026-10-06, before the private route was on; one payment through the private route took 32.5 s on 2026-10-07. [W23, W24] Section 6 gives every measured figure with its run and date. Devnet SOL has no value: use v2 to try private payments, not to hold money.
 
@@ -317,7 +317,7 @@ The speed rows measure different flows on different days and are not a like-for-
 
 ## 9. Status, limits and open items
 
-**Status.** Devnet only, since 2026-10-07. Not externally audited: v2's evidence is internal (tests, targeted mutation runs, the three forensics passes). No mainnet deployment. v1 stays on devnet as the fallback. [W1, W2, W3, W130] v2 subscriptions are being built and are not live. [W22]
+**Status.** Devnet only, since 2026-10-07. Not externally audited: v2's evidence is internal (tests, targeted mutation runs, the three forensics passes). No mainnet deployment. v1 stays on devnet as the fallback. [W1, W2, W3, W130] Subscriptions are parked for deeper work (founder decision, 2026-10-07): v2 is send and receive; subscriptions already held in the older pools keep running. [W22]
 
 **Limits, in plain words.**
 

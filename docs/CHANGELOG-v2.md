@@ -40,7 +40,7 @@ Each line names the test or the devnet record behind it. Tests and records live 
 
 - The app shows one private balance with Send, Receive and Subscriptions. The Shield tab and the fixed amounts are gone.
 - Notes of the closed 100, 500 and 1,000 SOL pools cannot move into v2. The Advanced section keeps the recovery tools.
-- Subscriptions you already hold keep running. New subscriptions are not part of v2.
+- Subscriptions are parked for deeper work (2026-10-07): new subscriptions are not available; subscriptions you already hold keep running.
 - Nothing is lost on chain: a v1 deposit and a v1 withdrawal landed after the v2 upgrade (deployment record, sections 7 and 9d).
 
 ## Known limits

@@ -92,7 +92,7 @@ describe('docs/CHANGELOG-v2.md and /changelog', () => {
     // point 82: timing is stated as a limit, never as a protection
     expect(md).toMatch(/does not protect you against this in quiet periods/);
     // v2 subscriptions are not advertised
-    expect(md).toMatch(/New subscriptions are not part of v2/);
+    expect(md).toMatch(/Subscriptions are parked for deeper work/);
   });
 
   it('the page renders it, with the dated status', () => {
