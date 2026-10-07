@@ -133,26 +133,35 @@ export default function FreeAmountSend({ onBusyChange }: { onBusyChange?: (busy:
   const plan = planned && "plan" in planned ? planned.plan : null;
   const usable = plan && plan.route.route === "v2" ? plan : null;
   const verdict = usable?.guard.verdict ?? null;
-  // Point 82 (founder 2026-10-07): a payment inside the pool leaves at once, like v1; a small crowd is one short
-  // notice that the receiver could match it by time. A withdrawal to a Solana address keeps its guard.
-  const held = verdict === "hold" && usable?.to.kind === "address";
+  // Point 82 (founder 2026-10-07): the SENDER never waits. Every payment leaves at once, like v1, a payment to someone
+  // else's Solana address included (the payer already knows that address); a small crowd is one short notice that the
+  // receiver could match it by time. The guard and the dilution stay on the user's OWN withdrawal: to the connected
+  // wallet, to an address it withdrew or paid to before, or to one of its deposit wallets or their funders (the
+  // self-link the core flags). One Send screen serves both, told apart by the address.
+  const ownExit =
+    usable?.to.kind === "address" &&
+    (!!usable.selfLink || usable.to.address === depositSigner?.address || usable.guard.reasons.some((r) => r.code === "recurrence"));
+  const held = verdict === "hold" && ownExit;
+  // someone else's address: the amount is the payee's, so no exact-amount warning and no shifted withdrawal
+  const autoExact = !!usable?.exactExit && !ownExit;
 
   // WP10d points 54 and 58: an exit back to the user's own wallets, or an exact exit that its amount gives away, is
   // built only after the user accepted the plain warning (per payment: a new amount or address asks again)
   const [confirmed, setConfirmed] = useState<{ key: string | null; self: boolean; exact: boolean }>({ key: null, self: false, exact: false });
   const conf = confirmed.key === planKey ? confirmed : { key: planKey, self: false, exact: false };
   const needSelf = !!usable?.selfLink && !conf.self;
-  const needExact = !needSelf && !!usable?.exactExit && !conf.exact;
+  const needExact = !needSelf && !!usable?.exactExit && ownExit && !conf.exact;
   const blocked = needSelf || needExact;
   const [diluted, setDiluted] = useState<{ n: number; k: number; startsAt: number | null; done: boolean } | null>(null);
 
   useEffect(() => {
-    if (!wallet || !usable || (usable.guard.verdict === "hold" && usable.to.kind === "address") || blocked) return;
+    if (!wallet || !usable || held || blocked) return;
     let cancelled = false;
     let pp: PreparedPayment | null = null;
     setError(null);
     setProving(true);
-    const opts = conf.self || conf.exact ? { confirmSelfLink: conf.self || undefined, confirmExactExit: conf.exact || undefined } : undefined;
+    const exact = conf.exact || autoExact;
+    const opts = conf.self || exact ? { confirmSelfLink: conf.self || undefined, confirmExactExit: exact || undefined } : undefined;
     (opts ? wallet.prepare(usable, opts) : wallet.prepare(usable))
       .then((p) => {
         if (cancelled) return p.cancel();
@@ -167,7 +176,7 @@ export default function FreeAmountSend({ onBusyChange }: { onBusyChange?: (busy:
       setPrepared(null);
       setProving(false);
     };
-  }, [wallet, usable, t, blocked, conf.self, conf.exact]);
+  }, [wallet, usable, t, blocked, held, autoExact, conf.self, conf.exact]);
 
   async function withdrawInParts() {
     if (!wallet?.exitDiluted || !usable || usable.to.kind !== "address" || !usable.dilution) return;
@@ -197,7 +206,7 @@ export default function FreeAmountSend({ onBusyChange }: { onBusyChange?: (busy:
   const canSend = !!wallet && !!prepared && !!usable && !held && !sending && !alert && !blocked && !diluted;
 
   async function submit() {
-    if (!wallet || !prepared || !usable || (usable.guard.verdict === "hold" && usable.to.kind === "address") || sending) return;
+    if (!wallet || !prepared || !usable || held || sending) return;
     setSending(true);
     onBusyChange?.(true);
     setError(null);
