@@ -141,7 +141,7 @@ describe('point 59: a request paid with money that arrived after it (warn only)'
     fireEvent.change(amountField(), { target: { value: '1' } });
     fireEvent.change(toField(), { target: { value: REQ_OPEN } });
     const warn = await screen.findByTestId('v2-request-time');
-    expect(warn.textContent).toContain(l.requestTime.replace('{others}', '2'));
+    expect(warn.textContent).toContain(l.requestTime.replace('{deposited}', l.depositedMany.replace('{n}', '2')));
     await waitFor(() => expect(w.prepare).toHaveBeenCalledTimes(1));
     expect(screen.getByRole('button', { name: l.requestWait })).toBeInTheDocument();
   });
