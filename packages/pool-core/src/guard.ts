@@ -65,6 +65,11 @@ export interface GuardVerdict {
   /** expected wait at the current entry rate; null when the rate is zero */
   waitSeconds: number | null;
   youngNote: boolean;
+  /**
+   * Point 82 (founder 2026-10-07): a send whose crowd is small leaves anyway; this says so (the receiver could match it
+   * by time). Set by the wallet, never by guardSend; absent on the user's own withdrawal, which keeps its hold.
+   */
+  notice?: boolean;
 }
 
 const YOUNG_SECONDS = 3_600;
