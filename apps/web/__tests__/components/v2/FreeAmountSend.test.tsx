@@ -101,14 +101,19 @@ describe('the free amount send', () => {
   });
 
   it('names the route the payment takes: plain, private, or Tor (founder 2026-10-04 point 27)', () => {
-    for (const [route, line] of [
-      [{ oblivious: false }, s.routePlain],
-      [{ oblivious: true, notice: 'Private route (OHTTP)' }, s.routePrivate],
-      [{ oblivious: true, notice: 'Through Tor: our relayer and the RPC do not see your IP.' }, s.routeTor],
+    // a shorter page (founder 2026-10-07): the short line shows, the full line is folded under it (Tor is short already)
+    for (const [route, line, short] of [
+      [{ oblivious: false }, s.routePlain, s.routeShortPlain],
+      [{ oblivious: true, notice: 'Private route (OHTTP)' }, s.routePrivate, s.routeShortPrivate],
+      [{ oblivious: true, notice: 'Through Tor: our relayer and the RPC do not see your IP.' }, s.routeTor, null],
     ] as const) {
       const w = { ...fakeWallet(), route: () => route } as StyxWalletView;
       const { unmount } = renderSend(w);
-      expect(screen.getByTestId('v2-route').textContent).toBe(line);
+      const el = screen.getByTestId('v2-route');
+      if (short) {
+        expect(el.querySelector('summary')!.textContent).toBe(short);
+        expect(el.textContent).toBe(short + line);
+      } else expect(el.textContent).toBe(line);
       unmount();
     }
   });

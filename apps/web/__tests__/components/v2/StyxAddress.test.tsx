@@ -124,3 +124,29 @@ describe('the user\'s own Styx address', () => {
     expect(screen.queryByRole('button', { name: en.v2.app.copyAddress })).toBeNull();
   });
 });
+
+describe('a shorter /app (founder 12:20, "beaucoup trop long")', () => {
+  it('Receive shows the Styx address short, with QR and Copy; the full text is folded', () => {
+    renderApp({ wallet: wallet({ address: STATIC }), depositSigner: null });
+    fireEvent.click(screen.getByRole('button', { name: en.v2.app.tabReceive }));
+    const short = screen.getByTestId('v2-address-short');
+    expect(short.textContent).toBe(`${STATIC.slice(0, 10)}...${STATIC.slice(-8)}`);
+    const fold = screen.getByTestId('v2-address-full') as HTMLDetailsElement;
+    expect(fold.tagName).toBe('DETAILS');
+    expect(fold.open).toBe(false);
+    expect(fold.textContent).toContain(STATIC);
+    expect(fold.querySelector('summary')!.textContent).toBe(en.v2.app.showAddress);
+  });
+
+  it('Send says the route in one short line; the rest is folded under it', async () => {
+    const w = { ...wallet(), route: () => ({ oblivious: true }) } as unknown as StyxWalletView;
+    withCore({ wallet: w, depositSigner: null }, <FreeAmountSend />);
+    const route = screen.getByTestId('v2-route') as HTMLDetailsElement;
+    expect(route.tagName).toBe('DETAILS');
+    expect(route.querySelector('summary')!.textContent).toBe(en.v2.send.routeShortPrivate);
+    expect(route.textContent).toContain(en.v2.send.routePrivate);
+    expect(en.v2.send.routeShortPrivate.length).toBeLessThan(60);
+    expect(fr.v2.send.routeShortPrivate).toBeTruthy();
+    expect(fr.v2.send.routeShortPlain).toBeTruthy();
+  });
+});
