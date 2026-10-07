@@ -17,7 +17,20 @@ const MAX_BODY = 176_772 + 4_096;
 
 /** POST (or GET) to the worker's route; null when the worker did not answer (the route answers 503) */
 export async function forward(path: string, method: 'GET' | 'POST', body?: Uint8Array, query = '', extra: Record<string, string> = {}, timeoutMs = 15_000): Promise<Response | null> {
-  const base = workerUrl();
+  return forwardTo(workerUrl(), path, method, body, query, extra, timeoutMs);
+}
+
+/**
+ * Point 86: the OHTTP read gateway, the worker unless P01_V2_READ_GATEWAY_URL names a service of its own (a read
+ * load kept apart from the flows, or a local gateway in a test setup).
+ */
+export function readGatewayUrl(): string | null {
+  const u = process.env.P01_V2_READ_GATEWAY_URL?.trim();
+  return u ? u.replace(/\/+$/, '') : workerUrl();
+}
+
+/** forward() to a given base */
+export async function forwardTo(base: string | null, path: string, method: 'GET' | 'POST', body?: Uint8Array, query = '', extra: Record<string, string> = {}, timeoutMs = 15_000): Promise<Response | null> {
   if (!base) return null;
   if (body && body.length > MAX_BODY) return new Response('', { status: 413 });
   try {

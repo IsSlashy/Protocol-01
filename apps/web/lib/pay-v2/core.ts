@@ -235,6 +235,12 @@ export interface RouteView {
   oblivious: boolean;
   /** the core's route notice (under Tor it names Tor: founder 2026-10-04 point 27) */
   notice?: string;
+  /**
+   * point 86: where the app's chain reads and deposits go. 'ohttp': sealed through our site to the worker (the site
+   * sees the IP, not the read); 'site': the site's plain read proxy (it sees both). Absent: the screens assume 'site'.
+   * Helius sees only our servers either way.
+   */
+  reads?: "ohttp" | "site";
 }
 
 /** A backup medium the core offers (createStyxWallet deps.media); everlasting mode needs a local one. */

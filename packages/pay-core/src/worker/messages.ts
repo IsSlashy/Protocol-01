@@ -183,6 +183,11 @@ export interface SolanaWorkerConfig {
   registryProgramId?: string;
   /** USDC mint (base58) for SPL stealth sends (defaults to Circle devnet USDC). */
   usdcMint?: string;
+  /**
+   * The transport of the worker core's RPC calls (web3.js ConnectionConfig.fetch). Set inside the worker only (a
+   * function is never posted): the web app routes its reads through its own site with it (founder point 86).
+   */
+  fetch?: typeof fetch;
 }
 
 /**

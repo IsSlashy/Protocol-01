@@ -125,7 +125,7 @@ let ctx: CoreContext | null = null;
 export function configureWorkerCore(cfg: SolanaWorkerConfig): void {
   const cluster: Cluster = cfg.cluster ?? 'devnet';
   ctx = {
-    connection: new Connection(cfg.rpcUrl, 'confirmed'),
+    connection: new Connection(cfg.rpcUrl, { commitment: 'confirmed', fetch: cfg.fetch }),
     cluster,
     registryProgramId: cfg.registryProgramId
       ? new PublicKey(cfg.registryProgramId)
