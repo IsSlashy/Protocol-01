@@ -2,6 +2,7 @@
 
 import { useState, type CSSProperties } from "react";
 import { useT } from "@/i18n";
+import { isStyxV2 } from "@/lib/pay-v2/switch";
 import StyxShell from "../_styx/StyxShell";
 import StyxVeilEdge from "../_styx/StyxVeilEdge";
 import ContentMast from "../_content/ContentMast";
@@ -132,7 +133,9 @@ const PHASES: { status: PhaseStatus; labelKey: string; titleKey: string; subKey:
 ];
 
 const title = (stem: string) => `roadmap.items.${stem}.title`;
-const desc = (stem: string) => `roadmap.items.${stem}.desc`;
+/** With the v2 switch on (live on devnet since 2026-10-07), the rows about v2 and mainnet say where they stand now. */
+const V2_DESC: Record<string, string> = { v2: "v2site.roadmap.v2Desc", mainnetLaunch: "v2site.roadmap.mainnetDesc" };
+const desc = (stem: string) => (isStyxV2() && V2_DESC[stem]) || `roadmap.items.${stem}.desc`;
 
 /**
  * The old identity prefixed its overlines with a terminal chevron ("> BUILD

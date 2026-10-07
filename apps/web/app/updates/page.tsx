@@ -6,6 +6,7 @@ import { Clock, Play } from "lucide-react";
 import StyxShell from "../_styx/StyxShell";
 import Reveal from "../_styx/Reveal";
 import ContentMast from "../_content/ContentMast";
+import { isStyxV2 } from "@/lib/pay-v2/switch";
 import "./updates.css";
 
 /**
@@ -253,6 +254,13 @@ export default function UpdatesPage() {
             not as a promise of a weekly cadence. The standing facts have not changed: devnet only,
             no external audit, no mainnet deployment.
           </p>
+          {/* v2 switch on (docs essentials, 2026-10-07): the one dated fact since the log stopped. */}
+          {isStyxV2() ? (
+            <p className="styx-admission-body" data-testid="updates-v2">
+              Since 2026-10-07, Styx v2 runs on Solana devnet at styx.cash. What it changes since v1, line by line
+              with the test or the devnet log behind each, is in the <a href="/changelog">v2 changelog</a>.
+            </p>
+          ) : null}
         </div>
       </section>
 
