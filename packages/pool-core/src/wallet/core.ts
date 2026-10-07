@@ -166,7 +166,7 @@ export function createStyxWallet(deps: StyxWalletDeps) {
       deposits.set(toHex(depositX(h, nk!, 0n, beta, psi, r).x), { i, beta, psi, r });
       requests.push({ i, S: reqI(ms, i), beta, o: h.owner(nk!, 0n, beta) });
     }
-    return { deposits, requests };
+    return { deposits, requests, self: keys!.self };
   }
 
   /** the v1 notes held, less those already moved into v2 (a 'migration' entry names its v1 note): never counted or moved twice */
@@ -388,6 +388,11 @@ export function createStyxWallet(deps: StyxWalletDeps) {
       await deps.storage.put(SCAN_FROM_KEY, new TextEncoder().encode(from.toString()));
       if ((await readIndex()) < found + RECOVER_GAP) await deps.storage.put(DEP_CTR_KEY, new TextEncoder().encode((found + RECOVER_GAP).toString()));
       hits.push(...(await scanEvents(h, nk!, v, evs, era, statics, recoverScan(from))));
+    }
+    // a note found and spent in the same batch (always the case right after a restore) is marked spent from the
+    // nullifiers the replica holds; the scan alone marks only notes it knew before the batch
+    for (const e of v.all()) {
+      if (e.type === 'note' && e.data.nf && e.data.spent !== '1' && replica.nullifiers.has(e.data.nf)) await v.update(e.id, { data: { spent: '1' } });
     }
     for (const hit of hits) if (hit.kind === 'deposit') emit({ kind: 'depositConfirmed', noteId: hit.noteId, door: hit.v, slot: hit.slot });
     const crowd = poolData().deposits.length;

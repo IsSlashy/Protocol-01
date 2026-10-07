@@ -9,7 +9,7 @@ import { ml_kem768_x25519 } from '@noble/post-quantum/hybrid.js';
 import { concat, u64le } from './felt';
 import { randomBytes, type Csprng } from './rng';
 import { requestTag, sliceRequest } from './notes';
-import { selfTag } from './keys';
+import { selfPad, selfTag } from './keys';
 import { RECORD_BYTES } from './constants';
 
 export const TAG_BYTES = 16;
@@ -28,7 +28,9 @@ export function throwawayKem(rng: Csprng): Uint8Array {
 export type RecordSpec =
   | { kind: 'filler' }
   | { kind: 'self-everlasting' }
-  | { kind: 'self-recoverable'; self: Uint8Array; nf1: Uint8Array; j: number; i: number }
+  // decision 79: `v`, the change value, travels in the body under the self pad
+  | { kind: 'self-recoverable'; self: Uint8Array; nf1: Uint8Array; j: number; i: number; v?: bigint }
+  // `openAmount`: the amount under the request's pad; the payer writes it for every request, fixed amounts too (79)
   | { kind: 'request'; S: Uint8Array; nf1: Uint8Array; j: number; i: number; openAmount?: bigint };
 
 export function buildRecord(spec: RecordSpec, rng: Csprng): Uint8Array {
@@ -39,9 +41,15 @@ export function buildRecord(spec: RecordSpec, rng: Csprng): Uint8Array {
     case 'self-everlasting':
       tag = randomBytes(rng, TAG_BYTES);
       break;
-    case 'self-recoverable':
+    case 'self-recoverable': {
       tag = selfTag(spec.self, spec.nf1, spec.j, spec.i);
+      if (spec.v !== undefined) {
+        const m = u64le(spec.v);
+        const pad = selfPad(spec.self, spec.nf1, spec.j, spec.i);
+        for (let k = 0; k < 8; k++) body[k] = m[k] ^ pad[k];
+      }
       break;
+    }
     case 'request': {
       if (spec.i < 0 || spec.i > 2) throw new Error('a request serves at most three attempts');
       const q = sliceRequest(spec.S);
@@ -69,6 +77,14 @@ export function matchRequestRecord(rec: Uint8Array, S: Uint8Array, nf1: Uint8Arr
     if (eq) return i;
   }
   return null;
+}
+
+/** The change value carried by a self record (decision 79): its first 8 body bytes under the self pad. */
+export function selfValueOf(rec: Uint8Array, self: Uint8Array, nf1: Uint8Array, j: number, i: number): bigint {
+  const b = rec.slice(TAG_BYTES + KEM_BYTES, TAG_BYTES + KEM_BYTES + 8);
+  const pad = selfPad(self, nf1, j, i);
+  for (let k = 0; k < 8; k++) b[k] ^= pad[k];
+  return new DataView(b.buffer).getBigUint64(0, true);
 }
 
 /** Open amount carried by a matched request record at attempt i. */

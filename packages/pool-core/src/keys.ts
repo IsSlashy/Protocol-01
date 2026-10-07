@@ -91,6 +91,16 @@ export function changeSecrets(self: Uint8Array, nf1: Uint8Array, j: number, i: n
   const f = feltsFrom(prk, 28);
   return { beta: feltsToBytes(f.slice(0, 12)), psi: feltsToBytes(f.slice(12, 20)), r: feltsToBytes(f.slice(20, 28)) };
 }
+/**
+ * Recoverable self pad (founder decision 79, 2026-10-07): the one-time pad of the change value in the body of the self
+ * record of output j at attempt i, HKDF-SHA256(self, "P01/v2/self-pad" || nf_1 || u8(j) || u8(i)), 8 bytes, so the
+ * words alone reopen a change note (its value is nowhere else on chain).
+ */
+export function selfPad(self: Uint8Array, nf1: Uint8Array, j: number, i: number): Uint8Array {
+  if (i < 0 || i > 255) throw new Error('attempt index is a u8');
+  return hkdf(sha256, self, new Uint8Array(0), concat(utf8('P01/v2/self-pad'), nf1, Uint8Array.of(j), Uint8Array.of(i)), 8);
+}
+
 /** Recoverable self tag: SHA-256("P01/v2/self-tag" || self || nf_1 || u8(j) || u8(i))[0..16]. */
 export function selfTag(self: Uint8Array, nf1: Uint8Array, j: number, i: number): Uint8Array {
   return sha256(concat(utf8('P01/v2/self-tag'), self, nf1, Uint8Array.of(j), Uint8Array.of(i))).slice(0, 16);
