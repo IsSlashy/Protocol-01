@@ -129,11 +129,25 @@ describe('the free amount send', () => {
     await waitFor(() => expect(w.planPayment).toHaveBeenCalledWith({ to: { kind: 'address', address: ADDRESS }, amountLamports: 123_400_000n, source: 'auto' }));
   });
 
-  it('never submits on hold: shows crowd, threshold and wait, and starts no proof', async () => {
+  it('point 82: a payment inside the pool leaves at once; a small crowd is one short notice, never a wait', async () => {
     const w = fakeWallet({}, { verdict: 'hold', crowd: 3, threshold: 20, reasons: [], waitSeconds: 600, youngNote: false });
     renderSend(w);
     fireEvent.change(amountField(), { target: { value: '0.5' } });
     fireEvent.change(toField(), { target: { value: REQ_OPEN } });
+    const notice = await screen.findByTestId('v2-guard-notice');
+    expect(notice.textContent).toBe(s.smallCrowd.replace('{entered}', s.enteredMany.replace('{n}', '3')));
+    expect(screen.queryByTestId('v2-guard-hold')).toBeNull();
+    expect(notice.textContent).not.toContain('10 min');
+    await waitFor(() => expect(sendButton()).toBeEnabled());
+    await act(async () => fireEvent.click(sendButton()));
+    expect(w.send).toHaveBeenCalledWith(expect.anything(), { mode: 'immediate' });
+  });
+
+  it('a withdrawal to a Solana address keeps its guard: on hold it shows crowd, threshold and wait, and starts no proof', async () => {
+    const w = fakeWallet({}, { verdict: 'hold', crowd: 3, threshold: 20, reasons: [], waitSeconds: 600, youngNote: false });
+    renderSend(w);
+    fireEvent.change(amountField(), { target: { value: '0.5' } });
+    fireEvent.change(toField(), { target: { value: ADDRESS } });
     const hold = await screen.findByTestId('v2-guard-hold');
     expect(hold.textContent).toContain('3');
     expect(hold.textContent).toContain('20');
@@ -144,11 +158,11 @@ describe('the free amount send', () => {
     expect(w.send).not.toHaveBeenCalled();
   });
 
-  it('never submits a plan whose verdict turned to hold after its proof started', async () => {
+  it('never submits a withdrawal whose verdict turned to hold after its proof started', async () => {
     const w = fakeWallet({}, { ...SEND });
     renderSend(w);
     fireEvent.change(amountField(), { target: { value: '0.5' } });
-    fireEvent.change(toField(), { target: { value: REQ_OPEN } });
+    fireEvent.change(toField(), { target: { value: ADDRESS } });
     await waitFor(() => expect(sendButton()).toBeEnabled());
     (vi.mocked(w.planPayment).mock.results[0].value as PaymentPlan).guard.verdict = 'hold';
     fireEvent.click(screen.getByLabelText(s.discreetToggle));
