@@ -74,3 +74,17 @@ describe('verify:integrate r1: the top-up of a scheduled send keeps the payment 
     expect(planned).toBeGreaterThan(50);
   });
 });
+
+describe('WP10f item 2: one door per deposit action when one door covers the payment', () => {
+  it('0.2 SOL from an empty balance is one quiet 0.5 SOL door, not 0.2 + 0.01 SOL (two doors from one wallet publish their sum)', () => {
+    expect(planPaymentTopUp({ amountLamports: 200_000_000n, params: P, notes: [] })).toEqual([500_000_000n]);
+    // over the amounts one door can cover: whenever one quiet door covers it, the plan is one door
+    let one = 0;
+    for (let a = 10_000_000n; a + P.F <= 5n * SOL; a += 37_000_000n) {
+      const pieces = planPaymentTopUp({ amountLamports: a, params: P, notes: [] })!;
+      const quietOne = P.doors.some((d) => d >= a + P.F && d - a - P.F <= P.C_note && !sumMatches(d, a, P) && (d - a - P.F === 0n || d - a - P.F >= P.V_min));
+      if (quietOne) { expect(pieces.length, `${a}`).toBe(1); one++; }
+    }
+    expect(one).toBeGreaterThan(100);
+  });
+});

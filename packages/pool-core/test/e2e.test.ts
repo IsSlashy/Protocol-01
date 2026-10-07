@@ -127,7 +127,8 @@ describe('end to end: deposit, request, guard, prove before the click, send, rec
     const A = W.mk(); const B = W.mk();
     await A.wal.create(); await B.wal.create();
     const oneTime = new PublicKey(randomBytes(platformCsprng, 32));
-    for (let k = 0; k < 2; k++) await A.wal.deposit(1_000_000_000n, { address: oneTime.toBase58(), sendDeposit: async (door, x) => W.sim.deposit(oneTime.toBytes(), door, x) });
+    // WP10f item 2: two doors from one wallet go an hour apart at least
+    for (let k = 0; k < 2; k++) { await A.wal.deposit(1_000_000_000n, { address: oneTime.toBase58(), sendDeposit: async (door, x) => W.sim.deposit(oneTime.toBytes(), door, x) }); W.sim.unixTs += 3_600; W.setClock(W.sim.unixTs); }
     W.sim.endEpoch();
     crowd(W.sim);
     W.sim.endEpoch(); W.sim.endEpoch();
@@ -150,7 +151,8 @@ describe('end to end: deposit, request, guard, prove before the click, send, rec
     const A = W.mk(); const B = W.mk();
     await A.wal.create(); await B.wal.create();
     const oneTime = new PublicKey(randomBytes(platformCsprng, 32));
-    for (let k = 0; k < 3; k++) await A.wal.vault().restoreTest().then(() => A.wal.deposit(1_000_000_000n, { address: oneTime.toBase58(), sendDeposit: async (door, x) => W.sim.deposit(oneTime.toBytes(), door, x) }));
+    // WP10f item 2: doors from one wallet go an hour apart at least
+    for (let k = 0; k < 3; k++) { await A.wal.vault().restoreTest().then(() => A.wal.deposit(1_000_000_000n, { address: oneTime.toBase58(), sendDeposit: async (door, x) => W.sim.deposit(oneTime.toBytes(), door, x) })); W.sim.unixTs += 3_600; W.setClock(W.sim.unixTs); }
     W.sim.endEpoch();
     crowd(W.sim, 25, 2_000_000_000n); // WP10d point 57: a 1.2 SOL payment hides only among depositors who could pay it
     W.sim.endEpoch(); W.sim.endEpoch();
@@ -840,65 +842,49 @@ describe('sweep_migrate: the wallet call (founder 2026-10-04 point 25)', () => {
   }, 120_000);
 });
 
-describe('several doors under one wallet approval (founder 2026-10-04 point 22)', () => {
-  it('depositMany writes every new secret before the signer is asked, then asks once for all the doors; each door lands as its own deposit', async () => {
+// WP10f item 2 (founder points 75 to 77; forensics pass 2: 10M + 50M doors from one wallet in the same second
+// published the amount): this replaces the single approval for several doors of founder point 22
+describe('one door per deposit action (WP10f item 2, replaces point 22)', () => {
+  it('depositMany of several doors is refused before any secret is written or the signer asked; one door is a deposit', async () => {
     const W = world();
     const A = W.mk();
     await A.wal.create();
     const oneTime = new PublicKey(randomBytes(platformCsprng, 32));
-    const calls: number[] = [];
-    let pendingAtCall = -1;
-    const sigs = await A.wal.depositMany([500_000_000n, 200_000_000n, 50_000_000n], {
-      address: oneTime.toBase58(),
-      sendDeposit: async () => { throw new Error('one approval for all the doors, not one per door'); },
-      sendDeposits: async (items) => {
-        calls.push(items.length);
-        pendingAtCall = A.wal.vault().all().filter((e) => e.type === 'deposit').length;
-        return items.map((it) => W.sim.deposit(oneTime.toBytes(), it.door, it.x));
-      },
-    });
-    expect(calls).toEqual([3]);
-    expect(pendingAtCall).toBe(3);
-    expect(sigs.length).toBe(3);
-    W.sim.endEpoch(); crowd(W.sim); W.sim.endEpoch(); W.sim.endEpoch();
-    W.setClock(W.sim.unixTs + 400);
-    await A.wal.sync();
-    expect(A.wal.balance().v2.ready).toBe(750_000_000n);
-    await A.wal.vault().restoreTest(); // the backup read back, as the app does (X14)
-    // a signer without sendDeposits is asked once per door, as before
-    const per: bigint[] = [];
-    await A.wal.depositMany([100_000_000n, 100_000_000n], { address: oneTime.toBase58(), sendDeposit: async (door, x) => { per.push(door); return W.sim.deposit(oneTime.toBytes(), door, x); } });
-    expect(per).toEqual([100_000_000n, 100_000_000n]);
-    // a door outside the list is refused before anything is written
-    await expect(A.wal.depositMany([3_000_000n], { address: oneTime.toBase58(), sendDeposit: async () => 'x' })).rejects.toThrow(/doors/);
-  }, 120_000);
-
-  it('depositMany refuses before any signature with more than 1 SOL unbacked (M19, X14), and a signer answering for another number of doors is an error (verify:integrate r1, mutants W6 and W7)', async () => {
-    const W = world();
-    const A = W.mk();
-    await A.wal.create();
-    const oneTime = new PublicKey(randomBytes(platformCsprng, 32));
-    const lands = (door: bigint, x: Uint8Array) => W.sim.deposit(oneTime.toBytes(), door, x);
-    await A.wal.depositMany([1_000_000_000n, 500_000_000n], { address: oneTime.toBase58(), sendDeposit: async (d, x) => lands(d, x) });
-    expect(A.wal.balance().backup.blockNewNotes).toBe(true);
     let asked = 0;
     const before = A.wal.vault().all().length;
-    const err = await A.wal.depositMany([500_000_000n, 200_000_000n], {
+    const err = await A.wal.depositMany([500_000_000n, 200_000_000n, 50_000_000n], {
       address: oneTime.toBase58(),
       sendDeposit: async () => { asked++; return 'x'; },
       sendDeposits: async (items) => { asked++; return items.map(() => 'x'); },
     }).catch((e: unknown) => e);
+    expect((err as { code?: string }).code).toBe('deposit-split');
+    expect(asked).toBe(0);
+    expect(A.wal.vault().all().length).toBe(before);
+    const sigs = await A.wal.depositMany([500_000_000n], { address: oneTime.toBase58(), sendDeposit: async (door, x) => W.sim.deposit(oneTime.toBytes(), door, x) });
+    expect(sigs.length).toBe(1);
+    W.sim.endEpoch(); crowd(W.sim); W.sim.endEpoch(); W.sim.endEpoch();
+    W.setClock(W.sim.unixTs + 400);
+    await A.wal.sync();
+    expect(A.wal.balance().v2.ready).toBe(500_000_000n);
+    // a door outside the list is refused before anything is written
+    await expect(A.wal.depositMany([3_000_000n], { address: oneTime.toBase58(), sendDeposit: async () => 'x' })).rejects.toThrow(/doors/);
+  }, 120_000);
+
+  it('a single-door depositMany refuses before any signature with more than 1 SOL unbacked (M19, X14)', async () => {
+    const W = world();
+    const A = W.mk();
+    await A.wal.create();
+    const oneTime = new PublicKey(randomBytes(platformCsprng, 32));
+    const second = new PublicKey(randomBytes(platformCsprng, 32));
+    await A.wal.depositMany([2_000_000_000n], { address: oneTime.toBase58(), sendDeposit: async (d, x) => W.sim.deposit(oneTime.toBytes(), d, x) });
+    expect(A.wal.balance().backup.blockNewNotes).toBe(true);
+    let asked = 0;
+    const before = A.wal.vault().all().length;
+    const err = await A.wal.depositMany([500_000_000n], { address: second.toBase58(), sendDeposit: async () => { asked++; return 'x'; } }).catch((e: unknown) => e);
     expect((err as { name?: string }).name).toBe('PlanError');
     expect((err as { code?: string }).code).toBe('backup');
     expect(asked).toBe(0);
     expect(A.wal.vault().all().length).toBe(before);
-    await A.wal.vault().restoreTest();
-    // three doors, two signatures back: the call fails instead of reporting deposits it cannot name
-    await expect(A.wal.depositMany([100_000_000n, 100_000_000n, 50_000_000n], {
-      address: oneTime.toBase58(),
-      sendDeposit: async () => { throw new Error('one approval for all the doors'); },
-      sendDeposits: async (items) => items.slice(1).map((it) => lands(it.door, it.x)),
-    })).rejects.toThrow(/another number of deposits/);
   }, 120_000);
 });
 

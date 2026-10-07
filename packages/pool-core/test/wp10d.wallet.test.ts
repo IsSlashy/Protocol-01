@@ -28,6 +28,8 @@ async function funded(W: W, A: M, o: { door?: bigint; funders?: string[]; n?: nu
   const dep = fresh();
   for (let k = 0; k < (o.n ?? 1); k++) {
     await A.wal.deposit(o.door ?? 1_000_000_000n, { address: dep.toBase58(), sendDeposit: async (door, x) => W.sim.deposit(dep.toBytes(), door, x), funders: o.funders ? async () => o.funders! : undefined });
+    // WP10f item 2: several doors from one wallet go an hour apart at least
+    if (k + 1 < (o.n ?? 1)) { W.sim.unixTs += 3_600; W.setClock(W.sim.unixTs); }
   }
   W.sim.endEpoch();
   crowd(W.sim, o.crowdN ?? 25, o.crowdDoor ?? 500_000_000n);
@@ -233,7 +235,8 @@ describe('WP10d item 3: the guard compares own and pool deposits in the same uni
     crowd(W.sim, 45, 100_000_000n); // the older crowd that could pay it
     W.sim.endEpoch();
     const dep = fresh();
-    for (const door of [50_000_000n, 10_000_000n]) await A.wal.deposit(door, { address: dep.toBase58(), sendDeposit: async (d, x) => W.sim.deposit(dep.toBytes(), d, x) });
+    // WP10f item 2: two doors from one wallet go an hour apart at least
+    for (const door of [50_000_000n, 10_000_000n]) { await A.wal.deposit(door, { address: dep.toBase58(), sendDeposit: async (d, x) => W.sim.deposit(dep.toBytes(), d, x) }); W.setClock(W.clock() + 3_600); W.sim.unixTs += 3_600; }
     W.sim.unixTs += 600;
     crowd(W.sim, 20, 50_000_000n); // 20 fresh depositors of 0.05 SOL after A
     W.sim.endEpoch(); W.sim.endEpoch(); W.sim.endEpoch();
