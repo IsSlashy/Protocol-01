@@ -40,9 +40,10 @@ function fakeWallet(over: Partial<PaymentPlan> = {}) {
   return w as typeof w & StyxWalletView;
 }
 
-function renderSend(wallet: StyxWalletView) {
+/** `own`: the address is the connected wallet, so a payment to it is the user's own withdrawal (point 82 note) */
+function renderSend(wallet: StyxWalletView, own = false) {
   return render(
-    <PayV2Context.Provider value={{ wallet, depositSigner: null }}>
+    <PayV2Context.Provider value={{ wallet, depositSigner: own ? { address: ADDRESS, sendDeposit: vi.fn() } : null }}>
       <FreeAmountSend />
     </PayV2Context.Provider>,
   );
@@ -83,7 +84,7 @@ describe('point 54: an exit back to one of the user deposit wallets or its funde
 describe('point 58: an exact exit that its amount gives away', () => {
   it('offers the shifted amount first (WP10e item 4); choosing it withdraws through exitDiluted, never the exact exit', async () => {
     const w = fakeWallet({ exactExit: 'equals-received', dilution: { pieces: [51_300_000n], kept: 21_700_000n, total: 51_300_000n, topUp: 0n, noOtherBalance: true } });
-    renderSend(w);
+    renderSend(w, true);
     fireEvent.change(toField(), { target: { value: ADDRESS } });
     fireEvent.change(amountField(), { target: { value: '0.073' } });
     const dlg = await screen.findByRole('alertdialog');
@@ -103,7 +104,7 @@ describe('point 58: an exact exit that its amount gives away', () => {
 
   it('an upward shift says the extra comes from the rest of the private balance', async () => {
     const w = fakeWallet({ exactExit: 'equals-received', dilution: { pieces: [91_200_000n], kept: 0n, total: 91_200_000n, topUp: 18_200_000n, noOtherBalance: false } });
-    renderSend(w);
+    renderSend(w, true);
     fireEvent.change(toField(), { target: { value: ADDRESS } });
     fireEvent.change(amountField(), { target: { value: '0.073' } });
     const dlg = await screen.findByRole('alertdialog');
@@ -114,7 +115,7 @@ describe('point 58: an exact exit that its amount gives away', () => {
 
   it('the exact exit is built only after the clear warning is accepted', async () => {
     const w = fakeWallet({ exactExit: 'not-standard', dilution: { pieces: [50_000_000n], kept: 23_000_000n, total: 50_000_000n, topUp: 0n, noOtherBalance: false } });
-    renderSend(w);
+    renderSend(w, true);
     fireEvent.change(toField(), { target: { value: ADDRESS } });
     fireEvent.change(amountField(), { target: { value: '0.073' } });
     expect((await screen.findByRole('alertdialog')).textContent).toContain(l.exactNotStandard.replace('{amount}', '0.073'));
@@ -122,6 +123,17 @@ describe('point 58: an exact exit that its amount gives away', () => {
     await waitFor(() => expect(w.prepare).toHaveBeenCalledTimes(1));
     expect(w.prepare.mock.calls[0][1]).toEqual(expect.objectContaining({ confirmExactExit: true }));
     expect(w.exitDiluted).not.toHaveBeenCalled();
+  });
+
+  it('point 82 note: paying SOMEONE ELSE\'s Solana address is a send: no exact-amount warning, the proof starts at once', async () => {
+    const w = fakeWallet({ exactExit: 'not-standard', dilution: { pieces: [50_000_000n], kept: 23_000_000n, total: 50_000_000n, topUp: 0n, noOtherBalance: false } });
+    renderSend(w);
+    fireEvent.change(toField(), { target: { value: ADDRESS } });
+    fireEvent.change(amountField(), { target: { value: '0.073' } });
+    await waitFor(() => expect(w.prepare).toHaveBeenCalled());
+    expect(w.prepare.mock.calls[0][1]).toEqual(expect.objectContaining({ confirmExactExit: true }));
+    expect(screen.queryByRole('alertdialog')).toBeNull();
+    expect(screen.queryByRole('button', { name: l.exactParts })).toBeNull();
   });
 
   it('a standard exit with no risk: no dialog, the proof starts at once', async () => {

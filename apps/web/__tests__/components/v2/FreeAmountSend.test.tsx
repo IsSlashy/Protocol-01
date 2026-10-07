@@ -143,9 +143,23 @@ describe('the free amount send', () => {
     expect(w.send).toHaveBeenCalledWith(expect.anything(), { mode: 'immediate' });
   });
 
-  it('a withdrawal to a Solana address keeps its guard: on hold it shows crowd, threshold and wait, and starts no proof', async () => {
+  it('point 82 note: a payment to someone else\'s Solana address leaves at once too, with the same notice', async () => {
     const w = fakeWallet({}, { verdict: 'hold', crowd: 3, threshold: 20, reasons: [], waitSeconds: 600, youngNote: false });
     renderSend(w);
+    fireEvent.change(amountField(), { target: { value: '0.5' } });
+    fireEvent.change(toField(), { target: { value: ADDRESS } });
+    expect(await screen.findByTestId('v2-guard-notice')).toBeInTheDocument();
+    expect(screen.queryByTestId('v2-guard-hold')).toBeNull();
+    await waitFor(() => expect(sendButton()).toBeEnabled());
+  });
+
+  it('the user\'s OWN withdrawal (to the connected wallet) keeps its guard: on hold it shows crowd, threshold and wait, and starts no proof', async () => {
+    const w = fakeWallet({}, { verdict: 'hold', crowd: 3, threshold: 20, reasons: [], waitSeconds: 600, youngNote: false });
+    render(
+      <PayV2Context.Provider value={{ wallet: w, depositSigner: { address: ADDRESS, sendDeposit: vi.fn() } }}>
+        <FreeAmountSend />
+      </PayV2Context.Provider>,
+    );
     fireEvent.change(amountField(), { target: { value: '0.5' } });
     fireEvent.change(toField(), { target: { value: ADDRESS } });
     const hold = await screen.findByTestId('v2-guard-hold');
@@ -158,9 +172,13 @@ describe('the free amount send', () => {
     expect(w.send).not.toHaveBeenCalled();
   });
 
-  it('never submits a withdrawal whose verdict turned to hold after its proof started', async () => {
+  it('never submits an own withdrawal whose verdict turned to hold after its proof started', async () => {
     const w = fakeWallet({}, { ...SEND });
-    renderSend(w);
+    render(
+      <PayV2Context.Provider value={{ wallet: w, depositSigner: { address: ADDRESS, sendDeposit: vi.fn() } }}>
+        <FreeAmountSend />
+      </PayV2Context.Provider>,
+    );
     fireEvent.change(amountField(), { target: { value: '0.5' } });
     fireEvent.change(toField(), { target: { value: ADDRESS } });
     await waitFor(() => expect(sendButton()).toBeEnabled());
