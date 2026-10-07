@@ -21,7 +21,12 @@ const nextConfig = {
   // The app moved from /pay to /app. The old path has been the live demo link
   // since launch — it is in the handoff docs, in chat history, and in whatever
   // bookmarks visitors kept — so it redirects permanently instead of 404ing.
+  // With the v2 switch on, /pay is the page a clickable payment link opens
+  // (app/pay, founder 2026-10-07): the redirect is dropped and that page sends a
+  // plain /pay on to /app itself. A browser that cached the old 308 still lands
+  // on /app with the link's fragment, and /app reads it there too.
   async redirects() {
+    if (process.env.NEXT_PUBLIC_STYX_V2 === "1") return [];
     return [{ source: "/pay", destination: "/app", permanent: true }];
   },
 };

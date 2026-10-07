@@ -53,6 +53,13 @@ import { usePathname } from 'next/navigation';
 const PAY_APP_ROUTES = ['/', '/app'] as const;
 
 /**
+ * The pages a payment link opens (founder 2026-10-07): /pay#request=..., /pay#address=... and /claim#styx-claim:....
+ * They do not render `<PayApp/>`, but the payment sits in their URL's fragment, and what Vercel's remote scripts put
+ * in an event's URL is not measured here, so neither beacon mounts on them at all.
+ */
+const PAYMENT_LINK_ROUTES = ['/pay', '/claim'] as const;
+
+/**
  * True when `pathname` renders the pay app, and ALSO when it cannot be read.
  * `usePathname()` is null outside the App Router; a guard that does not know
  * where it is answers the private way ("an unknown pathname mounts nothing").
@@ -60,7 +67,7 @@ const PAY_APP_ROUTES = ['/', '/app'] as const;
 function isPayAppRoute(pathname: string | null | undefined): boolean {
   if (typeof pathname !== 'string' || pathname.length === 0) return true;
   const path = pathname.replace(/\/+$/, '') || '/';
-  return PAY_APP_ROUTES.some((route) =>
+  return [...PAY_APP_ROUTES, ...PAYMENT_LINK_ROUTES].some((route) =>
     route === '/' ? path === '/' : path === route || path.startsWith(`${route}/`),
   );
 }
@@ -88,7 +95,10 @@ function dropPayAppEvents<E extends { url: string }>(event: E): E | null {
   if (typeof event?.url !== 'string') return null;
   try {
     // The base only makes a relative URL parseable; it is never requested.
-    return isPayAppRoute(new URL(event.url, 'https://base.invalid').pathname) ? null : event;
+    if (isPayAppRoute(new URL(event.url, 'https://base.invalid').pathname)) return null;
+    // A fragment is never reported, wherever it came from (a payment link carries its payment there).
+    const at = event.url.indexOf('#');
+    return at < 0 ? event : { ...event, url: event.url.slice(0, at) };
   } catch {
     return null;
   }
