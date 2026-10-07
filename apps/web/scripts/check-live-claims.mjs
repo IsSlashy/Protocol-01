@@ -57,6 +57,7 @@ const ROUTES = [
   "/waitlist/invalid",
   "/waitlist/removed",
   "/whitepaper",
+  "/whitepaper/v1",
 ];
 
 /**

@@ -6,7 +6,7 @@ import { renderWhitepaperCard } from "./_og/card";
 export const size = { width: 1200, height: 630 };
 export const contentType = "image/png";
 export const alt =
-  "Styx white paper: private 1 SOL payments on Solana, checked on chain by a hash-based proof. Devnet only, no external audit yet.";
+  "Styx white paper: private payments on Solana, checked on chain by a hash-based proof. Devnet only, no external audit yet.";
 
 export default function Image() {
   return renderWhitepaperCard();

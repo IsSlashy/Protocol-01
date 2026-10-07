@@ -61,13 +61,14 @@ describe('the footer', () => {
 
 describe('the white paper', () => {
   const PAPER = '# A paper\n\n## 1. One\n\nText.\n';
-  it('on: says it describes v1 and links the changelog, outside the print', () => {
+  it('on: says it describes v1 and links the v2 paper and the changelog, outside the print', () => {
     vi.stubEnv('NEXT_PUBLIC_STYX_V2', '1');
     render(<WhitepaperView source={PAPER} pdfAvailable={false} />);
     const note = screen.getByTestId('whitepaper-v1-note');
     expect(note.textContent).toContain(en.v2site.whitepaper.v1Body);
     expect(note.className).toContain('wp-noprint');
-    expect(within(note).getByRole('link').getAttribute('href')).toBe('/changelog');
+    const hrefs = within(note).getAllByRole('link').map((a) => a.getAttribute('href'));
+    expect(hrefs).toEqual(['/whitepaper', '/changelog']);
   });
   it('off: no note', () => {
     render(<WhitepaperView source={PAPER} pdfAvailable={false} />);
