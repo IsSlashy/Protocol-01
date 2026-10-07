@@ -313,7 +313,7 @@ describe('the classic /app on the real client core (lib/v2/live)', () => {
     // the record never leaves: no body sent to the relayer or the mirror holds its words
     const sent = W.bodies.slice(before).map((b) => Buffer.from(b).toString('latin1'));
     for (const b of sent) for (const word of ['guardDecision', 'crowd', 'threshold', plan.id]) expect(b.includes(word)).toBe(false);
-    // a quiet pool: the hold is recorded with its blocking reasons
+    // a quiet pool (point 82): the send is not held; the small crowd is recorded with its blocking reasons and the notice
     const quiet = world();
     const Q = await quiet.mk(); const R = await quiet.mk();
     for (const x of [Q, R]) { await x.live.setup.create({ mode: 'everlasting' }); await x.live.setup.writeBackup('file'); }
@@ -322,15 +322,15 @@ describe('the classic /app on the real client core (lib/v2/live)', () => {
     await Q.live.sync();
     const req2 = await R.live.view().createRequest({ amountLamports: 300_000_000n });
     const held = Q.live.view().planPayment({ to: { kind: 'request', text: req2.text }, amountLamports: 300_000_000n, source: 'auto' });
-    expect(held.guard.verdict).toBe('hold');
+    expect(held.guard).toMatchObject({ verdict: 'send', notice: true });
     const hrec = (await Q.live.view().flowRecord()).filter((r) => r.planId === held.id);
     expect(hrec).toHaveLength(1);
-    expect(hrec[0]).toMatchObject({ phase: 'plan', verdict: 'hold', threshold: 20 });
+    expect(hrec[0]).toMatchObject({ phase: 'plan', verdict: 'send', threshold: 20 });
     expect(hrec[0].crowd).toBeLessThan(20);
     expect(hrec[0].reasons.some((x) => x.blocking)).toBe(true);
   }, 300_000);
 
-  it('a plan that must move a v1 note first still carries the real guard verdict: a quiet pool holds it', async () => {
+  it('a plan that must move a v1 note first still carries the real guard verdict: in a quiet pool, the notice (point 82)', async () => {
     const W = world();
     const A = await W.mk({ v1: [{ id: 'v1-q', lamports: SOL }] }); const B = await W.mk();
     for (const x of [A, B]) { await x.live.setup.create({ mode: 'everlasting' }); await x.live.setup.writeBackup('file'); }
@@ -339,7 +339,8 @@ describe('the classic /app on the real client core (lib/v2/live)', () => {
     const req = await B.live.view().createRequest({ amountLamports: 300_000_000n });
     const plan = A.live.view().planPayment({ to: { kind: 'request', text: req.text }, amountLamports: 300_000_000n, source: 'auto' });
     expect(plan.route.migration).toBeTruthy();
-    expect(plan.guard.verdict).toBe('hold');
+    expect(plan.guard).toMatchObject({ verdict: 'send', notice: true });
+    expect(plan.guard.crowd).toBeLessThan(plan.guard.threshold);
   }, 120_000);
 
   it('scheduled send: the deposit, a wait on maturity (the core answers refused-insufficient), then the guarded send; a reload resumes it with no deposit', async () => {
@@ -391,7 +392,7 @@ describe('the classic /app on the real client core (lib/v2/live)', () => {
     expect(A.core.balance().v2.ready).toBe(700_000_000n);
   }, 300_000);
 
-  it('a quiet pool: the guard holds the send and the scheduled send waits; nothing reaches the relayer (principal goal (b))', async () => {
+  it('a quiet pool (point 82): the scheduled send leaves at once with the notice; the user\'s own withdrawal is held and nothing of it reaches the relayer', async () => {
     const W = world();
     const A = await W.mk(); const B = await W.mk();
     for (const x of [A, B]) { await x.live.setup.create({ mode: 'everlasting' }); await x.live.setup.writeBackup('file'); }
@@ -401,16 +402,21 @@ describe('the classic /app on the real client core (lib/v2/live)', () => {
     await A.live.sync();
     const req = await B.live.view().createRequest({ amountLamports: 300_000_000n });
     const plan = v.planPayment({ to: { kind: 'request', text: req.text }, amountLamports: 300_000_000n, source: 'auto' });
-    expect(plan.guard.verdict).toBe('hold');
+    expect(plan.guard).toMatchObject({ verdict: 'send', notice: true });
+    // the user's own withdrawal (to the connected wallet) keeps the exit guard: held, nothing of it is sent
+    const own = new PublicKey(randomBytes(platformCsprng, 32)).toBase58();
+    A.core.connect(own);
+    const exit = v.planPayment({ to: { kind: 'address', address: own }, amountLamports: 300_000_000n, source: 'auto' });
+    expect(exit.guard.verdict).toBe('hold');
     const before = W.bodies.length;
+    await expect(v.prepare(exit, { confirmExactExit: true })).rejects.toThrow(/guard/);
+    expect(W.bodies.length).toBe(before);
+    // the send to the request: the scheduled send leaves at once, no wait for the crowd
     const states: ScheduleState[] = [];
     const run = scheduleSend({ wallet: v, signer: W.signer(), to: { kind: 'request', text: req.text }, amountLamports: 300_000_000n, pieces: [], onState: (s) => states.push(s), recheckMs: 20 });
-    await new Promise((r) => setTimeout(r, 300));
-    run.cancel();
     await run.done;
-    expect(states.some((s) => s.phase === 'waiting')).toBe(true);
-    expect(states.some((s) => s.phase === 'leaving' || s.phase === 'sent')).toBe(false);
-    expect(W.bodies.length).toBe(before);
+    expect(states.some((s) => s.phase === 'waiting')).toBe(false);
+    expect(states.at(-1)?.phase).toBe('sent');
   }, 300_000);
 
   // verify:integrate r1: the first send from an empty private balance takes its top-up from the very call the screen
@@ -439,17 +445,9 @@ describe('the classic /app on the real client core (lib/v2/live)', () => {
     // 22 funders below, who show the same sum and can pay it)
     W.mature({ rich: !telling }); await A.live.sync();
     await A.core.vault().restoreTest();
-    if (telling) {
-      // only two doors cover it and they add up to R(a + F): the guard holds until other funders show the same sum
-      for (let k = 0; k < 3; k++) { W.mature(); await A.live.sync(); await new Promise((r) => setTimeout(r, 100)); }
-      expect(states.at(-1)?.phase).toBe('waiting');
-      expect(states.some((s) => s.phase === 'leaving')).toBe(false);
-      for (let i = 0; i < 22; i++) {
-        const a = randomBytes(platformCsprng, 32);
-        for (const d of pieces!) W.sim.deposit(a, d, randomBytes(platformCsprng, 32).map((b, k) => (k % 8 === 7 ? b & 0x3f : b)));
-      }
-      W.mature(); await A.live.sync();
-    }
+    // point 82: even a top-up that adds up to the payment (only two doors cover it) no longer waits for other funders
+    // to show the same sum: the plan carries the notice and leaves once a checkpoint holds the deposit
+    if (telling) expect(v.planPayment({ to, amountLamports: amount, source: 'auto' }).guard).toMatchObject({ verdict: 'send', notice: true });
     const done = await Promise.race([run.done.then(() => 'done'), new Promise((r) => setTimeout(() => r('timeout'), 120_000))]);
     run.cancel();
     expect(done).toBe('done');
@@ -457,6 +455,8 @@ describe('the classic /app on the real client core (lib/v2/live)', () => {
     W.sim.endEpoch();
     await B.live.sync();
     expect(B.core.notes().some((n) => n.v === amount)).toBe(true);
-    expect(receiverLinks(B, amount, [signer.address])).toEqual({ links: 0, inVault: 0 });
+    // with a crowd able to pay it the receiver finds no link; a telling top-up in a small crowd is the residual point
+    // 82 accepts (the notice said so)
+    if (!telling) expect(receiverLinks(B, amount, [signer.address])).toEqual({ links: 0, inVault: 0 });
   }, 600_000);
 });
