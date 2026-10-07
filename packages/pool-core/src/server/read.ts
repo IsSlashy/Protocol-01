@@ -1,10 +1,14 @@
 /**
  * The relayer's read path (founder 2026-10-04 point 27): under Tor the app sends every chain read here, and this
  * queries the RPC for the user, so neither the RPC provider nor we see a Tor user's IP. JSON-RPC in, JSON-RPC out.
+ * Since point 86 (2026-10-07) it is also what the worker's OHTTP read gateway answers (handlers.ts handleOhttpRead),
+ * and the site's plain read proxy when no OHTTP read route is available.
  * Point-10 guards, all without the client IP: cheap rejection before any RPC call (method, size, JSON shape,
  * an allow-list of methods, a batch bound), a global hourly cap, and a bounded in-flight count that sheds load
  * with a clean 503. Nothing here logs or stores anything about a request; the counters are aggregate only.
  */
+import { hmac } from '@noble/hashes/hmac.js';
+import { sha256 } from '@noble/hashes/sha2.js';
 import type { HttpReply } from './handlers';
 
 /** The reads the app makes (pool sync, balances, the guard's crowd data, claim and request lookups, slots) and the
@@ -47,6 +51,45 @@ export function createReadGuard(o: { perHour?: number; maxInFlight?: number; now
     },
     leave() { if (live > 0) live -= 1; },
     inFlight: () => live,
+  };
+}
+
+/**
+ * Founder point 86: the token the site's read relay sends to the worker's read gateway, so only reads that came
+ * through the site (and its per-address limit) reach the RPC. Derived from the proof-of-work secret both already
+ * hold (a domain-separated HMAC, never the secret itself); constant for a deployment, the same for every read.
+ */
+export function readRelayToken(secret: Uint8Array): string {
+  return Array.from(hmac(sha256, secret, new TextEncoder().encode('P01/v2/read-relay')), (b) => b.toString(16).padStart(2, '0')).join('');
+}
+
+/** a constant-time comparison of two short strings */
+export function sameToken(a: string | undefined | null, b: string): boolean {
+  if (typeof a !== 'string' || a.length !== b.length) return false;
+  let d = 0;
+  for (let i = 0; i < a.length; i++) d |= a.charCodeAt(i) ^ b.charCodeAt(i);
+  return d === 0;
+}
+
+/**
+ * The relay's limit (RFC 9458: the relay, which sees the client, limits per client on the gateway's behalf): a count
+ * per address for the current minute, in memory only. A new minute drops every address of the last one; nothing is
+ * logged or stored.
+ */
+export function createRelayLimiter(o: { perMinute: number; now?: () => number }): { allow(key: string): boolean; size(): number } {
+  const now = o.now ?? Date.now;
+  let minute = Math.floor(now() / 60_000);
+  let counts = new Map<string, number>();
+  return {
+    allow(key) {
+      const m = Math.floor(now() / 60_000);
+      if (m !== minute) { minute = m; counts = new Map(); }
+      const n = counts.get(key) ?? 0;
+      if (n >= o.perMinute) return false;
+      counts.set(key, n + 1);
+      return true;
+    },
+    size: () => counts.size,
   };
 }
 

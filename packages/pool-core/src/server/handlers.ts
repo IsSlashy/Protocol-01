@@ -9,6 +9,8 @@ import type { Mirror } from '../mirror/index';
 import { MEDIA_KEYS, MEDIA_RES, type Gateway } from '../ohttp/index';
 import { decodeRequest as decodeBRequest, encodeResponse as encodeBResponse } from '../ohttp/bhttp';
 import { MIGRATE_PATH, RELAY_PATH, SWEEP_PATH } from '../transport/http';
+import { padZeros, READ_PATH, responseBucket } from '../transport/ohttpRead';
+import { handleRead, type ReadGuard } from './read';
 import type { PowGate, PowRefusal } from '../pow';
 export { createPowGate, powSecretFromHex, POW_HEADER, POW_PATH, type PowGate } from '../pow';
 
@@ -95,7 +97,31 @@ export async function handleOhttp(gateway: Gateway, relayer: Relayer, submitterK
   return { status: 200, body: await d.respond(res), contentType: MEDIA_RES };
 }
 
+/**
+ * Founder point 86: the OHTTP read gateway. The site's read relay forwards a sealed JSON-RPC read here, with no client
+ * address; this opens it, answers only the read path (handleRead: the allow-list, the size and batch bounds, the
+ * global caps), and pads the inner response to a size bucket before sealing it back, so the relay learns little from
+ * sizes. Garbage is refused before anything else (400, empty).
+ */
+export interface ReadPath { upstream: (body: string) => Promise<{ status: number; body: string }>; guard: ReadGuard }
+
+export async function handleOhttpRead(gateway: Gateway, read: ReadPath, encRequest: Uint8Array): Promise<HttpReply> {
+  let d: Awaited<ReturnType<Gateway['decapsulate']>>;
+  let inner: ReturnType<typeof decodeBRequest>;
+  try {
+    d = await gateway.decapsulate(encRequest);
+    inner = decodeBRequest(d.request);
+  } catch {
+    return { status: 400, body: new Uint8Array(0), contentType: MEDIA_RES };
+  }
+  const r = inner.path === READ_PATH ? await handleRead(read, { method: inner.method, body: inner.body }) : err(404, 'path');
+  const body = typeof r.body === 'string' ? new TextEncoder().encode(r.body) : r.body;
+  const res = encodeBResponse({ status: r.status, headers: [['content-type', r.contentType]], body });
+  return { status: 200, body: await d.respond(padZeros(res, responseBucket(res.length))), contentType: MEDIA_RES };
+}
+
 export function handleOhttpKeys(gateway: Gateway): HttpReply {
   return { status: 200, body: gateway.keysMedia, contentType: MEDIA_KEYS };
 }
-export { createReadGuard, handleRead, READ_METHODS, type ReadGuard } from './read';
+export { createReadGuard, createRelayLimiter, handleRead, READ_METHODS, readRelayToken, sameToken, type ReadGuard } from './read';
+export { OHTTP_READ_PATH, READ_RELAY_HEADER } from '../transport/ohttpRead';

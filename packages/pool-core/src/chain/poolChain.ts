@@ -2,6 +2,11 @@
  * The wallet's PoolChain over an RPC connection: global reads only (the v2
  * config, the clock, the accumulator) and one continuous subscription to the
  * pool program's logs, the same for every wallet (SD 8 lever 3). Browser-safe.
+ *
+ * Point 86 (2026-10-07): over our read route (OHTTP, no WebSocket) `pollLogsMs`
+ * replaces the subscription with a polled feed of the accumulator PDA's
+ * signatures (every vp_vjs writes it; the same read for every wallet), read only
+ * while the wallet awaits a landing, each new transaction's logs fetched once.
  */
 import { PublicKey, type Connection } from '@solana/web3.js';
 import { readU64le } from '../felt';
@@ -27,7 +32,52 @@ export function paramsFromConfig(b: Uint8Array): PoolParams {
   };
 }
 
-export function connectionPoolChain(conn: Connection, era: bigint): PoolChain {
+/** the VJS and other pool events of one transaction's logs ('Program data:' lines), as window events */
+function eventsOf(lines: readonly string[]): Uint8Array[] {
+  const out: Uint8Array[] = [];
+  for (const line of lines) {
+    const m = /^Program data: (.+)$/.exec(line);
+    if (m) for (const f of m[1].split(' ')) out.push(Uint8Array.from(atob(f), (c) => c.charCodeAt(0)));
+  }
+  return out;
+}
+
+/**
+ * The polled feed: idle (no read) until `awaiting()`; then the newest signature of `address` becomes the cursor (a
+ * landing awaited from now on comes after it), and every `everyMs` the signatures after the cursor are read, oldest
+ * first, each successful one's logs fetched once and handed over. Back to idle (cursor dropped) when nothing is awaited.
+ */
+function pollingLogs(conn: Connection, address: PublicKey, cb: (events: Uint8Array[]) => void, awaiting: () => boolean, everyMs: number, idleCheckMs: number): () => void {
+  let stopped = false;
+  let cursor: string | null = null;
+  const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+  void (async () => {
+    while (!stopped) {
+      if (!awaiting()) { cursor = null; await sleep(idleCheckMs); continue; }
+      try {
+        if (cursor === null) {
+          const head = await conn.getSignaturesForAddress(address, { limit: 1 }, 'confirmed');
+          cursor = head[0]?.signature ?? '';
+        } else {
+          const fresh = await conn.getSignaturesForAddress(address, cursor ? { until: cursor, limit: 100 } : { limit: 100 }, 'confirmed');
+          if (fresh.length) cursor = fresh[0].signature;
+          for (const s of [...fresh].reverse()) {
+            if (stopped || s.err) continue;
+            const tx = await conn.getTransaction(s.signature, { commitment: 'confirmed', maxSupportedTransactionVersion: 0 });
+            const evs = eventsOf(tx?.meta?.logMessages ?? []);
+            if (evs.length) cb(evs);
+          }
+        }
+      } catch {
+        // a failed read is read again at the next turn (the cursor stays where it was)
+      }
+      await sleep(everyMs);
+    }
+  })();
+  return () => { stopped = true; };
+}
+
+export function connectionPoolChain(conn: Connection, era: bigint, o: { pollLogsMs?: number; idleCheckMs?: number } = {}): PoolChain {
   return {
     async params() {
       const a = await conn.getAccountInfo(pdas.config(era), 'confirmed');
@@ -57,14 +107,11 @@ export function connectionPoolChain(conn: Connection, era: bigint): PoolChain {
       const dv = new DataView(b.buffer, b.byteOffset);
       return { tree: dv.getUint32(o, true), count: dv.getUint32(o + 4, true), root: b.slice(o + 32, o + 64) };
     },
-    onLogs(cb) {
+    onLogs(cb, awaiting) {
+      if (o.pollLogsMs) return pollingLogs(conn, pdas.acc(era), cb, awaiting ?? (() => true), o.pollLogsMs, o.idleCheckMs ?? 500);
       const id = conn.onLogs(ZK_SHIELDED, (l) => {
         if (l.err) return;
-        const out: Uint8Array[] = [];
-        for (const line of l.logs) {
-          const m = /^Program data: (.+)$/.exec(line);
-          if (m) for (const f of m[1].split(' ')) out.push(Uint8Array.from(atob(f), (c) => c.charCodeAt(0)));
-        }
+        const out = eventsOf(l.logs);
         if (out.length) cb(out);
       }, 'confirmed');
       return () => { void conn.removeOnLogsListener(id); };

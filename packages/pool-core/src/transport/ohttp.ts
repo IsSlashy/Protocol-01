@@ -4,8 +4,9 @@
  * (the relay sees the IP, not the content; our gateway sees the content, not
  * the IP), plainly otherwise, and then the wallet says so before it sends.
  * Which OHTTP relay provider to use, its terms and its cost are an open
- * founder item: this code is provider-agnostic. Chain reads (the mirror
- * windows, Helius) are not on this route.
+ * founder item: this code is provider-agnostic. Chain reads take their own
+ * OHTTP route (transport/ohttpRead.ts, point 86); the mirror windows are the
+ * same bytes for every wallet.
  */
 import type { RelayerClient } from '../wallet/types';
 import { SUBMISSION_BYTES } from '../relayer/submission';
@@ -15,8 +16,9 @@ import { httpRelayer, MIGRATE_PATH, RELAY_PATH, SWEEP_PATH, type FetchLike } fro
 
 export const ROUTE_NOTICE_PLAIN =
   'No private route is set: our relayer sees your IP address when it relays this payment. It keeps no record that joins your IP address to the payment.';
+// point 86: who sees the chain reads depends on the app's read route (apps/web lib/net/readRoute.ts), not on this one
 export const ROUTE_NOTICE_OHTTP =
-  'Private route on: our relayer does not see your IP address. The relay in between sees your IP address but not the payment. Helius still sees your IP address when the app reads the chain.';
+  'Private route on: our relayer does not see your IP address. The relay in between sees your IP address but not the payment.';
 
 const ONION_V3 = /^[a-z2-7]{56}\.onion$/;
 

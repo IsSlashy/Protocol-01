@@ -30,6 +30,7 @@
     "./pow": "./src/pow.ts",
     "./transport/pow": "./src/transport/pow.ts",
     "./transport/ohttp": "./src/transport/ohttp.ts",
+    "./transport/ohttpRead": "./src/transport/ohttpRead.ts",
     "./ohttp": "./src/ohttp/index.ts",
     "./migrate": "./src/migrate.ts",
     "./easy": "./src/easy.ts",
