@@ -15,7 +15,7 @@
  * (flooding by many wallets inflates it); it counts distinct funding addresses,
  * never notes. Pure: no I/O.
  */
-import { GUARD_THRESHOLD, GUARD_WINDOW_SECONDS, type PoolParams } from './constants';
+import { GUARD_THRESHOLD, GUARD_WINDOW_SECONDS, mintedValue, type PoolParams } from './constants';
 
 export interface PoolDeposit {
   address: string;
@@ -185,16 +185,25 @@ function evaluate(inp: GuardInput, T: number): Eval {
   let crowd = Number.POSITIVE_INFINITY;
   const note = (r: GuardReason) => { reasons.push(r); if (r.crowd !== undefined) crowd = Math.min(crowd, r.crowd); };
 
-  // (1) the funder set: distinct other addresses with mature deposits in the tree, in the window
-  const others = new Set(inTree.filter((d) => d.time >= T - window && !ownSet.has(d.address)).map((d) => d.address));
-  note({ code: 'crowd', blocking: others.size + 1 < threshold, crowd: others.size + 1, detail: `${others.size + 1} distinct funders with mature notes in tree ${inp.g}` });
+  // (1) the funder set: distinct other addresses whose mature deposits in the tree, in the window, could have
+  // funded this payment (their sum covers the amount plus the fee; founder point 57: a funder too small to pay it
+  // hides nothing)
+  const need = inp.amount + p.F;
+  const funded = new Map<string, bigint>();
+  // (what a deposit could fund is its minted value: the door less the treasury fee)
+  for (const d of inTree) if (d.time >= T - window && !ownSet.has(d.address)) funded.set(d.address, (funded.get(d.address) ?? 0n) + mintedValue(d.door, p.depositFeeBps));
+  const eligible = new Set([...funded].filter(([, s]) => s >= need).map(([a]) => a));
+  note({ code: 'crowd', blocking: eligible.size + 1 < threshold, crowd: eligible.size + 1, detail: `${eligible.size + 1} distinct funders with mature notes in tree ${inp.g} that could pay this amount` });
 
-  // (2) timing: funders who entered since the sender's latest mature deposit in this tree
-  const ownMature = inp.own.deposits.filter((d) => d.g === inp.g && mature(d, T, p));
+  // (2) timing: eligible funders who entered since the sender's latest mature deposit in this tree
+  // every own deposit landed by T counts, mature or not: a note is spendable once a checkpoint holds it, which can be
+  // sooner than maturitySeconds, and the receiver weighs every deposit spendable at the landing it sees (WP10d item 3,
+  // live finding 2026-10-06: a payment 169 s after its own deposits passed with no timing check)
+  const ownMature = inp.own.deposits.filter((d) => d.g === inp.g && d.time <= T);
   if (ownMature.length) {
     const tS = Math.max(...ownMature.map((d) => d.time));
-    const since = new Set(inTree.filter((d) => d.time >= tS && !ownSet.has(d.address)).map((d) => d.address));
-    note({ code: 'timing', blocking: since.size + 1 < threshold, crowd: since.size + 1, detail: `${since.size} other funders entered since your last deposit` });
+    const since = new Set(inTree.filter((d) => d.time >= tS && eligible.has(d.address)).map((d) => d.address));
+    note({ code: 'timing', blocking: since.size + 1 < threshold, crowd: since.size + 1, detail: `${since.size} other funders who could pay this amount entered since your last deposit` });
   }
 
   // (3) top-up trap: any subset of the own recent deposits (whatever the addresses) whose sum matches

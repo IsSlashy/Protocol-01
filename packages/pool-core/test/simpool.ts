@@ -5,7 +5,7 @@
  * and closes epochs with a checkpoint. Test code only (the real pool is WP8).
  */
 import { sha256 } from '@noble/hashes/sha2.js';
-import { PROFILE_V48 } from '../src/constants.js';
+import { PROFILE_V48, mintedValue } from '../src/constants.js';
 import { concat, toHex, u32le, u64le } from '../src/felt.js';
 import { LocalTree, type NoteHashes, type V2Wasm } from '../src/hashes.js';
 import { depositLeaf } from '../src/notes.js';
@@ -54,10 +54,14 @@ export class SimPool {
     return encodeTxMeta({ slot: this.slot, unixTs: this.unixTs, feePayer, recipient, vOut, records });
   }
 
+  /** the treasury fee on a deposit, basis points (the program logs and commits door - fee, value_pool::deposit) */
+  depositFeeBps = 0n;
+
   deposit(feePayer: Uint8Array, door: bigint, x: Uint8Array): string {
-    const leaf = depositLeaf(this.h, door, 0n, this.seq, x);
+    const v = mintedValue(door, this.depositFeeBps);
+    const leaf = depositLeaf(this.h, v, 0n, this.seq, x);
     const idx = this.tree.append(leaf);
-    this.push(this.meta(feePayer), concat(ascii('P1V2DEP'), u64le(this.seq), u64le(door), x, leaf, u32le(0), u32le(idx)));
+    this.push(this.meta(feePayer), concat(ascii('P1V2DEP'), u64le(this.seq), u64le(v), x, leaf, u32le(0), u32le(idx)));
     this.seq += 1n;
     this.unixTs += 1;
     return `depsig${idx}`;

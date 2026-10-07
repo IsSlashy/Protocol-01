@@ -46,11 +46,30 @@ export const browserFetch: FetchLike = async (url, init) => {
   return { ok: r.ok, status: r.status, arrayBuffer: () => r.arrayBuffer(), json: () => r.json() };
 };
 
+/** The wallets that sent SOL to `owner` in its last `limit` transactions (system transfers into it). */
+export async function fundersOf(connection: Pick<Connection, "getSignaturesForAddress" | "getParsedTransactions">, owner: PublicKey, limit = 50): Promise<string[]> {
+  const me = owner.toBase58();
+  const sigs = await connection.getSignaturesForAddress(owner, { limit }, "confirmed");
+  const txs = sigs.length ? await connection.getParsedTransactions(sigs.map((x) => x.signature), { maxSupportedTransactionVersion: 0, commitment: "confirmed" }) : [];
+  const out = new Set<string>();
+  for (const tx of txs) {
+    for (const ix of tx?.transaction.message.instructions ?? []) {
+      const parsed = (ix as { program?: string; parsed?: { type?: string; info?: { source?: string; destination?: string } } }).parsed;
+      const prog = (ix as { program?: string }).program;
+      if (prog === "system" && parsed?.info?.destination === me && parsed.info.source && parsed.info.source !== me) out.add(parsed.info.source);
+    }
+  }
+  return [...out];
+}
+
 /** The connected wallet signs one vp_deposit per door (the deposit is public: its amount and time). */
 export function walletDepositSigner(o: { connection: Connection; owner: PublicKey; era: bigint; signOne: (tx: Transaction) => Promise<Transaction>; signAll?: ((txs: Transaction[]) => Promise<Transaction[]>) | null }): DepositSigner {
   const signAll = o.signAll;
   return {
     address: o.owner.toBase58(),
+    // WP10d point 54: who funded this deposit wallet, read from its own recent history (the RPC already reads this
+    // wallet); kept in the local vault only, so the wallet can warn before an exit or a claim back to one of them
+    funders: () => fundersOf(o.connection, o.owner),
     // several doors under one wallet approval: one vp_deposit transaction each (the pool takes one per transaction)
     ...(signAll ? {
       async sendDeposits(items: { door: bigint; x: Uint8Array }[]) {

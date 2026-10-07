@@ -9,10 +9,13 @@ import { checkFreeAmount, EXIT_GRID_LAMPORTS, formatSol, parseRecipient, request
 import SuccessBurst from "../SuccessBurst";
 import { errorKey } from "@/lib/pay-v2/errors";
 import { depositPieces, missingFor, scheduleSend, type Scheduled, type ScheduleState } from "@/lib/pay-v2/scheduled";
-import { depositFee } from "@protocol-01/pool-core";
+import { depositFee, EXIT_SPREAD_SECONDS } from "@protocol-01/pool-core";
 import { AmountField, formatWait, INPUT, LABEL, PRIMARY, WARN } from "./parts";
 import SetupDialog from "./SetupDialog";
 import { claimShareMessage, claimShareUrl } from "@/lib/pay-v2/claimLink";
+
+/** WP10d point 58: the first standard part leaves at a random moment of this span (the page stays open) */
+export const DILUTED_SPREAD_SECONDS = EXIT_SPREAD_SECONDS;
 
 /**
  * The classic send with the v2 switch on (founder 2026-10-04, points 4 and 7): one free amount field where the note
@@ -115,14 +118,23 @@ export default function FreeAmountSend({ onBusyChange }: { onBusyChange?: (busy:
   const usable = plan && plan.route.route === "v2" ? plan : null;
   const verdict = usable?.guard.verdict ?? null;
 
+  // WP10d points 54 and 58: an exit back to the user's own wallets, or an exact exit that its amount gives away, is
+  // built only after the user accepted the plain warning (per payment: a new amount or address asks again)
+  const [confirmed, setConfirmed] = useState<{ key: string | null; self: boolean; exact: boolean }>({ key: null, self: false, exact: false });
+  const conf = confirmed.key === planKey ? confirmed : { key: planKey, self: false, exact: false };
+  const needSelf = !!usable?.selfLink && !conf.self;
+  const needExact = !needSelf && !!usable?.exactExit && !conf.exact;
+  const blocked = needSelf || needExact;
+  const [diluted, setDiluted] = useState<{ n: number; k: number; startsAt: number | null; done: boolean } | null>(null);
+
   useEffect(() => {
-    if (!wallet || !usable || usable.guard.verdict === "hold") return;
+    if (!wallet || !usable || usable.guard.verdict === "hold" || blocked) return;
     let cancelled = false;
     let pp: PreparedPayment | null = null;
     setError(null);
     setProving(true);
-    wallet
-      .prepare(usable)
+    const opts = conf.self || conf.exact ? { confirmSelfLink: conf.self || undefined, confirmExactExit: conf.exact || undefined } : undefined;
+    (opts ? wallet.prepare(usable, opts) : wallet.prepare(usable))
       .then((p) => {
         if (cancelled) return p.cancel();
         pp = p;
@@ -136,10 +148,35 @@ export default function FreeAmountSend({ onBusyChange }: { onBusyChange?: (busy:
       setPrepared(null);
       setProving(false);
     };
-  }, [wallet, usable, t]);
+  }, [wallet, usable, t, blocked, conf.self, conf.exact]);
+
+  async function withdrawInParts() {
+    if (!wallet?.exitDiluted || !usable || usable.to.kind !== "address" || !usable.dilution) return;
+    const n = usable.dilution.pieces.length;
+    setDiluted({ n, k: 0, startsAt: null, done: false });
+    onBusyChange?.(true);
+    setError(null);
+    try {
+      const r = await wallet.exitDiluted({
+        address: usable.to.address,
+        amountLamports: usable.amount,
+        confirmSelfLink: conf.self || undefined,
+        spreadSeconds: DILUTED_SPREAD_SECONDS,
+        onSchedule: (at) => setDiluted({ n, k: 0, startsAt: at[0] ?? null, done: false }),
+        onPiece: (k) => setDiluted((d) => (d ? { ...d, k: k + 1 } : d)),
+      });
+      sentRef.current = true;
+      setDiluted({ n: r.pieces.length, k: r.pieces.length, startsAt: null, done: true });
+    } catch (e) {
+      setDiluted(null);
+      setError(t("v2.send.failed").replace("{reason}", t(errorKey(e, "sendGeneric"))));
+    } finally {
+      onBusyChange?.(false);
+    }
+  }
 
   const discreet = verdict === "discreet" || (verdict === "send" && discreetChosen);
-  const canSend = !!wallet && !!prepared && !!usable && verdict !== "hold" && !sending && !alert;
+  const canSend = !!wallet && !!prepared && !!usable && verdict !== "hold" && !sending && !alert && !blocked && !diluted;
 
   async function submit() {
     if (!wallet || !prepared || !usable || usable.guard.verdict === "hold" || sending) return;
@@ -352,6 +389,63 @@ export default function FreeAmountSend({ onBusyChange }: { onBusyChange?: (busy:
         <p className={WARN} data-testid="v2-young">
           {t("v2.send.young").replace("{crowd}", String(usable.guard.crowd))}
         </p>
+      )}
+      {usable?.selfLink && needSelf && (
+        <div role="alertdialog" aria-labelledby="v2-self-title" className={WARN} data-testid="v2-self-link">
+          <p id="v2-self-title" className="font-medium">{t("v2.links.selfTitle")}</p>
+          <p>{t(usable.selfLink.kind === "funder" ? "v2.links.selfFunder" : "v2.links.selfOwn").replace("{address}", usable.selfLink.address)}</p>
+          <div className="mt-2 flex gap-2">
+            <button type="button" className="btn-secondary" onClick={() => setToText("")}>
+              {t("v2.links.selfCancel")}
+            </button>
+            <button type="button" className="btn-secondary" onClick={() => setConfirmed({ ...conf, key: planKey, self: true })}>
+              {t("v2.links.selfConfirm")}
+            </button>
+          </div>
+        </div>
+      )}
+      {usable?.exactExit && needExact && !diluted && (
+        <div role="alertdialog" aria-labelledby="v2-exact-title" className={WARN} data-testid="v2-exact-exit">
+          <p id="v2-exact-title" className="font-medium">{t("v2.links.exactTitle")}</p>
+          <p>{t(usable.exactExit === "equals-received" ? "v2.links.exactReceived" : "v2.links.exactNotStandard").replace("{amount}", formatSol(usable.amount))}</p>
+          {usable.dilution && usable.dilution.pieces.length > 0 ? (
+            <p>
+              {t("v2.links.exactDiluted")
+                .replace("{pieces}", usable.dilution.pieces.map((x) => formatSol(x)).join(" + "))
+                .replace("{spread}", formatWait(DILUTED_SPREAD_SECONDS))
+                .replace("{kept}", formatSol(usable.dilution.kept))}
+            </p>
+          ) : (
+            <p>{t("v2.links.exactNoParts")}</p>
+          )}
+          <div className="mt-2 flex flex-wrap gap-2">
+            {wallet?.exitDiluted && usable.dilution && usable.dilution.pieces.length > 0 && (
+              <button type="button" className="btn-secondary" onClick={() => void withdrawInParts()}>
+                {t("v2.links.exactParts")}
+              </button>
+            )}
+            <button type="button" className="btn-secondary" onClick={() => setConfirmed({ ...conf, key: planKey, exact: true })}>
+              {t("v2.links.exactForce")}
+            </button>
+          </div>
+        </div>
+      )}
+      {diluted && (
+        <p className="text-xs text-p01-cyan" role="status" data-testid="v2-diluted-state">
+          {diluted.done
+            ? t("v2.links.exactDone").replace("{n}", String(diluted.n))
+            : diluted.k === 0
+              ? t("v2.links.exactWaiting").replace("{spread}", formatWait(DILUTED_SPREAD_SECONDS))
+              : t("v2.links.exactRunning").replace("{k}", String(diluted.k)).replace("{n}", String(diluted.n))}
+        </p>
+      )}
+      {usable?.requestTime && (
+        <div className={WARN} data-testid="v2-request-time">
+          <p>{t("v2.links.requestTime").replace("{others}", String(usable.requestTime.othersSince))}</p>
+          <button type="button" className="btn-secondary mt-2" onClick={() => { setToText(""); setAmountText(""); }}>
+            {t("v2.links.requestWait")}
+          </button>
+        </div>
       )}
       {usable?.route.migration && (
         <p className={WARN} data-testid="v2-migration">

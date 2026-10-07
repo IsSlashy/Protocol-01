@@ -20,6 +20,7 @@ import { httpMirror, httpRelayer, type FetchLike } from '../src/transport/http.j
 import { MemoryMedium, MemoryStore } from '../src/vault.js';
 import { platformCsprng, randomBytes } from '../src/rng.js';
 import { toHex } from '../src/felt.js';
+import { decodeClaimLink } from '../src/claim.js';
 import { betaStatic, msFromWords } from '../src/keys.js';
 import { PROFILE_V48 } from '../src/constants.js';
 import { h, w } from './fixture.js';
@@ -68,8 +69,8 @@ function world() {
 }
 
 /** 25 distinct foreign depositors, then epochs close so every deposit is mature. */
-function crowd(sim: SimPool, n = 25) {
-  for (let i = 0; i < n; i++) sim.deposit(randomBytes(platformCsprng, 32), 500_000_000n, randomBytes(platformCsprng, 32).map((b, k) => (k % 8 === 7 ? b & 0x3f : b)));
+function crowd(sim: SimPool, n = 25, door = 500_000_000n) {
+  for (let i = 0; i < n; i++) sim.deposit(randomBytes(platformCsprng, 32), door, randomBytes(platformCsprng, 32).map((b, k) => (k % 8 === 7 ? b & 0x3f : b)));
 }
 
 describe('end to end: deposit, request, guard, prove before the click, send, receive', () => {
@@ -151,7 +152,7 @@ describe('end to end: deposit, request, guard, prove before the click, send, rec
     const oneTime = new PublicKey(randomBytes(platformCsprng, 32));
     for (let k = 0; k < 3; k++) await A.wal.vault().restoreTest().then(() => A.wal.deposit(1_000_000_000n, { address: oneTime.toBase58(), sendDeposit: async (door, x) => W.sim.deposit(oneTime.toBytes(), door, x) }));
     W.sim.endEpoch();
-    crowd(W.sim);
+    crowd(W.sim, 25, 2_000_000_000n); // WP10d point 57: a 1.2 SOL payment hides only among depositors who could pay it
     W.sim.endEpoch(); W.sim.endEpoch();
     W.setClock(W.sim.unixTs + 400);
     await A.wal.sync(); await B.wal.sync();
@@ -231,7 +232,7 @@ describe('end to end: deposit, request, guard, prove before the click, send, rec
       if (drop-- > 0) throw new Error('dropped');
       return orig(sub, k);
     };
-    const res = await A.wal.send(await A.wal.prepare(plan), { waitLandingMs: 3_000 });
+    const res = await A.wal.send(await A.wal.prepare(plan, { confirmExactExit: true }), { waitLandingMs: 3_000 });
     expect(res.attempts).toBe(2);
     expect(seen.length).toBe(2);
     expect(seen[0].nf1).toBe(seen[1].nf1);
@@ -262,7 +263,7 @@ describe('end to end: deposit, request, guard, prove before the click, send, rec
       if (drop-- > 0) { W.sim.endEpoch(); throw new Error('dropped'); }
       return orig(sub, k);
     };
-    const res = await A.wal.send(await A.wal.prepare(plan), { waitLandingMs: 3_000 });
+    const res = await A.wal.send(await A.wal.prepare(plan, { confirmExactExit: true }), { waitLandingMs: 3_000 });
     expect(res.attempts).toBe(2);
     expect(tLo.length).toBe(2);
     expect(tLo[1]).toBeGreaterThan(tLo[0]);
@@ -281,7 +282,7 @@ describe('end to end: deposit, request, guard, prove before the click, send, rec
     const lateSlot = W.sim.slot - 750n;
     const plan = A.wal.planPayment({ to: { kind: 'address', address: new PublicKey(randomBytes(platformCsprng, 32)).toBase58() }, amountLamports: 250_000_000n });
     const tLos: bigint[] = [];
-    const pp = await A.wal.prepare(plan);
+    const pp = await A.wal.prepare(plan, { confirmExactExit: true });
     // a moment later a fresh checkpoint is visible and the clock sits early in its epoch
     setTimeout(() => { W.sim.endEpoch(); W.sim.slot -= 700n; }, 300);
     await A.wal.send(pp, { mode: 'discreet', waitLandingMs: 200, discreetPollMs: 100, via: async (b) => {
@@ -307,7 +308,7 @@ describe('end to end: deposit, request, guard, prove before the click, send, rec
     W.sim.slot = cp + 730n;
     const plan = A.wal.planPayment({ to: { kind: 'address', address: new PublicKey(randomBytes(platformCsprng, 32)).toBase58() }, amountLamports: 250_000_000n });
     const tLos: bigint[] = [];
-    const pp = await A.wal.prepare(plan);
+    const pp = await A.wal.prepare(plan, { confirmExactExit: true });
     setTimeout(() => { W.sim.endEpoch(); W.sim.slot -= 700n; }, 300);
     await A.wal.send(pp, { mode: 'discreet', waitLandingMs: 200, discreetPollMs: 100, via: async (b) => {
       const st = decodeSubmission(b).statement;
@@ -329,7 +330,7 @@ describe('end to end: deposit, request, guard, prove before the click, send, rec
     const plan = A.wal.planPayment({ to: { kind: 'address', address: new PublicKey(randomBytes(platformCsprng, 32)).toBase58() }, amountLamports: 250_000_000n });
     W.sim.landVjs = () => { throw new Error('dropped'); };
     const sentEvents = () => A.events.filter((e) => e.kind === 'transactionSent').length;
-    await expect(A.wal.send(await A.wal.prepare(plan), { waitLandingMs: 500 })).rejects.toThrow(/ask the user/);
+    await expect(A.wal.send(await A.wal.prepare(plan, { confirmExactExit: true }), { waitLandingMs: 500 })).rejects.toThrow(/ask the user/);
     // the first attempt and at most two automatic retries: three submissions, never a fourth
     expect(sentEvents()).toBe(3);
     expect(W.requests.filter((r) => r.body && r.url.includes('/api/v2/relay')).length).toBe(3);
@@ -360,7 +361,8 @@ describe('end to end: deposit, request, guard, prove before the click, send, rec
     const pp = await A.wal.prepare(plan);
     await expect(A.wal.send(pp)).rejects.toThrow(/guard/);
     expect(W.requests.some((r) => r.body)).toBe(false);
-    const sent = A.wal.send(pp, { mode: 'discreet', waitLandingMs: 200 }).catch(() => null);
+    // (WP10d: a held discreet job is followed until its t_hi; the sim never releases it, so the wait is bounded here)
+    const sent = A.wal.send(pp, { mode: 'discreet', waitLandingMs: 200, queueWaitMs: 1_000 }).catch(() => null);
     await sent;
     const posts = W.requests.filter((r) => r.body);
     expect(posts.length).toBeGreaterThan(0);
@@ -558,8 +560,15 @@ describe('end to end: deposit, request, guard, prove before the click, send, rec
     const liar = { publicKey: bob.publicKey.toBase58(), signMessage: async () => new Uint8Array(64).fill(9) };
     await expect(B.wal.claim(res.claimLink!, liar, { waitLandingMs: 500 })).rejects.toThrow(/did not land/);
     const landedBefore = W.sim.landed.length;
+    // WP10d point 60 (a), a measured residual: from its own link and the public landing data alone (idx, tree g, era)
+    // the payer computes the claim note's nullifier S_264(L || 0^12 || rho || psi || idx || g || era), so it sees the
+    // redemption land whatever key signs it; only a payee secret committed before the payment can change that
+    const lk = decodeClaimLink(res.claimLink!);
+    const payerGuesses = Array.from({ length: W.sim.tree.size }, (_, i) => toHex(h.nullifierOfLeaf(lk.cm, lk.rho, lk.psi, BigInt(i), 0n, 0n)));
+    expect(payerGuesses.some((g) => W.sim.nullifiers.has(g))).toBe(false);
     const got = await B.wal.claim(res.claimLink!, signerOf(bob), { waitLandingMs: 30_000 });
     expect(W.sim.landed.length).toBe(landedBefore + 1);
+    expect(payerGuesses.filter((g) => W.sim.nullifiers.has(g))).toEqual([W.sim.landed[W.sim.landed.length - 1].nf1]);
     expect(B.events.some((e) => e.kind === 'signatureGiven' && e.what === 'claim')).toBe(true);
     W.sim.endEpoch();
     await B.wal.sync();
@@ -909,7 +918,7 @@ describe('WP10c: the wallet follows its job on the worker (the live flood of 202
     const orig = W.sim.landVjs.bind(W.sim);
     let flows = 0;
     W.sim.landVjs = ((sub: Submission, k: Uint8Array) => { flows++; return new Promise<string>((ok) => setTimeout(() => ok(orig(sub, k)), 2_500)); }) as unknown as typeof W.sim.landVjs;
-    const res = await A.wal.send(await A.wal.prepare(plan), { waitLandingMs: 500, statusPollMs: 100 });
+    const res = await A.wal.send(await A.wal.prepare(plan, { confirmExactExit: true }), { waitLandingMs: 500, statusPollMs: 100 });
     expect(res.attempts).toBe(1);
     expect(flows).toBe(1);
     expect(A.events.some((e) => e.kind === 'queued')).toBe(true);
@@ -920,7 +929,7 @@ describe('WP10c: the wallet follows its job on the worker (the live flood of 202
     let drop = 1;
     W.sim.landVjs = (sub, k) => { if (drop-- > 0) throw new Error('flow cut'); return orig(sub, k); };
     const t0 = Date.now();
-    const res = await A.wal.send(await A.wal.prepare(plan), { waitLandingMs: 120_000, statusPollMs: 100 });
+    const res = await A.wal.send(await A.wal.prepare(plan, { confirmExactExit: true }), { waitLandingMs: 120_000, statusPollMs: 100 });
     expect(res.attempts).toBe(2);
     expect(Date.now() - t0).toBeLessThan(60_000);
   }, 600_000);

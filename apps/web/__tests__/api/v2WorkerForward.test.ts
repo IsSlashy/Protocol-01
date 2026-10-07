@@ -42,6 +42,23 @@ describe('v2 routes forward to the durable worker when it is configured', () => 
     expect(JSON.stringify([...hdrs.entries()])).not.toContain('203.0.113.7');
   });
 
+  // WP10d, found live 2026-10-06 (browser P through next dev in the Vercel role): every real submission is
+  // SUBMISSION_BYTES (176,772 B), and the forward refused anything above 64 KiB with 413, so no payment could reach the
+  // worker through Vercel. The relay, migrate and sweep forwards must carry a full padded submission.
+  it.each([
+    ['relay', () => import('@/app/api/v2/relay/route')],
+    ['migrate', () => import('@/app/api/v2/migrate/route')],
+    ['sweep', () => import('@/app/api/v2/sweep/route')],
+  ])('%s: a full padded submission (SUBMISSION_BYTES) is forwarded whole, not refused', async (n, load) => {
+    const { SUBMISSION_BYTES } = await import('../../../../packages/pool-core/src/relayer/submission');
+    const m = (await load()) as { POST: (r: never) => Promise<Response> };
+    const body = new Uint8Array(SUBMISSION_BYTES).fill(9);
+    const res = await m.POST(new Request('https://x.example/api/v2/' + n, { method: 'POST', body }) as never);
+    expect(res.status).toBe(200);
+    expect(h.calls.length).toBe(1);
+    expect(new Uint8Array(h.calls[0].init.body as ArrayBuffer).length).toBe(SUBMISSION_BYTES);
+  });
+
   it('status: GET ?id= is answered by the worker', async () => {
     const m = (await import('@/app/api/v2/status/route')) as { GET: (r: never) => Promise<Response> };
     const res = await m.GET(new Request('https://x.example/api/v2/status?id=' + 'ab'.repeat(16)) as never);

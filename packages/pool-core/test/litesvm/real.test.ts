@@ -103,7 +103,7 @@ describe('pool-core against the real programs (litesvm)', () => {
     const to = Keypair.generate().publicKey;
     const exitPlan = A.wal.planPayment({ to: { kind: 'address', address: to.toBase58() }, amountLamports: 250_000_000n });
     expect(exitPlan.guard.verdict).toBe('send');
-    const ex = await A.wal.send(await A.wal.prepare(exitPlan), { waitLandingMs: 120_000 });
+    const ex = await A.wal.send(await A.wal.prepare(exitPlan, { confirmExactExit: true }), { waitLandingMs: 120_000 });
     expect(ex.attempts).toBe(1);
     expect((await W.bridge.get(to))?.lamports).toBe(250_000_000);
     log(`exit landed at slot ${ex.slot}: recipient balance ${(await W.bridge.get(to))?.lamports} lamports`);
