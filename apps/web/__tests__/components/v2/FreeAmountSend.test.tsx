@@ -130,7 +130,8 @@ describe('the free amount send', () => {
   });
 
   it('point 82: a payment inside the pool leaves at once; a small crowd is one short notice, never a wait', async () => {
-    const w = fakeWallet({}, { verdict: 'hold', crowd: 3, threshold: 20, reasons: [], waitSeconds: 600, youngNote: false });
+    // the core decides (pool-core point 82): a send with a small crowd is 'send' with the notice
+    const w = fakeWallet({}, { verdict: 'send', notice: true, crowd: 3, threshold: 20, reasons: [], waitSeconds: 0, youngNote: false });
     renderSend(w);
     fireEvent.change(amountField(), { target: { value: '0.5' } });
     fireEvent.change(toField(), { target: { value: REQ_OPEN } });
@@ -144,7 +145,7 @@ describe('the free amount send', () => {
   });
 
   it('point 82 note: a payment to someone else\'s Solana address leaves at once too, with the same notice', async () => {
-    const w = fakeWallet({}, { verdict: 'hold', crowd: 3, threshold: 20, reasons: [], waitSeconds: 600, youngNote: false });
+    const w = fakeWallet({}, { verdict: 'send', notice: true, crowd: 3, threshold: 20, reasons: [], waitSeconds: 0, youngNote: false });
     renderSend(w);
     fireEvent.change(amountField(), { target: { value: '0.5' } });
     fireEvent.change(toField(), { target: { value: ADDRESS } });

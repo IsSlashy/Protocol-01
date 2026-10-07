@@ -125,15 +125,16 @@ describe('point 58: an exact exit that its amount gives away', () => {
     expect(w.exitDiluted).not.toHaveBeenCalled();
   });
 
-  it('point 82 note: paying SOMEONE ELSE\'s Solana address is a send: no exact-amount warning, the proof starts at once', async () => {
-    const w = fakeWallet({ exactExit: 'not-standard', dilution: { pieces: [50_000_000n], kept: 23_000_000n, total: 50_000_000n, topUp: 0n, noOtherBalance: false } });
+  it('point 82 note: paying SOMEONE ELSE\'s Solana address is a send: the core flags no exact amount, so no warning, the proof starts at once', async () => {
+    // pool-core point 82: exactExit and the dilution are set for the user's own withdrawal only
+    const w = fakeWallet({ guard: { verdict: 'send', notice: true, crowd: 3, threshold: 20, reasons: [], waitSeconds: 0, youngNote: false } });
     renderSend(w);
     fireEvent.change(toField(), { target: { value: ADDRESS } });
     fireEvent.change(amountField(), { target: { value: '0.073' } });
     await waitFor(() => expect(w.prepare).toHaveBeenCalled());
-    expect(w.prepare.mock.calls[0][1]).toEqual(expect.objectContaining({ confirmExactExit: true }));
     expect(screen.queryByRole('alertdialog')).toBeNull();
     expect(screen.queryByRole('button', { name: l.exactParts })).toBeNull();
+    expect(screen.getByTestId('v2-guard-notice')).toBeInTheDocument();
   });
 
   it('a standard exit with no risk: no dialog, the proof starts at once', async () => {
