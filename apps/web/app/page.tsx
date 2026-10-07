@@ -2,6 +2,7 @@ import type { Metadata } from "next";
 import StyxShell from "./_styx/StyxShell";
 import { styxDisplay } from "./_styx/fonts";
 import HomeSimple from "./_home/HomeSimple";
+import { isStyxV2 } from "@/lib/pay-v2/switch";
 
 /**
  * / , the landing page: since 2026-09-29 the scene of the front end Spizz
@@ -44,8 +45,11 @@ import HomeSimple from "./_home/HomeSimple";
  * Ed25519 wallet key (F65), and a link preview has no room for both.
  */
 
-const DESCRIPTION =
-  "Private payments on Solana. 1 SOL notes in a shielded pool, hash-based STARK proofs checked on-chain, and a deployment that knows the older note it hands you. Devnet only, test SOL, not externally audited, no mainnet deployment.";
+// [2026-10-07] With the v2 switch on (styx.cash since 2026-10-07): any amount from one private balance, no older note
+// handed out. Same discipline: devnet, test SOL, no external audit, no mainnet.
+const DESCRIPTION = isStyxV2()
+  ? "Private payments on Solana: any amount up to 10 SOL from one private balance, with hash-based STARK proofs checked on-chain. Live on Solana devnet since 2026-10-07: test SOL, not externally audited, no mainnet deployment."
+  : "Private payments on Solana. 1 SOL notes in a shielded pool, hash-based STARK proofs checked on-chain, and a deployment that knows the older note it hands you. Devnet only, test SOL, not externally audited, no mainnet deployment.";
 
 export const metadata: Metadata = {
   title: "Styx Protocol: private payments on Solana",

@@ -4,6 +4,7 @@ import type { ReactNode } from "react";
 import Link from "next/link";
 import { useT } from "@/i18n";
 import StyxShell from "../_styx/StyxShell";
+import { statusKey } from "../_content/status";
 import Reveal from "../_styx/Reveal";
 import ContentMast from "../_content/ContentMast";
 import { ChapterHead } from "../_content/Chapter";
@@ -158,8 +159,8 @@ export default function ExtensionPage() {
               </div>
             </div>
             <p className="cx-status">
-              <span className="cx-status-tag">{t("contentStatus.tag")}</span>
-              {t("contentStatus.body")}
+              <span className="cx-status-tag">{t(statusKey("tag"))}</span>
+              {t(statusKey("body"))}
             </p>
           </div>
         </div>

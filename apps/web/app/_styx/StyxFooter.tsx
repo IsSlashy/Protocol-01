@@ -68,6 +68,16 @@ const SECTIONS: {
   },
 ];
 
+/** With the v2 switch on, the Protocol column adds the v2 changelog (/changelog, docs essentials 2026-10-07). */
+function sections(): typeof SECTIONS {
+  if (!isStyxV2()) return SECTIONS;
+  return SECTIONS.map((s) =>
+    s.titleKey === "footer.colProtocol"
+      ? { ...s, links: [...s.links, { labelKey: "v2site.footer.changelog", href: "/changelog" }] }
+      : s,
+  );
+}
+
 /** The two live socials, at the foot of the last column: names, not words, so
     the same in both locales. They open in a new tab. */
 const SOCIALS = [
@@ -95,7 +105,7 @@ export default function StyxFooter() {
             <p className="styx-footer-brand-line">{t(isStyxV2() ? "v2.footer.brandLine" : "footer.brandLine")}</p>
           </div>
 
-          {SECTIONS.map((section, index) => (
+          {sections().map((section, index) => (
             <div key={section.titleKey}>
               <p className="styx-footer-col-title">{t(section.titleKey)}</p>
               <ul className="styx-footer-links">
@@ -127,7 +137,7 @@ export default function StyxFooter() {
         </div>
 
         <div className="styx-footer-legal">
-          <span className="styx-footer-caveat">{t("footer.caveat")}</span>
+          <span className="styx-footer-caveat">{t(isStyxV2() ? "v2site.footer.caveat" : "footer.caveat")}</span>
           {/* v2 switch on: the code's status in small text here, moved out of the home's hero line. */}
           {isStyxV2() && (
             <span className="styx-footer-caveat" data-testid="footer-code-note">
