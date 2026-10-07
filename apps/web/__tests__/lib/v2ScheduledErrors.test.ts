@@ -79,3 +79,9 @@ describe('each step of a scheduled send names its failure (founder 12:00)', () =
     expect(out).toContain('fetch');
   });
 });
+
+describe('the core guard error has its line on every screen', () => {
+  it('GuardHoldError (a name, no code) is the hold line, not the generic one', () => {
+    expect(errorKey(Object.assign(new Error('the wallet guard holds this payment'), { name: 'GuardHoldError' }), 'generic')).toBe('v2.errors.hold');
+  });
+});

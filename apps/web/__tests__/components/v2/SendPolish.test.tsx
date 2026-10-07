@@ -103,3 +103,30 @@ describe('one person, not one people', () => {
     for (const dict of [en, fr]) for (const k of ['max', 'feeOnly', 'feeOnlyButton'] as const) expect(dict.v2.send[k]).toBeTruthy();
   });
 });
+
+describe('while a scheduled send runs (found in the browser spend proof)', () => {
+  it('Send plans no second, direct send once the deposit lands; the schedule alone carries the payment', async () => {
+    let ready = 0n;
+    const listeners = new Set<(e: { kind: string }) => void>();
+    const w = wallet({ ready: 0n, guard: { verdict: 'hold', crowd: 1, waitSeconds: 25_000 } }) as unknown as Record<string, unknown>;
+    Object.assign(w, {
+      balance: () => ({
+        totalLamports: ready, v1: { notes: [], lamports: 0n }, v2: { ready, maturing: [], lamports: ready },
+        backup: { backedLamports: 0n, unbackedLamports: 0n, notInOnlineCopyLamports: 0n, lastBackupAt: null, warning: false, blockNewNotes: false },
+      }),
+      planPaymentTopUp: vi.fn(() => [20_000_000n]),
+      on: (l: (e: { kind: string }) => void) => (listeners.add(l), () => listeners.delete(l)),
+    });
+    const sw = w as unknown as StyxWalletView;
+    renderSend(sw);
+    fireEvent.change(screen.getByLabelText(s.amountLabel), { target: { value: '0.005' } });
+    fireEvent.change(screen.getByLabelText(s.toLabel), { target: { value: REQUEST } });
+    fireEvent.click(await screen.findByRole('button', { name: en.v2.schedule.button }));
+    await waitFor(() => expect(sw.deposit).toHaveBeenCalled());
+    ready = 19_800_000n;
+    listeners.forEach((l) => l({ kind: 'depositConfirmed' }));
+    await new Promise((r) => setTimeout(r, 50));
+    expect(sw.prepare).not.toHaveBeenCalled();
+    expect(document.body.textContent).not.toContain(s.planError.replace('{reason}', en.v2.errors.generic));
+  });
+});
