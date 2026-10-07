@@ -371,7 +371,8 @@ export async function buildAttempt(ctx: BuilderContext, plan: VjsPlan, rc: RootC
     case 'request': {
       const q = sliceRequest(plan.payee.request.S);
       out0 = { v: plan.payeeNote, okind: 0n, o: plan.payee.request.o, psi: q.psi.slice(), r: q.r.slice() };
-      rec0Spec = { kind: 'request', S: plan.payee.request.S, nf1, j: 0, i: k, openAmount: plan.payee.request.amount === 0n ? plan.payeeNote : undefined };
+      // decision 79: the amount travels for every request, fixed amounts too, so the payee's words alone reopen the note
+      rec0Spec = { kind: 'request', S: plan.payee.request.S, nf1, j: 0, i: k, openAmount: plan.payeeNote };
       notOwned += 1;
       break;
     }
@@ -401,14 +402,14 @@ export async function buildAttempt(ctx: BuilderContext, plan: VjsPlan, rc: RootC
       break;
     case 'merge':
       out0 = ownedOutput(0, plan.change, nf1);
-      rec0Spec = ctx.mode === 'recoverable' ? { kind: 'self-recoverable', self: ctx.self, nf1, j: 0, i } : { kind: 'self-everlasting' };
+      rec0Spec = ctx.mode === 'recoverable' ? { kind: 'self-recoverable', self: ctx.self, nf1, j: 0, i, v: plan.change } : { kind: 'self-everlasting' };
       break;
   }
   const changeV = plan.payee.kind === 'merge' ? 0n : plan.change;
   const out1 = ownedOutput(1, changeV, nf1);
   const rec1Spec: RecordSpec = changeV === 0n
     ? { kind: 'filler' }
-    : ctx.mode === 'recoverable' ? { kind: 'self-recoverable', self: ctx.self, nf1, j: 1, i } : { kind: 'self-everlasting' };
+    : ctx.mode === 'recoverable' ? { kind: 'self-recoverable', self: ctx.self, nf1, j: 1, i, v: changeV } : { kind: 'self-everlasting' };
   if (notOwned > 1) throw new PlanError('two-foreign', 'never two outputs the payer does not own in one VJS');
 
   const witness = encodeWitness(ctx.sk, ins, [out0, out1], plan.delta);
