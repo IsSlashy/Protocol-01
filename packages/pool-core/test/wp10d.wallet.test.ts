@@ -63,11 +63,13 @@ describe('WP10d point 55: the guard decisions are recorded locally', () => {
     for (const r of W.requests) expect(r.url.includes('guard')).toBe(false);
   }, 600_000);
 
-  it('a hold in a small crowd is recorded with its blocking reasons and its wait', async () => {
+  it('a hold in a small crowd is recorded with its blocking reasons and its wait (the user\'s own withdrawal, point 82)', async () => {
     const W = world();
     const A = W.mk();
     await funded(W, A, { crowdN: 5 });
-    const plan = A.wal.planPayment({ to: { kind: 'address', address: fresh().toBase58() }, amountLamports: 200_000_000n });
+    const own = fresh().toBase58();
+    A.wal.connect(own);
+    const plan = A.wal.planPayment({ to: { kind: 'address', address: own }, amountLamports: 200_000_000n });
     expect(plan.guard.verdict).toBe('hold');
     const d = A.events.find((e) => e.kind === 'guardDecision');
     expect(d && d.kind === 'guardDecision' && d.verdict).toBe('hold');
@@ -110,7 +112,10 @@ describe('WP10d point 58: exits that their amount gives away', () => {
     const W = world();
     const A = W.mk();
     await funded(W, A);
-    const plan = A.wal.planPayment({ to: { kind: 'address', address: fresh().toBase58() }, amountLamports: 250_000_000n });
+    // point 82: the exact-amount check is for the user's own withdrawal (here the connected wallet)
+    const own = fresh().toBase58();
+    A.wal.connect(own);
+    const plan = A.wal.planPayment({ to: { kind: 'address', address: own }, amountLamports: 250_000_000n });
     expect(plan.exactExit).toBe('not-standard');
     const dd = plan.dilution!;
     expect(dd.pieces).toEqual([dd.total]);
@@ -120,7 +125,7 @@ describe('WP10d point 58: exits that their amount gives away', () => {
     expect(dd.total + dd.kept - dd.topUp).toBe(250_000_000n);
     expect(await code(A.wal.prepare(plan))).toBe('exact-exit');
     (await A.wal.prepare(plan, { confirmExactExit: true })).cancel();
-    expect(A.wal.planPayment({ to: { kind: 'address', address: fresh().toBase58() }, amountLamports: 200_000_000n }).exactExit).toBeUndefined();
+    expect(A.wal.planPayment({ to: { kind: 'address', address: own }, amountLamports: 200_000_000n }).exactExit).toBeUndefined();
   }, 600_000);
 
   it('the payee of 0.37 SOL: an exit of the payment minus the fee is flagged; the diluted parts avoid it and land', async () => {
@@ -135,6 +140,7 @@ describe('WP10d point 58: exits that their amount gives away', () => {
     await B.wal.sync();
     expect(B.wal.balance().v2.ready).toBe(370_000_000n);
     const to = fresh().toBase58();
+    B.wal.connect(to); // point 82: the payee withdraws to its own wallet
     const exact = B.wal.planPayment({ to: { kind: 'address', address: to }, amountLamports: 369_300_000n });
     expect(exact.exactExit).toBe('equals-received');
     const parts = exact.dilution!;
@@ -361,7 +367,9 @@ describe('WP10d: a claimed amount stays a received payment after its attempt is 
     W.setClock(W.sim.unixTs + 400);
     await B.wal.sync();
     expect(B.wal.vault().all().some((e) => e.type === 'vjs-attempt')).toBe(false);
-    const plan = B.wal.planPayment({ to: { kind: 'address', address: fresh().toBase58() }, amountLamports: 248_600_000n });
+    const own = fresh().toBase58();
+    B.wal.connect(own); // point 82: the holder withdraws to its own wallet
+    const plan = B.wal.planPayment({ to: { kind: 'address', address: own }, amountLamports: 248_600_000n });
     expect(plan.route.route).toBe('v2');
     expect(plan.exactExit).toBe('equals-received');
   }, 600_000);

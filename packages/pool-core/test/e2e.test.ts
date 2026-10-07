@@ -194,7 +194,7 @@ describe('end to end: deposit, request, guard, prove before the click, send, rec
     expect(W.sim.landed.length).toBe(0);
   }, 600_000);
 
-  it('a quiet pool: the guard holds and nothing is sent (principal goal (b))', async () => {
+  it('a quiet pool (point 82): a send carries the notice and is not held; the user\'s own withdrawal holds and nothing is sent', async () => {
     const W = world();
     const A = W.mk(); const B = W.mk();
     await A.wal.create(); await B.wal.create();
@@ -205,8 +205,12 @@ describe('end to end: deposit, request, guard, prove before the click, send, rec
     await A.wal.sync();
     const req = await B.wal.createRequest({ amountLamports: 120_000_000n });
     const plan = A.wal.planPayment({ to: { kind: 'request', text: req.text }, amountLamports: 120_000_000n });
-    expect(plan.guard.verdict).not.toBe('send');
-    await expect(A.wal.prepare(plan).then((pp) => A.wal.send(pp))).rejects.toThrow(/guard/);
+    expect(plan.guard).toMatchObject({ verdict: 'send', notice: true });
+    const own = new PublicKey(randomBytes(platformCsprng, 32)).toBase58();
+    A.wal.connect(own);
+    const exit = A.wal.planPayment({ to: { kind: 'address', address: own }, amountLamports: 120_000_000n });
+    expect(exit.guard.verdict).not.toBe('send');
+    await expect(A.wal.prepare(exit, { confirmExactExit: true }).then((pp) => A.wal.send(pp))).rejects.toThrow(/guard/);
     expect(W.requests.some((r) => r.body)).toBe(false);
     expect(A.events.some((e) => e.kind === 'guardHold')).toBe(true);
   }, 600_000);
@@ -628,19 +632,20 @@ describe('end to end: deposit, request, guard, prove before the click, send, rec
     await expect(C.wal.claim(r2.claimLink!, { waitLandingMs: 500 })).rejects.toThrow();
     expect(W.sim.landed.length).toBe(landedNow);
   }, 900_000);
-  it('send re-runs the guard before the handoff: a deposit made between plan and send is checked, and holds (gate r1 item 6)', async () => {
+  it('send re-runs the guard before the handoff: a deposit made between plan and send is checked, and holds the user\'s own withdrawal (gate r1 item 6, point 82)', async () => {
     const W = world();
-    const A = W.mk(); const B = W.mk();
-    await A.wal.create(); await B.wal.create();
+    const A = W.mk();
+    await A.wal.create();
     const one = new PublicKey(randomBytes(platformCsprng, 32));
     await A.wal.deposit(1_000_000_000n, { address: one.toBase58(), sendDeposit: async (door, x) => W.sim.deposit(one.toBytes(), door, x) });
     W.sim.endEpoch(); crowd(W.sim); W.sim.endEpoch(); W.sim.endEpoch();
     W.setClock(W.sim.unixTs + 400);
     await A.wal.sync();
-    const req = await B.wal.createRequest({ amountLamports: 120_000_000n });
-    const plan = A.wal.planPayment({ to: { kind: 'request', text: req.text }, amountLamports: 120_000_000n });
+    const own = new PublicKey(randomBytes(platformCsprng, 32)).toBase58();
+    A.wal.connect(own);
+    const plan = A.wal.planPayment({ to: { kind: 'address', address: own }, amountLamports: 120_000_000n });
     expect(plan.guard.verdict).toBe('send');
-    const pp = await A.wal.prepare(plan);
+    const pp = await A.wal.prepare(plan, { confirmExactExit: true });
     // between the plan and the click: a new deposit of the sender lands and matures, nobody else enters
     const two = new PublicKey(randomBytes(platformCsprng, 32));
     await A.wal.vault().restoreTest(); // X14: more than 1 SOL unbacked blocks new notes until a restore test passes
@@ -654,23 +659,24 @@ describe('end to end: deposit, request, guard, prove before the click, send, rec
     expect(A.events.filter((e) => e.kind === 'guardHold').length).toBe(1);
   }, 600_000);
 
-  it('the guard runs again after the click, right before the handoff: a deposit landing while the proof runs holds the payment (r4, mutant W17)', async () => {
+  it('the guard runs again after the click, right before the handoff: a deposit landing while the proof runs holds the user\'s own withdrawal (r4, mutant W17, point 82)', async () => {
     const W = world();
     let release!: () => void;
     const held = new Promise<void>((r) => { release = r; });
     const base = createProverClient(inlineBackend(w));
     const prover: ProverClient = { start(req) { const j = base.start(req); return { ...j, done: j.done.then(async (r) => { await held; return r; }) }; } };
-    const A = W.mk({ prover }); const B = W.mk();
-    await A.wal.create(); await B.wal.create();
+    const A = W.mk({ prover });
+    await A.wal.create();
     const one = new PublicKey(randomBytes(platformCsprng, 32));
     await A.wal.deposit(1_000_000_000n, { address: one.toBase58(), sendDeposit: async (door, x) => W.sim.deposit(one.toBytes(), door, x) });
     W.sim.endEpoch(); crowd(W.sim); W.sim.endEpoch(); W.sim.endEpoch();
     W.setClock(W.sim.unixTs + 400);
     await A.wal.sync();
-    const req = await B.wal.createRequest({ amountLamports: 120_000_000n });
-    const plan = A.wal.planPayment({ to: { kind: 'request', text: req.text }, amountLamports: 120_000_000n });
+    const own = new PublicKey(randomBytes(platformCsprng, 32)).toBase58();
+    A.wal.connect(own);
+    const plan = A.wal.planPayment({ to: { kind: 'address', address: own }, amountLamports: 120_000_000n });
     expect(plan.guard.verdict).toBe('send');
-    const pp = await A.wal.prepare(plan);
+    const pp = await A.wal.prepare(plan, { confirmExactExit: true });
     const sending = A.wal.send(pp, { waitLandingMs: 5_000 }); // the click: the first guard check passes
     sending.catch(() => {});
     // while the proof runs: a new deposit of the sender lands and matures, nobody else enters
@@ -696,6 +702,7 @@ describe('end to end: deposit, request, guard, prove before the click, send, rec
     W.setClock(W.sim.unixTs + 400);
     await A.wal.sync();
     const to = new PublicKey(randomBytes(platformCsprng, 32)).toBase58();
+    A.wal.connect(to); // point 82: the guard holds the user's own withdrawal
     expect(A.wal.planPayment({ to: { kind: 'address', address: to }, amountLamports: 250_000_000n }).guard.verdict).toBe('send');
     await A.wal.declareInflow({ amountLamports: 250_000_000n, time: W.sim.unixTs - 3_600 });
     const held = A.wal.planPayment({ to: { kind: 'address', address: to }, amountLamports: 250_000_000n });

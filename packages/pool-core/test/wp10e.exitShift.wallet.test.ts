@@ -35,6 +35,7 @@ describe('WP10e item 4: the shifted exit in the wallet core', () => {
     await B.wal.sync();
     expect(B.wal.balance().v2.ready).toBe(X);
     const to = fresh().toBase58();
+    B.wal.connect(to); // point 82: the payee withdraws to its own wallet
     const want = ((X - F) / EXIT_GRID) * EXIT_GRID; // exits are on the 0.0001 SOL grid (D-V7)
     const exact = B.wal.planPayment({ to: { kind: 'address', address: to }, amountLamports: want });
     expect(exact.exactExit).toBe('equals-received');
@@ -112,6 +113,7 @@ describe('WP10e item 4: the shifted exit in the wallet core', () => {
     const X = 370_000_000n;
     await paid(W, A, B, X);
     const D = fresh().toBase58();
+    B.wal.connect(D); // point 82: the payee withdraws to its own wallet
     const want = ((X - F) / EXIT_GRID) * EXIT_GRID;
     const offer = B.wal.planPayment({ to: { kind: 'address', address: D }, amountLamports: want });
     const P = offer.dilution!.pieces[0];

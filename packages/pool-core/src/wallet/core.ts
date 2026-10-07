@@ -101,6 +101,8 @@ export function createStyxWallet(deps: StyxWalletDeps) {
     return { at, pub, proof, cancel: () => job.cancel(), startedAt };
   }
   const landings = new Map<string, (slot: bigint) => void>();
+  /** the wallet the app connected (walletConnected): a payout to it is the user's own withdrawal (point 82) */
+  let connected: string | null = null;
   let unsubscribeLogs: (() => void) | null = null;
 
   const need = <T>(x: T | null, what: string): T => { if (x === null) throw new Error(`${what}: unlock the wallet first`); return x; };
@@ -267,7 +269,11 @@ export function createStyxWallet(deps: StyxWalletDeps) {
     const discreetEarliestLanding = cp ? Number(cp.unixTs) + Math.ceil((p.epochSlots * p.slotMs) / 1000) : undefined;
     const v = guardSend({ kind, amount, landingTime, discreetEarliestLanding, g, params: p, recipient, own: ownRecord(), pool: poolData() });
     const young = spends.some((n) => (n.landedAt ?? 0) > now() - YOUNG_SECONDS);
-    const out = young && !v.youngNote ? { ...v, youngNote: true } : v;
+    const seen = young && !v.youngNote ? { ...v, youngNote: true } : v;
+    // Point 82 (founder 2026-10-07): the SENDER never waits. A send of any kind leaves at once; a small crowd is the
+    // notice, never a hold or a discreet delay. Only the user's own withdrawal keeps the exit guard.
+    const own = kind === 'exit' && recipient !== undefined && ownWithdrawal(recipient);
+    const out: GuardVerdict = own || seen.verdict === 'send' ? seen : { ...seen, verdict: 'send', notice: true, waitSeconds: 0 };
     // WP10d point 55: the decision goes to the local listeners only (the flow record); nothing is sent anywhere
     emit({
       kind: 'guardDecision', planId, phase, payment: kind, verdict: out.verdict, crowd: out.crowd, threshold: out.threshold, waitSeconds: out.waitSeconds,
@@ -298,6 +304,16 @@ export function createStyxWallet(deps: StyxWalletDeps) {
     return d;
   }
 
+  /**
+   * Point 82: the user's OWN withdrawal, which keeps the exit guard and the dilution: a payout to the connected wallet,
+   * to an address it withdrew to before, or to one of its deposit wallets or their funders (the self-link).
+   */
+  function ownWithdrawal(address: string): boolean {
+    if (address === connected) return true;
+    const lr = linkRecord();
+    return !!selfLinkOf(address, lr) || lr.exitedTo.has(address);
+  }
+
   /** WP10d points 54, 58 and 59: the self-link, the exact-exit and the request-time checks on the local record */
   function linkChecks(plan: PaymentPlan, requestSeenAt?: number): PaymentPlan {
     const p = need(params, 'params');
@@ -305,7 +321,9 @@ export function createStyxWallet(deps: StyxWalletDeps) {
     if (plan.to.kind === 'address') {
       const sl = selfLinkOf(plan.to.address, lr);
       if (sl) plan.selfLink = sl;
-      const risk = exactExitRisk(plan.amount, lr.received, p.F, lr.exitedTo.get(plan.to.address));
+      // point 82: the exact-amount check and the shifted withdrawal are for the user's own withdrawal only; paying
+      // someone else's address, the amount is the payee's
+      const risk = ownWithdrawal(plan.to.address) ? exactExitRisk(plan.amount, lr.received, p.F, lr.exitedTo.get(plan.to.address)) : null;
       if (risk) { plan.exactExit = risk; plan.dilution = dilutionFor(plan.to.address, plan.amount); }
     }
     if (plan.to.kind === 'request') {
@@ -470,7 +488,7 @@ export function createStyxWallet(deps: StyxWalletDeps) {
     sync,
     notes: ownNotes,
     async preload() { await deps.relayer.submitter(); },
-    connect(address: string) { emit({ kind: 'walletConnected', address }); },
+    connect(address: string) { connected = address; emit({ kind: 'walletConnected', address }); },
     balance(): Balance {
       const notes = ownNotes().filter((n) => n.state !== 'spent');
       const ready = notes.filter((n) => n.state === 'ready').reduce((s, n) => s + n.v, 0n);
