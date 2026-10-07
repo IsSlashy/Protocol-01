@@ -134,6 +134,7 @@ async function main() {
   sc.truth.persons = b.persons; sc.truth.ownWithdrawals = b.ownWithdrawals; sc.truth.notLanded = manifest.notLanded;
   sc.truth.testSetup = { crowdDeposits: crowdOk.length, crowdLabel: manifest.crowd.label, wp10fFillers: 'F001-F115 and hops H1-H5 (WP10f ground truth funding.jsonl)', edges: ['bench -> intermediates -> every browser payer (fund logs)', 'IA wallet GwWVHAZM funded IL wallet AUS4oCDu directly (iproute fund-L.log)', 'intermediate CwtcNi funded IA and IB', 'IB1 funded SPA and crowd c01-c10', ...Object.entries(manifest.persons).filter(([, v]) => v.testSetupNote).map(([p, v]) => `${p}: ${v.testSetupWallets.join(', ')}: ${v.testSetupNote}`)] };
   sc.truth.unknown = [...b.unknown, ...left.map((d) => d.sig)];
+  sc.truth.unknownNote = manifest.unknownNote ?? null;
   // the views carry opaque case ids in chain order (a name like "pay-IA-IRA" would hand the attacker the pair)
   const slotOf = new Map(index.rows.map((r) => [r.sig, r.slot]));
   const order = [...sc.cases].sort((x, y) => (slotOf.get(sc.truth.cases[x.id].txs[0]) ?? 0) - (slotOf.get(sc.truth.cases[y.id].txs[0]) ?? 0));
