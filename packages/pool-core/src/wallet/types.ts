@@ -130,7 +130,8 @@ export interface PaymentPlan {
   selfLink?: { kind: 'own-deposit-wallet' | 'funder'; address: string };
   /** WP10d point 58: an exact exit can be matched by its amount (prepare needs confirmExactExit); the diluted plan instead */
   exactExit?: 'not-standard' | 'equals-received';
-  dilution?: { pieces: bigint[]; kept: bigint };
+  /** WP10e item 4: the shifted exit: parts on the 0.0001 SOL grid, their total, what stays private, what the rest of the balance adds */
+  dilution?: { pieces: bigint[]; kept: bigint; total: bigint; topUp: bigint; noOtherBalance: boolean };
   /** WP10d point 59 (warn only): the requester could link this payment to a deposit made after its request, by time */
   requestTime?: { ownDepositsAfter: number; othersSince: number; threshold: number };
 }
@@ -154,17 +155,16 @@ export type PayTo =
   /** a static X-Wing address (advanced, SD 4.3) */
   | { kind: 'static'; text: string }
   | { kind: 'address'; address: string }
-  | { kind: 'claim'; pkB: string; expiresInSlots?: number };
+  /** WP10e point 63: a bearer link; the wallet draws its one-time key, the payee names no key */
+  | { kind: 'claim'; expiresInSlots?: number };
 
-/** The payee's Solana key signing the claim's statement digest (a wallet adapter's signMessage over raw bytes). */
-export interface ClaimSigner { publicKey: string; signMessage(message: Uint8Array): Promise<Uint8Array> }
 
 export interface CreatedWallet { words: string[]; mode: WalletMode }
 
 /** A link payment this wallet made (vault 'claim-refund'): taken back by refundClaim(id) after tExp when unclaimed. */
 export interface ClaimRefund {
   id: string; lamports: bigint; tExp: bigint;
-  /** the Solana key the link is bound to (base58) */
-  wallet: string;
+  /** WP10e: the bearer link again (it carries its one-time key), to share or keep; null for a link made elsewhere */
+  link: string | null;
   landed: boolean; claimed: boolean; refunded: boolean;
 }

@@ -44,9 +44,11 @@ describe('claims (okind 1) with real proofs', () => {
     expect(cr.statement.pk.every((b) => b === 0)).toBe(true);
 
     // the link (off chain), then the claim note lands as output 0
-    const link: ClaimLink = { v: amount, psi, r, oRef: h.owner(payer.nk, 0n, betaRef), tExp, pkB, cm: cr.statement.cm1, rho: cr.statement.nf1 };
+    // WP10e: the link carries the one-time key itself (here bob's seed); its public key is pk_B
+    const link: ClaimLink = { v: amount, psi, r, oRef: h.owner(payer.nk, 0n, betaRef), tExp, pkB, key: bob.secretKey.slice(0, 32), cm: cr.statement.cm1, rho: cr.statement.nf1 };
     const back = decodeClaimLink(encodeClaimLink(link));
     expect(toHex(back.cm)).toBe(toHex(link.cm));
+    expect(toHex(back.pkB)).toBe(toHex(pkB));
     const t2 = new LocalTree(h);
     for (let i = 0; i < tree.size; i++) t2.append(tree.leafAt(i)!);
     const idx = t2.append(cr.statement.cm1);

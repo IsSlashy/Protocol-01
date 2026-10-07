@@ -19,15 +19,15 @@ import { routeSend } from '../routing';
 import { planPaymentTopUp } from '../topup';
 import { encodeMigration, encodeSweep, migrationPda } from '../migrate';
 import { ROUTE_NOTICE_PLAIN } from '../transport/ohttp';
-import { buildAttempt, encodeStatement, planVjs, residualR4, writeHandoff, PlanError, type Attempt, type BuilderContext, type Payee, type RootContext, type VjsPlan } from '../vjs';
+import { buildAttempt, encodeStatement, planVjs, residualR4, writeHandoff, PlanError, pkLimbs, type Attempt, type BuilderContext, type Payee, type RootContext, type VjsPlan } from '../vjs';
 import { decodeSubmission, encodeSubmission, type Submission } from '../relayer/submission';
 import { MAX_AUTO_RETRIES, mintedValue, V1_POOL_DENOMINATIONS, type PoolParams } from '../constants';
 import { noteFromEntry, scanEvents, type StaticScan } from './scan';
-import type { Balance, ClaimRefund, ClaimSigner, CreatedWallet, DepositSigner, PaymentPlan, PayTo, PreparedPayment, SendResult, StyxEvent, StyxListener, StyxWalletDeps } from './types';
-import { claimNoteFromLink, decodeClaimLink, encodeClaimLink, refundNote, type ClaimLink } from '../claim';
-import { PROFILE_V48, GUARD_THRESHOLD } from '../constants';
+import type { Balance, ClaimRefund, CreatedWallet, DepositSigner, PaymentPlan, PayTo, PreparedPayment, SendResult, StyxEvent, StyxListener, StyxWalletDeps } from './types';
+import { claimNoteFromLink, decodeClaimLink, encodeClaimLink, newLinkKey, refundNote, type ClaimLink } from '../claim';
+import { PROFILE_V48 } from '../constants';
 import { ed25519 } from '@noble/curves/ed25519.js';
-import { dilutedExit, EXIT_SPREAD_SECONDS, exactExitRisk, requestTimeCheck, selfLinkOf } from '../linkChecks';
+import { EXIT_GRID, EXIT_SPREAD_SECONDS, exactExitRisk, requestTimeCheck, selfLinkOf, shiftedExit, type PriorExits } from '../linkChecks';
 
 /** slots kept between the discreet hand-over and t_lo + E: the proof, the request and the relayer's view */
 const DISCREET_MARGIN_SLOTS = 40n;
@@ -174,18 +174,21 @@ export function createStyxWallet(deps: StyxWalletDeps) {
   }
 
   /** WP10d: the user's deposit wallets, the wallets that funded them (read at deposit time) and the payments received */
-  function linkRecord(): { depositWallets: string[]; funders: string[]; received: bigint[] } {
+  function linkRecord(): { depositWallets: string[]; funders: string[]; received: bigint[]; exitedTo: Map<string, PriorExits> } {
     const v = need(vault, 'record');
     const depositWallets: string[] = [];
     const funders: string[] = [];
     const received: bigint[] = [];
+    const exitedTo = new Map<string, PriorExits>();
     for (const e of v.all()) {
+      // WP10e item 4: what this wallet sent to each exit wallet (local only): the payer sums by destination
+      if (e.type === 'exited' && e.data.to && e.data.v) { const x = exitedTo.get(e.data.to) ?? { total: 0n, parts: 0 }; exitedTo.set(e.data.to, { total: x.total + BigInt(e.data.v), parts: x.parts + 1 }); }
       if ((e.type === 'deposit' || e.type === 'migration') && e.data.address) depositWallets.push(e.data.address);
       if (e.type === 'deposit' && e.data.funders) funders.push(...e.data.funders.split(',').filter(Boolean));
       if (e.type === 'note' && e.data.received === '1') received.push(BigInt(e.data.v));
       if (e.type === 'received' && e.data.v) received.push(BigInt(e.data.v));
     }
-    return { depositWallets, funders, received };
+    return { depositWallets, funders, received, exitedTo };
   }
 
   function ownRecord(): GuardInput['own'] {
@@ -237,14 +240,24 @@ export function createStyxWallet(deps: StyxWalletDeps) {
     return out;
   }
 
-  /** WP10d point 58: the diluted split shown with a plan is the one exitDiluted then sends (drawn once from the CSPRNG) */
-  const dilutions = new Map<string, { pieces: bigint[]; kept: bigint }>();
-  function dilutionFor(address: string, amount: bigint): { pieces: bigint[]; kept: bigint } {
+  /**
+   * WP10d point 58, WP10e item 4: the default exit shown with a plan is the one exitDiluted then sends (drawn once from
+   * the CSPRNG): the shifted exit (linkChecks.shiftedExit, range EXIT_SHIFT_BPS, a core constant), up from the rest of
+   * the ready private balance or down keeping the rest private, never a running total at that wallet that matches a
+   * received payment within the fees.
+   */
+  type Dilution = { pieces: bigint[]; kept: bigint; total: bigint; topUp: bigint; noOtherBalance: boolean };
+  const dilutions = new Map<string, Dilution>();
+  function dilutionFor(address: string, amount: bigint): Dilution {
     const key = `${address}:${amount}`;
     const had = dilutions.get(key);
     if (had) return had;
     const rand = () => { const b = randomBytes(rng, 4); return (((b[0] << 24) >>> 0) + (b[1] << 16) + (b[2] << 8) + b[3]) / 4_294_967_296; };
-    const d = dilutedExit(amount, linkRecord().received, need(params, 'params').F, rand);
+    const lr = linkRecord();
+    const ready = ownNotes().filter((n) => n.state === 'ready').reduce((s, n) => s + n.v, 0n);
+    const F = need(params, 'params').F;
+    // the residual said plainly (point 66): nothing else in the private balance to mix this exit with
+    const d = { ...shiftedExit(amount, lr.received, ready, F, rand, lr.exitedTo.get(address), need(params, 'params').V_exit), noOtherBalance: ready - amount - F < EXIT_GRID };
     dilutions.set(key, d);
     return d;
   }
@@ -256,7 +269,7 @@ export function createStyxWallet(deps: StyxWalletDeps) {
     if (plan.to.kind === 'address') {
       const sl = selfLinkOf(plan.to.address, lr);
       if (sl) plan.selfLink = sl;
-      const risk = exactExitRisk(plan.amount, lr.received, p.F);
+      const risk = exactExitRisk(plan.amount, lr.received, p.F, lr.exitedTo.get(plan.to.address));
       if (risk) { plan.exactExit = risk; plan.dilution = dilutionFor(plan.to.address, plan.amount); }
     }
     if (plan.to.kind === 'request') {
@@ -264,7 +277,7 @@ export function createStyxWallet(deps: StyxWalletDeps) {
       const seen = Math.min(requestSeenAt ?? Number.POSITIVE_INFINITY, requestSeen.get(key) ?? now());
       requestSeen.set(key, seen);
       const own = ownRecord();
-      const w = requestTimeCheck({ requestSeenAt: seen, now: now(), amount: plan.amount, params: p, ownDeposits: own.deposits, ownAddresses: own.addresses, poolDeposits: poolData().deposits, threshold: GUARD_THRESHOLD });
+      const w = requestTimeCheck({ requestSeenAt: seen, now: now(), amount: plan.amount, params: p, ownDeposits: own.deposits, ownAddresses: own.addresses, poolDeposits: poolData().deposits });
       if (w) plan.requestTime = w;
     }
     return plan;
@@ -707,6 +720,8 @@ export function createStyxWallet(deps: StyxWalletDeps) {
         landings.delete(nf1);
         if (slot !== null) {
           await vault!.update(`attempt:${vp.id}:${at.i}`, { data: { landedAt: String(now()) } });
+          // WP10e item 4: a landed exit is kept locally with its wallet (never cleared): later exits sum by destination
+          if (st.payee.kind === 'exit') await vault!.writePending([{ id: `exited:${toHex(at.statement.nf1)}`, type: 'exited', value: '0', clear: { kind: 'never' }, data: { to: (pp.plan.to as { address: string }).address, v: vp.vOut.toString() } }]).catch(() => {});
           // the landing consumed both nullifiers: the inputs are spent now, not only once the synced windows show the
           // pool transaction (WP10 devnet finding: a second payment in the same epoch picked the spent note again)
           const used = new Set([toHex(at.statement.nf1), toHex(at.statement.nf2)]);
@@ -729,15 +744,16 @@ export function createStyxWallet(deps: StyxWalletDeps) {
      * the rest stays private. Each part goes through the guard and the self-link confirmation like any exit. No
      * trusted party: the relayer only releases each part at the random slot the wallet's statement allows.
      */
-    async exitDiluted(o: { address: string; amountLamports: bigint; confirmSelfLink?: boolean; mode?: 'discreet' | 'immediate'; spreadSeconds?: number; onSchedule?: (startsAt: number[]) => void; readyWaitMs?: number; pollMs?: number; waitLandingMs?: number; discreetWaitMs?: number; discreetPollMs?: number; queueWaitMs?: number; onPiece?: (k: number, r: SendResult) => void }): Promise<{ pieces: bigint[]; kept: bigint; results: SendResult[] }> {
+    async exitDiluted(o: { address: string; amountLamports: bigint; confirmSelfLink?: boolean; onSchedule?: (startsAt: number[]) => void; readyWaitMs?: number; pollMs?: number; waitLandingMs?: number; discreetWaitMs?: number; discreetPollMs?: number; queueWaitMs?: number; onPiece?: (k: number, r: SendResult) => void }): Promise<{ pieces: bigint[]; kept: bigint; results: SendResult[] }> {
       need(params, 'params');
       const d = dilutionFor(o.address, o.amountLamports);
       dilutions.delete(`${o.address}:${o.amountLamports}`);
-      if (d.pieces.length === 0) throw new PlanError('exit-too-small', 'no standard part fits this amount: keep it private for now, or withdraw it exactly after the warning');
-      // the first part leaves at a uniform random moment of the next `spreadSeconds` (drawn from the CSPRNG): the exit
-      // then starts at any time of that span, not right after the payment it comes from; each next part follows once
-      // the change of the previous one is ready, at a random slot of its own discreet window
-      const spread = Math.max(0, o.spreadSeconds ?? EXIT_SPREAD_SECONDS);
+      if (d.pieces.length === 0) throw new PlanError('exit-too-small', 'no safe amount fits this withdrawal: keep it private for now, or withdraw it exactly after the warning');
+      // the first part leaves at a uniform random moment of the next EXIT_SPREAD_SECONDS (drawn from the CSPRNG): the
+      // exit then starts at any time of that span, not right after the payment it comes from; each next part follows
+      // once the change of the previous one is ready, at a random slot of its own discreet window. WP10e point 64: the
+      // span and the discreet mode are constants of the core; no caller can shorten or skip them.
+      const spread = EXIT_SPREAD_SECONDS;
       const b4 = randomBytes(rng, 4);
       const first = now() + Math.floor(((((b4[0] << 24) >>> 0) + (b4[1] << 16) + (b4[2] << 8) + b4[3]) / 4_294_967_296) * spread);
       const startsAt = d.pieces.map((_, k) => (k === 0 ? first : 0));
@@ -754,8 +770,11 @@ export function createStyxWallet(deps: StyxWalletDeps) {
           await new Promise((r) => setTimeout(r, o.pollMs ?? 20_000));
           try { await sync(); } catch { /* the state already synced */ }
         }
-        const pp = await this.prepare(plan, { confirmSelfLink: o.confirmSelfLink });
-        const r = await this.send(pp, { mode: o.mode ?? 'discreet', waitLandingMs: o.waitLandingMs, discreetWaitMs: o.discreetWaitMs, discreetPollMs: o.discreetPollMs, queueWaitMs: o.queueWaitMs });
+        // the wallet's own shifted part: its amount was drawn to match no received payment (WP10e item 4), so the
+        // exact-exit warning, which is about the amount the user typed, does not apply to it
+        if (plan.exactExit === 'equals-received') throw new PlanError('exact-exit', 'this part would complete a received payment at that wallet: the withdrawal stopped');
+        const pp = await this.prepare(plan, { confirmSelfLink: o.confirmSelfLink, confirmExactExit: true });
+        const r = await this.send(pp, { mode: 'discreet', waitLandingMs: o.waitLandingMs, discreetWaitMs: o.discreetWaitMs, discreetPollMs: o.discreetPollMs, queueWaitMs: o.queueWaitMs });
         results.push(r);
         o.onPiece?.(k, r);
         try { await sync(); } catch { /* the state already synced */ }
@@ -773,22 +792,25 @@ export function createStyxWallet(deps: StyxWalletDeps) {
       return id;
     },
     /**
-     * Claim an address-bound note from its link (SD 4.5): the payee proves the claim branch (PK = its key, before
-     * t_exp) into a Styx note of its own, signs the statement digest with that key, and hands it to our relayer.
-     * The key and the claim time are public on chain; the amount stays hidden.
+     * Claim a link payment (SD 4.5; WP10e point 63, a bearer link): the holder proves the claim branch (PK = the link's
+     * one-time key, before t_exp) into a Styx note of its own, signs the statement digest with the key the link
+     * carries, and hands it to our relayer. No key of the holder appears anywhere: on chain the redemption names the
+     * link's one-time key only. Whoever holds the link can do this, once. The payer, who made the link, sees when it is
+     * redeemed (inherent, WP10d r65); the amount stays hidden on chain.
      */
-    async claim(linkText: string, signer: ClaimSigner, o: { waitLandingMs?: number; confirmSelfLink?: boolean } = {}): Promise<SendResult> {
+    async claim(linkText: string, o: { waitLandingMs?: number } = {}): Promise<SendResult> {
       const v = need(vault, 'claim');
       const p = need(params, 'params');
-      const link = decodeClaimLink(linkText);
-      if (new PublicKey(signer.publicKey).toBase58() !== new PublicKey(link.pkB).toBase58()) throw new PlanError('claim-key', 'this link is bound to another key');
-      // WP10d point 54: the claim key is public in the redemption; one of the user's deposit wallets or their funders links them
-      if (selfLinkOf(new PublicKey(link.pkB).toBase58(), linkRecord()) && !o.confirmSelfLink) throw new PlanError('self-link', 'this link is bound to one of your deposit wallets or a wallet that funded one: confirm the warning first');
+      let link: ClaimLink;
+      try { link = decodeClaimLink(linkText); } catch (e) { throw new PlanError('claim-link', (e as Error).message); }
+      const key = link.key!;
       const cmHex = toHex(link.cm);
       const ev = replica.events.find((e) => e.kind === 'vjs' && (toHex(e.log.cm1) === cmHex || toHex(e.log.cm2) === cmHex));
       if (!ev || ev.kind !== 'vjs') throw new PlanError('claim-unlanded', 'the claim note has not landed yet: sync first');
       const idx = toHex(ev.log.cm1) === cmHex ? ev.log.idx1 : ev.log.idx2;
       const note = claimNoteFromLink(link, { idx, g: BigInt(ev.log.outTree), era: p.era, landedAt: ev.meta.unixTs });
+      // the leaf the link's fields and key open (tag 2 = okind 1); a changed key or field gives another leaf
+      if (toHex(h.leaf(link.v, 0n, 2n, link.rho, h.noteX(h.claimOwner(pkLimbs(link.pkB), link.oRef, link.tExp), link.psi, link.r), link.r)) !== cmHex) throw new PlanError('claim-link', 'this link does not open the note it names: it was changed');
       if (v.backupState().blockNewNotes) throw new PlanError('backup', 'back up the wallet before adding new notes');
       const submitter = await deps.relayer.submitter();
       const ri = routeInfo();
@@ -798,8 +820,9 @@ export function createStyxWallet(deps: StyxWalletDeps) {
       const vp = planVjs([note], { kind: 'merge' }, p, id);
       const run = await startAttempt(ctx, vp, submitter, id);
       const proof = await run.proof;
-      const sig = await signer.signMessage(deps.w.vjs_digest(proof, run.pub, deps.pool.deployment, submitter, PROFILE_V48));
-      emit({ kind: 'signatureGiven', what: 'claim', address: signer.publicKey });
+      // the link's one-time key signs; a tampered link (a key that does not own this note) is refused here, before
+      // any hand-over: the pool would refuse it too (claim_sig against the statement's PK)
+      const sig = ed25519.sign(deps.w.vjs_digest(proof, run.pub, deps.pool.deployment, submitter, PROFILE_V48), key);
       await writeHandoff(ctx, vp, run.at);
       const nf1 = toHex(run.at.statement.nf1);
       const landed = new Promise<bigint>((ok) => landings.set(nf1, ok));
@@ -816,8 +839,8 @@ export function createStyxWallet(deps: StyxWalletDeps) {
     },
     /**
      * The link payments this wallet made (the vault's 'claim-refund' openings, backed up at the handoff): the amount,
-     * the expiry slot, the Solana key the link is bound to, whether its note was spent (claimed by the payee, or taken
-     * back) and whether this wallet took it back.
+     * the expiry slot, the link itself to share again (WP10e: a bearer link, when this device made it), whether its
+     * note was spent (claimed by a holder of the link, or taken back) and whether this wallet took it back.
      */
     claimRefunds(): ClaimRefund[] {
       const v = need(vault, 'claim refunds');
@@ -828,7 +851,8 @@ export function createStyxWallet(deps: StyxWalletDeps) {
         const nf = at ? toHex(h.nullifierOfLeaf(fromHex(e.data.cm), fromHex(e.data.rho), fromHex(e.data.psi), BigInt(at.idx), at.g, BigInt(e.data.era))) : null;
         const refunded = e.data.refunded === '1';
         return {
-          id: e.id, lamports: BigInt(e.data.v), tExp: BigInt(e.data.tExp), wallet: new PublicKey(fromHex(e.data.pkB)).toBase58(),
+          id: e.id, lamports: BigInt(e.data.v), tExp: BigInt(e.data.tExp),
+          link: e.data.linkKey ? encodeClaimLink({ v: BigInt(e.data.v), psi: fromHex(e.data.psi), r: fromHex(e.data.r), oRef: fromHex(e.data.oRef), tExp: BigInt(e.data.tExp), key: fromHex(e.data.linkKey), cm: fromHex(e.data.cm), rho: fromHex(e.data.rho) }) : null,
           landed: !!at, claimed: !refunded && nf !== null && spent.has(nf), refunded,
         };
       });
@@ -884,7 +908,7 @@ export function createStyxWallet(deps: StyxWalletDeps) {
   }
 
   function claimLinkOf(pc: Extract<Payee, { kind: 'claim' }>, at: Attempt): ClaimLink {
-    return { v: pc.amount, psi: pc.psi, r: pc.r, oRef: h.owner(nk!, 0n, pc.betaRef), tExp: pc.tExp, pkB: pc.pkB, cm: at.statement.cm1, rho: at.statement.nf1 };
+    return { v: pc.amount, psi: pc.psi, r: pc.r, oRef: h.owner(nk!, 0n, pc.betaRef), tExp: pc.tExp, pkB: pc.pkB, key: pc.linkKey, cm: at.statement.cm1, rho: at.statement.nf1 };
   }
 
   function payeeOf(to: PaymentPlan['to'], amount: bigint): Payee {
@@ -897,7 +921,9 @@ export function createStyxWallet(deps: StyxWalletDeps) {
       const tExp = cp.slot + BigInt(p.windowSlots) + BigInt(to.expiresInSlots ?? CLAIM_DEFAULT_SLOTS);
       const s1 = freshNoteSecrets(rng);
       const s2 = freshNoteSecrets(rng);
-      return { kind: 'claim', pkB: new PublicKey(to.pkB).toBytes(), tExp, betaRef: s1.beta, psi: s2.psi, r: s2.r, amount };
+      // WP10e point 63: a bearer link: a one-time key from the CSPRNG owns the note and travels inside the link
+      const lk = newLinkKey((n) => randomBytes(rng, n));
+      return { kind: 'claim', pkB: lk.pkB, linkKey: lk.key, tExp, betaRef: s1.beta, psi: s2.psi, r: s2.r, amount };
     }
     if (to.kind === 'static') return { kind: 'static', address: decodeStatic(to.text), amount };
     const request = decodeRequest(to.text);

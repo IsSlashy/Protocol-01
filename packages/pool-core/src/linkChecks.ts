@@ -4,7 +4,7 @@
  * here leaves the device.
  */
 import type { PoolDeposit } from './guard';
-import { mintedValue, type PoolParams } from './constants';
+import { GUARD_THRESHOLD, mintedValue, V_EXIT, type PoolParams } from './constants';
 
 /* ---------------- self-link (point 54) ---------------- */
 
@@ -38,7 +38,6 @@ export interface RequestTimeInput {
   ownDeposits: readonly PoolDeposit[];
   ownAddresses: readonly string[];
   poolDeposits: readonly PoolDeposit[];
-  threshold: number;
 }
 
 export interface RequestTimeWarning {
@@ -64,20 +63,23 @@ export function requestTimeCheck(i: RequestTimeInput): RequestTimeWarning | null
   const sums = new Map<string, bigint>();
   for (const d of i.poolDeposits) if (d.time >= from && d.time <= i.now && !own.has(d.address)) sums.set(d.address, (sums.get(d.address) ?? 0n) + mintedValue(d.door, i.params.depositFeeBps));
   const othersSince = [...sums.values()].filter((s) => s >= need).length;
-  if (othersSince + 1 >= i.threshold) return null;
-  return { ownDepositsAfter: after.length, othersSince, threshold: i.threshold };
+  // WP10e point 64: the guard's threshold, a constant of the core
+  if (othersSince + 1 >= GUARD_THRESHOLD) return null;
+  return { ownDepositsAfter: after.length, othersSince, threshold: GUARD_THRESHOLD };
 }
 
 /* ---------------- exit dilution (point 58) ---------------- */
 
 /**
  * The span over which the first standard part of a diluted exit leaves, at a uniform random moment (drawn from the
- * CSPRNG). Measured with the forensic case of test/wp10d.linkChecks.test.ts (2026-10-07, logs/v2f-wp10d): the time
- * attacker who knows the payment time picks the exit wallet at rank 1 in 199 of 300 trials at 1 h (chance 59, 60
- * other users), 141 at 2 h, 113 at 3 h, 95 at 4 h and 56 at 6 h (chance 44): 6 h is the first span measured near
- * chance. The user may still force an exact exit at once, after the warning.
+ * CSPRNG). A constant of the core, the same for everyone (founder point 64: no privacy setting). Founder point 65
+ * (2026-10-07): 2 h, chosen against the measured trade-off. Measured with the forensic case of
+ * test/wp10d.linkChecks.test.ts (2026-10-07, logs/v2f-wp10d): the time attacker who knows the payment time picks the
+ * exit wallet at rank 1 in 199 of 300 trials at 1 h (chance 59, 60 other users), 141 at 2 h, 113 at 3 h, 95 at 4 h
+ * and 56 at 6 h (chance 44). At 2 h it beats chance; WP10e re-measures it (logs/v2f-wp10e). The user may still
+ * force an exact exit at once, after the warning.
  */
-export const EXIT_SPREAD_SECONDS = 6 * 3_600;
+export const EXIT_SPREAD_SECONDS = 2 * 3_600;
 
 /** the standard exit sizes: 1-2-5 times a power of ten, from 0.01 SOL to 5 SOL */
 export const STANDARD_EXIT_SIZES: readonly bigint[] = [
@@ -173,11 +175,105 @@ export function dilutedExit(amount: bigint, received: readonly bigint[], F: bigi
   }
 }
 
+/* ---------------- the shifted exit (WP10e item 4, founder point 66) ---------------- */
+
+/** exits are exact on the 0.0001 SOL grid (D-V7) */
+export const EXIT_GRID = 100_000n;
+/** the largest single exit part: the note cap (D-V6, 10 SOL) */
+export const EXIT_PART_CAP = 10_000_000_000n;
+/**
+ * The shift range, in basis points of the asked amount: a constant of the core, the same for everyone (point 64).
+ * Chosen by measurement (test/wp10e.exitShift.test.ts, logs/v2f-wp10e-repair/r08-measure.log, 2026-10-07; 300
+ * trials, 2 h window, half of the users holding another received payment): no range measured (10 to 300 percent)
+ * brings the payer to chance at 60 other users. At 100 percent: a1 rank 1 in 17 of 300 (chance 12), a2 in 22 (12);
+ * the strongest attacker, a3 (amount range plus time window, uniform pick), expects 38.1 hits for a blind chance of
+ * 8.2 at 60 users and 12.0 for 2.5 at 200 users. 150 to 300 percent only gain a little (a3 36.2 to 32.1 at 60 users)
+ * for a much wider withdrawal. Control (WP10d standard parts): a1 86, a2 141, a3 149.8. A founder trade-off.
+ */
+export const EXIT_SHIFT_BPS = 10_000;
+
+export interface ShiftedExit extends DilutedExit {
+  /** what reaches the exit wallet in all (the sum of the parts) */
+  total: bigint;
+  /** what the exit takes from the rest of the private balance (upward shift), 0 when it shifts down */
+  topUp: bigint;
+}
+
+function partsOf(total: bigint): number {
+  return Number((total + EXIT_PART_CAP - 1n) / EXIT_PART_CAP) || 1;
+}
+
+/**
+ * near-equal parts on the grid, each at most the note cap, largest first, adding up to `total` exactly: the remainder
+ * (under n grid steps) goes one grid step to each of the first parts, never all on the first one (which could pass the
+ * cap: 29.9999 SOL in 3 parts once put 10.0001 SOL in the first)
+ */
+function splitParts(total: bigint): bigint[] {
+  const n = BigInt(partsOf(total));
+  const base = ((total / n) / EXIT_GRID) * EXIT_GRID;
+  const parts = Array.from({ length: Number(n) }, () => base);
+  let rem = total - base * n;
+  for (let k = 0; rem > 0n; k = (k + 1) % parts.length) { const step = rem < EXIT_GRID ? rem : EXIT_GRID; parts[k] += step; rem -= step; }
+  return parts;
+}
+
+/**
+ * The default exit (founder point 66): withdraw about `amount`, never a total that matches one received payment within
+ * the fees. The total is drawn UNIFORMLY on the 0.0001 SOL grid in [amount - R, amount + min(R, headroom)] with
+ * R = amount * bps / 10,000; the headroom is what the rest of the private balance (`spendable`, ready notes) can add
+ * after the parts' fees, so an upward shift mixes in the payee's other received payments, and a downward shift keeps
+ * the difference private for a later exit. Totals inside [r - parts*F - tolerance, r + tolerance] of any received
+ * payment r are redrawn. Empty pieces when no total fits (the user keeps it private, or exits exactly after the
+ * warning). `bps` is fixed by the core (EXIT_SHIFT_BPS); the parameterised form exists for the measurement only.
+ */
+export interface PriorExits { total: bigint; parts: number }
+
+export function shiftedExitWith(bps: number, amount: bigint, received: readonly bigint[], spendable: bigint, F: bigint, rand: () => number = Math.random, prior: PriorExits = { total: 0n, parts: 0 }, minExit: bigint = V_EXIT): ShiftedExit {
+  const none: ShiftedExit = { pieces: [], kept: amount, total: 0n, topUp: 0n };
+  if (amount <= 0n) return none;
+  const span = (amount * BigInt(bps)) / 10_000n;
+  // never below the smallest exit the router accepts (V_exit): a smaller part would be refused at send time
+  const lo = amount - span < minExit ? minExit : amount - span;
+  // the largest total the balance pays with its parts' fees
+  let tMax = spendable - BigInt(partsOf(spendable)) * F;
+  if (tMax > 0n && partsOf(tMax) < partsOf(spendable)) tMax = spendable - BigInt(partsOf(tMax)) * F;
+  const hi = amount + span < tMax ? amount + span : tMax;
+  const loG = ((lo + EXIT_GRID - 1n) / EXIT_GRID) * EXIT_GRID;
+  const hiG = (hi / EXIT_GRID) * EXIT_GRID;
+  if (hiG < loG) return none;
+  const steps = Number((hiG - loG) / EXIT_GRID) + 1;
+  for (let k = 0; k < 256; k++) {
+    const t = loG + BigInt(Math.min(steps - 1, Math.floor(rand() * steps))) * EXIT_GRID;
+    // the payer sums what reaches one wallet: the running total there (earlier exits included) must not match either
+    const run = prior.total + t;
+    if (matchesReceived(run, prior.parts + partsOf(t), received, F) !== null) continue;
+    if (received.some((r) => run > r && run <= r + RECEIVED_MATCH_TOLERANCE)) continue;
+    if (partsOf(t) > 1 && splitParts(t).some((x) => matchesReceived(x, 1, received, F) !== null)) continue;
+    // and each running total there part after part (earlier exits included): the payer sees every part land
+    if (partsOf(t) > 1 && splitParts(t).slice(0, -1).some((_, k, ps) => {
+      const acc = prior.total + ps.slice(0, k + 1).reduce((a, x) => a + x, 0n);
+      return matchesReceived(acc, prior.parts + k + 1, received, F) !== null || received.some((r) => acc > r && acc <= r + RECEIVED_MATCH_TOLERANCE);
+    })) continue;
+    if (t + BigInt(partsOf(t)) * F > spendable) continue;
+    return { pieces: splitParts(t), kept: t < amount ? amount - t : 0n, total: t, topUp: t > amount ? t - amount : 0n };
+  }
+  return none;
+}
+
+/** the default exit with the core's range (EXIT_SHIFT_BPS) */
+export function shiftedExit(amount: bigint, received: readonly bigint[], spendable: bigint, F: bigint, rand: () => number = Math.random, prior?: PriorExits, minExit?: bigint): ShiftedExit {
+  return shiftedExitWith(EXIT_SHIFT_BPS, amount, received, spendable, F, rand, prior, minExit);
+}
+
 export type ExactExitReason = 'not-standard' | 'equals-received';
 
-/** Why an exit of exactly `amount` is matchable (the user may still force it after a clear warning), or null. */
-export function exactExitRisk(amount: bigint, received: readonly bigint[], F: bigint): ExactExitReason | null {
+/**
+ * Why an exit of exactly `amount` is matchable (the user may still force it after a clear warning), or null. `prior`:
+ * what this wallet already sent to the same exit wallet (WP10e: the payer sums by destination).
+ */
+export function exactExitRisk(amount: bigint, received: readonly bigint[], F: bigint, prior: PriorExits = { total: 0n, parts: 0 }): ExactExitReason | null {
   if (matchesReceived(amount, 1, received, F) !== null) return 'equals-received';
+  if (prior.parts > 0 && matchesReceived(prior.total + amount, prior.parts + 1, received, F) !== null) return 'equals-received';
   if (!isStandardExit(amount)) return 'not-standard';
   return null;
 }

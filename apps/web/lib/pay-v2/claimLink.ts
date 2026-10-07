@@ -1,25 +1,23 @@
-import { PublicKey } from "@solana/web3.js";
-
 /**
  * What a payee can read from a link payment before claiming it, decoded here the way lib/pay-v2/amount.ts reads a
  * request: the screens import no @protocol-01/pool-core file. The layout is the core's encodeClaimLink
  * (packages/pool-core/src/claim.ts on v2-wp9core): 'styx-claim:' then base64url of
- * version 1 | v u64le | psi 64 | r 64 | oRef 32 | tExp u64le | pkB 32 | cm 32 | rho 32 (273 bytes).
+ * format 2 | v u64le | psi 64 | r 64 | oRef 32 | tExp u64le | key 32 | cm 32 | rho 32 (273 bytes).
+ * WP10e point 63: a bearer link. `key` is the one-time key the payer's wallet drew; whoever holds the link can claim
+ * it. Format 1 (bound to a payee's wallet) is no longer made and is not read.
  */
 
 const PREFIX = "styx-claim:";
 const LINK_BYTES = 1 + 8 + 64 + 64 + 32 + 8 + 32 + 32 + 32;
 const AT_V = 1;
 const AT_TEXP = 1 + 8 + 64 + 64 + 32;
-const AT_PKB = AT_TEXP + 8;
+const FORMAT = 2;
 
 export interface ClaimLinkInfo {
   text: string;
   amount: bigint;
   /** the last slot it can be claimed in */
   tExp: bigint;
-  /** the Solana wallet the link is bound to (base58) */
-  wallet: string;
 }
 
 export function readClaimLink(raw: string): ClaimLinkInfo | null {
@@ -33,13 +31,12 @@ export function readClaimLink(raw: string): ClaimLinkInfo | null {
   } catch {
     return null;
   }
-  if (b.length !== LINK_BYTES || b[0] !== 1) return null;
+  if (b.length !== LINK_BYTES || b[0] !== FORMAT) return null;
   const dv = new DataView(b.buffer, b.byteOffset, b.byteLength);
   return {
     text,
     amount: dv.getBigUint64(AT_V, true),
     tExp: dv.getBigUint64(AT_TEXP, true),
-    wallet: new PublicKey(b.slice(AT_PKB, AT_PKB + 32)).toBase58(),
   };
 }
 

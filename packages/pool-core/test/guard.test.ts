@@ -234,6 +234,14 @@ describe('guard: own addresses, the window, the near-exact sum, the fee, wide su
     expect(hi.reasons.find((r) => r.code === 'crowd')).toMatchObject({ crowd: 20, blocking: false });
     expect(hi.verdict).toBe('send');
   });
+  it('WP10e point 64: the threshold and the window are constants of the core: a caller-supplied threshold or window changes nothing', () => {
+    const T = 2_000_000;
+    const inp = baseInput({ landingTime: T, pool: { deposits: crowdOf(18, T - 24 * 3600, 60, 500_000_000n), exits: [] } });
+    const loose = guardSend({ ...inp, threshold: 1, windowSeconds: 10 * 365 * 86_400 } as GuardInput);
+    expect(loose.threshold).toBe(20);
+    expect(loose.verdict).toBe('hold');
+    expect(loose).toEqual(guardSend(inp));
+  });
   it('timing counts from the LATEST own deposit: 25 eligible funders between two own deposits, none after, block (mutant v07)', () => {
     const T = 2_000_000;
     const t1 = T - 20_000; const t2 = T - 5_000;

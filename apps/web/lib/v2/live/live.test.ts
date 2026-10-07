@@ -274,20 +274,18 @@ describe('the classic /app on the real client core (lib/v2/live)', () => {
     await v.deposit(SOL, W.signer());
     W.mature();
     await A.live.sync();
-    const bob = Keypair.generate();
-    const plan = v.planPayment({ to: { kind: 'claim', pkB: bob.publicKey.toBase58() }, amountLamports: 250_000_000n, source: 'auto' });
+    const plan = v.planPayment({ to: { kind: 'claim' }, amountLamports: 250_000_000n, source: 'auto' });
     expect(plan.route.route).toBe('v2');
     const res = await v.send(await v.prepare(plan), { mode: 'immediate' });
     expect(res.claimLink).toMatch(/^styx-claim:/);
     W.sim.endEpoch(); W.sim.endEpoch();
     await A.live.sync(); await B.live.sync();
-    const signerOf = (k: Keypair) => ({ publicKey: k.publicKey.toBase58(), signMessage: async (m: Uint8Array) => nacl.sign.detached(m, k.secretKey) });
-    await expect(B.live.view().claim!(res.claimLink!, signerOf(Keypair.generate()))).rejects.toThrow(/another key/);
-    await B.live.view().claim!(res.claimLink!, signerOf(bob));
+    // WP10e point 63: a bearer link; the holder's view claims it with the link alone
+    await B.live.view().claim!(res.claimLink!);
     W.sim.endEpoch();
     await A.live.sync(); await B.live.sync();
     expect(B.core.notes().some((n) => n.v === 250_000_000n - 650_000n)).toBe(true);
-    expect(v.claimRefunds!()).toEqual([expect.objectContaining({ lamports: 250_000_000n, wallet: bob.publicKey.toBase58(), claimed: true })]);
+    expect(v.claimRefunds!()).toEqual([expect.objectContaining({ lamports: 250_000_000n, link: res.claimLink, claimed: true })]);
   }, 600_000);
 
   it('WP10d point 55: every guard decision goes to the local flow record (plan, send, re-check) with its numbers, and no request carries it', async () => {

@@ -9,7 +9,7 @@ import { PublicKey } from '@solana/web3.js';
 import { createProverClient, inlineBackend, type ProverClient } from '../src/prover/client.js';
 import { createStyxWallet, type StyxEvent } from '../src/wallet.js';
 import { createRelayer } from '../src/relayer/index.js';
-import { decodeSubmission, type Submission } from '../src/relayer/submission.js';
+import { decodeSubmission, encodeSubmission, type Submission } from '../src/relayer/submission.js';
 import { handleMigrate, handleMirror, handleRelay, handleStatus, handleSweep } from '../src/server/handlers.js';
 import { decodeSweep, type V1Prover } from '../src/migrate.js';
 import { claimSigOk } from '../src/relayer/claimSig.js';
@@ -54,12 +54,12 @@ function world() {
     return { ok: r.status === 200, status: r.status, arrayBuffer: async () => b.slice().buffer, json: async () => JSON.parse(new TextDecoder().decode(b)) };
   };
   let clock = sim.unixTs;
-  const mk = (o: { noRow?: boolean; prover?: ProverClient; v1Notes?: () => { id: string; lamports: bigint }[]; v1Prover?: V1Prover } = {}) => {
+  const mk = (o: { noRow?: boolean; prover?: ProverClient; v1Notes?: () => { id: string; lamports: bigint }[]; v1Prover?: V1Prover; wrapRelayer?: (r: ReturnType<typeof httpRelayer>) => ReturnType<typeof httpRelayer> } = {}) => {
     const events: StyxEvent[] = [];
     const medium = new MemoryMedium('usb');
     const wal = createStyxWallet({
       w, storage: new MemoryStore(), media: [medium], mirror: httpMirror('https://styx.test', fetchFn),
-      relayer: httpRelayer('https://styx.test', fetchFn), prover: o.prover ?? createProverClient(inlineBackend(w)), chain: o.noRow ? { ...sim.chain(), checkpointRow: undefined } : sim.chain(),
+      relayer: (o.wrapRelayer ?? ((r) => r))(httpRelayer('https://styx.test', fetchFn)), prover: o.prover ?? createProverClient(inlineBackend(w)), chain: o.noRow ? { ...sim.chain(), checkpointRow: undefined } : sim.chain(),
       pool: { config: sim.config, deployment: sim.deployment }, now: () => clock, v1Notes: o.v1Notes, v1Prover: o.v1Prover,
     });
     wal.on((e) => events.push(e));
@@ -534,17 +534,18 @@ describe('end to end: deposit, request, guard, prove before the click, send, rec
     }
   }, 900_000);
 
-  it('a claim payment: the payer pays an address-bound note for a Solana key and gets the link; the key holder claims it into its own note (real proofs, signature checked by the pool)', async () => {
+  it('a claim payment (WP10e: a bearer link): the payer pays a note owned by a one-time key the link carries; the holder claims it into its own note (real proofs, signature checked by the pool)', async () => {
     const W = world();
-    const A = W.mk(); const B = W.mk();
+    // B's first hand-over carries a wrong signature (the right PK): the relayer refuses it, nothing lands
+    let corrupt = true;
+    const A = W.mk(); const B = W.mk({ wrapRelayer: (r) => ({ ...r, submit: async (body: Uint8Array) => { if (!corrupt) return r.submit(body); corrupt = false; return r.submit(encodeSubmission({ ...decodeSubmission(body), claimSig: new Uint8Array(64).fill(9) })); } }) });
     await A.wal.create(); await B.wal.create();
     const oneTime = new PublicKey(randomBytes(platformCsprng, 32));
     await A.wal.deposit(1_000_000_000n, { address: oneTime.toBase58(), sendDeposit: async (door, x) => W.sim.deposit(oneTime.toBytes(), door, x) });
     W.sim.endEpoch(); crowd(W.sim); W.sim.endEpoch(); W.sim.endEpoch();
     W.setClock(W.sim.unixTs + 400);
     await A.wal.sync();
-    const bob = Keypair.generate();
-    const plan = A.wal.planPayment({ to: { kind: 'claim', pkB: bob.publicKey.toBase58() }, amountLamports: 250_000_000n });
+    const plan = A.wal.planPayment({ to: { kind: 'claim' }, amountLamports: 250_000_000n });
     expect(plan.guard.verdict).toBe('send');
     const res = await A.wal.send(await A.wal.prepare(plan), { waitLandingMs: 30_000 });
     expect(res.claimLink).toMatch(/^styx-claim:/);
@@ -552,13 +553,9 @@ describe('end to end: deposit, request, guard, prove before the click, send, rec
     expect(A.wal.vault().all().some((e) => e.type === 'claim-refund' && e.value === '250000000')).toBe(true);
     W.sim.endEpoch(); W.sim.endEpoch();
     await B.wal.sync();
-    const keyOf = (k: Keypair) => createPrivateKey({ key: Buffer.concat([Buffer.from('302e020100300506032b657004220420', 'hex'), Buffer.from(k.secretKey.subarray(0, 32))]), format: 'der', type: 'pkcs8' });
-    const signerOf = (k: Keypair) => ({ publicKey: k.publicKey.toBase58(), signMessage: async (m: Uint8Array) => new Uint8Array(edSign(null, m, keyOf(k))) });
-    // another key cannot use the link
-    await expect(B.wal.claim(res.claimLink!, signerOf(Keypair.generate()))).rejects.toThrow(/another key/);
     // a wrong signature with the right public key never lands (the relayer refuses it before any upload)
-    const liar = { publicKey: bob.publicKey.toBase58(), signMessage: async () => new Uint8Array(64).fill(9) };
-    await expect(B.wal.claim(res.claimLink!, liar, { waitLandingMs: 500 })).rejects.toThrow(/did not land/);
+    await expect(B.wal.claim(res.claimLink!, { waitLandingMs: 500 })).rejects.toThrow(/did not land/);
+    expect(corrupt).toBe(false);
     const landedBefore = W.sim.landed.length;
     // WP10d point 60 (a), a measured residual: from its own link and the public landing data alone (idx, tree g, era)
     // the payer computes the claim note's nullifier S_264(L || 0^12 || rho || psi || idx || g || era), so it sees the
@@ -566,10 +563,11 @@ describe('end to end: deposit, request, guard, prove before the click, send, rec
     const lk = decodeClaimLink(res.claimLink!);
     const payerGuesses = Array.from({ length: W.sim.tree.size }, (_, i) => toHex(h.nullifierOfLeaf(lk.cm, lk.rho, lk.psi, BigInt(i), 0n, 0n)));
     expect(payerGuesses.some((g) => W.sim.nullifiers.has(g))).toBe(false);
-    const got = await B.wal.claim(res.claimLink!, signerOf(bob), { waitLandingMs: 30_000 });
+    const got = await B.wal.claim(res.claimLink!, { waitLandingMs: 30_000 });
     expect(W.sim.landed.length).toBe(landedBefore + 1);
     expect(payerGuesses.filter((g) => W.sim.nullifiers.has(g))).toEqual([W.sim.landed[W.sim.landed.length - 1].nf1]);
-    expect(B.events.some((e) => e.kind === 'signatureGiven' && e.what === 'claim')).toBe(true);
+    // no wallet signature of the holder: the link's one-time key signs inside the wallet
+    expect(B.events.some((e) => e.kind === 'signatureGiven')).toBe(false);
     W.sim.endEpoch();
     await B.wal.sync();
     // the claimed value, less the fee, is now a Styx note of B's own
@@ -584,18 +582,15 @@ describe('end to end: deposit, request, guard, prove before the click, send, rec
     W.sim.endEpoch(); crowd(W.sim); W.sim.endEpoch(); W.sim.endEpoch();
     W.setClock(W.sim.unixTs + 400);
     await A.wal.sync();
-    const keyOf = (k: Keypair) => createPrivateKey({ key: Buffer.concat([Buffer.from('302e020100300506032b657004220420', 'hex'), Buffer.from(k.secretKey.subarray(0, 32))]), format: 'der', type: 'pkcs8' });
-    const signerOf = (k: Keypair) => ({ publicKey: k.publicKey.toBase58(), signMessage: async (m: Uint8Array) => new Uint8Array(edSign(null, m, keyOf(k))) });
-    const bob = Keypair.generate(); const carol = Keypair.generate();
-    // link 1 (default expiry) for bob, who claims it
-    const p1 = A.wal.planPayment({ to: { kind: 'claim', pkB: bob.publicKey.toBase58() }, amountLamports: 200_000_000n });
+    // link 1 (default expiry), claimed by B
+    const p1 = A.wal.planPayment({ to: { kind: 'claim' }, amountLamports: 200_000_000n });
     const r1 = await A.wal.send(await A.wal.prepare(p1), { waitLandingMs: 30_000 });
     W.sim.endEpoch(); crowd(W.sim, 5); W.sim.endEpoch();
     W.setClock(W.sim.unixTs + 400);
     await A.wal.sync(); await B.wal.sync();
-    await B.wal.claim(r1.claimLink!, signerOf(bob), { waitLandingMs: 30_000 });
-    // link 2 (expires one slot past its maturity) for carol, who never claims it
-    const p2 = A.wal.planPayment({ to: { kind: 'claim', pkB: carol.publicKey.toBase58(), expiresInSlots: 1 }, amountLamports: 150_000_000n });
+    await B.wal.claim(r1.claimLink!, { waitLandingMs: 30_000 });
+    // link 2 (expires one slot past its maturity), which nobody claims
+    const p2 = A.wal.planPayment({ to: { kind: 'claim', expiresInSlots: 1 }, amountLamports: 150_000_000n });
     expect(p2.guard.verdict).toBe('send');
     const r2 = await A.wal.send(await A.wal.prepare(p2), { waitLandingMs: 30_000 });
     W.sim.endEpoch();
@@ -604,8 +599,9 @@ describe('end to end: deposit, request, guard, prove before the click, send, rec
     expect(list.length).toBe(2);
     const l1 = list.find((x) => x.lamports === 200_000_000n)!;
     const l2 = list.find((x) => x.lamports === 150_000_000n)!;
-    expect(l1).toMatchObject({ wallet: bob.publicKey.toBase58(), landed: true, claimed: true, refunded: false });
-    expect(l2).toMatchObject({ wallet: carol.publicKey.toBase58(), claimed: false, refunded: false });
+    // each entry gives the payer its own bearer link back (to share again), never a wallet of the payee
+    expect(l1).toMatchObject({ link: r1.claimLink, landed: true, claimed: true, refunded: false });
+    expect(l2).toMatchObject({ link: r2.claimLink, claimed: false, refunded: false });
     // before the expiry the wallet refuses the take-back, nothing reaches the relayer
     expect(l2.landed).toBe(true);
     const before = W.requests.length;
@@ -626,10 +622,10 @@ describe('end to end: deposit, request, guard, prove before the click, send, rec
     expect(after - readyBefore).toBe(150_000_000n - 650_000n);
     expect(A.wal.claimRefunds().find((x) => x.id === l2.id)).toMatchObject({ refunded: true, claimed: false });
     await expect(A.wal.refundClaim(l2.id)).rejects.toThrow(/already taken back/);
-    // carol can no longer claim it after the expiry and the take-back: nothing lands
+    // a holder can no longer claim it after the expiry and the take-back: nothing lands
     const C = W.mk(); await C.wal.create(); await C.wal.sync();
     const landedNow = W.sim.landed.length;
-    await expect(C.wal.claim(r2.claimLink!, signerOf(carol), { waitLandingMs: 500 })).rejects.toThrow();
+    await expect(C.wal.claim(r2.claimLink!, { waitLandingMs: 500 })).rejects.toThrow();
     expect(W.sim.landed.length).toBe(landedNow);
   }, 900_000);
   it('send re-runs the guard before the handoff: a deposit made between plan and send is checked, and holds (gate r1 item 6)', async () => {

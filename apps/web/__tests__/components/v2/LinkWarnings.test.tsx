@@ -81,15 +81,17 @@ describe('point 54: an exit back to one of the user deposit wallets or its funde
 });
 
 describe('point 58: an exact exit that its amount gives away', () => {
-  it('offers the standard parts first; choosing them withdraws through exitDiluted, never the exact exit', async () => {
-    const w = fakeWallet({ exactExit: 'equals-received', dilution: { pieces: [50_000_000n, 20_000_000n], kept: 3_000_000n } });
+  it('offers the shifted amount first (WP10e item 4); choosing it withdraws through exitDiluted, never the exact exit', async () => {
+    const w = fakeWallet({ exactExit: 'equals-received', dilution: { pieces: [51_300_000n], kept: 21_700_000n, total: 51_300_000n, topUp: 0n, noOtherBalance: true } });
     renderSend(w);
     fireEvent.change(toField(), { target: { value: ADDRESS } });
     fireEvent.change(amountField(), { target: { value: '0.073' } });
     const dlg = await screen.findByRole('alertdialog');
     expect(dlg.textContent).toContain(l.exactTitle);
     expect(dlg.textContent).toContain(l.exactReceived.replace('{amount}', '0.073'));
-    expect(dlg.textContent).toContain('0.05 + 0.02');
+    expect(dlg.textContent).toContain(l.exactShiftedDown.replace('{total}', '0.0513').replace('{spread}', '120 min').replace('{kept}', '0.0217'));
+    // the residual, said plainly: no other private balance to mix with
+    expect(dlg.textContent).toContain(l.exactAloneWarning);
     await new Promise((r) => setTimeout(r, 50));
     expect(w.prepare).not.toHaveBeenCalled();
     await act(async () => fireEvent.click(screen.getByRole('button', { name: l.exactParts })));
@@ -99,8 +101,19 @@ describe('point 58: an exact exit that its amount gives away', () => {
     expect(w.send).not.toHaveBeenCalled();
   });
 
+  it('an upward shift says the extra comes from the rest of the private balance', async () => {
+    const w = fakeWallet({ exactExit: 'equals-received', dilution: { pieces: [91_200_000n], kept: 0n, total: 91_200_000n, topUp: 18_200_000n, noOtherBalance: false } });
+    renderSend(w);
+    fireEvent.change(toField(), { target: { value: ADDRESS } });
+    fireEvent.change(amountField(), { target: { value: '0.073' } });
+    const dlg = await screen.findByRole('alertdialog');
+    expect(dlg.textContent).toContain(l.exactShiftedUp.replace('{total}', '0.0912').replace('{spread}', '120 min').replace('{topUp}', '0.0182'));
+    expect(dlg.textContent).not.toContain(l.exactAloneWarning);
+    expect(screen.getByRole('button', { name: l.exactParts })).toBeTruthy();
+  });
+
   it('the exact exit is built only after the clear warning is accepted', async () => {
-    const w = fakeWallet({ exactExit: 'not-standard', dilution: { pieces: [50_000_000n], kept: 23_000_000n } });
+    const w = fakeWallet({ exactExit: 'not-standard', dilution: { pieces: [50_000_000n], kept: 23_000_000n, total: 50_000_000n, topUp: 0n, noOtherBalance: false } });
     renderSend(w);
     fireEvent.change(toField(), { target: { value: ADDRESS } });
     fireEvent.change(amountField(), { target: { value: '0.073' } });

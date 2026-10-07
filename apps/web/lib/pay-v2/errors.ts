@@ -12,6 +12,7 @@ const CODES: Record<string, string> = {
   "migrate-first": "migrateFirst",
   hold: "hold",
   "claim-key": "claimKey",
+  "claim-link": "claimKey",
   "claim-unlanded": "claimUnlanded",
 };
 
