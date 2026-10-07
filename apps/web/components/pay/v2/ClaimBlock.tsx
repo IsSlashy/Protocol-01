@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Loader2 } from "lucide-react";
 import { useT } from "@/i18n";
 import { usePayV2 } from "@/lib/pay-v2/wire";
@@ -17,7 +17,18 @@ import { FreshBackupButton } from "./FreshBackup";
  * moves it into the private balance. No wallet signature is asked and no wallet of the holder appears on chain. The
  * screen says plainly that a link is like cash and that the sender can see when it is claimed. An expired link cannot
  * be claimed and says the payer can take it back.
+ *
+ * A link opened within about one epoch of its payment (WP10e section E, devnet 2026-10-07): the holder syncs completed
+ * epochs, so the claim note is not found yet and the core refuses 'claim-unlanded'. The card then says in plain words
+ * that the payment is still landing, syncs again and tries by itself every CLAIM_RETRY_MS, for at most
+ * CLAIM_RETRY_FOR_MS (docs essentials 5a). Each try stops in the core before any proof or hand-over until the note is
+ * found, so a retry sends nothing.
  */
+export const CLAIM_RETRY_MS = 20_000;
+export const CLAIM_RETRY_FOR_MS = 15 * 60_000;
+
+const isUnlanded = (e: unknown) => typeof e === "object" && e !== null && (e as { code?: unknown }).code === "claim-unlanded";
+
 export default function ClaimBlock(props: {
   slot: bigint | null;
   initialLink?: string | null;
@@ -32,6 +43,15 @@ export default function ClaimBlock(props: {
   const [done, setDone] = useState<bigint | null>(null);
   const [setupOpen, setSetupOpen] = useState(false);
   const [backupRefused, setBackupRefused] = useState(false);
+  const [landing, setLanding] = useState(false);
+  // the retries stop when the card goes away
+  const alive = useRef(true);
+  useEffect(() => {
+    alive.current = true;
+    return () => {
+      alive.current = false;
+    };
+  }, []);
 
   const link = text.trim() ? readClaimLink(text) : null;
   const expired = !!link && props.slot !== null && props.slot > link.tExp;
@@ -44,14 +64,35 @@ export default function ClaimBlock(props: {
     setBusy(true);
     setError(null);
     setBackupRefused(false);
+    const started = Date.now();
     try {
-      await wallet.claim(link.text);
-      setDone(link.amount);
+      for (;;) {
+        try {
+          await wallet.claim(link.text);
+          if (alive.current) setDone(link.amount);
+          return;
+        } catch (e) {
+          if (!isUnlanded(e)) throw e;
+          if (!alive.current) return;
+          if (Date.now() - started >= CLAIM_RETRY_FOR_MS) {
+            setError(t("v2site.claim.landingStill").replace("{minutes}", String(Math.round(CLAIM_RETRY_FOR_MS / 60_000))));
+            return;
+          }
+          setLanding(true);
+          wallet.resync?.();
+          await new Promise((r) => setTimeout(r, CLAIM_RETRY_MS));
+          if (!alive.current) return;
+        }
+      }
     } catch (e) {
+      if (!alive.current) return;
       setError(t("v2.claim.failed").replace("{reason}", t(errorKey(e, "claimGeneric"))));
       setBackupRefused(isBackupRefusal(e));
     } finally {
-      setBusy(false);
+      if (alive.current) {
+        setBusy(false);
+        setLanding(false);
+      }
     }
   }
 
@@ -112,6 +153,11 @@ export default function ClaimBlock(props: {
         {busy && <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />}
         {busy ? t("v2.claim.claiming") : t("v2.claim.button")}
       </button>
+      {landing && (
+        <p role="status" className="text-xs text-p01-text-muted" data-testid="v2-claim-landing">
+          {t("v2site.claim.landing")}
+        </p>
+      )}
       {error && <p className="text-sm text-p01-red">{error}</p>}
       {error && backupRefused && <FreshBackupButton onDone={() => void claim()} />}
       {setupOpen && setup && <SetupDialog setup={setup} onClose={() => setSetupOpen(false)} />}
