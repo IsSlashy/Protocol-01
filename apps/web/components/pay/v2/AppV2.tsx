@@ -15,7 +15,8 @@ import SubscriptionsV2Pane, { useSubscriptionsV2 } from "./SubscriptionsV2Pane";
 import ClaimBlock from "./ClaimBlock";
 import UnclaimedLinks from "./UnclaimedLinks";
 import { claimLinkFromHash } from "@/lib/pay-v2/claimLink";
-import { formatWait } from "./parts";
+import { formatWait, setupState } from "./parts";
+import SetupDialog from "./SetupDialog";
 
 /**
  * /app with the v2 switch on (founder 2026-10-04 point 21, "trop d'info"): the private balance and three tabs, Send,
@@ -161,26 +162,39 @@ function useSlot(connection: Connection): bigint | null {
   return slot;
 }
 
-/** The private balance, one line, and what is still maturing on a second. */
+/**
+ * The private balance, one line, and what is still maturing on a second. Before the create or unlock dialog has run
+ * on this device the core has no balance to read: the card says so and opens that dialog (hotfix 2026-10-07); "Not
+ * connected in this build" stays for a build with no core wired.
+ */
 function PrivateBalance() {
   const t = useT();
-  const { wallet } = usePayV2();
+  const { wallet, setup } = usePayV2();
   const [tick, setTick] = useState(0);
+  const [setupOpen, setSetupOpen] = useState(false);
   useEffect(() => wallet?.on(() => setTick((n) => n + 1)), [wallet]);
+  const state = setupState(setup);
   const balance = useMemo(() => {
     try {
       return wallet?.balance() ?? null;
     } catch {
       return null;
     }
-  }, [wallet, tick]);
+  }, [wallet, tick, state]);
   const ready = balance ? balance.v2.ready + balance.v1.lamports : null;
   const maturing = balance ? balance.v2.maturing.reduce((s, n) => s + n.v, 0n) : 0n;
   const wait = balance && balance.v2.maturing.length ? Math.max(...balance.v2.maturing.map((n) => n.secondsLeft)) : 0;
   return (
     <div className="card mb-4 p-4" data-testid="v2-balance">
       <p className="text-xs uppercase tracking-wider text-p01-text-muted">{t("v2.app.balanceLabel")}</p>
-      {ready === null ? (
+      {ready === null && (state === "none" || state === "locked") ? (
+        <div className="mt-1 flex flex-wrap items-center gap-3" data-testid="v2-balance-setup">
+          <p className="text-sm text-p01-text-muted">{t(state === "locked" ? "v2.app.balanceLocked" : "v2.app.balanceNone")}</p>
+          <button type="button" className="btn-secondary px-3 py-1 text-xs" onClick={() => setSetupOpen(true)}>
+            {t(state === "locked" ? "v2.app.balanceUnlock" : "v2.app.balanceSetup")}
+          </button>
+        </div>
+      ) : ready === null ? (
         <p className="mt-1 text-sm text-p01-text-muted">{t("v2.app.balanceOff")}</p>
       ) : (
         <>
@@ -192,6 +206,7 @@ function PrivateBalance() {
           )}
         </>
       )}
+      {setupOpen && setup && <SetupDialog setup={setup} onClose={() => setSetupOpen(false)} />}
     </div>
   );
 }

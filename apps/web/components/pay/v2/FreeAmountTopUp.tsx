@@ -9,7 +9,8 @@ import { usePayV2 } from "@/lib/pay-v2/wire";
 import { checkFreeAmount, formatSol, splitIntoDoors } from "@/lib/pay-v2/amount";
 import { depositFee } from "@protocol-01/pool-core";
 import SuccessBurst from "../SuccessBurst";
-import { AmountField, PRIMARY, WARN } from "./parts";
+import { AmountField, PRIMARY, WARN, setupState } from "./parts";
+import SetupDialog from "./SetupDialog";
 
 /** The smallest door (0.005 SOL): a top-up is a sum of doors, so it is a multiple of this. */
 const STEP = 5_000_000n;
@@ -18,16 +19,19 @@ const STEP = 5_000_000n;
  * The classic Shield screen's amount with the v2 switch on (founder 2026-10-04, point 7): a free amount up to 10 SOL
  * instead of the 1 SOL pill, deposited in the pool's doors (0.005 to 5 SOL, 1-2-5). The screen says before the click
  * that each deposit is public (amount, time, paying wallet). A new note is blocked while more than 1 SOL is unbacked
- * until the user overrides it explicitly (SD 9 backups, item 4), and warned above 0.1 SOL or 24 h unbacked.
+ * until the user overrides it explicitly (SD 9 backups, item 4), and warned above 0.1 SOL or 24 h unbacked. With no
+ * private balance open on this device yet, the button opens the create or unlock dialog first (point 8) and nothing
+ * is deposited before it (hotfix 2026-10-07).
  */
 export default function FreeAmountTopUp({ onBusyChange }: { onBusyChange?: (busy: boolean) => void }) {
   const t = useT();
-  const { wallet, depositSigner } = usePayV2();
+  const { wallet, depositSigner, setup } = usePayV2();
   const [amountText, setAmountText] = useState("");
   const [override, setOverride] = useState(false);
   const [progress, setProgress] = useState<{ n: number; count: number } | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [done, setDone] = useState(false);
+  const [setupOpen, setSetupOpen] = useState(false);
 
   const params = useMemo(() => safe(() => wallet?.poolParams() ?? null), [wallet]);
   // The core's events (a deposit confirmed, a note ready, a payment landed) refresh the balance shown.
@@ -56,6 +60,7 @@ export default function FreeAmountTopUp({ onBusyChange }: { onBusyChange?: (busy
 
   async function deposit() {
     if (!wallet || !depositSigner || !plan || blocked || busy) return;
+    if (setup && setupState(setup) !== "ready") return setSetupOpen(true);
     setError(null);
     onBusyChange?.(true);
     try {
@@ -143,6 +148,7 @@ export default function FreeAmountTopUp({ onBusyChange }: { onBusyChange?: (busy
         </p>
       )}
       {error && <p className="text-sm text-p01-red">{error}</p>}
+      {setupOpen && setup && <SetupDialog setup={setup} onClose={() => setSetupOpen(false)} />}
     </div>
   );
 }

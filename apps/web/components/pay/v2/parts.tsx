@@ -1,5 +1,7 @@
 "use client";
 
+import type { WalletSetupView } from "@/lib/pay-v2/core";
+
 /**
  * Small pieces the v2 screens share, in the classic style of components/pay (the SendForm field and label classes,
  * the yellow inline line of a refusal). An inline line is role="alert" so it is read out as it appears.
@@ -53,6 +55,19 @@ export function AmountField(props: {
       )}
     </div>
   );
+}
+
+/**
+ * The private balance on this device (point 8): 'none' or 'locked' until the create or unlock dialog has run, and the
+ * core refuses every action before it. null when the integration wires no setup, or its state cannot be read.
+ */
+export function setupState(setup: WalletSetupView | null | undefined): "none" | "locked" | "ready" | null {
+  if (!setup) return null;
+  try {
+    return setup.state();
+  } catch {
+    return null;
+  }
 }
 
 /** Seconds as a short wait: minutes, or hours past two hours. */
