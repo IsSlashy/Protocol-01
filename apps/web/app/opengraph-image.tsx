@@ -19,7 +19,7 @@ import { join } from "node:path";
  */
 export const size = { width: 1200, height: 630 };
 export const contentType = "image/png";
-export const alt = "Styx Protocol: private payments on Solana, running on devnet, not audited";
+export const alt = "Styx: pay anyone on Solana, privately. A river of light with one cyan note crossing it.";
 
 export default async function OpengraphImage() {
   // [VISUALS 2026-09-12] The river of light generated for the home page, as
@@ -50,96 +50,43 @@ export default async function OpengraphImage() {
           height={675}
           style={{ position: "absolute", left: 0, top: -22, width: 1200, height: 675, opacity: 0.6, objectFit: "cover" }}
         />
+        {/* The note crossing: one cyan light on the river, as on the home page */}
+        <div
+          style={{
+            position: "absolute",
+            left: 842,
+            top: 404,
+            width: 14,
+            height: 14,
+            borderRadius: 999,
+            background: "#00ffe5",
+            boxShadow: "0 0 18px 6px rgba(0,255,229,0.55), 0 0 60px 22px rgba(57,197,187,0.28)",
+          }}
+        />
         {/* Wordmark */}
         <div style={{ display: "flex", alignItems: "baseline", gap: 20 }}>
-          <div style={{ fontSize: 44, fontWeight: 500, letterSpacing: "-0.01em" }}>
-            Styx
-          </div>
-          <div
-            style={{
-              fontSize: 16,
-              letterSpacing: "0.28em",
-              color: "rgba(234,231,223,0.4)",
-            }}
-          >
-            PROTOCOL
-          </div>
+          <div style={{ fontSize: 46, fontWeight: 500, letterSpacing: "-0.01em" }}>Styx</div>
+          <div style={{ fontSize: 16, letterSpacing: "0.28em", color: "rgba(234,231,223,0.4)" }}>PROTOCOL</div>
         </div>
 
-        {/* Statement */}
+        {/* Statement: what Styx is, in its own voice; no status chips (founder 2026-10-07) */}
         <div style={{ display: "flex", flexDirection: "column" }}>
-          <div
-            style={{
-              display: "flex",
-              alignItems: "center",
-              gap: 18,
-              fontSize: 17,
-              letterSpacing: "0.2em",
-              color: "rgba(234,231,223,0.4)",
-            }}
-          >
+          <div style={{ display: "flex", alignItems: "center", gap: 18, fontSize: 17, letterSpacing: "0.2em", color: "rgba(234,231,223,0.45)" }}>
             <div style={{ width: 34, height: 1, background: "#39c5bb" }} />
             PRIVATE PAYMENTS ON SOLANA
           </div>
-          <div
-            style={{
-              marginTop: 26,
-              fontSize: 76,
-              lineHeight: 1.08,
-              letterSpacing: "-0.03em",
-              maxWidth: 900,
-            }}
-          >
-            Built to be checked, not believed.
+          <div style={{ marginTop: 26, fontSize: 84, lineHeight: 1.04, letterSpacing: "-0.03em", maxWidth: 820 }}>
+            Pay anyone. Privately.
+          </div>
+          <div style={{ marginTop: 22, fontSize: 28, lineHeight: 1.3, color: "rgba(234,231,223,0.6)", maxWidth: 760 }}>
+            Any amount. Your wallet stays out of the payment.
           </div>
         </div>
 
-        {/* The two facts a reader should have before clicking */}
-        <div style={{ display: "flex", flexDirection: "column", gap: 22 }}>
-          <div style={{ width: "100%", height: 1, background: "rgba(234,231,223,0.14)" }} />
-          <div style={{ display: "flex", gap: 14, fontSize: 18 }}>
-            <div
-              style={{
-                display: "flex",
-                alignItems: "center",
-                gap: 10,
-                padding: "8px 18px",
-                border: "1px solid rgba(234,231,223,0.14)",
-                borderRadius: 999,
-                letterSpacing: "0.14em",
-                color: "rgba(234,231,223,0.62)",
-              }}
-            >
-              <div style={{ width: 7, height: 7, borderRadius: 999, background: "#39c5bb" }} />
-              LIVE ON DEVNET
-            </div>
-            <div
-              style={{
-                display: "flex",
-                alignItems: "center",
-                padding: "8px 18px",
-                border: "1px solid rgba(234,231,223,0.14)",
-                borderRadius: 999,
-                letterSpacing: "0.14em",
-                color: "rgba(234,231,223,0.62)",
-              }}
-            >
-              NOT AUDITED
-            </div>
-            <div
-              style={{
-                display: "flex",
-                alignItems: "center",
-                padding: "8px 18px",
-                border: "1px solid rgba(234,231,223,0.14)",
-                borderRadius: 999,
-                letterSpacing: "0.14em",
-                color: "rgba(234,231,223,0.62)",
-              }}
-            >
-              HASH-BASED STARK
-            </div>
-          </div>
+        {/* Address, quiet */}
+        <div style={{ display: "flex", alignItems: "center", gap: 12, fontSize: 20, letterSpacing: "0.16em", color: "rgba(234,231,223,0.55)" }}>
+          <div style={{ width: 7, height: 7, borderRadius: 999, background: "#39c5bb" }} />
+          STYX.CASH
         </div>
       </div>
     ),
