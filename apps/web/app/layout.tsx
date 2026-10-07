@@ -58,7 +58,7 @@ const notoSansJP = Noto_Sans_JP({
 });
 
 export const metadata: Metadata = {
-  metadataBase: new URL("https://protocol-01.dev"),
+  metadataBase: new URL("https://styx.cash"),
   /**
    * This block is what a stranger meets before any page renders: the tab title,
    * the favicon, and the card every shared link unfurls. It described a
@@ -102,7 +102,7 @@ export const metadata: Metadata = {
    */
   title: "Styx Protocol",
   description:
-    "On Solana anyone can see who you pay. Styx pays a one-time stealth address instead and spends notes with hash-based STARK proofs. Its stealth keys derive from your Ed25519 wallet key, so they are only as quantum-safe as that key. On devnet, not audited, no mainnet.",
+    "Pay anyone on Solana, any amount, from a private balance. The payment on chain shows neither your wallet nor the amount. Live on Solana devnet.",
   keywords: [
     "privacy",
     "solana",
@@ -117,7 +117,7 @@ export const metadata: Metadata = {
   openGraph: {
     title: "Styx Protocol",
     description:
-      "Payments on Solana to one-time stealth addresses, spent with hash-based STARK proofs. The stealth keys derive from your Ed25519 wallet key. On devnet, not audited.",
+      "Pay anyone on Solana, any amount, from a private balance. The payment on chain shows neither your wallet nor the amount. Live on Solana devnet.",
     type: "website",
     locale: "en_US",
   },
@@ -125,7 +125,7 @@ export const metadata: Metadata = {
     card: "summary_large_image",
     title: "Styx Protocol",
     description:
-      "Payments on Solana to one-time stealth addresses, spent with hash-based STARK proofs. The stealth keys derive from your Ed25519 wallet key. On devnet, not audited.",
+      "Pay anyone on Solana, any amount, from a private balance. The payment on chain shows neither your wallet nor the amount. Live on Solana devnet.",
   },
 };
 
