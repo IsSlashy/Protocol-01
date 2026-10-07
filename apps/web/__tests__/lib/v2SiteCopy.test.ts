@@ -1,0 +1,87 @@
+import { describe, expect, it } from 'vitest';
+import en from '@/i18n/en';
+import fr from '@/i18n/fr';
+
+/**
+ * The site's words around v2 (docs essentials, 2026-10-07): honest status, the wallet as it behaves now (founder point
+ * 82: sends leave at once, a notice in quiet periods; own withdrawals keep their guard), the private route as it runs
+ * on styx.cash (point 74), the code private since 2026-10-02, and the org's wording rules.
+ */
+
+function strings(o: unknown): string[] {
+  if (typeof o === 'string') return [o];
+  if (o && typeof o === 'object') return Object.values(o).flatMap(strings);
+  return [];
+}
+
+describe('v2site: the status, the figures and the wording rules', () => {
+  const all = [...strings(en.v2site), ...strings(fr.v2site)];
+
+  it('no dash punctuation, no emoji, no banned property word', () => {
+    for (const s of all) {
+      expect(s).not.toMatch(/[–—]/);
+      expect(s).not.toMatch(/\p{Extended_Pictographic}/u);
+      expect(s).not.toMatch(/zero.knowledge|untraceab|unlinkab|trustless|impossible|128.bit|\bfirst\b|everlasting/i);
+      expect(s).not.toMatch(/open.source|source.available|github/i);
+    }
+  });
+
+  it('says devnet, the launch date and no external audit wherever it gives the status', () => {
+    for (const d of [en.v2site, fr.v2site]) {
+      for (const s of [d.status.body, d.footer.caveat, d.home.devnetShort, d.app.devnetBody, d.docs.statusBody]) {
+        expect(s).toMatch(/devnet/i);
+        expect(s).toMatch(/2026-10-07/);
+        expect(s).toMatch(/externally audited|audit externe/i);
+      }
+    }
+  });
+
+  it('the home and the app lines never say v1 or v2 (founder 2026-10-04)', () => {
+    for (const d of [en.v2site, fr.v2site]) {
+      for (const s of [d.hero.desc3, d.home.devnetShort, d.app.devnetBody, d.footer.caveat, d.footer.changelog]) expect(s).not.toMatch(/\bv[12]\b/i);
+    }
+  });
+
+  it('the speed figures are the measured ones, with their dates, and no "about 7 s"', () => {
+    const n = en.v2site.docs.speedNote;
+    for (const m of ['30 payments', '33.0 s', '2026-10-06', '32.5 s', '23.3 s', '24.4 s', '134 s', '2026-10-07']) expect(n).toContain(m);
+    expect(en.v2site.docs.speedValue).toBe('20.0 s');
+    for (const s of all) expect(s).not.toMatch(/about 7 s|environ 7 s/);
+  });
+
+  it('point 82: the docs say sends leave at once and never claim protection against timing', () => {
+    expect(en.v2site.docs.today3).toMatch(/Sends leave at once/);
+    expect(en.v2site.docs.today3).toMatch(/could pair your payment with your deposit/);
+    expect(fr.v2site.docs.today3).toMatch(/partent tout de suite/);
+    for (const s of all) expect(s).not.toMatch(/protect(s|ed|ion)? (you )?against timing|hides? the timing/i);
+    expect(en.v2site.docs.today4).toMatch(/own wallets keep their protection/);
+  });
+
+  it('post-quantum is scoped to the records of a payment to a Styx address; the own records are computational', () => {
+    for (const s of all.filter((x) => /post.?quanti/i.test(x))) expect(s).toMatch(/Styx address|adresse Styx/);
+    expect(en.v2site.docs.built4).toMatch(/computational, not unconditional/);
+  });
+});
+
+describe('the app and home v2 words after point 82 and the launch (2026-10-07)', () => {
+  it('limit 4 no longer says the send is held', () => {
+    for (const d of [en.v2.page, fr.v2.page]) {
+      expect(d.limit4Body).not.toMatch(/holds the send|retient l’envoi|never sends such a payment silently/);
+      expect(d.limit4Row3Value).not.toMatch(/held|retenu/);
+    }
+    expect(en.v2.page.limit4Body).toMatch(/Sends leave at once/);
+  });
+
+  it('limit 5 describes the private route as it runs and claims no Tor address', () => {
+    expect(en.v2.page.limit5Body).not.toMatch(/\.onion address of our relayer/);
+    expect(en.v2.page.limit5Body).toMatch(/There is no Tor address yet/);
+    expect(en.v2.page.limit5Body).toMatch(/Styx runs both/);
+    expect(fr.v2.page.limit5Body).toMatch(/pas encore d’adresse Tor/);
+  });
+
+  it('the v1 landing no longer offers the commands to rebuild the prover: the code is private since 2026-10-02', () => {
+    expect(en.landing.how3).not.toMatch(/rebuild the prover/);
+    expect(en.landing.how3).toMatch(/private since 2026-10-02/);
+    expect(fr.landing.how3).toMatch(/privé depuis le 2026-10-02/);
+  });
+});
