@@ -323,7 +323,7 @@ export class Vault {
     let notOnline = 0n;
     let oldestUnbacked: number | null = null;
     for (const e of this.all()) {
-      const v = BigInt(e.value);
+      const v = atRisk(e);
       const media = this.onMedia.get(e.id);
       const isBacked = !!media && [...media].some((m) => this.restoreOk.has(m));
       if (isBacked) backed += v;
@@ -344,6 +344,18 @@ export class Vault {
       blockNewNotes: unbacked > BACKUP_BLOCK_LAMPORTS,
     };
   }
+}
+
+/**
+ * What a lost device would lose with this entry (production 2026-10-07): a request holds nothing until it is paid (the
+ * payment becomes a note of its own), a landed deposit or migration is carried by its note, and a spent note holds
+ * nothing any more. Summing every entry's value counted a request's asked amount and every landed deposit twice.
+ */
+function atRisk(e: VaultEntry): bigint {
+  if (e.type === 'request') return 0n;
+  if ((e.type === 'deposit' || e.type === 'migration') && e.data.noteId) return 0n;
+  if (e.type === 'note' && e.data.spent === '1') return 0n;
+  return BigInt(e.value);
 }
 
 /** Restore: the entries of a backup blob under bk (the 24 words give bk). */
