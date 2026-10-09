@@ -83,7 +83,7 @@ describe('the header on a phone', () => {
     const footerHrefs = Array.from(document.querySelectorAll('footer a'))
       .map((a) => a.getAttribute('href') ?? '')
       // The legal row, the admin entrance, the socials and /app (the bar's Connect) are not menu rows.
-      .filter((href) => href.startsWith('/') && !/^\/(privacy|terms|licenses|admin|app)\b/.test(href));
+      .filter((href) => href.startsWith('/') && !/^\/(privacy|terms|licenses|security|admin|app)\b/.test(href));
     unmount();
     render(<StyxHeader />);
     const menuHrefs = within(screen.getByRole('navigation'))

@@ -1,6 +1,7 @@
 import type { Translations } from './en';
 import { v2Fr } from './v2';
 import { v2SiteFr } from './v2site';
+import { securityPageFr } from './security';
 
 const fr: Translations = {
   // ── Navigation ─────────────────────────────────────────────
@@ -214,6 +215,7 @@ const fr: Translations = {
     privacy: 'Confidentialit\u00e9',
     terms: 'Conditions',
     licenses: 'Licences',
+    security: 'Sécurité',
     disclaimer: 'En d\u00e9veloppement actif. Non audit\u00e9. Utilisez \u00e0 vos propres risques.',
     whitepaper: 'Livre blanc',
     brandLine: 'Paiements privés sur Solana. Pool blindé, preuves STARK fondées sur le hachage, adresses furtives hybrides X25519 + ML-KEM-768 dérivées d’un portefeuille Ed25519. Anciennement Protocol 01.',
@@ -2023,6 +2025,8 @@ const fr: Translations = {
   v2: v2Fr,
   // Le site autour de la v2, interrupteur allumé (docs essentials, 2026-10-07) : i18n/v2site.ts.
   v2site: v2SiteFr,
+  // /security, le responsable de la sécurité et comment signaler une vulnérabilité (fondateur 2026-10-09) : i18n/security.ts.
+  securityPage: securityPageFr,
 };
 
 export default fr;
