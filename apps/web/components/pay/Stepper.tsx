@@ -14,7 +14,8 @@
  * 2. The last step said "Send". That was the whole app once; it is now one tab
  *    of five, so the label named a destination the user might not be heading
  *    for. "Send or subscribe" says what the keys unlock without pretending
- *    there is only one door.
+ *    there is only one door. [2026-10-09] Subscriptions are parked (point 95),
+ *    so the label is "Send and receive" again, as the page title says.
  */
 
 import { Check } from "lucide-react";
