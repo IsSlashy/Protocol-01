@@ -154,6 +154,9 @@ export default function StyxFooter() {
             <a className="styx-footer-link" href="/licenses">
               {t("footer.licenses")}
             </a>
+            <a className="styx-footer-link" href="/security">
+              {t("footer.security")}
+            </a>
             {/* Founder's entrance to the waitlist dashboard. Quiet on purpose,
                 present on purpose. */}
             <a
