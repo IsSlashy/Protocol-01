@@ -12,8 +12,8 @@ import { Keypair, PublicKey, Transaction, TransactionMessage, VersionedTransacti
 import { compileV1, encodeV1, type Lifetime } from '../chain/txv1';
 import { decodeStatement, type Statement } from '../vjs';
 import { bufferPayload } from '../vjs';
-import { planFlow, STAGE_WRITE_BYTES } from '../chain/flow';
-import { closePerFlow, ed25519Ix, initPerFlowBuffer, vpMigrateV1, vpStageWrite, vpSweepMigrate, type PoolAccounts } from '../chain/ix';
+import { planFlow, stageWrites } from '../chain/flow';
+import { closePerFlow, ed25519Ix, initPerFlowBuffer, vpMigrateV1, vpSweepMigrate, type PoolAccounts } from '../chain/ix';
 import { pkFromLimbs } from '../vjs';
 import type { MigrationRequest } from '../migrate';
 import { stagePayload, type NfModel } from '../chain/nft';
@@ -102,6 +102,8 @@ export interface ChainRunnerConfig {
   log?: (line: string) => void;
   /** WP10c item 3: every vp_vjs precondition on the chain as it is now; a reason refuses the flow before any transaction */
   precheck?: (st: Statement) => Promise<string | null>;
+  /** test hook: the stage write size (default chain/flow.ts STAGE_WRITE_BYTES) */
+  stageWriteBytes?: number;
 }
 
 interface Reservations { ix: TransactionInstruction | null; keys: PublicKey[]; landed: () => Promise<boolean> }
@@ -434,9 +436,17 @@ export function createChainRunner(cfg: ChainRunnerConfig): FlowTransport & Buffe
       const plan = planFlow({
         submitter, buffer: bufferKey, lease, payload: bufferPayload(sub.proof, sub.records), statement: sub.statement,
         digest: cfg.digest(sub), pa, g: Number(st.g), recipient: st.vOut > 0n ? new PublicKey(sub.recipient) : submitter,
-        stage: stagePayload(sub.statement, row, await (modelP ?? readModel()), st.nf1, st.nf2), reservations,
+        stage: stagePayload(sub.statement, row, await (modelP ?? readModel()), st.nf1, st.nf2), reservations, stageWriteBytes: cfg.stageWriteBytes,
       });
       const vjsIxs = plan.pool[plan.pool.length - 1];
+      // perf-2026-10-10: the stage writes go out all at once, not one confirmation after the other (each writes its own
+      // offset of the stage PDA, so the order they land in does not matter: litesvm stageWrites.test.ts); a failure is
+      // reported once every one of them has settled, so none is still being sent when the flow gives up its lock
+      const sendStage = async (txs: TransactionInstruction[][]) => {
+        const r = await Promise.allSettled(txs.map((ixs) => Promise.resolve().then(() => send(ixs, [], rpc0, mid))));
+        const bad = r.find((x): x is PromiseRejectedResult => x.status === 'rejected');
+        if (bad) throw bad.reason;
+      };
       // the stage writes never touch the buffer: they go out with the chunks, under the stage lock (one stage PDA
       // per relayer key); a flow that had to wait re-reads the nullifier model once the previous flow is done
       const lock = stageLock();
@@ -444,11 +454,9 @@ export function createChainRunner(cfg: ChainRunnerConfig): FlowTransport & Buffe
         const stageDone = (async () => {
           let stageTxs = plan.pool.slice(0, -1);
           if (await lock.waited) {
-            const fresh = stagePayload(sub.statement, row, await cfg.nfModel(Number(st.g)), st.nf1, st.nf2);
-            stageTxs = [];
-            for (let o = 0; o < fresh.length; o += STAGE_WRITE_BYTES) stageTxs.push([vpStageWrite(submitter, o, fresh.slice(o, o + STAGE_WRITE_BYTES))]);
+            stageTxs = stageWrites(submitter, stagePayload(sub.statement, row, await cfg.nfModel(Number(st.g)), st.nf1, st.nf2), cfg.stageWriteBytes);
           }
-          for (const ixs of stageTxs) await send(ixs, [], rpc0, mid);
+          await sendStage(stageTxs);
         })();
         stageDone.catch(() => {});
         await stage('chunks', () => Promise.all(plan.chunks.map((ixs) => send(ixs, [], next(), mid))));
@@ -472,7 +480,7 @@ export function createChainRunner(cfg: ChainRunnerConfig): FlowTransport & Buffe
             } catch (e) {
               if (k >= 2 || !/"Custom":9123(?!\d)|Custom\(9123\)/.test((e as Error).message ?? '')) throw e;
               const fresh = stagePayload(sub.statement, row, await cfg.nfModel(Number(st.g)), st.nf1, st.nf2);
-              for (let o = 0; o < fresh.length; o += STAGE_WRITE_BYTES) await send([vpStageWrite(submitter, o, fresh.slice(o, o + STAGE_WRITE_BYTES))], [], rpc0, mid);
+              await sendStage(stageWrites(submitter, fresh, cfg.stageWriteBytes));
             }
           }
         });

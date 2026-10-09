@@ -27,6 +27,8 @@ export interface FlowInput {
   stage: Uint8Array;
   /** WP10c: the two nullifier reservations of this submitter (chain/operator.ts) */
   reservations?: readonly PublicKey[];
+  /** test hook: the stage write size (default STAGE_WRITE_BYTES) */
+  stageWriteBytes?: number;
 }
 
 export interface FlowPlan {
@@ -38,6 +40,13 @@ export interface FlowPlan {
 /** max bytes of one vp_stage_write payload (fits a legacy tx with its accounts) */
 export const STAGE_WRITE_BYTES = 900;
 
+/** the vp_stage_write transactions of a stage payload, each at its own offset (they may land in any order) */
+export function stageWrites(submitter: PublicKey, stage: Uint8Array, bytes = STAGE_WRITE_BYTES): TransactionInstruction[][] {
+  const out: TransactionInstruction[][] = [];
+  for (let o = 0; o < stage.length; o += bytes) out.push([vpStageWrite(submitter, o, stage.slice(o, o + bytes))]);
+  return out;
+}
+
 export function planFlow(f: FlowInput): FlowPlan {
   const lr = f.lease?.record;
   // WP10c: an operator buffer's chunks name no lease record (its writer is its authority; a 3,840-byte chunk leaves no room)
@@ -48,7 +57,7 @@ export function planFlow(f: FlowInput): FlowPlan {
   const pub = bytesToFelts(f.statement);
   for (let p = 0; p < PHASE2_PARTS; p++) verify.push(verifyPhase2Part(f.submitter, f.buffer, pub, f.submitter, p, lr, f.lease?.nonce));
   const pool: TransactionInstruction[][] = [];
-  for (let o = 0; o < f.stage.length; o += STAGE_WRITE_BYTES) pool.push([vpStageWrite(f.submitter, o, f.stage.slice(o, o + STAGE_WRITE_BYTES))]);
+  pool.push(...stageWrites(f.submitter, f.stage, f.stageWriteBytes));
   pool.push(vpVjs({ submitter: f.submitter, pa: f.pa, g: f.g, recipient: f.recipient, buffer: f.buffer, rentTo: f.submitter, receipts, leaseRecord: lr, reservations: f.reservations }));
   return { chunks, verify, pool };
 }
