@@ -82,6 +82,8 @@ export interface ServiceConfig {
   wrapRpc?: (r: RpcLike, i: number) => RpcLike;
   /** WP10c: a transaction not confirmed after this long is sent again as is (ChainRunnerConfig.rebroadcastMs) */
   rebroadcastMs?: number;
+  /** test hook: the stage write size (ChainRunnerConfig.stageWriteBytes) */
+  stageWriteBytes?: number;
 }
 
 export interface Service {
@@ -232,7 +234,7 @@ export function createService(c: ServiceConfig): Service {
     operatorPool: operatorPool ?? undefined,
     account: async (k) => { const a = await conn.getAccountInfo(k, 'confirmed'); return a && a.lamports > 0 ? new Uint8Array(a.data) : null; },
     slot: async () => BigInt(await conn.getSlot('confirmed')),
-    log: c.log, rebroadcastMs: c.rebroadcastMs,
+    log: c.log, rebroadcastMs: c.rebroadcastMs, stageWriteBytes: c.stageWriteBytes,
     precheck: async (st) => {
       const cfgA = await conn.getAccountInfo(pdas.config(c.era), 'confirmed');
       if (!cfgA) return 'era';
