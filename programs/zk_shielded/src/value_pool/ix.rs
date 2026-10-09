@@ -18,7 +18,7 @@ use p01_poseidon2::tree::ZEROS_V2;
 
 type Ai<'info> = AccountInfo<'info>;
 
-#[path = "migrate.rs"]
+#[cfg(not(feature = "mainnet"))] #[path = "migrate.rs"]
 pub mod migrate;
 #[path = "reserve.rs"]
 pub mod reserve;
@@ -350,8 +350,8 @@ fn one_deposit(ixs: &Ai) -> Result<()> {
     // vp_deposit, vp_migrate_v1 and vp_sweep_migrate each create a deposit leaf
     let discs = [
         <crate::instruction::VpDeposit as anchor_lang::Discriminator>::DISCRIMINATOR,
-        <crate::instruction::VpMigrateV1 as anchor_lang::Discriminator>::DISCRIMINATOR,
-        <crate::instruction::VpSweepMigrate as anchor_lang::Discriminator>::DISCRIMINATOR,
+        #[cfg(not(feature = "mainnet"))] <crate::instruction::VpMigrateV1 as anchor_lang::Discriminator>::DISCRIMINATOR,
+        #[cfg(not(feature = "mainnet"))] <crate::instruction::VpSweepMigrate as anchor_lang::Discriminator>::DISCRIMINATOR,
     ];
     let mut n = 0;
     let mut i = 0usize;
