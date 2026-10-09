@@ -75,7 +75,7 @@ export async function main(): Promise<void> {
     spareBuffer: process.env.P01_V2_SPARE_BUFFER === '1', // WP10b: one buffer made ahead (long-running relayer only)
     stageCommitment: process.env.P01_V2_STAGE_COMMITMENT === 'processed' ? 'processed' : undefined,
     // perf-2026-10-10 (opt-in, off by default): each flow stage's duration, for a latency run; no submission data
-    onStage: process.env.P01_V2_STAGE_LOG === '1' ? (s, ms) => console.log(`stage: ${s} ${Math.round(ms)} ms`) : undefined,
+    onStage: process.env.P01_V2_STAGE_LOG === '1' ? (s, ms) => console.log(`stage: ${s} ${Math.round(ms)} ms${s === 'pool' ? ` (HTTP 429 so far ${svc.meter.count429})` : ''}`) : undefined,
     log: (l) => console.log(l),
     // one fixed budget (founder 2026-10-05): the floor kept free, the stop-loss (on by default), the longest wait
     budget: { ...budget, maxWaitMs: budget.maxWaitMs ?? 600_000 },
