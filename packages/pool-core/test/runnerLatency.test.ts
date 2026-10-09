@@ -7,8 +7,10 @@
  *   - opt-in spare buffer (a long-running relayer): the next flow's buffer is created ahead, so tx A leaves the
  *     critical path.
  */
-import { describe, expect, it } from 'vitest';
-import { Keypair, SystemProgram, type TransactionInstruction } from '@solana/web3.js';
+import { describe, expect, it, vi } from 'vitest';
+import { createPrivateKey, sign as edSign } from 'node:crypto';
+import { Keypair, SystemProgram, Transaction, type TransactionInstruction } from '@solana/web3.js';
+import { compileV1, encodeV1 } from '../src/chain/txv1.js';
 import { createChainRunner, type RpcLike } from '../src/relayer/runner.js';
 import { NfModel } from '../src/chain/nft.js';
 import { PROOF_BYTES_V48, RECORD_BYTES } from '../src/constants.js';
@@ -197,5 +199,73 @@ describe('chain runner: intermediate stages at processed (WP10b, opt-in)', () =>
     expect(lv('stage')).toEqual(['processed']);
     expect(lv('init')).toEqual(['confirmed']);
     expect(lv('vjs')).toEqual(['confirmed']);
+  });
+});
+
+describe('chain runner: the CPU of building a flow (perf-2026-10-10, lane SPEED)', () => {
+  // measured: web3.js compiled every 3,840-byte chunk as a legacy transaction (base58 of its data, quadratic) only to
+  // throw 'too large', about 40 ms of CPU per chunk and 2 s per flow on this PC; the 0.25 vCPU worker took several
+  // times that (scripts/bench/perf/cpu.mts, logs/speed c01 and the profile)
+  function wired() {
+    const wires: { ixs: TransactionInstruction[]; wire: Uint8Array }[] = [];
+    let last: TransactionInstruction[] = [];
+    let n = 0;
+    const blockhash = Keypair.generate().publicKey.toBase58();
+    const rpc: RpcLike = {
+      name: 'a',
+      latestBlockhash: async () => ({ blockhash, lastValidBlockHeight: 1_000 }),
+      sendRaw: async (wire) => { wires.push({ ixs: last, wire }); return `a-${n++}`; },
+      confirmed: async () => {},
+    };
+    const signer = Keypair.generate();
+    const r = createChainRunner({
+      rpcs: [rpc], signer, bufferRentLamports: 1_228_000_000, digest: () => new Uint8Array(32), rowOf: async () => 3n,
+      nfModel: async () => new NfModel(),
+      pa: async () => ({ era: 0n, queue: Keypair.generate().publicKey, cptable: Keypair.generate().publicKey, nfTree: () => Keypair.generate().publicKey, currentTree: 0 }),
+      onSend: (_n, ixs) => { last = ixs; },
+      rebroadcastMs: 0,
+    });
+    return { r, wires, signer, blockhash };
+  }
+  const dataBytes = (ixs: TransactionInstruction[]) => ixs.reduce((s, ix) => s + ix.data.length, 0);
+
+  it('a transaction whose instruction data pass 1,232 bytes is never compiled as a legacy one; the small ones still are', async () => {
+    const compiled: number[] = [];
+    const legacyCompile = Transaction.prototype.compileMessage;
+    const seen = vi.spyOn(Transaction.prototype, 'compileMessage').mockImplementation(function (this: Transaction) {
+      compiled.push(dataBytes(this.instructions));
+      return legacyCompile.call(this);
+    });
+    try {
+      const { r, wires } = wired();
+      await r.runFlow(sub(), { openNextTree: false, endpoints: [] });
+      expect(wires.filter((x) => isChunk(x.ixs)).length).toBe(46);
+      expect(compiled.length).toBeGreaterThan(0);
+      expect(compiled.filter((b) => b > 1_232)).toEqual([]);
+      // the stage writes and the verify transactions still go as legacy transactions
+      for (const x of wires.filter((y) => isStage(y.ixs) || isVerify(y.ixs))) expect(() => Transaction.from(Buffer.from(x.wire))).not.toThrow();
+    } finally {
+      seen.mockRestore();
+    }
+  });
+
+  it('the chunk wires are the v1 transactions the earlier code sent, byte for byte', async () => {
+    const { r, wires, signer, blockhash } = wired();
+    await r.runFlow(sub(), { openNextTree: false, endpoints: [] });
+    const chunks = wires.filter((x) => isChunk(x.ixs));
+    const key = createPrivateKey({ key: Buffer.concat([Buffer.from('302e020100300506032b657004220420', 'hex'), Buffer.from(signer.secretKey.subarray(0, 32))]), format: 'der', type: 'pkcs8' });
+    for (const c of chunks) {
+      const { messageBytes, signers } = compileV1(c.ixs, signer.publicKey, { blockhash, lastValidBlockHeight: 1_000 });
+      const want = encodeV1(messageBytes, signers, () => new Uint8Array(edSign(null, messageBytes, key)));
+      expect(Buffer.from(c.wire).equals(Buffer.from(want))).toBe(true);
+    }
+  });
+
+  it('building and sending a whole flow over an instant RPC takes well under the 2 s the legacy attempts cost', async () => {
+    const { r } = wired();
+    await r.runFlow(sub(), { openNextTree: false, endpoints: [] }); // warm the code paths
+    const t0 = performance.now();
+    await wired().r.runFlow(sub(), { openNextTree: false, endpoints: [] });
+    expect(performance.now() - t0).toBeLessThan(700);
   });
 });
