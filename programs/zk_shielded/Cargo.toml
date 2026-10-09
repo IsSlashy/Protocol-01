@@ -16,6 +16,8 @@ no-log-ix-name = []
 cpi = ["no-entrypoint"]
 default = []
 idl-build = ["anchor-lang/idl-build", "anchor-spl/idl-build"]
+# [LEAN 2026-10-10] The mainnet binary: the v2 value pool (vp_*) only, see lib.rs.
+mainnet = []
 
 [dependencies]
 anchor-lang = { version = "0.32.1", features = ["init-if-needed"] }

@@ -35,16 +35,16 @@
 
 use anchor_lang::prelude::*;
 
-pub mod compliance;
+#[cfg(not(feature = "mainnet"))] pub mod compliance;
 pub mod errors;
 pub mod fee;
-pub mod instructions;
-pub mod state;
-pub mod verifier;
+#[cfg(not(feature = "mainnet"))] pub mod instructions;
+#[cfg(not(feature = "mainnet"))] pub mod state;
+#[cfg(not(feature = "mainnet"))] pub mod verifier;
 pub mod value_pool;
 
-use compliance::*;
-use instructions::*;
+#[cfg(not(feature = "mainnet"))] use compliance::*;
+#[cfg(not(feature = "mainnet"))] use instructions::*;
 
 declare_id!("GbVM5yvetrSD194Hnn1BXnR56F8ZWNKnij7DoVP9j27c");
 
@@ -54,7 +54,7 @@ pub mod zk_shielded {
 
     /// Initialize a new shielded pool for a specific token
     /// For native SOL, pass System Program ID as token_mint
-    pub fn initialize_pool(
+    #[cfg(not(feature = "mainnet"))] pub fn initialize_pool(
         ctx: Context<InitializePool>,
         vk_hash: [u8; 32],
         token_mint: Pubkey,
@@ -261,7 +261,7 @@ pub mod zk_shielded {
 
     /// Initialize a denominated shielded pool for a specific token + denomination
     /// Each pool enforces a fixed deposit/withdrawal amount for maximum anonymity
-    pub fn init_denominated_pool(
+    #[cfg(not(feature = "mainnet"))] pub fn init_denominated_pool(
         ctx: Context<InitDenominatedPool>,
         vk_hash: [u8; 32],
         token_mint: Pubkey,
@@ -330,7 +330,7 @@ pub mod zk_shielded {
     // === end Deprecated v2 block (unshield_denominated_stark registration) ===
 
     /// Resize an existing denominated pool to accommodate new fields
-    pub fn resize_denominated_pool(ctx: Context<ResizeDenominatedPool>) -> Result<()> {
+    #[cfg(not(feature = "mainnet"))] pub fn resize_denominated_pool(ctx: Context<ResizeDenominatedPool>) -> Result<()> {
         instructions::resize_denominated_pool::handler(ctx)
     }
 
@@ -342,7 +342,7 @@ pub mod zk_shielded {
     /// root and the newest `keep_roots` historical roots through the new empty
     /// levels (~138,000 CU per root at four levels; the rest are dropped).
     /// Authority-only. Clients send `new_depth - 11` siblings afterwards.
-    pub fn migrate_tree_depth(
+    #[cfg(not(feature = "mainnet"))] pub fn migrate_tree_depth(
         ctx: Context<MigrateTreeDepth>,
         new_depth: u8,
         keep_roots: u8,
@@ -352,19 +352,19 @@ pub mod zk_shielded {
 
     /// Grow a legacy pool account to the current `LEN` and raise its root ring
     /// from 100 to `MAX_HISTORICAL_ROOTS`. Idempotent. Authority-only.
-    pub fn migrate_pool_capacity(ctx: Context<MigratePoolCapacity>) -> Result<()> {
+    #[cfg(not(feature = "mainnet"))] pub fn migrate_pool_capacity(ctx: Context<MigratePoolCapacity>) -> Result<()> {
         instructions::migrate_pool_capacity::handler(ctx)
     }
 
     /// Create the `PoolDirectory` of an existing era-0 pool. `margin_leaves`
     /// of 0 selects the default. Authority-only, once per denomination.
-    pub fn init_pool_directory(ctx: Context<InitPoolDirectory>, margin_leaves: u64) -> Result<()> {
+    #[cfg(not(feature = "mainnet"))] pub fn init_pool_directory(ctx: Context<InitPoolDirectory>, margin_leaves: u64) -> Result<()> {
         instructions::init_pool_directory::handler(ctx, margin_leaves)
     }
 
     /// Create era `n >= 1` of a denomination by hand (directory authority).
     /// PDA seeds: [b"denominated_pool_v4", token_mint, denomination_le, era_le].
-    pub fn init_pool_era(
+    #[cfg(not(feature = "mainnet"))] pub fn init_pool_era(
         ctx: Context<InitPoolEra>,
         vk_hash: [u8; 32],
         token_mint: Pubkey,
@@ -377,7 +377,7 @@ pub mod zk_shielded {
 
     /// Open era n+1 once era n is within `margin_leaves` of full. Anyone may
     /// call it; the caller pays the rent. Re-points the directory.
-    pub fn open_next_era(ctx: Context<OpenNextEra>) -> Result<()> {
+    #[cfg(not(feature = "mainnet"))] pub fn open_next_era(ctx: Context<OpenNextEra>) -> Result<()> {
         instructions::open_next_era::handler(ctx)
     }
 
@@ -388,7 +388,7 @@ pub mod zk_shielded {
 
     /// Initialize a V3 denominated shielded pool (Goldilocks Poseidon tree).
     /// PDA seed: [b"denominated_pool_v3", token_mint, denomination_le_bytes].
-    pub fn init_denominated_pool_v3(
+    #[cfg(not(feature = "mainnet"))] pub fn init_denominated_pool_v3(
         ctx: Context<InitDenominatedPoolV3>,
         vk_hash: [u8; 32],
         token_mint: Pubkey,
@@ -410,7 +410,7 @@ pub mod zk_shielded {
     /// pool root is COMPUTED here by folding the top levels against the pool
     /// account's own `filled_subtrees` -- see `state::insert_root`. A
     /// caller-supplied pool root is precisely what that fold exists to refuse.
-    pub fn shield_denominated_v3(
+    #[cfg(not(feature = "mainnet"))] pub fn shield_denominated_v3(
         ctx: Context<ShieldDenominatedV3>,
         commitment: [u8; 32],
         old_subtree_root: [u8; 32],
@@ -435,7 +435,7 @@ pub mod zk_shielded {
     ///
     /// None of the three is trusted: the walk's result must equal the named
     /// `merkle_root`, and that root must already be in the pool's ring.
-    pub fn unshield_denominated_stark_v3(
+    #[cfg(not(feature = "mainnet"))] pub fn unshield_denominated_stark_v3(
         ctx: Context<UnshieldDenominatedStarkV3>,
         nullifier: [u8; 32],
         merkle_root: [u8; 32],
@@ -478,7 +478,7 @@ pub mod zk_shielded {
     /// itself be a root the pool published. Skipping that walk makes this a
     /// fund-loss instruction: anyone can build their own twelve levels over an
     /// invented leaf.
-    pub fn unshield_denominated_stark_v4(
+    #[cfg(not(feature = "mainnet"))] pub fn unshield_denominated_stark_v4(
         ctx: Context<UnshieldDenominatedStarkV4>,
         nullifier: [u8; 32],
         merkle_root: [u8; 32],
@@ -521,7 +521,7 @@ pub mod zk_shielded {
     /// partitions the anonymity set back to one, and the relayer operator key
     /// must not itself be a public name — the retired nodes signed with
     /// `TREASURY_AUTHORITY`, which made the whole exercise self-defeating.
-    pub fn unshield_denominated_stark_v4_relayed(
+    #[cfg(not(feature = "mainnet"))] pub fn unshield_denominated_stark_v4_relayed(
         ctx: Context<UnshieldDenominatedStarkV4>,
         nullifier: [u8; 32],
         merkle_root: [u8; 32],
@@ -593,7 +593,7 @@ pub mod zk_shielded {
     /// there, not next to the fields it describes, so that it shifts none of
     /// the 38 numbered citations that point into that file), pinned by
     /// `pda_bump_guard` in the same place.
-    pub fn subscribe_private_stark(
+    #[cfg(not(feature = "mainnet"))] pub fn subscribe_private_stark(
         ctx: Context<SubscribePrivateStark>,
         nullifier: [u8; 32],
         merkle_root: [u8; 32],
@@ -666,7 +666,7 @@ pub mod zk_shielded {
     /// units, and dropping `init` to reach the constant-cost form would hand the
     /// caller ~128 valid record addresses for one nullifier. Pinned by
     /// `pda_bump_guard` in the instruction file.
-    pub fn subscribe_private_stark_v4(
+    #[cfg(not(feature = "mainnet"))] pub fn subscribe_private_stark_v4(
         ctx: Context<SubscribePrivateStarkV4>,
         nullifier: [u8; 32],
         merkle_root: [u8; 32],
@@ -695,12 +695,12 @@ pub mod zk_shielded {
     }
 
     /// Pause a private subscription vault using STARK proof (quantum-resistant)
-    pub fn pause_private_stark(ctx: Context<PausePrivateStark>) -> Result<()> {
+    #[cfg(not(feature = "mainnet"))] pub fn pause_private_stark(ctx: Context<PausePrivateStark>) -> Result<()> {
         instructions::pause_private_stark::handler(ctx)
     }
 
     /// Resume a private subscription vault using STARK proof (quantum-resistant)
-    pub fn resume_private_stark(ctx: Context<ResumePrivateStark>) -> Result<()> {
+    #[cfg(not(feature = "mainnet"))] pub fn resume_private_stark(ctx: Context<ResumePrivateStark>) -> Result<()> {
         instructions::resume_private_stark::handler(ctx)
     }
 
@@ -743,7 +743,7 @@ pub mod zk_shielded {
     /// Phase E v1 — drain a per-pool fee_escrow PDA into an arbitrary
     /// destination. Only `fee::TREASURY_AUTHORITY` can sign. Records each
     /// sweep in a SweepRecord PDA (per-slot idempotent).
-    pub fn sweep_fee_escrow(
+    #[cfg(not(feature = "mainnet"))] pub fn sweep_fee_escrow(
         ctx: Context<SweepFeeEscrow>,
         amount: u64,
         slot: u64,
@@ -759,7 +759,7 @@ pub mod zk_shielded {
     ///     current pool root.
     /// Funds do not move (same pool, same denomination). Universal `LeafInserted`
     /// is emitted by `insert_with_root_v3`.
-    pub fn transfer_denominated_stark_v3(
+    #[cfg(not(feature = "mainnet"))] pub fn transfer_denominated_stark_v3(
         ctx: Context<TransferDenominatedStarkV3>,
         nullifier: [u8; 32],
         merkle_root: [u8; 32],
@@ -792,7 +792,7 @@ pub mod zk_shielded {
     /// Split a note into multiple notes in a lower-denomination pool using STARK
     /// (quantum-resistant). Uses circuit 1 for source ownership; output commitments
     /// are bound by the payer's signature on the instruction data.
-    pub fn split_note_stark(
+    #[cfg(not(feature = "mainnet"))] pub fn split_note_stark(
         ctx: Context<SplitNoteStark>,
         nullifier: [u8; 32],
         merkle_root: [u8; 32],
@@ -821,7 +821,7 @@ pub mod zk_shielded {
     }
 
     /// Propose a two-step authority transfer (current authority only)
-    pub fn propose_authority_transfer(
+    #[cfg(not(feature = "mainnet"))] pub fn propose_authority_transfer(
         ctx: Context<ProposeAuthorityTransfer>,
         new_authority: Pubkey,
     ) -> Result<()> {
@@ -829,7 +829,7 @@ pub mod zk_shielded {
     }
 
     /// Accept a pending authority transfer (proposed authority only)
-    pub fn accept_authority_transfer(ctx: Context<AcceptAuthorityTransfer>) -> Result<()> {
+    #[cfg(not(feature = "mainnet"))] pub fn accept_authority_transfer(ctx: Context<AcceptAuthorityTransfer>) -> Result<()> {
         instructions::accept_authority_transfer::handler(ctx)
     }
 
@@ -877,17 +877,17 @@ pub mod zk_shielded {
     // === end Groth16/SNARK removed block (escrow registrations) ===
 
     /// Update the escrow bid verification key hash on a denominated pool (admin only).
-    pub fn update_escrow_vk(ctx: Context<UpdateEscrowVk>, new_vk_hash: [u8; 32]) -> Result<()> {
+    #[cfg(not(feature = "mainnet"))] pub fn update_escrow_vk(ctx: Context<UpdateEscrowVk>, new_vk_hash: [u8; 32]) -> Result<()> {
         instructions::update_escrow_vk::handler(ctx, new_vk_hash)
     }
 
     /// Initialize escrow VK data account (PDA owned by this program).
-    pub fn init_escrow_vk_data(ctx: Context<InitEscrowVkData>, vk_size: u32) -> Result<()> {
+    #[cfg(not(feature = "mainnet"))] pub fn init_escrow_vk_data(ctx: Context<InitEscrowVkData>, vk_size: u32) -> Result<()> {
         instructions::store_escrow_vk_data::handler_init_escrow_vk(ctx, vk_size)
     }
 
     /// Write chunk of escrow VK data.
-    pub fn write_escrow_vk_data(ctx: Context<WriteEscrowVkData>, offset: u32, data: Vec<u8>) -> Result<()> {
+    #[cfg(not(feature = "mainnet"))] pub fn write_escrow_vk_data(ctx: Context<WriteEscrowVkData>, offset: u32, data: Vec<u8>) -> Result<()> {
         instructions::store_escrow_vk_data::handler_write_escrow_vk(ctx, offset, data)
     }
 
@@ -903,7 +903,7 @@ pub mod zk_shielded {
     /// the vault is paused UNLESS the vault is already exhausted, which is the
     /// only way a paused vault can ever be closed now that cancellation is
     /// gone.
-    pub fn claim_period(ctx: Context<ClaimPeriod>) -> Result<()> {
+    #[cfg(not(feature = "mainnet"))] pub fn claim_period(ctx: Context<ClaimPeriod>) -> Result<()> {
         instructions::claim_period::handler(ctx)
     }
 
@@ -911,13 +911,13 @@ pub mod zk_shielded {
     /// LEGACY: no new normal-mode vault can be created — `subscribe_normal` was
     /// removed because its PDA leaked (wallet, merchant) membership. This exists
     /// only to service vaults opened before that removal.
-    pub fn pause_normal(ctx: Context<PauseNormal>) -> Result<()> {
+    #[cfg(not(feature = "mainnet"))] pub fn pause_normal(ctx: Context<PauseNormal>) -> Result<()> {
         instructions::pause_normal::handler(ctx)
     }
 
     /// Resume a normal subscription vault (subscriber wallet signature).
     /// LEGACY — services pre-existing normal-mode vaults only.
-    pub fn resume_normal(ctx: Context<ResumeNormal>) -> Result<()> {
+    #[cfg(not(feature = "mainnet"))] pub fn resume_normal(ctx: Context<ResumeNormal>) -> Result<()> {
         instructions::resume_normal::handler(ctx)
     }
 
@@ -963,13 +963,13 @@ pub mod zk_shielded {
     // === end Groth16/SNARK removed block (compliance registrations) ===
 
     /// Revoke a previously issued compliance attestation (authority only).
-    pub fn revoke_attestation(ctx: Context<RevokeAttestation>) -> Result<()> {
+    #[cfg(not(feature = "mainnet"))] pub fn revoke_attestation(ctx: Context<RevokeAttestation>) -> Result<()> {
         compliance::revoke_attestation(ctx)
     }
 
     /// Check whether a compliance attestation is currently valid.
     /// Returns Ok(true) if valid, or an error if expired/revoked/unverified.
-    pub fn check_compliance(ctx: Context<CheckCompliance>) -> Result<bool> {
+    #[cfg(not(feature = "mainnet"))] pub fn check_compliance(ctx: Context<CheckCompliance>) -> Result<bool> {
         compliance::check_compliance(ctx)
     }
 
@@ -1021,7 +1021,7 @@ pub mod zk_shielded {
     /// v1 unshield's own consume path (an option; v1 stays alive). The first six
     /// arguments are the v1 unshield's, in its order.
     #[allow(clippy::too_many_arguments)]
-    pub fn vp_migrate_v1<'info>(
+    #[cfg(not(feature = "mainnet"))] pub fn vp_migrate_v1<'info>(
         ctx: Context<'_, '_, 'info, 'info, UnshieldDenominatedStarkV4<'info>>,
         nullifier: [u8; 32],
         merkle_root: [u8; 32],
@@ -1035,7 +1035,7 @@ pub mod zk_shielded {
         value_pool::ix::migrate::migrate_v1(ctx, nullifier, merkle_root, subtree_root, siblings, directions, recipient, era, x)
     }
     /// [WP8] SD 7.4: sweep a migration PDA (one v1 payout per call).
-    pub fn vp_sweep_migrate<'info>(ctx: Context<'_, '_, 'info, 'info, VpCtx<'info>>, era: u64, x: [u64; 4]) -> Result<()> {
+    #[cfg(not(feature = "mainnet"))] pub fn vp_sweep_migrate<'info>(ctx: Context<'_, '_, 'info, 'info, VpCtx<'info>>, era: u64, x: [u64; 4]) -> Result<()> {
         value_pool::ix::migrate::sweep_migrate(&ctx.accounts.signer.to_account_info(), ctx.remaining_accounts, era, x)
     }
 }
@@ -1060,3 +1060,16 @@ pub struct Groth16Proof {
 }
 */
 // === end Groth16/SNARK removed block (Groth16Proof type) ===
+
+// [LEAN 2026-10-10] Feature `mainnet` (Cargo.toml): the mainnet binary carries
+// the v2 value pool only. Every `#[cfg(not(feature = "mainnet"))]` above sits
+// on the line it gates, never on a line of its own: with overflow-checks on,
+// each checked operation stores its panic Location (file, line, column) in the
+// binary, so one added line here would change the default build's bytes. Kept
+// that way, the default build is byte-identical to the one before the gates
+// (sha256 faf954e1..., the devnet program), which is the proof that the gates
+// changed nothing there. Out under `mainnet`: v1 (base, denominated v3/v4,
+// eras), subscriptions, escrow, compliance, authority transfer, the fee-escrow
+// sweep, and vp_migrate_v1 / vp_sweep_migrate (v1 never ran on mainnet). Every
+// vp_* instruction kept has the default build's discriminator, accounts and
+// handler. tests/mainnet_surface.rs checks both builds' surfaces on the .so.
