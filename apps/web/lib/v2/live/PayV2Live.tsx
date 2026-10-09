@@ -75,6 +75,18 @@ export async function fundersOf(connection: Pick<Connection, "getSignaturesForAd
   return [...out];
 }
 
+/** The error of a deposit that failed before its broadcast, flagged for pool-core (DepositSigner.sendDeposit). */
+export function markNotSent(e: unknown): Error {
+  const err = e instanceof Error ? e : new Error(String(e));
+  try {
+    Object.defineProperty(err, "depositNotSent", { value: true, enumerable: true });
+  } catch {
+    // a frozen error from a wallet adapter: wrap it, keeping its message for the error mapping
+    return Object.assign(new Error(err.message, { cause: err }), { depositNotSent: true });
+  }
+  return err;
+}
+
 /** The connected wallet signs one vp_deposit per door (the deposit is public: its amount and time). */
 export function walletDepositSigner(o: { connection: Connection; owner: PublicKey; era: bigint; signOne: (tx: Transaction) => Promise<Transaction>; signAll?: ((txs: Transaction[]) => Promise<Transaction[]>) | null }): DepositSigner {
   const signAll = o.signAll;
@@ -107,13 +119,21 @@ export function walletDepositSigner(o: { connection: Connection; owner: PublicKe
       },
     } : {}),
     async sendDeposit(door, x) {
-      const pa = await readPoolAccounts(o.connection, o.era);
-      const limbs = [0, 1, 2, 3].map((i) => readU64le(x, 8 * i));
-      const tx = new Transaction().add(...vpDeposit(o.owner, pa, door, limbs));
-      const bh = await o.connection.getLatestBlockhash("confirmed");
-      tx.feePayer = o.owner;
-      tx.recentBlockhash = bh.blockhash;
-      const signed = await o.signOne(tx);
+      let signed: Transaction;
+      let bh: Awaited<ReturnType<Connection["getLatestBlockhash"]>>;
+      try {
+        const pa = await readPoolAccounts(o.connection, o.era);
+        const limbs = [0, 1, 2, 3].map((i) => readU64le(x, 8 * i));
+        const tx = new Transaction().add(...vpDeposit(o.owner, pa, door, limbs));
+        bh = await o.connection.getLatestBlockhash("confirmed");
+        tx.feePayer = o.owner;
+        tx.recentBlockhash = bh.blockhash;
+        signed = await o.signOne(tx);
+      } catch (e) {
+        // [2026-10-09] Nothing was broadcast (the wallet refused, often for lack of SOL): pool-core's deposit() then
+        // lets the next deposit go at once instead of after the one-hour spacing (DepositSigner.sendDeposit).
+        throw markNotSent(e);
+      }
       const sig = await o.connection.sendRawTransaction(signed.serialize());
       const res = await o.connection.confirmTransaction({ signature: sig, ...bh }, "confirmed");
       if (res.value.err) throw new Error("the deposit failed on chain");
