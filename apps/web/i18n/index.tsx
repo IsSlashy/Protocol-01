@@ -7,6 +7,7 @@ import React, {
   useCallback,
   useEffect,
 } from "react";
+import { useRouter } from "next/navigation";
 import en from "./en";
 import fr from "./fr";
 import type { Translations } from "./en";
@@ -139,6 +140,7 @@ export function I18nProvider({ children }: { children: React.ReactNode }) {
     document.documentElement.lang = resolved;
   }, []);
 
+  const router = useRouter();
   const setLocale = useCallback((l: Locale) => {
     setLocaleState(l);
     try {
@@ -146,8 +148,15 @@ export function I18nProvider({ children }: { children: React.ReactNode }) {
     } catch {
       // Non-fatal: the choice just will not survive a reload.
     }
+    // [2026-10-09] The shells of /app, /claim and /pay render on the server
+    // (i18n/server.ts), which cannot read localStorage: a visitor from France
+    // who pressed EN kept a French title above English panels. The same choice
+    // goes in a cookie of the same name, and the refresh re-renders those
+    // shells in it (client state is kept).
+    document.cookie = `${LOCALE_STORAGE_KEY}=${l}; path=/; max-age=31536000; samesite=lax`;
     document.documentElement.lang = l;
-  }, []);
+    router.refresh();
+  }, [router]);
 
   const t = useCallback(
     (key: string): string => {
