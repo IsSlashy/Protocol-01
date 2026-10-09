@@ -14,7 +14,7 @@
  * P01_V2_MAX_LOSS_LAMPORTS (default 1 SOL; the stop-loss is their difference, on by default, read from the chain),
  * P01_V2_STOP_LOSS_LAMPORTS (overrides it), P01_V2_FLOOR_LAMPORTS, P01_V2_LOSS_LAMPORTS_PER_DAY, P01_V2_BUDGET_WAIT_MS.
  * WP10c: P01_V2_POW_SECRET (64 hex, shared with the Vercel routes) turns the proof of work on (P01_V2_POW_BASE_BITS 16,
- * P01_V2_POW_MAX_BITS 20, P01_V2_POW_RATE_PER_MINUTE 120).
+ * P01_V2_POW_MAX_BITS 20, P01_V2_POW_RATE_PER_MINUTE 120). P01_V2_STAGE_LOG=1 logs each flow stage's duration (a latency run).
  * Point 86: with the OHTTP gateway on, the worker also answers the app's chain reads sealed to it (OHTTP_READ_PATH),
  * from the first P01_V2_RPC_URLS entry, only through the site's relay when P01_V2_POW_SECRET is set (its derived relay
  * token), under P01_V2_READ_PER_HOUR (default 60,000, one count per request or batch) and P01_V2_READ_MAX_IN_FLIGHT (32).
@@ -74,6 +74,8 @@ export async function main(): Promise<void> {
     altAddress: process.env.P01_V2_ALT ? new PublicKey(process.env.P01_V2_ALT.trim()) : undefined, abuse,
     spareBuffer: process.env.P01_V2_SPARE_BUFFER === '1', // WP10b: one buffer made ahead (long-running relayer only)
     stageCommitment: process.env.P01_V2_STAGE_COMMITMENT === 'processed' ? 'processed' : undefined,
+    // perf-2026-10-10 (opt-in, off by default): each flow stage's duration, for a latency run; no submission data
+    onStage: process.env.P01_V2_STAGE_LOG === '1' ? (s, ms) => console.log(`stage: ${s} ${Math.round(ms)} ms`) : undefined,
     log: (l) => console.log(l),
     // one fixed budget (founder 2026-10-05): the floor kept free, the stop-loss (on by default), the longest wait
     budget: { ...budget, maxWaitMs: budget.maxWaitMs ?? 600_000 },
