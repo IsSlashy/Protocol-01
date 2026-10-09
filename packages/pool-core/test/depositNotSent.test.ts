@@ -1,0 +1,39 @@
+/**
+ * [2026-10-09] A deposit the wallet refused to sign (cancelled, or not enough SOL) was never broadcast: it must not
+ * hold the wallet's next deposit for the hour of WP10f item 2, nor count as money at risk. Seen live on styx.cash: a
+ * 2 SOL door refused by Phantom for lack of SOL blocked the retry with "this wallet deposited less than an hour ago".
+ * A failure after the broadcast carries no flag and keeps the spacing: that deposit may still land.
+ */
+import { describe, expect, it } from 'vitest';
+import { fresh, world } from './world.js';
+
+const refused = () => Object.assign(new Error('User rejected the request.'), { depositNotSent: true });
+
+describe('a deposit that never left', () => {
+  it('a refused signature does not hold the next deposit, and holds no money', async () => {
+    const W = world();
+    const A = W.mk();
+    await A.wal.create();
+    const dep = fresh();
+    const n0 = W.sim.seq;
+    await expect(A.wal.deposit(50_000_000n, { address: dep.toBase58(), sendDeposit: async () => { throw refused(); } })).rejects.toMatchObject({ depositNotSent: true });
+    expect(W.sim.seq).toBe(n0);
+    const kept = A.wal.vault().all().filter((e) => e.type === 'deposit');
+    expect(kept).toHaveLength(1);
+    expect(kept[0].data.notSentAt).toBeTruthy();
+    expect(A.wal.vault().backupState().unbackedLamports + A.wal.vault().backupState().backedLamports).toBe(0n);
+    W.setClock(W.clock() + 1);
+    await A.wal.deposit(50_000_000n, { address: dep.toBase58(), sendDeposit: async (d, x) => W.sim.deposit(dep.toBytes(), d, x) });
+    expect(W.sim.seq - n0).toBe(1n);
+  }, 120_000);
+
+  it('a failure after the broadcast keeps the one-hour spacing', async () => {
+    const W = world();
+    const A = W.mk();
+    await A.wal.create();
+    const dep = fresh();
+    await expect(A.wal.deposit(50_000_000n, { address: dep.toBase58(), sendDeposit: async () => { throw new Error('confirmation timed out'); } })).rejects.toThrow('confirmation timed out');
+    W.setClock(W.clock() + 1);
+    await expect(A.wal.deposit(50_000_000n, { address: dep.toBase58(), sendDeposit: async (d, x) => W.sim.deposit(dep.toBytes(), d, x) })).rejects.toMatchObject({ code: 'deposit-spacing' });
+  }, 120_000);
+});

@@ -356,6 +356,8 @@ export class Vault {
 function atRisk(e: VaultEntry): bigint {
   if (e.type === 'request') return 0n;
   if ((e.type === 'deposit' || e.type === 'migration') && e.data.noteId) return 0n;
+  // a deposit the wallet refused to sign was never broadcast: it holds no money (wallet/core.ts deposit)
+  if (e.type === 'deposit' && e.data.notSentAt) return 0n;
   if (e.type === 'note' && e.data.spent === '1') return 0n;
   return BigInt(e.value);
 }

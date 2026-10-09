@@ -538,7 +538,8 @@ export function createStyxWallet(deps: StyxWalletDeps) {
       const p = need(params, 'params');
       if (!p.doors.includes(door)) throw new PlanError('door', 'deposits are made in doors only');
       if (v.backupState().blockNewNotes) throw new PlanError('backup', 'back up the wallet before adding new notes');
-      const last = v.all().filter((e) => e.type === 'deposit' && e.data.address === signer.address).reduce((m, e) => Math.max(m, Number(e.data.sentAt || e.data.landedAt || 0)), 0);
+      // a deposit the wallet never sent (notSentAt, below) published nothing and does not count
+      const last = v.all().filter((e) => e.type === 'deposit' && e.data.address === signer.address && !e.data.notSentAt).reduce((m, e) => Math.max(m, Number(e.data.sentAt || e.data.landedAt || 0)), 0);
       if (last > 0 && now() - last < SPREAD_MIN_S) {
         const mins = Math.ceil((SPREAD_MIN_S - (now() - last)) / 60);
         throw new PlanError('deposit-spacing', `one deposit per wallet at a time: several deposits at once would show the amount; this wallet can deposit again in ${mins} min`);
@@ -547,9 +548,21 @@ export function createStyxWallet(deps: StyxWalletDeps) {
       const { x } = depositX(h, nk!, 0n, sec.beta, sec.psi, sec.r);
       const id = `dep:${toHex(x)}`;
       const funders = await fundersOf(signer);
-      await v.writePending([{ id, type: 'deposit', value: mintedValue(door, p.depositFeeBps).toString(), clear: { kind: 'never' }, data: { x: toHex(x), door: door.toString(), address: signer.address, beta: toHex(sec.beta), psi: toHex(sec.psi), r: toHex(sec.r), funders, sentAt: String(now()) } }]);
+      const data = { x: toHex(x), door: door.toString(), address: signer.address, beta: toHex(sec.beta), psi: toHex(sec.psi), r: toHex(sec.r), funders, sentAt: String(now()) };
+      await v.writePending([{ id, type: 'deposit', value: mintedValue(door, p.depositFeeBps).toString(), clear: { kind: 'never' }, data }]);
       emit({ kind: 'backupWritten', ids: [id] });
-      const sig = await signer.sendDeposit(door, x);
+      let sig: string;
+      try {
+        sig = await signer.sendDeposit(door, x);
+      } catch (e) {
+        // [2026-10-09] Refused in the wallet (or not enough SOL to sign): nothing was broadcast, so the entry must not
+        // hold this wallet's next deposit for an hour nor count as money at risk. Its secrets stay: an x that never
+        // landed is never found. A failure after the broadcast carries no flag and keeps the spacing.
+        if (e && typeof e === 'object' && (e as { depositNotSent?: unknown }).depositNotSent === true) {
+          await v.update(id, { data: { ...data, notSentAt: String(now()) } });
+        }
+        throw e;
+      }
       emit({ kind: 'signatureGiven', what: 'deposit', address: signer.address });
       emit({ kind: 'depositSent', signature: sig, door });
       return sig;

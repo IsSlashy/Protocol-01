@@ -42,6 +42,12 @@ export type StyxListener = (e: StyxEvent) => void;
 /** Signs and sends one deposit transaction (vp_deposit) from a one-time address: a wallet adapter in a separate profile, or a one-time key. */
 export interface DepositSigner {
   address: string;
+  /**
+   * [2026-10-09] When it fails BEFORE the transaction is broadcast (the wallet refused to sign, or it could not be
+   * built), the error carries `depositNotSent: true`: the core then knows no money left and the
+   * entry does not hold the wallet's next deposit for an hour. Any later failure must not carry it: a broadcast
+   * deposit may still land.
+   */
   sendDeposit(door: bigint, x: Uint8Array): Promise<string>;
   /**
    * Several doors under one wallet approval (founder 2026-10-04 point 22), where the signer allows it: one
