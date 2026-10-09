@@ -1,5 +1,6 @@
 import { v2En } from './v2';
 import { v2SiteEn } from './v2site';
+import { securityPageEn } from './security';
 
 const en = {
   // ── Navigation ─────────────────────────────────────────────
@@ -240,6 +241,7 @@ const en = {
     privacy: 'Privacy',
     terms: 'Terms',
     licenses: 'Licenses',
+    security: 'Security',
     disclaimer: 'In active development. Not audited. Use at your own risk.',
     whitepaper: 'White paper',
     brandLine: 'Private payments on Solana. Shielded pool, hash-based STARK proofs, hybrid X25519 + ML-KEM-768 stealth addresses keyed from an Ed25519 wallet. Formerly Protocol 01.',
@@ -2143,6 +2145,8 @@ const en = {
   v2: v2En,
   // The site around v2 with the switch on (docs essentials, 2026-10-07): i18n/v2site.ts.
   v2site: v2SiteEn,
+  // /security, the security lead and how to report a vulnerability (founder 2026-10-09): i18n/security.ts.
+  securityPage: securityPageEn,
 } as const;
 
 // Recursive type that mirrors the structure but allows any string values
