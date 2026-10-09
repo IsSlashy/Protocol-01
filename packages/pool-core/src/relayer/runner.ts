@@ -45,6 +45,8 @@ export function b58(bytes: Uint8Array): string {
 }
 /** errors the program gave about the transaction itself: never retried */
 const PROGRAM_ERROR = /custom program error|InstructionError|"Custom"/;
+/** a legacy (and v0) transaction's wire limit, the 1,232-byte packet */
+export const LEGACY_MAX_WIRE_BYTES = 1_232;
 
 export interface ChainRunnerConfig {
   rpcs: readonly RpcLike[];
@@ -204,7 +206,7 @@ export function createChainRunner(cfg: ChainRunnerConfig): FlowTransport & Buffe
       const tx = new VersionedTransaction(msg);
       tx.sign([cfg.signer]);
       const wire = tx.serialize();
-      if (wire.length > 1_232) throw new Error(`v0 transaction ${wire.length} bytes`);
+      if (wire.length > LEGACY_MAX_WIRE_BYTES) throw new Error(`v0 transaction ${wire.length} bytes`);
       return { wire, sig: b58(tx.signatures[0]) };
     }, ixs, rpc, level, landed);
   }
@@ -213,13 +215,18 @@ export function createChainRunner(cfg: ChainRunnerConfig): FlowTransport & Buffe
   }
   async function wireOf(ixs: TransactionInstruction[], extra: Keypair[]): Promise<{ wire: Uint8Array; sig: string }> {
     const lt = await life();
-    // legacy when it fits (the mirror reads pool transactions with the stock decoders), v1 otherwise (the 3,840-byte chunks)
-    try {
-      const tx = new Transaction({ feePayer: cfg.signer.publicKey, blockhash: lt.blockhash, lastValidBlockHeight: lt.lastValidBlockHeight }).add(...ixs);
-      tx.sign(cfg.signer, ...extra);
-      const wire = new Uint8Array(tx.serialize());
-      return { wire, sig: b58(tx.signature!) };
-    } catch { /* too large for a legacy transaction: v1 */ }
+    // legacy when it fits (the mirror reads pool transactions with the stock decoders), v1 otherwise (the 3,840-byte chunks).
+    // perf-2026-10-10: instruction data past the 1,232-byte packet can never fit, so it skips the legacy attempt: web3.js
+    // compiled it (base58 of the data, quadratic in its size) only to throw, about 40 ms of CPU per chunk, 2 s per flow
+    // on this PC and several times that on the 0.25 vCPU worker. The wire bytes are the same.
+    if (ixs.reduce((n, ix) => n + ix.data.length, 0) <= LEGACY_MAX_WIRE_BYTES) {
+      try {
+        const tx = new Transaction({ feePayer: cfg.signer.publicKey, blockhash: lt.blockhash, lastValidBlockHeight: lt.lastValidBlockHeight }).add(...ixs);
+        tx.sign(cfg.signer, ...extra);
+        const wire = new Uint8Array(tx.serialize());
+        return { wire, sig: b58(tx.signature!) };
+      } catch { /* too large for a legacy transaction: v1 */ }
+    }
     const signers = new Map([cfg.signer, ...extra].map((k) => [k.publicKey.toBase58(), keyOf(k)]));
     const payer = cfg.signer.publicKey.toBase58();
     const { messageBytes, signers: order } = compileV1(ixs, cfg.signer.publicKey, lt);
