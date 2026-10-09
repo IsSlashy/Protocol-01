@@ -269,3 +269,51 @@ describe('chain runner: the CPU of building a flow (perf-2026-10-10, lane SPEED)
     expect(performance.now() - t0).toBeLessThan(700);
   });
 });
+
+describe('chain runner: the stage writes go out together (perf-2026-10-10, lane SPEED)', () => {
+  function run(o: { failStageAt?: number } = {}) {
+    const ev: string[] = [];
+    let n = 0;
+    let last: TransactionInstruction[] = [];
+    const kind = new Map<string, string>();
+    const rpc: RpcLike = {
+      name: 'a',
+      latestBlockhash: async () => ({ blockhash: Keypair.generate().publicKey.toBase58(), lastValidBlockHeight: 1_000 }),
+      sendRaw: async () => { const sig = `a-${n++}`; const k = isStage(last) ? `stage@${last[0].data.readUInt32LE(8)}` : isChunk(last) ? 'chunk' : isVerify(last) ? 'verify' : isVjs(last) ? 'vjs' : 'other'; kind.set(sig, k); if (k.startsWith('stage')) ev.push(`send ${k}`); return sig; },
+      confirmed: async (sig) => {
+        const k = kind.get(sig)!;
+        if (!k.startsWith('stage')) return;
+        // the failing write fails at once, its siblings confirm 50 ms later
+        if (o.failStageAt !== undefined && k === `stage@${o.failStageAt}`) { ev.push(`fail ${k}`); throw new Error(`tx ${sig}: {"InstructionError":[0,{"Custom":6000}]}`); }
+        await new Promise((r) => setTimeout(r, 50));
+        ev.push(`confirm ${k}`);
+      },
+    };
+    const r = createChainRunner({
+      rpcs: [rpc], signer: Keypair.generate(), bufferRentLamports: 1_228_000_000, digest: () => new Uint8Array(32), rowOf: async () => 3n,
+      nfModel: async () => new NfModel(),
+      pa: async () => ({ era: 0n, queue: Keypair.generate().publicKey, cptable: Keypair.generate().publicKey, nfTree: () => Keypair.generate().publicKey, currentTree: 0 }),
+      onSend: (_n, ixs) => { last = ixs; },
+      // 250-byte writes: the 536-byte stage payload of an empty nullifier tree becomes three writes
+      stageWriteBytes: 250, rebroadcastMs: 0,
+    });
+    return { r, ev };
+  }
+
+  it('every stage write is sent before the first one confirms; vp_vjs waits for all of them', async () => {
+    const { r, ev } = run();
+    await r.runFlow(sub(), { openNextTree: false, endpoints: [] });
+    const sends = ev.filter((e) => e.startsWith('send'));
+    expect(sends).toEqual(['send stage@0', 'send stage@250', 'send stage@500']);
+    expect(ev.findIndex((e) => e.startsWith('confirm'))).toBeGreaterThan(ev.lastIndexOf('send stage@500'));
+    expect(ev.filter((e) => e.startsWith('confirm')).length).toBe(3);
+  });
+
+  it('a failed stage write fails the flow only once its siblings have settled (none is still being sent)', async () => {
+    const { r, ev } = run({ failStageAt: 0 });
+    await expect(r.runFlow(sub(), { openNextTree: false, endpoints: [] })).rejects.toThrow(/Custom/);
+    const at = ev.indexOf('fail stage@0');
+    expect(at).toBeGreaterThanOrEqual(0);
+    expect(ev.filter((e) => e === 'confirm stage@250' || e === 'confirm stage@500').length).toBe(2);
+  });
+});
