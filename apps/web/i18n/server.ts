@@ -37,18 +37,22 @@ import type { Locale } from "./index";
  * i18n/index.tsx falls through to the browser language; the server equivalent is
  * `Accept-Language`, read below, and the two agree.
  *
- * WHAT THE SERVER STILL CANNOT SEE is the explicit stored choice
- * (`p01-web-locale`) in localStorage. The site ships no language switcher, so
- * nothing writes that key in normal use; if one is ever added it has to write a
- * cookie too, or this shell will disagree with the panels again.
+ * THE EXPLICIT CHOICE [2026-10-09]. The header's EN / FR switcher stores the
+ * choice in localStorage (`p01-web-locale`), which the server cannot see, so a
+ * visitor from France who pressed EN kept a French shell above English panels.
+ * setLocale() in i18n/index.tsx now writes a cookie of the same name too, and
+ * it wins here before the country, as the stored choice wins on the client.
  */
 const FRENCH_COUNTRIES = new Set(["FR", "CA", "CH"]);
 const COUNTRY_COOKIE = "styx-country";
+const CHOICE_COOKIE = "p01-web-locale";
 
 const dictionaries = { en, fr } as const;
 
 export async function getServerLocale(): Promise<Locale> {
   const store = await cookies();
+  const chosen = store.get(CHOICE_COOKIE)?.value;
+  if (chosen === "en" || chosen === "fr") return chosen;
   const country = store.get(COUNTRY_COOKIE)?.value?.toUpperCase();
   if (country) return FRENCH_COUNTRIES.has(country) ? "fr" : "en";
 
