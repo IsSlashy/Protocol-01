@@ -28,6 +28,12 @@ export type StyxEvent =
   | { kind: 'proofComputed'; planId: string; ms: number }
   | { kind: 'backupWritten'; ids: string[] }
   | { kind: 'transactionSent'; planId: string; attempt: number }
+  /**
+   * fix-2026-10-11 D1: the relayer did not answer the hand-over (a timeout, a dropped connection, a 5xx). The payment may
+   * already be on its way: the wallet follows it and never sends a second one for it; the screens say it is still
+   * processing, never that it was not sent.
+   */
+  | { kind: 'stillProcessing'; planId: string }
   /** WP10c: the payment's place at the relayer: n >= 1 waits for a free buffer (1 = next), 0 = being sent now */
   | { kind: 'queued'; planId: string; position: number }
   | { kind: 'confirmed'; planId: string; slot: bigint }
