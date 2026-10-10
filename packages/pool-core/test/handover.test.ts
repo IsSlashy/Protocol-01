@@ -81,10 +81,10 @@ describe('the hand-over to the relayer (fix-2026-10-11 D1)', () => {
 
   it('a refusal (4xx) still stops the send at once: no wait, nothing sent again', async () => {
     const bodies: Uint8Array[] = [];
-    const { A, pp } = await ready((r) => ({ ...r, submit: async (b) => { bodies.push(b); throw httpError('relayer ack', 413); } }));
-    const t0 = Date.now();
+    let at = 0;
+    const { A, pp } = await ready((r) => ({ ...r, submit: async (b) => { bodies.push(b); at = Date.now(); throw httpError('relayer ack', 413); } }));
     await expect(A.wal.send(pp, { waitLandingMs: 30_000, resendMs: 10 })).rejects.toThrow(/HTTP 413/);
-    expect(Date.now() - t0).toBeLessThan(5_000);
+    expect(Date.now() - at).toBeLessThan(5_000); // from the refusal, not the landing wait (30 s)
     expect(bodies.length).toBe(1);
     expect(kinds(A)).not.toContain('stillProcessing');
   });
