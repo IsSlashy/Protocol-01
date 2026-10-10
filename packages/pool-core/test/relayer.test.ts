@@ -304,3 +304,52 @@ describe('WP10c: the pool bounds come from the chain view (service.ts passed non
   });
 });
 
+
+describe('relayer: a submission sent again (fix-2026-10-11 D1)', () => {
+  it('a duplicate of a job it holds is that job: one flow, its status and its persisted copy kept', async () => {
+    let release!: () => void;
+    const gate = new Promise<void>((r) => { release = r; });
+    const runs: Submission[] = [];
+    const H = harness(() => view(), true, { transport: { runFlow: async (s) => { runs.push(s); await gate; return 'sig1'; } } });
+    const sub = makeSub();
+    const body = encodeSubmission(sub);
+    const id = jobIdOf(sub.statement);
+    await H.relayer.submit('203.0.113.7', body);
+    await settle();
+    expect(H.relayer.status(id).state).toBe('running');
+    expect(await H.store.keys()).toContain(`job:${id}`);
+    // the answer was lost on the way (a timeout at the site): the sender sends the same bytes again, twice
+    expect((await H.relayer.submit('203.0.113.7', body)).length).toBe(ACK_BYTES);
+    await H.relayer.submit('198.51.100.23', body);
+    await settle();
+    expect(runs.length).toBe(1);
+    expect(H.relayer.status(id).state).toBe('running'); // never 'refused: nullifier' over its own job
+    expect(await H.store.keys()).toContain(`job:${id}`); // still resumed by a restarted worker
+    expect(H.logs.filter((l) => l === 'duplicate: the job is already held').length).toBe(2);
+    release();
+    await H.relayer.idle();
+    expect(H.relayer.status(id)).toMatchObject({ state: 'landed', signature: 'sig1' });
+    // once landed, a late copy is still that job: no flow, no refusal over its status
+    await H.relayer.submit('203.0.113.7', body);
+    await settle();
+    expect(runs.length).toBe(1);
+    expect(H.relayer.status(id).state).toBe('landed');
+  });
+
+  it('two copies arriving together (before the first is listed) make one flow', async () => {
+    const H = harness();
+    const body = encodeSubmission(makeSub());
+    await Promise.all([H.relayer.submit('203.0.113.7', body), H.relayer.submit('203.0.113.7', body)]);
+    await H.relayer.idle();
+    expect(H.flows.length).toBe(1);
+  });
+
+  it('a job the relayer never got (its first copy lost before it) runs on the copy sent again', async () => {
+    const H = harness();
+    const sub = makeSub();
+    await H.relayer.submit('203.0.113.7', encodeSubmission(sub));
+    await H.relayer.idle();
+    expect(H.flows.length).toBe(1);
+    expect(H.relayer.status(jobIdOf(sub.statement)).state).toBe('landed');
+  });
+});

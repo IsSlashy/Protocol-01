@@ -310,6 +310,8 @@ export function createRelayer(cfg: RelayerConfig): Relayer {
   // the handlers in progress (parse, cheap checks, admission), for idle()
   const handling = new Set<Promise<void>>();
   const track = (p: Promise<void>) => { handling.add(p); void p.finally(() => handling.delete(p)); };
+  // fix-2026-10-11 D1: the ids of the jobs being taken in (parse to admission), before their status is listed
+  const taking = new Set<string>();
   async function handle(body: Uint8Array): Promise<void> {
     adm.received();
     const p = parse(body);
@@ -320,6 +322,15 @@ export function createRelayer(cfg: RelayerConfig): Relayer {
     // (a) cheap checks: field bounds first (no state), then the cached view and our own sets (no RPC on this path)
     const pre = structural(st);
     if (pre) { reject(pre); return; }
+    // fix-2026-10-11 D1: a submission the sender sent again (its answer was lost: a timeout or a 5xx on the way) is the
+    // job this relayer already holds: never a second flow, and its status and its persisted copy stay that job's
+    const id = jobIdOf(sub.statement);
+    const held = jobs.get(id);
+    if (taking.has(id) || (held && now() - held.at <= 3_600_000)) { log('duplicate: the job is already held'); return; }
+    taking.add(id);
+    try { await take(body, sub, st, id); } finally { taking.delete(id); }
+  }
+  async function take(body: Uint8Array, sub: Submission, st: Statement, id: string): Promise<void> {
     let v = await localView();
     let local = cheapReject(st, localState(v));
     // a statement newer than the cached view waits for the next refresh (one per half second whatever the load)
@@ -327,7 +338,6 @@ export function createRelayer(cfg: RelayerConfig): Relayer {
       v = await refreshForNewer();
       local = cheapReject(st, localState(v));
     }
-    const id = jobIdOf(sub.statement);
     if (local) { reject(local); mark(id, { state: 'refused', reason: local }); await unpersist(id); return; }
     // (b) one in-flight submission per nullifier; the bounded queue and the breaker come before any verification
     reserve(st);
