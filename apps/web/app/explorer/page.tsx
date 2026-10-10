@@ -313,7 +313,7 @@ export default function ExplorerPage() {
                             <span className="styx-row-key">{fmt(d.sol, 3)} SOL</span>
                             <span className="styx-row-leader" aria-hidden="true" />
                             <span className="styx-row-value">
-                              {figure(d.deposits)} {v2t("crowd.deposits")}
+                              {d.deposits === null ? "n/a" : `${fmt(d.deposits, 0)} ${v2t("crowd.deposits")}`}
                             </span>
                           </div>
                         ))}
@@ -321,7 +321,7 @@ export default function ExplorerPage() {
                           <span className="styx-row-key">{v2t("crowd.total")}</span>
                           <span className="styx-row-leader" aria-hidden="true" />
                           <span className="styx-row-value">
-                            {figure(v2.deposits)} {v2t("crowd.deposits")}
+                            {v2.deposits === null ? "n/a" : `${fmt(v2.deposits, 0)} ${v2t("crowd.deposits")}`}
                           </span>
                         </div>
                         {v2.deposits === null ? <p className="styx-note">{v2t("crowd.doorsCounting")}</p> : null}
@@ -357,14 +357,15 @@ export default function ExplorerPage() {
                   {v2t("proof.subtitle")}
                 </p>
                 <div className="styx-panel">
-                  <div className="styx-panel-body cx-explorer-facts">
-                    {(["system", "circuit", "size", "check", "records", "wallet"] as const).map((f) => (
-                      <div className="styx-row" key={f}>
-                        <span className="styx-row-key">{v2t(`proof.${f}Key`)}</span>
-                        <span className="styx-row-leader" aria-hidden="true" />
-                        <span className="styx-row-value">{v2t(`proof.${f}Value`)}</span>
-                      </div>
-                    ))}
+                  <div className="styx-panel-body">
+                    <dl className="cx-explorer-facts">
+                      {(["system", "circuit", "size", "check", "records", "wallet"] as const).map((f) => (
+                        <div key={f}>
+                          <dt className="styx-mono">{v2t(`proof.${f}Key`)}</dt>
+                          <dd>{v2t(`proof.${f}Value`)}</dd>
+                        </div>
+                      ))}
+                    </dl>
                     <p className="styx-note cx-explorer-scope">{v2t("proof.scope")}</p>
                   </div>
                 </div>
