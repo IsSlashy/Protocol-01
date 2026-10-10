@@ -128,3 +128,35 @@
     line-height: 1.5;
   }
 }
+
+/* ---- v2 (switch on): the deposits per size, the proof facts --------------- */
+
+.cx-explorer-subhead {
+  margin: clamp(2rem, 5vw, 3rem) 0 0.75rem;
+  font-family: var(--styx-serif);
+  font-weight: var(--styx-serif-small);
+  font-size: 1.5rem;
+  line-height: 1.15;
+}
+
+.cx-explorer-doors .styx-row-key {
+  min-width: 9ch;
+  color: var(--styx-fg);
+}
+
+.cx-explorer-doors .cx-explorer-doors-total .styx-row-key {
+  font-weight: 600;
+}
+
+.cx-explorer-facts .styx-row {
+  align-items: baseline;
+}
+
+.cx-explorer-facts .styx-row-value {
+  text-align: right;
+  max-width: 46ch;
+}
+
+.cx-explorer-scope {
+  margin-top: 1.25rem;
+}
