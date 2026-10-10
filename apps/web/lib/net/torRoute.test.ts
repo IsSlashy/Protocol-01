@@ -3,10 +3,10 @@
  * our .onion relayer) the submissions AND every chain read go to the relayer's .onion endpoint; the browser makes
  * no request to any RPC host directly. Outside Tor nothing changes.
  */
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { Connection, PublicKey } from '@solana/web3.js';
 import { httpMirror, httpRelayer, type FetchLike } from '@protocol-01/pool-core';
-import { detectTorBase, routesFor, torSignal } from './torRoute';
+import { detectTorBase, PROBE_TIMEOUT_MS, probeKeys, probeRead, routesFor, torSignal } from './torRoute';
 
 const ONION = 'http://' + 'a'.repeat(56) + '.onion';
 const CSV = `https://styx.cash,${ONION}`;
@@ -77,3 +77,47 @@ describe('Tor detection', () => {
     expect(r.rpc).toBe(`${ONION}/api/v2/read`);
   });
 });
+
+describe('the .onion probe (founder 2026-10-10: 15 s, no plain JSON-RPC on the onion)', () => {
+  afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals(); });
+  // a fetch answering 200 after `ms`, or never; aborted by the probe's signal
+  const slowFetch = (calls: { url: string; init?: RequestInit }[], ms: number | null) => (url: string, init?: RequestInit) => {
+    calls.push({ url, init });
+    return new Promise<Response>((ok, no) => {
+      init?.signal?.addEventListener('abort', () => no(new Error('aborted')));
+      if (ms !== null) setTimeout(() => ok(new Response('k', { status: 200 })), ms);
+    });
+  };
+
+  it('waits 15 s for a slow rendezvous (measured up to 8.8 s), then gives up', async () => {
+    expect(PROBE_TIMEOUT_MS).toBe(15_000);
+    vi.useFakeTimers();
+    const calls: { url: string; init?: RequestInit }[] = [];
+    vi.stubGlobal('fetch', slowFetch(calls, 9_000));
+    const keys = probeKeys(ONION);
+    const read = probeRead(`${ONION}/api/v2/read`);
+    await vi.advanceTimersByTimeAsync(9_000);
+    expect(await keys).toBe(true);
+    expect(await read).toBe(true);
+    // the build with OHTTP probes with a GET of the public key config: no body, nothing of the user, no preflight
+    expect(calls[0].url).toBe(`${ONION}/api/v2/ohttp-keys`);
+    expect(calls[0].init?.method).toBeUndefined();
+    expect(calls[0].init?.body).toBeUndefined();
+    expect(calls[0].init?.headers).toBeUndefined();
+    vi.stubGlobal('fetch', slowFetch(calls, null));
+    let settled = false;
+    const never = probeKeys(ONION).then((v) => { settled = true; return v; });
+    await vi.advanceTimersByTimeAsync(14_999);
+    expect(settled).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(await never).toBe(false);
+  });
+
+  it('detectTorBase hands the probe the .onion base', async () => {
+    const asked: string[] = [];
+    const env = { hostname: 'styx.cash', userAgent: TOR_UA, timeZone: 'UTC', origin: 'https://styx.cash' };
+    expect(await detectTorBase({ ...env, endpointsCsv: ONION, probe: async (b) => { asked.push(b); return true; } })).toBe(ONION);
+    expect(asked).toEqual([ONION]);
+  });
+});
+
