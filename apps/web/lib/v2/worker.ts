@@ -15,8 +15,18 @@ export function workerUrl(): string | null {
  */
 const MAX_BODY = 176_772 + 4_096;
 
+/**
+ * fix-2026-10-11 D1: how long the site waits for the worker. It was 15 s, and right after a worker restart a sealed
+ * submission took about 20 s: the site answered 503 while the worker had taken it, and it landed (2026-10-10 18:05Z).
+ * One minute covers the slowest answer seen with room; each forwarding route's maxDuration is above it
+ * (__tests__/api/v2WorkerForward.test.ts), within the plan's limit (the relay route already runs 300 s).
+ */
+export const FORWARD_TIMEOUT_MS = 60_000;
+/** the maxDuration (s) of a route that forwards to the worker and needs no more: the forward timeout, then the answer */
+export const FORWARD_ROUTE_MAX_S = 90;
+
 /** POST (or GET) to the worker's route; null when the worker did not answer (the route answers 503) */
-export async function forward(path: string, method: 'GET' | 'POST', body?: Uint8Array, query = '', extra: Record<string, string> = {}, timeoutMs = 15_000): Promise<Response | null> {
+export async function forward(path: string, method: 'GET' | 'POST', body?: Uint8Array, query = '', extra: Record<string, string> = {}, timeoutMs = FORWARD_TIMEOUT_MS): Promise<Response | null> {
   return forwardTo(workerUrl(), path, method, body, query, extra, timeoutMs);
 }
 
@@ -30,7 +40,7 @@ export function readGatewayUrl(): string | null {
 }
 
 /** forward() to a given base */
-export async function forwardTo(base: string | null, path: string, method: 'GET' | 'POST', body?: Uint8Array, query = '', extra: Record<string, string> = {}, timeoutMs = 15_000): Promise<Response | null> {
+export async function forwardTo(base: string | null, path: string, method: 'GET' | 'POST', body?: Uint8Array, query = '', extra: Record<string, string> = {}, timeoutMs = FORWARD_TIMEOUT_MS): Promise<Response | null> {
   if (!base) return null;
   if (body && body.length > MAX_BODY) return new Response('', { status: 413 });
   try {

@@ -7,6 +7,8 @@ import { mirrorQuery, withMirrorCache } from '@/lib/v2/mirrorCache';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
+// fix-2026-10-11 D1: above the forward timeout (lib/v2/worker.ts FORWARD_TIMEOUT_MS), so the route answers before it ends
+export const maxDuration = 90;
 
 export async function GET(req: Request) {
   const m = mirrorQuery(new URL(req.url).searchParams);
