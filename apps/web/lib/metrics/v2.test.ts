@@ -220,6 +220,18 @@ describe('the running count of deposits per size', () => {
     expect(t3).toMatchObject({ complete: true, counts: { '2000000000': 20 }, vaultCursor: 'dep0' });
   });
 
+  it('a read still refused ends the round just before it, keeping what came before', async () => {
+    // oldest first: d1, d2, then m, which the RPC cannot return
+    const r = fakeRpc({ vaultSigs: ['m', 'd2', 'd1'], accSigs: [], missingTx: new Set(['m']) });
+    const real = r.rpc.getTransaction.bind(r.rpc);
+    (r.rpc as { getTransaction: unknown }).getTransaction = async (s: string) => {
+      const got = await real(s);
+      return got && { meta: { logMessages: fx.transactions.deposit.logMessages } };
+    };
+    const t = await advanceDoorTally(r.rpc, 0n, cfg, null, 5_000);
+    expect(t).toMatchObject({ complete: false, vaultCursor: 'd2', counts: { '2000000000': 2 } });
+  });
+
   it('a rate limit on parallel reads falls back to one read at a time', async () => {
     const r = fakeRpc({ vaultSigs: ['a', 'b', D], accSigs: [], oneAtATime: true });
     const t = await advanceDoorTally(r.rpc, 0n, cfg, null, 5_000);

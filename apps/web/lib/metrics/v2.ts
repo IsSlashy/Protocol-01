@@ -194,25 +194,28 @@ export async function advanceDoorTally(
     while (i < vault.length) {
       // at least one step per round, so a slow listing (a throttled RPC) cannot stall the count
       if (steps++ > 0 && now() - start > budgetMs) return t;
-      const step: string[] = [];
+      // the next step: up to TX_STEP transactions to read, by their position in `vault`
+      const step: number[] = [];
       let j = i;
       while (j < vault.length && step.length < TX_STEP) {
         const s = vault[j];
-        if (!s.err && !poolTx.has(s.signature)) step.push(s.signature);
+        if (!s.err && !poolTx.has(s.signature)) step.push(j);
         j++;
       }
       const read = (sig: string) => rpc.getTransaction(sig, { commitment: 'finalized', maxSupportedTransactionVersion: 0 });
-      // A per-method rate limit (the keyless public endpoint refuses parallel reads): the refused ones are read again,
-      // one at a time; a second refusal ends the round.
-      const settled = await Promise.allSettled(step.map(read));
-      const txs: Awaited<ReturnType<typeof read>>[] = [];
-      for (let k = 0; k < step.length; k++) {
-        const s = settled[k];
-        txs.push(s.status === 'fulfilled' ? s.value : await read(step[k]));
-      }
-      if (txs.some((x) => !x)) return t; // a transaction the RPC cannot return yet: the next round retries it
-      for (const tx of txs) {
-        for (const ev of poolLogsOf(tx!.meta?.logMessages ?? [])) {
+      const settled = await Promise.allSettled(step.map((k) => read(vault[k].signature)));
+      for (let n = 0; n < step.length; n++) {
+        const k = step[n];
+        const s = settled[n];
+        // A per-method rate limit (the keyless public endpoint refuses parallel reads): a refused read is tried once
+        // more on its own. A transaction still missing ends the round just before it: the count and the cursor cover
+        // everything older, and the next round starts with it.
+        const tx = s.status === 'fulfilled' && s.value ? s.value : await read(vault[k].signature).catch(() => null);
+        if (!tx) {
+          if (k > 0) t.vaultCursor = vault[k - 1].signature;
+          return t;
+        }
+        for (const ev of poolLogsOf(tx.meta?.logMessages ?? [])) {
           if (ev.kind !== 'deposit' || ev.migrated) continue;
           const d = doorOfValue(ev.door, cfg.doors);
           if (d === null) t.unmatched++;
