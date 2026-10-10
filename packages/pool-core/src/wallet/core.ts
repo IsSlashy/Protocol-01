@@ -31,6 +31,15 @@ import { EXIT_GRID, EXIT_SPREAD_SECONDS, exactExitRisk, requestTimeCheck, selfLi
 
 /** slots kept between the discreet hand-over and t_lo + E: the proof, the request and the relayer's view */
 const DISCREET_MARGIN_SLOTS = 40n;
+/** fix-2026-10-11 D1: how many times a submission the relayer did not answer is sent again (the same bytes) */
+export const HANDOVER_RESENDS = 2;
+
+/** fix-2026-10-11 D1: the HTTP status of a relayer refusal (4xx) a transport error carries, or null when it says nothing
+ * of the submission (no status: a timeout or a dropped connection; 408, 425, 429 or a 5xx: it may have been taken) */
+export function refusalStatus(e: unknown): number | null {
+  const s = (e as { status?: unknown } | null)?.status;
+  return typeof s === 'number' && s >= 400 && s < 500 && s !== 408 && s !== 425 && s !== 429 ? s : null;
+}
 
 export class GuardHoldError extends Error {
   constructor(readonly verdict: GuardVerdict) { super('the wallet guard holds this payment'); this.name = 'GuardHoldError'; }
@@ -382,6 +391,27 @@ export function createStyxWallet(deps: StyxWalletDeps) {
 
   /** WP10c: the job id of a statement on the worker (relayer/index.ts jobIdOf), computed on the device */
   const jobIdHex = (statement: Uint8Array) => toHex(sha256(statement).subarray(0, 16));
+
+  /**
+   * fix-2026-10-11 D1: hands one submission to the relayer. A refusal (4xx) throws as before. A failure that says nothing
+   * of the submission is never taken for "not sent" (2026-10-10 18:05Z: the site's forward gave up after 15 s, answered
+   * 503, and the worker had taken the job: it landed, and the client sent it again): the wallet says it is still
+   * processing, asks the job's status where the relayer serves one, and sends the same bytes again only while the job
+   * is not known there (the worker answers a copy of a job it holds with that job: relayer/index.ts). Returns the first
+   * failure when the relayer never acknowledged the job (the caller throws it if nothing lands), else null.
+   */
+  async function handOver(body: Uint8Array, planId: string, id: string, o: { resendMs?: number }): Promise<unknown> {
+    let first: unknown;
+    try { await deps.relayer.submit(body); return null; } catch (e) { if (refusalStatus(e) !== null) throw e; first = e; }
+    emit({ kind: 'stillProcessing', planId });
+    for (let k = 0; k < HANDOVER_RESENDS; k++) {
+      await new Promise((r) => setTimeout(r, (o.resendMs ?? 3_000) * 2 ** k));
+      const s = deps.relayer.status ? await deps.relayer.status(id).catch(() => null) : null;
+      if (s && s.state !== 'unknown') return null; // the relayer holds it (or already ended it): follow it
+      try { await deps.relayer.submit(body); return null; } catch (e) { if (refusalStatus(e) !== null) return first; }
+    }
+    return first;
+  }
 
   /**
    * WP10c (the live flood of 2026-10-06): wait for a landing while following the job on the worker when it serves
@@ -774,7 +804,7 @@ export function createStyxWallet(deps: StyxWalletDeps) {
       return { plan, proofStartedAt: st.startedAt, cancel: () => { st.next?.cancel(); prepared.delete(plan.id); } };
     },
     /** Send: guard first (hold never sends), then per attempt: prove, write the backup, hand to the relayer, wait for the landing. */
-    async send(pp: PreparedPayment, o: { mode?: 'immediate' | 'discreet'; waitLandingMs?: number; via?: (body: Uint8Array) => Promise<unknown>; discreetWaitMs?: number; discreetPollMs?: number; statusPollMs?: number; queueWaitMs?: number } = {}): Promise<SendResult> {
+    async send(pp: PreparedPayment, o: { mode?: 'immediate' | 'discreet'; waitLandingMs?: number; via?: (body: Uint8Array) => Promise<unknown>; discreetWaitMs?: number; discreetPollMs?: number; statusPollMs?: number; queueWaitMs?: number; resendMs?: number } = {}): Promise<SendResult> {
       const st = prepared.get(pp.plan.id);
       if (!st || !st.ctx || !st.vp || !st.next) throw new PlanError('cancelled', 'this payment was cancelled');
       const sendMode = o.mode ?? 'immediate';
@@ -831,10 +861,13 @@ export function createStyxWallet(deps: StyxWalletDeps) {
         const nf1 = toHex(at.statement.nf1);
         const landed = new Promise<bigint>((ok) => landings.set(nf1, ok));
         const body = encodeSubmission({ mode: sendMode, kind: 'real', statement: pub, proof, records: at.records, recipient: at.recipient, claimSig: padSig(st.pad, proof, pub, st.submitter) });
-        if (o.via) await o.via(body); else await deps.relayer.submit(body);
+        let unacked: unknown = null;
+        if (o.via) await o.via(body); else unacked = await handOver(body, pp.plan.id, jobIdHex(pub), o);
         emit({ kind: 'transactionSent', planId: pp.plan.id, attempt: attempt + 1 });
         const slot = await waitLanding(landed, jobIdHex(pub), pp.plan.id, at.statement.tHi, o);
         landings.delete(nf1);
+        // never acknowledged and nothing landed in the landing wait: the relayer's failure, as before (no new proof)
+        if (slot === null && unacked) throw unacked;
         if (slot !== null) {
           await vault!.update(`attempt:${vp.id}:${at.i}`, { data: { landedAt: String(now()) } });
           // WP10e item 4: a landed exit is kept locally with its wallet (never cleared): later exits sum by destination
@@ -988,10 +1021,11 @@ export function createStyxWallet(deps: StyxWalletDeps) {
       await writeHandoff(ctx, vp, run.at);
       const nf1 = toHex(run.at.statement.nf1);
       const landed = new Promise<bigint>((ok) => landings.set(nf1, ok));
-      await deps.relayer.submit(encodeSubmission({ mode: 'immediate', kind: 'real', statement: run.pub, proof, records: run.at.records, recipient: run.at.recipient, claimSig: sig }));
+      const unacked = await handOver(encodeSubmission({ mode: 'immediate', kind: 'real', statement: run.pub, proof, records: run.at.records, recipient: run.at.recipient, claimSig: sig }), id, jobIdHex(run.pub), {});
       emit({ kind: 'transactionSent', planId: id, attempt: 1 });
       const slot = await Promise.race([landed, new Promise<null>((r) => setTimeout(() => r(null), o.waitLandingMs ?? 120_000))]);
       landings.delete(nf1);
+      if (slot === null && unacked) throw unacked;
       if (slot === null) { emit({ kind: 'failed', planId: id, reason: residualR4, retryable: true }); throw new PlanError('ask-user', 'the claim did not land: ask the user'); }
       // WP10d point 58: a received amount (the exit checks keep the wallet from withdrawing it exactly); its own entry,
       // never cleared, since the attempt entry goes once the windows pass its t_hi (live finding 2026-10-07)
@@ -1050,10 +1084,11 @@ export function createStyxWallet(deps: StyxWalletDeps) {
       await writeHandoff(ctx, vp, run.at);
       const nf1 = toHex(run.at.statement.nf1);
       const landed = new Promise<bigint>((ok) => landings.set(nf1, ok));
-      await deps.relayer.submit(encodeSubmission({ mode: 'immediate', kind: 'real', statement: run.pub, proof, records: run.at.records, recipient: run.at.recipient, claimSig: padSig(pad, proof, run.pub, submitter) }));
+      const unacked = await handOver(encodeSubmission({ mode: 'immediate', kind: 'real', statement: run.pub, proof, records: run.at.records, recipient: run.at.recipient, claimSig: padSig(pad, proof, run.pub, submitter) }), id, jobIdHex(run.pub), {});
       emit({ kind: 'transactionSent', planId: id, attempt: 1 });
       const slot = await Promise.race([landed, new Promise<null>((r) => setTimeout(() => r(null), o.waitLandingMs ?? 120_000))]);
       landings.delete(nf1);
+      if (slot === null && unacked) throw unacked;
       if (slot === null) { emit({ kind: 'failed', planId: id, reason: residualR4, retryable: true }); throw new PlanError('ask-user', 'the take-back did not land: ask the user'); }
       await v.update(refundId, { data: { refunded: '1' } });
       emit({ kind: 'confirmed', planId: id, slot });

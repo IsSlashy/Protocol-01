@@ -19,8 +19,11 @@ export const RELAY_PATH = '/api/v2/relay';
 export const MIGRATE_PATH = '/api/v2/migrate';
 export const SWEEP_PATH = '/api/v2/sweep';
 
+/** fix-2026-10-11 D1: a failed answer carries its HTTP status (wallet/core.ts refusalStatus: a refusal or not) */
+export const httpError = (what: string, status: number): Error => Object.assign(new Error(`${what}: HTTP ${status}`), { status });
+
 async function bytes(r: Awaited<ReturnType<FetchLike>>, what: string): Promise<Uint8Array> {
-  if (!r.ok) throw new Error(`${what}: HTTP ${r.status}`);
+  if (!r.ok) throw httpError(what, r.status);
   return new Uint8Array(await r.arrayBuffer());
 }
 
