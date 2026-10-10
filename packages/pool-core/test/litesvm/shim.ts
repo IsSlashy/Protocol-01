@@ -57,7 +57,7 @@ export class Bridge {
   close() { this.proc.kill(); }
 }
 
-interface Landed { sig: string; slot: number; unix: number; ok: boolean; err?: string; logs: string[]; keys: string[]; legacy: unknown | null; fee: number }
+interface Landed { sig: string; slot: number; unix: number; ok: boolean; err?: string; logs: string[]; keys: string[]; legacy: unknown | null; fee: number; v1?: unknown | null }
 
 const ED25519_PROGRAM = 'Ed25519SigVerify111111111111111111111111111';
 
@@ -94,7 +94,7 @@ export function lookupTablesOf(wire: Uint8Array): string[] {
 
 /** Decode any wire transaction (legacy, v0, v1) into its fee payer and instructions; a v0 lookup is resolved from
  * `tables` (address -> its addresses) into the full key list: static, then loaded writable, then loaded readonly. */
-export function decodeWire(wire: Uint8Array, tables: Map<string, string[]> = new Map()): { sig: string; payer: string; ixs: BridgeIx[]; keys: string[]; header: { s: number; rs: number; ru: number }; legacy: unknown | null } {
+export function decodeWire(wire: Uint8Array, tables: Map<string, string[]> = new Map()): { sig: string; payer: string; ixs: BridgeIx[]; keys: string[]; header: { s: number; rs: number; ru: number }; legacy: unknown | null; v1?: unknown | null } {
   const tx = getTransactionDecoder().decode(wire);
   const msg = getCompiledTransactionMessageDecoder().decode(tx.messageBytes) as unknown as {
     version: 'legacy' | 0 | 1; header: { numSignerAccounts: number; numReadonlySignerAccounts: number; numReadonlyNonSignerAccounts: number };
@@ -134,12 +134,14 @@ export function decodeWire(wire: Uint8Array, tables: Map<string, string[]> = new
   }
   const sigBytes = Object.values(tx.signatures)[0] as Uint8Array | null;
   const sig = bs58.encode(sigBytes ?? new Uint8Array(64));
-  const legacy = msg.version === 1 ? null : {
+  const message = {
     accountKeys: msg.staticAccounts, recentBlockhash: msg.lifetimeToken,
     header: { numRequiredSignatures: h.numSignerAccounts, numReadonlySignedAccounts: h.numReadonlySignerAccounts, numReadonlyUnsignedAccounts: h.numReadonlyNonSignerAccounts },
     instructions: msg.instructions.map((ix) => ({ programIdIndex: ix.programAddressIndex, accounts: ix.accountIndices ?? [], data: bs58.encode(ix.data ?? new Uint8Array()), stackHeight: null })),
   };
-  return { sig, payer: msg.staticAccounts[0], ixs, keys: msg.staticAccounts, header: { s: h.numSignerAccounts, rs: h.numReadonlySignerAccounts, ru: h.numReadonlyNonSignerAccounts }, legacy };
+  // fix-2026-10-11 D2: a v1 transaction is served as devnet serves it (version 1 asked for), -32015 otherwise
+  const legacy = msg.version === 1 ? null : message;
+  return { sig, payer: msg.staticAccounts[0], ixs, keys: msg.staticAccounts, header: { s: h.numSignerAccounts, rs: h.numReadonlySignerAccounts, ru: h.numReadonlyNonSignerAccounts }, legacy, v1: msg.version === 1 ? message : null };
 }
 
 export interface Shim { url: string; wsUrl: string; bridge: Bridge; landed: Landed[]; close(): Promise<void>; exec(payer: string, ixs: BridgeIx[]): Promise<ExecResult & { sig: string }> }
@@ -154,7 +156,7 @@ export async function startShim(bridge: Bridge): Promise<Shim> {
 
   async function record(d: ReturnType<typeof decodeWire>, r: ExecResult, sigOverride?: string): Promise<Landed> {
     const sig = sigOverride ?? (d.sig === bs58.encode(new Uint8Array(64)) ? bs58.encode(Buffer.from(`synthetic-${++counter}`.padEnd(64, '.'))) : d.sig);
-    const l: Landed = { sig, slot: r.slot, unix: r.unix, ok: r.ok, err: r.err, logs: r.logs, keys: d.keys, legacy: d.legacy, fee: 5_000 * d.header.s };
+    const l: Landed = { sig, slot: r.slot, unix: r.unix, ok: r.ok, err: r.err, logs: r.logs, keys: d.keys, legacy: d.legacy, fee: 5_000 * d.header.s, v1: d.v1 ?? null };
     landed.push(l); bySig.set(sig, l);
     for (const [id, s] of subs) {
       if (s.kind === 'sig' && s.key === sig) {
@@ -214,18 +216,23 @@ export async function startShim(bridge: Bridge): Promise<Shim> {
         return { context: c, value: (params[0] as string[]).map((s) => { const l = bySig.get(s); return l ? { slot: l.slot, confirmations: null, err: l.ok ? null : { InstructionError: l.err }, confirmationStatus: 'finalized' } : null; }) };
       }
       case 'getSignaturesForAddress': {
-        const [addr, o] = params as [string, { before?: string; limit?: number } | undefined];
-        const all = landed.filter((l) => l.keys.includes(addr)).reverse();
+        const [addr, o] = params as [string, { before?: string; until?: string; limit?: number } | undefined];
+        let all = landed.filter((l) => l.keys.includes(addr)).reverse();
+        if (o?.until) { const u = all.findIndex((l) => l.sig === o.until); if (u >= 0) all = all.slice(0, u); }
         let start = 0;
         if (o?.before) start = all.findIndex((l) => l.sig === o.before) + 1;
         return all.slice(start, start + (o?.limit ?? 1_000)).map((l) => ({ signature: l.sig, slot: l.slot, err: l.ok ? null : { InstructionError: l.err }, memo: null, blockTime: l.unix, confirmationStatus: 'finalized' }));
       }
       case 'getTransaction': {
         const l = bySig.get(String(params[0]));
-        if (!l || !l.legacy) return null;
+        if (!l || (!l.legacy && !l.v1)) return null;
+        const max = (params[1] as { maxSupportedTransactionVersion?: number } | undefined)?.maxSupportedTransactionVersion;
+        if (l.v1 && !(max !== undefined && max >= 1)) {
+          throw Object.assign(new Error('Transaction version (1) is not supported by the requesting client. Please try the request again with the following configuration parameter: "maxSupportedTransactionVersion": 1'), { code: -32015 });
+        }
         return {
-          slot: l.slot, blockTime: l.unix, version: 'legacy',
-          transaction: { signatures: [l.sig], message: l.legacy },
+          slot: l.slot, blockTime: l.unix, version: l.v1 ? 1 : 'legacy',
+          transaction: { signatures: [l.sig], message: l.v1 ?? l.legacy },
           meta: { err: l.ok ? null : { InstructionError: l.err }, fee: l.fee, logMessages: l.logs, preBalances: l.keys.map(() => 0), postBalances: l.keys.map(() => 0), innerInstructions: [], loadedAddresses: { writable: [], readonly: [] }, preTokenBalances: [], postTokenBalances: [], rewards: [], status: l.ok ? { Ok: null } : { Err: l.err }, computeUnitsConsumed: 0 },
         };
       }
@@ -241,7 +248,7 @@ export async function startShim(bridge: Bridge): Promise<Shim> {
     req.on('end', async () => {
       const body = JSON.parse(Buffer.concat(parts).toString('utf8')) as { id: unknown; method: string; params?: unknown[] } | { id: unknown; method: string; params?: unknown[] }[];
       const one = async (q: { id: unknown; method: string; params?: unknown[] }) => {
-        try { return { jsonrpc: '2.0', id: q.id, result: await rpc(q.method, q.params ?? []) }; } catch (e) { if (process.env.P01_LITESVM_VERBOSE) console.log(`[shim] ${q.method}: ${(e as Error).stack}`); return { jsonrpc: '2.0', id: q.id, error: { code: -32601, message: (e as Error).message } }; }
+        try { return { jsonrpc: '2.0', id: q.id, result: await rpc(q.method, q.params ?? []) }; } catch (e) { if (process.env.P01_LITESVM_VERBOSE) console.log(`[shim] ${q.method}: ${(e as Error).stack}`); return { jsonrpc: '2.0', id: q.id, error: { code: (e as { code?: number }).code ?? -32601, message: (e as Error).message } }; }
       };
       const out = Array.isArray(body) ? await Promise.all(body.map(one)) : await one(body);
       res.writeHead(200, { 'content-type': 'application/json' });

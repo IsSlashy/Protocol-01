@@ -21,9 +21,11 @@ function fakeConn() {
       const stop = o.until ? sigs.findIndex((s) => s.signature === o.until) : -1;
       return (stop >= 0 ? sigs.slice(0, stop) : sigs).slice(0, o.limit ?? 1000);
     },
-    async getTransaction(sig: string) {
+    // fix-2026-10-11 D2: the feed reads transactions through the connection's raw JSON-RPC (every version)
+    async _rpcRequest(method: string, params: unknown[]) {
+      const sig = String(params[0]);
       calls.push(`tx ${sig}`);
-      return { slot: 5_000 + [...logs.keys()].indexOf(sig), meta: { logMessages: logs.get(sig) ?? [] } };
+      return { result: { slot: 5_000 + [...logs.keys()].indexOf(sig), meta: { err: null, logMessages: logs.get(sig) ?? [] } } };
     },
     onLogs() { throw new Error('no WebSocket on this route'); },
   };

@@ -7,6 +7,7 @@ import { httpMirror, httpRelayer, type FetchLike } from '../../src/transport/htt
 import { MemoryMedium, MemoryStore } from '../../src/vault.js';
 import { pdas, ZK_SHIELDED } from '../../src/chain/ix.js';
 import type { Service } from '../../src/relayer/service.js';
+import type { PoolChain } from '../../src/wallet/types.js';
 import { w } from '../fixture.js';
 import { ERA, type World } from './world.js';
 import { createPowGate, POW_HEADER, POW_PATH, solvePow } from '../../src/pow.js';
@@ -23,6 +24,8 @@ export interface Hooks {
   onRelay?: (body: Uint8Array) => boolean | Promise<boolean>;
   /** the service whose mirror the wallet reads (default W.svc) */
   mirrorSvc?: () => Service;
+  /** the wallet's chain (default W.chain(): the WebSocket feed) */
+  chain?: () => PoolChain;
 }
 
 export function makeWallet(W: World, h: Hooks = {}) {
@@ -49,7 +52,7 @@ export function makeWallet(W: World, h: Hooks = {}) {
   const fetchFn = powFetch(raw, async (ch, body) => { powStats.solved++; return solvePow(ch, body).header; });
   return createStyxWallet({
     w, storage: new MemoryStore(), media: [new MemoryMedium('usb')], mirror: httpMirror('https://styx.test', fetchFn), relayer: httpRelayer('https://styx.test', fetchFn),
-    prover: createProverClient(inlineBackend(w)), chain: W.chain(), pool: { config: pdas.config(ERA).toBytes(), deployment: ZK_SHIELDED.toBytes() }, now: () => W.unix,
+    prover: createProverClient(inlineBackend(w)), chain: h.chain ? h.chain() : W.chain(), pool: { config: pdas.config(ERA).toBytes(), deployment: ZK_SHIELDED.toBytes() }, now: () => W.unix,
   });
 }
 
