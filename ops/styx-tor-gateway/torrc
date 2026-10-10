@@ -18,3 +18,7 @@ HiddenServicePoWQueueRate 250
 HiddenServicePoWQueueBurst 2500
 HiddenServiceMaxStreams 32
 HiddenServiceMaxStreamsCloseCircuit 1
+
+# tor-2026-10-10: Tor sizes its queues from the HOST memory (3/4 of it) by default, far over the container limit of
+# railway.json; under a flood its own OOM handler must act before the container is killed (measured: ~60 MB in use)
+MaxMemInQueues 128 MB
