@@ -243,7 +243,7 @@ struct Pool {
 
 impl Pool {
     fn new() -> Self {
-        let mut svm = LiteSVM::new().with_transaction_history(0);
+        let mut svm = svm_gates(LiteSVM::new().with_transaction_history(0));
         let zk = std::env::var("P01_ZK_SO").expect("P01_ZK_SO names the zk_shielded .so");
         let ve = std::env::var("P01_VERIFIER_V2_SO").expect("P01_VERIFIER_V2_SO names the verifier v2 .so");
         let zkb = std::fs::read(&zk).unwrap();
@@ -757,6 +757,32 @@ impl Pool {
         let _ = w.delta;
         Flow { pi, payload, digest, row, recipient, nfs }
     }
+}
+
+/// [LEAN 2026-10-10] The VM feature gates the CU is measured under. Unset: litesvm's
+/// default, its mainnet list of 2026-07-27, where virtual_address_space_adjustments,
+/// account_data_direct_mapping and direct_account_pointers_in_program_input are all off,
+/// as on mainnet. P01_SVM_GATES=mainnet turns the three off explicitly; =devnet turns
+/// them on, as on devnet. The environments are rebuilt before any program is added.
+fn svm_gates(svm: LiteSVM) -> LiteSVM {
+    const GATES: [&str; 3] = [
+        "7VgiehxNxu53KdxgLspGQY8myE6f7UokaWa4jsGcaSz",
+        "CR3dVN2Yoo95Y96kLSTaziWDAQT2MNEpiWh5cqVq2pNE",
+        "ptr9umikaeAS7ZBBp2fsfRhie16F1V2jCKA2y6gXNAK",
+    ];
+    let on = match std::env::var("P01_SVM_GATES").as_deref() {
+        Err(_) => return svm,
+        Ok("mainnet") => false,
+        Ok("devnet") => true,
+        Ok(o) => panic!("P01_SVM_GATES is `mainnet` or `devnet`, not `{o}`"),
+    };
+    let mut fs = LiteSVM::mainnet_feature_set();
+    for g in GATES {
+        let id = Address::from_str(g).unwrap();
+        if on { fs.activate(&id, 0) } else { fs.deactivate(&id) }
+    }
+    eprintln!("[gates] P01_SVM_GATES={}", if on { "devnet" } else { "mainnet" });
+    svm.with_feature_set(fs).with_builtins()
 }
 
 fn hex(b: &[u8]) -> String {
