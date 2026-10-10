@@ -442,4 +442,26 @@ describe('small UX batch', () => {
     expect(en.v2.claim.expires).toBe('You have about {wait} to claim it. Claiming takes a few seconds.');
     expect(fr.v2.claim.expires).toBe('Vous avez environ {wait} pour l’encaisser. L’encaissement prend quelques secondes.');
   });
+
+  // fix-2026-10-11 D1: a hand-over the relayer did not answer (a timeout or a 5xx) is still processing, never an error
+  it('a slow relayer answer shows "still processing" while the send goes on, and no failure line', async () => {
+    const w = fakeWallet();
+    const listeners: ((e: { kind: string }) => void)[] = [];
+    w.on = vi.fn((l: (e: { kind: string }) => void) => { listeners.push(l); return () => {}; });
+    let finish!: () => void;
+    w.send = vi.fn(() => new Promise<never>((ok) => { finish = () => ok({ planId: 'pay:1', attempts: 1, slot: 9n } as never); }));
+    renderSend(w);
+    fireEvent.change(amountField(), { target: { value: '1' } });
+    fireEvent.change(toField(), { target: { value: REQ_OPEN } });
+    await waitFor(() => expect(sendButton()).toBeEnabled());
+    await act(async () => fireEvent.click(sendButton()));
+    expect(screen.queryByTestId('v2-still-processing')).toBeNull();
+    await act(async () => { for (const l of listeners) l({ kind: 'stillProcessing' }); });
+    expect(screen.getByTestId('v2-still-processing').textContent).toBe(s.stillProcessing);
+    expect(screen.queryByText(new RegExp(s.failed.replace('{reason}', '').trim()))).toBeNull();
+    await act(async () => finish());
+    expect(screen.queryByTestId('v2-still-processing')).toBeNull();
+    expect(fr.v2.send.stillProcessing).toMatch(/^Toujours en cours/);
+  });
 });
+

@@ -15,6 +15,8 @@ import { forward, unavailable, workerUrl } from '@/lib/v2/worker';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
+// fix-2026-10-11 D1: above the forward timeout (lib/v2/worker.ts FORWARD_TIMEOUT_MS), so the route answers before it ends
+export const maxDuration = 90;
 
 export async function POST(req: NextRequest) {
   const enc = new Uint8Array(await req.arrayBuffer());
