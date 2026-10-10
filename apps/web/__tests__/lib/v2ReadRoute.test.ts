@@ -11,14 +11,19 @@ import { Connection, Keypair } from '@solana/web3.js';
 import { createGateway, keyConfigPin } from '../../../../packages/pool-core/src/ohttp/index';
 import { handleOhttpRead } from '../../../../packages/pool-core/src/server/handlers';
 import { createReadGuard } from '../../../../packages/pool-core/src/server/read';
-import { appRpc, createReadRoute } from '@/lib/net/readRoute';
+import { relayerRoute } from '../../../../packages/pool-core/src/transport/ohttp';
+import { SUBMISSION_BYTES } from '../../../../packages/pool-core/src/relayer/submission';
+import { appRpc, createReadRoute, ohttpReadRouteFromEnv, readRouteBase } from '@/lib/net/readRoute';
+import { ohttpRouteFromEnv } from '@/lib/v2/live/ohttpRoute';
 
 const ORIGIN = 'https://styx.test';
+const ONION = 'http://' + 'a'.repeat(56) + '.onion';
 const rb = (n: number) => Uint8Array.from({ length: n }, () => Math.floor(Math.random() * 256));
 
 /** a fake network: the site's read relay (in front of an in-memory gateway) and the site's plain proxy, both answering
  *  from `rpc`; every URL the client asked is recorded */
-async function network(o: { relay?: 'ok' | 'missing' } = {}) {
+async function network(o: { relay?: 'ok' | 'missing'; base?: string } = {}) {
+  const BASE = o.base ?? ORIGIN;
   const gw = await createGateway({ keyId: 1, secretKey: rb(32), randomBytes: rb });
   const urls: string[] = [];
   const rpcSeen: string[] = [];
@@ -41,29 +46,30 @@ async function network(o: { relay?: 'ok' | 'missing' } = {}) {
     const url = String(input);
     urls.push(url);
     const body = init?.body instanceof Uint8Array ? init.body : new Uint8Array(await new Response(init?.body as BodyInit).arrayBuffer());
-    if (url === `${ORIGIN}/api/v2/ohttp-read`) {
+    if (url === `${BASE}/api/v2/ohttp-read`) {
       if (o.relay === 'missing') return new Response('', { status: 404 });
       const r = await handleOhttpRead(gw, { upstream: rpc, guard: createReadGuard() }, body);
       return new Response(r.body as BodyInit, { status: r.status, headers: { 'content-type': r.contentType } });
     }
-    if (url === `${ORIGIN}/api/v2/read`) {
+    if (url === `${BASE}/api/v2/read`) {
       const r = await rpc(new TextDecoder().decode(body));
       return new Response(r.body, { status: r.status, headers: { 'content-type': 'application/json' } });
     }
     throw new Error(`unexpected request to ${url}`);
   });
-  const ohttp = { relayUrl: `${ORIGIN}/api/v2/ohttp-read`, keyConfig: gw.config, pin: keyConfigPin(gw.config), authority: 'styx.test' };
-  return { ohttp, fetchFn, urls, rpcSeen };
+  const ohttp = { relayUrl: `${BASE}/api/v2/ohttp-read`, keyConfig: gw.config, pin: keyConfigPin(gw.config), authority: 'styx.test' };
+  return { ohttp, fetchFn, urls, rpcSeen, gw };
 }
 
 describe('the app RPC with the v2 switch on (point 86)', () => {
   afterEach(() => vi.unstubAllGlobals());
 
-  it('points at our own site, never at Helius, even with a Helius key in the build; Tor keeps its .onion read path', () => {
+  it('points at our own site, never at Helius, even with a Helius key in the build; under Tor the same routed path on the .onion', () => {
     const helius = 'https://devnet.helius-rpc.com/?api-key=K';
     expect(appRpc({ v2: true, torBase: null, origin: ORIGIN, fallback: helius })).toEqual({ endpoint: `${ORIGIN}/api/v2/read`, routed: true });
-    const onion = 'http://' + 'a'.repeat(56) + '.onion';
-    expect(appRpc({ v2: true, torBase: onion, origin: ORIGIN, fallback: helius })).toEqual({ endpoint: `${onion}/api/v2/read`, routed: false });
+    expect(appRpc({ v2: true, torBase: ONION, origin: ORIGIN, fallback: helius })).toEqual({ endpoint: `${ONION}/api/v2/read`, routed: true });
+    expect(readRouteBase(`${ONION}/api/v2/read`)).toBe(ONION);
+    expect(readRouteBase(helius)).toBeNull();
     // the v1 build (switch off) is unchanged
     expect(appRpc({ v2: false, torBase: null, origin: ORIGIN, fallback: helius })).toEqual({ endpoint: helius, routed: false });
   });
@@ -111,5 +117,56 @@ describe('the app RPC with the v2 switch on (point 86)', () => {
     expect(ws).not.toHaveBeenCalled();
     expect(new Set(n.urls)).toEqual(new Set([`${ORIGIN}/api/v2/ohttp-read`]));
     expect(n.rpcSeen.map((x) => JSON.parse(x).method)).toEqual(['getLatestBlockhash', 'sendTransaction', 'getSignatureStatuses']);
+  });
+
+  // founder 2026-10-10, double layer: under Tor the reads, the wallet-signed deposit and the relayer requests go sealed
+  // through the .onion; the onion and our site see sealed bodies only, never a plain JSON-RPC body or a submission
+  it('under Tor every content-bearing call goes sealed to the .onion: reads, the deposit and its polled confirmation, the relayer', async () => {
+    const n = await network({ base: ONION });
+    vi.stubEnv('NEXT_PUBLIC_P01_V2_OHTTP_KEY_CONFIG', Buffer.from(n.gw.config).toString('hex'));
+    vi.stubEnv('NEXT_PUBLIC_P01_V2_OHTTP_KEY_PIN', keyConfigPin(n.gw.config));
+    vi.stubEnv('NEXT_PUBLIC_P01_V2_OHTTP_RELAY_URL', 'https://styx.test/api/v2/ohttp');
+    vi.stubEnv('NEXT_PUBLIC_P01_V2_OHTTP_READ_RELAY_URL', 'https://styx.test/api/v2/ohttp-read');
+    try {
+      // the configured relay URLs name the site: under Tor the .onion carries them anyway
+      const readRoute = ohttpReadRouteFromEnv(ORIGIN, ONION)!;
+      expect(readRoute.relayUrl).toBe(`${ONION}/api/v2/ohttp-read`);
+      expect(ohttpReadRouteFromEnv(ORIGIN)!.relayUrl).toBe(`${ORIGIN}/api/v2/ohttp-read`);
+      const route = createReadRoute({ origin: ONION, ohttp: readRoute, fetchFn: n.fetchFn as unknown as typeof fetch });
+      expect(route.endpoint).toBe(`${ONION}/api/v2/read`);
+      const conn = route.connection();
+      const ws = vi.fn();
+      vi.stubGlobal('WebSocket', ws);
+      const bh = await conn.getLatestBlockhash('confirmed');
+      const signed = Buffer.from(rb(600));
+      const sig = await conn.sendRawTransaction(signed, { skipPreflight: true });
+      const res = await conn.confirmTransaction({ signature: sig, ...bh }, 'confirmed');
+      expect(res.value.err).toBeNull();
+      expect(ws).not.toHaveBeenCalled();
+      expect(new Set(n.urls)).toEqual(new Set([`${ONION}/api/v2/ohttp-read`]));
+      expect(n.rpcSeen.map((x) => JSON.parse(x).method)).toEqual(['getLatestBlockhash', 'sendTransaction', 'getSignatureStatuses']);
+      for (const [, init] of n.fetchFn.mock.calls) {
+        const body = Buffer.from(init!.body as Uint8Array).toString('latin1');
+        for (const needle of ['jsonrpc', 'sendTransaction', 'getLatestBlockhash', signed.toString('base64').slice(0, 24), sig]) expect(body).not.toContain(needle);
+      }
+      // the relayer: sealed to the worker's key and posted to <onion>/api/v2/ohttp, never a plain submission
+      const relay = ohttpRouteFromEnv(ORIGIN, ONION)!;
+      expect(relay.relayUrl).toBe(`${ONION}/api/v2/ohttp`);
+      expect(relay.authority).toBe('styx.test');
+      const sent: { url: string; body: Uint8Array; type?: string }[] = [];
+      const r = relayerRoute({ endpoints: [ONION], ohttp: relay }, async (url, init) => {
+        sent.push({ url, body: init!.body!, type: init?.headers?.['content-type'] });
+        return { ok: false, status: 503, arrayBuffer: async () => new ArrayBuffer(0), json: async () => ({}) };
+      });
+      expect(r.route.oblivious).toBe(true);
+      const submission = rb(SUBMISSION_BYTES);
+      await expect(r.submit(submission)).rejects.toThrow(/OHTTP relay: HTTP 503/);
+      await expect(r.submitter()).rejects.toThrow(/OHTTP relay/);
+      expect(sent.map((x) => x.url)).toEqual([`${ONION}/api/v2/ohttp`, `${ONION}/api/v2/ohttp`]);
+      expect(sent.every((x) => x.type === 'message/ohttp-req')).toBe(true);
+      expect(Buffer.from(sent[0].body).includes(Buffer.from(submission.subarray(0, 64)))).toBe(false);
+    } finally {
+      vi.unstubAllEnvs();
+    }
   });
 });

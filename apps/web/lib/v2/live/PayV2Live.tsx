@@ -32,7 +32,6 @@ import { ADDRESS_KEY, FLOW_RECORD_KEY, liveWallet, meteredMirror, MIRROR_TIMEOUT
 import { v1Bridge } from "./v1Bridge";
 import { routesFor, torBaseOnce } from "@/lib/net/torRoute";
 import { pageReadRoute } from "@/lib/net/readRoute";
-import { httpRelayer } from "@protocol-01/pool-core";
 import { powFetch } from "@protocol-01/pool-core/transport/pow";
 import { workerPowSolver } from "./powSolver";
 import { ohttpRouteFromEnv } from "./ohttpRoute";
@@ -192,8 +191,10 @@ export default function PayV2Live(props: {
       const store = plug ? idbStore(balanceStoreName(ownerKey)) : earlier;
       const medium = chosenMedium(store);
       const v1 = v1Bridge(meta, ownerKey);
+      // Under Tor (founder 2026-10-04 points 26 and 27) the relayer, the reads and the mirror are our .onion endpoint.
+      const tor = await torBaseOnce();
       // point 86: on our read route (no WebSocket) the landings come from a polled feed, read only while one is awaited
-      const reads = pageReadRoute();
+      const reads = pageReadRoute(tor);
       const routed = !!reads && connection.rpcEndpoint === reads.endpoint;
       const chain = connectionPoolChain(connection, era, routed ? { pollLogsMs: LANDING_POLL_MS } : {});
       const readsKind = routed ? () => reads!.kind() : undefined;
@@ -205,8 +206,6 @@ export default function PayV2Live(props: {
       } catch {
         chainParams = null; // no v2 config on this cluster yet: the screens say the balance is not connected
       }
-      // Under Tor (founder 2026-10-04 points 26 and 27) the relayer and the mirror are our .onion endpoint.
-      const tor = await torBaseOnce();
       const routes = routesFor(tor, { defaultRpc: connection.rpcEndpoint, origin, endpointsCsv: process.env.NEXT_PUBLIC_P01_V2_RELAYER_ENDPOINTS || origin });
       const endpoints = parseRelayerEndpoints(routes.relayerEndpoints.join(","));
       // WP10c (point 47b): every relayer POST carries the anonymous proof of work, solved in a Web Worker
@@ -215,8 +214,10 @@ export default function PayV2Live(props: {
       const timedMirror = httpMirror(routes.mirrorBase, timedFetch(browserFetch, MIRROR_TIMEOUT_MS));
       const deps = {
         w: loadV2WasmInline(),
+        // under Tor, double layer (founder 2026-10-10): sealed to the worker through the .onion when this build has the
+        // OHTTP route, so the onion and our site see sealed bodies only; the plain onion relayer otherwise
         relayer: tor
-          ? { ...httpRelayer(tor, relayFetch), route: { oblivious: true, notice: "Through Tor: our relayer and the RPC do not see your IP." } }
+          ? { ...relayerRoute({ endpoints: [tor], ohttp: ohttpRouteFromEnv(origin, tor) }, relayFetch), route: { oblivious: true, notice: "Through Tor: our relayer and the RPC do not see your IP." } }
           : relayerRoute({ endpoints, ohttp: ohttpRouteFromEnv(endpoints[0] ?? origin) }, relayFetch),
         prover: createProverClient(workerBackend(() => new Worker(new URL("./prover.worker.ts", import.meta.url), { type: "module" }))),
         chain,

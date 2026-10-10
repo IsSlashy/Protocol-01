@@ -44,7 +44,8 @@ export function WalletProvider({
   network = "devnet",
 }: WalletProviderProps) {
   // RPC endpoint — prefer Helius if NEXT_PUBLIC_HELIUS_API_KEY is set, else public RPC
-  // Under Tor (founder 2026-10-04 point 27, v2 switch on): every read goes through our relayer's .onion read path.
+  // Under Tor (founder 2026-10-04 point 27, v2 switch on): every read goes through our relayer's .onion, sealed to the
+  // worker like outside Tor (founder 2026-10-10, double layer: the onion and our site see sealed bodies only).
   // With the v2 switch on otherwise (founder 2026-10-07 point 86): every call goes through our own site (sealed to the
   // worker when the OHTTP read route exists, lib/net/readRoute.ts); the browser never calls Helius.
   const [torBase, setTorBase] = useState<string | null>(null);
@@ -56,8 +57,9 @@ export function WalletProvider({
   }, []);
   const rpc = useMemo(() => {
     const origin = typeof window === "undefined" ? "" : window.location.origin;
-    // v2 on, not under Tor: our site, never a third-party RPC (the Helius key is not even read)
-    if (isStyxV2() && !torBase && origin) return appRpc({ v2: true, torBase: null, origin, fallback: "" });
+    // v2 on: our site, never a third-party RPC (the Helius key is not even read); under Tor the same sealed route on the
+    // .onion, its confirmations polled (no WebSocket to the onion)
+    if (isStyxV2() && origin) return { ...appRpc({ v2: true, torBase, origin, fallback: "" }), torBase };
     // a v2 build folds this to undefined at build time, so the key is not even in its bundle (point 86): both sides are
     // literals Next inlines (isStyxV2() is a call the minifier does not fold, measured in the 2026-10-07 build)
     const heliusApiKey = process.env.NEXT_PUBLIC_STYX_V2 === "1" ? undefined : process.env.NEXT_PUBLIC_HELIUS_API_KEY;
@@ -66,11 +68,11 @@ export function WalletProvider({
       commitment: "confirmed",
       heliusApiKey: heliusApiKey || undefined,
     });
-    return { endpoint: routesFor(torBase, { defaultRpc: mgr.getCurrentEndpoint().http, origin, endpointsCsv: process.env.NEXT_PUBLIC_P01_V2_RELAYER_ENDPOINTS ?? "" }).rpc, routed: false };
+    return { endpoint: routesFor(torBase, { defaultRpc: mgr.getCurrentEndpoint().http, origin, endpointsCsv: process.env.NEXT_PUBLIC_P01_V2_RELAYER_ENDPOINTS ?? "" }).rpc, routed: false, torBase };
   }, [network, torBase]);
   // v2: the one Connection on the read route of this page (its confirmations polled: no WebSocket goes out); else the
   // Connection ConnectionProvider would make (same endpoint, same commitment), so the tree keeps one shape
-  const connection = useMemo(() => (rpc.routed ? pageReadRoute()?.connection() : null) ?? new Connection(rpc.endpoint, { commitment: "confirmed" }), [rpc]);
+  const connection = useMemo(() => (rpc.routed ? pageReadRoute(rpc.torBase)?.connection() : null) ?? new Connection(rpc.endpoint, { commitment: "confirmed" }), [rpc]);
   const value = useMemo(() => ({ connection }), [connection]);
 
   // Wallets to support
