@@ -148,13 +148,33 @@
   font-weight: 600;
 }
 
-.cx-explorer-facts .styx-row {
+.cx-explorer-facts {
+  display: grid;
+  gap: 0.9rem;
+  margin: 0;
+}
+
+.cx-explorer-facts > div {
+  display: grid;
+  grid-template-columns: minmax(7rem, 11rem) 1fr;
+  gap: 0.25rem 1.5rem;
   align-items: baseline;
 }
 
-.cx-explorer-facts .styx-row-value {
-  text-align: right;
-  max-width: 46ch;
+.cx-explorer-facts dt {
+  color: var(--styx-muted);
+}
+
+.cx-explorer-facts dd {
+  margin: 0;
+  color: var(--styx-fg);
+  line-height: 1.55;
+}
+
+@media (max-width: 40rem) {
+  .cx-explorer-facts > div {
+    grid-template-columns: 1fr;
+  }
 }
 
 .cx-explorer-scope {
