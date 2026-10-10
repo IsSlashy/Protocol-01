@@ -29,6 +29,7 @@ describe('the open-epoch tail read (readVjsTail)', () => {
         const from = opts.before ? all.findIndex((x) => x.signature === opts.before) + 1 : 0;
         return all.slice(from, from + opts.limit!);
       },
+      // fix-2026-10-11 D2: the tail reads transactions through the connection's raw JSON-RPC (every version)
       async getTransaction(sig: string) {
         calls.inFlight++; calls.maxInFlight = Math.max(calls.maxInFlight, calls.inFlight);
         calls.reads.set(sig, (calls.reads.get(sig) ?? 0) + 1);
@@ -36,6 +37,10 @@ describe('the open-epoch tail read (readVjsTail)', () => {
         calls.inFlight--;
         if (sig === o.lateOnce && calls.reads.get(sig) === 1) return null; // not served yet: asked again
         return { slot: all.find((x) => x.signature === sig)!.slot, meta: { err: null, logMessages: [] } };
+      },
+      async _rpcRequest(method: string, params: unknown[]): Promise<{ result?: unknown; error?: { code: number; message: string } }> {
+        expect(method).toBe('getTransaction');
+        try { return { result: await this.getTransaction(String(params[0])) }; } catch (e) { return { error: { code: -32015, message: (e as Error).message } }; }
       },
     };
     return { conn, calls };
@@ -66,14 +71,19 @@ describe('the open-epoch tail read (readVjsTail)', () => {
     expect(cache.size).toBe(11); // entries older than lo are dropped
   });
 
-  it('verify: one transaction read that fails (a v1 transaction read at version 0 answers -32015) fails the whole read: no partial nullifier model', async () => {
-    const { conn } = chain(20, 1_000);
+  it('verify: one transaction read that fails fails the whole read (no partial nullifier model); fix-2026-10-11 D2: the rest of its batch is read and kept', async () => {
+    const { conn, calls } = chain(20, 1_000);
     const get = conn.getTransaction;
     conn.getTransaction = async (sig: string) => {
-      if (sig === 's13') throw new Error('failed to get transaction: Transaction version (1) is not supported by the requesting client');
+      if (sig === 's13') { calls.reads.set(sig, (calls.reads.get(sig) ?? 0) + 1); throw new Error('Transaction version (9) is not supported by the requesting client'); }
       return get(sig);
     };
-    await expect(readVjsTail(conn as never, 1_000, new Map())).rejects.toThrow(/version \(1\)/);
+    const cache = new Map<string, { slot: number; vjs: never[] }>();
+    await expect(readVjsTail(conn as never, 1_000, cache)).rejects.toThrow(/version \(9\)/);
+    expect(cache.size).toBe(19);
+    calls.reads.clear();
+    await expect(readVjsTail(conn as never, 1_000, cache)).rejects.toThrow(/version \(9\)/);
+    expect([...calls.reads.keys()]).toEqual(['s13']); // the next read asks for that one alone
   });
 });
 

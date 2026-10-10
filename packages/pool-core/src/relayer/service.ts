@@ -23,6 +23,7 @@ import { precheck, rowOfTable } from './precheck';
 import { decodeLease, decodeReservation, LEASE_BOND, releaseLease, RES_BOND, RES_BYTES, RES_RENT, vpExpireReservation } from '../chain/operator';
 import { readU64le } from '../felt';
 import { poolLogsOf, type PoolLog } from '../chain/logs';
+import { rawRpcOfConnection, readTxLogs, type RawRpcCall } from '../chain/txLogs';
 import { NFT_BYTES } from '../chain/admin';
 import { createMirror, type Mirror } from '../mirror/index';
 import { connectionMirrorRpc, memoryRecordStore, persistentRecordStore, rpcEpochSource } from '../mirror/rpcSource';
@@ -170,14 +171,17 @@ export function liveNullifiers(landed: ReadonlySet<string>, inFlight: ReadonlyMa
   return live;
 }
 
-/** the reads of readVjsTail */
-export type TailRpc = Pick<Connection, 'getSignaturesForAddress' | 'getTransaction'>;
+/** the reads of readVjsTail (the transactions through the connection's raw JSON-RPC, chain/txLogs.ts) */
+export type TailRpc = Pick<Connection, 'getSignaturesForAddress' | 'rpcEndpoint'>;
 
 /**
  * The confirmed VJS logs of the pool program from slot `lo` on (the open epoch, past the replica's completed epochs),
  * the transactions already read kept in `cache` by signature (entries older than `lo` dropped).
+ * fix-2026-10-11 D2: every version is read (a v1 transaction naming the pool program made this read fail until the
+ * epoch ended). A transaction that cannot be read still fails the whole read (no partial nullifier model), but only
+ * once every other one of its batch is read and kept: the next read asks for that one alone.
  */
-export async function readVjsTail(conn: TailRpc, lo: number, cache: Map<string, { slot: number; vjs: VjsLog[] }>): Promise<VjsLog[]> {
+export async function readVjsTail(conn: TailRpc, lo: number, cache: Map<string, { slot: number; vjs: VjsLog[] }>, raw: RawRpcCall = rawRpcOfConnection(conn)): Promise<VjsLog[]> {
   for (const [k, v] of cache) if (v.slot < lo) cache.delete(k);
   const sigs: string[] = [];
   let before: string | undefined;
@@ -191,16 +195,19 @@ export async function readVjsTail(conn: TailRpc, lo: number, cache: Map<string, 
     if (page[page.length - 1].slot < lo || page.length < TAIL_PAGE) break;
   }
   // perf-2026-10-10: the new transactions are read TAIL_READS at a time, not one round trip after the other
+  let failed: unknown = null;
   for (let i = 0; i < sigs.length; i += TAIL_READS) {
-    await Promise.all(sigs.slice(i, i + TAIL_READS).map(async (sig) => {
+    const r = await Promise.allSettled(sigs.slice(i, i + TAIL_READS).map(async (sig) => {
       // WP10c live flood: a signature listed at 'confirmed' may not be served by getTransaction yet; skipping it left
       // a just-landed VJS out of the witness (9123): ask again before giving up on it
-      let t = await conn.getTransaction(sig, { commitment: 'confirmed', maxSupportedTransactionVersion: 0 });
-      for (let k = 0; !t && k < 4; k++) { await new Promise((r) => setTimeout(r, 300)); t = await conn.getTransaction(sig, { commitment: 'confirmed', maxSupportedTransactionVersion: 0 }); }
-      if (!t || t.meta?.err) return;
-      cache.set(sig, { slot: t.slot, vjs: poolLogsOf(t.meta?.logMessages ?? []).filter((l): l is VjsLog => l.kind === 'vjs') });
+      let t = await readTxLogs(raw, sig, 'confirmed');
+      for (let k = 0; !t && k < 4; k++) { await new Promise((r) => setTimeout(r, 300)); t = await readTxLogs(raw, sig, 'confirmed'); }
+      if (!t || t.err) return;
+      cache.set(sig, { slot: t.slot, vjs: poolLogsOf(t.logMessages).filter((l): l is VjsLog => l.kind === 'vjs') });
     }));
+    for (const x of r) if (x.status === 'rejected' && !failed) failed = x.reason;
   }
+  if (failed) throw failed;
   return [...cache.values()].flatMap((v) => v.vjs);
 }
 

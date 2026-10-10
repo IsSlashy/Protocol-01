@@ -13,6 +13,7 @@ import { readU64le } from '../felt';
 import { pdas, ZK_SHIELDED } from './ix';
 import type { PoolParams } from '../constants';
 import type { PoolChain } from '../wallet/types';
+import { rawRpcOfConnection, readTxLogs, type RawRpcCall } from './txLogs';
 
 export const SLOT_MS = 400;
 
@@ -42,35 +43,57 @@ function eventsOf(lines: readonly string[]): Uint8Array[] {
   return out;
 }
 
+/** fix-2026-10-11 D2: how many turns a transaction that cannot be read is asked for again before it is given up */
+export const FEED_READ_TRIES = 5;
+
 /**
  * The polled feed: idle (no read) until `awaiting()`; then the newest signature of `address` becomes the cursor (a
  * landing awaited from now on comes after it), and every `everyMs` the signatures after the cursor are read, oldest
  * first, each successful one's logs fetched once and handed over. Back to idle (cursor dropped) when nothing is awaited.
+ * fix-2026-10-11 D2 (verify F2): every transaction version is read (chain/txLogs.ts), and the cursor moves past each
+ * signature as it is handled: a transaction that cannot be read hands nothing over and is asked for again at the next
+ * turns (FEED_READ_TRIES), while the rest of its batch is read now (it was dropped with it).
  */
-function pollingLogs(conn: Connection, address: PublicKey, cb: (events: Uint8Array[], slot?: bigint) => void, awaiting: () => boolean, everyMs: number, idleCheckMs: number): () => void {
+function pollingLogs(conn: Connection, address: PublicKey, cb: (events: Uint8Array[], slot?: bigint) => void, awaiting: () => boolean, everyMs: number, idleCheckMs: number, raw: RawRpcCall): () => void {
   let stopped = false;
   let cursor: string | null = null;
+  const unread = new Map<string, number>(); // signature -> failed reads, oldest first
   const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+  const handOver = async (sig: string): Promise<boolean> => {
+    try {
+      const tx = await readTxLogs(raw, sig, 'confirmed');
+      if (!tx) return false;
+      const evs = tx.err ? [] : eventsOf(tx.logMessages);
+      // perf-2026-10-10: with the slot the transaction landed in (no clock read after it)
+      if (evs.length) cb(evs, typeof tx.slot === 'number' ? BigInt(tx.slot) : undefined);
+      return true;
+    } catch {
+      return false;
+    }
+  };
+  const retryLater = (sig: string) => {
+    const n = (unread.get(sig) ?? 0) + 1;
+    unread.delete(sig);
+    if (n < FEED_READ_TRIES) unread.set(sig, n);
+  };
   void (async () => {
     while (!stopped) {
-      if (!awaiting()) { cursor = null; await sleep(idleCheckMs); continue; }
+      if (!awaiting()) { cursor = null; unread.clear(); await sleep(idleCheckMs); continue; }
       try {
         if (cursor === null) {
           const head = await conn.getSignaturesForAddress(address, { limit: 1 }, 'confirmed');
           cursor = head[0]?.signature ?? '';
         } else {
+          for (const sig of [...unread.keys()]) { if (stopped) break; if (await handOver(sig)) unread.delete(sig); else retryLater(sig); }
           const fresh = await conn.getSignaturesForAddress(address, cursor ? { until: cursor, limit: 100 } : { limit: 100 }, 'confirmed');
-          if (fresh.length) cursor = fresh[0].signature;
           for (const s of [...fresh].reverse()) {
-            if (stopped || s.err) continue;
-            const tx = await conn.getTransaction(s.signature, { commitment: 'confirmed', maxSupportedTransactionVersion: 0 });
-            const evs = eventsOf(tx?.meta?.logMessages ?? []);
-            // perf-2026-10-10: with the slot the transaction landed in (no clock read after it)
-            if (evs.length) cb(evs, typeof tx?.slot === 'number' ? BigInt(tx.slot) : undefined);
+            if (stopped) break;
+            if (!s.err && !(await handOver(s.signature))) retryLater(s.signature);
+            cursor = s.signature;
           }
         }
       } catch {
-        // a failed read is read again at the next turn (the cursor stays where it was)
+        // a failed signature list is read again at the next turn (the cursor stays where it was)
       }
       await sleep(everyMs);
     }
@@ -78,7 +101,7 @@ function pollingLogs(conn: Connection, address: PublicKey, cb: (events: Uint8Arr
   return () => { stopped = true; };
 }
 
-export function connectionPoolChain(conn: Connection, era: bigint, o: { pollLogsMs?: number; idleCheckMs?: number } = {}): PoolChain {
+export function connectionPoolChain(conn: Connection, era: bigint, o: { pollLogsMs?: number; idleCheckMs?: number; raw?: RawRpcCall } = {}): PoolChain {
   return {
     async params() {
       const a = await conn.getAccountInfo(pdas.config(era), 'confirmed');
@@ -109,7 +132,7 @@ export function connectionPoolChain(conn: Connection, era: bigint, o: { pollLogs
       return { tree: dv.getUint32(o, true), count: dv.getUint32(o + 4, true), root: b.slice(o + 32, o + 64) };
     },
     onLogs(cb, awaiting) {
-      if (o.pollLogsMs) return pollingLogs(conn, pdas.acc(era), cb, awaiting ?? (() => true), o.pollLogsMs, o.idleCheckMs ?? 500);
+      if (o.pollLogsMs) return pollingLogs(conn, pdas.acc(era), cb, awaiting ?? (() => true), o.pollLogsMs, o.idleCheckMs ?? 500, o.raw ?? rawRpcOfConnection(conn));
       const id = conn.onLogs(ZK_SHIELDED, (l, ctx) => {
         if (l.err) return;
         const out = eventsOf(l.logs);
