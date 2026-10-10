@@ -41,6 +41,12 @@ describe('Tor detection', () => {
     expect(r.rpc).toBe(HELIUS);
     expect(r.relayerEndpoints[0]).toBe('https://styx.cash');
     expect(r.mirrorBase).toBe('https://styx.cash');
+    expect(r.relayerEndpoints).not.toContain(ONION);
+    // the list naming the .onion alone: every domain and preview keeps its own origin outside Tor
+    const alone = routesFor(null, { defaultRpc: HELIUS, origin: 'https://protocol-01.dev', endpointsCsv: ONION });
+    expect(alone.relayerEndpoints).toEqual(['https://protocol-01.dev']);
+    expect(alone.mirrorBase).toBe('https://protocol-01.dev');
+    expect(routesFor(ONION, { defaultRpc: HELIUS, origin: 'https://protocol-01.dev', endpointsCsv: ONION }).relayerEndpoints).toEqual([ONION]);
   });
 
   it('under a simulated Tor origin the browser makes no request to any RPC host directly: reads, sends and the mirror all go to the .onion relayer', async () => {
