@@ -89,7 +89,7 @@ export interface PoolChain {
    * `awaiting` (point 86) says whether the wallet awaits a landing now: a feed that polls instead of subscribing (no
    * WebSocket through our read route) reads only then; a subscription may ignore it.
    */
-  onLogs(cb: (events: Uint8Array[]) => void, awaiting?: () => boolean): () => void;
+  onLogs(cb: (events: Uint8Array[], slot?: bigint) => void, awaiting?: () => boolean): () => void;
   /** the on-chain checkpoint-table row of checkpoint number n (a global read), null once the ring overwrote it */
   checkpointRow?(n: bigint): Promise<{ tree: number; count: number; root: Uint8Array } | null>;
 }

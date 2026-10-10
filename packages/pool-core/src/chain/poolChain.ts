@@ -47,7 +47,7 @@ function eventsOf(lines: readonly string[]): Uint8Array[] {
  * landing awaited from now on comes after it), and every `everyMs` the signatures after the cursor are read, oldest
  * first, each successful one's logs fetched once and handed over. Back to idle (cursor dropped) when nothing is awaited.
  */
-function pollingLogs(conn: Connection, address: PublicKey, cb: (events: Uint8Array[]) => void, awaiting: () => boolean, everyMs: number, idleCheckMs: number): () => void {
+function pollingLogs(conn: Connection, address: PublicKey, cb: (events: Uint8Array[], slot?: bigint) => void, awaiting: () => boolean, everyMs: number, idleCheckMs: number): () => void {
   let stopped = false;
   let cursor: string | null = null;
   const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
@@ -65,7 +65,8 @@ function pollingLogs(conn: Connection, address: PublicKey, cb: (events: Uint8Arr
             if (stopped || s.err) continue;
             const tx = await conn.getTransaction(s.signature, { commitment: 'confirmed', maxSupportedTransactionVersion: 0 });
             const evs = eventsOf(tx?.meta?.logMessages ?? []);
-            if (evs.length) cb(evs);
+            // perf-2026-10-10: with the slot the transaction landed in (no clock read after it)
+            if (evs.length) cb(evs, typeof tx?.slot === 'number' ? BigInt(tx.slot) : undefined);
           }
         }
       } catch {
@@ -109,10 +110,10 @@ export function connectionPoolChain(conn: Connection, era: bigint, o: { pollLogs
     },
     onLogs(cb, awaiting) {
       if (o.pollLogsMs) return pollingLogs(conn, pdas.acc(era), cb, awaiting ?? (() => true), o.pollLogsMs, o.idleCheckMs ?? 500);
-      const id = conn.onLogs(ZK_SHIELDED, (l) => {
+      const id = conn.onLogs(ZK_SHIELDED, (l, ctx) => {
         if (l.err) return;
         const out = eventsOf(l.logs);
-        if (out.length) cb(out);
+        if (out.length) cb(out, typeof ctx?.slot === 'number' ? BigInt(ctx.slot) : undefined);
       }, 'confirmed');
       return () => { void conn.removeOnLogsListener(id); };
     },
