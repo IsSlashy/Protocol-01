@@ -23,7 +23,7 @@ function fakeConn() {
     },
     async getTransaction(sig: string) {
       calls.push(`tx ${sig}`);
-      return { meta: { logMessages: logs.get(sig) ?? [] } };
+      return { slot: 5_000 + [...logs.keys()].indexOf(sig), meta: { logMessages: logs.get(sig) ?? [] } };
     },
     onLogs() { throw new Error('no WebSocket on this route'); },
   };
@@ -59,6 +59,19 @@ describe('landings without a WebSocket (point 86)', () => {
     await tick(80);
     expect(f.calls.length).toBe(n); // idle again: no more reads
     stop();
+  });
+
+  it('perf-2026-10-10: the events come with the slot their transaction landed in (the wallet reads no clock after it)', async () => {
+    const f = fakeConn();
+    f.land('old', [`Program data: ${b64('P1V2VJS-old')}`]);
+    const got: [string, bigint | undefined][] = [];
+    const chain = connectionPoolChain(f.conn, 0n, { pollLogsMs: 10, idleCheckMs: 5 });
+    const stop = chain.onLogs((evs, slot) => { for (const e of evs) got.push([Buffer.from(e).toString(), slot]); }, () => true);
+    await tick(30);
+    f.land('mine', [`Program data: ${b64('P1V2VJS-mine')}`]);
+    await tick(60);
+    stop();
+    expect(got).toEqual([['P1V2VJS-mine', 5_001n]]);
   });
 
   it('without the option the chain keeps the WebSocket subscription (other callers: scripts, litesvm)', () => {

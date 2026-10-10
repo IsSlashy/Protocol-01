@@ -147,6 +147,30 @@ describe('end to end: deposit, request, guard, prove before the click, send, rec
     expect(awaiting!()).toBe(false); // and no longer once it landed
   }, 600_000);
 
+  it('perf-2026-10-10: a landing that comes with its slot resolves with that slot and reads no clock after it', async () => {
+    const W = world();
+    let sent = false; let clockAfter = 0;
+    const A = W.mk({
+      wrapChain: (c) => ({
+        ...c,
+        clock: async () => { if (sent) clockAfter++; return c.clock(); },
+        onLogs: (cb, active) => c.onLogs((evs) => cb(evs, 777_777n), active),
+      }),
+      wrapRelayer: (r) => ({ ...r, submit: async (body: Uint8Array) => { sent = true; return r.submit(body); } }),
+    });
+    const B = W.mk();
+    await A.wal.create(); await B.wal.create();
+    const oneTime = new PublicKey(randomBytes(platformCsprng, 32));
+    await A.wal.deposit(1_000_000_000n, { address: oneTime.toBase58(), sendDeposit: async (door, x) => W.sim.deposit(oneTime.toBytes(), door, x) });
+    W.sim.endEpoch(); crowd(W.sim); W.sim.endEpoch(); W.sim.endEpoch();
+    W.setClock(W.sim.unixTs + 400);
+    await A.wal.sync(); await B.wal.sync();
+    const req = await B.wal.createRequest({ amountLamports: 370_000_000n });
+    const res = await A.wal.send(await A.wal.prepare(A.wal.planPayment({ to: { kind: 'request', text: req.text }, amountLamports: 370_000_000n })), { waitLandingMs: 30_000 });
+    expect(res.slot).toBe(777_777n);
+    expect(clockAfter).toBe(0);
+  }, 600_000);
+
   it('WP10 devnet finding: a second payment in the same epoch does not reuse the note the first one spent', async () => {
     const W = world();
     const A = W.mk(); const B = W.mk();
