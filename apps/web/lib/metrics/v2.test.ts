@@ -189,12 +189,26 @@ describe('the running count of deposits per size', () => {
     expect(t).toMatchObject({ complete: false, vaultCursor: null, counts: {} });
   });
 
-  it('a spent budget ends the round incomplete, and the next round finishes it', async () => {
+  it('a spent budget ends the round after one step, and the next rounds finish it', async () => {
+    // 20 deposits (the fixture's, under 20 names): 8 per step
+    const sigs = Array.from({ length: 20 }, (_, k) => `dep${k}`);
+    const many = () => {
+      const r = fakeRpc({ vaultSigs: sigs, accSigs: [] });
+      const real = r.rpc.getTransaction.bind(r.rpc);
+      (r.rpc as { getTransaction: unknown }).getTransaction = async (s: string) => {
+        await real(s);
+        return { meta: { logMessages: fx.transactions.deposit.logMessages } };
+      };
+      return r;
+    };
     let clock = 0;
-    const t1 = await advanceDoorTally(fakeRpc().rpc, 0n, cfg, null, 0, () => (clock += 10));
-    expect(t1.complete).toBe(false);
-    const t2 = await advanceDoorTally(fakeRpc().rpc, 0n, cfg, t1, 5_000);
-    expect(t2).toMatchObject({ complete: true, counts: { '2000000000': 1 } });
+    const tick = () => (clock += 10);
+    const t1 = await advanceDoorTally(many().rpc, 0n, cfg, null, 0, tick);
+    expect(t1).toMatchObject({ complete: false, counts: { '2000000000': 8 }, vaultCursor: 'dep12' });
+    const t2 = await advanceDoorTally(many().rpc, 0n, cfg, t1, 0, tick);
+    expect(t2).toMatchObject({ complete: false, counts: { '2000000000': 16 } });
+    const t3 = await advanceDoorTally(many().rpc, 0n, cfg, t2, 5_000);
+    expect(t3).toMatchObject({ complete: true, counts: { '2000000000': 20 }, vaultCursor: 'dep0' });
   });
 
   it('a count from another era starts over', async () => {
