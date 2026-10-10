@@ -390,17 +390,22 @@ export function createChainRunner(cfg: ChainRunnerConfig): FlowTransport & Buffe
         const loan = await cfg.operatorPool!.acquire(opts.jobId ?? toHexId(st.nf1));
         cfg.log?.(`operator: buffer ${loan.buffer.toBase58().slice(0, 8)} taken`);
         modelP = readModel();
+        const buf = loan.buffer;
+        // perf-2026-10-10: the reservation and lease reads overlap the precheck (they followed it); nothing is sent before
+        // the precheck passes, and the decisions are taken in the same order as before
+        const resP = reservationStep(st, pa.era, st.tHi);
+        const recP = leaseOf(buf);
+        for (const p of [resP, recP] as Promise<unknown>[]) p.catch(() => {});
         let r: Reservations;
         try {
           await gate();
-          r = await reservationStep(st, pa.era, st.tHi);
+          r = await resP;
         } catch (e) { loan.release(); throw e; }
-        const buf = loan.buffer;
         const record = pdas.lease(buf);
         let nonce: bigint | null = null;
         let held = 0n;
         try {
-          const rec = await leaseOf(buf);
+          const rec = await recP;
           if (rec.leased) {
             // a lease of this key left by a flow that did not end (a killed worker): the clean abort gives it all back
             if (!rec.lessee.equals(submitter)) throw new Error('operator buffer leased by another key');

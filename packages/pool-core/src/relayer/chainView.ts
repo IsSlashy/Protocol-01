@@ -60,10 +60,10 @@ export async function readPoolAccounts(conn: Connection, era: bigint): Promise<i
   if (!a) throw new Error('v2 config missing');
   const cfg = parseConfig(new Uint8Array(a.data));
   const trees = new Map<number, PublicKey>();
-  for (const g of [cfg.currentTree, Math.max(0, cfg.currentTree - 1)]) {
-    const t = await conn.getAccountInfo(pdas.tree(era, g), 'confirmed');
-    if (t) trees.set(g, new PublicKey(new Uint8Array(t.data).slice(24, 56)));
-  }
+  // perf-2026-10-10: both tree states read at once (they were two round trips one after the other)
+  const gs = [cfg.currentTree, Math.max(0, cfg.currentTree - 1)];
+  const ts = await Promise.all(gs.map((g) => conn.getAccountInfo(pdas.tree(era, g), 'confirmed')));
+  gs.forEach((g, i) => { const t = ts[i]; if (t) trees.set(g, new PublicKey(new Uint8Array(t.data).slice(24, 56))); });
   const cd = new Uint8Array(a.data);
   return {
     era, queue: new PublicKey(cfg.queue), cptable: new PublicKey(cfg.cptable), currentTree: cfg.currentTree,

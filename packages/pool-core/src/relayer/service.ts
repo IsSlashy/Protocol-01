@@ -122,6 +122,9 @@ export function nfModelOf(replica: PoolReplica, g: number): NfModel {
 }
 
 type VjsLog = Extract<PoolLog, { kind: 'vjs' }>;
+/** perf-2026-10-10: signatures per page of the open-epoch tail read, and its transaction reads at once */
+export const TAIL_PAGE = 100;
+const TAIL_READS = 8;
 const hexOf = (b: Uint8Array) => Buffer.from(b).toString('hex');
 
 /** Nullifier model of tree g: the replica's completed epochs, then the confirmed VJS tail landed after them (in the
@@ -189,19 +192,24 @@ export function createService(c: ServiceConfig): Service {
     const sigs: string[] = [];
     let before: string | undefined;
     for (;;) {
-      const page = await conn.getSignaturesForAddress(ZK_SHIELDED, { before, limit: 1_000 }, 'confirmed');
+      // perf-2026-10-10: pages of TAIL_PAGE (the open epoch rarely holds more): a page of 1,000 took 300 ms against 89 ms
+      // for 100 on devnet, plus its parse on the 0.25 vCPU worker; the same signatures are collected
+      const page = await conn.getSignaturesForAddress(ZK_SHIELDED, { before, limit: TAIL_PAGE }, 'confirmed');
       if (page.length === 0) break;
       for (const it of page) if (!it.err && it.slot >= lo && !tailTx.has(it.signature)) sigs.push(it.signature);
       before = page[page.length - 1].signature;
-      if (page[page.length - 1].slot < lo || page.length < 1_000) break;
+      if (page[page.length - 1].slot < lo || page.length < TAIL_PAGE) break;
     }
-    for (const sig of sigs) {
-      // WP10c live flood: a signature listed at 'confirmed' may not be served by getTransaction yet; skipping it left
-      // a just-landed VJS out of the witness (9123): ask again before giving up on it
-      let t = await conn.getTransaction(sig, { commitment: 'confirmed', maxSupportedTransactionVersion: 0 });
-      for (let k = 0; !t && k < 4; k++) { await new Promise((r) => setTimeout(r, 300)); t = await conn.getTransaction(sig, { commitment: 'confirmed', maxSupportedTransactionVersion: 0 }); }
-      if (!t || t.meta?.err) continue;
-      tailTx.set(sig, { slot: t.slot, vjs: poolLogsOf(t.meta?.logMessages ?? []).filter((l): l is VjsLog => l.kind === 'vjs') });
+    // perf-2026-10-10: the new transactions are read TAIL_READS at a time, not one round trip after the other
+    for (let i = 0; i < sigs.length; i += TAIL_READS) {
+      await Promise.all(sigs.slice(i, i + TAIL_READS).map(async (sig) => {
+        // WP10c live flood: a signature listed at 'confirmed' may not be served by getTransaction yet; skipping it left
+        // a just-landed VJS out of the witness (9123): ask again before giving up on it
+        let t = await conn.getTransaction(sig, { commitment: 'confirmed', maxSupportedTransactionVersion: 0 });
+        for (let k = 0; !t && k < 4; k++) { await new Promise((r) => setTimeout(r, 300)); t = await conn.getTransaction(sig, { commitment: 'confirmed', maxSupportedTransactionVersion: 0 }); }
+        if (!t || t.meta?.err) return;
+        tailTx.set(sig, { slot: t.slot, vjs: poolLogsOf(t.meta?.logMessages ?? []).filter((l): l is VjsLog => l.kind === 'vjs') });
+      }));
     }
     return [...tailTx.values()].flatMap((v) => v.vjs);
   }
@@ -236,15 +244,21 @@ export function createService(c: ServiceConfig): Service {
     slot: async () => BigInt(await conn.getSlot('confirmed')),
     log: c.log, rebroadcastMs: c.rebroadcastMs, stageWriteBytes: c.stageWriteBytes,
     precheck: async (st) => {
+      // perf-2026-10-10: the nullifier set (replica and open-epoch tail) is read while the accounts are, and the slot
+      // with the accounts the config names; the checks below are the same
+      const modelP = catchUp().then(() => vjsTail()).then((tail) => nfModelWithTail(replica, Number(st.g), tail));
+      modelP.catch(() => {});
       const cfgA = await conn.getAccountInfo(pdas.config(c.era), 'confirmed');
       if (!cfgA) return 'era';
       const config = new Uint8Array(cfgA.data);
       const pc = parseConfig(config);
-      const [cpt, tree, q] = await conn.getMultipleAccountsInfo([new PublicKey(pc.cptable), pdas.tree(c.era, Number(st.g)), new PublicKey(pc.queue)], 'confirmed');
-      const slot = BigInt(await conn.getSlot('confirmed'));
+      const [[cpt, tree, q], slotN] = await Promise.all([
+        conn.getMultipleAccountsInfo([new PublicKey(pc.cptable), pdas.tree(c.era, Number(st.g)), new PublicKey(pc.queue)], 'confirmed'),
+        conn.getSlot('confirmed'),
+      ]);
+      const slot = BigInt(slotN);
       if (!cpt || !q) return 'row';
-      await catchUp();
-      const model = nfModelWithTail(replica, Number(st.g), await vjsTail());
+      const model = await modelP;
       const seen = new Set(model.leaves.map(([v]) => hexOf(v)));
       return precheck(st, { config, cptable: new Uint8Array(cpt.data), tree: tree ? new Uint8Array(tree.data) : null, queue: new Uint8Array(q.data), slot, spent: (nf) => seen.has(hexOf(nfValue(nf))) }, BigInt(c.headroomSlots ?? 150));
     },
@@ -280,23 +294,23 @@ export function createService(c: ServiceConfig): Service {
       // the stop-loss reads the chain: the key's balance and the rent of every open per-flow buffer of the key, held by
       // this instance, another one, or a killed one the reaper has not closed yet (all of it comes back to the key)
       chainWorth: async () => {
-        const [bal, accs] = await Promise.all([
+        // perf-2026-10-10: every read at once (they were one after the other); the same sum, and any read error still
+        // rejects (the caller fails closed)
+        const [bal, accs, res, leases] = await Promise.all([
           conn.getBalance(c.signer.publicKey, 'confirmed'),
           conn.getProgramAccounts(VERIFIER_V2, {
             commitment: 'confirmed', dataSlice: { offset: 48, length: 1 },
             filters: [{ dataSize: BUFFER_BYTES }, { memcmp: { offset: 8, bytes: c.signer.publicKey.toBase58() } }],
           }),
+          // WP10c: the reservations this key paid (rent and bond) and the bond and receipts of its live operator leases
+          operatorPool ? conn.getProgramAccounts(ZK_SHIELDED, { commitment: 'confirmed', dataSlice: { offset: 0, length: 0 }, filters: [{ dataSize: RES_BYTES }, { memcmp: { offset: 16, bytes: c.signer.publicKey.toBase58() } }] }) : [],
+          operatorPool ? conn.getMultipleAccountsInfo(operatorPool.buffers.map((b) => pdas.lease(b)), 'confirmed') : [],
         ]);
         let worth = BigInt(bal) + accs.filter((a) => (a.account.data[0] & 2) === 0).reduce((s, a) => s + BigInt(a.account.lamports), 0n);
-        if (operatorPool) {
-          // WP10c: the reservations this key paid (rent and bond) and the bond and receipts of its live operator leases
-          const res = await conn.getProgramAccounts(ZK_SHIELDED, { commitment: 'confirmed', dataSlice: { offset: 0, length: 0 }, filters: [{ dataSize: RES_BYTES }, { memcmp: { offset: 16, bytes: c.signer.publicKey.toBase58() } }] });
-          worth += res.reduce((s, a) => s + BigInt(a.account.lamports), 0n);
-          for (const b of operatorPool.buffers) {
-            const d = await conn.getAccountInfo(pdas.lease(b), 'confirmed');
-            const l = d ? decodeLease(new Uint8Array(d.data)) : null;
-            if (l?.leased) worth += LEASE_BOND + BigInt(PER_FLOW_RECEIPTS_RENT);
-          }
+        worth += res.reduce((s, a) => s + BigInt(a.account.lamports), 0n);
+        for (const d of leases) {
+          const l = d ? decodeLease(new Uint8Array(d.data)) : null;
+          if (l?.leased) worth += LEASE_BOND + BigInt(PER_FLOW_RECEIPTS_RENT);
         }
         return worth;
       },
