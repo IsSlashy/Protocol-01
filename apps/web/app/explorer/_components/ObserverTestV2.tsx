@@ -19,7 +19,6 @@ import { LedgerRow } from "./ObserverTest";
 
 const PAYER = "7xKQ…3fUw";
 const PAYEE_WALLET = "9mPa…Rt2c";
-const RELAYER = "Rly2…v9Kc";
 const MEMO = "“monthly-plan”";
 
 function ObserverTestV2() {
@@ -57,7 +56,7 @@ function ObserverTestV2() {
             <span className="styx-dot" aria-hidden="true" />
             {k("legPool")}
           </p>
-          <LedgerRow label={k("signer")} value={`${k("relayer")} · ${RELAYER}`} />
+          <LedgerRow label={k("signer")} value={k("relayer")} />
           <LedgerRow label={k("receiver")} sealed />
           <LedgerRow label={k("amount")} sealed />
           <LedgerRow label={k("payout")} value={k("payoutValue")} />
