@@ -124,7 +124,7 @@ export function nfModelOf(replica: PoolReplica, g: number): NfModel {
 type VjsLog = Extract<PoolLog, { kind: 'vjs' }>;
 /** perf-2026-10-10: signatures per page of the open-epoch tail read, and its transaction reads at once */
 export const TAIL_PAGE = 100;
-const TAIL_READS = 8;
+export const TAIL_READS = 8;
 const hexOf = (b: Uint8Array) => Buffer.from(b).toString('hex');
 
 /** Nullifier model of tree g: the replica's completed epochs, then the confirmed VJS tail landed after them (in the
@@ -170,6 +170,40 @@ export function liveNullifiers(landed: ReadonlySet<string>, inFlight: ReadonlyMa
   return live;
 }
 
+/** the reads of readVjsTail */
+export type TailRpc = Pick<Connection, 'getSignaturesForAddress' | 'getTransaction'>;
+
+/**
+ * The confirmed VJS logs of the pool program from slot `lo` on (the open epoch, past the replica's completed epochs),
+ * the transactions already read kept in `cache` by signature (entries older than `lo` dropped).
+ */
+export async function readVjsTail(conn: TailRpc, lo: number, cache: Map<string, { slot: number; vjs: VjsLog[] }>): Promise<VjsLog[]> {
+  for (const [k, v] of cache) if (v.slot < lo) cache.delete(k);
+  const sigs: string[] = [];
+  let before: string | undefined;
+  for (;;) {
+    // perf-2026-10-10: pages of TAIL_PAGE (the open epoch rarely holds more): a page of 1,000 took 300 ms against 89 ms
+    // for 100 on devnet, plus its parse on the 0.25 vCPU worker; the same signatures are collected
+    const page = await conn.getSignaturesForAddress(ZK_SHIELDED, { before, limit: TAIL_PAGE }, 'confirmed');
+    if (page.length === 0) break;
+    for (const it of page) if (!it.err && it.slot >= lo && !cache.has(it.signature)) sigs.push(it.signature);
+    before = page[page.length - 1].signature;
+    if (page[page.length - 1].slot < lo || page.length < TAIL_PAGE) break;
+  }
+  // perf-2026-10-10: the new transactions are read TAIL_READS at a time, not one round trip after the other
+  for (let i = 0; i < sigs.length; i += TAIL_READS) {
+    await Promise.all(sigs.slice(i, i + TAIL_READS).map(async (sig) => {
+      // WP10c live flood: a signature listed at 'confirmed' may not be served by getTransaction yet; skipping it left
+      // a just-landed VJS out of the witness (9123): ask again before giving up on it
+      let t = await conn.getTransaction(sig, { commitment: 'confirmed', maxSupportedTransactionVersion: 0 });
+      for (let k = 0; !t && k < 4; k++) { await new Promise((r) => setTimeout(r, 300)); t = await conn.getTransaction(sig, { commitment: 'confirmed', maxSupportedTransactionVersion: 0 }); }
+      if (!t || t.meta?.err) return;
+      cache.set(sig, { slot: t.slot, vjs: poolLogsOf(t.meta?.logMessages ?? []).filter((l): l is VjsLog => l.kind === 'vjs') });
+    }));
+  }
+  return [...cache.values()].flatMap((v) => v.vjs);
+}
+
 export function createService(c: ServiceConfig): Service {
   if (c.rpcUrls.length === 0) throw new Error('no RPC endpoint configured');
   const w = loadV2WasmInline();
@@ -186,33 +220,7 @@ export function createService(c: ServiceConfig): Service {
   async function catchUp() { await replica.pull(mirror); }
   // the confirmed VJS logs after the replica's completed epochs, cached by signature
   const tailTx = new Map<string, { slot: number; vjs: VjsLog[] }>();
-  async function vjsTail(): Promise<VjsLog[]> {
-    const lo = c.firstSlot + Number(replica.nextEpoch) * c.epochSlots;
-    for (const [k, v] of tailTx) if (v.slot < lo) tailTx.delete(k);
-    const sigs: string[] = [];
-    let before: string | undefined;
-    for (;;) {
-      // perf-2026-10-10: pages of TAIL_PAGE (the open epoch rarely holds more): a page of 1,000 took 300 ms against 89 ms
-      // for 100 on devnet, plus its parse on the 0.25 vCPU worker; the same signatures are collected
-      const page = await conn.getSignaturesForAddress(ZK_SHIELDED, { before, limit: TAIL_PAGE }, 'confirmed');
-      if (page.length === 0) break;
-      for (const it of page) if (!it.err && it.slot >= lo && !tailTx.has(it.signature)) sigs.push(it.signature);
-      before = page[page.length - 1].signature;
-      if (page[page.length - 1].slot < lo || page.length < TAIL_PAGE) break;
-    }
-    // perf-2026-10-10: the new transactions are read TAIL_READS at a time, not one round trip after the other
-    for (let i = 0; i < sigs.length; i += TAIL_READS) {
-      await Promise.all(sigs.slice(i, i + TAIL_READS).map(async (sig) => {
-        // WP10c live flood: a signature listed at 'confirmed' may not be served by getTransaction yet; skipping it left
-        // a just-landed VJS out of the witness (9123): ask again before giving up on it
-        let t = await conn.getTransaction(sig, { commitment: 'confirmed', maxSupportedTransactionVersion: 0 });
-        for (let k = 0; !t && k < 4; k++) { await new Promise((r) => setTimeout(r, 300)); t = await conn.getTransaction(sig, { commitment: 'confirmed', maxSupportedTransactionVersion: 0 }); }
-        if (!t || t.meta?.err) return;
-        tailTx.set(sig, { slot: t.slot, vjs: poolLogsOf(t.meta?.logMessages ?? []).filter((l): l is VjsLog => l.kind === 'vjs') });
-      }));
-    }
-    return [...tailTx.values()].flatMap((v) => v.vjs);
-  }
+  const vjsTail = () => readVjsTail(conn, c.firstSlot + Number(replica.nextEpoch) * c.epochSlots, tailTx);
   async function cfgRead() {
     const a = await conn.getAccountInfo(pdas.config(c.era), 'confirmed');
     if (!a) throw new Error('v2 config missing');
