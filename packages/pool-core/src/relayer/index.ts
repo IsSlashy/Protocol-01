@@ -401,8 +401,12 @@ export function createRelayer(cfg: RelayerConfig): Relayer {
       let worth: bigint;
       let chain = -1n;
       try {
+        // perf-2026-10-10: the chain worth is read while the balance is (it was read after it); the balance and the rent
+        // locked here are taken exactly as before
+        const cwP = b.stopLossWorthLamports && b.chainWorth ? b.chainWorth() : null;
+        cwP?.catch(() => {});
         worth = (await b.balance()) + b.lockedRent();
-        chain = b.stopLossWorthLamports ? (b.chainWorth ? await b.chainWorth() : worth) : worth;
+        chain = b.stopLossWorthLamports ? (cwP ? await cwP : worth) : worth;
       } catch { worth = -1n; }
       if (worth >= 0n && underStopLoss(chain, abuse.flowCostLamports)) {
         adm.shed('budget'); log('shed: budget (stop-loss)'); return false;
