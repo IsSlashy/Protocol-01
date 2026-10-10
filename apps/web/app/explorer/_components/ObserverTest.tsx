@@ -46,7 +46,7 @@ const MEMO = "“monthly-plan”";
  */
 const SEALED = "██████";
 
-function LedgerRow({
+export function LedgerRow({
   label,
   value,
   sealed,
