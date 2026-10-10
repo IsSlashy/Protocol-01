@@ -1,7 +1,8 @@
 /**
  * Tor routing of the app (founder 2026-10-04 points 26 and 27). When the page runs under Tor, the submissions AND
- * every chain read go through our relayer's .onion endpoint (reads at /api/v2/read), so neither the RPC provider
- * nor we see the user's IP. Under Tor means: the page is a .onion origin, or the Tor Browser signal (its fixed
+ * every chain read go through our relayer's .onion endpoint, so neither the RPC provider nor we see the user's IP. With
+ * the OHTTP route in the build they go sealed too (founder 2026-10-10, double layer): /api/v2/ohttp and
+ * /api/v2/ohttp-read on the onion, so the onion and our site see sealed bodies only; /api/v2/read without it. Under Tor means: the page is a .onion origin, or the Tor Browser signal (its fixed
  * Firefox ESR user agent on "Windows NT 10.0" with the UTC time zone) is CONFIRMED by reaching our .onion relayer,
  * which only a Tor client can do. Outside Tor nothing changes and nothing is probed.
  */
@@ -24,13 +25,13 @@ export function onionEndpoints(csv: string): string[] {
 
 export const readEndpoint = (base: string): string => `${base}/api/v2/read`;
 
-/** The .onion base to route through, or null. `probe` is asked only under the Tor Browser signal. */
-export async function detectTorBase(o: TorEnv & { origin: string; endpointsCsv: string; probe: (readUrl: string) => Promise<boolean> }): Promise<string | null> {
+/** The .onion base to route through, or null. `probe` (given the .onion base) is asked only under the Tor Browser signal. */
+export async function detectTorBase(o: TorEnv & { origin: string; endpointsCsv: string; probe: (base: string) => Promise<boolean> }): Promise<string | null> {
   if (ONION_V3_HOST.test(o.hostname)) return o.origin.replace(/\/$/, '');
   if (!torSignal(o)) return null;
   const base = onionEndpoints(o.endpointsCsv)[0];
   if (!base) return null;
-  try { return (await o.probe(readEndpoint(base))) ? base : null; } catch { return null; }
+  try { return (await o.probe(base)) ? base : null; } catch { return null; }
 }
 
 /** The RPC endpoint, the relayer list (the chosen one first) and the mirror base for a Tor base or none. */
@@ -44,8 +45,14 @@ export function routesFor(torBase: string | null, o: { defaultRpc: string; origi
   return { rpc: readEndpoint(torBase), relayerEndpoints: [torBase, ...endpoints.filter((e) => e !== torBase)], mirrorBase: torBase };
 }
 
-/** A probe of the read path: a getHealth through the .onion within a few seconds (fails at once outside Tor). */
-export async function probeRead(readUrl: string, timeoutMs = 6000): Promise<boolean> {
+/**
+ * How long the probe waits for the .onion. tor-2026-10-10: the first call on a fresh circuit (the rendezvous) took
+ * 1.7 to 8.8 s (median 3.5 s, n=10); 6 s let about 1 Tor Browser load in 10 fall back to the clearnet route.
+ */
+export const PROBE_TIMEOUT_MS = 15_000;
+
+/** A probe of the read path: a getHealth through the .onion (fails at once outside Tor). */
+export async function probeRead(readUrl: string, timeoutMs = PROBE_TIMEOUT_MS): Promise<boolean> {
   const ctl = new AbortController();
   const t = setTimeout(() => ctl.abort(), timeoutMs);
   try {
@@ -57,6 +64,26 @@ export async function probeRead(readUrl: string, timeoutMs = 6000): Promise<bool
     clearTimeout(t);
   }
 }
+
+/**
+ * The probe of a build with the OHTTP route (founder 2026-10-10, double layer: no plain JSON-RPC on the onion): a GET of
+ * the public key config, no body and nothing of the user, a simple request (no CORS preflight).
+ */
+export async function probeKeys(base: string, timeoutMs = PROBE_TIMEOUT_MS): Promise<boolean> {
+  const ctl = new AbortController();
+  const t = setTimeout(() => ctl.abort(), timeoutMs);
+  try {
+    const r = await fetch(`${base}/api/v2/ohttp-keys`, { signal: ctl.signal, cache: 'no-store' });
+    return r.ok;
+  } catch {
+    return false;
+  } finally {
+    clearTimeout(t);
+  }
+}
+
+/** The build's OHTTP key config and pin are set: under Tor the requests go sealed through the .onion. */
+export const sealedBuild = (): boolean => !!process.env.NEXT_PUBLIC_P01_V2_OHTTP_KEY_CONFIG && !!process.env.NEXT_PUBLIC_P01_V2_OHTTP_KEY_PIN;
 
 /** The browser's own Tor environment (SSR: not under Tor). */
 export function browserTorEnv(): (TorEnv & { origin: string }) | null {
@@ -71,7 +98,7 @@ let detected: Promise<string | null> | null = null;
 export function torBaseOnce(endpointsCsv: string = process.env.NEXT_PUBLIC_P01_V2_RELAYER_ENDPOINTS ?? ''): Promise<string | null> {
   if (!detected) {
     const env = browserTorEnv();
-    detected = env ? detectTorBase({ ...env, endpointsCsv, probe: (u) => probeRead(u) }) : Promise.resolve(null);
+    detected = env ? detectTorBase({ ...env, endpointsCsv, probe: (b) => (sealedBuild() ? probeKeys(b) : probeRead(readEndpoint(b))) }) : Promise.resolve(null);
   }
   return detected;
 }
