@@ -201,9 +201,15 @@ export async function advanceDoorTally(
         if (!s.err && !poolTx.has(s.signature)) step.push(s.signature);
         j++;
       }
-      const txs = await Promise.all(
-        step.map((sig) => rpc.getTransaction(sig, { commitment: 'finalized', maxSupportedTransactionVersion: 0 })),
-      );
+      const read = (sig: string) => rpc.getTransaction(sig, { commitment: 'finalized', maxSupportedTransactionVersion: 0 });
+      // A per-method rate limit (the keyless public endpoint refuses parallel reads): the refused ones are read again,
+      // one at a time; a second refusal ends the round.
+      const settled = await Promise.allSettled(step.map(read));
+      const txs: Awaited<ReturnType<typeof read>>[] = [];
+      for (let k = 0; k < step.length; k++) {
+        const s = settled[k];
+        txs.push(s.status === 'fulfilled' ? s.value : await read(step[k]));
+      }
       if (txs.some((x) => !x)) return t; // a transaction the RPC cannot return yet: the next round retries it
       for (const tx of txs) {
         for (const ev of poolLogsOf(tx!.meta?.logMessages ?? [])) {
