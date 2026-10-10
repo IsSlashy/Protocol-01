@@ -190,8 +190,10 @@ export async function advanceDoorTally(
     const accSigs = await sigsSince(rpc, cfg.acc, t.accCursor);
     const poolTx = new Set(accSigs.map((s) => s.signature));
     let i = 0;
+    let steps = 0;
     while (i < vault.length) {
-      if (now() - start > budgetMs) return t;
+      // at least one step per round, so a slow listing (a throttled RPC) cannot stall the count
+      if (steps++ > 0 && now() - start > budgetMs) return t;
       const step: string[] = [];
       let j = i;
       while (j < vault.length && step.length < TX_STEP) {
