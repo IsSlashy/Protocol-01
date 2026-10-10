@@ -41,11 +41,14 @@ interface FakeOpts {
   vaultSigs?: string[];
   accSigs?: string[];
   missingTx?: Set<string>;
+  /** refuse a read while another is in flight, as the keyless public endpoint does (429 per method) */
+  oneAtATime?: boolean;
 }
 
 /** A stand-in for the RPC serving the fixture; signatures are listed newest first, as the RPC does. */
 function fakeRpc(o: FakeOpts = {}) {
   const reads: string[] = [];
+  let inFlight = 0;
   const vaultSigs = o.vaultSigs ?? [fx.transactions.vjs.signature, fx.transactions.deposit.signature];
   const accSigs = o.accSigs ?? [fx.transactions.vjs.signature];
   const byKey = new Map<string, ReturnType<typeof acct>>([
@@ -79,6 +82,12 @@ function fakeRpc(o: FakeOpts = {}) {
       return [];
     },
     async getTransaction(sig: string) {
+      if (o.oneAtATime) {
+        if (inFlight > 0) throw new Error('429 Too many requests for a specific RPC call');
+        inFlight++;
+        await new Promise((r) => setTimeout(r, 1));
+        inFlight--;
+      }
       reads.push(sig);
       if (o.missingTx?.has(sig)) return null;
       return { meta: { logMessages: logs[sig] ?? [] } };
@@ -209,6 +218,12 @@ describe('the running count of deposits per size', () => {
     expect(t2).toMatchObject({ complete: false, counts: { '2000000000': 16 } });
     const t3 = await advanceDoorTally(many().rpc, 0n, cfg, t2, 5_000);
     expect(t3).toMatchObject({ complete: true, counts: { '2000000000': 20 }, vaultCursor: 'dep0' });
+  });
+
+  it('a rate limit on parallel reads falls back to one read at a time', async () => {
+    const r = fakeRpc({ vaultSigs: ['a', 'b', D], accSigs: [], oneAtATime: true });
+    const t = await advanceDoorTally(r.rpc, 0n, cfg, null, 5_000);
+    expect(t).toMatchObject({ complete: true, counts: { '2000000000': 1 } });
   });
 
   it('a count from another era starts over', async () => {
