@@ -20,9 +20,12 @@ import { usePollingConfirmation as pollConfirmations } from "@/lib/privacy/worke
 export type ReadKind = "ohttp" | "site";
 export const SITE_READ_PATH = "/api/v2/read";
 
-/** The RPC endpoint of the app: our site's read path with the v2 switch on (Tor keeps its .onion read path). */
+/**
+ * The RPC endpoint of the app: our site's read path with the v2 switch on. Under Tor the same route on the .onion
+ * (founder 2026-10-10, double layer): sealed reads to <onion>/api/v2/ohttp-read, confirmations polled.
+ */
 export function appRpc(o: { v2: boolean; torBase: string | null; origin: string; fallback: string }): { endpoint: string; routed: boolean } {
-  if (o.torBase) return { endpoint: `${o.torBase}${SITE_READ_PATH}`, routed: false };
+  if (o.torBase) return { endpoint: `${o.torBase}${SITE_READ_PATH}`, routed: true };
   if (!o.v2) return { endpoint: o.fallback, routed: false };
   return { endpoint: `${o.origin}${SITE_READ_PATH}`, routed: true };
 }
@@ -98,20 +101,37 @@ export function createReadRoute(o: { origin: string; ohttp: OhttpRoute | null; f
   };
 }
 
-/** The OHTTP route of the reads in this build (the gateway key of the submissions), or null. */
-export function ohttpReadRouteFromEnv(origin: string): OhttpRoute | null {
+/**
+ * The OHTTP route of the reads in this build (the gateway key of the submissions), or null. `via` (a .onion base under
+ * Tor) carries the sealed reads instead of the configured relay, so the onion and our site only see sealed bodies.
+ */
+export function ohttpReadRouteFromEnv(origin: string, via?: string | null): OhttpRoute | null {
   const keyHex = process.env.NEXT_PUBLIC_P01_V2_OHTTP_KEY_CONFIG;
   const pin = process.env.NEXT_PUBLIC_P01_V2_OHTTP_KEY_PIN;
   if (!keyHex || !pin || !/^([0-9a-fA-F]{2})+$/.test(keyHex.trim())) return null;
   const relay = process.env.NEXT_PUBLIC_P01_V2_OHTTP_READ_RELAY_URL || "/api/v2/ohttp-read";
   const keyConfig = Uint8Array.from(keyHex.trim().match(/../g) ?? [], (b) => parseInt(b, 16));
-  return { relayUrl: new URL(relay, origin).toString(), keyConfig, pin, authority: new URL(origin).host };
+  return { relayUrl: via ? `${via}/api/v2/ohttp-read` : new URL(relay, origin).toString(), keyConfig, pin, authority: new URL(origin).host };
 }
 
-let page: ReadRoute | null = null;
-/** The one read route of this page (browser only): the Connection, the v2 core and the route line share it. */
-export function pageReadRoute(): ReadRoute | null {
+/** The base (our site, or the .onion under Tor) of a read-route endpoint, or null for any other RPC endpoint. */
+export function readRouteBase(endpoint: string): string | null {
+  return endpoint.endsWith(SITE_READ_PATH) ? endpoint.slice(0, -SITE_READ_PATH.length) : null;
+}
+
+const pages = new Map<string, ReadRoute>();
+/**
+ * The one read route of this page for a base (browser only): our site, or the .onion under Tor. The Connection, the
+ * v2 core and the route line share it.
+ */
+export function pageReadRoute(torBase?: string | null): ReadRoute | null {
   if (typeof window === "undefined") return null;
-  page ??= createReadRoute({ origin: window.location.origin, ohttp: ohttpReadRouteFromEnv(window.location.origin) });
-  return page;
+  const origin = window.location.origin;
+  const base = torBase || origin;
+  let r = pages.get(base);
+  if (!r) {
+    r = createReadRoute({ origin: base, ohttp: ohttpReadRouteFromEnv(origin, base === origin ? null : base) });
+    pages.set(base, r);
+  }
+  return r;
 }

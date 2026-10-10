@@ -17,7 +17,7 @@ import type {
   WorkerRequest,
   WorkerResponse,
 } from '@protocol-01/pay-core/worker/messages';
-import { createReadRoute, ohttpReadRouteFromEnv } from '@/lib/net/readRoute';
+import { createReadRoute, ohttpReadRouteFromEnv, readRouteBase } from '@/lib/net/readRoute';
 import {
   clearPoolState,
   configurePoolHandlers,
@@ -66,7 +66,9 @@ self.onmessage = async (e: MessageEvent<StealthWorkerIn>) => {
     if (msg.type === 'config') {
       const { routedReads, ...cfg } = msg.cfg;
       const origin = (self as unknown as { location: Location }).location.origin;
-      const routed = routedReads ? createReadRoute({ origin, ohttp: ohttpReadRouteFromEnv(origin) }).fetch : undefined;
+      // the page's read route: our site, or the .onion under Tor (its sealed reads then go through the onion too)
+      const base = readRouteBase(cfg.rpcUrl) ?? origin;
+      const routed = routedReads ? createReadRoute({ origin: base, ohttp: ohttpReadRouteFromEnv(origin, base === origin ? null : base) }).fetch : undefined;
       configureWorkerCore({ ...cfg, fetch: routed });
       configurePoolHandlers(cfg.rpcUrl, routed);
       post({ id: msg.id, ok: true, res: null });
