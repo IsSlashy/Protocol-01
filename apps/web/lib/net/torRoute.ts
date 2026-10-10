@@ -37,7 +37,10 @@ export async function detectTorBase(o: TorEnv & { origin: string; endpointsCsv: 
 export function routesFor(torBase: string | null, o: { defaultRpc: string; origin: string; endpointsCsv: string }): { rpc: string; relayerEndpoints: string[]; mirrorBase: string } {
   const listed = o.endpointsCsv.split(',').map((s) => s.trim().replace(/\/$/, '')).filter(Boolean);
   const endpoints = listed.length ? listed : [o.origin];
-  if (!torBase) return { rpc: o.defaultRpc, relayerEndpoints: endpoints, mirrorBase: o.origin };
+  // tor-2026-10-10: outside Tor a .onion cannot be reached, so the list may name the .onion alone (every domain and
+  // preview then keeps its own origin as relayer)
+  const clear = listed.filter((e) => !onionEndpoints(e).length);
+  if (!torBase) return { rpc: o.defaultRpc, relayerEndpoints: clear.length ? clear : [o.origin], mirrorBase: o.origin };
   return { rpc: readEndpoint(torBase), relayerEndpoints: [torBase, ...endpoints.filter((e) => e !== torBase)], mirrorBase: torBase };
 }
 
