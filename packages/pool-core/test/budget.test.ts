@@ -356,3 +356,21 @@ describe('the transient retry keeps every guard (verify:wp10b mutants I10, I12, 
     expect(flows).toBe(0);
   });
 });
+
+describe('perf-2026-10-10: the stop-loss chain worth is read with the balance, not after it', () => {
+  it('the chain worth read starts before the balance answers; the decision is the same', async () => {
+    const order: string[] = [];
+    const H = harness({
+      balance: 2n * SOL, flowMs: 5,
+      budget: {
+        stopLossWorthLamports: SOL / 2n,
+        balance: async () => { order.push('balance asked'); await new Promise((r) => setTimeout(r, 20)); order.push('balance answered'); return 2n * SOL; },
+        chainWorth: async () => { order.push('worth asked'); return 2n * SOL; },
+      },
+    });
+    await H.relayer.submit('x', encodeSubmission(makeSub()));
+    await H.relayer.idle();
+    expect(H.calls.flows).toBe(1);
+    expect(order.indexOf('worth asked')).toBeLessThan(order.indexOf('balance answered'));
+  });
+});
