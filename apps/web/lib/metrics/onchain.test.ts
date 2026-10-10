@@ -76,7 +76,7 @@ describe('readNetworkMetrics: the RPC credential is the server’s own', () => {
   });
 
   it('the metrics sources never name a NEXT_PUBLIC_ variable', () => {
-    for (const f of ['onchain.ts', 'types.ts', '../../app/api/metrics/route.ts']) {
+    for (const f of ['onchain.ts', 'types.ts', 'v2.ts', '../../app/api/metrics/route.ts', '../../app/api/metrics/v2/route.ts']) {
       const src = readFileSync(join(__dirname, f), 'utf8').replace(/\/\/.*$|\/\*[\s\S]*?\*\//gm, '');
       expect(src, f).not.toMatch(/NEXT_PUBLIC_/);
     }

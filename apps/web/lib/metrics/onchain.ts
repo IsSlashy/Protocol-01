@@ -112,7 +112,7 @@ export const POOL_V3_OFFSETS = {
 /** Every byte the parser reads, so `dataSlice` cannot cut the last field off. */
 export const POOL_V3_READ_LEN = POOL_V3_OFFSETS.noteCount + 8;
 
-function rpcUrl(): string {
+export function rpcUrl(): string {
   // The shielded program is devnet-only, so we must hit a DEVNET endpoint.
   // A dedicated override wins; otherwise prefer Helius devnet (reliable for
   // getProgramAccounts from serverless), else the public devnet RPC. We do NOT
