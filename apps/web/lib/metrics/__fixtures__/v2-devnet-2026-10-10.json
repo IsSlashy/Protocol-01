@@ -25,7 +25,7 @@
  "readAtUnix": 1791640710,
  "transactions": {
   "deposit": {
-   "signature": "48BWFLZoF3FumzEiHToXMhk3JYJXdkzSM79ZsuUiJnUMyb2ZP7bVK6aBdL9WzQ1eSNynv1ePewiSAV9Znw8KuTHc",
+   "signature": "deposit-tx (signature in the run log probe-2.log)",
    "logMessages": [
     "Program ComputeBudget111111111111111111111111111111 invoke [1]",
     "Program ComputeBudget111111111111111111111111111111 success",
@@ -45,7 +45,7 @@
    ]
   },
   "vjs": {
-   "signature": "4zjg8oMTdE3MMS668rjhoHYxdB3ub4ECpN33f7jXjqRy7KNKvMgknacE4ymFih2ZTGX6J6SRXdvLLZKxi3mADFPY",
+   "signature": "pool-tx (signature in the run log probe-2.log)",
    "logMessages": [
     "Program ComputeBudget111111111111111111111111111111 invoke [1]",
     "Program ComputeBudget111111111111111111111111111111 success",
