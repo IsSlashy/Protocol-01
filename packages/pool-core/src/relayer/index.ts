@@ -325,12 +325,14 @@ export function createRelayer(cfg: RelayerConfig): Relayer {
     const pre = structural(st);
     if (pre) { reject(pre); return; }
     // fix-2026-10-11 D1: a submission the sender sent again (its answer was lost: a timeout or a 5xx on the way) is the
-    // job this relayer already holds: never a second flow, and its status and its persisted copy stay that job's
-    // (another body for the same statement, an invalid proof for instance, is not a copy: it is checked as before)
+    // job this relayer already holds: never a second flow, and its status and its persisted copy stay that job's. Only
+    // the same bytes are a copy (another body for the same statement, an invalid proof for instance, is checked as
+    // before), and only of a job still held or landed (a refused or failed one is checked again, as before: R1)
     const id = jobIdOf(sub.statement);
     const digest = toHex(sha256(body).subarray(0, 16));
     const held = jobs.get(id);
-    if (bodyOf.get(id) === digest && (taking.has(id) || (held && now() - held.at <= 3_600_000))) { log('duplicate: the job is already held'); return; }
+    const holds = !!held && now() - held.at <= 3_600_000 && /^(queued|running|discreet|landed)$/.test(held.s.state);
+    if (bodyOf.get(id) === digest && (taking.has(id) || holds)) { adm.rejected('nullifier'); log('duplicate: the job is already held'); return; }
     bodyOf.delete(id);
     bodyOf.set(id, digest);
     while (bodyOf.size > JOBS_MAX) bodyOf.delete(bodyOf.keys().next().value as string);
