@@ -12,10 +12,11 @@ function hexBytes(h: string): Uint8Array {
   return Uint8Array.from(s.match(/../g) ?? [], (b) => parseInt(b, 16));
 }
 
-export function ohttpRouteFromEnv(origin: string): OhttpRoute | null {
+export function ohttpRouteFromEnv(origin: string, via?: string | null): OhttpRoute | null {
   const relay = process.env.NEXT_PUBLIC_P01_V2_OHTTP_RELAY_URL;
   const keyHex = process.env.NEXT_PUBLIC_P01_V2_OHTTP_KEY_CONFIG;
   const pin = process.env.NEXT_PUBLIC_P01_V2_OHTTP_KEY_PIN;
   if (!relay || !keyHex || !pin) return null;
-  return { relayUrl: new URL(relay, origin).toString(), keyConfig: hexBytes(keyHex), pin, authority: new URL(origin).host };
+  // under Tor (founder 2026-10-10, double layer) the .onion base carries the sealed requests, whatever the relay URL says
+  return { relayUrl: via ? `${via}/api/v2/ohttp` : new URL(relay, origin).toString(), keyConfig: hexBytes(keyHex), pin, authority: new URL(origin).host };
 }
