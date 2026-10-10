@@ -12,7 +12,7 @@ import type { RelayerClient } from '../wallet/types';
 import { SUBMISSION_BYTES } from '../relayer/submission';
 import { decodeKeyConfig, encapsulateRequest, keyConfigPin, MEDIA_REQ, type FixedForTest } from '../ohttp/index';
 import { decodeResponse, encodeRequest } from '../ohttp/bhttp';
-import { httpRelayer, MIGRATE_PATH, RELAY_PATH, SWEEP_PATH, type FetchLike } from './http';
+import { httpError, httpRelayer, MIGRATE_PATH, RELAY_PATH, SWEEP_PATH, type FetchLike } from './http';
 
 export const ROUTE_NOTICE_PLAIN =
   'No private route is set: our relayer sees your IP address when it relays this payment. It keeps no record that joins your IP address to the payment.';
@@ -78,9 +78,9 @@ export function ohttpRelayer(r: OhttpRoute, fetchFn: FetchLike, fixed?: FixedFor
     const inner = encodeRequest({ method, scheme: 'https', authority: r.authority, path, headers: method === 'POST' ? [['content-type', 'application/octet-stream']] : [], body });
     const { encRequest, openResponse } = await encapsulateRequest(cfg, padInner(inner, method), fixed);
     const res = await fetchFn(r.relayUrl, { method: 'POST', body: encRequest, headers: { 'content-type': MEDIA_REQ } });
-    if (!res.ok) throw new Error(`OHTTP relay: HTTP ${res.status}`);
+    if (!res.ok) throw httpError('OHTTP relay', res.status);
     const out = decodeResponse(await openResponse(new Uint8Array(await res.arrayBuffer())));
-    if (out.status !== 200) throw new Error(`relayer over OHTTP: HTTP ${out.status}`);
+    if (out.status !== 200) throw httpError('relayer over OHTTP', out.status);
     return out.body;
   }
   return {
