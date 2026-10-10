@@ -73,4 +73,44 @@ describe('v2 routes forward to the durable worker when it is configured', () => 
     expect(res.status).toBe(503);
     expect(h.submit).not.toHaveBeenCalled();
   });
+
+  // fix-2026-10-11 D1: right after a worker restart a sealed submission took about 20 s; the site gave up at 15 s and
+  // answered 503 for a payment the worker had taken (it landed, and the client sent it again)
+  it.each([
+    ['relay', () => import('@/app/api/v2/relay/route')],
+    ['ohttp', () => import('@/app/api/v2/ohttp/route')],
+  ])('%s: the site waits for the worker past the slowest answer seen (20 s), well within the route', async (n, load) => {
+    const timeout = vi.spyOn(AbortSignal, 'timeout');
+    const m = (await load()) as { POST: (r: never) => Promise<Response> };
+    await m.POST(new Request('https://x.example/api/v2/' + n, { method: 'POST', body: new Uint8Array(64) }) as never);
+    const { FORWARD_TIMEOUT_MS } = await import('@/lib/v2/worker');
+    expect(timeout).toHaveBeenCalledWith(FORWARD_TIMEOUT_MS);
+    expect(FORWARD_TIMEOUT_MS).toBeGreaterThanOrEqual(45_000);
+    timeout.mockRestore();
+  });
+});
+
+describe('every route that forwards to the worker ends after its forward timeout (fix-2026-10-11 D1)', () => {
+  it('maxDuration above the longest forward timeout of the route, within 300 s', async () => {
+    const fs = await import('node:fs');
+    const path = await import('node:path');
+    const { FORWARD_TIMEOUT_MS, FORWARD_ROUTE_MAX_S } = await import('@/lib/v2/worker');
+    const dir = path.join(__dirname, '../../app/api/v2');
+    let n = 0;
+    for (const r of fs.readdirSync(dir)) {
+      const f = path.join(dir, r, 'route.ts');
+      if (!fs.existsSync(f)) continue;
+      const src = fs.readFileSync(f, 'utf8');
+      if (!/\bforward(To)?\(/.test(src)) continue;
+      n++;
+      const max = /export const maxDuration = (\d+);/.exec(src);
+      expect(max, `${r}: maxDuration`).not.toBeNull();
+      const literal = [...src.matchAll(/(\d{1,3}_\d{3})\)/g)].map((x) => Number(x[1].replace('_', '')));
+      const longest = Math.max(FORWARD_TIMEOUT_MS, ...literal);
+      expect(Number(max![1]) * 1000, r).toBeGreaterThan(longest + 10_000);
+      expect(Number(max![1]), r).toBeLessThanOrEqual(300);
+      if (Number(max![1]) !== 300) expect(Number(max![1]), r).toBe(FORWARD_ROUTE_MAX_S);
+    }
+    expect(n).toBeGreaterThanOrEqual(9);
+  });
 });

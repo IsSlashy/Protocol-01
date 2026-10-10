@@ -16,6 +16,8 @@ import { forwardTo, readGatewayUrl, unavailable } from '@/lib/v2/worker';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
+// fix-2026-10-11 D1: above the forward timeout of its gateway call, so the route answers before it ends
+export const maxDuration = 90;
 
 /** a sealed read: the inner request padded to 2 KiB units, so far under this */
 const MAX_BODY = 66_000;

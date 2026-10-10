@@ -75,6 +75,9 @@ export default function FreeAmountSend({
   // The core's events (a deposit confirmed, a note ready, a payment landed) refresh the balance shown.
   const [tick, setTick] = useState(0);
   useEffect(() => wallet?.on(() => setTick((n) => n + 1)), [wallet]);
+  // fix-2026-10-11 D1: the relayer was slow to answer the hand-over: still processing, never "unavailable"
+  const [processing, setProcessing] = useState(false);
+  useEffect(() => wallet?.on((e) => e.kind === "stillProcessing" && setProcessing(true)), [wallet]);
   const balance = useMemo(() => safe(() => wallet?.balance() ?? null), [wallet, tick, sent]);
   const spendable = balance ? balance.v2.ready + balance.v1.lamports : null;
   const maturing = balance ? balance.v2.maturing.reduce((s, n) => s + n.v, 0n) : 0n;
@@ -248,6 +251,7 @@ export default function FreeAmountSend({
     onBusyChange?.(true);
     setError(null);
     setBackupRefused(false);
+    setProcessing(false);
     try {
       const result = await wallet.send(prepared, { mode: discreet ? "discreet" : "immediate" });
       sentRef.current = true;
@@ -669,6 +673,11 @@ export default function FreeAmountSend({
         </button>
       )}
       {running && <p className="text-xs text-p01-text-dim">{t("v2.schedule.keepOpen")}</p>}
+      {sending && processing && (
+        <p className="text-xs text-p01-text-dim" role="status" data-testid="v2-still-processing">
+          {t("v2.send.stillProcessing")}
+        </p>
+      )}
       {wallet &&
         (route?.oblivious && (route.notice ?? "").includes("Tor") ? (
           <p className="text-xs text-p01-text-dim" data-testid="v2-route">

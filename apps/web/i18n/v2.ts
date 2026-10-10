@@ -61,6 +61,8 @@ export const v2En = {
     routeShortPrivate: 'Private route: our relayer and Helius do not see your IP.',
     routeShortPlain: 'Our relayer sees your IP when it relays. Helius does not.',
     failed: 'The send failed: {reason}',
+    // fix-2026-10-11 D1: the relayer was slow to answer the hand-over; the wallet follows the payment (pool-core stillProcessing)
+    stillProcessing: 'Still processing: the relayer is slow to answer and your payment may already be on its way. Keep this page open and do not send it again.',
     sentTitle: 'Sent',
     sentBody: 'Landed at slot {slot}.',
     another: 'Send another payment',
@@ -520,6 +522,7 @@ export const v2Fr: typeof v2En = {
     routeShortPrivate: 'Route privée : ni notre relayeur ni Helius ne voient votre IP.',
     routeShortPlain: 'Notre relayeur voit votre IP quand il relaie. Helius ne la voit pas.',
     failed: 'L’envoi a échoué : {reason}',
+    stillProcessing: 'Toujours en cours : le relayeur tarde à répondre et votre paiement est peut-être déjà en route. Gardez cette page ouverte et ne le renvoyez pas.',
     sentTitle: 'Envoyé',
     sentBody: 'Arrivé au slot {slot}.',
     another: 'Envoyer un autre paiement',
