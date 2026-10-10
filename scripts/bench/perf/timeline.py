@@ -24,5 +24,7 @@ for r in d['results']:
     ta = [a for k, a in ev if k == 'txA' and c <= a <= s]
     ld = [a for k, a in ev if k == 'landed' and c <= a <= s + 2]
     if not (tk and ta and ld): continue
-    rows.append({'click_to_taken': tk[0] - c, 'taken_to_txA_confirmed': ta[0] - tk[0], 'txA_to_landed': ld[0] - ta[0], 'landed_to_seen': s - ld[0]})
-print(tag, 'n', len(rows), ' '.join(f"{k} {statistics.median([x[k] for x in rows]) * 1000:.0f}" for k in rows[0]))
+    rows.append({'click_to_taken': tk[0] - c, 'taken_to_txA_confirmed': ta[0] - tk[0], 'txA_to_landed': ld[0] - ta[0], 'landed_to_seen': s - ld[0], 'taken_to_seen': s - tk[0]})
+srt = lambda k: sorted(x[k] for x in rows)
+p90 = lambda k: srt(k)[max(0, -(-9 * len(rows) // 10) - 1)]
+print(tag, 'n', len(rows), ' '.join(f"{k} {statistics.median([x[k] for x in rows]) * 1000:.0f}" for k in rows[0]), f"| taken_to_seen p90 {p90('taken_to_seen') * 1000:.0f} max {max(srt('taken_to_seen')) * 1000:.0f}")
