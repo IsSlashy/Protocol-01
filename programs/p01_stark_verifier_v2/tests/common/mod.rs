@@ -340,7 +340,7 @@ impl Rig {
     }
 
     pub fn with_verifier(name: &str) -> Self {
-        let mut svm = LiteSVM::new().with_transaction_history(0);
+        let mut svm = svm_gates(LiteSVM::new().with_transaction_history(0));
         let v = so_bytes(name);
         svm.add_program(verifier_id(), &v).expect("add_program verifier");
         let m = so_bytes("p01_v2_consumer_mock");
@@ -633,6 +633,32 @@ pub fn per_flow_receipts(buffer: &Address) -> Vec<Address> {
 }
 pub fn leased_receipts(buffer: &Address, nonce: u64) -> Vec<Address> {
     (0..NUM_RECEIPTS as u8).map(|f| leased_receipt(buffer, nonce, f)).collect()
+}
+
+/// [LEAN 2026-10-10] The VM feature gates the CU is measured under. Unset: litesvm's
+/// default, its mainnet list of 2026-07-27, where virtual_address_space_adjustments,
+/// account_data_direct_mapping and direct_account_pointers_in_program_input are all off,
+/// as on mainnet. P01_SVM_GATES=mainnet turns the three off explicitly; =devnet turns
+/// them on, as on devnet. The environments are rebuilt before any program is added.
+pub fn svm_gates(svm: LiteSVM) -> LiteSVM {
+    const GATES: [&str; 3] = [
+        "7VgiehxNxu53KdxgLspGQY8myE6f7UokaWa4jsGcaSz",
+        "CR3dVN2Yoo95Y96kLSTaziWDAQT2MNEpiWh5cqVq2pNE",
+        "ptr9umikaeAS7ZBBp2fsfRhie16F1V2jCKA2y6gXNAK",
+    ];
+    let on = match std::env::var("P01_SVM_GATES").as_deref() {
+        Err(_) => return svm,
+        Ok("mainnet") => false,
+        Ok("devnet") => true,
+        Ok(o) => panic!("P01_SVM_GATES is `mainnet` or `devnet`, not `{o}`"),
+    };
+    let mut fs = LiteSVM::mainnet_feature_set();
+    for g in GATES {
+        let id = Address::from_str(g).unwrap();
+        if on { fs.activate(&id, 0) } else { fs.deactivate(&id) }
+    }
+    eprintln!("[gates] P01_SVM_GATES={}", if on { "devnet" } else { "mainnet" });
+    svm.with_feature_set(fs).with_builtins()
 }
 
 /// Append one measurement line to $P01_V2_MEASURE (if set) and to stderr.
