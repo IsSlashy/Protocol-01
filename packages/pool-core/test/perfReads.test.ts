@@ -147,5 +147,7 @@ describe('an operator-buffer flow: the reservation and lease reads overlap the p
     expect(ev.indexOf('read lease')).toBeLessThan(end);
     expect(ev.indexOf('read reservation')).toBeLessThan(end);
     expect(ev.indexOf('send')).toBeGreaterThan(end);
+    // the lease record is read once before tx A (the read made during the precheck serves it)
+    expect(ev.slice(0, ev.indexOf('send')).filter((e) => e === 'read lease').length).toBe(1);
   });
 });

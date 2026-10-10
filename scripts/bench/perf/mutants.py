@@ -52,11 +52,7 @@ M = [
   # 25-27: the budget's chain worth
   (IDX, "        chain = b.stopLossWorthLamports ? (cwP ? await cwP : worth) : worth;", "        chain = worth;", [T_B]),
   (IDX, "        const cwP = b.stopLossWorthLamports && b.chainWorth ? b.chainWorth() : null;", "        const cwP = null as Promise<bigint> | null;", [T_B]),
-  (IDX, "        const cwP = b.stopLossWorthLamports && b.chainWorth ? b.chainWorth() : null;
-        cwP?.catch(() => {});
-        worth = (await b.balance()) + b.lockedRent();
-        chain = b.stopLossWorthLamports ? (cwP ? await cwP : worth) : worth;", "        worth = (await b.balance()) + b.lockedRent();
-        chain = b.stopLossWorthLamports ? (b.chainWorth ? await b.chainWorth() : worth) : worth;", [T_B]),
+  (IDX, "        const cwP = b.stopLossWorthLamports && b.chainWorth ? b.chainWorth() : null;\n        cwP?.catch(() => {});\n        worth = (await b.balance()) + b.lockedRent();\n        chain = b.stopLossWorthLamports ? (cwP ? await cwP : worth) : worth;", "        worth = (await b.balance()) + b.lockedRent();\n        chain = b.stopLossWorthLamports ? (b.chainWorth ? await b.chainWorth() : worth) : worth;", [T_B]),
 ]
 
 def run(i, f, old, new, tests):
@@ -67,7 +63,7 @@ def run(i, f, old, new, tests):
     open(path, 'w', encoding='utf-8', newline='\n').write(src.replace(old, new, 1))
     t = time.time()
     try:
-        r = subprocess.run(['npx', 'vitest', 'run', '--bail', '1', *tests], cwd=PC, capture_output=True, text=True, timeout=900, shell=True)
+        r = subprocess.run(['npx', 'vitest', 'run', '--bail', '1', *tests], cwd=PC, capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=900, shell=True)
         out = r.stdout + r.stderr
         status = 'KILLED' if r.returncode != 0 else 'SURVIVED'
         if 'TS' in out and 'error' in out and r.returncode != 0 and 'Tests' not in out:
