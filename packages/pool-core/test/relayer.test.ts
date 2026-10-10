@@ -336,6 +336,25 @@ describe('relayer: a submission sent again (fix-2026-10-11 D1)', () => {
     expect(H.relayer.status(id).state).toBe('landed');
   });
 
+  it('another body for the same statement (an invalid proof first, then the real one) is not a copy: it is checked as before', async () => {
+    let verify = false;
+    const H = harness(() => view(), true, { verifyProof: () => verify });
+    const sub = makeSub();
+    const bad = encodeSubmission({ ...sub, proof: rb(PROOF_BYTES_V48) });
+    await H.relayer.submit('203.0.113.7', bad);
+    await H.relayer.idle();
+    expect(H.relayer.status(jobIdOf(sub.statement)).state).toBe('refused');
+    verify = true;
+    await H.relayer.submit('203.0.113.7', encodeSubmission(sub));
+    await H.relayer.idle();
+    expect(H.flows.length).toBe(1);
+    expect(H.relayer.status(jobIdOf(sub.statement)).state).toBe('landed');
+    // and the same bytes again: a copy of the job it now holds
+    await H.relayer.submit('203.0.113.7', encodeSubmission(sub));
+    await H.relayer.idle();
+    expect(H.flows.length).toBe(1);
+  });
+
   it('two copies arriving together (before the first is listed) make one flow', async () => {
     const H = harness();
     const body = encodeSubmission(makeSub());

@@ -310,8 +310,10 @@ export function createRelayer(cfg: RelayerConfig): Relayer {
   // the handlers in progress (parse, cheap checks, admission), for idle()
   const handling = new Set<Promise<void>>();
   const track = (p: Promise<void>) => { handling.add(p); void p.finally(() => handling.delete(p)); };
-  // fix-2026-10-11 D1: the ids of the jobs being taken in (parse to admission), before their status is listed
+  // fix-2026-10-11 D1: the ids of the jobs being taken in (parse to admission), before their status is listed, and the
+  // digest of the body each listed job came with (a copy is the same bytes; no IP, kept in memory like the status)
   const taking = new Set<string>();
+  const bodyOf = new Map<string, string>();
   async function handle(body: Uint8Array): Promise<void> {
     adm.received();
     const p = parse(body);
@@ -324,9 +326,14 @@ export function createRelayer(cfg: RelayerConfig): Relayer {
     if (pre) { reject(pre); return; }
     // fix-2026-10-11 D1: a submission the sender sent again (its answer was lost: a timeout or a 5xx on the way) is the
     // job this relayer already holds: never a second flow, and its status and its persisted copy stay that job's
+    // (another body for the same statement, an invalid proof for instance, is not a copy: it is checked as before)
     const id = jobIdOf(sub.statement);
+    const digest = toHex(sha256(body).subarray(0, 16));
     const held = jobs.get(id);
-    if (taking.has(id) || (held && now() - held.at <= 3_600_000)) { log('duplicate: the job is already held'); return; }
+    if (bodyOf.get(id) === digest && (taking.has(id) || (held && now() - held.at <= 3_600_000))) { log('duplicate: the job is already held'); return; }
+    bodyOf.delete(id);
+    bodyOf.set(id, digest);
+    while (bodyOf.size > JOBS_MAX) bodyOf.delete(bodyOf.keys().next().value as string);
     taking.add(id);
     try { await take(body, sub, st, id); } finally { taking.delete(id); }
   }
