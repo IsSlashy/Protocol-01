@@ -65,6 +65,16 @@ describe('the open-epoch tail read (readVjsTail)', () => {
     await readVjsTail(conn as never, 1_000 + 30, cache);
     expect(cache.size).toBe(11); // entries older than lo are dropped
   });
+
+  it('verify: one transaction read that fails (a v1 transaction read at version 0 answers -32015) fails the whole read: no partial nullifier model', async () => {
+    const { conn } = chain(20, 1_000);
+    const get = conn.getTransaction;
+    conn.getTransaction = async (sig: string) => {
+      if (sig === 's13') throw new Error('failed to get transaction: Transaction version (1) is not supported by the requesting client');
+      return get(sig);
+    };
+    await expect(readVjsTail(conn as never, 1_000, new Map())).rejects.toThrow(/version \(1\)/);
+  });
 });
 
 describe('the pool accounts (readPoolAccounts)', () => {
@@ -98,7 +108,7 @@ describe('an operator-buffer flow: the reservation and lease reads overlap the p
     statement.fill(0, 28 * 8, 33 * 8);
     return { mode: 'immediate', kind: 'real', statement, proof: randomBytes(platformCsprng, PROOF_BYTES_V48), records: [new Uint8Array(RECORD_BYTES), new Uint8Array(RECORD_BYTES)], recipient: new Uint8Array(32) };
   }
-  function world(verdict: string | null) {
+  function world(verdict: string | null, o: { readsFail?: boolean } = {}) {
     const ev: string[] = [];
     const signer = Keypair.generate();
     const buf = Keypair.generate().publicKey;
@@ -119,6 +129,7 @@ describe('an operator-buffer flow: the reservation and lease reads overlap the p
       pa: async () => ({ era: 0n, queue: Keypair.generate().publicKey, cptable: Keypair.generate().publicKey, nfTree: () => Keypair.generate().publicKey, currentTree: 0 }),
       operatorPool: createOperatorPool([buf]),
       account: async (k) => {
+        if (o.readsFail) throw new Error('429 Too Many Requests');
         if (k.equals(pdas.lease(buf))) { ev.push('read lease'); const d = lease.slice(); d.set(signer.publicKey.toBytes(), 40); d[96] = leased ? 1 : 0; if (leased) new DataView(d.buffer).setBigUint64(72, 6n, true); return d; }
         ev.push('read reservation');
         return null;
@@ -149,5 +160,28 @@ describe('an operator-buffer flow: the reservation and lease reads overlap the p
     expect(ev.indexOf('send')).toBeGreaterThan(end);
     // the lease record is read once before tx A (the read made during the precheck serves it)
     expect(ev.slice(0, ev.indexOf('send')).filter((e) => e === 'read lease').length).toBe(1);
+  });
+
+  it('verify: a refused precheck gives the operator buffer back: the next flow on it is not left waiting', async () => {
+    const { r, ev } = world('headroom');
+    await expect(r.runFlow(sub(), { openNextTree: false, endpoints: [] })).rejects.toThrow(/precheck: headroom/);
+    const second = r.runFlow(sub(), { openNextTree: false, endpoints: [] }).then(() => 'ran', (e: Error) => e.message);
+    expect(await Promise.race([second, sleep(2_000).then(() => 'stuck waiting for the buffer')])).toMatch(/precheck: headroom/);
+    expect(ev).not.toContain('send');
+  });
+
+  it('verify: a refused precheck while the early reads fail: the precheck reason, zero transactions, no unhandled rejection', async () => {
+    const seen: unknown[] = [];
+    const h = (e: unknown) => { seen.push(e); };
+    process.on('unhandledRejection', h);
+    try {
+      const { r, ev } = world('headroom', { readsFail: true });
+      await expect(r.runFlow(sub(), { openNextTree: false, endpoints: [] })).rejects.toThrow(/precheck: headroom/);
+      await sleep(50);
+      expect(ev).not.toContain('send');
+      expect(seen).toEqual([]);
+    } finally {
+      process.off('unhandledRejection', h);
+    }
   });
 });

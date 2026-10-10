@@ -305,6 +305,21 @@ describe('the budget gate fails closed on an RPC error (verify:wp10b mutant I8)'
     expect(H.relayer.counters().shed.budget).toBe(1);
     expect(H.relayer.counters().flows.started).toBe(0);
   });
+  it('verify (perf-2026-10-10 overlap): balance() and the chain worth both fail: no flow starts, shed as "budget", no unhandled rejection', async () => {
+    const seen: unknown[] = [];
+    const h = (e: unknown) => { seen.push(e); };
+    process.on('unhandledRejection', h);
+    try {
+      const H = harness({ balance: 16n * SOL, budget: { maxWaitMs: 3_000, stopLossWorthLamports: 1n * SOL, balance: async () => { throw new Error('failed to get balance of account: 503'); }, chainWorth: async () => { throw new Error('getProgramAccounts: 503'); } } });
+      await H.relayer.submit('x', encodeSubmission(makeSub())); await H.relayer.idle();
+      await new Promise((r) => setTimeout(r, 50));
+      expect(H.calls.flows).toBe(0);
+      expect(H.relayer.counters().shed.budget).toBe(1);
+      expect(seen).toEqual([]);
+    } finally {
+      process.off('unhandledRejection', h);
+    }
+  });
 });
 
 describe('the transient retry keeps every guard (verify:wp10b mutants I10, I12, I13, I16)', () => {
