@@ -455,15 +455,20 @@ export function createChainRunner(cfg: ChainRunnerConfig): FlowTransport & Buffe
       // the stage writes never touch the buffer: they go out with the chunks, under the stage lock (one stage PDA
       // per relayer key); a flow that had to wait re-reads the nullifier model once the previous flow is done
       const lock = stageLock();
+      // fix-2026-10-11 D3 (verify F1): the lock is released only once every stage write of this flow has settled; a flow
+      // cut before its turn at the lock sends none (the next holder writes the whole stage itself)
+      let cut = false;
+      const stageDone = (async () => {
+        let stageTxs = plan.pool.slice(0, -1);
+        if (await lock.waited) {
+          if (cut) return;
+          stageTxs = stageWrites(submitter, stagePayload(sub.statement, row, await cfg.nfModel(Number(st.g)), st.nf1, st.nf2), cfg.stageWriteBytes);
+        }
+        if (cut) return;
+        await sendStage(stageTxs);
+      })();
+      stageDone.catch(() => {});
       try {
-        const stageDone = (async () => {
-          let stageTxs = plan.pool.slice(0, -1);
-          if (await lock.waited) {
-            stageTxs = stageWrites(submitter, stagePayload(sub.statement, row, await cfg.nfModel(Number(st.g)), st.nf1, st.nf2), cfg.stageWriteBytes);
-          }
-          await sendStage(stageTxs);
-        })();
-        stageDone.catch(() => {});
         await stage('chunks', () => Promise.all(plan.chunks.map((ixs) => send(ixs, [], next(), mid))));
         await stage('verify', () => Promise.all([...plan.verify.map((ixs) => send(ixs, [], next(), mid)), stageDone]));
         // the pool transaction landed when its reservations are gone (consumed by it alone)
@@ -490,6 +495,8 @@ export function createChainRunner(cfg: ChainRunnerConfig): FlowTransport & Buffe
           }
         });
       } finally {
+        cut = true;
+        await stageDone.catch(() => {});
         lock.release();
       }
       }
