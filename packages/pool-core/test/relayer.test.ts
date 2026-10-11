@@ -361,6 +361,27 @@ describe('relayer: a submission sent again (fix-2026-10-11 D1)', () => {
     await Promise.all([H.relayer.submit('203.0.113.7', body), H.relayer.submit('203.0.113.7', body)]);
     await H.relayer.idle();
     expect(H.flows.length).toBe(1);
+    // the second is that job while the first is still being taken in, never checked as a new one (which would refuse
+    // it on its own nullifier and write "refused" over the job's status, and drop its persisted copy)
+    expect(H.logs.filter((l) => l === 'duplicate: the job is already held').length).toBe(1);
+    expect(H.logs.filter((l) => l.startsWith('refused'))).toEqual([]);
+  });
+
+  it('another body for the same statement while its job is held is not taken for a copy: it is checked as before', async () => {
+    let release!: () => void;
+    const gate = new Promise<void>((r) => { release = r; });
+    const runs: Submission[] = [];
+    const H = harness(() => view(), true, { transport: { runFlow: async (s) => { runs.push(s); await gate; return 'sig1'; } } });
+    const sub = makeSub();
+    await H.relayer.submit('203.0.113.7', encodeSubmission(sub));
+    await settle();
+    expect(H.relayer.status(jobIdOf(sub.statement)).state).toBe('running');
+    await H.relayer.submit('203.0.113.7', encodeSubmission({ ...sub, proof: rb(PROOF_BYTES_V48) }));
+    await settle();
+    expect(H.logs).not.toContain('duplicate: the job is already held');
+    release();
+    await H.relayer.idle();
+    expect(runs.length).toBe(1);
   });
 
   it('a job the relayer never got (its first copy lost before it) runs on the copy sent again', async () => {
