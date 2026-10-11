@@ -12,7 +12,7 @@
  * P_DOORS), the same block pool-core's paramsFromConfig reads; none is written here.
  */
 import { PublicKey, type Connection } from '@solana/web3.js';
-import { pdas, poolLogsOf, ZK_SHIELDED } from '@protocol-01/pool-core/chain';
+import { pdas, poolLogsOf, rawRpcOfConnection, readTxLogs, ZK_SHIELDED } from '@protocol-01/pool-core/chain';
 
 /** config (CFG_SIZE 920): magic, parameter block at C_P, totals, trees, checkpoints, stored account keys. */
 const CFG = {
@@ -67,8 +67,11 @@ export interface V2Metrics {
   vault: string | null;
 }
 
-/** What the reader needs of a Connection, so a test can stand in for the RPC. */
-export type V2Rpc = Pick<Connection, 'getAccountInfo' | 'getMultipleAccountsInfo' | 'getSignaturesForAddress' | 'getTransaction'>;
+/**
+ * What the reader needs of a Connection, so a test can stand in for the RPC. fix3: the transactions are read through
+ * its raw JSON-RPC (pool-core chain/txLogs.ts), so a test stands in for `_rpcRequest` as well.
+ */
+export type V2Rpc = Pick<Connection, 'getAccountInfo' | 'getMultipleAccountsInfo' | 'getSignaturesForAddress' | 'rpcEndpoint'>;
 
 const u64 = (b: Buffer, o: number): bigint => b.readBigUInt64LE(o);
 const magicOf = (b: Buffer) => b.subarray(0, 7).toString('latin1');
@@ -185,6 +188,7 @@ export async function advanceDoorTally(
 ): Promise<DoorTally> {
   const t: DoorTally = prev && prev.era === era.toString() ? { ...prev, counts: { ...prev.counts }, complete: false } : emptyTally(era);
   const start = now();
+  const raw = rawRpcOfConnection(rpc);
   try {
     const vault = (await sigsSince(rpc, cfg.vault, t.vaultCursor)).reverse(); // oldest first
     const accSigs = await sigsSince(rpc, cfg.acc, t.accCursor);
@@ -202,7 +206,9 @@ export async function advanceDoorTally(
         if (!s.err && !poolTx.has(s.signature)) step.push(j);
         j++;
       }
-      const read = (sig: string) => rpc.getTransaction(sig, { commitment: 'finalized', maxSupportedTransactionVersion: 0 });
+      // fix3: every transaction version (v1 first, once more at the version a -32015 names): at version 0, one v1
+      // transaction naming the vault was "missing" forever, and every round stopped before it
+      const read = (sig: string) => readTxLogs(raw, sig, 'finalized');
       const settled = await Promise.allSettled(step.map((k) => read(vault[k].signature)));
       for (let n = 0; n < step.length; n++) {
         const k = step[n];
@@ -215,7 +221,7 @@ export async function advanceDoorTally(
           if (k > 0) t.vaultCursor = vault[k - 1].signature;
           return t;
         }
-        for (const ev of poolLogsOf(tx.meta?.logMessages ?? [])) {
+        for (const ev of poolLogsOf(tx.logMessages)) {
           if (ev.kind !== 'deposit' || ev.migrated) continue;
           const d = doorOfValue(ev.door, cfg.doors);
           if (d === null) t.unmatched++;
