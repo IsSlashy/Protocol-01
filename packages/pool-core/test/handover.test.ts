@@ -54,6 +54,19 @@ describe('the hand-over to the relayer (fix-2026-10-11 D1)', () => {
     expect(k).not.toContain('failed');
   });
 
+  it('the worker still holds the job (running, not landed yet) when the wallet asks: nothing is sent again', async () => {
+    const bodies: Uint8Array[] = [];
+    const { W, A, pp } = await ready((r) => ({
+      ...r,
+      status: async (id) => { const s = await r.status!(id); return s.state === 'landed' ? { state: 'running', position: 0 } : s; },
+      submit: async (b) => { bodies.push(b); await r.submit(b); if (bodies.length === 1) throw httpError('relayer ack', 503); return new Uint8Array(64); },
+    }));
+    const res = await A.wal.send(pp, { waitLandingMs: 30_000, resendMs: 10, statusPollMs: 20 });
+    expect(res.attempts).toBe(1);
+    expect(bodies.length).toBe(1);
+    expect(W.sim.landed.length).toBe(1);
+  });
+
   it('the worker never got it (a 503 before it): the same bytes go again once the worker does not know the job', async () => {
     const bodies: Uint8Array[] = [];
     const { W, A, pp } = await ready((r) => ({ ...r, submit: async (b) => { bodies.push(b); if (bodies.length === 1) throw httpError('relayer ack', 503); return r.submit(b); } }));
