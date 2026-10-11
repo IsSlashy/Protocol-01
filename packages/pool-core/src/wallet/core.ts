@@ -130,10 +130,18 @@ export function createStyxWallet(deps: StyxWalletDeps) {
 
   const need = <T>(x: T | null, what: string): T => { if (x === null) throw new Error(`${what}: unlock the wallet first`); return x; };
 
-  /** WP10d point 54: the deposit wallet's funders as the app read them, comma-joined for the vault ('' when unknown) */
-  async function fundersOf(signer: DepositSigner): Promise<string> {
-    if (!signer.funders) return '';
-    try { return [...new Set(await signer.funders())].filter((a) => a !== signer.address).join(','); } catch { return ''; }
+  /**
+   * WP10d point 54: the deposit wallet's funders as the app read them, comma-joined for the vault. fix3: a read that
+   * failed is `unknown` (the entry's fundersUnknown '1'), never '' ("no funder", which let an exit to the funder pass
+   * the self-link check); a signer that reads none (no funders()) keeps '' as before.
+   */
+  async function fundersOf(signer: DepositSigner): Promise<{ funders: string; unknown: boolean }> {
+    if (!signer.funders) return { funders: '', unknown: false };
+    try {
+      return { funders: [...new Set(await signer.funders())].filter((a) => a !== signer.address).join(','), unknown: false };
+    } catch {
+      return { funders: '', unknown: true };
+    }
   }
 
   async function open(ms: Uint8Array, m: WalletMode) {
@@ -237,10 +245,11 @@ export function createStyxWallet(deps: StyxWalletDeps) {
   }
 
   /** WP10d: the user's deposit wallets, the wallets that funded them (read at deposit time) and the payments received */
-  function linkRecord(): { depositWallets: string[]; funders: string[]; received: bigint[]; exitedTo: Map<string, PriorExits> } {
+  function linkRecord(): { depositWallets: string[]; funders: string[]; fundersUnknown: string[]; received: bigint[]; exitedTo: Map<string, PriorExits> } {
     const v = need(vault, 'record');
     const depositWallets: string[] = [];
     const funders: string[] = [];
+    const fundersUnknown: string[] = [];
     const received: bigint[] = [];
     const exitedTo = new Map<string, PriorExits>();
     for (const e of v.all()) {
@@ -248,10 +257,13 @@ export function createStyxWallet(deps: StyxWalletDeps) {
       if (e.type === 'exited' && e.data.to && e.data.v) { const x = exitedTo.get(e.data.to) ?? { total: 0n, parts: 0 }; exitedTo.set(e.data.to, { total: x.total + BigInt(e.data.v), parts: x.parts + 1 }); }
       if ((e.type === 'deposit' || e.type === 'migration') && e.data.address) depositWallets.push(e.data.address);
       if (e.type === 'deposit' && e.data.funders) funders.push(...e.data.funders.split(',').filter(Boolean));
+      // fix3: a deposit whose funders could not be read; one never broadcast (notSentAt) tied that wallet to nothing.
+      // An entry without the field (older vaults) means what it meant before: the funders it lists.
+      if (e.type === 'deposit' && e.data.fundersUnknown === '1' && !e.data.notSentAt && e.data.address && !fundersUnknown.includes(e.data.address)) fundersUnknown.push(e.data.address);
       if (e.type === 'note' && e.data.received === '1') received.push(BigInt(e.data.v));
       if (e.type === 'received' && e.data.v) received.push(BigInt(e.data.v));
     }
-    return { depositWallets, funders, received, exitedTo };
+    return { depositWallets, funders, fundersUnknown, received, exitedTo };
   }
 
   function ownRecord(): GuardInput['own'] {
@@ -349,7 +361,9 @@ export function createStyxWallet(deps: StyxWalletDeps) {
   function ownWithdrawal(address: string): boolean {
     if (address === connected) return true;
     const lr = linkRecord();
-    return !!selfLinkOf(address, lr) || lr.exitedTo.has(address);
+    // fix3: funders that could not be read ask for a confirmation; they do not make every address the user's own
+    const sl = selfLinkOf(address, lr);
+    return (!!sl && sl.kind !== 'funders-unknown') || lr.exitedTo.has(address);
   }
 
   /** WP10d points 54, 58 and 59: the self-link, the exact-exit and the request-time checks on the local record */
@@ -578,8 +592,8 @@ export function createStyxWallet(deps: StyxWalletDeps) {
       const sec = await depositSecrets();
       const { x } = depositX(h, nk!, 0n, sec.beta, sec.psi, sec.r);
       const id = `dep:${toHex(x)}`;
-      const funders = await fundersOf(signer);
-      const data = { x: toHex(x), door: door.toString(), address: signer.address, beta: toHex(sec.beta), psi: toHex(sec.psi), r: toHex(sec.r), funders, sentAt: String(now()) };
+      const fr = await fundersOf(signer);
+      const data: Record<string, string> = { x: toHex(x), door: door.toString(), address: signer.address, beta: toHex(sec.beta), psi: toHex(sec.psi), r: toHex(sec.r), funders: fr.funders, ...(fr.unknown ? { fundersUnknown: '1' } : {}), sentAt: String(now()) };
       await v.writePending([{ id, type: 'deposit', value: mintedValue(door, p.depositFeeBps).toString(), clear: { kind: 'never' }, data }]);
       emit({ kind: 'backupWritten', ids: [id] });
       let sig: string;
@@ -791,7 +805,10 @@ export function createStyxWallet(deps: StyxWalletDeps) {
         emit({ kind: 'guardHold', planId: plan.id, crowd: plan.guard.crowd, threshold: plan.guard.threshold, waitSeconds: plan.guard.waitSeconds, reasons: plan.guard.reasons.map((r) => r.detail) });
         throw new GuardHoldError(plan.guard);
       }
-      if (plan.selfLink && !o.confirmSelfLink) throw new PlanError('self-link', 'this address is one of your deposit wallets or funded one: confirm the warning first');
+      if (plan.selfLink && !o.confirmSelfLink) {
+        if (plan.selfLink.kind === 'funders-unknown') throw new PlanError('funders-unknown', 'the wallets that funded one of your deposit wallets could not be read, so this address cannot be checked against them: confirm the warning first');
+        throw new PlanError('self-link', 'this address is one of your deposit wallets or funded one: confirm the warning first');
+      }
       if (plan.exactExit && !o.confirmExactExit) throw new PlanError('exact-exit', 'an exact withdrawal of this amount can be matched to the payment you received: confirm the warning first, or withdraw in standard parts');
       st.submitter = o.submitter ?? await deps.relayer.submitter();
       const ri = routeInfo();

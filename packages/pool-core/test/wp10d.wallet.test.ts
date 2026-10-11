@@ -23,11 +23,13 @@ import { crowd, exitCrowd, fresh, SUBMITTER, world } from './world.js';
 type W = ReturnType<typeof world>;
 type M = ReturnType<W['mk']>;
 
-async function funded(W: W, A: M, o: { door?: bigint; funders?: string[]; n?: number; crowdN?: number; crowdDoor?: bigint } = {}) {
+async function funded(W: W, A: M, o: { door?: bigint; funders?: string[] | 'read-fails'; n?: number; crowdN?: number; crowdDoor?: bigint } = {}) {
   await A.wal.create();
   const dep = fresh();
+  // fix3: 'read-fails', the app's read of the deposit wallet's funders throws (an RPC error)
+  const funders = o.funders === 'read-fails' ? async (): Promise<string[]> => { throw new Error('getTransaction: Internal error'); } : o.funders ? async () => o.funders as string[] : undefined;
   for (let k = 0; k < (o.n ?? 1); k++) {
-    await A.wal.deposit(o.door ?? 1_000_000_000n, { address: dep.toBase58(), sendDeposit: async (door, x) => W.sim.deposit(dep.toBytes(), door, x), funders: o.funders ? async () => o.funders! : undefined });
+    await A.wal.deposit(o.door ?? 1_000_000_000n, { address: dep.toBase58(), sendDeposit: async (door, x) => W.sim.deposit(dep.toBytes(), door, x), funders });
     // WP10f item 2: several doors from one wallet go an hour apart at least
     if (k + 1 < (o.n ?? 1)) { W.sim.unixTs += 3_600; W.setClock(W.sim.unixTs); }
   }
@@ -105,6 +107,50 @@ describe('WP10d point 54: self-link confirmation', () => {
     const W = world();
     const A = W.mk();
     await funded(W, A, { funders: [fresh().toBase58()] });
+    expect(A.wal.planPayment({ to: { kind: 'address', address: fresh().toBase58() }, amountLamports: 200_000_000n }).selfLink).toBeUndefined();
+  }, 600_000);
+});
+
+describe('fix3: funders that could not be read are unknown, never "no funder"', () => {
+  it('the deposit records them as unknown; an exit to any address states it and is built only after confirmation, as a send', async () => {
+    const W = world();
+    const A = W.mk();
+    const dep = await funded(W, A, { funders: 'read-fails' });
+    const entry = A.wal.vault().all().find((e) => e.type === 'deposit')!;
+    expect(entry.data.funders).toBe('');
+    expect(entry.data.fundersUnknown).toBe('1');
+    const to = fresh().toBase58();
+    // 0.25 SOL: an exact amount the exit check would flag on the user's own withdrawal (point 58)
+    const plan = A.wal.planPayment({ to: { kind: 'address', address: to }, amountLamports: 250_000_000n });
+    expect(plan.selfLink).toEqual({ kind: 'funders-unknown', address: to, wallets: [dep.toBase58()] });
+    // a confirmation, not proof that the address is the user's own: no exit guard hold, no exact-amount check
+    expect(plan.guard.verdict).toBe('send');
+    expect(plan.exactExit).toBeUndefined();
+    expect(await code(A.wal.prepare(plan))).toBe('funders-unknown');
+    (await A.wal.prepare(plan, { confirmSelfLink: true })).cancel();
+    // the deposit wallet itself is still named as such
+    expect(A.wal.planPayment({ to: { kind: 'address', address: dep.toBase58() }, amountLamports: 200_000_000n }).selfLink?.kind).toBe('own-deposit-wallet');
+  }, 600_000);
+
+  it('funders read as none, or a signer that reads none (the shape of every older entry): no warning', async () => {
+    const W = world();
+    const A = W.mk();
+    await funded(W, A, { funders: [] });
+    const entry = A.wal.vault().all().find((e) => e.type === 'deposit')!;
+    expect(entry.data.fundersUnknown).toBeUndefined();
+    expect(A.wal.planPayment({ to: { kind: 'address', address: fresh().toBase58() }, amountLamports: 200_000_000n }).selfLink).toBeUndefined();
+  }, 600_000);
+
+  it('a deposit never broadcast tied its wallet to nothing: its unknown funders ask for nothing', async () => {
+    const W = world();
+    const A = W.mk();
+    await funded(W, A, { funders: [] });
+    const other = fresh();
+    const refused = Object.assign(new Error('User rejected the request.'), { depositNotSent: true });
+    await expect(A.wal.deposit(50_000_000n, { address: other.toBase58(), sendDeposit: async () => { throw refused; }, funders: async () => { throw new Error('rpc down'); } })).rejects.toMatchObject({ depositNotSent: true });
+    const entry = A.wal.vault().all().find((e) => e.type === 'deposit' && e.data.address === other.toBase58())!;
+    expect(entry.data.fundersUnknown).toBe('1');
+    expect(entry.data.notSentAt).toBeDefined();
     expect(A.wal.planPayment({ to: { kind: 'address', address: fresh().toBase58() }, amountLamports: 200_000_000n }).selfLink).toBeUndefined();
   }, 600_000);
 });

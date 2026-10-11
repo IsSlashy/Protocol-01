@@ -526,8 +526,18 @@ export default function FreeAmountSend({
       )}
       {usable?.selfLink && needSelf && (
         <div role="alertdialog" aria-labelledby="v2-self-title" className={WARN} data-testid="v2-self-link">
-          <p id="v2-self-title" className="font-medium">{t("v2.links.selfTitle")}</p>
-          <p>{t(usable.selfLink.kind === "funder" ? "v2.links.selfFunder" : "v2.links.selfOwn").replace("{address}", usable.selfLink.address)}</p>
+          {usable.selfLink.kind === "funders-unknown" ? (
+            // fix3: the funders of a deposit wallet could not be read: the check did not run, said plainly, never a pass
+            <>
+              <p id="v2-self-title" className="font-medium">{t("v2.links.selfUnknownTitle")}</p>
+              <p>{t("v2.links.selfUnknown").replaceAll("{wallets}", (usable.selfLink.wallets ?? []).join(", ")).replaceAll("{address}", usable.selfLink.address)}</p>
+            </>
+          ) : (
+            <>
+              <p id="v2-self-title" className="font-medium">{t("v2.links.selfTitle")}</p>
+              <p>{t(usable.selfLink.kind === "funder" ? "v2.links.selfFunder" : "v2.links.selfOwn").replace("{address}", usable.selfLink.address)}</p>
+            </>
+          )}
           <div className="mt-2 flex gap-2">
             <button type="button" className="btn-secondary" onClick={() => setToText("")}>
               {t("v2.links.selfCancel")}

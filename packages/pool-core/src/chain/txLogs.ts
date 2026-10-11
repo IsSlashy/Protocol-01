@@ -20,15 +20,24 @@ export const UNSUPPORTED_VERSION = -32015;
 
 type RawResponse = { result?: unknown; error?: { code?: number; message?: string } };
 
+const rpcError = (method: string, e: NonNullable<RawResponse['error']>) => Object.assign(new Error(`${method}: ${e.message ?? 'rpc error'}`), { code: e.code });
+
 /** the raw JSON-RPC of a web3.js Connection (its private _rpcRequest: the same client, fetch and headers), unparsed */
 export function rawRpcOfConnection(conn: Pick<Connection, 'rpcEndpoint'>): RawRpcCall {
   return async (method, params) => {
     const req = (conn as unknown as { _rpcRequest?: (m: string, a: unknown[]) => Promise<RawResponse> })._rpcRequest;
     if (typeof req !== 'function') throw new Error('this connection has no raw JSON-RPC request');
     const r = await req.call(conn, method, params);
-    if (r?.error) throw Object.assign(new Error(`${method}: ${r.error.message ?? 'rpc error'}`), { code: r.error.code });
+    if (r?.error) throw rpcError(method, r.error);
     return r?.result ?? null;
   };
+}
+
+/** the version a -32015 answer names when it is newer than TX_VERSION_READ (none exists today), else null */
+export function namedVersion(e: unknown): number | null {
+  const named = (e as { code?: number } | null)?.code === UNSUPPORTED_VERSION ? /maxSupportedTransactionVersion\\?"?:\s*(\d+)/.exec(String((e as Error).message)) : null;
+  const v = named ? Number(named[1]) : NaN;
+  return v > TX_VERSION_READ && v <= 255 ? v : null;
 }
 
 /**
@@ -42,11 +51,48 @@ export async function readTxLogs(raw: RawRpcCall, sig: string, commitment: 'conf
   try {
     t = await ask(TX_VERSION_READ);
   } catch (e) {
-    const named = (e as { code?: number }).code === UNSUPPORTED_VERSION ? /maxSupportedTransactionVersion\\?"?:\s*(\d+)/.exec((e as Error).message) : null;
-    const v = named ? Number(named[1]) : NaN;
-    if (!(v > TX_VERSION_READ && v <= 255)) throw e;
+    const v = namedVersion(e);
+    if (v === null) throw e;
     t = await ask(v);
   }
   if (!t) return null;
   return { slot: t.slot, err: t.meta?.err ?? null, logMessages: t.meta?.logMessages ?? [] };
+}
+
+/** a raw JSON-RPC batch: one answer per call, in order */
+export type RawRpcBatch = (calls: { method: string; params: unknown[] }[]) => Promise<RawResponse[]>;
+
+/**
+ * fix3: the raw JSON-RPC batch of a web3.js Connection (its private _rpcBatchRequest, the request getParsedTransactions
+ * makes: the same client, fetch and route), unparsed. An answer that is not one entry per call throws.
+ */
+export function rawBatchOfConnection(conn: Pick<Connection, 'rpcEndpoint'>): RawRpcBatch {
+  return async (calls) => {
+    const req = (conn as unknown as { _rpcBatchRequest?: (r: { methodName: string; args: unknown[] }[]) => Promise<RawResponse[]> })._rpcBatchRequest;
+    if (typeof req !== 'function') throw new Error('this connection has no raw JSON-RPC batch');
+    const r = await req.call(conn, calls.map((c) => ({ methodName: c.method, args: c.params })));
+    if (!Array.isArray(r) || r.length !== calls.length) throw new Error('the JSON-RPC batch did not answer every call');
+    return r;
+  };
+}
+
+/**
+ * fix3: several transactions in one batch, whatever their version (the wallet guard's funders read: web3.js
+ * getParsedTransactions asks version 0, and one v1 transaction made the whole read throw). Every one is asked at v1;
+ * when one answers -32015 naming a newer version (none exists today), the whole list is asked once more at it; any
+ * other error of any call throws. null where the RPC does not serve one (yet).
+ */
+export async function readTxsAnyVersion(batch: RawRpcBatch, sigs: readonly string[], o: { encoding: 'json' | 'jsonParsed'; commitment: 'confirmed' | 'finalized' }): Promise<unknown[]> {
+  if (sigs.length === 0) return [];
+  const ask = (v: number) => batch(sigs.map((s) => ({ method: 'getTransaction', params: [s, { encoding: o.encoding, commitment: o.commitment, maxSupportedTransactionVersion: v }] })));
+  let rs = await ask(TX_VERSION_READ);
+  let bad = rs.find((r) => r?.error);
+  if (bad) {
+    const v = namedVersion(rpcError('getTransaction', bad.error!));
+    if (v === null) throw rpcError('getTransaction', bad.error!);
+    rs = await ask(v);
+    bad = rs.find((r) => r?.error);
+    if (bad) throw rpcError('getTransaction', bad.error!);
+  }
+  return rs.map((r) => r?.result ?? null);
 }
