@@ -4,6 +4,7 @@ error[E0423]: cannot initialize a tuple struct which contains private fields
 5 |     let _ = BlindingMask(vec![BaseElement::new(0); 4]);
   |             ^^^^^^^^^^^^
   |
+  = note: a struct named `BlindingMask` exists in another namespace
 note: constructor is not visible here due to private fields
  --> src/lib.rs
   |
