@@ -75,7 +75,7 @@ pub fn step(
             j += 1;
         }
         wr(t, T_FOLDED, j);
-        phase = 2;
+        // phase 2 from here on: `phase` is not read again (one line, so the line numbers below stay as deployed)
         wr(t, T_PHASE, 2);
     }
     // phase 2: climb from level k to the root
