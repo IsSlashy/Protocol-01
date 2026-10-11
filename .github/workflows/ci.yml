@@ -167,9 +167,15 @@ jobs:
         uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87 # the commit the stable branch pointed at on 2026-09-23
         with:
           # Pinned by SHA, the action no longer reads the channel from the
-          # ref, so it is named here. It still floats (stable): see
-          # FLOATING_TOOLCHAIN_ALLOWED in scripts/ci/workflow-pins.test.mjs.
-          toolchain: stable
+          # ref, so it is named here. An exact release since 2026-10-11
+          # (founder pick; it floated on stable before): the trybuild expected
+          # stderr of stark/tests/mask_api.rs (blessed with 1.99.0, 040f6557)
+          # and this job's clippy lints follow the compiler, so a new stable
+          # could turn the job red with no change in the code. Move it on
+          # purpose, both Rust jobs at once: re-bless with TRYBUILD=overwrite
+          # and fix the new lints in the same change. 1.99.0 is the latest
+          # 1.99.x (static.rust-lang.org channel-rust-1.99, read 2026-10-11).
+          toolchain: 1.99.0
           components: clippy, rustfmt
 
       - name: Cache cargo registry
@@ -454,7 +460,9 @@ jobs:
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87 # the commit the stable branch pointed at on 2026-09-23
         with:
-          toolchain: stable
+          # the same exact release as the Rust job above (see its note): one
+          # compiler for the whole pin list
+          toolchain: 1.99.0
 
       - name: Cache cargo registry
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0

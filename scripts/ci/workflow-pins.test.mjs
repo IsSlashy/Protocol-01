@@ -101,12 +101,12 @@ const SECRET_WORKFLOWS = readdirSync(DIR)
   .filter((w) => /\bsecrets\./.test(w.text.replace(/^\s*#.*$/gm, '')))
   .map((w) => ({ ...w, steps: parseSteps(w.text), env: topEnv(w.text) }));
 
-// Rust toolchain channels allowed to float, by workflow. ci.yml holds only the
-// Turborepo cache token (TURBO_TOKEN / TURBO_TEAM) and its Rust jobs never use
-// it; pinning its toolchain is a separate decision (it would also pin what
-// every `cargo check` in CI accepts). Every workflow that holds a signing key,
-// a deploy key or a deploy token must name an exact toolchain.
-const FLOATING_TOOLCHAIN_ALLOWED = new Set(['ci.yml']);
+// Rust toolchain channels allowed to float, by workflow: none. ci.yml (it holds
+// only the Turborepo cache token, which its Rust jobs never use) floated on
+// stable until 2026-10-11; it names an exact release since (founder pick),
+// because its trybuild expected stderr and its clippy lints follow the
+// compiler. Every workflow that holds a secret must name an exact toolchain.
+const FLOATING_TOOLCHAIN_ALLOWED = new Set([]);
 
 // OPEN, and listed so it cannot be forgotten: restock-inventory.yml still
 // uses moving refs (actions/checkout@v4, pnpm/action-setup@v2,

@@ -37,10 +37,12 @@ env:
   # died inside `cargo metadata`, before compiling a single line:
   #   error: failed to parse manifest ... feature `edition2024` is required
   #
-  # The Rust job in ci.yml uses dtolnay/rust-toolchain@stable with NO version
-  # and builds this same workspace fine, and so does the machine that produced
-  # the .so deployed as QvJqCsnw... (rustc 1.95.0). This pin was the only
-  # difference between them.
+  # The Rust job in ci.yml then used dtolnay/rust-toolchain@stable with NO
+  # version and built this same workspace fine, and so did the machine that
+  # produced the .so deployed as QvJqCsnw... (rustc 1.95.0). This pin was the
+  # only difference between them. (ci.yml names 1.99.0 since 2026-10-11, for
+  # its trybuild text and clippy lints; this workflow runs neither, so it
+  # stays on stable and keeps up with the dependencies' minimum Rust.)
   #
   # WARNING - Cargo.lock deliberately NOT touched. Pinning enum-ordinalize
   # down would also have cleared the error, and would have changed the
