@@ -56,8 +56,12 @@ export interface PaymentPlan {
   fee: bigint;
   abandonLamports: bigint;
   youngNoteWarning?: string;
-  /** WP10d point 54: the address is one of the user's deposit wallets or funded one (prepare needs confirmSelfLink) */
-  selfLink?: { kind: "own-deposit-wallet" | "funder"; address: string };
+  /**
+   * WP10d point 54: the address is one of the user's deposit wallets or funded one (prepare needs confirmSelfLink).
+   * fix3: 'funders-unknown', the funders of the deposit wallets in `wallets` could not be read, so the check could not
+   * run (prepare needs confirmSelfLink too).
+   */
+  selfLink?: { kind: "own-deposit-wallet" | "funder" | "funders-unknown"; address: string; wallets?: string[] };
   /** WP10d point 58: an exact exit its amount gives away (prepare needs confirmExactExit), and the standard-part plan */
   exactExit?: "not-standard" | "equals-received";
   /** WP10e item 4: the shifted exit (total on the 0.0001 SOL grid, kept private or topped up from the rest of the balance) */

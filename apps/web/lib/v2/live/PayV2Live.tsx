@@ -19,7 +19,7 @@ import {
   connectionPoolChain, createProverClient, createStyxWallet, httpMirror, loadV2WasmInline, parseRelayerEndpoints,
   readU64le, relayerRoute, workerBackend, type FetchLike, type PoolParams,
 } from "@protocol-01/pool-core";
-import { pdas, readPoolAccounts, vpDeposit, ZK_SHIELDED } from "@protocol-01/pool-core/chain";
+import { pdas, rawBatchOfConnection, readPoolAccounts, readTxsAnyVersion, vpDeposit, ZK_SHIELDED } from "@protocol-01/pool-core/chain";
 import { findPoolV3 } from "@/lib/privacy/pool/denominatedPool";
 import { openPrivateBalance, restorePrivateBalance, type OpenOptions, type PrivateBalance } from "@protocol-01/pool-core/easy";
 import { sha256 } from "@noble/hashes/sha2.js";
@@ -58,14 +58,19 @@ export const browserFetch: FetchLike = async (url, init) => {
   return { ok: r.ok, status: r.status, arrayBuffer: () => r.arrayBuffer(), json: () => r.json() };
 };
 
-/** The wallets that sent SOL to `owner` in its last `limit` transactions (system transfers into it). */
-export async function fundersOf(connection: Pick<Connection, "getSignaturesForAddress" | "getParsedTransactions">, owner: PublicKey, limit = 50): Promise<string[]> {
+/**
+ * The wallets that sent SOL to `owner` in its last `limit` transactions (system transfers into it). fix3: every
+ * transaction version is read, in the one batch getParsedTransactions made, through the same connection (pool-core
+ * chain/txLogs.ts readTxsAnyVersion): at version 0, one v1 transaction among them (anyone can send one) threw, and the
+ * deposit kept no funder. Any failure throws, and the core records the funders as unknown, never as none.
+ */
+export async function fundersOf(connection: Pick<Connection, "getSignaturesForAddress" | "rpcEndpoint">, owner: PublicKey, limit = 50): Promise<string[]> {
   const me = owner.toBase58();
   const sigs = await connection.getSignaturesForAddress(owner, { limit }, "confirmed");
-  const txs = sigs.length ? await connection.getParsedTransactions(sigs.map((x) => x.signature), { maxSupportedTransactionVersion: 0, commitment: "confirmed" }) : [];
+  const txs = (await readTxsAnyVersion(rawBatchOfConnection(connection), sigs.map((x) => x.signature), { encoding: "jsonParsed", commitment: "confirmed" })) as ({ transaction?: { message?: { instructions?: unknown[] } } } | null)[];
   const out = new Set<string>();
   for (const tx of txs) {
-    for (const ix of tx?.transaction.message.instructions ?? []) {
+    for (const ix of tx?.transaction?.message?.instructions ?? []) {
       const parsed = (ix as { program?: string; parsed?: { type?: string; info?: { source?: string; destination?: string } } }).parsed;
       const prog = (ix as { program?: string }).program;
       if (prog === "system" && parsed?.info?.destination === me && parsed.info.source && parsed.info.source !== me) out.add(parsed.info.source);

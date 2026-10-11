@@ -69,6 +69,27 @@ describe('point 54: an exit back to one of the user deposit wallets or its funde
     expect(w.prepare).not.toHaveBeenCalled();
   });
 
+  it('fix3: funders that could not be read: says the check could not run, starts no proof, and needs the confirmation', async () => {
+    const DEP = '5ZyYaB8r29K1Mjm8nuEYy7AkNQREwyAsHpb8HSHLcoS9';
+    const w = fakeWallet({ selfLink: { kind: 'funders-unknown', address: ADDRESS, wallets: [DEP] } });
+    renderSend(w);
+    fireEvent.change(toField(), { target: { value: ADDRESS } });
+    fireEvent.change(amountField(), { target: { value: '0.1' } });
+    const dlg = await screen.findByRole('alertdialog');
+    expect(dlg.textContent).toContain(l.selfUnknownTitle);
+    expect(dlg.textContent).toContain(l.selfUnknown.replaceAll('{wallets}', DEP).replaceAll('{address}', ADDRESS));
+    expect(dlg.textContent).not.toContain(l.selfTitle);
+    await new Promise((r) => setTimeout(r, 50));
+    expect(w.prepare).not.toHaveBeenCalled();
+    expect(screen.getByRole('button', { name: s.button })).toBeDisabled();
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: l.selfConfirm })));
+    await waitFor(() => expect(w.prepare).toHaveBeenCalledTimes(1));
+    expect(w.prepare.mock.calls[0][1]).toEqual(expect.objectContaining({ confirmSelfLink: true }));
+    // the French copy says the same
+    expect(fr.v2.links.selfUnknown).toContain('{wallets}');
+    expect(fr.v2.links.selfUnknown).toContain('{address}');
+  });
+
   it('continues only after the user confirms, and tells the core so', async () => {
     const w = fakeWallet({ selfLink: { kind: 'own-deposit-wallet', address: ADDRESS } });
     renderSend(w);
