@@ -32,6 +32,8 @@ const CODES: Record<string, string> = {
   tree: "tree",
   slot1: "slot1",
   "self-link": "selfLink",
+  // fix3: the funders of a deposit wallet could not be read, so the exit needs the warning confirmed
+  "funders-unknown": "fundersUnknown",
   residual: "residual",
   relation: "relation",
   refunded: "refunded",

@@ -64,7 +64,8 @@ export interface DepositSigner {
   /**
    * WP10d point 54: the wallets that funded this deposit wallet, read by the app from the deposit wallet's own
    * history at deposit time (the same RPC that already reads that wallet). Kept in the vault only, so the wallet can
-   * warn before an exit or a claim back to them.
+   * warn before an exit or a claim back to them. fix3: a throw means the funders are unknown (recorded as such, and
+   * an exit to an address then asks for a confirmation), never "no funder".
    */
   funders?(): Promise<string[]>;
 }
@@ -142,8 +143,12 @@ export interface PaymentPlan {
   abandonLamports: bigint;
   /** the payment spends a note younger than an hour: the current crowd with a plain warning */
   youngNoteWarning?: string;
-  /** WP10d point 54: the exit goes back to one of the user's deposit wallets or a wallet that funded one (prepare needs confirmSelfLink) */
-  selfLink?: { kind: 'own-deposit-wallet' | 'funder'; address: string };
+  /**
+   * WP10d point 54: the exit goes back to one of the user's deposit wallets or a wallet that funded one (prepare needs
+   * confirmSelfLink). fix3: 'funders-unknown', the funders of the deposit wallets in `wallets` could not be read, so
+   * the check could not run (prepare needs confirmSelfLink too).
+   */
+  selfLink?: { kind: 'own-deposit-wallet' | 'funder' | 'funders-unknown'; address: string; wallets?: string[] };
   /** WP10d point 58: an exact exit can be matched by its amount (prepare needs confirmExactExit); the diluted plan instead */
   exactExit?: 'not-standard' | 'equals-received';
   /** WP10e item 4: the shifted exit: parts on the 0.0001 SOL grid, their total, what stays private, what the rest of the balance adds */

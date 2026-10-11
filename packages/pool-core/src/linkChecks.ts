@@ -13,14 +13,26 @@ export interface SelfLinkInput {
   depositWallets: readonly string[];
   /** wallets that funded those deposit wallets, read at deposit time from the deposit wallet's own history */
   funders: readonly string[];
+  /** fix3: deposit wallets whose funders could not be read at deposit time (absent: none) */
+  fundersUnknown?: readonly string[];
 }
 
-export interface SelfLink { kind: 'own-deposit-wallet' | 'funder'; address: string }
+export interface SelfLink {
+  kind: 'own-deposit-wallet' | 'funder' | 'funders-unknown';
+  address: string;
+  /** funders-unknown: the deposit wallets whose funders could not be read */
+  wallets?: string[];
+}
 
-/** The destination is one of the user's own deposit wallets or a wallet that funded one: a direct link on chain. */
+/**
+ * The destination is one of the user's own deposit wallets or a wallet that funded one: a direct link on chain.
+ * fix3: when the funders of a deposit wallet could not be read, nothing says the destination is not one of them:
+ * 'funders-unknown', which the screens state and the user confirms, never a silent pass.
+ */
 export function selfLinkOf(destination: string, own: SelfLinkInput): SelfLink | null {
   if (own.depositWallets.includes(destination)) return { kind: 'own-deposit-wallet', address: destination };
   if (own.funders.includes(destination)) return { kind: 'funder', address: destination };
+  if (own.fundersUnknown?.length) return { kind: 'funders-unknown', address: destination, wallets: [...own.fundersUnknown] };
   return null;
 }
 

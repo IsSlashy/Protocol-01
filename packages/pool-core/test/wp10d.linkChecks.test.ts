@@ -29,6 +29,17 @@ describe('self-link (point 54)', () => {
     expect(selfLinkOf('F1', own)).toEqual({ kind: 'funder', address: 'F1' });
     expect(selfLinkOf('X', own)).toBeNull();
   });
+
+  it('fix3: funders that could not be read make any other destination "funders-unknown", never a silent pass', () => {
+    const own = { depositWallets: ['D1', 'D2'], funders: ['F1'], fundersUnknown: ['D2'] };
+    expect(selfLinkOf('X', own)).toEqual({ kind: 'funders-unknown', address: 'X', wallets: ['D2'] });
+    // a proven link is still named as such
+    expect(selfLinkOf('D2', own)).toEqual({ kind: 'own-deposit-wallet', address: 'D2' });
+    expect(selfLinkOf('F1', own)).toEqual({ kind: 'funder', address: 'F1' });
+    // none unknown (or an older record without the list): as before
+    expect(selfLinkOf('X', { ...own, fundersUnknown: [] })).toBeNull();
+    expect(selfLinkOf('X', { depositWallets: ['D1'], funders: [] })).toBeNull();
+  });
 });
 
 describe('exit amounts (point 58)', () => {

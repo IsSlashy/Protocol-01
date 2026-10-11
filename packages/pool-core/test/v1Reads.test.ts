@@ -11,7 +11,7 @@ import { readVjsTail } from '../src/relayer/service.js';
 import { connectionPoolChain, FEED_READ_TRIES } from '../src/chain/poolChain.js';
 import { concat, u32le, u64le } from '../src/felt.js';
 import { platformCsprng, randomBytes } from '../src/rng.js';
-import { readTxLogs, rawRpcOfConnection } from '../src/chain/txLogs.js';
+import { rawBatchOfConnection, readTxLogs, readTxsAnyVersion, rawRpcOfConnection } from '../src/chain/txLogs.js';
 
 const tick = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const rb = (n: number) => randomBytes(platformCsprng, n);
@@ -69,6 +69,45 @@ describe('reading every transaction version (fix-2026-10-11 D2)', () => {
     expect(asked.filter((a) => a.sig === 'v2').map((a) => a.v)).toEqual([1, 2]);
     await expect(readTxLogs(raw, 'bad', 'confirmed')).rejects.toThrow(/Internal error/);
     expect(await readTxLogs(raw, 'none', 'confirmed')).toBeNull();
+  });
+
+  it('fix3, readTxsAnyVersion: one batch at v1; the whole list again at the version a -32015 names; any other error thrown', async () => {
+    const txs: Tx[] = [
+      { sig: 'legacy', slot: 1, version: 'legacy', logs: ['a'] },
+      { sig: 'junk', slot: 2, version: 1, logs: JUNK_V1 },
+      { sig: 'v2', slot: 3, version: 2, logs: ['b'] },
+      { sig: 'bad', slot: 4, version: 0, logs: [], broken: true },
+    ];
+    // the batch transport of the same RPC: one answer per call, in order
+    const batches: number[][] = [];
+    const withBatch = () => {
+      const { conn } = rpc(txs);
+      return Object.assign(conn, {
+        async _rpcBatchRequest(calls: { methodName: string; args: unknown[] }[]) {
+          batches.push(calls.map((c) => (c.args[1] as { maxSupportedTransactionVersion: number }).maxSupportedTransactionVersion));
+          return Promise.all(calls.map((c) => conn._rpcRequest(c.methodName, c.args)));
+        },
+      });
+    };
+    const batch = rawBatchOfConnection(withBatch() as unknown as Connection);
+    const slots = async (sigs: string[]) => ((await readTxsAnyVersion(batch, sigs, { encoding: 'jsonParsed', commitment: 'confirmed' })) as ({ slot: number } | null)[]).map((t) => t?.slot ?? null);
+    expect(await slots(['legacy', 'junk', 'none'])).toEqual([1, 2, null]);
+    expect(batches).toEqual([[1, 1, 1]]);
+    batches.length = 0;
+    expect(await slots(['legacy', 'v2'])).toEqual([1, 3]);
+    expect(batches).toEqual([[1, 1], [2, 2]]);
+    await expect(slots(['legacy', 'bad'])).rejects.toThrow(/Internal error/);
+    // -32015 first, then another error: asked again at the named version, and the other error still throws
+    await expect(slots(['v2', 'bad'])).rejects.toThrow(/Internal error/);
+    expect(await slots([])).toEqual([]);
+    // a -32015 that names no newer version is not asked again: thrown
+    let calls = 0;
+    const stuck = (named: string) => async (cs: { method: string; params: unknown[] }[]) => { calls++; return cs.map(() => ({ error: { code: -32015, message: `Transaction version (1) is not supported by the requesting client.${named}` } })); };
+    for (const named of [' Please try the request again with the following configuration parameter: "maxSupportedTransactionVersion": 1', '']) {
+      calls = 0;
+      await expect(readTxsAnyVersion(stuck(named), ['x'], { encoding: 'json', commitment: 'confirmed' })).rejects.toThrow(/not supported/);
+      expect(calls).toBe(1);
+    }
   });
 
   describe('the relayer open-epoch tail read', () => {
