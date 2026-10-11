@@ -11,10 +11,12 @@
 # Stages (the toolchain check runs first, except for a selftest-only run):
 #   selftest  the log reader below, against planted libtest logs it must accept
 #             or reject; needs no toolchain and runs no cargo
-#   build     cargo-build-sbf zk_shielded, p01_stark_verifier, the C7 probe and the
-#             CU micro-benchmark probe into the out dir, and print the size and
-#             sha256 of each .so
-#   zk        every programs/zk_shielded/tests/*.rs that loads a program
+#   build     cargo-build-sbf zk_shielded (default and mainnet builds),
+#             p01_stark_verifier, p01_stark_verifier_v2, the C7 probe, the CU
+#             micro-benchmark probe, the Poseidon2 probe and the CPI caller into
+#             the out dir, and print the size and sha256 of each .so
+#   zk        every programs/zk_shielded/tests/*.rs that loads a program, and
+#             mainnet_surface once more against the mainnet build
 #   cu        the verifier suites that load a program (cu_budget, l2_presized_buffers,
 #             cu_microbench)
 #   v2        cargo-build-sbf p01_stark_verifier_v2 (and its cu-probe build) and
@@ -53,7 +55,7 @@ SBF_TARGET="${P01_SBF_TARGET_DIR:-$repo/target/sbf-litesvm/sbf}"
 LOGDIR="${P01_SBF_LOG_DIR:-$repo/target/sbf-litesvm/logs}"
 
 # Suites that must be found, so a broken discovery cannot run an empty set.
-ZK_FLOOR="eras_and_depth subscribe_v4_adversarial subscription_lifecycle unshield_c5_membership"
+ZK_FLOOR="eras_and_depth subscribe_v4_adversarial subscription_lifecycle unshield_c5_membership value_pool mainnet_surface poseidon2_sbf_cu"
 # Verifier suites that load a program. Each one found on disk must be run here
 # or excused below with its reason.
 CU_SUITES="cu_budget l2_presized_buffers cu_microbench"
@@ -179,8 +181,19 @@ stage_build() {
   } > "$OUT/MANIFEST"
   # --locked: the programs are built from the committed Cargo.lock, never from a
   # re-resolved one.
+  # The mainnet build first, renamed, so the default build keeps its usual name.
+  build_one programs/zk_shielded/Cargo.toml zk_shielded -- --locked --features mainnet
+  mv -f "$OUT/zk_shielded.so" "$OUT/zk_shielded_mainnet.so"
+  echo "  (the zk_shielded.so above: --features mainnet, renamed zk_shielded_mainnet.so)" | tee -a "$OUT/MANIFEST"
   build_one programs/zk_shielded/Cargo.toml zk_shielded -- --locked
   build_one programs/p01_stark_verifier/Cargo.toml p01_stark_verifier -- --locked
+  # The value pool suite runs zk_shielded against the verifier v2 it calls.
+  build_one programs/p01_stark_verifier_v2/Cargo.toml p01_stark_verifier_v2 -- --locked
+  # Test-only programs of the zk_shielded suites, each its own workspace with a
+  # committed lockfile: the Poseidon2 probe (poseidon2_sbf_cu) and the CPI
+  # caller (value_pool's guards and claims).
+  build_one programs/zk_shielded/tests/p2_sbf_probe/Cargo.toml p2_sbf_probe -- --locked
+  build_one programs/zk_shielded/tests/cpi_caller/Cargo.toml cpi_caller -- --locked
   # The C7 probe is its own workspace with no dependencies, and its lockfile is
   # gitignored (tests/c7_probe/.gitignore), so --locked has nothing to hold.
   build_one programs/p01_stark_verifier/tests/c7_probe/Cargo.toml c7_phase2_probe
@@ -421,14 +434,22 @@ assertion \`left == right\` failed
 
 stage_zk() {
   require_artifact zk_shielded
+  require_artifact zk_shielded_mainnet
   require_artifact p01_stark_verifier
+  require_artifact p01_stark_verifier_v2
+  require_artifact p2_sbf_probe
+  require_artifact cpi_caller
   mkdir -p "$LOGDIR"
-  local so verifier bogus
+  local so mainnet verifier verifier_v2 probe caller bogus
   so="$(native "$OUT/zk_shielded.so")"
-  # None of today's zk_shielded suites loads the verifier. One that does (a
-  # C0-replay test, say) gets the verifier this run built, not whatever sits
-  # in target/deploy, and the control still names zk_shielded as the non-program.
+  mainnet="$(native "$OUT/zk_shielded_mainnet.so")"
+  # A suite that loads a verifier (c0_replay, value_pool) gets the one this run
+  # built, not whatever sits in target/deploy, and the control still names the
+  # program under test (zk_shielded, or the Poseidon2 probe) as the non-program.
   verifier="$(native "$OUT/p01_stark_verifier.so")"
+  verifier_v2="$(native "$OUT/p01_stark_verifier_v2.so")"
+  probe="$(native "$OUT/p2_sbf_probe.so")"
+  caller="$(native "$OUT/cpi_caller.so")"
   bogus="$OUT/not-a-program.so"
   printf 'not an SBF program: sbf-litesvm.sh negative control\n' > "$bogus"
   bogus="$(native "$bogus")"
@@ -453,18 +474,31 @@ stage_zk() {
   done
   echo "zk_shielded suites that load a program: $(echo $suites)"
 
+  # The suites name zk_shielded P01_ZK_SHIELDED_SO (WP0g) or P01_ZK_SO (v2), and
+  # the probe P01_P2_PROBE_SO: every one of them is the non-program in a control.
   for s in $suites; do
     group "zk control: $s"
-    control zk_shielded "$s" "P01_ZK_SHIELDED_SO=$bogus" "P01_VERIFIER_SO=$verifier" \
+    control zk_shielded "$s" "P01_ZK_SHIELDED_SO=$bogus" "P01_ZK_SO=$bogus" "P01_P2_PROBE_SO=$bogus" \
+      "P01_VERIFIER_SO=$verifier" "P01_VERIFIER_V2_SO=$verifier_v2" "P01_CPI_CALLER_SO=$caller" \
+      "P01_ZK_FLAVOR=default" \
       || failures=$((failures + 1))
     endgroup
   done
   for s in $suites; do
     group "zk run: $s"
-    run_suite zk_shielded "$s" "P01_ZK_SHIELDED_SO=$so" "P01_VERIFIER_SO=$verifier" -- \
+    run_suite zk_shielded "$s" "P01_ZK_SHIELDED_SO=$so" "P01_ZK_SO=$so" "P01_P2_PROBE_SO=$probe" \
+      "P01_VERIFIER_SO=$verifier" "P01_VERIFIER_V2_SO=$verifier_v2" "P01_CPI_CALLER_SO=$caller" \
+      "P01_ZK_FLAVOR=default" -- \
       || failures=$((failures + 1))
     endgroup
   done
+  # mainnet_surface once more, against the mainnet build: it must dispatch the
+  # vp_* it keeps and answer "not in this binary" to every instruction it gates out.
+  group "zk run: mainnet_surface (mainnet build)"
+  [ -f "$LOGDIR/run-mainnet_surface.log" ] && mv -f "$LOGDIR/run-mainnet_surface.log" "$LOGDIR/run-mainnet_surface-default.log"
+  run_suite zk_shielded mainnet_surface "P01_ZK_SO=$mainnet" "P01_ZK_FLAVOR=mainnet" -- \
+    || failures=$((failures + 1))
+  endgroup
 }
 
 # ---------------------------------------------------------------------------
