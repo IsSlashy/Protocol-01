@@ -382,8 +382,8 @@ pub fn validate_treasury_share(p: &[u64; N_PARAMS], share: u64) -> Result<()> {
     Ok(())
 }
 
-/// The treasury fee of a deposit of `door` lamports at `bps` basis points, rounded up (never in the
-/// depositor's favour); the note is minted for door - fee.
+/// The treasury fee of a deposit of `door` lamports at `bps` basis points, rounded up (never in the depositor's favour); the note is minted for door - fee. Written out, not u128::div_ceil (same value, no overflow): the deployed bytes, and the line numbers below, stay as they are.
+#[allow(clippy::manual_div_ceil)]
 pub fn deposit_fee(door: u64, bps: u64) -> u64 {
     ((door as u128 * bps as u128 + 9_999) / 10_000) as u64
 }
