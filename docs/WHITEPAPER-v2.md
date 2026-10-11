@@ -147,7 +147,7 @@ You can withdraw to any Solana address, from 0.0016 SOL, on a 0.0001 SOL grid; a
 - **At most about 10 minutes.** It leaves at the latest at a limit drawn at random, uniformly between 480 and 720 seconds after the click, then goes anyway (point 84). [W78]
 - **A shifted amount.** By default the total is drawn uniformly on the grid between nothing and twice the amount asked (plus or minus 100 %), the extra taken from the rest of your private balance and any shortfall kept private, and redrawn whenever it would fall close to a payment you received. You can still withdraw the exact amount, after a warning. [W79]
 
-Before a withdrawal, a link claim or a request payment that would touch your own deposit wallets or their funders, the app warns you and lets you cancel. [W80] What these rules buy, and what they leave, is measured in section 5.5.
+Before a withdrawal to an address that is one of your own deposit wallets or a wallet that funded one, the app warns you and lets you cancel. If it could not read who funded one of your deposit wallets, it says so and asks you to confirm before any withdrawal to an address. [W80] What these rules buy, and what they leave, is measured in section 5.5.
 
 ### 3.9 Abuse limits that cost no SOL
 
