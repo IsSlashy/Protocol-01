@@ -1029,8 +1029,10 @@ pub struct ExpireLease<'info> {
 pub struct ReleaseLease<'info> {
     #[account(mut)]
     pub lessee: Signer<'info>,
+    /// CHECK: `read_buffer`.
     #[account(mut)]
     pub buffer: UncheckedAccount<'info>,
+    /// CHECK: `read_lease`.
     #[account(mut)]
     pub lease_record: UncheckedAccount<'info>,
 }
