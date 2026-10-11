@@ -43,9 +43,17 @@ interface FakeOpts {
   missingTx?: Set<string>;
   /** refuse a read while another is in flight, as the keyless public endpoint does (429 per method) */
   oneAtATime?: boolean;
+  /** fix3: the version of a transaction above 0; the RPC answers -32015 below it, as devnet does */
+  versions?: Record<string, number>;
+  /** the logs of a transaction, the fixture's by default */
+  logsOf?: (sig: string) => string[] | undefined;
 }
 
-/** A stand-in for the RPC serving the fixture; signatures are listed newest first, as the RPC does. */
+/**
+ * A stand-in for the RPC serving the fixture; signatures are listed newest first, as the RPC does. The transactions
+ * are read through the raw JSON-RPC (fix3), so it answers `_rpcRequest` like devnet: -32015 for a version above the one
+ * asked for, with devnet's message (V/v05-v1probe-devnet.txt).
+ */
 function fakeRpc(o: FakeOpts = {}) {
   const reads: string[] = [];
   let inFlight = 0;
@@ -81,7 +89,10 @@ function fakeRpc(o: FakeOpts = {}) {
       if (k.equals(cfg.acc)) return since(accSigs, opt.until);
       return [];
     },
-    async getTransaction(sig: string) {
+    async _rpcRequest(method: string, params: unknown[]) {
+      expect(method).toBe('getTransaction');
+      const sig = String(params[0]);
+      const max = (params[1] as { maxSupportedTransactionVersion?: number }).maxSupportedTransactionVersion ?? -1;
       if (o.oneAtATime) {
         if (inFlight > 0) throw new Error('429 Too many requests for a specific RPC call');
         inFlight++;
@@ -89,8 +100,12 @@ function fakeRpc(o: FakeOpts = {}) {
         inFlight--;
       }
       reads.push(sig);
-      if (o.missingTx?.has(sig)) return null;
-      return { meta: { logMessages: logs[sig] ?? [] } };
+      if (o.missingTx?.has(sig)) return { result: null };
+      const v = o.versions?.[sig] ?? 0;
+      if (v > max) {
+        return { error: { code: -32015, message: `Transaction version (${v}) is not supported by the requesting client. Please try the request again with the following configuration parameter: "maxSupportedTransactionVersion": ${v}` } };
+      }
+      return { result: { slot: 0, meta: { err: null, logMessages: o.logsOf?.(sig) ?? logs[sig] ?? [] } } };
     },
   };
   return { rpc: rpc as unknown as V2Rpc, reads };
@@ -201,15 +216,7 @@ describe('the running count of deposits per size', () => {
   it('a spent budget ends the round after one step, and the next rounds finish it', async () => {
     // 20 deposits (the fixture's, under 20 names): 8 per step
     const sigs = Array.from({ length: 20 }, (_, k) => `dep${k}`);
-    const many = () => {
-      const r = fakeRpc({ vaultSigs: sigs, accSigs: [] });
-      const real = r.rpc.getTransaction.bind(r.rpc);
-      (r.rpc as { getTransaction: unknown }).getTransaction = async (s: string) => {
-        await real(s);
-        return { meta: { logMessages: fx.transactions.deposit.logMessages } };
-      };
-      return r;
-    };
+    const many = () => fakeRpc({ vaultSigs: sigs, accSigs: [], logsOf: () => fx.transactions.deposit.logMessages });
     let clock = 0;
     const tick = () => (clock += 10);
     const t1 = await advanceDoorTally(many().rpc, 0n, cfg, null, 0, tick);
@@ -222,14 +229,19 @@ describe('the running count of deposits per size', () => {
 
   it('a read still refused ends the round just before it, keeping what came before', async () => {
     // oldest first: d1, d2, then m, which the RPC cannot return
-    const r = fakeRpc({ vaultSigs: ['m', 'd2', 'd1'], accSigs: [], missingTx: new Set(['m']) });
-    const real = r.rpc.getTransaction.bind(r.rpc);
-    (r.rpc as { getTransaction: unknown }).getTransaction = async (s: string) => {
-      const got = await real(s);
-      return got && { meta: { logMessages: fx.transactions.deposit.logMessages } };
-    };
+    const r = fakeRpc({ vaultSigs: ['m', 'd2', 'd1'], accSigs: [], missingTx: new Set(['m']), logsOf: () => fx.transactions.deposit.logMessages });
     const t = await advanceDoorTally(r.rpc, 0n, cfg, null, 5_000);
     expect(t).toMatchObject({ complete: false, vaultCursor: 'd2', counts: { '2000000000': 2 } });
+  });
+
+  it('fix3: a v1 transaction naming the vault between two deposits no longer stops the count', async () => {
+    // oldest first: d1, a junk v1 transaction (anyone can land one naming the vault), d2
+    const junk = ['Program 11111111111111111111111111111111 invoke [1]', 'Program 11111111111111111111111111111111 success'];
+    const r = fakeRpc({ vaultSigs: ['d2', 'junk', 'd1'], accSigs: [], versions: { junk: 1 }, logsOf: (s) => (s === 'junk' ? junk : fx.transactions.deposit.logMessages) });
+    const t = await advanceDoorTally(r.rpc, 0n, cfg, null, 5_000);
+    expect(t).toMatchObject({ complete: true, vaultCursor: 'd2', counts: { '2000000000': 2 }, unmatched: 0 });
+    // each read once, at v1: no second round needed
+    expect(r.reads).toEqual(['d1', 'junk', 'd2']);
   });
 
   it('a rate limit on parallel reads falls back to one read at a time', async () => {
