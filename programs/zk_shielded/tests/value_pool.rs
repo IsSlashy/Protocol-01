@@ -250,8 +250,9 @@ impl Pool {
         let veb = std::fs::read(&ve).unwrap();
         eprintln!("[so] zk_shielded {} sha256 {}", zkb.len(), hex(&sha(&zkb)));
         eprintln!("[so] verifier_v2 {} sha256 {}", veb.len(), hex(&sha(&veb)));
-        svm.add_program(pool_id(), &zkb).unwrap();
-        svm.add_program(verifier_id(), &veb).unwrap();
+        // the words "add_program" mark a failure at load (scripts/ci/sbf-litesvm.sh, its negative control)
+        svm.add_program(pool_id(), &zkb).expect("add_program zk_shielded");
+        svm.add_program(verifier_id(), &veb).expect("add_program verifier v2");
         let payer = Keypair::new();
         let relayer = Keypair::new_from_array([0x22; 32]);
         svm.airdrop(&payer.pubkey(), 100_000_000_000_000).unwrap();
