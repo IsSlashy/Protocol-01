@@ -80,6 +80,11 @@ export default defineConfig({
         minForks: 1,
       },
     },
+    // fix-2026-10-11 (CI red): the 5 s default timed out tests that take under 1 s here. On the 2-core runner, next to
+    // another package's suite (turbo --concurrency=2), a test's first import of a route module took over 5 s: CI runs
+    // 37927179069 and 38092330378 failed v2MirrorForward, v2OhttpForward, auditV1R3PqAndC7Claims and veil on
+    // "Test timed out in 5000ms", no assertion. 30 s only delays the report of a test that truly hangs.
+    testTimeout: 30_000,
     // The component and page rendering suites were excluded here from ~April
     // until 2026-07-27. Every render produced `<body><div /></body>` with no
     // error, and the exclusion comment blamed "some transitive dep" pulling a
