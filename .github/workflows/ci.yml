@@ -123,7 +123,10 @@ jobs:
         # reporter in time, and the step went red with no failing test in it.
         # A red that names no test teaches nothing and gets ignored, which is
         # how this repository ends up not reading its own CI.
-        run: pnpm turbo run test --continue --concurrency=2
+        #
+        # pool-core runs in its own job below (real proofs, the heaviest suite):
+        # sharing this runner it starved the web suite's reporter the same way.
+        run: pnpm turbo run test --continue --concurrency=2 --filter='!@protocol-01/pool-core'
 
       # `turbo run test` calls each package's own `test` script. For apps/web
       # that is `vitest run` against vitest.config.ts, whose `include` covers
@@ -143,6 +146,43 @@ jobs:
 
       - name: Test — apps/web rendering suite
         run: pnpm --filter @protocol-01/web test:ui
+
+  pool-core-test:
+    name: TS — pool-core (real proofs)
+    runs-on: ubuntu-latest
+    # MEASURED on run 38309154830 (8667dcac, 2026-10-12), pool-core sharing the
+    # TS runner with the web suite: 504 of 505 passed, the M13 test (6 real
+    # proofs) passed its 900 s limit, and both suites logged
+    #   Error: [vitest-worker]: Timeout calling "onTaskUpdate"
+    # with no failing assertion in the web suite (2219 passed). The proofs run
+    # synchronously in wasm; pool-core's 4 workers plus the web workers on 2
+    # cores left no event loop free to report. Its own runner, 2 workers.
+    timeout-minutes: 45
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - name: Install pnpm
+        uses: pnpm/action-setup@eae0cfeb286e66ffb5155f1a79b90583a127a68b # v2.4.1
+        with:
+          version: 9.15.9
+
+      - name: Setup Node.js
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version-file: .node-version
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      # pool-core has no workspace dependency, so nothing to build first.
+      - name: Test — pool-core main suite
+        run: pnpm --filter @protocol-01/pool-core exec vitest run --maxWorkers=2
+
+      - name: Test — pool-core M8 timing, alone
+        run: pnpm --filter @protocol-01/pool-core exec vitest run -c vitest.timing.config.ts
 
   rust-programs-build:
     name: Rust — Programs cargo check
