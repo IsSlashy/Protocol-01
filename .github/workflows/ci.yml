@@ -38,7 +38,13 @@ jobs:
   ts-lint-build-test:
     name: TS — Lint, Build & Test
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    # 25 left no room. MEASURED: run 38096063788 (9f78a37b, 2026-10-10) took
+    # 17m54s, its test step 15m06s, pool-core alone 651 s (real proofs on a
+    # 2-core runner). Run 38167688820 (3f3a792f, 2026-10-11) was cancelled at
+    # 25m with pool-core still running 22 min into the test step; the web suite
+    # took 333 s there against 146 s the day before, so the runner, not one
+    # test, set the pace. A timeout that cancels a passing suite reports nothing.
+    timeout-minutes: 45
 
     steps:
       - name: Checkout repository
