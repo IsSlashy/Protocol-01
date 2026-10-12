@@ -104,11 +104,17 @@ describe('F14: the demo auth callback accepts only what the demo issued and a wa
   // generations to 511 sign-and-verify rounds, and on a loaded CI runner the test
   // went past 60 s (run 38167688820, 2026-10-11). The bound is per session, not
   // per wallet, so one wallet tests it the same.
+  //
+  // The loop also yields a macrotask every 16 rounds. MEASURED: without it, a
+  // 10 ms interval never fired during the whole loop (4.6 s here, 45 s on CI
+  // run 38319178497), so the vitest worker could not answer its own reporter and
+  // the suite went red on "Timeout calling onTaskUpdate" with every test green.
   it('the store is bounded: completing more sessions than the cap evicts the oldest', async () => {
     const kp = nacl.sign.keyPair();
     const first = await issue();
     expect((await post(signed(first, kp))).status).toBe(200);
     for (let i = 0; i < 510; i++) {
+      if (i % 16 === 0) await new Promise((r) => setTimeout(r, 0));
       const s = await issue();
       expect((await post(signed(s, kp))).status).toBe(200);
     }
