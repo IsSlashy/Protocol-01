@@ -100,15 +100,20 @@ describe('F14: the demo auth callback accepts only what the demo issued and a wa
     expect(await status(s.sessionId)).toMatchObject({ status: 'completed', wallet: bs58.encode(kp.publicKey) });
   });
 
+  // One wallet signs every session: a fresh keypair per loop turn added 511 key
+  // generations to 511 sign-and-verify rounds, and on a loaded CI runner the test
+  // went past 60 s (run 38167688820, 2026-10-11). The bound is per session, not
+  // per wallet, so one wallet tests it the same.
   it('the store is bounded: completing more sessions than the cap evicts the oldest', async () => {
+    const kp = nacl.sign.keyPair();
     const first = await issue();
-    expect((await post(signed(first))).status).toBe(200);
+    expect((await post(signed(first, kp))).status).toBe(200);
     for (let i = 0; i < 510; i++) {
       const s = await issue();
-      expect((await post(signed(s))).status).toBe(200);
+      expect((await post(signed(s, kp))).status).toBe(200);
     }
     expect((await status(first.sessionId)).status).toBe('pending');
-  }, 60_000);
+  }, 180_000);
 
   it('an issued session expires', async () => {
     const s = await issue();
