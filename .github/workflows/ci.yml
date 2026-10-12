@@ -124,9 +124,9 @@ jobs:
         # A red that names no test teaches nothing and gets ignored, which is
         # how this repository ends up not reading its own CI.
         #
-        # pool-core runs in its own job below (real proofs, the heaviest suite):
-        # sharing this runner it starved the web suite's reporter the same way.
-        run: pnpm turbo run test --continue --concurrency=2 --filter='!@protocol-01/pool-core'
+        # pool-core and stark-prover run in their own job below (real proofs):
+        # sharing this runner they starved the web suite's reporter the same way.
+        run: pnpm turbo run test --continue --concurrency=2 --filter='!@protocol-01/pool-core' --filter='!@protocol-01/stark-prover'
 
       # `turbo run test` calls each package's own `test` script. For apps/web
       # that is `vitest run` against vitest.config.ts, whose `include` covers
@@ -147,8 +147,8 @@ jobs:
       - name: Test — apps/web rendering suite
         run: pnpm --filter @protocol-01/web test:ui
 
-  pool-core-test:
-    name: TS — pool-core (real proofs)
+  proof-suites-test:
+    name: TS — real proofs (stark-prover, pool-core)
     runs-on: ubuntu-latest
     # MEASURED on run 38309154830 (8667dcac, 2026-10-12), pool-core sharing the
     # TS runner with the web suite: 504 of 505 passed, the M13 test (6 real
@@ -157,6 +157,10 @@ jobs:
     # with no failing assertion in the web suite (2219 passed). The proofs run
     # synchronously in wasm; pool-core's 4 workers plus the web workers on 2
     # cores left no event loop free to report. Its own runner, 2 workers.
+    # MEASURED on run 38317357736 (bc46cce9): with pool-core out, stark-prover
+    # (64 of 64 passed, 216 s of wasm proving) and the web suite hit the same
+    # reporter timeout together. Both proof suites now run here, one after the
+    # other, and the TS job keeps the light ones.
     timeout-minutes: 45
 
     steps:
@@ -176,6 +180,13 @@ jobs:
 
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
+
+      # Built first so distFreshness.test.ts checks a dist, not a skip.
+      - name: Build — stark-prover
+        run: pnpm --filter @protocol-01/stark-prover build
+
+      - name: Test — stark-prover
+        run: pnpm --filter @protocol-01/stark-prover test
 
       # pool-core has no workspace dependency, so nothing to build first.
       - name: Test — pool-core main suite
