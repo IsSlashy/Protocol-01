@@ -21,7 +21,7 @@ function vjsLine(nf1: Uint8Array): string {
   return `Program data: ${Buffer.from(b).toString('base64')}`;
 }
 
-type Tx = { sig: string; slot: number; version: 'legacy' | 0 | 1 | 2; logs: string[]; broken?: boolean; flaky?: number };
+type Tx = { sig: string; slot: number; version: 'legacy' | 0 | 1 | 2; logs: string[]; broken?: boolean; flaky?: number; late?: number };
 
 /** an RPC that answers like devnet: newest first, -32015 with the devnet message above the version asked for */
 function rpc(txs: Tx[]) {
@@ -43,6 +43,8 @@ function rpc(txs: Tx[]) {
       asked.push({ sig, v: max ?? -1 });
       const t = txs.find((x) => x.sig === sig);
       if (!t) return { result: null };
+      // listed but not served yet (an RPC node behind the one that listed it): null, like an unknown signature
+      if (t.late && t.late-- > 0) return { result: null };
       if (t.broken) return { error: { code: -32603, message: 'Internal error' } };
       if (t.flaky && t.flaky-- > 0) return { error: { code: -32603, message: 'Internal error' } };
       if (t.version !== 'legacy' && t.version > (max ?? -1)) {
@@ -177,6 +179,22 @@ describe('reading every transaction version (fix-2026-10-11 D2)', () => {
       expect(got).toContain(hex(nfC));
       expect(got.length).toBe(3);
       expect(r.asked.filter((a) => a.sig === 'bad').length).toBe(FEED_READ_TRIES); // asked again, then given up
+    });
+
+    it('(4) a listed transaction the RPC does not serve yet (null) is asked again, then handed over', async () => {
+      const txs: Tx[] = [{ sig: 'head', slot: 1, version: 'legacy', logs: [] }];
+      const r = rpcLive(txs);
+      const got: string[] = [];
+      const chain = connectionPoolChain(r.conn as unknown as Connection, 0n, { pollLogsMs: 10, idleCheckMs: 5 });
+      const stop = chain.onLogs((evs) => { for (const e of evs) got.push(Buffer.from(e.subarray(11, 43)).toString('hex')); }, () => true);
+      await tick(40);
+      const nf = rb(32);
+      r.land({ sig: 'late', slot: 2, version: 'legacy', logs: [vjsLine(nf)], late: 2 });
+      await tick(200);
+      stop();
+      // verify-fix 2026-10-11 V3: a null read is not a hand-over (counting it as one lost this landing at e720ed46)
+      expect(got).toEqual([Buffer.from(nf).toString('hex')]);
+      expect(r.asked.filter((a) => a.sig === 'late').length).toBeGreaterThanOrEqual(3);
     });
   });
 });

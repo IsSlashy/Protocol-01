@@ -353,6 +353,30 @@ describe('relayer: a submission sent again (fix-2026-10-11 D1)', () => {
     await H.relayer.submit('203.0.113.7', encodeSubmission(sub));
     await H.relayer.idle();
     expect(H.flows.length).toBe(1);
+    // verify-fix 2026-10-11 V2: the digest kept is the real body's, so this copy is that job and its status stays
+    // landed (keeping the invalid body's digest would refuse it on its own nullifier, over the landed status)
+    expect(H.relayer.status(jobIdOf(sub.statement)).state).toBe('landed');
+    expect(H.logs).toContain('duplicate: the job is already held');
+  });
+
+  it('a copy of a job held as discreet is that job: no refusal over its status, one flow at its release', async () => {
+    const H = harness();
+    const sub = makeSub({}, 'discreet');
+    const body = encodeSubmission(sub);
+    const id = jobIdOf(sub.statement);
+    await H.relayer.submit('203.0.113.7', body);
+    await settle();
+    expect(H.relayer.status(id).state).toBe('discreet');
+    // its answer was lost on the way: the sender sends the same bytes again
+    await H.relayer.submit('198.51.100.23', body);
+    await settle();
+    expect(H.logs).toContain('duplicate: the job is already held');
+    expect(H.logs.filter((l) => l.startsWith('refused'))).toEqual([]);
+    // verify-fix 2026-10-11 V1: still discreet, so the wallet keeps waiting until the job's t_hi
+    expect(H.relayer.status(id).state).toBe('discreet');
+    await H.relayer.tick(3_000n);
+    await H.relayer.idle();
+    expect(H.flows.length).toBe(1);
   });
 
   it('two copies arriving together (before the first is listed) make one flow', async () => {
