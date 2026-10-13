@@ -13,7 +13,7 @@ import { refusalStatus } from '../src/wallet/core.js';
 import { platformCsprng, randomBytes } from '../src/rng.js';
 
 const rb = (n: number) => randomBytes(platformCsprng, n);
-const answer = (status: number, body = new Uint8Array(0)) => ({
+const answer = (status: number, body: Uint8Array = new Uint8Array(0)) => ({
   ok: status >= 200 && status < 300, status, arrayBuffer: async () => body.slice().buffer, json: async () => ({}),
 });
 
