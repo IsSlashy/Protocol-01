@@ -16,6 +16,7 @@ import type { FetchLike } from "@protocol-01/pool-core/transport";
 import type { OhttpRoute } from "@protocol-01/pool-core/transport/ohttp";
 // aliased: a plain function despite its name (it patches one Connection), not a React hook
 import { usePollingConfirmation as pollConfirmations } from "@/lib/privacy/worker/pollingConfirm";
+import { torBaseOnce } from "@/lib/net/torRoute";
 
 export type ReadKind = "ohttp" | "site";
 export const SITE_READ_PATH = "/api/v2/read";
@@ -50,7 +51,11 @@ function fetchLike(f: typeof fetch): FetchLike {
   };
 }
 
-export function createReadRoute(o: { origin: string; ohttp: OhttpRoute | null; fetchFn?: typeof fetch }): ReadRoute {
+/**
+ * `held` (a .onion route under the Tor Browser signal): every call waits for the Tor detection; the route it gives
+ * back (our site's, the probe failed) carries the call instead of this one, null keeps it here.
+ */
+export function createReadRoute(o: { origin: string; ohttp: OhttpRoute | null; fetchFn?: typeof fetch; held?: () => Promise<ReadRoute | null> }): ReadRoute {
   const base = o.fetchFn ?? ((input: RequestInfo | URL, init?: RequestInit) => globalThis.fetch(input, init));
   const endpoint = `${o.origin}${SITE_READ_PATH}`;
   const site = plainReader(endpoint, fetchLike(base));
@@ -77,7 +82,9 @@ export function createReadRoute(o: { origin: string; ohttp: OhttpRoute | null; f
     }
     return site(text);
   }
-  const routedFetch = (async (_input: RequestInfo | URL, init?: RequestInit) => {
+  const routedFetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const other = o.held ? await o.held() : null;
+    if (other) return other.fetch(input, init);
     const body = init?.body;
     const text = typeof body === "string" ? body : body ? await new Response(body as BodyInit).text() : "";
     const r = await read(text);
@@ -122,7 +129,9 @@ export function readRouteBase(endpoint: string): string | null {
 const pages = new Map<string, ReadRoute>();
 /**
  * The one read route of this page for a base (browser only): our site, or the .onion under Tor. The Connection, the
- * v2 core and the route line share it.
+ * v2 core and the route line share it. The .onion's holds every call until the Tor detection answered
+ * (tor-2026-10-14): the page starts on it under the Tor Browser signal, and our site gets a call only if the probe
+ * failed.
  */
 export function pageReadRoute(torBase?: string | null): ReadRoute | null {
   if (typeof window === "undefined") return null;
@@ -130,7 +139,11 @@ export function pageReadRoute(torBase?: string | null): ReadRoute | null {
   const base = torBase || origin;
   let r = pages.get(base);
   if (!r) {
-    r = createReadRoute({ origin: base, ohttp: ohttpReadRouteFromEnv(origin, base === origin ? null : base) });
+    const held = base === origin ? undefined : async () => {
+      const b = await torBaseOnce();
+      return b === base ? null : pageReadRoute(b);
+    };
+    r = createReadRoute({ origin: base, ohttp: ohttpReadRouteFromEnv(origin, base === origin ? null : base), held });
     pages.set(base, r);
   }
   return r;

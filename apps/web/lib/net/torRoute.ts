@@ -93,6 +93,17 @@ export function browserTorEnv(): (TorEnv & { origin: string }) | null {
   return { hostname: window.location.hostname, origin: window.location.origin, userAgent: navigator.userAgent, timeZone };
 }
 
+/**
+ * The .onion base a page under the Tor Browser signal starts on, before the detection answers (tor-2026-10-14: the
+ * page started on our site's route and its first reads went there through the Tor exit). Its read route holds every
+ * call until the answer (lib/net/readRoute.ts pageReadRoute). Null outside the signal and on a .onion page.
+ */
+export function heldTorBase(endpointsCsv: string = process.env.NEXT_PUBLIC_P01_V2_RELAYER_ENDPOINTS ?? ''): string | null {
+  const env = browserTorEnv();
+  if (!env || ONION_V3_HOST.test(env.hostname) || !torSignal(env)) return null;
+  return onionEndpoints(endpointsCsv)[0] ?? null;
+}
+
 let detected: Promise<string | null> | null = null;
 /** One detection per page load, shared by the wallet provider (RPC) and the v2 client core (relayer, mirror). */
 export function torBaseOnce(endpointsCsv: string = process.env.NEXT_PUBLIC_P01_V2_RELAYER_ENDPOINTS ?? ''): Promise<string | null> {

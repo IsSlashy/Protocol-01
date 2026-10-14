@@ -15,7 +15,7 @@ import {
   TorusWalletAdapter,
 } from "@solana/wallet-adapter-wallets";
 import { RpcConnectionManager, type SolanaCluster } from "@protocol-01/rpc-config";
-import { routesFor, torBaseOnce } from "@/lib/net/torRoute";
+import { heldTorBase, routesFor, torBaseOnce } from "@/lib/net/torRoute";
 import { appRpc, pageReadRoute } from "@/lib/net/readRoute";
 import { isStyxV2 } from "@/lib/pay-v2/switch";
 
@@ -48,7 +48,9 @@ export function WalletProvider({
   // worker like outside Tor (founder 2026-10-10, double layer: the onion and our site see sealed bodies only).
   // With the v2 switch on otherwise (founder 2026-10-07 point 86): every call goes through our own site (sealed to the
   // worker when the OHTTP read route exists, lib/net/readRoute.ts); the browser never calls Helius.
-  const [torBase, setTorBase] = useState<string | null>(null);
+  // tor-2026-10-14: under the Tor Browser signal the page starts on the .onion's route, which holds every call until
+  // the detection answers; a first Connection on our site's route sent the first reads there through the Tor exit
+  const [torBase, setTorBase] = useState<string | null>(() => (isStyxV2() ? heldTorBase() : null));
   useEffect(() => {
     if (!isStyxV2()) return;
     let gone = false;
