@@ -298,6 +298,44 @@ describe('kept windows are compact on the device (tor-2026-10-14, founder pick H
     expect(fetched).toContain(0n);
   });
 
+  it('a kept window whose last page says fewer bytes than it keeps is fetched again, not served with its end zeroed', async () => {
+    const shapes = windowShapes();
+    const store = new MemoryStore();
+    const first = cachedMirror({ lastCompletedEpoch: async () => 1n, window: async (e: bigint) => shapes[Number(e)] }, store);
+    await first.lastCompletedEpoch();
+    await first.window(0n);
+    await first.window(1n);
+    const rec = store.m.get('mirror:win:0')!;
+    const dv = new DataView(rec.buffer, rec.byteOffset);
+    dv.setUint32(12, dv.getUint32(12, true) - 1, true);
+    const fetched: bigint[] = [];
+    const again = cachedMirror({ lastCompletedEpoch: async () => 1n, window: async (e: bigint) => { fetched.push(e); return shapes[Number(e)]; } }, store);
+    await again.lastCompletedEpoch();
+    expect(await again.window(0n)).toEqual(shapes[0]);
+    expect(fetched).toContain(0n);
+  });
+
+  it('a truncated record is fetched again, never served short (a padded record of the earlier version too)', async () => {
+    const full = windowShapes()[0];
+    const net = (fetched: bigint[]) => ({ lastCompletedEpoch: async () => 63n, window: async (e: bigint) => { fetched.push(e); return full; } });
+    // the last window of the record (63) is cut: in its trailing zeros when padded, in its kept bytes when compact
+    const padded = new MemoryStore();
+    padded.m.set('mirror:win:0', paddedRecord([...new Array<undefined>(63).fill(undefined), full]));
+    const compact = new MemoryStore();
+    const first = cachedMirror(net([]), compact);
+    await first.lastCompletedEpoch();
+    await first.window(63n);
+    for (const [store, cut] of [[padded, 1_000], [compact, 10]] as const) {
+      const rec = store.m.get('mirror:win:0')!;
+      store.m.set('mirror:win:0', rec.slice(0, rec.length - cut));
+      const fetched: bigint[] = [];
+      const again = cachedMirror(net(fetched), store);
+      await again.lastCompletedEpoch();
+      expect(await again.window(63n)).toEqual(full);
+      expect(fetched).toEqual([63n]);
+    }
+  });
+
   it('a balance whose device kept padded windows (production) opens, reads them, and fetches only the new ones', async () => {
     const S = setting();
     for (let i = 0; i < 5; i++) S.sim.endEpoch();
@@ -361,6 +399,23 @@ describe('close (tor-2026-10-14)', () => {
     // and a sync asked after the close reads nothing
     await pb.sync();
     expect(S.windowsFetched.length).toBeLessThanOrEqual(asked + 8);
+  }, 120_000);
+
+  it('a close during a sync keeps the windows the device holds (every balance of the browser shares them)', async () => {
+    const S = setting();
+    for (let i = 0; i < 250; i++) S.sim.endEpoch();
+    const slow = {
+      ...S.deps,
+      mirror: { lastCompletedEpoch: () => S.deps.mirror.lastCompletedEpoch(), window: async (e: bigint) => { await new Promise((r) => setTimeout(r, 10)); return S.deps.mirror.window(e); } },
+    };
+    const windows = new MemoryStore();
+    const pb = await openPrivateBalance({ deps: slow, storage: new MemoryStore(), windows, localKey: KEY_A });
+    // the first record (windows 0 to 63) is written once it is full
+    await vi.waitFor(() => expect(windows.m.has('mirror:win:0')).toBe(true), { timeout: 30_000, interval: 5 });
+    pb.close();
+    await new Promise((r) => setTimeout(r, 1_000));
+    expect(S.windowsFetched.length).toBeLessThan(250);
+    expect(windows.m.has('mirror:win:0')).toBe(true);
   }, 120_000);
 });
 
