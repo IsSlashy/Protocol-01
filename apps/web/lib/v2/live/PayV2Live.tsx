@@ -220,6 +220,8 @@ export default function PayV2Live(props: {
       } catch {
         chainParams = null; // no v2 config on this cluster yet: the screens say the balance is not connected
       }
+      // a page that went (or a run replaced by the next) opens no balance: its sync would run to its end unseen
+      if (gone) return;
       const routes = routesFor(tor, { defaultRpc: connection.rpcEndpoint, origin, endpointsCsv: process.env.NEXT_PUBLIC_P01_V2_RELAYER_ENDPOINTS || origin });
       const endpoints = parseRelayerEndpoints(routes.relayerEndpoints.join(","));
       // WP10c (point 47b): every relayer POST carries the anonymous proof of work, solved in a Web Worker

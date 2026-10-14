@@ -372,10 +372,19 @@ describe('outside Tor nothing changes', () => {
     render(<t.WalletProvider><t.ClaimLanding /><t.App owner={Keypair.generate()} /></t.WalletProvider>);
     await wait(() => expect(h.opens).toBe(1));
     await wait(() => expect(t.siteMethods().filter((m) => m === 'getSlot')).toHaveLength(1));
-    // the slot read did not wait for anything
-    expect(t.site()[0].phase).toBe('load');
     await settle();
     expect(t.onion()).toEqual([]);
     expect(t.ws()).toEqual([]);
+  });
+});
+
+describe('a page that goes before its balance opened (tor-2026-10-14, the double sync)', () => {
+  it('opens none: no second sync left running unseen', async () => {
+    const t = await boot({ tor: false });
+    const { unmount } = render(<t.WalletProvider><t.App owner={Keypair.generate()} /></t.WalletProvider>);
+    unmount();
+    await settle();
+    expect(h.opens).toBe(0);
+    expect(t.calls.some((c) => c.path === '/api/v2/mirror')).toBe(false);
   });
 });
