@@ -31,7 +31,7 @@ import { idbStore } from "./idbStore";
 import { ADDRESS_KEY, FLOW_RECORD_KEY, liveWallet, meteredMirror, MIRROR_TIMEOUT_MS, SCHEDULE_KEY, timedFetch, type LiveWallet } from "./adapter";
 import { v1Bridge } from "./v1Bridge";
 import { routesFor, torBaseOnce } from "@/lib/net/torRoute";
-import { pageReadRoute } from "@/lib/net/readRoute";
+import { pageReadRoute, readRouteBase } from "@/lib/net/readRoute";
 import { powFetch } from "@protocol-01/pool-core/transport/pow";
 import { workerPowSolver } from "./powSolver";
 import { ohttpRouteFromEnv } from "./ohttpRoute";
@@ -178,6 +178,8 @@ export default function PayV2Live(props: {
     let gone = false;
     let stop: (() => void) | null = null;
     let offReads: (() => void) | null = null;
+    // the connection is being replaced (below): the next run says when the balance is open
+    let handover = false;
     setOpening(true);
     (async () => {
       const era = v2Era();
@@ -200,6 +202,13 @@ export default function PayV2Live(props: {
       const tor = await torBaseOnce();
       // point 86: on our read route (no WebSocket) the landings come from a polled feed, read only while one is awaited
       const reads = pageReadRoute(tor);
+      // tor-2026-10-14: a Connection of another read route is being replaced by the one of the route the detection
+      // picked; this run neither reads nor subscribes on it (a subscription there opened WebSockets for the life of
+      // the page), the next run opens the balance on the new one
+      if (reads && readRouteBase(connection.rpcEndpoint) !== null && connection.rpcEndpoint !== reads.endpoint) {
+        handover = true;
+        return;
+      }
       const routed = !!reads && connection.rpcEndpoint === reads.endpoint;
       const chain = connectionPoolChain(connection, era, routed ? { pollLogsMs: LANDING_POLL_MS } : {});
       const readsKind = routed ? () => reads!.kind() : undefined;
@@ -301,7 +310,7 @@ export default function PayV2Live(props: {
       }
     })()
       .catch(() => setLive(null))
-      .finally(() => !gone && setOpening(false));
+      .finally(() => !gone && !handover && setOpening(false));
     return () => {
       gone = true;
       stop?.();
