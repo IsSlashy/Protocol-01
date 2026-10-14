@@ -19,7 +19,8 @@
  * - says whether the 24 words were noted (the backup reminder), and restores from the 24 words.
  */
 import { xchacha20poly1305 } from '@noble/ciphers/chacha.js';
-import { concat, utf8 } from './felt';
+import { concat, u32le, utf8 } from './felt';
+import { WINDOW_BYTES } from './mirror/index';
 import { platformCsprng, randomBytes, type Csprng } from './rng';
 import { deriveKeys, msFromWords, wordsOf } from './keys';
 import { Vault, type KeyValueStore } from './vault';
@@ -145,11 +146,45 @@ export function timedFetch(f: FetchLike, ms: number): FetchLike {
 }
 
 const CHUNK = 64n;
+/** the first u32 of a record of compact windows; a record of padded windows (fba48ac6 and before) starts with the
+ * length + 1 of its first window, never this */
+const COMPACT_RECORD = 0xffffffff;
+
+/**
+ * A window as the device keeps it (tor-2026-10-14, founder pick H): its length, then each 262,144 B page without its
+ * trailing zero bytes. The network window is unchanged; `expandWindow` gives back exactly its bytes.
+ */
+export function compactWindow(b: Uint8Array): Uint8Array {
+  const parts: Uint8Array[] = [u32le(b.length)];
+  for (let at = 0; at < b.length; at += WINDOW_BYTES) {
+    const page = b.subarray(at, Math.min(at + WINDOW_BYTES, b.length));
+    let n = page.length;
+    while (n > 0 && page[n - 1] === 0) n--;
+    parts.push(u32le(n), page.subarray(0, n));
+  }
+  return concat(...parts);
+}
+
+export function expandWindow(c: Uint8Array): Uint8Array {
+  const dv = new DataView(c.buffer, c.byteOffset, c.byteLength);
+  const out = new Uint8Array(dv.getUint32(0, true));
+  let at = 4;
+  for (let page = 0; page < out.length; page += WINDOW_BYTES) {
+    const n = dv.getUint32(at, true);
+    if (n > Math.min(WINDOW_BYTES, out.length - page) || at + 4 + n > c.length) throw new Error('kept window truncated');
+    out.set(c.subarray(at + 4, at + 4 + n), page);
+    at += 4 + n;
+  }
+  if (at !== c.length) throw new Error('kept window too long');
+  return out;
+}
 
 /**
  * Completed mirror windows kept in `store`, 64 to a record, so a reopen reads them from the device; a window not
  * kept is fetched with up to `prefetch` of the next ones at once (the same windows every wallet fetches). Nothing is
  * trusted here: the core applies kept windows exactly like fetched ones and its sync checks them against the chain.
+ * Kept compact (compactWindow): a cold sync held about 1.3 GB of padded windows (syncstudy 2026-10-14). A record of
+ * padded windows from an earlier version is read the same and written again compact.
  */
 export function cachedMirror(m: MirrorClient, store: KeyValueStore, o: { prefetch?: number } = {}): MirrorClient & { clear(): Promise<void>; isNetworkFailure(e: unknown): boolean } {
   const prefetch = BigInt(Math.max(1, o.prefetch ?? 8));
@@ -167,14 +202,16 @@ export function cachedMirror(m: MirrorClient, store: KeyValueStore, o: { prefetc
   async function chunkOf(c: bigint) {
     let ws = chunks.get(c);
     if (ws) return ws;
-    ws = decodeChunk((await store.get(key(c)).catch(() => undefined)) ?? null);
+    const read = decodeChunk((await store.get(key(c)).catch(() => undefined)) ?? null);
+    ws = read.ws;
     chunks.set(c, ws);
+    if (read.padded) await store.put(key(c), encodeChunk(ws)).catch(() => {});
     return ws;
   }
   async function keep(e: bigint, b: Uint8Array) {
     const c = e / CHUNK;
     const ws = await chunkOf(c);
-    ws[Number(e % CHUNK)] = b;
+    ws[Number(e % CHUNK)] = compactWindow(b);
     // a record is written when it is full, and the newest one at each window it gains (prefetched windows land out
     // of order); a crash only costs a refetch
     const full = ws.filter(Boolean).length === Number(CHUNK);
@@ -200,7 +237,13 @@ export function cachedMirror(m: MirrorClient, store: KeyValueStore, o: { prefetc
     async window(e) {
       const ws = await chunkOf(e / CHUNK);
       const kept = ws[Number(e % CHUNK)];
-      if (kept) return kept;
+      if (kept) {
+        try {
+          return expandWindow(kept);
+        } catch {
+          ws[Number(e % CHUNK)] = undefined; // an unreadable kept window is fetched again
+        }
+      }
       const end = last !== null && last < e + prefetch - 1n ? last : e + prefetch - 1n;
       for (let k = e + 1n; k <= end; k++) {
         const cs = await chunkOf(k / CHUNK);
@@ -217,7 +260,7 @@ export function cachedMirror(m: MirrorClient, store: KeyValueStore, o: { prefetc
 }
 
 function encodeChunk(ws: (Uint8Array | undefined)[]): Uint8Array {
-  const parts: Uint8Array[] = [];
+  const parts: Uint8Array[] = [u32le(COMPACT_RECORD)];
   for (let i = 0; i < Number(CHUNK); i++) {
     const w = ws[i];
     const len = new Uint8Array(4);
@@ -228,23 +271,26 @@ function encodeChunk(ws: (Uint8Array | undefined)[]): Uint8Array {
   return concat(...parts);
 }
 
-function decodeChunk(b: Uint8Array | null): (Uint8Array | undefined)[] {
+/** a record's windows, compact; `padded`: an earlier version's record, to be written again compact */
+function decodeChunk(b: Uint8Array | null): { ws: (Uint8Array | undefined)[]; padded: boolean } {
   const ws: (Uint8Array | undefined)[] = new Array(Number(CHUNK)).fill(undefined);
-  if (!b) return ws;
+  if (!b) return { ws, padded: false };
   try {
     const dv = new DataView(b.buffer, b.byteOffset, b.byteLength);
-    let at = 0;
+    const compact = dv.getUint32(0, true) === COMPACT_RECORD;
+    let at = compact ? 4 : 0;
     for (let i = 0; i < Number(CHUNK); i++) {
       const n = dv.getUint32(at, true);
       at += 4;
       if (n > 0) {
-        ws[i] = b.slice(at, at + n - 1);
+        if (at + n - 1 > b.length) throw new Error('kept record truncated');
+        ws[i] = compact ? b.slice(at, at + n - 1) : compactWindow(b.subarray(at, at + n - 1));
         at += n - 1;
       }
     }
-    return ws;
+    return { ws, padded: !compact && ws.some(Boolean) };
   } catch {
-    return new Array(Number(CHUNK)).fill(undefined); // an unreadable record is fetched again
+    return { ws: new Array(Number(CHUNK)).fill(undefined), padded: false }; // an unreadable record is fetched again
   }
 }
 
