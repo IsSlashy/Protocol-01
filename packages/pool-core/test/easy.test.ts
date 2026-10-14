@@ -3,7 +3,7 @@
  * the master secret sealed under a key from the wallet's signature, background sync with the completed windows kept
  * on the device and still checked against the chain, the backup reminder, and the restore from the 24 words.
  */
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { PublicKey } from '@solana/web3.js';
 import { createProverClient, inlineBackend } from '../src/prover/client.js';
 import { createRelayer } from '../src/relayer/index.js';
@@ -212,6 +212,34 @@ describe('kept mirror windows', () => {
     expect(most).toBeGreaterThan(1);
     expect(most).toBeLessThanOrEqual(4);
   });
+});
+
+describe('close (tor-2026-10-14)', () => {
+  it('close() stops a running sync: nothing pulled past the windows already asked, no check against the chain', async () => {
+    const S = setting();
+    for (let i = 0; i < 120; i++) S.sim.endEpoch();
+    let chainReads = 0;
+    const slow = {
+      ...S.deps,
+      mirror: { lastCompletedEpoch: () => S.deps.mirror.lastCompletedEpoch(), window: async (e: bigint) => { await new Promise((r) => setTimeout(r, 10)); return S.deps.mirror.window(e); } },
+      chain: {
+        ...S.deps.chain,
+        accumulator: async () => { chainReads++; return S.deps.chain.accumulator(); },
+        checkpointRow: async (n: bigint) => { chainReads++; return S.deps.chain.checkpointRow!(n); },
+      },
+    };
+    const pb = await openPrivateBalance({ deps: slow, storage: new MemoryStore(), windows: new MemoryStore(), localKey: KEY_A });
+    await vi.waitFor(() => expect(S.windowsFetched.length).toBeGreaterThanOrEqual(10), { timeout: 30_000, interval: 5 });
+    pb.close();
+    const asked = S.windowsFetched.length;
+    await new Promise((r) => setTimeout(r, 1_000));
+    expect(S.windowsFetched.length).toBeLessThanOrEqual(asked + 8);
+    expect(S.windowsFetched.length).toBeLessThan(100);
+    expect(chainReads).toBe(0);
+    // and a sync asked after the close reads nothing
+    await pb.sync();
+    expect(S.windowsFetched.length).toBeLessThanOrEqual(asked + 8);
+  }, 120_000);
 });
 
 describe('restore from the 24 words', () => {

@@ -401,12 +401,20 @@ export async function openPrivateBalance(o: OpenOptions & { restoreWords?: strin
   };
   const cached = o.windows ? cachedMirror(o.deps.mirror, o.windows) : null;
   const metered = meteredMirror(cached ?? o.deps.mirror);
+  // tor-2026-10-14: a closed balance pulls nothing more. Its running sync stops at the next window, before its check
+  // reads the chain (a page that replaced its Connection kept a second sync going to its end on the old one)
+  let closed = false;
+  const shut = () => Promise.reject(new Error('the private balance is closed'));
+  const mirror: MirrorClient = {
+    lastCompletedEpoch: () => (closed ? shut() : metered.mirror.lastCompletedEpoch()),
+    window: (e) => (closed ? shut() : metered.mirror.window(e)),
+  };
   let core = build();
   let created = false;
   let noted = false;
 
   function build() {
-    const c = createStyxWallet({ ...o.deps, storage, media: [], mirror: metered.mirror });
+    const c = createStyxWallet({ ...o.deps, storage, media: [], mirror });
     c.on((e: StyxEvent) => ping(e.kind));
     return c;
   }
@@ -446,12 +454,14 @@ export async function openPrivateBalance(o: OpenOptions & { restoreWords?: strin
 
   let retried = false;
   async function syncOnce() {
+    if (closed) return;
     const c = core;
     try {
       await c.sync();
     } catch (e) {
-      // a core a restore replaced meanwhile failed because it was closed: nothing to report or recover
-      if (c !== core) return;
+      // a core a restore replaced meanwhile failed because it was closed, or the balance was: nothing to report or
+      // recover
+      if (c !== core || closed) return;
       // kept windows that fail (the chain check, or a record that does not read) are dropped, and the pool is read
       // again from the network, once, into the same core; a network failure is only reported
       if (!cached || retried || cached.isNetworkFailure(e)) throw e;
@@ -511,6 +521,7 @@ export async function openPrivateBalance(o: OpenOptions & { restoreWords?: strin
       return () => listeners.delete(l);
     },
     close() {
+      closed = true;
       core.lock();
       listeners.clear();
     },
