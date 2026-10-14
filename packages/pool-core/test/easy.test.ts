@@ -16,8 +16,9 @@ import { crowd } from './world.js';
 import { platformCsprng, randomBytes } from '../src/rng.js';
 import { DEFAULT_POOL_PARAMS, PROFILE_V48 } from '../src/constants.js';
 import { toHex, utf8 } from '../src/felt.js';
+import { encodeWindow, WINDOW_BYTES } from '../src/mirror/index.js';
 import {
-  cachedMirror, localKeyFromSignature, openPrivateBalance, RestoreMismatchError, restorePrivateBalance, sealedStorage, unlockMessage,
+  cachedMirror, compactWindow, expandWindow, localKeyFromSignature, openPrivateBalance, RestoreMismatchError, restorePrivateBalance, sealedStorage, unlockMessage,
   WrongLocalKeyError,
 } from '../src/easy.js';
 import { h, w } from './fixture.js';
@@ -60,18 +61,20 @@ function setting() {
   return { sim, deps, windowsFetched, depositor, clock };
 }
 
-/** the kept record of windows 0 to 63 with windows a and b exchanged (u32 length + 1, then the bytes) */
+/** the kept record of windows 0 to 63 with windows a and b exchanged (a u32 0xffffffff, then per window its u32
+ * length + 1 and its kept bytes) */
 function swapWindows(rec: Uint8Array, a: number, b: number): Uint8Array {
-  const ws: Uint8Array[] = [];
+  const ws: Uint8Array[] = [rec.slice(0, 4)];
   const dv = new DataView(rec.buffer, rec.byteOffset, rec.byteLength);
-  let at = 0;
+  expect(dv.getUint32(0, true)).toBe(0xffffffff);
+  let at = 4;
   for (let i = 0; i < 64; i++) {
     const n = dv.getUint32(at, true);
     at += 4;
     ws.push(rec.slice(at - 4, at + Math.max(0, n - 1)));
     at += Math.max(0, n - 1);
   }
-  [ws[a], ws[b]] = [ws[b], ws[a]];
+  [ws[a + 1], ws[b + 1]] = [ws[b + 1], ws[a + 1]];
   const out = new Uint8Array(ws.reduce((s, x) => s + x.length, 0));
   let k = 0;
   for (const x of ws) { out.set(x, k); k += x.length; }
@@ -212,6 +215,125 @@ describe('kept mirror windows', () => {
     expect(most).toBeGreaterThan(1);
     expect(most).toBeLessThanOrEqual(4);
   });
+});
+
+/** a record as fba48ac6 and before kept it: per window its u32 length + 1, then its padded bytes, no header */
+function paddedRecord(ws: (Uint8Array | undefined)[]): Uint8Array {
+  const parts: Uint8Array[] = [];
+  for (let i = 0; i < 64; i++) {
+    const n = new Uint8Array(4);
+    new DataView(n.buffer).setUint32(0, ws[i] ? ws[i]!.length + 1 : 0, true);
+    parts.push(n, ...(ws[i] ? [ws[i]!] : []));
+  }
+  const out = new Uint8Array(parts.reduce((t, x) => t + x.length, 0));
+  let k = 0;
+  for (const x of parts) { out.set(x, k); k += x.length; }
+  return out;
+}
+
+/** windows of every shape: one page, an event ending in zero bytes, several pages, an odd length, an empty one */
+function windowShapes(): Uint8Array[] {
+  const ev = (n: number, fill: number) => Uint8Array.from({ length: n }, (_, i) => (i === n - 1 ? 0 : (fill + i) % 251 || 1));
+  return [
+    encodeWindow(0n, [ev(200, 1), ev(60, 9)]),
+    encodeWindow(1n, [ev(33, 5)]),
+    encodeWindow(2n, Array.from({ length: 5 }, (_, i) => ev(90_000, i + 1))),
+    encodeWindow(3n, []),
+    encodeWindow(7n, [ev(40, 3)]).slice(0, 1000),
+    new Uint8Array(0),
+  ];
+}
+
+const noFetch = { lastCompletedEpoch: async () => 5n, window: async (): Promise<Uint8Array> => { throw new Error('fetched again'); } };
+
+describe('kept windows are compact on the device (tor-2026-10-14, founder pick H)', () => {
+  it('a kept window, expanded, is the fetched window byte for byte; the network window is not changed', async () => {
+    const shapes = windowShapes();
+    expect(shapes[2].length).toBe(3 * WINDOW_BYTES);
+    for (const w of shapes) expect(expandWindow(compactWindow(w))).toEqual(w);
+    const store = new MemoryStore();
+    const net = { lastCompletedEpoch: async () => BigInt(shapes.length - 1), window: async (e: bigint) => shapes[Number(e)] };
+    const first = cachedMirror(net, store);
+    await first.lastCompletedEpoch();
+    for (let e = 0; e < shapes.length; e++) expect(await first.window(BigInt(e))).toEqual(shapes[e]);
+    expect(shapes).toEqual(windowShapes());
+    // another open reads them from the device only
+    const again = cachedMirror(noFetch, store);
+    await again.lastCompletedEpoch();
+    for (let e = 0; e < shapes.length; e++) expect(await again.window(BigInt(e))).toEqual(shapes[e]);
+    // 6 windows, 3 of them 262,144 B and one 786,432 B on the wire: a few hundred kB kept
+    expect(store.m.get('mirror:win:0')!.length).toBeLessThan(500_000);
+  });
+
+  it('a record kept by the earlier version (padded windows) is read the same, nothing fetched, then written again compact', async () => {
+    const shapes = windowShapes();
+    const store = new MemoryStore();
+    store.m.set('mirror:win:0', paddedRecord(shapes));
+    const m = cachedMirror(noFetch, store);
+    await m.lastCompletedEpoch();
+    for (let e = 0; e < shapes.length; e++) expect(await m.window(BigInt(e))).toEqual(shapes[e]);
+    const rec = store.m.get('mirror:win:0')!;
+    expect(new DataView(rec.buffer, rec.byteOffset).getUint32(0, true)).toBe(0xffffffff);
+    expect(rec.length).toBeLessThan(500_000);
+    // and the record written again reads the same
+    const again = cachedMirror(noFetch, store);
+    for (let e = 0; e < shapes.length; e++) expect(await again.window(BigInt(e))).toEqual(shapes[e]);
+  });
+
+  it('an unreadable kept window is fetched again, neither trusted nor fatal', async () => {
+    const shapes = windowShapes();
+    const store = new MemoryStore();
+    const first = cachedMirror({ lastCompletedEpoch: async () => 1n, window: async (e: bigint) => shapes[Number(e)] }, store);
+    await first.lastCompletedEpoch();
+    await first.window(0n);
+    await first.window(1n);
+    const rec = store.m.get('mirror:win:0')!;
+    // window 0's first page says it holds one byte more than the kept bytes give
+    const dv = new DataView(rec.buffer, rec.byteOffset);
+    dv.setUint32(12, dv.getUint32(12, true) + 1, true);
+    const fetched: bigint[] = [];
+    const again = cachedMirror({ lastCompletedEpoch: async () => 1n, window: async (e: bigint) => { fetched.push(e); return shapes[Number(e)]; } }, store);
+    await again.lastCompletedEpoch();
+    expect(await again.window(0n)).toEqual(shapes[0]);
+    expect(fetched).toContain(0n);
+  });
+
+  it('a balance whose device kept padded windows (production) opens, reads them, and fetches only the new ones', async () => {
+    const S = setting();
+    for (let i = 0; i < 5; i++) S.sim.endEpoch();
+    const windows = new MemoryStore();
+    const storage = new MemoryStore();
+    const pb = await openPrivateBalance({ deps: S.deps, storage, windows, localKey: KEY_A });
+    await pb.sync();
+    await pb.wallet.deposit(SOL, S.depositor());
+    S.sim.endEpoch();
+    await pb.sync();
+    pb.close();
+    // the device's records as fba48ac6 wrote them
+    for (const [k, rec] of [...windows.m]) {
+      const dv = new DataView(rec.buffer, rec.byteOffset);
+      const ws: (Uint8Array | undefined)[] = [];
+      let at = 4;
+      for (let i = 0; i < 64; i++) {
+        const n = dv.getUint32(at, true);
+        at += 4;
+        ws.push(n ? expandWindow(rec.slice(at, at + n - 1)) : undefined);
+        at += Math.max(0, n - 1);
+      }
+      expect(ws.filter(Boolean).every((x) => x!.length % WINDOW_BYTES === 0)).toBe(true);
+      windows.m.set(k, paddedRecord(ws));
+    }
+    S.sim.endEpoch();
+    S.sim.endEpoch();
+    S.windowsFetched.length = 0;
+    const again = await openPrivateBalance({ deps: S.deps, storage, windows, localKey: KEY_A });
+    await again.sync();
+    expect(again.syncState()).toMatchObject({ phase: 'synced', everSynced: true, error: null });
+    expect(S.windowsFetched.length).toBe(2);
+    expect(again.wallet.balance().totalLamports).toBe(SOL);
+    for (const rec of windows.m.values()) expect(new DataView(rec.buffer, rec.byteOffset).getUint32(0, true)).toBe(0xffffffff);
+    again.close();
+  }, 120_000);
 });
 
 describe('close (tor-2026-10-14)', () => {
