@@ -21,7 +21,7 @@ export { attackReceiverView, type ReceiverView, type CandidateSet } from './adve
 export * from './transport/http';
 export { loadV2WasmInline } from './prover/inlineWasm';
 export * from './topup';
-export { connectionPoolChain, paramsFromConfig } from './chain/poolChain';
+export { connectionPoolChain, observedSlotMs, paramsFromConfig } from './chain/poolChain';
 export * from './envelope';
 export * from './claim';
 export { encodeMigration, decodeMigration, encodeSweep, decodeSweep, type SweepRequest, type V1Prover, type V1MigrationProof } from './migrate';

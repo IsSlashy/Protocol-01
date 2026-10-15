@@ -27,12 +27,18 @@ import type { Balance, ClaimRefund, CreatedWallet, DepositSigner, PaymentPlan, P
 import { claimNoteFromLink, decodeClaimLink, encodeClaimLink, newLinkKey, refundNote, type ClaimLink } from '../claim';
 import { PROFILE_V48 } from '../constants';
 import { ed25519 } from '@noble/curves/ed25519.js';
+import { observedSlotMs, vjsNf1Of } from '../chain/poolChain';
 import { EXIT_GRID, EXIT_SPREAD_SECONDS, exactExitRisk, requestTimeCheck, selfLinkOf, shiftedExit, type PriorExits } from '../linkChecks';
 
 /** slots kept between the discreet hand-over and t_lo + E: the proof, the request and the relayer's view */
 const DISCREET_MARGIN_SLOTS = 40n;
 /** fix-2026-10-11 D1: how many times a submission the relayer did not answer is sent again (the same bytes) */
 export const HANDOVER_RESENDS = 2;
+/**
+ * speed2-2026-10-15 (founder pick): how often a wallet that awaits a landing asks for it, the same for every wallet:
+ * the job status (waitLanding) and the polled landing feed of the read route (apps/web PayV2Live, chain/poolChain.ts).
+ */
+export const LANDING_POLL_MS = 1_000;
 
 /** fix-2026-10-11 D1: the HTTP status of a relayer refusal (4xx) a transport error carries, or null when it says nothing
  * of the submission (no status: a timeout or a dropped connection; 408, 425, 429 or a 5xx: it may have been taken) */
@@ -159,8 +165,8 @@ export function createStyxWallet(deps: StyxWalletDeps) {
     // (point 86, no WebSocket) reads only while a landing is awaited
     unsubscribeLogs = deps.chain.onLogs((events, slot) => {
       for (const ev of events) {
-        if (ev.length < 7 || new TextDecoder().decode(ev.subarray(0, 7)) !== 'P1V2VJS') continue;
-        const nf1 = toHex(ev.subarray(11, 43));
+        const nf1 = vjsNf1Of(ev);
+        if (nf1 === null) continue;
         const done = landings.get(nf1);
         // perf-2026-10-10: the slot the feed names (one sealed read less at the end of every payment); the clock otherwise
         if (done) { if (slot !== undefined) done(slot); else void deps.chain.clock().then((c) => done(c.slot)); }
@@ -472,19 +478,25 @@ export function createStyxWallet(deps: StyxWalletDeps) {
    * a status. Queued or running: the wait goes on past waitLandingMs (up to queueWaitMs), so a long queue never makes
    * the wallet prove again for a job still on its way; refused or failed: return at once, so the next attempt proves
    * on the newest checkpoint without waiting out the landing wait. Without a status, the chain alone decides.
+   * speed2-2026-10-15 item 4: a status that names the landed transaction is checked on the chain (chain.landingOf: that
+   * transaction carries this payment's VJS) and the landing is its slot; otherwise the feed still decides.
    */
-  async function waitLanding(landed: Promise<bigint>, id: string, planId: string, tHi: bigint, o: { waitLandingMs?: number; statusPollMs?: number; queueWaitMs?: number }): Promise<bigint | null> {
+  async function waitLanding(landed: Promise<bigint>, id: string, planId: string, tHi: bigint, nf1: string, o: { waitLandingMs?: number; statusPollMs?: number; queueWaitMs?: number }): Promise<bigint | null> {
     const t0 = Date.now();
     const soft = t0 + (o.waitLandingMs ?? 120_000);
     const hard = t0 + Math.max(o.queueWaitMs ?? 1_800_000, o.waitLandingMs ?? 120_000);
-    const poll = o.statusPollMs ?? 2_000;
+    const poll = o.statusPollMs ?? LANDING_POLL_MS;
     let lastPos = -1;
     for (;;) {
       const left = Math.min(poll, Math.max(0, soft - Date.now()) || poll);
       const r = await Promise.race([landed, new Promise<null>((ok) => setTimeout(() => ok(null), left))]);
       if (r !== null) return r;
-      let s: { state: string; reason?: string; position?: number } | null = null;
+      let s: { state: string; reason?: string; position?: number; signature?: string } | null = null;
       if (deps.relayer.status) s = await deps.relayer.status(id).catch(() => null);
+      if (s?.state === 'landed' && s.signature && deps.chain.landingOf) {
+        const slot = await deps.chain.landingOf(s.signature, nf1).catch(() => null);
+        if (slot !== null) return slot;
+      }
       // a refusal because the note is already in flight or reserved (an earlier attempt of this payment, still on its
       // way) is waited out like a running job: the earlier attempt may land (its landing resolves this wait)
       const inFlight = !!s && s.state === 'refused' && /^(nullifier|reserved)$/.test((s as { reason?: string }).reason ?? '');
@@ -573,12 +585,17 @@ export function createStyxWallet(deps: StyxWalletDeps) {
     if (acc.index === replica.accIndex) replica.verify(acc);
   }
 
+  /**
+   * The wait the screens show for a maturing note. speed2-2026-10-15 (founder pick): the display only, at the chain's
+   * real values: the next checkpoint E slots at the slot time the synced checkpoints show (devnet: about 238 ms, not
+   * 400), and the chain's maturity P(8), not the 300 s floor. The rule (maturitySeconds in the guard) is unchanged.
+   */
   function maturityLeft(n: OwnNote): number {
     const p = need(params, 'params');
     const cp = replica.latestCheckpoint();
-    const epochS = Math.ceil((p.epochSlots * p.slotMs) / 1000);
+    const epochS = Math.ceil((p.epochSlots * (observedSlotMs(replica.checkpoints) ?? p.slotMs)) / 1000);
     const next = cp ? Number(cp.unixTs) + epochS : (n.landedAt ?? now()) + epochS;
-    return Math.max(0, Math.min(p.maturitySeconds, next - now()));
+    return Math.max(0, Math.min(Math.max(p.chainMaturitySeconds ?? p.maturitySeconds, epochS), next - now()));
   }
 
   return {
@@ -939,7 +956,7 @@ export function createStyxWallet(deps: StyxWalletDeps) {
         let unacked: unknown = null;
         if (o.via) await o.via(body); else unacked = await handOver(body, pp.plan.id, jobIdHex(pub), o);
         emit({ kind: 'transactionSent', planId: pp.plan.id, attempt: attempt + 1 });
-        const slot = await waitLanding(landed, jobIdHex(pub), pp.plan.id, at.statement.tHi, o);
+        const slot = await waitLanding(landed, jobIdHex(pub), pp.plan.id, at.statement.tHi, nf1, o);
         landings.delete(nf1);
         // never acknowledged and nothing landed in the landing wait: the relayer's failure, as before (no new proof)
         if (slot === null && unacked) throw unacked;
