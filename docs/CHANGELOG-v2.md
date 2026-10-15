@@ -14,7 +14,7 @@ In production on styx.cash since 2026-10-15, about 06:00 Paris (build 0da0c6ce; 
 - **A failed read keeps your device's copy.** A failed read no longer makes the device fetch the pool's whole history again: only a window (one block of that history) that the device's own check refuses is fetched again, and the whole history only when it truly disagrees with the chain. After the release, 7 pages never read the whole history a second time; before, that happened once in about 4.8 page-hours on the open internet, and under Tor it held one payment to 532.6 s from click to landing. Backed by: pool-core easy.test.ts ("a failed read keeps the kept windows"; "a check read behind the mirror is read again once"); the speed runs before and after the release; the Tor control run of 2026-10-15.
 - **A restore from the 24 words brings back the wallet's own checks.** After a restore, the checks before a withdrawal or a payment again see the wallets you deposited from and your past withdrawals. The wallets that funded your deposits cannot be recovered from the words, so the app asks you to confirm a withdrawal to any other wallet instead. Backed by: pool-core easy.test.ts ("the guard after a restore from the 24 words": the restored device gives the same warnings as the original one, and a withdrawal to a fresh wallet asks for a confirmation).
 - **A payment link comes back from the 24 words.** A link made from now on can be taken back with the 24 words alone once it expires unclaimed; to anyone without the words, its record looks like random padding. Links made before this release, or from a balance set up with a backup file, cannot. Backed by: pool-core easy.test.ts ("a link payment after a restore from the 24 words": taken back after its expiry, taken back only once, the record reads as filler).
-- [PENDING MATURITY DISPLAY]
+- **The wait shown for a fresh deposit is closer to the real one.** Since about 09:10 Paris the same day (build 7ded5c71), the wait the app shows before a fresh deposit can be spent counts to the end of the window (one block of the pool's public history) that holds the next checkpoint, plus the page's fetch; it used to stop at the checkpoint itself. In the devnet test case, the app showed 116 s for a wait of 156 to 162 s on the timings measured that morning; it now shows 160 s. When the app does not know well enough where the windows start and end, it shows a range. Display only: no rule changed. Backed by: pool-core maturityDisplay.test.ts (the devnet case, the range, and the unchanged rule); commit 7ded5c71 (116 s on the build before it); the speed run after the release of 2026-10-15.
 
 ## 2026-10-15: two routes for your IP address, and a lighter sync
 
@@ -63,6 +63,7 @@ In production on styx.cash since 2026-10-15 (build 9dc2ad06).
 - One payment through the private route, 2026-10-07: 32.5 s.
 - Two payouts to fresh Solana addresses, 2026-10-07: 23.3 s and 24.4 s.
 - One payment from an empty private balance, one deposit included, 2026-10-07: 134 s. It left 108 s after the click, once a checkpoint held its deposit. The receiver's app showed it 156 s after it landed.
+- 10 payments from a funded balance through the private route, 2026-10-15, after the release of about 06:00 Paris: median 9.01 s, p90 10.16 s, from the click to the landing.
 
 ## What changed for v1 users
 
