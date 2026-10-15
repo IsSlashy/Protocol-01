@@ -73,7 +73,9 @@ export function ohttpRelayer(r: OhttpRoute, fetchFn: FetchLike, fixed?: FixedFor
   if (keyConfigPin(r.keyConfig) !== r.pin.toLowerCase()) throw new Error('OHTTP key config does not match the pinned key');
   if (!relayerEndpointOk(r.relayUrl)) throw new Error('OHTTP relay URL refused');
   const cfg = decodeKeyConfig(r.keyConfig);
-  let submitter: Uint8Array | null = null;
+  // speed2-2026-10-15 item 3: one read of the key however many ask at once (the page reads it at open, a payment may
+  // ask meanwhile); a failed read is asked again by the next caller
+  let submitter: Promise<Uint8Array> | null = null;
   async function call(method: 'GET' | 'POST', body: Uint8Array, path = RELAY_PATH): Promise<Uint8Array> {
     const inner = encodeRequest({ method, scheme: 'https', authority: r.authority, path, headers: method === 'POST' ? [['content-type', 'application/octet-stream']] : [], body });
     const { encRequest, openResponse } = await encapsulateRequest(cfg, padInner(inner, method), fixed);
@@ -86,9 +88,11 @@ export function ohttpRelayer(r: OhttpRoute, fetchFn: FetchLike, fixed?: FixedFor
   return {
     route: { oblivious: true, notice: ROUTE_NOTICE_OHTTP },
     async submitter() {
-      if (!submitter) submitter = await call('GET', new Uint8Array(0));
-      if (submitter.length !== 32) throw new Error('relayer key: 32 bytes');
-      return submitter;
+      const p = submitter ??= call('GET', new Uint8Array(0));
+      p.catch(() => { if (submitter === p) submitter = null; });
+      const key = await p;
+      if (key.length !== 32) throw new Error('relayer key: 32 bytes');
+      return key;
     },
     async submit(body) {
       if (body.length !== SUBMISSION_BYTES) throw new Error('submission size');
