@@ -72,6 +72,17 @@ describe('OHTTP in worker mode: this site relays, the worker is the gateway', ()
     expect(h.gateway).not.toHaveBeenCalled();
   });
 
+  it("keepalive-2026-10-15: a submission is never sent twice, whether the worker's host answers 502 or the connection resets", async () => {
+    const m = (await import('@/app/api/v2/ohttp/route')) as Post;
+    const calls: string[] = [];
+    vi.stubGlobal('fetch', vi.fn(async (url: string) => { calls.push(url); return new Response('', { status: 502 }); }));
+    expect((await m.POST(new Request('https://styx.example/api/v2/ohttp', { method: 'POST', body: new Uint8Array(100) }) as never)).status).toBe(502);
+    expect(calls).toEqual(['https://worker.example/api/v2/ohttp']);
+    vi.stubGlobal('fetch', vi.fn(async (url: string) => { calls.push(url); throw new TypeError('fetch failed', { cause: { code: 'ECONNRESET' } }); }));
+    expect((await m.POST(new Request('https://styx.example/api/v2/ohttp', { method: 'POST', body: new Uint8Array(100) }) as never)).status).toBe(503);
+    expect(calls.length).toBe(2);
+  });
+
   it('a worker that does not answer: 503, and nothing is opened here', async () => {
     vi.stubGlobal('fetch', vi.fn(async () => { throw new Error('connect ECONNREFUSED'); }));
     const m = (await import('@/app/api/v2/ohttp/route')) as Post;

@@ -12,7 +12,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { createReadGuard, createRelayLimiter, handleOhttpRead, OHTTP_READ_PATH, READ_RELAY_HEADER, readRelayToken } from '@protocol-01/pool-core/server';
 import { powSecretFromHex } from '@protocol-01/pool-core/pow';
 import { clientIp, v2Gateway, v2Service } from '@/lib/v2/service';
-import { forwardTo, readGatewayUrl, unavailable } from '@/lib/v2/worker';
+import { forwardToOutcome, readGatewayUrl, unavailable } from '@/lib/v2/worker';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
@@ -37,8 +37,15 @@ export async function POST(req: NextRequest) {
   const gateway = readGatewayUrl();
   if (gateway) {
     const secret = powSecretFromHex(process.env.P01_V2_POW_SECRET);
-    const r = await forwardTo(gateway, OHTTP_READ_PATH, 'POST', enc, '', secret ? { [READ_RELAY_HEADER]: readRelayToken(secret) } : {}, 20_000);
-    if (!r) return unavailable();
+    const send = () => forwardToOutcome(gateway, OHTTP_READ_PATH, 'POST', enc, '', secret ? { [READ_RELAY_HEADER]: readRelayToken(secret) } : {}, 20_000);
+    // keepalive-2026-10-15 (founder go): a sealed READ whose forward got a 502 from the worker's host, or failed on the
+    // network before any answer (a reset, a closed or refused connection), goes again once, at once, as the same sealed
+    // bytes; its answer is passed on sealed as before. A read changes nothing on the worker. A timeout (20 s already
+    // spent) is not sent again, and no other route retries (a submission never is).
+    let out = await send();
+    if (('failed' in out && out.failed === 'network') || ('res' in out && out.res.status === 502)) out = await send();
+    if (!('res' in out)) return unavailable();
+    const r = out.res;
     // an older worker: no read path (404), or it asked this read for a proof of work it does not need (428); a worker
     // that refuses this site's token (403: another P01_V2_POW_SECRET) is no read route either
     if (r.status === 404 || r.status === 428 || r.status === 403) return none(404);

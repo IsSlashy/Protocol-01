@@ -41,8 +41,18 @@ export function readGatewayUrl(): string | null {
 
 /** forward() to a given base */
 export async function forwardTo(base: string | null, path: string, method: 'GET' | 'POST', body?: Uint8Array, query = '', extra: Record<string, string> = {}, timeoutMs = FORWARD_TIMEOUT_MS): Promise<Response | null> {
-  if (!base) return null;
-  if (body && body.length > MAX_BODY) return new Response('', { status: 413 });
+  const out = await forwardToOutcome(base, path, method, body, query, extra, timeoutMs);
+  return 'res' in out ? out.res : null;
+}
+
+/**
+ * keepalive-2026-10-15: forwardTo, saying why no answer came: 'timeout' (none within timeoutMs) or 'network' (no worker
+ * configured, or the connection failed before any answer: refused, reset, closed). The sealed read relay sends a read
+ * again once on a network failure (app/api/v2/ohttp-read/route.ts); nothing else does.
+ */
+export async function forwardToOutcome(base: string | null, path: string, method: 'GET' | 'POST', body?: Uint8Array, query = '', extra: Record<string, string> = {}, timeoutMs = FORWARD_TIMEOUT_MS): Promise<{ res: Response } | { failed: 'timeout' | 'network' }> {
+  if (!base) return { failed: 'network' };
+  if (body && body.length > MAX_BODY) return { res: new Response('', { status: 413 }) };
   try {
     const r = await fetch(`${base}${path}${query}`, {
       method,
@@ -52,9 +62,9 @@ export async function forwardTo(base: string | null, path: string, method: 'GET'
       cache: 'no-store',
     });
     const out = new Uint8Array(await r.arrayBuffer());
-    return new Response(out, { status: r.status, headers: { 'content-type': r.headers.get('content-type') ?? 'application/octet-stream', 'cache-control': 'no-store' } });
-  } catch {
-    return null;
+    return { res: new Response(out, { status: r.status, headers: { 'content-type': r.headers.get('content-type') ?? 'application/octet-stream', 'cache-control': 'no-store' } }) };
+  } catch (e) {
+    return { failed: (e as { name?: string } | null)?.name === 'TimeoutError' ? 'timeout' : 'network' };
   }
 }
 
