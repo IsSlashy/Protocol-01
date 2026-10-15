@@ -8,7 +8,7 @@ import { Keypair, PublicKey } from '@solana/web3.js';
 import { fromHex, toHex } from '../felt';
 import { sha256 } from '@noble/hashes/sha2.js';
 import { NoteHashes } from '../hashes';
-import { betaI, betaStatic, depI, deriveKeys, msFromWords, newMasterSecret, reqI, wordsOf, type MasterKeys, type WalletMode } from '../keys';
+import { betaI, betaStatic, claimSecrets, depI, deriveKeys, msFromWords, newMasterSecret, reqI, wordsOf, type MasterKeys, type WalletMode } from '../keys';
 import { decodeRequest, depositX, encodeRequest, freshNoteSecrets, freshRequestSecret, type OwnNote } from '../notes';
 import { platformCsprng, randomBytes } from '../rng';
 import { restoreEntries, Vault } from '../vault';
@@ -1191,6 +1191,14 @@ export function createStyxWallet(deps: StyxWalletDeps) {
       if (!cp) throw new PlanError('no-checkpoint', 'no checkpoint yet: sync first');
       // t_exp after the claim maturity (the creation's t_hi plus the epochs that checkpoint the note); keep it short (D-V13)
       const tExp = cp.slot + BigInt(p.windowSlots) + BigInt(to.expiresInSlots ?? CLAIM_DEFAULT_SLOTS);
+      // restore-record 2026-10-15: in recoverable mode the link's secrets come from a seed the claim record carries
+      // under this wallet's claim pad, so the words alone can take an unclaimed link payment back
+      if (mode === 'recoverable') {
+        const seed = randomBytes(rng, 16);
+        const s = claimSecrets(keys!.self, seed);
+        const lk = newLinkKey(() => s.linkKey);
+        return { kind: 'claim', pkB: lk.pkB, linkKey: lk.key, tExp, betaRef: s.betaRef, psi: s.psi, r: s.r, amount, seed };
+      }
       const s1 = freshNoteSecrets(rng);
       const s2 = freshNoteSecrets(rng);
       // WP10e point 63: a bearer link: a one-time key from the CSPRNG owns the note and travels inside the link

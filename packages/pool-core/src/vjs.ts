@@ -32,7 +32,7 @@ export type Payee =
   | { kind: 'envelope'; o: Uint8Array; psi: Uint8Array; r: Uint8Array; amount: bigint }
   /** an address-bound claim note for pk_B (okind 1): o = S_260(pk_B || o_ref || t_exp), the payer keeps beta_ref for the refund */
   /** linkKey: the one-time key a bearer link carries (WP10e point 63); pkB is its public key */
-  | { kind: 'claim'; pkB: Uint8Array; linkKey?: Uint8Array; tExp: bigint; betaRef: Uint8Array; psi: Uint8Array; r: Uint8Array; amount: bigint }
+  | { kind: 'claim'; pkB: Uint8Array; linkKey?: Uint8Array; tExp: bigint; betaRef: Uint8Array; psi: Uint8Array; r: Uint8Array; amount: bigint; seed?: Uint8Array }
   /** a static X-Wing address (advanced): okind 0 to o_d, psi and r fresh per attempt, the opening in an X-Wing record */
   | { kind: 'static'; address: StaticAddress; amount: bigint };
 
@@ -384,8 +384,12 @@ export async function buildAttempt(ctx: BuilderContext, plan: VjsPlan, rc: RootC
     case 'claim': {
       const oRef = h.owner(ctx.nk, 0n, plan.payee.betaRef);
       out0 = { v: plan.payeeNote, okind: 1n, o: h.claimOwner(pkLimbs(plan.payee.pkB), oRef, plan.payee.tExp), psi: plan.payee.psi, r: plan.payee.r };
-      // the opening travels off chain (the link); the record is a filler
-      rec0Spec = { kind: 'filler' };
+      // the opening travels off chain (the link). Recoverable mode (restore-record 2026-10-15): the record carries the
+      // seed of the link's secrets, its value and expiry under the payer's claim pad, so the words find it again; it reads
+      // as a filler to anyone else. Otherwise a filler (the vault's backup medium keeps the take-back)
+      rec0Spec = ctx.mode === 'recoverable' && plan.payee.seed
+        ? { kind: 'claim-recoverable', self: ctx.self, nf1, i, seed: plan.payee.seed, v: plan.payeeNote, tExp: plan.payee.tExp }
+        : { kind: 'filler' };
       notOwned += 1;
       break;
     }

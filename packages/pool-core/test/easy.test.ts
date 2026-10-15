@@ -15,7 +15,9 @@ import { createStyxWallet, type StyxWallet } from '../src/wallet.js';
 import { crowd } from './world.js';
 import { platformCsprng, randomBytes } from '../src/rng.js';
 import { DEFAULT_POOL_PARAMS, PROFILE_V48 } from '../src/constants.js';
-import { toHex, utf8 } from '../src/felt.js';
+import { toHex, u64le, utf8 } from '../src/felt.js';
+import { buildRecord, claimOf, KEM_BYTES, TAG_BYTES } from '../src/records.js';
+import { selfTag } from '../src/keys.js';
 import { decodeWindow, encodeWindow, WINDOW_BYTES } from '../src/mirror/index.js';
 import { pdas, ZK_SHIELDED } from '../src/chain/ix.js';
 import { parsePoolLog } from '../src/chain/logs.js';
@@ -878,3 +880,86 @@ describe('the guard after a restore from the 24 words (restore-record 2026-10-15
   }, 300_000);
 });
 
+
+describe('a link payment after a restore from the 24 words (restore-record 2026-10-15, gap 2)', () => {
+  /** a funded plug-and-play balance with a link payment of 0.15 SOL that expires one slot past its maturity */
+  async function withLink(S: ReturnType<typeof setting>, windows: MemoryStore) {
+    const first = await openPrivateBalance({ deps: S.deps, storage: new MemoryStore(), windows, localKey: KEY_A });
+    await first.sync();
+    await first.wallet.deposit(SOL, S.depositor());
+    S.sim.endEpoch(); crowd(S.sim); S.sim.endEpoch(); S.sim.endEpoch();
+    S.clock.t = S.sim.unixTs + 400;
+    await first.sync();
+    const plan = first.wallet.planPayment({ to: { kind: 'claim', expiresInSlots: 1 }, amountLamports: 150_000_000n });
+    const sent = await first.wallet.send(await first.wallet.prepare(plan), { waitLandingMs: 30_000 });
+    S.sim.endEpoch();
+    await first.sync();
+    return { first, link: sent.claimLink! };
+  }
+  async function restored(S: ReturnType<typeof setting>, windows: MemoryStore, words: string[]) {
+    const back = await openPrivateBalance({ deps: S.deps, storage: new MemoryStore(), windows, localKey: KEY_A });
+    await back.sync();
+    await back.restore(words);
+    await back.sync();
+    return back;
+  }
+
+  it('an unclaimed link payment comes back from the words with its link, and is taken back after its expiry', async () => {
+    const S = setting();
+    const windows = new MemoryStore();
+    const { first, link } = await withLink(S, windows);
+    const made = first.wallet.claimRefunds();
+    expect(made).toHaveLength(1);
+    const words = await first.words();
+    first.close();
+    const back = await restored(S, windows, words);
+    const list = back.wallet.claimRefunds();
+    expect(list).toHaveLength(1);
+    expect(list[0]).toMatchObject({ id: made[0].id, lamports: 150_000_000n, tExp: made[0].tExp, link, landed: true, claimed: false, refunded: false });
+    S.sim.endEpoch(); S.sim.endEpoch(); S.sim.endEpoch();
+    S.clock.t = S.sim.unixTs + 400;
+    await back.sync();
+    const res = await back.wallet.refundClaim(list[0].id, { waitLandingMs: 30_000 });
+    S.sim.endEpoch();
+    await back.sync();
+    expect(back.wallet.notes().some((n) => n.v === 150_000_000n - 650_000n && toHex(n.cm!) === toHex(res.cm[0]))).toBe(true);
+    expect(back.wallet.claimRefunds()[0]).toMatchObject({ refunded: true, claimed: false });
+    back.close();
+  }, 600_000);
+
+  it('a link payment taken back before the restore comes back as taken back, not as one to take back again', async () => {
+    const S = setting();
+    const windows = new MemoryStore();
+    const { first } = await withLink(S, windows);
+    S.sim.endEpoch(); S.sim.endEpoch(); S.sim.endEpoch();
+    S.clock.t = S.sim.unixTs + 400;
+    await first.sync();
+    await first.wallet.refundClaim(first.wallet.claimRefunds()[0].id, { waitLandingMs: 30_000 });
+    S.sim.endEpoch();
+    await first.sync();
+    const words = await first.words();
+    first.close();
+    const back = await restored(S, windows, words);
+    const list = back.wallet.claimRefunds();
+    expect(list).toHaveLength(1);
+    expect(list[0]).toMatchObject({ refunded: true, claimed: false });
+    await expect(back.wallet.refundClaim(list[0].id)).rejects.toThrow(/already taken back/);
+    back.close();
+  }, 600_000);
+
+  it('the claim record reads as a filler to anyone without the words: the tag and the body name nothing in the clear', () => {
+    const self = randomBytes(platformCsprng, 32);
+    const nf1 = randomBytes(platformCsprng, 32);
+    const seed = randomBytes(platformCsprng, 16);
+    const rec = buildRecord({ kind: 'claim-recoverable', self, nf1, i: 0, seed, v: 150_000_000n, tExp: 123_456n }, platformCsprng);
+    const body = rec.slice(TAG_BYTES + KEM_BYTES, TAG_BYTES + KEM_BYTES + 32);
+    // nothing of the seed, the value or the expiry in the clear
+    expect(toHex(body)).not.toContain(toHex(seed));
+    expect(toHex(body)).not.toContain(toHex(u64le(150_000_000n)));
+    expect(toHex(body)).not.toContain(toHex(u64le(123_456n)));
+    // not a change tag of the same wallet either (its own domain), and another wallet's words do not open it
+    for (let j = 0; j < 2; j++) expect(toHex(rec.slice(0, TAG_BYTES))).not.toBe(toHex(selfTag(self, nf1, j, 0)));
+    expect(claimOf(rec, randomBytes(platformCsprng, 32), nf1, 0)).toBeNull();
+    expect(claimOf(rec, self, nf1, 0)).toEqual({ seed, v: 150_000_000n, tExp: 123_456n });
+  });
+});
