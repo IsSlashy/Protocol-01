@@ -64,7 +64,8 @@ withdrawal pays 0.00065 SOL from the private balance, and the relayer pays the S
 
 Speed (devnet, from [`docs/CHANGELOG-v2.md`](docs/CHANGELOG-v2.md)): 30 payments from a funded balance, 2026-10-06,
 median 20.0 s and p90 33.0 s from the click to the landing (before the private route was on); one payment through the
-private route, 2026-10-07, 32.5 s; one payment from an empty private balance, one deposit included, 2026-10-07, 134 s.
+private route, 2026-10-07, 32.5 s; one payment from an empty private balance, one deposit included, 2026-10-07, 134 s;
+10 payments from a funded balance through the private route, 2026-10-15, median 9.01 s and p90 10.16 s.
 
 Subscriptions are parked for deeper work (2026-10-07): v2 is send and receive.
 

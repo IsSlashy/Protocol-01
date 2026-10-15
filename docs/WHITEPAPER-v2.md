@@ -272,6 +272,7 @@ Every figure is a devnet measurement over the Helius Developer plan unless the r
 | Flow | N | Result | Conditions | Run, date |
 |---|---:|---|---|---|
 | Payment from a funded balance, hosted worker | 30 | median 20.0 s, p90 33.0 s (min 17.6, max 33.6) | relayer on Railway at 0.25 vCPU; before the private route; 6 of 30 needed a second attempt, cause fixed after the run | l53, 2026-10-06 [W23] |
+| Payment from a funded balance, hosted worker, through the private route | 10 | median 9.01 s, p90 10.16 s (min 8.34, max 10.37) | production 0da0c6ce, a headless browser on the open internet, proof done before the click; the same night on 9dc2ad06: median 10.25 s, p90 12.70 s | speedstudy-after, 2026-10-15 [W146] |
 | The same, worker on our machine | 30 | median 8.7 s, p90 11.6 s | worker on our PC over HTTP, proof of work on | l51, 2026-10-06 [W117] |
 | Payment through the private route | 1 | 32.5 s | production, Oblivious HTTP | p03-pay-ohttp, 2026-10-07 [W24] |
 | Withdrawal to a fresh address | 2 | 23.3 s and 24.4 s | in a browser | 2026-10-07 [W118] |
