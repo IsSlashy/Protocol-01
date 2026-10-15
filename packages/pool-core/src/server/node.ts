@@ -84,7 +84,8 @@ export function createRelayerHttpServer(cfg: NodeServerConfig): Server {
         if (!cfg.gateway || !cfg.read || method !== 'POST') return send(res, { status: 404, body: '', contentType: 'text/plain' });
         const h = req.headers[READ_RELAY_HEADER];
         if (cfg.read.relayToken && !sameToken(Array.isArray(h) ? h[0] : h, cfg.read.relayToken)) return send(res, { status: 403, body: '', contentType: 'text/plain' });
-        return send(res, await handleOhttpRead(cfg.gateway, cfg.read, body ?? new Uint8Array()));
+        // speed2-2026-10-15 item 4: the OHTTP route's job status is one more sealed read (no proof of work)
+        return send(res, await handleOhttpRead(cfg.gateway, { ...cfg.read, status: (id) => cfg.relayer.status(id) }, body ?? new Uint8Array()));
       }
       if (cfg.pow && method === 'POST') {
         const h = req.headers[POW_HEADER];
