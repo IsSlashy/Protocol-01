@@ -2,7 +2,7 @@
 
 **White paper, v2 edition, 2026-10-07.** Volta Team, <https://styx.cash>.
 
-**Status in one line.** Styx v2 runs on Solana **devnet only**, at styx.cash since 2026-10-07, 10:11 Paris time. It has not been externally audited and it is not on mainnet. v1 stays deployed on devnet as a fallback and will not go to mainnet; its white paper of 2026-09-23 stays online. This paper describes v2 as it runs on devnet on the date above, what it hides and from whom as we measured it, and what it does not do. [W1, W2, W3]
+**Status in one line.** Styx v2 runs on Solana **devnet only**, at styx.cash since 2026-10-07, 10:11 Paris time. It has not been externally audited and it is not on mainnet. v1 stays deployed on devnet as a fallback and will not go to mainnet; its white paper of 2026-09-23 stays online. This paper describes v2 as it runs on devnet on the date above, what it hides and from whom as we measured it, and what it does not do. [W1, W2, W3] Sections 1, 2.4, 3.4, 5.6 and 9 were updated on 2026-10-15 for the optional Tor route.
 
 Section 1 is written to be read on its own. Section 8 compares v1 and v2 in one table.
 
@@ -16,7 +16,7 @@ Section 1 is written to be read on its own. Section 8 compares v1 and v2 in one 
 
 **What it hides, and from whom, as measured.** Three internal forensics passes attacked v2 on devnet, each with a harness that knows the truth and three independent attackers, from the viewpoints of the receiver, the payer and anyone reading the chain, and, from the second pass on, of our own servers together with the RPC provider. The third pass, on 2026-10-07, found no structural link, no record link and no single party able to join a payer to a payee, on the harness or on any attacker. [W11, W12] The two passes before it did find links; section 5 says what each one was and what changed. The third pass also lists residuals that the project accepts; section 5.5 states them with their numbers.
 
-**What it does not hide.** Deposits are public: your wallet, the size and the time. [W13] Sends leave at once, so when few people deposited since your own deposits, a receiver who knows the amount and the minute can match your payment to your deposit by its time; the app says so before you send. [W14] When few people deposited at least the amount you pay, the receiver can find you by the amount alone; the app says that too. [W15] Whoever pays with a claim link sees when it is claimed. [W16] Styx runs both the site that relays your traffic and the worker that submits your payment: the private route splits what each server sees, it does not hide you from Styx itself. [W17] On devnet, most of the crowd you hide in is our own test wallets. [W18]
+**What it does not hide.** Deposits are public: your wallet, the size and the time. [W13] Sends leave at once, so when few people deposited since your own deposits, a receiver who knows the amount and the minute can match your payment to your deposit by its time; the app says so before you send. [W14] When few people deposited at least the amount you pay, the receiver can find you by the amount alone; the app says that too. [W15] Whoever pays with a claim link sees when it is claimed. [W16] Styx runs both the site that relays your traffic and the worker that submits your payment: the private route splits what each server sees, it does not hide you from Styx itself. [W17] People who already use Tor Browser can take an optional second route through Tor, which keeps their IP address from our servers too (section 3.4). [W63] On devnet, most of the crowd you hide in is our own test wallets. [W18]
 
 **Why it is different.** The proof uses hash functions only (SHA-256 and Poseidon2), no elliptic curves and no secret setup ceremony, and a verifier program written for Solana checks every proof in full on chain, spread over several transactions. [W7, W19] Records for a Styx address are sealed with ML-KEM-768 combined with X25519. [W20] Your Solana wallet, its signatures and your deposits stay Ed25519, which a large quantum computer would break; section 4.4 sets out exactly what rests on which assumption. [W21]
 
@@ -66,7 +66,7 @@ The payer knows the amount and the moment of its own payment. For a claim link, 
 
 ### 2.4 Our servers: the site, the worker and the relayer
 
-On styx.cash, the site relays each payment as a sealed message (Oblivious HTTP): it sees your IP address and not the payment; our worker opens it and sees the payment and not your IP address. The worker holds the relayer key that submits to Solana. [W17, W30] The site also sees the IP address that submits each flow, by design. [W31] Both are run by Styx: the split holds only while the two sets of logs are never joined. [W32] While a flow runs, the worker stores the job body only, and nothing after; no stored byte carries the payer's IP address, its deposit wallet, its funder, the deposit commitment or the request, and the public status endpoint answers state, position, reason and signature only. [W33] Our servers never hold your keys: the proof is computed in your browser. [W34]
+On styx.cash, the site relays each payment as a sealed message (Oblivious HTTP): it sees your IP address and not the payment; our worker opens it and sees the payment and not your IP address. The worker holds the relayer key that submits to Solana. [W17, W30] The site also sees the IP address that submits each flow, by design. [W31] Both are run by Styx: the split holds only while the two sets of logs are never joined. [W32] While a flow runs, the worker stores the job body only, and nothing after; no stored byte carries the payer's IP address, its deposit wallet, its funder, the deposit commitment or the request, and the public status endpoint answers state, position, reason and signature only. [W33] Our servers never hold your keys: the proof is computed in your browser. [W34] In Tor Browser, route 2 (section 3.4) sends everything through our onion gateway instead, so neither the site nor the worker sees your IP address. [W135]
 
 ### 2.5 The RPC provider (Helius today)
 
@@ -112,13 +112,19 @@ Over 30 payments on 2026-10-05, a payment took 60.7 Solana transactions on avera
 
 **Sends leave at once.** No send waits for a crowd (founder decision of 2026-10-07, point 82). Below 20 people since your own deposits, the app says in one line that the receiver could match the payment by its time, and it says when few people deposited at least the amount you pay (point 87). [W14, W15] A wallet may also submit its own proofs through a leased protocol-owned buffer, with a bond of 0.01 SOL per lease, instead of using our relayer. [W60]
 
-### 3.4 The private route: Oblivious HTTP and sealed reads
+### 3.4 The network routes: Oblivious HTTP, sealed reads and Tor
 
 **Submissions.** The site is the Oblivious HTTP relay and the worker is the gateway; the site holds no gateway key, and the app pins the gateway's public key configuration at build time. [W30] Since 2026-10-07 (about 20:29 Paris), every sealed submission is padded to one size per method, after pass 3 found three distinct sizes that told an operator which kind of flow it was carrying; a live check that every submission now has one size is pending. [W61]
 
 **Reads.** No user IP address reaches Helius (founder decision, point 86): every chain read of the app goes through our site, sealed to the worker's read route where the worker offers it, in clear through the site's read proxy otherwise, and the route line in the app says which. [W35, W36] In a live sample on 2026-10-07, after the change, 6 users made 0 requests to Helius or any other third party, and 4,575 sealed reads and no plain reads. [W62]
 
-**No Tor route.** There is no onion service: v2 offers no Tor route today. [W63]
+**Two routes.** Route 1 is the private route above: it is for everyone and needs nothing installed. Route 2 is Tor, optional, for people who already use Tor Browser; nobody is asked to use Tor. [W63]
+
+**Route 2, in Tor Browser.** The page still loads from https://styx.cash, through a Tor exit (the last Tor relay, which reaches the site for you). The app recognises Tor Browser by its user agent (the name the browser announces) together with the UTC time zone, and treats the page as under Tor only once it reaches our onion address (a server address reachable only through Tor) within 15 s. Every API call then goes to the onion address, sealed as on route 1. [W134] Our onion gateway sees only Tor's local address, keeps no access log and passes the sealed requests on to the site: neither the site nor the worker sees your IP address, and Helius sees only our servers, as on route 1. [W135, W35] If the onion address does not answer within 15 s, the app falls back to route 1 through the Tor exit, so the site sees the exit's address, not yours. [W136] The gateway is an onion service only: it is not a Tor relay, an exit or a Tor client. The worker does not use Tor to reach Helius; it would add nothing, since Helius sees no user's IP address on either route. [W137] The app creates your keys from a signature of a Solana wallet extension, so a Tor Browser user needs one installed in Tor Browser; without one the app cannot be used. [W138]
+
+**Route 2, measured.** These figures come from a Firefox that sent Tor Browser 15.0.25's user agent on the real Tor network, not from Tor Browser itself. The onion route was taken in 10 of 10 direct loads and 9 of 10 loads through obfs4 bridges (unlisted entry relays that disguise Tor traffic) on 2026-10-14, and in 6 of 6 loads on 2026-10-15; a page load took a median of 2.7 s direct and 16.7 s through bridges (2026-10-14, 10 loads each). [W139] On 2026-10-15, on the production build 9dc2ad06, 3 payments made 0 requests to the site's API, opened 0 WebSockets (long-lived connections to a server) and sent 0 unsealed chain reads, and every payment landed. The initial sync of a new device took the payer 447.8 to 805.7 s, and click to landing took 181.5 to 532.6 s; the slowest payment read the pool's whole history a second time after one failed read. [W140] [PENDING REFETCH FIX] Before that build, each payment under Tor sent 3 to 12 sealed reads to the site through the Tor exit and tried to open WebSockets to the site, and the payer's device synced twice (2026-10-14). [W141]
+
+**Route 2, limits.** Through Tor, the initial sync of a new device takes minutes (above); a faster sync is planned, with no date. [W140] [PENDING FOUNDER TOR BROWSER TEST]
 
 ### 3.5 The wallet: keys from 24 words, values in records
 
@@ -251,7 +257,7 @@ The rules for a user's own withdrawals have a measured cost. In a simulation of 
 
 ### 5.6 The operator caveat
 
-The site and the worker are both ours. Oblivious HTTP splits what each one sees; the split holds only while their logs are never joined. Pass 2 recorded one such join: the site saw one IP address post both a claim redemption and the claimer's withdrawal, and with the payer's copy of the link that names the claimer's withdrawal wallet; the pass reported it rather than counting it, since it needs two parties. [W32, W31] There is no Tor route today. [W63]
+The site and the worker are both ours. Oblivious HTTP splits what each one sees; the split holds only while their logs are never joined. Pass 2 recorded one such join: the site saw one IP address post both a claim redemption and the claimer's withdrawal, and with the payer's copy of the link that names the claimer's withdrawal wallet; the pass reported it rather than counting it, since it needs two parties. [W32, W31] Under route 2, in Tor Browser, the site sees our onion gateway's address instead of yours, so it cannot group requests by your IP address; Styx still runs the site, the worker and the gateway. [W63, W135]
 
 ### 5.7 What the passes do not show
 
@@ -323,7 +329,9 @@ The speed rows measure different flows on different days and are not a like-for-
 
 - Timing and amount on sends, in quiet periods, as stated in section 5.5. The app warns; v2 does not protect you against these in a quiet pool. [W14, W15]
 - The payer of a claim link sees when it is claimed. [W16]
-- Styx runs the relay and the worker: the private route does not hide you from Styx itself, and there is no Tor route. [W17, W63]
+- Styx runs the relay and the worker: route 1, the private route, does not hide you from Styx itself. Route 2, Tor for Tor Browser users, keeps your IP address from both, and Styx still runs the onion gateway, the site and the worker. [W17, W63, W135]
+- Through Tor, the initial sync of a new device takes minutes, and Tor Browser needs a Solana wallet extension installed in it. [W138, W140]
+- [PENDING FOUNDER TOR BROWSER TEST]
 - A recoverable wallet's records are sealed computationally. [W67]
 - On devnet, most of the crowd is ours. [W18]
 
