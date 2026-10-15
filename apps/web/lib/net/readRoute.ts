@@ -11,7 +11,7 @@
  */
 import { Connection } from "@solana/web3.js";
 // the subpaths, not the package index: this module also runs in the stealth worker (keep its bundle small)
-import { ohttpReader, plainReader, ReadRouteMissing, type JsonRpcReader } from "@protocol-01/pool-core/transport/ohttpRead";
+import { ohttpReader, plainReader, ReadRouteMissing, sealedJobStatus, type JobStatusAnswer, type JsonRpcReader } from "@protocol-01/pool-core/transport/ohttpRead";
 import type { FetchLike } from "@protocol-01/pool-core/transport";
 import type { OhttpRoute } from "@protocol-01/pool-core/transport/ohttp";
 // aliased: a plain function despite its name (it patches one Connection), not a React hook
@@ -42,6 +42,11 @@ export interface ReadRoute {
   onKind(cb: (k: ReadKind) => void): () => void;
   /** a Connection on this route, its confirmations polled */
   connection(): Connection;
+  /**
+   * speed2-2026-10-15 item 4: the relayer job's status as one more sealed read; null when this route is not sealed now.
+   * Never over the plain read proxy: there the site would see the IP with the job (its statement lands on chain).
+   */
+  status(id: string): Promise<JobStatusAnswer | null>;
 }
 
 function fetchLike(f: typeof fetch): FetchLike {
@@ -104,6 +109,17 @@ export function createReadRoute(o: { origin: string; ohttp: OhttpRoute | null; f
     connection() {
       conn ??= pollConfirmations(new Connection(endpoint, { commitment: "confirmed", fetch: routedFetch, wsEndpoint, disableRetryOnRateLimit: false }));
       return conn;
+    },
+    async status(id) {
+      const other = o.held ? await o.held() : null;
+      if (other) return other.status(id);
+      if (kind !== "ohttp" || !sealed) return null;
+      try {
+        return await sealedJobStatus(sealed, id);
+      } catch (e) {
+        if (e instanceof ReadRouteMissing) return null;
+        throw e;
+      }
     },
   };
 }
