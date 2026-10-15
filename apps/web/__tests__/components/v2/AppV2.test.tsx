@@ -117,6 +117,11 @@ describe('/app v2: the private balance and three tabs', () => {
     expect(container.textContent).not.toMatch(/\bv[12]\b/i);
   });
 
+  it('fix/maturity-display: a maturing wait the wallet is not sure of is shown as a range of minutes', () => {
+    renderApp({ wallet: fakeWallet({ ready: SOL, maturing: [{ v: SOL / 2n, secondsLeft: 240, secondsLeftMin: 100 } as { v: bigint; secondsLeft: number }] }), depositSigner: signer });
+    expect(screen.getByTestId('v2-balance').textContent).toContain(a.balanceMaturing.replace('{amount}', '0.5').replace('{wait}', '2-4 min'));
+  });
+
   it('with no core wired, says the balance is not connected in one line', () => {
     renderApp({ wallet: null, depositSigner: null });
     expect(screen.getByTestId('v2-balance').textContent).toContain(a.balanceOff);

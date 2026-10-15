@@ -129,7 +129,15 @@ export interface StyxWalletDeps {
   landingSeconds?: number;
 }
 
-export interface MaturingNote { id: string; v: bigint; secondsLeft: number; crowd: number }
+export interface MaturingNote {
+  id: string;
+  v: bigint;
+  /** the wait to show, seconds (wallet/maturity.ts: never below the measured model's latest case) */
+  secondsLeft: number;
+  /** fix/maturity-display 2026-10-15: the earliest case, when it is a minute or more before secondsLeft (show a range) */
+  secondsLeftMin?: number;
+  crowd: number;
+}
 
 export interface Balance {
   totalLamports: bigint;

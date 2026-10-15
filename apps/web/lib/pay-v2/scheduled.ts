@@ -21,7 +21,8 @@ export type ScheduleState =
   // nextInSeconds (WP10f item 2): the wait drawn before door n, when it is not the first
   | { phase: "depositing"; n: number; count: number; nextInSeconds?: number }
   // reason (point 82): 'deposit', the next checkpoint must hold the deposit (protocol); 'crowd', an own withdrawal held
-  | { phase: "waiting"; waitSeconds: number | null; reason?: "deposit" | "crowd" }
+  // waitMinSeconds (fix/maturity-display 2026-10-15): the earliest case, when the wallet shows the wait as a range
+  | { phase: "waiting"; waitSeconds: number | null; waitMinSeconds?: number; reason?: "deposit" | "crowd" }
   | { phase: "leaving" }
   | { phase: "sent"; slot: bigint; claimLink?: string }
   | { phase: "cancelled"; deposited: boolean }
@@ -60,13 +61,18 @@ function napMs(waitSeconds: number | null, recheckMs: number): number {
   return waitSeconds !== null && waitSeconds > 0 ? Math.min(recheckMs, waitSeconds * 1000) : recheckMs;
 }
 
-/** The longest maturity left on the balance, in seconds, or null when nothing is maturing. */
-function maturityWait(wallet: StyxWalletView): number | null {
+/**
+ * The longest maturity left on the balance, in seconds (null when nothing is maturing), and the earliest every maturing
+ * note could be ready when the wallet is not sure.
+ */
+function maturityRange(wallet: StyxWalletView): { waitSeconds: number | null; waitMinSeconds?: number } {
   try {
-    const left = wallet.balance().v2.maturing.map((n) => n.secondsLeft);
-    return left.length ? Math.max(...left) : null;
+    const m = wallet.balance().v2.maturing;
+    if (!m.length) return { waitSeconds: null };
+    const waitSeconds = Math.max(...m.map((n) => n.secondsLeft));
+    return m.some((n) => n.secondsLeftMin !== undefined) ? { waitSeconds, waitMinSeconds: Math.max(...m.map((n) => n.secondsLeftMin ?? n.secondsLeft)) } : { waitSeconds };
   } catch {
-    return null;
+    return { waitSeconds: null };
   }
 }
 
@@ -134,16 +140,18 @@ export function scheduleSend(o: {
       } catch (e) {
         const code = typeof e === "object" && e !== null && "code" in e ? String((e as { code: unknown }).code) : "";
         if (!WAITING_CODES.has(code)) throw e;
-        const wait = maturityWait(wallet);
-        o.onState({ phase: "waiting", waitSeconds: wait, reason: "deposit" });
+        const range = maturityRange(wallet);
+        const wait = range.waitSeconds;
+        o.onState({ phase: "waiting", ...range, reason: "deposit" });
         await nap(napMs(wait, o.recheckMs ?? RECHECK_MS));
         continue;
       }
       // The core answers a balance that only maturing notes cover with a refused plan ('insufficient'), not a throw:
       // wait for the maturity like the thrown case above.
       if (plan.route.route === "refused" && WAITING_CODES.has(plan.route.reason ?? "")) {
-        const wait = maturityWait(wallet);
-        o.onState({ phase: "waiting", waitSeconds: wait, reason: "deposit" });
+        const range = maturityRange(wallet);
+        const wait = range.waitSeconds;
+        o.onState({ phase: "waiting", ...range, reason: "deposit" });
         await nap(napMs(wait, o.recheckMs ?? RECHECK_MS));
         continue;
       }

@@ -92,6 +92,12 @@ export class PoolReplica {
   acc: Uint8Array = new Uint8Array(32);
   accIndex = 0n;
   nextEpoch = 0n;
+  /**
+   * fix/maturity-display 2026-10-15: the lowest and highest slot of each synced window that holds a slotted event (a
+   * transaction meta or a checkpoint), by epoch. Each lies in its epoch's slots on the mirror's grid, so together they
+   * tell where the grid lies (wallet/maturity.ts gridFirstSlot); for the wait the screens show, nothing else.
+   */
+  readonly windowSlots: { epoch: bigint; lo: bigint; hi: bigint }[] = [];
 
   constructor(private readonly h: NoteHashes) {}
 
@@ -115,9 +121,11 @@ export class PoolReplica {
     if (epoch !== this.nextEpoch) throw new SyncError(`window ${epoch} out of order (expected ${this.nextEpoch})`);
     const out: SyncedEvent[] = [];
     let meta: TxMeta | null = null;
+    const span: { lo: bigint; hi: bigint } = { lo: -1n, hi: -1n };
+    const slotSeen = (x: bigint) => { if (span.lo < 0n || x < span.lo) span.lo = x; if (x > span.hi) span.hi = x; };
     for (const ev of events) {
       const m = decodeTxMeta(ev);
-      if (m) { meta = m; continue; }
+      if (m) { meta = m; slotSeen(m.slot); continue; }
       const log = parsePoolLog(ev);
       if (!log) continue;
       if (log.kind === 'deposit') {
@@ -136,9 +144,11 @@ export class PoolReplica {
         out.push({ kind: 'vjs', log, meta });
       } else if (log.kind === 'checkpoint') {
         this.checkpoints.push(log);
+        slotSeen(log.slot);
         out.push({ kind: 'checkpoint', log });
       }
     }
+    if (span.lo >= 0n) this.windowSlots.push({ epoch, lo: span.lo, hi: span.hi });
     this.nextEpoch = epoch + 1n;
     this.events.push(...out);
     return out;
@@ -151,6 +161,7 @@ export class PoolReplica {
     this.nullifiers.clear();
     this.checkpoints.length = 0;
     this.events.length = 0;
+    this.windowSlots.length = 0;
     this.acc = new Uint8Array(32);
     this.accIndex = 0n;
     this.nextEpoch = 0n;

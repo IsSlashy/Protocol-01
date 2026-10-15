@@ -272,6 +272,8 @@ function PrivateBalance() {
   const ready = balance ? balance.v2.ready + balance.v1.lamports : null;
   const maturing = balance ? balance.v2.maturing.reduce((s, n) => s + n.v, 0n) : 0n;
   const wait = balance && balance.v2.maturing.length ? Math.max(...balance.v2.maturing.map((n) => n.secondsLeft)) : 0;
+  // the earliest every maturing note could be ready, when the wallet shows a range (fix/maturity-display 2026-10-15)
+  const waitMin = balance && balance.v2.maturing.some((n) => n.secondsLeftMin !== undefined) ? Math.max(...balance.v2.maturing.map((n) => n.secondsLeftMin ?? n.secondsLeft)) : undefined;
   const elapsed = formatElapsed(Date.now() - (sync?.startedAt ?? Date.now()));
   // a wallet with a backup medium (made with the setup dialog): what is not in a checked backup yet
   const hasMedium = (() => {
@@ -349,7 +351,7 @@ function PrivateBalance() {
           <p className="mt-1 font-mono text-2xl text-p01-text">{formatSol(ready)} SOL</p>
           {maturing > 0n && (
             <p className="mt-1 text-xs text-p01-text-dim">
-              {t("v2.app.balanceMaturing").replace("{amount}", formatSol(maturing)).replace("{wait}", formatWait(wait))}
+              {t("v2.app.balanceMaturing").replace("{amount}", formatSol(maturing)).replace("{wait}", formatWait(wait, waitMin))}
             </p>
           )}
           {unbacked > 0n && (

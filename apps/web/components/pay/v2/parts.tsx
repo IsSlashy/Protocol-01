@@ -81,8 +81,13 @@ export function formatElapsed(ms: number): string {
   return s < 60 ? `${s} s` : `${Math.floor(s / 60)} min`;
 }
 
-/** Seconds as a short wait: minutes, or hours past two hours. */
-export function formatWait(seconds: number): string {
+/**
+ * Seconds as a short wait: minutes, or hours past two hours. With `minSeconds` (fix/maturity-display 2026-10-15: the
+ * wallet is not sure) a range of minutes, "2-4 min", when the two differ by a minute or more.
+ */
+export function formatWait(seconds: number, minSeconds?: number): string {
   const minutes = Math.max(1, Math.ceil(seconds / 60));
-  return minutes > 120 ? `${Math.ceil(minutes / 60)} h` : `${minutes} min`;
+  if (minutes > 120) return `${Math.ceil(minutes / 60)} h`;
+  const from = minSeconds === undefined ? minutes : Math.max(1, Math.ceil(minSeconds / 60));
+  return from < minutes ? `${from}-${minutes} min` : `${minutes} min`;
 }

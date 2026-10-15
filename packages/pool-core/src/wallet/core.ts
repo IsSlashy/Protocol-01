@@ -28,6 +28,7 @@ import { claimNoteFromLink, decodeClaimLink, encodeClaimLink, newLinkKey, refund
 import { PROFILE_V48 } from '../constants';
 import { ed25519 } from '@noble/curves/ed25519.js';
 import { observedSlotMs, vjsNf1Of } from '../chain/poolChain';
+import { gridFirstSlot, maturityShown } from './maturity';
 import { EXIT_GRID, EXIT_SPREAD_SECONDS, exactExitRisk, requestTimeCheck, selfLinkOf, shiftedExit, type PriorExits } from '../linkChecks';
 
 /** slots kept between the discreet hand-over and t_lo + E: the proof, the request and the relayer's view */
@@ -552,7 +553,7 @@ export function createStyxWallet(deps: StyxWalletDeps) {
     const crowd = poolData().deposits.length;
     for (const n of ownNotes()) {
       if (n.state === 'ready' && hits.some((x) => x.noteId === n.id)) emit({ kind: 'noteReady', noteId: n.id, v: n.v });
-      if (n.state === 'maturing') emit({ kind: 'maturity', noteId: n.id, secondsLeft: maturityLeft(n), crowd });
+      if (n.state === 'maturing') emit({ kind: 'maturity', noteId: n.id, secondsLeft: maturityLeft(n).seconds, crowd });
     }
     // an attempt can no longer land only once the synced windows pass its t_hi: the clock alone would
     // clear a note that landed in an epoch the mirror has not completed yet
@@ -586,16 +587,20 @@ export function createStyxWallet(deps: StyxWalletDeps) {
   }
 
   /**
-   * The wait the screens show for a maturing note. speed2-2026-10-15 (founder pick): the display only, at the chain's
-   * real values: the next checkpoint E slots at the slot time the synced checkpoints show (devnet: about 238 ms, not
-   * 400), and the chain's maturity P(8), not the 300 s floor. The rule (maturitySeconds in the guard) is unchanged.
+   * The wait the screens show for a maturing note, display only (the rule, maturitySeconds in the guard, is unchanged).
+   * fix/maturity-display 2026-10-15: the measured model (wallet/maturity.ts): the next checkpoint row, the end of the
+   * mirror window that holds it, then the page's fetch, at the chain's slot time and P(8). The 2026-10-15 release
+   * showed the next row only, about 1 min for about 3 min on devnet. A range when the mirror's grid is not known.
    */
-  function maturityLeft(n: OwnNote): number {
+  let gridMemo: { n: number; E: number; v: ReturnType<typeof gridFirstSlot> } = { n: -1, E: 0, v: null };
+  function maturityLeft(n: OwnNote): { seconds: number; minSeconds?: number } {
     const p = need(params, 'params');
     const cp = replica.latestCheckpoint();
-    const epochS = Math.ceil((p.epochSlots * (observedSlotMs(replica.checkpoints) ?? p.slotMs)) / 1000);
-    const next = cp ? Number(cp.unixTs) + epochS : (n.landedAt ?? now()) + epochS;
-    return Math.max(0, Math.min(Math.max(p.chainMaturitySeconds ?? p.maturitySeconds, epochS), next - now()));
+    if (gridMemo.n !== replica.windowSlots.length || gridMemo.E !== p.epochSlots) gridMemo = { n: replica.windowSlots.length, E: p.epochSlots, v: gridFirstSlot(replica.windowSlots, p.epochSlots) };
+    return maturityShown({
+      now: now(), landedAt: n.landedAt ?? 0, checkpoint: cp ? { slot: cp.slot, unixTs: Number(cp.unixTs) } : null, syncedEpochs: replica.nextEpoch,
+      epochSlots: p.epochSlots, slotMs: observedSlotMs(replica.checkpoints) ?? p.slotMs, grid: gridMemo.v, chainMaturitySeconds: p.chainMaturitySeconds ?? 0,
+    });
   }
 
   return {
@@ -641,7 +646,10 @@ export function createStyxWallet(deps: StyxWalletDeps) {
       const notes = ownNotes().filter((n) => n.state !== 'spent');
       const ready = notes.filter((n) => n.state === 'ready').reduce((s, n) => s + n.v, 0n);
       const crowd = poolData().deposits.length;
-      const maturing = notes.filter((n) => n.state === 'maturing').map((n) => ({ id: n.id, v: n.v, secondsLeft: maturityLeft(n), crowd }));
+      const maturing = notes.filter((n) => n.state === 'maturing').map((n) => {
+        const m = maturityLeft(n);
+        return { id: n.id, v: n.v, secondsLeft: m.seconds, ...(m.minSeconds !== undefined ? { secondsLeftMin: m.minSeconds } : {}), crowd };
+      });
       const v1 = heldV1();
       const v1L = v1.reduce((s, n) => s + n.lamports, 0n);
       const v2L = ready + maturing.reduce((s, n) => s + n.v, 0n);
