@@ -7,8 +7,10 @@ import { PublicKey } from '@solana/web3.js';
 import { concat, fromHex, toHex, u64le } from '../felt';
 import type { NoteHashes } from '../hashes';
 import { sliceRequest, type OwnNote } from '../notes';
-import { matchRequestRecord, openAmountOf, selfValueOf } from '../records';
-import { changeSecrets, selfTag } from '../keys';
+import { claimOf, matchRequestRecord, openAmountOf, selfValueOf } from '../records';
+import { changeSecrets, claimSecrets, selfTag } from '../keys';
+import { pkLimbs } from '../vjs';
+import { ed25519 } from '@noble/curves/ed25519.js';
 import { TAG_BYTES } from '../records';
 import { openStaticRecord } from '../staticAddr';
 import type { SyncedEvent } from '../sync';
@@ -202,6 +204,10 @@ export async function scanEvents(h: NoteHashes, nk: Uint8Array, vault: Vault, ev
             let eq = true;
             for (let k = 0; k < TAG_BYTES; k++) if (tag[k] !== ev.meta.records[j][k]) eq = false;
             if (!eq) continue;
+            // restore-record: an own output that spends a link payment of this wallet is its take-back
+            for (const c of vault.all()) {
+              if (c.type === 'claim-refund' && c.data.nf && c.data.refunded !== '1' && (c.data.nf === toHex(l.nf1) || c.data.nf === toHex(l.nf2))) await vault.update(c.id, { data: { refunded: '1' } });
+            }
             const sec = changeSecrets(recover.self, l.nf1, j, i);
             const v = selfValueOf(ev.meta.records[j], recover.self, l.nf1, j, i);
             const o = h.owner(nk, 0n, sec.beta);
@@ -219,6 +225,29 @@ export async function scanEvents(h: NoteHashes, nk: Uint8Array, vault: Vault, ev
               hits.push({ noteId: id, v, kind: 'change', slot: ev.meta.slot });
             }
             found = true;
+          }
+        }
+        // restore-record 2026-10-15, recoverable mode: a link payment of this wallet (output 0) by its claim tag; its take-back
+        // entry is rebuilt from the seed, value and expiry under the claim pad, and checked against the landed leaf
+        if (!found && j === 0 && recover?.self) {
+          for (let i = 0; i < SELF_ATTEMPTS && !found; i++) {
+            const c = claimOf(ev.meta.records[0], recover.self, l.nf1, i);
+            if (!c) continue;
+            const s = claimSecrets(recover.self, c.seed);
+            const pkB = ed25519.getPublicKey(s.linkKey);
+            const oRef = h.owner(nk, 0n, s.betaRef);
+            const cm = h.leaf(c.v, 0n, 2n, l.nf1, h.noteX(h.claimOwner(pkLimbs(pkB), oRef, c.tExp), s.psi, s.r), s.r);
+            if (toHex(cm) !== toHex(cms[0])) continue; // a claim tag without the matching note: ignored
+            found = true;
+            const id = `refund:${toHex(cm)}`;
+            if (vault.get(id)) break;
+            const nf = h.nullifierOfLeaf(cm, l.nf1, s.psi, BigInt(idxs[0]), BigInt(l.outTree), era);
+            const data = {
+              cm: toHex(cm), rho: toHex(l.nf1), v: c.v.toString(), psi: toHex(s.psi), r: toHex(s.r), betaRef: toHex(s.betaRef), oRef: toHex(oRef), pkB: toHex(pkB),
+              linkKey: toHex(s.linkKey), tExp: c.tExp.toString(), g: String(l.outTree), era: era.toString(), nf: toHex(nf),
+            };
+            // like the entry the handoff writes (vjs.ts writeHandoff), with the claim note's nullifier to see a take-back
+            await vault.writePending([{ id, type: 'claim-refund', value: c.v.toString(), clear: { kind: 'never' }, data }]);
           }
         }
         if (found || !statics) continue;

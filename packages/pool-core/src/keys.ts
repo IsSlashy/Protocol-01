@@ -101,6 +101,28 @@ export function selfPad(self: Uint8Array, nf1: Uint8Array, j: number, i: number)
   return hkdf(sha256, self, new Uint8Array(0), concat(utf8('P01/v2/self-pad'), nf1, Uint8Array.of(j), Uint8Array.of(i)), 8);
 }
 
+/**
+ * Recoverable mode, a link payment (restore-record 2026-10-15): its secrets from a 16-byte seed drawn from the CSPRNG,
+ * HKDF-SHA256(self, "P01/v2/claim" || seed): beta_ref (12 felts), psi and r (8 each), and the one-time link key
+ * (32 bytes). The seed travels in the claim record under the claim pad, so the words alone find the link payment
+ * again and rebuild what its take-back needs.
+ */
+export function claimSecrets(self: Uint8Array, seed: Uint8Array): { betaRef: Uint8Array; psi: Uint8Array; r: Uint8Array; linkKey: Uint8Array } {
+  const prk = hkdf(sha256, self, new Uint8Array(0), concat(utf8('P01/v2/claim'), seed), 64);
+  const f = feltsFrom(prk.slice(0, 32), 28);
+  return { betaRef: feltsToBytes(f.slice(0, 12)), psi: feltsToBytes(f.slice(12, 20)), r: feltsToBytes(f.slice(20, 28)), linkKey: prk.slice(32, 64) };
+}
+/** The claim record's tag at attempt i: SHA-256("P01/v2/claim-tag" || self || nf_1 || u8(i))[0..16]. */
+export function claimTag(self: Uint8Array, nf1: Uint8Array, i: number): Uint8Array {
+  if (i < 0 || i > 255) throw new Error('attempt index is a u8');
+  return sha256(concat(utf8('P01/v2/claim-tag'), self, nf1, Uint8Array.of(i))).slice(0, 16);
+}
+/** The pad of the claim record's body (seed 16, v 8, t_exp 8): HKDF-SHA256(self, "P01/v2/claim-pad" || nf_1 || u8(i)). */
+export function claimPad(self: Uint8Array, nf1: Uint8Array, i: number): Uint8Array {
+  if (i < 0 || i > 255) throw new Error('attempt index is a u8');
+  return hkdf(sha256, self, new Uint8Array(0), concat(utf8('P01/v2/claim-pad'), nf1, Uint8Array.of(i)), 32);
+}
+
 /** Recoverable self tag: SHA-256("P01/v2/self-tag" || self || nf_1 || u8(j) || u8(i))[0..16]. */
 export function selfTag(self: Uint8Array, nf1: Uint8Array, j: number, i: number): Uint8Array {
   return sha256(concat(utf8('P01/v2/self-tag'), self, nf1, Uint8Array.of(j), Uint8Array.of(i))).slice(0, 16);

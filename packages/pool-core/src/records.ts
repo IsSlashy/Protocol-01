@@ -9,7 +9,7 @@ import { ml_kem768_x25519 } from '@noble/post-quantum/hybrid.js';
 import { concat, u64le } from './felt';
 import { randomBytes, type Csprng } from './rng';
 import { requestTag, sliceRequest } from './notes';
-import { selfPad, selfTag } from './keys';
+import { claimPad, claimTag, selfPad, selfTag } from './keys';
 import { RECORD_BYTES } from './constants';
 
 export const TAG_BYTES = 16;
@@ -31,7 +31,9 @@ export type RecordSpec =
   // decision 79: `v`, the change value, travels in the body under the self pad
   | { kind: 'self-recoverable'; self: Uint8Array; nf1: Uint8Array; j: number; i: number; v?: bigint }
   // `openAmount`: the amount under the request's pad; the payer writes it for every request, fixed amounts too (79)
-  | { kind: 'request'; S: Uint8Array; nf1: Uint8Array; j: number; i: number; openAmount?: bigint };
+  | { kind: 'request'; S: Uint8Array; nf1: Uint8Array; j: number; i: number; openAmount?: bigint }
+  // restore-record 2026-10-15: a link payment in recoverable mode, its seed, value and expiry under the claim pad
+  | { kind: 'claim-recoverable'; self: Uint8Array; nf1: Uint8Array; i: number; seed: Uint8Array; v: bigint; tExp: bigint };
 
 export function buildRecord(spec: RecordSpec, rng: Csprng): Uint8Array {
   let tag: Uint8Array;
@@ -48,6 +50,14 @@ export function buildRecord(spec: RecordSpec, rng: Csprng): Uint8Array {
         const pad = selfPad(spec.self, spec.nf1, spec.j, spec.i);
         for (let k = 0; k < 8; k++) body[k] = m[k] ^ pad[k];
       }
+      break;
+    }
+    case 'claim-recoverable': {
+      if (spec.seed.length !== 16) throw new Error('claim seed size');
+      tag = claimTag(spec.self, spec.nf1, spec.i);
+      const m = concat(spec.seed, u64le(spec.v), u64le(spec.tExp));
+      const pad = claimPad(spec.self, spec.nf1, spec.i);
+      for (let k = 0; k < 32; k++) body[k] = m[k] ^ pad[k];
       break;
     }
     case 'request': {
@@ -85,6 +95,17 @@ export function selfValueOf(rec: Uint8Array, self: Uint8Array, nf1: Uint8Array, 
   const pad = selfPad(self, nf1, j, i);
   for (let k = 0; k < 8; k++) b[k] ^= pad[k];
   return new DataView(b.buffer).getBigUint64(0, true);
+}
+
+/** A claim record of this wallet at attempt i (restore-record): its seed, value and expiry, or null when the tag differs. */
+export function claimOf(rec: Uint8Array, self: Uint8Array, nf1: Uint8Array, i: number): { seed: Uint8Array; v: bigint; tExp: bigint } | null {
+  const t = claimTag(self, nf1, i);
+  for (let k = 0; k < TAG_BYTES; k++) if (t[k] !== rec[k]) return null;
+  const b = rec.slice(TAG_BYTES + KEM_BYTES, TAG_BYTES + KEM_BYTES + 32);
+  const pad = claimPad(self, nf1, i);
+  for (let k = 0; k < 32; k++) b[k] ^= pad[k];
+  const dv = new DataView(b.buffer);
+  return { seed: b.slice(0, 16), v: dv.getBigUint64(16, true), tExp: dv.getBigUint64(24, true) };
 }
 
 /** Open amount carried by a matched request record at attempt i. */
