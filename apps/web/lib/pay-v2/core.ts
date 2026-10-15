@@ -96,7 +96,8 @@ export interface BackupState {
 export interface BalanceView {
   totalLamports: bigint;
   v1: { notes: { id: string; lamports: bigint }[]; lamports: bigint };
-  v2: { ready: bigint; maturing: { id: string; v: bigint; secondsLeft: number; crowd: number }[]; lamports: bigint };
+  // secondsLeftMin (fix/maturity-display 2026-10-15): the earliest case when the wait is shown as a range
+  v2: { ready: bigint; maturing: { id: string; v: bigint; secondsLeft: number; secondsLeftMin?: number; crowd: number }[]; lamports: bigint };
   backup: BackupState;
 }
 

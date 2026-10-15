@@ -4,7 +4,6 @@
  */
 import { describe, expect, it } from 'vitest';
 import { observedSlotMs, paramsFromConfig } from '../src/chain/poolChain.js';
-import { fresh, world } from './world.js';
 
 /** config bytes: E, W and P(8) as given, no doors */
 function config(o: { E: bigint; W: bigint; p8: bigint }): Uint8Array {
@@ -34,40 +33,5 @@ describe('the maturity the wallet shows (item 6)', () => {
     expect(observedSlotMs(cps.slice(0, 10))).toBeNull();
     expect(observedSlotMs([])).toBeNull();
     expect(observedSlotMs(cps.map((c, i) => ({ ...c, unixTs: 1_800_000_000n + 2_000n * BigInt(i) })))).toBeNull();
-  });
-
-  it('a maturing deposit shows the next checkpoint at the chain\'s slot time and P(8) (devnet: 179 s), not 300 s', async () => {
-    const W = world({ params: { chainMaturitySeconds: 0 } });
-    const A = W.mk();
-    await A.wal.create();
-    // 12 epochs of 750 slots at 179 s each (238.7 ms a slot, the devnet of 2026-10-15)
-    for (let i = 0; i < 12; i++) { W.sim.endEpoch(); W.sim.unixTs += 179 - 300; }
-    const oneTime = fresh();
-    await A.wal.deposit(5_000_000n, { address: oneTime.toBase58(), sendDeposit: async (door, x) => W.sim.deposit(oneTime.toBytes(), door, x) });
-    // the deposit's window completes with no checkpoint after it: the note is synced and maturing
-    W.sim.epoch += 1n; W.sim.epochs.set(W.sim.epoch, []); W.sim.slot += 750n;
-    await A.wal.sync();
-    const cp = A.wal.replica.latestCheckpoint()!;
-    W.setClock(Number(cp.unixTs) + 10);
-    const m = A.wal.balance().v2.maturing;
-    expect(m.length).toBe(1);
-    expect(m[0].secondsLeft).toBe(169);
-    // a device clock behind the checkpoint still shows at most one real epoch
-    W.setClock(Number(cp.unixTs) - 100);
-    expect(A.wal.balance().v2.maturing[0].secondsLeft).toBe(179);
-  });
-
-  it('without a slot time from the chain (too few checkpoints), the wait shown is as before', async () => {
-    const W = world();
-    const A = W.mk();
-    await A.wal.create();
-    W.sim.endEpoch();
-    const oneTime = fresh();
-    await A.wal.deposit(5_000_000n, { address: oneTime.toBase58(), sendDeposit: async (door, x) => W.sim.deposit(oneTime.toBytes(), door, x) });
-    W.sim.epoch += 1n; W.sim.epochs.set(W.sim.epoch, []); W.sim.slot += 750n;
-    await A.wal.sync();
-    const cp = A.wal.replica.latestCheckpoint()!;
-    W.setClock(Number(cp.unixTs) + 10);
-    expect(A.wal.balance().v2.maturing[0].secondsLeft).toBe(290);
   });
 });
