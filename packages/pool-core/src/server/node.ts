@@ -37,9 +37,23 @@ export interface NodeServerConfig {
    * set, keeps every other caller out; the read path's own guards (allow-list, sizes, global caps) apply after it.
    */
   read?: ReadPath & { relayToken?: string | null };
+  /** how long an idle keep-alive connection stays open (KEEP_ALIVE_MS by default) */
+  keepAliveTimeoutMs?: number;
 }
 
 export const GLOBAL_DIRECT_KEY = 'direct-global';
+
+/**
+ * keepalive-2026-10-15 (founder go): how long the worker keeps an idle connection of its host's edge open. The worker
+ * closed them after 2 s (WP9, no stated reason); an edge that keeps its pooled connections longer can then write a
+ * request onto a connection the worker is closing, and answers 502 (speedstudy-after 6b: 11 x 502 and 7 x 503 of 13,731
+ * sealed reads since the 1 s polls). Railway documents a 60 s idle timeout for HTTP/1.1 (client side; its pool toward
+ * the worker is not documented); community reports of this 502 pattern raise keepAliveTimeout above it, so the edge
+ * closes first (local reproduction: reports/keepalive.md). headersTimeout and requestTimeout still bound every request
+ * once its first byte arrives (Node 22 does not count the idle time between requests against them, and refuses a
+ * headersTimeout above requestTimeout), so a slow client is still cut after 5 s and 10 s.
+ */
+export const KEEP_ALIVE_MS = 65_000;
 
 function readBody(req: IncomingMessage, max: number, deadlineMs: number): Promise<Uint8Array | null> {
   return new Promise((resolve) => {
@@ -114,7 +128,7 @@ export function createRelayerHttpServer(cfg: NodeServerConfig): Server {
   });
   server.requestTimeout = cfg.requestTimeoutMs;
   server.headersTimeout = cfg.headersTimeoutMs;
-  server.keepAliveTimeout = 2_000;
+  server.keepAliveTimeout = cfg.keepAliveTimeoutMs ?? KEEP_ALIVE_MS;
   server.maxConnections = cfg.maxConnections;
   server.maxHeadersCount = 32;
   return server;
