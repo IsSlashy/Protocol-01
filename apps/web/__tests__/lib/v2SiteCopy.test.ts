@@ -44,8 +44,10 @@ describe('v2site: the status, the figures and the wording rules', () => {
 
   it('the speed figures are the measured ones, with their dates, and no "about 7 s"', () => {
     const n = en.v2site.docs.speedNote;
-    for (const m of ['30 payments', '33.0 s', '2026-10-06', '32.5 s', '23.3 s', '24.4 s', '134 s', '2026-10-07']) expect(n).toContain(m);
-    expect(en.v2site.docs.speedValue).toBe('20.0 s');
+    for (const m of ['10 private sends', '10.16 s', '2026-10-15', 'W146', '30 payments', '20.0 s', '33.0 s', '2026-10-06', '32.5 s', '23.3 s', '24.4 s', '134 s', '2026-10-07']) expect(n).toContain(m);
+    expect(en.v2site.docs.speedValue).toBe('9.01 s');
+    expect(fr.v2site.docs.speedValue).toBe('9,01 s');
+    expect(fr.v2site.docs.speedNote).toContain('2026-10-15');
     for (const s of all) expect(s).not.toMatch(/about 7 s|environ 7 s/);
   });
 
