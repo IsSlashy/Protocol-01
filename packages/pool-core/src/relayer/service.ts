@@ -253,6 +253,8 @@ export function createService(c: ServiceConfig): Service {
       return rowOfTable(replica.checkpoints, new Uint8Array(t.data), tLo);
     },
     pa: () => readPoolAccounts(conn, c.era),
+    // speed2-2026-10-15 item 2: the era is this worker's, so a flow's reservations are read while the pool accounts are
+    era: c.era,
     spareBuffer: c.operatorBuffers?.length ? false : c.spareBuffer, onStage: c.onStage, stageCommitment: c.stageCommitment,
     operatorPool: operatorPool ?? undefined,
     account: async (k) => { const a = await conn.getAccountInfo(k, 'confirmed'); return a && a.lamports > 0 ? new Uint8Array(a.data) : null; },

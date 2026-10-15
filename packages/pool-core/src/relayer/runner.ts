@@ -104,6 +104,11 @@ export interface ChainRunnerConfig {
   precheck?: (st: Statement) => Promise<string | null>;
   /** test hook: the stage write size (default chain/flow.ts STAGE_WRITE_BYTES) */
   stageWriteBytes?: number;
+  /**
+   * speed2-2026-10-15 item 2: the era of every flow (the worker's own, pa().era), so an operator-buffer flow reads its
+   * reservations while the pool accounts are read; pa().era must equal it before tx A. Absent: they wait for pa().
+   */
+  era?: bigint;
 }
 
 interface Reservations { ix: TransactionInstruction | null; keys: PublicKey[]; landed: () => Promise<boolean> }
@@ -271,8 +276,12 @@ export function createChainRunner(cfg: ChainRunnerConfig): FlowTransport & Buffe
       return ds.every((d) => { const x = d ? decodeReservation(d) : null; return !!x && x.payer.equals(me); });
     };
     if (!cfg.account) return { ix: vpReserve(me, era, st.nf1, st.nf2), keys, landed };
-    const now = cfg.slot ? await cfg.slot() : 0n;
-    const cur = (await Promise.all(keys.map((k) => cfg.account!(k)))).map((d) => (d ? decodeReservation(d) : null));
+    // speed2-2026-10-15 item 2: the slot is read with the two reservations, not before them (the same decisions after)
+    const nowP = cfg.slot ? cfg.slot() : Promise.resolve(0n);
+    nowP.catch(() => {});
+    const raw = await Promise.all(keys.map((k) => cfg.account!(k)));
+    const now = await nowP;
+    const cur = raw.map((d) => (d ? decodeReservation(d) : null));
     if (cur.every((x) => x && x.payer.equals(me) && x.expiry >= tHi)) return { ix: null, keys, landed };
     const prev: [PublicKey?, PublicKey?] = [undefined, undefined];
     cur.forEach((x, i) => {
@@ -339,8 +348,9 @@ export function createChainRunner(cfg: ChainRunnerConfig): FlowTransport & Buffe
       // the job started was stale after a wait in the buffer queue (the litesvm and live floods: 9123 on queued flows)
       let modelP: Promise<NfModel> | null = null;
       const readModel = () => { const m = cfg.nfModel(Number(st.g)); m.catch(() => {}); return m; };
-      const pa = await paP;
+      let pa!: PoolAccounts;
       if (opts.openNextTree) {
+        pa = await paP;
         // SD 8 check 5: the current tree has no room for this flow's leaves and the next one is not open
         if (cfg.nftRentLamports === undefined) throw new Error('opening the next tree needs nftRentLamports');
         const nft = Keypair.generate();
@@ -349,8 +359,10 @@ export function createChainRunner(cfg: ChainRunnerConfig): FlowTransport & Buffe
       }
       const submitter = cfg.signer.publicKey;
       const rpc0 = cfg.rpcs[0];
-      // WP10c: the two nullifier reservations ride in the flow's first transaction (vp_vjs refuses a flow without them)
+      // WP10c: the two nullifier reservations ride in the flow's first transaction (vp_vjs refuses a flow without them).
+      // speed2-2026-10-15 item 2: an operator-buffer flow does not wait for the pool accounts before its other reads
       if (cfg.operatorPool) return operatorFlow();
+      pa = await paP;
       modelP = readModel();
       const res = await reservationStep(st, pa.era, st.tHi);
       let buffer: Keypair;
@@ -392,14 +404,18 @@ export function createChainRunner(cfg: ChainRunnerConfig): FlowTransport & Buffe
         modelP = readModel();
         const buf = loan.buffer;
         // perf-2026-10-10: the reservation and lease reads overlap the precheck (they followed it); nothing is sent before
-        // the precheck passes, and the decisions are taken in the same order as before
-        const resP = reservationStep(st, pa.era, st.tHi);
+        // the precheck passes, and the decisions are taken in the same order as before. speed2-2026-10-15 item 2: with
+        // the era known they overlap the pool accounts read too, and every read must succeed before tx A (fail closed)
+        const known = cfg.era;
+        const resP = known !== undefined ? reservationStep(st, known, st.tHi) : paP.then((a) => reservationStep(st, a.era, st.tHi));
         const recP = leaseOf(buf);
         for (const p of [resP, recP] as Promise<unknown>[]) p.catch(() => {});
         let r: Reservations;
         try {
           await gate();
           r = await resP;
+          pa = await paP;
+          if (known !== undefined && pa.era !== known) throw new Error('precheck: era');
         } catch (e) { loan.release(); throw e; }
         const record = pdas.lease(buf);
         let nonce: bigint | null = null;
