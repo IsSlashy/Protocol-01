@@ -74,6 +74,13 @@ export class SyncError extends Error {
   constructor(msg: string) { super(msg); this.name = 'SyncError'; }
 }
 
+const refused = new WeakMap<object, bigint>();
+/** The epoch of the window whose bytes the replica refused while applying it (the error is the replica's own), else
+ * null: a read, the chain check or anything else failed (keep-windows 2026-10-15, easy.ts syncOnce). */
+export function refusedWindow(e: unknown): bigint | null {
+  return typeof e === 'object' && e !== null ? refused.get(e) ?? null : null;
+}
+
 /** The wallet's copy of the pool: trees, nullifiers, checkpoints, the accumulator. */
 export class PoolReplica {
   readonly trees = new Map<number, LocalTree>();
@@ -184,7 +191,16 @@ export class PoolReplica {
     // until caught up with the epoch completed when the pull ends: a long pull must not leave the newest checkpoint
     // behind (WP10 devnet finding: a payment named a checkpoint already older than its window allows)
     for (let last = await mirror.lastCompletedEpoch(); this.nextEpoch <= last; last = await mirror.lastCompletedEpoch()) {
-      while (this.nextEpoch <= last) out.push(...this.apply(await mirror.window(this.nextEpoch)));
+      while (this.nextEpoch <= last) {
+        const epoch = this.nextEpoch;
+        const w = await mirror.window(epoch);
+        try {
+          out.push(...this.apply(w));
+        } catch (e) {
+          if (typeof e === 'object' && e !== null) refused.set(e, epoch);
+          throw e;
+        }
+      }
     }
     if (accumulator) this.verify(await accumulator());
     return out;
