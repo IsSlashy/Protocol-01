@@ -187,6 +187,10 @@ describe('/app v2: Advanced in two buttons (founder 2026-10-04)', () => {
     expect(find).toHaveBeenCalledTimes(1);
     expect(v.oldV1Find).toBe('Look for my old v1 funds');
     expect(fr.v2.advanced.oldV1Find).toBe('Chercher mes anciens fonds v1');
+    // founder pick 2026-10-15 (verify2 F3): the row says our site can see that this device searched, not what it found
+    expect(row.querySelector('.styx-tool-note')!.textContent).toBe(v.oldV1Note);
+    expect(v.oldV1Note).toContain('our site can see that this device searched, not what it found');
+    expect(fr.v2.advanced.oldV1Note).toContain('notre site voit donc que cet appareil a cherché');
   });
 
   it('Look for my old v1 funds: nothing found, and a search that stops, are said plainly', async () => {
