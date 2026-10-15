@@ -69,6 +69,8 @@ export const SELF_SUBMIT_FUND_LAMPORTS = 1_240_648_680n;
 export const SELF_SUBMIT_F_SHARE_LAMPORTS = 649_062n;
 /** after a restore from the words, the static addresses 1..STATIC_GAP are scanned even without a vault entry (M19 (iii)) */
 const STATIC_GAP = 3;
+/** keep-windows 2026-10-15: how long the check waits before it reads the accumulator again (a read behind the mirror) */
+const REREAD_MS = 2_000;
 
 export function createStyxWallet(deps: StyxWalletDeps) {
   const rng = deps.rng ?? platformCsprng;
@@ -510,7 +512,14 @@ export function createStyxWallet(deps: StyxWalletDeps) {
       const row = deps.chain.checkpointRow ? await deps.chain.checkpointRow(cp.number) : null;
       if (row && (row.tree !== cp.tree || row.count !== cp.count || toHex(row.root) !== toHex(cp.root))) throw new SyncError('checkpoint does not match the chain');
     }
-    const acc = await deps.chain.accumulator();
+    let acc = await deps.chain.accumulator();
+    // the mirror builds a window once its epoch is finalized on the worker's node, and this read may reach a node a
+    // slot behind it: read the chain once more after a pause before calling it a mismatch. Nothing is applied
+    // meanwhile; still behind, it is one, and the kept windows are read again (founder go 2026-10-15)
+    if (acc.index < replica.accIndex) {
+      await new Promise((r) => setTimeout(r, REREAD_MS));
+      acc = await deps.chain.accumulator();
+    }
     if (acc.index < replica.accIndex) throw new SyncError('the mirror shows more VJS than the pool accumulator');
     if (acc.index === replica.accIndex) replica.verify(acc);
   }

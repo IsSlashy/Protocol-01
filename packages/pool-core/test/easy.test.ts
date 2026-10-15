@@ -606,6 +606,66 @@ describe('a failed read keeps the kept windows (keep-windows 2026-10-15)', () =>
   }, 120_000);
 });
 
+
+/** a pool with one VJS landed (a payment to a request of another balance); `before`: the accumulator just before it */
+async function poolWithVjs(S: ReturnType<typeof setting>) {
+  const payee = await openPrivateBalance({ deps: S.deps, storage: new MemoryStore(), localKey: KEY_B });
+  await payee.sync();
+  const req = await payee.wallet.createRequest({});
+  payee.close();
+  const payer = createStyxWallet({ ...S.deps, storage: new MemoryStore(), media: [new MemoryMedium('usb')] });
+  await payer.create();
+  await payer.deposit(SOL, S.depositor());
+  S.sim.endEpoch(); crowd(S.sim); S.sim.endEpoch(); S.sim.endEpoch();
+  S.clock.t = S.sim.unixTs + 400;
+  await payer.sync();
+  const before = { acc: S.sim.acc.slice(), index: S.sim.accIndex };
+  await payer.send(await payer.prepare(payer.planPayment({ to: { kind: 'request', text: req.text }, amountLamports: 370_000_000n })), { waitLandingMs: 30_000 });
+  S.sim.endEpoch(); S.sim.endEpoch();
+  expect(S.sim.accIndex).toBe(before.index + 1n);
+  return before;
+}
+
+describe('a check read behind the mirror is read again once (keep-windows 2026-10-15, founder go)', () => {
+  it('the accumulator read a VJS behind: read again after a pause, the kept windows stay, the sync lands', async () => {
+    const S = setting();
+    const before = await poolWithVjs(S);
+    const windows = new MemoryStore();
+    const storage = new MemoryStore();
+    const pb = await openPrivateBalance({ deps: S.deps, storage, windows, localKey: KEY_A });
+    await pb.sync();
+    pb.close();
+    // the reopen's first accumulator read reaches a node one VJS behind the mirror, the next one is up to date
+    let reads = 0;
+    const lagging = { ...S.deps, chain: { ...S.deps.chain, accumulator: async () => (++reads === 1 ? before : S.deps.chain.accumulator()) } };
+    S.windowsFetched.length = 0;
+    const again = await openPrivateBalance({ deps: lagging, storage, windows, localKey: KEY_A });
+    await again.sync();
+    expect(again.syncState()).toMatchObject({ phase: 'synced', everSynced: true, error: null });
+    expect(reads).toBe(2);
+    expect(S.windowsFetched).toEqual([]);
+    again.close();
+  }, 120_000);
+
+  it('a mirror that shows a VJS the chain does not have, still after the reread: every kept window is read again, then the check fails', async () => {
+    const S = setting();
+    const before = await poolWithVjs(S);
+    const windows = new MemoryStore();
+    const storage = new MemoryStore();
+    const pb = await openPrivateBalance({ deps: S.deps, storage, windows, localKey: KEY_A });
+    await pb.sync();
+    pb.close();
+    // the chain never shows the VJS the kept windows hold
+    const behind = { ...S.deps, chain: { ...S.deps.chain, accumulator: async () => before } };
+    S.windowsFetched.length = 0;
+    const again = await openPrivateBalance({ deps: behind, storage, windows, localKey: KEY_A });
+    await again.sync().catch(() => {});
+    expect(again.syncState()).toMatchObject({ phase: 'failed', error: 'check' });
+    expect(S.windowsFetched).toContain(0n);
+    again.close();
+  }, 120_000);
+});
+
 describe('restore from the 24 words', () => {
   it('wrong words: a clear refusal; a balance that holds notes is not replaced', async () => {
     const S = setting();
