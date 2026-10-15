@@ -67,6 +67,48 @@ describe('the OHTTP read relay (/api/v2/ohttp-read)', () => {
     expect((await post(new Uint8Array(2_103))).status).toBe(503);
   });
 
+  // keepalive-2026-10-15 (founder go): the worker's host answered 502, or the connection failed, on 0.13 % of reads
+  const answers = (...a: (number | Error | DOMException)[]) => vi.stubGlobal('fetch', vi.fn(async (url: string, init: RequestInit) => {
+    h.calls.push({ url, init });
+    const next = a.shift()!;
+    if (typeof next !== 'number') throw next;
+    return new Response(new Uint8Array(next === 200 ? 1_056 : 0).fill(5), { status: next, headers: { 'content-type': next === 200 ? 'message/ohttp-res' : 'text/html' } });
+  }));
+  const reset = () => new TypeError('fetch failed', { cause: { code: 'ECONNRESET' } });
+
+  it('a read whose forward gets a 502 or a reset goes again once, at once, as the same sealed bytes; the answer passes sealed', async () => {
+    const body = new Uint8Array(2_103).fill(9);
+    for (const first of [502, reset()]) {
+      h.calls.length = 0;
+      answers(first, 200);
+      const res = await post(body, `198.51.100.${h.calls.length + (first === 502 ? 1 : 2)}`);
+      expect(res.status).toBe(200);
+      expect(res.headers.get('content-type')).toBe('message/ohttp-res');
+      expect(new Uint8Array(await res.arrayBuffer()).length).toBe(1_056);
+      expect(h.calls.length).toBe(2);
+      expect(new Uint8Array(h.calls[1].init.body as ArrayBuffer)).toEqual(body);
+    }
+  });
+
+  it('a read is sent again once only, and not after a timeout', async () => {
+    answers(502, 502);
+    expect((await post(new Uint8Array(2_103), '198.51.100.20')).status).toBe(502);
+    expect(h.calls.length).toBe(2);
+    h.calls.length = 0;
+    answers(reset(), reset());
+    expect((await post(new Uint8Array(2_103), '198.51.100.21')).status).toBe(503);
+    expect(h.calls.length).toBe(2);
+    h.calls.length = 0;
+    answers(new DOMException('The operation timed out.', 'TimeoutError'), 200);
+    expect((await post(new Uint8Array(2_103), '198.51.100.22')).status).toBe(503);
+    expect(h.calls.length).toBe(1);
+    // any other answer passes as before, once
+    h.calls.length = 0;
+    answers(503, 200);
+    expect((await post(new Uint8Array(2_103), '198.51.100.23')).status).toBe(503);
+    expect(h.calls.length).toBe(1);
+  });
+
   it('refuses an oversized body before forwarding; without a worker or a gateway here there is no read relay (404)', async () => {
     expect((await post(new Uint8Array(70_000))).status).toBe(413);
     expect(h.calls.length).toBe(0);

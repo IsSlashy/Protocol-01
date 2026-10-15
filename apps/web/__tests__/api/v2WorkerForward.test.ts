@@ -101,13 +101,19 @@ describe('every route that forwards to the worker ends after its forward timeout
       const f = path.join(dir, r, 'route.ts');
       if (!fs.existsSync(f)) continue;
       const src = fs.readFileSync(f, 'utf8');
-      if (!/\bforward(To)?\(/.test(src)) continue;
+      if (!/\bforward(To|ToOutcome)?\(/.test(src)) continue;
       n++;
       const max = /export const maxDuration = (\d+);/.exec(src);
       expect(max, `${r}: maxDuration`).not.toBeNull();
       const literal = [...src.matchAll(/(\d{1,3}_\d{3})\)/g)].map((x) => Number(x[1].replace('_', '')));
       const longest = Math.max(FORWARD_TIMEOUT_MS, ...literal);
-      expect(Number(max![1]) * 1000, r).toBeGreaterThan(longest + 10_000);
+      if (/\bforwardToOutcome\(/.test(src)) {
+        // keepalive-2026-10-15: the sealed read relay can send again once, each forward bounded by its own timeout
+        expect(literal.length, r).toBeGreaterThan(0);
+        expect(Number(max![1]) * 1000, r).toBeGreaterThan(2 * Math.max(...literal) + 10_000);
+      } else {
+        expect(Number(max![1]) * 1000, r).toBeGreaterThan(longest + 10_000);
+      }
       expect(Number(max![1]), r).toBeLessThanOrEqual(300);
       if (Number(max![1]) !== 300) expect(Number(max![1]), r).toBe(FORWARD_ROUTE_MAX_S);
     }
