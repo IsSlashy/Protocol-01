@@ -5,7 +5,9 @@
  * prover in a web worker, the vault in IndexedDB with the backup medium the user picks, the mirror and the relayer of
  * this deployment (over OHTTP when it is configured, else plainly with the notice that the relayer sees the IP), the
  * pool read from the chain, the connected wallet as the deposit signer, and the held v1 notes from the privacy worker
- * for migrate_v1. Nothing here runs with the switch off: PayApp mounts it only when isStyxV2().
+ * for migrate_v1, found only when the user asks (founder 2026-10-15: "Look for my old v1 funds", v1Funds; the v1 pool
+ * scan read about 527 sealed reads at every cold open). Nothing here runs with the switch off: PayApp mounts it only
+ * when isStyxV2().
  *
  * Plug and play (founder 2026-10-07 point 78): a device whose earlier store holds no private balance gets one made
  * and opened by pool-core (openPrivateBalance, recoverable mode, no setup step, no backup file), sealed under the
@@ -176,6 +178,7 @@ export default function PayV2Live(props: {
   const openRef = useRef(props.openWithSignature);
   openRef.current = props.openWithSignature;
   const pbRef = useRef<PrivateBalance | null>(null);
+  const v1Ref = useRef<ReturnType<typeof v1Bridge> | null>(null);
   const restoreRef = useRef<((words: string[]) => Promise<void>) | null>(null);
   const confirmRef = useRef(props.confirmWallet);
   confirmRef.current = props.confirmWallet;
@@ -262,17 +265,17 @@ export default function PayV2Live(props: {
       /** the screens around one open core; returns how to stop them */
       function attach(lw: LiveWallet, core: AttachedCore, close: () => void) {
         core.connect(ownerKey);
+        // the bridge whose notes this core reads (deps.v1Notes): "Look for my old v1 funds" fills it
+        v1Ref.current = v1;
         // speed2-2026-10-15 item 3: the relayer's key is read now, at every open (the same for every page), not when a
         // payment leaves; a failed read is read again by the payment
         core.preload?.().catch(() => {});
         const off = core.on((e) => {
           if (e.kind === "migrationSent") void lw.sync().catch(() => {});
         });
+        // founder 2026-10-15: no v1 pool scan at open, for every wallet; it runs on the user's request only (v1Funds)
         lw.view().on((e) => {
-          if (e.kind === "walletReady") {
-            setVersion((n) => n + 1);
-            void v1.refresh().then(() => setVersion((n) => n + 1)).catch(() => {});
-          }
+          if (e.kind === "walletReady") setVersion((n) => n + 1);
         });
         const timer = setInterval(() => void lw.sync().catch(() => {}), SYNC_MS);
         // speed2-2026-10-15 item 1: and when the mirror's grid says a window is due (gridSync.ts)
@@ -346,6 +349,7 @@ export default function PayV2Live(props: {
       offReads?.();
       pbRef.current?.close();
       pbRef.current = null;
+      v1Ref.current = null;
       restoreRef.current = null;
     };
   }, [meta, ownerKey, connection, localKey]);
@@ -392,6 +396,17 @@ export default function PayV2Live(props: {
       wallet: live.view(),
       setup: live.setup,
       privateBalance,
+      // the same scan the page made at every open until 2026-10-15; the notes it finds are the core's v1 notes (the one
+      // balance, migrate_v1), exactly as before
+      v1Funds: {
+        async find() {
+          const v1 = v1Ref.current;
+          if (!v1) throw new Error("the private balance is not open");
+          const notes = await v1.refresh();
+          setVersion((n) => n + 1);
+          return { count: notes.length, lamports: notes.reduce((s, n) => s + n.lamports, 0n) };
+        },
+      },
       depositSigner: signOne ? walletDepositSigner({ connection, owner, era: v2Era(), signOne, signAll: signAll ?? null }) : null,
     };
     // `version` re-creates the view after an unlock so the screens re-plan with the open wallet
