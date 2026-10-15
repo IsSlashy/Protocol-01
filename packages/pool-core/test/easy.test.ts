@@ -17,7 +17,7 @@ import { platformCsprng, randomBytes } from '../src/rng.js';
 import { DEFAULT_POOL_PARAMS, PROFILE_V48 } from '../src/constants.js';
 import { toHex, u64le, utf8 } from '../src/felt.js';
 import { buildRecord, claimOf, KEM_BYTES, TAG_BYTES } from '../src/records.js';
-import { selfTag } from '../src/keys.js';
+import { claimPad, claimTag, selfTag } from '../src/keys.js';
 import { decodeWindow, encodeWindow, WINDOW_BYTES } from '../src/mirror/index.js';
 import { pdas, ZK_SHIELDED } from '../src/chain/ix.js';
 import { parsePoolLog } from '../src/chain/logs.js';
@@ -962,4 +962,49 @@ describe('a link payment after a restore from the 24 words (restore-record 2026-
     expect(claimOf(rec, randomBytes(platformCsprng, 32), nf1, 0)).toBeNull();
     expect(claimOf(rec, self, nf1, 0)).toEqual({ seed, v: 150_000_000n, tExp: 123_456n });
   });
+
+  it('the claim pad and tag never repeat: one of each per wallet, nf_1 and attempt index', () => {
+    const seen = new Set<string>();
+    for (const self of [randomBytes(platformCsprng, 32), randomBytes(platformCsprng, 32)]) {
+      for (const nf1 of [randomBytes(platformCsprng, 32), randomBytes(platformCsprng, 32)]) {
+        for (let i = 0; i < 16; i++) {
+          seen.add(`pad ${toHex(claimPad(self, nf1, i))}`);
+          seen.add(`tag ${toHex(claimTag(self, nf1, i))}`);
+        }
+      }
+    }
+    expect(seen.size).toBe(2 * 2 * 16 * 2);
+  });
+
+  it('a link payment that lands on its second attempt (attempt index 1) comes back from the words too', async () => {
+    const S = setting();
+    const windows = new MemoryStore();
+    const first = await openPrivateBalance({ deps: S.deps, storage: new MemoryStore(), windows, localKey: KEY_A });
+    await first.sync();
+    await first.wallet.deposit(SOL, S.depositor());
+    S.sim.endEpoch(); crowd(S.sim); S.sim.endEpoch(); S.sim.endEpoch();
+    S.clock.t = S.sim.unixTs + 400;
+    await first.sync();
+    // the first flow is sent and fails on the chain side: the wallet proves again, at attempt index 1
+    const land = S.sim.landVjs.bind(S.sim);
+    let drop = 1;
+    S.sim.landVjs = (sub, k) => {
+      if (drop-- > 0) throw new Error('dropped');
+      return land(sub, k);
+    };
+    const plan = first.wallet.planPayment({ to: { kind: 'claim', expiresInSlots: 1 }, amountLamports: 150_000_000n });
+    const sent = await first.wallet.send(await first.wallet.prepare(plan), { waitLandingMs: 3_000 });
+    expect(sent.attempts).toBe(2);
+    S.sim.endEpoch();
+    await first.sync();
+    const made = first.wallet.claimRefunds().filter((c) => c.landed);
+    expect(made).toHaveLength(1);
+    const words = await first.words();
+    first.close();
+    const back = await restored(S, windows, words);
+    expect(back.wallet.claimRefunds()).toEqual([
+      expect.objectContaining({ id: made[0].id, lamports: 150_000_000n, tExp: made[0].tExp, link: sent.claimLink, landed: true, claimed: false, refunded: false }),
+    ]);
+    back.close();
+  }, 600_000);
 });
