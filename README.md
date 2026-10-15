@@ -35,6 +35,11 @@ payment request, as a payment link that whoever holds it can claim with no walle
 - **No browser request reaches Helius** (since 2026-10-07). The app's payments, reads and deposits go through styx.cash
   as sealed messages (Oblivious HTTP) to our worker: the site sees your IP address and not the content, the worker sees
   the content and not your IP address. Styx runs both, so this split holds only while their logs are never joined.
+- **In Tor Browser, an optional second route.** The app recognises Tor Browser and sends every request, sealed as
+  above, to our .onion address (a server address that works only through Tor), so neither styx.cash nor the worker
+  sees your IP address. Nobody is asked to use Tor. Measured on the real Tor network on 2026-10-14 and 2026-10-15 in a
+  Firefox that sent Tor Browser's user agent, not in Tor Browser itself: see the 2026-10-15 entry of
+  [`docs/CHANGELOG-v2.md`](docs/CHANGELOG-v2.md).
 
 ```
 deposit from your wallet (public: size, time, wallet) -> notes in the pool, owned by your private balance
@@ -73,7 +78,10 @@ Subscriptions are parked for deeper work (2026-10-07): v2 is send and receive.
 - **Your own withdrawals** wait at most about 10 minutes for others to withdraw; when few do, they can still be matched by
   their time. A withdrawal to an ordinary Solana address shows that address and the amount.
 - **The sender of a payment link** sees when it is claimed.
-- **On devnet, most of the crowd you hide in is our own test wallets.** There is no Tor address yet.
+- **On devnet, most of the crowd you hide in is our own test wallets.**
+- **Through Tor, a new device syncs slowly:** 447.8 to 805.7 s for the payer in 3 payments on 2026-10-15 (a Firefox
+  with Tor Browser's user agent). Tor Browser needs a Solana wallet extension installed in it to create your keys.
+  [PENDING FOUNDER TOR BROWSER TEST]
 
 The full list is the "Known limits" section of [`docs/CHANGELOG-v2.md`](docs/CHANGELOG-v2.md).
 
