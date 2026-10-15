@@ -15,6 +15,8 @@
  * P01_V2_STOP_LOSS_LAMPORTS (overrides it), P01_V2_FLOOR_LAMPORTS, P01_V2_LOSS_LAMPORTS_PER_DAY, P01_V2_BUDGET_WAIT_MS.
  * WP10c: P01_V2_POW_SECRET (64 hex, shared with the Vercel routes) turns the proof of work on (P01_V2_POW_BASE_BITS 16,
  * P01_V2_POW_MAX_BITS 20, P01_V2_POW_RATE_PER_MINUTE 120). P01_V2_STAGE_LOG=1 logs each flow stage's duration (a latency run).
+ * crank-2026-10-15: the crank aims its rows at the mirror grid, P01_V2_CRANK_AIM_SLOTS (60; 0 = off), _LATE_SLOTS (20),
+ * _SNAP_SLOTS (375), _NEAR_SLOTS (30); see server/crank.ts.
  * Point 86: with the OHTTP gateway on, the worker also answers the app's chain reads sealed to it (OHTTP_READ_PATH),
  * from the first P01_V2_RPC_URLS entry, only through the site's relay when P01_V2_POW_SECRET is set (its derived relay
  * token), under P01_V2_READ_PER_HOUR (default 60,000, one count per request or batch) and P01_V2_READ_MAX_IN_FLIGHT (32).
@@ -93,9 +95,15 @@ export async function main(): Promise<void> {
     const crankKey = Keypair.fromSecretKey(Uint8Array.from(JSON.parse(readFileSync(crankFile, 'utf8')) as number[]));
     const conn = new Connection(urls[0], 'confirmed');
     const big = (k: string, d: bigint) => { const v = process.env[k]?.trim(); return v ? BigInt(v) : d; };
+    // crank-2026-10-15: rows aimed at the end of the windows this worker's mirror serves (same first slot and length);
+    // P01_V2_CRANK_AIM_SLOTS=0 brings back the rule before (a row at the first slot the program allows)
+    const grid = { firstSlot: BigInt(num('P01_V2_FIRST_SLOT') ?? 0), slots: BigInt(num('P01_V2_EPOCH_SLOTS') ?? 750), aimSlots: big('P01_V2_CRANK_AIM_SLOTS', 60n), lateSlots: big('P01_V2_CRANK_LATE_SLOTS', 20n), snapSlots: big('P01_V2_CRANK_SNAP_SLOTS', 375n) };
+    const gridOk = grid.aimSlots > 0n && grid.aimSlots < grid.slots && grid.lateSlots >= 0n && grid.lateSlots <= grid.aimSlots && grid.snapSlots >= 0n && grid.snapSlots < grid.slots;
+    if (!gridOk) console.log('crank: rows at the first slot the program allows (no grid aim)');
     const crank = createCrank({
       conn, crank: crankKey, era: BigInt(process.env.P01_V2_ERA ?? '0'), send: (ixs, signers) => sendLegacy(conn, ixs, signers),
       keepAliveSlots: big('P01_V2_CRANK_KEEPALIVE_SLOTS', 1_050n), log: (l) => console.log(l),
+      grid: gridOk ? grid : undefined, nearSlots: big('P01_V2_CRANK_NEAR_SLOTS', 30n),
       refill: {
         from: signer, minLamports: big('P01_V2_CRANK_MIN_LAMPORTS', 20_000_000n), targetLamports: big('P01_V2_CRANK_TARGET_LAMPORTS', 50_000_000n),
         maxPerDayLamports: big('P01_V2_CRANK_MAX_PER_DAY_LAMPORTS', 50_000_000n), fund: (a) => svc.canSpend(a),

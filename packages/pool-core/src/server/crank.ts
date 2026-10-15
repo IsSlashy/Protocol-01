@@ -11,6 +11,12 @@
  *
  * Refill: when the crank key falls below minLamports, the relayer key sends it up to targetLamports, at most
  * maxPerDayLamports a day, and only when the relayer's float ledger says the amount is margin (fund() answers).
+ *
+ * crank-2026-10-15 (founder pick, lever 10 of the speed study): with a grid, rows land in the last slots of the mirror's
+ * windows. A wallet sees a row only once the window that holds it is complete, so a row at last + E that falls early in a
+ * window gives nothing sooner, and it pushes the next row E later, often into the next window: a deposit waited for the
+ * row (0 to E) and then for that row's window (0 to E). Aimed at the window's end, a row holds every leaf of its window
+ * and the wait is one window (0 to E). The program rule, the row count when busy and every parameter stay as they are.
  */
 import type { Connection, Keypair, TransactionInstruction } from '@solana/web3.js';
 import { PublicKey, SystemProgram } from '@solana/web3.js';
@@ -27,14 +33,62 @@ export interface CheckpointInput {
   rowTree: bigint; rowCount: bigint; curTree: bigint; curLeaves: bigint;
   /** slots a new payment needs before t_hi (the relayer's headroom) plus the wallet's proving slack */
   keepAliveSlots: bigint;
+  /** the mirror grid to aim at; without it, a row lands at the first slot the program allows (the rule of WP10c) */
+  grid?: CrankGrid;
 }
 
-/** the lazy rule, pure */
+/** The windows the mirror serves (the worker's P01_V2_FIRST_SLOT and P01_V2_EPOCH_SLOTS) and where a row aims in them. */
+export interface CrankGrid {
+  firstSlot: bigint;
+  slots: bigint;
+  /** a row aims at the window's end less these slots: room for a flush, the landing and a busy block */
+  aimSlots: bigint;
+  /** past the aim (the program allowed it late), a row still goes until the window's end less these slots; later, it
+   * waits for the aim of the next window (a row that crossed the end would push the next one a window late) */
+  lateSlots: bigint;
+  /** an idle keep-alive moves up to these slots earlier to land on an aim slot (0: never; below `slots`) */
+  snapSlots: bigint;
+}
+
+const floorDiv = (a: bigint, b: bigint): bigint => (a >= 0n ? a / b : -((-a + b - 1n) / b));
+const max = (a: bigint, b: bigint): bigint => (a > b ? a : b);
+
+/** the first slot at or after x where a row lands in the last slots of its window, pure */
+export function gridSlot(g: CrankGrid, x: bigint): bigint {
+  const end = g.firstSlot + (floorDiv(x - g.firstSlot, g.slots) + 1n) * g.slots;
+  if (x <= end - g.aimSlots) return end - g.aimSlots;
+  if (x <= end - g.lateSlots) return x;
+  return end + g.slots - g.aimSlots;
+}
+
+/**
+ * The lazy rule, pure: why the next row is written and the slot it waits for (the caller writes it once slot >= at).
+ * Never before last + E (the program refuses earlier: CheckpointEarly, ix.rs:451) and, idle, never after the keep-alive
+ * slot last + W - keepAlive. With a grid, leaves wait for the aim slot of their window, and an idle keep-alive moves up
+ * to snapSlots earlier when that puts it on an aim slot.
+ */
+export function planCheckpoint(i: CheckpointInput): { why: 'leaves' | 'keep-alive'; at: bigint } {
+  const allowed = i.lastCheckpointSlot + i.E;
+  const leaves = i.curTree !== i.rowTree || i.curLeaves !== i.rowCount;
+  let keep = max(allowed, i.lastCheckpointSlot + i.W - i.keepAliveSlots);
+  const g = i.grid;
+  if (!g) return leaves ? { why: 'leaves', at: allowed } : { why: 'keep-alive', at: keep };
+  // the latest aim (or allowed late) slot of the keep-alive's window or the one before, from now on
+  const kd = floorDiv(keep - g.firstSlot, g.slots);
+  for (const k of [kd, kd - 1n]) {
+    const start = g.firstSlot + k * g.slots;
+    const c = gridSlot(g, max(max(allowed, start), i.slot));
+    if (c < start + g.slots && c <= keep && keep - c <= g.snapSlots) { keep = c; break; }
+  }
+  if (!leaves) return { why: 'keep-alive', at: keep };
+  const at = gridSlot(g, max(allowed, i.slot));
+  return { why: 'leaves', at: at < keep ? at : keep };
+}
+
+/** the lazy rule at one slot */
 export function shouldCheckpoint(i: CheckpointInput): 'leaves' | 'keep-alive' | null {
-  if (i.slot < i.lastCheckpointSlot + i.E) return null; // the program refuses earlier (CheckpointEarly)
-  if (i.curTree !== i.rowTree || i.curLeaves !== i.rowCount) return 'leaves';
-  if (i.slot + i.keepAliveSlots >= i.lastCheckpointSlot + i.W) return 'keep-alive';
-  return null;
+  const p = planCheckpoint(i);
+  return i.slot >= p.at ? p.why : null;
 }
 
 /** the refill rule, pure: nothing at or above minLamports; else up to targetLamports, never past the daily cap */
@@ -52,6 +106,15 @@ export interface CrankConfig {
   /** signs, sends and confirms; resolves with the signature (the worker's sender) */
   send: (ixs: TransactionInstruction[], signers: Keypair[]) => Promise<string>;
   keepAliveSlots?: bigint;
+  /** crank-2026-10-15: aim the rows at the mirror grid (planCheckpoint) */
+  grid?: CrankGrid;
+  /** with a grid, a row due within these slots is waited for inside the tick (getSlot every pollMs, at most maxWaitMs),
+   * then the leaves that came meanwhile are flushed into it: a 4 s tick alone lands rows about 10 slots late, and each
+   * late row pushes the next one (default 30 slots, 250 ms, 20 s) */
+  nearSlots?: bigint;
+  pollMs?: number;
+  maxWaitMs?: number;
+  sleep?: (ms: number) => Promise<void>;
   refill?: {
     from: Keypair;
     minLamports: bigint;
@@ -91,42 +154,62 @@ export function createCrank(c: CrankConfig): { tick(): Promise<CrankTick>; refil
     c.log?.(`crank: refilled ${amount} lamports (${sig})`);
     return amount;
   }
+  async function flushAll(): Promise<number> {
+    let flushed = 0;
+    for (;;) {
+      const cfg = await cfgBytes();
+      const qk = new PublicKey(cfg.subarray(760, 792));
+      const qa = await c.conn.getAccountInfo(qk, 'confirmed');
+      if (!qa) throw new Error('queue missing');
+      const q = queueState(new Uint8Array(qa.data));
+      if (q.head === q.tail) return flushed;
+      await c.send(vpFlush(c.crank.publicKey, c.era, qk, headTree(q, treesOf(cfg).current)), [c.crank]);
+      flushed++;
+    }
+  }
+  /** the newest row and the current tree, as the rule reads them, at the confirmed slot */
+  async function view() {
+    const cfg = await cfgBytes();
+    const P = (i: number) => readU64le(cfg, 48 + 8 * i);
+    const cur = treesOf(cfg).current;
+    const cptKey = new PublicKey(cfg.subarray(792, 824));
+    const [cpt, tree] = await c.conn.getMultipleAccountsInfo([cptKey, pdas.tree(c.era, cur)], 'confirmed');
+    if (!cpt || !tree) throw new Error('checkpoint table or tree missing');
+    const k = new Uint8Array(cpt.data);
+    const count = readU64le(cfg, 688);
+    const rows = readU64le(k, 16);
+    const o = 32 + 64 * Number(count === 0n ? 0n : (count - 1n) % rows);
+    const dv = new DataView(k.buffer, k.byteOffset, k.byteLength);
+    const input: CheckpointInput = {
+      slot: BigInt(await c.conn.getSlot('confirmed')), lastCheckpointSlot: readU64le(cfg, 680), E: P(11), W: P(12),
+      rowTree: count === 0n ? -1n : BigInt(dv.getUint32(o, true)), rowCount: count === 0n ? -1n : BigInt(dv.getUint32(o + 4, true)),
+      curTree: BigInt(cur), curLeaves: readU64le(new Uint8Array(tree.data), 64), keepAliveSlots: c.keepAliveSlots ?? 1_050n, grid: c.grid,
+    };
+    return { cfg, cur, cptKey, input };
+  }
+  const sleep = c.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
   return {
     refilledToday: () => today,
     async tick() {
       const refilled = await refill();
-      let flushed = 0;
-      for (;;) {
-        const cfg = await cfgBytes();
-        const qk = new PublicKey(cfg.subarray(760, 792));
-        const qa = await c.conn.getAccountInfo(qk, 'confirmed');
-        if (!qa) throw new Error('queue missing');
-        const q = queueState(new Uint8Array(qa.data));
-        if (q.head === q.tail) break;
-        await c.send(vpFlush(c.crank.publicKey, c.era, qk, headTree(q, treesOf(cfg).current)), [c.crank]);
-        flushed++;
+      let flushed = await flushAll();
+      let v = await view();
+      let plan = planCheckpoint(v.input);
+      if (c.grid && v.input.slot < plan.at && plan.at - v.input.slot <= (c.nearSlots ?? 30n)) {
+        const until = now() + (c.maxWaitMs ?? 20_000);
+        let slot = v.input.slot;
+        while (slot < plan.at && now() < until) { await sleep(c.pollMs ?? 250); slot = BigInt(await c.conn.getSlot('confirmed')); }
+        if (slot < plan.at) return { flushed, checkpoint: null, refilled };
+        flushed += await flushAll();
+        v = await view();
+        plan = planCheckpoint(v.input);
       }
-      const cfg = await cfgBytes();
-      const P = (i: number) => readU64le(cfg, 48 + 8 * i);
-      const cur = treesOf(cfg).current;
-      const cptKey = new PublicKey(cfg.subarray(792, 824));
-      const [cpt, tree] = await c.conn.getMultipleAccountsInfo([cptKey, pdas.tree(c.era, cur)], 'confirmed');
-      if (!cpt || !tree) throw new Error('checkpoint table or tree missing');
-      const k = new Uint8Array(cpt.data);
-      const count = readU64le(cfg, 688);
-      const rows = readU64le(k, 16);
-      const o = 32 + 64 * Number(count === 0n ? 0n : (count - 1n) % rows);
-      const dv = new DataView(k.buffer, k.byteOffset, k.byteLength);
-      const slot = BigInt(await c.conn.getSlot('confirmed'));
-      const why = shouldCheckpoint({
-        slot, lastCheckpointSlot: readU64le(cfg, 680), E: P(11), W: P(12),
-        rowTree: count === 0n ? -1n : BigInt(dv.getUint32(o, true)), rowCount: count === 0n ? -1n : BigInt(dv.getUint32(o + 4, true)),
-        curTree: BigInt(cur), curLeaves: readU64le(new Uint8Array(tree.data), 64), keepAliveSlots: c.keepAliveSlots ?? 1_050n,
-      });
+      const { cfg, cur, cptKey } = v;
+      const why = v.input.slot >= plan.at ? plan.why : null;
       if (why) {
         try {
           const sig = await c.send(vpCheckpoint(c.crank.publicKey, c.era, cptKey, cur, new PublicKey(cfg.subarray(760, 792))), [c.crank]);
-          c.log?.(`crank: checkpoint (${why}) ${sig}`);
+          c.log?.(`crank: checkpoint (${why}) at slot ${v.input.slot}, aimed ${plan.at} ${sig}`);
         } catch (e) {
           c.log?.(`crank: checkpoint refused: ${(e as Error).message.slice(0, 120)}`);
           return { flushed, checkpoint: null, refilled };
