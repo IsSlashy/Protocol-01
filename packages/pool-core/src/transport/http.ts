@@ -54,12 +54,15 @@ export function httpMirror(base: string, fetchFn: FetchLike, o: { retryMs?: numb
 }
 
 export function httpRelayer(base: string, fetchFn: FetchLike): RelayerClient {
-  let submitter: Uint8Array | null = null;
+  // speed2-2026-10-15 item 3: one read of the key however many ask at once; a failed read is asked again
+  let submitter: Promise<Uint8Array> | null = null;
   return {
     async submitter() {
-      if (!submitter) submitter = await bytes(await fetchFn(`${base}${RELAY_PATH}`), 'relayer key');
-      if (submitter.length !== 32) throw new Error('relayer key: 32 bytes');
-      return submitter;
+      const p = submitter ??= fetchFn(`${base}${RELAY_PATH}`).then((r) => bytes(r, 'relayer key'));
+      p.catch(() => { if (submitter === p) submitter = null; });
+      const key = await p;
+      if (key.length !== 32) throw new Error('relayer key: 32 bytes');
+      return key;
     },
     async submit(body) {
       if (body.length !== SUBMISSION_BYTES) throw new Error('submission size');
