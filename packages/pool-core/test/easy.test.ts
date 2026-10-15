@@ -4,7 +4,7 @@
  * on the device and still checked against the chain, the backup reminder, and the restore from the 24 words.
  */
 import { describe, expect, it, vi } from 'vitest';
-import { PublicKey } from '@solana/web3.js';
+import { Connection, PublicKey } from '@solana/web3.js';
 import { createProverClient, inlineBackend } from '../src/prover/client.js';
 import { createRelayer } from '../src/relayer/index.js';
 import { handleMirror, handleRelay, handleStatus } from '../src/server/handlers.js';
@@ -16,7 +16,14 @@ import { crowd } from './world.js';
 import { platformCsprng, randomBytes } from '../src/rng.js';
 import { DEFAULT_POOL_PARAMS, PROFILE_V48 } from '../src/constants.js';
 import { toHex, utf8 } from '../src/felt.js';
-import { encodeWindow, WINDOW_BYTES } from '../src/mirror/index.js';
+import { decodeWindow, encodeWindow, WINDOW_BYTES } from '../src/mirror/index.js';
+import { pdas, ZK_SHIELDED } from '../src/chain/ix.js';
+import { parsePoolLog } from '../src/chain/logs.js';
+import { connectionPoolChain } from '../src/chain/poolChain.js';
+import { createGateway, keyConfigPin } from '../src/ohttp/index.js';
+import { handleOhttpRead } from '../src/server/handlers.js';
+import { createReadGuard } from '../src/server/read.js';
+import { ohttpReader } from '../src/transport/ohttpRead.js';
 import {
   cachedMirror, compactWindow, expandWindow, localKeyFromSignature, openPrivateBalance, RestoreMismatchError, restorePrivateBalance, sealedStorage, unlockMessage,
   WrongLocalKeyError,
@@ -170,7 +177,7 @@ describe('kept mirror windows', () => {
     again.close();
   }, 120_000);
 
-  it('kept windows are never trusted: a changed one fails the chain check, the kept windows go, the pool is read again', async () => {
+  it('kept windows are never trusted: a changed one is refused, the kept windows from it on go and are read again', async () => {
     const S = setting();
     const pb0 = await openPrivateBalance({ deps: S.deps, storage: new MemoryStore(), localKey: KEY_A });
     await pb0.sync();
@@ -189,7 +196,8 @@ describe('kept mirror windows', () => {
     const again = await openPrivateBalance({ deps: S.deps, storage, windows, localKey: KEY_A });
     await again.sync();
     expect(again.syncState()).toMatchObject({ phase: 'synced', everSynced: true, error: null });
-    expect(S.windowsFetched.length).toBeGreaterThanOrEqual(3);
+    // keep-windows 2026-10-15: window 0 stays on the device
+    expect([...S.windowsFetched].sort()).toEqual([1n, 2n]);
     again.close();
   }, 120_000);
 
@@ -416,6 +424,185 @@ describe('close (tor-2026-10-14)', () => {
     await new Promise((r) => setTimeout(r, 1_000));
     expect(S.windowsFetched.length).toBeLessThan(250);
     expect(windows.m.has('mirror:win:0')).toBe(true);
+  }, 120_000);
+});
+
+
+/** the kept record's windows (a u32 0xffffffff, then per window its u32 length + 1 and its kept bytes) */
+function recordWindows(rec: Uint8Array): (Uint8Array | undefined)[] {
+  const dv = new DataView(rec.buffer, rec.byteOffset, rec.byteLength);
+  expect(dv.getUint32(0, true)).toBe(0xffffffff);
+  const ws: (Uint8Array | undefined)[] = [];
+  let at = 4;
+  for (let i = 0; i < 64; i++) {
+    const n = dv.getUint32(at, true);
+    at += 4;
+    ws.push(n ? rec.slice(at, at + n - 1) : undefined);
+    at += Math.max(0, n - 1);
+  }
+  return ws;
+}
+function compactRecord(ws: (Uint8Array | undefined)[]): Uint8Array {
+  const parts: Uint8Array[] = [Uint8Array.of(0xff, 0xff, 0xff, 0xff)];
+  for (let i = 0; i < 64; i++) {
+    const n = new Uint8Array(4);
+    new DataView(n.buffer).setUint32(0, ws[i] ? ws[i]!.length + 1 : 0, true);
+    parts.push(n, ...(ws[i] ? [ws[i]!] : []));
+  }
+  const out = new Uint8Array(parts.reduce((t, x) => t + x.length, 0));
+  let k = 0;
+  for (const x of parts) { out.set(x, k); k += x.length; }
+  return out;
+}
+
+/**
+ * The two chain reads of the sync's check (the checkpoint row, the accumulator) as the app makes them: web3.js
+ * getAccountInfo through the sealed read route (OHTTP to the site's relay, then the worker's read path), answered from
+ * the simulated pool's state. `faults`, taken one per relay call: 'relay-502' (the relay answers 502, the Tor test's
+ * 2026-10-15 case) or 'rpc-error' (a 200 whose sealed answer is a JSON-RPC error body, no HTTP error anywhere).
+ */
+async function readRouteChain(sim: SimPool, faults: ('relay-502' | 'rpc-error')[]) {
+  const table = new PublicKey(new Uint8Array(32).fill(77));
+  const account = (data: Uint8Array) => ({ data: [Buffer.from(data).toString('base64'), 'base64'], executable: false, lamports: 1, owner: ZK_SHIELDED.toBase58(), rentEpoch: 0, space: data.length });
+  const data = (address: string): Uint8Array | null => {
+    if (address === pdas.acc(0n).toBase58()) {
+      const b = new Uint8Array(56);
+      b.set(sim.acc, 16);
+      new DataView(b.buffer).setBigUint64(48, sim.accIndex, true);
+      return b;
+    }
+    if (address === pdas.config(0n).toBase58()) {
+      const b = new Uint8Array(912);
+      b.set(table.toBytes(), 792);
+      return b;
+    }
+    if (address === table.toBase58()) {
+      const rows = Math.max(1, sim.cpRows.size);
+      const b = new Uint8Array(32 + 64 * rows);
+      const dv = new DataView(b.buffer);
+      dv.setBigUint64(16, BigInt(rows), true);
+      for (const [n, r] of sim.cpRows) {
+        const o = 32 + 64 * Number((n - 1n) % BigInt(rows));
+        dv.setUint32(o, r.tree, true);
+        dv.setUint32(o + 4, r.count, true);
+        dv.setBigUint64(o + 24, n, true);
+        b.set(r.root, o + 32);
+      }
+      return b;
+    }
+    return null;
+  };
+  const seen: string[] = [];
+  let fault: 'relay-502' | 'rpc-error' | undefined;
+  const upstream = async (text: string) => {
+    const x = JSON.parse(text) as { id: unknown; method: string; params: [string] };
+    if (fault === 'rpc-error') return { status: 200, body: JSON.stringify({ jsonrpc: '2.0', id: x.id, error: { code: -32005, message: 'Node is behind' } }) };
+    const d = data(x.params[0]);
+    return { status: 200, body: JSON.stringify({ jsonrpc: '2.0', id: x.id, result: { context: { slot: 1 }, value: d ? account(d) : null } }) };
+  };
+  const gw = await createGateway({ keyId: 5, secretKey: randomBytes(platformCsprng, 32), randomBytes: (n) => randomBytes(platformCsprng, n) });
+  const relay: FetchLike = async (_url, init) => {
+    fault = faults.shift();
+    seen.push(fault ?? 'ok');
+    if (fault === 'relay-502') return { ok: false, status: 502, arrayBuffer: async () => new ArrayBuffer(0), json: async () => ({}) };
+    const r = await handleOhttpRead(gw, { upstream, guard: createReadGuard() }, init!.body!);
+    const b = typeof r.body === 'string' ? new TextEncoder().encode(r.body) : r.body;
+    return { ok: r.status === 200, status: r.status, arrayBuffer: async () => b.slice().buffer, json: async () => ({}) };
+  };
+  const reader = ohttpReader({ relayUrl: 'https://styx.test/api/v2/ohttp-read', keyConfig: gw.config, pin: keyConfigPin(gw.config), authority: 'styx.test' }, relay);
+  // the app's routed fetch (apps/web lib/net/readRoute.ts): the sealed answer's status and body as the HTTP answer
+  const conn = new Connection('https://styx.test/api/v2/read', {
+    commitment: 'confirmed',
+    fetch: (async (_u: unknown, init?: { body?: unknown }) => {
+      const r = await reader(String(init?.body ?? ''));
+      return new Response(r.body, { status: r.status, headers: { 'content-type': 'application/json' } });
+    }) as never,
+  });
+  const chain = connectionPoolChain(conn, 0n);
+  return { accumulator: chain.accumulator, checkpointRow: chain.checkpointRow, seen };
+}
+
+describe('a failed read keeps the kept windows (keep-windows 2026-10-15)', () => {
+  it('a 502 of the read relay, then a JSON-RPC error inside a 200, in the check: the windows stay, the sync retries and lands', async () => {
+    const S = setting();
+    for (let i = 0; i < 12; i++) S.sim.endEpoch();
+    const windows = new MemoryStore();
+    const storage = new MemoryStore();
+    const faults: ('relay-502' | 'rpc-error')[] = [];
+    const rc = await readRouteChain(S.sim, faults);
+    const deps = { ...S.deps, chain: { ...S.deps.chain, accumulator: rc.accumulator, checkpointRow: rc.checkpointRow } };
+    const pb = await openPrivateBalance({ deps, storage, windows, localKey: KEY_A, retryMs: [20, 20, 20] });
+    await pb.sync();
+    pb.close();
+    const kept = [...windows.m.keys()];
+    expect(kept.length).toBeGreaterThan(0);
+    S.sim.endEpoch();
+    S.sim.endEpoch();
+    S.windowsFetched.length = 0;
+    faults.push('relay-502', 'rpc-error');
+    const again = await openPrivateBalance({ deps, storage, windows, localKey: KEY_A, retryMs: [20, 20, 20] });
+    await vi.waitFor(() => expect(again.syncState()).toMatchObject({ phase: 'synced', everSynced: true, error: null }), { timeout: 30_000, interval: 10 });
+    // both faults reached the check, and neither read the pool again from the network
+    expect(rc.seen.filter((x) => x !== 'ok').sort()).toEqual(['relay-502', 'rpc-error']);
+    expect([...S.windowsFetched].sort()).toEqual([12n, 13n]);
+    expect([...windows.m.keys()]).toEqual(kept);
+    again.close();
+  }, 120_000);
+
+  it('a kept window the replica refuses: the kept windows from it on are read again, the ones before stay', async () => {
+    const S = setting();
+    for (let i = 0; i < 10; i++) S.sim.endEpoch();
+    const windows = new MemoryStore();
+    const storage = new MemoryStore();
+    const pb = await openPrivateBalance({ deps: S.deps, storage, windows, localKey: KEY_A });
+    await pb.sync();
+    pb.close();
+    // window 4's place holds window 5: the replica refuses it (out of order)
+    windows.m.set('mirror:win:0', swapWindows(windows.m.get('mirror:win:0')!, 4, 5));
+    S.windowsFetched.length = 0;
+    const again = await openPrivateBalance({ deps: S.deps, storage, windows, localKey: KEY_A });
+    await again.sync();
+    expect(again.syncState()).toMatchObject({ phase: 'synced', everSynced: true, error: null });
+    expect(S.windowsFetched.length).toBeGreaterThan(0);
+    expect(S.windowsFetched.every((e) => e >= 4n)).toBe(true);
+    expect(S.windowsFetched).toContain(4n);
+    again.close();
+  }, 120_000);
+
+  it('a kept window that drops a deposit applies but fails the check against the chain: every kept window is read again, never trusted', async () => {
+    const S = setting();
+    for (let i = 0; i < 3; i++) S.sim.endEpoch();
+    const windows = new MemoryStore();
+    const storage = new MemoryStore();
+    const pb = await openPrivateBalance({ deps: S.deps, storage, windows, localKey: KEY_A });
+    await pb.sync();
+    await pb.wallet.deposit(SOL, S.depositor());
+    S.sim.endEpoch();
+    S.sim.endEpoch();
+    await pb.sync();
+    pb.close();
+    // the kept window holding the deposit, rewritten without it (its transaction meta and its pool log)
+    const ws = recordWindows(windows.m.get('mirror:win:0')!);
+    let forged = -1;
+    ws.forEach((k, i) => {
+      if (!k || forged >= 0) return;
+      const { epoch, events } = decodeWindow(expandWindow(k));
+      const d = events.findIndex((ev) => parsePoolLog(ev)?.kind === 'deposit');
+      if (d < 1) return;
+      ws[i] = compactWindow(encodeWindow(epoch, events.filter((_, j) => j !== d && j !== d - 1)));
+      forged = i;
+    });
+    expect(forged).toBeGreaterThan(0);
+    windows.m.set('mirror:win:0', compactRecord(ws));
+    S.windowsFetched.length = 0;
+    const again = await openPrivateBalance({ deps: S.deps, storage, windows, localKey: KEY_A });
+    await again.sync();
+    expect(again.syncState()).toMatchObject({ phase: 'synced', everSynced: true, error: null });
+    // the whole pool came again from the network, and the replica now holds the deposit the chain holds
+    expect(new Set(S.windowsFetched)).toEqual(new Set([0n, 1n, 2n, 3n, 4n]));
+    expect(again.wallet.replica.latestCheckpoint()!.count).toBe(S.sim.tree.size);
+    expect(again.wallet.balance().totalLamports).toBe(SOL);
+    again.close();
   }, 120_000);
 });
 

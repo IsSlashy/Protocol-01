@@ -24,7 +24,7 @@ import { WINDOW_BYTES } from './mirror/index';
 import { platformCsprng, randomBytes, type Csprng } from './rng';
 import { deriveKeys, msFromWords, wordsOf } from './keys';
 import { Vault, type KeyValueStore } from './vault';
-import type { MirrorClient } from './sync';
+import { refusedWindow, type MirrorClient } from './sync';
 import type { FetchLike } from './transport/http';
 import { createStyxWallet, type StyxWallet } from './wallet/core';
 import type { StyxEvent, StyxWalletDeps } from './wallet/types';
@@ -186,18 +186,12 @@ export function expandWindow(c: Uint8Array): Uint8Array {
  * Kept compact (compactWindow): a cold sync held about 1.3 GB of padded windows (syncstudy 2026-10-14). A record of
  * padded windows from an earlier version is read the same and written again compact.
  */
-export function cachedMirror(m: MirrorClient, store: KeyValueStore, o: { prefetch?: number } = {}): MirrorClient & { clear(): Promise<void>; isNetworkFailure(e: unknown): boolean } {
+export function cachedMirror(m: MirrorClient, store: KeyValueStore, o: { prefetch?: number } = {}): MirrorClient & { clear(): Promise<void>; dropFrom(e: bigint): Promise<void> } {
   const prefetch = BigInt(Math.max(1, o.prefetch ?? 8));
   const chunks = new Map<bigint, (Uint8Array | undefined)[]>();
   const inflight = new Map<bigint, Promise<Uint8Array>>();
   let last: bigint | null = null;
   const key = (c: bigint) => `mirror:win:${c.toString()}`;
-  // the errors the network gave (a kept window that fails the check is not one of them)
-  const failures = new WeakSet<object>();
-  const mark = (e: unknown) => {
-    if (typeof e === 'object' && e !== null) failures.add(e);
-    throw e;
-  };
 
   async function chunkOf(c: bigint) {
     let ws = chunks.get(c);
@@ -220,7 +214,7 @@ export function cachedMirror(m: MirrorClient, store: KeyValueStore, o: { prefetc
   function fetchOne(e: bigint): Promise<Uint8Array> {
     let p = inflight.get(e);
     if (!p) {
-      p = m.window(e).catch(mark).then(async (b) => {
+      p = m.window(e).then(async (b) => {
         await keep(e, b);
         return b;
       });
@@ -231,7 +225,7 @@ export function cachedMirror(m: MirrorClient, store: KeyValueStore, o: { prefetc
   }
   return {
     async lastCompletedEpoch() {
-      last = await m.lastCompletedEpoch().catch(mark);
+      last = await m.lastCompletedEpoch();
       return last;
     },
     async window(e) {
@@ -251,10 +245,18 @@ export function cachedMirror(m: MirrorClient, store: KeyValueStore, o: { prefetc
       }
       return fetchOne(e);
     },
-    isNetworkFailure: (e) => typeof e === 'object' && e !== null && failures.has(e),
     async clear() {
       chunks.clear();
       for (const k of await store.keys()) if (k.startsWith('mirror:win:')) await store.delete(k);
+    },
+    /** the kept windows of epoch e and after go (the device and this cache); the ones before stay */
+    async dropFrom(e) {
+      const c0 = e / CHUNK;
+      for (const c of [...chunks.keys()]) if (c > c0) chunks.delete(c);
+      for (const k of await store.keys()) if (k.startsWith('mirror:win:') && BigInt(k.slice('mirror:win:'.length)) > c0) await store.delete(k);
+      const ws = await chunkOf(c0);
+      for (let i = Number(e % CHUNK); i < Number(CHUNK); i++) ws[i] = undefined;
+      await (ws.some(Boolean) ? store.put(key(c0), encodeChunk(ws)) : store.delete(key(c0))).catch(() => {});
     },
   };
 }
@@ -508,11 +510,17 @@ export async function openPrivateBalance(o: OpenOptions & { restoreWords?: strin
       // a core a restore replaced meanwhile failed because it was closed, or the balance was: nothing to report or
       // recover
       if (c !== core || closed) return;
-      // kept windows that fail (the chain check, or a record that does not read) are dropped, and the pool is read
-      // again from the network, once, into the same core; a network failure is only reported
-      if (!cached || retried || cached.isNetworkFailure(e)) throw e;
+      // keep-windows 2026-10-15: only windows that fail their own check are dropped and read again from the network,
+      // once, into the same core. A window the replica refused (it does not decode, is out of order or breaks a rule
+      // of the pool): the kept windows from it on. The synced windows against the chain (the check covers every leaf
+      // and every VJS at once, so no single window is to blame): every kept window. Anything else (a read that failed
+      // or answered an error, the storage) keeps the windows and goes to the runner's retries; it once cleared them all
+      // and read the pool again from epoch 0 (torctl 4b, speedstudy).
+      const at = refusedWindow(e);
+      const mismatch = at === null && (e as { name?: string } | null)?.name === 'SyncError';
+      if (!cached || retried || (at === null && !mismatch)) throw e;
       retried = true;
-      await cached.clear();
+      await (at === null ? cached.clear() : cached.dropFrom(at));
       c.replica.reset();
       metered.meter.next = 0n;
       await c.sync();
