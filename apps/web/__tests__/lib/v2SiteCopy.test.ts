@@ -81,11 +81,18 @@ describe('the app and home v2 words after point 82 and the launch (2026-10-07)',
     expect(en.v2.page.limit4Body).toMatch(/Sends leave at once/);
   });
 
-  it('limit 5 describes the private route as it runs and claims no Tor address', () => {
-    expect(en.v2.page.limit5Body).not.toMatch(/\.onion address of our relayer/);
-    expect(en.v2.page.limit5Body).toMatch(/There is no Tor address yet/);
+  it('limit 5 describes both routes as they run: the private route for everyone, Tor optional (2026-10-15)', () => {
+    expect(en.v2.page.limit5Body).not.toMatch(/\.onion address of our relayer|no Tor address/);
+    expect(en.v2.page.limit5Body).toMatch(/In Tor Browser, an optional second route/);
     expect(en.v2.page.limit5Body).toMatch(/Styx runs both/);
-    expect(fr.v2.page.limit5Body).toMatch(/pas encore d’adresse Tor/);
+    expect(fr.v2.page.limit5Body).not.toMatch(/pas encore d’adresse Tor/);
+    expect(fr.v2.page.limit5Body).toMatch(/une seconde route, facultative/);
+  });
+
+  it('the /docs Tor Browser section says the figures come from a Firefox with Tor Browser’s user agent', () => {
+    expect(en.v2site.docs.tor5).toMatch(/not in Tor Browser itself/);
+    expect(fr.v2site.docs.tor5).toMatch(/pas avec Tor Browser lui-même/);
+    for (const d of [en.v2site.docs, fr.v2site.docs]) expect(d.tor1).toMatch(/Tor/);
   });
 
   it('the v1 landing no longer offers the commands to rebuild the prover: the code is private since 2026-10-02', () => {

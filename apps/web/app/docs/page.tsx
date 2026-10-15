@@ -663,7 +663,8 @@ type T = (key: string) => string;
 /**
  * The v2 chapter (docs essentials, 2026-10-07), first in the rail with the v2 switch on: the status, what the app does
  * today (founder point 82: sends leave at once; own withdrawals keep their guard), the dated figures, the two programs
- * v2 runs on, how it is built with the post-quantum claim scoped, the five limits of the v2 app, and the changelog.
+ * v2 runs on, how it is built with the post-quantum claim scoped, using Styx with Tor Browser (2026-10-15), the five
+ * limits of the v2 app, and the changelog.
  * Off, the docs are today's v1 chapters only.
  */
 const V2_GROUP: NavGroupDef = { labelKey: "v2site.docs.navGroup", ids: ["v2"] };
@@ -680,6 +681,8 @@ const V2_PROGRAMS = [
 const V2_FIGURES = ["deposit", "depositFee", "payFee", "cap", "fresh", "speed"] as const;
 const V2_TODAY = [1, 2, 3, 4, 5, 6, 7, 8] as const;
 const V2_BUILT = [1, 2, 3, 4, 5] as const;
+/** Route 2, Tor Browser (founder picks 2026-10-14 and 15; figures from tor-test-2026-10-14 tortest and torctl). */
+const V2_TOR = [1, 2, 3, 4, 5, 6, 7] as const;
 const V2_LIMITS = [1, 2, 3, 4, 5] as const;
 
 function V2Topic({ t, n, group }: { t: T; n: number; group: string }) {
@@ -745,6 +748,15 @@ function V2Topic({ t, n, group }: { t: T; n: number; group: string }) {
         </ul>
       </section>
 
+      <section id="v2-tor">
+        <h2 className="styx-docs-heading">{t("v2site.docs.torTitle")}</h2>
+        <ul className="styx-points styx-docs-points">
+          {V2_TOR.map((i) => (
+            <li key={i}>{t(`v2site.docs.tor${i}`)}</li>
+          ))}
+        </ul>
+      </section>
+
       {/* What it concedes, hollow marks, in the app's own five limits (i18n v2.page.limit*). */}
       <section id="v2-limits">
         <h2 className="styx-docs-heading">{t("v2site.docs.limitsTitle")}</h2>
@@ -773,6 +785,8 @@ function v2Passages(t: T): string[] {
     ...V2_FIGURES.flatMap((k) => [t(`v2site.docs.${k}Label`), t(`v2site.docs.${k}Value`), t(`v2site.docs.${k}Note`)]),
     ...V2_PROGRAMS.flatMap((p) => [t(p.labelKey), p.id, t(p.noteKey)]),
     ...V2_BUILT.map((i) => t(`v2site.docs.built${i}`)),
+    t("v2site.docs.torTitle"),
+    ...V2_TOR.map((i) => t(`v2site.docs.tor${i}`)),
     ...V2_LIMITS.flatMap((i) => [t(`v2.page.limit${i}Title`), t(`v2.page.limit${i}Body`)]),
   ];
 }
