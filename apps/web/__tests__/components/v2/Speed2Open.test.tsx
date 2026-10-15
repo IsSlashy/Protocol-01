@@ -6,6 +6,8 @@
  * Item 4: the OHTTP relayer has a job status, and it is a sealed read of the page's read route.
  * Item 1: once the mirror's `?last` moved by one, the page asks `?last` again when the grid says the next window is due,
  * and syncs when it moved, without waiting for its 20 s tick.
+ * Founder pick 2026-10-15 (item 7): no v1 pool scan at open, for every wallet; "Look for my old v1 funds" runs the same
+ * scan on request, and the notes it finds are the core's v1 notes (the balance, migrate_v1).
  */
 import React from 'react';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
@@ -16,13 +18,18 @@ import { createGateway, keyConfigPin } from '../../../../../packages/pool-core/s
 import { handleOhttp, handleOhttpRead } from '../../../../../packages/pool-core/src/server/handlers';
 import { createReadGuard } from '../../../../../packages/pool-core/src/server/read';
 import { pdas, ZK_SHIELDED } from '@protocol-01/pool-core/chain';
+import type { PayV2Value } from '@/lib/pay-v2/wire';
 
 type Deps = {
   relayer: { submitter(): Promise<Uint8Array>; status?: (id: string) => Promise<unknown> };
   mirror: { lastCompletedEpoch(): Promise<bigint> };
   chain: { onLogs(cb: () => void, awaiting: () => boolean): () => void };
+  v1Notes: () => { id: string; lamports: bigint }[];
 };
-const h = vi.hoisted(() => ({ opens: 0, syncs: 0, last: 0n, deps: null as unknown }));
+const h = vi.hoisted(() => ({
+  opens: 0, syncs: 0, last: 0n, deps: null as unknown,
+  v1Scans: 0, v1Found: [] as { id: string; lamports: bigint }[], listeners: new Set<(e: { kind: string }) => void>(),
+}));
 
 vi.mock('@solana/wallet-adapter-react', async () => {
   const R = await import('react');
@@ -57,7 +64,11 @@ vi.mock('@protocol-01/pool-core', async (orig) => ({
 }));
 vi.mock('@/lib/v2/live/adapter', async (orig) => ({
   ...(await orig<Record<string, unknown>>()),
-  liveWallet: async () => ({ view: () => ({ on: () => () => {} }), sync: async () => void h.syncs++, setup: null }),
+  liveWallet: async () => ({
+    view: () => ({ on: (l: (e: { kind: string }) => void) => (h.listeners.add(l), () => h.listeners.delete(l)) }),
+    sync: async () => void h.syncs++,
+    setup: null,
+  }),
 }));
 vi.mock('@/lib/v2/live/idbStore', () => ({
   idbStore: () => {
@@ -68,7 +79,13 @@ vi.mock('@/lib/v2/live/idbStore', () => ({
     };
   },
 }));
-vi.mock('@/lib/v2/live/v1Bridge', () => ({ v1Bridge: () => ({ list: async () => [], refresh: async () => {}, prover: undefined }) }));
+// the v1 bridge by its shape: refresh() is the v1 pool scan (the privacy worker's walk of the v1 pools)
+vi.mock('@/lib/v2/live/v1Bridge', () => ({
+  v1Bridge: () => {
+    let notes: { id: string; lamports: bigint }[] = [];
+    return { list: () => notes, refresh: async () => { h.v1Scans++; notes = [...h.v1Found]; return notes; }, prover: undefined };
+  },
+}));
 vi.mock('@/lib/v2/live/powSolver', () => ({ workerPowSolver: () => async () => new Uint8Array(0) }));
 vi.mock('@/lib/privacy/pool/denominatedPool', () => ({ findPoolV3: () => null }));
 vi.mock('@/app/_styx/StyxScene', () => ({ default: () => null }));
@@ -87,7 +104,7 @@ const SUBMITTER = new Uint8Array(32).fill(21);
 
 async function boot() {
   vi.resetModules();
-  Object.assign(h, { opens: 0, syncs: 0, last: 0n, deps: null });
+  Object.assign(h, { opens: 0, syncs: 0, last: 0n, deps: null, v1Scans: 0, v1Found: [], listeners: new Set() });
   const rb = (n: number) => Uint8Array.from({ length: n }, () => Math.floor(Math.random() * 256));
   const gw = await createGateway({ keyId: 1, secretKey: rb(32), randomBytes: rb });
   const origin = window.location.origin;
@@ -133,10 +150,17 @@ async function boot() {
   const { WalletProvider } = await import('@/components/WalletProvider');
   const PayV2Live = (await import('@/lib/v2/live/PayV2Live')).default;
   const { useConnection } = await import('@solana/wallet-adapter-react');
+  const { PayV2Context } = await import('@/lib/pay-v2/wire');
+  const React = await import('react');
+  let value: PayV2Value | null = null;
+  function Grab() {
+    value = React.useContext(PayV2Context);
+    return null;
+  }
   function App({ owner }: { owner: Keypair }) {
     const { connection } = useConnection();
     const signOne = async (tx: Transaction) => tx;
-    return <PayV2Live meta="meta" owner={owner.publicKey} connection={connection} signOne={signOne} localKey={new Uint8Array(32).fill(7)}>{null}</PayV2Live>;
+    return <PayV2Live meta="meta" owner={owner.publicKey} connection={connection} signOne={signOne} localKey={new Uint8Array(32).fill(7)}><Grab /></PayV2Live>;
   }
   render(<WalletProvider><App owner={Keypair.generate()} /></WalletProvider>);
   await wait(() => expect(h.opens).toBe(1));
@@ -146,6 +170,8 @@ async function boot() {
     lastReads: () => calls.filter((c) => c.path === '/api/v2/mirror' && c.search === '?last=1').length,
     statusAsked,
     methods,
+    value: () => value,
+    sealedReads: () => calls.filter((c) => c.path === '/api/v2/ohttp-read').length,
   };
 }
 
@@ -198,5 +224,26 @@ describe('the page at open (speed2-2026-10-15)', () => {
     h.last = 7n;
     await wait(() => expect(h.syncs).toBeGreaterThan(syncs));
     expect(t.lastReads()).toBeGreaterThan(reads);
+  });
+});
+
+describe('the v1 pool scan on demand only (founder pick 2026-10-15)', () => {
+  it('no v1 scan at open, even once the balance says it is ready', async () => {
+    const t = await boot();
+    await wait(() => expect(h.listeners.size).toBeGreaterThan(0));
+    for (const l of [...h.listeners]) l({ kind: 'walletReady' });
+    await sleep(300);
+    expect(h.v1Scans).toBe(0);
+    expect(t.deps().v1Notes()).toEqual([]);
+  });
+
+  it("'Look for my old v1 funds' runs the same scan once, and what it finds are the core's v1 notes", async () => {
+    const t = await boot();
+    await wait(() => expect(t.value()?.v1Funds).toBeTruthy());
+    h.v1Found = [{ id: '1:4', lamports: 1_000_000_000n }, { id: '0.1:9', lamports: 100_000_000n }];
+    expect(t.deps().v1Notes()).toEqual([]);
+    expect(await t.value()!.v1Funds!.find()).toEqual({ count: 2, lamports: 1_100_000_000n });
+    expect(h.v1Scans).toBe(1);
+    expect(t.deps().v1Notes()).toEqual(h.v1Found);
   });
 });

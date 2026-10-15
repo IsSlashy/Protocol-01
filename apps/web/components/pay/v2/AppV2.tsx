@@ -32,7 +32,8 @@ import RestoreDialog from "./RestoreDialog";
  * scans never run on a plain visit. Subscriptions shows the v2 flow when the integration provides it, and the
  * existing subscriptions of the older pools otherwise (v2 subscriptions stay behind their own switch). A link payment
  * is claimed from Receive (ClaimBlock, also opened by /app#claim=...); the payer takes back an unclaimed one under
- * Advanced once it has expired (UnclaimedLinks).
+ * Advanced once it has expired (UnclaimedLinks). Founder 2026-10-15: the old v1 notes are looked for only when the user
+ * asks, with "Look for my old v1 funds" at the top of Advanced (OldV1Funds); nothing scans the v1 pools at open.
  */
 
 type V2Tab = "send" | "receive" | "subs";
@@ -148,6 +149,7 @@ export default function AppV2(props: {
         <summary>{t("v2.app.advanced")}</summary>
         {toolsOpened && (
           <div className="pb-2">
+            <OldV1Funds />
             <UnclaimedLinks slot={slot} />
             <PoolPanel
               tools
@@ -161,6 +163,45 @@ export default function AppV2(props: {
           </div>
         )}
       </details>
+    </div>
+  );
+}
+
+/**
+ * "Look for my old v1 funds" (founder 2026-10-15): the v1 pool scan, on the user's request only, the same for every
+ * wallet. The notes it finds join the private balance and pay through migrate_v1, as they did when the page scanned
+ * at every open.
+ */
+function OldV1Funds() {
+  const t = useT();
+  const { v1Funds } = usePayV2();
+  const [state, setState] = useState<{ phase: "idle" | "working" | "failed" } | { phase: "done"; count: number; lamports: bigint }>({ phase: "idle" });
+  if (!v1Funds) return null;
+  const find = async () => {
+    setState({ phase: "working" });
+    try {
+      setState({ phase: "done", ...(await v1Funds.find()) });
+    } catch {
+      setState({ phase: "failed" });
+    }
+  };
+  return (
+    <div className="styx-tool-row" data-testid="v2-old-v1">
+      <div className="min-w-0">
+        <p className="styx-tool-title">{t("v2.advanced.oldV1Title")}</p>
+        <p className="styx-tool-note">{t("v2.advanced.oldV1Note")}</p>
+        {state.phase === "done" && (
+          <p className="styx-tool-note text-p01-cyan" data-testid="v2-old-v1-result" aria-live="polite">
+            {state.count > 0
+              ? t("v2.advanced.oldV1Found").replace("{count}", String(state.count)).replace("{amount}", formatSol(state.lamports))
+              : t("v2.advanced.oldV1None")}
+          </p>
+        )}
+        {state.phase === "failed" && <p className="styx-tool-note text-p01-red">{t("v2.advanced.oldV1Failed")}</p>}
+      </div>
+      <button type="button" className="styx-tool-btn" onClick={() => void find()} disabled={state.phase === "working"}>
+        {state.phase === "working" ? t("v2.advanced.working") : t("v2.advanced.oldV1Find")}
+      </button>
     </div>
   );
 }

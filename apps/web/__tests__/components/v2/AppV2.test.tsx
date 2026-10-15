@@ -174,6 +174,35 @@ describe('/app v2: Advanced in two buttons (founder 2026-10-04)', () => {
     expect(advanced.querySelectorAll('button')).toHaveLength(2);
   });
 
+  it("Look for my old v1 funds (founder 2026-10-15): the v1 scan runs on the user's click only, and the row says what it found", async () => {
+    const find = vi.fn(async () => ({ count: 2, lamports: 1_100_000_000n }));
+    renderApp({ wallet: fakeWallet(), depositSigner: null, v1Funds: { find } });
+    const { advanced } = await openAdvanced();
+    const v = en.v2.advanced;
+    const row = within(advanced).getByTestId('v2-old-v1');
+    expect(row.querySelector('.styx-tool-title')!.textContent).toBe(v.oldV1Title);
+    expect(find).not.toHaveBeenCalled();
+    await act(async () => fireEvent.click(within(row).getByRole('button', { name: v.oldV1Find })));
+    await waitFor(() => expect(screen.getByTestId('v2-old-v1-result').textContent).toBe(v.oldV1Found.replace('{count}', '2').replace('{amount}', '1.1')));
+    expect(find).toHaveBeenCalledTimes(1);
+    expect(v.oldV1Find).toBe('Look for my old v1 funds');
+    expect(fr.v2.advanced.oldV1Find).toBe('Chercher mes anciens fonds v1');
+  });
+
+  it('Look for my old v1 funds: nothing found, and a search that stops, are said plainly', async () => {
+    const v = en.v2.advanced;
+    const none = renderApp({ wallet: fakeWallet(), depositSigner: null, v1Funds: { find: async () => ({ count: 0, lamports: 0n }) } });
+    let { advanced } = await openAdvanced();
+    await act(async () => fireEvent.click(within(advanced).getByRole('button', { name: v.oldV1Find })));
+    await waitFor(() => expect(screen.getByTestId('v2-old-v1-result').textContent).toBe(v.oldV1None));
+    none.unmount();
+    renderApp({ wallet: fakeWallet(), depositSigner: null, v1Funds: { find: async () => { throw new Error('worker gone'); } } });
+    ({ advanced } = await openAdvanced());
+    await act(async () => fireEvent.click(within(advanced).getByRole('button', { name: v.oldV1Find })));
+    await waitFor(() => expect(within(advanced).getByText(v.oldV1Failed)).toBeInTheDocument());
+    expect(within(advanced).getByRole('button', { name: v.oldV1Find })).not.toBeDisabled();
+  });
+
   it('Find my funds runs the every-note recover and the every-note payout check, then one summary', async () => {
     recoverStuckFunds.mockClear();
     renderApp({ wallet: fakeWallet(), depositSigner: null });
@@ -264,7 +293,9 @@ describe('/app v2: the words', () => {
         for (const [k, s] of Object.entries(block)) {
           expect(s, k).not.toMatch(/\n/);
           expect(s.length, k).toBeLessThanOrEqual(160);
-          expect(s, k).not.toMatch(/\bv[12]\b|unlinkab|untraceab|impossible|anonym/i);
+          // founder pick 2026-10-15: the one button that runs the v1 pool scan is named "Look for my old v1 funds"
+          if (k !== 'oldV1Find') expect(s, k).not.toMatch(/\bv[12]\b/i);
+          expect(s, k).not.toMatch(/unlinkab|untraceab|impossible|anonym/i);
         }
       }
     }
