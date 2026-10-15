@@ -51,6 +51,15 @@ export function depositPieces(wallet: StyxWalletView, missing: bigint, pay: { am
 
 const WAITING_CODES = new Set(["insufficient", "hold"]);
 
+/**
+ * How long a waiting send naps before it asks again: the wait left, at most the recheck. speed2-2026-10-15: a wait the
+ * core shows as over (0 s, its next checkpoint is due) naps the full recheck; the sync's events wake it anyway. A 0 ms
+ * nap asked the core again at once, again and again, until the note was ready.
+ */
+function napMs(waitSeconds: number | null, recheckMs: number): number {
+  return waitSeconds !== null && waitSeconds > 0 ? Math.min(recheckMs, waitSeconds * 1000) : recheckMs;
+}
+
 /** The longest maturity left on the balance, in seconds, or null when nothing is maturing. */
 function maturityWait(wallet: StyxWalletView): number | null {
   try {
@@ -127,7 +136,7 @@ export function scheduleSend(o: {
         if (!WAITING_CODES.has(code)) throw e;
         const wait = maturityWait(wallet);
         o.onState({ phase: "waiting", waitSeconds: wait, reason: "deposit" });
-        await nap(Math.min(o.recheckMs ?? RECHECK_MS, (wait ?? Infinity) * 1000));
+        await nap(napMs(wait, o.recheckMs ?? RECHECK_MS));
         continue;
       }
       // The core answers a balance that only maturing notes cover with a refused plan ('insufficient'), not a throw:
@@ -135,7 +144,7 @@ export function scheduleSend(o: {
       if (plan.route.route === "refused" && WAITING_CODES.has(plan.route.reason ?? "")) {
         const wait = maturityWait(wallet);
         o.onState({ phase: "waiting", waitSeconds: wait, reason: "deposit" });
-        await nap(Math.min(o.recheckMs ?? RECHECK_MS, (wait ?? Infinity) * 1000));
+        await nap(napMs(wait, o.recheckMs ?? RECHECK_MS));
         continue;
       }
       if (plan.route.route !== "v2") throw Object.assign(new Error("refused"), { code: plan.route.reason ?? "refused" });

@@ -16,8 +16,8 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Transaction, type Connection, type PublicKey } from "@solana/web3.js";
 import {
-  connectionPoolChain, createProverClient, createStyxWallet, httpMirror, loadV2WasmInline, parseRelayerEndpoints,
-  readU64le, relayerRoute, workerBackend, type FetchLike, type PoolParams,
+  connectionPoolChain, createProverClient, createStyxWallet, httpMirror, LANDING_POLL_MS, loadV2WasmInline, observedSlotMs,
+  parseRelayerEndpoints, readU64le, relayerRoute, workerBackend, type FetchLike, type PoolParams,
 } from "@protocol-01/pool-core";
 import { pdas, rawBatchOfConnection, readPoolAccounts, readTxsAnyVersion, vpDeposit, ZK_SHIELDED } from "@protocol-01/pool-core/chain";
 import { findPoolV3 } from "@/lib/privacy/pool/denominatedPool";
@@ -34,11 +34,10 @@ import { routesFor, torBaseOnce } from "@/lib/net/torRoute";
 import { pageReadRoute, readRouteBase } from "@/lib/net/readRoute";
 import { powFetch } from "@protocol-01/pool-core/transport/pow";
 import { workerPowSolver } from "./powSolver";
-import { ohttpRouteFromEnv } from "./ohttpRoute";
+import { ohttpRouteFromEnv, withSealedStatus } from "./ohttpRoute";
+import { gridSync, watchLast } from "./gridSync";
 
 const SYNC_MS = 20_000;
-/** point 86: how often the landing feed reads while a landing is awaited (no WebSocket on our read route) */
-const LANDING_POLL_MS = 2_000;
 /** the store of a private balance made the earlier way (setup dialog, backup file), one per browser */
 const EARLIER_STORE = "styx-v2-wallet";
 /** the completed mirror windows (public, the same for every wallet), kept for every balance of this browser */
@@ -146,6 +145,14 @@ export function walletDepositSigner(o: { connection: Connection; owner: PublicKe
   };
 }
 
+/** what the screens use of an open core (createStyxWallet's, or the plug-and-play balance's) */
+interface AttachedCore {
+  connect(a: string): void;
+  on(l: (e: { kind: string }) => void): () => void;
+  preload?(): Promise<void>;
+  replica?: { checkpoints: readonly { slot: bigint; unixTs: bigint }[] };
+}
+
 export default function PayV2Live(props: {
   meta: string;
   owner: PublicKey;
@@ -210,6 +217,7 @@ export default function PayV2Live(props: {
         return;
       }
       const routed = !!reads && connection.rpcEndpoint === reads.endpoint;
+      // point 86: on our read route the landings come from a polled feed; speed2-2026-10-15: every LANDING_POLL_MS (1 s)
       const chain = connectionPoolChain(connection, era, routed ? { pollLogsMs: LANDING_POLL_MS } : {});
       const readsKind = routed ? () => reads!.kind() : undefined;
       // the route line follows a fall back of the reads to the site's plain proxy
@@ -228,13 +236,17 @@ export default function PayV2Live(props: {
       const relayFetch = powFetch(browserFetch, workerPowSolver());
       // the mirror read in time (a window that does not answer is tried again)
       const timedMirror = httpMirror(routes.mirrorBase, timedFetch(browserFetch, MIRROR_TIMEOUT_MS));
+      // speed2-2026-10-15 item 1: the core's own ?last answers time the next sync on the mirror's grid (attach)
+      let lastSeen: ((epoch: bigint) => void) | null = null;
+      const watchedMirror = watchLast(timedMirror, (e) => lastSeen?.(e));
       const deps = {
         w: loadV2WasmInline(),
         // under Tor, double layer (founder 2026-10-10): sealed to the worker through the .onion when this build has the
-        // OHTTP route, so the onion and our site see sealed bodies only; the plain onion relayer otherwise
-        relayer: tor
+        // OHTTP route, so the onion and our site see sealed bodies only; the plain onion relayer otherwise.
+        // speed2-2026-10-15 item 4: the OHTTP route's job status is a sealed read of this page's read route
+        relayer: withSealedStatus(tor
           ? { ...relayerRoute({ endpoints: [tor], ohttp: ohttpRouteFromEnv(origin, tor) }, relayFetch), route: { oblivious: true, notice: "Through Tor: our relayer and the RPC do not see your IP." } }
-          : relayerRoute({ endpoints, ohttp: ohttpRouteFromEnv(endpoints[0] ?? origin) }, relayFetch),
+          : relayerRoute({ endpoints, ohttp: ohttpRouteFromEnv(endpoints[0] ?? origin) }, relayFetch), routed ? reads : null),
         prover: createProverClient(workerBackend(() => new Worker(new URL("./prover.worker.ts", import.meta.url), { type: "module" }))),
         chain,
         pool: { config: pdas.config(era).toBytes(), deployment: ZK_SHIELDED.toBytes() },
@@ -248,8 +260,11 @@ export default function PayV2Live(props: {
       };
 
       /** the screens around one open core; returns how to stop them */
-      function attach(lw: LiveWallet, core: { connect(a: string): void; on(l: (e: { kind: string }) => void): () => void }, close: () => void) {
+      function attach(lw: LiveWallet, core: AttachedCore, close: () => void) {
         core.connect(ownerKey);
+        // speed2-2026-10-15 item 3: the relayer's key is read now, at every open (the same for every page), not when a
+        // payment leaves; a failed read is read again by the payment
+        core.preload?.().catch(() => {});
         const off = core.on((e) => {
           if (e.kind === "migrationSent") void lw.sync().catch(() => {});
         });
@@ -260,8 +275,20 @@ export default function PayV2Live(props: {
           }
         });
         const timer = setInterval(() => void lw.sync().catch(() => {}), SYNC_MS);
+        // speed2-2026-10-15 item 1: and when the mirror's grid says a window is due (gridSync.ts)
+        const grid = gridSync({
+          probe: () => timedMirror.lastCompletedEpoch(),
+          periodMs: () => {
+            const ms = observedSlotMs(core.replica?.checkpoints ?? []);
+            return ms && chainParams ? ms * chainParams.epochSlots : null;
+          },
+          sync: () => void lw.sync().catch(() => {}),
+        });
+        lastSeen = grid.saw;
         return () => {
           clearInterval(timer);
+          grid.stop();
+          lastSeen = null;
           off();
           close();
         };
@@ -269,7 +296,7 @@ export default function PayV2Live(props: {
 
       if (!plug) {
         // a private balance made the earlier way: the setup dialog creates or unlocks it, with its backup medium
-        const metered = meteredMirror(timedMirror);
+        const metered = meteredMirror(watchedMirror);
         const core = createStyxWallet({ ...deps, storage: store, media: [medium], mirror: metered.mirror });
         const lw = await liveWallet({ core, chainParams, medium, store, meter: metered.meter, reads: readsKind });
         if (gone) return;
@@ -280,7 +307,7 @@ export default function PayV2Live(props: {
       }
 
       // plug and play: made or opened by pool-core, no step; the module counts and keeps the windows itself
-      const open: OpenOptions = { deps: { ...deps, mirror: timedMirror }, storage: store, windows: idbStore(WINDOWS_STORE), localKey: localKey! };
+      const open: OpenOptions = { deps: { ...deps, mirror: watchedMirror }, storage: store, windows: idbStore(WINDOWS_STORE), localKey: localKey! };
       // the screens around the private balance; the balance itself is closed only when this unmounts
       const show = async (pb: PrivateBalance) => {
         if (gone) return pb.close();

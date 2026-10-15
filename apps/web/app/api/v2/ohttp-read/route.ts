@@ -11,7 +11,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { createReadGuard, createRelayLimiter, handleOhttpRead, OHTTP_READ_PATH, READ_RELAY_HEADER, readRelayToken } from '@protocol-01/pool-core/server';
 import { powSecretFromHex } from '@protocol-01/pool-core/pow';
-import { clientIp, v2Gateway } from '@/lib/v2/service';
+import { clientIp, v2Gateway, v2Service } from '@/lib/v2/service';
 import { forwardTo, readGatewayUrl, unavailable } from '@/lib/v2/worker';
 
 export const runtime = 'nodejs';
@@ -47,8 +47,11 @@ export async function POST(req: NextRequest) {
   const g = await v2Gateway();
   const url = (process.env.P01_V2_RPC_URLS ?? '').split(',').map((s) => s.trim()).find(Boolean);
   if (!g || !url) return none(404);
+  const relayer = v2Service()?.relayer;
   const r = await handleOhttpRead(g, {
     guard,
+    // speed2-2026-10-15 item 4: this deployment's own relayer answers the OHTTP route's job status (local and preview)
+    ...(relayer ? { status: (id: string) => relayer.status(id) } : {}),
     upstream: async (text) => {
       const res = await fetch(url, { method: 'POST', headers: { 'content-type': 'application/json' }, body: text, cache: 'no-store' });
       return { status: res.status, body: await res.text() };
