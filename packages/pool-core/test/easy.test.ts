@@ -11,7 +11,7 @@ import { handleMirror, handleRelay, handleStatus } from '../src/server/handlers.
 import { claimSigOk } from '../src/relayer/claimSig.js';
 import { httpMirror, httpRelayer, type FetchLike } from '../src/transport/http.js';
 import { MemoryMedium, MemoryStore } from '../src/vault.js';
-import { createStyxWallet } from '../src/wallet.js';
+import { createStyxWallet, type StyxWallet } from '../src/wallet.js';
 import { crowd } from './world.js';
 import { platformCsprng, randomBytes } from '../src/rng.js';
 import { DEFAULT_POOL_PARAMS, PROFILE_V48 } from '../src/constants.js';
@@ -821,3 +821,60 @@ describe('restore from the 24 words', () => {
 
   // the change of a payment and a payment on a fixed-amount request: test/recoverable.test.ts (decision 79)
 });
+
+describe('the guard after a restore from the 24 words (restore-record 2026-10-15, gap 1)', () => {
+  /** what the guard and the link checks say about three exits: to the deposit wallet, to the earlier exit wallet, to a fresh wallet */
+  function seen(w: StyxWallet, depositWallet: string, exitWallet: string, freshWallet: string, request: string) {
+    const own = w.planPayment({ to: { kind: 'address', address: depositWallet }, amountLamports: 100_000_000n });
+    const again = w.planPayment({ to: { kind: 'address', address: exitWallet }, amountLamports: 100_000_000n });
+    const other = w.planPayment({ to: { kind: 'address', address: freshWallet }, amountLamports: 100_000_000n });
+    // a payment of the small deposit's amount (less the fee): the top-up trap
+    const topUp = w.planPayment({ to: { kind: 'request', text: request }, amountLamports: 200_000_000n - DEFAULT_POOL_PARAMS.F });
+    return {
+      own: own.selfLink?.kind ?? null,
+      ownDepositTiming: own.guard.reasons.some((r) => r.code === 'timing'),
+      exitRecurrence: again.guard.reasons.some((r) => r.code === 'recurrence'),
+      other: other.selfLink?.kind ?? null,
+      topUp: topUp.guard.reasons.some((r) => r.code === 'top-up-sum'),
+    };
+  }
+
+  it('the deposit wallet and the past exit come back from the chain and the words; its funders are unknown, so an exit asks first', async () => {
+    const S = setting();
+    const windows = new MemoryStore();
+    const first = await openPrivateBalance({ deps: S.deps, storage: new MemoryStore(), windows, localKey: KEY_A });
+    await first.sync();
+    const depositWallet = new PublicKey(randomBytes(platformCsprng, 32));
+    await first.wallet.deposit(SOL, { address: depositWallet.toBase58(), sendDeposit: async (door: bigint, x: Uint8Array) => S.sim.deposit(depositWallet.toBytes(), door, x) });
+    const smallWallet = new PublicKey(randomBytes(platformCsprng, 32));
+    await first.wallet.deposit(200_000_000n, { address: smallWallet.toBase58(), sendDeposit: async (door: bigint, x: Uint8Array) => S.sim.deposit(smallWallet.toBytes(), door, x) });
+    S.sim.endEpoch(); crowd(S.sim); S.sim.endEpoch(); S.sim.endEpoch();
+    S.clock.t = S.sim.unixTs + 400;
+    await first.sync();
+    const exitWallet = new PublicKey(randomBytes(platformCsprng, 32)).toBase58();
+    const plan = first.wallet.planPayment({ to: { kind: 'address', address: exitWallet }, amountLamports: 250_000_000n });
+    await first.wallet.send(await first.wallet.prepare(plan, { confirmExactExit: true }), { waitLandingMs: 30_000 });
+    S.sim.endEpoch(); crowd(S.sim); S.sim.endEpoch(); S.sim.endEpoch();
+    S.clock.t = S.sim.unixTs + 400;
+    await first.sync();
+    const freshWallet = new PublicKey(randomBytes(platformCsprng, 32)).toBase58();
+    const payee = await openPrivateBalance({ deps: S.deps, storage: new MemoryStore(), localKey: KEY_B });
+    const request = (await payee.wallet.createRequest({})).text;
+    payee.close();
+    // the device that made them: its funders were read at deposit time (none here)
+    expect(seen(first.wallet, depositWallet.toBase58(), exitWallet, freshWallet, request)).toEqual({ own: 'own-deposit-wallet', ownDepositTiming: true, exitRecurrence: true, other: null, topUp: true });
+    const words = await first.words();
+    const total = first.wallet.balance().totalLamports;
+    first.close();
+    // a cleared browser (the Tor Browser case): the 24 words only
+    const back = await openPrivateBalance({ deps: S.deps, storage: new MemoryStore(), windows, localKey: KEY_A });
+    await back.sync();
+    await back.restore(words);
+    await back.sync();
+    expect(back.wallet.balance().totalLamports).toBe(total);
+    // the same, except the funders: they cannot come back from the words, so any other wallet asks first
+    expect(seen(back.wallet, depositWallet.toBase58(), exitWallet, freshWallet, request)).toEqual({ own: 'own-deposit-wallet', ownDepositTiming: true, exitRecurrence: true, other: 'funders-unknown', topUp: true });
+    back.close();
+  }, 300_000);
+});
+

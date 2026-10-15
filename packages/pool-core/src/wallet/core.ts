@@ -246,6 +246,27 @@ export function createStyxWallet(deps: StyxWalletDeps) {
     return { deposits, exits };
   }
 
+  /**
+   * restore-record 2026-10-15: the deposits found from the words alone (wallet/scan.ts, recoverable mode) have no
+   * deposit or migration entry. Their notes name the wallet that paid each one (the fee payer of its transaction), the
+   * door (the note holds the minted value), the landing time and the tree, all from the chain.
+   */
+  function recoveredDeposits(v: Vault): { address: string; door: bigint; time: number; g: number; migrated: boolean }[] {
+    const p = params;
+    const doorOf = new Map<bigint, bigint>((p?.doors ?? []).map((d) => [mintedValue(d, p?.depositFeeBps), d]));
+    const out: { address: string; door: bigint; time: number; g: number; migrated: boolean }[] = [];
+    for (const e of v.all()) {
+      if (e.type !== 'note' || e.data.kind !== '1' || e.data.index === undefined || !e.data.landedAt) continue;
+      const migrated = e.data.migrated === '1';
+      // a migration counts as its own source, as in poolData (an older restored note lacks X: left out, as before)
+      const address = migrated ? (e.data.x ? `mig:${e.data.x}` : '') : e.data.address;
+      if (!address) continue;
+      const minted = BigInt(e.data.v);
+      out.push({ address, door: migrated ? minted : (doorOf.get(minted) ?? minted), time: Number(e.data.landedAt), g: Number(e.data.g ?? '0'), migrated });
+    }
+    return out;
+  }
+
   /** WP10d: the user's deposit wallets, the wallets that funded them (read at deposit time) and the payments received */
   function linkRecord(): { depositWallets: string[]; funders: string[]; fundersUnknown: string[]; received: bigint[]; exitedTo: Map<string, PriorExits> } {
     const v = need(vault, 'record');
@@ -265,6 +286,12 @@ export function createStyxWallet(deps: StyxWalletDeps) {
       if (e.type === 'note' && e.data.received === '1') received.push(BigInt(e.data.v));
       if (e.type === 'received' && e.data.v) received.push(BigInt(e.data.v));
     }
+    // restore-record: the funders of a recovered deposit were read at deposit time and the words cannot bring them
+    // back: unknown, so an exit to another wallet asks first (fix3's rule)
+    for (const d of recoveredDeposits(v)) {
+      depositWallets.push(d.address);
+      if (!d.migrated && !fundersUnknown.includes(d.address)) fundersUnknown.push(d.address);
+    }
     return { depositWallets, funders, fundersUnknown, received, exitedTo };
   }
 
@@ -277,6 +304,7 @@ export function createStyxWallet(deps: StyxWalletDeps) {
     const inflows: { time: number; amount: bigint }[] = [];
     // WP10f item 3: when payments reached this wallet (a received note's landing, a redeemed link's landing)
     const received: { time: number }[] = [];
+    const attempted = new Set<string>();
     for (const e of v.all()) {
       if (e.type === 'inflow') inflows.push({ time: Number(e.data.time), amount: BigInt(e.data.amount) });
       if (e.type === 'note' && e.data.received === '1' && e.data.landedAt) received.push({ time: Number(e.data.landedAt) });
@@ -286,9 +314,19 @@ export function createStyxWallet(deps: StyxWalletDeps) {
         if (e.data.landedAt) deposits.push({ address: e.data.address, door: BigInt(e.data.door), time: Number(e.data.landedAt), g: Number(e.data.g ?? '0') });
       }
       if (e.type === 'vjs-attempt' && e.data.landedAt) {
+        if (e.data.nf1) attempted.add(e.data.nf1);
         if (e.data.exitTo) exits.push({ recipient: e.data.exitTo, amount: BigInt(e.data.vOut), time: Number(e.data.landedAt) });
         if (e.data.payee) payees.push({ id: e.data.payee, time: Number(e.data.landedAt) });
       }
+    }
+    // restore-record: the recovered deposits, and the exits read back from the chain (an 'exited' entry with its time)
+    // that no landed attempt of this device names
+    for (const d of recoveredDeposits(v)) {
+      addresses.push(d.address);
+      deposits.push({ address: d.address, door: d.door, time: d.time, g: d.g });
+    }
+    for (const e of v.all()) {
+      if (e.type === 'exited' && e.data.at && e.data.to && e.data.v && !attempted.has(e.id.slice('exited:'.length))) exits.push({ recipient: e.data.to, amount: BigInt(e.data.v), time: Number(e.data.at) });
     }
     return { addresses, deposits, exits, inflows, payees, received };
   }
@@ -486,6 +524,17 @@ export function createStyxWallet(deps: StyxWalletDeps) {
     // nullifiers the replica holds; the scan alone marks only notes it knew before the batch
     for (const e of v.all()) {
       if (e.type === 'note' && e.data.nf && e.data.spent !== '1' && replica.nullifiers.has(e.data.nf)) await v.update(e.id, { data: { spent: '1' } });
+    }
+    // restore-record 2026-10-15: the user's own exits, read back from the chain: a VJS that spent a note of this wallet
+    // and paid out (v_out > 0) to a wallet. Kept like a landed exit (WP10e item 4), with its time, so later exits sum by
+    // destination and the guard sees them again after a restore; an exit this device recorded is not written twice
+    const mine = new Set<string>();
+    for (const e of v.all()) if (e.type === 'note' && e.data.nf) mine.add(e.data.nf);
+    for (const ev of replica.events) {
+      if (ev.kind !== 'vjs' || ev.meta.vOut <= 0n || !(mine.has(toHex(ev.log.nf1)) || mine.has(toHex(ev.log.nf2)))) continue;
+      const id = `exited:${toHex(ev.log.nf1)}`;
+      if (v.get(id)) continue;
+      await v.writePending([{ id, type: 'exited', value: '0', clear: { kind: 'never' }, data: { to: new PublicKey(ev.meta.recipient).toBase58(), v: ev.meta.vOut.toString(), at: String(ev.meta.unixTs) } }]);
     }
     for (const hit of hits) if (hit.kind === 'deposit') emit({ kind: 'depositConfirmed', noteId: hit.noteId, door: hit.v, slot: hit.slot });
     const crowd = poolData().deposits.length;
