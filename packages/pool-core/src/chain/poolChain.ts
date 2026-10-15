@@ -9,7 +9,7 @@
  * while the wallet awaits a landing, each new transaction's logs fetched once.
  */
 import { PublicKey, type Connection } from '@solana/web3.js';
-import { readU64le } from '../felt';
+import { readU64le, toHex } from '../felt';
 import { pdas, ZK_SHIELDED } from './ix';
 import type { PoolParams } from '../constants';
 import type { PoolChain } from '../wallet/types';
@@ -27,10 +27,36 @@ export function paramsFromConfig(b: Uint8Array): PoolParams {
     a: P(0), F: P(1), C_note: P(2), V_min: P(3), V_exit: P(4), doors, epochSlots, windowSlots: Number(P(12)), slotMs: SLOT_MS,
     // a fresh note is spendable once the next checkpoint names it: at most one epoch (founder: 5 minutes)
     maturitySeconds: Math.max(Number(P(8)), Math.ceil((epochSlots * SLOT_MS) / 1000)),
+    // speed2-2026-10-15: P(8) itself, for the screens' wait only (the rule above is unchanged)
+    chainMaturitySeconds: Number(P(8)),
     era: readU64le(b, 8), g: readU64le(b, 664),
     depositFeeBps: b.length >= 912 ? readU64le(b, 904) : 0n,
     claimsOn: P(20) === 1n,
   };
+}
+
+/**
+ * speed2-2026-10-15: the chain's own slot time in ms, from the synced checkpoints (slot and block time, the same for
+ * every wallet): the newest one and the newest one at least `minSpanSlots` before it; null when the replica holds no
+ * such pair or the value is not a plausible slot time. For what the screens show and when the wallet asks the mirror;
+ * never for a rule (maturitySeconds, the guard and the discreet window keep SLOT_MS).
+ */
+export function observedSlotMs(cps: readonly { slot: bigint; unixTs: bigint | number }[], minSpanSlots = 7_500): number | null {
+  const b = cps[cps.length - 1];
+  if (!b) return null;
+  for (let i = cps.length - 2; i >= 0; i--) {
+    const a = cps[i];
+    if (b.slot - a.slot < BigInt(minSpanSlots)) continue;
+    const ms = ((Number(b.unixTs) - Number(a.unixTs)) * 1000) / Number(b.slot - a.slot);
+    return ms >= 50 && ms <= 2_000 ? ms : null;
+  }
+  return null;
+}
+
+/** the nf1 (hex) of a P1V2VJS window event, else null */
+export function vjsNf1Of(ev: Uint8Array): string | null {
+  if (ev.length < 43 || String.fromCharCode(...ev.subarray(0, 7)) !== 'P1V2VJS') return null;
+  return toHex(ev.subarray(11, 43));
 }
 
 /** the VJS and other pool events of one transaction's logs ('Program data:' lines), as window events */
@@ -130,6 +156,13 @@ export function connectionPoolChain(conn: Connection, era: bigint, o: { pollLogs
       if (readU64le(b, o + 24) !== n) return null; // overwritten by a later checkpoint
       const dv = new DataView(b.buffer, b.byteOffset);
       return { tree: dv.getUint32(o, true), count: dv.getUint32(o + 4, true), root: b.slice(o + 32, o + 64) };
+    },
+    async landingOf(signature, nf1) {
+      // speed2-2026-10-15 item 4: the transaction a job status names, read once: it is this payment's landing only when it
+      // carries the VJS of this nf1 and no error (the check the polled feed makes); its slot is the chain's, never the worker's
+      const tx = await readTxLogs(o.raw ?? rawRpcOfConnection(conn), signature, 'confirmed');
+      if (!tx || tx.err || typeof tx.slot !== 'number') return null;
+      return eventsOf(tx.logMessages).some((ev) => vjsNf1Of(ev) === nf1) ? BigInt(tx.slot) : null;
     },
     onLogs(cb, awaiting) {
       if (o.pollLogsMs) return pollingLogs(conn, pdas.acc(era), cb, awaiting ?? (() => true), o.pollLogsMs, o.idleCheckMs ?? 500, o.raw ?? rawRpcOfConnection(conn));

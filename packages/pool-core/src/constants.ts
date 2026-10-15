@@ -97,6 +97,8 @@ export interface PoolParams {
   slotMs: number;
   /** maturity of a fresh deposit in seconds (at most 300, founder) */
   maturitySeconds: number;
+  /** speed2-2026-10-15: the chain's maturity parameter P(8) in seconds, for the screens' wait only; absent = maturitySeconds */
+  chainMaturitySeconds?: number;
   /** era and current tree */
   era: bigint;
   g: bigint;

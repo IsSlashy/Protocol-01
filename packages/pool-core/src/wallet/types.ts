@@ -81,7 +81,7 @@ export interface RelayerClient {
   sweep?(body: Uint8Array): Promise<Uint8Array>;
   /** WP10c: the state of one job on the worker, by the id the sender computes from its own statement (no other
    * input); the same relayer already saw the submission. Absent: the wallet waits on the chain alone. */
-  status?(id: string): Promise<{ state: string; reason?: string; position?: number }>;
+  status?(id: string): Promise<{ state: string; reason?: string; position?: number; signature?: string }>;
   /** how this client reaches the relayer: over OHTTP, or plainly (then the notice says the relayer sees the IP) */
   route?: { oblivious: boolean; notice: string };
 }
@@ -99,6 +99,11 @@ export interface PoolChain {
   onLogs(cb: (events: Uint8Array[], slot?: bigint) => void, awaiting?: () => boolean): () => void;
   /** the on-chain checkpoint-table row of checkpoint number n (a global read), null once the ring overwrote it */
   checkpointRow?(n: bigint): Promise<{ tree: number; count: number; root: Uint8Array } | null>;
+  /**
+   * speed2-2026-10-15 item 4: the slot of `signature` when that transaction landed this payment (the VJS of `nf1`, hex,
+   * with no error), else null: a job status that names a landing is believed only once the chain shows it.
+   */
+  landingOf?(signature: string, nf1: string): Promise<bigint | null>;
 }
 
 export interface StyxWalletDeps {
