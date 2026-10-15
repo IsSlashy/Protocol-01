@@ -4,12 +4,12 @@
  * client IP reaches only the relayer's in-memory limiter of the current window;
  * nothing here logs or stores it. The mirror answers only by epoch number.
  */
-import { OHTTP_LIMIT_KEY, type Relayer } from '../relayer/index';
+import { OHTTP_LIMIT_KEY, type JobStatus, type Relayer } from '../relayer/index';
 import type { Mirror } from '../mirror/index';
 import { MEDIA_KEYS, MEDIA_RES, type Gateway } from '../ohttp/index';
 import { decodeRequest as decodeBRequest, encodeResponse as encodeBResponse } from '../ohttp/bhttp';
 import { MIGRATE_PATH, RELAY_PATH, SWEEP_PATH } from '../transport/http';
-import { padZeros, READ_PATH, responseBucket } from '../transport/ohttpRead';
+import { JOB_STATUS_METHOD, padZeros, READ_PATH, responseBucket } from '../transport/ohttpRead';
 import { handleRead, type ReadGuard } from './read';
 import type { PowGate, PowRefusal } from '../pow';
 export { createPowGate, powSecretFromHex, POW_HEADER, POW_PATH, type PowGate } from '../pow';
@@ -110,7 +110,40 @@ export async function handleOhttp(gateway: Gateway, relayer: Relayer, submitterK
  * global caps), and pads the inner response to a size bucket before sealing it back, so the relay learns little from
  * sizes. Garbage is refused before anything else (400, empty).
  */
-export interface ReadPath { upstream: (body: string) => Promise<{ status: number; body: string }>; guard: ReadGuard }
+export interface ReadPath {
+  upstream: (body: string) => Promise<{ status: number; body: string }>;
+  guard: ReadGuard;
+  /** speed2-2026-10-15 item 4: the relayer's job status (relayer/index.ts status), answered here, never upstream */
+  status?: (id: string) => JobStatus;
+}
+
+const JOB_STATES = new Set(['queued', 'running', 'landed', 'refused', 'failed', 'discreet', 'unknown']);
+
+/** the job status call (transport/ohttpRead.ts sealedJobStatus): its JSON-RPC id and the job id, else null */
+function jobStatusCall(req: { method: string; body?: Uint8Array }): { rpcId: number | string | null; job: string } | null {
+  if (req.method !== 'POST' || !req.body || req.body.length > 1_024) return null;
+  let c: { method?: unknown; id?: unknown; params?: unknown };
+  try { c = JSON.parse(new TextDecoder().decode(req.body)) as typeof c; } catch { return null; }
+  if (!c || typeof c !== 'object' || Array.isArray(c) || c.method !== JOB_STATUS_METHOD) return null;
+  const rpcId = typeof c.id === 'number' || (typeof c.id === 'string' && c.id.length <= 32) ? c.id : null;
+  return { rpcId, job: Array.isArray(c.params) && typeof c.params[0] === 'string' ? c.params[0] : '' };
+}
+
+/**
+ * The answer to a job status call. Every field is bounded (a known state, a number, a short reason, a signature), so
+ * every outcome, an unknown job and a refused call included, fits the smallest response bucket: one sealed size.
+ */
+function jobStatusReply(read: ReadPath, call: { rpcId: number | string | null; job: string }): HttpReply {
+  const s = read.status && /^[0-9a-f]{32}$/.test(call.job) ? read.status(call.job) : null;
+  const result = s && JOB_STATES.has(s.state) ? {
+    state: s.state,
+    ...(Number.isSafeInteger(s.position) ? { position: s.position } : {}),
+    ...(typeof s.reason === 'string' ? { reason: s.reason.replace(/[^\x20-\x7e]/g, '').slice(0, 64) } : {}),
+    ...(typeof s.signature === 'string' && /^[1-9A-HJ-NP-Za-km-z]{32,88}$/.test(s.signature) ? { signature: s.signature } : {}),
+  } : null;
+  const body = result ? { jsonrpc: '2.0', id: call.rpcId, result } : { jsonrpc: '2.0', id: call.rpcId, error: { code: -32601, message: 'no job status here' } };
+  return { status: 200, body: JSON.stringify(body), contentType: 'application/json' };
+}
 
 export async function handleOhttpRead(gateway: Gateway, read: ReadPath, encRequest: Uint8Array): Promise<HttpReply> {
   let d: Awaited<ReturnType<Gateway['decapsulate']>>;
@@ -121,7 +154,8 @@ export async function handleOhttpRead(gateway: Gateway, read: ReadPath, encReque
   } catch {
     return { status: 400, body: new Uint8Array(0), contentType: MEDIA_RES };
   }
-  const r = inner.path === READ_PATH ? await handleRead(read, { method: inner.method, body: inner.body }) : err(404, 'path');
+  const call = inner.path === READ_PATH ? jobStatusCall({ method: inner.method, body: inner.body }) : null;
+  const r = call ? jobStatusReply(read, call) : inner.path === READ_PATH ? await handleRead(read, { method: inner.method, body: inner.body }) : err(404, 'path');
   const body = typeof r.body === 'string' ? new TextEncoder().encode(r.body) : r.body;
   const res = encodeBResponse({ status: r.status, headers: [['content-type', r.contentType]], body });
   return { status: 200, body: await d.respond(padZeros(res, responseBucket(res.length))), contentType: MEDIA_RES };

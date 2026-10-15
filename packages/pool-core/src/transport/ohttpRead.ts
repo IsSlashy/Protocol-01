@@ -97,6 +97,25 @@ export function ohttpReader(r: OhttpRoute, fetchFn: FetchLike, fixed?: FixedForT
   });
 }
 
+/**
+ * speed2-2026-10-15 item 4: the job status of the OHTTP route (the plain route has its own, relayer/index.ts status).
+ * It is asked as one more sealed read, so it needs no proof of work and leaves and comes back at the size of any read
+ * (the gateway answers it itself, never the RPC: server/handlers.ts handleOhttpRead). The worker learns a job id it
+ * already holds, without the IP; the site sees one more sealed read from an IP that just sealed a submission.
+ */
+export const JOB_STATUS_METHOD = 'styxJobStatus';
+export interface JobStatusAnswer { state: string; position?: number; reason?: string; signature?: string }
+
+/** the job's status through a sealed reader, or null when the route cannot tell (an error, an older worker) */
+export async function sealedJobStatus(reader: JsonRpcReader, id: string): Promise<JobStatusAnswer | null> {
+  if (!/^[0-9a-f]{32}$/.test(id)) throw new Error('job id');
+  const r = await reader(JSON.stringify({ jsonrpc: '2.0', id: 1, method: JOB_STATUS_METHOD, params: [id] }));
+  if (r.status !== 200) return null;
+  let j: { result?: JobStatusAnswer | null };
+  try { j = JSON.parse(r.body) as typeof j; } catch { return null; }
+  return j.result && typeof j.result.state === 'string' ? j.result : null;
+}
+
 /** Reads posted plainly to the site's read proxy: the site sees the IP and the read; the RPC sees only the site. */
 export function plainReader(url: string, fetchFn: FetchLike): JsonRpcReader {
   const te = new TextEncoder();
