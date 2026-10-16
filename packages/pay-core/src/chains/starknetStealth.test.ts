@@ -4,7 +4,7 @@ import { ec } from 'starknet';
 import {
   encodeStealthMetaAddress,
   kemGenerateKeypair,
-} from '@protocol-01/specter-sdk/core';
+} from '../specter';
 import {
   generateStarknetStealth,
   deriveStarknetStealthKey,

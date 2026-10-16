@@ -3,8 +3,8 @@
  * ERC-20 path.
  *
  * The PQ discovery half (meta derivation, ML-KEM encapsulation, stealth
- * derivation, and event scan/reassembly) reuses `@protocol-01/specter-sdk`
- * unchanged. The value half runs as plan B while STRK20 Privacy Pool access
+ * derivation, and event scan/reassembly) reuses the specter-sdk crypto
+ * (now ../specter) unchanged. The value half runs as plan B while STRK20 Privacy Pool access
  * is gated: send() executes a plain ERC-20 transfer to the counterfactual
  * stealth account plus a STRK cushion, and announces the ML-KEM handshake
  * via the pq_announcer contract, all in one multicall. AMOUNTS ARE PUBLIC on
@@ -43,7 +43,7 @@ import {
   parseStealthMetaAddress,
   kemGenerateKeypair,
   toHex,
-} from '@protocol-01/specter-sdk/core';
+} from '../specter';
 import {
   Account,
   RpcProvider,
