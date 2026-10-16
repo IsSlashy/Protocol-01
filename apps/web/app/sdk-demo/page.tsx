@@ -446,6 +446,17 @@ function SDKDemoContent() {
 
   return (
     <StyxShell>
+      {/* Retired on 2026-10-16 (founder pick): the v1 SDKs this page shows are no
+          longer maintained, so the page opens on that and tells nobody to
+          install them. The tabs stay as a record of the v1 interface. */}
+      <div className="styx-container styx-sdk-retired">
+        <div className="styx-notice" role="note" aria-label={t('sdkDemo.retiredLabel')}>
+          <p className="styx-notice-label">{t('sdkDemo.retiredLabel')}</p>
+          <p className="styx-sdk-retired-title">{t('sdkDemo.retiredTitle')}</p>
+          <p>{t('sdkDemo.retiredBody')}</p>
+        </div>
+      </div>
+
       <ContentMast
         waves="corner"
         size="short"
@@ -462,8 +473,9 @@ function SDKDemoContent() {
         }
       />
 
-      {/* The install line, with what it is. */}
-      <section className="styx-sdk-install" aria-label={t('sdkDemo.installTitle')}>
+      {/* The chips. The install line that stood beside them went on 2026-10-16
+          with the packages it installed. */}
+      <section className="styx-sdk-install">
         <div className="styx-container styx-sdk-install-inner">
           <ul className="styx-sdk-chips">
             <li className="styx-chip">
@@ -476,11 +488,6 @@ function SDKDemoContent() {
             <li className="styx-chip">{t('sdkDemo.beta')}</li>
             <li className="styx-chip">{t('sdkDemo.onChainVerification')}</li>
           </ul>
-          <CodeBlock
-            title={t('sdkDemo.installCodeTitle')}
-            code="pnpm add @protocol-01/specter-sdk @protocol-01/p01-js"
-          />
-          <p className="styx-sdk-note">{t('sdkDemo.installNote')}</p>
         </div>
       </section>
 
@@ -683,24 +690,6 @@ const keypair = deriveStealthPrivateKey(
       </Block>
 
       <Steps title={t('sdkDemo.archTitle')} steps={stack} note={t('sdkDemo.proofNote')} />
-
-      <Block title={t('sdkDemo.installTitle')}>
-        <CodeBlock
-          title={t('sdkDemo.installCodeTitle')}
-          code={`# Stealth addresses and the service registry (retired 2026-10-16, v1 only)
-pnpm add @protocol-01/specter-sdk
-
-# Pay button, subscription widgets, wallet provider (p01-js retired 2026-10-16, v1 only)
-pnpm add @protocol-01/p01-js @protocol-01/rpc-config
-
-# Server side for merchants: vaults, claims, license keys (frozen, v1 only)
-pnpm add @protocol-01/merchant-sdk
-
-# Optional: Login with P-01
-pnpm add @protocol-01/auth-sdk`}
-        />
-        <p className="styx-sdk-note">{t('sdkDemo.installNote')}</p>
-      </Block>
     </div>
   );
 }

@@ -536,7 +536,9 @@ const fr: Translations = {
     heroKicker: 'Aper\u00e7u d\u00e9veloppeur',
     heroSubtitle: 'Des briques pour les apps Solana : adresses furtives, boutons de paiement marchands et coffres d’abonnement. Devnet uniquement, pas d’audit externe.',
     admissionTitle: 'Devnet uniquement, pas d’audit externe',
-    installNote: 'Retirés le 2026-10-16 : specter-sdk, p01-js et privacy-sdk sont v1 seulement et plus maintenus, et leur source a quitté ce dépôt ; npm garde la 0.4.3, la 0.3.2 et la 1.0.5 telles que publiées. merchant-sdk est gelé avec les abonnements v1.',
+    retiredLabel: 'Retiré',
+    retiredTitle: 'Retirés le 2026-10-16 : ces SDK v1 ne sont plus maintenus.',
+    retiredBody: 'specter-sdk, p01-js et privacy-sdk sont v1 seulement et leur source a quitté ce dépôt : ne les installez pas. merchant-sdk est gelé avec les abonnements v1. Les onglets ci-dessous restent comme trace de l’interface v1. Styx v2, c’est l’application sur styx.cash/app.',
     proofNote: 'Les preuves sont fondées sur le hachage, sans setup de confiance ni courbe elliptique ; les adresses furtives et les signatures utilisent encore X25519 et Ed25519.',
     onChainVerification: 'V\u00e9rification on-chain',
     // Tabs
@@ -557,7 +559,6 @@ const fr: Translations = {
     archProofLayer: 'Couche de preuves',
     archOnChain: 'On-Chain',
     installTitle: 'Installation',
-    installCodeTitle: 'pnpm (recommand\u00e9)',
     // SDK card descriptions
     sdkSpecterDesc: 'Adresses furtives X25519 + ML-KEM-768, dérivées d’un portefeuille Ed25519. Retiré le 2026-10-16 : v1 seulement, plus maintenu',
     sdkAuthDesc: 'Connexion avec P-01',
@@ -657,9 +658,9 @@ const fr: Translations = {
     requestDevAccess: "Demander l'acc\u00e8s d\u00e9veloppeur",
     walletLabel: 'Portefeuille :',
     // SDK Integration
-    sdkIntegrationTitle: '2. p01-js sur votre site',
+    sdkIntegrationTitle: '2. p01-js sur un site (v1, retiré)',
     sdkIntegrationDesc: 'p01-js prend un identifiant et un nom de marchand, sans clé API : le portefeuille approuve chaque demande. Il transmet les demandes à l’extension portefeuille Styx, qui est en pause.',
-    sdkIntegrationCodeTitle: 'Configurer p01-js (devnet)',
+    sdkIntegrationCodeTitle: 'Configuration de p01-js (v1, retiré)',
     // Create Stream
     createStreamTitle: '3. S’abonner : côté abonné',
     createStreamDesc: 'Dans l’application web, un abonnement se paie depuis une note du pool, sur le circuit 7, et le coffre est adressé par un engagement, pas par le portefeuille. Depuis votre propre site, p01-js le demande à l’extension portefeuille. ',
