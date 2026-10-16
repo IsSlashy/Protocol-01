@@ -4,10 +4,11 @@
  *
  * ## The layout is NOT re-derived here
  *
- * Every byte offset comes from `packages/specter-sdk/src/service-registry/
- * account.ts`, imported by relative path and used verbatim. Three independent
- * hand-rolled copies of this layout already exist in the repo
- * (`apps/mobile/services/solana/serviceRegistry.ts` reuses the SDK;
+ * Every byte offset comes from `packages/merchant-sdk/src/service-registry/
+ * account.ts` (in specter-sdk until 2026-10-16), imported by relative path and
+ * used verbatim. Three independent hand-rolled copies of this layout already
+ * exist in the repo (`apps/mobile/services/solana/serviceRegistry.ts` reuses
+ * the same module;
  * `apps/extension/src/shared/services/onchainServiceRegistry.ts` re-implements
  * it), and a fourth that drifts is how a roster silently turns into garbage
  * names and a wrong `retailer` — which is the JOIN KEY between a subscription
@@ -41,7 +42,7 @@ import {
   SERVICE_REGISTRY_DISCRIMINATOR,
   decodeServiceRegistryAccount,
   type ServiceRegistryAccount,
-} from '../../../../packages/specter-sdk/src/service-registry/account';
+} from '../../../../packages/merchant-sdk/src/service-registry/account';
 
 export { SERVICE_REGISTRY_DISCRIMINATOR };
 export type { ServiceRegistryAccount };
