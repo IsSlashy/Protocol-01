@@ -160,13 +160,19 @@ describe('the worker store', () => {
     expect(await links.apply(encodeLinkDelete({ s, owner }))).toBe('missing');
   });
 
-  it('one lifetime for every kind (400 days from the owner\'s last put): the record never tells the kind', async () => {
+  it('one lifetime for every kind (400 days from the owner\'s last put): neither the put nor the record tells the kind', async () => {
     const t = 1_800_000_000_000;
     const { kv, links } = store({ now: () => t });
+    const bodies: Uint8Array[] = [];
     for (const [k, text] of KINDS) {
       const { s, owner } = shortLinkSecrets(WALLET, shortLinkPayload(k, text));
-      expect(await links.apply(put(s, owner, shortLinkPayload(k, text)))).toBe('stored');
+      bodies.push(put(s, owner, shortLinkPayload(k, text)));
+      expect(await links.apply(bodies[bodies.length - 1])).toBe('stored');
     }
+    // the puts: one size, the same op byte, and no lifetime field at all (op | id | owner | blob)
+    expect(new Set(bodies.map((b) => b.length))).toEqual(new Set([LINK_BODY_BYTES]));
+    expect(new Set(bodies.map((b) => b[0])).size).toBe(1);
+    for (const b of bodies) expect(Object.keys(decodeLinkBody(b)!).sort()).toEqual(['blob', 'id', 'op', 'owner']);
     const records = [...kv.m.values()];
     expect(new Set(records.map((r) => r.length))).toEqual(new Set([LINK_RECORD_BYTES]));
     expect(new Set(records.map((r) => toHex(r.subarray(0, 9))))).toHaveProperty('size', 1);

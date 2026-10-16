@@ -833,8 +833,9 @@ export function createStyxWallet(deps: StyxWalletDeps) {
       return shortLinkSecrets(shortLinkWalletKey(need(msMem, 'short link')), shortLinkPayload(kind, text));
     },
     /**
-     * The requests and link payments this wallet is done with (a request paid; a link payment claimed or taken back):
-     * the app deletes their short links with the owner token (every link has one lifetime, shortLink.ts).
+     * The requests and link payments this wallet is done with (a request paid; a link payment claimed, taken back, or
+     * past its expiry at the last checkpoint, when no holder can claim it any more and only the take-back works): the
+     * app deletes their short links with the owner token (every link has one lifetime, shortLink.ts).
      */
     shortLinksDone(): { kind: 'request' | 'claim'; text: string }[] {
       const v = need(vault, 'short links');
@@ -843,7 +844,8 @@ export function createStyxWallet(deps: StyxWalletDeps) {
         if (e.type !== 'request' || e.data.paid !== '1' || !e.data.S || !e.data.o) continue;
         out.push({ kind: 'request', text: encodeRequest({ version: 1, o: fromHex(e.data.o), S: fromHex(e.data.S), amount: BigInt(e.data.amount ?? '0'), expiry: BigInt(e.data.expiry ?? '0') }) });
       }
-      for (const c of this.claimRefunds()) if (c.link && (c.claimed || c.refunded)) out.push({ kind: 'claim', text: c.link });
+      const cp = replica.latestCheckpoint();
+      for (const c of this.claimRefunds()) if (c.link && (c.claimed || c.refunded || (cp !== null && cp.slot >= c.tExp))) out.push({ kind: 'claim', text: c.link });
       return out;
     },
     /** The four costs the wallet shows before a self-submission (SD 8 "Refusal"). */
