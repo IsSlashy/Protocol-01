@@ -134,6 +134,9 @@ export interface DilutedExitView {
   onPiece?: (k: number, r: SendResult) => void;
 }
 
+/** what a short link carries (pool-core ShortLinkKind) */
+export type ShortLinkKindView = "address" | "request" | "claim";
+
 export interface StyxWalletView {
   balance(): BalanceView;
   poolParams(): PoolParamsView;
@@ -167,6 +170,12 @@ export interface StyxWalletView {
   address?(): string;
   /** The core's wallet.claim(linkText): the holder of a link claims it into their private balance (the link's key signs). */
   claim?(link: string): Promise<SendResult>;
+  /**
+   * Founder 2026-10-16: the short link (https://<site>/r#<secret>) of a request, a Styx address or a claim link, stored
+   * sealed on our worker through the sealed routes; null when none could be made (no sealed route, a refusal, a network
+   * failure): the screen then shows the full link alone. Absent: this build makes none.
+   */
+  shortLink?(kind: ShortLinkKindView, text: string): Promise<string | null>;
   /**
    * The link payments this wallet made that it can take back (the vault's 'claim-refund' openings, backed up at the
    * handoff), and the take-back itself around the core's buildClaimRefund. Neither is a wallet-level call in the core

@@ -69,16 +69,7 @@ export default function UnclaimedLinks({ slot }: { slot: bigint | null }) {
             <li key={c.id} className="flex items-center justify-between gap-3 py-1 text-xs">
               <div className="min-w-0">
                 <p className="font-mono text-p01-text">{t("v2.takeBack.row").replace("{amount}", formatSol(c.lamports))}</p>
-                {c.link && (
-                  <button
-                    type="button"
-                    className="styx-tool-note underline underline-offset-2"
-                    onClick={() => void navigator.clipboard?.writeText(claimShareUrl(c.link!, window.location.origin))}
-                    data-testid="v2-takeback-copy"
-                  >
-                    {t("v2.takeBack.copy")}
-                  </button>
-                )}
+                {c.link && <CopyLinkAgain link={c.link} label={t("v2.takeBack.copy")} />}
                 {!expired && slot !== null && (
                   <p className="styx-tool-note">{t("v2.takeBack.waiting").replace("{wait}", formatWait(slotsToSeconds(c.tExp - slot)))}</p>
                 )}
@@ -94,5 +85,31 @@ export default function UnclaimedLinks({ slot }: { slot: bigint | null }) {
         })}
       </ul>
     </div>
+  );
+}
+
+/**
+ * Copies the link again: its short link when the core makes one (founder 2026-10-16), else the full one. The short link
+ * is made on the click only (no sealed put per row at every open); the clipboard gets the promise where the browser
+ * takes one, so the put's wait does not lose the click.
+ */
+function CopyLinkAgain({ link, label }: { link: string; label: string }) {
+  const { wallet } = usePayV2();
+  async function copy() {
+    const text = (async () => (wallet?.shortLink ? await wallet.shortLink("claim", link).catch(() => null) : null) ?? claimShareUrl(link, window.location.origin))();
+    if (typeof ClipboardItem !== "undefined" && navigator.clipboard?.write) {
+      try {
+        await navigator.clipboard.write([new ClipboardItem({ "text/plain": text.then((x) => new Blob([x], { type: "text/plain" })) })]);
+        return;
+      } catch {
+        // this browser takes no promise in a ClipboardItem: the text itself below
+      }
+    }
+    await navigator.clipboard?.writeText(await text);
+  }
+  return (
+    <button type="button" className="styx-tool-note underline underline-offset-2" onClick={() => void copy()} data-testid="v2-takeback-copy">
+      {label}
+    </button>
   );
 }

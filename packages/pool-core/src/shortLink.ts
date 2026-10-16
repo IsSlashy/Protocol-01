@@ -19,7 +19,6 @@ import { hkdf } from '@noble/hashes/hkdf.js';
 import { hmac } from '@noble/hashes/hmac.js';
 import { sha256 } from '@noble/hashes/sha2.js';
 import { concat, toHex, u32le, utf8 } from './felt';
-import { hk } from './keys';
 import { base64url, fromBase64url } from './notes';
 import { randomBytes, type Csprng } from './rng';
 
@@ -59,10 +58,10 @@ export const linkOutcomeOf = (code: number): LinkOutcome => OUTCOMES[code] ?? 'r
 
 const label = (l: string) => utf8(`P01/v2/short-link/${l}`);
 
-/** the wallet's short-link key (wallet/core.ts shortLinkSecrets): HKDF of the 24-word secret, its own label */
+/** the wallet's short-link key (wallet/core.ts shortLinkSecrets): HKDF of the 24-word secret (keys.ts hk), its own label */
 export function shortLinkWalletKey(ms: Uint8Array): Uint8Array {
   if (ms.length !== 32) throw new Error('ms: 32 bytes');
-  return hk(ms, label('wallet'), 32);
+  return hkdf(sha256, ms, new Uint8Array(0), label('wallet'), 32);
 }
 
 /** s and the owner token of one payload: the same on every device of the wallet, unrelated without its key */

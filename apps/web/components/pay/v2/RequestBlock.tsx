@@ -7,6 +7,7 @@ import { errorKey, isBackupRefusal } from "@/lib/pay-v2/errors";
 import { usePayV2 } from "@/lib/pay-v2/wire";
 import { checkFreeAmount, formatSol } from "@/lib/pay-v2/amount";
 import { payShareUrl } from "@/lib/pay-v2/payLink";
+import { useShortLink } from "@/lib/pay-v2/shortLink";
 import { AmountField, PRIMARY, setupState } from "./parts";
 import SetupDialog from "./SetupDialog";
 import { FreshBackupButton } from "./FreshBackup";
@@ -15,8 +16,9 @@ import { FreshBackupButton } from "./FreshBackup";
  * Ask for a payment with the v2 switch on: an optional free amount up to 10 SOL (empty = the payer chooses), then the
  * core's createRequest, whose secrets are backed up before the text is returned (wp9core-api). The request is shown as
  * its clickable link (founder 2026-10-07 16:10: https://<site>/pay#request=..., the request after the "#" only), with
- * Copy and the QR of that link; the raw text stays folded under "Copy the raw text" for a Styx app that takes it as
- * text. It carries no address of the receiver's public wallet.
+ * Copy and the QR of that link (founder 2026-10-16: its short link /r#... first once made, "Copy the full link"
+ * beside); the raw text stays folded under "Copy the raw text" for a Styx app that takes it as text. It carries no
+ * address of the receiver's public wallet.
  * Like a send and a claim, a device with no private balance open yet gets the create or unlock dialog first (point 8;
  * the core refuses a request before it), and the request is made once the balance is open (hotfix 2026-10-07).
  * `inlineNotice` off: the page around it says once that the private balance is not connected (/app Receive).
@@ -32,7 +34,11 @@ export default function RequestBlock({ inlineNotice = true }: { inlineNotice?: b
   const [rawCopied, setRawCopied] = useState(false);
   const [setupOpen, setSetupOpen] = useState(false);
   // the request as its clickable link (founder 2026-10-07 16:10), on this site's own origin, the request after the "#"
-  const url = text ? payShareUrl("request", text, window.location.origin) : null;
+  const full = text ? payShareUrl("request", text, window.location.origin) : null;
+  // founder 2026-10-16: the short link first once the core made it (https://<site>/r#...), the full one kept beside it
+  const short = useShortLink("request", text);
+  const url = short ?? full;
+  const [fullCopied, setFullCopied] = useState(false);
   const [backupRefused, setBackupRefused] = useState(false);
 
   const min = useMemo(() => {
@@ -54,6 +60,7 @@ export default function RequestBlock({ inlineNotice = true }: { inlineNotice?: b
     setBackupRefused(false);
     setCopied(false);
     setRawCopied(false);
+    setFullCopied(false);
     try {
       const r = await wallet.createRequest(check.ok ? { amountLamports: check.lamports } : {});
       setText(r.text);
@@ -111,6 +118,19 @@ export default function RequestBlock({ inlineNotice = true }: { inlineNotice?: b
           >
             {copied ? t("v2.request.copied") : t("v2.request.copy")}
           </button>
+          {short && full && (
+            <>
+              <button
+                type="button"
+                className="btn-secondary ml-2 inline-flex items-center gap-2 px-3 py-1.5 text-xs"
+                onClick={() => void navigator.clipboard?.writeText(full).then(() => setFullCopied(true))}
+                data-testid="v2-request-full-copy"
+              >
+                {fullCopied ? t("v2.request.copied") : t("v2.short.copyFull")}
+              </button>
+              <p className="text-xs text-p01-text-dim">{t("v2.short.note")}</p>
+            </>
+          )}
           <details className="text-xs text-p01-text-dim" data-testid="v2-request-raw">
             <summary className="cursor-pointer">{t("v2.request.rawSummary")}</summary>
             <p className="mt-1 break-all font-mono text-p01-text">{text}</p>

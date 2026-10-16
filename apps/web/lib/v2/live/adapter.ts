@@ -15,11 +15,11 @@
  *   (openPrivateBalance: recoverable mode, no setup step, its own background sync); this layer only adds the screens'
  *   extras around it.
  */
-import type { PoolParams, StyxWallet } from "@protocol-01/pool-core";
+import { linkIdHex, SHORT_LINK_TTL, type PoolParams, type ShortLinkClient, type StyxWallet } from "@protocol-01/pool-core";
 import { syncRunner, type PrivateBalance, type SyncMeter } from "@protocol-01/pool-core/easy";
 import type {
   BalanceView, ClaimRefundView, DepositSigner, PaymentPlan, Payee, PoolParamsView, PreparedPayment,
-  SendResult, StyxWalletView, WalletSetupView,
+  SendResult, ShortLinkKindView, StyxWalletView, WalletSetupView,
 } from "@/lib/pay-v2/core";
 import { scheduleSend } from "@/lib/pay-v2/scheduled";
 import type { ChosenMedium, MediumTarget } from "./backupMedia";
@@ -28,6 +28,10 @@ import type { RawStore } from "./idbStore";
 export { meteredMirror, timedFetch, STALL_MS, MIRROR_TIMEOUT_MS, type SyncMeter } from "@protocol-01/pool-core/easy";
 
 export const ADDRESS_KEY = "v2:static-address";
+/** founder 2026-10-16: until when (unix seconds) the worker keeps this wallet's short address link */
+export const SHORT_ADDRESS_KEY = "v2:short-address-until";
+/** the short address link is put again when less than this is left of it (one sealed put a month at most) */
+const SHORT_RENEW_SECONDS = 30 * 86_400;
 export const SCHEDULE_KEY = "v2:scheduled-send";
 const MS_KEY = "wallet:ms";
 /** WP10d point 55: the wallet-guard decisions, in this browser's own store only (never sent anywhere) */
@@ -86,6 +90,9 @@ export async function liveWallet(o: {
   plug?: PrivateBalance;
   /** point 86: where the chain reads and deposits go now (lib/net/readRoute.ts kind()); absent under Tor */
   reads?: () => "ohttp" | "site";
+  /** founder 2026-10-16: the short links' sealed client (pool-core shortLinkClient); absent, no short link is made */
+  links?: ShortLinkClient;
+  now?: () => number;
 }): Promise<LiveWallet> {
   const { core, medium, store, plug } = o;
   let open = !!plug;
@@ -183,6 +190,40 @@ export async function liveWallet(o: {
     },
   };
 
+  /**
+   * Founder 2026-10-16: one sealed put per long link and page (the same promise for every screen that shows it); the
+   * Styx address's short link is kept a year and put again only in its last month (SHORT_ADDRESS_KEY), so opening
+   * Receive sends nothing most days. The secrets come from the core (the wallet's key); a failure gives null, never a
+   * retry loop: the screen shows the full link.
+   */
+  const shortLinks = new Map<string, Promise<string | null>>();
+  function shortLink(kind: ShortLinkKindView, text: string): Promise<string | null> {
+    const links = o.links;
+    if (!links || !open || !text) return Promise.resolve(null);
+    const k = `${kind}:${text}`;
+    let p = shortLinks.get(k);
+    if (!p) {
+      p = (async () => {
+        const secrets = core.shortLinkSecrets(kind, text);
+        const nowS = Math.floor((o.now ?? Date.now)() / 1000);
+        if (kind === "address" && text === address) {
+          // kept with the link's id, so a balance restored or replaced here never trusts another address's record
+          const id = linkIdHex(secrets.s);
+          const [heldId, until] = String((await store.getAny(SHORT_ADDRESS_KEY)) ?? "").split(":");
+          if (heldId === id && Number(until) - nowS > SHORT_RENEW_SECONDS) return links.url(secrets.s);
+          const url = await links.share({ kind, text, secrets });
+          if (url) await store.putAny(SHORT_ADDRESS_KEY, `${id}:${nowS + SHORT_LINK_TTL.address}`);
+          return url;
+        }
+        return links.share({ kind, text, secrets });
+      })().catch(() => null);
+      // a failed put is asked again by the next screen that shows the link, not by this one
+      void p.then((u) => u === null && shortLinks.delete(k));
+      shortLinks.set(k, p);
+    }
+    return p;
+  }
+
   const scheduleStore: LiveExtras["scheduleStore"] = {
     async load() {
       const raw = (await store.getAny(SCHEDULE_KEY)) as string | undefined;
@@ -254,6 +295,7 @@ export async function liveWallet(o: {
       },
       route: () => ({ oblivious: core.route().oblivious, notice: core.route().notice, ...(o.reads ? { reads: o.reads() } : {}) }),
       address: () => (open ? address ?? "" : ""),
+      ...(o.links ? { shortLink } : {}),
       claim: (link: string) => core.claim(link) as Promise<SendResult>,
       exitDiluted: (x) => core.exitDiluted(x) as Promise<{ pieces: bigint[]; kept: bigint; results: SendResult[] }>,
       withdraw: (x) => core.withdraw(x) as Promise<SendResult>,
