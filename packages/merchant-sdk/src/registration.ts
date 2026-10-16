@@ -14,7 +14,7 @@ import {
   type RegisterServiceArgs,
   type UpdateServiceArgs,
   type ServiceEntry,
-} from '../../specter-sdk/src/service-registry/index'; // relative on purpose — see the note in index.ts
+} from './service-registry/index';
 import { type MerchantSdkConfig, resolveProgramIds } from './config';
 
 /**

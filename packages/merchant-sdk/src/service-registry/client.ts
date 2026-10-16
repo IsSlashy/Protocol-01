@@ -1,6 +1,6 @@
 import { Connection, PublicKey } from '@solana/web3.js';
 import bs58 from 'bs58';
-import { REGISTRY_PROGRAM_ID } from '../constants';
+import { REGISTRY_PROGRAM_ID } from './constants';
 import {
   decodeServiceRegistryAccount,
   SERVICE_REGISTRY_DISCRIMINATOR,
