@@ -160,6 +160,14 @@ export class Vault {
    * the irreversible step.
    */
   async writePending(news: Omit<VaultEntry, 'status' | 'createdAt'>[]): Promise<void> {
+    // dupnote 2026-10-16: one entry per note, keyed by its commitment. A second entry of a note kept here (the change
+    // written at the handoff as out:<cm>, found again by its self tag as note:<cm>) was counted twice by the balance and
+    // paired with itself by the planner (nf_1 = nf_2, refused by the relayer)
+    for (const n of news) {
+      if (n.type !== 'note' || !n.data.cm) continue;
+      const held = this.all().find((e) => e.type === 'note' && e.id !== n.id && e.data.cm === n.data.cm);
+      if (held) throw new Error(`the vault already keeps this note as ${held.id}`);
+    }
     const before = new Map(this.entries);
     const now = this.clock();
     for (const n of news) this.entries.set(n.id, { ...n, status: 'pending', createdAt: now });
@@ -256,6 +264,19 @@ export class Vault {
     }
     if (cleared.length) await this.flushLocal([]);
     return cleared;
+  }
+
+  /** Drop entries another entry now stands for (dupnote 2026-10-16: the second entry of a note, merged into the first). */
+  async remove(ids: string[]): Promise<void> {
+    const gone = ids.filter((id) => this.entries.has(id));
+    if (!gone.length) return;
+    for (const id of gone) {
+      this.entries.delete(id);
+      this.onMedia.delete(id);
+      this.inOnline.delete(id);
+      await this.store.delete(`v2e:${id}`);
+    }
+    await this.flushLocal([]);
   }
 
   async markPaid(id: string): Promise<void> {

@@ -9,7 +9,7 @@ import type { NoteHashes } from '../hashes';
 import { sliceRequest, type OwnNote } from '../notes';
 import { claimOf, matchRequestRecord, openAmountOf, selfValueOf } from '../records';
 import { changeSecrets, claimSecrets, selfTag } from '../keys';
-import { pkLimbs } from '../vjs';
+import { pkLimbs, type Slot1State } from '../vjs';
 import { ed25519 } from '@noble/curves/ed25519.js';
 import { TAG_BYTES } from '../records';
 import { openStaticRecord } from '../staticAddr';
@@ -27,6 +27,41 @@ export function noteFromEntry(e: VaultEntry): OwnNote | null {
     cm: fromHex(d.cm), idx: Number(d.idx), g: BigInt(d.g), era: BigInt(d.era), landedAt: Number(d.landedAt ?? '0'),
     state: d.spent === '1' ? 'spent' : 'maturing', depositAddress: d.address || undefined,
   };
+}
+
+/** the vault's entry of the note with commitment `cm` (hex), whatever its id: out:<cm> from a handoff, note:<cm> when found */
+export function noteOfCm(vault: Vault, cm: string): VaultEntry | undefined {
+  return vault.all().find((e) => e.type === 'note' && e.data.cm === cm);
+}
+
+/**
+ * dupnote 2026-10-16: the entries of one note (one commitment) that an earlier version wrote twice (out:<cm> at the
+ * handoff, note:<cm> at a later scan of its landing) merge into the first one written: spent when either is, and one
+ * slot-1 state under its id with the larger attempt counter (R2: no attempt index serves twice). Returns the ids dropped.
+ */
+export async function mergeNoteCopies(vault: Vault): Promise<string[]> {
+  const byCm = new Map<string, VaultEntry[]>();
+  for (const e of vault.all()) if (e.type === 'note' && e.data.cm) byCm.set(e.data.cm, [...(byCm.get(e.data.cm) ?? []), e]);
+  const dropped: string[] = [];
+  for (const es of byCm.values()) {
+    if (es.length < 2) continue;
+    const [keep, ...rest] = [...es].sort((a, b) => a.createdAt - b.createdAt || (a.id < b.id ? -1 : 1));
+    // the first entry's fields, and what only a copy holds (its nf, spent '1' when a sync marked the copy spent)
+    const data: Record<string, string> = Object.assign({}, ...rest.map((e) => e.data), keep.data);
+    await vault.update(keep.id, { status: es.some((e) => e.status === 'confirmed') ? 'confirmed' : keep.status, data });
+    const states = es.map((e) => vault.get(`slot1:${e.id}`)).filter((s): s is VaultEntry => !!s);
+    if (states.some((s) => s.id !== `slot1:${keep.id}`)) {
+      const parsed = states.map((s) => JSON.parse(s.data.state) as Slot1State);
+      const own = vault.get(`slot1:${keep.id}`) ? (JSON.parse(vault.get(`slot1:${keep.id}`)!.data.state) as Slot1State) : null;
+      const state = JSON.stringify({ noteId: keep.id, dummy: own?.dummy ?? parsed.find((p) => p.dummy)?.dummy ?? null, attempts: Math.max(...parsed.map((p) => p.attempts)) });
+      if (own) await vault.update(`slot1:${keep.id}`, { data: { state } });
+      else await vault.writePending([{ id: `slot1:${keep.id}`, type: 'slot1', value: '0', clear: { kind: 'never' }, data: { state } }]);
+    }
+    const gone = [...rest.map((e) => e.id), ...rest.map((e) => `slot1:${e.id}`).filter((id) => vault.get(id))];
+    await vault.remove(gone);
+    dropped.push(...gone);
+  }
+  return dropped;
 }
 
 export interface ScanHit {
@@ -214,7 +249,9 @@ export async function scanEvents(h: NoteHashes, nk: Uint8Array, vault: Vault, ev
             const cm = h.leaf(v, 0n, 0n, nfs[j], h.noteX(o, sec.psi, sec.r), sec.r);
             if (toHex(cm) !== toHex(cms[j])) continue; // a self tag without the matching note: ignored
             const id = `note:${toHex(cm)}`;
-            if (!vault.get(id)) {
+            // dupnote 2026-10-16: the change this device handed over is kept as out:<cm> (vjs.ts writeHandoff); a scan of
+            // the same landing again (a reopen, a second tab) found it here and wrote it a second time
+            if (!noteOfCm(vault, toHex(cm))) {
               const data = {
                 v: v.toString(), a: '0', kind: '0', okind: '0', d: '0', beta: toHex(sec.beta), rho: toHex(nfs[j]), psi: toHex(sec.psi), r: toHex(sec.r), s: toHex(sec.r),
                 cm: toHex(cm), idx: String(idxs[j]), g: String(l.outTree), era: era.toString(), landedAt: String(ev.meta.unixTs),

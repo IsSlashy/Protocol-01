@@ -22,7 +22,7 @@ import { ROUTE_NOTICE_PLAIN } from '../transport/ohttp';
 import { buildAttempt, encodeStatement, planVjs, residualR4, writeHandoff, PlanError, pkLimbs, type Attempt, type BuilderContext, type Payee, type RootContext, type VjsPlan } from '../vjs';
 import { decodeSubmission, encodeSubmission, type Submission } from '../relayer/submission';
 import { MAX_AUTO_RETRIES, mintedValue, OWN_EXIT_CAP_MAX_SECONDS, OWN_EXIT_CAP_MIN_SECONDS, V1_POOL_DENOMINATIONS, type PoolParams } from '../constants';
-import { noteFromEntry, scanEvents, type RecoverScan, type StaticScan } from './scan';
+import { mergeNoteCopies, noteFromEntry, scanEvents, type RecoverScan, type StaticScan } from './scan';
 import type { Balance, ClaimRefund, CreatedWallet, DepositSigner, PaymentPlan, PayTo, PreparedPayment, SendResult, StyxEvent, StyxListener, StyxWalletDeps } from './types';
 import { claimNoteFromLink, decodeClaimLink, encodeClaimLink, newLinkKey, refundNote, type ClaimLink } from '../claim';
 import { PROFILE_V48 } from '../constants';
@@ -160,6 +160,7 @@ export function createStyxWallet(deps: StyxWalletDeps) {
     mode = m;
     vault = new Vault(deps.storage, deps.media, keys.bk, rng, m);
     await vault.load();
+    await repairNotes(vault);
     params = await deps.chain.params();
     unsubscribeLogs?.();
     // landings learned from one continuous subscription to the pool program's logs, matched locally; a polled feed
@@ -173,6 +174,16 @@ export function createStyxWallet(deps: StyxWalletDeps) {
         if (done) { if (slot !== undefined) done(slot); else void deps.chain.clock().then((c) => done(c.slot)); }
       }
     }, () => landings.size > 0);
+  }
+
+  /**
+   * dupnote 2026-10-16: a note an earlier version kept twice (devnet wallets stuck on "refused: nullifier-pair" with
+   * the change counted twice) is merged into one entry when the vault opens, so the user needs to do nothing. A
+   * repair that cannot be written (no backup medium takes it) leaves the vault as it was: the planner never pairs one
+   * note with itself, and the next open tries again.
+   */
+  async function repairNotes(v: Vault) {
+    try { await mergeNoteCopies(v); } catch { /* left as it was; tried again at the next open */ }
   }
 
   /** recoverable mode: the next index i, shared by own notes and requests so that no beta_i serves twice */
@@ -625,6 +636,7 @@ export function createStyxWallet(deps: StyxWalletDeps) {
       if (m === 'recoverable') await deps.storage.put(DEP_CTR_KEY, new TextEncoder().encode(RECOVER_GAP.toString()));
       await open(ms, m);
       for (const b of o.backups ?? []) await vault!.importEntries(restoreEntries(keys!.bk, b));
+      if (o.backups?.length) await repairNotes(vault!);
     },
     async unlock() {
       const ms = await deps.storage.get(MS_KEY);

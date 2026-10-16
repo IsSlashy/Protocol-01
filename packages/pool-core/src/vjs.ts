@@ -60,6 +60,12 @@ export function exitAmountOk(v: bigint, p: PoolParams): boolean {
   return v >= p.V_exit && v < V_OUT_LIMIT && v % EXIT_GRID === 0n;
 }
 
+/** two entries of one note: the same commitment, or the same leaf of one tree */
+function sameNote(a: OwnNote, b: OwnNote): boolean {
+  if (a.cm && b.cm && toHex(a.cm) === toHex(b.cm)) return true;
+  return a.idx !== undefined && a.idx === b.idx && a.g === b.g && a.era === b.era;
+}
+
 /**
  * Choose inputs for a payment (SD 9 "Change below V_min"): try, before
  * anything else, inputs that give a change of 0 or at least V_min; otherwise
@@ -84,6 +90,7 @@ export function planVjs(notes: OwnNote[], payee: Payee, p: PoolParams, id: strin
   for (let i = 0; i < ready.length; i++)
     for (let j = i + 1; j < ready.length; j++) {
       if (ready[i].g !== ready[j].g || ready[i].era !== ready[j].era) continue; // never two trees in one VJS
+      if (sameNote(ready[i], ready[j])) continue; // dupnote 2026-10-16: never one note twice (nf_1 = nf_2, always refused)
       const [x, y] = ready[i].v >= ready[j].v ? [ready[i], ready[j]] : [ready[j], ready[i]];
       cands.push({ ins: [x, y], sum: x.v + y.v });
     }
