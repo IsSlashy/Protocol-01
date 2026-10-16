@@ -441,3 +441,31 @@ describe('F10: the store generation, learned from answers every wallet already g
     expect(new Set(withGen.seen)).toEqual(new Set([links.generation()]));
   });
 });
+
+describe('F16: a new short link for an address, never the old id put again', () => {
+  it('counter 0 is the derivation links already had; counter n gives another id that shares nothing with the old link, even with its opening r', () => {
+    const payload = shortLinkPayload('address', ADDRESS);
+    const p = utf8(payload);
+    const old = shortLinkSecrets(WALLET, payload);
+    // links already shared keep opening: counter 0 is the derivation of before
+    const r0 = hmac(sha256, WALLET, concat(utf8('P01/v2/short-link/r'), p));
+    expect(toHex(old.r)).toBe(toHex(r0));
+    expect(toHex(old.s)).toBe(toHex(sha256(concat(utf8('P01/v2/short-link/s'), r0, p))));
+    expect(shortLinkSecrets(WALLET, payload, 0)).toEqual(old);
+    const next = shortLinkSecrets(WALLET, payload, 1);
+    const later = shortLinkSecrets(WALLET, payload, 2);
+    const ids = [old, next, later].map((x) => toHex(shortLinkKeys(x.s).id));
+    expect(new Set(ids).size).toBe(3);
+    // what a holder of the old public link knows: s, the id, the key, r (in the blob) and the payload; none of it
+    // gives the new link (it needs the wallet's key), and no 8-byte window is shared
+    const known = [old.s, old.r, shortLinkKeys(old.s).id, shortLinkKeys(old.s).key, p];
+    for (const x of [next, later]) {
+      for (const secret of [x.s, x.r, x.owner, shortLinkKeys(x.s).id, shortLinkKeys(x.s).key]) for (const k of known) expect(holds(k, secret.subarray(0, 16)) || holds(secret, k.subarray(0, 16))).toBe(false);
+      for (const l of ['s', 'r', 'owner', 'id', 'key', 'counter']) {
+        const info = utf8(`P01/v2/short-link/${l}`);
+        for (const k of [old.s, old.r]) expect(toHex(hmac(sha256, k, concat(info, p)))).not.toBe(toHex(x.s));
+      }
+    }
+    expect(() => shortLinkSecrets(WALLET, payload, -1)).toThrow(/counter/);
+  });
+});
