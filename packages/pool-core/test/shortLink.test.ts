@@ -30,8 +30,8 @@ import { hmac } from '@noble/hashes/hmac.js';
 import { sha256 } from '@noble/hashes/sha2.js';
 import {
   decodeLinkBody, encodeLinkDelete, encodeLinkPut, openShortLink, readShortLink, sealShortLink, shortLinkKeys, shortLinkPayload,
-  shortLinkRoute, shortLinkSecrets, shortLinkUrl, shortLinkWalletKey, LINK_BODY_BYTES, SHORT_LINK_BLOB_BYTES, SHORT_LINK_MAX_TTL,
-  SHORT_LINK_PAYLOAD_BYTES, SHORT_LINK_TTL, type ShortLinkKind,
+  shortLinkRoute, shortLinkSecrets, shortLinkUrl, shortLinkWalletKey, LINK_BODY_BYTES, SHORT_LINK_BLOB_BYTES,
+  SHORT_LINK_PAYLOAD_BYTES, SHORT_LINK_TTL_SECONDS, type ShortLinkKind,
 } from '../src/shortLink.js';
 
 const rb = (n: number) => randomBytes(platformCsprng, n);
@@ -127,12 +127,12 @@ describe('the link and its blob', () => {
 });
 
 describe('the worker store', () => {
-  function store(o: { now?: () => number; maxLinks?: number; writesPerHour?: number } = {}) {
+  function store(o: { now?: () => number; maxLinks?: number; writesPerHour?: number; ttlSeconds?: number } = {}) {
     const kv = new MemoryStore();
     return { kv, links: createLinkStore({ store: kv, ...o }) };
   }
-  const put = (s: Uint8Array, owner: Uint8Array, payload = 'request=abc', ttl = 3_600) =>
-    encodeLinkPut({ s, owner, ttl, blob: sealShortLink(s, payload, platformCsprng) });
+  const put = (s: Uint8Array, owner: Uint8Array, payload = 'request=abc') =>
+    encodeLinkPut({ s, owner, blob: sealShortLink(s, payload, platformCsprng) });
 
   it('a put and a delete have one body size; the record on the volume has one size', async () => {
     const s = rb(32);
@@ -154,32 +154,48 @@ describe('the worker store', () => {
     expect(await links.apply(put(s, holder, 'address=attacker'))).toBe('taken');
     expect(await links.apply(encodeLinkDelete({ s, owner: holder }))).toBe('taken');
     expect(openShortLink(s, await links.get(id))).toBe('address=mine');
-    expect(await links.apply(put(s, owner, 'address=mine', 7_200))).toBe('renewed');
+    expect(await links.apply(put(s, owner, 'address=mine'))).toBe('renewed');
     expect(await links.apply(encodeLinkDelete({ s, owner }))).toBe('deleted');
     expect(openShortLink(s, await links.get(id))).toBeNull();
     expect(await links.apply(encodeLinkDelete({ s, owner }))).toBe('missing');
   });
 
-  it('expiry: a read after it finds nothing, the sweep and a restart drop it; an out-of-range lifetime is refused', async () => {
-    let t = 1_800_000_000_000;
+  it('one lifetime for every kind (400 days from the owner\'s last put): the record never tells the kind', async () => {
+    const t = 1_800_000_000_000;
     const { kv, links } = store({ now: () => t });
+    for (const [k, text] of KINDS) {
+      const { s, owner } = shortLinkSecrets(WALLET, shortLinkPayload(k, text));
+      expect(await links.apply(put(s, owner, shortLinkPayload(k, text)))).toBe('stored');
+    }
+    const records = [...kv.m.values()];
+    expect(new Set(records.map((r) => r.length))).toEqual(new Set([LINK_RECORD_BYTES]));
+    expect(new Set(records.map((r) => toHex(r.subarray(0, 9))))).toHaveProperty('size', 1);
+    expect(Number(Buffer.from(records[0]).readBigUInt64LE(1))).toBe(t / 1000 + SHORT_LINK_TTL_SECONDS);
+    expect(SHORT_LINK_TTL_SECONDS).toBe(400 * 86_400);
+  });
+
+  it('expiry: a read after it finds nothing, the sweep and a restart drop it; the owner\'s put renews it', async () => {
+    let t = 1_800_000_000_000;
+    const { kv, links } = store({ now: () => t, ttlSeconds: 3_600 });
     const a = { s: rb(32), owner: rb(32) };
     const b = { s: rb(32), owner: rb(32) };
-    expect(await links.apply(put(a.s, a.owner, 'request=a', 3_600))).toBe('stored');
-    expect(await links.apply(put(b.s, b.owner, 'request=b', 7_200))).toBe('stored');
-    t += 3_600_000;
+    expect(await links.apply(put(a.s, a.owner, 'request=a'))).toBe('stored');
+    t += 1_800_000;
+    expect(await links.apply(put(b.s, b.owner, 'request=b'))).toBe('stored');
+    t += 1_800_000;
     expect(openShortLink(a.s, await links.get(toHex(shortLinkKeys(a.s).id)))).toBeNull();
     expect(openShortLink(b.s, await links.get(toHex(shortLinkKeys(b.s).id)))).toBe('request=b');
-    t += 3_600_000;
+    t += 1_800_000;
     expect(await links.sweep()).toBe(1);
     expect(kv.m.size).toBe(0);
-    expect(await links.apply(put(a.s, a.owner, 'request=a', 3_599))).toBe('refused');
-    expect(await links.apply(put(a.s, a.owner, 'request=a', SHORT_LINK_MAX_TTL + 1))).toBe('refused');
-    expect(await links.apply(put(a.s, a.owner, 'request=a', SHORT_LINK_TTL.address))).toBe('stored');
-    const again = createLinkStore({ store: kv, now: () => t });
-    expect(await again.load()).toBe(1);
-    t += SHORT_LINK_TTL.address * 1000;
-    expect(await createLinkStore({ store: kv, now: () => t }).load()).toBe(0);
+    expect(await links.apply(put(a.s, a.owner, 'request=a'))).toBe('stored');
+    t += 3_000_000;
+    expect(await links.apply(put(a.s, a.owner, 'request=a'))).toBe('renewed');
+    t += 3_000_000;
+    expect(openShortLink(a.s, await links.get(toHex(shortLinkKeys(a.s).id)))).toBe('request=a');
+    expect(await createLinkStore({ store: kv, now: () => t, ttlSeconds: 3_600 }).load()).toBe(1);
+    t += 3_600_000;
+    expect(await createLinkStore({ store: kv, now: () => t, ttlSeconds: 3_600 }).load()).toBe(0);
     expect(kv.m.size).toBe(0);
   });
 
@@ -202,10 +218,10 @@ describe('over the sealed routes (a worker over sockets, the relay as a recordin
   let server: Server | null = null;
   afterEach(() => { server?.close(); server = null; });
 
-  async function world(o: { now?: () => number } = {}) {
+  async function world(o: { now?: () => number; ttlSeconds?: number } = {}) {
     const gw = await createGateway({ keyId: 1, secretKey: rb(32), randomBytes: rb });
     const kv = new MemoryStore();
-    const inner = createLinkStore({ store: kv, now: o.now });
+    const inner = createLinkStore({ store: kv, now: o.now, ttlSeconds: o.ttlSeconds });
     // what the worker's store receives: every body and every id asked
     const workerSaw: Uint8Array[] = [];
     const links: LinkStore = { ...inner, apply: async (b) => { workerSaw.push(b); return inner.apply(b); }, get: async (id) => { workerSaw.push(utf8(id)); return inner.get(id); } };
@@ -262,10 +278,10 @@ describe('over the sealed routes (a worker over sockets, the relay as a recordin
 
   it('a put leaves and comes back at the size of a payment submission; a read answers one size for found, missing and expired', async () => {
     let t = Date.now();
-    const w = await world({ now: () => t });
+    const w = await world({ now: () => t, ttlSeconds: 3_600 });
     await w.submitter.submit(rb(SUBMISSION_BYTES));
     const secrets = shortLinkSecrets(WALLET, shortLinkPayload('claim', CLAIM));
-    expect(await w.client.share({ kind: 'claim', text: CLAIM, secrets, ttl: 3_600 })).not.toBeNull();
+    expect(await w.client.share({ kind: 'claim', text: CLAIM, secrets })).not.toBeNull();
     const posts = w.relaySaw.filter((x) => x.path === '/api/v2/ohttp');
     expect(posts).toHaveLength(2);
     expect(posts[0].req.length).toBe(posts[1].req.length);

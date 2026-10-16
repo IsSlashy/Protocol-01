@@ -89,6 +89,8 @@ describe('end to end: deposit, request, guard, prove before the click, send, rec
     expect(A.wal.balance().v2.ready).toBe(1_000_000_000n);
 
     const req = await B.wal.createRequest({ amountLamports: 370_000_000n });
+    // founder 2026-10-16: an unpaid request's short link is kept
+    expect(B.wal.shortLinksDone()).toEqual([]);
     const plan = A.wal.planPayment({ to: { kind: 'request', text: req.text }, amountLamports: 370_000_000n });
     expect(plan.route.route).toBe('v2');
     expect(plan.guard.verdict).toBe('send');
@@ -103,6 +105,8 @@ describe('end to end: deposit, request, guard, prove before the click, send, rec
     await A.wal.sync(); await B.wal.sync();
     expect(B.wal.balance().v2.lamports).toBe(370_000_000n);
     expect(A.wal.balance().v2.lamports).toBe(1_000_000_000n - 370_000_000n - plan.fee - plan.abandonLamports);
+    // founder 2026-10-16: paid, the request's text is given back (the same text) so the app deletes its short link
+    expect(B.wal.shortLinksDone()).toEqual([{ kind: 'request', text: req.text }]);
 
     // M10: every request is a fixed window by epoch, the last-epoch query, the relayer key, or the submission itself
     const own = new Set<string>();
@@ -657,6 +661,8 @@ describe('end to end: deposit, request, guard, prove before the click, send, rec
     // each entry gives the payer its own bearer link back (to share again), never a wallet of the payee
     expect(l1).toMatchObject({ link: r1.claimLink, landed: true, claimed: true, refunded: false });
     expect(l2).toMatchObject({ link: r2.claimLink, claimed: false, refunded: false });
+    // founder 2026-10-16: the claimed link is done (its short link is deleted), the unclaimed one is kept
+    expect(A.wal.shortLinksDone()).toEqual([{ kind: 'claim', text: r1.claimLink }]);
     // before the expiry the wallet refuses the take-back, nothing reaches the relayer
     expect(l2.landed).toBe(true);
     const before = W.requests.length;
@@ -676,6 +682,7 @@ describe('end to end: deposit, request, guard, prove before the click, send, rec
     const after = A.wal.balance().v2.ready + A.wal.balance().v2.maturing.reduce((s, n) => s + n.v, 0n);
     expect(after - readyBefore).toBe(150_000_000n - 650_000n);
     expect(A.wal.claimRefunds().find((x) => x.id === l2.id)).toMatchObject({ refunded: true, claimed: false });
+    expect(A.wal.shortLinksDone().map((x) => x.text).sort()).toEqual([r1.claimLink, r2.claimLink].sort());
     await expect(A.wal.refundClaim(l2.id)).rejects.toThrow(/already taken back/);
     // a holder can no longer claim it after the expiry and the take-back: nothing lands
     const C = W.mk(); await C.wal.create(); await C.wal.sync();
