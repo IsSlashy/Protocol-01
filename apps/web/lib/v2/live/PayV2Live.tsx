@@ -297,7 +297,8 @@ export default function PayV2Live(props: {
         // jobs across pages (SHORT_QUIET_SECONDS)
         let clean: ReturnType<typeof setTimeout> | null = null;
         let stopped = false;
-        void lw.shortLinkJob().then((job) => {
+        // a failure of this background job (thrown or rejected) never touches the open of the balance
+        void Promise.resolve().then(() => lw.shortLinkJob()).then((job) => {
           if (stopped) return;
           clean = job === "address"
             ? setTimeout(() => void lw.checkShortAddress().catch(() => {}), 30_000 + Math.floor(Math.random() * 570_000))
