@@ -79,6 +79,12 @@ export const MAX_AUTO_RETRIES = 2;
 export const MAX_ATTEMPTS_PER_REQUEST = 3;
 /** Recoverable mode: attempt index is a u8 (R2): a 256th attempt is refused. */
 export const MAX_ATTEMPT_INDEX = 255;
+/**
+ * restore-attempts 2026-10-16 (verify4 F5): the words alone look for an own output at every attempt index when its VJS
+ * spends a note the wallet knows. A link redemption spends the link's note, which the holder's words do not name: it
+ * is looked for at the first REDEEM_ATTEMPTS indices only, so a redemption at a later index is refused.
+ */
+export const REDEEM_ATTEMPTS = 16;
 
 /** Pool parameters: configuration, never circuit constants. */
 export interface PoolParams {

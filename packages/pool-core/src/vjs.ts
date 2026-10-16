@@ -21,7 +21,7 @@ import { buildStaticRecord, type StaticAddress } from './staticAddr';
 import { randomFelts, type Csprng } from './rng';
 import type { Vault } from './vault';
 import {
-  EXIT_GRID, MAX_ATTEMPTS_PER_REQUEST, MAX_ATTEMPT_INDEX, PUBLIC_FELTS, TREE_DEPTH, V_OUT_LIMIT, WITNESS_BYTES,
+  EXIT_GRID, MAX_ATTEMPTS_PER_REQUEST, MAX_ATTEMPT_INDEX, PUBLIC_FELTS, REDEEM_ATTEMPTS, TREE_DEPTH, V_OUT_LIMIT, WITNESS_BYTES,
   type PoolParams,
 } from './constants';
 
@@ -353,6 +353,11 @@ export async function buildAttempt(ctx: BuilderContext, plan: VjsPlan, rc: RootC
     };
   };
   const ins: [WInput, WInput] = [realInput(in1), in2 ? realInput(in2) : dummyInput()];
+  // restore-attempts 2026-10-16: a link redemption (slot 1 the link's note, spent as its payee) is found from the
+  // holder's words at the first REDEEM_ATTEMPTS indices only (wallet/scan.ts); a later one would be lost to a restore
+  if (ctx.mode === 'recoverable' && ins[0].okind === 1n && ins[0].rb === 0n && i >= REDEEM_ATTEMPTS) {
+    throw new PlanError('attempts', `this link was tried ${REDEEM_ATTEMPTS} times from this wallet: claim it from another wallet, or its payer takes it back once it expires`);
+  }
 
   // outputs: j = 0 the payee (or own change for a merge), j = 1 own change or own zero dummy
   const owned: Attempt['owned'] = [];
