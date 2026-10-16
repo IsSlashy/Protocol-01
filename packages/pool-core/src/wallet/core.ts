@@ -89,6 +89,11 @@ export function createStyxWallet(deps: StyxWalletDeps) {
   let keys: MasterKeys | null = null;
   let nk: Uint8Array | null = null;
   let msMem: Uint8Array | null = null;
+  /**
+   * verify3 F7: set when this session's latest sync verified against the chain (verifySynced), with the checkpoint slot
+   * the chain's row confirmed; null before one and from the start of every sync. The short-link cleanup waits for it.
+   */
+  let verified: { slot: bigint | null } | null = null;
   let vault: Vault | null = null;
   let mode: WalletMode = 'everlasting';
   let params: PoolParams | null = null;
@@ -155,6 +160,7 @@ export function createStyxWallet(deps: StyxWalletDeps) {
   }
 
   async function open(ms: Uint8Array, m: WalletMode) {
+    verified = null;
     keys = deriveKeys(ms);
     msMem = ms;
     nk = h.nk(keys.sk);
@@ -529,8 +535,9 @@ export function createStyxWallet(deps: StyxWalletDeps) {
 
   async function sync(): Promise<SyncedEvent[]> {
     const v = need(vault, 'sync');
+    verified = null;
     const evs = await replica.pull(deps.mirror);
-    await verifySynced();
+    verified = { slot: await verifySynced() };
     const era = need(params, 'params').era;
     const statics = await staticScan(v);
     let from = mode === 'recoverable' ? await readNumber(SCAN_FROM_KEY) : 0n;
@@ -577,14 +584,18 @@ export function createStyxWallet(deps: StyxWalletDeps) {
   /**
    * The synced windows against the chain (global reads only): the latest checkpoint's root must be the
    * root of the synced leaves and must match the chain's checkpoint table; the accumulator must match
-   * whenever no VJS landed after the synced windows, and can never be behind them.
+   * whenever no VJS landed after the synced windows, and can never be behind them. verify3 F7: the row's slot too (the
+   * same read, no extra call), so no mirror can move the wallet's clock; returns the slot the chain confirmed, or null
+   * when no row could be read.
    */
-  async function verifySynced(): Promise<void> {
+  async function verifySynced(): Promise<bigint | null> {
     const cp = replica.latestCheckpoint();
+    let confirmed: bigint | null = null;
     if (cp) {
       if (toHex(replica.treeAt(cp.tree, cp.count).root()) !== toHex(cp.root)) throw new SyncError('checkpoint root does not match the synced leaves');
       const row = deps.chain.checkpointRow ? await deps.chain.checkpointRow(cp.number) : null;
-      if (row && (row.tree !== cp.tree || row.count !== cp.count || toHex(row.root) !== toHex(cp.root))) throw new SyncError('checkpoint does not match the chain');
+      if (row && (row.tree !== cp.tree || row.count !== cp.count || toHex(row.root) !== toHex(cp.root) || (row.slot !== undefined && row.slot !== cp.slot))) throw new SyncError('checkpoint does not match the chain');
+      if (row && row.slot !== undefined) confirmed = cp.slot;
     }
     let acc = await deps.chain.accumulator();
     // the mirror builds a window once its epoch is finalized on the worker's node, and this read may reach a node a
@@ -596,6 +607,7 @@ export function createStyxWallet(deps: StyxWalletDeps) {
     }
     if (acc.index < replica.accIndex) throw new SyncError('the mirror shows more VJS than the pool accumulator');
     if (acc.index === replica.accIndex) replica.verify(acc);
+    return confirmed;
   }
 
   /**
@@ -645,7 +657,7 @@ export function createStyxWallet(deps: StyxWalletDeps) {
       const m = new TextDecoder().decode((await deps.storage.get(MODE_KEY)) ?? new Uint8Array()) as WalletMode;
       await open(ms, m === 'recoverable' ? 'recoverable' : 'everlasting');
     },
-    lock() { keys = null; nk = null; msMem = null; vault = null; unsubscribeLogs?.(); unsubscribeLogs = null; },
+    lock() { keys = null; nk = null; msMem = null; vault = null; verified = null; unsubscribeLogs?.(); unsubscribeLogs = null; },
     mode: () => mode,
     nk: () => need(nk, 'nk'),
     vault: () => need(vault, 'vault'),
@@ -832,20 +844,24 @@ export function createStyxWallet(deps: StyxWalletDeps) {
     shortLinkSecrets(kind: ShortLinkKind, text: string): { s: Uint8Array; owner: Uint8Array; r: Uint8Array } {
       return shortLinkSecrets(shortLinkWalletKey(need(msMem, 'short link')), shortLinkPayload(kind, text));
     },
+    /** verify3 F7: this session's latest sync verified against the chain */
+    syncVerified(): boolean { return verified !== null; },
     /**
      * The requests and link payments this wallet is done with (a request paid; a link payment claimed, taken back, or
-     * past its expiry at the last checkpoint, when no holder can claim it any more and only the take-back works): the
-     * app deletes their short links with the owner token (every link has one lifetime, shortLink.ts).
+     * past its expiry at a checkpoint slot the chain's row confirmed, when no holder can claim it any more and only the
+     * take-back works): the app deletes their short links with the owner token (every link has one lifetime,
+     * shortLink.ts). verify3 F7: nothing before this session's latest sync verified against the chain.
      */
     shortLinksDone(): { kind: 'request' | 'claim'; text: string }[] {
       const v = need(vault, 'short links');
+      if (!verified) return [];
       const out: { kind: 'request' | 'claim'; text: string }[] = [];
       for (const e of v.all()) {
         if (e.type !== 'request' || e.data.paid !== '1' || !e.data.S || !e.data.o) continue;
         out.push({ kind: 'request', text: encodeRequest({ version: 1, o: fromHex(e.data.o), S: fromHex(e.data.S), amount: BigInt(e.data.amount ?? '0'), expiry: BigInt(e.data.expiry ?? '0') }) });
       }
-      const cp = replica.latestCheckpoint();
-      for (const c of this.claimRefunds()) if (c.link && (c.claimed || c.refunded || (cp !== null && cp.slot >= c.tExp))) out.push({ kind: 'claim', text: c.link });
+      const slot = verified.slot;
+      for (const c of this.claimRefunds()) if (c.link && (c.claimed || c.refunded || (slot !== null && slot >= c.tExp))) out.push({ kind: 'claim', text: c.link });
       return out;
     },
     /** The four costs the wallet shows before a self-submission (SD 8 "Refusal"). */
