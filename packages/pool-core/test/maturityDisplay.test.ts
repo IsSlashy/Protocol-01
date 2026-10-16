@@ -32,7 +32,7 @@ function row(sim: SimPool) {
   new DataView(ts.buffer).setBigInt64(0, BigInt(sim.unixTs), true);
   const root = sim.tree.root();
   sim.roots.add(toHex(root));
-  sim.cpRows.set(sim.cpNumber, { tree: 0, count: sim.tree.size, root });
+  sim.cpRows.set(sim.cpNumber, { tree: 0, count: sim.tree.size, root, slot: sim.slot });
   sim.epochs.get(sim.epoch)!.push(concat(new TextEncoder().encode('P1V2CKP'), u64le(sim.cpNumber), u32le(0), u32le(sim.tree.size), u64le(sim.slot), ts, root));
 }
 const close = (sim: SimPool) => { sim.epoch += 1n; sim.epochs.set(sim.epoch, []); };

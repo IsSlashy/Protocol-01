@@ -110,6 +110,14 @@ describe('end to end: deposit, request, guard, prove before the click, send, rec
     expect(A.wal.balance().v2.lamports).toBe(1_000_000_000n - 370_000_000n - plan.fee - plan.abandonLamports);
     // founder 2026-10-16: paid, the request's text is given back (the same text) so the app deletes its short link
     expect(B.wal.shortLinksDone()).toEqual([{ kind: 'request', text: req.text }]);
+    // verify3 F7: a new session gives nothing back before its first sync verified against the chain
+    B.wal.lock();
+    await B.wal.unlock();
+    expect(B.wal.syncVerified()).toBe(false);
+    expect(B.wal.shortLinksDone()).toEqual([]);
+    await B.wal.sync();
+    expect(B.wal.syncVerified()).toBe(true);
+    expect(B.wal.shortLinksDone()).toEqual([{ kind: 'request', text: req.text }]);
 
     // M10: every request is a fixed window by epoch, the last-epoch query, the relayer key, or the submission itself
     const own = new Set<string>();
@@ -704,6 +712,32 @@ describe('end to end: deposit, request, guard, prove before the click, send, rec
     const landedNow = W.sim.landed.length;
     await expect(C.wal.claim(r2.claimLink!, { waitLandingMs: 500 })).rejects.toThrow();
     expect(W.sim.landed.length).toBe(landedNow);
+  }, 900_000);
+  it('verify3 F7: a mirror that puts a future slot in its checkpoint is refused, and no unclaimed link is done; the honest windows after it verify again (real proofs)', async () => {
+    const W = world();
+    const A = W.mk();
+    await A.wal.create();
+    const oneTime = new PublicKey(randomBytes(platformCsprng, 32));
+    await A.wal.deposit(1_000_000_000n, { address: oneTime.toBase58(), sendDeposit: async (door, x) => W.sim.deposit(oneTime.toBytes(), door, x) });
+    W.sim.endEpoch(); crowd(W.sim); W.sim.endEpoch(); W.sim.endEpoch();
+    W.setClock(W.sim.unixTs + 400);
+    await A.wal.sync();
+    expect(A.wal.syncVerified()).toBe(true);
+    const r = await A.wal.send(await A.wal.prepare(A.wal.planPayment({ to: { kind: 'claim' }, amountLamports: 200_000_000n })), { waitLandingMs: 30_000 });
+    W.sim.endEpoch();
+    await A.wal.sync();
+    expect(A.wal.claimRefunds()).toMatchObject([{ link: r.claimLink, landed: true, claimed: false, refunded: false }]);
+    expect(A.wal.shortLinksDone()).toEqual([]);
+    // the mirror's checkpoint says a slot far past the link's expiry; the chain's row says the real one
+    W.sim.endEpoch({ forgedSlot: W.sim.slot + 10_000_000n });
+    await expect(A.wal.sync()).rejects.toThrow(/checkpoint does not match the chain/);
+    expect(A.wal.syncVerified()).toBe(false);
+    expect(A.wal.shortLinksDone()).toEqual([]);
+    // the next honest window verifies again, and the link is still not done (unclaimed, unexpired)
+    W.sim.endEpoch();
+    await A.wal.sync();
+    expect(A.wal.syncVerified()).toBe(true);
+    expect(A.wal.shortLinksDone()).toEqual([]);
   }, 900_000);
   it('send re-runs the guard before the handoff: a deposit made between plan and send is checked, and holds the user\'s own withdrawal (gate r1 item 6, point 82)', async () => {
     const W = world();

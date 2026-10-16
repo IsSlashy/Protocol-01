@@ -30,7 +30,7 @@ export class SimPool {
   readonly epochs = new Map<bigint, Uint8Array[]>();
   readonly nullifiers = new Set<string>();
   readonly roots = new Set<string>();
-  readonly cpRows = new Map<bigint, { tree: number; count: number; root: Uint8Array }>();
+  readonly cpRows = new Map<bigint, { tree: number; count: number; root: Uint8Array; slot: bigint }>();
   epoch = 0n;
   slot = 10_000n;
   unixTs = 1_800_000_000;
@@ -140,13 +140,14 @@ export class SimPool {
     return `exitsig${this.accIndex}`;
   }
 
-  endEpoch() {
+  /** `forgedSlot` (verify3 F7 tests): the mirror's checkpoint log says this slot, the chain's row the real one */
+  endEpoch(o: { forgedSlot?: bigint } = {}) {
     this.cpNumber += 1n;
     const ts = new Uint8Array(8); new DataView(ts.buffer).setBigInt64(0, BigInt(this.unixTs), true);
     const root = this.tree.root();
     this.roots.add(toHex(root));
-    this.cpRows.set(this.cpNumber, { tree: 0, count: this.tree.size, root });
-    this.push(concat(ascii('P1V2CKP'), u64le(this.cpNumber), u32le(0), u32le(this.tree.size), u64le(this.slot), ts, root));
+    this.cpRows.set(this.cpNumber, { tree: 0, count: this.tree.size, root, slot: this.slot });
+    this.push(concat(ascii('P1V2CKP'), u64le(this.cpNumber), u32le(0), u32le(this.tree.size), u64le(o.forgedSlot ?? this.slot), ts, root));
     this.epoch += 1n;
     this.epochs.set(this.epoch, []);
     this.slot += 750n;

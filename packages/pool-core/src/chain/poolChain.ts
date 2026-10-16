@@ -155,7 +155,7 @@ export function connectionPoolChain(conn: Connection, era: bigint, o: { pollLogs
       const o = 32 + 64 * Number((n - 1n) % rows);
       if (readU64le(b, o + 24) !== n) return null; // overwritten by a later checkpoint
       const dv = new DataView(b.buffer, b.byteOffset);
-      return { tree: dv.getUint32(o, true), count: dv.getUint32(o + 4, true), root: b.slice(o + 32, o + 64) };
+      return { tree: dv.getUint32(o, true), count: dv.getUint32(o + 4, true), slot: readU64le(b, o + 8), root: b.slice(o + 32, o + 64) };
     },
     async landingOf(signature, nf1) {
       // speed2-2026-10-15 item 4: the transaction a job status names, read once: it is this payment's landing only when it

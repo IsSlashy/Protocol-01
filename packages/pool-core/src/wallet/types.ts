@@ -98,7 +98,8 @@ export interface PoolChain {
    */
   onLogs(cb: (events: Uint8Array[], slot?: bigint) => void, awaiting?: () => boolean): () => void;
   /** the on-chain checkpoint-table row of checkpoint number n (a global read), null once the ring overwrote it */
-  checkpointRow?(n: bigint): Promise<{ tree: number; count: number; root: Uint8Array } | null>;
+  /** `slot` (verify3 F7): the row's slot, the same clock.slot the checkpoint's log carries (zk_shielded ix.rs) */
+  checkpointRow?(n: bigint): Promise<{ tree: number; count: number; root: Uint8Array; slot?: bigint } | null>;
   /**
    * speed2-2026-10-15 item 4: the slot of `signature` when that transaction landed this payment (the VJS of `nf1`, hex,
    * with no error), else null: a job status that names a landing is believed only once the chain shows it.
