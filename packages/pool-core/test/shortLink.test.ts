@@ -1,0 +1,292 @@
+/**
+ * Short links (founder 2026-10-16: "the share link to receive is far too long"): https://<site>/r#<s>, s after the "#"
+ * only; the worker keeps a sealed blob under an id derived from s, padded to one size, written once, its owner token
+ * from the wallet; puts and reads go sealed through the OHTTP routes (the put with the proof of work), and a read
+ * answers one size whatever the outcome.
+ */
+import { afterEach, describe, expect, it } from 'vitest';
+import type { AddressInfo } from 'node:net';
+import type { Server } from 'node:http';
+import { createGateway, keyConfigPin } from '../src/ohttp/index.js';
+import { createRelayerHttpServer } from '../src/server/node.js';
+import { createLinkStore, LINK_RECORD_BYTES, type LinkStore } from '../src/server/links.js';
+import { createReadGuard } from '../src/server/read.js';
+import { createPowGate, POW_HEADER, solvePow } from '../src/pow.js';
+import { powFetch } from '../src/transport/pow.js';
+import { ohttpReader } from '../src/transport/ohttpRead.js';
+import { ohttpRelayer } from '../src/transport/ohttp.js';
+import { sealedLinkPoster, sealedLinkReader, shortLinkClient } from '../src/transport/shortLink.js';
+import type { FetchLike } from '../src/transport/http.js';
+import type { Relayer } from '../src/relayer/index.js';
+import { SUBMISSION_BYTES } from '../src/relayer/submission.js';
+import { MemoryStore } from '../src/vault.js';
+import { encodeRequest } from '../src/notes.js';
+import { encodeStatic } from '../src/staticAddr.js';
+import { base64url } from '../src/notes.js';
+import { platformCsprng, randomBytes } from '../src/rng.js';
+import { toHex, utf8 } from '../src/felt.js';
+import {
+  decodeLinkBody, encodeLinkDelete, encodeLinkPut, openShortLink, readShortLink, sealShortLink, shortLinkKeys, shortLinkPayload,
+  shortLinkRoute, shortLinkSecrets, shortLinkUrl, shortLinkWalletKey, LINK_BODY_BYTES, SHORT_LINK_BLOB_BYTES, SHORT_LINK_MAX_TTL,
+  SHORT_LINK_PAYLOAD_BYTES, SHORT_LINK_TTL, type ShortLinkKind,
+} from '../src/shortLink.js';
+
+const rb = (n: number) => randomBytes(platformCsprng, n);
+const REQUEST = encodeRequest({ version: 1, o: new Uint8Array(32).fill(3), S: new Uint8Array(184).fill(4), amount: 5_000_000n, expiry: 0n });
+const ADDRESS = encodeStatic({ d: 1, o: new Uint8Array(32).fill(5), pk: new Uint8Array(1216).fill(9) });
+const CLAIM = (() => { const b = new Uint8Array(273).fill(6); b[0] = 2; return `styx-claim:${base64url(b)}`; })();
+const KINDS: [ShortLinkKind, string][] = [['request', REQUEST], ['address', ADDRESS], ['claim', CLAIM]];
+const WALLET = shortLinkWalletKey(new Uint8Array(32).fill(1));
+
+/** does `hay` hold any 16-byte window of `needle` */
+function holds(hay: Uint8Array, needle: Uint8Array): boolean {
+  const h = Buffer.from(hay);
+  for (let i = 0; i + 16 <= needle.length; i++) if (h.indexOf(Buffer.from(needle.subarray(i, i + 16))) >= 0) return true;
+  return false;
+}
+
+describe('the link and its blob', () => {
+  it('measured payloads (request 319, claim 375, address 1,679 bytes) all fit the one size; the link is 63 characters', () => {
+    expect(KINDS.map(([k, t]) => utf8(shortLinkPayload(k, t)).length)).toEqual([319, 1_679, 375]);
+    for (const [k, t] of KINDS) {
+      const { s } = shortLinkSecrets(WALLET, shortLinkPayload(k, t));
+      const url = shortLinkUrl('https://styx.cash', s);
+      expect(url).toHaveLength(63);
+      expect(new URL(url).pathname + new URL(url).search).toBe('/r');
+      expect(readShortLink(url)).toEqual(s);
+    }
+  });
+
+  it('round trip for each kind, every blob the same size', () => {
+    const sizes = new Set<number>();
+    for (const [k, t] of KINDS) {
+      const payload = shortLinkPayload(k, t);
+      const { s } = shortLinkSecrets(WALLET, payload);
+      const blob = sealShortLink(s, payload, platformCsprng);
+      sizes.add(blob.length);
+      expect(openShortLink(s, blob)).toBe(payload);
+    }
+    expect([...sizes]).toEqual([SHORT_LINK_BLOB_BYTES]);
+    expect(SHORT_LINK_BLOB_BYTES).toBe(1 + 24 + SHORT_LINK_PAYLOAD_BYTES + 16);
+    expect(() => sealShortLink(rb(32), 'x'.repeat(SHORT_LINK_PAYLOAD_BYTES - 1), platformCsprng)).toThrow(/payload size/);
+  });
+
+  it('a wrong secret, a tampered blob, a wrong size or random filler is refused', () => {
+    const payload = shortLinkPayload('address', ADDRESS);
+    const { s } = shortLinkSecrets(WALLET, payload);
+    const blob = sealShortLink(s, payload, platformCsprng);
+    expect(openShortLink(rb(32), blob)).toBeNull();
+    for (const at of [0, 1, 30, blob.length - 1]) {
+      const t = blob.slice();
+      t[at] ^= 1;
+      expect(openShortLink(s, t)).toBeNull();
+    }
+    expect(openShortLink(s, blob.slice(0, -1))).toBeNull();
+    expect(openShortLink(s, rb(SHORT_LINK_BLOB_BYTES))).toBeNull();
+  });
+
+  it('id and key are distinct HKDF outputs of s; s and the owner token come from the wallet and differ per payload and per wallet', () => {
+    const a = shortLinkSecrets(WALLET, 'request=a');
+    expect(shortLinkSecrets(WALLET, 'request=a')).toEqual(a);
+    expect(toHex(shortLinkSecrets(WALLET, 'request=b').s)).not.toBe(toHex(a.s));
+    expect(toHex(shortLinkSecrets(shortLinkWalletKey(new Uint8Array(32).fill(2)), 'request=a').s)).not.toBe(toHex(a.s));
+    expect(toHex(a.owner)).not.toBe(toHex(a.s));
+    const { id, key } = shortLinkKeys(a.s);
+    expect(id).toHaveLength(16);
+    expect(key).toHaveLength(32);
+    expect(holds(key, id)).toBe(false);
+    expect(holds(a.owner, id) || holds(key, a.owner.subarray(0, 16)) || holds(a.s, a.owner.subarray(0, 16))).toBe(false);
+  });
+
+  it('reads only a canonical 43-character s on /r; routes only a request, an address or a claim link', () => {
+    const { s } = shortLinkSecrets(WALLET, 'request=a');
+    const frag = base64url(s);
+    expect(readShortLink(`#${frag}`)).toEqual(s);
+    expect(readShortLink(`  https://preview.example/r#${frag} `)).toEqual(s);
+    expect(readShortLink(`https://styx.cash/pay#${frag}`)).toBeNull();
+    expect(readShortLink(`https://styx.cash/r?x=1#${frag}`)).toBeNull();
+    expect(readShortLink(frag.slice(0, 42))).toBeNull();
+    // the same 32 bytes with a non-zero unused bit in the last character
+    const ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_';
+    expect(readShortLink(frag.slice(0, 42) + ALPHABET[ALPHABET.indexOf(frag[42]) ^ 1])).toBeNull();
+    expect(shortLinkRoute(shortLinkPayload('request', REQUEST))).toEqual({ path: '/pay', hash: `#request=${REQUEST}` });
+    expect(shortLinkRoute(shortLinkPayload('address', ADDRESS))).toEqual({ path: '/pay', hash: `#address=${ADDRESS}` });
+    expect(shortLinkRoute(CLAIM)).toEqual({ path: '/claim', hash: `#${CLAIM}` });
+    for (const bad of ['javascript:alert(1)', 'request=a b', 'other=abc', 'styx-claim:', 'https://evil.example/pay#request=a']) expect(shortLinkRoute(bad)).toBeNull();
+  });
+});
+
+describe('the worker store', () => {
+  function store(o: { now?: () => number; maxLinks?: number; writesPerHour?: number } = {}) {
+    const kv = new MemoryStore();
+    return { kv, links: createLinkStore({ store: kv, ...o }) };
+  }
+  const put = (s: Uint8Array, owner: Uint8Array, payload = 'request=abc', ttl = 3_600) =>
+    encodeLinkPut({ s, owner, ttl, blob: sealShortLink(s, payload, platformCsprng) });
+
+  it('a put and a delete have one body size; the record on the volume has one size', async () => {
+    const s = rb(32);
+    const owner = rb(32);
+    expect(put(s, owner)).toHaveLength(LINK_BODY_BYTES);
+    expect(encodeLinkDelete({ s, owner })).toHaveLength(LINK_BODY_BYTES);
+    const { kv, links } = store();
+    expect(await links.apply(put(s, owner))).toBe('stored');
+    expect([...kv.m.values()].map((v) => v.length)).toEqual([LINK_RECORD_BYTES]);
+  });
+
+  it('write-once: a holder of s cannot overwrite nor delete; the owner renews and deletes', async () => {
+    const { links } = store();
+    const { s, owner } = shortLinkSecrets(WALLET, 'address=mine');
+    const id = toHex(shortLinkKeys(s).id);
+    expect(await links.apply(put(s, owner, 'address=mine'))).toBe('stored');
+    // a holder knows s, so the id and the key; it has no owner token (a token derived from s, or any other)
+    const holder = shortLinkKeys(s).key;
+    expect(await links.apply(put(s, holder, 'address=attacker'))).toBe('taken');
+    expect(await links.apply(encodeLinkDelete({ s, owner: holder }))).toBe('taken');
+    expect(openShortLink(s, await links.get(id))).toBe('address=mine');
+    expect(await links.apply(put(s, owner, 'address=mine', 7_200))).toBe('renewed');
+    expect(await links.apply(encodeLinkDelete({ s, owner }))).toBe('deleted');
+    expect(openShortLink(s, await links.get(id))).toBeNull();
+    expect(await links.apply(encodeLinkDelete({ s, owner }))).toBe('missing');
+  });
+
+  it('expiry: a read after it finds nothing, the sweep and a restart drop it; an out-of-range lifetime is refused', async () => {
+    let t = 1_800_000_000_000;
+    const { kv, links } = store({ now: () => t });
+    const a = { s: rb(32), owner: rb(32) };
+    const b = { s: rb(32), owner: rb(32) };
+    expect(await links.apply(put(a.s, a.owner, 'request=a', 3_600))).toBe('stored');
+    expect(await links.apply(put(b.s, b.owner, 'request=b', 7_200))).toBe('stored');
+    t += 3_600_000;
+    expect(openShortLink(a.s, await links.get(toHex(shortLinkKeys(a.s).id)))).toBeNull();
+    expect(openShortLink(b.s, await links.get(toHex(shortLinkKeys(b.s).id)))).toBe('request=b');
+    t += 3_600_000;
+    expect(await links.sweep()).toBe(1);
+    expect(kv.m.size).toBe(0);
+    expect(await links.apply(put(a.s, a.owner, 'request=a', 3_599))).toBe('refused');
+    expect(await links.apply(put(a.s, a.owner, 'request=a', SHORT_LINK_MAX_TTL + 1))).toBe('refused');
+    expect(await links.apply(put(a.s, a.owner, 'request=a', SHORT_LINK_TTL.address))).toBe('stored');
+    const again = createLinkStore({ store: kv, now: () => t });
+    expect(await again.load()).toBe(1);
+    t += SHORT_LINK_TTL.address * 1000;
+    expect(await createLinkStore({ store: kv, now: () => t }).load()).toBe(0);
+    expect(kv.m.size).toBe(0);
+  });
+
+  it('caps: live links and writes per hour, all callers together; malformed bodies refused', async () => {
+    let t = 1_800_000_000_000;
+    const { links } = store({ now: () => t, maxLinks: 2, writesPerHour: 4 });
+    expect(await links.apply(put(rb(32), rb(32)))).toBe('stored');
+    expect(await links.apply(put(rb(32), rb(32)))).toBe('stored');
+    expect(await links.apply(put(rb(32), rb(32)))).toBe('full');
+    expect(await links.apply(put(rb(32), rb(32)))).toBe('full');
+    expect(await links.apply(put(rb(32), rb(32)))).toBe('busy');
+    t += 3_600_000;
+    expect(await links.apply(new Uint8Array(LINK_BODY_BYTES))).toBe('refused');
+    expect(await links.apply(put(rb(32), rb(32)).slice(1))).toBe('refused');
+    expect(decodeLinkBody(new Uint8Array(10))).toBeNull();
+  });
+});
+
+describe('over the sealed routes (a worker over sockets, the relay as a recording fetch)', () => {
+  let server: Server | null = null;
+  afterEach(() => { server?.close(); server = null; });
+
+  async function world(o: { now?: () => number } = {}) {
+    const gw = await createGateway({ keyId: 1, secretKey: rb(32), randomBytes: rb });
+    const kv = new MemoryStore();
+    const inner = createLinkStore({ store: kv, now: o.now });
+    // what the worker's store receives: every body and every id asked
+    const workerSaw: Uint8Array[] = [];
+    const links: LinkStore = { ...inner, apply: async (b) => { workerSaw.push(b); return inner.apply(b); }, get: async (id) => { workerSaw.push(utf8(id)); return inner.get(id); } };
+    let relayerCalls = 0;
+    const relayer = { submit: async () => { relayerCalls++; return rb(64); }, status: () => ({ state: 'unknown' }) } as unknown as Relayer;
+    const pow = createPowGate({ secret: rb(32), baseBits: 6, maxBits: 6 });
+    let upstream = 0;
+    server = createRelayerHttpServer({
+      relayer, submitterKey: new Uint8Array(32), gateway: gw, ipMode: 'none', maxBodyBytes: SUBMISSION_BYTES + 4_096, requestTimeoutMs: 5_000,
+      headersTimeoutMs: 2_000, maxConnections: 64, pow, links,
+      read: { upstream: async () => { upstream++; return { status: 200, body: '{"jsonrpc":"2.0","id":1,"result":1}' }; }, guard: createReadGuard(), relayToken: null },
+    });
+    await new Promise<void>((r) => server!.listen(0, '127.0.0.1', () => r()));
+    const base = `http://127.0.0.1:${(server!.address() as AddressInfo).port}`;
+    // the relay's view: every byte in and out, per path
+    const relaySaw: { path: string; req: Uint8Array; res: Uint8Array }[] = [];
+    const relay: FetchLike = async (url, init) => {
+      const r = await fetch(url, { method: init?.method, body: init?.body ? init.body.slice().buffer : undefined, headers: init?.headers });
+      const res = new Uint8Array(await r.arrayBuffer());
+      relaySaw.push({ path: new URL(url).pathname, req: init?.body ?? new Uint8Array(0), res });
+      return { ok: r.ok, status: r.status, arrayBuffer: async () => res.slice().buffer, json: async () => JSON.parse(Buffer.from(res).toString()) };
+    };
+    const route = (p: string) => ({ relayUrl: `${base}${p}`, keyConfig: gw.config, pin: keyConfigPin(gw.config), authority: 'styx.test' });
+    const solver = async (ch: Parameters<typeof solvePow>[0], b: Uint8Array) => solvePow(ch, b).header;
+    const client = shortLinkClient({
+      origin: 'https://styx.cash',
+      post: sealedLinkPoster(route('/api/v2/ohttp'), powFetch(relay, solver)),
+      read: sealedLinkReader(ohttpReader(route('/api/v2/ohttp-read'), relay)),
+    });
+    const submitter = ohttpRelayer(route('/api/v2/ohttp'), powFetch(relay, solver));
+    return { base, kv, client, relaySaw, workerSaw, submitter, upstream: () => upstream, relayerCalls: () => relayerCalls };
+  }
+
+  it('round trip for each kind; neither the relay nor the worker ever receives s, the key or the long link', async () => {
+    const w = await world();
+    for (const [kind, text] of KINDS) {
+      const secrets = shortLinkSecrets(WALLET, shortLinkPayload(kind, text));
+      const url = await w.client.share({ kind, text, secrets });
+      expect(url).toBe(shortLinkUrl('https://styx.cash', secrets.s));
+      expect(await w.client.open(readShortLink(url!)!)).toEqual({ payload: shortLinkPayload(kind, text) });
+      const { key } = shortLinkKeys(secrets.s);
+      const longLink = utf8(text);
+      const stored = [...w.kv.m.values()];
+      for (const seen of [...w.relaySaw.flatMap((x) => [x.req, x.res]), ...w.workerSaw, ...stored]) {
+        expect(holds(seen, secrets.s)).toBe(false);
+        expect(holds(seen, key)).toBe(false);
+        expect(holds(seen, longLink)).toBe(false);
+        expect(holds(seen, utf8(base64url(secrets.s)))).toBe(false);
+      }
+    }
+    expect(w.upstream()).toBe(0);
+    expect(w.relayerCalls()).toBe(0);
+  });
+
+  it('a put leaves and comes back at the size of a payment submission; a read answers one size for found, missing and expired', async () => {
+    let t = Date.now();
+    const w = await world({ now: () => t });
+    await w.submitter.submit(rb(SUBMISSION_BYTES));
+    const secrets = shortLinkSecrets(WALLET, shortLinkPayload('claim', CLAIM));
+    expect(await w.client.share({ kind: 'claim', text: CLAIM, secrets, ttl: 3_600 })).not.toBeNull();
+    const posts = w.relaySaw.filter((x) => x.path === '/api/v2/ohttp');
+    expect(posts).toHaveLength(2);
+    expect(posts[0].req.length).toBe(posts[1].req.length);
+    expect(posts[0].res.length).toBe(posts[1].res.length);
+    expect(await w.client.open(secrets.s)).toEqual({ payload: CLAIM });
+    expect(await w.client.open(rb(32))).toEqual({ error: 'gone' });
+    t += 3_600_001;
+    expect(await w.client.open(secrets.s)).toEqual({ error: 'gone' });
+    const reads = w.relaySaw.filter((x) => x.path === '/api/v2/ohttp-read');
+    expect(reads).toHaveLength(3);
+    expect(new Set(reads.map((x) => x.req.length)).size).toBe(1);
+    expect(new Set(reads.map((x) => x.res.length)).size).toBe(1);
+  });
+
+  it('a put without its proof of work is refused before the store; the owner deletes through the same route', async () => {
+    const w = await world();
+    const secrets = shortLinkSecrets(WALLET, shortLinkPayload('request', REQUEST));
+    const raw = await fetch(`${w.base}/api/v2/ohttp`, { method: 'POST', body: rb(4_000).buffer as ArrayBuffer });
+    expect(raw.status).toBe(428);
+    const bad = await fetch(`${w.base}/api/v2/ohttp`, { method: 'POST', body: rb(4_000).buffer as ArrayBuffer, headers: { [POW_HEADER]: '1.00' } });
+    expect(bad.status).toBe(428);
+    expect(w.workerSaw).toHaveLength(0);
+    expect(await w.client.share({ kind: 'request', text: REQUEST, secrets })).not.toBeNull();
+    expect(await w.client.remove({ s: secrets.s, owner: shortLinkKeys(secrets.s).key })).toBe('taken');
+    expect(await w.client.remove(secrets)).toBe('deleted');
+    expect(await w.client.open(secrets.s)).toEqual({ error: 'gone' });
+  });
+
+  it('without a sealed route nothing is sent: no short link is made, none is opened', async () => {
+    const c = shortLinkClient({ origin: 'https://styx.cash', post: null, read: null });
+    expect(await c.share({ kind: 'request', text: REQUEST, secrets: shortLinkSecrets(WALLET, 'request=x') })).toBeNull();
+    expect(await c.open(rb(32))).toEqual({ error: 'unreachable' });
+  });
+});

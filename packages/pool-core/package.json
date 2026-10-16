@@ -31,6 +31,8 @@
     "./transport/pow": "./src/transport/pow.ts",
     "./transport/ohttp": "./src/transport/ohttp.ts",
     "./transport/ohttpRead": "./src/transport/ohttpRead.ts",
+    "./short-link": "./src/shortLink.ts",
+    "./transport/short-link": "./src/transport/shortLink.ts",
     "./ohttp": "./src/ohttp/index.ts",
     "./migrate": "./src/migrate.ts",
     "./easy": "./src/easy.ts",

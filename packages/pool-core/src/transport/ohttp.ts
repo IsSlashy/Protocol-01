@@ -10,7 +10,7 @@
  */
 import type { RelayerClient } from '../wallet/types';
 import { SUBMISSION_BYTES } from '../relayer/submission';
-import { decodeKeyConfig, encapsulateRequest, keyConfigPin, MEDIA_REQ, type FixedForTest } from '../ohttp/index';
+import { decodeKeyConfig, encapsulateRequest, keyConfigPin, MEDIA_REQ, type FixedForTest, type KeyConfig } from '../ohttp/index';
 import { decodeResponse, encodeRequest } from '../ohttp/bhttp';
 import { httpError, httpRelayer, MIGRATE_PATH, RELAY_PATH, SWEEP_PATH, type FetchLike } from './http';
 
@@ -68,23 +68,34 @@ export interface OhttpRoute {
 
 export type RoutedRelayer = RelayerClient & { route: { oblivious: boolean; notice: string } };
 
-/** The relayer over OHTTP: every request (the key read and each submission) is encapsulated. */
-export function ohttpRelayer(r: OhttpRoute, fetchFn: FetchLike, fixed?: FixedForTest): RoutedRelayer {
+/**
+ * One request sealed to the gateway and posted to the relay, its inner request padded to the one size of its method
+ * (padInner): a submission, a migration, a sweep and a short link's put leave as the same number of bytes.
+ */
+export async function sealedCall(r: OhttpRoute, cfg: KeyConfig, fetchFn: FetchLike, method: 'GET' | 'POST', body: Uint8Array, path: string, fixed?: FixedForTest): Promise<Uint8Array> {
+  const inner = encodeRequest({ method, scheme: 'https', authority: r.authority, path, headers: method === 'POST' ? [['content-type', 'application/octet-stream']] : [], body });
+  const { encRequest, openResponse } = await encapsulateRequest(cfg, padInner(inner, method), fixed);
+  const res = await fetchFn(r.relayUrl, { method: 'POST', body: encRequest, headers: { 'content-type': MEDIA_REQ } });
+  if (!res.ok) throw httpError('OHTTP relay', res.status);
+  const out = decodeResponse(await openResponse(new Uint8Array(await res.arrayBuffer())));
+  if (out.status !== 200) throw httpError('relayer over OHTTP', out.status);
+  return out.body;
+}
+
+/** the route's pinned key config; a mismatch or a refused relay URL throws */
+export function routeKeyConfig(r: OhttpRoute): KeyConfig {
   if (keyConfigPin(r.keyConfig) !== r.pin.toLowerCase()) throw new Error('OHTTP key config does not match the pinned key');
   if (!relayerEndpointOk(r.relayUrl)) throw new Error('OHTTP relay URL refused');
-  const cfg = decodeKeyConfig(r.keyConfig);
+  return decodeKeyConfig(r.keyConfig);
+}
+
+/** The relayer over OHTTP: every request (the key read and each submission) is encapsulated. */
+export function ohttpRelayer(r: OhttpRoute, fetchFn: FetchLike, fixed?: FixedForTest): RoutedRelayer {
+  const cfg = routeKeyConfig(r);
   // speed2-2026-10-15 item 3: one read of the key however many ask at once (the page reads it at open, a payment may
   // ask meanwhile); a failed read is asked again by the next caller
   let submitter: Promise<Uint8Array> | null = null;
-  async function call(method: 'GET' | 'POST', body: Uint8Array, path = RELAY_PATH): Promise<Uint8Array> {
-    const inner = encodeRequest({ method, scheme: 'https', authority: r.authority, path, headers: method === 'POST' ? [['content-type', 'application/octet-stream']] : [], body });
-    const { encRequest, openResponse } = await encapsulateRequest(cfg, padInner(inner, method), fixed);
-    const res = await fetchFn(r.relayUrl, { method: 'POST', body: encRequest, headers: { 'content-type': MEDIA_REQ } });
-    if (!res.ok) throw httpError('OHTTP relay', res.status);
-    const out = decodeResponse(await openResponse(new Uint8Array(await res.arrayBuffer())));
-    if (out.status !== 200) throw httpError('relayer over OHTTP', out.status);
-    return out.body;
-  }
+  const call = (method: 'GET' | 'POST', body: Uint8Array, path = RELAY_PATH) => sealedCall(r, cfg, fetchFn, method, body, path, fixed);
   return {
     route: { oblivious: true, notice: ROUTE_NOTICE_OHTTP },
     async submitter() {

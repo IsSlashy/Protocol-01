@@ -9,6 +9,7 @@ import { fromHex, toHex } from '../felt';
 import { sha256 } from '@noble/hashes/sha2.js';
 import { NoteHashes } from '../hashes';
 import { betaI, betaStatic, claimSecrets, depI, deriveKeys, msFromWords, newMasterSecret, reqI, wordsOf, type MasterKeys, type WalletMode } from '../keys';
+import { shortLinkPayload, shortLinkSecrets, shortLinkWalletKey, type ShortLinkKind } from '../shortLink';
 import { decodeRequest, depositX, encodeRequest, freshNoteSecrets, freshRequestSecret, type OwnNote } from '../notes';
 import { platformCsprng, randomBytes } from '../rng';
 import { restoreEntries, Vault } from '../vault';
@@ -821,6 +822,13 @@ export function createStyxWallet(deps: StyxWalletDeps) {
       await v.writePending([{ id, type: 'static', value: '0', clear: { kind: 'never' }, data: { d: String(d), beta: toHex(beta), o: toHex(o) } }]);
       emit({ kind: 'backupWritten', ids: [id] });
       return { d, text: encodeStatic({ d, o, pk: staticKeys(ms, d).pk }) };
+    },
+    /**
+     * Short links (founder 2026-10-16, shortLink.ts): s and the owner token of one long link, from this wallet's own
+     * key, the same on every device of the wallet; the owner token never travels in the link.
+     */
+    shortLinkSecrets(kind: ShortLinkKind, text: string): { s: Uint8Array; owner: Uint8Array } {
+      return shortLinkSecrets(shortLinkWalletKey(need(msMem, 'short link')), shortLinkPayload(kind, text));
     },
     /** The four costs the wallet shows before a self-submission (SD 8 "Refusal"). */
     selfSubmitCosts() {
