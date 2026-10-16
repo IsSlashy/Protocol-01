@@ -15,7 +15,7 @@
  *   (openPrivateBalance: recoverable mode, no setup step, its own background sync); this layer only adds the screens'
  *   extras around it.
  */
-import { linkIdHex, SHORT_LINK_TTL_SECONDS, type PoolParams, type ShortLinkClient, type StyxWallet } from "@protocol-01/pool-core";
+import { linkIdHex, shortLinkPayload, SHORT_LINK_TTL_SECONDS, type PoolParams, type ShortLinkClient, type StyxWallet } from "@protocol-01/pool-core";
 import { syncRunner, type PrivateBalance, type SyncMeter } from "@protocol-01/pool-core/easy";
 import type {
   BalanceView, ClaimRefundView, DepositSigner, PaymentPlan, Payee, PoolParamsView, PreparedPayment,
@@ -32,6 +32,11 @@ export const ADDRESS_KEY = "v2:static-address";
 export const SHORT_ADDRESS_KEY = "v2:short-address-until";
 /** the short address link is put again when less than this is left of its lifetime (one sealed put a year or so) */
 const SHORT_RENEW_SECONDS = 30 * 86_400;
+/**
+ * verify3 F4: the wallet reads its own address link back at most once a day (one sealed read, like a payer's open), so
+ * a link the worker lost (a lost volume) is put again instead of shown dead for up to a year.
+ */
+const SHORT_CHECK_SECONDS = 86_400;
 /**
  * The ids (hex, nothing else) of the request and claim short links this device made and has not deleted yet: once the
  * request is paid or the link payment claimed or taken back, cleanShortLinks deletes them with the owner token.
@@ -77,6 +82,12 @@ export interface LiveWallet {
    * it once per open, minutes after it, never at the moment a payment lands.
    */
   cleanShortLinks(): Promise<number>;
+  /**
+   * verify3 F4: reads this wallet's Styx address link back (at most once a day, after cleanShortLinks in the same
+   * delayed run) and puts it again with the owner token when the worker no longer holds it, or holds a blob that does
+   * not open to the address ('gone'); a route that does not answer changes nothing.
+   */
+  checkShortAddress(): Promise<"ok" | "renewed" | "skipped" | "failed">;
 }
 
 export interface LiveExtras {
@@ -226,10 +237,11 @@ export async function liveWallet(o: {
         if (kind === "address" && text === address) {
           // kept with the link's id, so a balance restored or replaced here never trusts another address's record
           const id = linkIdHex(secrets.s);
+          // `${id}:${until}:${checkedAt}`, the last field since verify3 F4 (checkShortAddress)
           const [heldId, until] = String((await store.getAny(SHORT_ADDRESS_KEY)) ?? "").split(":");
           if (heldId === id && Number(until) - nowS > SHORT_RENEW_SECONDS) return links.url(secrets.s);
           const url = await links.share({ kind, text, secrets });
-          if (url) await store.putAny(SHORT_ADDRESS_KEY, `${id}:${nowS + SHORT_LINK_TTL_SECONDS}`);
+          if (url) await store.putAny(SHORT_ADDRESS_KEY, `${id}:${nowS + SHORT_LINK_TTL_SECONDS}:${nowS}`);
           return url;
         }
         const url = await links.share({ kind, text, secrets });
@@ -264,6 +276,27 @@ export async function liveWallet(o: {
       await changeMade((ids) => ids.filter((x) => x !== id));
     }
     return gone;
+  }
+
+  async function checkShortAddress(): Promise<"ok" | "renewed" | "skipped" | "failed"> {
+    const links = o.links;
+    if (!links || !open || !address) return "skipped";
+    const secrets = core.shortLinkSecrets("address", address);
+    const id = linkIdHex(secrets.s);
+    const nowS = Math.floor((o.now ?? Date.now)() / 1000);
+    const [heldId, until, checked] = String((await store.getAny(SHORT_ADDRESS_KEY)) ?? "").split(":");
+    // never made on this device (the screen puts it when it shows it), or read back less than a day ago
+    if (heldId !== id || nowS - Number(checked || 0) < SHORT_CHECK_SECONDS) return "skipped";
+    const r = await links.open(secrets.s);
+    if ("payload" in r && r.payload === shortLinkPayload("address", address)) {
+      await store.putAny(SHORT_ADDRESS_KEY, `${id}:${until}:${nowS}`);
+      return "ok";
+    }
+    if ("error" in r && r.error === "unreachable") return "failed";
+    const url = await links.share({ kind: "address", text: address, secrets });
+    if (!url) return "failed";
+    await store.putAny(SHORT_ADDRESS_KEY, `${id}:${nowS + SHORT_LINK_TTL_SECONDS}:${nowS}`);
+    return "renewed";
   }
 
   const scheduleStore: LiveExtras["scheduleStore"] = {
@@ -358,6 +391,7 @@ export async function liveWallet(o: {
     ready: () => open,
     sync: runSync,
     cleanShortLinks,
+    checkShortAddress,
   };
 }
 

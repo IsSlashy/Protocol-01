@@ -47,7 +47,8 @@ function rawStore(): RawStore & { m: Map<string, unknown> } {
 /** a worker (gateway, link store) behind a site relay at `base`: every URL asked and every body is recorded */
 async function worker(base = ORIGIN) {
   const gw: Gateway = await createGateway({ keyId: 1, secretKey: rb(32), randomBytes: rb });
-  const links = createLinkStore({ store: new MemoryStore() });
+  // `let`: lose() stands for a lost volume (a worker that starts with an empty links directory)
+  let links = createLinkStore({ store: new MemoryStore() });
   const relayer = { submit: async () => rb(64), status: () => ({ state: 'unknown' }) } as unknown as Relayer;
   const seen: { url: string; body: Uint8Array }[] = [];
   let down = false;
@@ -69,7 +70,8 @@ async function worker(base = ORIGIN) {
   };
   const route = (p: string) => ({ relayUrl: `${base}${p}`, keyConfig: gw.config, pin: keyConfigPin(gw.config), authority: 'styx.test' });
   const posts = () => seen.filter((x) => x.url.endsWith('/api/v2/ohttp')).length;
-  return { gw, links, fetchFn, like, route, seen, posts, setDown: (d: boolean) => void (down = d) };
+  const reads = () => seen.filter((x) => x.url.endsWith('/api/v2/ohttp-read')).length;
+  return { gw, fetchFn, like, route, seen, posts, reads, setDown: (d: boolean) => void (down = d), lose: () => void (links = createLinkStore({ store: new MemoryStore() })) };
 }
 
 /** the adapter around a plug-and-play balance whose core derives the short-link secrets from WALLET */
@@ -81,7 +83,8 @@ async function wallet(w: Awaited<ReturnType<typeof worker>>, o: { store?: RawSto
     shortLinksDone: () => o.done ?? [],
   };
   const pb = { wallet: core, sync: async () => {}, syncState: () => ({ phase: 'idle' }), on: () => () => {} };
-  const links = shortLinkClient({ origin: ORIGIN, post: sealedLinkPoster(w.route('/api/v2/ohttp'), w.like), read: null });
+  const reader = createReadRoute({ origin: ORIGIN, ohttp: w.route('/api/v2/ohttp-read'), fetchFn: w.fetchFn as unknown as typeof fetch });
+  const links = shortLinkClient({ origin: ORIGIN, post: sealedLinkPoster(w.route('/api/v2/ohttp'), w.like), read: (s) => reader.link(s) });
   const live = await liveWallet({ core: core as never, chainParams: null, medium: {} as never, store: o.store ?? rawStore(), plug: pb as never, links: o.links === false ? undefined : links, now: o.now });
   await new Promise((r) => setTimeout(r, 0));
   return live;
@@ -134,7 +137,7 @@ describe('the wallet layer makes the short links', () => {
     const live = await wallet(w, { store });
     expect(await live.view().shortLink!('address', ADDRESS)).not.toBeNull();
     expect(w.posts()).toBe(1);
-    expect(String(store.m.get(SHORT_ADDRESS_KEY))).toMatch(/^[0-9a-f]{32}:\d+$/);
+    expect(String(store.m.get(SHORT_ADDRESS_KEY))).toMatch(/^[0-9a-f]{32}:\d+:\d+$/);
     expect(String(store.m.get(SHORT_ADDRESS_KEY))).not.toContain(hex(shortLinkSecrets(WALLET, `address=${ADDRESS}`).s));
   });
 
@@ -200,8 +203,60 @@ describe('done links are deleted with the owner token, once per open', () => {
 
   it('the app runs it once per open, 1 to 5 minutes after it, and stops it with the page', () => {
     const src = readFileSync(path.resolve(__dirname, '../../lib/v2/live/PayV2Live.tsx'), 'utf8');
-    expect(src).toMatch(/const clean = setTimeout\(\(\) => void lw\.cleanShortLinks\(\)\.catch\(\(\) => \{\}\), 60_000 \+ Math\.floor\(Math\.random\(\) \* 240_000\)\);/);
+    expect(src).toMatch(/const clean = setTimeout\(\(\) => void lw\.cleanShortLinks\(\)\.catch\(\(\) => 0\)\.then\(\(\) => lw\.checkShortAddress\(\)\)\.catch\(\(\) => \{\}\), 60_000 \+ Math\.floor\(Math\.random\(\) \* 240_000\)\);/);
+    // the address link is read back through the page's sealed read route
+    expect(src).toMatch(/read: reads \? \(s\) => reads\.link\(s\) : null/);
     expect(src).toMatch(/clearTimeout\(clean\);/);
+  });
+});
+
+describe('verify3 F4: the wallet reads its own address link back, at most once a day', () => {
+  it('held: one sealed read, no put; a second check the same day sends nothing', async () => {
+    const w = await worker();
+    const store = rawStore();
+    let now = 1_800_000_000_000;
+    const live = await wallet(w, { store, now: () => now });
+    await live.view().shortLink!('address', ADDRESS);
+    now += 86_400_000;
+    const [posts, reads] = [w.posts(), w.reads()];
+    expect(await live.checkShortAddress()).toBe('ok');
+    expect([w.posts(), w.reads()]).toEqual([posts, reads + 1]);
+    expect(await live.checkShortAddress()).toBe('skipped');
+    expect([w.posts(), w.reads()]).toEqual([posts, reads + 1]);
+  });
+
+  it('lost by the worker (a lost volume): put again with the owner token, and the same short link opens again', async () => {
+    const w = await worker();
+    const store = rawStore();
+    let now = 1_800_000_000_000;
+    const live = await wallet(w, { store, now: () => now });
+    const url = await live.view().shortLink!('address', ADDRESS);
+    const reader = createReadRoute({ origin: ORIGIN, ohttp: w.route('/api/v2/ohttp-read'), fetchFn: w.fetchFn as unknown as typeof fetch });
+    const open = () => shortLinkClient({ origin: ORIGIN, post: null, read: (s) => reader.link(s) }).open(readShortLink(url!)!);
+    w.lose();
+    expect(await open()).toEqual({ error: 'gone' });
+    // the page still trusts its record (no read at every render): the check, a day later, repairs it
+    expect(await live.view().shortLink!('address', ADDRESS)).toBe(url);
+    now += 86_400_000;
+    const posts = w.posts();
+    expect(await live.checkShortAddress()).toBe('renewed');
+    expect(w.posts()).toBe(posts + 1);
+    expect(await open()).toEqual({ payload: `address=${ADDRESS}` });
+  });
+
+  it('a route that does not answer changes nothing; a wallet that never made the link checks nothing', async () => {
+    const w = await worker();
+    const store = rawStore();
+    let now = 1_800_000_000_000;
+    const live = await wallet(w, { store, now: () => now });
+    expect(await live.checkShortAddress()).toBe('skipped');
+    expect(w.seen).toHaveLength(0);
+    await live.view().shortLink!('address', ADDRESS);
+    now += 86_400_000;
+    const posts = w.posts();
+    w.setDown(true);
+    expect(await live.checkShortAddress()).toBe('failed');
+    expect(w.posts()).toBe(posts);
   });
 });
 

@@ -247,7 +247,8 @@ export default function PayV2Live(props: {
       } catch {
         linkPost = null; // a key config that does not match its pin
       }
-      const links = linkPost ? shortLinkClient({ origin, post: linkPost, read: null }) : undefined;
+      // verify3 F4: the wallet reads its own address link back through this page's sealed read route (never the plain one)
+      const links = linkPost ? shortLinkClient({ origin, post: linkPost, read: reads ? (s) => reads.link(s) : null }) : undefined;
       // the mirror read in time (a window that does not answer is tried again)
       const timedMirror = httpMirror(routes.mirrorBase, timedFetch(browserFetch, MIRROR_TIMEOUT_MS));
       // speed2-2026-10-15 item 1: the core's own ?last answers time the next sync on the mirror's grid (attach)
@@ -290,8 +291,9 @@ export default function PayV2Live(props: {
         });
         const timer = setInterval(() => void lw.sync().catch(() => {}), SYNC_MS);
         // founder 2026-10-16: the short links of paid requests and claimed or taken-back link payments are deleted once
-        // per open, 1 to 5 minutes after it (drawn), so no delete follows the landing of the payment that ended them
-        const clean = setTimeout(() => void lw.cleanShortLinks().catch(() => {}), 60_000 + Math.floor(Math.random() * 240_000));
+        // per open, 1 to 5 minutes after it (drawn), so no delete follows the landing of the payment that ended them;
+        // then the address link is read back, at most once a day (verify3 F4)
+        const clean = setTimeout(() => void lw.cleanShortLinks().catch(() => 0).then(() => lw.checkShortAddress()).catch(() => {}), 60_000 + Math.floor(Math.random() * 240_000));
         // speed2-2026-10-15 item 1: and when the mirror's grid says a window is due (gridSync.ts)
         const grid = gridSync({
           probe: () => timedMirror.lastCompletedEpoch(),
