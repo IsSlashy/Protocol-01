@@ -350,7 +350,7 @@ function Slide3Stack() {
     {
       title: "SDKs",
       icon: <Layers size={15} />,
-      items: ["stark-prover", "specter-sdk", "merchant-sdk", "p01-js"],
+      items: ["stark-prover", "merchant-sdk, frozen"],
     },
     {
       title: "Cryptography",
