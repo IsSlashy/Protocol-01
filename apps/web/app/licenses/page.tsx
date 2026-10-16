@@ -51,9 +51,9 @@ const P01_PACKAGES = [
    2026-08-11: github.com/vimwitch/poseidon-lite 301s to
    github.com/chancehudson/poseidon-lite, and that target is a 404 because the
    chancehudson account itself no longer exists. The package is a real direct
-   dependency (the root package.json plus specter-sdk and apps/mobile; the
-   zk-sdk, zkspl-sdk and privacy-toolkit manifests were deleted and privacy-sdk
-   dropped it on 2026-09-23), so the row
+   dependency (the root package.json and apps/mobile; the zk-sdk, zkspl-sdk
+   and privacy-toolkit manifests were deleted and privacy-sdk dropped it on
+   2026-09-23, and specter-sdk was deleted on 2026-10-16), so the row
    stays and points at the npm page, which is live and declares MIT. Do not
    "restore" either GitHub URL without re-measuring it. */
 const DEPENDENCIES = [
