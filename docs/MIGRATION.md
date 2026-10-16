@@ -1,5 +1,8 @@
 # SDK Migration Guide
 
+> **Note, 2026-10-16.** `privacy-sdk`, `specter-sdk` and `p01-js` were retired and deleted from this repository, so
+> nothing below applies any more; `merchant-sdk` is frozen until v2 subscriptions resume. Kept as a dated archive.
+>
 > **Note, 2026-09-14.** This document is a dated archive. The programs `specter` it names were closed on devnet on 2026-09-13 (`docs/HANDOFF-2026-09-13.md` §11).
 > The live program list, the circuit count and the measured timings are in `README.md` and `docs/BENCHMARK-2026-09-13.md`.
 

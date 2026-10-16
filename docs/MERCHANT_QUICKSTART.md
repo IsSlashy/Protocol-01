@@ -8,7 +8,7 @@ not externally audited. v2 is send and receive; subscriptions are parked for dee
 |---|---|---|
 | Get paid with no code | the styx.cash app: a payment request or your Styx address, shared as a link | v2, live on devnet |
 | Let your own app hold a private balance, request, pay and withdraw | `@protocol-01/pool-core/easy`, from this repository | v2, unpublished |
-| Recurring billing, a pay button, "Login with Protocol 01" | `merchant-sdk`, `p01-js`, `auth-sdk` | v1 only (below) |
+| Recurring billing, "Login with Protocol 01" | `merchant-sdk` (frozen), `auth-sdk` | v1 only (below) |
 
 ## Path A: no code, the app
 
@@ -66,9 +66,11 @@ These packages work with v1 on devnet and are not maintained for v2. Each README
 npm (checked 2026-10-07):
 
 - [`merchant-sdk`](../packages/merchant-sdk/README.md): v1 subscription vaults (register a service, check entitlement,
-  collect). v1 subscriptions are one-way: no cancellation, no protocol refund.
-- [`p01-js`](../packages/p01-js/README.md): the pay button; it hands requests to the P01 wallet extension, which is
-  paused.
+  collect). v1 subscriptions are one-way: no cancellation, no protocol refund. Frozen since 2026-10-16: private in this
+  repository and no longer published, until v2 subscriptions resume.
 - [`auth-sdk`](../packages/auth-sdk/README.md): "Login with Protocol 01" through the P01 mobile app, which is paused.
 
 Do not start a new integration on them. v2 subscriptions will be documented when they come back.
+
+`privacy-sdk`, `specter-sdk` and `p01-js` (the v1 pay button) were retired on 2026-10-16 and deleted from this
+repository; the versions already on npm stay as published, v1 only and no longer maintained.

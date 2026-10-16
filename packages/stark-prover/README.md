@@ -5,8 +5,9 @@
 STARK proof generator and on-chain upload protocol for Protocol 01 / Styx.
 Hash-based (Poseidon over the Goldilocks field, FRI), no trusted setup, no
 elliptic curves in the proof. It is the prover of the Styx apps (web,
-extension, mobile); privacy-sdk 2.0.0 and specter-sdk 0.5.0 no longer wire a
-prover in.
+extension, mobile); the v1 SDKs that once wired it in (privacy-sdk,
+specter-sdk, p01-js) were retired and deleted from this repository on
+2026-10-16.
 
 **Pairing.** A proof only verifies on the program it was built for. This
 version ships the blob that the devnet verifier deployed on 2026-09-12 accepts
