@@ -3,7 +3,7 @@ import {
   SystemProgram,
   TransactionInstruction,
 } from '@solana/web3.js';
-import { REGISTRY_PROGRAM_ID } from '../constants';
+import { REGISTRY_PROGRAM_ID } from './constants';
 import { getServicePDA } from './pda';
 
 /**

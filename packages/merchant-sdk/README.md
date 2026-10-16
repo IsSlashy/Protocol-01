@@ -1,6 +1,6 @@
 # @protocol-01/merchant-sdk
 
-> **Status (2026-10-07): v1 only.** 0.1.3 in this repository and on npm (npm checked 2026-10-07). It works with the v1 subscription vaults of the zk_shielded program on Solana devnet. v2 subscriptions are parked for deeper work (2026-10-07), so nothing here applies to the Styx v2 private balance; a partner integrating v2 payments uses `@protocol-01/pool-core` (see its README). Devnet only, not externally audited.
+> **Status (2026-10-16): frozen, v1 only.** Private in this repository and no longer published: it stays here, unchanged, until v2 subscriptions resume. npm still carries 0.1.3 as published (checked 2026-10-07). It works with the v1 subscription vaults of the zk_shielded program on Solana devnet, so nothing here applies to the Styx v2 private balance. Devnet only, not externally audited.
 
 Server-side SDK for merchants integrating Protocol 01 subscriptions on Solana.
 
@@ -56,29 +56,20 @@ The programs are live on **devnet only**; there is no mainnet deployment. To ins
 ### Option A — npm pack (recommended for integration testing)
 
 `@protocol-01/merchant-sdk` is **self-contained**: the service-registry
-instruction builders and account decoders from specter-sdk are bundled into its
-dist — JS and type declarations both — so the merchant tarball alone installs
-and typechecks. Install specter-sdk as well only if you want its wider surface
-(stealth addresses, shielded transfers).
+instruction builders and account decoders (src/service-registry, moved here from
+specter-sdk on 2026-10-16) are bundled into its dist, JS and type declarations
+both, so the merchant tarball alone installs and typechecks.
 
 ```bash
 # From the repo root
-pnpm --filter @protocol-01/specter-sdk build
 pnpm --filter @protocol-01/merchant-sdk build
-
-cd packages/specter-sdk  && npm pack   # produces protocol-01-specter-sdk-*.tgz
 cd packages/merchant-sdk && npm pack   # produces protocol-01-merchant-sdk-*.tgz
 
-# In your project — merchant-sdk alone:
+# In your project:
 npm install /path/to/protocol-01-merchant-sdk-0.x.y.tgz @solana/web3.js
-
-# ...or both:
-npm install /path/to/protocol-01-specter-sdk-0.x.y.tgz \
-            /path/to/protocol-01-merchant-sdk-0.x.y.tgz \
-            @solana/web3.js
 ```
 
-Both shapes are exercised against a clean out-of-workspace project (install,
+This was exercised against a clean out-of-workspace project (install,
 CJS `require` + ESM `import`, and `tsc --noEmit` over the imports this README
 uses) — last verified 2026-08-04. If your `tsconfig` sets `skipLibCheck:
 false`, your project needs `@types/node` >= 22.7: the SDK's declarations use
@@ -775,7 +766,7 @@ REGISTRY_PROGRAM_ID_DEVNET
 NATIVE_SOL_MINT
 ```
 
-Instruction builders (`buildRegisterServiceIx`, `buildAttestServiceIx`, etc.) are re-exported from `@protocol-01/specter-sdk` for callers that need to assemble custom transactions.
+Instruction builders (`buildRegisterServiceIx`, `buildAttestServiceIx`, etc.) are re-exported from `src/service-registry` for callers that need to assemble custom transactions.
 
 ## Design
 
@@ -792,12 +783,12 @@ See [`examples/merchant-netflix`](../../examples/merchant-netflix/) in the repo 
 
 ## Dependency note
 
-The service-registry instruction builders and account decoders are shared with
-`@protocol-01/specter-sdk` — one source of truth in that package's tree,
+The service-registry instruction builders and account decoders live in
+`src/service-registry` (moved from specter-sdk, retired on 2026-10-16) and are
 **bundled into this package's dist at build time** (JS and type declarations
-both), so installing merchant-sdk does not require specter-sdk. The mobile and
-extension clients consume the same source through specter-sdk, so nothing is
-duplicated by hand.
+both). apps/web reads the same account decoder by relative path; the mobile app
+reads the same client by relative path; the extension keeps its own reader
+(`apps/extension/src/shared/services/onchainServiceRegistry.ts`).
 
 ## License
 

@@ -15,4 +15,4 @@ export * from './account';
 export * from './instructions';
 export * from './pda';
 export * from './client';
-export { REGISTRY_PROGRAM_ID, REGISTRY_PROGRAM_IDS } from '../constants';
+export { REGISTRY_PROGRAM_ID, REGISTRY_PROGRAM_IDS } from './constants';

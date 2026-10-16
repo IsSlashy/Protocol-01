@@ -1,5 +1,5 @@
 import { PublicKey } from '@solana/web3.js';
-import { REGISTRY_PROGRAM_ID } from '../constants';
+import { REGISTRY_PROGRAM_ID } from './constants';
 
 /** PDA seed prefix used by `ServiceRegistry` (`b"service"`). */
 export const SERVICE_REGISTRY_SEED = Buffer.from('service');
