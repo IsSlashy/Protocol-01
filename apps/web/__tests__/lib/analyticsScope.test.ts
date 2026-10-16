@@ -187,7 +187,7 @@ const PAY_ROUTES = ALL_PAGES.filter((p) => entriesFor(p).some((e) => reaches(e, 
  * The pages a payment link opens (founder 2026-10-07): the payment sits in their fragment, so they report nothing
  * either, though they do not render the pay app. Named here, not derived: a fragment is not in the import graph.
  */
-const LINK_ROUTES = ['/pay', '/claim'];
+const LINK_ROUTES = ['/pay', '/claim', '/r'];
 const OTHER_ROUTES = ALL_PAGES.map(routeOf).filter((r) => !PAY_ROUTES.includes(r) && !LINK_ROUTES.includes(r));
 
 beforeEach(() => {
@@ -265,7 +265,7 @@ describe('analytics never mount on the privacy app', () => {
   it('no beacon mounts on a page a payment link opens, and no event reports a fragment', () => {
     // Anti-vacuity: both pages exist, so the exclusion is about real routes.
     for (const route of LINK_ROUTES) expect(ALL_PAGES.map(routeOf), route).toContain(route);
-    for (const path of ['/pay', '/pay/', '/claim', '/claim/']) {
+    for (const path of ['/pay', '/pay/', '/claim', '/claim/', '/r', '/r/']) {
       expect(beaconsAt(path), `a beacon mounts at ${path}`).toEqual([]);
     }
     beaconsAt('/docs');
@@ -275,6 +275,7 @@ describe('analytics never mount on the privacy app', () => {
     }) => { url: string } | null)[]) {
       expect(filter({ type: 'pageview', url: 'https://styx.cash/pay#request=AAAA' })).toBeNull();
       expect(filter({ type: 'pageview', url: 'https://styx.cash/claim#styx-claim:AAAA' })).toBeNull();
+      expect(filter({ type: 'pageview', url: 'https://styx.cash/r#AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA' })).toBeNull();
       // a script that kept a fragment past a client-side navigation still reports none
       expect(filter({ type: 'pageview', url: 'https://styx.cash/docs#request=AAAA' })?.url).toBe('https://styx.cash/docs');
     }
