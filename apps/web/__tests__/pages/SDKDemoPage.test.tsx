@@ -116,9 +116,13 @@ describe('SDKDemoPage -- Developer SDK playground and widget showcase', () => {
       const user = userEvent.setup();
       await user.click(screen.getByRole('button', { name: 'Subscriptions' }));
       expect(screen.getByRole('heading', { level: 2, name: 'Subscription vaults' })).toBeInTheDocument();
-      // The samples call what the packages export, and nothing deleted.
+      // The samples call what the packages export, and nothing deleted. The
+      // p01-js steps went on 2026-10-16 with the package: a retired notice
+      // stands in their place.
       const text = document.body.textContent ?? '';
-      expect(text).toMatch(/new Protocol01\(/);
+      expect(text).not.toMatch(/new Protocol01\(|createSubscription\(/);
+      expect(screen.getByRole('heading', { name: '2. p01-js: retired' })).toBeInTheDocument();
+      expect(text).toMatch(/Retired on 2026-10-16: p01-js, the browser drop-in/);
       expect(text).toMatch(/hasActiveVaultAccessForVault/);
       expect(text).not.toMatch(/P01SDK|verifyDeveloperAccess|useStreams|STREAM_PROGRAM_ID/);
       expect(text).not.toMatch(/closed ecosystem|closed circuit/i);
