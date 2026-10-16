@@ -15,7 +15,7 @@
  *   (openPrivateBalance: recoverable mode, no setup step, its own background sync); this layer only adds the screens'
  *   extras around it.
  */
-import { linkIdHex, SHORT_LINK_TTL, type PoolParams, type ShortLinkClient, type StyxWallet } from "@protocol-01/pool-core";
+import { linkIdHex, SHORT_LINK_TTL_SECONDS, type PoolParams, type ShortLinkClient, type StyxWallet } from "@protocol-01/pool-core";
 import { syncRunner, type PrivateBalance, type SyncMeter } from "@protocol-01/pool-core/easy";
 import type {
   BalanceView, ClaimRefundView, DepositSigner, PaymentPlan, Payee, PoolParamsView, PreparedPayment,
@@ -30,8 +30,13 @@ export { meteredMirror, timedFetch, STALL_MS, MIRROR_TIMEOUT_MS, type SyncMeter 
 export const ADDRESS_KEY = "v2:static-address";
 /** founder 2026-10-16: until when (unix seconds) the worker keeps this wallet's short address link */
 export const SHORT_ADDRESS_KEY = "v2:short-address-until";
-/** the short address link is put again when less than this is left of it (one sealed put a month at most) */
+/** the short address link is put again when less than this is left of its lifetime (one sealed put a year or so) */
 const SHORT_RENEW_SECONDS = 30 * 86_400;
+/**
+ * The ids (hex, nothing else) of the request and claim short links this device made and has not deleted yet: once the
+ * request is paid or the link payment claimed or taken back, cleanShortLinks deletes them with the owner token.
+ */
+export const SHORT_MADE_KEY = "v2:short-links-made";
 export const SCHEDULE_KEY = "v2:scheduled-send";
 const MS_KEY = "wallet:ms";
 /** WP10d point 55: the wallet-guard decisions, in this browser's own store only (never sent anywhere) */
@@ -66,6 +71,12 @@ export interface LiveWallet {
   ready(): boolean;
   /** pull the completed windows from the mirror (the core verifies them); events wake the screens */
   sync(): Promise<void>;
+  /**
+   * Founder 2026-10-16: deletes the short links of the requests and link payments this wallet is done with (one sealed
+   * delete each, the owner token), those this device made; returns how many the worker no longer holds. PayV2Live runs
+   * it once per open, minutes after it, never at the moment a payment lands.
+   */
+  cleanShortLinks(): Promise<number>;
 }
 
 export interface LiveExtras {
@@ -191,12 +202,18 @@ export async function liveWallet(o: {
   };
 
   /**
-   * Founder 2026-10-16: one sealed put per long link and page (the same promise for every screen that shows it); the
-   * Styx address's short link is kept a year and put again only in its last month (SHORT_ADDRESS_KEY), so opening
-   * Receive sends nothing most days. The secrets come from the core (the wallet's key); a failure gives null, never a
-   * retry loop: the screen shows the full link.
+   * Founder 2026-10-16: one sealed put per long link and page (the same promise for every screen that shows it); every
+   * link lives SHORT_LINK_TTL_SECONDS from its last put, and the Styx address's is put again only in its last month
+   * (SHORT_ADDRESS_KEY), so opening Receive sends nothing most days. A request's or a claim's id joins SHORT_MADE_KEY
+   * for cleanShortLinks. The secrets come from the core (the wallet's key); a failure gives null, never a retry loop:
+   * the screen shows the full link.
    */
   const shortLinks = new Map<string, Promise<string | null>>();
+  // one write of the made-ids list after the other
+  let madeChain: Promise<unknown> = Promise.resolve();
+  const readMade = async () => ((await store.getAny(SHORT_MADE_KEY)) as string[] | undefined) ?? [];
+  const changeMade = (f: (ids: string[]) => string[]) =>
+    (madeChain = madeChain.then(async () => store.putAny(SHORT_MADE_KEY, f(await readMade()))).catch(() => {}));
   function shortLink(kind: ShortLinkKindView, text: string): Promise<string | null> {
     const links = o.links;
     if (!links || !open || !text) return Promise.resolve(null);
@@ -212,16 +229,41 @@ export async function liveWallet(o: {
           const [heldId, until] = String((await store.getAny(SHORT_ADDRESS_KEY)) ?? "").split(":");
           if (heldId === id && Number(until) - nowS > SHORT_RENEW_SECONDS) return links.url(secrets.s);
           const url = await links.share({ kind, text, secrets });
-          if (url) await store.putAny(SHORT_ADDRESS_KEY, `${id}:${nowS + SHORT_LINK_TTL.address}`);
+          if (url) await store.putAny(SHORT_ADDRESS_KEY, `${id}:${nowS + SHORT_LINK_TTL_SECONDS}`);
           return url;
         }
-        return links.share({ kind, text, secrets });
+        const url = await links.share({ kind, text, secrets });
+        if (url) {
+          const id = linkIdHex(secrets.s);
+          await changeMade((ids) => (ids.includes(id) ? ids : [...ids, id]));
+        }
+        return url;
       })().catch(() => null);
       // a failed put is asked again by the next screen that shows the link, not by this one
       void p.then((u) => u === null && shortLinks.delete(k));
       shortLinks.set(k, p);
     }
     return p;
+  }
+
+  async function cleanShortLinks(): Promise<number> {
+    const links = o.links;
+    if (!links || !open) return 0;
+    await madeChain;
+    const made = new Set(await readMade());
+    if (made.size === 0) return 0;
+    let gone = 0;
+    for (const d of core.shortLinksDone?.() ?? []) {
+      const secrets = core.shortLinkSecrets(d.kind, d.text);
+      const id = linkIdHex(secrets.s);
+      if (!made.has(id)) continue;
+      const out = await links.remove(secrets).catch(() => "busy" as const);
+      if (out !== "deleted" && out !== "missing") continue; // asked again at the next open
+      made.delete(id);
+      gone += 1;
+      await changeMade((ids) => ids.filter((x) => x !== id));
+    }
+    return gone;
   }
 
   const scheduleStore: LiveExtras["scheduleStore"] = {
@@ -315,6 +357,7 @@ export async function liveWallet(o: {
     setup,
     ready: () => open,
     sync: runSync,
+    cleanShortLinks,
   };
 }
 
