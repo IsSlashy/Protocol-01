@@ -487,6 +487,8 @@ async function readRouteChain(sim: SimPool, faults: ('relay-502' | 'rpc-error')[
         const o = 32 + 64 * Number((n - 1n) % BigInt(rows));
         dv.setUint32(o, r.tree, true);
         dv.setUint32(o + 4, r.count, true);
+        // the row's slot at offset 8, as the program writes it (verify3 F7: the sync now checks it)
+        dv.setBigUint64(o + 8, r.slot, true);
         dv.setBigUint64(o + 24, n, true);
         b.set(r.root, o + 32);
       }
