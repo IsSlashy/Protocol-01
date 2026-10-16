@@ -294,7 +294,13 @@ export async function liveWallet(o: {
     }
     if ("error" in r && r.error === "unreachable") return "failed";
     const url = await links.share({ kind: "address", text: address, secrets });
-    if (!url) return "failed";
+    if (!url) {
+      // gone and not put back (another blob holds the id, or the put failed): the record and this page's answer are
+      // dropped, so the screens show the full link until a put succeeds, never a short link that does not open
+      await store.delete(SHORT_ADDRESS_KEY);
+      shortLinks.delete(`address:${address}`);
+      return "failed";
+    }
     await store.putAny(SHORT_ADDRESS_KEY, `${id}:${nowS + SHORT_LINK_TTL_SECONDS}:${nowS}`);
     return "renewed";
   }
