@@ -139,8 +139,6 @@ describe('the short link first, the full link kept beside it', () => {
     expect(writeText).toHaveBeenLastCalledWith(SHORT);
     fireEvent.click(screen.getByRole('button', { name: a.tabReceive }));
     await waitFor(() => expect(qrValue('v2-address-qr')).toBe(SHORT));
-    // opening Receive is a user action: the card may put it
-    expect(w.shortLink).toHaveBeenCalledWith('address', STATIC, { make: true });
     await act(async () => fireEvent.click(screen.getByTestId('v2-address-copy')));
     expect(writeText).toHaveBeenLastCalledWith(SHORT);
     await act(async () => fireEvent.click(screen.getByTestId('v2-address-full-copy')));
@@ -222,5 +220,90 @@ describe('a short link pasted where a long one is taken', () => {
     fireEvent.change(screen.getByLabelText(s.toLabel), { target: { value: `https://styx.cash/pay#${'Q'.repeat(42)}A` } });
     await act(async () => {});
     expect(opened.asked).toHaveLength(0);
+  });
+});
+
+/**
+ * verify3 F19: a Styx address's short link is put only inside a click handler (the card's Copy, the header's copy).
+ * Never on mount, rerender, a new wallet view (setVersion, as a generation change brings), with the Receive pane hidden,
+ * nor on a #claim= / #request= / #address= landing.
+ */
+describe('verify3 F19: no address put but in a click', () => {
+  /** a wallet whose address has no live short link yet: drawn with no `make`, null; with it, a new one */
+  function fresh() {
+    const w = wallet({ address: STATIC });
+    const spy = vi.fn(async (_k: string, _t: string, o?: { make?: boolean }) => (o?.make ? SHORT : null));
+    (w as unknown as { shortLink: typeof spy }).shortLink = spy;
+    const makes = () => spy.mock.calls.filter((c) => c[2]?.make === true).length;
+    return { w, spy, makes };
+  }
+  const view = (w: StyxWalletView) => ({ ...w }) as StyxWalletView;
+
+  it('mount, rerender, new views, Receive opened then hidden, a generation change with it hidden: no put', async () => {
+    mockClipboard();
+    const { w, makes } = fresh();
+    const r = renderApp({ wallet: w, depositSigner: null });
+    await act(async () => {});
+    for (let k = 0; k < 3; k++) {
+      r.rerender(
+        <PayV2Context.Provider value={{ wallet: view(w), depositSigner: null }}>
+          <AppV2 meta="m" owner={OWNER} connection={connection} signOne={null} token="SOL" walletButton={<button>wallet</button>} />
+        </PayV2Context.Provider>,
+      );
+      await act(async () => {});
+    }
+    // the tab click shows the card (the full link, no short one live): it puts nothing
+    fireEvent.click(screen.getByRole('button', { name: a.tabReceive }));
+    await act(async () => {});
+    expect(qrValue('v2-address-qr')).toBe(`${ORIGIN}/pay#address=${STATIC}`);
+    // back to Send: the pane stays mounted, hidden; a generation change draws a new view (setVersion)
+    fireEvent.click(screen.getAllByRole('button', { name: a.tabSend }).find((b) => b.className.includes('styx-app-tab'))!);
+    for (let k = 0; k < 3; k++) {
+      r.rerender(
+        <PayV2Context.Provider value={{ wallet: view(w), depositSigner: null }}>
+          <AppV2 meta="m" owner={OWNER} connection={connection} signOne={null} token="SOL" walletButton={<button>wallet</button>} />
+        </PayV2Context.Provider>,
+      );
+      await act(async () => {});
+    }
+    expect(makes()).toBe(0);
+  });
+
+  it.each([
+    ['#claim=styx-claim:AbC'],
+    [`#request=${FIXED}`],
+    [`#address=${STATIC}`],
+  ])('a landing on /app%s puts nothing', async (hash) => {
+    mockClipboard();
+    window.history.replaceState(null, '', `/app${hash}`);
+    const { w, makes } = fresh();
+    renderApp({ wallet: w, depositSigner: null });
+    await act(async () => {});
+    await act(async () => {});
+    expect(makes()).toBe(0);
+  });
+
+  it("the card's Copy: exactly one put, the short link copied, and the QR shows it from then on", async () => {
+    const writeText = mockClipboard();
+    const { w, makes } = fresh();
+    renderApp({ wallet: w, depositSigner: null });
+    fireEvent.click(screen.getByRole('button', { name: a.tabReceive }));
+    await act(async () => {});
+    expect(makes()).toBe(0);
+    await act(async () => fireEvent.click(screen.getByTestId('v2-address-copy')));
+    expect(makes()).toBe(1);
+    expect(writeText).toHaveBeenLastCalledWith(SHORT);
+    expect(qrValue('v2-address-qr')).toBe(SHORT);
+  });
+
+  it("the header's copy: exactly one put, the short link copied", async () => {
+    const writeText = mockClipboard();
+    const { w, makes } = fresh();
+    renderApp({ wallet: w, depositSigner: null });
+    await act(async () => {});
+    expect(makes()).toBe(0);
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: a.copyAddress })));
+    expect(makes()).toBe(1);
+    expect(writeText).toHaveBeenLastCalledWith(SHORT);
   });
 });

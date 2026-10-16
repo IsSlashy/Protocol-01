@@ -9,8 +9,9 @@ import { openShortLinkHere } from "@/lib/net/shortLinkRead";
 /**
  * Founder 2026-10-16: the short link (https://<site>/r#<secret>) of a request, a Styx address or a claim link, once the
  * core made it (StyxWalletView.shortLink); null until then, and when none could be made: the screen shows the full
- * link meanwhile, and keeps "Copy the full link" beside the short one. `make` (verify3 F16, a Styx address only): the
- * screen is a user action (Receive opened), so a missing or stale address link may be put; without it, never.
+ * link meanwhile, and keeps "Copy the full link" beside the short one. `make` (verify3 F16, a Styx address only) may
+ * put it; verify3 F19: no screen passes it here (an effect runs on mount, rerender and view change): a Styx address's
+ * short link is put only inside a click handler, through copyWhenReady.
  */
 export function useShortLink(kind: ShortLinkKindView, text: string | null | undefined, o: { make?: boolean } = {}): string | null {
   const { wallet } = usePayV2();
@@ -30,6 +31,22 @@ export function useShortLink(kind: ShortLinkKindView, text: string | null | unde
     };
   }, [wallet, kind, text, key, make]);
   return made && made.key === key ? made.url : null;
+}
+
+/**
+ * verify3 F19: copies a text a click is still making (a short link being put): the clipboard gets the promise where the
+ * browser takes one, so the put's wait does not lose the click; elsewhere the text once made.
+ */
+export async function copyWhenReady(text: Promise<string>): Promise<void> {
+  if (typeof ClipboardItem !== "undefined" && navigator.clipboard?.write) {
+    try {
+      await navigator.clipboard.write([new ClipboardItem({ "text/plain": text.then((x) => new Blob([x], { type: "text/plain" })) })]);
+      return;
+    } catch {
+      // this browser takes no promise in a ClipboardItem: the text itself below
+    }
+  }
+  await navigator.clipboard?.writeText(await text);
 }
 
 /**

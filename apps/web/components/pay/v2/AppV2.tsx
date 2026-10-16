@@ -18,7 +18,7 @@ import ClaimBlock from "./ClaimBlock";
 import UnclaimedLinks from "./UnclaimedLinks";
 import { claimLinkFromHash } from "@/lib/pay-v2/claimLink";
 import { payShareUrl, readPayFragment } from "@/lib/pay-v2/payLink";
-import { useShortLink } from "@/lib/pay-v2/shortLink";
+import { copyWhenReady, useShortLink } from "@/lib/pay-v2/shortLink";
 import { formatElapsed, formatWait, setupState } from "./parts";
 import SetupDialog from "./SetupDialog";
 import { FreshBackupButton } from "./FreshBackup";
@@ -392,12 +392,26 @@ function StyxAddress() {
   } catch {
     address = null;
   }
-  // founder 2026-10-16: the short link first once the core made it (https://<site>/r#...), the full one kept beside it;
-  // verify3 F16: opening Receive is the user action that may put it (a new one when the old may be gone)
-  const short = useShortLink("address", address, { make: true });
+  // founder 2026-10-16: the short link first once the core made it (https://<site>/r#...), the full one kept beside it.
+  // verify3 F19: drawn, the card only shows a live short link (no `make`: this hook also runs on mount, on every new
+  // view and with the pane hidden); its Copy click is what may put it, a new one when the old may be gone, and the QR
+  // shows it from then on (until the next view, which reads it back as live)
+  const live = useShortLink("address", address);
+  const [minted, setMinted] = useState<{ view: unknown; url: string } | null>(null);
+  const short = (minted && minted.view === wallet ? minted.url : null) ?? live;
   if (!address) return null;
   const full = payShareUrl("address", address, window.location.origin);
   const url = short ?? full;
+  function copy() {
+    const view = wallet;
+    void copyWhenReady(
+      (async () => {
+        const made = view?.shortLink ? await view.shortLink("address", address!, { make: true }).catch(() => null) : null;
+        if (made) setMinted({ view, url: made });
+        return made ?? url;
+      })(),
+    ).then(() => setCopied(true));
+  }
   return (
     <div className="card space-y-2 p-4">
       <p className="text-xs uppercase tracking-wider text-p01-text-muted">{t("v2.app.addressLabel")}</p>
@@ -429,7 +443,7 @@ function StyxAddress() {
       <button
         type="button"
         className="btn-secondary px-3 py-1 text-xs"
-        onClick={() => void navigator.clipboard?.writeText(url).then(() => setCopied(true))}
+        onClick={copy}
         data-testid="v2-address-copy"
       >
         {copied ? t("v2.app.copied") : t("v2.app.copy")}
@@ -475,17 +489,7 @@ function CopyAddressButton() {
   if (!address) return null;
   async function copy() {
     const full = payShareUrl("address", address!, window.location.origin);
-    const text = (async () => (wallet?.shortLink ? await wallet.shortLink("address", address!, { make: true }).catch(() => null) : null) ?? short ?? full)();
-    if (typeof ClipboardItem !== "undefined" && navigator.clipboard?.write) {
-      try {
-        await navigator.clipboard.write([new ClipboardItem({ "text/plain": text.then((x) => new Blob([x], { type: "text/plain" })) })]);
-        setCopied(true);
-        return;
-      } catch {
-        // this browser takes no promise in a ClipboardItem: the text itself below
-      }
-    }
-    await navigator.clipboard?.writeText(await text);
+    await copyWhenReady((async () => (wallet?.shortLink ? await wallet.shortLink("address", address!, { make: true }).catch(() => null) : null) ?? short ?? full)());
     setCopied(true);
   }
   return (
