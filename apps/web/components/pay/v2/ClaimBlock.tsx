@@ -7,6 +7,7 @@ import { usePayV2 } from "@/lib/pay-v2/wire";
 import { errorKey, isBackupRefusal } from "@/lib/pay-v2/errors";
 import { formatSol } from "@/lib/pay-v2/amount";
 import { readClaimLink, slotsToSeconds } from "@/lib/pay-v2/claimLink";
+import { useShortLinkPaste } from "@/lib/pay-v2/shortLink";
 import { formatWait, INPUT, LABEL, PRIMARY, WARN } from "./parts";
 import SetupDialog from "./SetupDialog";
 import { FreshBackupButton } from "./FreshBackup";
@@ -53,6 +54,8 @@ export default function ClaimBlock(props: {
     };
   }, []);
 
+  // founder 2026-10-16: a pasted short link (/r#...) becomes the claim link it holds
+  useShortLinkPaste(text, (payload) => payload.startsWith("styx-claim:") && setText(payload));
   const link = text.trim() ? readClaimLink(text) : null;
   const expired = !!link && props.slot !== null && props.slot > link.tExp;
   const needsSetup = !!setup && safeState(setup) !== "ready";

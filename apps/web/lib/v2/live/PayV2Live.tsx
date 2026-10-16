@@ -19,7 +19,8 @@ import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Transaction, type Connection, type PublicKey } from "@solana/web3.js";
 import {
   connectionPoolChain, createProverClient, createStyxWallet, httpMirror, LANDING_POLL_MS, loadV2WasmInline, observedSlotMs,
-  parseRelayerEndpoints, readU64le, relayerRoute, workerBackend, type FetchLike, type PoolParams,
+  parseRelayerEndpoints, readU64le, relayerRoute, sealedLinkPoster, shortLinkClient, workerBackend, type FetchLike, type LinkPoster,
+  type PoolParams,
 } from "@protocol-01/pool-core";
 import { pdas, rawBatchOfConnection, readPoolAccounts, readTxsAnyVersion, vpDeposit, ZK_SHIELDED } from "@protocol-01/pool-core/chain";
 import { findPoolV3 } from "@/lib/privacy/pool/denominatedPool";
@@ -237,6 +238,16 @@ export default function PayV2Live(props: {
       const endpoints = parseRelayerEndpoints(routes.relayerEndpoints.join(","));
       // WP10c (point 47b): every relayer POST carries the anonymous proof of work, solved in a Web Worker
       const relayFetch = powFetch(browserFetch, workerPowSolver());
+      // founder 2026-10-16: short links, put sealed like a submission (the same route, its proof of work), under Tor
+      // through the .onion; a build without the OHTTP route makes none (the full link stays the one shown)
+      const linkRoute = tor ? ohttpRouteFromEnv(origin, tor) : ohttpRouteFromEnv(endpoints[0] ?? origin);
+      let linkPost: LinkPoster | null = null;
+      try {
+        linkPost = linkRoute ? sealedLinkPoster(linkRoute, relayFetch) : null;
+      } catch {
+        linkPost = null; // a key config that does not match its pin
+      }
+      const links = linkPost ? shortLinkClient({ origin, post: linkPost, read: null }) : undefined;
       // the mirror read in time (a window that does not answer is tried again)
       const timedMirror = httpMirror(routes.mirrorBase, timedFetch(browserFetch, MIRROR_TIMEOUT_MS));
       // speed2-2026-10-15 item 1: the core's own ?last answers time the next sync on the mirror's grid (attach)
@@ -301,7 +312,7 @@ export default function PayV2Live(props: {
         // a private balance made the earlier way: the setup dialog creates or unlocks it, with its backup medium
         const metered = meteredMirror(watchedMirror);
         const core = createStyxWallet({ ...deps, storage: store, media: [medium], mirror: metered.mirror });
-        const lw = await liveWallet({ core, chainParams, medium, store, meter: metered.meter, reads: readsKind });
+        const lw = await liveWallet({ core, chainParams, medium, store, meter: metered.meter, reads: readsKind, links });
         if (gone) return;
         stop = attach(lw, core, () => core.lock());
         setPlugged(null);
@@ -316,7 +327,7 @@ export default function PayV2Live(props: {
         if (gone) return pb.close();
         stop?.();
         pbRef.current = pb;
-        const lw = await liveWallet({ core: pb.wallet, chainParams, medium, store, plug: pb, reads: readsKind });
+        const lw = await liveWallet({ core: pb.wallet, chainParams, medium, store, plug: pb, reads: readsKind, links });
         if (gone) return;
         stop = attach(lw, pb.wallet, () => {});
         setPlugged({ cannotOpen: false });

@@ -15,6 +15,7 @@ import { AmountField, countPhrase, formatWait, INPUT, LABEL, PRIMARY, WARN } fro
 import SetupDialog from "./SetupDialog";
 import { FreshBackupButton } from "./FreshBackup";
 import { claimShareMessage, claimShareUrl } from "@/lib/pay-v2/claimLink";
+import { useShortLink, useShortLinkPaste } from "@/lib/pay-v2/shortLink";
 
 /** WP10d point 58: the first standard part leaves at a random moment of this span (the page stays open) */
 export const DILUTED_SPREAD_SECONDS = EXIT_SPREAD_SECONDS;
@@ -69,6 +70,9 @@ export default function FreeAmountSend({
   const [error, setError] = useState<string | null>(null);
   const [backupRefused, setBackupRefused] = useState(false);
   const [sent, setSent] = useState<SendResult | null>(null);
+  // founder 2026-10-16: a link payment's short link first once made (/r#...), the full link kept beside it
+  const shortClaim = useShortLink("claim", sent?.claimLink ?? null);
+  const [fullCopied, setFullCopied] = useState(false);
   const sentRef = useRef(false);
 
   const params = useMemo(() => safe(() => wallet?.poolParams() ?? null), [wallet]);
@@ -82,6 +86,8 @@ export default function FreeAmountSend({
   const spendable = balance ? balance.v2.ready + balance.v1.lamports : null;
   const maturing = balance ? balance.v2.maturing.reduce((s, n) => s + n.v, 0n) : 0n;
 
+  // founder 2026-10-16: a pasted short link (/r#...) becomes the long link it holds, a request or a Styx address
+  useShortLinkPaste(toText, (payload) => /^(request|address)=/.test(payload) && setToText(`${window.location.origin}/pay#${payload}`));
   const parsed = parseRecipient(toText);
   // A payment link (WP10e point 63) needs no recipient: the wallet draws the link's one-time key.
   const byLink = asLink;
@@ -327,7 +333,8 @@ export default function FreeAmountSend({
             {(() => {
               // The /claim URL with the payment after the "#": what the payee opens, and all a crawler ever sees is
               // /claim. The share message names no amount.
-              const url = claimShareUrl(sent.claimLink!, window.location.origin);
+              const full = claimShareUrl(sent.claimLink!, window.location.origin);
+              const url = shortClaim ?? full;
               const message = claimShareMessage(t("v2.send.shareMessage"), url);
               const share = async () => {
                 if (typeof navigator.share === "function") {
@@ -362,9 +369,20 @@ export default function FreeAmountSend({
                     <button type="button" className="btn-secondary px-3 py-1 text-xs" onClick={() => void share()}>
                       {t("v2.send.share")}
                     </button>
+                    {shortClaim && (
+                      <button
+                        type="button"
+                        className="btn-secondary px-3 py-1 text-xs"
+                        onClick={() => void navigator.clipboard?.writeText(full).then(() => setFullCopied(true))}
+                        data-testid="v2-claim-full-copy"
+                      >
+                        {fullCopied ? t("v2.app.copied") : t("v2.short.copyFull")}
+                      </button>
+                    )}
                   </div>
                   {shared && <p className="text-xs text-p01-text-muted">{t("v2.send.shareCopied")}</p>}
                   <p className={WARN}>{t("v2.send.linkWarn")}</p>
+                  {shortClaim && <p className={WARN} data-testid="v2-claim-short-bearer">{t("v2.short.bearer")}</p>}
                   <details className="text-xs text-p01-text-muted">
                     <summary className="cursor-pointer">{t("v2.send.rawLink")}</summary>
                     <p className="mt-1 break-all font-mono text-p01-text" data-testid="v2-claim-raw">

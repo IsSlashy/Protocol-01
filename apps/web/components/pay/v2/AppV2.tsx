@@ -18,6 +18,7 @@ import ClaimBlock from "./ClaimBlock";
 import UnclaimedLinks from "./UnclaimedLinks";
 import { claimLinkFromHash } from "@/lib/pay-v2/claimLink";
 import { payShareUrl, readPayFragment } from "@/lib/pay-v2/payLink";
+import { useShortLink } from "@/lib/pay-v2/shortLink";
 import { formatElapsed, formatWait, setupState } from "./parts";
 import SetupDialog from "./SetupDialog";
 import { FreshBackupButton } from "./FreshBackup";
@@ -384,14 +385,18 @@ function StyxAddress() {
   const { wallet } = usePayV2();
   const [copied, setCopied] = useState(false);
   const [rawCopied, setRawCopied] = useState(false);
+  const [fullCopied, setFullCopied] = useState(false);
   let address: string | null = null;
   try {
     address = wallet?.address?.() ?? null;
   } catch {
     address = null;
   }
+  // founder 2026-10-16: the short link first once the core made it (https://<site>/r#...), the full one kept beside it
+  const short = useShortLink("address", address);
   if (!address) return null;
-  const url = payShareUrl("address", address, window.location.origin);
+  const full = payShareUrl("address", address, window.location.origin);
+  const url = short ?? full;
   return (
     <div className="card space-y-2 p-4">
       <p className="text-xs uppercase tracking-wider text-p01-text-muted">{t("v2.app.addressLabel")}</p>
@@ -424,14 +429,31 @@ function StyxAddress() {
         type="button"
         className="btn-secondary px-3 py-1 text-xs"
         onClick={() => void navigator.clipboard?.writeText(url).then(() => setCopied(true))}
+        data-testid="v2-address-copy"
       >
         {copied ? t("v2.app.copied") : t("v2.app.copy")}
       </button>
+      {short && (
+        <>
+          <button
+            type="button"
+            className="btn-secondary ml-2 px-3 py-1 text-xs"
+            onClick={() => void navigator.clipboard?.writeText(full).then(() => setFullCopied(true))}
+            data-testid="v2-address-full-copy"
+          >
+            {fullCopied ? t("v2.app.copied") : t("v2.short.copyFull")}
+          </button>
+          <p className="text-xs text-p01-text-dim">{t("v2.short.note")}</p>
+        </>
+      )}
     </div>
   );
 }
 
-/** Next to the wallet button: copies the clickable link of the user's Styx address (founder 2026-10-07), once the core has one. */
+/**
+ * Next to the wallet button: copies the clickable link of the user's Styx address (founder 2026-10-07), once the core
+ * has one; its short link once made (founder 2026-10-16).
+ */
 function CopyAddressButton() {
   const t = useT();
   const { wallet } = usePayV2();
@@ -447,6 +469,7 @@ function CopyAddressButton() {
     const timer = setTimeout(() => setCopied(false), 2_000);
     return () => clearTimeout(timer);
   }, [copied]);
+  const short = useShortLink("address", address);
   if (!address) return null;
   return (
     <button
@@ -454,7 +477,7 @@ function CopyAddressButton() {
       className="styx-app-wallet"
       aria-label={copied ? t("v2.app.copiedAddress") : t("v2.app.copyAddress")}
       title={t("v2.app.copyAddress")}
-      onClick={() => void navigator.clipboard?.writeText(payShareUrl("address", address!, window.location.origin)).then(() => setCopied(true))}
+      onClick={() => void navigator.clipboard?.writeText(short ?? payShareUrl("address", address!, window.location.origin)).then(() => setCopied(true))}
     >
       <Copy className="h-3.5 w-3.5" aria-hidden="true" /> {copied ? t("v2.app.copiedAddress") : t("v2.app.copyAddressShort")}
     </button>

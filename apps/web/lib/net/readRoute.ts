@@ -14,6 +14,7 @@ import { Connection } from "@solana/web3.js";
 import { ohttpReader, plainReader, ReadRouteMissing, sealedJobStatus, type JobStatusAnswer, type JsonRpcReader } from "@protocol-01/pool-core/transport/ohttpRead";
 import type { FetchLike } from "@protocol-01/pool-core/transport";
 import type { OhttpRoute } from "@protocol-01/pool-core/transport/ohttp";
+import { sealedLinkReader } from "@protocol-01/pool-core/transport/short-link";
 // aliased: a plain function despite its name (it patches one Connection), not a React hook
 import { usePollingConfirmation as pollConfirmations } from "@/lib/privacy/worker/pollingConfirm";
 import { torBaseOnce } from "@/lib/net/torRoute";
@@ -47,6 +48,11 @@ export interface ReadRoute {
    * Never over the plain read proxy: there the site would see the IP with the job (its statement lands on chain).
    */
   status(id: string): Promise<JobStatusAnswer | null>;
+  /**
+   * Founder 2026-10-16: a short link's sealed blob (pool-core transport/shortLink.ts), or null when this route is not
+   * sealed now. Never over the plain read proxy: there the site would see the link's id beside the IP.
+   */
+  link(s: Uint8Array): Promise<Uint8Array | null>;
 }
 
 function fetchLike(f: typeof fetch): FetchLike {
@@ -116,6 +122,17 @@ export function createReadRoute(o: { origin: string; ohttp: OhttpRoute | null; f
       if (kind !== "ohttp" || !sealed) return null;
       try {
         return await sealedJobStatus(sealed, id);
+      } catch (e) {
+        if (e instanceof ReadRouteMissing) return null;
+        throw e;
+      }
+    },
+    async link(s) {
+      const other = o.held ? await o.held() : null;
+      if (other) return other.link(s);
+      if (kind !== "ohttp" || !sealed) return null;
+      try {
+        return await sealedLinkReader(sealed)(s);
       } catch (e) {
         if (e instanceof ReadRouteMissing) return null;
         throw e;

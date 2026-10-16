@@ -50,6 +50,8 @@ export function sealedLinkReader(reader: JsonRpcReader): LinkReader {
 export type OpenedShortLink = { payload: string } | { error: 'gone' | 'unreachable' };
 
 export interface ShortLinkClient {
+  /** the short URL of s on this client's origin (nothing is sent) */
+  url(s: Uint8Array): string;
   /** the short URL of a long link's text, or null (no sealed route, a refusal, a network failure): show the full one */
   share(o: { kind: ShortLinkKind; text: string; secrets: { s: Uint8Array; owner: Uint8Array }; ttl?: number }): Promise<string | null>;
   /** the long link's text a short link holds ('gone': missing, expired, tampered or not ours; 'unreachable': no answer) */
@@ -61,6 +63,7 @@ export interface ShortLinkClient {
 export function shortLinkClient(o: { origin: string; post: LinkPoster | null; read: LinkReader | null; rng?: Csprng }): ShortLinkClient {
   const rng = o.rng ?? platformCsprng;
   return {
+    url: (s) => shortLinkUrl(o.origin, s),
     async share({ kind, text, secrets, ttl }) {
       if (!o.post) return null;
       const t = Math.min(SHORT_LINK_MAX_TTL, Math.max(SHORT_LINK_MIN_TTL, Math.floor(ttl ?? SHORT_LINK_TTL[kind])));

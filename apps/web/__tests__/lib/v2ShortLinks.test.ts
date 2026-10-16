@@ -1,0 +1,184 @@
+/**
+ * Short links in the app (founder 2026-10-16: "the share link to receive is far too long"): the wallet layer makes
+ * https://<site>/r#<secret> for a request, a Styx address or a claim link, put sealed like a submission; the Styx
+ * address's link is put once a year at most; a short link is read only through a sealed read route, under Tor through
+ * the .onion; nothing of it ever goes over the plain read proxy.
+ */
+import { readFileSync } from 'node:fs';
+import path from 'node:path';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+vi.unmock('@solana/web3.js');
+import { createGateway, keyConfigPin, type Gateway } from '../../../../packages/pool-core/src/ohttp/index';
+import { handleOhttp, handleOhttpRead } from '../../../../packages/pool-core/src/server/handlers';
+import { createLinkStore } from '../../../../packages/pool-core/src/server/links';
+import { createReadGuard } from '../../../../packages/pool-core/src/server/read';
+import { MemoryStore } from '../../../../packages/pool-core/src/vault';
+import { readShortLink, shortLinkPayload, shortLinkSecrets, shortLinkWalletKey, SHORT_LINK_TTL, type ShortLinkKind } from '../../../../packages/pool-core/src/shortLink';
+import { sealedLinkPoster, shortLinkClient } from '../../../../packages/pool-core/src/transport/shortLink';
+import type { FetchLike } from '../../../../packages/pool-core/src/transport/http';
+import type { Relayer } from '../../../../packages/pool-core/src/relayer/index';
+import { liveWallet, SHORT_ADDRESS_KEY } from '@/lib/v2/live/adapter';
+import type { RawStore } from '@/lib/v2/live/idbStore';
+import { createReadRoute, ohttpReadRouteFromEnv } from '@/lib/net/readRoute';
+import { ohttpRouteFromEnv } from '@/lib/v2/live/ohttpRoute';
+
+const ORIGIN = 'https://styx.test';
+const ONION = 'http://' + 'b'.repeat(56) + '.onion';
+const ADDRESS = 'A'.repeat(1_671);
+const REQUEST = 'R'.repeat(311);
+const WALLET = shortLinkWalletKey(new Uint8Array(32).fill(4));
+const rb = (n: number) => Uint8Array.from({ length: n }, () => Math.floor(Math.random() * 256));
+const hex = (b: Uint8Array) => Buffer.from(b).toString('hex');
+
+function rawStore(): RawStore & { m: Map<string, unknown> } {
+  const m = new Map<string, unknown>();
+  return {
+    m,
+    getAny: async (k) => m.get(k),
+    putAny: async (k, v) => void m.set(k, v),
+    get: async (k) => (m.get(k) instanceof Uint8Array ? (m.get(k) as Uint8Array) : undefined),
+    put: async (k, v) => void m.set(k, v.slice()),
+    delete: async (k) => void m.delete(k),
+    keys: async () => [...m.keys()],
+  };
+}
+
+/** a worker (gateway, link store) behind a site relay at `base`: every URL asked and every body is recorded */
+async function worker(base = ORIGIN) {
+  const gw: Gateway = await createGateway({ keyId: 1, secretKey: rb(32), randomBytes: rb });
+  const links = createLinkStore({ store: new MemoryStore() });
+  const relayer = { submit: async () => rb(64), status: () => ({ state: 'unknown' }) } as unknown as Relayer;
+  const seen: { url: string; body: Uint8Array }[] = [];
+  let down = false;
+  const fetchFn = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = String(input);
+    const body = init?.body instanceof Uint8Array ? init.body : new Uint8Array(await new Response(init?.body as BodyInit).arrayBuffer());
+    seen.push({ url, body });
+    if (down) throw new TypeError('network');
+    const r = url === `${base}/api/v2/ohttp` ? await handleOhttp(gw, relayer, new Uint8Array(32), body, links)
+      : url === `${base}/api/v2/ohttp-read` ? await handleOhttpRead(gw, { upstream: async () => ({ status: 200, body: '{}' }), guard: createReadGuard(), links }, body)
+        : url === `${base}/api/v2/read` ? { status: 200, body: '{"jsonrpc":"2.0","id":1,"result":null}', contentType: 'application/json' }
+          : null;
+    if (!r) throw new Error(`unexpected request to ${url}`);
+    return new Response(r.body as BodyInit, { status: r.status, headers: { 'content-type': r.contentType } });
+  });
+  const like: FetchLike = async (url, init) => {
+    const r = await fetchFn(url, { method: init?.method, body: init?.body, headers: init?.headers });
+    return { ok: r.ok, status: r.status, arrayBuffer: () => r.arrayBuffer(), json: () => r.json() };
+  };
+  const route = (p: string) => ({ relayUrl: `${base}${p}`, keyConfig: gw.config, pin: keyConfigPin(gw.config), authority: 'styx.test' });
+  const posts = () => seen.filter((x) => x.url.endsWith('/api/v2/ohttp')).length;
+  return { gw, links, fetchFn, like, route, seen, posts, setDown: (d: boolean) => void (down = d) };
+}
+
+/** the adapter around a plug-and-play balance whose core derives the short-link secrets from WALLET */
+async function wallet(w: Awaited<ReturnType<typeof worker>>, o: { store?: RawStore; now?: () => number; links?: boolean } = {}) {
+  const core = {
+    on: () => () => {},
+    staticAddress: async () => ({ d: 1, text: ADDRESS }),
+    shortLinkSecrets: (k: ShortLinkKind, t: string) => shortLinkSecrets(WALLET, shortLinkPayload(k, t)),
+  };
+  const pb = { wallet: core, sync: async () => {}, syncState: () => ({ phase: 'idle' }), on: () => () => {} };
+  const links = shortLinkClient({ origin: ORIGIN, post: sealedLinkPoster(w.route('/api/v2/ohttp'), w.like), read: null });
+  const live = await liveWallet({ core: core as never, chainParams: null, medium: {} as never, store: o.store ?? rawStore(), plug: pb as never, links: o.links === false ? undefined : links, now: o.now });
+  await new Promise((r) => setTimeout(r, 0));
+  return live;
+}
+
+afterEach(() => {
+  vi.unstubAllEnvs();
+});
+
+describe('the wallet layer makes the short links', () => {
+  it('a request, a claim and the Styx address each get /r#<43 characters>, which opens the long link it stands for', async () => {
+    const w = await worker();
+    const live = await wallet(w);
+    const reader = createReadRoute({ origin: ORIGIN, ohttp: w.route('/api/v2/ohttp-read'), fetchFn: w.fetchFn as unknown as typeof fetch });
+    for (const [kind, text] of [['request', REQUEST], ['claim', `styx-claim:${'C'.repeat(364)}`], ['address', ADDRESS]] as [ShortLinkKind, string][]) {
+      const url = await live.view().shortLink!(kind, text);
+      expect(url).toMatch(/^https:\/\/styx\.test\/r#[A-Za-z0-9_-]{43}$/);
+      const opened = await shortLinkClient({ origin: ORIGIN, post: null, read: (s) => reader.link(s) }).open(readShortLink(url!)!);
+      expect(opened).toEqual({ payload: shortLinkPayload(kind, text) });
+    }
+    // the reads went sealed only: never the plain read proxy
+    expect(w.seen.some((x) => x.url.endsWith('/api/v2/read'))).toBe(false);
+  });
+
+  it('one put per long link and page; the Styx address is put again only in the last month of its year', async () => {
+    const w = await worker();
+    const store = rawStore();
+    let now = 1_800_000_000_000;
+    const live = await wallet(w, { store, now: () => now });
+    const a = await live.view().shortLink!('address', ADDRESS);
+    await live.view().shortLink!('address', ADDRESS);
+    await live.view().shortLink!('request', REQUEST);
+    await live.view().shortLink!('request', REQUEST);
+    expect(w.posts()).toBe(2);
+    // a reload: the record says the worker keeps it for a year, so nothing is sent
+    const again = await wallet(w, { store, now: () => now });
+    expect(await again.view().shortLink!('address', ADDRESS)).toBe(a);
+    expect(w.posts()).toBe(2);
+    // eleven months and a half later: renewed (the same link)
+    now += (SHORT_LINK_TTL.address - 15 * 86_400) * 1000;
+    const later = await wallet(w, { store, now: () => now });
+    expect(await later.view().shortLink!('address', ADDRESS)).toBe(a);
+    expect(w.posts()).toBe(3);
+  });
+
+  it("the address's record is kept with its link's id: another balance's record is never trusted", async () => {
+    const w = await worker();
+    const store = rawStore();
+    store.m.set(SHORT_ADDRESS_KEY, `${'0'.repeat(32)}:${2_000_000_000}`);
+    const live = await wallet(w, { store });
+    expect(await live.view().shortLink!('address', ADDRESS)).not.toBeNull();
+    expect(w.posts()).toBe(1);
+    expect(String(store.m.get(SHORT_ADDRESS_KEY))).toMatch(/^[0-9a-f]{32}:\d+$/);
+    expect(String(store.m.get(SHORT_ADDRESS_KEY))).not.toContain(hex(shortLinkSecrets(WALLET, `address=${ADDRESS}`).s));
+  });
+
+  it('a failed put gives null (the full link stays the one shown) and the next screen asks again; no client, no short link', async () => {
+    const w = await worker();
+    const live = await wallet(w);
+    w.setDown(true);
+    expect(await live.view().shortLink!('request', REQUEST)).toBeNull();
+    w.setDown(false);
+    expect(await live.view().shortLink!('request', REQUEST)).not.toBeNull();
+    expect((await wallet(w, { links: false })).view().shortLink).toBeUndefined();
+  });
+});
+
+describe('the read route: sealed only, and the .onion under Tor', () => {
+  it('a route whose reads fell back to the plain proxy reads no short link (the site would see the id beside the IP)', async () => {
+    const w = await worker();
+    const route = createReadRoute({ origin: ORIGIN, ohttp: null, fetchFn: w.fetchFn as unknown as typeof fetch });
+    expect(route.kind()).toBe('site');
+    expect(await route.link(rb(32))).toBeNull();
+    expect(w.seen).toHaveLength(0);
+  });
+
+  it('under Tor the put and the read go to the .onion, sealed; nothing reaches our site', async () => {
+    const w = await worker(ONION);
+    vi.stubEnv('NEXT_PUBLIC_P01_V2_OHTTP_RELAY_URL', '/api/v2/ohttp');
+    vi.stubEnv('NEXT_PUBLIC_P01_V2_OHTTP_KEY_CONFIG', hex(w.gw.config));
+    vi.stubEnv('NEXT_PUBLIC_P01_V2_OHTTP_KEY_PIN', keyConfigPin(w.gw.config));
+    const put = ohttpRouteFromEnv(ORIGIN, ONION)!;
+    const read = ohttpReadRouteFromEnv(ORIGIN, ONION)!;
+    expect(put.relayUrl).toBe(`${ONION}/api/v2/ohttp`);
+    expect(read.relayUrl).toBe(`${ONION}/api/v2/ohttp-read`);
+    const secrets = shortLinkSecrets(WALLET, `request=${REQUEST}`);
+    const client = shortLinkClient({ origin: ORIGIN, post: sealedLinkPoster(put, w.like), read: null });
+    expect(await client.share({ kind: 'request', text: REQUEST, secrets })).not.toBeNull();
+    const route = createReadRoute({ origin: ONION, ohttp: read, fetchFn: w.fetchFn as unknown as typeof fetch });
+    const opened = await shortLinkClient({ origin: ORIGIN, post: null, read: (s) => route.link(s) }).open(secrets.s);
+    expect(opened).toEqual({ payload: `request=${REQUEST}` });
+    expect(w.seen.length).toBeGreaterThan(1);
+    expect(w.seen.every((x) => x.url.startsWith(ONION))).toBe(true);
+    for (const x of w.seen) expect(Buffer.from(x.body).includes(Buffer.from(secrets.s))).toBe(false);
+  });
+
+  it('the app puts its short links through the route of its submissions: the .onion one under Tor', () => {
+    const src = readFileSync(path.resolve(__dirname, '../../lib/v2/live/PayV2Live.tsx'), 'utf8');
+    expect(src).toMatch(/const linkRoute = tor \? ohttpRouteFromEnv\(origin, tor\) : ohttpRouteFromEnv\(endpoints\[0\] \?\? origin\)/);
+    expect(src).toMatch(/sealedLinkPoster\(linkRoute, relayFetch\)/);
+  });
+});
