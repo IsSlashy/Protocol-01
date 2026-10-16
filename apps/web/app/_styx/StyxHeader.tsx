@@ -9,7 +9,7 @@ import { useLocale, useT, type Locale } from "@/i18n";
  * src/site/SiteHeader.tsx), on every page since 2026-09-30.
  *
  * Full bleed, in mono: the wordmark STYX in spaced capitals at the left; at
- * the right Docs, SDK, Roadmap and Explorer, the language switch, and one
+ * the right Docs, Roadmap and Explorer, the language switch, and one
  * outlined "Connect" that opens /app (class `styx-btn`, pinned). That is the
  * founder's decision of 2026-09-30: the other destinations the bar used to
  * carry (Careers, Waitlist, Founder, and the white paper, the updates and the
@@ -42,7 +42,7 @@ const LINKS: {
   gleam?: boolean;
 }[] = [
   { href: "/docs", i18nKey: "nav.docs" },
-  { href: "/sdk-demo", i18nKey: "nav.sdk" },
+  // /sdk-demo left the bar on 2026-10-16 with the v1 SDKs it shows (retired).
   { href: "/roadmap", i18nKey: "nav.roadmap" },
   { href: "/explorer", i18nKey: "nav.explorer" },
   { href: "/whitepaper", i18nKey: "footer.whitepaper", more: true },

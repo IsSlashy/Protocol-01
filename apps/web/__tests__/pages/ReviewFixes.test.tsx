@@ -60,7 +60,6 @@ describe('the header on a phone', () => {
       .map((a) => a.textContent);
     expect(labels).toEqual([
       en.nav.docs,
-      en.nav.sdk,
       en.nav.roadmap,
       en.nav.explorer,
       en.footer.whitepaper,
@@ -123,7 +122,6 @@ describe('the footer', () => {
       'roadmap',
       'updates',
       'documentation',
-      'sdkDemo',
       'founder',
       'careers',
       'waitlist',
@@ -131,6 +129,8 @@ describe('the footer', () => {
       expect(screen.getByRole('link', { name: en.footer[key] })).toBeInTheDocument();
       expect(fr.footer[key]).toBeTruthy();
     }
+    // /sdk-demo left the footer on 2026-10-16 with the retired v1 SDKs.
+    expect(screen.queryByRole('link', { name: en.footer.sdkDemo })).toBeNull();
     // The French ones were English literals before 2026-09-30.
     expect(fr.footer.colDevelopers).toBe('Développeurs');
     expect(fr.footer.devnetApp).toBe('Application devnet');

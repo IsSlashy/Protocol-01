@@ -47,7 +47,8 @@ describe('SDKDemoPage -- Developer SDK playground and widget showcase', () => {
       expect(brand.textContent).toBe('Styx');
     });
 
-    // "SDK Demo" is also a footer link (footer.sdkDemo), so this pins the <h1>.
+    // "SDK Demo" was also a footer link (footer.sdkDemo) until 2026-10-16, so
+    // this pins the <h1>.
     it('shows "SDK Demo" page title', () => {
       expect(screen.getByRole('heading', { level: 1, name: 'SDK Demo' })).toBeInTheDocument();
     });
