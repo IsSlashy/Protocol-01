@@ -565,7 +565,9 @@ const en = {
     heroKicker: 'Developer Preview',
     heroSubtitle: 'Building blocks for Solana apps: stealth addresses, merchant pay buttons and subscription vaults. Devnet only, not externally audited.',
     admissionTitle: 'Devnet only, not externally audited',
-    installNote: 'Retired on 2026-10-16: specter-sdk, p01-js and privacy-sdk are v1 only and no longer maintained, and their source left this repository; npm keeps 0.4.3, 0.3.2 and 1.0.5 as published. merchant-sdk is frozen with the v1 subscriptions.',
+    retiredLabel: 'Retired',
+    retiredTitle: 'Retired on 2026-10-16: these v1 SDKs are no longer maintained.',
+    retiredBody: 'specter-sdk, p01-js and privacy-sdk are v1 only and their source left this repository: do not install them. merchant-sdk is frozen with the v1 subscriptions. The tabs below are kept as a record of the v1 interface. Styx v2 is the app at styx.cash/app.',
     proofNote: 'The proofs are hash-based, with no trusted setup and no elliptic curve; stealth addresses and signatures still use X25519 and Ed25519.',
     onChainVerification: 'On-chain verification',
     // Tabs
@@ -586,7 +588,6 @@ const en = {
     archProofLayer: 'Proof Layer',
     archOnChain: 'On-Chain',
     installTitle: 'Install',
-    installCodeTitle: 'pnpm (recommended)',
     // SDK card descriptions
     sdkSpecterDesc: 'X25519 + ML-KEM-768 stealth addresses, keyed from an Ed25519 wallet. Retired 2026-10-16: v1 only, no longer maintained',
     sdkAuthDesc: 'Login with P-01',
@@ -686,9 +687,9 @@ const en = {
     requestDevAccess: 'Request Developer Access',
     walletLabel: 'Wallet:',
     // SDK Integration
-    sdkIntegrationTitle: '2. p01-js on your site',
+    sdkIntegrationTitle: '2. p01-js on a site (v1, retired)',
     sdkIntegrationDesc: 'p01-js takes a merchant id and a name, and no API key: the wallet approves each request. It hands requests to the Styx wallet extension, which is paused.',
-    sdkIntegrationCodeTitle: 'Set up p01-js (devnet)',
+    sdkIntegrationCodeTitle: 'p01-js set-up (v1, retired)',
     // Create Stream
     createStreamTitle: '3. Subscribe: the subscriber side',
     createStreamDesc: 'In the web app a subscription is paid from a note in the pool, on circuit 7, and the vault is keyed by a commitment, not the wallet. From your own site, p01-js asks the wallet extension instead. ',

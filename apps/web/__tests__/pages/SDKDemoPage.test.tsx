@@ -13,6 +13,26 @@ describe('SDKDemoPage -- Developer SDK playground and widget showcase', () => {
     render(<SDKDemoPage />);
   });
 
+  // [2026-10-16] The v1 SDKs are retired: the page opens on that, and no tab
+  // tells a visitor to install specter-sdk or p01-js.
+  describe('Retired notice', () => {
+    it('opens on the retired banner, before the page title', () => {
+      const note = screen.getByRole('note', { name: 'Retired' });
+      expect(note).toHaveTextContent('Retired on 2026-10-16: these v1 SDKs are no longer maintained.');
+      const h1 = screen.getByRole('heading', { level: 1, name: 'SDK Demo' });
+      expect(note.compareDocumentPosition(h1) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    });
+
+    it('tells nobody to install a retired package, on any tab', async () => {
+      const user = userEvent.setup();
+      const install = /(pnpm add|npm i(nstall)?|yarn add)[^\n]*@protocol-01\/(specter-sdk|p01-js|privacy-sdk)/;
+      for (const tab of ['Devnet', 'Privacy SDKs', 'Subscriptions', 'Widgets', 'Buttons', 'Cards']) {
+        await user.click(screen.getByRole('button', { name: tab }));
+        expect(document.body.textContent ?? '', tab).not.toMatch(install);
+      }
+    });
+  });
+
   describe('Page Header', () => {
     // The shared header is now <StyxHeader />, whose wordmark is "Styx" plus a
     // "Protocol" suffix in two nodes, labelled "Styx Protocol, home". The old
