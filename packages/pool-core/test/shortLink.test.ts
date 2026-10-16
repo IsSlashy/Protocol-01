@@ -9,7 +9,7 @@ import type { AddressInfo } from 'node:net';
 import type { Server } from 'node:http';
 import { createGateway, keyConfigPin } from '../src/ohttp/index.js';
 import { createRelayerHttpServer } from '../src/server/node.js';
-import { createLinkStore, LINK_RECORD_BYTES, type LinkStore } from '../src/server/links.js';
+import { createLinkStore, handleLinkPost, LINK_RECORD_BYTES, type LinkStore } from '../src/server/links.js';
 import { createReadGuard } from '../src/server/read.js';
 import { createPowGate, POW_HEADER, solvePow } from '../src/pow.js';
 import { powFetch } from '../src/transport/pow.js';
@@ -18,7 +18,7 @@ import { ohttpRelayer } from '../src/transport/ohttp.js';
 import { sealedLinkPoster, sealedLinkReader, shortLinkClient } from '../src/transport/shortLink.js';
 import type { FetchLike } from '../src/transport/http.js';
 import type { Relayer } from '../src/relayer/index.js';
-import { SUBMISSION_BYTES } from '../src/relayer/submission.js';
+import { ACK_BYTES, ACK_DELAY_MS, SUBMISSION_BYTES } from '../src/relayer/submission.js';
 import { MemoryStore } from '../src/vault.js';
 import { encodeRequest } from '../src/notes.js';
 import { encodeStatic } from '../src/staticAddr.js';
@@ -243,6 +243,20 @@ describe('the worker store', () => {
     t += 3_600_000;
     expect(await createLinkStore({ store: kv, now: () => t, ttlSeconds: 3_600 }).load()).toBe(0);
     expect(kv.m.size).toBe(0);
+  });
+
+  it('verify3 F3: a put, a renewal, a delete and a refused body each answer 64 bytes after the submission delay (250 ms)', async () => {
+    const { links } = store();
+    const { s, owner } = shortLinkSecrets(WALLET, 'request=abc');
+    expect(ACK_DELAY_MS).toBe(250);
+    for (const [body, outcome] of [[put(s, owner), 1], [put(s, owner), 2], [encodeLinkDelete({ s, owner }), 3], [new Uint8Array(7), 0]] as const) {
+      const t0 = performance.now();
+      const r = await handleLinkPost(links, { method: 'POST', body });
+      // a timer may fire up to a millisecond early on some platforms; never 250 ms early
+      expect(performance.now() - t0).toBeGreaterThanOrEqual(ACK_DELAY_MS - 2);
+      expect((r.body as Uint8Array).length).toBe(ACK_BYTES);
+      expect((r.body as Uint8Array)[0]).toBe(outcome);
+    }
   });
 
   it('caps: live links and writes per hour, all callers together; malformed bodies refused', async () => {
