@@ -1,8 +1,9 @@
 /**
  * Short links in the app (founder 2026-10-16: "the share link to receive is far too long"): the wallet layer makes
- * https://<site>/r#<secret> for a request, a Styx address or a claim link, put sealed like a submission; the Styx
- * address's link is put once a year at most; a short link is read only through a sealed read route, under Tor through
- * the .onion; nothing of it ever goes over the plain read proxy.
+ * https://<site>/r#<secret> for a request, a Styx address or a claim link, put sealed like a submission; every link
+ * has one lifetime; the Styx address's link is put again once a year or so; a request's or a claim's is deleted once
+ * done (paid; claimed or taken back), once per open; a short link is read only through a sealed read route, under Tor
+ * through the .onion; nothing of it ever goes over the plain read proxy.
  */
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
@@ -13,11 +14,11 @@ import { handleOhttp, handleOhttpRead } from '../../../../packages/pool-core/src
 import { createLinkStore } from '../../../../packages/pool-core/src/server/links';
 import { createReadGuard } from '../../../../packages/pool-core/src/server/read';
 import { MemoryStore } from '../../../../packages/pool-core/src/vault';
-import { readShortLink, shortLinkPayload, shortLinkSecrets, shortLinkWalletKey, SHORT_LINK_TTL, type ShortLinkKind } from '../../../../packages/pool-core/src/shortLink';
+import { linkIdHex, readShortLink, shortLinkPayload, shortLinkSecrets, shortLinkWalletKey, SHORT_LINK_TTL_SECONDS, type ShortLinkKind } from '../../../../packages/pool-core/src/shortLink';
 import { sealedLinkPoster, shortLinkClient } from '../../../../packages/pool-core/src/transport/shortLink';
 import type { FetchLike } from '../../../../packages/pool-core/src/transport/http';
 import type { Relayer } from '../../../../packages/pool-core/src/relayer/index';
-import { liveWallet, SHORT_ADDRESS_KEY } from '@/lib/v2/live/adapter';
+import { liveWallet, SHORT_ADDRESS_KEY, SHORT_MADE_KEY } from '@/lib/v2/live/adapter';
 import type { RawStore } from '@/lib/v2/live/idbStore';
 import { createReadRoute, ohttpReadRouteFromEnv } from '@/lib/net/readRoute';
 import { ohttpRouteFromEnv } from '@/lib/v2/live/ohttpRoute';
@@ -72,11 +73,12 @@ async function worker(base = ORIGIN) {
 }
 
 /** the adapter around a plug-and-play balance whose core derives the short-link secrets from WALLET */
-async function wallet(w: Awaited<ReturnType<typeof worker>>, o: { store?: RawStore; now?: () => number; links?: boolean } = {}) {
+async function wallet(w: Awaited<ReturnType<typeof worker>>, o: { store?: RawStore; now?: () => number; links?: boolean; done?: { kind: 'request' | 'claim'; text: string }[] } = {}) {
   const core = {
     on: () => () => {},
     staticAddress: async () => ({ d: 1, text: ADDRESS }),
     shortLinkSecrets: (k: ShortLinkKind, t: string) => shortLinkSecrets(WALLET, shortLinkPayload(k, t)),
+    shortLinksDone: () => o.done ?? [],
   };
   const pb = { wallet: core, sync: async () => {}, syncState: () => ({ phase: 'idle' }), on: () => () => {} };
   const links = shortLinkClient({ origin: ORIGIN, post: sealedLinkPoster(w.route('/api/v2/ohttp'), w.like), read: null });
@@ -118,8 +120,8 @@ describe('the wallet layer makes the short links', () => {
     const again = await wallet(w, { store, now: () => now });
     expect(await again.view().shortLink!('address', ADDRESS)).toBe(a);
     expect(w.posts()).toBe(2);
-    // eleven months and a half later: renewed (the same link)
-    now += (SHORT_LINK_TTL.address - 15 * 86_400) * 1000;
+    // a year later, fifteen days before the end of its 400 days: renewed (the same link)
+    now += (SHORT_LINK_TTL_SECONDS - 15 * 86_400) * 1000;
     const later = await wallet(w, { store, now: () => now });
     expect(await later.view().shortLink!('address', ADDRESS)).toBe(a);
     expect(w.posts()).toBe(3);
@@ -144,6 +146,62 @@ describe('the wallet layer makes the short links', () => {
     w.setDown(false);
     expect(await live.view().shortLink!('request', REQUEST)).not.toBeNull();
     expect((await wallet(w, { links: false })).view().shortLink).toBeUndefined();
+  });
+});
+
+describe('done links are deleted with the owner token, once per open', () => {
+  const CLAIM = `styx-claim:${'C'.repeat(364)}`;
+  const OTHER = `styx-claim:${'D'.repeat(364)}`;
+
+  it('a paid request and a claimed link this device made are deleted; the address, an open one and one made elsewhere are not', async () => {
+    const w = await worker();
+    const store = rawStore();
+    const done: { kind: 'request' | 'claim'; text: string }[] = [];
+    const live = await wallet(w, { store, done });
+    const reader = createReadRoute({ origin: ORIGIN, ohttp: w.route('/api/v2/ohttp-read'), fetchFn: w.fetchFn as unknown as typeof fetch });
+    const open = (u: string | null) => shortLinkClient({ origin: ORIGIN, post: null, read: (s) => reader.link(s) }).open(readShortLink(u!)!);
+    const req = await live.view().shortLink!('request', REQUEST);
+    const claim = await live.view().shortLink!('claim', CLAIM);
+    const addr = await live.view().shortLink!('address', ADDRESS);
+    const kept = await live.view().shortLink!('claim', `styx-claim:${'E'.repeat(364)}`);
+    const ids = (k: ShortLinkKind, t: string) => linkIdHex(shortLinkSecrets(WALLET, shortLinkPayload(k, t)).s);
+    // the device keeps the ids only (never a text nor a secret), and never the address's
+    expect(store.m.get(SHORT_MADE_KEY)).toEqual([ids('request', REQUEST), ids('claim', CLAIM), ids('claim', `styx-claim:${'E'.repeat(364)}`)]);
+    expect(await live.cleanShortLinks()).toBe(0);
+    done.push({ kind: 'request', text: REQUEST }, { kind: 'claim', text: CLAIM }, { kind: 'claim', text: OTHER });
+    const posts = w.posts();
+    expect(await live.cleanShortLinks()).toBe(2);
+    // two deletes, none for the link this device never made
+    expect(w.posts()).toBe(posts + 2);
+    expect(await open(req)).toEqual({ error: 'gone' });
+    expect(await open(claim)).toEqual({ error: 'gone' });
+    expect(await open(addr)).toEqual({ payload: `address=${ADDRESS}` });
+    expect(await open(kept)).toMatchObject({ payload: expect.stringMatching(/^styx-claim:E/) });
+    expect(store.m.get(SHORT_MADE_KEY)).toEqual([ids('claim', `styx-claim:${'E'.repeat(364)}`)]);
+    // nothing left to do: nothing sent
+    expect(await live.cleanShortLinks()).toBe(0);
+    expect(w.posts()).toBe(posts + 2);
+  });
+
+  it('a delete that fails is asked again at the next open', async () => {
+    const w = await worker();
+    const store = rawStore();
+    const done = [{ kind: 'request' as const, text: REQUEST }];
+    const live = await wallet(w, { store, done: [] });
+    await live.view().shortLink!('request', REQUEST);
+    const later = await wallet(w, { store, done });
+    w.setDown(true);
+    expect(await later.cleanShortLinks()).toBe(0);
+    expect(store.m.get(SHORT_MADE_KEY)).toHaveLength(1);
+    w.setDown(false);
+    expect(await later.cleanShortLinks()).toBe(1);
+    expect(store.m.get(SHORT_MADE_KEY)).toEqual([]);
+  });
+
+  it('the app runs it once per open, 1 to 5 minutes after it, and stops it with the page', () => {
+    const src = readFileSync(path.resolve(__dirname, '../../lib/v2/live/PayV2Live.tsx'), 'utf8');
+    expect(src).toMatch(/const clean = setTimeout\(\(\) => void lw\.cleanShortLinks\(\)\.catch\(\(\) => \{\}\), 60_000 \+ Math\.floor\(Math\.random\(\) \* 240_000\)\);/);
+    expect(src).toMatch(/clearTimeout\(clean\);/);
   });
 });
 

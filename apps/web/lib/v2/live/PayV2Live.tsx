@@ -289,6 +289,9 @@ export default function PayV2Live(props: {
           if (e.kind === "walletReady") setVersion((n) => n + 1);
         });
         const timer = setInterval(() => void lw.sync().catch(() => {}), SYNC_MS);
+        // founder 2026-10-16: the short links of paid requests and claimed or taken-back link payments are deleted once
+        // per open, 1 to 5 minutes after it (drawn), so no delete follows the landing of the payment that ended them
+        const clean = setTimeout(() => void lw.cleanShortLinks().catch(() => {}), 60_000 + Math.floor(Math.random() * 240_000));
         // speed2-2026-10-15 item 1: and when the mirror's grid says a window is due (gridSync.ts)
         const grid = gridSync({
           probe: () => timedMirror.lastCompletedEpoch(),
@@ -301,6 +304,7 @@ export default function PayV2Live(props: {
         lastSeen = grid.saw;
         return () => {
           clearInterval(timer);
+          clearTimeout(clean);
           grid.stop();
           lastSeen = null;
           off();
