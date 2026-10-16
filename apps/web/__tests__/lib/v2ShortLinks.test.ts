@@ -14,7 +14,8 @@ import { handleOhttp, handleOhttpRead } from '../../../../packages/pool-core/src
 import { createLinkStore } from '../../../../packages/pool-core/src/server/links';
 import { createReadGuard } from '../../../../packages/pool-core/src/server/read';
 import { MemoryStore } from '../../../../packages/pool-core/src/vault';
-import { linkIdHex, readShortLink, shortLinkPayload, shortLinkSecrets, shortLinkWalletKey, SHORT_LINK_TTL_SECONDS, type ShortLinkKind } from '../../../../packages/pool-core/src/shortLink';
+import { encodeLinkPut, linkIdHex, readShortLink, sealShortLink, shortLinkPayload, shortLinkSecrets, shortLinkWalletKey, SHORT_LINK_TTL_SECONDS, type ShortLinkKind } from '../../../../packages/pool-core/src/shortLink';
+import { platformCsprng } from '../../../../packages/pool-core/src/rng';
 import { sealedLinkPoster, shortLinkClient } from '../../../../packages/pool-core/src/transport/shortLink';
 import type { FetchLike } from '../../../../packages/pool-core/src/transport/http';
 import type { Relayer } from '../../../../packages/pool-core/src/relayer/index';
@@ -242,6 +243,23 @@ describe('verify3 F4: the wallet reads its own address link back, at most once a
     expect(await live.checkShortAddress()).toBe('renewed');
     expect(w.posts()).toBe(posts + 1);
     expect(await open()).toEqual({ payload: `address=${ADDRESS}` });
+  });
+
+  it('lost, then squatted by a holder (its blob opens to nothing): the record is dropped and the screens fall back to the full link', async () => {
+    const w = await worker();
+    const store = rawStore();
+    let now = 1_800_000_000_000;
+    const live = await wallet(w, { store, now: () => now });
+    expect(await live.view().shortLink!('address', ADDRESS)).not.toBeNull();
+    w.lose();
+    const mine = shortLinkSecrets(WALLET, `address=${ADDRESS}`);
+    const holderPut = sealedLinkPoster(w.route('/api/v2/ohttp'), w.like);
+    expect(await holderPut(encodeLinkPut({ s: mine.s, owner: rb(32), blob: sealShortLink(mine.s, 'address=theirs', platformCsprng, mine.r) }))).toBe('stored');
+    now += 86_400_000;
+    expect(await live.checkShortAddress()).toBe('failed');
+    expect(store.m.has(SHORT_ADDRESS_KEY)).toBe(false);
+    // the next screen asks again: the worker answers 'taken', so no short link is shown, the full one is
+    expect(await live.view().shortLink!('address', ADDRESS)).toBeNull();
   });
 
   it('a route that does not answer changes nothing; a wallet that never made the link checks nothing', async () => {
