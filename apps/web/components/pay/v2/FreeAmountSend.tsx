@@ -267,7 +267,8 @@ export default function FreeAmountSend({
 
   function startSchedule() {
     if (!wallet || !depositSigner || !scheduleReady || !any.ok || !recipient || scheduled || needsSetup) return;
-    const pieces = topUp;
+    // nothing missing (what is maturing covers it): a send that only waits, no deposit (2026-10-16; topUp is null then)
+    const pieces = topUp ?? (missing === 0n ? [] : null);
     if (!pieces) return setError(t("v2.schedule.failed").replace("{reason}", t("v2.errors.depositGeneric")));
     runSchedule(recipient, any.lamports, pieces);
   }

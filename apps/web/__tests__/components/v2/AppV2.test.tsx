@@ -256,6 +256,23 @@ describe('/app v2: the scheduled send', () => {
     expect(wallet.send.mock.calls[0][1]).toEqual({ mode: 'immediate' });
   });
 
+  it('short but what is maturing covers it: the send is scheduled to wait, with no deposit and no error (2026-10-16)', async () => {
+    // 1 SOL + 0.005 fee against 0.5 SOL ready and 1 SOL maturing: nothing is missing, so nothing is deposited; the send
+    // waits for the maturing note instead of failing with a deposit error (topUp is null when nothing is missing)
+    const wallet = fakeWallet({ ready: SOL / 2n, maturing: [{ v: SOL, secondsLeft: 240 }], guards: [HOLD, SEND] });
+    renderApp({ wallet, depositSigner: signer });
+    await typePayment('1');
+    expect(screen.getByTestId('v2-schedule-short').textContent).toBe(en.v2.schedule.maturing);
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: en.v2.schedule.button })));
+    await waitFor(() => expect(screen.getByTestId('v2-schedule-state')).toBeInTheDocument());
+    expect(screen.queryByRole('alert')).toBeNull();
+    expect(wallet.deposit).not.toHaveBeenCalled();
+    expect(wallet.send).not.toHaveBeenCalled();
+    await act(async () => wallet.emit());
+    await waitFor(() => expect(wallet.send).toHaveBeenCalledTimes(1));
+    expect(wallet.deposit).not.toHaveBeenCalled();
+  });
+
   it('a discreet verdict: the scheduled send goes out in discreet mode, never immediate (verify:integrate r1, mutant S2)', async () => {
     const DISCREET: GuardVerdict = { verdict: 'discreet', crowd: 22, threshold: 20, reasons: [], waitSeconds: 120, youngNote: false };
     const wallet = fakeWallet({ ready: 0n, guards: [HOLD, DISCREET] });
