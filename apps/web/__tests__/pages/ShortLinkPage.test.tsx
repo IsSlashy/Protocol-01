@@ -58,8 +58,8 @@ const root = path.resolve(__dirname, '../../app/r');
 function store(entries: [ShortLinkKind, string][]) {
   const blobs = new Map<string, Uint8Array>();
   const secrets = entries.map(([k, t]) => {
-    const { s } = shortLinkSecrets(WALLET, shortLinkPayload(k, t));
-    blobs.set(base64url(s), sealShortLink(s, shortLinkPayload(k, t), platformCsprng));
+    const { s, r } = shortLinkSecrets(WALLET, shortLinkPayload(k, t));
+    blobs.set(base64url(s), sealShortLink(s, shortLinkPayload(k, t), platformCsprng, r));
     return s;
   });
   const read: LinkReader = async (s) => blobs.get(base64url(s)) ?? new Uint8Array(2_089);

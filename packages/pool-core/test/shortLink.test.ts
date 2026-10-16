@@ -25,6 +25,7 @@ import { encodeStatic } from '../src/staticAddr.js';
 import { base64url } from '../src/notes.js';
 import { platformCsprng, randomBytes } from '../src/rng.js';
 import { concat, toHex, utf8 } from '../src/felt.js';
+import { xchacha20poly1305 } from '@noble/ciphers/chacha.js';
 import { hkdf } from '@noble/hashes/hkdf.js';
 import { hmac } from '@noble/hashes/hmac.js';
 import { sha256 } from '@noble/hashes/sha2.js';
@@ -64,20 +65,20 @@ describe('the link and its blob', () => {
     const sizes = new Set<number>();
     for (const [k, t] of KINDS) {
       const payload = shortLinkPayload(k, t);
-      const { s } = shortLinkSecrets(WALLET, payload);
-      const blob = sealShortLink(s, payload, platformCsprng);
+      const { s, r } = shortLinkSecrets(WALLET, payload);
+      const blob = sealShortLink(s, payload, platformCsprng, r);
       sizes.add(blob.length);
       expect(openShortLink(s, blob)).toBe(payload);
     }
     expect([...sizes]).toEqual([SHORT_LINK_BLOB_BYTES]);
     expect(SHORT_LINK_BLOB_BYTES).toBe(1 + 24 + SHORT_LINK_PAYLOAD_BYTES + 16);
-    expect(() => sealShortLink(rb(32), 'x'.repeat(SHORT_LINK_PAYLOAD_BYTES - 1), platformCsprng)).toThrow(/payload size/);
+    expect(() => sealShortLink(rb(32), 'x'.repeat(SHORT_LINK_PAYLOAD_BYTES - 1), platformCsprng, rb(32))).toThrow(/payload size/);
   });
 
   it('a wrong secret, a tampered blob, a wrong size or random filler is refused', () => {
     const payload = shortLinkPayload('address', ADDRESS);
-    const { s } = shortLinkSecrets(WALLET, payload);
-    const blob = sealShortLink(s, payload, platformCsprng);
+    const { s, r } = shortLinkSecrets(WALLET, payload);
+    const blob = sealShortLink(s, payload, platformCsprng, r);
     expect(openShortLink(rb(32), blob)).toBeNull();
     for (const at of [0, 1, 30, blob.length - 1]) {
       const t = blob.slice();
@@ -131,8 +132,8 @@ describe('the worker store', () => {
     const kv = new MemoryStore();
     return { kv, links: createLinkStore({ store: kv, ...o }) };
   }
-  const put = (s: Uint8Array, owner: Uint8Array, payload = 'request=abc') =>
-    encodeLinkPut({ s, owner, blob: sealShortLink(s, payload, platformCsprng) });
+  const put = (s: Uint8Array, owner: Uint8Array, payload = 'request=abc', r = rb(32)) =>
+    encodeLinkPut({ s, owner, blob: sealShortLink(s, payload, platformCsprng, r) });
 
   it('a put and a delete have one body size; the record on the volume has one size', async () => {
     const s = rb(32);
@@ -146,9 +147,9 @@ describe('the worker store', () => {
 
   it('write-once: a holder of s cannot overwrite nor delete; the owner renews and deletes', async () => {
     const { links } = store();
-    const { s, owner } = shortLinkSecrets(WALLET, 'address=mine');
+    const { s, owner, r } = shortLinkSecrets(WALLET, 'address=mine');
     const id = toHex(shortLinkKeys(s).id);
-    expect(await links.apply(put(s, owner, 'address=mine'))).toBe('stored');
+    expect(await links.apply(put(s, owner, 'address=mine', r))).toBe('stored');
     // a holder knows s, so the id and the key; it has no owner token (a token derived from s, or any other)
     const holder = shortLinkKeys(s).key;
     expect(await links.apply(put(s, holder, 'address=attacker'))).toBe('taken');
@@ -158,6 +159,34 @@ describe('the worker store', () => {
     expect(await links.apply(encodeLinkDelete({ s, owner }))).toBe('deleted');
     expect(openShortLink(s, await links.get(id))).toBeNull();
     expect(await links.apply(encodeLinkDelete({ s, owner }))).toBe('missing');
+  });
+
+  it('verify3: once its record is gone (expired, deleted, a lost volume), a holder of a public link cannot put its own address under the id; the opener refuses it', async () => {
+    const mine = shortLinkSecrets(WALLET, 'address=mine');
+    const { id, key } = shortLinkKeys(mine.s);
+    // the holder knows s, so the id and the key, and r from the blob it opened while the record lived
+    const forge = (payload: string, r: Uint8Array | null) => {
+      const p = utf8(payload);
+      const padded = new Uint8Array(SHORT_LINK_PAYLOAD_BYTES);
+      padded.set(concat(Uint8Array.of(p.length & 0xff, p.length >> 8), r ?? new Uint8Array(0), p));
+      const nonce = rb(24);
+      return concat(Uint8Array.of(1), nonce, xchacha20poly1305(key, nonce, concat(utf8('P01/v2/short-link/blob'), Uint8Array.of(1), id)).encrypt(padded));
+    };
+    const opened = async (blob: Uint8Array) => {
+      const { links } = store();
+      // nothing lives under the id: the worker cannot tell the holder from the owner
+      expect(await links.apply(encodeLinkPut({ s: mine.s, owner: rb(32), blob }))).toBe('stored');
+      const client = shortLinkClient({ origin: 'https://styx.cash', post: null, read: async (s) => links.get(toHex(shortLinkKeys(s).id)) });
+      return client.open(mine.s);
+    };
+    // anti-vacuity: the forger seals as the wallet does, so the owner's own payload opens
+    expect(await opened(forge('address=mine', mine.r))).toEqual({ payload: 'address=mine' });
+    for (const blob of [
+      forge('address=theirs', null),
+      forge('address=theirs', rb(32)),
+      forge('address=theirs', mine.r),
+      sealShortLink(mine.s, 'address=theirs', platformCsprng, mine.r),
+    ]) expect(await opened(blob)).toEqual({ error: 'gone' });
   });
 
   it('one lifetime for every kind (400 days from the owner\'s last put): neither the put nor the record tells the kind', async () => {
@@ -183,20 +212,20 @@ describe('the worker store', () => {
   it('expiry: a read after it finds nothing, the sweep and a restart drop it; the owner\'s put renews it', async () => {
     let t = 1_800_000_000_000;
     const { kv, links } = store({ now: () => t, ttlSeconds: 3_600 });
-    const a = { s: rb(32), owner: rb(32) };
-    const b = { s: rb(32), owner: rb(32) };
-    expect(await links.apply(put(a.s, a.owner, 'request=a'))).toBe('stored');
+    const a = shortLinkSecrets(WALLET, 'request=a');
+    const b = shortLinkSecrets(WALLET, 'request=b');
+    expect(await links.apply(put(a.s, a.owner, 'request=a', a.r))).toBe('stored');
     t += 1_800_000;
-    expect(await links.apply(put(b.s, b.owner, 'request=b'))).toBe('stored');
+    expect(await links.apply(put(b.s, b.owner, 'request=b', b.r))).toBe('stored');
     t += 1_800_000;
     expect(openShortLink(a.s, await links.get(toHex(shortLinkKeys(a.s).id)))).toBeNull();
     expect(openShortLink(b.s, await links.get(toHex(shortLinkKeys(b.s).id)))).toBe('request=b');
     t += 1_800_000;
     expect(await links.sweep()).toBe(1);
     expect(kv.m.size).toBe(0);
-    expect(await links.apply(put(a.s, a.owner, 'request=a'))).toBe('stored');
+    expect(await links.apply(put(a.s, a.owner, 'request=a', a.r))).toBe('stored');
     t += 3_000_000;
-    expect(await links.apply(put(a.s, a.owner, 'request=a'))).toBe('renewed');
+    expect(await links.apply(put(a.s, a.owner, 'request=a', a.r))).toBe('renewed');
     t += 3_000_000;
     expect(openShortLink(a.s, await links.get(toHex(shortLinkKeys(a.s).id)))).toBe('request=a');
     expect(await createLinkStore({ store: kv, now: () => t, ttlSeconds: 3_600 }).load()).toBe(1);

@@ -53,7 +53,7 @@ export interface ShortLinkClient {
   /** the short URL of s on this client's origin (nothing is sent) */
   url(s: Uint8Array): string;
   /** the short URL of a long link's text, or null (no sealed route, a refusal, a network failure): show the full one */
-  share(o: { kind: ShortLinkKind; text: string; secrets: { s: Uint8Array; owner: Uint8Array } }): Promise<string | null>;
+  share(o: { kind: ShortLinkKind; text: string; secrets: { s: Uint8Array; owner: Uint8Array; r: Uint8Array } }): Promise<string | null>;
   /** the long link's text a short link holds ('gone': missing, expired, tampered or not ours; 'unreachable': no answer) */
   open(s: Uint8Array): Promise<OpenedShortLink>;
   /** the owner removes a link (its secrets from the wallet, as for share) */
@@ -67,7 +67,7 @@ export function shortLinkClient(o: { origin: string; post: LinkPoster | null; re
     async share({ kind, text, secrets }) {
       if (!o.post) return null;
       try {
-        const blob = sealShortLink(secrets.s, shortLinkPayload(kind, text), rng);
+        const blob = sealShortLink(secrets.s, shortLinkPayload(kind, text), rng, secrets.r);
         const out = await o.post(encodeLinkPut({ s: secrets.s, owner: secrets.owner, blob }));
         return out === 'stored' || out === 'renewed' ? shortLinkUrl(o.origin, secrets.s) : null;
       } catch {
