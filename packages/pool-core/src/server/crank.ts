@@ -50,6 +50,32 @@ export interface CrankGrid {
   snapSlots: bigint;
 }
 
+/**
+ * The grid and the in-tick wait from the worker's variables, pure (verify5-2026-10-17). A value is read like the worker's
+ * other numbers (trimmed, Number, unset or empty gives the default); one that is not a whole number is named in `bad` and
+ * gives no grid (the rule before), or the default wait. Never throws: a typo must not stop the worker and its rows.
+ * P01_V2_CRANK_AIM_SLOTS=0 is the off switch; a grid the rule cannot use (aim >= window, late > aim, snap >= window, a
+ * negative value) is off too.
+ */
+export function crankGridFromEnv(env: Record<string, string | undefined>): { grid?: CrankGrid; nearSlots: bigint; bad: string[] } {
+  const bad: string[] = [];
+  const whole = (k: string, d: bigint): bigint | undefined => {
+    const v = env[k]?.trim();
+    if (!v) return d;
+    const n = Number(v);
+    if (Number.isSafeInteger(n)) return BigInt(n);
+    bad.push(k);
+    return undefined;
+  };
+  const firstSlot = whole('P01_V2_FIRST_SLOT', 0n); const slots = whole('P01_V2_EPOCH_SLOTS', 750n);
+  const aimSlots = whole('P01_V2_CRANK_AIM_SLOTS', 60n); const lateSlots = whole('P01_V2_CRANK_LATE_SLOTS', 20n);
+  const snapSlots = whole('P01_V2_CRANK_SNAP_SLOTS', 375n);
+  const nearSlots = whole('P01_V2_CRANK_NEAR_SLOTS', 30n) ?? 30n;
+  if (firstSlot === undefined || slots === undefined || aimSlots === undefined || lateSlots === undefined || snapSlots === undefined) return { nearSlots, bad };
+  const ok = aimSlots > 0n && aimSlots < slots && lateSlots >= 0n && lateSlots <= aimSlots && snapSlots >= 0n && snapSlots < slots;
+  return { grid: ok ? { firstSlot, slots, aimSlots, lateSlots, snapSlots } : undefined, nearSlots, bad };
+}
+
 const floorDiv = (a: bigint, b: bigint): bigint => (a >= 0n ? a / b : -((-a + b - 1n) / b));
 const max = (a: bigint, b: bigint): bigint => (a > b ? a : b);
 

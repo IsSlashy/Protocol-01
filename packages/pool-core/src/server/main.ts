@@ -37,7 +37,7 @@ import { budgetFromEnv, DEFAULT_ABUSE, type AbuseConfig } from '../relayer/guard
 import { createPowGate, powSecretFromHex } from '../pow';
 import { createReadGuard, readRelayToken } from './read';
 import { FileStore } from './fileStore';
-import { createCrank } from './crank';
+import { crankGridFromEnv, createCrank } from './crank';
 import { createLinkStore } from './links';
 import { Connection, Transaction, type TransactionInstruction } from '@solana/web3.js';
 
@@ -96,14 +96,15 @@ export async function main(): Promise<void> {
     const conn = new Connection(urls[0], 'confirmed');
     const big = (k: string, d: bigint) => { const v = process.env[k]?.trim(); return v ? BigInt(v) : d; };
     // crank-2026-10-15: rows aimed at the end of the windows this worker's mirror serves (same first slot and length);
-    // P01_V2_CRANK_AIM_SLOTS=0 brings back the rule before (a row at the first slot the program allows)
-    const grid = { firstSlot: BigInt(num('P01_V2_FIRST_SLOT') ?? 0), slots: BigInt(num('P01_V2_EPOCH_SLOTS') ?? 750), aimSlots: big('P01_V2_CRANK_AIM_SLOTS', 60n), lateSlots: big('P01_V2_CRANK_LATE_SLOTS', 20n), snapSlots: big('P01_V2_CRANK_SNAP_SLOTS', 375n) };
-    const gridOk = grid.aimSlots > 0n && grid.aimSlots < grid.slots && grid.lateSlots >= 0n && grid.lateSlots <= grid.aimSlots && grid.snapSlots >= 0n && grid.snapSlots < grid.slots;
-    if (!gridOk) console.log('crank: rows at the first slot the program allows (no grid aim)');
+    // P01_V2_CRANK_AIM_SLOTS=0 brings back the rule before (a row at the first slot the program allows); so does a value
+    // that is not a whole number, named in the log, instead of stopping the worker (verify5-2026-10-17)
+    const cg = crankGridFromEnv(process.env);
+    for (const k of cg.bad) console.log(`crank: ${k} is not a whole number, ignored`);
+    if (!cg.grid) console.log('crank: rows at the first slot the program allows (no grid aim)');
     const crank = createCrank({
       conn, crank: crankKey, era: BigInt(process.env.P01_V2_ERA ?? '0'), send: (ixs, signers) => sendLegacy(conn, ixs, signers),
       keepAliveSlots: big('P01_V2_CRANK_KEEPALIVE_SLOTS', 1_050n), log: (l) => console.log(l),
-      grid: gridOk ? grid : undefined, nearSlots: big('P01_V2_CRANK_NEAR_SLOTS', 30n),
+      grid: cg.grid, nearSlots: cg.nearSlots,
       refill: {
         from: signer, minLamports: big('P01_V2_CRANK_MIN_LAMPORTS', 20_000_000n), targetLamports: big('P01_V2_CRANK_TARGET_LAMPORTS', 50_000_000n),
         maxPerDayLamports: big('P01_V2_CRANK_MAX_PER_DAY_LAMPORTS', 50_000_000n), fund: (a) => svc.canSpend(a),
