@@ -76,12 +76,13 @@ async function worker(base = ORIGIN) {
 }
 
 /** the adapter around a plug-and-play balance whose core derives the short-link secrets from WALLET */
-async function wallet(w: Awaited<ReturnType<typeof worker>>, o: { store?: RawStore; now?: () => number; links?: boolean; done?: { kind: 'request' | 'claim'; text: string }[] } = {}) {
+async function wallet(w: Awaited<ReturnType<typeof worker>>, o: { store?: RawStore; now?: () => number; links?: boolean; done?: { kind: 'request' | 'claim'; text: string }[]; verified?: () => boolean } = {}) {
   const core = {
     on: () => () => {},
     staticAddress: async () => ({ d: 1, text: ADDRESS }),
     shortLinkSecrets: (k: ShortLinkKind, t: string) => shortLinkSecrets(WALLET, shortLinkPayload(k, t)),
     shortLinksDone: () => o.done ?? [],
+    syncVerified: o.verified ?? (() => true),
   };
   const pb = { wallet: core, sync: async () => {}, syncState: () => ({ phase: 'idle' }), on: () => () => {} };
   const reader = createReadRoute({ origin: ORIGIN, ohttp: w.route('/api/v2/ohttp-read'), fetchFn: w.fetchFn as unknown as typeof fetch });
@@ -185,6 +186,25 @@ describe('done links are deleted with the owner token, once per open', () => {
     // nothing left to do: nothing sent
     expect(await live.cleanShortLinks()).toBe(0);
     expect(w.posts()).toBe(posts + 2);
+  });
+
+  it('verify3 F7: before this session\'s sync verified against the chain, no delete and no address check is sent', async () => {
+    const w = await worker();
+    const store = rawStore();
+    let verified = false;
+    let now = 1_800_000_000_000;
+    const live = await wallet(w, { store, now: () => now, done: [{ kind: 'request', text: REQUEST }], verified: () => verified });
+    await live.view().shortLink!('request', REQUEST);
+    await live.view().shortLink!('address', ADDRESS);
+    now += 86_400_000;
+    const n = w.seen.length;
+    expect(await live.cleanShortLinks()).toBe(0);
+    expect(await live.checkShortAddress()).toBe('skipped');
+    expect(w.seen.length).toBe(n);
+    expect(store.m.get(SHORT_MADE_KEY)).toHaveLength(1);
+    verified = true;
+    expect(await live.cleanShortLinks()).toBe(1);
+    expect(await live.checkShortAddress()).toBe('ok');
   });
 
   it('a delete that fails is asked again at the next open', async () => {
