@@ -24,7 +24,7 @@ import { xchacha20poly1305 } from '@noble/ciphers/chacha.js';
 import { hkdf } from '@noble/hashes/hkdf.js';
 import { hmac } from '@noble/hashes/hmac.js';
 import { sha256 } from '@noble/hashes/sha2.js';
-import { concat, eqBytes, toHex, utf8 } from './felt';
+import { concat, eqBytes, toHex, u32le, utf8 } from './felt';
 import { base64url, fromBase64url } from './notes';
 import { randomBytes, type Csprng } from './rng';
 
@@ -77,11 +77,16 @@ const commitment = (r: Uint8Array, p: Uint8Array) => sha256(concat(label('s'), r
 /**
  * s, the owner token and r (the opening of s, sealed in the blob) of one payload: the same on every device of the
  * wallet, unrelated without its key. r is no secret from a holder; the owner token is.
+ * `counter` (verify3 F16): a Styx address gets a NEW short link, not the old one put again, when its old one may be
+ * gone: counter n > 0 keys r and the owner token with n, so the new id cannot be computed from the old public link.
+ * Counter 0 is the derivation every link had before (links already shared keep opening).
  */
-export function shortLinkSecrets(walletKey: Uint8Array, payload: string): { s: Uint8Array; owner: Uint8Array; r: Uint8Array } {
+export function shortLinkSecrets(walletKey: Uint8Array, payload: string, counter = 0): { s: Uint8Array; owner: Uint8Array; r: Uint8Array } {
+  if (!Number.isSafeInteger(counter) || counter < 0 || counter > 0xffff_ffff) throw new Error('short link: counter');
   const p = utf8(payload);
-  const r = hmac(sha256, walletKey, concat(label('r'), p));
-  return { s: commitment(r, p), owner: hmac(sha256, walletKey, concat(label('owner'), p)), r };
+  const n = counter === 0 ? new Uint8Array(0) : concat(label('counter'), u32le(counter));
+  const r = hmac(sha256, walletKey, concat(label('r'), n, p));
+  return { s: commitment(r, p), owner: hmac(sha256, walletKey, concat(label('owner'), n, p)), r };
 }
 
 /** the storage id and the key of s (HKDF-SHA256, empty salt, one label each) */

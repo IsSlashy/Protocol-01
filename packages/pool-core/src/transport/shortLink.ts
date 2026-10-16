@@ -60,6 +60,8 @@ export interface ShortLinkClient {
   url(s: Uint8Array): string;
   /** the short URL of a long link's text, or null (no sealed route, a refusal, a network failure): show the full one */
   share(o: { kind: ShortLinkKind; text: string; secrets: { s: Uint8Array; owner: Uint8Array; r: Uint8Array } }): Promise<string | null>;
+  /** share, with the worker's answer ('error': no sealed route, or no answer) */
+  put(o: { kind: ShortLinkKind; text: string; secrets: { s: Uint8Array; owner: Uint8Array; r: Uint8Array } }): Promise<{ url: string | null; outcome: LinkOutcome | 'error' }>;
   /** the long link's text a short link holds ('gone': missing, expired, tampered or not ours; 'unreachable': no answer) */
   open(s: Uint8Array): Promise<OpenedShortLink>;
   /** the owner removes a link (its secrets from the wallet, as for share) */
@@ -70,14 +72,17 @@ export function shortLinkClient(o: { origin: string; post: LinkPoster | null; re
   const rng = o.rng ?? platformCsprng;
   return {
     url: (s) => shortLinkUrl(o.origin, s),
-    async share({ kind, text, secrets }) {
-      if (!o.post) return null;
+    async share(x) {
+      return (await this.put(x)).url;
+    },
+    async put({ kind, text, secrets }) {
+      if (!o.post) return { url: null, outcome: 'error' };
       try {
         const blob = sealShortLink(secrets.s, shortLinkPayload(kind, text), rng, secrets.r);
         const out = await o.post(encodeLinkPut({ s: secrets.s, owner: secrets.owner, blob }));
-        return out === 'stored' || out === 'renewed' ? shortLinkUrl(o.origin, secrets.s) : null;
+        return { url: out === 'stored' || out === 'renewed' ? shortLinkUrl(o.origin, secrets.s) : null, outcome: out };
       } catch {
-        return null;
+        return { url: null, outcome: 'error' };
       }
     },
     async open(s) {
