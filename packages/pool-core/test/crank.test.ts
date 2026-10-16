@@ -5,7 +5,7 @@
  * without a usable row.
  */
 import { describe, expect, it } from 'vitest';
-import { gridSlot, planCheckpoint, refillAmount, shouldCheckpoint, type CrankGrid } from '../src/server/crank.js';
+import { crankGridFromEnv, gridSlot, planCheckpoint, refillAmount, shouldCheckpoint, type CrankGrid } from '../src/server/crank.js';
 import { mulberry32, simulateCrank } from './crankSim.js';
 
 const E = 750n; const W = 2_250n; const K = 450n;
@@ -114,6 +114,34 @@ describe('the grid-aligned crank', () => {
       expect(after.mean).toBeLessThan((name === 'busy' ? 0.8 : 0.9) * before.mean);
       expect(after.rows).toBeLessThanOrEqual(Math.ceil(1.1 * before.rows));
     }
+  });
+});
+
+/**
+ * verify5-2026-10-17: the worker read these variables with BigInt(), so a typo such as P01_V2_CRANK_AIM_SLOTS=off threw
+ * at start and stopped the whole worker (its rows, its relaying). Now every value is read without throwing.
+ */
+describe('the crank grid from the worker variables', () => {
+  const AIM = 'P01_V2_CRANK_AIM_SLOTS'; const LATE = 'P01_V2_CRANK_LATE_SLOTS'; const SNAP = 'P01_V2_CRANK_SNAP_SLOTS';
+  const NEAR = 'P01_V2_CRANK_NEAR_SLOTS'; const FIRST = 'P01_V2_FIRST_SLOT'; const SLOTS = 'P01_V2_EPOCH_SLOTS';
+
+  it('unset gives the defaults (60, 20, 375, wait 30); 0 is the off switch; set values are read like the others', () => {
+    expect(crankGridFromEnv({})).toEqual({ grid: { firstSlot: 0n, slots: 750n, aimSlots: 60n, lateSlots: 20n, snapSlots: 375n }, nearSlots: 30n, bad: [] });
+    expect(crankGridFromEnv({ [AIM]: '', [LATE]: '  ' }).grid?.aimSlots).toBe(60n);
+    expect(crankGridFromEnv({ [AIM]: '0' })).toEqual({ grid: undefined, nearSlots: 30n, bad: [] });
+    expect(crankGridFromEnv({ [FIRST]: ' 412345678 ', [SLOTS]: '750', [AIM]: '40', [LATE]: '10', [SNAP]: '0', [NEAR]: '12' }))
+      .toEqual({ grid: { firstSlot: 412_345_678n, slots: 750n, aimSlots: 40n, lateSlots: 10n, snapSlots: 0n }, nearSlots: 12n, bad: [] });
+    // a grid the rule cannot use is off, as before
+    for (const env of [{ [AIM]: '750' }, { [AIM]: '-1' }, { [LATE]: '61' }, { [SNAP]: '750' }, { [SLOTS]: '0' }]) expect(crankGridFromEnv(env).grid).toBeUndefined();
+  });
+
+  it('a value that is not a whole number turns the aim off (or keeps the default wait) and is named, never thrown', () => {
+    for (const k of [AIM, LATE, SNAP, FIRST, SLOTS]) {
+      for (const v of ['off', '60s', '6O', '60.5', 'NaN', 'Infinity', '9007199254740993']) {
+        expect(crankGridFromEnv({ [k]: v })).toEqual({ grid: undefined, nearSlots: 30n, bad: [k] });
+      }
+    }
+    expect(crankGridFromEnv({ [NEAR]: 'thirty' })).toEqual({ grid: crankGridFromEnv({}).grid, nearSlots: 30n, bad: [NEAR] });
   });
 });
 
