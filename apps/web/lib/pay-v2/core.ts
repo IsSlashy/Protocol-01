@@ -173,9 +173,10 @@ export interface StyxWalletView {
   /**
    * Founder 2026-10-16: the short link (https://<site>/r#<secret>) of a request, a Styx address or a claim link, stored
    * sealed on our worker through the sealed routes; null when none could be made (no sealed route, a refusal, a network
-   * failure): the screen then shows the full link alone. Absent: this build makes none.
+   * failure): the screen then shows the full link alone. Absent: this build makes none. verify3 F16: a Styx address's is
+   * put only with `make` (a user action, opening or copying the receive address); without it, the live one or null.
    */
-  shortLink?(kind: ShortLinkKindView, text: string): Promise<string | null>;
+  shortLink?(kind: ShortLinkKindView, text: string, o?: { make?: boolean }): Promise<string | null>;
   /**
    * The link payments this wallet made that it can take back (the vault's 'claim-refund' openings, backed up at the
    * handoff), and the take-back itself around the core's buildClaimRefund. Neither is a wallet-level call in the core

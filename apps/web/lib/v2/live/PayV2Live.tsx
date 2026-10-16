@@ -295,18 +295,13 @@ export default function PayV2Live(props: {
         // 5 minutes after the open (drawn), so no delete follows the landing of the payment that ended them
         let stopped = false;
         const clean = setTimeout(() => void Promise.resolve().then(() => lw.cleanShortLinks()).catch(() => {}), 60_000 + Math.floor(Math.random() * 240_000));
-        // F10: the address link is never read back. When the store generation the page's sealed reads carry differs from
-        // the one its put was acknowledged under, the worker lost its store (every wallet then puts its address again,
-        // so none stands out): put again once, at a drawn 1 to 20 minutes, never on a page with a delete attempt nor
-        // within 30 minutes of one (the adapter, SHORT_QUIET_SECONDS). verify3 F15: only on a later page than the one
-        // that first saw the new value, 6 hours after it at least, and never for a value met before (generationSeen)
-        let reput: ReturnType<typeof setTimeout> | null = null;
+        // verify3 F16: the address link is never read back and never put on any signal. A store generation that differs
+        // from the one its put was acknowledged under only marks it stale, here, sending nothing; the screens are drawn
+        // again and give the full link, and the user's next open or copy of their receive address mints a new one
         const onGeneration = (g: string) => {
-          if (reput || stopped) return;
           // a failure of this background job (thrown or rejected) never touches the open of the balance
-          void Promise.resolve().then(() => lw.generationSeen(g)).then((act) => {
-            if (!act || reput || stopped) return;
-            reput = setTimeout(() => void Promise.resolve().then(() => lw.reputShortAddress()).catch(() => {}), 60_000 + Math.floor(Math.random() * 1_140_000));
+          void Promise.resolve().then(() => lw.generationHint(g)).then((stale) => {
+            if (stale && !stopped) setVersion((n) => n + 1);
           }).catch(() => {});
         };
         const offGeneration = onLinksGeneration(onGeneration);
@@ -326,7 +321,6 @@ export default function PayV2Live(props: {
           clearInterval(timer);
           stopped = true;
           clearTimeout(clean);
-          if (reput) clearTimeout(reput);
           offGeneration();
           grid.stop();
           lastSeen = null;

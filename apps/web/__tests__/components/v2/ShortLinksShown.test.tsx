@@ -126,12 +126,21 @@ describe('the short link first, the full link kept beside it', () => {
 
   it('the Styx address: QR, Copy and the header button give the short link; the full link one click away', async () => {
     const writeText = mockClipboard();
-    renderApp({ wallet: wallet({ address: STATIC }), depositSigner: null });
+    const w = wallet({ address: STATIC });
+    renderApp({ wallet: w, depositSigner: null });
     await act(async () => {});
+    // verify3 F16: drawn with no user action, the address link is asked without `make` (nothing may be put)
+    const calls = () => (w.shortLink as unknown as ReturnType<typeof vi.fn>).mock.calls.filter((c) => c[0] === 'address');
+    expect(calls().length).toBeGreaterThan(0);
+    expect(calls().every((c) => c.length === 2)).toBe(true);
     await act(async () => fireEvent.click(screen.getByRole('button', { name: a.copyAddress })));
+    // the click is the user action
+    expect(w.shortLink).toHaveBeenLastCalledWith('address', STATIC, { make: true });
     expect(writeText).toHaveBeenLastCalledWith(SHORT);
     fireEvent.click(screen.getByRole('button', { name: a.tabReceive }));
     await waitFor(() => expect(qrValue('v2-address-qr')).toBe(SHORT));
+    // opening Receive is a user action: the card may put it
+    expect(w.shortLink).toHaveBeenCalledWith('address', STATIC, { make: true });
     await act(async () => fireEvent.click(screen.getByTestId('v2-address-copy')));
     expect(writeText).toHaveBeenLastCalledWith(SHORT);
     await act(async () => fireEvent.click(screen.getByTestId('v2-address-full-copy')));
