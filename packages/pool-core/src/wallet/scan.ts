@@ -13,6 +13,7 @@ import { pkLimbs, type Slot1State } from '../vjs';
 import { ed25519 } from '@noble/curves/ed25519.js';
 import { TAG_BYTES } from '../records';
 import { openStaticRecord } from '../staticAddr';
+import { MAX_ATTEMPT_INDEX, REDEEM_ATTEMPTS } from '../constants';
 import type { SyncedEvent } from '../sync';
 import type { Vault, VaultEntry } from '../vault';
 
@@ -84,8 +85,12 @@ export interface RecoverScan {
   self?: Uint8Array;
 }
 
-/** recoverable mode: the attempt indices a change is looked for under (each retry of one note takes the next one) */
-export const SELF_ATTEMPTS = 16;
+/**
+ * recoverable mode: the attempt indices an own output is looked for under (each attempt on one slot-1 note takes the
+ * next one, up to MAX_ATTEMPT_INDEX). restore-attempts 2026-10-16: all of them when the VJS spends a note this wallet
+ * knows; the first REDEEM_ATTEMPTS otherwise (a link redemption, whose slot-1 note the words do not name)
+ */
+export const SELF_ATTEMPTS = MAX_ATTEMPT_INDEX + 1;
 
 /** Static addresses to scan: X-Wing secret of each d, and its blind when the vault holds it (else detection only). */
 export interface StaticScan { pool: Uint8Array; keys: { d: number; sk: Uint8Array; beta?: Uint8Array }[] }
@@ -135,8 +140,13 @@ export async function scanEvents(h: NoteHashes, nk: Uint8Array, vault: Vault, ev
     if (e.type === 'request' && e.data.S) requests.push(e);
     if (e.type === 'note' && e.data.nf && e.data.spent !== '1') byNf.set(e.data.nf, e);
   }
+  // restore-attempts 2026-10-16: the nullifiers of every note this wallet knows, spent or not, and of its link payments
+  // (their take-back): a VJS that spends one is this wallet's own, its outputs looked for at every attempt index
+  const known = new Set<string>();
+  for (const e of vault.all()) if ((e.type === 'note' || e.type === 'claim-refund') && e.data.nf) known.add(e.data.nf);
   const setNf = async (id: string, n: OwnNote) => {
     const nf = h.nullifier(nk, n.beta, n.rho, n.psi, BigInt(n.idx!), n.g!, n.era!);
+    known.add(toHex(nf));
     await vault.update(id, { data: { nf: toHex(nf) } });
   };
   for (const ev of events) {
@@ -175,6 +185,7 @@ export async function scanEvents(h: NoteHashes, nk: Uint8Array, vault: Vault, ev
       hits.push({ noteId: id, v: ev.log.door, kind: 'deposit', slot: ev.meta.slot });
     } else if (ev.kind === 'vjs') {
       const l = ev.log;
+      const attempts = known.has(toHex(l.nf1)) || known.has(toHex(l.nf2)) ? SELF_ATTEMPTS : REDEEM_ATTEMPTS;
       for (const nf of [l.nf1, l.nf2]) {
         const spent = byNf.get(toHex(nf));
         if (spent) { await vault.update(spent.id, { data: { spent: '1' } }); byNf.delete(toHex(nf)); }
@@ -240,7 +251,7 @@ export async function scanEvents(h: NoteHashes, nk: Uint8Array, vault: Vault, ev
         }
         // recoverable mode, from the words alone: an own change (or merge output) by its self tag, value under the pad
         if (!found && recover?.self) {
-          for (let i = 0; i < SELF_ATTEMPTS && !found; i++) {
+          for (let i = 0; i < attempts && !found; i++) {
             const tag = selfTag(recover.self, l.nf1, j, i);
             let eq = true;
             for (let k = 0; k < TAG_BYTES; k++) if (tag[k] !== ev.meta.records[j][k]) eq = false;
@@ -273,7 +284,7 @@ export async function scanEvents(h: NoteHashes, nk: Uint8Array, vault: Vault, ev
         // restore-record 2026-10-15, recoverable mode: a link payment of this wallet (output 0) by its claim tag; its take-back
         // entry is rebuilt from the seed, value and expiry under the claim pad, and checked against the landed leaf
         if (!found && j === 0 && recover?.self) {
-          for (let i = 0; i < SELF_ATTEMPTS && !found; i++) {
+          for (let i = 0; i < attempts && !found; i++) {
             const c = claimOf(ev.meta.records[0], recover.self, l.nf1, i);
             if (!c) continue;
             const s = claimSecrets(recover.self, c.seed);
@@ -291,6 +302,7 @@ export async function scanEvents(h: NoteHashes, nk: Uint8Array, vault: Vault, ev
             };
             // like the entry the handoff writes (vjs.ts writeHandoff), with the claim note's nullifier to see a take-back
             await vault.writePending([{ id, type: 'claim-refund', value: c.v.toString(), clear: { kind: 'never' }, data }]);
+            known.add(data.nf);
           }
         }
         if (found || !statics) continue;
@@ -304,6 +316,7 @@ export async function scanEvents(h: NoteHashes, nk: Uint8Array, vault: Vault, ev
           const did = `sdet:${det.cm}`;
           if (!vault.get(did)) await vault.writePending([{ id: did, type: 'static-detected', value: det.v, clear: { kind: 'never' }, data: det }]);
           const id = k.beta ? await staticNote(h, nk, vault, det, k.beta) : null;
+          if (id && vault.get(id)?.data.nf) known.add(vault.get(id)!.data.nf);
           if (id) await vault.update(did, { data: { noteId: id } });
           hits.push({ noteId: id ?? did, v: got.v, kind: id ? 'received' : 'static-detected', slot: ev.meta.slot });
           break;
