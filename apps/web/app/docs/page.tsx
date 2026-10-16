@@ -400,16 +400,14 @@ await bleTransport.sendFragmented(encrypted, characteristicUUID);
     // 8 -> 10: the arcium-sdk entry was replaced by stark-prover, and the two
     // packages the list never had (privacy-sdk, merchant-sdk) were added.
     detailCount: 10,
-    codeExample: `// === @protocol-01/specter-sdk: registry, subscriptions, relay ===
-import { P01Client, fetchAllServices } from '@protocol-01/specter-sdk';
-const client = new P01Client({ cluster: 'devnet' });
+    codeExample: `// === @protocol-01/merchant-sdk: v1 subscriptions, frozen ===
+import { fetchAllServices } from '@protocol-01/merchant-sdk';
 const services = await fetchAllServices(connection);  // the merchants a vault can pay
 
-// === @protocol-01/p01-js: Merchant Integration ===
-import { Protocol01 } from '@protocol-01/p01-js';
-const p01 = new Protocol01({ merchantId: 'your-service', merchantName: 'Your service', network: 'devnet' });
-await p01.connect(); // asks the Styx wallet extension, which is paused
-await p01.createSubscription({ amount: 9.99, interval: 'monthly' });
+// privacy-sdk, specter-sdk and p01-js were retired on 2026-10-16: v1 only
+// and no longer maintained. They stay on npm as published, but their source
+// was deleted from this repository and no Styx client imports them, so this
+// sample does not either.
 
 // zk-sdk, zkspl-sdk and privacy-toolkit stay on npm as published, but their
 // source was deleted from this repository on 2026-09-23 and no Styx client
@@ -576,12 +574,13 @@ const SHIPPED_PROVER_CIRCUITS = 5;
 const LIVE_PROGRAM_COUNT = 4;
 
 /**
- * Packages under packages/ (README tree, 2026-09-23): stark-prover, privacy-sdk,
- * specter-sdk, merchant-sdk, auth-sdk, p01-js, rpc-config and pay-core; the
- * last one is not published. The "11 SDKs on npm" and the "20 modules" that
+ * Packages under packages/ (2026-10-16): stark-prover, merchant-sdk, auth-sdk,
+ * rpc-config, pay-core and pool-core; the last two were never published.
+ * privacy-sdk, specter-sdk and p01-js were deleted on 2026-10-16 (8 until then,
+ * README tree 2026-09-23). The "11 SDKs on npm" and the "20 modules" that
  * stood here had no source (claims survey F3).
  */
-const REPO_PACKAGE_COUNT = 8;
+const REPO_PACKAGE_COUNT = 6;
 
 /**
  * The stack, layer by layer, as Spizz drew it: the layer's name down the left,
@@ -614,18 +613,17 @@ const docsArchLayers = [
   },
   {
     nameKey: "docs.layerSdk",
-    // The seven @protocol-01 packages whose source is in this repository and
-    // that are part of the current stack. Also on npm but NOT here:
-    // arcium-sdk (Arcium was removed from the protocol on 2026-07-17, same
-    // reason the MPC node was dropped from the protocol layer below), and
-    // zk-sdk, zkspl-sdk and privacy-toolkit (source deleted on 2026-09-23, no
-    // Styx client imports them). Their i18n keys stay for the clientSdk topic.
+    // The four published @protocol-01 packages whose source is in this
+    // repository and that are part of the current stack. Also on npm but NOT
+    // here: arcium-sdk (Arcium was removed from the protocol on 2026-07-17,
+    // same reason the MPC node was dropped from the protocol layer below),
+    // zk-sdk, zkspl-sdk and privacy-toolkit (source deleted on 2026-09-23), and
+    // privacy-sdk, specter-sdk and p01-js (retired, source deleted on
+    // 2026-10-16); no Styx client imports them. Their i18n keys stay for the
+    // clientSdk topic.
     nodes: [
-      { labelKey: "docs.nodePrivacySdk", subKey: "docs.nodePrivacySdkSub" },
-      { labelKey: "docs.nodeSpecterSdk", subKey: "docs.nodeSpecterSub" },
       { labelKey: "docs.nodeStarkProver", subKey: "docs.nodeStarkProverSub" },
       { labelKey: "docs.nodeMerchantSdk", subKey: "docs.nodeMerchantSdkSub" },
-      { labelKey: "docs.nodeP01Js", subKey: "docs.nodeP01JsSub" },
       { labelKey: "docs.nodeAuthSdk", subKey: "docs.nodeAuthSub" },
       { labelKey: "docs.nodeRpcConfig", subKey: "docs.nodeRpcSub" },
     ],

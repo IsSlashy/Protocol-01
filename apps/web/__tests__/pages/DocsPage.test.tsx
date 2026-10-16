@@ -116,8 +116,12 @@ describe('DocsPage -- Privacy technologies documentation', () => {
 
     it('renders the SDK Layer as the published package names', () => {
       expect(screen.getByText('SDK Layer')).toBeInTheDocument();
-      expect(screen.getByText('@protocol-01/specter-sdk')).toBeInTheDocument();
       expect(screen.getByText('@protocol-01/stark-prover')).toBeInTheDocument();
+      // privacy-sdk, specter-sdk and p01-js were retired and deleted from the
+      // repository on 2026-10-16, so they left the stack.
+      for (const retired of ['privacy-sdk', 'specter-sdk', 'p01-js']) {
+        expect(screen.queryByText(`@protocol-01/${retired}`)).toBeNull();
+      }
       // merchant-sdk is the package a merchant actually installs, and the
       // diagram omitted it entirely while labelling p01-js "Merchant SDK".
       expect(screen.getByText('@protocol-01/merchant-sdk')).toBeInTheDocument();
@@ -502,21 +506,23 @@ describe('DocsPage -- Privacy technologies documentation', () => {
       ).toBeInTheDocument();
     });
 
-    it('lists specter-sdk in the feature list and P01Client, not a deleted package, in the code sample', () => {
+    it('lists specter-sdk as retired in the feature list, and imports no deleted package in the code sample', () => {
       openTopic('Client SDK Architecture');
       expect(
         screen.getByText(
-          '@protocol-01/specter-sdk. Registry, subscription and relay clients, off-chain stealth-address math (0.5.0 in this repository has no prover)',
+          '@protocol-01/specter-sdk. Registry, subscription and relay clients, off-chain stealth-address math. Retired on 2026-10-16: v1 only, no longer maintained; its source was deleted from this repository, and npm 0.4.3 stays as published',
         ),
       ).toBeInTheDocument();
 
       const code = document.querySelector('#client-sdk-code pre') as HTMLElement;
-      expect(code).toHaveTextContent("const client = new P01Client({ cluster: 'devnet' });");
+      expect(code).toHaveTextContent("import { fetchAllServices } from '@protocol-01/merchant-sdk';");
       expect(code).not.toHaveTextContent('ShieldedClient');
       expect(code).not.toHaveTextContent('ZkSplClient');
-      // The three deleted packages are named only in the comment that says
-      // why the sample does not import them.
-      expect(code.textContent ?? '').not.toMatch(/from '@protocol-01\/(zk-sdk|zkspl-sdk|privacy-toolkit)'/);
+      // The six deleted packages are named only in the comments that say why
+      // the sample does not import them.
+      expect(code.textContent ?? '').not.toMatch(
+        /from '@protocol-01\/(zk-sdk|zkspl-sdk|privacy-toolkit|privacy-sdk|specter-sdk|p01-js)'/,
+      );
     });
   });
 
