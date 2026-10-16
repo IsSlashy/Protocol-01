@@ -11,6 +11,9 @@ import { decodeRequest as decodeBRequest, encodeResponse as encodeBResponse } fr
 import { MIGRATE_PATH, RELAY_PATH, SWEEP_PATH } from '../transport/http';
 import { JOB_STATUS_METHOD, padZeros, READ_PATH, responseBucket } from '../transport/ohttpRead';
 import { handleRead, type ReadGuard } from './read';
+import { handleLinkPost, type LinkStore } from './links';
+import { base64url } from '../notes';
+import { LINK_GET_METHOD, LINK_PATH } from '../shortLink';
 import type { PowGate, PowRefusal } from '../pow';
 export { createPowGate, powSecretFromHex, POW_HEADER, POW_PATH, type PowGate } from '../pow';
 
@@ -82,7 +85,8 @@ export async function handleMirror(mirror: Mirror, query: URLSearchParams): Prom
  */
 export { OHTTP_LIMIT_KEY };
 
-export async function handleOhttp(gateway: Gateway, relayer: Relayer, submitterKey: Uint8Array, encRequest: Uint8Array): Promise<HttpReply> {
+/** `links` (short links, server/links.ts): a put or a delete arrives here sealed and padded like a submission */
+export async function handleOhttp(gateway: Gateway, relayer: Relayer, submitterKey: Uint8Array, encRequest: Uint8Array, links?: LinkStore): Promise<HttpReply> {
   let d: Awaited<ReturnType<Gateway['decapsulate']>>;
   let inner: ReturnType<typeof decodeBRequest>;
   try {
@@ -98,7 +102,9 @@ export async function handleOhttp(gateway: Gateway, relayer: Relayer, submitterK
       ? await handleMigrate(relayer, { method: inner.method, ip: OHTTP_LIMIT_KEY, body: body0 })
       : inner.path === SWEEP_PATH
         ? await handleSweep(relayer, { method: inner.method, ip: OHTTP_LIMIT_KEY, body: body0 })
-        : err(404, 'path');
+        : inner.path === LINK_PATH && links
+          ? await handleLinkPost(links, { method: inner.method, body: body0 })
+          : err(404, 'path');
   const body = typeof r.body === 'string' ? new TextEncoder().encode(r.body) : r.body;
   const res = encodeBResponse({ status: r.status, headers: [['content-type', r.contentType]], body });
   return { status: 200, body: await d.respond(res), contentType: MEDIA_RES };
@@ -115,6 +121,8 @@ export interface ReadPath {
   guard: ReadGuard;
   /** speed2-2026-10-15 item 4: the relayer's job status (relayer/index.ts status), answered here, never upstream */
   status?: (id: string) => JobStatus;
+  /** short links (server/links.ts): a read of one, answered here, never upstream */
+  links?: LinkStore;
 }
 
 const JOB_STATES = new Set(['queued', 'running', 'landed', 'refused', 'failed', 'discreet', 'unknown']);
@@ -145,6 +153,34 @@ function jobStatusReply(read: ReadPath, call: { rpcId: number | string | null; j
   return { status: 200, body: JSON.stringify(body), contentType: 'application/json' };
 }
 
+/** a short link's read (transport/shortLink.ts sealedLinkGet): its JSON-RPC id and the id asked, else null */
+function linkGetCall(req: { method: string; body?: Uint8Array }): { rpcId: number | string | null; id: string } | null {
+  if (req.method !== 'POST' || !req.body || req.body.length > 1_024) return null;
+  let c: { method?: unknown; id?: unknown; params?: unknown };
+  try { c = JSON.parse(new TextDecoder().decode(req.body)) as typeof c; } catch { return null; }
+  if (!c || typeof c !== 'object' || Array.isArray(c) || c.method !== LINK_GET_METHOD) return null;
+  const rpcId = typeof c.id === 'number' || (typeof c.id === 'string' && c.id.length <= 32) ? c.id : null;
+  return { rpcId, id: Array.isArray(c.params) && typeof c.params[0] === 'string' ? c.params[0] : '' };
+}
+
+/**
+ * The answer to a short link's read: the stored blob, or random bytes of its size when the link is missing, expired
+ * or malformed (server/links.ts get), so found, missing and expired leave the gateway at one size. Only a gateway
+ * with no link store, or a read path over its caps, answers an error.
+ */
+async function linkGetReply(read: ReadPath, call: { rpcId: number | string | null; id: string }): Promise<HttpReply> {
+  const no = (message: string) => ({ status: 200, body: JSON.stringify({ jsonrpc: '2.0', id: call.rpcId, error: { code: -32601, message } }), contentType: 'application/json' });
+  if (!read.links) return no('no short links here');
+  if (read.guard.enter() !== 'ok') return no('busy');
+  try {
+    return { status: 200, body: JSON.stringify({ jsonrpc: '2.0', id: call.rpcId, result: base64url(await read.links.get(call.id)) }), contentType: 'application/json' };
+  } catch {
+    return no('busy');
+  } finally {
+    read.guard.leave();
+  }
+}
+
 export async function handleOhttpRead(gateway: Gateway, read: ReadPath, encRequest: Uint8Array): Promise<HttpReply> {
   let d: Awaited<ReturnType<Gateway['decapsulate']>>;
   let inner: ReturnType<typeof decodeBRequest>;
@@ -155,7 +191,10 @@ export async function handleOhttpRead(gateway: Gateway, read: ReadPath, encReque
     return { status: 400, body: new Uint8Array(0), contentType: MEDIA_RES };
   }
   const call = inner.path === READ_PATH ? jobStatusCall({ method: inner.method, body: inner.body }) : null;
-  const r = call ? jobStatusReply(read, call) : inner.path === READ_PATH ? await handleRead(read, { method: inner.method, body: inner.body }) : err(404, 'path');
+  const linkCall = inner.path === READ_PATH && !call ? linkGetCall({ method: inner.method, body: inner.body }) : null;
+  const r = call ? jobStatusReply(read, call)
+    : linkCall ? await linkGetReply(read, linkCall)
+      : inner.path === READ_PATH ? await handleRead(read, { method: inner.method, body: inner.body }) : err(404, 'path');
   const body = typeof r.body === 'string' ? new TextEncoder().encode(r.body) : r.body;
   const res = encodeBResponse({ status: r.status, headers: [['content-type', r.contentType]], body });
   return { status: 200, body: await d.respond(padZeros(res, responseBucket(res.length))), contentType: MEDIA_RES };
@@ -164,5 +203,6 @@ export async function handleOhttpRead(gateway: Gateway, read: ReadPath, encReque
 export function handleOhttpKeys(gateway: Gateway): HttpReply {
   return { status: 200, body: gateway.keysMedia, contentType: MEDIA_KEYS };
 }
+export { createLinkStore, handleLinkPost, LINK_RECORD_BYTES, type LinkStore } from './links';
 export { createReadGuard, createRelayLimiter, handleRead, READ_METHODS, readRelayToken, sameToken, type ReadGuard } from './read';
 export { OHTTP_READ_PATH, READ_RELAY_HEADER } from '../transport/ohttpRead';

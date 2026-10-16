@@ -19,8 +19,12 @@
  * from the first P01_V2_RPC_URLS entry, only through the site's relay when P01_V2_POW_SECRET is set (its derived relay
  * token), under P01_V2_READ_PER_HOUR (default 60,000, one count per request or batch) and P01_V2_READ_MAX_IN_FLIGHT (32).
  * It logs no IP and no submission content.
+ * Short links (founder 2026-10-16, server/links.ts): with P01_V2_STATE_DIR and the gateway, the sealed blobs live in
+ * <state dir>/links, at most P01_V2_LINKS_MAX (50,000) live links and P01_V2_LINK_WRITES_PER_HOUR (2,000) puts and
+ * deletes per hour; the expired ones are removed every hour. No id is logged.
  */
 import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { randomBytes } from 'node:crypto';
 import { Keypair, PublicKey } from '@solana/web3.js';
 import { createService, PER_FLOW_BUFFER_RENT } from '../relayer/service';
@@ -32,6 +36,7 @@ import { createPowGate, powSecretFromHex } from '../pow';
 import { createReadGuard, readRelayToken } from './read';
 import { FileStore } from './fileStore';
 import { createCrank } from './crank';
+import { createLinkStore } from './links';
 import { Connection, Transaction, type TransactionInstruction } from '@solana/web3.js';
 
 /** one legacy transaction, signed by `signers` (the first pays), confirmed */
@@ -129,11 +134,19 @@ export async function main(): Promise<void> {
     relayToken: powSecret ? readRelayToken(powSecret) : null,
   } : undefined;
   if (gateway && !powSecret) console.log('v2 worker: the OHTTP read path takes reads from any caller (no P01_V2_POW_SECRET, no relay token)');
+  // founder 2026-10-16: short links on the volume, behind the gateway only (a put is a sealed POST, a read a sealed read)
+  const links = gateway && stateDir ? createLinkStore({
+    store: new FileStore(join(stateDir, 'links')), maxLinks: num('P01_V2_LINKS_MAX') ?? 50_000, writesPerHour: num('P01_V2_LINK_WRITES_PER_HOUR') ?? 2_000,
+  }) : undefined;
+  if (links) {
+    console.log(`v2 worker: ${await links.load()} short link(s) kept`);
+    setInterval(() => void links.sweep().catch(() => {}), 3_600_000).unref();
+  } else console.log('v2 worker: short links are off (they need P01_V2_STATE_DIR and the OHTTP gateway)');
   const [host, port] = (process.env.P01_V2_LISTEN ?? '127.0.0.1:8787').split(':');
   const server = createRelayerHttpServer({
     relayer: svc.relayer, mirror: svc.mirror, gateway, submitterKey: svc.submitter,
     ipMode: process.env.P01_V2_IP_MODE === 'socket' ? 'socket' : 'none',
-    maxBodyBytes: SUBMISSION_BYTES + 4_096, requestTimeoutMs: 10_000, headersTimeoutMs: 5_000, maxConnections: 1_024, pow, read,
+    maxBodyBytes: SUBMISSION_BYTES + 4_096, requestTimeoutMs: 10_000, headersTimeoutMs: 5_000, maxConnections: 1_024, pow, read, links,
   });
   server.listen(Number(port), host, () => console.log(`v2 relayer listening on ${host}:${port}`));
 }

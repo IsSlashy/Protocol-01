@@ -32,3 +32,6 @@ export { batched, ohttpReader, plainReader, ReadRouteMissing, OHTTP_READ_PATH, R
 export { decodeStatic, encodeStatic, STATIC_RAW_BYTES, STATIC_VERSION, type StaticAddress } from './staticAddr';
 // the plug-and-play private balance (founder 2026-10-07 point 78)
 export * from './easy';
+// short links (founder 2026-10-16): the codec and the sealed client; the worker's store is server/links.ts
+export * from './shortLink';
+export { sealedLinkPoster, sealedLinkReader, shortLinkClient, type LinkPoster, type LinkReader, type OpenedShortLink, type ShortLinkClient } from './transport/shortLink';

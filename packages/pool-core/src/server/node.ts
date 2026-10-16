@@ -12,6 +12,7 @@ import type { Mirror } from '../mirror/index';
 import type { Gateway } from '../ohttp/index';
 import { handleMigrate, handleMirror, handleOhttp, handleOhttpKeys, handleOhttpRead, handleRelay, handleSweep, type HttpReply, handleStatus, powRefusal, type ReadPath } from './handlers';
 import { sameToken } from './read';
+import type { LinkStore } from './links';
 import { OHTTP_READ_PATH, READ_RELAY_HEADER } from '../transport/ohttpRead';
 import { POW_HEADER, POW_PATH, type PowGate } from '../pow';
 import { POW_LIMIT_KEY } from '../relayer/index';
@@ -39,6 +40,12 @@ export interface NodeServerConfig {
   read?: ReadPath & { relayToken?: string | null };
   /** how long an idle keep-alive connection stays open (KEEP_ALIVE_MS by default) */
   keepAliveTimeoutMs?: number;
+  /**
+   * Short links (server/links.ts, founder 2026-10-16), through the OHTTP gateway only: a put or a delete is one more
+   * sealed POST (the proof of work below), a read one more sealed read. No plain route: this server never sees a
+   * short link's id beside an address.
+   */
+  links?: LinkStore;
 }
 
 export const GLOBAL_DIRECT_KEY = 'direct-global';
@@ -99,7 +106,7 @@ export function createRelayerHttpServer(cfg: NodeServerConfig): Server {
         const h = req.headers[READ_RELAY_HEADER];
         if (cfg.read.relayToken && !sameToken(Array.isArray(h) ? h[0] : h, cfg.read.relayToken)) return send(res, { status: 403, body: '', contentType: 'text/plain' });
         // speed2-2026-10-15 item 4: the OHTTP route's job status is one more sealed read (no proof of work)
-        return send(res, await handleOhttpRead(cfg.gateway, { ...cfg.read, status: (id) => cfg.relayer.status(id) }, body ?? new Uint8Array()));
+        return send(res, await handleOhttpRead(cfg.gateway, { ...cfg.read, status: (id) => cfg.relayer.status(id), links: cfg.links }, body ?? new Uint8Array()));
       }
       if (cfg.pow && method === 'POST') {
         const h = req.headers[POW_HEADER];
@@ -116,7 +123,7 @@ export function createRelayerHttpServer(cfg: NodeServerConfig): Server {
           return send(res, await handleMirror(cfg.mirror, url.searchParams));
         case '/api/v2/ohttp':
           if (!cfg.gateway || method !== 'POST') return send(res, { status: 404, body: '', contentType: 'text/plain' });
-          return send(res, await handleOhttp(cfg.gateway, cfg.relayer, cfg.submitterKey, body ?? new Uint8Array()));
+          return send(res, await handleOhttp(cfg.gateway, cfg.relayer, cfg.submitterKey, body ?? new Uint8Array(), cfg.links));
         case '/api/v2/ohttp-keys':
           if (!cfg.gateway) return send(res, { status: 404, body: '', contentType: 'text/plain' });
           return send(res, handleOhttpKeys(cfg.gateway));
