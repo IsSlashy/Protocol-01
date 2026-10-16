@@ -1,5 +1,9 @@
 # Styx: getting paid as a merchant or a partner app (devnet)
 
+> **Note, 2026-10-16.** Partners will integrate through the Styx button, the only public SDK (in development).
+> `@protocol-01/pool-core/easy` is internal and not offered to partners. This document predates that decision; the
+> rest of it is unchanged.
+
 **Status (2026-10-07).** Styx v2 has run on Solana devnet at styx.cash since 2026-10-07: test SOL only, no mainnet,
 not externally audited. v2 is send and receive; subscriptions are parked for deeper work (2026-10-07). Sources:
 [`CHANGELOG-v2.md`](./CHANGELOG-v2.md) and [`WHITEPAPER-v2.md`](./WHITEPAPER-v2.md).
