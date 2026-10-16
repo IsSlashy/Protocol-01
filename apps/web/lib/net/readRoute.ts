@@ -55,6 +55,24 @@ export interface ReadRoute {
   link(s: Uint8Array): Promise<Uint8Array | null>;
 }
 
+/**
+ * F10 (verify3): the worker's short-link store generation, as the sealed reads of this page (whatever route carried
+ * them) and the short-link puts last carried it. No request of its own: it rides in the padding of the reads the page
+ * makes anyway (pool-core transport/ohttpRead.ts LINK_GENERATION_HEADER). The listeners hear each new value once.
+ */
+let linksGen: string | null = null;
+const genListeners = new Set<(g: string) => void>();
+export function noteLinksGeneration(g: string): void {
+  if (g === linksGen) return;
+  linksGen = g;
+  for (const l of genListeners) l(g);
+}
+export const linksGeneration = (): string | null => linksGen;
+export function onLinksGeneration(cb: (g: string) => void): () => void {
+  genListeners.add(cb);
+  return () => genListeners.delete(cb);
+}
+
 function fetchLike(f: typeof fetch): FetchLike {
   return async (url, init) => {
     const r = await f(url, { method: init?.method, body: init?.body ? init.body.slice().buffer : undefined, headers: init?.headers, cache: "no-store" });
@@ -72,7 +90,7 @@ export function createReadRoute(o: { origin: string; ohttp: OhttpRoute | null; f
   const site = plainReader(endpoint, fetchLike(base));
   let sealed: JsonRpcReader | null = null;
   try {
-    sealed = o.ohttp ? ohttpReader(o.ohttp, fetchLike(base)) : null;
+    sealed = o.ohttp ? ohttpReader(o.ohttp, fetchLike(base), undefined, { onGeneration: noteLinksGeneration }) : null;
   } catch {
     sealed = null; // a key config that does not match its pin: no OHTTP read route in this build
   }

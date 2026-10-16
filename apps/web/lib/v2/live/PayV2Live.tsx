@@ -34,7 +34,7 @@ import { idbStore } from "./idbStore";
 import { ADDRESS_KEY, FLOW_RECORD_KEY, liveWallet, meteredMirror, MIRROR_TIMEOUT_MS, SCHEDULE_KEY, timedFetch, type LiveWallet } from "./adapter";
 import { v1Bridge } from "./v1Bridge";
 import { routesFor, torBaseOnce } from "@/lib/net/torRoute";
-import { pageReadRoute, readRouteBase } from "@/lib/net/readRoute";
+import { linksGeneration, noteLinksGeneration, onLinksGeneration, pageReadRoute, readRouteBase } from "@/lib/net/readRoute";
 import { powFetch } from "@protocol-01/pool-core/transport/pow";
 import { workerPowSolver } from "./powSolver";
 import { ohttpRouteFromEnv, withSealedStatus } from "./ohttpRoute";
@@ -243,12 +243,13 @@ export default function PayV2Live(props: {
       const linkRoute = tor ? ohttpRouteFromEnv(origin, tor) : ohttpRouteFromEnv(endpoints[0] ?? origin);
       let linkPost: LinkPoster | null = null;
       try {
-        linkPost = linkRoute ? sealedLinkPoster(linkRoute, relayFetch) : null;
+        // F10: the acknowledgment of a put carries the store generation too
+        linkPost = linkRoute ? sealedLinkPoster(linkRoute, relayFetch, undefined, { onGeneration: noteLinksGeneration }) : null;
       } catch {
         linkPost = null; // a key config that does not match its pin
       }
-      // verify3 F4: the wallet reads its own address link back through this page's sealed read route (never the plain one)
-      const links = linkPost ? shortLinkClient({ origin, post: linkPost, read: reads ? (s) => reads.link(s) : null }) : undefined;
+      // F10: the wallet never reads a short link back by its id (its own address's id is public): no read here
+      const links = linkPost ? shortLinkClient({ origin, post: linkPost, read: null }) : undefined;
       // the mirror read in time (a window that does not answer is tried again)
       const timedMirror = httpMirror(routes.mirrorBase, timedFetch(browserFetch, MIRROR_TIMEOUT_MS));
       // speed2-2026-10-15 item 1: the core's own ?last answers time the next sync on the mirror's grid (attach)
@@ -291,19 +292,25 @@ export default function PayV2Live(props: {
         });
         const timer = setInterval(() => void lw.sync().catch(() => {}), SYNC_MS);
         // founder 2026-10-16: the short links of paid requests and claimed or taken-back link payments are deleted 1 to
-        // 5 minutes after the open (drawn), so no delete follows the landing of the payment that ended them. verify3 F8:
-        // a page does that OR reads its own address link back (when one is due, on one page in two), never both, the
-        // read at its own drawn time, 30 s to 10 min after the open; the adapter also keeps 30 minutes between the two
-        // jobs across pages (SHORT_QUIET_SECONDS)
-        let clean: ReturnType<typeof setTimeout> | null = null;
+        // 5 minutes after the open (drawn), so no delete follows the landing of the payment that ended them
         let stopped = false;
-        // a failure of this background job (thrown or rejected) never touches the open of the balance
-        void Promise.resolve().then(() => lw.shortLinkJob()).then((job) => {
-          if (stopped) return;
-          clean = job === "address"
-            ? setTimeout(() => void lw.checkShortAddress().catch(() => {}), 30_000 + Math.floor(Math.random() * 570_000))
-            : setTimeout(() => void lw.cleanShortLinks().catch(() => {}), 60_000 + Math.floor(Math.random() * 240_000));
-        }).catch(() => {});
+        const clean = setTimeout(() => void Promise.resolve().then(() => lw.cleanShortLinks()).catch(() => {}), 60_000 + Math.floor(Math.random() * 240_000));
+        // F10: the address link is never read back. When the store generation the page's sealed reads carry differs from
+        // the one its put was acknowledged under, the worker lost its store (every wallet then puts its address again,
+        // so none stands out): put again once, at a drawn 1 to 20 minutes, never on a page with a delete attempt nor
+        // within 30 minutes of one (the adapter, SHORT_QUIET_SECONDS)
+        let reput: ReturnType<typeof setTimeout> | null = null;
+        const onGeneration = (g: string) => {
+          if (reput || stopped) return;
+          // a failure of this background job (thrown or rejected) never touches the open of the balance
+          void Promise.resolve().then(() => lw.storeChanged(g)).then((changed) => {
+            if (!changed || reput || stopped) return;
+            reput = setTimeout(() => void Promise.resolve().then(() => lw.reputShortAddress()).catch(() => {}), 60_000 + Math.floor(Math.random() * 1_140_000));
+          }).catch(() => {});
+        };
+        const offGeneration = onLinksGeneration(onGeneration);
+        const seenGeneration = linksGeneration();
+        if (seenGeneration) onGeneration(seenGeneration);
         // speed2-2026-10-15 item 1: and when the mirror's grid says a window is due (gridSync.ts)
         const grid = gridSync({
           probe: () => timedMirror.lastCompletedEpoch(),
@@ -317,7 +324,9 @@ export default function PayV2Live(props: {
         return () => {
           clearInterval(timer);
           stopped = true;
-          if (clean) clearTimeout(clean);
+          clearTimeout(clean);
+          if (reput) clearTimeout(reput);
+          offGeneration();
           grid.stop();
           lastSeen = null;
           off();
@@ -329,7 +338,7 @@ export default function PayV2Live(props: {
         // a private balance made the earlier way: the setup dialog creates or unlocks it, with its backup medium
         const metered = meteredMirror(watchedMirror);
         const core = createStyxWallet({ ...deps, storage: store, media: [medium], mirror: metered.mirror });
-        const lw = await liveWallet({ core, chainParams, medium, store, meter: metered.meter, reads: readsKind, links });
+        const lw = await liveWallet({ core, chainParams, medium, store, meter: metered.meter, reads: readsKind, links, generation: linksGeneration });
         if (gone) return;
         stop = attach(lw, core, () => core.lock());
         setPlugged(null);
@@ -344,7 +353,7 @@ export default function PayV2Live(props: {
         if (gone) return pb.close();
         stop?.();
         pbRef.current = pb;
-        const lw = await liveWallet({ core: pb.wallet, chainParams, medium, store, plug: pb, reads: readsKind, links });
+        const lw = await liveWallet({ core: pb.wallet, chainParams, medium, store, plug: pb, reads: readsKind, links, generation: linksGeneration });
         if (gone) return;
         stop = attach(lw, pb.wallet, () => {});
         setPlugged({ cannotOpen: false });
