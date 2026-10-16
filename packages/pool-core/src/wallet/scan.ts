@@ -144,6 +144,11 @@ export async function scanEvents(h: NoteHashes, nk: Uint8Array, vault: Vault, ev
   // (their take-back): a VJS that spends one is this wallet's own, its outputs looked for at every attempt index
   const known = new Set<string>();
   for (const e of vault.all()) if ((e.type === 'note' || e.type === 'claim-refund') && e.data.nf) known.add(e.data.nf);
+  // verify4 2026-10-16: a link payment made on this device keeps its take-back opening from the handoff, without the
+  // claim note's nullifier (vjs.ts writeHandoff). Its landing gives it, so a take-back made on another device restored
+  // from the words is known here too
+  const refundByCm = new Map<string, VaultEntry>();
+  for (const e of vault.all()) if (e.type === 'claim-refund' && !e.data.nf && e.data.cm) refundByCm.set(e.data.cm, e);
   const setNf = async (id: string, n: OwnNote) => {
     const nf = h.nullifier(nk, n.beta, n.rho, n.psi, BigInt(n.idx!), n.g!, n.era!);
     known.add(toHex(nf));
@@ -185,6 +190,13 @@ export async function scanEvents(h: NoteHashes, nk: Uint8Array, vault: Vault, ev
       hits.push({ noteId: id, v: ev.log.door, kind: 'deposit', slot: ev.meta.slot });
     } else if (ev.kind === 'vjs') {
       const l = ev.log;
+      const refund = refundByCm.get(toHex(l.cm1));
+      if (refund) {
+        const nf = toHex(h.nullifierOfLeaf(l.cm1, fromHex(refund.data.rho), fromHex(refund.data.psi), BigInt(l.idx1), BigInt(l.outTree), BigInt(refund.data.era ?? era)));
+        await vault.update(refund.id, { data: { nf } });
+        known.add(nf);
+        refundByCm.delete(toHex(l.cm1));
+      }
       const attempts = known.has(toHex(l.nf1)) || known.has(toHex(l.nf2)) ? SELF_ATTEMPTS : REDEEM_ATTEMPTS;
       for (const nf of [l.nf1, l.nf2]) {
         const spent = byNf.get(toHex(nf));
