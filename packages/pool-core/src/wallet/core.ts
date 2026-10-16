@@ -25,7 +25,7 @@ import { decodeSubmission, encodeSubmission, type Submission } from '../relayer/
 import { MAX_AUTO_RETRIES, mintedValue, OWN_EXIT_CAP_MAX_SECONDS, OWN_EXIT_CAP_MIN_SECONDS, V1_POOL_DENOMINATIONS, type PoolParams } from '../constants';
 import { mergeNoteCopies, noteFromEntry, scanEvents, type RecoverScan, type StaticScan } from './scan';
 import type { Balance, ClaimRefund, CreatedWallet, DepositSigner, PaymentPlan, PayTo, PreparedPayment, SendResult, StyxEvent, StyxListener, StyxWalletDeps } from './types';
-import { claimNoteFromLink, decodeClaimLink, encodeClaimLink, newLinkKey, refundNote, type ClaimLink } from '../claim';
+import { claimExpiry, claimNoteFromLink, decodeClaimLink, encodeClaimLink, newLinkKey, refundNote, type ClaimLink } from '../claim';
 import { PROFILE_V48 } from '../constants';
 import { ed25519 } from '@noble/curves/ed25519.js';
 import { observedSlotMs, vjsNf1Of } from '../chain/poolChain';
@@ -54,8 +54,6 @@ export class GuardHoldError extends Error {
 }
 
 const YOUNG_SECONDS = 3_600;
-/** default claim lifetime past its maturity: about one day of 400 ms slots (keep t_exp short, D-V13) */
-const CLAIM_DEFAULT_SLOTS = 216_000;
 const MS_KEY = 'wallet:ms';
 const MODE_KEY = 'wallet:mode';
 /** recoverable mode: the next index i of an own note or a request (beta_i with dep_i or req_i, SPEC-DELTA 4.1) */
@@ -1268,8 +1266,9 @@ export function createStyxWallet(deps: StyxWalletDeps) {
       const cp = replica.latestCheckpoint();
       const p = need(params, 'params');
       if (!cp) throw new PlanError('no-checkpoint', 'no checkpoint yet: sync first');
-      // t_exp after the claim maturity (the creation's t_hi plus the epochs that checkpoint the note); keep it short (D-V13)
-      const tExp = cp.slot + BigInt(p.windowSlots) + BigInt(to.expiresInSlots ?? CLAIM_DEFAULT_SLOTS);
+      // t_exp after the claim maturity (the creation's t_hi plus the epochs that checkpoint the note), then 7 days, on
+      // the hour grid (claim.ts claimExpiry, sdkv2-2026-10-17)
+      const tExp = claimExpiry(cp.slot, BigInt(p.windowSlots), to.expiresInSlots);
       // restore-record 2026-10-15: in recoverable mode the link's secrets come from a seed the claim record carries
       // under this wallet's claim pad, so the words alone can take an unclaimed link payment back
       if (mode === 'recoverable') {

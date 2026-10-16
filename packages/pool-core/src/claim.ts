@@ -17,6 +17,31 @@ import { ed25519 } from '@noble/curves/ed25519.js';
 
 export interface ClaimTerms { pkB: Uint8Array; tExp: bigint; amount: bigint; betaRef: Uint8Array; psi: Uint8Array; r: Uint8Array }
 
+/**
+ * sdkv2-2026-10-17 (founder pick): a link payment can be claimed for 7 days past its maturity, then only the payer takes
+ * it back (rb 1, t_lo >= t_exp). 7 days of 400 ms slots; the wall-clock length follows the chain's real slot pace.
+ * Nothing on chain bounds it: t_exp sits inside the note (T2), never in a statement, and the circuit only asks
+ * t_exp - t_hi - 1 and t_lo - t_exp to fall in [0, 2^40) slots. D-V13's "keep t_exp short" was the Ed25519-only window:
+ * a bearer link's pk_B reaches the chain only in the claim itself, so the longer life lengthens the time a leaked link
+ * can be claimed and the payer's funds wait, not a public key's exposure.
+ */
+export const CLAIM_LIFETIME_SLOTS = 1_512_000n;
+/**
+ * t_exp is rounded UP to this grid (one hour of slots): the link tells its holder the hour it was made, not the
+ * checkpoint the payer's wallet planned at (the creation's landing slot is public; its plan time is not).
+ */
+export const CLAIM_EXPIRY_GRID_SLOTS = 9_000n;
+
+/**
+ * The t_exp of a new link payment planned on the checkpoint `cpSlot`: past the claim maturity (the window), then the
+ * lifetime, on the hour grid. `expiresInSlots` (tests only: the web never sets it) replaces the lifetime, unrounded.
+ */
+export function claimExpiry(cpSlot: bigint, windowSlots: bigint, expiresInSlots?: number): bigint {
+  if (expiresInSlots !== undefined) return cpSlot + windowSlots + BigInt(expiresInSlots);
+  const t = cpSlot + windowSlots + CLAIM_LIFETIME_SLOTS;
+  return ((t + CLAIM_EXPIRY_GRID_SLOTS - 1n) / CLAIM_EXPIRY_GRID_SLOTS) * CLAIM_EXPIRY_GRID_SLOTS;
+}
+
 /** The payer's claim-creation VJS: output 0 is the claim note, output 1 the payer's change. */
 export async function buildClaimCreation(ctx: BuilderContext, notes: OwnNote[], t: ClaimTerms, rc: RootContext, id: string): Promise<Attempt> {
   if (t.tExp <= rc.tHi) throw new Error('t_exp must fall after the claim maturity');
