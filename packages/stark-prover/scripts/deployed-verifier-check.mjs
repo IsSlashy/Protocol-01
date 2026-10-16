@@ -198,7 +198,7 @@
  *   2. THE GATE VERIFIED A PROGRAM ONE SHIPPED CODE PATH DOES NOT CALL. The SDK
  *      cross-check read one key. packages/privacy-sdk/src/modules/instantUnshield.ts
  *      (deleted 2026-09-23) pinned a SECOND verifier id, and it is a different live devnet deployment.
- *      See verifierConstantsInPrivacySdk for the measurement; every such constant
+ *      See verifierConstantsInClients for the measurement; every such constant
  *      is swept now.
  *
  *   3. THE TWO-CRATE RENAME IS CLOSED, behaviourally. It was open and measured:
@@ -427,7 +427,7 @@ const ELF_CONTROLS = [
  * the programdata account and scanning the payload: neither carries either B1
  * marker, both carry all four ELF_CONTROLS. They are the two live
  * p01_stark_verifier deployments the clients can address — see
- * verifierConstantsInPrivacySdk for why there are two.
+ * verifierConstantsInClients for why there are two.
  *
  * An entry here is NOT a claim about any other deployment. A redeploy changes
  * the hash, the new hash is not in this table, and the scan is then the only
@@ -664,52 +664,25 @@ function programIdFromAnchorToml(anchorSection) {
  * were unchecked by the gate that exists to prove the client and the deployment
  * interlock. They all happen to agree today; "happen to" is the problem.
  *
+ * [2026-10-16] packages/privacy-sdk was deleted from this repository with the
+ * other v1 SDKs. Its network-keyed constants.ts was the table read above; that
+ * leg went with it, and the sweep covers the roots that remain.
+ *
  * Returns `[{ file, symbol, id }]`, empty when nothing could be read.
  */
-const SDK_ROOT = 'packages/privacy-sdk/src';
 
 /**
  * Every tree that compiles a verifier program id into a shipped artifact.
  * Scanned for module-level `*STARK_VERIFIER*` constants; see the note above.
  */
 const CLIENT_ID_ROOTS = [
-  'packages/privacy-sdk/src',
   'packages/stark-prover/src',
   'apps/web/lib',
   'apps/extension/src',
   'apps/mobile/services',
 ];
-const SDK_PROGRAM_IDS = 'packages/privacy-sdk/src/constants.ts';
-const SDK_PROGRAM_KEY = 'starkVerifier';
-
 /** base58, 32-byte-ish. Loose on length on purpose; it is compared, not decoded. */
 const B58_ID = "[1-9A-HJ-NP-Za-km-z]{32,44}";
-
-function programIdFromPrivacySdk(sdkNetwork) {
-  let text;
-  try {
-    text = readFileSync(resolve(REPO, SDK_PROGRAM_IDS), 'utf8');
-  } catch {
-    return null;
-  }
-  let inNetwork = false;
-  let depth = 0;
-  for (const raw of text.split(/\r?\n/)) {
-    const line = raw.replace(/\/\/.*$/, '').trim();
-    if (!inNetwork) {
-      if (new RegExp(`^${sdkNetwork}\\s*:\\s*\\{`).test(line)) {
-        inNetwork = true;
-        depth = 1;
-      }
-      continue;
-    }
-    const m = line.match(/^([A-Za-z0-9_]+)\s*:\s*new PublicKey\('([^']+)'\)/);
-    if (m !== null && m[1] === SDK_PROGRAM_KEY) return m[2];
-    depth += (line.match(/\{/g) ?? []).length - (line.match(/\}/g) ?? []).length;
-    if (depth <= 0) return null;
-  }
-  return null;
-}
 
 /**
  * Any OTHER module-level constant in the SDK that pins a verifier id, e.g.
@@ -718,7 +691,7 @@ function programIdFromPrivacySdk(sdkNetwork) {
  * the network-keyed table is read separately above because its other networks are
  * legitimately different ids.
  */
-function verifierConstantsInPrivacySdk() {
+function verifierConstantsInClients() {
   const out = [];
   // `new PublicKey('…')` OR a bare string literal: two of the five roots pin the
   // id as a plain string (packages/stark-prover/src/types.ts
@@ -1489,30 +1462,10 @@ if (typeof deployed.cluster === 'string' && deployed.cluster.length > 0) {
       }
     }
     if (TARGET.sdkNetwork !== null) {
-      const sdkId = programIdFromPrivacySdk(TARGET.sdkNetwork);
-      if (sdkId === null) {
-        fail(`${SDK_PROGRAM_IDS} does not name ${SDK_PROGRAM_KEY} for ${TARGET.sdkNetwork}`, [
-          'That is the id every client sends its proof to. If this gate cannot read it, it cannot show that',
-          'the deployment it just verified is the deployment the shipped code will actually talk to.',
-        ]);
-      } else if (sdkId !== anchorId) {
-        fail('Anchor.toml and the privacy SDK disagree about which verifier the clients call', [
-          `  Anchor.toml [${TARGET.anchorSection}] ${ANCHOR_PROGRAM_KEY}  ${anchorId}`,
-          `  ${SDK_PROGRAM_IDS} ${TARGET.sdkNetwork}.${SDK_PROGRAM_KEY}  ${sdkId}`,
-          '',
-          'The on-chain leg below reads the Anchor.toml id, and clients resolve the verifier through the',
-          'SDK. While those differ this gate is vouching for a deployment no user talks to: a second,',
-          'B1 copy of the verifier deployed under the Anchor.toml id would satisfy the whole on-chain leg',
-          'while every shipped client kept sending proofs to the other id and kept failing with',
-          'FriFoldCheckFailed, which is the exact failure this gate exists to prevent.',
-        ]);
-      }
-
-      // constants.ts is not the only place the SDK pins this program. Every
-      // module-level *STARK_VERIFIER* constant is swept, because one of them
-      // names a DIFFERENT live devnet deployment and is what the instant-unshield
-      // instructions are actually built against. See verifierConstantsInPrivacySdk.
-      for (const c of verifierConstantsInPrivacySdk()) {
+      // Every module-level *STARK_VERIFIER* constant in the client roots is
+      // swept, because one of them once named a DIFFERENT live devnet
+      // deployment. See verifierConstantsInClients.
+      for (const c of verifierConstantsInClients()) {
         if (c.id === anchorId) continue;
         fail(`${c.symbol} in ${c.file.split(':')[0]} names a different verifier than Anchor.toml`, [
           `  Anchor.toml [${TARGET.anchorSection}] ${ANCHOR_PROGRAM_KEY}  ${anchorId}`,
