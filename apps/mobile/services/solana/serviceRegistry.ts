@@ -14,15 +14,17 @@ import { useEffect, useState } from 'react';
 import {
   fetchAllServices as sdkFetchAllServices,
   fetchServiceByPda as sdkFetchServiceByPda,
-} from '@protocol-01/specter-sdk';
+} from '../../../../packages/merchant-sdk/src/service-registry/client';
 import { getConnection } from './connection';
 
 /**
- * Local mirror of `@protocol-01/specter-sdk`'s `ServiceEntry`.
+ * Local mirror of the registry client's `ServiceEntry`.
  *
- * The specter-sdk is declared as a workspace dep in `apps/mobile/package.json`
- * so the static import above is Metro-safe. Keeping the shape inline avoids
- * depending on the SDK's type surface at the app boundary.
+ * The client lives in `packages/merchant-sdk/src/service-registry` (in
+ * specter-sdk until 2026-10-16) and is imported by relative path: Metro watches
+ * the workspace root and resolves its imports (web3.js, bs58) from this app's
+ * node_modules. Keeping the shape inline avoids depending on its type surface
+ * at the app boundary.
  */
 export interface ServiceEntry {
   pda: PublicKey;

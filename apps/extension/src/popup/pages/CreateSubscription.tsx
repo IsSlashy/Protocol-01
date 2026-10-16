@@ -52,6 +52,7 @@ import { starkProver } from '@/shared/services/starkProver';
 import { licenseKeyForPrivate, licenseServiceTag } from '@/shared/services/license';
 import { noteMaturity } from '@/shared/services/maturity';
 import {
+  fetchAllServices,
   fetchServiceRegistry,
   NATIVE_MINT,
   type OnchainServiceEntry,
@@ -92,17 +93,18 @@ async function resolveServiceRecipient(
   network: NetworkType,
 ): Promise<string | null> {
   try {
-    const { fetchAllServices } = await import('@protocol-01/specter-sdk');
-    const services = await fetchAllServices(getConnection(network), { activeOnly: true });
+    // The extension's own registry reader (it replaced a dynamic import of specter-sdk's, retired 2026-10-16): same
+    // program, same verified-first then name order; it returns [] off devnet, where the registry is not deployed.
+    const services = await fetchAllServices(network, { activeOnly: true });
     const key = (svc.serviceId || svc.serviceName || '').toLowerCase().trim();
     if (!key) return null;
     const base = key.split(/[\s-]/)[0]; // "netflix" from "netflix" / "Netflix Standard"
-    const match = services.find((s: { slug?: string; name?: string }) => {
+    const match = services.find((s) => {
       const slug = (s.slug || '').toLowerCase();
       const nm = (s.name || '').toLowerCase();
       return slug.includes(base) || nm.includes(base);
     });
-    return (match as { retailer?: { toBase58?: () => string } } | undefined)?.retailer?.toBase58?.() ?? null;
+    return match?.retailer ?? null;
   } catch (e) {
     console.error('[Subscription] resolveServiceRecipient failed:', e);
     return null;
