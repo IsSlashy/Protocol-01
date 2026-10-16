@@ -398,9 +398,10 @@
   gap: 1rem;
 }
 
+/* Two doors since the SDK door left with the v1 SDKs (2026-10-16). */
 @media (min-width: 860px) {
   .styx-doors {
-    grid-template-columns: repeat(3, minmax(0, 1fr));
+    grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 }
 

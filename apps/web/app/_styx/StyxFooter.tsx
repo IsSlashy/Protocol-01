@@ -54,7 +54,7 @@ const SECTIONS: {
     titleKey: "footer.colDevelopers",
     links: [
       { labelKey: "footer.documentation", href: "/docs" },
-      { labelKey: "footer.sdkDemo", href: "/sdk-demo" },
+      // /sdk-demo left the footer on 2026-10-16 with the v1 SDKs it shows.
       { labelKey: "footer.extensionPaused", href: "/extension" },
     ],
   },

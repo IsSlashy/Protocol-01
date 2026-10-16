@@ -127,10 +127,6 @@ export default function HomeSimple() {
             <span className="styx-door-title">{t("nav.docs")}</span>
             <span className="styx-door-line">{t("homeSimple.docsLine")}</span>
           </a>
-          <a className="styx-card-ink styx-door" href="/sdk-demo">
-            <span className="styx-door-title">SDK</span>
-            <span className="styx-door-line">{t("homeSimple.sdkLine")}</span>
-          </a>
           <a className="styx-card-ink styx-door" href="/roadmap">
             <span className="styx-door-title">{t("nav.roadmap")}</span>
             <span className="styx-door-line">{t("homeSimple.roadmapLine")}</span>

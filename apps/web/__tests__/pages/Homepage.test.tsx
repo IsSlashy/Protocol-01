@@ -73,7 +73,8 @@ describe('Homepage, the Styx Protocol landing page', () => {
       // the shared bar links to whole routes.
       //
       // [2026-09-30] The bar is Spizz's minimal header (founder's decision):
-      // Docs, SDK, Roadmap and Explorer in the wide bar. The rest follow in the
+      // Docs, SDK, Roadmap and Explorer in the wide bar; SDK left on 2026-10-16
+      // with the retired v1 SDKs. The rest follow in the
       // same nav, marked data-more: the wide bar hides them (styx.css, which
       // jsdom does not apply), the phone menu lists them, and the footer
       // carries them too.
@@ -81,7 +82,6 @@ describe('Homepage, the Styx Protocol landing page', () => {
       const links = within(nav).getAllByRole('link');
       expect(links.map((l) => l.getAttribute('href'))).toEqual([
         '/docs',
-        '/sdk-demo',
         '/roadmap',
         '/explorer',
         '/whitepaper',
@@ -93,7 +93,6 @@ describe('Homepage, the Styx Protocol landing page', () => {
       ]);
       expect(links.map((l) => l.textContent)).toEqual([
         'Docs',
-        'SDK',
         'Roadmap',
         'Explorer',
         en.footer.whitepaper,
@@ -105,7 +104,6 @@ describe('Homepage, the Styx Protocol landing page', () => {
       ]);
       expect(links.filter((l) => !l.hasAttribute('data-more')).map((l) => l.textContent)).toEqual([
         'Docs',
-        'SDK',
         'Roadmap',
         'Explorer',
       ]);
@@ -127,14 +125,11 @@ describe('Homepage, the Styx Protocol landing page', () => {
       expect(french).toHaveAttribute('lang', 'fr');
     });
 
-    it('has an "SDK" navigation link pointing to /sdk-demo', () => {
-      // The label shortened from "SDK Demo" to "SDK" in the Styx bar; the
-      // destination did not move.
-      const sdkLinks = screen.getAllByText('SDK');
-      const sdkNavLink = sdkLinks.find(
-        el => el.closest('a')?.getAttribute('href') === '/sdk-demo'
-      );
-      expect(sdkNavLink).toBeDefined();
+    // [2026-10-16] /sdk-demo shows the retired v1 SDKs: no link to it is left
+    // in the bar, the footer or the doors.
+    it('links /sdk-demo from nowhere on the page', () => {
+      const hrefs = Array.from(document.querySelectorAll('a')).map((a) => a.getAttribute('href'));
+      expect(hrefs).not.toContain('/sdk-demo');
     });
 
     it('has a "Docs" navigation link pointing to /docs', () => {
@@ -245,12 +240,12 @@ describe('Homepage, the Styx Protocol landing page', () => {
       expect(within(app!).getByText(en.pay.page.devnetTag)).toBeInTheDocument();
       expect(within(app!).getByText(en.homeSimple.devnetShort)).toBeInTheDocument();
     });
-    it('offers exactly three doors out: docs, SDK, roadmap', () => {
+    it('offers exactly two doors out: docs, roadmap', () => {
       const links = screen.getByRole('region', { name: en.homeSimple.linksLabel });
       const anchors = within(links).getAllByRole('link');
-      expect(anchors.map((a) => a.getAttribute('href'))).toEqual(['/docs', '/sdk-demo', '/roadmap']);
+      expect(anchors.map((a) => a.getAttribute('href'))).toEqual(['/docs', '/roadmap']);
       expect(within(links).getByText(en.homeSimple.docsLine)).toBeInTheDocument();
-      expect(within(links).getByText(en.homeSimple.sdkLine)).toBeInTheDocument();
+      expect(within(links).queryByText(en.homeSimple.sdkLine)).toBeNull();
       expect(within(links).getByText(en.homeSimple.roadmapLine)).toBeInTheDocument();
     });
     it('no longer renders the long sections', () => {
