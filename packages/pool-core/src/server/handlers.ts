@@ -9,7 +9,7 @@ import type { Mirror } from '../mirror/index';
 import { MEDIA_KEYS, MEDIA_RES, type Gateway } from '../ohttp/index';
 import { decodeRequest as decodeBRequest, encodeResponse as encodeBResponse } from '../ohttp/bhttp';
 import { MIGRATE_PATH, RELAY_PATH, SWEEP_PATH } from '../transport/http';
-import { JOB_STATUS_METHOD, padZeros, READ_PATH, responseBucket } from '../transport/ohttpRead';
+import { JOB_STATUS_METHOD, LINK_GENERATION_HEADER, padZeros, READ_PATH, responseBucket } from '../transport/ohttpRead';
 import { handleRead, type ReadGuard } from './read';
 import { handleLinkPost, type LinkStore } from './links';
 import { base64url } from '../notes';
@@ -197,7 +197,12 @@ export async function handleOhttpRead(gateway: Gateway, read: ReadPath, encReque
       : inner.path === READ_PATH ? await handleRead(read, { method: inner.method, body: inner.body }) : err(404, 'path');
   const body = typeof r.body === 'string' ? new TextEncoder().encode(r.body) : r.body;
   const res = encodeBResponse({ status: r.status, headers: [['content-type', r.contentType]], body });
-  return { status: 200, body: await d.respond(padZeros(res, responseBucket(res.length))), contentType: MEDIA_RES };
+  const size = responseBucket(res.length);
+  // F10: the short-link store generation, in the zeros this answer is padded with anyway: the bucket is the one of the
+  // answer without it, and an answer with no room for it goes without it, so no size ever changes
+  const gen = read.links?.generation();
+  const withGen = gen ? encodeBResponse({ status: r.status, headers: [['content-type', r.contentType], [LINK_GENERATION_HEADER, gen]], body }) : null;
+  return { status: 200, body: await d.respond(padZeros(withGen && withGen.length <= size ? withGen : res, size)), contentType: MEDIA_RES };
 }
 
 export function handleOhttpKeys(gateway: Gateway): HttpReply {

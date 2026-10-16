@@ -9,6 +9,7 @@ import type { AddressInfo } from 'node:net';
 import type { Server } from 'node:http';
 import { createGateway, keyConfigPin } from '../src/ohttp/index.js';
 import { createRelayerHttpServer } from '../src/server/node.js';
+import { handleOhttpRead } from '../src/server/handlers.js';
 import { createLinkStore, handleLinkPost, LINK_RECORD_BYTES, type LinkStore } from '../src/server/links.js';
 import { createReadGuard } from '../src/server/read.js';
 import { createPowGate, POW_HEADER, solvePow } from '../src/pow.js';
@@ -233,7 +234,7 @@ describe('the worker store', () => {
     expect(openShortLink(b.s, await links.get(toHex(shortLinkKeys(b.s).id)))).toBe('request=b');
     t += 1_800_000;
     expect(await links.sweep()).toBe(1);
-    expect(kv.m.size).toBe(0);
+    expect([...kv.m.keys()].filter((k) => /^[0-9a-f]{32}$/.test(k))).toHaveLength(0);
     expect(await links.apply(put(a.s, a.owner, 'request=a', a.r))).toBe('stored');
     t += 3_000_000;
     expect(await links.apply(put(a.s, a.owner, 'request=a', a.r))).toBe('renewed');
@@ -242,7 +243,7 @@ describe('the worker store', () => {
     expect(await createLinkStore({ store: kv, now: () => t, ttlSeconds: 3_600 }).load()).toBe(1);
     t += 3_600_000;
     expect(await createLinkStore({ store: kv, now: () => t, ttlSeconds: 3_600 }).load()).toBe(0);
-    expect(kv.m.size).toBe(0);
+    expect([...kv.m.keys()].filter((k) => /^[0-9a-f]{32}$/.test(k))).toHaveLength(0);
   });
 
   it('verify3 F3: a put, a renewal, a delete and a refused body each answer 64 bytes after the submission delay (250 ms)', async () => {
@@ -374,5 +375,69 @@ describe('over the sealed routes (a worker over sockets, the relay as a recordin
     const c = shortLinkClient({ origin: 'https://styx.cash', post: null, read: null });
     expect(await c.share({ kind: 'request', text: REQUEST, secrets: shortLinkSecrets(WALLET, 'request=x') })).toBeNull();
     expect(await c.open(rb(32))).toEqual({ error: 'unreachable' });
+  });
+});
+
+describe('F10: the store generation, learned from answers every wallet already gets', () => {
+  it('drawn at the first load, kept across a restart, new with a lost store; carried in the put and delete acknowledgment', async () => {
+    const kv = new MemoryStore();
+    const a = createLinkStore({ store: kv });
+    expect(a.generation()).toBeNull();
+    await a.load();
+    const g = a.generation()!;
+    expect(g).toMatch(/^[0-9a-f]{32}$/);
+    const again = createLinkStore({ store: kv });
+    await again.load();
+    expect(again.generation()).toBe(g);
+    const lost = createLinkStore({ store: new MemoryStore() });
+    await lost.load();
+    expect(lost.generation()).not.toBe(g);
+    // the generation is no link: the index and the sweep never count it
+    expect(again.size()).toBe(0);
+    const { s, owner } = shortLinkSecrets(WALLET, 'request=abc');
+    for (const body of [encodeLinkPut({ s, owner, blob: sealShortLink(s, 'request=abc', platformCsprng, shortLinkSecrets(WALLET, 'request=abc').r) }), encodeLinkDelete({ s, owner })]) {
+      const ack = (await handleLinkPost(again, { method: 'POST', body }, 0)).body as Uint8Array;
+      expect(ack).toHaveLength(ACK_BYTES);
+      expect(toHex(ack.subarray(1, 17))).toBe(g);
+      expect(ack.subarray(17).every((x) => x === 0)).toBe(true);
+    }
+  });
+
+  it('every sealed read answer carries it in its padding, and every answer keeps the size it had without it', async () => {
+    const gw = await createGateway({ keyId: 1, secretKey: rb(32), randomBytes: rb });
+    const links = createLinkStore({ store: new MemoryStore() });
+    await links.load();
+    // the same store before its generation exists: every answer the same, only the generation missing
+    const bare = createLinkStore({ store: new MemoryStore() });
+    const route = { relayUrl: 'https://styx.example/api/v2/ohttp-read', keyConfig: gw.config, pin: keyConfigPin(gw.config), authority: 'styx.example' };
+    // upstream answers of every size, one of them just under a bucket edge (no room for the generation there)
+    let answer = '';
+    const upstream = async () => ({ status: 200, body: answer });
+    const run = async (withLinks: boolean) => {
+      const sizes: number[] = [];
+      const seen: string[] = [];
+      const fetchFn: FetchLike = async (_u, init) => {
+        const r = await handleOhttpRead(gw, { guard: createReadGuard(), upstream, links: withLinks ? links : bare }, init!.body!);
+        const b = r.body as Uint8Array;
+        sizes.push(b.length);
+        return { ok: true, status: 200, arrayBuffer: async () => b.slice().buffer, json: async () => ({}) };
+      };
+      const reader = ohttpReader(route, fetchFn, undefined, { onGeneration: (g) => seen.push(g) });
+      for (const n of [10, 900, 930, 950, 1_000, 3_000, 40_000]) {
+        answer = JSON.stringify({ jsonrpc: '2.0', id: 1, result: 'x'.repeat(n) });
+        await reader(JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'getSlot' }));
+      }
+      await reader(JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'styxJobStatus', params: ['a'.repeat(32)] }));
+      await reader(JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'styxLinkGet', params: ['b'.repeat(32)] }));
+      return { sizes, seen };
+    };
+    const without = await run(false);
+    const withGen = await run(true);
+    expect(withGen.sizes).toEqual(without.sizes);
+    expect(without.seen).toEqual([]);
+    // most answers carry it; one at the edge of its bucket goes without, at the same size
+    expect(withGen.seen.length).toBeGreaterThanOrEqual(7);
+    expect(withGen.seen.length).toBeLessThan(9);
+    expect(new Set(withGen.seen)).toEqual(new Set([links.generation()]));
   });
 });
