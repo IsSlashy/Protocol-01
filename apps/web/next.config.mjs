@@ -33,6 +33,21 @@ const nextConfig = {
     if (process.env.NEXT_PUBLIC_STYX_V2 === "1") return [];
     return [{ source: "/pay", destination: "/app", permanent: true }];
   },
+  // No other site may frame any page of ours (widget-2026-10-16, step 0). A send from the private balance needs no
+  // wallet signature and a /pay link arrives pre-filled, so a page that framed /app could dress it up and steer the
+  // clicks (clickjacking). frame-ancestors is the current control; X-Frame-Options covers browsers that predate it.
+  // Nothing of ours frames the app: the explorer, the white paper and the onion gateway fetch, they do not frame.
+  async headers() {
+    return [
+      {
+        source: "/:path*",
+        headers: [
+          { key: "Content-Security-Policy", value: "frame-ancestors 'none'" },
+          { key: "X-Frame-Options", value: "DENY" },
+        ],
+      },
+    ];
+  },
 };
 
 export default nextConfig;
