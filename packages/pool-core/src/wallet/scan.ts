@@ -46,8 +46,14 @@ export async function mergeNoteCopies(vault: Vault): Promise<string[]> {
   for (const es of byCm.values()) {
     if (es.length < 2) continue;
     const [keep, ...rest] = [...es].sort((a, b) => a.createdAt - b.createdAt || (a.id < b.id ? -1 : 1));
-    // the first entry's fields, and what only a copy holds (its nf, spent '1' when a sync marked the copy spent)
-    const data: Record<string, string> = Object.assign({}, ...rest.map((e) => e.data), keep.data);
+    // the first entry's fields, and what only a copy holds (its nf, spent '1' when a sync marked the copy spent).
+    // verify4 2026-10-16: a first entry that never saw its landing (the handoff's out:<cm>, a second tab wrote the copy
+    // from the landing) holds the input tree and era of its VJS: the leaf, the output tree and era come from the entry
+    // that saw the landing
+    const landed = (e: VaultEntry) => e.data.idx !== undefined && e.data.idx !== '';
+    const seen = landed(keep) ? undefined : es.find(landed);
+    const data: Record<string, string> = Object.assign({}, ...rest.map((e) => e.data), keep.data, seen?.data ?? {});
+    if (es.some((e) => e.data.spent === '1')) data.spent = '1';
     await vault.update(keep.id, { status: es.some((e) => e.status === 'confirmed') ? 'confirmed' : keep.status, data });
     const states = es.map((e) => vault.get(`slot1:${e.id}`)).filter((s): s is VaultEntry => !!s);
     if (states.some((s) => s.id !== `slot1:${keep.id}`)) {
