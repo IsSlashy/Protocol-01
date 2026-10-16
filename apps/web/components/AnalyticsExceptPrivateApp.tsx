@@ -55,9 +55,10 @@ const PAY_APP_ROUTES = ['/', '/app'] as const;
 /**
  * The pages a payment link opens (founder 2026-10-07): /pay#request=..., /pay#address=... and /claim#styx-claim:....
  * They do not render `<PayApp/>`, but the payment sits in their URL's fragment, and what Vercel's remote scripts put
- * in an event's URL is not measured here, so neither beacon mounts on them at all.
+ * in an event's URL is not measured here, so neither beacon mounts on them at all. /r#<secret> too (founder
+ * 2026-10-16, verify3 F2): a short link's secret sits in its fragment, and the page then shows /pay's or /claim's.
  */
-const PAYMENT_LINK_ROUTES = ['/pay', '/claim'] as const;
+const PAYMENT_LINK_ROUTES = ['/pay', '/claim', '/r'] as const;
 
 /**
  * True when `pathname` renders the pay app, and ALSO when it cannot be read.
