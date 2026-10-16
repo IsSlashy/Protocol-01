@@ -829,7 +829,7 @@ export function createStyxWallet(deps: StyxWalletDeps) {
      * Short links (founder 2026-10-16, shortLink.ts): s and the owner token of one long link, from this wallet's own
      * key, the same on every device of the wallet; the owner token never travels in the link.
      */
-    shortLinkSecrets(kind: ShortLinkKind, text: string): { s: Uint8Array; owner: Uint8Array } {
+    shortLinkSecrets(kind: ShortLinkKind, text: string): { s: Uint8Array; owner: Uint8Array; r: Uint8Array } {
       return shortLinkSecrets(shortLinkWalletKey(need(msMem, 'short link')), shortLinkPayload(kind, text));
     },
     /**

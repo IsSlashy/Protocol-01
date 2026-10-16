@@ -13,12 +13,18 @@
  * address. The worker keeps a blob write-once; only the owner token renews, replaces or deletes it. Derived from the
  * 24-word secret and the payload, both are recomputed on any device of the wallet: nothing new is stored or backed up,
  * and a Styx address keeps one short link.
+ *
+ * s also commits to its payload (verify3-2026-10-16): s = SHA-256(label | r | payload), r from the wallet, sealed in the
+ * blob, checked by the opener. Write-once holds only while the record lives: once it expires (an owner who stopped
+ * renewing), is deleted (a paid request) or the volume is lost, any holder of a public link could put a blob of its own
+ * under the same id, sealed with the same key, and a payer would open the holder's address. Now such a blob opens to
+ * nothing: another payload would need a second preimage of s.
  */
 import { xchacha20poly1305 } from '@noble/ciphers/chacha.js';
 import { hkdf } from '@noble/hashes/hkdf.js';
 import { hmac } from '@noble/hashes/hmac.js';
 import { sha256 } from '@noble/hashes/sha2.js';
-import { concat, toHex, utf8 } from './felt';
+import { concat, eqBytes, toHex, utf8 } from './felt';
 import { base64url, fromBase64url } from './notes';
 import { randomBytes, type Csprng } from './rng';
 
@@ -29,7 +35,7 @@ export const SHORT_LINK_VERSION = 1;
 export const SHORT_LINK_SECRET_BYTES = 32;
 export const SHORT_LINK_ID_BYTES = 16;
 export const SHORT_LINK_OWNER_BYTES = 32;
-/** the one plaintext size: a u16le length, the payload, zeros */
+/** the one plaintext size: a u16le length, r (shortLinkSecrets), the payload, zeros */
 export const SHORT_LINK_PAYLOAD_BYTES = 2_048;
 const NONCE_BYTES = 24;
 const TAG_BYTES = 16;
@@ -65,10 +71,17 @@ export function shortLinkWalletKey(ms: Uint8Array): Uint8Array {
   return hkdf(sha256, ms, new Uint8Array(0), label('wallet'), 32);
 }
 
-/** s and the owner token of one payload: the same on every device of the wallet, unrelated without its key */
-export function shortLinkSecrets(walletKey: Uint8Array, payload: string): { s: Uint8Array; owner: Uint8Array } {
+/** what s commits to: r (32 bytes, so the split is fixed) and the payload */
+const commitment = (r: Uint8Array, p: Uint8Array) => sha256(concat(label('s'), r, p));
+
+/**
+ * s, the owner token and r (the opening of s, sealed in the blob) of one payload: the same on every device of the
+ * wallet, unrelated without its key. r is no secret from a holder; the owner token is.
+ */
+export function shortLinkSecrets(walletKey: Uint8Array, payload: string): { s: Uint8Array; owner: Uint8Array; r: Uint8Array } {
   const p = utf8(payload);
-  return { s: hmac(sha256, walletKey, concat(label('s'), p)), owner: hmac(sha256, walletKey, concat(label('owner'), p)) };
+  const r = hmac(sha256, walletKey, concat(label('r'), p));
+  return { s: commitment(r, p), owner: hmac(sha256, walletKey, concat(label('owner'), p)), r };
 }
 
 /** the storage id and the key of s (HKDF-SHA256, empty salt, one label each) */
@@ -82,20 +95,29 @@ export const ownerTag = (owner: Uint8Array): Uint8Array => sha256(concat(label('
 
 const aad = (id: Uint8Array) => concat(label('blob'), Uint8Array.of(SHORT_LINK_VERSION), id);
 
-/** The long link's text sealed under s, padded to the one size. */
-export function sealShortLink(s: Uint8Array, payload: string, rng: Csprng): Uint8Array {
+const R_BYTES = 32;
+/** u16le length | r */
+const HEAD_BYTES = 2 + R_BYTES;
+
+/** The long link's text sealed under s with r, the opening of s (shortLinkSecrets), padded to the one size. */
+export function sealShortLink(s: Uint8Array, payload: string, rng: Csprng, r: Uint8Array): Uint8Array {
   const p = utf8(payload);
-  if (p.length === 0 || p.length > SHORT_LINK_PAYLOAD_BYTES - 2) throw new Error('short link: payload size');
+  if (p.length === 0 || p.length > SHORT_LINK_PAYLOAD_BYTES - HEAD_BYTES) throw new Error('short link: payload size');
+  if (r.length !== R_BYTES) throw new Error('short link: r');
   const { id, key } = shortLinkKeys(s);
   const padded = new Uint8Array(SHORT_LINK_PAYLOAD_BYTES);
   padded[0] = p.length & 0xff;
   padded[1] = p.length >> 8;
-  padded.set(p, 2);
+  padded.set(r, 2);
+  padded.set(p, HEAD_BYTES);
   const nonce = randomBytes(rng, NONCE_BYTES);
   return concat(Uint8Array.of(SHORT_LINK_VERSION), nonce, xchacha20poly1305(key, nonce, aad(id)).encrypt(padded));
 }
 
-/** The text a blob holds, or null: another link's blob, a tampered one, a wrong size, or a missing link's filler. */
+/**
+ * The text a blob holds, or null: another link's blob, a tampered one, a wrong size, a missing link's filler, or a blob
+ * whose payload s does not commit to (put by a holder of s under a vanished link's id).
+ */
 export function openShortLink(s: Uint8Array, blob: Uint8Array): string | null {
   if (blob.length !== SHORT_LINK_BLOB_BYTES || blob[0] !== SHORT_LINK_VERSION) return null;
   const { id, key } = shortLinkKeys(s);
@@ -106,9 +128,11 @@ export function openShortLink(s: Uint8Array, blob: Uint8Array): string | null {
     return null;
   }
   const n = padded[0] | (padded[1] << 8);
-  if (n === 0 || n > SHORT_LINK_PAYLOAD_BYTES - 2 || padded.subarray(2 + n).some((x) => x !== 0)) return null;
+  if (n === 0 || n > SHORT_LINK_PAYLOAD_BYTES - HEAD_BYTES || padded.subarray(HEAD_BYTES + n).some((x) => x !== 0)) return null;
+  const p = padded.subarray(HEAD_BYTES, HEAD_BYTES + n);
+  if (!eqBytes(commitment(padded.subarray(2, HEAD_BYTES), p), s)) return null;
   try {
-    return new TextDecoder('utf-8', { fatal: true }).decode(padded.subarray(2, 2 + n));
+    return new TextDecoder('utf-8', { fatal: true }).decode(p);
   } catch {
     return null;
   }

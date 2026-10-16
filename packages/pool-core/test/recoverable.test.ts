@@ -57,7 +57,7 @@ describe('recoverable mode: the words alone (SPEC-DELTA 4.1)', () => {
     expect(B.wal.shortLinkSecrets('address', text)).toEqual(a);
     const C = W.mk();
     await C.wal.create({ mode: 'recoverable' });
-    const all = (x: { s: Uint8Array; owner: Uint8Array }) => { const k = shortLinkKeys(x.s); return [x.s, x.owner, k.id, k.key]; };
+    const all = (x: { s: Uint8Array; owner: Uint8Array; r: Uint8Array }) => { const k = shortLinkKeys(x.s); return [x.s, x.owner, x.r, k.id, k.key]; };
     const windows = (bs: Uint8Array[]) => new Set(bs.flatMap((b) => Array.from({ length: b.length - 7 }, (_, i) => Buffer.from(b.subarray(i, i + 8)).toString('hex'))));
     // the same address text in another wallet, that wallet's own address, and A's request: no 8-byte window in common
     const theirs = [C.wal.shortLinkSecrets('address', text), C.wal.shortLinkSecrets('address', (await C.wal.staticAddress()).text)];
