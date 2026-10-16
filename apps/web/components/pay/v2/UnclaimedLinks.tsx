@@ -4,6 +4,7 @@ import { useEffect, useMemo, useState } from "react";
 import { Loader2 } from "lucide-react";
 import { useT } from "@/i18n";
 import { usePayV2 } from "@/lib/pay-v2/wire";
+import { copyWhenReady } from "@/lib/pay-v2/shortLink";
 import { errorKey } from "@/lib/pay-v2/errors";
 import { formatSol } from "@/lib/pay-v2/amount";
 import { claimShareUrl, slotsToSeconds } from "@/lib/pay-v2/claimLink";
@@ -96,16 +97,7 @@ export default function UnclaimedLinks({ slot }: { slot: bigint | null }) {
 function CopyLinkAgain({ link, label }: { link: string; label: string }) {
   const { wallet } = usePayV2();
   async function copy() {
-    const text = (async () => (wallet?.shortLink ? await wallet.shortLink("claim", link).catch(() => null) : null) ?? claimShareUrl(link, window.location.origin))();
-    if (typeof ClipboardItem !== "undefined" && navigator.clipboard?.write) {
-      try {
-        await navigator.clipboard.write([new ClipboardItem({ "text/plain": text.then((x) => new Blob([x], { type: "text/plain" })) })]);
-        return;
-      } catch {
-        // this browser takes no promise in a ClipboardItem: the text itself below
-      }
-    }
-    await navigator.clipboard?.writeText(await text);
+    await copyWhenReady((async () => (wallet?.shortLink ? await wallet.shortLink("claim", link).catch(() => null) : null) ?? claimShareUrl(link, window.location.origin))());
   }
   return (
     <button type="button" className="styx-tool-note underline underline-offset-2" onClick={() => void copy()} data-testid="v2-takeback-copy">

@@ -431,9 +431,14 @@ describe('verify3 F16: the address link is put only on a user action, never agai
     expect(src).toMatch(/shortLinkClient\(\{ origin, post: linkPost, read: null \}\)/);
     expect(src).not.toMatch(/checkShortAddress|shortLinkJob|storeChanged|generationSeen|reputShortAddress/);
     const screens = readFileSync(path.resolve(__dirname, '../../components/pay/v2/AppV2.tsx'), 'utf8');
-    // the Receive card (opened by the user) may put; the header draws with no put, and its click may
-    expect(screens).toMatch(/useShortLink\("address", address, \{ make: true \}\)/);
-    expect(screens).toMatch(/wallet\.shortLink\("address", address!, \{ make: true \}\)/);
+    // verify3 F19: no hook passes `make` (hooks run on mount, rerender and view change); the two `make` calls are the
+    // card's and the header's copy click handlers
+    expect(screens).not.toMatch(/useShortLink\([^)]*make/);
+    expect(screens.match(/\{ make: true \}/g)).toHaveLength(2);
+    expect(screens).toMatch(/function copy\(\) \{\s+const view = wallet;[\s\S]{0,200}view\.shortLink\("address", address!, \{ make: true \}\)/);
+    expect(screens).toMatch(/async function copy\(\) \{\s+const full = [^;]+;\s+await copyWhenReady\(\(async \(\) => \(wallet\?\.shortLink \? await wallet\.shortLink\("address", address!, \{ make: true \}\)/);
+    expect(screens.match(/onClick=\{copy\}/g)).toHaveLength(1);
+    expect(screens).toMatch(/onClick=\{\(\) => void copy\(\)\}/);
   });
 });
 
