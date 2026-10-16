@@ -19,7 +19,7 @@ import { platformCsprng } from '../../../../packages/pool-core/src/rng';
 import { sealedLinkPoster, shortLinkClient } from '../../../../packages/pool-core/src/transport/shortLink';
 import type { FetchLike } from '../../../../packages/pool-core/src/transport/http';
 import type { Relayer } from '../../../../packages/pool-core/src/relayer/index';
-import { liveWallet, SHORT_ADDRESS_KEY, SHORT_MADE_KEY } from '@/lib/v2/live/adapter';
+import { liveWallet, SHORT_ADDRESS_KEY, SHORT_MADE_KEY, SHORT_QUIET_SECONDS } from '@/lib/v2/live/adapter';
 import type { RawStore } from '@/lib/v2/live/idbStore';
 import { createReadRoute, ohttpReadRouteFromEnv } from '@/lib/net/readRoute';
 import { ohttpRouteFromEnv } from '@/lib/v2/live/ohttpRoute';
@@ -204,7 +204,10 @@ describe('done links are deleted with the owner token, once per open', () => {
     expect(store.m.get(SHORT_MADE_KEY)).toHaveLength(1);
     verified = true;
     expect(await live.cleanShortLinks()).toBe(1);
-    expect(await live.checkShortAddress()).toBe('ok');
+    // the address read-back, on another page past the quiet time (verify3 F8)
+    now += (SHORT_QUIET_SECONDS + 60) * 1000;
+    const next = await wallet(w, { store, now: () => now, verified: () => verified });
+    expect(await next.checkShortAddress()).toBe('ok');
   });
 
   it('a delete that fails is asked again at the next open', async () => {
@@ -222,12 +225,16 @@ describe('done links are deleted with the owner token, once per open', () => {
     expect(store.m.get(SHORT_MADE_KEY)).toEqual([]);
   });
 
-  it('the app runs it once per open, 1 to 5 minutes after it, and stops it with the page', () => {
+  it('the app runs one job per open: the deletes 1 to 5 minutes after it, or the address read-back at its own drawn time; stopped with the page', () => {
     const src = readFileSync(path.resolve(__dirname, '../../lib/v2/live/PayV2Live.tsx'), 'utf8');
-    expect(src).toMatch(/const clean = setTimeout\(\(\) => void lw\.cleanShortLinks\(\)\.catch\(\(\) => 0\)\.then\(\(\) => lw\.checkShortAddress\(\)\)\.catch\(\(\) => \{\}\), 60_000 \+ Math\.floor\(Math\.random\(\) \* 240_000\)\);/);
+    expect(src).toMatch(/void lw\.shortLinkJob\(\)\.then\(\(job\) => \{/);
+    expect(src).toMatch(/\? setTimeout\(\(\) => void lw\.checkShortAddress\(\)\.catch\(\(\) => \{\}\), 30_000 \+ Math\.floor\(Math\.random\(\) \* 570_000\)\)/);
+    expect(src).toMatch(/: setTimeout\(\(\) => void lw\.cleanShortLinks\(\)\.catch\(\(\) => \{\}\), 60_000 \+ Math\.floor\(Math\.random\(\) \* 240_000\)\);/);
+    // never both in one run
+    expect(src).not.toMatch(/cleanShortLinks\(\)[^;]*checkShortAddress\(\)/);
     // the address link is read back through the page's sealed read route
     expect(src).toMatch(/read: reads \? \(s\) => reads\.link\(s\) : null/);
-    expect(src).toMatch(/clearTimeout\(clean\);/);
+    expect(src).toMatch(/if \(clean\) clearTimeout\(clean\);/);
   });
 });
 
@@ -295,6 +302,83 @@ describe('verify3 F4: the wallet reads its own address link back, at most once a
     w.setDown(true);
     expect(await live.checkShortAddress()).toBe('failed');
     expect(w.posts()).toBe(posts);
+  });
+});
+
+describe('verify3 F8: the address read-back never sits next to a delete', () => {
+  const reads = (w: Awaited<ReturnType<typeof worker>>) => w.seen.filter((x) => x.url.endsWith('/api/v2/ohttp-read')).length;
+
+  async function made(o: { now: () => number; verified?: () => boolean }) {
+    const w = await worker();
+    const store = rawStore();
+    const first = await wallet(w, { store, now: o.now });
+    await first.view().shortLink!('request', REQUEST);
+    await first.view().shortLink!('address', ADDRESS);
+    return { w, store };
+  }
+
+  it('a page that attempted a delete never reads the address back, even when the delete failed', async () => {
+    let now = 1_800_000_000_000;
+    const { w, store } = await made({ now: () => now });
+    now += 86_400_000;
+    const live = await wallet(w, { store, now: () => now, done: [{ kind: 'request', text: REQUEST }] });
+    w.setDown(true);
+    expect(await live.cleanShortLinks()).toBe(0);
+    w.setDown(false);
+    const r = reads(w);
+    expect(await live.checkShortAddress()).toBe('skipped');
+    expect(reads(w)).toBe(r);
+  });
+
+  it('a page without a delete may read it back; a page that read it back sends no delete', async () => {
+    let now = 1_800_000_000_000;
+    const { w, store } = await made({ now: () => now });
+    now += 86_400_000;
+    const live = await wallet(w, { store, now: () => now, done: [{ kind: 'request', text: REQUEST }] });
+    expect(await live.checkShortAddress()).toBe('ok');
+    const posts = w.posts();
+    expect(await live.cleanShortLinks()).toBe(0);
+    expect(w.posts()).toBe(posts);
+  });
+
+  it('the quiet time holds across pages, both ways (30 minutes, six times the longest delete delay)', async () => {
+    expect(SHORT_QUIET_SECONDS).toBe(30 * 60);
+    let now = 1_800_000_000_000;
+    const { w, store } = await made({ now: () => now });
+    now += 86_400_000;
+    const done = [{ kind: 'request' as const, text: REQUEST }];
+    // a delete on one page, then the read-back on others
+    expect(await (await wallet(w, { store, now: () => now, done })).cleanShortLinks()).toBe(1);
+    now += 29 * 60_000;
+    let r = reads(w);
+    expect(await (await wallet(w, { store, now: () => now })).checkShortAddress()).toBe('skipped');
+    expect(reads(w)).toBe(r);
+    now += 2 * 60_000;
+    expect(await (await wallet(w, { store, now: () => now })).checkShortAddress()).toBe('ok');
+    // a read-back on one page, then a delete on another: deferred until the quiet time has passed
+    const claim = `styx-claim:${'C'.repeat(364)}`;
+    const maker = await wallet(w, { store, now: () => now });
+    await maker.view().shortLink!('claim', claim);
+    now += 10 * 60_000;
+    const posts = w.posts();
+    expect(await (await wallet(w, { store, now: () => now, done: [{ kind: 'claim', text: claim }] })).cleanShortLinks()).toBe(0);
+    expect(w.posts()).toBe(posts);
+    now += 21 * 60_000;
+    r = reads(w);
+    expect(await (await wallet(w, { store, now: () => now, done: [{ kind: 'claim', text: claim }] })).cleanShortLinks()).toBe(1);
+    expect(reads(w)).toBe(r);
+  });
+
+  it('the job of a page: the read-back only when one is due, and then on one page in two', async () => {
+    let now = 1_800_000_000_000;
+    const { w, store } = await made({ now: () => now });
+    const live = await wallet(w, { store, now: () => now });
+    // read back less than a day ago (just made): never the address job
+    expect(await live.shortLinkJob(() => 0)).toBe('clean');
+    now += 86_400_000;
+    const later = await wallet(w, { store, now: () => now });
+    expect(await later.shortLinkJob(() => 0.49)).toBe('address');
+    expect(await later.shortLinkJob(() => 0.5)).toBe('clean');
   });
 });
 

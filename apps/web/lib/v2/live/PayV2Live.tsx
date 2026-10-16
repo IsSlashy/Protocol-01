@@ -290,10 +290,19 @@ export default function PayV2Live(props: {
           if (e.kind === "walletReady") setVersion((n) => n + 1);
         });
         const timer = setInterval(() => void lw.sync().catch(() => {}), SYNC_MS);
-        // founder 2026-10-16: the short links of paid requests and claimed or taken-back link payments are deleted once
-        // per open, 1 to 5 minutes after it (drawn), so no delete follows the landing of the payment that ended them;
-        // then the address link is read back, at most once a day (verify3 F4)
-        const clean = setTimeout(() => void lw.cleanShortLinks().catch(() => 0).then(() => lw.checkShortAddress()).catch(() => {}), 60_000 + Math.floor(Math.random() * 240_000));
+        // founder 2026-10-16: the short links of paid requests and claimed or taken-back link payments are deleted 1 to
+        // 5 minutes after the open (drawn), so no delete follows the landing of the payment that ended them. verify3 F8:
+        // a page does that OR reads its own address link back (when one is due, on one page in two), never both, the
+        // read at its own drawn time, 30 s to 10 min after the open; the adapter also keeps 30 minutes between the two
+        // jobs across pages (SHORT_QUIET_SECONDS)
+        let clean: ReturnType<typeof setTimeout> | null = null;
+        let stopped = false;
+        void lw.shortLinkJob().then((job) => {
+          if (stopped) return;
+          clean = job === "address"
+            ? setTimeout(() => void lw.checkShortAddress().catch(() => {}), 30_000 + Math.floor(Math.random() * 570_000))
+            : setTimeout(() => void lw.cleanShortLinks().catch(() => {}), 60_000 + Math.floor(Math.random() * 240_000));
+        }).catch(() => {});
         // speed2-2026-10-15 item 1: and when the mirror's grid says a window is due (gridSync.ts)
         const grid = gridSync({
           probe: () => timedMirror.lastCompletedEpoch(),
@@ -306,7 +315,8 @@ export default function PayV2Live(props: {
         lastSeen = grid.saw;
         return () => {
           clearInterval(timer);
-          clearTimeout(clean);
+          stopped = true;
+          if (clean) clearTimeout(clean);
           grid.stop();
           lastSeen = null;
           off();
