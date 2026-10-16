@@ -189,6 +189,17 @@ describe('the worker store', () => {
     ]) expect(await opened(blob)).toEqual({ error: 'gone' });
   });
 
+  it('after the wallet\'s own delete of a done link, a holder re-puts its address under the id: stored, and opened to nothing', async () => {
+    const { links } = store();
+    const client = shortLinkClient({ origin: 'https://styx.cash', post: (b) => links.apply(b), read: async (s) => links.get(toHex(shortLinkKeys(s).id)) });
+    const mine = shortLinkSecrets(WALLET, shortLinkPayload('request', REQUEST));
+    expect(await client.share({ kind: 'request', text: REQUEST, secrets: mine })).not.toBeNull();
+    expect(await client.remove(mine)).toBe('deleted');
+    const holder = { s: mine.s, owner: rb(32), r: mine.r };
+    expect(await links.apply(encodeLinkPut({ s: holder.s, owner: holder.owner, blob: sealShortLink(holder.s, 'address=theirs', platformCsprng, holder.r) }))).toBe('stored');
+    expect(await client.open(mine.s)).toEqual({ error: 'gone' });
+  });
+
   it('one lifetime for every kind (400 days from the owner\'s last put): neither the put nor the record tells the kind', async () => {
     const t = 1_800_000_000_000;
     const { kv, links } = store({ now: () => t });
