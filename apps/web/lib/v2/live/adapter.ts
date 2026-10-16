@@ -260,7 +260,8 @@ export async function liveWallet(o: {
 
   async function cleanShortLinks(): Promise<number> {
     const links = o.links;
-    if (!links || !open) return 0;
+    // verify3 F7: only after this session's latest sync verified against the chain (no mirror decides a delete)
+    if (!links || !open || !core.syncVerified?.()) return 0;
     await madeChain;
     const made = new Set(await readMade());
     if (made.size === 0) return 0;
@@ -280,7 +281,7 @@ export async function liveWallet(o: {
 
   async function checkShortAddress(): Promise<"ok" | "renewed" | "skipped" | "failed"> {
     const links = o.links;
-    if (!links || !open || !address) return "skipped";
+    if (!links || !open || !address || !core.syncVerified?.()) return "skipped";
     const secrets = core.shortLinkSecrets("address", address);
     const id = linkIdHex(secrets.s);
     const nowS = Math.floor((o.now ?? Date.now)() / 1000);
