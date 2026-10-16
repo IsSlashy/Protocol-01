@@ -63,7 +63,7 @@ async function worker(base = ORIGIN) {
     return new Response(r.body as BodyInit, { status: r.status, headers: { 'content-type': r.contentType } });
   });
   const like: FetchLike = async (url, init) => {
-    const r = await fetchFn(url, { method: init?.method, body: init?.body, headers: init?.headers });
+    const r = await fetchFn(url, { method: init?.method, body: init?.body ? (init.body.slice().buffer as ArrayBuffer) : undefined, headers: init?.headers });
     return { ok: r.ok, status: r.status, arrayBuffer: () => r.arrayBuffer(), json: () => r.json() };
   };
   const route = (p: string) => ({ relayUrl: `${base}${p}`, keyConfig: gw.config, pin: keyConfigPin(gw.config), authority: 'styx.test' });
