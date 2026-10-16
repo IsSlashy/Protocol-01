@@ -29,34 +29,25 @@ export { meteredMirror, timedFetch, STALL_MS, MIRROR_TIMEOUT_MS, type SyncMeter 
 
 export const ADDRESS_KEY = "v2:static-address";
 /**
- * founder 2026-10-16: this wallet's short address link as put from this device, `${id}:${until}:${generation}`: its
- * id, until when the worker keeps it (unix seconds), and the store generation that acknowledged the put (F10)
+ * founder 2026-10-16: this wallet's short address link as put from this device: { id, until (unix seconds), gen (the
+ * store generation that acknowledged the put), counter (verify3 F16: which link of the address, 0 the first), stale (it
+ * may be gone: the screens give the full link, and only a user action mints the next one) }. A record of before F16 is
+ * a string `${id}:${until}:${gen}`, read as counter 0, not stale.
  */
 export const SHORT_ADDRESS_KEY = "v2:short-address-until";
-/** the short address link is put again when less than this is left of its lifetime (one sealed put a year or so) */
+/** the short address link is put again when less than this is left of its lifetime, on a user action only */
 const SHORT_RENEW_SECONDS = 30 * 86_400;
 /**
- * verify3 F8 and F10: the address link's id is public (anyone computes it from the link), so the wallet never reads it
- * back (no get by that id, ever), and its re-put after a lost store never sits next to a delete of a request's or a
- * claim's link: the re-put is skipped on a page that ATTEMPTED a delete and within SHORT_QUIET_SECONDS of a delete
- * attempt on any page of this browser (SHORT_QUIET_KEY), and the deletes wait the same way after a re-put attempt.
- * 30 minutes: six times the longest delay of a delete run (1 to 5 minutes after open).
+ * verify3 F8, F10 and F16: the address link's id is public (anyone computes it from the link). The wallet never reads
+ * it back, never puts it on its own (only when the user opens or copies their receive address), and never next to a
+ * delete of a request's or a claim's link: an address put is not made on a page that ATTEMPTED a delete nor within
+ * SHORT_QUIET_SECONDS of a delete attempt on any page of this browser (SHORT_QUIET_KEY; the screen then gives the full
+ * link), and the deletes wait the same way after an address put attempt. 30 minutes: six times the longest delay of a
+ * delete run (1 to 5 minutes after open).
  */
 export const SHORT_QUIET_SECONDS = 30 * 60;
-/** the last delete attempt and the last address re-put attempt (unix seconds), `${deleteAt}:${reputAt}` */
+/** the last delete attempt and the last address put attempt (unix seconds), `${deleteAt}:${addressAt}` */
 export const SHORT_QUIET_KEY = "v2:short-links-quiet";
-/**
- * verify3 F15: a new store generation is acted on only by a LATER page than the one that first saw it, at least
- * SHORT_GEN_MIN_AGE_SECONDS after it was first seen, and only if that page still sees the same value; a value seen
- * before (a flip back) is ignored. So a worker that shows a new generation for some minutes right after a submission
- * cannot make the sender's open page put its public address id then. 6 hours: far longer than any page session and the
- * 20 minutes such a lie needs, short enough that a real loss is repaired at the next visit of the day. Kept in this
- * browser's store: { pending: { g, at, page } | null, seen: the generations met, the latest last (at most 16) }.
- */
-export const SHORT_GEN_KEY = "v2:short-links-generations";
-export const SHORT_GEN_MIN_AGE_SECONDS = 6 * 3_600;
-/** one per page load (a module is loaded once per page), so every wallet view of this page counts as the same page */
-const PAGE_ID = Array.from(globalThis.crypto.getRandomValues(new Uint8Array(8)), (b) => b.toString(16).padStart(2, "0")).join("");
 /**
  * The ids (hex, nothing else) of the request and claim short links this device made and has not deleted yet: once the
  * request is paid or the link payment claimed or taken back, cleanShortLinks deletes them with the owner token.
@@ -103,19 +94,13 @@ export interface LiveWallet {
    */
   cleanShortLinks(): Promise<number>;
   /**
-   * F10 and F15: notes the worker's store generation `g` (carried by the sealed reads every page makes); true when THIS
-   * page should put the address link again: `g` differs from the generation that acknowledged this device's address
-   * put, was first seen by an earlier page at least SHORT_GEN_MIN_AGE_SECONDS ago, and is no value met before. A first
-   * sight only records it; a record from before generations were known adopts `g`.
+   * verify3 F16: the worker's store generation `g` (carried by the sealed reads every page makes) as a local hint only.
+   * When it differs from the one that acknowledged this device's address put, the short address link may be gone: it
+   * is marked stale, here, sending nothing; the screens give the full link from then on, and the user's next open or
+   * copy of their receive address mints a new one. True when it was just marked (the screens are drawn again). A record
+   * from before generations were known adopts `g`.
    */
-  generationSeen(g: string): Promise<boolean>;
-  /**
-   * F10: puts the address link again with the owner token after a store loss (PayV2Live, once, at a drawn delay).
-   * Skipped on a page that attempted a delete, within SHORT_QUIET_SECONDS of a delete attempt on any page, before this
-   * session's sync verified, when another page of this browser already put it under the current generation, and unless
-   * generationSeen still says this page may act (F15).
-   */
-  reputShortAddress(): Promise<"renewed" | "skipped" | "failed">;
+  generationHint(g: string): Promise<boolean>;
 }
 
 export interface LiveExtras {
@@ -144,8 +129,6 @@ export async function liveWallet(o: {
   links?: ShortLinkClient;
   /** F10: the worker's store generation as this page last saw it (lib/net/readRoute.ts linksGeneration) */
   generation?: () => string | null;
-  /** verify3 F15 test seam: the page-load id (PAGE_ID by default) */
-  pageId?: string;
   now?: () => number;
 }): Promise<LiveWallet> {
   const { core, medium, store, plug } = o;
@@ -257,25 +240,101 @@ export async function liveWallet(o: {
   const readMade = async () => ((await store.getAny(SHORT_MADE_KEY)) as string[] | undefined) ?? [];
   const changeMade = (f: (ids: string[]) => string[]) =>
     (madeChain = madeChain.then(async () => store.putAny(SHORT_MADE_KEY, f(await readMade()))).catch(() => {}));
-  function shortLink(kind: ShortLinkKindView, text: string): Promise<string | null> {
+  // verify3 F8: what this page attempted (an attempt counts, whatever its outcome), and the same across pages
+  let deleteAttempted = false;
+  let addressAttempted = false;
+  const nowSeconds = () => Math.floor((o.now ?? Date.now)() / 1000);
+  async function quiet(): Promise<{ deleteAt: number; addressAt: number }> {
+    const [d, r] = String((await store.getAny(SHORT_QUIET_KEY)) ?? "").split(":");
+    return { deleteAt: Number(d) || 0, addressAt: Number(r) || 0 };
+  }
+  async function mark(job: "delete" | "address") {
+    const q = await quiet();
+    const t = nowSeconds();
+    await store.putAny(SHORT_QUIET_KEY, job === "delete" ? `${t}:${q.addressAt}` : `${q.deleteAt}:${t}`);
+  }
+
+  type AddressRecord = { id: string; until: number; gen: string; counter: number; stale: boolean };
+  async function addressRecord(): Promise<AddressRecord | null> {
+    const v = await store.getAny(SHORT_ADDRESS_KEY);
+    if (typeof v === "string") {
+      const [id, until, gen] = v.split(":");
+      return id ? { id, until: Number(until) || 0, gen: gen ?? "", counter: 0, stale: false } : null;
+    }
+    if (!v || typeof v !== "object") return null;
+    const r = v as Partial<AddressRecord>;
+    return typeof r.id === "string" ? { id: r.id, until: Number(r.until) || 0, gen: r.gen ?? "", counter: Number(r.counter) || 0, stale: !!r.stale } : null;
+  }
+  // the record of THIS address (its id matches the link of its counter): another balance's record is never trusted
+  async function ownRecord(): Promise<AddressRecord | null> {
+    const rec = address ? await addressRecord() : null;
+    return rec && rec.id === linkIdHex(core.shortLinkSecrets("address", address!, rec.counter).s) ? rec : null;
+  }
+
+  /**
+   * The Styx address's short link. `make` (a user action: opening or copying the receive address) is the only way it is
+   * ever put: the first time, in the last month of its lifetime, or, when it is stale (verify3 F16), as a NEW link of
+   * the next counter, whose id nobody can compute from the old public link. Without `make`, nothing is sent: the live
+   * link, or null (the full link).
+   */
+  let addressPut: Promise<string | null> | null = null;
+  async function addressLink(make: boolean): Promise<string | null> {
+    const links = o.links;
+    if (!links || !open || !address) return null;
+    const rec = await ownRecord();
+    const nowS = nowSeconds();
+    const live = !!rec && !rec.stale && rec.until > nowS;
+    const liveUrl = live ? links.url(core.shortLinkSecrets("address", address, rec!.counter).s) : null;
+    if (live && rec!.until - nowS > SHORT_RENEW_SECONDS) return liveUrl;
+    if (!make) return liveUrl;
+    // verify3 F8: no address put on a page that attempted a delete, nor within the quiet time of one on any page
+    if (deleteAttempted || nowS - (await quiet()).deleteAt < SHORT_QUIET_SECONDS) return liveUrl;
+    addressPut ??= (async () => {
+      let counter = rec ? (rec.stale ? rec.counter + 1 : rec.counter) : 0;
+      addressAttempted = true;
+      await mark("address");
+      // an id another owner holds ('taken': a squatted id after a lost store) moves to the next counter, at most twice
+      for (let k = 0; k < 3; k++, counter++) {
+        const secrets = core.shortLinkSecrets("address", address!, counter);
+        const out = await links.put({ kind: "address", text: address!, secrets });
+        if (out.url) {
+          // F10: the generation of the store that just acknowledged the put (the acknowledgment carried it)
+          await store.putAny(SHORT_ADDRESS_KEY, { id: linkIdHex(secrets.s), until: nowSeconds() + SHORT_LINK_TTL_SECONDS, gen: o.generation?.() ?? "", counter, stale: false });
+          return out.url;
+        }
+        if (out.outcome !== "taken") return liveUrl;
+        await store.putAny(SHORT_ADDRESS_KEY, { id: linkIdHex(secrets.s), until: 0, gen: "", counter, stale: true });
+      }
+      return null;
+    })().finally(() => {
+      addressPut = null;
+    });
+    return addressPut;
+  }
+
+  async function generationHint(g: string): Promise<boolean> {
+    if (!/^[0-9a-f]{32}$/.test(g)) return false;
+    const rec = await ownRecord();
+    if (!rec || rec.stale) return false;
+    if (!rec.gen) {
+      await store.putAny(SHORT_ADDRESS_KEY, { ...rec, gen: g });
+      return false;
+    }
+    if (rec.gen === g) return false;
+    await store.putAny(SHORT_ADDRESS_KEY, { ...rec, stale: true });
+    return true;
+  }
+
+  function shortLink(kind: ShortLinkKindView, text: string, opt: { make?: boolean } = {}): Promise<string | null> {
     const links = o.links;
     if (!links || !open || !text) return Promise.resolve(null);
+    // verify3 F16: the address is never put but on a user action (`make`), and never kept in the page's promises
+    if (kind === "address") return text === address ? addressLink(!!opt.make).catch(() => null) : Promise.resolve(null);
     const k = `${kind}:${text}`;
     let p = shortLinks.get(k);
     if (!p) {
       p = (async () => {
         const secrets = core.shortLinkSecrets(kind, text);
-        const nowS = Math.floor((o.now ?? Date.now)() / 1000);
-        if (kind === "address" && text === address) {
-          // kept with the link's id, so a balance restored or replaced here never trusts another address's record
-          const id = linkIdHex(secrets.s);
-          const [heldId, until] = String((await store.getAny(SHORT_ADDRESS_KEY)) ?? "").split(":");
-          if (heldId === id && Number(until) - nowS > SHORT_RENEW_SECONDS) return links.url(secrets.s);
-          const url = await links.share({ kind, text, secrets });
-          // F10: the generation of the store that just acknowledged the put (the acknowledgment carried it)
-          if (url) await store.putAny(SHORT_ADDRESS_KEY, `${id}:${nowS + SHORT_LINK_TTL_SECONDS}:${o.generation?.() ?? ""}`);
-          return url;
-        }
         const url = await links.share({ kind, text, secrets });
         if (url) {
           const id = linkIdHex(secrets.s);
@@ -290,61 +349,12 @@ export async function liveWallet(o: {
     return p;
   }
 
-  // verify3 F8: what this page attempted (an attempt counts, whatever its outcome), and the same across pages
-  let deleteAttempted = false;
-  let reputAttempted = false;
-  const nowSeconds = () => Math.floor((o.now ?? Date.now)() / 1000);
-  async function quiet(): Promise<{ deleteAt: number; reputAt: number }> {
-    const [d, r] = String((await store.getAny(SHORT_QUIET_KEY)) ?? "").split(":");
-    return { deleteAt: Number(d) || 0, reputAt: Number(r) || 0 };
-  }
-  async function mark(job: "delete" | "reput") {
-    const q = await quiet();
-    const t = nowSeconds();
-    await store.putAny(SHORT_QUIET_KEY, job === "delete" ? `${t}:${q.reputAt}` : `${q.deleteAt}:${t}`);
-  }
-
-  // verify3 F15: this page load, as the generation record names it (the page that first sees a generation never acts on it)
-  const pageId = o.pageId ?? PAGE_ID;
-  type GenRecord = { pending: { g: string; at: number; page: string } | null; seen: string[] };
-  async function generations(): Promise<GenRecord> {
-    const r = (await store.getAny(SHORT_GEN_KEY)) as GenRecord | undefined;
-    return r && Array.isArray(r.seen) ? { pending: r.pending ?? null, seen: r.seen } : { pending: null, seen: [] };
-  }
-  const seenWith = (seen: string[], g: string) => (seen.includes(g) ? seen : [...seen, g].slice(-16));
-
-  async function generationSeen(g: string): Promise<boolean> {
-    if (!o.links || !open || !address || !/^[0-9a-f]{32}$/.test(g)) return false;
-    const id = linkIdHex(core.shortLinkSecrets("address", address).s);
-    const [heldId, until, put] = String((await store.getAny(SHORT_ADDRESS_KEY)) ?? "").split(":");
-    // no address link put from this device: the screen puts it when it shows it
-    if (heldId !== id) return false;
-    const rec = await generations();
-    if (!put) {
-      await store.putAny(SHORT_ADDRESS_KEY, `${id}:${until}:${g}`);
-      await store.putAny(SHORT_GEN_KEY, { pending: null, seen: seenWith(rec.seen, g) });
-      return false;
-    }
-    // the generation of the put: nothing changed, and a pending change that flipped back is dropped
-    if (g === put) {
-      if (rec.pending || !rec.seen.includes(g)) await store.putAny(SHORT_GEN_KEY, { pending: null, seen: seenWith(rec.seen, g) });
-      return false;
-    }
-    // the pending change, seen again: acted on only by a later page, once it is old enough
-    if (rec.pending?.g === g) return rec.pending.page !== pageId && nowSeconds() - rec.pending.at >= SHORT_GEN_MIN_AGE_SECONDS;
-    // a value met before (a flip-flop): ignored for good
-    if (rec.seen.includes(g)) return false;
-    // a first sight: recorded, never acted on by this page
-    await store.putAny(SHORT_GEN_KEY, { pending: { g, at: nowSeconds(), page: pageId }, seen: seenWith(seenWith(rec.seen, put), g) });
-    return false;
-  }
-
   async function cleanShortLinks(): Promise<number> {
     const links = o.links;
     // verify3 F7: only after this session's latest sync verified against the chain (no mirror decides a delete)
     if (!links || !open || !core.syncVerified?.()) return 0;
-    // verify3 F8: never on a page that attempted the address re-put, nor within the quiet time of one on any page
-    if (reputAttempted || nowSeconds() - (await quiet()).reputAt < SHORT_QUIET_SECONDS) return 0;
+    // verify3 F8: never on a page that attempted an address put, nor within the quiet time of one on any page
+    if (addressAttempted || nowSeconds() - (await quiet()).addressAt < SHORT_QUIET_SECONDS) return 0;
     await madeChain;
     const made = new Set(await readMade());
     if (made.size === 0) return 0;
@@ -353,7 +363,7 @@ export async function liveWallet(o: {
       const secrets = core.shortLinkSecrets(d.kind, d.text);
       const id = linkIdHex(secrets.s);
       if (!made.has(id)) continue;
-      // marked before it is sent: an attempt that fails still keeps the address re-put away
+      // marked before it is sent: an attempt that fails still keeps the address put away
       deleteAttempted = true;
       await mark("delete");
       const out = await links.remove(secrets).catch(() => "busy" as const);
@@ -363,32 +373,6 @@ export async function liveWallet(o: {
       await changeMade((ids) => ids.filter((x) => x !== id));
     }
     return gone;
-  }
-
-  async function reputShortAddress(): Promise<"renewed" | "skipped" | "failed"> {
-    const links = o.links;
-    if (!links || !open || !address || !core.syncVerified?.()) return "skipped";
-    // verify3 F8: never on a page that attempted a delete, nor within the quiet time of a delete attempt on any page
-    if (deleteAttempted || nowSeconds() - (await quiet()).deleteAt < SHORT_QUIET_SECONDS) return "skipped";
-    // asked again now: another page of this browser may have put it under the current generation meanwhile
-    const g = o.generation?.() ?? null;
-    if (!g || !(await generationSeen(g))) return "skipped";
-    const secrets = core.shortLinkSecrets("address", address);
-    const id = linkIdHex(secrets.s);
-    reputAttempted = true;
-    await mark("reput");
-    const url = await links.share({ kind: "address", text: address, secrets });
-    if (!url) {
-      // not put back (another blob holds the id, or the put failed): the record and this page's answer are dropped, so
-      // the screens show the full link until a put succeeds, never a short link that does not open
-      await store.delete(SHORT_ADDRESS_KEY);
-      shortLinks.delete(`address:${address}`);
-      return "failed";
-    }
-    const latest = o.generation?.() ?? g;
-    await store.putAny(SHORT_ADDRESS_KEY, `${id}:${nowSeconds() + SHORT_LINK_TTL_SECONDS}:${latest}`);
-    await store.putAny(SHORT_GEN_KEY, { pending: null, seen: seenWith((await generations()).seen, latest) });
-    return "renewed";
   }
 
   const scheduleStore: LiveExtras["scheduleStore"] = {
@@ -483,8 +467,7 @@ export async function liveWallet(o: {
     ready: () => open,
     sync: runSync,
     cleanShortLinks,
-    generationSeen,
-    reputShortAddress,
+    generationHint,
   };
 }
 

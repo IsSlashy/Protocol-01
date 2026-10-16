@@ -392,8 +392,9 @@ function StyxAddress() {
   } catch {
     address = null;
   }
-  // founder 2026-10-16: the short link first once the core made it (https://<site>/r#...), the full one kept beside it
-  const short = useShortLink("address", address);
+  // founder 2026-10-16: the short link first once the core made it (https://<site>/r#...), the full one kept beside it;
+  // verify3 F16: opening Receive is the user action that may put it (a new one when the old may be gone)
+  const short = useShortLink("address", address, { make: true });
   if (!address) return null;
   const full = payShareUrl("address", address, window.location.origin);
   const url = short ?? full;
@@ -469,15 +470,31 @@ function CopyAddressButton() {
     const timer = setTimeout(() => setCopied(false), 2_000);
     return () => clearTimeout(timer);
   }, [copied]);
+  // verify3 F16: drawing the header puts nothing (the live link or none); the click is the user action that may
   const short = useShortLink("address", address);
   if (!address) return null;
+  async function copy() {
+    const full = payShareUrl("address", address!, window.location.origin);
+    const text = (async () => (wallet?.shortLink ? await wallet.shortLink("address", address!, { make: true }).catch(() => null) : null) ?? short ?? full)();
+    if (typeof ClipboardItem !== "undefined" && navigator.clipboard?.write) {
+      try {
+        await navigator.clipboard.write([new ClipboardItem({ "text/plain": text.then((x) => new Blob([x], { type: "text/plain" })) })]);
+        setCopied(true);
+        return;
+      } catch {
+        // this browser takes no promise in a ClipboardItem: the text itself below
+      }
+    }
+    await navigator.clipboard?.writeText(await text);
+    setCopied(true);
+  }
   return (
     <button
       type="button"
       className="styx-app-wallet"
       aria-label={copied ? t("v2.app.copiedAddress") : t("v2.app.copyAddress")}
       title={t("v2.app.copyAddress")}
-      onClick={() => void navigator.clipboard?.writeText(short ?? payShareUrl("address", address!, window.location.origin)).then(() => setCopied(true))}
+      onClick={() => void copy()}
     >
       <Copy className="h-3.5 w-3.5" aria-hidden="true" /> {copied ? t("v2.app.copiedAddress") : t("v2.app.copyAddressShort")}
     </button>

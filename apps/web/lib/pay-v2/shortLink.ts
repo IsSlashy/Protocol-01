@@ -9,24 +9,26 @@ import { openShortLinkHere } from "@/lib/net/shortLinkRead";
 /**
  * Founder 2026-10-16: the short link (https://<site>/r#<secret>) of a request, a Styx address or a claim link, once the
  * core made it (StyxWalletView.shortLink); null until then, and when none could be made: the screen shows the full
- * link meanwhile, and keeps "Copy the full link" beside the short one. The answer is kept per text, so a new view of
- * the same wallet does not blank a short link already shown.
+ * link meanwhile, and keeps "Copy the full link" beside the short one. `make` (verify3 F16, a Styx address only): the
+ * screen is a user action (Receive opened), so a missing or stale address link may be put; without it, never.
  */
-export function useShortLink(kind: ShortLinkKindView, text: string | null | undefined): string | null {
+export function useShortLink(kind: ShortLinkKindView, text: string | null | undefined, o: { make?: boolean } = {}): string | null {
   const { wallet } = usePayV2();
   const [made, setMade] = useState<{ key: string; url: string | null } | null>(null);
   const key = text ? `${kind}:${text}` : "";
+  const make = o.make;
   useEffect(() => {
     if (!text || !wallet?.shortLink) return;
     let live = true;
-    wallet.shortLink(kind, text).then(
-      (url) => live && setMade((m) => (url || m?.key !== key ? { key, url } : m)),
+    // verify3 F16: a null answer blanks it too (a stale address link gives way to the full one)
+    (make === undefined ? wallet.shortLink(kind, text) : wallet.shortLink(kind, text, { make })).then(
+      (url) => live && setMade({ key, url }),
       () => undefined,
     );
     return () => {
       live = false;
     };
-  }, [wallet, kind, text, key]);
+  }, [wallet, kind, text, key, make]);
   return made && made.key === key ? made.url : null;
 }
 
