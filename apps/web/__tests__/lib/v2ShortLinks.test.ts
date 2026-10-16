@@ -227,7 +227,7 @@ describe('done links are deleted with the owner token, once per open', () => {
 
   it('the app runs one job per open: the deletes 1 to 5 minutes after it, or the address read-back at its own drawn time; stopped with the page', () => {
     const src = readFileSync(path.resolve(__dirname, '../../lib/v2/live/PayV2Live.tsx'), 'utf8');
-    expect(src).toMatch(/void lw\.shortLinkJob\(\)\.then\(\(job\) => \{/);
+    expect(src).toMatch(/void Promise\.resolve\(\)\.then\(\(\) => lw\.shortLinkJob\(\)\)\.then\(\(job\) => \{/);
     expect(src).toMatch(/\? setTimeout\(\(\) => void lw\.checkShortAddress\(\)\.catch\(\(\) => \{\}\), 30_000 \+ Math\.floor\(Math\.random\(\) \* 570_000\)\)/);
     expect(src).toMatch(/: setTimeout\(\(\) => void lw\.cleanShortLinks\(\)\.catch\(\(\) => \{\}\), 60_000 \+ Math\.floor\(Math\.random\(\) \* 240_000\)\);/);
     // never both in one run
