@@ -1224,7 +1224,7 @@ const en = {
       onchain3: 'An on-chain STARK verifier over Goldilocks, FRI included',
       onchain4: 'A relayer program, deployed and not operated since 2026-08-28',
       clients1: 'This web app on Next.js 16, the only client whose proofs the verifier accepts today',
-      clients2: 'A merchant SDK, its demo and its documentation',
+      clients2: 'A merchant SDK for v1 subscriptions, frozen since 2026-10-16, its demo and its documentation',
       clients3: 'A mobile app in Expo and React Native, paused',
       clients4: 'A Chrome extension on MV3, paused',
       privacy1: 'Stealth addresses: X25519 + ML-KEM-768, keyed from the Ed25519 wallet',
@@ -1256,7 +1256,7 @@ const en = {
       // browser extension: paused" (their released builds make proofs the
       // current verifier rejects); "The issuer" row for the v1 trust point.
       p1: 'Solo founder, no funding, no team. Four Solana programs live on devnet, the web app that uses them, and a merchant SDK, frozen since 2026-10-16. The mobile app and the browser extension are built and paused: the current verifier rejects their proofs.',
-      p2: 'The code has been private since 2026-10-02. merchant-sdk, the v1 tool with which a merchant registers a service and claims its periods, is frozen since 2026-10-16 until v2 subscriptions return, and the p01-js buttons are retired. The limits are part of the pitch: from the web app a withdrawal on the spend circuit carries no deposit commitment (measured on devnet 2026-09-12, docs/BENCHMARK-2026-09-13.md §6c); from the paused phone app, and for notes deposited before the blinding was randomised, it still republishes it; the payment to this deployment is still public and signed by your wallet, one hop before the pool; and in the older-note exchange this deployment derives the note it hands you, so it knows which one is yours and can spend it until you do.',
+      p2: 'The code has been private since 2026-10-02. merchant-sdk is frozen since 2026-10-16 (v1 subscriptions only: a merchant registers a service and claims its periods with it) until v2 subscriptions return, and the p01-js buttons are retired. The limits are part of the pitch: from the web app a withdrawal on the spend circuit carries no deposit commitment (measured on devnet 2026-09-12, docs/BENCHMARK-2026-09-13.md §6c); from the paused phone app, and for notes deposited before the blinding was randomised, it still republishes it; the payment to this deployment is still public and signed by your wallet, one hop before the pool; and in the older-note exchange this deployment derives the note it hands you, so it knows which one is yours and can spend it until you do.',
       p3: 'What is missing is not more code. It is merchants, integration partners, and serious conversations with investors.',
     },
     rolesTitle: 'Open roles',
