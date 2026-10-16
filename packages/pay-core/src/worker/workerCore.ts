@@ -6,7 +6,7 @@
  * and apps/extension (Vite); the per-app Worker entry is a thin wrapper that
  * pipes `self.onmessage` -> `handleWorkerRequest` -> `postMessage`. Nothing here
  * imports a Next- or Vite-specific API — only @noble/*, @solana/web3.js and
- * @protocol-01/specter-sdk.
+ * the v1 stealth core in ../specter (moved from specter-sdk on 2026-10-16).
  *
  * Secret-isolation contract:
  *   - `deriveMeta` turns a wallet signature into a full key set and stashes the
@@ -53,7 +53,7 @@ import {
   REGISTRY_PROGRAM_ID,
   type Cluster,
   type StealthMetaAddress,
-} from '@protocol-01/specter-sdk/core';
+} from '../specter';
 
 /**
  * [2026-09-13] The stealth TRANSPORT is gone. `buildSend`, `scan` and `claim`

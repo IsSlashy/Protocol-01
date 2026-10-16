@@ -13,7 +13,7 @@
  * This file is framework-agnostic: type-only imports, no Web/Worker APIs.
  */
 
-import type { Cluster } from '@protocol-01/specter-sdk/core';
+import type { Cluster } from '../specter';
 import type { DerivedIdentity, ResolvedRecipient, StealthPayment, TxRef } from '../types';
 
 // ---------------------------------------------------------------------------

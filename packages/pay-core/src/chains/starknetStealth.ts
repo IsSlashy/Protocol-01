@@ -35,7 +35,7 @@ import {
   deriveHybridSharedSecret,
   deriveStealthSeed,
   computeViewTag,
-} from '@protocol-01/specter-sdk/core';
+} from '../specter';
 
 /** OpenZeppelin account class hash (v0.8.1) — predeclared on starknet-devnet
  *  and widely deployed on Sepolia. Override via `accountClassHash` for other
