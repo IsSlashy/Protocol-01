@@ -18,7 +18,7 @@ import { xchacha20poly1305 } from '@noble/ciphers/chacha.js';
 import { hkdf } from '@noble/hashes/hkdf.js';
 import { hmac } from '@noble/hashes/hmac.js';
 import { sha256 } from '@noble/hashes/sha2.js';
-import { concat, toHex, u32le, utf8 } from './felt';
+import { concat, toHex, utf8 } from './felt';
 import { base64url, fromBase64url } from './notes';
 import { randomBytes, type Csprng } from './rng';
 
@@ -36,18 +36,19 @@ const TAG_BYTES = 16;
 /** version | nonce | XChaCha20-Poly1305 of the padded payload */
 export const SHORT_LINK_BLOB_BYTES = 1 + NONCE_BYTES + SHORT_LINK_PAYLOAD_BYTES + TAG_BYTES;
 
-const DAY = 86_400;
-/** how long the worker keeps a link of each kind (seconds); an address is renewed by the wallet before its end */
-export const SHORT_LINK_TTL: Record<ShortLinkKind, number> = { address: 365 * DAY, request: 30 * DAY, claim: 7 * DAY };
-export const SHORT_LINK_MIN_TTL = 3_600;
-export const SHORT_LINK_MAX_TTL = 400 * DAY;
+/**
+ * One lifetime for every link, whatever its kind, so neither a put nor its expiry tells the worker what a link holds
+ * (team-lead 2026-10-16): 400 days from the last put of its owner. The wallet renews its Styx address's link and
+ * deletes a request's or a claim's once it is done (paid; claimed or taken back); the worker's sweep removes the rest.
+ */
+export const SHORT_LINK_TTL_SECONDS = 400 * 86_400;
 
 /** the inner path of a put or a delete, sealed to the gateway like a submission (transport/ohttp.ts) */
 export const LINK_PATH = '/api/v2/link';
 /** the sealed read the gateway answers itself (server/handlers.ts handleOhttpRead), never the RPC */
 export const LINK_GET_METHOD = 'styxLinkGet';
-/** op | id | owner token | ttl u32le | blob: one size for a put and a delete */
-export const LINK_BODY_BYTES = 1 + SHORT_LINK_ID_BYTES + SHORT_LINK_OWNER_BYTES + 4 + SHORT_LINK_BLOB_BYTES;
+/** op | id | owner token | blob: one size for a put and a delete (a delete's blob is zeros) */
+export const LINK_BODY_BYTES = 1 + SHORT_LINK_ID_BYTES + SHORT_LINK_OWNER_BYTES + SHORT_LINK_BLOB_BYTES;
 const OP_PUT = 1;
 const OP_DELETE = 2;
 
@@ -146,11 +147,11 @@ export function readShortLink(text: string): Uint8Array | null {
   return s.length === SHORT_LINK_SECRET_BYTES && base64url(s) === t ? s : null;
 }
 
-export interface LinkBody { op: 'put' | 'delete'; id: Uint8Array; owner: Uint8Array; ttl: number; blob: Uint8Array }
+export interface LinkBody { op: 'put' | 'delete'; id: Uint8Array; owner: Uint8Array; blob: Uint8Array }
 
-export function encodeLinkPut(o: { s: Uint8Array; owner: Uint8Array; ttl: number; blob: Uint8Array }): Uint8Array {
+export function encodeLinkPut(o: { s: Uint8Array; owner: Uint8Array; blob: Uint8Array }): Uint8Array {
   if (o.owner.length !== SHORT_LINK_OWNER_BYTES || o.blob.length !== SHORT_LINK_BLOB_BYTES) throw new Error('short link: put shape');
-  return concat(Uint8Array.of(OP_PUT), shortLinkKeys(o.s).id, o.owner, u32le(o.ttl), o.blob);
+  return concat(Uint8Array.of(OP_PUT), shortLinkKeys(o.s).id, o.owner, o.blob);
 }
 
 export function encodeLinkDelete(o: { s: Uint8Array; owner: Uint8Array }): Uint8Array {
@@ -167,8 +168,7 @@ export function decodeLinkBody(b: Uint8Array): LinkBody | null {
     op: b[0] === OP_PUT ? 'put' : 'delete',
     id: b.slice(1, 1 + SHORT_LINK_ID_BYTES),
     owner: b.slice(1 + SHORT_LINK_ID_BYTES, at),
-    ttl: new DataView(b.buffer, b.byteOffset + at, 4).getUint32(0, true),
-    blob: b.slice(at + 4),
+    blob: b.slice(at),
   };
 }
 

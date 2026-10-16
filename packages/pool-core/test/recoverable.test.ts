@@ -6,6 +6,7 @@
  */
 import { describe, expect, it } from 'vitest';
 import { crowd, fresh, world } from './world.js';
+import { shortLinkKeys } from '../src/shortLink.js';
 
 const SOL = 1_000_000_000n;
 type W = ReturnType<typeof world>;
@@ -41,6 +42,29 @@ describe('recoverable mode: the words alone (SPEC-DELTA 4.1)', () => {
     const B = W.mk();
     await B.wal.restore({ words, mode: 'recoverable' });
     expect((await B.wal.staticAddress()).text).toBe(text);
+  }, 120_000);
+
+  it('short links (founder 2026-10-16): the Styx address keeps its short link after a restore from the words; another wallet\'s links share nothing with it, and no link shows another', async () => {
+    const W = world();
+    const A = W.mk();
+    const { words } = await A.wal.create({ mode: 'recoverable' });
+    const text = (await A.wal.staticAddress()).text;
+    const req = (await A.wal.createRequest({})).text;
+    const a = A.wal.shortLinkSecrets('address', text);
+    const B = W.mk();
+    await B.wal.restore({ words, mode: 'recoverable' });
+    expect((await B.wal.staticAddress()).text).toBe(text);
+    expect(B.wal.shortLinkSecrets('address', text)).toEqual(a);
+    const C = W.mk();
+    await C.wal.create({ mode: 'recoverable' });
+    const all = (x: { s: Uint8Array; owner: Uint8Array }) => { const k = shortLinkKeys(x.s); return [x.s, x.owner, k.id, k.key]; };
+    const windows = (bs: Uint8Array[]) => new Set(bs.flatMap((b) => Array.from({ length: b.length - 7 }, (_, i) => Buffer.from(b.subarray(i, i + 8)).toString('hex'))));
+    // the same address text in another wallet, that wallet's own address, and A's request: no 8-byte window in common
+    const theirs = [C.wal.shortLinkSecrets('address', text), C.wal.shortLinkSecrets('address', (await C.wal.staticAddress()).text)];
+    const mine = windows(all(a));
+    for (const x of [...theirs, A.wal.shortLinkSecrets('request', req)]) for (const w of windows(all(x))) expect(mine.has(w)).toBe(false);
+    // nor with the payload itself
+    for (const w of windows([new TextEncoder().encode(text)])) expect(mine.has(w)).toBe(false);
   }, 120_000);
 
   it('after a restore, a request handed out before is never handed out again', async () => {

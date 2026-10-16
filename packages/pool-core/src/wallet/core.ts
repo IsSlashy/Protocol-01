@@ -803,7 +803,9 @@ export function createStyxWallet(deps: StyxWalletDeps) {
       const oo = h.owner(nk!, 0n, beta);
       const amount = o.amountLamports ?? 0n;
       const id = `req:${toHex(randomBytes(rng, 8))}`;
-      await v.writePending([{ id, type: 'request', value: amount.toString(), clear: { kind: 'until-paid' }, data: { S: toHex(S), beta: toHex(beta), o: toHex(oo), amount: amount.toString() } }]);
+      // founder 2026-10-16: an expiry, when set, is kept so the request's text (and its short link) is made again
+      const data = { S: toHex(S), beta: toHex(beta), o: toHex(oo), amount: amount.toString(), ...(o.expiry ? { expiry: o.expiry.toString() } : {}) };
+      await v.writePending([{ id, type: 'request', value: amount.toString(), clear: { kind: 'until-paid' }, data }]);
       emit({ kind: 'backupWritten', ids: [id] });
       return { id, text: encodeRequest({ version: 1, o: oo, S, amount, expiry: o.expiry ?? 0n }) };
     },
@@ -829,6 +831,20 @@ export function createStyxWallet(deps: StyxWalletDeps) {
      */
     shortLinkSecrets(kind: ShortLinkKind, text: string): { s: Uint8Array; owner: Uint8Array } {
       return shortLinkSecrets(shortLinkWalletKey(need(msMem, 'short link')), shortLinkPayload(kind, text));
+    },
+    /**
+     * The requests and link payments this wallet is done with (a request paid; a link payment claimed or taken back):
+     * the app deletes their short links with the owner token (every link has one lifetime, shortLink.ts).
+     */
+    shortLinksDone(): { kind: 'request' | 'claim'; text: string }[] {
+      const v = need(vault, 'short links');
+      const out: { kind: 'request' | 'claim'; text: string }[] = [];
+      for (const e of v.all()) {
+        if (e.type !== 'request' || e.data.paid !== '1' || !e.data.S || !e.data.o) continue;
+        out.push({ kind: 'request', text: encodeRequest({ version: 1, o: fromHex(e.data.o), S: fromHex(e.data.S), amount: BigInt(e.data.amount ?? '0'), expiry: BigInt(e.data.expiry ?? '0') }) });
+      }
+      for (const c of this.claimRefunds()) if (c.link && (c.claimed || c.refunded)) out.push({ kind: 'claim', text: c.link });
+      return out;
     },
     /** The four costs the wallet shows before a self-submission (SD 8 "Refusal"). */
     selfSubmitCosts() {

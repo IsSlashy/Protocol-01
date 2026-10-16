@@ -1,7 +1,7 @@
 /**
  * Short links on the worker (shortLink.ts, founder 2026-10-16). The worker keeps, per 16-byte id, a sealed blob it
  * cannot open (it never receives s nor the key), the link's expiry and the SHA-256 tag of its owner token: one file per
- * id on the Railway volume (FileStore). A blob is write-once: only the owner token renews, replaces or deletes it, so
+ * id on the Railway volume (FileStore), all with one lifetime whatever they hold. A blob is write-once: only the owner token renews, replaces or deletes it, so
  * no holder of a shared link can overwrite it with another address. A read answers SHORT_LINK_BLOB_BYTES whatever the
  * outcome: the blob when it is there, random bytes of the same size when it is missing or expired. Bounds: a global
  * count of live links, a global count of writes per hour (no client address anywhere), and the proof of work of the
@@ -12,7 +12,7 @@ import { platformCsprng, randomBytes, type Csprng } from '../rng';
 import type { KeyValueStore } from '../vault';
 import { ACK_BYTES, ACK_DELAY_MS } from '../relayer/submission';
 import {
-  decodeLinkBody, linkOutcomeCode, ownerTag, SHORT_LINK_BLOB_BYTES, SHORT_LINK_MAX_TTL, SHORT_LINK_MIN_TTL, type LinkOutcome,
+  decodeLinkBody, linkOutcomeCode, ownerTag, SHORT_LINK_BLOB_BYTES, SHORT_LINK_TTL_SECONDS, type LinkOutcome,
 } from '../shortLink';
 import type { HttpReply } from './handlers';
 
@@ -27,6 +27,8 @@ export interface LinkStoreConfig {
   maxLinks?: number;
   /** puts and deletes per hour, all callers together (default 2,000) */
   writesPerHour?: number;
+  /** the one lifetime of every link from its owner's last put (SHORT_LINK_TTL_SECONDS by default; tests shorten it) */
+  ttlSeconds?: number;
   now?: () => number;
   rng?: Csprng;
 }
@@ -48,6 +50,7 @@ export function createLinkStore(c: LinkStoreConfig): LinkStore {
   const rng = c.rng ?? platformCsprng;
   const maxLinks = c.maxLinks ?? 50_000;
   const writesPerHour = c.writesPerHour ?? 2_000;
+  const ttl = c.ttlSeconds ?? SHORT_LINK_TTL_SECONDS;
   const index = new Map<string, number>();
   let hour = -1;
   let writes = 0;
@@ -81,7 +84,6 @@ export function createLinkStore(c: LinkStoreConfig): LinkStore {
     async apply(raw) {
       const b = decodeLinkBody(raw);
       if (!b) return 'refused';
-      if (b.op === 'put' && (b.ttl < SHORT_LINK_MIN_TTL || b.ttl > SHORT_LINK_MAX_TTL)) return 'refused';
       const h = Math.floor(now() / 3_600_000);
       if (h !== hour) { hour = h; writes = 0; }
       if (writes >= writesPerHour) return 'busy';
@@ -101,7 +103,7 @@ export function createLinkStore(c: LinkStoreConfig): LinkStore {
         await sweep();
         if (index.size >= maxLinks) return 'full';
       }
-      const expiry = secs() + b.ttl;
+      const expiry = secs() + ttl;
       await c.store.put(idHex, concat(Uint8Array.of(RECORD_VERSION), u64le(BigInt(expiry)), ownerTag(b.owner), b.blob));
       index.set(idHex, expiry);
       return held ? 'renewed' : 'stored';
