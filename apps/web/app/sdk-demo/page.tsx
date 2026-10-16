@@ -1291,61 +1291,14 @@ function StreamSDKSection() {
         )}
       </Box>
 
-      {/* 2. p01-js on a merchant's site */}
-      <Block title={t('sdkDemo.sdkIntegrationTitle')} note={t('sdkDemo.sdkIntegrationDesc')}>
-        <CodeBlock
-          title={t('sdkDemo.sdkIntegrationCodeTitle')}
-          code={`import { Protocol01 } from '@protocol-01/p01-js';
-
-// A merchant id and a name, no API key: the wallet approves each request.
-const p01 = new Protocol01({
-  merchantId: 'your-service',
-  merchantName: 'Your service',
-  network: 'devnet', // devnet is the only deployment there is
-});
-
-// p01-js hands every request to the Styx wallet extension, which is paused:
-// its released build makes proofs the current verifier rejects.
-await p01.connect();`}
-        />
+      {/* 2. p01-js on a merchant's site, and the subscriber side it drove: retired
+          on 2026-10-16 with the package, so the page no longer shows how to set
+          it up or call it. */}
+      <Block title={t('sdkDemo.sdkIntegrationTitle')}>
+        <p className="styx-sdk-warning">{t('sdkDemo.p01RetiredNotice')}</p>
       </Block>
 
-      {/* 3. The subscriber side */}
-      <Block
-        title={t('sdkDemo.createStreamTitle')}
-        note={
-          <>
-            {t('sdkDemo.createStreamDesc')}
-            <strong>{t('sdkDemo.createStreamWarning')}</strong>
-            {t('sdkDemo.createStreamWarningSuffix')}
-          </>
-        }
-      >
-        <p className="styx-sdk-warning">{t('sdkDemo.closedCircuitWarning')}</p>
-        <CodeBlock
-          title={t('sdkDemo.createStreamCodeTitle')}
-          code={`// The subscriber side, from your site: the wallet extension shows the
-// terms and the subscriber approves them there.
-const sub = await p01.createSubscription({
-  amount: 9.99,
-  interval: 'monthly',
-  description: 'Pro plan',
-  suggestedPrivacy: { amountNoise: 5, timingNoise: 2, useStealthAddress: true },
-});
-
-// What the vault does on chain (zk_shielded):
-// - the rate per period is written into the vault when it is opened;
-// - claim_period pays that rate, per accrued period, to the retailer
-//   named at creation, and anyone can send it;
-// - there is no cancel and no refund: a vault's money only goes to that
-//   retailer. A merchant may refund off-band from its own wallet.
-// Devnet v1: a copied pause or resume proof can be replayed by another
-// key, and one operator key can upgrade the program. Not externally
-// audited.`}
-        />
-      </Block>
-
-      {/* 4. The merchant side */}
+      {/* 3. The merchant side */}
       <Block title={t('sdkDemo.onChainVerifTitle')} note={t('sdkDemo.onChainVerifDesc')}>
         <CodeBlock
           title={t('sdkDemo.onChainVerifCodeTitle')}

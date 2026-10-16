@@ -687,18 +687,11 @@ const en = {
     requestDevAccess: 'Request Developer Access',
     walletLabel: 'Wallet:',
     // SDK Integration
-    sdkIntegrationTitle: '2. p01-js on a site (v1, retired)',
-    sdkIntegrationDesc: 'p01-js takes a merchant id and a name, and no API key: the wallet approves each request. It hands requests to the Styx wallet extension, which is paused.',
-    sdkIntegrationCodeTitle: 'p01-js set-up (v1, retired)',
+    sdkIntegrationTitle: '2. p01-js: retired',
+    p01RetiredNotice: 'Retired on 2026-10-16: p01-js, the browser drop-in that set up a merchant and opened a subscription from the merchant’s own site, is v1 only and no longer maintained, so this page no longer shows how to use it. It also needed the Styx wallet extension, which is paused.',
     // Create Stream
-    createStreamTitle: '3. Subscribe: the subscriber side',
-    createStreamDesc: 'In the web app a subscription is paid from a note in the pool, on circuit 7, and the vault is keyed by a commitment, not the wallet. From your own site, p01-js asks the wallet extension instead. ',
-    createStreamWarning: 'That extension is paused',
-    createStreamWarningSuffix: ': its released build makes proofs the current verifier rejects.',
-    closedCircuitWarning: 'Try a subscription in the web app at /app: it pays a demo service from a note.',
-    createStreamCodeTitle: 'createSubscription (p01-js)',
     // On-chain verification
-    onChainVerifTitle: '4. Check and claim: the merchant side',
+    onChainVerifTitle: '3. Check and claim: the merchant side',
     onChainVerifDesc: 'A merchant reads the one vault a request is about and serves it or not, then claims the accrued periods. @protocol-01/merchant-sdk does both, with no API key.',
     onChainVerifCodeTitle: 'merchant-sdk (server side, frozen)',
     // Architecture

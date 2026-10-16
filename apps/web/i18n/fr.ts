@@ -658,18 +658,11 @@ const fr: Translations = {
     requestDevAccess: "Demander l'acc\u00e8s d\u00e9veloppeur",
     walletLabel: 'Portefeuille :',
     // SDK Integration
-    sdkIntegrationTitle: '2. p01-js sur un site (v1, retiré)',
-    sdkIntegrationDesc: 'p01-js prend un identifiant et un nom de marchand, sans clé API : le portefeuille approuve chaque demande. Il transmet les demandes à l’extension portefeuille Styx, qui est en pause.',
-    sdkIntegrationCodeTitle: 'Configuration de p01-js (v1, retiré)',
+    sdkIntegrationTitle: '2. p01-js : retiré',
+    p01RetiredNotice: 'Retiré le 2026-10-16 : p01-js, l’intégration navigateur qui configurait un marchand et ouvrait un abonnement depuis son propre site, est v1 seulement et plus maintenu ; cette page ne montre donc plus comment s’en servir. Il dépendait aussi de l’extension portefeuille Styx, qui est en pause.',
     // Create Stream
-    createStreamTitle: '3. S’abonner : côté abonné',
-    createStreamDesc: 'Dans l’application web, un abonnement se paie depuis une note du pool, sur le circuit 7, et le coffre est adressé par un engagement, pas par le portefeuille. Depuis votre propre site, p01-js le demande à l’extension portefeuille. ',
-    createStreamWarning: 'Cette extension est en pause',
-    createStreamWarningSuffix: ' : sa version publiée produit des preuves que le vérificateur actuel rejette.',
-    closedCircuitWarning: 'Essayez un abonnement dans l’application web, sur /app : il paie un service de démonstration depuis une note.',
-    createStreamCodeTitle: 'createSubscription (p01-js)',
     // On-chain verification
-    onChainVerifTitle: '4. Vérifier et réclamer : côté marchand',
+    onChainVerifTitle: '3. Vérifier et réclamer : côté marchand',
     onChainVerifDesc: 'Un marchand lit le coffre qu’une demande concerne et la sert ou non, puis réclame les périodes échues. @protocol-01/merchant-sdk fait les deux, sans clé API.',
     onChainVerifCodeTitle: 'merchant-sdk (côté serveur, gelé)',
     // Architecture
