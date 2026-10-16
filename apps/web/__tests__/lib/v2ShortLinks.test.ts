@@ -19,7 +19,7 @@ import { platformCsprng } from '../../../../packages/pool-core/src/rng';
 import { sealedLinkPoster, shortLinkClient } from '../../../../packages/pool-core/src/transport/shortLink';
 import type { FetchLike } from '../../../../packages/pool-core/src/transport/http';
 import type { Relayer } from '../../../../packages/pool-core/src/relayer/index';
-import { liveWallet, SHORT_ADDRESS_KEY, SHORT_MADE_KEY, SHORT_QUIET_SECONDS } from '@/lib/v2/live/adapter';
+import { liveWallet, SHORT_ADDRESS_KEY, SHORT_GEN_MIN_AGE_SECONDS, SHORT_MADE_KEY, SHORT_QUIET_SECONDS } from '@/lib/v2/live/adapter';
 import type { RawStore } from '@/lib/v2/live/idbStore';
 import { createReadRoute, linksGeneration, noteLinksGeneration, ohttpReadRouteFromEnv } from '@/lib/net/readRoute';
 import { ohttpRouteFromEnv } from '@/lib/v2/live/ohttpRoute';
@@ -84,7 +84,7 @@ async function worker(base = ORIGIN) {
 }
 
 /** the adapter around a plug-and-play balance whose core derives the short-link secrets from WALLET */
-async function wallet(w: Awaited<ReturnType<typeof worker>>, o: { store?: RawStore; now?: () => number; links?: boolean; done?: { kind: 'request' | 'claim'; text: string }[]; verified?: () => boolean } = {}) {
+async function wallet(w: Awaited<ReturnType<typeof worker>>, o: { store?: RawStore; now?: () => number; links?: boolean; done?: { kind: 'request' | 'claim'; text: string }[]; verified?: () => boolean; pageId?: string } = {}) {
   const core = {
     on: () => () => {},
     staticAddress: async () => ({ d: 1, text: ADDRESS }),
@@ -95,7 +95,7 @@ async function wallet(w: Awaited<ReturnType<typeof worker>>, o: { store?: RawSto
   const pb = { wallet: core, sync: async () => {}, syncState: () => ({ phase: 'idle' }), on: () => () => {} };
   // as PayV2Live wires it: the acknowledgments note the generation, and the wallet's client reads nothing (F10)
   const links = shortLinkClient({ origin: ORIGIN, post: sealedLinkPoster(w.route('/api/v2/ohttp'), w.like, undefined, { onGeneration: noteLinksGeneration }), read: null });
-  const live = await liveWallet({ core: core as never, chainParams: null, medium: {} as never, store: o.store ?? rawStore(), plug: pb as never, links: o.links === false ? undefined : links, now: o.now, generation: linksGeneration });
+  const live = await liveWallet({ core: core as never, chainParams: null, medium: {} as never, store: o.store ?? rawStore(), plug: pb as never, links: o.links === false ? undefined : links, now: o.now, generation: linksGeneration, pageId: o.pageId });
   await new Promise((r) => setTimeout(r, 0));
   return live;
 }
@@ -229,79 +229,144 @@ describe('done links are deleted with the owner token, once per open', () => {
   });
 });
 
-describe('F10: no read by the address id; a new store generation brings one re-put', () => {
+describe('F10 and F15: no read by the address id; a new store generation brings one re-put, on a later page', () => {
   /** one sealed read through the page's read route: its answer carries the store generation (noteLinksGeneration) */
   async function observe(w: Awaited<ReturnType<typeof worker>>) {
     const route = createReadRoute({ origin: ORIGIN, ohttp: w.route('/api/v2/ohttp-read'), fetchFn: w.fetchFn as unknown as typeof fetch });
     await route.fetch(`${ORIGIN}/api/v2/read`, { method: 'POST', body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'getSlot' }) });
   }
   const addressId = linkIdHex(shortLinkSecrets(WALLET, `address=${ADDRESS}`).s);
+  const SIX_HOURS = SHORT_GEN_MIN_AGE_SECONDS * 1000;
+  let pages = 0;
+  const page = (w: Awaited<ReturnType<typeof worker>>, o: Parameters<typeof wallet>[1] & { pageId?: string } = {}) => wallet(w, { pageId: `page-${++pages}`, ...o });
+  /** the address link put, then the store lost; the new generation first seen by a page that therefore never acts */
+  async function lostAndSeen(o: { now: () => number; store: RawStore }) {
+    const w = await worker();
+    const first = await page(w, o);
+    const url = await first.view().shortLink!('address', ADDRESS);
+    const before = w.generation();
+    await w.lose();
+    expect(w.generation()).not.toBe(before);
+    await observe(w);
+    expect(await first.generationSeen(linksGeneration()!)).toBe(false);
+    expect(await first.reputShortAddress()).toBe('skipped');
+    return { w, first, url };
+  }
 
   it('in normal operation no read by any id happens: puts, deletes, reads, new pages; the generation unchanged triggers nothing', async () => {
     let now = 1_800_000_000_000;
     const w = await worker();
     const store = rawStore();
-    const live = await wallet(w, { store, now: () => now, done: [{ kind: 'request', text: REQUEST }] });
+    const live = await page(w, { store, now: () => now, done: [{ kind: 'request', text: REQUEST }] });
     await live.view().shortLink!('address', ADDRESS);
     await live.view().shortLink!('request', REQUEST);
     // the record keeps the generation that acknowledged the put
     expect(String(store.m.get(SHORT_ADDRESS_KEY)).split(':')[2]).toBe(w.generation());
     await observe(w);
     expect(linksGeneration()).toBe(w.generation());
-    expect(await live.storeChanged(w.generation()!)).toBe(false);
+    expect(await live.generationSeen(w.generation()!)).toBe(false);
     expect(await live.cleanShortLinks()).toBe(1);
-    now += 86_400_000;
     for (let k = 0; k < 3; k++) {
-      const page = await wallet(w, { store, now: () => now });
-      await page.view().shortLink!('address', ADDRESS);
-      await observe(w);
-      expect(await page.storeChanged(linksGeneration()!)).toBe(false);
-      const posts = w.posts();
-      expect(await page.reputShortAddress()).toBe('skipped');
-      expect(w.posts()).toBe(posts);
       now += 86_400_000;
+      const later = await page(w, { store, now: () => now });
+      await later.view().shortLink!('address', ADDRESS);
+      await observe(w);
+      expect(await later.generationSeen(linksGeneration()!)).toBe(false);
+      const posts = w.posts();
+      expect(await later.reputShortAddress()).toBe('skipped');
+      expect(w.posts()).toBe(posts);
     }
     expect(w.gets).toEqual([]);
     expect(w.gets).not.toContain(addressId);
   });
 
-  it('a lost store (a new generation) brings exactly one re-put, and the same short link opens again', async () => {
+  it('F15: a change seen on a page brings no put on that page, however long it stays open', async () => {
     let now = 1_800_000_000_000;
-    const w = await worker();
     const store = rawStore();
-    const live = await wallet(w, { store, now: () => now });
-    const url = await live.view().shortLink!('address', ADDRESS);
-    const before = w.generation();
-    await w.lose();
-    expect(w.generation()).not.toBe(before);
-    await observe(w);
-    const page = await wallet(w, { store, now: () => now });
-    expect(await page.storeChanged(linksGeneration()!)).toBe(true);
+    const { w, first } = await lostAndSeen({ now: () => now, store });
+    now += 2 * SIX_HOURS;
     const posts = w.posts();
-    expect(await page.reputShortAddress()).toBe('renewed');
-    expect(await page.reputShortAddress()).toBe('skipped');
-    expect(await page.storeChanged(linksGeneration()!)).toBe(false);
+    expect(await first.generationSeen(linksGeneration()!)).toBe(false);
+    expect(await first.reputShortAddress()).toBe('skipped');
+    // the same page load seen through another wallet view (a restore on that page) is still that page
+    const sameLoad = await wallet(w, { store, now: () => now, pageId: 'page-same' });
+    const sameAgain = await wallet(w, { store, now: () => now, pageId: 'page-same' });
+    expect(await sameLoad.generationSeen(`${'9'.repeat(32)}`)).toBe(false);
+    expect(await sameAgain.generationSeen(`${'9'.repeat(32)}`)).toBe(false);
+    expect(w.posts()).toBe(posts);
+  });
+
+  it('F15: a later page with the same new value puts once, 6 hours after the first sight at least; the link opens again', async () => {
+    expect(SHORT_GEN_MIN_AGE_SECONDS).toBe(6 * 3_600);
+    let now = 1_800_000_000_000;
+    const store = rawStore();
+    const { w, url } = await lostAndSeen({ now: () => now, store });
+    // a later page too soon: nothing
+    now += SIX_HOURS - 60_000;
+    const soon = await page(w, { store, now: () => now });
+    expect(await soon.generationSeen(linksGeneration()!)).toBe(false);
+    expect(await soon.reputShortAddress()).toBe('skipped');
+    now += 60_000;
+    const later = await page(w, { store, now: () => now });
+    expect(await later.generationSeen(linksGeneration()!)).toBe(true);
+    const posts = w.posts();
+    expect(await later.reputShortAddress()).toBe('renewed');
+    expect(await later.reputShortAddress()).toBe('skipped');
+    expect(await (await page(w, { store, now: () => now })).reputShortAddress()).toBe('skipped');
+    expect(await later.generationSeen(linksGeneration()!)).toBe(false);
     expect(w.posts()).toBe(posts + 1);
     expect(String(store.m.get(SHORT_ADDRESS_KEY)).split(':')[2]).toBe(w.generation());
     // a payer opens it (the payer's read, not the wallet's)
     const payer = createReadRoute({ origin: ORIGIN, ohttp: w.route('/api/v2/ohttp-read'), fetchFn: w.fetchFn as unknown as typeof fetch });
+    expect(w.gets).toEqual([]);
     expect(await shortLinkClient({ origin: ORIGIN, post: null, read: (s) => payer.link(s) }).open(readShortLink(url!)!)).toEqual({ payload: `address=${ADDRESS}` });
+    // the one read by id is the payer's
+    expect(w.gets).toEqual([addressId]);
+  });
+
+  it('F15: a flip-flop (a new value, then the old one, then the new one again) brings nothing; only a value never met counts', async () => {
+    let now = 1_800_000_000_000;
+    const w = await worker();
+    const store = rawStore();
+    const a = await page(w, { store, now: () => now });
+    await a.view().shortLink!('address', ADDRESS);
+    const g1 = w.generation()!;
+    const g2 = 'a'.repeat(32);
+    const g3 = 'b'.repeat(32);
+    expect(await a.generationSeen(g2)).toBe(false); // first sight
+    expect(await a.generationSeen(g1)).toBe(false); // back to the put's: the pending change is dropped
+    now += 2 * SIX_HOURS;
+    const b = await page(w, { store, now: () => now });
+    noteLinksGeneration(g2);
+    const posts = w.posts();
+    expect(await b.generationSeen(g2)).toBe(false); // met before: ignored for good
+    expect(await b.reputShortAddress()).toBe('skipped');
+    expect(await b.generationSeen(g1)).toBe(false);
+    // a value never met is a first sight again (this page will not act on it)
+    expect(await b.generationSeen(g3)).toBe(false);
+    now += 2 * SIX_HOURS;
+    const c = await page(w, { store, now: () => now });
+    expect(await c.generationSeen(g2)).toBe(false);
+    expect(await c.generationSeen(g3)).toBe(true);
+    expect(w.posts()).toBe(posts);
   });
 
   it('a record from before generations adopts the one it sees; another page that already put it again sends nothing', async () => {
-    const now = 1_800_000_000_000;
+    let now = 1_800_000_000_000;
     const w = await worker();
     const store = rawStore();
-    const live = await wallet(w, { store, now: () => now });
+    const live = await page(w, { store, now: () => now });
     await live.view().shortLink!('address', ADDRESS);
     const [id, until] = String(store.m.get(SHORT_ADDRESS_KEY)).split(':');
     store.m.set(SHORT_ADDRESS_KEY, `${id}:${until}:`);
-    expect(await live.storeChanged(w.generation()!)).toBe(false);
+    expect(await live.generationSeen(w.generation()!)).toBe(false);
     expect(String(store.m.get(SHORT_ADDRESS_KEY))).toBe(`${id}:${until}:${w.generation()}`);
     await w.lose();
     await observe(w);
-    const a = await wallet(w, { store, now: () => now });
-    const b = await wallet(w, { store, now: () => now });
+    expect(await live.generationSeen(linksGeneration()!)).toBe(false);
+    now += SIX_HOURS;
+    const a = await page(w, { store, now: () => now });
+    const b = await page(w, { store, now: () => now });
     expect(await a.reputShortAddress()).toBe('renewed');
     const posts = w.posts();
     expect(await b.reputShortAddress()).toBe('skipped');
@@ -311,80 +376,77 @@ describe('F10: no read by the address id; a new store generation brings one re-p
   it('the re-put never shares a page with a delete attempt (even a failed one) and keeps 30 minutes from any, both ways', async () => {
     expect(SHORT_QUIET_SECONDS).toBe(30 * 60);
     let now = 1_800_000_000_000;
-    const w = await worker();
     const store = rawStore();
-    const first = await wallet(w, { store, now: () => now });
-    await first.view().shortLink!('address', ADDRESS);
+    const { w, first } = await lostAndSeen({ now: () => now, store });
     await first.view().shortLink!('request', REQUEST);
-    await w.lose();
-    await observe(w);
+    now += SIX_HOURS;
     const done = [{ kind: 'request' as const, text: REQUEST }];
     // a page that attempted a delete (it failed): no re-put on it
-    const deleting = await wallet(w, { store, now: () => now, done });
+    const deleting = await page(w, { store, now: () => now, done });
     w.setDown(true);
     expect(await deleting.cleanShortLinks()).toBe(0);
     w.setDown(false);
     let posts = w.posts();
     expect(await deleting.reputShortAddress()).toBe('skipped');
     now += 29 * 60_000;
-    expect(await (await wallet(w, { store, now: () => now })).reputShortAddress()).toBe('skipped');
+    expect(await (await page(w, { store, now: () => now })).reputShortAddress()).toBe('skipped');
     expect(w.posts()).toBe(posts);
     now += 2 * 60_000;
-    const reputting = await wallet(w, { store, now: () => now, done });
+    const reputting = await page(w, { store, now: () => now, done });
     expect(await reputting.reputShortAddress()).toBe('renewed');
     // the deletes wait on that page and for 30 minutes after it on any other
     posts = w.posts();
     expect(await reputting.cleanShortLinks()).toBe(0);
     now += 29 * 60_000;
-    expect(await (await wallet(w, { store, now: () => now, done })).cleanShortLinks()).toBe(0);
+    expect(await (await page(w, { store, now: () => now, done })).cleanShortLinks()).toBe(0);
     expect(w.posts()).toBe(posts);
     now += 2 * 60_000;
-    expect(await (await wallet(w, { store, now: () => now, done })).cleanShortLinks()).toBe(1);
+    expect(await (await page(w, { store, now: () => now, done })).cleanShortLinks()).toBe(1);
     expect(w.gets).toEqual([]);
   });
 
   it('lost, then squatted by a holder (its blob opens to nothing): the re-put fails, the record is dropped, the screens show the full link', async () => {
-    const now = 1_800_000_000_000;
+    let now = 1_800_000_000_000;
     const w = await worker();
     const store = rawStore();
-    const live = await wallet(w, { store, now: () => now });
+    const live = await page(w, { store, now: () => now });
     expect(await live.view().shortLink!('address', ADDRESS)).not.toBeNull();
     await w.lose();
     const mine = shortLinkSecrets(WALLET, `address=${ADDRESS}`);
     const holderPut = sealedLinkPoster(w.route('/api/v2/ohttp'), w.like);
     expect(await holderPut(encodeLinkPut({ s: mine.s, owner: rb(32), blob: sealShortLink(mine.s, 'address=theirs', platformCsprng, mine.r) }))).toBe('stored');
     await observe(w);
-    const page = await wallet(w, { store, now: () => now });
-    expect(await page.reputShortAddress()).toBe('failed');
+    expect(await live.generationSeen(linksGeneration()!)).toBe(false);
+    now += SIX_HOURS;
+    const later = await page(w, { store, now: () => now });
+    expect(await later.reputShortAddress()).toBe('failed');
     expect(store.m.has(SHORT_ADDRESS_KEY)).toBe(false);
-    expect(await page.view().shortLink!('address', ADDRESS)).toBeNull();
+    expect(await later.view().shortLink!('address', ADDRESS)).toBeNull();
   });
 
   it('before this session\'s sync verified, no re-put either (verify3 F7)', async () => {
-    const now = 1_800_000_000_000;
-    const w = await worker();
+    let now = 1_800_000_000_000;
     const store = rawStore();
-    await (await wallet(w, { store, now: () => now })).view().shortLink!('address', ADDRESS);
-    await w.lose();
-    await observe(w);
+    const { w } = await lostAndSeen({ now: () => now, store });
+    now += SIX_HOURS;
     let verified = false;
-    const page = await wallet(w, { store, now: () => now, verified: () => verified });
+    const later = await page(w, { store, now: () => now, verified: () => verified });
     const n = w.seen.length;
-    expect(await page.reputShortAddress()).toBe('skipped');
+    expect(await later.reputShortAddress()).toBe('skipped');
     expect(w.seen.length).toBe(n);
     verified = true;
-    expect(await page.reputShortAddress()).toBe('renewed');
+    expect(await later.reputShortAddress()).toBe('renewed');
   });
 
-  it('the app: the deletes on every open at 1 to 5 minutes; a re-put only on a new generation, once, at 1 to 20 minutes; no read', () => {
+  it('the app: the deletes on every open at 1 to 5 minutes; a re-put only when generationSeen says so, once, at 1 to 20 minutes; no read', () => {
     const src = readFileSync(path.resolve(__dirname, '../../lib/v2/live/PayV2Live.tsx'), 'utf8');
     expect(src).toMatch(/const clean = setTimeout\(\(\) => void Promise\.resolve\(\)\.then\(\(\) => lw\.cleanShortLinks\(\)\)\.catch\(\(\) => \{\}\), 60_000 \+ Math\.floor\(Math\.random\(\) \* 240_000\)\);/);
     expect(src).toMatch(/const offGeneration = onLinksGeneration\(onGeneration\);/);
-    expect(src).toMatch(/if \(reput \|\| stopped\) return;/);
+    expect(src).toMatch(/void Promise\.resolve\(\)\.then\(\(\) => lw\.generationSeen\(g\)\)\.then\(\(act\) => \{\s+if \(!act \|\| reput \|\| stopped\) return;/);
     expect(src).toMatch(/reput = setTimeout\(\(\) => void Promise\.resolve\(\)\.then\(\(\) => lw\.reputShortAddress\(\)\)\.catch\(\(\) => \{\}\), 60_000 \+ Math\.floor\(Math\.random\(\) \* 1_140_000\)\);/);
     expect(src).toMatch(/shortLinkClient\(\{ origin, post: linkPost, read: null \}\)/);
     expect(src).toMatch(/clearTimeout\(clean\);\s+if \(reput\) clearTimeout\(reput\);\s+offGeneration\(\);/);
-    expect(src).not.toMatch(/checkShortAddress|shortLinkJob/);
+    expect(src).not.toMatch(/checkShortAddress|shortLinkJob|storeChanged/);
   });
 });
 

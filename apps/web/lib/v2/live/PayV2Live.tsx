@@ -298,13 +298,14 @@ export default function PayV2Live(props: {
         // F10: the address link is never read back. When the store generation the page's sealed reads carry differs from
         // the one its put was acknowledged under, the worker lost its store (every wallet then puts its address again,
         // so none stands out): put again once, at a drawn 1 to 20 minutes, never on a page with a delete attempt nor
-        // within 30 minutes of one (the adapter, SHORT_QUIET_SECONDS)
+        // within 30 minutes of one (the adapter, SHORT_QUIET_SECONDS). verify3 F15: only on a later page than the one
+        // that first saw the new value, 6 hours after it at least, and never for a value met before (generationSeen)
         let reput: ReturnType<typeof setTimeout> | null = null;
         const onGeneration = (g: string) => {
           if (reput || stopped) return;
           // a failure of this background job (thrown or rejected) never touches the open of the balance
-          void Promise.resolve().then(() => lw.storeChanged(g)).then((changed) => {
-            if (!changed || reput || stopped) return;
+          void Promise.resolve().then(() => lw.generationSeen(g)).then((act) => {
+            if (!act || reput || stopped) return;
             reput = setTimeout(() => void Promise.resolve().then(() => lw.reputShortAddress()).catch(() => {}), 60_000 + Math.floor(Math.random() * 1_140_000));
           }).catch(() => {});
         };
