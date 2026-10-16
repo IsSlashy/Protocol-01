@@ -25,6 +25,12 @@ export const READ_PATH = '/api/v2/read';
 export const OHTTP_READ_PATH = '/api/v2/ohttp-read';
 /** the site proves to the worker that a read comes through it (server/read.ts readRelayToken) */
 export const READ_RELAY_HEADER = 'x-styx-read-relay';
+/**
+ * F10 (verify3, team-lead 2026-10-16): the worker's short-link store generation (server/links.ts), 32 hex characters,
+ * carried by the gateway in the padding every sealed read answer already has (handlers.ts handleOhttpRead), so every
+ * wallet learns it from the reads it makes anyway: no request of its own, no size change.
+ */
+export const LINK_GENERATION_HEADER = 'x-styx-links-gen';
 /** a read leaves the client as a multiple of this many bytes of inner request (one unit for every read the app makes) */
 export const READ_REQUEST_UNIT = 2048;
 const RESPONSE_MIN = 1024;
@@ -76,8 +82,8 @@ export function batched(one: JsonRpcReader, max = READ_MAX_BATCH): JsonRpcReader
   };
 }
 
-/** Reads sealed to the gateway's pinned key, posted to the relay. */
-export function ohttpReader(r: OhttpRoute, fetchFn: FetchLike, fixed?: FixedForTest): JsonRpcReader {
+/** Reads sealed to the gateway's pinned key, posted to the relay; `onGeneration` gets the short-link store generation. */
+export function ohttpReader(r: OhttpRoute, fetchFn: FetchLike, fixed?: FixedForTest, o: { onGeneration?: (g: string) => void } = {}): JsonRpcReader {
   if (keyConfigPin(r.keyConfig) !== r.pin.toLowerCase()) throw new Error('OHTTP key config does not match the pinned key');
   if (!relayerEndpointOk(r.relayUrl)) throw new Error('OHTTP read relay URL refused');
   const cfg = decodeKeyConfig(r.keyConfig);
@@ -93,6 +99,8 @@ export function ohttpReader(r: OhttpRoute, fetchFn: FetchLike, fixed?: FixedForT
     if (!res.ok) return { status: res.status, body: JSON.stringify({ error: `read relay: HTTP ${res.status}` }) };
     const out = decodeResponse(await openResponse(new Uint8Array(await res.arrayBuffer())));
     if (out.status === 404) throw new ReadRouteMissing('the gateway has no read path');
+    const gen = out.headers.find(([k]) => k === LINK_GENERATION_HEADER)?.[1];
+    if (o.onGeneration && gen && /^[0-9a-f]{32}$/.test(gen)) o.onGeneration(gen);
     return { status: out.status, body: td.decode(out.body) };
   });
 }

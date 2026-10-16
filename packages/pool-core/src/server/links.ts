@@ -7,7 +7,7 @@
  * count of live links, a global count of writes per hour (no client address anywhere), and the proof of work of the
  * sealed POST route in front (server/node.ts). Nothing here logs an id.
  */
-import { eqBytes, readU64le, toHex, u64le, concat } from '../felt';
+import { eqBytes, fromHex, readU64le, toHex, u64le, concat } from '../felt';
 import { platformCsprng, randomBytes, type Csprng } from '../rng';
 import type { KeyValueStore } from '../vault';
 import { ACK_BYTES, ACK_DELAY_MS } from '../relayer/submission';
@@ -20,6 +20,8 @@ const RECORD_VERSION = 1;
 /** version | expiry u64le (unix seconds) | owner tag | blob */
 export const LINK_RECORD_BYTES = 1 + 8 + 32 + SHORT_LINK_BLOB_BYTES;
 const ID_HEX = /^[0-9a-f]{32}$/;
+/** the store generation's key: not an id, so load() and the sweep never take it for a link */
+const GENERATION_KEY = 'generation';
 
 export interface LinkStoreConfig {
   store: KeyValueStore;
@@ -43,6 +45,12 @@ export interface LinkStore {
   /** removes the expired links; returns how many */
   sweep(): Promise<number>;
   size(): number;
+  /**
+   * F10: the store generation, 32 hex characters drawn when the store is first loaded and kept beside the links: the
+   * same for every client, new only when the store is lost or made again (an empty links directory). null before
+   * load().
+   */
+  generation(): string | null;
 }
 
 export function createLinkStore(c: LinkStoreConfig): LinkStore {
@@ -52,6 +60,7 @@ export function createLinkStore(c: LinkStoreConfig): LinkStore {
   const writesPerHour = c.writesPerHour ?? 2_000;
   const ttl = c.ttlSeconds ?? SHORT_LINK_TTL_SECONDS;
   const index = new Map<string, number>();
+  let gen: string | null = null;
   let hour = -1;
   let writes = 0;
   const secs = () => Math.floor(now() / 1000);
@@ -73,6 +82,13 @@ export function createLinkStore(c: LinkStoreConfig): LinkStore {
 
   return {
     async load() {
+      const g = await c.store.get(GENERATION_KEY);
+      gen = g && g.length === 16 ? toHex(g) : null;
+      if (!gen) {
+        const fresh = randomBytes(rng, 16);
+        await c.store.put(GENERATION_KEY, fresh);
+        gen = toHex(fresh);
+      }
       for (const k of await c.store.keys()) {
         if (!ID_HEX.test(k)) continue;
         const r = await record(k);
@@ -120,6 +136,7 @@ export function createLinkStore(c: LinkStoreConfig): LinkStore {
     },
     sweep,
     size: () => index.size,
+    generation: () => gen,
   };
 }
 
@@ -137,5 +154,9 @@ export async function handleLinkPost(links: LinkStore, req: { method: string; bo
   if (wait > 0) await new Promise<void>((r) => setTimeout(r, wait));
   const ack = new Uint8Array(ACK_BYTES);
   ack[0] = linkOutcomeCode(outcome);
+  // F10: the store generation in the bytes after the outcome (the same 64 bytes as before), so a put tells its wallet
+  // which store now holds its link
+  const g = links.generation();
+  if (g) ack.set(fromHex(g), 1);
   return { status: 200, body: ack, contentType: 'application/octet-stream' };
 }

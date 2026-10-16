@@ -25,12 +25,18 @@ export type LinkPoster = (body: Uint8Array) => Promise<LinkOutcome>;
 /** the blob stored under s's id (or same-size filler), or null when the route could not answer */
 export type LinkReader = (s: Uint8Array) => Promise<Uint8Array | null>;
 
-/** puts and deletes sealed to the gateway, posted to the relay (its fetch carries the proof of work: transport/pow.ts) */
-export function sealedLinkPoster(r: OhttpRoute, fetchFn: FetchLike, fixed?: FixedForTest): LinkPoster {
+/**
+ * Puts and deletes sealed to the gateway, posted to the relay (its fetch carries the proof of work: transport/pow.ts).
+ * `onGeneration` (F10) gets the store generation the acknowledgment carries after its outcome byte.
+ */
+export function sealedLinkPoster(r: OhttpRoute, fetchFn: FetchLike, fixed?: FixedForTest, o: { onGeneration?: (g: string) => void } = {}): LinkPoster {
   const cfg = routeKeyConfig(r);
   return async (body) => {
     const ack = await sealedCall(r, cfg, fetchFn, 'POST', body, LINK_PATH, fixed);
-    return ack.length === ACK_BYTES ? linkOutcomeOf(ack[0]) : 'refused';
+    if (ack.length !== ACK_BYTES) return 'refused';
+    const g = ack.subarray(1, 17);
+    if (o.onGeneration && g.some((x) => x !== 0)) o.onGeneration(Array.from(g, (x) => x.toString(16).padStart(2, '0')).join(''));
+    return linkOutcomeOf(ack[0]);
   };
 }
 
