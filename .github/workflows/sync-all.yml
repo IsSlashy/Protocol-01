@@ -57,7 +57,6 @@ jobs:
           echo "web=$(echo "$CHANGED_FILES" | grep -q '^apps/web/' && echo 'true' || echo 'false')" >> $GITHUB_OUTPUT
           echo "mobile=$(echo "$CHANGED_FILES" | grep -q '^apps/mobile/' && echo 'true' || echo 'false')" >> $GITHUB_OUTPUT
           echo "extension=$(echo "$CHANGED_FILES" | grep -q '^apps/extension/' && echo 'true' || echo 'false')" >> $GITHUB_OUTPUT
-          echo "sdk=$(echo "$CHANGED_FILES" | grep -qE '^packages/(p01-js|specter-sdk)/' && echo 'true' || echo 'false')" >> $GITHUB_OUTPUT
 
           echo "Changed files:"
           echo "$CHANGED_FILES"
@@ -113,39 +112,11 @@ jobs:
           git push -f origin main
           echo "✓ p01-extension synced"
 
-      - name: Sync p01-sdk
-        if: steps.changes.outputs.sdk == 'true' || github.event_name == 'workflow_dispatch'
-        env:
-          COMMIT_MSG: ${{ steps.msg.outputs.msg }}
-          PAT_TOKEN: ${{ secrets.PAT_TOKEN }}
-        run: |
-          echo "Syncing p01-sdk..."
-          mkdir -p /tmp/p01-sdk/core
-
-          # Copy p01-js as main SDK
-          cp -r packages/p01-js/* /tmp/p01-sdk/ 2>/dev/null || true
-
-          # Copy specter-sdk as core
-          cp -r packages/specter-sdk/* /tmp/p01-sdk/core/ 2>/dev/null || true
-
-          # Clean up
-          rm -rf /tmp/p01-sdk/node_modules /tmp/p01-sdk/core/node_modules /tmp/p01-sdk/.git 2>/dev/null || true
-
-          cd /tmp/p01-sdk
-          git init
-          git add -A
-          git commit -m "$COMMIT_MSG"
-          git branch -M main
-          git remote add origin "https://${PAT_TOKEN}@github.com/IsSlashy/p01-sdk.git"
-          git push -f origin main
-          echo "✓ p01-sdk synced"
-
       - name: Summary
         env:
           WEB: ${{ steps.changes.outputs.web }}
           MOBILE: ${{ steps.changes.outputs.mobile }}
           EXTENSION: ${{ steps.changes.outputs.extension }}
-          SDK: ${{ steps.changes.outputs.sdk }}
         run: |
           status() { if [ "$1" = "true" ]; then echo '✅ Synced'; else echo '⏭️ Skipped'; fi; }
           echo "## Sync Summary" >> "$GITHUB_STEP_SUMMARY"
@@ -154,4 +125,3 @@ jobs:
           echo "| p01-web | $(status "$WEB") |" >> "$GITHUB_STEP_SUMMARY"
           echo "| p01-mobile | $(status "$MOBILE") |" >> "$GITHUB_STEP_SUMMARY"
           echo "| p01-extension | $(status "$EXTENSION") |" >> "$GITHUB_STEP_SUMMARY"
-          echo "| p01-sdk | $(status "$SDK") |" >> "$GITHUB_STEP_SUMMARY"

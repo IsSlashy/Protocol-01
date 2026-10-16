@@ -9,8 +9,6 @@ on:
       - 'apps/web/**'
       - 'apps/mobile/**'
       - 'apps/extension/**'
-      - 'packages/p01-js/**'
-      - 'packages/specter-sdk/**'
 
 jobs:
   sync-web:
@@ -70,32 +68,5 @@ jobs:
           source-directory: 'apps/extension'
           destination-github-username: 'IsSlashy'
           destination-repository-name: 'p01-extension'
-          target-branch: main
-          commit-message: 'Sync from main repo: ${{ github.event.head_commit.message }}'
-
-  sync-sdk:
-    runs-on: ubuntu-latest
-    if: contains(github.event.head_commit.modified, 'packages/p01-js/') || contains(github.event.head_commit.added, 'packages/p01-js/') || contains(github.event.head_commit.modified, 'packages/specter-sdk/') || contains(github.event.head_commit.added, 'packages/specter-sdk/')
-    steps:
-      - name: Checkout main repo
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-        with:
-          fetch-depth: 0
-
-      - name: Prepare SDK directory
-        run: |
-          mkdir -p /tmp/p01-sdk
-          cp -r packages/p01-js/* /tmp/p01-sdk/
-          mkdir -p /tmp/p01-sdk/core
-          cp -r packages/specter-sdk/* /tmp/p01-sdk/core/
-
-      - name: Sync to p01-sdk
-        uses: cpina/github-action-push-to-another-repository@55306faa4ed53b815ae49e564af8cfb359d32ae2 # v1.7.3 (the commit main pointed at on 2026-09-23)
-        env:
-          SSH_DEPLOY_KEY: ${{ secrets.P01_SDK_DEPLOY_KEY }}
-        with:
-          source-directory: '/tmp/p01-sdk'
-          destination-github-username: 'IsSlashy'
-          destination-repository-name: 'p01-sdk'
           target-branch: main
           commit-message: 'Sync from main repo: ${{ github.event.head_commit.message }}'

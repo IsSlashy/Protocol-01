@@ -159,11 +159,11 @@ const wf = parseWorkflow(readFileSync(WORKFLOW, 'utf8'));
 
 test('the parser sees the workflow steps (control)', () => {
   const names = wf.steps.map((s) => s.name);
-  for (const n of ['Set commit message', 'Sync p01-web', 'Sync p01-mobile', 'Sync p01-extension', 'Sync p01-sdk']) {
+  for (const n of ['Set commit message', 'Sync p01-web', 'Sync p01-mobile', 'Sync p01-extension']) {
     assert.ok(names.includes(n), `step "${n}" not found; parsed: ${names.join(', ')}`);
   }
   const commits = wf.steps.filter((s) => s.run && /git commit/.test(s.run));
-  assert.equal(commits.length, 4, 'four steps commit');
+  assert.equal(commits.length, 3, 'three steps commit');
 });
 
 test('no run: script contains a ${{ }} expression: values reach bash through env:', () => {
