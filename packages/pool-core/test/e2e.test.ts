@@ -21,6 +21,9 @@ import { MemoryMedium, MemoryStore } from '../src/vault.js';
 import { platformCsprng, randomBytes } from '../src/rng.js';
 import { toHex } from '../src/felt.js';
 import { decodeClaimLink } from '../src/claim.js';
+import { createLinkStore } from '../src/server/links.js';
+import { linkIdHex } from '../src/shortLink.js';
+import { shortLinkClient } from '../src/transport/shortLink.js';
 import { betaStatic, msFromWords } from '../src/keys.js';
 import { PROFILE_V48 } from '../src/constants.js';
 import { h, w } from './fixture.js';
@@ -644,6 +647,11 @@ describe('end to end: deposit, request, guard, prove before the click, send, rec
     // link 1 (default expiry), claimed by B
     const p1 = A.wal.planPayment({ to: { kind: 'claim' }, amountLamports: 200_000_000n });
     const r1 = await A.wal.send(await A.wal.prepare(p1), { waitLandingMs: 30_000 });
+    // founder 2026-10-16: its short link, on a worker's store (the sealed route itself is tested in shortLink.test.ts)
+    const store = createLinkStore({ store: new MemoryStore() });
+    const links = shortLinkClient({ origin: 'https://styx.test', post: (b) => store.apply(b), read: (s) => store.get(linkIdHex(s)) });
+    const short1 = A.wal.shortLinkSecrets('claim', r1.claimLink!);
+    expect(await links.share({ kind: 'claim', text: r1.claimLink!, secrets: short1 })).not.toBeNull();
     W.sim.endEpoch(); crowd(W.sim, 5); W.sim.endEpoch();
     W.setClock(W.sim.unixTs + 400);
     await A.wal.sync(); await B.wal.sync();
@@ -652,6 +660,8 @@ describe('end to end: deposit, request, guard, prove before the click, send, rec
     const p2 = A.wal.planPayment({ to: { kind: 'claim', expiresInSlots: 1 }, amountLamports: 150_000_000n });
     expect(p2.guard.verdict).toBe('send');
     const r2 = await A.wal.send(await A.wal.prepare(p2), { waitLandingMs: 30_000 });
+    const short2 = A.wal.shortLinkSecrets('claim', r2.claimLink!);
+    expect(await links.share({ kind: 'claim', text: r2.claimLink!, secrets: short2 })).not.toBeNull();
     W.sim.endEpoch();
     await A.wal.sync();
     const list = A.wal.claimRefunds();
@@ -661,8 +671,11 @@ describe('end to end: deposit, request, guard, prove before the click, send, rec
     // each entry gives the payer its own bearer link back (to share again), never a wallet of the payee
     expect(l1).toMatchObject({ link: r1.claimLink, landed: true, claimed: true, refunded: false });
     expect(l2).toMatchObject({ link: r2.claimLink, claimed: false, refunded: false });
-    // founder 2026-10-16: the claimed link is done (its short link is deleted), the unclaimed one is kept
+    // founder 2026-10-16: the claimed link is done and the wallet deletes its short link; the unclaimed one is kept
     expect(A.wal.shortLinksDone()).toEqual([{ kind: 'claim', text: r1.claimLink }]);
+    for (const d of A.wal.shortLinksDone()) expect(await links.remove(A.wal.shortLinkSecrets(d.kind, d.text))).toBe('deleted');
+    expect(await links.open(short1.s)).toEqual({ error: 'gone' });
+    expect(await links.open(short2.s)).toEqual({ payload: r2.claimLink });
     // before the expiry the wallet refuses the take-back, nothing reaches the relayer
     expect(l2.landed).toBe(true);
     const before = W.requests.length;
@@ -671,6 +684,8 @@ describe('end to end: deposit, request, guard, prove before the click, send, rec
     W.sim.endEpoch(); W.sim.endEpoch(); W.sim.endEpoch();
     W.setClock(W.sim.unixTs + 400);
     await A.wal.sync();
+    // past its expiry no holder can claim link 2 any more (only the take-back works): it is done before the take-back
+    expect(A.wal.shortLinksDone().map((x) => x.text).sort()).toEqual([r1.claimLink, r2.claimLink].sort());
     const readyBefore = A.wal.balance().v2.ready + A.wal.balance().v2.maturing.reduce((s, n) => s + n.v, 0n);
     await A.wal.vault().restoreTest();
     const landedBefore = W.sim.landed.length;
