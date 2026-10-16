@@ -687,13 +687,13 @@ const keypair = deriveStealthPrivateKey(
       <Block title={t('sdkDemo.installTitle')}>
         <CodeBlock
           title={t('sdkDemo.installCodeTitle')}
-          code={`# Stealth addresses and the service registry
+          code={`# Stealth addresses and the service registry (retired 2026-10-16, v1 only)
 pnpm add @protocol-01/specter-sdk
 
-# Pay button, subscription widgets, wallet provider
+# Pay button, subscription widgets, wallet provider (p01-js retired 2026-10-16, v1 only)
 pnpm add @protocol-01/p01-js @protocol-01/rpc-config
 
-# Server side for merchants: vaults, claims, license keys
+# Server side for merchants: vaults, claims, license keys (frozen, v1 only)
 pnpm add @protocol-01/merchant-sdk
 
 # Optional: Login with P-01

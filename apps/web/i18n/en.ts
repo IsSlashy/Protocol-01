@@ -588,9 +588,9 @@ const en = {
     installTitle: 'Install',
     installCodeTitle: 'pnpm (recommended)',
     // SDK card descriptions
-    sdkSpecterDesc: 'X25519 + ML-KEM-768 stealth addresses, keyed from an Ed25519 wallet',
+    sdkSpecterDesc: 'X25519 + ML-KEM-768 stealth addresses, keyed from an Ed25519 wallet. Retired 2026-10-16: v1 only, no longer maintained',
     sdkAuthDesc: 'Login with P-01',
-    sdkP01JsDesc: 'Pay button, subscription widgets, wallet provider',
+    sdkP01JsDesc: 'Pay button, subscription widgets, wallet provider. Retired 2026-10-16: v1 only, no longer maintained',
     sdkRpcConfigDesc: 'Multi-RPC with fallback',
     // Devnet Section
     devnetTitle: 'Devnet Testing',
@@ -699,7 +699,7 @@ const en = {
     // On-chain verification
     onChainVerifTitle: '4. Check and claim: the merchant side',
     onChainVerifDesc: 'A merchant reads the one vault a request is about and serves it or not, then claims the accrued periods. @protocol-01/merchant-sdk does both, with no API key.',
-    onChainVerifCodeTitle: 'merchant-sdk (server side)',
+    onChainVerifCodeTitle: 'merchant-sdk (server side, frozen)',
     // Architecture
     archNoServerTitle: 'The path of a subscription',
     archYourDapp: 'A note in the pool',

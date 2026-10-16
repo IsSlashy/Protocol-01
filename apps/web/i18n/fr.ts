@@ -559,9 +559,9 @@ const fr: Translations = {
     installTitle: 'Installation',
     installCodeTitle: 'pnpm (recommand\u00e9)',
     // SDK card descriptions
-    sdkSpecterDesc: 'Adresses furtives X25519 + ML-KEM-768, dérivées d’un portefeuille Ed25519',
+    sdkSpecterDesc: 'Adresses furtives X25519 + ML-KEM-768, dérivées d’un portefeuille Ed25519. Retiré le 2026-10-16 : v1 seulement, plus maintenu',
     sdkAuthDesc: 'Connexion avec P-01',
-    sdkP01JsDesc: 'Bouton de paiement, widgets d’abonnement, fournisseur de portefeuille',
+    sdkP01JsDesc: 'Bouton de paiement, widgets d’abonnement, fournisseur de portefeuille. Retiré le 2026-10-16 : v1 seulement, plus maintenu',
     sdkRpcConfigDesc: 'Multi-RPC avec basculement',
     // Devnet Section
     devnetTitle: 'Tests Devnet',
@@ -670,7 +670,7 @@ const fr: Translations = {
     // On-chain verification
     onChainVerifTitle: '4. Vérifier et réclamer : côté marchand',
     onChainVerifDesc: 'Un marchand lit le coffre qu’une demande concerne et la sert ou non, puis réclame les périodes échues. @protocol-01/merchant-sdk fait les deux, sans clé API.',
-    onChainVerifCodeTitle: 'merchant-sdk (côté serveur)',
+    onChainVerifCodeTitle: 'merchant-sdk (côté serveur, gelé)',
     // Architecture
     archNoServerTitle: 'Le chemin d’un abonnement',
     archYourDapp: 'Une note du pool',
