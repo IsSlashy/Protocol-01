@@ -38,6 +38,16 @@ const SHORT_RENEW_SECONDS = 30 * 86_400;
  */
 const SHORT_CHECK_SECONDS = 86_400;
 /**
+ * verify3 F8: the address link's id is public (anyone computes it from the link), so its read-back must never sit next
+ * to a delete of a request's or a claim's link: the worker would tie that address to those payments. A page does one
+ * of the two jobs, never both (shortLinkJob), and either job is skipped while the other was ATTEMPTED within
+ * SHORT_QUIET_SECONDS, on any page of this browser (SHORT_QUIET_KEY), or at all on this page. 30 minutes: six times the
+ * longest delay of a delete run (1 to 5 minutes after open).
+ */
+export const SHORT_QUIET_SECONDS = 30 * 60;
+/** the last delete attempt and the last address read-back attempt (unix seconds), `${deleteAt}:${readAt}` */
+export const SHORT_QUIET_KEY = "v2:short-links-quiet";
+/**
  * The ids (hex, nothing else) of the request and claim short links this device made and has not deleted yet: once the
  * request is paid or the link payment claimed or taken back, cleanShortLinks deletes them with the owner token.
  */
@@ -83,11 +93,17 @@ export interface LiveWallet {
    */
   cleanShortLinks(): Promise<number>;
   /**
-   * verify3 F4: reads this wallet's Styx address link back (at most once a day, after cleanShortLinks in the same
-   * delayed run) and puts it again with the owner token when the worker no longer holds it, or holds a blob that does
-   * not open to the address ('gone'); a route that does not answer changes nothing.
+   * verify3 F4: reads this wallet's Styx address link back (at most once a day, on a page whose job is the address,
+   * shortLinkJob) and puts it again with the owner token when the worker no longer holds it, or holds a blob that does
+   * not open to the address ('gone'); a route that does not answer changes nothing. verify3 F8: skipped on a page that
+   * attempted a delete, and within SHORT_QUIET_SECONDS of a delete attempt on any page.
    */
   checkShortAddress(): Promise<"ok" | "renewed" | "skipped" | "failed">;
+  /**
+   * verify3 F8: which job this page's delayed short-link run does: the address read-back (only when one is due, and then
+   * on one page in two, drawn) or the deletes, never both on one page.
+   */
+  shortLinkJob(random?: () => number): Promise<"address" | "clean">;
 }
 
 export interface LiveExtras {
@@ -258,10 +274,37 @@ export async function liveWallet(o: {
     return p;
   }
 
+  // verify3 F8: what this page attempted (an attempt counts, whatever its outcome), and the same across pages
+  let deleteAttempted = false;
+  let readAttempted = false;
+  const nowSeconds = () => Math.floor((o.now ?? Date.now)() / 1000);
+  async function quiet(): Promise<{ deleteAt: number; readAt: number }> {
+    const [d, r] = String((await store.getAny(SHORT_QUIET_KEY)) ?? "").split(":");
+    return { deleteAt: Number(d) || 0, readAt: Number(r) || 0 };
+  }
+  async function mark(job: "delete" | "read") {
+    const q = await quiet();
+    const t = nowSeconds();
+    await store.putAny(SHORT_QUIET_KEY, job === "delete" ? `${t}:${q.readAt}` : `${q.deleteAt}:${t}`);
+  }
+
+  async function addressCheckDue(): Promise<boolean> {
+    if (!o.links || !open || !address) return false;
+    const id = linkIdHex(core.shortLinkSecrets("address", address).s);
+    const [heldId, , checked] = String((await store.getAny(SHORT_ADDRESS_KEY)) ?? "").split(":");
+    return heldId === id && nowSeconds() - Number(checked || 0) >= SHORT_CHECK_SECONDS;
+  }
+
+  async function shortLinkJob(random: () => number = Math.random): Promise<"address" | "clean"> {
+    return (await addressCheckDue()) && random() < 0.5 ? "address" : "clean";
+  }
+
   async function cleanShortLinks(): Promise<number> {
     const links = o.links;
     // verify3 F7: only after this session's latest sync verified against the chain (no mirror decides a delete)
     if (!links || !open || !core.syncVerified?.()) return 0;
+    // verify3 F8: never on a page that read the address link back, nor within the quiet time of a read on any page
+    if (readAttempted || nowSeconds() - (await quiet()).readAt < SHORT_QUIET_SECONDS) return 0;
     await madeChain;
     const made = new Set(await readMade());
     if (made.size === 0) return 0;
@@ -270,6 +313,9 @@ export async function liveWallet(o: {
       const secrets = core.shortLinkSecrets(d.kind, d.text);
       const id = linkIdHex(secrets.s);
       if (!made.has(id)) continue;
+      // marked before it is sent: an attempt that fails still keeps the address read-back away
+      deleteAttempted = true;
+      await mark("delete");
       const out = await links.remove(secrets).catch(() => "busy" as const);
       if (out !== "deleted" && out !== "missing") continue; // asked again at the next open
       made.delete(id);
@@ -282,12 +328,16 @@ export async function liveWallet(o: {
   async function checkShortAddress(): Promise<"ok" | "renewed" | "skipped" | "failed"> {
     const links = o.links;
     if (!links || !open || !address || !core.syncVerified?.()) return "skipped";
+    // verify3 F8: never on a page that attempted a delete, nor within the quiet time of a delete attempt on any page
+    if (deleteAttempted || nowSeconds() - (await quiet()).deleteAt < SHORT_QUIET_SECONDS) return "skipped";
     const secrets = core.shortLinkSecrets("address", address);
     const id = linkIdHex(secrets.s);
-    const nowS = Math.floor((o.now ?? Date.now)() / 1000);
+    const nowS = nowSeconds();
     const [heldId, until, checked] = String((await store.getAny(SHORT_ADDRESS_KEY)) ?? "").split(":");
     // never made on this device (the screen puts it when it shows it), or read back less than a day ago
     if (heldId !== id || nowS - Number(checked || 0) < SHORT_CHECK_SECONDS) return "skipped";
+    readAttempted = true;
+    await mark("read");
     const r = await links.open(secrets.s);
     if ("payload" in r && r.payload === shortLinkPayload("address", address)) {
       await store.putAny(SHORT_ADDRESS_KEY, `${id}:${until}:${nowS}`);
@@ -399,6 +449,7 @@ export async function liveWallet(o: {
     sync: runSync,
     cleanShortLinks,
     checkShortAddress,
+    shortLinkJob,
   };
 }
 
