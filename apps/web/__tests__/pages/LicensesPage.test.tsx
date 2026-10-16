@@ -104,8 +104,10 @@ describe('/licenses: the licence texts are the files, verbatim', () => {
     );
     // 15 until 2026-09-23, when eight packages nothing used were deleted
     // (arcium-sdk, privacy-toolkit, react-native-zk, specter-js, ui,
-    // whitelist-sdk, zk-sdk, zkspl-sdk). Seven packages carry a LICENSE today.
-    expect(pkgs.length).toBeGreaterThanOrEqual(7);
+    // whitelist-sdk, zk-sdk, zkspl-sdk); seven until 2026-10-16, when the v1
+    // SDKs privacy-sdk, specter-sdk and p01-js were retired. Four packages
+    // carry a LICENSE today.
+    expect(pkgs.length).toBeGreaterThanOrEqual(4);
     for (const d of pkgs) {
       expect(repoFile(path.join('packages', d, 'LICENSE')), d).toBe(PROJECT_LICENSE_TEXT);
     }
