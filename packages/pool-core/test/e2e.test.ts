@@ -20,7 +20,7 @@ import { httpMirror, httpRelayer, type FetchLike } from '../src/transport/http.j
 import { MemoryMedium, MemoryStore } from '../src/vault.js';
 import { platformCsprng, randomBytes } from '../src/rng.js';
 import { toHex } from '../src/felt.js';
-import { decodeClaimLink } from '../src/claim.js';
+import { CLAIM_EXPIRY_GRID_SLOTS, CLAIM_LIFETIME_SLOTS, decodeClaimLink } from '../src/claim.js';
 import { createLinkStore } from '../src/server/links.js';
 import { linkIdHex } from '../src/shortLink.js';
 import { shortLinkClient } from '../src/transport/shortLink.js';
@@ -653,6 +653,7 @@ describe('end to end: deposit, request, guard, prove before the click, send, rec
     W.setClock(W.sim.unixTs + 400);
     await A.wal.sync();
     // link 1 (default expiry), claimed by B
+    const planSlot = W.sim.slot;
     const p1 = A.wal.planPayment({ to: { kind: 'claim' }, amountLamports: 200_000_000n });
     const r1 = await A.wal.send(await A.wal.prepare(p1), { waitLandingMs: 30_000 });
     // founder 2026-10-16: its short link, on a worker's store (the sealed route itself is tested in shortLink.test.ts)
@@ -679,6 +680,11 @@ describe('end to end: deposit, request, guard, prove before the click, send, rec
     // each entry gives the payer its own bearer link back (to share again), never a wallet of the payee
     expect(l1).toMatchObject({ link: r1.claimLink, landed: true, claimed: true, refunded: false });
     expect(l2).toMatchObject({ link: r2.claimLink, claimed: false, refunded: false });
+    // sdkv2-2026-10-17: the default link lives 7 days past its maturity, on the hour grid (claim.ts claimExpiry)
+    expect(l1.tExp % CLAIM_EXPIRY_GRID_SLOTS).toBe(0n);
+    expect(l1.tExp - planSlot).toBeGreaterThanOrEqual(CLAIM_LIFETIME_SLOTS);
+    expect(l1.tExp - planSlot).toBeLessThanOrEqual(CLAIM_LIFETIME_SLOTS + 2_250n + CLAIM_EXPIRY_GRID_SLOTS);
+    expect(decodeClaimLink(r1.claimLink!).tExp).toBe(l1.tExp);
     // founder 2026-10-16: the claimed link is done and the wallet deletes its short link; the unclaimed one is kept
     expect(A.wal.shortLinksDone()).toEqual([{ kind: 'claim', text: r1.claimLink }]);
     for (const d of A.wal.shortLinksDone()) expect(await links.remove(A.wal.shortLinkSecrets(d.kind, d.text))).toBe('deleted');
