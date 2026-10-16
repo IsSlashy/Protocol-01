@@ -24,7 +24,10 @@ import { encodeRequest } from '../src/notes.js';
 import { encodeStatic } from '../src/staticAddr.js';
 import { base64url } from '../src/notes.js';
 import { platformCsprng, randomBytes } from '../src/rng.js';
-import { toHex, utf8 } from '../src/felt.js';
+import { concat, toHex, utf8 } from '../src/felt.js';
+import { hkdf } from '@noble/hashes/hkdf.js';
+import { hmac } from '@noble/hashes/hmac.js';
+import { sha256 } from '@noble/hashes/sha2.js';
 import {
   decodeLinkBody, encodeLinkDelete, encodeLinkPut, openShortLink, readShortLink, sealShortLink, shortLinkKeys, shortLinkPayload,
   shortLinkRoute, shortLinkSecrets, shortLinkUrl, shortLinkWalletKey, LINK_BODY_BYTES, SHORT_LINK_BLOB_BYTES, SHORT_LINK_MAX_TTL,
@@ -96,6 +99,13 @@ describe('the link and its blob', () => {
     expect(key).toHaveLength(32);
     expect(holds(key, id)).toBe(false);
     expect(holds(a.owner, id) || holds(key, a.owner.subarray(0, 16)) || holds(a.s, a.owner.subarray(0, 16))).toBe(false);
+    // the owner token is no derivation of s a holder could run (the wallet's key is needed)
+    for (const l of ['owner', 'delete', 'id', 'key', 's', 'wallet', 'owner-tag']) {
+      const info = utf8(`P01/v2/short-link/${l}`);
+      expect(toHex(hkdf(sha256, a.s, new Uint8Array(0), info, 32))).not.toBe(toHex(a.owner));
+      expect(toHex(hmac(sha256, a.s, info))).not.toBe(toHex(a.owner));
+      expect(toHex(hmac(sha256, a.s, concat(info, utf8('request=a'))))).not.toBe(toHex(a.owner));
+    }
   });
 
   it('reads only a canonical 43-character s on /r; routes only a request, an address or a claim link', () => {
