@@ -119,7 +119,7 @@ Protocol-01/
 │   ├── pool-core/             the v2 core: wallet, plug-and-play API, prover client, chain, transports, worker (unpublished)
 │   ├── pay-core/              internal, v1 stealth adapters of the web app (unpublished)
 │   ├── stark-prover/          the v1 prover (v1 only)
-│   ├── privacy-sdk/ specter-sdk/ merchant-sdk/ auth-sdk/ p01-js/   v1 only (see each README)
+│   ├── merchant-sdk/ auth-sdk/  v1 only (see each README); merchant-sdk frozen until v2 subscriptions
 │   └── rpc-config/            Solana RPC failover helper
 ├── v2/                        the v2 Rust workspace: Poseidon2, the extension-field transcript, the v2 circuit and its WASM
 ├── programs/                  the Anchor programs above

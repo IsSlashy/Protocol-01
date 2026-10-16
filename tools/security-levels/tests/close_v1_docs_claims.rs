@@ -338,7 +338,7 @@ fn the_evaluator_guide_post_quantum_lines_carry_the_ed25519_caveat() {
 /// F65, second pass: the TL;DR stealth line must name where the key-exchange
 /// keys really come from on each path, and must not rest on a Shor
 /// re-derivation. The SDK derives the stealth ML-KEM seed from the mnemonic
-/// seed (`packages/specter-sdk/src/wallet/create.ts`, `deriveKemSeed`); only
+/// seed (`packages/pay-core/src/specter/wallet/create.ts`, `deriveKemSeed`); only
 /// the web note-encryption keys (`deriveNoteEncryptionKeys` over `walletSeed`)
 /// come from one Ed25519 wallet signature. Shor on the public key yields the
 /// scalar, not the RFC 8032 nonce prefix, so reproducing that signature is not
