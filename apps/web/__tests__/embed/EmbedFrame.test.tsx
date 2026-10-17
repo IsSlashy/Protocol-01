@@ -46,14 +46,19 @@ vi.mock('@/lib/v2/live/idbStore', () => {
   return { idbStore: () => ({ get: async (k: string) => kv.get(k), put: async (k: string, v: Uint8Array) => void kv.set(k, v) }) };
 });
 vi.mock('@/lib/net/shortLinkRead', () => ({ openShortLinkHere: vi.fn(async () => ({ payload: CLAIM })) }));
-const gateMock = vi.hoisted(() => ({ accepts: true, armed: true }));
+// disarm() as the real gate does it: off, and a press not taken, until the test wakes it (follow: false keeps it awake)
+const gateMock = vi.hoisted(() => ({ accepts: true, armed: true, disarms: 0, follow: true }));
 // a public Solana wallet as parseRecipient reads it (the web3 decoder answers differently across this file's tests)
 const WALLET = '7gWpzSZALYz3Um8G7yUxaT6Av2tvw1Cn6VAhSZSB6QmU';
 vi.mock('@/lib/pay-v2/amount', async (orig) => {
   const real = await orig<typeof import('@/lib/pay-v2/amount')>();
   return { ...real, parseRecipient: (s: string) => (s === '7gWpzSZALYz3Um8G7yUxaT6Av2tvw1Cn6VAhSZSB6QmU' ? { kind: 'address', address: s } : real.parseRecipient(s)) };
 });
-vi.mock('@/lib/embed/confirmGate', () => ({ useConfirmGate: () => ({ armed: gateMock.armed, press: () => {}, accepts: () => gateMock.accepts }) }));
+const disarm = () => {
+  gateMock.disarms += 1;
+  if (gateMock.follow) [gateMock.armed, gateMock.accepts] = [false, false];
+};
+vi.mock('@/lib/embed/confirmGate', () => ({ useConfirmGate: () => ({ armed: gateMock.armed, press: () => {}, accepts: () => gateMock.accepts, disarm }) }));
 
 function wallet(o: { ready: bigint }) {
   return {
@@ -107,6 +112,8 @@ function surfaceIsStatusesOnly() {
 beforeEach(() => {
   gateMock.accepts = true;
   gateMock.armed = true;
+  gateMock.disarms = 0;
+  gateMock.follow = true;
   chain.slot = 1_000;
   vi.stubEnv('NEXT_PUBLIC_STYX_V2', '1');
   parent = { postMessage: vi.fn() };
@@ -183,7 +190,7 @@ describe('the SDK frame: what a partner page receives', () => {
     expect(screen.queryByTestId('embed-link')).toBeNull();
     deliver(LOOFTA, parent, { type: 'styx:open', v: 2, id: ID, mode: 'link', amount: '0.25' });
     const confirm = await screen.findByTestId('embed-confirm');
-    await waitFor(() => expect(confirm).not.toBeDisabled());
+    await waitFor(() => expect(confirm).toHaveAttribute('aria-disabled', 'false'));
     fireEvent.click(confirm);
     const url = await screen.findByTestId('embed-link-url');
     await waitFor(() => expect(url.textContent).toBe(`${LOOFTA}/r#${SECRET}`));
@@ -206,7 +213,7 @@ describe('the SDK frame: what a partner page receives', () => {
     await frame();
     deliver(LOOFTA, parent, { type: 'styx:open', v: 2, id: ID, mode: 'link', amount: '0.25' });
     const confirm = await screen.findByTestId('embed-confirm');
-    await waitFor(() => expect(confirm).not.toBeDisabled());
+    await waitFor(() => expect(confirm).toHaveAttribute('aria-disabled', 'false'));
     expect(confirm.getAttribute('data-gate')).toBe('armed');
     gateMock.accepts = false;
     fireEvent.click(confirm);
@@ -242,7 +249,7 @@ describe('the SDK frame: what a partner page receives', () => {
     await frame();
     deliver(LOOFTA, parent, { type: 'styx:open', v: 2, id: ID, mode: 'link', amount: '0.25' });
     const confirm = await screen.findByTestId('embed-confirm');
-    await waitFor(() => expect(confirm).not.toBeDisabled());
+    await waitFor(() => expect(confirm).toHaveAttribute('aria-disabled', 'false'));
     fireEvent.click(confirm);
     // a failure: said, with Try again; the partner is told nothing yet
     await screen.findByTestId('embed-failed');
@@ -251,7 +258,7 @@ describe('the SDK frame: what a partner page receives', () => {
     fail = false;
     fireEvent.click(screen.getByTestId('embed-retry'));
     await waitFor(() => expect(w.prepare).toHaveBeenCalledTimes(2));
-    await waitFor(() => expect(screen.getByTestId('embed-confirm')).not.toBeDisabled());
+    await waitFor(() => expect(screen.getByTestId('embed-confirm')).toHaveAttribute('aria-disabled', 'false'));
     fireEvent.click(screen.getByTestId('embed-confirm'));
     await screen.findByTestId('embed-link-url');
     expect(preps).toHaveLength(2);
@@ -270,7 +277,7 @@ describe('the SDK frame: what a partner page receives', () => {
     const r = await frame();
     deliver(LOOFTA, parent, { type: 'styx:open', v: 2, id: ID, mode: 'link', amount: '0.25' });
     const confirm = await screen.findByTestId('embed-confirm');
-    await waitFor(() => expect(confirm).not.toBeDisabled());
+    await waitFor(() => expect(confirm).toHaveAttribute('aria-disabled', 'false'));
     fireEvent.click(confirm);
     await waitFor(() => expect(w.send).toHaveBeenCalledTimes(1));
     // PayV2Live gives a new view object on a walletReady event, a read-route change or a stale-link hint
@@ -292,7 +299,7 @@ describe('the SDK frame: what a partner page receives', () => {
     expect((await screen.findByTestId('embed-recipient')).textContent).toContain(OPEN_REQUEST.slice(-8));
     const confirm = screen.getByTestId('embed-confirm');
     expect(confirm.textContent).toBe('Pay 0.25 SOL');
-    await waitFor(() => expect(confirm).not.toBeDisabled());
+    await waitFor(() => expect(confirm).toHaveAttribute('aria-disabled', 'false'));
     expect(w.planPayment).toHaveBeenCalledWith(expect.objectContaining({ to: { kind: 'request', text: OPEN_REQUEST }, amountLamports: 250_000_000n }));
     fireEvent.click(confirm);
     await screen.findByTestId('embed-paid');
@@ -309,7 +316,7 @@ describe('the SDK frame: what a partner page receives', () => {
     await frame();
     deliver(LOOFTA, parent, { type: 'styx:open', v: 2, id: ID, mode: 'send', amount: '0.25', to: OPEN_REQUEST });
     const confirm = await screen.findByTestId('embed-confirm');
-    await waitFor(() => expect(confirm).not.toBeDisabled());
+    await waitFor(() => expect(confirm).toHaveAttribute('aria-disabled', 'false'));
     const pp = await w.prepare.mock.results[0].value;
     fireEvent.click(screen.getByTestId('embed-cancel'));
     expect((await screen.findByTestId('embed-cancelled')).textContent).toContain('Loofta was told you stopped it');
@@ -366,7 +373,7 @@ describe('the SDK frame: what a partner page receives', () => {
     await frame();
     deliver(LOOFTA, parent, { type: 'styx:open', v: 2, id: ID, mode: 'link', amount: '0.25' });
     const confirm = await screen.findByTestId('embed-confirm');
-    await waitFor(() => expect(confirm).not.toBeDisabled());
+    await waitFor(() => expect(confirm).toHaveAttribute('aria-disabled', 'false'));
     act(() => {
       fireEvent.click(confirm);
       fireEvent.click(confirm);
@@ -478,7 +485,7 @@ describe('the SDK frame: what a partner page receives', () => {
     const open = vi.spyOn(window, 'open').mockImplementation(() => tab as unknown as Window);
     await frame();
     deliver(LOOFTA, parent, { type: 'styx:open', v: 2, id: ID, mode: 'link', amount: '0.25' });
-    expect(await screen.findByTestId('embed-confirm')).toBeDisabled();
+    expect(await screen.findByTestId('embed-confirm')).toHaveAttribute('aria-disabled', 'true');
     fireEvent.click(await screen.findByTestId('embed-pair-start'));
     const nonce = /#pair=loofta\.([0-9a-f]{32})$/.exec(String(open.mock.calls[0][0]))![1];
     expect(open.mock.calls[0][2]).toBeUndefined();
@@ -588,7 +595,7 @@ describe('sdkux-2026-10-17: the frame inline in the partner card (the loader con
     expect(box.contains(confirm)).toBe(true);
     // no card inside the partner's card
     expect(screen.getByTestId('embed-link').className).not.toContain('card');
-    await waitFor(() => expect(confirm).not.toBeDisabled());
+    await waitFor(() => expect(confirm).toHaveAttribute('aria-disabled', 'false'));
     fireEvent.click(confirm);
     const url = await screen.findByTestId('embed-link-url');
     await waitFor(() => expect(url.textContent).toBe(`${LOOFTA}/r#${SECRET}`));
@@ -618,7 +625,7 @@ describe('sdkux-2026-10-17: the frame inline in the partner card (the loader con
       await frame();
       deliver(LOOFTA, parent, { type: 'styx:open', v: 2, id: ID, mode: 'link', amount: '0.25' });
       const confirm = await screen.findByTestId('embed-confirm');
-      await waitFor(() => expect(confirm).not.toBeDisabled());
+      await waitFor(() => expect(confirm).toHaveAttribute('aria-disabled', 'false'));
       fireEvent.click(confirm);
       await waitFor(() => expect(screen.getByTestId('embed-link-url').textContent).toBe(`${LOOFTA}/r#${SECRET}`));
       fireEvent.click(screen.getByTestId('embed-share'));
@@ -639,12 +646,12 @@ describe('sdkux-2026-10-17: the frame inline in the partner card (the loader con
     deliver(LOOFTA, parent, { type: 'styx:open', v: 2, id: ID, mode: 'link', amount: '0.25' });
     const confirm = await screen.findByTestId('embed-confirm');
     await waitFor(() => expect(screen.getByTestId('embed-line').textContent).toBe(en.v2.embed.gateShort));
-    expect(confirm).toBeDisabled();
+    expect(confirm).toHaveAttribute('aria-disabled', 'true');
     gateMock.armed = true;
     gateMock.accepts = false;
     const { default: EmbedFrame } = await import('@/components/embed/EmbedFrame');
     r.rerender(<EmbedFrame integratorId="loofta" />);
-    await waitFor(() => expect(confirm).not.toBeDisabled());
+    await waitFor(() => expect(confirm).toHaveAttribute('aria-disabled', 'false'));
     expect(screen.getByTestId('embed-line').textContent).toBe(en.v2.embed.linkLine);
     fireEvent.click(confirm);
     expect((await screen.findByTestId('embed-gate-again')).textContent).toBe(en.v2.embed.gateAgain);
@@ -743,5 +750,171 @@ describe('sdkux-2026-10-17: the frame inline in the partner card (the loader con
       rect.mockRestore();
       window.ResizeObserver = before;
     }
+  });
+});
+
+describe('team lead 2026-10-17: the partner changes the amount before the send (rules b to e)', () => {
+  const update = (amount: unknown, o: { origin?: string; source?: unknown; id?: string; extra?: object } = {}) =>
+    deliver(o.origin ?? LOOFTA, o.source ?? parent, { type: 'styx:amount', v: 2, id: o.id ?? ID, amount, ...(o.extra ?? {}) });
+  const kinds = () => posted().map((c) => c[0].status ?? c[0].type).filter((k) => k !== 'styx:size');
+  const preps = (w: ReturnType<typeof wallet>) => {
+    const made: { cancel: ReturnType<typeof vi.fn> }[] = [];
+    w.prepare = vi.fn(async () => {
+      const p = { cancel: vi.fn() };
+      made.push(p);
+      return p;
+    }) as never;
+    return made;
+  };
+
+  it('(b) the new amount shows at once, the proof is dropped and made again, the confirm disarmed; the payment goes at the new amount', async () => {
+    const w = wallet({ ready: 1_000_000_000n });
+    const made = preps(w);
+    live.value = { wallet: w as never, depositSigner: null, privateBalance: null, opening: false };
+    const r = await frame();
+    const { default: EmbedFrame } = await import('@/components/embed/EmbedFrame');
+    deliver(LOOFTA, parent, { type: 'styx:open', v: 2, id: ID, mode: 'link', amount: '0.25' });
+    const confirm = await screen.findByTestId('embed-confirm');
+    await waitFor(() => expect(confirm).toHaveAttribute('aria-disabled', 'false'));
+    update('0.3');
+    expect(gateMock.disarms).toBe(1);
+    await waitFor(() => expect(confirm.textContent).toBe('Pay 0.3 SOL and make the link'));
+    expect(made[0].cancel).toHaveBeenCalled();
+    expect(w.planPayment).toHaveBeenLastCalledWith(expect.objectContaining({ amountLamports: 300_000_000n }));
+    await waitFor(() => expect(made).toHaveLength(2));
+    // the gate off since the update: the button stays off until it wakes a second later
+    expect(confirm).toHaveAttribute('aria-disabled', 'true');
+    gateMock.armed = gateMock.accepts = true;
+    r.rerender(<EmbedFrame integratorId="loofta" />);
+    await waitFor(() => expect(confirm).toHaveAttribute('aria-disabled', 'false'));
+    fireEvent.click(confirm);
+    const url = await screen.findByTestId('embed-link-url');
+    expect(w.send).toHaveBeenCalledTimes(1);
+    expect((w.send.mock.calls[0] as unknown[])[0]).toBe(made[1]);
+    expect(url.getAttribute('data-amount')).toBe('0.3');
+    expect(kinds()).toEqual(['styx:ready', 'sent']);
+    surfaceIsStatusesOnly();
+  });
+
+  it('(c) the bait and switch: an update that lands just before the click; the click is refused and said, never paid at either amount', async () => {
+    const w = wallet({ ready: 1_000_000_000n });
+    const made = preps(w);
+    live.value = { wallet: w as never, depositSigner: null, privateBalance: null, opening: false };
+    await frame();
+    deliver(LOOFTA, parent, { type: 'styx:open', v: 2, id: ID, mode: 'link', amount: '0.25' });
+    const confirm = await screen.findByTestId('embed-confirm');
+    await waitFor(() => expect(confirm).toHaveAttribute('aria-disabled', 'false'));
+    // the gate here stays awake and takes every press: what refuses the click is that the proof it would send pays an
+    // amount no longer the one asked (the gate's own disarm is tested with the hook, sdkProtocol.test.ts)
+    gateMock.follow = false;
+    act(() => {
+      const e = new Event('message');
+      Object.defineProperties(e, { origin: { value: LOOFTA }, source: { value: parent }, data: { value: { type: 'styx:amount', v: 2, id: ID, amount: '0.3' } } });
+      window.dispatchEvent(e);
+      fireEvent.click(confirm);
+    });
+    expect((await screen.findByTestId('embed-gate-again')).textContent).toBe(en.v2.embed.gateAgain);
+    await act(async () => {});
+    expect(w.send).not.toHaveBeenCalled();
+    expect(gateMock.disarms).toBe(1);
+    // once the proof for 0.3 is ready, the user's own click pays 0.3, with that proof
+    await waitFor(() => expect(made).toHaveLength(2));
+    await waitFor(() => expect(confirm).toHaveAttribute('aria-disabled', 'false'));
+    fireEvent.click(confirm);
+    await screen.findByTestId('embed-link-url');
+    expect(w.send).toHaveBeenCalledTimes(1);
+    expect((w.send.mock.calls[0] as unknown[])[0]).toBe(made[1]);
+  });
+
+  it('(c) the inline frame: a click right after an update is refused with the visible "not sent yet" line', async () => {
+    window.history.replaceState(null, '', '/embed/loofta?layout=inline');
+    const w = wallet({ ready: 1_000_000_000n });
+    preps(w);
+    live.value = { wallet: w as never, depositSigner: null, privateBalance: null, opening: false };
+    await frame();
+    deliver(LOOFTA, parent, { type: 'styx:open', v: 2, id: ID, mode: 'link', amount: '0.25' });
+    const confirm = await screen.findByTestId('embed-confirm');
+    await waitFor(() => expect(confirm).toHaveAttribute('aria-disabled', 'false'));
+    update('0.3');
+    await waitFor(() => expect(confirm.textContent).toBe('Pay 0.3 SOL privately'));
+    expect(screen.getByTestId('embed-amount-line').textContent).toBe('0.3 SOL · fee 0.00065 SOL');
+    fireEvent.click(confirm);
+    expect(screen.getByTestId('embed-gate-again').textContent).toBe(en.v2.embed.gateAgain);
+    expect(w.send).not.toHaveBeenCalled();
+  });
+
+  it('(d) an update while the payment leaves, after "sent" or after Cancel is ignored and logged, never applied', async () => {
+    const info = vi.spyOn(console, 'info').mockImplementation(() => {});
+    const w = wallet({ ready: 1_000_000_000n });
+    let finish: (v: unknown) => void = () => {};
+    w.send = vi.fn(() => new Promise((r) => { finish = r; })) as never;
+    live.value = { wallet: w as never, depositSigner: null, privateBalance: null, opening: false };
+    const r = await frame();
+    deliver(LOOFTA, parent, { type: 'styx:open', v: 2, id: ID, mode: 'link', amount: '0.25' });
+    const confirm = await screen.findByTestId('embed-confirm');
+    await waitFor(() => expect(confirm).toHaveAttribute('aria-disabled', 'false'));
+    fireEvent.click(confirm);
+    await waitFor(() => expect(w.send).toHaveBeenCalledTimes(1));
+    const planned = w.planPayment.mock.calls.length;
+    update('0.3');
+    expect(info).toHaveBeenCalledWith('Styx: an amount change after the payment started is ignored.');
+    expect(gateMock.disarms).toBe(0);
+    await act(async () => finish({ planId: 'p1', attempts: 1, slot: 5n, claimLink: CLAIM }));
+    expect((await screen.findByTestId('embed-link-url')).getAttribute('data-amount')).toBe('0.25');
+    update('0.4');
+    expect(info).toHaveBeenCalledTimes(2);
+    expect(w.planPayment.mock.calls.length).toBe(planned);
+    expect(screen.getByTestId('embed-link-url').getAttribute('data-amount')).toBe('0.25');
+    r.unmount();
+    // after Cancel
+    const w2 = wallet({ ready: 1_000_000_000n });
+    live.value = { wallet: w2 as never, depositSigner: null, privateBalance: null, opening: false };
+    await frame();
+    deliver(LOOFTA, parent, { type: 'styx:open', v: 2, id: ID, mode: 'link', amount: '0.25' });
+    await screen.findByTestId('embed-confirm');
+    fireEvent.click(screen.getByTestId('embed-cancel'));
+    await screen.findByTestId('embed-cancelled');
+    const before = w2.planPayment.mock.calls.length;
+    update('0.3');
+    expect(info).toHaveBeenCalledTimes(3);
+    await act(async () => {});
+    expect(w2.planPayment.mock.calls.length).toBe(before);
+    expect(w2.send).not.toHaveBeenCalled();
+  });
+
+  it('(e) only from the partner origin and window, for this request, in the exact shape; the minimum and the cap as at mount; never for a claim', async () => {
+    const w = wallet({ ready: 1_000_000_000n });
+    live.value = { wallet: w as never, depositSigner: null, privateBalance: null, opening: false };
+    const r = await frame();
+    deliver(LOOFTA, parent, { type: 'styx:open', v: 2, id: ID, mode: 'link', amount: '0.25' });
+    const confirm = await screen.findByTestId('embed-confirm');
+    await waitFor(() => expect(confirm).toHaveAttribute('aria-disabled', 'false'));
+    const planned = w.planPayment.mock.calls.length;
+    update('0.3', { origin: 'https://evil.example' });
+    update('0.3', { source: {} });
+    update('0.3', { id: 'zzzzzzzzzzzzzzzz' });
+    update('0.3', { extra: { to: 'x' } });
+    for (const bad of ['0', '0.0', 'abc', '1e3', '100', '-1', 0.3, null]) update(bad);
+    await act(async () => {});
+    expect(gateMock.disarms).toBe(0);
+    expect(w.planPayment.mock.calls.length).toBe(planned);
+    expect(confirm.textContent).toBe('Pay 0.25 SOL and make the link');
+    // a well-formed amount under the smallest note: shown and said as at mount, nothing proved for it
+    update('0.001');
+    await waitFor(() => expect(confirm.textContent).toBe('Pay 0.001 SOL and make the link'));
+    expect(screen.getByText('The smallest payment is 0.00225 SOL.')).toBeInTheDocument();
+    expect(w.planPayment.mock.calls.length).toBe(planned);
+    expect(confirm).toHaveAttribute('aria-disabled', 'true');
+    fireEvent.click(confirm);
+    expect(w.send).not.toHaveBeenCalled();
+    r.unmount();
+    // a claim takes no amount
+    const wc = wallet({ ready: 0n });
+    live.value = { wallet: wc as never, depositSigner: null, privateBalance: null, opening: false };
+    await frame();
+    deliver(LOOFTA, parent, { type: 'styx:open', v: 2, id: ID, mode: 'claim', secret: SECRET });
+    await screen.findByTestId('embed-claim-button');
+    update('0.3');
+    expect(screen.getByTestId('embed-claim').textContent).toContain('0.25 SOL for you');
   });
 });

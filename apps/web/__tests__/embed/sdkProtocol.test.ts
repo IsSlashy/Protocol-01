@@ -4,10 +4,10 @@ import { createRequire } from 'node:module';
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { INTEGRATORS, integratorProblem, looftaDemoIntegrator, testIntegrator } from '@/lib/embed/integratorList.mjs';
 import { claimPageBase, integratorById, integrators, isIntegratorOrigin } from '@/lib/embed/integrators';
-import { acceptRequest, frameIntegrator, parentAllowed, parseRequest, readyMessage, sizeMessage, statusMessage } from '@/lib/embed/protocol';
+import { acceptAmountUpdate, acceptRequest, frameIntegrator, parentAllowed, parseAmountUpdate, parseRequest, readyMessage, sizeMessage, statusMessage } from '@/lib/embed/protocol';
 import { acceptFund, acceptPair, acceptPaired, fundMessage, pairMessage, pairUrl, readPairFragment } from '@/lib/embed/pairing';
 import { act, renderHook } from '@testing-library/react';
-import { CONFIRM_MIN_MS, gateCore, useConfirmGate } from '@/lib/embed/confirmGate';
+import { CONFIRM_MIN_MS, gateCore, PERSPECTIVE_HINT, useConfirmGate } from '@/lib/embed/confirmGate';
 
 /**
  * sdkv2-2026-10-17: the SDK v2's integrator list, the frame's message checks, the pairing with /app, the confirm gate
@@ -209,6 +209,41 @@ describe('sdkux-2026-10-17: the inline frame height and the funding ask', () => 
   });
 });
 
+describe('team lead 2026-10-17: the partner amount update', () => {
+  const REQ = { id: 'abcdef0123456789', mode: 'link' as const, amount: '0.5' };
+  const ok = { type: 'styx:amount', v: 2, id: REQ.id, amount: '0.7' };
+  it('one exact shape, for the request the frame took, with the request own amount rules', () => {
+    expect(parseAmountUpdate(ok, REQ.id)).toBe('0.7');
+    for (const bad of [
+      { ...ok, id: 'zzzzzzzzzzzzzzzz' },
+      { ...ok, v: 1 },
+      { ...ok, type: 'styx:open' },
+      { ...ok, extra: 1 },
+      { ...ok, amount: '0' },
+      { ...ok, amount: '0.000' },
+      { ...ok, amount: '1e3' },
+      { ...ok, amount: '100' },
+      { ...ok, amount: '0.1234567891' },
+      { ...ok, amount: 0.7 },
+      { type: 'styx:amount', v: 2, id: REQ.id },
+      null,
+      [ok],
+    ]) expect(parseAmountUpdate(bad, REQ.id), JSON.stringify(bad)).toBeNull();
+  });
+
+  it('only from the parent window and the origin whose request the frame took; never for a claim', () => {
+    const parent = {};
+    const ctx = { parent, partner: LOOFTA, request: REQ };
+    expect(acceptAmountUpdate({ origin: LOOFTA, source: parent, data: ok }, ctx)).toBe('0.7');
+    expect(acceptAmountUpdate({ origin: 'https://evil.example', source: parent, data: ok }, ctx)).toBeNull();
+    expect(acceptAmountUpdate({ origin: LOOFTA, source: {}, data: ok }, ctx)).toBeNull();
+    expect(acceptAmountUpdate({ origin: LOOFTA, source: parent, data: ok }, { ...ctx, partner: null })).toBeNull();
+    expect(acceptAmountUpdate({ origin: LOOFTA, source: parent, data: ok }, { ...ctx, request: null })).toBeNull();
+    expect(acceptAmountUpdate({ origin: LOOFTA, source: parent, data: ok }, { ...ctx, request: { id: REQ.id, mode: 'claim', secret: SECRET } })).toBeNull();
+    expect(acceptAmountUpdate({ origin: LOOFTA, source: parent, data: ok }, { ...ctx, request: { ...REQ, mode: 'send', to: 'R'.repeat(311) } })).toBe('0.7');
+  });
+});
+
 describe('the confirm gate', () => {
   let now = 0;
   const gate = () => gateCore({ minMs: CONFIRM_MIN_MS, now: () => now });
@@ -298,6 +333,27 @@ describe('the confirm gate hook in the page (verify6 mutants V1, V2)', () => {
     expect(result.current.armed).toBe(true);
   });
 
+  it('an amount update disarms it at once, drops the press made before, and it wakes only a full second later (rule b)', () => {
+    const { result } = renderHook(() => useConfirmGate(CONFIRM_MIN_MS));
+    pass(CONFIRM_MIN_MS + 20);
+    expect(result.current.armed).toBe(true);
+    // the bait and switch: the user's press has started, the update lands, the click follows
+    result.current.press();
+    act(() => result.current.disarm());
+    expect(result.current.armed).toBe(false);
+    expect(result.current.accepts()).toBe(false);
+    // a press within the second after it does not count, even once the gate is awake again
+    pass(CONFIRM_MIN_MS / 2);
+    expect(result.current.armed).toBe(false);
+    result.current.press();
+    pass(CONFIRM_MIN_MS / 2 + 20);
+    expect(result.current.armed).toBe(true);
+    expect(result.current.accepts()).toBe(false);
+    // a fresh press once awake is taken
+    result.current.press();
+    expect(result.current.accepts()).toBe(true);
+  });
+
   it('where the browser tells (IntersectionObserver v2), a covered frame never arms, focused or not; seen whole, it arms', () => {
     let report: ((entries: unknown[]) => void) | null = null;
     // Chromium's IntersectionObserver v2: isVisible on the entry's prototype
@@ -331,6 +387,32 @@ describe('the confirm gate hook in the page (verify6 mutants V1, V2)', () => {
     // covered again: disarmed at once
     act(() => report!([{ isIntersecting: true, isVisible: false }]));
     expect(result.current.armed).toBe(false);
+  });
+
+  it('fully in view yet not visible as drawn (r1: a perspective on an ancestor): stays asleep, and the integrator is told once in the console', () => {
+    let report: ((entries: unknown[]) => void) | null = null;
+    vi.stubGlobal('IntersectionObserverEntry', class { get isVisible() { return false; } });
+    const before = window.IntersectionObserver;
+    window.IntersectionObserver = class {
+      constructor(cb: (entries: unknown[]) => void) {
+        report = cb;
+      }
+      observe() {}
+      disconnect() {}
+    } as unknown as typeof IntersectionObserver;
+    onTestFinished(() => {
+      window.IntersectionObserver = before;
+    });
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const { result } = renderHook(() => useConfirmGate(CONFIRM_MIN_MS, { current: document.createElement('div') }));
+    // partly in view: nothing to tell
+    act(() => report!([{ isIntersecting: true, intersectionRatio: 0.5, isVisible: false }]));
+    expect(warn).not.toHaveBeenCalled();
+    for (let i = 0; i < 3; i++) act(() => report!([{ isIntersecting: true, intersectionRatio: 1, isVisible: false }]));
+    pass(CONFIRM_MIN_MS * 3);
+    expect(result.current.armed).toBe(false);
+    expect(warn).toHaveBeenCalledTimes(1);
+    expect(warn).toHaveBeenCalledWith(PERSPECTIVE_HINT);
   });
 });
 
@@ -467,6 +549,47 @@ describe('the public loader', () => {
     await expect(p).resolves.toEqual({ status: 'sent' });
     p.close();
     expect(box.querySelectorAll('iframe')).toHaveLength(0);
+  });
+
+  it('setAmount (rule a): before the frame is ready it changes the request; after, one update 600 ms after the last change, to the frame alone; none after the outcome', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      const p = loader.payLink({ integrator: 'loofta', amount: '0.5' }) as Frame & { setAmount(a: string): void };
+      const { f, post } = lastFrame();
+      p.setAmount('0.6');
+      deliver('https://styx.cash', f.contentWindow, { type: 'styx:ready', v: 2 });
+      const [msg] = post.mock.calls[0];
+      expect(parseRequest(msg)).toEqual({ id: msg.id, mode: 'link', amount: '0.6' });
+      // typing: 0.7, 0.75, 0.8 within the wait; one update with the last
+      p.setAmount('0.7');
+      vi.advanceTimersByTime(300);
+      p.setAmount('0.75');
+      vi.advanceTimersByTime(300);
+      p.setAmount('0.8');
+      vi.advanceTimersByTime(599);
+      expect(post).toHaveBeenCalledTimes(1);
+      vi.advanceTimersByTime(1);
+      expect(post).toHaveBeenCalledTimes(2);
+      expect(post.mock.calls[1]).toEqual([{ type: 'styx:amount', v: 2, id: msg.id, amount: '0.8' }, 'https://styx.cash']);
+      expect(parseAmountUpdate(post.mock.calls[1][0], msg.id)).toBe('0.8');
+      // the outcome is known: nothing more leaves
+      deliver('https://styx.cash', f.contentWindow, { type: 'styx:status', v: 2, id: msg.id, status: 'sent' });
+      await expect(p).resolves.toEqual({ status: 'sent' });
+      p.setAmount('0.9');
+      vi.advanceTimersByTime(1_000);
+      expect(post).toHaveBeenCalledTimes(2);
+      // a claim takes no amount
+      window.history.replaceState(null, '', `/r#${SECRET}`);
+      const c = loader.claimLink({ integrator: 'loofta' }) as Frame & { setAmount(a: string): void };
+      const cf = lastFrame();
+      deliver('https://styx.cash', cf.f.contentWindow, { type: 'styx:ready', v: 2 });
+      c.setAmount('1');
+      vi.advanceTimersByTime(1_000);
+      expect(cf.post).toHaveBeenCalledTimes(1);
+      expect(cf.post.mock.calls[0][0]).toMatchObject({ mode: 'claim' });
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('the overlay takes no height from its frame', () => {

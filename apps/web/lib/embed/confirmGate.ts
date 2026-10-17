@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState, type RefObject } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type RefObject } from "react";
 
 /**
  * The confirm of the SDK's frame (ported from the Styx button window, widget-2026-10-16; sdkv2-2026-10-17): a payment
@@ -12,7 +12,14 @@ import { useCallback, useEffect, useMemo, useState, type RefObject } from "react
  * A click needs a press that starts once the frame is armed; a blur, a hidden tab, a page hide or (Chromium) the frame
  * covered, faded or transformed disarms it and drops the press. Firefox and Safari have no way to tell a frame it is
  * covered: there the focus and the time are the whole gate, a residual the report names.
+ *
+ * sdkux-2026-10-17 (devnet r1): Chromium also calls a frame not visible when an ancestor in the partner's page has a
+ * perspective, a filter, an opacity under 1 or a 3D transform (Loofta's hero card has `perspective: 1400px`): the gate
+ * then never arms. It stays strict; the integrator is told once in the console (PERSPECTIVE_HINT), and the SDK README
+ * says to keep the container out of such effects.
  */
+export const PERSPECTIVE_HINT =
+  "Styx: the browser says this frame is fully in view but not visible as drawn (covered, or under a perspective, filter, opacity below 1 or 3D transform), so its confirm stays asleep. Keep the Styx container out of such effects.";
 export const CONFIRM_MIN_MS = 1_000;
 
 export interface ConfirmGate {
@@ -22,6 +29,11 @@ export interface ConfirmGate {
   press: () => void;
   /** the click that follows a press may act: the press started once armed, and nothing disarmed since */
   accepts: () => boolean;
+  /**
+   * what the user is about to confirm changed (an amount update): disarmed at once, the press dropped; it wakes only
+   * after a full new wait, shown and focused from now on
+   */
+  disarm: () => void;
 }
 
 /** The gate's rule without React or the DOM, so it is tested alone. */
@@ -71,12 +83,15 @@ export function visibilityObserverSupported(): boolean {
 export function useConfirmGate(minMs: number = CONFIRM_MIN_MS, target?: RefObject<HTMLElement | null>): ConfirmGate {
   const core = useMemo(() => gateCore({ minMs, now: () => performance.now() }), [minMs]);
   const [armed, setArmed] = useState(false);
+  // the effect's own redraw, so that disarm() starts the new wait from the same place a blur or a refocus does
+  const again = useRef<() => void>(() => undefined);
 
   useEffect(() => {
     let timer: ReturnType<typeof setTimeout> | null = null;
     // null: no IntersectionObserver v2 here, or nothing to watch; otherwise its last word on the target
     let visible: boolean | null = null;
     let observer: IntersectionObserver | null = null;
+    let told = false;
     const update = () => {
       core.seen(shownAndFocused() && visible !== false);
       if (timer) clearTimeout(timer);
@@ -97,11 +112,16 @@ export function useConfirmGate(minMs: number = CONFIRM_MIN_MS, target?: RefObjec
         const e = entries[entries.length - 1] as IntersectionObserverEntry & { isVisible?: boolean };
         visible = e.isIntersecting && e.isVisible === true;
         if (!visible) core.seen(false);
+        if (!told && e.isIntersecting && e.intersectionRatio >= 1 && e.isVisible === false) {
+          told = true;
+          console.warn(PERSPECTIVE_HINT);
+        }
         update();
       }, options);
       observer.observe(el);
     }
     update();
+    again.current = update;
     window.addEventListener("focus", update);
     window.addEventListener("blur", drop);
     window.addEventListener("pagehide", drop);
@@ -118,5 +138,10 @@ export function useConfirmGate(minMs: number = CONFIRM_MIN_MS, target?: RefObjec
 
   const press = useCallback(() => core.press(), [core]);
   const accepts = useCallback(() => core.accepts(), [core]);
-  return { armed, press, accepts };
+  const disarm = useCallback(() => {
+    core.seen(false);
+    setArmed(false);
+    again.current();
+  }, [core]);
+  return { armed, press, accepts, disarm };
 }
