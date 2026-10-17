@@ -3,7 +3,7 @@ import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { partnerBalanceWords, wordsOf } from '@protocol-01/pool-core/keys';
 import { PayV2Context } from '@/lib/pay-v2/wire';
 import { integratorById } from '@/lib/embed/integrators';
-import PairCard from '@/components/pay/v2/PairCard';
+import PairCard from '@/components/embed/PairCard';
 
 /**
  * sdkv2-2026-10-17: /app#pair=<id>.<nonce>. On "Allow" the partner balance's words, derived from this balance's own,

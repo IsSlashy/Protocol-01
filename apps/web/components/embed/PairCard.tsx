@@ -7,7 +7,7 @@ import { useT } from "@/i18n";
 import { usePayV2 } from "@/lib/pay-v2/wire";
 import { errorKey } from "@/lib/pay-v2/errors";
 import { acceptPaired, pairMessage, type PairAsk } from "@/lib/embed/pairing";
-import { PRIMARY, WARN } from "./parts";
+import { PRIMARY, WARN } from "@/components/pay/v2/parts";
 
 /**
  * /app#pair=<id>.<nonce> (sdkv2-2026-10-17): a partner site's Styx frame asks for its private balance. On "Allow", the

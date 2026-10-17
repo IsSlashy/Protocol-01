@@ -24,8 +24,7 @@ import SetupDialog from "./SetupDialog";
 import { FreshBackupButton } from "./FreshBackup";
 import BackupReminder from "./BackupReminder";
 import RestoreDialog from "./RestoreDialog";
-import PairCard from "./PairCard";
-import { readPairFragment } from "@/lib/embed/pairing";
+import { FRAME_KEY, frameKeyLanding } from "@/components/embed/frameKey";
 
 /**
  * /app with the v2 switch on (founder 2026-10-04 point 21, "trop d'info"): the private balance and three tabs, Send,
@@ -67,8 +66,8 @@ export default function AppV2(props: {
   // A /pay link's "Connect wallet to pay" (founder 2026-10-07) opens /app#request=... or /app#address=...: Send opens
   // with the recipient filled in, and the amount too when the request names one; the fragment is dropped the same way.
   const [openedPay] = useState(() => (typeof window === "undefined" ? null : readPayFragment(window.location.hash)));
-  // sdkv2-2026-10-17: a partner site's Styx frame opened /app#pair=<id>.<nonce> to get its balance (PairCard)
-  const [openedPair] = useState(() => (typeof window === "undefined" ? null : readPairFragment(window.location.hash)));
+  // sdkv2-2026-10-17: a landing of the partner frames' key model (components/embed/frameKey.tsx), which it reads itself
+  const [openedPair] = useState(() => (typeof window === "undefined" ? false : frameKeyLanding(window.location.hash)));
   useEffect(() => {
     if (openedLink || openedPay || openedPair) window.history.replaceState(null, "", window.location.pathname + window.location.search);
   }, [openedLink, openedPay, openedPair]);
@@ -88,7 +87,7 @@ export default function AppV2(props: {
   return (
     <div className="styx-app-ready" data-variant="v2">
       <PrivateBalance />
-      {openedPair && <PairCard ask={openedPair} />}
+      <FRAME_KEY.AppSide />
       <BackupReminder />
       <div className="styx-app-toolbar">
         <div className="styx-app-tabs">
