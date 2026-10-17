@@ -616,6 +616,26 @@ describe('sdkux-2026-10-17: the frame inline in the partner card (the loader con
     expect(JSON.stringify(posted())).not.toContain('sent privately');
   });
 
+  it('a page that keeps the clipboard from the frame (devnet r2): Copy says so and shows the whole link to select, and tells the page nothing', async () => {
+    inline();
+    (navigator.clipboard.writeText as ReturnType<typeof vi.fn>).mockRejectedValue(new DOMException('Write permission denied.', 'NotAllowedError'));
+    live.value = { wallet: wallet({ ready: 1_000_000_000n }) as never, depositSigner: null, privateBalance: null, opening: false };
+    await frame();
+    deliver(LOOFTA, parent, { type: 'styx:open', v: 2, id: ID, mode: 'link', amount: '0.25' });
+    const confirm = await screen.findByTestId('embed-confirm');
+    await waitFor(() => expect(confirm).toHaveAttribute('aria-disabled', 'false'));
+    fireEvent.click(confirm);
+    const url = await screen.findByTestId('embed-link-url');
+    expect(url.className).toContain('truncate');
+    fireEvent.click(screen.getByTestId('embed-copy'));
+    expect((await screen.findByTestId('embed-copy-failed')).textContent).toBe(en.v2.embed.copyFailed);
+    expect(url.className).toContain('select-all');
+    expect(url.className).not.toContain('truncate');
+    expect(screen.getByTestId('embed-copy').textContent).toBe('Copy');
+    expect(kinds()).toEqual(['styx:ready', 'sent']);
+    surfaceIsStatusesOnly();
+  });
+
   it('Share, where the browser has one, hands the message and the link to the system sheet from the frame, never to the page', async () => {
     inline();
     const share = vi.fn(async () => {});

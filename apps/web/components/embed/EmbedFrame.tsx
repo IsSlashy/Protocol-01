@@ -711,16 +711,35 @@ function LinkShare({ integrator, link, amount }: { integrator: Integrator; link:
   const lamports = toLamports(amount);
   const template = t("v2.embed.copyMessage").replace("{amount}", typeof lamports === "bigint" ? formatSol(lamports) : amount);
   const message = claimShareMessage(template, url);
-  const copy = () => void navigator.clipboard?.writeText(message).then(() => setCopied(true));
+  // devnet r2: a page whose permissions keep the clipboard from this frame rejects the write; the frame then says so
+  // and shows the whole link to select, never a Copy that silently did nothing
+  const [copyFailed, setCopyFailed] = useState(false);
+  const copy = () => {
+    const w = navigator.clipboard?.writeText(message);
+    if (!w) return setCopyFailed(true);
+    void w.then(
+      () => {
+        setCopied(true);
+        setCopyFailed(false);
+      },
+      () => setCopyFailed(true),
+    );
+  };
+  const blocked = copyFailed && (
+    <p className="text-xs text-p01-yellow" role="status" data-testid="embed-copy-failed">
+      {t("v2.embed.copyFailed")}
+    </p>
+  );
   const share = () => void navigator.share({ text: claimShareMessage(template, "").trim(), url }).catch(() => undefined);
   const canShare = typeof navigator.share === "function";
   if (inline)
     return (
       <div className="space-y-2" data-testid="embed-sent">
         <p className="text-sm text-p01-text">{t("v2.embed.sentTitle")}</p>
-        <p className="truncate font-mono text-xs text-p01-text" data-testid="embed-link-url" data-amount={amount}>
+        <p className={`${copyFailed ? "select-all break-all" : "truncate"} font-mono text-xs text-p01-text`} data-testid="embed-link-url" data-amount={amount}>
           {url}
         </p>
+        {blocked}
         <div className="flex gap-2">
           <button type="button" className={`${PRIMARY} flex-1`} onClick={copy} data-testid="embed-copy">
             {copied ? t("v2.embed.copied") : t("v2.embed.copy")}
@@ -751,9 +770,10 @@ function LinkShare({ integrator, link, amount }: { integrator: Integrator; link:
     <div className="card space-y-3 p-4" data-testid="embed-sent">
       <p className="text-sm text-p01-text">{t("v2.embed.sentTitle")}</p>
       <p className="text-xs text-p01-text-muted">{t("v2.embed.sentBody").replace("{name}", integrator.name)}</p>
-      <p className="break-all font-mono text-xs text-p01-text" data-testid="embed-link-url" data-amount={amount}>
+      <p className="select-all break-all font-mono text-xs text-p01-text" data-testid="embed-link-url" data-amount={amount}>
         {url}
       </p>
+      {blocked}
       <div className="flex flex-wrap gap-2">
         <button type="button" className="btn-secondary px-3 py-1 text-xs" onClick={copy} data-testid="embed-copy">
           {copied ? t("v2.embed.copied") : t("v2.embed.copy")}
