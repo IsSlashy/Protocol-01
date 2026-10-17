@@ -139,7 +139,8 @@ describe('the light pairing tab', () => {
   });
 
   it('a wallet too low for the deposit is said plainly before anything is asked; a stop says why, with one Try again', async () => {
-    await show(async () => 10_000_000n);
+    let has = 10_000_000n;
+    await show(async () => has);
     await waitFor(() => expect(opener.postMessage).toHaveBeenCalledTimes(1));
     deliver(window.location.origin, opener, { type: 'styx:fund', v: 1, nonce: NONCE, request: REQUEST });
     fireEvent.click(screen.getByTestId('pair-fund-button'));
@@ -148,6 +149,10 @@ describe('the light pairing tab', () => {
     expect(runs.calls).toHaveLength(0);
     expect(signer.sendDeposit).not.toHaveBeenCalled();
     expect(screen.getByTestId('pair-fund-button').textContent).toBe('Try again');
+    // SOL added to the wallet: Try again funds
+    has = 20_000_000n;
+    fireEvent.click(screen.getByTestId('pair-fund-button'));
+    await waitFor(() => expect(runs.calls).toHaveLength(1));
   });
 
   it('a scheduled send that stops shows why and offers Try again; nothing closes', async () => {
@@ -169,6 +174,22 @@ describe('the light pairing tab', () => {
     // Try again starts a new run
     fireEvent.click(screen.getByTestId('pair-fund-button'));
     await waitFor(() => expect(runs.calls).toHaveLength(2));
+  });
+
+  it('two clicks on the funding button in one batch fund once (verify6 probe P3)', async () => {
+    await show(async () => 20_000_000n);
+    await waitFor(() => expect(opener.postMessage).toHaveBeenCalledTimes(1));
+    deliver(window.location.origin, opener, { type: 'styx:fund', v: 1, nonce: NONCE, request: REQUEST });
+    const button = screen.getByTestId('pair-fund-button');
+    act(() => {
+      fireEvent.click(button);
+      fireEvent.click(button);
+    });
+    await waitFor(() => expect(runs.calls.length).toBeGreaterThan(0));
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 50));
+    });
+    expect(runs.calls).toHaveLength(1);
   });
 
   it('nothing to pay: done and closed at once', async () => {

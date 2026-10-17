@@ -323,6 +323,36 @@ describe('the SDK frame: what a partner page receives', () => {
     surfaceIsStatusesOnly();
   });
 
+  it('two clicks on the confirm in one batch pay once (verify6 probe P1)', async () => {
+    const w = wallet({ ready: 1_000_000_000n });
+    live.value = { wallet: w as never, depositSigner: null, privateBalance: null, opening: false };
+    await frame();
+    deliver(LOOFTA, parent, { type: 'styx:open', v: 2, id: ID, mode: 'link', amount: '0.25' });
+    const confirm = await screen.findByTestId('embed-confirm');
+    await waitFor(() => expect(confirm).not.toBeDisabled());
+    act(() => {
+      fireEvent.click(confirm);
+      fireEvent.click(confirm);
+    });
+    await screen.findByTestId('embed-link-url');
+    expect(w.send).toHaveBeenCalledTimes(1);
+    expect(posted().map((c) => c[0].status ?? c[0].type)).toEqual(['styx:ready', 'sent']);
+  });
+
+  it('two clicks on Claim in one batch claim once (verify6 probe P2)', async () => {
+    const w = wallet({ ready: 0n });
+    live.value = { wallet: w as never, depositSigner: null, privateBalance: null, opening: false };
+    await frame();
+    deliver(LOOFTA, parent, { type: 'styx:open', v: 2, id: ID, mode: 'claim', secret: SECRET });
+    const button = await screen.findByTestId('embed-claim-button');
+    act(() => {
+      fireEvent.click(button);
+      fireEvent.click(button);
+    });
+    await screen.findByTestId('embed-claimed');
+    expect(w.claim).toHaveBeenCalledTimes(1);
+  });
+
   it('a claim clicked before its payment landed: "still landing", a sync and a try by itself; a failure keeps Try again and tells the partner nothing (r9)', async () => {
     // r9 (devnet 2026-10-17): the receiver clicked 18 s after the link was made, the core refused 'claim-unlanded', and
     // the frame said "not landed yet" with its only button disabled for good; it does what /app's claim does instead
