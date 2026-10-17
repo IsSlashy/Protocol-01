@@ -346,7 +346,8 @@ describe('the SDK frame: what a partner page receives', () => {
     const gone = await frame();
     deliver(LOOFTA, parent, { type: 'styx:open', v: 2, id: ID, mode: 'claim', secret: SECRET });
     await screen.findByText(en.v2.embed.claimGone);
-    expect(screen.queryByTestId('embed-claim-styx')).toBeNull();
+    // the frame body hears it from the claim view one draw later
+    await waitFor(() => expect(screen.queryByTestId('embed-claim-styx')).toBeNull());
     expect(posted().map((c) => c[0].status ?? c[0].type)).toEqual(['styx:ready', 'refused']);
     gone.unmount();
     // past its t_exp (the stand-in link expires at slot 10,000,000; the chain is at 20,000,000)
@@ -355,7 +356,7 @@ describe('the SDK frame: what a partner page receives', () => {
     await frame();
     deliver(LOOFTA, parent, { type: 'styx:open', v: 2, id: ID, mode: 'claim', secret: SECRET });
     await screen.findByText(en.v2.embed.claimExpired);
-    expect(screen.queryByTestId('embed-claim-styx')).toBeNull();
+    await waitFor(() => expect(screen.queryByTestId('embed-claim-styx')).toBeNull());
   });
 
   it('a claim whose payment never lands in the retry window: said plainly, Try again offered, nothing told', async () => {
