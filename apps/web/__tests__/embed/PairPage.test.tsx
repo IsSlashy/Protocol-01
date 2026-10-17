@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
-import { partnerBalanceWords, wordsOf } from '@protocol-01/pool-core/keys';
+import { deriveKeys, msFromWords, partnerBalanceWords, wordsOf } from '@protocol-01/pool-core/keys';
 import { PayV2Context } from '@/lib/pay-v2/wire';
 import { integratorById } from '@/lib/embed/integrators';
 
@@ -61,6 +61,15 @@ describe('the light pairing tab', () => {
     expect(target).toBe(window.location.origin);
     expect(msg).toEqual({ type: 'styx:pair', v: 1, integrator: 'loofta', nonce: NONCE, words: partnerBalanceWords(MAIN, 'loofta') });
     expect(JSON.stringify(msg)).not.toContain(MAIN.join(' '));
+    // what crosses opens the partner balance and nothing else: not the main secret, none of the main balance's keys
+    const crossed = msFromWords(msg.words);
+    const main = msFromWords(MAIN);
+    const hex = (b: Uint8Array) => Buffer.from(b).toString('hex');
+    expect(hex(crossed)).not.toBe(hex(main));
+    for (let i = 0; i + 8 <= 32; i++) expect(hex(crossed)).not.toContain(hex(main.subarray(i, i + 8)));
+    const [km, kp] = [deriveKeys(main), deriveKeys(crossed)];
+    for (const k of ['sk', 'bk', 'self'] as const) expect(hex(kp[k]), k).not.toBe(hex(km[k]));
+    expect(JSON.stringify(msg)).not.toContain(hex(main));
     // a funding ask from the partner's origin, another window or another nonce: ignored
     deliver('https://pay.loofta.xyz', opener, { type: 'styx:fund', v: 1, nonce: NONCE, request: REQUEST });
     deliver(window.location.origin, {}, { type: 'styx:fund', v: 1, nonce: NONCE, request: REQUEST });
