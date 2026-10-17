@@ -44,4 +44,9 @@ describe('the funding tab plan', () => {
     expect(fundingPlan(view({}), 7n * SOL)).toEqual({ kind: 'over-door', amount: 7n * SOL, reach: mintedValue(5n * SOL, 100n) - P.F, max: 5n * SOL });
     expect(fundingPlan(view({ ready: [2n * SOL] }), 7n * SOL)).toEqual({ kind: 'over-door', amount: 7n * SOL, reach: mintedValue(5n * SOL, 100n) + 2n * SOL - P.F, max: 5n * SOL });
   });
+
+  it('never two doors, even from a planner that offers them: the tab says the one-door limit instead', () => {
+    const twoDoors = { ...view({}), planPaymentTopUp: () => [5n * SOL, 5n * SOL] } as unknown as StyxWalletView;
+    expect(fundingPlan(twoDoors, 7n * SOL).kind).toBe('over-door');
+  });
 });
