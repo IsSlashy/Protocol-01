@@ -7,6 +7,7 @@ import QRCode from "react-qr-code";
 import { Copy } from "lucide-react";
 import { useT } from "@/i18n";
 import { usePayV2 } from "@/lib/pay-v2/wire";
+import { readIntentFragment } from "@/lib/embed/intent";
 import { formatSol } from "@/lib/pay-v2/amount";
 import type { PoolToken } from "@/lib/privacy/pool/denominatedPool";
 import PoolPanel from "../PoolPanel";
@@ -66,9 +67,11 @@ export default function AppV2(props: {
   // A /pay link's "Connect wallet to pay" (founder 2026-10-07) opens /app#request=... or /app#address=...: Send opens
   // with the recipient filled in, and the amount too when the request names one; the fragment is dropped the same way.
   const [openedPay] = useState(() => (typeof window === "undefined" ? null : readPayFragment(window.location.hash)));
+  // an SDK frame's payment opened here (lib/embed/intent.ts): Send opens with it, the user confirms
+  const [openedIntent] = useState(() => (typeof window === "undefined" ? null : readIntentFragment(window.location.hash)));
   useEffect(() => {
-    if (openedLink || openedPay) window.history.replaceState(null, "", window.location.pathname + window.location.search);
-  }, [openedLink, openedPay]);
+    if (openedLink || openedPay || openedIntent) window.history.replaceState(null, "", window.location.pathname + window.location.search);
+  }, [openedLink, openedPay, openedIntent]);
   const [tab, setTab] = useState<V2Tab>(openedLink ? "receive" : "send");
   const [visited, setVisited] = useState<ReadonlySet<V2Tab>>(() => new Set<V2Tab>([openedLink ? "receive" : "send"]));
   const slot = useSlot(props.connection);
@@ -109,8 +112,9 @@ export default function AppV2(props: {
         <div className={clsx("styx-app-pane", show("send"))}>
           <FreeAmountSend
             onBusyChange={setSendBusy}
-            initialTo={openedPay?.text}
-            initialAmount={openedPay && openedPay.amount > 0n ? formatSol(openedPay.amount) : undefined}
+            initialTo={openedPay?.text ?? (openedIntent?.mode === "send" ? openedIntent.to : undefined)}
+            initialAmount={openedPay && openedPay.amount > 0n ? formatSol(openedPay.amount) : openedIntent?.amount}
+            initialAsLink={openedIntent?.mode === "link"}
           />
         </div>
       )}
