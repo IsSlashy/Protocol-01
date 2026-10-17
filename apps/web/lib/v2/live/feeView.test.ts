@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { DEFAULT_POOL_PARAMS, mintedValue, oneDoorReach, planPaymentTopUp, type PoolParams, type StyxWallet } from '@protocol-01/pool-core';
-import type { RawStore } from '@protocol-01/pool-core';
+import type { RawStore } from '@/lib/v2/live/idbStore';
 import { liveWallet } from './adapter';
 import { fundingPlan } from '@/lib/embed/funding';
 
