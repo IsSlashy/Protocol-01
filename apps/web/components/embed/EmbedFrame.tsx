@@ -30,6 +30,11 @@ const PayV2Live = dynamic(() => import("@/lib/v2/live/PayV2Live"), { ssr: false 
 /** the frame's own random key that seals its balance in the site's partitioned storage (never a protocol secret) */
 const LOCAL_KEY = "frame:local-key";
 const TERMINAL: readonly EmbedStatus[] = ["sent", "claimed", "cancelled", "refused", "failed"];
+// a claim whose payment is still landing tries again by itself, at /app's pace (ClaimBlock's CLAIM_RETRY_MS and
+// CLAIM_RETRY_FOR_MS, not imported: that module would bring /app's set-up dialogs into the frame)
+const CLAIM_RETRY_MS = 20_000;
+const CLAIM_RETRY_FOR_MS = 15 * 60_000;
+const isUnlanded = (e: unknown) => typeof e === "object" && e !== null && (e as { code?: unknown }).code === "claim-unlanded";
 
 export const frameStoreName = (integratorId: string) => `styx-embed-pb-${integratorId}`;
 
@@ -507,6 +512,15 @@ function LinkClaim({ integrator, secret, tell, onClaimed }: { integrator: Integr
   const slot = useSlot();
   const [opened, setOpened] = useState<{ kind: "opening" } | { kind: "gone" | "notLink" } | { kind: "link"; text: string }>({ kind: "opening" });
   const [state, setState] = useState<{ phase: "idle" | "claiming" | "claimed" } | { phase: "failed"; reason: string }>({ phase: "idle" });
+  const [landing, setLanding] = useState(false);
+  // the tries by itself stop when the frame goes away
+  const alive = useRef(true);
+  useEffect(() => {
+    alive.current = true;
+    return () => {
+      alive.current = false;
+    };
+  }, []);
 
   useEffect(() => {
     let live = true;
@@ -537,16 +551,40 @@ function LinkClaim({ integrator, secret, tell, onClaimed }: { integrator: Integr
   const expired = slot !== null && slot > info.tExp;
 
   async function claim() {
-    if (!wallet?.claim || opened.kind !== "link" || state.phase !== "idle") return;
+    if (!wallet?.claim || opened.kind !== "link" || state.phase === "claiming" || state.phase === "claimed") return;
     setState({ phase: "claiming" });
+    const started = Date.now();
     try {
-      await wallet.claim(opened.text);
+      // r9 (devnet 2026-10-17): a link opened within about one epoch of its payment is not found yet ('claim-unlanded');
+      // as /app's claim does (ClaimBlock, docs essentials 5a): say it is landing, sync again and try by itself
+      for (;;) {
+        try {
+          await wallet.claim(opened.text);
+          break;
+        } catch (e) {
+          if (!isUnlanded(e)) throw e;
+          if (!alive.current) return;
+          if (Date.now() - started >= CLAIM_RETRY_FOR_MS) {
+            setLanding(false);
+            setState({ phase: "failed", reason: t("v2site.claim.landingStill").replace("{minutes}", String(Math.round(CLAIM_RETRY_FOR_MS / 60_000))) });
+            return;
+          }
+          setLanding(true);
+          wallet.resync?.();
+          await new Promise((r) => setTimeout(r, CLAIM_RETRY_MS));
+          if (!alive.current) return;
+        }
+      }
+      setLanding(false);
       setState({ phase: "claimed" });
       onClaimed?.();
       tell("claimed");
     } catch (e) {
+      if (!alive.current) return;
+      setLanding(false);
+      // said here with "Try again"; the partner hears an outcome only when the user ends it (claimed, closed), as for
+      // a payment: a "failed" told now would be its final word and a later claim would never reach it
       setState({ phase: "failed", reason: t(errorKey(e, "generic")) });
-      tell("failed");
     }
   }
 
@@ -577,7 +615,19 @@ function LinkClaim({ integrator, secret, tell, onClaimed }: { integrator: Integr
           </button>
         </>
       )}
-      {state.phase === "failed" && <p className="text-sm text-p01-red">{t("v2.embed.failed").replace("{reason}", state.reason)}</p>}
+      {landing && (
+        <p className="text-xs text-p01-text-muted" data-testid="embed-claim-landing">
+          {t("v2site.claim.landing")}
+        </p>
+      )}
+      {state.phase === "failed" && (
+        <div className="space-y-2" data-testid="embed-claim-failed">
+          <p className="text-sm text-p01-red">{t("v2.embed.failed").replace("{reason}", state.reason)}</p>
+          <button type="button" className="btn-secondary w-full" onClick={() => void claim()} data-testid="embed-retry">
+            {t("v2.pairPage.fundAgain")}
+          </button>
+        </div>
+      )}
       {back}
     </div>
   );

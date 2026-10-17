@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import type { ReactNode } from 'react';
 import { PayV2Context, type PayV2Value } from '@/lib/pay-v2/wire';
+import en from '@/i18n/en';
 
 /**
  * sdkv2-2026-10-17, brief question 4: the partner page never receives a secret, a balance, a note or the link. The
@@ -296,6 +297,65 @@ describe('the SDK frame: what a partner page receives', () => {
     expect(screen.getByTestId('embed-back').getAttribute('target')).toBe('_top');
     expect(posted().map((c) => c[0].status ?? c[0].type)).toEqual(['styx:ready', 'claimed']);
     surfaceIsStatusesOnly();
+  });
+
+  it('a claim clicked before its payment landed: "still landing", a sync and a try by itself; a failure keeps Try again and tells the partner nothing (r9)', async () => {
+    // r9 (devnet 2026-10-17): the receiver clicked 18 s after the link was made, the core refused 'claim-unlanded', and
+    // the frame said "not landed yet" with its only button disabled for good; it does what /app's claim does instead
+    const unlanded = () => Object.assign(new Error('the claim note has not landed yet: sync first'), { code: 'claim-unlanded' });
+    const w = { ...wallet({ ready: 0n }), resync: vi.fn() };
+    w.claim = vi
+      .fn()
+      .mockRejectedValueOnce(unlanded())
+      .mockRejectedValueOnce(new Error('the relayer is away'))
+      .mockResolvedValueOnce({ planId: 'c1', attempts: 1, slot: 6n });
+    live.value = { wallet: w as never, depositSigner: null, privateBalance: null, opening: false };
+    await frame();
+    deliver(LOOFTA, parent, { type: 'styx:open', v: 2, id: ID, mode: 'claim', secret: SECRET });
+    const button = await screen.findByTestId('embed-claim-button');
+    vi.useFakeTimers();
+    try {
+      await act(async () => fireEvent.click(button));
+      expect(screen.getByTestId('embed-claim-landing').textContent).toBe(en.v2site.claim.landing);
+      expect(document.body.textContent).not.toMatch(/not landed yet|has not landed/);
+      expect(w.resync).toHaveBeenCalledTimes(1);
+      await act(async () => vi.advanceTimersByTimeAsync(20_000));
+      expect(w.claim).toHaveBeenCalledTimes(2);
+      // another failure: said here with Try again; the partner hears nothing until the user ends it
+      expect(screen.getByTestId('embed-claim-failed').textContent).toContain(en.v2.embed.failed.split('{reason}')[0]);
+      expect(screen.queryByTestId('embed-claim-landing')).toBeNull();
+      expect(posted().map((c) => c[0].status ?? c[0].type)).toEqual(['styx:ready']);
+      await act(async () => fireEvent.click(screen.getByTestId('embed-retry')));
+    } finally {
+      vi.useRealTimers();
+    }
+    await screen.findByTestId('embed-claimed');
+    expect(w.claim).toHaveBeenCalledTimes(3);
+    expect(posted().map((c) => c[0].status ?? c[0].type)).toEqual(['styx:ready', 'claimed']);
+    surfaceIsStatusesOnly();
+  });
+
+  it('a claim whose payment never lands in the retry window: said plainly, Try again offered, nothing told', async () => {
+    const unlanded = () => Object.assign(new Error('the claim note has not landed yet: sync first'), { code: 'claim-unlanded' });
+    const w = { ...wallet({ ready: 0n }), resync: vi.fn() };
+    w.claim = vi.fn(async () => {
+      throw unlanded();
+    });
+    live.value = { wallet: w as never, depositSigner: null, privateBalance: null, opening: false };
+    await frame();
+    deliver(LOOFTA, parent, { type: 'styx:open', v: 2, id: ID, mode: 'claim', secret: SECRET });
+    const button = await screen.findByTestId('embed-claim-button');
+    vi.useFakeTimers();
+    try {
+      await act(async () => fireEvent.click(button));
+      await act(async () => vi.advanceTimersByTimeAsync(16 * 60_000));
+    } finally {
+      vi.useRealTimers();
+    }
+    expect(screen.queryByTestId('embed-claim-landing')).toBeNull();
+    expect(screen.getByTestId('embed-claim-failed').textContent).toContain(en.v2site.claim.landingStill.replace('{minutes}', '15'));
+    expect(screen.getByTestId('embed-retry')).not.toBeDisabled();
+    expect(posted().map((c) => c[0].status ?? c[0].type)).toEqual(['styx:ready']);
   });
 
   it('a balance short of the payment and no tab open: the same light styx.cash tab is opened again and asked for exactly the shortfall', async () => {
