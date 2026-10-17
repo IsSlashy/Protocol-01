@@ -202,6 +202,13 @@ export const v2En = {
   hero: {
     desc4: 'Try it now on Solana devnet, with test SOL. Your keys stay on your device.',
   },
+  /** The connect card's fold on the home and /app, v2 wording (founder 2026-10-17; figures as the docs fee rows:
+   *  pool settings, devnet, 2026-10-04). Replaces the v1 text on fees and the P01 key when the switch is on. */
+  connect: {
+    detailSummary: 'What it costs, and where your keys are',
+    detail:
+      'A deposit costs 1% of the amount, plus the Solana network fee (about 0.000005 SOL). Each private payment or withdrawal costs 0.00065 SOL from your private balance; our relayer pays the Solana fees behind it. Your private balance is made on this device: its 24 words are created here and never sent to us. Your wallet signs your deposits, never your private payments. Pool settings on devnet, 2026-10-04.',
+  },
   setup: {
     title: 'Your private balance on this device',
     wordsBody: 'Your first payment creates your private balance on this device. You will get 24 words, made on this device and never sent to us. With the 24 words and a backup file, you can recover the balance on another device.',
@@ -781,6 +788,11 @@ export const v2Fr: typeof v2En = {
   },
   hero: {
     desc4: 'Essayez-le maintenant sur Solana devnet, avec du SOL de test. Vos clés restent sur votre appareil.',
+  },
+  connect: {
+    detailSummary: 'Ce que ça coûte, et où sont vos clés',
+    detail:
+      'Un dépôt coûte 1 % du montant, plus les frais du réseau Solana (environ 0,000005 SOL). Chaque paiement privé ou retrait coûte 0,00065 SOL, prélevés sur votre solde privé ; notre relais paie les frais Solana qui vont avec. Votre solde privé est créé sur cet appareil : ses 24 mots sont faits ici et jamais envoyés chez nous. Votre portefeuille signe vos dépôts, jamais vos paiements privés. Réglages du pool sur devnet, 2026-10-04.',
   },
   setup: {
     title: 'Votre solde privé sur cet appareil',
