@@ -35,3 +35,5 @@ export * from './easy';
 // short links (founder 2026-10-16): the codec and the sealed client; the worker's store is server/links.ts
 export * from './shortLink';
 export { sealedLinkPoster, sealedLinkReader, shortLinkClient, type LinkPoster, type LinkReader, type OpenedShortLink, type ShortLinkClient } from './transport/shortLink';
+export * from './xlock';
+export { sealedXLockPoster, xLockClient, type XLockClient, type XLockPoster } from './transport/xlock';

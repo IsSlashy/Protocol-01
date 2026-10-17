@@ -10,6 +10,7 @@ import { sha256 } from '@noble/hashes/sha2.js';
 import { NoteHashes } from '../hashes';
 import { betaI, betaStatic, claimSecrets, depI, deriveKeys, msFromWords, newMasterSecret, reqI, wordsOf, type MasterKeys, type WalletMode } from '../keys';
 import { shortLinkPayload, shortLinkSecrets, shortLinkWalletKey, type ShortLinkKind } from '../shortLink';
+import { xLockOwner, xLockWalletKey } from '../xlock';
 import { decodeRequest, depositX, encodeRequest, freshNoteSecrets, freshRequestSecret, type OwnNote } from '../notes';
 import { platformCsprng, randomBytes } from '../rng';
 import { restoreEntries, Vault } from '../vault';
@@ -876,6 +877,13 @@ export function createStyxWallet(deps: StyxWalletDeps) {
      */
     shortLinkSecrets(kind: ShortLinkKind, text: string, counter = 0): { s: Uint8Array; owner: Uint8Array; r: Uint8Array } {
       return shortLinkSecrets(shortLinkWalletKey(need(msMem, 'short link')), shortLinkPayload(kind, text), counter);
+    },
+    /**
+     * The X lock (founder 2026-10-17, xlock.ts): the owner token of one lock id, from this wallet's own key, the same on
+     * every device of the wallet: only it cancels the lock.
+     */
+    xLockOwner(lockId: Uint8Array): Uint8Array {
+      return xLockOwner(xLockWalletKey(need(msMem, 'x lock')), lockId);
     },
     /** verify3 F7: this session's latest sync verified against the chain */
     syncVerified(): boolean { return verified !== null; },

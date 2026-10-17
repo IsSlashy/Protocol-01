@@ -26,6 +26,11 @@
  * deletes per hour; the expired ones are removed every hour. No id is logged.
  * w1fix-2026-10-17: the replica catches up out of any request, P01_V2_CATCHUP_CONCURRENCY (6) windows built at once,
  * then a pass every P01_V2_CATCHUP_EVERY_MS (30,000); while it is behind, payments are answered "not ready".
+ * The X lock (founder 2026-10-17, server/xlock.ts): with P01_V2_STATE_DIR and the gateway, lock records live in
+ * <state dir>/xlocks; each integrator's own X app comes from P01_V2_X_APPS (ids) and P01_V2_X_<ID>_CLIENT_ID,
+ * _CLIENT_SECRET, _BEARER (secrets, never logged); P01_V2_X_REDIRECT_URI (https://styx.cash/x/callback, the URL each
+ * integrator adds to its app), P01_V2_X_API_BASE and P01_V2_X_AUTHORIZE_URL (X's by default; a local run's mock),
+ * P01_V2_XLOCK_MAX (20,000), P01_V2_XLOCK_OPS_PER_HOUR (600), P01_V2_X_CALLS_PER_DAY (1,000 per integrator).
  */
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -41,6 +46,7 @@ import { createReadGuard, readRelayToken } from './read';
 import { FileStore } from './fileStore';
 import { crankGridFromEnv, createCrank } from './crank';
 import { createLinkStore } from './links';
+import { createXClient, createXLockStore, xAppsFromEnv } from './xlock';
 import { Connection, Transaction, type TransactionInstruction } from '@solana/web3.js';
 
 /** one legacy transaction, signed by `signers` (the first pays), confirmed */
@@ -156,11 +162,25 @@ export async function main(): Promise<void> {
     console.log(`v2 worker: ${await links.load()} short link(s) kept`);
     setInterval(() => void links.sweep().catch(() => {}), 3_600_000).unref();
   } else console.log('v2 worker: short links are off (they need P01_V2_STATE_DIR and the OHTTP gateway)');
+  // founder 2026-10-17: the X lock, behind the gateway only, as the short links; each integrator's own X app
+  const xApps = xAppsFromEnv(process.env);
+  for (const id of xApps.bad) console.log(`x lock: integrator ${id.slice(0, 32)} left out (an id or a value is missing)`);
+  const xlock = gateway && stateDir ? createXLockStore({
+    store: new FileStore(join(stateDir, 'xlocks')), apps: xApps.apps,
+    x: createXClient({ apiBase: process.env.P01_V2_X_API_BASE?.trim() || undefined }),
+    redirectUri: process.env.P01_V2_X_REDIRECT_URI?.trim() || 'https://styx.cash/x/callback',
+    authorizeUrl: process.env.P01_V2_X_AUTHORIZE_URL?.trim() || undefined,
+    maxLocks: num('P01_V2_XLOCK_MAX'), opsPerHour: num('P01_V2_XLOCK_OPS_PER_HOUR'), xCallsPerDay: num('P01_V2_X_CALLS_PER_DAY'),
+  }) : undefined;
+  if (xlock) {
+    console.log(`v2 worker: ${await xlock.load()} x lock(s) kept, ${xApps.apps.size} integrator X app(s)`);
+    setInterval(() => void xlock.sweep().catch(() => {}), 3_600_000).unref();
+  } else console.log('v2 worker: the x lock is off (it needs P01_V2_STATE_DIR and the OHTTP gateway)');
   const [host, port] = (process.env.P01_V2_LISTEN ?? '127.0.0.1:8787').split(':');
   const server = createRelayerHttpServer({
     relayer: svc.relayer, mirror: svc.mirror, gateway, submitterKey: svc.submitter,
     ipMode: process.env.P01_V2_IP_MODE === 'socket' ? 'socket' : 'none',
-    maxBodyBytes: SUBMISSION_BYTES + 4_096, requestTimeoutMs: 10_000, headersTimeoutMs: 5_000, maxConnections: 1_024, pow, read, links,
+    maxBodyBytes: SUBMISSION_BYTES + 4_096, requestTimeoutMs: 10_000, headersTimeoutMs: 5_000, maxConnections: 1_024, pow, read, links, xlock,
   });
   server.listen(Number(port), host, () => console.log(`v2 relayer listening on ${host}:${port}`));
 }

@@ -12,8 +12,10 @@ import { MIGRATE_PATH, RELAY_PATH, SWEEP_PATH } from '../transport/http';
 import { JOB_STATUS_METHOD, LINK_GENERATION_HEADER, padZeros, READ_PATH, responseBucket } from '../transport/ohttpRead';
 import { handleRead, type ReadGuard } from './read';
 import { handleLinkPost, type LinkStore } from './links';
+import { handleXLockPost, type XLockStore } from './xlock';
 import { base64url } from '../notes';
 import { LINK_GET_METHOD, LINK_PATH } from '../shortLink';
+import { XLOCK_APP_METHOD, XLOCK_PATH, XLOCK_PICKUP_METHOD } from '../xlock';
 import type { PowGate, PowRefusal } from '../pow';
 export { createPowGate, powSecretFromHex, POW_HEADER, POW_PATH, type PowGate } from '../pow';
 
@@ -110,8 +112,11 @@ export async function handleMirror(mirror: Mirror, query: URLSearchParams): Prom
  */
 export { OHTTP_LIMIT_KEY };
 
-/** `links` (short links, server/links.ts): a put or a delete arrives here sealed and padded like a submission */
-export async function handleOhttp(gateway: Gateway, relayer: Relayer, submitterKey: Uint8Array, encRequest: Uint8Array, links?: LinkStore): Promise<HttpReply> {
+/**
+ * `links` (short links, server/links.ts): a put or a delete arrives here sealed and padded like a submission; so does a
+ * lock put, cancel or claim of `xlock` (the X lock, server/xlock.ts)
+ */
+export async function handleOhttp(gateway: Gateway, relayer: Relayer, submitterKey: Uint8Array, encRequest: Uint8Array, links?: LinkStore, xlock?: XLockStore): Promise<HttpReply> {
   let d: Awaited<ReturnType<Gateway['decapsulate']>>;
   let inner: ReturnType<typeof decodeBRequest>;
   try {
@@ -129,7 +134,9 @@ export async function handleOhttp(gateway: Gateway, relayer: Relayer, submitterK
         ? await handleSweep(relayer, { method: inner.method, ip: OHTTP_LIMIT_KEY, body: body0 })
         : inner.path === LINK_PATH && links
           ? await handleLinkPost(links, { method: inner.method, body: body0 })
-          : err(404, 'path');
+          : inner.path === XLOCK_PATH && xlock
+            ? await handleXLockPost(xlock, { method: inner.method, body: body0 })
+            : err(404, 'path');
   const body = typeof r.body === 'string' ? new TextEncoder().encode(r.body) : r.body;
   const res = encodeBResponse({ status: r.status, headers: [['content-type', r.contentType]], body });
   return { status: 200, body: await d.respond(res), contentType: MEDIA_RES };
@@ -148,6 +155,8 @@ export interface ReadPath {
   status?: (id: string) => JobStatus;
   /** short links (server/links.ts): a read of one, answered here, never upstream */
   links?: LinkStore;
+  /** the X lock (server/xlock.ts): an integrator's public X app data and a released box, answered here, never upstream */
+  xlock?: XLockStore;
 }
 
 const JOB_STATES = new Set(['queued', 'running', 'landed', 'refused', 'failed', 'discreet', 'unknown']);
@@ -206,6 +215,34 @@ async function linkGetReply(read: ReadPath, call: { rpcId: number | string | nul
   }
 }
 
+/** an X lock read (transport/xlock.ts): its JSON-RPC id, method and one string parameter, else null */
+function xlockCall(req: { method: string; body?: Uint8Array }): { rpcId: number | string | null; method: string; param: string } | null {
+  if (req.method !== 'POST' || !req.body || req.body.length > 1_024) return null;
+  let c: { method?: unknown; id?: unknown; params?: unknown };
+  try { c = JSON.parse(new TextDecoder().decode(req.body)) as typeof c; } catch { return null; }
+  if (!c || typeof c !== 'object' || Array.isArray(c) || (c.method !== XLOCK_APP_METHOD && c.method !== XLOCK_PICKUP_METHOD)) return null;
+  const rpcId = typeof c.id === 'number' || (typeof c.id === 'string' && c.id.length <= 32) ? c.id : null;
+  return { rpcId, method: c.method, param: Array.isArray(c.params) && typeof c.params[0] === 'string' ? c.params[0].slice(0, 64) : '' };
+}
+
+/**
+ * The answer to an X lock read: the app data (public: the client id, the redirect URI, X's authorize page), or a box
+ * by its pickup id, the box or random bytes of its size (server/xlock.ts pickup), so a pickup answers one size.
+ */
+function xlockReply(read: ReadPath, call: { rpcId: number | string | null; method: string; param: string }): HttpReply {
+  const reply = (body: object) => ({ status: 200, body: JSON.stringify({ jsonrpc: '2.0', id: call.rpcId, ...body }), contentType: 'application/json' });
+  const no = (message: string) => reply({ error: { code: -32601, message } });
+  if (!read.xlock) return no('no x lock here');
+  if (read.guard.enter() !== 'ok') return no('busy');
+  try {
+    if (call.method === XLOCK_PICKUP_METHOD) return reply({ result: base64url(read.xlock.pickup(call.param)) });
+    const app = read.xlock.app(call.param);
+    return app ? reply({ result: app }) : no('no x app for this integrator');
+  } finally {
+    read.guard.leave();
+  }
+}
+
 export async function handleOhttpRead(gateway: Gateway, read: ReadPath, encRequest: Uint8Array): Promise<HttpReply> {
   let d: Awaited<ReturnType<Gateway['decapsulate']>>;
   let inner: ReturnType<typeof decodeBRequest>;
@@ -217,9 +254,11 @@ export async function handleOhttpRead(gateway: Gateway, read: ReadPath, encReque
   }
   const call = inner.path === READ_PATH ? jobStatusCall({ method: inner.method, body: inner.body }) : null;
   const linkCall = inner.path === READ_PATH && !call ? linkGetCall({ method: inner.method, body: inner.body }) : null;
+  const lockCall = inner.path === READ_PATH && !call && !linkCall ? xlockCall({ method: inner.method, body: inner.body }) : null;
   const r = call ? jobStatusReply(read, call)
     : linkCall ? await linkGetReply(read, linkCall)
-      : inner.path === READ_PATH ? await handleRead(read, { method: inner.method, body: inner.body }) : err(404, 'path');
+      : lockCall ? xlockReply(read, lockCall)
+        : inner.path === READ_PATH ? await handleRead(read, { method: inner.method, body: inner.body }) : err(404, 'path');
   const body = typeof r.body === 'string' ? new TextEncoder().encode(r.body) : r.body;
   const res = encodeBResponse({ status: r.status, headers: [['content-type', r.contentType]], body });
   const size = responseBucket(res.length);
@@ -234,5 +273,6 @@ export function handleOhttpKeys(gateway: Gateway): HttpReply {
   return { status: 200, body: gateway.keysMedia, contentType: MEDIA_KEYS };
 }
 export { createLinkStore, handleLinkPost, LINK_RECORD_BYTES, type LinkStore } from './links';
+export { createXClient, createXLockStore, handleXLockPost, LOCK_RECORD_BYTES, xAppsFromEnv, type XApp, type XClient, type XLockStore } from './xlock';
 export { createReadGuard, createRelayLimiter, handleRead, READ_METHODS, readRelayToken, sameToken, type ReadGuard } from './read';
 export { OHTTP_READ_PATH, READ_RELAY_HEADER } from '../transport/ohttpRead';
