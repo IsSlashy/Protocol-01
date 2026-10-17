@@ -17,9 +17,10 @@ import { sumMatches } from './guard';
  * pieces (WP10f item 2: several doors from one wallet publish their sum, and the change of a larger door stays in the
  * private balance); then the smallest deposit. A telling top-up is kept only when nothing else covers it. [] when the
  * notes already cover it; null when no top-up of at most two doors can (above 2 x the largest door less what one note
- * brings).
+ * brings). `oneDoor` (sdkux-2026-10-17, the partner frame's funding tab): one door only, so nothing waits hours for a
+ * second; null when no single door covers it (see oneDoorReach).
  */
-export function planPaymentTopUp(o: { amountLamports: bigint; params: PoolParams; notes: readonly bigint[] }): bigint[] | null {
+export function planPaymentTopUp(o: { amountLamports: bigint; params: PoolParams; notes: readonly bigint[]; oneDoor?: boolean }): bigint[] | null {
   const p = o.params;
   const need = o.amountLamports + p.F;
   const vs = o.notes.filter((v) => v > 0n);
@@ -32,7 +33,7 @@ export function planPaymentTopUp(o: { amountLamports: bigint; params: PoolParams
   for (let i = 0; i < doors.length; i++) {
     sets.push({ pieces: [doors[i]], with: 0n });
     for (const n of vs) sets.push({ pieces: [doors[i]], with: n });
-    for (let j = i; j < doors.length; j++) sets.push({ pieces: [doors[i], doors[j]], with: 0n });
+    if (!o.oneDoor) for (let j = i; j < doors.length; j++) sets.push({ pieces: [doors[i], doors[j]], with: 0n });
   }
   let best: { pieces: bigint[]; key: [number, number, number, bigint] } | null = null;
   for (const s of sets) {
@@ -50,6 +51,20 @@ export function planPaymentTopUp(o: { amountLamports: bigint; params: PoolParams
     if (!best || less(key, best.key)) best = { pieces: s.pieces, key };
   }
   return best ? best.pieces : null;
+}
+
+/**
+ * sdkux-2026-10-17: the largest payment ONE deposit makes possible next to the notes held (those planPaymentTopUp
+ * pairs a door with): the largest door's minted value plus the largest note, less F, never above the per-note cap.
+ * planPaymentTopUp with `oneDoor` covers every amount up to it. A larger amount needs a second door, which the wallet
+ * deposits only hours after the first (WP10f item 2).
+ */
+export function oneDoorReach(o: { params: PoolParams; notes: readonly bigint[] }): bigint {
+  const p = o.params;
+  const top = p.doors.reduce((m, d) => (d > m ? d : m), 0n);
+  const held = o.notes.reduce((m, v) => (v > m ? v : m), 0n);
+  const r = mintedValue(top, p.depositFeeBps) + held - p.F;
+  return r > p.C_note ? p.C_note : r > 0n ? r : 0n;
 }
 
 function less(a: [number, number, number, bigint], b: [number, number, number, bigint]): boolean {
