@@ -690,6 +690,44 @@ describe('end to end: deposit, request, guard, prove before the click, send, rec
     for (const d of A.wal.shortLinksDone()) expect(await links.remove(A.wal.shortLinkSecrets(d.kind, d.text))).toBe('deleted');
     expect(await links.open(short1.s)).toEqual({ error: 'gone' });
     expect(await links.open(short2.s)).toEqual({ payload: r2.claimLink });
+    // sdkv2-2026-10-17, the hard rule, the RECEIVER's view (B claimed link 1): the link, its short link's record and
+    // everything the pool shows. Nothing in them names A's public wallet or A's Styx address, and nothing repeats
+    // across A's two links, so two receivers comparing their links cannot tell they came from one payer
+    {
+      const has = (hay: Uint8Array, needle: Uint8Array) => {
+        outer: for (let i = 0; i + needle.length <= hay.length; i++) {
+          for (let j = 0; j < needle.length; j++) if (hay[i + j] !== needle[j]) continue outer;
+          return true;
+        }
+        return false;
+      };
+      const linkBytes = (t: string) => Uint8Array.from(Buffer.from(t.slice('styx-claim:'.length), 'base64url'));
+      const wallet = oneTime.toBytes();
+      const styxAddress = Uint8Array.from(Buffer.from((await A.wal.staticAddress()).text, 'base64url'));
+      const k1 = decodeClaimLink(r1.claimLink!);
+      const k2 = decodeClaimLink(r2.claimLink!);
+      for (const f of ['oRef', 'key', 'pkB', 'psi', 'r', 'cm', 'rho'] as const) expect(toHex(k1[f]!), f).not.toBe(toHex(k2[f]!));
+      const sr1 = A.wal.shortLinkSecrets('claim', r1.claimLink!).r;
+      const sr2 = A.wal.shortLinkSecrets('claim', r2.claimLink!).r;
+      for (let i = 0; i + 8 <= 32; i++) expect(has(sr2, sr1.subarray(i, i + 8))).toBe(false);
+      for (const seen of [linkBytes(r1.claimLink!), linkBytes(r2.claimLink!), sr1, sr2, await store.get(linkIdHex(short2.s))]) {
+        expect(has(seen, wallet)).toBe(false);
+        expect(has(seen, styxAddress.subarray(5, 37))).toBe(false);
+        expect(has(seen, styxAddress.subarray(37, 69))).toBe(false);
+      }
+      // the public pool data: A's wallet only in its own deposit's transaction; the link payment's creation (found by
+      // its cm, as the receiver finds it) is paid and signed by our relayer, to no wallet
+      const events = [...W.sim.epochs.values()].flat();
+      const ascii = (e: Uint8Array) => String.fromCharCode(...e.subarray(0, 7));
+      const withWallet = events.map((e, i) => (has(e, wallet) ? i : -1)).filter((i) => i >= 0);
+      expect(withWallet.length).toBeGreaterThan(0);
+      for (const i of withWallet) expect(ascii(events[i + 1])).toBe('P1V2DEP');
+      const at = events.findIndex((e) => ascii(e) === 'P1V2VJS' && has(e, k1.cm));
+      expect(at).toBeGreaterThan(0);
+      expect(has(events[at - 1], SUBMITTER)).toBe(true);
+      expect(has(events[at - 1], wallet)).toBe(false);
+      expect(has(events[at - 1], styxAddress.subarray(5, 37))).toBe(false);
+    }
     // before the expiry the wallet refuses the take-back, nothing reaches the relayer
     expect(l2.landed).toBe(true);
     const before = W.requests.length;
