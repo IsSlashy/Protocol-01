@@ -8,11 +8,12 @@ import { partnerBalanceWords } from "@protocol-01/pool-core/keys";
 import { localKeyFromSignature, unlockMessage } from "@protocol-01/pool-core/local-key";
 import { useT } from "@/i18n";
 import { WalletProvider } from "@/components/WalletProvider";
-import FreeAmountSend from "@/components/pay/v2/FreeAmountSend";
 import { PRIMARY, WARN } from "@/components/pay/v2/parts";
 import { usePayV2 } from "@/lib/pay-v2/wire";
 import { errorKey } from "@/lib/pay-v2/errors";
-import { formatSol, requestAmount } from "@/lib/pay-v2/amount";
+import { formatSol, parseRecipient, requestAmount } from "@/lib/pay-v2/amount";
+import { depositPieces, missingFor, scheduleSend, type Scheduled, type ScheduleState } from "@/lib/pay-v2/scheduled";
+import { formatWait } from "@/components/pay/v2/parts";
 import { isStyxV2 } from "@/lib/pay-v2/switch";
 import { acceptFund, acceptPaired, pairMessage, readPairFragment, type PairAsk } from "@/lib/embed/pairing";
 
@@ -111,7 +112,7 @@ function PairFlow({ ask, opener }: { ask: PairAsk; opener: Window }) {
   }
   return (
     <PayV2Live meta="" owner={publicKey} connection={connection} signOne={signTransaction ?? null} signAll={signAllTransactions ?? null} localKey={localKey} openWithSignature={open} signing={signing}>
-      <PairBridge ask={ask} opener={opener} />
+      <PairBridge ask={ask} opener={opener} walletLamports={() => connection.getBalance(publicKey).then(BigInt)} />
     </PayV2Live>
   );
 }
@@ -119,7 +120,7 @@ function PairFlow({ ask, opener }: { ask: PairAsk; opener: Window }) {
 type Phase = { kind: "opening" | "linking" | "paired" | "done" } | { kind: "funding"; request: string } | { kind: "failed"; reason: string };
 
 /** Inside the user's open balance: derive, hand over, then pay what the frame asks, then close. */
-export function PairBridge({ ask, opener }: { ask: PairAsk; opener: Window }) {
+export function PairBridge({ ask, opener, walletLamports }: { ask: PairAsk; opener: Window; walletLamports?: () => Promise<bigint> }) {
   const t = useT();
   const { privateBalance } = usePayV2();
   const [phase, setPhase] = useState<Phase>({ kind: "opening" });
@@ -169,18 +170,99 @@ export function PairBridge({ ask, opener }: { ask: PairAsk; opener: Window }) {
         {t("v2.pairPage.done").replace("{name}", name)}
       </p>
     );
-  if (phase.kind === "funding") {
-    const amount = requestAmount(phase.request);
-    return (
-      <div className="space-y-2" data-testid="pair-fund">
-        <p className="text-xs text-p01-text-muted">{t("v2.pairPage.fund").replace("{name}", name).replace("{amount}", formatSol(amount))}</p>
-        <FreeAmountSend initialTo={phase.request} initialAmount={formatSol(amount)} onSent={() => setPhase({ kind: "done" })} />
-      </div>
-    );
-  }
+  if (phase.kind === "funding") return <FundStep request={phase.request} name={name} walletLamports={walletLamports} onDone={() => setPhase({ kind: "done" })} />;
   return (
     <p className="flex items-center gap-1.5 text-xs text-p01-text-muted" role="status" data-testid="pair-working">
       <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" /> {t(phase.kind === "opening" ? "v2.pairPage.opening" : "v2.pairPage.linking").replace("{name}", name)}
     </p>
+  );
+}
+
+/** a deposit's network fee and margin, beyond its door, the wallet must hold (one signature, a few accounts) */
+export const DEPOSIT_FEE_MARGIN_LAMPORTS = 100_000n;
+
+/**
+ * r3 and r4 (2026-10-17): the tab reused /app's whole send form; its scheduled send failed in a minute (a 0.01 SOL
+ * door from a wallet holding 0.0100 SOL) and the form fell back to an empty send with a small error below. Now one
+ * step: the amount on one button, nothing to type. What the user's balance lacks is deposited first (in this tab, one
+ * wallet signature, never in the partner's frame); the wallet's SOL is checked before and a shortfall said plainly;
+ * each stage is shown; a stop says why, with one "Try again". Nothing is saved for /app to resume later: a tab closed
+ * mid-way pays nothing, and the frame asks again.
+ */
+export function FundStep({ request, name, walletLamports, onDone }: { request: string; name: string; walletLamports?: () => Promise<bigint>; onDone: () => void }) {
+  const t = useT();
+  const { wallet, depositSigner } = usePayV2();
+  const amount = requestAmount(request);
+  const [state, setState] = useState<ScheduleState | { phase: "idle" } | { phase: "checking" } | { phase: "low"; has: bigint; needs: bigint }>({ phase: "idle" });
+  const run = useRef<Scheduled | null>(null);
+  useEffect(() => () => run.current?.cancel(), []);
+  const synced = !!wallet && (wallet.syncState?.().everSynced ?? true);
+
+  async function start() {
+    if (!wallet || !depositSigner) return;
+    const to = parseRecipient(request);
+    if (!to) return setState({ phase: "failed", error: new Error("request"), deposited: false });
+    setState({ phase: "checking" });
+    try {
+      const params = wallet.poolParams();
+      const bal = wallet.balance();
+      const maturing = bal.v2.maturing.reduce((s, n) => s + n.v, 0n);
+      const missing = missingFor({ amount, fee: params.F, ready: bal.v2.ready, maturing });
+      const pieces = depositPieces(wallet, missing, { amountLamports: amount });
+      if (!pieces) throw Object.assign(new Error("no deposit fits"), { code: "deposit" });
+      if (pieces.length > 0 && walletLamports) {
+        const needs = pieces.reduce((s, d) => s + d, 0n) + DEPOSIT_FEE_MARGIN_LAMPORTS * BigInt(pieces.length);
+        const has = await walletLamports();
+        if (has < needs) return setState({ phase: "low", has, needs });
+      }
+      run.current = scheduleSend({
+        wallet,
+        signer: depositSigner,
+        to,
+        amountLamports: amount,
+        pieces,
+        onState: (st) => {
+          setState(st);
+          if (st.phase === "sent") onDone();
+        },
+      });
+    } catch (e) {
+      setState({ phase: "failed", error: e, deposited: false });
+    }
+  }
+
+  const busy = !["idle", "failed", "low", "cancelled"].includes(state.phase);
+  let line: string | null = null;
+  if (state.phase === "checking") line = t("v2.pairPage.fundChecking");
+  else if (state.phase === "depositing") line = t("v2.schedule.depositing").replace("{n}", String(state.n)).replace("{count}", String(state.count));
+  else if (state.phase === "waiting")
+    line = state.waitSeconds === null ? t("v2.schedule.waitingDeposit") : t("v2.schedule.waitingDepositIn").replace("{wait}", formatWait(state.waitSeconds, state.waitMinSeconds));
+  else if (state.phase === "leaving") line = t("v2.schedule.leaving");
+  return (
+    <div className="space-y-2" data-testid="pair-fund" data-phase={state.phase}>
+      <p className="text-xs text-p01-text-muted">{t("v2.pairPage.fund").replace("{name}", name).replace("{amount}", formatSol(amount))}</p>
+      {!synced && <p className="text-xs text-p01-text-muted">{t("v2.pairPage.opening")}</p>}
+      {!busy && (
+        <button type="button" className={PRIMARY} disabled={!synced || !wallet || !depositSigner} onClick={() => void start()} data-testid="pair-fund-button">
+          {t(state.phase === "failed" || state.phase === "low" ? "v2.pairPage.fundAgain" : "v2.pairPage.fundButton").replace("{amount}", formatSol(amount)).replace("{name}", name)}
+        </button>
+      )}
+      {line && (
+        <p className="flex items-center gap-1.5 text-xs text-p01-cyan" role="status" data-testid="pair-fund-state">
+          <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" /> {line}
+        </p>
+      )}
+      {busy && <p className="text-xs text-p01-text-dim">{t("v2.pairPage.keepOpen")}</p>}
+      {state.phase === "low" && (
+        <p className={WARN} data-testid="pair-fund-low">
+          {t("v2.pairPage.fundLow").replace("{has}", formatSol(state.has)).replace("{needs}", formatSol(state.needs))}
+        </p>
+      )}
+      {state.phase === "failed" && (
+        <p className="text-sm text-p01-red" data-testid="pair-fund-failed">
+          {t("v2.pairPage.fundFailed").replace("{reason}", t(errorKey(state.error, "sendGeneric")))}
+        </p>
+      )}
+    </div>
   );
 }

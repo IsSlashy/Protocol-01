@@ -1,13 +1,15 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { deriveKeys, msFromWords, partnerBalanceWords, wordsOf } from '@protocol-01/pool-core/keys';
-import { PayV2Context } from '@/lib/pay-v2/wire';
+import { PayV2Context, type PayV2Value } from '@/lib/pay-v2/wire';
 import { integratorById } from '@/lib/embed/integrators';
+import type { ScheduleState } from '@/lib/pay-v2/scheduled';
 
 /**
  * sdkv2-2026-10-17, founder pick "a styx.cash tab, once": the light tab /embed/pair. Inside the user's open balance it
  * posts the partner balance's words (derived, never this balance's own) to the frame that opened it, addressed to
- * styx.cash's origin alone; pays the request the frame asks for; closes itself when done.
+ * styx.cash's origin alone; then funds exactly what the frame asks with ONE button (r3 and r4: the whole send form
+ * hid a failed deposit); closes itself once the payment left.
  */
 
 const NONCE = '0123456789abcdef0123456789abcdef';
@@ -15,18 +17,24 @@ const MAIN = wordsOf(new Uint8Array(32).fill(7));
 const REQUEST = 'R'.repeat(311);
 const ask = () => ({ integrator: integratorById('loofta')!, nonce: NONCE });
 const balance = { backup: () => ({ wordsNoted: true, urgent: false }), confirm: async () => true, words: async () => [...MAIN], markWordsNoted: async () => {}, canRestore: () => false, restore: async () => {}, cannotOpen: false };
-const sends: { initialTo?: string; initialAmount?: string }[] = [];
-vi.mock('@/components/pay/v2/FreeAmountSend', () => ({
-  default: (p: { initialTo?: string; initialAmount?: string; onSent?: (r: unknown) => void }) => {
-    sends.push(p);
-    return (
-      <button type="button" data-testid="stand-in-send" onClick={() => p.onSent?.({ planId: 'x', attempts: 1, slot: 1n })}>
-        send
-      </button>
-    );
+const runs = vi.hoisted(() => ({ calls: [] as { pieces: bigint[]; amountLamports: bigint; to: unknown; onState: (s: ScheduleState) => void }[] }));
+vi.mock('@/lib/pay-v2/scheduled', async (orig) => ({
+  ...(await orig<object>()),
+  scheduleSend: (o: (typeof runs.calls)[number]) => {
+    runs.calls.push(o);
+    return { cancel: () => {}, done: Promise.resolve() };
   },
 }));
-vi.mock('@/lib/pay-v2/amount', async (orig) => ({ ...(await orig<object>()), requestAmount: () => 3_150_000n }));
+vi.mock('@/lib/pay-v2/amount', async (orig) => ({ ...(await orig<object>()), requestAmount: () => 3_150_000n, parseRecipient: (s: string) => ({ kind: 'request', text: s }) }));
+
+const wallet = {
+  poolParams: () => ({ F: 650_000n, V_min: 2_250_000n, V_exit: 1_600_000n }),
+  balance: () => ({ v2: { ready: 0n, maturing: [] }, v1: { lamports: 0n }, totalLamports: 0n }),
+  planPaymentTopUp: () => [10_000_000n],
+  syncState: () => ({ everSynced: true }),
+  on: () => () => {},
+};
+const signer = { address: 'W', sendDeposit: async () => 'sig', funders: async () => [] };
 
 function deliver(origin: string, source: unknown, data: unknown) {
   const e = new Event('message');
@@ -37,24 +45,24 @@ function deliver(origin: string, source: unknown, data: unknown) {
 }
 
 let opener: { postMessage: ReturnType<typeof vi.fn>; closed: boolean };
-const show = async () => {
+const show = async (walletLamports?: () => Promise<bigint>) => {
   const { PairBridge } = await import('@/components/embed/PairPage');
+  const value = { wallet, depositSigner: signer, privateBalance: balance } as unknown as PayV2Value;
   return render(
-    <PayV2Context.Provider value={{ wallet: null, depositSigner: null, privateBalance: balance }}>
-      <PairBridge ask={ask()} opener={opener as unknown as Window} />
+    <PayV2Context.Provider value={value}>
+      <PairBridge ask={ask()} opener={opener as unknown as Window} walletLamports={walletLamports} />
     </PayV2Context.Provider>,
   );
 };
 
 beforeEach(() => {
   opener = { postMessage: vi.fn(), closed: false };
-  sends.length = 0;
+  runs.calls.length = 0;
 });
 afterEach(() => vi.restoreAllMocks());
 
 describe('the light pairing tab', () => {
-  it('posts the partner words alone, to styx.cash origin alone; pays the request asked; closes itself', async () => {
-    const close = vi.spyOn(window, 'close').mockImplementation(() => {});
+  it('posts the derived words alone, to styx.cash origin alone; what crosses cannot open the main balance', async () => {
     await show();
     await waitFor(() => expect(opener.postMessage).toHaveBeenCalledTimes(1));
     const [msg, target] = opener.postMessage.mock.calls[0];
@@ -70,23 +78,59 @@ describe('the light pairing tab', () => {
     const [km, kp] = [deriveKeys(main), deriveKeys(crossed)];
     for (const k of ['sk', 'bk', 'self'] as const) expect(hex(kp[k]), k).not.toBe(hex(km[k]));
     expect(JSON.stringify(msg)).not.toContain(hex(main));
-    // a funding ask from the partner's origin, another window or another nonce: ignored
+  });
+
+  it('a funding ask: one button with the amount, no form; it deposits what lacks and pays; closes once the payment left', async () => {
+    const close = vi.spyOn(window, 'close').mockImplementation(() => {});
+    await show(async () => 20_000_000n);
+    await waitFor(() => expect(opener.postMessage).toHaveBeenCalledTimes(1));
+    // a funding ask from the partner's origin, another window, another nonce or a damaged request: ignored
     deliver('https://pay.loofta.xyz', opener, { type: 'styx:fund', v: 1, nonce: NONCE, request: REQUEST });
     deliver(window.location.origin, {}, { type: 'styx:fund', v: 1, nonce: NONCE, request: REQUEST });
     deliver(window.location.origin, opener, { type: 'styx:fund', v: 1, nonce: NONCE.replace('0', '1'), request: REQUEST });
     deliver(window.location.origin, opener, { type: 'styx:fund', v: 1, nonce: NONCE, request: 'x' });
     expect(screen.queryByTestId('pair-fund')).toBeNull();
     deliver(window.location.origin, opener, { type: 'styx:fund', v: 1, nonce: NONCE, request: REQUEST });
-    expect(screen.getByTestId('pair-fund')).toBeInTheDocument();
-    expect(sends.at(-1)).toMatchObject({ initialTo: REQUEST, initialAmount: '0.00315' });
+    const button = screen.getByTestId('pair-fund-button');
+    expect(button.textContent).toBe('Add 0.00315 SOL to Loofta');
+    expect(screen.queryAllByRole('textbox')).toHaveLength(0);
+    fireEvent.click(button);
+    await waitFor(() => expect(runs.calls).toHaveLength(1));
+    expect(runs.calls[0]).toMatchObject({ pieces: [10_000_000n], amountLamports: 3_150_000n, to: { kind: 'request', text: REQUEST } });
+    act(() => runs.calls[0].onState({ phase: 'depositing', n: 1, count: 1 }));
+    expect(screen.getByTestId('pair-fund-state').textContent).toContain('Deposit 1 of 1');
+    expect(screen.queryByTestId('pair-fund-button')).toBeNull();
     vi.useFakeTimers();
-    fireEvent.click(screen.getByTestId('stand-in-send'));
+    act(() => runs.calls[0].onState({ phase: 'sent', slot: 9n }));
     expect(screen.getByTestId('pair-done')).toBeInTheDocument();
     act(() => {
       vi.advanceTimersByTime(1_600);
     });
     vi.useRealTimers();
     expect(close).toHaveBeenCalledTimes(1);
+  });
+
+  it('a wallet too low for the deposit is said plainly before anything is asked; a stop says why, with one Try again', async () => {
+    await show(async () => 10_000_000n);
+    await waitFor(() => expect(opener.postMessage).toHaveBeenCalledTimes(1));
+    deliver(window.location.origin, opener, { type: 'styx:fund', v: 1, nonce: NONCE, request: REQUEST });
+    fireEvent.click(screen.getByTestId('pair-fund-button'));
+    expect((await screen.findByTestId('pair-fund-low')).textContent).toContain('0.01 SOL');
+    expect(runs.calls).toHaveLength(0);
+    expect(screen.getByTestId('pair-fund-button').textContent).toBe('Try again');
+  });
+
+  it('a scheduled send that stops shows why and offers Try again; nothing closes', async () => {
+    const close = vi.spyOn(window, 'close').mockImplementation(() => {});
+    await show(async () => 20_000_000n);
+    await waitFor(() => expect(opener.postMessage).toHaveBeenCalledTimes(1));
+    deliver(window.location.origin, opener, { type: 'styx:fund', v: 1, nonce: NONCE, request: REQUEST });
+    fireEvent.click(screen.getByTestId('pair-fund-button'));
+    await waitFor(() => expect(runs.calls).toHaveLength(1));
+    act(() => runs.calls[0].onState({ phase: 'failed', error: Object.assign(new Error('x'), { code: 'deposit' }), deposited: false }));
+    expect(screen.getByTestId('pair-fund-failed')).toBeInTheDocument();
+    expect(screen.getByTestId('pair-fund-button').textContent).toBe('Try again');
+    expect(close).not.toHaveBeenCalled();
   });
 
   it('nothing to pay: done and closed at once', async () => {
@@ -101,7 +145,7 @@ describe('the light pairing tab', () => {
     });
     vi.useRealTimers();
     expect(close).toHaveBeenCalledTimes(1);
-    expect(sends).toHaveLength(0);
+    expect(runs.calls).toHaveLength(0);
   });
 
   it('opened by hand (no opener) or without an ask: refused, nothing sent', async () => {

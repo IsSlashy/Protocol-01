@@ -47,14 +47,11 @@ export default function FreeAmountSend({
   onBusyChange,
   initialTo,
   initialAmount,
-  onSent,
 }: {
   onBusyChange?: (busy: boolean) => void;
   /** filled in from a /pay link (founder 2026-10-07): the request or Styx address, and the amount a request names */
   initialTo?: string;
   initialAmount?: string;
-  /** sdkv2-2026-10-17: told once a payment left and landed (the light pairing tab closes on it) */
-  onSent?: (result: SendResult) => void;
 }) {
   const t = useT();
   const { wallet, setup, depositSigner } = usePayV2();
@@ -77,11 +74,6 @@ export default function FreeAmountSend({
   const shortClaim = useShortLink("claim", sent?.claimLink ?? null);
   const [fullCopied, setFullCopied] = useState(false);
   const sentRef = useRef(false);
-  const onSentRef = useRef(onSent);
-  onSentRef.current = onSent;
-  useEffect(() => {
-    if (sent) onSentRef.current?.(sent);
-  }, [sent]);
 
   const params = useMemo(() => safe(() => wallet?.poolParams() ?? null), [wallet]);
   // The core's events (a deposit confirmed, a note ready, a payment landed) refresh the balance shown.
