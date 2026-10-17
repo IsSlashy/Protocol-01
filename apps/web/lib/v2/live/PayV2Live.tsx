@@ -30,7 +30,7 @@ import { bytesToHex, utf8ToBytes } from "@noble/hashes/utils.js";
 import { PayV2Context, type PayV2Value } from "@/lib/pay-v2/wire";
 import type { DepositSigner, PrivateBalanceView } from "@/lib/pay-v2/core";
 import { chosenMedium } from "./backupMedia";
-import { idbStore } from "./idbStore";
+import { idbStore, memoryRawStore } from "./idbStore";
 import { ADDRESS_KEY, FLOW_RECORD_KEY, liveWallet, meteredMirror, MIRROR_TIMEOUT_MS, SCHEDULE_KEY, timedFetch, type LiveWallet } from "./adapter";
 import { v1Bridge } from "./v1Bridge";
 import { routesFor, torBaseOnce } from "@/lib/net/torRoute";
@@ -195,6 +195,8 @@ export default function PayV2Live(props: {
   const pbRef = useRef<PrivateBalance | null>(null);
   const v1Ref = useRef<ReturnType<typeof v1Bridge> | null>(null);
   const restoreRef = useRef<((words: string[]) => Promise<void>) | null>(null);
+  // sdkv2-2026-10-17: opens a partner site's balance from its words with this page's deps (/app only)
+  const partnerRef = useRef<((words: string[]) => Promise<{ wallet: LiveWallet; close(): void }>) | null>(null);
   const confirmRef = useRef(props.confirmWallet);
   confirmRef.current = props.confirmWallet;
   const ownerKey = owner?.toBase58() ?? "";
@@ -366,6 +368,18 @@ export default function PayV2Live(props: {
         return;
       }
 
+      // sdkv2-2026-10-17: a partner site's balance, re-derived here from this balance's words: kept in memory only
+      // (never a store of its own on this device), its sync reading the same kept windows; closed by its caller
+      if (!frameStore)
+        partnerRef.current = async (words) => {
+          const mem = memoryRawStore();
+          // never this balance's v1 notes: they are not the partner balance's
+          const pb = await restorePrivateBalance({ deps: { ...deps, v1Notes: () => [], mirror: watchedMirror }, storage: mem, windows: idbStore(WINDOWS_STORE), localKey: crypto.getRandomValues(new Uint8Array(32)), words });
+          const lw = await liveWallet({ core: pb.wallet, chainParams, medium: chosenMedium(mem), store: mem, plug: pb, reads: readsKind });
+          const timer = setInterval(() => void lw.sync().catch(() => {}), SYNC_MS);
+          return { wallet: lw, close: () => { clearInterval(timer); pb.close(); } };
+        };
+
       // plug and play: made or opened by pool-core, no step; the module counts and keeps the windows itself
       const open: OpenOptions = { deps: { ...deps, mirror: watchedMirror }, storage: store, windows: idbStore(WINDOWS_STORE), localKey: localKey! };
       // the screens around the private balance; the balance itself is closed only when this unmounts
@@ -409,6 +423,7 @@ export default function PayV2Live(props: {
       pbRef.current = null;
       v1Ref.current = null;
       restoreRef.current = null;
+      partnerRef.current = null;
     };
   }, [meta, ownerKey, connection, localKey, frameStore, frameWords]);
 
@@ -466,6 +481,15 @@ export default function PayV2Live(props: {
         },
       },
       depositSigner: signOne && owner ? walletDepositSigner({ connection, owner, era: v2Era(), signOne, signAll: signAll ?? null }) : null,
+      partnerBalance: frameStore
+        ? null
+        : {
+            async open(words) {
+              if (!partnerRef.current) throw new Error("the private balance is not open");
+              const p = await partnerRef.current(words);
+              return { wallet: p.wallet.view(), close: p.close };
+            },
+          },
     };
     // `version` re-creates the view after an unlock so the screens re-plan with the open wallet
   }, [live, version, signOne, signAll, connection, ownerKey, privateBalance, opening, frameStore]);
