@@ -5,8 +5,19 @@ package is only the loader. It frames a styx.cash page for one link payment or o
 status. The balance, the proof, the payment and the link all stay inside that frame, on styx.cash. This file holds
 no protocol code, no key, no balance and no link.
 
-Status: Solana devnet only. Not published yet (`private: true`). Your site must be on the Styx integrator list: an
-id, your exact origins, a return URL and your claim page. A frame of another site shows nothing.
+Status: Solana devnet only. Your site must be on the Styx integrator list: an id, your exact origins, a return URL
+and your claim page. A frame of another site shows nothing.
+
+```sh
+npm i @styx-cash/sdk
+```
+
+## Your origin
+
+Styx frames itself only for the exact origins on your entry: one scheme, host and port, https. Another origin is
+refused, a subdomain or the bare domain included (with `https://www.example.com` listed, `https://example.com` and
+`https://pay.example.com` get nothing). Your pages must allow `https://styx.cash` in their content security policy:
+`script-src` for the hosted loader, and `frame-src` and `child-src` for the frame.
 
 ## What your page learns
 
@@ -24,16 +35,17 @@ Only a status, never the user's balance, notes, keys, words, Styx address or lin
 ## Send a link
 
 ```html
-<script src="https://styx.cash/embed/v2/styx.js" integrity="sha384-..." crossorigin="anonymous"></script>
+<script src="https://styx.cash/embed/v2/styx.js" integrity="sha384-YWAYXzMo8whQfNbI8L7GLMTJ7s3r5n6eHP6+dnT0CL57TrgB6hPnmbseOOoAYqHo" crossorigin="anonymous"></script>
 <script>
   Styx.payLink({ integrator: "<your id>", amount: "0.5" }).then(function (o) { console.log(o.status); });
 </script>
 ```
 
 The user pays from their Styx balance on your site, then copies or shares the link inside the frame. Pin the file
-with its `integrity` hash; the Styx team publishes the hash of each version.
+with its `integrity` hash: the one above is version 2.1.0, the same file as this package's `styx.js`; the Styx team
+publishes the hash of each version.
 
-With npm, the same file:
+With npm, the same file, typed (`styx.d.ts`):
 
 ```ts
 import { payLink } from "@styx-cash/sdk";
