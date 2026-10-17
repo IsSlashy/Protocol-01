@@ -43,6 +43,21 @@ export function msFromWords(words: string[]): Uint8Array {
   return ms;
 }
 
+/** an integrator id of the SDK v2 (apps/web lib/embed/integrators.mjs) */
+const INTEGRATOR_ID = /^(?!v\d+$)[a-z][a-z0-9-]{1,31}$/;
+
+/**
+ * sdkv2-2026-10-17: the private balance a partner site's frame keeps (one per integrator, in browser storage of that
+ * site's own), made from the user's own private balance: HKDF of its 24-word secret, a label of its own and the
+ * integrator id. styx.cash/app derives it and hands it to the frame (never through the partner's page); the user's 24
+ * words bring every one of them back, and the frame never shows words. One way: a partner balance's secret gives
+ * neither the user's own nor another partner's.
+ */
+export function partnerBalanceWords(words: string[], integratorId: string): string[] {
+  if (!INTEGRATOR_ID.test(integratorId)) throw new Error('not an integrator id');
+  return wordsOf(hk(msFromWords(words), utf8(`P01/v2/partner-balance/${integratorId}`), 32));
+}
+
 // keep the generator reachable for tests of the wordlist only
 export const _generateMnemonic = generateMnemonic;
 
