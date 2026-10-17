@@ -196,6 +196,10 @@ export function FundStep({ request, name, walletLamports, onDone }: { request: s
   const [state, setState] = useState<ScheduleState | { phase: "idle" } | { phase: "checking" } | { phase: "low"; has: bigint; needs: bigint }>({ phase: "idle" });
   const run = useRef<Scheduled | null>(null);
   useEffect(() => () => run.current?.cancel(), []);
+  // r8 (2026-10-17): drawn again at every event of the core (a sync that ends among them), else a funding asked before
+  // the user's balance finished its first sync kept its button disabled for good
+  const [, setTick] = useState(0);
+  useEffect(() => wallet?.on(() => setTick((n) => n + 1)), [wallet]);
   const synced = !!wallet && (wallet.syncState?.().everSynced ?? true);
 
   async function start() {

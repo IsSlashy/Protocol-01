@@ -144,8 +144,9 @@ async function pairTab(p, who, fund) {
     // deposits the door it lacks (one wallet signature, in the tab), then pays the frame's request
     const fundButton = tab.locator('[data-testid=pair-fund-button]');
     const end = Date.now() + 20 * 60_000;
-    while (!((await fundButton.isVisible().catch(() => false)) && (await fundButton.isEnabled().catch(() => false)))) {
+    for (let i = 0; !((await fundButton.isVisible().catch(() => false)) && (await fundButton.isEnabled().catch(() => false))); i++) {
       if (Date.now() > end) throw new Error(`timeout: ${who}: the tab never offered to fund`);
+      if (i % 10 === 0) log(`${who}: tab before funding: ${(await tab.locator('body').innerText().catch(() => '')).replace(/\s+/g, ' ').replace(/[A-Za-z0-9_-]{40,}/g, '<long>').slice(0, 400)}`);
       await tab.waitForTimeout(3_000);
     }
     log(`${who}: tab button: ${(await fundButton.innerText()).trim()}`);

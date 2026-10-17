@@ -115,6 +115,29 @@ describe('the light pairing tab', () => {
     expect(wallet.scheduleStore.save).not.toHaveBeenCalled();
   });
 
+  it('a funding asked before the balance finished its first sync: the button wakes when the sync ends (r8)', async () => {
+    let synced = false;
+    const listeners: ((e: { kind: string }) => void)[] = [];
+    const prev = { syncState: wallet.syncState, on: wallet.on };
+    wallet.syncState = () => ({ everSynced: synced });
+    wallet.on = ((l: (e: { kind: string }) => void) => {
+      listeners.push(l);
+      return () => {};
+    }) as never;
+    try {
+      await show(async () => 20_000_000n);
+      await waitFor(() => expect(opener.postMessage).toHaveBeenCalledTimes(1));
+      deliver(window.location.origin, opener, { type: 'styx:fund', v: 1, nonce: NONCE, request: REQUEST });
+      expect(screen.getByTestId('pair-fund-button')).toBeDisabled();
+      synced = true;
+      act(() => listeners.forEach((l) => l({ kind: 'syncState' })));
+      expect(screen.getByTestId('pair-fund-button')).not.toBeDisabled();
+    } finally {
+      wallet.syncState = prev.syncState;
+      wallet.on = prev.on;
+    }
+  });
+
   it('a wallet too low for the deposit is said plainly before anything is asked; a stop says why, with one Try again', async () => {
     await show(async () => 10_000_000n);
     await waitFor(() => expect(opener.postMessage).toHaveBeenCalledTimes(1));
