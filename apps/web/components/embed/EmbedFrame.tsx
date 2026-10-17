@@ -170,6 +170,9 @@ function FrameBody(props: {
   // PayV2Live's frame mode waits (signToOpen set, nothing open) until the key model hands this site its balance
   const needsPair = !wallet && !opening && !!privateBalance?.signToOpen;
   const synced = !!wallet && (wallet.syncState?.().everSynced ?? true);
+  // founder 2026-10-17: the partner's own claim page first; styx.cash is the bonus, a new tab with the secret after
+  // its "#" only (never a query), opened by the user's click inside this frame: the partner page never sees it
+  const [claimed, setClaimed] = useState(false);
   // a claim needs no funds: once the balance is open, the first-party step ends (its tab closes itself)
   useEffect(() => {
     if (request.mode === "claim" && wallet && session?.alive()) session.fund(null);
@@ -190,11 +193,22 @@ function FrameBody(props: {
   else if (!synced) body = <Busy text={t("v2.embed.syncing").replace("{name}", name)} />;
   else if (request.mode === "link") body = <LinkPay integrator={integrator} amount={request.amount} tell={tell} session={session} onSession={onSession} />;
   else if (request.mode === "send") body = <SendTo integrator={integrator} amount={request.amount} to={request.to} tell={tell} session={session} onSession={onSession} />;
-  else body = <LinkClaim integrator={integrator} secret={request.secret} tell={tell} />;
+  else body = <LinkClaim integrator={integrator} secret={request.secret} tell={tell} onClaimed={() => setClaimed(true)} />;
 
   return (
     <div className="space-y-4">
       {body}
+      {request.mode === "claim" && !claimed && (
+        <a
+          href={`${window.location.origin}/r#${request.secret}`}
+          target="_blank"
+          rel="noopener noreferrer"
+          className="block text-center text-xs text-p01-text-muted underline underline-offset-2"
+          data-testid="embed-claim-styx"
+        >
+          {t("v2.embed.claimOnStyx")}
+        </a>
+      )}
       {/* this site's unclaimed links: copied again or, past their 7 days, taken back here */}
       {wallet && synced && request.mode === "link" && <UnclaimedLinks slot={slot} />}
       <button type="button" className="btn-secondary w-full" onClick={() => tell("closed")} data-testid="embed-close">
@@ -445,6 +459,9 @@ function LinkShare({ integrator, link, amount }: { integrator: Integrator; link:
   const origin = window.location.origin;
   const secret = short ? short.slice(short.indexOf("#") + 1) : null;
   const url = secret ? `${claimPageBase(integrator, origin)}#${secret}` : claimShareUrl(link, origin);
+  // founder 2026-10-17: the partner's claim page first; the styx.cash form of the same secret as a quiet alternative
+  const styxUrl = secret && integrator.claimOrigin ? `${origin}/r#${secret}` : null;
+  const [styxCopied, setStyxCopied] = useState(false);
   return (
     <div className="card space-y-3 p-4" data-testid="embed-sent">
       <p className="text-sm text-p01-text">{t("v2.embed.sentTitle")}</p>
@@ -462,13 +479,26 @@ function LinkShare({ integrator, link, amount }: { integrator: Integrator; link:
           </button>
         )}
       </div>
+      {styxUrl && (
+        <p className="text-xs text-p01-text-dim">
+          {t("v2.embed.styxLink")}{" "}
+          <button
+            type="button"
+            className="underline underline-offset-2"
+            onClick={() => void navigator.clipboard?.writeText(styxUrl).then(() => setStyxCopied(true))}
+            data-testid="embed-copy-styx"
+          >
+            {styxCopied ? t("v2.embed.copied") : t("v2.embed.copyStyx")}
+          </button>
+        </p>
+      )}
       <p className={WARN}>{t("v2.embed.linkLine")}</p>
     </div>
   );
 }
 
 /** claimLink: the link the loader found after the partner page's "#", opened sealed here, claimed into this site's balance. */
-function LinkClaim({ integrator, secret, tell }: { integrator: Integrator; secret: string; tell: Tell }) {
+function LinkClaim({ integrator, secret, tell, onClaimed }: { integrator: Integrator; secret: string; tell: Tell; onClaimed?: () => void }) {
   const t = useT();
   const { wallet } = usePayV2();
   const slot = useSlot();
@@ -509,6 +539,7 @@ function LinkClaim({ integrator, secret, tell }: { integrator: Integrator; secre
     try {
       await wallet.claim(opened.text);
       setState({ phase: "claimed" });
+      onClaimed?.();
       tell("claimed");
     } catch (e) {
       setState({ phase: "failed", reason: t(errorKey(e, "generic")) });

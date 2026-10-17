@@ -9,7 +9,7 @@ import { PayV2Context, type PayV2Value } from '@/lib/pay-v2/wire';
  * parent is recorded, through a link payment, a claim and a pairing, and must be a ready or a status and nothing else.
  */
 
-const LOOFTA = 'https://pay.loofta.xyz';
+const LOOFTA = 'https://pay.loofta.com';
 const ID = 'abcdef0123456789';
 const SECRET = 'q'.repeat(42) + 'g';
 const WORDS = Array.from({ length: 24 }, (_, i) => ['abandon', 'ability', 'able'][i % 3]);
@@ -151,6 +151,9 @@ describe('the SDK frame: what a partner page receives', () => {
     await waitFor(() => expect(url.textContent).toBe(`${LOOFTA}/r#${SECRET}`));
     fireEvent.click(screen.getByTestId('embed-copy'));
     expect(navigator.clipboard.writeText).toHaveBeenCalledWith(`${LOOFTA}/r#${SECRET}`);
+    // founder 2026-10-17: the partner's claim page first, the styx.cash form of the same secret as a quiet alternative
+    fireEvent.click(screen.getByTestId('embed-copy-styx'));
+    expect(navigator.clipboard.writeText).toHaveBeenLastCalledWith(`${window.location.origin}/r#${SECRET}`);
     // a second request is not taken
     deliver(LOOFTA, parent, { type: 'styx:open', v: 2, id: 'zzzzzzzzzzzzzzzz', mode: 'link', amount: '9' });
     fireEvent.click(screen.getByTestId('embed-close'));
@@ -279,9 +282,16 @@ describe('the SDK frame: what a partner page receives', () => {
     live.value = { wallet: w as never, depositSigner: null, privateBalance: null, opening: false };
     await frame();
     deliver(LOOFTA, parent, { type: 'styx:open', v: 2, id: ID, mode: 'claim', secret: SECRET });
+    // the bonus: claim on styx.cash instead, a new tab with the secret after the "#" only, no opener, no referrer
+    const styx = await screen.findByTestId('embed-claim-styx');
+    expect(styx.getAttribute('href')).toBe(`${window.location.origin}/r#${SECRET}`);
+    expect(styx.getAttribute('href')).not.toContain('?');
+    expect(styx.getAttribute('target')).toBe('_blank');
+    expect(styx.getAttribute('rel')).toBe('noopener noreferrer');
     fireEvent.click(await screen.findByTestId('embed-claim-button'));
     await screen.findByTestId('embed-claimed');
     expect(w.claim).toHaveBeenCalledWith(CLAIM);
+    expect(screen.queryByTestId('embed-claim-styx')).toBeNull();
     expect(screen.getByTestId('embed-back').getAttribute('href')).toBe(`${LOOFTA}/`);
     expect(screen.getByTestId('embed-back').getAttribute('target')).toBe('_top');
     expect(posted().map((c) => c[0].status ?? c[0].type)).toEqual(['styx:ready', 'claimed']);

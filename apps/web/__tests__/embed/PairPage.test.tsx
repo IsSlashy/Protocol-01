@@ -88,7 +88,7 @@ describe('the light pairing tab', () => {
     await show(async () => 20_000_000n);
     await waitFor(() => expect(opener.postMessage).toHaveBeenCalledTimes(1));
     // a funding ask from the partner's origin, another window, another nonce or a damaged request: ignored
-    deliver('https://pay.loofta.xyz', opener, { type: 'styx:fund', v: 1, nonce: NONCE, request: REQUEST });
+    deliver('https://pay.loofta.com', opener, { type: 'styx:fund', v: 1, nonce: NONCE, request: REQUEST });
     deliver(window.location.origin, {}, { type: 'styx:fund', v: 1, nonce: NONCE, request: REQUEST });
     deliver(window.location.origin, opener, { type: 'styx:fund', v: 1, nonce: NONCE.replace('0', '1'), request: REQUEST });
     deliver(window.location.origin, opener, { type: 'styx:fund', v: 1, nonce: NONCE, request: 'x' });
