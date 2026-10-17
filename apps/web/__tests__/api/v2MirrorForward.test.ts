@@ -203,4 +203,13 @@ describe('v2 mirror without the worker (local build of the windows): the same ca
     expect(late.headers.get('cache-control')).toBe('no-store');
     h.last = 7n;
   });
+
+  it('a range built here from windows of the wrong epochs is never cached: 422, no-store (verify7 V13)', async () => {
+    h.window.mockImplementation(async () => encodeWindow(0n, []));
+    h.last = 20n;
+    const res = await get('?range=0-15');
+    expect(res.status).toBe(422);
+    expect(res.headers.get('cache-control')).toBe('no-store');
+    h.last = 7n;
+  });
 });
