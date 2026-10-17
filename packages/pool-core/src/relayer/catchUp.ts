@@ -76,7 +76,11 @@ export function createCatchUp(
       window: async (e) => {
         const w = await mirror.window(e);
         pulled++;
-        if (loud && pulled % every === 0) log(`catch-up: ${pulled} windows pulled, ${last! - e} left (window ${e} of ${last}), ${Math.round((now() - t0) / 1_000)} s`);
+        if (loud && pulled % every === 0) {
+          // the epochs completed since the pass began count too: ready() never compares with a last epoch long gone
+          last = await mirror.lastCompletedEpoch().catch(() => last!);
+          log(`catch-up: ${pulled} windows pulled, ${last - e} left (window ${e} of ${last}), ${Math.round((now() - t0) / 1_000)} s`);
+        }
         return w;
       },
     };
