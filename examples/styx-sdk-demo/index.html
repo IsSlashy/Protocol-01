@@ -1,0 +1,61 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Example shop (Styx SDK v2 demo)</title>
+    <style>
+      body { font: 15px/1.5 system-ui, sans-serif; margin: 0; background: #f6f5f2; color: #1c1c1c; }
+      main { max-width: 560px; margin: 48px auto; padding: 0 20px; }
+      .card { background: #fff; border: 1px solid #e3e1db; border-radius: 12px; padding: 20px; }
+      label { display: block; font-size: 12px; text-transform: uppercase; letter-spacing: .05em; color: #666; margin: 14px 0 4px; }
+      input { width: 100%; box-sizing: border-box; padding: 8px 10px; border: 1px solid #ccc; border-radius: 8px; font: 13px ui-monospace, monospace; }
+      #status { margin-top: 16px; font: 13px ui-monospace, monospace; }
+      .note { font-size: 12px; color: #777; margin-top: 18px; }
+    </style>
+  </head>
+  <body>
+    <main>
+      <h1>Example shop</h1>
+      <div class="card">
+        <p>Send SOL to anyone by a private link (Solana devnet).</p>
+        <label for="amount">Amount (SOL)</label>
+        <input id="amount" value="0.01" />
+        <p></p>
+        <div id="styx-pay"></div>
+        <div id="status" data-testid="status"></div>
+      </div>
+      <p class="note">
+        A neutral partner page for the Styx SDK v2. It sets the amount, loads the public loader from the Styx origin, and
+        is told only a status. The link is shown and shared inside the Styx frame.
+      </p>
+    </main>
+    <script src="__STYX_BASE__/embed/v2/styx.js"></script>
+    <script>
+      (function () {
+        var q = new URLSearchParams(location.search);
+        if (q.get("amount")) document.getElementById("amount").value = q.get("amount");
+        // everything this page is ever posted, kept for the headless check: statuses alone
+        window.__styxMessages = [];
+        window.addEventListener("message", function (e) {
+          window.__styxMessages.push({ origin: e.origin, data: e.data });
+        });
+        var host = document.getElementById("styx-pay");
+        var mounted = null;
+        function remount() {
+          if (mounted) mounted.destroy();
+          mounted = Styx.mount(host, {
+            base: "__STYX_BASE__",
+            integrator: "test",
+            amount: document.getElementById("amount").value.trim(),
+            onStatus: function (o) {
+              document.getElementById("status").textContent = JSON.stringify(o);
+            },
+          });
+        }
+        document.getElementById("amount").addEventListener("change", remount);
+        remount();
+      })();
+    </script>
+  </body>
+</html>

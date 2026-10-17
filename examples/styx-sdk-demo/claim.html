@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="referrer" content="no-referrer" />
+    <title>Example shop: claim</title>
+    <!-- the claim page: the loader first, before any other script; no analytics here -->
+    <script src="__STYX_BASE__/embed/v2/styx.js"></script>
+    <script>
+      window.__styxMessages = [];
+      window.addEventListener("message", function (e) {
+        window.__styxMessages.push({ origin: e.origin, data: e.data });
+      });
+      window.__styxClaim = Styx.claimLink({ base: "__STYX_BASE__", integrator: "test" });
+      window.__styxClaim.then(function (o) {
+        var s = document.getElementById("status");
+        if (s) s.textContent = JSON.stringify(o);
+        else window.__styxStatus = o;
+      });
+    </script>
+    <style>
+      body { font: 15px/1.5 system-ui, sans-serif; margin: 0; background: #f6f5f2; color: #1c1c1c; }
+      main { max-width: 560px; margin: 48px auto; padding: 0 20px; }
+      #status { margin-top: 16px; font: 13px ui-monospace, monospace; }
+    </style>
+  </head>
+  <body>
+    <main>
+      <h1>Example shop</h1>
+      <p>Someone sent you SOL.</p>
+      <div id="status" data-testid="status"></div>
+    </main>
+  </body>
+</html>
