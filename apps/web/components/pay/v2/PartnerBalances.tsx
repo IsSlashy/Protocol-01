@@ -22,7 +22,8 @@ const NO_DEPOSIT: DepositSigner = {
 
 type Row =
   | { integrator: Integrator; phase: "opening" | "syncing" }
-  | { integrator: Integrator; phase: "ready"; wallet: StyxWalletView; ready: bigint; maturing: bigint; unclaimed: number; run?: ScheduleState }
+  // moving: what a sweep took, said once it landed (the balance itself reads 0 by then); set, no second sweep
+  | { integrator: Integrator; phase: "ready"; wallet: StyxWalletView; ready: bigint; maturing: bigint; unclaimed: number; run?: ScheduleState; moving?: bigint }
   | { integrator: Integrator; phase: "failed"; reason: string };
 
 /**
@@ -37,6 +38,8 @@ export default function PartnerBalances() {
   const [rows, setRows] = useState<Row[] | null>(null);
   const opened = useRef<{ close(): void }[]>([]);
   const runs = useRef<Scheduled[]>([]);
+  // one sweep per partner balance at a time, held before the first await (a double click moves once)
+  const sweeping = useRef(new Set<string>());
   useEffect(
     () => () => {
       for (const r of runs.current) r.cancel();
@@ -76,7 +79,16 @@ export default function PartnerBalances() {
       setRows((rs) =>
         (rs ?? []).map((r) =>
           r.integrator.id === integrator.id
-            ? { integrator, phase: "ready", wallet: w, ready: b.v2.ready, maturing: b.v2.maturing.reduce((s, n) => s + n.v, 0n), unclaimed, run: r.phase === "ready" ? r.run : undefined }
+            ? {
+                integrator,
+                phase: "ready",
+                wallet: w,
+                ready: b.v2.ready,
+                maturing: b.v2.maturing.reduce((s, n) => s + n.v, 0n),
+                unclaimed,
+                run: r.phase === "ready" ? r.run : undefined,
+                moving: r.phase === "ready" ? r.moving : undefined,
+              }
             : r,
         ),
       );
@@ -86,8 +98,12 @@ export default function PartnerBalances() {
   }
 
   async function sweep(row: Extract<Row, { phase: "ready" }>) {
+    const id = row.integrator.id;
+    if (sweeping.current.has(id)) return;
+    sweeping.current.add(id);
     const params = row.wallet.poolParams();
     const amount = row.ready - params.F;
+    setRows((rs) => (rs ?? []).map((r) => (r.integrator.id === id && r.phase === "ready" ? { ...r, moving: amount } : r)));
     try {
       const req = await wallet!.createRequest({ amountLamports: amount });
       const run = scheduleSend({
@@ -96,10 +112,15 @@ export default function PartnerBalances() {
         to: { kind: "request", text: req.text },
         amountLamports: amount,
         pieces: [],
-        onState: (st) => setRows((rs) => (rs ?? []).map((r) => (r.integrator.id === row.integrator.id && r.phase === "ready" ? { ...r, run: st } : r))),
+        onState: (st) => {
+          // over (landed, stopped or cancelled): a later look may move what arrives since
+          if (st.phase === "sent" || st.phase === "failed" || st.phase === "cancelled") sweeping.current.delete(id);
+          setRows((rs) => (rs ?? []).map((r) => (r.integrator.id === id && r.phase === "ready" ? { ...r, run: st } : r)));
+        },
       });
       runs.current.push(run);
     } catch (e) {
+      sweeping.current.delete(id);
       set(row.integrator.id, { integrator: row.integrator, phase: "failed", reason: t(errorKey(e, "sendGeneric")) });
     }
   }
@@ -138,6 +159,7 @@ function PartnerRow({ row, onSweep }: { row: Row; onSweep: (r: Extract<Row, { ph
   let line: string | null = null;
   if (run?.phase === "waiting") line = t("v2.partners.waiting");
   else if (run?.phase === "leaving") line = t("v2.schedule.leaving");
+  else if (!run && row.moving !== undefined) line = t("v2.partners.waiting");
   return (
     <div className="space-y-1" data-testid={`v2-partner-${row.integrator.id}`}>
       <p className="styx-tool-note">
@@ -146,7 +168,7 @@ function PartnerRow({ row, onSweep }: { row: Row; onSweep: (r: Extract<Row, { ph
         {row.unclaimed > 0 && ` ${t("v2.partners.unclaimed").replace("{n}", String(row.unclaimed))}`}
       </p>
       {run?.phase === "sent" ? (
-        <p className="styx-tool-note text-p01-cyan" data-testid="v2-partner-moved">{t("v2.partners.moved").replace("{amount}", formatSol(movable))}</p>
+        <p className="styx-tool-note text-p01-cyan" data-testid="v2-partner-moved">{t("v2.partners.moved").replace("{amount}", formatSol(row.moving ?? movable))}</p>
       ) : run?.phase === "failed" ? (
         <p className="styx-tool-note text-p01-red">{t("v2.partners.failed").replace("{name}", name).replace("{reason}", t(errorKey(run.error, "sendGeneric")))}</p>
       ) : line ? (

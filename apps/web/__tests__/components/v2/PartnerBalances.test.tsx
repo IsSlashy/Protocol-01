@@ -78,6 +78,38 @@ describe('/app: balances on partner sites', () => {
     expect(close).toHaveBeenCalledTimes(1);
   });
 
+  it('the message says the amount moved after the partner balance drops, and a double click moves once (r10)', async () => {
+    // r10 (devnet 2026-10-17): once the sweep landed, the partner balance read 0 and the message said
+    // "0.00-65 SOL moved" (its ready less the fee, read again); and the button stayed while the request was made
+    runs.calls.length = 0;
+    const { main, p } = await show(5_000_000n);
+    let ready = 5_000_000n;
+    const listeners: (() => void)[] = [];
+    Object.assign(p, {
+      balance: () => ({ v2: { ready, maturing: [] }, v1: { lamports: 0n }, totalLamports: ready }),
+      on: (cb: () => void) => {
+        listeners.push(cb);
+        return () => {};
+      },
+    });
+    let made: (v: { id: string; text: string }) => void = () => {};
+    main.createRequest = vi.fn(() => new Promise<{ id: string; text: string }>((ok) => (made = ok)));
+    fireEvent.click(screen.getByTestId('v2-partner-look'));
+    const sweep = await screen.findByTestId('v2-partner-sweep');
+    fireEvent.click(sweep);
+    fireEvent.click(sweep);
+    expect(screen.queryByTestId('v2-partner-sweep')).toBeNull();
+    await act(async () => made({ id: 'r', text: 'Q'.repeat(311) }));
+    expect(main.createRequest).toHaveBeenCalledTimes(1);
+    expect(runs.calls).toHaveLength(1);
+    // it lands: the partner balance is spent, then the run says sent
+    ready = 0n;
+    act(() => listeners.forEach((l) => l()));
+    act(() => runs.calls[0].onState({ phase: 'sent', slot: 1n }));
+    expect(screen.getByTestId('v2-partner-moved').textContent).toBe('0.00435 SOL moved into this balance.');
+    expect(screen.getByTestId('v2-partner-loofta').textContent).toContain('Loofta: 0 SOL');
+  });
+
   it('a balance too small to move after the fee offers no button', async () => {
     runs.calls.length = 0;
     await show(2_000_000n);
