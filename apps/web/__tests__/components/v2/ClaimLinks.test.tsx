@@ -161,6 +161,8 @@ describe('the Unclaimed links row', () => {
     const one: ClaimRefundView[] = [{ id: 'a', lamports: SOL, tExp: 10n, link: null, claimed: false }];
     const { unmount } = withCore({ wallet: wallet({ claimRefunds: () => one, refundClaim: vi.fn() }), depositSigner: null }, <UnclaimedLinks slot={1n} />);
     expect(screen.getByTestId('v2-unclaimed-count').textContent).toBe('1');
+    // the count reads apart from the title even where the badge style is not loaded (the SDK frame, 2026-10-17)
+    expect(screen.getByTestId('v2-unclaimed-count').parentElement!.textContent).toBe('Unclaimed links 1');
     unmount();
     withCore({ wallet: wallet({ claimRefunds: () => [], refundClaim: vi.fn() }), depositSigner: null }, <UnclaimedLinks slot={1n} />);
     expect(screen.queryByTestId('v2-unclaimed-count')).toBeNull();
