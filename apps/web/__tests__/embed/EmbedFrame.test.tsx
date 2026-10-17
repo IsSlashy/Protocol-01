@@ -579,7 +579,9 @@ describe('sdkux-2026-10-17: the frame inline in the partner card (the loader con
 
   it('one line for the amount and the fee, "Pay 0.25 SOL privately", the balance and Cancel; all of it in one box of a fixed height', async () => {
     inline();
-    live.value = { wallet: wallet({ ready: 1_000_000_000n }) as never, depositSigner: null, privateBalance: null, opening: false };
+    // this site already holds one unclaimed link
+    const w = { ...wallet({ ready: 1_000_000_000n }), claimRefunds: () => [{ id: 'c0', lamports: 4_000_000n, tExp: 9_000_000n, claimed: false, link: CLAIM }], refundClaim: vi.fn() };
+    live.value = { wallet: w as never, depositSigner: null, privateBalance: null, opening: false };
     await frame();
     expect(screen.getByTestId('embed-frame').getAttribute('data-layout')).toBe('inline');
     deliver(LOOFTA, parent, { type: 'styx:open', v: 2, id: ID, mode: 'link', amount: '0.25' });
@@ -609,7 +611,11 @@ describe('sdkux-2026-10-17: the frame inline in the partner card (the loader con
     await screen.findByText('Copied');
     fireEvent.click(screen.getByTestId('embed-copy-styx'));
     expect(navigator.clipboard.writeText).toHaveBeenLastCalledWith(`${window.location.origin}/r#${SECRET}`);
-    fireEvent.click(await screen.findByTestId('embed-close'));
+    // "Done" right under the link, above this site's unclaimed links (devnet r3: below them it fell out of the box)
+    const done = await screen.findByTestId('embed-close');
+    expect(screen.getByTestId('embed-sent').nextElementSibling).toBe(done);
+    expect(done.compareDocumentPosition(screen.getByTestId('v2-unclaimed')) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    fireEvent.click(done);
     expect(kinds()).toEqual(['styx:ready', 'sent', 'closed']);
     // the message and the link never reached the partner page
     surfaceIsStatusesOnly();
