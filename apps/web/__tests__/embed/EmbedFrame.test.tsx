@@ -584,7 +584,7 @@ describe('sdkux-2026-10-17: the frame inline in the partner card (the loader con
     // no "Done" beside Cancel before the payment ended
     expect(screen.queryByTestId('embed-close')).toBeNull();
     const box = screen.getByTestId('embed-box');
-    expect(box.style.height).toBe('11.5rem');
+    expect(box.style.height).toBe('13.5rem');
     expect(box.contains(confirm)).toBe(true);
     // no card inside the partner's card
     expect(screen.getByTestId('embed-link').className).not.toContain('card');
@@ -594,7 +594,7 @@ describe('sdkux-2026-10-17: the frame inline in the partner card (the loader con
     await waitFor(() => expect(url.textContent).toBe(`${LOOFTA}/r#${SECRET}`));
     // the link area, in the same box: Copy (the message and the link), Share where the browser has it, the Styx link
     expect(box.contains(url)).toBe(true);
-    expect(box.style.height).toBe('11.5rem');
+    expect(box.style.height).toBe('13.5rem');
     expect(screen.getByTestId('embed-copy').textContent).toBe('Copy');
     expect(screen.queryByTestId('embed-share')).toBeNull();
     fireEvent.click(screen.getByTestId('embed-copy'));
