@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 // the app's own pieces the frame reuses (the unclaimed-links row and its count badge)
 import "@/components/pay/styx-app.css";
 import dynamic from "next/dynamic";
@@ -12,7 +12,7 @@ import { PRIMARY, WARN } from "@/components/pay/v2/parts";
 import UnclaimedLinks from "@/components/pay/v2/UnclaimedLinks";
 import { usePayV2 } from "@/lib/pay-v2/wire";
 import { checkFreeAmount, formatSol, parseRecipient, requestAmount, toLamports } from "@/lib/pay-v2/amount";
-import { claimShareUrl, readClaimLink } from "@/lib/pay-v2/claimLink";
+import { claimShareMessage, claimShareUrl, readClaimLink } from "@/lib/pay-v2/claimLink";
 import { useShortLink } from "@/lib/pay-v2/shortLink";
 import { errorKey } from "@/lib/pay-v2/errors";
 import { isStyxV2 } from "@/lib/pay-v2/switch";
@@ -24,7 +24,7 @@ import { useConfirmGate } from "@/lib/embed/confirmGate";
 import { claimPageBase, type Integrator } from "@/lib/embed/integrators";
 import { FRAME_KEY, type FrameKeySession } from "./frameKey";
 import { embedThemeProps } from "./embedTheme";
-import { acceptRequest, frameIntegrator, parentAllowed, readyMessage, statusMessage, type EmbedRequest, type EmbedStatus } from "@/lib/embed/protocol";
+import { acceptRequest, frameIntegrator, parentAllowed, readyMessage, sizeMessage, statusMessage, type EmbedRequest, type EmbedStatus } from "@/lib/embed/protocol";
 
 const PayV2Live = dynamic(() => import("@/lib/v2/live/PayV2Live"), { ssr: false });
 
@@ -38,6 +38,23 @@ const CLAIM_RETRY_FOR_MS = 15 * 60_000;
 const isUnlanded = (e: unknown) => typeof e === "object" && e !== null && (e as { code?: unknown }).code === "claim-unlanded";
 
 export const frameStoreName = (integratorId: string) => `styx-embed-pb-${integratorId}`;
+
+/**
+ * sdkux-2026-10-17 (founder): the loader's inline mode mounts this frame in the partner's own card, under its "Pay
+ * privately" option, instead of an overlay: /embed/<id>?layout=inline. A compact layout, and the frame's height told
+ * to the loader (sizeMessage), nothing else. Everything that changes with the user's state (pairing, funding, the
+ * balance, the confirm, an error, the link) sits in ONE box of a fixed height, so the height the partner page reads
+ * never tells it whether the user has a balance here, lacks funds or met an error: only the width of its own card
+ * moves it.
+ */
+export function inlineLayout(search: string): boolean {
+  return new URLSearchParams(search).get("layout") === "inline";
+}
+/** the fixed height of the inline frame's state box: the link and its buttons, or the confirm, fit in it */
+export const INLINE_BOX_REM = 11.5;
+const Inline = createContext(false);
+/** a card in the overlay; plain rows in the inline frame, which already sits in the partner's card */
+const useCard = (gap = "space-y-3") => (useContext(Inline) ? "space-y-2" : `card ${gap} p-4`);
 
 /** The frame's local key: drawn once and kept beside the sealed balance, in this site's partition of styx.cash's storage. */
 export async function frameLocalKey(storeName: string): Promise<Uint8Array> {
@@ -66,9 +83,13 @@ export default function EmbedFrame({ integratorId }: { integratorId: string }) {
   const t = useT();
   const [integrator] = useState(() => frameIntegrator({ id: integratorId, framed: window.parent !== window }));
   const [request, setRequest] = useState<EmbedRequest | null>(null);
-  const [refused, setRefused] = useState(false);
+  // refused from the first draw (not v2, no integrator for this path, a parent off its origins): nothing is posted,
+  // not a ready, not a height
+  const [refused] = useState(() => !isStyxV2() || !integrator || !parentAllowed(integrator, ancestorOrigins()));
   const partner = useRef<string | null>(null);
   const told = useRef<EmbedStatus | null>(null);
+  const [inline] = useState(() => inlineLayout(window.location.search));
+  const root = useRef<HTMLDivElement>(null);
 
   /** a status to the partner's origin alone; one final status, then only "closed" */
   const tell = useCallback<Tell>(
@@ -82,10 +103,7 @@ export default function EmbedFrame({ integratorId }: { integratorId: string }) {
   );
 
   useEffect(() => {
-    if (!isStyxV2() || !integrator || !parentAllowed(integrator, ancestorOrigins())) {
-      setRefused(true);
-      return;
-    }
+    if (refused || !integrator) return;
     let taken = false;
     const onMessage = (e: MessageEvent) => {
       if (taken) return;
@@ -99,7 +117,57 @@ export default function EmbedFrame({ integratorId }: { integratorId: string }) {
     // to each of its origins in turn: only a parent of one of them hears it
     for (const o of integrator.origins) window.parent.postMessage(readyMessage(), o);
     return () => window.removeEventListener("message", onMessage);
-  }, [integrator]);
+  }, [integrator, refused]);
+
+  // the inline frame's height, the one thing besides ready and statuses it posts: before the request to each of the
+  // integrator's origins (as ready), then to the partner's alone; a refused frame posts nothing
+  useEffect(() => {
+    const el = root.current;
+    if (!inline || refused || !integrator || !el || typeof ResizeObserver === "undefined") return;
+    let last = -1;
+    const post = () => {
+      const m = sizeMessage(el.getBoundingClientRect().height);
+      if (m.height === last) return;
+      last = m.height;
+      if (partner.current) window.parent.postMessage(m, partner.current);
+      else for (const o of integrator.origins) window.parent.postMessage(m, o);
+    };
+    const observer = new ResizeObserver(post);
+    observer.observe(el);
+    post();
+    return () => observer.disconnect();
+  }, [inline, refused, integrator]);
+
+  const shown = !!integrator && !refused;
+  const content =
+    refused || !integrator ? (
+      <div className={inline ? "space-y-2" : "card space-y-2 p-4"} data-testid="embed-refused">
+        <p className="text-sm text-p01-text">{t("v2.embed.refusedTitle")}</p>
+        <p className="text-xs text-p01-text-muted">{t("v2.embed.refusedBody")}</p>
+      </div>
+    ) : !request ? (
+      <p className="flex items-center gap-1.5 text-xs text-p01-text-muted" role="status">
+        <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" /> {t("v2.embed.waiting")}
+      </p>
+    ) : (
+      <WalletProvider network="devnet">
+        <FrameLive integrator={integrator} request={request} tell={tell} />
+      </WalletProvider>
+    );
+  if (inline)
+    return (
+      <Inline.Provider value>
+        <div ref={root} data-testid="embed-frame" data-layout="inline" {...embedThemeProps(shown ? integrator : null, "flex w-full flex-col gap-2 px-3 py-2.5")}>
+          <header className="flex items-center gap-2" style={shown ? { borderBottom: `1px solid ${integrator.theme.accent}`, paddingBottom: 4 } : undefined}>
+            <p className="font-display text-sm text-p01-text">Styx</p>
+          </header>
+          <div className="overflow-y-auto" style={{ height: `${INLINE_BOX_REM}rem` }} data-testid="embed-box">
+            {content}
+          </div>
+          {shown && <p className="text-[11px] leading-snug text-p01-text-dim">{t("v2.embed.inlineFoot").replace("{name}", integrator.name)}</p>}
+        </div>
+      </Inline.Provider>
+    );
 
   return (
     // the integrator's look comes from its config (colours, a face, corners, a logo styx.cash serves), never from the
@@ -115,20 +183,7 @@ export default function EmbedFrame({ integratorId }: { integratorId: string }) {
           </p>
         )}
       </header>
-      {refused || !integrator ? (
-        <div className="card space-y-2 p-4" data-testid="embed-refused">
-          <p className="text-sm text-p01-text">{t("v2.embed.refusedTitle")}</p>
-          <p className="text-xs text-p01-text-muted">{t("v2.embed.refusedBody")}</p>
-        </div>
-      ) : !request ? (
-        <p className="flex items-center gap-1.5 text-xs text-p01-text-muted" role="status">
-          <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" /> {t("v2.embed.waiting")}
-        </p>
-      ) : (
-        <WalletProvider network="devnet">
-          <FrameLive integrator={integrator} request={request} tell={tell} />
-        </WalletProvider>
-      )}
+      {content}
       {integrator && request && <p className="text-xs text-p01-text-dim">{t("v2.embed.partnerSees").replace("{name}", integrator.name)}</p>}
       <p className="text-xs text-p01-text-dim">{t("v2.embed.devnet")}</p>
     </div>
@@ -168,6 +223,7 @@ function FrameBody(props: {
 }) {
   const { integrator, request, tell, onWords, session, onSession } = props;
   const t = useT();
+  const inline = useContext(Inline);
   const { wallet, privateBalance, opening } = usePayV2();
   const name = integrator.name;
   const slot = useSlot();
@@ -179,8 +235,10 @@ function FrameBody(props: {
   const synced = !!wallet && (wallet.syncState?.().everSynced ?? true);
   // founder 2026-10-17: the partner's own claim page first; styx.cash is the bonus, a new tab with the secret after
   // its "#" only (never a query), opened by the user's click inside this frame: the partner page never sees it. Gone
-  // once the link is claimed, does not open or has expired: styx.cash could not claim it either
-  const [claimed, setClaimed] = useState(false);
+  // once the link is claimed, does not open or has expired: styx.cash could not claim it either. A payment ends when
+  // it is sent, cancelled or refused: the inline frame then offers "Done"
+  const [ended, setEnded] = useState(false);
+  const onEnded = useCallback(() => setEnded(true), []);
   // a claim needs no funds: once the balance is open, the first-party step ends (its tab closes itself)
   useEffect(() => {
     if (request.mode === "claim" && wallet && session?.alive()) session.fund(null);
@@ -191,6 +249,7 @@ function FrameBody(props: {
     body = (
       <FRAME_KEY.Setup
         integrator={integrator}
+        compact={inline}
         onWords={(w, s) => {
           onWords(w);
           onSession(s);
@@ -199,14 +258,15 @@ function FrameBody(props: {
     );
   else if (!wallet) body = <Busy text={t("v2.embed.opening").replace("{name}", name)} />;
   else if (!synced) body = <Busy text={t("v2.embed.syncing").replace("{name}", name)} />;
-  else if (request.mode === "link") body = <LinkPay integrator={integrator} amount={request.amount} tell={tell} session={session} onSession={onSession} />;
-  else if (request.mode === "send") body = <SendTo integrator={integrator} amount={request.amount} to={request.to} tell={tell} session={session} onSession={onSession} />;
-  else body = <LinkClaim integrator={integrator} secret={request.secret} tell={tell} onEnded={() => setClaimed(true)} />;
+  else if (request.mode === "link") body = <LinkPay integrator={integrator} amount={request.amount} tell={tell} session={session} onSession={onSession} onEnded={onEnded} />;
+  else if (request.mode === "send")
+    body = <SendTo integrator={integrator} amount={request.amount} to={request.to} tell={tell} session={session} onSession={onSession} onEnded={onEnded} />;
+  else body = <LinkClaim integrator={integrator} secret={request.secret} tell={tell} onEnded={onEnded} />;
 
   return (
-    <div className="space-y-4">
+    <div className={inline ? "space-y-2" : "space-y-4"}>
       {body}
-      {request.mode === "claim" && !claimed && (
+      {request.mode === "claim" && !ended && (
         <a
           href={`${window.location.origin}/r#${request.secret}`}
           target="_blank"
@@ -219,9 +279,12 @@ function FrameBody(props: {
       )}
       {/* this site's unclaimed links: copied again or, past their 7 days, taken back here */}
       {wallet && synced && request.mode === "link" && <UnclaimedLinks slot={slot} />}
-      <button type="button" className="btn-secondary w-full" onClick={() => tell("closed")} data-testid="embed-close">
-        {t("v2.embed.done")}
-      </button>
+      {/* the inline frame's payment card has its own Cancel: "Done" once it ended */}
+      {(!inline || ended || request.mode === "claim") && (
+        <button type="button" className={inline ? "btn-secondary w-full py-1.5 text-xs" : "btn-secondary w-full"} onClick={() => tell("closed")} data-testid="embed-close">
+          {t("v2.embed.done")}
+        </button>
+      )}
     </div>
   );
 }
@@ -259,8 +322,18 @@ function safe<T>(f: () => T): T | null {
   }
 }
 
+const cardFor = (inline: boolean, gap: string) => (inline ? "space-y-2" : `card ${gap} p-4`);
+
 /** payLink: a claim link of the partner's amount from this site's balance; the link is shown and shared here only. */
-type PayProps = { integrator: Integrator; amount: string; tell: Tell; session: FrameKeySession | null; onSession: (s: FrameKeySession) => void };
+type PayProps = {
+  integrator: Integrator;
+  amount: string;
+  tell: Tell;
+  session: FrameKeySession | null;
+  onSession: (s: FrameKeySession) => void;
+  /** the payment ended here: sent, cancelled or refused */
+  onEnded?: () => void;
+};
 
 /**
  * send (founder pick 2026-10-17): the partner names a Styx address or a Styx payment request and the amount; the frame
@@ -274,16 +347,20 @@ function SendTo(props: PayProps & { to: string }) {
   const asked = payee?.kind === "request" ? requestAmount(payee.text) : 0n;
   const lamports = toLamports(props.amount);
   const mismatch = asked > 0n && typeof lamports === "bigint" && asked !== lamports;
-  const { tell } = props;
+  const { tell, onEnded } = props;
   useEffect(() => {
-    if (!ok || mismatch) tell("refused");
-  }, [ok, mismatch, tell]);
+    if (ok && !mismatch) return;
+    tell("refused");
+    onEnded?.();
+  }, [ok, mismatch, tell, onEnded]);
   if (!ok || mismatch) return <p className={WARN} data-testid="embed-send-refused">{t(mismatch ? "v2.embed.sendMismatch" : "v2.embed.sendRefused")}</p>;
   return <LinkPay {...props} payee={payee} />;
 }
 
 function LinkPay(props: PayProps & { payee?: Payee }) {
-  const { integrator, amount, tell, session, onSession } = props;
+  const { integrator, amount, tell, session, onSession, onEnded } = props;
+  const inline = useContext(Inline);
+  const cardClass = useCard();
   // a link payment (payLink) unless the partner named a Styx recipient (send)
   const payee: Payee = props.payee ?? { kind: "claim" };
   const toStyx = payee.kind === "request" || payee.kind === "static";
@@ -324,8 +401,10 @@ function LinkPay(props: PayProps & { payee?: Payee }) {
     asked.current = session;
     if (covered) return session.fund(null);
     const min = params?.V_min ?? 0n;
-    void wallet.createRequest({ amountLamports: short > min ? short : min }).then(
-      (r) => session.fund(r.text),
+    // an open request of this balance (sdkux-2026-10-17): the user chooses in the tab how much to add, at least what
+    // is missing
+    void wallet.createRequest({}).then(
+      (r) => session.fund({ request: r.text, min: short > min ? short : min }),
       () => session.fund(null),
     );
   }, [wallet, session, covered, short, params, userCancelled]);
@@ -386,27 +465,101 @@ function LinkPay(props: PayProps & { payee?: Payee }) {
     setState({ phase: "idle" });
     setAttempt((n) => n + 1);
   }
+  function cancel() {
+    setUserCancelled(true);
+    tell("cancelled");
+  }
+  const over = state.phase === "sent" || userCancelled;
+  useEffect(() => {
+    if (over) onEnded?.();
+  }, [over, onEnded]);
+  // an amount this balance could never pay as asked (under V_min, over the note cap): said, never a confirm that
+  // does not wake (verify6 I5)
+  const amountWrong =
+    !check.ok && check.reason !== "overBalance" && check.reason !== "empty"
+      ? t(`v2.send.${check.reason}`).replace("{min}", formatSol(params?.V_min ?? 0n))
+      : null;
 
 
   if (state.phase === "sent")
     return state.link ? (
       <LinkShare integrator={integrator} link={state.link} amount={amount} />
     ) : (
-      <div className="card space-y-2 p-4" data-testid="embed-paid">
+      <div className={cardFor(inline, "space-y-2")} data-testid="embed-paid">
         <p className="text-sm text-p01-text">{t("v2.embed.paidTitle")}</p>
         <p className="text-xs text-p01-text-muted">{t("v2.embed.paidBody").replace("{name}", integrator.name)}</p>
       </div>
     );
   if (userCancelled)
     return (
-      <div className="card space-y-2 p-4" data-testid="embed-cancelled">
+      <div className={cardFor(inline, "space-y-2")} data-testid="embed-cancelled">
         <p className="text-sm text-p01-text">{t("v2.embed.cancelledTitle")}</p>
         <p className="text-xs text-p01-text-muted">{t("v2.embed.cancelledBody").replace("{name}", integrator.name)}</p>
       </div>
     );
   const shown = typeof lamports === "bigint" ? formatSol(lamports) : amount;
+  if (inline) {
+    // one line for the amount and the fee, the gated button, one status line, then the balance and Cancel; the
+    // funding button and Try again take the button's place
+    let line: ReactNode = t(toStyx ? "v2.embed.sendLine" : "v2.embed.linkLine").replace("{name}", integrator.name);
+    let tone = "text-p01-text-muted";
+    if (state.phase === "failed") [line, tone] = [t("v2.embed.failed").replace("{reason}", state.reason), "text-p01-red"];
+    else if (refused) [line, tone] = [t("v2.embed.gateAgain"), "text-p01-yellow"];
+    else if (amountWrong) [line, tone] = [amountWrong, "text-p01-yellow"];
+    else if (!covered) line = session?.alive() ? t("v2.embed.fundWaiting") : t("v2.embed.fundShort").replace("{name}", integrator.name).replace("{amount}", formatSol(short));
+    else if (check.ok && !prepared && state.phase === "idle") line = t("v2.embed.proving");
+    else if (prepared && !gate.armed && state.phase === "idle") line = t("v2.embed.gateShort");
+    return (
+      <div ref={card} className="space-y-2" data-testid="embed-link">
+        <p className="text-sm text-p01-text" data-testid="embed-amount-line">
+          {t("v2.embed.amountFee").replace("{amount}", shown).replace("{fee}", formatSol(fee))}
+        </p>
+        {toStyx && (
+          <p className="break-all font-mono text-xs text-p01-text" data-testid="embed-recipient">
+            {t(payee.kind === "request" ? "v2.embed.toRequest" : "v2.embed.toAddress").replace("{tail}", payee.text.slice(-8))}
+          </p>
+        )}
+        {!covered && !session?.alive() ? (
+          // the same light styx.cash tab, opened again: it pays what is missing, then closes
+          <FRAME_KEY.Setup integrator={integrator} fundOnly compact onWords={(_w, s) => onSession(s)} />
+        ) : state.phase === "failed" ? (
+          <button type="button" className="btn-secondary w-full" onClick={retry} data-testid="embed-retry">
+            {t("v2.pairPage.fundAgain")}
+          </button>
+        ) : (
+          <button
+            type="button"
+            className={PRIMARY}
+            disabled={!prepared || !gate.armed || state.phase !== "idle"}
+            onPointerDown={gate.press}
+            onKeyDown={(e) => (e.key === "Enter" || e.key === " ") && gate.press()}
+            onClick={() => void pay()}
+            data-testid="embed-confirm"
+            data-gate={refused ? "refused" : gate.armed ? "armed" : "waiting"}
+          >
+            {state.phase === "sending" && <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />}
+            {state.phase === "sending" ? t("v2.embed.sending") : t("v2.embed.confirmPrivately").replace("{amount}", shown)}
+          </button>
+        )}
+        <p className={`text-xs ${tone}`} role="status" data-testid={refused ? "embed-gate-again" : state.phase === "failed" ? "embed-failed" : "embed-line"}>
+          {line}
+        </p>
+        <div className="flex items-center justify-between gap-2 text-xs text-p01-text-muted">
+          <span data-testid="embed-balance">
+            {t("v2.embed.balance").replace("{name}", integrator.name).replace("{amount}", formatSol(ready))}
+            {maturing > 0n && ` ${t("v2.embed.arrivingShort").replace("{amount}", formatSol(maturing))}`}
+          </span>
+          {state.phase !== "sending" && (
+            <button type="button" className="underline underline-offset-2" onClick={cancel} data-testid="embed-cancel">
+              {t("v2.embed.cancel")}
+            </button>
+          )}
+        </div>
+      </div>
+    );
+  }
   return (
-    <div ref={card} className="card space-y-3 p-4" data-testid="embed-link">
+    <div ref={card} className={cardClass} data-testid="embed-link">
       <p className="text-sm text-p01-text">{t(toStyx ? "v2.embed.sendTitle" : "v2.embed.linkTitle").replace("{amount}", shown)}</p>
       {toStyx && (
         <p className="break-all font-mono text-xs text-p01-text" data-testid="embed-recipient">
@@ -419,6 +572,7 @@ function LinkPay(props: PayProps & { payee?: Payee }) {
       {maturing > 0n && <p className="text-xs text-p01-text-muted">{t("v2.embed.maturing").replace("{amount}", formatSol(maturing))}</p>}
       <p className={WARN}>{t(toStyx ? "v2.embed.sendLine" : "v2.embed.linkLine").replace("{name}", integrator.name)}</p>
       <p className="text-xs text-p01-text-dim">{t("v2.embed.fee").replace("{fee}", formatSol(fee))}</p>
+      {amountWrong && <p className={WARN}>{amountWrong}</p>}
       {!covered && (
         <div className="space-y-2" data-testid="embed-fund">
           <p className="text-xs text-p01-text-muted">{t("v2.embed.fundLine").replace("{amount}", formatSol(short))}</p>
@@ -462,10 +616,7 @@ function LinkPay(props: PayProps & { payee?: Payee }) {
         <button
           type="button"
           className="btn-secondary w-full"
-          onClick={() => {
-            setUserCancelled(true);
-            tell("cancelled");
-          }}
+          onClick={cancel}
           data-testid="embed-cancel"
         >
           {t("v2.embed.cancel")}
@@ -481,6 +632,7 @@ function LinkPay(props: PayProps & { payee?: Payee }) {
  */
 function LinkShare({ integrator, link, amount }: { integrator: Integrator; link: string; amount: string }) {
   const t = useT();
+  const inline = useContext(Inline);
   const short = useShortLink("claim", link);
   const [copied, setCopied] = useState(false);
   const origin = window.location.origin;
@@ -489,6 +641,47 @@ function LinkShare({ integrator, link, amount }: { integrator: Integrator; link:
   // founder 2026-10-17: the partner's claim page first; the styx.cash form of the same secret as a quiet alternative
   const styxUrl = secret && integrator.claimOrigin ? `${origin}/r#${secret}` : null;
   const [styxCopied, setStyxCopied] = useState(false);
+  // founder 2026-10-17: Copy takes a short message with the link, nothing about the sender; written to the clipboard
+  // from inside this frame (allow="clipboard-write"), never handed to the partner page
+  const lamports = toLamports(amount);
+  const template = t("v2.embed.copyMessage").replace("{amount}", typeof lamports === "bigint" ? formatSol(lamports) : amount);
+  const message = claimShareMessage(template, url);
+  const copy = () => void navigator.clipboard?.writeText(message).then(() => setCopied(true));
+  const share = () => void navigator.share({ text: claimShareMessage(template, "").trim(), url }).catch(() => undefined);
+  const canShare = typeof navigator.share === "function";
+  if (inline)
+    return (
+      <div className="space-y-2" data-testid="embed-sent">
+        <p className="text-sm text-p01-text">{t("v2.embed.sentTitle")}</p>
+        <p className="truncate font-mono text-xs text-p01-text" data-testid="embed-link-url" data-amount={amount}>
+          {url}
+        </p>
+        <div className="flex gap-2">
+          <button type="button" className={`${PRIMARY} flex-1`} onClick={copy} data-testid="embed-copy">
+            {copied ? t("v2.embed.copied") : t("v2.embed.copy")}
+          </button>
+          {canShare && (
+            <button type="button" className="btn-secondary flex-1" onClick={share} data-testid="embed-share">
+              {t("v2.embed.share")}
+            </button>
+          )}
+        </div>
+        {styxUrl && (
+          <p className="text-xs text-p01-text-dim">
+            {t("v2.embed.styxLink")}{" "}
+            <button
+              type="button"
+              className="underline underline-offset-2"
+              onClick={() => void navigator.clipboard?.writeText(styxUrl).then(() => setStyxCopied(true))}
+              data-testid="embed-copy-styx"
+            >
+              {styxCopied ? t("v2.embed.copied") : t("v2.embed.copyStyx")}
+            </button>
+          </p>
+        )}
+        <p className="text-xs text-p01-text-dim">{t("v2.embed.linkLine")}</p>
+      </div>
+    );
   return (
     <div className="card space-y-3 p-4" data-testid="embed-sent">
       <p className="text-sm text-p01-text">{t("v2.embed.sentTitle")}</p>
@@ -497,11 +690,11 @@ function LinkShare({ integrator, link, amount }: { integrator: Integrator; link:
         {url}
       </p>
       <div className="flex flex-wrap gap-2">
-        <button type="button" className="btn-secondary px-3 py-1 text-xs" onClick={() => void navigator.clipboard?.writeText(url).then(() => setCopied(true))} data-testid="embed-copy">
+        <button type="button" className="btn-secondary px-3 py-1 text-xs" onClick={copy} data-testid="embed-copy">
           {copied ? t("v2.embed.copied") : t("v2.embed.copy")}
         </button>
-        {typeof navigator.share === "function" && (
-          <button type="button" className="btn-secondary px-3 py-1 text-xs" onClick={() => void navigator.share({ url }).catch(() => undefined)}>
+        {canShare && (
+          <button type="button" className="btn-secondary px-3 py-1 text-xs" onClick={share} data-testid="embed-share">
             {t("v2.embed.share")}
           </button>
         )}
@@ -527,6 +720,7 @@ function LinkShare({ integrator, link, amount }: { integrator: Integrator; link:
 /** claimLink: the link the loader found after the partner page's "#", opened sealed here, claimed into this site's balance. */
 function LinkClaim({ integrator, secret, tell, onEnded }: { integrator: Integrator; secret: string; tell: Tell; onEnded?: () => void }) {
   const t = useT();
+  const cardClass = useCard();
   const { wallet } = usePayV2();
   const slot = useSlot();
   const [opened, setOpened] = useState<{ kind: "opening" } | { kind: "gone" | "notLink" } | { kind: "link"; text: string }>({ kind: "opening" });
@@ -628,14 +822,14 @@ function LinkClaim({ integrator, secret, tell, onEnded }: { integrator: Integrat
   );
   if (state.phase === "claimed")
     return (
-      <div className="card space-y-3 p-4" data-testid="embed-claimed">
+      <div className={cardClass} data-testid="embed-claimed">
         <p className="text-sm text-p01-text">{t("v2.embed.claimedTitle")}</p>
         <p className="text-xs text-p01-text-muted">{t("v2.embed.claimedBody").replace("{name}", integrator.name)}</p>
         {back}
       </div>
     );
   return (
-    <div className="card space-y-3 p-4" data-testid="embed-claim">
+    <div className={cardClass} data-testid="embed-claim">
       <p className="text-sm text-p01-text">{t("v2.embed.claimTitle").replace("{amount}", formatSol(info.amount))}</p>
       {expired ? (
         <p className={WARN}>{t("v2.embed.claimExpired")}</p>

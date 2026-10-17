@@ -12,8 +12,10 @@ import { integratorById, type Integrator } from "./integrators";
  *     page, its scripts and any other site cannot receive that message.
  *  3. The frame takes them only from the tab it opened, from its own origin, for its own integrator and nonce, opens the
  *     balance from those words (sealed in its partitioned storage, never shown) and says "paired".
- *  4. The same tab funds: once the frame knows what it lacks, it asks the tab to pay a request of exactly that from the
- *     user's own balance (a private pool payment), or says nothing is needed; the tab then closes itself.
+ *  4. The same tab funds: once the frame knows what it lacks, it asks the tab to pay an open request of the partner
+ *     balance, at least that much, from the user's own balance (a private pool payment); the user chooses the amount
+ *     in the tab (sdkux-2026-10-17), never below the shortfall. Or the frame says nothing is needed; the tab then
+ *     closes itself.
  *
  * The user's 24 words at styx.cash bring every partner balance back: a wiped partition pairs again to the same one.
  */
@@ -24,7 +26,10 @@ const NONCE = /^[0-9a-f]{32}$/;
 const WORD = /^[a-z]{3,8}$/;
 const PAIR_KEYS = ["integrator", "nonce", "type", "v", "words"];
 const PAIRED_KEYS = ["nonce", "type", "v"];
-const FUND_KEYS = ["nonce", "request", "type", "v"];
+const FUND_KEYS = ["min", "nonce", "request", "type", "v"];
+/** the smallest amount the tab may add, in lamports: at most the per-note cap (10 SOL) */
+const MIN = /^[1-9][0-9]{0,10}$/;
+const NOTE_CAP = 10_000_000_000n;
 /** a Styx payment request's text (lib/pay-v2/amount.ts parseRecipient) */
 const REQUEST = /^[A-Za-z0-9_-]{311}$/;
 
@@ -66,9 +71,12 @@ export function pairedMessage(nonce: string) {
   return { type: "styx:paired" as const, v: PAIR_V, nonce };
 }
 
-/** The frame's ask to the same tab: pay this request (exactly what the frame lacks), or null: nothing, close. */
-export function fundMessage(nonce: string, request: string | null) {
-  return { type: "styx:fund" as const, v: PAIR_V, nonce, request };
+/**
+ * The frame's ask to the same tab: pay this open request at least `min` lamports (what the frame lacks), or null:
+ * nothing, close.
+ */
+export function fundMessage(nonce: string, ask: { request: string; min: bigint } | null) {
+  return { type: "styx:fund" as const, v: PAIR_V, nonce, request: ask ? ask.request : null, min: ask ? ask.min.toString() : null };
 }
 
 export interface PairIncoming {
@@ -102,12 +110,17 @@ export function acceptPaired(e: PairIncoming, ctx: { opener: unknown; origin: st
   return d.type === "styx:paired" && d.v === PAIR_V && d.nonce === ctx.nonce;
 }
 
-/** The tab's side: the frame's funding ask, same checks; { request } (null: nothing to pay), or undefined. */
-export function acceptFund(e: PairIncoming, ctx: { opener: unknown; origin: string; nonce: string }): { request: string | null } | undefined {
+/**
+ * The tab's side: the frame's funding ask, same checks; { request, min } (the open request and the least to add), or
+ * null (nothing to pay), or undefined.
+ */
+export function acceptFund(e: PairIncoming, ctx: { opener: unknown; origin: string; nonce: string }): { request: string; min: bigint } | null | undefined {
   if (!fromOpener(e, ctx)) return undefined;
   const d = e.data as Record<string, unknown> | null;
   if (!d || typeof d !== "object" || Array.isArray(d) || !sameKeys(d, FUND_KEYS)) return undefined;
   if (d.type !== "styx:fund" || d.v !== PAIR_V || d.nonce !== ctx.nonce) return undefined;
-  if (d.request === null) return { request: null };
-  return typeof d.request === "string" && REQUEST.test(d.request) ? { request: d.request } : undefined;
+  if (d.request === null) return d.min === null ? null : undefined;
+  if (typeof d.request !== "string" || !REQUEST.test(d.request) || typeof d.min !== "string" || !MIN.test(d.min)) return undefined;
+  const min = BigInt(d.min);
+  return min <= NOTE_CAP ? { request: d.request, min } : undefined;
 }

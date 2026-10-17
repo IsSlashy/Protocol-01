@@ -1,4 +1,4 @@
-/*! Styx SDK loader 2.0.0. It frames styx.cash for one link payment or one claim and reports a status; it holds no
+/*! Styx SDK loader 2.1.0. It frames styx.cash for one link payment or one claim and reports a status; it holds no
  * protocol code, no key, no balance and no link. The same file is served at https://styx.cash/embed/v2/styx.js. */
 (function (root, factory) {
   if (typeof module === "object" && module.exports) module.exports = factory();
@@ -41,6 +41,17 @@
     "position:absolute;top:6px;right:8px;z-index:1;width:32px;height:32px;border:0;border-radius:16px;cursor:pointer;" +
     "font:20px/32px ui-sans-serif,system-ui,sans-serif;color:#eae7df;background:rgba(255,255,255,.08)";
   var FRAME = "display:block;width:100%;height:100%;border:0;background:#0a0a0c";
+  /** inline (a container given): the frame takes the container's width and the height it says it needs */
+  var INLINE_FRAME = "display:block;width:100%;height:160px;border:0;background:transparent";
+  var MAX_HEIGHT = 2000;
+
+  /** the frame's height message, exactly { type, v, height } with a whole number of px; null for anything else */
+  function heightOf(d) {
+    var keys = Object.keys(d).sort();
+    if (keys.length !== 3 || keys[0] !== "height" || keys[1] !== "type" || keys[2] !== "v") return null;
+    var h = d.height;
+    return typeof h === "number" && h % 1 === 0 && h >= 0 && h <= MAX_HEIGHT ? h : null;
+  }
 
   /**
    * Frames /embed/<integrator> on styx.cash, hands it one request once it says it is ready, and resolves with the
@@ -55,13 +66,14 @@
     request.type = "styx:open";
     request.v = V;
     request.id = id;
+    var inline = !!(options.container && options.container.appendChild);
     var frame = document.createElement("iframe");
-    frame.src = base + "/embed/" + integrator;
+    // inline: the frame's compact layout, made to sit in the partner's own card
+    frame.src = base + "/embed/" + integrator + (inline ? "?layout=inline" : "");
     frame.setAttribute("allow", FRAME_ALLOW);
     frame.title = "Styx";
-    frame.setAttribute("style", FRAME);
+    frame.setAttribute("style", inline ? INLINE_FRAME : FRAME);
     var holder;
-    var inline = options.container && options.container.appendChild;
     if (inline) {
       holder = frame;
       options.container.appendChild(frame);
@@ -116,6 +128,10 @@
         frame.contentWindow.postMessage(request, base);
         // the frame has it; this page keeps no copy
         request = null;
+      } else if (d.type === "styx:size" && inline) {
+        // the height alone: the frame keeps it the same whatever the user's state, and it carries nothing else
+        var h = heightOf(d);
+        if (h !== null) frame.style.height = h + "px";
       } else if (d.type === "styx:status" && d.id === id) {
         // rebuilt here: whatever else a message carried never reaches the page
         if (d.status === "closed") {
@@ -139,6 +155,9 @@
    * inside the frame (Copy, the share sheet); your page never receives it. Resolves when the payment landed
    * ({ status: "sent" }) or did not go; the frame stays open until the user closes it.
    *   payLink({ integrator: "<your id>", amount: "0.5", container?: element })
+   * With `container`, the frame sits inline in it (your card, in place of your own send button): its compact layout,
+   * your container's width, the height the frame asks for. Its own "Pay <amount> SOL privately" button is the one that
+   * pays, behind its confirm; to change the amount, close() it and call payLink again.
    */
   function payLink(options) {
     return openFrame(options, { mode: "link", amount: String(options && options.amount) });

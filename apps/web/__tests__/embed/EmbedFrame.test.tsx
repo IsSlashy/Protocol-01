@@ -46,14 +46,14 @@ vi.mock('@/lib/v2/live/idbStore', () => {
   return { idbStore: () => ({ get: async (k: string) => kv.get(k), put: async (k: string, v: Uint8Array) => void kv.set(k, v) }) };
 });
 vi.mock('@/lib/net/shortLinkRead', () => ({ openShortLinkHere: vi.fn(async () => ({ payload: CLAIM })) }));
-const gateMock = vi.hoisted(() => ({ accepts: true }));
+const gateMock = vi.hoisted(() => ({ accepts: true, armed: true }));
 // a public Solana wallet as parseRecipient reads it (the web3 decoder answers differently across this file's tests)
 const WALLET = '7gWpzSZALYz3Um8G7yUxaT6Av2tvw1Cn6VAhSZSB6QmU';
 vi.mock('@/lib/pay-v2/amount', async (orig) => {
   const real = await orig<typeof import('@/lib/pay-v2/amount')>();
   return { ...real, parseRecipient: (s: string) => (s === '7gWpzSZALYz3Um8G7yUxaT6Av2tvw1Cn6VAhSZSB6QmU' ? { kind: 'address', address: s } : real.parseRecipient(s)) };
 });
-vi.mock('@/lib/embed/confirmGate', () => ({ useConfirmGate: () => ({ armed: true, press: () => {}, accepts: () => gateMock.accepts }) }));
+vi.mock('@/lib/embed/confirmGate', () => ({ useConfirmGate: () => ({ armed: gateMock.armed, press: () => {}, accepts: () => gateMock.accepts }) }));
 
 function wallet(o: { ready: bigint }) {
   return {
@@ -86,13 +86,16 @@ async function frame(id = 'loofta') {
   return render(<EmbedFrame integratorId={id} />);
 }
 
-/** every message the partner page got: a ready or a status of four fields, to its own origin, nothing else */
+/** every message the partner page got: a ready, a status of four fields or (inline) a height, to its own origin, nothing else */
 function surfaceIsStatusesOnly() {
   for (const [msg, target] of posted()) {
     expect(target).toBe(LOOFTA);
     const keys = Object.keys(msg).sort();
     if (msg.type === 'styx:ready') expect(keys).toEqual(['type', 'v']);
-    else {
+    else if (msg.type === 'styx:size') {
+      expect(keys).toEqual(['height', 'type', 'v']);
+      expect(Number.isInteger(msg.height)).toBe(true);
+    } else {
       expect(keys).toEqual(['id', 'status', 'type', 'v']);
       expect(['sent', 'claimed', 'cancelled', 'refused', 'failed', 'closed']).toContain(msg.status);
     }
@@ -103,6 +106,7 @@ function surfaceIsStatusesOnly() {
 
 beforeEach(() => {
   gateMock.accepts = true;
+  gateMock.armed = true;
   chain.slot = 1_000;
   vi.stubEnv('NEXT_PUBLIC_STYX_V2', '1');
   parent = { postMessage: vi.fn() };
@@ -112,6 +116,7 @@ beforeEach(() => {
 });
 afterEach(() => {
   vi.unstubAllEnvs();
+  window.history.replaceState(null, '', '/');
   Object.defineProperty(window, 'parent', { value: window, configurable: true });
   vi.restoreAllMocks();
 });
@@ -182,8 +187,9 @@ describe('the SDK frame: what a partner page receives', () => {
     fireEvent.click(confirm);
     const url = await screen.findByTestId('embed-link-url');
     await waitFor(() => expect(url.textContent).toBe(`${LOOFTA}/r#${SECRET}`));
+    // founder 2026-10-17: Copy takes a short message with the link, nothing about the sender
     fireEvent.click(screen.getByTestId('embed-copy'));
-    expect(navigator.clipboard.writeText).toHaveBeenCalledWith(`${LOOFTA}/r#${SECRET}`);
+    expect(navigator.clipboard.writeText).toHaveBeenCalledWith(`0.25 SOL for you, sent privately. Open this link to claim it: ${LOOFTA}/r#${SECRET}`);
     // founder 2026-10-17: the partner's claim page first, the styx.cash form of the same secret as a quiet alternative
     fireEvent.click(screen.getByTestId('embed-copy-styx'));
     expect(navigator.clipboard.writeText).toHaveBeenLastCalledWith(`${window.location.origin}/r#${SECRET}`);
@@ -477,8 +483,9 @@ describe('the SDK frame: what a partner page receives', () => {
     const nonce = /#pair=loofta\.([0-9a-f]{32})$/.exec(String(open.mock.calls[0][0]))![1];
     expect(open.mock.calls[0][2]).toBeUndefined();
     deliver(window.location.origin, tab, { type: 'styx:pair', v: 1, integrator: 'loofta', nonce, words: WORDS });
-    await waitFor(() => expect(tab.postMessage).toHaveBeenCalledWith({ type: 'styx:fund', v: 1, nonce, request: REQUEST_TEXT }, window.location.origin));
-    expect(w.createRequest).toHaveBeenCalledWith({ amountLamports: 250_650_000n });
+    // an open request (the user chooses the amount in the tab) and the least to add: exactly the shortfall
+    await waitFor(() => expect(tab.postMessage).toHaveBeenCalledWith({ type: 'styx:fund', v: 1, nonce, request: REQUEST_TEXT, min: '250650000' }, window.location.origin));
+    expect(w.createRequest).toHaveBeenCalledWith({});
     // the balance this frame already holds is not opened again from the words
     expect(live.frames.every((f) => (f as { words: unknown }).words === null)).toBe(true);
     surfaceIsStatusesOnly();
@@ -500,7 +507,7 @@ describe('the SDK frame: what a partner page receives', () => {
     };
     live.value = { wallet: w as never, depositSigner: null, privateBalance: null, opening: false };
     deliver(window.location.origin, tab, { type: 'styx:pair', v: 1, integrator: 'loofta', nonce, words: WORDS });
-    await waitFor(() => expect(tab.postMessage).toHaveBeenCalledWith({ type: 'styx:fund', v: 1, nonce, request: null }, window.location.origin));
+    await waitFor(() => expect(tab.postMessage).toHaveBeenCalledWith({ type: 'styx:fund', v: 1, nonce, request: null, min: null }, window.location.origin));
     expect(w.createRequest).not.toHaveBeenCalled();
     surfaceIsStatusesOnly();
   });
@@ -541,7 +548,7 @@ describe('the SDK frame: what a partner page receives', () => {
     const nonce = /#pair=loofta\.([0-9a-f]{32})$/.exec(String(open.mock.calls[0][0]))![1];
     live.value = { wallet: wallet({ ready: 100_000_000n }) as never, depositSigner: null, privateBalance: null, opening: false };
     deliver(window.location.origin, tab, { type: 'styx:pair', v: 1, integrator: 'loofta', nonce, words: WORDS });
-    await waitFor(() => expect(tab.postMessage).toHaveBeenCalledWith({ type: 'styx:fund', v: 1, nonce, request: REQUEST_TEXT }, window.location.origin));
+    await waitFor(() => expect(tab.postMessage).toHaveBeenCalledWith({ type: 'styx:fund', v: 1, nonce, request: REQUEST_TEXT, min: '150650000' }, window.location.origin));
     r.unmount();
 
     // a claim: nothing to fund, the tab is told to close as soon as the balance is open
@@ -554,7 +561,181 @@ describe('the SDK frame: what a partner page receives', () => {
     const nonce2 = /#pair=loofta\.([0-9a-f]{32})$/.exec(String(open.mock.calls[1][0]))![1];
     live.value = { wallet: wallet({ ready: 0n }) as never, depositSigner: null, privateBalance: null, opening: false };
     deliver(window.location.origin, tab2, { type: 'styx:pair', v: 1, integrator: 'loofta', nonce: nonce2, words: WORDS });
-    await waitFor(() => expect(tab2.postMessage).toHaveBeenCalledWith({ type: 'styx:fund', v: 1, nonce: nonce2, request: null }, window.location.origin));
+    await waitFor(() => expect(tab2.postMessage).toHaveBeenCalledWith({ type: 'styx:fund', v: 1, nonce: nonce2, request: null, min: null }, window.location.origin));
     surfaceIsStatusesOnly();
+  });
+});
+
+describe('sdkux-2026-10-17: the frame inline in the partner card (the loader container mode)', () => {
+  const inline = () => window.history.replaceState(null, '', '/embed/loofta?layout=inline');
+  const kinds = () => posted().map((c) => c[0].status ?? c[0].type).filter((k) => k !== 'styx:size');
+
+  it('one line for the amount and the fee, "Pay 0.25 SOL privately", the balance and Cancel; all of it in one box of a fixed height', async () => {
+    inline();
+    live.value = { wallet: wallet({ ready: 1_000_000_000n }) as never, depositSigner: null, privateBalance: null, opening: false };
+    await frame();
+    expect(screen.getByTestId('embed-frame').getAttribute('data-layout')).toBe('inline');
+    deliver(LOOFTA, parent, { type: 'styx:open', v: 2, id: ID, mode: 'link', amount: '0.25' });
+    const confirm = await screen.findByTestId('embed-confirm');
+    expect(screen.getByTestId('embed-amount-line').textContent).toBe('0.25 SOL · fee 0.00065 SOL');
+    expect(confirm.textContent).toBe('Pay 0.25 SOL privately');
+    expect(screen.getByTestId('embed-balance').textContent).toBe('Your balance on Loofta: 1 SOL');
+    expect(screen.getByTestId('embed-cancel')).toBeInTheDocument();
+    // no "Done" beside Cancel before the payment ended
+    expect(screen.queryByTestId('embed-close')).toBeNull();
+    const box = screen.getByTestId('embed-box');
+    expect(box.style.height).toBe('11.5rem');
+    expect(box.contains(confirm)).toBe(true);
+    // no card inside the partner's card
+    expect(screen.getByTestId('embed-link').className).not.toContain('card');
+    await waitFor(() => expect(confirm).not.toBeDisabled());
+    fireEvent.click(confirm);
+    const url = await screen.findByTestId('embed-link-url');
+    await waitFor(() => expect(url.textContent).toBe(`${LOOFTA}/r#${SECRET}`));
+    // the link area, in the same box: Copy (the message and the link), Share where the browser has it, the Styx link
+    expect(box.contains(url)).toBe(true);
+    expect(box.style.height).toBe('11.5rem');
+    expect(screen.getByTestId('embed-copy').textContent).toBe('Copy');
+    expect(screen.queryByTestId('embed-share')).toBeNull();
+    fireEvent.click(screen.getByTestId('embed-copy'));
+    expect(navigator.clipboard.writeText).toHaveBeenCalledWith(`0.25 SOL for you, sent privately. Open this link to claim it: ${LOOFTA}/r#${SECRET}`);
+    await screen.findByText('Copied');
+    fireEvent.click(screen.getByTestId('embed-copy-styx'));
+    expect(navigator.clipboard.writeText).toHaveBeenLastCalledWith(`${window.location.origin}/r#${SECRET}`);
+    fireEvent.click(await screen.findByTestId('embed-close'));
+    expect(kinds()).toEqual(['styx:ready', 'sent', 'closed']);
+    // the message and the link never reached the partner page
+    surfaceIsStatusesOnly();
+    expect(JSON.stringify(posted())).not.toContain('sent privately');
+  });
+
+  it('Share, where the browser has one, hands the message and the link to the system sheet from the frame, never to the page', async () => {
+    inline();
+    const share = vi.fn(async () => {});
+    Object.defineProperty(navigator, 'share', { value: share, configurable: true });
+    try {
+      live.value = { wallet: wallet({ ready: 1_000_000_000n }) as never, depositSigner: null, privateBalance: null, opening: false };
+      await frame();
+      deliver(LOOFTA, parent, { type: 'styx:open', v: 2, id: ID, mode: 'link', amount: '0.25' });
+      const confirm = await screen.findByTestId('embed-confirm');
+      await waitFor(() => expect(confirm).not.toBeDisabled());
+      fireEvent.click(confirm);
+      await waitFor(() => expect(screen.getByTestId('embed-link-url').textContent).toBe(`${LOOFTA}/r#${SECRET}`));
+      fireEvent.click(screen.getByTestId('embed-share'));
+      expect(share).toHaveBeenCalledWith({ text: '0.25 SOL for you, sent privately. Open this link to claim it:', url: `${LOOFTA}/r#${SECRET}` });
+      expect(kinds()).toEqual(['styx:ready', 'sent']);
+      surfaceIsStatusesOnly();
+    } finally {
+      delete (navigator as { share?: unknown }).share;
+    }
+  });
+
+  it('the gate holds inside the inline frame: the hint only while it waits, a refused click sends nothing and says so', async () => {
+    inline();
+    const w = wallet({ ready: 1_000_000_000n });
+    live.value = { wallet: w as never, depositSigner: null, privateBalance: null, opening: false };
+    gateMock.armed = false;
+    const r = await frame();
+    deliver(LOOFTA, parent, { type: 'styx:open', v: 2, id: ID, mode: 'link', amount: '0.25' });
+    const confirm = await screen.findByTestId('embed-confirm');
+    await waitFor(() => expect(screen.getByTestId('embed-line').textContent).toBe(en.v2.embed.gateShort));
+    expect(confirm).toBeDisabled();
+    gateMock.armed = true;
+    gateMock.accepts = false;
+    const { default: EmbedFrame } = await import('@/components/embed/EmbedFrame');
+    r.rerender(<EmbedFrame integratorId="loofta" />);
+    await waitFor(() => expect(confirm).not.toBeDisabled());
+    expect(screen.getByTestId('embed-line').textContent).toBe(en.v2.embed.linkLine);
+    fireEvent.click(confirm);
+    expect((await screen.findByTestId('embed-gate-again')).textContent).toBe(en.v2.embed.gateAgain);
+    expect(w.send).not.toHaveBeenCalled();
+    gateMock.accepts = true;
+    fireEvent.click(confirm);
+    await screen.findByTestId('embed-link-url');
+    expect(w.send).toHaveBeenCalledTimes(1);
+  });
+
+  it('short of funds: the funding button takes the Pay button place, the line says what lacks; no balance yet: one button, one line', async () => {
+    inline();
+    live.value = { wallet: wallet({ ready: 0n }) as never, depositSigner: null, privateBalance: null, opening: false };
+    const r = await frame();
+    deliver(LOOFTA, parent, { type: 'styx:open', v: 2, id: ID, mode: 'link', amount: '0.25' });
+    expect((await screen.findByTestId('embed-pair-start')).textContent).toBe(en.v2.embed.fundButton);
+    expect(screen.queryByTestId('embed-confirm')).toBeNull();
+    expect(screen.getByTestId('embed-line').textContent).toBe('Your balance on Loofta lacks 0.25065 SOL. Add it in one styx.cash tab.');
+    r.unmount();
+    live.value = { wallet: null, depositSigner: null, privateBalance: { signToOpen: async () => {} } as never, opening: false };
+    await frame();
+    deliver(LOOFTA, parent, { type: 'styx:open', v: 2, id: ID, mode: 'link', amount: '0.25' });
+    const pair = await screen.findByTestId('embed-pair');
+    expect(pair.textContent).toBe(en.v2.embed.pairButton + en.v2.embed.pairShort.replace('{name}', 'Loofta'));
+    expect(screen.getByTestId('embed-box').contains(pair)).toBe(true);
+    surfaceIsStatusesOnly();
+  });
+
+  it('Cancel ends it in the box, then Done: the partner hears cancelled, then closed', async () => {
+    inline();
+    const w = wallet({ ready: 1_000_000_000n });
+    live.value = { wallet: w as never, depositSigner: null, privateBalance: null, opening: false };
+    await frame();
+    deliver(LOOFTA, parent, { type: 'styx:open', v: 2, id: ID, mode: 'link', amount: '0.25' });
+    await screen.findByTestId('embed-confirm');
+    fireEvent.click(screen.getByTestId('embed-cancel'));
+    await screen.findByTestId('embed-cancelled');
+    expect(screen.queryByTestId('embed-confirm')).toBeNull();
+    fireEvent.click(await screen.findByTestId('embed-close'));
+    expect(w.send).not.toHaveBeenCalled();
+    expect(kinds()).toEqual(['styx:ready', 'cancelled', 'closed']);
+  });
+
+  it('an amount the frame can never pay (under the smallest note) is said in the line, not a confirm that never wakes', async () => {
+    inline();
+    live.value = { wallet: wallet({ ready: 1_000_000_000n }) as never, depositSigner: null, privateBalance: null, opening: false };
+    await frame();
+    deliver(LOOFTA, parent, { type: 'styx:open', v: 2, id: ID, mode: 'link', amount: '0.001' });
+    await screen.findByTestId('embed-confirm');
+    expect(screen.getByTestId('embed-line').textContent).toBe('The smallest payment is 0.00225 SOL.');
+  });
+
+  it('the frame tells its height and nothing else: to the integrator origins before the request, to the partner alone after, once per change', async () => {
+    inline();
+    const observers: (() => void)[] = [];
+    const before = window.ResizeObserver;
+    window.ResizeObserver = class {
+      constructor(cb: () => void) {
+        observers.push(cb);
+      }
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    } as unknown as typeof ResizeObserver;
+    let h = 321.2;
+    const rect = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(() => ({ height: h }) as DOMRect);
+    try {
+      live.value = { wallet: wallet({ ready: 1_000_000_000n }) as never, depositSigner: null, privateBalance: null, opening: false };
+      await frame();
+      expect(posted()).toEqual([
+        [{ type: 'styx:ready', v: 2 }, LOOFTA],
+        [{ type: 'styx:size', v: 2, height: 322 }, LOOFTA],
+      ]);
+      deliver(LOOFTA, parent, { type: 'styx:open', v: 2, id: ID, mode: 'link', amount: '0.25' });
+      await screen.findByTestId('embed-confirm');
+      act(() => observers.forEach((o) => o()));
+      expect(posted()).toHaveLength(2);
+      h = 340;
+      act(() => observers.forEach((o) => o()));
+      expect(posted()[2]).toEqual([{ type: 'styx:size', v: 2, height: 340 }, LOOFTA]);
+      surfaceIsStatusesOnly();
+      // not framed: refused, and no height either
+      parent.postMessage.mockClear();
+      Object.defineProperty(window, 'parent', { value: window, configurable: true });
+      const spy = vi.spyOn(window, 'postMessage');
+      await frame();
+      act(() => observers.forEach((o) => o()));
+      expect(spy).not.toHaveBeenCalled();
+    } finally {
+      rect.mockRestore();
+      window.ResizeObserver = before;
+    }
   });
 });

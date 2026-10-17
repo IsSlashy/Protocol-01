@@ -15,14 +15,18 @@ import { acceptPair, fundMessage, newNonce, pairedMessage, pairUrl } from "@/lib
 export interface FrameKeySession {
   /** the first-party step can still be asked (its tab is open) */
   alive(): boolean;
-  /** pay this request from the user's own balance, or null: nothing to pay; the step then ends (the tab closes) */
-  fund(request: string | null): void;
+  /**
+   * pay this open request, at least `min` lamports (the user chooses how much in the tab), from the user's own
+   * balance; or null: nothing to pay, the step then ends (the tab closes)
+   */
+  fund(ask: { request: string; min: bigint } | null): void;
 }
 
 export interface FrameKeyModel {
   id: string;
   /** the frame holds no balance for this site: get its words; `fundOnly` when it has one and only lacks funds */
-  Setup: ComponentType<{ integrator: Integrator; fundOnly?: boolean; onWords: (words: string[], session: FrameKeySession) => void }>;
+  /** `compact`: the inline frame's layout (one button and one short line) */
+  Setup: ComponentType<{ integrator: Integrator; fundOnly?: boolean; compact?: boolean; onWords: (words: string[], session: FrameKeySession) => void }>;
 }
 
 /** Model A: one light styx.cash tab, opened from the user's click, answering this frame only. */
@@ -34,8 +38,8 @@ function openTab(integrator: Integrator, onWords: (words: string[], session: Fra
   if (!tab) return "blocked";
   const session: FrameKeySession = {
     alive: () => !tab.closed,
-    fund: (request) => {
-      if (!tab.closed) tab.postMessage(fundMessage(nonce, request), origin);
+    fund: (ask) => {
+      if (!tab.closed) tab.postMessage(fundMessage(nonce, ask), origin);
     },
   };
   const onMessage = (e: MessageEvent) => {
@@ -49,7 +53,8 @@ function openTab(integrator: Integrator, onWords: (words: string[], session: Fra
   return () => window.removeEventListener("message", onMessage);
 }
 
-function TabSetup({ integrator, fundOnly, onWords }: { integrator: Integrator; fundOnly?: boolean; onWords: (w: string[], s: FrameKeySession) => void }) {
+function TabSetup(props: { integrator: Integrator; fundOnly?: boolean; compact?: boolean; onWords: (w: string[], s: FrameKeySession) => void }) {
+  const { integrator, fundOnly, compact, onWords } = props;
   const t = useT();
   const [state, setState] = useState<"idle" | "waiting" | "blocked">("idle");
   const off = useRef<(() => void) | null>(null);
@@ -61,6 +66,21 @@ function TabSetup({ integrator, fundOnly, onWords }: { integrator: Integrator; f
     off.current = r;
     setState("waiting");
   };
+  if (compact)
+    return (
+      <div className="space-y-2" data-testid="embed-pair">
+        <button type="button" className={PRIMARY} onClick={start} data-testid="embed-pair-start">
+          {t(fundOnly ? "v2.embed.fundButton" : "v2.embed.pairButton")}
+        </button>
+        {state === "blocked" ? (
+          <p className="text-xs text-p01-yellow">{t("v2.embed.pairBlocked")}</p>
+        ) : state === "waiting" ? (
+          <p className="text-xs text-p01-text-muted">{t("v2.embed.pairWaiting")}</p>
+        ) : (
+          !fundOnly && <p className="text-xs text-p01-text-muted">{t("v2.embed.pairShort").replace("{name}", integrator.name)}</p>
+        )}
+      </div>
+    );
   return (
     <div className="space-y-2" data-testid="embed-pair">
       {!fundOnly && <p className="text-sm text-p01-text">{t("v2.embed.pairTitle").replace("{name}", integrator.name)}</p>}

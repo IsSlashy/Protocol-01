@@ -11,9 +11,10 @@ import { WalletProvider } from "@/components/WalletProvider";
 import { PRIMARY, WARN } from "@/components/pay/v2/parts";
 import { usePayV2 } from "@/lib/pay-v2/wire";
 import { errorKey } from "@/lib/pay-v2/errors";
-import { formatSol, parseRecipient, requestAmount } from "@/lib/pay-v2/amount";
-import { depositPieces, missingFor, scheduleSend, type Scheduled, type ScheduleState } from "@/lib/pay-v2/scheduled";
-import { formatWait } from "@/components/pay/v2/parts";
+import { checkFreeAmount, formatSol, parseRecipient, requestAmount } from "@/lib/pay-v2/amount";
+import { scheduleSend, type Scheduled, type ScheduleState } from "@/lib/pay-v2/scheduled";
+import { formatWait, INPUT, LABEL } from "@/components/pay/v2/parts";
+import { fundingPlan, type FundingPlan } from "@/lib/embed/funding";
 import { isStyxV2 } from "@/lib/pay-v2/switch";
 import { acceptFund, acceptPaired, pairMessage, readPairFragment, type PairAsk } from "@/lib/embed/pairing";
 
@@ -117,7 +118,7 @@ function PairFlow({ ask, opener }: { ask: PairAsk; opener: Window }) {
   );
 }
 
-type Phase = { kind: "opening" | "linking" | "paired" | "done" } | { kind: "funding"; request: string } | { kind: "failed"; reason: string };
+type Phase = { kind: "opening" | "linking" | "paired" | "done" } | { kind: "funding"; request: string; min: bigint } | { kind: "failed"; reason: string };
 
 /** Inside the user's open balance: derive, hand over, then pay what the frame asks, then close. */
 export function PairBridge({ ask, opener, walletLamports }: { ask: PairAsk; opener: Window; walletLamports?: () => Promise<bigint> }) {
@@ -150,7 +151,7 @@ export function PairBridge({ ask, opener, walletLamports }: { ask: PairAsk; open
       const m = { origin: e.origin, source: e.source, data: e.data };
       if (acceptPaired(m, ctx)) return setPhase((p) => (p.kind === "linking" ? { kind: "paired" } : p));
       const f = acceptFund(m, ctx);
-      if (f) setPhase(f.request ? { kind: "funding", request: f.request } : { kind: "done" });
+      if (f !== undefined) setPhase(f ? { kind: "funding", request: f.request, min: f.min } : { kind: "done" });
     };
     window.addEventListener("message", onMessage);
     return () => window.removeEventListener("message", onMessage);
@@ -170,7 +171,7 @@ export function PairBridge({ ask, opener, walletLamports }: { ask: PairAsk; open
         {t("v2.pairPage.done").replace("{name}", name)}
       </p>
     );
-  if (phase.kind === "funding") return <FundStep request={phase.request} name={name} walletLamports={walletLamports} onDone={() => setPhase({ kind: "done" })} />;
+  if (phase.kind === "funding") return <FundStep request={phase.request} min={phase.min} name={name} walletLamports={walletLamports} onDone={() => setPhase({ kind: "done" })} />;
   return (
     <p className="flex items-center gap-1.5 text-xs text-p01-text-muted" role="status" data-testid="pair-working">
       <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" /> {t(phase.kind === "opening" ? "v2.pairPage.opening" : "v2.pairPage.linking").replace("{name}", name)}
@@ -184,15 +185,19 @@ export const DEPOSIT_FEE_MARGIN_LAMPORTS = 100_000n;
 /**
  * r3 and r4 (2026-10-17): the tab reused /app's whole send form; its scheduled send failed in a minute (a 0.01 SOL
  * door from a wallet holding 0.0100 SOL) and the form fell back to an empty send with a small error below. Now one
- * step: the amount on one button, nothing to type. What the user's balance lacks is deposited first (in this tab, one
- * wallet signature, never in the partner's frame); the wallet's SOL is checked before and a shortfall said plainly;
- * each stage is shown; a stop says why, with one "Try again". Nothing is saved for /app to resume later: a tab closed
- * mid-way pays nothing, and the frame asks again.
+ * step: one amount and one button. sdkux-2026-10-17 (founder): the user chooses the amount, the shortfall `min` by
+ * default and at least; what the user's balance lacks is deposited first as ONE door (lib/embed/funding.ts: the
+ * smallest single door, no second door hours later; above what one door reaches, the limit is said and the most one
+ * door adds is offered), in this tab, one wallet signature, never in the partner's frame; what the door brings beyond
+ * the payment stays in the user's balance, said before the click. The wallet's SOL is checked before and a shortfall
+ * said plainly; each stage is shown; a stop says why, with one "Try again". Nothing is saved for /app to resume
+ * later: a tab closed mid-way pays nothing, and the frame asks again.
  */
-export function FundStep({ request, name, walletLamports, onDone }: { request: string; name: string; walletLamports?: () => Promise<bigint>; onDone: () => void }) {
+export function FundStep(props: { request: string; min: bigint; name: string; walletLamports?: () => Promise<bigint>; onDone: () => void }) {
+  const { request, min, name, walletLamports, onDone } = props;
   const t = useT();
   const { wallet, depositSigner } = usePayV2();
-  const amount = requestAmount(request);
+  const [text, setText] = useState(() => formatSol(min));
   const [state, setState] = useState<ScheduleState | { phase: "idle" } | { phase: "checking" } | { phase: "low"; has: bigint; needs: bigint }>({ phase: "idle" });
   const run = useRef<Scheduled | null>(null);
   useEffect(() => () => run.current?.cancel(), []);
@@ -204,25 +209,30 @@ export function FundStep({ request, name, walletLamports, onDone }: { request: s
   const [, setTick] = useState(0);
   useEffect(() => wallet?.on(() => setTick((n) => n + 1)), [wallet]);
   const synced = !!wallet && (wallet.syncState?.().everSynced ?? true);
+  const params = synced ? safe(() => wallet!.poolParams()) : null;
+  // when the shortfall is beyond what one door reaches, the most one door adds is the floor: the rest follows later
+  const reach = synced ? safe(() => wallet!.oneDoorReach?.() ?? null) : null;
+  const floor = reach !== null && reach > 0n && reach < min ? reach : min;
+  const check = checkFreeAmount(text, { spendable: null, fee: params?.F ?? 0n, min: floor });
+  const plan: FundingPlan | null = synced && check.ok ? safe(() => fundingPlan(wallet!, check.lamports)) : null;
 
   async function start() {
-    if (starting.current || !wallet || !depositSigner) return;
+    if (starting.current || !wallet || !depositSigner || !check.ok) return;
     starting.current = true;
     const to = parseRecipient(request);
-    if (!to) {
+    // the frame asks with an open request of its own balance: the amount is the user's, never one the request names
+    if (!to || to.kind !== "request" || requestAmount(request) !== 0n) {
       starting.current = false;
       return setState({ phase: "failed", error: new Error("request"), deposited: false });
     }
     setState({ phase: "checking" });
     try {
-      const params = wallet.poolParams();
-      const bal = wallet.balance();
-      const maturing = bal.v2.maturing.reduce((s, n) => s + n.v, 0n);
-      const missing = missingFor({ amount, fee: params.F, ready: bal.v2.ready, maturing });
-      const pieces = depositPieces(wallet, missing, { amountLamports: amount });
-      if (!pieces) throw Object.assign(new Error("no deposit fits"), { code: "deposit" });
-      if (pieces.length > 0 && walletLamports) {
-        const needs = pieces.reduce((s, d) => s + d, 0n) + DEPOSIT_FEE_MARGIN_LAMPORTS * BigInt(pieces.length);
+      // planned again at the click, on the balance as it is now
+      const now = fundingPlan(wallet, check.lamports);
+      if (now.kind === "over-door") throw Object.assign(new Error("no deposit fits"), { code: "deposit" });
+      const pieces = now.kind === "door" ? [now.door] : [];
+      if (now.kind === "door" && walletLamports) {
+        const needs = now.door + DEPOSIT_FEE_MARGIN_LAMPORTS;
         const has = await walletLamports();
         if (has < needs) {
           starting.current = false;
@@ -233,7 +243,7 @@ export function FundStep({ request, name, walletLamports, onDone }: { request: s
         wallet,
         signer: depositSigner,
         to,
-        amountLamports: amount,
+        amountLamports: now.amount,
         pieces,
         onState: (st) => {
           if (st.phase === "failed" || st.phase === "cancelled") starting.current = false;
@@ -254,13 +264,56 @@ export function FundStep({ request, name, walletLamports, onDone }: { request: s
   else if (state.phase === "waiting")
     line = state.waitSeconds === null ? t("v2.schedule.waitingDeposit") : t("v2.schedule.waitingDepositIn").replace("{wait}", formatWait(state.waitSeconds, state.waitMinSeconds));
   else if (state.phase === "leaving") line = t("v2.schedule.leaving");
+  const amountWrong =
+    !check.ok && check.reason !== "empty" ? (check.reason === "belowMin" ? t(floor < min ? "v2.pairPage.fundBelowReach" : "v2.pairPage.fundBelowMin").replace("{min}", formatSol(floor)) : t(`v2.send.${check.reason}`)) : null;
   return (
     <div className="space-y-2" data-testid="pair-fund" data-phase={state.phase}>
-      <p className="text-xs text-p01-text-muted">{t("v2.pairPage.fund").replace("{name}", name).replace("{amount}", formatSol(amount))}</p>
+      <p className="text-xs text-p01-text-muted">{t("v2.pairPage.fund").replace("{name}", name).replace("{min}", formatSol(min))}</p>
       {!synced && <p className="text-xs text-p01-text-muted">{t("v2.pairPage.opening")}</p>}
+      <label className="block space-y-1">
+        <span className={LABEL}>{t("v2.pairPage.fundAmount")}</span>
+        <input className={INPUT} inputMode="decimal" autoComplete="off" value={text} onChange={(e) => setText(e.target.value)} disabled={busy} data-testid="pair-fund-amount" />
+      </label>
+      {amountWrong && (
+        <p className={WARN} data-testid="pair-fund-amount-wrong">
+          {amountWrong}
+        </p>
+      )}
+      {plan?.kind === "from-balance" && (
+        <p className="text-xs text-p01-text-muted" data-testid="pair-fund-plan">
+          {t("v2.pairPage.fundFromBalance")}
+        </p>
+      )}
+      {plan?.kind === "door" && (
+        <p className="text-xs text-p01-text-muted" data-testid="pair-fund-plan">
+          {t("v2.pairPage.fundDoor").replace("{door}", formatSol(plan.door)).replace("{keeps}", formatSol(plan.keeps))}
+          {plan.fee > 0n && <> {t("v2.pairPage.fundDoorFee").replace("{fee}", formatSol(plan.fee))}</>}
+        </p>
+      )}
+      {plan?.kind === "over-door" && (
+        <div className="space-y-2" data-testid="pair-fund-over">
+          <p className={WARN}>
+            {t("v2.pairPage.fundOverDoor").replace("{max}", formatSol(plan.max)).replace("{reach}", formatSol(plan.reach))}
+            {plan.reach < min && <> {t("v2.pairPage.fundOverDoorShort")}</>}
+          </p>
+          {plan.reach > 0n && !busy && (
+            <button type="button" className="btn-secondary w-full" onClick={() => setText(formatSol(plan.reach))} data-testid="pair-fund-reach">
+              {t("v2.pairPage.fundUseReach").replace("{reach}", formatSol(plan.reach))}
+            </button>
+          )}
+        </div>
+      )}
       {!busy && (
-        <button type="button" className={PRIMARY} disabled={!synced || !wallet || !depositSigner} onClick={() => void start()} data-testid="pair-fund-button">
-          {t(state.phase === "failed" || state.phase === "low" ? "v2.pairPage.fundAgain" : "v2.pairPage.fundButton").replace("{amount}", formatSol(amount)).replace("{name}", name)}
+        <button
+          type="button"
+          className={PRIMARY}
+          disabled={!synced || !wallet || !depositSigner || !plan || plan.kind === "over-door"}
+          onClick={() => void start()}
+          data-testid="pair-fund-button"
+        >
+          {state.phase === "failed" || state.phase === "low"
+            ? t("v2.pairPage.fundAgain")
+            : t("v2.pairPage.fundButton").replace("{amount}", check.ok ? formatSol(check.lamports) : text.trim() || "0").replace("{name}", name)}
         </button>
       )}
       {line && (
@@ -281,4 +334,12 @@ export function FundStep({ request, name, walletLamports, onDone }: { request: s
       )}
     </div>
   );
+}
+
+function safe<T>(f: () => T): T | null {
+  try {
+    return f();
+  } catch {
+    return null;
+  }
 }

@@ -1,6 +1,6 @@
 {
   "name": "@styx-cash/sdk",
-  "version": "2.0.0",
+  "version": "2.1.0",
   "private": true,
   "description": "The Styx SDK loader: frames styx.cash for one private link payment or one claim and reports a status. No protocol code, no key, no balance, no link. Not published yet (private).",
   "license": "SEE LICENSE IN LICENSE",
