@@ -462,11 +462,11 @@ describe('the private balance over ranges (easy.ts openPrivateBalance)', () => {
     pb.close();
     const asked = ranges();
     await new Promise((r) => setTimeout(r, 1_000));
-    // the prefetches already started may each open one more range, with the ones ahead of it
-    expect(ranges()).toBeLessThanOrEqual(asked + 1 + 2);
+    // the prefetches already started may open one more range, with the 4 ahead of it (RANGES_AHEAD)
+    expect(ranges()).toBeLessThanOrEqual(asked + 1 + 4);
     expect(chainReads).toBe(0);
     await pb.sync();
-    expect(ranges()).toBeLessThanOrEqual(asked + 1 + 2);
+    expect(ranges()).toBeLessThanOrEqual(asked + 1 + 4);
   }, 120_000);
 
   it('a range that reads well but drops a deposit fails the check against the chain: the pool comes again as single windows, and lands', async () => {
