@@ -1,4 +1,4 @@
-# @styx-cash/sdk: the Styx SDK loader (v2)
+# @styx-cash/sdk: the Styx SDK loader (v2.1)
 
 Lets your users send private SOL links from their Styx balance on your site, and claim them back on your site. This
 package is only the loader. It frames a styx.cash page for one link payment or one claim and tells your page a
@@ -43,6 +43,26 @@ sendButton.addEventListener("click", async () => {
   if (status === "sent") showSent();
 });
 ```
+
+## Inline in your card
+
+```js
+var pay = Styx.payLink({ integrator: "<your id>", amount: "0.01", container: document.querySelector("#styx-box") });
+amountField.addEventListener("input", function () { pay.setAmount(amountField.value); });
+```
+
+With `container`, the frame sits in your own card instead of an overlay. Hide your own send button while it is there:
+the frame's "Pay 0.01 SOL privately" is the button that pays, behind its confirm, and the link, its Copy (a short
+message with the link) and its Share stay in the frame. The frame takes the container's width and tells the loader
+only its height, which does not change with the user's state.
+
+`setAmount` changes the amount before the payment: the loader sends it 600 ms after the last change, and the frame
+shows it, proves again and wakes its button only a second later, so a click right after a change is refused and said.
+During or after the payment a change is ignored.
+
+Keep the container out of CSS effects that hide it from the browser's visibility check: no `perspective`, `filter`,
+`opacity` below 1 or 3D transform on it or on any ancestor. Chromium then reports the frame as not visible and its
+button never wakes (the frame says so in the console).
 
 ## Pay a Styx address or request
 
