@@ -171,6 +171,8 @@ describe('the SDK frame: what a partner page receives', () => {
     fireEvent.click(await screen.findByTestId('embed-pair-start'));
     const url = String(open.mock.calls[0][0]);
     expect(open.mock.calls[0][1]).toBe('_blank');
+    // no "noopener": the frame needs the tab's handle, and only the tab it opened may answer it
+    expect(open.mock.calls[0][2]).toBeUndefined();
     const m = /^(.+)\/app#pair=loofta\.([0-9a-f]{32})$/.exec(url)!;
     expect(m[1]).toBe(window.location.origin);
     const nonce = m[2];
