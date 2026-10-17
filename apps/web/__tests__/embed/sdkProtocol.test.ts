@@ -13,7 +13,7 @@ import { CONFIRM_MIN_MS, gateCore } from '@/lib/embed/confirmGate';
  * and the public loader. The frame itself (what a partner page ever receives) is tested in EmbedFrame.test.tsx.
  */
 
-const LOOFTA = 'https://pay.loofta.xyz';
+const LOOFTA = 'https://pay.loofta.com';
 const loofta = () => integratorById('loofta')!;
 const SECRET = 'A'.repeat(42) + 'E';
 const LINK = { type: 'styx:open', v: 2, id: 'abcdef0123456789', mode: 'link', amount: '0.5' };
@@ -33,7 +33,7 @@ describe('the integrator list (config, not code)', () => {
   it('refuses every look-alike origin: another scheme, port, host, suffix, path, a trailing slash, case games, non-strings', () => {
     const i = loofta();
     expect(isIntegratorOrigin(i, LOOFTA)).toBe(true);
-    for (const o of ['http://pay.loofta.xyz', 'https://pay.loofta.xyz:444', 'https://loofta.xyz', 'https://pay.loofta.xyz.evil.example', 'https://evilpay.loofta.xyz', 'https://pay.loofta.xyz/', 'https://pay.loofta.xyz/r', 'HTTPS://PAY.LOOFTA.XYZ', 'null', '', null, undefined, 42, {}]) {
+    for (const o of ['http://pay.loofta.com', 'https://pay.loofta.com:444', 'https://loofta.xyz', 'https://pay.loofta.com.evil.example', 'https://evilpay.loofta.com', 'https://pay.loofta.com/', 'https://pay.loofta.com/r', 'HTTPS://PAY.LOOFTA.XYZ', 'null', '', null, undefined, 42, {}]) {
       expect(isIntegratorOrigin(i, o), String(o)).toBe(false);
     }
   });
@@ -41,13 +41,13 @@ describe('the integrator list (config, not code)', () => {
   it('a return URL or a claim page off the integrator own origins, a bad colour or a remote logo: refused', () => {
     const base = { ...loofta() };
     expect(integratorProblem({ ...base, returnUrl: 'https://evil.example/' })).toBe('returnUrl');
-    expect(integratorProblem({ ...base, returnUrl: 'https://pay.loofta.xyz/#x' })).toBe('returnUrl');
-    expect(integratorProblem({ ...base, returnUrl: 'https://u:p@pay.loofta.xyz/' })).toBe('returnUrl');
+    expect(integratorProblem({ ...base, returnUrl: 'https://pay.loofta.com/#x' })).toBe('returnUrl');
+    expect(integratorProblem({ ...base, returnUrl: 'https://u:p@pay.loofta.com/' })).toBe('returnUrl');
     expect(integratorProblem({ ...base, claimOrigin: 'https://evil.example' })).toBe('claimOrigin');
-    expect(integratorProblem({ ...base, origins: ['https://pay.loofta.xyz/'] })).toBe('origins');
-    expect(integratorProblem({ ...base, origins: ['http://pay.loofta.xyz'] })).toBe('origins');
+    expect(integratorProblem({ ...base, origins: ['https://pay.loofta.com/'] })).toBe('origins');
+    expect(integratorProblem({ ...base, origins: ['http://pay.loofta.com'] })).toBe('origins');
     expect(integratorProblem({ ...base, theme: { ...base.theme, accent: 'red' } })).toBe('theme');
-    expect(integratorProblem({ ...base, logo: 'https://pay.loofta.xyz/logo.svg' })).toBe('logo');
+    expect(integratorProblem({ ...base, logo: 'https://pay.loofta.com/logo.svg' })).toBe('logo');
     expect(integratorProblem({ ...base, logo: '/embed/logos/loofta.svg' })).toBeNull();
     for (const id of ['v2', 'V2', 'pair', 'Loofta', '1x', 'a', 'x'.repeat(33), 'a/b']) expect(integratorProblem({ ...base, id }), id).toBe('id');
   });
