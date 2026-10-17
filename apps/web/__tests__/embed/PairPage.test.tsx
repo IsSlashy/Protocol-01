@@ -34,15 +34,18 @@ vi.mock('@/lib/pay-v2/amount', async (orig) => ({ ...(await orig<object>()), req
 
 // the user's own balance: its notes, read by the core's own one-door planner
 const held = { notes: [] as bigint[] };
+// the pool the tab reads: no deposit fee by default; `fee` switches on the launch fee (100 bps, verify8 L1)
+const pool = { fee: false };
+const params = () => (pool.fee ? { ...DEFAULT_POOL_PARAMS, depositFeeBps: 100n } : DEFAULT_POOL_PARAMS);
 const P = DEFAULT_POOL_PARAMS;
 const wallet = {
-  poolParams: () => P,
+  poolParams: () => params(),
   balance: () => {
     const sum = held.notes.reduce((a, b) => a + b, 0n);
     return { v2: { ready: sum, maturing: [] }, v1: { lamports: 0n }, totalLamports: sum };
   },
-  planPaymentTopUp: vi.fn((o: { amountLamports: bigint; oneDoor?: boolean }) => planPaymentTopUp({ ...o, params: P, notes: held.notes })),
-  oneDoorReach: () => oneDoorReach({ params: P, notes: held.notes }),
+  planPaymentTopUp: vi.fn((o: { amountLamports: bigint; oneDoor?: boolean }) => planPaymentTopUp({ ...o, params: params(), notes: held.notes })),
+  oneDoorReach: () => oneDoorReach({ params: params(), notes: held.notes }),
   syncState: () => ({ everSynced: true }),
   on: () => () => {},
   // /app's saved scheduled send: the tab must never write one (a stray payment to a partner resumed later)
@@ -80,6 +83,7 @@ beforeEach(() => {
   wallet.planPaymentTopUp.mockClear();
   held.notes = [];
   req.priced = 0n;
+  pool.fee = false;
 });
 afterEach(() => vi.restoreAllMocks());
 
@@ -251,6 +255,18 @@ describe('the light pairing tab', () => {
     fireEvent.click(screen.getByTestId('pair-fund-button'));
     await waitFor(() => expect(runs.calls).toHaveLength(1));
     expect(runs.calls[0]).toMatchObject({ pieces: [door], amountLamports: 300_000_000n });
+  });
+
+  it('with the deposit fee (verify8 L1): the fee said, and what stays counts the door after its fee', async () => {
+    pool.fee = true;
+    await show(async () => 20_000_000n);
+    await waitFor(() => expect(opener.postMessage).toHaveBeenCalledTimes(1));
+    deliver(window.location.origin, opener, { ...FUND, min: '3150000' });
+    type('0.004');
+    // devnet r3 said 0.00535 SOL; with the fee 0.00525 SOL stays
+    expect(screen.getByTestId('pair-fund-plan').textContent).toBe(
+      'Your wallet deposits 0.01 SOL in one deposit, the smallest size that fits. What is left, 0.00525 SOL, stays in your Styx balance. Deposit fee: 0.0001 SOL, paid to the Styx treasury.',
+    );
   });
 
   it('never below the shortfall: a smaller amount is said and the button stays off; a bad amount too', async () => {
