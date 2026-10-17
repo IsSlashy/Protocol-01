@@ -47,7 +47,7 @@ vi.mock('@/lib/v2/live/idbStore', () => {
 });
 vi.mock('@/lib/net/shortLinkRead', () => ({ openShortLinkHere: vi.fn(async () => ({ payload: CLAIM })) }));
 // disarm() as the real gate does it: off, and a press not taken, until the test wakes it (follow: false keeps it awake)
-const gateMock = vi.hoisted(() => ({ accepts: true, armed: true, disarms: 0, follow: true }));
+const gateMock = vi.hoisted(() => ({ accepts: true, armed: true, disarms: 0, follow: true, covered: false }));
 // a public Solana wallet as parseRecipient reads it (the web3 decoder answers differently across this file's tests)
 const WALLET = '7gWpzSZALYz3Um8G7yUxaT6Av2tvw1Cn6VAhSZSB6QmU';
 vi.mock('@/lib/pay-v2/amount', async (orig) => {
@@ -58,7 +58,7 @@ const disarm = () => {
   gateMock.disarms += 1;
   if (gateMock.follow) [gateMock.armed, gateMock.accepts] = [false, false];
 };
-vi.mock('@/lib/embed/confirmGate', () => ({ useConfirmGate: () => ({ armed: gateMock.armed, press: () => {}, accepts: () => gateMock.accepts, disarm }) }));
+vi.mock('@/lib/embed/confirmGate', () => ({ useConfirmGate: () => ({ armed: gateMock.armed, press: () => {}, accepts: () => gateMock.accepts, disarm, covered: gateMock.covered }) }));
 
 function wallet(o: { ready: bigint }) {
   return {
@@ -114,6 +114,7 @@ beforeEach(() => {
   gateMock.armed = true;
   gateMock.disarms = 0;
   gateMock.follow = true;
+  gateMock.covered = false;
   chain.slot = 1_000;
   vi.stubEnv('NEXT_PUBLIC_STYX_V2', '1');
   parent = { postMessage: vi.fn() };
@@ -942,5 +943,57 @@ describe('team lead 2026-10-17: the partner changes the amount before the send (
     await screen.findByTestId('embed-claim-button');
     update('0.3');
     expect(screen.getByTestId('embed-claim').textContent).toContain('0.25 SOL for you');
+  });
+});
+
+describe('team lead 2026-10-17: a page that keeps the frame from paying (fully in view, not visible) never leaves the user in silence', () => {
+  const kinds = () => posted().map((c) => c[0].status ?? c[0].type).filter((k) => k !== 'styx:size');
+  const checkOut = (a: HTMLElement, href: string) => {
+    expect(a.getAttribute('href')).toBe(href);
+    expect(a.getAttribute('href')).not.toContain('?');
+    expect(a.getAttribute('target')).toBe('_blank');
+    expect(a.getAttribute('rel')).toBe('noopener noreferrer');
+  };
+
+  it('inline: the plain line in place of the status, the same payment on styx.cash in place of Pay; the partner hears nothing of it', async () => {
+    window.history.replaceState(null, '', '/embed/loofta?layout=inline');
+    const w = wallet({ ready: 1_000_000_000n });
+    live.value = { wallet: w as never, depositSigner: null, privateBalance: null, opening: false };
+    gateMock.covered = true;
+    gateMock.armed = false;
+    await frame();
+    deliver(LOOFTA, parent, { type: 'styx:open', v: 2, id: ID, mode: 'link', amount: '0.25' });
+    expect((await screen.findByTestId('embed-covered')).textContent).toBe('This page covers the Styx window, so it cannot pay here.');
+    const out = screen.getByTestId('embed-covered-out');
+    expect(out.textContent).toBe('Pay on styx.cash instead');
+    checkOut(out, `${window.location.origin}/app#intent=link&amount=0.25`);
+    expect(screen.queryByTestId('embed-confirm')).toBeNull();
+    fireEvent.click(out);
+    expect(w.send).not.toHaveBeenCalled();
+    expect(kinds()).toEqual(['styx:ready']);
+    surfaceIsStatusesOnly();
+    expect(JSON.stringify(posted())).not.toContain('intent=');
+  });
+
+  it('the overlay and a send: the line, and the payment to the same Styx request on styx.cash', async () => {
+    const w = wallet({ ready: 1_000_000_000n });
+    live.value = { wallet: w as never, depositSigner: null, privateBalance: null, opening: false };
+    gateMock.covered = true;
+    gateMock.armed = false;
+    await frame();
+    deliver(LOOFTA, parent, { type: 'styx:open', v: 2, id: ID, mode: 'send', amount: '0.25', to: OPEN_REQUEST });
+    expect((await screen.findByTestId('embed-covered')).textContent).toBe(en.v2.embed.covered);
+    checkOut(screen.getByTestId('embed-covered-out'), `${window.location.origin}/app#intent=send&amount=0.25&to=${OPEN_REQUEST}`);
+    expect(kinds()).toEqual(['styx:ready']);
+  });
+
+  it('not covered: no such line and no way out shown', async () => {
+    window.history.replaceState(null, '', '/embed/loofta?layout=inline');
+    live.value = { wallet: wallet({ ready: 1_000_000_000n }) as never, depositSigner: null, privateBalance: null, opening: false };
+    await frame();
+    deliver(LOOFTA, parent, { type: 'styx:open', v: 2, id: ID, mode: 'link', amount: '0.25' });
+    await screen.findByTestId('embed-confirm');
+    expect(screen.queryByTestId('embed-covered')).toBeNull();
+    expect(screen.queryByTestId('embed-covered-out')).toBeNull();
   });
 });

@@ -62,7 +62,8 @@ During or after the payment a change is ignored.
 
 Keep the container out of CSS effects that hide it from the browser's visibility check: no `perspective`, `filter`,
 `opacity` below 1 or 3D transform on it or on any ancestor. Chromium then reports the frame as not visible and its
-button never wakes (the frame says so in the console).
+button never wakes: the frame says so in the console, and after two seconds tells the user "This page covers the Styx
+window, so it cannot pay here." with a button that opens the same payment on styx.cash in a new tab.
 
 ## Pay a Styx address or request
 

@@ -7,7 +7,8 @@ import { claimPageBase, integratorById, integrators, isIntegratorOrigin } from '
 import { acceptAmountUpdate, acceptRequest, frameIntegrator, parentAllowed, parseAmountUpdate, parseRequest, readyMessage, sizeMessage, statusMessage } from '@/lib/embed/protocol';
 import { acceptFund, acceptPair, acceptPaired, fundMessage, pairMessage, pairUrl, readPairFragment } from '@/lib/embed/pairing';
 import { act, renderHook } from '@testing-library/react';
-import { CONFIRM_MIN_MS, gateCore, PERSPECTIVE_HINT, useConfirmGate } from '@/lib/embed/confirmGate';
+import { CONFIRM_MIN_MS, COVERED_MS, gateCore, PERSPECTIVE_HINT, useConfirmGate } from '@/lib/embed/confirmGate';
+import { intentUrl, readIntentFragment } from '@/lib/embed/intent';
 
 /**
  * sdkv2-2026-10-17: the SDK v2's integrator list, the frame's message checks, the pairing with /app, the confirm gate
@@ -206,6 +207,22 @@ describe('sdkux-2026-10-17: the inline frame height and the funding ask', () => 
     ]) expect(from(bad), JSON.stringify(bad)).toBeUndefined();
     expect(from(ask, LOOFTA)).toBeUndefined();
     expect(from(ask, 'https://styx.cash', {})).toBeUndefined();
+  });
+});
+
+describe('team lead 2026-10-17: the same payment on styx.cash when the page keeps the frame from paying', () => {
+  const REQ = 'R'.repeat(311);
+  it('/app#intent=..., all after the "#", read back in the exact shape only', () => {
+    const link = intentUrl('https://styx.cash', { mode: 'link', amount: '0.25' });
+    expect(link).toBe('https://styx.cash/app#intent=link&amount=0.25');
+    expect(new URL(link).search).toBe('');
+    expect(readIntentFragment(new URL(link).hash)).toEqual({ mode: 'link', amount: '0.25' });
+    const send = intentUrl('https://styx.cash', { mode: 'send', amount: '0.5', to: REQ });
+    expect(new URL(send).search).toBe('');
+    expect(readIntentFragment(new URL(send).hash)).toEqual({ mode: 'send', amount: '0.5', to: REQ });
+    for (const bad of ['', '#intent=link', '#intent=link&amount=0', '#intent=link&amount=abc', '#intent=link&amount=100', `#intent=link&amount=0.2&to=${REQ}`, '#intent=send&amount=0.2', '#intent=send&amount=0.2&to=short', '#intent=pay&amount=0.2', '#intent=link&amount=0.2&x=1', '#request=abc']) {
+      expect(readIntentFragment(bad), bad).toBeNull();
+    }
   });
 });
 
@@ -413,6 +430,44 @@ describe('the confirm gate hook in the page (verify6 mutants V1, V2)', () => {
     expect(result.current.armed).toBe(false);
     expect(warn).toHaveBeenCalledTimes(1);
     expect(warn).toHaveBeenCalledWith(PERSPECTIVE_HINT);
+  });
+
+  it('"covered" once the browser has said fully in view yet not visible for 2 s without a break; gone when it sees it', () => {
+    let report: ((entries: unknown[]) => void) | null = null;
+    vi.stubGlobal('IntersectionObserverEntry', class { get isVisible() { return false; } });
+    const before = window.IntersectionObserver;
+    window.IntersectionObserver = class {
+      constructor(cb: (entries: unknown[]) => void) {
+        report = cb;
+      }
+      observe() {}
+      disconnect() {}
+    } as unknown as typeof IntersectionObserver;
+    onTestFinished(() => {
+      window.IntersectionObserver = before;
+    });
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const { result } = renderHook(() => useConfirmGate(CONFIRM_MIN_MS, { current: document.createElement('div') }));
+    const hidden = { isIntersecting: true, intersectionRatio: 1, isVisible: false };
+    act(() => report!([hidden]));
+    pass(COVERED_MS - 100);
+    expect(result.current.covered).toBe(false);
+    // seen for a moment: the wait starts again
+    act(() => report!([{ ...hidden, isVisible: true }]));
+    act(() => report!([hidden]));
+    pass(COVERED_MS - 100);
+    expect(result.current.covered).toBe(false);
+    pass(200);
+    expect(result.current.covered).toBe(true);
+    expect(result.current.armed).toBe(false);
+    // partly out of view is not "covered"
+    act(() => report!([{ ...hidden, intersectionRatio: 0.5 }]));
+    expect(result.current.covered).toBe(false);
+    act(() => report!([hidden]));
+    pass(COVERED_MS + 10);
+    expect(result.current.covered).toBe(true);
+    act(() => report!([{ ...hidden, isVisible: true }]));
+    expect(result.current.covered).toBe(false);
   });
 });
 

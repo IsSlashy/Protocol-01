@@ -47,11 +47,14 @@ export default function FreeAmountSend({
   onBusyChange,
   initialTo,
   initialAmount,
+  initialAsLink,
 }: {
   onBusyChange?: (busy: boolean) => void;
   /** filled in from a /pay link (founder 2026-10-07): the request or Styx address, and the amount a request names */
   initialTo?: string;
   initialAmount?: string;
+  /** Send opens as a claim link (an SDK frame's payment opened on styx.cash, lib/embed/intent.ts) */
+  initialAsLink?: boolean;
 }) {
   const t = useT();
   const { wallet, setup, depositSigner } = usePayV2();
@@ -60,7 +63,7 @@ export default function FreeAmountSend({
   const [setupOpen, setSetupOpen] = useState(false);
   const [amountText, setAmountText] = useState(initialAmount ?? "");
   const [toText, setToText] = useState(initialTo ?? "");
-  const [asLink, setAsLink] = useState(false);
+  const [asLink, setAsLink] = useState(initialAsLink ?? false);
   const [copied, setCopied] = useState(false);
   const [shared, setShared] = useState(false);
   const [discreetChosen, setDiscreetChosen] = useState(false);

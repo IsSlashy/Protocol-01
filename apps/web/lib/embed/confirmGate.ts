@@ -18,6 +18,12 @@ import { useCallback, useEffect, useMemo, useRef, useState, type RefObject } fro
  * then never arms. It stays strict; the integrator is told once in the console (PERSPECTIVE_HINT), and the SDK README
  * says to keep the container out of such effects.
  */
+/**
+ * How long the browser must say "fully in view, not visible" before the frame tells the user it cannot pay here and
+ * offers styx.cash instead (team lead 2026-10-17: never stuck in silence).
+ */
+export const COVERED_MS = 2_000;
+
 export const PERSPECTIVE_HINT =
   "Styx: the browser says this frame is fully in view but not visible as drawn (covered, or under a perspective, filter, opacity below 1 or 3D transform), so its confirm stays asleep. Keep the Styx container out of such effects.";
 export const CONFIRM_MIN_MS = 1_000;
@@ -34,6 +40,8 @@ export interface ConfirmGate {
    * after a full new wait, shown and focused from now on
    */
   disarm: () => void;
+  /** the browser has said for COVERED_MS that the target is fully in view yet not visible as drawn: it cannot wake */
+  covered: boolean;
 }
 
 /** The gate's rule without React or the DOM, so it is tested alone. */
@@ -83,6 +91,7 @@ export function visibilityObserverSupported(): boolean {
 export function useConfirmGate(minMs: number = CONFIRM_MIN_MS, target?: RefObject<HTMLElement | null>): ConfirmGate {
   const core = useMemo(() => gateCore({ minMs, now: () => performance.now() }), [minMs]);
   const [armed, setArmed] = useState(false);
+  const [covered, setCovered] = useState(false);
   // the effect's own redraw, so that disarm() starts the new wait from the same place a blur or a refocus does
   const again = useRef<() => void>(() => undefined);
 
@@ -92,6 +101,7 @@ export function useConfirmGate(minMs: number = CONFIRM_MIN_MS, target?: RefObjec
     let visible: boolean | null = null;
     let observer: IntersectionObserver | null = null;
     let told = false;
+    let coveredTimer: ReturnType<typeof setTimeout> | null = null;
     const update = () => {
       core.seen(shownAndFocused() && visible !== false);
       if (timer) clearTimeout(timer);
@@ -112,10 +122,16 @@ export function useConfirmGate(minMs: number = CONFIRM_MIN_MS, target?: RefObjec
         const e = entries[entries.length - 1] as IntersectionObserverEntry & { isVisible?: boolean };
         visible = e.isIntersecting && e.isVisible === true;
         if (!visible) core.seen(false);
-        if (!told && e.isIntersecting && e.intersectionRatio >= 1 && e.isVisible === false) {
+        const hiddenInView = e.isIntersecting && e.intersectionRatio >= 1 && e.isVisible === false;
+        if (!told && hiddenInView) {
           told = true;
           console.warn(PERSPECTIVE_HINT);
         }
+        if (!hiddenInView) {
+          if (coveredTimer) clearTimeout(coveredTimer);
+          coveredTimer = null;
+          setCovered(false);
+        } else if (!coveredTimer) coveredTimer = setTimeout(() => setCovered(true), COVERED_MS);
         update();
       }, options);
       observer.observe(el);
@@ -128,6 +144,7 @@ export function useConfirmGate(minMs: number = CONFIRM_MIN_MS, target?: RefObjec
     document.addEventListener("visibilitychange", update);
     return () => {
       if (timer) clearTimeout(timer);
+      if (coveredTimer) clearTimeout(coveredTimer);
       observer?.disconnect();
       window.removeEventListener("focus", update);
       window.removeEventListener("blur", drop);
@@ -143,5 +160,5 @@ export function useConfirmGate(minMs: number = CONFIRM_MIN_MS, target?: RefObjec
     setArmed(false);
     again.current();
   }, [core]);
-  return { armed, press, accepts, disarm };
+  return { armed, press, accepts, disarm, covered };
 }

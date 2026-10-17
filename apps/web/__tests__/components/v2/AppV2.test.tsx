@@ -443,6 +443,33 @@ describe('/app v2: a claim link opened as /app#claim=...', () => {
   });
 });
 
+describe('/app v2: an SDK frame payment opened here (team lead 2026-10-17: the page kept the frame from paying)', () => {
+  const REQUEST = (() => {
+    const raw = Uint8Array.from({ length: 233 }, (_, i) => (i === 0 ? 1 : 7));
+    raw.fill(0, 217, 225);
+    return Buffer.from(raw).toString('base64url');
+  })();
+  it('#intent=link: Send opens as a claim link with the amount; the fragment leaves the address bar', () => {
+    window.history.replaceState(null, '', '/app#intent=link&amount=0.25');
+    renderApp({ wallet: fakeWallet({ ready: 2n * SOL }), depositSigner: signer });
+    expect(screen.getByTestId('v2-detected').textContent).toBe(en.v2.send.detectLink);
+    expect((screen.getByLabelText(en.v2.send.amountLabel) as HTMLInputElement).value).toBe('0.25');
+    expect(window.location.hash).toBe('');
+  });
+  it('#intent=send: Send opens to the Styx request with the amount; a damaged intent opens Send empty', () => {
+    window.history.replaceState(null, '', `/app#intent=send&amount=0.25&to=${REQUEST}`);
+    const r = renderApp({ wallet: fakeWallet({ ready: 2n * SOL }), depositSigner: signer });
+    expect((screen.getByLabelText(en.v2.send.toLabel) as HTMLInputElement).value).toBe(REQUEST);
+    expect((screen.getByLabelText(en.v2.send.amountLabel) as HTMLInputElement).value).toBe('0.25');
+    expect(window.location.hash).toBe('');
+    r.unmount();
+    window.history.replaceState(null, '', '/app#intent=link&amount=0.25&to=x');
+    renderApp({ wallet: fakeWallet({ ready: 2n * SOL }), depositSigner: signer });
+    expect((screen.getByLabelText(en.v2.send.amountLabel) as HTMLInputElement).value).toBe('');
+    expect(screen.queryByTestId('v2-detected')).toBeNull();
+  });
+});
+
 describe('/app v2: tidier send and receive (founder polish 2026-10-04)', () => {
   // An open request (no amount named), so any amount typed can pay it.
   const REQUEST = (() => {

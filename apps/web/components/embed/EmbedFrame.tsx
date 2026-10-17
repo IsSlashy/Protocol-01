@@ -22,6 +22,7 @@ import { openShortLinkHere } from "@/lib/net/shortLinkRead";
 import { readShortLink } from "@protocol-01/pool-core/short-link";
 import { useConfirmGate } from "@/lib/embed/confirmGate";
 import { claimPageBase, type Integrator } from "@/lib/embed/integrators";
+import { intentUrl } from "@/lib/embed/intent";
 import { FRAME_KEY, type FrameKeySession } from "./frameKey";
 import { embedThemeProps } from "./embedTheme";
 import { acceptAmountUpdate, acceptRequest, frameIntegrator, parentAllowed, readyMessage, sizeMessage, statusMessage, type EmbedRequest, type EmbedStatus } from "@/lib/embed/protocol";
@@ -564,12 +565,32 @@ function LinkPay(props: PayProps & { payee?: Payee }) {
   // not ready to pay (no proof for this amount yet, or the gate not awake): drawn as off, yet a click is still heard,
   // refused and said, so that a click right after an amount update is never silently swallowed (rule c)
   const off = !prepared || !gate.armed;
+  // the page keeps this frame from paying (the browser says it is fully in view yet not visible as drawn, for 2 s): said,
+  // with the same payment on styx.cash in a new tab of its own; the partner hears nothing of it
+  const stuck = gate.covered && state.phase === "idle";
+  const out = stuck && (
+    <a
+      href={intentUrl(window.location.origin, toStyx ? { mode: "send", amount: shown, to: payee.text } : { mode: "link", amount: shown })}
+      target="_blank"
+      rel="noopener noreferrer"
+      className="btn-secondary block w-full text-center"
+      data-testid="embed-covered-out"
+    >
+      {t("v2.embed.coveredOut")}
+    </a>
+  );
+  const stuckLine = stuck && (
+    <p className={WARN} role="status" data-testid="embed-covered">
+      {t("v2.embed.covered")}
+    </p>
+  );
   if (inline) {
     // one line for the amount and the fee, the gated button, one status line, then the balance and Cancel; the
     // funding button and Try again take the button's place
     let line: ReactNode = t(toStyx ? "v2.embed.sendLine" : "v2.embed.linkLine").replace("{name}", integrator.name);
     let tone = "text-p01-text-muted";
     if (state.phase === "failed") [line, tone] = [t("v2.embed.failed").replace("{reason}", state.reason), "text-p01-red"];
+    else if (stuck) [line, tone] = [t("v2.embed.covered"), "text-p01-yellow"];
     else if (refused) [line, tone] = [t("v2.embed.gateAgain"), "text-p01-yellow"];
     else if (amountWrong) [line, tone] = [amountWrong, "text-p01-yellow"];
     else if (!covered) line = session?.alive() ? t("v2.embed.fundWaiting") : t("v2.embed.fundShort").replace("{name}", integrator.name).replace("{amount}", formatSol(short));
@@ -588,6 +609,8 @@ function LinkPay(props: PayProps & { payee?: Payee }) {
         {!covered && !session?.alive() ? (
           // the same light styx.cash tab, opened again: it pays what is missing, then closes
           <FRAME_KEY.Setup integrator={integrator} fundOnly compact onWords={(_w, s) => onSession(s)} />
+        ) : stuck ? (
+          out
         ) : state.phase === "failed" ? (
           <button type="button" className="btn-secondary w-full" onClick={retry} data-testid="embed-retry">
             {t("v2.pairPage.fundAgain")}
@@ -608,7 +631,11 @@ function LinkPay(props: PayProps & { payee?: Payee }) {
             {state.phase === "sending" ? t("v2.embed.sending") : t("v2.embed.confirmPrivately").replace("{amount}", shown)}
           </button>
         )}
-        <p className={`text-xs ${tone}`} role="status" data-testid={refused ? "embed-gate-again" : state.phase === "failed" ? "embed-failed" : "embed-line"}>
+        <p
+          className={`text-xs ${tone}`}
+          role="status"
+          data-testid={stuck ? "embed-covered" : refused ? "embed-gate-again" : state.phase === "failed" ? "embed-failed" : "embed-line"}
+        >
           {line}
         </p>
         <div className="flex items-center justify-between gap-2 text-xs text-p01-text-muted">
@@ -674,7 +701,9 @@ function LinkPay(props: PayProps & { payee?: Payee }) {
         {state.phase === "sending" && <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />}
         {state.phase === "sending" ? t("v2.embed.sending") : t(toStyx ? "v2.embed.confirmSend" : "v2.embed.confirm").replace("{amount}", shown)}
       </button>
-      {!gate.armed && <p className="text-xs text-p01-text-dim">{t("v2.embed.gate")}</p>}
+      {stuckLine}
+      {out}
+      {!gate.armed && !stuck && <p className="text-xs text-p01-text-dim">{t("v2.embed.gate")}</p>}
       {refused && (
         <p className="text-xs text-p01-yellow" role="status" data-testid="embed-gate-again">
           {t("v2.embed.gateAgain")}
