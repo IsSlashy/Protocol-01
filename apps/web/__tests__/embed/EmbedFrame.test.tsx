@@ -39,7 +39,8 @@ vi.mock('next/dynamic', () => ({
     return <PayV2Context.Provider value={live.value}>{props.children}</PayV2Context.Provider>;
   },
 }));
-vi.mock('@solana/wallet-adapter-react', () => ({ useConnection: () => ({ connection: { getSlot: async () => 1_000 } }) }));
+const chain = vi.hoisted(() => ({ slot: 1_000 }));
+vi.mock('@solana/wallet-adapter-react', () => ({ useConnection: () => ({ connection: { getSlot: async () => chain.slot } }) }));
 vi.mock('@/lib/v2/live/idbStore', () => {
   const kv = new Map<string, Uint8Array>();
   return { idbStore: () => ({ get: async (k: string) => kv.get(k), put: async (k: string, v: Uint8Array) => void kv.set(k, v) }) };
@@ -102,6 +103,7 @@ function surfaceIsStatusesOnly() {
 
 beforeEach(() => {
   gateMock.accepts = true;
+  chain.slot = 1_000;
   vi.stubEnv('NEXT_PUBLIC_STYX_V2', '1');
   parent = { postMessage: vi.fn() };
   Object.defineProperty(window, 'parent', { value: parent, configurable: true });
@@ -333,6 +335,27 @@ describe('the SDK frame: what a partner page receives', () => {
     expect(w.claim).toHaveBeenCalledTimes(3);
     expect(posted().map((c) => c[0].status ?? c[0].type)).toEqual(['styx:ready', 'claimed']);
     surfaceIsStatusesOnly();
+  });
+
+  it('a link that does not open (claimed, taken back, never made) or has expired offers no "Claim on styx.cash instead"', async () => {
+    // r9 diagnosis (devnet 2026-10-17): a secret naming no link showed "This link does not open" and, under it, the
+    // styx.cash alternative, which cannot claim it either
+    const { openShortLinkHere } = await import('@/lib/net/shortLinkRead');
+    live.value = { wallet: wallet({ ready: 0n }) as never, depositSigner: null, privateBalance: null, opening: false };
+    vi.mocked(openShortLinkHere).mockResolvedValueOnce({ error: 'gone' } as never);
+    const gone = await frame();
+    deliver(LOOFTA, parent, { type: 'styx:open', v: 2, id: ID, mode: 'claim', secret: SECRET });
+    await screen.findByText(en.v2.embed.claimGone);
+    expect(screen.queryByTestId('embed-claim-styx')).toBeNull();
+    expect(posted().map((c) => c[0].status ?? c[0].type)).toEqual(['styx:ready', 'refused']);
+    gone.unmount();
+    // past its t_exp (the stand-in link expires at slot 10,000,000; the chain is at 20,000,000)
+    chain.slot = 20_000_000;
+    parent.postMessage.mockClear();
+    await frame();
+    deliver(LOOFTA, parent, { type: 'styx:open', v: 2, id: ID, mode: 'claim', secret: SECRET });
+    await screen.findByText(en.v2.embed.claimExpired);
+    expect(screen.queryByTestId('embed-claim-styx')).toBeNull();
   });
 
   it('a claim whose payment never lands in the retry window: said plainly, Try again offered, nothing told', async () => {

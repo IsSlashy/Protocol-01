@@ -179,7 +179,8 @@ function FrameBody(props: {
   useEffect(() => wallet?.on(() => setTick((n) => n + 1)), [wallet]);
   const synced = !!wallet && (wallet.syncState?.().everSynced ?? true);
   // founder 2026-10-17: the partner's own claim page first; styx.cash is the bonus, a new tab with the secret after
-  // its "#" only (never a query), opened by the user's click inside this frame: the partner page never sees it
+  // its "#" only (never a query), opened by the user's click inside this frame: the partner page never sees it. Gone
+  // once the link is claimed, does not open or has expired: styx.cash could not claim it either
   const [claimed, setClaimed] = useState(false);
   // a claim needs no funds: once the balance is open, the first-party step ends (its tab closes itself)
   useEffect(() => {
@@ -201,7 +202,7 @@ function FrameBody(props: {
   else if (!synced) body = <Busy text={t("v2.embed.syncing").replace("{name}", name)} />;
   else if (request.mode === "link") body = <LinkPay integrator={integrator} amount={request.amount} tell={tell} session={session} onSession={onSession} />;
   else if (request.mode === "send") body = <SendTo integrator={integrator} amount={request.amount} to={request.to} tell={tell} session={session} onSession={onSession} />;
-  else body = <LinkClaim integrator={integrator} secret={request.secret} tell={tell} onClaimed={() => setClaimed(true)} />;
+  else body = <LinkClaim integrator={integrator} secret={request.secret} tell={tell} onEnded={() => setClaimed(true)} />;
 
   return (
     <div className="space-y-4">
@@ -506,7 +507,7 @@ function LinkShare({ integrator, link, amount }: { integrator: Integrator; link:
 }
 
 /** claimLink: the link the loader found after the partner page's "#", opened sealed here, claimed into this site's balance. */
-function LinkClaim({ integrator, secret, tell, onClaimed }: { integrator: Integrator; secret: string; tell: Tell; onClaimed?: () => void }) {
+function LinkClaim({ integrator, secret, tell, onEnded }: { integrator: Integrator; secret: string; tell: Tell; onEnded?: () => void }) {
   const t = useT();
   const { wallet } = usePayV2();
   const slot = useSlot();
@@ -545,10 +546,16 @@ function LinkClaim({ integrator, secret, tell, onClaimed }: { integrator: Integr
     };
   }, [secret, tell]);
 
+  const info = opened.kind === "link" ? readClaimLink(opened.text)! : null;
+  const expired = !!info && slot !== null && slot > info.tExp;
+  // claimed, not a link that opens, or expired: nothing more to claim here or on styx.cash
+  const ended = opened.kind === "gone" || opened.kind === "notLink" || expired || state.phase === "claimed";
+  useEffect(() => {
+    if (ended) onEnded?.();
+  }, [ended, onEnded]);
+
   if (opened.kind === "opening") return <Busy text={t("v2.short.openingTitle")} />;
-  if (opened.kind !== "link") return <p className={WARN}>{t(opened.kind === "gone" ? "v2.embed.claimGone" : "v2.embed.claimNotLink")}</p>;
-  const info = readClaimLink(opened.text)!;
-  const expired = slot !== null && slot > info.tExp;
+  if (opened.kind !== "link" || !info) return <p className={WARN}>{t(opened.kind === "gone" ? "v2.embed.claimGone" : "v2.embed.claimNotLink")}</p>;
 
   async function claim() {
     if (!wallet?.claim || opened.kind !== "link" || state.phase === "claiming" || state.phase === "claimed") return;
@@ -577,7 +584,6 @@ function LinkClaim({ integrator, secret, tell, onClaimed }: { integrator: Integr
       }
       setLanding(false);
       setState({ phase: "claimed" });
-      onClaimed?.();
       tell("claimed");
     } catch (e) {
       if (!alive.current) return;
