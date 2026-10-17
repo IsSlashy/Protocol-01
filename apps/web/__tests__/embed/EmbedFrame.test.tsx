@@ -316,7 +316,8 @@ describe('the SDK frame: what a partner page receives', () => {
     fireEvent.click(await screen.findByTestId('embed-claim-button'));
     await screen.findByTestId('embed-claimed');
     expect(w.claim).toHaveBeenCalledWith(CLAIM);
-    expect(screen.queryByTestId('embed-claim-styx')).toBeNull();
+    // the frame body hears it from the claim view one draw later (as in the gone and expired test)
+    await waitFor(() => expect(screen.queryByTestId('embed-claim-styx')).toBeNull());
     expect(screen.getByTestId('embed-back').getAttribute('href')).toBe(`${LOOFTA}/`);
     expect(screen.getByTestId('embed-back').getAttribute('target')).toBe('_top');
     expect(posted().map((c) => c[0].status ?? c[0].type)).toEqual(['styx:ready', 'claimed']);
