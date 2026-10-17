@@ -195,6 +195,30 @@ describe('the SDK frame: what a partner page receives', () => {
     surfaceIsStatusesOnly();
   });
 
+  it('a wallet view replaced while the frame sends never cancels the payment the send holds', async () => {
+    const w = wallet({ ready: 1_000_000_000n });
+    const prepared = { cancel: vi.fn() };
+    w.prepare = vi.fn(async () => prepared) as never;
+    let finish: (v: unknown) => void = () => {};
+    w.send = vi.fn(() => new Promise((r) => { finish = r; })) as never;
+    live.value = { wallet: w as never, depositSigner: null, privateBalance: null, opening: false };
+    const r = await frame();
+    deliver(LOOFTA, parent, { type: 'styx:open', v: 2, id: ID, mode: 'link', amount: '0.25' });
+    const confirm = await screen.findByTestId('embed-confirm');
+    await waitFor(() => expect(confirm).not.toBeDisabled());
+    fireEvent.click(confirm);
+    await waitFor(() => expect(w.send).toHaveBeenCalledTimes(1));
+    // PayV2Live gives a new view object on a walletReady event, a read-route change or a stale-link hint
+    live.value = { ...live.value, wallet: { ...w } as never };
+    const { default: EmbedFrame } = await import('@/components/embed/EmbedFrame');
+    r.rerender(<EmbedFrame integratorId="loofta" />);
+    await act(async () => {});
+    expect(prepared.cancel).not.toHaveBeenCalled();
+    await act(async () => finish({ planId: 'p1', attempts: 1, slot: 5n, claimLink: CLAIM }));
+    await screen.findByTestId('embed-link-url');
+    expect(prepared.cancel).not.toHaveBeenCalled();
+  });
+
   it('a claim on the partner page: the secret opened here, claimed into this site balance, then "claimed"', async () => {
     const w = wallet({ ready: 0n });
     live.value = { wallet: w as never, depositSigner: null, privateBalance: null, opening: false };
