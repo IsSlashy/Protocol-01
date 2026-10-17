@@ -125,6 +125,16 @@ describe('the SDK frame: what a partner page receives', () => {
     expect(posted()).toEqual([]);
   });
 
+  it('the frame wears the integrator look from its config: background, text and accent colours', async () => {
+    live.value = { wallet: wallet({ ready: 1_000_000_000n }) as never, depositSigner: null, privateBalance: null, opening: false };
+    await frame();
+    const root = screen.getByTestId('embed-frame');
+    expect(root.style.backgroundColor).toBe('rgb(10, 10, 12)');
+    expect(root.style.color).toBe('rgb(234, 231, 223)');
+    expect((root.querySelector('header') as HTMLElement).style.borderBottom).toContain('rgb(57, 197, 187)');
+    expect(screen.queryByTestId('embed-logo')).toBeNull();
+  });
+
   it('a link payment: a ready, then "sent"; the link stays in the frame, under the integrator claim page', async () => {
     live.value = { wallet: wallet({ ready: 1_000_000_000n }) as never, depositSigner: null, privateBalance: null, opening: false };
     await frame();

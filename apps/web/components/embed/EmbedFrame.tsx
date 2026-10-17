@@ -1,6 +1,8 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+// the app's own pieces the frame reuses (the unclaimed-links row and its count badge)
+import "@/components/pay/styx-app.css";
 import dynamic from "next/dynamic";
 import { useConnection } from "@solana/wallet-adapter-react";
 import { Loader2 } from "lucide-react";
@@ -94,11 +96,17 @@ export default function EmbedFrame({ integratorId }: { integratorId: string }) {
   }, [integrator]);
 
   return (
-    <div className="mx-auto flex min-h-screen w-full max-w-md flex-col gap-4 p-5" data-testid="embed-frame">
-      <header>
+    // the integrator's look comes from its config (colours, a logo styx.cash serves), never from the partner's page
+    <div
+      className="mx-auto flex min-h-screen w-full max-w-md flex-col gap-4 p-5"
+      data-testid="embed-frame"
+      style={integrator && !refused ? { backgroundColor: integrator.theme.background, color: integrator.theme.text } : undefined}
+    >
+      <header style={integrator && !refused ? { borderBottom: `2px solid ${integrator.theme.accent}`, paddingBottom: 8 } : undefined}>
         <p className="font-display text-base text-p01-text">Styx</p>
         {integrator && !refused && (
-          <p className="mt-1 text-xs text-p01-text-muted" data-testid="embed-partner">
+          <p className="mt-1 flex items-center gap-2 text-xs text-p01-text-muted" data-testid="embed-partner">
+            {integrator.logo && <img src={integrator.logo} alt="" width={16} height={16} data-testid="embed-logo" />}
             {t("v2.embed.askedBy").replace("{name}", integrator.name)}
           </p>
         )}

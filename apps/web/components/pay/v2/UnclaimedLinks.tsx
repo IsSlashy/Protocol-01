@@ -54,7 +54,7 @@ export default function UnclaimedLinks({ slot }: { slot: bigint | null }) {
       <div className="styx-tool-row">
         <div className="min-w-0">
           <p className="styx-tool-title">
-            {t("v2.takeBack.title")}
+            {t("v2.takeBack.title")}{" "}
             <span className="styx-badge" data-testid="v2-unclaimed-count">
               {open.length}
             </span>
