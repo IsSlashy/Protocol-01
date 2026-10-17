@@ -24,6 +24,7 @@ import SetupDialog from "./SetupDialog";
 import { FreshBackupButton } from "./FreshBackup";
 import BackupReminder from "./BackupReminder";
 import RestoreDialog from "./RestoreDialog";
+import PartnerBalances from "./PartnerBalances";
 
 /**
  * /app with the v2 switch on (founder 2026-10-04 point 21, "trop d'info"): the private balance and three tabs, Send,
@@ -152,6 +153,7 @@ export default function AppV2(props: {
           <div className="pb-2">
             <OldV1Funds />
             <UnclaimedLinks slot={slot} />
+            <PartnerBalances />
             <PoolPanel
               tools
               token={props.token}

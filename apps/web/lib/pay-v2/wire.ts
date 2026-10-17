@@ -23,6 +23,12 @@ export interface PayV2Value {
    * What it finds joins the balance and pays through migrate_v1, as before. Absent: this build finds no v1 notes.
    */
   v1Funds?: { find(): Promise<{ count: number; lamports: bigint }> } | null;
+  /**
+   * sdkv2-2026-10-17 (founder pick): /app opens a partner site's balance from its words (pool-core
+   * partnerBalanceWords of this balance's own), in memory, to show it and sweep it into this balance. Absent in a
+   * partner frame and in a build without the v2 core.
+   */
+  partnerBalance?: { open(words: string[]): Promise<{ wallet: StyxWalletView; close(): void }> } | null;
 }
 
 export const PayV2Context = createContext<PayV2Value>({ wallet: null, depositSigner: null });

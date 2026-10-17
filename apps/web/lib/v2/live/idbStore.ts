@@ -26,6 +26,22 @@ export interface RawStore extends KeyValueStore {
   putAny(key: string, value: unknown): Promise<void>;
 }
 
+/** A store in memory only (sdkv2: a partner balance /app opens to sweep, never kept on the device). */
+export function memoryRawStore(): RawStore {
+  const m = new Map<string, unknown>();
+  return {
+    getAny: async (k) => m.get(k),
+    putAny: async (k, v) => void m.set(k, v),
+    async get(k) {
+      const v = m.get(k);
+      return v instanceof Uint8Array ? v : undefined;
+    },
+    put: async (k, v) => void m.set(k, v.slice()),
+    delete: async (k) => void m.delete(k),
+    keys: async () => [...m.keys()],
+  };
+}
+
 export function idbStore(name: string, idb?: IDBFactory): RawStore {
   let db: Promise<IDBDatabase> | null = null;
   const os = async (mode: IDBTransactionMode) => {
