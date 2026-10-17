@@ -5,8 +5,8 @@ package is only the loader. It frames a styx.cash page for one link payment or o
 status. The balance, the proof, the payment and the link all stay inside that frame, on styx.cash. This file holds
 no protocol code, no key, no balance and no link.
 
-Status: Solana devnet only. Your site must be on the Styx integrator list: an id, your exact origins, a return URL
-and your claim page. A frame of another site shows nothing.
+Status: Solana devnet only, with test SOL. Styx has not been audited. Your site must be on the Styx integrator list:
+an id, your exact origins, a return URL and your claim page. A frame of another site shows nothing.
 
 ```sh
 npm i @styx-cash/sdk
