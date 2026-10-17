@@ -137,6 +137,8 @@ describe('the range bytes (mirror/index.ts encodeRange, decodeRange)', () => {
     const past = new Uint8Array([...u32le(WINDOW_BYTES), ...u32le(page.length), ...page]);
     expect(() => decodeWindow(expandWindow(past))).toThrow();
     expect(() => decodeRange(bad(3, past), 0n, 16n)).toThrow(/page truncated/);
+    // verify7 V06: one byte after the last page of a window (the range's own length covers it)
+    expect(() => decodeRange(bad(5, new Uint8Array([...good[5], 0])), 0n, 16n)).toThrow(/window too long/);
     // a page said longer than the window keeps
     const long = good[4].slice(); new DataView(long.buffer).setUint32(4, long.length, true);
     expect(() => decodeRange(bad(4, long), 0n, 16n)).toThrow(/truncated/);
@@ -193,9 +195,14 @@ describe('the worker builds a range from the windows it keeps (createMirror.rang
 
   it('a range over the size cap is refused (413) and its windows are still served one by one', async () => {
     const big = (e: bigint) => [new Uint8Array(WINDOW_BYTES - 16).fill(Number(e & 0x7fn) | 1)];
-    const m = createMirror(source(40n, big));
+    const store = countingStore();
+    const m = createMirror(source(40n, big), store);
     const r = await handleMirror(m, new URLSearchParams('range=16-31'));
     expect(r.status).toBe(413);
+    // verify7 V15: never kept on the volume, so neither this worker nor the next one on the same volume serves it
+    expect(store.m.has('rng:16:16')).toBe(false);
+    expect((await handleMirror(m, new URLSearchParams('range=16-31'))).status).toBe(413);
+    expect((await handleMirror(createMirror(source(40n, big), store), new URLSearchParams('range=16-31'))).status).toBe(413);
     expect(16 * (WINDOW_BYTES - 8)).toBeGreaterThan(RANGE_MAX_BYTES);
     const one = await handleMirror(m, new URLSearchParams('epoch=17'));
     expect(one.status).toBe(200);
@@ -208,6 +215,19 @@ describe('the worker builds a range from the windows it keeps (createMirror.rang
     expect(same(await createMirror(source(40n), store).range!(16n, 16n), good)).toBe(true);
     store.m.set('rng:16:0', good);
     expect(same(await createMirror(source(40n), store).range!(0n, 16n), await createMirror(source(40n)).range!(0n, 16n))).toBe(true);
+  });
+
+  it('the worker keeps the newest 8 ranges in memory, no more (verify7 V12)', async () => {
+    const store = countingStore();
+    const m = createMirror(source(400n), store);
+    for (let k = 0n; k < 10n; k++) await m.range!(16n * k, 16n);
+    store.gets.length = 0;
+    await m.range!(144n, 16n);
+    await m.range!(32n, 16n);
+    expect(store.gets).toEqual([]);
+    // the oldest two left memory: read again from the volume
+    await m.range!(0n, 16n);
+    expect(store.gets).toEqual(['rng:16:0']);
   });
 
   it('building a range keeps the newest windows in memory (the ones live wallets ask)', async () => {
@@ -468,6 +488,35 @@ describe('the private balance over ranges (easy.ts openPrivateBalance)', () => {
     await pb.sync();
     expect(ranges()).toBeLessThanOrEqual(asked + 1 + 4);
   }, 120_000);
+
+  it('a range whose window the core refuses (a deposit without its transaction meta): read again as single windows, and lands (verify7 V14)', async () => {
+    const forge = (u: URL, b: Uint8Array) => {
+      if (u.searchParams.get('range') !== '0-255') return b;
+      const ws = decodeRange(b, 0n, 256n);
+      for (let i = 0; i < ws.length; i++) {
+        const { epoch, events } = decodeWindow(expandWindow(ws[i]));
+        const d = events.findIndex((ev) => parsePoolLog(ev)?.kind === 'deposit');
+        if (d !== 1) continue;
+        // the window's first transaction loses its meta: apply refuses the deposit (sync.ts apply)
+        ws[i] = compactWindow(encodeWindow(epoch, events.filter((_, j) => j !== 0)));
+        return encodeRange(0n, ws);
+      }
+      throw new Error('no deposit to strip');
+    };
+    const S = setting(forge);
+    const words = await history(S, 280);
+    S.urls.length = 0;
+    const fresh = await openPrivateBalance({ deps: S.deps(), storage: new MemoryStore(), windows: new MemoryStore(), localKey: KEY_A });
+    await fresh.sync();
+    expect(fresh.syncState()).toMatchObject({ phase: 'synced', everSynced: true, error: null });
+    const firstSingle = S.urls.findIndex((q) => q.startsWith('?epoch='));
+    expect(firstSingle).toBeGreaterThan(0);
+    expect(S.urls.slice(firstSingle).filter((q) => q.startsWith('?range='))).toEqual([]);
+    await fresh.restore(words);
+    await fresh.sync();
+    expect(fresh.wallet.balance().totalLamports).toBe(1_200_000_000n);
+    fresh.close();
+  }, 180_000);
 
   it('a range that reads well but drops a deposit fails the check against the chain: the pool comes again as single windows, and lands', async () => {
     // the range of 0-255, its window holding the first deposit rewritten without it (its transaction meta and its log)
