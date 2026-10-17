@@ -1,3 +1,5 @@
+import { frameHeaderRules } from "./lib/embed/integratorList.mjs";
+
 /** @type {import('next').NextConfig} */
 const nextConfig = {
   reactStrictMode: true,
@@ -37,14 +39,16 @@ const nextConfig = {
   // wallet signature and a /pay link arrives pre-filled, so a page that framed /app could dress it up and steer the
   // clicks (clickjacking). frame-ancestors is the current control; X-Frame-Options covers browsers that predate it.
   // Nothing of ours frames the app: the explorer, the white paper and the onion gateway fetch, they do not frame.
+  // sdkv2-2026-10-17: each integrator's own frame, /embed/<id>, may be framed by that integrator's origins alone
+  // (lib/embed/integratorList.mjs); every other page by nobody.
   async headers() {
     return [
+      ...frameHeaderRules(),
+      // The SDK's public loader (packages/styx-sdk): partners pin it with an integrity hash, which a browser checks on a
+      // cross-origin script only when it may read it (crossorigin="anonymous").
       {
-        source: "/:path*",
-        headers: [
-          { key: "Content-Security-Policy", value: "frame-ancestors 'none'" },
-          { key: "X-Frame-Options", value: "DENY" },
-        ],
+        source: "/embed/v2/styx.js",
+        headers: [{ key: "Access-Control-Allow-Origin", value: "*" }],
       },
     ];
   },

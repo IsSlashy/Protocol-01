@@ -61,6 +61,13 @@ const PAY_APP_ROUTES = ['/', '/app'] as const;
 const PAYMENT_LINK_ROUTES = ['/pay', '/claim', '/r'] as const;
 
 /**
+ * The SDK v2's frames (sdkv2-2026-10-17): /embed/<id> runs a partner's private balance, its link payments and its
+ * claims (a claim link's secret passes through it), so it reports nothing either. The loader under /embed/v2/ is a
+ * static file and mounts nothing.
+ */
+const EMBED_ROUTES = ['/embed'] as const;
+
+/**
  * True when `pathname` renders the pay app, and ALSO when it cannot be read.
  * `usePathname()` is null outside the App Router; a guard that does not know
  * where it is answers the private way ("an unknown pathname mounts nothing").
@@ -68,7 +75,7 @@ const PAYMENT_LINK_ROUTES = ['/pay', '/claim', '/r'] as const;
 function isPayAppRoute(pathname: string | null | undefined): boolean {
   if (typeof pathname !== 'string' || pathname.length === 0) return true;
   const path = pathname.replace(/\/+$/, '') || '/';
-  return [...PAY_APP_ROUTES, ...PAYMENT_LINK_ROUTES].some((route) =>
+  return [...PAY_APP_ROUTES, ...PAYMENT_LINK_ROUTES, ...EMBED_ROUTES].some((route) =>
     route === '/' ? path === '/' : path === route || path.startsWith(`${route}/`),
   );
 }

@@ -45,9 +45,10 @@ export function middleware(request: NextRequest) {
 export const config = {
   /**
    * Pages only. API routes do not render copy, and static assets would just
-   * burn invocations.
+   * burn invocations. embed/v2/ is the SDK's loader, fetched by partner pages:
+   * no cookie of ours rides on it.
    */
   matcher: [
-    "/((?!api/|_next/static|_next/image|favicon.ico|.*\\.(?:png|jpg|jpeg|gif|webp|svg|mp4|mp3|zip|pdf|txt|xml|ico)$).*)",
+    "/((?!api/|_next/static|_next/image|embed/v2/|favicon.ico|.*\\.(?:png|jpg|jpeg|gif|webp|svg|mp4|mp3|zip|pdf|txt|xml|ico)$).*)",
   ],
 };

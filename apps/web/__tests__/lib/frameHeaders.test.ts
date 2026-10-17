@@ -56,21 +56,47 @@ const SAMPLE = [
   '/explorer',
   '/whitepaper',
   '/api/v2/read',
+  '/embedded',
+  '/embedx/loofta',
   '/_next/static/chunks/main.js',
   '/favicon.ico',
   '/does-not-exist',
 ];
 
+/** sdkv2-2026-10-17: the SDK's frames and the loader live under /embed; only an integrator's own frame may be framed */
+const isEmbed = (p: string) => p === '/embed' || p.startsWith('/embed/');
+
 describe('anti-framing headers', () => {
-  it('every page and API route forbids framing by any site', async () => {
+  it('every page and API route outside /embed forbids framing by any site', async () => {
     const all = await rules();
-    const paths = [...new Set([...SAMPLE, ...appRoutes()])];
+    const paths = [...new Set([...SAMPLE, ...appRoutes()])].filter((p) => !isEmbed(p));
     expect(paths.length).toBeGreaterThan(40);
     for (const p of paths) {
       const h = effective(all, p);
       expect(h.get('content-security-policy'), p).toBe("frame-ancestors 'none'");
       expect(h.get('x-frame-options'), p).toBe('DENY');
     }
+  });
+
+  it('an integrator frame may be framed by that integrator alone; any other /embed path by nobody (sdkv2)', async () => {
+    const all = await rules();
+    // the build's own list: Loofta, and no test partner without the loopback variable
+    expect(effective(all, '/embed/loofta').get('content-security-policy')).toBe('frame-ancestors https://pay.loofta.xyz');
+    expect(effective(all, '/embed/loofta').get('x-frame-options')).toBeUndefined();
+    for (const p of ['/embed', '/embed/', '/embed/test', '/embed/unknown', '/embed/loofta/x', '/embed/Loofta', '/embed/v2/styx.js', ...appRoutes().filter(isEmbed).filter((p) => p !== '/embed/loofta')]) {
+      expect(effective(all, p).get('content-security-policy'), p).toBe("frame-ancestors 'none'");
+    }
+    // the public loader alone may be read cross-origin, so a partner can pin it with an integrity hash
+    expect(effective(all, '/embed/v2/styx.js').get('access-control-allow-origin')).toBe('*');
+    expect(effective(all, '/embed/loofta').get('access-control-allow-origin')).toBeUndefined();
+  });
+
+  it('a local build with the loopback test partner opens /embed/test to that origin only', async () => {
+    const { frameHeaderRules } = await import('../../lib/embed/integratorList.mjs');
+    const local = frameHeaderRules('http://localhost:3320, https://evil.example, http://192.168.1.2:80') as Rule[];
+    expect(effective(local, '/embed/test').get('content-security-policy')).toBe('frame-ancestors http://localhost:3320');
+    expect(effective(local, '/embed/loofta').get('content-security-policy')).toBe('frame-ancestors https://pay.loofta.xyz');
+    expect(effective(local, '/app').get('x-frame-options')).toBe('DENY');
   });
 
   it('the header names are the ones browsers read', async () => {
