@@ -37,7 +37,8 @@ vi.mock('@/lib/v2/live/idbStore', () => {
   return { idbStore: () => ({ get: async (k: string) => kv.get(k), put: async (k: string, v: Uint8Array) => void kv.set(k, v) }) };
 });
 vi.mock('@/lib/net/shortLinkRead', () => ({ openShortLinkHere: vi.fn(async () => ({ payload: CLAIM })) }));
-vi.mock('@/lib/embed/confirmGate', () => ({ useConfirmGate: () => ({ armed: true, press: () => {}, accepts: () => true }) }));
+const gateMock = vi.hoisted(() => ({ accepts: true }));
+vi.mock('@/lib/embed/confirmGate', () => ({ useConfirmGate: () => ({ armed: true, press: () => {}, accepts: () => gateMock.accepts }) }));
 
 function wallet(o: { ready: bigint }) {
   return {
@@ -86,6 +87,7 @@ function surfaceIsStatusesOnly() {
 }
 
 beforeEach(() => {
+  gateMock.accepts = true;
   vi.stubEnv('NEXT_PUBLIC_STYX_V2', '1');
   parent = { postMessage: vi.fn() };
   Object.defineProperty(window, 'parent', { value: parent, configurable: true });
@@ -130,6 +132,27 @@ describe('the SDK frame: what a partner page receives', () => {
     deliver(LOOFTA, parent, { type: 'styx:open', v: 2, id: 'zzzzzzzzzzzzzzzz', mode: 'link', amount: '9' });
     fireEvent.click(screen.getByTestId('embed-close'));
     expect(posted().map((c) => c[0].status ?? c[0].type)).toEqual(['styx:ready', 'sent', 'closed']);
+    surfaceIsStatusesOnly();
+  });
+
+  it('a click the confirm gate refuses is never swallowed: the frame says to click again, sends nothing, and the next click sends', async () => {
+    const w = wallet({ ready: 1_000_000_000n });
+    live.value = { wallet: w as never, depositSigner: null, privateBalance: null, opening: false };
+    await frame();
+    deliver(LOOFTA, parent, { type: 'styx:open', v: 2, id: ID, mode: 'link', amount: '0.25' });
+    const confirm = await screen.findByTestId('embed-confirm');
+    await waitFor(() => expect(confirm).not.toBeDisabled());
+    expect(confirm.getAttribute('data-gate')).toBe('armed');
+    gateMock.accepts = false;
+    fireEvent.click(confirm);
+    expect(await screen.findByTestId('embed-gate-again')).toBeInTheDocument();
+    expect(confirm.getAttribute('data-gate')).toBe('refused');
+    expect(w.send).not.toHaveBeenCalled();
+    gateMock.accepts = true;
+    fireEvent.click(confirm);
+    await screen.findByTestId('embed-link-url');
+    expect(w.send).toHaveBeenCalledTimes(1);
+    expect(screen.queryByTestId('embed-gate-again')).toBeNull();
     surfaceIsStatusesOnly();
   });
 
