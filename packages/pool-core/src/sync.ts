@@ -68,6 +68,8 @@ export type SyncedEvent =
 export interface MirrorClient {
   lastCompletedEpoch(): Promise<bigint>;
   window(e: bigint): Promise<Uint8Array>;
+  /** rangeblocks-2026-10-17: from now on, read single windows only (a window the core refused may have come in a range) */
+  dropRanges?(): void;
 }
 
 export class SyncError extends Error {

@@ -2,10 +2,10 @@
  * HTTP handlers of our relayer and our mirror (Node only; the Next.js routes
  * apps/web/app/api/v2/relay and /mirror call these). Principal goal (c): the
  * client IP reaches only the relayer's in-memory limiter of the current window;
- * nothing here logs or stores it. The mirror answers only by epoch number.
+ * nothing here logs or stores it. The mirror answers only by epoch number (one, or an aligned range of them).
  */
 import { OHTTP_LIMIT_KEY, type JobStatus, type Relayer } from '../relayer/index';
-import type { Mirror } from '../mirror/index';
+import { mirrorRange, parseRange, type Mirror } from '../mirror/index';
 import { MEDIA_KEYS, MEDIA_RES, type Gateway } from '../ohttp/index';
 import { decodeRequest as decodeBRequest, encodeResponse as encodeBResponse } from '../ohttp/bhttp';
 import { MIGRATE_PATH, RELAY_PATH, SWEEP_PATH } from '../transport/http';
@@ -61,6 +61,21 @@ export async function handleMirror(mirror: Mirror, query: URLSearchParams): Prom
       // 2026-10-07: an RPC error behind ?last=1 answered a bare 500 (production log 14:11:14Z); it is the same transient
       // failure as a window build, so 503 like there: the wallet retries it (no client data in this line)
       console.warn(`mirror: last: ${((x as Error).message ?? '').slice(0, 200)}`);
+      return err(503, 'mirror busy');
+    }
+  }
+  // rangeblocks-2026-10-17: ?range=<from>-<to>, an aligned range of completed windows (mirror/index.ts encodeRange)
+  const rq = query.get('range');
+  if (rq !== null) {
+    const r = parseRange(rq);
+    if (!r) return err(400, 'range');
+    try {
+      return bin(await mirrorRange(mirror, r.from, r.count));
+    } catch (x) {
+      const m = (x as Error).message ?? '';
+      if (/not completed/.test(m)) return err(404, 'range not completed');
+      if (/too large/.test(m)) return err(413, 'range too large');
+      console.warn(`mirror: range ${rq}: ${m.slice(0, 200)}`);
       return err(503, 'mirror busy');
     }
   }
