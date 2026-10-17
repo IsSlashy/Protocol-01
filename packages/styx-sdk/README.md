@@ -1,0 +1,53 @@
+# Styx SDK loader (v2)
+
+Lets your users send private SOL links from their Styx balance on your site, and claim them back on your site. This
+package is only the loader. It frames a styx.cash page for one link payment or one claim and tells your page a
+status. The balance, the proof, the payment and the link all stay inside that frame, on styx.cash. This file holds
+no protocol code, no key, no balance and no link.
+
+Status: Solana devnet only. The package name is a placeholder (`private: true`). Your site must be on the Styx
+integrator list: an id, your exact origins, a return URL and your claim page. A frame of another site shows nothing.
+
+## What your page learns
+
+Only a status, never the user's balance, notes, keys, words, Styx address or link:
+
+| status | meaning |
+| --- | --- |
+| `sent` | the link payment landed; the user shares the link from the frame |
+| `claimed` | the claim landed in the user's Styx balance on your site |
+| `cancelled` | the user stopped it in the frame |
+| `refused` | the frame could not take the request (an unknown id, a bad amount, a damaged link) |
+| `failed` | it did not go through |
+| `closed` | the frame was closed before any of the above (a payment already leaving can still land) |
+
+## Send a link
+
+```html
+<script src="https://styx.cash/embed/v2/styx.js" integrity="sha384-..." crossorigin="anonymous"></script>
+<script>
+  Styx.payLink({ integrator: "<your id>", amount: "0.5" }).then(function (o) { console.log(o.status); });
+</script>
+```
+
+The user pays from their Styx balance on your site, then copies or shares the link inside the frame. Pin the file
+with its `integrity` hash; the Styx team publishes the hash of each version.
+
+## Your claim page
+
+Serve `https://<your origin>/r` with the loader and call, before anything else on that page:
+
+```js
+Styx.claimLink({ integrator: "<your id>" }).then(function (o) { if (o.status === "claimed") showDone(); });
+```
+
+A link is a bearer secret, like cash: whoever opens it can claim it. Its secret is the part after the `#`, which no
+browser sends to your server. The loader reads it, removes it from the address bar and the history at once, and
+hands it to the frame. Until then it sits in your page's URL, so that page must load no analytics, tag manager or
+other third-party script, and must not read `location.hash` itself.
+
+## What the user sees
+
+The frame shows your name. A payment's confirm button wakes once the frame has been shown and focused for one second,
+and your page cannot press it. The user's balance on your site is kept by styx.cash in storage of its own for your
+site, opened and backed up from the user's Styx balance at styx.cash/app; the 24 words are never shown in the frame.

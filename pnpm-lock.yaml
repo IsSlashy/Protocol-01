@@ -945,6 +945,8 @@ importers:
         specifier: ^3.2.4
         version: 3.2.4(@types/debug@4.1.13)(@types/node@22.19.19)(jsdom@26.1.0(bufferutil@4.1.0))(lightningcss@1.32.0)(terser@5.48.0)
 
+  packages/styx-sdk: {}
+
 packages:
 
   '@0no-co/graphql.web@1.2.0':
