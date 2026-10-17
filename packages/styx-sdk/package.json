@@ -1,0 +1,22 @@
+{
+  "name": "@protocol-01/styx-sdk",
+  "version": "2.0.0",
+  "private": true,
+  "description": "The Styx SDK loader: frames styx.cash for one private link payment or one claim and reports a status. No protocol code, no key, no balance, no link. The package name is a placeholder until the npm scope is picked.",
+  "license": "SEE LICENSE IN LICENSE",
+  "main": "styx.js",
+  "types": "styx.d.ts",
+  "files": [
+    "styx.js",
+    "styx.d.ts",
+    "README.md",
+    "LICENSE"
+  ],
+  "keywords": [
+    "solana",
+    "styx",
+    "payment",
+    "privacy"
+  ],
+  "sideEffects": false
+}

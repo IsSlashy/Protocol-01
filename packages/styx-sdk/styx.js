@@ -1,0 +1,200 @@
+/*! Styx SDK loader 2.0.0. It frames styx.cash for one link payment or one claim and reports a status; it holds no
+ * protocol code, no key, no balance and no link. The same file is served at https://styx.cash/embed/v2/styx.js. */
+(function (root, factory) {
+  if (typeof module === "object" && module.exports) module.exports = factory();
+  else root.Styx = factory();
+})(typeof self !== "undefined" ? self : this, function () {
+  "use strict";
+
+  var DEFAULT_BASE = "https://styx.cash";
+  var V = 2;
+  /** the frame may write the link to the clipboard and open the share sheet; nothing else is delegated to it */
+  var FRAME_ALLOW = "clipboard-write; web-share";
+  var ID = /^[a-z][a-z0-9-]{1,31}$/;
+  var SECRET = /^[A-Za-z0-9_-]{43}$/;
+  var STATUSES = ["sent", "claimed", "cancelled", "refused", "failed"];
+
+  function originOf(url) {
+    return new URL(url).origin;
+  }
+
+  /** an outcome known at once, shaped like a frame's */
+  function settled(status) {
+    var p = Promise.resolve({ status: status });
+    p.close = function () {};
+    return p;
+  }
+
+  function newId() {
+    var bytes = new Uint8Array(16);
+    crypto.getRandomValues(bytes);
+    var out = "";
+    for (var i = 0; i < bytes.length; i++) out += ("0" + bytes[i].toString(16)).slice(-2);
+    return out;
+  }
+
+  var OVERLAY =
+    "position:fixed;inset:0;z-index:2147483646;display:flex;align-items:center;justify-content:center;" +
+    "background:rgba(5,5,7,.72)";
+  var BOX = "position:relative;width:min(440px,100vw);height:min(680px,100vh);background:#0a0a0c;border-radius:14px;overflow:hidden";
+  var CLOSE =
+    "position:absolute;top:6px;right:8px;z-index:1;width:32px;height:32px;border:0;border-radius:16px;cursor:pointer;" +
+    "font:20px/32px ui-sans-serif,system-ui,sans-serif;color:#eae7df;background:rgba(255,255,255,.08)";
+  var FRAME = "display:block;width:100%;height:100%;border:0;background:#0a0a0c";
+
+  /**
+   * Frames /embed/<integrator> on styx.cash, hands it one request once it says it is ready, and resolves with the
+   * frame's final status, nothing else: { status: "sent" | "claimed" | "cancelled" | "refused" | "failed" }, or
+   * "closed" when the frame was closed before any.
+   */
+  function openFrame(options, request) {
+    var base = originOf(options && options.base ? options.base : DEFAULT_BASE);
+    var integrator = String(options && options.integrator);
+    if (!ID.test(integrator)) return settled("refused");
+    var id = newId();
+    request.type = "styx:open";
+    request.v = V;
+    request.id = id;
+    var frame = document.createElement("iframe");
+    frame.src = base + "/embed/" + integrator;
+    frame.setAttribute("allow", FRAME_ALLOW);
+    frame.title = "Styx";
+    frame.setAttribute("style", FRAME);
+    var holder;
+    var inline = options.container && options.container.appendChild;
+    if (inline) {
+      holder = frame;
+      options.container.appendChild(frame);
+    } else {
+      holder = document.createElement("div");
+      holder.setAttribute("style", OVERLAY);
+      var box = document.createElement("div");
+      box.setAttribute("style", BOX);
+      var close = document.createElement("button");
+      close.type = "button";
+      close.setAttribute("aria-label", "Close");
+      close.setAttribute("style", CLOSE);
+      close.textContent = "×";
+      close.addEventListener("click", function () {
+        finish({ status: "closed" });
+        remove();
+      });
+      box.appendChild(close);
+      box.appendChild(frame);
+      holder.appendChild(box);
+      // a claim page calls claimLink from its head, before the body exists: the overlay waits for it
+      if (document.body) document.body.appendChild(holder);
+      else
+        document.addEventListener("DOMContentLoaded", function () {
+          if (request) document.body.appendChild(holder);
+        });
+    }
+    var asked = false;
+    var resolved = false;
+    var resolveOut;
+    var out = new Promise(function (r) {
+      resolveOut = r;
+    });
+    function finish(outcome) {
+      if (resolved) return;
+      resolved = true;
+      resolveOut(outcome);
+    }
+    function remove() {
+      window.removeEventListener("message", onMessage);
+      if (holder.parentNode) holder.parentNode.removeChild(holder);
+      // the claim secret, if any, goes with the frame
+      request = null;
+    }
+    function onMessage(e) {
+      // only this frame, and only from the Styx origin
+      if (e.source !== frame.contentWindow || e.origin !== base) return;
+      var d = e.data;
+      if (!d || typeof d !== "object" || d.v !== V) return;
+      if (d.type === "styx:ready" && !asked && request) {
+        asked = true;
+        frame.contentWindow.postMessage(request, base);
+        // the frame has it; this page keeps no copy
+        request = null;
+      } else if (d.type === "styx:status" && d.id === id) {
+        // rebuilt here: whatever else a message carried never reaches the page
+        if (d.status === "closed") {
+          finish({ status: "closed" });
+          remove();
+        } else if (STATUSES.indexOf(d.status) >= 0) {
+          finish({ status: d.status });
+        }
+      }
+    }
+    window.addEventListener("message", onMessage);
+    out.close = function () {
+      finish({ status: "closed" });
+      remove();
+    };
+    return out;
+  }
+
+  /**
+   * A private link payment of `amount` SOL from the user's Styx balance on your site. The link is shown and shared
+   * inside the frame (Copy, the share sheet); your page never receives it. Resolves when the payment landed
+   * ({ status: "sent" }) or did not go; the frame stays open until the user closes it.
+   *   payLink({ integrator: "<your id>", amount: "0.5", container?: element })
+   */
+  function payLink(options) {
+    return openFrame(options, { mode: "link", amount: String(options && options.amount) });
+  }
+
+  /**
+   * Your claim page (<your origin>/r): reads the link's secret after its own "#", removes it from the address bar
+   * and the history entry at once, and frames the claim into the user's Styx balance on your site.
+   *   claimLink({ integrator: "<your id>", container?: element })   -> { status: "claimed" | ... }
+   * Call it first thing on that page: until then the secret sits in the page's URL.
+   */
+  function claimLink(options) {
+    var secret = location.hash.replace(/^#/, "");
+    if (location.hash) history.replaceState(history.state, "", location.pathname + location.search);
+    if (!SECRET.test(secret)) return settled("refused");
+    return openFrame(options, { mode: "claim", secret: secret });
+  }
+
+  var STYLE =
+    ":host{display:inline-block}" +
+    "button{font:600 14px/1 ui-sans-serif,system-ui,sans-serif;letter-spacing:.02em;color:#eae7df;background:#0a0a0c;" +
+    "border:1px solid #39c5bb;border-radius:10px;padding:12px 18px;cursor:pointer;display:inline-flex;gap:8px;align-items:center}" +
+    "button:hover{background:#101014}button:disabled{opacity:.6;cursor:default}" +
+    "i{width:8px;height:8px;border-radius:50%;background:#39c5bb;display:inline-block}";
+
+  /**
+   * Draws the Styx button inside `element` (its own shadow root, so the page's styles do not reach it). A click opens
+   * payLink for { integrator, amount }; onStatus gets the status. Returns { destroy }.
+   */
+  function mount(element, options) {
+    var shadow = element.shadowRoot || element.attachShadow({ mode: "open" });
+    while (shadow.firstChild) shadow.removeChild(shadow.firstChild);
+    var style = document.createElement("style");
+    style.textContent = STYLE;
+    var button = document.createElement("button");
+    button.type = "button";
+    var dot = document.createElement("i");
+    button.appendChild(dot);
+    button.appendChild(document.createTextNode(options.label || "Send a private link with Styx"));
+    shadow.appendChild(style);
+    shadow.appendChild(button);
+    function onClick() {
+      button.disabled = true;
+      payLink(options).then(function (outcome) {
+        button.disabled = false;
+        if (typeof options.onStatus === "function") options.onStatus(outcome);
+      });
+    }
+    button.addEventListener("click", onClick);
+    return {
+      destroy: function () {
+        button.removeEventListener("click", onClick);
+        while (shadow.firstChild) shadow.removeChild(shadow.firstChild);
+      },
+    };
+  }
+
+  return { payLink: payLink, claimLink: claimLink, mount: mount };
+});
