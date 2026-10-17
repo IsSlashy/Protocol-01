@@ -3,7 +3,9 @@
  * styx.cash/app (partnerBalanceWords). The user's 24 words bring it back on any device; it gives back nothing else.
  */
 import { describe, expect, it } from 'vitest';
-import { msFromWords, newMasterSecret, partnerBalanceWords, wordsOf } from '../src/keys.js';
+import { hkdf } from '@noble/hashes/hkdf.js';
+import { sha256 } from '@noble/hashes/sha2.js';
+import { deriveKeys, msFromWords, newMasterSecret, partnerBalanceWords, wordsOf } from '../src/keys.js';
 import { platformCsprng } from '../src/rng.js';
 import { toHex } from '../src/felt.js';
 
@@ -38,5 +40,20 @@ describe('partner balances (SDK v2 frames)', () => {
       expect(() => partnerBalanceWords(main, id), id).toThrow(/integrator id/);
     }
     expect(() => partnerBalanceWords(main, 'v2shop')).not.toThrow();
+  });
+
+  it('are HKDF(ms, "P01/v2/partner-balance/<id>"): a domain of their own, never another key of the balance (verify6 V12)', () => {
+    const ms = msFromWords(main);
+    const label = (s: string) => new TextEncoder().encode(s);
+    // the label pinned, with HKDF-SHA256 (empty salt) computed here rather than through the module's helper
+    expect(toHex(msFromWords(partnerBalanceWords(main, 'loofta')))).toBe(toHex(hkdf(sha256, ms, new Uint8Array(0), label('P01/v2/partner-balance/loofta'), 32)));
+    // an integrator id that spells another v2 label still gives another secret (the bare "P01/v2/<id>" would not)
+    const k = deriveKeys(ms);
+    for (const id of ['backup', 'self', 'sk', 'xwing', 'beta', 'req', 'dep']) {
+      const p = toHex(msFromWords(partnerBalanceWords(main, id)));
+      expect(p, id).not.toBe(toHex(hkdf(sha256, ms, new Uint8Array(0), label(`P01/v2/${id}`), 32)));
+      expect(p, id).not.toBe(toHex(k.bk));
+      expect(p, id).not.toBe(toHex(k.self));
+    }
   });
 });

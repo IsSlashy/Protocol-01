@@ -1,12 +1,13 @@
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { createRequire } from 'node:module';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { INTEGRATORS, integratorProblem, testIntegrator } from '@/lib/embed/integratorList.mjs';
 import { claimPageBase, integratorById, integrators, isIntegratorOrigin } from '@/lib/embed/integrators';
 import { acceptRequest, frameIntegrator, parentAllowed, parseRequest, readyMessage, statusMessage } from '@/lib/embed/protocol';
 import { acceptPair, acceptPaired, pairMessage, pairUrl, readPairFragment } from '@/lib/embed/pairing';
-import { CONFIRM_MIN_MS, gateCore } from '@/lib/embed/confirmGate';
+import { act, renderHook } from '@testing-library/react';
+import { CONFIRM_MIN_MS, gateCore, useConfirmGate } from '@/lib/embed/confirmGate';
 
 /**
  * sdkv2-2026-10-17: the SDK v2's integrator list, the frame's message checks, the pairing with /app, the confirm gate
@@ -192,6 +193,84 @@ describe('the confirm gate', () => {
     now += CONFIRM_MIN_MS / 2;
     g.press();
     expect(g.accepts()).toBe(true);
+  });
+});
+
+describe('the confirm gate hook in the page (verify6 mutants V1, V2)', () => {
+  let now = 0;
+  let focused = true;
+  beforeEach(() => {
+    now = 0;
+    focused = true;
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    vi.spyOn(performance, 'now').mockImplementation(() => now);
+    vi.spyOn(document, 'hasFocus').mockImplementation(() => focused);
+    vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible');
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+  });
+  const pass = (ms: number) =>
+    act(() => {
+      now += ms;
+      vi.advanceTimersByTime(ms);
+    });
+
+  it('a blur disarms it at once and drops the press made before; back in focus it waits a full second again', () => {
+    const { result } = renderHook(() => useConfirmGate(CONFIRM_MIN_MS));
+    expect(result.current.armed).toBe(false);
+    pass(CONFIRM_MIN_MS + 20);
+    expect(result.current.armed).toBe(true);
+    result.current.press();
+    focused = false;
+    act(() => {
+      window.dispatchEvent(new Event('blur'));
+    });
+    expect(result.current.armed).toBe(false);
+    focused = true;
+    act(() => {
+      window.dispatchEvent(new Event('focus'));
+    });
+    expect(result.current.accepts()).toBe(false);
+    pass(CONFIRM_MIN_MS + 20);
+    expect(result.current.armed).toBe(true);
+  });
+
+  it('where the browser tells (IntersectionObserver v2), a covered frame never arms, focused or not; seen whole, it arms', () => {
+    let report: ((entries: unknown[]) => void) | null = null;
+    // Chromium's IntersectionObserver v2: isVisible on the entry's prototype
+    vi.stubGlobal('IntersectionObserverEntry', class { get isVisible() { return false; } });
+    // the setup's stand-in is writable but not configurable: replaced by assignment, put back after
+    const before = window.IntersectionObserver;
+    window.IntersectionObserver = class {
+      constructor(cb: (entries: unknown[]) => void) {
+        report = cb;
+      }
+      observe() {}
+      disconnect() {}
+    } as unknown as typeof IntersectionObserver;
+    onTestFinished(() => {
+      window.IntersectionObserver = before;
+    });
+    const target = { current: document.createElement('div') };
+    const { result } = renderHook(() => useConfirmGate(CONFIRM_MIN_MS, target));
+    pass(CONFIRM_MIN_MS * 2);
+    expect(result.current.armed).toBe(false);
+    // in view but covered (isVisible false): still not armed, however long
+    act(() => report!([{ isIntersecting: true, isVisible: false }]));
+    pass(CONFIRM_MIN_MS * 2);
+    expect(result.current.armed).toBe(false);
+    result.current.press();
+    expect(result.current.accepts()).toBe(false);
+    // seen whole: arms after the full wait
+    act(() => report!([{ isIntersecting: true, isVisible: true }]));
+    pass(CONFIRM_MIN_MS + 20);
+    expect(result.current.armed).toBe(true);
+    // covered again: disarmed at once
+    act(() => report!([{ isIntersecting: true, isVisible: false }]));
+    expect(result.current.armed).toBe(false);
   });
 });
 
