@@ -208,6 +208,18 @@ describe('w1fix (2): the catch-up runs out of any request, logs its progress and
     expect(lines).toHaveLength(4);
   });
 
+  it('epochs completed during a long pass count: not ready near the last epoch read at its start', async () => {
+    const n = { last: 249n };
+    const s = source(n);
+    const replica = new PoolReplica(h);
+    const cu = createCatchUp(replica, createMirror(s.src, volume()), { concurrency: 1, progressEvery: 100 });
+    const near: boolean[] = [];
+    s.hooks.push((e) => { if (e === 150n) n.last = 400n; if (e === 249n) near.push(cu.ready()); });
+    await cu.pass();
+    expect(near).toEqual([false]); // 249 of 400, not 249 of 249
+    expect(cu.state()).toEqual({ next: 401n, last: 400n, ready: true });
+  });
+
   it('the windows are built `concurrency` at a time ahead of the replica, each once', async () => {
     const n = { last: 39n };
     const s = source(n, { buildMs: 15 });
