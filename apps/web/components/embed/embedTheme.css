@@ -1,0 +1,24 @@
+/* An integrator's look in the SDK frame, from its config only (lib/embed/integratorList.mjs, embedTheme.ts): its
+   corner radius on cards, notices and buttons, and its accent filling the main button. The Styx wordmark, the mono
+   uppercase buttons and every word stay Styx's. Text on the accent is the integrator's own background colour. */
+[data-embed-radius] .card,
+[data-embed-radius] .rounded-lg,
+[data-embed-radius] .btn-primary,
+[data-embed-radius] .btn-secondary {
+  border-radius: var(--embed-radius);
+}
+
+[data-embed-fill] .btn-primary {
+  background-color: var(--embed-accent);
+  border-color: var(--embed-accent);
+  color: var(--embed-on-accent);
+}
+
+[data-embed-fill] .btn-primary:hover:not(:disabled) {
+  background-color: transparent;
+  color: var(--embed-accent);
+}
+
+[data-embed-fill] .btn-secondary:hover {
+  border-color: var(--embed-accent);
+}

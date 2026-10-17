@@ -4,9 +4,12 @@ import { integrators as all, isExactOrigin, type Integrator as IntegratorEntry }
 export type Integrator = IntegratorEntry;
 export { isExactOrigin };
 
-/** The integrators of this build: Loofta, and the loopback test partner of a local build. */
-export function integrators(csv: string | undefined = process.env.NEXT_PUBLIC_STYX_EMBED_TEST_ORIGINS): Integrator[] {
-  return all(csv);
+/** The integrators of this build: Loofta, and the loopback test partner and Loofta concept demo of a local build. */
+export function integrators(
+  csv: string | undefined = process.env.NEXT_PUBLIC_STYX_EMBED_TEST_ORIGINS,
+  demoCsv: string | undefined = process.env.NEXT_PUBLIC_STYX_EMBED_LOOFTA_DEMO_ORIGINS,
+): Integrator[] {
+  return all(csv, demoCsv);
 }
 
 /** The integrator with exactly this id, or null (ids are lower case; nothing is matched loosely). */

@@ -138,6 +138,36 @@ describe('the SDK frame: what a partner page receives', () => {
     expect(screen.queryByTestId('embed-logo')).toBeNull();
   });
 
+  it('a theme that asks for more: its face, its corners, a filled main button and its wordmark, from the config alone', async () => {
+    vi.stubEnv('NEXT_PUBLIC_STYX_EMBED_LOOFTA_DEMO_ORIGINS', 'http://localhost:3330');
+    live.value = { wallet: wallet({ ready: 1_000_000_000n }) as never, depositSigner: null, privateBalance: null, opening: false };
+    await frame('loofta-demo');
+    const root = screen.getByTestId('embed-frame');
+    expect(root.style.backgroundColor).toBe('rgb(15, 15, 18)');
+    expect(root.style.color).toBe('rgb(244, 242, 236)');
+    expect(root.style.fontFamily).toContain('var(--embed-font-manrope)');
+    expect(root.className).toContain('--embed-font-manrope');
+    expect(root.style.getPropertyValue('--embed-radius')).toBe('18px');
+    expect(root.style.getPropertyValue('--embed-accent')).toBe('#ff5a1a');
+    expect(root.hasAttribute('data-embed-radius')).toBe(true);
+    expect(root.hasAttribute('data-embed-fill')).toBe(true);
+    const logo = screen.getByTestId('embed-logo') as HTMLImageElement;
+    expect(logo.getAttribute('src')).toBe('/embed/logos/loofta-demo.svg');
+    expect([logo.style.height, logo.style.width]).toEqual(['16px', 'auto']);
+    // Styx stays Styx: its wordmark, and nothing of the page's own
+    expect(root.querySelector('header p')!.textContent).toBe('Styx');
+  });
+
+  it('a theme of colours alone keeps Styx corners, face and button', async () => {
+    live.value = { wallet: wallet({ ready: 1_000_000_000n }) as never, depositSigner: null, privateBalance: null, opening: false };
+    await frame();
+    const root = screen.getByTestId('embed-frame');
+    expect(root.hasAttribute('data-embed-radius')).toBe(false);
+    expect(root.hasAttribute('data-embed-fill')).toBe(false);
+    expect(root.style.fontFamily).toBe('');
+    expect(root.style.getPropertyValue('--embed-radius')).toBe('');
+  });
+
   it('a link payment: a ready, then "sent"; the link stays in the frame, under the integrator claim page', async () => {
     live.value = { wallet: wallet({ ready: 1_000_000_000n }) as never, depositSigner: null, privateBalance: null, opening: false };
     await frame();
