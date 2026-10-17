@@ -8,7 +8,9 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 vi.unmock('@solana/web3.js');
 import { createGateway, keyConfigPin } from '../../../../packages/pool-core/src/ohttp/index';
-import { handleOhttpRead } from '../../../../packages/pool-core/src/server/handlers';
+import { handleMirror, handleOhttpRead } from '../../../../packages/pool-core/src/server/handlers';
+import { createMirror } from '../../../../packages/pool-core/src/mirror/index';
+import { httpMirror } from '../../../../packages/pool-core/src/transport/http';
 import { createReadGuard } from '../../../../packages/pool-core/src/server/read';
 import { relayerRoute } from '../../../../packages/pool-core/src/transport/ohttp';
 import { createReadRoute } from '@/lib/net/readRoute';
@@ -162,6 +164,26 @@ describe('the sync timed on the mirror grid (item 1)', () => {
     expect(await m.lastCompletedEpoch()).toBe(42n);
     expect(await m.window(3n)).toBe(w);
     expect(seen).toEqual([42n]);
+  });
+
+  it('watchLast: dropRanges reaches the mirror under it, so the balance reads single windows after a refused window (verify7)', async () => {
+    // easy.ts openPrivateBalance turns the ranges off through the mirror it was given, which in the app is watchLast's
+    const mirror = createMirror({ lastCompletedEpoch: async () => 299n, events: async () => [] });
+    const asked: string[] = [];
+    const m = watchLast(httpMirror('https://styx.test', async (url) => {
+      const u = new URL(url);
+      asked.push(u.search);
+      const r = await handleMirror(mirror, u.searchParams);
+      const b = typeof r.body === 'string' ? new TextEncoder().encode(r.body) : r.body;
+      return { ok: r.status === 200, status: r.status, arrayBuffer: async () => b.slice().buffer, json: async () => JSON.parse(new TextDecoder().decode(b)) };
+    }, { retryMs: 1 }), () => {});
+    await m.lastCompletedEpoch();
+    await m.window(3n);
+    expect(asked).toContain('?range=0-255');
+    asked.length = 0;
+    m.dropRanges?.();
+    await m.window(20n);
+    expect(asked).toEqual(['?epoch=20']);
   });
 });
 
