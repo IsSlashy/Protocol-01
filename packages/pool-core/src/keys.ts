@@ -44,7 +44,7 @@ export function msFromWords(words: string[]): Uint8Array {
 }
 
 /** an integrator id of the SDK v2 (apps/web lib/embed/integrators.mjs) */
-const INTEGRATOR_ID = /^(?!v\d+$)[a-z][a-z0-9-]{1,31}$/;
+const INTEGRATOR_ID = /^(?!v\d+$|pair$)[a-z][a-z0-9-]{1,31}$/;
 
 /**
  * sdkv2-2026-10-17: the private balance a partner site's frame keeps (one per integrator, in browser storage of that

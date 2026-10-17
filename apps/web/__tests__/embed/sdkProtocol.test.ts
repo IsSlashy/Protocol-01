@@ -48,7 +48,7 @@ describe('the integrator list (config, not code)', () => {
     expect(integratorProblem({ ...base, theme: { ...base.theme, accent: 'red' } })).toBe('theme');
     expect(integratorProblem({ ...base, logo: 'https://pay.loofta.xyz/logo.svg' })).toBe('logo');
     expect(integratorProblem({ ...base, logo: '/embed/logos/loofta.svg' })).toBeNull();
-    for (const id of ['v2', 'V2', 'Loofta', '1x', 'a', 'x'.repeat(33), 'a/b']) expect(integratorProblem({ ...base, id }), id).toBe('id');
+    for (const id of ['v2', 'V2', 'pair', 'Loofta', '1x', 'a', 'x'.repeat(33), 'a/b']) expect(integratorProblem({ ...base, id }), id).toBe('id');
   });
 
   it('the test partner comes from the build only, loopback origins only', () => {
@@ -111,7 +111,7 @@ describe('the request a frame takes', () => {
 
 describe('the pairing with /app', () => {
   it('the tab carries the ask after the "#" only, for a known integrator', () => {
-    expect(pairUrl('https://styx.cash', 'loofta', NONCE)).toBe(`https://styx.cash/app#pair=loofta.${NONCE}`);
+    expect(pairUrl('https://styx.cash', 'loofta', NONCE)).toBe(`https://styx.cash/embed/pair#pair=loofta.${NONCE}`);
     expect(readPairFragment(`#pair=loofta.${NONCE}`)?.integrator.id).toBe('loofta');
     for (const h of [`#pair=evil.${NONCE}`, `#pair=loofta.${NONCE}x`, `#pair=loofta.${NONCE.toUpperCase()}`, `pair=Loofta.${NONCE}`, '#claim=x', '']) {
       expect(readPairFragment(h), h).toBeNull();

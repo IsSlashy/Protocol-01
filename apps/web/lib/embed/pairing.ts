@@ -1,16 +1,19 @@
 import { integratorById, type Integrator } from "./integrators";
 
 /**
- * How a partner site's frame gets its private balance (sdkv2-2026-10-17), with no wallet in the frame (Phantom
- * injects into no iframe) and never the 24 words in a partner page:
+ * How a partner site's frame gets its private balance (sdkv2-2026-10-17, founder pick of that day: "a styx.cash tab,
+ * once"), with no wallet in the frame (Phantom injects into no iframe) and never the 24 words in a partner page:
  *
- *  1. The frame /embed/<id> opens a styx.cash tab on the user's click: /app#pair=<id>.<nonce>. That tab is styx.cash
- *     first party: the user's wallet and own private balance open there as in /app.
- *  2. On the user's "Allow" there, /app derives the partner balance's words from the user's own (pool-core
- *     partnerBalanceWords) and posts them to its opener, addressed to styx.cash's origin alone. The opener is the
- *     frame (a styx.cash document): a partner page, its scripts and any other site cannot receive that message.
- *  3. The frame takes it only from the tab it opened, from its own origin, for its own integrator and nonce, opens the
- *     balance from those words (kept sealed in its partitioned storage, never shown) and says "paired" to the tab.
+ *  1. The frame /embed/<id> opens one light styx.cash tab on the user's click: /embed/pair#pair=<id>.<nonce>, first
+ *     party, one screen: the user's wallet connects and signs once, which opens the user's own private balance as
+ *     /app does (the same store, the same signature).
+ *  2. The tab derives the partner balance's words from the user's own (pool-core partnerBalanceWords) and posts them
+ *     to its opener, addressed to styx.cash's origin alone. The opener is the frame (a styx.cash document): a partner
+ *     page, its scripts and any other site cannot receive that message.
+ *  3. The frame takes them only from the tab it opened, from its own origin, for its own integrator and nonce, opens the
+ *     balance from those words (sealed in its partitioned storage, never shown) and says "paired".
+ *  4. The same tab funds: once the frame knows what it lacks, it asks the tab to pay a request of exactly that from the
+ *     user's own balance (a private pool payment), or says nothing is needed; the tab then closes itself.
  *
  * The user's 24 words at styx.cash bring every partner balance back: a wiped partition pairs again to the same one.
  */
@@ -21,6 +24,9 @@ const NONCE = /^[0-9a-f]{32}$/;
 const WORD = /^[a-z]{3,8}$/;
 const PAIR_KEYS = ["integrator", "nonce", "type", "v", "words"];
 const PAIRED_KEYS = ["nonce", "type", "v"];
+const FUND_KEYS = ["nonce", "request", "type", "v"];
+/** a Styx payment request's text (lib/pay-v2/amount.ts parseRecipient) */
+const REQUEST = /^[A-Za-z0-9_-]{311}$/;
 
 export interface PairAsk {
   integrator: Integrator;
@@ -33,12 +39,12 @@ export function newNonce(): string {
   return Array.from(b, (x) => x.toString(16).padStart(2, "0")).join("");
 }
 
-/** The tab the frame opens: /app with the ask after the "#", never in a query a server would log. */
+/** The tab the frame opens: the light page /embed/pair, the ask after the "#", never in a query a server would log. */
 export function pairUrl(origin: string, integratorId: string, nonce: string): string {
-  return `${origin}/app#pair=${integratorId}.${nonce}`;
+  return `${origin}/embed/pair#pair=${integratorId}.${nonce}`;
 }
 
-/** /app's side: the ask in its fragment, for a known integrator only; null for anything else. */
+/** The tab's side: the ask in its fragment, for a known integrator only; null for anything else. */
 export function readPairFragment(hash: string, csv?: string): PairAsk | null {
   const m = /^#?pair=([a-z0-9-]{2,32})\.([0-9a-f]{32})$/.exec(hash);
   if (!m) return null;
@@ -51,13 +57,18 @@ const sameKeys = (d: Record<string, unknown>, want: string[]) => {
   return keys.length === want.length && keys.every((k, i) => k === want[i]);
 };
 
-/** /app's message to the frame that asked: built field by field. */
+/** The tab's message to the frame that asked: built field by field. */
 export function pairMessage(ask: PairAsk, words: string[]) {
   return { type: "styx:pair" as const, v: PAIR_V, integrator: ask.integrator.id, nonce: ask.nonce, words: [...words] };
 }
 
 export function pairedMessage(nonce: string) {
   return { type: "styx:paired" as const, v: PAIR_V, nonce };
+}
+
+/** The frame's ask to the same tab: pay this request (exactly what the frame lacks), or null: nothing, close. */
+export function fundMessage(nonce: string, request: string | null) {
+  return { type: "styx:fund" as const, v: PAIR_V, nonce, request };
 }
 
 export interface PairIncoming {
@@ -81,10 +92,22 @@ export function acceptPair(e: PairIncoming, ctx: { tab: unknown; origin: string;
   return [...(w as string[])];
 }
 
-/** /app's side: the frame's "paired", only from its opener, from its own origin, for this nonce. */
+const fromOpener = (e: PairIncoming, ctx: { opener: unknown; origin: string }) => !!ctx.opener && e.source === ctx.opener && e.origin === ctx.origin;
+
+/** The tab's side: the frame's "paired", only from its opener, from its own origin, for this nonce. */
 export function acceptPaired(e: PairIncoming, ctx: { opener: unknown; origin: string; nonce: string }): boolean {
-  if (!ctx.opener || e.source !== ctx.opener || e.origin !== ctx.origin) return false;
+  if (!fromOpener(e, ctx)) return false;
   const d = e.data as Record<string, unknown> | null;
   if (!d || typeof d !== "object" || Array.isArray(d) || !sameKeys(d, PAIRED_KEYS)) return false;
   return d.type === "styx:paired" && d.v === PAIR_V && d.nonce === ctx.nonce;
+}
+
+/** The tab's side: the frame's funding ask, same checks; { request } (null: nothing to pay), or undefined. */
+export function acceptFund(e: PairIncoming, ctx: { opener: unknown; origin: string; nonce: string }): { request: string | null } | undefined {
+  if (!fromOpener(e, ctx)) return undefined;
+  const d = e.data as Record<string, unknown> | null;
+  if (!d || typeof d !== "object" || Array.isArray(d) || !sameKeys(d, FUND_KEYS)) return undefined;
+  if (d.type !== "styx:fund" || d.v !== PAIR_V || d.nonce !== ctx.nonce) return undefined;
+  if (d.request === null) return { request: null };
+  return typeof d.request === "string" && REQUEST.test(d.request) ? { request: d.request } : undefined;
 }

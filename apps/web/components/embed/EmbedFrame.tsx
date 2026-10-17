@@ -11,7 +11,6 @@ import UnclaimedLinks from "@/components/pay/v2/UnclaimedLinks";
 import { usePayV2 } from "@/lib/pay-v2/wire";
 import { checkFreeAmount, formatSol, toLamports } from "@/lib/pay-v2/amount";
 import { claimShareUrl, readClaimLink } from "@/lib/pay-v2/claimLink";
-import { appPayPath } from "@/lib/pay-v2/payLink";
 import { useShortLink } from "@/lib/pay-v2/shortLink";
 import { errorKey } from "@/lib/pay-v2/errors";
 import { isStyxV2 } from "@/lib/pay-v2/switch";
@@ -21,7 +20,7 @@ import { openShortLinkHere } from "@/lib/net/shortLinkRead";
 import { readShortLink } from "@protocol-01/pool-core/short-link";
 import { useConfirmGate } from "@/lib/embed/confirmGate";
 import { claimPageBase, type Integrator } from "@/lib/embed/integrators";
-import { FRAME_KEY } from "./frameKey";
+import { FRAME_KEY, type FrameKeySession } from "./frameKey";
 import { acceptRequest, frameIntegrator, parentAllowed, readyMessage, statusMessage, type EmbedRequest, type EmbedStatus } from "@/lib/embed/protocol";
 
 const PayV2Live = dynamic(() => import("@/lib/v2/live/PayV2Live"), { ssr: false });
@@ -129,6 +128,8 @@ function FrameLive({ integrator, request, tell }: { integrator: Integrator; requ
   const storeName = frameStoreName(integrator.id);
   const [localKey, setLocalKey] = useState<Uint8Array | null>(null);
   const [words, setWords] = useState<string[] | null>(null);
+  // the key model's first-party step, while it can still be asked (to fund this balance, or to end)
+  const [session, setSession] = useState<FrameKeySession | null>(null);
   useEffect(() => {
     let live = true;
     void frameLocalKey(storeName).then((k) => live && setLocalKey(k), () => tell("failed"));
@@ -140,12 +141,20 @@ function FrameLive({ integrator, request, tell }: { integrator: Integrator; requ
   if (!localKey) return <Busy text="" />;
   return (
     <PayV2Live meta="" owner={null} connection={connection} signOne={null} localKey={localKey} frame={frame}>
-      <FrameBody integrator={integrator} request={request} tell={tell} onWords={setWords} />
+      <FrameBody integrator={integrator} request={request} tell={tell} onWords={setWords} session={session} onSession={setSession} />
     </PayV2Live>
   );
 }
 
-function FrameBody({ integrator, request, tell, onWords }: { integrator: Integrator; request: EmbedRequest; tell: Tell; onWords: (w: string[]) => void }) {
+function FrameBody(props: {
+  integrator: Integrator;
+  request: EmbedRequest;
+  tell: Tell;
+  onWords: (w: string[]) => void;
+  session: FrameKeySession | null;
+  onSession: (s: FrameKeySession) => void;
+}) {
+  const { integrator, request, tell, onWords, session, onSession } = props;
   const t = useT();
   const { wallet, privateBalance, opening } = usePayV2();
   const name = integrator.name;
@@ -153,12 +162,25 @@ function FrameBody({ integrator, request, tell, onWords }: { integrator: Integra
   // PayV2Live's frame mode waits (signToOpen set, nothing open) until the key model hands this site its balance
   const needsPair = !wallet && !opening && !!privateBalance?.signToOpen;
   const synced = !!wallet && (wallet.syncState?.().everSynced ?? true);
+  // a claim needs no funds: once the balance is open, the first-party step ends (its tab closes itself)
+  useEffect(() => {
+    if (request.mode === "claim" && wallet && session?.alive()) session.fund(null);
+  }, [request.mode, wallet, session]);
 
   let body: ReactNode;
-  if (needsPair) body = <FRAME_KEY.Setup integrator={integrator} onWords={onWords} />;
+  if (needsPair)
+    body = (
+      <FRAME_KEY.Setup
+        integrator={integrator}
+        onWords={(w, s) => {
+          onWords(w);
+          onSession(s);
+        }}
+      />
+    );
   else if (!wallet) body = <Busy text={t("v2.embed.opening").replace("{name}", name)} />;
   else if (!synced) body = <Busy text={t("v2.embed.syncing").replace("{name}", name)} />;
-  else if (request.mode === "link") body = <LinkPay integrator={integrator} amount={request.amount} tell={tell} />;
+  else if (request.mode === "link") body = <LinkPay integrator={integrator} amount={request.amount} tell={tell} session={session} onSession={onSession} />;
   else body = <LinkClaim integrator={integrator} secret={request.secret} tell={tell} />;
 
   return (
@@ -207,7 +229,8 @@ function safe<T>(f: () => T): T | null {
 }
 
 /** payLink: a claim link of the partner's amount from this site's balance; the link is shown and shared here only. */
-function LinkPay({ integrator, amount, tell }: { integrator: Integrator; amount: string; tell: Tell }) {
+function LinkPay(props: { integrator: Integrator; amount: string; tell: Tell; session: FrameKeySession | null; onSession: (s: FrameKeySession) => void }) {
+  const { integrator, amount, tell, session, onSession } = props;
   const t = useT();
   const { wallet } = usePayV2();
   const card = useRef<HTMLDivElement>(null);
@@ -224,8 +247,26 @@ function LinkPay({ integrator, amount, tell }: { integrator: Integrator; amount:
   const short = typeof lamports === "bigint" && !check.ok && check.reason === "overBalance" ? lamports + fee - ready : 0n;
   const [prepared, setPrepared] = useState<PreparedPayment | null>(null);
   const [state, setState] = useState<{ phase: "idle" | "sending" } | { phase: "failed"; reason: string } | { phase: "sent"; link: string }>({ phase: "idle" });
-  const [funding, setFunding] = useState(false);
   const sentRef = useRef(false);
+  // the first-party step asked once per session: to pay exactly what is missing, or to end when nothing is
+  const asked = useRef<FrameKeySession | null>(null);
+  // the tab may close by itself: look again every 2 s while there is one
+  useEffect(() => {
+    if (!session) return;
+    const timer = setInterval(() => setTick((n) => n + 1), 2_000);
+    return () => clearInterval(timer);
+  }, [session]);
+  const covered = short === 0n || maturing >= short;
+  useEffect(() => {
+    if (!wallet || !session || asked.current === session || !session.alive()) return;
+    asked.current = session;
+    if (covered) return session.fund(null);
+    const min = params?.V_min ?? 0n;
+    void wallet.createRequest({ amountLamports: short > min ? short : min }).then(
+      (r) => session.fund(r.text),
+      () => session.fund(null),
+    );
+  }, [wallet, session, covered, short, params]);
 
   // the proof starts as soon as the balance covers it (D-V19 reading (b)): the click only submits
   useEffect(() => {
@@ -269,14 +310,6 @@ function LinkPay({ integrator, amount, tell }: { integrator: Integrator; amount:
     }
   }
 
-  const fund = async () => {
-    if (!wallet || short <= 0n) return;
-    const min = params?.V_min ?? 0n;
-    const r = await wallet.createRequest({ amountLamports: short > min ? short : min });
-    // the request travels in the fragment of a styx.cash tab, first party; this frame keeps nothing of the payer
-    window.open(`${window.location.origin}${appPayPath({ kind: "request", text: r.text })}`, "_blank", "noopener");
-    setFunding(true);
-  };
 
   if (state.phase === "sent") return <LinkShare integrator={integrator} link={state.link} amount={amount} />;
   const shown = typeof lamports === "bigint" ? formatSol(lamports) : amount;
@@ -289,13 +322,15 @@ function LinkPay({ integrator, amount, tell }: { integrator: Integrator; amount:
       {maturing > 0n && <p className="text-xs text-p01-text-muted">{t("v2.embed.maturing").replace("{amount}", formatSol(maturing))}</p>}
       <p className={WARN}>{t("v2.embed.linkLine")}</p>
       <p className="text-xs text-p01-text-dim">{t("v2.embed.fee").replace("{fee}", formatSol(fee))}</p>
-      {short > 0n && maturing < short && (
+      {!covered && (
         <div className="space-y-2" data-testid="embed-fund">
           <p className="text-xs text-p01-text-muted">{t("v2.embed.fundLine").replace("{amount}", formatSol(short))}</p>
-          <button type="button" className="btn-secondary w-full" onClick={() => void fund()} data-testid="embed-fund-start">
-            {t("v2.embed.fundButton")}
-          </button>
-          {funding && <p className="text-xs text-p01-text-muted">{t("v2.embed.fundWaiting")}</p>}
+          {session?.alive() ? (
+            <p className="text-xs text-p01-text-muted">{t("v2.embed.fundWaiting")}</p>
+          ) : (
+            // the same light styx.cash tab, opened again: it pays what is missing, then closes
+            <FRAME_KEY.Setup integrator={integrator} fundOnly onWords={(_w, s) => onSession(s)} />
+          )}
         </div>
       )}
       {check.ok && !prepared && state.phase === "idle" && <Busy text={t("v2.embed.proving")} />}

@@ -189,7 +189,7 @@ const PAY_ROUTES = ALL_PAGES.filter((p) => entriesFor(p).some((e) => reaches(e, 
  */
 const LINK_ROUTES = ['/pay', '/claim', '/r'];
 /** The SDK v2's frames (sdkv2-2026-10-17): a partner's private balance and its claim links, named too. */
-const EMBED_ROUTES = ['/embed/sample-integrator'];
+const EMBED_ROUTES = ['/embed/sample-integrator', '/embed/pair'];
 const OTHER_ROUTES = ALL_PAGES.map(routeOf).filter((r) => !PAY_ROUTES.includes(r) && !LINK_ROUTES.includes(r) && !EMBED_ROUTES.includes(r));
 
 beforeEach(() => {
@@ -266,7 +266,7 @@ describe('analytics never mount on the privacy app', () => {
 
   it('no beacon mounts on an SDK frame, and no event of one is reported', () => {
     for (const route of EMBED_ROUTES) expect(ALL_PAGES.map(routeOf), route).toContain(route);
-    for (const path of ['/embed', '/embed/', '/embed/loofta', '/embed/test/', '/embed/x/y']) expect(beaconsAt(path), `a beacon mounts at ${path}`).toEqual([]);
+    for (const path of ['/embed', '/embed/', '/embed/loofta', '/embed/test/', '/embed/pair', '/embed/x/y']) expect(beaconsAt(path), `a beacon mounts at ${path}`).toEqual([]);
     expect(beaconsAt('/embedded')).toEqual(['analytics', 'speed-insights']);
     for (const filter of [seen.analyticsProps.at(-1)?.beforeSend, seen.speedProps.at(-1)?.beforeSend] as ((e: { type: string; url: string }) => { url: string } | null)[]) {
       expect(filter({ type: 'pageview', url: 'https://styx.cash/embed/loofta' })).toBeNull();
