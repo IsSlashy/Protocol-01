@@ -1,0 +1,296 @@
+import { readFileSync } from 'node:fs';
+import path from 'node:path';
+import { createRequire } from 'node:module';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { INTEGRATORS, integratorProblem, testIntegrator } from '@/lib/embed/integratorList.mjs';
+import { claimPageBase, integratorById, integrators, isIntegratorOrigin } from '@/lib/embed/integrators';
+import { acceptRequest, frameIntegrator, parentAllowed, parseRequest, readyMessage, statusMessage } from '@/lib/embed/protocol';
+import { acceptPair, acceptPaired, pairMessage, pairUrl, readPairFragment } from '@/lib/embed/pairing';
+import { CONFIRM_MIN_MS, gateCore } from '@/lib/embed/confirmGate';
+
+/**
+ * sdkv2-2026-10-17: the SDK v2's integrator list, the frame's message checks, the pairing with /app, the confirm gate
+ * and the public loader. The frame itself (what a partner page ever receives) is tested in EmbedFrame.test.tsx.
+ */
+
+const LOOFTA = 'https://pay.loofta.xyz';
+const loofta = () => integratorById('loofta')!;
+const SECRET = 'A'.repeat(42) + 'E';
+const LINK = { type: 'styx:open', v: 2, id: 'abcdef0123456789', mode: 'link', amount: '0.5' };
+const CLAIM = { type: 'styx:open', v: 2, id: 'abcdef0123456789', mode: 'claim', secret: SECRET };
+const WORDS = Array.from({ length: 24 }, () => 'abandon');
+const NONCE = '0123456789abcdef0123456789abcdef';
+
+describe('the integrator list (config, not code)', () => {
+  it('every entry holds the rules; Loofta is the first, one exact origin, its own return URL and claim page', () => {
+    for (const i of integrators()) expect(integratorProblem(i), i.id).toBeNull();
+    expect(INTEGRATORS[0]).toMatchObject({ id: 'loofta', name: 'Loofta', origins: [LOOFTA], returnUrl: `${LOOFTA}/`, claimOrigin: LOOFTA });
+    expect(claimPageBase(loofta(), 'https://styx.cash')).toBe(`${LOOFTA}/r`);
+    expect(claimPageBase(null, 'https://styx.cash')).toBe('https://styx.cash/r');
+  });
+
+  it('refuses every look-alike origin: another scheme, port, host, suffix, path, a trailing slash, case games, non-strings', () => {
+    const i = loofta();
+    expect(isIntegratorOrigin(i, LOOFTA)).toBe(true);
+    for (const o of ['http://pay.loofta.xyz', 'https://pay.loofta.xyz:444', 'https://loofta.xyz', 'https://pay.loofta.xyz.evil.example', 'https://evilpay.loofta.xyz', 'https://pay.loofta.xyz/', 'https://pay.loofta.xyz/r', 'HTTPS://PAY.LOOFTA.XYZ', 'null', '', null, undefined, 42, {}]) {
+      expect(isIntegratorOrigin(i, o), String(o)).toBe(false);
+    }
+  });
+
+  it('a return URL or a claim page off the integrator own origins, a bad colour or a remote logo: refused', () => {
+    const base = { ...loofta() };
+    expect(integratorProblem({ ...base, returnUrl: 'https://evil.example/' })).toBe('returnUrl');
+    expect(integratorProblem({ ...base, returnUrl: 'https://pay.loofta.xyz/#x' })).toBe('returnUrl');
+    expect(integratorProblem({ ...base, returnUrl: 'https://u:p@pay.loofta.xyz/' })).toBe('returnUrl');
+    expect(integratorProblem({ ...base, claimOrigin: 'https://evil.example' })).toBe('claimOrigin');
+    expect(integratorProblem({ ...base, origins: ['https://pay.loofta.xyz/'] })).toBe('origins');
+    expect(integratorProblem({ ...base, origins: ['http://pay.loofta.xyz'] })).toBe('origins');
+    expect(integratorProblem({ ...base, theme: { ...base.theme, accent: 'red' } })).toBe('theme');
+    expect(integratorProblem({ ...base, logo: 'https://pay.loofta.xyz/logo.svg' })).toBe('logo');
+    expect(integratorProblem({ ...base, logo: '/embed/logos/loofta.svg' })).toBeNull();
+    for (const id of ['v2', 'V2', 'Loofta', '1x', 'a', 'x'.repeat(33), 'a/b']) expect(integratorProblem({ ...base, id }), id).toBe('id');
+  });
+
+  it('the test partner comes from the build only, loopback origins only', () => {
+    expect(testIntegrator('')).toBeNull();
+    expect(testIntegrator('https://evil.example, http://192.168.1.2:80')).toBeNull();
+    expect(testIntegrator('http://localhost:3320, https://evil.example')).toMatchObject({ id: 'test', origins: ['http://localhost:3320'], claimOrigin: 'http://localhost:3320' });
+    expect(integrators('http://localhost:3320').map((i) => i.id)).toEqual(['loofta', 'test']);
+    expect(integratorById('test', '')).toBeNull();
+  });
+});
+
+describe('the request a frame takes', () => {
+  it('two exact shapes, nothing more', () => {
+    expect(parseRequest(LINK)).toEqual({ id: LINK.id, mode: 'link', amount: '0.5' });
+    expect(parseRequest(CLAIM)).toEqual({ id: CLAIM.id, mode: 'claim', secret: SECRET });
+    const bad = [
+      { ...LINK, v: 1 },
+      { ...LINK, type: 'styx:send' },
+      { ...LINK, mode: 'send' },
+      { ...LINK, to: 'someone' },
+      { ...LINK, secret: SECRET },
+      { ...LINK, amount: '0' },
+      { ...LINK, amount: '100' },
+      { ...LINK, amount: '0.0000000001' },
+      { ...LINK, amount: 0.5 },
+      { ...LINK, id: 'short' },
+      { ...CLAIM, secret: SECRET + 'A' },
+      { ...CLAIM, secret: `https://styx.cash/r#${SECRET}` },
+      { ...CLAIM, amount: '1' },
+      null,
+      [LINK],
+      'styx:open',
+    ];
+    for (const b of bad) expect(parseRequest(b), JSON.stringify(b)).toBeNull();
+  });
+
+  it('only from the parent, only from the integrator own origins, only when framed', () => {
+    const parent = {};
+    const i = loofta();
+    expect(acceptRequest({ origin: LOOFTA, source: parent, data: LINK }, { parent, integrator: i })).not.toBeNull();
+    expect(acceptRequest({ origin: LOOFTA, source: {}, data: LINK }, { parent, integrator: i })).toBeNull();
+    expect(acceptRequest({ origin: 'https://evil.example', source: parent, data: LINK }, { parent, integrator: i })).toBeNull();
+    expect(acceptRequest({ origin: LOOFTA, source: parent, data: LINK }, { parent, integrator: null })).toBeNull();
+    expect(frameIntegrator({ id: 'loofta', framed: false })).toBeNull();
+    expect(frameIntegrator({ id: 'loofta', framed: true })?.id).toBe('loofta');
+    expect(frameIntegrator({ id: 'Loofta', framed: true })).toBeNull();
+    expect(parentAllowed(i, ['https://evil.example'])).toBe(false);
+    expect(parentAllowed(i, [LOOFTA, 'https://evil.example'])).toBe(true);
+    expect(parentAllowed(i, null)).toBe(true);
+  });
+
+  it('a status carries four fields, from a closed list', () => {
+    expect(readyMessage()).toEqual({ type: 'styx:ready', v: 2 });
+    for (const s of ['sent', 'claimed', 'cancelled', 'refused', 'failed', 'closed'] as const) {
+      expect(statusMessage('abcdef0123456789', s)).toEqual({ type: 'styx:status', v: 2, id: 'abcdef0123456789', status: s });
+    }
+    expect(statusMessage('abcdef0123456789', 'balance 9 SOL' as never).status).toBe('failed');
+  });
+});
+
+describe('the pairing with /app', () => {
+  it('the tab carries the ask after the "#" only, for a known integrator', () => {
+    expect(pairUrl('https://styx.cash', 'loofta', NONCE)).toBe(`https://styx.cash/app#pair=loofta.${NONCE}`);
+    expect(readPairFragment(`#pair=loofta.${NONCE}`)?.integrator.id).toBe('loofta');
+    for (const h of [`#pair=evil.${NONCE}`, `#pair=loofta.${NONCE}x`, `#pair=loofta.${NONCE.toUpperCase()}`, `pair=Loofta.${NONCE}`, '#claim=x', '']) {
+      expect(readPairFragment(h), h).toBeNull();
+    }
+  });
+
+  it('the frame takes the words only from its tab, from its own origin, for its integrator and nonce, in the exact shape', () => {
+    const tab = {};
+    const ctx = { tab, origin: 'https://styx.cash', integratorId: 'loofta', nonce: NONCE };
+    const msg = pairMessage({ integrator: loofta(), nonce: NONCE }, WORDS);
+    expect(acceptPair({ origin: 'https://styx.cash', source: tab, data: msg }, ctx)).toEqual(WORDS);
+    expect(acceptPair({ origin: LOOFTA, source: tab, data: msg }, ctx)).toBeNull();
+    expect(acceptPair({ origin: 'https://styx.cash', source: {}, data: msg }, ctx)).toBeNull();
+    expect(acceptPair({ origin: 'https://styx.cash', source: tab, data: { ...msg, integrator: 'test' } }, ctx)).toBeNull();
+    expect(acceptPair({ origin: 'https://styx.cash', source: tab, data: { ...msg, nonce: NONCE.replace('0', '1') } }, ctx)).toBeNull();
+    expect(acceptPair({ origin: 'https://styx.cash', source: tab, data: { ...msg, words: WORDS.slice(1) } }, ctx)).toBeNull();
+    expect(acceptPair({ origin: 'https://styx.cash', source: tab, data: { ...msg, extra: 1 } }, ctx)).toBeNull();
+    expect(acceptPair({ origin: 'https://styx.cash', source: tab, data: { ...msg, words: [...WORDS.slice(1), '<b>'] } }, ctx)).toBeNull();
+  });
+
+  it('/app takes "paired" only from its opener, its own origin and this nonce', () => {
+    const opener = {};
+    const ok = { type: 'styx:paired', v: 1, nonce: NONCE };
+    const ctx = { opener, origin: 'https://styx.cash', nonce: NONCE };
+    expect(acceptPaired({ origin: 'https://styx.cash', source: opener, data: ok }, ctx)).toBe(true);
+    expect(acceptPaired({ origin: LOOFTA, source: opener, data: ok }, ctx)).toBe(false);
+    expect(acceptPaired({ origin: 'https://styx.cash', source: {}, data: ok }, ctx)).toBe(false);
+    expect(acceptPaired({ origin: 'https://styx.cash', source: opener, data: { ...ok, nonce: 'x' } }, ctx)).toBe(false);
+  });
+});
+
+describe('the confirm gate', () => {
+  let now = 0;
+  const gate = () => gateCore({ minMs: CONFIRM_MIN_MS, now: () => now });
+  beforeEach(() => {
+    now = 1_000_000;
+  });
+
+  it('arms only after the frame has been shown and focused for the minimum time', () => {
+    const g = gate();
+    expect(CONFIRM_MIN_MS).toBeGreaterThanOrEqual(1_000);
+    g.seen(true);
+    now += CONFIRM_MIN_MS - 1;
+    expect(g.armed()).toBe(false);
+    g.press();
+    expect(g.accepts()).toBe(false);
+    now += 1;
+    expect(g.armed()).toBe(true);
+  });
+
+  it('a press made before it armed does not count (the double click of double-clickjacking)', () => {
+    const g = gate();
+    g.seen(true);
+    g.press();
+    now += CONFIRM_MIN_MS + 5;
+    expect(g.accepts()).toBe(false);
+    g.press();
+    expect(g.accepts()).toBe(true);
+    expect(g.accepts()).toBe(false);
+  });
+
+  it('a blur, a hidden frame or a covered one disarms it and drops the press; it arms again only after a full new wait', () => {
+    const g = gate();
+    g.seen(true);
+    now += CONFIRM_MIN_MS;
+    g.press();
+    g.seen(false);
+    expect(g.accepts()).toBe(false);
+    g.seen(true);
+    now += CONFIRM_MIN_MS / 2;
+    g.press();
+    expect(g.accepts()).toBe(false);
+    now += CONFIRM_MIN_MS / 2;
+    g.press();
+    expect(g.accepts()).toBe(true);
+  });
+});
+
+describe('the public loader', () => {
+  const PKG = path.resolve(__dirname, '../../../../packages/styx-sdk/styx.js');
+  const PUBLIC = path.resolve(__dirname, '../../public/embed/v2/styx.js');
+  const source = readFileSync(PKG, 'utf8');
+  const require = createRequire(import.meta.url);
+  type Outcome = { status: string };
+  type Frame = Promise<Outcome> & { close(): void };
+  const loader = require(PKG) as {
+    payLink: (o: { integrator: string; amount: string; base?: string; container?: HTMLElement }) => Frame;
+    claimLink: (o: { integrator: string; base?: string }) => Frame;
+    mount: (el: HTMLElement, o: { integrator: string; amount: string; onStatus?: (o: Outcome) => void }) => { destroy(): void };
+  };
+
+  const deliver = (origin: string, source: unknown, data: unknown) => {
+    const e = new Event('message');
+    Object.defineProperties(e, { origin: { value: origin }, source: { value: source }, data: { value: data } });
+    window.dispatchEvent(e);
+  };
+  const lastFrame = () => {
+    const all = document.querySelectorAll('iframe');
+    const f = all[all.length - 1] as HTMLIFrameElement;
+    const post = vi.fn();
+    Object.defineProperty(f.contentWindow!, 'postMessage', { value: post, configurable: true });
+    return { f, post };
+  };
+  afterEach(() => {
+    document.body.innerHTML = '';
+    window.history.replaceState(null, '', '/');
+  });
+
+  it('is the same file in the package and on styx.cash, and holds no protocol code, storage or network call', () => {
+    expect(readFileSync(PUBLIC, 'utf8')).toBe(source);
+    expect(source).not.toMatch(/pool-core|pay-core|stark|prover|localStorage|indexedDB|sessionStorage|document\.cookie|signMessage|signTransaction|fetch\(|XMLHttpRequest|sendBeacon|import\s|eval\(|new Function|window\.open/);
+    expect(Object.keys(loader).sort()).toEqual(['claimLink', 'mount', 'payLink']);
+  });
+
+  it('payLink frames styx.cash/embed/<id> with clipboard and share only, sends the request only to its frame and the Styx origin', async () => {
+    const p = loader.payLink({ integrator: 'loofta', amount: '0.5' });
+    const { f, post } = lastFrame();
+    expect(f.src).toBe('https://styx.cash/embed/loofta');
+    expect(f.getAttribute('allow')).toBe('clipboard-write; web-share');
+    expect(f.getAttribute('sandbox')).toBeNull();
+    deliver('https://evil.example', f.contentWindow, { type: 'styx:ready', v: 2 });
+    deliver('https://styx.cash', {}, { type: 'styx:ready', v: 2 });
+    expect(post).not.toHaveBeenCalled();
+    deliver('https://styx.cash', f.contentWindow, { type: 'styx:ready', v: 2 });
+    deliver('https://styx.cash', f.contentWindow, { type: 'styx:ready', v: 2 });
+    expect(post).toHaveBeenCalledTimes(1);
+    const [msg, target] = post.mock.calls[0];
+    expect(target).toBe('https://styx.cash');
+    expect(parseRequest(msg)).toEqual({ id: msg.id, mode: 'link', amount: '0.5' });
+    // a status for another id, origin or window: ignored; the right one resolves, rebuilt to { status } alone
+    deliver('https://styx.cash', f.contentWindow, { type: 'styx:status', v: 2, id: 'someone-else-0001', status: 'failed' });
+    deliver('https://evil.example', f.contentWindow, { type: 'styx:status', v: 2, id: msg.id, status: 'failed' });
+    deliver('https://styx.cash', f.contentWindow, { type: 'styx:status', v: 2, id: msg.id, status: 'sent', link: 'https://styx.cash/r#x', balance: '9' });
+    await expect(p).resolves.toEqual({ status: 'sent' });
+    // the frame stays for the user to share the link, until it says closed
+    expect(document.querySelectorAll('iframe')).toHaveLength(1);
+    deliver('https://styx.cash', f.contentWindow, { type: 'styx:status', v: 2, id: msg.id, status: 'closed' });
+    expect(document.querySelectorAll('iframe')).toHaveLength(0);
+  });
+
+  it('claimLink takes the secret from the page URL, wipes it at once, and hands it to its frame alone', async () => {
+    window.history.replaceState(null, '', `/r?x=1#${SECRET}`);
+    const p = loader.claimLink({ integrator: 'loofta' });
+    expect(window.location.hash).toBe('');
+    expect(window.location.href).not.toContain(SECRET);
+    expect(window.location.search).toBe('?x=1');
+    const { f, post } = lastFrame();
+    expect(f.src).toBe('https://styx.cash/embed/loofta');
+    expect(f.src).not.toContain(SECRET);
+    deliver('https://styx.cash', f.contentWindow, { type: 'styx:ready', v: 2 });
+    expect(post.mock.calls[0][0]).toMatchObject({ mode: 'claim', secret: SECRET });
+    expect(post.mock.calls[0][1]).toBe('https://styx.cash');
+    deliver('https://styx.cash', f.contentWindow, { type: 'styx:status', v: 2, id: post.mock.calls[0][0].id, status: 'claimed' });
+    await expect(p).resolves.toEqual({ status: 'claimed' });
+
+    // a damaged or missing secret: no frame at all
+    for (const h of ['#short', '', `#${SECRET}A`, `#request=${SECRET}`]) {
+      window.history.replaceState(null, '', `/r${h}`);
+      document.body.innerHTML = '';
+      await expect(loader.claimLink({ integrator: 'loofta' })).resolves.toEqual({ status: 'refused' });
+      expect(document.querySelectorAll('iframe')).toHaveLength(0);
+      expect(window.location.hash).toBe('');
+    }
+  });
+
+  it('an id off the integrator shape opens nothing; the overlay close says closed; mount draws one button', async () => {
+    await expect(loader.payLink({ integrator: '../app', amount: '1' })).resolves.toEqual({ status: 'refused' });
+    expect(document.querySelectorAll('iframe')).toHaveLength(0);
+    const p = loader.payLink({ integrator: 'loofta', amount: '1' });
+    (document.querySelector('button[aria-label="Close"]') as HTMLButtonElement).click();
+    await expect(p).resolves.toEqual({ status: 'closed' });
+    expect(document.querySelectorAll('iframe')).toHaveLength(0);
+    const host = document.createElement('div');
+    document.body.appendChild(host);
+    const m = loader.mount(host, { integrator: 'loofta', amount: '1' });
+    loader.mount(host, { integrator: 'loofta', amount: '2' });
+    expect(host.shadowRoot!.querySelectorAll('button')).toHaveLength(1);
+    host.shadowRoot!.querySelector('button')!.click();
+    expect(document.querySelectorAll('iframe')).toHaveLength(1);
+    m.destroy();
+  });
+});
