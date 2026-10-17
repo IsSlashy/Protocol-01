@@ -66,7 +66,8 @@ function gated(ready: { now: boolean }) {
   const relayer = createRelayer({
     endpoints: ['https://a.example'], transport: { runFlow: async (s) => { ran.push(jobIdOf(s.statement)); return 'sig'; } },
     view: async () => view(), verifyProof: () => true, rng: platformCsprng, epochSlots: 750n, store, bounds: BOUNDS,
-    sleep: async (ms) => { waits.push(ms); }, ready: () => ready.now, log: (l) => logs.push(l),
+    // a still clock: the fixed delay is waited whole (a busy machine made it 249 ms, the rebase check of 2026-10-17)
+    now: () => 1_000_000, sleep: async (ms) => { waits.push(ms); }, ready: () => ready.now, log: (l) => logs.push(l),
   });
   return { relayer, ran, waits, store, logs };
 }
