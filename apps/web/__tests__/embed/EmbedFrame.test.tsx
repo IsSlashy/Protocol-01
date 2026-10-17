@@ -156,6 +156,45 @@ describe('the SDK frame: what a partner page receives', () => {
     surfaceIsStatusesOnly();
   });
 
+  it('a click always ends in something seen: the prepared payment a send takes is never cancelled under it; a failure says why with Try again', async () => {
+    // r2 and r5 (2026-10-17): the state leaving "idle" re-ran the proof effect, whose clean-up cancelled the payment the
+    // send was using: no link, no line, the balance unspent
+    const w = wallet({ ready: 1_000_000_000n });
+    const preps: { cancel: ReturnType<typeof vi.fn> }[] = [];
+    w.prepare = vi.fn(async () => {
+      const p = { cancel: vi.fn() };
+      preps.push(p);
+      return p;
+    }) as never;
+    let fail = true;
+    w.send = vi.fn(async (pp: { cancel: ReturnType<typeof vi.fn> }) => {
+      await new Promise((r) => setTimeout(r, 30));
+      if (pp.cancel.mock.calls.length) throw new Error('the proof was cancelled under the send');
+      if (fail) throw Object.assign(new Error('relayer'), { code: 'relayer' });
+      return { planId: 'p1', attempts: 1, slot: 5n, claimLink: CLAIM };
+    }) as never;
+    live.value = { wallet: w as never, depositSigner: null, privateBalance: null, opening: false };
+    await frame();
+    deliver(LOOFTA, parent, { type: 'styx:open', v: 2, id: ID, mode: 'link', amount: '0.25' });
+    const confirm = await screen.findByTestId('embed-confirm');
+    await waitFor(() => expect(confirm).not.toBeDisabled());
+    fireEvent.click(confirm);
+    // a failure: said, with Try again; the partner is told nothing yet
+    await screen.findByTestId('embed-failed');
+    expect(preps[0].cancel).not.toHaveBeenCalled();
+    expect(posted().map((c) => c[0].status ?? c[0].type)).toEqual(['styx:ready']);
+    fail = false;
+    fireEvent.click(screen.getByTestId('embed-retry'));
+    await waitFor(() => expect(w.prepare).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(screen.getByTestId('embed-confirm')).not.toBeDisabled());
+    fireEvent.click(screen.getByTestId('embed-confirm'));
+    await screen.findByTestId('embed-link-url');
+    expect(preps).toHaveLength(2);
+    expect(preps[1].cancel).not.toHaveBeenCalled();
+    expect(posted().map((c) => c[0].status ?? c[0].type)).toEqual(['styx:ready', 'sent']);
+    surfaceIsStatusesOnly();
+  });
+
   it('a claim on the partner page: the secret opened here, claimed into this site balance, then "claimed"', async () => {
     const w = wallet({ ready: 0n });
     live.value = { wallet: w as never, depositSigner: null, privateBalance: null, opening: false };
