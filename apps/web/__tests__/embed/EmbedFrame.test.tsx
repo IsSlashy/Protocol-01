@@ -1,0 +1,187 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import type { ReactNode } from 'react';
+import { PayV2Context, type PayV2Value } from '@/lib/pay-v2/wire';
+
+/**
+ * sdkv2-2026-10-17, brief question 4: the partner page never receives a secret, a balance, a note or the link. The
+ * frame (components/embed/EmbedFrame.tsx) runs here against a stand-in private balance; every message it posts to its
+ * parent is recorded, through a link payment, a claim and a pairing, and must be a ready or a status and nothing else.
+ */
+
+const LOOFTA = 'https://pay.loofta.xyz';
+const ID = 'abcdef0123456789';
+const SECRET = 'q'.repeat(42) + 'g';
+const WORDS = Array.from({ length: 24 }, (_, i) => ['abandon', 'ability', 'able'][i % 3]);
+const CLAIM = (() => {
+  const b = new Uint8Array(273).fill(5);
+  b[0] = 2;
+  new DataView(b.buffer).setBigUint64(1, 250_000_000n, true);
+  new DataView(b.buffer).setBigUint64(169, 10_000_000n, true);
+  return 'styx-claim:' + Buffer.from(b).toString('base64url');
+})();
+const SHORT = `https://styx.cash/r#${SECRET}`;
+const REQUEST_TEXT = 'R'.repeat(311);
+
+const live: { value: PayV2Value; frames: unknown[] } = { value: { wallet: null, depositSigner: null }, frames: [] };
+vi.mock('@/components/WalletProvider', () => ({ WalletProvider: ({ children }: { children: ReactNode }) => <>{children}</> }));
+vi.mock('next/dynamic', () => ({
+  default: () => (props: { frame?: unknown; children?: ReactNode }) => {
+    live.frames.push(props.frame);
+    return <PayV2Context.Provider value={live.value}>{props.children}</PayV2Context.Provider>;
+  },
+}));
+vi.mock('@solana/wallet-adapter-react', () => ({ useConnection: () => ({ connection: { getSlot: async () => 1_000 } }) }));
+vi.mock('@/lib/v2/live/idbStore', () => {
+  const kv = new Map<string, Uint8Array>();
+  return { idbStore: () => ({ get: async (k: string) => kv.get(k), put: async (k: string, v: Uint8Array) => void kv.set(k, v) }) };
+});
+vi.mock('@/lib/net/shortLinkRead', () => ({ openShortLinkHere: vi.fn(async () => ({ payload: CLAIM })) }));
+vi.mock('@/lib/embed/confirmGate', () => ({ useConfirmGate: () => ({ armed: true, press: () => {}, accepts: () => true }) }));
+
+function wallet(o: { ready: bigint }) {
+  return {
+    balance: () => ({ v2: { ready: o.ready, maturing: [] }, v1: { lamports: 0n }, totalLamports: o.ready }),
+    poolParams: () => ({ F: 650_000n, V_min: 2_250_000n, V_exit: 1_600_000n }),
+    planPayment: vi.fn(() => ({ id: 'p1', route: { route: 'v2' }, guard: { verdict: 'send', reasons: [] } })),
+    prepare: vi.fn(async () => ({ cancel: vi.fn() })),
+    send: vi.fn(async () => ({ planId: 'p1', attempts: 1, slot: 5n, claimLink: CLAIM })),
+    createRequest: vi.fn(async () => ({ id: 'r1', text: REQUEST_TEXT })),
+    claim: vi.fn(async () => ({ planId: 'c1', attempts: 1, slot: 6n })),
+    on: () => () => {},
+    syncState: () => ({ everSynced: true }),
+    shortLink: vi.fn(async () => SHORT),
+  };
+}
+
+let parent: { postMessage: ReturnType<typeof vi.fn> };
+const posted = () => parent.postMessage.mock.calls;
+
+function deliver(origin: string, source: unknown, data: unknown) {
+  const e = new Event('message');
+  Object.defineProperties(e, { origin: { value: origin }, source: { value: source }, data: { value: data } });
+  act(() => {
+    window.dispatchEvent(e);
+  });
+}
+
+async function frame(id = 'loofta') {
+  const { default: EmbedFrame } = await import('@/components/embed/EmbedFrame');
+  return render(<EmbedFrame integratorId={id} />);
+}
+
+/** every message the partner page got: a ready or a status of four fields, to its own origin, nothing else */
+function surfaceIsStatusesOnly() {
+  for (const [msg, target] of posted()) {
+    expect(target).toBe(LOOFTA);
+    const keys = Object.keys(msg).sort();
+    if (msg.type === 'styx:ready') expect(keys).toEqual(['type', 'v']);
+    else {
+      expect(keys).toEqual(['id', 'status', 'type', 'v']);
+      expect(['sent', 'claimed', 'cancelled', 'refused', 'failed', 'closed']).toContain(msg.status);
+    }
+    const text = JSON.stringify(msg);
+    for (const s of [CLAIM, SECRET, 'styx-claim', REQUEST_TEXT, WORDS[0], '250000000', '0.25', 'r#']) expect(text).not.toContain(s);
+  }
+}
+
+beforeEach(() => {
+  vi.stubEnv('NEXT_PUBLIC_STYX_V2', '1');
+  parent = { postMessage: vi.fn() };
+  Object.defineProperty(window, 'parent', { value: parent, configurable: true });
+  live.frames.length = 0;
+  Object.defineProperty(navigator, 'clipboard', { value: { writeText: vi.fn(async () => {}) }, configurable: true });
+});
+afterEach(() => {
+  vi.unstubAllEnvs();
+  Object.defineProperty(window, 'parent', { value: window, configurable: true });
+  vi.restoreAllMocks();
+});
+
+describe('the SDK frame: what a partner page receives', () => {
+  it('not framed, or an unknown integrator: refused, and not a word to anyone', async () => {
+    Object.defineProperty(window, 'parent', { value: window, configurable: true });
+    const spy = vi.spyOn(window, 'postMessage');
+    await frame();
+    expect(screen.getByTestId('embed-refused')).toBeInTheDocument();
+    expect(spy).not.toHaveBeenCalled();
+    Object.defineProperty(window, 'parent', { value: parent, configurable: true });
+    await frame('evil');
+    expect(posted()).toEqual([]);
+  });
+
+  it('a link payment: a ready, then "sent"; the link stays in the frame, under the integrator claim page', async () => {
+    live.value = { wallet: wallet({ ready: 1_000_000_000n }) as never, depositSigner: null, privateBalance: null, opening: false };
+    await frame();
+    expect(posted()).toEqual([[{ type: 'styx:ready', v: 2 }, LOOFTA]]);
+    // from another origin or window, or another shape: ignored
+    deliver('https://evil.example', parent, { type: 'styx:open', v: 2, id: ID, mode: 'link', amount: '0.25' });
+    deliver(LOOFTA, {}, { type: 'styx:open', v: 2, id: ID, mode: 'link', amount: '0.25' });
+    expect(screen.queryByTestId('embed-link')).toBeNull();
+    deliver(LOOFTA, parent, { type: 'styx:open', v: 2, id: ID, mode: 'link', amount: '0.25' });
+    const confirm = await screen.findByTestId('embed-confirm');
+    await waitFor(() => expect(confirm).not.toBeDisabled());
+    fireEvent.click(confirm);
+    const url = await screen.findByTestId('embed-link-url');
+    await waitFor(() => expect(url.textContent).toBe(`${LOOFTA}/r#${SECRET}`));
+    fireEvent.click(screen.getByTestId('embed-copy'));
+    expect(navigator.clipboard.writeText).toHaveBeenCalledWith(`${LOOFTA}/r#${SECRET}`);
+    // a second request is not taken
+    deliver(LOOFTA, parent, { type: 'styx:open', v: 2, id: 'zzzzzzzzzzzzzzzz', mode: 'link', amount: '9' });
+    fireEvent.click(screen.getByTestId('embed-close'));
+    expect(posted().map((c) => c[0].status ?? c[0].type)).toEqual(['styx:ready', 'sent', 'closed']);
+    surfaceIsStatusesOnly();
+  });
+
+  it('a claim on the partner page: the secret opened here, claimed into this site balance, then "claimed"', async () => {
+    const w = wallet({ ready: 0n });
+    live.value = { wallet: w as never, depositSigner: null, privateBalance: null, opening: false };
+    await frame();
+    deliver(LOOFTA, parent, { type: 'styx:open', v: 2, id: ID, mode: 'claim', secret: SECRET });
+    fireEvent.click(await screen.findByTestId('embed-claim-button'));
+    await screen.findByTestId('embed-claimed');
+    expect(w.claim).toHaveBeenCalledWith(CLAIM);
+    expect(screen.getByTestId('embed-back').getAttribute('href')).toBe(`${LOOFTA}/`);
+    expect(screen.getByTestId('embed-back').getAttribute('target')).toBe('_top');
+    expect(posted().map((c) => c[0].status ?? c[0].type)).toEqual(['styx:ready', 'claimed']);
+    surfaceIsStatusesOnly();
+  });
+
+  it('a balance short of the payment: funding opens a styx.cash tab with a request; nothing of it reaches the partner', async () => {
+    const w = wallet({ ready: 0n });
+    live.value = { wallet: w as never, depositSigner: null, privateBalance: null, opening: false };
+    const open = vi.spyOn(window, 'open').mockImplementation(() => null);
+    await frame();
+    deliver(LOOFTA, parent, { type: 'styx:open', v: 2, id: ID, mode: 'link', amount: '0.25' });
+    fireEvent.click(await screen.findByTestId('embed-fund-start'));
+    await waitFor(() => expect(open).toHaveBeenCalledTimes(1));
+    expect(open.mock.calls[0][0]).toBe(`${window.location.origin}/app#request=${REQUEST_TEXT}`);
+    expect(open.mock.calls[0][2]).toBe('noopener');
+    expect(w.createRequest).toHaveBeenCalledWith({ amountLamports: 250_650_000n });
+    expect(screen.getByTestId('embed-confirm')).toBeDisabled();
+    surfaceIsStatusesOnly();
+  });
+
+  it('no balance on this site yet: the pairing tab gives the words to the frame alone, never to the partner', async () => {
+    live.value = { wallet: null, depositSigner: null, privateBalance: { signToOpen: async () => {} } as never, opening: false };
+    const tab = { postMessage: vi.fn() };
+    const open = vi.spyOn(window, 'open').mockImplementation(() => tab as unknown as Window);
+    await frame();
+    deliver(LOOFTA, parent, { type: 'styx:open', v: 2, id: ID, mode: 'link', amount: '0.25' });
+    fireEvent.click(await screen.findByTestId('embed-pair-start'));
+    const url = String(open.mock.calls[0][0]);
+    expect(open.mock.calls[0][1]).toBe('_blank');
+    const m = /^(.+)\/app#pair=loofta\.([0-9a-f]{32})$/.exec(url)!;
+    expect(m[1]).toBe(window.location.origin);
+    const nonce = m[2];
+    // the partner page (another origin) or another window cannot hand words in
+    deliver(LOOFTA, tab, { type: 'styx:pair', v: 1, integrator: 'loofta', nonce, words: WORDS });
+    deliver(window.location.origin, parent, { type: 'styx:pair', v: 1, integrator: 'loofta', nonce, words: WORDS });
+    expect(tab.postMessage).not.toHaveBeenCalled();
+    deliver(window.location.origin, tab, { type: 'styx:pair', v: 1, integrator: 'loofta', nonce, words: WORDS });
+    expect(tab.postMessage).toHaveBeenCalledWith({ type: 'styx:paired', v: 1, nonce }, window.location.origin);
+    await waitFor(() => expect(live.frames.at(-1)).toMatchObject({ storeName: 'styx-embed-pb-loofta', words: WORDS }));
+    expect(posted().map((c) => c[0].type)).toEqual(['styx:ready']);
+    surfaceIsStatusesOnly();
+  });
+});

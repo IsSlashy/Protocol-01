@@ -148,6 +148,17 @@ export function walletDepositSigner(o: { connection: Connection; owner: PublicKe
   };
 }
 
+/**
+ * sdkv2-2026-10-17: the private balance of a partner site's frame (components/embed/EmbedFrame): no wallet in the frame,
+ * a store of its own in that site's partitioned storage, made from the words styx.cash/app handed over
+ * (lib/embed/pairing.ts) and sealed there under the frame's local key. Never shown; no deposit, no v1 funds.
+ */
+export interface FrameBalance {
+  storeName: string;
+  /** the partner balance's words from /app, until the store holds it */
+  words: string[] | null;
+}
+
 /** what the screens use of an open core (createStyxWallet's, or the plug-and-play balance's) */
 interface AttachedCore {
   connect(a: string): void;
@@ -158,7 +169,8 @@ interface AttachedCore {
 
 export default function PayV2Live(props: {
   meta: string;
-  owner: PublicKey;
+  /** the connected wallet; null in a partner frame (`frame`) */
+  owner: PublicKey | null;
   connection: Connection;
   signOne: ((tx: Transaction) => Promise<Transaction>) | null;
   signAll?: ((txs: Transaction[]) => Promise<Transaction[]>) | null;
@@ -169,9 +181,11 @@ export default function PayV2Live(props: {
   /** decision 80: asks the private balance's own signature (again); with it, there is no setup step at all */
   openWithSignature?: (() => Promise<boolean>) | null;
   signing?: boolean;
+  /** sdkv2: a partner site's frame balance (with a local key of the frame's own); absent everywhere else */
+  frame?: FrameBalance | null;
   children: ReactNode;
 }) {
-  const { meta, owner, connection, signOne, signAll, localKey } = props;
+  const { meta, owner, connection, signOne, signAll, localKey, frame } = props;
   const [live, setLive] = useState<LiveWallet | null>(null);
   const [version, setVersion] = useState(0);
   const [plugged, setPlugged] = useState<{ cannotOpen: boolean; waiting?: boolean } | null>(null);
@@ -183,7 +197,9 @@ export default function PayV2Live(props: {
   const restoreRef = useRef<((words: string[]) => Promise<void>) | null>(null);
   const confirmRef = useRef(props.confirmWallet);
   confirmRef.current = props.confirmWallet;
-  const ownerKey = owner.toBase58();
+  const ownerKey = owner?.toBase58() ?? "";
+  const frameStore = frame?.storeName ?? null;
+  const frameWords = frame?.words ?? null;
 
   useEffect(() => {
     let gone = false;
@@ -196,7 +212,16 @@ export default function PayV2Live(props: {
       const era = v2Era();
       const origin = window.location.origin;
       const earlier = idbStore(EARLIER_STORE);
-      const madeEarlier = !!(await earlier.get("wallet:ms"));
+      // a partner frame keeps its own store only, and opens nothing before /app handed it a balance
+      const madeEarlier = !frameStore && !!(await earlier.get("wallet:ms"));
+      const frameHolds = frameStore ? !!(await idbStore(frameStore).get("wallet:ms")) : false;
+      if (frameStore && !frameHolds && !frameWords) {
+        if (!gone) {
+          setLive(null);
+          setPlugged({ cannotOpen: false, waiting: true });
+        }
+        return;
+      }
       // decision 80: no setup step; until the private balance's signature is given the card says so and asks again
       if (!madeEarlier && !localKey && openRef.current) {
         if (!gone) {
@@ -206,7 +231,7 @@ export default function PayV2Live(props: {
         return;
       }
       const plug = !!localKey && !madeEarlier;
-      const store = plug ? idbStore(balanceStoreName(ownerKey)) : earlier;
+      const store = plug ? idbStore(frameStore ?? balanceStoreName(ownerKey)) : earlier;
       const medium = chosenMedium(store);
       const v1 = v1Bridge(meta, ownerKey);
       // Under Tor (founder 2026-10-04 points 26 and 27) the relayer, the reads and the mirror are our .onion endpoint.
@@ -277,7 +302,7 @@ export default function PayV2Live(props: {
 
       /** the screens around one open core; returns how to stop them */
       function attach(lw: LiveWallet, core: AttachedCore, close: () => void) {
-        core.connect(ownerKey);
+        if (ownerKey) core.connect(ownerKey);
         // the bridge whose notes this core reads (deps.v1Notes): "Look for my old v1 funds" fills it
         v1Ref.current = v1;
         // speed2-2026-10-15 item 3: the relayer's key is read now, at every open (the same for every page), not when a
@@ -366,7 +391,8 @@ export default function PayV2Live(props: {
         await show(next);
       };
       try {
-        await show(await openPrivateBalance(open));
+        // a partner frame's first open: the balance /app derived for this site, from its words
+        await show(await (frameStore && !frameHolds && frameWords ? restorePrivateBalance({ ...open, words: frameWords }) : openPrivateBalance(open)));
       } catch (e) {
         if ((e as { name?: string } | null)?.name !== "WrongLocalKeyError") throw e;
         // kept here under another signature of this wallet: only its 24 words open it
@@ -384,7 +410,7 @@ export default function PayV2Live(props: {
       v1Ref.current = null;
       restoreRef.current = null;
     };
-  }, [meta, ownerKey, connection, localKey]);
+  }, [meta, ownerKey, connection, localKey, frameStore, frameWords]);
 
   const privateBalance = useMemo((): PrivateBalanceView | null => {
     if (!plugged) return null;
@@ -430,7 +456,7 @@ export default function PayV2Live(props: {
       privateBalance,
       // the same scan the page made at every open until 2026-10-15; the notes it finds are the core's v1 notes (the one
       // balance, migrate_v1), exactly as before
-      v1Funds: {
+      v1Funds: frameStore ? undefined : {
         async find() {
           const v1 = v1Ref.current;
           if (!v1) throw new Error("the private balance is not open");
@@ -439,10 +465,10 @@ export default function PayV2Live(props: {
           return { count: notes.length, lamports: notes.reduce((s, n) => s + n.lamports, 0n) };
         },
       },
-      depositSigner: signOne ? walletDepositSigner({ connection, owner, era: v2Era(), signOne, signAll: signAll ?? null }) : null,
+      depositSigner: signOne && owner ? walletDepositSigner({ connection, owner, era: v2Era(), signOne, signAll: signAll ?? null }) : null,
     };
     // `version` re-creates the view after an unlock so the screens re-plan with the open wallet
-  }, [live, version, signOne, signAll, connection, ownerKey, privateBalance, opening]);
+  }, [live, version, signOne, signAll, connection, ownerKey, privateBalance, opening, frameStore]);
 
   return <PayV2Context.Provider value={value}>{props.children}</PayV2Context.Provider>;
 }
