@@ -80,9 +80,14 @@ Subscriptions are parked for deeper work (2026-10-07): v2 is send and receive.
   their time. A withdrawal to an ordinary Solana address shows that address and the amount.
 - **The sender of a payment link** sees when it is claimed.
 - **On devnet, most of the crowd you hide in is our own test wallets.**
-- **Through Tor, a new device syncs slowly:** 447.8 to 805.7 s for the payer in 3 payments on 2026-10-15 (a Firefox
-  with Tor Browser's user agent). Tor Browser needs a Solana wallet extension installed in it to create your keys.
-  [PENDING FOUNDER TOR BROWSER TEST]
+- **Through Tor, a new device synced slowly:** 447.8 to 805.7 s for the payer in 3 payments on 2026-10-15 (a Firefox
+  with Tor Browser's user agent). The faster sync of 2026-10-17 (ranges of windows) was measured with Tor's delays
+  simulated on one computer, not yet on the real Tor network. Tor Browser needs a Solana wallet extension installed in
+  it to create your keys.
+- **Tor Browser forgets the balance when it quits.** At its default settings, quitting Tor Browser erases what
+  styx.cash stored in it; closing only the tab keeps it; New Identity erases it (Tor Browser 15.0.25, tested
+  2026-10-17 on Linux, not on Windows). The app then opens a new, empty private balance: keep your 24 words, the only
+  way to open your old one again.
 
 The full list is the "Known limits" section of [`docs/CHANGELOG-v2.md`](docs/CHANGELOG-v2.md).
 
