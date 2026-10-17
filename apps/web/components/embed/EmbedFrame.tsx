@@ -308,6 +308,9 @@ function LinkPay(props: PayProps & { payee?: Payee }) {
   const sending = useRef(false);
   // a new proof after a failed send, on "Try again"
   const [attempt, setAttempt] = useState(0);
+  // Cancel is this request's last word to the partner (a later "sent" never reaches it): the payment ends here, so no
+  // later click pays what the partner was told was cancelled (verify6-2026-10-17)
+  const [userCancelled, setUserCancelled] = useState(false);
   // the first-party step asked once per session: to pay exactly what is missing, or to end when nothing is
   const asked = useRef<FrameKeySession | null>(null);
   // the tab may close by itself: look again every 2 s while there is one
@@ -318,7 +321,7 @@ function LinkPay(props: PayProps & { payee?: Payee }) {
   }, [session]);
   const covered = short === 0n || maturing >= short;
   useEffect(() => {
-    if (!wallet || !session || asked.current === session || !session.alive()) return;
+    if (userCancelled || !wallet || !session || asked.current === session || !session.alive()) return;
     asked.current = session;
     if (covered) return session.fund(null);
     const min = params?.V_min ?? 0n;
@@ -326,11 +329,11 @@ function LinkPay(props: PayProps & { payee?: Payee }) {
       (r) => session.fund(r.text),
       () => session.fund(null),
     );
-  }, [wallet, session, covered, short, params]);
+  }, [wallet, session, covered, short, params, userCancelled]);
 
   // the proof starts as soon as the balance covers it (D-V19 reading (b)): the click only submits
   useEffect(() => {
-    if (!wallet || !check.ok || sending.current) return;
+    if (!wallet || !check.ok || sending.current || userCancelled) return;
     let cancelled = false;
     let pp: PreparedPayment | null = null;
     try {
@@ -355,14 +358,14 @@ function LinkPay(props: PayProps & { payee?: Payee }) {
       if (!sending.current) setPrepared(null);
     };
     // re-planned only when the payment, the balance's readiness or a retry changes; never when a send starts
-  }, [wallet, check.ok, check.ok ? check.lamports : 0n, attempt]);
+  }, [wallet, check.ok, check.ok ? check.lamports : 0n, attempt, userCancelled]);
 
   // a click the gate refused (a press from before the frame was in view and in focus for a second): never swallowed,
   // the user is told to click again; the anti-clickjacking rule itself is unchanged
   const [refused, setRefused] = useState(false);
   // every click ends in something seen: the link, a stage, or a line saying why not
   async function pay() {
-    if (state.phase !== "idle") return;
+    if (state.phase !== "idle" || userCancelled) return;
     if (!wallet || !prepared || !gate.accepts()) return setRefused(true);
     setRefused(false);
     sending.current = true;
@@ -392,6 +395,13 @@ function LinkPay(props: PayProps & { payee?: Payee }) {
       <div className="card space-y-2 p-4" data-testid="embed-paid">
         <p className="text-sm text-p01-text">{t("v2.embed.paidTitle")}</p>
         <p className="text-xs text-p01-text-muted">{t("v2.embed.paidBody").replace("{name}", integrator.name)}</p>
+      </div>
+    );
+  if (userCancelled)
+    return (
+      <div className="card space-y-2 p-4" data-testid="embed-cancelled">
+        <p className="text-sm text-p01-text">{t("v2.embed.cancelledTitle")}</p>
+        <p className="text-xs text-p01-text-muted">{t("v2.embed.cancelledBody").replace("{name}", integrator.name)}</p>
       </div>
     );
   const shown = typeof lamports === "bigint" ? formatSol(lamports) : amount;
@@ -449,7 +459,15 @@ function LinkPay(props: PayProps & { payee?: Payee }) {
         </p>
       )}
       {state.phase !== "sending" && (
-        <button type="button" className="btn-secondary w-full" onClick={() => tell("cancelled")} data-testid="embed-cancel">
+        <button
+          type="button"
+          className="btn-secondary w-full"
+          onClick={() => {
+            setUserCancelled(true);
+            tell("cancelled");
+          }}
+          data-testid="embed-cancel"
+        >
           {t("v2.embed.cancel")}
         </button>
       )}

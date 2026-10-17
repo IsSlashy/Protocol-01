@@ -265,6 +265,28 @@ describe('the SDK frame: what a partner page receives', () => {
     expect(JSON.stringify(posted())).not.toContain(OPEN_REQUEST);
   });
 
+  it('Cancel is the last word: the payment ends in the frame, and no later click pays what the partner was told was cancelled', async () => {
+    // verify6-2026-10-17: the frame said "cancelled" and kept its confirm; a click after it paid, and the "sent" that
+    // followed was held back (one final status), so a partner heard "cancelled" for a payment that landed
+    const w = wallet({ ready: 1_000_000_000n });
+    live.value = { wallet: w as never, depositSigner: null, privateBalance: null, opening: false };
+    await frame();
+    deliver(LOOFTA, parent, { type: 'styx:open', v: 2, id: ID, mode: 'send', amount: '0.25', to: OPEN_REQUEST });
+    const confirm = await screen.findByTestId('embed-confirm');
+    await waitFor(() => expect(confirm).not.toBeDisabled());
+    const pp = await w.prepare.mock.results[0].value;
+    fireEvent.click(screen.getByTestId('embed-cancel'));
+    expect((await screen.findByTestId('embed-cancelled')).textContent).toContain('Loofta was told you stopped it');
+    expect(screen.queryByTestId('embed-confirm')).toBeNull();
+    expect(screen.queryByTestId('embed-cancel')).toBeNull();
+    // the proof made for it is dropped, and nothing is sent
+    await waitFor(() => expect(pp.cancel).toHaveBeenCalled());
+    expect(w.send).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByTestId('embed-close'));
+    expect(posted().map((c) => c[0].status ?? c[0].type)).toEqual(['styx:ready', 'cancelled', 'closed']);
+    surfaceIsStatusesOnly();
+  });
+
   it('send: a public Solana wallet, a damaged recipient or a request for another amount is refused before anything is planned', async () => {
     for (const to of [WALLET, 'not-a-recipient', PRICED_REQUEST]) {
       parent.postMessage.mockClear();
