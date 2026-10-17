@@ -57,8 +57,10 @@ const PAY_APP_ROUTES = ['/', '/app'] as const;
  * They do not render `<PayApp/>`, but the payment sits in their URL's fragment, and what Vercel's remote scripts put
  * in an event's URL is not measured here, so neither beacon mounts on them at all. /r#<secret> too (founder
  * 2026-10-16, verify3 F2): a short link's secret sits in its fragment, and the page then shows /pay's or /claim's.
+ * /x/login and /x/callback too (the X lock, founder 2026-10-17): a locked link's lock id and salt sit in the popup's
+ * fragment, X's code in the callback's query.
  */
-const PAYMENT_LINK_ROUTES = ['/pay', '/claim', '/r'] as const;
+const PAYMENT_LINK_ROUTES = ['/pay', '/claim', '/r', '/x'] as const;
 
 /**
  * The SDK v2's frames (sdkv2-2026-10-17): /embed/<id> runs a partner's private balance, its link payments and its

@@ -2,6 +2,7 @@ import type { Translations } from './en';
 import { v2Fr } from './v2';
 import { v2SiteFr } from './v2site';
 import { securityPageFr } from './security';
+import { xlockFr } from './xlock';
 
 const fr: Translations = {
   // ── Navigation ─────────────────────────────────────────────
@@ -2021,6 +2022,8 @@ const fr: Translations = {
   v2site: v2SiteFr,
   // /security, le responsable de la sécurité et comment signaler une vulnérabilité (fondateur 2026-10-09) : i18n/security.ts.
   securityPage: securityPageFr,
+  // Le lien verrouillé du verrou X et sa fenêtre de connexion (fondateur 2026-10-17) : i18n/xlock.ts.
+  xlock: xlockFr,
 };
 
 export default fr;

@@ -1,6 +1,7 @@
 import { v2En } from './v2';
 import { v2SiteEn } from './v2site';
 import { securityPageEn } from './security';
+import { xlockEn } from './xlock';
 
 const en = {
   // ── Navigation ─────────────────────────────────────────────
@@ -2141,6 +2142,8 @@ const en = {
   v2site: v2SiteEn,
   // /security, the security lead and how to report a vulnerability (founder 2026-10-09): i18n/security.ts.
   securityPage: securityPageEn,
+  // The X lock's locked link and sign-in popup (founder 2026-10-17): i18n/xlock.ts.
+  xlock: xlockEn,
 } as const;
 
 // Recursive type that mirrors the structure but allows any string values

@@ -11,7 +11,7 @@
  */
 import { Connection } from "@solana/web3.js";
 // the subpaths, not the package index: this module also runs in the stealth worker (keep its bundle small)
-import { ohttpReader, plainReader, ReadRouteMissing, sealedJobStatus, type JobStatusAnswer, type JsonRpcReader } from "@protocol-01/pool-core/transport/ohttpRead";
+import { ohttpReader, plainReader, ReadRouteMissing, sealedJobStatus, type JobStatusAnswer, type JsonRpcReader, type ReadReply } from "@protocol-01/pool-core/transport/ohttpRead";
 import type { FetchLike } from "@protocol-01/pool-core/transport";
 import type { OhttpRoute } from "@protocol-01/pool-core/transport/ohttp";
 import { sealedLinkReader } from "@protocol-01/pool-core/transport/short-link";
@@ -53,6 +53,11 @@ export interface ReadRoute {
    * sealed now. Never over the plain read proxy: there the site would see the link's id beside the IP.
    */
   link(s: Uint8Array): Promise<Uint8Array | null>;
+  /**
+   * The X lock (founder 2026-10-17): one JSON-RPC call the worker answers itself (an integrator's public X app data, a
+   * released box), sealed; null when this route is not sealed now. Never over the plain read proxy.
+   */
+  sealedRpc?(text: string): Promise<ReadReply | null>;
 }
 
 /**
@@ -151,6 +156,17 @@ export function createReadRoute(o: { origin: string; ohttp: OhttpRoute | null; f
       if (kind !== "ohttp" || !sealed) return null;
       try {
         return await sealedLinkReader(sealed)(s);
+      } catch (e) {
+        if (e instanceof ReadRouteMissing) return null;
+        throw e;
+      }
+    },
+    async sealedRpc(text) {
+      const other = o.held ? await o.held() : null;
+      if (other) return other.sealedRpc ? other.sealedRpc(text) : null;
+      if (kind !== "ohttp" || !sealed) return null;
+      try {
+        return await sealed(text);
       } catch (e) {
         if (e instanceof ReadRouteMissing) return null;
         throw e;
