@@ -151,6 +151,19 @@ describe('/x/callback', () => {
     expect(new URL(nav.mock.calls[0][0] as string).searchParams.get('code_challenge')).toBe(pkceChallenge(kept.verifier));
   });
 
+  it('after an outcome that keeps the window (a wrong account), a reload of the callback with the same code sends nothing again', async () => {
+    started();
+    window.history.replaceState(null, '', '/x/callback?state=the-state&code=the-code');
+    const s = stub({ outcome: 'wrong-account' });
+    await mount('callback', s);
+    expect(s.claims).toHaveLength(1);
+    cleanup();
+    window.history.replaceState(null, '', '/x/callback?state=the-state&code=the-code');
+    await mount('callback', s);
+    expect(s.claims).toHaveLength(1);
+    expect(screen.getByText(p.expired)).toBeInTheDocument();
+  });
+
   it('every outcome has its words', async () => {
     for (const [outcome, line] of [['missing', p.missing], ['x-refused', p.xRefused], ['busy', p.busy], ['no-app', p.noApp]] as const) {
       started();
