@@ -761,10 +761,10 @@ export default function PayApp() {
                 reads left to right now, words then doors. */}
             <details className="styx-app-more">
               <summary className="cursor-pointer list-none text-xs text-p01-text-muted underline decoration-dotted underline-offset-4 hover:text-p01-cyan">
-                {t("pay.connect.detailSummary")}
+                {t(isStyxV2() ? "v2.connect.detailSummary" : "pay.connect.detailSummary")}
               </summary>
               <p className="mt-2 text-left text-xs text-p01-text-muted">
-                {t("pay.connect.detail")}
+                {t(isStyxV2() ? "v2.connect.detail" : "pay.connect.detail")}
               </p>
             </details>
           </div>
