@@ -200,7 +200,7 @@ export const v2En = {
     olderPoolsNa: 'no reading',
   },
   hero: {
-    desc4: 'Your wallet keys stay on your device.',
+    desc4: 'Try it now on Solana devnet, with test SOL. Your keys stay on your device.',
   },
   setup: {
     title: 'Your private balance on this device',
@@ -780,7 +780,7 @@ export const v2Fr: typeof v2En = {
     olderPoolsNa: 'pas de lecture',
   },
   hero: {
-    desc4: 'Les clés de votre portefeuille restent sur votre appareil.',
+    desc4: 'Essayez-le maintenant sur Solana devnet, avec du SOL de test. Vos clés restent sur votre appareil.',
   },
   setup: {
     title: 'Votre solde privé sur cet appareil',

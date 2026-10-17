@@ -10,7 +10,7 @@
  */
 export const v2SiteEn = {
   hero: {
-    desc3: 'Any amount up to 10 SOL, paid from a private balance. Hash-based proofs, checked on chain. Live on Solana devnet since 2026-10-07, test SOL only.',
+    desc3: 'Send SOL without your wallet or the amount showing on chain.',
   },
   home: {
     devnetShort: 'Solana devnet, live since 2026-10-07. Test SOL, not real funds. Not externally audited.',
@@ -198,7 +198,7 @@ export const v2SiteEn = {
 
 export const v2SiteFr: typeof v2SiteEn = {
   hero: {
-    desc3: 'N’importe quel montant jusqu’à 10 SOL, payé depuis un solde privé. Des preuves fondées sur le hachage, vérifiées on-chain. En ligne sur le devnet Solana depuis le 2026-10-07, SOL de test uniquement.',
+    desc3: 'Envoyez des SOL sans que votre portefeuille ni le montant n’apparaissent sur la blockchain.',
   },
   home: {
     devnetShort: 'Devnet Solana, en ligne depuis le 2026-10-07. Des SOL de test, pas de vrais fonds. Pas d’audit externe.',
