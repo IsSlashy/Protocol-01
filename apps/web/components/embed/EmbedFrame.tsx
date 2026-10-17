@@ -247,7 +247,10 @@ function LinkPay(props: { integrator: Integrator; amount: string; tell: Tell; se
   const short = typeof lamports === "bigint" && !check.ok && check.reason === "overBalance" ? lamports + fee - ready : 0n;
   const [prepared, setPrepared] = useState<PreparedPayment | null>(null);
   const [state, setState] = useState<{ phase: "idle" | "sending" } | { phase: "failed"; reason: string } | { phase: "sent"; link: string }>({ phase: "idle" });
-  const sentRef = useRef(false);
+  // r2 and r5 (2026-10-17): set BEFORE the state leaves "idle", so nothing cancels the prepared payment a send is using
+  const sending = useRef(false);
+  // a new proof after a failed send, on "Try again"
+  const [attempt, setAttempt] = useState(0);
   // the first-party step asked once per session: to pay exactly what is missing, or to end when nothing is
   const asked = useRef<FrameKeySession | null>(null);
   // the tab may close by itself: look again every 2 s while there is one
@@ -270,7 +273,7 @@ function LinkPay(props: { integrator: Integrator; amount: string; tell: Tell; se
 
   // the proof starts as soon as the balance covers it (D-V19 reading (b)): the click only submits
   useEffect(() => {
-    if (!wallet || !check.ok || state.phase !== "idle") return;
+    if (!wallet || !check.ok || sending.current) return;
     let cancelled = false;
     let pp: PreparedPayment | null = null;
     try {
@@ -289,30 +292,39 @@ function LinkPay(props: { integrator: Integrator; amount: string; tell: Tell; se
     }
     return () => {
       cancelled = true;
-      if (pp && !sentRef.current) pp.cancel();
-      setPrepared(null);
+      // a prepared payment a send has taken is the send's own: cancelling it here left r2's and r5's click with no
+      // outcome (the effect ran again when the state left "idle", and its clean-up cancelled the proof being sent)
+      if (pp && !sending.current) pp.cancel();
+      if (!sending.current) setPrepared(null);
     };
-    // re-planned only when the payment or the balance's readiness changes
-  }, [wallet, check.ok, check.ok ? check.lamports : 0n, state.phase === "idle"]);
+    // re-planned only when the payment, the balance's readiness or a retry changes; never when a send starts
+  }, [wallet, check.ok, check.ok ? check.lamports : 0n, attempt]);
 
   // a click the gate refused (a press from before the frame was in view and in focus for a second): never swallowed,
   // the user is told to click again; the anti-clickjacking rule itself is unchanged
   const [refused, setRefused] = useState(false);
+  // every click ends in something seen: the link, a stage, or a line saying why not
   async function pay() {
-    if (!wallet || !prepared || state.phase !== "idle") return;
-    if (!gate.accepts()) return setRefused(true);
+    if (state.phase !== "idle") return;
+    if (!wallet || !prepared || !gate.accepts()) return setRefused(true);
     setRefused(false);
+    sending.current = true;
     setState({ phase: "sending" });
     try {
       const r = await wallet.send(prepared, { mode: "immediate" });
-      sentRef.current = true;
       if (!r.claimLink) throw new Error("no link");
       setState({ phase: "sent", link: r.claimLink });
       tell("sent");
     } catch (e) {
+      // said here with "Try again"; the partner hears an outcome only when the user ends it (sent, cancelled, closed)
       setState({ phase: "failed", reason: t(errorKey(e, "sendGeneric")) });
-      tell("failed");
     }
+  }
+  function retry() {
+    sending.current = false;
+    setPrepared(null);
+    setState({ phase: "idle" });
+    setAttempt((n) => n + 1);
   }
 
 
@@ -339,7 +351,14 @@ function LinkPay(props: { integrator: Integrator; amount: string; tell: Tell; se
         </div>
       )}
       {check.ok && !prepared && state.phase === "idle" && <Busy text={t("v2.embed.proving")} />}
-      {state.phase === "failed" && <p className="text-sm text-p01-red">{t("v2.embed.failed").replace("{reason}", state.reason)}</p>}
+      {state.phase === "failed" && (
+        <div className="space-y-2" data-testid="embed-failed">
+          <p className="text-sm text-p01-red">{t("v2.embed.failed").replace("{reason}", state.reason)}</p>
+          <button type="button" className="btn-secondary w-full" onClick={retry} data-testid="embed-retry">
+            {t("v2.pairPage.fundAgain")}
+          </button>
+        </div>
+      )}
       <button
         type="button"
         className={PRIMARY}
