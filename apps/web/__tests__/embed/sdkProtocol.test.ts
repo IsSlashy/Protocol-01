@@ -18,6 +18,7 @@ const loofta = () => integratorById('loofta')!;
 const SECRET = 'A'.repeat(42) + 'E';
 const LINK = { type: 'styx:open', v: 2, id: 'abcdef0123456789', mode: 'link', amount: '0.5' };
 const CLAIM = { type: 'styx:open', v: 2, id: 'abcdef0123456789', mode: 'claim', secret: SECRET };
+const SEND = { type: 'styx:open', v: 2, id: 'abcdef0123456789', mode: 'send', amount: '0.5', to: 'R'.repeat(311) };
 const WORDS = Array.from({ length: 24 }, () => 'abandon');
 const NONCE = '0123456789abcdef0123456789abcdef';
 
@@ -64,6 +65,10 @@ describe('the request a frame takes', () => {
   it('two exact shapes, nothing more', () => {
     expect(parseRequest(LINK)).toEqual({ id: LINK.id, mode: 'link', amount: '0.5' });
     expect(parseRequest(CLAIM)).toEqual({ id: CLAIM.id, mode: 'claim', secret: SECRET });
+    expect(parseRequest(SEND)).toEqual({ id: SEND.id, mode: 'send', amount: '0.5', to: SEND.to });
+    for (const bad of [{ ...SEND, to: '' }, { ...SEND, to: 'a b' }, { ...SEND, to: 'x'.repeat(2049) }, { ...SEND, to: 5 }, { ...SEND, secret: SECRET }, { ...SEND, amount: '0' }]) {
+      expect(parseRequest(bad), JSON.stringify(bad).slice(0, 80)).toBeNull();
+    }
     const bad = [
       { ...LINK, v: 1 },
       { ...LINK, type: 'styx:send' },
@@ -223,7 +228,7 @@ describe('the public loader', () => {
   it('is the same file in the package and on styx.cash, and holds no protocol code, storage or network call', () => {
     expect(readFileSync(PUBLIC, 'utf8')).toBe(source);
     expect(source).not.toMatch(/pool-core|pay-core|stark|prover|localStorage|indexedDB|sessionStorage|document\.cookie|signMessage|signTransaction|fetch\(|XMLHttpRequest|sendBeacon|import\s|eval\(|new Function|window\.open/);
-    expect(Object.keys(loader).sort()).toEqual(['claimLink', 'mount', 'payLink']);
+    expect(Object.keys(loader).sort()).toEqual(['claimLink', 'mount', 'payLink', 'send']);
   });
 
   it('payLink frames styx.cash/embed/<id> with clipboard and share only, sends the request only to its frame and the Styx origin', async () => {
@@ -250,6 +255,17 @@ describe('the public loader', () => {
     expect(document.querySelectorAll('iframe')).toHaveLength(1);
     deliver('https://styx.cash', f.contentWindow, { type: 'styx:status', v: 2, id: msg.id, status: 'closed' });
     expect(document.querySelectorAll('iframe')).toHaveLength(0);
+  });
+
+  it('send hands the frame the amount and the recipient, to the Styx origin alone, and resolves with the status', async () => {
+    const p = (loader as unknown as { send: (o: { integrator: string; amount: string; to: string }) => Frame }).send({ integrator: 'loofta', amount: '0.5', to: 'R'.repeat(311) });
+    const { f, post } = lastFrame();
+    deliver('https://styx.cash', f.contentWindow, { type: 'styx:ready', v: 2 });
+    const [msg, target] = post.mock.calls[0];
+    expect(target).toBe('https://styx.cash');
+    expect(parseRequest(msg)).toEqual({ id: msg.id, mode: 'send', amount: '0.5', to: 'R'.repeat(311) });
+    deliver('https://styx.cash', f.contentWindow, { type: 'styx:status', v: 2, id: msg.id, status: 'sent' });
+    await expect(p).resolves.toEqual({ status: 'sent' });
   });
 
   it('claimLink takes the secret from the page URL, wipes it at once, and hands it to its frame alone', async () => {

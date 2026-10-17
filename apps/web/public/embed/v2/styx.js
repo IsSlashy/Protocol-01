@@ -145,6 +145,16 @@
   }
 
   /**
+   * A private payment of `amount` SOL to `to`, a Styx address or a Styx payment request (raw, or its styx.cash/pay link),
+   * from the user's Styx balance on your site. The frame shows both and the user confirms there; a public Solana wallet
+   * is refused. Resolves with { status: "sent" } once it landed, or another status.
+   *   send({ integrator: "<your id>", amount: "0.5", to: "<Styx address or request>", container?: element })
+   */
+  function send(options) {
+    return openFrame(options, { mode: "send", amount: String(options && options.amount), to: String(options && options.to) });
+  }
+
+  /**
    * Your claim page (<your origin>/r): reads the link's secret after its own "#", removes it from the address bar
    * and the history entry at once, and frames the claim into the user's Styx balance on your site.
    *   claimLink({ integrator: "<your id>", container?: element })   -> { status: "claimed" | ... }
@@ -166,7 +176,7 @@
 
   /**
    * Draws the Styx button inside `element` (its own shadow root, so the page's styles do not reach it). A click opens
-   * payLink for { integrator, amount }; onStatus gets the status. Returns { destroy }.
+   * payLink for { integrator, amount }, or send when `to` is given; onStatus gets the status. Returns { destroy }.
    */
   function mount(element, options) {
     var shadow = element.shadowRoot || element.attachShadow({ mode: "open" });
@@ -177,12 +187,12 @@
     button.type = "button";
     var dot = document.createElement("i");
     button.appendChild(dot);
-    button.appendChild(document.createTextNode(options.label || "Send a private link with Styx"));
+    button.appendChild(document.createTextNode(options.label || (options.to ? "Pay privately with Styx" : "Send a private link with Styx")));
     shadow.appendChild(style);
     shadow.appendChild(button);
     function onClick() {
       button.disabled = true;
-      payLink(options).then(function (outcome) {
+      (options.to ? send(options) : payLink(options)).then(function (outcome) {
         button.disabled = false;
         if (typeof options.onStatus === "function") options.onStatus(outcome);
       });
@@ -196,5 +206,5 @@
     };
   }
 
-  return { payLink: payLink, claimLink: claimLink, mount: mount };
+  return { payLink: payLink, send: send, claimLink: claimLink, mount: mount };
 });

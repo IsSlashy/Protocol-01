@@ -21,9 +21,14 @@ export const EMBED_V = 2;
 
 /**
  * link: the sender pays a claim link of `amount` SOL from this site's private balance (payLink);
+ * send: the sender pays `amount` SOL to `to`, a Styx address or a Styx payment request the partner names (send;
+ *   founder pick 2026-10-17: the frame shows both and the user confirms; a public Solana wallet is refused);
  * claim: the loader's claim page hands the frame the short link's secret it found after its own "#" (claimLink).
  */
-export type EmbedRequest = { id: string; mode: "link"; amount: string } | { id: string; mode: "claim"; secret: string };
+export type EmbedRequest =
+  | { id: string; mode: "link"; amount: string }
+  | { id: string; mode: "send"; amount: string; to: string }
+  | { id: string; mode: "claim"; secret: string };
 
 /**
  * sent: the link payment landed (its link is shown in the frame); claimed: the claim landed in this site's balance;
@@ -45,6 +50,9 @@ const AMOUNT = /^(?:0|[1-9][0-9]?)(?:\.[0-9]{1,9})?$/;
 const SECRET = /^[A-Za-z0-9_-]{43}$/;
 const LINK_KEYS = ["amount", "id", "mode", "type", "v"];
 const CLAIM_KEYS = ["id", "mode", "secret", "type", "v"];
+const SEND_KEYS = ["amount", "id", "mode", "to", "type", "v"];
+/** printable ASCII: a Styx address is 1,671 characters, its /pay link a little more */
+const RECIPIENT = /^[!-~]{1,2048}$/;
 const STATUSES: readonly EmbedStatus[] = ["sent", "claimed", "cancelled", "refused", "failed", "closed"];
 
 const sameKeys = (d: Record<string, unknown>, want: string[]) => {
@@ -52,7 +60,7 @@ const sameKeys = (d: Record<string, unknown>, want: string[]) => {
   return keys.length === want.length && keys.every((k, i) => k === want[i]);
 };
 
-/** The two request shapes, nothing more: an unknown key, a type or a format out of line refuses the whole message. */
+/** The three request shapes, nothing more: an unknown key, a type or a format out of line refuses the whole message. */
 export function parseRequest(data: unknown): EmbedRequest | null {
   if (!data || typeof data !== "object" || Array.isArray(data)) return null;
   const d = data as Record<string, unknown>;
@@ -62,6 +70,12 @@ export function parseRequest(data: unknown): EmbedRequest | null {
     if (!sameKeys(d, LINK_KEYS)) return null;
     if (typeof d.amount !== "string" || !AMOUNT.test(d.amount) || !/[1-9]/.test(d.amount)) return null;
     return { id: d.id, mode: "link", amount: d.amount };
+  }
+  if (d.mode === "send") {
+    if (!sameKeys(d, SEND_KEYS)) return null;
+    if (typeof d.amount !== "string" || !AMOUNT.test(d.amount) || !/[1-9]/.test(d.amount)) return null;
+    if (typeof d.to !== "string" || !RECIPIENT.test(d.to)) return null;
+    return { id: d.id, mode: "send", amount: d.amount, to: d.to };
   }
   if (d.mode === "claim") {
     if (!sameKeys(d, CLAIM_KEYS)) return null;

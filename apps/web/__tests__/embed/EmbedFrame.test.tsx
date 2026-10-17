@@ -22,6 +22,13 @@ const CLAIM = (() => {
 })();
 const SHORT = `https://styx.cash/r#${SECRET}`;
 const REQUEST_TEXT = 'R'.repeat(311);
+// an open Styx payment request (no amount in it) and one that names its own amount (lib/pay-v2/amount.ts layout)
+const OPEN_REQUEST = (() => {
+  const raw = Uint8Array.from({ length: 233 }, (_, i) => (i === 0 ? 1 : 7));
+  raw.fill(0, 217, 225);
+  return Buffer.from(raw).toString('base64url');
+})();
+const PRICED_REQUEST = Buffer.from(Uint8Array.from({ length: 233 }, (_, i) => (i === 0 ? 1 : 7))).toString('base64url');
 
 const live: { value: PayV2Value; frames: unknown[] } = { value: { wallet: null, depositSigner: null }, frames: [] };
 vi.mock('@/components/WalletProvider', () => ({ WalletProvider: ({ children }: { children: ReactNode }) => <>{children}</> }));
@@ -217,6 +224,38 @@ describe('the SDK frame: what a partner page receives', () => {
     await act(async () => finish({ planId: 'p1', attempts: 1, slot: 5n, claimLink: CLAIM }));
     await screen.findByTestId('embed-link-url');
     expect(prepared.cancel).not.toHaveBeenCalled();
+  });
+
+  it('send: the partner names a Styx request and the amount; the frame shows both, the user confirms, the partner hears sent', async () => {
+    const w = wallet({ ready: 1_000_000_000n });
+    live.value = { wallet: w as never, depositSigner: null, privateBalance: null, opening: false };
+    await frame();
+    deliver(LOOFTA, parent, { type: 'styx:open', v: 2, id: ID, mode: 'send', amount: '0.25', to: OPEN_REQUEST });
+    expect((await screen.findByTestId('embed-recipient')).textContent).toContain(OPEN_REQUEST.slice(-8));
+    const confirm = screen.getByTestId('embed-confirm');
+    expect(confirm.textContent).toBe('Pay 0.25 SOL');
+    await waitFor(() => expect(confirm).not.toBeDisabled());
+    expect(w.planPayment).toHaveBeenCalledWith(expect.objectContaining({ to: { kind: 'request', text: OPEN_REQUEST }, amountLamports: 250_000_000n }));
+    fireEvent.click(confirm);
+    await screen.findByTestId('embed-paid');
+    expect(posted().map((c) => c[0].status ?? c[0].type)).toEqual(['styx:ready', 'sent']);
+    surfaceIsStatusesOnly();
+    expect(JSON.stringify(posted())).not.toContain(OPEN_REQUEST);
+  });
+
+  it('send: a public Solana wallet, a damaged recipient or a request for another amount is refused before anything is planned', async () => {
+    for (const to of ['7gWpzSZALYz3Um8G7yUxaT6Av2tvw1Cn6VAhSZSB6QmU', 'not-a-recipient', PRICED_REQUEST]) {
+      parent.postMessage.mockClear();
+      const w = wallet({ ready: 1_000_000_000n });
+      live.value = { wallet: w as never, depositSigner: null, privateBalance: null, opening: false };
+      const r = await frame();
+      deliver(LOOFTA, parent, { type: 'styx:open', v: 2, id: ID, mode: 'send', amount: '0.25', to });
+      await screen.findByTestId('embed-send-refused');
+      expect(w.planPayment).not.toHaveBeenCalled();
+      expect(screen.queryByTestId('embed-confirm')).toBeNull();
+      await waitFor(() => expect(posted().map((c) => c[0].status ?? c[0].type)).toEqual(['styx:ready', 'refused']));
+      r.unmount();
+    }
   });
 
   it('a claim on the partner page: the secret opened here, claimed into this site balance, then "claimed"', async () => {
