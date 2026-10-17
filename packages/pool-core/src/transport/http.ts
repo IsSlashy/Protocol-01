@@ -28,9 +28,13 @@ async function bytes(r: Awaited<ReturnType<FetchLike>>, what: string): Promise<U
   return new Uint8Array(await r.arrayBuffer());
 }
 
-/** rangeblocks-2026-10-17: the ranges asked ahead of the one being read, and the ranges kept (857 kB the largest today) */
-const RANGES_AHEAD = 2;
-const RANGES_KEPT = 6;
+/**
+ * rangeblocks-2026-10-17: the ranges asked ahead of the one being read (the core applies in order, so one slow answer
+ * over Tor holds the rest: 4 ahead took 14.2 s against 17.1 s for 2, mean of 3 simulated Tor cold syncs), and the
+ * ranges kept (857 kB the largest today)
+ */
+const RANGES_AHEAD = 4;
+const RANGES_KEPT = 8;
 
 /**
  * `ranges` (default on, rangeblocks-2026-10-17): a missing window comes in the aligned range of 256 epochs that holds
