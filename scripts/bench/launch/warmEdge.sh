@@ -21,5 +21,5 @@ FULL=$(( (LAST + 1) / 256 * 256 ))
   [ $(( (LAST + 1) / 16 * 16 )) -gt "$FULL" ] && seq "$FULL" 16 $(( (LAST + 1) / 16 * 16 - 16 )) | awk '{print $1 "-" $1 + 15}'
 } | xargs -P 4 -I{} sh -c 'curl -s -o /dev/null -w "range {} %{http_code} %{size_download} %header{x-vercel-cache}\n" "$B/api/v2/mirror?range={}"' >> "$OUT"
 date -u +%FT%TZ >> "$OUT"
-awk 'NF==4&&$1!="range"{n++; if($2!=200)bad++; if($3>m)m=$3; c[$4]++} END{printf "windows %d non200 %d max %d", n, bad+0, m; for(k in c) printf " %s=%d", k, c[k]; print ""}' "$OUT"
+awk 'NF>=3&&$1!="range"{n++; if($2!=200)bad++; if($3>m)m=$3; c[$4]++} END{printf "windows %d non200 %d max %d", n, bad+0, m; for(k in c) printf " %s=%d", k, c[k]; print ""}' "$OUT"
 awk '$1=="range"&&NF>=4{n++; if($3!=200)bad++; if($4>m)m=$4; c[$5]++} END{printf "ranges %d non200 %d max %d", n, bad+0, m; for(k in c) printf " %s=%d", k, c[k]; print ""}' "$OUT"
