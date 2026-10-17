@@ -95,7 +95,11 @@ export function gridSync(o: {
   };
 }
 
-/** The mirror the core reads, its `?last` answers told to `saw` (the windows pass as they are). */
+/**
+ * The mirror the core reads, its `?last` answers told to `saw` (the windows pass as they are). verify7-2026-10-17: the
+ * private balance turns the ranges off through this mirror after a refused window or a failed check against the chain
+ * (easy.ts openPrivateBalance), so `dropRanges` reaches the mirror under it; without it a bad range was read again.
+ */
 export function watchLast(m: MirrorClient, saw: (epoch: bigint) => void): MirrorClient {
   return {
     async lastCompletedEpoch() {
@@ -104,5 +108,6 @@ export function watchLast(m: MirrorClient, saw: (epoch: bigint) => void): Mirror
       return e;
     },
     window: (e) => m.window(e),
+    dropRanges: () => m.dropRanges?.(),
   };
 }
