@@ -4,7 +4,7 @@
  * client IP reaches only the relayer's in-memory limiter of the current window;
  * nothing here logs or stores it. The mirror answers only by epoch number (one, or an aligned range of them).
  */
-import { OHTTP_LIMIT_KEY, type JobStatus, type Relayer } from '../relayer/index';
+import { NOT_READY_BODY, NOT_READY_STATUS, NotReadyError, OHTTP_LIMIT_KEY, type JobStatus, type Relayer } from '../relayer/index';
 import { mirrorRange, parseRange, type Mirror } from '../mirror/index';
 import { MEDIA_KEYS, MEDIA_RES, type Gateway } from '../ohttp/index';
 import { decodeRequest as decodeBRequest, encodeResponse as encodeBResponse } from '../ohttp/bhttp';
@@ -27,23 +27,33 @@ export function powRefusal(g: PowGate, why: PowRefusal): HttpReply {
 const bin = (b: Uint8Array): HttpReply => ({ status: 200, body: b, contentType: 'application/octet-stream' });
 const err = (status: number, m: string): HttpReply => ({ status, body: JSON.stringify({ error: m }), contentType: 'application/json' });
 
+/** w1fix: the ack, or the "not ready" answer (503, the ack's size and content type) while the worker catches up */
+async function acked(p: Promise<Uint8Array>): Promise<HttpReply> {
+  try {
+    return bin(await p);
+  } catch (e) {
+    if (e instanceof NotReadyError) return { status: NOT_READY_STATUS, body: NOT_READY_BODY, contentType: 'application/octet-stream' };
+    throw e;
+  }
+}
+
 export async function handleRelay(relayer: Relayer, submitterKey: Uint8Array, req: { method: string; ip: string; body?: Uint8Array }): Promise<HttpReply> {
   if (req.method === 'GET') return bin(submitterKey);
   if (req.method !== 'POST') return err(405, 'method');
   // every POST, whatever its body, gets the same fixed-size acknowledgment after the same delay
-  return bin(await relayer.submit(req.ip, req.body ?? new Uint8Array()));
+  return acked(relayer.submit(req.ip, req.body ?? new Uint8Array()));
 }
 
 /** POST one migrate_v1 request: the same fixed acknowledgment after the same delay. */
 export async function handleMigrate(relayer: Relayer, req: { method: string; ip: string; body?: Uint8Array }): Promise<HttpReply> {
   if (req.method !== 'POST') return err(405, 'method');
-  return bin(await relayer.migrate(req.ip, req.body ?? new Uint8Array()));
+  return acked(relayer.migrate(req.ip, req.body ?? new Uint8Array()));
 }
 
 /** POST one sweep_migrate request (era and X of a migration PDA): the same fixed acknowledgment after the same delay. */
 export async function handleSweep(relayer: Relayer, req: { method: string; ip: string; body?: Uint8Array }): Promise<HttpReply> {
   if (req.method !== 'POST') return err(405, 'method');
-  return bin(await relayer.sweep(req.ip, req.body ?? new Uint8Array()));
+  return acked(relayer.sweep(req.ip, req.body ?? new Uint8Array()));
 }
 
 /** WP10c: GET ?id=<32 hex> (jobIdOf of the sender's own statement): its state and queue position, nothing else */

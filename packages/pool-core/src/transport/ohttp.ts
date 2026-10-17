@@ -9,10 +9,10 @@
  * same bytes for every wallet.
  */
 import type { RelayerClient } from '../wallet/types';
-import { SUBMISSION_BYTES } from '../relayer/submission';
+import { isNotReadyBody, NOT_READY_STATUS, SUBMISSION_BYTES } from '../relayer/submission';
 import { decodeKeyConfig, encapsulateRequest, keyConfigPin, MEDIA_REQ, type FixedForTest, type KeyConfig } from '../ohttp/index';
 import { decodeResponse, encodeRequest } from '../ohttp/bhttp';
-import { httpError, httpRelayer, MIGRATE_PATH, RELAY_PATH, SWEEP_PATH, type FetchLike } from './http';
+import { catchingUpError, httpError, httpRelayer, MIGRATE_PATH, RELAY_PATH, SWEEP_PATH, type FetchLike } from './http';
 
 export const ROUTE_NOTICE_PLAIN =
   'No private route is set: our relayer sees your IP address when it relays this payment. It keeps no record that joins your IP address to the payment.';
@@ -78,6 +78,8 @@ export async function sealedCall(r: OhttpRoute, cfg: KeyConfig, fetchFn: FetchLi
   const res = await fetchFn(r.relayUrl, { method: 'POST', body: encRequest, headers: { 'content-type': MEDIA_REQ } });
   if (!res.ok) throw httpError('OHTTP relay', res.status);
   const out = decodeResponse(await openResponse(new Uint8Array(await res.arrayBuffer())));
+  // w1fix: the worker's "not ready" (sealed at the size of an ack): nothing was kept, the wallet sends it again later
+  if (out.status === NOT_READY_STATUS && isNotReadyBody(out.body)) throw catchingUpError('relayer over OHTTP');
   if (out.status !== 200) throw httpError('relayer over OHTTP', out.status);
   return out.body;
 }

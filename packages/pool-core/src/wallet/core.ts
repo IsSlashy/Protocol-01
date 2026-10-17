@@ -20,6 +20,7 @@ import { routeSend } from '../routing';
 import { oneDoorReach, planPaymentTopUp, planTopUp, SPREAD_MAX_S, SPREAD_MIN_S } from '../topup';
 import { encodeMigration, encodeSweep, migrationPda } from '../migrate';
 import { ROUTE_NOTICE_PLAIN } from '../transport/ohttp';
+import { isCatchingUp } from '../transport/http';
 import { buildAttempt, encodeStatement, planVjs, residualR4, writeHandoff, PlanError, pkLimbs, type Attempt, type BuilderContext, type Payee, type RootContext, type VjsPlan } from '../vjs';
 import { decodeSubmission, encodeSubmission, type Submission } from '../relayer/submission';
 import { MAX_AUTO_RETRIES, mintedValue, OWN_EXIT_CAP_MAX_SECONDS, OWN_EXIT_CAP_MIN_SECONDS, V1_POOL_DENOMINATIONS, type PoolParams } from '../constants';
@@ -36,6 +37,15 @@ import { EXIT_GRID, EXIT_SPREAD_SECONDS, exactExitRisk, requestTimeCheck, selfLi
 const DISCREET_MARGIN_SLOTS = 40n;
 /** fix-2026-10-11 D1: how many times a submission the relayer did not answer is sent again (the same bytes) */
 export const HANDOVER_RESENDS = 2;
+/**
+ * w1fix-2026-10-17: a payment the relayer answered "catching up" (it kept nothing) is sent again after this wait,
+ * doubled each time up to CATCH_UP_RETRY_MAX_MS, until CATCH_UP_STOP_SLOTS before its t_hi (the worker's precheck
+ * headroom, 150 slots, plus one longest wait) or CATCH_UP_MAX_MS in all; then the wallet stops with 'catching-up'.
+ */
+export const CATCH_UP_RETRY_MS = 10_000;
+export const CATCH_UP_RETRY_MAX_MS = 60_000;
+export const CATCH_UP_STOP_SLOTS = 300n;
+export const CATCH_UP_MAX_MS = 900_000;
 /**
  * speed2-2026-10-15 (founder pick): how often a wallet that awaits a landing asks for it, the same for every wallet:
  * the job status (waitLanding) and the polled landing feed of the read route (apps/web PayV2Live, chain/poolChain.ts).
@@ -485,9 +495,23 @@ export function createStyxWallet(deps: StyxWalletDeps) {
    * is not known there (the worker answers a copy of a job it holds with that job: relayer/index.ts). Returns the first
    * failure when the relayer never acknowledged the job (the caller throws it if nothing lands), else null.
    */
-  async function handOver(body: Uint8Array, planId: string, id: string, o: { resendMs?: number }): Promise<unknown> {
+  async function handOver(body: Uint8Array, planId: string, id: string, tHi: bigint, o: { resendMs?: number; catchUpRetryMs?: number }): Promise<unknown> {
     let first: unknown;
-    try { await deps.relayer.submit(body); return null; } catch (e) { if (refusalStatus(e) !== null) throw e; first = e; }
+    // w1fix-2026-10-17: a relayer still catching up with the pool kept nothing (transport/http.ts isCatchingUp): the
+    // same bytes again after a growing wait, said plainly, while the statement can still land
+    const t0 = Date.now();
+    for (let k = 0; ; k++) {
+      try { await deps.relayer.submit(body); return null; } catch (e) {
+        if (!isCatchingUp(e)) { if (refusalStatus(e) !== null) throw e; first = e; break; }
+      }
+      const wait = Math.min((o.catchUpRetryMs ?? CATCH_UP_RETRY_MS) * 2 ** Math.min(k, 16), CATCH_UP_RETRY_MAX_MS);
+      const c = await deps.chain.clock().catch(() => null);
+      if ((c && c.slot + CATCH_UP_STOP_SLOTS >= tHi) || Date.now() - t0 + wait > CATCH_UP_MAX_MS) {
+        throw new PlanError('catching-up', 'the relayer is still catching up with the pool: nothing was sent, try again in a few minutes');
+      }
+      emit({ kind: 'relayerCatchingUp', planId, retryInMs: wait });
+      await new Promise((r) => setTimeout(r, wait));
+    }
     emit({ kind: 'stillProcessing', planId });
     for (let k = 0; k < HANDOVER_RESENDS; k++) {
       await new Promise((r) => setTimeout(r, (o.resendMs ?? 3_000) * 2 ** k));
@@ -967,7 +991,7 @@ export function createStyxWallet(deps: StyxWalletDeps) {
       return { plan, proofStartedAt: st.startedAt, cancel: () => { st.next?.cancel(); prepared.delete(plan.id); } };
     },
     /** Send: guard first (hold never sends), then per attempt: prove, write the backup, hand to the relayer, wait for the landing. */
-    async send(pp: PreparedPayment, o: { mode?: 'immediate' | 'discreet'; waitLandingMs?: number; via?: (body: Uint8Array) => Promise<unknown>; discreetWaitMs?: number; discreetPollMs?: number; statusPollMs?: number; queueWaitMs?: number; resendMs?: number } = {}): Promise<SendResult> {
+    async send(pp: PreparedPayment, o: { mode?: 'immediate' | 'discreet'; waitLandingMs?: number; via?: (body: Uint8Array) => Promise<unknown>; discreetWaitMs?: number; discreetPollMs?: number; statusPollMs?: number; queueWaitMs?: number; resendMs?: number; catchUpRetryMs?: number } = {}): Promise<SendResult> {
       const st = prepared.get(pp.plan.id);
       if (!st || !st.ctx || !st.vp || !st.next) throw new PlanError('cancelled', 'this payment was cancelled');
       const sendMode = o.mode ?? 'immediate';
@@ -1025,7 +1049,7 @@ export function createStyxWallet(deps: StyxWalletDeps) {
         const landed = new Promise<bigint>((ok) => landings.set(nf1, ok));
         const body = encodeSubmission({ mode: sendMode, kind: 'real', statement: pub, proof, records: at.records, recipient: at.recipient, claimSig: padSig(st.pad, proof, pub, st.submitter) });
         let unacked: unknown = null;
-        if (o.via) await o.via(body); else unacked = await handOver(body, pp.plan.id, jobIdHex(pub), o);
+        if (o.via) await o.via(body); else unacked = await handOver(body, pp.plan.id, jobIdHex(pub), at.statement.tHi, o);
         emit({ kind: 'transactionSent', planId: pp.plan.id, attempt: attempt + 1 });
         const slot = await waitLanding(landed, jobIdHex(pub), pp.plan.id, at.statement.tHi, nf1, o);
         landings.delete(nf1);
@@ -1156,7 +1180,7 @@ export function createStyxWallet(deps: StyxWalletDeps) {
      * link's one-time key only. Whoever holds the link can do this, once. The payer, who made the link, sees when it is
      * redeemed (inherent, WP10d r65); the amount stays hidden on chain.
      */
-    async claim(linkText: string, o: { waitLandingMs?: number } = {}): Promise<SendResult> {
+    async claim(linkText: string, o: { waitLandingMs?: number; catchUpRetryMs?: number } = {}): Promise<SendResult> {
       const v = need(vault, 'claim');
       const p = need(params, 'params');
       let link: ClaimLink;
@@ -1184,7 +1208,7 @@ export function createStyxWallet(deps: StyxWalletDeps) {
       await writeHandoff(ctx, vp, run.at);
       const nf1 = toHex(run.at.statement.nf1);
       const landed = new Promise<bigint>((ok) => landings.set(nf1, ok));
-      const unacked = await handOver(encodeSubmission({ mode: 'immediate', kind: 'real', statement: run.pub, proof, records: run.at.records, recipient: run.at.recipient, claimSig: sig }), id, jobIdHex(run.pub), {});
+      const unacked = await handOver(encodeSubmission({ mode: 'immediate', kind: 'real', statement: run.pub, proof, records: run.at.records, recipient: run.at.recipient, claimSig: sig }), id, jobIdHex(run.pub), run.at.statement.tHi, o);
       emit({ kind: 'transactionSent', planId: id, attempt: 1 });
       const slot = await Promise.race([landed, new Promise<null>((r) => setTimeout(() => r(null), o.waitLandingMs ?? 120_000))]);
       landings.delete(nf1);
@@ -1220,7 +1244,7 @@ export function createStyxWallet(deps: StyxWalletDeps) {
      * The payer takes back an unclaimed link payment once t_exp has passed (refund branch rb 1: d_ref = 0 and beta_ref,
      * which only the payer holds) into a Styx note of its own. The pool refuses it before t_exp and after a claim.
      */
-    async refundClaim(refundId: string, o: { waitLandingMs?: number } = {}): Promise<SendResult> {
+    async refundClaim(refundId: string, o: { waitLandingMs?: number; catchUpRetryMs?: number } = {}): Promise<SendResult> {
       const v = need(vault, 'refund');
       const p = need(params, 'params');
       const e = v.get(refundId);
@@ -1247,7 +1271,7 @@ export function createStyxWallet(deps: StyxWalletDeps) {
       await writeHandoff(ctx, vp, run.at);
       const nf1 = toHex(run.at.statement.nf1);
       const landed = new Promise<bigint>((ok) => landings.set(nf1, ok));
-      const unacked = await handOver(encodeSubmission({ mode: 'immediate', kind: 'real', statement: run.pub, proof, records: run.at.records, recipient: run.at.recipient, claimSig: padSig(pad, proof, run.pub, submitter) }), id, jobIdHex(run.pub), {});
+      const unacked = await handOver(encodeSubmission({ mode: 'immediate', kind: 'real', statement: run.pub, proof, records: run.at.records, recipient: run.at.recipient, claimSig: padSig(pad, proof, run.pub, submitter) }), id, jobIdHex(run.pub), run.at.statement.tHi, o);
       emit({ kind: 'transactionSent', planId: id, attempt: 1 });
       const slot = await Promise.race([landed, new Promise<null>((r) => setTimeout(() => r(null), o.waitLandingMs ?? 120_000))]);
       landings.delete(nf1);

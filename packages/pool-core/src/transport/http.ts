@@ -8,7 +8,7 @@
  */
 import type { MirrorClient } from '../sync';
 import type { RelayerClient } from '../wallet/types';
-import { SUBMISSION_BYTES } from '../relayer/submission';
+import { isNotReadyBody, NOT_READY_STATUS, SUBMISSION_BYTES } from '../relayer/submission';
 import { decodeRange, expandWindow, RANGE_SIZES, rangeQuery } from '../mirror/index';
 
 export type FetchLike = (url: string, init?: { method?: string; body?: Uint8Array; headers?: Record<string, string> }) => Promise<{
@@ -23,8 +23,20 @@ export const SWEEP_PATH = '/api/v2/sweep';
 /** fix-2026-10-11 D1: a failed answer carries its HTTP status (wallet/core.ts refusalStatus: a refusal or not) */
 export const httpError = (what: string, status: number): Error => Object.assign(new Error(`${what}: HTTP ${status}`), { status });
 
+/**
+ * w1fix-2026-10-17: the worker's "not ready" answer (relayer/submission.ts NOT_READY_BODY): its replica is catching up
+ * and it kept nothing of the request, so the wallet sends the same bytes again later (wallet/core.ts handOver). Any
+ * other 503 (the site's forward that gave up, say) still says nothing of whether the request was taken.
+ */
+export const catchingUpError = (what: string): Error =>
+  Object.assign(new Error(`${what}: the relayer is catching up with the pool, retry later`), { status: NOT_READY_STATUS, catchingUp: true });
+export const isCatchingUp = (e: unknown): boolean => (e as { catchingUp?: unknown } | null)?.catchingUp === true;
+
 async function bytes(r: Awaited<ReturnType<FetchLike>>, what: string): Promise<Uint8Array> {
-  if (!r.ok) throw httpError(what, r.status);
+  if (!r.ok) {
+    if (r.status === NOT_READY_STATUS && isNotReadyBody(new Uint8Array(await r.arrayBuffer().catch(() => new ArrayBuffer(0))))) throw catchingUpError(what);
+    throw httpError(what, r.status);
+  }
   return new Uint8Array(await r.arrayBuffer());
 }
 

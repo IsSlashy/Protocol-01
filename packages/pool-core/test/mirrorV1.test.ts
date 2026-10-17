@@ -20,10 +20,11 @@ describe('mirror over RPC: version-1 chunk transactions', () => {
     const data = new Uint8Array([...disc, ...payload]);
     const conn = {
       rpcEndpoint: 'http://unused',
-      getSignaturesForAddress: async () => [{ signature: 'S1', slot: 5, err: null }],
       getTransaction: async () => { throw new Error('failed to get transaction: Transaction version (1) is not supported by the requesting client'); },
     };
+    // w1fix-2026-10-17: the signatures are read by raw JSON-RPC too (one timeout and retry path for every mirror read)
     const raw = async (method: string, params: unknown[]) => {
+      if (method === 'getSignaturesForAddress') return [{ signature: 'S1', slot: 5, err: null }];
       expect(method).toBe('getTransaction');
       expect((params[1] as { maxSupportedTransactionVersion: number }).maxSupportedTransactionVersion).toBe(1);
       return {

@@ -183,12 +183,46 @@ export function rpcEpochSource(rpc: MirrorRpc, o: { epochSlots: number; firstSlo
 /** One raw JSON-RPC call (the result field), for reads @solana/web3.js does not decode. */
 export type RawRpc = (method: string, params: unknown[]) => Promise<unknown>;
 
-export function rawRpcOf(endpoint: string): RawRpc {
+export interface RawRpcOptions {
+  /** one request's limit, its answer read included (default 15,000 ms) */
+  timeoutMs?: number;
+  /** tries of one call (default 4) */
+  tries?: number;
+  /** the wait before the second try, doubled before each next one (default 1,000 ms) */
+  backoffMs?: number;
+  /** one line per failed try: the method and the error, never the endpoint (its URL carries the provider's key) */
+  log?: (line: string) => void;
+  fetch?: typeof fetch;
+  sleep?: (ms: number) => Promise<void>;
+}
+
+/**
+ * w1fix-2026-10-17 (finding W1): every read of the mirror goes through here, each try cut after timeoutMs and tried again
+ * after a growing wait. Without a timeout a read the RPC never answered held a fresh worker's catch-up for minutes
+ * (about one window per 3 minutes in the xlock local run: Node's fetch waits 300 s for headers). An error the RPC gives
+ * in its answer (a JSON-RPC error) is tried again too: a rate limit says so there.
+ */
+export function rawRpcOf(endpoint: string, o: RawRpcOptions = {}): RawRpc {
+  const f = o.fetch ?? fetch;
+  const tries = Math.max(1, o.tries ?? 4);
+  const sleep = o.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
   return async (method, params) => {
-    const res = await fetch(endpoint, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }) });
-    const j = (await res.json()) as { result?: unknown; error?: { message?: string } };
-    if (j.error) throw new Error(`${method}: ${j.error.message ?? 'rpc error'}`);
-    return j.result ?? null;
+    for (let k = 1; ; k++) {
+      try {
+        const res = await f(endpoint, {
+          method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }),
+          signal: AbortSignal.timeout(o.timeoutMs ?? 15_000),
+        });
+        const j = (await res.json().catch(() => { throw new Error(`HTTP ${res.status}`); })) as { result?: unknown; error?: { message?: string } };
+        if (j.error) throw new Error(j.error.message ?? 'rpc error');
+        return j.result ?? null;
+      } catch (e) {
+        const why = ((e as Error).name === 'TimeoutError' ? `no answer in ${o.timeoutMs ?? 15_000} ms` : String((e as Error).message)).replace(/https?:\/\/\S+/g, '<rpc>').slice(0, 120);
+        o.log?.(`mirror rpc: ${method} failed (try ${k} of ${tries}): ${why}`);
+        if (k >= tries) throw new Error(`${method}: ${why}`);
+        await sleep((o.backoffMs ?? 1_000) * 2 ** (k - 1));
+      }
+    }
   };
 }
 
@@ -198,20 +232,26 @@ interface JsonTx {
   transaction: { message: { accountKeys: string[]; instructions: { programIdIndex: number; accounts: number[]; data: string }[] } };
 }
 
+type SigInfo = { signature: string; slot: number; err: unknown };
+
 /**
- * MirrorRpc over @solana/web3.js for signatures and slots; transactions are read by raw JSON-RPC with version 1
- * accepted, because the relayer sends its 3,840-byte chunk writes as version-1 transactions (chain/txv1.ts) and
- * getTransaction with maxSupportedTransactionVersion 0 refuses them (WP10 devnet finding, 2026-10-04).
+ * MirrorRpc over raw JSON-RPC (the endpoint of `conn`); transactions are read with version 1 accepted, because the
+ * relayer sends its 3,840-byte chunk writes as version-1 transactions (chain/txv1.ts) and getTransaction with
+ * maxSupportedTransactionVersion 0 refuses them (WP10 devnet finding, 2026-10-04). w1fix-2026-10-17: the slot and the
+ * signatures are read there too (they went through @solana/web3.js, which has no timeout), so every read of the mirror
+ * has rawRpcOf's timeout, tries and log line.
  */
-export function connectionMirrorRpc(conn: import('@solana/web3.js').Connection, raw: RawRpc = rawRpcOf(conn.rpcEndpoint)): MirrorRpc {
+export function connectionMirrorRpc(conn: Pick<import('@solana/web3.js').Connection, 'rpcEndpoint'>, raw: RawRpc = rawRpcOf(conn.rpcEndpoint)): MirrorRpc {
   const b58 = getBase58Encoder();
   const getTx = (sig: string) => raw('getTransaction', [sig, { encoding: 'json', commitment: 'finalized', maxSupportedTransactionVersion: 1 }]) as Promise<JsonTx | null>;
+  const sigsOf = async (address: string, before: string | undefined, limit: number): Promise<SigInfo[]> =>
+    ((await raw('getSignaturesForAddress', [address, { commitment: 'finalized', limit, ...(before ? { before } : {}) }])) as SigInfo[] | null) ?? [];
   const vjsDisc = createHash('sha256').update('global:vp_vjs').digest().subarray(0, 8);
   const chunkDisc = createHash('sha256').update('global:write_chunk').digest().subarray(0, 8);
   return {
-    finalizedSlot: () => conn.getSlot('finalized'),
+    finalizedSlot: async () => Number(await raw('getSlot', [{ commitment: 'finalized' }])),
     async signatures(program, opts) {
-      const r = await conn.getSignaturesForAddress(program, { before: opts.before, limit: opts.limit }, 'finalized');
+      const r = await sigsOf(program.toBase58(), opts.before, opts.limit);
       return r.map((s) => ({ signature: s.signature, slot: s.slot, err: s.err }));
     },
     async transaction(sig) {
@@ -227,7 +267,7 @@ export function connectionMirrorRpc(conn: import('@solana/web3.js').Connection, 
       };
     },
     async chunkData(buffer, before, limit) {
-      const sigs = await conn.getSignaturesForAddress(new PublicKey(buffer), { before, limit }, 'finalized');
+      const sigs = await sigsOf(buffer, before, limit);
       const out: Uint8Array[] = [];
       for (const s of sigs) {
         if (s.err) continue;

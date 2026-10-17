@@ -86,10 +86,21 @@ export interface RelayerConfig {
   discreetHeadroomSlots?: bigint;
   /** one fixed budget for the relayer key (founder 2026-10-05): flows wait for it instead of failing */
   budget?: BudgetConfig;
+  /**
+   * w1fix-2026-10-17 (finding W1): false while the worker's replica catches up (a fresh volume). A submission, a
+   * migration or a sweep is then neither checked nor kept: after the same fixed delay the answer is NotReadyError (the
+   * handlers send NOT_READY_BODY) instead of the ack. Unset: always ready (the site's own service, the tests).
+   */
+  ready?: () => boolean;
+}
+
+/** w1fix: thrown by submit, migrate and sweep, after the ack's fixed delay, while the worker is not ready (nothing kept) */
+export class NotReadyError extends Error {
+  constructor() { super('the relayer is catching up with the pool'); this.name = 'NotReadyError'; }
 }
 
 export interface Relayer {
-  /** ip is used only by the in-memory limiter of the current window */
+  /** ip is used only by the in-memory limiter of the current window; NotReadyError while the worker catches up */
   submit(ip: string, body: Uint8Array): Promise<Uint8Array>;
   /** migrate_v1 request (one v1 note into v2): the same fixed answer after the same delay */
   migrate(ip: string, body: Uint8Array): Promise<Uint8Array>;
@@ -476,35 +487,27 @@ export function createRelayer(cfg: RelayerConfig): Relayer {
     }
   }
 
+  /**
+   * One answer: the ack after the fixed delay, or, while the worker is not ready (w1fix), NotReadyError after the same
+   * delay with nothing taken: whatever the body, so a cover and a real submission still get the same answer.
+   */
+  async function answer(ip: string, take: () => Promise<void>): Promise<Uint8Array> {
+    const t0 = now();
+    const ready = !cfg.ready || cfg.ready();
+    if (!ready) log('refused: catching up');
+    else if (allow(ip)) track(take());
+    else log('refused: rate');
+    const wait = ACK_DELAY_MS - (now() - t0);
+    if (wait > 0) await sleep(wait);
+    if (!ready) throw new NotReadyError();
+    return ack();
+  }
+
   return {
-    async submit(ip, body) {
-      const t0 = now();
-      if (allow(ip)) {
-        // the flow runs detached: the answer never waits for, nor reports, the outcome
-        track(handle(body).catch((e) => log(`error: ${errText(e)}`)));
-      } else {
-        log('refused: rate');
-      }
-      const wait = ACK_DELAY_MS - (now() - t0);
-      if (wait > 0) await sleep(wait);
-      return ack();
-    },
-    async migrate(ip, body) {
-      const t0 = now();
-      if (allow(ip)) track(handleMigration(body).catch((e) => log(`error: ${(e as Error).message}`)));
-      else log('refused: rate');
-      const wait = ACK_DELAY_MS - (now() - t0);
-      if (wait > 0) await sleep(wait);
-      return ack();
-    },
-    async sweep(ip, body) {
-      const t0 = now();
-      if (allow(ip)) track(handleSweep(body).catch((e) => log(`error: ${(e as Error).message}`)));
-      else log('refused: rate');
-      const wait = ACK_DELAY_MS - (now() - t0);
-      if (wait > 0) await sleep(wait);
-      return ack();
-    },
+    // the flow runs detached: the answer never waits for, nor reports, the outcome
+    submit: (ip, body) => answer(ip, () => handle(body).catch((e) => log(`error: ${errText(e)}`))),
+    migrate: (ip, body) => answer(ip, () => handleMigration(body).catch((e) => log(`error: ${(e as Error).message}`))),
+    sweep: (ip, body) => answer(ip, () => handleSweep(body).catch((e) => log(`error: ${(e as Error).message}`))),
     receivedFields: () => [...fields],
     status(id) {
       const j = jobs.get(id);

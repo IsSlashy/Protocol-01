@@ -34,6 +34,11 @@ export type StyxEvent =
    * processing, never that it was not sent.
    */
   | { kind: 'stillProcessing'; planId: string }
+  /**
+   * w1fix-2026-10-17: the relayer answered that it is still catching up with the pool (a worker on a fresh volume) and
+   * kept nothing: nothing has left; the wallet sends the same payment again in `retryInMs`, while it can still land.
+   */
+  | { kind: 'relayerCatchingUp'; planId: string; retryInMs: number }
   /** WP10c: the payment's place at the relayer: n >= 1 waits for a free buffer (1 = next), 0 = being sent now */
   | { kind: 'queued'; planId: string; position: number }
   | { kind: 'confirmed'; planId: string; slot: bigint }
