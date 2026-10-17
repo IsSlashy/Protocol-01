@@ -26,8 +26,9 @@ import { platformCsprng, randomBytes } from '../src/rng.js';
 import { concat, toHex, u64le, utf8 } from '../src/felt.js';
 import { decodeClaimLink, encodeClaimLink, newLinkKey } from '../src/claim.js';
 import {
-  openShortLink, sealShortLink, shortLinkPayload, shortLinkSecrets, shortLinkUrl, shortLinkWalletKey, SHORT_LINK_BLOB_BYTES,
+  openShortLink, sealShortLink, shortLinkKeys, shortLinkPayload, shortLinkSecrets, shortLinkUrl, shortLinkWalletKey, SHORT_LINK_BLOB_BYTES,
 } from '../src/shortLink.js';
+import { sha256 } from '@noble/hashes/sha2.js';
 import {
   decodeClaimAnswer, decodeLockBody, encodeLockCancel, encodeLockClaim, encodeLockPut, isLockedPayload, lockClaimLink,
   newLockDraft, newLockSession, normalizeHandle, openK2, pickupIdOf, pkceChallenge, pkceVerifier, readLockedLink,
@@ -405,7 +406,8 @@ describe('over the sealed routes (a worker over sockets, the relay as a recordin
   async function sealedWorld() {
     const w = await world();
     const gw = await createGateway({ keyId: 1, secretKey: rb(32), randomBytes: rb });
-    const links = createLinkStore({ store: new MemoryStore() });
+    const linkKv = new MemoryStore();
+    const links = createLinkStore({ store: linkKv });
     await links.load();
     const relayer = { submit: async () => rb(64), status: () => ({ state: 'unknown' }) } as unknown as Relayer;
     const pow = createPowGate({ secret: rb(32), baseBits: 6, maxBits: 6 });
@@ -429,7 +431,7 @@ describe('over the sealed routes (a worker over sockets, the relay as a recordin
     const client = xLockClient({ post: sealedXLockPoster(route('/api/v2/ohttp'), powFetch(relay, solver)), read: reader });
     const short = shortLinkClient({ origin: 'https://styx.cash', post: sealedLinkPoster(route('/api/v2/ohttp'), powFetch(relay, solver)), read: sealedLinkReader(reader) });
     const submitter = ohttpRelayer(route('/api/v2/ohttp'), powFetch(relay, solver));
-    return { ...w, base, client, short, relaySaw, submitter, noPow: xLockClient({ post: sealedXLockPoster(route('/api/v2/ohttp'), relay), read: null }) };
+    return { ...w, linkKv, base, client, short, relaySaw, submitter, noPow: xLockClient({ post: sealedXLockPoster(route('/api/v2/ohttp'), relay), read: null }) };
   }
 
   it('send, share, open, sign in, unlock: the relay never sees the handle, the id, K2, the salt, the code, the verifier or the link', async () => {
@@ -480,6 +482,61 @@ describe('over the sealed routes (a worker over sockets, the relay as a recordin
     }
     // a cancel of a claimed lock: missing
     expect(await w.client.cancel({ lockId: made.draft!.lockId, owner: ownerOf(made.draft!.lockId) })).toBe('missing');
+  });
+
+  /**
+   * The property the inner seal relies on (team lead 2026-10-17, accepting the key from K1 and K2 instead of S and K2):
+   * the store holds K2 but not K1; a link holder gets K1 only once S opens the blob, and never gets K2 without the X
+   * login; so neither can open the inner seal alone. One test per half.
+   */
+  async function lockedAndShared(w: Awaited<ReturnType<typeof sealedWorld>>) {
+    const text = claimLink();
+    const made = await w.client.lock({ integrator: 'loofta', handle: '@alice', owner: ownerOf });
+    expect(made.outcome).toBe('stored');
+    const locked = w.client.seal(text, made.draft!);
+    const secrets = shortLinkSecrets(shortLinkWalletKey(MS), shortLinkPayload('claim', locked));
+    expect(await w.short.share({ kind: 'claim', text: locked, secrets })).not.toBeNull();
+    return { text, draft: made.draft!, locked, s: secrets.s };
+  }
+
+  it('the inner seal, the store\'s half: the worker holds K2 but never K1 nor the sealed inner; K2 without K1 opens nothing', async () => {
+    const w = await sealedWorld();
+    const { draft, locked, s } = await lockedAndShared(w);
+    const view = readLockedLink(locked)!;
+    // everything the worker keeps: its lock record and the short link's record
+    const kept = concat(...[...w.kv.m.values()], ...[...w.linkKv.m.values()]);
+    expect(holds(kept, draft.k2)).toBe(true); // anti-vacuity: the store does hold K2
+    for (const x of [view.k1, view.sealed, view.nonce, utf8(locked.slice(10, 90))]) expect(holds(kept, x)).toBe(false);
+    // the short link's blob is all the store has of the link, and it does not open without s
+    const blob = [...w.linkKv.m.values()].find((r) => r.length > 1_000)!.slice(41);
+    expect(openShortLink(rb(32), blob)).toBeNull();
+    expect(openShortLink(s, blob)).toBe(locked);
+    // even given the sealed inner (as if the blob were opened), K2 with any K1 but the link's own opens nothing
+    for (const k1 of [new Uint8Array(32), draft.k2, rb(32), sha256(draft.k2)]) expect(unlockClaimLink({ ...view, k1 }, draft.k2)).toBeNull();
+  });
+
+  it('the inner seal, the holder\'s half: s opens the blob to K1, never to K2; K2 comes only through the X login', async () => {
+    const w = await sealedWorld();
+    const { text, draft, s } = await lockedAndShared(w);
+    const opened = await w.short.open(s);
+    const payload = (opened as { payload: string }).payload;
+    const view = readLockedLink(payload)!;
+    // the holder has K1 (K1 xor K2 = the link's key) and nothing of K2
+    expect(toHex(view.k1.map((x, i) => x ^ draft.k2[i]))).toBe(toHex(decodeClaimLink(text).key!));
+    expect(holds(utf8(payload), utf8(toHex(draft.k2)))).toBe(false);
+    expect(holds(new Uint8Array(Buffer.from(payload.slice(10), 'base64url')), draft.k2)).toBe(false);
+    // nothing the holder can compute opens the inner: K1, s, the short link's key, zeros, random bytes
+    for (const k of [view.k1, s, shortLinkKeys(s).key, new Uint8Array(32), rb(32)]) expect(unlockClaimLink(view, k)).toBeNull();
+    // without @alice's login the worker gives nothing: a made-up code is refused, and the session's pickup is filler
+    const session = newLockSession(rng);
+    expect((await w.client.claim({ view, session: session.pub, verifier: pkceVerifier(rng), code: 'made-up-code' })).outcome).toBe('x-refused');
+    expect(openK2((await w.client.pickup(pickupIdOf(session.pub)))!, session.sk)).toBeNull();
+    // with it, K2, and then the link
+    const verifier = pkceVerifier(rng);
+    const code = w.mock.codeFor({ handle: 'alice', clientId: APP.clientId, redirectUri: REDIRECT, challenge: pkceChallenge(verifier) });
+    const r = await w.client.claim({ view, session: session.pub, verifier, code });
+    expect(r.outcome).toBe('released');
+    expect(unlockClaimLink(view, openK2(r.box!, session.sk)!)).toBe(text);
   });
 
   it('a lock put leaves and comes back at the size of a payment submission and of a short link\'s put; without its proof of work it is refused before the store', async () => {
