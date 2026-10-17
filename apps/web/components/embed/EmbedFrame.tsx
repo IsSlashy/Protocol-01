@@ -21,7 +21,7 @@ import { openShortLinkHere } from "@/lib/net/shortLinkRead";
 import { readShortLink } from "@protocol-01/pool-core/short-link";
 import { useConfirmGate } from "@/lib/embed/confirmGate";
 import { claimPageBase, type Integrator } from "@/lib/embed/integrators";
-import { acceptPair, newNonce, pairedMessage, pairUrl } from "@/lib/embed/pairing";
+import { FRAME_KEY } from "./frameKey";
 import { acceptRequest, frameIntegrator, parentAllowed, readyMessage, statusMessage, type EmbedRequest, type EmbedStatus } from "@/lib/embed/protocol";
 
 const PayV2Live = dynamic(() => import("@/lib/v2/live/PayV2Live"), { ssr: false });
@@ -52,8 +52,8 @@ type Tell = (status: EmbedStatus) => void;
 /**
  * The SDK v2's frame (app/embed/[integrator], sdkv2-2026-10-17). It serves the integrator its path names, only inside
  * one of that integrator's pages, takes one request from it (a link payment or a claim, lib/embed/protocol.ts), and
- * tells it statuses only. Everything else stays here: this site's private balance (PayV2Live in its frame mode, a
- * balance styx.cash/app made for this site, lib/embed/pairing.ts), the proof, the payment, the link and its sharing.
+ * tells it statuses only. Everything else stays here: this site's private balance (PayV2Live in its frame mode, its
+ * words from the key model of frameKey.tsx, never shown), the proof, the payment, the link and its sharing.
  */
 export default function EmbedFrame({ integratorId }: { integratorId: string }) {
   const t = useT();
@@ -150,12 +150,12 @@ function FrameBody({ integrator, request, tell, onWords }: { integrator: Integra
   const { wallet, privateBalance, opening } = usePayV2();
   const name = integrator.name;
   const slot = useSlot();
-  // PayV2Live's frame mode waits (signToOpen set, nothing open) until /app hands this site its balance
+  // PayV2Live's frame mode waits (signToOpen set, nothing open) until the key model hands this site its balance
   const needsPair = !wallet && !opening && !!privateBalance?.signToOpen;
   const synced = !!wallet && (wallet.syncState?.().everSynced ?? true);
 
   let body: ReactNode;
-  if (needsPair) body = <Pair integrator={integrator} onWords={onWords} />;
+  if (needsPair) body = <FRAME_KEY.Setup integrator={integrator} onWords={onWords} />;
   else if (!wallet) body = <Busy text={t("v2.embed.opening").replace("{name}", name)} />;
   else if (!synced) body = <Busy text={t("v2.embed.syncing").replace("{name}", name)} />;
   else if (request.mode === "link") body = <LinkPay integrator={integrator} amount={request.amount} tell={tell} />;
@@ -195,43 +195,6 @@ function Busy({ text }: { text: string }) {
     <p className="flex items-center gap-1.5 text-xs text-p01-text-muted" role="status">
       <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" /> {text}
     </p>
-  );
-}
-
-/** No balance for this site yet: styx.cash/app makes it from the user's own (lib/embed/pairing.ts). */
-function Pair({ integrator, onWords }: { integrator: Integrator; onWords: (w: string[]) => void }) {
-  const t = useT();
-  const [state, setState] = useState<"idle" | "waiting" | "blocked">("idle");
-  const off = useRef<(() => void) | null>(null);
-  useEffect(() => () => off.current?.(), []);
-  const start = () => {
-    off.current?.();
-    const nonce = newNonce();
-    const origin = window.location.origin;
-    // a tab of styx.cash itself, first party: its opener is this frame, so it can answer this frame and nobody else
-    const tab = window.open(pairUrl(origin, integrator.id, nonce), "_blank");
-    if (!tab) return setState("blocked");
-    setState("waiting");
-    const onMessage = (e: MessageEvent) => {
-      const words = acceptPair({ origin: e.origin, source: e.source, data: e.data }, { tab, origin, integratorId: integrator.id, nonce });
-      if (!words) return;
-      off.current?.();
-      onWords(words);
-      tab.postMessage(pairedMessage(nonce), origin);
-    };
-    window.addEventListener("message", onMessage);
-    off.current = () => window.removeEventListener("message", onMessage);
-  };
-  return (
-    <div className="card space-y-3 p-4" data-testid="embed-pair">
-      <p className="text-sm text-p01-text">{t("v2.embed.pairTitle").replace("{name}", integrator.name)}</p>
-      <p className="text-xs text-p01-text-muted">{t("v2.embed.pairBody").replace("{name}", integrator.name)}</p>
-      <button type="button" className={PRIMARY} onClick={start} data-testid="embed-pair-start">
-        {t("v2.embed.pairButton")}
-      </button>
-      {state === "waiting" && <p className="text-xs text-p01-text-muted">{t("v2.embed.pairWaiting")}</p>}
-      {state === "blocked" && <p className={WARN}>{t("v2.embed.pairBlocked")}</p>}
-    </div>
   );
 }
 
