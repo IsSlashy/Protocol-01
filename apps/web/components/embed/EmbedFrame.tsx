@@ -295,8 +295,13 @@ function LinkPay(props: { integrator: Integrator; amount: string; tell: Tell; se
     // re-planned only when the payment or the balance's readiness changes
   }, [wallet, check.ok, check.ok ? check.lamports : 0n, state.phase === "idle"]);
 
+  // a click the gate refused (a press from before the frame was in view and in focus for a second): never swallowed,
+  // the user is told to click again; the anti-clickjacking rule itself is unchanged
+  const [refused, setRefused] = useState(false);
   async function pay() {
-    if (!wallet || !prepared || !gate.accepts() || state.phase !== "idle") return;
+    if (!wallet || !prepared || state.phase !== "idle") return;
+    if (!gate.accepts()) return setRefused(true);
+    setRefused(false);
     setState({ phase: "sending" });
     try {
       const r = await wallet.send(prepared, { mode: "immediate" });
@@ -343,11 +348,17 @@ function LinkPay(props: { integrator: Integrator; amount: string; tell: Tell; se
         onKeyDown={(e) => (e.key === "Enter" || e.key === " ") && gate.press()}
         onClick={() => void pay()}
         data-testid="embed-confirm"
+        data-gate={refused ? "refused" : gate.armed ? "armed" : "waiting"}
       >
         {state.phase === "sending" && <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />}
         {state.phase === "sending" ? t("v2.embed.sending") : t("v2.embed.confirm").replace("{amount}", shown)}
       </button>
       {!gate.armed && <p className="text-xs text-p01-text-dim">{t("v2.embed.gate")}</p>}
+      {refused && (
+        <p className="text-xs text-p01-yellow" role="status" data-testid="embed-gate-again">
+          {t("v2.embed.gateAgain")}
+        </p>
+      )}
       {state.phase !== "sending" && (
         <button type="button" className="btn-secondary w-full" onClick={() => tell("cancelled")} data-testid="embed-cancel">
           {t("v2.embed.cancel")}

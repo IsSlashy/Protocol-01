@@ -2,14 +2,15 @@
  * sdkv2-2026-10-17, the headless end-to-end check of the SDK v2 on Solana devnet, against a local v2 build listing the
  * demo partner (examples/styx-sdk-demo) as its test integrator:
  *
- *  1. the sender, on the partner's page, clicks the Styx button; the frame has no balance for this site, so it opens
- *     styx.cash/app#pair=...; there the sender's test wallet opens its own balance and allows it; the frame gets its
- *     balance (never the words on the partner's page);
- *  2. the frame's balance does not cover the link: "Add funds" opens styx.cash/app#request=...; /app pays that request
- *     from the sender's own balance (it deposits the door it lacks, in /app, never in the frame);
+ *  1. the sender, on the partner's page, clicks the Styx button; the frame has no balance for this site, so it opens the
+ *     one light styx.cash tab (/embed/pair, founder pick "a styx.cash tab, once"): the sender's test wallet connects
+ *     and signs once, the frame gets its balance (never the words on the partner's page);
+ *  2. the same tab funds it: the frame asks for exactly what it lacks, the tab pays that request from the sender's own
+ *     balance (it deposits the door it lacks, in the tab, never in the frame), then closes itself;
  *  3. once that payment is ready in the frame, the sender confirms: a claim link of AMOUNT SOL, shown in the frame only;
  *  4. a receiver opens the link on styx.cash/r (the claim page shows the amount), then on the partner's /r: the frame
- *     pairs the receiver's own balance the same way and claims into the receiver's balance on that site.
+ *     sets up the receiver's balance on that site through the same light tab (nothing to fund: it closes at once) and
+ *     claims into it.
  *
  * FAILS unless: the sender's partner page got exactly [ready, sent] and the receiver's [ready, claimed], each of four
  * fields at most, from the Styx origin; no message, URL or request body of any page carries the link's secret or text;
@@ -92,9 +93,17 @@ async function person(name, keyFile) {
   }, { b58: kp.publicKey.toBase58(), bytes: Array.from(kp.publicKey.toBytes()) });
   ctx.on('request', (q) => {
     const buf = q.postDataBuffer();
-    events.push({ actor: name, phase, url: q.url(), frame: q.frame() && q.frame().parentFrame() ? 'sub' : 'top', body: buf ? buf.toString('latin1') : '', rpc: buf && buf.length < 200_000 ? rpcBody(buf.toString('utf8')) : false });
+    events.push({ actor: name, phase, url: q.url(), body: buf ? buf.toString('latin1') : '', rpc: buf && buf.length < 200_000 ? rpcBody(buf.toString('utf8')) : false });
   });
   const page = ctx.pages()[0] || (await ctx.newPage());
+  const watch = (p) => {
+    p.on('console', (m) => { if (m.type() === 'error') fs.appendFileSync(path.join(NET, `console-${name}.log`), `${new Date().toISOString()} ${p.url().split('#')[0]} ${m.text().slice(0, 300)}
+`); });
+    p.on('pageerror', (e) => fs.appendFileSync(path.join(NET, `console-${name}.log`), `${new Date().toISOString()} pageerror ${String(e).slice(0, 300)}
+`));
+  };
+  watch(page);
+  ctx.on('page', watch);
   return { name, kp, ctx, page };
 }
 
@@ -108,25 +117,6 @@ async function until(p, re, ms, what) {
     await p.waitForTimeout(2_000);
   }
 }
-/** /app in a tab: English, the test wallet, the private balance's own signature, then wait for the balance line */
-async function openApp(tab, who) {
-  await tab.waitForLoadState('domcontentloaded');
-  await tab.waitForTimeout(4_000);
-  await tab.locator('button.styx-lang-option[lang=en]').click({ timeout: 30_000 }).catch(() => {});
-  // a second /app tab of the same browser may reconnect the wallet by itself: click what is there, in order
-  const phantom = tab.getByRole('button', { name: /Phantom/ }).first();
-  const sign = tab.getByRole('button', { name: /Sign to create your keys/ });
-  const end = Date.now() + 2 * 60_000;
-  for (let signed = false; !signed; ) {
-    if (await sign.isVisible().catch(() => false)) {
-      await sign.click();
-      signed = true;
-    } else if (await phantom.isVisible().catch(() => false)) await phantom.click().catch(() => {});
-    else if (Date.now() > end) throw new Error(`timeout: ${who}: no wallet step on /app`);
-    await tab.waitForTimeout(1_500);
-  }
-  await until(tab, /PRIVATE BALANCE\s+[\d.]+ SOL/, 15 * 60_000, `${who}: /app balance`);
-}
 /** the frame's text, from its own document */
 const frameOf = (p) => p.frameLocator('iframe[src*="/embed/"]');
 async function frameUntil(p, testid, ms, what) {
@@ -134,22 +124,34 @@ async function frameUntil(p, testid, ms, what) {
   await loc.first().waitFor({ timeout: ms }).catch(() => { throw new Error(`timeout: ${what}`); });
   return loc.first();
 }
-async function pair(p, who) {
+/**
+ * The light styx.cash tab the frame opens (founder pick "a styx.cash tab, once"): the wallet, one signature, then, for
+ * a payment, the funding of exactly what the frame lacks; the tab must close by itself.
+ */
+async function pairTab(p, who, fund) {
   const popup = p.waitForEvent('popup', { timeout: 60_000 });
-  await (await frameUntil(p, 'embed-pair-start', 10 * 60_000, `${who}: the pairing button`)).click();
+  await (await frameUntil(p, 'embed-pair-start', 10 * 60_000, `${who}: the set-up button`)).click();
   const tab = await popup;
-  await openApp(tab, who);
-  const allow = tab.locator('[data-testid=v2-pair-allow]');
-  await allow.waitFor({ timeout: 5 * 60_000 });
-  const end = Date.now() + 10 * 60_000;
-  while (!(await allow.isEnabled())) {
-    if (Date.now() > end) throw new Error(`timeout: ${who}: Allow never enabled`);
-    await tab.waitForTimeout(2_000);
+  const closed = tab.waitForEvent('close', { timeout: 60 * 60_000 }).then(() => true, () => false);
+  await tab.waitForLoadState('domcontentloaded');
+  await tab.getByRole('button', { name: /Phantom/ }).first().click({ timeout: 60_000 });
+  await tab.locator('[data-testid=pair-sign-button]').click({ timeout: 60_000 });
+  log(`${who}: tab signed, the words go to the frame`);
+  if (fund) {
+    await tab.locator('[data-testid=pair-fund]').waitFor({ timeout: 30 * 60_000 });
+    log(`${who}: the frame asked the tab for funds: ${(await tab.locator('[data-testid=pair-fund] p').first().innerText()).trim()}`);
+    // a fresh balance in the tab: the send deposits the door it lacks (one wallet signature) and leaves by itself
+    const schedule = tab.getByRole('button', { name: 'Schedule the send' });
+    const end = Date.now() + 20 * 60_000;
+    while (!((await schedule.isVisible().catch(() => false)) && (await schedule.isEnabled().catch(() => false)))) {
+      if (Date.now() > end) throw new Error(`timeout: ${who}: the tab never offered to pay the request`);
+      await tab.waitForTimeout(3_000);
+    }
+    await schedule.click();
+    log(`${who}: tab scheduled the funding (the door it lacks deposited by the tab)`);
   }
-  await allow.click();
-  await tab.locator('[data-testid=v2-pair-done]').waitFor({ timeout: 2 * 60_000 });
-  log(`${who}: paired`);
-  await tab.close();
+  if (!(await closed)) throw new Error(`${who}: the tab did not close by itself`);
+  log(`${who}: the tab closed by itself`);
   await p.bringToFront();
 }
 
@@ -163,26 +165,8 @@ async function pair(p, who) {
   status('sender-partner');
   await S.page.goto(`${DEMO}/?amount=${encodeURIComponent(AMOUNT)}`, { waitUntil: 'load' });
   await S.page.locator('#styx-pay').locator('button').click();
-  await pair(S.page, 'sender');
-
-  // 2. funding from /app
-  status('sender-fund');
-  const fundTab = S.ctx.waitForEvent('page', { timeout: 15 * 60_000 });
-  await (await frameUntil(S.page, 'embed-fund-start', 20 * 60_000, 'sender: the funding button')).click();
-  const app = await fundTab;
-  await openApp(app, 'sender /app');
-  // a fresh balance in /app: the send deposits the door it lacks (in /app, one wallet signature) and leaves by itself
-  const schedule = app.getByRole('button', { name: 'Schedule the send' });
-  const end = Date.now() + 15 * 60_000;
-  while (!((await schedule.isVisible().catch(() => false)) && (await schedule.isEnabled().catch(() => false)))) {
-    if (Date.now() > end) throw new Error('timeout: /app never offered to pay the request');
-    await app.waitForTimeout(3_000);
-  }
-  await schedule.click();
-  log('sender /app: scheduled (the door it lacks deposited in /app)');
-  await until(app, /Landed at slot \d+/, 40 * 60_000, 'sender /app: the request paid');
-  log('sender /app: the request is paid');
-  await S.page.bringToFront();
+  status('sender-tab');
+  await pairTab(S.page, 'sender', true);
 
   // 3. the link, once the frame's balance is ready
   status('sender-link');
@@ -199,8 +183,33 @@ async function pair(p, who) {
     await S.page.waitForTimeout(3_000);
   }
   const tConfirm = Date.now();
-  await S.page.waitForTimeout(1_500);
-  await confirm.click();
+  // r2 (2026-10-17): a click right after a scroll or a refocus came before the gate re-armed and was refused. Give the
+  // frame real focus and sight first: the page to the front, the button scrolled into view, a click on the frame's own
+  // gate line (focus, no action), then the gate armed for 1.5 s without a break; a refused click is said and retried
+  for (let attempt = 1; ; attempt++) {
+    await S.page.bringToFront();
+    await confirm.scrollIntoViewIfNeeded();
+    await frameOf(S.page).locator('[data-testid=embed-balance]').click().catch(() => {});
+    await confirm.scrollIntoViewIfNeeded();
+    let armedSince = 0;
+    const gEnd = Date.now() + 60_000;
+    while (Date.now() < gEnd) {
+      const g = await confirm.getAttribute('data-gate');
+      if (g === 'armed') {
+        armedSince ||= Date.now();
+        if (Date.now() - armedSince >= 1_500) break;
+      } else armedSince = 0;
+      await S.page.waitForTimeout(250);
+    }
+    log(`sender: gate ${await confirm.getAttribute('data-gate')} before click ${attempt}`);
+    await confirm.click();
+    await S.page.waitForTimeout(1_500);
+    const after = await confirm.getAttribute('data-gate').catch(() => 'gone');
+    const sending = await frameOf(S.page).locator('[data-testid=embed-sent]').count().catch(() => 0);
+    if (after !== 'refused' || sending) break;
+    log(`sender: click ${attempt} refused by the gate (shown in the frame), again`);
+    if (attempt >= 3) throw new Error('the gate refused three clicks');
+  }
   const urlEl = await frameUntil(S.page, 'embed-link-url', 10 * 60_000, 'sender: the link');
   let link = '';
   for (let i = 0; i < 60 && !/\/r#[A-Za-z0-9_-]{43}$/.test(link); i++) {
@@ -225,7 +234,7 @@ async function pair(p, who) {
   status('receiver-partner');
   await R.page.goto(`${DEMO}/r#${secret}`, { waitUntil: 'load' });
   const partnerUrl = R.page.url();
-  await pair(R.page, 'receiver');
+  await pairTab(R.page, 'receiver', false);
   status('receiver-claim');
   const claimBtn = await frameUntil(R.page, 'embed-claim-button', 30 * 60_000, 'receiver: the claim button');
   const cEnd = Date.now() + 15 * 60_000;
