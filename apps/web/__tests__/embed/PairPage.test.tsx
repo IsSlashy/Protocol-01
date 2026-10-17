@@ -33,8 +33,10 @@ const wallet = {
   planPaymentTopUp: () => [10_000_000n],
   syncState: () => ({ everSynced: true }),
   on: () => () => {},
+  // /app's saved scheduled send: the tab must never write one (a stray payment to a partner resumed later)
+  scheduleStore: { load: vi.fn(async () => null), save: vi.fn(async () => {}), clear: vi.fn(async () => {}) },
 };
-const signer = { address: 'W', sendDeposit: async () => 'sig', funders: async () => [] };
+const signer = { address: 'W', sendDeposit: vi.fn(async () => 'sig'), funders: async () => [] };
 
 function deliver(origin: string, source: unknown, data: unknown) {
   const e = new Event('message');
@@ -58,6 +60,7 @@ const show = async (walletLamports?: () => Promise<bigint>) => {
 beforeEach(() => {
   opener = { postMessage: vi.fn(), closed: false };
   runs.calls.length = 0;
+  wallet.scheduleStore.save.mockClear();
 });
 afterEach(() => vi.restoreAllMocks());
 
@@ -108,6 +111,8 @@ describe('the light pairing tab', () => {
     });
     vi.useRealTimers();
     expect(close).toHaveBeenCalledTimes(1);
+    // nothing saved for /app to resume
+    expect(wallet.scheduleStore.save).not.toHaveBeenCalled();
   });
 
   it('a wallet too low for the deposit is said plainly before anything is asked; a stop says why, with one Try again', async () => {
@@ -115,8 +120,10 @@ describe('the light pairing tab', () => {
     await waitFor(() => expect(opener.postMessage).toHaveBeenCalledTimes(1));
     deliver(window.location.origin, opener, { type: 'styx:fund', v: 1, nonce: NONCE, request: REQUEST });
     fireEvent.click(screen.getByTestId('pair-fund-button'));
-    expect((await screen.findByTestId('pair-fund-low')).textContent).toContain('0.01 SOL');
+    // 0.01 door + 0.0001 fee margin, said in all; nothing asked of the wallet, nothing broadcast
+    expect((await screen.findByTestId('pair-fund-low')).textContent).toBe('Your wallet holds 0.01 SOL; adding this needs 0.0101 SOL in all in it (the deposit and its network fee). Add SOL to your wallet, then try again.');
     expect(runs.calls).toHaveLength(0);
+    expect(signer.sendDeposit).not.toHaveBeenCalled();
     expect(screen.getByTestId('pair-fund-button').textContent).toBe('Try again');
   });
 
@@ -127,10 +134,18 @@ describe('the light pairing tab', () => {
     deliver(window.location.origin, opener, { type: 'styx:fund', v: 1, nonce: NONCE, request: REQUEST });
     fireEvent.click(screen.getByTestId('pair-fund-button'));
     await waitFor(() => expect(runs.calls).toHaveLength(1));
+    act(() => runs.calls[0].onState({ phase: 'depositing', n: 1, count: 1 }));
     act(() => runs.calls[0].onState({ phase: 'failed', error: Object.assign(new Error('x'), { code: 'deposit' }), deposited: false }));
-    expect(screen.getByTestId('pair-fund-failed')).toBeInTheDocument();
+    expect(screen.getByTestId('pair-fund-failed').textContent).toMatch(/^It stopped: /);
+    expect(screen.getByTestId('pair-fund').getAttribute('data-phase')).toBe('failed');
     expect(screen.getByTestId('pair-fund-button').textContent).toBe('Try again');
+    // no generic send form: no field to type in, no other button than Try again
+    expect(screen.queryAllByRole('textbox')).toHaveLength(0);
+    expect(screen.getAllByRole('button')).toHaveLength(1);
     expect(close).not.toHaveBeenCalled();
+    // Try again starts a new run
+    fireEvent.click(screen.getByTestId('pair-fund-button'));
+    await waitFor(() => expect(runs.calls).toHaveLength(2));
   });
 
   it('nothing to pay: done and closed at once', async () => {
