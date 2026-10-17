@@ -88,6 +88,9 @@ export default function FreeAmountSend({
   // fix-2026-10-11 D1: the relayer was slow to answer the hand-over: still processing, never "unavailable"
   const [processing, setProcessing] = useState(false);
   useEffect(() => wallet?.on((e) => e.kind === "stillProcessing" && setProcessing(true)), [wallet]);
+  // w1fix-2026-10-17: the relayer is catching up with the pool and kept nothing; the core sends it again by itself
+  const [catchingUp, setCatchingUp] = useState(false);
+  useEffect(() => wallet?.on((e) => e.kind === "relayerCatchingUp" && setCatchingUp(true)), [wallet]);
   const balance = useMemo(() => safe(() => wallet?.balance() ?? null), [wallet, tick, sent]);
   const spendable = balance ? balance.v2.ready + balance.v1.lamports : null;
   const maturing = balance ? balance.v2.maturing.reduce((s, n) => s + n.v, 0n) : 0n;
@@ -264,6 +267,7 @@ export default function FreeAmountSend({
     setError(null);
     setBackupRefused(false);
     setProcessing(false);
+    setCatchingUp(false);
     sendingRef.current = true;
     try {
       const result = await wallet.send(prepared, { mode: discreet ? "discreet" : "immediate" });
@@ -713,6 +717,11 @@ export default function FreeAmountSend({
       {sending && processing && (
         <p className="text-xs text-p01-text-dim" role="status" data-testid="v2-still-processing">
           {t("v2.send.stillProcessing")}
+        </p>
+      )}
+      {sending && catchingUp && !processing && (
+        <p className="text-xs text-p01-text-dim" role="status" data-testid="v2-catching-up">
+          {t("v2.send.catchingUp")}
         </p>
       )}
       {wallet &&

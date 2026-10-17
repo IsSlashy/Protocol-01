@@ -45,6 +45,9 @@ export default function ClaimBlock(props: {
   const [setupOpen, setSetupOpen] = useState(false);
   const [backupRefused, setBackupRefused] = useState(false);
   const [landing, setLanding] = useState(false);
+  // w1fix-2026-10-17: the relayer is catching up with the pool and kept nothing; the core claims again by itself
+  const [catchingUp, setCatchingUp] = useState(false);
+  useEffect(() => wallet?.on?.((e) => e.kind === "relayerCatchingUp" && setCatchingUp(true)), [wallet]);
   // the retries stop when the card goes away
   const alive = useRef(true);
   useEffect(() => {
@@ -67,6 +70,7 @@ export default function ClaimBlock(props: {
     setBusy(true);
     setError(null);
     setBackupRefused(false);
+    setCatchingUp(false);
     const started = Date.now();
     try {
       for (;;) {
@@ -95,6 +99,7 @@ export default function ClaimBlock(props: {
       if (alive.current) {
         setBusy(false);
         setLanding(false);
+        setCatchingUp(false);
       }
     }
   }
@@ -159,6 +164,11 @@ export default function ClaimBlock(props: {
       {landing && (
         <p role="status" className="text-xs text-p01-text-muted" data-testid="v2-claim-landing">
           {t("v2site.claim.landing")}
+        </p>
+      )}
+      {busy && catchingUp && (
+        <p role="status" className="text-xs text-p01-text-muted" data-testid="v2-claim-catching-up">
+          {t("v2.claim.catchingUp")}
         </p>
       )}
       {error && <p className="text-sm text-p01-red">{error}</p>}

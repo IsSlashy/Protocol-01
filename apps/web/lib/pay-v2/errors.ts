@@ -44,6 +44,8 @@ const CODES: Record<string, string> = {
   "fresh-request": "freshRequest",
   "exit-too-small": "exitTooSmall",
   "discreet-late": "discreetLate",
+  // w1fix-2026-10-17: the relayer was still catching up with the pool until the payment could no longer wait
+  "catching-up": "catchingUp",
   costs: "costs",
   "claim-not-expired": "claimNotExpired",
   claim: "claim",
