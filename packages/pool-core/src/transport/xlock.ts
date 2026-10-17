@@ -41,8 +41,11 @@ export interface XLockClient {
   cancel(o: { lockId: Uint8Array; owner: Uint8Array }): Promise<XLockOutcome | 'error'>;
   /** the integrator's public X app data (client id, the one redirect URI, X's authorize page), or null */
   app(integrator: string): Promise<XAppInfo | null>;
-  /** the popup, after X's redirect: the code traded at the worker, K2 released sealed to `session` on a match */
-  claim(o: { view: LockedView; session: Uint8Array; verifier: string; code: string }): Promise<{ outcome: XLockOutcome | 'error'; box: Uint8Array | null }>;
+  /**
+   * The popup, after X's redirect: the code traded at the worker, K2 released sealed to `session` on a match. `view`
+   * needs only what the locked link shows its holder (the integrator, the lock id, the salt).
+   */
+  claim(o: { view: Pick<LockedView, 'integrator' | 'lockId' | 'salt'>; session: Uint8Array; verifier: string; code: string }): Promise<{ outcome: XLockOutcome | 'error'; box: Uint8Array | null }>;
   /** the page: a released box by its pickup id (pickupIdOf), or filler of the same size, or null with no answer */
   pickup(pickupId: string): Promise<Uint8Array | null>;
 }

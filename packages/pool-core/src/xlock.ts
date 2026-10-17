@@ -24,7 +24,7 @@ import { hmac } from '@noble/hashes/hmac.js';
 import { sha256 } from '@noble/hashes/sha2.js';
 import { concat, toHex, utf8 } from './felt';
 import { base64url, fromBase64url } from './notes';
-import { randomBytes, type Csprng } from './rng';
+import { platformCsprng, randomBytes, type Csprng } from './rng';
 
 export const XLOCK_VERSION = 1;
 /** the long text a locked link's short link holds (in place of "styx-claim:...") */
@@ -208,7 +208,7 @@ export function unlockClaimLink(v: LockedView, k2: Uint8Array): string | null {
 /* ---------------- the claiming page's one-time session ---------------- */
 
 /** The page that holds the link draws it; K2 is released sealed to `pub`, and only `sk` (never sent) opens it. */
-export function newLockSession(rng: Csprng): { sk: Uint8Array; pub: Uint8Array } {
+export function newLockSession(rng: Csprng = platformCsprng): { sk: Uint8Array; pub: Uint8Array } {
   const sk = randomBytes(rng, SESSION_BYTES);
   return { sk, pub: x25519.getPublicKey(sk) };
 }
@@ -247,7 +247,7 @@ export function openK2(box: Uint8Array, sk: Uint8Array): Uint8Array | null {
 export const X_SCOPES = 'tweet.read users.read';
 
 /** a PKCE code verifier: 43 base64url characters (RFC 7636: 43 to 128 of the unreserved set) */
-export const pkceVerifier = (rng: Csprng): string => base64url(randomBytes(rng, 32));
+export const pkceVerifier = (rng: Csprng = platformCsprng): string => base64url(randomBytes(rng, 32));
 export const pkceChallenge = (verifier: string): string => base64url(sha256(utf8(verifier)));
 
 /** The public data of an integrator's X app the popup needs: never its secret. */
