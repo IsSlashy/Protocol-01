@@ -140,15 +140,31 @@ async function pairTab(p, who, fund) {
   if (fund) {
     await tab.locator('[data-testid=pair-fund]').waitFor({ timeout: 30 * 60_000 });
     log(`${who}: the frame asked the tab for funds: ${(await tab.locator('[data-testid=pair-fund] p').first().innerText()).trim()}`);
-    // a fresh balance in the tab: the send deposits the door it lacks (one wallet signature) and leaves by itself
-    const schedule = tab.getByRole('button', { name: 'Schedule the send' });
+    // one button with the amount (r3, r4: the whole send form hid a failed deposit); a fresh balance in the tab
+    // deposits the door it lacks (one wallet signature, in the tab), then pays the frame's request
+    const fundButton = tab.locator('[data-testid=pair-fund-button]');
     const end = Date.now() + 20 * 60_000;
-    while (!((await schedule.isVisible().catch(() => false)) && (await schedule.isEnabled().catch(() => false)))) {
-      if (Date.now() > end) throw new Error(`timeout: ${who}: the tab never offered to pay the request`);
+    while (!((await fundButton.isVisible().catch(() => false)) && (await fundButton.isEnabled().catch(() => false)))) {
+      if (Date.now() > end) throw new Error(`timeout: ${who}: the tab never offered to fund`);
       await tab.waitForTimeout(3_000);
     }
-    await schedule.click();
-    log(`${who}: tab scheduled the funding (the door it lacks deposited by the tab)`);
+    log(`${who}: tab button: ${(await fundButton.innerText()).trim()}`);
+    await fundButton.click();
+    log(`${who}: tab funding started`);
+    // what the tab says while it funds, once a minute, until it closes; a hard deadline instead of the 1 to 6 h a
+    // second door could wait (WP10f item 2): the run fails and says why
+    const deadline = Date.now() + 25 * 60_000;
+    let shut = false;
+    closed.then(() => { shut = true; });
+    while (!shut) {
+      if (Date.now() > deadline) throw new Error(`${who}: the tab still funding after 25 min`);
+      const text = await tab.locator('[data-testid=pair-fund]').innerText().catch(() => '');
+      if (text) log(`${who}: tab: ${text.replace(/\s+/g, ' ').replace(/[A-Za-z0-9_-]{40,}/g, '<long>').slice(0, 600)}`);
+      // a stop or a wallet too low is said in the tab: fail at once with its words, never wait out the deadline
+      const stop = await tab.locator('[data-testid=pair-fund-failed], [data-testid=pair-fund-low]').first().innerText().catch(() => '');
+      if (stop) throw new Error(`${who}: the tab stopped funding: ${stop.trim().slice(0, 300)}`);
+      await new Promise((r) => setTimeout(r, 30_000));
+    }
   }
   if (!(await closed)) throw new Error(`${who}: the tab did not close by itself`);
   log(`${who}: the tab closed by itself`);
