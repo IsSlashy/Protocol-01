@@ -55,6 +55,18 @@ describe('the deposit fee line', () => {
     expect(screen.getByTestId('v2-schedule-deposit-fee').textContent).toBe(t.fee.replace('{fee}', '0.0001').replace('{pct}', '1').replace('{net}', '0.0099'));
     expect(w.deposit).not.toHaveBeenCalled();
   });
+  it('a send says no deposit fee when the pool takes none, or when it deposits nothing (verify8b G4, G5)', () => {
+    const noFee = { ...wallet(), planPaymentTopUp: vi.fn(() => [10_000_000n]) };
+    const r = renderWith(<FreeAmountSend initialAsLink initialAmount="0.004" />, noFee);
+    expect(screen.getByTestId('v2-schedule-short')).toBeInTheDocument();
+    expect(screen.queryByTestId('v2-schedule-deposit-fee')).toBeNull();
+    r.unmount();
+    // the core plans no door (what arrives covers it): no fee line, though the pool takes one
+    const none = { ...wallet({}, { depositFeeBps: 100n }), planPaymentTopUp: vi.fn(() => [] as bigint[]) };
+    renderWith(<FreeAmountSend initialAsLink initialAmount="0.004" />, none);
+    expect(screen.getByTestId('v2-schedule-short')).toBeInTheDocument();
+    expect(screen.queryByTestId('v2-schedule-deposit-fee')).toBeNull();
+  });
 
   it('has a French line with the same placeholders', () => {
     for (const k of ['{fee}', '{pct}', '{net}']) expect(fr.v2.topup.fee).toContain(k);
