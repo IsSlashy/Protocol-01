@@ -2,15 +2,17 @@
  * The Styx SDK v2 (sdkv2-2026-10-17, founder picks of 2026-10-14 to 10-17): the sites allowed to frame styx.cash's
  * hosted widget. Personalisation per integrator is CONFIG, never code: its id, the name the frame shows, its exact
  * origins, the return URL of "Back to <name>", its own claim page, its colours and its logo. Loofta is the first
- * entry: https://pay.loofta.com, the app origin seen on loofta.com on 2026-10-17, TO CONFIRM WITH LOOFTA (it must host
- * /r with the loader before it is live); its look comes later from the founder.
+ * entry: https://www.loofta.com, its page, confirmed by the founder 2026-10-18 (https://loofta.com answers 307 to it;
+ * neither the apex nor pay.loofta.com may frame Styx). Before it is live, Loofta must host /r with the loader, and add
+ * https://styx.cash to its content security policy's script-src, frame-src and child-src (on 2026-10-18 it had none of
+ * them); its look comes later from the founder.
  *
  * Plain JavaScript on purpose: next.config.mjs builds the per-integrator frame-ancestors rule from this list, and the
  * site's TypeScript reads the same list (lib/embed/integrators.ts).
  *
  * Rules the checks below hold every entry to:
  *  - an origin is one exact web origin (scheme, host, port); nothing is matched by prefix, suffix or pattern, so
- *    pay.loofta.com.evil.example or another scheme is another origin and refused; https only, except loopback http
+ *    www.loofta.com.evil.example or another scheme is another origin and refused; https only, except loopback http
  *    for a local test page;
  *  - the return URL and the claim page are on one of the integrator's own origins, and come from here alone: never a
  *    URL inside a link or a message, so no link can send anyone anywhere (no open redirect);
@@ -51,9 +53,9 @@ export const INTEGRATORS = Object.freeze([
   {
     id: "loofta",
     name: "Loofta",
-    origins: ["https://pay.loofta.com"],
-    returnUrl: "https://pay.loofta.com/",
-    claimOrigin: "https://pay.loofta.com",
+    origins: ["https://www.loofta.com"],
+    returnUrl: "https://www.loofta.com/",
+    claimOrigin: "https://www.loofta.com",
     theme: STYX_THEME,
     logo: null,
   },

@@ -111,7 +111,7 @@ describe('the light pairing tab', () => {
     await show(async () => 20_000_000n);
     await waitFor(() => expect(opener.postMessage).toHaveBeenCalledTimes(1));
     // a funding ask from the partner's origin, another window, another nonce, a damaged request or minimum: ignored
-    deliver('https://pay.loofta.com', opener, FUND);
+    deliver('https://www.loofta.com', opener, FUND);
     deliver(window.location.origin, {}, FUND);
     deliver(window.location.origin, opener, { ...FUND, nonce: NONCE.replace('0', '1') });
     deliver(window.location.origin, opener, { ...FUND, request: 'x' });

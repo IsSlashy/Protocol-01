@@ -81,7 +81,8 @@ describe('anti-framing headers', () => {
   it('an integrator frame may be framed by that integrator alone; any other /embed path by nobody (sdkv2)', async () => {
     const all = await rules();
     // the build's own list: Loofta, and no test partner without the loopback variable
-    expect(effective(all, '/embed/loofta').get('content-security-policy')).toBe('frame-ancestors https://pay.loofta.com');
+    // founder 2026-10-18: Loofta's page, exactly; neither its apex (a 307 to www) nor pay.loofta.com
+    expect(effective(all, '/embed/loofta').get('content-security-policy')).toBe('frame-ancestors https://www.loofta.com');
     expect(effective(all, '/embed/loofta').get('x-frame-options')).toBeUndefined();
     for (const p of ['/embed', '/embed/', '/embed/test', '/embed/unknown', '/embed/loofta/x', '/embed/Loofta', '/embed/v2/styx.js', ...appRoutes().filter(isEmbed).filter((p) => p !== '/embed/loofta')]) {
       expect(effective(all, p).get('content-security-policy'), p).toBe("frame-ancestors 'none'");
@@ -95,7 +96,7 @@ describe('anti-framing headers', () => {
     const { frameHeaderRules } = await import('../../lib/embed/integratorList.mjs');
     const local = frameHeaderRules('http://localhost:3320, https://evil.example, http://192.168.1.2:80') as Rule[];
     expect(effective(local, '/embed/test').get('content-security-policy')).toBe('frame-ancestors http://localhost:3320');
-    expect(effective(local, '/embed/loofta').get('content-security-policy')).toBe('frame-ancestors https://pay.loofta.com');
+    expect(effective(local, '/embed/loofta').get('content-security-policy')).toBe('frame-ancestors https://www.loofta.com');
     expect(effective(local, '/app').get('x-frame-options')).toBe('DENY');
   });
 

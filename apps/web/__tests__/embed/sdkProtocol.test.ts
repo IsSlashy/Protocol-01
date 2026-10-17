@@ -15,7 +15,7 @@ import { intentUrl, readIntentFragment } from '@/lib/embed/intent';
  * and the public loader. The frame itself (what a partner page ever receives) is tested in EmbedFrame.test.tsx.
  */
 
-const LOOFTA = 'https://pay.loofta.com';
+const LOOFTA = 'https://www.loofta.com';
 const loofta = () => integratorById('loofta')!;
 const SECRET = 'A'.repeat(42) + 'E';
 const LINK = { type: 'styx:open', v: 2, id: 'abcdef0123456789', mode: 'link', amount: '0.5' };
@@ -35,21 +35,34 @@ describe('the integrator list (config, not code)', () => {
   it('refuses every look-alike origin: another scheme, port, host, suffix, path, a trailing slash, case games, non-strings', () => {
     const i = loofta();
     expect(isIntegratorOrigin(i, LOOFTA)).toBe(true);
-    for (const o of ['http://pay.loofta.com', 'https://pay.loofta.com:444', 'https://loofta.xyz', 'https://pay.loofta.com.evil.example', 'https://evilpay.loofta.com', 'https://pay.loofta.com/', 'https://pay.loofta.com/r', 'HTTPS://PAY.LOOFTA.XYZ', 'null', '', null, undefined, 42, {}]) {
+    for (const o of ['http://www.loofta.com', 'https://www.loofta.com:444', 'https://loofta.xyz', 'https://www.loofta.com.evil.example', 'https://evilwww.loofta.com', 'https://www.loofta.com/', 'https://www.loofta.com/r', 'HTTPS://PAY.LOOFTA.XYZ', 'null', '', null, undefined, 42, {}]) {
       expect(isIntegratorOrigin(i, o), String(o)).toBe(false);
     }
+  });
+
+  it('founder 2026-10-18: Loofta frames from https://www.loofta.com alone; https://pay.loofta.com and https://loofta.com are refused', () => {
+    const i = loofta();
+    expect(i.origins).toEqual(['https://www.loofta.com']);
+    for (const o of ['https://pay.loofta.com', 'https://loofta.com']) {
+      expect(isIntegratorOrigin(i, o), o).toBe(false);
+      expect(acceptRequest({ origin: o, source: window, data: LINK }, { parent: window, integrator: i }), o).toBeNull();
+      expect(parentAllowed(i, [o]), o).toBe(false);
+    }
+    expect(acceptRequest({ origin: LOOFTA, source: window, data: LINK }, { parent: window, integrator: i })).toEqual({ id: LINK.id, mode: 'link', amount: '0.5' });
+    expect(i.returnUrl).toBe('https://www.loofta.com/');
+    expect(claimPageBase(i, 'https://styx.cash')).toBe('https://www.loofta.com/r');
   });
 
   it('a return URL or a claim page off the integrator own origins, a bad colour or a remote logo: refused', () => {
     const base = { ...loofta() };
     expect(integratorProblem({ ...base, returnUrl: 'https://evil.example/' })).toBe('returnUrl');
-    expect(integratorProblem({ ...base, returnUrl: 'https://pay.loofta.com/#x' })).toBe('returnUrl');
-    expect(integratorProblem({ ...base, returnUrl: 'https://u:p@pay.loofta.com/' })).toBe('returnUrl');
+    expect(integratorProblem({ ...base, returnUrl: 'https://www.loofta.com/#x' })).toBe('returnUrl');
+    expect(integratorProblem({ ...base, returnUrl: 'https://u:p@www.loofta.com/' })).toBe('returnUrl');
     expect(integratorProblem({ ...base, claimOrigin: 'https://evil.example' })).toBe('claimOrigin');
-    expect(integratorProblem({ ...base, origins: ['https://pay.loofta.com/'] })).toBe('origins');
-    expect(integratorProblem({ ...base, origins: ['http://pay.loofta.com'] })).toBe('origins');
+    expect(integratorProblem({ ...base, origins: ['https://www.loofta.com/'] })).toBe('origins');
+    expect(integratorProblem({ ...base, origins: ['http://www.loofta.com'] })).toBe('origins');
     expect(integratorProblem({ ...base, theme: { ...base.theme, accent: 'red' } })).toBe('theme');
-    expect(integratorProblem({ ...base, logo: 'https://pay.loofta.com/logo.svg' })).toBe('logo');
+    expect(integratorProblem({ ...base, logo: 'https://www.loofta.com/logo.svg' })).toBe('logo');
     expect(integratorProblem({ ...base, logo: '/embed/logos/loofta.svg' })).toBeNull();
     for (const id of ['v2', 'V2', 'pair', 'Loofta', '1x', 'a', 'x'.repeat(33), 'a/b']) expect(integratorProblem({ ...base, id }), id).toBe('id');
   });
@@ -68,7 +81,7 @@ describe('the integrator list (config, not code)', () => {
     expect(integratorProblem(withTheme({ font: undefined, radius: undefined, fill: undefined }))).toBeNull();
     expect(integratorProblem(withTheme({ radius: 0 }))).toBeNull();
     expect(integratorProblem(withTheme({ radius: 32 }))).toBeNull();
-    for (const font of ['Manrope', 'comic-sans', 'https://pay.loofta.com/font.woff2', '', 1]) expect(integratorProblem(withTheme({ font })), String(font)).toBe('theme');
+    for (const font of ['Manrope', 'comic-sans', 'https://www.loofta.com/font.woff2', '', 1]) expect(integratorProblem(withTheme({ font })), String(font)).toBe('theme');
     for (const radius of [-1, 33, 2.5, '18', '18px', NaN]) expect(integratorProblem(withTheme({ radius })), String(radius)).toBe('theme');
     for (const fill of ['yes', 1, null]) expect(integratorProblem(withTheme({ fill })), String(fill)).toBe('theme');
   });

@@ -10,7 +10,7 @@ import en from '@/i18n/en';
  * parent is recorded, through a link payment, a claim and a pairing, and must be a ready or a status and nothing else.
  */
 
-const LOOFTA = 'https://pay.loofta.com';
+const LOOFTA = 'https://www.loofta.com';
 const ID = 'abcdef0123456789';
 const SECRET = 'q'.repeat(42) + 'g';
 const WORDS = Array.from({ length: 24 }, (_, i) => ['abandon', 'ability', 'able'][i % 3]);
