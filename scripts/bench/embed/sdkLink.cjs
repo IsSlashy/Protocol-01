@@ -134,8 +134,18 @@ async function pairTab(p, who, fund) {
   const tab = await popup;
   const closed = tab.waitForEvent('close', { timeout: 60 * 60_000 }).then(() => true, () => false);
   await tab.waitForLoadState('domcontentloaded');
-  await tab.getByRole('button', { name: /Phantom/ }).first().click({ timeout: 60_000 });
-  await tab.locator('[data-testid=pair-sign-button]').click({ timeout: 60_000 });
+  // the wallet may reconnect by itself in a second tab of the same browser: click what is there, in order
+  const phantom = tab.getByRole('button', { name: /Phantom/ }).first();
+  const sign = tab.locator('[data-testid=pair-sign-button]');
+  const wEnd = Date.now() + 2 * 60_000;
+  for (let signed = false; !signed; ) {
+    if (await sign.isVisible().catch(() => false)) {
+      await sign.click();
+      signed = true;
+    } else if (await phantom.isVisible().catch(() => false)) await phantom.click().catch(() => {});
+    else if (Date.now() > wEnd) throw new Error(`timeout: ${who}: no wallet step in the tab`);
+    await tab.waitForTimeout(1_000);
+  }
   log(`${who}: tab signed, the words go to the frame`);
   if (fund) {
     await tab.locator('[data-testid=pair-fund]').waitFor({ timeout: 30 * 60_000 });
