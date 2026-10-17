@@ -51,7 +51,7 @@ export function inlineLayout(search: string): boolean {
   return new URLSearchParams(search).get("layout") === "inline";
 }
 /** the fixed height of the inline frame's state box: the link and its buttons, or the confirm, fit in it */
-export const INLINE_BOX_REM = 11.5;
+export const INLINE_BOX_REM = 13.5;
 const Inline = createContext(false);
 /** a card in the overlay; plain rows in the inline frame, which already sits in the partner's card */
 const useCard = (gap = "space-y-3") => (useContext(Inline) ? "space-y-2" : `card ${gap} p-4`);
