@@ -96,8 +96,11 @@ describe('/app: balances on partner sites', () => {
     main.createRequest = vi.fn(() => new Promise<{ id: string; text: string }>((ok) => (made = ok)));
     fireEvent.click(screen.getByTestId('v2-partner-look'));
     const sweep = await screen.findByTestId('v2-partner-sweep');
-    fireEvent.click(sweep);
-    fireEvent.click(sweep);
+    // two clicks before the screen is drawn again (one batch): the second must not start another sweep
+    act(() => {
+      fireEvent.click(sweep);
+      fireEvent.click(sweep);
+    });
     expect(screen.queryByTestId('v2-partner-sweep')).toBeNull();
     await act(async () => made({ id: 'r', text: 'Q'.repeat(311) }));
     expect(main.createRequest).toHaveBeenCalledTimes(1);
