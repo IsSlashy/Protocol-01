@@ -288,6 +288,12 @@ function FrameBody(
     body = <SendTo integrator={integrator} amount={amount} guard={guard} to={request.to} tell={tell} session={session} onSession={onSession} onEnded={onEnded} />;
   else body = <LinkClaim integrator={integrator} secret={request.secret} tell={tell} onEnded={onEnded} />;
 
+  // the inline frame's payment card has its own Cancel, its claim card "Back to": "Done" once it ended
+  const done = (!inline || ended) && (
+    <button type="button" className={inline ? "btn-secondary w-full py-1.5 text-xs" : "btn-secondary w-full"} onClick={() => tell("closed")} data-testid="embed-close">
+      {t("v2.embed.done")}
+    </button>
+  );
   return (
     <div className={inline ? "space-y-2" : "space-y-4"}>
       {body}
@@ -302,14 +308,11 @@ function FrameBody(
           {t("v2.embed.claimOnStyx")}
         </a>
       )}
+      {/* inline, "Done" right under the link (devnet r3: under the unclaimed links it fell below the fixed box) */}
+      {inline && done}
       {/* this site's unclaimed links: copied again or, past their 7 days, taken back here */}
       {wallet && synced && request.mode === "link" && <UnclaimedLinks slot={slot} />}
-      {/* the inline frame's payment card has its own Cancel, its claim card "Back to": "Done" once it ended */}
-      {(!inline || ended) && (
-        <button type="button" className={inline ? "btn-secondary w-full py-1.5 text-xs" : "btn-secondary w-full"} onClick={() => tell("closed")} data-testid="embed-close">
-          {t("v2.embed.done")}
-        </button>
-      )}
+      {!inline && done}
     </div>
   );
 }
