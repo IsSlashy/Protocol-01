@@ -160,7 +160,7 @@ describe('w1fix (4): a flow\'s records are read back only as far as its own last
 });
 
 /** a source of `n` empty completed epochs; each build waits `buildMs`; builds are counted and their overlap measured */
-function source(n: { last: bigint }, o: { buildMs?: number; failAt?: { epoch: bigint; down: boolean } } = {}) {
+function source(n: { last: bigint }, o: { buildMs?: number; failAt?: { epoch: bigint; down: boolean }; gate?: (e: bigint) => Promise<void> } = {}) {
   const built = new Map<bigint, number>();
   let inFlight = 0;
   let maxInFlight = 0;
@@ -172,6 +172,7 @@ function source(n: { last: bigint }, o: { buildMs?: number; failAt?: { epoch: bi
       maxInFlight = Math.max(maxInFlight, inFlight);
       try {
         for (const f of hooks) f(e);
+        await o.gate?.(e);
         await new Promise((r) => setTimeout(r, o.buildMs ?? 0));
         if (o.failAt && o.failAt.epoch === e && o.failAt.down) throw new Error('getTransaction: no answer in 15000 ms');
         built.set(e, (built.get(e) ?? 0) + 1);
@@ -266,7 +267,11 @@ describe('w1fix (2): the catch-up runs out of any request, logs its progress and
   it('a window that cannot be built stops the pass with a line, stays not ready, and the next pass goes on from there', async () => {
     const n = { last: 59n };
     const failAt = { epoch: 30n, down: true };
-    const s = source(n, { failAt });
+    // window 29 waits until the lanes have built 59 (at most 2 s): the replica reaches 30 only once they could
+    let s!: ReturnType<typeof source>;
+    const t0 = Date.now();
+    const gate = async (e: bigint) => { if (e !== 29n) return; while (!s.built.has(59n) && Date.now() - t0 < 2_000) await new Promise((r) => setTimeout(r, 5)); };
+    s = source(n, { failAt, gate });
     const replica = new PoolReplica(h);
     const lines: string[] = [];
     const cu = createCatchUp(replica, createMirror(s.src, volume()), { log: (l) => lines.push(l), concurrency: 3, everyMs: 30_000 });
@@ -274,7 +279,7 @@ describe('w1fix (2): the catch-up runs out of any request, logs its progress and
     expect(cu.ready()).toBe(false);
     expect(replica.nextEpoch).toBe(30n);
     expect(lines.at(-1)).toBe('catch-up: stopped at window 30 of 59: getTransaction: no answer in 15000 ms; again in 30 s');
-    expect([...s.built.keys()].some((e) => e > 30n)).toBe(true); // the lanes went on past the window that failed
+    expect(s.built.has(59n)).toBe(true); // the lanes went on past the window that failed, to the last one
     failAt.down = false;
     await cu.pass();
     expect(cu.ready()).toBe(true);
