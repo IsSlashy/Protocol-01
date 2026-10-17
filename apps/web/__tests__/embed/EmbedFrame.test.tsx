@@ -726,8 +726,14 @@ describe('sdkux-2026-10-17: the frame inline in the partner card (the loader con
       act(() => observers.forEach((o) => o()));
       expect(posted()[2]).toEqual([{ type: 'styx:size', v: 2, height: 340 }, LOOFTA]);
       surfaceIsStatusesOnly();
-      // not framed: refused, and no height either
+      // refused while its integrator is known (the v2 switch off): no ready, no height
       parent.postMessage.mockClear();
+      vi.stubEnv('NEXT_PUBLIC_STYX_V2', '');
+      await frame();
+      act(() => observers.forEach((o) => o()));
+      expect(posted()).toEqual([]);
+      vi.stubEnv('NEXT_PUBLIC_STYX_V2', '1');
+      // not framed: refused, and no height either
       Object.defineProperty(window, 'parent', { value: window, configurable: true });
       const spy = vi.spyOn(window, 'postMessage');
       await frame();

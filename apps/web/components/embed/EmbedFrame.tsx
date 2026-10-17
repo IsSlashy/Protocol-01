@@ -279,8 +279,8 @@ function FrameBody(props: {
       )}
       {/* this site's unclaimed links: copied again or, past their 7 days, taken back here */}
       {wallet && synced && request.mode === "link" && <UnclaimedLinks slot={slot} />}
-      {/* the inline frame's payment card has its own Cancel: "Done" once it ended */}
-      {(!inline || ended || request.mode === "claim") && (
+      {/* the inline frame's payment card has its own Cancel, its claim card "Back to": "Done" once it ended */}
+      {(!inline || ended) && (
         <button type="button" className={inline ? "btn-secondary w-full py-1.5 text-xs" : "btn-secondary w-full"} onClick={() => tell("closed")} data-testid="embed-close">
           {t("v2.embed.done")}
         </button>
