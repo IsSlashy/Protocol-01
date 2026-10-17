@@ -34,8 +34,11 @@ export interface MirrorRpc {
   /** newest first, like getSignaturesForAddress */
   signatures(program: PublicKey, opts: { before?: string; limit: number }): Promise<{ signature: string; slot: number; err: unknown }[]>;
   transaction(signature: string): Promise<RawTx | null>;
-  /** write_chunk instruction data (after the discriminator) of the transactions on a pool buffer before `before`, newest first */
-  chunkData?(buffer: string, before: string, limit: number): Promise<Uint8Array[]>;
+  /**
+   * write_chunk instruction data (after the discriminator) of the transactions on a pool buffer before `before`, newest
+   * first; `enough` (w1fix) ends the read as soon as the data read so far holds what the caller looks for
+   */
+  chunkData?(buffer: string, before: string, limit: number, enough?: (datas: Uint8Array[]) => boolean): Promise<Uint8Array[]>;
 }
 
 export interface RecordStore {
@@ -162,7 +165,9 @@ export function rpcEpochSource(rpc: MirrorRpc, o: { epochSlots: number; firstSlo
           let got = o.records.get(hashHex);
           const bi = tx.vjsAccounts?.[VJS_BUFFER_INDEX];
           if (!got && bi !== undefined && rpc.chunkData) {
-            got = recordsFromChunks(await rpc.chunkData(tx.accountKeys[bi], sig, CHUNK_SCAN), hashHex);
+            // w1fix: the read stops at the last chunk whose records hash to the landed value (a fresh worker read the
+            // flow before it too: about 2,000 transactions for a window of 20 payments, 3 minutes on devnet)
+            got = recordsFromChunks(await rpc.chunkData(tx.accountKeys[bi], sig, CHUNK_SCAN, (d) => !!recordsFromChunks(d, hashHex)), hashHex);
             if (got) o.records.put(got);
           }
           records = got ?? records;
@@ -266,7 +271,7 @@ export function connectionMirrorRpc(conn: Pick<import('@solana/web3.js').Connect
         vjsAccounts: ix?.accounts, preBalances: t.meta.preBalances ?? [], postBalances: t.meta.postBalances ?? [],
       };
     },
-    async chunkData(buffer, before, limit) {
+    async chunkData(buffer, before, limit, enough) {
       const sigs = await sigsOf(buffer, before, limit);
       const out: Uint8Array[] = [];
       for (const s of sigs) {
@@ -279,7 +284,7 @@ export function connectionMirrorRpc(conn: Pick<import('@solana/web3.js').Connect
           if (keys[c.programIdIndex] === VERIFIER_V2.toBase58() && Buffer.from(data.subarray(0, 8)).equals(chunkDisc)) out.push(Uint8Array.from(data.subarray(8)));
         }
         // newest first before the pool tx: this flow's last chunk is normally the first met; the hash check picks it
-        if (out.filter((d) => d[0] === CHUNKS - 1).length >= 2) break;
+        if (enough?.(out) || out.filter((d) => d[0] === CHUNKS - 1).length >= 2) break;
       }
       return out;
     },
