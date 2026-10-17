@@ -182,7 +182,13 @@ async function pairTab(p, who, fund) {
   await S.page.goto(`${DEMO}/?amount=${encodeURIComponent(AMOUNT)}`, { waitUntil: 'load' });
   await S.page.locator('#styx-pay').locator('button').click();
   status('sender-tab');
-  await pairTab(S.page, 'sender', true);
+  // a sender profile whose frame already holds a balance for this site (a copy of an earlier run's) needs no tab
+  const first = await Promise.race([
+    frameUntil(S.page, 'embed-pair-start', 15 * 60_000, 'sender: the set-up button').then(() => 'pair'),
+    frameUntil(S.page, 'embed-link', 15 * 60_000, 'sender: the link card').then(() => 'card'),
+  ]);
+  if (first === 'pair') await pairTab(S.page, 'sender', true);
+  else log('sender: the frame already holds a balance for this site, no tab');
 
   // 3. the link, once the frame's balance is ready
   status('sender-link');
@@ -226,7 +232,17 @@ async function pairTab(p, who, fund) {
     log(`sender: click ${attempt} refused by the gate (shown in the frame), again`);
     if (attempt >= 3) throw new Error('the gate refused three clicks');
   }
-  const urlEl = await frameUntil(S.page, 'embed-link-url', 10 * 60_000, 'sender: the link');
+  // after the click too: what the frame says every 30 s until the link shows; a stop it states fails the run at once
+  const linkEnd = Date.now() + 15 * 60_000;
+  for (;;) {
+    if (await frameOf(S.page).locator('[data-testid=embed-link-url]').count().catch(() => 0)) break;
+    const card = await frameOf(S.page).locator('body').innerText().catch(() => '');
+    log(`sender: after the click: ${card.replace(/\s+/g, ' ').replace(/[A-Za-z0-9_-]{40,}/g, '<long>').slice(0, 500)}`);
+    if (/did not go through|Not sent yet/.test(card)) throw new Error(`sender: the frame stopped: ${card.replace(/\s+/g, ' ').slice(0, 300)}`);
+    if (Date.now() > linkEnd) throw new Error('timeout: sender: the link');
+    await S.page.waitForTimeout(30_000);
+  }
+  const urlEl = await frameUntil(S.page, 'embed-link-url', 60_000, 'sender: the link');
   let link = '';
   for (let i = 0; i < 60 && !/\/r#[A-Za-z0-9_-]{43}$/.test(link); i++) {
     link = (await urlEl.innerText()).trim();
