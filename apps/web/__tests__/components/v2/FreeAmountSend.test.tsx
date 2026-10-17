@@ -486,5 +486,38 @@ describe('small UX batch', () => {
     expect(screen.queryByTestId('v2-still-processing')).toBeNull();
     expect(fr.v2.send.stillProcessing).toMatch(/^Toujours en cours/);
   });
+
+  // w1fix-2026-10-17: a relayer catching up with the pool kept nothing; the core sends the same payment again by itself
+  it('a relayer catching up shows a plain waiting line, no failure; the line goes when the send ends', async () => {
+    const w = fakeWallet();
+    const listeners: ((e: { kind: string }) => void)[] = [];
+    w.on = vi.fn((l: (e: { kind: string }) => void) => { listeners.push(l); return () => {}; });
+    let finish!: () => void;
+    w.send = vi.fn(() => new Promise<never>((ok) => { finish = () => ok({ planId: 'pay:1', attempts: 1, slot: 9n } as never); }));
+    renderSend(w);
+    fireEvent.change(amountField(), { target: { value: '1' } });
+    fireEvent.change(toField(), { target: { value: REQ_OPEN } });
+    await waitFor(() => expect(sendButton()).toBeEnabled());
+    await act(async () => fireEvent.click(sendButton()));
+    expect(screen.queryByTestId('v2-catching-up')).toBeNull();
+    await act(async () => { for (const l of listeners) l({ kind: 'relayerCatchingUp' }); });
+    expect(screen.getByTestId('v2-catching-up').textContent).toBe(s.catchingUp);
+    expect(screen.queryByTestId('v2-still-processing')).toBeNull();
+    expect(screen.queryByText(new RegExp(s.failed.replace('{reason}', '').trim()))).toBeNull();
+    await act(async () => finish());
+    expect(screen.queryByTestId('v2-catching-up')).toBeNull();
+    expect(fr.v2.send.catchingUp).toMatch(/^En attente du relayeur/);
+  });
+
+  it('the core giving up on a relayer still catching up is said in plain words', async () => {
+    const w = fakeWallet();
+    w.send = vi.fn(async () => { throw Object.assign(new Error('the relayer is still catching up with the pool: nothing was sent'), { code: 'catching-up' }); });
+    renderSend(w);
+    fireEvent.change(amountField(), { target: { value: '1' } });
+    fireEvent.change(toField(), { target: { value: REQ_OPEN } });
+    await waitFor(() => expect(sendButton()).toBeEnabled());
+    await act(async () => fireEvent.click(sendButton()));
+    expect(screen.getByText(s.failed.replace('{reason}', en.v2.errors.catchingUp))).toBeInTheDocument();
+  });
 });
 

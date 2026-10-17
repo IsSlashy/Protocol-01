@@ -92,6 +92,24 @@ describe('claim a link (the payee)', () => {
     expect(screen.getByRole('button', { name: c.button })).toBeDisabled();
   });
 
+  // w1fix-2026-10-17: a relayer still catching up with the pool kept nothing; the core claims again by itself
+  it('a relayer catching up: a plain waiting line while the core tries again; its end said in plain words (EN and FR)', async () => {
+    const listeners: ((e: { kind: string }) => void)[] = [];
+    let fail!: (e: unknown) => void;
+    const claim = vi.fn(() => new Promise<never>((_ok, no) => { fail = no; }));
+    const w = wallet({ claim, on: vi.fn((l: (e: { kind: string }) => void) => { listeners.push(l); return () => {}; }) as never });
+    withCore({ wallet: w, depositSigner: null }, <ClaimBlock slot={1n} initialLink={makeLink(SOL, 9_000n)} />);
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: c.button })));
+    expect(screen.queryByTestId('v2-claim-catching-up')).toBeNull();
+    await act(async () => { for (const l of listeners) l({ kind: 'relayerCatchingUp' }); });
+    expect(screen.getByTestId('v2-claim-catching-up').textContent).toBe(c.catchingUp);
+    await act(async () => fail(Object.assign(new Error('the relayer is still catching up with the pool: nothing was sent'), { code: 'catching-up' })));
+    expect(screen.queryByTestId('v2-claim-catching-up')).toBeNull();
+    expect(screen.getByText(c.failed.replace('{reason}', en.v2.errors.catchingUp))).toBeInTheDocument();
+    expect(fr.v2.claim.catchingUp).toMatch(/^En attente du relayeur/);
+    expect(fr.v2.errors.catchingUp).toMatch(/^le relayeur rattrape encore le pool/);
+  });
+
   it('the core refusing a changed link (claim-link) is said in plain words, never the raw message', async () => {
     const claim = vi.fn(async () => {
       throw Object.assign(new Error('this link does not open the note it names: it was changed'), { code: 'claim-link' });
