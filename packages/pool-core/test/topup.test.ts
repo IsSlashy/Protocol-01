@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { planPaymentTopUp } from '../src/topup';
-import { DEFAULT_POOL_PARAMS as P } from '../src/constants';
+import { oneDoorReach, planPaymentTopUp } from '../src/topup';
+import { DEFAULT_POOL_PARAMS as P, mintedValue } from '../src/constants';
 import { sumMatches } from '../src/guard';
 import { planVjs } from '../src/vjs';
 import type { OwnNote } from '../src/notes';
@@ -86,5 +86,41 @@ describe('WP10f item 2: one door per deposit action when one door covers the pay
       if (quietOne) { expect(pieces.length, `${a}`).toBe(1); one++; }
     }
     expect(one).toBeGreaterThan(100);
+  });
+});
+
+describe('sdkux-2026-10-17: the funding tab deposits one door at most, and says how far one door reaches', () => {
+  it('oneDoor: one door, never two; null where only two doors would cover it', () => {
+    expect(planPaymentTopUp({ amountLamports: 3_700_000_000n, params: P, notes: [], oneDoor: true })).toEqual([5n * SOL]);
+    // 7 SOL from an empty balance needs 5 + 5: with one door, nothing
+    expect(planPaymentTopUp({ amountLamports: 7n * SOL, params: P, notes: [] })).toEqual([5n * SOL, 5n * SOL]);
+    expect(planPaymentTopUp({ amountLamports: 7n * SOL, params: P, notes: [], oneDoor: true })).toBeNull();
+    // next to a held 3 SOL note, one 5 SOL door covers it
+    expect(planPaymentTopUp({ amountLamports: 7n * SOL, params: P, notes: [3n * SOL], oneDoor: true })).toEqual([5n * SOL]);
+    // covered already: nothing to deposit
+    expect(planPaymentTopUp({ amountLamports: SOL, params: P, notes: [2n * SOL], oneDoor: true })).toEqual([]);
+  });
+
+  it('oneDoorReach: the largest door minted, plus the largest note, less F, never above the note cap', () => {
+    expect(oneDoorReach({ params: P, notes: [] })).toBe(5n * SOL - P.F);
+    expect(oneDoorReach({ params: P, notes: [SOL, 3n * SOL] })).toBe(8n * SOL - P.F);
+    expect(oneDoorReach({ params: P, notes: [9n * SOL] })).toBe(P.C_note);
+    const fee = { ...P, depositFeeBps: 100n };
+    expect(oneDoorReach({ params: fee, notes: [] })).toBe(mintedValue(5n * SOL, 100n) - P.F);
+  });
+
+  it('every amount up to the reach is one door or none, and one lamport more is none, with and without a held note and a deposit fee', () => {
+    for (const params of [P, { ...P, depositFeeBps: 100n }]) {
+      for (const notes of [[], [P.V_min], [1_234_567_890n], [6n * SOL, 2_500_000n]] as bigint[][]) {
+        const reach = oneDoorReach({ params, notes });
+        for (let k = 0; k < 120; k++) {
+          const a = k === 0 ? reach : P.V_min + BigInt(Math.floor(Math.random() * Number(reach - P.V_min)));
+          const pieces = planPaymentTopUp({ amountLamports: a, params, notes, oneDoor: true });
+          expect(pieces, `${a} ${notes}`).not.toBeNull();
+          expect(pieces!.length).toBeLessThanOrEqual(1);
+        }
+        if (reach < params.C_note) expect(planPaymentTopUp({ amountLamports: reach + 1n, params, notes, oneDoor: true }), `${notes}`).toBeNull();
+      }
+    }
   });
 });

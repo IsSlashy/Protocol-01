@@ -17,7 +17,7 @@ import { decodeStatic, encodeStatic, staticKeys } from '../staticAddr';
 import { PoolReplica, SyncError, type SyncedEvent } from '../sync';
 import { guardSend, type GuardInput, type GuardVerdict, type PoolDeposit, type PoolExit } from '../guard';
 import { routeSend } from '../routing';
-import { planPaymentTopUp, planTopUp, SPREAD_MAX_S, SPREAD_MIN_S } from '../topup';
+import { oneDoorReach, planPaymentTopUp, planTopUp, SPREAD_MAX_S, SPREAD_MIN_S } from '../topup';
 import { encodeMigration, encodeSweep, migrationPda } from '../migrate';
 import { ROUTE_NOTICE_PLAIN } from '../transport/ohttp';
 import { buildAttempt, encodeStatement, planVjs, residualR4, writeHandoff, PlanError, pkLimbs, type Attempt, type BuilderContext, type Payee, type RootContext, type VjsPlan } from '../vjs';
@@ -267,6 +267,14 @@ export function createStyxWallet(deps: StyxWalletDeps) {
       if (ev.kind === 'vjs' && ev.meta.vOut > 0n) exits.push({ recipient: new PublicKey(ev.meta.recipient).toBase58(), amount: ev.meta.vOut, time: ev.meta.unixTs });
     }
     return { deposits, exits };
+  }
+
+  /** The unspent notes of the tree the next deposit lands in: those a top-up's door may pair with in one VJS. */
+  function topUpNotes(): bigint[] {
+    const notes = ownNotes().filter((n) => n.state !== 'spent');
+    const cur = poolData().deposits.reduce((m, d) => Math.max(m, d.g), notes.reduce((m, n) => Math.max(m, Number(n.g ?? 0n)), 0));
+    const era = notes.reduce((m, n) => ((n.era ?? 0n) > m ? (n.era ?? 0n) : m), 0n);
+    return notes.filter((n) => Number(n.g ?? 0n) === cur && (n.era ?? 0n) === era).map((n) => n.v);
   }
 
   /**
@@ -742,13 +750,16 @@ export function createStyxWallet(deps: StyxWalletDeps) {
       const b = randomBytes(rng, 4);
       return SPREAD_MIN_S + Math.floor(((((b[0] << 24) >>> 0) + (b[1] << 16) + (b[2] << 8) + b[3]) / 4_294_967_296) * (SPREAD_MAX_S - SPREAD_MIN_S));
     },
-    /** The doors a scheduled send deposits so that one VJS pays `amountLamports` (topup.planPaymentTopUp over the unspent notes of the tree the next deposit lands in). */
-    planPaymentTopUp(o: { amountLamports: bigint }): bigint[] | null {
-      const p = need(params, 'params');
-      const notes = ownNotes().filter((n) => n.state !== 'spent');
-      const cur = poolData().deposits.reduce((m, d) => Math.max(m, d.g), notes.reduce((m, n) => Math.max(m, Number(n.g ?? 0n)), 0));
-      const era = notes.reduce((m, n) => ((n.era ?? 0n) > m ? (n.era ?? 0n) : m), 0n);
-      return planPaymentTopUp({ amountLamports: o.amountLamports, params: p, notes: notes.filter((n) => Number(n.g ?? 0n) === cur && (n.era ?? 0n) === era).map((n) => n.v) });
+    /**
+     * The doors a scheduled send deposits so that one VJS pays `amountLamports` (topup.planPaymentTopUp over the unspent
+     * notes of the tree the next deposit lands in); `oneDoor`: a single door or null (sdkux-2026-10-17).
+     */
+    planPaymentTopUp(o: { amountLamports: bigint; oneDoor?: boolean }): bigint[] | null {
+      return planPaymentTopUp({ amountLamports: o.amountLamports, params: need(params, 'params'), notes: topUpNotes(), oneDoor: o.oneDoor });
+    },
+    /** The largest payment one deposit makes possible next to those notes (topup.oneDoorReach; sdkux-2026-10-17). */
+    oneDoorReach(): bigint {
+      return oneDoorReach({ params: need(params, 'params'), notes: topUpNotes() });
     },
     /** How this wallet reaches our relayer, with the line the user sees before a send. */
     route: routeInfo,
