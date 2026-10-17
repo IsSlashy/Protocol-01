@@ -24,6 +24,8 @@
  * Short links (founder 2026-10-16, server/links.ts): with P01_V2_STATE_DIR and the gateway, the sealed blobs live in
  * <state dir>/links, at most P01_V2_LINKS_MAX (50,000) live links and P01_V2_LINK_WRITES_PER_HOUR (2,000) puts and
  * deletes per hour; the expired ones are removed every hour. No id is logged.
+ * w1fix-2026-10-17: the replica catches up out of any request, P01_V2_CATCHUP_CONCURRENCY (6) windows built at once,
+ * then a pass every P01_V2_CATCHUP_EVERY_MS (30,000); while it is behind, payments are answered "not ready".
  */
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -86,6 +88,9 @@ export async function main(): Promise<void> {
     log: (l) => console.log(l),
     // one fixed budget (founder 2026-10-05): the floor kept free, the stop-loss (on by default), the longest wait
     budget: { ...budget, maxWaitMs: budget.maxWaitMs ?? 600_000 },
+    // w1fix-2026-10-17: the replica follows the mirror from the start (a fresh volume pulls every window, with progress
+    // lines); until it is caught up, payments are answered "not ready" instead of an ack
+    catchUp: { concurrency: num('P01_V2_CATCHUP_CONCURRENCY') ?? 6, everyMs: num('P01_V2_CATCHUP_EVERY_MS') ?? 30_000 },
   });
   if (!stateDir) console.log('v2 worker: no P01_V2_STATE_DIR, jobs are kept in memory only');
   const rec = await svc.recover();

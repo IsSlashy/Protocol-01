@@ -20,6 +20,19 @@ export const ACK_BYTES = 64;
 /** fixed delay before every acknowledgment, real or cover, accepted or refused */
 export const ACK_DELAY_MS = 250;
 
+/**
+ * w1fix-2026-10-17 (finding W1): the answer of a worker whose replica is still catching up, in place of the ack: HTTP 503
+ * and this body, ACK_BYTES long with the ack's content type, after the same delay, so a sealed "not ready" leaves the
+ * gateway at the size of an ack. The worker kept nothing of the request: the wallet sends the same bytes again later.
+ */
+export const NOT_READY_STATUS = 503;
+export const NOT_READY_BODY: Uint8Array = (() => {
+  const b = new Uint8Array(ACK_BYTES).fill(0x20);
+  b.set(new TextEncoder().encode('styx: the relayer is catching up with the pool, retry later'));
+  return b;
+})();
+export const isNotReadyBody = (b: Uint8Array): boolean => b.length === ACK_BYTES && b.every((x, i) => x === NOT_READY_BODY[i]);
+
 export interface Submission {
   mode: SubmissionMode;
   kind: SubmissionKind;

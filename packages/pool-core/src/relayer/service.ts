@@ -26,7 +26,8 @@ import { poolLogsOf, type PoolLog } from '../chain/logs';
 import { rawRpcOfConnection, readTxLogs, type RawRpcCall } from '../chain/txLogs';
 import { NFT_BYTES } from '../chain/admin';
 import { createMirror, type Mirror } from '../mirror/index';
-import { connectionMirrorRpc, memoryRecordStore, persistentRecordStore, rpcEpochSource } from '../mirror/rpcSource';
+import { connectionMirrorRpc, memoryRecordStore, persistentRecordStore, rawRpcOf, rpcEpochSource, type RawRpc } from '../mirror/rpcSource';
+import { createCatchUp, type CatchUp, type CatchUpConfig } from './catchUp';
 import { createRelayer, type AbuseConfig, type Relayer } from './index';
 import { createChainRunner, type RpcLike } from './runner';
 import { connectionRpc, newMeter, type RateMeter } from './rpc';
@@ -85,10 +86,20 @@ export interface ServiceConfig {
   rebroadcastMs?: number;
   /** test hook: the stage write size (ChainRunnerConfig.stageWriteBytes) */
   stageWriteBytes?: number;
+  /**
+   * w1fix-2026-10-17 (finding W1): the replica follows the mirror out of any request (relayer/catchUp.ts), and the
+   * relayer answers "not ready" while it is behind. The durable worker turns it on (server/main.ts); unset, the replica
+   * is pulled by the requests only, as before (the site's own service, the tests).
+   */
+  catchUp?: CatchUpConfig;
+  /** test hook: the mirror's raw JSON-RPC (default rawRpcOf over the first endpoint) */
+  mirrorRaw?: RawRpc;
 }
 
 export interface Service {
   relayer: Relayer; mirror: Mirror; submitter: Uint8Array; meter: RateMeter; stop: () => void;
+  /** w1fix: the replica's catch-up, when ServiceConfig.catchUp is set */
+  catchUp?: CatchUp;
   /** makes the spare buffer now (spareBuffer only) */
   warm: () => Promise<void>;
   /** closes the spare buffer, its rent back to the relayer key (call before a long-running relayer stops) */
@@ -219,8 +230,11 @@ export function createService(c: ServiceConfig): Service {
   const conn: Connection = rpcs[0].connection;
   // WP10c: a worker with a store keeps the records it served across restarts
   const records = c.store ? persistentRecordStore(c.store) : memoryRecordStore();
-  const mirror = createMirror(rpcEpochSource(connectionMirrorRpc(new Connection(c.rpcUrls[0], 'finalized')), { epochSlots: c.epochSlots, firstSlot: c.firstSlot, records, program: ZK_SHIELDED }), c.store);
+  // w1fix: every mirror read with a timeout, tries and one log line per failure (mirror/rpcSource.ts rawRpcOf)
+  const mirrorRaw = c.mirrorRaw ?? rawRpcOf(c.rpcUrls[0], { log: c.log });
+  const mirror = createMirror(rpcEpochSource(connectionMirrorRpc({ rpcEndpoint: c.rpcUrls[0] }, mirrorRaw), { epochSlots: c.epochSlots, firstSlot: c.firstSlot, records, program: ZK_SHIELDED }), c.store);
   const replica = new PoolReplica(new NoteHashes(w));
+  const follow = c.catchUp ? createCatchUp(replica, mirror, { ...c.catchUp, log: c.log }) : undefined;
   const submitter = c.signer.publicKey.toBytes();
   const inFlight = new Map<string, { vOut: bigint; fee: bigint; nf2: string }>();
 
@@ -305,6 +319,7 @@ export function createService(c: ServiceConfig): Service {
     claimOk: (s) => (c.altAddress ? claimSigOk(s, (x) => w.vjs_digest(x.proof, x.statement, ZK_SHIELDED.toBytes(), submitter, PROFILE_V48)) : !s.claimSig && s.statement.subarray(8 * 28, 8 * 33).every((b) => b === 0)),
     rng: platformCsprng, epochSlots: BigInt(c.epochSlots), store: c.store ?? new MemoryStore(), log: c.log, relayerKey: c.signer.publicKey, abuse: c.abuse, slotMs: c.slotMs,
     discreetHeadroomSlots: BigInt(c.headroomSlots ?? 150),
+    ready: follow?.ready,
     budget: {
       balance: async () => BigInt(await conn.getBalance(c.signer.publicKey, 'confirmed')),
       lockedRent: () => runner.lockedRent!(),
@@ -408,10 +423,11 @@ export function createService(c: ServiceConfig): Service {
   const reaper = reapEvery > 0 ? setInterval(reapSafe, reapEvery) : null;
   (reaper as { unref?: () => void } | null)?.unref?.();
   if (reapEvery > 0) reapSafe(); // a restarted relayer gives back what its previous run left open
+  follow?.start();
 
   return {
-    relayer, mirror, submitter, meter,
-    stop: () => { if (ticker) clearInterval(ticker); if (reaper) clearInterval(reaper); },
+    relayer, mirror, submitter, meter, catchUp: follow,
+    stop: () => { if (ticker) clearInterval(ticker); if (reaper) clearInterval(reaper); follow?.stop(); },
     warm: () => runner.warm!(), closeSpare: () => runner.closeSpare!(), reap,
     async canSpend(amount) {
       const bal = BigInt(await conn.getBalance(c.signer.publicKey, 'confirmed'));

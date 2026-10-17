@@ -18,12 +18,12 @@ import { SimPool } from './simpool.js';
 
 export const SUBMITTER = new PublicKey(new Uint8Array(32).fill(21)).toBytes();
 
-export function world(o: { params?: Partial<PoolParams>; store?: KeyValueStore; ip?: string } = {}) {
+export function world(o: { params?: Partial<PoolParams>; store?: KeyValueStore; ip?: string; ready?: () => boolean } = {}) {
   const sim = new SimPool(w, h);
   const relayer = createRelayer({
     endpoints: ['https://rpc-a.example', 'https://rpc-b.example'], transport: sim.transport(SUBMITTER), view: async () => sim.view(),
     verifyProof: (s) => w.vjs_verify(s.proof, s.statement, sim.deployment, SUBMITTER, PROFILE_V48),
-    rng: platformCsprng, epochSlots: 750n, store: o.store ?? new MemoryStore(), sleep: async () => {}, relayerKey: new PublicKey(SUBMITTER), log: () => {},
+    rng: platformCsprng, epochSlots: 750n, store: o.store ?? new MemoryStore(), sleep: async () => {}, relayerKey: new PublicKey(SUBMITTER), log: () => {}, ready: o.ready,
     claimOk: (s) => claimSigOk(s, (x) => w.vjs_digest(x.proof, x.statement, sim.deployment, SUBMITTER, PROFILE_V48)),
   });
   const mirror = sim.mirror();
