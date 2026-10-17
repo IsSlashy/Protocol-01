@@ -997,3 +997,66 @@ describe('team lead 2026-10-17: a page that keeps the frame from paying (fully i
     expect(screen.queryByTestId('embed-covered-out')).toBeNull();
   });
 });
+
+describe('verify8-2026-10-17: the amount update and the way out never reopen a payment the partner was told about', () => {
+  const update = (amount: string) => deliver(LOOFTA, parent, { type: 'styx:amount', v: 2, id: ID, amount });
+  const kinds = () => posted().map((c) => c[0].status ?? c[0].type).filter((k) => k !== 'styx:size');
+  // a Styx payment request that names 0.25 SOL (lib/pay-v2/amount.ts: 233 bytes, the amount at byte 217)
+  const REQUEST_025 = (() => {
+    const raw = Uint8Array.from({ length: 233 }, (_, i) => (i === 0 ? 1 : 7));
+    new DataView(raw.buffer).setBigUint64(217, 250_000_000n, true);
+    return Buffer.from(raw).toString('base64url');
+  })();
+
+  it('V8-01: a send refused for another amount stays refused; an update back to the amount the request names pays nothing', async () => {
+    const info = vi.spyOn(console, 'info').mockImplementation(() => {});
+    const w = wallet({ ready: 1_000_000_000n });
+    live.value = { wallet: w as never, depositSigner: null, privateBalance: null, opening: false };
+    await frame();
+    deliver(LOOFTA, parent, { type: 'styx:open', v: 2, id: ID, mode: 'send', amount: '0.25', to: REQUEST_025 });
+    await screen.findByTestId('embed-confirm');
+    update('0.3');
+    expect((await screen.findByTestId('embed-send-refused')).textContent).toBe(en.v2.embed.sendMismatch);
+    expect(kinds()).toEqual(['styx:ready', 'refused']);
+    const planned = w.planPayment.mock.calls.length;
+    update('0.25');
+    await act(async () => {});
+    expect(info).toHaveBeenCalledWith('Styx: an amount change after the payment started is ignored.');
+    expect(screen.getByTestId('embed-send-refused')).toBeInTheDocument();
+    expect(screen.queryByTestId('embed-confirm')).toBeNull();
+    expect(w.planPayment.mock.calls.length).toBe(planned);
+    expect(w.send).not.toHaveBeenCalled();
+    expect(kinds()).toEqual(['styx:ready', 'refused']);
+  });
+
+  for (const layout of ['inline', 'overlay'] as const)
+    it(`V8-02, V8-10 (${layout}): while the payment leaves, no Cancel and no way out to styx.cash, even when the page then covers the frame`, async () => {
+      if (layout === 'inline') window.history.replaceState(null, '', '/embed/loofta?layout=inline');
+      const w = wallet({ ready: 1_000_000_000n });
+      let finish: (v: unknown) => void = () => {};
+      w.send = vi.fn(() => new Promise((r) => { finish = r; })) as never;
+      live.value = { wallet: w as never, depositSigner: null, privateBalance: null, opening: false };
+      const r = await frame();
+      const { default: EmbedFrame } = await import('@/components/embed/EmbedFrame');
+      deliver(LOOFTA, parent, { type: 'styx:open', v: 2, id: ID, mode: 'link', amount: '0.25' });
+      const confirm = await screen.findByTestId('embed-confirm');
+      await waitFor(() => expect(confirm).toHaveAttribute('aria-disabled', 'false'));
+      fireEvent.click(confirm);
+      await waitFor(() => expect(w.send).toHaveBeenCalledTimes(1));
+      expect(screen.queryByTestId('embed-cancel')).toBeNull();
+      // the page covers the frame while it sends: the covered line and its way out stay away
+      gateMock.covered = true;
+      gateMock.armed = false;
+      r.rerender(<EmbedFrame integratorId="loofta" />);
+      await act(async () => {});
+      expect(screen.queryByTestId('embed-covered-out')).toBeNull();
+      expect(screen.queryByTestId('embed-covered')).toBeNull();
+      expect(screen.queryByTestId('embed-cancel')).toBeNull();
+      await act(async () => finish({ planId: 'p1', attempts: 1, slot: 5n, claimLink: CLAIM }));
+      await screen.findByTestId('embed-link-url');
+      expect(screen.queryByTestId('embed-covered-out')).toBeNull();
+      expect(w.send).toHaveBeenCalledTimes(1);
+      expect(kinds()).toEqual(['styx:ready', 'sent']);
+      surfaceIsStatusesOnly();
+    });
+});
