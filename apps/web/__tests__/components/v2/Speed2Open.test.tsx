@@ -29,6 +29,7 @@ type Deps = {
 const h = vi.hoisted(() => ({
   opens: 0, syncs: 0, last: 0n, deps: null as unknown,
   v1Scans: 0, v1Found: [] as { id: string; lamports: bigint }[], listeners: new Set<(e: { kind: string }) => void>(),
+  restores: 0, restoredWords: null as string[] | null,
 }));
 
 vi.mock('@solana/wallet-adapter-react', async () => {
@@ -44,16 +45,26 @@ vi.mock('@solana/wallet-adapter-react', async () => {
 });
 // pool-core's private balance, by its shape: the core's preload reads the relayer's key; its replica holds checkpoints
 // 1,000 slots and 50 s apart (a 50 ms slot, so one epoch of E = 10 slots is 500 ms here)
+const opened = (o: { deps: Deps }) => {
+  const checkpoints = Array.from({ length: 20 }, (_, i) => ({ slot: 1_000n * BigInt(i + 1), unixTs: 1_800_000_000n + 50n * BigInt(i) }));
+  return {
+    wallet: { connect() {}, on: () => () => {}, preload: async () => void (await o.deps.relayer.submitter()), replica: { checkpoints } },
+    close() {},
+  };
+};
 vi.mock('@protocol-01/pool-core/easy', async (orig) => ({
   ...(await orig<Record<string, unknown>>()),
   openPrivateBalance: async (o: { deps: Deps }) => {
     h.opens++;
     h.deps = o.deps;
-    const checkpoints = Array.from({ length: 20 }, (_, i) => ({ slot: 1_000n * BigInt(i + 1), unixTs: 1_800_000_000n + 50n * BigInt(i) }));
-    return {
-      wallet: { connect() {}, on: () => () => {}, preload: async () => void (await o.deps.relayer.submitter()), replica: { checkpoints } },
-      close() {},
-    };
+    return opened(o);
+  },
+  // a partner frame's first open (sdkv2): the balance /app derived for the site, brought back from its words
+  restorePrivateBalance: async (o: { deps: Deps; words: string[] }) => {
+    h.restores++;
+    h.restoredWords = [...o.words];
+    h.deps = o.deps;
+    return opened(o);
   },
 }));
 vi.mock('@protocol-01/pool-core', async (orig) => ({
@@ -102,9 +113,9 @@ afterAll(() => {
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const SUBMITTER = new Uint8Array(32).fill(21);
 
-async function boot() {
+async function boot(frame?: { storeName: string; words: string[] }) {
   vi.resetModules();
-  Object.assign(h, { opens: 0, syncs: 0, last: 0n, deps: null, v1Scans: 0, v1Found: [], listeners: new Set() });
+  Object.assign(h, { opens: 0, syncs: 0, last: 0n, deps: null, v1Scans: 0, v1Found: [], listeners: new Set(), restores: 0, restoredWords: null });
   const rb = (n: number) => Uint8Array.from({ length: n }, () => Math.floor(Math.random() * 256));
   const gw = await createGateway({ keyId: 1, secretKey: rb(32), randomBytes: rb });
   const origin = window.location.origin;
@@ -160,10 +171,12 @@ async function boot() {
   function App({ owner }: { owner: Keypair }) {
     const { connection } = useConnection();
     const signOne = async (tx: Transaction) => tx;
+    if (frame)
+      return <PayV2Live meta="" owner={null} connection={connection} signOne={null} localKey={new Uint8Array(32).fill(7)} frame={frame}><Grab /></PayV2Live>;
     return <PayV2Live meta="meta" owner={owner.publicKey} connection={connection} signOne={signOne} localKey={new Uint8Array(32).fill(7)}><Grab /></PayV2Live>;
   }
   render(<WalletProvider><App owner={Keypair.generate()} /></WalletProvider>);
-  await wait(() => expect(h.opens).toBe(1));
+  await wait(() => expect(h.opens + h.restores).toBe(1));
   return {
     deps: () => h.deps as Deps,
     keyReads: () => calls.filter((c) => c.path === '/api/v2/ohttp').length,
@@ -224,6 +237,16 @@ describe('the page at open (speed2-2026-10-15)', () => {
     h.last = 7n;
     await wait(() => expect(h.syncs).toBeGreaterThan(syncs));
     expect(t.lastReads()).toBeGreaterThan(reads);
+  });
+});
+
+describe('a partner frame at its first open (sdkv2, verify6 mutant V10)', () => {
+  it('opens the balance /app derived for the site from the words the tab gave, not a new one of its own', async () => {
+    const words = Array.from({ length: 24 }, (_, i) => ['abandon', 'ability', 'able'][i % 3]);
+    await boot({ storeName: 'styx-embed-test', words });
+    expect(h.restores).toBe(1);
+    expect(h.opens).toBe(0);
+    expect(h.restoredWords).toEqual(words);
   });
 });
 

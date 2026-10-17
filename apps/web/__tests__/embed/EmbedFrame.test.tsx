@@ -454,6 +454,27 @@ describe('the SDK frame: what a partner page receives', () => {
     surfaceIsStatusesOnly();
   });
 
+  it('a balance whose arriving funds cover the payment asks the tab for nothing more (verify6 mutant V14)', async () => {
+    // paired just now, the site's balance holds 0 ready and 0.3 SOL arriving: the 0.25 payment and its fee are covered
+    // once it lands, so the tab is told to end, not asked to pay again
+    live.value = { wallet: null, depositSigner: null, privateBalance: { signToOpen: async () => {} } as never, opening: false };
+    const tab = { postMessage: vi.fn(), closed: false };
+    const open = vi.spyOn(window, 'open').mockImplementation(() => tab as unknown as Window);
+    await frame();
+    deliver(LOOFTA, parent, { type: 'styx:open', v: 2, id: ID, mode: 'link', amount: '0.25' });
+    fireEvent.click(await screen.findByTestId('embed-pair-start'));
+    const nonce = /#pair=loofta\.([0-9a-f]{32})$/.exec(String(open.mock.calls[0][0]))![1];
+    const w = {
+      ...wallet({ ready: 0n }),
+      balance: () => ({ v2: { ready: 0n, maturing: [{ v: 300_000_000n }] }, v1: { lamports: 0n }, totalLamports: 300_000_000n }),
+    };
+    live.value = { wallet: w as never, depositSigner: null, privateBalance: null, opening: false };
+    deliver(window.location.origin, tab, { type: 'styx:pair', v: 1, integrator: 'loofta', nonce, words: WORDS });
+    await waitFor(() => expect(tab.postMessage).toHaveBeenCalledWith({ type: 'styx:fund', v: 1, nonce, request: null }, window.location.origin));
+    expect(w.createRequest).not.toHaveBeenCalled();
+    surfaceIsStatusesOnly();
+  });
+
   it('no balance on this site yet: the pairing tab gives the words to the frame alone, never to the partner', async () => {
     live.value = { wallet: null, depositSigner: null, privateBalance: { signToOpen: async () => {} } as never, opening: false };
     const tab = { postMessage: vi.fn(), closed: false };
