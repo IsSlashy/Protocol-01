@@ -114,6 +114,37 @@ async function frameUntil(p, testid, ms, what) {
   await loc.first().waitFor({ timeout: ms }).catch(() => { throw new Error(`timeout: ${what}`); });
   return loc.first();
 }
+/** the frame's text for the log, long tokens cut */
+const frameCard = async (p) => (await frameOf(p).locator('body').innerText().catch(() => '')).replace(/\s+/g, ' ').replace(/[A-Za-z0-9_-]{40,}/g, '<long>').slice(0, 400);
+/**
+ * The claim in the partner's /r frame (r9): one click; the frame itself says a payment still landing and tries again
+ * (b7ca305f), so the page is never reloaded under it; a failure is shown with Try again, clicked here at most twice.
+ * The frame is logged every minute while it works.
+ */
+async function claimInFrame(p, who) {
+  const button = await frameUntil(p, 'embed-claim-button', 30 * 60_000, `${who}: the claim button`);
+  const ready = Date.now() + 30 * 60_000;
+  for (let i = 0; !(await button.isEnabled().catch(() => false)); i++) {
+    if (Date.now() > ready) throw new Error(`timeout: ${who}: the claim button never enabled: ${await frameCard(p)}`);
+    if (i % 20 === 0) log(`${who}: waiting for the claim button: ${await frameCard(p)}`);
+    await p.waitForTimeout(3_000);
+  }
+  await button.click();
+  log(`${who}: claim clicked`);
+  const end = Date.now() + 20 * 60_000;
+  for (let i = 0, retries = 0; ; i++) {
+    if (await frameOf(p).locator('[data-testid=embed-claimed]').count().catch(() => 0)) return;
+    if (await frameOf(p).locator('[data-testid=embed-claim-failed]').count().catch(() => 0)) {
+      const why = await frameCard(p);
+      if (++retries > 2) throw new Error(`${who}: the claim failed three times: ${why}`);
+      log(`${who}: the claim failed, Try again (${retries}): ${why}`);
+      await frameOf(p).locator('[data-testid=embed-retry]').click();
+    }
+    if (Date.now() > end) throw new Error(`timeout: ${who}: the claim: ${await frameCard(p)}`);
+    if (i % 12 === 0) log(`${who}: claim: ${await frameCard(p)}`);
+    await p.waitForTimeout(5_000);
+  }
+}
 /**
  * The light styx.cash tab the frame opens (founder pick "a styx.cash tab, once"): the wallet, one signature, then, for
  * a payment, the funding of exactly what the frame lacks; the tab must close by itself.
@@ -295,23 +326,7 @@ async function openApp(page, who) {
   status('receiver-claim');
   await R.page.goto(`${DEMO}/r#${secret}`, { waitUntil: 'load' });
   await pairTab(R.page, 'receiver', false);
-  const claimBtn = await frameUntil(R.page, 'embed-claim-button', 30 * 60_000, 'receiver: the claim button');
-  let claimed = false;
-  for (let attempt = 1; attempt <= 6 && !claimed; attempt++) {
-    while (!(await claimBtn.isEnabled().catch(() => false))) await R.page.waitForTimeout(3_000);
-    await claimBtn.click();
-    claimed = await Promise.race([
-      frameOf(R.page).locator('[data-testid=embed-claimed]').waitFor({ timeout: 6 * 60_000 }).then(() => true),
-      frameOf(R.page).getByText(/did not go through/).waitFor({ timeout: 6 * 60_000 }).then(() => false),
-    ]).catch(() => false);
-    if (!claimed) {
-      log(`receiver: claim attempt ${attempt} not landed (the note may still be maturing); again in a minute`);
-      await R.page.goto(`${DEMO}/r#${secret}`, { waitUntil: 'load' });
-      await frameUntil(R.page, 'embed-claim-button', 30 * 60_000, 'receiver: the claim button again');
-      await R.page.waitForTimeout(60_000);
-    }
-  }
-  if (!claimed) throw new Error('the claim never landed');
+  await claimInFrame(R.page, 'receiver');
   log('receiver: claimed into the balance on the partner site');
   const receiverMessages = await R.page.evaluate(() => window.__styxMessages);
 
