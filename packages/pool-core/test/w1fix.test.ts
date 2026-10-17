@@ -8,7 +8,10 @@
 import { describe, expect, it } from 'vitest';
 import { Keypair, PublicKey } from '@solana/web3.js';
 import { createService } from '../src/relayer/service.js';
-import { connectionMirrorRpc, rawRpcOf } from '../src/mirror/rpcSource.js';
+import { createHash } from 'node:crypto';
+import { getBase58Decoder } from '@solana/kit';
+import { connectionMirrorRpc, rawRpcOf, recordsFromChunks } from '../src/mirror/rpcSource.js';
+import { VERIFIER_V2 } from '../src/chain/ix.js';
 import { createMirror, encodeWindow, type EpochSource, type WindowStore } from '../src/mirror/index.js';
 import { createCatchUp } from '../src/relayer/catchUp.js';
 import { PoolReplica } from '../src/sync.js';
@@ -20,7 +23,7 @@ import { catchingUpError, httpError, httpRelayer, isCatchingUp, type FetchLike }
 import { ohttpRelayer } from '../src/transport/ohttp.js';
 import { createReadGuard } from '../src/server/read.js';
 import { computeExt, encodeStatement, type Statement } from '../src/vjs.js';
-import { F, PROOF_BYTES_V48, RECORD_BYTES } from '../src/constants.js';
+import { CHUNKS, F, LAST_CHUNK_BYTES, PROOF_BYTES_V48, RECORD_BYTES } from '../src/constants.js';
 import { platformCsprng, randomBytes } from '../src/rng.js';
 import { MemoryStore } from '../src/vault.js';
 import { CATCH_UP_STOP_SLOTS, refusalStatus } from '../src/wallet/core.js';
@@ -118,6 +121,41 @@ describe('w1fix (1): the mirror reads have a timeout, tries with a growing wait,
     expect(await rpc.signatures(prog, { before: 'B', limit: 1_000 })).toEqual([{ signature: 'S', slot: 5, err: null }]);
     expect(seen[0]).toEqual({ method: 'getSlot', params: [{ commitment: 'finalized' }] });
     expect(seen[1]).toEqual({ method: 'getSignaturesForAddress', params: [prog.toBase58(), { commitment: 'finalized', limit: 1_000, before: 'B' }] });
+  });
+});
+
+describe('w1fix (4): a flow\'s records are read back only as far as its own last chunk', () => {
+  it('the buffer read stops at the last chunk whose records hash to the landed value (not the flow before it)', async () => {
+    const disc = createHash('sha256').update('global:write_chunk').digest().subarray(0, 8);
+    const lastChunk = (fill: number) => {
+      const d = new Uint8Array(5 + LAST_CHUNK_BYTES);
+      d[0] = CHUNKS - 1;
+      new DataView(d.buffer).setUint32(1, LAST_CHUNK_BYTES, true);
+      d.fill(fill, 5);
+      return d;
+    };
+    const midChunk = () => Uint8Array.of(3, 0, 0, 0, 0);
+    // newest first before the pool tx: 2 verify-like txs, a middle chunk, this flow's last chunk, then the flow before
+    const onBuffer = [null, null, midChunk(), lastChunk(7), midChunk(), midChunk(), lastChunk(9), midChunk(), midChunk(), midChunk()];
+    const tail = lastChunk(7).subarray(5 + LAST_CHUNK_BYTES - 2 * RECORD_BYTES);
+    const hashHex = createHash('sha256').update(tail).digest('hex');
+    const reads: string[] = [];
+    const raw = async (method: string, params: unknown[]) => {
+      if (method === 'getSignaturesForAddress') return onBuffer.map((_d, i) => ({ signature: `S${i}`, slot: 100 - i, err: null }));
+      const i = Number(String(params[0]).slice(1));
+      reads.push(String(params[0]));
+      const d = onBuffer[i];
+      const ixs = d ? [{ programIdIndex: 2, accounts: [0, 1], data: getBase58Decoder().decode(new Uint8Array([...disc, ...d])) }] : [];
+      return { slot: 100 - i, blockTime: 1, meta: { err: null }, transaction: { message: { accountKeys: ['relayer', 'buffer', VERIFIER_V2.toBase58()], instructions: ixs } } };
+    };
+    const rpc = connectionMirrorRpc({ rpcEndpoint: 'http://unused' }, raw);
+    const datas = await rpc.chunkData!('11111111111111111111111111111111', 'pool', 120, (d) => !!recordsFromChunks(d, hashHex));
+    expect(reads).toEqual(['S0', 'S1', 'S2', 'S3']);
+    expect(recordsFromChunks(datas, hashHex)).toBeDefined();
+    // without the predicate, as before: on to the flow before's last chunk
+    reads.length = 0;
+    await rpc.chunkData!('11111111111111111111111111111111', 'pool', 120);
+    expect(reads).toHaveLength(7);
   });
 });
 
@@ -397,7 +435,7 @@ describe('w1fix (3): while not ready the relayer keeps nothing and answers "not 
     const r = await handleOhttpRead(gw, { upstream: async () => ({ status: 200, body: '{}' }), guard: createReadGuard({ perHour: 10, maxInFlight: 2 }), status: (id) => g.relayer.status(id) }, encRequest);
     expect(r.status).toBe(200);
     const out = decodeResponse(await openResponse(r.body as Uint8Array));
-    expect(JSON.parse(new TextDecoder().decode(out.body).replace(/ +$/, '')).result).toEqual({ state: 'unknown' });
+    expect(JSON.parse(new TextDecoder().decode(out.body).replace(/\u0000+$/, '')).result).toEqual({ state: 'unknown' });
   });
 });
 
