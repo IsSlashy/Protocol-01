@@ -28,7 +28,7 @@ describe('/docs with the switch on', () => {
     const ch = screen.getByTestId('docs-v2');
     expect(within(ch).getByRole('heading', { level: 1 }).textContent).toBe(d.title);
     const text = ch.textContent!;
-    for (const s of [d.statusBody, d.today3, d.today4, d.speedNote, d.depositFeeNote, d.built3, d.built4, d.tor2, d.tor5, en.v2.page.limit4Body, en.v2.page.limit5Body]) {
+    for (const s of [d.statusBody, d.today3, d.today4, d.speedNote, d.depositFeeNote, d.built3, d.built4, d.tor2, d.tor5, d.tor7, d.tor8, en.v2.page.limit4Body, en.v2.page.limit5Body]) {
       expect(text).toContain(s);
     }
     for (const id of ['GbVM5yvetrSD194Hnn1BXnR56F8ZWNKnij7DoVP9j27c', 'DpqfTShwGBKQVe21EDHpg6rxkWsMYVVmbMUuK33nnAJN']) {

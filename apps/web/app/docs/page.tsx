@@ -682,7 +682,7 @@ const V2_FIGURES = ["deposit", "depositFee", "payFee", "cap", "fresh", "speed"] 
 const V2_TODAY = [1, 2, 3, 4, 5, 6, 7, 8] as const;
 const V2_BUILT = [1, 2, 3, 4, 5] as const;
 /** Route 2, Tor Browser (founder picks 2026-10-14 and 15; figures from tor-test-2026-10-14 tortest and torctl). */
-const V2_TOR = [1, 2, 3, 4, 5, 6, 7] as const;
+const V2_TOR = [1, 2, 3, 4, 5, 6, 7, 8] as const;
 const V2_LIMITS = [1, 2, 3, 4, 5] as const;
 
 function V2Topic({ t, n, group }: { t: T; n: number; group: string }) {
