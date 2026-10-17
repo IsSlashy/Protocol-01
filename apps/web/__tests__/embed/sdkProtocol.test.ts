@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { createRequire } from 'node:module';
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
-import { INTEGRATORS, integratorProblem, testIntegrator } from '@/lib/embed/integratorList.mjs';
+import { INTEGRATORS, integratorProblem, looftaDemoIntegrator, testIntegrator } from '@/lib/embed/integratorList.mjs';
 import { claimPageBase, integratorById, integrators, isIntegratorOrigin } from '@/lib/embed/integrators';
 import { acceptRequest, frameIntegrator, parentAllowed, parseRequest, readyMessage, statusMessage } from '@/lib/embed/protocol';
 import { acceptPair, acceptPaired, pairMessage, pairUrl, readPairFragment } from '@/lib/embed/pairing';
@@ -59,6 +59,29 @@ describe('the integrator list (config, not code)', () => {
     expect(testIntegrator('http://localhost:3320, https://evil.example')).toMatchObject({ id: 'test', origins: ['http://localhost:3320'], claimOrigin: 'http://localhost:3320' });
     expect(integrators('http://localhost:3320').map((i) => i.id)).toEqual(['loofta', 'test']);
     expect(integratorById('test', '')).toBeNull();
+  });
+
+  it('a theme names only a face the frame ships, a whole radius from 0 to 32 px and a true or false fill', () => {
+    const base = looftaDemoIntegrator('http://localhost:3330')!;
+    const withTheme = (extra: object) => ({ ...base, theme: { ...base.theme, ...extra } });
+    expect(integratorProblem(withTheme({ font: undefined, radius: undefined, fill: undefined }))).toBeNull();
+    expect(integratorProblem(withTheme({ radius: 0 }))).toBeNull();
+    expect(integratorProblem(withTheme({ radius: 32 }))).toBeNull();
+    for (const font of ['Manrope', 'comic-sans', 'https://pay.loofta.com/font.woff2', '', 1]) expect(integratorProblem(withTheme({ font })), String(font)).toBe('theme');
+    for (const radius of [-1, 33, 2.5, '18', '18px', NaN]) expect(integratorProblem(withTheme({ radius })), String(radius)).toBe('theme');
+    for (const fill of ['yes', 1, null]) expect(integratorProblem(withTheme({ fill })), String(fill)).toBe('theme');
+  });
+
+  it('the Loofta concept demo comes from the build only, loopback origins only, never a real Loofta origin', () => {
+    expect(looftaDemoIntegrator('')).toBeNull();
+    expect(looftaDemoIntegrator('https://www.loofta.com, https://pay.loofta.com, https://pay.loofta.xyz, http://192.168.1.2:3330')).toBeNull();
+    const d = looftaDemoIntegrator('http://localhost:3330, https://www.loofta.com')!;
+    expect(d).toMatchObject({ id: 'loofta-demo', name: 'Loofta', origins: ['http://localhost:3330'], returnUrl: 'http://localhost:3330/', claimOrigin: 'http://localhost:3330' });
+    expect(integratorProblem(d)).toBeNull();
+    expect(d.theme).toEqual({ accent: '#ff5a1a', background: '#0f0f12', text: '#f4f2ec', font: 'manrope', radius: 18, fill: true });
+    expect(d.logo).toBe('/embed/logos/loofta-demo.svg');
+    expect(integrators('', 'http://localhost:3330').map((i) => i.id)).toEqual(['loofta', 'loofta-demo']);
+    expect(integrators('http://localhost:3320', 'http://localhost:3330').map((i) => i.id)).toEqual(['loofta', 'test', 'loofta-demo']);
   });
 });
 

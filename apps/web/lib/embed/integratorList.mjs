@@ -18,7 +18,12 @@
  *    from the partner.
  */
 
-/** @typedef {{ accent: string, background: string, text: string }} Theme */
+/**
+ * An integrator's look in the frame. Colours always; the rest only when its config asks, else Styx's own:
+ * font, one of the faces the frame ships itself (EMBED_FONTS, components/embed/embedTheme.ts), never a partner file;
+ * radius, the corner radius of its cards and buttons in px; fill, the main button filled with the accent.
+ * @typedef {{ accent: string, background: string, text: string, font?: string, radius?: number, fill?: boolean }} Theme
+ */
 /**
  * @typedef {object} Integrator
  * @property {string} id the path segment of its frame, /embed/<id>
@@ -35,6 +40,8 @@ const LOOPBACK = new Set(["localhost", "127.0.0.1"]);
 const ID = /^(?!v\d+$|pair$)[a-z][a-z0-9-]{1,31}$/;
 const COLOUR = /^#[0-9a-fA-F]{6}$/;
 const LOGO = /^\/embed\/logos\/[a-z0-9-]{1,40}\.(?:svg|png)$/;
+/** the faces the frame ships for a theme (components/embed/embedTheme.ts loads them from styx.cash itself) */
+export const EMBED_FONTS = Object.freeze(["manrope"]);
 
 /** @type {Theme} */
 const STYX_THEME = { accent: "#39c5bb", background: "#0a0a0c", text: "#eae7df" };
@@ -86,6 +93,9 @@ export function integratorProblem(i) {
   if (i.claimOrigin !== null && !i.origins.includes(i.claimOrigin)) return "claimOrigin";
   const t = i.theme;
   if (!t || ![t.accent, t.background, t.text].every((c) => typeof c === "string" && COLOUR.test(c))) return "theme";
+  if (t.font !== undefined && !EMBED_FONTS.includes(t.font)) return "theme";
+  if (t.radius !== undefined && !(Number.isInteger(t.radius) && t.radius >= 0 && t.radius <= 32)) return "theme";
+  if (t.fill !== undefined && typeof t.fill !== "boolean") return "theme";
   if (i.logo !== null && (typeof i.logo !== "string" || !LOGO.test(i.logo))) return "logo";
   return null;
 }
@@ -104,10 +114,30 @@ export function testIntegrator(csv = process.env.NEXT_PUBLIC_STYX_EMBED_TEST_ORI
   return { id: "test", name: "Test shop", origins, returnUrl: `${origins[0]}/`, claimOrigin: origins[0], theme: STYX_THEME, logo: null };
 }
 
+/**
+ * The local Loofta concept demo (examples/loofta-demo, NEXT_PUBLIC_STYX_EMBED_LOOFTA_DEMO_ORIGINS, comma separated):
+ * the test partner's mechanism with Loofta's name and the look of its public landing page, captured 2026-10-17: its
+ * orange #ff5a1a, page #0f0f12, text #f4f2ec, body face Manrope, 18 px corners (its pay card's option row), a filled
+ * main button, and its white wordmark (public/embed/logos/loofta-demo.svg, paths only). Loopback origins only: no real
+ * Loofta origin enters a build this way.
+ * @returns {Integrator | null}
+ */
+export function looftaDemoIntegrator(csv = process.env.NEXT_PUBLIC_STYX_EMBED_LOOFTA_DEMO_ORIGINS) {
+  const t = testIntegrator(csv ?? "");
+  if (!t) return null;
+  return {
+    ...t,
+    id: "loofta-demo",
+    name: "Loofta",
+    theme: { accent: "#ff5a1a", background: "#0f0f12", text: "#f4f2ec", font: "manrope", radius: 18, fill: true },
+    logo: "/embed/logos/loofta-demo.svg",
+  };
+}
+
 /** Every integrator of this build, each held to the rules (a bad entry stops the build and the page alike). */
-export function integrators(csv) {
-  const t = testIntegrator(csv);
-  const all = t ? [...INTEGRATORS, t] : [...INTEGRATORS];
+export function integrators(csv, demoCsv) {
+  const all = [...INTEGRATORS];
+  for (const local of [testIntegrator(csv), looftaDemoIntegrator(demoCsv)]) if (local) all.push(local);
   const ids = new Set();
   for (const i of all) {
     const p = integratorProblem(i);
