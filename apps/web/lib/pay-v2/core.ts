@@ -154,7 +154,9 @@ export interface StyxWalletView {
   createRequest(o?: { amountLamports?: bigint }): Promise<{ id: string; text: string }>;
   planDeposit?(o: { targetLamports: bigint }): DepositPlan;
   /** the doors a scheduled send deposits so that ONE VJS (two inputs, one tree) pays it; [] covered; null impossible */
-  planPaymentTopUp?(o: { amountLamports: bigint }): bigint[] | null;
+  planPaymentTopUp?(o: { amountLamports: bigint; oneDoor?: boolean }): bigint[] | null;
+  /** the largest payment ONE deposit makes possible next to the notes held (sdkux-2026-10-17, the funding tab) */
+  oneDoorReach?(): bigint;
   /** WP10f item 2: a random wait (seconds) before the next deposit of one wallet: never several doors at once */
   depositSpreadSeconds?(): number;
   deposit(door: bigint, signer: DepositSigner): Promise<string>;

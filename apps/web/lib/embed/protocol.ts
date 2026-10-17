@@ -12,6 +12,8 @@ import { integratorById, isIntegratorOrigin, type Integrator } from "./integrato
  *  4. It answers statuses only, to that origin alone: { status } and the partner's own request id. Never a balance, a
  *     note, a key, a word, an address, a slot, an amount or a link: the link a payment makes is shown and shared
  *     inside the frame (Copy, the system share sheet), never handed to the page.
+ *  5. In the loader's inline mode (sdkux-2026-10-17) it also tells its height, a whole number of px and nothing else
+ *     (sizeMessage); the frame keeps that height the same whatever the user's state (components/embed/EmbedFrame.tsx).
  *
  * Nothing the partner posts can confirm a payment: the frame acts on the first valid request only, and a payment
  * waits for the user's own click inside the frame (confirmGate.ts).
@@ -116,6 +118,15 @@ export function acceptRequest(e: Incoming, ctx: { parent: unknown; integrator: I
 
 export function readyMessage(): { type: "styx:ready"; v: 2 } {
   return { type: "styx:ready", v: EMBED_V };
+}
+
+/** The tallest the inline frame says it is, in px. */
+export const MAX_FRAME_HEIGHT = 2_000;
+
+/** The inline frame's height message: built here, a whole number of px from 0 to MAX_FRAME_HEIGHT, nothing else. */
+export function sizeMessage(height: number): { type: "styx:size"; v: 2; height: number } {
+  const h = Number.isFinite(height) ? Math.min(MAX_FRAME_HEIGHT, Math.max(0, Math.ceil(height))) : 0;
+  return { type: "styx:size", v: EMBED_V, height: h };
 }
 
 /** The whole status message: built here field by field, so nothing else can ride along. */

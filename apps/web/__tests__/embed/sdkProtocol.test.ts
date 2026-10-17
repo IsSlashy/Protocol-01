@@ -4,8 +4,8 @@ import { createRequire } from 'node:module';
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { INTEGRATORS, integratorProblem, looftaDemoIntegrator, testIntegrator } from '@/lib/embed/integratorList.mjs';
 import { claimPageBase, integratorById, integrators, isIntegratorOrigin } from '@/lib/embed/integrators';
-import { acceptRequest, frameIntegrator, parentAllowed, parseRequest, readyMessage, statusMessage } from '@/lib/embed/protocol';
-import { acceptPair, acceptPaired, pairMessage, pairUrl, readPairFragment } from '@/lib/embed/pairing';
+import { acceptRequest, frameIntegrator, parentAllowed, parseRequest, readyMessage, sizeMessage, statusMessage } from '@/lib/embed/protocol';
+import { acceptFund, acceptPair, acceptPaired, fundMessage, pairMessage, pairUrl, readPairFragment } from '@/lib/embed/pairing';
 import { act, renderHook } from '@testing-library/react';
 import { CONFIRM_MIN_MS, gateCore, useConfirmGate } from '@/lib/embed/confirmGate';
 
@@ -169,6 +169,43 @@ describe('the pairing with /app', () => {
     expect(acceptPaired({ origin: LOOFTA, source: opener, data: ok }, ctx)).toBe(false);
     expect(acceptPaired({ origin: 'https://styx.cash', source: {}, data: ok }, ctx)).toBe(false);
     expect(acceptPaired({ origin: 'https://styx.cash', source: opener, data: { ...ok, nonce: 'x' } }, ctx)).toBe(false);
+  });
+});
+
+describe('sdkux-2026-10-17: the inline frame height and the funding ask', () => {
+  it('the inline frame height message is a whole number of px from 0 to 2000 and nothing else', () => {
+    expect(sizeMessage(321.2)).toEqual({ type: 'styx:size', v: 2, height: 322 });
+    expect(sizeMessage(-4)).toEqual({ type: 'styx:size', v: 2, height: 0 });
+    expect(sizeMessage(Number.NaN)).toEqual({ type: 'styx:size', v: 2, height: 0 });
+    expect(sizeMessage(1e9)).toEqual({ type: 'styx:size', v: 2, height: 2000 });
+  });
+
+  it('the funding ask: an open request and the least to add (lamports, at most 10 SOL), in the exact shape; or nothing to pay', () => {
+    const opener = {};
+    const ctx = { opener, origin: 'https://styx.cash', nonce: NONCE };
+    const REQ = 'R'.repeat(311);
+    const from = (data: unknown, origin = 'https://styx.cash', source: unknown = opener) => acceptFund({ origin, source, data }, ctx);
+    const ask = fundMessage(NONCE, { request: REQ, min: 3_150_000n });
+    expect(ask).toEqual({ type: 'styx:fund', v: 1, nonce: NONCE, request: REQ, min: '3150000' });
+    expect(from(ask)).toEqual({ request: REQ, min: 3_150_000n });
+    expect(fundMessage(NONCE, null)).toEqual({ type: 'styx:fund', v: 1, nonce: NONCE, request: null, min: null });
+    expect(from(fundMessage(NONCE, null))).toBeNull();
+    expect(from(fundMessage(NONCE, { request: REQ, min: 10_000_000_000n }))).toEqual({ request: REQ, min: 10_000_000_000n });
+    for (const bad of [
+      { ...ask, min: '0' },
+      { ...ask, min: '0315' },
+      { ...ask, min: '3.15' },
+      { ...ask, min: '10000000001' },
+      { ...ask, min: 3_150_000 },
+      { ...ask, min: null },
+      { ...ask, request: null },
+      { ...ask, request: 'x' },
+      { ...ask, extra: 1 },
+      { type: 'styx:fund', v: 1, nonce: NONCE, request: REQ },
+      { ...ask, nonce: NONCE.replace('0', '1') },
+    ]) expect(from(bad), JSON.stringify(bad)).toBeUndefined();
+    expect(from(ask, LOOFTA)).toBeUndefined();
+    expect(from(ask, 'https://styx.cash', {})).toBeUndefined();
   });
 });
 
@@ -393,6 +430,51 @@ describe('the public loader', () => {
       expect(document.querySelectorAll('iframe')).toHaveLength(0);
       expect(window.location.hash).toBe('');
     }
+  });
+
+  it('inline in a container: the compact frame, the container width, the height the frame says and nothing else (sdkux-2026-10-17)', async () => {
+    const box = document.createElement('div');
+    document.body.appendChild(box);
+    const p = loader.payLink({ integrator: 'loofta', amount: '0.5', container: box });
+    const { f, post } = lastFrame();
+    expect(f.parentNode).toBe(box);
+    expect(f.src).toBe('https://styx.cash/embed/loofta?layout=inline');
+    expect(f.getAttribute('allow')).toBe('clipboard-write; web-share');
+    expect([f.style.width, f.style.height]).toEqual(['100%', '160px']);
+    // no overlay, no close button of the loader's own
+    expect(document.querySelector('button[aria-label="Close"]')).toBeNull();
+    deliver('https://styx.cash', f.contentWindow, { type: 'styx:size', v: 2, height: 236 });
+    expect(f.style.height).toBe('236px');
+    // another window or origin, another shape, a fraction, out of range, a string: ignored
+    for (const [origin, source, data] of [
+      ['https://evil.example', f.contentWindow, { type: 'styx:size', v: 2, height: 400 }],
+      ['https://styx.cash', {}, { type: 'styx:size', v: 2, height: 400 }],
+      ['https://styx.cash', f.contentWindow, { type: 'styx:size', v: 2, height: 400, link: 'https://styx.cash/r#x' }],
+      ['https://styx.cash', f.contentWindow, { type: 'styx:size', v: 2, height: 400.5 }],
+      ['https://styx.cash', f.contentWindow, { type: 'styx:size', v: 2, height: 2001 }],
+      ['https://styx.cash', f.contentWindow, { type: 'styx:size', v: 2, height: -1 }],
+      ['https://styx.cash', f.contentWindow, { type: 'styx:size', v: 2, height: '400' }],
+      ['https://styx.cash', f.contentWindow, { type: 'styx:size', v: 1, height: 400 }],
+    ] as [string, unknown, unknown][])
+      deliver(origin, source, data);
+    expect(f.style.height).toBe('236px');
+    // the request still goes to its frame alone, and the status resolves as in the overlay
+    deliver('https://styx.cash', f.contentWindow, { type: 'styx:ready', v: 2 });
+    const [msg, target] = post.mock.calls[0];
+    expect(target).toBe('https://styx.cash');
+    expect(parseRequest(msg)).toEqual({ id: msg.id, mode: 'link', amount: '0.5' });
+    deliver('https://styx.cash', f.contentWindow, { type: 'styx:status', v: 2, id: msg.id, status: 'sent' });
+    await expect(p).resolves.toEqual({ status: 'sent' });
+    p.close();
+    expect(box.querySelectorAll('iframe')).toHaveLength(0);
+  });
+
+  it('the overlay takes no height from its frame', () => {
+    loader.payLink({ integrator: 'loofta', amount: '0.5' });
+    const { f } = lastFrame();
+    expect(f.src).toBe('https://styx.cash/embed/loofta');
+    deliver('https://styx.cash', f.contentWindow, { type: 'styx:size', v: 2, height: 236 });
+    expect(f.style.height).toBe('100%');
   });
 
   it('an id off the integrator shape opens nothing; the overlay close says closed; mount draws one button', async () => {
