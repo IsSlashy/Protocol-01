@@ -257,7 +257,9 @@ describe('the lock store and X (mock)', () => {
     // the page's own pickup gives the same box; another session's pickup gives filler of the same size
     const picked = w.locks.pickup(pickupIdOf(r.session.pub));
     expect(toHex(picked)).toBe(toHex(r.box!));
-    expect(w.locks.pickup(pickupIdOf(newLockSession(rng).pub))).toHaveLength(XLOCK_BOX_BYTES);
+    const other = w.locks.pickup(pickupIdOf(newLockSession(rng).pub));
+    expect(other).toHaveLength(XLOCK_BOX_BYTES);
+    expect(toHex(other)).not.toBe(toHex(r.box!));
     expect(w.kv.m.size).toBe(0);
     expect(w.locks.size()).toBe(0);
     expect(w.mock.liveTokens()).toBe(0);
@@ -447,6 +449,8 @@ describe('over the sealed routes (a worker over sockets, the relay as a recordin
     const app = (await w.client.app(view.integrator))!;
     expect(app).toEqual({ clientId: APP.clientId, redirectUri: REDIRECT, authorizeUrl: `${w.mock.base}/i/oauth2/authorize` });
     expect(await w.client.app('nobody')).toBeNull();
+    // an unknown handle: no draft, so no locked link can be sealed for it
+    expect(await w.client.lock({ integrator: 'loofta', handle: '@nobody_here', owner: ownerOf })).toEqual({ outcome: 'unknown-account', draft: null });
     const session = newLockSession(rng);
     const verifier = pkceVerifier(rng);
     const state = toHex(rb(16));
