@@ -1,6 +1,6 @@
 "use client";
 
-import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type MutableRefObject, type ReactNode } from "react";
 // the app's own pieces the frame reuses (the unclaimed-links row and its count badge)
 import "@/components/pay/styx-app.css";
 import dynamic from "next/dynamic";
@@ -24,7 +24,7 @@ import { useConfirmGate } from "@/lib/embed/confirmGate";
 import { claimPageBase, type Integrator } from "@/lib/embed/integrators";
 import { FRAME_KEY, type FrameKeySession } from "./frameKey";
 import { embedThemeProps } from "./embedTheme";
-import { acceptRequest, frameIntegrator, parentAllowed, readyMessage, sizeMessage, statusMessage, type EmbedRequest, type EmbedStatus } from "@/lib/embed/protocol";
+import { acceptAmountUpdate, acceptRequest, frameIntegrator, parentAllowed, readyMessage, sizeMessage, statusMessage, type EmbedRequest, type EmbedStatus } from "@/lib/embed/protocol";
 
 const PayV2Live = dynamic(() => import("@/lib/v2/live/PayV2Live"), { ssr: false });
 
@@ -74,6 +74,14 @@ function ancestorOrigins(): string[] | null {
 type Tell = (status: EmbedStatus) => void;
 
 /**
+ * The partner's amount updates (team lead 2026-10-17): before the send only. `locked` from the first click that sends
+ * (or a cancel, or a refused request) on: every later update is ignored and logged. `onUpdate` is the payment card's,
+ * called at once when an update arrives, before React draws it: it disarms the confirm and marks the proof stale, so
+ * a click that lands right after (the bait and switch) is refused at either amount.
+ */
+type AmountGuard = { locked: boolean; onUpdate: ((amount: string) => void) | null };
+
+/**
  * The SDK v2's frame (app/embed/[integrator], sdkv2-2026-10-17). It serves the integrator its path names, only inside
  * one of that integrator's pages, takes one request from it (a link payment or a claim, lib/embed/protocol.ts), and
  * tells it statuses only. Everything else stays here: this site's private balance (PayV2Live in its frame mode, its
@@ -83,6 +91,9 @@ export default function EmbedFrame({ integratorId }: { integratorId: string }) {
   const t = useT();
   const [integrator] = useState(() => frameIntegrator({ id: integratorId, framed: window.parent !== window }));
   const [request, setRequest] = useState<EmbedRequest | null>(null);
+  // the amount asked now: the request's, then the partner's updates before the send
+  const [amount, setAmount] = useState<string | null>(null);
+  const guard = useRef<AmountGuard>({ locked: false, onUpdate: null });
   // refused from the first draw (not v2, no integrator for this path, a parent off its origins): nothing is posted,
   // not a ready, not a height
   const [refused] = useState(() => !isStyxV2() || !integrator || !parentAllowed(integrator, ancestorOrigins()));
@@ -104,14 +115,24 @@ export default function EmbedFrame({ integratorId }: { integratorId: string }) {
 
   useEffect(() => {
     if (refused || !integrator) return;
-    let taken = false;
+    let taken: EmbedRequest | null = null;
     const onMessage = (e: MessageEvent) => {
-      if (taken) return;
-      const r = acceptRequest({ origin: e.origin, source: e.source, data: e.data }, { parent: window.parent, integrator });
+      const m = { origin: e.origin, source: e.source, data: e.data };
+      if (taken) {
+        // one request per frame; then only a new amount for it, from the same parent and origin, in its exact shape
+        const a = acceptAmountUpdate(m, { parent: window.parent, partner: partner.current, request: taken });
+        if (a === null) return;
+        if (guard.current.locked) return void console.info("Styx: an amount change after the payment started is ignored.");
+        guard.current.onUpdate?.(a);
+        setAmount(a);
+        return;
+      }
+      const r = acceptRequest(m, { parent: window.parent, integrator });
       if (!r) return;
-      taken = true;
+      taken = r;
       partner.current = e.origin;
       setRequest(r);
+      if (r.mode !== "claim") setAmount(r.amount);
     };
     window.addEventListener("message", onMessage);
     // to each of its origins in turn: only a parent of one of them hears it
@@ -151,7 +172,7 @@ export default function EmbedFrame({ integratorId }: { integratorId: string }) {
       </p>
     ) : (
       <WalletProvider network="devnet">
-        <FrameLive integrator={integrator} request={request} tell={tell} />
+        <FrameLive integrator={integrator} request={request} amount={amount ?? ""} guard={guard} tell={tell} />
       </WalletProvider>
     );
   if (inline)
@@ -190,7 +211,9 @@ export default function EmbedFrame({ integratorId }: { integratorId: string }) {
   );
 }
 
-function FrameLive({ integrator, request, tell }: { integrator: Integrator; request: EmbedRequest; tell: Tell }) {
+type Asked = { amount: string; guard: MutableRefObject<AmountGuard> };
+
+function FrameLive({ integrator, request, amount, guard, tell }: { integrator: Integrator; request: EmbedRequest; tell: Tell } & Asked) {
   const { connection } = useConnection();
   const storeName = frameStoreName(integrator.id);
   const [localKey, setLocalKey] = useState<Uint8Array | null>(null);
@@ -208,20 +231,22 @@ function FrameLive({ integrator, request, tell }: { integrator: Integrator; requ
   if (!localKey) return <Busy text="" />;
   return (
     <PayV2Live meta="" owner={null} connection={connection} signOne={null} localKey={localKey} frame={frame}>
-      <FrameBody integrator={integrator} request={request} tell={tell} onWords={setWords} session={session} onSession={setSession} />
+      <FrameBody integrator={integrator} request={request} amount={amount} guard={guard} tell={tell} onWords={setWords} session={session} onSession={setSession} />
     </PayV2Live>
   );
 }
 
-function FrameBody(props: {
-  integrator: Integrator;
-  request: EmbedRequest;
-  tell: Tell;
-  onWords: (w: string[]) => void;
-  session: FrameKeySession | null;
-  onSession: (s: FrameKeySession) => void;
-}) {
-  const { integrator, request, tell, onWords, session, onSession } = props;
+function FrameBody(
+  props: {
+    integrator: Integrator;
+    request: EmbedRequest;
+    tell: Tell;
+    onWords: (w: string[]) => void;
+    session: FrameKeySession | null;
+    onSession: (s: FrameKeySession) => void;
+  } & Asked,
+) {
+  const { integrator, request, amount, guard, tell, onWords, session, onSession } = props;
   const t = useT();
   const inline = useContext(Inline);
   const { wallet, privateBalance, opening } = usePayV2();
@@ -258,9 +283,9 @@ function FrameBody(props: {
     );
   else if (!wallet) body = <Busy text={t("v2.embed.opening").replace("{name}", name)} />;
   else if (!synced) body = <Busy text={t("v2.embed.syncing").replace("{name}", name)} />;
-  else if (request.mode === "link") body = <LinkPay integrator={integrator} amount={request.amount} tell={tell} session={session} onSession={onSession} onEnded={onEnded} />;
+  else if (request.mode === "link") body = <LinkPay integrator={integrator} amount={amount} guard={guard} tell={tell} session={session} onSession={onSession} onEnded={onEnded} />;
   else if (request.mode === "send")
-    body = <SendTo integrator={integrator} amount={request.amount} to={request.to} tell={tell} session={session} onSession={onSession} onEnded={onEnded} />;
+    body = <SendTo integrator={integrator} amount={amount} guard={guard} to={request.to} tell={tell} session={session} onSession={onSession} onEnded={onEnded} />;
   else body = <LinkClaim integrator={integrator} secret={request.secret} tell={tell} onEnded={onEnded} />;
 
   return (
@@ -333,6 +358,8 @@ type PayProps = {
   onSession: (s: FrameKeySession) => void;
   /** the payment ended here: sent, cancelled or refused */
   onEnded?: () => void;
+  /** the partner's amount updates, before the send only */
+  guard?: MutableRefObject<AmountGuard>;
 };
 
 /**
@@ -347,18 +374,19 @@ function SendTo(props: PayProps & { to: string }) {
   const asked = payee?.kind === "request" ? requestAmount(payee.text) : 0n;
   const lamports = toLamports(props.amount);
   const mismatch = asked > 0n && typeof lamports === "bigint" && asked !== lamports;
-  const { tell, onEnded } = props;
+  const { tell, onEnded, guard } = props;
   useEffect(() => {
     if (ok && !mismatch) return;
+    if (guard) guard.current.locked = true;
     tell("refused");
     onEnded?.();
-  }, [ok, mismatch, tell, onEnded]);
+  }, [ok, mismatch, tell, onEnded, guard]);
   if (!ok || mismatch) return <p className={WARN} data-testid="embed-send-refused">{t(mismatch ? "v2.embed.sendMismatch" : "v2.embed.sendRefused")}</p>;
   return <LinkPay {...props} payee={payee} />;
 }
 
 function LinkPay(props: PayProps & { payee?: Payee }) {
-  const { integrator, amount, tell, session, onSession, onEnded } = props;
+  const { integrator, amount, tell, session, onSession, onEnded, guard } = props;
   const inline = useContext(Inline);
   const cardClass = useCard();
   // a link payment (payLink) unless the partner named a Styx recipient (send)
@@ -379,6 +407,30 @@ function LinkPay(props: PayProps & { payee?: Payee }) {
   const check = checkFreeAmount(amount, { spendable: ready, fee, min: params?.V_min ?? 0n });
   const short = typeof lamports === "bigint" && !check.ok && check.reason === "overBalance" ? lamports + fee - ready : 0n;
   const [prepared, setPrepared] = useState<PreparedPayment | null>(null);
+  // a click the gate refused (a press from before the frame was in view and in focus for a second): never swallowed,
+  // the user is told to click again; the anti-clickjacking rule itself is unchanged
+  const [refused, setRefused] = useState(false);
+  // the amount the user is asked to confirm now, set at once by an update (before React draws it), and the amount the
+  // prepared proof pays: a click pays only when both are the same (the bait and switch: an update just before a click)
+  const wanted = useRef<bigint | null>(typeof lamports === "bigint" ? lamports : null);
+  const preparedFor = useRef<bigint | null>(null);
+  useEffect(() => {
+    wanted.current = typeof lamports === "bigint" ? lamports : null;
+  }, [lamports]);
+  const { disarm } = gate;
+  useEffect(() => {
+    if (!guard) return;
+    const g = guard.current;
+    g.onUpdate = (a) => {
+      const v = toLamports(a);
+      wanted.current = typeof v === "bigint" ? v : null;
+      disarm();
+      setRefused(false);
+    };
+    return () => {
+      g.onUpdate = null;
+    };
+  }, [guard, disarm]);
   const [state, setState] = useState<{ phase: "idle" | "sending" } | { phase: "failed"; reason: string } | { phase: "sent"; link: string | null }>({ phase: "idle" });
   // r2 and r5 (2026-10-17): set BEFORE the state leaves "idle", so nothing cancels the prepared payment a send is using
   const sending = useRef(false);
@@ -415,12 +467,14 @@ function LinkPay(props: PayProps & { payee?: Payee }) {
     let cancelled = false;
     let pp: PreparedPayment | null = null;
     try {
-      const plan = wallet.planPayment({ to: payee, amountLamports: check.lamports, source: "v2-balance" });
+      const planned = check.lamports;
+      const plan = wallet.planPayment({ to: payee, amountLamports: planned, source: "v2-balance" });
       if (plan.route.route !== "v2") throw new Error("route");
       void wallet.prepare(plan).then(
         (p) => {
           if (cancelled) return p.cancel();
           pp = p;
+          preparedFor.current = planned;
           setPrepared(p);
         },
         (e) => !cancelled && setState({ phase: "failed", reason: t(errorKey(e, "generic")) }),
@@ -433,21 +487,26 @@ function LinkPay(props: PayProps & { payee?: Payee }) {
       // a prepared payment a send has taken is the send's own: cancelling it here left r2's and r5's click with no
       // outcome (the effect ran again when the state left "idle", and its clean-up cancelled the proof being sent)
       if (pp && !sending.current) pp.cancel();
-      if (!sending.current) setPrepared(null);
+      if (!sending.current) {
+        preparedFor.current = null;
+        setPrepared(null);
+      }
     };
     // re-planned only when the payment, the balance's readiness or a retry changes; never when a send starts
   }, [wallet, check.ok, check.ok ? check.lamports : 0n, attempt, userCancelled]);
 
-  // a click the gate refused (a press from before the frame was in view and in focus for a second): never swallowed,
-  // the user is told to click again; the anti-clickjacking rule itself is unchanged
-  const [refused, setRefused] = useState(false);
   // every click ends in something seen: the link, a stage, or a line saying why not
   async function pay() {
     // the ref, not the state: a second click in the same batch still reads this draw's "idle" (verify6 probe P1)
     if (sending.current || state.phase !== "idle" || userCancelled) return;
-    if (!wallet || !prepared || !gate.accepts()) return setRefused(true);
+    // no proof yet, a proof for another amount than the one asked now (an update just landed), or a press the gate
+    // does not take: refused and said, never paid at either amount
+    if (!wallet || !prepared || preparedFor.current === null || preparedFor.current !== wanted.current) return setRefused(true);
+    if (!gate.accepts()) return setRefused(true);
     setRefused(false);
     sending.current = true;
+    // from here on the amount is the one sent: a later update is ignored (rule d)
+    if (guard) guard.current.locked = true;
     setState({ phase: "sending" });
     try {
       const r = await wallet.send(prepared, { mode: "immediate" });
@@ -466,6 +525,7 @@ function LinkPay(props: PayProps & { payee?: Payee }) {
     setAttempt((n) => n + 1);
   }
   function cancel() {
+    if (guard) guard.current.locked = true;
     setUserCancelled(true);
     tell("cancelled");
   }
@@ -498,6 +558,9 @@ function LinkPay(props: PayProps & { payee?: Payee }) {
       </div>
     );
   const shown = typeof lamports === "bigint" ? formatSol(lamports) : amount;
+  // not ready to pay (no proof for this amount yet, or the gate not awake): drawn as off, yet a click is still heard,
+  // refused and said, so that a click right after an amount update is never silently swallowed (rule c)
+  const off = !prepared || !gate.armed;
   if (inline) {
     // one line for the amount and the fee, the gated button, one status line, then the balance and Cancel; the
     // funding button and Try again take the button's place
@@ -529,8 +592,9 @@ function LinkPay(props: PayProps & { payee?: Payee }) {
         ) : (
           <button
             type="button"
-            className={PRIMARY}
-            disabled={!prepared || !gate.armed || state.phase !== "idle"}
+            className={`${PRIMARY} ${off ? "cursor-not-allowed opacity-50" : ""}`}
+            disabled={state.phase !== "idle"}
+            aria-disabled={off}
             onPointerDown={gate.press}
             onKeyDown={(e) => (e.key === "Enter" || e.key === " ") && gate.press()}
             onClick={() => void pay()}
@@ -595,8 +659,9 @@ function LinkPay(props: PayProps & { payee?: Payee }) {
       )}
       <button
         type="button"
-        className={PRIMARY}
-        disabled={!prepared || !gate.armed || state.phase !== "idle"}
+        className={`${PRIMARY} ${off ? "cursor-not-allowed opacity-50" : ""}`}
+        disabled={state.phase !== "idle"}
+        aria-disabled={off}
         onPointerDown={gate.press}
         onKeyDown={(e) => (e.key === "Enter" || e.key === " ") && gate.press()}
         onClick={() => void pay()}

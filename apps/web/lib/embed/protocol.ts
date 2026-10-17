@@ -14,6 +14,10 @@ import { integratorById, isIntegratorOrigin, type Integrator } from "./integrato
  *     inside the frame (Copy, the system share sheet), never handed to the page.
  *  5. In the loader's inline mode (sdkux-2026-10-17) it also tells its height, a whole number of px and nothing else
  *     (sizeMessage); the frame keeps that height the same whatever the user's state (components/embed/EmbedFrame.tsx).
+ *  6. Before the send only, the partner may change the amount of the payment it asked for (acceptAmountUpdate,
+ *     team lead 2026-10-17: a reopened frame per edit was too slow). The frame then drops its proof, shows the new
+ *     amount, proves again and disarms its confirm, which wakes only a full second later (confirmGate.ts): a click in
+ *     between is refused and said, never paid at either amount. During or after the send an update is ignored.
  *
  * Nothing the partner posts can confirm a payment: the frame acts on the first valid request only, and a payment
  * waits for the user's own click inside the frame (confirmGate.ts).
@@ -53,6 +57,7 @@ const SECRET = /^[A-Za-z0-9_-]{43}$/;
 const LINK_KEYS = ["amount", "id", "mode", "type", "v"];
 const CLAIM_KEYS = ["id", "mode", "secret", "type", "v"];
 const SEND_KEYS = ["amount", "id", "mode", "to", "type", "v"];
+const AMOUNT_KEYS = ["amount", "id", "type", "v"];
 /** printable ASCII: a Styx address is 1,671 characters, its /pay link a little more */
 const RECIPIENT = /^[!-~]{1,2048}$/;
 const STATUSES: readonly EmbedStatus[] = ["sent", "claimed", "cancelled", "refused", "failed", "closed"];
@@ -85,6 +90,25 @@ export function parseRequest(data: unknown): EmbedRequest | null {
     return { id: d.id, mode: "claim", secret: d.secret };
   }
   return null;
+}
+
+/**
+ * The partner's amount update for the request `id` the frame took: exactly { type: "styx:amount", v, id, amount }, the
+ * amount held to the request's own rules (checkAmount below, then the frame's minimum and cap as at mount); null for
+ * anything else.
+ */
+export function parseAmountUpdate(data: unknown, id: string): string | null {
+  if (!data || typeof data !== "object" || Array.isArray(data)) return null;
+  const d = data as Record<string, unknown>;
+  if (d.type !== "styx:amount" || d.v !== EMBED_V || d.id !== id || !sameKeys(d, AMOUNT_KEYS)) return null;
+  return typeof d.amount === "string" && AMOUNT.test(d.amount) && /[1-9]/.test(d.amount) ? d.amount : null;
+}
+
+/** An amount update is taken only from the parent window and the very origin whose request the frame took. */
+export function acceptAmountUpdate(e: Incoming, ctx: { parent: unknown; partner: string | null; request: EmbedRequest | null }): string | null {
+  if (!ctx.parent || e.source !== ctx.parent || !ctx.partner || e.origin !== ctx.partner) return null;
+  if (!ctx.request || ctx.request.mode === "claim") return null;
+  return parseAmountUpdate(e.data, ctx.request.id);
 }
 
 /** The integrator this frame serves: the one its path names, when its own window is a frame. */

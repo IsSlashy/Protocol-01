@@ -44,6 +44,8 @@
   /** inline (a container given): the frame takes the container's width and the height it says it needs */
   var INLINE_FRAME = "display:block;width:100%;height:160px;border:0;background:transparent";
   var MAX_HEIGHT = 2000;
+  /** an amount update leaves this long after the last change (typing in the partner's amount field) */
+  var AMOUNT_DEBOUNCE_MS = 600;
 
   /** the frame's height message, exactly { type, v, height } with a whole number of px; null for anything else */
   function heightOf(d) {
@@ -63,6 +65,7 @@
     var integrator = String(options && options.integrator);
     if (!ID.test(integrator)) return settled("refused");
     var id = newId();
+    var mode = request.mode;
     request.type = "styx:open";
     request.v = V;
     request.id = id;
@@ -103,6 +106,7 @@
     }
     var asked = false;
     var resolved = false;
+    var debounce = null;
     var resolveOut;
     var out = new Promise(function (r) {
       resolveOut = r;
@@ -113,6 +117,7 @@
       resolveOut(outcome);
     }
     function remove() {
+      if (debounce) clearTimeout(debounce);
       window.removeEventListener("message", onMessage);
       if (holder.parentNode) holder.parentNode.removeChild(holder);
       // the claim secret, if any, goes with the frame
@@ -147,6 +152,24 @@
       finish({ status: "closed" });
       remove();
     };
+    /**
+     * A new amount for this payment, before it is sent (the partner's amount field changed). The frame shows it at
+     * once, proves again and wakes its confirm only a second later; during or after the send it ignores it.
+     */
+    out.setAmount = function (amount) {
+      if (mode === "claim" || resolved) return;
+      var a = String(amount);
+      // not handed to the frame yet: the request itself carries it
+      if (request) {
+        request.amount = a;
+        return;
+      }
+      if (debounce) clearTimeout(debounce);
+      debounce = setTimeout(function () {
+        debounce = null;
+        if (!resolved && frame.contentWindow) frame.contentWindow.postMessage({ type: "styx:amount", v: V, id: id, amount: a }, base);
+      }, AMOUNT_DEBOUNCE_MS);
+    };
     return out;
   }
 
@@ -157,7 +180,7 @@
    *   payLink({ integrator: "<your id>", amount: "0.5", container?: element })
    * With `container`, the frame sits inline in it (your card, in place of your own send button): its compact layout,
    * your container's width, the height the frame asks for. Its own "Pay <amount> SOL privately" button is the one that
-   * pays, behind its confirm; to change the amount, close() it and call payLink again.
+   * pays, behind its confirm. To change the amount before the payment, call setAmount("0.7") on what payLink returned.
    */
   function payLink(options) {
     return openFrame(options, { mode: "link", amount: String(options && options.amount) });
