@@ -169,6 +169,9 @@ function FrameBody(props: {
   const slot = useSlot();
   // PayV2Live's frame mode waits (signToOpen set, nothing open) until the key model hands this site its balance
   const needsPair = !wallet && !opening && !!privateBalance?.signToOpen;
+  // drawn again at every event of the core, so the end of the first sync shows here whatever else changes
+  const [, setTick] = useState(0);
+  useEffect(() => wallet?.on(() => setTick((n) => n + 1)), [wallet]);
   const synced = !!wallet && (wallet.syncState?.().everSynced ?? true);
   // founder 2026-10-17: the partner's own claim page first; styx.cash is the bonus, a new tab with the secret after
   // its "#" only (never a query), opened by the user's click inside this frame: the partner page never sees it
