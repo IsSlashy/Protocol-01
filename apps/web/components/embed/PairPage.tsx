@@ -214,7 +214,10 @@ export function FundStep(props: { request: string; min: bigint; name: string; wa
   const reach = synced ? safe(() => wallet!.oneDoorReach?.() ?? null) : null;
   const floor = reach !== null && reach > 0n && reach < min ? reach : min;
   const check = checkFreeAmount(text, { spendable: null, fee: params?.F ?? 0n, min: floor });
-  const plan: FundingPlan | null = synced && check.ok ? safe(() => fundingPlan(wallet!, check.lamports)) : null;
+  const busy = !["idle", "failed", "low", "cancelled"].includes(state.phase);
+  // said before a click only: while funding, the same plan read from the moving balance would say "nothing is
+  // deposited" right after the deposit landed (devnet r3)
+  const plan: FundingPlan | null = synced && check.ok && !busy ? safe(() => fundingPlan(wallet!, check.lamports)) : null;
 
   async function start() {
     if (starting.current || !wallet || !depositSigner || !check.ok) return;
@@ -257,7 +260,6 @@ export function FundStep(props: { request: string; min: bigint; name: string; wa
     }
   }
 
-  const busy = !["idle", "failed", "low", "cancelled"].includes(state.phase);
   let line: string | null = null;
   if (state.phase === "checking") line = t("v2.pairPage.fundChecking");
   else if (state.phase === "depositing") line = t("v2.schedule.depositing").replace("{n}", String(state.n)).replace("{count}", String(state.count));
