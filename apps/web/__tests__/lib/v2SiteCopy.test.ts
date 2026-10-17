@@ -97,6 +97,19 @@ describe('the app and home v2 words after point 82 and the launch (2026-10-07)',
     for (const d of [en.v2site.docs, fr.v2site.docs]) expect(d.tor1).toMatch(/Tor/);
   });
 
+  it('the /docs Tor Browser section gives the storage test as measured and what the app does with nothing stored (2026-10-18)', () => {
+    for (const d of [en.v2site.docs, fr.v2site.docs]) {
+      for (const k of ['tor6', 'tor7', 'tor8'] as const) expect(d[k]).not.toMatch(/PENDING|prévue|planned/);
+      expect(d.tor7).toMatch(/Tor Browser 15\.0\.25/);
+      expect(d.tor7).toMatch(/2026-10-17/);
+      expect(d.tor8).toMatch(/24/);
+    }
+    expect(en.v2site.docs.tor7).toMatch(/on Linux in a test container, not on Windows/);
+    expect(fr.v2site.docs.tor7).toMatch(/sous Linux dans un conteneur de test, pas sous Windows/);
+    expect(en.v2site.docs.tor6).toMatch(/not yet been measured on the real Tor network/);
+    expect(en.v2site.docs.tor8).toMatch(/new, empty private balance/);
+  });
+
   it('the v1 landing no longer offers the commands to rebuild the prover: the code is private since 2026-10-02', () => {
     expect(en.landing.how3).not.toMatch(/rebuild the prover/);
     expect(en.landing.how3).toMatch(/private since 2026-10-02/);
