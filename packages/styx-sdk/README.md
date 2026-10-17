@@ -14,7 +14,7 @@ Only a status, never the user's balance, notes, keys, words, Styx address or lin
 
 | status | meaning |
 | --- | --- |
-| `sent` | the link payment landed; the user shares the link from the frame |
+| `sent` | the payment landed (for a link, the user shares it from the frame) |
 | `claimed` | the claim landed in the user's Styx balance on your site |
 | `cancelled` | the user stopped it in the frame |
 | `refused` | the frame could not take the request (an unknown id, a bad amount, a damaged link) |
@@ -43,6 +43,15 @@ sendButton.addEventListener("click", async () => {
   if (status === "sent") showSent();
 });
 ```
+
+## Pay a Styx address or request
+
+```js
+Styx.send({ integrator: "<your id>", amount: "0.5", to: "<a Styx address or a Styx payment request>" });
+```
+
+The frame shows the amount and the recipient, and the user confirms there. A public Solana wallet as `to` is refused:
+paying one would show the amount and the receiver on chain.
 
 ## Your claim page
 

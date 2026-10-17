@@ -9,12 +9,12 @@ import { WalletProvider } from "@/components/WalletProvider";
 import { PRIMARY, WARN } from "@/components/pay/v2/parts";
 import UnclaimedLinks from "@/components/pay/v2/UnclaimedLinks";
 import { usePayV2 } from "@/lib/pay-v2/wire";
-import { checkFreeAmount, formatSol, toLamports } from "@/lib/pay-v2/amount";
+import { checkFreeAmount, formatSol, parseRecipient, requestAmount, toLamports } from "@/lib/pay-v2/amount";
 import { claimShareUrl, readClaimLink } from "@/lib/pay-v2/claimLink";
 import { useShortLink } from "@/lib/pay-v2/shortLink";
 import { errorKey } from "@/lib/pay-v2/errors";
 import { isStyxV2 } from "@/lib/pay-v2/switch";
-import type { PreparedPayment } from "@/lib/pay-v2/core";
+import type { Payee, PreparedPayment } from "@/lib/pay-v2/core";
 import { idbStore } from "@/lib/v2/live/idbStore";
 import { openShortLinkHere } from "@/lib/net/shortLinkRead";
 import { readShortLink } from "@protocol-01/pool-core/short-link";
@@ -181,6 +181,7 @@ function FrameBody(props: {
   else if (!wallet) body = <Busy text={t("v2.embed.opening").replace("{name}", name)} />;
   else if (!synced) body = <Busy text={t("v2.embed.syncing").replace("{name}", name)} />;
   else if (request.mode === "link") body = <LinkPay integrator={integrator} amount={request.amount} tell={tell} session={session} onSession={onSession} />;
+  else if (request.mode === "send") body = <SendTo integrator={integrator} amount={request.amount} to={request.to} tell={tell} session={session} onSession={onSession} />;
   else body = <LinkClaim integrator={integrator} secret={request.secret} tell={tell} />;
 
   return (
@@ -229,8 +230,33 @@ function safe<T>(f: () => T): T | null {
 }
 
 /** payLink: a claim link of the partner's amount from this site's balance; the link is shown and shared here only. */
-function LinkPay(props: { integrator: Integrator; amount: string; tell: Tell; session: FrameKeySession | null; onSession: (s: FrameKeySession) => void }) {
+type PayProps = { integrator: Integrator; amount: string; tell: Tell; session: FrameKeySession | null; onSession: (s: FrameKeySession) => void };
+
+/**
+ * send (founder pick 2026-10-17): the partner names a Styx address or a Styx payment request and the amount; the frame
+ * shows both and the user confirms behind the same gate as a link. A public Solana wallet is refused: paying one shows
+ * the amount and the receiver on chain. A request that names another amount is refused too.
+ */
+function SendTo(props: PayProps & { to: string }) {
+  const t = useT();
+  const payee = parseRecipient(props.to);
+  const ok = !!payee && (payee.kind === "request" || payee.kind === "static");
+  const asked = payee?.kind === "request" ? requestAmount(payee.text) : 0n;
+  const lamports = toLamports(props.amount);
+  const mismatch = asked > 0n && typeof lamports === "bigint" && asked !== lamports;
+  const { tell } = props;
+  useEffect(() => {
+    if (!ok || mismatch) tell("refused");
+  }, [ok, mismatch, tell]);
+  if (!ok || mismatch) return <p className={WARN} data-testid="embed-send-refused">{t(mismatch ? "v2.embed.sendMismatch" : "v2.embed.sendRefused")}</p>;
+  return <LinkPay {...props} payee={payee} />;
+}
+
+function LinkPay(props: PayProps & { payee?: Payee }) {
   const { integrator, amount, tell, session, onSession } = props;
+  // a link payment (payLink) unless the partner named a Styx recipient (send)
+  const payee: Payee = props.payee ?? { kind: "claim" };
+  const toStyx = payee.kind === "request" || payee.kind === "static";
   const t = useT();
   const { wallet } = usePayV2();
   const card = useRef<HTMLDivElement>(null);
@@ -246,7 +272,7 @@ function LinkPay(props: { integrator: Integrator; amount: string; tell: Tell; se
   const check = checkFreeAmount(amount, { spendable: ready, fee, min: params?.V_min ?? 0n });
   const short = typeof lamports === "bigint" && !check.ok && check.reason === "overBalance" ? lamports + fee - ready : 0n;
   const [prepared, setPrepared] = useState<PreparedPayment | null>(null);
-  const [state, setState] = useState<{ phase: "idle" | "sending" } | { phase: "failed"; reason: string } | { phase: "sent"; link: string }>({ phase: "idle" });
+  const [state, setState] = useState<{ phase: "idle" | "sending" } | { phase: "failed"; reason: string } | { phase: "sent"; link: string | null }>({ phase: "idle" });
   // r2 and r5 (2026-10-17): set BEFORE the state leaves "idle", so nothing cancels the prepared payment a send is using
   const sending = useRef(false);
   // a new proof after a failed send, on "Try again"
@@ -277,7 +303,7 @@ function LinkPay(props: { integrator: Integrator; amount: string; tell: Tell; se
     let cancelled = false;
     let pp: PreparedPayment | null = null;
     try {
-      const plan = wallet.planPayment({ to: { kind: "claim" }, amountLamports: check.lamports, source: "v2-balance" });
+      const plan = wallet.planPayment({ to: payee, amountLamports: check.lamports, source: "v2-balance" });
       if (plan.route.route !== "v2") throw new Error("route");
       void wallet.prepare(plan).then(
         (p) => {
@@ -312,8 +338,8 @@ function LinkPay(props: { integrator: Integrator; amount: string; tell: Tell; se
     setState({ phase: "sending" });
     try {
       const r = await wallet.send(prepared, { mode: "immediate" });
-      if (!r.claimLink) throw new Error("no link");
-      setState({ phase: "sent", link: r.claimLink });
+      if (!toStyx && !r.claimLink) throw new Error("no link");
+      setState({ phase: "sent", link: toStyx ? null : (r.claimLink ?? null) });
       tell("sent");
     } catch (e) {
       // said here with "Try again"; the partner hears an outcome only when the user ends it (sent, cancelled, closed)
@@ -328,16 +354,29 @@ function LinkPay(props: { integrator: Integrator; amount: string; tell: Tell; se
   }
 
 
-  if (state.phase === "sent") return <LinkShare integrator={integrator} link={state.link} amount={amount} />;
+  if (state.phase === "sent")
+    return state.link ? (
+      <LinkShare integrator={integrator} link={state.link} amount={amount} />
+    ) : (
+      <div className="card space-y-2 p-4" data-testid="embed-paid">
+        <p className="text-sm text-p01-text">{t("v2.embed.paidTitle")}</p>
+        <p className="text-xs text-p01-text-muted">{t("v2.embed.paidBody").replace("{name}", integrator.name)}</p>
+      </div>
+    );
   const shown = typeof lamports === "bigint" ? formatSol(lamports) : amount;
   return (
     <div ref={card} className="card space-y-3 p-4" data-testid="embed-link">
-      <p className="text-sm text-p01-text">{t("v2.embed.linkTitle").replace("{amount}", shown)}</p>
+      <p className="text-sm text-p01-text">{t(toStyx ? "v2.embed.sendTitle" : "v2.embed.linkTitle").replace("{amount}", shown)}</p>
+      {toStyx && (
+        <p className="break-all font-mono text-xs text-p01-text" data-testid="embed-recipient">
+          {t(payee.kind === "request" ? "v2.embed.toRequest" : "v2.embed.toAddress").replace("{tail}", payee.text.slice(-8))}
+        </p>
+      )}
       <p className="text-xs text-p01-text-muted" data-testid="embed-balance">
         {t("v2.embed.balance").replace("{name}", integrator.name).replace("{amount}", formatSol(ready))}
       </p>
       {maturing > 0n && <p className="text-xs text-p01-text-muted">{t("v2.embed.maturing").replace("{amount}", formatSol(maturing))}</p>}
-      <p className={WARN}>{t("v2.embed.linkLine")}</p>
+      <p className={WARN}>{t(toStyx ? "v2.embed.sendLine" : "v2.embed.linkLine").replace("{name}", integrator.name)}</p>
       <p className="text-xs text-p01-text-dim">{t("v2.embed.fee").replace("{fee}", formatSol(fee))}</p>
       {!covered && (
         <div className="space-y-2" data-testid="embed-fund">
@@ -370,7 +409,7 @@ function LinkPay(props: { integrator: Integrator; amount: string; tell: Tell; se
         data-gate={refused ? "refused" : gate.armed ? "armed" : "waiting"}
       >
         {state.phase === "sending" && <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />}
-        {state.phase === "sending" ? t("v2.embed.sending") : t("v2.embed.confirm").replace("{amount}", shown)}
+        {state.phase === "sending" ? t("v2.embed.sending") : t(toStyx ? "v2.embed.confirmSend" : "v2.embed.confirm").replace("{amount}", shown)}
       </button>
       {!gate.armed && <p className="text-xs text-p01-text-dim">{t("v2.embed.gate")}</p>}
       {refused && (
