@@ -128,6 +128,8 @@ describe('the light pairing tab', () => {
     expect(wallet.planPaymentTopUp).toHaveBeenCalledWith({ amountLamports: 3_150_000n, oneDoor: true });
     act(() => runs.calls[0].onState({ phase: 'depositing', n: 1, count: 1 }));
     expect(screen.getByTestId('pair-fund-state').textContent).toContain('Deposit 1 of 1');
+    // the plan was said before the click; once funding, it is not drawn again from the moving balance (devnet r3)
+    expect(screen.queryByTestId('pair-fund-plan')).toBeNull();
     expect(screen.queryByTestId('pair-fund-button')).toBeNull();
     vi.useFakeTimers();
     act(() => runs.calls[0].onState({ phase: 'sent', slot: 9n }));
