@@ -45,6 +45,12 @@ vi.mock('@/lib/v2/live/idbStore', () => {
 });
 vi.mock('@/lib/net/shortLinkRead', () => ({ openShortLinkHere: vi.fn(async () => ({ payload: CLAIM })) }));
 const gateMock = vi.hoisted(() => ({ accepts: true }));
+// a public Solana wallet as parseRecipient reads it (the web3 decoder answers differently across this file's tests)
+const WALLET = '7gWpzSZALYz3Um8G7yUxaT6Av2tvw1Cn6VAhSZSB6QmU';
+vi.mock('@/lib/pay-v2/amount', async (orig) => {
+  const real = await orig<typeof import('@/lib/pay-v2/amount')>();
+  return { ...real, parseRecipient: (s: string) => (s === '7gWpzSZALYz3Um8G7yUxaT6Av2tvw1Cn6VAhSZSB6QmU' ? { kind: 'address', address: s } : real.parseRecipient(s)) };
+});
 vi.mock('@/lib/embed/confirmGate', () => ({ useConfirmGate: () => ({ armed: true, press: () => {}, accepts: () => gateMock.accepts }) }));
 
 function wallet(o: { ready: bigint }) {
@@ -244,7 +250,7 @@ describe('the SDK frame: what a partner page receives', () => {
   });
 
   it('send: a public Solana wallet, a damaged recipient or a request for another amount is refused before anything is planned', async () => {
-    for (const to of ['7gWpzSZALYz3Um8G7yUxaT6Av2tvw1Cn6VAhSZSB6QmU', 'not-a-recipient', PRICED_REQUEST]) {
+    for (const to of [WALLET, 'not-a-recipient', PRICED_REQUEST]) {
       parent.postMessage.mockClear();
       const w = wallet({ ready: 1_000_000_000n });
       live.value = { wallet: w as never, depositSigner: null, privateBalance: null, opening: false };
