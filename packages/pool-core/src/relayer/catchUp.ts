@@ -6,8 +6,12 @@
  * (the mirror shares a window being built, so the in-order pull takes each one as it is done) and the replica pulls
  * them. `ready()` is false while the replica is more than `lagWindows` behind the last completed epoch, or before the
  * first read of it: the relayer then answers "not ready" instead of an ack (relayer/index.ts RelayerConfig.ready).
+ * verify9-2026-10-18: the windows the worker's volume already holds count as pulled (`held`): a restart replays them from
+ * the disk in seconds with no RPC read, so it is ready at once (it refused payments for 8 s on 6,319 windows before).
+ * Only whole windows count (a truncated file is built again from the RPC), never past one the replay refused; a job
+ * taken meanwhile waits for the replay (relayer/service.ts: every read of the replica pulls it first).
  */
-import type { Mirror } from '../mirror/index';
+import { WINDOW_BYTES, type Mirror } from '../mirror/index';
 import type { MirrorClient } from '../sync';
 
 export interface CatchUpConfig {
@@ -32,10 +36,25 @@ export interface CatchUp {
   state(): { next: bigint; last: bigint | null; ready: boolean };
 }
 
+/**
+ * verify9-2026-10-18: the epochs whose window a worker's volume holds whole: mirror/index.ts keeps window e under
+ * `win:<e>`, a whole number of WINDOW_BYTES pages, and builds any other length again. `size` (FileStore: one stat)
+ * spares reading every window; without it the window is read.
+ */
+export async function heldWindows(store: { keys(): Promise<string[]>; get(k: string): Promise<Uint8Array | undefined>; size?(k: string): Promise<number | undefined> }): Promise<bigint[]> {
+  const out: bigint[] = [];
+  for (const k of await store.keys()) {
+    if (!/^win:\d+$/.test(k)) continue;
+    const n = store.size ? await store.size(k) : (await store.get(k))?.length;
+    if (n && n % WINDOW_BYTES === 0) out.push(BigInt(k.slice(4)));
+  }
+  return out;
+}
+
 export function createCatchUp(
   replica: { readonly nextEpoch: bigint; pull(m: MirrorClient): Promise<unknown> },
   mirror: Mirror,
-  o: CatchUpConfig & { log?: (line: string) => void; now?: () => number } = {},
+  o: CatchUpConfig & { log?: (line: string) => void; now?: () => number; held?: () => Promise<Iterable<bigint>> } = {},
 ): CatchUp {
   const now = o.now ?? (() => Date.now());
   const log = o.log ?? (() => {});
@@ -44,7 +63,13 @@ export function createCatchUp(
   const lanes = Math.max(1, o.concurrency ?? 6);
   const everyMs = o.everyMs ?? 30_000;
   let last: bigint | null = null;
-  const ready = () => last !== null && last + 1n - replica.nextEpoch <= lag;
+  // verify9: the first epoch from the replica on whose window the volume did not hold at the last look (a window is never
+  // removed from the volume); the replica counts as being there
+  let local = 0n;
+  // the window the replay last refused (or could not read): its copy on the volume is not counted until the replica is past it
+  let bad: bigint | null = null;
+  const at = () => (replica.nextEpoch > local ? replica.nextEpoch : local);
+  const ready = () => last !== null && last + 1n - at() <= lag;
   let running: Promise<void> | null = null;
   let timer: ReturnType<typeof setTimeout> | null = null;
   let stopped = false;
@@ -52,14 +77,22 @@ export function createCatchUp(
   async function once(): Promise<void> {
     last = await mirror.lastCompletedEpoch();
     const from = replica.nextEpoch;
+    if (bad !== null && from > bad) bad = null;
+    // verify9: the volume is read (one listing) only when the replica is behind: a restart, or a fresh volume
+    if (o.held && last + 1n - at() > lag) {
+      const held = new Set(await o.held().catch(() => []));
+      let e = at();
+      while (e <= last && e !== bad && held.has(e)) e++;
+      local = e;
+    }
     const behind = last + 1n - from;
-    // a replica within the lag is pulled quietly (the steady state of a worker whose volume holds its windows)
-    const loud = behind > lag;
+    // a replica within the lag, or whose windows to come are on the volume, is pulled quietly (the steady state, a restart)
+    const loud = last + 1n - at() > lag;
     const t0 = now();
     if (loud) log(`catch-up: the replica is at window ${from}, ${behind} to pull (last completed epoch ${last}); payments are answered "catching up" until it is done`);
     // the windows ahead of the replica, `lanes` at a time, oldest first; a lane whose build fails goes on to the next
     // window (the in-order pull builds that one again itself, and stops the pass if it fails there too)
-    let cursor = from;
+    let cursor = at();
     const top = last;
     let halted = false;
     const lane = async () => {
@@ -86,6 +119,11 @@ export function createCatchUp(
     };
     try {
       await replica.pull(client);
+    } catch (e) {
+      // verify9: the replay stopped here: nothing on the volume counts past it, so the worker is not ready
+      local = replica.nextEpoch;
+      bad = replica.nextEpoch;
+      throw e;
     } finally {
       halted = true;
       await ahead;

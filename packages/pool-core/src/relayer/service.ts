@@ -27,7 +27,7 @@ import { rawRpcOfConnection, readTxLogs, type RawRpcCall } from '../chain/txLogs
 import { NFT_BYTES } from '../chain/admin';
 import { createMirror, type Mirror } from '../mirror/index';
 import { connectionMirrorRpc, memoryRecordStore, persistentRecordStore, rawRpcOf, rpcEpochSource, type RawRpc } from '../mirror/rpcSource';
-import { createCatchUp, type CatchUp, type CatchUpConfig } from './catchUp';
+import { createCatchUp, heldWindows, type CatchUp, type CatchUpConfig } from './catchUp';
 import { createRelayer, type AbuseConfig, type Relayer } from './index';
 import { createChainRunner, type RpcLike } from './runner';
 import { connectionRpc, newMeter, type RateMeter } from './rpc';
@@ -234,7 +234,9 @@ export function createService(c: ServiceConfig): Service {
   const mirrorRaw = c.mirrorRaw ?? rawRpcOf(c.rpcUrls[0], { log: c.log });
   const mirror = createMirror(rpcEpochSource(connectionMirrorRpc({ rpcEndpoint: c.rpcUrls[0] }, mirrorRaw), { epochSlots: c.epochSlots, firstSlot: c.firstSlot, records, program: ZK_SHIELDED }), c.store);
   const replica = new PoolReplica(new NoteHashes(w));
-  const follow = c.catchUp ? createCatchUp(replica, mirror, { ...c.catchUp, log: c.log }) : undefined;
+  // verify9-2026-10-18: the windows already on the volume count as pulled (a restart is ready at once)
+  const store = c.store;
+  const follow = c.catchUp ? createCatchUp(replica, mirror, { ...c.catchUp, log: c.log, held: store ? () => heldWindows(store) : undefined }) : undefined;
   const submitter = c.signer.publicKey.toBytes();
   const inFlight = new Map<string, { vOut: bigint; fee: bigint; nf2: string }>();
 
