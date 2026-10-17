@@ -72,6 +72,29 @@ const sendButton = () => screen.getByRole('button', { name: new RegExp(`^(${s.bu
 afterEach(() => vi.unstubAllEnvs());
 
 describe('the free amount send', () => {
+  it('a wallet view replaced while a send runs never cancels the payment the send holds (sdkv2-2026-10-17)', async () => {
+    const wallet = fakeWallet();
+    let finish: (v: unknown) => void = () => {};
+    wallet.send = vi.fn(() => new Promise((r) => { finish = r; })) as never;
+    const view = (w: StyxWalletView) => (
+      <PayV2Context.Provider value={{ wallet: w, depositSigner: null }}>
+        <FreeAmountSend />
+      </PayV2Context.Provider>
+    );
+    const r = render(view(wallet));
+    fireEvent.change(amountField(), { target: { value: '0.5' } });
+    fireEvent.change(toField(), { target: { value: ADDRESS } });
+    await waitFor(() => expect(sendButton()).not.toBeDisabled());
+    fireEvent.click(sendButton());
+    await waitFor(() => expect(wallet.send).toHaveBeenCalledTimes(1));
+    // PayV2Live hands the screens a new view object on a walletReady event, a read-route change or a stale-link hint
+    r.rerender(view({ ...wallet }));
+    await act(async () => {});
+    expect(wallet.cancel).not.toHaveBeenCalled();
+    await act(async () => finish({ planId: 'pay:1', attempts: 1, slot: 123n }));
+    expect(wallet.cancel).not.toHaveBeenCalled();
+  });
+
   it('refuses above 10 SOL and above the private balance with an inline line, before any plan or proof', () => {
     const w = fakeWallet();
     renderSend(w);

@@ -74,6 +74,9 @@ export default function FreeAmountSend({
   const shortClaim = useShortLink("claim", sent?.claimLink ?? null);
   const [fullCopied, setFullCopied] = useState(false);
   const sentRef = useRef(false);
+  // sdkv2-2026-10-17: set before a send starts, so no clean-up cancels the prepared payment the send holds (the SDK
+  // frame's r2 and r5 runs: a clean-up during the send cancelled its proof; here a wallet view replaced mid-send would)
+  const sendingRef = useRef(false);
 
   const params = useMemo(() => safe(() => wallet?.poolParams() ?? null), [wallet]);
   // The core's events (a deposit confirmed, a note ready, a payment landed) refresh the balance shown.
@@ -187,7 +190,7 @@ export default function FreeAmountSend({
       .finally(() => !cancelled && setProving(false));
     return () => {
       cancelled = true;
-      if (pp && !sentRef.current) pp.cancel();
+      if (pp && !sentRef.current && !sendingRef.current) pp.cancel();
       setPrepared(null);
       setProving(false);
     };
@@ -258,6 +261,7 @@ export default function FreeAmountSend({
     setError(null);
     setBackupRefused(false);
     setProcessing(false);
+    sendingRef.current = true;
     try {
       const result = await wallet.send(prepared, { mode: discreet ? "discreet" : "immediate" });
       sentRef.current = true;
@@ -266,6 +270,7 @@ export default function FreeAmountSend({
       setError(t("v2.send.failed").replace("{reason}", t(errorKey(e, "sendGeneric"))));
       setBackupRefused(isBackupRefusal(e));
     } finally {
+      sendingRef.current = false;
       setSending(false);
       onBusyChange?.(false);
     }
