@@ -4,6 +4,7 @@ import { fireEvent, render, screen } from '@testing-library/react';
 import en from '@/i18n/en';
 import fr from '@/i18n/fr';
 import FreeAmountTopUp from '@/components/pay/v2/FreeAmountTopUp';
+import FreeAmountSend from '@/components/pay/v2/FreeAmountSend';
 import { PayV2Context } from '@/lib/pay-v2/wire';
 import type { BalanceView, DepositSigner, StyxWalletView } from '@/lib/pay-v2/core';
 
@@ -48,6 +49,13 @@ describe('the deposit fee line', () => {
     fireEvent.change(screen.getByLabelText(t.amountLabel), { target: { value: '1.25' } });
     expect(screen.queryByTestId('v2-deposit-fee')).toBeNull();
   });
+  it('a send above the private balance says the fee of the door it deposits (verify8 L1: never shown in prod)', () => {
+    const w = { ...wallet({}, { depositFeeBps: 100n }), planPaymentTopUp: vi.fn(() => [10_000_000n]) };
+    renderWith(<FreeAmountSend initialAsLink initialAmount="0.004" />, w);
+    expect(screen.getByTestId('v2-schedule-deposit-fee').textContent).toBe(t.fee.replace('{fee}', '0.0001').replace('{pct}', '1').replace('{net}', '0.0099'));
+    expect(w.deposit).not.toHaveBeenCalled();
+  });
+
   it('has a French line with the same placeholders', () => {
     for (const k of ['{fee}', '{pct}', '{net}']) expect(fr.v2.topup.fee).toContain(k);
     expect(fr.v2.topup.fee).not.toBe(t.fee);
