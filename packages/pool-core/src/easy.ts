@@ -20,7 +20,7 @@
  */
 import { xchacha20poly1305 } from '@noble/ciphers/chacha.js';
 import { concat, u32le, utf8 } from './felt';
-import { WINDOW_BYTES } from './mirror/index';
+import { compactWindow, expandWindow } from './mirror/index';
 import { platformCsprng, randomBytes, type Csprng } from './rng';
 import { deriveKeys, msFromWords, wordsOf } from './keys';
 import { Vault, type KeyValueStore } from './vault';
@@ -35,6 +35,8 @@ const MS_KEY = 'wallet:ms';
 const NOTED_KEY = 'easy:words-noted';
 
 export { localKeyFromSignature, unlockMessage } from './localKey';
+/** moved to mirror/index.ts (rangeblocks-2026-10-17: a mirror range carries its windows in this form) */
+export { compactWindow, expandWindow } from './mirror/index';
 
 /** The 24 words given do not open the private balance this device keeps: nothing was changed. */
 export class RestoreMismatchError extends Error {
@@ -149,35 +151,6 @@ const CHUNK = 64n;
 /** the first u32 of a record of compact windows; a record of padded windows (fba48ac6 and before) starts with the
  * length + 1 of its first window, never this */
 const COMPACT_RECORD = 0xffffffff;
-
-/**
- * A window as the device keeps it (tor-2026-10-14, founder pick H): its length, then each 262,144 B page without its
- * trailing zero bytes. The network window is unchanged; `expandWindow` gives back exactly its bytes.
- */
-export function compactWindow(b: Uint8Array): Uint8Array {
-  const parts: Uint8Array[] = [u32le(b.length)];
-  for (let at = 0; at < b.length; at += WINDOW_BYTES) {
-    const page = b.subarray(at, Math.min(at + WINDOW_BYTES, b.length));
-    let n = page.length;
-    while (n > 0 && page[n - 1] === 0) n--;
-    parts.push(u32le(n), page.subarray(0, n));
-  }
-  return concat(...parts);
-}
-
-export function expandWindow(c: Uint8Array): Uint8Array {
-  const dv = new DataView(c.buffer, c.byteOffset, c.byteLength);
-  const out = new Uint8Array(dv.getUint32(0, true));
-  let at = 4;
-  for (let page = 0; page < out.length; page += WINDOW_BYTES) {
-    const n = dv.getUint32(at, true);
-    if (n > Math.min(WINDOW_BYTES, out.length - page) || at + 4 + n > c.length) throw new Error('kept window truncated');
-    out.set(c.subarray(at + 4, at + 4 + n), page);
-    at += 4 + n;
-  }
-  if (at !== c.length) throw new Error('kept window too long');
-  return out;
-}
 
 /**
  * Completed mirror windows kept in `store`, 64 to a record, so a reopen reads them from the device; a window not
@@ -518,6 +491,8 @@ export async function openPrivateBalance(o: OpenOptions & { restoreWords?: strin
       // and read the pool again from epoch 0 (torctl 4b, speedstudy).
       const at = refusedWindow(e);
       const mismatch = at === null && (e as { name?: string } | null)?.name === 'SyncError';
+      // rangeblocks-2026-10-17: the refused windows may have come in a range; from now on they come one by one
+      if (at !== null || mismatch) o.deps.mirror.dropRanges?.();
       if (!cached || retried || (at === null && !mismatch)) throw e;
       retried = true;
       await (at === null ? cached.clear() : cached.dropFrom(at));

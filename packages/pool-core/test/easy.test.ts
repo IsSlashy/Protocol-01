@@ -36,7 +36,8 @@ import { SimPool } from './simpool.js';
 const SUBMITTER = new PublicKey(new Uint8Array(32).fill(21)).toBytes();
 const SOL = 1_000_000_000n;
 
-function setting() {
+/** `ranges: false`: the wallet reads single windows only (tests that count them one by one) */
+function setting(o: { ranges?: boolean } = {}) {
   const sim = new SimPool(w, h);
   const relayer = createRelayer({
     endpoints: ['https://rpc-a.example'], transport: sim.transport(SUBMITTER), view: async () => sim.view(),
@@ -59,7 +60,7 @@ function setting() {
   };
   const clock = { t: sim.unixTs };
   const deps = {
-    w, mirror: httpMirror('https://styx.test', fetchFn), relayer: httpRelayer('https://styx.test', fetchFn),
+    w, mirror: httpMirror('https://styx.test', fetchFn, { ranges: o.ranges }), relayer: httpRelayer('https://styx.test', fetchFn),
     prover: createProverClient(inlineBackend(w)), chain: { ...sim.chain(), params: async () => DEFAULT_POOL_PARAMS },
     pool: { config: sim.config, deployment: sim.deployment }, now: () => clock.t,
   };
@@ -386,7 +387,8 @@ describe('kept windows are compact on the device (tor-2026-10-14, founder pick H
 
 describe('close (tor-2026-10-14)', () => {
   it('close() stops a running sync: nothing pulled past the windows already asked, no check against the chain', async () => {
-    const S = setting();
+    // single windows: this counts them one by one (mirrorRanges.test.ts has the same question over ranges)
+    const S = setting({ ranges: false });
     for (let i = 0; i < 120; i++) S.sim.endEpoch();
     let chainReads = 0;
     const slow = {

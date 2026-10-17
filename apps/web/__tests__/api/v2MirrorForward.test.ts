@@ -5,16 +5,20 @@
  * window for everyone. A completed epoch's window never changes: Vercel's edge keeps it (immutable), ?last stays short.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { compactWindow, encodeRange, encodeWindow } from '@protocol-01/pool-core/mirror';
 
-const h = vi.hoisted(() => ({ window: vi.fn(), calls: [] as { url: string; init: RequestInit }[] }));
+const h = vi.hoisted(() => ({ window: vi.fn(), calls: [] as { url: string; init: RequestInit }[], last: 7n }));
 
 vi.mock('@/lib/v2/service', () => ({
-  v2Service: () => ({ mirror: { window: h.window, lastCompletedEpoch: async () => { h.window(); return 7n; } } }),
+  v2Service: () => ({ mirror: { window: h.window, lastCompletedEpoch: async () => { h.window(); return h.last; } } }),
   clientIp: () => '203.0.113.7',
 }));
 
 const WINDOW = 262_144;
 const win = (e: number) => new Uint8Array(WINDOW).fill(e & 0xff);
+
+/** rangeblocks-2026-10-17: a well-formed range of `count` empty windows from `from` (pool-core encodeRange) */
+const range = (from: number, count: number) => encodeRange(BigInt(from), Array.from({ length: count }, (_, i) => compactWindow(encodeWindow(BigInt(from + i), []))));
 
 type Get = { GET: (r: never) => Promise<Response> };
 const load = async () => (await import('@/app/api/v2/mirror/route')) as Get;
@@ -107,6 +111,69 @@ describe('v2 mirror in worker mode: the windows come from the worker, cached at 
   });
 });
 
+describe('v2 mirror ranges (rangeblocks-2026-10-17): aligned ranges of completed windows, checked before the edge keeps them', () => {
+  let reply: (url: string) => Response;
+  beforeEach(() => {
+    process.env.P01_V2_WORKER_URL = 'https://worker.example';
+    h.calls.length = 0;
+    reply = (url) => {
+      const m = /range=(\d+)-(\d+)$/.exec(url)!;
+      return new Response(new Uint8Array(range(Number(m[1]), Number(m[2]) - Number(m[1]) + 1)), { status: 200, headers: { 'content-type': 'application/octet-stream' } });
+    };
+    vi.stubGlobal('fetch', vi.fn(async (url: string, init: RequestInit) => { h.calls.push({ url, init }); return reply(url); }));
+  });
+  afterEach(() => { delete process.env.P01_V2_WORKER_URL; vi.unstubAllGlobals(); });
+
+  it('?range=<from>-<to>: the worker range, byte for byte, immutable at the edge; nothing of the client forwarded', async () => {
+    const res = await get('?range=256-511', { 'x-forwarded-for': '203.0.113.7', cookie: 'a=b' });
+    expect(res.status).toBe(200);
+    expect(new Uint8Array(await res.arrayBuffer())).toEqual(range(256, 256));
+    expect(res.headers.get('cache-control')).toContain('immutable');
+    expect(h.calls.map((c) => c.url)).toEqual(['https://worker.example/api/v2/mirror?range=256-511']);
+    expect([...new Headers(h.calls[0].init.headers).keys()]).toEqual([]);
+    expect((await get('?range=16-31')).status).toBe(200);
+  });
+
+  it.each([
+    ['not a range', () => new Uint8Array(262_144).fill(3)],
+    ['another range', () => range(512, 256)],
+    ['a truncated range', () => range(256, 256).slice(0, -1)],
+    ['a partial range', () => range(256, 255)],
+  ])('%s from the worker is never cached: 422, no-store (the wallet asks smaller ones)', async (_n, body) => {
+    reply = () => new Response(new Uint8Array(body()), { status: 200, headers: { 'content-type': 'application/octet-stream' } });
+    const res = await get('?range=256-511');
+    expect(res.status).toBe(422);
+    expect(res.headers.get('cache-control')).toBe('no-store');
+  });
+
+  it('a range over the cap from the worker is not passed on (413, no-store): Vercel would refuse it', async () => {
+    reply = () => new Response(new Uint8Array(4_000_001), { status: 200, headers: { 'content-type': 'application/octet-stream' } });
+    const res = await get('?range=256-511');
+    expect(res.status).toBe(413);
+    expect(res.headers.get('cache-control')).toBe('no-store');
+  });
+
+  it.each([
+    ['not completed (404)', 404], ['too large (413)', 413], ['busy (503)', 503], ['an older worker (400)', 400],
+  ])('a worker %s is passed on and never cached', async (_n, status) => {
+    reply = () => new Response(JSON.stringify({ error: 'x' }), { status, headers: { 'content-type': 'application/json' } });
+    const res = await get('?range=0-255');
+    expect(res.status).toBe(status);
+    expect(res.headers.get('cache-control')).toBe('no-store');
+  });
+
+  it.each([
+    ['?range='], ['?range=0'], ['?range=1-256'], ['?range=0-254'], ['?range=0-31'], ['?range=0-511'], ['?range=00-255'], ['?range=0-0255'],
+    ['?range=0-255&x=1'], ['?range=0-255&range=0-255'], ['?range=0-255&epoch=1'], ['?range=-1-254'], ['?range=0-255%20'],
+    ['?range=18446744073709551616-18446744073709551631'],
+  ])('query %j: 400, nothing forwarded', async (q) => {
+    const res = await get(q);
+    expect(res.status).toBe(400);
+    expect(res.headers.get('cache-control')).toBe('no-store');
+    expect(h.calls.length).toBe(0);
+  });
+});
+
 describe('v2 mirror without the worker (local build of the windows): the same cache rule', () => {
   beforeEach(() => {
     delete process.env.P01_V2_WORKER_URL;
@@ -122,5 +189,18 @@ describe('v2 mirror without the worker (local build of the windows): the same ca
     expect(new Uint8Array(await res.arrayBuffer())).toEqual(win(5));
     expect(res.headers.get('cache-control')).toContain('immutable');
     expect((await get('?epoch=5&x=1')).status).toBe(400);
+  });
+
+  it('a range built here from the windows: immutable once complete and checked; not completed is 404, not cached', async () => {
+    h.window.mockImplementation(async (e: bigint) => encodeWindow(e, []));
+    h.last = 20n;
+    const res = await get('?range=0-15');
+    expect(res.status).toBe(200);
+    expect(new Uint8Array(await res.arrayBuffer())).toEqual(range(0, 16));
+    expect(res.headers.get('cache-control')).toContain('immutable');
+    const late = await get('?range=16-31');
+    expect(late.status).toBe(404);
+    expect(late.headers.get('cache-control')).toBe('no-store');
+    h.last = 7n;
   });
 });
