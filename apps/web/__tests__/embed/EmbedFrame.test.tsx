@@ -147,24 +147,28 @@ describe('the SDK frame: what a partner page receives', () => {
     surfaceIsStatusesOnly();
   });
 
-  it('a balance short of the payment: funding opens a styx.cash tab with a request; nothing of it reaches the partner', async () => {
+  it('a balance short of the payment and no tab open: the same light styx.cash tab is opened again and asked for exactly the shortfall', async () => {
     const w = wallet({ ready: 0n });
     live.value = { wallet: w as never, depositSigner: null, privateBalance: null, opening: false };
-    const open = vi.spyOn(window, 'open').mockImplementation(() => null);
+    const tab = { postMessage: vi.fn(), closed: false };
+    const open = vi.spyOn(window, 'open').mockImplementation(() => tab as unknown as Window);
     await frame();
     deliver(LOOFTA, parent, { type: 'styx:open', v: 2, id: ID, mode: 'link', amount: '0.25' });
-    fireEvent.click(await screen.findByTestId('embed-fund-start'));
-    await waitFor(() => expect(open).toHaveBeenCalledTimes(1));
-    expect(open.mock.calls[0][0]).toBe(`${window.location.origin}/app#request=${REQUEST_TEXT}`);
-    expect(open.mock.calls[0][2]).toBe('noopener');
+    expect(await screen.findByTestId('embed-confirm')).toBeDisabled();
+    fireEvent.click(await screen.findByTestId('embed-pair-start'));
+    const nonce = /#pair=loofta\.([0-9a-f]{32})$/.exec(String(open.mock.calls[0][0]))![1];
+    expect(open.mock.calls[0][2]).toBeUndefined();
+    deliver(window.location.origin, tab, { type: 'styx:pair', v: 1, integrator: 'loofta', nonce, words: WORDS });
+    await waitFor(() => expect(tab.postMessage).toHaveBeenCalledWith({ type: 'styx:fund', v: 1, nonce, request: REQUEST_TEXT }, window.location.origin));
     expect(w.createRequest).toHaveBeenCalledWith({ amountLamports: 250_650_000n });
-    expect(screen.getByTestId('embed-confirm')).toBeDisabled();
+    // the balance this frame already holds is not opened again from the words
+    expect(live.frames.every((f) => (f as { words: unknown }).words === null)).toBe(true);
     surfaceIsStatusesOnly();
   });
 
   it('no balance on this site yet: the pairing tab gives the words to the frame alone, never to the partner', async () => {
     live.value = { wallet: null, depositSigner: null, privateBalance: { signToOpen: async () => {} } as never, opening: false };
-    const tab = { postMessage: vi.fn() };
+    const tab = { postMessage: vi.fn(), closed: false };
     const open = vi.spyOn(window, 'open').mockImplementation(() => tab as unknown as Window);
     await frame();
     deliver(LOOFTA, parent, { type: 'styx:open', v: 2, id: ID, mode: 'link', amount: '0.25' });
@@ -173,7 +177,7 @@ describe('the SDK frame: what a partner page receives', () => {
     expect(open.mock.calls[0][1]).toBe('_blank');
     // no "noopener": the frame needs the tab's handle, and only the tab it opened may answer it
     expect(open.mock.calls[0][2]).toBeUndefined();
-    const m = /^(.+)\/app#pair=loofta\.([0-9a-f]{32})$/.exec(url)!;
+    const m = /^(.+)\/embed\/pair#pair=loofta\.([0-9a-f]{32})$/.exec(url)!;
     expect(m[1]).toBe(window.location.origin);
     const nonce = m[2];
     // the partner page (another origin) or another window cannot hand words in
@@ -184,6 +188,34 @@ describe('the SDK frame: what a partner page receives', () => {
     expect(tab.postMessage).toHaveBeenCalledWith({ type: 'styx:paired', v: 1, nonce }, window.location.origin);
     await waitFor(() => expect(live.frames.at(-1)).toMatchObject({ storeName: 'styx-embed-pb-loofta', words: WORDS }));
     expect(posted().map((c) => c[0].type)).toEqual(['styx:ready']);
+    surfaceIsStatusesOnly();
+  });
+
+  it('the same tab funds the new balance, or is told to close when nothing is missing (a claim)', async () => {
+    // a link payment: once the balance opens from the words, the frame asks the tab for exactly what it lacks
+    live.value = { wallet: null, depositSigner: null, privateBalance: { signToOpen: async () => {} } as never, opening: false };
+    const tab = { postMessage: vi.fn(), closed: false };
+    const open = vi.spyOn(window, 'open').mockImplementation(() => tab as unknown as Window);
+    const r = await frame();
+    deliver(LOOFTA, parent, { type: 'styx:open', v: 2, id: ID, mode: 'link', amount: '0.25' });
+    fireEvent.click(await screen.findByTestId('embed-pair-start'));
+    const nonce = /#pair=loofta\.([0-9a-f]{32})$/.exec(String(open.mock.calls[0][0]))![1];
+    live.value = { wallet: wallet({ ready: 100_000_000n }) as never, depositSigner: null, privateBalance: null, opening: false };
+    deliver(window.location.origin, tab, { type: 'styx:pair', v: 1, integrator: 'loofta', nonce, words: WORDS });
+    await waitFor(() => expect(tab.postMessage).toHaveBeenCalledWith({ type: 'styx:fund', v: 1, nonce, request: REQUEST_TEXT }, window.location.origin));
+    r.unmount();
+
+    // a claim: nothing to fund, the tab is told to close as soon as the balance is open
+    live.value = { wallet: null, depositSigner: null, privateBalance: { signToOpen: async () => {} } as never, opening: false };
+    const tab2 = { postMessage: vi.fn(), closed: false };
+    open.mockImplementation(() => tab2 as unknown as Window);
+    await frame();
+    deliver(LOOFTA, parent, { type: 'styx:open', v: 2, id: ID, mode: 'claim', secret: SECRET });
+    fireEvent.click(await screen.findByTestId('embed-pair-start'));
+    const nonce2 = /#pair=loofta\.([0-9a-f]{32})$/.exec(String(open.mock.calls[1][0]))![1];
+    live.value = { wallet: wallet({ ready: 0n }) as never, depositSigner: null, privateBalance: null, opening: false };
+    deliver(window.location.origin, tab2, { type: 'styx:pair', v: 1, integrator: 'loofta', nonce: nonce2, words: WORDS });
+    await waitFor(() => expect(tab2.postMessage).toHaveBeenCalledWith({ type: 'styx:fund', v: 1, nonce: nonce2, request: null }, window.location.origin));
     surfaceIsStatusesOnly();
   });
 });

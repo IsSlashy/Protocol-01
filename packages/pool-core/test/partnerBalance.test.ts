@@ -34,7 +34,7 @@ describe('partner balances (SDK v2 frames)', () => {
   });
 
   it('take integrator ids only, never a loader folder or a loose spelling', () => {
-    for (const id of ['', 'a', 'Loofta', 'v2', 'v10', '1abc', 'loofta/x', 'a'.repeat(33)]) {
+    for (const id of ['', 'a', 'Loofta', 'v2', 'v10', 'pair', '1abc', 'loofta/x', 'a'.repeat(33)]) {
       expect(() => partnerBalanceWords(main, id), id).toThrow(/integrator id/);
     }
     expect(() => partnerBalanceWords(main, 'v2shop')).not.toThrow();

@@ -30,8 +30,8 @@
  */
 
 const LOOPBACK = new Set(["localhost", "127.0.0.1"]);
-/** a letter first; never v<digits>, the loader's own folders (/embed/v2/styx.js) */
-const ID = /^(?!v\d+$)[a-z][a-z0-9-]{1,31}$/;
+/** a letter first; never v<digits> (the loader's folders, /embed/v2/styx.js) nor "pair" (the setup tab, /embed/pair) */
+const ID = /^(?!v\d+$|pair$)[a-z][a-z0-9-]{1,31}$/;
 const COLOUR = /^#[0-9a-fA-F]{6}$/;
 const LOGO = /^\/embed\/logos\/[a-z0-9-]{1,40}\.(?:svg|png)$/;
 
