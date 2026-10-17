@@ -196,6 +196,9 @@ export function FundStep({ request, name, walletLamports, onDone }: { request: s
   const [state, setState] = useState<ScheduleState | { phase: "idle" } | { phase: "checking" } | { phase: "low"; has: bigint; needs: bigint }>({ phase: "idle" });
   const run = useRef<Scheduled | null>(null);
   useEffect(() => () => run.current?.cancel(), []);
+  // one funding at a time, held before the first await: a second click in the same batch still sees this draw's
+  // button (verify6 probe P3); let go when a run stops, so Try again starts the next
+  const starting = useRef(false);
   // r8 (2026-10-17): drawn again at every event of the core (a sync that ends among them), else a funding asked before
   // the user's balance finished its first sync kept its button disabled for good
   const [, setTick] = useState(0);
@@ -203,9 +206,13 @@ export function FundStep({ request, name, walletLamports, onDone }: { request: s
   const synced = !!wallet && (wallet.syncState?.().everSynced ?? true);
 
   async function start() {
-    if (!wallet || !depositSigner) return;
+    if (starting.current || !wallet || !depositSigner) return;
+    starting.current = true;
     const to = parseRecipient(request);
-    if (!to) return setState({ phase: "failed", error: new Error("request"), deposited: false });
+    if (!to) {
+      starting.current = false;
+      return setState({ phase: "failed", error: new Error("request"), deposited: false });
+    }
     setState({ phase: "checking" });
     try {
       const params = wallet.poolParams();
@@ -217,7 +224,10 @@ export function FundStep({ request, name, walletLamports, onDone }: { request: s
       if (pieces.length > 0 && walletLamports) {
         const needs = pieces.reduce((s, d) => s + d, 0n) + DEPOSIT_FEE_MARGIN_LAMPORTS * BigInt(pieces.length);
         const has = await walletLamports();
-        if (has < needs) return setState({ phase: "low", has, needs });
+        if (has < needs) {
+          starting.current = false;
+          return setState({ phase: "low", has, needs });
+        }
       }
       run.current = scheduleSend({
         wallet,
@@ -226,11 +236,13 @@ export function FundStep({ request, name, walletLamports, onDone }: { request: s
         amountLamports: amount,
         pieces,
         onState: (st) => {
+          if (st.phase === "failed" || st.phase === "cancelled") starting.current = false;
           setState(st);
           if (st.phase === "sent") onDone();
         },
       });
     } catch (e) {
+      starting.current = false;
       setState({ phase: "failed", error: e, deposited: false });
     }
   }

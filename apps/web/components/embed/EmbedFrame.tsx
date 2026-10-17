@@ -365,7 +365,8 @@ function LinkPay(props: PayProps & { payee?: Payee }) {
   const [refused, setRefused] = useState(false);
   // every click ends in something seen: the link, a stage, or a line saying why not
   async function pay() {
-    if (state.phase !== "idle" || userCancelled) return;
+    // the ref, not the state: a second click in the same batch still reads this draw's "idle" (verify6 probe P1)
+    if (sending.current || state.phase !== "idle" || userCancelled) return;
     if (!wallet || !prepared || !gate.accepts()) return setRefused(true);
     setRefused(false);
     sending.current = true;
@@ -534,6 +535,9 @@ function LinkClaim({ integrator, secret, tell, onEnded }: { integrator: Integrat
   const [landing, setLanding] = useState(false);
   // the tries by itself stop when the frame goes away
   const alive = useRef(true);
+  // one claim at a time, held before the first await: a second click in the same batch still reads this draw's
+  // "idle" (verify6 probe P2)
+  const claiming = useRef(false);
   useEffect(() => {
     alive.current = true;
     return () => {
@@ -576,7 +580,9 @@ function LinkClaim({ integrator, secret, tell, onEnded }: { integrator: Integrat
   if (opened.kind !== "link" || !info) return <p className={WARN}>{t(opened.kind === "gone" ? "v2.embed.claimGone" : "v2.embed.claimNotLink")}</p>;
 
   async function claim() {
-    if (!wallet?.claim || opened.kind !== "link" || state.phase === "claiming" || state.phase === "claimed") return;
+    if (claiming.current || !wallet?.claim || opened.kind !== "link" || state.phase === "claiming" || state.phase === "claimed") return;
+    claiming.current = true;
+    let landed = false;
     setState({ phase: "claiming" });
     const started = Date.now();
     try {
@@ -600,6 +606,7 @@ function LinkClaim({ integrator, secret, tell, onEnded }: { integrator: Integrat
           if (!alive.current) return;
         }
       }
+      landed = true;
       setLanding(false);
       setState({ phase: "claimed" });
       tell("claimed");
@@ -609,6 +616,9 @@ function LinkClaim({ integrator, secret, tell, onEnded }: { integrator: Integrat
       // said here with "Try again"; the partner hears an outcome only when the user ends it (claimed, closed), as for
       // a payment: a "failed" told now would be its final word and a later claim would never reach it
       setState({ phase: "failed", reason: t(errorKey(e, "generic")) });
+    } finally {
+      // Try again may start another once this one is over without a claim
+      if (!landed) claiming.current = false;
     }
   }
 
