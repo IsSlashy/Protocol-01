@@ -15,11 +15,11 @@
  *   (openPrivateBalance: recoverable mode, no setup step, its own background sync); this layer only adds the screens'
  *   extras around it.
  */
-import { linkIdHex, SHORT_LINK_TTL_SECONDS, type PoolParams, type ShortLinkClient, type StyxWallet } from "@protocol-01/pool-core";
+import { linkIdHex, SHORT_LINK_TTL_SECONDS, type PoolParams, type ShortLinkClient, type StyxWallet, type XLockClient } from "@protocol-01/pool-core";
 import { syncRunner, type PrivateBalance, type SyncMeter } from "@protocol-01/pool-core/easy";
 import type {
-  BalanceView, ClaimRefundView, DepositSigner, PaymentPlan, Payee, PoolParamsView, PreparedPayment,
-  SendResult, ShortLinkKindView, StyxWalletView, WalletSetupView,
+  BalanceView, ClaimRefundView, DepositSigner, LockDraftView, PaymentPlan, Payee, PoolParamsView, PreparedPayment,
+  SendResult, ShortLinkKindView, StyxWalletView, WalletSetupView, XLockOutcomeView,
 } from "@/lib/pay-v2/core";
 import { scheduleSend } from "@/lib/pay-v2/scheduled";
 import type { ChosenMedium, MediumTarget } from "./backupMedia";
@@ -129,6 +129,11 @@ export async function liveWallet(o: {
   links?: ShortLinkClient;
   /** F10: the worker's store generation as this page last saw it (lib/net/readRoute.ts linksGeneration) */
   generation?: () => string | null;
+  /**
+   * xlock2-2026-10-18: the X lock's sealed client (pool-core xLockClient, the short links' route and proof of work):
+   * a lock put before a locked link payment, the dummy POST of a free one, a cancel; absent, nothing is locked
+   */
+  xlock?: XLockClient;
   now?: () => number;
 }): Promise<LiveWallet> {
   const { core, medium, store, plug } = o;
@@ -375,6 +380,28 @@ export async function liveWallet(o: {
     return gone;
   }
 
+  /**
+   * xlock2-2026-10-18: the lock put of a locked link payment, before it pays: the owner token comes from this wallet's
+   * key (only it cancels the lock, from any of its devices)
+   */
+  async function xLock(x: { integrator: string; handle: string }): Promise<{ outcome: XLockOutcomeView; draft: LockDraftView | null }> {
+    if (!o.xlock || !open) return { outcome: "error", draft: null };
+    return o.xlock.lock({ integrator: x.integrator, handle: x.handle, owner: (lockId) => core.xLockOwner(lockId) });
+  }
+
+  /** the sender cancels a lock; once the worker no longer holds it (deleted, or already gone) the vault says so */
+  async function cancelXLock(lockId: Uint8Array): Promise<XLockOutcomeView> {
+    if (!o.xlock || !open) return "error";
+    const same = (a: Uint8Array) => a.length === lockId.length && a.every((x, i) => x === lockId[i]);
+    const entry = core.claimRefunds().find((c) => c.locked && same(c.locked.lockId));
+    const out = await o.xlock.cancel({ lockId, owner: core.xLockOwner(lockId) });
+    if (entry && (out === "deleted" || out === "missing")) {
+      await core.xLockCancelled(entry.id);
+      ping("xLockCancelled");
+    }
+    return out;
+  }
+
   const scheduleStore: LiveExtras["scheduleStore"] = {
     async load() {
       const raw = (await store.getAny(SCHEDULE_KEY)) as string | undefined;
@@ -416,6 +443,8 @@ export async function liveWallet(o: {
       },
       async send(pp, opt) {
         if (!moving.has(pp)) return (await core.send(pp as unknown as Parameters<StyxWallet["send"]>[0], opt)) as SendResult;
+        // a move into v2 waits for its own schedule: never a locked link
+        if (opt?.xLock) throw Object.assign(new Error("a move into v2 cannot be locked to an X account"), { code: "x-lock" });
         const m = pp.plan.route.migration as { v1NoteId: string; v1NoteIds?: string[] };
         for (const id of m.v1NoteIds ?? [m.v1NoteId]) await core.migrate(id, { residualShown: true });
         await scheduleStore.save({ to: pp.plan.to, amountLamports: pp.plan.amount.toString() });
@@ -455,8 +484,13 @@ export async function liveWallet(o: {
       withdraw: (x) => core.withdraw(x) as Promise<SendResult>,
       claimRefunds(): ClaimRefundView[] {
         if (!open) return [];
-        return core.claimRefunds().map((c) => ({ id: c.id, lamports: c.lamports, tExp: c.tExp, link: c.link, claimed: c.claimed || c.refunded }));
+        return core.claimRefunds().map((c) => ({
+          id: c.id, lamports: c.lamports, tExp: c.tExp, link: c.link,
+          locked: c.locked ? { text: c.locked.text, lockId: c.locked.lockId, cancelled: c.locked.cancelled } : null,
+          claimed: c.claimed || c.refunded,
+        }));
       },
+      ...(o.xlock ? { xLock, xLockDummy: () => o.xlock!.dummy(), cancelXLock } : {}),
       refundClaim: (id: string) => core.refundClaim(id) as Promise<SendResult>,
       syncState: syncView,
       resync: () => void runSync().catch(() => {}),

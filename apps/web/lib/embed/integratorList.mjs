@@ -35,6 +35,9 @@
  * @property {string | null} claimOrigin the origin whose /r page (the loader's claim page) opens its links; null: styx.cash/r
  * @property {Theme} theme
  * @property {string | null} logo a path under /embed/logos/ on styx.cash
+ * @property {boolean} [xLock] xlock2-2026-10-18: its frame offers "For an X account" beside the free link (founder
+ *   2026-10-17: the X lock exists only through integrators, each with its OWN X app, registered on the worker under this
+ *   id: P01_V2_X_APPS, server/xlock.ts); absent or false, its links stay free
  */
 
 const LOOPBACK = new Set(["localhost", "127.0.0.1"]);
@@ -58,6 +61,8 @@ export const INTEGRATORS = Object.freeze([
     claimOrigin: "https://www.loofta.com",
     theme: STYX_THEME,
     logo: null,
+    // off until Loofta's own X app is registered on the worker and that worker is live (xlock2 report, onboarding)
+    xLock: false,
   },
 ]);
 
@@ -99,6 +104,7 @@ export function integratorProblem(i) {
   if (t.radius !== undefined && !(Number.isInteger(t.radius) && t.radius >= 0 && t.radius <= 32)) return "theme";
   if (t.fill !== undefined && typeof t.fill !== "boolean") return "theme";
   if (i.logo !== null && (typeof i.logo !== "string" || !LOGO.test(i.logo))) return "logo";
+  if (i.xLock !== undefined && typeof i.xLock !== "boolean") return "xLock";
   return null;
 }
 
@@ -113,7 +119,8 @@ export function testIntegrator(csv = process.env.NEXT_PUBLIC_STYX_EMBED_TEST_ORI
     .map((s) => s.trim())
     .filter((s) => isExactOrigin(s) && LOOPBACK.has(new URL(s).hostname));
   if (origins.length === 0) return null;
-  return { id: "test", name: "Test shop", origins, returnUrl: `${origins[0]}/`, claimOrigin: origins[0], theme: STYX_THEME, logo: null };
+  // the X lock on: a local run's worker registers a (mock) X app for "test"
+  return { id: "test", name: "Test shop", origins, returnUrl: `${origins[0]}/`, claimOrigin: origins[0], theme: STYX_THEME, logo: null, xLock: true };
 }
 
 /**

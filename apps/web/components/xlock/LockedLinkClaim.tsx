@@ -7,6 +7,7 @@ import { newLockSession, openK2, pickupIdOf, unlockClaimLink, type LockedView } 
 import { base64url, fromBase64url } from "@protocol-01/pool-core/notes";
 import type { XLockClient } from "@protocol-01/pool-core/transport/x-lock";
 import { pageXLock, popupFragment, POPUP_MESSAGE, X_LOGIN_PATH } from "@/lib/xlock/client";
+import { PRIMARY } from "@/components/pay/v2/parts";
 
 type State = "idle" | "waiting" | "blocked" | "unlocking" | "failed" | "timeout";
 
@@ -22,12 +23,16 @@ export const PICKUP_FOR_MS = 10 * 60_000;
  * Cross-Origin-Opener-Policy, a storage partition in a frame), from the worker's pickup slot by the session's id. K2
  * is sealed to the session key either way; the claim link it unlocks goes to `onUnlocked`, which claims it as any
  * claim link. The popup handles a wrong account, a refusal or a retry itself. `client` and `open` are test seams.
+ * xlock2-2026-10-18: `variant` "frame" draws it inside the SDK frame (/embed/<id>, its card's `className`): the popup
+ * opens from the frame's own click, and the pickup covers a frame whose storage the popup does not share.
  */
-export default function LockedLinkClaim({ view, onUnlocked, client, open }: {
+export default function LockedLinkClaim({ view, onUnlocked, client, open, variant = "page", className }: {
   view: LockedView;
   onUnlocked: (claimLink: string) => void;
   client?: () => Promise<XLockClient>;
   open?: (url: string) => Window | null;
+  variant?: "page" | "frame";
+  className?: string;
 }) {
   const t = useT();
   const [state, setState] = useState<State>("idle");
@@ -102,6 +107,21 @@ export default function LockedLinkClaim({ view, onUnlocked, client, open }: {
       : state === "unlocking" ? t("xlock.unlocking")
         : state === "failed" ? t("xlock.failed")
           : state === "timeout" ? t("xlock.timeout") : t("xlock.body");
+  if (variant === "frame")
+    return (
+      <div className={className} data-testid="embed-claim-locked" data-state={`locked-${state}`}>
+        <p className="text-sm text-p01-text">{t("xlock.frame.claimTitle")}</p>
+        <p className="text-xs text-p01-text-muted" aria-live="polite" data-testid="embed-claim-locked-line">
+          {state === "idle" ? t("xlock.frame.claimBody") : state === "unlocking" ? t("xlock.frame.opening") : line}
+        </p>
+        <p className="text-xs text-p01-text-dim">{t("xlock.frame.claimPrivacy")}</p>
+        {state !== "unlocking" && (
+          <button type="button" className={PRIMARY} onClick={start} data-testid="embed-x-signin">
+            {state === "waiting" ? t("xlock.again") : t("xlock.button")}
+          </button>
+        )}
+      </div>
+    );
   return (
     <div className="styx-claim-words" data-state={`locked-${state}`}>
       <p className="styx-overline">Styx &middot; {t("xlock.overline")}</p>

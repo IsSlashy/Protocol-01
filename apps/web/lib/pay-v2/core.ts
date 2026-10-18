@@ -82,7 +82,22 @@ export interface SendResult {
   slot: bigint;
   /** a claim payment: the link the payer hands the payee off chain ('styx-claim:...'); it carries the amount */
   claimLink?: string;
+  /** xlock2: a link payment locked to an X account: the locked text ('styx-lock:...') its short link holds */
+  lockedLink?: string;
 }
+
+/** xlock2-2026-10-18: one lock drawn by the sender before it pays (pool-core xlock.ts LockDraft) */
+export interface LockDraftView {
+  readonly integrator: string;
+  readonly lockId: Uint8Array;
+  readonly salt: Uint8Array;
+  readonly k2: Uint8Array;
+}
+
+/** the worker's answer to a lock put or cancel (pool-core xlock.ts XLockOutcome), or 'error' when none came */
+export type XLockOutcomeView =
+  | "refused" | "stored" | "deleted" | "released" | "missing" | "taken" | "wrong-account" | "unknown-account"
+  | "x-refused" | "full" | "busy" | "no-app" | "error";
 
 export interface BackupState {
   backedLamports: bigint;
@@ -150,7 +165,18 @@ export interface StyxWalletView {
    * seconds. The plain warnings are confirmed as for prepare; `signal` cancels it while it waits.
    */
   withdraw?(o: { address: string; amountLamports: bigint; confirmSelfLink?: boolean; confirmExactExit?: boolean; signal?: AbortSignal; onHold?: (h: { leavesBy: number }) => void }): Promise<SendResult>;
-  send(pp: PreparedPayment, o?: { mode?: "immediate" | "discreet" }): Promise<SendResult>;
+  /** `xLock`: a link payment locked to an X account, its draft from xLock() (stored at the worker before the send) */
+  send(pp: PreparedPayment, o?: { mode?: "immediate" | "discreet"; xLock?: LockDraftView }): Promise<SendResult>;
+  /**
+   * xlock2-2026-10-18 (the X lock, integrators only): before the payment, the worker resolves @handle with the
+   * integrator's own X app and keeps K2 beside the salted hash of the account's id; 'stored' gives the draft to send
+   * with. Absent: this build locks nothing.
+   */
+  xLock?(o: { integrator: string; handle: string }): Promise<{ outcome: XLockOutcomeView; draft: LockDraftView | null }>;
+  /** a free link payment's sealed lock POST at the click, as a locked one's put (the same count of sealed POSTs) */
+  xLockDummy?(): Promise<void>;
+  /** the sender cancels a lock (by its id): nobody can claim the link from then on; the take-back works after expiry */
+  cancelXLock?(lockId: Uint8Array): Promise<XLockOutcomeView>;
   createRequest(o?: { amountLamports?: bigint }): Promise<{ id: string; text: string }>;
   planDeposit?(o: { targetLamports: bigint }): DepositPlan;
   /** the doors a scheduled send deposits so that ONE VJS (two inputs, one tree) pays it; [] covered; null impossible */
@@ -242,8 +268,10 @@ export interface ClaimRefundView {
   lamports: bigint;
   /** the last slot the payee can claim in; the payer takes it back after it */
   tExp: bigint;
-  /** the bearer link again, to copy (null when this device did not make it) */
+  /** the bearer link again, to copy (null when this device did not make it, or when it is locked) */
   link: string | null;
+  /** xlock2: a link locked to an X account, given out locked only: its locked text, lock id and whether it was cancelled */
+  locked?: { text: string; lockId: Uint8Array; cancelled: boolean } | null;
   claimed: boolean;
 }
 
