@@ -612,6 +612,14 @@ function LinkPay(props: PayProps & { payee?: Payee }) {
   // not ready to pay (no proof for this amount yet, or the gate not awake): drawn as off, yet a click is still heard,
   // refused and said, so that a click right after an amount update is never silently swallowed (rule c)
   const off = !prepared || !gate.armed;
+  // the lead 2026-10-18: change too small to keep (under V_min, pool-core vjs.ts planVjs) is given up; said before the
+  // click, as /app's Send says it (v2-abandon), inside the frame only: the partner hears nothing of it
+  const abandon = prepared?.plan?.abandonLamports ?? 0n;
+  const abandonLine = abandon > 0n && (
+    <p className="text-xs text-p01-yellow" data-testid="embed-abandon">
+      {t("v2.send.abandon").replace("{amount}", formatSol(abandon))}
+    </p>
+  );
   // the page keeps this frame from paying (the browser says it is fully in view yet not visible as drawn, for 2 s): said,
   // with the same payment on styx.cash in a new tab of its own; the partner hears nothing of it
   const stuck = gate.covered && state.phase === "idle";
@@ -661,6 +669,7 @@ function LinkPay(props: PayProps & { payee?: Payee }) {
         <p className="text-sm text-p01-text" data-testid="embed-amount-line">
           {t("v2.embed.amountFee").replace("{amount}", shown).replace("{fee}", formatSol(fee))}
         </p>
+        {abandonLine}
         {toStyx && (
           <p className="break-all font-mono text-xs text-p01-text" data-testid="embed-recipient">
             {t(payee.kind === "request" ? "v2.embed.toRequest" : "v2.embed.toAddress").replace("{tail}", payee.text.slice(-8))}
@@ -730,6 +739,7 @@ function LinkPay(props: PayProps & { payee?: Payee }) {
       {lockChoice}
       <p className={WARN}>{t(lockTo !== null && lockable ? "xlock.frame.xLine" : toStyx ? "v2.embed.sendLine" : "v2.embed.linkLine").replace("{name}", integrator.name)}</p>
       <p className="text-xs text-p01-text-dim">{t("v2.embed.fee").replace("{fee}", formatSol(fee))}</p>
+      {abandonLine}
       {lockProblem && (
         <p className="text-xs text-p01-yellow" role="status" data-testid="embed-lock-problem">
           {lockProblem}

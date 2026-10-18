@@ -278,6 +278,32 @@ describe('a locked send', () => {
   });
 });
 
+describe('change too small to keep, said before the click (the lead 2026-10-18, as the v2-abandon line of /app)', () => {
+  it('a plan that gives up change says how much before the click, in both layouts, inside the fixed box; none without; the partner hears nothing of it', async () => {
+    for (const layout of ['', '?layout=inline']) {
+      const w = wallet();
+      w.prepare = vi.fn(async () => ({ cancel: vi.fn(), plan: { abandonLamports: 700_000n } })) as never;
+      const r = await frame('test', layout);
+      await payLink();
+      const line = await screen.findByTestId('embed-abandon');
+      expect(line.textContent).toBe(en.v2.send.abandon.replace('{amount}', '0.0007'));
+      if (layout) expect(screen.getByTestId('embed-box').contains(line)).toBe(true);
+      expect(w.send).not.toHaveBeenCalled();
+      for (const [msg] of posted()) expect(JSON.stringify(msg)).not.toMatch(/0\.0007|700000|abandon/);
+      partnerHeardStatusesOnly();
+      r.unmount();
+      parent.postMessage.mockClear();
+      const none = wallet();
+      none.prepare = vi.fn(async () => ({ cancel: vi.fn(), plan: { abandonLamports: 0n } })) as never;
+      const r2 = await frame('test', layout);
+      await payLink();
+      expect(screen.queryByTestId('embed-abandon')).toBeNull();
+      r2.unmount();
+      parent.postMessage.mockClear();
+    }
+  });
+});
+
 describe('the free link, the same shape as the locked one', () => {
   it('devnet r1: while its short link is being made no long link is shown (nor copied); then the short link on the claim page; the long one only when none could be made', async () => {
     let done: (u: string | null) => void = () => {};
