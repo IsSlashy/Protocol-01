@@ -41,6 +41,8 @@ const CODES: Record<string, string> = {
   plan: "plan",
   "not-ready": "notReady",
   "no-refund": "noRefund",
+  // xlock2-2026-10-18: a draft on anything but a link payment (the frame never does it)
+  "x-lock": "xLock",
   "fresh-request": "freshRequest",
   "exit-too-small": "exitTooSmall",
   "discreet-late": "discreetLate",
