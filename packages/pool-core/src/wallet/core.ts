@@ -10,7 +10,7 @@ import { sha256 } from '@noble/hashes/sha2.js';
 import { NoteHashes } from '../hashes';
 import { betaI, betaStatic, claimSecrets, depI, deriveKeys, msFromWords, newMasterSecret, reqI, wordsOf, type MasterKeys, type WalletMode } from '../keys';
 import { shortLinkPayload, shortLinkSecrets, shortLinkWalletKey, type ShortLinkKind } from '../shortLink';
-import { xLockOwner, xLockWalletKey } from '../xlock';
+import { lockClaimLink, lockDraftData, lockDraftOf, xLockOwner, xLockWalletKey, type LockDraft } from '../xlock';
 import { decodeRequest, depositX, encodeRequest, freshNoteSecrets, freshRequestSecret, type OwnNote } from '../notes';
 import { platformCsprng, randomBytes } from '../rng';
 import { restoreEntries, Vault } from '../vault';
@@ -902,8 +902,19 @@ export function createStyxWallet(deps: StyxWalletDeps) {
         out.push({ kind: 'request', text: encodeRequest({ version: 1, o: fromHex(e.data.o), S: fromHex(e.data.S), amount: BigInt(e.data.amount ?? '0'), expiry: BigInt(e.data.expiry ?? '0') }) });
       }
       const slot = verified.slot;
-      for (const c of this.claimRefunds()) if (c.link && (c.claimed || c.refunded || (slot !== null && slot >= c.tExp))) out.push({ kind: 'claim', text: c.link });
+      for (const c of this.claimRefunds()) {
+        const over = c.claimed || c.refunded || (slot !== null && slot >= c.tExp);
+        if (c.link && over) out.push({ kind: 'claim', text: c.link });
+        // xlock2: a locked link's short link too, and at once when its lock is cancelled (nobody can claim it then)
+        if (c.locked && (over || c.locked.cancelled)) out.push({ kind: 'claim', text: c.locked.text });
+      }
       return out;
+    },
+    /** xlock2: the sender cancelled this link payment's lock at the worker (deleted or already gone): said, kept */
+    async xLockCancelled(refundId: string): Promise<void> {
+      const e = need(vault, 'x lock').get(refundId);
+      if (!e || e.type !== 'claim-refund' || !lockDraftOf(e.data)) throw new PlanError('no-refund', 'no such locked link payment on this device');
+      await vault!.update(refundId, { data: { xlC: '1' } });
     },
     /** The four costs the wallet shows before a self-submission (SD 8 "Refusal"). */
     selfSubmitCosts() {
@@ -999,7 +1010,12 @@ export function createStyxWallet(deps: StyxWalletDeps) {
       return { plan, proofStartedAt: st.startedAt, cancel: () => { st.next?.cancel(); prepared.delete(plan.id); } };
     },
     /** Send: guard first (hold never sends), then per attempt: prove, write the backup, hand to the relayer, wait for the landing. */
-    async send(pp: PreparedPayment, o: { mode?: 'immediate' | 'discreet'; waitLandingMs?: number; via?: (body: Uint8Array) => Promise<unknown>; discreetWaitMs?: number; discreetPollMs?: number; statusPollMs?: number; queueWaitMs?: number; resendMs?: number; catchUpRetryMs?: number } = {}): Promise<SendResult> {
+    /**
+     * xlock2-2026-10-18: `xLock`, a link payment locked to an X account (xlock.ts): its draft, whose put the worker
+     * stored before this send, joins the payment's take-back entry at the handoff, before anything leaves, so every copy
+     * of the link from this vault is the locked one and the cancel finds its lock; the result carries the locked text.
+     */
+    async send(pp: PreparedPayment, o: { mode?: 'immediate' | 'discreet'; xLock?: LockDraft; waitLandingMs?: number; via?: (body: Uint8Array) => Promise<unknown>; discreetWaitMs?: number; discreetPollMs?: number; statusPollMs?: number; queueWaitMs?: number; resendMs?: number; catchUpRetryMs?: number } = {}): Promise<SendResult> {
       const st = prepared.get(pp.plan.id);
       if (!st || !st.ctx || !st.vp || !st.next) throw new PlanError('cancelled', 'this payment was cancelled');
       const sendMode = o.mode ?? 'immediate';
@@ -1018,6 +1034,7 @@ export function createStyxWallet(deps: StyxWalletDeps) {
         throw new GuardHoldError(g0);
       }
       recheck('send');
+      if (o.xLock && (st.payee.kind !== 'claim' || !st.payee.linkKey)) throw new PlanError('x-lock', 'only a link payment can be locked to an X account');
       const ctx = st.ctx;
       const vp = st.vp;
       for (let attempt = 0; attempt <= MAX_AUTO_RETRIES; attempt++) {
@@ -1048,6 +1065,8 @@ export function createStyxWallet(deps: StyxWalletDeps) {
         if (!prepared.has(pp.plan.id)) { proof.fill(0); throw new PlanError('cancelled', 'this payment was cancelled'); }
         recheck('recheck');
         await writeHandoff(ctx, vp, at); // throws when no local medium takes it: nothing is handed over
+        // the lock's draft beside the link's opening, under the same rule: no local medium, nothing handed over
+        if (o.xLock) await vault!.update(`refund:${toHex(at.statement.cm1)}`, { data: lockDraftData(o.xLock) });
         const extra: Record<string, string> = { landedAt: '' };
         if (st.payee.kind === 'exit') { extra.exitTo = (pp.plan.to as { address: string }).address; extra.vOut = vp.vOut.toString(); }
         if (st.payee.kind === 'request') extra.payee = toHex(st.payee.request.o);
@@ -1075,6 +1094,7 @@ export function createStyxWallet(deps: StyxWalletDeps) {
           emit({ kind: 'confirmed', planId: pp.plan.id, slot });
           const out: SendResult = { planId: pp.plan.id, attempts: attempt + 1, slot, nf1: at.statement.nf1, cm: [at.statement.cm1, at.statement.cm2] };
           if (st.payee.kind === 'claim') out.claimLink = encodeClaimLink(claimLinkOf(st.payee, at));
+          if (o.xLock && out.claimLink) out.lockedLink = lockClaimLink(out.claimLink, o.xLock);
           return out;
         }
         emit({ kind: 'failed', planId: pp.plan.id, reason: residualR4, retryable: attempt < MAX_AUTO_RETRIES });
@@ -1241,9 +1261,13 @@ export function createStyxWallet(deps: StyxWalletDeps) {
         const at = claimLanding(fromHex(e.data.cm));
         const nf = at ? toHex(h.nullifierOfLeaf(fromHex(e.data.cm), fromHex(e.data.rho), fromHex(e.data.psi), BigInt(at.idx), at.g, BigInt(e.data.era))) : null;
         const refunded = e.data.refunded === '1';
+        const free = e.data.linkKey ? encodeClaimLink({ v: BigInt(e.data.v), psi: fromHex(e.data.psi), r: fromHex(e.data.r), oRef: fromHex(e.data.oRef), tExp: BigInt(e.data.tExp), key: fromHex(e.data.linkKey), cm: fromHex(e.data.cm), rho: fromHex(e.data.rho) }) : null;
+        // xlock2: a link locked to an X account is only ever given out locked (sealed again from its draft, the same text)
+        const draft = lockDraftOf(e.data);
         return {
           id: e.id, lamports: BigInt(e.data.v), tExp: BigInt(e.data.tExp),
-          link: e.data.linkKey ? encodeClaimLink({ v: BigInt(e.data.v), psi: fromHex(e.data.psi), r: fromHex(e.data.r), oRef: fromHex(e.data.oRef), tExp: BigInt(e.data.tExp), key: fromHex(e.data.linkKey), cm: fromHex(e.data.cm), rho: fromHex(e.data.rho) }) : null,
+          link: draft ? null : free,
+          locked: draft && free ? { text: lockClaimLink(free, draft), lockId: draft.lockId, integrator: draft.integrator, cancelled: e.data.xlC === '1' } : null,
           landed: !!at, claimed: !refunded && nf !== null && spent.has(nf), refunded,
         };
       });

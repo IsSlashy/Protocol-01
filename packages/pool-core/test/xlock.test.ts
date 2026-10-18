@@ -105,7 +105,7 @@ describe('the split key and the locked link', () => {
     const text = claimLink(5_000_000n);
     const link = decodeClaimLink(text);
     const draft = newLockDraft('loofta', rng);
-    const locked = lockClaimLink(text, draft, rng);
+    const locked = lockClaimLink(text, draft);
     expect(isLockedPayload(locked)).toBe(true);
     const view = readLockedLink(locked)!;
     expect(view.integrator).toBe('loofta');
@@ -126,7 +126,7 @@ describe('the split key and the locked link', () => {
   it('a wrong K2, a changed byte anywhere or a K2 of another lock opens nothing', () => {
     const text = claimLink();
     const draft = newLockDraft('loofta', rng);
-    const locked = lockClaimLink(text, draft, rng);
+    const locked = lockClaimLink(text, draft);
     const view = readLockedLink(locked)!;
     expect(unlockClaimLink(view, rb(32))).toBeNull();
     expect(unlockClaimLink(view, newLockDraft('loofta', rng).k2)).toBeNull();
@@ -144,7 +144,7 @@ describe('the split key and the locked link', () => {
   it('a locked link and a free link: the same blob size, the same put size, the same 63-character short link', () => {
     const wk = shortLinkWalletKey(MS);
     const free = claimLink();
-    const locked = lockClaimLink(claimLink(), newLockDraft('loofta', rng), rng);
+    const locked = lockClaimLink(claimLink(), newLockDraft('loofta', rng));
     const sizes = new Set<number>();
     for (const payload of [shortLinkPayload('claim', free), shortLinkPayload('claim', locked)]) {
       const { s, r } = shortLinkSecrets(wk, payload);
@@ -233,7 +233,7 @@ describe('the lock store and X (mock)', () => {
     const w = await world();
     const text = claimLink(9_000_000n);
     const { draft } = await put(w.locks);
-    const view = readLockedLink(lockClaimLink(text, draft, rng))!;
+    const view = readLockedLink(lockClaimLink(text, draft))!;
     expect(Object.keys(view).sort()).toEqual(['head', 'integrator', 'k1', 'lockId', 'nonce', 'salt', 'sealed']);
     const session = newLockSession(rng);
     const { outcome, answer } = await w.locks.apply(encodeLockClaim({ integrator: 'loofta', lockId: view.lockId, salt: view.salt, session: session.pub, verifier: pkceVerifier(rng), code: 'made-up-code' }));
@@ -250,7 +250,7 @@ describe('the lock store and X (mock)', () => {
     const w = await world();
     const text = claimLink();
     const { draft } = await put(w.locks);
-    const view = readLockedLink(lockClaimLink(text, draft, rng))!;
+    const view = readLockedLink(lockClaimLink(text, draft))!;
     const r = await claimAs(w, view, 'alice');
     expect(r.outcome).toBe('released');
     const k2 = openK2(r.box!, r.session.sk)!;
@@ -274,7 +274,7 @@ describe('the lock store and X (mock)', () => {
   it('a wrong account is refused and the record kept; the right account then claims', async () => {
     const w = await world();
     const { draft } = await put(w.locks);
-    const view = readLockedLink(lockClaimLink(claimLink(), draft, rng))!;
+    const view = readLockedLink(lockClaimLink(claimLink(), draft))!;
     const wrong = await claimAs(w, view, 'mallory');
     expect(wrong.outcome).toBe('wrong-account');
     expect(wrong.box).toBeNull();
@@ -287,7 +287,7 @@ describe('the lock store and X (mock)', () => {
   it('a recycled handle: @alice renamed, her old handle taken by another account; the new holder is refused, the renamed account claims', async () => {
     const w = await world();
     const { draft } = await put(w.locks, '@alice');
-    const view = readLockedLink(lockClaimLink(claimLink(), draft, rng))!;
+    const view = readLockedLink(lockClaimLink(claimLink(), draft))!;
     w.mock.rename('alice', 'alice_new');
     w.mock.addUser('alice', '1449048327000000099');
     expect((await claimAs(w, view, 'alice')).outcome).toBe('wrong-account');
@@ -297,7 +297,7 @@ describe('the lock store and X (mock)', () => {
   it('PKCE and the code: a wrong verifier, a code older than 30 s, or a lock of another integrator releases nothing', async () => {
     const w = await world();
     const { draft } = await put(w.locks);
-    const view = readLockedLink(lockClaimLink(claimLink(), draft, rng))!;
+    const view = readLockedLink(lockClaimLink(claimLink(), draft))!;
     expect((await claimAs(w, view, 'alice', { badVerifier: true })).outcome).toBe('x-refused');
     expect((await claimAs(w, view, 'alice', { ageMs: 31_000 })).outcome).toBe('x-refused');
     expect((await claimAs(w, view, 'alice', { integrator: 'other' })).outcome).toBe('missing');
@@ -308,7 +308,7 @@ describe('the lock store and X (mock)', () => {
   it('two claims of one lock at the same time: K2 goes out once', async () => {
     const w = await world();
     const { draft } = await put(w.locks);
-    const view = readLockedLink(lockClaimLink(claimLink(), draft, rng))!;
+    const view = readLockedLink(lockClaimLink(claimLink(), draft))!;
     const both = await Promise.all([claimAs(w, view, 'alice'), claimAs(w, view, 'alice')]);
     expect(both.map((b) => b.outcome).sort()).toEqual(['busy', 'released']);
     expect(both.filter((b) => b.box).length).toBe(1);
@@ -317,7 +317,7 @@ describe('the lock store and X (mock)', () => {
   it('cancel: only the sender\'s owner token deletes; a claim after it finds nothing', async () => {
     const w = await world();
     const { draft } = await put(w.locks);
-    const view = readLockedLink(lockClaimLink(claimLink(), draft, rng))!;
+    const view = readLockedLink(lockClaimLink(claimLink(), draft))!;
     expect((await w.locks.apply(encodeLockCancel({ lockId: draft.lockId, owner: rb(32) }))).outcome).toBe('taken');
     expect((await w.locks.apply(encodeLockCancel({ lockId: draft.lockId, owner: xLockOwner(xLockWalletKey(rb(32)), draft.lockId) }))).outcome).toBe('taken');
     expect(w.locks.size()).toBe(1);
@@ -332,7 +332,7 @@ describe('the lock store and X (mock)', () => {
     const w = await world({ now: () => t });
     const a = await put(w.locks);
     const b = await put(w.locks);
-    const view = readLockedLink(lockClaimLink(claimLink(), a.draft, rng))!;
+    const view = readLockedLink(lockClaimLink(claimLink(), a.draft))!;
     expect(XLOCK_TTL_SECONDS).toBe(9 * 86_400);
     t += (XLOCK_TTL_SECONDS - 60) * 1000;
     expect(w.locks.size()).toBe(2);
