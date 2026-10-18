@@ -16,6 +16,8 @@ import { formatWait } from "./parts";
  * line per unclaimed link with its amount and a copy of the bearer link, and "Take back" once it has expired, through the take-back the
  * integration wires around the core's buildClaimRefund (StyxWalletView.claimRefunds and refundClaim). Before expiry
  * only the payee can claim it.
+ * xlock2-2026-10-18: a link locked to one X account is copied again locked (its short link only, never the free link)
+ * and its lock can be cancelled (nobody can claim it from then on; the take-back still waits for the expiry).
  */
 export default function UnclaimedLinks({ slot }: { slot: bigint | null }) {
   const t = useT();
@@ -71,6 +73,7 @@ export default function UnclaimedLinks({ slot }: { slot: bigint | null }) {
               <div className="min-w-0">
                 <p className="font-mono text-p01-text">{t("v2.takeBack.row").replace("{amount}", formatSol(c.lamports))}</p>
                 {c.link && <CopyLinkAgain link={c.link} label={t("v2.takeBack.copy")} />}
+                {c.locked && <LockedRow locked={c.locked} />}
                 {!expired && slot !== null && (
                   <p className="styx-tool-note">{t("v2.takeBack.waiting").replace("{wait}", formatWait(slotsToSeconds(c.tExp - slot)))}</p>
                 )}
@@ -85,6 +88,59 @@ export default function UnclaimedLinks({ slot }: { slot: bigint | null }) {
           );
         })}
       </ul>
+    </div>
+  );
+}
+
+/**
+ * xlock2-2026-10-18: a locked link payment's row: its short link copied again (the locked text's, the same as at the
+ * send; none made now: said, nothing copied), and "Cancel the lock" while it holds; once cancelled, said.
+ */
+function LockedRow({ locked }: { locked: { text: string; lockId: Uint8Array; cancelled: boolean } }) {
+  const t = useT();
+  const { wallet } = usePayV2();
+  const [note, setNote] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  if (locked.cancelled)
+    return (
+      <p className="styx-tool-note" data-testid="v2-lock-cancelled">
+        {t("xlock.frame.cancelled")}
+      </p>
+    );
+  async function copy() {
+    setNote(null);
+    const made = (async () => {
+      const u = wallet?.shortLink ? await wallet.shortLink("claim", locked.text).catch(() => null) : null;
+      if (!u) throw new Error("no locked short link");
+      return u;
+    })();
+    // the promise goes to the clipboard: a failed put rejects it, and nothing at all is copied
+    await copyWhenReady(made).catch(() => setNote(t("xlock.frame.copyFailed")));
+  }
+  async function cancel() {
+    if (!wallet?.cancelXLock || busy) return;
+    setBusy(true);
+    setNote(null);
+    const out = await wallet.cancelXLock(locked.lockId).catch(() => "error" as const);
+    setBusy(false);
+    if (out !== "deleted" && out !== "missing") setNote(t("xlock.frame.cancelFailed"));
+  }
+  return (
+    <div data-testid="v2-locked-row">
+      <p className="styx-tool-note">{t("xlock.frame.lockedNote")}</p>
+      <button type="button" className="styx-tool-note underline underline-offset-2" onClick={() => void copy()} data-testid="v2-locked-copy">
+        {t("v2.takeBack.copy")}
+      </button>
+      {wallet?.cancelXLock && (
+        <button type="button" className="styx-tool-note ml-3 underline underline-offset-2" onClick={() => void cancel()} disabled={busy} data-testid="v2-lock-cancel">
+          {t("xlock.frame.cancelLock")}
+        </button>
+      )}
+      {note && (
+        <p className="styx-tool-note text-p01-yellow" role="status" data-testid="v2-locked-note">
+          {note}
+        </p>
+      )}
     </div>
   );
 }

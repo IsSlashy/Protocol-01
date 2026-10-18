@@ -19,7 +19,7 @@ import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Transaction, type Connection, type PublicKey } from "@solana/web3.js";
 import {
   connectionPoolChain, createProverClient, createStyxWallet, httpMirror, LANDING_POLL_MS, loadV2WasmInline, observedSlotMs,
-  parseRelayerEndpoints, readU64le, relayerRoute, sealedLinkPoster, shortLinkClient, workerBackend, type FetchLike, type LinkPoster,
+  parseRelayerEndpoints, readU64le, relayerRoute, sealedLinkPoster, sealedXLockPoster, shortLinkClient, workerBackend, xLockClient, type FetchLike, type LinkPoster, type XLockClient,
   type PoolParams,
 } from "@protocol-01/pool-core";
 import { pdas, rawBatchOfConnection, readPoolAccounts, readTxsAnyVersion, vpDeposit, ZK_SHIELDED } from "@protocol-01/pool-core/chain";
@@ -277,6 +277,14 @@ export default function PayV2Live(props: {
       }
       // F10: the wallet never reads a short link back by its id (its own address's id is public): no read here
       const links = linkPost ? shortLinkClient({ origin, post: linkPost, read: null }) : undefined;
+      // xlock2-2026-10-18: the X lock's sealed POSTs (a lock put, a free link payment's dummy, a cancel), the same
+      // route and proof of work; its reads (the popup's app data, a released box) belong to the claiming page
+      let xlock: XLockClient | undefined;
+      try {
+        xlock = linkRoute ? xLockClient({ post: sealedXLockPoster(linkRoute, relayFetch), read: null }) : undefined;
+      } catch {
+        xlock = undefined; // a key config that does not match its pin
+      }
       // the mirror read in time (a window that does not answer is tried again)
       const timedMirror = httpMirror(routes.mirrorBase, timedFetch(browserFetch, MIRROR_TIMEOUT_MS));
       // speed2-2026-10-15 item 1: the core's own ?last answers time the next sync on the mirror's grid (attach)
@@ -360,7 +368,7 @@ export default function PayV2Live(props: {
         // a private balance made the earlier way: the setup dialog creates or unlocks it, with its backup medium
         const metered = meteredMirror(watchedMirror);
         const core = createStyxWallet({ ...deps, storage: store, media: [medium], mirror: metered.mirror });
-        const lw = await liveWallet({ core, chainParams, medium, store, meter: metered.meter, reads: readsKind, links, generation: linksGeneration });
+        const lw = await liveWallet({ core, chainParams, medium, store, meter: metered.meter, reads: readsKind, links, generation: linksGeneration, xlock });
         if (gone) return;
         stop = attach(lw, core, () => core.lock());
         setPlugged(null);
@@ -387,7 +395,7 @@ export default function PayV2Live(props: {
         if (gone) return pb.close();
         stop?.();
         pbRef.current = pb;
-        const lw = await liveWallet({ core: pb.wallet, chainParams, medium, store, plug: pb, reads: readsKind, links, generation: linksGeneration });
+        const lw = await liveWallet({ core: pb.wallet, chainParams, medium, store, plug: pb, reads: readsKind, links, generation: linksGeneration, xlock });
         if (gone) return;
         stop = attach(lw, pb.wallet, () => {});
         setPlugged({ cannotOpen: false });

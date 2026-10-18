@@ -42,7 +42,7 @@ function claimLink(): string {
 function world() {
   const text = claimLink();
   const draft: LockDraft = newLockDraft('loofta', platformCsprng);
-  const locked = lockClaimLink(text, draft, platformCsprng);
+  const locked = lockClaimLink(text, draft);
   const { s, r } = shortLinkSecrets(WALLET, shortLinkPayload('claim', locked));
   const blob = sealShortLink(s, shortLinkPayload('claim', locked), platformCsprng, r);
   const read: LinkReader = async (x) => (base64url(x) === base64url(s) ? blob : new Uint8Array(2_089));

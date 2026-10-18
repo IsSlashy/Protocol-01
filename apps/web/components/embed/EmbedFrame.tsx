@@ -8,7 +8,7 @@ import { useConnection } from "@solana/wallet-adapter-react";
 import { Loader2 } from "lucide-react";
 import { useT } from "@/i18n";
 import { WalletProvider } from "@/components/WalletProvider";
-import { PRIMARY, WARN } from "@/components/pay/v2/parts";
+import { INPUT, PRIMARY, WARN } from "@/components/pay/v2/parts";
 import UnclaimedLinks from "@/components/pay/v2/UnclaimedLinks";
 import { usePayV2 } from "@/lib/pay-v2/wire";
 import { checkFreeAmount, formatSol, parseRecipient, requestAmount, toLamports } from "@/lib/pay-v2/amount";
@@ -16,10 +16,13 @@ import { claimShareMessage, claimShareUrl, readClaimLink } from "@/lib/pay-v2/cl
 import { useShortLink } from "@/lib/pay-v2/shortLink";
 import { errorKey } from "@/lib/pay-v2/errors";
 import { isStyxV2 } from "@/lib/pay-v2/switch";
-import type { Payee, PreparedPayment } from "@/lib/pay-v2/core";
+import type { LockDraftView, Payee, PreparedPayment } from "@/lib/pay-v2/core";
 import { idbStore } from "@/lib/v2/live/idbStore";
 import { openShortLinkHere } from "@/lib/net/shortLinkRead";
 import { readShortLink } from "@protocol-01/pool-core/short-link";
+// the subpath, not the package index (the X lock's codec, xlock2-2026-10-18)
+import { isLockedPayload, normalizeHandle, readLockedLink, type LockedView } from "@protocol-01/pool-core/x-lock";
+import LockedLinkClaim from "@/components/xlock/LockedLinkClaim";
 import { useConfirmGate } from "@/lib/embed/confirmGate";
 import { claimPageBase, type Integrator } from "@/lib/embed/integrators";
 import { intentUrl } from "@/lib/embed/intent";
@@ -435,7 +438,19 @@ function LinkPay(props: PayProps & { payee?: Payee }) {
       g.onUpdate = null;
     };
   }, [guard, disarm]);
-  const [state, setState] = useState<{ phase: "idle" | "sending" } | { phase: "failed"; reason: string } | { phase: "sent"; link: string | null }>({ phase: "idle" });
+  const [state, setState] = useState<
+    { phase: "idle" | "sending" } | { phase: "failed"; reason: string } | { phase: "sent"; link: string | null; locked?: { text: string | null; handle: string } }
+  >({ phase: "idle" });
+  // xlock2-2026-10-18 (founder 2026-10-17): at an integrator whose own X app is registered, the sender chooses who can
+  // claim the link: anyone with it (null) or one X account (the handle typed). On styx.cash itself the link stays free
+  const lockable = !toStyx && !!integrator.xLock && !!wallet?.xLock;
+  const [lockTo, setLockTo] = useState<string | null>(null);
+  // why a locked send did not start (said, nothing paid): a handle X does not know, X out of reach, the lock off
+  const [lockProblem, setLockProblem] = useState<string | null>(null);
+  const [locking, setLocking] = useState(false);
+  // the lock the worker stored for this handle, until its payment leaves: a retry after a failed send pays with it
+  // (no second put), and sends the dummy in its place so the count of sealed POSTs stays one per click
+  const held = useRef<{ handle: string; draft: LockDraftView } | null>(null);
   // r2 and r5 (2026-10-17): set BEFORE the state leaves "idle", so nothing cancels the prepared payment a send is using
   const sending = useRef(false);
   // a new proof after a failed send, on "Try again"
@@ -506,16 +521,47 @@ function LinkPay(props: PayProps & { payee?: Payee }) {
     // no proof yet, a proof for another amount than the one asked now (an update just landed), or a press the gate
     // does not take: refused and said, never paid at either amount
     if (!wallet || !prepared || preparedFor.current === null || preparedFor.current !== wanted.current) return setRefused(true);
+    // a locked send names an X account X could know (1 to 15 letters, digits or _), else nothing starts
+    const handle = lockable && lockTo !== null ? normalizeHandle(lockTo) : null;
+    if (lockable && lockTo !== null && !handle) return setLockProblem(t("xlock.frame.handleWrong"));
     if (!gate.accepts()) return setRefused(true);
     setRefused(false);
+    setLockProblem(null);
     sending.current = true;
     // from here on the amount is the one sent: a later update is ignored (rule d)
     if (guard) guard.current.locked = true;
     setState({ phase: "sending" });
     try {
-      const r = await wallet.send(prepared, { mode: "immediate" });
+      let draft: LockDraftView | null = null;
+      if (handle) {
+        if (held.current?.handle === handle) {
+          draft = held.current.draft;
+          await wallet.xLockDummy?.();
+        } else {
+          // the lock BEFORE the payment: an account X does not know, or no lock now, pays nothing
+          setLocking(true);
+          const l = await wallet.xLock!({ integrator: integrator.id, handle }).finally(() => setLocking(false));
+          if (l.outcome !== "stored" || !l.draft) {
+            sending.current = false;
+            setState({ phase: "idle" });
+            return setLockProblem(
+              l.outcome === "unknown-account" ? t("xlock.frame.unknown").replace("{handle}", handle) : t(l.outcome === "busy" ? "xlock.frame.busy" : "xlock.frame.notNow"),
+            );
+          }
+          held.current = { handle, draft: l.draft };
+          draft = l.draft;
+        }
+      } else if (!toStyx && integrator.xLock) {
+        // a free link at an integrator that offers the lock: the dummy lock POST, at the same moment as a put
+        await wallet.xLockDummy?.();
+      }
+      const r = await wallet.send(prepared, { mode: "immediate", ...(draft ? { xLock: draft } : {}) });
       if (!toStyx && !r.claimLink) throw new Error("no link");
-      setState({ phase: "sent", link: toStyx ? null : (r.claimLink ?? null) });
+      if (draft && handle) {
+        held.current = null;
+        // the locked text only: never the free link of a locked send (no locked text, no link shown)
+        setState({ phase: "sent", link: null, locked: { text: r.lockedLink ?? null, handle } });
+      } else setState({ phase: "sent", link: toStyx ? null : (r.claimLink ?? null) });
       tell("sent");
     } catch (e) {
       // said here with "Try again"; the partner hears an outcome only when the user ends it (sent, cancelled, closed)
@@ -546,7 +592,9 @@ function LinkPay(props: PayProps & { payee?: Payee }) {
 
 
   if (state.phase === "sent")
-    return state.link ? (
+    return state.locked ? (
+      <LockedShare integrator={integrator} text={state.locked.text} handle={state.locked.handle} />
+    ) : state.link ? (
       <LinkShare integrator={integrator} link={state.link} amount={amount} />
     ) : (
       <div className={cardFor(inline, "space-y-2")} data-testid="embed-paid">
@@ -584,12 +632,25 @@ function LinkPay(props: PayProps & { payee?: Payee }) {
       {t("v2.embed.covered")}
     </p>
   );
+  const lockChoice = lockable && (
+    <XLockChoice
+      lockTo={lockTo}
+      onChange={(v) => {
+        setLockTo(v);
+        setLockProblem(null);
+      }}
+      disabled={state.phase !== "idle"}
+      compact={inline}
+    />
+  );
   if (inline) {
     // one line for the amount and the fee, the gated button, one status line, then the balance and Cancel; the
     // funding button and Try again take the button's place
-    let line: ReactNode = t(toStyx ? "v2.embed.sendLine" : "v2.embed.linkLine").replace("{name}", integrator.name);
+    let line: ReactNode = t(lockTo !== null && lockable ? "xlock.frame.xLine" : toStyx ? "v2.embed.sendLine" : "v2.embed.linkLine").replace("{name}", integrator.name);
     let tone = "text-p01-text-muted";
     if (state.phase === "failed") [line, tone] = [t("v2.embed.failed").replace("{reason}", state.reason), "text-p01-red"];
+    else if (lockProblem) [line, tone] = [lockProblem, "text-p01-yellow"];
+    else if (locking) line = t("xlock.frame.locking");
     else if (stuck) [line, tone] = [t("v2.embed.covered"), "text-p01-yellow"];
     else if (refused) [line, tone] = [t("v2.embed.gateAgain"), "text-p01-yellow"];
     else if (amountWrong) [line, tone] = [amountWrong, "text-p01-yellow"];
@@ -606,6 +667,7 @@ function LinkPay(props: PayProps & { payee?: Payee }) {
             {t(payee.kind === "request" ? "v2.embed.toRequest" : "v2.embed.toAddress").replace("{tail}", payee.text.slice(-8))}
           </p>
         )}
+        {lockChoice}
         {!covered && !session?.alive() ? (
           // the same light styx.cash tab, opened again: it pays what is missing, then closes
           <FRAME_KEY.Setup integrator={integrator} fundOnly compact onWords={(_w, s) => onSession(s)} />
@@ -634,7 +696,9 @@ function LinkPay(props: PayProps & { payee?: Payee }) {
         <p
           className={`text-xs ${tone}`}
           role="status"
-          data-testid={stuck ? "embed-covered" : refused ? "embed-gate-again" : state.phase === "failed" ? "embed-failed" : "embed-line"}
+          data-testid={
+            stuck ? "embed-covered" : refused ? "embed-gate-again" : state.phase === "failed" ? "embed-failed" : lockProblem ? "embed-lock-problem" : "embed-line"
+          }
         >
           {line}
         </p>
@@ -664,8 +728,15 @@ function LinkPay(props: PayProps & { payee?: Payee }) {
         {t("v2.embed.balance").replace("{name}", integrator.name).replace("{amount}", formatSol(ready))}
       </p>
       {maturing > 0n && <p className="text-xs text-p01-text-muted">{t("v2.embed.maturing").replace("{amount}", formatSol(maturing))}</p>}
-      <p className={WARN}>{t(toStyx ? "v2.embed.sendLine" : "v2.embed.linkLine").replace("{name}", integrator.name)}</p>
+      {lockChoice}
+      <p className={WARN}>{t(lockTo !== null && lockable ? "xlock.frame.xLine" : toStyx ? "v2.embed.sendLine" : "v2.embed.linkLine").replace("{name}", integrator.name)}</p>
       <p className="text-xs text-p01-text-dim">{t("v2.embed.fee").replace("{fee}", formatSol(fee))}</p>
+      {lockProblem && (
+        <p className="text-xs text-p01-yellow" role="status" data-testid="embed-lock-problem">
+          {lockProblem}
+        </p>
+      )}
+      {locking && <Busy text={t("xlock.frame.locking")} />}
       {amountWrong && <p className={WARN}>{amountWrong}</p>}
       {!covered && (
         <div className="space-y-2" data-testid="embed-fund">
@@ -729,20 +800,95 @@ function LinkPay(props: PayProps & { payee?: Payee }) {
  */
 function LinkShare({ integrator, link, amount }: { integrator: Integrator; link: string; amount: string }) {
   const t = useT();
-  const inline = useContext(Inline);
   const short = useShortLink("claim", link);
-  const [copied, setCopied] = useState(false);
   const origin = window.location.origin;
   const secret = short ? short.slice(short.indexOf("#") + 1) : null;
   const url = secret ? `${claimPageBase(integrator, origin)}#${secret}` : claimShareUrl(link, origin);
   // founder 2026-10-17: the partner's claim page first; the styx.cash form of the same secret as a quiet alternative
   const styxUrl = secret && integrator.claimOrigin ? `${origin}/r#${secret}` : null;
-  const [styxCopied, setStyxCopied] = useState(false);
   // founder 2026-10-17: Copy takes a short message with the link, nothing about the sender; written to the clipboard
   // from inside this frame (allow="clipboard-write"), never handed to the partner page
   const lamports = toLamports(amount);
   const template = t("v2.embed.copyMessage").replace("{amount}", typeof lamports === "bigint" ? formatSol(lamports) : amount);
   const message = claimShareMessage(template, url);
+  return (
+    <SharedLink
+      url={url}
+      message={message}
+      shareText={claimShareMessage(template, "").trim()}
+      styxUrl={styxUrl}
+      title={t("v2.embed.sentTitle")}
+      body={t("v2.embed.sentBody").replace("{name}", integrator.name)}
+      amount={amount}
+    />
+  );
+}
+
+/**
+ * xlock2-2026-10-18: a link payment locked to one X account, inside the frame only. Its short link alone (the locked
+ * text's, never the free claim link: no short link, no link shown, said with a way to try again), on this integrator's
+ * claim page when it has one; the Copy message names no amount (the locked link hides it from whoever reads the link).
+ */
+function LockedShare({ integrator, text, handle }: { integrator: Integrator; text: string | null; handle: string }) {
+  const t = useT();
+  const inline = useContext(Inline);
+  const { wallet } = usePayV2();
+  const [made, setMade] = useState<{ phase: "making" } | { phase: "made"; url: string } | { phase: "failed" }>({ phase: "making" });
+  const [attempt, setAttempt] = useState(0);
+  useEffect(() => {
+    if (!text || !wallet?.shortLink) return setMade({ phase: "failed" });
+    let live = true;
+    setMade({ phase: "making" });
+    wallet.shortLink("claim", text).then(
+      (u) => live && setMade(u ? { phase: "made", url: u } : { phase: "failed" }),
+      () => live && setMade({ phase: "failed" }),
+    );
+    return () => {
+      live = false;
+    };
+  }, [wallet, text, attempt]);
+  const origin = window.location.origin;
+  if (made.phase !== "made")
+    return (
+      <div className={cardFor(inline, "space-y-2")} data-testid="embed-sent-locked">
+        <p className="text-sm text-p01-text">{t("xlock.frame.sentTitle").replace("{handle}", handle)}</p>
+        {made.phase === "making" ? (
+          <Busy text={t("xlock.frame.making")} />
+        ) : (
+          <>
+            <p className="text-xs text-p01-yellow" role="status" data-testid="embed-locked-failed">
+              {t("xlock.frame.linkFailed")}
+            </p>
+            <button type="button" className="btn-secondary w-full" onClick={() => setAttempt((n) => n + 1)} data-testid="embed-locked-again">
+              {t("xlock.frame.linkAgain")}
+            </button>
+          </>
+        )}
+      </div>
+    );
+  const secret = made.url.slice(made.url.indexOf("#") + 1);
+  const url = `${claimPageBase(integrator, origin)}#${secret}`;
+  const template = t("xlock.frame.copyMessage");
+  return (
+    <SharedLink
+      url={url}
+      message={claimShareMessage(template, url)}
+      shareText={claimShareMessage(template, "").trim()}
+      styxUrl={integrator.claimOrigin ? `${origin}/r#${secret}` : null}
+      title={t("xlock.frame.sentTitle").replace("{handle}", handle)}
+      body={t("xlock.frame.sentAgain")}
+      locked
+    />
+  );
+}
+
+/** The link and its buttons (Copy with the message, Share, the styx.cash form): the free and the locked link alike. */
+function SharedLink(props: { url: string; message: string; shareText: string; styxUrl: string | null; title: string; body: string; amount?: string; locked?: boolean }) {
+  const { url, message, shareText, styxUrl, title, body, amount, locked } = props;
+  const t = useT();
+  const inline = useContext(Inline);
+  const [copied, setCopied] = useState(false);
+  const [styxCopied, setStyxCopied] = useState(false);
   // devnet r2: a page whose permissions keep the clipboard from this frame rejects the write; the frame then says so
   // and shows the whole link to select, never a Copy that silently did nothing
   const [copyFailed, setCopyFailed] = useState(false);
@@ -762,12 +908,13 @@ function LinkShare({ integrator, link, amount }: { integrator: Integrator; link:
       {t("v2.embed.copyFailed")}
     </p>
   );
-  const share = () => void navigator.share({ text: claimShareMessage(template, "").trim(), url }).catch(() => undefined);
+  const share = () => void navigator.share({ text: shareText, url }).catch(() => undefined);
   const canShare = typeof navigator.share === "function";
+  const lineKey = locked ? "xlock.frame.lockedNote" : "v2.embed.linkLine";
   if (inline)
     return (
-      <div className="space-y-2" data-testid="embed-sent">
-        <p className="text-sm text-p01-text">{t("v2.embed.sentTitle")}</p>
+      <div className="space-y-2" data-testid="embed-sent" data-locked={locked ? "1" : undefined}>
+        <p className="text-sm text-p01-text">{title}</p>
         <p className={`${copyFailed ? "select-all break-all" : "truncate"} font-mono text-xs text-p01-text`} data-testid="embed-link-url" data-amount={amount}>
           {url}
         </p>
@@ -795,13 +942,13 @@ function LinkShare({ integrator, link, amount }: { integrator: Integrator; link:
             </button>
           </p>
         )}
-        <p className="text-xs text-p01-text-dim">{t("v2.embed.linkLine")}</p>
+        <p className="text-xs text-p01-text-dim">{t(lineKey)}</p>
       </div>
     );
   return (
-    <div className="card space-y-3 p-4" data-testid="embed-sent">
-      <p className="text-sm text-p01-text">{t("v2.embed.sentTitle")}</p>
-      <p className="text-xs text-p01-text-muted">{t("v2.embed.sentBody").replace("{name}", integrator.name)}</p>
+    <div className="card space-y-3 p-4" data-testid="embed-sent" data-locked={locked ? "1" : undefined}>
+      <p className="text-sm text-p01-text">{title}</p>
+      <p className="text-xs text-p01-text-muted">{body}</p>
       <p className="select-all break-all font-mono text-xs text-p01-text" data-testid="embed-link-url" data-amount={amount}>
         {url}
       </p>
@@ -829,7 +976,41 @@ function LinkShare({ integrator, link, amount }: { integrator: Integrator; link:
           </button>
         </p>
       )}
-      <p className={WARN}>{t("v2.embed.linkLine")}</p>
+      <p className={WARN}>{t(lineKey)}</p>
+    </div>
+  );
+}
+
+/** xlock2-2026-10-18: who can claim the link, anyone with it or one X account, and that account's handle */
+function XLockChoice({ lockTo, onChange, disabled, compact }: { lockTo: string | null; onChange: (v: string | null) => void; disabled: boolean; compact: boolean }) {
+  const t = useT();
+  const pill = (on: boolean) =>
+    `flex-1 rounded-md border px-2 py-1 text-xs ${on ? "border-p01-cyan text-p01-text" : "border-p01-border text-p01-text-muted"} disabled:opacity-50`;
+  return (
+    <div className="space-y-1.5" data-testid="embed-lock-choice">
+      <div className="flex gap-1.5" role="radiogroup" aria-label={t("xlock.frame.choice")}>
+        <button type="button" role="radio" aria-checked={lockTo === null} className={pill(lockTo === null)} disabled={disabled} onClick={() => onChange(null)} data-testid="embed-lock-free">
+          {t("xlock.frame.choiceFree")}
+        </button>
+        <button type="button" role="radio" aria-checked={lockTo !== null} className={pill(lockTo !== null)} disabled={disabled} onClick={() => onChange(lockTo ?? "")} data-testid="embed-lock-x">
+          {t("xlock.frame.choiceX")}
+        </button>
+      </div>
+      {lockTo !== null && (
+        <input
+          className={compact ? "card w-full bg-p01-void px-3 py-1.5 font-mono text-xs text-p01-text outline-none placeholder:text-p01-text-dim focus:border-p01-cyan" : INPUT}
+          aria-label={t("xlock.frame.handleLabel")}
+          placeholder={t("xlock.frame.handlePlaceholder")}
+          autoComplete="off"
+          autoCapitalize="none"
+          spellCheck={false}
+          maxLength={16}
+          value={lockTo}
+          disabled={disabled}
+          onChange={(e) => onChange(e.target.value)}
+          data-testid="embed-lock-handle"
+        />
+      )}
     </div>
   );
 }
@@ -840,7 +1021,9 @@ function LinkClaim({ integrator, secret, tell, onEnded }: { integrator: Integrat
   const cardClass = useCard();
   const { wallet } = usePayV2();
   const slot = useSlot();
-  const [opened, setOpened] = useState<{ kind: "opening" } | { kind: "gone" | "notLink" } | { kind: "link"; text: string }>({ kind: "opening" });
+  const [opened, setOpened] = useState<{ kind: "opening" } | { kind: "gone" | "notLink" } | { kind: "link"; text: string } | { kind: "locked"; view: LockedView }>({
+    kind: "opening",
+  });
   const [state, setState] = useState<{ phase: "idle" | "claiming" | "claimed" } | { phase: "failed"; reason: string }>({ phase: "idle" });
   const [landing, setLanding] = useState(false);
   // the tries by itself stop when the frame goes away
@@ -868,6 +1051,14 @@ function LinkClaim({ integrator, secret, tell, onEnded }: { integrator: Integrat
       if ("error" in r) {
         setOpened({ kind: "gone" });
         tell("refused");
+      } else if (isLockedPayload(r.payload)) {
+        // xlock2-2026-10-18: locked to one X account: the X sign-in first, here; nothing new reaches the partner
+        const view = readLockedLink(r.payload);
+        if (view) setOpened({ kind: "locked", view });
+        else {
+          setOpened({ kind: "notLink" });
+          tell("refused");
+        }
       } else if (!readClaimLink(r.payload)) {
         setOpened({ kind: "notLink" });
         tell("refused");
@@ -887,6 +1078,10 @@ function LinkClaim({ integrator, secret, tell, onEnded }: { integrator: Integrat
   }, [ended, onEnded]);
 
   if (opened.kind === "opening") return <Busy text={t("v2.short.openingTitle")} />;
+  // the popup opens from this frame's click (styx.cash/x/login); K2 comes back by the popup's message or the worker's
+  // pickup (a partitioned frame), then the claim link it opens is claimed here as any
+  if (opened.kind === "locked")
+    return <LockedLinkClaim view={opened.view} variant="frame" className={cardClass} onUnlocked={(text) => setOpened({ kind: "link", text })} />;
   if (opened.kind !== "link" || !info) return <p className={WARN}>{t(opened.kind === "gone" ? "v2.embed.claimGone" : "v2.embed.claimNotLink")}</p>;
 
   async function claim() {
