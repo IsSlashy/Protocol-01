@@ -58,7 +58,7 @@ vi.mock('@/lib/xlock/client', async (orig) => {
 });
 
 type Calls = string[];
-function wallet(o: { lock?: string; short?: () => string | null; sendFails?: () => boolean } = {}) {
+function wallet(o: { lock?: string; short?: () => string | null | Promise<string | null>; sendFails?: () => boolean } = {}) {
   const calls: Calls = [];
   const w = {
     calls,
@@ -275,6 +275,27 @@ describe('a locked send', () => {
     await screen.findByTestId('embed-link-url');
     expect(w.calls.slice(0, 4)).toEqual(['lock test alice', 'send locked', 'dummy', 'send locked']);
     expect(w.xLock).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('the free link, the same shape as the locked one', () => {
+  it('devnet r1: while its short link is being made no long link is shown (nor copied); then the short link on the claim page; the long one only when none could be made', async () => {
+    let done: (u: string | null) => void = () => {};
+    wallet({ short: () => new Promise<string | null>((r) => (done = r)) });
+    const a = await frame('test');
+    fireEvent.click(await payLink());
+    expect(await screen.findByTestId('embed-sent-making')).toHaveTextContent(en.v2.embed.makingLink);
+    expect(screen.queryByTestId('embed-link-url')).toBeNull();
+    expect(screen.queryByTestId('embed-copy')).toBeNull();
+    for (const s of ['styx-claim', '/claim#']) expect(document.body.innerHTML).not.toContain(s);
+    await act(async () => done(SHORT));
+    expect((await screen.findByTestId('embed-link-url')).textContent).toBe(`${SHOP}/r#${SECRET}`);
+    a.unmount();
+    // the fallback, as before: no short link could be made, the full link
+    wallet({ short: () => null });
+    await frame('test');
+    fireEvent.click(await payLink());
+    expect((await screen.findByTestId('embed-link-url')).textContent).toContain('/claim#');
   });
 });
 
