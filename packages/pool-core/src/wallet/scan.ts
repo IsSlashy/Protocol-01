@@ -311,6 +311,8 @@ export async function scanEvents(h: NoteHashes, nk: Uint8Array, vault: Vault, ev
             const data = {
               cm: toHex(cm), rho: toHex(l.nf1), v: c.v.toString(), psi: toHex(s.psi), r: toHex(s.r), betaRef: toHex(s.betaRef), oRef: toHex(oRef), pkB: toHex(pkB),
               linkKey: toHex(s.linkKey), tExp: c.tExp.toString(), g: String(l.outTree), era: era.toString(), nf: toHex(nf),
+              // verify10-2026-10-18: rebuilt from the words, so an X lock's draft (never on chain) is not known here
+              rb: '1',
             };
             // like the entry the handoff writes (vjs.ts writeHandoff), with the claim note's nullifier to see a take-back
             await vault.writePending([{ id, type: 'claim-refund', value: c.v.toString(), clear: { kind: 'never' }, data }]);

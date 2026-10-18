@@ -272,6 +272,8 @@ export interface ClaimRefundView {
   link: string | null;
   /** xlock2: a link locked to an X account, given out locked only: its locked text, lock id and whether it was cancelled */
   locked?: { text: string; lockId: Uint8Array; cancelled: boolean } | null;
+  /** verify10: back from the 24 words alone, no lock draft: it may be locked, so where a lock can be made `link` is not given out */
+  lockUnknown?: boolean;
   claimed: boolean;
 }
 
