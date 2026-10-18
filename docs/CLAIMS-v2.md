@@ -20,7 +20,7 @@ This file backs `docs/WHITEPAPER-v2.md`. Every sentence of the paper that states
   - `reports/speedstudy.md`: clearnet sends on production 9dc2ad06, 2026-10-15 00:35Z to 01:16Z (the run before the release).
   - `reports/speed2.md`, `reports/restore.md`, `reports/release.md`: the changes of the release of 2026-10-15, their tests and the founder's pick on the v1 search, 2026-10-15.
   - `reports/speedstudy-after.md`: the same sends on production 0da0c6ce after the release (worker deployed 05:56 Paris), 2026-10-15 04:12Z to 05:19Z; its per-send log is `logs/speedstudy/run2/sends.json`.
-  - `reports/rangeblocks.md`: the ranges of the first sync, their tests and their timings on one computer with a local build of the site and a local worker, real and simulated network delays, 2026-10-17.
+  - `reports/rangeblocks.md`: the ranges of the initial sync, their tests and their timings on one computer with a local build of the site and a local worker, real and simulated network delays, 2026-10-17.
   - `reports/torstore.md`: what Tor Browser 15.0.25 (Linux build, in a throwaway test container) keeps of styx.cash's site data across a clean quit, a tab close and New Identity, 2026-10-17 22:56Z to 23:01Z.
 - **`docs/CHANGELOG-v2.md`** is the public v2 changelog (rendered at /changelog). Each of its lines names the test or the devnet record behind it; a row that cites it also names that record.
 - Times with a Z are UTC; Paris is UTC plus two hours on these dates.
