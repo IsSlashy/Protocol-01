@@ -13,7 +13,6 @@ import UnclaimedLinks from "@/components/pay/v2/UnclaimedLinks";
 import { usePayV2 } from "@/lib/pay-v2/wire";
 import { checkFreeAmount, formatSol, parseRecipient, requestAmount, toLamports } from "@/lib/pay-v2/amount";
 import { claimShareMessage, claimShareUrl, readClaimLink } from "@/lib/pay-v2/claimLink";
-import { useShortLink } from "@/lib/pay-v2/shortLink";
 import { errorKey } from "@/lib/pay-v2/errors";
 import { isStyxV2 } from "@/lib/pay-v2/switch";
 import type { LockDraftView, Payee, PreparedPayment } from "@/lib/pay-v2/core";
@@ -795,13 +794,48 @@ function LinkPay(props: PayProps & { payee?: Payee }) {
 }
 
 /**
+ * xlock2-2026-10-18: the short link of a claim link's (or a locked link's) text, put once: "making" until the worker
+ * answered, then "made" with its URL or "failed"; `again` puts it again. Devnet r1 found the free link shown in its
+ * full styx.cash form while its short link was still being put (about 0.3 s), so a quick Copy took a long link of
+ * another shape than the locked one's: both now wait for theirs.
+ */
+function useMadeLink(text: string | null) {
+  const { wallet } = usePayV2();
+  const [made, setMade] = useState<{ phase: "making" } | { phase: "made"; url: string } | { phase: "failed" }>({ phase: "making" });
+  const [attempt, setAttempt] = useState(0);
+  useEffect(() => {
+    if (!text || !wallet?.shortLink) return setMade({ phase: "failed" });
+    let live = true;
+    setMade({ phase: "making" });
+    wallet.shortLink("claim", text).then(
+      (u) => live && setMade(u ? { phase: "made", url: u } : { phase: "failed" }),
+      () => live && setMade({ phase: "failed" }),
+    );
+    return () => {
+      live = false;
+    };
+  }, [wallet, text, attempt]);
+  return { made, again: () => setAttempt((n) => n + 1) };
+}
+
+/**
  * The link, inside the frame only: its short form on this integrator's own claim page when it has one (the same
- * secret; <origin>/r#<s>), else on styx.cash; the full styx.cash link when no short link could be made.
+ * secret; <origin>/r#<s>), else on styx.cash; the full styx.cash link only when no short link could be made, never
+ * while it is being made.
  */
 function LinkShare({ integrator, link, amount }: { integrator: Integrator; link: string; amount: string }) {
   const t = useT();
-  const short = useShortLink("claim", link);
+  const inline = useContext(Inline);
+  const { made } = useMadeLink(link);
   const origin = window.location.origin;
+  if (made.phase === "making")
+    return (
+      <div className={cardFor(inline, "space-y-2")} data-testid="embed-sent-making">
+        <p className="text-sm text-p01-text">{t("v2.embed.sentTitle")}</p>
+        <Busy text={t("v2.embed.makingLink")} />
+      </div>
+    );
+  const short = made.phase === "made" ? made.url : null;
   const secret = short ? short.slice(short.indexOf("#") + 1) : null;
   const url = secret ? `${claimPageBase(integrator, origin)}#${secret}` : claimShareUrl(link, origin);
   // founder 2026-10-17: the partner's claim page first; the styx.cash form of the same secret as a quiet alternative
@@ -832,21 +866,7 @@ function LinkShare({ integrator, link, amount }: { integrator: Integrator; link:
 function LockedShare({ integrator, text, handle }: { integrator: Integrator; text: string | null; handle: string }) {
   const t = useT();
   const inline = useContext(Inline);
-  const { wallet } = usePayV2();
-  const [made, setMade] = useState<{ phase: "making" } | { phase: "made"; url: string } | { phase: "failed" }>({ phase: "making" });
-  const [attempt, setAttempt] = useState(0);
-  useEffect(() => {
-    if (!text || !wallet?.shortLink) return setMade({ phase: "failed" });
-    let live = true;
-    setMade({ phase: "making" });
-    wallet.shortLink("claim", text).then(
-      (u) => live && setMade(u ? { phase: "made", url: u } : { phase: "failed" }),
-      () => live && setMade({ phase: "failed" }),
-    );
-    return () => {
-      live = false;
-    };
-  }, [wallet, text, attempt]);
+  const { made, again } = useMadeLink(text);
   const origin = window.location.origin;
   if (made.phase !== "made")
     return (
@@ -859,7 +879,7 @@ function LockedShare({ integrator, text, handle }: { integrator: Integrator; tex
             <p className="text-xs text-p01-yellow" role="status" data-testid="embed-locked-failed">
               {t("xlock.frame.linkFailed")}
             </p>
-            <button type="button" className="btn-secondary w-full" onClick={() => setAttempt((n) => n + 1)} data-testid="embed-locked-again">
+            <button type="button" className="btn-secondary w-full" onClick={again} data-testid="embed-locked-again">
               {t("xlock.frame.linkAgain")}
             </button>
           </>
