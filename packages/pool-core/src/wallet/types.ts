@@ -213,5 +213,11 @@ export interface ClaimRefund {
    * text again (the same as at the send), its lock id and integrator, and whether the sender cancelled the lock
    */
   locked?: { text: string; lockId: Uint8Array; integrator: string; cancelled: boolean } | null;
+  /**
+   * verify10-2026-10-18: the entry came back from the 24 words alone, without an X lock's draft (it is not on chain),
+   * so this wallet cannot tell whether the payment was locked. A screen whose wallet may have locked links (the SDK
+   * frame) must not give `link` out then: anyone could claim it. The take-back after expiry is unchanged.
+   */
+  lockUnknown?: boolean;
   landed: boolean; claimed: boolean; refunded: boolean;
 }

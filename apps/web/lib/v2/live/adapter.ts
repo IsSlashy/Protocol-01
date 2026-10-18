@@ -487,6 +487,7 @@ export async function liveWallet(o: {
         return core.claimRefunds().map((c) => ({
           id: c.id, lamports: c.lamports, tExp: c.tExp, link: c.link,
           locked: c.locked ? { text: c.locked.text, lockId: c.locked.lockId, cancelled: c.locked.cancelled } : null,
+          lockUnknown: !!c.lockUnknown,
           claimed: c.claimed || c.refunded,
         }));
       },

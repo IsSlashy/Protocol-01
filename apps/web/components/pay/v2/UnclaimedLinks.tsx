@@ -18,8 +18,10 @@ import { formatWait } from "./parts";
  * only the payee can claim it.
  * xlock2-2026-10-18: a link locked to one X account is copied again locked (its short link only, never the free link)
  * and its lock can be cancelled (nobody can claim it from then on; the take-back still waits for the expiry).
+ * verify10-2026-10-18: a link payment back from the 24 words alone has lost its lock draft, so it may be locked: its
+ * free link is not offered (said, take-back after expiry) unless `neverLocked`, which only /app's own balance passes.
  */
-export default function UnclaimedLinks({ slot }: { slot: bigint | null }) {
+export default function UnclaimedLinks({ slot, neverLocked = false }: { slot: bigint | null; neverLocked?: boolean }) {
   const t = useT();
   const { wallet } = usePayV2();
   const [tick, setTick] = useState(0);
@@ -72,7 +74,13 @@ export default function UnclaimedLinks({ slot }: { slot: bigint | null }) {
             <li key={c.id} className="flex items-center justify-between gap-3 py-1 text-xs">
               <div className="min-w-0">
                 <p className="font-mono text-p01-text">{t("v2.takeBack.row").replace("{amount}", formatSol(c.lamports))}</p>
-                {c.link && <CopyLinkAgain link={c.link} label={t("v2.takeBack.copy")} />}
+                {c.link && c.lockUnknown && !neverLocked ? (
+                  <p className="styx-tool-note" data-testid="v2-restored-note">
+                    {t("xlock.frame.restoredNote")}
+                  </p>
+                ) : (
+                  c.link && <CopyLinkAgain link={c.link} label={t("v2.takeBack.copy")} />
+                )}
                 {c.locked && <LockedRow locked={c.locked} />}
                 {!expired && slot !== null && (
                   <p className="styx-tool-note">{t("v2.takeBack.waiting").replace("{wait}", formatWait(slotsToSeconds(c.tExp - slot)))}</p>

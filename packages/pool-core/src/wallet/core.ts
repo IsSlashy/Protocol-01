@@ -1268,6 +1268,8 @@ export function createStyxWallet(deps: StyxWalletDeps) {
           id: e.id, lamports: BigInt(e.data.v), tExp: BigInt(e.data.tExp),
           link: draft ? null : free,
           locked: draft && free ? { text: lockClaimLink(free, draft), lockId: draft.lockId, integrator: draft.integrator, cancelled: e.data.xlC === '1' } : null,
+          // verify10: rebuilt from the words alone (wallet/scan.ts), with no draft: it may have been locked
+          lockUnknown: !draft && e.data.rb === '1',
           landed: !!at, claimed: !refunded && nf !== null && spent.has(nf), refunded,
         };
       });

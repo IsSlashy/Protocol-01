@@ -156,7 +156,8 @@ export default function AppV2(props: {
         {toolsOpened && (
           <div className="pb-2">
             <OldV1Funds />
-            <UnclaimedLinks slot={slot} />
+            {/* this balance never locks a link (the X lock is the SDK frame's): a restored free link is copied again */}
+            <UnclaimedLinks slot={slot} neverLocked />
             <PartnerBalances />
             <PoolPanel
               tools
