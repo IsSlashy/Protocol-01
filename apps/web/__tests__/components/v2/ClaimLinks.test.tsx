@@ -110,6 +110,17 @@ describe('claim a link (the payee)', () => {
     expect(fr.v2.errors.catchingUp).toMatch(/^le relayeur rattrape encore le pool/);
   });
 
+  // verify9b (V15): the wallet's "catching up" of another payment (a send on the same page) is not this card's
+  it('no claim running: a "catching up" of the wallet shows no waiting line on the claim card', async () => {
+    const listeners: ((e: { kind: string }) => void)[] = [];
+    const w = wallet({ claim: vi.fn(), on: vi.fn((l: (e: { kind: string }) => void) => { listeners.push(l); return () => {}; }) as never });
+    withCore({ wallet: w, depositSigner: null }, <ClaimBlock slot={1n} initialLink={makeLink(SOL, 9_000n)} />);
+    await act(async () => { for (const l of listeners) l({ kind: 'relayerCatchingUp' }); });
+    expect(listeners.length).toBeGreaterThan(0);
+    expect(screen.queryByTestId('v2-claim-catching-up')).toBeNull();
+    expect(screen.getByRole('button', { name: c.button })).toBeEnabled();
+  });
+
   it('the core refusing a changed link (claim-link) is said in plain words, never the raw message', async () => {
     const claim = vi.fn(async () => {
       throw Object.assign(new Error('this link does not open the note it names: it was changed'), { code: 'claim-link' });

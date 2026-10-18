@@ -1,9 +1,10 @@
 /**
  * verify9-2026-10-18: the verifier's mutants of fix/worker-catchup that survived its tests (V02, V03, V04, V14) are
  * killed here: the window build hands the chunk read its own early stop (wrong records or no early stop), the relayer
- * reads readiness once per request, and the wallet stops 300 slots before t_hi, not at t_hi.
+ * reads readiness once per request, and the wallet stops 300 slots before t_hi, not at t_hi. verify9b (V12, V13): the
+ * wallet's waits are capped at 60 s and it gives up within 15 minutes in all.
  */
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { Keypair } from '@solana/web3.js';
 import { sha256 } from '@noble/hashes/sha2.js';
 import { encodeWindow } from '../src/mirror/index.js';
@@ -130,6 +131,46 @@ describe('verify9b (V14): the wallet stops 300 slots before t_hi, where the work
     const e = await A.wal.send(pp, { waitLandingMs: 30_000, catchUpRetryMs: 5 }).catch((x) => x);
     expect((e as { code: string }).code).toBe('catching-up');
     expect(relayPosts().length - before).toBe(1);
+    expect(W.sim.landed.length).toBe(0);
+    expect(W.relayer.counters().received).toBe(0);
+  });
+});
+
+describe('verify9b (V12, V13): the wallet waits 10 s, doubling to 60 s at most, and gives up within 15 minutes', () => {
+  it('a worker that never catches up: 10, 20, 40, then 60 s each, "catching-up" before 15 minutes, nothing sent', async () => {
+    const W = world({ ready: () => false });
+    const relayPosts = () => W.requests.filter((r) => r.url.endsWith('/api/v2/relay') && r.body);
+    const A = W.mk(); const B = W.mk();
+    await A.wal.create(); await B.wal.create();
+    const oneTime = fresh();
+    await A.wal.deposit(1_000_000_000n, { address: oneTime.toBase58(), sendDeposit: async (door, x) => W.sim.deposit(oneTime.toBytes(), door, x) });
+    W.sim.endEpoch();
+    crowd(W.sim);
+    W.sim.endEpoch(); W.sim.endEpoch();
+    W.setClock(W.sim.unixTs + 400);
+    await A.wal.sync(); await B.wal.sync();
+    const req = await B.wal.createRequest({ amountLamports: 370_000_000n });
+    const pp = await A.wal.prepare(A.wal.planPayment({ to: { kind: 'request', text: req.text }, amountLamports: 370_000_000n }));
+    const before = relayPosts().length;
+    const waits: number[] = [];
+    A.wal.on((e) => { if (e.kind === 'relayerCatchingUp') waits.push(e.retryInMs); });
+    // the waits run on a fake clock (the chain's slot stays far from t_hi: only the 15-minute bound can stop it)
+    vi.useFakeTimers({ toFake: ['setTimeout', 'Date'] });
+    try {
+      const t0 = Date.now();
+      let out: unknown;
+      let done = false;
+      void A.wal.send(pp, { waitLandingMs: 30_000 }).then((x) => { out = x; }, (x) => { out = x; }).finally(() => { done = true; });
+      while (!done && Date.now() - t0 < 1_200_000) await vi.advanceTimersByTimeAsync(1_000);
+      expect(done).toBe(true);
+      expect((out as { code: string }).code).toBe('catching-up');
+      const spent = Date.now() - t0;
+      expect(spent).toBeLessThanOrEqual(900_000);
+      expect(spent).toBeGreaterThan(800_000);
+      expect(waits.slice(0, 4)).toEqual([10_000, 20_000, 40_000, 60_000]);
+      expect(waits.slice(3).every((x) => x === 60_000)).toBe(true);
+      expect(relayPosts().length - before).toBe(waits.length + 1);
+    } finally { vi.useRealTimers(); }
     expect(W.sim.landed.length).toBe(0);
     expect(W.relayer.counters().received).toBe(0);
   });
