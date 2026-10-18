@@ -24,6 +24,7 @@ import { CLAIM_EXPIRY_GRID_SLOTS, CLAIM_LIFETIME_SLOTS, decodeClaimLink } from '
 import { createLinkStore } from '../src/server/links.js';
 import { linkIdHex } from '../src/shortLink.js';
 import { shortLinkClient } from '../src/transport/shortLink.js';
+import { lockClaimLink, newLockDraft, readLockedLink, unlockClaimLink } from '../src/xlock.js';
 import { betaStatic, msFromWords } from '../src/keys.js';
 import { PROFILE_V48 } from '../src/constants.js';
 import { h, w } from './fixture.js';
@@ -782,6 +783,56 @@ describe('end to end: deposit, request, guard, prove before the click, send, rec
     await A.wal.sync();
     expect(A.wal.syncVerified()).toBe(true);
     expect(A.wal.shortLinksDone()).toEqual([]);
+  }, 900_000);
+  it('xlock2: a link payment locked to an X account: its draft joins the take-back entry, the vault gives out the locked text only (the same one), claimed or cancelled its short link is done; only a link payment takes a draft (real proofs)', async () => {
+    const W = world();
+    const A = W.mk(); const B = W.mk();
+    await A.wal.create(); await B.wal.create();
+    const oneTime = new PublicKey(randomBytes(platformCsprng, 32));
+    await A.wal.deposit(1_000_000_000n, { address: oneTime.toBase58(), sendDeposit: async (door, x) => W.sim.deposit(oneTime.toBytes(), door, x) });
+    W.sim.endEpoch(); crowd(W.sim); W.sim.endEpoch(); W.sim.endEpoch();
+    W.setClock(W.sim.unixTs + 400);
+    await A.wal.sync(); await B.wal.sync();
+    // link 1, locked, claimed by B once K2 came back (here: the draft's own K2)
+    const d1 = newLockDraft('loofta', platformCsprng);
+    const r1 = await A.wal.send(await A.wal.prepare(A.wal.planPayment({ to: { kind: 'claim' }, amountLamports: 200_000_000n })), { waitLandingMs: 30_000, xLock: d1 });
+    expect(r1.lockedLink).toBe(lockClaimLink(r1.claimLink!, d1));
+    expect(unlockClaimLink(readLockedLink(r1.lockedLink!)!, d1.k2)).toBe(r1.claimLink);
+    W.sim.endEpoch();
+    await A.wal.sync();
+    const [c1] = A.wal.claimRefunds();
+    // the free link is never given out again for a locked payment; the locked text is, the same as at the send
+    expect(c1.link).toBeNull();
+    expect(c1.locked).toMatchObject({ text: r1.lockedLink, integrator: 'loofta', cancelled: false });
+    expect(toHex(c1.locked!.lockId)).toBe(toHex(d1.lockId));
+    expect(A.wal.shortLinksDone()).toEqual([]);
+    W.sim.endEpoch(); crowd(W.sim, 5); W.sim.endEpoch();
+    W.setClock(W.sim.unixTs + 400);
+    await A.wal.sync(); await B.wal.sync();
+    await B.wal.claim(unlockClaimLink(readLockedLink(c1.locked!.text)!, d1.k2)!, { waitLandingMs: 30_000 });
+    W.sim.endEpoch();
+    await A.wal.sync();
+    expect(A.wal.claimRefunds()[0]).toMatchObject({ claimed: true, link: null });
+    expect(A.wal.shortLinksDone()).toEqual([{ kind: 'claim', text: r1.lockedLink }]);
+    // link 2, locked, its lock cancelled: its short link is done at once (nobody can claim it), the free one never was
+    const d2 = newLockDraft('loofta', platformCsprng);
+    const r2 = await A.wal.send(await A.wal.prepare(A.wal.planPayment({ to: { kind: 'claim' }, amountLamports: 150_000_000n })), { waitLandingMs: 30_000, xLock: d2 });
+    W.sim.endEpoch();
+    await A.wal.sync();
+    const c2 = A.wal.claimRefunds().find((c) => c.lamports === 150_000_000n)!;
+    expect(c2.locked).toMatchObject({ text: r2.lockedLink, cancelled: false });
+    await A.wal.xLockCancelled(c2.id);
+    expect(A.wal.claimRefunds().find((c) => c.id === c2.id)!.locked!.cancelled).toBe(true);
+    expect(A.wal.shortLinksDone().map((x) => x.text).sort()).toEqual([r1.lockedLink, r2.lockedLink].sort());
+    for (const d of A.wal.shortLinksDone()) expect(d.text).not.toContain('styx-claim:');
+    await expect(A.wal.xLockCancelled('refund:00')).rejects.toThrow(/no such locked link payment/);
+    // a payment to a request takes no draft: refused before anything leaves
+    const req = await B.wal.createRequest({ amountLamports: 100_000_000n });
+    const landed = W.sim.landed.length;
+    const pp = await A.wal.prepare(A.wal.planPayment({ to: { kind: 'request', text: req.text }, amountLamports: 100_000_000n }));
+    await expect(A.wal.send(pp, { waitLandingMs: 2_000, xLock: newLockDraft('loofta', platformCsprng) })).rejects.toThrow(/only a link payment/);
+    expect(W.sim.landed.length).toBe(landed);
+    pp.cancel();
   }, 900_000);
   it('send re-runs the guard before the handoff: a deposit made between plan and send is checked, and holds the user\'s own withdrawal (gate r1 item 6, point 82)', async () => {
     const W = world();

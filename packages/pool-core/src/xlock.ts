@@ -22,7 +22,7 @@ import { x25519 } from '@noble/curves/ed25519.js';
 import { hkdf } from '@noble/hashes/hkdf.js';
 import { hmac } from '@noble/hashes/hmac.js';
 import { sha256 } from '@noble/hashes/sha2.js';
-import { concat, toHex, utf8 } from './felt';
+import { concat, fromHex, toHex, utf8 } from './felt';
 import { base64url, fromBase64url } from './notes';
 import { platformCsprng, randomBytes, type Csprng } from './rng';
 
@@ -159,16 +159,36 @@ function linkBytes(text: string): Uint8Array {
 /**
  * The text a locked link's short link holds: K1 = K xor K2 and the salt in the clear (for a holder of s), the amount
  * and the note's opening sealed under a key from K1 and K2. The claim link's own key K appears nowhere in it.
+ *
+ * xlock2-2026-10-18: the same claim link and draft always give the same text, so "Copy the link again" re-seals it
+ * from the draft the vault keeps and finds the same short link (its id comes from the text). The nonce is a MAC of the
+ * sealed bytes under the inner key (a synthetic nonce): one text per (key, opening), and two attempts of one payment
+ * (one K, so one key, but another note) never share a nonce.
  */
-export function lockClaimLink(linkText: string, d: LockDraft, rng: Csprng): string {
+export function lockClaimLink(linkText: string, d: LockDraft): string {
   const b = linkBytes(linkText);
   if (d.lockId.length !== LOCK_ID_BYTES || d.salt.length !== SALT_BYTES || d.k2.length !== K_BYTES) throw new Error('x lock: draft');
   const k1 = xor(b.subarray(KEY_AT, KEY_AT + K_BYTES), d.k2);
   const head = concat(Uint8Array.of(XLOCK_VERSION), padId(d.integrator), d.lockId, d.salt, k1);
   const inner = concat(b.subarray(1, KEY_AT), b.subarray(KEY_AT + K_BYTES));
-  const nonce = randomBytes(rng, NONCE_BYTES);
-  const sealed = xchacha20poly1305(innerKey(k1, d.k2, head), nonce, innerAad(head)).encrypt(inner);
+  const key = innerKey(k1, d.k2, head);
+  const nonce = hmac(sha256, key, concat(label('nonce'), head, inner)).subarray(0, NONCE_BYTES);
+  const sealed = xchacha20poly1305(key, nonce, innerAad(head)).encrypt(inner);
   return `${XLOCK_PREFIX}${base64url(concat(head, nonce, sealed))}`;
+}
+
+/** xlock2: a draft as the link payment's vault entry keeps it (hex), so the locked text can be sealed again */
+export function lockDraftData(d: LockDraft): { xlI: string; xlL: string; xlS: string; xlK: string } {
+  padId(d.integrator);
+  if (d.lockId.length !== LOCK_ID_BYTES || d.salt.length !== SALT_BYTES || d.k2.length !== K_BYTES) throw new Error('x lock: draft');
+  return { xlI: d.integrator, xlL: toHex(d.lockId), xlS: toHex(d.salt), xlK: toHex(d.k2) };
+}
+
+/** the draft a vault entry keeps, or null when the entry holds none (a free link) or a damaged one */
+export function lockDraftOf(data: Record<string, string | undefined>): LockDraft | null {
+  const { xlI, xlL, xlS, xlK } = data;
+  if (!integratorIdOk(xlI) || !/^[0-9a-f]{32}$/.test(xlL ?? '') || !/^[0-9a-f]{64}$/.test(xlS ?? '') || !/^[0-9a-f]{64}$/.test(xlK ?? '')) return null;
+  return { integrator: xlI, lockId: fromHex(xlL!), salt: fromHex(xlS!), k2: fromHex(xlK!) };
 }
 
 /** What a holder of the short link sees of a locked link: no amount, no key, nothing claimable. */
@@ -275,11 +295,18 @@ export function xAuthorizeUrl(app: XAppInfo, o: { state: string; challenge: stri
 const OP_PUT = 1;
 const OP_CANCEL = 2;
 const OP_CLAIM = 3;
+/**
+ * xlock2-2026-10-18: the frame's free link payment sends one sealed lock POST too, at the click, before it pays, as a
+ * locked one does: the site that relays them sees the same count of sealed POSTs either way. The worker stores nothing
+ * and answers after a delay drawn from its recent lookups (server/xlock.ts).
+ */
+const OP_DUMMY = 4;
 
 export type XLockBody =
   | { op: 'put'; integrator: string; lockId: Uint8Array; owner: Uint8Array; k2: Uint8Array; salt: Uint8Array; handle: string }
   | { op: 'cancel'; lockId: Uint8Array; owner: Uint8Array }
-  | { op: 'claim'; integrator: string; lockId: Uint8Array; salt: Uint8Array; session: Uint8Array; verifier: string; code: string };
+  | { op: 'claim'; integrator: string; lockId: Uint8Array; salt: Uint8Array; session: Uint8Array; verifier: string; code: string }
+  | { op: 'dummy' };
 
 function fixed(parts: Uint8Array[]): Uint8Array {
   const b = concat(...parts);
@@ -314,9 +341,13 @@ export function encodeLockClaim(o: { integrator: string; lockId: Uint8Array; sal
   return fixed([Uint8Array.of(OP_CLAIM), padId(o.integrator), o.lockId, o.salt, o.session, lenText(o.verifier, MAX_VERIFIER), lenText(o.code, MAX_CODE, true)]);
 }
 
+/** the free send's lock POST: its op and zeros, the size of every other */
+export const encodeLockDummy = (): Uint8Array => fixed([Uint8Array.of(OP_DUMMY)]);
+
 export function decodeLockBody(b: Uint8Array): XLockBody | null {
   if (b.length !== XLOCK_BODY_BYTES) return null;
   const op = b[0];
+  if (op === OP_DUMMY) return b.subarray(1).every((x) => x === 0) ? { op: 'dummy' } : null;
   let o = 1;
   const take = (n: number) => { const x = b.slice(o, o + n); o += n; return x; };
   const text = (max: number, wide = false): string | null => {

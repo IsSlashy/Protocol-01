@@ -147,7 +147,17 @@ export interface XLockStoreConfig {
   ttlSeconds?: number;
   now?: () => number;
   rng?: Csprng;
+  /** a test seam: how the dummy's wait is spent (setTimeout by default) */
+  sleep?: (ms: number) => Promise<void>;
 }
+
+/**
+ * xlock2-2026-10-18: a dummy lock POST (a free link payment's, xlock.ts OP_DUMMY) waits as long as one of the recent X
+ * lookups took, drawn at random among the last LOOKUP_RING of them, so its answer leaves the worker as late as a put's
+ * would; before any lookup, a time drawn between DUMMY_FIRST_MS bounds (a lookup's usual order, not measured at X).
+ */
+export const LOOKUP_RING = 32;
+export const DUMMY_FIRST_MS: readonly [number, number] = [150, 450];
 
 interface LockRecord { expiry: number; ownerTag: Uint8Array; k2: Uint8Array; idTag: Uint8Array; integrator: string }
 
@@ -180,6 +190,14 @@ export function createXLockStore(c: XLockStoreConfig): XLockStore {
   let day = -1;
   const xCalls = new Map<string, number>();
   const secs = () => Math.floor(now() / 1000);
+  const sleep = c.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
+  const lookups: number[] = [];
+  /** a draw in [0, 1) from the CSPRNG */
+  const draw = () => new DataView(randomBytes(rng, 4).buffer).getUint32(0) / 2 ** 32;
+  function lookupLike(): number {
+    if (lookups.length === 0) return Math.round(DUMMY_FIRST_MS[0] + draw() * (DUMMY_FIRST_MS[1] - DUMMY_FIRST_MS[0]));
+    return lookups[Math.floor(draw() * lookups.length)];
+  }
 
   async function record(idHex: string): Promise<LockRecord | null> {
     const r = await c.store.get(idHex);
@@ -231,6 +249,11 @@ export function createXLockStore(c: XLockStoreConfig): XLockStore {
       const isClaim = raw.length > 0 && raw[0] === OP_CLAIM_BYTE;
       const answer = (o: XLockOutcome, box?: Uint8Array) => (isClaim ? { outcome: o, answer: encodeClaimAnswer(o, box) } : ack(o));
       if (!b) return answer('refused');
+      // a free send's dummy: nothing stored, no cap spent, no X call; it answers after a lookup's time (lookupLike)
+      if (b.op === 'dummy') {
+        await sleep(lookupLike());
+        return answer('refused');
+      }
       const h = Math.floor(now() / 3_600_000);
       if (h !== hour) { hour = h; ops = 0; }
       if (ops >= opsPerHour) return answer('busy');
@@ -256,7 +279,11 @@ export function createXLockStore(c: XLockStoreConfig): XLockStore {
         if (!xCall(b.integrator)) return answer('busy');
         inFlight.add(idHex);
         try {
+          const t0 = Date.now();
           const who = await c.x.userIdOf(app, b.handle);
+          // the time X took, kept for the dummies (no handle, no id, no outcome: a duration only)
+          lookups.push(Date.now() - t0);
+          if (lookups.length > LOOKUP_RING) lookups.shift();
           if (who === 'unknown') return answer('unknown-account');
           if (who === 'error') return answer('busy');
           const expiry = secs() + ttl;

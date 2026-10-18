@@ -11,7 +11,7 @@ import { ACK_BYTES } from '../relayer/submission';
 import { platformCsprng, type Csprng } from '../rng';
 import { fromBase64url } from '../notes';
 import {
-  decodeClaimAnswer, encodeLockCancel, encodeLockClaim, encodeLockPut, integratorIdOk, lockClaimLink, newLockDraft,
+  decodeClaimAnswer, encodeLockCancel, encodeLockClaim, encodeLockDummy, encodeLockPut, integratorIdOk, lockClaimLink, newLockDraft,
   normalizeHandle, xLockOutcomeOf, XLOCK_APP_METHOD, XLOCK_BOX_BYTES, XLOCK_PATH, XLOCK_PICKUP_METHOD,
   type LockDraft, type LockedView, type XAppInfo, type XLockOutcome,
 } from '../xlock';
@@ -37,6 +37,11 @@ export interface XLockClient {
   lock(o: { integrator: string; handle: string; owner: (lockId: Uint8Array) => Uint8Array }): Promise<{ outcome: XLockOutcome | 'error'; draft: LockDraft | null }>;
   /** the locked link's text from the payment's claim link ("styx-claim:...") and the stored draft */
   seal(linkText: string, draft: LockDraft): string;
+  /**
+   * xlock2-2026-10-18: a free link payment's sealed lock POST, at the click before it pays, as a locked one's put: the
+   * site sees the same count of sealed POSTs either way. Its answer says nothing and is not read; it never throws.
+   */
+  dummy(): Promise<void>;
   /** the sender deletes its lock: the link can no longer be claimed (the payment comes back after its expiry) */
   cancel(o: { lockId: Uint8Array; owner: Uint8Array }): Promise<XLockOutcome | 'error'>;
   /** the integrator's public X app data (client id, the one redirect URI, X's authorize page), or null */
@@ -72,7 +77,11 @@ export function xLockClient(o: { post: XLockPoster | null; read: JsonRpcReader |
         return { outcome: 'error', draft: null };
       }
     },
-    seal: (linkText, draft) => lockClaimLink(linkText, draft, rng),
+    seal: (linkText, draft) => lockClaimLink(linkText, draft),
+    async dummy() {
+      if (!o.post) return;
+      await o.post(encodeLockDummy()).catch(() => undefined);
+    },
     async cancel(x) {
       if (!o.post) return 'error';
       try {

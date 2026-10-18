@@ -187,6 +187,8 @@ export interface SendResult {
   planId: string; attempts: number; slot: bigint; nf1: Uint8Array; cm: [Uint8Array, Uint8Array];
   /** a claim payment: the link the payer hands the payee off chain (it carries the amount and the opening) */
   claimLink?: string;
+  /** xlock2: a link payment locked to an X account: the locked text its short link holds (xlock.ts); never claimLink alone */
+  lockedLink?: string;
 }
 
 /** Where a payment goes: a Styx request, a public address (an exit), or an address-bound claim note for a Solana key (SD 4.5). */
@@ -206,5 +208,10 @@ export interface ClaimRefund {
   id: string; lamports: bigint; tExp: bigint;
   /** WP10e: the bearer link again (it carries its one-time key), to share or keep; null for a link made elsewhere */
   link: string | null;
+  /**
+   * xlock2-2026-10-18: a link locked to an X account (link is then null: the free link is never given out): the locked
+   * text again (the same as at the send), its lock id and integrator, and whether the sender cancelled the lock
+   */
+  locked?: { text: string; lockId: Uint8Array; integrator: string; cancelled: boolean } | null;
   landed: boolean; claimed: boolean; refunded: boolean;
 }
