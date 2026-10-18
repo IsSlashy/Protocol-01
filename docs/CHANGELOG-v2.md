@@ -6,7 +6,7 @@ Each line names the test or the devnet record behind it. Tests and records live 
 
 ## 2026-10-18: the deposit fee in every view, Loofta's own page, the SDK package
 
-In production on styx.cash from build 953b7bd1 (built 2026-10-18).
+In production on styx.cash since 2026-10-18, about 01:20 Paris (build 953b7bd1).
 
 - **The deposit fee is counted wherever a deposit is planned.** The light styx.cash tab that funds a partner balance now counts the pool's deposit fee: before, it counted a deposit at its face value and said 0.01935 SOL would stay when 0.01885 SOL did. The deposit fee notices of /app's Send now show; before, they never did. Backed by: web feeView.test.ts, PairPage.test.tsx and DepositFee.test.tsx (the fee view, the tab's line, the deposit size chosen after the fee, /app's send notice); found by our internal review of the release below (finding L1).
 - **Loofta frames Styx from its own page only.** The Styx frame for Loofta now opens only inside https://www.loofta.com, and its return link and claim page are on that origin; pay.loofta.com and loofta.com itself are refused (founder decision, 2026-10-18; loofta.com redirects to www.loofta.com). Loofta still has to host its claim page with the loader and allow styx.cash in its page's security rules. Backed by: web EmbedFrame.test.tsx, PairPage.test.tsx, sdkProtocol.test.ts and frameHeaders.test.ts.
@@ -14,7 +14,7 @@ In production on styx.cash from build 953b7bd1 (built 2026-10-18).
 
 ## 2026-10-18: the Styx frame inside a partner's card
 
-In production on styx.cash since 2026-10-18 (build 44ba138f).
+In production on styx.cash since 2026-10-18, about 00:45 Paris (build 44ba138f).
 
 - **Inline in the partner's card.** A partner site can show the Styx frame inside its own card, in a compact layout with one box of fixed height. In the light funding tab you choose the amount to put in; the tab uses one deposit at most and says what it adds beyond the payment. Loader 2.1.0. Backed by: web EmbedFrame.test.tsx, PairPage.test.tsx and sdkProtocol.test.ts.
 - **The partner may change the amount before you send.** The frame then drops the proof it made, shows the new amount, proves the payment again and keeps its confirm button off for a full second; a click while it is off is refused, and the frame says so. A proof made for another amount than the one asked never pays. Once the payment leaves, a change is ignored. Backed by: web EmbedFrame.test.tsx and sdkProtocol.test.ts.
