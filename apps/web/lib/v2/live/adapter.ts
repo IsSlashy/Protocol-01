@@ -15,7 +15,7 @@
  *   (openPrivateBalance: recoverable mode, no setup step, its own background sync); this layer only adds the screens'
  *   extras around it.
  */
-import { linkIdHex, SHORT_LINK_TTL_SECONDS, type PoolParams, type ShortLinkClient, type StyxWallet, type XLockClient } from "@protocol-01/pool-core";
+import { linkIdHex, SHORT_LINK_TTL_SECONDS, type KeyValueStore, type PoolParams, type ShortLinkClient, type StyxWallet, type XLockClient } from "@protocol-01/pool-core";
 import { syncRunner, type PrivateBalance, type SyncMeter } from "@protocol-01/pool-core/easy";
 import type {
   BalanceView, ClaimRefundView, DepositSigner, LockDraftView, PaymentPlan, Payee, PoolParamsView, PreparedPayment,
@@ -58,6 +58,62 @@ const MS_KEY = "wallet:ms";
 /** WP10d point 55: the wallet-guard decisions, in this browser's own store only (never sent anywhere) */
 export const FLOW_RECORD_KEY = "v2:flow-record";
 const FLOW_RECORD_MAX = 500;
+
+/**
+ * hardening 2026-10-19 (vaultids, plan review B1): the records above name the user's activity (the Styx address, a
+ * scheduled send's recipient and amount, the guard decisions, the short links' ids and times). With a plug-and-play
+ * balance they are kept in its sealed records (pool-core PrivateBalance.records: under the local key, like the master
+ * secret), so a dump of the browser's storage without the wallet names nothing. 152598c2 kept them in clear under the
+ * names above: moved at open, each written sealed before its clear row goes, and read from its clear row while it
+ * could not be written. A balance made the earlier way has no local key: they stay in clear, like its master secret.
+ */
+const RECORD_KEYS = [ADDRESS_KEY, SHORT_ADDRESS_KEY, SHORT_QUIET_KEY, SHORT_MADE_KEY, SCHEDULE_KEY, FLOW_RECORD_KEY] as const;
+type RecordKey = (typeof RECORD_KEYS)[number];
+
+function screenRecords(store: RawStore, sealed: KeyValueStore | null) {
+  const name = (k: RecordKey) => k.slice("v2:".length);
+  const read = async (k: RecordKey): Promise<unknown> => {
+    const b = await sealed!.get(name(k));
+    return b ? JSON.parse(new TextDecoder().decode(b)) : undefined;
+  };
+  const seal = (k: RecordKey, v: unknown) => sealed!.put(name(k), new TextEncoder().encode(JSON.stringify(v)));
+  return {
+    async get(k: RecordKey): Promise<unknown> {
+      if (!sealed) return store.getAny(k);
+      const v = await read(k);
+      return v === undefined ? store.getAny(k) : v;
+    },
+    put: (k: RecordKey, v: unknown): Promise<void> => (sealed ? seal(k, v) : store.putAny(k, v)),
+    // a clear row a failed move left would otherwise be read in its place
+    async delete(k: RecordKey): Promise<void> {
+      if (sealed) await sealed.delete(name(k));
+      await store.delete(k);
+    },
+    /**
+     * The move of 152598c2's clear rows. A crash between the two writes, or a tab still on that version writing again:
+     * the made ids are joined, the quiet times are the latest of the two, and the sealed copy stands for the rest.
+     */
+    async move(): Promise<void> {
+      if (!sealed) return;
+      for (const k of RECORD_KEYS) {
+        try {
+          const old = await store.getAny(k);
+          if (old === undefined) continue;
+          const held = await read(k);
+          if (held === undefined) await seal(k, old);
+          else if (k === SHORT_MADE_KEY) await seal(k, [...new Set([...(held as string[]), ...(old as string[])])]);
+          else if (k === SHORT_QUIET_KEY) {
+            const [a, b] = [held, old].map((x) => String(x).split(":").map((n) => Number(n) || 0));
+            await seal(k, `${Math.max(a[0], b[0])}:${Math.max(a[1] ?? 0, b[1] ?? 0)}`);
+          }
+          await store.delete(k);
+        } catch {
+          // the clear row stays, read in its place until the next open moves it
+        }
+      }
+    },
+  };
+}
 /** the events of the plug-and-play balance itself (the core's own events reach the screens directly) */
 const PLUG_EVENTS = new Set(["syncState", "syncProgress", "backupState", "walletReady"]);
 
@@ -140,7 +196,9 @@ export async function liveWallet(o: {
   let open = !!plug;
   let hasMs = !!(await store.get(MS_KEY));
   let chosen = !!(await store.getAny("v2:backup-target"));
-  let address: string | null = ((await store.getAny(ADDRESS_KEY)) as string | undefined) ?? null;
+  const recs = screenRecords(store, plug?.records ?? null);
+  await recs.move();
+  let address: string | null = ((await recs.get(ADDRESS_KEY)) as string | undefined) ?? null;
   const local = new Set<(e: { kind: string }) => void>();
   const ping = (kind: string) => {
     for (const l of local) l({ kind });
@@ -149,12 +207,12 @@ export async function liveWallet(o: {
 
   // WP10d point 55: every guard decision goes to the local flow record, one write after the other; nothing leaves
   let recordChain: Promise<void> = Promise.resolve();
-  const readRecord = async () => ((await store.getAny(FLOW_RECORD_KEY)) as GuardDecisionRecord[] | undefined) ?? [];
+  const readRecord = async () => ((await recs.get(FLOW_RECORD_KEY)) as GuardDecisionRecord[] | undefined) ?? [];
   core.on((e) => {
     if (e.kind !== "guardDecision") return;
     const entry = { ...(e as unknown as GuardDecisionRecord) };
     recordChain = recordChain
-      .then(async () => store.putAny(FLOW_RECORD_KEY, [...(await readRecord()), entry].slice(-FLOW_RECORD_MAX)))
+      .then(async () => recs.put(FLOW_RECORD_KEY, [...(await readRecord()), entry].slice(-FLOW_RECORD_MAX)))
       .catch(() => {});
   });
 
@@ -171,7 +229,7 @@ export async function liveWallet(o: {
     if (address) return;
     try {
       address = (await core.staticAddress()).text;
-      await store.putAny(ADDRESS_KEY, address);
+      await recs.put(ADDRESS_KEY, address);
     } catch {
       address = null;
     }
@@ -242,26 +300,26 @@ export async function liveWallet(o: {
   const shortLinks = new Map<string, Promise<string | null>>();
   // one write of the made-ids list after the other
   let madeChain: Promise<unknown> = Promise.resolve();
-  const readMade = async () => ((await store.getAny(SHORT_MADE_KEY)) as string[] | undefined) ?? [];
+  const readMade = async () => ((await recs.get(SHORT_MADE_KEY)) as string[] | undefined) ?? [];
   const changeMade = (f: (ids: string[]) => string[]) =>
-    (madeChain = madeChain.then(async () => store.putAny(SHORT_MADE_KEY, f(await readMade()))).catch(() => {}));
+    (madeChain = madeChain.then(async () => recs.put(SHORT_MADE_KEY, f(await readMade()))).catch(() => {}));
   // verify3 F8: what this page attempted (an attempt counts, whatever its outcome), and the same across pages
   let deleteAttempted = false;
   let addressAttempted = false;
   const nowSeconds = () => Math.floor((o.now ?? Date.now)() / 1000);
   async function quiet(): Promise<{ deleteAt: number; addressAt: number }> {
-    const [d, r] = String((await store.getAny(SHORT_QUIET_KEY)) ?? "").split(":");
+    const [d, r] = String((await recs.get(SHORT_QUIET_KEY)) ?? "").split(":");
     return { deleteAt: Number(d) || 0, addressAt: Number(r) || 0 };
   }
   async function mark(job: "delete" | "address") {
     const q = await quiet();
     const t = nowSeconds();
-    await store.putAny(SHORT_QUIET_KEY, job === "delete" ? `${t}:${q.addressAt}` : `${q.deleteAt}:${t}`);
+    await recs.put(SHORT_QUIET_KEY, job === "delete" ? `${t}:${q.addressAt}` : `${q.deleteAt}:${t}`);
   }
 
   type AddressRecord = { id: string; until: number; gen: string; counter: number; stale: boolean };
   async function addressRecord(): Promise<AddressRecord | null> {
-    const v = await store.getAny(SHORT_ADDRESS_KEY);
+    const v = await recs.get(SHORT_ADDRESS_KEY);
     if (typeof v === "string") {
       const [id, until, gen] = v.split(":");
       return id ? { id, until: Number(until) || 0, gen: gen ?? "", counter: 0, stale: false } : null;
@@ -304,11 +362,11 @@ export async function liveWallet(o: {
         const out = await links.put({ kind: "address", text: address!, secrets });
         if (out.url) {
           // F10: the generation of the store that just acknowledged the put (the acknowledgment carried it)
-          await store.putAny(SHORT_ADDRESS_KEY, { id: linkIdHex(secrets.s), until: nowSeconds() + SHORT_LINK_TTL_SECONDS, gen: o.generation?.() ?? "", counter, stale: false });
+          await recs.put(SHORT_ADDRESS_KEY, { id: linkIdHex(secrets.s), until: nowSeconds() + SHORT_LINK_TTL_SECONDS, gen: o.generation?.() ?? "", counter, stale: false });
           return out.url;
         }
         if (out.outcome !== "taken") return liveUrl;
-        await store.putAny(SHORT_ADDRESS_KEY, { id: linkIdHex(secrets.s), until: 0, gen: "", counter, stale: true });
+        await recs.put(SHORT_ADDRESS_KEY, { id: linkIdHex(secrets.s), until: 0, gen: "", counter, stale: true });
       }
       return null;
     })().finally(() => {
@@ -322,11 +380,11 @@ export async function liveWallet(o: {
     const rec = await ownRecord();
     if (!rec || rec.stale) return false;
     if (!rec.gen) {
-      await store.putAny(SHORT_ADDRESS_KEY, { ...rec, gen: g });
+      await recs.put(SHORT_ADDRESS_KEY, { ...rec, gen: g });
       return false;
     }
     if (rec.gen === g) return false;
-    await store.putAny(SHORT_ADDRESS_KEY, { ...rec, stale: true });
+    await recs.put(SHORT_ADDRESS_KEY, { ...rec, stale: true });
     return true;
   }
 
@@ -404,11 +462,11 @@ export async function liveWallet(o: {
 
   const scheduleStore: LiveExtras["scheduleStore"] = {
     async load() {
-      const raw = (await store.getAny(SCHEDULE_KEY)) as string | undefined;
+      const raw = (await recs.get(SCHEDULE_KEY)) as string | undefined;
       return raw ? (JSON.parse(raw) as SavedSchedule) : null;
     },
-    save: (s) => store.putAny(SCHEDULE_KEY, JSON.stringify(s)),
-    clear: () => store.delete(SCHEDULE_KEY),
+    save: (s) => recs.put(SCHEDULE_KEY, JSON.stringify(s)),
+    clear: () => recs.delete(SCHEDULE_KEY),
   };
 
   function view(): StyxWalletView & LiveExtras {
