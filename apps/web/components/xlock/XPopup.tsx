@@ -15,7 +15,7 @@ export const POPUP_MAX_AGE_MS = 10 * 60_000;
 
 interface Stored { ask: PopupParams; verifier?: string; state?: string; at: number }
 
-type View = "starting" | "checking" | "done" | "wrong" | "missing" | "xRefused" | "busy" | "cancelled" | "noApp" | "expired";
+type View = "starting" | "checking" | "done" | "wrong" | "missing" | "xRefused" | "busy" | "cancelled" | "noApp" | "expired" | "noOpener";
 
 function load(): Stored | null {
   try {
@@ -27,6 +27,22 @@ function load(): Stored | null {
   }
 }
 const save = (s: Stored) => window.sessionStorage.setItem(POPUP_STORE, JSON.stringify(s));
+
+/**
+ * verify10 F2: /x/login starts a sign-in only for the page that opened it when that page is of this site and still
+ * open (a claim page: /r or the SDK frame, both open it with window.open and keep the opener). Without it, a URL an
+ * attacker built (its own lock id, salt and session key) would have the receiver sign in and release K2 to the
+ * attacker's session. A cross-origin opener throws on reading its location: no.
+ */
+function sameOriginOpener(): boolean {
+  const o = window.opener as Window | null;
+  if (!o || o.closed) return false;
+  try {
+    return o.location.origin === window.location.origin;
+  } catch {
+    return false;
+  }
+}
 const clear = () => window.sessionStorage.removeItem(POPUP_STORE);
 
 /**
@@ -94,6 +110,9 @@ export default function XPopup({ mode, client, nav }: { mode: "login" | "callbac
     if (mode === "login") {
       const ask = readPopupFragment(window.location.hash);
       window.history.replaceState(null, "", X_LOGIN_PATH);
+      // only from a claim page of this site; Try again (after X's pages, which may cut the opener) reads the request
+      // this tab already stored, not this check
+      if (!sameOriginOpener()) return setView("noOpener");
       const again = ask ?? load()?.ask ?? null;
       if (!again) return setView("expired");
       void login(again).catch(() => setView("busy"));
@@ -114,7 +133,7 @@ export default function XPopup({ mode, client, nav }: { mode: "login" | "callbac
             {t("xlock.popup.tryAgain")}
           </button>
         )}
-        {(view === "done" || view === "missing" || view === "noApp" || view === "expired") && (
+        {(view === "done" || view === "missing" || view === "noApp" || view === "expired" || view === "noOpener") && (
           <button type="button" className="btn-secondary w-full" onClick={() => window.close()}>
             {t("xlock.popup.close")}
           </button>

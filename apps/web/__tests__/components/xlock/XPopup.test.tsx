@@ -40,7 +40,8 @@ let posted: { data: unknown; origin: string }[] = [];
 beforeEach(() => {
   posted = [];
   window.sessionStorage.clear();
-  Object.defineProperty(window, 'opener', { configurable: true, value: { postMessage: (data: unknown, origin: string) => posted.push({ data, origin }) } });
+  // the claim page of this site that opened the popup (/r or the SDK frame): same origin, still open
+  Object.defineProperty(window, 'opener', { configurable: true, value: { closed: false, location: { origin: window.location.origin }, postMessage: (data: unknown, origin: string) => posted.push({ data, origin }) } });
   vi.spyOn(window, 'close').mockImplementation(() => undefined);
 });
 afterEach(() => {
@@ -84,6 +85,54 @@ describe('/x/login', () => {
     const { nav } = await mount('login', stub());
     expect(nav).not.toHaveBeenCalled();
     expect(screen.getByText(p.expired)).toBeInTheDocument();
+  });
+});
+
+describe('/x/login only from a claim page of this site (verify10 F2)', () => {
+  const crossOrigin = { closed: false, get location(): never { throw new DOMException('Blocked a frame with origin', 'SecurityError'); }, postMessage: () => {} };
+  for (const [what, opener] of [
+    ['no opener (the URL opened in a tab of its own)', null],
+    ['an opener of another site (an attacker page that opened it)', crossOrigin],
+    ['an opener of this site that was closed', { closed: true, location: { origin: window.location.origin }, postMessage: () => {} }],
+    ['an opener whose origin is another', { closed: false, location: { origin: 'https://evil.example' }, postMessage: () => {} }],
+  ] as const) {
+    it(`an attacker-built URL with ${what}: no sign-in starts, nothing is kept, nothing can be released; said plainly`, async () => {
+      Object.defineProperty(window, 'opener', { configurable: true, value: opener });
+      window.history.replaceState(null, '', `/x/login${askHash}`);
+      const s = stub();
+      const { nav } = await mount('login', s);
+      expect(nav).not.toHaveBeenCalled();
+      expect(window.sessionStorage.getItem('styx-x-lock')).toBeNull();
+      expect(window.location.hash).toBe('');
+      expect(screen.getByText(p.noOpener)).toBeInTheDocument();
+      expect(screen.queryByRole('button', { name: p.tryAgain })).toBeNull();
+      // no verifier or state was drawn, so no callback of this tab can claim: a code that arrives is refused here
+      cleanup();
+      window.history.replaceState(null, '', '/x/callback?state=s&code=c');
+      await mount('callback', s);
+      expect(s.claims).toHaveLength(0);
+      expect(posted).toEqual([]);
+    });
+  }
+
+  it('the real path: Try again after the pages of X cut the opener still starts a sign-in, from the request this tab stored', async () => {
+    window.history.replaceState(null, '', `/x/login${askHash}`);
+    const s = stub({ outcome: 'wrong-account' });
+    const first = await mount('login', s);
+    expect(first.nav).toHaveBeenCalledTimes(1);
+    const kept = JSON.parse(window.sessionStorage.getItem('styx-x-lock')!);
+    cleanup();
+    // X's pages (Cross-Origin-Opener-Policy) leave the callback with no opener
+    Object.defineProperty(window, 'opener', { configurable: true, value: null });
+    window.history.replaceState(null, '', `/x/callback?state=${kept.state}&code=the-code`);
+    const { nav } = await mount('callback', s);
+    expect(s.claims).toHaveLength(1);
+    expect(screen.getByText(p.wrong)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: p.tryAgain }));
+    await act(async () => {});
+    await act(async () => {});
+    expect(nav).toHaveBeenCalledTimes(1);
+    expect(new URL(nav.mock.calls[0][0] as string).origin).toBe('https://x.com');
   });
 });
 
