@@ -5,7 +5,8 @@
  * Solana CLI keypair file, read once, never printed), P01_V2_RPC_URLS
  * (comma-separated fan-out list; each provider's terms of service are an open
  * item), P01_V2_ERA, P01_V2_FIRST_SLOT, P01_V2_EPOCH_SLOTS, P01_V2_ALT,
- * P01_V2_OHTTP_SECRET_KEY and P01_V2_OHTTP_KEY_ID (the gateway), P01_V2_LISTEN
+ * P01_V2_OHTTP_SECRET_KEY and P01_V2_OHTTP_KEY_ID (the gateway; during a key rotation the previous key stays open
+ * with P01_V2_OHTTP_PREV_SECRET_KEY and P01_V2_OHTTP_PREV_KEY_ID, ohttp/index.ts gatewayKeysFromEnv), P01_V2_LISTEN
  * (host:port, default 127.0.0.1:8787, so a Tor onion service or a reverse proxy
  * sits in front), P01_V2_IP_MODE ('none' by default: the socket address is never
  * read), and the abuse limits P01_V2_MAX_RUNNING, P01_V2_MAX_QUEUED,
@@ -37,7 +38,7 @@ import { join } from 'node:path';
 import { randomBytes } from 'node:crypto';
 import { Keypair, PublicKey } from '@solana/web3.js';
 import { createService, PER_FLOW_BUFFER_RENT } from '../relayer/service';
-import { createGateway } from '../ohttp/index';
+import { createGateway, gatewayKeysFromEnv } from '../ohttp/index';
 import { SUBMISSION_BYTES } from '../relayer/submission';
 import { createRelayerHttpServer } from './node';
 import { budgetFromEnv, DEFAULT_ABUSE, type AbuseConfig } from '../relayer/guards';
@@ -131,9 +132,11 @@ export async function main(): Promise<void> {
   }
   // a stop (redeploy, scale-down) gives the spare buffer's rent back; the reaper of the next start covers a kill
   process.once('SIGTERM', () => { svc.stop(); void svc.closeSpare().catch(() => {}).finally(() => process.exit(0)); });
-  const hex = process.env.P01_V2_OHTTP_SECRET_KEY?.trim() ?? '';
-  const gateway = /^[0-9a-fA-F]{64}$/.test(hex)
-    ? await createGateway({ keyId: (num('P01_V2_OHTTP_KEY_ID') ?? 1) & 0xff, secretKey: Uint8Array.from(Buffer.from(hex, 'hex')), randomBytes: (n) => new Uint8Array(randomBytes(n)) })
+  // I2 2026-10-19: a previous key (P01_V2_OHTTP_PREV_SECRET_KEY, P01_V2_OHTTP_PREV_KEY_ID) stays open during a rotation
+  const gk = gatewayKeysFromEnv(process.env);
+  for (const n of gk.notes) console.log(`v2 worker: ${n}`);
+  const gateway = gk.current
+    ? await createGateway({ ...gk.current, previous: gk.previous, randomBytes: (n) => new Uint8Array(randomBytes(n)) })
     : undefined;
   // WP10c (point 47b): the anonymous proof of work on every POST; its difficulty follows the queue and the request rate
   const powSecret = powSecretFromHex(process.env.P01_V2_POW_SECRET);
