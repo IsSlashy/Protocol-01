@@ -371,22 +371,24 @@ export function createRelayer(cfg: RelayerConfig): Relayer {
         const res = preUploadChecks(sub, view, cfg.verifyProof, cfg.claimOk);
         if (!res.ok) { log(`refused: ${res.failures.join(',')}`); mark(id, { state: 'refused', reason: res.failures.join(',') }); return; }
         if (sub.mode === 'discreet') {
-          if (discreetStored >= abuse.maxDiscreetStored) { adm.shed('discreet-full'); log('shed: discreet-full'); return; }
-          if (view.slot >= st.tLo + cfg.epochSlots) { log('refused: discreet-late'); return; }
+          // I1 2026-10-19: no line on this path, counters only (the hand-over time is what the random release hides, and
+          // the host keeps process logs for 90 days)
+          if (discreetStored >= abuse.maxDiscreetStored) { adm.shed('discreet-full'); return; }
+          if (view.slot >= st.tLo + cfg.epochSlots) { adm.discreet('late'); return; }
           const lo = st.tLo + cfg.epochSlots;
           // WP10c: a release must still pass the precheck headroom (the measured p99 flow plus a margin) at its slot
           const tail = view.marginSlots + view.stageSlots;
           const hi = st.tHi - (cfg.discreetHeadroomSlots && cfg.discreetHeadroomSlots > tail ? cfg.discreetHeadroomSlots : tail);
-          if (hi < lo) { log('refused: discreet-window'); return; }
+          if (hi < lo) { adm.discreet('window'); return; }
           const span = hi - lo + 1n;
           const r = BigInt('0x' + toHex(randomBytes(cfg.rng, 8))) % span;
           const did = toHex(randomBytes(cfg.rng, 16));
           await cfg.store.put(`discreet:${did}`, new TextEncoder().encode(JSON.stringify({ at: (lo + r).toString(), body: toHex(body) })));
           discreetStored++;
+          adm.discreet('stored');
           keep = true; // its nullifiers stay in flight until its release
           // the job's own id (a shadowed random id was marked before: the job showed 'queued' for its whole wait)
           mark(id, { state: 'discreet' });
-          log('queued: discreet');
           return;
         }
         await run(sub, st, res.openNextTree, id);
@@ -415,7 +417,7 @@ export function createRelayer(cfg: RelayerConfig): Relayer {
     return false;
   }
   /** waits until the key's worth covers every running flow plus this one above the floor; nothing is sent meanwhile */
-  async function awaitBudget(st: Statement): Promise<boolean> {
+  async function awaitBudget(st: Statement, say: (line: string) => void): Promise<boolean> {
     const b = cfg.budget;
     if (!b) return true;
     const wait = b.wait ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
@@ -425,7 +427,7 @@ export function createRelayer(cfg: RelayerConfig): Relayer {
         // the statement must still land after the wait: t_hi past the stages and the margin
         const v = await localView();
         const s = localState(v);
-        if (st.tHi < s.slot + s.stageSlots + s.marginSlots) { log('refused: stale after budget wait'); return false; }
+        if (st.tHi < s.slot + s.stageSlots + s.marginSlots) { say('refused: stale after budget wait'); return false; }
       }
       // an RPC error on either read leaves worth at -1: nothing starts, the flow waits, then is shed (fail closed)
       let worth: bigint;
@@ -439,16 +441,17 @@ export function createRelayer(cfg: RelayerConfig): Relayer {
         chain = b.stopLossWorthLamports ? (cwP ? await cwP : worth) : worth;
       } catch { worth = -1n; }
       if (worth >= 0n && underStopLoss(chain, abuse.flowCostLamports)) {
-        adm.shed('budget'); log('shed: budget (stop-loss)'); return false;
+        adm.shed('budget'); say('shed: budget (stop-loss)'); return false;
       }
       if (worth >= 0n && worth - BigInt(reserved + 1) * b.perFlowLamports >= b.floorLamports) { reserved++; return true; }
-      if (now() >= deadline) { adm.shed('budget'); log('shed: budget'); return false; }
+      if (now() >= deadline) { adm.shed('budget'); say('shed: budget'); return false; }
       await wait(b.pollMs ?? 1_000);
     }
   }
 
-  async function run(sub: Submission, st: Statement, openNextTree: boolean, id = jobIdOf(sub.statement)): Promise<void> {
-    if (!(await awaitBudget(st))) { mark(id, { state: 'refused', reason: 'budget' }); return; }
+  /** `say`: the relayer's log, or nothing for a discreet release (I1: its lines would date the job; the counters stay) */
+  async function run(sub: Submission, st: Statement, openNextTree: boolean, id = jobIdOf(sub.statement), say = log): Promise<void> {
+    if (!(await awaitBudget(st, say))) { mark(id, { state: 'refused', reason: 'budget' }); return; }
     mark(id, { state: 'running' });
     try {
       // at most two runs: a flow cut by a transient RPC failure (network, rate limit, an expired blockhash) runs once
@@ -457,16 +460,16 @@ export function createRelayer(cfg: RelayerConfig): Relayer {
       for (let tries = 0; tries < 2; tries++) {
         if (tries > 0) {
           const s = localState(await localView());
-          if (st.tHi < s.slot + s.stageSlots + s.marginSlots) { log('refused: stale before retry'); mark(id, { state: 'failed', reason: 'stale' }); return; }
-          log('retry: transient');
+          if (st.tHi < s.slot + s.stageSlots + s.marginSlots) { say('refused: stale before retry'); mark(id, { state: 'failed', reason: 'stale' }); return; }
+          say('retry: transient');
         }
         const sh = adm.commit();
-        if (sh) { log(`shed: ${sh}`); mark(id, { state: 'refused', reason: `shed-${sh}` }); return; }
+        if (sh) { say(`shed: ${sh}`); mark(id, { state: 'refused', reason: `shed-${sh}` }); return; }
         try {
           const sig = await cfg.transport.runFlow(sub, { openNextTree, endpoints: cfg.endpoints, maxTx: abuse.maxTxPerFlow, jobId: id });
           remember(st);
           adm.outcome(true);
-          log(`landed: ${sig}`);
+          say(`landed: ${sig}`);
           mark(id, { state: 'landed', signature: sig });
           return;
         } catch (e) {
@@ -474,7 +477,7 @@ export function createRelayer(cfg: RelayerConfig): Relayer {
           // a refusal before any transaction (precheck, a live reservation of another key) is not a failure of ours
           const before = /^precheck: |^nullifier reserved/.test(msg);
           if (!before) adm.outcome(false, /per-flow transaction limit/.test(msg));
-          log(`flow failed: ${msg}`);
+          say(`flow failed: ${msg}`);
           // WP10c (live flood, S80): a flow about to run again stays 'running'; a 'failed' read meanwhile made the
           // wallet prove again, and the worker then refused the new proof for the same note (in flight)
           const again = tries === 0 && TRANSIENT.test(msg) && !PROGRAM_ERROR.test(msg);
@@ -571,8 +574,9 @@ export function createRelayer(cfg: RelayerConfig): Relayer {
         try {
           const view = await cfg.view();
           const res = preUploadChecks(sub, view, cfg.verifyProof, cfg.claimOk);
-          if (!res.ok) { log(`refused at release: ${res.failures.join(',')}`); continue; }
-          await run(sub, st, res.openNextTree);
+          if (!res.ok) { adm.discreet('refusedAtRelease'); continue; }
+          adm.discreet('released');
+          await run(sub, st, res.openNextTree, undefined, () => {});
           out.push(k);
         } finally { release(st); }
       }
