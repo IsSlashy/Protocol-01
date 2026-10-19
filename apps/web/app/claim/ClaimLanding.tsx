@@ -8,6 +8,7 @@ import StyxScene from "../_styx/StyxScene";
 import { formatSol } from "@/lib/pay-v2/amount";
 import { claimLinkFromFragment, readClaimLink, slotsToSeconds } from "@/lib/pay-v2/claimLink";
 import { formatWait } from "@/components/pay/v2/parts";
+import { KEPT_CLAIM, keepInEntry, keptInEntry } from "@/lib/pay-v2/keptFragment";
 
 /**
  * The claim page's content: the link read from the fragment, here in the browser, then "{amount} SOL for you", the
@@ -15,8 +16,11 @@ import { formatWait } from "@/components/pay/v2/parts";
  * one Claim button that opens /app on Receive with the link in its claim card (/app#claim=..., the fragment again),
  * where the core's wallet.claim runs with the link's own one-time key.
  * With no link, a damaged one or an expired one, a plain state saying so. One line invites a newcomer to the home.
+ * I4 (2026-10-19): the fragment leaves the address bar as soon as it is read; the tab's own history entry keeps the
+ * link (history.state, never localStorage), so a reload or Back shows the same claim. `go` is the navigation to /app
+ * (replaced in tests).
  */
-export default function ClaimLanding() {
+export default function ClaimLanding({ go }: { go?: (url: string) => void }) {
   const t = useT();
   const { locale } = useLocale();
   const { connection } = useConnection();
@@ -25,7 +29,13 @@ export default function ClaimLanding() {
   const [slot, setSlot] = useState<bigint | null>(null);
 
   useEffect(() => {
-    const read = () => setLink(claimLinkFromFragment(window.location.hash));
+    const read = () => {
+      const hash = window.location.hash;
+      const fromHash = claimLinkFromFragment(hash);
+      if (fromHash !== null) keepInEntry(KEPT_CLAIM, hash);
+      const kept = keptInEntry(KEPT_CLAIM);
+      setLink(fromHash ?? (kept ? claimLinkFromFragment(kept) : null));
+    };
     read();
     window.addEventListener("hashchange", read);
     return () => window.removeEventListener("hashchange", read);
@@ -82,7 +92,7 @@ export default function ClaimLanding() {
           <button
             type="button"
             className="styx-btn styx-claim-button"
-            onClick={() => window.location.assign(`/app#claim=${encodeURIComponent(info.text)}`)}
+            onClick={() => (go ?? ((url: string) => window.location.assign(url)))(`/app#claim=${encodeURIComponent(info.text)}`)}
           >
             {t("v2.claimPage.button")}
           </button>

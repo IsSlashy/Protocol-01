@@ -10,6 +10,7 @@ import { base64url } from '../../../../packages/pool-core/src/notes';
 import { platformCsprng } from '../../../../packages/pool-core/src/rng';
 import { sealShortLink, shortLinkPayload, shortLinkSecrets, shortLinkWalletKey, type ShortLinkKind } from '../../../../packages/pool-core/src/shortLink';
 import type { LinkReader } from '../../../../packages/pool-core/src/transport/shortLink';
+import { KEPT_CLAIM, KEPT_PAY, keptInEntry } from '@/lib/pay-v2/keptFragment';
 
 /**
  * /r (founder 2026-10-16): a short link opened from a chat, https://styx.cash/r#<secret>. The secret lives only in the
@@ -86,14 +87,17 @@ describe('/r routes to the flow of the long link it holds', () => {
     await open(`#${base64url(w.secrets[0])}`, w.read);
     expect(screen.getByTestId('pay-amount').textContent).toBe(en.v2.payPage.amount.replace('{amount}', '0.005'));
     expect(window.location.pathname).toBe('/pay');
-    expect(window.location.hash).toBe(`#request=${FIXED}`);
+    // I4 2026-10-19: the long link takes the short one's place in the tab's history entry, never in its address
+    expect(window.location.hash).toBe('');
+    expect(keptInEntry(KEPT_PAY)).toBe(`#request=${FIXED}`);
   });
 
   it('a Styx address: the /pay landing of an address', async () => {
     const w = store([['address', STATIC]]);
     await open(`#${base64url(w.secrets[0])}`, w.read);
     expect(screen.getByTestId('pay-nobody').textContent).toBe(en.v2.payPage.nobodyAddress);
-    expect(window.location.hash).toBe(`#address=${STATIC}`);
+    expect(window.location.hash).toBe('');
+    expect(keptInEntry(KEPT_PAY)).toBe(`#address=${STATIC}`);
   });
 
   it('a claim link: the /claim landing, with its bearer line', async () => {
@@ -102,7 +106,29 @@ describe('/r routes to the flow of the long link it holds', () => {
     expect(screen.getByTestId('claim-amount').textContent).toBe(en.v2.claimPage.amount.replace('{amount}', '0.007'));
     expect(screen.getByTestId('claim-bearer').textContent).toBe(en.v2.claimPage.wallet);
     expect(window.location.pathname).toBe('/claim');
-    expect(window.location.hash).toBe(`#${CLAIM}`);
+    expect(window.location.hash).toBe('');
+    expect(keptInEntry(KEPT_CLAIM)).toBe(`#${CLAIM}`);
+  });
+
+  it('I4 2026-10-19: the long link never enters an address of the tab (a replaced address is a history record too), and a reload shows its landing again', async () => {
+    const urls: string[] = [];
+    const replace = window.history.replaceState.bind(window.history);
+    vi.spyOn(window.history, 'replaceState').mockImplementation((data, unused, url) => { urls.push(String(url)); replace(data, unused, url); });
+    vi.spyOn(window.history, 'pushState').mockImplementation(() => { throw new Error('no new entry'); });
+    for (const [kind, text, tid] of [['claim', CLAIM, 'claim-amount'], ['request', FIXED, 'pay-amount']] as const) {
+      urls.length = 0;
+      const w = store([[kind, text]]);
+      const view = await open(`#${base64url(w.secrets[0])}`, w.read);
+      expect(screen.getByTestId(tid)).toBeInTheDocument();
+      expect(urls.slice(1).length).toBeGreaterThan(0); // the first is the test's own /r address
+      for (const u of urls.slice(1)) expect(u).not.toContain(text.slice(-40));
+      view.unmount();
+      // a reload of the same entry: the landing alone, from the entry's state
+      const { default: Landing } = await import(kind === 'claim' ? '@/app/claim/ClaimLanding' : '@/app/pay/PayLanding');
+      const again = render(<Landing />);
+      expect(await screen.findByTestId(tid)).toBeInTheDocument();
+      again.unmount();
+    }
   });
 
   it('gone (missing, expired, or not this link\'s blob): a plain state, nothing routed', async () => {

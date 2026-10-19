@@ -9,6 +9,7 @@ import { sealShortLink, shortLinkPayload, shortLinkSecrets, shortLinkWalletKey }
 import { lockClaimLink, newLockDraft, pickupIdOf, sealK2, XLOCK_BOX_BYTES, type LockDraft } from '../../../../packages/pool-core/src/xlock';
 import type { LinkReader } from '../../../../packages/pool-core/src/transport/shortLink';
 import type { XLockClient } from '../../../../packages/pool-core/src/transport/xlock';
+import { KEPT_CLAIM, keptInEntry } from '@/lib/pay-v2/keptFragment';
 
 /**
  * /r with a locked link (the X lock, founder 2026-10-17): the short link opens to "locked", never to an amount or a
@@ -135,7 +136,9 @@ describe('/r: a locked link', () => {
     await act(async () => { await vi.advanceTimersByTimeAsync(2_100); });
     await act(async () => {});
     expect(window.location.pathname).toBe('/claim');
-    expect(window.location.hash).toBe(`#${w.text}`);
+    // I4 2026-10-19: the unlocked link is kept in the tab's history entry, never in its address
+    expect(window.location.hash).toBe('');
+    expect(keptInEntry(KEPT_CLAIM)).toBe(`#${w.text}`);
     expect(screen.getByTestId('claim-amount').textContent).toBe(en.v2.claimPage.amount.replace('{amount}', '0.007'));
     // the page asked only its own session's pickup id
     expect(new Set(w.asked).size).toBe(1);
@@ -162,7 +165,30 @@ describe('/r: a locked link', () => {
     });
     await act(async () => {});
     expect(window.location.pathname).toBe('/claim');
-    expect(window.location.hash).toBe(`#${w.text}`);
+    // I4 2026-10-19: the unlocked link is kept in the tab's history entry, never in its address
+    expect(window.location.hash).toBe('');
+    expect(keptInEntry(KEPT_CLAIM)).toBe(`#${w.text}`);
+  });
+
+  it('I4 2026-10-19: the unlocked claim link never enters an address of the tab (a replaced address is a history record too)', async () => {
+    const frame = document.createElement('iframe');
+    document.body.appendChild(frame);
+    const popup = frame.contentWindow!;
+    const w = world();
+    const { opened } = await open(w, popup);
+    const urls: string[] = [];
+    const replace = window.history.replaceState.bind(window.history);
+    vi.spyOn(window.history, 'replaceState').mockImplementation((data, unused, url) => { urls.push(String(url)); replace(data, unused, url); });
+    fireEvent.click(screen.getByRole('button', { name: xl.button }));
+    const box = base64url(w.release(opened[0]));
+    await act(async () => {
+      window.dispatchEvent(new MessageEvent('message', { data: { type: 'styx-x-lock', box }, origin: window.location.origin, source: popup }));
+    });
+    await act(async () => {});
+    expect(screen.getByTestId('claim-amount')).toBeInTheDocument();
+    expect(urls.length).toBeGreaterThan(0);
+    for (const u of urls) expect(u).not.toContain(w.text.slice(-40));
+    expect(keptInEntry(KEPT_CLAIM)).toBe(`#${w.text}`);
   });
 
   it('a box sealed to another session, a wrong K2 or filler unlocks nothing; a blocked popup says so', async () => {
