@@ -8,8 +8,9 @@
  */
 import { xchacha20poly1305 } from '@noble/ciphers/chacha.js';
 import { hkdf } from '@noble/hashes/hkdf.js';
+import { hmac } from '@noble/hashes/hmac.js';
 import { sha256 } from '@noble/hashes/sha2.js';
-import { concat, utf8 } from './felt';
+import { concat, toHex, utf8 } from './felt';
 import { randomBytes, type Csprng } from './rng';
 import {
   BACKUP_BLOCK_LAMPORTS, BACKUP_WARN_LAMPORTS, BACKUP_WARN_SECONDS,
@@ -107,6 +108,35 @@ export function openBackup(bk: Uint8Array, blob: Uint8Array): Uint8Array {
   return xchacha20poly1305(bk, blob.subarray(0, 24), utf8('P01/v2/backup')).decrypt(blob.subarray(24));
 }
 
+/**
+ * hardening 2026-10-19 (vaultids, plan review B1): a row of the store is named `v2h:` and 16 bytes of
+ * HMAC-SHA256(k_id, id), k_id = HKDF(vaultKey, "P01/v2/vault-id"), never by the id: an id is an on-chain identifier (a
+ * deposit's X, a note's cm, an exit's nf_1, a key), so a dump of the browser's storage without the words named the
+ * device's activity. The id stays in the sealed body. 152598c2 and before named a row `v2e:<id>`: load() moves it.
+ */
+const ROW = 'v2h:';
+const LEGACY_ROW = 'v2e:';
+
+/** A row of the vault in the store, either name (restoreInto wipes them). */
+export const isVaultRow = (k: string): boolean => k.startsWith(ROW) || k.startsWith(LEGACY_ROW);
+
+/**
+ * A row's sealed body: the entry and, while the row 152598c2 wrote for it may still be in the store, a digest of that
+ * old row as it was copied (load() tells a leftover of the move from an old row a tab of that version wrote again).
+ */
+interface Row {
+  e: VaultEntry;
+  from?: string;
+}
+
+const rowDigest = (b: Uint8Array) => toHex(sha256(b).subarray(0, 16));
+const vaultKeyOf = (bk: Uint8Array) => hkdf(sha256, bk, new Uint8Array(0), utf8('P01/v2/vault'), 32);
+const idKeyOf = (vaultKey: Uint8Array) => hkdf(sha256, vaultKey, new Uint8Array(0), utf8('P01/v2/vault-id'), 32);
+const rowOf = (idKey: Uint8Array, id: string) => ROW + toHex(hmac(sha256, idKey, utf8(id)).subarray(0, 16));
+
+/** The name of an entry's row in the store under the backup key `bk` (what a test or a tool looks for). */
+export const vaultRowKey = (bk: Uint8Array, id: string): string => rowOf(idKeyOf(vaultKeyOf(bk)), id);
+
 export class Vault {
   private entries = new Map<string, VaultEntry>();
   /** entry id -> medium ids holding it */
@@ -115,6 +145,9 @@ export class Vault {
   private lastBackupAt: number | null = null;
   private restoreOk = new Set<string>();
   private readonly vaultKey: Uint8Array;
+  private readonly idKey: Uint8Array;
+  /** entry id -> digest of its 152598c2 row, while that row may still be in the store (its move not finished) */
+  private legacyFrom = new Map<string, string>();
 
   constructor(
     private readonly store: KeyValueStore,
@@ -124,20 +157,65 @@ export class Vault {
     readonly mode: 'everlasting' | 'recoverable',
     private readonly clock: () => number = () => Date.now(),
   ) {
-    this.vaultKey = hkdf(sha256, bk, new Uint8Array(0), utf8('P01/v2/vault'), 32);
+    this.vaultKey = vaultKeyOf(bk);
+    this.idKey = idKeyOf(this.vaultKey);
   }
 
   localMedia(): BackupMedium[] {
     return this.media.filter((m) => m.kind === 'local');
   }
 
+  private rowKey(id: string): string {
+    return rowOf(this.idKey, id);
+  }
+
+  private async putRow(e: VaultEntry): Promise<void> {
+    const from = this.legacyFrom.get(e.id);
+    await this.store.put(this.rowKey(e.id), sealBackup(this.vaultKey, enc(from ? { e, from } : { e }), this.rng));
+  }
+
+  private async dropRow(id: string): Promise<void> {
+    if (this.legacyFrom.has(id)) {
+      await this.store.delete(LEGACY_ROW + id);
+      this.legacyFrom.delete(id);
+    }
+    await this.store.delete(this.rowKey(id));
+  }
+
+  /**
+   * Every row is opened before anything is written (a row of another vault key throws: a restore with other words
+   * changes nothing). Then each 152598c2 row is moved: written under its new name, then deleted. A crash between the
+   * two leaves both rows: the moved copy stands when it was copied from that very old row (its later changes too),
+   * else the old row is newer (a tab still on 152598c2 wrote it again) and is moved again. A write or a delete that
+   * fails leaves both rows and marks the copy, and the next load finishes the move.
+   */
   async load(): Promise<void> {
+    const moved = new Map<string, Row>();
+    const legacy: { key: string; e: VaultEntry; from: string }[] = [];
     for (const k of await this.store.keys()) {
-      if (!k.startsWith('v2e:')) continue;
+      if (!isVaultRow(k)) continue;
       const b = await this.store.get(k);
       if (!b) continue;
-      const e = dec<VaultEntry>(openBackup(this.vaultKey, b));
-      this.entries.set(e.id, e);
+      const plain = openBackup(this.vaultKey, b);
+      if (k.startsWith(ROW)) {
+        const r = dec<Row>(plain);
+        moved.set(r.e.id, r);
+      } else legacy.push({ key: k, e: dec<VaultEntry>(plain), from: rowDigest(b) });
+    }
+    for (const r of moved.values()) this.entries.set(r.e.id, r.e);
+    for (const l of legacy) {
+      const id = l.e.id;
+      this.legacyFrom.set(id, l.from);
+      try {
+        if (moved.get(id)?.from !== l.from) {
+          this.entries.set(id, l.e);
+          await this.putRow(l.e);
+        }
+        await this.store.delete(l.key);
+        this.legacyFrom.delete(id);
+      } catch {
+        /* both rows stay, the copy marked: the next load finishes the move */
+      }
     }
   }
 
@@ -173,7 +251,7 @@ export class Vault {
     for (const n of news) this.entries.set(n.id, { ...n, status: 'pending', createdAt: now });
     try {
       await this.flushLocal(news.map((n) => n.id));
-      for (const n of news) await this.store.put(`v2e:${n.id}`, sealBackup(this.vaultKey, enc(this.entries.get(n.id)), this.rng));
+      for (const n of news) await this.putRow(this.entries.get(n.id)!);
     } catch (e) {
       this.entries = before;
       for (const n of news) this.onMedia.delete(n.id);
@@ -186,7 +264,7 @@ export class Vault {
     for (const e of entries) {
       if (this.entries.has(e.id)) continue;
       this.entries.set(e.id, e);
-      await this.store.put(`v2e:${e.id}`, sealBackup(this.vaultKey, enc(e), this.rng));
+      await this.putRow(e);
     }
   }
 
@@ -199,7 +277,7 @@ export class Vault {
     this.entries.set(id, next);
     try {
       await this.flushLocal([id]);
-      await this.store.put(`v2e:${id}`, sealBackup(this.vaultKey, enc(next), this.rng));
+      await this.putRow(next);
     } catch (err) {
       this.entries.set(id, prev);
       throw err instanceof BackupWriteError ? err : new BackupWriteError(String(err));
@@ -259,7 +337,7 @@ export class Vault {
         (c.kind === 'after-block-height' && blockHeight > c.height);
       if (!gone) continue;
       this.entries.delete(e.id);
-      await this.store.delete(`v2e:${e.id}`);
+      await this.dropRow(e.id);
       cleared.push(e.id);
     }
     if (cleared.length) await this.flushLocal([]);
@@ -274,7 +352,7 @@ export class Vault {
       this.entries.delete(id);
       this.onMedia.delete(id);
       this.inOnline.delete(id);
-      await this.store.delete(`v2e:${id}`);
+      await this.dropRow(id);
     }
     await this.flushLocal([]);
   }
@@ -284,7 +362,7 @@ export class Vault {
     if (!e) return;
     if (e.clear.kind !== 'until-paid') throw new Error('not a request or link');
     this.entries.delete(id);
-    await this.store.delete(`v2e:${id}`);
+    await this.dropRow(id);
     await this.flushLocal([]);
   }
 
