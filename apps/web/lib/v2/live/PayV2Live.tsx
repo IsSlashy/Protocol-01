@@ -408,7 +408,8 @@ export default function PayV2Live(props: {
         if (pb && !pb.canRestore()) throw Object.assign(new Error("this private balance holds notes or requests"), { code: "not-empty" });
         if (pb) await pb.restore(words);
         const next = pb ?? (await restorePrivateBalance({ ...open, words }));
-        // the screens' own keys of the balance that was here (its static address, a scheduled send, the flow record)
+        // the screens' own keys of the balance that was here (its static address, a scheduled send, the flow record):
+        // sealed, they went with it (pool-core PrivateBalance.records); in clear (152598c2, not moved yet), here
         for (const k of [ADDRESS_KEY, SCHEDULE_KEY, FLOW_RECORD_KEY]) await store.delete(k).catch(() => {});
         await show(next);
       };

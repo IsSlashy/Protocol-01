@@ -33,6 +33,8 @@ import type { StyxEvent, StyxWalletDeps } from './wallet/types';
 const SEALED_PREFIXES = ['wallet:', 'easy:'];
 const MS_KEY = 'wallet:ms';
 const NOTED_KEY = 'easy:words-noted';
+/** PrivateBalance.records: the app's own records of this balance (hardening 2026-10-19, vaultids) */
+const RECORDS_PREFIX = 'easy:app:';
 
 export { localKeyFromSignature, unlockMessage } from './localKey';
 /** moved to mirror/index.ts (rangeblocks-2026-10-17: a mirror range carries its windows in this form) */
@@ -372,6 +374,12 @@ export interface BackupReminder {
 export interface PrivateBalance {
   /** the open core: requests, payments, claims, deposits */
   readonly wallet: StyxWallet;
+  /**
+   * The app's own records of this balance (the screens' Styx address, a scheduled send, the guard decisions, the short
+   * links' ids and times), sealed under the local key like the master secret (hardening 2026-10-19, vaultids: a dump of
+   * the browser's storage without the wallet names nothing). They go with the balance at a restore.
+   */
+  readonly records: KeyValueStore;
   /** this open made a new private balance */
   readonly created: boolean;
   sync(): Promise<void>;
@@ -513,6 +521,12 @@ export async function openPrivateBalance(o: OpenOptions & { restoreWords?: strin
     },
     get created() {
       return created;
+    },
+    records: {
+      get: (k) => storage.get(RECORDS_PREFIX + k),
+      put: (k, v) => storage.put(RECORDS_PREFIX + k, v),
+      delete: (k) => storage.delete(RECORDS_PREFIX + k),
+      keys: async () => (await storage.keys()).filter((k) => k.startsWith(RECORDS_PREFIX)).map((k) => k.slice(RECORDS_PREFIX.length)),
     },
     sync: () => runner.run(),
     syncState: () => runner.state(),

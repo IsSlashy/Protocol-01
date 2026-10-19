@@ -310,6 +310,33 @@ async function shown(pb: { wallet: StyxWallet }) {
   };
 }
 
+describe("an app's records of a balance (PrivateBalance.records)", () => {
+  it('are sealed under the local key under easy:app:<name>, another signature cannot read them, and they go with the balance at a restore', async () => {
+    const S = setting();
+    const storage = new MemoryStore();
+    const pb = await openPrivateBalance({ deps: S.deps, storage, localKey: KEY, retryMs: [] });
+    const text = 'A'.repeat(64);
+    await pb.records.put('static-address', utf8(text));
+    expect(await pb.records.keys()).toEqual(['static-address']);
+    expect(new TextDecoder().decode((await pb.records.get('static-address'))!)).toBe(text);
+    expect(Buffer.from(storage.m.get('easy:app:static-address')!).toString('latin1')).not.toContain('A'.repeat(16));
+    await expect(sealedStorage(storage, KEY_PAYER).get('easy:app:static-address')).rejects.toThrow();
+    // the balance made here holds its static address only: a restore replaces it, rows and records
+    await pb.wallet.staticAddress();
+    expect(pb.canRestore()).toBe(true);
+    const other = await openPrivateBalance({ deps: S.deps, storage: new MemoryStore(), localKey: KEY_PAYER, retryMs: [] });
+    const words = await other.words();
+    other.close();
+    await pb.restore(words);
+    expect(await pb.records.keys()).toEqual([]);
+    expect([...storage.m.keys()].filter((k) => k.startsWith('easy:app:') || k.startsWith('v2h:'))).toEqual([]);
+    pb.close();
+    const again = await openPrivateBalance({ deps: S.deps, storage, localKey: KEY, retryMs: [] });
+    expect(await again.words()).toEqual(words);
+    again.close();
+  }, 120_000);
+});
+
 describe('a full cycle (deposit, payment received, open request, exit, link payment)', () => {
   it('the raw store names nothing; the same balance as 152598c2 kept it opens with the same balance, and a crash in its move changes nothing', async () => {
     const S = setting();
