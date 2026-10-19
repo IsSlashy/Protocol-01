@@ -7,7 +7,7 @@ import { PublicKey } from '@solana/web3.js';
 import { concat, fromHex, toHex, u64le } from '../felt';
 import type { NoteHashes } from '../hashes';
 import { sliceRequest, type OwnNote } from '../notes';
-import { claimOf, matchRequestRecord, openAmountOf, selfValueOf } from '../records';
+import { claimOf, matchRequestRecord, requestAmounts, selfValueOf } from '../records';
 import { changeSecrets, claimSecrets, selfTag } from '../keys';
 import { pkLimbs, type Slot1State } from '../vjs';
 import { ed25519 } from '@noble/curves/ed25519.js';
@@ -94,6 +94,22 @@ export const SELF_ATTEMPTS = MAX_ATTEMPT_INDEX + 1;
 
 /** Static addresses to scan: X-Wing secret of each d, and its blind when the vault holds it (else detection only). */
 export interface StaticScan { pool: Uint8Array; keys: { d: number; sk: Uint8Array; beta?: Uint8Array }[] }
+
+/**
+ * C3 2026-10-19: the amount of a payment to a request, among `amounts` (a fixed amount is the request's own; an open one
+ * is read from the body under the record's own pad, then under the raw pad of the records paid before C3), kept only
+ * when it rebuilds the landed commitment `cm`. A candidate that is not a field element is not the one.
+ */
+function requestPayment(h: NoteHashes, amounts: bigint[], o: Uint8Array, S: Uint8Array, nf: Uint8Array, cm: Uint8Array): { v: bigint; cm: Uint8Array } | null {
+  const sl = sliceRequest(S);
+  const x = h.noteX(o, sl.psi, sl.r);
+  for (const v of amounts) {
+    let leaf: Uint8Array;
+    try { leaf = h.leaf(v, 0n, 0n, nf, x, sl.r); } catch { continue; }
+    if (toHex(leaf) === toHex(cm)) return { v, cm: leaf };
+  }
+  return null;
+}
 
 /** A detected static-address payment becomes a spendable note once beta_d is known and the commitment checks. */
 async function staticNote(h: NoteHashes, nk: Uint8Array, vault: Vault, det: Record<string, string>, beta: Uint8Array): Promise<string | null> {
@@ -221,11 +237,11 @@ export async function scanEvents(h: NoteHashes, nk: Uint8Array, vault: Vault, ev
           const S = fromHex(q.data.S);
           const i = matchRequestRecord(ev.meta.records[j], S, l.nf1, j);
           if (i === null) continue;
-          const v = BigInt(q.data.amount) === 0n ? openAmountOf(ev.meta.records[j], S, i) : BigInt(q.data.amount);
+          const fixed = BigInt(q.data.amount);
+          const paid = requestPayment(h, fixed === 0n ? requestAmounts(ev.meta.records[j], S, l.nf1, j, i) : [fixed], fromHex(q.data.o), S, nfs[j], cms[j]);
+          if (!paid) continue; // a tag without the matching note: ignored
+          const { v, cm } = paid;
           const sl = sliceRequest(S);
-          const o = fromHex(q.data.o);
-          const cm = h.leaf(v, 0n, 0n, nfs[j], h.noteX(o, sl.psi, sl.r), sl.r);
-          if (toHex(cm) !== toHex(cms[j])) continue; // a tag without the matching note: ignored
           const id = `note:${toHex(cm)}`;
           const data = {
             v: v.toString(), a: '0', kind: '0', okind: '0', d: '0', beta: q.data.beta, rho: toHex(nfs[j]), psi: toHex(sl.psi), r: toHex(sl.r), s: toHex(sl.r),
@@ -243,10 +259,10 @@ export async function scanEvents(h: NoteHashes, nk: Uint8Array, vault: Vault, ev
         for (const q of found ? [] : recover?.requests ?? []) {
           const i = matchRequestRecord(ev.meta.records[j], q.S, l.nf1, j);
           if (i === null) continue;
-          const v = openAmountOf(ev.meta.records[j], q.S, i);
+          const paid = requestPayment(h, requestAmounts(ev.meta.records[j], q.S, l.nf1, j, i), q.o, q.S, nfs[j], cms[j]);
+          if (!paid) continue; // a fixed amount paid before decision 79 is not in the record: not found from the words
+          const { v, cm } = paid;
           const sl = sliceRequest(q.S);
-          const cm = h.leaf(v, 0n, 0n, nfs[j], h.noteX(q.o, sl.psi, sl.r), sl.r);
-          if (toHex(cm) !== toHex(cms[j])) continue; // a fixed amount is not in the record: not found from the words
           const id = `note:${toHex(cm)}`;
           if (!vault.get(id)) {
             const data = {
