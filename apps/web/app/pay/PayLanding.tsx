@@ -6,6 +6,7 @@ import { useLocale, useT } from "@/i18n";
 import StyxScene from "../_styx/StyxScene";
 import { formatSol } from "@/lib/pay-v2/amount";
 import { appPayPath, payLinkExpired, readPayFragment, type PayLink } from "@/lib/pay-v2/payLink";
+import { KEPT_PAY, keepInEntry, keptInEntry } from "@/lib/pay-v2/keptFragment";
 
 /** a fragment that names a payment; anything else (none, "#app", the skip link) is not a payment link */
 const PAY_FRAGMENT = /^#(request|address)=/;
@@ -18,6 +19,8 @@ const PAY_FRAGMENT = /^#(request|address)=/;
  * (components/pay/v2/AppV2.tsx). A damaged link or an expired request gets a plain state saying so. The page sends
  * the fragment nowhere: it makes no request of its own, and a browser never puts a fragment in a request or a Referer.
  * `forward` is the navigation of a plain /pay to /app (replaced in tests).
+ * I4 (2026-10-19): the fragment leaves the address bar as soon as it is read; the tab's own history entry keeps it
+ * (history.state, never localStorage), so a reload or Back shows the same payment instead of going on to /app.
  */
 export default function PayLanding({ forward }: { forward?: (url: string) => void }) {
   const t = useT();
@@ -26,14 +29,20 @@ export default function PayLanding({ forward }: { forward?: (url: string) => voi
   const [link, setLink] = useState<PayLink | null | undefined>(undefined);
 
   useEffect(() => {
+    const take = (hash: string) => {
+      keepInEntry(KEPT_PAY, hash);
+      setLink(readPayFragment(hash));
+    };
     const hash = window.location.hash;
-    if (!PAY_FRAGMENT.test(hash)) {
+    const kept = keptInEntry(KEPT_PAY);
+    if (PAY_FRAGMENT.test(hash)) take(hash);
+    else if (!hash && kept && PAY_FRAGMENT.test(kept)) setLink(readPayFragment(kept));
+    else {
       (forward ?? ((url: string) => window.location.replace(url)))(`/app${hash}`);
       return;
     }
-    setLink(readPayFragment(hash));
     // another link pasted into this tab changes the fragment only
-    const reread = () => PAY_FRAGMENT.test(window.location.hash) && setLink(readPayFragment(window.location.hash));
+    const reread = () => PAY_FRAGMENT.test(window.location.hash) && take(window.location.hash);
     window.addEventListener("hashchange", reread);
     return () => window.removeEventListener("hashchange", reread);
     // read once, at mount: `forward` is a test seam, not a dependency
