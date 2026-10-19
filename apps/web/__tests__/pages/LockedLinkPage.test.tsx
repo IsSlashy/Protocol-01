@@ -77,6 +77,23 @@ afterEach(() => {
 });
 
 describe('/r: a locked link', () => {
+  it('verify10 F2: the claim page opens the X popup with window.open and keeps the opener (no noopener, no noreferrer), so /x/login sees a page of this site', async () => {
+    const w = world();
+    window.history.replaceState(null, '', `/r#${base64url(w.s)}`);
+    const spy = vi.spyOn(window, 'open').mockImplementation(() => window);
+    const { default: ShortLinkLanding } = await import('@/app/r/ShortLinkLanding');
+    render(<ShortLinkLanding read={w.read} xlock={w.client} />);
+    await act(async () => {});
+    await act(async () => {});
+    fireEvent.click(screen.getByRole('button', { name: en.xlock.button }));
+    expect(spy).toHaveBeenCalledTimes(1);
+    const [url, name, features] = spy.mock.calls[0] as [string, string, string];
+    expect(url.startsWith('/x/login#')).toBe(true);
+    expect(name).toBe('styx-x-login');
+    expect(features).not.toMatch(/noopener|noreferrer/);
+    cleanup();
+  });
+
   it('opens to "locked": no amount, no claim landing, the link\'s text nowhere in the tab', async () => {
     const w = world();
     await open(w);
