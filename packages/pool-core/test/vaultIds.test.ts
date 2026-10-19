@@ -255,6 +255,48 @@ describe('a store written by 152598c2 (devnet users) opens on the new code', () 
     expect(legacyRows(store)).toEqual([]);
   });
 
+  it('while a 152598c2 row may remain (its delete failed), every delete takes it too: nothing expired, merged or paid comes back (verify 2026-10-19, mutants V01 to V03)', async () => {
+    const bk = randomBytes(rng, 32);
+    const { store, want, ids } = await oldStore(bk);
+    const f = flaky(store, { del: (k) => k.startsWith('v2e:') });
+    const v = new Vault(f.store, [], bk, rng, 'recoverable');
+    await v.load();
+    f.st.on = false;
+    expect(legacyRows(store)).toHaveLength(ids.length);
+    // the session goes on: the expired entries are cleared (the deposit past its block height, the attempt past its
+    // slot), a copy is merged away (dupnote repair), a request is paid
+    const merged = want.find((e) => e.id.startsWith('out:'))!.id;
+    const req = want.find((e) => e.type === 'request')!.id;
+    const expired = await v.clearExpired(6, 11);
+    expect(expired.sort()).toEqual(want.filter((e) => e.id.startsWith('dep:') || e.id.startsWith('attempt:')).map((e) => e.id).sort());
+    await v.remove([merged]);
+    await v.markPaid(req);
+    const gone = [...expired, merged, req];
+    const next = new Vault(store, [], bk, rng, 'recoverable');
+    await next.load();
+    expect(next.all().map((e) => e.id).sort()).toEqual(ids.filter((id) => !gone.includes(id)).sort());
+    expect(legacyRows(store)).toEqual([]);
+  });
+
+  it('a recovery whose delete fails again keeps the copy marked: a change made in that session stands at the next open (verify 2026-10-19, mutant V04)', async () => {
+    const bk = randomBytes(rng, 32);
+    const { store, want } = await oldStore(bk);
+    const f = flaky(store, { del: (k) => k.startsWith('v2e:') });
+    // the first open writes the copies, then its deletes fail; the second finds both rows (the copies stand) and its
+    // deletes fail again
+    await new Vault(f.store, [], bk, rng, 'recoverable').load();
+    const second = new Vault(f.store, [], bk, rng, 'recoverable');
+    await second.load();
+    f.st.on = false;
+    const note = want.find((e) => e.id.startsWith('note:'))!;
+    await second.update(note.id, { data: { spent: '1' } });
+    const third = new Vault(store, [], bk, rng, 'recoverable');
+    await third.load();
+    expect(third.get(note.id)!.data.spent).toBe('1');
+    expect(third.all()).toHaveLength(want.length);
+    expect(legacyRows(store)).toEqual([]);
+  });
+
   it('a row of another vault key refuses the whole open before anything is moved (a restore with other words changes nothing)', async () => {
     const bk = randomBytes(rng, 32);
     const { store } = await oldStore(bk);
@@ -430,5 +472,35 @@ describe('a full cycle (deposit, payment received, open request, exit, link paym
     expect(back.wallet.vault().all().map((e) => e.id)).toEqual(expect.arrayContaining(ids));
     back.close();
     expect(legacyRows(storage)).toEqual([]);
+  }, 120_000);
+
+  it('a restore that replaces an empty balance also wipes a 152598c2 row its move could not delete (verify 2026-10-19, mutant V08)', async () => {
+    const S = setting();
+    const windows = new MemoryStore();
+    const made = await openPrivateBalance({ deps: S.deps, storage: new MemoryStore(), windows, localKey: KEY, retryMs: [] });
+    await made.wallet.staticAddress();
+    const kept = made.wallet.vault().all();
+    const words = await made.words();
+    made.close();
+    const other = await openPrivateBalance({ deps: S.deps, storage: new MemoryStore(), windows, localKey: KEY_PAYER, retryMs: [] });
+    const otherWords = await other.words();
+    other.close();
+    // the device as 152598c2 left it: the master secret sealed under KEY, the static entry under its old row name
+    const inner = new MemoryStore();
+    await sealedStorage(inner, KEY).put('wallet:ms', msFromWords(words));
+    await sealedStorage(inner, KEY).put('wallet:mode', utf8('recoverable'));
+    await new Vault152598c2(inner, [], deriveKeys(msFromWords(words)).bk, rng, 'recoverable').importEntries(kept);
+    // the move at open cannot delete the old row (a tab closed between the two writes)
+    const f = flaky(inner, { del: (k) => k.startsWith('v2e:') });
+    const pb = await openPrivateBalance({ deps: S.deps, storage: f.store, windows, localKey: KEY, retryMs: [] });
+    f.st.on = false;
+    expect(legacyRows(inner)).toHaveLength(kept.length);
+    expect(pb.canRestore()).toBe(true);
+    await pb.restore(otherWords);
+    pb.close();
+    expect(legacyRows(inner)).toEqual([]);
+    const again = await openPrivateBalance({ deps: S.deps, storage: inner, windows, localKey: KEY, retryMs: [] });
+    expect(await again.words()).toEqual(otherWords);
+    again.close();
   }, 120_000);
 });
