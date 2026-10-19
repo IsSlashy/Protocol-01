@@ -258,4 +258,27 @@ describe('the screens keep their records sealed under the local key (B1)', () =>
     expect(raw.m.get('v2:static-address')).toBe(ADDRESS);
     expect(raw.m.get('v2:scheduled-send')).toBe(JSON.stringify(SAVED));
   });
+  it('a record both sealed and in clear after a move that could not finish: the latest quiet times are kept, and the sealed schedule is read, never the stale clear one (verify 2026-10-19, mutants R02 and R03)', async () => {
+    const raw = rawStore();
+    const records = recordsOf(raw);
+    const enc = (v: unknown) => new TextEncoder().encode(JSON.stringify(v));
+    const SAVED2: SavedSchedule = { ...SAVED, amountLamports: '888000000' };
+    await records.put('short-links-quiet', enc('1800000100:1800000900'));
+    raw.m.set('v2:short-links-quiet', '1800000500:1800000300');
+    await records.put('scheduled-send', enc(JSON.stringify(SAVED2)));
+    raw.m.set('v2:scheduled-send', JSON.stringify(SAVED));
+    // the stale clear schedule cannot be deleted at this open (a tab closed between the two writes)
+    const del = raw.delete;
+    let failing = true;
+    raw.delete = async (k) => {
+      if (failing && k === 'v2:scheduled-send') throw new Error('closed');
+      return del(k);
+    };
+    const n = await page(raw, { now: T0, records, makes: false });
+    failing = false;
+    expect(JSON.parse(new TextDecoder().decode((await records.get('short-links-quiet'))!))).toBe('1800000500:1800000900');
+    expect(raw.m.has('v2:short-links-quiet')).toBe(false);
+    expect(raw.m.has('v2:scheduled-send')).toBe(true);
+    expect(await n.live.view().scheduleStore.load()).toEqual(SAVED2);
+  });
 });

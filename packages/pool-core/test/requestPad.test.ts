@@ -190,4 +190,14 @@ describe('C3: the payee finds payments made under either pad', () => {
     ], 0n);
     expect(hits.map((x) => x.v)).toEqual([200_000_000n, 70_000_000n]);
   });
+  it('a fixed-amount request whose record matches but whose landed note holds another amount credits nothing (verify 2026-10-19, mutant P01)', async () => {
+    const P = payee();
+    const fixed = await P.vaultRequest(200_000_000n);
+    const nf1 = nf();
+    // the tag names this request and the body says its 200,000,000 lamports; the note that landed holds 150,000,000
+    const hits = await scanEvents(h, P.nk, P.W.vault, [landing(specRecord(fixed.S, nf1, 0, 0, 200_000_000n), P.cmOf(fixed.S, fixed.beta, 150_000_000n, nf1), nf1)], 0n);
+    expect(hits).toEqual([]);
+    expect(P.received()).toEqual([]);
+    expect(P.W.vault.get(fixed.id)?.data.paid).toBeUndefined();
+  });
 });
