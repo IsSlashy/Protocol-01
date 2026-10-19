@@ -51,7 +51,7 @@ describe('record bodies stay uniform with the value in them (decision 79)', () =
     expect(selfValueOf(rec, randomBytes(platformCsprng, 32), nf1, 1, 2)).not.toBe(987_654_321n);
     const S = freshRequestSecret(platformCsprng);
     const req = buildRecord({ kind: 'request', S, nf1, j: 0, i: 1, openAmount: 200_000_000n }, platformCsprng);
-    expect(openAmountOf(req, S, 1)).toBe(200_000_000n);
+    expect(openAmountOf(req, S, nf1, 0, 1)).toBe(200_000_000n);
   });
 
   it('the same value in every record: the body bytes are as uniform as the open-amount reference, and never repeat', () => {

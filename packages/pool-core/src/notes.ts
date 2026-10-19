@@ -1,6 +1,7 @@
 /**
  * Notes, leaves, nullifiers (SPEC-DELTA 4.2, 4.4) and one-time requests (4.3).
  */
+import { hkdf } from '@noble/hashes/hkdf.js';
 import { sha256 } from '@noble/hashes/sha2.js';
 import { concat, limbsCanonical, readU64le, u64le, utf8 } from './felt';
 import type { NoteHashes } from './hashes';
@@ -85,7 +86,7 @@ export const REQUEST_RAW_BYTES = 233;
 export const REQUEST_VERSION = 1;
 
 export interface RequestSecret {
-  /** S = t_key (32) || pad_0 (8) || pad_1 (8) || pad_2 (8) || psi (64) || r (64) */
+  /** S = t_key (32) || pad_0 (8) || pad_1 (8) || pad_2 (8) || psi (64) || r (64); the raw pads only reopen records paid before C3 (requestPad) */
   S: Uint8Array;
 }
 
@@ -132,6 +133,16 @@ export function decodeRequest(text: string): RequestCode {
 /** Request tag of output j at attempt i: SHA-256("P01/v2/req-tag" || t_key || nf_1 || u8(j) || u8(i))[0..16]. */
 export function requestTag(tKey: Uint8Array, nf1: Uint8Array, j: number, i: number): Uint8Array {
   return sha256(concat(utf8('P01/v2/req-tag'), tKey, nf1, Uint8Array.of(j), Uint8Array.of(i))).slice(0, 16);
+}
+
+/**
+ * C3 (plan review 2026-10-19): the pad of the amount in a request record of output j at attempt i, the first 8 bytes
+ * of HKDF-SHA256(ikm t_key, salt "P01/v2/req-pad", info nf_1 || u8(j) || u8(i)). It mixes nf_1 as the tag does: the raw
+ * pad_i of S it replaces was the same for every payer of one request, so two payments at attempt 0 shared a body head
+ * (a fixed amount) or XORed to v_a XOR v_b, a public link to one payee.
+ */
+export function requestPad(tKey: Uint8Array, nf1: Uint8Array, j: number, i: number): Uint8Array {
+  return hkdf(sha256, tKey, utf8('P01/v2/req-pad'), concat(nf1, Uint8Array.of(j), Uint8Array.of(i)), 8);
 }
 
 export function base64url(b: Uint8Array): string {

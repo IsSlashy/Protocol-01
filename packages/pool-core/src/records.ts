@@ -8,7 +8,7 @@
 import { ml_kem768_x25519 } from '@noble/post-quantum/hybrid.js';
 import { concat, u64le } from './felt';
 import { randomBytes, type Csprng } from './rng';
-import { requestTag, sliceRequest } from './notes';
+import { requestPad, requestTag, sliceRequest } from './notes';
 import { claimPad, claimTag, selfPad, selfTag } from './keys';
 import { RECORD_BYTES } from './constants';
 
@@ -66,7 +66,8 @@ export function buildRecord(spec: RecordSpec, rng: Csprng): Uint8Array {
       tag = requestTag(q.tKey, spec.nf1, spec.j, spec.i);
       if (spec.openAmount !== undefined) {
         const m = u64le(spec.openAmount);
-        const pad = q.pads[spec.i];
+        // C3 2026-10-19: a pad of this payment's own (it mixes nf_1), never the raw pad_i of S that every payer shared
+        const pad = requestPad(q.tKey, spec.nf1, spec.j, spec.i);
         for (let k = 0; k < 8; k++) body[k] = m[k] ^ pad[k];
       }
       break;
@@ -108,10 +109,26 @@ export function claimOf(rec: Uint8Array, self: Uint8Array, nf1: Uint8Array, i: n
   return { seed: b.slice(0, 16), v: dv.getBigUint64(16, true), tExp: dv.getBigUint64(24, true) };
 }
 
-/** Open amount carried by a matched request record at attempt i. */
-export function openAmountOf(rec: Uint8Array, S: Uint8Array, i: number): bigint {
-  const q = sliceRequest(S);
+function amountUnder(rec: Uint8Array, pad: Uint8Array): bigint {
   const b = rec.slice(TAG_BYTES + KEM_BYTES, TAG_BYTES + KEM_BYTES + 8);
-  for (let k = 0; k < 8; k++) b[k] ^= q.pads[i][k];
+  for (let k = 0; k < 8; k++) b[k] ^= pad[k];
   return new DataView(b.buffer).getBigUint64(0, true);
+}
+
+/** Amount carried by a matched request record of output j at attempt i, under its own pad (C3, requestPad). */
+export function openAmountOf(rec: Uint8Array, S: Uint8Array, nf1: Uint8Array, j: number, i: number): bigint {
+  return amountUnder(rec, requestPad(sliceRequest(S).tKey, nf1, j, i));
+}
+
+/** The same amount as a payer before C3 (2026-10-19) wrote it: under the raw pad_i of S. */
+export function legacyAmountOf(rec: Uint8Array, S: Uint8Array, i: number): bigint {
+  return amountUnder(rec, sliceRequest(S).pads[i]);
+}
+
+/**
+ * The amounts a matched request record may carry, its own pad first, then the raw pad of the records paid before C3.
+ * The body alone cannot tell which: the payee keeps a candidate only if it rebuilds the landed commitment.
+ */
+export function requestAmounts(rec: Uint8Array, S: Uint8Array, nf1: Uint8Array, j: number, i: number): bigint[] {
+  return [openAmountOf(rec, S, nf1, j, i), legacyAmountOf(rec, S, i)];
 }
