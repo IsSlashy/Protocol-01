@@ -175,7 +175,9 @@ describe('relayer: discreet send window', () => {
     await H.relayer.submit('ip', encodeSubmission(makeSub({}, 'discreet')));
     await settle();
     expect((await H.store.keys()).length).toBe(0);
-    expect(H.logs).toContain('refused: discreet-late');
+    // I1 2026-10-19: counted, never logged (a line would date the hand-over)
+    expect(H.relayer.counters().discreet.late).toBe(1);
+    expect(H.logs).toEqual([]);
   });
 });
 

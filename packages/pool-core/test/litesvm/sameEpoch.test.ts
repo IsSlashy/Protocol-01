@@ -96,8 +96,9 @@ describe('two payments in one epoch (litesvm, real programs)', () => {
     const req = await B.createRequest({ amountLamports: 150_000_000n });
     const p = A.planPayment({ to: { kind: 'request', text: req.text }, amountLamports: 150_000_000n });
     const sent = A.send(await A.prepare(p), { mode: 'discreet', waitLandingMs: 120_000 });
-    for (let i = 0; i < 200 && !W.relayerLog.includes('queued: discreet'); i++) await new Promise((r) => setTimeout(r, 100));
-    expect(W.relayerLog).toContain('queued: discreet');
+    // I1 2026-10-19: the relayer counts a stored discreet send, it no longer logs it
+    for (let i = 0; i < 200 && W.svc.relayer.counters().discreet.stored < 1; i++) await new Promise((r) => setTimeout(r, 100));
+    expect(W.svc.relayer.counters().discreet.stored).toBe(1);
     // the end of the discreet window: every release slot has come. WP10c: the window now ends the precheck headroom
     // (150 slots) before t_hi = t_lo + W (3E = 2,250), so that a release always passes the precheck at its slot
     await W.warp(tLo + 2_250 - 150 - W.slot);

@@ -150,6 +150,11 @@ export interface AbuseCounters {
   rejected: Record<CheapReject, number>;
   shed: Record<Shed, number>;
   flows: { started: number; landed: number; failed: number; txCut: number };
+  /**
+   * I1 2026-10-19: the discreet path, counted instead of logged (a log line dates a hand-over, which its random release
+   * hides): stored, released to a flow, refused late or for want of a window at the hand-over, refused at the release
+   */
+  discreet: { stored: number; released: number; late: number; window: number; refusedAtRelease: number };
   /** the float committed in the current hour */
   floatCommitted: bigint;
   queued: number;
@@ -178,6 +183,7 @@ export function createAdmission(cfg: AbuseConfig, now: () => number) {
     rejected: { size: 0, decode: 0, fee: 0, 'v-out': 0, bounds: 0, era: 0, stale: 0, window: 0, 'nullifier-pair': 0, nullifier: 0 },
     shed: { queue: 0, breaker: 0, hourly: 0, float: 0, 'discreet-full': 0, budget: 0, loss: 0 },
     flows: { started: 0, landed: 0, failed: 0, txCut: 0 },
+    discreet: { stored: 0, released: 0, late: 0, window: 0, refusedAtRelease: 0 },
     floatCommitted: 0n, queued: 0, running: 0, maxQueuedSeen: 0, breakerOpen: false, lossToday: 0n,
   };
   const roll = () => {
@@ -204,7 +210,7 @@ export function createAdmission(cfg: AbuseConfig, now: () => number) {
   }
 
   return {
-    counters: (): AbuseCounters => (roll(), { ...c, rejected: { ...c.rejected }, shed: { ...c.shed }, flows: { ...c.flows }, floatCommitted: floatHour, breakerOpen: breakerState() === 'open', lossToday: lossDay }),
+    counters: (): AbuseCounters => (roll(), { ...c, rejected: { ...c.rejected }, shed: { ...c.shed }, flows: { ...c.flows }, discreet: { ...c.discreet }, floatCommitted: floatHour, breakerOpen: breakerState() === 'open', lossToday: lossDay }),
     /** resolves once no admitted job is queued or running */
     drained(): Promise<void> {
       if (running === 0 && queue.length === 0) return Promise.resolve();
@@ -213,6 +219,7 @@ export function createAdmission(cfg: AbuseConfig, now: () => number) {
     received() { c.received++; },
     rejected(r: CheapReject) { c.rejected[r]++; },
     shed(s: Shed) { c.shed[s]++; },
+    discreet(k: keyof AbuseCounters['discreet']) { c.discreet[k]++; },
     /**
      * Admit one job (proof verification, then the flow) that passed the cheap checks into the bounded queue:
      * returns null and queues it, or the reason it is shed. Nothing is spent here.
