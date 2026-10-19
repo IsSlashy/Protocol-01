@@ -5,8 +5,17 @@ import { SpeedInsights } from '@vercel/speed-insights/next';
 import { usePathname } from 'next/navigation';
 
 /**
- * Vercel Analytics and Speed Insights, mounted everywhere EXCEPT the routes
- * that render the pay app.
+ * Vercel Analytics and Speed Insights, mounted on the marketing pages ONLY
+ * (ipkeep-2026-10-19, founder pick A): an allow-list, so a page nobody listed
+ * reports nothing.
+ *
+ * 🚨 WHY AN ALLOW-LIST NOW. Until 2026-10-19 this was a deny-list of the pay,
+ * link and frame routes, and every other page reported. Measured on production
+ * that day: a pageview went out from /sdk-demo (it connects a wallet),
+ * /demo/auth (the sign-in mock), /admin, and from the 404 page at /x/login and
+ * /x/callback, the X sign-in pages another branch is adding. Each new private
+ * page had to remember to join the list; now a page has to be added on purpose
+ * to report at all, and a 404 reports nothing.
  *
  * 🚨 WHY THIS EXISTS. Both were mounted in the root layout, and `app/(pay)` is a
  * route group with no layout of its own, so they inherited straight onto `/app`.
@@ -28,8 +37,8 @@ import { usePathname } from 'next/navigation';
  *
  * ⚠️ WHAT THIS COSTS, SO NOBODY "FIXES" IT BACK. The landing page reports no
  * pageviews and no web vitals any more. That is the price of putting the
- * product on the landing page. Every other page keeps both ("every other page
- * still mounts both beacons").
+ * product on the landing page. The marketing pages below keep both ("every
+ * marketing page mounts both beacons, every other page none").
  *
  * ⚠️ WHAT THIS DOES NOT CHANGE. Vercel hosts the site and receives the IP, path
  * and time of every page and `/api/*` request regardless; the privacy policy
@@ -70,16 +79,38 @@ const PAYMENT_LINK_ROUTES = ['/pay', '/claim', '/r', '/x'] as const;
 const EMBED_ROUTES = ['/embed'] as const;
 
 /**
- * True when `pathname` renders the pay app, and ALSO when it cannot be read.
- * `usePathname()` is null outside the App Router; a guard that does not know
+ * The X sign-in pages (/x/login, /x/callback, from the x-lock branch), the SDK demo (it connects a wallet), the
+ * sign-in mock, the admin console and the dev panels (a wallet provider, a 404 in production). Not marketing, so they
+ * fall outside MARKETING_ROUTES anyway; named so the reason survives (ipkeep-2026-10-19).
+ */
+const SIGN_IN_AND_TOOL_ROUTES = ['/x', '/sdk-demo', '/demo/auth', '/admin', '/dev'] as const;
+
+/**
+ * The only pages that report (founder 2026-10-19: analytics where already accepted, the marketing pages). None of them
+ * holds a wallet, a payment link, a claim or a sign-in: `__tests__/lib/analyticsScope.test.ts` walks each one's import
+ * graph to the wallet provider and the wallet adapters. Each entry is a prefix: /whitepaper covers /whitepaper/v1,
+ * /waitlist its confirmed, invalid and removed pages.
+ */
+const MARKETING_ROUTES = [
+  '/docs', '/privacy', '/terms', '/security', '/licenses', '/careers', '/changelog', '/roadmap', '/updates',
+  '/whitepaper', '/founder', '/parcours', '/card', '/extension', '/explorer', '/waitlist', '/demo/pitch',
+] as const;
+
+function under(path: string, route: string): boolean {
+  return path === route || path.startsWith(`${route}/`);
+}
+
+/**
+ * True unless `pathname` is a marketing page: the pay app, a payment link's page, a frame, a sign-in page, a tool, a
+ * 404, and a pathname that cannot be read. `usePathname()` is null outside the App Router; a guard that does not know
  * where it is answers the private way ("an unknown pathname mounts nothing").
  */
 function isPayAppRoute(pathname: string | null | undefined): boolean {
   if (typeof pathname !== 'string' || pathname.length === 0) return true;
   const path = pathname.replace(/\/+$/, '') || '/';
-  return [...PAY_APP_ROUTES, ...PAYMENT_LINK_ROUTES, ...EMBED_ROUTES].some((route) =>
-    route === '/' ? path === '/' : path === route || path.startsWith(`${route}/`),
-  );
+  const named = [...PAY_APP_ROUTES, ...PAYMENT_LINK_ROUTES, ...EMBED_ROUTES, ...SIGN_IN_AND_TOOL_ROUTES];
+  if (named.some((route) => (route === '/' ? path === '/' : under(path, route)))) return true;
+  return !MARKETING_ROUTES.some((route) => under(path, route));
 }
 
 /**

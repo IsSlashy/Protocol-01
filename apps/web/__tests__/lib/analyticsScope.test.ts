@@ -101,10 +101,11 @@ function resolveImport(from: string, spec: string): string | null {
 }
 
 const importCache = new Map<string, string[]>();
+const specCache = new Map<string, string[]>();
 
-/** Every local module a file pulls in at runtime. `import type` mounts nothing. */
-function importsOf(file: string): string[] {
-  const cached = importCache.get(file);
+/** Every module specifier a file pulls in at runtime, local or a package. `import type` mounts nothing. */
+function specsOf(file: string): string[] {
+  const cached = specCache.get(file);
   if (cached) return cached;
   const code = readFileSync(file, 'utf8')
     .replace(/\/\*[\s\S]*?\*\//g, '')
@@ -118,8 +119,16 @@ function importsOf(file: string): string[] {
     /\brequire\s*\(\s*['"]([^'"]+)['"]\s*\)/g,
   ];
   for (const re of patterns) for (const m of code.matchAll(re)) specs.add(m[1]!);
+  specCache.set(file, [...specs]);
+  return [...specs];
+}
+
+/** Every local module a file pulls in at runtime. */
+function importsOf(file: string): string[] {
+  const cached = importCache.get(file);
+  if (cached) return cached;
   const out: string[] = [];
-  for (const spec of specs) {
+  for (const spec of specsOf(file)) {
     const hit = resolveImport(file, spec);
     if (hit) out.push(hit);
   }
@@ -127,12 +136,13 @@ function importsOf(file: string): string[] {
   return out;
 }
 
-function reaches(entry: string, target: string): boolean {
+function reaches(entry: string, target: string | ((file: string) => boolean)): boolean {
+  const hit = typeof target === 'string' ? (file: string) => file === target : target;
   const stack = [entry];
   const visited = new Set<string>();
   while (stack.length > 0) {
     const file = stack.pop()!;
-    if (file === target) return true;
+    if (hit(file)) return true;
     if (visited.has(file)) continue;
     visited.add(file);
     if (!/\.(tsx?|jsx?|mjs)$/.test(file)) continue;
@@ -192,6 +202,29 @@ const LINK_ROUTES = ['/pay', '/claim', '/r', '/x/login', '/x/callback'];
 const EMBED_ROUTES = ['/embed/sample-integrator', '/embed/pair'];
 const OTHER_ROUTES = ALL_PAGES.map(routeOf).filter((r) => !PAY_ROUTES.includes(r) && !LINK_ROUTES.includes(r) && !EMBED_ROUTES.includes(r));
 
+/**
+ * ipkeep-2026-10-19: the pages that handle a wallet, derived like the pay routes. A page reaches the site's wallet
+ * provider, or a module that imports a wallet adapter or the extension's React bindings. Measured on production that
+ * day: /sdk-demo (a wallet connect) sent a pageview.
+ */
+const WALLET_PROVIDER = join(WEB, 'components/WalletProvider.tsx');
+const WALLET_PACKAGES = /^(@solana\/wallet-adapter-react(-ui)?|@protocol-01\/p01-js\/react)$/;
+const handlesWallet = (file: string) =>
+  file === WALLET_PROVIDER || (/\.(tsx?|jsx?|mjs)$/.test(file) && specsOf(file).some((s) => WALLET_PACKAGES.test(s)));
+const WALLET_ROUTES = ALL_PAGES.filter((p) => entriesFor(p).some((e) => reaches(e, handlesWallet))).map(routeOf);
+/**
+ * The marketing pages, the only ones that keep their analytics (founder 2026-10-19: where it was already accepted).
+ * Written here on purpose, not imported from the guard: a page joins this list by a decision, and the cases below hold
+ * the guard to it.
+ */
+const MARKETING = [
+  '/docs', '/privacy', '/terms', '/security', '/licenses', '/careers', '/changelog', '/roadmap', '/updates',
+  '/whitepaper', '/whitepaper/v1', '/founder', '/parcours', '/card', '/extension', '/explorer',
+  '/waitlist', '/waitlist/confirmed', '/waitlist/invalid', '/waitlist/removed', '/demo/pitch',
+];
+/** Measured on production 2026-10-19, each sent a pageview: sign-in pages (a 404 today), a wallet demo, tools. */
+const SIGN_IN_AND_TOOLS = ['/x/login', '/x/callback', '/sdk-demo', '/demo/auth', '/admin', '/admin/waitlist', '/dev/panels'];
+
 beforeEach(() => {
   seen.analyticsProps.length = 0;
   seen.speedProps.length = 0;
@@ -247,15 +280,42 @@ describe('analytics never mount on the privacy app', () => {
     for (const path of ['/app', '/app/', '/app/settings', '/app/a/b']) {
       expect(beaconsAt(path), `a beacon mounts at ${path}`).toEqual([]);
     }
-    // `/` is a prefix of every route, so it is matched whole: the rest of the
-    // site keeps its analytics.
+    // `/` is a prefix of every route, so it is matched whole. A marketing
+    // prefix is matched by segment too: /docs/x reports, /docsx does not.
     expect(beaconsAt('/')).toEqual([]);
-    expect(beaconsAt('/application')).toEqual(['analytics', 'speed-insights']);
+    expect(beaconsAt('/docs/anything')).toEqual(['analytics', 'speed-insights']);
+    expect(beaconsAt('/docsx')).toEqual([]);
   });
 
-  it('every other page still mounts both beacons, so the guard is a scope and not an off switch', () => {
-    const silent = OTHER_ROUTES.filter((route) => beaconsAt(route).length !== 2);
-    expect(silent, 'a non-pay route lost its analytics').toEqual([]);
+  it('every marketing page mounts both beacons, every other page none, so the guard is a scope and not an off switch', () => {
+    // Anti-vacuity: every marketing entry is a real page, so the allow-list names no ghost.
+    for (const route of MARKETING) expect(ALL_PAGES.map(routeOf), route).toContain(route);
+    const silent = MARKETING.filter((route) => beaconsAt(route).length !== 2);
+    expect(silent, 'a marketing page lost its analytics').toEqual([]);
+    const loud = ALL_PAGES.map(routeOf).filter((route) => !MARKETING.includes(route) && beaconsAt(route).length > 0);
+    expect(loud, 'a page outside the marketing list reports').toEqual([]);
+  });
+
+  it('no beacon on the X sign-in pages, the wallet demo, the sign-in mock, the tools or a 404, and no event of theirs is reported', () => {
+    for (const path of [...SIGN_IN_AND_TOOLS, '/x', '/x/', '/x/login/', '/sdk-demo/', '/admin/', '/no-such-page', '/r2']) {
+      expect(beaconsAt(path), `a beacon mounts at ${path}`).toEqual([]);
+    }
+    beaconsAt('/docs');
+    for (const filter of [seen.analyticsProps.at(-1)?.beforeSend, seen.speedProps.at(-1)?.beforeSend] as ((e: { type: string; url: string }) => { url: string } | null)[]) {
+      for (const path of [...SIGN_IN_AND_TOOLS, '/no-such-page']) {
+        expect(filter({ type: 'pageview', url: `https://styx.cash${path}?code=AAAA&state=BBBB` }), `an event for ${path} was let through`).toBeNull();
+      }
+    }
+  });
+
+  it('no page that handles a wallet is a marketing page', () => {
+    // Anti-vacuity: the walker finds the wallet pages known today.
+    for (const route of ['/', '/app', '/claim', '/r', '/sdk-demo', '/dev/panels', '/embed/sample-integrator']) {
+      expect(WALLET_ROUTES, route).toContain(route);
+    }
+    expect(WALLET_ROUTES).not.toContain('/docs');
+    expect(WALLET_ROUTES.filter((route) => MARKETING.includes(route)), 'a marketing page handles a wallet').toEqual([]);
+    expect(WALLET_ROUTES.filter((route) => beaconsAt(route).length > 0), 'a wallet page reports').toEqual([]);
   });
 
   it('an unknown pathname mounts nothing', () => {
@@ -267,7 +327,9 @@ describe('analytics never mount on the privacy app', () => {
   it('no beacon mounts on an SDK frame, and no event of one is reported', () => {
     for (const route of EMBED_ROUTES) expect(ALL_PAGES.map(routeOf), route).toContain(route);
     for (const path of ['/embed', '/embed/', '/embed/loofta', '/embed/test/', '/embed/pair', '/embed/x/y']) expect(beaconsAt(path), `a beacon mounts at ${path}`).toEqual([]);
-    expect(beaconsAt('/embedded')).toEqual(['analytics', 'speed-insights']);
+    // /embedded is no marketing page either: silent since the allow-list (ipkeep-2026-10-19).
+    expect(beaconsAt('/embedded')).toEqual([]);
+    beaconsAt('/docs');
     for (const filter of [seen.analyticsProps.at(-1)?.beforeSend, seen.speedProps.at(-1)?.beforeSend] as ((e: { type: string; url: string }) => { url: string } | null)[]) {
       expect(filter({ type: 'pageview', url: 'https://styx.cash/embed/loofta' })).toBeNull();
     }
