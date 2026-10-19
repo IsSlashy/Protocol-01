@@ -276,6 +276,25 @@ describe('a locked send', () => {
     expect(w.calls.slice(0, 4)).toEqual(['lock test alice', 'send locked', 'dummy', 'send locked']);
     expect(w.xLock).toHaveBeenCalledTimes(1);
   });
+
+  it('verify10 (V20): a retry for ANOTHER account puts a lock for that account; it never pays with the first account\'s lock', async () => {
+    let fail = true;
+    const w = wallet({ sendFails: () => fail });
+    await frame('test');
+    const confirm = await payLink();
+    lockTo('alice');
+    fireEvent.click(confirm);
+    await screen.findByTestId('embed-failed');
+    fail = false;
+    fireEvent.click(screen.getByTestId('embed-retry'));
+    const again = await screen.findByTestId('embed-confirm');
+    await waitFor(() => expect(again).toHaveAttribute('aria-disabled', 'false'));
+    lockTo('bob');
+    fireEvent.click(again);
+    await screen.findByTestId('embed-link-url');
+    expect(w.calls.slice(0, 4)).toEqual(['lock test alice', 'send locked', 'lock test bob', 'send locked']);
+    expect(pageText()).toContain(en.xlock.frame.sentTitle.replace('{handle}', 'bob'));
+  });
 });
 
 describe('change too small to keep, said before the click (the lead 2026-10-18, as the v2-abandon line of /app)', () => {
