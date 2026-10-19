@@ -12,7 +12,7 @@ import { createRelayer } from '../src/relayer/index.js';
 import { handleMirror, handleRelay, handleStatus } from '../src/server/handlers.js';
 import { claimSigOk } from '../src/relayer/claimSig.js';
 import { httpMirror, httpRelayer, type FetchLike } from '../src/transport/http.js';
-import { MemoryStore, Vault, sealBackup, type KeyValueStore, type VaultEntry } from '../src/vault.js';
+import { MemoryStore, Vault, sealBackup, vaultRowKey, type KeyValueStore, type VaultEntry } from '../src/vault.js';
 import { createStyxWallet, type StyxWallet } from '../src/wallet.js';
 import { crowd } from './world.js';
 import { platformCsprng, randomBytes } from '../src/rng.js';
@@ -203,9 +203,11 @@ describe('two pages on one balance, and the paths around the repair (verify4 202
     const S = setting();
     const inner = new MemoryStore();
     let failPuts = false;
+    // vaultids 2026-10-19: the rows of the out: entries, named by an HMAC of their ids (was the prefix 'v2e:out:')
+    const outRows = new Set<string>();
     const storage: KeyValueStore = {
       get: (k) => inner.get(k), keys: () => inner.keys(), delete: (k) => inner.delete(k),
-      put: async (k, v) => { if (failPuts && k.startsWith('v2e:out:')) throw new Error('quota'); return inner.put(k, v); },
+      put: async (k, v) => { if (failPuts && outRows.has(k)) throw new Error('quota'); return inner.put(k, v); },
     };
     const windows = new MemoryStore();
     const pb = await openPrivateBalance({ deps: S.deps, storage, windows, localKey: KEY });
@@ -219,6 +221,8 @@ describe('two pages on one balance, and the paths around the repair (verify4 202
     const words = await pb.words();
     const change = pb.wallet.notes().find((n) => n.state === 'ready')!;
     const kept = pb.wallet.vault().get(change.id)!;
+    for (const e of pb.wallet.vault().all()) if (e.id.startsWith('out:')) outRows.add(vaultRowKey(deriveKeys(msFromWords(words)).bk, e.id));
+    expect(outRows.has(vaultRowKey(deriveKeys(msFromWords(words)).bk, kept.id))).toBe(true);
     pb.close();
     const raw = new Vault(sealedStorage(storage, KEY), [], deriveKeys(msFromWords(words)).bk, platformCsprng, 'recoverable');
     await raw.load();

@@ -23,7 +23,7 @@ import { concat, u32le, utf8 } from './felt';
 import { compactWindow, expandWindow } from './mirror/index';
 import { platformCsprng, randomBytes, type Csprng } from './rng';
 import { deriveKeys, msFromWords, wordsOf } from './keys';
-import { Vault, type KeyValueStore } from './vault';
+import { isVaultRow, Vault, type KeyValueStore } from './vault';
 import { refusedWindow, type MirrorClient } from './sync';
 import type { FetchLike } from './transport/http';
 import { createStyxWallet, type StyxWallet } from './wallet/core';
@@ -444,7 +444,7 @@ export async function openPrivateBalance(o: OpenOptions & { restoreWords?: strin
   async function restoreInto(words: string[], wipe: boolean) {
     const ms = wordsChecked(words);
     if (wipe) {
-      for (const k of await o.storage.keys()) if (k.startsWith('v2e:')) await o.storage.delete(k);
+      for (const k of await o.storage.keys()) if (isVaultRow(k)) await o.storage.delete(k);
     } else {
       try {
         await new Vault(o.storage, [], deriveKeys(ms).bk, o.deps.rng ?? platformCsprng, 'recoverable').load();

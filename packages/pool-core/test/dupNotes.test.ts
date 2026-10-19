@@ -13,7 +13,7 @@ import { createRelayer } from '../src/relayer/index.js';
 import { handleMirror, handleRelay, handleStatus } from '../src/server/handlers.js';
 import { claimSigOk } from '../src/relayer/claimSig.js';
 import { httpMirror, httpRelayer, type FetchLike } from '../src/transport/http.js';
-import { MemoryStore, Vault, type VaultEntry } from '../src/vault.js';
+import { MemoryStore, Vault, vaultRowKey, type VaultEntry } from '../src/vault.js';
 import type { StyxWallet } from '../src/wallet.js';
 import { crowd } from './world.js';
 import { platformCsprng, randomBytes } from '../src/rng.js';
@@ -214,7 +214,8 @@ describe('one vault entry per note across reopens (dupnote 2026-10-16)', () => {
 describe('one note is never written twice, nor paired with itself', () => {
   it('the vault refuses a second note entry for a commitment it keeps; nothing is written', async () => {
     const store = new MemoryStore();
-    const v = new Vault(store, [], randomBytes(platformCsprng, 32), platformCsprng, 'recoverable');
+    const bk = randomBytes(platformCsprng, 32);
+    const v = new Vault(store, [], bk, platformCsprng, 'recoverable');
     await v.writePending([{ id: 'out:aa', type: 'note', value: '5', clear: { kind: 'never' }, data: { cm: 'aa', v: '5' } }]);
     const keys = await store.keys();
     await expect(v.writePending([{ id: 'note:aa', type: 'note', value: '5', clear: { kind: 'never' }, data: { cm: 'aa', v: '5' } }])).rejects.toThrow(/already/);
@@ -222,7 +223,8 @@ describe('one note is never written twice, nor paired with itself', () => {
     await v.writePending([{ id: 'out:aa', type: 'note', value: '5', clear: { kind: 'never' }, data: { cm: 'aa', v: '5' } }]);
     await v.writePending([{ id: 'note:bb', type: 'note', value: '5', clear: { kind: 'never' }, data: { cm: 'bb', v: '5' } }]);
     expect(v.get('note:aa')).toBeUndefined();
-    expect((await store.keys()).sort()).toEqual([...keys, 'v2e:note:bb'].sort());
+    // vaultids 2026-10-19: a row is named by an HMAC of its id (was 'v2e:note:bb')
+    expect((await store.keys()).sort()).toEqual([...keys, vaultRowKey(bk, 'note:bb')].sort());
   });
 
   it('the repair keeps the first entry, spent when either copy is, and one slot-1 state with the larger counter; the store keeps it', async () => {
