@@ -13,7 +13,7 @@ import UnclaimedLinks from "@/components/pay/v2/UnclaimedLinks";
 import { usePayV2 } from "@/lib/pay-v2/wire";
 import { checkFreeAmount, formatSol, parseRecipient, requestAmount, toLamports } from "@/lib/pay-v2/amount";
 import { claimShareMessage, claimShareUrl, readClaimLink } from "@/lib/pay-v2/claimLink";
-import { errorKey } from "@/lib/pay-v2/errors";
+import { errorKey, redactError } from "@/lib/pay-v2/errors";
 import { isStyxV2 } from "@/lib/pay-v2/switch";
 import type { LockDraftView, Payee, PreparedPayment } from "@/lib/pay-v2/core";
 import { idbStore } from "@/lib/v2/live/idbStore";
@@ -503,6 +503,16 @@ const showSol = (amount: string) => {
   return typeof l === "bigint" ? formatSol(l) : amount;
 };
 
+/**
+ * framedesign-2026-10-20 (the owner's "the payment could not be built", nothing else to read): a failure the frame says
+ * in its line also goes to the console, redacted (lib/pay-v2/errors.ts redactError), with the step, as /app's scheduled
+ * send does (founder 2026-10-07): the core's own words name the check ("witness outside the relation: Membership(0)").
+ */
+function said(e: unknown, step: "plan" | "proof" | "send" | "claim"): unknown {
+  console.warn(`[styx] the frame's ${step} stopped: ${redactError(e)}`);
+  return e;
+}
+
 function safe<T>(f: () => T): T | null {
   try {
     return f();
@@ -691,10 +701,10 @@ function LinkPay(props: PayProps & { payee?: Payee }) {
           preparedFor.current = planned;
           setPrepared(p);
         },
-        (e) => !cancelled && setState({ phase: "failed", reason: t(errorKey(e, "generic")) }),
+        (e) => !cancelled && setState({ phase: "failed", reason: t(errorKey(said(e, "proof"), "generic")) }),
       );
     } catch (e) {
-      setState({ phase: "failed", reason: t(errorKey(e, "generic")) });
+      setState({ phase: "failed", reason: t(errorKey(said(e, "plan"), "generic")) });
     }
     return () => {
       cancelled = true;
@@ -760,7 +770,7 @@ function LinkPay(props: PayProps & { payee?: Payee }) {
       tell("sent");
     } catch (e) {
       // said here with "Try again"; the partner hears an outcome only when the user ends it (sent, cancelled, closed)
-      setState({ phase: "failed", reason: t(errorKey(e, "sendGeneric")) });
+      setState({ phase: "failed", reason: t(errorKey(said(e, "send"), "sendGeneric")) });
     }
   }
   function retry() {
@@ -1537,7 +1547,7 @@ function LinkClaim({ integrator, secret, tell, onEnded }: { integrator: Integrat
       setLanding(false);
       // said here with "Try again"; the partner hears an outcome only when the user ends it (claimed, closed), as for
       // a payment: a "failed" told now would be its final word and a later claim would never reach it
-      setState({ phase: "failed", reason: t(errorKey(e, "generic")) });
+      setState({ phase: "failed", reason: t(errorKey(said(e, "claim"), "generic")) });
     } finally {
       // Try again may start another once this one is over without a claim
       if (!landed) claiming.current = false;

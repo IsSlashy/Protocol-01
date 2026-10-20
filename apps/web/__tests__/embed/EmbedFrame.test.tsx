@@ -557,6 +557,21 @@ describe('the SDK frame: what a partner page receives', () => {
     expect(asks()).toEqual(['9900650000']);
   });
 
+  it('framedesign-2026-10-20: a payment the core cannot build is said in the line, and its check goes to the console, redacted', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const w = wallet({ ready: 1_000_000_000n });
+    w.prepare = vi.fn(async () => {
+      throw Object.assign(new Error(`witness outside the relation: Membership(0) ${'f'.repeat(64)}`), { code: 'relation' });
+    }) as never;
+    live.value = { wallet: w as never, depositSigner: null, privateBalance: null, opening: false };
+    await frame();
+    deliver(LOOFTA, parent, { type: 'styx:open', v: 2, id: ID, mode: 'link', amount: '0.25' });
+    expect((await screen.findByText(new RegExp(en.v2.errors.relation))).textContent).toContain(en.v2.embed.failed.split('{reason}')[0]);
+    expect(warn).toHaveBeenCalledWith("[styx] the frame's proof stopped: [relation] Error: witness outside the relation: Membership(0) ffff...");
+    surfaceIsStatusesOnly();
+    expect(JSON.stringify(posted())).not.toContain('Membership');
+  });
+
   it('a balance whose arriving funds cover the payment asks the tab for nothing more (verify6 mutant V14)', async () => {
     // paired just now, the site's balance holds 0 ready and 0.3 SOL arriving: the 0.25 payment and its fee are covered
     // once it lands, so the tab is told to end, not asked to pay again
