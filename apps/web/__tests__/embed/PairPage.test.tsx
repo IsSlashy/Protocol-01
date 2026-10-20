@@ -434,6 +434,36 @@ describe('the light pairing tab', () => {
     expect(signer.sendDeposit).not.toHaveBeenCalled();
   });
 
+  it('framedesign-2026-10-20: a new ask from the frame (the partner amount changed) resets the field to the new least; while a funding runs, the frame\'s "nothing more" does not close the tab under it', async () => {
+    const close = vi.spyOn(window, 'close').mockImplementation(() => {});
+    await show(async () => 20_000_000_000n);
+    await waitFor(() => expect(opener.postMessage).toHaveBeenCalledTimes(1));
+    deliver(window.location.origin, opener, { ...FUND, min: '9990000000' });
+    expect(amountField().value).toBe('9.99');
+    // the partner's card now says 1 SOL: the frame asks again, the field follows
+    deliver(window.location.origin, opener, { ...FUND, min: '990000000' });
+    expect(amountField().value).toBe('0.99');
+    expect(screen.getByTestId('pair-fund').textContent).toContain('at least 0.99 SOL, what this payment lacks.');
+    fireEvent.click(screen.getByTestId('pair-fund-button'));
+    await waitFor(() => expect(runs.calls).toHaveLength(1));
+    expect(runs.calls[0].amountLamports).toBe(990_000_000n);
+    act(() => runs.calls[0].onState({ phase: 'depositing', n: 1, count: 1 }));
+    // while it deposits: neither a close nor a new amount changes the run
+    vi.useFakeTimers();
+    deliver(window.location.origin, opener, { type: 'styx:fund', v: 1, nonce: NONCE, request: null, min: null });
+    deliver(window.location.origin, opener, { ...FUND, min: '500000000' });
+    act(() => {
+      vi.advanceTimersByTime(2_000);
+    });
+    vi.useRealTimers();
+    expect(screen.queryByTestId('pair-done')).toBeNull();
+    expect(close).not.toHaveBeenCalled();
+    expect(screen.getByTestId('pair-fund').getAttribute('data-phase')).toBe('depositing');
+    // once the run stopped, the last amount asked shows
+    act(() => runs.calls[0].onState({ phase: 'failed', error: Object.assign(new Error('x'), { code: 'deposit' }), deposited: false }));
+    expect(amountField().value).toBe('0.5');
+  });
+
   it('an ask whose request names its own amount is refused at the click: the amount is the user own', async () => {
     req.priced = 3_150_000n;
     await show(async () => 20_000_000n);

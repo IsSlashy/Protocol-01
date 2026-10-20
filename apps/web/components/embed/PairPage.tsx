@@ -128,6 +128,9 @@ export function PairBridge({ ask, opener, walletLamports }: { ask: PairAsk; open
   const name = ask.integrator.name;
   const ready = !!privateBalance && !privateBalance.cannotOpen && !privateBalance.signToOpen;
   const started = useRef(false);
+  // a funding running here (deposits, the wait, the payment leaving): the frame's "nothing more" does not close the tab
+  // under it; a new amount it asks is shown once the run stops (framedesign-2026-10-20)
+  const funding = useRef(false);
 
   // once, as soon as the user's balance is open (its words are on the device; no sync is needed)
   useEffect(() => {
@@ -151,6 +154,7 @@ export function PairBridge({ ask, opener, walletLamports }: { ask: PairAsk; open
       const m = { origin: e.origin, source: e.source, data: e.data };
       if (acceptPaired(m, ctx)) return setPhase((p) => (p.kind === "linking" ? { kind: "paired" } : p));
       const f = acceptFund(m, ctx);
+      if (f === null && funding.current) return;
       if (f !== undefined) setPhase(f ? { kind: "funding", request: f.request, min: f.min } : { kind: "done" });
     };
     window.addEventListener("message", onMessage);
@@ -171,7 +175,17 @@ export function PairBridge({ ask, opener, walletLamports }: { ask: PairAsk; open
         {t("v2.pairPage.done").replace("{name}", name)}
       </p>
     );
-  if (phase.kind === "funding") return <FundStep request={phase.request} min={phase.min} name={name} walletLamports={walletLamports} onDone={() => setPhase({ kind: "done" })} />;
+  if (phase.kind === "funding")
+    return (
+      <FundStep
+        request={phase.request}
+        min={phase.min}
+        name={name}
+        walletLamports={walletLamports}
+        onBusy={(b) => (funding.current = b)}
+        onDone={() => setPhase({ kind: "done" })}
+      />
+    );
   return (
     <p className="flex items-center gap-1.5 text-xs text-p01-text-muted" role="status" data-testid="pair-working">
       <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" /> {t(phase.kind === "opening" ? "v2.pairPage.opening" : "v2.pairPage.linking").replace("{name}", name)}
@@ -199,8 +213,8 @@ export const DEPOSIT_FEE_MARGIN_LAMPORTS = 100_000n;
  * amount, here or in the partner's card. Between the deposits the user may stop; what was deposited stays in the
  * user's balance, and a retry deposits the rest under the same chained funding.
  */
-export function FundStep(props: { request: string; min: bigint; name: string; walletLamports?: () => Promise<bigint>; onDone: () => void }) {
-  const { request, min, name, walletLamports, onDone } = props;
+export function FundStep(props: { request: string; min: bigint; name: string; walletLamports?: () => Promise<bigint>; onBusy?: (busy: boolean) => void; onDone: () => void }) {
+  const { request, min, name, walletLamports, onBusy, onDone } = props;
   const t = useT();
   const { wallet, depositSigner } = usePayV2();
   const [text, setText] = useState(() => formatSol(min));
@@ -221,6 +235,16 @@ export function FundStep(props: { request: string; min: bigint; name: string; wa
   const params = synced ? safe(() => wallet!.poolParams()) : null;
   const check = checkFreeAmount(text, { spendable: null, fee: params?.F ?? 0n, min });
   const busy = !["idle", "failed", "low", "cancelled"].includes(state.phase);
+  useEffect(() => {
+    onBusy?.(busy);
+  }, [busy, onBusy]);
+  // the frame asks again when the partner's amount changes: the field follows, unless a funding is running
+  const shownMin = useRef(min);
+  useEffect(() => {
+    if (busy || shownMin.current === min) return;
+    shownMin.current = min;
+    setText(formatSol(min));
+  }, [min, busy]);
   // said before a click only: while funding, the same plan read from the moving balance would say "nothing is
   // deposited" right after the deposit landed (devnet r3)
   const plan: FundingPlan | null = synced && check.ok && !busy ? safe(() => fundingPlan(wallet!, check.lamports)) : null;

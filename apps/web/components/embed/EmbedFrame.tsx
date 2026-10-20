@@ -634,8 +634,10 @@ function LinkPay(props: PayProps & { payee?: Payee }) {
   // Cancel is this request's last word to the partner (a later "sent" never reaches it): the payment ends here, so no
   // later click pays what the partner was told was cancelled (verify6-2026-10-17)
   const [userCancelled, setUserCancelled] = useState(false);
-  // the first-party step asked once per session: to pay exactly what is missing, or to end when nothing is
-  const asked = useRef<FrameKeySession | null>(null);
+  // the first-party step, asked per session and asked again whenever what is missing changes (framedesign-2026-10-20:
+  // the founder lowered the amount in the partner's card and the open tab still asked for the old one): what it was last
+  // asked, and the open request of this balance, made once per session
+  const asked = useRef<{ session: FrameKeySession; want: bigint | null; request: string | null; making: boolean } | null>(null);
   // the tab may close by itself: look again every 2 s while there is one
   useEffect(() => {
     if (!session) return;
@@ -643,18 +645,35 @@ function LinkPay(props: PayProps & { payee?: Payee }) {
     return () => clearInterval(timer);
   }, [session]);
   const covered = short === 0n || maturing >= short;
+  // what a top-up must add: at least the shortfall, never under the smallest note; beyond one note no top-up adds it
+  // (the payment of the user's balance into this one makes one note): said here, nothing asked (the tab drops such an ask)
+  const least = params?.V_min ?? 0n;
+  const want = covered ? null : short > least ? short : least;
+  const cap = params?.C_note ?? 0n;
+  const tooBig = want !== null && cap > 0n && want > cap;
   useEffect(() => {
-    if (userCancelled || !wallet || !session || asked.current === session || !session.alive()) return;
-    asked.current = session;
-    if (covered) return session.fund(null);
-    const min = params?.V_min ?? 0n;
+    if (userCancelled || !wallet || !session || !session.alive()) return;
+    const prev = asked.current?.session === session ? asked.current : null;
+    if (prev && prev.want === want) return;
+    if (tooBig) return;
+    asked.current = { session, want, request: prev?.request ?? null, making: prev?.making ?? false };
+    if (want === null) return session.fund(null);
+    if (asked.current.request) return session.fund({ request: asked.current.request, min: want });
+    // the request being made asks with the latest amount when it comes
+    if (asked.current.making) return;
+    asked.current.making = true;
     // an open request of this balance (sdkux-2026-10-17): the user chooses in the tab how much to add, at least what
     // is missing
     void wallet.createRequest({}).then(
-      (r) => session.fund({ request: r.text, min: short > min ? short : min }),
+      (r) => {
+        const a = asked.current;
+        if (!a || a.session !== session) return;
+        [a.request, a.making] = [r.text, false];
+        if (a.want !== null) session.fund({ request: r.text, min: a.want });
+      },
       () => session.fund(null),
     );
-  }, [wallet, session, covered, short, params, userCancelled]);
+  }, [wallet, session, want, tooBig, userCancelled]);
 
   // the proof starts as soon as the balance covers it (D-V19 reading (b)): the click only submits
   useEffect(() => {
@@ -871,6 +890,7 @@ function LinkPay(props: PayProps & { payee?: Payee }) {
     else if (stuck) [line, tone, testid, full] = [t("v2.embed.coveredShort"), "text-p01-yellow", "embed-covered", t("v2.embed.covered")];
     else if (refused) [line, tone, testid] = [t("v2.embed.gateAgain"), "text-p01-yellow", "embed-gate-again"];
     else if (amountWrong) [line, tone] = [amountWrong, "text-p01-yellow"];
+    else if (tooBig) [line, tone] = [t("v2.embed.tooBig").replace("{diff}", formatSol(want! - cap)), "text-p01-yellow"];
     else if (!covered) line = session?.alive() ? t("v2.embed.fundWaitingShort") : t("v2.embed.missing").replace("{amount}", formatSol(short));
     else if (check.ok && !prepared && state.phase === "idle") line = t("v2.embed.provingShort");
     else if (prepared && !gate.armed && state.phase === "idle") line = t("v2.embed.gateShort");
@@ -882,7 +902,7 @@ function LinkPay(props: PayProps & { payee?: Payee }) {
       </p>
     );
     // the same light styx.cash tab, opened again: it pays what is missing, then closes; it shows the line itself
-    const funding = !covered && !session?.alive();
+    const funding = !covered && !session?.alive() && !tooBig;
     const action = funding ? (
       <FRAME_KEY.Setup integrator={integrator} fundOnly compact hint={lineEl} onWords={(_w, s) => onSession(s)} />
     ) : stuck ? (
@@ -965,7 +985,12 @@ function LinkPay(props: PayProps & { payee?: Payee }) {
       )}
       {locking && <Busy text={t("xlock.frame.locking")} />}
       {amountWrong && <p className={WARN}>{amountWrong}</p>}
-      {!covered && (
+      {tooBig && (
+        <p className={WARN} data-testid="embed-too-big">
+          {t("v2.embed.tooBig").replace("{diff}", formatSol(want! - cap))}
+        </p>
+      )}
+      {!covered && !tooBig && (
         <div className="space-y-2" data-testid="embed-fund">
           <p className="text-xs text-p01-text-muted">{t("v2.embed.fundLine").replace("{amount}", formatSol(short))}</p>
           {session?.alive() ? (

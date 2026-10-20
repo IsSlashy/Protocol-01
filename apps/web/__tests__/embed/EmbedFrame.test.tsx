@@ -499,6 +499,64 @@ describe('the SDK frame: what a partner page receives', () => {
     surfaceIsStatusesOnly();
   });
 
+  it('framedesign-2026-10-20 (founder asked 9.99 SOL while he wanted 1): the partner amount changes while the tab is open: the tab is asked again with the new shortfall, from the same open request; lowered until covered, it is told to close', async () => {
+    const w = wallet({ ready: 100_000_000n });
+    live.value = { wallet: w as never, depositSigner: null, privateBalance: null, opening: false };
+    const tab = { postMessage: vi.fn(), closed: false };
+    const open = vi.spyOn(window, 'open').mockImplementation(() => tab as unknown as Window);
+    await frame();
+    deliver(LOOFTA, parent, { type: 'styx:open', v: 2, id: ID, mode: 'link', amount: '0.25' });
+    fireEvent.click(await screen.findByTestId('embed-pair-start'));
+    const nonce = /#pair=loofta\.([0-9a-f]{32})$/.exec(String(open.mock.calls[0][0]))![1];
+    deliver(window.location.origin, tab, { type: 'styx:pair', v: 1, integrator: 'loofta', nonce, words: WORDS });
+    const fund = (min: string | null) => [{ type: 'styx:fund', v: 1, nonce, request: min === null ? null : REQUEST_TEXT, min }, window.location.origin] as const;
+    const asks = () => tab.postMessage.mock.calls.filter((c) => c[0].type === 'styx:fund').map((c) => c[0].min);
+    await waitFor(() => expect(asks()).toEqual(['150650000']));
+    // the partner lowers the amount: asked again at once, with the new shortfall, the same open request
+    deliver(LOOFTA, parent, { type: 'styx:amount', v: 2, id: ID, amount: '0.12' });
+    await waitFor(() => expect(asks()).toEqual(['150650000', '20650000']));
+    expect(tab.postMessage).toHaveBeenLastCalledWith(...fund('20650000'));
+    expect(w.createRequest).toHaveBeenCalledTimes(1);
+    // the same shortfall again: nothing more asked
+    deliver(LOOFTA, parent, { type: 'styx:amount', v: 2, id: ID, amount: '0.12' });
+    await act(async () => {});
+    expect(asks()).toHaveLength(2);
+    // lowered until this balance covers it: the tab is told nothing more is needed (it closes itself)
+    deliver(LOOFTA, parent, { type: 'styx:amount', v: 2, id: ID, amount: '0.05' });
+    await waitFor(() => expect(tab.postMessage).toHaveBeenLastCalledWith(...fund(null)));
+    surfaceIsStatusesOnly();
+  });
+
+  it('framedesign-2026-10-20: a shortfall beyond one note (10 SOL from an empty balance) is said in the frame; nothing is asked of a tab, which would drop it', async () => {
+    window.history.replaceState(null, '', '/embed/loofta?layout=inline');
+    const w = { ...wallet({ ready: 0n }), poolParams: () => ({ F: 650_000n, V_min: 2_250_000n, V_exit: 1_600_000n, C_note: 10_000_000_000n }) };
+    live.value = { wallet: w as never, depositSigner: null, privateBalance: null, opening: false };
+    await frame();
+    deliver(LOOFTA, parent, { type: 'styx:open', v: 2, id: ID, mode: 'link', amount: '10' });
+    await screen.findByTestId('embed-confirm');
+    expect(screen.getByTestId('embed-line').textContent).toBe('More than one top-up can add: lower the amount by at least 0.00065 SOL.');
+    // no Top up while it is beyond: the confirm stays, asleep
+    expect(screen.queryByTestId('embed-pair-start')).toBeNull();
+    expect(screen.getByTestId('embed-confirm')).toHaveAttribute('aria-disabled', 'true');
+    // lowered under the note: Top up again, and its ask follows
+    deliver(LOOFTA, parent, { type: 'styx:amount', v: 2, id: ID, amount: '9.9' });
+    await waitFor(() => expect(screen.getByTestId('embed-pair-start')).toBeInTheDocument());
+    expect(screen.getByTestId('embed-line').textContent).toBe('9.90065 SOL missing.');
+    expect(w.createRequest).not.toHaveBeenCalled();
+    const tab = { postMessage: vi.fn(), closed: false };
+    const open = vi.spyOn(window, 'open').mockImplementation(() => tab as unknown as Window);
+    fireEvent.click(screen.getByTestId('embed-pair-start'));
+    const nonce = /#pair=loofta\.([0-9a-f]{32})$/.exec(String(open.mock.calls[0][0]))![1];
+    deliver(window.location.origin, tab, { type: 'styx:pair', v: 1, integrator: 'loofta', nonce, words: WORDS });
+    const asks = () => tab.postMessage.mock.calls.filter((c) => c[0].type === 'styx:fund').map((c) => c[0].min);
+    await waitFor(() => expect(asks()).toEqual(['9900650000']));
+    // raised beyond the note while the tab is open: said here, nothing new asked of the tab
+    deliver(LOOFTA, parent, { type: 'styx:amount', v: 2, id: ID, amount: '10' });
+    await waitFor(() => expect(screen.getByTestId('embed-line').textContent).toBe('More than one top-up can add: lower the amount by at least 0.00065 SOL.'));
+    await act(async () => {});
+    expect(asks()).toEqual(['9900650000']);
+  });
+
   it('a balance whose arriving funds cover the payment asks the tab for nothing more (verify6 mutant V14)', async () => {
     // paired just now, the site's balance holds 0 ready and 0.3 SOL arriving: the 0.25 payment and its fee are covered
     // once it lands, so the tab is told to end, not asked to pay again
