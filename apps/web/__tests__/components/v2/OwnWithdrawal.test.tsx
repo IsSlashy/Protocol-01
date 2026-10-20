@@ -103,7 +103,7 @@ describe('point 84: the user\'s own withdrawal leaves at the latest about 10 min
 
   it('the French notice and button exist and say the same', () => {
     expect(fr.v2.send.withdraw).toBe('Retirer');
-    for (const k of ['ownCapExits', 'ownCapCrowd'] as const) expect(fr.v2.send[k]).toContain('dizaine de minutes');
+    for (const k of ['ownCapExits', 'ownCapCrowd'] as const) expect(fr.v2.send[k]).toContain('12 minutes au plus');
     expect(fr.v2.send.ownLeaving).toContain('{wait}');
   });
 });

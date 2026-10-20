@@ -59,10 +59,10 @@ describe('v2site: the status, the figures and the wording rules', () => {
     expect(en.v2site.docs.today4).toMatch(/own wallets keep their protection/);
   });
 
-  it('points 83 and 84 as they ship on master: own withdrawals wait at most about 10 minutes, deposits go one at a time', () => {
-    expect(en.v2site.docs.today4).toMatch(/at most about 10 minutes after your click, then sends anyway/);
+  it('points 83 and 84 as they ship on master: own withdrawals wait at most 12 minutes, deposits go one at a time', () => {
+    expect(en.v2site.docs.today4).toMatch(/at most 12 minutes after your click, then sends anyway/);
     expect(en.v2site.docs.today4).not.toMatch(/spreads the withdrawal/);
-    expect(fr.v2site.docs.today4).toMatch(/une dizaine de minutes au plus/);
+    expect(fr.v2site.docs.today4).toMatch(/12 minutes au plus/);
     expect(en.v2site.docs.today8).toMatch(/1 to 6 hours apart/);
     expect(fr.v2site.docs.today8).toMatch(/1 à 6 heures/);
     for (const d of [en.v2.page, fr.v2.page]) expect(d.limit4Body).not.toMatch(/spreads them over time|les étale dans le temps/);

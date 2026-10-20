@@ -1458,7 +1458,7 @@ function XLockChoice({ lockTo, onChange, disabled, compact }: { lockTo: string |
 /**
  * framedesign-2026-10-20 (founder ~15:10): this site's balance withdraws to the user's own wallet, through /app's own
  * withdrawal (the core's withdraw and exitDiluted) and every protection it keeps: the address is named the user's own
- * wallet (ownWallet), so the exit guard holds it for other withdrawals (point 84, up to about 10 minutes, Stop while it
+ * wallet (ownWallet), so the exit guard holds it for other withdrawals (point 84, 8 to 12 minutes after the click (OWN_EXIT_CAP_MIN/MAX_SECONDS), Stop while it
  * waits), an exact amount that could be matched to a received payment asks first and offers standard parts (points 58
  * and 63), and a wallet behind the user's deposits (its self-link, the frame's own record or the user's balance through
  * the styx.cash tab) asks first (point 54). One short line before any send, the rest in its tooltip. The destination

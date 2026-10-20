@@ -229,7 +229,7 @@ export default function FreeAmountSend({
   const discreet = verdict === "discreet" || (verdict === "send" && discreetChosen);
   const canSend = !!wallet && !!prepared && !!usable && !held && !sending && !alert && !blocked && !diluted;
 
-  // Point 84 (founder 2026-10-07): a held own withdrawal leaves at the latest about 10 minutes after the click. The
+  // Point 84 (founder 2026-10-07): a held own withdrawal leaves at the latest 12 minutes after the click. The
   // core's withdraw waits for the exit guard until a time limit it draws (8 to 12 minutes); nothing is proved or sent
   // while it waits, and Cancel stops it.
   const [withdrawing, setWithdrawing] = useState<{ leavesBy: number | null; ctl: AbortController } | null>(null);
