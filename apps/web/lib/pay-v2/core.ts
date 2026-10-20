@@ -165,6 +165,14 @@ export interface StyxWalletView {
    * seconds. The plain warnings are confirmed as for prepare; `signal` cancels it while it waits.
    */
   withdraw?(o: { address: string; amountLamports: bigint; confirmSelfLink?: boolean; confirmExactExit?: boolean; signal?: AbortSignal; onHold?: (h: { leavesBy: number }) => void }): Promise<SendResult>;
+  /**
+   * framedesign-2026-10-20 (founder: a partner balance withdraws to the user's own wallet): this address is the user's
+   * own wallet, so a payout to it is the user's own withdrawal, with every protection that keeps (the exit guard's wait,
+   * the exact-amount check and the shifted withdrawal); pool-core's connect. Local only.
+   */
+  ownWallet?(address: string): void;
+  /** the self-link of an address on this balance's own record (deposit wallets, their funders), local only */
+  selfLinkFor?(address: string): PaymentPlan["selfLink"] | null;
   /** `xLock`: a link payment locked to an X account, its draft from xLock() (stored at the worker before the send) */
   send(pp: PreparedPayment, o?: { mode?: "immediate" | "discreet"; xLock?: LockDraftView }): Promise<SendResult>;
   /**

@@ -16,7 +16,7 @@ import { scheduleSend, type Scheduled, type ScheduleState } from "@/lib/pay-v2/s
 import { formatWait, INPUT, LABEL } from "@/components/pay/v2/parts";
 import { fundingPlan, newChainId, type FundingPlan } from "@/lib/embed/funding";
 import { isStyxV2 } from "@/lib/pay-v2/switch";
-import { acceptFund, acceptPaired, pairMessage, readPairFragment, type PairAsk } from "@/lib/embed/pairing";
+import { acceptFund, acceptPaired, pairMessage, readPairFragment, walletMessage, type PairAsk } from "@/lib/embed/pairing";
 
 const PayV2Live = dynamic(() => import("@/lib/v2/live/PayV2Live"), { ssr: false });
 
@@ -49,7 +49,7 @@ export default function PairPage() {
         </div>
       ) : (
         <div className="card space-y-3 p-4">
-          <p className="text-sm text-p01-text">{t("v2.pairPage.title").replace("{name}", ask!.integrator.name)}</p>
+          <p className="text-sm text-p01-text">{t(ask!.purpose === "wallet" ? "v2.pairPage.walletTitle" : "v2.pairPage.title").replace("{name}", ask!.integrator.name)}</p>
           <WalletProvider network="devnet">
             <PairFlow ask={ask!} opener={opener.current!} />
           </WalletProvider>
@@ -113,7 +113,11 @@ function PairFlow({ ask, opener }: { ask: PairAsk; opener: Window }) {
   }
   return (
     <PayV2Live meta="" owner={publicKey} connection={connection} signOne={signTransaction ?? null} signAll={signAllTransactions ?? null} localKey={localKey} openWithSignature={open} signing={signing}>
-      <PairBridge ask={ask} opener={opener} walletLamports={() => connection.getBalance(publicKey).then(BigInt)} />
+      {ask.purpose === "wallet" ? (
+        <WalletBridge ask={ask} opener={opener} owner={publicKey.toBase58()} />
+      ) : (
+        <PairBridge ask={ask} opener={opener} walletLamports={() => connection.getBalance(publicKey).then(BigInt)} />
+      )}
     </PayV2Live>
   );
 }
@@ -189,6 +193,42 @@ export function PairBridge({ ask, opener, walletLamports }: { ask: PairAsk; open
   return (
     <p className="flex items-center gap-1.5 text-xs text-p01-text-muted" role="status" data-testid="pair-working">
       <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" /> {t(phase.kind === "opening" ? "v2.pairPage.opening" : "v2.pairPage.linking").replace("{name}", name)}
+    </p>
+  );
+}
+
+/**
+ * framedesign-2026-10-20 (founder: the partner balance withdraws to the user's own wallet): the wallet ask. Once the
+ * user's own balance is open, the connected wallet's self-link on its record (one of its deposit wallets or a funder of
+ * one, WP10d point 54) goes to the frame that asked, with the address, to styx.cash's origin alone; then the tab closes.
+ * The frame warns of a self-link before any withdrawal.
+ */
+export function WalletBridge({ ask, opener, owner }: { ask: PairAsk; opener: Window; owner: string }) {
+  const t = useT();
+  const { wallet, privateBalance } = usePayV2();
+  const ready = !!wallet && !!privateBalance && !privateBalance.cannotOpen && !privateBalance.signToOpen;
+  const [sent, setSent] = useState(false);
+  useEffect(() => {
+    if (!ready || sent) return;
+    const link = safe(() => wallet!.selfLinkFor?.(owner) ?? null);
+    opener.postMessage(walletMessage(ask.nonce, owner, link ? link.kind : null), window.location.origin);
+    setSent(true);
+  }, [ready, sent, wallet, owner, opener, ask.nonce]);
+  useEffect(() => {
+    if (!sent) return;
+    const timer = setTimeout(() => window.close(), CLOSE_AFTER_MS);
+    return () => clearTimeout(timer);
+  }, [sent]);
+  if (privateBalance?.cannotOpen) return <p className={WARN}>{t("v2.pairPage.cannotOpen")}</p>;
+  if (sent)
+    return (
+      <p className="text-sm text-p01-cyan" data-testid="pair-wallet-done">
+        {t("v2.pairPage.walletDone").replace("{name}", ask.integrator.name).replace("{tail}", owner.slice(-4))}
+      </p>
+    );
+  return (
+    <p className="flex items-center gap-1.5 text-xs text-p01-text-muted" role="status" data-testid="pair-working">
+      <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" /> {t("v2.pairPage.opening")}
     </p>
   );
 }

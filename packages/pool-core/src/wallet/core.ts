@@ -797,6 +797,14 @@ export function createStyxWallet(deps: StyxWalletDeps) {
     oneDoorReach(): bigint {
       return oneDoorReach({ params: need(params, 'params'), notes: topUpNotes() });
     },
+    /**
+     * framedesign-2026-10-20 (founder: a partner balance withdraws to the user's own wallet): the self-link of an address
+     * against this balance's own record (its deposit wallets and their funders, WP10d point 54), local only. The user's
+     * main balance answers it for the frame, whose own record never deposited.
+     */
+    selfLinkFor(address: string) {
+      return selfLinkOf(address, linkRecord());
+    },
     /** The largest payment a top-up of at most two pieces makes possible (topup.twoDoorReach; framedesign-2026-10-20). */
     twoDoorReach(): bigint {
       return twoDoorReach({ params: need(params, 'params'), notes: topUpNotes() });

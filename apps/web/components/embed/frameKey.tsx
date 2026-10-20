@@ -4,7 +4,7 @@ import { useEffect, useRef, useState, type ComponentType, type ReactNode } from 
 import { useT } from "@/i18n";
 import { PRIMARY, WARN } from "@/components/pay/v2/parts";
 import type { Integrator } from "@/lib/embed/integrators";
-import { acceptPair, fundMessage, newNonce, pairedMessage, pairUrl } from "@/lib/embed/pairing";
+import { acceptPair, acceptWallet, fundMessage, newNonce, pairedMessage, pairUrl, type SelfLinkKind } from "@/lib/embed/pairing";
 
 /**
  * The one place a partner frame's key model lives (sdkv2-2026-10-17). Founder pick of that day: model A, "a styx.cash
@@ -119,3 +119,24 @@ function TabSetup(props: { integrator: Integrator; fundOnly?: boolean; compact?:
 }
 
 export const FRAME_KEY: FrameKeyModel = { id: "tab-once", Setup: TabSetup };
+
+/**
+ * framedesign-2026-10-20 (founder: the partner balance withdraws to the user's own wallet; a wallet extension injects
+ * into no cross-origin frame): the same light tab, asked for the user's wallet. It connects the wallet, opens the user's
+ * own balance and answers this frame alone, from its own origin, with the address and its self-link on the user's own
+ * record, then closes. Nothing goes in a URL.
+ */
+export function openWalletTab(integrator: Integrator, onWallet: (w: { address: string; selfLink: SelfLinkKind | null }) => void): "blocked" | (() => void) {
+  const nonce = newNonce();
+  const origin = window.location.origin;
+  const tab = window.open(pairUrl(origin, integrator.id, nonce, "wallet"), "_blank");
+  if (!tab) return "blocked";
+  const onMessage = (e: MessageEvent) => {
+    const w = acceptWallet({ origin: e.origin, source: e.source, data: e.data }, { tab, origin, nonce });
+    if (!w) return;
+    window.removeEventListener("message", onMessage);
+    onWallet(w);
+  };
+  window.addEventListener("message", onMessage);
+  return () => window.removeEventListener("message", onMessage);
+}

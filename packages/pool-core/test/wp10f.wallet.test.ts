@@ -73,6 +73,23 @@ describe('WP10f item 2: one amount is never published as several doors from one 
     expect(W.sim.seq - n0).toBe(4n);
   }, 120_000);
 
+  it('framedesign-2026-10-20: selfLinkFor answers the self-link of an address on this balance own record (deposit wallets, their funders), nothing else', async () => {
+    const W = world();
+    const A = W.mk();
+    await A.wal.create();
+    const dep = fresh();
+    const funder = fresh().toBase58();
+    await A.wal.deposit(10_000_000n, { address: dep.toBase58(), sendDeposit: async (d: bigint, x: Uint8Array) => W.sim.deposit(dep.toBytes(), d, x), funders: async () => [funder] });
+    expect(A.wal.selfLinkFor(dep.toBase58())).toEqual({ kind: 'own-deposit-wallet', address: dep.toBase58() });
+    expect(A.wal.selfLinkFor(funder)).toEqual({ kind: 'funder', address: funder });
+    expect(A.wal.selfLinkFor(fresh().toBase58())).toBeNull();
+    // funders that could not be read: never a silent pass
+    const dep2 = fresh();
+    W.setClock(W.clock() + 1);
+    await A.wal.deposit(10_000_000n, { address: dep2.toBase58(), sendDeposit: async (d: bigint, x: Uint8Array) => W.sim.deposit(dep2.toBytes(), d, x), funders: async () => { throw new Error('rpc'); } });
+    expect(A.wal.selfLinkFor(fresh().toBase58())).toMatchObject({ kind: 'funders-unknown' });
+  }, 120_000);
+
   it('planDeposit spreads a multi-door top-up: 0.06 SOL is 0.05 then 0.01 SOL 1 to 6 hours later, never at once', async () => {
     const W = world();
     const A = W.mk();

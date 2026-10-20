@@ -11,11 +11,11 @@ import { WalletProvider } from "@/components/WalletProvider";
 import { INPUT, PRIMARY, WARN } from "@/components/pay/v2/parts";
 import UnclaimedLinks from "@/components/pay/v2/UnclaimedLinks";
 import { usePayV2 } from "@/lib/pay-v2/wire";
-import { checkFreeAmount, formatSol, parseRecipient, requestAmount, toLamports } from "@/lib/pay-v2/amount";
+import { checkFreeAmount, EXIT_GRID_LAMPORTS, formatSol, parseRecipient, requestAmount, toLamports } from "@/lib/pay-v2/amount";
 import { claimShareMessage, claimShareUrl, readClaimLink } from "@/lib/pay-v2/claimLink";
 import { errorKey, redactError } from "@/lib/pay-v2/errors";
 import { isStyxV2 } from "@/lib/pay-v2/switch";
-import type { LockDraftView, Payee, PreparedPayment } from "@/lib/pay-v2/core";
+import type { LockDraftView, Payee, PaymentPlan, PreparedPayment } from "@/lib/pay-v2/core";
 import { idbStore } from "@/lib/v2/live/idbStore";
 import { openShortLinkHere } from "@/lib/net/shortLinkRead";
 import { readShortLink } from "@protocol-01/pool-core/short-link";
@@ -25,7 +25,8 @@ import LockedLinkClaim from "@/components/xlock/LockedLinkClaim";
 import { useConfirmGate } from "@/lib/embed/confirmGate";
 import { claimPageBase, type Integrator } from "@/lib/embed/integrators";
 import { intentUrl } from "@/lib/embed/intent";
-import { FRAME_KEY, type FrameKeySession } from "./frameKey";
+import { FRAME_KEY, openWalletTab, type FrameKeySession } from "./frameKey";
+import type { SelfLinkKind } from "@/lib/embed/pairing";
 import { embedThemeProps } from "./embedTheme";
 import { acceptAmountUpdate, acceptRequest, frameIntegrator, parentAllowed, readyMessage, sizeMessage, statusMessage, type EmbedRequest, type EmbedStatus } from "@/lib/embed/protocol";
 
@@ -66,8 +67,8 @@ const Inline = createContext(false);
  * The inline block's foot, from FrameBody: "Done" once the payment or the claim ended, the unclaimed links (opened on
  * demand, in place of the block) and, for a claim, the same claim on styx.cash.
  */
-type Slots = { done: (() => void) | null; links: ReactNode; claimOnStyx: ReactNode };
-const InlineSlots = createContext<Slots>({ done: null, links: null, claimOnStyx: null });
+type Slots = { done: (() => void) | null; links: ReactNode; claimOnStyx: ReactNode; withdraw: ReactNode };
+const InlineSlots = createContext<Slots>({ done: null, links: null, claimOnStyx: null, withdraw: null });
 /** the integrator's name, for the mark's tooltip (what it learns) */
 const InlineName = createContext<string | null>(null);
 /** a card in the overlay; plain rows in the inline frame, which already sits in the partner's card */
@@ -335,24 +336,35 @@ function FrameBody(
   );
   // this site's unclaimed links: copied again or, past their 7 days, taken back here (inline: on demand, in place of
   // the block, so the block keeps its height and says nothing more until asked)
-  const [linksOpen, setLinksOpen] = useState(false);
+  const [view, setView] = useState<"block" | "links" | "withdraw">("block");
+  const linksOpen = view === "links";
   const linksOn = !!wallet && synced && request.mode === "link";
   const unclaimed = linksOn ? (safe(() => wallet.claimRefunds?.().filter((c) => !c.claimed).length ?? 0) ?? 0) : 0;
+  // framedesign-2026-10-20 (founder): this site's balance withdraws to the user's own wallet, from the block's foot
+  const p = wallet && synced ? safe(() => wallet.poolParams()) : null;
+  const readyNow = wallet && synced ? (safe(() => wallet.balance().v2.ready) ?? 0n) : 0n;
+  const withdrawOn = !!wallet?.withdraw && request.mode !== "claim" && !!p && readyNow >= (p.V_exit ?? 0n) + p.F;
   if (inline) {
     const links = unclaimed > 0 && (
-      <button type="button" className="embed-textlink" title={t("v2.embed.linksTitle")} onClick={() => setLinksOpen(true)} data-testid="embed-links-open">
+      <button type="button" className="embed-textlink" title={t("v2.embed.linksTitle")} onClick={() => setView("links")} data-testid="embed-links-open">
         {t("v2.embed.links").replace("{n}", String(unclaimed))}
+      </button>
+    );
+    const withdraw = withdrawOn && (
+      <button type="button" className="embed-textlink" title={t("v2.embed.withdrawTitle")} onClick={() => setView("withdraw")} data-testid="embed-withdraw-open">
+        {t("v2.embed.withdrawOpen")}
       </button>
     );
     return (
       // "Done" once it ended, in the block's own foot or as its one action (devnet r3: never under the fixed box)
-      <InlineSlots.Provider value={{ done: ended ? () => tell("closed") : null, links, claimOnStyx }}>
-        <div className="h-full" hidden={linksOn && linksOpen}>
+      <InlineSlots.Provider value={{ done: ended ? () => tell("closed") : null, links, claimOnStyx, withdraw }}>
+        <div className="h-full" hidden={view !== "block"}>
           {body}
         </div>
+        {view === "withdraw" && <Withdraw integrator={integrator} onBack={() => setView("block")} />}
         {linksOn && linksOpen && (
           <div className="embed-links relative h-full overflow-y-auto" data-testid="embed-links">
-            <button type="button" className="embed-textlink absolute right-0 top-0 text-[11px]" onClick={() => setLinksOpen(false)} data-testid="embed-links-close">
+            <button type="button" className="embed-textlink absolute right-0 top-0 text-[11px]" onClick={() => setView("block")} data-testid="embed-links-close">
               {t("v2.embed.linksBack")}
             </button>
             <UnclaimedLinks slot={slot} />
@@ -960,6 +972,7 @@ function LinkPay(props: PayProps & { payee?: Payee }) {
               {maturing > 0n && ` ${t("v2.embed.arrivingShort").replace("{amount}", formatSol(maturing))}`}
             </span>
             <span className="flex shrink-0 items-center gap-3">
+              {state.phase !== "sending" && slots.withdraw}
               {slots.links}
               {state.phase !== "sending" && (
                 <button type="button" className="embed-textlink" onClick={cancel} data-testid="embed-cancel">
@@ -1427,6 +1440,333 @@ function XLockChoice({ lockTo, onChange, disabled, compact }: { lockTo: string |
   );
 }
 
+/**
+ * framedesign-2026-10-20 (founder ~15:10): this site's balance withdraws to the user's own wallet, through /app's own
+ * withdrawal (the core's withdraw and exitDiluted) and every protection it keeps: the address is named the user's own
+ * wallet (ownWallet), so the exit guard holds it for other withdrawals (point 84, up to about 10 minutes, Stop while it
+ * waits), an exact amount that could be matched to a received payment asks first and offers standard parts (points 58
+ * and 63), and a wallet behind the user's deposits (its self-link, the frame's own record or the user's balance through
+ * the styx.cash tab) asks first (point 54). One short line before any send, the rest in its tooltip. The destination
+ * is pasted or comes from the tab, never from or into a URL; the partner page hears nothing of it.
+ */
+type WithdrawStep =
+  | { step: "dest" }
+  | { step: "confirm" }
+  | { step: "waiting"; leavesBy: number | null }
+  | { step: "sending" }
+  | { step: "parts"; k: number; n: number }
+  | { step: "done"; amount: bigint }
+  | { step: "failed"; reason: string };
+
+export function Withdraw({ integrator, onBack, preset }: { integrator: Integrator; onBack: () => void; preset?: bigint }) {
+  const t = useT();
+  const inline = useContext(Inline);
+  const { wallet } = usePayV2();
+  const [tick, setTick] = useState(0);
+  useEffect(() => wallet?.on(() => setTick((n) => n + 1)), [wallet]);
+  const params = useMemo(() => safe(() => wallet?.poolParams() ?? null), [wallet]);
+  const bal = useMemo(() => safe(() => wallet?.balance() ?? null), [wallet, tick]);
+  const fee = params?.F ?? 0n;
+  const least = params?.V_exit ?? 0n;
+  const ready = bal?.v2.ready ?? 0n;
+  const arriving = bal ? bal.v2.maturing.reduce((s, n) => s + n.v, 0n) : 0n;
+  // the most that can leave now: the ready balance less the fee, on the withdrawal grid
+  const max = ready > fee ? ((ready - fee) / EXIT_GRID_LAMPORTS) * EXIT_GRID_LAMPORTS : 0n;
+  const [dest, setDest] = useState<{ address: string; selfLink: SelfLinkKind | null } | null>(null);
+  const [addressText, setAddressText] = useState("");
+  const [badAddress, setBadAddress] = useState(false);
+  const [blocked, setBlocked] = useState(false);
+  const [amountText, setAmountText] = useState("");
+  const [state, setState] = useState<WithdrawStep>({ step: "dest" });
+  const [ok, setOk] = useState({ self: false, exact: false });
+  const [stopped, setStopped] = useState(false);
+  const ctl = useRef<AbortController | null>(null);
+  const offTab = useRef<(() => void) | null>(null);
+  useEffect(
+    () => () => {
+      offTab.current?.();
+      ctl.current?.abort();
+    },
+    [],
+  );
+
+  // the user's own wallet: every protection of the user's own withdrawal applies to it
+  function choose(w: { address: string; selfLink: SelfLinkKind | null }) {
+    const p = parseRecipient(w.address);
+    if (!p || p.kind !== "address") return setBadAddress(true);
+    wallet?.ownWallet?.(p.address);
+    setDest({ address: p.address, selfLink: w.selfLink });
+    setBadAddress(false);
+    setOk({ self: false, exact: false });
+    setStopped(false);
+    // a claim to the wallet names its amount (it may still be arriving); else all that can leave now
+    setAmountText(formatSol(preset !== undefined && preset > 0n ? preset : max));
+    setState({ step: "confirm" });
+  }
+  function fromTab() {
+    offTab.current?.();
+    const r = openWalletTab(integrator, (w) => choose(w));
+    if (r === "blocked") return setBlocked(true);
+    setBlocked(false);
+    offTab.current = r;
+  }
+
+  const check = checkFreeAmount(amountText, { spendable: ready, fee, min: least, grid: EXIT_GRID_LAMPORTS });
+  const planned = useMemo((): { plan: PaymentPlan } | { error: string } | null => {
+    if (!wallet || !dest || !check.ok || state.step !== "confirm") return null;
+    try {
+      return { plan: wallet.planPayment({ to: { kind: "address", address: dest.address }, amountLamports: check.lamports, source: "auto" }) };
+    } catch (e) {
+      return { error: t(errorKey(said(e, "plan"), "generic")) };
+    }
+    // planned again when the payment, the balance or the step changes
+  }, [wallet, dest, check.ok, check.ok ? check.lamports : 0n, state.step, tick]);
+  const plan = planned && "plan" in planned ? planned.plan : null;
+  // the self-link: this balance's own record, else the user's own balance's answer through the tab
+  const selfLink = plan?.selfLink?.kind ?? dest?.selfLink ?? null;
+  const needSelf = !!selfLink && !ok.self;
+  const needExact = !needSelf && !!plan?.exactExit && !ok.exact;
+  const parts = needExact && !!wallet?.exitDiluted && !!plan?.dilution && plan.dilution.pieces.length > 0;
+
+  async function go() {
+    if (!wallet?.withdraw || !dest || !plan || !check.ok || needSelf || needExact) return;
+    const c = new AbortController();
+    ctl.current = c;
+    setStopped(false);
+    setState({ step: "sending" });
+    try {
+      await wallet.withdraw({
+        address: dest.address,
+        amountLamports: check.lamports,
+        confirmSelfLink: ok.self || undefined,
+        confirmExactExit: ok.exact || undefined,
+        signal: c.signal,
+        onHold: (h) => setState({ step: "waiting", leavesBy: h.leavesBy }),
+      });
+      setState({ step: "done", amount: check.lamports });
+    } catch (e) {
+      if (c.signal.aborted) {
+        setStopped(true);
+        setState({ step: "confirm" });
+      } else setState({ step: "failed", reason: t(errorKey(said(e, "send"), "sendGeneric")) });
+    } finally {
+      ctl.current = null;
+    }
+  }
+  async function inParts() {
+    if (!wallet?.exitDiluted || !dest || !plan?.dilution || !check.ok) return;
+    const n = plan.dilution.pieces.length;
+    setState({ step: "parts", k: 0, n });
+    try {
+      const r = await wallet.exitDiluted({
+        address: dest.address,
+        amountLamports: check.lamports,
+        confirmSelfLink: ok.self || undefined,
+        onPiece: (k) => setState({ step: "parts", k: k + 1, n }),
+      });
+      setState({ step: "done", amount: r.pieces.reduce((s, p) => s + p, 0n) });
+    } catch (e) {
+      setState({ step: "failed", reason: t(errorKey(said(e, "send"), "sendGeneric")) });
+    }
+  }
+
+  const tail = dest ? dest.address.slice(-4) : "";
+  const back = (
+    <button type="button" className="embed-textlink" onClick={onBack} data-testid="embed-withdraw-back">
+      {t("v2.embed.linksBack")}
+    </button>
+  );
+  let top: ReactNode = <p className="embed-title truncate">{t("v2.embed.withdrawTitle")}</p>;
+  let action: ReactNode = null;
+  let line: ReactNode = null;
+  let foot: ReactNode = (
+    <>
+      {back}
+      <span className="truncate">{t("v2.embed.balanceShort").replace("{amount}", formatSol(ready))}</span>
+    </>
+  );
+  const lineEl = (text: string, tone = "embed-quiet", testid = "embed-withdraw-line", title?: string) => (
+    <p className={`embed-line ${tone}`} role="status" title={title} data-testid={testid}>
+      {text}
+    </p>
+  );
+  if (state.step === "dest") {
+    const valid = (() => {
+      const p = parseRecipient(addressText.trim());
+      return !!p && p.kind === "address";
+    })();
+    action = (
+      <div className="flex gap-2">
+        <input
+          className="embed-field bg-transparent outline-none"
+          aria-label={t("v2.embed.withdrawAddress")}
+          placeholder={t("v2.embed.withdrawAddress")}
+          autoComplete="off"
+          autoCapitalize="none"
+          spellCheck={false}
+          value={addressText}
+          onChange={(e) => {
+            setAddressText(e.target.value);
+            setBadAddress(false);
+          }}
+          data-testid="embed-withdraw-address"
+        />
+        <button
+          type="button"
+          className="btn-primary flex shrink-0 items-center justify-center"
+          onClick={() => (valid ? choose({ address: addressText.trim(), selfLink: null }) : setBadAddress(true))}
+          data-testid="embed-withdraw-next"
+        >
+          {t("v2.embed.withdrawNext")}
+        </button>
+      </div>
+    );
+    line = badAddress
+      ? lineEl(t("v2.embed.withdrawBadAddress"), "text-p01-yellow", "embed-withdraw-bad")
+      : blocked
+        ? lineEl(t("v2.embed.tabBlocked"), "text-p01-yellow")
+        : max < least
+          ? lineEl(t(arriving > 0n ? "v2.embed.withdrawArriving" : "v2.embed.withdrawNone"))
+          : lineEl(t("v2.embed.withdrawHint"));
+    foot = (
+      <>
+        {back}
+        <button type="button" className="embed-textlink" title={t("v2.embed.withdrawMyWalletTitle")} onClick={fromTab} data-testid="embed-withdraw-tab">
+          {t("v2.embed.withdrawMyWallet")}
+        </button>
+      </>
+    );
+  } else if (state.step === "confirm") {
+    top = <p className="embed-title truncate">{t("v2.embed.withdrawTo").replace("{tail}", tail)}</p>;
+    const amountField = (
+      <input
+        className="embed-field bg-transparent outline-none"
+        inputMode="decimal"
+        aria-label={t("v2.pairPage.fundAmount")}
+        value={amountText}
+        onChange={(e) => setAmountText(e.target.value)}
+        data-testid="embed-withdraw-amount"
+      />
+    );
+    const primary = (label: string, onClick: () => void, testid: string, disabled = false) => (
+      <button type="button" className="btn-primary flex shrink-0 items-center justify-center disabled:cursor-not-allowed disabled:opacity-50" onClick={onClick} disabled={disabled} data-testid={testid}>
+        {label}
+      </button>
+    );
+    // funds still arriving (a claim just made): said so, the button waits for them
+    const amountWrong =
+      !check.ok && check.reason === "overBalance" && arriving > 0n
+        ? t("v2.embed.withdrawArriving")
+        : !check.ok && check.reason !== "empty"
+          ? t(`v2.send.${check.reason}`).replace("{min}", formatSol(least))
+          : planned && "error" in planned
+            ? planned.error
+            : null;
+    if (amountWrong) {
+      action = (
+        <div className="flex gap-2">
+          {amountField}
+          {primary(t("v2.embed.withdrawNext"), () => undefined, "embed-withdraw-go", true)}
+        </div>
+      );
+      line = lineEl(amountWrong, "text-p01-yellow");
+    } else if (needSelf) {
+      action = (
+        <div className="flex gap-2">
+          {amountField}
+          {primary(t("v2.embed.withdrawAnyway"), () => setOk((o) => ({ ...o, self: true })), "embed-withdraw-self")}
+        </div>
+      );
+      const key = selfLink === "own-deposit-wallet" ? "v2.embed.withdrawSelfDeposit" : selfLink === "funder" ? "v2.embed.withdrawSelfFunder" : "v2.embed.withdrawSelfUnknown";
+      line = lineEl(t(key), "text-p01-yellow", "embed-withdraw-self-line");
+    } else if (needExact) {
+      action = (
+        <div className="flex gap-2">
+          {amountField}
+          {parts
+            ? primary(t("v2.embed.withdrawParts"), () => void inParts(), "embed-withdraw-parts")
+            : primary(t("v2.embed.withdrawAnyway"), () => setOk((o) => ({ ...o, exact: true })), "embed-withdraw-exact")}
+        </div>
+      );
+      line = lineEl(t("v2.embed.withdrawExact"), "text-p01-yellow", "embed-withdraw-exact-line");
+    } else {
+      action = (
+        <div className="flex gap-2">
+          {amountField}
+          {primary(t("v2.embed.withdrawButton").replace("{amount}", check.ok ? formatSol(check.lamports) : "0"), () => void go(), "embed-withdraw-go", !plan)}
+        </div>
+      );
+      line = stopped
+        ? lineEl(t("v2.embed.withdrawStopped"), "embed-quiet", "embed-withdraw-stopped")
+        : lineEl(t("v2.embed.withdrawLine"), "embed-quiet", "embed-withdraw-line", t("v2.embed.withdrawLineTitle"));
+    }
+    foot = (
+      <>
+        {back}
+        <span className="flex items-center gap-3">
+          {needExact && parts && (
+            <button type="button" className="embed-textlink" onClick={() => setOk((o) => ({ ...o, exact: true }))} data-testid="embed-withdraw-exact">
+              {t("v2.embed.withdrawExactAnyway")}
+            </button>
+          )}
+          <button
+            type="button"
+            className="embed-textlink"
+            onClick={() => {
+              setDest(null);
+              setState({ step: "dest" });
+            }}
+            data-testid="embed-withdraw-other"
+          >
+            {t("v2.embed.withdrawOther")}
+          </button>
+        </span>
+      </>
+    );
+  } else if (state.step === "waiting" || state.step === "sending" || state.step === "parts") {
+    top = <p className="embed-title truncate">{t("v2.embed.withdrawTo").replace("{tail}", tail)}</p>;
+    const time = state.step === "waiting" && state.leavesBy !== null ? new Date(state.leavesBy * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) : null;
+    action = (
+      <Skeleton
+        text={
+          state.step === "parts"
+            ? t("v2.embed.withdrawPart").replace("{k}", String(state.k + 1)).replace("{n}", String(state.n))
+            : t(state.step === "waiting" ? "v2.embed.withdrawHold" : "v2.embed.sending")
+        }
+      />
+    );
+    line = time ? lineEl(t("v2.embed.withdrawWaiting").replace("{time}", time), "embed-quiet", "embed-withdraw-waiting") : <p className="embed-line" />;
+    foot =
+      state.step === "waiting" ? (
+        <>
+          <span />
+          <button type="button" className="embed-textlink" onClick={() => ctl.current?.abort()} data-testid="embed-withdraw-stop">
+            {t("v2.embed.withdrawStop")}
+          </button>
+        </>
+      ) : null;
+  } else if (state.step === "done") {
+    top = <Figure amount={formatSol(state.amount)} sub={<Said text={t("v2.embed.withdrawDone")} ok />} />;
+    action = (
+      <button type="button" className={PRIMARY} onClick={onBack} data-testid="embed-withdraw-done">
+        {t("v2.embed.done")}
+      </button>
+    );
+    line = lineEl(t("v2.embed.withdrawDoneLine").replace("{tail}", tail));
+    foot = null;
+  } else {
+    action = (
+      <button type="button" className={PRIMARY} onClick={() => setState({ step: "confirm" })} data-testid="embed-withdraw-retry">
+        {t("v2.pairPage.fundAgain")}
+      </button>
+    );
+    line = lineEl(t("v2.embed.failed").replace("{reason}", state.reason), "text-p01-red", "embed-withdraw-failed");
+  }
+  const body = <Block data-testid="embed-withdraw" data-step={state.step} top={<Top>{top}</Top>} action={action} line={line} foot={foot} />;
+  // the overlay (the claim page): the same block in a card of a fixed height
+  return inline ? body : <div className="card h-56 p-4" data-layout="inline">{body}</div>;
+}
+
 /** claimLink: the link the loader found after the partner page's "#", opened sealed here, claimed into this site's balance. */
 function LinkClaim({ integrator, secret, tell, onEnded }: { integrator: Integrator; secret: string; tell: Tell; onEnded?: () => void }) {
   const t = useT();
@@ -1440,6 +1780,8 @@ function LinkClaim({ integrator, secret, tell, onEnded }: { integrator: Integrat
   });
   const [state, setState] = useState<{ phase: "idle" | "claiming" | "claimed" } | { phase: "failed"; reason: string }>({ phase: "idle" });
   const [landing, setLanding] = useState(false);
+  // framedesign-2026-10-20 (founder): claimed into this site's balance, then on to the user's own wallet when asked
+  const [toWallet, setToWallet] = useState(false);
   // the tries by itself stop when the frame goes away
   const alive = useRef(true);
   // one claim at a time, held before the first await: a second click in the same batch still reads this draw's
@@ -1559,6 +1901,30 @@ function LinkClaim({ integrator, secret, tell, onEnded }: { integrator: Integrat
       {t("v2.embed.back").replace("{name}", integrator.name)}
     </a>
   );
+  // the user's own link, opened in the same browser (the claim page's frame opens the balance that made it): said
+  const own = !!safe(() => wallet?.claimRefunds?.().some((c) => c.link === opened.text));
+  const p = safe(() => wallet?.poolParams() ?? null);
+  // what can leave for the wallet once claimed: the link less the claim's fee and the withdrawal's, on the grid
+  const toWalletAmount = p ? (() => {
+    const left = info.amount - 2n * p.F;
+    return left > 0n ? (left / EXIT_GRID_LAMPORTS) * EXIT_GRID_LAMPORTS : 0n;
+  })() : 0n;
+  if (state.phase === "claimed" && toWallet) return <Withdraw integrator={integrator} preset={toWalletAmount} onBack={() => setToWallet(false)} />;
+  const toWalletButton = (cls: string) =>
+    !!wallet?.withdraw && toWalletAmount > 0n && (
+      <button
+        type="button"
+        className={cls}
+        disabled={state.phase !== "idle" || !wallet?.claim}
+        onClick={() => {
+          setToWallet(true);
+          void claim();
+        }}
+        data-testid="embed-claim-wallet"
+      >
+        {t("v2.embed.toMyWallet")}
+      </button>
+    );
   // framedesign-2026-10-20: inline, the same one block as a payment: the amount, Claim, one line, the way back
   if (inline) {
     const backLink = integrator.returnUrl && (
@@ -1587,7 +1953,15 @@ function LinkClaim({ integrator, secret, tell, onEnded }: { integrator: Integrat
           line={<p className="embed-line embed-quiet">{t("v2.embed.claimedShort").replace("{name}", integrator.name)}</p>}
         />
       );
-    let line = <p className="embed-line embed-quiet" title={t("v2.embed.claimLine").replace("{name}", integrator.name)}>{t("v2.embed.claimShort")}</p>;
+    let line = own ? (
+      <p className="embed-line embed-quiet" data-testid="embed-claim-own">
+        {t("v2.embed.ownLink")}
+      </p>
+    ) : (
+      <p className="embed-line embed-quiet" title={t("v2.embed.claimLine").replace("{name}", integrator.name)}>
+        {t("v2.embed.claimShort")}
+      </p>
+    );
     if (state.phase === "failed")
       line = (
         <p className="embed-line text-p01-red" role="status" title={t("v2.embed.failed").replace("{reason}", state.reason)} data-testid="embed-claim-failed">
@@ -1617,10 +1991,14 @@ function LinkClaim({ integrator, secret, tell, onEnded }: { integrator: Integrat
               {t("v2.pairPage.fundAgain")}
             </button>
           ) : (
-            <button type="button" className={PRIMARY} disabled={state.phase !== "idle" || !wallet?.claim} onClick={() => void claim()} data-testid="embed-claim-button">
-              {state.phase === "claiming" && <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />}
-              {state.phase === "claiming" ? t("v2.embed.claiming") : t("v2.embed.claimButton")}
-            </button>
+            // a clear choice (founder): kept on this site, or on to the user's own wallet
+            <div className="flex gap-2">
+              <button type="button" className={`${PRIMARY} min-w-0 flex-1`} disabled={state.phase !== "idle" || !wallet?.claim} onClick={() => void claim()} data-testid="embed-claim-button">
+                {state.phase === "claiming" && <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />}
+                {state.phase === "claiming" ? t("v2.embed.claiming") : t("v2.embed.keepOn").replace("{name}", integrator.name)}
+              </button>
+              {state.phase !== "claiming" && toWalletButton("btn-secondary flex shrink-0 items-center justify-center")}
+            </div>
           )
         }
         line={line}
@@ -1648,11 +2026,18 @@ function LinkClaim({ integrator, secret, tell, onEnded }: { integrator: Integrat
         <p className={WARN}>{t("v2.embed.claimExpired")}</p>
       ) : (
         <>
-          <p className="text-xs text-p01-text-muted">{t("v2.embed.claimLine").replace("{name}", integrator.name)}</p>
+          {own ? (
+            <p className="text-xs text-p01-text-muted" data-testid="embed-claim-own">
+              {t("v2.embed.ownLink")}
+            </p>
+          ) : (
+            <p className="text-xs text-p01-text-muted">{t("v2.embed.claimLine").replace("{name}", integrator.name)}</p>
+          )}
           <button type="button" className={PRIMARY} disabled={state.phase !== "idle" || !wallet?.claim} onClick={() => void claim()} data-testid="embed-claim-button">
             {state.phase === "claiming" && <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />}
-            {state.phase === "claiming" ? t("v2.embed.claiming") : t("v2.embed.claimButton")}
+            {state.phase === "claiming" ? t("v2.embed.claiming") : t("v2.embed.keepOn").replace("{name}", integrator.name)}
           </button>
+          {state.phase !== "claiming" && toWalletButton("btn-secondary w-full")}
         </>
       )}
       {landing && (

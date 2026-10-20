@@ -100,6 +100,24 @@ describe('the frame path with real proofs (framedesign-2026-10-20, the owner\'s 
     main.close();
   }, 900_000);
 
+  it('the payer opens its own link in the same browser (the demo /r frame opens the same balance): claimed back, no relation', async () => {
+    const S = setting();
+    const main = await openPrivateBalance({ deps: S.deps, storage: new MemoryStore(), localKey: KEY_A });
+    await main.sync();
+    await main.wallet.deposit(100_000_000n, S.depositor());
+    S.mature();
+    await main.sync();
+    const r = await main.wallet.send(await main.wallet.prepare(main.wallet.planPayment({ to: { kind: 'claim' }, amountLamports: 30_000_000n })), { waitLandingMs: 30_000 });
+    S.mature();
+    await main.sync();
+    const before = main.wallet.balance().v2.lamports;
+    await main.wallet.claim(r.claimLink!, { waitLandingMs: 30_000 });
+    S.mature();
+    await main.sync();
+    expect(main.wallet.balance().v2.lamports).toBe(before + 30_000_000n - P.F);
+    main.close();
+  }, 900_000);
+
   it('the same open request paid twice (two fundings): the frame pays with both notes in one VJS', async () => {
     const S = setting();
     const main = await openPrivateBalance({ deps: S.deps, storage: new MemoryStore(), localKey: KEY_A });

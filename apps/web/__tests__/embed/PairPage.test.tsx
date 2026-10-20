@@ -474,6 +474,30 @@ describe('the light pairing tab', () => {
     expect(runs.calls).toHaveLength(0);
   });
 
+  it('framedesign-2026-10-20: the wallet ask: once the user balance is open, the connected wallet and its self-link on the user own record go to the frame alone; then the tab closes', async () => {
+    const close = vi.spyOn(window, 'close').mockImplementation(() => {});
+    const { WalletBridge } = await import('@/components/embed/PairPage');
+    const ADDR = '7gWpzSZALYz3Um8G7yUxaT6Av2tvw1Cn6VAhSZSB6QmU';
+    const selfLinkFor = vi.fn(() => ({ kind: 'own-deposit-wallet', address: ADDR }));
+    const value = { wallet: { ...wallet, selfLinkFor }, depositSigner: signer, privateBalance: balance } as unknown as PayV2Value;
+    vi.useFakeTimers();
+    render(
+      <PayV2Context.Provider value={value}>
+        <WalletBridge ask={{ ...ask(), purpose: 'wallet' }} opener={opener as unknown as Window} owner={ADDR} />
+      </PayV2Context.Provider>,
+    );
+    expect(selfLinkFor).toHaveBeenCalledWith(ADDR);
+    expect(opener.postMessage).toHaveBeenCalledWith({ type: 'styx:wallet', v: 1, nonce: NONCE, address: ADDR, selfLink: 'own-deposit-wallet' }, window.location.origin);
+    expect(opener.postMessage).toHaveBeenCalledTimes(1);
+    // no words cross for a wallet ask
+    expect(JSON.stringify(opener.postMessage.mock.calls)).not.toContain('styx:pair');
+    act(() => {
+      vi.advanceTimersByTime(1_600);
+    });
+    vi.useRealTimers();
+    expect(close).toHaveBeenCalledTimes(1);
+  });
+
   it('opened by hand (no opener) or without an ask: refused, nothing sent', async () => {
     Object.defineProperty(window, 'opener', { value: null, configurable: true });
     window.history.replaceState(null, '', `/embed/pair#pair=loofta.${NONCE}`);

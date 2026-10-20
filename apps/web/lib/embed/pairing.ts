@@ -18,6 +18,12 @@ import { integratorById, type Integrator } from "./integrators";
  *     closes itself.
  *
  * The user's 24 words at styx.cash bring every partner balance back: a wiped partition pairs again to the same one.
+ *
+ * framedesign-2026-10-20 (founder: the partner balance withdraws to the user's own wallet; a wallet extension injects
+ * into no cross-origin frame): the same tab, opened as /embed/pair#wallet=<id>.<nonce>, connects the user's wallet,
+ * opens the user's own balance (the same one signature) and posts back to the frame that wallet's address and its
+ * self-link on the user's own record (one of its deposit wallets, or a funder of one: WP10d point 54), then closes.
+ * Nothing of it goes in a URL; the partner page hears nothing.
  */
 
 export const PAIR_V = 1;
@@ -32,10 +38,17 @@ const MIN = /^[1-9][0-9]{0,10}$/;
 const NOTE_CAP = 10_000_000_000n;
 /** a Styx payment request's text (lib/pay-v2/amount.ts parseRecipient) */
 const REQUEST = /^[A-Za-z0-9_-]{311}$/;
+const WALLET_KEYS = ["address", "nonce", "selfLink", "type", "v"];
+/** a Solana address as base58 text (the frame checks it again as a wallet address, lib/pay-v2/amount.ts) */
+const ADDRESS = /^[1-9A-HJ-NP-Za-km-z]{32,44}$/;
+export const SELF_LINKS = ["own-deposit-wallet", "funder", "funders-unknown"] as const;
+export type SelfLinkKind = (typeof SELF_LINKS)[number];
 
 export interface PairAsk {
   integrator: Integrator;
   nonce: string;
+  /** framedesign-2026-10-20: the tab names the user's wallet for a withdrawal (absent: it pairs and funds) */
+  purpose?: "wallet";
 }
 
 export function newNonce(): string {
@@ -45,16 +58,17 @@ export function newNonce(): string {
 }
 
 /** The tab the frame opens: the light page /embed/pair, the ask after the "#", never in a query a server would log. */
-export function pairUrl(origin: string, integratorId: string, nonce: string): string {
-  return `${origin}/embed/pair#pair=${integratorId}.${nonce}`;
+export function pairUrl(origin: string, integratorId: string, nonce: string, purpose?: "wallet"): string {
+  return `${origin}/embed/pair#${purpose === "wallet" ? "wallet" : "pair"}=${integratorId}.${nonce}`;
 }
 
 /** The tab's side: the ask in its fragment, for a known integrator only; null for anything else. */
 export function readPairFragment(hash: string, csv?: string): PairAsk | null {
-  const m = /^#?pair=([a-z0-9-]{2,32})\.([0-9a-f]{32})$/.exec(hash);
+  const m = /^#?(pair|wallet)=([a-z0-9-]{2,32})\.([0-9a-f]{32})$/.exec(hash);
   if (!m) return null;
-  const integrator = integratorById(m[1], csv);
-  return integrator ? { integrator, nonce: m[2] } : null;
+  const integrator = integratorById(m[2], csv);
+  if (!integrator) return null;
+  return m[1] === "wallet" ? { integrator, nonce: m[3], purpose: "wallet" } : { integrator, nonce: m[3] };
 }
 
 const sameKeys = (d: Record<string, unknown>, want: string[]) => {
@@ -77,6 +91,11 @@ export function pairedMessage(nonce: string) {
  */
 export function fundMessage(nonce: string, ask: { request: string; min: bigint } | null) {
   return { type: "styx:fund" as const, v: PAIR_V, nonce, request: ask ? ask.request : null, min: ask ? ask.min.toString() : null };
+}
+
+/** The tab's answer to a wallet ask: the user's wallet and its self-link on the user's own record (null: none). */
+export function walletMessage(nonce: string, address: string, selfLink: SelfLinkKind | null) {
+  return { type: "styx:wallet" as const, v: PAIR_V, nonce, address, selfLink };
 }
 
 export interface PairIncoming {
@@ -123,4 +142,18 @@ export function acceptFund(e: PairIncoming, ctx: { opener: unknown; origin: stri
   if (typeof d.request !== "string" || !REQUEST.test(d.request) || typeof d.min !== "string" || !MIN.test(d.min)) return undefined;
   const min = BigInt(d.min);
   return min <= NOTE_CAP ? { request: d.request, min } : undefined;
+}
+
+/**
+ * The frame's side of a wallet ask: the address and its self-link, only from the tab it opened, from its own origin, for
+ * this nonce, in the exact shape; null for anything else.
+ */
+export function acceptWallet(e: PairIncoming, ctx: { tab: unknown; origin: string; nonce: string }): { address: string; selfLink: SelfLinkKind | null } | null {
+  if (!ctx.tab || e.source !== ctx.tab || e.origin !== ctx.origin) return null;
+  const d = e.data as Record<string, unknown> | null;
+  if (!d || typeof d !== "object" || Array.isArray(d) || !sameKeys(d, WALLET_KEYS)) return null;
+  if (d.type !== "styx:wallet" || d.v !== PAIR_V || d.nonce !== ctx.nonce) return null;
+  if (typeof d.address !== "string" || !ADDRESS.test(d.address)) return null;
+  if (d.selfLink !== null && !SELF_LINKS.includes(d.selfLink as SelfLinkKind)) return null;
+  return { address: d.address, selfLink: (d.selfLink as SelfLinkKind | null) ?? null };
 }

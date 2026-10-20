@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 
 import { INTEGRATORS, integratorProblem, looftaDemoIntegrator, testIntegrator } from '@/lib/embed/integratorList.mjs';
 import { claimPageBase, integratorById, integrators, isIntegratorOrigin } from '@/lib/embed/integrators';
 import { acceptAmountUpdate, acceptRequest, frameIntegrator, parentAllowed, parseAmountUpdate, parseRequest, readyMessage, sizeMessage, statusMessage } from '@/lib/embed/protocol';
-import { acceptFund, acceptPair, acceptPaired, fundMessage, pairMessage, pairUrl, readPairFragment } from '@/lib/embed/pairing';
+import { acceptFund, acceptPair, acceptPaired, acceptWallet, fundMessage, pairMessage, pairUrl, readPairFragment, walletMessage } from '@/lib/embed/pairing';
 import { act, renderHook } from '@testing-library/react';
 import { CONFIRM_MIN_MS, COVERED_MS, gateCore, PERSPECTIVE_HINT, useConfirmGate } from '@/lib/embed/confirmGate';
 import { intentUrl, readIntentFragment } from '@/lib/embed/intent';
@@ -155,6 +155,28 @@ describe('the request a frame takes', () => {
 describe('the pairing with /app', () => {
   it('the tab carries the ask after the "#" only, for a known integrator', () => {
     expect(pairUrl('https://styx.cash', 'loofta', NONCE)).toBe(`https://styx.cash/embed/pair#pair=loofta.${NONCE}`);
+    // framedesign-2026-10-20: the same tab asked for the user's wallet (a withdrawal), its purpose after the "#" too
+    expect(pairUrl('https://styx.cash', 'loofta', NONCE, 'wallet')).toBe(`https://styx.cash/embed/pair#wallet=loofta.${NONCE}`);
+    expect(readPairFragment(`#wallet=loofta.${NONCE}`)).toMatchObject({ nonce: NONCE, purpose: 'wallet' });
+    expect(readPairFragment(`#pair=loofta.${NONCE}`)?.purpose).toBeUndefined();
+    {
+      const tab = {};
+      const ctx = { tab, origin: 'https://styx.cash', nonce: NONCE };
+      const ADDR = '7gWpzSZALYz3Um8G7yUxaT6Av2tvw1Cn6VAhSZSB6QmU';
+      const ok = { origin: 'https://styx.cash', source: tab, data: walletMessage(NONCE, ADDR, 'funder') };
+      expect(acceptWallet(ok, ctx)).toEqual({ address: ADDR, selfLink: 'funder' });
+      expect(acceptWallet({ ...ok, data: walletMessage(NONCE, ADDR, null) }, ctx)).toEqual({ address: ADDR, selfLink: null });
+      for (const bad of [
+        { ...ok, origin: 'https://www.loofta.com' },
+        { ...ok, source: {} },
+        { ...ok, data: { ...walletMessage(NONCE, ADDR, null), nonce: NONCE.replace('0', '1') } },
+        { ...ok, data: { ...walletMessage(NONCE, ADDR, null), extra: 1 } },
+        { ...ok, data: walletMessage(NONCE, 'not a key', null) },
+        { ...ok, data: { ...walletMessage(NONCE, ADDR, null), selfLink: 'mine' } },
+        { ...ok, data: { ...walletMessage(NONCE, ADDR, null), type: 'styx:pair' } },
+      ])
+        expect(acceptWallet(bad as never, ctx)).toBeNull();
+    }
     expect(readPairFragment(`#pair=loofta.${NONCE}`)?.integrator.id).toBe('loofta');
     for (const h of [`#pair=evil.${NONCE}`, `#pair=loofta.${NONCE}x`, `#pair=loofta.${NONCE.toUpperCase()}`, `pair=Loofta.${NONCE}`, '#claim=x', '']) {
       expect(readPairFragment(h), h).toBeNull();

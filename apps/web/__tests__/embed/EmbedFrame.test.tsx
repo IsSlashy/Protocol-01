@@ -664,7 +664,8 @@ describe('sdkux-2026-10-17: the frame inline in the partner card (the loader con
     const confirm = await screen.findByTestId('embed-confirm');
     expect(screen.getByTestId('embed-amount-line').textContent).toBe('0.25 SOL fee 0.00065 SOL');
     expect(confirm.textContent).toBe('Pay privately');
-    // the one line protects the payer; the longer words are its tooltip
+    // proved and awake: the one line protects the payer; the longer words are its tooltip
+    await waitFor(() => expect(confirm).toHaveAttribute('aria-disabled', 'false'));
     expect(screen.getByTestId('embed-line').textContent).toBe(en.v2.embed.linkShort);
     expect(screen.getByTestId('embed-line').getAttribute('title')).toBe(en.v2.embed.linkLine);
     expect(screen.getByTestId('embed-balance').textContent).toBe('Balance 1 SOL');
@@ -948,6 +949,147 @@ describe('sdkux-2026-10-17: the frame inline in the partner card (the loader con
       rect.mockRestore();
       window.ResizeObserver = before;
     }
+  });
+});
+
+describe('framedesign-2026-10-20 (founder): this site balance withdraws to the user own wallet, with every protection of /app', () => {
+  const inline = () => window.history.replaceState(null, '', '/embed/loofta?layout=inline');
+  const DEST = '7gWpzSZALYz3Um8G7yUxaT6Av2tvw1Cn6VAhSZSB6QmU';
+  const kinds = () => posted().map((c) => c[0].status ?? c[0].type).filter((k) => k !== 'styx:size');
+  const withdrawer = (o: { plan?: object; hold?: boolean } = {}) => {
+    const w = {
+      ...wallet({ ready: 1_000_000_000n }),
+      poolParams: () => ({ F: 650_000n, V_min: 2_250_000n, V_exit: 1_600_000n, C_note: 10_000_000_000n }),
+      ownWallet: vi.fn(),
+      withdraw: vi.fn(async (x: { signal?: AbortSignal; onHold?: (h: { leavesBy: number }) => void }) => {
+        if (o.hold) {
+          x.onHold?.({ leavesBy: 1_800_000_000 });
+          await new Promise((_r, no) => x.signal?.addEventListener('abort', () => no(Object.assign(new Error('this withdrawal was cancelled'), { code: 'cancelled' }))));
+        }
+        return { planId: 'w1', attempts: 1, slot: 7n };
+      }),
+      exitDiluted: vi.fn(async () => ({ pieces: [500_000_000n, 200_000_000n], kept: 0n, results: [] })),
+    };
+    w.planPayment = vi.fn(() => ({ id: 'w', route: { route: 'v2' }, amount: 0n, to: { kind: 'address', address: DEST }, fee: 650_000n, abandonLamports: 0n, guard: { verdict: 'hold', reasons: [] }, ...(o.plan ?? {}) })) as never;
+    return w;
+  };
+  async function open(w: ReturnType<typeof withdrawer>) {
+    inline();
+    live.value = { wallet: w as never, depositSigner: null, privateBalance: null, opening: false };
+    await frame();
+    deliver(LOOFTA, parent, { type: 'styx:open', v: 2, id: ID, mode: 'link', amount: '0.25' });
+    fireEvent.click(await screen.findByTestId('embed-withdraw-open'));
+    return screen.getByTestId('embed-withdraw');
+  }
+  const paste = (a: string) => {
+    fireEvent.change(screen.getByTestId('embed-withdraw-address'), { target: { value: a } });
+    fireEvent.click(screen.getByTestId('embed-withdraw-next'));
+  };
+
+  it('from the foot, in place of the block, in the same box; a refused invalid address; the user own wallet, all that can leave, one line; held, then Stop: nothing left; again: withdrawn; the partner hears nothing', async () => {
+    const w = withdrawer({ hold: true });
+    const view = await open(w);
+    expect(screen.getByTestId('embed-box').contains(view)).toBe(true);
+    expect(screen.getByTestId('embed-box').style.height).toBe('10rem');
+    // a public key that is not a wallet address, or junk: refused, nothing planned
+    for (const bad of ['not an address', 'R'.repeat(311), '']) {
+      paste(bad);
+      expect(screen.getByTestId('embed-withdraw-bad').textContent).toBe(en.v2.embed.withdrawBadAddress);
+    }
+    expect(w.ownWallet).not.toHaveBeenCalled();
+    paste(DEST);
+    // named the user's own wallet: the core keeps the guard, the exact check and the shifted exit for it
+    expect(w.ownWallet).toHaveBeenCalledWith(DEST);
+    expect((screen.getByTestId('embed-withdraw-amount') as HTMLInputElement).value).toBe('0.9993');
+    const line = screen.getByTestId('embed-withdraw-line');
+    expect(line.textContent).toBe(en.v2.embed.withdrawLine);
+    expect(line.getAttribute('title')).toBe(en.v2.embed.withdrawLineTitle);
+    fireEvent.click(screen.getByTestId('embed-withdraw-go'));
+    expect(await screen.findByTestId('embed-withdraw-waiting')).toBeInTheDocument();
+    expect(w.withdraw).toHaveBeenCalledWith(expect.objectContaining({ address: DEST, amountLamports: 999_300_000n }));
+    fireEvent.click(screen.getByTestId('embed-withdraw-stop'));
+    expect((await screen.findByTestId('embed-withdraw-stopped')).textContent).toBe(en.v2.embed.withdrawStopped);
+    w.withdraw.mockImplementationOnce(async () => ({ planId: 'w2', attempts: 1, slot: 8n }));
+    fireEvent.click(screen.getByTestId('embed-withdraw-go'));
+    expect((await screen.findByTestId('embed-withdraw')).getAttribute('data-step')).toBe('done');
+    expect(screen.getByTestId('embed-withdraw').querySelector('[data-testid=embed-amount-line]')!.textContent).toBe('0.9993 SOL withdrawn');
+    // the partner page: its ready and heights only, nothing of the withdrawal, the address or the amount
+    expect(kinds()).toEqual(['styx:ready']);
+    surfaceIsStatusesOnly();
+    expect(JSON.stringify(posted())).not.toContain(DEST);
+    fireEvent.click(screen.getByTestId('embed-withdraw-done'));
+    expect(screen.getByTestId('embed-link').closest('[hidden]')).toBeNull();
+  });
+
+  it('a wallet behind the user deposits (the core record or the user balance through the tab): said first, sent only after "Withdraw anyway"', async () => {
+    const w = withdrawer({ plan: { selfLink: { kind: 'own-deposit-wallet', address: DEST } } });
+    await open(w);
+    paste(DEST);
+    expect(screen.getByTestId('embed-withdraw-self-line').textContent).toBe(en.v2.embed.withdrawSelfDeposit);
+    expect(screen.queryByTestId('embed-withdraw-go')).toBeNull();
+    fireEvent.click(screen.getByTestId('embed-withdraw-self'));
+    fireEvent.click(screen.getByTestId('embed-withdraw-go'));
+    await waitFor(() => expect(w.withdraw).toHaveBeenCalledWith(expect.objectContaining({ confirmSelfLink: true })));
+  });
+
+  it('the wallet from the styx.cash tab: its self-link answered by the user balance is said too; a message from anyone else is ignored', async () => {
+    const w = withdrawer();
+    await open(w);
+    const tab = { postMessage: vi.fn(), closed: false };
+    const opened = vi.spyOn(window, 'open').mockImplementation(() => tab as unknown as Window);
+    fireEvent.click(screen.getByTestId('embed-withdraw-tab'));
+    const url = String(opened.mock.calls[0][0]);
+    const nonce = /\/embed\/pair#wallet=loofta\.([0-9a-f]{32})$/.exec(url)![1];
+    expect(url).not.toContain(DEST);
+    deliver(LOOFTA, tab, { type: 'styx:wallet', v: 1, nonce, address: DEST, selfLink: null });
+    deliver(window.location.origin, parent, { type: 'styx:wallet', v: 1, nonce, address: DEST, selfLink: null });
+    expect(screen.getByTestId('embed-withdraw').getAttribute('data-step')).toBe('dest');
+    deliver(window.location.origin, tab, { type: 'styx:wallet', v: 1, nonce, address: DEST, selfLink: 'funder' });
+    expect(screen.getByTestId('embed-withdraw-self-line').textContent).toBe(en.v2.embed.withdrawSelfFunder);
+    expect(w.ownWallet).toHaveBeenCalledWith(DEST);
+  });
+
+  it('an exact amount that could be matched to a received payment: said first; standard parts offered, or the exact amount once confirmed', async () => {
+    const w = withdrawer({ plan: { exactExit: 'equals-received', dilution: { pieces: [500_000_000n, 200_000_000n], kept: 0n, total: 700_000_000n, topUp: 0n, noOtherBalance: false } } });
+    await open(w);
+    paste(DEST);
+    expect(screen.getByTestId('embed-withdraw-exact-line').textContent).toBe(en.v2.embed.withdrawExact);
+    fireEvent.click(screen.getByTestId('embed-withdraw-exact'));
+    fireEvent.click(screen.getByTestId('embed-withdraw-go'));
+    await waitFor(() => expect(w.withdraw).toHaveBeenCalledWith(expect.objectContaining({ confirmExactExit: true })));
+    expect(w.exitDiluted).not.toHaveBeenCalled();
+    await screen.findByTestId('embed-withdraw-done');
+    fireEvent.click(screen.getByTestId('embed-withdraw-done'));
+    fireEvent.click(screen.getByTestId('embed-withdraw-open'));
+    paste(DEST);
+    fireEvent.click(screen.getByTestId('embed-withdraw-parts'));
+    await waitFor(() => expect(w.exitDiluted).toHaveBeenCalledWith(expect.objectContaining({ address: DEST })));
+  });
+
+  it('nothing to withdraw: no Withdraw in the foot', async () => {
+    inline();
+    const w = { ...withdrawer(), balance: () => ({ v2: { ready: 1_000_000n, maturing: [] }, v1: { lamports: 0n }, totalLamports: 1_000_000n }) };
+    live.value = { wallet: w as never, depositSigner: null, privateBalance: null, opening: false };
+    await frame();
+    deliver(LOOFTA, parent, { type: 'styx:open', v: 2, id: ID, mode: 'link', amount: '0.25' });
+    await screen.findByTestId('embed-balance');
+    expect(screen.queryByTestId('embed-withdraw-open')).toBeNull();
+  });
+
+  it('the claim page: keep it here or receive it in my wallet (claimed, then the withdrawal of what is left); my own link is said', async () => {
+    const w = { ...withdrawer(), claimRefunds: () => [{ id: 'c0', lamports: 250_000_000n, tExp: 9_000_000n, claimed: false, link: CLAIM }] };
+    live.value = { wallet: w as never, depositSigner: null, privateBalance: null, opening: false };
+    await frame();
+    deliver(LOOFTA, parent, { type: 'styx:open', v: 2, id: ID, mode: 'claim', secret: SECRET });
+    expect((await screen.findByTestId('embed-claim-own')).textContent).toBe(en.v2.embed.ownLink);
+    expect(screen.getByTestId('embed-claim-button').textContent).toBe('Keep on Loofta');
+    fireEvent.click(screen.getByTestId('embed-claim-wallet'));
+    await waitFor(() => expect(w.claim).toHaveBeenCalledTimes(1));
+    expect(await screen.findByTestId('embed-withdraw')).toBeInTheDocument();
+    paste(DEST);
+    // the link less the claim's fee and the withdrawal's, on the grid
+    expect((screen.getByTestId('embed-withdraw-amount') as HTMLInputElement).value).toBe('0.2487');
+    expect(posted().map((c) => c[0].status ?? c[0].type)).toEqual(['styx:ready', 'claimed']);
   });
 });
 
