@@ -92,7 +92,11 @@ function PairFlow({ ask, opener }: { ask: PairAsk; opener: Window }) {
     return (
       <div className="space-y-2" data-testid="pair-connect">
         <p className="text-xs text-p01-text-muted">{t("v2.pairPage.connect").replace("{name}", ask.integrator.name)}</p>
-        {installed.length === 0 && <p className={WARN}>{t("v2.pairPage.noWallet")}</p>}
+        {installed.length === 0 && (
+          <p className={WARN} data-testid="pair-no-wallet">
+            {t("v2.pairPage.noWallet").replace("{name}", ask.integrator.name)}
+          </p>
+        )}
         {installed.map((w) => (
           <button key={w.adapter.name} type="button" className="btn-secondary w-full" onClick={() => select(w.adapter.name)}>
             {w.adapter.name}
