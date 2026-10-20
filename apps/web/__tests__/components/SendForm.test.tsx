@@ -551,7 +551,7 @@ describe("the disclosures say what the mechanism actually gives", () => {
     renderForm();
     await screen.findByText("0.1 SOL");
     expect(
-      screen.getByText(/The handoff is not a transaction: no transfer, no amount, no timing and no fee/i),
+      screen.getByText(/No transaction is sent, so the handoff itself leaves nothing on chain\./i),
     ).toBeInTheDocument();
     // The measured limit: the withdrawal republishes the deposit's commitment.
     expect(screen.getByText(/publicly matchable to your\s+deposit/i)).toBeInTheDocument();

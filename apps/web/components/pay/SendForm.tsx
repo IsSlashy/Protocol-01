@@ -994,8 +994,11 @@ export default function SendForm({
                 renderSealedResult(sealed)
               ) : (
                 /* What this path does, in one line, then what it does and does
-                   not hide behind a fold (2026-10-03: the phone, extension and
-                   web paragraphs are one, on what the withdrawal shows). */
+                   not hide behind a fold (2026-10-03: Spizz's plain fold). The
+                   fold holds the full disclosure again (2026-10-20): which
+                   client withdraws decides what the withdrawal publishes, and
+                   the phone, the extension and this web app each get their own
+                   sentence (sendFormDisclosureC7.test.ts). */
                 <>
                   <p className="text-sm text-p01-text-muted">{t("pay.send.discLead")}</p>
                   {/* The same plain "+" fold as the Shield tab's cost line,
@@ -1006,6 +1009,8 @@ export default function SendForm({
                     </summary>
                     <div className="mt-1.5 space-y-2 pl-4 text-p01-text-dim">
                       <p>{t("pay.send.discNoTx")}</p>
+                      <p>{t("pay.send.discPhone")}</p>
+                      <p>{t("pay.send.discExtension")}</p>
                       <p>{t("pay.send.discWeb")}</p>
                       <p>{t("pay.send.discKeepCopy")}</p>
                       <p>{t("pay.send.discCurious")}</p>
