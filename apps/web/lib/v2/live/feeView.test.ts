@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { DEFAULT_POOL_PARAMS, mintedValue, oneDoorReach, planPaymentTopUp, type PoolParams, type StyxWallet } from '@protocol-01/pool-core';
+import { DEFAULT_POOL_PARAMS, mintedValue, oneDoorReach, planPaymentTopUp, twoDoorReach, type PoolParams, type StyxWallet } from '@protocol-01/pool-core';
 import type { RawStore } from '@/lib/v2/live/idbStore';
 import { liveWallet } from './adapter';
 import { fundingPlan } from '@/lib/embed/funding';
@@ -36,6 +36,7 @@ async function view(o: { params: PoolParams; notes?: bigint[] }) {
     balance: () => ({ v2: { ready: notes.reduce((a, b) => a + b, 0n), maturing: [], lamports: 0n }, v1: { lamports: 0n } }),
     planPaymentTopUp: (x: { amountLamports: bigint; oneDoor?: boolean }) => planPaymentTopUp({ ...x, params: o.params, notes }),
     oneDoorReach: () => oneDoorReach({ params: o.params, notes }),
+    twoDoorReach: () => twoDoorReach({ params: o.params, notes }),
   } as unknown as StyxWallet;
   const live = await liveWallet({ core, chainParams: o.params, medium: {} as never, store: rawStore(), plug: { core, on: () => () => {}, sync: async () => {}, syncState: () => ({}) } as never });
   return live.view();
@@ -75,7 +76,9 @@ describe('verify8 L1: the screens see the deposit fee', () => {
       expect(mintedValue(withNote.door, 100n) + 300_000_000n).toBeGreaterThanOrEqual(1_295_500_000n + FEE.F);
       expect(withNote.keeps >= 0n).toBe(true);
     }
-    // the most one door adds is the largest door minted after its fee
-    expect(fundingPlan(v, 7n * SOL)).toEqual({ kind: 'over-door', amount: 7n * SOL, reach: mintedValue(5n * SOL, 100n) - FEE.F, max: 5n * SOL });
+    // framedesign-2026-10-20: beyond one door, two doors minted after their fees; beyond two, the most they add
+    const minted5 = mintedValue(5n * SOL, 100n);
+    expect(fundingPlan(v, 7n * SOL)).toEqual({ kind: 'doors', amount: 7n * SOL, doors: [5n * SOL, 5n * SOL], fee: 10n * SOL - 2n * minted5, keeps: 2n * minted5 - 7n * SOL - FEE.F });
+    expect(fundingPlan(v, 9_990_000_000n)).toEqual({ kind: 'too-large', amount: 9_990_000_000n, reach: 2n * minted5 - FEE.F });
   });
 });

@@ -18,7 +18,7 @@ import { decodeStatic, encodeStatic, staticKeys } from '../staticAddr';
 import { PoolReplica, SyncError, type SyncedEvent } from '../sync';
 import { guardSend, type GuardInput, type GuardVerdict, type PoolDeposit, type PoolExit } from '../guard';
 import { routeSend } from '../routing';
-import { oneDoorReach, planPaymentTopUp, planTopUp, SPREAD_MAX_S, SPREAD_MIN_S } from '../topup';
+import { oneDoorReach, planPaymentTopUp, planTopUp, SPREAD_MAX_S, SPREAD_MIN_S, twoDoorReach } from '../topup';
 import { encodeMigration, encodeSweep, migrationPda } from '../migrate';
 import { ROUTE_NOTICE_PLAIN } from '../transport/ohttp';
 import { isCatchingUp } from '../transport/http';
@@ -65,6 +65,8 @@ export class GuardHoldError extends Error {
 }
 
 const YOUNG_SECONDS = 3_600;
+/** a chained funding's name (deposit's `chain`, framedesign-2026-10-20): 32 hex digits the screen draws */
+const CHAIN = /^[0-9a-f]{32}$/;
 const MS_KEY = 'wallet:ms';
 const MODE_KEY = 'wallet:mode';
 /** recoverable mode: the next index i of an own note or a request (beta_i with dep_i or req_i, SPEC-DELTA 4.1) */
@@ -716,14 +718,23 @@ export function createStyxWallet(deps: StyxWalletDeps) {
      * WP10f item 2 (forensics pass 2: 10M + 50M doors from one wallet in the same second published the amount): one door
      * per deposit action, and a wallet that deposited less than SPREAD_MIN_S ago is refused; several doors go spread over
      * time (planDeposit, depositSpreadSeconds).
+     * framedesign-2026-10-20 (founder decision: several deposits in a row, an explicit choice per funding, after a warning
+     * that they can be added up and linked to the payment): `chain` names one such funding (32 hex digits drawn by the
+     * screen at the user's confirm). The doors of one chain go back to back; the first still waits out the hour after
+     * any other deposit of this wallet, and any deposit outside the chain still waits out the hour after it.
      */
-    async deposit(door: bigint, signer: DepositSigner): Promise<string> {
+    async deposit(door: bigint, signer: DepositSigner, o?: { chain?: string }): Promise<string> {
       const v = need(vault, 'deposit');
       const p = need(params, 'params');
       if (!p.doors.includes(door)) throw new PlanError('door', 'deposits are made in doors only');
+      if (o?.chain !== undefined && !CHAIN.test(o.chain)) throw new PlanError('deposit-spacing', 'a chained funding is named by 32 hex digits');
       if (v.backupState().blockNewNotes) throw new PlanError('backup', 'back up the wallet before adding new notes');
-      // a deposit the wallet never sent (notSentAt, below) published nothing and does not count
-      const last = v.all().filter((e) => e.type === 'deposit' && e.data.address === signer.address && !e.data.notSentAt).reduce((m, e) => Math.max(m, Number(e.data.sentAt || e.data.landedAt || 0)), 0);
+      // a deposit the wallet never sent (notSentAt, below) published nothing and does not count; one of the same chain
+      // does not hold the next
+      const last = v
+        .all()
+        .filter((e) => e.type === 'deposit' && e.data.address === signer.address && !e.data.notSentAt && (o?.chain === undefined || e.data.chain !== o.chain))
+        .reduce((m, e) => Math.max(m, Number(e.data.sentAt || e.data.landedAt || 0)), 0);
       if (last > 0 && now() - last < SPREAD_MIN_S) {
         const mins = Math.ceil((SPREAD_MIN_S - (now() - last)) / 60);
         throw new PlanError('deposit-spacing', `one deposit per wallet at a time: several deposits at once would show the amount; this wallet can deposit again in ${mins} min`);
@@ -732,7 +743,7 @@ export function createStyxWallet(deps: StyxWalletDeps) {
       const { x } = depositX(h, nk!, 0n, sec.beta, sec.psi, sec.r);
       const id = `dep:${toHex(x)}`;
       const fr = await fundersOf(signer);
-      const data: Record<string, string> = { x: toHex(x), door: door.toString(), address: signer.address, beta: toHex(sec.beta), psi: toHex(sec.psi), r: toHex(sec.r), funders: fr.funders, ...(fr.unknown ? { fundersUnknown: '1' } : {}), sentAt: String(now()) };
+      const data: Record<string, string> = { x: toHex(x), door: door.toString(), address: signer.address, beta: toHex(sec.beta), psi: toHex(sec.psi), r: toHex(sec.r), funders: fr.funders, ...(fr.unknown ? { fundersUnknown: '1' } : {}), ...(o?.chain ? { chain: o.chain } : {}), sentAt: String(now()) };
       await v.writePending([{ id, type: 'deposit', value: mintedValue(door, p.depositFeeBps).toString(), clear: { kind: 'never' }, data }]);
       emit({ kind: 'backupWritten', ids: [id] });
       let sig: string;
@@ -785,6 +796,10 @@ export function createStyxWallet(deps: StyxWalletDeps) {
     /** The largest payment one deposit makes possible next to those notes (topup.oneDoorReach; sdkux-2026-10-17). */
     oneDoorReach(): bigint {
       return oneDoorReach({ params: need(params, 'params'), notes: topUpNotes() });
+    },
+    /** The largest payment a top-up of at most two pieces makes possible (topup.twoDoorReach; framedesign-2026-10-20). */
+    twoDoorReach(): bigint {
+      return twoDoorReach({ params: need(params, 'params'), notes: topUpNotes() });
     },
     /** How this wallet reaches our relayer, with the line the user sees before a send. */
     route: routeInfo,

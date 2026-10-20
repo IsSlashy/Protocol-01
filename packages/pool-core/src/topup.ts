@@ -67,6 +67,20 @@ export function oneDoorReach(o: { params: PoolParams; notes: readonly bigint[] }
   return r > p.C_note ? p.C_note : r > 0n ? r : 0n;
 }
 
+/**
+ * framedesign-2026-10-20 (founder: several deposits in a row, chosen per funding): the largest payment a top-up of at
+ * most two pieces makes possible, the sets planPaymentTopUp weighs: two of the largest door, or the largest door beside
+ * the largest note held; less F, never above the per-note cap. Above it no top-up of fresh deposits pays in one VJS
+ * (at most two inputs): the amount must come down.
+ */
+export function twoDoorReach(o: { params: PoolParams; notes: readonly bigint[] }): bigint {
+  const p = o.params;
+  const top = mintedValue(p.doors.reduce((m, d) => (d > m ? d : m), 0n), p.depositFeeBps);
+  const held = o.notes.reduce((m, v) => (v > m ? v : m), 0n);
+  const r = top + (held > top ? held : top) - p.F;
+  return r > p.C_note ? p.C_note : r > 0n ? r : 0n;
+}
+
 function less(a: [number, number, number, bigint], b: [number, number, number, bigint]): boolean {
   for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return a[i] < b[i];
   return false;

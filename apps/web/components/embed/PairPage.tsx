@@ -14,7 +14,7 @@ import { errorKey } from "@/lib/pay-v2/errors";
 import { checkFreeAmount, formatSol, parseRecipient, requestAmount } from "@/lib/pay-v2/amount";
 import { scheduleSend, type Scheduled, type ScheduleState } from "@/lib/pay-v2/scheduled";
 import { formatWait, INPUT, LABEL } from "@/components/pay/v2/parts";
-import { fundingPlan, type FundingPlan } from "@/lib/embed/funding";
+import { fundingPlan, newChainId, type FundingPlan } from "@/lib/embed/funding";
 import { isStyxV2 } from "@/lib/pay-v2/switch";
 import { acceptFund, acceptPaired, pairMessage, readPairFragment, type PairAsk } from "@/lib/embed/pairing";
 
@@ -186,12 +186,18 @@ export const DEPOSIT_FEE_MARGIN_LAMPORTS = 100_000n;
  * r3 and r4 (2026-10-17): the tab reused /app's whole send form; its scheduled send failed in a minute (a 0.01 SOL
  * door from a wallet holding 0.0100 SOL) and the form fell back to an empty send with a small error below. Now one
  * step: one amount and one button. sdkux-2026-10-17 (founder): the user chooses the amount, the shortfall `min` by
- * default and at least; what the user's balance lacks is deposited first as ONE door (lib/embed/funding.ts: the
- * smallest single door, no second door hours later; above what one door reaches, the limit is said and the most one
- * door adds is offered), in this tab, one wallet signature, never in the partner's frame; what the door brings beyond
- * the payment stays in the user's balance, said before the click. The wallet's SOL is checked before and a shortfall
- * said plainly; each stage is shown; a stop says why, with one "Try again". Nothing is saved for /app to resume
- * later: a tab closed mid-way pays nothing, and the frame asks again.
+ * default and at least; what the user's balance lacks is deposited first as ONE door (lib/embed/funding.ts), in this
+ * tab, one wallet signature, never in the partner's frame; what the door brings beyond the payment stays in the user's
+ * balance, said before the click. The wallet's SOL is checked before and a shortfall said plainly; each stage is shown;
+ * a stop says why, with one "Try again". Nothing is saved for /app to resume later: a tab closed mid-way pays nothing,
+ * and the frame asks again.
+ *
+ * framedesign-2026-10-20 (founder decision: several deposits in a row, an explicit choice per funding): when one door
+ * does not cover it, two doors go one right after the other, each its own wallet signature; the plan (the deposits and
+ * their sizes, the fees) and ONE warning line are on the screen before the button, and only the plan the user saw is
+ * the plan that runs. A maximum is said as a maximum: beyond what two doors add, the tab says by how much to lower the
+ * amount, here or in the partner's card. Between the deposits the user may stop; what was deposited stays in the
+ * user's balance, and a retry deposits the rest under the same chained funding.
  */
 export function FundStep(props: { request: string; min: bigint; name: string; walletLamports?: () => Promise<bigint>; onDone: () => void }) {
   const { request, min, name, walletLamports, onDone } = props;
@@ -204,23 +210,27 @@ export function FundStep(props: { request: string; min: bigint; name: string; wa
   // one funding at a time, held before the first await: a second click in the same batch still sees this draw's
   // button (verify6 probe P3); let go when a run stops, so Try again starts the next
   const starting = useRef(false);
+  // the chained funding confirmed in this tab (pool-core deposit's `chain`), and the doors its run counts
+  const chain = useRef<string | null>(null);
+  const doorsInRun = useRef(0);
   // r8 (2026-10-17): drawn again at every event of the core (a sync that ends among them), else a funding asked before
   // the user's balance finished its first sync kept its button disabled for good
   const [, setTick] = useState(0);
   useEffect(() => wallet?.on(() => setTick((n) => n + 1)), [wallet]);
   const synced = !!wallet && (wallet.syncState?.().everSynced ?? true);
   const params = synced ? safe(() => wallet!.poolParams()) : null;
-  // when the shortfall is beyond what one door reaches, the most one door adds is the floor: the rest follows later
-  const reach = synced ? safe(() => wallet!.oneDoorReach?.() ?? null) : null;
-  const floor = reach !== null && reach > 0n && reach < min ? reach : min;
-  const check = checkFreeAmount(text, { spendable: null, fee: params?.F ?? 0n, min: floor });
+  const check = checkFreeAmount(text, { spendable: null, fee: params?.F ?? 0n, min });
   const busy = !["idle", "failed", "low", "cancelled"].includes(state.phase);
   // said before a click only: while funding, the same plan read from the moving balance would say "nothing is
   // deposited" right after the deposit landed (devnet r3)
   const plan: FundingPlan | null = synced && check.ok && !busy ? safe(() => fundingPlan(wallet!, check.lamports)) : null;
+  // two doors now, or one more door of a chained funding already started here: deposits close together, warned of
+  const chained = plan?.kind === "doors" || (plan?.kind === "door" && chain.current !== null);
+  // beyond what two doors add, and beyond even the shortfall: the partner's amount must come down
+  const tooLargeThere = plan?.kind === "too-large" && min > plan.reach;
 
   async function start() {
-    if (starting.current || !wallet || !depositSigner || !check.ok) return;
+    if (starting.current || !wallet || !depositSigner || !check.ok || !plan) return;
     starting.current = true;
     const to = parseRecipient(request);
     // the frame asks with an open request of its own balance: the amount is the user's, never one the request names
@@ -230,24 +240,32 @@ export function FundStep(props: { request: string; min: bigint; name: string; wa
     }
     setState({ phase: "checking" });
     try {
-      // planned again at the click, on the balance as it is now
+      // planned again at the click, on the balance as it is now; a plan other than the one on the screen is drawn
+      // first, never signed unseen (two deposits never start without their warning shown)
       const now = fundingPlan(wallet, check.lamports);
-      if (now.kind === "over-door") throw Object.assign(new Error("no deposit fits"), { code: "deposit" });
-      const pieces = now.kind === "door" ? [now.door] : [];
-      if (now.kind === "door" && walletLamports) {
-        const needs = now.door + DEPOSIT_FEE_MARGIN_LAMPORTS;
+      if (!samePlan(now, plan)) {
+        starting.current = false;
+        return setState({ phase: "idle" });
+      }
+      if (now.kind === "too-large") throw Object.assign(new Error("no deposit fits"), { code: "deposit" });
+      const pieces = now.kind === "door" ? [now.door] : now.kind === "doors" ? now.doors : [];
+      if (pieces.length > 0 && walletLamports) {
+        const needs = pieces.reduce((s, d) => s + d + DEPOSIT_FEE_MARGIN_LAMPORTS, 0n);
         const has = await walletLamports();
         if (has < needs) {
           starting.current = false;
           return setState({ phase: "low", has, needs });
         }
       }
+      if (now.kind === "doors" && chain.current === null) chain.current = newChainId();
+      doorsInRun.current = pieces.length;
       run.current = scheduleSend({
         wallet,
         signer: depositSigner,
         to,
         amountLamports: now.amount,
         pieces,
+        ...(chain.current !== null && pieces.length > 0 ? { chain: chain.current } : {}),
         onState: (st) => {
           if (st.phase === "failed" || st.phase === "cancelled") starting.current = false;
           setState(st);
@@ -266,8 +284,14 @@ export function FundStep(props: { request: string; min: bigint; name: string; wa
   else if (state.phase === "waiting")
     line = state.waitSeconds === null ? t("v2.schedule.waitingDeposit") : t("v2.schedule.waitingDepositIn").replace("{wait}", formatWait(state.waitSeconds, state.waitMinSeconds));
   else if (state.phase === "leaving") line = t("v2.schedule.leaving");
-  const amountWrong =
-    !check.ok && check.reason !== "empty" ? (check.reason === "belowMin" ? t(floor < min ? "v2.pairPage.fundBelowReach" : "v2.pairPage.fundBelowMin").replace("{min}", formatSol(floor)) : t(`v2.send.${check.reason}`)) : null;
+  // the shortfall is the minimum, and only it is called "at least"
+  const amountWrong = !check.ok && check.reason !== "empty" ? (check.reason === "belowMin" ? t("v2.pairPage.fundBelowMin").replace("{min}", formatSol(min)) : t(`v2.send.${check.reason}`)) : null;
+  // a chained run stopped, or failed, part of the way: what was deposited, said (a failure: with why the next stopped,
+  // in place of the plain failure line, whose "nothing was sent" is the next deposit's alone)
+  const made = state.phase === "cancelled" || state.phase === "failed" ? (state.deposits ?? 0) : 0;
+  const partway = doorsInRun.current > 1 && made > 0 && (state.phase === "cancelled" || made < doorsInRun.current);
+  const reason = state.phase === "failed" ? t(errorKey(state.error, "sendGeneric")) : "";
+  const canStop = (state.phase === "depositing" && state.count > 1) || (state.phase === "waiting" && chain.current !== null);
   return (
     <div className="space-y-2" data-testid="pair-fund" data-phase={state.phase}>
       <p className="text-xs text-p01-text-muted">{t("v2.pairPage.fund").replace("{name}", name).replace("{min}", formatSol(min))}</p>
@@ -292,50 +316,88 @@ export function FundStep(props: { request: string; min: bigint; name: string; wa
           {plan.fee > 0n && <> {t("v2.pairPage.fundDoorFee").replace("{fee}", formatSol(plan.fee))}</>}
         </p>
       )}
-      {plan?.kind === "over-door" && (
-        <div className="space-y-2" data-testid="pair-fund-over">
-          <p className={WARN}>
-            {t("v2.pairPage.fundOverDoor").replace("{max}", formatSol(plan.max)).replace("{reach}", formatSol(plan.reach))}
-            {plan.reach < min && <> {t("v2.pairPage.fundOverDoorShort")}</>}
+      {plan?.kind === "doors" && (
+        <div className="space-y-1" data-testid="pair-fund-doors">
+          <p className="text-xs text-p01-text-muted" data-testid="pair-fund-plan">
+            {t("v2.pairPage.fundDoors")
+              .replace("{n}", String(plan.doors.length))
+              .replace("{sizes}", plan.doors.map((d) => formatSol(d)).join(" + "))
+              .replace("{keeps}", formatSol(plan.keeps))}
           </p>
-          {plan.reach > 0n && !busy && (
-            <button type="button" className="btn-secondary w-full" onClick={() => setText(formatSol(plan.reach))} data-testid="pair-fund-reach">
-              {t("v2.pairPage.fundUseReach").replace("{reach}", formatSol(plan.reach))}
-            </button>
-          )}
+          {plan.fee > 0n && <p className="text-xs text-p01-text-dim">{t("v2.pairPage.fundDoorsFee").replace("{fee}", formatSol(plan.fee))}</p>}
         </div>
       )}
-      {!busy && (
-        <button
-          type="button"
-          className={PRIMARY}
-          disabled={!synced || !wallet || !depositSigner || !plan || plan.kind === "over-door"}
-          onClick={() => void start()}
-          data-testid="pair-fund-button"
-        >
-          {state.phase === "failed" || state.phase === "low"
-            ? t("v2.pairPage.fundAgain")
-            : t("v2.pairPage.fundButton").replace("{amount}", check.ok ? formatSol(check.lamports) : text.trim() || "0").replace("{name}", name)}
-        </button>
+      {chained && (
+        <p className="text-xs text-p01-yellow" role="note" data-testid="pair-fund-warn">
+          {t("v2.pairPage.fundDoorsWarn")}
+        </p>
       )}
+      {plan?.kind === "too-large" && (
+        <p className={WARN} data-testid="pair-fund-too-large">
+          {tooLargeThere
+            ? t("v2.pairPage.fundTooLargePartner").replace("{reach}", formatSol(plan.reach)).replace("{name}", name).replace("{diff}", formatSol(min - plan.reach))
+            : t("v2.pairPage.fundTooLargeHere").replace("{reach}", formatSol(plan.reach))}
+        </p>
+      )}
+      {!busy &&
+        (tooLargeThere ? (
+          // the amount is the partner's to change: back to its card (this tab closes); the frame asks again from there
+          <button type="button" className={PRIMARY} onClick={() => window.close()} data-testid="pair-fund-back">
+            {t("v2.pairPage.fundBack").replace("{name}", name)}
+          </button>
+        ) : (
+          <button
+            type="button"
+            className={PRIMARY}
+            disabled={!synced || !wallet || !depositSigner || !plan || plan.kind === "too-large"}
+            onClick={() => void start()}
+            data-testid="pair-fund-button"
+          >
+            {state.phase === "failed" || state.phase === "low"
+              ? t("v2.pairPage.fundAgain")
+              : plan?.kind === "doors"
+                ? t("v2.pairPage.fundDoorsButton").replace("{amount}", formatSol(plan.amount)).replace("{name}", name).replace("{n}", String(plan.doors.length))
+                : t("v2.pairPage.fundButton").replace("{amount}", check.ok ? formatSol(check.lamports) : text.trim() || "0").replace("{name}", name)}
+          </button>
+        ))}
       {line && (
         <p className="flex items-center gap-1.5 text-xs text-p01-cyan" role="status" data-testid="pair-fund-state">
           <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" /> {line}
         </p>
       )}
+      {canStop && (
+        <button type="button" className="text-xs text-p01-text-muted underline underline-offset-2" onClick={() => run.current?.cancel()} data-testid="pair-fund-stop">
+          {t("v2.pairPage.fundStop")}
+        </button>
+      )}
       {busy && <p className="text-xs text-p01-text-dim">{t("v2.pairPage.keepOpen")}</p>}
+      {partway && state.phase === "cancelled" && (
+        <p className="text-xs text-p01-text-muted" role="status" data-testid="pair-fund-partway">
+          {t("v2.pairPage.fundStopped").replace("{n}", String(made)).replace("{count}", String(doorsInRun.current))}
+        </p>
+      )}
       {state.phase === "low" && (
         <p className={WARN} data-testid="pair-fund-low">
           {t("v2.pairPage.fundLow").replace("{has}", formatSol(state.has)).replace("{needs}", formatSol(state.needs))}
         </p>
       )}
       {state.phase === "failed" && (
-        <p className="text-sm text-p01-red" data-testid="pair-fund-failed">
-          {t("v2.pairPage.fundFailed").replace("{reason}", t(errorKey(state.error, "sendGeneric")))}
+        <p className="text-sm text-p01-red" data-testid="pair-fund-failed" data-partway={partway ? "1" : undefined}>
+          {partway
+            ? t("v2.pairPage.fundPartial").replace("{n}", String(made)).replace("{count}", String(doorsInRun.current)).replace("{reason}", reason)
+            : t("v2.pairPage.fundFailed").replace("{reason}", reason)}
         </p>
       )}
     </div>
   );
+}
+
+/** the plan the click would run is the one the screen shows: the same kind, the same doors */
+function samePlan(a: FundingPlan, b: FundingPlan): boolean {
+  if (a.kind !== b.kind) return false;
+  if (a.kind === "door" && b.kind === "door") return a.door === b.door;
+  if (a.kind === "doors" && b.kind === "doors") return a.doors.length === b.doors.length && a.doors.every((d, i) => d === b.doors[i]);
+  return true;
 }
 
 function safe<T>(f: () => T): T | null {

@@ -1,10 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup as cleanupRender, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { deriveKeys, msFromWords, partnerBalanceWords, wordsOf } from '@protocol-01/pool-core/keys';
 import { PayV2Context, type PayV2Value } from '@/lib/pay-v2/wire';
 import { integratorById } from '@/lib/embed/integrators';
 import type { ScheduleState } from '@/lib/pay-v2/scheduled';
-import { DEFAULT_POOL_PARAMS, oneDoorReach, planPaymentTopUp } from '@protocol-01/pool-core';
+import { DEFAULT_POOL_PARAMS, oneDoorReach, planPaymentTopUp, twoDoorReach } from '@protocol-01/pool-core';
+import en from '@/i18n/en';
 import { fundingPlan } from '@/lib/embed/funding';
 
 /**
@@ -20,12 +21,17 @@ const MAIN = wordsOf(new Uint8Array(32).fill(7));
 const REQUEST = 'R'.repeat(311);
 const ask = () => ({ integrator: integratorById('loofta')!, nonce: NONCE });
 const balance = { backup: () => ({ wordsNoted: true, urgent: false }), confirm: async () => true, words: async () => [...MAIN], markWordsNoted: async () => {}, canRestore: () => false, restore: async () => {}, cannotOpen: false };
-const runs = vi.hoisted(() => ({ calls: [] as { pieces: bigint[]; amountLamports: bigint; to: unknown; onState: (s: ScheduleState) => void }[] }));
+const runs = vi.hoisted(() => ({ calls: [] as { pieces: bigint[]; amountLamports: bigint; to: unknown; chain?: string; onState: (s: ScheduleState) => void; cancelled?: number }[] }));
 vi.mock('@/lib/pay-v2/scheduled', async (orig) => ({
   ...(await orig<object>()),
   scheduleSend: (o: (typeof runs.calls)[number]) => {
     runs.calls.push(o);
-    return { cancel: () => {}, done: Promise.resolve() };
+    return {
+      cancel: () => {
+        o.cancelled = (o.cancelled ?? 0) + 1;
+      },
+      done: Promise.resolve(),
+    };
   },
 }));
 // the frame's ask is an open request of the partner balance (no amount in it); `priced` stands for one that names one
@@ -46,6 +52,7 @@ const wallet = {
   },
   planPaymentTopUp: vi.fn((o: { amountLamports: bigint; oneDoor?: boolean }) => planPaymentTopUp({ ...o, params: params(), notes: held.notes })),
   oneDoorReach: () => oneDoorReach({ params: params(), notes: held.notes }),
+  twoDoorReach: () => twoDoorReach({ params: params(), notes: held.notes }),
   syncState: () => ({ everSynced: true }),
   on: () => () => {},
   // /app's saved scheduled send: the tab must never write one (a stray payment to a partner resumed later)
@@ -299,38 +306,132 @@ describe('the light pairing tab', () => {
     expect(runs.calls[0]).toMatchObject({ pieces: [], amountLamports: 200_000_000n });
   });
 
-  it('more than one door reaches: the limit said (one door per deposit, the wait for a second), the most one door adds offered, nothing deposited', async () => {
-    await show(async () => 10_000_000_000n);
+  it('framedesign-2026-10-20 (founder): one door not enough, two deposits one after the other: the sizes, the fees and ONE warning line before any signature; the confirm runs them under one chained funding', async () => {
+    pool.fee = true;
+    await show(async () => 20_000_000_000n);
     await waitFor(() => expect(opener.postMessage).toHaveBeenCalledTimes(1));
     deliver(window.location.origin, opener, FUND);
     type('7');
-    const over = screen.getByTestId('pair-fund-over');
-    expect(over.textContent).toContain('One deposit is at most 5 SOL, and the next one from the same wallet waits 1 to 6 hours. One deposit adds at most 4.99935 SOL here now.');
-    expect(screen.getByTestId('pair-fund-button')).toBeDisabled();
-    expect(screen.queryByTestId('pair-fund-plan')).toBeNull();
-    fireEvent.click(screen.getByTestId('pair-fund-reach'));
-    expect(amountField().value).toBe('4.99935');
-    expect(screen.getByTestId('pair-fund-plan').textContent).toContain('Your wallet deposits 5 SOL in one deposit');
-    fireEvent.click(screen.getByTestId('pair-fund-button'));
+    // the plan and the warning, on the screen before the click; nothing asked of the wallet yet
+    expect(screen.getByTestId('pair-fund-plan').textContent).toBe('2 deposits from your wallet, one signature each: 5 + 5 SOL. What is left, 2.89935 SOL, stays in your Styx balance.');
+    expect(screen.getByTestId('pair-fund-doors').textContent).toContain('Deposit fees: 0.1 SOL, paid to the Styx treasury.');
+    expect(screen.getByTestId('pair-fund-warn').textContent).toBe(en.v2.pairPage.fundDoorsWarn);
+    expect(screen.getAllByRole('note')).toHaveLength(1);
+    const button = screen.getByTestId('pair-fund-button');
+    expect(button.textContent).toBe('Add 7 SOL to Loofta in 2 deposits');
+    expect(signer.sendDeposit).not.toHaveBeenCalled();
+    expect(runs.calls).toHaveLength(0);
+    fireEvent.click(button);
     await waitFor(() => expect(runs.calls).toHaveLength(1));
-    expect(runs.calls[0]).toMatchObject({ pieces: [5_000_000_000n], amountLamports: 4_999_350_000n });
+    expect(runs.calls[0]).toMatchObject({ pieces: [5_000_000_000n, 5_000_000_000n], amountLamports: 7_000_000_000n });
+    expect(runs.calls[0].chain).toMatch(/^[0-9a-f]{32}$/);
+    // the core's own planner: one door first, then two
+    expect(wallet.planPaymentTopUp).toHaveBeenCalledWith({ amountLamports: 7_000_000_000n, oneDoor: true });
+    expect(wallet.planPaymentTopUp).toHaveBeenCalledWith({ amountLamports: 7_000_000_000n });
+    // between the deposits the user may stop
+    act(() => runs.calls[0].onState({ phase: 'depositing', n: 2, count: 2 }));
+    expect(screen.getByTestId('pair-fund-state').textContent).toContain('Deposit 2 of 2');
+    fireEvent.click(screen.getByTestId('pair-fund-stop'));
+    expect(runs.calls[0].cancelled).toBe(1);
+    act(() => runs.calls[0].onState({ phase: 'cancelled', deposited: true, deposits: 1 }));
+    expect(screen.getByTestId('pair-fund-partway').textContent).toBe('Stopped after 1 of 2 deposits. What was deposited stays in your Styx balance.');
+    expect(screen.queryByTestId('pair-fund-stop')).toBeNull();
   });
 
-  it('a shortfall above what one door reaches: the most one door adds is offered anyway, said to be less than the payment lacks', async () => {
-    await show(async () => 10_000_000_000n);
+  it('two doors: the wallet SOL check counts both deposits and their network fees before anything is asked', async () => {
+    pool.fee = true;
+    await show(async () => 6_000_000_000n);
     await waitFor(() => expect(opener.postMessage).toHaveBeenCalledTimes(1));
-    deliver(window.location.origin, opener, { ...FUND, min: '8000000000' });
-    expect(amountField().value).toBe('8');
-    expect(screen.getByTestId('pair-fund-over').textContent).toContain('That is less than this payment lacks: add the rest from here after the wait.');
-    fireEvent.click(screen.getByTestId('pair-fund-reach'));
-    expect(amountField().value).toBe('4.99935');
-    expect(screen.queryByTestId('pair-fund-amount-wrong')).toBeNull();
+    deliver(window.location.origin, opener, FUND);
+    type('7');
+    fireEvent.click(screen.getByTestId('pair-fund-button'));
+    expect((await screen.findByTestId('pair-fund-low')).textContent).toBe('Your wallet holds 6 SOL; adding this needs 10.0002 SOL in all in it (the deposit and its network fee). Add SOL to your wallet, then try again.');
+    expect(runs.calls).toHaveLength(0);
+  });
+
+  it('one door: no warning, no chain, no Stop, as before', async () => {
+    await show(async () => 20_000_000n);
+    await waitFor(() => expect(opener.postMessage).toHaveBeenCalledTimes(1));
+    deliver(window.location.origin, opener, FUND);
+    expect(screen.queryByTestId('pair-fund-warn')).toBeNull();
     fireEvent.click(screen.getByTestId('pair-fund-button'));
     await waitFor(() => expect(runs.calls).toHaveLength(1));
-    expect(runs.calls[0]).toMatchObject({ pieces: [5_000_000_000n], amountLamports: 4_999_350_000n });
-    // under that, the floor is the most one door adds
-    type('1');
-    expect(screen.getByTestId('pair-fund-amount-wrong').textContent).toBe('At least 4.99935 SOL here, the most one deposit adds now.');
+    expect(runs.calls[0].chain).toBeUndefined();
+    act(() => runs.calls[0].onState({ phase: 'depositing', n: 1, count: 1 }));
+    expect(screen.queryByTestId('pair-fund-stop')).toBeNull();
+  });
+
+  it('the plan the user saw is the plan that runs: two doors needed since the draw are drawn first, with their warning, never signed unseen', async () => {
+    await show(async () => 20_000_000_000n);
+    await waitFor(() => expect(opener.postMessage).toHaveBeenCalledTimes(1));
+    deliver(window.location.origin, opener, FUND);
+    type('4.99');
+    expect(screen.getByTestId('pair-fund-plan').textContent).toContain('Your wallet deposits 5 SOL in one deposit');
+    expect(screen.queryByTestId('pair-fund-warn')).toBeNull();
+    // the deposit fee switched on after the draw: one 5 SOL door no longer covers it
+    pool.fee = true;
+    fireEvent.click(screen.getByTestId('pair-fund-button'));
+    await act(async () => {});
+    expect(runs.calls).toHaveLength(0);
+    expect(screen.getByTestId('pair-fund-warn')).toBeInTheDocument();
+    expect(screen.getByTestId('pair-fund-button').textContent).toBe('Add 4.99 SOL to Loofta in 2 deposits');
+    fireEvent.click(screen.getByTestId('pair-fund-button'));
+    await waitFor(() => expect(runs.calls).toHaveLength(1));
+    expect(runs.calls[0].pieces).toHaveLength(2);
+  });
+
+  it('a deposit that fails mid-plan: said with what was deposited; Try again deposits the rest under the same chained funding, warned again', async () => {
+    pool.fee = true;
+    await show(async () => 20_000_000_000n);
+    await waitFor(() => expect(opener.postMessage).toHaveBeenCalledTimes(1));
+    deliver(window.location.origin, opener, FUND);
+    type('7');
+    fireEvent.click(screen.getByTestId('pair-fund-button'));
+    await waitFor(() => expect(runs.calls).toHaveLength(1));
+    const chain = runs.calls[0].chain;
+    act(() => runs.calls[0].onState({ phase: 'depositing', n: 2, count: 2 }));
+    act(() => runs.calls[0].onState({ phase: 'failed', error: Object.assign(new Error('x'), { code: 'deposit-rejected' }), deposited: true, deposits: 1 }));
+    // one line: what was deposited and why the next one stopped (never a bare "nothing was sent")
+    expect(screen.getByTestId('pair-fund-failed').textContent).toBe(
+      `1 of 2 deposits made; they stay in your Styx balance. The next one stopped: ${en.v2.errors.depositRejected}. Try again adds the rest.`,
+    );
+    expect(screen.queryByTestId('pair-fund-partway')).toBeNull();
+    // the first door landed in the user's balance: the rest is one more door of the same chain, warned of again
+    held.notes = [4_950_000_000n];
+    type('7.0');
+    expect(screen.getByTestId('pair-fund-plan').textContent).toContain('Your wallet deposits 5 SOL in one deposit');
+    expect(screen.getByTestId('pair-fund-warn')).toBeInTheDocument();
+    expect(screen.getByTestId('pair-fund-button').textContent).toBe('Try again');
+    fireEvent.click(screen.getByTestId('pair-fund-button'));
+    await waitFor(() => expect(runs.calls).toHaveLength(2));
+    expect(runs.calls[1]).toMatchObject({ pieces: [5_000_000_000n], chain });
+  });
+
+  it('beyond two doors: a maximum is said as a maximum; lower the amount here, or in the partner card when the shortfall itself is beyond (the founder 10 SOL case)', async () => {
+    const close = vi.spyOn(window, 'close').mockImplementation(() => {});
+    pool.fee = true;
+    await show(async () => 20_000_000_000n);
+    await waitFor(() => expect(opener.postMessage).toHaveBeenCalledTimes(1));
+    deliver(window.location.origin, opener, FUND);
+    type('9.95');
+    expect(screen.getByTestId('pair-fund-too-large').textContent).toBe('At most 9.89935 SOL can be added now: lower the amount above.');
+    expect(screen.getByTestId('pair-fund-button')).toBeDisabled();
+    expect(screen.queryByTestId('pair-fund-warn')).toBeNull();
+    cleanupRender();
+    // the founder's case: 9.99 SOL lacking for a 10 SOL payment
+    opener = { postMessage: vi.fn(), closed: false };
+    await show(async () => 20_000_000_000n);
+    await waitFor(() => expect(opener.postMessage).toHaveBeenCalledTimes(1));
+    deliver(window.location.origin, opener, { ...FUND, min: '9990000000' });
+    expect(amountField().value).toBe('9.99');
+    const said = screen.getByTestId('pair-fund-too-large').textContent!;
+    expect(said).toBe('At most 9.89935 SOL can be added now: lower the amount in Loofta by at least 0.09065 SOL, then top up again.');
+    expect(screen.getByTestId('pair-fund').textContent).not.toMatch(/at least [0-9.]+ SOL here|le plus qu/i);
+    expect(screen.queryByTestId('pair-fund-button')).toBeNull();
+    fireEvent.click(screen.getByTestId('pair-fund-back'));
+    expect(close).toHaveBeenCalledTimes(1);
+    expect(runs.calls).toHaveLength(0);
+    expect(signer.sendDeposit).not.toHaveBeenCalled();
   });
 
   it('an ask whose request names its own amount is refused at the click: the amount is the user own', async () => {

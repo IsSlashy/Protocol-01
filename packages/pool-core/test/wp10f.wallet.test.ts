@@ -33,6 +33,46 @@ describe('WP10f item 2: one amount is never published as several doors from one 
     expect(W.sim.seq - n0).toBe(4n);
   }, 120_000);
 
+  it('framedesign-2026-10-20 (founder: several deposits in a row, chosen per funding): one chain goes back to back; its first door and any deposit outside it still wait out the hour', async () => {
+    const W = world();
+    const A = W.mk();
+    await A.wal.create();
+    const C1 = 'a'.repeat(32);
+    const C2 = 'b'.repeat(32);
+    const dep = fresh();
+    const signer = { address: dep.toBase58(), sendDeposit: async (d: bigint, x: Uint8Array) => W.sim.deposit(dep.toBytes(), d, x) };
+    const n0 = W.sim.seq;
+    await A.wal.deposit(50_000_000n, signer, { chain: C1 });
+    W.setClock(W.clock() + 1);
+    // the second door of the same chained funding: at once
+    await A.wal.deposit(10_000_000n, signer, { chain: C1 });
+    expect(W.sim.seq - n0).toBe(2n);
+    const chained = A.wal.vault().all().filter((e) => e.type === 'deposit' && e.data.chain === C1);
+    expect(chained).toHaveLength(2);
+    W.setClock(W.clock() + 1);
+    // any deposit outside that chain still waits out the hour: no chain, another chain
+    await expect(A.wal.deposit(10_000_000n, signer)).rejects.toMatchObject({ code: 'deposit-spacing' });
+    await expect(A.wal.deposit(10_000_000n, signer, { chain: C2 })).rejects.toMatchObject({ code: 'deposit-spacing' });
+    // a chain is named by 32 hex digits: anything else is refused before anything is written or sent, even from a
+    // wallet with no deposit at all yet
+    const dep0 = fresh();
+    const s0 = { address: dep0.toBase58(), sendDeposit: async (d: bigint, x: Uint8Array) => W.sim.deposit(dep0.toBytes(), d, x) };
+    const before = A.wal.vault().all().length;
+    for (const bad of ['', 'x'.repeat(32), 'A'.repeat(32), 'a'.repeat(31)]) await expect(A.wal.deposit(10_000_000n, s0, { chain: bad })).rejects.toMatchObject({ code: 'deposit-spacing' });
+    expect(A.wal.vault().all().length).toBe(before);
+    expect(W.sim.seq - n0).toBe(2n);
+    // the first door of a chain waits out the hour after this wallet's last deposit
+    const dep2 = fresh();
+    const s2 = { address: dep2.toBase58(), sendDeposit: async (d: bigint, x: Uint8Array) => W.sim.deposit(dep2.toBytes(), d, x) };
+    await A.wal.deposit(10_000_000n, s2);
+    W.setClock(W.clock() + 5);
+    await expect(A.wal.deposit(10_000_000n, s2, { chain: C2 })).rejects.toMatchObject({ code: 'deposit-spacing' });
+    // after the hour, any deposit again
+    W.setClock(W.clock() + 3_600);
+    await A.wal.deposit(10_000_000n, signer);
+    expect(W.sim.seq - n0).toBe(4n);
+  }, 120_000);
+
   it('planDeposit spreads a multi-door top-up: 0.06 SOL is 0.05 then 0.01 SOL 1 to 6 hours later, never at once', async () => {
     const W = world();
     const A = W.mk();

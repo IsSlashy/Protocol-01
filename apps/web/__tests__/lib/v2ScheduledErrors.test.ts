@@ -39,6 +39,53 @@ async function failure(w: StyxWalletView, pieces: bigint[] = [5_000_000n]) {
 
 afterEach(() => vi.restoreAllMocks());
 
+describe('framedesign-2026-10-20: a chained funding (founder: several deposits in a row, chosen per funding)', () => {
+  const CHAIN = 'c'.repeat(32);
+  it('its doors go back to back under the chain name, no wait drawn; without a chain the wait is drawn as before', async () => {
+    const w = wallet();
+    const spread = vi.fn(() => 0);
+    (w as { depositSpreadSeconds?: () => number }).depositSpreadSeconds = spread;
+    const states: ScheduleState[] = [];
+    await scheduleSend({ wallet: w, signer, to: { kind: 'request', text: 'x' }, amountLamports: SOL / 2n, pieces: [5n * SOL, 2n * SOL], chain: CHAIN, onState: (s) => states.push(s) }).done;
+    expect(w.deposit).toHaveBeenNthCalledWith(1, 5n * SOL, signer, { chain: CHAIN });
+    expect(w.deposit).toHaveBeenNthCalledWith(2, 2n * SOL, signer, { chain: CHAIN });
+    expect(spread).not.toHaveBeenCalled();
+    expect(states.map((s) => s.phase)).toEqual(['depositing', 'depositing', 'leaving', 'sent']);
+    // the same doors with no chain: the wait between them is drawn, and the deposits carry no chain
+    const w2 = wallet();
+    (w2 as { depositSpreadSeconds?: () => number }).depositSpreadSeconds = spread;
+    await scheduleSend({ wallet: w2, signer, to: { kind: 'request', text: 'x' }, amountLamports: SOL / 2n, pieces: [5n * SOL, 2n * SOL], onState: () => {} }).done;
+    expect(spread).toHaveBeenCalledTimes(1);
+    expect(w2.deposit).toHaveBeenNthCalledWith(2, 2n * SOL, signer);
+  });
+
+  it('stopped between its deposits: the second door is never deposited, the stop says how many were', async () => {
+    let first: () => void = () => {};
+    const w = wallet({ deposit: vi.fn().mockImplementationOnce(() => new Promise<string>((r) => (first = () => r('sig1')))).mockImplementation(async () => 'sig2') as never });
+    const states: ScheduleState[] = [];
+    const run = scheduleSend({ wallet: w, signer, to: { kind: 'request', text: 'x' }, amountLamports: SOL / 2n, pieces: [5n * SOL, 2n * SOL], chain: CHAIN, onState: (s) => states.push(s) });
+    run.cancel();
+    first();
+    await run.done;
+    expect(w.deposit).toHaveBeenCalledTimes(1);
+    expect(states[states.length - 1]).toEqual({ phase: 'cancelled', deposited: true, deposits: 1 });
+    expect(w.planPayment).not.toHaveBeenCalled();
+  });
+
+  it('a failed second deposit: failed, with the one deposit made counted', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const w = wallet({ deposit: vi.fn().mockResolvedValueOnce('sig1').mockRejectedValueOnce(new Error('User rejected the request.')) as never });
+    const states: ScheduleState[] = [];
+    await scheduleSend({ wallet: w, signer, to: { kind: 'request', text: 'x' }, amountLamports: SOL / 2n, pieces: [5n * SOL, 2n * SOL], chain: CHAIN, onState: (s) => states.push(s) }).done;
+    const last = states[states.length - 1] as Extract<ScheduleState, { phase: 'failed' }>;
+    expect(last.phase).toBe('failed');
+    expect(last.deposits).toBe(1);
+    expect(last.deposited).toBe(true);
+    expect(w.deposit).toHaveBeenCalledTimes(2);
+    warn.mockRestore();
+  });
+});
+
 describe('each step of a scheduled send names its failure (founder 12:00)', () => {
   it('the deposit refused in the wallet, the deposit failing, the plan, the proof and the send: each its own code and line', async () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});

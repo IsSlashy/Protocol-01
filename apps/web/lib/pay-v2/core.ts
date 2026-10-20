@@ -183,9 +183,15 @@ export interface StyxWalletView {
   planPaymentTopUp?(o: { amountLamports: bigint; oneDoor?: boolean }): bigint[] | null;
   /** the largest payment ONE deposit makes possible next to the notes held (sdkux-2026-10-17, the funding tab) */
   oneDoorReach?(): bigint;
+  /** the largest payment a top-up of at most two doors makes possible (framedesign-2026-10-20, the funding tab) */
+  twoDoorReach?(): bigint;
   /** WP10f item 2: a random wait (seconds) before the next deposit of one wallet: never several doors at once */
   depositSpreadSeconds?(): number;
-  deposit(door: bigint, signer: DepositSigner): Promise<string>;
+  /**
+   * `chain` (framedesign-2026-10-20, founder: several deposits in a row, an explicit choice per funding): the doors of
+   * one chained funding go back to back; any other deposit still waits out the hour (pool-core deposit)
+   */
+  deposit(door: bigint, signer: DepositSigner, o?: { chain?: string }): Promise<string>;
   /** every door's secrets backed up first, then one wallet approval when the signer allows it */
   depositMany?(doors: bigint[], signer: DepositSigner): Promise<string[]>;
   on(listener: (e: { kind: string }) => void): () => void;

@@ -25,8 +25,9 @@ export type ScheduleState =
   | { phase: "waiting"; waitSeconds: number | null; waitMinSeconds?: number; reason?: "deposit" | "crowd" }
   | { phase: "leaving" }
   | { phase: "sent"; slot: bigint; claimLink?: string }
-  | { phase: "cancelled"; deposited: boolean }
-  | { phase: "failed"; error: unknown; deposited: boolean };
+  // deposits: how many doors were deposited before it stopped (they stay in the private balance)
+  | { phase: "cancelled"; deposited: boolean; deposits?: number }
+  | { phase: "failed"; error: unknown; deposited: boolean; deposits?: number };
 
 /**
  * What must be deposited before a payment can leave: the amount and its fee, less what is ready and what is still
@@ -90,11 +91,18 @@ export function scheduleSend(o: {
   pieces: bigint[];
   onState(state: ScheduleState): void;
   recheckMs?: number;
+  /**
+   * framedesign-2026-10-20 (founder decision: several deposits in a row, an explicit choice per funding, after the
+   * warning that they can be added up and linked to the payment): the name of that chained funding. Its doors go one
+   * right after the other, each its own wallet signature, with no wait drawn between them (pool-core deposit's chain).
+   */
+  chain?: string;
 }): Scheduled {
   const { wallet } = o;
   let cancelled = false;
   let leaving = false;
   let deposited = false;
+  let deposits = 0;
   // the step running, named in a failure that has no code of its own (founder 2026-10-07)
   let stage: "deposit" | "plan" | "prove" | "send" = "deposit";
   let wake: (() => void) | null = null;
@@ -119,20 +127,21 @@ export function scheduleSend(o: {
     // replaces the single approval of founder point 22): one door at a time, the next one after a random wait of 1 to
     // 6 hours drawn by the core; the core refuses a second door from the same wallet within the hour anyway
     for (let i = 0; i < o.pieces.length; i++) {
-      if (cancelled) return o.onState({ phase: "cancelled", deposited });
-      if (i > 0) {
+      if (cancelled) return o.onState({ phase: "cancelled", deposited, deposits });
+      if (i > 0 && !o.chain) {
         const s = wallet.depositSpreadSeconds?.() ?? 3_600;
         const until = Date.now() + s * 1000;
         o.onState({ phase: "depositing", n: i + 1, count: o.pieces.length, nextInSeconds: s });
         while (!cancelled && Date.now() < until) await nap(until - Date.now());
-        if (cancelled) return o.onState({ phase: "cancelled", deposited });
+        if (cancelled) return o.onState({ phase: "cancelled", deposited, deposits });
       }
       o.onState({ phase: "depositing", n: i + 1, count: o.pieces.length });
-      await wallet.deposit(o.pieces[i], o.signer);
+      await (o.chain ? wallet.deposit(o.pieces[i], o.signer, { chain: o.chain }) : wallet.deposit(o.pieces[i], o.signer));
       deposited = true;
+      deposits = i + 1;
     }
     for (;;) {
-      if (cancelled) return o.onState({ phase: "cancelled", deposited });
+      if (cancelled) return o.onState({ phase: "cancelled", deposited, deposits });
       stage = "plan";
       let plan;
       try {
@@ -171,7 +180,7 @@ export function scheduleSend(o: {
     }
   }
 
-  const done = run().catch((error) => o.onState({ phase: "failed", error: stageError(stage, error), deposited }));
+  const done = run().catch((error) => o.onState({ phase: "failed", error: stageError(stage, error), deposited, deposits }));
   return {
     cancel() {
       if (leaving) return;

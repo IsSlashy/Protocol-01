@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { oneDoorReach, planPaymentTopUp } from '../src/topup';
+import { oneDoorReach, planPaymentTopUp, twoDoorReach } from '../src/topup';
 import { DEFAULT_POOL_PARAMS as P, mintedValue } from '../src/constants';
 import { sumMatches } from '../src/guard';
 import { planVjs } from '../src/vjs';
@@ -107,6 +107,32 @@ describe('sdkux-2026-10-17: the funding tab deposits one door at most, and says 
     expect(oneDoorReach({ params: P, notes: [9n * SOL] })).toBe(P.C_note);
     const fee = { ...P, depositFeeBps: 100n };
     expect(oneDoorReach({ params: fee, notes: [] })).toBe(mintedValue(5n * SOL, 100n) - P.F);
+  });
+
+  it('framedesign-2026-10-20: twoDoorReach, two of the largest door or the largest door beside the largest note, less F, never above the note cap', () => {
+    expect(twoDoorReach({ params: P, notes: [] })).toBe(10n * SOL - P.F);
+    expect(twoDoorReach({ params: P, notes: [SOL] })).toBe(10n * SOL - P.F);
+    expect(twoDoorReach({ params: P, notes: [6n * SOL] })).toBe(P.C_note);
+    const fee = { ...P, depositFeeBps: 100n };
+    // the founder's case (2026-10-20): 9.99 SOL lacked, two 5 SOL doors bring 9.9 SOL, less F
+    expect(twoDoorReach({ params: fee, notes: [] })).toBe(2n * mintedValue(5n * SOL, 100n) - P.F);
+    expect(twoDoorReach({ params: fee, notes: [] }) < 9_990_000_000n).toBe(true);
+    expect(twoDoorReach({ params: fee, notes: [5n * SOL] })).toBe(mintedValue(5n * SOL, 100n) + 5n * SOL - P.F);
+  });
+
+  it('framedesign-2026-10-20: every amount up to twoDoorReach is planned in at most two doors, and one lamport more is not', () => {
+    for (const params of [P, { ...P, depositFeeBps: 100n }]) {
+      for (const notes of [[], [P.V_min], [1_234_567_890n]] as bigint[][]) {
+        const reach = twoDoorReach({ params, notes });
+        for (let k = 0; k < 80; k++) {
+          const a = k === 0 ? reach : P.V_min + BigInt(Math.floor(Math.random() * Number(reach - P.V_min)));
+          const pieces = planPaymentTopUp({ amountLamports: a, params, notes });
+          expect(pieces, `${a} ${notes}`).not.toBeNull();
+          expect(pieces!.length).toBeLessThanOrEqual(2);
+        }
+        if (reach < params.C_note) expect(planPaymentTopUp({ amountLamports: reach + 1n, params, notes }), `${notes}`).toBeNull();
+      }
+    }
   });
 
   it('every amount up to the reach is one door or none, and one lamport more is none, with and without a held note and a deposit fee', () => {
