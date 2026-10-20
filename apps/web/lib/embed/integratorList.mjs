@@ -64,6 +64,21 @@ export const INTEGRATORS = Object.freeze([
     // off until Loofta's own X app is registered on the worker and that worker is live (xlock2 report, onboarding)
     xLock: false,
   },
+  // framedesign-2026-10-20 (founder go 2026-10-20, an unlisted link for Lisa): the hosted Loofta x Styx concept demo,
+  // a static copy of Loofta's landing page on its OWN registrable domain (its own Vercel project, styx-loofta-concept,
+  // never a styx.cash path), devnet only, noindex, its line "Concept demo, not affiliated with Loofta, devnet only".
+  // The project exists under our account, so no one else holds the name: remove this entry BEFORE ever deleting it.
+  {
+    id: "loofta-concept",
+    // its own name, so its frame and /app's partner balances never read as Loofta's own page
+    name: "Loofta demo",
+    origins: ["https://styx-loofta-concept.vercel.app"],
+    returnUrl: "https://styx-loofta-concept.vercel.app/",
+    claimOrigin: "https://styx-loofta-concept.vercel.app",
+    theme: { accent: "#ff5a1a", background: "#0f0f12", text: "#f4f2ec", font: "manrope", radius: 18, fill: true },
+    logo: "/embed/logos/loofta-demo.svg",
+    xLock: false,
+  },
 ]);
 
 /** An exact web origin: https anywhere, http on a loopback host only (a local test page). */

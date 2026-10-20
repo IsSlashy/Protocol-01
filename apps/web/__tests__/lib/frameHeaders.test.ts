@@ -84,6 +84,8 @@ describe('anti-framing headers', () => {
     // founder 2026-10-18: Loofta's page, exactly; neither its apex (a 307 to www) nor pay.loofta.com
     expect(effective(all, '/embed/loofta').get('content-security-policy')).toBe('frame-ancestors https://www.loofta.com');
     expect(effective(all, '/embed/loofta').get('x-frame-options')).toBeUndefined();
+    // framedesign-2026-10-20: the hosted concept demo frames its own entry alone, from its own registrable domain
+    expect(effective(all, '/embed/loofta-concept').get('content-security-policy')).toBe('frame-ancestors https://styx-loofta-concept.vercel.app');
     for (const p of ['/embed', '/embed/', '/embed/test', '/embed/unknown', '/embed/loofta/x', '/embed/Loofta', '/embed/v2/styx.js', ...appRoutes().filter(isEmbed).filter((p) => p !== '/embed/loofta')]) {
       expect(effective(all, p).get('content-security-policy'), p).toBe("frame-ancestors 'none'");
     }

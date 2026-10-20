@@ -28,6 +28,11 @@ describe('the integrator list (config, not code)', () => {
   it('every entry holds the rules; Loofta is the first, one exact origin, its own return URL and claim page', () => {
     for (const i of integrators()) expect(integratorProblem(i), i.id).toBeNull();
     expect(INTEGRATORS[0]).toMatchObject({ id: 'loofta', name: 'Loofta', origins: [LOOFTA], returnUrl: `${LOOFTA}/`, claimOrigin: LOOFTA });
+    // the hosted concept demo (framedesign-2026-10-20 item 3): its own registrable domain, one exact https origin, no X lock
+    const hosted = INTEGRATORS.find((i) => i.id === 'loofta-concept')!;
+    expect(hosted).toMatchObject({ name: 'Loofta demo', origins: ['https://styx-loofta-concept.vercel.app'], returnUrl: 'https://styx-loofta-concept.vercel.app/', claimOrigin: 'https://styx-loofta-concept.vercel.app', xLock: false });
+    expect(new URL(hosted.origins[0]).hostname.endsWith('styx.cash')).toBe(false);
+    expect(integratorProblem(hosted)).toBeNull();
     expect(claimPageBase(loofta(), 'https://styx.cash')).toBe(`${LOOFTA}/r`);
     expect(claimPageBase(null, 'https://styx.cash')).toBe('https://styx.cash/r');
   });
@@ -71,7 +76,7 @@ describe('the integrator list (config, not code)', () => {
     expect(testIntegrator('')).toBeNull();
     expect(testIntegrator('https://evil.example, http://192.168.1.2:80')).toBeNull();
     expect(testIntegrator('http://localhost:3320, https://evil.example')).toMatchObject({ id: 'test', origins: ['http://localhost:3320'], claimOrigin: 'http://localhost:3320' });
-    expect(integrators('http://localhost:3320').map((i) => i.id)).toEqual(['loofta', 'test']);
+    expect(integrators('http://localhost:3320').map((i) => i.id)).toEqual(['loofta', 'loofta-concept', 'test']);
     expect(integratorById('test', '')).toBeNull();
   });
 
@@ -94,8 +99,8 @@ describe('the integrator list (config, not code)', () => {
     expect(integratorProblem(d)).toBeNull();
     expect(d.theme).toEqual({ accent: '#ff5a1a', background: '#0f0f12', text: '#f4f2ec', font: 'manrope', radius: 18, fill: true });
     expect(d.logo).toBe('/embed/logos/loofta-demo.svg');
-    expect(integrators('', 'http://localhost:3330').map((i) => i.id)).toEqual(['loofta', 'loofta-demo']);
-    expect(integrators('http://localhost:3320', 'http://localhost:3330').map((i) => i.id)).toEqual(['loofta', 'test', 'loofta-demo']);
+    expect(integrators('', 'http://localhost:3330').map((i) => i.id)).toEqual(['loofta', 'loofta-concept', 'loofta-demo']);
+    expect(integrators('http://localhost:3320', 'http://localhost:3330').map((i) => i.id)).toEqual(['loofta', 'loofta-concept', 'test', 'loofta-demo']);
   });
 });
 

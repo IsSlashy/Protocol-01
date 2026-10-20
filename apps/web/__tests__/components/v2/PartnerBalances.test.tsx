@@ -20,6 +20,13 @@ vi.mock('@/lib/pay-v2/scheduled', async (orig) => ({
   },
 }));
 
+// the mechanism, on Loofta's entry alone; the last test reads the build's whole list
+const list = vi.hoisted(() => ({ only: 'loofta' as string | null }));
+vi.mock('@/lib/embed/integrators', async (orig) => {
+  const real = await orig<typeof import('@/lib/embed/integrators')>();
+  return { ...real, integrators: () => real.integrators().filter((i) => list.only === null || i.id === list.only) };
+});
+
 const params = () => ({ F: 650_000n, V_min: 2_250_000n, V_exit: 1_600_000n });
 function partner(ready: bigint) {
   return {
@@ -120,5 +127,19 @@ describe('/app: balances on partner sites', () => {
     await screen.findByTestId('v2-partner-loofta');
     expect(screen.queryByTestId('v2-partner-sweep')).toBeNull();
     expect(screen.getByTestId('v2-partner-loofta').textContent).toContain('Too little to move');
+  });
+
+  it('framedesign-2026-10-20: every partner of the build, the hosted concept demo apart from Loofta by its own name and words', async () => {
+    list.only = null;
+    try {
+      const { open, seen } = await show(0n);
+      fireEvent.click(screen.getByTestId('v2-partner-look'));
+      await waitFor(() => expect(open).toHaveBeenCalledTimes(2));
+      expect(seen).toEqual([partnerBalanceWords(MAIN, 'loofta'), partnerBalanceWords(MAIN, 'loofta-concept')]);
+      expect((await screen.findByTestId('v2-partner-loofta')).textContent).toMatch(/^Loofta: /);
+      expect((await screen.findByTestId('v2-partner-loofta-concept')).textContent).toMatch(/^Loofta demo: /);
+    } finally {
+      list.only = 'loofta';
+    }
   });
 });
