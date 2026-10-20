@@ -1181,6 +1181,38 @@ describe('framedesign-2026-10-20 (founder): this site balance withdraws to the u
     expect((screen.getByTestId('embed-withdraw-amount') as HTMLInputElement).value).toBe('0.2487');
     expect(posted().map((c) => c[0].status ?? c[0].type)).toEqual(['styx:ready', 'claimed']);
   });
+
+  it('lisavideo r1c (devnet 2026-10-20): a link too small to leave again is never offered to the wallet; right after a claim to the wallet, the funds are on their way, not "more than your balance"', async () => {
+    const { openShortLinkHere } = await import('@/lib/net/shortLinkRead');
+    // 0.0025 SOL: less the claim's fee and the withdrawal's, 0.0012 would leave, under the smallest withdrawal (0.0016)
+    const small = (() => {
+      const b = new Uint8Array(Buffer.from(CLAIM.slice('styx-claim:'.length), 'base64url'));
+      new DataView(b.buffer).setBigUint64(1, 2_500_000n, true);
+      return 'styx-claim:' + Buffer.from(b).toString('base64url');
+    })();
+    vi.mocked(openShortLinkHere).mockResolvedValueOnce({ payload: small } as never);
+    live.value = { wallet: withdrawer() as never, depositSigner: null, privateBalance: null, opening: false };
+    let r = await frame();
+    deliver(LOOFTA, parent, { type: 'styx:open', v: 2, id: ID, mode: 'claim', secret: SECRET });
+    expect((await screen.findByTestId('embed-claim-button')).textContent).toBe('Keep on Loofta');
+    expect(screen.queryByTestId('embed-claim-wallet')).toBeNull();
+    r.unmount();
+    // a link that can leave, claimed to the wallet while the claimed note is not seen yet (nothing ready, nothing arriving)
+    const w = { ...withdrawer(), balance: () => ({ v2: { ready: 0n, maturing: [] }, v1: { lamports: 0n }, totalLamports: 0n }) };
+    live.value = { wallet: w as never, depositSigner: null, privateBalance: null, opening: false };
+    r = await frame();
+    deliver(LOOFTA, parent, { type: 'styx:open', v: 2, id: ID, mode: 'claim', secret: SECRET });
+    fireEvent.click(await screen.findByTestId('embed-claim-wallet'));
+    await screen.findByTestId('embed-withdraw');
+    paste(DEST);
+    expect((screen.getByTestId('embed-withdraw-amount') as HTMLInputElement).value).toBe('0.2487');
+    expect(screen.getByTestId('embed-withdraw-line').textContent).toBe(en.v2.embed.withdrawArriving);
+    expect(screen.getByTestId('embed-withdraw-go')).toBeDisabled();
+    // more than the claim brings: that is more than the balance, said as such
+    fireEvent.change(screen.getByTestId('embed-withdraw-amount'), { target: { value: '0.5' } });
+    expect(screen.getByTestId('embed-withdraw-line').textContent).toBe(en.v2.send.overBalance);
+    r.unmount();
+  });
 });
 
 describe('team lead 2026-10-17: the partner changes the amount before the send (rules b to e)', () => {

@@ -1670,9 +1670,11 @@ export function Withdraw({ integrator, onBack, preset }: { integrator: Integrato
         {label}
       </button>
     );
-    // funds still arriving (a claim just made): said so, the button waits for them
+    // funds still arriving (a claim just made, its note maybe not seen yet: lisavideo r1c): said so, the button waits
+    const asked = toLamports(amountText);
+    const onItsWay = arriving > 0n || (preset !== undefined && typeof asked === "bigint" && asked <= preset);
     const amountWrong =
-      !check.ok && check.reason === "overBalance" && arriving > 0n
+      !check.ok && check.reason === "overBalance" && onItsWay
         ? t("v2.embed.withdrawArriving")
         : !check.ok && check.reason !== "empty"
           ? t(`v2.send.${check.reason}`).replace("{min}", formatSol(least))
@@ -1927,8 +1929,9 @@ function LinkClaim({ integrator, secret, tell, onEnded }: { integrator: Integrat
     return left > 0n ? (left / EXIT_GRID_LAMPORTS) * EXIT_GRID_LAMPORTS : 0n;
   })() : 0n;
   if (state.phase === "claimed" && toWallet) return <Withdraw integrator={integrator} preset={toWalletAmount} onBack={() => setToWallet(false)} />;
+  // lisavideo r1c (devnet 2026-10-20): a 0.0025 link leaves 0.0012, under the smallest withdrawal: never offered then
   const toWalletButton = (cls: string) =>
-    !!wallet?.withdraw && toWalletAmount > 0n && (
+    !!wallet?.withdraw && !!p && toWalletAmount >= p.V_exit && (
       <button
         type="button"
         className={cls}
