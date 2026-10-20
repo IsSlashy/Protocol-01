@@ -49,21 +49,18 @@ describe('legal documents render in full without scripts', () => {
     ['/privacy', () => render(<PrivacyPolicy />)],
     ['/terms', () => render(<TermsPage />)],
     ['/licenses', () => render(<LicensesPage />)],
-  ])('%s opens on a paper hero with its title, the side bands of the river behind it', (_route, draw) => {
+  ])('%s opens on a paper hero with its title, with no river and no rule (2026-10-20)', (_route, draw) => {
     const { container } = draw();
     const hero = container.querySelector('.styx-legal-hero') as HTMLElement | null;
     expect(hero).not.toBeNull();
-    // The title is a real h1, in the hero, outside the decorative layer.
+    // The title is a real h1, in the hero.
     const h1 = hero?.querySelector('h1');
     expect(h1?.textContent?.trim()).toBeTruthy();
-    expect(h1?.closest('.cx-waves')).toBeNull();
-    // Pattern 3: the river's layer is aria-hidden, and stays hidden until its veil is drawn (never, in a DOM
-    // with no 2D canvas), so the hero is paper with the words on it, as with scripts off.
-    expect(hero?.dataset.waves).toBe('sides');
-    const waves = hero?.querySelector('.cx-waves') as HTMLElement | null;
-    expect(waves?.getAttribute('aria-hidden')).toBe('true');
-    expect(waves?.dataset.drawn).toBeUndefined();
-    expect(waves?.querySelector('img')?.getAttribute('src')).toBe('/styx/calm-river.jpg');
+    // The side bands of the river (founder's pattern 3, 2026-09-30) and the hero rule left with Spizz's cleanup:
+    // the hero is paper with the words on it, as every content masthead since 2026-10-20.
+    expect(hero?.hasAttribute('data-waves')).toBe(false);
+    expect(hero?.querySelector('.cx-waves, canvas, img')).toBeNull();
+    expect(hero?.querySelector('.styx-hero-rule')).toBeNull();
     // The old stage is not back: no landing veil anchors in the document.
     expect(hero?.querySelector('[data-veil-anchor], [data-veil-clear]')).toBeNull();
   });

@@ -14,13 +14,12 @@ export default function ChangelogView({ source }: { source: string }) {
   return (
     <StyxShell>
       <div className="wp-root" data-testid="changelog">
+        {/* The paper masthead at full size, its title in the blue gleam, as Spizz's explorer, roadmap and SDK pages
+            (2026-10-20; it had the river's side bands, the short size and the white paper's sentence-sized title). */}
         <ContentMast
-          waves="sides"
-          size="short"
           overline={<WpText k="v2site.changelog.overline" />}
-          title={renderInline(paper.title, "title")}
+          title={<span className="styx-gleam-strong">{renderInline(paper.title, "title")}</span>}
           titleId="changelog"
-          titleClassName="wp-title"
           note={
             <>
               <span className="cx-status">
@@ -28,8 +27,12 @@ export default function ChangelogView({ source }: { source: string }) {
                   <WpText k="v2site.status.tag" />
                 </span>
                 <WpText k="v2site.status.body" />
-              </span>{" "}
-              &middot; <WpText k="v2site.changelog.englishOnly" />
+              </span>
+              {/* On a line of its own under the status, as the white paper's "In English" (2026-10-20; it trailed the
+                  status's block after a middle dot). */}
+              <span className="cx-mast-note-line">
+                <WpText k="v2site.changelog.englishOnly" />
+              </span>
             </>
           }
         />

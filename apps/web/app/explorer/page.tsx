@@ -217,13 +217,39 @@ export default function ExplorerPage() {
         : v2t("stat.ageMinutes").replace("{n}", String(Math.floor(age / 60)));
   // With v2 on, the v1 chapters follow the three v2 ones.
   const v1n = (n: number) => String(v2On ? n + 3 : n).padStart(2, "0");
+  // The four v1 figures and their source line: on ink when the page is v1's, on paper in the v1 chapter under v2.
+  const v1Facts = (size: "figure" | "text") => (
+    <>
+      <Facts size={size}>
+        {/* Before a snapshot (the server render, no script, a failed
+            /api/metrics) there is no reading: "n/a", never a 0 that would
+            read as one. */}
+        <Fact label={t("explorer.stat.tvl")} value={m ? `${fmt(tvlSol)} SOL` : "n/a"} note={t("explorer.stat.tvlHint")} />
+        <Fact label={t("explorer.stat.anonSet")} value={m ? fmt(notes, 0) : "n/a"} note={t("explorer.stat.anonSetHint")} />
+        <Fact label={t("explorer.stat.pools")} value={m ? fmt(pools, 0) : "n/a"} note={t("explorer.stat.poolsHint")} />
+        <Fact
+          label={t("explorer.stat.circuits")}
+          value={String(STARK_CIRCUIT_LIST.length)}
+          note={t("explorer.stat.circuitsHint")}
+        />
+      </Facts>
+      <p className="cx-facts-source" aria-live="polite">
+        {snapshot ? (
+          <>
+            {t("explorer.sourceLine")} {snapshot}
+          </>
+        ) : (
+          t("explorer.sourceWaiting")
+        )}
+      </p>
+    </>
+  );
 
   return (
     <StyxShell className="cx-explorer">
-      {/* The paper masthead, with no waves and no rule since 2026-10-19 (it had waves="corner"; cx-mast-norule,
-          content.css). */}
+      {/* The paper masthead, with no waves and no rule since 2026-10-19 (it had the corner waves; the paper masthead is
+          every page's since 2026-10-20, content.css). */}
       <ContentMast
-        className="cx-mast-norule"
         // The live chip sits on the overline's line, after "Network explorer" (2026-10-19; it had a line of its own
         // under it). explorer.css lays the line out as a row.
         overline={
@@ -294,6 +320,8 @@ export default function ExplorerPage() {
                 <p className="styx-lede" style={{ marginBottom: "2rem" }}>
                   {v2t("crowd.subtitle")}
                 </p>
+                {/* Two cards side by side, as the v1 pools below and on Spizz's explorer: the one crowd, then the
+                    deposits per size (2026-10-20; the deposits had a heading of their own over a grey panel). */}
                 <div className="cx-explorer-pools">
                   <div className="styx-card-line cx-explorer-pool" data-testid="explorer-v2-crowd">
                     <span className="cx-explorer-pool-name">SOL</span>
@@ -302,14 +330,10 @@ export default function ExplorerPage() {
                     </span>
                     {v2?.notes != null ? <PoolCrowd count={v2.notes} /> : null}
                   </div>
-                </div>
-
-                <h3 className="cx-explorer-subhead">{v2t("crowd.doorsTitle")}</h3>
-                <p className="styx-note" style={{ marginBottom: "1rem" }}>
-                  {v2t("crowd.doorsLede")}
-                </p>
-                <div className="styx-panel">
-                  <div className="styx-panel-body cx-explorer-doors" data-testid="explorer-v2-doors">
+                  <div className="styx-card-line cx-explorer-pool">
+                    <h3 className="cx-explorer-pool-name">{v2t("crowd.doorsTitle")}</h3>
+                    <p className="styx-note">{v2t("crowd.doorsLede")}</p>
+                    <div className="cx-explorer-doors" data-testid="explorer-v2-doors">
                     {v2 && v2.doors.length > 0 ? (
                       <>
                         {v2.doors.map((d) => (
@@ -333,6 +357,7 @@ export default function ExplorerPage() {
                     ) : (
                       <p className="styx-mono">n/a</p>
                     )}
+                    </div>
                   </div>
                 </div>
               </div>
@@ -385,42 +410,26 @@ export default function ExplorerPage() {
           </section>
 
           {/* ── v1 (fallback): everything below, as it was ──────────────── */}
+          {/* Its four figures sit here on paper, smaller, under the v1 lede (2026-10-20): the page has one ink band,
+              v2's, as Spizz's explorer has one; a second band made v1 read as a second page. */}
           <section className="styx-section" data-testid="explorer-v1-head">
             <div className="styx-container styx-section-grid">
               <ChapterHead label={v2t("v1.badge")} title={v2t("v1.title")} />
-              <p className="styx-lede cx-explorer-sublede">{v2t("v1.lede")}</p>
+              <div>
+                <p className="styx-lede" style={{ marginBottom: "2rem" }}>
+                  {v2t("v1.lede")}
+                </p>
+                <div className="cx-explorer-v1facts">{v1Facts("text")}</div>
+              </div>
             </div>
           </section>
         </>
-      ) : null}
-
-      {/* ── The four figures, on ink, with their source and time ─────────── */}
-      <InkBand seed={41} label={t("explorer.badge")}>
-        <div className="styx-container">
-          <Facts>
-            {/* Before a snapshot (the server render, no script, a failed
-                /api/metrics) there is no reading: "n/a", never a 0 that would
-                read as one. */}
-            <Fact label={t("explorer.stat.tvl")} value={m ? `${fmt(tvlSol)} SOL` : "n/a"} note={t("explorer.stat.tvlHint")} />
-            <Fact label={t("explorer.stat.anonSet")} value={m ? fmt(notes, 0) : "n/a"} note={t("explorer.stat.anonSetHint")} />
-            <Fact label={t("explorer.stat.pools")} value={m ? fmt(pools, 0) : "n/a"} note={t("explorer.stat.poolsHint")} />
-            <Fact
-              label={t("explorer.stat.circuits")}
-              value={String(STARK_CIRCUIT_LIST.length)}
-              note={t("explorer.stat.circuitsHint")}
-            />
-          </Facts>
-          <p className="cx-facts-source" aria-live="polite">
-            {snapshot ? (
-              <>
-                {t("explorer.sourceLine")} {snapshot}
-              </>
-            ) : (
-              t("explorer.sourceWaiting")
-            )}
-          </p>
-        </div>
-      </InkBand>
+      ) : (
+        // ── The four figures, on ink, with their source and time (v2 switch off: the page is v1's) ──
+        <InkBand seed={41} label={t("explorer.badge")}>
+          <div className="styx-container">{v1Facts("figure")}</div>
+        </InkBand>
+      )}
 
       {/* ── 01 · The observer test ─────────────────────────────────────── */}
       <section className={v2On ? "styx-section" : "styx-section cx-open"}>

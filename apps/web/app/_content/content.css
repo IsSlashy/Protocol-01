@@ -10,9 +10,10 @@
    colour of its own.
 
    What this sheet adds, and only for these pages:
-     - the masthead: paper, the words first, a rule with the seal, the line
-       and the notice under it, and since 2026-09-30 the river's windows in
-       it (MastWaves: the corner pattern or the side bands);
+     - the masthead: paper, the words first, the line and the notice under
+       them (from 2026-09-30 to 2026-10-19 a rule with the seal and the
+       river's windows, MastWaves, were drawn in it too; since Spizz's
+       cleanup no page asks for them);
      - the river at rest (ContentRiver), under those windows and /card's;
      - the static veil edge (VeilEdgeStatic), drawn on the server;
      - the chapter head: the landing's mono eyebrow over a serif title;
@@ -24,10 +25,9 @@
 
 /* ---- The masthead (ContentMast) ------------------------------------------
    As the interior pages of Spizz's front end open (his roadmap and SDK demo):
-   paper, the words first, no scene. The overline and the title, then a rule
-   in ink with the seal's square at its start, and under it the page's line on
-   the left and its notice or panel on the right. The page's first real
-   content follows directly. */
+   paper, the words first, no scene. The overline and the title, then the
+   page's line on the left and its notice or panel on the right. The page's
+   first real content follows directly. */
 
 .cx-mast {
   position: relative;
@@ -74,18 +74,25 @@
   color: var(--styx-muted);
 }
 
-/* Under the rule: the line on the left, the side on the right. The rule is
-   the landing's hero rule, ink with the seal's square at its start. */
+/* Under the title: the line on the left, the side on the right, with no rule
+   between them; the space stays as margin. Spizz's cleanup took the rule and
+   its blue square off the SDK, roadmap and explorer mastheads (2026-10-19,
+   cx-mast-norule); since 2026-10-20 every content masthead reads that way.
+   Only a masthead with the river's windows (`waves`, which no page passes
+   now) keeps the rule, which its veil spares (data-waves-rule). */
 .cx-mast-body {
   position: relative;
   display: grid;
   gap: 2rem;
   margin-top: clamp(1.75rem, 5svh, 3rem);
+}
+
+.cx-mast[data-waves] .cx-mast-body {
   padding-top: clamp(1.75rem, 5svh, 3rem);
   border-top: 1px solid var(--styx-fg);
 }
 
-.cx-mast-body::before {
+.cx-mast[data-waves] .cx-mast-body::before {
   content: "";
   position: absolute;
   top: -4px;
@@ -93,17 +100,6 @@
   width: 7px;
   height: 7px;
   background: var(--styx-accent);
-}
-
-/* A masthead with no rule between the title and the lede: no line, no blue
-   square; the space stays as margin (SDK and roadmap, 2026-10-19). */
-.cx-mast-norule .cx-mast-body {
-  padding-top: 0;
-  border-top: 0;
-}
-
-.cx-mast-norule .cx-mast-body::before {
-  content: none;
 }
 
 @media (min-width: 900px) {
@@ -153,6 +149,12 @@
 
 .cx-mast-lede strong {
   font-weight: 500;
+}
+
+/* A second line of the note, under a status block. */
+.cx-mast-note-line {
+  display: block;
+  margin-top: 0.75rem;
 }
 
 .cx-mast-note {

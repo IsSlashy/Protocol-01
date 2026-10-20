@@ -65,7 +65,6 @@ export default function WhitepaperView({
           data-source-sha256={sourceSha256}
         >
           <ContentMast
-            waves="sides"
             size="short"
             overline={<WpText k="whitepaper.overline" />}
             title={<WpText k="whitepaper.pendingTitle" />}
@@ -94,7 +93,6 @@ export default function WhitepaperView({
         data-source-sha256={sourceSha256}
       >
         <ContentMast
-          waves="sides"
           overline={<WpText k="whitepaper.overline" />}
           title={renderInline(paper.title, "title")}
           titleId="whitepaper"

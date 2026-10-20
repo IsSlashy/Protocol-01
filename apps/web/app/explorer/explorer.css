@@ -53,14 +53,17 @@
 
 .cx-explorer-pool.styx-card-line {
   display: grid;
+  align-content: start;
   gap: 0.6rem;
   color: var(--styx-fg);
   text-decoration: none;
   transition: background-color 0.16s ease;
 }
 
-.cx-explorer-pool.styx-card-line:hover,
-.cx-explorer-pool.styx-card-line:focus-visible {
+/* Only a pool that links to the chain answers the pointer; the v2 cards are
+   not links (2026-10-20). */
+a.cx-explorer-pool.styx-card-line:hover,
+a.cx-explorer-pool.styx-card-line:focus-visible {
   background: var(--styx-hover);
 }
 
@@ -129,14 +132,12 @@
   }
 }
 
-/* ---- v2 (switch on): the deposits per size, the proof facts --------------- */
+/* ---- v2 (switch on): the deposits per size, the proof facts, v1's figures - */
 
-.cx-explorer-subhead {
-  margin: clamp(2rem, 5vw, 3rem) 0 0.75rem;
-  font-family: var(--styx-serif);
-  font-weight: var(--styx-serif-small);
-  font-size: 1.5rem;
-  line-height: 1.15;
+/* The deposits per size are a card beside the crowd's (2026-10-20), titled
+   like it; the heading is an h3, so it drops its own margins. */
+h3.cx-explorer-pool-name {
+  margin: 0;
 }
 
 .cx-explorer-doors .styx-row-key {
@@ -179,6 +180,12 @@
 
 .cx-explorer-scope {
   margin-top: 1.25rem;
+}
+
+/* v1's four figures on paper, in the v1 chapter's column, two by two: four
+   in a row there would wrap their labels to unequal heights. */
+.cx-explorer-v1facts .cx-facts {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
 }
 
 /* On this page the sections run on without a rule between them, and their

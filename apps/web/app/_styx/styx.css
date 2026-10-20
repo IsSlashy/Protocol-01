@@ -548,6 +548,19 @@
   animation: styx-gleam-sweep 5.5s steps(165, end) infinite;
 }
 
+/* On paper the gleam is plain ink: a browser that prints without background
+   graphics would otherwise leave a transparent, empty word (2026-10-20; the
+   explorer, roadmap, SDK and changelog titles carry it). */
+@media print {
+  .styx-gleam,
+  .styx-gleam-strong {
+    background: none;
+    color: inherit;
+    -webkit-text-fill-color: currentColor;
+    animation: none;
+  }
+}
+
 /* A highlight travelling along a hairline: the most austere form of the
    gesture, and the one that suits a rule between sections. */
 .styx-gleam-rule {

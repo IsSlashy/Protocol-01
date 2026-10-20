@@ -457,9 +457,8 @@ function SDKDemoContent() {
         </div>
       </div>
 
-      {/* The paper masthead, with no waves and no rule since 2026-10-19 (it had waves="corner"; cx-mast-norule, content.css). */}
+      {/* The paper masthead, with no waves and no rule since 2026-10-19 (it had the corner waves; the paper masthead is every page's since 2026-10-20, content.css). */}
       <ContentMast
-        className="cx-mast-norule"
         overline={t('sdkDemo.heroKicker')}
         title={<span className="styx-gleam-strong">{t('sdkDemo.headerTitle')}</span>}
         lede={t('sdkDemo.heroSubtitle')}

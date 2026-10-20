@@ -7,9 +7,10 @@ import "./content.css";
  * ContentMast: the head of a content page, as the interior pages of the front
  * end Spizz made for Styx open (styx-fe, src/roadmap and src/sdk: no scene).
  *
- * Paper, and the words first: the mono overline, the serif title, then a rule
- * in ink with the seal's square at its start, and under it the page's line on
- * the left and its notice or panel on the right. The first real content of
+ * Paper, and the words first: the mono overline, the serif title, and under
+ * them the page's line on the left and its notice or panel on the right, with
+ * no rule between (Spizz's cleanup, every page since 2026-10-20; a masthead
+ * with `waves` keeps the old ink rule and seal). The first real content of
  * the page follows straight after. Until 2026-09-30 every content page opened
  * on the same two-window river under the veil instead, which pushed that
  * content below 880 px at 1440 x 900 on every page alike (review of
@@ -26,6 +27,11 @@ import "./content.css";
  * until the veil is drawn (or with no script at all) it is the paper masthead
  * above, word for word. Without `waves` it is exactly that paper masthead.
  *
+ * [2026-10-20] No page passes `waves` any more: Spizz's cleanup took the
+ * windows off the explorer, roadmap, SDK and docs pages, and the founder asked
+ * for every page to read the same. The option stays here, tested, so the
+ * windows can come back on one page without rebuilding them.
+ *
  * Server-safe: its only client part is MastWaves. Every word is the caller's:
  * this component adds no copy. It renders the page's one h1.
  *
@@ -36,7 +42,7 @@ import "./content.css";
  *     actions={<a className="styx-btn" href="#apply">…</a>}
  *   />
  *
- * Above the rule: `overline`, `before`, the title, `sub`, `head`. Under it,
+ * In the head: `overline`, `before`, the title, `sub`, `head`. Under it,
  * two columns from 900 px: the line (`lede`, `body`, then `actions`) on the
  * left, the side (`aside`, then `note`) on the right; either one alone takes
  * the row.
@@ -47,21 +53,21 @@ export interface ContentMastProps {
   title: ReactNode;
   titleId?: string;
   titleClassName?: string;
-  /** A line under the title, above the rule (a role, a status). */
+  /** A line under the title, in the head (a role, a status). */
   sub?: ReactNode;
-  /** Anything else above the rule, under the title (a lede of its own, a chip). */
+  /** Anything else in the head, under the title (a lede of its own, a chip). */
   head?: ReactNode;
   /** Above the title (a chip, a portrait). */
   before?: ReactNode;
-  /** The page's line, under the rule on the left. */
+  /** The page's line, under the head on the left. */
   lede?: ReactNode;
   /** Any node for the left column after the lede, when the line is more than a paragraph (a bio). */
   body?: ReactNode;
-  /** Under the rule on the right, after the aside: the devnet line, a source. */
+  /** Under the head on the right, after the aside: the devnet line, a source. */
   note?: ReactNode;
   /** The ways on, under the lede. */
   actions?: ReactNode;
-  /** Any node for the right side under the rule: a notice, a form panel. */
+  /** Any node for the right side under the head: a notice, a form panel. */
   aside?: ReactNode;
   /** A wider right side, for a form or a panel. */
   wideAside?: boolean;

@@ -34,7 +34,6 @@ export default function InvalidResult() {
 
   return (
     <ContentMast
-      waves="sides"
       size="short"
       overline={<>Styx Protocol &middot; {t("waitlist.navLabel")}</>}
       title={t("waitlist.invalidTitle")}

@@ -195,7 +195,6 @@ export default function UpdatesPage() {
   return (
     <StyxShell>
       <ContentMast
-        waves="corner"
         overline={<>Styx Protocol &middot; Formerly Protocol 01 &middot; Building in public</>}
         title={
           <>

@@ -6,13 +6,13 @@
    colour, a font or a radius of its own. What this sheet adds is the document:
 
      - the hero: as Spizz's docs open, paper and the words first (the title,
-       the date, the status, the hero rule), with the document straight
+       the date, the status; no rule since 2026-10-20), with the document straight
        after it (a stage of the river opened these pages until 2026-09-30);
      - the body: the contents on the left (Spizz's docs rail: the open part
        filled in ink), the document on the right, set for reading;
      - the parts: a numbered cell and an italic serif heading, hairlines
        between parts, lists as ruled rows, cards one under another, notices on
-       ink, admissions in amber;
+       ink, admissions in the blue of the seal (amber until 2026-10-02);
      - the doors: the other documents, as the landing's ink cards.
 
    Scoped by class (styx-legal-*), loaded by the components in this folder.
@@ -20,15 +20,18 @@
 
 /* ---- The hero -----------------------------------------------------------
    As Spizz's docs open: paper, the words first, no scene. The overline, the
-   title, the date and the status, the hero rule, and the document at once. */
+   title, the date and the status, and the document at once. */
 
 .styx-legal-hero {
   position: relative;
   background: var(--styx-bg);
 }
 
+/* The bottom padding is the room the hero rule and its margin took until
+   2026-10-20 (LegalHero.tsx), so the document starts where it did. */
 .styx-legal-head {
   padding-top: clamp(2.5rem, 7svh, 5rem);
+  padding-bottom: clamp(1.75rem, 4.5svh, 2.75rem);
 }
 
 .styx-legal-head .styx-overline {
@@ -51,10 +54,6 @@
   gap: 0.8rem;
   max-width: 34rem;
   margin-top: clamp(1.25rem, 3svh, 2rem);
-}
-
-.styx-legal-rule.styx-hero-rule {
-  margin-block: clamp(1.75rem, 4.5svh, 2.75rem) 0;
 }
 
 .styx-legal-date {
@@ -506,7 +505,6 @@
     background: none;
   }
 
-  .styx-legal-rule,
   .styx-legal-aside,
   .styx-legal-doors {
     display: none;
