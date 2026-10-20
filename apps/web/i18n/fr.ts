@@ -92,7 +92,7 @@ const fr: Translations = {
   homeSimple: {
     linksLabel: 'Pour aller plus loin',
     devnetShort: 'Des tokens de test, pas de vrais fonds. Non audité.',
-    docsLine: 'Comment fonctionnent le pool, les preuves et les adresses furtives, et où chacun s’arrête.',
+    docsLine: 'Comment fonctionnent le pool, les preuves et les adresses Styx, et où chacun s’arrête.',
     sdkLine: 'Adresses furtives, boutons marchands et clients du registre pour votre propre code. Les boutons passent par l’extension de portefeuille, qui est en pause, et les appels au pool ne sont pas encore dans les SDK publiés. Devnet uniquement.',
     roadmapLine: 'Ce qui est en ligne, ce qui vient, et ce qu’il manque encore pour le mainnet.',
   },
@@ -202,7 +202,7 @@ const fr: Translations = {
     projectNoteInterest: 'Choisir un centre d’intérêt étiquette l’enregistrement, cela ne réserve aucune version. Les téléchargements bêta de l’extension sont en pause, et un retrait complet ne peut pas aboutir sur un téléphone aujourd’hui : la version installée embarque un prouveur plus ancien que le vérifieur déployé.',
     roadmapLink: 'Les deux sont sur la feuille de route, et aucun n’a de date.',
     admissionTitle: 'À lire avant de vous inscrire',
-    admissionBody: 'Styx est un logiciel de devnet et n’a pas eu d’audit externe. Il n’existe aucun déploiement sur le mainnet, et la v1 n’ira pas sur mainnet. Le circuit de dépense qui garde l’engagement du dépôt hors du retrait est livré, derrière un aveuglement de 63 bits par note qu’une recherche quantique mettrait environ 2^31,5 requêtes à essayer (docs/SECURITY-LEVELS.md) : depuis cette application web, une note déposée récemment est retirée sur une seule preuve qui ne publie aucun engagement, mesuré sur devnet le 2026-09-12 (docs/BENCHMARK-2026-09-13.md §6c). Ce n’est pas de l’anonymat. Le retrait nomme toujours l’adresse payée, et le portefeuille qui a payé ce déploiement est à un saut derrière. Dans l’échange contre une note ancienne, ce déploiement dérive la note qu’il vous remet : il sait laquelle est la vôtre et peut la dépenser tant que vous ne l’avez pas fait. Le téléphone republie encore l’engagement, et toute note antérieure au masque aléatoire aussi. Rejoindre cette liste, c’est rejoindre un projet en réparation, pas un produit fini.',
+    admissionBody: 'Styx v2 tourne sur le devnet Solana depuis le 2026-10-07. SOL de test, aucun fonds réel. Pas d’audit externe. La v1 reste sur le devnet en solution de repli et n’ira pas sur le mainnet. Sur un pool calme, l’heure et le montant peuvent encore trahir un paiement.',
   },
 
   // \u2500\u2500 Footer \u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500
@@ -285,7 +285,7 @@ const fr: Translations = {
     // Dashboard + phase tabs
     shippedLabel: 'livr\u00e9',
     overallProgress: 'Où en est chaque élément',
-    admissionBody: 'Devnet uniquement, SOL de test, aucun fonds réel. Pas d’audit externe : le seul examen à ce jour est un audit interne assisté par IA, avec 79 constats confirmés, dont 1 critique (README).',
+    admissionBody: 'Devnet uniquement, SOL de test, aucun fonds réel. Pas d’audit externe. L’audit interne de la v1, assisté par IA, a relevé 79 constats confirmés, dont 1 critique (README).',
     countInUse: 'livrés, en service',
     countPaused: 'construits, en pause',
     countRetired: 'retirés',
@@ -529,7 +529,7 @@ const fr: Translations = {
   sdkDemo: {
     // Header
     headerTitle: 'D\u00e9mo SDK',
-    heroKicker: 'Aper\u00e7u d\u00e9veloppeur',
+    heroKicker: 'SDK v1, retirés le 2026-10-16',
     heroSubtitle: 'Des briques pour les apps Solana : adresses furtives, boutons de paiement marchands et coffres d’abonnement. Devnet uniquement, pas d’audit externe.',
     admissionTitle: 'Devnet uniquement, pas d’audit externe',
     retiredLabel: 'Retiré',
@@ -1191,12 +1191,12 @@ const fr: Translations = {
     openCount: '1 poste ouvert',
     heroTitle: 'Un développeur a construit le protocole.\nIl manque quelqu\'un pour le vendre.',
     heroDesc:
-      "Styx Protocol est une couche de confidentialité pour Solana : adresses furtives, notes shieldées, preuves STARK fondées sur des fonctions de hachage, sans setup de confiance, et un SDK de paiement marchand. Construit en solo depuis janvier 2026, en fonctionnement sur devnet et sans audit externe. La technique a pris de l'avance sur la distribution, et c'est exactement cet écart que le poste vient combler.",
+      "Styx Protocol est un pool de paiement privé sur Solana : un solde privé sur votre appareil paie n'importe quel montant, avec des preuves STARK fondées sur le hachage, vérifiées on-chain. Construit en solo depuis janvier 2026, en fonctionnement sur devnet et sans audit externe. La technique a pris de l'avance sur la distribution, et c'est exactement cet écart que le poste vient combler.",
     context: {
       badge: 'Où on en est',
       title: 'La version honnête',
-      p1: 'Fondateur solo, pas de financement, pas d\'équipe. Quatre programmes Solana en service sur devnet, l\'application web qui s\'en sert, et un SDK marchand, gelé depuis le 2026-10-16. L\'application mobile et l\'extension navigateur sont construites et en pause : le vérifieur actuel rejette leurs preuves.',
-      p2: "Le code est privé depuis le 2026-10-02. merchant-sdk est gelé depuis le 2026-10-16 (abonnements v1 seulement : un marchand y enregistre un service et encaisse ses périodes) jusqu'au retour des abonnements v2, et les boutons p01-js sont retirés. Les limites font partie du discours : depuis l'application web, un retrait sur le circuit de dépense ne porte aucun commitment de dépôt (mesuré sur devnet le 2026-09-12, docs/BENCHMARK-2026-09-13.md §6c) ; depuis l'application mobile en pause, et pour les notes déposées avant la randomisation du blinding, il le republie encore ; le paiement à ce déploiement reste public et signé par le portefeuille de l'utilisateur, un saut avant le pool ; et dans l'échange contre une note ancienne, ce déploiement dérive la note qu'il remet : il sait laquelle est à l'utilisateur et peut la dépenser tant que celui-ci ne l'a pas fait.",
+      p1: "Fondateur solo, pas de financement, pas d'équipe. Styx v2 tourne sur le devnet Solana, sur styx.cash, depuis le 2026-10-07 : un solde privé qui paie une adresse Styx, une demande de paiement, un lien de paiement que quiconque le détient peut réclamer, ou une adresse Solana ordinaire, et un cadre que les sites partenaires peuvent intégrer. L'application mobile et l'extension navigateur sont construites et en pause : le vérifieur actuel rejette leurs preuves.",
+      p2: "Le code est privé depuis le 2026-10-02. merchant-sdk est gelé depuis le 2026-10-16 (abonnements v1 seulement) jusqu'au retour des abonnements v2, et les SDK v1 sont retirés. Les limites font partie du discours : chaque dépôt est public, avec sa taille, son heure et le portefeuille qui l'a payé ; sur un pool calme, l'heure et le montant peuvent encore trahir un paiement ; et styx.cash voit votre adresse IP tandis que notre worker voit le paiement, une séparation qui ne tient que tant que leurs journaux ne sont jamais croisés.",
       p3: 'Ce qui manque, ce n\'est pas du code. Ce sont des marchands, des partenaires d\'intégration et de vraies discussions avec des investisseurs.',
     },
     rolesTitle: 'Postes ouverts',

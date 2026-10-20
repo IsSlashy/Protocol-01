@@ -53,8 +53,9 @@ describe('SDKDemoPage -- Developer SDK playground and widget showcase', () => {
       expect(screen.getByRole('heading', { level: 1, name: 'SDK Demo' })).toBeInTheDocument();
     });
 
-    it('shows the "Developer Preview" hero kicker', () => {
-      expect(screen.getByText('Developer Preview')).toBeInTheDocument();
+    // The kicker says the page is the v1 record (founder 2026-10-20; it read "Developer Preview").
+    it('shows the "v1 SDKs, retired 2026-10-16" hero kicker', () => {
+      expect(screen.getByText('v1 SDKs, retired 2026-10-16')).toBeInTheDocument();
     });
 
     // Was the "100% Serverless" badge (sdkDemo.serverless). Deleted from the

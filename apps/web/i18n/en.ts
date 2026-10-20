@@ -105,7 +105,7 @@ const en = {
   homeSimple: {
     linksLabel: 'Where to go next',
     devnetShort: 'Test tokens, not real funds. Not audited.',
-    docsLine: 'How the pool, the proofs and the stealth addresses work, and where each one stops.',
+    docsLine: 'How the pool, the proofs and Styx addresses work, and where each one stops.',
     sdkLine: 'Stealth addresses, merchant buttons and registry clients for your own code. The buttons hand requests to the wallet extension, which is paused, and pool calls are not in the published SDKs yet. Devnet only.',
     roadmapLine: 'What’s live, what’s next, and what mainnet still needs.',
   },
@@ -233,7 +233,9 @@ const en = {
     projectNoteInterest: 'Picking an interest tags the record, it does not reserve a build. Extension beta downloads are paused, and a full unshield cannot finish on a phone today: the installed build carries a prover older than the deployed verifier.',
     roadmapLink: 'Both are on the roadmap, and neither is on a date.',
     admissionTitle: 'Read this before you sign up',
-    admissionBody: 'Styx is devnet software and has not been externally audited. There is no mainnet deployment, and v1 will not go to mainnet. The spend circuit that keeps the deposit commitment off the withdrawal has shipped, behind a 63-bit blinding per note that a quantum search would need about 2^31.5 queries to try (docs/SECURITY-LEVELS.md): from this web app a recently deposited note is withdrawn on one proof that publishes no commitment, measured on devnet on 2026-09-12 (docs/BENCHMARK-2026-09-13.md §6c). That is not anonymity. The withdrawal still names the address being paid, and the wallet that paid this deployment is one hop behind it. In the older-note exchange this deployment derives the note it hands you, so it knows which one is yours and can spend it until you do. The phone still republishes the commitment, and so does any note deposited before we randomised the blinding. Joining this list is joining a project mid-repair, not a finished product.',
+    // v2 since 2026-10-20 (founder): the status line (v2site.status.body, README "Status" of 2026-10-07) and the
+    // quiet-pool limit (white paper v2, sections 2 and 5.5). The v1 text it replaces named the 63-bit blinding.
+    admissionBody: 'Styx v2 has run on Solana devnet since 2026-10-07. Test SOL, no real funds. Not externally audited. v1 stays on devnet as the fallback and will not go to mainnet. On a quiet pool, timing and amount can still give a payment away.',
   },
 
   // ── Footer ─────────────────────────────────────────────────
@@ -319,7 +321,8 @@ const en = {
     // Dashboard + phase tabs
     shippedLabel: 'shipped',
     overallProgress: 'Where things stand',
-    admissionBody: 'Devnet only, test SOL, no real funds. Not externally audited: the only review so far is an internal, AI-assisted audit, with 79 confirmed findings, 1 of them critical (README).',
+    // The audit is v1's (README.md, v1 section; docs/AUDIT-2026-09-03.md); v2 has none external (founder 2026-10-20).
+    admissionBody: 'Devnet only, test SOL, no real funds. Not externally audited. v1’s internal, AI-assisted audit reported 79 confirmed findings, 1 of them critical (README).',
     countInUse: 'shipped, in use',
     countPaused: 'built, paused',
     countRetired: 'retired',
@@ -564,7 +567,8 @@ const en = {
   sdkDemo: {
     // Header
     headerTitle: 'SDK Demo',
-    heroKicker: 'Developer Preview',
+    // The page is the v1 record since 2026-10-16 (founder pick, f3f4892d); its kicker says so (founder 2026-10-20).
+    heroKicker: 'v1 SDKs, retired 2026-10-16',
     heroSubtitle: 'Building blocks for Solana apps: stealth addresses, merchant pay buttons and subscription vaults. Devnet only, not externally audited.',
     admissionTitle: 'Devnet only, not externally audited',
     retiredLabel: 'Retired',
@@ -1249,15 +1253,18 @@ const en = {
     openCount: '1 open role',
     heroTitle: 'One developer built the protocol.\nIt now needs someone to sell it.',
     heroDesc:
-      'Styx Protocol is a privacy layer for Solana: stealth addresses, shielded notes, hash-based STARK proofs with no trusted setup, and a merchant payment SDK. Built solo since January 2026, running on devnet and not externally audited. The engineering has run ahead of the distribution, and that gap is the job.',
+      'Styx Protocol is a private payment pool on Solana: a private balance on your device pays any amount, with hash-based STARK proofs checked on chain. Built solo since January 2026, running on devnet and not externally audited. The engineering has run ahead of the distribution, and that gap is the job.',
     context: {
       badge: 'Where we stand',
       title: 'The honest version',
-      // README.md at 869de581: four programs on devnet; "Mobile app and
+      // v2 since 2026-10-20 (founder). README.md at 593ef8ed: v2 on devnet since 2026-10-07 ("Status"), what it pays,
+      // the public deposits and the IP split ("What Styx does"); docs/CHANGELOG-v2.md 2026-10-18 for the partner
+      // frame; the v1 SDKs retired on 2026-10-16 (/sdk-demo). Kept from before: the mobile app and the extension paused.
+      // Was: README.md at 869de581: four programs on devnet; "Mobile app and
       // browser extension: paused" (their released builds make proofs the
       // current verifier rejects); "The issuer" row for the v1 trust point.
-      p1: 'Solo founder, no funding, no team. Four Solana programs live on devnet, the web app that uses them, and a merchant SDK, frozen since 2026-10-16. The mobile app and the browser extension are built and paused: the current verifier rejects their proofs.',
-      p2: 'The code has been private since 2026-10-02. merchant-sdk is frozen since 2026-10-16 (v1 subscriptions only: a merchant registers a service and claims its periods with it) until v2 subscriptions return, and the p01-js buttons are retired. The limits are part of the pitch: from the web app a withdrawal on the spend circuit carries no deposit commitment (measured on devnet 2026-09-12, docs/BENCHMARK-2026-09-13.md §6c); from the paused phone app, and for notes deposited before the blinding was randomised, it still republishes it; the payment to this deployment is still public and signed by your wallet, one hop before the pool; and in the older-note exchange this deployment derives the note it hands you, so it knows which one is yours and can spend it until you do.',
+      p1: 'Solo founder, no funding, no team. Styx v2 has run on Solana devnet at styx.cash since 2026-10-07: one private balance that pays a Styx address, a payment request, a payment link that whoever holds it can claim, or an ordinary Solana address, and a frame partner sites can embed. The mobile app and the browser extension are built and paused: the current verifier rejects their proofs.',
+      p2: 'The code has been private since 2026-10-02. merchant-sdk is frozen since 2026-10-16 (v1 subscriptions only) until v2 subscriptions return, and the v1 SDKs are retired. The limits are part of the pitch: every deposit is public, with its size, its time and the wallet that paid it; on a quiet pool, timing and amount can still give a payment away; and styx.cash sees your IP address while our worker sees the payment, a split that holds only while their logs are never joined.',
       p3: 'What is missing is not more code. It is merchants, integration partners, and serious conversations with investors.',
     },
     rolesTitle: 'Open roles',

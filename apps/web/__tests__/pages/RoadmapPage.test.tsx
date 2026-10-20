@@ -106,8 +106,9 @@ describe('RoadmapPage -- Styx Protocol development roadmap', () => {
       expect(screen.queryAllByText(/no backend required/)).toHaveLength(0);
     });
 
-    it('carries the devnet admission, with the audit that exists', () => {
-      expect(screen.getByText(/^Devnet only, test SOL, no real funds\. Not externally audited: the only review so far/)).toBeInTheDocument();
+    // The audit that exists is v1's (founder 2026-10-20: the line said "the only review so far" with no version).
+    it("carries the devnet admission, with the audit that exists, named as v1's", () => {
+      expect(screen.getByText(/^Devnet only, test SOL, no real funds\. Not externally audited\. v1’s internal, AI-assisted audit reported 79 confirmed findings/)).toBeInTheDocument();
     });
   });
 

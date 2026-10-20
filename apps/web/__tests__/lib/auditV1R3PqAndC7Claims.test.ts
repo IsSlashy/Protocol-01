@@ -173,7 +173,8 @@ describe('every "not matchable" sentence carries the 63-bit bound', () => {
   const strings: Array<[string, string]> = [
     ['pay.receive.discWhere', en.pay.receive.discWhere],
     ['pay.pool.withdrawnPayout', en.pay.pool.withdrawnPayout],
-    ['waitlist.admissionBody', en.waitlist.admissionBody],
+    // waitlist.admissionBody left this list on 2026-10-20: it is the v2 status line and the quiet-pool limit now,
+    // with no "not matchable" sentence (founder); the last test of this block holds that.
   ];
   for (const [key, s] of strings) {
     it(`${key} states the 63-bit blinding and the quantum search cost`, () => {
@@ -194,6 +195,13 @@ describe('every "not matchable" sentence carries the 63-bit bound', () => {
 
   it('admissionBody no longer says the deposit link is closed, unqualified', () => {
     expect(en.waitlist.admissionBody).not.toMatch(/The spend circuit that closes the deposit link has shipped:/);
+  });
+
+  it('admissionBody is the v2 status and its quiet-pool limit, with no matchability claim (founder 2026-10-20)', () => {
+    expect(en.waitlist.admissionBody).toMatch(/^Styx v2 has run on Solana devnet since 2026-10-07\. Test SOL, no real funds\. Not externally audited\./);
+    expect(en.waitlist.admissionBody).toMatch(/On a quiet pool, timing and amount can still give a payment away\./);
+    expect(fr.waitlist.admissionBody).toMatch(/Sur un pool calme, l’heure et le montant peuvent encore trahir un paiement\./);
+    expect(en.waitlist.admissionBody).not.toMatch(/matchable|unlinkab|cannot be (linked|traced)/i);
   });
 });
 
@@ -222,7 +230,7 @@ describe('F66, fr: every French "not matchable" sentence carries the 63-bit boun
   const strings: Array<[string, string]> = [
     ['pay.receive.discWhere', fr.pay.receive.discWhere],
     ['pay.pool.withdrawnPayout', fr.pay.pool.withdrawnPayout],
-    ['waitlist.admissionBody', fr.waitlist.admissionBody],
+    // fr.waitlist.admissionBody left this list on 2026-10-20 with the English one: no "not matchable" sentence.
   ];
   for (const [key, s] of strings) {
     it(`fr.${key} states the 63-bit blinding and the quantum search cost`, () => {

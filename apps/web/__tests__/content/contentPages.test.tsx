@@ -112,7 +112,9 @@ describe('/careers', () => {
     expect(JSON.parse(ld?.textContent ?? '{}')['@type']).toBe('JobPosting');
     expect(ld?.textContent).not.toMatch(/\bfirst\b/i);
     expect(body()).toMatch(/paused: the current verifier rejects their proofs/);
-    expect(body()).toMatch(/this deployment derives the note it hands you/);
+    // The limits in the pitch are v2's since 2026-10-20 (founder): they were v1's older-note exchange.
+    expect(body()).toMatch(/on a quiet pool, timing and amount can still give a payment away/);
+    expect(body()).toMatch(/a split that holds only while their logs are never joined/);
   });
 });
 
