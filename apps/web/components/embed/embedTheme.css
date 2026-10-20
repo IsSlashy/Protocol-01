@@ -61,12 +61,9 @@
   border-radius: 999px;
   background: rgb(57 197 187 / 0.08);
   color: #39c5bb;
-  font-family: var(--font-jetbrains-mono), "Cascadia Mono", monospace;
-  font-size: 0.625rem;
+  font-size: 0.65625rem;
   font-weight: 600;
-  letter-spacing: 0.08em;
   line-height: 1;
-  text-transform: uppercase;
   white-space: nowrap;
   cursor: default;
 }

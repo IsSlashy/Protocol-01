@@ -565,7 +565,8 @@ export const v2En = {
     pairShort: 'Styx keeps a balance for {name} in this browser, set up once in a styx.cash tab.',
     // framedesign-2026-10-20 (founder): the inline frame as one compact block; one short line per state, the rest
     // in tooltips
-    mark: 'Private · Styx',
+    // founder 2026-10-20 ~13:05: exactly this wording
+    mark: 'Secured by Styx',
     devnetTag: 'devnet',
     feeShort: 'fee {fee} SOL',
     payPrivately: 'Pay privately',
@@ -1205,7 +1206,7 @@ export const v2Fr: typeof v2En = {
     covered: 'Cette page recouvre la fenêtre Styx : elle ne peut pas payer ici.',
     coveredOut: 'Payer plutôt sur styx.cash',
     pairShort: 'Styx garde pour {name} un solde dans ce navigateur, créé une fois dans un onglet styx.cash.',
-    mark: 'Privé · Styx',
+    mark: 'Sécurisé par Styx',
     devnetTag: 'devnet',
     feeShort: 'frais {fee} SOL',
     payPrivately: 'Payer en privé',

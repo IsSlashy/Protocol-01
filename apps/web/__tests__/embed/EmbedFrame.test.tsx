@@ -597,7 +597,7 @@ describe('sdkux-2026-10-17: the frame inline in the partner card (the loader con
     expect(screen.getByTestId('embed-balance').textContent).toBe('Balance 1 SOL');
     expect(screen.getByTestId('embed-balance').getAttribute('title')).toBe('Your balance on Loofta: 1 SOL');
     const mark = screen.getByTestId('embed-mark');
-    expect(mark.textContent).toBe('Private · Styx');
+    expect(mark.textContent).toBe('Secured by Styx');
     expect(mark.getAttribute('title')).toBe(en.v2.embed.partnerSees.replace('{name}', 'Loofta'));
     expect(screen.getByTestId('embed-devnet').getAttribute('title')).toBe(en.v2.embed.devnet);
     expect(screen.getByTestId('embed-cancel')).toBeInTheDocument();
