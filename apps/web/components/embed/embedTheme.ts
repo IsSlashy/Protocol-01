@@ -26,6 +26,8 @@ export function embedThemeProps(integrator: Integrator | null, className: string
     color: t.text,
     "--embed-accent": t.accent,
     "--embed-on-accent": t.background,
+    // the inline block's quieter text is this colour faded (embedTheme.css), so it stays the partner's grey
+    "--embed-text": t.text,
   };
   if (face) style.fontFamily = face.family;
   if (t.radius !== undefined) style["--embed-radius"] = `${t.radius}px`;

@@ -442,11 +442,14 @@ describe('the inline frame keeps one height', () => {
     const r = await frame('test', '?layout=inline');
     const confirm = await payLink();
     lockTo('nobody_known_x');
+    // framedesign-2026-10-20: the compact line keeps the lock's whole words, what X sees included
+    expect(screen.getByTestId('embed-line').textContent).toBe(fx.xLine.replace('{name}', 'Test shop'));
     fireEvent.click(confirm);
     const problem = await screen.findByTestId('embed-lock-problem');
     const box = screen.getByTestId('embed-box');
     for (const el of [screen.getByTestId('embed-lock-choice'), screen.getByTestId('embed-lock-handle'), problem]) expect(box.contains(el)).toBe(true);
-    expect(box.style.height).toBe('13.5rem');
+    // framedesign-2026-10-20: the compact block (10rem) and one row for the lock, at an integrator whose config offers it
+    expect(box.style.height).toBe('12.25rem');
     r.unmount();
     opened.payload = LOCKED;
     wallet();

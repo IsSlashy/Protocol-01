@@ -128,7 +128,8 @@ export function testIntegrator(csv = process.env.NEXT_PUBLIC_STYX_EMBED_TEST_ORI
  * the test partner's mechanism with Loofta's name and the look of its public landing page, captured 2026-10-17: its
  * orange #ff5a1a, page #0f0f12, text #f4f2ec, body face Manrope, 18 px corners (its pay card's option row), a filled
  * main button, and its white wordmark (public/embed/logos/loofta-demo.svg, paths only). Loopback origins only: no real
- * Loofta origin enters a build this way.
+ * Loofta origin enters a build this way. Its X lock is off, as Loofta's own entry's (framedesign-2026-10-20: the demo
+ * shows what Loofta gets; it inherited the test partner's lock by the spread above).
  * @returns {Integrator | null}
  */
 export function looftaDemoIntegrator(csv = process.env.NEXT_PUBLIC_STYX_EMBED_LOOFTA_DEMO_ORIGINS) {
@@ -140,6 +141,7 @@ export function looftaDemoIntegrator(csv = process.env.NEXT_PUBLIC_STYX_EMBED_LO
     name: "Loofta",
     theme: { accent: "#ff5a1a", background: "#0f0f12", text: "#f4f2ec", font: "manrope", radius: 18, fill: true },
     logo: "/embed/logos/loofta-demo.svg",
+    xLock: false,
   };
 }
 

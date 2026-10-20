@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, useState, type ComponentType } from "react";
+import { useEffect, useRef, useState, type ComponentType, type ReactNode } from "react";
 import { useT } from "@/i18n";
 import { PRIMARY, WARN } from "@/components/pay/v2/parts";
 import type { Integrator } from "@/lib/embed/integrators";
@@ -25,8 +25,17 @@ export interface FrameKeySession {
 export interface FrameKeyModel {
   id: string;
   /** the frame holds no balance for this site: get its words; `fundOnly` when it has one and only lacks funds */
-  /** `compact`: the inline frame's layout (one button and one short line) */
-  Setup: ComponentType<{ integrator: Integrator; fundOnly?: boolean; compact?: boolean; onWords: (words: string[], session: FrameKeySession) => void }>;
+  /**
+   * `compact`: the inline frame's layout (one button and one short line); `hint`, the line it shows while the tab is
+   * neither open nor blocked (the payment card's own line)
+   */
+  Setup: ComponentType<{
+    integrator: Integrator;
+    fundOnly?: boolean;
+    compact?: boolean;
+    hint?: ReactNode;
+    onWords: (words: string[], session: FrameKeySession) => void;
+  }>;
 }
 
 /** Model A: one light styx.cash tab, opened from the user's click, answering this frame only. */
@@ -53,8 +62,8 @@ function openTab(integrator: Integrator, onWords: (words: string[], session: Fra
   return () => window.removeEventListener("message", onMessage);
 }
 
-function TabSetup(props: { integrator: Integrator; fundOnly?: boolean; compact?: boolean; onWords: (w: string[], s: FrameKeySession) => void }) {
-  const { integrator, fundOnly, compact, onWords } = props;
+function TabSetup(props: { integrator: Integrator; fundOnly?: boolean; compact?: boolean; hint?: ReactNode; onWords: (w: string[], s: FrameKeySession) => void }) {
+  const { integrator, fundOnly, compact, hint, onWords } = props;
   const t = useT();
   const [state, setState] = useState<"idle" | "waiting" | "blocked">("idle");
   const off = useRef<(() => void) | null>(null);
@@ -66,18 +75,33 @@ function TabSetup(props: { integrator: Integrator; fundOnly?: boolean; compact?:
     off.current = r;
     setState("waiting");
   };
+  // framedesign-2026-10-20 (founder): a short verb, no styx.cash on the button; what the tab is, in its tooltip
   if (compact)
     return (
-      <div className="space-y-2" data-testid="embed-pair">
-        <button type="button" className={PRIMARY} onClick={start} data-testid="embed-pair-start">
-          {t(fundOnly ? "v2.embed.fundButton" : "v2.embed.pairButton")}
+      <div className="space-y-1.5" data-testid="embed-pair">
+        <button
+          type="button"
+          className={PRIMARY}
+          onClick={start}
+          title={fundOnly ? t("v2.embed.topUpTitle") : t("v2.embed.pairShort").replace("{name}", integrator.name)}
+          data-testid="embed-pair-start"
+        >
+          {t(fundOnly ? "v2.embed.topUp" : "v2.embed.setUp")}
         </button>
         {state === "blocked" ? (
-          <p className="text-xs text-p01-yellow">{t("v2.embed.pairBlocked")}</p>
+          <p className="embed-line text-p01-yellow" role="status" data-testid="embed-pair-line">
+            {t("v2.embed.tabBlocked")}
+          </p>
         ) : state === "waiting" ? (
-          <p className="text-xs text-p01-text-muted">{t("v2.embed.pairWaiting")}</p>
+          <p className="embed-line embed-quiet" role="status" data-testid="embed-pair-line">
+            {t("v2.embed.tabWaiting")}
+          </p>
         ) : (
-          !fundOnly && <p className="text-xs text-p01-text-muted">{t("v2.embed.pairShort").replace("{name}", integrator.name)}</p>
+          (hint ?? (
+            <p className="embed-line embed-quiet" data-testid="embed-pair-line">
+              {t("v2.embed.setUpLine")}
+            </p>
+          ))
         )}
       </div>
     );

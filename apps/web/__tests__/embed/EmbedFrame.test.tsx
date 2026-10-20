@@ -578,44 +578,65 @@ describe('sdkux-2026-10-17: the frame inline in the partner card (the loader con
   const inline = () => window.history.replaceState(null, '', '/embed/loofta?layout=inline');
   const kinds = () => posted().map((c) => c[0].status ?? c[0].type).filter((k) => k !== 'styx:size');
 
-  it('one line for the amount and the fee, "Pay 0.25 SOL privately", the balance and Cancel; all of it in one box of a fixed height', async () => {
+  it('one compact block (framedesign-2026-10-20): the amount large with its fee, "Pay privately", one line, the balance and Cancel, the small Styx mark; one box of a fixed height', async () => {
     inline();
     // this site already holds one unclaimed link
     const w = { ...wallet({ ready: 1_000_000_000n }), claimRefunds: () => [{ id: 'c0', lamports: 4_000_000n, tExp: 9_000_000n, claimed: false, link: CLAIM }], refundClaim: vi.fn() };
     live.value = { wallet: w as never, depositSigner: null, privateBalance: null, opening: false };
     await frame();
     expect(screen.getByTestId('embed-frame').getAttribute('data-layout')).toBe('inline');
+    // no title bar, no rule, no footer of its own: the block and the Styx mark
+    expect(screen.getByTestId('embed-frame').querySelector('header')).toBeNull();
     deliver(LOOFTA, parent, { type: 'styx:open', v: 2, id: ID, mode: 'link', amount: '0.25' });
     const confirm = await screen.findByTestId('embed-confirm');
-    expect(screen.getByTestId('embed-amount-line').textContent).toBe('0.25 SOL · fee 0.00065 SOL');
-    expect(confirm.textContent).toBe('Pay 0.25 SOL privately');
-    expect(screen.getByTestId('embed-balance').textContent).toBe('Your balance on Loofta: 1 SOL');
+    expect(screen.getByTestId('embed-amount-line').textContent).toBe('0.25 SOL fee 0.00065 SOL');
+    expect(confirm.textContent).toBe('Pay privately');
+    // the one line protects the payer; the longer words are its tooltip
+    expect(screen.getByTestId('embed-line').textContent).toBe(en.v2.embed.linkShort);
+    expect(screen.getByTestId('embed-line').getAttribute('title')).toBe(en.v2.embed.linkLine);
+    expect(screen.getByTestId('embed-balance').textContent).toBe('Balance 1 SOL');
+    expect(screen.getByTestId('embed-balance').getAttribute('title')).toBe('Your balance on Loofta: 1 SOL');
+    const mark = screen.getByTestId('embed-mark');
+    expect(mark.textContent).toBe('Private · Styx');
+    expect(mark.getAttribute('title')).toBe(en.v2.embed.partnerSees.replace('{name}', 'Loofta'));
+    expect(screen.getByTestId('embed-devnet').getAttribute('title')).toBe(en.v2.embed.devnet);
     expect(screen.getByTestId('embed-cancel')).toBeInTheDocument();
     // no "Done" beside Cancel before the payment ended
     expect(screen.queryByTestId('embed-close')).toBeNull();
     const box = screen.getByTestId('embed-box');
-    expect(box.style.height).toBe('13.5rem');
+    expect(box.style.height).toBe('10rem');
     expect(box.contains(confirm)).toBe(true);
     // no card inside the partner's card
     expect(screen.getByTestId('embed-link').className).not.toContain('card');
+    // this site's unclaimed links: one small link in the foot; the list only on demand
+    expect(screen.getByTestId('embed-links-open').textContent).toBe('Links (1)');
+    expect(screen.queryByTestId('v2-unclaimed')).toBeNull();
     await waitFor(() => expect(confirm).toHaveAttribute('aria-disabled', 'false'));
     fireEvent.click(confirm);
     const url = await screen.findByTestId('embed-link-url');
     await waitFor(() => expect(url.textContent).toBe(`${LOOFTA}/r#${SECRET}`));
     // the link area, in the same box: Copy (the message and the link), Share where the browser has it, the Styx link
     expect(box.contains(url)).toBe(true);
-    expect(box.style.height).toBe('13.5rem');
-    expect(screen.getByTestId('embed-copy').textContent).toBe('Copy');
+    expect(box.style.height).toBe('10rem');
+    expect(screen.getByTestId('embed-amount-line').textContent).toBe('0.25 SOL link ready');
+    expect(screen.getByTestId('embed-copy').textContent).toBe('Copy link');
     expect(screen.queryByTestId('embed-share')).toBeNull();
     fireEvent.click(screen.getByTestId('embed-copy'));
     expect(navigator.clipboard.writeText).toHaveBeenCalledWith(`0.25 SOL for you, sent privately. Open this link to claim it: ${LOOFTA}/r#${SECRET}`);
     await screen.findByText('Copied');
     fireEvent.click(screen.getByTestId('embed-copy-styx'));
     expect(navigator.clipboard.writeText).toHaveBeenLastCalledWith(`${window.location.origin}/r#${SECRET}`);
-    // "Done" right under the link, above this site's unclaimed links (devnet r3: below them it fell out of the box)
+    // "Done" in the link block's own foot, inside the fixed box (devnet r3: never below it)
     const done = await screen.findByTestId('embed-close');
-    expect(screen.getByTestId('embed-sent').nextElementSibling).toBe(done);
-    expect(done.compareDocumentPosition(screen.getByTestId('v2-unclaimed')) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(screen.getByTestId('embed-sent').contains(done)).toBe(true);
+    expect(box.contains(done)).toBe(true);
+    // the unclaimed links, in place of the block, then back to it
+    fireEvent.click(screen.getByTestId('embed-links-open'));
+    expect(box.contains(await screen.findByTestId('v2-unclaimed'))).toBe(true);
+    expect(screen.getByTestId('embed-sent').closest('[hidden]')).not.toBeNull();
+    fireEvent.click(screen.getByTestId('embed-links-close'));
+    expect(screen.queryByTestId('v2-unclaimed')).toBeNull();
+    expect(screen.getByTestId('embed-sent').closest('[hidden]')).toBeNull();
     fireEvent.click(done);
     expect(kinds()).toEqual(['styx:ready', 'sent', 'closed']);
     // the message and the link never reached the partner page
@@ -635,10 +656,10 @@ describe('sdkux-2026-10-17: the frame inline in the partner card (the loader con
     const url = await screen.findByTestId('embed-link-url');
     expect(url.className).toContain('truncate');
     fireEvent.click(screen.getByTestId('embed-copy'));
-    expect((await screen.findByTestId('embed-copy-failed')).textContent).toBe(en.v2.embed.copyFailed);
+    expect((await screen.findByTestId('embed-copy-failed')).textContent).toBe(en.v2.embed.copyBlocked);
     expect(url.className).toContain('select-all');
     expect(url.className).not.toContain('truncate');
-    expect(screen.getByTestId('embed-copy').textContent).toBe('Copy');
+    expect(screen.getByTestId('embed-copy').textContent).toBe('Copy link');
     expect(kinds()).toEqual(['styx:ready', 'sent']);
     surfaceIsStatusesOnly();
   });
@@ -679,7 +700,7 @@ describe('sdkux-2026-10-17: the frame inline in the partner card (the loader con
     const { default: EmbedFrame } = await import('@/components/embed/EmbedFrame');
     r.rerender(<EmbedFrame integratorId="loofta" />);
     await waitFor(() => expect(confirm).toHaveAttribute('aria-disabled', 'false'));
-    expect(screen.getByTestId('embed-line').textContent).toBe(en.v2.embed.linkLine);
+    expect(screen.getByTestId('embed-line').textContent).toBe(en.v2.embed.linkShort);
     fireEvent.click(confirm);
     expect((await screen.findByTestId('embed-gate-again')).textContent).toBe(en.v2.embed.gateAgain);
     expect(w.send).not.toHaveBeenCalled();
@@ -689,21 +710,30 @@ describe('sdkux-2026-10-17: the frame inline in the partner card (the loader con
     expect(w.send).toHaveBeenCalledTimes(1);
   });
 
-  it('short of funds: the funding button takes the Pay button place, the line says what lacks; no balance yet: one button, one line', async () => {
+  it('short of funds: "Top up" takes the Pay button place, the line says what lacks; no balance yet: the amount, "Set up", one line; no styx.cash on a button', async () => {
     inline();
     live.value = { wallet: wallet({ ready: 0n }) as never, depositSigner: null, privateBalance: null, opening: false };
     const r = await frame();
     deliver(LOOFTA, parent, { type: 'styx:open', v: 2, id: ID, mode: 'link', amount: '0.25' });
-    expect((await screen.findByTestId('embed-pair-start')).textContent).toBe(en.v2.embed.fundButton);
+    const top = await screen.findByTestId('embed-pair-start');
+    expect(top.textContent).toBe(en.v2.embed.topUp);
+    // where it leads, in its tooltip
+    expect(top.getAttribute('title')).toBe(en.v2.embed.topUpTitle);
     expect(screen.queryByTestId('embed-confirm')).toBeNull();
-    expect(screen.getByTestId('embed-line').textContent).toBe('Your balance on Loofta lacks 0.25065 SOL. Add it in one styx.cash tab.');
+    expect(screen.getByTestId('embed-line').textContent).toBe('0.25065 SOL missing.');
+    expect(screen.getByTestId('embed-balance').textContent).toBe('Balance 0 SOL');
+    expect(screen.getByTestId('embed-cancel')).toBeInTheDocument();
+    for (const b of screen.getByTestId('embed-frame').querySelectorAll('button, a')) expect(b.textContent).not.toMatch(/styx\.cash/i);
     r.unmount();
     live.value = { wallet: null, depositSigner: null, privateBalance: { signToOpen: async () => {} } as never, opening: false };
     await frame();
     deliver(LOOFTA, parent, { type: 'styx:open', v: 2, id: ID, mode: 'link', amount: '0.25' });
     const pair = await screen.findByTestId('embed-pair');
-    expect(pair.textContent).toBe(en.v2.embed.pairButton + en.v2.embed.pairShort.replace('{name}', 'Loofta'));
+    expect(pair.textContent).toBe(en.v2.embed.setUp + en.v2.embed.setUpLine);
+    expect(screen.getByTestId('embed-pair-start').getAttribute('title')).toBe(en.v2.embed.pairShort.replace('{name}', 'Loofta'));
+    expect(screen.getByTestId('embed-amount-line').textContent).toBe('0.25 SOL');
     expect(screen.getByTestId('embed-box').contains(pair)).toBe(true);
+    for (const b of screen.getByTestId('embed-frame').querySelectorAll('button, a')) expect(b.textContent).not.toMatch(/styx\.cash/i);
     surfaceIsStatusesOnly();
   });
 
@@ -717,9 +747,77 @@ describe('sdkux-2026-10-17: the frame inline in the partner card (the loader con
     fireEvent.click(screen.getByTestId('embed-cancel'));
     await screen.findByTestId('embed-cancelled');
     expect(screen.queryByTestId('embed-confirm')).toBeNull();
-    fireEvent.click(await screen.findByTestId('embed-close'));
+    const done = await screen.findByTestId('embed-close');
+    // the block's one action once it ended, in the same box
+    expect(screen.getByTestId('embed-cancelled').contains(done)).toBe(true);
+    expect(screen.getByTestId('embed-box').style.height).toBe('10rem');
+    fireEvent.click(done);
     expect(w.send).not.toHaveBeenCalled();
     expect(kinds()).toEqual(['styx:ready', 'cancelled', 'closed']);
+  });
+
+  it('framedesign-2026-10-20: every state is the same compact block of 10rem (the loader\'s own first height); the frame tells that one height', async () => {
+    inline();
+    const heights = new Set<string>();
+    const look = () => heights.add(screen.getByTestId('embed-box').style.height);
+    // no request yet
+    live.value = { wallet: wallet({ ready: 1_000_000_000n }) as never, depositSigner: null, privateBalance: null, opening: false };
+    let r = await frame();
+    look();
+    r.unmount();
+    // no balance for this site yet, then opening it
+    live.value = { wallet: null, depositSigner: null, privateBalance: { signToOpen: async () => {} } as never, opening: false };
+    r = await frame();
+    deliver(LOOFTA, parent, { type: 'styx:open', v: 2, id: ID, mode: 'link', amount: '0.25' });
+    await screen.findByTestId('embed-pair');
+    look();
+    r.unmount();
+    live.value = { wallet: null, depositSigner: null, privateBalance: { signToOpen: async () => {} } as never, opening: true };
+    r = await frame();
+    deliver(LOOFTA, parent, { type: 'styx:open', v: 2, id: ID, mode: 'link', amount: '0.25' });
+    await screen.findByText(en.v2.embed.openingShort);
+    look();
+    r.unmount();
+    // short of funds, ready, sending, failed, sent
+    live.value = { wallet: wallet({ ready: 0n }) as never, depositSigner: null, privateBalance: null, opening: false };
+    r = await frame();
+    deliver(LOOFTA, parent, { type: 'styx:open', v: 2, id: ID, mode: 'link', amount: '0.25' });
+    await screen.findByTestId('embed-pair-start');
+    look();
+    r.unmount();
+    const w = wallet({ ready: 1_000_000_000n });
+    let fail: (e: unknown) => void = () => {};
+    w.send = vi.fn(() => new Promise((_ok, no) => (fail = no))) as never;
+    live.value = { wallet: w as never, depositSigner: null, privateBalance: null, opening: false };
+    r = await frame();
+    deliver(LOOFTA, parent, { type: 'styx:open', v: 2, id: ID, mode: 'link', amount: '0.25' });
+    const confirm = await screen.findByTestId('embed-confirm');
+    await waitFor(() => expect(confirm).toHaveAttribute('aria-disabled', 'false'));
+    look();
+    fireEvent.click(confirm);
+    await waitFor(() => expect(confirm.textContent).toBe(en.v2.embed.sending));
+    look();
+    await act(async () => fail(new Error('x')));
+    await screen.findByTestId('embed-retry');
+    look();
+    r.unmount();
+    live.value = { wallet: wallet({ ready: 1_000_000_000n }) as never, depositSigner: null, privateBalance: null, opening: false };
+    r = await frame();
+    deliver(LOOFTA, parent, { type: 'styx:open', v: 2, id: ID, mode: 'link', amount: '0.25' });
+    const c2 = await screen.findByTestId('embed-confirm');
+    await waitFor(() => expect(c2).toHaveAttribute('aria-disabled', 'false'));
+    fireEvent.click(c2);
+    await screen.findByTestId('embed-link-url');
+    look();
+    r.unmount();
+    // a send the frame refuses
+    live.value = { wallet: wallet({ ready: 1_000_000_000n }) as never, depositSigner: null, privateBalance: null, opening: false };
+    r = await frame();
+    deliver(LOOFTA, parent, { type: 'styx:open', v: 2, id: ID, mode: 'send', amount: '0.25', to: WALLET });
+    await screen.findByTestId('embed-send-refused');
+    look();
+    r.unmount();
+    expect([...heights]).toEqual(['10rem']);
   });
 
   it('an amount the frame can never pay (under the smallest note) is said in the line, not a confirm that never wakes', async () => {
@@ -863,8 +961,8 @@ describe('team lead 2026-10-17: the partner changes the amount before the send (
     const confirm = await screen.findByTestId('embed-confirm');
     await waitFor(() => expect(confirm).toHaveAttribute('aria-disabled', 'false'));
     update('0.3');
-    await waitFor(() => expect(confirm.textContent).toBe('Pay 0.3 SOL privately'));
-    expect(screen.getByTestId('embed-amount-line').textContent).toBe('0.3 SOL · fee 0.00065 SOL');
+    await waitFor(() => expect(screen.getByTestId('embed-amount-line').textContent).toBe('0.3 SOL fee 0.00065 SOL'));
+    expect(confirm.textContent).toBe('Pay privately');
     fireEvent.click(confirm);
     expect(screen.getByTestId('embed-gate-again').textContent).toBe(en.v2.embed.gateAgain);
     expect(w.send).not.toHaveBeenCalled();
@@ -963,9 +1061,11 @@ describe('team lead 2026-10-17: a page that keeps the frame from paying (fully i
     gateMock.armed = false;
     await frame();
     deliver(LOOFTA, parent, { type: 'styx:open', v: 2, id: ID, mode: 'link', amount: '0.25' });
-    expect((await screen.findByTestId('embed-covered')).textContent).toBe('This page covers the Styx window, so it cannot pay here.');
+    expect((await screen.findByTestId('embed-covered')).textContent).toBe('This page hides the button, so it cannot pay here.');
+    expect(screen.getByTestId('embed-covered').getAttribute('title')).toBe(en.v2.embed.covered);
     const out = screen.getByTestId('embed-covered-out');
-    expect(out.textContent).toBe('Pay on styx.cash instead');
+    expect(out.textContent).toBe('Pay in a new tab');
+    expect(out.getAttribute('title')).toBe(en.v2.embed.coveredOut);
     checkOut(out, `${window.location.origin}/app#intent=link&amount=0.25`);
     expect(screen.queryByTestId('embed-confirm')).toBeNull();
     fireEvent.click(out);

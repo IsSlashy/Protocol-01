@@ -22,3 +22,242 @@
 [data-embed-fill] .btn-secondary:hover {
   border-color: var(--embed-accent);
 }
+
+/* framedesign-2026-10-20 (founder): the inline frame is ONE compact block in the partner's card, in the partner's
+   look (its face, colours and corners); Styx shows as one small mark in its own colours. Its quiet text is the
+   partner's text colour faded, never an opacity: no box around the confirm may carry an opacity, a filter or a
+   transform, or the confirm's visibility check (IntersectionObserver v2, lib/embed/confirmGate.ts) calls it hidden. */
+[data-layout="inline"] {
+  --embed-quiet: color-mix(in srgb, var(--embed-text, #eae7df) 62%, transparent);
+  --embed-faint: color-mix(in srgb, var(--embed-text, #eae7df) 44%, transparent);
+  --embed-line: color-mix(in srgb, var(--embed-text, #eae7df) 12%, transparent);
+  --embed-well: color-mix(in srgb, var(--embed-text, #eae7df) 5%, transparent);
+}
+
+[data-layout="inline"] .btn-primary,
+[data-layout="inline"] .btn-secondary {
+  height: 2.5rem;
+  padding: 0 1rem;
+  font-family: inherit;
+  font-size: 0.875rem;
+  font-weight: 600;
+  letter-spacing: 0;
+  text-transform: none;
+  white-space: nowrap;
+}
+
+[data-layout="inline"] .btn-secondary {
+  border-color: var(--embed-line);
+}
+
+.embed-mark {
+  display: inline-flex;
+  flex-shrink: 0;
+  align-items: center;
+  gap: 0.3rem;
+  height: 1.25rem;
+  padding: 0 0.5rem;
+  border: 1px solid rgb(57 197 187 / 0.3);
+  border-radius: 999px;
+  background: rgb(57 197 187 / 0.08);
+  color: #39c5bb;
+  font-family: var(--font-jetbrains-mono), "Cascadia Mono", monospace;
+  font-size: 0.625rem;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  line-height: 1;
+  text-transform: uppercase;
+  white-space: nowrap;
+  cursor: default;
+}
+
+.embed-tag {
+  flex-shrink: 0;
+  color: var(--embed-faint);
+  font-family: var(--font-jetbrains-mono), "Cascadia Mono", monospace;
+  font-size: 0.5625rem;
+  letter-spacing: 0.08em;
+  line-height: 1;
+  text-transform: uppercase;
+  cursor: default;
+}
+
+.embed-amount {
+  font-size: 1.375rem;
+  font-weight: 600;
+  line-height: 1.75rem;
+  letter-spacing: -0.01em;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.embed-unit {
+  color: var(--embed-quiet);
+  font-size: 0.875rem;
+  font-weight: 500;
+  letter-spacing: 0;
+}
+
+.embed-sub {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--embed-faint);
+  font-size: 0.6875rem;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.embed-title {
+  font-size: 0.9375rem;
+  font-weight: 600;
+  line-height: 1.75rem;
+}
+
+.embed-quiet {
+  color: var(--embed-quiet);
+}
+
+.embed-faint {
+  color: var(--embed-faint);
+}
+
+/* the one line of a state: always two lines tall, so the button never moves between states */
+.embed-line {
+  display: -webkit-box;
+  height: 1.875rem;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  font-size: 0.71875rem;
+  line-height: 0.9375rem;
+}
+
+.embed-foot {
+  display: flex;
+  height: 1rem;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  color: var(--embed-faint);
+  font-size: 0.6875rem;
+  line-height: 1rem;
+}
+
+.embed-textlink {
+  color: var(--embed-quiet);
+  text-decoration: underline;
+  text-decoration-color: var(--embed-line);
+  text-underline-offset: 2px;
+  white-space: nowrap;
+}
+
+.embed-textlink:hover {
+  color: var(--embed-text, #eae7df);
+  text-decoration-color: currentColor;
+}
+
+/* the link, in a well like the partner's own fields */
+.embed-field {
+  display: flex;
+  min-width: 0;
+  height: 2.5rem;
+  flex: 1 1 auto;
+  align-items: center;
+  padding: 0 0.75rem;
+  border: 1px solid var(--embed-line);
+  border-radius: min(var(--embed-radius, 2px), 0.875rem);
+  background: var(--embed-well);
+  font-family: var(--font-jetbrains-mono), "Cascadia Mono", monospace;
+  font-size: 0.75rem;
+}
+
+.embed-field > span {
+  min-width: 0;
+}
+
+.embed-icon {
+  display: inline-flex;
+  width: 2.5rem;
+  height: 2.5rem;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid var(--embed-line);
+  border-radius: min(var(--embed-radius, 2px), 0.875rem);
+  color: var(--embed-quiet);
+}
+
+.embed-icon:hover {
+  color: var(--embed-text, #eae7df);
+}
+
+/* where the button will be, while the balance opens or the link is made */
+.embed-skeleton {
+  display: flex;
+  height: 2.5rem;
+  align-items: center;
+  gap: 0.5rem;
+  padding: 0 1rem;
+  border-radius: var(--embed-radius, 2px);
+  background: var(--embed-well);
+  color: var(--embed-quiet);
+  font-size: 0.75rem;
+}
+
+/* the unclaimed links, opened in place of the block (UnclaimedLinks, whose own look is /app's) */
+.embed-links .styx-tool-title {
+  padding-right: 3rem;
+  font-size: 0.8125rem;
+  font-weight: 600;
+  line-height: 1rem;
+}
+
+.embed-links .styx-badge {
+  display: inline-flex;
+  min-width: 1.1rem;
+  justify-content: center;
+  margin-left: 0.35rem;
+  padding: 0.05rem 0.3rem;
+  border-radius: 999px;
+  background: var(--embed-line);
+  font-size: 0.625rem;
+}
+
+.embed-links .styx-tool-note {
+  color: var(--embed-faint);
+  font-size: 0.6875rem;
+}
+
+.embed-links ul {
+  margin-top: 0.25rem;
+  padding-bottom: 0;
+}
+
+.embed-links li + li {
+  border-top: 1px solid var(--embed-line);
+}
+
+.embed-links .styx-tool-btn {
+  height: 1.75rem;
+  padding: 0 0.75rem;
+  border: 1px solid var(--embed-line);
+  border-radius: min(var(--embed-radius, 2px), 0.875rem);
+  font-size: 0.6875rem;
+  font-weight: 600;
+}
+
+/* the X lock's choice, one row of the block */
+.embed-pill {
+  flex: 1 1 0;
+  height: 1.75rem;
+  border: 1px solid var(--embed-line);
+  border-radius: min(var(--embed-radius, 2px), 0.875rem);
+  color: var(--embed-quiet);
+  font-size: 0.6875rem;
+  font-weight: 600;
+}
+
+.embed-pill[aria-checked="true"] {
+  border-color: var(--embed-accent, #39c5bb);
+  color: var(--embed-text, #eae7df);
+}

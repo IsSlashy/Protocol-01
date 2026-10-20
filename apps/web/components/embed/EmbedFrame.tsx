@@ -1,11 +1,11 @@
 "use client";
 
-import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type MutableRefObject, type ReactNode } from "react";
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ComponentProps, type MutableRefObject, type ReactNode } from "react";
 // the app's own pieces the frame reuses (the unclaimed-links row and its count badge)
 import "@/components/pay/styx-app.css";
 import dynamic from "next/dynamic";
 import { useConnection } from "@solana/wallet-adapter-react";
-import { Loader2 } from "lucide-react";
+import { Check, Loader2, Share2, X } from "lucide-react";
 import { useT } from "@/i18n";
 import { WalletProvider } from "@/components/WalletProvider";
 import { INPUT, PRIMARY, WARN } from "@/components/pay/v2/parts";
@@ -53,9 +53,23 @@ export const frameStoreName = (integratorId: string) => `styx-embed-pb-${integra
 export function inlineLayout(search: string): boolean {
   return new URLSearchParams(search).get("layout") === "inline";
 }
-/** the fixed height of the inline frame's state box: the link and its buttons, or the confirm, fit in it */
-export const INLINE_BOX_REM = 13.5;
+/**
+ * framedesign-2026-10-20 (founder): the inline frame is ONE compact block, every state the same height: the loader's
+ * own first height (styx.js INLINE_FRAME, 160 px), so nothing moves when it draws and nothing moves after.
+ */
+export const INLINE_BOX_REM = 10;
+/** one row more at an integrator whose config offers the X lock: its own config, so the height still tells nothing */
+export const INLINE_LOCK_REM = 2.25;
+export const inlineBoxRem = (i: Integrator | null) => INLINE_BOX_REM + (i?.xLock ? INLINE_LOCK_REM : 0);
 const Inline = createContext(false);
+/**
+ * The inline block's foot, from FrameBody: "Done" once the payment or the claim ended, the unclaimed links (opened on
+ * demand, in place of the block) and, for a claim, the same claim on styx.cash.
+ */
+type Slots = { done: (() => void) | null; links: ReactNode; claimOnStyx: ReactNode };
+const InlineSlots = createContext<Slots>({ done: null, links: null, claimOnStyx: null });
+/** the integrator's name, for the mark's tooltip (what it learns) */
+const InlineName = createContext<string | null>(null);
 /** a card in the overlay; plain rows in the inline frame, which already sits in the partner's card */
 const useCard = (gap = "space-y-3") => (useContext(Inline) ? "space-y-2" : `card ${gap} p-4`);
 
@@ -178,17 +192,26 @@ export default function EmbedFrame({ integratorId }: { integratorId: string }) {
         <FrameLive integrator={integrator} request={request} amount={amount ?? ""} guard={guard} tell={tell} />
       </WalletProvider>
     );
+  // framedesign-2026-10-20 (founder): no title bar, no rule, no footer; the block is the partner's, with the Styx mark
   if (inline)
     return (
       <Inline.Provider value>
-        <div ref={root} data-testid="embed-frame" data-layout="inline" {...embedThemeProps(shown ? integrator : null, "flex w-full flex-col gap-2 px-3 py-2.5")}>
-          <header className="flex items-center gap-2" style={shown ? { borderBottom: `1px solid ${integrator.theme.accent}`, paddingBottom: 4 } : undefined}>
-            <p className="font-display text-sm text-p01-text">Styx</p>
-          </header>
-          <div className="overflow-y-auto" style={{ height: `${INLINE_BOX_REM}rem` }} data-testid="embed-box">
-            {content}
+        <div ref={root} data-testid="embed-frame" data-layout="inline" {...embedThemeProps(shown ? integrator : null, "w-full")}>
+          <div className="flex flex-col overflow-y-auto px-4 py-3" style={{ height: `${inlineBoxRem(shown ? integrator : null)}rem` }} data-testid="embed-box">
+            {!shown ? (
+              <Block
+                data-testid="embed-refused"
+                top={
+                  <Top>
+                    <p className="embed-title">{t("v2.embed.refusedTitle")}</p>
+                  </Top>
+                }
+                line={<p className="embed-line embed-quiet">{t("v2.embed.refusedBody")}</p>}
+              />
+            ) : (
+              <InlineName.Provider value={integrator.name}>{request ? content : <InlineBusy amount="" text={t("v2.embed.waiting")} />}</InlineName.Provider>
+            )}
           </div>
-          {shown && <p className="text-[11px] leading-snug text-p01-text-dim">{t("v2.embed.inlineFoot").replace("{name}", integrator.name)}</p>}
         </div>
       </Inline.Provider>
     );
@@ -231,7 +254,8 @@ function FrameLive({ integrator, request, amount, guard, tell }: { integrator: I
     };
   }, [storeName, tell]);
   const frame = useMemo(() => ({ storeName, words }), [storeName, words]);
-  if (!localKey) return <Busy text="" />;
+  const inline = useContext(Inline);
+  if (!localKey) return inline ? <InlineBusy amount={request.mode === "claim" ? "" : showSol(amount)} text="" /> : <Busy text="" />;
   return (
     <PayV2Live meta="" owner={null} connection={connection} signOne={null} localKey={localKey} frame={frame}>
       <FrameBody integrator={integrator} request={request} amount={amount} guard={guard} tell={tell} onWords={setWords} session={session} onSession={setSession} />
@@ -272,50 +296,79 @@ function FrameBody(
     if (request.mode === "claim" && wallet && session?.alive()) session.fund(null);
   }, [request.mode, wallet, session]);
 
+  // inline, the amount the partner asked, while nothing else is known yet (a claim names none)
+  const asked = request.mode === "claim" ? "" : showSol(amount);
+  const setup = (
+    <FRAME_KEY.Setup
+      integrator={integrator}
+      compact={inline}
+      onWords={(w, s) => {
+        onWords(w);
+        onSession(s);
+      }}
+    />
+  );
   let body: ReactNode;
   if (needsPair)
-    body = (
-      <FRAME_KEY.Setup
-        integrator={integrator}
-        compact={inline}
-        onWords={(w, s) => {
-          onWords(w);
-          onSession(s);
-        }}
-      />
+    body = inline ? (
+      <Block top={<Top>{asked ? <Figure amount={asked} /> : <p className="embed-title">{t("v2.embed.claimFor")}</p>}</Top>} action={setup} />
+    ) : (
+      setup
     );
-  else if (!wallet) body = <Busy text={t("v2.embed.opening").replace("{name}", name)} />;
-  else if (!synced) body = <Busy text={t("v2.embed.syncing").replace("{name}", name)} />;
+  else if (!wallet) body = inline ? <InlineBusy amount={asked} text={t("v2.embed.openingShort")} /> : <Busy text={t("v2.embed.opening").replace("{name}", name)} />;
+  else if (!synced) body = inline ? <InlineBusy amount={asked} text={t("v2.embed.syncingShort")} /> : <Busy text={t("v2.embed.syncing").replace("{name}", name)} />;
   else if (request.mode === "link") body = <LinkPay integrator={integrator} amount={amount} guard={guard} tell={tell} session={session} onSession={onSession} onEnded={onEnded} />;
   else if (request.mode === "send")
     body = <SendTo integrator={integrator} amount={amount} guard={guard} to={request.to} tell={tell} session={session} onSession={onSession} onEnded={onEnded} />;
   else body = <LinkClaim integrator={integrator} secret={request.secret} tell={tell} onEnded={onEnded} />;
 
-  // the inline frame's payment card has its own Cancel, its claim card "Back to": "Done" once it ended
-  const done = (!inline || ended) && (
-    <button type="button" className={inline ? "btn-secondary w-full py-1.5 text-xs" : "btn-secondary w-full"} onClick={() => tell("closed")} data-testid="embed-close">
-      {t("v2.embed.done")}
-    </button>
+  const claimOnStyx = request.mode === "claim" && !ended && (
+    <a
+      href={`${window.location.origin}/r#${request.secret}`}
+      target="_blank"
+      rel="noopener noreferrer"
+      className={inline ? "embed-textlink" : "block text-center text-xs text-p01-text-muted underline underline-offset-2"}
+      data-testid="embed-claim-styx"
+    >
+      {t(inline ? "v2.embed.claimOnStyxShort" : "v2.embed.claimOnStyx")}
+    </a>
   );
+  // this site's unclaimed links: copied again or, past their 7 days, taken back here (inline: on demand, in place of
+  // the block, so the block keeps its height and says nothing more until asked)
+  const [linksOpen, setLinksOpen] = useState(false);
+  const linksOn = !!wallet && synced && request.mode === "link";
+  const unclaimed = linksOn ? (safe(() => wallet.claimRefunds?.().filter((c) => !c.claimed).length ?? 0) ?? 0) : 0;
+  if (inline) {
+    const links = unclaimed > 0 && (
+      <button type="button" className="embed-textlink" title={t("v2.embed.linksTitle")} onClick={() => setLinksOpen(true)} data-testid="embed-links-open">
+        {t("v2.embed.links").replace("{n}", String(unclaimed))}
+      </button>
+    );
+    return (
+      // "Done" once it ended, in the block's own foot or as its one action (devnet r3: never under the fixed box)
+      <InlineSlots.Provider value={{ done: ended ? () => tell("closed") : null, links, claimOnStyx }}>
+        <div className="h-full" hidden={linksOn && linksOpen}>
+          {body}
+        </div>
+        {linksOn && linksOpen && (
+          <div className="embed-links relative h-full overflow-y-auto" data-testid="embed-links">
+            <button type="button" className="embed-textlink absolute right-0 top-0 text-[11px]" onClick={() => setLinksOpen(false)} data-testid="embed-links-close">
+              {t("v2.embed.linksBack")}
+            </button>
+            <UnclaimedLinks slot={slot} />
+          </div>
+        )}
+      </InlineSlots.Provider>
+    );
+  }
   return (
-    <div className={inline ? "space-y-2" : "space-y-4"}>
+    <div className="space-y-4">
       {body}
-      {request.mode === "claim" && !ended && (
-        <a
-          href={`${window.location.origin}/r#${request.secret}`}
-          target="_blank"
-          rel="noopener noreferrer"
-          className="block text-center text-xs text-p01-text-muted underline underline-offset-2"
-          data-testid="embed-claim-styx"
-        >
-          {t("v2.embed.claimOnStyx")}
-        </a>
-      )}
-      {/* inline, "Done" right under the link (devnet r3: under the unclaimed links it fell below the fixed box) */}
-      {inline && done}
-      {/* this site's unclaimed links: copied again or, past their 7 days, taken back here */}
-      {wallet && synced && request.mode === "link" && <UnclaimedLinks slot={slot} />}
-      {!inline && done}
+      {claimOnStyx}
+      {linksOn && <UnclaimedLinks slot={slot} />}
+      <button type="button" className="btn-secondary w-full" onClick={() => tell("closed")} data-testid="embed-close">
+        {t("v2.embed.done")}
+      </button>
     </div>
   );
 }
@@ -345,6 +398,111 @@ function Busy({ text }: { text: string }) {
   );
 }
 
+/**
+ * framedesign-2026-10-20 (founder): the inline block's pieces. Every state draws the same four rows in the same
+ * place: the figure and the Styx mark, the one action, its one line, then a small foot. The partner's face, colours
+ * and corners (embedTheme.css); Styx shows only as the mark, in its own colours, and the devnet tag.
+ */
+function Mark() {
+  const t = useT();
+  const name = useContext(InlineName);
+  return (
+    <span className="flex shrink-0 items-center gap-1.5">
+      <span className="embed-tag" title={t("v2.embed.devnet")} data-testid="embed-devnet">
+        {t("v2.embed.devnetTag")}
+      </span>
+      <span className="embed-mark" title={name ? t("v2.embed.partnerSees").replace("{name}", name) : undefined} data-testid="embed-mark">
+        <svg viewBox="0 0 24 24" width="10" height="10" aria-hidden="true" fill="none" stroke="currentColor" strokeWidth="2.6" strokeLinecap="round">
+          <rect x="5" y="11" width="14" height="10" rx="2" />
+          <path d="M8 11V8a4 4 0 0 1 8 0v3" />
+        </svg>
+        {t("v2.embed.mark")}
+      </span>
+    </span>
+  );
+}
+
+function Top({ children }: { children?: ReactNode }) {
+  return (
+    <div className="flex items-start justify-between gap-3">
+      <div className="min-w-0">{children}</div>
+      <Mark />
+    </div>
+  );
+}
+
+/** the amount, large; a small quiet figure beside it (the fee, or what became of it) */
+function Figure({ amount, sub }: { amount: string; sub?: ReactNode }) {
+  if (!amount) return null;
+  return (
+    <p className="flex min-w-0 items-baseline gap-2" data-testid="embed-amount-line">
+      <span className="embed-amount">
+        {amount} <span className="embed-unit">SOL</span>
+      </span>
+      {sub && (
+        <>
+          {" "}
+          <span className="embed-sub">{sub}</span>
+        </>
+      )}
+    </p>
+  );
+}
+
+function Block({ top, action, line, foot, ...rest }: { top: ReactNode; action?: ReactNode; line?: ReactNode; foot?: ReactNode } & ComponentProps<"div">) {
+  return (
+    <div {...rest} className="flex h-full flex-col">
+      {top}
+      <div className="mt-auto space-y-1.5">
+        {action}
+        {line}
+      </div>
+      <div className="embed-foot mt-1.5">{foot}</div>
+    </div>
+  );
+}
+
+/** what became of the payment, beside its amount */
+function Said({ text, ok }: { text: string; ok?: boolean }) {
+  return (
+    <span className="inline-flex items-center gap-1">
+      {ok && <Check className="h-3 w-3" aria-hidden="true" />}
+      {text}
+    </span>
+  );
+}
+
+/** where the button will be, with what happens now */
+function Skeleton({ text, testid }: { text: string; testid?: string }) {
+  return (
+    <p className="embed-skeleton" role="status" data-testid={testid}>
+      <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" /> {text}
+    </p>
+  );
+}
+
+function InlineBusy({ amount, text }: { amount: string; text: string }) {
+  return <Block top={<Top>{amount ? <Figure amount={amount} /> : null}</Top>} action={<Skeleton text={text} />} line={<p className="embed-line" />} />;
+}
+
+/** "Done", once the payment or the claim ended: `primary` when it is the block's one action */
+function DoneButton({ primary }: { primary?: boolean }) {
+  const t = useT();
+  const { done } = useContext(InlineSlots);
+  if (!done) return primary ? <p className="embed-skeleton" aria-hidden="true" /> : null;
+  return (
+    <button type="button" className={primary ? PRIMARY : "embed-textlink"} onClick={done} data-testid="embed-close">
+      {t("v2.embed.done")}
+    </button>
+  );
+}
+
+/** an amount as the frame shows it: the partner's text in SOL, written the way formatSol writes it */
+const showSol = (amount: string) => {
+  const l = toLamports(amount);
+  return typeof l === "bigint" ? formatSol(l) : amount;
+};
+
 function safe<T>(f: () => T): T | null {
   try {
     return f();
@@ -352,8 +510,6 @@ function safe<T>(f: () => T): T | null {
     return null;
   }
 }
-
-const cardFor = (inline: boolean, gap: string) => (inline ? "space-y-2" : `card ${gap} p-4`);
 
 /** payLink: a claim link of the partner's amount from this site's balance; the link is shown and shared here only. */
 type PayProps = {
@@ -375,6 +531,7 @@ type PayProps = {
  */
 function SendTo(props: PayProps & { to: string }) {
   const t = useT();
+  const inline = useContext(Inline);
   const payee = parseRecipient(props.to);
   const ok = !!payee && (payee.kind === "request" || payee.kind === "static");
   const asked = payee?.kind === "request" ? requestAmount(payee.text) : 0n;
@@ -387,13 +544,33 @@ function SendTo(props: PayProps & { to: string }) {
     tell("refused");
     onEnded?.();
   }, [ok, mismatch, tell, onEnded, guard]);
-  if (!ok || mismatch) return <p className={WARN} data-testid="embed-send-refused">{t(mismatch ? "v2.embed.sendMismatch" : "v2.embed.sendRefused")}</p>;
+  if (!ok || mismatch)
+    return inline ? (
+      <Block
+        top={
+          <Top>
+            <Figure amount={showSol(props.amount)} />
+          </Top>
+        }
+        action={<DoneButton primary />}
+        line={
+          <p className="embed-line text-p01-yellow" title={t(mismatch ? "v2.embed.sendMismatch" : "v2.embed.sendRefused")} data-testid="embed-send-refused">
+            {t(mismatch ? "v2.embed.sendMismatch" : "v2.embed.sendRefusedShort")}
+          </p>
+        }
+      />
+    ) : (
+      <p className={WARN} data-testid="embed-send-refused">
+        {t(mismatch ? "v2.embed.sendMismatch" : "v2.embed.sendRefused")}
+      </p>
+    );
   return <LinkPay {...props} payee={payee} />;
 }
 
 function LinkPay(props: PayProps & { payee?: Payee }) {
   const { integrator, amount, tell, session, onSession, onEnded, guard } = props;
   const inline = useContext(Inline);
+  const slots = useContext(InlineSlots);
   const cardClass = useCard();
   // a link payment (payLink) unless the partner named a Styx recipient (send)
   const payee: Payee = props.payee ?? { kind: "claim" };
@@ -595,15 +772,41 @@ function LinkPay(props: PayProps & { payee?: Payee }) {
       <LockedShare integrator={integrator} text={state.locked.text} handle={state.locked.handle} />
     ) : state.link ? (
       <LinkShare integrator={integrator} link={state.link} amount={amount} />
+    ) : inline ? (
+      <Block
+        data-testid="embed-paid"
+        top={
+          <Top>
+            <Figure amount={showSol(amount)} sub={<Said text={t("v2.embed.paidSub")} ok />} />
+          </Top>
+        }
+        action={<DoneButton primary />}
+        line={<p className="embed-line embed-quiet">{t("v2.embed.paidShort")}</p>}
+      />
     ) : (
-      <div className={cardFor(inline, "space-y-2")} data-testid="embed-paid">
+      <div className="card space-y-2 p-4" data-testid="embed-paid">
         <p className="text-sm text-p01-text">{t("v2.embed.paidTitle")}</p>
         <p className="text-xs text-p01-text-muted">{t("v2.embed.paidBody").replace("{name}", integrator.name)}</p>
       </div>
     );
   if (userCancelled)
-    return (
-      <div className={cardFor(inline, "space-y-2")} data-testid="embed-cancelled">
+    return inline ? (
+      <Block
+        data-testid="embed-cancelled"
+        top={
+          <Top>
+            <Figure amount={showSol(amount)} sub={<Said text={t("v2.embed.cancelledSub")} />} />
+          </Top>
+        }
+        action={<DoneButton primary />}
+        line={
+          <p className="embed-line embed-quiet" title={t("v2.embed.cancelledBody").replace("{name}", integrator.name)}>
+            {t("v2.embed.cancelledShort")}
+          </p>
+        }
+      />
+    ) : (
+      <div className="card space-y-2 p-4" data-testid="embed-cancelled">
         <p className="text-sm text-p01-text">{t("v2.embed.cancelledTitle")}</p>
         <p className="text-xs text-p01-text-muted">{t("v2.embed.cancelledBody").replace("{name}", integrator.name)}</p>
       </div>
@@ -628,10 +831,11 @@ function LinkPay(props: PayProps & { payee?: Payee }) {
       href={intentUrl(window.location.origin, toStyx ? { mode: "send", amount: shown, to: payee.text } : { mode: "link", amount: shown })}
       target="_blank"
       rel="noopener noreferrer"
-      className="btn-secondary block w-full text-center"
+      className={inline ? "btn-secondary flex w-full items-center justify-center" : "btn-secondary block w-full text-center"}
+      title={inline ? t("v2.embed.coveredOut") : undefined}
       data-testid="embed-covered-out"
     >
-      {t("v2.embed.coveredOut")}
+      {t(inline ? "v2.embed.coveredOutShort" : "v2.embed.coveredOut")}
     </a>
   );
   const stuckLine = stuck && (
@@ -651,77 +855,91 @@ function LinkPay(props: PayProps & { payee?: Payee }) {
     />
   );
   if (inline) {
-    // one line for the amount and the fee, the gated button, one status line, then the balance and Cancel; the
-    // funding button and Try again take the button's place
-    let line: ReactNode = t(lockTo !== null && lockable ? "xlock.frame.xLine" : toStyx ? "v2.embed.sendLine" : "v2.embed.linkLine").replace("{name}", integrator.name);
-    let tone = "text-p01-text-muted";
-    if (state.phase === "failed") [line, tone] = [t("v2.embed.failed").replace("{reason}", state.reason), "text-p01-red"];
-    else if (lockProblem) [line, tone] = [lockProblem, "text-p01-yellow"];
+    // framedesign-2026-10-20 (founder): the amount large and the fee small, ONE action (Pay, Top up, Try again or the
+    // way out), ONE line, then the balance, the links and Cancel. The line says what happens now, else what protects
+    // the payer (who can claim the link, and for how long, or who receives it); the longer words are its tooltip
+    let line: ReactNode = toStyx ? (
+      <span data-testid="embed-recipient">{t(payee.kind === "request" ? "v2.embed.toRequest" : "v2.embed.toAddress").replace("{tail}", payee.text.slice(-8))}</span>
+    ) : (
+      t(lockTo !== null && lockable ? "xlock.frame.xLine" : "v2.embed.linkShort").replace("{name}", integrator.name)
+    );
+    let full: string | undefined = t(lockTo !== null && lockable ? "xlock.frame.xLine" : toStyx ? "v2.embed.sendLine" : "v2.embed.linkLine").replace("{name}", integrator.name);
+    let [tone, testid] = ["embed-quiet", "embed-line"];
+    if (state.phase === "failed") [line, tone, testid] = [t("v2.embed.failed").replace("{reason}", state.reason), "text-p01-red", "embed-failed"];
+    else if (lockProblem) [line, tone, testid] = [lockProblem, "text-p01-yellow", "embed-lock-problem"];
     else if (locking) line = t("xlock.frame.locking");
-    else if (stuck) [line, tone] = [t("v2.embed.covered"), "text-p01-yellow"];
-    else if (refused) [line, tone] = [t("v2.embed.gateAgain"), "text-p01-yellow"];
+    else if (stuck) [line, tone, testid, full] = [t("v2.embed.coveredShort"), "text-p01-yellow", "embed-covered", t("v2.embed.covered")];
+    else if (refused) [line, tone, testid] = [t("v2.embed.gateAgain"), "text-p01-yellow", "embed-gate-again"];
     else if (amountWrong) [line, tone] = [amountWrong, "text-p01-yellow"];
-    else if (!covered) line = session?.alive() ? t("v2.embed.fundWaiting") : t("v2.embed.fundShort").replace("{name}", integrator.name).replace("{amount}", formatSol(short));
-    else if (check.ok && !prepared && state.phase === "idle") line = t("v2.embed.proving");
+    else if (!covered) line = session?.alive() ? t("v2.embed.fundWaitingShort") : t("v2.embed.missing").replace("{amount}", formatSol(short));
+    else if (check.ok && !prepared && state.phase === "idle") line = t("v2.embed.provingShort");
     else if (prepared && !gate.armed && state.phase === "idle") line = t("v2.embed.gateShort");
+    // change given up: said in the line before the click, once the button is awake (the lead 2026-10-18)
+    else if (abandon > 0n) [line, tone, testid] = [t("v2.send.abandon").replace("{amount}", formatSol(abandon)), "text-p01-yellow", "embed-abandon"];
+    const lineEl = (
+      <p className={`embed-line ${tone}`} role="status" title={testid === "embed-line" || testid === "embed-covered" ? full : typeof line === "string" ? line : undefined} data-testid={testid}>
+        {line}
+      </p>
+    );
+    // the same light styx.cash tab, opened again: it pays what is missing, then closes; it shows the line itself
+    const funding = !covered && !session?.alive();
+    const action = funding ? (
+      <FRAME_KEY.Setup integrator={integrator} fundOnly compact hint={lineEl} onWords={(_w, s) => onSession(s)} />
+    ) : stuck ? (
+      out
+    ) : state.phase === "failed" ? (
+      <button type="button" className={PRIMARY} onClick={retry} data-testid="embed-retry">
+        {t("v2.pairPage.fundAgain")}
+      </button>
+    ) : (
+      <button
+        type="button"
+        className={`${PRIMARY} ${off ? "cursor-not-allowed opacity-50" : ""}`}
+        disabled={state.phase !== "idle"}
+        aria-disabled={off}
+        onPointerDown={gate.press}
+        onKeyDown={(e) => (e.key === "Enter" || e.key === " ") && gate.press()}
+        onClick={() => void pay()}
+        data-testid="embed-confirm"
+        data-gate={refused ? "refused" : gate.armed ? "armed" : "waiting"}
+      >
+        {state.phase === "sending" && <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />}
+        {state.phase === "sending" ? t("v2.embed.sending") : t("v2.embed.payPrivately")}
+      </button>
+    );
     return (
-      <div ref={card} className="space-y-2" data-testid="embed-link">
-        <p className="text-sm text-p01-text" data-testid="embed-amount-line">
-          {t("v2.embed.amountFee").replace("{amount}", shown).replace("{fee}", formatSol(fee))}
-        </p>
-        {abandonLine}
-        {toStyx && (
-          <p className="break-all font-mono text-xs text-p01-text" data-testid="embed-recipient">
-            {t(payee.kind === "request" ? "v2.embed.toRequest" : "v2.embed.toAddress").replace("{tail}", payee.text.slice(-8))}
-          </p>
-        )}
-        {lockChoice}
-        {!covered && !session?.alive() ? (
-          // the same light styx.cash tab, opened again: it pays what is missing, then closes
-          <FRAME_KEY.Setup integrator={integrator} fundOnly compact onWords={(_w, s) => onSession(s)} />
-        ) : stuck ? (
-          out
-        ) : state.phase === "failed" ? (
-          <button type="button" className="btn-secondary w-full" onClick={retry} data-testid="embed-retry">
-            {t("v2.pairPage.fundAgain")}
-          </button>
-        ) : (
-          <button
-            type="button"
-            className={`${PRIMARY} ${off ? "cursor-not-allowed opacity-50" : ""}`}
-            disabled={state.phase !== "idle"}
-            aria-disabled={off}
-            onPointerDown={gate.press}
-            onKeyDown={(e) => (e.key === "Enter" || e.key === " ") && gate.press()}
-            onClick={() => void pay()}
-            data-testid="embed-confirm"
-            data-gate={refused ? "refused" : gate.armed ? "armed" : "waiting"}
-          >
-            {state.phase === "sending" && <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />}
-            {state.phase === "sending" ? t("v2.embed.sending") : t("v2.embed.confirmPrivately").replace("{amount}", shown)}
-          </button>
-        )}
-        <p
-          className={`text-xs ${tone}`}
-          role="status"
-          data-testid={
-            stuck ? "embed-covered" : refused ? "embed-gate-again" : state.phase === "failed" ? "embed-failed" : lockProblem ? "embed-lock-problem" : "embed-line"
-          }
-        >
-          {line}
-        </p>
-        <div className="flex items-center justify-between gap-2 text-xs text-p01-text-muted">
-          <span data-testid="embed-balance">
-            {t("v2.embed.balance").replace("{name}", integrator.name).replace("{amount}", formatSol(ready))}
-            {maturing > 0n && ` ${t("v2.embed.arrivingShort").replace("{amount}", formatSol(maturing))}`}
-          </span>
-          {state.phase !== "sending" && (
-            <button type="button" className="underline underline-offset-2" onClick={cancel} data-testid="embed-cancel">
-              {t("v2.embed.cancel")}
-            </button>
-          )}
-        </div>
-      </div>
+      <Block
+        ref={card}
+        data-testid="embed-link"
+        top={
+          <Top>
+            <Figure amount={shown} sub={t("v2.embed.feeShort").replace("{fee}", formatSol(fee))} />
+          </Top>
+        }
+        action={
+          <>
+            {lockChoice}
+            {action}
+          </>
+        }
+        line={funding ? null : lineEl}
+        foot={
+          <>
+            <span className="min-w-0 truncate" title={t("v2.embed.balance").replace("{name}", integrator.name).replace("{amount}", formatSol(ready))} data-testid="embed-balance">
+              {t("v2.embed.balanceShort").replace("{amount}", formatSol(ready))}
+              {maturing > 0n && ` ${t("v2.embed.arrivingShort").replace("{amount}", formatSol(maturing))}`}
+            </span>
+            <span className="flex shrink-0 items-center gap-3">
+              {slots.links}
+              {state.phase !== "sending" && (
+                <button type="button" className="embed-textlink" onClick={cancel} data-testid="embed-cancel">
+                  {t("v2.embed.cancel")}
+                </button>
+              )}
+            </span>
+          </>
+        }
+      />
     );
   }
   return (
@@ -839,8 +1057,19 @@ function LinkShare({ integrator, link, amount }: { integrator: Integrator; link:
   const { made } = useMadeLink(link);
   const origin = window.location.origin;
   if (made.phase === "making")
-    return (
-      <div className={cardFor(inline, "space-y-2")} data-testid="embed-sent-making">
+    return inline ? (
+      <Block
+        data-testid="embed-sent-making"
+        top={
+          <Top>
+            <Figure amount={showSol(amount)} sub={<Said text={t("v2.embed.paidSub")} ok />} />
+          </Top>
+        }
+        action={<Skeleton text={t("v2.embed.makingLink")} />}
+        line={<p className="embed-line" />}
+      />
+    ) : (
+      <div className="card space-y-2 p-4" data-testid="embed-sent-making">
         <p className="text-sm text-p01-text">{t("v2.embed.sentTitle")}</p>
         <Busy text={t("v2.embed.makingLink")} />
       </div>
@@ -878,9 +1107,46 @@ function LockedShare({ integrator, text, handle }: { integrator: Integrator; tex
   const inline = useContext(Inline);
   const { made, again } = useMadeLink(text);
   const origin = window.location.origin;
+  if (made.phase !== "made" && inline)
+    return (
+      <Block
+        data-testid="embed-sent-locked"
+        top={
+          <Top>
+            <p className="embed-title truncate" title={t("xlock.frame.sentTitle").replace("{handle}", handle)}>
+              {t("xlock.frame.sentTitle").replace("{handle}", handle)}
+            </p>
+          </Top>
+        }
+        action={
+          made.phase === "making" ? (
+            <Skeleton text={t("xlock.frame.making")} />
+          ) : (
+            <button type="button" className={PRIMARY} onClick={again} data-testid="embed-locked-again">
+              {t("xlock.frame.linkAgain")}
+            </button>
+          )
+        }
+        line={
+          made.phase === "making" ? (
+            <p className="embed-line" />
+          ) : (
+            <p className="embed-line text-p01-yellow" role="status" title={t("xlock.frame.linkFailed")} data-testid="embed-locked-failed">
+              {t("xlock.frame.linkFailed")}
+            </p>
+          )
+        }
+        foot={
+          <>
+            <span />
+            <DoneButton />
+          </>
+        }
+      />
+    );
   if (made.phase !== "made")
     return (
-      <div className={cardFor(inline, "space-y-2")} data-testid="embed-sent-locked">
+      <div className="card space-y-2 p-4" data-testid="embed-sent-locked">
         <p className="text-sm text-p01-text">{t("xlock.frame.sentTitle").replace("{handle}", handle)}</p>
         {made.phase === "making" ? (
           <Busy text={t("xlock.frame.making")} />
@@ -917,6 +1183,7 @@ function SharedLink(props: { url: string; message: string; shareText: string; st
   const { url, message, shareText, styxUrl, title, body, amount, locked } = props;
   const t = useT();
   const inline = useContext(Inline);
+  const slots = useContext(InlineSlots);
   const [copied, setCopied] = useState(false);
   const [styxCopied, setStyxCopied] = useState(false);
   // devnet r2: a page whose permissions keep the clipboard from this frame rejects the write; the frame then says so
@@ -941,39 +1208,75 @@ function SharedLink(props: { url: string; message: string; shareText: string; st
   const share = () => void navigator.share({ text: shareText, url }).catch(() => undefined);
   const canShare = typeof navigator.share === "function";
   const lineKey = locked ? "xlock.frame.lockedNote" : "v2.embed.linkLine";
+  // framedesign-2026-10-20 (founder): the link in a well, "Copy link" the one button, Share as an icon; one line, the
+  // claim-link warning that protects the payer; the styx.cash form and "Done" small in the foot
   if (inline)
     return (
-      <div className="space-y-2" data-testid="embed-sent" data-locked={locked ? "1" : undefined}>
-        <p className="text-sm text-p01-text">{title}</p>
-        <p className={`${copyFailed ? "select-all break-all" : "truncate"} font-mono text-xs text-p01-text`} data-testid="embed-link-url" data-amount={amount}>
-          {url}
-        </p>
-        {blocked}
-        <div className="flex gap-2">
-          <button type="button" className={`${PRIMARY} flex-1`} onClick={copy} data-testid="embed-copy">
-            {copied ? t("v2.embed.copied") : t("v2.embed.copy")}
-          </button>
-          {canShare && (
-            <button type="button" className="btn-secondary flex-1" onClick={share} data-testid="embed-share">
-              {t("v2.embed.share")}
+      <Block
+        data-testid="embed-sent"
+        data-locked={locked ? "1" : undefined}
+        top={
+          <Top>
+            {amount ? (
+              <Figure amount={showSol(amount)} sub={<Said text={t("v2.embed.linkReady")} ok />} />
+            ) : (
+              <p className="embed-title truncate" title={title}>
+                {title}
+              </p>
+            )}
+          </Top>
+        }
+        action={
+          <div className="flex gap-2">
+            {/* a blocked Copy (devnet r2): the whole link, selected in one click, scrolls in its well */}
+            <p className={`embed-field ${copyFailed ? "overflow-x-auto" : ""}`} title={url}>
+              <span className={copyFailed ? "select-all whitespace-nowrap" : "truncate"} data-testid="embed-link-url" data-amount={amount}>
+                {url}
+              </span>
+            </p>
+            {canShare && (
+              <button type="button" className="embed-icon" onClick={share} aria-label={t("v2.embed.share")} title={t("v2.embed.share")} data-testid="embed-share">
+                <Share2 className="h-4 w-4" aria-hidden="true" />
+              </button>
+            )}
+            <button type="button" className="btn-primary flex shrink-0 items-center justify-center" onClick={copy} data-testid="embed-copy">
+              {copied ? t("v2.embed.copied") : t("v2.embed.copyLink")}
             </button>
-          )}
-        </div>
-        {styxUrl && (
-          <p className="text-xs text-p01-text-dim">
-            {t("v2.embed.styxLink")}{" "}
-            <button
-              type="button"
-              className="underline underline-offset-2"
-              onClick={() => void navigator.clipboard?.writeText(styxUrl).then(() => setStyxCopied(true))}
-              data-testid="embed-copy-styx"
-            >
-              {styxCopied ? t("v2.embed.copied") : t("v2.embed.copyStyx")}
-            </button>
-          </p>
-        )}
-        <p className="text-xs text-p01-text-dim">{t(lineKey)}</p>
-      </div>
+          </div>
+        }
+        line={
+          copyFailed ? (
+            <p className="embed-line text-p01-yellow" role="status" data-testid="embed-copy-failed">
+              {t("v2.embed.copyBlocked")}
+            </p>
+          ) : (
+            <p className="embed-line embed-quiet" title={locked ? undefined : t(lineKey)}>
+              {t(locked ? lineKey : "v2.embed.linkShort")}
+            </p>
+          )
+        }
+        foot={
+          <>
+            <span className="min-w-0 truncate">
+              {styxUrl && (
+                <button
+                  type="button"
+                  className="embed-textlink"
+                  title={t("v2.embed.styxLinkTitle")}
+                  onClick={() => void navigator.clipboard?.writeText(styxUrl).then(() => setStyxCopied(true))}
+                  data-testid="embed-copy-styx"
+                >
+                  {styxCopied ? t("v2.embed.copied") : t("v2.embed.styxLinkShort")}
+                </button>
+              )}
+            </span>
+            <span className="flex shrink-0 items-center gap-3">
+              {slots.links}
+              <DoneButton />
+            </span>
+          </>
+        }
+      />
     );
   return (
     <div className="card space-y-3 p-4" data-testid="embed-sent" data-locked={locked ? "1" : undefined}>
@@ -1014,6 +1317,50 @@ function SharedLink(props: { url: string; message: string; shareText: string; st
 /** xlock2-2026-10-18: who can claim the link, anyone with it or one X account, and that account's handle */
 function XLockChoice({ lockTo, onChange, disabled, compact }: { lockTo: string | null; onChange: (v: string | null) => void; disabled: boolean; compact: boolean }) {
   const t = useT();
+  // framedesign-2026-10-20: inline, one row of the block (its own extra height, INLINE_LOCK_REM): the choice, or the
+  // handle with a way back to "anyone with the link"
+  if (compact)
+    return (
+      <div className="flex h-7 gap-1.5" data-testid="embed-lock-choice">
+        {lockTo === null ? (
+          <div className="flex flex-1 gap-1.5" role="radiogroup" aria-label={t("xlock.frame.choice")}>
+            <button type="button" role="radio" aria-checked="true" className="embed-pill" disabled={disabled} onClick={() => onChange(null)} data-testid="embed-lock-free">
+              {t("xlock.frame.choiceFree")}
+            </button>
+            <button type="button" role="radio" aria-checked="false" className="embed-pill" disabled={disabled} onClick={() => onChange("")} data-testid="embed-lock-x">
+              {t("xlock.frame.choiceX")}
+            </button>
+          </div>
+        ) : (
+          <>
+            <input
+              className="embed-field h-7 bg-transparent outline-none"
+              aria-label={t("xlock.frame.handleLabel")}
+              placeholder={t("xlock.frame.handlePlaceholder")}
+              autoComplete="off"
+              autoCapitalize="none"
+              spellCheck={false}
+              maxLength={16}
+              value={lockTo}
+              disabled={disabled}
+              onChange={(e) => onChange(e.target.value)}
+              data-testid="embed-lock-handle"
+            />
+            <button
+              type="button"
+              className="embed-icon h-7 w-7"
+              aria-label={t("xlock.frame.choiceFree")}
+              title={t("xlock.frame.choiceFree")}
+              disabled={disabled}
+              onClick={() => onChange(null)}
+              data-testid="embed-lock-free"
+            >
+              <X className="h-3.5 w-3.5" aria-hidden="true" />
+            </button>
+          </>
+        )}
+      </div>
+    );
   const pill = (on: boolean) =>
     `flex-1 rounded-md border px-2 py-1 text-xs ${on ? "border-p01-cyan text-p01-text" : "border-p01-border text-p01-text-muted"} disabled:opacity-50`;
   return (
@@ -1049,6 +1396,8 @@ function XLockChoice({ lockTo, onChange, disabled, compact }: { lockTo: string |
 function LinkClaim({ integrator, secret, tell, onEnded }: { integrator: Integrator; secret: string; tell: Tell; onEnded?: () => void }) {
   const t = useT();
   const cardClass = useCard();
+  const inline = useContext(Inline);
+  const slots = useContext(InlineSlots);
   const { wallet } = usePayV2();
   const slot = useSlot();
   const [opened, setOpened] = useState<{ kind: "opening" } | { kind: "gone" | "notLink" } | { kind: "link"; text: string } | { kind: "locked"; view: LockedView }>({
@@ -1107,12 +1456,25 @@ function LinkClaim({ integrator, secret, tell, onEnded }: { integrator: Integrat
     if (ended) onEnded?.();
   }, [ended, onEnded]);
 
-  if (opened.kind === "opening") return <Busy text={t("v2.short.openingTitle")} />;
+  if (opened.kind === "opening") return inline ? <InlineBusy amount="" text={t("v2.short.openingTitle")} /> : <Busy text={t("v2.short.openingTitle")} />;
   // the popup opens from this frame's click (styx.cash/x/login); K2 comes back by the popup's message or the worker's
   // pickup (a partitioned frame), then the claim link it opens is claimed here as any
   if (opened.kind === "locked")
     return <LockedLinkClaim view={opened.view} variant="frame" className={cardClass} onUnlocked={(text) => setOpened({ kind: "link", text })} />;
-  if (opened.kind !== "link" || !info) return <p className={WARN}>{t(opened.kind === "gone" ? "v2.embed.claimGone" : "v2.embed.claimNotLink")}</p>;
+  if (opened.kind !== "link" || !info)
+    return inline ? (
+      <Block
+        top={
+          <Top>
+            <p className="embed-title">{t("v2.embed.claimFor")}</p>
+          </Top>
+        }
+        action={<DoneButton primary />}
+        line={<p className="embed-line text-p01-yellow">{t(opened.kind === "gone" ? "v2.embed.claimGone" : "v2.embed.claimNotLink")}</p>}
+      />
+    ) : (
+      <p className={WARN}>{t(opened.kind === "gone" ? "v2.embed.claimGone" : "v2.embed.claimNotLink")}</p>
+    );
 
   async function claim() {
     if (claiming.current || !wallet?.claim || opened.kind !== "link" || state.phase === "claiming" || state.phase === "claimed") return;
@@ -1162,6 +1524,80 @@ function LinkClaim({ integrator, secret, tell, onEnded }: { integrator: Integrat
       {t("v2.embed.back").replace("{name}", integrator.name)}
     </a>
   );
+  // framedesign-2026-10-20: inline, the same one block as a payment: the amount, Claim, one line, the way back
+  if (inline) {
+    const backLink = integrator.returnUrl && (
+      <a href={integrator.returnUrl} target="_top" rel="noopener" className="embed-textlink" data-testid="embed-back">
+        {t("v2.embed.back").replace("{name}", integrator.name)}
+      </a>
+    );
+    if (state.phase === "claimed")
+      return (
+        <Block
+          data-testid="embed-claimed"
+          top={
+            <Top>
+              <Figure amount={formatSol(info.amount)} sub={<Said text={t("v2.embed.claimedSub")} ok />} />
+            </Top>
+          }
+          action={
+            integrator.returnUrl ? (
+              <a href={integrator.returnUrl} target="_top" rel="noopener" className={PRIMARY} data-testid="embed-back">
+                {t("v2.embed.back").replace("{name}", integrator.name)}
+              </a>
+            ) : (
+              <DoneButton primary />
+            )
+          }
+          line={<p className="embed-line embed-quiet">{t("v2.embed.claimedShort").replace("{name}", integrator.name)}</p>}
+        />
+      );
+    let line = <p className="embed-line embed-quiet" title={t("v2.embed.claimLine").replace("{name}", integrator.name)}>{t("v2.embed.claimShort")}</p>;
+    if (state.phase === "failed")
+      line = (
+        <p className="embed-line text-p01-red" role="status" title={t("v2.embed.failed").replace("{reason}", state.reason)} data-testid="embed-claim-failed">
+          {t("v2.embed.failed").replace("{reason}", state.reason)}
+        </p>
+      );
+    else if (landing)
+      line = (
+        <p className="embed-line embed-quiet" role="status" data-testid="embed-claim-landing">
+          {t("v2site.claim.landing")}
+        </p>
+      );
+    else if (expired) line = <p className="embed-line text-p01-yellow">{t("v2.embed.claimExpired")}</p>;
+    return (
+      <Block
+        data-testid="embed-claim"
+        top={
+          <Top>
+            <Figure amount={formatSol(info.amount)} sub={t("v2.embed.forYou")} />
+          </Top>
+        }
+        action={
+          expired ? (
+            <DoneButton primary />
+          ) : state.phase === "failed" ? (
+            <button type="button" className={PRIMARY} onClick={() => void claim()} data-testid="embed-retry">
+              {t("v2.pairPage.fundAgain")}
+            </button>
+          ) : (
+            <button type="button" className={PRIMARY} disabled={state.phase !== "idle" || !wallet?.claim} onClick={() => void claim()} data-testid="embed-claim-button">
+              {state.phase === "claiming" && <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />}
+              {state.phase === "claiming" ? t("v2.embed.claiming") : t("v2.embed.claimButton")}
+            </button>
+          )
+        }
+        line={line}
+        foot={
+          <>
+            <span className="min-w-0 truncate">{slots.claimOnStyx}</span>
+            {backLink}
+          </>
+        }
+      />
+    );
+  }
   if (state.phase === "claimed")
     return (
       <div className={cardClass} data-testid="embed-claimed">
