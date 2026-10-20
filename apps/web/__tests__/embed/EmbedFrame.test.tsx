@@ -416,6 +416,9 @@ describe('the SDK frame: what a partner page receives', () => {
     try {
       await act(async () => fireEvent.click(button));
       expect(screen.getByTestId('embed-claim-landing').textContent).toBe(en.v2site.claim.landing);
+      // framedesign-2026-10-20 (founder): the claim waits with the ferryman, in place of its buttons
+      expect(screen.getByTestId('embed-claiming').querySelector('[data-testid="ferry"]')).not.toBeNull();
+      expect(screen.queryByTestId('embed-claim-button')).toBeNull();
       expect(document.body.textContent).not.toMatch(/not landed yet|has not landed/);
       expect(w.resync).toHaveBeenCalledTimes(1);
       await act(async () => vi.advanceTimersByTimeAsync(20_000));
@@ -892,6 +895,83 @@ describe('sdkux-2026-10-17: the frame inline in the partner card (the loader con
     look();
     r.unmount();
     expect([...heights]).toEqual(['10rem']);
+  });
+
+  it('framedesign-2026-10-20 (founder): the ferryman for a deposit and a claim only; every other wait keeps its spinner or its line', async () => {
+    inline();
+    const ferryIn = (el: Element) => el.querySelector('[data-testid="ferry"]');
+    const ferries = () => screen.queryAllByTestId('ferry');
+    // the balance opening: the spinner where the button will be, no ferryman
+    live.value = { wallet: null, depositSigner: null, privateBalance: { signToOpen: async () => {} } as never, opening: true };
+    let r = await frame();
+    deliver(LOOFTA, parent, { type: 'styx:open', v: 2, id: ID, mode: 'link', amount: '0.25' });
+    const opening = await screen.findByText(en.v2.embed.openingShort);
+    expect(opening.closest('.embed-skeleton')!.querySelector('.animate-spin')).not.toBeNull();
+    expect(ferries()).toHaveLength(0);
+    r.unmount();
+    // the first setup's tab open: its line alone, no ferryman (a pairing, not a deposit)
+    live.value = { wallet: null, depositSigner: null, privateBalance: { signToOpen: async () => {} } as never, opening: false };
+    const tab = { postMessage: vi.fn(), closed: false };
+    const open = vi.spyOn(window, 'open').mockImplementation(() => tab as unknown as Window);
+    r = await frame();
+    deliver(LOOFTA, parent, { type: 'styx:open', v: 2, id: ID, mode: 'link', amount: '0.25' });
+    fireEvent.click(await screen.findByTestId('embed-pair-start'));
+    expect((await screen.findByTestId('embed-pair-line')).textContent).toBe(en.v2.embed.tabWaiting);
+    expect(ferries()).toHaveLength(0);
+    r.unmount();
+    // a top-up: the tab open for the deposit, then the deposit on its way: both beside the ferryman
+    open.mockClear();
+    const short = wallet({ ready: 0n });
+    live.value = { wallet: short as never, depositSigner: null, privateBalance: null, opening: false };
+    r = await frame();
+    deliver(LOOFTA, parent, { type: 'styx:open', v: 2, id: ID, mode: 'link', amount: '0.25' });
+    fireEvent.click(await screen.findByTestId('embed-pair-start'));
+    const topUp = await screen.findByTestId('embed-pair-line');
+    expect(topUp.textContent).toBe(en.v2.embed.tabWaiting);
+    expect(ferryIn(topUp)).not.toBeNull();
+    expect(ferryIn(screen.getByTestId('embed-pair-start'))).toBeNull();
+    const nonce = /#pair=loofta\.([0-9a-f]{32})$/.exec(String(open.mock.calls[0][0]))![1];
+    deliver(window.location.origin, tab, { type: 'styx:pair', v: 1, integrator: 'loofta', nonce, words: WORDS });
+    await waitFor(() => expect(screen.getByTestId('embed-line').textContent).toBe(en.v2.embed.fundWaitingShort));
+    const landing = screen.getByTestId('embed-line');
+    expect(ferryIn(landing)).not.toBeNull();
+    expect(landing.className).toContain('embed-wait');
+    r.unmount();
+    // the proof being made, then the payment leaving: no ferryman (the spinner in the busy button, as before)
+    const w = wallet({ ready: 1_000_000_000n });
+    let proved: (v: unknown) => void = () => {};
+    w.prepare = vi.fn(() => new Promise((ok) => (proved = ok))) as never;
+    w.send = vi.fn(() => new Promise(() => {})) as never;
+    live.value = { wallet: w as never, depositSigner: null, privateBalance: null, opening: false };
+    r = await frame();
+    deliver(LOOFTA, parent, { type: 'styx:open', v: 2, id: ID, mode: 'link', amount: '0.25' });
+    const confirm = await screen.findByTestId('embed-confirm');
+    await waitFor(() => expect(screen.getByTestId('embed-line').textContent).toBe(en.v2.embed.provingShort));
+    expect(screen.getByTestId('embed-line').className).not.toContain('embed-wait');
+    expect(ferries()).toHaveLength(0);
+    await act(async () => proved({ cancel: vi.fn() }));
+    await waitFor(() => expect(confirm).toHaveAttribute('aria-disabled', 'false'));
+    fireEvent.click(confirm);
+    await waitFor(() => expect(confirm.textContent).toBe(en.v2.embed.sending));
+    expect(confirm.querySelector('.animate-spin')).not.toBeNull();
+    expect(ferries()).toHaveLength(0);
+    r.unmount();
+    // a claim into this site balance: the ferryman where the buttons were, then claimed
+    const c = wallet({ ready: 0n });
+    let claimed: (v: unknown) => void = () => {};
+    c.claim = vi.fn(() => new Promise((ok) => (claimed = ok))) as never;
+    live.value = { wallet: c as never, depositSigner: null, privateBalance: null, opening: false };
+    r = await frame();
+    deliver(LOOFTA, parent, { type: 'styx:open', v: 2, id: ID, mode: 'claim', secret: SECRET });
+    fireEvent.click(await screen.findByTestId('embed-claim-button'));
+    const claiming = await screen.findByTestId('embed-claiming');
+    expect(claiming.textContent).toBe(' ' + en.v2.embed.claiming);
+    expect(ferryIn(claiming)).not.toBeNull();
+    expect(screen.queryByTestId('embed-claim-button')).toBeNull();
+    expect(screen.getByTestId('embed-box').style.height).toBe('10rem');
+    await act(async () => claimed({ planId: 'c1', attempts: 1, slot: 6n }));
+    await screen.findByTestId('embed-claimed');
+    expect(ferries()).toHaveLength(0);
   });
 
   it('an amount the frame can never pay (under the smallest note) is said in the line, not a confirm that never wakes', async () => {

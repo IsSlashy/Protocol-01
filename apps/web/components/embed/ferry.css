@@ -1,0 +1,86 @@
+/* framedesign-2026-10-20 (founder): the ferryman, every wait of the frame and its tab (Ferry.tsx). The figure in the
+   page's own text colour (the partner's, in the frame), glowing; in a button, the button's text colour. One 2.4 s loop:
+   the boat pitches, the oar strokes from the hands, the water ripples. Everything it paints stays inside its own box
+   (the svg clips), so nothing ever reaches over the confirm button that the gate watches (lib/embed/confirmGate.ts). */
+.ferry {
+  display: inline-block;
+  flex-shrink: 0;
+  width: auto;
+  color: var(--embed-text, var(--color-p01-text, currentColor));
+  vertical-align: middle;
+}
+
+button .ferry {
+  color: inherit;
+}
+
+.ferry-boat {
+  transform-box: view-box;
+  transform-origin: 55px 66px;
+  animation: ferry-pitch 2.4s ease-in-out infinite;
+}
+
+.ferry-oar {
+  transform-box: view-box;
+  transform-origin: 48px 22.4px;
+  animation: ferry-stroke 2.4s ease-in-out infinite;
+}
+
+.ferry-ripple {
+  transform-box: fill-box;
+  transform-origin: center;
+  opacity: 0.45;
+  animation: ferry-ripple 2.4s ease-out infinite;
+}
+
+.ferry-ripple:nth-child(2) {
+  animation-delay: -0.8s;
+}
+
+.ferry-ripple:nth-child(3) {
+  animation-delay: -1.6s;
+}
+
+@keyframes ferry-pitch {
+  0%,
+  100% {
+    transform: rotate(-1.4deg) translateY(0);
+  }
+  50% {
+    transform: rotate(1.4deg) translateY(0.8px);
+  }
+}
+
+/* the blade forward (the tip ahead, high), the long push back through the water, the quicker return */
+@keyframes ferry-stroke {
+  0%,
+  100% {
+    transform: rotate(5deg);
+  }
+  60% {
+    transform: rotate(-6deg);
+  }
+}
+
+@keyframes ferry-ripple {
+  0% {
+    opacity: 0;
+    transform: scaleX(0.4);
+  }
+  30% {
+    opacity: 0.7;
+  }
+  100% {
+    opacity: 0;
+    transform: scaleX(1.4);
+  }
+}
+
+/* reduced motion: the figure stands still, its ripples drawn once */
+@media (prefers-reduced-motion: reduce) {
+  .ferry-boat,
+  .ferry-oar,
+  .ferry-ripple {
+    animation: none;
+  }
+}

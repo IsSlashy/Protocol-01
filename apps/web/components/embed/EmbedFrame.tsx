@@ -28,6 +28,7 @@ import { intentUrl } from "@/lib/embed/intent";
 import { FRAME_KEY, openWalletTab, type FrameKeySession } from "./frameKey";
 import type { SelfLinkKind } from "@/lib/embed/pairing";
 import { embedThemeProps } from "./embedTheme";
+import { Ferry } from "./Ferry";
 import { acceptAmountUpdate, acceptRequest, frameIntegrator, parentAllowed, readyMessage, sizeMessage, statusMessage, type EmbedRequest, type EmbedStatus } from "@/lib/embed/protocol";
 
 const PayV2Live = dynamic(() => import("@/lib/v2/live/PayV2Live"), { ssr: false });
@@ -484,12 +485,22 @@ function Said({ text, ok }: { text: string; ok?: boolean }) {
   );
 }
 
-/** where the button will be, with what happens now */
-function Skeleton({ text, testid }: { text: string; testid?: string }) {
+/** where the button will be, with what happens now; the ferryman for a claim into this site balance (founder) */
+function Skeleton({ text, testid, ferry }: { text: string; testid?: string; ferry?: boolean }) {
   return (
     <p className="embed-skeleton" role="status" data-testid={testid}>
-      <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" /> {text}
+      {ferry ? <Ferry size="1.75rem" /> : <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />} {text}
     </p>
+  );
+}
+
+/** a wait in the block's line: the ferryman, as tall as the line, beside its words (embedTheme.css .embed-wait) */
+function Waiting({ text }: { text: ReactNode }) {
+  return (
+    <>
+      <Ferry size="1.875rem" />
+      <span>{text}</span>
+    </>
   );
 }
 
@@ -906,6 +917,8 @@ function LinkPay(props: PayProps & { payee?: Payee }) {
     );
     let full: string | undefined = t(lockTo !== null && lockable ? "xlock.frame.xLine" : toStyx ? "v2.embed.sendLine" : "v2.embed.linkLine").replace("{name}", integrator.name);
     let [tone, testid] = ["embed-quiet", "embed-line"];
+    // founder 2026-10-20: the ferryman for a deposit on its way (the funding tab open) and a claim, no other wait
+    let wait = false;
     if (state.phase === "failed") [line, tone, testid] = [t("v2.embed.failed").replace("{reason}", state.reason), "text-p01-red", "embed-failed"];
     else if (lockProblem) [line, tone, testid] = [lockProblem, "text-p01-yellow", "embed-lock-problem"];
     else if (locking) line = t("xlock.frame.locking");
@@ -913,14 +926,14 @@ function LinkPay(props: PayProps & { payee?: Payee }) {
     else if (refused) [line, tone, testid] = [t("v2.embed.gateAgain"), "text-p01-yellow", "embed-gate-again"];
     else if (amountWrong) [line, tone] = [amountWrong, "text-p01-yellow"];
     else if (tooBig) [line, tone] = [t("v2.embed.tooBig").replace("{diff}", formatSol(want! - cap)), "text-p01-yellow"];
-    else if (!covered) line = session?.alive() ? t("v2.embed.fundWaitingShort") : t("v2.embed.missing").replace("{amount}", formatSol(short));
+    else if (!covered) [line, wait] = session?.alive() ? [t("v2.embed.fundWaitingShort"), true] : [t("v2.embed.missing").replace("{amount}", formatSol(short)), false];
     else if (check.ok && !prepared && state.phase === "idle") line = t("v2.embed.provingShort");
     else if (prepared && !gate.armed && state.phase === "idle") line = t("v2.embed.gateShort");
     // change given up: said in the line before the click, once the button is awake (the lead 2026-10-18)
     else if (abandon > 0n) [line, tone, testid] = [t("v2.send.abandon").replace("{amount}", formatSol(abandon)), "text-p01-yellow", "embed-abandon"];
     const lineEl = (
-      <p className={`embed-line ${tone}`} role="status" title={testid === "embed-line" || testid === "embed-covered" ? full : typeof line === "string" ? line : undefined} data-testid={testid}>
-        {line}
+      <p className={`embed-line ${tone}${wait ? " embed-wait" : ""}`} role="status" title={testid === "embed-line" || testid === "embed-covered" ? full : typeof line === "string" ? line : undefined} data-testid={testid}>
+        {wait ? <Waiting text={line} /> : line}
       </p>
     );
     // the same light styx.cash tab, opened again: it pays what is missing, then closes; it shows the line itself
@@ -1994,14 +2007,16 @@ function LinkClaim({ integrator, secret, tell, onEnded }: { integrator: Integrat
             <button type="button" className={PRIMARY} onClick={() => void claim()} data-testid="embed-retry">
               {t("v2.pairPage.fundAgain")}
             </button>
+          ) : state.phase === "claiming" ? (
+            // founder 2026-10-20: the claim into this site balance waits with the ferryman, where the buttons were
+            <Skeleton ferry text={t("v2.embed.claiming")} testid="embed-claiming" />
           ) : (
             // a clear choice (founder): kept on this site, or on to the user's own wallet
             <div className="flex gap-2">
               <button type="button" className={`${PRIMARY} min-w-0 flex-1`} disabled={state.phase !== "idle" || !wallet?.claim} onClick={() => void claim()} data-testid="embed-claim-button">
-                {state.phase === "claiming" && <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />}
-                {state.phase === "claiming" ? t("v2.embed.claiming") : t("v2.embed.keepOn").replace("{name}", integrator.name)}
+                {t("v2.embed.keepOn").replace("{name}", integrator.name)}
               </button>
-              {state.phase !== "claiming" && toWalletButton("btn-secondary flex shrink-0 items-center justify-center")}
+              {toWalletButton("btn-secondary flex shrink-0 items-center justify-center")}
             </div>
           )
         }
@@ -2037,11 +2052,20 @@ function LinkClaim({ integrator, secret, tell, onEnded }: { integrator: Integrat
           ) : (
             <p className="text-xs text-p01-text-muted">{t("v2.embed.claimLine").replace("{name}", integrator.name)}</p>
           )}
-          <button type="button" className={PRIMARY} disabled={state.phase !== "idle" || !wallet?.claim} onClick={() => void claim()} data-testid="embed-claim-button">
-            {state.phase === "claiming" && <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />}
-            {state.phase === "claiming" ? t("v2.embed.claiming") : t("v2.embed.keepOn").replace("{name}", integrator.name)}
-          </button>
-          {state.phase !== "claiming" && toWalletButton("btn-secondary w-full")}
+          {state.phase === "claiming" ? (
+            // founder 2026-10-20: the claim into this site balance waits with the ferryman, where the buttons were
+            <p className="flex items-center gap-2 text-sm text-p01-text-muted" role="status" data-testid="embed-claiming">
+              <Ferry size="2rem" />
+              {t("v2.embed.claiming")}
+            </p>
+          ) : (
+            <>
+              <button type="button" className={PRIMARY} disabled={state.phase !== "idle" || !wallet?.claim} onClick={() => void claim()} data-testid="embed-claim-button">
+                {t("v2.embed.keepOn").replace("{name}", integrator.name)}
+              </button>
+              {toWalletButton("btn-secondary w-full")}
+            </>
+          )}
         </>
       )}
       {landing && (

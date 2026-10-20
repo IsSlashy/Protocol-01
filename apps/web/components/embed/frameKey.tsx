@@ -5,6 +5,7 @@ import { useT } from "@/i18n";
 import { PRIMARY, WARN } from "@/components/pay/v2/parts";
 import type { Integrator } from "@/lib/embed/integrators";
 import { acceptPair, acceptWallet, fundMessage, newNonce, pairedMessage, pairUrl, type SelfLinkKind } from "@/lib/embed/pairing";
+import { Ferry } from "./Ferry";
 
 /**
  * The one place a partner frame's key model lives (sdkv2-2026-10-17). Founder pick of that day: model A, "a styx.cash
@@ -93,8 +94,16 @@ function TabSetup(props: { integrator: Integrator; fundOnly?: boolean; compact?:
             {t("v2.embed.tabBlocked")}
           </p>
         ) : state === "waiting" ? (
-          <p className="embed-line embed-quiet" role="status" data-testid="embed-pair-line">
-            {t("v2.embed.tabWaiting")}
+          // founder 2026-10-20: the ferryman for a deposit (the top-up tab open), not for the first setup
+          <p className={`embed-line embed-quiet${fundOnly ? " embed-wait" : ""}`} role="status" data-testid="embed-pair-line">
+            {fundOnly ? (
+              <>
+                <Ferry size="1.875rem" />
+                <span>{t("v2.embed.tabWaiting")}</span>
+              </>
+            ) : (
+              t("v2.embed.tabWaiting")
+            )}
           </p>
         ) : (
           (hint ?? (
@@ -112,7 +121,15 @@ function TabSetup(props: { integrator: Integrator; fundOnly?: boolean; compact?:
       <button type="button" className={fundOnly ? "btn-secondary w-full" : PRIMARY} onClick={start} data-testid="embed-pair-start">
         {t(fundOnly ? "v2.embed.fundButton" : "v2.embed.pairButton")}
       </button>
-      {state === "waiting" && <p className="text-xs text-p01-text-muted">{t("v2.embed.pairWaiting")}</p>}
+      {state === "waiting" &&
+        (fundOnly ? (
+          <p className="flex items-center gap-1.5 text-xs text-p01-text-muted">
+            <Ferry size="1.25rem" />
+            {t("v2.embed.pairWaiting")}
+          </p>
+        ) : (
+          <p className="text-xs text-p01-text-muted">{t("v2.embed.pairWaiting")}</p>
+        ))}
       {state === "blocked" && <p className={WARN}>{t("v2.embed.pairBlocked")}</p>}
     </div>
   );

@@ -258,3 +258,17 @@
   border-color: var(--embed-accent, #39c5bb);
   color: var(--embed-text, #eae7df);
 }
+
+/* framedesign-2026-10-20 (founder): a wait in the line, beside the ferryman (Ferry.tsx), its words still two lines */
+.embed-line.embed-wait {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.embed-wait > span {
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}

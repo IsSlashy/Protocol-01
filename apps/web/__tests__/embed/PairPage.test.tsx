@@ -139,6 +139,10 @@ describe('the light pairing tab', () => {
     expect(wallet.planPaymentTopUp).toHaveBeenCalledWith({ amountLamports: 3_150_000n, oneDoor: true });
     act(() => runs.calls[0].onState({ phase: 'depositing', n: 1, count: 1 }));
     expect(screen.getByTestId('pair-fund-state').textContent).toContain('Deposit 1 of 1');
+    // framedesign-2026-10-20 (founder): the deposit's wait beside the ferryman, larger than in the frame; no spinner
+    const ferry = screen.getByTestId('pair-fund-state').querySelector<SVGElement>('[data-testid="ferry"]')!;
+    expect(ferry.style.height).toBe('3rem');
+    expect(document.querySelector('.animate-spin')).toBeNull();
     // the plan was said before the click; once funding, it is not drawn again from the moving balance (devnet r3)
     expect(screen.queryByTestId('pair-fund-plan')).toBeNull();
     expect(screen.queryByTestId('pair-fund-button')).toBeNull();

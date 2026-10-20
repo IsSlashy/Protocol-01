@@ -17,6 +17,7 @@ import { formatWait, INPUT, LABEL } from "@/components/pay/v2/parts";
 import { fundingPlan, newChainId, type FundingPlan } from "@/lib/embed/funding";
 import { isStyxV2 } from "@/lib/pay-v2/switch";
 import { acceptFund, acceptPaired, pairMessage, readPairFragment, walletMessage, type PairAsk } from "@/lib/embed/pairing";
+import { Ferry } from "./Ferry";
 
 const PayV2Live = dynamic(() => import("@/lib/v2/live/PayV2Live"), { ssr: false });
 
@@ -105,7 +106,7 @@ function PairFlow({ ask, opener }: { ask: PairAsk; opener: Window }) {
       <div className="space-y-2" data-testid="pair-sign">
         <p className="text-xs text-p01-text-muted">{t("v2.pairPage.signLine")}</p>
         <button type="button" className={PRIMARY} onClick={() => void open()} disabled={signing || !signMessage} data-testid="pair-sign-button">
-          {signing && <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />}
+          {signing && <Ferry size="1.375rem" />}
           {t("v2.pairPage.sign")}
         </button>
       </div>
@@ -425,8 +426,10 @@ export function FundStep(props: { request: string; min: bigint; name: string; wa
           </button>
         ))}
       {line && (
-        <p className="flex items-center gap-1.5 text-xs text-p01-cyan" role="status" data-testid="pair-fund-state">
-          <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" /> {line}
+        // founder 2026-10-20: the deposit's wait is the ferryman's, larger here than in the partner's frame
+        <p className="flex items-center gap-3 text-xs text-p01-cyan" role="status" data-testid="pair-fund-state">
+          <Ferry size="3rem" />
+          <span>{line}</span>
         </p>
       )}
       {canStop && (
