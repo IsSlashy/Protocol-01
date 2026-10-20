@@ -223,22 +223,25 @@ describe('Homepage, the Styx Protocol landing page', () => {
     // and one pool takes deposits (claims survey of the redesign, F1 and A5).
     // It now names what the proofs are and that devnet means test SOL.
     //
-    // [2026-10-20] Spizz's line of 2026-10-02 (styx-fe, src/landing/Landing.tsx) was held back in the sync: its
-    // "without leaving a trail" and "no one can link the two" fail the claims guards (landing-copy.test.ts).
+    // [2026-10-20] Spizz's line of 2026-10-02 (styx-fe, src/landing/Landing.tsx), rewritten by the founder's
+    // decision to pass the claims guards: no "without leaving a trail", no absolute "no one can link the two"
+    // (landing-copy.test.ts, claims-lexicon.test.ts); what the pool does is said against a chain reader, and desc4
+    // keeps that the deployment can spend a note it hands over (auditV1PublicClaims, closeV1FrParity).
     it('pins the line under the headline word for word, claiming neither open source nor source available', () => {
       expect(en.hero.desc3).toBe(
-        'Hash-based proofs checked on-chain, stealth addresses, a shielded pool. Live on devnet, test SOL only.'
+        'Pay on Solana from a shielded pool: your note goes in and an older one comes out, so a chain reader cannot match the two by their fingerprint. Live on devnet, test SOL only.'
       );
-      expect(en.hero.desc3).not.toMatch(/post.?quantum/i);
+      expect(en.hero.desc3).not.toMatch(/post.?quantum|trail|no one can|nobody can/i);
+      expect(fr.hero.desc3).not.toMatch(/sans laisser de trace|personne ne peut/i);
       expect(en.hero.desc4).toBe(
-        'Your wallet keys stay on your device. A note this deployment hands you is not yours alone: it can spend it until you do. No KYC.'
+        'Keys stay on your device. A note this deployment hands you is not yours alone: it can spend it until you do. No KYC.'
       );
       expect(en.hero.desc4).not.toMatch(/open.?source/i);
       expect(en.hero.desc4).not.toMatch(/source.?available/i);
       expect(fr.hero.desc4).not.toMatch(/source disponible|open.?source/i);
       expect(screen.getByText(
-        'Hash-based proofs checked on-chain, stealth addresses, a shielded pool. Live on devnet, test SOL only. ' +
-        'Your wallet keys stay on your device. A note this deployment hands you is not yours alone: it can spend it until you do. No KYC.'
+        'Pay on Solana from a shielded pool: your note goes in and an older one comes out, so a chain reader cannot match the two by their fingerprint. Live on devnet, test SOL only. ' +
+        'Keys stay on your device. A note this deployment hands you is not yours alone: it can spend it until you do. No KYC.'
       )).toBeInTheDocument();
     });
     it('renders the devnet app itself, with the devnet line under it', () => {
@@ -270,7 +273,7 @@ describe('Homepage, the Styx Protocol landing page', () => {
     // honest line is "no real funds" and "not externally audited" (claims
     // survey of the redesign, E2). It is a dictionary key now, in both locales.
     it('renders the Footer, with its devnet warning and the discreet waitlist admin entrance', () => {
-      expect(en.footer.caveat).toBe('Devnet only, no real funds. Not externally audited.');
+      expect(en.footer.caveat).toBe('Devnet only, test SOL, no real funds. Not externally audited.');
       expect(fr.footer.caveat.length).toBeGreaterThan(0);
       expect(screen.getByText(en.footer.caveat)).toBeInTheDocument();
       expect(screen.queryByText(/The system cannot see you/)).toBeNull();

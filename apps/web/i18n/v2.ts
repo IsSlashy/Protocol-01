@@ -479,7 +479,7 @@ export const v2En = {
   },
   landing: {
     how1: 'Every deposit and every payment is public. Which deposit paid, and how much, is what Styx is built to hide.',
-    how2: 'STARK proofs made on your device, with no secret setup. A payment to a Styx address is sealed for its recipient with ML-KEM-768 and X25519, a post-quantum pair.',
+    how2: 'STARK proofs made on your device, with no secret setup. A payment to a Styx address is sealed for its recipient with ML-KEM-768 and X25519, a hybrid pair, post-quantum through ML-KEM-768.',
     how3: 'Checked by Solana: an on-chain program verifies every proof in full. No committee, no enclave.',
   },
   diagram: {
@@ -491,6 +491,10 @@ export const v2En = {
     payNote: 'one sealed note, amount hidden',
     which: 'which one paid?',
     change: 'the change flows back',
+    // The one line under the drawing (founder 2026-10-20, after Spizz's cleanup removed the captions): what it does
+    // not show, said once and short. Same facts as the app's limits and white paper v2 sections 2 and 5.5.
+    limitsTag: 'Limits',
+    limits: 'On a quiet pool, a payment’s timing and amount can still give it away, and this site sees your IP address.',
   },
   embed: {
     askedBy: 'Opened by {name}',
@@ -1083,7 +1087,7 @@ export const v2Fr: typeof v2En = {
   },
   landing: {
     how1: 'Chaque dépôt et chaque paiement sont publics. Quel dépôt a payé, et combien, c’est ce que Styx est conçu pour cacher.',
-    how2: 'Des preuves STARK calculées sur votre appareil, sans setup secret. Un paiement vers une adresse Styx est scellé pour son destinataire avec ML-KEM-768 et X25519, une paire post-quantique.',
+    how2: 'Des preuves STARK calculées sur votre appareil, sans setup secret. Un paiement vers une adresse Styx est scellé pour son destinataire avec ML-KEM-768 et X25519, une paire hybride, post-quantique grâce à ML-KEM-768.',
     how3: 'Vérifié par Solana : un programme on-chain contrôle chaque preuve en entier. Ni comité, ni enclave.',
   },
   diagram: {
@@ -1095,6 +1099,8 @@ export const v2Fr: typeof v2En = {
     payNote: 'une note scellée, montant caché',
     which: 'laquelle a payé ?',
     change: 'la monnaie retourne',
+    limitsTag: 'Limites',
+    limits: 'Sur un pool calme, l’heure et le montant d’un paiement peuvent encore le trahir, et ce site voit votre adresse IP.',
   },
   embed: {
     askedBy: 'Ouvert par {name}',

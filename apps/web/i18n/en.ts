@@ -110,11 +110,12 @@ const en = {
     roadmapLine: 'What’s live, what’s next, and what mainnet still needs.',
   },
   hero: {
-    // v1 only (the v2 switch shows v2site.hero.desc3 and v2.hero.desc4). Spizz's 2026-10-02 line was held back in the
-    // 2026-10-20 sync: "without leaving a trail" and "no one can link the two" fail the claims guards
-    // (landing-copy.test.ts, claims-lexicon.test.ts), and desc4 must say who can spend an issued note.
-    desc3: 'Hash-based proofs checked on-chain, stealth addresses, a shielded pool. Live on devnet, test SOL only.',
-    desc4: 'Your wallet keys stay on your device. A note this deployment hands you is not yours alone: it can spend it until you do. No KYC.',
+    // v1 only (the v2 switch shows v2site.hero.desc3 and v2.hero.desc4). Spizz's line of 2026-10-02, rewritten on
+    // 2026-10-20 (founder) to pass the claims guards: "without leaving a trail" and "no one can link the two" became
+    // what the pool does against a chain reader (the words of landing.poolAria), devnet and test SOL are said in
+    // desc3, and desc4 keeps who can spend an issued note.
+    desc3: 'Pay on Solana from a shielded pool: your note goes in and an older one comes out, so a chain reader cannot match the two by their fingerprint. Live on devnet, test SOL only.',
+    desc4: 'Keys stay on your device. A note this deployment hands you is not yours alone: it can spend it until you do. No KYC.',
     tryStyx: 'Try Styx',
     documentation: 'Read the docs',
   },
@@ -131,7 +132,9 @@ const en = {
     howTitle: 'How Styx works',
     how1: 'Every deposit and every spend is public. The link between them is what the pool is built to hide.',
     how2: 'STARK proofs, no trusted setup. Stealth addresses use hybrid X25519 + ML-KEM-768, keyed from your Ed25519 wallet.',
-    how3: 'Built to be verified, not believed. The white paper and its claims ledger are public; the code has been private since 2026-10-02. Not externally audited.',
+    // "Built to be verified, not believed" left on 2026-10-20 (founder): with the code private, it said more than a
+    // reader can do.
+    how3: 'The white paper and its claims ledger are public; the code has been private since 2026-10-02. Not externally audited.',
     poolNewTitle: 'NEW NOTE',
     poolNewNote: 'your 1 SOL funds it',
     poolOldTitle: 'OLDER NOTE',
@@ -243,7 +246,8 @@ const en = {
     disclaimer: 'In active development. Not audited. Use at your own risk.',
     whitepaper: 'White paper',
     brandLine: 'Private payments on Solana, built on a shielded pool and STARK proofs.',
-    caveat: 'Devnet only, no real funds. Not externally audited.',
+    // Test SOL again (founder 2026-10-20): the footer and the hero say the same thing about devnet.
+    caveat: 'Devnet only, test SOL, no real funds. Not externally audited.',
     extensionPaused: 'Extension (paused)',
     // The column headings and links of the footer (StyxFooter), which were
     // English literals in both locales until 2026-09-30.
@@ -2062,6 +2066,9 @@ const en = {
       selectWallet: 'Select wallet',
       otherButton: 'Connect {name}',
       noWallet: 'No wallet found. Install Phantom or another Solana wallet, then reload.',
+      // A phone browser has no wallet extension: the way in is the wallet app's own browser (founder 2026-10-20).
+      noWalletMobile: 'No wallet in this browser. Open this page in your wallet app. A payment or claim link opens without its payment there: open the link itself in the wallet app.',
+      openIn: 'Open in {name}',
     },
     derive: {
       title: 'Create your keys',

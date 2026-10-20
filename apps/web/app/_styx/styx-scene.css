@@ -624,6 +624,13 @@
   color: var(--styx-muted);
 }
 
+/* The one limits line under the v2 drawing (founder 2026-10-20), in the devnet
+   line's style (styx-app-hero-warn, styx.css): a tag and a sentence on a blue
+   rule, not the bordered amber caption Spizz's cleanup removed. */
+.styx-pool-limits {
+  margin-top: 1.25rem;
+}
+
 @media (max-width: 899px) {
   .styx-pool {
     max-width: 26.7rem;

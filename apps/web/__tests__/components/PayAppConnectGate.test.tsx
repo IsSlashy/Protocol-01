@@ -31,7 +31,7 @@
  * the gate and would pull a Web Worker into jsdom.
  */
 
-import { describe, expect, it, vi, beforeEach } from "vitest";
+import { describe, expect, it, vi, beforeEach, afterEach } from "vitest";
 import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 
@@ -167,5 +167,49 @@ describe("the asset with the v2 switch (founder 2026-10-04: SOL only)", () => {
     const { container } = render(<PayApp />);
     expect(screen.queryByTestId("v2-asset")).toBeNull();
     expect(container.querySelector("button[aria-expanded]")).toBeNull();
+  });
+});
+
+describe("a phone browser with no wallet opens the page in Phantom or Solflare (founder 2026-10-20)", () => {
+  // Wallet Standard only on every browser (the 2026-10-02 fix: "Connect Phantom" can no longer reach Backpack); a
+  // phone has no extension, so the way in is the wallet app's own browser (lib/pay/walletDeepLinks.ts).
+  const IPHONE =
+    "Mozilla/5.0 (iPhone; CPU iPhone OS 18_4 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.4 Mobile/15E148 Safari/604.1";
+  const WINDOWS =
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/141.0.0.0 Safari/537.36";
+  const realUA = navigator.userAgent;
+  const setUA = (ua: string) => Object.defineProperty(window.navigator, "userAgent", { value: ua, configurable: true });
+  afterEach(() => {
+    setUA(realUA);
+    window.history.replaceState(null, "", "/");
+  });
+
+  it("offers both browse links, built from the page's origin and path only, never its query or fragment", () => {
+    setUA(IPHONE);
+    window.history.replaceState(null, "", "/pay?x=1#request=SECRET");
+    render(<PayApp />);
+    const page = encodeURIComponent(`${window.location.origin}/pay`);
+    const ref = encodeURIComponent(window.location.origin);
+    const phantomLink = screen.getByRole("link", { name: "Open in Phantom" });
+    const solflareLink = screen.getByRole("link", { name: "Open in Solflare" });
+    expect(phantomLink).toHaveAttribute("href", `https://phantom.app/ul/browse/${page}?ref=${ref}`);
+    expect(solflareLink).toHaveAttribute("href", `https://solflare.com/ul/v1/browse/${page}?ref=${ref}`);
+    for (const link of [phantomLink, solflareLink]) expect(link.getAttribute("href")).not.toMatch(/SECRET|x%3D1|%23/);
+    expect(screen.getByText(/no wallet in this browser/i)).toBeInTheDocument();
+  });
+
+  it("offers none on a desktop browser, which says to install a wallet", () => {
+    setUA(WINDOWS);
+    render(<PayApp />);
+    expect(screen.queryByRole("link", { name: /^open in /i })).toBeNull();
+    expect(screen.getByText(/install phantom or another solana wallet, then reload/i)).toBeInTheDocument();
+  });
+
+  it("offers none when the phone browser already has a wallet (inside the wallet app)", () => {
+    setUA(IPHONE);
+    walletState.wallets = [phantom];
+    render(<PayApp />);
+    expect(screen.queryByRole("link", { name: /^open in /i })).toBeNull();
+    expect(screen.getByRole("button", { name: /connect phantom/i })).toBeInTheDocument();
   });
 });

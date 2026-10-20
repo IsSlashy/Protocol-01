@@ -32,6 +32,7 @@ import dynamic from "next/dynamic";
 // The real client core (wasm prover, vault, relayer, mirror) loads only with the v2 switch on, in the browser.
 const PayV2Live = dynamic(() => import("@/lib/v2/live/PayV2Live"), { ssr: false });
 import { isStyxV2 } from "@/lib/pay-v2/switch";
+import { isMobileBrowser, walletBrowseLinks, type WalletBrowseLink } from "@/lib/pay/walletDeepLinks";
 import { localKeyFromSignature, unlockMessage } from "@protocol-01/pool-core/local-key";
 import P01ConnectModal from "./P01ConnectModal";
 import Stepper from "./Stepper";
@@ -169,6 +170,15 @@ export default function PayApp() {
    */
   const [walletsKnown, setWalletsKnown] = useState(false);
   useEffect(() => setWalletsKnown(true), []);
+  // On a phone browser with no wallet in it: links that open this page inside Phantom or Solflare (founder
+  // 2026-10-20; lib/pay/walletDeepLinks.ts says why only the origin and the path go into them). Read once the browser
+  // has answered, like the wallets, so the server render and the first client render agree.
+  const [mobileLinks, setMobileLinks] = useState<WalletBrowseLink[] | null>(null);
+  useEffect(() => {
+    if (isMobileBrowser(navigator.userAgent, navigator.maxTouchPoints)) {
+      setMobileLinks(walletBrowseLinks(window.location.origin, window.location.pathname));
+    }
+  }, []);
   // A browser that ran an older build still holds the list of wallet addresses
   // that version wrote (item 17). Deleting it on mount, not on the next derive,
   // is what stops it outliving the app in a profile nobody derives in again.
@@ -820,8 +830,20 @@ export default function PayApp() {
               above, a notice about the paused extension was noise (2026-10-02).
               With none, the column would be empty, so it says what to install. */}
           {walletsKnown && !p01Extension && externalWallets.length === 0 && (
-            <div className="rounded-lg border border-p01-yellow/30 bg-p01-yellow/5 p-4 text-left">
-              <p className="text-xs text-p01-text-muted">{t("pay.connect.noWallet")}</p>
+            <div className="rounded-lg border border-p01-yellow/30 bg-p01-yellow/5 p-4 text-left" data-testid="no-wallet">
+              <p className="text-xs text-p01-text-muted">
+                {t(mobileLinks ? "pay.connect.noWalletMobile" : "pay.connect.noWallet")}
+              </p>
+              {/* A phone: open this page in the wallet's own browser, where the wallet registers itself. */}
+              {mobileLinks && (
+                <div className="mt-3 grid gap-2">
+                  {mobileLinks.map((l) => (
+                    <a key={l.name} className="btn-secondary flex w-full items-center justify-center gap-2" href={l.href} rel="noopener noreferrer">
+                      {t("pay.connect.openIn").replace("{name}", l.name)}
+                    </a>
+                  ))}
+                </div>
+              )}
             </div>
           )}
           </div>

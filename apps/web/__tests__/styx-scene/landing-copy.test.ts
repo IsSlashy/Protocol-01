@@ -58,6 +58,25 @@ describe('the landing says what the deployment knows', () => {
     }
   });
 
+  // Founder 2026-10-20: the footer and the hero agree on test SOL (Spizz's cleanup had dropped it from the
+  // footers), with the switch on or off; and the v1 points no longer say "built to be verified, not believed"
+  // beside a private code base.
+  it('the hero and the footer both say test SOL, v1 and v2', () => {
+    expect(en.footer.caveat).toMatch(/test SOL/);
+    expect(fr.footer.caveat).toMatch(/SOL de test/);
+    expect(en.v2site.footer.caveat).toMatch(/Test SOL/);
+    expect(fr.v2site.footer.caveat).toMatch(/SOL de test/);
+    expect(en.v2.hero.desc4).toMatch(/test SOL/);
+    expect(fr.v2.hero.desc4).toMatch(/SOL de test/);
+  });
+
+  it('does not ask to be verified next to a private code base', () => {
+    for (const [name, d] of locales) {
+      expect(d.landing.how3, name).not.toMatch(/verified, not believed|vérifié, pas cru/i);
+      expect(d.landing.how3, name).toMatch(/2026-10-02/);
+    }
+  });
+
   it('says devnet means test SOL, and that no external audit exists', () => {
     expect(en.hero.desc3).toMatch(/test SOL only/);
     expect(en.footer.caveat).toMatch(/no real funds/);

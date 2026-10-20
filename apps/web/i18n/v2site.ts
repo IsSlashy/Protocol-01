@@ -23,7 +23,7 @@ export const v2SiteEn = {
     body: 'Styx v2 has run on Solana devnet since 2026-10-07. No real funds. Not externally audited. v1 stays on devnet as the fallback and will not go to mainnet.',
   },
   footer: {
-    caveat: 'Live on Solana devnet since 2026-10-07. No real funds. Not externally audited.',
+    caveat: 'Live on Solana devnet since 2026-10-07. Test SOL, no real funds. Not externally audited.',
     changelog: 'Changelog',
   },
   docs: {
@@ -220,7 +220,7 @@ export const v2SiteFr: typeof v2SiteEn = {
     body: 'Styx v2 tourne sur le devnet Solana depuis le 2026-10-07. Aucun fonds réel. Pas d’audit externe. La v1 reste sur le devnet en solution de repli et n’ira pas sur le mainnet.',
   },
   footer: {
-    caveat: 'En ligne sur le devnet Solana depuis le 2026-10-07. Aucun fonds réel. Pas d’audit externe.',
+    caveat: 'En ligne sur le devnet Solana depuis le 2026-10-07. SOL de test, aucun fonds réel. Pas d’audit externe.',
     changelog: 'Journal des versions',
   },
   docs: {

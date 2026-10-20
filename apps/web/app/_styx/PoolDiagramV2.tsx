@@ -24,7 +24,8 @@ import { CAPTIONS, DOORS, NARROW_VIEW, OUT_CHANNEL, RECEIVER, shapeCells, VIEW }
  * several notes light up at once (which one paid?), then one sealed note goes down to the receiver while its change
  * curls back into the pool. No note is drawn leaving: the lit set is the message. The captions under it (every note
  * looks the same; the receiver's view) and the note on what the drawing cannot show were removed on 2026-10-08
- * (spizz/landing-tweaks). Every word is a dictionary key (v2.diagram.*); the only digits drawn are the deposit boxes'
+ * (spizz/landing-tweaks); since 2026-10-20 one short line says the limits again, in the devnet line's style
+ * (founder: timing and amount on a quiet pool, the IP this site sees). Every word is a dictionary key (v2.diagram.*); the only digits drawn are the deposit boxes'
  * public amounts (pool-diagram-v2.test.tsx).
  *
  * Cost: what moves (the notes, their frames, the doors' pulse) is a second SVG on its own layer over the still one,
@@ -439,6 +440,10 @@ export default function PoolDiagramV2() {
           </g>
         </svg>
       </div>
+      <figcaption className="styx-app-hero-warn styx-pool-limits" data-testid="pool-limits">
+        <span className="styx-app-hero-warn-tag">{t("v2.diagram.limitsTag")}</span>
+        {t("v2.diagram.limits")}
+      </figcaption>
     </figure>
   );
 }

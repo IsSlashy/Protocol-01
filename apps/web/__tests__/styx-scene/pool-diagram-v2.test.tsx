@@ -32,15 +32,23 @@ const d = en.v2.diagram;
 const inCrowd = (p: { x: number; y: number }) => Math.hypot(p.x - POOL.cx, p.y - POOL.cy) < POOL.r;
 
 describe('PoolDiagramV2', () => {
-  it('names the three deposit doors, the receiver and the split, with no caption under the drawing', () => {
+  it('names the three deposit doors, the receiver and the split, with one limits line under the drawing', () => {
     const { container } = render(<PoolDiagramV2 />);
     const art = screen.getByRole('img', { name: d.aria });
     for (const text of [d.depositNote, d.payTitle, d.payNote, d.which, d.change, ...d.depositAmounts.split('\n')]) {
       expect(within(art).getByText(text)).toBeInTheDocument();
     }
     expect(within(art).getAllByText(d.depositTitle)).toHaveLength(3);
-    // The captions and the "what the drawing does not show" note were removed on 2026-10-08 (spizz/landing-tweaks).
-    expect(container.querySelector('.styx-pool-among, .styx-pool-receiver, figcaption')).toBeNull();
+    // The captions and the "what the drawing does not show" note were removed on 2026-10-08 (spizz/landing-tweaks);
+    // one short limits line came back on 2026-10-20 (founder), in the devnet line's style, outside the drawing.
+    expect(container.querySelector('.styx-pool-among, .styx-pool-receiver')).toBeNull();
+    const captions = container.querySelectorAll('figcaption');
+    expect(captions).toHaveLength(1);
+    const limits = screen.getByTestId('pool-limits');
+    expect(limits).toBe(captions[0]);
+    expect(limits.textContent).toBe(`${d.limitsTag}${d.limits}`);
+    expect(limits.className).toContain('styx-app-hero-warn');
+    expect(limits.closest('[role="img"]')).toBeNull();
     expect(getContext).not.toHaveBeenCalled();
   });
 
@@ -179,8 +187,13 @@ describe('the home How it works and the switch', () => {
   });
 
   it('ON: the diagram words carry no banned property word (founder 2026-10-04)', () => {
-    // The captions under the drawing and its "what the drawing does not show" note (v2.diagram.among, receiver,
-    // limitsTag, limits, limits2) were removed on 2026-10-08 (spizz/landing-tweaks), with their checks.
+    // The captions under the drawing (v2.diagram.among, receiver, limits2) were removed on 2026-10-08
+    // (spizz/landing-tweaks). The limits line is back since 2026-10-20 (founder), one sentence: timing and amount on a
+    // quiet pool (founder point 82, sends leave at once) and the IP this site sees (point 74).
+    expect(en.v2.diagram.limits).toMatch(/quiet pool.*timing and amount.*give it away.*this site sees your IP address/);
+    expect(fr.v2.diagram.limits).toMatch(/pool calme.*l’heure et le montant.*trahir.*ce site voit votre adresse IP/);
+    expect(en.v2.diagram.limitsTag).toBe('Limits');
+    expect(fr.v2.diagram.limitsTag).toBe('Limites');
     for (const dict of [en, fr]) {
       for (const [k, v] of Object.entries(dict.v2.diagram)) expect(v, k).not.toMatch(/\bv[12]\b|unlinkab|untraceab|impossible|anonym/i);
     }
@@ -204,7 +217,10 @@ describe('the home How it works and the switch', () => {
     expect(fr.v2.landing.how1).toBe('Chaque dépôt et chaque paiement sont publics. Quel dépôt a payé, et combien, c’est ce que Styx est conçu pour cacher.');
     expect(fr.v2.landing.how3).toBe('Vérifié par Solana : un programme on-chain contrôle chaque preuve en entier. Ni comité, ni enclave.');
     // the post-quantum claim scoped to what uses it: the records of a payment to a Styx address (docs essentials, 2026-10-07)
-    expect(en.v2.landing.how2).toBe('STARK proofs made on your device, with no secret setup. A payment to a Styx address is sealed for its recipient with ML-KEM-768 and X25519, a post-quantum pair.');
+    expect(en.v2.landing.how2).toBe('STARK proofs made on your device, with no secret setup. A payment to a Styx address is sealed for its recipient with ML-KEM-768 and X25519, a hybrid pair, post-quantum through ML-KEM-768.');
+    // X25519 is not post-quantum: the pair is hybrid, post-quantum through ML-KEM-768 (founder 2026-10-20)
+    expect(fr.v2.landing.how2).toBe('Des preuves STARK calculées sur votre appareil, sans setup secret. Un paiement vers une adresse Styx est scellé pour son destinataire avec ML-KEM-768 et X25519, une paire hybride, post-quantique grâce à ML-KEM-768.');
+    for (const dict of [en, fr]) expect(dict.v2.landing.how2).not.toMatch(/a post-quantum pair|une paire post-quantique/);
     for (const dict of [en, fr]) {
       for (const k of ['how1', 'how2', 'how3'] as const) expect(dict.v2.landing[k], k).not.toMatch(/audit|privé|private|2026/i);
     }
