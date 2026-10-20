@@ -4,7 +4,7 @@ import { useEffect, useRef, useState, type ComponentType, type ReactNode } from 
 import { useT } from "@/i18n";
 import { PRIMARY, WARN } from "@/components/pay/v2/parts";
 import type { Integrator } from "@/lib/embed/integrators";
-import { acceptPair, acceptWallet, fundMessage, newNonce, pairedMessage, pairUrl, type SelfLinkKind } from "@/lib/embed/pairing";
+import { acceptFunded, acceptPair, acceptWallet, fundMessage, newNonce, pairedMessage, pairUrl, type SelfLinkKind } from "@/lib/embed/pairing";
 import { Ferry } from "./Ferry";
 
 /**
@@ -16,6 +16,11 @@ import { Ferry } from "./Ferry";
 export interface FrameKeySession {
   /** the first-party step can still be asked (its tab is open) */
   alive(): boolean;
+  /**
+   * the step said its payment to this frame left, less than FUNDED_WAIT_MS ago (lisavideo f2): the funds are landing,
+   * so the frame says so and does not offer to top up again
+   */
+  funded(): boolean;
   /**
    * pay this open request, at least `min` lamports (the user chooses how much in the tab), from the user's own
    * balance; or null: nothing to pay, the step then ends (the tab closes)
@@ -39,6 +44,9 @@ export interface FrameKeyModel {
   }>;
 }
 
+/** how long a payment the tab said it sent counts as landing: past it, the frame offers Top up again */
+export const FUNDED_WAIT_MS = 15 * 60_000;
+
 /** Model A: one light styx.cash tab, opened from the user's click, answering this frame only. */
 function openTab(integrator: Integrator, onWords: (words: string[], session: FrameKeySession) => void): "blocked" | (() => void) {
   const nonce = newNonce();
@@ -46,8 +54,10 @@ function openTab(integrator: Integrator, onWords: (words: string[], session: Fra
   // a tab of styx.cash itself, first party: its opener is this frame, so it can answer this frame and nobody else
   const tab = window.open(pairUrl(origin, integrator.id, nonce), "_blank");
   if (!tab) return "blocked";
+  let fundedAt: number | null = null;
   const session: FrameKeySession = {
     alive: () => !tab.closed,
+    funded: () => fundedAt !== null && Date.now() - fundedAt < FUNDED_WAIT_MS,
     fund: (ask) => {
       if (!tab.closed) tab.postMessage(fundMessage(nonce, ask), origin);
     },
@@ -59,7 +69,14 @@ function openTab(integrator: Integrator, onWords: (words: string[], session: Fra
     onWords(words, session);
     tab.postMessage(pairedMessage(nonce), origin);
   };
+  // the tab's "funded": heard even after the button that opened the tab is gone (the session outlives it), once
+  const onFunded = (e: MessageEvent) => {
+    if (!acceptFunded({ origin: e.origin, source: e.source, data: e.data }, { tab, origin, nonce })) return;
+    fundedAt = Date.now();
+    window.removeEventListener("message", onFunded);
+  };
   window.addEventListener("message", onMessage);
+  window.addEventListener("message", onFunded);
   return () => window.removeEventListener("message", onMessage);
 }
 

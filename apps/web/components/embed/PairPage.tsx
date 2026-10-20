@@ -16,7 +16,7 @@ import { scheduleSend, type Scheduled, type ScheduleState } from "@/lib/pay-v2/s
 import { formatWait, INPUT, LABEL } from "@/components/pay/v2/parts";
 import { fundingPlan, newChainId, type FundingPlan } from "@/lib/embed/funding";
 import { isStyxV2 } from "@/lib/pay-v2/switch";
-import { acceptFund, acceptPaired, pairMessage, readPairFragment, walletMessage, type PairAsk } from "@/lib/embed/pairing";
+import { acceptFund, acceptPaired, fundedMessage, pairMessage, readPairFragment, walletMessage, type PairAsk } from "@/lib/embed/pairing";
 import { Ferry } from "./Ferry";
 
 const PayV2Live = dynamic(() => import("@/lib/v2/live/PayV2Live"), { ssr: false });
@@ -192,7 +192,11 @@ export function PairBridge({ ask, opener, walletLamports }: { ask: PairAsk; open
         name={name}
         walletLamports={walletLamports}
         onBusy={(b) => (funding.current = b)}
-        onDone={() => setPhase({ kind: "done" })}
+        onDone={() => {
+          // the payment left: the frame says its funds are landing instead of offering Top up again (lisavideo f2)
+          opener.postMessage(fundedMessage(ask.nonce), window.location.origin);
+          setPhase({ kind: "done" });
+        }}
       />
     );
   return (

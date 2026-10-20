@@ -93,6 +93,14 @@ export function fundMessage(nonce: string, ask: { request: string; min: bigint }
   return { type: "styx:fund" as const, v: PAIR_V, nonce, request: ask ? ask.request : null, min: ask ? ask.min.toString() : null };
 }
 
+/**
+ * framedesign-2026-10-20 (lisavideo f2): the tab's word, just before it closes, that its payment to the frame's request
+ * left. Without it the frame saw only a closed tab and offered Top up again for the minutes the payment takes to land.
+ */
+export function fundedMessage(nonce: string) {
+  return { type: "styx:funded" as const, v: PAIR_V, nonce };
+}
+
 /** The tab's answer to a wallet ask: the user's wallet and its self-link on the user's own record (null: none). */
 export function walletMessage(nonce: string, address: string, selfLink: SelfLinkKind | null) {
   return { type: "styx:wallet" as const, v: PAIR_V, nonce, address, selfLink };
@@ -142,6 +150,14 @@ export function acceptFund(e: PairIncoming, ctx: { opener: unknown; origin: stri
   if (typeof d.request !== "string" || !REQUEST.test(d.request) || typeof d.min !== "string" || !MIN.test(d.min)) return undefined;
   const min = BigInt(d.min);
   return min <= NOTE_CAP ? { request: d.request, min } : undefined;
+}
+
+/** The frame's side: the tab's "funded", only from the tab it opened, from its own origin, for this nonce. */
+export function acceptFunded(e: PairIncoming, ctx: { tab: unknown; origin: string; nonce: string }): boolean {
+  if (!ctx.tab || e.source !== ctx.tab || e.origin !== ctx.origin) return false;
+  const d = e.data as Record<string, unknown> | null;
+  if (!d || typeof d !== "object" || Array.isArray(d) || !sameKeys(d, PAIRED_KEYS)) return false;
+  return d.type === "styx:funded" && d.v === PAIR_V && d.nonce === ctx.nonce;
 }
 
 /**

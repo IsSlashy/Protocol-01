@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 
 import { INTEGRATORS, integratorProblem, looftaDemoIntegrator, testIntegrator } from '@/lib/embed/integratorList.mjs';
 import { claimPageBase, integratorById, integrators, isIntegratorOrigin } from '@/lib/embed/integrators';
 import { acceptAmountUpdate, acceptRequest, frameIntegrator, parentAllowed, parseAmountUpdate, parseRequest, readyMessage, sizeMessage, statusMessage } from '@/lib/embed/protocol';
-import { acceptFund, acceptPair, acceptPaired, acceptWallet, fundMessage, pairMessage, pairUrl, readPairFragment, walletMessage } from '@/lib/embed/pairing';
+import { acceptFund, acceptFunded, acceptPair, acceptPaired, acceptWallet, fundedMessage, fundMessage, pairMessage, pairUrl, readPairFragment, walletMessage } from '@/lib/embed/pairing';
 import { act, renderHook } from '@testing-library/react';
 import { CONFIRM_MIN_MS, COVERED_MS, gateCore, PERSPECTIVE_HINT, useConfirmGate } from '@/lib/embed/confirmGate';
 import { intentUrl, readIntentFragment } from '@/lib/embed/intent';
@@ -181,6 +181,23 @@ describe('the pairing with /app', () => {
         { ...ok, data: { ...walletMessage(NONCE, ADDR, null), type: 'styx:pair' } },
       ])
         expect(acceptWallet(bad as never, ctx)).toBeNull();
+    }
+    {
+      // lisavideo f2: the tab's "funded", from the tab this frame opened alone, for this nonce, in the exact shape
+      const tab = {};
+      const ctx = { tab, origin: 'https://styx.cash', nonce: NONCE };
+      const ok = { origin: 'https://styx.cash', source: tab, data: fundedMessage(NONCE) };
+      expect(fundedMessage(NONCE)).toEqual({ type: 'styx:funded', v: 1, nonce: NONCE });
+      expect(acceptFunded(ok, ctx)).toBe(true);
+      for (const bad of [
+        { ...ok, origin: 'https://www.loofta.com' },
+        { ...ok, source: {} },
+        { ...ok, data: { ...fundedMessage(NONCE), nonce: NONCE.replace('0', '1') } },
+        { ...ok, data: { ...fundedMessage(NONCE), extra: 1 } },
+        { ...ok, data: { ...fundedMessage(NONCE), type: 'styx:paired' } },
+        { ...ok, data: { ...fundedMessage(NONCE), v: 2 } },
+      ])
+        expect(acceptFunded(bad as never, ctx)).toBe(false);
     }
     expect(readPairFragment(`#pair=loofta.${NONCE}`)?.integrator.id).toBe('loofta');
     for (const h of [`#pair=evil.${NONCE}`, `#pair=loofta.${NONCE}x`, `#pair=loofta.${NONCE.toUpperCase()}`, `pair=Loofta.${NONCE}`, '#claim=x', '']) {

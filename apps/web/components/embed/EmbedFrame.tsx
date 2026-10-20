@@ -678,6 +678,8 @@ function LinkPay(props: PayProps & { payee?: Payee }) {
     return () => clearInterval(timer);
   }, [session]);
   const covered = short === 0n || maturing >= short;
+  // the funds on their way: the tab is open, or it said its payment left and closed (lisavideo f2); no Top up then
+  const landing = !!session && (session.alive() || session.funded());
   // what a top-up must add: at least the shortfall, never under the smallest note; beyond one note no top-up adds it
   // (the payment of the user's balance into this one makes one note): said here, nothing asked (the tab drops such an ask)
   const least = params?.V_min ?? 0n;
@@ -926,7 +928,7 @@ function LinkPay(props: PayProps & { payee?: Payee }) {
     else if (refused) [line, tone, testid] = [t("v2.embed.gateAgain"), "text-p01-yellow", "embed-gate-again"];
     else if (amountWrong) [line, tone] = [amountWrong, "text-p01-yellow"];
     else if (tooBig) [line, tone] = [t("v2.embed.tooBig").replace("{diff}", formatSol(want! - cap)), "text-p01-yellow"];
-    else if (!covered) [line, wait] = session?.alive() ? [t("v2.embed.fundWaitingShort"), true] : [t("v2.embed.missing").replace("{amount}", formatSol(short)), false];
+    else if (!covered) [line, wait] = landing ? [t("v2.embed.fundWaitingShort"), true] : [t("v2.embed.missing").replace("{amount}", formatSol(short)), false];
     else if (check.ok && !prepared && state.phase === "idle") line = t("v2.embed.provingShort");
     else if (prepared && !gate.armed && state.phase === "idle") line = t("v2.embed.gateShort");
     // change given up: said in the line before the click, once the button is awake (the lead 2026-10-18)
@@ -937,7 +939,7 @@ function LinkPay(props: PayProps & { payee?: Payee }) {
       </p>
     );
     // the same light styx.cash tab, opened again: it pays what is missing, then closes; it shows the line itself
-    const funding = !covered && !session?.alive() && !tooBig;
+    const funding = !covered && !landing && !tooBig;
     const action = funding ? (
       <FRAME_KEY.Setup integrator={integrator} fundOnly compact hint={lineEl} onWords={(_w, s) => onSession(s)} />
     ) : stuck ? (
@@ -1029,7 +1031,7 @@ function LinkPay(props: PayProps & { payee?: Payee }) {
       {!covered && !tooBig && (
         <div className="space-y-2" data-testid="embed-fund">
           <p className="text-xs text-p01-text-muted">{t("v2.embed.fundLine").replace("{amount}", formatSol(short))}</p>
-          {session?.alive() ? (
+          {landing ? (
             <p className="text-xs text-p01-text-muted">{t("v2.embed.fundWaiting")}</p>
           ) : (
             // the same light styx.cash tab, opened again: it pays what is missing, then closes
@@ -1643,7 +1645,7 @@ export function Withdraw({ integrator, onBack, preset }: { integrator: Integrato
       : blocked
         ? lineEl(t("v2.embed.tabBlocked"), "text-p01-yellow")
         : max < least
-          ? lineEl(t(arriving > 0n ? "v2.embed.withdrawArriving" : "v2.embed.withdrawNone"))
+          ? lineEl(t(arriving > 0n || preset !== undefined ? "v2.embed.withdrawArriving" : "v2.embed.withdrawNone"))
           : lineEl(t("v2.embed.withdrawHint"));
     foot = (
       <>

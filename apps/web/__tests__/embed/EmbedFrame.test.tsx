@@ -974,6 +974,48 @@ describe('sdkux-2026-10-17: the frame inline in the partner card (the loader con
     expect(ferries()).toHaveLength(0);
   });
 
+  it('lisavideo f2: the tab paid and closed: the funds are landing, beside the ferryman, never Top up again; only its own tab says so; Top up again 15 min later', async () => {
+    inline();
+    const short = wallet({ ready: 0n });
+    live.value = { wallet: short as never, depositSigner: null, privateBalance: null, opening: false };
+    const tab = { postMessage: vi.fn(), closed: false };
+    const open = vi.spyOn(window, 'open').mockImplementation(() => tab as unknown as Window);
+    await frame();
+    deliver(LOOFTA, parent, { type: 'styx:open', v: 2, id: ID, mode: 'link', amount: '0.25' });
+    fireEvent.click(await screen.findByTestId('embed-pair-start'));
+    const nonce = /#pair=loofta\.([0-9a-f]{32})$/.exec(String(open.mock.calls[0][0]))![1];
+    deliver(window.location.origin, tab, { type: 'styx:pair', v: 1, integrator: 'loofta', nonce, words: WORDS });
+    await waitFor(() => expect(screen.getByTestId('embed-line').textContent).toBe(en.v2.embed.fundWaitingShort));
+    // the clock alone is faked: the frame's own look every 2 s stays real
+    vi.useFakeTimers({ toFake: ['Date'] });
+    const line = () => screen.getByTestId('embed-line').textContent;
+    try {
+      // its word from another window, another origin or another nonce: nothing
+      deliver(window.location.origin, {}, { type: 'styx:funded', v: 1, nonce });
+      deliver(LOOFTA, tab, { type: 'styx:funded', v: 1, nonce });
+      deliver(window.location.origin, tab, { type: 'styx:funded', v: 1, nonce: nonce.replace(/^./, (c) => (c === '0' ? '1' : '0')) });
+      // closed without that word: the shortfall again, with Top up
+      tab.closed = true;
+      await waitFor(() => expect(line()).toBe('0.25065 SOL missing.'), { timeout: 5_000 });
+      expect(screen.getByTestId('embed-pair-start')).toBeInTheDocument();
+      // the tab said its payment left, then closed: landing, beside the ferryman, no Top up
+      deliver(window.location.origin, tab, { type: 'styx:funded', v: 1, nonce });
+      await waitFor(() => expect(line()).toBe(en.v2.embed.fundWaitingShort), { timeout: 5_000 });
+      expect(screen.getByTestId('embed-line').querySelector('[data-testid="ferry"]')).not.toBeNull();
+      expect(screen.queryByTestId('embed-pair-start')).toBeNull();
+      // still landing 14 minutes later; past 15, the shortfall and Top up again
+      vi.setSystemTime(Date.now() + 14 * 60_000);
+      await act(async () => new Promise((r) => setTimeout(r, 2_500)));
+      expect(line()).toBe(en.v2.embed.fundWaitingShort);
+      vi.setSystemTime(Date.now() + 61_000);
+      await waitFor(() => expect(line()).toBe('0.25065 SOL missing.'), { timeout: 5_000 });
+      expect(screen.getByTestId('embed-pair-start')).toBeInTheDocument();
+    } finally {
+      vi.useRealTimers();
+    }
+    surfaceIsStatusesOnly();
+  }, 30_000);
+
   it('an amount the frame can never pay (under the smallest note) is said in the line, not a confirm that never wakes', async () => {
     inline();
     live.value = { wallet: wallet({ ready: 1_000_000_000n }) as never, depositSigner: null, privateBalance: null, opening: false };
@@ -1204,6 +1246,8 @@ describe('framedesign-2026-10-20 (founder): this site balance withdraws to the u
     deliver(LOOFTA, parent, { type: 'styx:open', v: 2, id: ID, mode: 'claim', secret: SECRET });
     fireEvent.click(await screen.findByTestId('embed-claim-wallet'));
     await screen.findByTestId('embed-withdraw');
+    // lisavideo f2: its first step says the claimed amount is on its way, not "nothing to withdraw"
+    expect(screen.getByTestId('embed-withdraw-line').textContent).toBe(en.v2.embed.withdrawArriving);
     paste(DEST);
     expect((screen.getByTestId('embed-withdraw-amount') as HTMLInputElement).value).toBe('0.2487');
     expect(screen.getByTestId('embed-withdraw-line').textContent).toBe(en.v2.embed.withdrawArriving);

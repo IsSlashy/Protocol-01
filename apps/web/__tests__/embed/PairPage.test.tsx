@@ -149,6 +149,8 @@ describe('the light pairing tab', () => {
     vi.useFakeTimers();
     act(() => runs.calls[0].onState({ phase: 'sent', slot: 9n }));
     expect(screen.getByTestId('pair-done')).toBeInTheDocument();
+    // lisavideo f2: the frame hears its payment left before the tab closes, to styx.cash's origin alone
+    expect(opener.postMessage).toHaveBeenCalledWith({ type: 'styx:funded', v: 1, nonce: NONCE }, window.location.origin);
     act(() => {
       vi.advanceTimersByTime(1_600);
     });
