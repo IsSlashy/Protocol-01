@@ -1512,15 +1512,19 @@ export function Withdraw({ integrator, onBack, preset }: { integrator: Integrato
   }
 
   const check = checkFreeAmount(amountText, { spendable: ready, fee, min: least, grid: EXIT_GRID_LAMPORTS });
-  const planned = useMemo((): { plan: PaymentPlan } | { error: string } | null => {
-    if (!wallet || !dest || !check.ok || state.step !== "confirm") return null;
+  // planned in an effect, never while drawing: the core's plan says its guard as an event, and every event draws
+  // this again (devnet wd1: planned while drawing, it looped until React stopped the frame, error 301)
+  const [planned, setPlanned] = useState<{ plan: PaymentPlan } | { error: string } | null>(null);
+  const planKey = wallet && dest && check.ok && state.step === "confirm" ? `${dest.address}:${check.lamports}:${ready}` : null;
+  useEffect(() => {
+    if (!wallet || !dest || !planKey || !check.ok) return setPlanned(null);
     try {
-      return { plan: wallet.planPayment({ to: { kind: "address", address: dest.address }, amountLamports: check.lamports, source: "auto" }) };
+      setPlanned({ plan: wallet.planPayment({ to: { kind: "address", address: dest.address }, amountLamports: check.lamports, source: "auto" }) });
     } catch (e) {
-      return { error: t(errorKey(said(e, "plan"), "generic")) };
+      setPlanned({ error: t(errorKey(said(e, "plan"), "generic")) });
     }
-    // planned again when the payment, the balance or the step changes
-  }, [wallet, dest, check.ok, check.ok ? check.lamports : 0n, state.step, tick]);
+    // planned again when the payment, the balance or the step changes, never on the plan's own event
+  }, [wallet, planKey]);
   const plan = planned && "plan" in planned ? planned.plan : null;
   // the self-link: this balance's own record, else the user's own balance's answer through the tab
   const selfLink = plan?.selfLink?.kind ?? dest?.selfLink ?? null;

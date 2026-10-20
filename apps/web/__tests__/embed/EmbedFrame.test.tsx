@@ -970,7 +970,17 @@ describe('framedesign-2026-10-20 (founder): this site balance withdraws to the u
       }),
       exitDiluted: vi.fn(async () => ({ pieces: [500_000_000n, 200_000_000n], kept: 0n, results: [] })),
     };
-    w.planPayment = vi.fn(() => ({ id: 'w', route: { route: 'v2' }, amount: 0n, to: { kind: 'address', address: DEST }, fee: 650_000n, abandonLamports: 0n, guard: { verdict: 'hold', reasons: [] }, ...(o.plan ?? {}) })) as never;
+    // as the core does: a plan says its guard as an event, at once (devnet wd1: the frame planned while drawing and
+    // looped on it until React stopped it)
+    const listeners: (() => void)[] = [];
+    w.on = ((l: () => void) => {
+      listeners.push(l);
+      return () => listeners.splice(listeners.indexOf(l), 1);
+    }) as never;
+    w.planPayment = vi.fn(() => {
+      listeners.forEach((l) => l());
+      return { id: 'w', route: { route: 'v2' }, amount: 0n, to: { kind: 'address', address: DEST }, fee: 650_000n, abandonLamports: 0n, guard: { verdict: 'hold', reasons: [] }, ...(o.plan ?? {}) };
+    }) as never;
     return w;
   };
   async function open(w: ReturnType<typeof withdrawer>) {
