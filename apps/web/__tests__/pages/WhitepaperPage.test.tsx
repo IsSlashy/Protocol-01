@@ -4,6 +4,7 @@ import { mkdtempSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import WhitepaperView from '@/app/whitepaper/WhitepaperView';
+import { IN_MONOREPO } from '../monorepo';
 import StyxFooter from '@/app/_styx/StyxFooter';
 import DocsPage from '@/app/docs/page';
 import { WhitepaperPdfFlag } from '@/lib/whitepaper/pdfFlag';
@@ -469,7 +470,8 @@ describe('/whitepaper: the v2 edition', () => {
     }
   });
 
-  it('backs every tag with a row of docs/CLAIMS-v2.md, and every row is used', () => {
+  // docs/CLAIMS-v2.md is in the Protocol-01 monorepo only; this runs there.
+  it.skipIf(!IN_MONOREPO)('backs every tag with a row of docs/CLAIMS-v2.md, and every row is used', () => {
     const paper = loadWhitepaperSource('v2');
     const claims = readFileSync(path.resolve(path.dirname(whitepaperPath('v2')), 'CLAIMS-v2.md'), 'utf8');
     const used = new Set(Array.from(paper.matchAll(/\bW(\d+)\b/g), (m) => Number(m[1])));

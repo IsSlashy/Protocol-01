@@ -32,10 +32,10 @@ import { coverColor } from "./veil/veil";
  *    note you spend (the web app hands you an older note: README, "What v1
  *    does protect");
  *  - the caption beside the pool names the crowd as it is: the other unspent
- *    notes of this one pool, not "every other note";
- *  - and the figure says in amber what the drawing cannot show: the older
- *    note comes from this deployment's stock, and the deployment knows which
- *    one it handed you.
+ *    notes of this one pool, not "every other note".
+ *
+ * Until 2026-10-02 the figure also said, under the drawing, that the older
+ * note comes from this deployment's stock; /app still says so.
  *
  * Every word is a dictionary key (landing.pool*), so both locales carry the
  * admission. The drawing uses no leaf number: an illustration must never read
@@ -639,10 +639,6 @@ export default function PoolDiagram() {
           {among.join(" ")}
         </p>
       ) : null}
-      <figcaption className="styx-pool-issuer">
-        <span className="styx-pool-issuer-tag">{t("landing.poolIssuerTag")}</span>
-        {t("landing.poolIssuer")}
-      </figcaption>
     </figure>
   );
 }

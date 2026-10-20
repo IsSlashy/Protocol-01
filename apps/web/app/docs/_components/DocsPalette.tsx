@@ -34,7 +34,6 @@ interface Props {
   onSelect: (id: string) => void;
   placeholder: string;
   emptyLabel: string;
-  statusAll: string;
   statusMove: string;
   chaptersLabel: string;
 }
@@ -59,7 +58,6 @@ export default function DocsPalette({
   onSelect,
   placeholder,
   emptyLabel,
-  statusAll,
   statusMove,
   chaptersLabel,
 }: Props) {
@@ -121,9 +119,11 @@ export default function DocsPalette({
     }
   };
 
+  // Nothing typed, nothing said: the line under the results used to read "Search every chapter by any word in it."
+  // (removed 2026-10-19). It stays in the page, empty, so a screen reader still hears the counts once you type.
   const status =
     terms.length === 0
-      ? statusAll
+      ? ""
       : results.length === 0
         ? emptyLabel
         : `${results.length} ${chaptersLabel} · ${statusMove}`;
@@ -133,6 +133,7 @@ export default function DocsPalette({
       <div className="styx-docs-search-backdrop" onClick={onClose} aria-hidden="true" />
       <div
         className="styx-docs-search"
+        data-lenis-prevent=""
         role="dialog"
         aria-modal="true"
         aria-label={placeholder}

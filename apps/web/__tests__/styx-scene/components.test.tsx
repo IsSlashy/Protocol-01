@@ -90,8 +90,8 @@ describe('the scenes, without a GPU', () => {
 });
 
 describe('the pool diagram', () => {
-  it('names what it shows, and says in words what it cannot', () => {
-    const { container } = render(<PoolDiagram />);
+  it('names what it shows', () => {
+    render(<PoolDiagram />);
     const art = screen.getByRole('img', { name: en.landing.poolAria });
     for (const text of [
       en.landing.poolNewTitle,
@@ -102,9 +102,8 @@ describe('the pool diagram', () => {
     ]) {
       expect(within(art).getByText(text)).toBeInTheDocument();
     }
-    const caption = container.querySelector('figcaption.styx-pool-issuer')!;
-    expect(caption.textContent).toContain(en.landing.poolIssuerTag);
-    expect(caption.textContent).toContain(en.landing.poolIssuer);
+    // The caption under the drawing (landing.poolIssuer) was removed on
+    // 2026-10-02 in the spizz/landing-tweaks PR; up for review.
     expect(getContext).not.toHaveBeenCalled();
   });
 

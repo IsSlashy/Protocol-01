@@ -21,7 +21,6 @@ import { buildDerivationMessage } from "@/lib/privacy/message";
 import { initStealthWorker } from "@/lib/privacy/workerClient";
 import { readRouteBase } from "@/lib/net/readRoute";
 import ChainCoinSelector from "./ChainCoinSelector";
-import TokenLogo from "./TokenLogo";
 import SendForm from "./SendForm";
 import ReceivePanel from "./ReceivePanel";
 import PoolPanel from "./PoolPanel";
@@ -665,35 +664,12 @@ export default function PayApp() {
     // the look of 2026-09-30 in the language of Spizz's front end. Classes and
     // structure only below; no condition, handler or prop moved.
     <div className="styx-app mx-auto w-full max-w-md md:max-w-2xl lg:max-w-5xl">
-      {/* ⚠️ THE STEPPER IS FOR THE FIRST THIRTY SECONDS, AND ONLY THOSE.
-          It guides connect → sign → use. Once `identity` exists both of its
-          first two steps are done and it is a permanent header saying so, above
-          an app the user is already inside — three lines of chrome on every tab,
-          every visit, telling them what they finished. It leaves when the last
-          step is reached. */}
-      {step < 2 && (
-        <div className="styx-app-stepper">
-          <Stepper current={step} />
-        </div>
-      )}
-
-      {/* Coin selector — always visible so users see multi-chain support */}
-      <div className="styx-app-asset">
-        <label className="styx-app-asset-label block text-xs uppercase tracking-wider text-p01-text-muted">
-          {t("pay.asset")}
-        </label>
-        {/* v2 switch on: SOL only, a static label with the Solana mark, no picker and no other asset. */}
-        {isStyxV2() ? (
-          <div className="glass styx-app-select flex w-full items-center gap-3 px-4 py-3" data-testid="v2-asset">
-            <TokenLogo symbol="SOL" size={32} />
-            <span className="text-left">
-              <span className="block font-mono text-sm text-p01-text">SOL</span>
-              <span className="block text-xs text-p01-text-muted">Solana</span>
-            </span>
-          </div>
-        ) : (
-          <ChainCoinSelector assets={selectorAssets} selected={asset} onSelect={setAsset} />
-        )}
+      {/* The stepper guides connect → sign → use. It used to leave once the
+          last step was reached, so step 3 had no header and read as a different
+          app from steps 1 and 2; since 2026-10-02 it stays, with "Send or
+          receive" as the current step. */}
+      <div className="styx-app-stepper">
+        <Stepper current={step} />
       </div>
 
       {/* Opened from a /pay link (founder 2026-10-07): what is being paid, above the connect and sign steps. */}
@@ -820,7 +796,7 @@ export default function PayApp() {
               <div className="flex items-center gap-3">
                 <div className="h-px flex-1 bg-p01-border" />
                 <span className="text-[11px] uppercase tracking-wider text-p01-text-muted">
-                  {t("pay.connect.orAnother")}
+                  {t("pay.connect.selectWallet")}
                 </span>
                 <div className="h-px flex-1 bg-p01-border" />
               </div>
@@ -840,19 +816,12 @@ export default function PayApp() {
             </div>
           )}
 
-          {walletsKnown && !p01Extension && (
+          {/* Only when there is nothing to press: with wallet buttons listed
+              above, a notice about the paused extension was noise (2026-10-02).
+              With none, the column would be empty, so it says what to install. */}
+          {walletsKnown && !p01Extension && externalWallets.length === 0 && (
             <div className="rounded-lg border border-p01-yellow/30 bg-p01-yellow/5 p-4 text-left">
-              <p className="text-sm text-p01-yellow">{t("pay.connect.noExtensionTitle")}</p>
-              <p className="mt-2 text-xs text-p01-text-muted">
-                {/* ⚠️ "below" pointed UPWARDS: the external-wallet block closes
-                    before this notice opens, and the only thing that follows is
-                    a branch nothing can reach. A tester told to look below sees
-                    nothing there. */}
-                {t("pay.connect.noExtensionBody")}
-                {externalWallets.length > 0
-                  ? t("pay.connect.noExtensionOthers")
-                  : t("pay.connect.noExtensionNone")}
-              </p>
+              <p className="text-xs text-p01-text-muted">{t("pay.connect.noWallet")}</p>
             </div>
           )}
           </div>
@@ -919,12 +888,13 @@ export default function PayApp() {
                   : t("pay.derive.neverStored"))}
             </p>
           </details>
+          </div>
+          <div className="styx-app-gate-actions">
+          {/* Right above the button it is about (2026-10-02). */}
           <div className="styx-app-admit flex items-start gap-2 rounded-lg border border-p01-yellow/30 bg-p01-yellow/5 p-3 text-xs text-p01-yellow">
             <ShieldQuestion className="mt-0.5 h-4 w-4 shrink-0" />
             {t("pay.derive.onlyOfficial")}
           </div>
-          </div>
-          <div className="styx-app-gate-actions">
           {deriveError && <p className="text-sm text-p01-red">{deriveError}</p>}
           <button
             className="btn-primary flex w-full items-center justify-center gap-2 disabled:opacity-50"
@@ -994,9 +964,11 @@ export default function PayApp() {
                   The loop variable is `tabId`, not `t`: `t` is the translator
                   in this component now, and a map that shadowed it would call
                   the tab id as a function. Renamed rather than aliasing the
-                  translator, so nothing here can quietly reach the wrong one. */}
+                  translator, so nothing here can quietly reach the wrong one.
+                  Shield ("pool") leads since 2026-10-03: it is the tab the app
+                  opens on, and the first thing a new note needs. */}
               {((chain === "solana"
-                ? ["send", "receive", "pool", "subscribe", "subs"]
+                ? ["pool", "send", "receive", "subscribe", "subs"]
                 : ["send", "receive"]) as Tab[]).map((tabId) => (
                 <button
                   key={tabId}
@@ -1016,6 +988,19 @@ export default function PayApp() {
                 </button>
               ))}
             </div>
+            {/* The asset, once there is something to do with it: the pool and
+                subscribe tabs read it. Until 2026-10-02 it floated above every
+                gate, before a wallet was even connected. With the v2 switch on
+                there is no asset at all: v2 is SOL only and AppV2 replaces this
+                step (2026-10-08; main showed a static SOL label above the steps). */}
+            {!isStyxV2() && (
+              <div className="styx-app-asset">
+                <label className="styx-app-asset-label block text-xs uppercase tracking-wider text-p01-text-muted">
+                  {t("pay.asset")}
+                </label>
+                <ChainCoinSelector assets={selectorAssets} selected={asset} onSelect={setAsset} />
+              </div>
+            )}
             <button
               onClick={reset}
               className="styx-app-wallet"

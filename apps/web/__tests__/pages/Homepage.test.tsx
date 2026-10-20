@@ -109,10 +109,10 @@ describe('Homepage, the Styx Protocol landing page', () => {
       ]);
     });
 
-    it('has a "Connect" link in the bar pointing to /app', () => {
+    it('has an "App" link in the bar pointing to /app', () => {
       const header = screen.getByRole('banner');
-      const connect = within(header).getByRole('link', { name: en.nav.connect });
-      expect(connect).toHaveAttribute('href', '/app');
+      const app = within(header).getByRole('link', { name: en.nav.app });
+      expect(app).toHaveAttribute('href', '/app');
     });
 
     it('offers the EN / FR switch in the bar, English pressed by default', () => {
@@ -205,8 +205,13 @@ describe('Homepage, the Styx Protocol landing page', () => {
       expect(h1.querySelector('br')).not.toBeNull();
       const lede = screen.getByText(`${en.hero.desc3} ${en.hero.desc4}`);
       const aside = lede.parentElement!;
-      expect(within(aside).getByRole('link', { name: en.nav.connect })).toHaveAttribute('href', '/app');
-      expect(within(aside).getByRole('link', { name: en.hero.documentation })).toHaveAttribute('href', '/docs');
+      // The app is the next section, so the hero scrolls to it instead of
+      // sending anybody to /app (2026-10-02).
+      const links = within(aside).getAllByRole('link');
+      expect(links.map((a) => a.textContent)).toEqual([en.hero.tryStyx, en.hero.documentation]);
+      expect(links[0]).toHaveAttribute('href', '#app');
+      expect(links[1]).toHaveAttribute('href', '/docs');
+      expect(document.getElementById('app')).not.toBeNull();
     });
     // Ported from the deleted __tests__/components/Hero.test.tsx (2026-09-23):
     // this is now the only test that pins the line under the headline word for
@@ -217,6 +222,9 @@ describe('Homepage, the Styx Protocol landing page', () => {
     // proofs are hash-based, but the wallets and the stealth keys are Ed25519,
     // and one pool takes deposits (claims survey of the redesign, F1 and A5).
     // It now names what the proofs are and that devnet means test SOL.
+    //
+    // [2026-10-20] Spizz's line of 2026-10-02 (styx-fe, src/landing/Landing.tsx) was held back in the sync: its
+    // "without leaving a trail" and "no one can link the two" fail the claims guards (landing-copy.test.ts).
     it('pins the line under the headline word for word, claiming neither open source nor source available', () => {
       expect(en.hero.desc3).toBe(
         'Hash-based proofs checked on-chain, stealth addresses, a shielded pool. Live on devnet, test SOL only.'
@@ -262,7 +270,7 @@ describe('Homepage, the Styx Protocol landing page', () => {
     // honest line is "no real funds" and "not externally audited" (claims
     // survey of the redesign, E2). It is a dictionary key now, in both locales.
     it('renders the Footer, with its devnet warning and the discreet waitlist admin entrance', () => {
-      expect(en.footer.caveat).toBe('Devnet only, test SOL, no real funds. Not externally audited.');
+      expect(en.footer.caveat).toBe('Devnet only, no real funds. Not externally audited.');
       expect(fr.footer.caveat.length).toBeGreaterThan(0);
       expect(screen.getByText(en.footer.caveat)).toBeInTheDocument();
       expect(screen.queryByText(/The system cannot see you/)).toBeNull();
@@ -286,9 +294,9 @@ describe('Homepage, the Styx Protocol landing page', () => {
   });
 
   describe('App Button in Navigation', () => {
-    it('has one "Connect" CTA button in the bar, opening the app', () => {
+    it('has one "App" CTA button in the bar, opening the app', () => {
       const header = screen.getByRole('banner');
-      const ctaButton = within(header).getByRole('link', { name: en.nav.connect });
+      const ctaButton = within(header).getByRole('link', { name: en.nav.app });
       expect(ctaButton).toHaveAttribute('href', '/app');
       expect(ctaButton.className).toContain('styx-btn');
     });

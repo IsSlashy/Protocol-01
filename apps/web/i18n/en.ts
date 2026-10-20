@@ -11,9 +11,8 @@ const en = {
     explorer: 'Explorer',
     careers: 'Careers',
     sdk: 'SDK',
-    // The bar's one call to action, to /app, and the landing's first button
-    // (Spizz's "Connect", 2026-09-30).
-    connect: 'Connect',
+    // The bar's one call to action, to /app (2026-10-02; was "Connect").
+    app: 'App',
     // The toggle that shows the links under the bar below 720 px (StyxHeader).
     menu: 'Menu',
     close: 'Close',
@@ -105,14 +104,18 @@ const en = {
   // ── Hero ───────────────────────────────────────────────────
   homeSimple: {
     linksLabel: 'Where to go next',
-    devnetShort: 'Devnet. Test tokens, not real funds. Not audited.',
-    docsLine: 'How the pool, the proofs and the stealth addresses work, with what each one does not do.',
+    devnetShort: 'Test tokens, not real funds. Not audited.',
+    docsLine: 'How the pool, the proofs and the stealth addresses work, and where each one stops.',
     sdkLine: 'Stealth addresses, merchant buttons and registry clients for your own code. The buttons hand requests to the wallet extension, which is paused, and pool calls are not in the published SDKs yet. Devnet only.',
-    roadmapLine: 'What is live, what is next, and what a mainnet deployment still needs.',
+    roadmapLine: 'What’s live, what’s next, and what mainnet still needs.',
   },
   hero: {
+    // v1 only (the v2 switch shows v2site.hero.desc3 and v2.hero.desc4). Spizz's 2026-10-02 line was held back in the
+    // 2026-10-20 sync: "without leaving a trail" and "no one can link the two" fail the claims guards
+    // (landing-copy.test.ts, claims-lexicon.test.ts), and desc4 must say who can spend an issued note.
     desc3: 'Hash-based proofs checked on-chain, stealth addresses, a shielded pool. Live on devnet, test SOL only.',
     desc4: 'Your wallet keys stay on your device. A note this deployment hands you is not yours alone: it can spend it until you do. No KYC.',
+    tryStyx: 'Try Styx',
     documentation: 'Read the docs',
   },
   landing: {
@@ -124,23 +127,17 @@ const en = {
     // The headline, in Spizz's words and on his two lines (founder, 2026-09-30).
     titleLine1: 'Private payments',
     titleLine2: 'on Solana',
-    appIndex: 'Devnet app',
-    appTitle: 'The app, on devnet',
-    howIndex: 'How it works',
+    appTitle: 'Try Styx, on devnet',
     howTitle: 'How Styx works',
-    how1: 'The chain shows every deposit and every spend. What it is built not to show is which deposit a spend came from.',
-    how2: 'STARKs, with no trusted setup. Hybrid X25519 + ML-KEM-768 stealth addresses, keyed from an Ed25519 wallet.',
-    how3: 'Built to be checked: the white paper and its claims ledger are public; the code has been private since 2026-10-02. Not externally audited.',
-    exchangeTag: 'In the older-note exchange',
-    exchange: 'Your 1 SOL funds a note in a shielded pool and you spend a different, older one, so a chain reader cannot match your spend to your payment by its fingerprint. The deployment that hands you that note knows which one it is and can spend it until you do, and on a quiet pool the timing can still pair them.',
+    how1: 'Every deposit and every spend is public. The link between them is what the pool is built to hide.',
+    how2: 'STARK proofs, no trusted setup. Stealth addresses use hybrid X25519 + ML-KEM-768, keyed from your Ed25519 wallet.',
+    how3: 'Built to be verified, not believed. The white paper and its claims ledger are public; the code has been private since 2026-10-02. Not externally audited.',
     poolNewTitle: 'NEW NOTE',
     poolNewNote: 'your 1 SOL funds it',
     poolOldTitle: 'OLDER NOTE',
     poolOldNote: 'the one you spend',
-    poolAmong: 'among the other\nunspent notes\nof this pool',
+    poolAmong: 'Mixed among\nthe other\nunspent notes\nwithin the pool',
     poolAria: 'Your 1 SOL funds a new note in the pool. You spend an older note, so a chain reader cannot match the two by their fingerprint. The deployment that issued the older note still knows it is yours.',
-    poolIssuerTag: 'The v1 trust point',
-    poolIssuer: 'The older note comes from this deployment’s stock. It derived that note, knows which one it handed you, and can spend it until you do.',
   },
 
   // ── Waitlist ───────────────────────────────────────────────
@@ -245,8 +242,8 @@ const en = {
     security: 'Security',
     disclaimer: 'In active development. Not audited. Use at your own risk.',
     whitepaper: 'White paper',
-    brandLine: 'Private payments on Solana. Shielded pool, hash-based STARK proofs, hybrid X25519 + ML-KEM-768 stealth addresses keyed from an Ed25519 wallet. Formerly Protocol 01.',
-    caveat: 'Devnet only, test SOL, no real funds. Not externally audited.',
+    brandLine: 'Private payments on Solana, built on a shielded pool and STARK proofs.',
+    caveat: 'Devnet only, no real funds. Not externally audited.',
     extensionPaused: 'Extension (paused)',
     // The column headings and links of the footer (StyxFooter), which were
     // English literals in both locales until 2026-09-30.
@@ -292,7 +289,8 @@ const en = {
   roadmap: {
     title: 'ROADMAP',
     heroSubtitle: 'STYX PROTOCOL // DEVELOPMENT ROADMAP',
-    heroTitle: 'Building Private Finance',
+    heroTitle: 'Building',
+    heroTitleAccent: 'Private Finance',
     heroDesc: 'What runs on devnet today, what was built and then paused or retired, and what is being built next.',
     shipped: 'SHIPPED',
     inProgress: 'IN PROGRESS',
@@ -316,7 +314,6 @@ const en = {
     disclaimer: 'This software is in active development. Not audited. Use at your own risk.',
     // Dashboard + phase tabs
     shippedLabel: 'shipped',
-    currentFocus: 'Current focus',
     overallProgress: 'Where things stand',
     admissionBody: 'Devnet only, test SOL, no real funds. Not externally audited: the only review so far is an internal, AI-assisted audit, with 79 confirmed findings, 1 of them critical (README).',
     countInUse: 'shipped, in use',
@@ -782,7 +779,6 @@ const en = {
     searchPlaceholder: 'Search docs…',
     searchHint: 'Ctrl K',
     searchEmpty: 'No matching topics',
-    searchStatusAll: 'Search every chapter by any word in it.',
     searchStatusNone: 'No chapter contains every one of those words.',
     searchStatusMove: '↑ ↓ to move, Enter to open',
     searchChapters: 'chapters',
@@ -1570,7 +1566,8 @@ const en = {
       // The default Shield click can hand the buyer an older note from this
       // deployment's stock (a contribution, PoolPanel) and the exchange always
       // does; the result card said so after the fact (pool.contributedNote),
-      // the entry screen did not. Same facts as landing.poolIssuer.
+      // the entry screen did not. (The landing said the same under its pool
+      // diagram until 2026-10-02.)
       trustTag: 'The v1 trust point',
       trustBody: 'Shield can hand you an older note from this deployment’s stock instead of the note your payment creates. This deployment derived that note, knows which one it handed you, and can spend it until you do.',
       limit5Title: 'A note this deployment hands you is not yours alone',
@@ -1960,7 +1957,7 @@ const en = {
       scanning: 'Scanning…',
       rescan: 'Rescan',
       checkingOlder: 'Still checking for older notes — anything found will be added here.',
-      empty: 'Nothing to send yet. Open the Shield tab and shield one first. You send a whole note, not an amount, so a note is always one of the fixed pool sizes.',
+      empty: 'Nothing to send yet. Shield a note on the Shield tab first: you send a whole note, not an amount.',
       recipientLabel: 'Recipient’s address',
       addressOk: 'Address looks right',
       addressBad: 'That is not one of these addresses. They start with "p01pq:".',
@@ -1990,13 +1987,11 @@ const en = {
       pathStored: 'The note carries its Merkle path, so the recipient can withdraw without rebuilding the pool’s history.',
       another: 'Send another note',
       discSummary: 'What sending hides, and what it does not',
-      discLead: 'No transaction is sent, so the handoff itself leaves nothing on chain.',
-      discNoTx: 'Sending a note moves nothing on chain: the recipient simply ends up holding its secrets. There is no transfer to observe, so there is no sender, no recipient, no amount and no timing for anyone to correlate, and no fee.',
-      discPhone: 'What it does not hide depends on the client they withdraw from, and sending a note does not let you pick it. From the phone, for a note deposited recently, the spend is proven on circuit 7 as well and no commitment reaches the wire. On any note that cannot be proven on the newer circuit, from any client, the withdrawal publishes the same note commitment your deposit published, so that exit is publicly matchable to your deposit. Measured on devnet.',
-      discExtension: 'From the Protocol 01 extension, for a note deposited recently, the commitment stays off the wire — but nothing else does: there the recipient’s own wallet signs the withdrawal and rents the proof buffer, so it names them directly whichever circuit proves it.',
-      discWeb: 'From this web app, for a note deposited recently, it no longer does: the spend is proven on a single circuit-7 proof and no commitment reaches the wire. A note deposited before we randomised the blinding is the exception — it carries its deposit epoch instead, which makes its leaf findable from the published nullifier by trying a few thousand epochs, so this app does not spend it on circuit 7 rather than pretend. Nor does it spend it on the older C1 + C3 pair any more: that pair republishes the commitment and binds no payee, so a copy of its public proof could redirect the note. Such a note cannot be spent from this web app until v2; the phone still spends it the old way. Either way, what changes is only the tie to your deposit: the withdrawal still names the address being paid, and whoever funded it is still one hop behind the fee payer. The handoff is invisible in every case; the note leaving the pool is not.',
-      discKeepCopy: 'You keep a spendable copy. The note is not consumed or locked by sending it; whoever withdraws first wins.',
-      discCurious: 'For the curious: a note is identified by its leaf number and public commitment, and the sealed string is encrypted to the recipient’s p01pq: address with X25519 plus ML-KEM-768, a post-quantum scheme. Those keys are derived from one signature of the recipient’s Ed25519 wallet key, so the scheme is only as strong as that key: a quantum computer that breaks it can derive them again and open any sealed string kept from the handoff.',
+      discLead: 'You hand a shielded note to someone’s address. Nothing goes on chain until they withdraw it.',
+      discNoTx: 'The handoff is not a transaction: no transfer, no amount, no timing and no fee for anyone to see.',
+      discWeb: 'Their withdrawal is public: it names the address it pays, and its fee payer is one step from whoever funded it. Withdrawn here or on the phone, a recent note does not republish your deposit’s commitment. An older note can only be withdrawn on the phone, which does republish it, so that exit is publicly matchable to your deposit. From the paused extension, the recipient’s own wallet signs the withdrawal, which names them.',
+      discKeepCopy: 'You keep a spendable copy until one of you withdraws it. Whoever goes first gets it.',
+      discCurious: 'The sealed note is encrypted with X25519 plus ML-KEM-768, a post-quantum scheme, but those keys are derived from the recipient’s Ed25519 wallet key: a quantum computer that breaks that key could derive them again and open the note.',
       stealthRecipient: 'Recipient',
       stealthPlaceholder: 'Wallet address, or a p01pq: address',
       stealthResolved: 'Resolved {label} · v2 hybrid',
@@ -2064,15 +2059,9 @@ const en = {
       detail:
         'Everything here runs on a P01 key: subscriptions belong to it and notes are sealed to it. A deposit costs you one signature — the denomination, a 0.3% protocol fee and a 1% operator fee — while this deployment fronts the refundable proof rent and takes it back afterwards. Recipient addresses are hybrid post-quantum. The signature that pays is Ed25519 and stays Ed25519.',
       p01Button: 'Connect the P01 extension',
-      orAnother: 'or another wallet',
+      selectWallet: 'Select wallet',
       otherButton: 'Connect {name}',
-      noExtensionTitle: 'The P01 extension is not installed.',
-      noExtensionBody:
-        'Install it and reload.',
-      noExtensionOthers:
-        ' Or use one of the wallets above.',
-      noExtensionNone:
-        ' Or install Phantom.',
+      noWallet: 'No wallet found. Install Phantom or another Solana wallet, then reload.',
     },
     derive: {
       title: 'Create your keys',

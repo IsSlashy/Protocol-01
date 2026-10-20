@@ -8,8 +8,6 @@ import {
 import { Connection } from "@solana/web3.js";
 import { WalletModalProvider } from "@solana/wallet-adapter-react-ui";
 import {
-  PhantomWalletAdapter,
-  SolflareWalletAdapter,
   CoinbaseWalletAdapter,
   LedgerWalletAdapter,
   TorusWalletAdapter,
@@ -77,11 +75,13 @@ export function WalletProvider({
   const connection = useMemo(() => (rpc.routed ? pageReadRoute(rpc.torBase)?.connection() : null) ?? new Connection(rpc.endpoint, { commitment: "confirmed" }), [rpc]);
   const value = useMemo(() => ({ connection }), [connection]);
 
-  // Wallets to support
+  // Wallets that do not announce themselves. Phantom and Solflare are not here:
+  // they register through the Wallet Standard, and their legacy adapters find
+  // the wallet through window.phantom / window.solana, which another extension
+  // can claim. With Backpack installed, "Connect Phantom" sent the signature
+  // request to Backpack (2026-10-02).
   const wallets = useMemo(
     () => [
-      new PhantomWalletAdapter(),
-      new SolflareWalletAdapter(),
       new CoinbaseWalletAdapter(),
       new LedgerWalletAdapter(),
       new TorusWalletAdapter(),

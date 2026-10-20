@@ -1,6 +1,7 @@
 import { defineConfig } from 'vitest/config';
 import react from '@vitejs/plugin-react';
 import path from 'node:path';
+import { IN_MONOREPO, MONOREPO_ONLY_FILES } from './__tests__/monorepo';
 
 export default defineConfig({
   plugins: [react()],
@@ -119,6 +120,8 @@ export default defineConfig({
     // Folded back in on 2026-07-27: 310 passing, 0 failing. `vitest.ui.config.ts`
     // is kept for running the rendering suites alone; this default run now
     // covers everything, so the gate means what it says.
-    exclude: ['node_modules', 'dist', '.next'],
+    // Outside Protocol-01 (the styx-web extraction), the files that read
+    // monorepo-only sources are left out; see __tests__/monorepo.ts.
+    exclude: ['node_modules', 'dist', '.next', ...(IN_MONOREPO ? [] : MONOREPO_ONLY_FILES)],
   },
 });

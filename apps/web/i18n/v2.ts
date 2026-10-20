@@ -478,9 +478,9 @@ export const v2En = {
     metaDescription: 'Open it to pay or to receive privately on Solana.',
   },
   landing: {
-    how1: 'The chain sees every deposit and every payment. Styx is built so it sees neither which deposit a payment came from, nor its amount.',
-    how2: 'STARK proofs computed on your device, with no secret setup ceremony. A payment to a Styx address is sealed for its recipient with post-quantum encryption, ML-KEM-768, combined with X25519.',
-    how3: 'Checked by Solana: an on-chain program verifies every proof in full, with no committee and no enclave.',
+    how1: 'Every deposit and every payment is public. Which deposit paid, and how much, is what Styx is built to hide.',
+    how2: 'STARK proofs made on your device, with no secret setup. A payment to a Styx address is sealed for its recipient with ML-KEM-768 and X25519, a post-quantum pair.',
+    how3: 'Checked by Solana: an on-chain program verifies every proof in full. No committee, no enclave.',
   },
   diagram: {
     aria: 'Three deposits enter the pool through public doors. Inside, every note looks the same, whatever it holds. At a payment several notes light up at once: one sealed note leaves for the receiver and the change flows back into the pool.',
@@ -491,11 +491,6 @@ export const v2En = {
     payNote: 'one sealed note, amount hidden',
     which: 'which one paid?',
     change: 'the change flows back',
-    among: 'Every note looks the same. At a payment, several light up at once.',
-    receiver: 'The receiver sees what they get, not where it came from.',
-    limitsTag: 'What the drawing does not show',
-    limits: 'On a quiet pool, timing and amount can still give a payment away. Sends leave at once; the app says so when few people are around.',
-    limits2: 'This site sees your IP address when it passes a payment or a chain read on; Helius sees only our servers.',
   },
   embed: {
     askedBy: 'Opened by {name}',
@@ -614,7 +609,6 @@ export const v2En = {
   },
   footer: {
     brandLine: 'Private payments on Solana.',
-    codeNote: 'Code private since 2026-10-02. No KYC.',
   },
 };
 
@@ -1088,9 +1082,9 @@ export const v2Fr: typeof v2En = {
     metaDescription: 'Ouvrez-le pour payer ou recevoir en privé sur Solana.',
   },
   landing: {
-    how1: 'La chaîne voit chaque dépôt et chaque paiement. Styx est conçu pour qu’elle ne voie ni de quel dépôt vient un paiement, ni son montant.',
-    how2: 'Des preuves STARK calculées sur votre appareil, sans cérémonie secrète. Un paiement vers une adresse Styx est scellé pour son destinataire avec un chiffrement post-quantique, ML-KEM-768, combiné à X25519.',
-    how3: 'Vérifié par Solana : un programme on-chain contrôle chaque preuve en entier, sans comité ni enclave.',
+    how1: 'Chaque dépôt et chaque paiement sont publics. Quel dépôt a payé, et combien, c’est ce que Styx est conçu pour cacher.',
+    how2: 'Des preuves STARK calculées sur votre appareil, sans setup secret. Un paiement vers une adresse Styx est scellé pour son destinataire avec ML-KEM-768 et X25519, une paire post-quantique.',
+    how3: 'Vérifié par Solana : un programme on-chain contrôle chaque preuve en entier. Ni comité, ni enclave.',
   },
   diagram: {
     aria: 'Trois dépôts entrent dans la pool par des portes publiques. Dedans, toutes les notes se ressemblent, quoi qu’elles contiennent. Au paiement, plusieurs notes s’allument en même temps : une note scellée part vers le destinataire et la monnaie retourne dans la pool.',
@@ -1101,11 +1095,6 @@ export const v2Fr: typeof v2En = {
     payNote: 'une note scellée, montant caché',
     which: 'laquelle a payé ?',
     change: 'la monnaie retourne',
-    among: 'Toutes les notes se ressemblent. Au paiement, plusieurs s’allument en même temps.',
-    receiver: 'Le destinataire voit ce qu’il reçoit, pas d’où ça vient.',
-    limitsTag: 'Ce que le dessin ne montre pas',
-    limits: 'Sur un pool calme, l’heure et le montant peuvent encore trahir un paiement. Les envois partent tout de suite ; l’app le dit quand il y a peu de monde.',
-    limits2: 'Ce site voit votre adresse IP quand il transmet un paiement ou une lecture de la chaîne ; Helius ne voit que nos serveurs.',
   },
   embed: {
     askedBy: 'Ouvert par {name}',
@@ -1224,6 +1213,5 @@ export const v2Fr: typeof v2En = {
   },
   footer: {
     brandLine: 'Paiements privés sur Solana.',
-    codeNote: 'Code privé depuis le 2026-10-02. Sans KYC.',
   },
 };

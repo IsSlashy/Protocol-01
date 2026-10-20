@@ -40,7 +40,6 @@ import QRCode from "react-qr-code";
 import type { PublicKey } from "@solana/web3.js";
 import {
   Check,
-  ChevronRight,
   Copy,
   Download,
   Loader2,
@@ -553,21 +552,22 @@ export default function ReceivePanel({
             ) : (
               /* What receiving does and does not hide. Full text delivered as a
                  one-line summary plus a fold, open on the first visit. */
+              /* The same plain "+" fold as the Shield tab's cost line, not a
+                 bordered box (2026-10-03). */
               <details
-                className="group rounded-lg border border-p01-cyan/30 bg-p01-cyan/5"
+                className="text-xs text-p01-text-muted"
                 open={disclosureOpen}
                 onToggle={(e) => setDisclosureOpen(e.currentTarget.open)}
               >
-                <summary className="flex cursor-pointer select-none items-start gap-2 p-3 text-xs text-p01-cyan [&::-webkit-details-marker]:hidden">
-                  <ChevronRight className="mt-0.5 h-3.5 w-3.5 shrink-0 transition-transform group-open:rotate-90" />
-                  <span>{t("pay.receive.discSummary")}</span>
+                <summary className="cursor-pointer marker:text-p01-text-dim">
+                  {t("pay.receive.discSummary")}
                 </summary>
-                <div className="space-y-2 px-3 pb-3 text-xs text-p01-cyan/90">
-                  <p className="font-medium text-p01-cyan">{t("pay.receive.discLead")}</p>
+                <div className="mt-1.5 space-y-2 pl-4 text-p01-text-dim">
+                  <p>{t("pay.receive.discLead")}</p>
                   <p>{t("pay.receive.discNoTx")}</p>
-                  <p className="text-p01-yellow">{t("pay.receive.discWhere")}</p>
-                  <p className="text-p01-yellow">{t("pay.receive.discFirstSpend")}</p>
-                  <p className="text-p01-cyan/70">{t("pay.receive.discCurious")}</p>
+                  <p>{t("pay.receive.discWhere")}</p>
+                  <p>{t("pay.receive.discFirstSpend")}</p>
+                  <p>{t("pay.receive.discCurious")}</p>
                 </div>
               </details>
             )}

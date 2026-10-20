@@ -143,6 +143,12 @@ export default function AppVeil() {
           const rect = element.getBoundingClientRect();
           if (rect.width > 0 && rect.height > 0) {
             within = toAnchor(rect, stage);
+            // Its top-left corner holds cover, three cells by two from the box's corner (the box is rarely on the grid,
+            // so its first row and columns are already covered and a smaller anchor lands in them): the two clearings
+            // overlap there and opened the band right up to the box, a ruled right angle where every other edge
+            // steps. The anchor's hill and the noise step it like the rest (2026-10-19); the boat stays clear, as
+            // cleared cells never take field cover.
+            anchors.push(toAnchor(new DOMRect(rect.left, rect.top, 3 * cell, 2 * cell), stage));
             // The core: the box less three cells each side (less, on a small window), so the veil's hollow breaks the
             // band between core and box up in steps instead of opening a ruled rectangle.
             const insetX = Math.min(rect.width * 0.15, CORE_INSET_CELLS * cell);

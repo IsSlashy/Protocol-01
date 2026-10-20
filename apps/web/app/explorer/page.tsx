@@ -219,12 +219,16 @@ export default function ExplorerPage() {
   const v1n = (n: number) => String(v2On ? n + 3 : n).padStart(2, "0");
 
   return (
-    <StyxShell>
+    <StyxShell className="cx-explorer">
+      {/* The paper masthead, with no waves and no rule since 2026-10-19 (it had waves="corner"; cx-mast-norule,
+          content.css). */}
       <ContentMast
-        waves="corner"
-        overline={t("explorer.badge")}
-        before={
-          <p className="cx-mast-sub">
+        className="cx-mast-norule"
+        // The live chip sits on the overline's line, after "Network explorer" (2026-10-19; it had a line of its own
+        // under it). explorer.css lays the line out as a row.
+        overline={
+          <>
+            <span>{t("explorer.badge")}</span>
             <span className="styx-chip">
               <span
                 className="styx-dot"
@@ -234,7 +238,7 @@ export default function ExplorerPage() {
               {live ? t("explorer.statusLive") : t("explorer.statusOffline")}
               <span style={{ color: "var(--styx-faint)" }}>&middot; {m?.network ?? "devnet"}</span>
             </span>
-          </p>
+          </>
         }
         title={
           <>

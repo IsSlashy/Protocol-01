@@ -69,11 +69,11 @@ describe('the header on a phone', () => {
       en.nav.careers,
       en.waitlist.navLabel,
     ]);
-    expect(within(screen.getByRole('banner')).getByRole('link', { name: en.nav.connect })).toHaveAttribute('href', '/app');
+    expect(within(screen.getByRole('banner')).getByRole('link', { name: en.nav.app })).toHaveAttribute('href', '/app');
     expect(fr.waitlist.navLabel).not.toBe(en.waitlist.navLabel);
     expect(fr.founder.pageLabel).not.toBe(en.founder.pageLabel);
     expect(fr.nav.close).not.toBe(en.nav.close);
-    expect(fr.nav.connect).not.toBe(en.nav.connect);
+    expect(fr.nav.app).not.toBe(en.nav.app);
     expect(fr.nav.language).not.toBe(en.nav.language);
   });
 

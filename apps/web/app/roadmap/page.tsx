@@ -249,11 +249,16 @@ export default function RoadmapPage() {
 
   return (
     <StyxShell>
+      {/* The paper masthead, with no waves and no rule since 2026-10-19 (it had waves="corner"; cx-mast-norule,
+          content.css). */}
       <ContentMast
-        waves="corner"
-        size="short"
+        className="cx-mast-norule"
         overline={stripChevron(t("roadmap.heroSubtitle"))}
-        title={t("roadmap.heroTitle")}
+        title={
+          <>
+            {t("roadmap.heroTitle")} <span className="styx-gleam-strong">{t("roadmap.heroTitleAccent")}</span>
+          </>
+        }
         lede={t("roadmap.heroDesc")}
         aside={
           <div className="styx-admission">
@@ -306,11 +311,7 @@ export default function RoadmapPage() {
               </button>
             ))}
           </div>
-
-          <p className="styx-roadmap-focus">
-            <span className="styx-overline">{t("roadmap.currentFocus")}</span>
-            <span>{t(title(NEXT[0]))}</span>
-          </p>
+          {/* A "Current focus" line named the first in-progress item here until 2026-10-19. */}
         </div>
       </section>
 

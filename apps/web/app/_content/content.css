@@ -95,6 +95,17 @@
   background: var(--styx-accent);
 }
 
+/* A masthead with no rule between the title and the lede: no line, no blue
+   square; the space stays as margin (SDK and roadmap, 2026-10-19). */
+.cx-mast-norule .cx-mast-body {
+  padding-top: 0;
+  border-top: 0;
+}
+
+.cx-mast-norule .cx-mast-body::before {
+  content: none;
+}
+
 @media (min-width: 900px) {
   .cx-mast-body[data-cols="2"] {
     grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr);

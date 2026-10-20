@@ -26,6 +26,7 @@ import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import en from '@/i18n/en';
 import fr from '@/i18n/fr';
+import { IN_MONOREPO } from '../monorepo';
 
 const REPO = path.resolve(__dirname, '../../../..');
 const page = en.pay.page;
@@ -37,7 +38,8 @@ describe('premise: the web client withdraws a recent note on circuit 7, with a l
     expect(src).toMatch(/LEGACY_BLINDING_CEILING/);
   });
 
-  it('the circuit-7 public bytes on chain are nullifier, subtree root and the recipient digest only', () => {
+  // Reads programs/zk_shielded, which only the monorepo holds.
+  it.skipIf(!IN_MONOREPO)('the circuit-7 public bytes on chain are nullifier, subtree root and the recipient digest only', () => {
     const src = readFileSync(
       path.join(REPO, 'programs/zk_shielded/src/instructions/unshield_denominated_stark_v4.rs'),
       'utf8',

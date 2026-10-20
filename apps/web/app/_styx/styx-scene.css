@@ -326,13 +326,16 @@
   padding-block: clamp(1rem, 3vw, 2.5rem) clamp(4rem, 9vw, 7rem);
 }
 
+/* The same space under the title as "How Styx works" has below. */
 .styx-landing-app-head {
   max-width: 64rem;
-  margin: 0 auto clamp(1.75rem, 4vw, 2.75rem);
+  margin: 0 auto clamp(2.5rem, 7vw, 4.5rem);
 }
 
+/* The same italic title, at the same size, as "How Styx works" below. */
 .styx-landing-app-head .styx-h2 {
-  margin-top: 0.8rem;
+  margin-top: 0;
+  font-size: clamp(2.1rem, 4.2vw, 3.4rem);
 }
 
 .styx-landing-app-warn {
@@ -341,16 +344,20 @@
   margin-top: 1.5rem;
 }
 
-/* How it works: the points on the left, the pool on the right. */
+/* How it works: the points on the left, the pool on the right, in the same
+   centred 64rem column as the app above, so the two sections share an edge. */
 .styx-landing-how {
   position: relative;
-  border-top: 1px solid var(--styx-rule);
   padding-block: clamp(4rem, 9vw, 7.5rem) clamp(4.5rem, 10vw, 8rem);
 }
 
+/* The title on a row of its own across both columns; the row gap is the
+   space under it, the same as under "Try Styx, on devnet". */
 .styx-landing-how-inner {
+  max-width: 64rem;
+  margin-inline: auto;
   display: grid;
-  gap: clamp(3rem, 7vw, 6rem);
+  gap: clamp(2.5rem, 7vw, 4.5rem) clamp(3rem, 7vw, 6rem);
   align-items: start;
 }
 
@@ -361,7 +368,8 @@
 }
 
 .styx-landing-how-title {
-  margin: 1rem 0 clamp(2.5rem, 7vw, 4.5rem);
+  grid-column: 1 / -1;
+  margin: 0;
   font-size: clamp(2.1rem, 4.2vw, 3.4rem);
 }
 
@@ -383,14 +391,11 @@
   color: var(--styx-faint);
 }
 
-.styx-landing-exchange {
-  margin-top: clamp(2.5rem, 6vw, 4rem);
-  max-width: 40rem;
-}
-
-/* Three doors out: ink cards on the paper, each one a link as a whole. */
+/* Three doors out: ink cards on the paper, each one a link as a whole. The top
+   padding plus "How it works"' bottom padding makes the same gap as between
+   the app and "How it works" (2026-10-03). */
 .styx-landing-doors {
-  padding-block: 0 clamp(4rem, 9vw, 6.5rem);
+  padding-block: clamp(3.5rem, 8vw, 6.5rem) clamp(4rem, 9vw, 6.5rem);
 }
 
 .styx-doors {
@@ -477,6 +482,17 @@
   display: block;
 }
 
+/* Under the v2 canvas: the disc's square in ink, snapped to the same pixels as
+   the cells, so the canvas's fractional edge never shows the page or a band
+   past the grid (PoolDiagramV2.tsx, BLEED). */
+.styx-pool svg.styx-pool-under {
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  height: 100%;
+  pointer-events: none;
+}
+
 .styx-pool text {
   font-family: var(--styx-mono);
   text-anchor: middle;
@@ -489,6 +505,25 @@
   fill: var(--styx-ink);
   stroke: var(--styx-ink);
   stroke-width: 1;
+}
+
+/* On the v2 diagram the boxes are drawn like the channels and the cover's
+   cells: snapped to whole pixels and with no outline. An anti-aliased box with
+   a 1-unit stroke came out half a unit wider than its channel, and at a cell of
+   24.17px the two edges rounded apart, leaving a step where they meet
+   (2026-10-08). v2 pulses on its own rects (.styx-pool-box-pulse); the v1
+   diagram animates this stroke, so it keeps it. */
+.styx-pool[data-variant="v2"] .styx-pool-box {
+  stroke: none;
+  shape-rendering: crispEdges;
+}
+
+/* The pulse outline over each v2 box: its 1-unit stroke stuck out half a unit
+   past every box, wider than the channel under it, at all times. The frame's
+   pulse writes stroke-width as an attribute, which the stroke-width rule below
+   overrides, so it never moved; at rest it was only the overhang (2026-10-08). */
+.styx-pool[data-variant="v2"] .styx-pool-box-pulse {
+  stroke: none;
 }
 
 .styx-pool-water {
@@ -587,26 +622,6 @@
   font-size: 0.75rem;
   line-height: 1.5;
   color: var(--styx-muted);
-}
-
-/* What the drawing cannot show, in amber, under it. */
-.styx-pool-issuer {
-  margin: 1.25rem 0 0;
-  padding-left: 0.9rem;
-  border-left: 3px solid var(--styx-warn-line);
-  font-size: 0.875rem;
-  line-height: 1.6;
-  color: var(--styx-fg);
-}
-
-.styx-pool-issuer-tag {
-  display: block;
-  margin-bottom: 0.3rem;
-  font-family: var(--styx-mono);
-  font-size: 0.625rem;
-  letter-spacing: 0.18em;
-  text-transform: uppercase;
-  color: var(--styx-warn);
 }
 
 @media (max-width: 899px) {

@@ -177,6 +177,40 @@
   margin-bottom: 0.5rem;
 }
 
+/* In the toolbar, between the tabs and the wallet: the selector alone, as
+   narrow as its logo and symbol (the label and the coin's name are dropped
+   there), as tall as the tab cells. Its menu keeps the room the names need
+   and opens from the right edge, toward the tabs (2026-10-02). */
+.styx .styx-pay .styx-app-toolbar > .styx-app-asset {
+  display: block;
+  flex: none;
+  margin: 0;
+}
+
+.styx .styx-pay .styx-app-toolbar > .styx-app-asset :is(.styx-app-asset-label, .styx-app-select-name) {
+  display: none;
+}
+
+.styx .styx-pay .styx-app-toolbar > .styx-app-asset .styx-app-select {
+  height: 100%;
+  padding: 0.35rem 0.75rem;
+}
+
+.styx .styx-pay .styx-app-toolbar > .styx-app-asset .styx-app-select-menu {
+  right: 0;
+  width: max-content;
+  min-width: 100%;
+}
+
+/* Below 1024px the toolbar wraps and the selector can start a row at the left
+   edge, where a menu opening from its right edge would leave the screen: there
+   it grows across its row instead. */
+@media (max-width: 1023px) {
+  .styx .styx-pay .styx-app-toolbar > .styx-app-asset {
+    flex: 1 1 8rem;
+  }
+}
+
 .styx .styx-pay .styx-app-select {
   padding: 0.5rem 0.75rem;
   border: 1px solid var(--styx-rule-strong);
@@ -278,9 +312,6 @@
   margin-top: 0.9rem;
 }
 
-.styx .styx-pay .styx-app-gate-text > .styx-app-admit {
-  margin-top: 1.1rem;
-}
 
 .styx .styx-pay .styx-app-gate-actions {
   display: grid;
@@ -289,18 +320,33 @@
   min-width: 0;
 }
 
-/* The tabs and the wallet, on one line where they fit. */
+/* Step 3 in the same frame as the two gates (2026-10-02): the tabs, the asset
+   and the wallet are its top row, over a hairline, and the open tab below. */
 .styx .styx-pay .styx-app-ready {
   display: grid;
   gap: 1.5rem;
+  padding: clamp(1.25rem, 3vw, 2rem);
+  border: 1px solid var(--styx-fg);
+  background: var(--styx-panel);
 }
 
+/* Inside that frame the balance is a section like "Withdrawn" beside it, not
+   a second box. */
+.styx .styx-pay .styx-app-ready .styx-app-balance {
+  padding: 0;
+  border: 0;
+  background: transparent;
+}
+
+/* The tabs and the wallet, on one line where they fit. */
 .styx .styx-pay .styx-app-toolbar {
   display: flex;
   flex-wrap: wrap;
   align-items: stretch;
   justify-content: space-between;
   gap: 0.75rem 1.25rem;
+  padding-bottom: 1.5rem;
+  border-bottom: 1px solid var(--styx-rule);
 }
 
 /* A row of cells, the open tab filled in the ground's opposite. They wrap into
@@ -314,14 +360,17 @@
   border-left: 1px solid var(--styx-rule-strong);
 }
 
+/* Each cell starts at its label's width and grows to fill the row, so the
+   five fit on one line beside the asset and the wallet (2026-10-02; a fixed
+   8rem start pushed "Subscriptions" onto a row of its own). */
 .styx .styx-pay .styx-app-tab {
   display: inline-flex;
-  flex: 1 1 8rem;
+  flex: 1 1 auto;
   align-items: center;
   justify-content: center;
   gap: 0.55rem;
   min-height: 2.9rem;
-  padding: 0.75rem 0.9rem;
+  padding: 0.75rem 0.7rem;
   border: 0;
   border-right: 1px solid var(--styx-rule-strong);
   border-bottom: 1px solid var(--styx-rule-strong);
@@ -864,7 +913,7 @@
   --styx-seal-text: var(--styx-cyan);
   --styx-warn: var(--styx-amber);
   --styx-warn-line: var(--styx-amber);
-  --styx-warn-wash: rgba(217, 162, 74, 0.08);
+  --styx-warn-wash: rgba(77, 148, 255, 0.08);
   --styx-danger: #d0675b;
   --styx-inverse-bg: var(--styx-paper);
   --styx-inverse-fg: var(--styx-ink);

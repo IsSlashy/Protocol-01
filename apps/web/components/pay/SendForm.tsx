@@ -110,7 +110,6 @@ import type { PublicKey } from "@solana/web3.js";
 import {
   ArrowRight,
   Check,
-  ChevronRight,
   Copy,
   Loader2,
   RefreshCw,
@@ -994,25 +993,25 @@ export default function SendForm({
               {sealed ? (
                 renderSealedResult(sealed)
               ) : (
-                /* What this path does and does not hide. Full text unchanged;
-                   folded behind its one-line summary after the first visit. */
-                <details
-                  className="group rounded-lg border border-p01-cyan/30 bg-p01-cyan/5"
-                >
-                  <summary className="flex cursor-pointer select-none items-start gap-2 p-3 text-xs text-p01-cyan [&::-webkit-details-marker]:hidden">
-                    <ChevronRight className="mt-0.5 h-3.5 w-3.5 shrink-0 transition-transform group-open:rotate-90" />
-                    <span>{t("pay.send.discSummary")}</span>
-                  </summary>
-                  <div className="space-y-2 px-3 pb-3 text-xs text-p01-cyan/90">
-                    <p className="font-medium text-p01-cyan">{t("pay.send.discLead")}</p>
-                    <p>{t("pay.send.discNoTx")}</p>
-                    <p className="text-p01-yellow">{t("pay.send.discPhone")}</p>
-                    <p className="text-p01-yellow">{t("pay.send.discExtension")}</p>
-                    <p className="text-p01-yellow">{t("pay.send.discWeb")}</p>
-                    <p className="text-p01-yellow">{t("pay.send.discKeepCopy")}</p>
-                    <p className="text-p01-cyan/70">{t("pay.send.discCurious")}</p>
-                  </div>
-                </details>
+                /* What this path does, in one line, then what it does and does
+                   not hide behind a fold (2026-10-03: the phone, extension and
+                   web paragraphs are one, on what the withdrawal shows). */
+                <>
+                  <p className="text-sm text-p01-text-muted">{t("pay.send.discLead")}</p>
+                  {/* The same plain "+" fold as the Shield tab's cost line,
+                      not a bordered box (2026-10-03). */}
+                  <details className="text-xs text-p01-text-muted">
+                    <summary className="cursor-pointer marker:text-p01-text-dim">
+                      {t("pay.send.discSummary")}
+                    </summary>
+                    <div className="mt-1.5 space-y-2 pl-4 text-p01-text-dim">
+                      <p>{t("pay.send.discNoTx")}</p>
+                      <p>{t("pay.send.discWeb")}</p>
+                      <p>{t("pay.send.discKeepCopy")}</p>
+                      <p>{t("pay.send.discCurious")}</p>
+                    </div>
+                  </details>
+                </>
               )}
             </div>
           </div>
@@ -1163,14 +1162,11 @@ export default function SendForm({
             ) : (
               /* The full stealth disclosure is HonestyBadge, unchanged; folded
                  behind its one-line summary after the first visit. */
-              <details
-                className="group rounded-lg border border-p01-border bg-p01-surface"
-              >
-                <summary className="flex cursor-pointer select-none items-start gap-2 p-3 text-xs text-p01-text-muted [&::-webkit-details-marker]:hidden">
-                  <ChevronRight className="mt-0.5 h-3.5 w-3.5 shrink-0 transition-transform group-open:rotate-90" />
-                  <span>{t("pay.send.stealthDiscSummary")}</span>
+              <details className="text-xs text-p01-text-muted">
+                <summary className="cursor-pointer marker:text-p01-text-dim">
+                  {t("pay.send.stealthDiscSummary")}
                 </summary>
-                <div className="px-3 pb-3">
+                <div className="mt-1.5 pl-4">
                   <HonestyBadge chain={asset.chainId} />
                 </div>
               </details>

@@ -22,9 +22,10 @@ import { CAPTIONS, DOORS, NARROW_VIEW, OUT_CHANNEL, RECEIVER, shapeCells, VIEW }
  * The story is v2's, with no exchange in it: three deposits come down three channels, their amounts and times
  * public; inside, notes of different hidden amounts drawn identical, with no number on any of them; at the payment
  * several notes light up at once (which one paid?), then one sealed note goes down to the receiver while its change
- * curls back into the pool. No note is drawn leaving: the lit set is the message. In amber, what the drawing cannot
- * show. Every word is a dictionary key (v2.diagram.*); the only digits drawn are the deposit boxes' public amounts
- * (pool-diagram-v2.test.tsx).
+ * curls back into the pool. No note is drawn leaving: the lit set is the message. The captions under it (every note
+ * looks the same; the receiver's view) and the note on what the drawing cannot show were removed on 2026-10-08
+ * (spizz/landing-tweaks). Every word is a dictionary key (v2.diagram.*); the only digits drawn are the deposit boxes'
+ * public amounts (pool-diagram-v2.test.tsx).
  *
  * Cost: what moves (the notes, their frames, the doors' pulse) is a second SVG on its own layer over the still one,
  * and a frame writes only the attributes that changed, so the cover's cells and the words are drawn once. Measured
@@ -39,7 +40,13 @@ const MARKER_SIZE = 13;
 /** The out channel runs a little way into the pool, so snapping edges to whole pixels can't open a seam. */
 const CHANNEL_OVERLAP = 2;
 const NARROW_QUERY = "(max-width: 599px)";
-const BLEED = 2;
+/**
+ * The canvas covers the disc's square exactly. It used to bleed 2 units past it under the ring, but where the ring's
+ * pixel-snapped cells rounded away from the disc that bleed showed as a 1px band of black past the grid, a step
+ * against the snapped channels (2026-10-08). A pixel-snapped ink square under the canvas (styx-pool-under) now
+ * fills whatever the canvas's fractional edge leaves, on the same pixels as every cell.
+ */
+const BLEED = 0;
 const BOX = { left: DISC.left - BLEED, top: DISC.top - BLEED, width: DISC_WIDTH + 2 * BLEED, height: DISC_HEIGHT + 2 * BLEED };
 function boxStyle(view: typeof VIEW): CSSProperties {
   return {
@@ -320,6 +327,9 @@ export default function PoolDiagramV2() {
   return (
     <figure className="styx-pool" data-notes={blurred ? "blur" : "clear"} data-grain={grain} data-variant="v2">
       <div className="styx-pool-art">
+        <svg className="styx-pool-under" viewBox={`${view.left} ${view.top} ${view.width} ${view.height}`} aria-hidden="true">
+          <rect x={DISC.left} y={DISC.top} width={DISC_WIDTH} height={DISC_HEIGHT} fill={INK} shapeRendering="crispEdges" />
+        </svg>
         <canvas ref={canvasRef} className="styx-pool-canvas" style={boxStyle(view)} aria-hidden="true" />
         <span className="styx-pool-grain" style={boxStyle(view)} aria-hidden="true" />
         <svg ref={svgRef} viewBox={`${view.left} ${view.top} ${view.width} ${view.height}`} role="img" aria-label={t("v2.diagram.aria")}>
@@ -429,13 +439,6 @@ export default function PoolDiagramV2() {
           </g>
         </svg>
       </div>
-      <p className="styx-pool-among">{t("v2.diagram.among")}</p>
-      <p className="styx-pool-among styx-pool-receiver">{t("v2.diagram.receiver")}</p>
-      <figcaption className="styx-pool-issuer">
-        <span className="styx-pool-issuer-tag">{t("v2.diagram.limitsTag")}</span>
-        <span className="block">{t("v2.diagram.limits")}</span>
-        <span className="block">{t("v2.diagram.limits2")}</span>
-      </figcaption>
     </figure>
   );
 }

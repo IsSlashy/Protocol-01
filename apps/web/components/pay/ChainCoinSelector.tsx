@@ -34,7 +34,7 @@ export default function ChainCoinSelector({
           <TokenLogo symbol={selected.symbol} size={32} />
           <span className="text-left">
             <span className="block font-mono text-sm text-p01-text">{selected.symbol}</span>
-            <span className="block text-xs text-p01-text-muted">{selected.name}</span>
+            <span className="styx-app-select-name block text-xs text-p01-text-muted">{selected.name}</span>
           </span>
         </span>
         <ChevronDown className={clsx("h-4 w-4 text-p01-text-muted transition", open && "rotate-180")} />

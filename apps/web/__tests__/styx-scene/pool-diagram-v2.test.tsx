@@ -32,19 +32,15 @@ const d = en.v2.diagram;
 const inCrowd = (p: { x: number; y: number }) => Math.hypot(p.x - POOL.cx, p.y - POOL.cy) < POOL.r;
 
 describe('PoolDiagramV2', () => {
-  it('names the three deposit doors, the receiver and the split, and says in amber what it cannot show', () => {
+  it('names the three deposit doors, the receiver and the split, with no caption under the drawing', () => {
     const { container } = render(<PoolDiagramV2 />);
     const art = screen.getByRole('img', { name: d.aria });
     for (const text of [d.depositNote, d.payTitle, d.payNote, d.which, d.change, ...d.depositAmounts.split('\n')]) {
       expect(within(art).getByText(text)).toBeInTheDocument();
     }
     expect(within(art).getAllByText(d.depositTitle)).toHaveLength(3);
-    expect(container.querySelector('.styx-pool-among')!.textContent).toBe(d.among);
-    expect(container.querySelector('.styx-pool-receiver')!.textContent).toBe(d.receiver);
-    const caption = container.querySelector('figcaption.styx-pool-issuer')!;
-    expect(caption.textContent).toContain(d.limitsTag);
-    expect(caption.textContent).toContain(d.limits);
-    expect(caption.textContent).toContain(d.limits2);
+    // The captions and the "what the drawing does not show" note were removed on 2026-10-08 (spizz/landing-tweaks).
+    expect(container.querySelector('.styx-pool-among, .styx-pool-receiver, figcaption')).toBeNull();
     expect(getContext).not.toHaveBeenCalled();
   });
 
@@ -66,7 +62,7 @@ describe('PoolDiagramV2', () => {
 
   it('draws no number on any note: the only digits are the deposits\' public amounts', () => {
     const { container } = render(<PoolDiagramV2 />);
-    const svg = container.querySelector('svg')!.cloneNode(true) as SVGSVGElement;
+    const svg = container.querySelector('svg[role="img"]')!.cloneNode(true) as SVGSVGElement;
     expect(svg.getAttribute('aria-label')).not.toMatch(/\d/);
     // What moves is a second, silent layer: no words in it at all.
     const live = container.querySelector('svg.styx-pool-live')!;
@@ -176,50 +172,39 @@ describe('the home How it works and the switch', () => {
     for (const k of ['how1', 'how2', 'how3'] as const) expect(text, k).toContain(en.v2.landing[k]);
     expect(screen.getByRole('img', { name: d.aria })).toBeInTheDocument();
     expect(container.querySelector('.styx-landing-exchange')).toBeNull();
-    for (const gone of ['Any amount', 'Your older notes', en.landing.exchangeTag, en.landing.exchange]) expect(text).not.toContain(gone);
+    // The v1 exchange admission (landing.exchange*) left the landing on 2026-10-02 (spizz/landing-tweaks); the
+    // .styx-landing-exchange check above covers it.
+    for (const gone of ['Any amount', 'Your older notes']) expect(text).not.toContain(gone);
     expect(text).not.toMatch(/\bv[12]\b/i);
   });
 
-  it('ON: the diagram words, simplified, keep the honest limits (founder 2026-10-04)', () => {
-    expect(fr.v2.diagram.among).toBe('Toutes les notes se ressemblent. Au paiement, plusieurs s’allument en même temps.');
-    expect(en.v2.diagram.among).toBe('Every note looks the same. At a payment, several light up at once.');
-    expect(fr.v2.diagram.receiver).toBe('Le destinataire voit ce qu’il reçoit, pas d’où ça vient.');
-    expect(en.v2.diagram.receiver).toBe('The receiver sees what they get, not where it came from.');
-    expect(fr.v2.diagram.limitsTag).toBe('Ce que le dessin ne montre pas');
-    expect(en.v2.diagram.limitsTag).toBe('What the drawing does not show');
-    // The two limits stay said: timing and amount on a quiet pool, now with sends that leave at once (founder point 82,
-    // 2026-10-07), and who sees the IP address (the site relays it on styx.cash since point 74).
-    expect(en.v2.diagram.limits).toMatch(/quiet pool.*timing and amount.*leave at once/);
-    expect(en.v2.diagram.limits).not.toMatch(/waits before sending/);
-    expect(en.v2.diagram.limits2).toMatch(/sees your IP address/);
-    expect(fr.v2.diagram.limits).toMatch(/pool calme.*l’heure et le montant.*partent tout de suite/);
-    expect(fr.v2.diagram.limits2).toMatch(/voit votre adresse IP/);
+  it('ON: the diagram words carry no banned property word (founder 2026-10-04)', () => {
+    // The captions under the drawing and its "what the drawing does not show" note (v2.diagram.among, receiver,
+    // limitsTag, limits, limits2) were removed on 2026-10-08 (spizz/landing-tweaks), with their checks.
     for (const dict of [en, fr]) {
       for (const [k, v] of Object.entries(dict.v2.diagram)) expect(v, k).not.toMatch(/\bv[12]\b|unlinkab|untraceab|impossible|anonym/i);
     }
   });
 
-  it('ON: the hero line no longer carries the code status; the footer does, in small text', () => {
+  it('ON: neither the hero line nor the footer carries the code status', () => {
     for (const dict of [en, fr]) expect(dict.v2.hero.desc4).not.toMatch(/2026-10-02|KYC/);
     // Nor the older-note exchange, which v2 no longer has (founder 2026-10-04).
     // founder 2026-10-17: a plainer hero, devnet and test SOL said in the same breath
     expect(en.v2.hero.desc4).toBe('Try it now on Solana devnet, with test SOL. Your keys stay on your device.');
     expect(fr.v2.hero.desc4).toBe('Essayez-le maintenant sur Solana devnet, avec du SOL de test. Vos clés restent sur votre appareil.');
     for (const dict of [en, fr]) expect(dict.v2.hero.desc4).not.toMatch(/exchange|échange|older note|note ancienne/i);
-    expect(en.v2.footer.codeNote).toBe('Code private since 2026-10-02. No KYC.');
-    expect(fr.v2.footer.codeNote).toBe('Code privé depuis le 2026-10-02. Sans KYC.');
+    // The footer's code-status line (v2.footer.codeNote) was removed on 2026-10-08 (spizz/landing-tweaks).
     expect(render(<StyxFooter />).container.querySelector('[data-testid="footer-code-note"]')).toBeNull();
     vi.stubEnv('NEXT_PUBLIC_STYX_V2', '1');
-    const note = render(<StyxFooter />).container.querySelector('[data-testid="footer-code-note"]')!;
-    expect(note.textContent).toBe(en.v2.footer.codeNote);
-    expect(note.className).toBe('styx-footer-caveat');
+    expect(render(<StyxFooter />).container.querySelector('[data-testid="footer-code-note"]')).toBeNull();
   });
 
   it('ON: the three points say it simply, with no word on audits or on the code being private (founder 2026-10-04)', () => {
-    expect(fr.v2.landing.how1).toBe('La chaîne voit chaque dépôt et chaque paiement. Styx est conçu pour qu’elle ne voie ni de quel dépôt vient un paiement, ni son montant.');
-    expect(fr.v2.landing.how3).toBe('Vérifié par Solana : un programme on-chain contrôle chaque preuve en entier, sans comité ni enclave.');
+    // Shortened 2026-10-08 (spizz/landing-tweaks), same facts.
+    expect(fr.v2.landing.how1).toBe('Chaque dépôt et chaque paiement sont publics. Quel dépôt a payé, et combien, c’est ce que Styx est conçu pour cacher.');
+    expect(fr.v2.landing.how3).toBe('Vérifié par Solana : un programme on-chain contrôle chaque preuve en entier. Ni comité, ni enclave.');
     // the post-quantum claim scoped to what uses it: the records of a payment to a Styx address (docs essentials, 2026-10-07)
-    expect(en.v2.landing.how2).toBe('STARK proofs computed on your device, with no secret setup ceremony. A payment to a Styx address is sealed for its recipient with post-quantum encryption, ML-KEM-768, combined with X25519.');
+    expect(en.v2.landing.how2).toBe('STARK proofs made on your device, with no secret setup. A payment to a Styx address is sealed for its recipient with ML-KEM-768 and X25519, a post-quantum pair.');
     for (const dict of [en, fr]) {
       for (const k of ['how1', 'how2', 'how3'] as const) expect(dict.v2.landing[k], k).not.toMatch(/audit|privé|private|2026/i);
     }
@@ -234,12 +219,14 @@ describe('the home How it works and the switch', () => {
     expect(fr.v2.footer.brandLine).toBe('Paiements privés sur Solana.');
   });
 
-  it('OFF: today\'s home, the v1 diagram and its words, unchanged', () => {
+  it('OFF: today\'s home, the v1 points and the v1 diagram, with no exchange block', () => {
     const { container } = render(<HomeHow />);
     expect(screen.getByRole('img', { name: en.landing.poolAria })).toBeInTheDocument();
-    for (const k of ['how1', 'how2', 'how3', 'exchangeTag', 'exchange'] as const) {
+    for (const k of ['how1', 'how2', 'how3'] as const) {
       expect(container.textContent).toContain(en.landing[k]);
     }
+    // The older-note exchange admission left the v1 landing on 2026-10-02 (spizz/landing-tweaks).
+    expect(container.querySelector('.styx-landing-exchange')).toBeNull();
     expect(screen.queryByRole('img', { name: d.aria })).toBeNull();
     // The figure HomeHow renders with the switch off is exactly the v1 PoolDiagram.
     const figure = container.querySelector('figure.styx-pool')!;

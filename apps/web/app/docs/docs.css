@@ -17,30 +17,9 @@
   isolation: isolate;
 }
 
-/* The side bands of the calm river (MastWaves, pattern 3): a zone the height
-   of the first screen at the top of the page, under the columns. On a phone,
-   and wherever the margins are too narrow for a band, one band goes under the
-   chapter title instead, in six cells of room below it (widths as
-   app/_content/wavesShape.ts, UNDER_QUERY.sides). */
-.styx-docs-waves {
-  position: absolute;
-  top: 0;
-  left: 0;
-  right: 0;
-  z-index: 0;
-  height: min(calc(100svh - 4rem), 46rem);
-  pointer-events: none;
-}
-
 .styx-docs > .styx-docs-body {
   position: relative;
   z-index: 2;
-}
-
-@media (max-width: 1311px) {
-  .styx-docs .styx-docs-title {
-    margin-bottom: calc(6 * var(--styx-cell));
-  }
 }
 
 .styx-docs-body {
@@ -66,7 +45,29 @@
   overflow-y: auto;
   margin: 0 -0.75rem;
   padding: 2rem 0.75rem 5rem;
+  /* Its scrollbar in ink on no track, not the browser's white gutter
+     (2026-10-19). */
   scrollbar-width: thin;
+  scrollbar-color: var(--styx-ink) transparent;
+  /* At its top or bottom a wheel over the rail stops there instead of
+     scrolling the chapter (data-lenis-prevent, DocsRail.tsx). */
+  overscroll-behavior: contain;
+}
+
+/* The same where scrollbar-color is not supported (older Safari), for the
+   rail and the search results. */
+@supports not (scrollbar-color: red red) {
+  :is(.styx-docs-side, .styx-docs-search-results)::-webkit-scrollbar {
+    width: 6px;
+  }
+
+  :is(.styx-docs-side, .styx-docs-search-results)::-webkit-scrollbar-track {
+    background: transparent;
+  }
+
+  :is(.styx-docs-side, .styx-docs-search-results)::-webkit-scrollbar-thumb {
+    background: var(--styx-ink);
+  }
 }
 
 .styx-docs-side-bar {
@@ -476,7 +477,39 @@
 }
 
 .styx-docs-pager-card .styx-overline {
+  display: inline-flex;
+  align-items: center;
   color: rgba(234, 231, 223, 0.6);
+}
+
+/* On hover or focus a blue square grows in front of "Previous" and after
+   "Next", toward where the card goes (2026-10-19). */
+.styx-docs-pager-card .styx-overline::before,
+.styx-docs-pager-next .styx-overline::after {
+  content: "";
+  flex: none;
+  width: 0;
+  height: 0.45rem;
+  background: var(--styx-accent);
+  transition: width 0.15s ease, margin 0.15s ease;
+}
+
+.styx-docs-pager-next .styx-overline {
+  justify-content: flex-end;
+}
+
+.styx-docs-pager-next .styx-overline::before {
+  content: none;
+}
+
+.styx-docs-pager-card:is(:hover, :focus-visible) .styx-overline::before {
+  width: 0.45rem;
+  margin-right: 0.6rem;
+}
+
+.styx-docs-pager-next:is(:hover, :focus-visible) .styx-overline::after {
+  width: 0.45rem;
+  margin-left: 0.6rem;
 }
 
 .styx-docs-pager-title {
@@ -600,6 +633,11 @@
   padding: 0;
   overflow-y: auto;
   list-style: none;
+  /* The same scrollbar and the same stop at its ends as the rail
+     (.styx-docs-side, 2026-10-19). */
+  scrollbar-width: thin;
+  scrollbar-color: var(--styx-ink) transparent;
+  overscroll-behavior: contain;
 }
 
 .styx-docs-search-results li {
@@ -653,6 +691,12 @@
   font-family: var(--styx-mono);
   font-size: 0.75rem;
   color: var(--styx-faint);
+}
+
+/* Empty until something is typed: no room taken, still in the page as the
+   live region. */
+.styx-docs-search-status:empty {
+  padding: 0;
 }
 
 /* ---- Small screens: the chapters fold into a menu under a bar that holds

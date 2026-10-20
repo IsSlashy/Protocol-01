@@ -33,19 +33,10 @@ describe('the landing says what the deployment knows', () => {
     expect(Object.keys(fr.landing).sort()).toEqual(Object.keys(en.landing).sort());
   });
 
-  it('admits, beside the older-note exchange, that the deployment knows the note and timing can pair it', () => {
-    expect(en.landing.exchange).toMatch(/deployment that hands you that note knows which one it is/);
-    expect(en.landing.exchange).toMatch(/timing can still pair them/);
-    expect(fr.landing.exchange).toMatch(/sait laquelle c’est/);
-    expect(fr.landing.exchange).toMatch(/peut encore les apparier/);
-  });
-
-  it('says under the pool that the deployment derived the older note and can spend it', () => {
-    expect(en.landing.poolIssuer).toMatch(/derived that note/);
-    expect(en.landing.poolIssuer).toMatch(/can spend it until you do/);
-    expect(fr.landing.poolIssuer).toMatch(/l’a dérivée/);
-    expect(fr.landing.poolIssuer).toMatch(/peut la dépenser/);
-  });
+  // The landing's exchange admission (landing.exchange) and the line under the
+  // pool (landing.poolIssuer) were removed on 2026-10-02 in the
+  // spizz/landing-tweaks PR, and their two checks with them; /app still says
+  // the older note is this deployment's (pay.page.trustBody). Up for review.
 
   it('keys the stealth addresses from the Ed25519 wallet wherever it names ML-KEM', () => {
     for (const [name, d] of locales) {

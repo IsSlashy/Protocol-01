@@ -180,3 +180,24 @@
 .cx-explorer-scope {
   margin-top: 1.25rem;
 }
+
+/* On this page the sections run on without a rule between them, and their
+   titles stay where they are instead of holding under the header as the
+   section scrolls (2026-10-19; styx.css draws both for every page). */
+.cx-explorer .styx-section {
+  border-top: 0;
+}
+
+@media (min-width: 900px) {
+  .cx-explorer .styx-section-label {
+    position: static;
+  }
+}
+
+/* The masthead's overline and the live chip on one line. */
+.cx-explorer .cx-mast-head > .styx-overline {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem 1rem;
+}

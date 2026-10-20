@@ -11,14 +11,15 @@ import { isStyxV2 } from "@/lib/pay-v2/switch";
  *
  * His three points said more than the code does ("the chain does not identify
  * who is behind them", "post-quantum stealth"); the claims survey of
- * 2026-09-29 rewrote each one (B1, B3, B4), and the older-note exchange gets
- * its own amber admission under them, because the drawing alone would imply a
- * swap between users when it is a swap with this deployment.
+ * 2026-09-29 rewrote each one (B1, B3, B4). The older-note exchange had its
+ * own admission under them, and the pool diagram a line saying the older note
+ * is this deployment's, until 2026-10-02 (spizz/landing-tweaks); /app still
+ * states it.
  */
 export default function HomeHow() {
   const t = useT();
-  // v2 switch (founder 2026-10-04, points 5 and 6, then the lighter copy): ON, the three v2 points and PoolDiagramV2,
-  // no amber block; OFF, today's words, the older-note exchange block and the v1 diagram, unchanged.
+  // v2 switch (founder 2026-10-04, points 5 and 6, then the lighter copy): ON, the three v2 points and PoolDiagramV2;
+  // OFF, the v1 points and the v1 diagram. Neither has the older-note exchange block any more (see above).
   const v2 = isStyxV2();
   const L = v2 ? "v2.landing" : "landing";
   const points = [
@@ -29,35 +30,26 @@ export default function HomeHow() {
 
   return (
     <section className="styx-landing-how" aria-labelledby="landing-how-title">
-      <div className="styx-container styx-landing-how-inner">
-        <div className="styx-landing-how-copy">
-          <p className="styx-eyebrow">
-            <span>02</span>
-            <span>{t("landing.howIndex")}</span>
-          </p>
+      <div className="styx-container">
+        <div className="styx-landing-how-inner">
+          {/* The title spans both columns, so the pool centres on the points. */}
           <h2 id="landing-how-title" className="styx-h2 styx-landing-how-title">
             <span className="styx-em">{t("landing.howTitle")}</span>
           </h2>
-          <ol className="styx-landing-points">
-            {points.map(({ n, text }) => (
-              <li key={n}>
-                <span className="styx-landing-point-n" aria-hidden="true">
-                  {n}
-                </span>
-                <p className="styx-statement">{text}</p>
-              </li>
-            ))}
-          </ol>
-          {/* v2 switch on (founder 2026-10-04): no amber block here, the points and the diagram say it. Off: the
-              older-note exchange's admission, as today. */}
-          {!v2 && (
-            <div className="styx-admission styx-landing-exchange">
-              <p className="styx-admission-title">{t(`${L}.exchangeTag`)}</p>
-              <p className="styx-admission-body">{t(`${L}.exchange`)}</p>
-            </div>
-          )}
+          <div className="styx-landing-how-copy">
+            <ol className="styx-landing-points">
+              {points.map(({ n, text }) => (
+                <li key={n}>
+                  <span className="styx-landing-point-n" aria-hidden="true">
+                    {n}
+                  </span>
+                  <p className="styx-statement">{text}</p>
+                </li>
+              ))}
+            </ol>
+          </div>
+          {v2 ? <PoolDiagramV2 /> : <PoolDiagram />}
         </div>
-        {v2 ? <PoolDiagramV2 /> : <PoolDiagram />}
       </div>
     </section>
   );

@@ -138,12 +138,8 @@ export default function StyxFooter() {
 
         <div className="styx-footer-legal">
           <span className="styx-footer-caveat">{t(isStyxV2() ? "v2site.footer.caveat" : "footer.caveat")}</span>
-          {/* v2 switch on: the code's status in small text here, moved out of the home's hero line. */}
-          {isStyxV2() && (
-            <span className="styx-footer-caveat" data-testid="footer-code-note">
-              {t("v2.footer.codeNote")}
-            </span>
-          )}
+          {/* v2 had a second line here, the code's status ("Code private since 2026-10-02. No KYC."), until
+              2026-10-08 (spizz/landing-tweaks). */}
           <span className="styx-footer-fine">
             <a className="styx-footer-link" href="/privacy">
               {t("footer.privacy")}

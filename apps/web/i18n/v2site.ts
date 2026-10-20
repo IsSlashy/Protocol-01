@@ -13,17 +13,17 @@ export const v2SiteEn = {
     desc3: 'Send SOL without your wallet or the amount showing on chain.',
   },
   home: {
-    devnetShort: 'Solana devnet, live since 2026-10-07. Test SOL, not real funds. Not externally audited.',
+    devnetShort: 'Solana devnet, live since 2026-10-07. No real funds. Not externally audited.',
   },
   app: {
-    devnetBody: 'Live on Solana devnet since 2026-10-07. Test SOL, not real funds. Not externally audited, and there is no mainnet deployment. Anything you move here you should be able to afford to lose.',
+    devnetBody: 'Live on Solana devnet since 2026-10-07. No real funds. Not externally audited, and there is no mainnet deployment. Anything you move here you should be able to afford to lose.',
   },
   status: {
     tag: 'Devnet only',
-    body: 'Styx v2 has run on Solana devnet since 2026-10-07. Test SOL, no real funds. Not externally audited. v1 stays on devnet as the fallback and will not go to mainnet.',
+    body: 'Styx v2 has run on Solana devnet since 2026-10-07. No real funds. Not externally audited. v1 stays on devnet as the fallback and will not go to mainnet.',
   },
   footer: {
-    caveat: 'Live on Solana devnet since 2026-10-07. Test SOL, no real funds. Not externally audited.',
+    caveat: 'Live on Solana devnet since 2026-10-07. No real funds. Not externally audited.',
     changelog: 'Changelog',
   },
   docs: {
@@ -210,17 +210,17 @@ export const v2SiteFr: typeof v2SiteEn = {
     desc3: 'Envoyez des SOL sans que votre portefeuille ni le montant n’apparaissent sur la blockchain.',
   },
   home: {
-    devnetShort: 'Devnet Solana, en ligne depuis le 2026-10-07. Des SOL de test, pas de vrais fonds. Pas d’audit externe.',
+    devnetShort: 'Devnet Solana, en ligne depuis le 2026-10-07. Aucun fonds réel. Pas d’audit externe.',
   },
   app: {
-    devnetBody: 'En ligne sur le devnet Solana depuis le 2026-10-07. Des SOL de test, pas de vrais fonds. Pas d’audit externe, et aucun déploiement sur le mainnet. Ne déplacez ici que ce que vous pouvez vous permettre de perdre.',
+    devnetBody: 'En ligne sur le devnet Solana depuis le 2026-10-07. Aucun fonds réel. Pas d’audit externe, et aucun déploiement sur le mainnet. Ne déplacez ici que ce que vous pouvez vous permettre de perdre.',
   },
   status: {
     tag: 'Devnet uniquement',
-    body: 'Styx v2 tourne sur le devnet Solana depuis le 2026-10-07. SOL de test, aucun fonds réel. Pas d’audit externe. La v1 reste sur le devnet en solution de repli et n’ira pas sur le mainnet.',
+    body: 'Styx v2 tourne sur le devnet Solana depuis le 2026-10-07. Aucun fonds réel. Pas d’audit externe. La v1 reste sur le devnet en solution de repli et n’ira pas sur le mainnet.',
   },
   footer: {
-    caveat: 'En ligne sur le devnet Solana depuis le 2026-10-07. SOL de test, aucun fonds réel. Pas d’audit externe.',
+    caveat: 'En ligne sur le devnet Solana depuis le 2026-10-07. Aucun fonds réel. Pas d’audit externe.',
     changelog: 'Journal des versions',
   },
   docs: {

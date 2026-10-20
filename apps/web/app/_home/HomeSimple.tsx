@@ -22,10 +22,11 @@ const SPIZZ_BAR = 73;
  * (styx-fe, src/landing/Landing.tsx and Landing.css), by the founder's
  * decision after comparing the two: full bleed, his headline "Private
  * payments / on Solana" top left in the serif, one stepped window over the
- * scene, the line and two buttons ("Connect" to /app, "Read the docs" to
- * /docs) at the bottom right. What is not his: the line under the headline
- * stays ours (hero.desc3 and hero.desc4, which say what the proofs are and
- * what this deployment knows), every word is a dictionary key in both
+ * scene, the line and, since 2026-10-02, two buttons ("Try Styx", which
+ * scrolls to the app in #app, and "Read the docs" to /docs) at the bottom right. What is not his: the line under the headline
+ * (hero.desc3 and hero.desc4) stays ours: his line of 2026-10-02 was held
+ * back in the 2026-10-20 sync because it fails the claims guards; every
+ * word is a dictionary key in both
  * locales, the colours are our paper and ink, and the opening motion is ours
  * (the veil's stepped reveal from master a6b7e0b9, kept by the founder's
  * decision). The scene's NTSC grain is no longer always on: it is the
@@ -51,9 +52,8 @@ const SPIZZ_BAR = 73;
  * and hero.desc4 in one paragraph, #app holds PayApp and the devnet line, the
  * doors are a region named homeSimple.linksLabel with exactly those three
  * links, and there is no second navigation landmark on the page (the doors are
- * a region, not a <nav>). Spizz's own paragraph is not used as copy: it
- * promised more than the code does (claims survey, A1 to A5). His headline is
- * used since 2026-09-30: it names what the product is and claims nothing.
+ * a region, not a <nav>). Spizz's headline is used since 2026-09-30; his
+ * paragraph of 2026-10-02 is not (see above).
  *
  * Every string is a dictionary key, both locales.
  */
@@ -81,8 +81,8 @@ export default function HomeSimple() {
             {t(isStyxV2() ? "v2site.hero.desc3" : "hero.desc3")} {t(isStyxV2() ? "v2.hero.desc4" : "hero.desc4")}
           </p>
           <div className="styx-landing-actions">
-            <a className="styx-btn" href="/app">
-              {t("nav.connect")}
+            <a className="styx-btn" href="#app">
+              {t("hero.tryStyx")}
             </a>
             <a className="styx-btn-ghost" href="/docs">
               {t("hero.documentation")}
@@ -96,12 +96,8 @@ export default function HomeSimple() {
       <section id="app" className="styx-landing-app" aria-labelledby="landing-app-title">
         <div className="styx-container">
           <div className="styx-landing-app-head">
-            <p className="styx-eyebrow">
-              <span>01</span>
-              <span>{t("landing.appIndex")}</span>
-            </p>
             <h2 id="landing-app-title" className="styx-h2">
-              {t("landing.appTitle")}
+              <span className="styx-em">{t("landing.appTitle")}</span>
             </h2>
           </div>
           {/* `styx-pay` is the skin that brings components/pay/* into the site's

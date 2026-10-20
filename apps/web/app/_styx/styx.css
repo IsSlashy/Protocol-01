@@ -12,8 +12,8 @@
    breaking into the ink along stepped cells, square marks, mono labels, code
    and notices on ink. Our typography stays: Newsreader for statements, Inter
    for reading, JetBrains Mono for evidence. Our identity stays: the ink
-   #070709 and the paper #eae7df, cyan #39c5bb only as a seal (status marks,
-   ticks, hover rules), amber #d9a24a only for an admission. No glow, no
+   #070709 and the paper #eae7df, blue #4d94ff as a seal (status marks, ticks,
+   hover rules) and, since 2026-10-02, for an admission (was amber). No glow, no
    gradient washes, no rounded corners.
 
    GROUNDS. Every colour a component uses is a ROLE, resolved by the ground it
@@ -26,10 +26,10 @@
      --styx-faint       labels, captions, the quietest text
      --styx-rule        hairlines; --styx-rule-soft and --styx-rule-strong
      --styx-panel       a sheet raised off the ground; --styx-panel-2 sunk
-     --styx-accent      the cyan seal, tuned to the ground (marks, 3:1)
+     --styx-accent      the blue seal, tuned to the ground (marks, 3:1)
      --styx-seal-text   the seal when it has to be read as text (4.5:1)
-     --styx-warn        amber text of an admission (4.5:1 on its ground)
-     --styx-warn-line   amber rule of an admission
+     --styx-warn        blue text of an admission (4.5:1 on its ground)
+     --styx-warn-line   blue rule of an admission
      --styx-danger      an error
      --styx-inverse-bg / --styx-inverse-fg   a filled control: the ground's
                         opposite (a primary button, a selected tab)
@@ -50,8 +50,10 @@
   --styx-paper: #eae7df;
   --styx-paper-raised: #f3f1eb;
   --styx-paper-sunk: #e2ded5;
-  --styx-cyan: #39c5bb;
-  --styx-amber: #d9a24a;
+  /* Was the teal #39c5bb until 2026-10-02; the name is kept so nothing moves. */
+  --styx-cyan: #4d94ff;
+  /* Was the amber #d9a24a until 2026-10-02: admissions are blue now. */
+  --styx-amber: #4d94ff;
   /* The veil's cover: paper deep inside it, a warm gray at its edge. The same
      two values are in app/_styx/veil/veil.ts (COVER_DEEP, COVER_EDGE). */
   --styx-veil-deep: #eae7df;
@@ -102,11 +104,11 @@
   --styx-rule-strong: rgba(10, 10, 12, 0.6);
   --styx-panel: var(--styx-paper-raised);
   --styx-panel-2: var(--styx-paper-sunk);
-  --styx-accent: #1f8f86;
-  --styx-seal-text: #17706a;
-  --styx-warn: #8a5a14;
-  --styx-warn-line: #b07a22;
-  --styx-warn-wash: rgba(176, 122, 34, 0.07);
+  --styx-accent: #2f80ff;
+  --styx-seal-text: #1659c4;
+  --styx-warn: #1659c4;
+  --styx-warn-line: #2f80ff;
+  --styx-warn-wash: rgba(47, 128, 255, 0.07);
   --styx-danger: #a8392e;
   --styx-inverse-bg: var(--styx-ink);
   --styx-inverse-fg: var(--styx-paper);
@@ -134,7 +136,7 @@
   --styx-seal-text: var(--styx-cyan);
   --styx-warn: var(--styx-amber);
   --styx-warn-line: var(--styx-amber);
-  --styx-warn-wash: rgba(217, 162, 74, 0.06);
+  --styx-warn-wash: rgba(77, 148, 255, 0.06);
   --styx-danger: #d0675b;
   --styx-inverse-bg: var(--styx-paper);
   --styx-inverse-fg: var(--styx-ink);
@@ -1288,7 +1290,7 @@
   --styx-rule: rgba(10, 10, 12, 0.16);
   --styx-rule-soft: rgba(10, 10, 12, 0.1);
   --styx-rule-strong: rgba(10, 10, 12, 0.6);
-  --styx-accent: #1f8f86;
+  --styx-accent: #2f80ff;
   --styx-inverse-bg: var(--styx-ink);
   --styx-inverse-fg: var(--styx-paper);
   --styx-hover: rgba(10, 10, 12, 0.06);
@@ -1506,7 +1508,8 @@
   text-underline-offset: 0.35em;
 }
 
-/* His Connect: outlined in ink, 0.45rem by 0.9rem, a light wash on hover. */
+/* His Connect (now "App"): outlined in ink, 0.45rem by 0.9rem, filled solid
+   ink with paper text on hover, press and keyboard focus (2026-10-02). */
 .styx-header-cta.styx-btn {
   flex: none;
   padding: 0.45rem 0.9rem;
@@ -1516,10 +1519,10 @@
   border-color: var(--styx-fg);
 }
 
-.styx-header-cta.styx-btn:hover:not(:disabled) {
-  background: rgba(10, 10, 12, 0.08);
-  border-color: var(--styx-fg);
-  color: var(--styx-fg);
+.styx-header-cta.styx-btn:is(:hover, :active, :focus-visible):not(:disabled) {
+  background: var(--styx-inverse-bg);
+  border-color: var(--styx-inverse-bg);
+  color: var(--styx-inverse-fg);
 }
 
 @media (min-width: 720px) {

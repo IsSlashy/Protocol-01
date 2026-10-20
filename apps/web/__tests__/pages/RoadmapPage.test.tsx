@@ -88,7 +88,8 @@ describe('RoadmapPage -- Styx Protocol development roadmap', () => {
     });
 
     it('shows "Building Private Finance" as the main heading', () => {
-      expect(screen.getByText('Building Private Finance')).toBeInTheDocument();
+      // "Private Finance" is its own span since 2026-10-19 (the title's blue gleam), so ask for the heading's name.
+      expect(screen.getByRole('heading', { level: 1, name: 'Building Private Finance' })).toBeInTheDocument();
     });
 
     // [2026-09-30, redesign docs lane] Was "Our path from stealth addresses and
@@ -237,12 +238,12 @@ describe('RoadmapPage -- Styx Protocol development roadmap', () => {
     });
 
     // [2026-09-30, claims survey G26] v2 is the current work (README,
-    // Security status), so it leads the phase and is the focus; the network
-    // mapping item stays in the phase.
-    it('surfaces the first in-progress item as the current focus', () => {
-      // The title also appears as a card below, so scope to the dashboard row.
-      const focusRow = screen.getByText('Current focus').parentElement!;
-      expect(within(focusRow).getByText('Styx v2')).toBeInTheDocument();
+    // Security status), so it leads the phase; the network mapping item stays
+    // in the phase. The "Current focus" line that repeated it above the phase
+    // was removed on 2026-10-19 (spizz/landing-tweaks).
+    it('lists Styx v2 in progress, with no separate current-focus line', () => {
+      expect(screen.queryByText('Current focus')).toBeNull();
+      expect(screen.getByText('Styx v2')).toBeInTheDocument();
       expect(screen.getByText('Internal Network Mapping')).toBeInTheDocument();
     });
 

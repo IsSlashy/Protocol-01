@@ -9,6 +9,7 @@ import {
   MIT_LICENSE_TEXT_BEFORE_POLYFORM,
   NTSC_RS_LICENSE_TEXT,
 } from '@/app/licenses/licenseText';
+import { IN_MONOREPO } from '../monorepo';
 
 /**
  * /licenses, after the relicense of 2026-09-22 and the closing of the code on
@@ -98,7 +99,8 @@ describe('/licenses: the licence texts are the files, verbatim', () => {
     expect(PROJECT_LICENSE_TEXT).not.toMatch(/production/i);
   });
 
-  it('every packages/*/LICENSE is the root /LICENSE, byte for byte', () => {
+  // The extraction carries four of the packages; the count is the monorepo's.
+  it.skipIf(!IN_MONOREPO)('every packages/*/LICENSE is the root /LICENSE, byte for byte', () => {
     const pkgs = readdirSync(path.join(REPO_ROOT, 'packages')).filter((d) =>
       existsSync(path.join(REPO_ROOT, 'packages', d, 'LICENSE')),
     );
@@ -113,7 +115,8 @@ describe('/licenses: the licence texts are the files, verbatim', () => {
     }
   });
 
-  it('prints the MIT text that still covers every commit before the relicense, byte for byte', () => {
+  // LICENSE-MIT-BEFORE-POLYFORM is at the monorepo root only.
+  it.skipIf(!IN_MONOREPO)('prints the MIT text that still covers every commit before the relicense, byte for byte', () => {
     const history = repoFile('LICENSE-MIT-BEFORE-POLYFORM');
     expect(history.endsWith(MIT_LICENSE_TEXT_BEFORE_POLYFORM)).toBe(true);
     expect(MIT_LICENSE_TEXT_BEFORE_POLYFORM.startsWith('MIT License\n')).toBe(true);

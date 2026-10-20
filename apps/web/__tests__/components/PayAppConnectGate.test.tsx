@@ -119,9 +119,10 @@ describe("the connect gate offers every door the browser actually has", () => {
     walletState.wallets = [phantom];
     render(<PayApp />);
 
-    // The "extension is not installed" notice is still there and still tells the
-    // truth, but it may no longer be the last word on the screen.
-    expect(screen.getByText(/the p01 extension is not installed/i)).toBeInTheDocument();
+    // 2026-10-02: with a wallet to press, the notice about the paused extension
+    // is gone; the wallets sit under "Select wallet".
+    expect(screen.queryByText(/no wallet found/i)).toBeNull();
+    expect(screen.getByText(/select wallet/i)).toBeInTheDocument();
     expect(screen.getByRole("button", { name: /connect phantom/i })).toBeInTheDocument();
   });
 
@@ -129,7 +130,7 @@ describe("the connect gate offers every door the browser actually has", () => {
     walletState.wallets = [];
     render(<PayApp />);
 
-    expect(screen.getByText(/the p01 extension is not installed/i)).toBeInTheDocument();
+    expect(screen.getByText(/no wallet found/i)).toBeInTheDocument();
     // ⚠️ WORDING UPDATED 2026-08-21 with the copy it asserts. The notice used to
     // read "no OTHER wallet announced itself", which framed the P01 extension as
     // the default and every real wallet as the alternative — backwards for a
@@ -139,32 +140,32 @@ describe("the connect gate offers every door the browser actually has", () => {
     // 2026-09-12: the notice is two short sentences now (founder: no
     // cluttering detail) — but it still TELLS the visitor, and still names
     // the two things that would make a button appear.
-    expect(screen.getByText(/install it and reload/i)).toBeInTheDocument();
-    expect(screen.getByText(/or install phantom/i)).toBeInTheDocument();
+    // 2026-10-02: one sentence, naming Phantom or any Solana wallet (the
+    // extension is paused, so it is no longer offered as the fix).
+    expect(screen.getByText(/install phantom or another solana wallet, then reload/i)).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: /^connect /i })).toBeNull();
   });
 });
 
 describe("the asset with the v2 switch (founder 2026-10-04: SOL only)", () => {
-  it("ON: a static SOL label with the Solana mark, no picker, no USDC anywhere", () => {
+  it("ON: no asset before a wallet connects, no picker, no USDC anywhere", () => {
+    // v2 is SOL only, and since 2026-10-08 (spizz/landing-tweaks) no asset shows before step 3, as in v1; main
+    // showed a static SOL label above the steps.
     vi.stubEnv("NEXT_PUBLIC_STYX_V2", "1");
     walletState = { wallets: [phantom], connected: false };
     const { container } = render(<PayApp />);
-    const label = screen.getByTestId("v2-asset");
-    expect(label.tagName).toBe("DIV");
-    expect(label.textContent).toContain("SOL");
-    expect(label.textContent).toContain("Solana");
-    expect(screen.getByRole("img", { name: "Solana" })).toBeInTheDocument();
-    expect(label.querySelector("button")).toBeNull();
+    expect(screen.queryByTestId("v2-asset")).toBeNull();
+    expect(container.querySelector(".styx-app-asset")).toBeNull();
     expect(container.querySelector("button[aria-expanded]")).toBeNull();
     expect(container.textContent).not.toMatch(/USDC|USD Coin/);
     vi.unstubAllEnvs();
   });
 
-  it("OFF: the asset picker as today", () => {
+  it("OFF: no asset before a wallet connects; the picker waits in the step-3 toolbar", () => {
+    // Since 2026-10-02 (spizz/landing-tweaks) the v1 picker no longer floats above the connect gate.
     walletState = { wallets: [phantom], connected: false };
     const { container } = render(<PayApp />);
     expect(screen.queryByTestId("v2-asset")).toBeNull();
-    expect(container.querySelector("button[aria-expanded]")).not.toBeNull();
+    expect(container.querySelector("button[aria-expanded]")).toBeNull();
   });
 });

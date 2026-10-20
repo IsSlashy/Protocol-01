@@ -29,7 +29,10 @@ export interface VeilEdgeStaticProps extends EdgeShape {
 
 export default function VeilEdgeStatic({
   into = "ink",
-  solid = 2,
+  // Three solid rows, so the cover fades over three cells as on the landing's pool (veil/pool.ts POOL_FADE,
+  // poolV2/shape.ts FADE): buildEdge fades over max(2, solid) cells, and over two the shade only had two values,
+  // one grey row then paper (2026-10-19; was 2).
+  solid = 3,
   ragged = 3,
   seed = 0,
   className,

@@ -780,7 +780,7 @@ describe('DocsPage -- Privacy technologies documentation', () => {
 
     it('still admits, in the footer, that this is devnet software with no external audit', () => {
       expect(
-        screen.getByText('Devnet only, test SOL, no real funds. Not externally audited.'),
+        screen.getByText('Devnet only, no real funds. Not externally audited.'),
       ).toBeInTheDocument();
     });
   });

@@ -49,24 +49,30 @@ describe('WalletProvider -- Solana wallet integration layer', () => {
   });
 
   describe('Supported Wallets', () => {
-    it('initializes PhantomWalletAdapter', async () => {
+    // Phantom and Solflare register themselves through the Wallet Standard. Their
+    // legacy adapters find the wallet through window.phantom / window.solana,
+    // which another extension (Backpack) can claim, so "Connect Phantom" could
+    // send the signature request to Backpack (2026-10-02).
+    it('does not construct the legacy Phantom adapter', async () => {
       const { PhantomWalletAdapter } = await import('@solana/wallet-adapter-wallets');
+      vi.mocked(PhantomWalletAdapter).mockClear();
       render(
         <WalletProvider>
           <div>test</div>
         </WalletProvider>
       );
-      expect(PhantomWalletAdapter).toHaveBeenCalled();
+      expect(PhantomWalletAdapter).not.toHaveBeenCalled();
     });
 
-    it('initializes SolflareWalletAdapter', async () => {
+    it('does not construct the legacy Solflare adapter', async () => {
       const { SolflareWalletAdapter } = await import('@solana/wallet-adapter-wallets');
+      vi.mocked(SolflareWalletAdapter).mockClear();
       render(
         <WalletProvider>
           <div>test</div>
         </WalletProvider>
       );
-      expect(SolflareWalletAdapter).toHaveBeenCalled();
+      expect(SolflareWalletAdapter).not.toHaveBeenCalled();
     });
 
     it('initializes CoinbaseWalletAdapter', async () => {

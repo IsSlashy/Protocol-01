@@ -91,7 +91,9 @@ function DocsRail({
   }, [activeId, open]);
 
   return (
-    <aside ref={sideRef} className="styx-docs-side">
+    // data-lenis-prevent: the site's smooth scroll (components/SmoothScroll.tsx) takes every wheel for the window;
+    // this lets the rail scroll itself when the pointer is over it (2026-10-19).
+    <aside ref={sideRef} className="styx-docs-side" data-lenis-prevent="">
       <div className="styx-docs-side-bar">
         <button
           type="button"

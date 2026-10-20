@@ -198,7 +198,7 @@ function StyxHeader({ overlay = false }: { overlay?: boolean }) {
         </nav>
 
         <a href="/app" className="styx-btn styx-header-cta">
-          {t("nav.connect")}
+          {t("nav.app")}
         </a>
       </div>
     </header>

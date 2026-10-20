@@ -1047,11 +1047,12 @@ export default function SubscriptionsPanel({
         </div>
 
         {/* Technical detail, second plane on purpose */}
-        <details className="card p-4 text-xs text-p01-text-muted">
-          <summary className="cursor-pointer font-display text-sm text-p01-text">
+        {/* A plain "+" fold like the Shield tab's cost line (2026-10-03). */}
+        <details className="text-xs text-p01-text-muted">
+          <summary className="cursor-pointer marker:text-p01-text-dim">
             {t("pay.subs.technical")}
           </summary>
-          <dl className="mt-3 space-y-1.5 font-mono">
+          <dl className="mt-1.5 space-y-1.5 pl-4 font-mono">
             {showIds && (
               <div className="flex justify-between gap-3">
                 <dt>vault PDA</dt>

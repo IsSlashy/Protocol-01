@@ -2683,7 +2683,7 @@ export default function PoolPanel({
         )}
 
         {/* Balance. The one place that says what you hold. */}
-        <div className="card p-4">
+        <div className="card styx-app-balance p-4">
           <div className="flex items-center justify-between">
             <div className="flex items-center gap-2">
               <Coins className="h-4 w-4 text-p01-cyan" />

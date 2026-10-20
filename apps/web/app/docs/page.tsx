@@ -6,7 +6,6 @@ import { useWhitepaperPdfAvailable } from "@/lib/whitepaper/pdfFlag";
 import { NAV_GROUPS, SPECIAL_TITLE_KEYS, type NavGroupDef } from "@/components/docs/nav";
 import { isStyxV2 } from "@/lib/pay-v2/switch";
 import StyxShell from "../_styx/StyxShell";
-import MastWaves from "../_content/MastWaves";
 import DocsRail, { type NavItem, type ResolvedGroup } from "./_components/DocsRail";
 import DocsPalette, { type SearchItem } from "./_components/DocsPalette";
 import "./docs.css";
@@ -1129,13 +1128,10 @@ function DocsBody({ t }: { t: T }) {
   const nextId = idx >= 0 && idx < TOPIC_ORDER.length - 1 ? TOPIC_ORDER[idx + 1] : null;
 
   return (
-    <div className="styx-docs" data-waves-scope="">
-      {/* The side bands of the calm river down the top of the page (pattern 3, founder 2026-09-30): the zone is
-          the first screen, the words are the columns below, and on a phone the band goes under the chapter title. */}
-      <div className="styx-docs-waves" data-waves="sides">
-        <MastWaves pattern="sides" under=".styx-docs-title" />
-      </div>
-      <div className="styx-docs-body" data-waves-text="lines">
+    <div className="styx-docs">
+      {/* The side bands of the calm river (MastWaves, pattern 3) framed this page until 2026-10-19
+          (spizz/landing-tweaks). */}
+      <div className="styx-docs-body">
         <DocsRail
           groups={groups}
           activeId={activeId}
@@ -1188,7 +1184,6 @@ function DocsBody({ t }: { t: T }) {
         onSelect={go}
         placeholder={t("docs.searchPlaceholder")}
         emptyLabel={t("docs.searchStatusNone")}
-        statusAll={t("docs.searchStatusAll")}
         statusMove={t("docs.searchStatusMove")}
         chaptersLabel={t("docs.searchChapters")}
       />
