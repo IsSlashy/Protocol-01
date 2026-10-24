@@ -31,8 +31,8 @@ where it is frozen.
 upgrade authority of both the pool and the verifier (checked against
 `getAccountInfo` on their programData accounts, 2026-08-26), it is
 `TREASURY_AUTHORITY` in `programs/zk_shielded/src/fee.rs`, it is the Solana CLI
-default key this repo deploys with, and it is printed in `README.md` and in
-`demo/README.md`. It is the single most publicly identified address the project
+default key this repo deploys with, and it is printed in `README.md` (and was in `demo/README.md`, removed on
+2026-10-24). It is the single most publicly identified address the project
 owns.
 
 So the withdrawal publishes no field of the deposit and is still attributable to

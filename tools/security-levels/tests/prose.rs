@@ -71,7 +71,10 @@ use p01_security_levels::{repo_root, DOC_PATH};
 ///   stale rows, 24 figures, went with them (the STRK20 comparison 11 rows, the
 ///   x-quantum pitch 2, the distribution strategy, the hackathon pitch and the
 ///   Starknet brief 1 each). The files are archived outside the repository.
-const STALE_FIGURES: usize = 5;
+/// * 1 in 1 row after the second pass of the same day, again by removing a
+///   file: `docs/quantum-wallet-ux-design.md`, a dated note on the retired
+///   quantum wallet, left with its three stale rows and four figures.
+const STALE_FIGURES: usize = 1;
 
 /// FNV-1a (64-bit) of the ledger's stale rows as sorted "path<TAB>snippet"
 /// lines joined by "\n": relabelling a stale row, or swapping it for another,
@@ -80,9 +83,10 @@ const STALE_FIGURES: usize = 5;
 /// lines were fixed (see `STALE_FIGURES`), none added, none relabelled; the
 /// twenty left are all in dated or archived notes under `docs/`. Re-pinned by
 /// the clean-up of 2026-10-24: sixteen stale rows left with their files, none
-/// added, none relabelled; the four left are in `docs/MOBILE_PROVER_LATENCY.md`
-/// and `docs/quantum-wallet-ux-design.md`.
-const STALE_ROWS_FNV1A: u64 = 0x3f43_bbed_2fb2_f09b;
+/// added, none relabelled. Re-pinned by its second pass: the three rows of
+/// `docs/quantum-wallet-ux-design.md` left with the file; the one left is in
+/// `docs/MOBILE_PROVER_LATENCY.md`.
+const STALE_ROWS_FNV1A: u64 = 0x17d8_0883_fe7e_927d;
 
 fn published() -> prose::Published {
     let doc = fs::read_to_string(repo_root().join(DOC_PATH)).unwrap_or_default();

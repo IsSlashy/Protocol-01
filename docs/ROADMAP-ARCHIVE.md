@@ -59,7 +59,7 @@ not maintained here. The current state is in `README.md`; dated events are in
 
 ## Future
 
-- ~~**Quantum Wallet** (`p01_quantum_wallet`)~~ — retired 2026-09-13: the program was closed on devnet and its crate removed. The 2026-05-09 design note stays in `docs/quantum-wallet-ux-design.md` for the record
+- ~~**Quantum Wallet** (`p01_quantum_wallet`)~~ — retired 2026-09-13: the program was closed on devnet and its crate removed. The 2026-05-09 design note left the repository on 2026-10-24 (archived outside it)
 - [ ] **Cover traffic self-loop** — user-side dummy round-trips for indistinguishability
 - [ ] **Phase A.5 feeder pool** — close shield depositor leak (gated on TEE attestation OR N-relayer registry)
 - [ ] External security audit (OtterSec / Neodyme / Trail of Bits)

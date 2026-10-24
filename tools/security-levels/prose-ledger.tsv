@@ -32,7 +32,6 @@ not-a-level	docs/C7_SPEND_CIRCUIT_PLAN.md	truncates to the same 64 bits		recipie
 not-a-level	docs/C7_SPEND_CIRCUIT_PLAN.md	masked to 63 bits		the width of the blinding secret
 not-a-level	docs/C7_SPEND_CIRCUIT_PLAN.md	A single-felt recipient_hash gives 64-bit binding		recipient-hash binding widths of a design option (a grind costs 2^64); binding widths are not computed here
 not-a-level	docs/C7_SPEND_CIRCUIT_PLAN.md	grind a keypair colliding on 64 bits		recipient-hash binding widths of a design option (a grind costs 2^64); binding widths are not computed here
-not-a-level	docs/FREEZE-until-2026-09-04.md	pool-v3-64bit-leaf-collision		an artifact name carrying the v1 leaf width
 historical	docs/HISTORY.md	the README advertised "124-bit" security. The figure was never implemented		the withdrawn figure, said so (moved with the note from README.md on 2026-09-23)
 not-a-level	docs/LEAK-LEDGER.md	min-entropie ≥ 2·largeur·63 bits		the min-entropy of the masks, a privacy figure
 not-a-level	docs/LEAK-LEDGER.md	Capacité d'éponge 64 bits		the v1 sponge capacity; its collision cost 2^32 is the v1-digest hash line
@@ -45,7 +44,6 @@ not-a-level	docs/SUBSCRIBE_V4_SPEC-2026-08-26.md	63-bit PRF		the width of the bl
 not-a-level	docs/SUBSCRIBE_V4_SPEC-2026-08-26.md	a hard 3-bit narrowing		a bucket-index width (a privacy leak size)
 not-a-level	docs/UNIFORM-MASKING-2026-09-11.md	by the 64-bit field on every circuit		the challenge field width
 not-a-level	docs/UNIFORM-MASKING-2026-09-11.md	by the 64-bit base field on every circuit		the challenge field width
-not-a-level	docs/UNLINKABILITY-STATE-2026-08-21.md	log2(11) ≈ 3,5 bits		an anonymity-set entropy, a privacy figure
 verified	docs/_sections/06-proof-system.html	22 bits of grinding		GRINDING_BITS = 22 (compact_proof.rs), the g column of docs/SECURITY-LEVELS.md
 not-a-level	docs/_sections/07-soundness.html	carries more than 64 bits		the challenge field width
 verified	docs/_sections/07-soundness.html	110 to 130 bits and is cut down to it		the conjectured query term, 22 x 4 + 22 = 110.00 (C0, C3 to C7) to 27 x 4 + 22 = 130.00 (C1, C2) in the term tables; the range wraps across the line break (read whole since fix round 2)
@@ -99,9 +97,6 @@ not-a-level	docs/quantum-resistance.md	the v1 pool digest is one 64-bit field el
 not-a-level	docs/quantum-resistance.md	The retired BN254 Poseidon kept 254 bits; the v1 pool keeps one 64-bit Goldilocks element		digest widths of the retired BN254 tree and of the v1 pool
 verified	docs/quantum-resistance.md	generic collision 32.00 bits classical, 21.33 quantum		the v1-digest collision lines of docs/SECURITY-LEVELS.md, 32.00 classical and 21.33 quantum; the scanner reads the line as quantum
 not-a-level	docs/quantum-resistance.md	a 256-bit digest whose generic quantum collision cost is 85.33 bits		the SHA-256 digest width; 85.33 is its quantum collision line
-stale	docs/quantum-wallet-ux-design.md	Réduit security 124-bit → 62-bit		124 is withdrawn and 62 is half of it; no v1 quantum line reaches it: 20.98 to 23.45 as shipped (CMS19), and SHA-256's quantum collision bound is 85.33
-stale	docs/quantum-wallet-ux-design.md	infaisable (62-bit		62 is half of the withdrawn 124; the v1 quantum lines are 20.98 to 23.45 as shipped (CMS19)
-stale	docs/quantum-wallet-ux-design.md	~62-bit residual security on Poseidon		the v1 Poseidon digest's quantum collision bound is 21.33, the quantum soundness lines 20.98 to 23.45
 not-a-level	docs/zk-simulation-argument.md	`2 · width · 63` bits of min-entropy		the min-entropy of an unopened leaf preimage, a privacy figure (the same quantity as the LEAK-LEDGER row); read since fix round 2 blanks the backticks
 historical	apps/web/i18n/en.ts	This page used to claim 124 bits		the withdrawn figure, said so
 verified	apps/web/i18n/en.ts	16x blowup and 22 bits of grinding		GRINDING_BITS = 22 (compact_proof.rs), the g column of docs/SECURITY-LEVELS.md

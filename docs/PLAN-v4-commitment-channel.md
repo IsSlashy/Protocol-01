@@ -1,7 +1,7 @@
 # Closing the commitment channel — what v4 actually has to do
 
 **Written 2026-08-17. NOT FOR DEPLOYMENT.** The prover and verifier are frozen
-until **2026-09-04** (`docs/FREEZE-until-2026-09-04.md`) for measured soundness
+until **2026-09-04** (the freeze note left the repository on 2026-10-24) for measured soundness
 reasons. This is the plan to execute after that date, written now so the freeze
 is spent deciding rather than discovering.
 
