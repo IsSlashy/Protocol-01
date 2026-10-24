@@ -10,7 +10,7 @@ On 2026-09-27 the history of this repository was rewritten and force-pushed, by 
 
 ## Scope
 
-- The 918 commits that descend from the commit of 2026-06-16 (now `e3575cf8`), on 24 branches and 3 tags.
+- The 918 commits that descend from the commit of 2026-06-16 (now `bd869cd8`), on 24 branches and 3 tags.
 - Authors, committers, dates and every other file are unchanged.
 - Commits and tags older than 2026-06-16, including v0.1.0 to v1.0.2, keep their hashes.
 - Checks run on the rewritten copy before the push: the document is unreachable from every branch and tag; no leaf number is left in those logs; each rewritten commit differs from its original only by the purged file, the redacted lines and the removed trailer lines; no older commit changed; every branch and tag moved as planned; after the push, every published branch and tag equals the rewritten copy.
