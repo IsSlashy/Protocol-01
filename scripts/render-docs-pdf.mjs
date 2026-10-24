@@ -7,7 +7,6 @@
 //   node scripts/render-docs-pdf.mjs pitch      (just pitch deck)
 //   node scripts/render-docs-pdf.mjs design
 //   node scripts/render-docs-pdf.mjs charter
-//   node scripts/render-docs-pdf.mjs project-tree
 
 import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, copyFileSync, statSync } from 'node:fs';
@@ -59,11 +58,6 @@ const TARGETS = {
     html: resolve(DOCS, 'PROTOCOL_01_ECONOMIC_CHARTER.html'),
     docsPdf: resolve(DOCS, 'PROTOCOL_01_ECONOMIC_CHARTER.pdf'),
     webPdf: resolve(WEB_PUBLIC, 'economic-charter.pdf'),
-  },
-  'project-tree': {
-    html: resolve(DOCS, 'project-tree.html'),
-    docsPdf: resolve(DOCS, 'project-tree.pdf'),
-    webPdf: null,
   },
 };
 

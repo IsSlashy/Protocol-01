@@ -65,15 +65,24 @@ use p01_security_levels::{repo_root, DOC_PATH};
 ///   figures (digest widths, the v1-digest collision line, the grinding
 ///   parameter) and dropped two not-a-level rows whose 63-bit blinding figures
 ///   now match the generated file's note-blinding line (finding F66).
-const STALE_FIGURES: usize = 29;
+/// * 5 in 4 rows after the repository clean-up of 2026-10-24, which LOWERED
+///   it by removing files, not by fixing prose: the archived pitch, Starknet
+///   and dated notes left the repository (founder's choice), and their sixteen
+///   stale rows, 24 figures, went with them (the STRK20 comparison 11 rows, the
+///   x-quantum pitch 2, the distribution strategy, the hackathon pitch and the
+///   Starknet brief 1 each). The files are archived outside the repository.
+const STALE_FIGURES: usize = 5;
 
 /// FNV-1a (64-bit) of the ledger's stale rows as sorted "path<TAB>snippet"
 /// lines joined by "\n": relabelling a stale row, or swapping it for another,
 /// changes it even when the count does not move. Re-pinned by the audit v1
 /// close-out (lane L5, 2026-09-23): eleven stale rows removed because their
 /// lines were fixed (see `STALE_FIGURES`), none added, none relabelled; the
-/// twenty left are all in dated or archived notes under `docs/`.
-const STALE_ROWS_FNV1A: u64 = 0xce98_f5e0_6cb2_6253;
+/// twenty left are all in dated or archived notes under `docs/`. Re-pinned by
+/// the clean-up of 2026-10-24: sixteen stale rows left with their files, none
+/// added, none relabelled; the four left are in `docs/MOBILE_PROVER_LATENCY.md`
+/// and `docs/quantum-wallet-ux-design.md`.
+const STALE_ROWS_FNV1A: u64 = 0x3f43_bbed_2fb2_f09b;
 
 fn published() -> prose::Published {
     let doc = fs::read_to_string(repo_root().join(DOC_PATH)).unwrap_or_default();

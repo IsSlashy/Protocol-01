@@ -2,7 +2,7 @@
  * StarknetTransport — the Starknet implementation of `AnnouncementTransport`.
  *
  * Publishes / reads ML-KEM ciphertext chunks against the `pq_announcer` Cairo
- * contract (see `contracts/starknet/src/pq_announcer.cairo`). This is the ONLY
+ * contract (its source left this repository on 2026-10-24). This is the ONLY
  * chain-specific piece of the PQ discovery layer; the crypto is unchanged
  * specter-sdk. The contract is NOT deployed yet (Phase 0) — this code targets
  * its ABI so the whole flow is wired and ready to flip live once the address
@@ -147,7 +147,7 @@ export interface StarknetTransportConfig {
 
 const NOT_DEPLOYED =
   'pq_announcer contract is not deployed yet — set NEXT_PUBLIC_PQ_ANNOUNCER_ADDRESS ' +
-  'to a deployed address. See contracts/starknet/ARCHITECTURE.md (Phase 0).';
+  'to a deployed address (Phase 0).';
 
 // ─── felt <-> bytes packing ──────────────────────────────────────────────────
 

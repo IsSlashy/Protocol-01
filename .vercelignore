@@ -41,11 +41,7 @@ apps/mobile/ios/build
 apps/mobile/ios/Pods
 
 # Heavy media / release artifacts (over Vercel's 100 MB CLI upload limit).
-# Scope the .mp4 ignore to the weekly-update renders — a blanket **/*.mp4 also
-# stripped the website's own content videos (apps/web/public/*.mp4 + /videos),
-# which 404'd the homepage demo + update clips on production.
-apps/weekly-update/out
-apps/weekly-update/**/*.mp4
+# No blanket **/*.mp4: the website's own content videos live in apps/web/public.
 **/*.wav
 **/*.apk
 **/*.aab

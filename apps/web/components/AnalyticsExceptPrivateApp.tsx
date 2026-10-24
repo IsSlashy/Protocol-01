@@ -93,7 +93,7 @@ const SIGN_IN_AND_TOOL_ROUTES = ['/x', '/sdk-demo', '/demo/auth', '/admin', '/de
  */
 const MARKETING_ROUTES = [
   '/docs', '/privacy', '/terms', '/security', '/licenses', '/careers', '/changelog', '/roadmap', '/updates',
-  '/whitepaper', '/founder', '/parcours', '/card', '/extension', '/explorer', '/waitlist', '/demo/pitch',
+  '/whitepaper', '/founder', '/card', '/extension', '/explorer', '/waitlist', '/demo/pitch',
 ] as const;
 
 function under(path: string, route: string): boolean {

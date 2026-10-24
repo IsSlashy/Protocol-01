@@ -7,7 +7,7 @@ import "./content.css";
  *
  * The same edge StyxVeilEdge paints on a canvas (app/_styx/veil/veil.ts,
  * buildEdge), rendered once as an svg of square cells, so a page that renders
- * on the server (the white paper, /parcours) gets it with no script and no
+ * on the server (the white paper) gets it with no script and no
  * layout shift. The svg is sliced to the band's height, never stretched: each
  * cell is a square of the page's cell size (--styx-cell, 32 px, 24 px on a
  * phone) at any width, and the wide pattern is cropped at the sides.

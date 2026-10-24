@@ -1331,8 +1331,7 @@
   height: 4rem;
 }
 
-/* The wordmark of a page that sets its own bar (/parcours): a serif name and
-   a mono suffix. The footer's wordmark is this one too. */
+/* The wordmark: a serif name and a mono suffix, as the footer shows it. */
 .styx-wordmark {
   display: flex;
   align-items: baseline;

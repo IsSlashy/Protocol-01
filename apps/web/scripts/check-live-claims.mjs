@@ -46,7 +46,6 @@ const ROUTES = [
   "/extension",
   "/founder",
   "/licenses",
-  "/parcours",
   "/privacy",
   "/roadmap",
   "/sdk-demo",
@@ -83,9 +82,6 @@ const RULES = [
       "not zero-knowledge",
       "pas à divulgation nulle",
       "no longer",
-      // /parcours narrates the gap between what the README announced and what
-      // actually runs. The claim appears there in order to be denied.
-      "n'est pas ce qui tourne",
     ],
   },
   {
@@ -148,7 +144,7 @@ function scan(html) {
     .replace(/<[^>]+>/g, " ")
     // Decode the entities the renderer emits, BEFORE the allow-list is
     // consulted. Without this every exception containing an apostrophe is
-    // unreachable: the first real sweep flagged /parcours for saying "preuve à
+    // unreachable: the first real sweep flagged a page for saying "preuve à
     // divulgation nulle ... Ce n&#x27;est pas ce qui tourne", which is the page
     // calling the claim false, and no allow entry could ever match `n&#x27;est`.
     .replace(/&#x27;|&#39;|&rsquo;/g, "'")

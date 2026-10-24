@@ -219,7 +219,7 @@ const WALLET_ROUTES = ALL_PAGES.filter((p) => entriesFor(p).some((e) => reaches(
  */
 const MARKETING = [
   '/docs', '/privacy', '/terms', '/security', '/licenses', '/careers', '/changelog', '/roadmap', '/updates',
-  '/whitepaper', '/whitepaper/v1', '/founder', '/parcours', '/card', '/extension', '/explorer',
+  '/whitepaper', '/whitepaper/v1', '/founder', '/card', '/extension', '/explorer',
   '/waitlist', '/waitlist/confirmed', '/waitlist/invalid', '/waitlist/removed', '/demo/pitch',
 ];
 /** Measured on production 2026-10-19, each sent a pageview: sign-in pages (a 404 today), a wallet demo, tools. */

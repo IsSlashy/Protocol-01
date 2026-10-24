@@ -19,7 +19,7 @@
  * retains spend authority until the recipient claims. Claim promptly. Full
  * derivation rationale in starknetStealth.ts.
  *
- * Split (see contracts/starknet/ARCHITECTURE.md):
+ * Split:
  *   STRK20 = confidentiality of amount/balance (native Privacy Pool).
  *   Specter = confidentiality + PQ durability of *who receives* (this file).
  *
@@ -190,7 +190,7 @@ export interface Strk20Client {
 }
 
 const STRK20_GATE_MESSAGE =
-  'STRK20 Privacy SDK access pending — see contracts/starknet/ARCHITECTURE.md';
+  'STRK20 Privacy SDK access pending';
 
 /**
  * The honest gate. Every value-moving path throws this until STRK20 Privacy
@@ -319,7 +319,7 @@ function requireChainConfig(): Required<Pick<StarknetChainConfig, 'nodeUrl' | 'a
   if (!cfg.nodeUrl || !cfg.announcerAddress) {
     throw new Error(
       'Starknet is not configured: set the RPC node url and the deployed pq_announcer ' +
-        'address (configureStarknet). See contracts/starknet/ARCHITECTURE.md.',
+        'address (configureStarknet).',
     );
   }
   return cfg as Required<Pick<StarknetChainConfig, 'nodeUrl' | 'announcerAddress'>> &
@@ -435,8 +435,7 @@ async function resolveRecipient(input: string): Promise<ResolvedRecipient> {
     // not deployed in Phase 0. Honest failure rather than a fake lookup.
     throw new Error(
       'Pay-by-Starknet-address needs the on-chain meta registry, which is not ' +
-        'deployed yet. Paste the recipient’s st… meta-address instead. ' +
-        'See contracts/starknet/ARCHITECTURE.md.',
+        'deployed yet. Paste the recipient’s st… meta-address instead.',
     );
   }
   throw new Error('Enter a Starknet address (0x…) or an st… meta-address.');

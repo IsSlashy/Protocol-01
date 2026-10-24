@@ -37,20 +37,6 @@ docs/pitch-entrepreneur-go-2026.md
 *.mp4
 !apps/web/public/**/*.mp4
 
-# NOTE on the ULTRAKILL material under apps/web/public, because the two kinds are
-# not the same thing and were briefly treated as one.
-#
-# The gameplay capture (videos/ultrakill-powerup.mp4 and its poster) IS committed.
-# It is a 33 second recording of a power-up the author wrote, running in the game:
-# footage of his own mod, which is what every mod showcase publishes, and New Blood
-# Interactive is explicitly mod-friendly. It is served in production on /parcours.
-#
-# The MESHES are not, and that is a different question. public/models/ultrakill/
-# holds .glb files extracted from the shipped game, so publishing them would be
-# redistributing New Blood's assets rather than showing the author's work. They
-# are ignored by public/models/ultrakill/.gitignore and stay local; the page
-# explains their absence to the reader instead of hiding it.
-
 # Android build artifacts (build/ redirected to build2/ after NTFS corruption)
 apps/mobile/android/app/build2/
 apps/mobile/android/app/build/
@@ -203,9 +189,6 @@ nul
 _idl_*.txt
 _idl_*.json
 
-# Weekly-update video renders
-apps/weekly-update/out/
-
 .vercel
 # Generated TypeScript declarations
 **/*.d.ts
@@ -294,7 +277,6 @@ scripts/seed-services/keypairs/
 # session/browser artifacts
 .playwright-mcp/
 .snfoundry_cache/
-contracts/starknet/target/
 
 # ── Security planning docs — keep OUT of the public repo ──────────────────
 # These describe unfixed weaknesses at file:line while they are still open.
@@ -334,14 +316,8 @@ apps/web/campaign-progress.jsonl
 # `stark/pkg/` was already ignored; this one was not. Kept on disk, out of git.
 stark/wasm-out/
 
-# Derive: regenere par docs/deck/src/make-head.py, porte la police inlinee (86 Ko)
-docs/deck/src/deck-head.html
-
-# Python bytecode from the deck build (docs/deck/src/*.py)
+# Python bytecode
 __pycache__/
-
-# Conway colony secrets
-agents/conway/.env
 
 # Generated Android build output (an injected bundle carries the RPC key)
 apps/mobile/out/

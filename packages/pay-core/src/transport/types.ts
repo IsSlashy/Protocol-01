@@ -10,14 +10,12 @@
  *   - Solana  → a program that streams the ciphertext into a PDA (exists in
  *               specter-sdk `stealth/announcement-v2`, "in spirit" here).
  *   - Starknet→ the `pq_announcer` Cairo contract that emits the ciphertext as
- *               `AnnouncementChunk` events (see `./starknetTransport.ts` and
- *               `contracts/starknet/src/pq_announcer.cairo`).
+ *               `AnnouncementChunk` events (see `./starknetTransport.ts`).
  *
  * A transport does two things and nothing else: PUBLISH a chunked announcement,
  * and SCAN for announcements (optionally narrowed by a recipient view tag). It
  * carries NO token / note / amount semantics — that is STRK20's native Privacy
- * Pool on Starknet, and the transfer program on Solana. See
- * `contracts/starknet/ARCHITECTURE.md`.
+ * Pool on Starknet, and the transfer program on Solana.
  */
 
 /** A published transport transaction. Chain-agnostic; `hash` is the tx id. */

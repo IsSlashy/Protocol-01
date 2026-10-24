@@ -1,6 +1,6 @@
 /* ===========================================================================
    THE CONTENT PAGES (/whitepaper, /updates, /explorer, /extension, /founder,
-   /careers, /waitlist and its three landings, /parcours, /card, /demo/*), in
+   /careers, /waitlist and its three landings, /card, /demo/*), in
    the veil's language of the front end Spizz made for Styx (styx-fe).
 
    Built on the shared system (app/_styx/styx.css and styx-scene.css). Every
@@ -255,13 +255,6 @@
   position: relative;
   isolation: isolate;
   display: flow-root;
-}
-
-/* /parcours opens on the shared hero, not on ContentMast. */
-@media (min-width: 900px) {
-  [data-waves="corner"] > .styx-hero {
-    padding-bottom: calc(4.5 * var(--styx-cell));
-  }
 }
 
 @media (min-width: 900px) {

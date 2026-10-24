@@ -1,6 +1,6 @@
 /**
- * Audit v1 close-out, lane L5 (2026-09-23): the served design document PDF,
- * /parcours and /demo/pitch.
+ * Audit v1 close-out, lane L5 (2026-09-23): the served design document PDF
+ * and /demo/pitch (the /parcours page left the site on 2026-10-24).
  *
  * - F20, F21, F26: `apps/web/public/protocol-01-design-document.pdf` (served at
  *   /protocol-01-design-document.pdf, handed to judges by docs/HACKATHON.md:4)
@@ -9,9 +9,8 @@
  *   0ad6d7f1 the one on master (d5583d41 since 2026-09-20), put every circuit
  *   at "1 of 16 coefficients" (C0, C4 and C7 run 2 of 32), and quoted the
  *   pre-mask 47.75 to 52.53 floor.
- * - F18: the same PDF, and /parcours (`app/parcours/_components/data.ts`),
- *   quoted soundness figures above what docs/SECURITY-LEVELS.md computes for
- *   the deployed verifier ("42 to 46", "47 à 52", "21 à 26").
+ * - F18: the same PDF quoted soundness figures above what
+ *   docs/SECURITY-LEVELS.md computes for the deployed verifier ("42 to 46", "47 à 52", "21 à 26").
  * - F50: /demo/pitch slide 03 said a withdrawal republishes the deposit's
  *   commitment and "no client-side change can fix it"; the web withdrawal on
  *   circuit 7 publishes no commitment.
@@ -58,28 +57,6 @@ describe('[AUDIT-V1 close-out F20/F21/F26/F18] the served design document PDF', 
       for (const stale of ['42 to 46 bit', '21 to 26 bits', '47 to 52']) expect(has(stale), stale).toBe(false);
     });
   }
-});
-
-describe('[AUDIT-V1 close-out F18] /parcours soundness figures', () => {
-  const data = read('apps/web/app/parcours/_components/data.ts');
-  const limits = data.slice(data.indexOf('export const LIMITS'));
-
-  it('drops the figures above the calculator', () => {
-    for (const stale of ['47 à 52 bits', '42 à 46 bits', '21 à 26 bits']) expect(limits).not.toContain(stale);
-  });
-
-  it('points at the generated file for its figures', () => {
-    const body = /label: 'Ce que la solidité vaut',\s*body: "([^"]*)"/.exec(limits)?.[1] ?? '';
-    expect(body).toContain('docs/SECURITY-LEVELS.md');
-    expect(body).toMatch(/décodage unique/);
-    expect(body).toMatch(/Johnson/);
-  });
-
-  it('does not say the deposit-withdrawal link has no client-side fix', () => {
-    const body = /label: 'Liaison dépôt-retrait',\s*body: "([^"]*)"/.exec(limits)?.[1] ?? '';
-    expect(body).not.toMatch(/aucun correctif côté client ne le répare/);
-    expect(body).toMatch(/circuit 7/);
-  });
 });
 
 describe('[AUDIT-V1 close-out F50] /demo/pitch slide 03', () => {

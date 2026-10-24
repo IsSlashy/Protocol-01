@@ -321,7 +321,7 @@ describe('public documents do not join a funded leaf to an issued one', () => {
     expect(paths.length).toBeGreaterThanOrEqual(200);
     expect(paths).toContain('docs/BENCHMARK-2026-09-13.md');
     expect(paths).toContain('docs/BENCHMARK-2026-09-02.md');
-    expect(paths).toContain('docs/HANDOFF-2026-09-02.md');
+    expect(paths).toContain('docs/HANDOFF-2026-09-13.md');
     expect(paths).toContain('verify/records/note-in-exchange-2026-09-03.json');
     // The guard is inside its own scope, with no exemption: a real record
     // pasted into the fixtures below is a finding like any other.

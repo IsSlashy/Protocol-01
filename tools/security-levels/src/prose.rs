@@ -186,13 +186,13 @@ pub const DEPENDENCY_DIRECTORIES: &[&str] = &["node_modules", ".next", ".turbo"]
 pub const LOCAL_ONLY_FILES: &[(&str, &str)] = &[
     (
         "docs/stark-migration-assessment.md",
-        "gitignored under \"Internal project planning docs (keep local only)\" (.gitignore:289). It carries a stale \
+        "gitignored under \"Internal project planning docs (keep local only)\" (.gitignore:272). It carries a stale \
          \"127-bit conjectured\" twice (lines 69 and 205); as shipped the conjectured figures are 45.60 to 46.91. \
          Un-ignoring it is a founder decision, and the stale figure is reported as a finding instead",
     ),
     (
         "docs/full-technical-inventory.md",
-        "gitignored under the same block (.gitignore:284); its one figure is an amount width, not a level",
+        "gitignored under the same block (.gitignore:267); its one figure is an amount width, not a level",
     ),
     (
         "docs/HANDOFF-2026-09-14.md",
@@ -1062,12 +1062,7 @@ pub const BINARY_EXPORT_EXTENSIONS: &[&str] = &["pdf", "pptx", "docx", "odt", "o
 
 /// Binary exports with no scanned text source of the same stem, and why.
 /// Nothing re-checks what they say: a figure added to one is invisible here.
-pub const UNSCANNED_EXPORTS: &[(&str, &str)] = &[(
-    "docs/pitch-x-quantum-2026-05-24-v2.pptx",
-    "10-slide deck with no .md or .html source; on 2026-09-19 none of its 31 XML parts contained \"bit\" \
-     (scratchpad/v2-run/logs/WP1-fix1b-binary-exports.log). The other deck, pitch-x-quantum-2026-05-24.pptx, \
-     is covered by its .md and .html sources",
-)];
+pub const UNSCANNED_EXPORTS: &[(&str, &str)] = &[];
 
 /// A binary export and the scanned text file of the same stem next to it, if any.
 #[derive(Clone, Debug, PartialEq, Eq)]
