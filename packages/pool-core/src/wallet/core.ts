@@ -19,6 +19,7 @@ import { PoolReplica, SyncError, type SyncedEvent } from '../sync';
 import { guardSend, type GuardInput, type GuardVerdict, type PoolDeposit, type PoolExit } from '../guard';
 import { routeSend } from '../routing';
 import { drawIndex, oneDoorReach, planTopUp, SPREAD_MAX_S, SPREAD_MIN_S, topUpChoices, twoDoorReach } from '../topup';
+import { moveAmount } from '../moveAmount';
 import { encodeMigration, encodeSweep, migrationPda } from '../migrate';
 import { ROUTE_NOTICE_PLAIN } from '../transport/ohttp';
 import { isCatchingUp } from '../transport/http';
@@ -809,6 +810,13 @@ export function createStyxWallet(deps: StyxWalletDeps) {
         topUpDraws.set(k, drawn);
       }
       return [...drawn];
+    },
+    /**
+     * privacy-2026-11 fix 5: the amount of the next move of this balance into another one (moveAmount.moveAmount): the
+     * largest one-VJS payment of its ready notes with a clean change; null when nothing can move now.
+     */
+    moveAmount(): bigint | null {
+      return moveAmount(ownNotes(), need(params, 'params'));
     },
     /** The largest payment one deposit makes possible next to those notes (topup.oneDoorReach; sdkux-2026-10-17). */
     oneDoorReach(): bigint {

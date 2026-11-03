@@ -21,6 +21,7 @@ export { attackReceiverView, type ReceiverView, type CandidateSet } from './adve
 export * from './transport/http';
 export { loadV2WasmInline } from './prover/inlineWasm';
 export * from './topup';
+export { moveAmount } from './moveAmount';
 export { connectionPoolChain, observedSlotMs, paramsFromConfig } from './chain/poolChain';
 export * from './envelope';
 export * from './claim';

@@ -196,6 +196,8 @@ export interface StyxWalletView {
   planPaymentTopUp?(o: { amountLamports: bigint; oneDoor?: boolean; maxDoorSum?: bigint }): bigint[] | null;
   /** the largest payment ONE deposit makes possible next to the notes held (sdkux-2026-10-17, the funding tab) */
   oneDoorReach?(): bigint;
+  /** privacy-2026-11 fix 5: the next move of this balance into another, one VJS with a clean change; null: none now */
+  moveAmount?(): bigint | null;
   /** the largest payment a top-up of at most two doors makes possible (framedesign-2026-10-20, the funding tab) */
   twoDoorReach?(): bigint;
   /** WP10f item 2: a random wait (seconds) before the next deposit of one wallet: never several doors at once */

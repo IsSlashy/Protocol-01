@@ -26,6 +26,7 @@ import { FreshBackupButton } from "./FreshBackup";
 import BackupReminder from "./BackupReminder";
 import RestoreDialog from "./RestoreDialog";
 import PartnerBalances from "./PartnerBalances";
+import BringInBalance from "./BringInBalance";
 
 /**
  * /app with the v2 switch on (founder 2026-10-04 point 21, "trop d'info"): the private balance and three tabs, Send,
@@ -159,6 +160,7 @@ export default function AppV2(props: {
             {/* this balance never locks a link (the X lock is the SDK frame's): a restored free link is copied again */}
             <UnclaimedLinks slot={slot} neverLocked />
             <PartnerBalances />
+            <BringInBalance />
             <PoolPanel
               tools
               token={props.token}
