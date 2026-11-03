@@ -5,7 +5,7 @@
  * piece from its own one-time address, the pieces spread in time.
  */
 import type { Csprng } from './rng';
-import { randomBytes } from './rng';
+import { platformCsprng, randomBytes } from './rng';
 import { mintedValue, type PoolParams } from './constants';
 import { sumMatches } from './guard';
 
@@ -15,18 +15,50 @@ import { sumMatches } from './guard';
  * deposit lands in; a piece may pair with one of them. Order: a top-up that does not add up to the payment (SD 9:
  * never R(a + F), never a change below V_min) before one that does; then a change of 0 or at least V_min; then fewer
  * pieces (WP10f item 2: several doors from one wallet publish their sum, and the change of a larger door stays in the
- * private balance); then the smallest deposit. A telling top-up is kept only when nothing else covers it. [] when the
- * notes already cover it; null when no top-up of at most two doors can (above 2 x the largest door less what one note
- * brings). `oneDoor` (sdkux-2026-10-17, the partner frame's funding tab): one door only, so nothing waits hours for a
- * second; null when no single door covers it (see oneDoorReach).
+ * private balance). A telling top-up is kept only when nothing else covers it. [] when the notes already cover it;
+ * null when no top-up of at most two doors can (above 2 x the largest door less what one note brings). `oneDoor`
+ * (sdkux-2026-10-17, the partner frame's funding tab): one door only, so nothing waits hours for a second; null when no
+ * single door covers it (see oneDoorReach).
+ *
+ * privacy-2026-11 fix 2 (plan review of 2026-10-19, "the door is deterministic"): the smallest covering top-up was
+ * always taken, so a receiver who saw a fresh payer's deposit knew its exact door. Among the top-ups of the best class
+ * above (not telling, the change rule, the fewest pieces), the door sums of at most twice the smallest one are now all
+ * candidates (topUpChoices) and planPaymentTopUp draws one uniformly with the CSPRNG. When only telling top-ups cover
+ * the payment nothing is drawn: the smallest of them, as before. The cost: the 1 % deposit fee on a door up to twice
+ * as large, and a larger private balance after the payment.
  */
-export function planPaymentTopUp(o: { amountLamports: bigint; params: PoolParams; notes: readonly bigint[]; oneDoor?: boolean }): bigint[] | null {
+export function planPaymentTopUp(o: { amountLamports: bigint; params: PoolParams; notes: readonly bigint[]; oneDoor?: boolean; maxDoorSum?: bigint; rng?: Csprng }): bigint[] | null {
+  const c = topUpChoices(o);
+  if (c === null) return null;
+  return c[drawIndex(o.rng ?? platformCsprng, c.length)];
+}
+
+/** A uniform index in [0, n) from the CSPRNG (rejection sampling over 32 bits: no modulo bias). */
+export function drawIndex(rng: Csprng, n: number): number {
+  if (n <= 1) return 0;
+  const lim = Math.floor(0x1_0000_0000 / n) * n;
+  for (;;) {
+    const b = randomBytes(rng, 4);
+    const x = ((b[0] << 24) >>> 0) + (b[1] << 16) + (b[2] << 8) + b[3];
+    if (x < lim) return x % n;
+  }
+}
+
+/**
+ * privacy-2026-11 fix 2: every top-up planPaymentTopUp may draw, smallest door sum first: [[]] when the notes already
+ * cover the payment, null when nothing covers it, one plan when only telling top-ups cover it (the smallest), else the
+ * distinct door lists of the best class whose door sum is at most twice the smallest door sum of that class.
+ * `maxDoorSum` (what the deposit wallet can pay, when the screen knows it): only the candidates within it are kept, so a
+ * draw never asks more than the wallet holds while a smaller candidate fits; when none fits, every candidate stays
+ * (the screen then says the wallet lacks SOL, as before). The wallet's balance is public, so this tells nothing more.
+ */
+export function topUpChoices(o: { amountLamports: bigint; params: PoolParams; notes: readonly bigint[]; oneDoor?: boolean; maxDoorSum?: bigint }): bigint[][] | null {
   const p = o.params;
   const need = o.amountLamports + p.F;
   const vs = o.notes.filter((v) => v > 0n);
   for (let i = 0; i < vs.length; i++) {
-    if (vs[i] >= need) return [];
-    for (let j = i + 1; j < vs.length; j++) if (vs[i] + vs[j] >= need) return [];
+    if (vs[i] >= need) return [[]];
+    for (let j = i + 1; j < vs.length; j++) if (vs[i] + vs[j] >= need) return [[]];
   }
   const doors = [...p.doors].sort((a, b) => (a < b ? 1 : a > b ? -1 : 0));
   const sets: { pieces: bigint[]; with: bigint }[] = [];
@@ -35,7 +67,7 @@ export function planPaymentTopUp(o: { amountLamports: bigint; params: PoolParams
     for (const n of vs) sets.push({ pieces: [doors[i]], with: n });
     if (!o.oneDoor) for (let j = i; j < doors.length; j++) sets.push({ pieces: [doors[i], doors[j]], with: 0n });
   }
-  let best: { pieces: bigint[]; key: [number, number, number, bigint] } | null = null;
+  const scored: { pieces: bigint[]; doorSum: bigint; key: [number, number, number, bigint] }[] = [];
   for (const s of sets) {
     // a door mints door - fee (founder points 30 and 34); the guard checks both the public door sum and the minted sum
     const doorSum = s.pieces.reduce((a, b) => a + b, 0n);
@@ -47,10 +79,20 @@ export function planPaymentTopUp(o: { amountLamports: bigint; params: PoolParams
       s.pieces.some((d) => sumMatches(d, o.amountLamports, p) || sumMatches(mintedValue(d, p.depositFeeBps), o.amountLamports, p)) ||
       (s.with > 0n && sumMatches(total, o.amountLamports, p));
     const ch = total - need;
-    const key: [number, number, number, bigint] = [telling ? 1 : 0, ch === 0n || ch >= p.V_min ? 0 : 1, s.pieces.length, dep];
-    if (!best || less(key, best.key)) best = { pieces: s.pieces, key };
+    scored.push({ pieces: s.pieces, doorSum, key: [telling ? 1 : 0, ch === 0n || ch >= p.V_min ? 0 : 1, s.pieces.length, dep] });
   }
-  return best ? best.pieces : null;
+  if (scored.length === 0) return null;
+  let best = scored[0];
+  for (const s of scored) if (less(s.key, best.key)) best = s;
+  // only telling top-ups cover it: the smallest, as before (the guard then holds the send until the crowd hides it)
+  if (best.key[0] === 1) return [best.pieces];
+  const cls = scored.filter((s) => s.key[0] === best.key[0] && s.key[1] === best.key[1] && s.key[2] === best.key[2]);
+  const min = cls.reduce((m, s) => (s.doorSum < m ? s.doorSum : m), cls[0].doorSum);
+  const out = new Map<string, { pieces: bigint[]; doorSum: bigint }>();
+  for (const s of cls) if (s.doorSum <= 2n * min) out.set(s.pieces.join('+'), { pieces: s.pieces, doorSum: s.doorSum });
+  const all = [...out.values()].sort((a, b) => (a.doorSum < b.doorSum ? -1 : a.doorSum > b.doorSum ? 1 : a.pieces.join('+') < b.pieces.join('+') ? -1 : 1));
+  const fits = o.maxDoorSum === undefined ? all : all.filter((x) => x.doorSum <= o.maxDoorSum!);
+  return (fits.length ? fits : all).map((x) => x.pieces);
 }
 
 /**

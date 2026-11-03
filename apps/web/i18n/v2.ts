@@ -392,6 +392,7 @@ export const v2En = {
     cancel: 'Cancel',
     cancelled: 'Cancelled. What was deposited stays in your private balance.',
     failed: 'The scheduled send stopped: {reason}',
+    redrawn: 'Your wallet holds {has} SOL: the deposit is now {deposit} SOL. Check it and press again.',
   },
   claim: {
     title: 'Claim a link',
@@ -1081,6 +1082,7 @@ export const v2Fr: typeof v2En = {
     cancel: 'Annuler',
     cancelled: 'Annulé. Ce qui a été déposé reste dans votre solde privé.',
     failed: 'L’envoi programmé s’est arrêté : {reason}',
+    redrawn: 'Votre wallet détient {has} SOL : le dépôt est maintenant de {deposit} SOL. Vérifiez et appuyez à nouveau.',
   },
   claim: {
     title: 'Réclamer un lien',

@@ -3,6 +3,9 @@ import { DEFAULT_POOL_PARAMS, mintedValue, oneDoorReach, planPaymentTopUp, twoDo
 import { fundingPlan } from '@/lib/embed/funding';
 import type { StyxWalletView } from '@/lib/pay-v2/core';
 
+/** privacy-2026-11 fix 2: the zero rng draws the first top-up the core offers, the smallest door (the plan of before) */
+const first = { fill: (o: Uint8Array) => void o.fill(0) };
+
 /**
  * sdkux-2026-10-17: what the light tab does for the amount the user chose (lib/embed/funding.ts), on the core's own
  * one-door planner and a pool with the launch deposit fee (100 bps): nothing deposited when the user's balance covers
@@ -18,7 +21,7 @@ const view = (o: { ready?: bigint[]; maturing?: bigint[] }) => {
     balance: () => ({
       v2: { ready: (o.ready ?? []).reduce((a, b) => a + b, 0n), maturing: (o.maturing ?? []).map((v, i) => ({ id: `m${i}`, v, secondsLeft: 60, crowd: 0 })), lamports: 0n },
     }),
-    planPaymentTopUp: (x: { amountLamports: bigint; oneDoor?: boolean }) => planPaymentTopUp({ ...x, params: P, notes }),
+    planPaymentTopUp: (x: { amountLamports: bigint; oneDoor?: boolean }) => planPaymentTopUp({ ...x, params: P, notes, rng: first }),
     oneDoorReach: () => oneDoorReach({ params: P, notes }),
     twoDoorReach: () => twoDoorReach({ params: P, notes }),
   } as unknown as StyxWalletView;
@@ -32,7 +35,7 @@ describe('the funding tab plan', () => {
 
   it('one door: the core one-door choice, its treasury fee, and what stays in the user balance after the payment', () => {
     // the devnet run's case: 0.004 SOL into the partner balance from an empty balance
-    const door = planPaymentTopUp({ amountLamports: 4_000_000n, params: P, notes: [], oneDoor: true })![0];
+    const door = planPaymentTopUp({ amountLamports: 4_000_000n, params: P, notes: [], oneDoor: true, rng: first })![0];
     expect(door).toBe(10_000_000n);
     expect(fundingPlan(view({}), 4_000_000n)).toEqual({ kind: 'door', amount: 4_000_000n, door, fee: 100_000n, keeps: mintedValue(door, 100n) - 4_000_000n - P.F });
     // next to a held note too small to pay it alone: the note stays counted in what is kept
@@ -51,7 +54,7 @@ describe('the funding tab plan', () => {
     if (plan.kind === 'doors') {
       expect(plan.doors[0]).toBe(5n * SOL);
       expect(plan.doors[1] < plan.doors[0]).toBe(true);
-      expect(plan.doors).toEqual([...planPaymentTopUp({ amountLamports: a, params: P, notes: [] })!].sort((x, y) => (x < y ? 1 : -1)));
+      expect(plan.doors).toEqual([...planPaymentTopUp({ amountLamports: a, params: P, notes: [], rng: first })!].sort((x, y) => (x < y ? 1 : -1)));
       expect(plan.fee).toBe(plan.doors[0] + plan.doors[1] - mintedValue(plan.doors[0], 100n) - mintedValue(plan.doors[1], 100n));
     }
     // a held note still counted in what stays

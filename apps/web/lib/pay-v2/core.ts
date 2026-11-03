@@ -138,6 +138,11 @@ export interface DepositSigner {
   sendDeposits?(items: { door: bigint; x: Uint8Array }[]): Promise<string[]>;
   /** WP10d point 54: the wallets that funded this deposit wallet (kept in the local vault only) */
   funders?(): Promise<string[]>;
+  /**
+   * privacy-2026-11 fix 2: the SOL this deposit wallet holds, read at the click only (with the deposit's own reads),
+   * so a drawn door never asks more than the wallet can pay while a smaller one fits
+   */
+  lamports?(): Promise<bigint>;
 }
 
 /** WP10d point 58, WP10e item 4: the shifted withdrawal, a discreet exit at a random moment, the rest kept private */
@@ -188,7 +193,7 @@ export interface StyxWalletView {
   createRequest(o?: { amountLamports?: bigint }): Promise<{ id: string; text: string }>;
   planDeposit?(o: { targetLamports: bigint }): DepositPlan;
   /** the doors a scheduled send deposits so that ONE VJS (two inputs, one tree) pays it; [] covered; null impossible */
-  planPaymentTopUp?(o: { amountLamports: bigint; oneDoor?: boolean }): bigint[] | null;
+  planPaymentTopUp?(o: { amountLamports: bigint; oneDoor?: boolean; maxDoorSum?: bigint }): bigint[] | null;
   /** the largest payment ONE deposit makes possible next to the notes held (sdkux-2026-10-17, the funding tab) */
   oneDoorReach?(): bigint;
   /** the largest payment a top-up of at most two doors makes possible (framedesign-2026-10-20, the funding tab) */

@@ -101,6 +101,8 @@ export function walletDepositSigner(o: { connection: Connection; owner: PublicKe
     // WP10d point 54: who funded this deposit wallet, read from its own recent history (the RPC already reads this
     // wallet); kept in the local vault only, so the wallet can warn before an exit or a claim back to one of them
     funders: () => fundersOf(o.connection, o.owner),
+    // privacy-2026-11 fix 2: read at the click of a scheduled send only, next to the deposit's own reads of this wallet
+    lamports: async () => BigInt(await o.connection.getBalance(o.owner, "confirmed")),
     // several doors under one wallet approval: one vp_deposit transaction each (the pool takes one per transaction)
     ...(signAll ? {
       async sendDeposits(items: { door: bigint; x: Uint8Array }[]) {

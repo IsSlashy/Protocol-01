@@ -18,7 +18,7 @@ import { decodeStatic, encodeStatic, staticKeys } from '../staticAddr';
 import { PoolReplica, SyncError, type SyncedEvent } from '../sync';
 import { guardSend, type GuardInput, type GuardVerdict, type PoolDeposit, type PoolExit } from '../guard';
 import { routeSend } from '../routing';
-import { oneDoorReach, planPaymentTopUp, planTopUp, SPREAD_MAX_S, SPREAD_MIN_S, twoDoorReach } from '../topup';
+import { drawIndex, oneDoorReach, planTopUp, SPREAD_MAX_S, SPREAD_MIN_S, topUpChoices, twoDoorReach } from '../topup';
 import { encodeMigration, encodeSweep, migrationPda } from '../migrate';
 import { ROUTE_NOTICE_PLAIN } from '../transport/ohttp';
 import { isCatchingUp } from '../transport/http';
@@ -93,6 +93,8 @@ const REREAD_MS = 2_000;
 
 export function createStyxWallet(deps: StyxWalletDeps) {
   const rng = deps.rng ?? platformCsprng;
+  /** privacy-2026-11 fix 2: the top-up drawn per payment and choices, until the next deposit (planPaymentTopUp) */
+  const topUpDraws = new Map<string, bigint[]>();
   const now = deps.now ?? (() => Math.floor(Date.now() / 1000));
   const h = new NoteHashes(deps.w);
   const listeners = new Set<StyxListener>();
@@ -724,6 +726,8 @@ export function createStyxWallet(deps: StyxWalletDeps) {
      * any other deposit of this wallet, and any deposit outside the chain still waits out the hour after it.
      */
     async deposit(door: bigint, signer: DepositSigner, o?: { chain?: string }): Promise<string> {
+      // privacy-2026-11 fix 2: a deposit ends the top-ups drawn so far; the next payment draws its own door
+      topUpDraws.clear();
       const v = need(vault, 'deposit');
       const p = need(params, 'params');
       if (!p.doors.includes(door)) throw new PlanError('door', 'deposits are made in doors only');
@@ -789,9 +793,22 @@ export function createStyxWallet(deps: StyxWalletDeps) {
     /**
      * The doors a scheduled send deposits so that one VJS pays `amountLamports` (topup.planPaymentTopUp over the unspent
      * notes of the tree the next deposit lands in); `oneDoor`: a single door or null (sdkux-2026-10-17).
+     * privacy-2026-11 fix 2: the door is drawn (topup.topUpChoices); the draw is kept for the same payment and the same
+     * choices until the next deposit of this wallet, so what a screen shows (the door, its fee) is what the click
+     * deposits, and a next payment draws again. `maxDoorSum`: what the deposit wallet can pay (topup.topUpChoices).
      */
-    planPaymentTopUp(o: { amountLamports: bigint; oneDoor?: boolean }): bigint[] | null {
-      return planPaymentTopUp({ amountLamports: o.amountLamports, params: need(params, 'params'), notes: topUpNotes(), oneDoor: o.oneDoor });
+    planPaymentTopUp(o: { amountLamports: bigint; oneDoor?: boolean; maxDoorSum?: bigint }): bigint[] | null {
+      const p = need(params, 'params');
+      const notes = topUpNotes();
+      const choices = topUpChoices({ amountLamports: o.amountLamports, params: p, notes, oneDoor: o.oneDoor, maxDoorSum: o.maxDoorSum });
+      if (choices === null) return null;
+      const k = `${o.amountLamports}:${o.oneDoor ? 1 : 0}:${choices.map((c) => c.join('+')).join('|')}`;
+      let drawn = topUpDraws.get(k);
+      if (!drawn) {
+        drawn = choices[drawIndex(rng, choices.length)];
+        topUpDraws.set(k, drawn);
+      }
+      return [...drawn];
     },
     /** The largest payment one deposit makes possible next to those notes (topup.oneDoorReach; sdkux-2026-10-17). */
     oneDoorReach(): bigint {

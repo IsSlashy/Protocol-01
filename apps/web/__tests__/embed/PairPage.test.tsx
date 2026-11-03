@@ -8,6 +8,9 @@ import { DEFAULT_POOL_PARAMS, oneDoorReach, planPaymentTopUp, twoDoorReach } fro
 import en from '@/i18n/en';
 import { fundingPlan } from '@/lib/embed/funding';
 
+/** privacy-2026-11 fix 2: the zero rng draws the first top-up the core offers, the smallest door (the plan of before) */
+const first = { fill: (o: Uint8Array) => void o.fill(0) };
+
 /**
  * sdkv2-2026-10-17, founder pick "a styx.cash tab, once": the light tab /embed/pair. Inside the user's open balance it
  * posts the partner balance's words (derived, never this balance's own) to the frame that opened it, addressed to
@@ -39,6 +42,9 @@ const req = vi.hoisted(() => ({ priced: 0n }));
 vi.mock('@/lib/pay-v2/amount', async (orig) => ({ ...(await orig<object>()), requestAmount: () => req.priced, parseRecipient: (s: string) => ({ kind: 'request', text: s }) }));
 
 // the user's own balance: its notes, read by the core's own one-door planner
+// privacy-2026-11 fix 2: the core's draw, the smallest door unless a test asks for the second
+const draw: { rng: { fill(o: Uint8Array): void } } = { rng: first };
+const second = { fill: (o: Uint8Array) => void o.set([0, 0, 0, 1]) };
 const held = { notes: [] as bigint[] };
 // the pool the tab reads: no deposit fee by default; `fee` switches on the launch fee (100 bps, verify8 L1)
 const pool = { fee: false };
@@ -50,7 +56,7 @@ const wallet = {
     const sum = held.notes.reduce((a, b) => a + b, 0n);
     return { v2: { ready: sum, maturing: [] }, v1: { lamports: 0n }, totalLamports: sum };
   },
-  planPaymentTopUp: vi.fn((o: { amountLamports: bigint; oneDoor?: boolean }) => planPaymentTopUp({ ...o, params: params(), notes: held.notes })),
+  planPaymentTopUp: vi.fn((o: { amountLamports: bigint; oneDoor?: boolean }) => planPaymentTopUp({ ...o, params: params(), notes: held.notes, rng: draw.rng })),
   oneDoorReach: () => oneDoorReach({ params: params(), notes: held.notes }),
   twoDoorReach: () => twoDoorReach({ params: params(), notes: held.notes }),
   syncState: () => ({ everSynced: true }),
@@ -91,6 +97,7 @@ beforeEach(() => {
   held.notes = [];
   req.priced = 0n;
   pool.fee = false;
+  draw.rng = first;
 });
 afterEach(() => vi.restoreAllMocks());
 
@@ -261,7 +268,7 @@ describe('the light pairing tab', () => {
     deliver(window.location.origin, opener, FUND);
     type('0.3');
     // the core's one-door choice for 0.3 SOL, said plainly with what stays in the user's own balance
-    const door = planPaymentTopUp({ amountLamports: 300_000_000n, params: P, notes: [], oneDoor: true })![0];
+    const door = planPaymentTopUp({ amountLamports: 300_000_000n, params: P, notes: [], oneDoor: true, rng: first })![0];
     expect(door).toBe(500_000_000n);
     expect(screen.getByTestId('pair-fund-plan').textContent).toBe('Your wallet deposits 0.5 SOL in one deposit, the smallest size that fits. What is left, 0.19935 SOL, stays in your Styx balance.');
     expect(screen.getByTestId('pair-fund-button').textContent).toBe('Add 0.3 SOL to Loofta');
@@ -342,6 +349,35 @@ describe('the light pairing tab', () => {
     act(() => runs.calls[0].onState({ phase: 'cancelled', deposited: true, deposits: 1 }));
     expect(screen.getByTestId('pair-fund-partway').textContent).toBe('Stopped after 1 of 2 deposits. What was deposited stays in your Styx balance.');
     expect(screen.queryByTestId('pair-fund-stop')).toBeNull();
+  });
+
+  it('privacy-2026-11 fix 2: a drawn door the wallet cannot pay is drawn again within it, said, and runs at the next press', async () => {
+    // 0.00315 SOL from an empty balance: the core offers 0.01 and 0.02 SOL; the draw gave 0.02, the wallet holds 0.015
+    expect(planPaymentTopUp({ amountLamports: 3_150_000n, params: P, notes: [], oneDoor: true, rng: second })).toEqual([20_000_000n]);
+    draw.rng = second;
+    await show(async () => 15_000_000n);
+    await waitFor(() => expect(opener.postMessage).toHaveBeenCalledTimes(1));
+    deliver(window.location.origin, opener, FUND);
+    expect(screen.getByTestId('pair-fund-plan').textContent).toContain('0.02 SOL');
+    fireEvent.click(screen.getByTestId('pair-fund-button'));
+    expect((await screen.findByTestId('pair-fund-redrawn')).textContent).toBe('Your wallet holds 0.015 SOL: the deposit is now 0.01 SOL. Check it and press again.');
+    expect(screen.getByTestId('pair-fund-plan').textContent).toContain('0.01 SOL');
+    expect(screen.queryByTestId('pair-fund-low')).toBeNull();
+    expect(runs.calls).toHaveLength(0);
+    fireEvent.click(screen.getByTestId('pair-fund-button'));
+    await waitFor(() => expect(runs.calls).toHaveLength(1));
+    expect(runs.calls[0].pieces).toEqual([10_000_000n]);
+  });
+
+  it('privacy-2026-11 fix 2: no door of the draw fits the wallet: said low, as before', async () => {
+    draw.rng = second;
+    await show(async () => 8_000_000n);
+    await waitFor(() => expect(opener.postMessage).toHaveBeenCalledTimes(1));
+    deliver(window.location.origin, opener, FUND);
+    fireEvent.click(screen.getByTestId('pair-fund-button'));
+    expect((await screen.findByTestId('pair-fund-low')).textContent).toContain('Your wallet holds 0.008 SOL');
+    expect(screen.queryByTestId('pair-fund-redrawn')).toBeNull();
+    expect(runs.calls).toHaveLength(0);
   });
 
   it('two doors: the wallet SOL check counts both deposits and their network fees before anything is asked', async () => {

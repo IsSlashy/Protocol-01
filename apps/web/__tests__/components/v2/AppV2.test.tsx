@@ -10,6 +10,9 @@ import type { DepositSigner, GuardVerdict, PaymentPlan, StyxWalletView, SyncView
 import { missingFor } from '@/lib/pay-v2/scheduled';
 import { planPaymentTopUp } from '../../../../../packages/pool-core/src/topup';
 
+/** privacy-2026-11 fix 2: the zero rng draws the first top-up the core offers, the smallest door (the plan of before) */
+const first = { fill: (o: Uint8Array) => void o.fill(0) };
+
 /**
  * /app with the v2 switch on (founder 2026-10-04 point 21): the private balance and three tabs, no Shield tab, the
  * scheduled send when a deposit is needed, the old-note tools under one collapsed Advanced section.
@@ -78,7 +81,7 @@ function fakeWallet(o: { ready?: bigint; maturing?: { v: bigint; secondsLeft: nu
     createRequest: vi.fn(async () => ({ id: 'r', text: 'x'.repeat(311) })),
     deposit: vi.fn(async () => 'sig'),
     // the core's planner over this balance (one ready note): at most two doors, one VJS
-    planPaymentTopUp: vi.fn((x: { amountLamports: bigint }) => planPaymentTopUp({ amountLamports: x.amountLamports, params: wallet.poolParams() as never, notes: o.ready ? [o.ready] : [] })),
+    planPaymentTopUp: vi.fn((x: { amountLamports: bigint }) => planPaymentTopUp({ amountLamports: x.amountLamports, params: wallet.poolParams() as never, notes: o.ready ? [o.ready] : [], rng: first })),
     on: vi.fn((l: (e: { kind: string }) => void) => {
       listeners.add(l);
       return () => listeners.delete(l);

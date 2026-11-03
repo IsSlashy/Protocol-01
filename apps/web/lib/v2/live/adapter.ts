@@ -521,7 +521,7 @@ export async function liveWallet(o: {
       createRequest: (x) => core.createRequest(x),
       deposit: (door: bigint, signer: DepositSigner, o?: { chain?: string }) => (o?.chain ? core.deposit(door, signer, { chain: o.chain }) : core.deposit(door, signer)),
       depositMany: (doors: bigint[], signer: DepositSigner) => core.depositMany(doors, signer),
-      planPaymentTopUp: (x: { amountLamports: bigint; oneDoor?: boolean }) => core.planPaymentTopUp(x),
+      planPaymentTopUp: (x: { amountLamports: bigint; oneDoor?: boolean; maxDoorSum?: bigint }) => core.planPaymentTopUp(x),
       oneDoorReach: () => core.oneDoorReach(),
       twoDoorReach: () => core.twoDoorReach(),
       // WP10f item 2: a multi-door top-up goes one door at a time, hours apart (the core refuses several at once)
