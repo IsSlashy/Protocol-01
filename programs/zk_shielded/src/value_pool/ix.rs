@@ -289,7 +289,7 @@ pub fn deposit<'info>(signer: &Ai<'info>, rem: &[Ai<'info>], door: u64, x: [u64;
     let fee;
     {
         let c = config.try_borrow_data()?;
-        require!(rd(&c, C_PAUSED) == 0, VpError::Paused);
+        require!(rd(&c, C_PAUSED) & DEPOSITS_PAUSED == 0, VpError::Paused);
         require!(rd(&c, C_CLOSED) == 0, VpError::EraClosed);
         chk_key(vault, &stored_key(&c, C_VAULT), M_VLT, era)?;
         chk_key(pot, &stored_key(&c, C_POT), M_POT, era)?;
@@ -672,7 +672,11 @@ pub fn vjs<'info>(signer: &Ai<'info>, rem: &[Ai<'info>]) -> Result<()> {
     let (tin, tout) = (rd128(&c, C_TOTAL_IN), rd128(&c, C_TOTAL_OUT));
     let (lim_epoch, lim_pay, lim_fee) = (rd(&c, C_LIM_EPOCH), rd(&c, C_LIM_PAY), rd(&c, C_LIM_FEE));
     let share = rd(&c, C_TSHARE);
+    let paused_word = rd(&c, C_PAUSED);
     drop(c);
+    // the spend brake (2026-11-03): every VJS is refused until the brake's end slot
+    let clock = Clock::get()?;
+    require!(!brake_active(paused_word, clock.slot), VpError::SpendBrake);
     require!(g <= cur_g, VpError::TreeIndex);
     chk_key(tree_g, &tree_key(era, g), M_TRE, era)?;
     let (tree_nft, t_final, t_froot, t_fcount) = {
@@ -687,7 +691,6 @@ pub fn vjs<'info>(signer: &Ai<'info>, rem: &[Ai<'info>]) -> Result<()> {
     }
 
     // steps 2 and 3: the checkpoint row of the proof's epoch, the pins
-    let clock = Clock::get()?;
     let pk_zero = check_row(cpt, row_ix, &pi, &p, g, t_final, &t_froot, t_fcount, clock.slot)?;
     require!(pi[pi::V_MIN] == p[P_VMIN], VpError::Pinned);
     require!(pi[pi::FEE] == p[P_F] && pi[pi::C_NOTE] == p[P_CNOTE] && pi[pi::A] == p[P_ASSET], VpError::Pinned);
@@ -1015,7 +1018,21 @@ pub fn pause<'info>(_signer: &Ai<'info>, rem: &[Ai<'info>], preimage: [u8; 32]) 
     require!(hashv(&[&preimage[..]]).to_bytes() == rd32(&c, C_PAUSE_HEAD), VpError::PausePreimage);
     wr32(&mut c, C_PAUSE_HEAD, &preimage);
     let p = rd(&c, C_PAUSED);
-    wr(&mut c, C_PAUSED, p ^ 1);
+    wr(&mut c, C_PAUSED, p ^ DEPOSITS_PAUSED);
+    Ok(())
+}
+
+/// rem: [config (w)]. The spend brake (2026-11-03): sha256(preimage) = head; head := preimage, the same chain
+/// as `pause`, one link per call. engage: every VJS is refused for BRAKE_SLOTS slots; refused while engaged
+/// and during the cooldown of BRAKE_SLOTS after the previous end. release: ends an engaged brake now.
+pub fn brake<'info>(_signer: &Ai<'info>, rem: &[Ai<'info>], preimage: [u8; 32], engage: bool) -> Result<()> {
+    let config = rem.first().ok_or(error!(VpError::Account))?;
+    cfg_era(config)?;
+    let mut c = config.try_borrow_mut_data()?;
+    require!(hashv(&[&preimage[..]]).to_bytes() == rd32(&c, C_PAUSE_HEAD), VpError::PausePreimage);
+    let next = brake_next(rd(&c, C_PAUSED), Clock::get()?.slot, engage).ok_or(error!(VpError::BrakeState))?;
+    wr32(&mut c, C_PAUSE_HEAD, &preimage);
+    wr(&mut c, C_PAUSED, next);
     Ok(())
 }
 

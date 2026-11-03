@@ -87,6 +87,8 @@ mod code {
     pub const LIMIT_FEE: u32 = 9132;
     pub const COMPUTE: u32 = 9133;
     pub const PAUSE_PRE: u32 = 9136;
+    pub const SPEND_BRAKE: u32 = 9149;
+    pub const BRAKE_STATE: u32 = 9150;
     pub const CONFIG_DELAY: u32 = 9137;
     pub const AUTHORITY: u32 = 9139;
 }
@@ -258,9 +260,9 @@ impl Pool {
         svm.airdrop(&payer.pubkey(), 100_000_000_000_000).unwrap();
         svm.airdrop(&relayer.pubkey(), 100_000_000_000).unwrap();
         svm.warp_to_slot(10_000);
-        // pause chain: head = sha^3(seed)
+        // pause chain: head = sha^12(seed) (deposit pause and spend brake share it, one link per call)
         let mut chain = vec![[0x5Au8; 32]];
-        for _ in 0..4 {
+        for _ in 0..12 {
             let h = sha(chain.last().unwrap());
             chain.push(h);
         }
@@ -1127,6 +1129,35 @@ fn value_pool_end_to_end() {
     assert_eq!(pl.submit(&fl2, &buf2, &fl2.pi.clone(), &carol.pubkey()).err().unwrap().code(), Some(code::LIMIT_OUT), "L_out");
     pl.patch(&cfgk, |d| d.copy_from_slice(&saved));
 
+    // ---- spend brake (2026-11-03): one link of the pause chain per call ----
+    let brake = |pre: [u8; 32], engage: bool, who: &Address| {
+        let mut a = pre.to_vec();
+        a.push(engage as u8);
+        vp_ix("vp_brake", who, vec![AccountMeta::new(cfgk, false)], &a)
+    };
+    let op = Keypair::new();
+    pl.svm.airdrop(&op.pubkey(), 1_000_000_000).unwrap();
+    let paused_word = |pl: &Pool| rd(&pl.data(&cfgk), vp::C_PAUSED);
+    pl.refused(&[brake(pl.pause_chain[3], false, &op.pubkey())], &[&op], code::BRAKE_STATE, "release while not engaged");
+    pl.refused(&[brake([7u8; 32], true, &op.pubkey())], &[&op], code::PAUSE_PRE, "brake with a wrong preimage");
+    pl.refused(&[brake(pl.pause_chain[4], true, &op.pubkey())], &[&op], code::PAUSE_PRE, "brake skipping a link");
+    let sb = pl.must(&[brake(pl.pause_chain[3], true, &op.pubkey())], &[&op], "engage the brake");
+    measure(&format!("vp_brake engage cu={}", sb.cu));
+    let w = paused_word(&pl);
+    assert_eq!(w & vp::DEPOSITS_PAUSED, 0, "the brake leaves deposits open");
+    assert_eq!(w >> 1, pl.slot + vp::BRAKE_SLOTS, "the brake ends BRAKE_SLOTS after the engage slot");
+    assert_eq!(pl.submit(&fl2, &buf2, &fl2.pi.clone(), &carol.pubkey()).err().unwrap().code(), Some(code::SPEND_BRAKE), "exit while braked");
+    pl.refused(&[brake(pl.pause_chain[4], true, &op.pubkey())], &[&op], code::BRAKE_STATE, "engage while engaged");
+    pl.must(&[brake(pl.pause_chain[4], false, &op.pubkey())], &[&op], "release the brake");
+    assert_eq!(paused_word(&pl) >> 1, pl.slot, "release ends the brake at the current slot");
+    pl.refused(&[brake(pl.pause_chain[5], true, &op.pubkey())], &[&op], code::BRAKE_STATE, "engage during the cooldown");
+    // the deposit pause toggles bit 0 only: the brake's end slot survives it
+    let w = paused_word(&pl);
+    pl.must(&[vp_ix("vp_pause", &op.pubkey(), vec![AccountMeta::new(cfgk, false)], &pl.pause_chain[5])], &[&op], "deposit pause over a released brake");
+    assert_eq!(paused_word(&pl), w | 1);
+    pl.must(&[vp_ix("vp_pause", &op.pubkey(), vec![AccountMeta::new(cfgk, false)], &pl.pause_chain[6])], &[&op], "deposit resume");
+    assert_eq!(paused_word(&pl), w);
+
     let s2 = pl.submit(&fl2, &buf2, &fl2.pi.clone(), &carol.pubkey()).unwrap_or_else(|e| panic!("vjs 2: {:?} {:#?}", e.err, &e.logs[e.logs.len().saturating_sub(16)..]));
     measure(&format!("vp_vjs exit (different gaps) cu={} size={} accounts={}", s2.cu, s2.size, s2.accounts));
     assert_eq!(pl.bal(&carol.pubkey()), vexit, "the exit pays V_exit");
@@ -1150,6 +1181,13 @@ fn value_pool_end_to_end() {
     pl.warp(pl.row(row2).2 + 3);
     let fl3 = pl.prove("pay-2", w3, row2, 0, none);
     let buf3 = pl.upload(&fl3, None);
+    // spend brake: the end slot ends it with no call (end patched two slots ahead)
+    let cfgk = pl.config();
+    let w = rd(&pl.data(&cfgk), vp::C_PAUSED);
+    let soon = pl.slot + 2;
+    pl.patch(&cfgk, |d| d[vp::C_PAUSED..vp::C_PAUSED + 8].copy_from_slice(&((soon << 1) | (w & 1)).to_le_bytes()));
+    assert_eq!(pl.submit(&fl3, &buf3, &fl3.pi.clone(), &none).err().unwrap().code(), Some(code::SPEND_BRAKE), "internal payment while braked");
+    pl.warp(soon);
     let s3 = pl.submit(&fl3, &buf3, &fl3.pi.clone(), &none).unwrap_or_else(|e| panic!("vjs 3: {:?} {:#?}", e.err, &e.logs[e.logs.len().saturating_sub(16)..]));
     measure(&format!("vp_vjs internal after donation cu={}", s3.cu));
     assert_eq!(pl.monitor(), (1, 1));
@@ -1203,6 +1241,30 @@ fn value_pool_end_to_end() {
     let ix = apply(&pl);
     let sa = pl.must(&[ix], &[], "apply after the delay");
     measure(&format!("vp_config_apply cu={}", sa.cu));
+
+    // ---- spend brake after the delay (slot > BRAKE_SLOTS): engage exactly at the end of the cooldown ----
+    let cfgk = pl.config();
+    let w = rd(&pl.data(&cfgk), vp::C_PAUSED);
+    let end = pl.slot - vp::BRAKE_SLOTS;
+    pl.patch(&cfgk, |d| d[vp::C_PAUSED..vp::C_PAUSED + 8].copy_from_slice(&((end << 1) | (w & 1)).to_le_bytes()));
+    let op = Keypair::new();
+    pl.svm.airdrop(&op.pubkey(), 1_000_000_000).unwrap();
+    let brake_args = |pre: [u8; 32], engage: bool| {
+        let mut a = pre.to_vec();
+        a.push(engage as u8);
+        a
+    };
+    pl.patch(&cfgk, |d| d[vp::C_PAUSED..vp::C_PAUSED + 8].copy_from_slice(&(((end + 1) << 1) | (w & 1)).to_le_bytes()));
+    let ix = vp_ix("vp_brake", &op.pubkey(), vec![AccountMeta::new(cfgk, false)], &brake_args(pl.pause_chain[7], true));
+    pl.refused(&[ix], &[&op], code::BRAKE_STATE, "engage one slot before the end of the cooldown");
+    pl.patch(&cfgk, |d| d[vp::C_PAUSED..vp::C_PAUSED + 8].copy_from_slice(&((end << 1) | (w & 1)).to_le_bytes()));
+    let ix = vp_ix("vp_brake", &op.pubkey(), vec![AccountMeta::new(cfgk, false)], &brake_args(pl.pause_chain[7], true));
+    pl.must(&[ix], &[&op], "engage exactly at the end of the cooldown");
+    assert_eq!(rd(&pl.data(&cfgk), vp::C_PAUSED) >> 1, pl.slot + vp::BRAKE_SLOTS);
+    // deposits stay open while spends are braked
+    pl.deposit(&alice, 5_000_000, [6, 6, 6, 6]).expect("a deposit while the spend brake is engaged");
+    let ix = vp_ix("vp_brake", &op.pubkey(), vec![AccountMeta::new(cfgk, false)], &brake_args(pl.pause_chain[8], false));
+    pl.must(&[ix], &[&op], "release");
 
     // ---- queue full: 1,024 unflushed entries (head patched back) ----
     let qk = pl.queue;
@@ -2126,11 +2188,18 @@ fn value_pool_migrate_v1_and_sweep() {
     pl.refused(&[ix], &[&other], TVL_CAP, "sweep above the TVL cap");
     pl.patch(&cfg, |d| d[tvl_off..tvl_off + 8].copy_from_slice(&cap.to_le_bytes()));
 
-    // the honest migration: exactly 1 SOL from the v1 pool to the vault, total_in and the leaf
+    // the honest migration: exactly 1 SOL from the v1 pool to the vault, total_in and the leaf;
+    // it runs while the spend brake is engaged (2026-11-03: the brake stops spends, never deposits)
+    let mut a3 = pl.pause_chain[3].to_vec();
+    a3.push(1);
+    pl.must(&[vp_ix("vp_brake", &mg.pubkey(), vec![AccountMeta::new(cfg, false)], &a3)], &[&mg], "engage the brake");
     let (pool_l, vault_l, tin, seq) = (pl.bal(&v1.pool), pl.bal(&pl.vault()), pl.tin(), pl.qtail());
     let st0 = pl.v1_state(&v1);
     let ix = pl.migrate_ix(&mg.pubkey(), &v1, &a, nf32(a.nf), &b, &to, era, x);
-    let s = pl.must(&[ix], &[&mg], "migrate_v1");
+    let s = pl.must(&[ix], &[&mg], "migrate_v1 while the spend brake is engaged");
+    let mut a4 = pl.pause_chain[4].to_vec();
+    a4.push(0);
+    pl.must(&[vp_ix("vp_brake", &mg.pubkey(), vec![AccountMeta::new(cfg, false)], &a4)], &[&mg], "release the brake");
     measure(&format!("vp_migrate_v1 cu={} size={} accounts={}", s.cu, s.size, s.accounts));
     let st1 = pl.v1_state(&v1);
     assert_eq!(pool_l - pl.bal(&v1.pool), 1_000_000_000, "v1 pool lamports fall by exactly 1 SOL");

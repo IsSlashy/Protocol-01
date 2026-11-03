@@ -109,6 +109,10 @@ pub enum VpError {
     Reserved, // 9147
     #[msg("value pool: nullifier reservation missing, not the submitter's, or not expired")]
     Reservation, // 9148
+    #[msg("value pool: spends stopped by the emergency brake until its end slot")]
+    SpendBrake, // 9149
+    #[msg("value pool: brake refused (engage during its cooldown, or release while not engaged)")]
+    BrakeState, // 9150
 }
 
 // ---- magics ----
@@ -168,7 +172,51 @@ pub const C_P: usize = 48;
 pub const C_PEND: usize = 304;
 pub const C_PEND_SLOT: usize = 560;
 pub const C_PAUSE_HEAD: usize = 568;
+/// One u64 holding two states (2026-11-03, no layout change): bit 0 = deposits paused (`vp_pause` toggles it);
+/// bits 1..63 = the slot at which the spend brake ends (`vp_brake`), 0 when it was never engaged. Every value
+/// a deployed config holds before this change (0 or 1) reads as "brake never engaged".
 pub const C_PAUSED: usize = 600;
+/// Bit 0 of C_PAUSED: deposits, migrate_v1 and sweep_migrate are refused while it is set.
+pub const DEPOSITS_PAUSED: u64 = 1;
+/// Duration of one engagement of the spend brake, in slots: 2 days at 400 ms. The brake stops every VJS
+/// (payments, claims, exits) so that a soundness bug can be stopped faster than any upgrade path allows;
+/// it ends on its own at its end slot, and a new engagement is refused until BRAKE_SLOTS after the previous
+/// end, so a leaked pause chain can stop spends at most half of the time.
+pub const BRAKE_SLOTS: u64 = 432_000;
+
+/// The slot at which the spend brake ends (0 = never engaged).
+pub fn brake_end(paused_word: u64) -> u64 {
+    paused_word >> 1
+}
+
+/// True while the spend brake stops spends at `slot`.
+pub fn brake_active(paused_word: u64, slot: u64) -> bool {
+    slot < brake_end(paused_word)
+}
+
+/// The new C_PAUSED word after `vp_brake`, or None when the call must be refused.
+/// engage: refused while engaged and during the cooldown of BRAKE_SLOTS after the previous end;
+/// release: refused unless engaged, and ends the brake at `slot` (the cooldown then starts at `slot`).
+pub fn brake_next(paused_word: u64, slot: u64, engage: bool) -> Option<u64> {
+    let end = brake_end(paused_word);
+    let dep = paused_word & DEPOSITS_PAUSED;
+    if engage {
+        let free = end == 0 || slot >= end.checked_add(BRAKE_SLOTS)?;
+        if !free {
+            return None;
+        }
+        let new_end = slot.checked_add(BRAKE_SLOTS)?;
+        if new_end >= 1u64 << 63 {
+            return None;
+        }
+        Some((new_end << 1) | dep)
+    } else {
+        if !brake_active(paused_word, slot) {
+            return None;
+        }
+        Some((slot << 1) | dep)
+    }
+}
 pub const C_TOTAL_IN: usize = 608;
 pub const C_TOTAL_OUT: usize = 624;
 pub const C_LIM_EPOCH: usize = 640;
@@ -433,6 +481,45 @@ pub fn launch_params() -> [u64; N_PARAMS] {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn brake_state_machine() {
+        let b = BRAKE_SLOTS;
+        // never engaged: inactive at every slot, engage works, release refused
+        assert!(!brake_active(0, 0) && !brake_active(1, u64::MAX));
+        assert_eq!(brake_next(0, 100, false), None);
+        assert_eq!(brake_next(0, 100, true), Some((100 + b) << 1));
+        // the deposit bit survives both directions, and the brake never touches it
+        assert_eq!(brake_next(1, 100, true), Some(((100 + b) << 1) | 1));
+        let w = brake_next(1, 100, true).unwrap();
+        assert_eq!(w & DEPOSITS_PAUSED, 1);
+        assert_eq!(brake_next(w, 150, false), Some((150 << 1) | 1));
+        // engaged: active from the engage slot up to end - 1, inactive at end
+        let w = brake_next(0, 100, true).unwrap();
+        assert!(brake_active(w, 100) && brake_active(w, 100 + b - 1) && !brake_active(w, 100 + b));
+        // engage while engaged or in the cooldown: refused up to the end of the cooldown
+        assert_eq!(brake_next(w, 100, true), None);
+        assert_eq!(brake_next(w, 100 + b, true), None);
+        assert_eq!(brake_next(w, 100 + 2 * b - 1, true), None);
+        assert_eq!(brake_next(w, 100 + 2 * b, true), Some((100 + 3 * b) << 1));
+        // release: only while engaged; it ends the brake now and the cooldown starts now
+        assert_eq!(brake_next(w, 100 + b, false), None);
+        let r = brake_next(w, 200, false).unwrap();
+        assert_eq!(r, 200 << 1);
+        assert!(!brake_active(r, 200));
+        assert_eq!(brake_next(r, 200 + b - 1, true), None);
+        assert_eq!(brake_next(r, 200 + b, true), Some((200 + 2 * b) << 1));
+        // a release at the engage slot itself leaves end = slot: inactive, cooldown from there
+        let r0 = brake_next(w, 100, false).unwrap();
+        assert!(!brake_active(r0, 100));
+        assert_eq!(brake_next(r0, 100 + b - 1, true), None);
+        // no overflow near the top of the slot range
+        assert_eq!(brake_next(0, u64::MAX - 1, true), None);
+        assert_eq!(brake_next(0, (1u64 << 63) - b, true), None);
+        assert_eq!(brake_next(0, (1u64 << 63) - b - 1, true), Some(((1u64 << 63) - 1) << 1));
+        let top = ((1u64 << 63) - 1) << 1;
+        assert_eq!(brake_next(top, u64::MAX, true), None);
+    }
     #[test]
     fn launch_params_are_valid_and_doors_match() {
         let p = launch_params();
