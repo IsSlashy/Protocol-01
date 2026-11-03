@@ -97,6 +97,85 @@ export function sealedStorage(inner: KeyValueStore, localKey: Uint8Array, rng: C
   };
 }
 
+/** privacy-2026-11 fix 4: the sealed copy of a clear master secret, written and read back before the clear row goes */
+const SEAL_STAGE_KEY = 'easy:seal-stage';
+
+/**
+ * privacy-2026-11 fix 4 (plan review W5): a private balance made the earlier way (the web app's store "styx-v2-wallet",
+ * made on 2026-10-07 between 10:11 and 15:27 UTC) keeps its master secret and its other `wallet:` rows in clear, so a
+ * dump of the browser's storage holds its 24 words and any wallet connected on the device opens it. At open, under the
+ * local key of the wallet that opens it, they are sealed the way a plug-and-play balance's rows are (sealedStorage):
+ *
+ * - the master secret first, crash-safe: its sealed copy is written to a staging row and read back; only then is the
+ *   clear row overwritten by a sealed one, which is read back; the staging row goes last, once every row is sealed;
+ * - then every other clear row under the sealed prefixes, each written sealed and read back;
+ * - run again (a crash, a tab closed), it finishes what is left; a staging row or a master secret sealed under another
+ *   wallet's key means that wallet opened it first: nothing is changed ('other').
+ *
+ * 'none': no balance in this store; 'sealed': rows were sealed now; 'already': all were sealed under this key.
+ * A read back that differs throws before the clear row it copies is touched. The vault rows are sealed under the
+ * vault's own key already and are not changed.
+ */
+export async function sealClearBalance(raw: KeyValueStore, localKey: Uint8Array, rng: Csprng = platformCsprng): Promise<'none' | 'sealed' | 'already' | 'other'> {
+  const sealed = sealedStorage(raw, localKey, rng);
+  const opened = async (k: string): Promise<Uint8Array | null> => {
+    try {
+      return (await sealed.get(k)) ?? null;
+    } catch {
+      return null;
+    }
+  };
+  const same = (a: Uint8Array | null, b: Uint8Array) => !!a && a.length === b.length && a.every((x, i) => x === b[i]);
+  const ms = await raw.get(MS_KEY);
+  if (!ms) return 'none';
+  let changed = false;
+  if (ms.length === 32) {
+    const staged = await raw.get(SEAL_STAGE_KEY);
+    if (staged) {
+      // a crash left the staged copy: under this key it holds this secret; under another, that wallet came first
+      const copy = await opened(SEAL_STAGE_KEY);
+      if (!copy) return 'other';
+      if (!same(copy, ms)) throw new Error('seal: the staged copy is not the master secret of this store');
+    } else {
+      await sealed.put(SEAL_STAGE_KEY, ms);
+      if (!same(await opened(SEAL_STAGE_KEY), ms)) throw new Error('seal: the staged copy did not read back');
+    }
+    await sealed.put(MS_KEY, ms);
+    if (!same(await opened(MS_KEY), ms)) throw new Error('seal: the sealed master secret did not read back');
+    changed = true;
+  } else if (!(await opened(MS_KEY))) {
+    return 'other';
+  }
+  for (const k of await raw.keys()) {
+    if (k === MS_KEY || k === SEAL_STAGE_KEY || !SEALED_PREFIXES.some((p) => k.startsWith(p))) continue;
+    if (await opened(k)) continue; // sealed under this key already
+    const v = await raw.get(k);
+    if (!v) continue;
+    await sealed.put(k, v);
+    if (!same(await opened(k), v)) throw new Error(`seal: the row ${k} did not read back`);
+    changed = true;
+  }
+  if (await raw.get(SEAL_STAGE_KEY)) {
+    await raw.delete(SEAL_STAGE_KEY);
+    changed = true;
+  }
+  return changed ? 'sealed' : 'already';
+}
+
+/** The app's own records of a balance (PrivateBalance.records), sealed under the local key, over any raw store. */
+export function sealedRecords(raw: KeyValueStore, localKey: Uint8Array, rng: Csprng = platformCsprng): KeyValueStore {
+  return recordsOf(sealedStorage(raw, localKey, rng));
+}
+
+function recordsOf(storage: KeyValueStore): KeyValueStore {
+  return {
+    get: (k) => storage.get(RECORDS_PREFIX + k),
+    put: (k, v) => storage.put(RECORDS_PREFIX + k, v),
+    delete: (k) => storage.delete(RECORDS_PREFIX + k),
+    keys: async () => (await storage.keys()).filter((k) => k.startsWith(RECORDS_PREFIX)).map((k) => k.slice(RECORDS_PREFIX.length)),
+  };
+}
+
 /** What the mirror reported and what was fetched: the sync's progress, and the time of the last move. */
 export interface SyncMeter {
   last: bigint | null;
@@ -522,12 +601,7 @@ export async function openPrivateBalance(o: OpenOptions & { restoreWords?: strin
     get created() {
       return created;
     },
-    records: {
-      get: (k) => storage.get(RECORDS_PREFIX + k),
-      put: (k, v) => storage.put(RECORDS_PREFIX + k, v),
-      delete: (k) => storage.delete(RECORDS_PREFIX + k),
-      keys: async () => (await storage.keys()).filter((k) => k.startsWith(RECORDS_PREFIX)).map((k) => k.slice(RECORDS_PREFIX.length)),
-    },
+    records: recordsOf(storage),
     sync: () => runner.run(),
     syncState: () => runner.state(),
     backup() {

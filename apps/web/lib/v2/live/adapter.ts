@@ -65,7 +65,8 @@ const FLOW_RECORD_MAX = 500;
  * balance they are kept in its sealed records (pool-core PrivateBalance.records: under the local key, like the master
  * secret), so a dump of the browser's storage without the wallet names nothing. 152598c2 kept them in clear under the
  * names above: moved at open, each written sealed before its clear row goes, and read from its clear row while it
- * could not be written. A balance made the earlier way has no local key: they stay in clear, like its master secret.
+ * could not be written. privacy-2026-11 fix 4: a balance made the earlier way is sealed at open under the local key of
+ * the wallet that opens it (pool-core sealClearBalance), and its records move the same way (`records`).
  */
 const RECORD_KEYS = [ADDRESS_KEY, SHORT_ADDRESS_KEY, SHORT_QUIET_KEY, SHORT_MADE_KEY, SCHEDULE_KEY, FLOW_RECORD_KEY] as const;
 type RecordKey = (typeof RECORD_KEYS)[number];
@@ -179,6 +180,8 @@ export async function liveWallet(o: {
   retryMs?: readonly number[];
   /** plug and play: the private balance pool-core opened (its core is `core`); no setup step, its own sync */
   plug?: PrivateBalance;
+  /** privacy-2026-11 fix 4: a balance made the earlier way, sealed at open: its records under the same local key */
+  records?: KeyValueStore;
   /** point 86: where the chain reads and deposits go now (lib/net/readRoute.ts kind()); absent under Tor */
   reads?: () => "ohttp" | "site";
   /** founder 2026-10-16: the short links' sealed client (pool-core shortLinkClient); absent, no short link is made */
@@ -196,7 +199,7 @@ export async function liveWallet(o: {
   let open = !!plug;
   let hasMs = !!(await store.get(MS_KEY));
   let chosen = !!(await store.getAny("v2:backup-target"));
-  const recs = screenRecords(store, plug?.records ?? null);
+  const recs = screenRecords(store, plug?.records ?? o.records ?? null);
   await recs.move();
   let address: string | null = ((await recs.get(ADDRESS_KEY)) as string | undefined) ?? null;
   const local = new Set<(e: { kind: string }) => void>();

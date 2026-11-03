@@ -24,7 +24,7 @@ import {
 } from "@protocol-01/pool-core";
 import { pdas, rawBatchOfConnection, readPoolAccounts, readTxsAnyVersion, vpDeposit, ZK_SHIELDED } from "@protocol-01/pool-core/chain";
 import { findPoolV3 } from "@/lib/privacy/pool/denominatedPool";
-import { openPrivateBalance, restorePrivateBalance, type OpenOptions, type PrivateBalance } from "@protocol-01/pool-core/easy";
+import { openPrivateBalance, restorePrivateBalance, sealClearBalance, sealedRecords, sealedStorage, type OpenOptions, type PrivateBalance } from "@protocol-01/pool-core/easy";
 import { sha256 } from "@noble/hashes/sha2.js";
 import { bytesToHex, utf8ToBytes } from "@noble/hashes/utils.js";
 import { PayV2Context, type PayV2Value } from "@/lib/pay-v2/wire";
@@ -176,7 +176,7 @@ export default function PayV2Live(props: {
   connection: Connection;
   signOne: ((tx: Transaction) => Promise<Transaction>) | null;
   signAll?: ((txs: Transaction[]) => Promise<Transaction[]>) | null;
-  /** plug and play: the local key from the wallet's signature (memory only); null = the earlier flow */
+  /** plug and play: the local key from the wallet's signature (memory only); null = the balance waits for it */
   localKey?: Uint8Array | null;
   /** a fresh signature of the connected wallet, checked against the local key (before the 24 words are shown) */
   confirmWallet?: (() => Promise<boolean>) | null;
@@ -226,15 +226,22 @@ export default function PayV2Live(props: {
         }
         return;
       }
-      // decision 80: no setup step; until the private balance's signature is given the card says so and asks again
-      if (!madeEarlier && !localKey && openRef.current) {
+      // decision 80: no setup step; until the private balance's signature is given the card says so and asks again.
+      // privacy-2026-11 fix 4: a balance made the earlier way waits for it too (it is sealed under it below), and no
+      // balance is made any more without it (the earlier flow made one with its master secret in clear)
+      if (!localKey) {
         if (!gone) {
           setLive(null);
           setPlugged({ cannotOpen: false, waiting: true });
         }
         return;
       }
-      const plug = !!localKey && !madeEarlier;
+      // privacy-2026-11 fix 4 (plan review W5): a balance made the earlier way (2026-10-07) kept its master secret in
+      // clear, and any wallet on this device opened it. Sealed now under the local key of the wallet that opens it,
+      // crash-safe (pool-core sealClearBalance); one sealed under another wallet's key is that wallet's: this wallet
+      // opens its own balance
+      const earlierOurs = madeEarlier && (await sealClearBalance(earlier, localKey)) !== "other";
+      const plug = !earlierOurs;
       const store = plug ? idbStore(frameStore ?? balanceStoreName(ownerKey)) : earlier;
       const medium = chosenMedium(store);
       const v1 = v1Bridge(meta, ownerKey);
@@ -369,8 +376,9 @@ export default function PayV2Live(props: {
       if (!plug) {
         // a private balance made the earlier way: the setup dialog creates or unlocks it, with its backup medium
         const metered = meteredMirror(watchedMirror);
-        const core = createStyxWallet({ ...deps, storage: store, media: [medium], mirror: metered.mirror });
-        const lw = await liveWallet({ core, chainParams, medium, store, meter: metered.meter, reads: readsKind, links, generation: linksGeneration, xlock });
+        // privacy-2026-11 fix 4: its rows read through the seal, the screens' records sealed under the same key
+        const core = createStyxWallet({ ...deps, storage: sealedStorage(store, localKey), media: [medium], mirror: metered.mirror });
+        const lw = await liveWallet({ core, chainParams, medium, store, records: sealedRecords(store, localKey), meter: metered.meter, reads: readsKind, links, generation: linksGeneration, xlock });
         if (gone) return;
         stop = attach(lw, core, () => core.lock());
         setPlugged(null);
@@ -391,7 +399,7 @@ export default function PayV2Live(props: {
         };
 
       // plug and play: made or opened by pool-core, no step; the module counts and keeps the windows itself
-      const open: OpenOptions = { deps: { ...deps, mirror: watchedMirror }, storage: store, windows: idbStore(WINDOWS_STORE), localKey: localKey! };
+      const open: OpenOptions = { deps: { ...deps, mirror: watchedMirror }, storage: store, windows: idbStore(WINDOWS_STORE), localKey };
       // the screens around the private balance; the balance itself is closed only when this unmounts
       const show = async (pb: PrivateBalance) => {
         if (gone) return pb.close();
