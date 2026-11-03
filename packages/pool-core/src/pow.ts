@@ -13,6 +13,7 @@
  */
 import { hmac } from '@noble/hashes/hmac.js';
 import { sha256 } from '@noble/hashes/sha2.js';
+import { platformCsprng, type Csprng } from './rng';
 
 export const POW_HEADER = 'x-styx-pow';
 export const POW_PATH = '/api/v2/pow';
@@ -39,15 +40,29 @@ export function powDigest(challenge: Uint8Array, body: Uint8Array, nonce: Uint8A
   return prefix(challenge, body).update(nonce).digest();
 }
 
-/** Solve: the header value "<bucket>.<nonce hex>" for this body. Synchronous; run it in a Web Worker in a browser. */
-export function solvePow(ch: PowChallenge, body: Uint8Array, o: { start?: number; maxIters?: number } = {}): { header: string; iters: number } {
+/**
+ * The next nonce: the 8 bytes read as one big-endian 64-bit counter, plus one, wrapping at 2^64 (the low half carries
+ * into the high half). privacy-2026-11 fix 1.
+ */
+export function nextNonce(dv: DataView): void {
+  const lo = (dv.getUint32(4) + 1) >>> 0;
+  dv.setUint32(4, lo);
+  if (lo === 0) dv.setUint32(0, (dv.getUint32(0) + 1) >>> 0);
+}
+
+/**
+ * Solve: the header value "<bucket>.<nonce hex>" for this body. Synchronous; run it in a Web Worker in a browser.
+ * privacy-2026-11 fix 1 (plan review N1): the nonce starts at 8 bytes from the CSPRNG and counts from there, wrapping,
+ * so the solution sent is uniform whatever the number of tries; the count (`iters`) stays on this device. It counted
+ * from 0, which told the site the try count and, with the GET-to-POST delay, the device's hash rate.
+ */
+export function solvePow(ch: PowChallenge, body: Uint8Array, o: { maxIters?: number; rng?: Csprng } = {}): { header: string; iters: number } {
   const base = prefix(unhex(ch.challenge), body);
   const nonce = new Uint8Array(8);
+  (o.rng ?? platformCsprng).fill(nonce);
   const dv = new DataView(nonce.buffer);
-  const hi = (Math.random() * 0x1_0000_0000) >>> 0; // spreads parallel solvers; not secret
   const max = o.maxIters ?? 2 ** 32;
-  for (let i = o.start ?? 0; i < max; i++) {
-    dv.setUint32(0, hi); dv.setUint32(4, i >>> 0);
+  for (let i = 0; i < max; i++, nextNonce(dv)) {
     if (zeroBits(base.clone().update(nonce).digest()) >= ch.bits) return { header: `${ch.bucket}.${hex(nonce)}`, iters: i + 1 };
   }
   throw new Error('pow: no solution');

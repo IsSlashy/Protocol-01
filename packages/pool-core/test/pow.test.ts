@@ -6,7 +6,7 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import type { AddressInfo } from 'node:net';
 import type { Server } from 'node:http';
-import { createPowGate, POW_HEADER, POW_PATH, solvePow, zeroBits, powDigest } from '../src/pow.js';
+import { createPowGate, nextNonce, POW_HEADER, POW_PATH, solvePow, zeroBits, powDigest } from '../src/pow.js';
 import { powFetch } from '../src/transport/pow.js';
 import { createRelayerHttpServer } from '../src/server/node.js';
 import type { Relayer } from '../src/relayer/index.js';
@@ -70,6 +70,54 @@ describe('pow gate (unit)', () => {
     const per = ms.reduce((s, x) => s + x, 0) / iters.reduce((s, x) => s + x, 0);
     console.log(`[pow] node 16 bits: median ${ms[10].toFixed(0)} ms, max ${ms[19].toFixed(0)} ms, ${(per * 1000).toFixed(2)} us per hash`);
     expect(zeroBits(powDigest(new Uint8Array(32), new Uint8Array(1), new Uint8Array(8)))).toBeGreaterThanOrEqual(0);
+  });
+});
+
+describe('privacy-2026-11 fix 1: the nonce sent tells nothing of the number of tries', () => {
+  const low = (header: string) => Number.parseInt(header.split('.')[1].slice(8), 16);
+  const nonceOf = (header: string) => BigInt(`0x${header.split('.')[1]}`);
+  /** of 64 solutions at 4 bits (about 16 tries each), how many have a low half below 2^20 */
+  function smallLows(rng?: { fill(out: Uint8Array): void }) {
+    const g = createPowGate({ secret, baseBits: 4 });
+    let small = 0;
+    const starts = new Set<bigint>();
+    for (let i = 0; i < 64; i++) {
+      const r = solvePow(g.challenge(), body(200 + i), rng ? { rng } : {});
+      expect(g.check(r.header, body(200 + i))).toBeNull();
+      if (low(r.header) < 2 ** 20) small++;
+      starts.add((nonceOf(r.header) - BigInt(r.iters - 1) + (1n << 64n)) % (1n << 64n));
+    }
+    return { small, starts: starts.size };
+  }
+
+  it('from the CSPRNG: the low halves are spread over 2^32 and every solve starts elsewhere', () => {
+    const s = smallLows();
+    // P(low < 2^20) = 2^-12 per solve: 8 or more of 64 has probability below 1e-20
+    expect(s.small).toBeLessThan(8);
+    expect(s.starts).toBe(64);
+  });
+
+  it('positive control: a start at 0 (the counting nonce of before) is caught by the same measure', () => {
+    const zero = { fill: (out: Uint8Array) => out.fill(0) };
+    const s = smallLows(zero);
+    expect(s.small).toBe(64);
+    expect(s.starts).toBe(1);
+  });
+
+  it('the nonce is the start plus the tries less one, as one 64-bit counter that wraps', () => {
+    const at = (bytes: number[]) => ({ fill: (out: Uint8Array) => out.set(bytes) });
+    const g = createPowGate({ secret, baseBits: 3 });
+    for (const start of [[1, 2, 3, 4, 0xff, 0xff, 0xff, 0xf0], [0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xf8]]) {
+      const r = solvePow(g.challenge(), body(9), { rng: at(start) });
+      const s = BigInt(`0x${Buffer.from(start).toString('hex')}`);
+      expect(nonceOf(r.header)).toBe((s + BigInt(r.iters - 1)) % (1n << 64n));
+    }
+    const dv = new DataView(new Uint8Array([0, 0, 0, 7, 0xff, 0xff, 0xff, 0xff]).buffer);
+    nextNonce(dv);
+    expect([dv.getUint32(0), dv.getUint32(4)]).toEqual([8, 0]);
+    const top = new DataView(new Uint8Array(8).fill(0xff).buffer);
+    nextNonce(top);
+    expect([top.getUint32(0), top.getUint32(4)]).toEqual([0, 0]);
   });
 });
 
