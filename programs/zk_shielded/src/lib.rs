@@ -976,8 +976,8 @@ pub mod zk_shielded {
     // ---- [WP8] the v2 value pool (value_pool/ix.rs; accounts after the signer
     // are remaining accounts in the order of COORD wp8-interface.md) ----
 
-    pub fn vp_init_era<'info>(ctx: Context<'_, '_, 'info, 'info, VpCtx<'info>>, era: u64, params: [u64; 32], pause_head: [u8; 32], rows: u64, deposit_fee_bps: u64) -> Result<()> {
-        value_pool::ix::init_era(&ctx.accounts.signer.to_account_info(), ctx.remaining_accounts, era, params, pause_head, rows, deposit_fee_bps)
+    pub fn vp_init_era<'info>(ctx: Context<'_, '_, 'info, 'info, VpCtx<'info>>, era: u64, params: [u64; 32], pause_commitment: [u8; 32], rows: u64, deposit_fee_bps: u64) -> Result<()> {
+        value_pool::ix::init_era(&ctx.accounts.signer.to_account_info(), ctx.remaining_accounts, era, params, pause_commitment, rows, deposit_fee_bps)
     }
     pub fn vp_open_tree<'info>(ctx: Context<'_, '_, 'info, 'info, VpCtx<'info>>, era: u64, g: u32) -> Result<()> {
         value_pool::ix::open_tree(&ctx.accounts.signer.to_account_info(), ctx.remaining_accounts, era, g)
@@ -1008,8 +1008,14 @@ pub mod zk_shielded {
     pub fn vp_expire_lease<'info>(ctx: Context<'_, '_, 'info, 'info, VpCtx<'info>>) -> Result<()> {
         value_pool::ix::expire_lease(&ctx.accounts.signer.to_account_info(), ctx.remaining_accounts)
     }
-    pub fn vp_pause<'info>(ctx: Context<'_, '_, 'info, 'info, VpCtx<'info>>, preimage: [u8; 32]) -> Result<()> {
-        value_pool::ix::pause(&ctx.accounts.signer.to_account_info(), ctx.remaining_accounts, preimage)
+    pub fn vp_pause<'info>(ctx: Context<'_, '_, 'info, 'info, VpCtx<'info>>, preimage: [u8; 32], brake_head: [u8; 32]) -> Result<()> {
+        value_pool::ix::pause(&ctx.accounts.signer.to_account_info(), ctx.remaining_accounts, preimage, brake_head)
+    }
+    pub fn vp_brake<'info>(ctx: Context<'_, '_, 'info, 'info, VpCtx<'info>>, preimage: [u8; 32], pause_head: [u8; 32]) -> Result<()> {
+        value_pool::ix::brake(&ctx.accounts.signer.to_account_info(), ctx.remaining_accounts, preimage, pause_head)
+    }
+    #[cfg(not(feature = "mainnet"))] pub fn vp_pause_convert<'info>(ctx: Context<'_, '_, 'info, 'info, VpCtx<'info>>, preimage: [u8; 32], brake_head: [u8; 32]) -> Result<()> {
+        value_pool::ix::pause_convert(&ctx.accounts.signer.to_account_info(), ctx.remaining_accounts, preimage, brake_head)
     }
     pub fn vp_config_propose<'info>(ctx: Context<'_, '_, 'info, 'info, VpCtx<'info>>, params: [u64; 32], treasury_share: u64, deposit_fee_bps: u64) -> Result<()> {
         value_pool::ix::config_propose(&ctx.accounts.signer.to_account_info(), ctx.remaining_accounts, params, treasury_share, deposit_fee_bps)

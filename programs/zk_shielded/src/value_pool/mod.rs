@@ -109,6 +109,10 @@ pub enum VpError {
     Reserved, // 9147
     #[msg("value pool: nullifier reservation missing, not the submitter's, or not expired")]
     Reservation, // 9148
+    #[msg("value pool: spends stopped by the emergency brake until its end time")]
+    SpendBrake, // 9149
+    #[msg("value pool: brake refused (a clock that is not a unix time: negative, or past 2^63 - 1 with the brake)")]
+    BrakeState, // 9150
 }
 
 // ---- magics ----
@@ -166,9 +170,94 @@ pub const CFG_SIZE: usize = 920;
 pub const C_AUTH: usize = 16;
 pub const C_P: usize = 48;
 pub const C_PEND: usize = 304;
-pub const C_PEND_SLOT: usize = 560;
+/// When the pending configuration change (C_PEND) may be applied: a unix time in seconds since D5 (2026-11-04),
+/// `Clock::unix_timestamp` at the proposal + P_DELAY; 0 when none is pending. Same word as the former
+/// C_PEND_SLOT (offset 560). A value below PEND_AT_MIN is never applied: it is a slot written by the code before
+/// D5, and read as a unix time it would already be due.
+pub const C_PEND_AT: usize = 560;
+/// The smallest plausible apply time: 2026-01-01T00:00:00Z. No proposal of this code predates it, and slot numbers
+/// stay below it for years (devnet slot 518,393,453 and mainnet slot about 465,000,000 on 2026-11-04, growing by
+/// about 400,000 a day): a pre-D5 pending slot can never be applied, only replaced by a new proposal.
+pub const PEND_AT_MIN: u64 = 1_767_225_600;
+/// The largest P_DELAY validate_params accepts: 30 days in seconds. Without a bound, a P_DELAY close to 2^64
+/// would make every later proposal overflow (overflow-checks are on in release) and freeze the config for the era.
+pub const P_DELAY_MAX: u64 = 2_592_000;
+/// The commitment to the two hash chains (D7, 2026-11-04): SHA-256(PAUSE_TAG || pause_head || brake_head), where
+/// pause_head is the deposit pause chain's head (`vp_pause`) and brake_head the spend brake chain's (`vp_brake`).
+/// A link of one chain opens only that chain's instruction, and the other head is pinned by the commitment, so a
+/// copied, front-run or leaked link can only cause the effect its own instruction has on the state at landing.
+/// `vp_init_era` takes the commitment, computed off-chain from the two heads.
 pub const C_PAUSE_HEAD: usize = 568;
+/// The domain tag of the commitment. The committed message is PAUSE_TAG.len() + 64 = 82 bytes, never 32: a 32-byte
+/// value whose hash equals a commitment would be a SHA-256 collision between messages of different lengths.
+pub const PAUSE_TAG: &[u8] = b"p01v2-pause-commit";
+
+/// SHA-256(PAUSE_TAG || pause_head || brake_head).
+pub fn pause_commit(pause_head: &[u8; 32], brake_head: &[u8; 32]) -> [u8; 32] {
+    solana_sha256_hasher::hashv(&[PAUSE_TAG, &pause_head[..], &brake_head[..]]).to_bytes()
+}
+
+/// One u64 holding two states (2026-11-03, no layout change): bit 0 = deposits paused (`vp_pause` toggles it);
+/// bits 1..63 = the unix time, in seconds, at which the spend brake ends (`vp_brake`), 0 when it was never
+/// engaged. Every value a deployed config holds before this change (0 or 1) reads as "brake never engaged".
 pub const C_PAUSED: usize = 600;
+/// Bit 0 of C_PAUSED: deposits, migrate_v1 and sweep_migrate are refused while it is set.
+pub const DEPOSITS_PAUSED: u64 = 1;
+/// Duration of one engagement of the spend brake, in seconds of the cluster clock (`Clock::unix_timestamp`):
+/// 48 hours. Decision D5 of 2026-11-04: a duration meant in human time counts in unix seconds, not slots
+/// (mainnet slots measured 214.4 ms on 2026-11-03 where a slot count sized at 400 ms would have lasted 25.7 h).
+/// The brake stops every VJS (payments, claims, exits) so that a soundness bug can be stopped faster than any
+/// upgrade path allows; it ends on its own at its end time, and a new engagement waits BRAKE_SECS after the
+/// previous end, so a leaked brake chain can stop spends at most half of the time.
+pub const BRAKE_SECS: u64 = 172_800;
+
+/// The unix time, in seconds, at which the spend brake ends (0 = never engaged).
+pub fn brake_end(paused_word: u64) -> u64 {
+    paused_word >> 1
+}
+
+/// The time a brake decision reads: `Clock::unix_timestamp` in seconds, or None for a negative timestamp, which
+/// every brake decision refuses (BrakeState) instead of reading it as a time.
+pub fn brake_now(unix_timestamp: i64) -> Option<u64> {
+    u64::try_from(unix_timestamp).ok()
+}
+
+/// Whether the spend brake stops spends at `unix_timestamp`; None (refused) for a negative timestamp.
+pub fn brake_active(paused_word: u64, unix_timestamp: i64) -> Option<bool> {
+    let now = brake_now(unix_timestamp)?;
+    Some(now < brake_end(paused_word))
+}
+
+/// What one `vp_brake` call did (D7: the state alone decides, the call carries no flag).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BrakeStep {
+    /// free (never engaged, or the cooldown is over): engaged for BRAKE_SECS
+    Engage,
+    /// engaged: released now (the cooldown starts now)
+    Release,
+    /// in the cooldown: no change (the link is consumed all the same)
+    Cooldown,
+}
+
+/// The C_PAUSED word after one `vp_brake` call at `unix_timestamp`, and what the call did. None only for a clock
+/// that is not a time (negative, or an end past 2^63 - 1): the program refuses those with BrakeState. A valid
+/// link is never refused for a state reason (D7).
+pub fn brake_step(paused_word: u64, unix_timestamp: i64) -> Option<(u64, BrakeStep)> {
+    let now = brake_now(unix_timestamp)?;
+    let end = brake_end(paused_word);
+    let dep = paused_word & DEPOSITS_PAUSED;
+    if now < end {
+        return Some(((now << 1) | dep, BrakeStep::Release));
+    }
+    if end != 0 && now < end.checked_add(BRAKE_SECS)? {
+        return Some((paused_word, BrakeStep::Cooldown));
+    }
+    let new_end = now.checked_add(BRAKE_SECS)?;
+    if new_end >= 1u64 << 63 {
+        return None;
+    }
+    Some(((new_end << 1) | dep, BrakeStep::Engage))
+}
 pub const C_TOTAL_IN: usize = 608;
 pub const C_TOTAL_OUT: usize = 624;
 pub const C_LIM_EPOCH: usize = 640;
@@ -379,6 +468,8 @@ pub fn validate_params(p: &[u64; N_PARAMS], era_vmin: Option<u64>) -> Result<()>
     // D-V13 switch: 0 off, 1 on (founder 2026-10-04: claims built with the switch on)
     require!(p[P_CLAIMS] <= 1, VpError::ConfigInvariant);
     require!(p[P_CULIM] > 0 && p[P_CULIM] <= 1_400_000, VpError::ConfigInvariant);
+    // D5 (2026-11-04): P_DELAY counts in unix seconds; at most 30 days
+    require!(p[P_DELAY] <= P_DELAY_MAX, VpError::ConfigInvariant);
     require!(p[P_ASSET] < GL_P, VpError::ConfigInvariant);
     Ok(())
 }
@@ -427,7 +518,7 @@ pub fn launch_params() -> [u64; N_PARAMS] {
     p[P_LOUT] = 100_000_000_000;
     p[P_LFEE] = 20_000 * 650_000;
     p[P_TVL] = 1_000_000_000_000;
-    p[P_DELAY] = 3_024_000; // 14 days at 400 ms
+    p[P_DELAY] = 1_209_600; // 14 days in unix seconds (D5, 2026-11-04; was 3,024,000 slots, 7.5 days at 214.4 ms)
     p[P_CULIM] = 1_400_000;
     p[P_CUPRICE] = 0;
     p[P_MIGCAP] = 100_000_000_000;
@@ -441,6 +532,126 @@ pub fn launch_params() -> [u64; N_PARAMS] {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn brake_state_machine() {
+        use BrakeStep::*;
+        let b = BRAKE_SECS;
+        let t = |x: u64| x as i64;
+        // never engaged: inactive at every time; a call engages, from the first second of the clock on
+        assert_eq!(brake_active(0, 0), Some(false));
+        assert_eq!(brake_active(1, i64::MAX), Some(false));
+        assert_eq!(brake_step(0, 0), Some((b << 1, Engage)));
+        assert_eq!(brake_step(0, 100), Some(((100 + b) << 1, Engage)));
+        // the deposit bit survives all three steps, and the brake never touches it
+        assert_eq!(brake_step(1, 100), Some((((100 + b) << 1) | 1, Engage)));
+        let w1 = brake_step(1, 100).unwrap().0;
+        assert_eq!(w1 & DEPOSITS_PAUSED, 1);
+        assert_eq!(brake_step(w1, 150), Some(((150 << 1) | 1, Release)));
+        assert_eq!(brake_step((150 << 1) | 1, 151), Some(((150 << 1) | 1, Cooldown)));
+        // engaged from the engage second up to end - 1: a call there releases, now
+        let w = brake_step(0, 100).unwrap().0;
+        assert_eq!(brake_end(w), 100 + b);
+        assert_eq!(brake_active(w, 100), Some(true));
+        assert_eq!(brake_active(w, t(100 + b - 1)), Some(true));
+        assert_eq!(brake_active(w, t(100 + b)), Some(false));
+        assert_eq!(brake_step(w, 100), Some((100 << 1, Release)));
+        assert_eq!(brake_step(w, t(100 + b - 1)), Some(((100 + b - 1) << 1, Release)));
+        // at its end it is over by itself; from there to end + b - 1 a call changes nothing (the cooldown), and at
+        // end + b it engages again, exact to the second
+        assert_eq!(brake_step(w, t(100 + b)), Some((w, Cooldown)));
+        assert_eq!(brake_step(w, t(100 + 2 * b - 1)), Some((w, Cooldown)));
+        assert_eq!(brake_step(w, t(100 + 2 * b)), Some(((100 + 3 * b) << 1, Engage)));
+        // a release ends the brake now; the cooldown starts now
+        let r = brake_step(w, 200).unwrap().0;
+        assert_eq!(r, 200 << 1);
+        assert_eq!(brake_active(r, 200), Some(false));
+        assert_eq!(brake_step(r, 200), Some((r, Cooldown)));
+        assert_eq!(brake_step(r, t(200 + b - 1)), Some((r, Cooldown)));
+        assert_eq!(brake_step(r, t(200 + b)), Some(((200 + 2 * b) << 1, Engage)));
+        // a release at the engage second itself: inactive, cooldown from there
+        let r0 = brake_step(w, 100).unwrap().0;
+        assert_eq!(brake_active(r0, 100), Some(false));
+        assert_eq!(brake_step(r0, t(100 + b - 1)), Some((r0, Cooldown)));
+        // the 1970 corner: a release at unix time 0 writes end 0, which reads as never engaged (a live cluster's
+        // clock never reads 0)
+        let w0 = brake_step(0, 0).unwrap().0;
+        assert_eq!(brake_step(w0, 0), Some((0, Release)));
+        assert_eq!(brake_step(0, 1), Some(((1 + b) << 1, Engage)));
+        // a negative clock is refused whatever the state (BrakeState at the program, the link not consumed)
+        assert_eq!(brake_now(-1), None);
+        assert_eq!(brake_now(0), Some(0));
+        for word in [0, 1, w, r, w | 1] {
+            assert_eq!(brake_active(word, -1), None);
+            assert_eq!(brake_active(word, i64::MIN), None);
+            assert_eq!(brake_step(word, -1), None);
+            assert_eq!(brake_step(word, i64::MIN), None);
+        }
+        // a 2026 clock (Clock::unix_timestamp of devnet row 8,715 read on 2026-11-03: 1,793,746,844)
+        let now = 1_793_746_844i64;
+        let w26 = brake_step(0, now).unwrap().0;
+        assert_eq!(brake_end(w26), now as u64 + 172_800);
+        assert_eq!(brake_active(w26, now + 172_799), Some(true));
+        assert_eq!(brake_active(w26, now + 172_800), Some(false));
+        assert_eq!(brake_step(w26, now + 172_800), Some((w26, Cooldown)));
+        assert_eq!(brake_step(w26, now + 2 * 172_800).map(|x| x.1), Some(Engage));
+        // no overflow near the top of the time range (i64::MAX = 2^63 - 1): an end past 2^63 - 1 is refused
+        assert_eq!(brake_step(0, i64::MAX), None);
+        assert_eq!(brake_step(0, t((1u64 << 63) - b)), None);
+        assert_eq!(brake_step(0, t((1u64 << 63) - b - 1)), Some((((1u64 << 63) - 1) << 1, Engage)));
+        let top = ((1u64 << 63) - 1) << 1;
+        assert_eq!(brake_active(top, i64::MAX - 1), Some(true));
+        assert_eq!(brake_active(top, i64::MAX), Some(false));
+        assert_eq!(brake_step(top, i64::MAX - 1), Some(((((1u64 << 63) - 2) << 1), Release)));
+        assert_eq!(brake_step(top, i64::MAX), Some((top, Cooldown)));
+    }
+
+    #[test]
+    fn pause_commitment_binds_both_chains() {
+        let sha = |b: &[u8]| solana_sha256_hasher::hashv(&[b]).to_bytes();
+        let (p1, b1) = ([0x11u8; 32], [0x22u8; 32]);
+        let (ph, bh) = (sha(&p1), sha(&b1));
+        let c = pause_commit(&ph, &bh);
+        // SHA-256 over the tag and the two heads, in that order, and nothing else
+        let mut m = PAUSE_TAG.to_vec();
+        m.extend_from_slice(&ph);
+        m.extend_from_slice(&bh);
+        assert_eq!(m.len(), 82);
+        assert_eq!(c, sha(&m));
+        assert_ne!(PAUSE_TAG.len() + 64, 32);
+        // a known answer, computed outside this code (Python hashlib, 2026-11-04): pins the tag and the order
+        let kat = pause_commit(&[0x11; 32], &[0x22; 32]);
+        assert_eq!(kat.iter().map(|b| format!("{b:02x}")).collect::<String>(), "4986b93fa9ee94d7d452b13394ada01b128a3c75e52619385079fcf151382487");
+        // the pause check opens with the pause link, the brake check with the brake link, never crossed
+        assert_eq!(pause_commit(&sha(&p1), &bh), c);
+        assert_eq!(pause_commit(&ph, &sha(&b1)), c);
+        assert_ne!(pause_commit(&sha(&b1), &bh), c, "a brake link in the pause check");
+        assert_ne!(pause_commit(&ph, &sha(&p1)), c, "a pause link in the brake check");
+        assert_ne!(pause_commit(&bh, &ph), c, "the heads swapped");
+        // the legacy check (a plain head) does not open a commitment with either link or either head
+        for x in [p1, b1, ph, bh] {
+            assert_ne!(sha(&x), c);
+        }
+    }
+
+    #[test]
+    fn p_delay_counts_in_seconds_and_is_bounded() {
+        let mut p = launch_params();
+        assert_eq!(p[P_DELAY], 1_209_600, "14 days in seconds");
+        assert_eq!(P_DELAY_MAX, 30 * 86_400);
+        p[P_DELAY] = P_DELAY_MAX;
+        validate_params(&p, None).unwrap();
+        p[P_DELAY] = P_DELAY_MAX + 1;
+        assert!(validate_params(&p, None).is_err());
+        p[P_DELAY] = u64::MAX;
+        assert!(validate_params(&p, None).is_err());
+        p[P_DELAY] = 0;
+        validate_params(&p, None).unwrap();
+        // 2026-01-01T00:00:00Z, above every slot number of 2026 (devnet 518,393,453 on 2026-11-04)
+        assert_eq!(PEND_AT_MIN, 1_767_225_600);
+        assert!(PEND_AT_MIN > 518_393_453 * 3);
+    }
+
     #[test]
     fn launch_params_are_valid_and_doors_match() {
         let p = launch_params();

@@ -93,6 +93,7 @@ fn value_pool_deposit_fee() {
     assert_eq!(pl.monitor(), (0, 0), "monitor after the spend");
 
     // propose above the bound: refused; propose 50 bps: applies only after the delay
+    pl.set_time(T2026);
     let ix = propose_fee_ix(&pl, params, 0, vp::DEPOSIT_FEE_BPS_MAX + 1);
     pl.refused(&[ix], &[], code::CONFIG, "propose 501 bps");
     let ix = propose_fee_ix(&pl, params, 0, 50);
@@ -102,7 +103,7 @@ fn value_pool_deposit_fee() {
     let t2 = pl.bal(&treasury());
     pl.deposit(&alice, DOOR_1SOL, [9, 9, 9, 9]).unwrap();
     assert_eq!(pl.bal(&treasury()) - t2, fee, "still 100 bps before apply");
-    pl.warp(pl.slot + params[vp::P_DELAY]);
+    pl.after_delay(params[vp::P_DELAY]);
     pl.must(&[apply], &[], "apply after the delay");
     assert_eq!(rd(&pl.data(&pl.config()), vp::C_DFEE), 50);
     let t3 = pl.bal(&treasury());

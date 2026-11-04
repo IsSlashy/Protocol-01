@@ -166,7 +166,7 @@ impl Pool {
                 let pi = &fl.pi;
                 self.leaves[cur].push([f(pi[12]), f(pi[13]), f(pi[14]), f(pi[15])]);
                 self.leaves[cur].push([f(pi[16]), f(pi[17]), f(pi[18]), f(pi[19])]);
-                Ok((Sent { cu: m.compute_units_consumed, size, accounts }, legacy))
+                Ok((Sent { cu: m.compute_units_consumed, size, accounts, logs: m.logs }, legacy))
             }
             Err(e) => Err(Failed { err: e.err, logs: e.meta.logs }),
         }
