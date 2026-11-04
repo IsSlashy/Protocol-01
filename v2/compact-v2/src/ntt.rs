@@ -76,8 +76,14 @@ pub fn intt(a: &mut [Felt], omega: Felt) {
 /// coset shift·<omega> of size 2^log_size, in natural order (out[i] is the
 /// point shift·omega^i). A coefficient vector longer than the domain wraps
 /// (j mod size), which is still exact because omega^size = 1.
+///
+/// Up to the domain size this is [`LdePlan::evaluate`] (lane prover); the
+/// one transform of the whole domain is kept for longer vectors.
 pub fn coset_evaluate(coeffs: &[Felt], log_size: u32, shift: Felt) -> Vec<Felt> {
     let n = 1usize << log_size;
+    if coeffs.len() <= n {
+        return LdePlan::new(ceil_log2(coeffs.len()), log_size, shift).evaluate(coeffs);
+    }
     let mut a = vec![Felt::ZERO; n];
     let mut p = Felt::ONE;
     for (j, &c) in coeffs.iter().enumerate() {
@@ -86,6 +92,129 @@ pub fn coset_evaluate(coeffs: &[Felt], log_size: u32, shift: Felt) -> Vec<Felt> 
     }
     ntt(&mut a, root_of_unity(log_size));
     a
+}
+
+/// The least k with 2^k >= len (0 for len <= 1).
+fn ceil_log2(len: usize) -> u32 {
+    len.max(1).next_power_of_two().trailing_zeros()
+}
+
+/// In place, natural order in, bit-reversed order out (Gentleman-Sande):
+/// a[rev(k)] <- sum_j a[j]·w^(j·k), with `tw[i]` = w^i for i < a.len() / 2 and
+/// w of order a.len().
+fn dif<T: Copy + core::ops::Add<Output = T> + core::ops::Sub<Output = T>>(a: &mut [T], tw: &[Felt], mul: impl Fn(T, Felt) -> T) {
+    let n = a.len();
+    let mut half = n >> 1;
+    let mut stride = 1;
+    while half > 1 {
+        for chunk in a.chunks_exact_mut(2 * half) {
+            let (lo, hi) = chunk.split_at_mut(half);
+            for k in 0..half {
+                let (u, v) = (lo[k], hi[k]);
+                lo[k] = u + v;
+                hi[k] = mul(u - v, tw[k * stride]);
+            }
+        }
+        half >>= 1;
+        stride <<= 1;
+    }
+    if half == 1 {
+        // The last stage's twiddle is w^0 = 1.
+        for pair in a.chunks_exact_mut(2) {
+            let (u, v) = (pair[0], pair[1]);
+            pair[0] = u + v;
+            pair[1] = u - v;
+        }
+    }
+}
+
+/// The low-degree extension of polynomials of at most m = 2^log_m
+/// coefficients onto the coset shift·<omega> of size N = 2^log_n, omega =
+/// `root_of_unity(log_n)`, m <= N (lane prover, decision D13).
+///
+/// With B = N / m and omega_m = omega^B (of order m), the point of position
+/// b + B·t (b < B, t < m) is (shift·omega^b)·omega_m^t, so
+///
+///   f(shift·omega^(b + B t)) = sum_j (c_j·(shift·omega^b)^j)·omega_m^(j t):
+///
+/// B transforms of size m (a cache-sized block each) instead of one transform
+/// of size N, of which a polynomial of m coefficients fills only 1/B. The
+/// transform runs from natural order to bit-reversed order, and the write
+/// back undoes the reversal. The values are the defining sums', exactly
+/// (`tests/ntt.rs`); one plan serves every column of one size.
+pub struct LdePlan {
+    log_m: u32,
+    log_n: u32,
+    /// (shift·omega^b)^j at b·m + j.
+    scale: Vec<Felt>,
+    /// omega_m^i, i < m / 2.
+    tw: Vec<Felt>,
+    /// The bit reversal on log_m bits.
+    rev: Vec<u32>,
+}
+
+impl LdePlan {
+    pub fn new(log_m: u32, log_n: u32, shift: Felt) -> Self {
+        assert!(log_m <= log_n && log_n <= 32, "an LDE plan needs m <= N <= 2^32");
+        let (m, n) = (1usize << log_m, 1usize << log_n);
+        let omega = root_of_unity(log_n);
+        let mut scale = Vec::with_capacity(n);
+        let mut base = shift;
+        for _ in 0..n >> log_m {
+            let mut p = Felt::ONE;
+            for _ in 0..m {
+                scale.push(p);
+                p *= base;
+            }
+            base *= omega;
+        }
+        let omega_m = root_of_unity(log_m);
+        let mut tw = Vec::with_capacity(m / 2);
+        let mut w = Felt::ONE;
+        for _ in 0..m / 2 {
+            tw.push(w);
+            w *= omega_m;
+        }
+        let rev = (0..m as u32).map(|t| if log_m == 0 { 0 } else { t.reverse_bits() >> (32 - log_m) }).collect();
+        LdePlan { log_m, log_n, scale, tw, rev }
+    }
+
+    /// The N values of f on the coset, natural order. `coeffs` holds at most
+    /// m coefficients, ascending.
+    pub fn evaluate(&self, coeffs: &[Felt]) -> Vec<Felt> {
+        self.run(coeffs, Felt::ZERO, |c, s| c * s)
+    }
+
+    /// [`LdePlan::evaluate`] for F_p^4 coefficients (the transform is
+    /// F_p-linear, so it acts on each coordinate as on a base vector).
+    pub fn evaluate_ext(&self, coeffs: &[Ext]) -> Vec<Ext> {
+        self.run(coeffs, Ext::ZERO, |c, s| c.mul_base(s))
+    }
+
+    fn run<T>(&self, coeffs: &[T], zero: T, mul: impl Fn(T, Felt) -> T + Copy) -> Vec<T>
+    where
+        T: Copy + core::ops::Add<Output = T> + core::ops::Sub<Output = T>,
+    {
+        let (m, n) = (1usize << self.log_m, 1usize << self.log_n);
+        let blocks = n >> self.log_m;
+        assert!(coeffs.len() <= m, "{} coefficients for a plan of {m}", coeffs.len());
+        let mut out = vec![zero; n];
+        let mut a = vec![zero; m];
+        for b in 0..blocks {
+            let sc = &self.scale[b * m..(b + 1) * m];
+            for (j, (&c, &s)) in coeffs.iter().zip(sc.iter()).enumerate() {
+                a[j] = mul(c, s);
+            }
+            for v in a[coeffs.len()..].iter_mut() {
+                *v = zero;
+            }
+            dif(&mut a, &self.tw, mul);
+            for (t, &v) in a.iter().enumerate() {
+                out[b + blocks * self.rev[t] as usize] = v;
+            }
+        }
+        out
+    }
 }
 
 /// The coefficients (ascending, `evals.len()` of them) of the polynomial of
@@ -119,6 +248,9 @@ pub fn join_ext(parts: &[Vec<Felt>; EXT_DEGREE]) -> Vec<Ext> {
 /// [`coset_evaluate`] for a polynomial with F_p^4 coefficients: the transform
 /// is F_p-linear, so each coordinate is transformed on its own.
 pub fn coset_evaluate_ext(coeffs: &[Ext], log_size: u32, shift: Felt) -> Vec<Ext> {
+    if coeffs.len() <= 1usize << log_size {
+        return LdePlan::new(ceil_log2(coeffs.len()), log_size, shift).evaluate_ext(coeffs);
+    }
     let parts = split_ext(coeffs);
     join_ext(&parts.map(|c| coset_evaluate(&c, log_size, shift)))
 }

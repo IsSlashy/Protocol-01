@@ -498,7 +498,10 @@ fn prove_steps<S: Shape, A: AirProver<Shape = S>, H: Sha256, R: Csprng, K: StepH
         ntt::intt(&mut c, S::OMEGA_TRACE);
         trace_coeffs.push(c);
     }
-    let lde: Vec<Vec<Felt>> = trace_coeffs.iter().map(|c| ntt::coset_evaluate(c, S::LDE_LOG2, SHIFT)).collect();
+    // One plan for every LDE of n coefficients onto D0 (the trace-tree
+    // columns here, the quotient chunks in step 6).
+    let plan = ntt::LdePlan::new(S::TRACE_LEN_LOG2, S::LDE_LOG2, SHIFT);
+    let lde: Vec<Vec<Felt>> = trace_coeffs.iter().map(|c| plan.evaluate(c)).collect();
     let (xs, xs_inv) = lde_points::<S>();
     hook.stage_done(Stage::TraceLde);
 
@@ -539,7 +542,7 @@ fn prove_steps<S: Shape, A: AirProver<Shape = S>, H: Sha256, R: Csprng, K: StepH
     q.truncate(S::COMPOSITION_DEGREE_BOUND);
     let chunks = randomized_split::<S>(&q, &randomizers)?;
     hook.stage_done(Stage::CompositionSplit);
-    let chunk_lde: Vec<Vec<Ext>> = chunks.iter().map(|c| ntt::coset_evaluate_ext(c, S::LDE_LOG2, SHIFT)).collect();
+    let chunk_lde: Vec<Vec<Ext>> = chunks.iter().map(|c| plan.evaluate_ext(c)).collect();
     hook.stage_done(Stage::ChunkLde);
 
     // 7. The quotient tree over salted pair leaves; commit its cap.
