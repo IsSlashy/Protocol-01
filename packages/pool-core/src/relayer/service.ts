@@ -5,7 +5,7 @@
  * the caller, never logged), the era and the epoch origin. The service keeps
  * no record that joins an IP, or its hash, to a submission (principal goal (c)).
  */
-import { Connection, PublicKey, Transaction, type AddressLookupTableAccount, type Keypair } from '@solana/web3.js';
+import { Connection, PublicKey, type AddressLookupTableAccount, type Keypair } from '@solana/web3.js';
 import { claimSigOk } from './claimSig';
 import { NoteHashes } from '../hashes';
 import { loadV2WasmInline } from '../prover/inlineWasm';
@@ -25,6 +25,7 @@ import { readU64le } from '../felt';
 import { poolLogsOf, type PoolLog } from '../chain/logs';
 import { rawRpcOfConnection, readTxLogs, type RawRpcCall } from '../chain/txLogs';
 import { NFT_BYTES } from '../chain/admin';
+import { signedWithLimit } from '../chain/cuLimits';
 import { createMirror, type Mirror } from '../mirror/index';
 import { connectionMirrorRpc, memoryRecordStore, persistentRecordStore, rawRpcOf, rpcEpochSource, type RawRpc } from '../mirror/rpcSource';
 import { createCatchUp, heldWindows, type CatchUp, type CatchUpConfig } from './catchUp';
@@ -392,8 +393,7 @@ export function createService(c: ServiceConfig): Service {
         // D12: an orphan aggregated before its flow stopped holds its aggregate, not its receipts
         const agg = await conn.getAccountInfo(aggregateOf(b), 'confirmed');
         const lt = await conn.getLatestBlockhash('confirmed');
-        const tx = new Transaction({ feePayer: c.signer.publicKey, blockhash: lt.blockhash, lastValidBlockHeight: lt.lastValidBlockHeight }).add(closePerFlow(c.signer.publicKey, b, !!agg && agg.lamports > 0));
-        tx.sign(c.signer);
+        const tx = signedWithLimit(c.signer, lt, closePerFlow(c.signer.publicKey, b, !!agg && agg.lamports > 0));
         const sig = await conn.sendRawTransaction(tx.serialize(), { skipPreflight: false });
         const res = await conn.confirmTransaction({ signature: sig, ...lt }, 'confirmed');
         if (res.value.err) throw new Error(`close_per_flow: ${JSON.stringify(res.value.err)}`);
@@ -413,8 +413,7 @@ export function createService(c: ServiceConfig): Service {
       slot: () => conn.getSlot('confirmed'),
       expire: async (res) => {
         const lt = await conn.getLatestBlockhash('confirmed');
-        const tx = new Transaction({ feePayer: c.signer.publicKey, blockhash: lt.blockhash, lastValidBlockHeight: lt.lastValidBlockHeight }).add(vpExpireReservation(c.signer.publicKey, c.era, res, c.signer.publicKey));
-        tx.sign(c.signer);
+        const tx = signedWithLimit(c.signer, lt, vpExpireReservation(c.signer.publicKey, c.era, res, c.signer.publicKey));
         const sig = await conn.sendRawTransaction(tx.serialize(), { skipPreflight: false });
         const out = await conn.confirmTransaction({ signature: sig, ...lt }, 'confirmed');
         if (out.value.err) throw new Error(`vp_expire_reservation: ${JSON.stringify(out.value.err)}`);
@@ -454,8 +453,7 @@ export function createService(c: ServiceConfig): Service {
         // D12: a lease whose flow stopped after its aggregation holds the aggregate, not the receipts
         const agg = await conn.getAccountInfo(aggregateOf(b, l.nonce), 'confirmed');
         const lt = await conn.getLatestBlockhash('confirmed');
-        const tx = new Transaction({ feePayer: c.signer.publicKey, blockhash: lt.blockhash, lastValidBlockHeight: lt.lastValidBlockHeight }).add(releaseLease(c.signer.publicKey, b, l.nonce, !!agg && agg.lamports > 0));
-        tx.sign(c.signer);
+        const tx = signedWithLimit(c.signer, lt, releaseLease(c.signer.publicKey, b, l.nonce, !!agg && agg.lamports > 0));
         const sig = await conn.sendRawTransaction(tx.serialize(), { skipPreflight: false });
         await conn.confirmTransaction({ signature: sig, blockhash: lt.blockhash, lastValidBlockHeight: lt.lastValidBlockHeight }, 'confirmed');
         c.log?.(`recover: released the lease ${l.nonce} of ${b.toBase58().slice(0, 8)} (${sig})`);

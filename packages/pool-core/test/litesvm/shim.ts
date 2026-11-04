@@ -18,6 +18,9 @@ import bs58 from 'bs58';
 import { ed25519Verify } from '../../src/relayer/claimSig.js';
 import { getCompiledTransactionMessageDecoder, getTransactionDecoder } from '@solana/kit';
 import { AddressLookupTableAccount, ComputeBudgetProgram, PublicKey, Transaction, TransactionInstruction } from '@solana/web3.js';
+import { appendFileSync } from 'node:fs';
+import { expect } from 'vitest';
+import { namedCuLimit, txKind, type IxLike } from '../../src/chain/cuLimits.js';
 
 export interface BridgeIx { p: string; a: [string, boolean, boolean][]; d: string }
 export interface ExecResult { ok: boolean; err?: string; logs: string[]; cu: number; slot: number; unix: number }
@@ -58,7 +61,27 @@ export class Bridge {
   close() { this.proc.kill(); }
 }
 
-interface Landed { sig: string; slot: number; unix: number; ok: boolean; err?: string; logs: string[]; keys: string[]; legacy: unknown | null; fee: number; v1?: unknown | null }
+interface Landed { sig: string; slot: number; unix: number; ok: boolean; err?: string; logs: string[]; keys: string[]; legacy: unknown | null; fee: number; v1?: unknown | null; cu?: number; kind?: string; limit?: number | null }
+
+/**
+ * privacy-2026-11 fix 8: every transaction the bridge ran, its kind (chain/cuLimits.ts txKind), the compute it used
+ * (the bridge's compute_units_consumed, the whole transaction) and the limit it named. With P01_CU_OUT set, one JSON
+ * line per transaction is appended there (scripts of the CU measurement).
+ */
+function cuRow(ixs: BridgeIx[], r: ExecResult, extra: Record<string, unknown>): { kind: string; limit: number | null } {
+  const like: IxLike[] = ixs.map((ix) => ({ programId: ix.p, data: new Uint8Array(Buffer.from(ix.d, 'base64')) }));
+  const kind = txKind(like);
+  const limit = namedCuLimit(like);
+  const out = process.env.P01_CU_OUT;
+  if (out) {
+    let file = '', test = '';
+    try { const st = expect.getState(); file = (st.testPath ?? '').split(/[\/]/).pop() ?? ''; test = st.currentTestName ?? ''; } catch { /* outside a test */ }
+    const ix = ixs.map((x, i) => ({ p: x.p, k: x.a.map((a) => a[0]), d: like[i].data.length <= 256 ? Buffer.from(like[i].data).toString('hex') : Buffer.from(like[i].data.subarray(0, 16)).toString('hex'), n: like[i].data.length }));
+    appendFileSync(out, `${JSON.stringify({ file, test, kind, cu: r.cu, limit, ok: r.ok, err: r.err?.slice(0, 160) ?? null, ...extra, ix })}
+`);
+  }
+  return { kind, limit };
+}
 
 const ED25519_PROGRAM = 'Ed25519SigVerify111111111111111111111111111';
 
@@ -158,9 +181,10 @@ export async function startShim(bridge: Bridge): Promise<Shim> {
   let subId = 1;
   let counter = 0;
 
-  async function record(d: ReturnType<typeof decodeWire>, r: ExecResult, sigOverride?: string): Promise<Landed> {
+  async function record(d: ReturnType<typeof decodeWire> & { bytes?: number }, r: ExecResult, sigOverride?: string): Promise<Landed> {
     const sig = sigOverride ?? (d.sig === bs58.encode(new Uint8Array(64)) ? bs58.encode(Buffer.from(`synthetic-${++counter}`.padEnd(64, '.'))) : d.sig);
-    const l: Landed = { sig, slot: r.slot, unix: r.unix, ok: r.ok, err: r.err, logs: r.logs, keys: d.keys, legacy: d.legacy, fee: 5_000 * d.header.s, v1: d.v1 ?? null };
+    const k = cuRow(d.ixs, r, { env: d.v1 ? 'v1' : d.legacy ? 'legacy' : 'other', bytes: d.bytes ?? null });
+    const l: Landed = { sig, slot: r.slot, unix: r.unix, ok: r.ok, err: r.err, logs: r.logs, keys: d.keys, legacy: d.legacy, fee: 5_000 * d.header.s, v1: d.v1 ?? null, cu: r.cu, kind: k.kind, limit: k.limit };
     landed.push(l); bySig.set(sig, l);
     for (const [id, s] of subs) {
       if (s.kind === 'sig' && s.key === sig) {
@@ -208,7 +232,7 @@ export async function startShim(bridge: Bridge): Promise<Shim> {
           if (!acc) throw new Error(`lookup table ${a} missing`);
           tables.set(a, AddressLookupTableAccount.deserialize(acc.data).addresses.map((k) => k.toBase58()));
         }
-        const d = decodeWire(wire, tables);
+        const d = { ...decodeWire(wire, tables), bytes: wire.length };
         // lane ext4-2 (D14): a cluster refuses a signature it has already processed, and charges nothing for it; the
         // bridge would run a rebroadcast of a landed transaction again and charge it. Answer with the signature, as an
         // RPC node does for a send it then drops.

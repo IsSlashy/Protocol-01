@@ -9,8 +9,9 @@ import type { PaymentPlan, PreparedPayment, SendResult, Payee } from "@/lib/pay-
 import { checkFreeAmount, EXIT_GRID_LAMPORTS, formatSol, parseRecipient, requestAmount } from "@/lib/pay-v2/amount";
 import SuccessBurst from "../SuccessBurst";
 import { errorKey, isBackupRefusal } from "@/lib/pay-v2/errors";
-import { depositPieces, missingFor, scheduleSend, type Scheduled, type ScheduleState } from "@/lib/pay-v2/scheduled";
+import { depositPieces, doorBudget, missingFor, scheduleSend, type Scheduled, type ScheduleState } from "@/lib/pay-v2/scheduled";
 import { depositFee, EXIT_SPREAD_SECONDS } from "@protocol-01/pool-core";
+import { linkMinimum } from "@protocol-01/pool-core/link-floor";
 import { AmountField, countPhrase, formatWait, INPUT, LABEL, PRIMARY, WARN } from "./parts";
 import SetupDialog from "./SetupDialog";
 import { FreshBackupButton } from "./FreshBackup";
@@ -104,7 +105,8 @@ export default function FreeAmountSend({
   const toAddress = recipient?.kind === "address";
   const limits = {
     fee: params?.F ?? 0n,
-    min: toAddress ? (params?.V_exit ?? 0n) : (params?.V_min ?? 0n),
+    // privacy-2026-11 fix 10: a payment link carries at least the link minimum, so its claim keeps something after F
+    min: toAddress ? (params?.V_exit ?? 0n) : byLink && params ? linkMinimum(params) : (params?.V_min ?? 0n),
     grid: toAddress ? EXIT_GRID_LAMPORTS : undefined,
   };
   const any = checkFreeAmount(amountText, { ...limits, spendable: null });
@@ -126,13 +128,16 @@ export default function FreeAmountSend({
   // a shortfall that is only the fee: the smaller amount first, never a public top-up for the fee alone
   const feeOnly = short && any.ok && spendable !== null && any.lamports <= spendable && maxAmount !== null;
   // the doors the core plans for this payment (at most two, one VJS); what the screen shows is what will be deposited
-  const topUp = missing > 0n && wallet && any.ok ? safe(() => depositPieces(wallet, missing, { amountLamports: any.lamports })) : null;
+  // privacy-2026-11 fix 2: the core draws the door; once the click read what the wallet holds, the draw stays within it
+  const [walletCap, setWalletCap] = useState<{ a: bigint; cap: bigint; has: bigint } | null>(null);
+  const capFor = walletCap && any.ok && walletCap.a === any.lamports ? walletCap.cap : undefined;
+  const topUp = missing > 0n && wallet && any.ok ? safe(() => depositPieces(wallet, missing, { amountLamports: any.lamports }, capFor)) : null;
   const toDeposit = topUp && topUp.length ? topUp.reduce((s, d) => s + d, 0n) : missing;
   const asked = recipient?.kind === "request" ? requestAmount(recipient.text) : 0n;
 
   let alert: string | null = null;
   if (!check.ok && check.reason !== "empty") {
-    alert = t(`v2.send.${check.reason}`).replace("{min}", formatSol(toAddress ? (params?.V_exit ?? 0n) : (params?.V_min ?? 0n)));
+    alert = t(byLink && check.reason === "belowMin" ? "v2.send.linkBelowMin" : `v2.send.${check.reason}`).replace("{min}", formatSol(limits.min));
   } else if (toText.trim() && !recipient) {
     alert = t("v2.send.toInvalid");
   } else if (check.ok && asked > 0n && asked !== check.lamports) {
@@ -283,11 +288,30 @@ export default function FreeAmountSend({
     }
   }
 
-  function startSchedule() {
-    if (!wallet || !depositSigner || !scheduleReady || !any.ok || !recipient || scheduled || needsSetup) return;
+  const startingRef = useRef(false);
+  async function startSchedule() {
+    if (!wallet || !depositSigner || !scheduleReady || !any.ok || !recipient || scheduled || needsSetup || startingRef.current) return;
     // nothing missing (what is maturing covers it): a send that only waits, no deposit (2026-10-16; topUp is null then)
     const pieces = topUp ?? (missing === 0n ? [] : null);
     if (!pieces) return setError(t("v2.schedule.failed").replace("{reason}", t("v2.errors.depositGeneric")));
+    // privacy-2026-11 fix 2: a drawn door the wallet cannot pay while a smaller one fits is drawn again within what it
+    // holds, shown, and sent only at the next press (never a door other than the one on the screen)
+    if (pieces.length > 0 && depositSigner.lamports && capFor === undefined) {
+      startingRef.current = true;
+      let has: bigint | null = null;
+      try {
+        has = await depositSigner.lamports();
+      } catch {
+        has = null;
+      } finally {
+        startingRef.current = false;
+      }
+      const budget = doorBudget(has, pieces.length);
+      if (budget !== null && has !== null && pieces.reduce((s, d) => s + d, 0n) > budget) {
+        const again = safe(() => depositPieces(wallet, missing, { amountLamports: any.lamports }, budget));
+        if (again && again.join("+") !== pieces.join("+")) return setWalletCap({ a: any.lamports, cap: budget, has });
+      }
+    }
     runSchedule(recipient, any.lamports, pieces);
   }
 
@@ -664,6 +688,11 @@ export default function FreeAmountSend({
       {short && !running && (
         <p className={WARN} data-testid="v2-schedule-short">
           {missing > 0n ? t("v2.schedule.short").replace("{missing}", formatSol(missing)).replace("{deposit}", formatSol(toDeposit)) : t("v2.schedule.maturing")}
+        </p>
+      )}
+      {short && !running && capFor !== undefined && walletCap && (
+        <p className={WARN} data-testid="v2-schedule-redrawn">
+          {t("v2.schedule.redrawn").replace("{has}", formatSol(walletCap.has)).replace("{deposit}", formatSol(toDeposit))}
         </p>
       )}
       {short && !running && topUp && topUp.length > 0 && (params?.depositFeeBps ?? 0n) > 0n && (() => {

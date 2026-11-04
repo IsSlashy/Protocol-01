@@ -337,6 +337,24 @@ describe('the free amount send', () => {
     expect(w.planPayment).toHaveBeenCalledTimes(1);
   });
 
+  it('privacy-2026-11 fix 10: a payment link keeps the link minimum (V_min + F, 0.0029 SOL); a request keeps V_min', async () => {
+    const w = fakeWallet();
+    renderSend(w);
+    fireEvent.click(screen.getByRole('button', { name: s.linkInstead }));
+    fireEvent.change(amountField(), { target: { value: '0.0025' } });
+    expect(screen.getByRole('alert').textContent).toBe(s.linkBelowMin.replace('{min}', '0.0029'));
+    expect(w.planPayment).not.toHaveBeenCalled();
+    fireEvent.change(amountField(), { target: { value: '0.0029' } });
+    expect(screen.queryByRole('alert')).toBeNull();
+    await waitFor(() => expect(w.planPayment).toHaveBeenCalledWith(expect.objectContaining({ to: { kind: 'claim' }, amountLamports: 2_900_000n })));
+    // back to a recipient: a request of 0.0025 SOL is above V_min, no alert
+    fireEvent.click(screen.getByRole('button', { name: s.linkBack }));
+    fireEvent.change(toField(), { target: { value: REQ_OPEN } });
+    fireEvent.change(amountField(), { target: { value: '0.0025' } });
+    expect(screen.queryByRole('alert')).toBeNull();
+    expect(fr.v2.send.linkBelowMin).toContain('{min}');
+  });
+
   it('m13: a proof that resolves after the amount changed is cancelled on the device', async () => {
     const w = fakeWallet();
     const lateCancel = vi.fn();

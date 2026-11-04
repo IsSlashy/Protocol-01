@@ -48,6 +48,56 @@ const tb = en.v2.takeBack;
 
 afterEach(() => vi.clearAllMocks());
 
+describe('privacy-2026-11 fix 10: the claim card says what reaches the balance', () => {
+  const params = () => ({ F: 650_000n, V_min: 2_250_000n, V_exit: 1_600_000n, C_note: 10n * SOL, doors: [] });
+
+  it('the credit after the fee, then the done line with what the core credited', async () => {
+    const claim = vi.fn(async () => ({ planId: 'c', attempts: 1, slot: 5n, credited: 249_350_000n }));
+    withCore({ wallet: wallet({ claim, poolParams: vi.fn(params) }), depositSigner: null }, <ClaimBlock slot={1_000n} initialLink={makeLink(250_000_000n, 9_000n)} />);
+    expect(screen.getByTestId('v2-claim-credit').textContent).toBe(c.credit.replace('{fee}', '0.00065').replace('{credit}', '0.24935'));
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: c.button })));
+    expect(screen.getByTestId('v2-claim-done').textContent).toBe(c.done.replace('{amount}', '0.24935'));
+  });
+
+  it('a core that does not say what it credited: the done line uses the credit the pool config gives, never the link amount', async () => {
+    const claim = vi.fn(async () => ({ planId: 'c', attempts: 1, slot: 5n }));
+    withCore({ wallet: wallet({ claim, poolParams: vi.fn(params) }), depositSigner: null }, <ClaimBlock slot={1_000n} initialLink={makeLink(250_000_000n, 9_000n)} />);
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: c.button })));
+    expect(screen.getByTestId('v2-claim-done').textContent).toBe(c.done.replace('{amount}', '0.24935'));
+  });
+
+  it('a link too small for its claim to keep anything: said, and it cannot be claimed (nothing asked of the core)', async () => {
+    const claim = vi.fn();
+    withCore({ wallet: wallet({ claim, poolParams: vi.fn(params) }), depositSigner: null }, <ClaimBlock slot={1_000n} initialLink={makeLink(2_500_000n, 9_000n)} />);
+    expect(screen.getByTestId('v2-claim-too-small').textContent).toBe(c.tooSmall.replace('{fee}', '0.00065').replace('{min}', '0.00225'));
+    expect(c.tooSmall).toContain('Nothing is claimed');
+    expect(fr.v2.claim.tooSmall).toContain('Rien n’est réclamé');
+    expect(screen.queryByTestId('v2-claim-credit')).toBeNull();
+    expect(screen.queryByTestId('v2-claim-bearer')).toBeNull();
+    const button = screen.getByRole('button', { name: c.button });
+    expect(button).toBeDisabled();
+    await act(async () => fireEvent.click(button));
+    expect(claim).not.toHaveBeenCalled();
+  });
+
+  it('the core refusing a claim that would credit nothing is said in plain words', async () => {
+    const claim = vi.fn(async () => {
+      throw Object.assign(new Error('raw'), { code: 'link-credits-nothing' });
+    });
+    // no pool config read: the card cannot tell, the core refuses before any proof
+    withCore({ wallet: wallet({ claim }), depositSigner: null }, <ClaimBlock slot={1_000n} initialLink={makeLink(2_500_000n, 9_000n)} />);
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: c.button })));
+    await waitFor(() => expect(screen.getByText(c.failed.replace('{reason}', en.v2.errors.linkCreditsNothing))).toBeInTheDocument());
+    expect(document.body.textContent).not.toContain('raw');
+  });
+
+  it('the new lines have no dash, in both locales', () => {
+    for (const d of [en, fr])
+      for (const x of [d.v2.claim.credit, d.v2.claim.tooSmall, d.v2.claimPage.credit, d.v2.claimPage.tooSmallTitle, d.v2.claimPage.tooSmallBody, d.v2.send.linkBelowMin, d.v2.errors.linkMinimum, d.v2.errors.linkCreditsNothing])
+        expect(x).not.toMatch(/[—–]/);
+  });
+});
+
 describe('reading a link', () => {
   it('reads the amount and the expiry, and no wallet (a bearer link); a format-1 link and anything else are not links', () => {
     const info = readClaimLink(makeLink(250_000_000n, 9_000n));

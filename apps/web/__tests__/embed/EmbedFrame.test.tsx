@@ -1022,7 +1022,8 @@ describe('sdkux-2026-10-17: the frame inline in the partner card (the loader con
     await frame();
     deliver(LOOFTA, parent, { type: 'styx:open', v: 2, id: ID, mode: 'link', amount: '0.001' });
     await screen.findByTestId('embed-confirm');
-    expect(screen.getByTestId('embed-line').textContent).toBe('The smallest payment is 0.00225 SOL.');
+    // privacy-2026-11 fix 10: a link carries at least the link minimum (V_min + F), so its claim keeps something
+    expect(screen.getByTestId('embed-line').textContent).toBe('The smallest payment link is 0.0029 SOL, so its claim keeps something after the fee.');
   });
 
   it('the frame tells its height and nothing else: to the integrator origins before the request, to the partner alone after, once per change', async () => {
@@ -1408,7 +1409,7 @@ describe('team lead 2026-10-17: the partner changes the amount before the send (
     // a well-formed amount under the smallest note: shown and said as at mount, nothing proved for it
     update('0.001');
     await waitFor(() => expect(confirm.textContent).toBe('Pay 0.001 SOL and make the link'));
-    expect(screen.getByText('The smallest payment is 0.00225 SOL.')).toBeInTheDocument();
+    expect(screen.getByText('The smallest payment link is 0.0029 SOL, so its claim keeps something after the fee.')).toBeInTheDocument();
     expect(w.planPayment.mock.calls.length).toBe(planned);
     expect(confirm).toHaveAttribute('aria-disabled', 'true');
     fireEvent.click(confirm);

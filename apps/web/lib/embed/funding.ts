@@ -25,16 +25,18 @@ export type FundingPlan =
   | { kind: "doors"; amount: bigint; doors: bigint[]; fee: bigint; keeps: bigint }
   | { kind: "too-large"; amount: bigint; reach: bigint };
 
-export function fundingPlan(wallet: StyxWalletView, amount: bigint): FundingPlan {
+export function fundingPlan(wallet: StyxWalletView, amount: bigint, maxDoorSum?: bigint): FundingPlan {
   const p = wallet.poolParams();
   const bal = wallet.balance();
   const maturing = bal.v2.maturing.reduce((s, n) => s + n.v, 0n);
   const held = bal.v2.ready + maturing;
   if (missingFor({ amount, fee: p.F, ready: bal.v2.ready, maturing }) === 0n) return { kind: "from-balance", amount, keeps: held - amount - p.F };
-  const pieces = wallet.planPaymentTopUp?.({ amountLamports: amount, oneDoor: true }) ?? null;
+  // privacy-2026-11 fix 2: the core draws the door; `maxDoorSum` (the wallet's SOL, once read) keeps it within reach
+  const cap = maxDoorSum === undefined ? {} : { maxDoorSum };
+  const pieces = wallet.planPaymentTopUp?.({ amountLamports: amount, oneDoor: true, ...cap }) ?? null;
   if (pieces && pieces.length === 0) return { kind: "from-balance", amount, keeps: held - amount - p.F };
   if (!pieces || pieces.length !== 1) {
-    const two = wallet.planPaymentTopUp?.({ amountLamports: amount }) ?? null;
+    const two = wallet.planPaymentTopUp?.({ amountLamports: amount, ...cap }) ?? null;
     if (two && two.length === 2) {
       const doors = [...two].sort((a, b) => (a < b ? 1 : a > b ? -1 : 0));
       const brought = doors.reduce((s, d) => s + mintedValue(d, p.depositFeeBps), 0n);

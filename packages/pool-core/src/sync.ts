@@ -55,6 +55,18 @@ export function decodeTxMeta(b: Uint8Array): TxMeta | null {
   };
 }
 
+/**
+ * privacy-2026-11 fix 6 (plan review P9): the meta of a deposit transaction has no exit, so the mirror puts the first
+ * funder of its fee payer (the deposit wallet) in the recipient field; 32 zero bytes say unknown (a window built before,
+ * or a lookup that failed). No wallet reads a deposit's recipient otherwise, so earlier wallets read these windows as
+ * before. Unchecked against the chain, like the fee payer: a mirror that lies here can only merge wallets (a smaller
+ * crowd, a warning more), never split them, since an unknown funder already counts its wallet apart.
+ */
+export function depositFunder(m: TxMeta): Uint8Array | null {
+  if (m.vOut !== 0n || m.recipient.length !== 32 || m.recipient.every((b) => b === 0)) return null;
+  return m.recipient;
+}
+
 /** acc' = SHA-256(acc || u64le index || u32le g || cm_1 || cm_2 || SHA-256(record_1 || record_2) || nf_1 || nf_2) */
 export function accStep(acc: Uint8Array, index: bigint, l: Extract<PoolLog, { kind: 'vjs' }>): Uint8Array {
   return sha256(concat(acc, u64le(index), u32le(l.g), l.cm1, l.cm2, l.recordsHash, l.nf1, l.nf2));

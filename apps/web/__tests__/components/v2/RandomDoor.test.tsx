@@ -1,0 +1,116 @@
+import { describe, expect, it, vi } from 'vitest';
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import en from '@/i18n/en';
+import fr from '@/i18n/fr';
+import FreeAmountSend from '@/components/pay/v2/FreeAmountSend';
+import { PayV2Context } from '@/lib/pay-v2/wire';
+import type { DepositSigner, PaymentPlan, StyxWalletView } from '@/lib/pay-v2/core';
+import { doorBudget } from '@/lib/pay-v2/scheduled';
+
+/**
+ * privacy-2026-11 fix 2: the core draws the door of a scheduled send among the quiet ones, up to twice the smallest. A
+ * drawn door the deposit wallet cannot pay, while a smaller one fits, is drawn again within what the wallet holds,
+ * shown with one line, and deposited only at the next press: never a door other than the one on the screen.
+ */
+
+const SOL = 1_000_000_000n;
+const REQUEST = 'A'.repeat(311);
+const s = en.v2.send;
+
+/** a core whose draw gave 1 SOL; within a cap below 1 SOL it offers 0.5 SOL, and below 0.5 SOL every door (none fits) */
+function wallet() {
+  const w = {
+    balance: () => ({
+      totalLamports: 0n, v1: { notes: [], lamports: 0n }, v2: { ready: 0n, maturing: [], lamports: 0n },
+      backup: { backedLamports: 0n, unbackedLamports: 0n, notInOnlineCopyLamports: 0n, lastBackupAt: null, warning: false, blockNewNotes: false },
+    }),
+    poolParams: () => ({ F: 650_000n, V_min: 2_250_000n, V_exit: 1_600_000n, C_note: 10n * SOL, doors: [SOL / 2n, SOL] }),
+    planPayment: vi.fn((p: { to: PaymentPlan['to']; amountLamports: bigint }) => ({
+      id: 'p', route: { route: 'refused', reason: 'insufficient' }, amount: p.amountLamports, to: p.to, fee: 650_000n, abandonLamports: 0n,
+      guard: { verdict: 'hold', crowd: 0, threshold: 20, reasons: [], waitSeconds: null, youngNote: false },
+    }) as PaymentPlan),
+    prepare: vi.fn(async (plan: PaymentPlan) => ({ plan, proofStartedAt: 1, cancel: vi.fn() })),
+    send: vi.fn(),
+    createRequest: vi.fn(),
+    deposit: vi.fn(),
+    planPaymentTopUp: vi.fn((o: { amountLamports: bigint; maxDoorSum?: bigint }) =>
+      o.maxDoorSum === undefined || o.maxDoorSum >= SOL || o.maxDoorSum < SOL / 2n ? [SOL] : [SOL / 2n]),
+    on: () => () => {},
+  };
+  return w as unknown as StyxWalletView & { deposit: ReturnType<typeof vi.fn>; planPaymentTopUp: ReturnType<typeof vi.fn> };
+}
+
+function renderSend(w: StyxWalletView, signer: DepositSigner) {
+  return render(
+    <PayV2Context.Provider value={{ wallet: w, depositSigner: signer }}>
+      <FreeAmountSend />
+    </PayV2Context.Provider>,
+  );
+}
+
+async function fill() {
+  fireEvent.change(screen.getByLabelText(s.amountLabel), { target: { value: '0.35' } });
+  fireEvent.change(screen.getByLabelText(s.toLabel), { target: { value: REQUEST } });
+  return screen.findByRole('button', { name: en.v2.schedule.button });
+}
+
+// the shortfall line's deposit part ("the send deposits {deposit} SOL from your wallet")
+const shortLine = (deposit: string) => en.v2.schedule.short.split(': ')[1].split(' (')[0].replace('{deposit}', deposit);
+
+describe('privacy-2026-11 fix 2: the drawn door and the wallet', () => {
+  it('a door the wallet cannot pay: drawn again within it, said, and deposited only at the next press', async () => {
+    const w = wallet();
+    const lamports = vi.fn(async () => 700_000_000n);
+    renderSend(w, { address: 'W', sendDeposit: vi.fn(), lamports });
+    const button = await fill();
+    expect(document.body.textContent).toContain(shortLine('1'));
+    fireEvent.click(button);
+    const line = await screen.findByTestId('v2-schedule-redrawn');
+    expect(line.textContent).toBe('Your wallet holds 0.7 SOL: the deposit is now 0.5 SOL. Check it and press again.');
+    // the screen shows the door that will be deposited, and nothing left yet
+    expect(document.body.textContent).toContain(shortLine('0.5'));
+    expect(w.deposit).not.toHaveBeenCalled();
+    expect(w.planPaymentTopUp).toHaveBeenLastCalledWith({ amountLamports: 350_000_000n, maxDoorSum: 699_900_000n });
+    fireEvent.click(screen.getByRole('button', { name: en.v2.schedule.button }));
+    await waitFor(() => expect(w.deposit).toHaveBeenCalledTimes(1));
+    expect(w.deposit.mock.calls[0][0]).toBe(SOL / 2n);
+    // the wallet was read once, at the first press
+    expect(lamports).toHaveBeenCalledTimes(1);
+  });
+
+  it('a wallet that holds the drawn door: no second press, the drawn door is deposited', async () => {
+    const w = wallet();
+    renderSend(w, { address: 'W', sendDeposit: vi.fn(), lamports: async () => 5n * SOL });
+    fireEvent.click(await fill());
+    await waitFor(() => expect(w.deposit).toHaveBeenCalledTimes(1));
+    expect(w.deposit.mock.calls[0][0]).toBe(SOL);
+    expect(screen.queryByTestId('v2-schedule-redrawn')).toBeNull();
+  });
+
+  it('no door fits, or the wallet cannot be read: the drawn door goes as before (the deposit then says why it failed)', async () => {
+    for (const lamports of [async () => 300_000_000n, async () => { throw new Error('rpc'); }, undefined]) {
+      const w = wallet();
+      const { unmount } = renderSend(w, { address: 'W', sendDeposit: vi.fn(), ...(lamports ? { lamports } : {}) });
+      fireEvent.click(await fill());
+      await waitFor(() => expect(w.deposit).toHaveBeenCalledTimes(1));
+      expect(w.deposit.mock.calls[0][0]).toBe(SOL);
+      expect(screen.queryByTestId('v2-schedule-redrawn')).toBeNull();
+      unmount();
+    }
+  });
+
+  it('the budget: the SOL less one network fee margin per door; null when unread', () => {
+    expect(doorBudget(700_000_000n, 1)).toBe(699_900_000n);
+    expect(doorBudget(700_000_000n, 2)).toBe(699_800_000n);
+    expect(doorBudget(50_000n, 1)).toBe(0n);
+    expect(doorBudget(null, 1)).toBeNull();
+  });
+
+  it('the line in English and French: short, no dash', () => {
+    for (const x of [en.v2.schedule.redrawn, fr.v2.schedule.redrawn]) {
+      expect(x).toContain('{has}');
+      expect(x).toContain('{deposit}');
+      expect(x).not.toMatch(/[–—]/);
+    }
+  });
+});

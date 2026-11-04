@@ -4,6 +4,9 @@ import type { RawStore } from '@/lib/v2/live/idbStore';
 import { liveWallet } from './adapter';
 import { fundingPlan } from '@/lib/embed/funding';
 
+/** privacy-2026-11 fix 2: the zero rng draws the first top-up the core offers, the smallest door (the plan of before) */
+const first = { fill: (o: Uint8Array) => void o.fill(0) };
+
 /**
  * verify8 L1 (2026-10-18): the screens' pool parameters dropped the treasury fee of a deposit, so the funding tab said
  * more stays in the user's balance than does (devnet: "0.01935 stays", 0.01885 did) and /app's deposit-fee notices
@@ -34,7 +37,7 @@ async function view(o: { params: PoolParams; notes?: bigint[] }) {
     sync: async () => {},
     poolParams: () => o.params,
     balance: () => ({ v2: { ready: notes.reduce((a, b) => a + b, 0n), maturing: [], lamports: 0n }, v1: { lamports: 0n } }),
-    planPaymentTopUp: (x: { amountLamports: bigint; oneDoor?: boolean }) => planPaymentTopUp({ ...x, params: o.params, notes }),
+    planPaymentTopUp: (x: { amountLamports: bigint; oneDoor?: boolean }) => planPaymentTopUp({ ...x, params: o.params, notes, rng: first }),
     oneDoorReach: () => oneDoorReach({ params: o.params, notes }),
     twoDoorReach: () => twoDoorReach({ params: o.params, notes }),
   } as unknown as StyxWallet;

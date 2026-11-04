@@ -14,6 +14,16 @@
  * local record. No per-address query anywhere. Every figure is an upper bound
  * (flooding by many wallets inflates it); it counts distinct funding addresses,
  * never notes. Pure: no I/O.
+ *
+ * privacy-2026-11 fix 6 (plan review P9): a receiver could seed the crowd with
+ * wallets of its own, all funded from one address (capital locked, not lost).
+ * The mirror windows now carry each deposit wallet's first funder (read once by
+ * the mirror, public data); the guard groups the wallets linked by a first
+ * funder and counts each group once, the sender's group being the sender. A
+ * wallet whose first funder is unknown (a window built before, a lookup that
+ * failed) is its own group, as before. Every figure stays an upper bound: one
+ * hop only, so wallets each funded through a fresh intermediate, or from an
+ * exchange, still count apart.
  */
 import { sha256 } from '@noble/hashes/sha2.js';
 import { EXIT_CROWD_MIN, EXIT_CROWD_SPREAD, GUARD_THRESHOLD, GUARD_WINDOW_SECONDS, mintedValue, type PoolParams } from './constants';
@@ -25,6 +35,8 @@ export interface PoolDeposit {
   time: number;
   /** tree index the deposit leaf went to */
   g: number;
+  /** privacy-2026-11 fix 6: the first funder of `address`, from the mirror window (absent: unknown) */
+  funder?: string;
 }
 export interface PoolExit { recipient: string; amount: bigint; time: number }
 
@@ -68,7 +80,7 @@ export interface GuardReason { code: ReasonCode; blocking: boolean; crowd?: numb
 
 export interface GuardVerdict {
   verdict: 'send' | 'discreet' | 'hold';
-  /** the smallest crowd any check found, the sender included (distinct funding addresses) */
+  /** the smallest crowd any check found, the sender included (groups of wallets linked by a first funder, fix 6) */
   crowd: number;
   threshold: number;
   reasons: GuardReason[];
@@ -129,6 +141,29 @@ export function sumMatches(sum: bigint, amount: bigint, p: PoolParams): boolean 
   return sum === r || (sum >= need && sum < need + p.V_min);
 }
 
+/**
+ * privacy-2026-11 fix 6 (P9): the crowd's unit. Wallets linked by a first funder (a wallet and its first funder, two
+ * wallets with one first funder, and so on along those links) form one group; `key` names a wallet's group and `own`
+ * says whether it is the sender's (any of `ownAddresses` in it). Without a known funder a wallet is its own group.
+ */
+export function crowdGroups(deposits: Iterable<PoolDeposit>, ownAddresses: Iterable<string>): { key(address: string): string; own(address: string): boolean } {
+  const up = new Map<string, string>();
+  const key = (a: string): string => {
+    let r = a;
+    for (let n = up.get(r); n !== undefined && n !== r; n = up.get(r)) r = n;
+    for (let x = a; x !== r; ) { const n = up.get(x)!; up.set(x, r); x = n; }
+    return r;
+  };
+  for (const d of deposits) {
+    if (!d.funder || d.funder === d.address) continue;
+    const a = key(d.address);
+    const b = key(d.funder);
+    if (a !== b) up.set(a < b ? b : a, a < b ? a : b);
+  }
+  const mine = new Set([...ownAddresses].map(key));
+  return { key, own: (a) => mine.has(key(a)) };
+}
+
 function mature(d: PoolDeposit, T: number, p: PoolParams): boolean {
   return d.time <= T - p.maturitySeconds;
 }
@@ -156,33 +191,35 @@ function addressHasMatchingSubset(doors: bigint[], amount: bigint, p: PoolParams
   return false;
 }
 
-/** Distinct addresses (outside `exclude`) with a matching subset of their deposits in [from, to]. */
-function perAddressMatchers(deps: PoolDeposit[], from: number, to: number, amount: bigint, p: PoolParams, exclude: Set<string>, cap: number): number {
+type Groups = ReturnType<typeof crowdGroups>;
+
+/** Distinct groups (outside the sender's) holding an address with a matching subset of its deposits in [from, to]. */
+function perAddressMatchers(deps: PoolDeposit[], from: number, to: number, amount: bigint, p: PoolParams, groups: Groups, cap: number): number {
   const unit = gcdAll(p.doors);
   const by = new Map<string, bigint[]>();
   for (const d of deps) {
-    if (d.time < from || d.time > to || exclude.has(d.address)) continue;
+    if (d.time < from || d.time > to || groups.own(d.address)) continue;
     const a = by.get(d.address) ?? [];
     a.push(d.door);
     by.set(d.address, a);
   }
-  let n = 0;
-  for (const doors of by.values()) {
-    if (addressHasMatchingSubset(doors, amount, p, unit)) n++;
-    if (n >= cap) break;
+  const found = new Set<string>();
+  for (const [address, doors] of by) {
+    if (addressHasMatchingSubset(doors, amount, p, unit)) found.add(groups.key(address));
+    if (found.size >= cap) break;
   }
-  return n;
+  return found.size;
 }
 
 /**
- * Distinct addresses (outside `exclude`) that take part in a combination of
- * exactly `size` deposits (any addresses) with time span at most `span`, inside
- * [from, to], whose sum matches.
+ * Distinct groups (outside the sender's) of the addresses that take part in a
+ * combination of exactly `size` deposits (any addresses) with time span at most
+ * `span`, inside [from, to], whose sum matches.
  */
-function comboMatchers(deps: PoolDeposit[], size: number, span: number, from: number, to: number, amount: bigint, p: PoolParams, exclude: Set<string>, cap: number): number {
+function comboMatchers(deps: PoolDeposit[], size: number, span: number, from: number, to: number, amount: bigint, p: PoolParams, groups: Groups, cap: number): number {
   const xs = deps.filter((d) => d.time >= from && d.time <= to).sort((a, b) => a.time - b.time);
   const found = new Set<string>();
-  const add = (ds: PoolDeposit[]) => { for (const d of ds) if (!exclude.has(d.address)) found.add(d.address); };
+  const add = (ds: PoolDeposit[]) => { for (const d of ds) if (!groups.own(d.address)) found.add(groups.key(d.address)); };
   const n = xs.length;
   const byDoor = new Map<bigint, number[]>();
   xs.forEach((d, i) => byDoor.set(d.door, [...(byDoor.get(d.door) ?? []), i]));
@@ -217,6 +254,8 @@ function evaluate(inp: GuardInput, T: number): Eval {
   const window = GUARD_WINDOW_SECONDS;
   const ownSet = new Set(inp.own.addresses);
   for (const d of inp.own.deposits) ownSet.add(d.address);
+  // fix 6: the crowd counts groups of wallets linked by a first funder; the sender's group is the sender
+  const groups = crowdGroups(inp.pool.deposits, ownSet);
   const inTree = inp.pool.deposits.filter((d) => d.g === inp.g && mature(d, T, p));
   const reasons: GuardReason[] = [];
   let crowd = Number.POSITIVE_INFINITY;
@@ -228,9 +267,10 @@ function evaluate(inp: GuardInput, T: number): Eval {
   const need = inp.amount + p.F;
   const funded = new Map<string, bigint>();
   // (what a deposit could fund is its minted value: the door less the treasury fee)
-  for (const d of inTree) if (d.time >= T - window && !ownSet.has(d.address)) funded.set(d.address, (funded.get(d.address) ?? 0n) + mintedValue(d.door, p.depositFeeBps));
+  for (const d of inTree) if (d.time >= T - window && !groups.own(d.address)) funded.set(d.address, (funded.get(d.address) ?? 0n) + mintedValue(d.door, p.depositFeeBps));
   const eligible = new Set([...funded].filter(([, s]) => s >= need).map(([a]) => a));
-  note({ code: 'crowd', blocking: eligible.size + 1 < threshold, crowd: eligible.size + 1, detail: `${eligible.size + 1} distinct funders with mature notes in tree ${inp.g} that could pay this amount` });
+  const crowdN = new Set([...eligible].map(groups.key)).size + 1;
+  note({ code: 'crowd', blocking: crowdN < threshold, crowd: crowdN, detail: `${crowdN} wallet groups (one per first funder) with mature notes in tree ${inp.g} that could pay this amount` });
 
   // (2) timing: eligible funders who entered since the sender's latest mature deposit in this tree
   // every own deposit landed by T counts, mature or not: a note is spendable once a checkpoint holds it, which can be
@@ -239,8 +279,8 @@ function evaluate(inp: GuardInput, T: number): Eval {
   const ownMature = inp.own.deposits.filter((d) => d.g === inp.g && d.time <= T);
   if (ownMature.length) {
     const tS = Math.max(...ownMature.map((d) => d.time));
-    const since = new Set(inTree.filter((d) => d.time >= tS && eligible.has(d.address)).map((d) => d.address));
-    note({ code: 'timing', blocking: since.size + 1 < threshold, crowd: since.size + 1, detail: `${since.size} other funders who could pay this amount entered since your last deposit` });
+    const since = new Set(inTree.filter((d) => d.time >= tS && eligible.has(d.address)).map((d) => groups.key(d.address)));
+    note({ code: 'timing', blocking: since.size + 1 < threshold, crowd: since.size + 1, detail: `${since.size} other wallet groups who could pay this amount entered since your last deposit` });
   }
 
   // (3) top-up trap: any subset of the own recent deposits (whatever the addresses) whose sum matches
@@ -258,27 +298,27 @@ function evaluate(inp: GuardInput, T: number): Eval {
     const cap = threshold;
     if (addrs.size === 1) {
       // per-address subset: others with a matching subset in [tMin, T - maturity]
-      const n = perAddressMatchers(inTree, tMin, T - p.maturitySeconds, inp.amount, p, ownSet, cap);
+      const n = perAddressMatchers(inTree, tMin, T - p.maturitySeconds, inp.amount, p, groups, cap);
       worstSum = Math.min(worstSum, n + 1);
     }
     if (U.length <= 3 && U.length >= 2) {
-      const n = comboMatchers(inTree, U.length, tMax - tMin, tMin, T - p.maturitySeconds, inp.amount, p, ownSet, cap);
+      const n = comboMatchers(inTree, U.length, tMax - tMin, tMin, T - p.maturitySeconds, inp.amount, p, groups, cap);
       worstCombo = Math.min(worstCombo, n + 1);
     } else if (U.length > 3 && addrs.size > 1) {
       // a wide cross-address subset: only the deposits of the same interval hide it
-      const n = new Set(inTree.filter((d) => d.time >= tMin && d.time <= tMax && !ownSet.has(d.address)).map((d) => d.address)).size;
+      const n = new Set(inTree.filter((d) => d.time >= tMin && d.time <= tMax && !groups.own(d.address)).map((d) => groups.key(d.address))).size;
       worstCombo = Math.min(worstCombo, n + 1);
     }
     if (U.length === 1) {
       // a single deposit is both a per-address subset and a one-piece cover
-      const n = perAddressMatchers(inTree, tMin, T - p.maturitySeconds, inp.amount, p, ownSet, cap);
+      const n = perAddressMatchers(inTree, tMin, T - p.maturitySeconds, inp.amount, p, groups, cap);
       worstSum = Math.min(worstSum, n + 1);
     }
   }
   if (worstSum !== Number.POSITIVE_INFINITY)
-    note({ code: 'top-up-sum', blocking: worstSum < threshold, crowd: worstSum, detail: `your recent deposits add up to this payment; ${worstSum} funders show the same sum` });
+    note({ code: 'top-up-sum', blocking: worstSum < threshold, crowd: worstSum, detail: `your recent deposits add up to this payment; ${worstSum} wallet groups show the same sum` });
   if (worstCombo !== Number.POSITIVE_INFINITY)
-    note({ code: 'top-up-combo', blocking: worstCombo < threshold, crowd: worstCombo, detail: `deposits close in time add up to this payment; ${worstCombo} funders take part in such sums` });
+    note({ code: 'top-up-combo', blocking: worstCombo < threshold, crowd: worstCombo, detail: `deposits close in time add up to this payment; ${worstCombo} wallet groups take part in such sums` });
 
   // (4) exits and v1: payee edges and the exchange-withdrawal trap
   if (inp.kind !== 'internal' && inp.recipient !== undefined) {
@@ -313,7 +353,7 @@ export function guardSend(inp: GuardInput): GuardVerdict {
   const now = evaluate(inp, T);
   const youngTimes = inp.own.deposits.filter((d) => d.g === inp.g && T - d.time < YOUNG_SECONDS);
   const youngNote = youngTimes.length > 0;
-  if (youngNote) now.reasons.push({ code: 'young-note', blocking: false, crowd: now.crowd, detail: `a recent top-up: ${now.crowd} funders in the crowd now; top up ahead of time next time` });
+  if (youngNote) now.reasons.push({ code: 'young-note', blocking: false, crowd: now.crowd, detail: `a recent top-up: ${now.crowd} wallet groups in the crowd now; top up ahead of time next time` });
   const blocked = now.reasons.some((r) => r.blocking);
   if (!blocked) return { verdict: 'send', crowd: now.crowd, threshold, reasons: now.reasons, waitSeconds: 0, youngNote };
 
@@ -327,9 +367,10 @@ export function guardSend(inp: GuardInput): GuardVerdict {
   // exit crowd holds)
   const ex = now.reasons.find((r) => r.code === 'exit-crowd' && r.blocking);
   const onlyExit = !!ex && now.reasons.every((r) => !r.blocking || r.code === 'exit-crowd');
+  const groups = crowdGroups(inp.pool.deposits, []);
   const recent = onlyExit
     ? new Set(inp.pool.exits.filter((x) => x.time >= T - window && x.time <= T).map((x) => x.recipient))
-    : new Set(inp.pool.deposits.filter((d) => d.g === inp.g && d.time >= T - window && d.time <= T).map((d) => d.address));
+    : new Set(inp.pool.deposits.filter((d) => d.g === inp.g && d.time >= T - window && d.time <= T).map((d) => groups.key(d.address)));
   const rate = recent.size / window;
   const tR = Math.max(0, ...(inp.own.received ?? []).map((x) => x.time));
   const missing = onlyExit ? Math.max(1, exitCrowdTarget(inp.releaseKey, tR) - (ex!.crowd! - 1)) : Math.max(1, threshold - now.crowd);

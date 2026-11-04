@@ -7,7 +7,13 @@
  * another submitter landed, the chunk reader takes them from the last
  * write_chunk on the flow's buffer (the records close the payload), checked
  * against the same hash. The queries here are the mirror's own, by program,
- * epoch and pool buffer, never by a wallet's address or note.
+ * epoch and pool buffer, never by a wallet's note.
+ *
+ * privacy-2026-11 fix 6 (plan review P9): for each new deposit wallet the mirror
+ * also reads, once, who first funded it (public data: the wallet's oldest
+ * transactions), and the window carries it in the deposit's meta (sync.ts
+ * depositFunder), so every wallet's guard groups a seeded crowd without asking
+ * anything about anyone.
  */
 import { createHash } from 'node:crypto';
 import { PublicKey } from '@solana/web3.js';
@@ -39,6 +45,11 @@ export interface MirrorRpc {
    * first; `enough` (w1fix) ends the read as soon as the data read so far holds what the caller looks for
    */
   chunkData?(buffer: string, before: string, limit: number, enough?: (datas: Uint8Array[]) => boolean): Promise<Uint8Array[]>;
+  /**
+   * privacy-2026-11 fix 6: the address that sent `address` its first SOL, null when unknown (a history longer than the
+   * mirror reads, or no SOL transfer into it among its first transactions)
+   */
+  firstFunder?(address: string): Promise<string | null>;
 }
 
 export interface RecordStore {
@@ -125,11 +136,32 @@ export function recordsFromChunks(datas: Uint8Array[], hashHex: string): [Uint8A
   return undefined;
 }
 const ZREC = new Uint8Array(RECORD_BYTES);
+const ZERO32 = new Uint8Array(32);
+/** fix 6: the signature pages of a wallet the mirror reads back to its first transaction (1,000 each) */
+export const FUNDER_PAGES = 3;
+/** fix 6: the first successful transactions of a wallet the mirror reads for a SOL transfer into it */
+export const FUNDER_TXS = 3;
 
 export function rpcEpochSource(rpc: MirrorRpc, o: { epochSlots: number; firstSlot: number; records: RecordStore; program?: PublicKey }): EpochSource {
   const program = o.program ?? ZK_SHIELDED;
   const startOf = (e: bigint) => o.firstSlot + Number(e) * o.epochSlots;
   const scan: { desc: { signature: string; slot: number; err: unknown }[]; done: boolean } = { desc: [], done: false };
+  // fix 6: one lookup per deposit wallet (an answer is kept, a failure is tried again at the wallet's next deposit)
+  const funders = new Map<string, Uint8Array>();
+  const funderOf = async (address: string): Promise<Uint8Array> => {
+    const known = funders.get(address);
+    if (known) return known;
+    if (!rpc.firstFunder) return ZERO32;
+    let f: string | null;
+    try {
+      f = await rpc.firstFunder(address);
+    } catch {
+      return ZERO32;
+    }
+    const b = f ? new PublicKey(f).toBytes() : ZERO32;
+    funders.set(address, b);
+    return b;
+  };
   // the scan is shared: one update at a time (fifty wallets asking at once appended the same pages fifty times)
   let scanLock: Promise<void> = Promise.resolve();
   const locked = <T>(f: () => Promise<T>): Promise<T> => { const r = scanLock.then(f); scanLock = r.then(() => {}, () => {}); return r; };
@@ -179,7 +211,9 @@ export function rpcEpochSource(rpc: MirrorRpc, o: { epochSlots: number; firstSlo
         const pool = fields.filter((f) => f.length > 7 && /^P1V2(DEP|MIG|VJS|FLB|CKP)$/.test(String.fromCharCode(...f.subarray(0, 7))));
         if (pool.length === 0) continue;
         const vjs = pool.find((f) => String.fromCharCode(...f.subarray(0, 7)) === 'P1V2VJS');
-        let recipient: Uint8Array = new Uint8Array(32);
+        const dep = pool.some((f) => String.fromCharCode(...f.subarray(0, 7)) === 'P1V2DEP');
+        // fix 6: a deposit has no exit; its recipient field carries the deposit wallet's first funder
+        let recipient: Uint8Array = !vjs && dep ? await funderOf(tx.accountKeys[0]) : new Uint8Array(32);
         let vOut = 0n;
         let records: [Uint8Array, Uint8Array] = [ZREC, ZREC];
         if (vjs) {
@@ -253,6 +287,29 @@ export function rawRpcOf(endpoint: string, o: RawRpcOptions = {}): RawRpc {
   };
 }
 
+type ParsedIx = { program?: string; parsed?: { type?: string; info?: Record<string, unknown> } };
+interface ParsedTx {
+  meta: { err: unknown; innerInstructions?: { instructions: ParsedIx[] }[] } | null;
+  transaction: { message: { instructions: ParsedIx[] } };
+}
+
+/**
+ * fix 6: the source of the first SOL transfer into `address` in one transaction (jsonParsed): a system transfer, a
+ * transfer with seed, or an account created for it, at the top level or inside a program's call
+ */
+export function solSourceInto(tx: ParsedTx | null, address: string): string | null {
+  if (!tx || !tx.meta || tx.meta.err) return null;
+  const all = [...tx.transaction.message.instructions, ...(tx.meta.innerInstructions ?? []).flatMap((x) => x.instructions)];
+  for (const ix of all) {
+    if (ix.program !== 'system' || !ix.parsed?.info) continue;
+    const i = ix.parsed.info;
+    const into = i.destination === address || i.newAccount === address;
+    const from = typeof i.source === 'string' ? i.source : null;
+    if (into && from && from !== address) return from;
+  }
+  return null;
+}
+
 interface JsonTx {
   slot: number; blockTime: number | null;
   meta: { err: unknown; logMessages?: string[]; preBalances?: number[]; postBalances?: number[]; loadedAddresses?: { writable: string[]; readonly: string[] } } | null;
@@ -292,6 +349,26 @@ export function connectionMirrorRpc(conn: Pick<import('@solana/web3.js').Connect
         slot: t.slot, blockTime: t.blockTime ?? null, err: t.meta.err as never, logMessages: t.meta.logMessages ?? [], accountKeys: keys,
         vjsAccounts: ix?.accounts, preBalances: t.meta.preBalances ?? [], postBalances: t.meta.postBalances ?? [],
       };
+    },
+    async firstFunder(address) {
+      // back to the wallet's first transaction: a history longer than FUNDER_PAGES pages stays unknown
+      let before: string | undefined;
+      let last: SigInfo[] = [];
+      let reached = false;
+      for (let k = 0; k < FUNDER_PAGES; k++) {
+        const page = await sigsOf(address, before, 1_000);
+        if (page.length > 0) last = page;
+        if (page.length < 1_000) { reached = true; break; }
+        before = page[page.length - 1].signature;
+      }
+      if (!reached) return null;
+      const first = last.filter((x) => !x.err).reverse().slice(0, FUNDER_TXS);
+      for (const x of first) {
+        const t = (await raw('getTransaction', [x.signature, { encoding: 'jsonParsed', commitment: 'finalized', maxSupportedTransactionVersion: 1 }])) as ParsedTx | null;
+        const from = solSourceInto(t, address);
+        if (from) return from;
+      }
+      return null;
     },
     async chunkData(buffer, before, limit, enough) {
       const sigs = await sigsOf(buffer, before, limit);

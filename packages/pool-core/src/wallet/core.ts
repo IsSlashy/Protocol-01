@@ -15,10 +15,11 @@ import { decodeRequest, depositX, encodeRequest, freshNoteSecrets, freshRequestS
 import { platformCsprng, randomBytes } from '../rng';
 import { restoreEntries, Vault } from '../vault';
 import { decodeStatic, encodeStatic, staticKeys } from '../staticAddr';
-import { PoolReplica, SyncError, type SyncedEvent } from '../sync';
+import { depositFunder, PoolReplica, SyncError, type SyncedEvent, type TxMeta } from '../sync';
 import { guardSend, type GuardInput, type GuardVerdict, type PoolDeposit, type PoolExit } from '../guard';
 import { routeSend } from '../routing';
-import { oneDoorReach, planPaymentTopUp, planTopUp, SPREAD_MAX_S, SPREAD_MIN_S, twoDoorReach } from '../topup';
+import { drawIndex, oneDoorReach, planTopUp, SPREAD_MAX_S, SPREAD_MIN_S, topUpChoices, twoDoorReach } from '../topup';
+import { moveAmount } from '../moveAmount';
 import { encodeMigration, encodeSweep, migrationPda } from '../migrate';
 import { ROUTE_NOTICE_PLAIN } from '../transport/ohttp';
 import { isCatchingUp } from '../transport/http';
@@ -33,6 +34,7 @@ import { ed25519 } from '@noble/curves/ed25519.js';
 import { observedSlotMs, vjsNf1Of } from '../chain/poolChain';
 import { gridFirstSlot, maturityShown } from './maturity';
 import { EXIT_GRID, EXIT_SPREAD_SECONDS, exactExitRisk, requestTimeCheck, selfLinkOf, shiftedExit, type PriorExits } from '../linkChecks';
+import { linkMinimum, mergeCredit } from '../linkFloor';
 
 /** slots kept between the discreet hand-over and t_lo + E: the proof, the request and the relayer's view */
 const DISCREET_MARGIN_SLOTS = 40n;
@@ -93,6 +95,8 @@ const REREAD_MS = 2_000;
 
 export function createStyxWallet(deps: StyxWalletDeps) {
   const rng = deps.rng ?? platformCsprng;
+  /** privacy-2026-11 fix 2: the top-up drawn per payment and choices, until the next deposit (planPaymentTopUp) */
+  const topUpDraws = new Map<string, bigint[]>();
   const now = deps.now ?? (() => Math.floor(Date.now() / 1000));
   const h = new NoteHashes(deps.w);
   const listeners = new Set<StyxListener>();
@@ -267,6 +271,12 @@ export function createStyxWallet(deps: StyxWalletDeps) {
     return out;
   }
 
+  /** privacy-2026-11 fix 6: the deposit wallet's first funder, when the mirror window carries it */
+  const funderOf = (m: TxMeta): { funder?: string } => {
+    const f = depositFunder(m);
+    return f ? { funder: new PublicKey(f).toBase58() } : {};
+  };
+
   function poolData(): { deposits: PoolDeposit[]; exits: PoolExit[] } {
     const deposits: PoolDeposit[] = [];
     const exits: PoolExit[] = [];
@@ -276,7 +286,7 @@ export function createStyxWallet(deps: StyxWalletDeps) {
     const doorOf = new Map<bigint, bigint>((p?.doors ?? []).map((d) => [mintedValue(d, p?.depositFeeBps), d]));
     for (const ev of replica.events) {
       // a migration's payer is our relayer for everyone: each migrated note counts as its own source
-      if (ev.kind === 'deposit') deposits.push({ address: ev.log.migrated ? `mig:${toHex(ev.log.x)}` : new PublicKey(ev.meta.feePayer).toBase58(), door: ev.log.migrated ? ev.log.door : (doorOf.get(ev.log.door) ?? ev.log.door), time: ev.meta.unixTs, g: ev.log.tree });
+      if (ev.kind === 'deposit') deposits.push({ address: ev.log.migrated ? `mig:${toHex(ev.log.x)}` : new PublicKey(ev.meta.feePayer).toBase58(), door: ev.log.migrated ? ev.log.door : (doorOf.get(ev.log.door) ?? ev.log.door), time: ev.meta.unixTs, g: ev.log.tree, ...(ev.log.migrated ? {} : funderOf(ev.meta)) });
       if (ev.kind === 'vjs' && ev.meta.vOut > 0n) exits.push({ recipient: new PublicKey(ev.meta.recipient).toBase58(), amount: ev.meta.vOut, time: ev.meta.unixTs });
     }
     return { deposits, exits };
@@ -724,6 +734,8 @@ export function createStyxWallet(deps: StyxWalletDeps) {
      * any other deposit of this wallet, and any deposit outside the chain still waits out the hour after it.
      */
     async deposit(door: bigint, signer: DepositSigner, o?: { chain?: string }): Promise<string> {
+      // privacy-2026-11 fix 2: a deposit ends the top-ups drawn so far; the next payment draws its own door
+      topUpDraws.clear();
       const v = need(vault, 'deposit');
       const p = need(params, 'params');
       if (!p.doors.includes(door)) throw new PlanError('door', 'deposits are made in doors only');
@@ -789,9 +801,29 @@ export function createStyxWallet(deps: StyxWalletDeps) {
     /**
      * The doors a scheduled send deposits so that one VJS pays `amountLamports` (topup.planPaymentTopUp over the unspent
      * notes of the tree the next deposit lands in); `oneDoor`: a single door or null (sdkux-2026-10-17).
+     * privacy-2026-11 fix 2: the door is drawn (topup.topUpChoices); the draw is kept for the same payment and the same
+     * choices until the next deposit of this wallet, so what a screen shows (the door, its fee) is what the click
+     * deposits, and a next payment draws again. `maxDoorSum`: what the deposit wallet can pay (topup.topUpChoices).
      */
-    planPaymentTopUp(o: { amountLamports: bigint; oneDoor?: boolean }): bigint[] | null {
-      return planPaymentTopUp({ amountLamports: o.amountLamports, params: need(params, 'params'), notes: topUpNotes(), oneDoor: o.oneDoor });
+    planPaymentTopUp(o: { amountLamports: bigint; oneDoor?: boolean; maxDoorSum?: bigint }): bigint[] | null {
+      const p = need(params, 'params');
+      const notes = topUpNotes();
+      const choices = topUpChoices({ amountLamports: o.amountLamports, params: p, notes, oneDoor: o.oneDoor, maxDoorSum: o.maxDoorSum });
+      if (choices === null) return null;
+      const k = `${o.amountLamports}:${o.oneDoor ? 1 : 0}:${choices.map((c) => c.join('+')).join('|')}`;
+      let drawn = topUpDraws.get(k);
+      if (!drawn) {
+        drawn = choices[drawIndex(rng, choices.length)];
+        topUpDraws.set(k, drawn);
+      }
+      return [...drawn];
+    },
+    /**
+     * privacy-2026-11 fix 5: the amount of the next move of this balance into another one (moveAmount.moveAmount): the
+     * largest one-VJS payment of its ready notes with a clean change; null when nothing can move now.
+     */
+    moveAmount(): bigint | null {
+      return moveAmount(ownNotes(), need(params, 'params'));
     },
     /** The largest payment one deposit makes possible next to those notes (topup.oneDoorReach; sdkux-2026-10-17). */
     oneDoorReach(): bigint {
@@ -972,6 +1004,8 @@ export function createStyxWallet(deps: StyxWalletDeps) {
     /** Route, plan inputs and run the guard; nothing leaves the device. */
     planPayment(o: { to: PayTo; amountLamports: bigint; source?: 'v2-balance' | 'public-wallet' | 'v1-note' | 'auto'; requestSeenAt?: number }): PaymentPlan {
       const p = need(params, 'params');
+      // privacy-2026-11 fix 10: a link payment carries at least the link minimum, so its claim keeps a note after F
+      if (o.to.kind === 'claim' && o.amountLamports < linkMinimum(p)) throw new PlanError('link-minimum', `a payment link carries at least ${linkMinimum(p)} lamports, so its claim keeps something after the fee`);
       const notes = ownNotes();
       const v2Ready = notes.filter((n) => n.state === 'ready').reduce((s, n) => s + n.v, 0n);
       const route = routeSend({
@@ -1236,6 +1270,9 @@ export function createStyxWallet(deps: StyxWalletDeps) {
       const p = need(params, 'params');
       let link: ClaimLink;
       try { link = decodeClaimLink(linkText); } catch (e) { throw new PlanError('claim-link', (e as Error).message); }
+      // privacy-2026-11 fix 10: a link whose claim would keep nothing (under V_min after F) is not claimed: nothing is
+      // proved or sent, its note stays where it is (a claim would pay F and abandon the rest to the vault)
+      if (mergeCredit(link.v, p) === 0n) throw new PlanError('link-credits-nothing', 'this link is too small to claim: after the fee nothing would be kept');
       const key = link.key!;
       const cmHex = toHex(link.cm);
       const ev = replica.events.find((e) => e.kind === 'vjs' && (toHex(e.log.cm1) === cmHex || toHex(e.log.cm2) === cmHex));
@@ -1269,7 +1306,7 @@ export function createStyxWallet(deps: StyxWalletDeps) {
       // never cleared, since the attempt entry goes once the windows pass its t_hi (live finding 2026-10-07)
       await v.writePending([{ id: `received:${cmHex}`, type: 'received', value: '0', clear: { kind: 'never' }, data: { v: link.v.toString(), at: String(now()) } }]).catch(() => {});
       emit({ kind: 'confirmed', planId: id, slot });
-      return { planId: id, attempts: 1, slot, nf1: run.at.statement.nf1, cm: [run.at.statement.cm1, run.at.statement.cm2] };
+      return { planId: id, attempts: 1, slot, nf1: run.at.statement.nf1, cm: [run.at.statement.cm1, run.at.statement.cm2], credited: vp.change };
     },
     /**
      * The link payments this wallet made (the vault's 'claim-refund' openings, backed up at the handoff): the amount,
@@ -1307,6 +1344,8 @@ export function createStyxWallet(deps: StyxWalletDeps) {
       const e = v.get(refundId);
       if (!e || e.type !== 'claim-refund') throw new PlanError('no-refund', 'no such link payment on this device');
       if (e.data.refunded === '1') throw new PlanError('refunded', 'this link payment was already taken back');
+      // privacy-2026-11 fix 10: the take-back is a merge too; one that would keep nothing is not made
+      if (mergeCredit(BigInt(e.data.v), p) === 0n) throw new PlanError('link-credits-nothing', 'this link payment is too small to take back: after the fee nothing would be kept');
       const cm = fromHex(e.data.cm);
       const at = claimLanding(cm);
       if (!at) throw new PlanError('claim-unlanded', 'the link payment has not landed yet: sync first');
@@ -1336,7 +1375,7 @@ export function createStyxWallet(deps: StyxWalletDeps) {
       if (slot === null) { emit({ kind: 'failed', planId: id, reason: residualR4, retryable: true }); throw new PlanError('ask-user', 'the take-back did not land: ask the user'); }
       await v.update(refundId, { data: { refunded: '1' } });
       emit({ kind: 'confirmed', planId: id, slot });
-      return { planId: id, attempts: 1, slot, nf1: run.at.statement.nf1, cm: [run.at.statement.cm1, run.at.statement.cm2] };
+      return { planId: id, attempts: 1, slot, nf1: run.at.statement.nf1, cm: [run.at.statement.cm1, run.at.statement.cm2], credited: vp.change };
     },
   };
 

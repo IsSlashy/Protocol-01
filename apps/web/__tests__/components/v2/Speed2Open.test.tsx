@@ -91,10 +91,11 @@ vi.mock('@/lib/v2/live/idbStore', () => ({
   },
 }));
 // the v1 bridge by its shape: refresh() is the v1 pool scan (the privacy worker's walk of the v1 pools)
+// privacy-2026-11 fix 11: the bridge the page makes without the v1 identity; it is ready once the identity was given
 vi.mock('@/lib/v2/live/v1Bridge', () => ({
-  v1Bridge: () => {
+  lazyV1Bridge: (meta: () => string | null) => {
     let notes: { id: string; lamports: bigint }[] = [];
-    return { list: () => notes, refresh: async () => { h.v1Scans++; notes = [...h.v1Found]; return notes; }, prover: undefined };
+    return { ready: () => !!meta(), list: () => notes, refresh: async () => { h.v1Scans++; notes = [...h.v1Found]; return notes; }, prover: undefined };
   },
 }));
 vi.mock('@/lib/v2/live/powSolver', () => ({ workerPowSolver: () => async () => new Uint8Array(0) }));
@@ -172,8 +173,8 @@ async function boot(frame?: { storeName: string; words: string[] }) {
     const { connection } = useConnection();
     const signOne = async (tx: Transaction) => tx;
     if (frame)
-      return <PayV2Live meta="" owner={null} connection={connection} signOne={null} localKey={new Uint8Array(32).fill(7)} frame={frame}><Grab /></PayV2Live>;
-    return <PayV2Live meta="meta" owner={owner.publicKey} connection={connection} signOne={signOne} localKey={new Uint8Array(32).fill(7)}><Grab /></PayV2Live>;
+      return <PayV2Live owner={null} connection={connection} signOne={null} localKey={new Uint8Array(32).fill(7)} frame={frame}><Grab /></PayV2Live>;
+    return <PayV2Live v1Identity={async () => "meta"} owner={owner.publicKey} connection={connection} signOne={signOne} localKey={new Uint8Array(32).fill(7)}><Grab /></PayV2Live>;
   }
   render(<WalletProvider><App owner={Keypair.generate()} /></WalletProvider>);
   await wait(() => expect(h.opens + h.restores).toBe(1));

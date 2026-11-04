@@ -15,6 +15,7 @@
     "./routing": "./src/routing.ts",
     "./notes": "./src/notes.ts",
     "./vjs": "./src/vjs.ts",
+    "./link-floor": "./src/linkFloor.ts",
     "./keys": "./src/keys.ts",
     "./vault": "./src/vault.ts",
     "./records": "./src/records.ts",

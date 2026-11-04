@@ -11,6 +11,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { createPrivateKey, sign as edSign } from 'node:crypto';
 import { Keypair, SystemProgram, Transaction, type TransactionInstruction } from '@solana/web3.js';
 import { compileV1, encodeV1 } from '../src/chain/txv1.js';
+import { withCuLimit } from '../src/chain/cuLimits.js';
 import { createChainRunner, type RpcLike } from '../src/relayer/runner.js';
 import { NfModel } from '../src/chain/nft.js';
 import { CHUNKS, FRAGMENTS, PROOF_BYTES_V61, RECORD_BYTES } from '../src/constants.js';
@@ -263,7 +264,8 @@ describe('chain runner: the CPU of building a flow (perf-2026-10-10, lane SPEED)
     const chunks = wires.filter((x) => isChunk(x.ixs));
     const key = createPrivateKey({ key: Buffer.concat([Buffer.from('302e020100300506032b657004220420', 'hex'), Buffer.from(signer.secretKey.subarray(0, 32))]), format: 'der', type: 'pkcs8' });
     for (const c of chunks) {
-      const { messageBytes, signers } = compileV1(c.ixs, signer.publicKey, { blockhash, lastValidBlockHeight: 1_000 });
+      // privacy-2026-11 fix 8: with the chunk's compute limit in the v1 config (chain/cuLimits.ts)
+      const { messageBytes, signers } = compileV1(withCuLimit(c.ixs), signer.publicKey, { blockhash, lastValidBlockHeight: 1_000 });
       const want = encodeV1(messageBytes, signers, () => new Uint8Array(edSign(null, messageBytes, key)));
       expect(Buffer.from(c.wire).equals(Buffer.from(want))).toBe(true);
     }

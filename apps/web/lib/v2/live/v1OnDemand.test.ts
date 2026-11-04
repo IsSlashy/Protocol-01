@@ -9,14 +9,17 @@ import { crowd, world } from '../../../../../packages/pool-core/test/world';
 
 const SOL = 1_000_000_000n;
 const scans = vi.hoisted(() => ({ chain: 0, local: 0 }));
+// privacy-2026-11 fix 11: the v1 identity (meta) each chain scan was made with
+const metas = vi.hoisted(() => [] as string[]);
 
 vi.mock('@/lib/privacy/shieldClient', () => ({
   loadEncryptedNotes: async () => [],
   mergeScanWithLocal: (chain: unknown[]) => chain,
   scanPoolLocal: async () => { scans.local++; return { notes: [] }; },
   // the privacy worker's walk of the v1 pools: one unspent 1 SOL note of this wallet
-  scanPool: async () => {
+  scanPool: async (meta: string) => {
     scans.chain++;
+    metas.push(meta);
     return { notes: [{ token: 'SOL', denomination: 1, leafIndex: 4, pool: 'pool-1', spent: false, spentKnown: true }], shieldedBalance: 1, poolSizes: [], complete: true };
   },
 }));
@@ -54,4 +57,30 @@ describe('the v1 notes the on-demand scan finds are usable (founder pick 2026-10
     expect(after.route).toBe('v2');
     expect(after.migration?.v1NoteId).toBe('1:4');
   }, 120_000);
+});
+
+describe('privacy-2026-11 fix 11 (plan review P7): the bridge of a balance opened without the v1 identity', () => {
+  it('holds no note and reads nothing until the identity is given, then reads with it, and never lists notes under another', async () => {
+    const { lazyV1Bridge } = await import('./v1Bridge');
+    let meta: string | null = null;
+    const chainBefore = scans.chain;
+    const b = lazyV1Bridge(() => meta, 'owner');
+    expect(b.ready()).toBe(false);
+    expect(b.list()).toEqual([]);
+    await expect(b.refresh()).rejects.toThrow(/signature was not given/);
+    await expect(b.prover.proveToRecipient('1:4', null as never, null as never)).rejects.toThrow(/signature was not given/);
+    expect(scans.chain).toBe(chainBefore);
+    // "Look for my old v1 funds" asked the identity: the bridge reads with it
+    meta = 'meta-A';
+    expect(b.ready()).toBe(true);
+    expect(await b.refresh()).toEqual([{ id: '1:4', lamports: SOL }]);
+    expect(metas.at(-1)).toBe('meta-A');
+    expect(b.list()).toEqual([{ id: '1:4', lamports: SOL }]);
+    // another identity: a bridge of its own, which holds nothing until it read
+    meta = 'meta-B';
+    expect(b.list()).toEqual([]);
+    await b.refresh();
+    expect(metas.at(-1)).toBe('meta-B');
+    expect(scans.chain).toBe(chainBefore + 2);
+  });
 });

@@ -50,6 +50,9 @@ const CODES: Record<string, string> = {
   "catching-up": "catchingUp",
   costs: "costs",
   "claim-not-expired": "claimNotExpired",
+  // privacy-2026-11 fix 10: a link payment under the link minimum, and a claim or take-back that would credit nothing
+  "link-minimum": "linkMinimum",
+  "link-credits-nothing": "linkCreditsNothing",
   claim: "claim",
   attempts: "attempts",
   amount: "amount",

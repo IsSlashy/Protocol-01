@@ -43,12 +43,26 @@ export function missingFor(o: { amount: bigint; fee: bigint; ready: bigint; matu
  * The doors the scheduled send of `pay` deposits when `missing` > 0: the core's planPaymentTopUp, which keeps the
  * payment to one VJS (at most two notes of one tree) and avoids a top-up that adds up to the payment (SD 9). A
  * greedy split into doors would leave three or more notes no VJS can spend, so without the core's planner nothing is
- * scheduled (null).
+ * scheduled (null). privacy-2026-11 fix 2: the core draws the door among the quiet ones (and keeps its draw for this
+ * payment until a deposit); `maxDoorSum` (what the deposit wallet can pay, once read) keeps the draw within it.
  */
-export function depositPieces(wallet: StyxWalletView, missing: bigint, pay: { amountLamports: bigint }): bigint[] | null {
+export function depositPieces(wallet: StyxWalletView, missing: bigint, pay: { amountLamports: bigint }, maxDoorSum?: bigint): bigint[] | null {
   if (missing <= 0n) return [];
   if (!wallet.planPaymentTopUp) return null;
-  return wallet.planPaymentTopUp({ amountLamports: pay.amountLamports });
+  return wallet.planPaymentTopUp(maxDoorSum === undefined ? { amountLamports: pay.amountLamports } : { amountLamports: pay.amountLamports, maxDoorSum });
+}
+
+/** a deposit's network fee and margin, beyond its door, the wallet must hold (one signature, a few accounts) */
+export const DEPOSIT_FEE_MARGIN_LAMPORTS = 100_000n;
+
+/**
+ * privacy-2026-11 fix 2: what the deposit wallet can put into doors, from its SOL and the number of doors (each pays
+ * its own transaction): null when the read failed (the draw is then kept as it is).
+ */
+export function doorBudget(lamports: bigint | null, doors: number): bigint | null {
+  if (lamports === null) return null;
+  const b = lamports - BigInt(Math.max(1, doors)) * DEPOSIT_FEE_MARGIN_LAMPORTS;
+  return b > 0n ? b : 0n;
 }
 
 const WAITING_CODES = new Set(["insufficient", "hold"]);

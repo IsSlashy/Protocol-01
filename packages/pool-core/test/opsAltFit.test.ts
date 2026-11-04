@@ -4,10 +4,13 @@
  * its wire size against the 1,232-byte packet for every account shape a flow can give it, with the table as
  * scripts/bench/wp10/init.mts builds it (poolLookupAddresses: 17 addresses), and with the addresses a frozen table
  * could lack. It answers what a freeze costs and how many receipts the pool transaction can name.
+ *
+ * T7 merge (2026-11-04): since D12 (lane ext4-2) the pool transaction names one aggregate receipt, whatever the
+ * number of receipts a proof needs, so the receipt-count questions below became the room left in the packet.
  */
 import { describe, expect, it } from 'vitest';
 import { AddressLookupTableAccount, Keypair, PublicKey, TransactionMessage, VersionedTransaction, type TransactionInstruction } from '@solana/web3.js';
-import { ed25519Ix, pdas, poolLookupAddresses, receiptsOf, vpVjs, TREASURY_AUTHORITY, type PoolAccounts } from '../src/chain/ix.js';
+import { aggregateOf, ed25519Ix, pdas, poolLookupAddresses, vpVjs, TREASURY_AUTHORITY, type PoolAccounts } from '../src/chain/ix.js';
 import { reservationPda } from '../src/chain/operator.js';
 import { LEGACY_MAX_WIRE_BYTES } from '../src/relayer/runner.js';
 
@@ -43,19 +46,13 @@ const SHAPES: Shape[] = [
   { name: 'claim, operator buffer, treasury share on', exit: true, claim: true, leased: true, treasury: true, g: 0 },
 ];
 
-function poolTx(s: Shape, pa: PoolAccounts, submitter: PublicKey, receipts = 11): TransactionInstruction[] {
+function poolTx(s: Shape, pa: PoolAccounts, submitter: PublicKey): TransactionInstruction[] {
   const buffer = key();
-  const rc = receipts === 11 ? receiptsOf(buffer, s.leased ? 7n : undefined) : Array.from({ length: receipts }, () => key());
-  // vpVjs checks for 11 receipts; a longer list (the ext4 lane's larger proof) is built by hand with the same order
+  // D12: the one aggregate of the buffer (of the lease's nonce on an operator buffer), whatever the receipt count
   const ixs = vpVjs({
     submitter, pa: { ...pa, treasuryShare: s.treasury ? 1n : 0n }, g: s.g, recipient: s.exit ? key() : submitter, buffer, rentTo: submitter,
-    receipts: rc.slice(0, 11), leaseRecord: s.leased ? key() : undefined, reservations: [reservationPda(0n, nf(1)), reservationPda(0n, nf(2))],
+    aggregate: aggregateOf(buffer, s.leased ? 7n : undefined), leaseRecord: s.leased ? key() : undefined, reservations: [reservationPda(0n, nf(1)), reservationPda(0n, nf(2))],
   });
-  if (receipts > 11) {
-    const vjs = ixs[1];
-    const at = 18 + 11;
-    vjs.keys.splice(at, 0, ...rc.slice(11).map((pubkey) => ({ pubkey, isSigner: false, isWritable: true })));
-  }
   return s.claim ? [ixs[0], ed25519Ix(new Uint8Array(32).fill(3), new Uint8Array(64).fill(4), new Uint8Array(32).fill(5)), ixs[1]] : ixs;
 }
 
@@ -79,8 +76,8 @@ describe('the pool transaction through the lookup table', () => {
     const ixs = poolTx(SHAPES[2], pa, submitter);
     const names: string[] = [];
     for (const k of ixs[2].keys) if (!inTable.has(k.pubkey.toBase58())) names.push(k.pubkey.toBase58());
-    // per flow: submitter, stage PDA, recipient, buffer, rentTo (= submitter), 11 receipts, lease record, 2 reservations
-    expect(new Set(names).size).toBe(1 + 1 + 1 + 1 + 11 + 1 + 2);
+    // per flow: submitter, stage PDA, recipient, buffer, rentTo (= submitter), the aggregate (D12; was 11 receipts), lease record, 2 reservations
+    expect(new Set(names).size).toBe(1 + 1 + 1 + 1 + 1 + 1 + 2);
     // every static pool account is in the table
     for (const a of [pdas.config(0n), pdas.vault(0n), pdas.pot(0n), pdas.acc(0n), pa.queue, pa.cptable, pdas.consumer(), pdas.tree(0n, 0), pdas.tree(0n, 1), pa.nfTree(0)]) {
       expect(inTable.has(a.toBase58())).toBe(true);
@@ -105,25 +102,19 @@ describe('the pool transaction through the lookup table', () => {
     console.log(`[alt] the claim with the treasury share on (the largest shape)\n  ${rows.join('\n  ')}`);
   });
 
-  it('how many receipts the largest pool transaction can name (the ext4 lane grows N_RCPT): each one is 32 bytes and 1 index', () => {
-    let n = 11;
-    while (wire(poolTx(SHAPES[4], pa, submitter, n + 1), submitter, full).bytes <= LEGACY_MAX_WIRE_BYTES) n++;
-    const at11 = wire(poolTx(SHAPES[4], pa, submitter, 11), submitter, full).bytes;
-    const at12 = wire(poolTx(SHAPES[4], pa, submitter, 12), submitter, full).bytes;
-    console.log(`[alt] the largest shape: ${at11} bytes at 11 receipts, +${at12 - at11} per receipt, at most ${n} receipts in 1,232 bytes`);
-    expect(at12 - at11).toBe(33);
-    expect(n).toBeGreaterThanOrEqual(11);
+  it('D12: the largest pool transaction names one aggregate, so the receipt count no longer sizes it; the room left', () => {
+    const w = wire(poolTx(SHAPES[4], pa, submitter), submitter, full);
+    console.log(`[alt] the largest shape with the aggregate: ${w.bytes} bytes, room ${LEGACY_MAX_WIRE_BYTES - w.bytes}`);
+    expect(w.bytes).toBeLessThanOrEqual(LEGACY_MAX_WIRE_BYTES);
   });
 
-  it('two more fixed addresses before the freeze (the relayer stage PDA, the treasury authority) save 31 bytes each and leave room for more receipts', () => {
+  it('two more fixed addresses before the freeze (the relayer stage PDA, the treasury authority) save 31 bytes each', () => {
     const extra = [pdas.stage(submitter), TREASURY_AUTHORITY];
     const ext = new AddressLookupTableAccount({ key: key(), state: { ...full.state, addresses: [...full.state.addresses, ...extra] } });
     const base = wire(poolTx(SHAPES[4], pa, submitter), submitter, full).bytes;
     const now = wire(poolTx(SHAPES[4], pa, submitter), submitter, ext).bytes;
     expect(base - now).toBe(2 * 31);
-    let n = 11;
-    while (wire(poolTx(SHAPES[4], pa, submitter, n + 1), submitter, ext).bytes <= LEGACY_MAX_WIRE_BYTES) n++;
-    console.log(`[alt] with the stage PDA and the treasury authority in the table: the largest shape ${now} bytes at 11 receipts (was ${base}), at most ${n} receipts`);
-    expect(n).toBeGreaterThanOrEqual(16);
+    console.log(`[alt] with the stage PDA and the treasury authority in the table: the largest shape ${now} bytes (was ${base}), room ${LEGACY_MAX_WIRE_BYTES - now}`);
+    expect(now).toBeLessThanOrEqual(LEGACY_MAX_WIRE_BYTES);
   });
 });

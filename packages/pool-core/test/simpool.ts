@@ -57,11 +57,12 @@ export class SimPool {
   /** the treasury fee on a deposit, basis points (the program logs and commits door - fee, value_pool::deposit) */
   depositFeeBps = 0n;
 
-  deposit(feePayer: Uint8Array, door: bigint, x: Uint8Array): string {
+  /** privacy-2026-11 fix 6: `funder`, the first funder of the fee payer, as the mirror writes it in the deposit's meta */
+  deposit(feePayer: Uint8Array, door: bigint, x: Uint8Array, funder?: Uint8Array): string {
     const v = mintedValue(door, this.depositFeeBps);
     const leaf = depositLeaf(this.h, v, 0n, this.seq, x);
     const idx = this.tree.append(leaf);
-    this.push(this.meta(feePayer), concat(ascii('P1V2DEP'), u64le(this.seq), u64le(v), x, leaf, u32le(0), u32le(idx)));
+    this.push(this.meta(feePayer, funder), concat(ascii('P1V2DEP'), u64le(this.seq), u64le(v), x, leaf, u32le(0), u32le(idx)));
     this.seq += 1n;
     this.unixTs += 1;
     return `depsig${idx}`;
