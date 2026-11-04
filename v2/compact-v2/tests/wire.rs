@@ -21,8 +21,11 @@ use p01_compact_v2::shape::fragment_queries;
 use p01_compact_v2::Shape;
 
 /// What a byte range carries. `dims` counts base-field dimensions of the IOP
-/// view (a felt 1, an F_p^3 value 3); commitments, salts, paths, the nonce
+/// view (a felt 1, an F_p^4 value E = 4); commitments, salts, paths, the nonce
 /// and the header constants count 0.
+/// Base-field dimensions of one F_p^4 value, written here, not read from the crate.
+const E: usize = 4;
+
 struct Field {
     name: &'static str,
     start: usize,
@@ -38,12 +41,12 @@ fn fields<S: Shape>() -> Vec<Field> {
         Field { name: "statement salt", start: H_SALT, len: 32, dims: 0 },
         Field { name: "trace cap", start: H_TRACE_CAP, len: COMMITMENT_BYTES, dims: 0 },
         Field { name: "quotient cap", start: H_QUOTIENT_CAP, len: COMMITMENT_BYTES, dims: 0 },
-        Field { name: "T(z), T(z·g), chunks(z)", start: H_OOD, len: S::OOD_BYTES, dims: 3 * S::NUM_OOD_EVALS },
+        Field { name: "T(z), T(z·g), chunks(z)", start: H_OOD, len: S::OOD_BYTES, dims: E * S::NUM_OOD_EVALS },
     ];
     for i in 1..=FRI_COMMITTED_LAYERS {
         v.push(Field { name: "FRI cap", start: h_fri_cap::<S>(i), len: COMMITMENT_BYTES, dims: 0 });
     }
-    v.push(Field { name: "final polynomial", start: S::H_FINAL_POLY, len: S::FINAL_POLY_BYTES, dims: 3 * S::FINAL_POLY_LEN });
+    v.push(Field { name: "final polynomial", start: S::H_FINAL_POLY, len: S::FINAL_POLY_BYTES, dims: E * S::FINAL_POLY_LEN });
     v.push(Field { name: "nonce", start: S::H_POW_NONCE, len: 8, dims: 0 });
     for q in 0..S::NUM_QUERIES {
         let b = query_offset::<S>(q);
@@ -51,12 +54,12 @@ fn fields<S: Shape>() -> Vec<Field> {
         v.push(Field { name: "trace row -x_j", start: b + S::Q_TRACE_HI, len: S::ROW_BYTES, dims: S::TRACE_TREE_WIDTH });
         v.push(Field { name: "trace salt", start: b + S::Q_TRACE_SALT, len: SALT_BYTES, dims: 0 });
         v.push(Field { name: "trace path", start: b + S::Q_TRACE_PATH, len: S::PATH0_BYTES, dims: 0 });
-        v.push(Field { name: "chunks x_j", start: b + S::Q_QUOT_LO, len: QROW_BYTES, dims: 3 * QUOTIENT_SEGMENTS });
-        v.push(Field { name: "chunks -x_j", start: b + S::Q_QUOT_HI, len: QROW_BYTES, dims: 3 * QUOTIENT_SEGMENTS });
+        v.push(Field { name: "chunks x_j", start: b + S::Q_QUOT_LO, len: QROW_BYTES, dims: E * QUOTIENT_SEGMENTS });
+        v.push(Field { name: "chunks -x_j", start: b + S::Q_QUOT_HI, len: QROW_BYTES, dims: E * QUOTIENT_SEGMENTS });
         v.push(Field { name: "quotient salt", start: b + S::Q_QUOT_SALT, len: SALT_BYTES, dims: 0 });
         v.push(Field { name: "quotient path", start: b + S::Q_QUOT_PATH, len: S::PATH0_BYTES, dims: 0 });
         for i in 1..=FRI_COMMITTED_LAYERS {
-            v.push(Field { name: "FRI sibling", start: b + q_fri_sibling::<S>(i), len: EXT_BYTES, dims: 3 });
+            v.push(Field { name: "FRI sibling", start: b + q_fri_sibling::<S>(i), len: EXT_BYTES, dims: E });
             v.push(Field { name: "FRI path", start: b + q_fri_path::<S>(i), len: fri_path_len::<S>(i) * NODE_BYTES, dims: 0 });
         }
     }
@@ -86,8 +89,8 @@ fn every_byte_has_one_named_field_and_the_view_is_the_counted_dimensions<S: Expe
     let dims: usize = f.iter().map(|x| x.dims).sum();
     assert_eq!(dims, S::VIEW_DIMS);
     assert_eq!(dims, S::SPEC_VIEW_DIMS);
-    // Per query: 2 w_c constrained felts + 6 mask felts + 16 chunk values + 4 siblings.
-    assert_eq!(2 * S::TRACE_TREE_WIDTH + 3 * 2 * QUOTIENT_SEGMENTS + 3 * FRI_COMMITTED_LAYERS, S::SPEC_DIMS_PER_QUERY);
+    // Per query: 2 w_c constrained felts + 8 mask felts + 16 chunk values + 4 siblings.
+    assert_eq!(2 * S::TRACE_TREE_WIDTH + E * 2 * QUOTIENT_SEGMENTS + E * FRI_COMMITTED_LAYERS, S::SPEC_DIMS_PER_QUERY);
 }
 
 fn a_next_row_block_would_move_the_view_count<S: Expect>() {

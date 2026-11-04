@@ -7,19 +7,15 @@
 //! encodes to the same number of felts, so the consuming instruction carries
 //! the same number of bytes for every operation of that shape.
 //!
-//! - Profile R: [`PublicInputs`] names the fields of C6v2 (insert) and C7v2
-//!   (spend), whose note-tree values are Poseidon2 digests (p01-poseidon2),
-//!   4 canonical felts each, 16 felts in all.
-//! - Profiles V48 and V36: 40 felts (SPEC-DELTA-V2-VALUE §1.2 and §5.1:
-//!   index 37 V_min, 38 the tree index g, 39 the era; no padding left). WP5
-//!   names them; until then a V48 or V36 statement is built from its limbs
-//!   ([`PublicStatement::new`]).
+//! Profile V61: 40 felts (SPEC-DELTA-V2-VALUE §1.2 and §5.1: index 37 V_min,
+//! 38 the tree index g, 39 the era; no padding left). `p01-vjs` names them; a
+//! statement is built from its limbs ([`PublicStatement::new`]). The
+//! `PublicInputs` of profile R (C6v2 and C7v2) went with that profile.
 
-use crate::params::{ProfileR, CIRCUIT_INSERT, CIRCUIT_SPEND, MAX_PI_FELTS, VERSION};
+use crate::params::{MAX_PI_FELTS, VERSION};
 use crate::shape::{FixedArray, Shape};
 use crate::Error;
-use p01_ext3::Felt;
-use p01_poseidon2::hash::Digest;
+use crate::Felt;
 use p01_transcript_v2::{statement_digest, Sha256, Statement};
 
 /// One statement of shape `S`, as the verifier and the prover take it.
@@ -46,65 +42,10 @@ impl<S: Shape> PublicStatement<S> {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum PublicInputs {
-    /// C6v2: append `commitment` at `leaf_index`, moving the root from
-    /// `old_root` to `new_root` (the whole depth-22 path is in the circuit).
-    Insert { commitment: Digest, old_root: Digest, new_root: Digest, leaf_index: u32 },
-    /// C7v2: spend a note of the tree with root `root`. `pool_tag` must equal
-    /// the tag stored for the pool, byte for byte (WP2 F1); `bind` binds the
-    /// recipient and the operation data (WP5 / WP8 define it).
-    Spend { nullifier: Digest, root: Digest, pool_tag: Digest, bind: Digest },
-}
-
-impl PublicInputs {
-    pub fn circuit_id(&self) -> u16 {
-        match self {
-            PublicInputs::Insert { .. } => CIRCUIT_INSERT,
-            PublicInputs::Spend { .. } => CIRCUIT_SPEND,
-        }
-    }
-
-    /// 16 u64 limbs: Insert = C ‖ old_root ‖ new_root ‖ leaf_index ‖ 0 0 0;
-    /// Spend = N ‖ root ‖ pool_tag ‖ bind.
-    pub fn to_limbs(&self) -> [u64; 16] {
-        let mut out = [0u64; 16];
-        let parts: [[u64; 4]; 4] = match self {
-            PublicInputs::Insert { commitment, old_root, new_root, leaf_index } => {
-                [commitment.limbs(), old_root.limbs(), new_root.limbs(), [*leaf_index as u64, 0, 0, 0]]
-            }
-            PublicInputs::Spend { nullifier, root, pool_tag, bind } => {
-                [nullifier.limbs(), root.limbs(), pool_tag.limbs(), bind.limbs()]
-            }
-        };
-        for (i, p) in parts.iter().enumerate() {
-            out[4 * i..4 * i + 4].copy_from_slice(p);
-        }
-        out
-    }
-
-    pub fn to_felts(&self) -> Result<[Felt; 16], Error> {
-        self.statement().to_felts()
-    }
-
-    pub fn to_bytes(&self) -> [u8; 16 * 8] {
-        let mut out = [0u8; 16 * 8];
-        for (i, l) in self.to_limbs().iter().enumerate() {
-            out[8 * i..8 * i + 8].copy_from_slice(&l.to_le_bytes());
-        }
-        out
-    }
-
-    /// The profile-R statement the prover and the verifier take.
-    pub fn statement(&self) -> PublicStatement<ProfileR> {
-        PublicStatement { circuit_id: self.circuit_id(), limbs: self.to_limbs() }
-    }
-}
-
 /// The digest the transcript starts from. `deployment` is the consuming
 /// program id; `submitter` is the key that must sign the consuming
 /// transaction; `salt` is the proof header's salt. The air_id is the shape's
-/// (1 for R, 2 for V48, 3 for V36).
+/// (4 for V61; 1, 2 and 3 were R, V48 and V36).
 pub fn digest<S: Shape, H: Sha256>(
     st: &PublicStatement<S>,
     deployment: &[u8; 32],

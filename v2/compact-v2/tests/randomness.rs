@@ -1,7 +1,7 @@
 //! The prover's own randomness is the randomness it commits (SPEC.md §6.4
 //! step 2, §12.4 A1; feature `test-air`), on each proof shape. Theorem H
 //! rests on four draws of the prover: the constrained columns' mask rows, R's
-//! 3 × n values, the chunk randomizers t_1..t_7 and the leaf-salt seed. A
+//! 4 × n values, the chunk randomizers t_1..t_7 and the leaf-salt seed. A
 //! round trip cannot see them: a proof made with zero masks or zero
 //! randomizers verifies as well as an honest one. These tests look at the
 //! commitments instead:
@@ -52,7 +52,7 @@ use p01_compact_v2::shape::FixedArray;
 use p01_compact_v2::statement::digest_for_proof;
 use p01_compact_v2::test_air::test_witness_rows;
 use p01_compact_v2::verify::{replay_transcript, verify_proof, Challenges};
-use p01_compact_v2::{Error, Ext3, Felt, Shape};
+use p01_compact_v2::{Error, Ext, Felt, Shape};
 use p01_transcript_v2::{Sha256, Sha2Backend as H};
 
 /// The witness and the run these tests prove.
@@ -88,10 +88,10 @@ fn verifies<S: Fixture>(proof: &[u8]) -> bool {
 struct Draws {
     statement_salt: [u8; 32],
     /// The trace-tree columns: the w_c constrained ones (witness rows, then
-    /// the drawn mask rows), then R's 3 coordinate columns.
+    /// the drawn mask rows), then R's 4 coordinate columns.
     columns: Vec<Vec<Felt>>,
     /// t_1..t_7, h_p coefficients each.
-    t: Vec<Vec<Ext3>>,
+    t: Vec<Vec<Ext>>,
     seed: [u8; 32],
 }
 
@@ -116,9 +116,9 @@ fn replay_draws<S: Fixture>() -> Draws {
         .map(|_| {
             (0..S::QUOTIENT_RANDOMIZER_LEN)
                 .map(|_| {
-                    let mut v = [Felt::ZERO; 3];
+                    let mut v = [Felt::ZERO; 4];
                     rng.fill_felts(&mut v);
-                    Ext3::new(v[0], v[1], v[2])
+                    Ext::new(v[0], v[1], v[2], v[3])
                 })
                 .collect()
         })
@@ -210,9 +210,9 @@ fn the_trace_commitment_is_the_witness_rows_and_the_documented_draws<S: Fixture>
 /// SPEC §6.2, written out: q in blocks of m coefficients (the top block takes
 /// the rest), then ĉ_0 = q_0 + X^m·t_1, ĉ_i = q_i - t_i + X^m·t_(i+1),
 /// ĉ_7 = q_7 - t_7. Each chunk has n coefficients.
-fn split<S: Shape>(q: &[Ext3], t: &[Vec<Ext3>]) -> Vec<Vec<Ext3>> {
+fn split<S: Shape>(q: &[Ext], t: &[Vec<Ext>]) -> Vec<Vec<Ext>> {
     let (m, k) = (S::QUOTIENT_STRIDE, QUOTIENT_SEGMENTS);
-    let mut chunks = vec![vec![Ext3::ZERO; S::TRACE_LEN]; k];
+    let mut chunks = vec![vec![Ext::ZERO; S::TRACE_LEN]; k];
     for (i, chunk) in chunks.iter_mut().enumerate() {
         let end = if i == k - 1 { q.len() } else { (i + 1) * m };
         chunk[..end - i * m].copy_from_slice(&q[i * m..end]);
@@ -230,13 +230,13 @@ fn split<S: Shape>(q: &[Ext3], t: &[Vec<Ext3>]) -> Vec<Vec<Ext3>> {
     chunks
 }
 
-fn horner(coeffs: &[Ext3], z: Ext3) -> Ext3 {
-    coeffs.iter().rev().fold(Ext3::ZERO, |acc, c| acc * z + *c)
+fn horner(coeffs: &[Ext], z: Ext) -> Ext {
+    coeffs.iter().rev().fold(Ext::ZERO, |acc, c| acc * z + *c)
 }
 
 /// q's coefficients from the AIR at the proof's alphas, interpolated and bounded
 /// (SPEC §6.4 step 6).
-fn composition_of<S: Fixture>(lde: &[Vec<Felt>], xs: &[Felt], ch: &Challenges<S>) -> Vec<Ext3> {
+fn composition_of<S: Fixture>(lde: &[Vec<Felt>], xs: &[Felt], ch: &Challenges<S>) -> Vec<Ext> {
     let view = TraceLde::<S>::new(&lde[..S::CONSTRAINED_COLUMNS], xs).expect("w_c columns on D0");
     let pi = S::main_pi(N).to_felts().unwrap();
     let mut q = ntt::coset_interpolate_ext(&<S::Main as AirProver>::composition_on_lde(&view, &ch.alphas, &pi), SHIFT);
@@ -259,14 +259,14 @@ fn the_quotient_commitment_is_the_split_of_q_with_the_documented_randomizers<S: 
     let at_z: Vec<u8> = chunks.iter().flat_map(|c| horner(c, ch.z).to_bytes()).collect();
     assert!(chunks_at_z::<S>(&proof) == at_z, "ĉ_j(z) of the split with the drawn randomizers");
     // ... and their LDE, with the drawn salts, is the quotient cap.
-    let chunk_lde: Vec<Vec<Ext3>> = chunks.iter().map(|c| ntt::coset_evaluate_ext(c, S::LDE_LOG2, SHIFT)).collect();
+    let chunk_lde: Vec<Vec<Ext>> = chunks.iter().map(|c| ntt::coset_evaluate_ext(c, S::LDE_LOG2, SHIFT)).collect();
     let qrow = |p: usize| -> Vec<u8> { chunk_lde.iter().flat_map(|c| c[p].to_bytes()).collect() };
     let cap = salted_cap::<S>(tree_id::QUOTIENT, &d.seed, |j| (qrow(j), qrow(j + S::PAIR_LEAVES)));
     assert!(quotient_cap(&proof) == cap, "the quotient cap commits the randomized chunks");
 
     // Positive control: the same split without the randomizers gives other
     // values at z for every chunk.
-    let zero_t = vec![vec![Ext3::ZERO; S::QUOTIENT_RANDOMIZER_LEN]; QUOTIENT_SEGMENTS - 1];
+    let zero_t = vec![vec![Ext::ZERO; S::QUOTIENT_RANDOMIZER_LEN]; QUOTIENT_SEGMENTS - 1];
     let plain = split::<S>(&q, &zero_t);
     let frame = ProofView::<S>::new(&proof).unwrap().ood_frame().unwrap();
     for (j, c) in plain.iter().enumerate() {
@@ -276,11 +276,11 @@ fn the_quotient_commitment_is_the_split_of_q_with_the_documented_randomizers<S: 
 
 /// The unsalted FRI leaf of committed layer `i`, with the tree id of SPEC §4
 /// written out (1 + i), not taken from the crate.
-fn fri_leaf(i: usize, lo: &Ext3, hi: &Ext3) -> [u8; 32] {
+fn fri_leaf(i: usize, lo: &Ext, hi: &Ext) -> [u8; 32] {
     H::hashv(&[&[0x00, 1 + i as u8], &lo.to_bytes(), &hi.to_bytes()])
 }
 
-fn fri_cap(i: usize, layer: &[Ext3]) -> Vec<u8> {
+fn fri_cap(i: usize, layer: &[Ext]) -> Vec<u8> {
     let half = layer.len() / 2;
     CapTree::build::<H>((0..half).map(|pos| fri_leaf(i, &layer[pos], &layer[pos + half])).collect()).cap_bytes()
 }
@@ -296,7 +296,7 @@ fn the_fri_commitments_are_the_documented_trees_of_the_folds_of_d_hat<S: Fixture
     let lde = lde_of::<S>(&d.columns);
     let xs = points::<S>();
     let q = composition_of::<S>(&lde, &xs, &ch);
-    let chunk_lde: Vec<Vec<Ext3>> =
+    let chunk_lde: Vec<Vec<Ext>> =
         split::<S>(&q, &d.t).iter().map(|c| ntt::coset_evaluate_ext(c, S::LDE_LOG2, SHIFT)).collect();
 
     // D̂ = D + R at every point of D0, by the verifier's own per-point formula
@@ -304,19 +304,19 @@ fn the_fri_commitments_are_the_documented_trees_of_the_folds_of_d_hat<S: Fixture
     let frame = p.ood_frame().unwrap();
     let pre = DeepPrecomp::new(ch.z, S::OMEGA_TRACE, &frame, &ch.deep).unwrap();
     let mut row = S::Row::filled(Felt::ZERO);
-    let d_hat: Vec<Ext3> = (0..S::LDE_SIZE)
+    let d_hat: Vec<Ext> = (0..S::LDE_SIZE)
         .map(|pos| {
             for (c, v) in row.as_mut().iter_mut().enumerate() {
                 *v = lde[c][pos];
             }
-            let quot: [Ext3; QUOTIENT_SEGMENTS] = core::array::from_fn(|j| chunk_lde[j][pos]);
+            let quot: [Ext; QUOTIENT_SEGMENTS] = core::array::from_fn(|j| chunk_lde[j][pos]);
             deep_at::<S>(&pre, &ch.deep, xs[pos], &row, &quot).expect("x is off {z, z·g}")
         })
         .collect();
 
     // Fold 0 with beta_0, then for each committed layer: its cap, then the fold
     // with beta_i. The point of position pos in layer i is (7·omega^pos)^(2^i).
-    let fold = |layer: &[Ext3], i: usize, beta: Ext3| -> Vec<Ext3> {
+    let fold = |layer: &[Ext], i: usize, beta: Ext| -> Vec<Ext> {
         let half = layer.len() / 2;
         (0..half)
             .map(|pos| {
@@ -392,11 +392,11 @@ fn perturbing_only_the_mask_row_draws_moves_the_trace_commitment<S: Fixture>() {
 fn perturbing_only_the_randomizer_draws_moves_the_quotient_commitment_and_nothing_drawn_before<S: Fixture>() {
     let honest = prove_main::<S>(N, RUN).expect("honest proof");
     let t = t_draws::<S>();
-    let per_t = 3 * S::QUOTIENT_RANDOMIZER_LEN;
-    // The three felts of coefficient `e` of t_(i+1).
+    let per_t = 4 * S::QUOTIENT_RANDOMIZER_LEN;
+    // The four felts of coefficient `e` of t_(i+1).
     let coeff = |i: usize, e: usize| {
-        let s = t.start + per_t * i + 3 * e;
-        s..s + 3
+        let s = t.start + per_t * i + 4 * e;
+        s..s + 4
     };
     let mut cases: Vec<(String, Vec<Range<usize>>)> = vec![("every randomizer draw".into(), one(t.clone()))];
     for i in 0..QUOTIENT_SEGMENTS - 1 {
@@ -462,14 +462,14 @@ impl<S: Fixture> AirV2 for ShortMaskAir<S> {
     const CIRCUIT_ID: u16 = <S::Main as AirV2>::CIRCUIT_ID;
     const NUM_PUBLIC_INPUTS: usize = <S::Main as AirV2>::NUM_PUBLIC_INPUTS;
     const NUM_CONSTRAINTS: usize = <S::Main as AirV2>::NUM_CONSTRAINTS;
-    fn quotient_at_z(z: Ext3, cur: &S::Cols, next: &S::Cols, alphas: &S::Alphas, pi: &S::PiFelts) -> Result<Ext3, Error> {
+    fn quotient_at_z(z: Ext, cur: &S::Cols, next: &S::Cols, alphas: &S::Alphas, pi: &S::PiFelts) -> Result<Ext, Error> {
         <S::Main as AirV2>::quotient_at_z(z, cur, next, alphas, pi)
     }
 }
 
 impl<S: Fixture> AirProver for ShortMaskAir<S> {
     const WITNESS_ROWS: usize = <S::Main as AirProver>::WITNESS_ROWS + 1;
-    fn composition_on_lde(lde: &TraceLde<'_, S>, alphas: &S::Alphas, pi: &S::PiFelts) -> Vec<Ext3> {
+    fn composition_on_lde(lde: &TraceLde<'_, S>, alphas: &S::Alphas, pi: &S::PiFelts) -> Vec<Ext> {
         <S::Main as AirProver>::composition_on_lde(lde, alphas, pi)
     }
 }

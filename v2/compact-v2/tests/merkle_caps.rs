@@ -86,7 +86,7 @@ fn every_path_reaches_its_cap_node_and_nothing_else_does<S: Fixture>() {
 fn the_salts_of_a_proof_are_the_documented_derivation_from_a_fresh_seed<S: Fixture>() {
     // Replay the deterministic source of the main proof (1, 0) in the draw
     // order the prover documents: the statement salt, the w_c × b mask rows,
-    // R's 3 × n felts, the (k - 1) × h_p × 3 randomizer felts, the salt seed.
+    // R's 4 × n felts, the (k - 1) × h_p × 4 randomizer felts, the salt seed.
     let proof = S::main_proof();
     let mut rng = main_rng::<S>(1, 0);
     let mut statement_salt = [0u8; 32];
@@ -99,7 +99,7 @@ fn the_salts_of_a_proof_are_the_documented_derivation_from_a_fresh_seed<S: Fixtu
         drawn,
         S::SPEC_CONSTRAINED_COLUMNS * S::SPEC_MASK_ROWS_MIN
             + MASK_COLUMNS * S::SPEC_TRACE_LEN
-            + 3 * (QUOTIENT_SEGMENTS - 1) * S::SPEC_QUOTIENT_RANDOMIZER_LEN
+            + 4 * (QUOTIENT_SEGMENTS - 1) * S::SPEC_QUOTIENT_RANDOMIZER_LEN
     );
     let mut seed = [0u8; 32];
     rng.fill_bytes(&mut seed);

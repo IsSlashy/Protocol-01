@@ -20,11 +20,11 @@
 //! those rules as checks.
 //!
 //! The payload of a buffer is the proof, then the shape's output records
-//! (`S::RECORDS` × RECORD_BYTES: none for R, two for V48 and V36).
+//! (`S::RECORDS` × RECORD_BYTES: two for V61).
 
 use crate::layout::chunk_range;
 use crate::params::{CHUNK_BYTES, RECORD_BYTES};
-use crate::params::{ProfileR, ProfileV36, ProfileV48};
+use crate::params::ProfileV61;
 use crate::shape::Shape;
 
 // ---- proof buffer (owner: verifier v2) --------------------------------------
@@ -120,20 +120,9 @@ pub mod ix {
     }
 }
 
-// Pins: SPEC.md §10 states these numbers for profile R (the committed envelope).
-const _: () = assert!(ProfileR::NUM_FRAGMENTS == 4);
-const _: () = assert!(buffer_account_bytes::<ProfileR>() == 98_560);
-const _: () = assert!(chunk_len::<ProfileR>(ProfileR::NUM_CHUNKS - 1) == 2_496);
-const _: () = assert!(ProfileR::PAYLOAD_BYTES == ProfileR::PROOF_BYTES && CHUNK_BYTES == 3_840);
-// Profile V48 at w_c = 61 [WP5]: the proof, then 2 records of 1,344 bytes
-// (SPEC-DELTA-V2-VALUE §1.2, §4.3).
-const _: () = assert!(ProfileV48::NUM_FRAGMENTS == 8 && ProfileV48::RECORDS == 2);
-const _: () = assert!(buffer_account_bytes::<ProfileV48>() == 176_416);
-const _: () = assert!(ProfileV48::PAYLOAD_BYTES == 176_352 && chunk_len::<ProfileV48>(ProfileV48::NUM_CHUNKS - 1) == 3_552);
-const _: () = assert!(buf_record::<ProfileV48>(0) == 173_728 && buf_record::<ProfileV48>(1) == 175_072);
-// Profile V36 at w_c = 61 [WP5]: the same records after a proof of 36 queries
-// (SPEC-DELTA-V2-VALUE §2.1, row V36: 136,032 bytes in 36 chunks).
-const _: () = assert!(ProfileV36::NUM_FRAGMENTS == 6 && ProfileV36::RECORDS == 2);
-const _: () = assert!(buffer_account_bytes::<ProfileV36>() == 136_096);
-const _: () = assert!(ProfileV36::PAYLOAD_BYTES == 136_032 && chunk_len::<ProfileV36>(ProfileV36::NUM_CHUNKS - 1) == 1_632);
-const _: () = assert!(buf_record::<ProfileV36>(0) == 133_408 && buf_record::<ProfileV36>(1) == 134_752);
+// Pins: SPEC.md §10 and §19 state these numbers.
+// Profile V61: the proof, then 2 records of 1,344 bytes (SPEC-DELTA-V2-VALUE §1.2, §4.3).
+const _: () = assert!(ProfileV61::NUM_FRAGMENTS == 16 && ProfileV61::RECORDS == 2 && CHUNK_BYTES == 3_840);
+const _: () = assert!(buffer_account_bytes::<ProfileV61>() == 232_896);
+const _: () = assert!(ProfileV61::PAYLOAD_BYTES == 232_832 && chunk_len::<ProfileV61>(ProfileV61::NUM_CHUNKS - 1) == 2_432);
+const _: () = assert!(buf_record::<ProfileV61>(0) == 230_208 && buf_record::<ProfileV61>(1) == 231_552);

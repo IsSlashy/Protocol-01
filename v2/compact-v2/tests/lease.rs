@@ -41,7 +41,7 @@ use std::collections::BTreeSet;
 use each_shape::Expect;
 use p01_compact_v2::envelope::*;
 use p01_compact_v2::lease::*;
-use p01_compact_v2::params::{ProfileR, ProfileV36, ProfileV48};
+use p01_compact_v2::params::ProfileV61;
 use p01_compact_v2::Shape;
 use p01_transcript_v2::Sha2Backend as H;
 
@@ -692,12 +692,10 @@ fn the_bitmap_bytes<S: Shape>(chunks: usize, partial: [u8; 8], full: [u8; 8]) {
 fn the_chunk_bitmap_is_stored_as_a_u64_le() {
     // SPEC.md §10 and envelope.rs: at BUF_CHUNK_BITMAP = 40, a u64 LE, bit c
     // set once chunk c has been written; the pool transaction compares it
-    // with every chunk of the payload. R: 26 chunks (bits 0 to 25), V48: 46
-    // (0 to 45), V36: 36 (0 to 35).
+    // with every chunk of the payload. V61: 61 chunks (bits 0 to 60; bit 60
+    // is bit 4 of byte 7).
     assert_eq!(BUF_CHUNK_BITMAP, 40);
-    the_bitmap_bytes::<ProfileR>(26, [0x01, 0x02, 0x00, 0x02, 0x00, 0x00, 0x00, 0x00], [0xFF, 0xFF, 0xFF, 0x03, 0x00, 0x00, 0x00, 0x00]);
-    the_bitmap_bytes::<ProfileV48>(46, [0x01, 0x02, 0x00, 0x00, 0x00, 0x20, 0x00, 0x00], [0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0x3F, 0x00, 0x00]);
-    the_bitmap_bytes::<ProfileV36>(36, [0x01, 0x02, 0x00, 0x00, 0x08, 0x00, 0x00, 0x00], [0xFF, 0xFF, 0xFF, 0xFF, 0x0F, 0x00, 0x00, 0x00]);
+    the_bitmap_bytes::<ProfileV61>(61, [0x01, 0x02, 0x00, 0x00, 0x00, 0x00, 0x00, 0x10], [0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0x1F]);
 }
 
 #[test]

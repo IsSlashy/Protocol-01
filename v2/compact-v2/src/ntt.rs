@@ -12,7 +12,8 @@ use alloc::vec;
 use alloc::vec::Vec;
 
 use crate::domain::GENERATOR;
-use p01_ext3::{Ext3, Felt, MODULUS};
+use crate::params::EXT_DEGREE;
+use crate::{Ext, Felt, MODULUS};
 
 /// A generator of the subgroup of order 2^log_n: 7 generates F_p^*, so
 /// 7^((p-1)/2^log_n) has order exactly 2^log_n (log_n <= 32).
@@ -103,30 +104,27 @@ pub fn coset_interpolate(evals: &[Felt], shift: Felt) -> Vec<Felt> {
     a
 }
 
-/// The three base-field coordinate vectors of a vector of F_p^3 elements.
-pub fn split_ext(v: &[Ext3]) -> [Vec<Felt>; 3] {
+/// The four base-field coordinate vectors of a vector of F_p^4 elements.
+pub fn split_ext(v: &[Ext]) -> [Vec<Felt>; EXT_DEGREE] {
     core::array::from_fn(|k| v.iter().map(|e| e.coeffs()[k]).collect())
 }
 
 /// The inverse of [`split_ext`].
-pub fn join_ext(parts: &[Vec<Felt>; 3]) -> Vec<Ext3> {
-    parts[0]
-        .iter()
-        .zip(parts[1].iter())
-        .zip(parts[2].iter())
-        .map(|((a, b), c)| Ext3::new(*a, *b, *c))
-        .collect()
+pub fn join_ext(parts: &[Vec<Felt>; EXT_DEGREE]) -> Vec<Ext> {
+    let n = parts[0].len();
+    assert!(parts.iter().all(|p| p.len() == n), "coordinate vectors of different lengths");
+    (0..n).map(|i| Ext::new(parts[0][i], parts[1][i], parts[2][i], parts[3][i])).collect()
 }
 
-/// [`coset_evaluate`] for a polynomial with F_p^3 coefficients: the transform
+/// [`coset_evaluate`] for a polynomial with F_p^4 coefficients: the transform
 /// is F_p-linear, so each coordinate is transformed on its own.
-pub fn coset_evaluate_ext(coeffs: &[Ext3], log_size: u32, shift: Felt) -> Vec<Ext3> {
+pub fn coset_evaluate_ext(coeffs: &[Ext], log_size: u32, shift: Felt) -> Vec<Ext> {
     let parts = split_ext(coeffs);
     join_ext(&parts.map(|c| coset_evaluate(&c, log_size, shift)))
 }
 
-/// [`coset_interpolate`] for F_p^3 values, coordinate by coordinate.
-pub fn coset_interpolate_ext(evals: &[Ext3], shift: Felt) -> Vec<Ext3> {
+/// [`coset_interpolate`] for F_p^4 values, coordinate by coordinate.
+pub fn coset_interpolate_ext(evals: &[Ext], shift: Felt) -> Vec<Ext> {
     let parts = split_ext(evals);
     join_ext(&parts.map(|c| coset_interpolate(&c, shift)))
 }
@@ -152,10 +150,10 @@ pub fn batch_inverse(v: &[Felt]) -> Option<Vec<Felt>> {
     Some(out)
 }
 
-/// [`batch_inverse`] over F_p^3.
-pub fn batch_inverse_ext(v: &[Ext3]) -> Option<Vec<Ext3>> {
+/// [`batch_inverse`] over F_p^4.
+pub fn batch_inverse_ext(v: &[Ext]) -> Option<Vec<Ext>> {
     let mut prefix = Vec::with_capacity(v.len());
-    let mut acc = Ext3::ONE;
+    let mut acc = Ext::ONE;
     for &x in v {
         if x.is_zero() {
             return None;
@@ -164,7 +162,7 @@ pub fn batch_inverse_ext(v: &[Ext3]) -> Option<Vec<Ext3>> {
         acc *= x;
     }
     let mut inv = acc.inv()?;
-    let mut out = vec![Ext3::ZERO; v.len()];
+    let mut out = vec![Ext::ZERO; v.len()];
     for i in (0..v.len()).rev() {
         out[i] = inv * prefix[i];
         inv *= v[i];

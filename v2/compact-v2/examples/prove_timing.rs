@@ -1,23 +1,21 @@
 //! Native wall-clock timing of the compact-v2 prover and verifier on the TEST
 //! AIR (feature `test-air`): one thread, one proof at a time, for one proof
-//! shape. It times the proof system at that shape (profile R: n = 1,024,
-//! |D0| = 32,768, 34 trace-tree columns, 36 queries; profile V48: n = 4,096,
-//! |D0| = 131,072, 64 trace-tree columns, 48 queries; profile V36: V48 with
-//! 36 queries; all with 8 chunks, 5 folds and 16 grinding bits). The real
-//! AIRs (WP5) have their own composition
-//! cost, and grinding time varies with the nonce, so this is a shape
-//! measurement, not a benchmark of a deployed circuit.
+//! shape. It times the proof system at that shape (profile V61: n = 4,096,
+//! |D0| = 131,072, 65 trace-tree columns, 61 queries, F_p^4, 8 chunks, 5
+//! folds and 20 grinding bits). The real AIR (the VJS, `v2/vjs`) has its own
+//! composition cost, and grinding time varies with the nonce, so this is a
+//! shape measurement, not a benchmark of a deployed circuit.
 //!
 //!   cargo run --release --manifest-path v2/Cargo.toml -p p01-compact-v2 \
-//!     --features test-air --example prove_timing -- [runs] [R|V48|V36]
+//!     --features test-air --example prove_timing -- [runs] [V61]
 
 use std::time::{Duration, Instant};
 
 use p01_compact_v2::prover::{prove, AirProver, Csprng, ProverInput};
 use p01_compact_v2::shape::FixedArray;
 use p01_compact_v2::statement::{digest_for_proof, PublicStatement};
-use p01_compact_v2::params::{ProfileV36, ProfileV48, CIRCUIT_VJS};
-use p01_compact_v2::test_air::{build_trace, HashDrbg, TestAir, TestSpendAir};
+use p01_compact_v2::params::{ProfileV61, CIRCUIT_VJS};
+use p01_compact_v2::test_air::{build_trace, HashDrbg, TestAir};
 use p01_compact_v2::verify::{finalize, verify_fragment, FragmentReceipt};
 use p01_compact_v2::{Felt, Shape};
 use p01_transcript_v2::Sha2Backend as H;
@@ -85,11 +83,9 @@ fn time<A: AirProver>(runs: usize, build: impl Fn(&PublicStatement<A::Shape>, &[
 
 fn main() {
     let runs: usize = std::env::args().nth(1).and_then(|a| a.parse().ok()).unwrap_or(15);
-    let shape = std::env::args().nth(2).unwrap_or_else(|| "R".into());
+    let shape = std::env::args().nth(2).unwrap_or_else(|| "V61".into());
     match shape.as_str() {
-        "R" => time::<TestSpendAir>(runs, |pi, s| build_trace::<_, { p01_compact_v2::params::CIRCUIT_SPEND }>(pi, s).expect("witness")),
-        "V48" => time::<TestAir<ProfileV48, CIRCUIT_VJS>>(runs, |pi, s| build_trace::<_, CIRCUIT_VJS>(pi, s).expect("witness")),
-        "V36" => time::<TestAir<ProfileV36, CIRCUIT_VJS>>(runs, |pi, s| build_trace::<_, CIRCUIT_VJS>(pi, s).expect("witness")),
-        other => panic!("unknown shape {other:?}: expected R, V48 or V36"),
+        "V61" => time::<TestAir<ProfileV61, CIRCUIT_VJS>>(runs, |pi, s| build_trace::<_, CIRCUIT_VJS>(pi, s).expect("witness")),
+        other => panic!("unknown shape {other:?}: expected V61 (R, V48 and V36 were removed with F_p^3)"),
     }
 }

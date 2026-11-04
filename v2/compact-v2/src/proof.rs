@@ -10,7 +10,7 @@ use crate::layout::*;
 use crate::params::*;
 use crate::shape::{FixedArray, Shape};
 use crate::Error;
-use p01_ext3::{Ext3, Felt};
+use crate::{Ext, Felt};
 
 pub struct ProofView<'a, S: Shape> {
     b: &'a [u8],
@@ -30,8 +30,8 @@ fn felt_at(b: &[u8], off: usize) -> Result<Felt, Error> {
     Felt::from_le_bytes(&a).map_err(|_| Error::NonCanonical { offset: off })
 }
 
-fn ext_at(b: &[u8], off: usize) -> Result<Ext3, Error> {
-    Ext3::from_slice(&b[off..off + EXT_BYTES]).map_err(|_| Error::NonCanonical { offset: off })
+fn ext_at(b: &[u8], off: usize) -> Result<Ext, Error> {
+    Ext::from_slice(&b[off..off + EXT_BYTES]).map_err(|_| Error::NonCanonical { offset: off })
 }
 
 impl<'a, S: Shape> ProofView<'a, S> {
@@ -109,7 +109,7 @@ impl<'a, S: Shape> ProofView<'a, S> {
     }
 
     pub fn final_poly(&self) -> Result<S::FinalPoly, Error> {
-        let mut out = S::FinalPoly::filled(Ext3::ZERO);
+        let mut out = S::FinalPoly::filled(Ext::ZERO);
         self.final_poly_into(&mut out)?;
         Ok(out)
     }
@@ -147,7 +147,7 @@ impl<'a, S: Shape> QueryView<'a, S> {
     fn slice(&self, rel: usize, len: usize) -> &'a [u8] {
         &self.b[self.off + rel..self.off + rel + len]
     }
-    /// One trace-tree row: w_c constrained felts, then the 3 mask felts.
+    /// One trace-tree row: w_c constrained felts, then the 4 mask felts.
     fn row(&self, rel: usize) -> Result<S::Row, Error> {
         let mut r = S::Row::filled(Felt::ZERO);
         for (c, v) in r.as_mut().iter_mut().enumerate() {
@@ -155,8 +155,8 @@ impl<'a, S: Shape> QueryView<'a, S> {
         }
         Ok(r)
     }
-    fn qrow(&self, rel: usize) -> Result<[Ext3; QUOTIENT_SEGMENTS], Error> {
-        let mut r = [Ext3::ZERO; QUOTIENT_SEGMENTS];
+    fn qrow(&self, rel: usize) -> Result<[Ext; QUOTIENT_SEGMENTS], Error> {
+        let mut r = [Ext::ZERO; QUOTIENT_SEGMENTS];
         for (j, v) in r.iter_mut().enumerate() {
             *v = ext_at(self.b, self.off + rel + j * EXT_BYTES)?;
         }
@@ -189,10 +189,10 @@ impl<'a, S: Shape> QueryView<'a, S> {
     pub fn quot_hi_bytes(&self) -> &'a [u8] {
         self.slice(S::Q_QUOT_HI, QROW_BYTES)
     }
-    pub fn quot_lo(&self) -> Result<[Ext3; QUOTIENT_SEGMENTS], Error> {
+    pub fn quot_lo(&self) -> Result<[Ext; QUOTIENT_SEGMENTS], Error> {
         self.qrow(S::Q_QUOT_LO)
     }
-    pub fn quot_hi(&self) -> Result<[Ext3; QUOTIENT_SEGMENTS], Error> {
+    pub fn quot_hi(&self) -> Result<[Ext; QUOTIENT_SEGMENTS], Error> {
         self.qrow(S::Q_QUOT_HI)
     }
     /// The quotient leaf's 32-byte salt.
@@ -205,7 +205,7 @@ impl<'a, S: Shape> QueryView<'a, S> {
 
     /// Sibling of committed layer `i` (1..=4): the pair slot the verifier does
     /// not compute itself.
-    pub fn fri_sibling(&self, i: usize) -> Result<Ext3, Error> {
+    pub fn fri_sibling(&self, i: usize) -> Result<Ext, Error> {
         ext_at(self.b, self.off + q_fri_sibling::<S>(i))
     }
     pub fn fri_path(&self, i: usize) -> &'a [u8] {

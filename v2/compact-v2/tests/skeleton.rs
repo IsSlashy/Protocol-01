@@ -18,11 +18,11 @@ use p01_compact_v2::layout::*;
 use p01_compact_v2::merkle::{leaf_hash, leaf_salt, node_hash, salted_leaf_hash, verify_to_cap};
 use p01_compact_v2::params::*;
 use p01_compact_v2::shape::{fragment_queries, FixedArray};
-use p01_compact_v2::{Ext3, Felt};
+use p01_compact_v2::{Ext, Felt};
 use p01_transcript_v2::Sha2Backend as H;
 
-fn e(a: u64, b: u64, c: u64) -> Ext3 {
-    Ext3::from_canonical_u64s([a, b, c]).unwrap()
+fn e(a: u64, b: u64, c: u64, d: u64) -> Ext {
+    Ext::from_canonical_u64s([a, b, c, d]).unwrap()
 }
 
 shape_tests!(
@@ -104,7 +104,7 @@ fn domain_generators_have_the_right_order<S: Expect>() {
 
 fn one_fold_of_a_line_is_its_even_part_plus_beta_times_its_odd_part<S: Expect>() {
     // f(X) = a + b·X  ->  f'(Y) = a + beta·b, constant.
-    let (a, b, beta) = (e(3, 1, 4), e(1, 5, 9), e(2, 6, 5));
+    let (a, b, beta) = (e(3, 1, 4, 1), e(1, 5, 9, 2), e(2, 6, 5, 3));
     let y = lde_x::<S>(12_345);
     let f = |x: Felt| a + b.mul_base(x);
     let folded = fold_pair(f(y), f(-y), y.inv().unwrap(), beta);
@@ -112,14 +112,18 @@ fn one_fold_of_a_line_is_its_even_part_plus_beta_times_its_odd_part<S: Expect>()
 }
 
 fn final_polynomial_is_evaluated_in_ascending_order<S: Expect>() {
-    let mut c = S::FinalPoly::filled(Ext3::ZERO);
+    let mut c = S::FinalPoly::filled(Ext::ZERO);
     let last = S::SPEC_FINAL_POLY_LEN - 1;
     assert_eq!(c.as_ref().len(), S::SPEC_FINAL_POLY_LEN);
-    c.as_mut()[0] = e(1, 0, 0);
-    c.as_mut()[1] = e(0, 1, 0);
-    c.as_mut()[last] = e(0, 0, 1);
+    c.as_mut()[0] = e(1, 0, 0, 0);
+    c.as_mut()[1] = e(0, 1, 0, 0);
+    c.as_mut()[2] = e(0, 0, 0, 1);
+    c.as_mut()[last] = e(0, 0, 1, 0);
     let y = Felt::from_canonical(2).unwrap();
-    let want = e(1, 0, 0) + e(0, 1, 0).mul_base(y) + e(0, 0, 1).mul_base(y.exp(last as u64));
+    let want = e(1, 0, 0, 0)
+        + e(0, 1, 0, 0).mul_base(y)
+        + e(0, 0, 0, 1).mul_base(y.exp(2))
+        + e(0, 0, 1, 0).mul_base(y.exp(last as u64));
     assert_eq!(eval_final(c.as_ref(), y), want);
 }
 
@@ -158,7 +162,7 @@ fn hiding_counts_match_the_spec<S: Expect>() {
     use p01_compact_v2::zk::*;
     assert_eq!((N_F, S::N_D), (1, 2 * S::SPEC_NUM_QUERIES));
     assert_eq!(S::MASK_ROWS_MIN, S::SPEC_MASK_ROWS_MIN);
-    assert_eq!(S::MASK_ROWS_MIN, 4 * S::SPEC_NUM_QUERIES + 6);
+    assert_eq!(S::MASK_ROWS_MIN, 4 * S::SPEC_NUM_QUERIES + 2 * 4, "b = 4q + 2e, e = 4");
     assert_eq!(S::MASK_ROWS_MIN, mask_rows_per_query_count::<S>());
     assert_eq!(S::MAX_WITNESS_ROWS, S::SPEC_MAX_WITNESS_ROWS);
     assert_eq!(S::QUOTIENT_RANDOMIZER_MIN, S::SPEC_QUOTIENT_RANDOMIZER_LEN);
@@ -183,14 +187,15 @@ fn the_mask_columns_are_the_coordinates_of_r<S: Expect>() {
     row.as_mut()[wc] = Felt::from_u64_reduced(5);
     row.as_mut()[wc + 1] = Felt::from_u64_reduced(6);
     row.as_mut()[wc + 2] = Felt::from_u64_reduced(7);
-    assert_eq!(mask_at::<S>(&row), e(5, 6, 7));
+    row.as_mut()[wc + 3] = Felt::from_u64_reduced(8);
+    assert_eq!(mask_at::<S>(&row), e(5, 6, 7, 8));
 }
 
 fn the_deep_draw_is_split_in_the_documented_order<S: Expect>() {
     use p01_compact_v2::deep::DeepCoeffs;
-    let mut d = S::DeepDraw::filled(Ext3::ZERO);
+    let mut d = S::DeepDraw::filled(Ext::ZERO);
     for (i, v) in d.as_mut().iter_mut().enumerate() {
-        *v = e(i as u64, 0, 0);
+        *v = e(i as u64, 0, 0, 0);
     }
     let co = DeepCoeffs::<S>::from_draw(&d);
     let (wc, d) = (S::CONSTRAINED_COLUMNS, d.as_ref());
@@ -218,8 +223,8 @@ fn the_layer0_function_is_option_b_of_q12<S: Expect>() {
         Felt::from_u64_reduced(s)
     };
     let mut ext = || {
-        let (a, b, c) = (felt(), felt(), felt());
-        Ext3::new(a, b, c)
+        let (a, b, c, d) = (felt(), felt(), felt(), felt());
+        Ext::new(a, b, c, d)
     };
     let z = ext();
     assert!(!z.is_base());
@@ -230,7 +235,7 @@ fn the_layer0_function_is_option_b_of_q12<S: Expect>() {
     for v in frame.cur.as_mut().iter_mut().chain(frame.next.as_mut().iter_mut()).chain(frame.quot.iter_mut()) {
         *v = ext();
     }
-    let mut d = S::DeepDraw::filled(Ext3::ZERO);
+    let mut d = S::DeepDraw::filled(Ext::ZERO);
     for v in d.as_mut().iter_mut() {
         *v = ext();
     }
@@ -241,26 +246,26 @@ fn the_layer0_function_is_option_b_of_q12<S: Expect>() {
     for (i, v) in row.as_mut().iter_mut().enumerate() {
         *v = Felt::from_u64_reduced(1_000 + 7 * i as u64);
     }
-    let quot: [Ext3; QUOTIENT_SEGMENTS] = core::array::from_fn(|_| ext());
+    let quot: [Ext; QUOTIENT_SEGMENTS] = core::array::from_fn(|_| ext());
 
-    let xe = Ext3::from_base(x);
-    let inv = |v: Ext3| v.inv().expect("non-zero");
+    let xe = Ext::from_base(x);
+    let inv = |v: Ext| v.inv().expect("non-zero");
     let (r, dd) = (row.as_ref(), d.as_ref());
-    let mut want = Ext3::ZERO;
+    let mut want = Ext::ZERO;
     for c in 0..wc {
         let u = frame.cur.as_ref()[c] * (xe - zg) * inv(z - zg) + frame.next.as_ref()[c] * (xe - z) * inv(zg - z);
-        want += dd[c] * (Ext3::from_base(r[c]) - u) * inv((xe - z) * (xe - zg));
+        want += dd[c] * (Ext::from_base(r[c]) - u) * inv((xe - z) * (xe - zg));
     }
     for j in 0..QUOTIENT_SEGMENTS {
         want += dd[wc + j] * (quot[j] - frame.quot[j]) * inv(xe - z);
     }
-    want += Ext3::new(r[wc], r[wc + 1], r[wc + 2]);
+    want += Ext::new(r[wc], r[wc + 1], r[wc + 2], r[wc + 3]);
     assert_eq!(deep_at::<S>(&pre, &co, x, &row, &quot).unwrap(), want);
 
     // The gamma of a column weighs that column's two-point quotient only: a
     // change of T_c(z·g) moves the value, so the next-row value is bound.
     let mut frame2 = frame;
-    frame2.next.as_mut()[5] += Ext3::ONE;
+    frame2.next.as_mut()[5] += Ext::ONE;
     let pre2 = DeepPrecomp::new(z, g, &frame2, &co).unwrap();
     assert_ne!(deep_at::<S>(&pre2, &co, x, &row, &quot).unwrap(), want);
 }
@@ -275,16 +280,16 @@ impl Lcg {
         self.0 = self.0.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
         Felt::from_u64_reduced(self.0)
     }
-    fn ext(&mut self) -> Ext3 {
-        let (a, b, c) = (self.felt(), self.felt(), self.felt());
-        Ext3::new(a, b, c)
+    fn ext(&mut self) -> Ext {
+        let (a, b, c, d) = (self.felt(), self.felt(), self.felt(), self.felt());
+        Ext::new(a, b, c, d)
     }
 }
 
-/// Horner over F_p^3, coefficients ascending.
+/// Horner over F_p^4, coefficients ascending.
 #[cfg(feature = "prover")]
-fn eval_at(coeffs: &[Ext3], z: Ext3) -> Ext3 {
-    coeffs.iter().rev().fold(Ext3::ZERO, |acc, c| acc * z + *c)
+fn eval_at(coeffs: &[Ext], z: Ext) -> Ext {
+    coeffs.iter().rev().fold(Ext::ZERO, |acc, c| acc * z + *c)
 }
 
 #[cfg(feature = "prover")]
@@ -293,8 +298,8 @@ fn the_randomized_split_keeps_every_chunk_below_n_and_recombines_to_q<S: Expect>
     use p01_compact_v2::verify::recombine_quotient;
 
     let mut r = Lcg(0x5EED_0052);
-    let q: Vec<Ext3> = (0..S::SPEC_COMPOSITION_DEGREE_BOUND).map(|_| r.ext()).collect();
-    let t: Vec<Vec<Ext3>> =
+    let q: Vec<Ext> = (0..S::SPEC_COMPOSITION_DEGREE_BOUND).map(|_| r.ext()).collect();
+    let t: Vec<Vec<Ext>> =
         (0..QUOTIENT_SEGMENTS - 1).map(|_| (0..S::SPEC_QUOTIENT_RANDOMIZER_LEN).map(|_| r.ext()).collect()).collect();
     let chunks = randomized_split::<S>(&q, &t).expect("q fits the bound");
     assert_eq!(chunks.len(), QUOTIENT_SEGMENTS);
@@ -303,20 +308,20 @@ fn the_randomized_split_keeps_every_chunk_below_n_and_recombines_to_q<S: Expect>
 
     // The randomizers telescope: the chunks recombine to q at any point.
     let z = r.ext();
-    let at_z: [Ext3; QUOTIENT_SEGMENTS] = core::array::from_fn(|i| eval_at(&chunks[i], z));
+    let at_z: [Ext; QUOTIENT_SEGMENTS] = core::array::from_fn(|i| eval_at(&chunks[i], z));
     assert_eq!(recombine_quotient::<S>(z, &at_z), eval_at(&q, z));
 
     // Another randomizer moves the chunks but not what they recombine to.
     let mut t2 = t.clone();
-    t2[3][10] += Ext3::ONE;
+    t2[3][10] += Ext::ONE;
     let chunks2 = randomized_split::<S>(&q, &t2).expect("q fits the bound");
-    let at_z2: [Ext3; QUOTIENT_SEGMENTS] = core::array::from_fn(|i| eval_at(&chunks2[i], z));
+    let at_z2: [Ext; QUOTIENT_SEGMENTS] = core::array::from_fn(|i| eval_at(&chunks2[i], z));
     assert_ne!(at_z2, at_z);
     assert_eq!(recombine_quotient::<S>(z, &at_z2), eval_at(&q, z));
 
     // One coefficient past the composition bound is refused.
     let mut long = q.clone();
-    long.push(Ext3::ONE);
+    long.push(Ext::ONE);
     assert!(randomized_split::<S>(&long, &t).is_err());
     // So are randomizers of the wrong count or length.
     assert!(randomized_split::<S>(&q, &t[1..]).is_err());
