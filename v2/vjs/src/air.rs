@@ -459,6 +459,32 @@ mod prover_half {
         t
     }
 
+    /// The event terms grouped by (channel, form), in order of first
+    /// appearance: for each pair, its channel, its form and the range of its
+    /// event rows in the second vector (a row appears as often as the pair
+    /// appears at it). On V61 the 959 terms are 227 pairs [M, lane prover log
+    /// 25-form-count].
+    fn event_groups() -> (Vec<(usize, Form, usize, usize)>, Vec<usize>) {
+        let mut keys: Vec<(usize, Form)> = Vec::new();
+        let mut members: Vec<Vec<usize>> = Vec::new();
+        for (e, ch, form) in event_table() {
+            match keys.iter().position(|&(c, f)| c == ch && f == form) {
+                Some(i) => members[i].push(e),
+                None => {
+                    keys.push((ch, form));
+                    members.push(vec![e]);
+                }
+            }
+        }
+        let mut groups = Vec::with_capacity(keys.len());
+        let mut rows = Vec::new();
+        for ((ch, form), m) in keys.into_iter().zip(members) {
+            groups.push((ch, form, rows.len(), m.len()));
+            rows.extend(m);
+        }
+        (groups, rows)
+    }
+
     impl<S: Shape> AirProver for VjsAir<S> {
         const WITNESS_ROWS: usize = WITNESS_ROWS;
 
@@ -471,7 +497,10 @@ mod prover_half {
         ///
         /// so every event term is one base-field product (the inner sum per
         /// channel) instead of an extension-by-base product, and each of the 4
-        /// coordinates of the alpha sums is reduced once (`ntt::WideSum`). The event
+        /// coordinates of the alpha sums is reduced once (`ntt::WideSum`). One
+        /// form F serves a channel at several event rows, so the inner sum is
+        /// taken per (channel, form) pair as F·(sum of ev_inv_e over its rows):
+        /// one evaluation of F per pair instead of one per row. The event
         /// denominators come from one table: with g = omega^B (B = |D0| / n)
         /// and x_p = 7·omega^p,
         ///
@@ -523,7 +552,7 @@ mod prover_half {
             let ev_shift: [usize; NUM_EVENT_ROWS] = core::array::from_fn(|e| (blowup * EVENT_ROWS[e]) % n);
             let reset_pts: Vec<Vec<Felt>> =
                 CARRY_GROUPS.iter().map(|grp| grp.resets.iter().map(|&s| g.exp(link_row(s) as u64)).collect()).collect();
-            let table = event_table();
+            let (groups, group_rows) = event_groups();
             // The base-field coordinates of the alphas, transitions then channels.
             let alpha_t: [[Felt; NUM_TRANSITION]; EXT_DEGREE] =
                 core::array::from_fn(|k| core::array::from_fn(|id| alphas[id].coeffs()[k]));
@@ -550,8 +579,15 @@ mod prover_half {
                 let zt_inv = ntt::mul(pex_lde[pt], zn_inv[pt % 32]);
                 let tv = transition_values(&per_table[pt % period], &reset, &cur, &nxt);
                 let mut ev = [Wide::ZERO; CHANNELS];
-                for &(e, ch, form) in table.iter() {
-                    ev[ch].add_prod(ev_inv[e], eval_form(form, &cur, &nxt, &p));
+                for &(ch, form, start, len) in groups.iter() {
+                    let rows = &group_rows[start..start + len];
+                    let s = if let [e] = rows {
+                        ev_inv[*e]
+                    } else {
+                        // At most 48 canonical felts: the u128 sum cannot overflow.
+                        Felt::from_u128_reduced(rows.iter().map(|&e| ev_inv[e].as_u64() as u128).sum())
+                    };
+                    ev[ch].add_prod(s, eval_form(form, &cur, &nxt, &p));
                 }
                 let ev: [Felt; CHANNELS] = ev.map(Wide::reduce);
                 let q: [Felt; EXT_DEGREE] = core::array::from_fn(|k| {
