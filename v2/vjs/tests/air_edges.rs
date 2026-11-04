@@ -122,3 +122,29 @@ fn part_one_holds_the_event_rows_before_the_split_and_part_two_the_rest() {
         assert_ne!(first, rest);
     }
 }
+
+fn limbs(x: Ext3) -> [u64; 3] {
+    let c = x.coeffs();
+    [c[0].as_u64(), c[1].as_u64(), c[2].as_u64()]
+}
+
+/// The composition is a protocol constant: the deployed verifier and every prover in the field compute the same
+/// q(z), so any change to it (a sign, a coefficient's channel, a selector) is a change of protocol and must be
+/// deliberate. Values recorded 2026-11-04 from the code of master 5d2ef286 (re-record them with the
+/// proof-shape change of T2).
+#[test]
+fn the_composition_is_frozen() {
+    let mut r = Rng(0xc0_4105_17e);
+    let (z, cur, nxt, alphas, pis) = frame(&mut r);
+    let g = ProfileV48::OMEGA_TRACE;
+    let cur: &[Ext3; W_C] = cur.as_slice().try_into().unwrap();
+    let nxt: &[Ext3; W_C] = nxt.as_slice().try_into().unwrap();
+    let got: Vec<[u64; 3]> = (0..PHASE2_PARTS).map(|k| limbs(quotient_part_at_z(k, z, g, cur, nxt, &alphas, &pis).unwrap())).collect();
+    assert_eq!(got, KAT);
+}
+
+const KAT: [[u64; 3]; 3] = [
+    [3_135_522_672_076_381_726, 16_977_397_751_508_073_425, 10_897_217_657_357_635_609],
+    [4_626_309_549_024_268_881, 4_261_614_480_168_506_483, 8_048_659_663_100_932_665],
+    [32_516_447_770_844_339, 17_065_177_924_698_163_045, 15_892_776_350_472_723_847],
+];
