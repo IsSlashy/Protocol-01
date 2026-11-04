@@ -611,6 +611,9 @@ mod tests {
         assert_eq!(m.len(), 82);
         assert_eq!(c, sha(&m));
         assert_ne!(PAUSE_TAG.len() + 64, 32);
+        // a known answer, computed outside this code (Python hashlib, 2026-11-04): pins the tag and the order
+        let kat = pause_commit(&[0x11; 32], &[0x22; 32]);
+        assert_eq!(kat.iter().map(|b| format!("{b:02x}")).collect::<String>(), "4986b93fa9ee94d7d452b13394ada01b128a3c75e52619385079fcf151382487");
         // the pause check opens with the pause link, the brake check with the brake link, never crossed
         assert_eq!(pause_commit(&sha(&p1), &bh), c);
         assert_eq!(pause_commit(&ph, &sha(&b1)), c);

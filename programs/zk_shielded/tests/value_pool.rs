@@ -42,6 +42,8 @@ mod guards;
 mod v1pools;
 #[path = "value_pool/deposit_fee.rs"]
 mod deposit_fee;
+#[path = "value_pool/config_delay.rs"]
+mod config_delay;
 #[path = "value_pool/pause_convert.rs"]
 mod pause_convert;
 
@@ -1386,7 +1388,7 @@ fn value_pool_end_to_end() {
     at_max[vp::P_DELAY] = vp::P_DELAY_MAX;
     prop(&mut pl, at_max, &auth).unwrap();
     let now_t = pl.now();
-    for t in [vp::PEND_AT_MIN as i64 - 1, -1] {
+    for t in [vp::PEND_AT_MIN as i64 - 1, -1, i64::MIN] {
         pl.set_time(t);
         assert_eq!(prop(&mut pl, good, &auth).err().unwrap().code(), Some(code::CONFIG_DELAY), "a proposal under a clock before 2026");
     }
