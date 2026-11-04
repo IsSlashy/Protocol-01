@@ -42,6 +42,8 @@ mod guards;
 mod v1pools;
 #[path = "value_pool/deposit_fee.rs"]
 mod deposit_fee;
+#[path = "value_pool/vjs_edges.rs"]
+mod vjs_edges;
 
 #[path = "../../../v2/vjs/tests/common/mod.rs"]
 #[allow(dead_code)]
@@ -1283,11 +1285,30 @@ fn value_pool_end_to_end() {
     });
     assert_eq!(pl.submit(&fl2, &buf2, &fl2.pi.clone(), &carol.pubkey()).err().unwrap().code(), Some(code::LIMIT_OUT), "L_out");
     pl.patch(&cfgk, |d| d.copy_from_slice(&saved));
+    // g is the current tree: the cur account must be that tree (ix.rs:686-687), another account is refused
+    {
+        let relk = pl.relayer.insecure_clone();
+        let g2 = fl2.pi[38];
+        assert_eq!(g2, pl.cur_tree());
+        pl.stage(&relk, &fl2.pi, fl2.row, g2, &fl2.nfs);
+        let mut ix = pl.vjs_ix(&rel, g2, &carol.pubkey(), &buf2, &rel);
+        assert_eq!(ix.accounts[9].pubkey, tree_pda(0, g2));
+        ix.accounts[9] = AccountMeta::new(Keypair::new().pubkey(), false);
+        let e = pl.send_raw(&[ix_cu(CU_LIMIT), ix], &[&relk], &relk).err().expect("a cur account that is not the current tree");
+        assert_eq!(e.code(), Some(code::ACCOUNT), "cur is not g's tree: {:?}", e.err);
+    }
 
     let s2 = pl.submit(&fl2, &buf2, &fl2.pi.clone(), &carol.pubkey()).unwrap_or_else(|e| panic!("vjs 2: {:?} {:#?}", e.err, &e.logs[e.logs.len().saturating_sub(16)..]));
     measure(&format!("vp_vjs exit (different gaps) cu={} size={} accounts={}", s2.cu, s2.size, s2.accounts));
     assert_eq!(pl.bal(&carol.pubkey()), vexit, "the exit pays V_exit");
     assert_eq!(pl.monitor(), (0, 0), "monitor after the exit");
+    // the limiter after the exit: this epoch's payouts and fees grow by V_exit and F (ix.rs:782-784)
+    {
+        let e2 = pl.slot / params[vp::P_E];
+        let (lp0, lf0) = if rd(&saved, vp::C_LIM_EPOCH) == e2 { (rd(&saved, vp::C_LIM_PAY), rd(&saved, vp::C_LIM_FEE)) } else { (0, 0) };
+        let c = pl.data(&cfgk);
+        assert_eq!((rd(&c, vp::C_LIM_EPOCH), rd(&c, vp::C_LIM_PAY), rd(&c, vp::C_LIM_FEE)), (e2, lp0 + vexit, lf0 + f_), "the limiter after the exit");
+    }
 
     // ---- donation step: 1 lamport to the vault and to the pot; everything still runs ----
     let p = pl.payer.pubkey();
@@ -1330,9 +1351,12 @@ fn value_pool_end_to_end() {
     let rel_before3 = pl.bal(&rel);
     let agg_rent3 = pl.bal(&lagg(&buf3, 1));
     assert_eq!(agg_rent3, pl.rent(105), "the leased aggregate's rent");
-    let s3 = pl.submit_leased(&fl3, &buf3, &none, &|_| {}).unwrap_or_else(|e| panic!("vjs 3: {:?} {:#?}", e.err, &e.logs[e.logs.len().saturating_sub(16)..]));
+    // v_out = 0: the recipient account is not bound (ext takes zeros, ix.rs:719), so any account may stand there
+    let stranger3 = Keypair::new().pubkey();
+    let s3 = pl.submit_leased(&fl3, &buf3, &stranger3, &|_| {}).unwrap_or_else(|e| panic!("vjs 3: {:?} {:#?}", e.err, &e.logs[e.logs.len().saturating_sub(16)..]));
     measure(&format!("vp_vjs internal after donation, on a leased pool buffer cu={} size={} accounts={}", s3.cu, s3.size, s3.accounts));
     assert_eq!(pl.bal(&lagg(&buf3, 1)), 0, "the leased aggregate closed");
+    assert_eq!(pl.bal(&stranger3), 0, "v_out = 0 pays nobody");
     assert!(pl.bal(&buf3) > 0, "the pool buffer stays, free for the next lease");
     // the lessee gets its share of F, the bond and the aggregate's rent back (and the reservations' rent and bonds);
     // it paid the stage writes, the reservation and the pool transaction
