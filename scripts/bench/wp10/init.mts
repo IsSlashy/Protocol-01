@@ -2,14 +2,17 @@
  * WP10: create the value pool accounts of the SOL asset on devnet (era 0): queue, checkpoint table, config,
  * vault, fee pot, accumulator (vp_init_era with deposit_fee_bps and the devnet P_DELAY), tree 0 with its
  * nullifier tree, the address lookup table of the pool's static accounts, and N leased (protocol-owned) buffers.
- * Idempotent: a step whose account exists is skipped.
+ * Idempotent: a step whose account exists is skipped. Since D7 (2026-11-04) vp_init_era takes the commitment
+ * SHA-256(tag || pause head || brake head) of two hash chains (chain/brake.ts pauseCommit); since D5, P_DELAY counts
+ * in unix seconds (at most 2,592,000).
  *
- *   HELIUS_API_KEY=... npx tsx scripts/bench/wp10/init.mts --authority <keypair> --pause-head-hex <64 hex> --fee-bps 100 \
+ *   HELIUS_API_KEY=... npx tsx scripts/bench/wp10/init.mts --authority <keypair> --pause-head-hex <64 hex> --brake-head-hex <64 hex> --fee-bps 100 \
  *     --delay 150 --claims 1 --rows 168 --buffers 2 --log <jsonl> --state <json out>
  */
 import { writeFileSync } from 'node:fs';
 import { AddressLookupTableProgram, Keypair, PublicKey, SystemProgram, TransactionInstruction } from '@solana/web3.js';
 import { args, devnet, loadKey, send } from './common.mts';
+import { fromHex32, pauseCommit } from '../../../packages/pool-core/src/chain/brake.ts';
 import { createOwned, cptableBytes, launchParams, NFT_BYTES, QUEUE_BYTES, vpInitEra, vpOpenTree } from '../../../packages/pool-core/src/chain/admin.ts';
 import { disc, pdas, poolLookupAddresses, VERIFIER_V2 } from '../../../packages/pool-core/src/chain/ix.ts';
 import { readPoolAccounts } from '../../../packages/pool-core/src/relayer/chainView.ts';
@@ -25,10 +28,10 @@ const ERA = 0n;
 
 if (!(await conn.getAccountInfo(pdas.config(ERA)))) {
   const rows = Number(a.rows ?? 168);
+  // D7 (2026-11-04): vp_init_era takes the commitment to the heads of the pause chain and the brake chain
+  const head = pauseCommit(fromHex32(a['pause-head-hex'] ?? ''), fromHex32(a['brake-head-hex'] ?? ''));
   const q = Keypair.generate(); const c = Keypair.generate();
   state.createQueueCpt = await send(conn, [createOwned(auth.publicKey, q.publicKey, QUEUE_BYTES, await rent(QUEUE_BYTES)), createOwned(auth.publicKey, c.publicKey, cptableBytes(rows), await rent(cptableBytes(rows)))], [auth, q, c], 'create queue and checkpoint table', log);
-  const head = Buffer.from(a['pause-head-hex'], 'hex');
-  if (head.length !== 32) throw new Error('pause head: 32 bytes');
   const params = launchParams({ E: 750n, delay: BigInt(a.delay ?? 150), claims: BigInt(a.claims ?? 1) });
   state.initEra = await send(conn, [vpInitEra(auth.publicKey, ERA, params, head, rows, q.publicKey, c.publicKey, undefined, BigInt(a['fee-bps'] ?? 100))], [auth], 'vp_init_era', log);
   state.queue = q.publicKey.toBase58(); state.cptable = c.publicKey.toBase58();
