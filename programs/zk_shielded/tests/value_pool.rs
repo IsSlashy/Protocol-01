@@ -1079,6 +1079,18 @@ fn value_pool_end_to_end() {
         let ix = pl.vjs_ix(&mallory.pubkey(), 0, &none, &buf1, &rel);
         assert!(pl.send_raw(&[ix_cu(CU_LIMIT), ix], &[&mallory], &mallory).is_err(), "submitter not the signer");
     }
+    // D12: the pool transaction naming an aggregate the verifier did not write for this statement and buffer:
+    // another flow's aggregate (buf_dup's, a real aggregate of another buffer and statement), and an address
+    // nothing was written at. Both refused by the verifier's finalize through the CPI (Aggregate, 6031).
+    for (what, other) in [("another flow's aggregate", agg(&buf_dup)), ("an aggregate never written", agg(&Keypair::new().pubkey()))] {
+        let relk = pl.relayer.insecure_clone();
+        pl.stage(&relk, &fl1.pi, row0, 0, &fl1.nfs);
+        let mut ix = pl.vjs_ix(&rel, 0, &none, &buf1, &rel);
+        let at = ix.accounts.iter().position(|a| a.pubkey == agg(&buf1)).expect("vp_vjs names buf1's aggregate");
+        ix.accounts[at] = AccountMeta::new(other, false);
+        let e = pl.send_raw(&[ix_cu(CU_LIMIT), ix], &[&relk], &relk).err().expect(what);
+        assert_eq!(e.code(), Some(6031), "{what}: {:?} {:#?}", e.err, &e.logs[e.logs.len().saturating_sub(6)..]);
+    }
     // ext mismatch through the records: fl1's proof with other records in its buffer
     {
         let buf_rec = pl.upload(&fl1, Some(&records("other")));

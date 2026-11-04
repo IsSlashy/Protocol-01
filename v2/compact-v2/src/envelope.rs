@@ -65,8 +65,8 @@ pub const fn chunk_len<S: Shape>(c: usize) -> usize {
 
 // ---- fragment receipt (owner: verifier v2) ----------------------------------
 /// Per-flow receipt, PDA seeds [RECEIPT_SEED, buffer, [f]]. Created in tx A
-/// (rent from the authority), written once by VerifyFragment, closed by
-/// Finalize.
+/// (rent from the authority), written once by VerifyFragment, closed by the
+/// aggregation (D12, SPEC §19.7), or by close_per_flow for a flow cut before it.
 pub const RECEIPT_SEED: &[u8] = b"p01v2-rcpt";
 pub const RECEIPT_DISCRIMINATOR: [u8; 8] = *b"P1V2RCP\0";
 pub const RCPT_DISCRIMINATOR: usize = 0;
