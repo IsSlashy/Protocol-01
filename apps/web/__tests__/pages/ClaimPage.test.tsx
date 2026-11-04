@@ -128,6 +128,35 @@ describe('/claim page: the link read from the fragment', () => {
   });
 });
 
+describe('privacy-2026-11 fix 10: what the claim keeps', () => {
+  it('a link: says what reaches the private balance after the fee (launch values)', async () => {
+    const link = await makeLink(500_000_000n, 1_000n + 9_000n);
+    await renderLanding(`#${link}`);
+    expect((await screen.findByTestId('claim-credit')).textContent).toBe(c.credit.replace('{fee}', '0.00065').replace('{credit}', '0.49935'));
+    expect(screen.getByRole('button', { name: c.button })).toBeInTheDocument();
+  });
+
+  it('a link too small for its claim to keep anything: a state of its own, nothing claimed, no Claim button', async () => {
+    const link = await makeLink(2_500_000n, 1_000n + 9_000n);
+    await renderLanding(`#${link}`);
+    expect(await screen.findByText(c.tooSmallTitle)).toBeInTheDocument();
+    expect(screen.getByTestId('claim-tooSmall').textContent).toBe(
+      c.tooSmallBody.replace('{amount}', '0.0025').replace('{fee}', '0.00065').replace('{min}', '0.00225'),
+    );
+    expect(c.tooSmallBody).toContain('Nothing was claimed.');
+    expect(fr.v2.claimPage.tooSmallBody).toContain('Rien n’a été réclamé.');
+    expect(screen.queryByRole('button', { name: c.button })).toBeNull();
+    expect(screen.queryByTestId('claim-credit')).toBeNull();
+  });
+
+  it('at the floor (0.0029 SOL) the link can be claimed, and keeps the smallest note', async () => {
+    const link = await makeLink(2_900_000n, 1_000n + 9_000n);
+    await renderLanding(`#${link}`);
+    expect((await screen.findByTestId('claim-credit')).textContent).toBe(c.credit.replace('{fee}', '0.00065').replace('{credit}', '0.00225'));
+    expect(screen.getByRole('button', { name: c.button })).toBeInTheDocument();
+  });
+});
+
 describe('the share message', () => {
   it('carries the /claim URL with the payment after the #, and no amount', async () => {
     const link = await makeLink(500_000_000n, 9_000n);

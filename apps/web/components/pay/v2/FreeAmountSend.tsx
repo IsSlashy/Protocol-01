@@ -11,6 +11,7 @@ import SuccessBurst from "../SuccessBurst";
 import { errorKey, isBackupRefusal } from "@/lib/pay-v2/errors";
 import { depositPieces, doorBudget, missingFor, scheduleSend, type Scheduled, type ScheduleState } from "@/lib/pay-v2/scheduled";
 import { depositFee, EXIT_SPREAD_SECONDS } from "@protocol-01/pool-core";
+import { linkMinimum } from "@protocol-01/pool-core/link-floor";
 import { AmountField, countPhrase, formatWait, INPUT, LABEL, PRIMARY, WARN } from "./parts";
 import SetupDialog from "./SetupDialog";
 import { FreshBackupButton } from "./FreshBackup";
@@ -104,7 +105,8 @@ export default function FreeAmountSend({
   const toAddress = recipient?.kind === "address";
   const limits = {
     fee: params?.F ?? 0n,
-    min: toAddress ? (params?.V_exit ?? 0n) : (params?.V_min ?? 0n),
+    // privacy-2026-11 fix 10: a payment link carries at least the link minimum, so its claim keeps something after F
+    min: toAddress ? (params?.V_exit ?? 0n) : byLink && params ? linkMinimum(params) : (params?.V_min ?? 0n),
     grid: toAddress ? EXIT_GRID_LAMPORTS : undefined,
   };
   const any = checkFreeAmount(amountText, { ...limits, spendable: null });
@@ -135,7 +137,7 @@ export default function FreeAmountSend({
 
   let alert: string | null = null;
   if (!check.ok && check.reason !== "empty") {
-    alert = t(`v2.send.${check.reason}`).replace("{min}", formatSol(toAddress ? (params?.V_exit ?? 0n) : (params?.V_min ?? 0n)));
+    alert = t(byLink && check.reason === "belowMin" ? "v2.send.linkBelowMin" : `v2.send.${check.reason}`).replace("{min}", formatSol(limits.min));
   } else if (toText.trim() && !recipient) {
     alert = t("v2.send.toInvalid");
   } else if (check.ok && asked > 0n && asked !== check.lamports) {

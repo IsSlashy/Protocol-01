@@ -84,6 +84,8 @@ export interface SendResult {
   claimLink?: string;
   /** xlock2: a link payment locked to an X account: the locked text ('styx-lock:...') its short link holds */
   lockedLink?: string;
+  /** privacy-2026-11 fix 10: a claim or a take-back: what reached the private balance (the link's amount less the fee) */
+  credited?: bigint;
 }
 
 /** xlock2-2026-10-18: one lock drawn by the sender before it pays (pool-core xlock.ts LockDraft) */

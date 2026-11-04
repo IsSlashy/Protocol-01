@@ -25,6 +25,7 @@ export { moveAmount } from './moveAmount';
 export { connectionPoolChain, observedSlotMs, paramsFromConfig } from './chain/poolChain';
 export * from './envelope';
 export * from './claim';
+export * from './linkFloor';
 export { encodeMigration, decodeMigration, encodeSweep, decodeSweep, type SweepRequest, type V1Prover, type V1MigrationProof } from './migrate';
 export * from './transport/ohttp';
 // point 86: the app's chain reads over OHTTP (or the site's plain read proxy)

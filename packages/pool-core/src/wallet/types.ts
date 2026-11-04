@@ -189,6 +189,8 @@ export interface SendResult {
   claimLink?: string;
   /** xlock2: a link payment locked to an X account: the locked text its short link holds (xlock.ts); never claimLink alone */
   lockedLink?: string;
+  /** privacy-2026-11 fix 10: a claim or a take-back: the value of the note it made (the link's amount less F) */
+  credited?: bigint;
 }
 
 /** Where a payment goes: a Styx request, a public address (an exit), or an address-bound claim note for a Solana key (SD 4.5). */

@@ -635,6 +635,8 @@ describe('end to end: deposit, request, guard, prove before the click, send, rec
     const payerGuesses = Array.from({ length: W.sim.tree.size }, (_, i) => toHex(h.nullifierOfLeaf(lk.cm, lk.rho, lk.psi, BigInt(i), 0n, 0n)));
     expect(payerGuesses.some((g) => W.sim.nullifiers.has(g))).toBe(false);
     const got = await B.wal.claim(res.claimLink!, { waitLandingMs: 30_000 });
+    // privacy-2026-11 fix 10: the result says what reached the balance, the link's amount less the fee
+    expect(got.credited).toBe(250_000_000n - 650_000n);
     expect(W.sim.landed.length).toBe(landedBefore + 1);
     expect(payerGuesses.filter((g) => W.sim.nullifiers.has(g))).toEqual([W.sim.landed[W.sim.landed.length - 1].nf1]);
     // no wallet signature of the holder: the link's one-time key signs inside the wallet
@@ -743,6 +745,7 @@ describe('end to end: deposit, request, guard, prove before the click, send, rec
     await A.wal.vault().restoreTest();
     const landedBefore = W.sim.landed.length;
     const back = await A.wal.refundClaim(l2.id, { waitLandingMs: 30_000 });
+    expect(back.credited).toBe(150_000_000n - 650_000n);
     expect(W.sim.landed.length).toBe(landedBefore + 1);
     W.sim.endEpoch();
     await A.wal.sync();

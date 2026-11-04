@@ -19,6 +19,7 @@ import type { LockDraftView, Payee, PaymentPlan, PreparedPayment } from "@/lib/p
 import { idbStore } from "@/lib/v2/live/idbStore";
 import { openShortLinkHere } from "@/lib/net/shortLinkRead";
 import { readShortLink } from "@protocol-01/pool-core/short-link";
+import { linkMinimum } from "@protocol-01/pool-core/link-floor";
 // the subpath, not the package index (the X lock's codec, xlock2-2026-10-18)
 import { isLockedPayload, normalizeHandle, readLockedLink, type LockedView } from "@protocol-01/pool-core/x-lock";
 import LockedLinkClaim from "@/components/xlock/LockedLinkClaim";
@@ -620,7 +621,9 @@ function LinkPay(props: PayProps & { payee?: Payee }) {
   const ready = balance?.v2.ready ?? 0n;
   const maturing = balance ? balance.v2.maturing.reduce((s, n) => s + n.v, 0n) : 0n;
   const lamports = toLamports(amount);
-  const check = checkFreeAmount(amount, { spendable: ready, fee, min: params?.V_min ?? 0n });
+  // privacy-2026-11 fix 10: a link payment carries at least the link minimum, so its claim keeps something after F
+  const minPay = params ? (toStyx ? params.V_min : linkMinimum(params)) : 0n;
+  const check = checkFreeAmount(amount, { spendable: ready, fee, min: minPay });
   const short = typeof lamports === "bigint" && !check.ok && check.reason === "overBalance" ? lamports + fee - ready : 0n;
   const [prepared, setPrepared] = useState<PreparedPayment | null>(null);
   // a click the gate refused (a press from before the frame was in view and in focus for a second): never swallowed,
@@ -817,7 +820,7 @@ function LinkPay(props: PayProps & { payee?: Payee }) {
   // does not wake (verify6 I5)
   const amountWrong =
     !check.ok && check.reason !== "overBalance" && check.reason !== "empty"
-      ? t(`v2.send.${check.reason}`).replace("{min}", formatSol(params?.V_min ?? 0n))
+      ? t(!toStyx && check.reason === "belowMin" ? "v2.send.linkBelowMin" : `v2.send.${check.reason}`).replace("{min}", formatSol(minPay))
       : null;
 
 

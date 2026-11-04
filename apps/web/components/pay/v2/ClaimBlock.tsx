@@ -7,6 +7,7 @@ import { usePayV2 } from "@/lib/pay-v2/wire";
 import { errorKey, isBackupRefusal } from "@/lib/pay-v2/errors";
 import { formatSol } from "@/lib/pay-v2/amount";
 import { readClaimLink, slotsToSeconds } from "@/lib/pay-v2/claimLink";
+import { mergeCredit } from "@protocol-01/pool-core/link-floor";
 import { useShortLinkPaste } from "@/lib/pay-v2/shortLink";
 import { formatWait, INPUT, LABEL, PRIMARY, WARN } from "./parts";
 import SetupDialog from "./SetupDialog";
@@ -24,6 +25,11 @@ import { FreshBackupButton } from "./FreshBackup";
  * that the payment is still landing, syncs again and tries by itself every CLAIM_RETRY_MS, for at most
  * CLAIM_RETRY_FOR_MS (docs essentials 5a). Each try stops in the core before any proof or hand-over until the note is
  * found, so a retry sends nothing.
+ *
+ * privacy-2026-11 fix 10: the card says what reaches the private balance (the link's amount less the fee F), and a link
+ * too small for its claim to keep anything (under V_min after F, the pool's own config) cannot be claimed: the core
+ * refuses it before any proof too ('link-credits-nothing'), so its SOL stay in the link. The done line says what the
+ * core credited.
  */
 export const CLAIM_RETRY_MS = 20_000;
 export const CLAIM_RETRY_FOR_MS = 15 * 60_000;
@@ -38,6 +44,13 @@ export default function ClaimBlock(props: {
 }) {
   const t = useT();
   const { wallet, setup } = usePayV2();
+  const params = (() => {
+    try {
+      return wallet?.poolParams?.() ?? null;
+    } catch {
+      return null;
+    }
+  })();
   const [text, setText] = useState(props.initialLink ?? "");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -62,7 +75,10 @@ export default function ClaimBlock(props: {
   const link = text.trim() ? readClaimLink(text) : null;
   const expired = !!link && props.slot !== null && props.slot > link.tExp;
   const needsSetup = !!setup && safeState(setup) !== "ready";
-  const canClaim = !!wallet?.claim && !!link && !expired && !busy;
+  // what the claim credits (null until the pool's config is read); 0 = too small, nothing would be kept
+  const credit = link && params ? mergeCredit(link.amount, params) : null;
+  const tooSmall = credit === 0n;
+  const canClaim = !!wallet?.claim && !!link && !expired && !tooSmall && !busy;
 
   async function claim() {
     if (!wallet?.claim || !link || !canClaim) return;
@@ -75,8 +91,8 @@ export default function ClaimBlock(props: {
     try {
       for (;;) {
         try {
-          await wallet.claim(link.text);
-          if (alive.current) setDone(link.amount);
+          const r = await wallet.claim(link.text);
+          if (alive.current) setDone(typeof r?.credited === "bigint" ? r.credited : (credit ?? link.amount));
           return;
         } catch (e) {
           if (!isUnlanded(e)) throw e;
@@ -144,7 +160,17 @@ export default function ClaimBlock(props: {
           {t("v2.claim.amount").replace("{amount}", formatSol(link.amount))}
         </p>
       )}
-      {link && !expired && (
+      {link && !expired && params && credit !== null && credit > 0n && (
+        <p className="text-xs text-p01-text-muted" data-testid="v2-claim-credit">
+          {t("v2.claim.credit").replace("{fee}", formatSol(params.F)).replace("{credit}", formatSol(credit))}
+        </p>
+      )}
+      {link && !expired && params && tooSmall && (
+        <p className={WARN} data-testid="v2-claim-too-small">
+          {t("v2.claim.tooSmall").replace("{fee}", formatSol(params.F)).replace("{min}", formatSol(params.V_min))}
+        </p>
+      )}
+      {link && !expired && !tooSmall && (
         <p className={WARN} data-testid="v2-claim-bearer">
           {t("v2.claim.bearer")}
         </p>

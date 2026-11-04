@@ -34,6 +34,7 @@ import { ed25519 } from '@noble/curves/ed25519.js';
 import { observedSlotMs, vjsNf1Of } from '../chain/poolChain';
 import { gridFirstSlot, maturityShown } from './maturity';
 import { EXIT_GRID, EXIT_SPREAD_SECONDS, exactExitRisk, requestTimeCheck, selfLinkOf, shiftedExit, type PriorExits } from '../linkChecks';
+import { linkMinimum, mergeCredit } from '../linkFloor';
 
 /** slots kept between the discreet hand-over and t_lo + E: the proof, the request and the relayer's view */
 const DISCREET_MARGIN_SLOTS = 40n;
@@ -1003,6 +1004,8 @@ export function createStyxWallet(deps: StyxWalletDeps) {
     /** Route, plan inputs and run the guard; nothing leaves the device. */
     planPayment(o: { to: PayTo; amountLamports: bigint; source?: 'v2-balance' | 'public-wallet' | 'v1-note' | 'auto'; requestSeenAt?: number }): PaymentPlan {
       const p = need(params, 'params');
+      // privacy-2026-11 fix 10: a link payment carries at least the link minimum, so its claim keeps a note after F
+      if (o.to.kind === 'claim' && o.amountLamports < linkMinimum(p)) throw new PlanError('link-minimum', `a payment link carries at least ${linkMinimum(p)} lamports, so its claim keeps something after the fee`);
       const notes = ownNotes();
       const v2Ready = notes.filter((n) => n.state === 'ready').reduce((s, n) => s + n.v, 0n);
       const route = routeSend({
@@ -1267,6 +1270,9 @@ export function createStyxWallet(deps: StyxWalletDeps) {
       const p = need(params, 'params');
       let link: ClaimLink;
       try { link = decodeClaimLink(linkText); } catch (e) { throw new PlanError('claim-link', (e as Error).message); }
+      // privacy-2026-11 fix 10: a link whose claim would keep nothing (under V_min after F) is not claimed: nothing is
+      // proved or sent, its note stays where it is (a claim would pay F and abandon the rest to the vault)
+      if (mergeCredit(link.v, p) === 0n) throw new PlanError('link-credits-nothing', 'this link is too small to claim: after the fee nothing would be kept');
       const key = link.key!;
       const cmHex = toHex(link.cm);
       const ev = replica.events.find((e) => e.kind === 'vjs' && (toHex(e.log.cm1) === cmHex || toHex(e.log.cm2) === cmHex));
@@ -1300,7 +1306,7 @@ export function createStyxWallet(deps: StyxWalletDeps) {
       // never cleared, since the attempt entry goes once the windows pass its t_hi (live finding 2026-10-07)
       await v.writePending([{ id: `received:${cmHex}`, type: 'received', value: '0', clear: { kind: 'never' }, data: { v: link.v.toString(), at: String(now()) } }]).catch(() => {});
       emit({ kind: 'confirmed', planId: id, slot });
-      return { planId: id, attempts: 1, slot, nf1: run.at.statement.nf1, cm: [run.at.statement.cm1, run.at.statement.cm2] };
+      return { planId: id, attempts: 1, slot, nf1: run.at.statement.nf1, cm: [run.at.statement.cm1, run.at.statement.cm2], credited: vp.change };
     },
     /**
      * The link payments this wallet made (the vault's 'claim-refund' openings, backed up at the handoff): the amount,
@@ -1338,6 +1344,8 @@ export function createStyxWallet(deps: StyxWalletDeps) {
       const e = v.get(refundId);
       if (!e || e.type !== 'claim-refund') throw new PlanError('no-refund', 'no such link payment on this device');
       if (e.data.refunded === '1') throw new PlanError('refunded', 'this link payment was already taken back');
+      // privacy-2026-11 fix 10: the take-back is a merge too; one that would keep nothing is not made
+      if (mergeCredit(BigInt(e.data.v), p) === 0n) throw new PlanError('link-credits-nothing', 'this link payment is too small to take back: after the fee nothing would be kept');
       const cm = fromHex(e.data.cm);
       const at = claimLanding(cm);
       if (!at) throw new PlanError('claim-unlanded', 'the link payment has not landed yet: sync first');
@@ -1367,7 +1375,7 @@ export function createStyxWallet(deps: StyxWalletDeps) {
       if (slot === null) { emit({ kind: 'failed', planId: id, reason: residualR4, retryable: true }); throw new PlanError('ask-user', 'the take-back did not land: ask the user'); }
       await v.update(refundId, { data: { refunded: '1' } });
       emit({ kind: 'confirmed', planId: id, slot });
-      return { planId: id, attempts: 1, slot, nf1: run.at.statement.nf1, cm: [run.at.statement.cm1, run.at.statement.cm2] };
+      return { planId: id, attempts: 1, slot, nf1: run.at.statement.nf1, cm: [run.at.statement.cm1, run.at.statement.cm2], credited: vp.change };
     },
   };
 
