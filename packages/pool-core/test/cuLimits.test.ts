@@ -8,7 +8,7 @@
 import { describe, expect, it } from 'vitest';
 import { ComputeBudgetProgram, Keypair, SystemProgram, Transaction, type TransactionInstruction } from '@solana/web3.js';
 import {
-  BUMP_TAIL, bumpTriesBound, CU_KINDS, CU_LIMITS, CU_MARGIN, CU_MEASURED_RECEIPTS, cuLimitFor, cuLimitsAt, ixLike, namedCuLimit, PDA_TRY_CU, signedWithLimit, TRIES,
+  BUMP_TAIL, bumpTriesBound, CU_KINDS, CU_LIMITS, CU_MARGIN, CU_MEASURED_SHAPE, cuLimitFor, cuLimitsAt, ixLike, namedCuLimit, PDA_TRY_CU, signedWithLimit, TRIES,
   txKind, withCuLimit,
 } from '../src/chain/cuLimits.js';
 import {
@@ -30,11 +30,11 @@ const nf = () => randomBytes(platformCsprng, 32).map((b, j) => (j % 8 === 7 ? b 
 const kindOf = (ixs: TransactionInstruction[]) => txKind(ixs.map(ixLike));
 const limitOf = (ixs: TransactionInstruction[]) => namedCuLimit(ixs.map(ixLike));
 const pa = () => ({ era: 0n, queue: key(), cptable: key(), nfTree: () => key(), currentTree: 0 });
-/** true when the instructions name the receipts of a buffer they name (per-flow, or leased at nonce 7 as built below) */
+/** true when the instructions name a receipt of a buffer they name (per-flow, or leased at nonce 7 as built below) */
 const namesReceipts = (ixs: TransactionInstruction[]) =>
   ixs.some((ix) => {
     const keys = new Set(ix.keys.map((k) => k.pubkey.toBase58()));
-    return ix.keys.some((k) => keys.has(pdas.receipt(k.pubkey, 0).toBase58()) || keys.has(pdas.leasedReceipt(k.pubkey, 7n, 0).toBase58()));
+    return ix.keys.some((k) => Array.from({ length: RECEIPTS }, (_, f) => f).some((f) => keys.has(pdas.receipt(k.pubkey, f).toBase58()) || keys.has(pdas.leasedReceipt(k.pubkey, 7n, f).toBase58())));
   });
 /** P(NB(k, 1/2) + 2 NB(j, 1/2) > t) in exact rationals (bigint numerator over 2^bits), the bound bumpTriesBound computes in floats */
 function exactBound(k: number, j: number): number {
@@ -78,6 +78,8 @@ function builtKinds(R = key()): Record<string, TransactionInstruction[]> {
     lease: [leaseBuffer(R, b, 7n, OPERATOR_LEASE_MAX_SLOTS)],
     'lease+vp_reserve': [leaseBuffer(R, b, 7n, OPERATOR_LEASE_MAX_SLOTS), vpReserve(R, 0n, nf(), nf(), [key(), key()])],
     release_lease: [releaseLease(R, b, 7n)],
+    verify_fragment: verifyFragment(R, b, pdas.leasedReceipt(b, 7n, FRAGMENTS - 1), randomBytes(platformCsprng, 32), FRAGMENTS - 1, pdas.lease(b)),
+    verify_phase2_part: verifyPhase2Part(R, b, Array.from({ length: 40 }, (_, i) => BigInt(i) << 56n), R, PHASE2_PARTS - 1, pdas.lease(b), 7n),
     close_per_flow: [closePerFlow(R, b)],
     vp_expire_reservation: [vpExpireReservation(R, 0n, key(), key())],
   };
@@ -112,16 +114,19 @@ describe('privacy-2026-11 fix 8: compute limits of the non-pool transactions', (
     expect(RECEIPTS).toBe(FRAGMENTS + PHASE2_PARTS);
   });
 
-  it('the kinds that create or close receipts are limited only at the receipt count they were measured with', () => {
-    expect(CU_MEASURED_RECEIPTS).toBe(RECEIPTS);
+  it('the kinds that depend on the proof shape (they name the receipts) are limited only at the shape they were measured with', () => {
+    expect(CU_MEASURED_SHAPE).toEqual({ receipts: RECEIPTS, payloadBytes: PAYLOAD_BYTES });
     const built = builtKinds();
-    for (const [kind, ixs] of Object.entries(built)) expect(!!CU_KINDS[kind].perReceipt, kind).toBe(namesReceipts(ixs));
-    const per = Object.keys(CU_KINDS).filter((k) => CU_KINDS[k].perReceipt).sort();
-    expect(per).toEqual(['close_per_flow', 'lease', 'lease+vp_reserve', 'release_lease', 'system.0+init_buffer', 'system.0+init_buffer+vp_reserve']);
-    expect(cuLimitsAt(CU_KINDS, CU_MEASURED_RECEIPTS)).toEqual(CU_LIMITS);
-    const other = cuLimitsAt(CU_KINDS, CU_MEASURED_RECEIPTS + 9);
-    expect(Object.keys(other).sort()).toEqual(['vp_expire_reservation', 'vp_reserve', 'vp_stage_write', 'write_chunk']);
-    for (const k of Object.keys(other)) expect(other[k], k).toBe(CU_LIMITS[k]);
+    for (const [kind, ixs] of Object.entries(built)) expect(!!CU_KINDS[kind].perShape, kind).toBe(namesReceipts(ixs));
+    const per = Object.keys(CU_KINDS).filter((k) => CU_KINDS[k].perShape).sort();
+    expect(per).toEqual(['close_per_flow', 'lease', 'lease+vp_reserve', 'release_lease', 'system.0+init_buffer', 'system.0+init_buffer+vp_reserve', 'verify_fragment', 'verify_phase2_part']);
+    expect(cuLimitsAt(CU_KINDS, CU_MEASURED_SHAPE)).toEqual(CU_LIMITS);
+    // another receipt count, or another payload with the same receipts: only the shape-free kinds keep a limit
+    for (const shape of [{ receipts: 20, payloadBytes: CU_MEASURED_SHAPE.payloadBytes }, { receipts: CU_MEASURED_SHAPE.receipts, payloadBytes: 232_832 }]) {
+      const other = cuLimitsAt(CU_KINDS, shape);
+      expect(Object.keys(other).sort(), JSON.stringify(shape)).toEqual(['vp_expire_reservation', 'vp_reserve', 'vp_stage_write', 'write_chunk']);
+      for (const k of Object.keys(other)) expect(other[k], k).toBe(CU_LIMITS[k]);
+    }
   });
 
   it('the limits as measured (2026-11-04, litesvm, 400 per kind): base + 1,500 per covered try, + max(10 %, 3,000), up to 1,000', () => {
@@ -136,6 +141,8 @@ describe('privacy-2026-11 fix 8: compute limits of the non-pool transactions', (
       release_lease: 15_000, // 11,200 + 3,000
       close_per_flow: 14_000, // 10,200 + 3,000
       vp_expire_reservation: 10_000, // 6,100 + 3,000
+      verify_fragment: 1_052_000, // 956,100 + 10 %: 1,051,710
+      verify_phase2_part: 915_000, // 831,300 + 10 %: 914,430
     });
   });
 
@@ -147,7 +154,7 @@ describe('privacy-2026-11 fix 8: compute limits of the non-pool transactions', (
     expect(CU_KINDS.vp_reserve.tries).toBe(TRIES.reserve);
     expect(CU_KINDS['system.0+init_buffer+vp_reserve'].tries).toBe(TRIES.receiptsReserve);
     expect(CU_KINDS['lease+vp_reserve'].tries).toBe(TRIES.receiptsReserve);
-    for (const k of ['release_lease', 'close_per_flow', 'vp_expire_reservation']) expect(CU_KINDS[k].tries, k).toBe(TRIES.none);
+    for (const k of ['release_lease', 'close_per_flow', 'vp_expire_reservation', 'verify_fragment', 'verify_phase2_part']) expect(CU_KINDS[k].tries, k).toBe(TRIES.none);
   });
 
   it('every non-pool kind gets its own fixed limit, the same for every flow, below what it asked before', () => {
@@ -155,14 +162,24 @@ describe('privacy-2026-11 fix 8: compute limits of the non-pool transactions', (
     expect(Object.keys(built).sort()).toEqual(Object.keys(CU_KINDS).sort());
     for (const [kind, ixs] of Object.entries(built)) {
       expect(kindOf(ixs), kind).toBe(kind);
-      expect(limitOf(ixs), kind).toBeNull();
       const out = withCuLimit(ixs);
-      expect(out.length, kind).toBe(ixs.length + 1);
       expect(out[0].programId.equals(ComputeBudgetProgram.programId), kind).toBe(true);
       expect(limitOf(out), kind).toBe(CU_LIMITS[kind]);
-      expect(out.slice(1), kind).toEqual(ixs);
-      // the runtime default it replaces: 200,000 per program instruction, 3,000 per builtin one
-      const before = ixs.reduce((s, ix) => s + (ix.programId.equals(SystemProgram.programId) ? 3_000 : 200_000), 0);
+      expect(out.filter((ix) => ix.programId.equals(ComputeBudgetProgram.programId)).length, kind).toBe(1);
+      let before: number;
+      if (kind.startsWith('verify_')) {
+        // built with VERIFY_CU, the 1,400,000 cap: replaced in place, the rest unchanged
+        expect(limitOf(ixs), kind).toBe(VERIFY_CU);
+        expect(out.length, kind).toBe(ixs.length);
+        expect(out.slice(1), kind).toEqual(ixs.slice(1));
+        before = VERIFY_CU;
+      } else {
+        expect(limitOf(ixs), kind).toBeNull();
+        expect(out.length, kind).toBe(ixs.length + 1);
+        expect(out.slice(1), kind).toEqual(ixs);
+        // the runtime default it replaces: 200,000 per program instruction, 3,000 per builtin one
+        before = ixs.reduce((s, ix) => s + (ix.programId.equals(SystemProgram.programId) ? 3_000 : 200_000), 0);
+      }
       expect(CU_LIMITS[kind], kind).toBeLessThan(before);
       // the same value whatever the flow: other keys, another buffer, other nullifiers
       expect(limitOf(withCuLimit(builtKinds()[kind])), kind).toBe(CU_LIMITS[kind]);
@@ -175,22 +192,25 @@ describe('privacy-2026-11 fix 8: compute limits of the non-pool transactions', (
     const R = key();
     const b = key();
     const named: TransactionInstruction[][] = [
-      verifyFragment(R, b, key(), new Uint8Array(32), 0),
-      verifyPhase2Part(R, b, Array.from({ length: 40 }, () => 1n), R, 0),
       vpVjs({ submitter: R, pa: pa(), g: 0, recipient: R, buffer: b, rentTo: R, receipts: receiptsOf(b) }, 987_654),
       vpDeposit(R, pa(), 10_000_000n, [1n, 2n, 3n, 4n]),
       vpFlush(R, 0n, key(), 0),
     ];
     for (const ixs of named) expect(withCuLimit(ixs)).toBe(ixs);
-    // a kind of the table that already names a limit keeps it alone: a second SetComputeUnitLimit fails the transaction
+    // a kind of the table that already names a limit other than VERIFY_CU keeps it alone (a second SetComputeUnitLimit
+    // fails the transaction); a verify transaction named with another value too
     for (const [kind, ixs] of Object.entries(builtKinds(R))) {
-      const pre = [ComputeBudgetProgram.setComputeUnitLimit({ units: 123_456 }), ...ixs];
+      const own = ComputeBudgetProgram.setComputeUnitLimit({ units: 123_456 });
+      const pre = limitOf(ixs) === null ? [own, ...ixs] : ixs.map((ix) => (ix.programId.equals(ComputeBudgetProgram.programId) ? own : ix));
       expect(withCuLimit(pre), kind).toBe(pre);
       expect(limitOf(pre), kind).toBe(123_456);
     }
-    expect(limitOf(named[0])).toBe(VERIFY_CU);
-    expect(limitOf(named[2])).toBe(987_654);
-    expect(limitOf(named[3])).toBe(DEPOSIT_CU);
+    // the pool transaction keeps its limit even when it is VERIFY_CU (its default): it is not a verify kind
+    const vjsAtCap = vpVjs({ submitter: R, pa: pa(), g: 0, recipient: R, buffer: b, rentTo: R, receipts: receiptsOf(b) });
+    expect(limitOf(vjsAtCap)).toBe(VERIFY_CU);
+    expect(withCuLimit(vjsAtCap)).toBe(vjsAtCap);
+    expect(limitOf(named[0])).toBe(987_654);
+    expect(limitOf(named[1])).toBe(DEPOSIT_CU);
     const transfer = [SystemProgram.transfer({ fromPubkey: R, toPubkey: key(), lamports: 1 })];
     expect(withCuLimit(transfer)).toBe(transfer);
     const vjsAlone = [vpVjs({ submitter: R, pa: pa(), g: 0, recipient: R, buffer: b, rentTo: R, receipts: receiptsOf(b) })[1]];
@@ -238,7 +258,8 @@ describe('privacy-2026-11 fix 8: compute limits of the non-pool transactions', (
     for (const s of by('write_chunk')) expect(s).toEqual({ kind: 'write_chunk', limit: CU_LIMITS.write_chunk, env: 'v1' });
     expect(by('vp_stage_write').length).toBeGreaterThanOrEqual(1);
     for (const s of by('vp_stage_write')) expect(s).toEqual({ kind: 'vp_stage_write', limit: CU_LIMITS.vp_stage_write, env: 'legacy' });
-    for (const s of [...by('verify_fragment'), ...by('verify_phase2_part')]) expect(s.limit).toBe(VERIFY_CU);
+    for (const s of [...by('verify_fragment'), ...by('verify_phase2_part')]) expect(s.limit).toBe(CU_LIMITS[s.kind]);
+    expect(CU_LIMITS.verify_fragment).toBeLessThan(VERIFY_CU);
     expect(by('verify_fragment').length + by('verify_phase2_part').length).toBe(FRAGMENTS + PHASE2_PARTS);
     expect(by('vp_vjs').length).toBe(1);
     expect(by('vp_vjs')[0].limit).toBe(VERIFY_CU);

@@ -161,8 +161,10 @@ describe('privacy-2026-11 fix 8: the relayer non-pool transactions under their l
     }
     if (process.env.P01_CU_LIMITS_OUT) writeFileSync(process.env.P01_CU_LIMITS_OUT, JSON.stringify(summary, null, 1));
     for (const [k, s] of Object.entries(summary)) console.log(`FIX8-CU ${k}: n ${s.n}, cu max ${s.cuMax}, base ${s.baseMin} to ${s.baseMax} (stated ${s.statedBase}), tries max ${s.triesMax} (bound ${s.tries}), limit ${s.limit}`);
-    // every kind of the table was measured here
-    expect(Object.keys(summary).sort()).toEqual(Object.keys(CU_KINDS).sort());
+    // every kind of the table was measured here but the verify transactions, which need a real proof: their bases
+    // come from every flow of the full litesvm suite (cu-*.jsonl of the privacy-2026-11 logs), where each one ran
+    // with its limit (the suite's flows land)
+    expect(Object.keys(summary).sort()).toEqual(Object.keys(CU_KINDS).filter((k) => !k.startsWith('verify_')).sort());
     for (const [k, s] of Object.entries(summary)) {
       expect(s.baseMax, k).toBeLessThanOrEqual(CU_KINDS[k].base);
       expect(s.triesMax, k).toBeLessThanOrEqual(CU_KINDS[k].tries);

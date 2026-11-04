@@ -7,12 +7,14 @@
  * Each kind of transaction here gets one fixed limit: its measured worst case plus a stated margin. One value per
  * kind, the same for every flow, so the limit tells nothing about the payment.
  *
- * Kept as they were: the pool transaction (vp_vjs, its limit is the caller's, from the on-chain config), the verify
- * transactions (VERIFY_CU), the deposit (DEPOSIT_CU, a forensic choice of its fee shape), the operator crank (vp_flush,
- * vp_checkpoint) and the v1 migration (MIGRATE_CU, SWEEP_CU): every transaction that already names a limit keeps it.
+ * The verify transactions are built with VERIFY_CU (chain/ix.ts), the 1,400,000 CU cap of a transaction rather than a
+ * measured value: their table limit replaces it. Kept as they were: the pool transaction (vp_vjs, its limit is the
+ * caller's, from the on-chain config), the deposit (DEPOSIT_CU, a forensic choice of its fee shape), the operator crank
+ * (vp_flush, vp_checkpoint) and the v1 migration (MIGRATE_CU, SWEEP_CU): every other named limit is kept.
  */
 import { ComputeBudgetProgram, SystemProgram, Transaction, type Keypair, type TransactionInstruction } from '@solana/web3.js';
-import { disc, ED25519_PROGRAM, RECEIPTS, VERIFIER_V2, ZK_SHIELDED } from './ix';
+import { disc, ED25519_PROGRAM, RECEIPTS, VERIFIER_V2, VERIFY_CU, ZK_SHIELDED } from './ix';
+import { PAYLOAD_BYTES } from '../constants';
 
 /** the Anchor instructions of the two programs, by discriminator */
 const NAMES = [
@@ -108,16 +110,18 @@ export const CU_MARGIN = { percent: 10, min: 3_000 } as const;
 
 /**
  * A kind's largest compute without failed bump tries (measured), the failed tries its limit covers, and whether its
- * compute grows with the receipts of a buffer (it creates or closes them: one CPI each).
+ * compute depends on the proof shape (it creates, closes or writes the receipts of a buffer, one per verify
+ * transaction; the verify transactions also check the proof).
  */
-export interface CuKind { base: number; tries: number; perReceipt?: true }
+export interface CuKind { base: number; tries: number; perShape?: true }
 /**
- * The receipt count of a buffer the bases were measured with. The kinds that create or close receipts get no limit
- * from this table while RECEIPTS differs (a proof shape with other fragments): they ask the runtime default, as before,
- * until they are measured again (test/litesvm/cuLimits.test.ts). A limit below the real compute would fail every
- * flow; no limit only gives up the speed gain.
+ * The proof shape the bases were measured with: the receipts of a buffer and the bytes of its payload (the proof and
+ * the two records). At another shape (a new proof profile) the kinds that depend on it get no limit from this table:
+ * they keep what they asked before (the runtime default, or VERIFY_CU) until they are measured again. A limit below
+ * the real compute would fail every flow; no limit only gives up the gain.
  */
-export const CU_MEASURED_RECEIPTS = 11;
+export const CU_MEASURED_SHAPE = { receipts: 11, payloadBytes: 176_352 } as const;
+export interface ProofShape { receipts: number; payloadBytes: number }
 /**
  * The bases: the largest compute less the failed bump tries, rounded up to 100 CU. Measured 2026-11-04 on litesvm with
  * the programs of master 5d2ef286 (built 2026-11-03), 400 instances per kind on random keys, buffers and nullifiers
@@ -127,18 +131,25 @@ export const CU_MEASURED_RECEIPTS = 11;
  * bytes; 1,822 after); init_buffer 53,988, with vp_reserve 74,599; vp_reserve 20,761 (fresh; 17,845 taken over,
  * 14,525 own again); lease 56,502, with vp_reserve 77,113; release_lease 11,186; close_per_flow 10,119;
  * vp_expire_reservation 6,072.
+ * The verify transactions need a real proof, so their bases come from the flows of the litesvm suite on the same
+ * programs, 2026-11-04 (logs cu-before.jsonl, cu-after.jsonl, cu-leased.jsonl; leased operator buffers):
+ * verify_fragment 949,623 to 956,088 over 2,472, verify_phase2_part 701,078 to 831,221 over 927; and on per-flow buffers
+ * (test/litesvm/perFlowVerify.test.ts, 2026-11-04): verify_fragment 951,758 to 955,013 over 16,
+ * verify_phase2_part 700,981 to 829,911 over 6.
  */
 export const CU_KINDS: Record<string, CuKind> = {
   write_chunk: { base: 2_600, tries: TRIES.none },
   vp_stage_write: { base: 6_300, tries: TRIES.stage },
-  'system.0+init_buffer': { base: 54_000, tries: TRIES.receipts, perReceipt: true },
-  'system.0+init_buffer+vp_reserve': { base: 74_600, tries: TRIES.receiptsReserve, perReceipt: true },
+  'system.0+init_buffer': { base: 54_000, tries: TRIES.receipts, perShape: true },
+  'system.0+init_buffer+vp_reserve': { base: 74_600, tries: TRIES.receiptsReserve, perShape: true },
   vp_reserve: { base: 20_800, tries: TRIES.reserve },
-  lease: { base: 56_600, tries: TRIES.receipts, perReceipt: true },
-  'lease+vp_reserve': { base: 77_200, tries: TRIES.receiptsReserve, perReceipt: true },
-  release_lease: { base: 11_200, tries: TRIES.none, perReceipt: true },
-  close_per_flow: { base: 10_200, tries: TRIES.none, perReceipt: true },
+  lease: { base: 56_600, tries: TRIES.receipts, perShape: true },
+  'lease+vp_reserve': { base: 77_200, tries: TRIES.receiptsReserve, perShape: true },
+  release_lease: { base: 11_200, tries: TRIES.none, perShape: true },
+  close_per_flow: { base: 10_200, tries: TRIES.none, perShape: true },
   vp_expire_reservation: { base: 6_100, tries: TRIES.none },
+  verify_fragment: { base: 956_100, tries: TRIES.none, perShape: true },
+  verify_phase2_part: { base: 831_300, tries: TRIES.none, perShape: true },
 };
 
 /** the limit of a kind: (base + its failed tries) plus the margin, rounded up to 1,000 CU (integers throughout) */
@@ -148,24 +159,33 @@ export function cuLimitFor(k: CuKind): number {
   return Math.ceil((worst + margin) / 1_000) * 1_000;
 }
 
-/** the limits of a table at a receipt count: a kind that grows with the receipts only at the count it was measured with */
-export function cuLimitsAt(kinds: Record<string, CuKind>, receipts: number): Record<string, number> {
-  return Object.fromEntries(Object.entries(kinds).filter(([, k]) => !k.perReceipt || receipts === CU_MEASURED_RECEIPTS).map(([n, k]) => [n, cuLimitFor(k)]));
+/** the limits of a table at a proof shape: a kind that depends on the shape only at the shape it was measured with */
+export function cuLimitsAt(kinds: Record<string, CuKind>, shape: ProofShape): Record<string, number> {
+  const measured = shape.receipts === CU_MEASURED_SHAPE.receipts && shape.payloadBytes === CU_MEASURED_SHAPE.payloadBytes;
+  return Object.fromEntries(Object.entries(kinds).filter(([, k]) => !k.perShape || measured).map(([n, k]) => [n, cuLimitFor(k)]));
 }
 
 /** the limit of every kind, by txKind */
-export const CU_LIMITS: Record<string, number> = cuLimitsAt(CU_KINDS, RECEIPTS);
+export const CU_LIMITS: Record<string, number> = cuLimitsAt(CU_KINDS, { receipts: RECEIPTS, payloadBytes: PAYLOAD_BYTES });
+
+/** the kinds built with VERIFY_CU (the cap, not a measured value) whose table limit replaces it */
+const CAPPED = new Set(['verify_fragment', 'verify_phase2_part']);
+const isLimitIx = (ix: IxLike) => ix.programId === BUDGET && ix.data[0] === 2;
 
 /**
- * The instructions of one transaction with its kind's limit first (a SetComputeUnitLimit; a v1 message folds it into
- * its config, chain/txv1.ts). A transaction that already names a limit, or of a kind not in the table, is left as it is.
+ * The instructions of one transaction with its kind's limit (a SetComputeUnitLimit first; a v1 message folds it into
+ * its config, chain/txv1.ts). A verify transaction's VERIFY_CU is replaced in place by its kind's limit. A transaction
+ * of a kind not in the table, or that names any other limit, is left as it is (a second SetComputeUnitLimit would fail
+ * the transaction).
  */
 export function withCuLimit(ixs: TransactionInstruction[]): TransactionInstruction[] {
   const like = ixs.map(ixLike);
-  if (namedCuLimit(like) !== null) return ixs;
   const kind = txKind(like);
   if (!Object.prototype.hasOwnProperty.call(CU_LIMITS, kind)) return ixs;
-  return [ComputeBudgetProgram.setComputeUnitLimit({ units: CU_LIMITS[kind] }), ...ixs];
+  const named = namedCuLimit(like);
+  if (named === null) return [ComputeBudgetProgram.setComputeUnitLimit({ units: CU_LIMITS[kind] }), ...ixs];
+  if (named !== VERIFY_CU || !CAPPED.has(kind)) return ixs;
+  return ixs.map((ix, i) => (isLimitIx(like[i]) ? ComputeBudgetProgram.setComputeUnitLimit({ units: CU_LIMITS[kind] }) : ix));
 }
 
 /** one legacy transaction of one instruction with its kind's limit, signed by its payer (the service's cleanup sends) */
