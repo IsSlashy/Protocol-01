@@ -539,15 +539,15 @@ mod prover_half {
                     nxt[c] = lde.next(c, pt);
                 }
                 let ev_inv: [Felt; NUM_EVENT_ROWS] =
-                    core::array::from_fn(|e| ev_scale[e] * u[(pt + n - ev_shift[e]) & (n - 1)]);
+                    core::array::from_fn(|e| ntt::mul(ev_scale[e], u[(pt + n - ev_shift[e]) & (n - 1)]));
                 let reset = core::array::from_fn(|k| {
                     let mut prod = Felt::ONE;
                     for &r in &reset_pts[k] {
-                        prod *= x - r;
+                        prod = ntt::mul(prod, x - r);
                     }
                     prod
                 });
-                let zt_inv = pex_lde[pt] * zn_inv[pt % 32];
+                let zt_inv = ntt::mul(pex_lde[pt], zn_inv[pt % 32]);
                 let tv = transition_values(&per_table[pt % period], &reset, &cur, &nxt);
                 let mut ev = [Wide::ZERO; CHANNELS];
                 for &(e, ch, form) in table.iter() {

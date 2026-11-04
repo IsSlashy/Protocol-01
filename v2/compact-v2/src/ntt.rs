@@ -22,6 +22,57 @@ pub fn root_of_unity(log_n: u32) -> Felt {
     GENERATOR.exp((MODULUS - 1) >> log_n)
 }
 
+/// The exact 128-bit product a·b (lane prover, decision D13). On wasm32 a
+/// 128-bit multiply is a call to compiler-builtins' `__multi3`, a full
+/// 128 x 128 product returned through linear memory; [`wide_mul_split`] gives
+/// the same 128 bits from four 32 x 32 -> 64 multiplies in locals. Elsewhere
+/// the plain product, one machine multiply.
+#[inline(always)]
+pub fn wide_mul(a: u64, b: u64) -> u128 {
+    #[cfg(target_arch = "wasm32")]
+    {
+        wide_mul_split(a, b)
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        (a as u128) * (b as u128)
+    }
+}
+
+/// a·b from its 32-bit halves: with a = a1·2^32 + a0 and b = b1·2^32 + b0,
+/// a·b = p11·2^64 + (p01 + p10)·2^32 + p00. No sum below overflows: mid <
+/// 3·2^32, and hi is the high word of a product below 2^128. `tests/ntt.rs`
+/// holds it to the 128-bit product on every target.
+#[inline(always)]
+pub fn wide_mul_split(a: u64, b: u64) -> u128 {
+    const LO: u64 = 0xFFFF_FFFF;
+    let (a0, a1) = (a & LO, a >> 32);
+    let (b0, b1) = (b & LO, b >> 32);
+    let p00 = a0 * b0;
+    let p01 = a0 * b1;
+    let p10 = a1 * b0;
+    let p11 = a1 * b1;
+    let mid = (p00 >> 32) + (p01 & LO) + (p10 & LO);
+    let lo = (p00 & LO) | (mid << 32);
+    let hi = p11 + (p01 >> 32) + (p10 >> 32) + (mid >> 32);
+    ((hi as u128) << 64) | lo as u128
+}
+
+/// a·b in F_p: `Felt::mul`'s value (the reduction is `Felt::from_u128_reduced`
+/// of the exact product), through [`wide_mul`].
+#[inline(always)]
+pub fn mul(a: Felt, b: Felt) -> Felt {
+    Felt::from_u128_reduced(wide_mul(a.as_u64(), b.as_u64()))
+}
+
+/// c·s for c in F_p^4 and s in F_p: `Ext::mul_base`'s value, coordinate by
+/// coordinate through [`mul`].
+#[inline(always)]
+pub fn mul_base(c: Ext, s: Felt) -> Ext {
+    let [c0, c1, c2, c3] = c.coeffs();
+    Ext::new(mul(c0, s), mul(c1, s), mul(c2, s), mul(c3, s))
+}
+
 /// In place: a[i] <- sum_j a[j]·omega^(i·j). `a.len()` must be a power of two
 /// and `omega` must have order exactly `a.len()`.
 pub fn ntt(a: &mut [Felt], omega: Felt) {
@@ -43,7 +94,7 @@ pub fn ntt(a: &mut [Felt], omega: Felt) {
     let mut w = Felt::ONE;
     for _ in 0..n / 2 {
         twiddles.push(w);
-        w *= omega;
+        w = mul(w, omega);
     }
     let mut len = 2;
     while len <= n {
@@ -52,7 +103,7 @@ pub fn ntt(a: &mut [Felt], omega: Felt) {
         let stride = n / len;
         for start in (0..n).step_by(len) {
             for k in 0..half {
-                let t = twiddles[k * stride] * a[start + k + half];
+                let t = mul(twiddles[k * stride], a[start + k + half]);
                 let u = a[start + k];
                 a[start + k] = u + t;
                 a[start + k + half] = u - t;
@@ -68,7 +119,7 @@ pub fn intt(a: &mut [Felt], omega: Felt) {
     ntt(a, omega.inv().expect("a root of unity is non-zero"));
     let n_inv = Felt::from_u64_reduced(n as u64).inv().expect("n < p");
     for v in a.iter_mut() {
-        *v *= n_inv;
+        *v = mul(*v, n_inv);
     }
 }
 
@@ -164,16 +215,16 @@ impl LdePlan {
             let mut p = Felt::ONE;
             for _ in 0..m {
                 scale.push(p);
-                p *= base;
+                p = mul(p, base);
             }
-            base *= omega;
+            base = mul(base, omega);
         }
         let omega_m = root_of_unity(log_m);
         let mut tw = Vec::with_capacity(m / 2);
         let mut w = Felt::ONE;
         for _ in 0..m / 2 {
             tw.push(w);
-            w *= omega_m;
+            w = mul(w, omega_m);
         }
         let rev = (0..m as u32).map(|t| if log_m == 0 { 0 } else { t.reverse_bits() >> (32 - log_m) }).collect();
         LdePlan { log_m, log_n, scale, tw, rev }
@@ -182,13 +233,13 @@ impl LdePlan {
     /// The N values of f on the coset, natural order. `coeffs` holds at most
     /// m coefficients, ascending.
     pub fn evaluate(&self, coeffs: &[Felt]) -> Vec<Felt> {
-        self.run(coeffs, Felt::ZERO, |c, s| c * s)
+        self.run(coeffs, Felt::ZERO, mul)
     }
 
     /// [`LdePlan::evaluate`] for F_p^4 coefficients (the transform is
     /// F_p-linear, so it acts on each coordinate as on a base vector).
     pub fn evaluate_ext(&self, coeffs: &[Ext]) -> Vec<Ext> {
-        self.run(coeffs, Ext::ZERO, |c, s| c.mul_base(s))
+        self.run(coeffs, Ext::ZERO, mul_base)
     }
 
     fn run<T>(&self, coeffs: &[T], zero: T, mul: impl Fn(T, Felt) -> T + Copy) -> Vec<T>
@@ -227,8 +278,8 @@ pub fn coset_interpolate(evals: &[Felt], shift: Felt) -> Vec<Felt> {
     let s_inv = shift.inv().expect("a coset shift is non-zero");
     let mut p = Felt::ONE;
     for c in a.iter_mut() {
-        *c *= p;
-        p *= s_inv;
+        *c = mul(*c, p);
+        p = mul(p, s_inv);
     }
     a
 }
@@ -277,7 +328,7 @@ impl WideSum {
     /// self += a·b, exactly.
     #[inline(always)]
     pub fn add_prod(&mut self, a: Felt, b: Felt) {
-        let (lo, carry) = self.lo.overflowing_add((a.as_u64() as u128) * (b.as_u64() as u128));
+        let (lo, carry) = self.lo.overflowing_add(wide_mul(a.as_u64(), b.as_u64()));
         self.lo = lo;
         self.hi += carry as u64;
     }
@@ -301,13 +352,13 @@ pub fn batch_inverse(v: &[Felt]) -> Option<Vec<Felt>> {
             return None;
         }
         prefix.push(acc);
-        acc *= x;
+        acc = mul(acc, x);
     }
     let mut inv = acc.inv()?;
     let mut out = vec![Felt::ZERO; v.len()];
     for i in (0..v.len()).rev() {
-        out[i] = inv * prefix[i];
-        inv *= v[i];
+        out[i] = mul(inv, prefix[i]);
+        inv = mul(inv, v[i]);
     }
     Some(out)
 }
