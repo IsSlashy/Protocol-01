@@ -6,3 +6,5 @@ export * from './nft';
 export { readPoolAccounts } from '../relayer/chainView';
 // fix3: the reads of every transaction version, for the app's funders read and the explorer's counter
 export { rawBatchOfConnection, rawRpcOfConnection, readTxLogs, readTxsAnyVersion, type RawRpcBatch, type RawRpcCall, type TxLogs } from './txLogs';
+// option d (wallet-2026-11-04): the signer of a one-time deposit key funded by a Solana Pay request
+export { FundingStoppedError, oneTimeKeys, oneTimeSigner, type FundingProgress, type FundingRequest, type FundingView, type OneTimeConnection, type OneTimeSignerOptions } from './oneTimeSigner';

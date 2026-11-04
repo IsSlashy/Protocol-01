@@ -8,7 +8,7 @@ import { Keypair, PublicKey } from '@solana/web3.js';
 import { fromHex, toHex } from '../felt';
 import { sha256 } from '@noble/hashes/sha2.js';
 import { NoteHashes } from '../hashes';
-import { betaI, betaStatic, claimSecrets, depI, deriveKeys, msFromWords, newMasterSecret, reqI, wordsOf, type MasterKeys, type WalletMode } from '../keys';
+import { betaI, betaStatic, claimSecrets, depI, depositKeySeed, deriveKeys, msFromWords, newMasterSecret, reqI, wordsOf, type MasterKeys, type WalletMode } from '../keys';
 import { shortLinkPayload, shortLinkSecrets, shortLinkWalletKey, type ShortLinkKind } from '../shortLink';
 import { lockClaimLink, lockDraftData, lockDraftOf, xLockOwner, xLockWalletKey, type LockDraft } from '../xlock';
 import { decodeRequest, depositX, encodeRequest, freshNoteSecrets, freshRequestSecret, type OwnNote } from '../notes';
@@ -26,7 +26,7 @@ import { buildAttempt, encodeStatement, planVjs, residualR4, writeHandoff, PlanE
 import { decodeSubmission, encodeSubmission, type Submission } from '../relayer/submission';
 import { MAX_AUTO_RETRIES, mintedValue, OWN_EXIT_CAP_MAX_SECONDS, OWN_EXIT_CAP_MIN_SECONDS, V1_POOL_DENOMINATIONS, type PoolParams } from '../constants';
 import { mergeNoteCopies, noteFromEntry, scanEvents, type RecoverScan, type StaticScan } from './scan';
-import type { Balance, ClaimRefund, CreatedWallet, DepositSigner, PaymentPlan, PayTo, PreparedPayment, SendResult, StyxEvent, StyxListener, StyxWalletDeps } from './types';
+import type { Balance, ClaimRefund, CreatedWallet, DepositSigner, OneTimeKeys, PaymentPlan, PayTo, PreparedPayment, SendResult, StyxEvent, StyxListener, StyxWalletDeps } from './types';
 import { claimExpiry, claimNoteFromLink, decodeClaimLink, encodeClaimLink, newLinkKey, refundNote, type ClaimLink } from '../claim';
 import { PROFILE_V48 } from '../constants';
 import { ed25519 } from '@noble/curves/ed25519.js';
@@ -80,6 +80,11 @@ const RECOVER_GAP = 20n;
 /** recoverable mode: the first index the recovery scan looks at (one past the last one found from the words) */
 const SCAN_FROM_KEY = 'wallet:scanfrom';
 const RESTORED_KEY = 'wallet:restored';
+/** option d (wallet-2026-11-04): the next one-time deposit key index (keys.ts depositKeySeed) */
+const OTK_CTR_KEY = 'wallet:otkctr';
+/** option d: how many used keys a draw skips before it gives up (a restore skips the ones it found with no read) */
+const OTK_TRIES = 64;
+type OneTimeKeysBind = OneTimeKeys['bind'];
 /**
  * Self-submission (SD 8 "Refusal"): what the fresh key is funded with, the per-flow buffer figure of SD 8
  * (1,240,648,680 lamports: buffer and receipts rent plus the Solana fees), and the share of F it gets back (649,062).
@@ -168,6 +173,52 @@ export function createStyxWallet(deps: StyxWalletDeps) {
     } catch {
       return { funders: '', unknown: true };
     }
+  }
+
+  /**
+   * Option d (wallet-2026-11-04): the next unused one-time deposit key of these words. The counter moves before a key
+   * is handed out (a crash never hands one out twice); a key any vault entry names (a deposit started here, or found
+   * again from the words after a restore) is skipped with no read; the chain then confirms the key was never used.
+   */
+  async function drawOneTimeKey(src: OneTimeKeys, v: Vault): Promise<DepositSigner> {
+    const named = new Set<string>();
+    for (const e of v.all()) if (e.data.address) named.add(e.data.address);
+    let i = await readNumber(OTK_CTR_KEY);
+    for (let n = 0; n < OTK_TRIES; n++, i++) {
+      await deps.storage.put(OTK_CTR_KEY, new TextEncoder().encode((i + 1n).toString()));
+      const seed = depositKeySeed(keys!.ms, i);
+      const address = new PublicKey(ed25519.getPublicKey(seed)).toBase58();
+      if (named.has(address)) continue;
+      if (src.fresh && !(await src.fresh(address))) continue;
+      const s = src.bind({ index: i, seed, address });
+      if (s.address !== address || s.oneTime?.index !== i) throw new Error('one-time signer: not the key asked');
+      return s;
+    }
+    throw new PlanError('deposit-key', `no unused one-time deposit key in ${OTK_TRIES} tries`);
+  }
+
+  /** The signature of pending deposit entry `id`, its failure marked (notSentAt) when nothing was broadcast. */
+  async function sendPendingDeposit(v: Vault, id: string, door: bigint, x: Uint8Array, signer: DepositSigner): Promise<string> {
+    let sig: string;
+    try {
+      sig = await signer.sendDeposit(door, x);
+    } catch (e) {
+      // [2026-10-09] Refused in the wallet (or not enough SOL to sign): nothing was broadcast, so the entry must not
+      // hold this wallet's next deposit for an hour nor count as money at risk. Its secrets stay: an x that never
+      // landed is never found. A failure after the broadcast carries no flag and keeps the spacing.
+      if (e && typeof e === 'object' && (e as { depositNotSent?: unknown }).depositNotSent === true) {
+        await v.update(id, { data: { notSentAt: String(now()) } });
+      }
+      throw e;
+    }
+    if (signer.oneTime) {
+      // option d: who funded the key, now that it was funded; a read that fails keeps them unknown (fix3)
+      const fr = await fundersOf(signer);
+      await v.update(id, { data: { funders: fr.funders, fundersUnknown: fr.unknown ? '1' : '' } }).catch(() => {});
+    }
+    emit({ kind: 'signatureGiven', what: 'deposit', address: signer.address });
+    emit({ kind: 'depositSent', signature: sig, door });
+    return sig;
   }
 
   async function open(ms: Uint8Array, m: WalletMode) {
@@ -663,8 +714,13 @@ export function createStyxWallet(deps: StyxWalletDeps) {
   return {
     on(l: StyxListener) { listeners.add(l); return () => listeners.delete(l); },
     hashes: h,
-    async create(o: { mode?: WalletMode } = {}): Promise<CreatedWallet> {
-      const ms = newMasterSecret(rng); // from the CSPRNG, never from a wallet signature
+    /**
+     * `ms` (words mode, wallet-2026-11-04): a master secret the caller already drew from the CSPRNG (easy.ts
+     * newWordsBalance), because the store's name and seal derive from it; never from a wallet signature either.
+     */
+    async create(o: { mode?: WalletMode; ms?: Uint8Array } = {}): Promise<CreatedWallet> {
+      if (o.ms && o.ms.length !== 32) throw new Error('ms: 32 bytes');
+      const ms = o.ms ? o.ms.slice() : newMasterSecret(rng); // from the CSPRNG, never from a wallet signature
       const m = o.mode ?? 'everlasting';
       await deps.storage.put(MS_KEY, ms);
       await deps.storage.put(MODE_KEY, new TextEncoder().encode(m));
@@ -723,44 +779,66 @@ export function createStyxWallet(deps: StyxWalletDeps) {
      * screen at the user's confirm). The doors of one chain go back to back; the first still waits out the hour after
      * any other deposit of this wallet, and any deposit outside the chain still waits out the hour after it.
      */
-    async deposit(door: bigint, signer: DepositSigner, o?: { chain?: string }): Promise<string> {
+    async deposit(door: bigint, signer0: DepositSigner, o?: { chain?: string }): Promise<string> {
       const v = need(vault, 'deposit');
       const p = need(params, 'params');
       if (!p.doors.includes(door)) throw new PlanError('door', 'deposits are made in doors only');
       if (o?.chain !== undefined && !CHAIN.test(o.chain)) throw new PlanError('deposit-spacing', 'a chained funding is named by 32 hex digits');
       if (v.backupState().blockNewNotes) throw new PlanError('backup', 'back up the wallet before adding new notes');
+      // option d (wallet-2026-11-04): the one-time deposits of this balance are spaced like the deposits of one wallet,
+      // from every deposit of the balance, and a wallet's own deposit waits out the hour after a one-time one too: two
+      // keys funded from one wallet minutes apart would show their sum one hop back
+      const oneTime = !!signer0.oneTimeKeys || !!signer0.oneTime;
+      const spaced = (e: { data: Record<string, string> }) => (oneTime ? true : e.data.address === signer0.address || e.data.otk !== undefined);
       // a deposit the wallet never sent (notSentAt, below) published nothing and does not count; one of the same chain
       // does not hold the next
       const last = v
         .all()
-        .filter((e) => e.type === 'deposit' && e.data.address === signer.address && !e.data.notSentAt && (o?.chain === undefined || e.data.chain !== o.chain))
+        .filter((e) => e.type === 'deposit' && spaced(e) && !e.data.notSentAt && (o?.chain === undefined || e.data.chain !== o.chain))
         .reduce((m, e) => Math.max(m, Number(e.data.sentAt || e.data.landedAt || 0)), 0);
       if (last > 0 && now() - last < SPREAD_MIN_S) {
         const mins = Math.ceil((SPREAD_MIN_S - (now() - last)) / 60);
         throw new PlanError('deposit-spacing', `one deposit per wallet at a time: several deposits at once would show the amount; this wallet can deposit again in ${mins} min`);
       }
+      // option d: the key is drawn only once the deposit is allowed, so a refused deposit uses up no key
+      const signer = signer0.oneTimeKeys ? await drawOneTimeKey(signer0.oneTimeKeys, v) : signer0;
       const sec = await depositSecrets();
       const { x } = depositX(h, nk!, 0n, sec.beta, sec.psi, sec.r);
       const id = `dep:${toHex(x)}`;
-      const fr = await fundersOf(signer);
-      const data: Record<string, string> = { x: toHex(x), door: door.toString(), address: signer.address, beta: toHex(sec.beta), psi: toHex(sec.psi), r: toHex(sec.r), funders: fr.funders, ...(fr.unknown ? { fundersUnknown: '1' } : {}), ...(o?.chain ? { chain: o.chain } : {}), sentAt: String(now()) };
+      // option d: a one-time key is funded while its deposit waits, so its funders are read after the funding; until
+      // then they are unknown (fix3's safe side: an exit to another wallet asks first)
+      const fr = signer.oneTime ? { funders: '', unknown: true } : await fundersOf(signer);
+      const data: Record<string, string> = { x: toHex(x), door: door.toString(), address: signer.address, beta: toHex(sec.beta), psi: toHex(sec.psi), r: toHex(sec.r), funders: fr.funders, ...(fr.unknown ? { fundersUnknown: '1' } : {}), ...(o?.chain ? { chain: o.chain } : {}), ...(signer.oneTime ? { otk: signer.oneTime.index.toString() } : {}), sentAt: String(now()) };
       await v.writePending([{ id, type: 'deposit', value: mintedValue(door, p.depositFeeBps).toString(), clear: { kind: 'never' }, data }]);
       emit({ kind: 'backupWritten', ids: [id] });
-      let sig: string;
-      try {
-        sig = await signer.sendDeposit(door, x);
-      } catch (e) {
-        // [2026-10-09] Refused in the wallet (or not enough SOL to sign): nothing was broadcast, so the entry must not
-        // hold this wallet's next deposit for an hour nor count as money at risk. Its secrets stay: an x that never
-        // landed is never found. A failure after the broadcast carries no flag and keeps the spacing.
-        if (e && typeof e === 'object' && (e as { depositNotSent?: unknown }).depositNotSent === true) {
-          await v.update(id, { data: { ...data, notSentAt: String(now()) } });
-        }
-        throw e;
-      }
-      emit({ kind: 'signatureGiven', what: 'deposit', address: signer.address });
-      emit({ kind: 'depositSent', signature: sig, door });
-      return sig;
+      return sendPendingDeposit(v, id, door, x, signer);
+    },
+    /**
+     * Option d (wallet-2026-11-04): the one-time deposits this device started that never landed and were not cancelled
+     * before any funding (notSentAt): their key may hold its funding. Local only, no read.
+     */
+    pendingOneTime(): { id: string; door: bigint; address: string; index: bigint; sentAt: number }[] {
+      const v = need(vault, 'pending');
+      return v
+        .all()
+        .filter((e) => e.type === 'deposit' && e.data.otk !== undefined && e.status !== 'confirmed' && !e.data.landedAt && !e.data.notSentAt)
+        .map((e) => ({ id: e.id, door: BigInt(e.data.door), address: e.data.address, index: BigInt(e.data.otk), sentAt: Number(e.data.sentAt || 0) }));
+    },
+    /**
+     * Option d: finishes one-time deposit `id` with the same key and the same note secrets (a page closed while it
+     * waited for its funding). The signer refuses a key that already spent its funding (`resume`).
+     */
+    async resumeOneTime(id: string, keys2: { bind: OneTimeKeysBind }): Promise<string> {
+      const v = need(vault, 'resume');
+      const e = v.get(id);
+      if (!e || e.type !== 'deposit' || e.data.otk === undefined || e.status === 'confirmed' || e.data.landedAt || e.data.notSentAt) throw new PlanError('deposit-key', 'no one-time deposit waits under this id');
+      const index = BigInt(e.data.otk);
+      const seed = depositKeySeed(keys!.ms, index);
+      const address = new PublicKey(ed25519.getPublicKey(seed)).toBase58();
+      if (address !== e.data.address) throw new PlanError('deposit-key', 'this deposit was not made with a key of these words');
+      const signer = keys2.bind({ index, seed, address }, { resume: true });
+      if (signer.address !== address || signer.oneTime?.index !== index) throw new Error('one-time signer: not the key asked');
+      return sendPendingDeposit(v, id, BigInt(e.data.door), fromHex(e.data.x), signer);
     },
     /**
      * WP10f item 2 (replaces the single approval for several doors of founder point 22): several doors from one wallet
