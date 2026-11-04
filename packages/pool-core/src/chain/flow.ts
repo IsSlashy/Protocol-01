@@ -1,16 +1,18 @@
 /**
  * One VJS flow on chain (wp6-interface 22:50): stage 0 lease or tx A, stage 1
  * the 61 write_chunk, stage 2 the 16 verify_fragment and 4 verify_phase2_part
- * (parallel), stage 3 the pool transaction (nullifier-witness stage writes,
- * then vp_vjs whose finalize CPI closes or releases the buffer): 83
- * transactions besides the stage writes (profile V61, lane ext4). Every signer here is the relayer's key (or a one-time key
+ * (parallel), stage 3 the aggregation (D12, lane ext4-2: one aggregate_receipts
+ * that reads the 20 receipts, writes the aggregate receipt and closes the 20),
+ * stage 4 the pool transaction (nullifier-witness stage writes, then vp_vjs
+ * naming the aggregate, whose finalize CPI closes or releases the buffer): 84
+ * transactions besides the stage writes (profile V61). Every signer here is the relayer's key (or a one-time key
  * never funded from the sender's wallet): the buffer authority or lessee, the
- * phase-2 signer and the pool tx submitter sit next to the payment on chain.
+ * phase-2 signer, the aggregation signer and the pool tx submitter sit next to the payment on chain.
  */
 import { PublicKey, type TransactionInstruction } from '@solana/web3.js';
 import { CHUNKS, FRAGMENTS } from '../constants';
 import { bytesToFelts } from '../felt';
-import { PHASE2_PARTS, chunkBytes, receiptsOf, verifyFragment, verifyPhase2Part, vpStageWrite, vpVjs, writeChunk, type PoolAccounts } from './ix';
+import { PHASE2_PARTS, aggregateOf, aggregateReceipts, chunkBytes, receiptsOf, verifyFragment, verifyPhase2Part, vpStageWrite, vpVjs, writeChunk, type PoolAccounts } from './ix';
 
 export interface FlowInput {
   submitter: PublicKey;
@@ -34,6 +36,8 @@ export interface FlowInput {
 export interface FlowPlan {
   chunks: TransactionInstruction[][];
   verify: TransactionInstruction[][];
+  /** D12: the one aggregation transaction, after every verify transaction landed */
+  aggregate: TransactionInstruction[];
   pool: TransactionInstruction[][];
 }
 
@@ -56,8 +60,9 @@ export function planFlow(f: FlowInput): FlowPlan {
   for (let k = 0; k < FRAGMENTS; k++) verify.push(verifyFragment(f.submitter, f.buffer, receipts[k], f.digest, k, lr));
   const pub = bytesToFelts(f.statement);
   for (let p = 0; p < PHASE2_PARTS; p++) verify.push(verifyPhase2Part(f.submitter, f.buffer, pub, f.submitter, p, lr, f.lease?.nonce));
+  const aggregate = [aggregateReceipts(f.submitter, f.buffer, f.lease ? { record: f.lease.record, nonce: f.lease.nonce } : undefined)];
   const pool: TransactionInstruction[][] = [];
   pool.push(...stageWrites(f.submitter, f.stage, f.stageWriteBytes));
-  pool.push(vpVjs({ submitter: f.submitter, pa: f.pa, g: f.g, recipient: f.recipient, buffer: f.buffer, rentTo: f.submitter, receipts, leaseRecord: lr, reservations: f.reservations }));
-  return { chunks, verify, pool };
+  pool.push(vpVjs({ submitter: f.submitter, pa: f.pa, g: f.g, recipient: f.recipient, buffer: f.buffer, rentTo: f.submitter, aggregate: aggregateOf(f.buffer, f.lease?.nonce), leaseRecord: lr, reservations: f.reservations }));
+  return { chunks, verify, aggregate, pool };
 }

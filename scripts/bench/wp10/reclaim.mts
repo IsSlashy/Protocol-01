@@ -7,7 +7,7 @@
  *   HELIUS_API_KEY=... npx tsx scripts/bench/wp10/reclaim.mts --authority <keypair> --log <jsonl>
  */
 import { args, devnet, loadKey, send } from './common.mts';
-import { closePerFlow, VERIFIER_V2 } from '../../../packages/pool-core/src/chain/ix.ts';
+import { aggregateOf, closePerFlow, VERIFIER_V2 } from '../../../packages/pool-core/src/chain/ix.ts';
 import { BUFFER_BYTES } from '../../../packages/pool-core/src/constants.ts';
 
 const a = args();
@@ -20,11 +20,13 @@ for (const { pubkey, account } of accs) {
   const head = Buffer.from(account.data.subarray(0, 256));
   if (head.indexOf(Buffer.from(auth.publicKey.toBytes())) < 0) continue;
   try {
-    const s = await send(conn, [closePerFlow(auth.publicKey, pubkey)], [auth], `close_per_flow ${pubkey.toBase58()}`, a.log);
+    // D12: a flow stopped after its aggregation holds its aggregate, not its 20 receipts
+    const agg = await conn.getAccountInfo(aggregateOf(pubkey), 'confirmed');
+    const s = await send(conn, [closePerFlow(auth.publicKey, pubkey, !!agg && agg.lamports > 0)], [auth], `close_per_flow ${pubkey.toBase58()}`, a.log);
     back += account.lamports;
     console.log(`closed ${pubkey.toBase58()} ${account.lamports} lamports (buffer alone) ${s.sig}`);
   } catch (e) {
     console.log(`not closed ${pubkey.toBase58()}: ${(e as Error).message.split('\n')[0].slice(0, 200)}`);
   }
 }
-console.log(`buffers of the size ${accs.length}, closed back ${back} lamports (buffers alone, receipts on top)`);
+console.log(`buffers of the size ${accs.length}, closed back ${back} lamports (buffers alone, receipts or aggregate on top)`);

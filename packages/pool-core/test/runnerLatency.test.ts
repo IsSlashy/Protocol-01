@@ -36,6 +36,7 @@ const isChunk = (ixs: TransactionInstruction[]) => ixs.length === 1 && ixs[0].pr
 const isVerify = (ixs: TransactionInstruction[]) => ixs.some((ix) => ix.programId.equals(VERIFIER_V2) && (isDisc(ix, 'verify_fragment') || isDisc(ix, 'verify_phase2_part')));
 const isStage = (ixs: TransactionInstruction[]) => ixs.some((ix) => ix.programId.equals(ZK_SHIELDED) && isDisc(ix, 'vp_stage_write'));
 const isVjs = (ixs: TransactionInstruction[]) => ixs.some((ix) => ix.programId.equals(ZK_SHIELDED) && isDisc(ix, 'vp_vjs'));
+const isAggregate = (ixs: TransactionInstruction[]) => ixs.some((ix) => ix.programId.equals(VERIFIER_V2) && isDisc(ix, 'aggregate_receipts'));
 
 function sub(): Submission {
   const statement = randomCanonicalLimbs(platformCsprng, 40);
@@ -193,13 +194,16 @@ describe('chain runner: intermediate stages at processed (WP10b, opt-in)', () =>
       rpcs: [rpc('a')], signer: Keypair.generate(), bufferRentLamports: 1_228_000_000, digest: () => new Uint8Array(32), rowOf: async () => 3n,
       nfModel: async () => new NfModel(),
       pa: async () => ({ era: 0n, queue: Keypair.generate().publicKey, cptable: Keypair.generate().publicKey, nfTree: () => Keypair.generate().publicKey, currentTree: 0 }),
-      onSend: (_n, ixs) => { last = isInit(ixs) ? 'init' : isChunk(ixs) ? 'chunk' : isStage(ixs) ? 'stage' : isVerify(ixs) ? 'verify' : isVjs(ixs) ? 'vjs' : 'other'; },
+      onSend: (_n, ixs) => { last = isInit(ixs) ? 'init' : isChunk(ixs) ? 'chunk' : isStage(ixs) ? 'stage' : isVerify(ixs) ? 'verify' : isAggregate(ixs) ? 'aggregate' : isVjs(ixs) ? 'vjs' : 'other'; },
       stageCommitment: 'processed',
     });
     await r.runFlow(sub(), { openNextTree: false, endpoints: [] });
     const lv = (k: string) => [...new Set(seen.filter(([x]) => x === k).map(([, l]) => l))];
     expect(lv('chunk')).toEqual(['processed']);
     expect(lv('verify')).toEqual(['processed']);
+    // D12: the aggregation is an intermediate stage too (a dropped fork leaves no aggregate: vp_vjs refuses, nothing moves)
+    expect(lv('aggregate')).toEqual(['processed']);
+    expect(lv('other')).toEqual([]);
     expect(lv('stage')).toEqual(['processed']);
     expect(lv('init')).toEqual(['confirmed']);
     expect(lv('vjs')).toEqual(['confirmed']);

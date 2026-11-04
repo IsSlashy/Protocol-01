@@ -10,6 +10,7 @@
  *   nothing; after its expiry the owner pays again and the blocker's bond goes to the fee pot;
  * - a client killed right after its submission: the flow completes;
  * - the worker killed mid-flow: the restarted worker releases the lease and finishes the persisted job;
+ * - D12: the worker killed right after its aggregation: the restart releases the lease naming the aggregate;
  * - a dropped transaction: sent again (same signature), the flow lands with no failed transaction.
  */
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
@@ -17,7 +18,7 @@ import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Keypair, PublicKey, SystemProgram, TransactionInstruction } from '@solana/web3.js';
-import { disc, pdas, VERIFIER_V2, ZK_SHIELDED } from '../../src/chain/ix.js';
+import { AGGREGATE_RENT, disc, pdas, receiptsOf, VERIFIER_V2, ZK_SHIELDED } from '../../src/chain/ix.js';
 import { leaseBuffer, RES_RENT } from '../../src/chain/operator.js';
 import { planFlow } from '../../src/chain/flow.js';
 import { stagePayload } from '../../src/chain/nft.js';
@@ -164,7 +165,7 @@ describe('WP10c adversarial flows (litesvm, real programs)', () => {
         recipient: st.vOut > 0n ? new PublicKey(sub.recipient) : kp.publicKey,
         stage: stagePayload(sub.statement, row, nfModelWithTail(replica, Number(st.g), []), st.nf1, st.nf2), reservations,
       });
-      for (const ixs of [...fp.chunks, ...fp.verify, ...fp.pool.slice(0, -1)]) await W.must(ixs, 'self flow stage', kp);
+      for (const ixs of [...fp.chunks, ...fp.verify, fp.aggregate, ...fp.pool.slice(0, -1)]) await W.must(ixs, 'self flow stage', kp);
       const before = await bal(kp.publicKey);
       const r = await W.must(fp.pool[fp.pool.length - 1], 'self vp_vjs', W.operator);
       out = { kp, nf1: st.nf1, nf2: st.nf2, before, after: await bal(kp.publicKey), vjsLogs: r.logs };
@@ -281,6 +282,55 @@ describe('WP10c adversarial flows (litesvm, real programs)', () => {
     for (const nf of [st.nf1, st.nf2]) expect(await W.bridge.get(reservationPda(ERA, nf))).toBeNull();
     S2.stop();
     log(`worker killed after ${sends} sends: the restart released 1 lease and finished 1 job`);
+  }, 900_000);
+
+  it('D12: the worker killed right after its aggregation: the restart releases the lease naming the aggregate and finishes the job', async () => {
+    // the aggregation goes through, then nothing more: not its confirmation, not the pool transaction
+    const aggDisc = Buffer.from(disc('aggregate_receipts'));
+    let frozen = false;
+    const freeze = (r: RpcLike): RpcLike => ({
+      name: r.name,
+      sendRaw: (tx) => { if (frozen) return new Promise<string>(() => {}); if (Buffer.from(tx).indexOf(aggDisc) >= 0) { frozen = true; } return r.sendRaw(tx); },
+      confirmed: (sig, level) => (frozen ? new Promise<void>(() => {}) : r.confirmed(sig, level)),
+      status: r.status ? (sig) => (frozen ? new Promise<null>(() => {}) : r.status!(sig)) : undefined,
+      latestBlockhash: () => r.latestBlockhash(),
+    });
+    const S1 = W.newService({ store: new FileStore(dir), wrapRpc: freeze, reapEveryMs: 0 });
+    expect(await S1.recover()).toEqual({ released: 0, resumed: 0 });
+    const bodies: Uint8Array[] = [];
+    const A = await walletWithNote(W, 1_000_000_000n, { svc: () => S1, onRelay: (b) => { bodies.push(b); return false; } });
+    const B = makeWallet(W); await B.create();
+    await settle(); await A.sync();
+    const req = await B.createRequest({ amountLamports: 125_000_000n });
+    const pp = await A.prepare(A.planPayment({ to: { kind: 'request', text: req.text }, amountLamports: 125_000_000n }));
+    void A.send(pp, { waitLandingMs: 100 }).catch(() => {});
+    await until(() => bodies.length > 0);
+    await handleRelay(S1.relayer, S1.submitter, { method: 'POST', ip: '203.0.113.6', body: bodies[0] });
+    await until(() => frozen, 120_000);
+    await new Promise((r) => setTimeout(r, 300));
+    S1.stop();
+    // on the chain: one live lease whose 20 receipts are closed and whose aggregate exists
+    const live: { b: PublicKey; nonce: bigint }[] = [];
+    for (const b of W.operatorBuffers) { const l = decodeLease((await W.bridge.get(pdas.lease(b)))!.data)!; if (l.leased) live.push({ b, nonce: l.nonce }); }
+    expect(live.length).toBe(1);
+    const { b, nonce } = live[0];
+    const agg = pdas.leasedAggregate(b, nonce);
+    expect(await W.bridge.get(agg)).not.toBeNull();
+    for (const k of receiptsOf(b, nonce)) expect(((await W.bridge.get(k))?.lamports ?? 0)).toBe(0);
+    const aggRent = await bal(agg);
+    expect(aggRent).toBe(BigInt(AGGREGATE_RENT));
+    // the restarted worker: same key, same buffers, same state directory; its release names the aggregate
+    const S2 = W.newService({ store: new FileStore(dir), reapEveryMs: 0 });
+    const r = await S2.recover();
+    expect(r).toEqual({ released: 1, resumed: 1 });
+    expect(((await W.bridge.get(agg))?.lamports ?? 0)).toBe(0);
+    await S2.relayer.idle();
+    expect(S2.relayer.status(jobOf(bodies[0])).state).toBe('landed');
+    for (const ob of W.operatorBuffers) expect(decodeLease((await W.bridge.get(pdas.lease(ob)))!.data)!.leased).toBe(false);
+    const st = statementOf(bodies[0]);
+    for (const nf of [st.nf1, st.nf2]) expect(await W.bridge.get(reservationPda(ERA, nf))).toBeNull();
+    S2.stop();
+    log(`worker killed after its aggregation: the restart released the lease with its aggregate (${aggRent} lamports) and finished the job`);
   }, 900_000);
 
   it('a dropped transaction is sent again (same signature) and the flow lands with no failed transaction', async () => {

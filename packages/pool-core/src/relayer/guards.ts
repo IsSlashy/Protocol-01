@@ -57,7 +57,7 @@ export interface AbuseConfig {
   maxQueued: number;
   /** flows (and migrations) started per clock hour, all clients together */
   flowsPerHour: number;
-  /** transactions one flow may send: tx A, 61 chunks, 16 fragments, 4 parts, the pool transactions */
+  /** transactions one flow may send: tx A, 61 chunks, 16 fragments, 4 parts, the aggregation, the pool transactions */
   maxTxPerFlow: number;
   /** hard cap of lamports the float may commit per clock hour */
   floatLamportsPerHour: bigint;
@@ -103,7 +103,7 @@ export const DEFAULT_ABUSE: AbuseConfig = {
   maxRunning: 4,
   maxQueued: 32,
   flowsPerHour: 600,
-  maxTxPerFlow: 1 + 61 + 16 + 4 + 4 + 1, // + 1: the close_per_flow of an abandoned flow (WP10)
+  maxTxPerFlow: 1 + 61 + 16 + 4 + 1 + 4 + 1, // the aggregation (D12, lane ext4-2); + 1: the close_per_flow of an abandoned flow (WP10)
   floatLamportsPerHour: 200_000_000n,
   flowCostLamports: 300_000n,
   maxDiscreetStored: 256,

@@ -6,7 +6,7 @@
 import { PublicKey, SystemProgram, TransactionInstruction, type AccountMeta } from '@solana/web3.js';
 import { concat, u64le, utf8 } from '../felt';
 import { BUFFER_BYTES } from '../constants';
-import { disc, pdas, receiptsOf, VERIFIER_V2, ZK_SHIELDED } from './ix';
+import { disc, heldOf, pdas, receiptsOf, VERIFIER_V2, ZK_SHIELDED } from './ix';
 import { nfValue } from './nft';
 
 const w = (pubkey: PublicKey): AccountMeta => ({ pubkey, isSigner: false, isWritable: true });
@@ -49,11 +49,14 @@ export function leaseBuffer(lessee: PublicKey, buffer: PublicKey, nonce: bigint,
   });
 }
 
-/** release_lease: the operator's clean abort of the lease of `nonce` (bond and receipts' rent back) */
-export function releaseLease(operator: PublicKey, buffer: PublicKey, nonce: bigint): TransactionInstruction {
+/**
+ * release_lease: the operator's clean abort of the lease of `nonce` (bond and the rent of what the flow holds back:
+ * its 20 receipts before the aggregation, its aggregate after it, D12; `aggregated` picks which)
+ */
+export function releaseLease(operator: PublicKey, buffer: PublicKey, nonce: bigint, aggregated = false): TransactionInstruction {
   return new TransactionInstruction({
     programId: VERIFIER_V2,
-    keys: [s(operator), w(buffer), w(pdas.lease(buffer)), ...receiptsOf(buffer, nonce).map(w)],
+    keys: [s(operator), w(buffer), w(pdas.lease(buffer)), ...heldOf(buffer, nonce, aggregated).map(w)],
     data: Buffer.from(disc('release_lease')),
   });
 }

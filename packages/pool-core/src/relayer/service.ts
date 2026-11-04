@@ -14,7 +14,7 @@ import { platformCsprng } from '../rng';
 import { MemoryStore, type KeyValueStore } from '../vault';
 import { PoolReplica } from '../sync';
 import { NfModel, nfValue } from '../chain/nft';
-import { closePerFlow, pdas, VERIFIER_V2, ZK_SHIELDED } from '../chain/ix';
+import { AGGREGATE_RENT, aggregateOf, closePerFlow, pdas, VERIFIER_V2, ZK_SHIELDED } from '../chain/ix';
 import { DEFAULT_ABUSE } from './guards';
 export { budgetFromEnv } from './guards';
 import { reapOrphans, reapReservations } from './reaper';
@@ -29,7 +29,7 @@ import { createMirror, type Mirror } from '../mirror/index';
 import { connectionMirrorRpc, memoryRecordStore, persistentRecordStore, rawRpcOf, rpcEpochSource, type RawRpc } from '../mirror/rpcSource';
 import { createCatchUp, heldWindows, type CatchUp, type CatchUpConfig } from './catchUp';
 import { createRelayer, type AbuseConfig, type Relayer } from './index';
-import { createChainRunner, type RpcLike } from './runner';
+import { createChainRunner, type FlowStage, type RpcLike } from './runner';
 import { connectionRpc, newMeter, type RateMeter } from './rpc';
 import { parseConfig, readPoolAccounts, readRelayerView } from './chainView';
 
@@ -57,7 +57,7 @@ export interface ServiceConfig {
   /** WP10b opt-in: chunk, stage and verify transactions wait for `processed` (ChainRunnerConfig.stageCommitment) */
   stageCommitment?: 'processed' | 'confirmed';
   /** WP10b bench hook: per-stage timing of each flow (ms) */
-  onStage?: (stage: 'txA' | 'chunks' | 'verify' | 'pool', ms: number) => void;
+  onStage?: (stage: FlowStage, ms: number) => void;
   /**
    * One fixed budget for the relayer key (founder 2026-10-05 ~21:30). Always on: a flow starts only when the key's
    * worth covers it and every running flow above floorLamports (default 0), else it waits up to maxWaitMs (default
@@ -256,10 +256,13 @@ export function createService(c: ServiceConfig): Service {
   const operatorPool = c.operatorBuffers?.length ? createOperatorPool(c.operatorBuffers) : null;
   /** what one flow may need at most: buffer and receipts rent (it comes back) + the fees of every transaction */
   // WP10c: with operator buffers a flow fronts the leased receipts' rent, the lease bond and two reservations (all
-  // back at the pool transaction or the clean abort) and its fees; the buffer itself is the operator's fixed capacity
-  const perFlow = (operatorPool ? BigInt(PER_FLOW_RECEIPTS_RENT) + LEASE_BOND + 2n * (RES_RENT + RES_BOND) : BigInt(c.bufferRentLamports + PER_FLOW_RECEIPTS_RENT)) + (c.abuse?.flowCostLamports ?? DEFAULT_ABUSE.flowCostLamports);
+  // back at the pool transaction or the clean abort) and its fees; the buffer itself is the operator's fixed capacity.
+  // D12: + the aggregate's rent, which the aggregation pays before the receipts' rent comes back in the same instruction
+  const perFlow = (operatorPool ? BigInt(PER_FLOW_RECEIPTS_RENT) + LEASE_BOND + 2n * (RES_RENT + RES_BOND) : BigInt(c.bufferRentLamports + PER_FLOW_RECEIPTS_RENT))
+    + BigInt(AGGREGATE_RENT) + (c.abuse?.flowCostLamports ?? DEFAULT_ABUSE.flowCostLamports);
   const runner = createChainRunner({
-    rpcs: c.wrapRpc ? rpcs.map((r, i) => c.wrapRpc!(r, i)) : rpcs, signer: c.signer, bufferRentLamports: c.bufferRentLamports, receiptsRentLamports: PER_FLOW_RECEIPTS_RENT, nftRentLamports: NFT_RENT,
+    rpcs: c.wrapRpc ? rpcs.map((r, i) => c.wrapRpc!(r, i)) : rpcs, signer: c.signer, bufferRentLamports: c.bufferRentLamports, receiptsRentLamports: PER_FLOW_RECEIPTS_RENT,
+    aggregateRentLamports: AGGREGATE_RENT, nftRentLamports: NFT_RENT,
     digest: (s) => w.vjs_digest(s.proof, s.statement, ZK_SHIELDED.toBytes(), submitter, PROFILE_V61),
     alt: c.altAddress ? (() => { const a = c.altAddress!; let p: Promise<AddressLookupTableAccount | null> | null = null; return () => (p ??= conn.getAddressLookupTable(a).then((r) => r.value)); })() : undefined,
     nfModel: async (g) => { await catchUp(); return nfModelWithTail(replica, g, await vjsTail()); },
@@ -345,10 +348,11 @@ export function createService(c: ServiceConfig): Service {
         ]);
         let worth = BigInt(bal) + accs.filter((a) => (a.account.data[0] & 2) === 0).reduce((s, a) => s + BigInt(a.account.lamports), 0n);
         worth += res.reduce((s, a) => s + BigInt(a.account.lamports), 0n);
-        for (const d of leases) {
-          const l = d ? decodeLease(new Uint8Array(d.data)) : null;
-          if (l?.leased) worth += LEASE_BOND + BigInt(PER_FLOW_RECEIPTS_RENT);
-        }
+        // D12: a live lease holds its receipts until its aggregation and its aggregate after it (the receipts' rent is
+        // then back in the balance): the aggregate of each live lease is read to count what is really out
+        const live = operatorPool ? leases.flatMap((d, i) => { const l = d ? decodeLease(new Uint8Array(d.data)) : null; return l?.leased ? [aggregateOf(operatorPool.buffers[i], l.nonce)] : []; }) : [];
+        const aggs = live.length ? await conn.getMultipleAccountsInfo(live, 'confirmed') : [];
+        for (const a of aggs) worth += LEASE_BOND + (a && a.lamports > 0 ? BigInt(a.lamports) : BigInt(PER_FLOW_RECEIPTS_RENT));
         return worth;
       },
       perFlowLamports: perFlow,
@@ -385,8 +389,10 @@ export function createService(c: ServiceConfig): Service {
       },
       slot: () => conn.getSlot('confirmed'),
       close: async (b) => {
+        // D12: an orphan aggregated before its flow stopped holds its aggregate, not its receipts
+        const agg = await conn.getAccountInfo(aggregateOf(b), 'confirmed');
         const lt = await conn.getLatestBlockhash('confirmed');
-        const tx = new Transaction({ feePayer: c.signer.publicKey, blockhash: lt.blockhash, lastValidBlockHeight: lt.lastValidBlockHeight }).add(closePerFlow(c.signer.publicKey, b));
+        const tx = new Transaction({ feePayer: c.signer.publicKey, blockhash: lt.blockhash, lastValidBlockHeight: lt.lastValidBlockHeight }).add(closePerFlow(c.signer.publicKey, b, !!agg && agg.lamports > 0));
         tx.sign(c.signer);
         const sig = await conn.sendRawTransaction(tx.serialize(), { skipPreflight: false });
         const res = await conn.confirmTransaction({ signature: sig, ...lt }, 'confirmed');
@@ -445,8 +451,10 @@ export function createService(c: ServiceConfig): Service {
         const a = await conn.getAccountInfo(pdas.lease(b), 'confirmed');
         const l = a ? decodeLease(new Uint8Array(a.data)) : null;
         if (!l?.leased || !l.lessee.equals(c.signer.publicKey)) continue;
+        // D12: a lease whose flow stopped after its aggregation holds the aggregate, not the receipts
+        const agg = await conn.getAccountInfo(aggregateOf(b, l.nonce), 'confirmed');
         const lt = await conn.getLatestBlockhash('confirmed');
-        const tx = new Transaction({ feePayer: c.signer.publicKey, blockhash: lt.blockhash, lastValidBlockHeight: lt.lastValidBlockHeight }).add(releaseLease(c.signer.publicKey, b, l.nonce));
+        const tx = new Transaction({ feePayer: c.signer.publicKey, blockhash: lt.blockhash, lastValidBlockHeight: lt.lastValidBlockHeight }).add(releaseLease(c.signer.publicKey, b, l.nonce, !!agg && agg.lamports > 0));
         tx.sign(c.signer);
         const sig = await conn.sendRawTransaction(tx.serialize(), { skipPreflight: false });
         await conn.confirmTransaction({ signature: sig, blockhash: lt.blockhash, lastValidBlockHeight: lt.lastValidBlockHeight }, 'confirmed');
