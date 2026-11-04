@@ -42,6 +42,9 @@ mod guards;
 mod v1pools;
 #[path = "value_pool/deposit_fee.rs"]
 mod deposit_fee;
+// [T1 pool pass 2, 2026-11-04] the edges the SBF mutation pass showed untested
+#[path = "value_pool/edges.rs"]
+mod edges;
 
 #[path = "../../../v2/vjs/tests/common/mod.rs"]
 #[allow(dead_code)]
