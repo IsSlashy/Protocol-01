@@ -13,7 +13,7 @@
  * - D12: the worker killed right after its aggregation: the restart releases the lease naming the aggregate;
  * - a dropped transaction: sent again (same signature), the flow lands with no failed transaction.
  */
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -75,6 +75,20 @@ beforeAll(async () => {
 afterAll(async () => { await W?.close(); });
 
 describe('WP10c adversarial flows (litesvm, real programs)', () => {
+  // D14 (lane ext4-2): what each case cost the relayer key, against what it earned. Before the shim refused a
+  // processed signature and moved its blockhash (shim.ts, lane ext4-2), the bridge ran every rebroadcast of a landed
+  // transaction again and charged it (the dropped-send case: 278 transactions, 85 distinct signatures), which a
+  // cluster does not; "distinct" checks that every counted transaction now has its own signature.
+  let mark: { bal: bigint; n: number } | null = null;
+  afterEach(async (ctx) => {
+    if (!mark) mark = { bal: start, n: 0 };
+    const b = await bal(W.relayerKey.publicKey);
+    const txs = relayerTxs().slice(mark.n);
+    const fees = txs.reduce((s, l) => s + BigInt(l.fee), 0n);
+    const earned = BigInt(txs.filter((l) => l.ok && isVjs(l)).length) * (F - 2n * KAPPA);
+    log(`case cost "${ctx.task.name.slice(0, 60)}": ${txs.length} transactions (${new Set(txs.map((l) => l.sig)).size} distinct signatures), fees ${fees}, earned ${earned}, balance change ${b - mark.bal}`);
+    mark = { bal: b, n: relayerTxs().length };
+  });
   it('an invalid proof and a stale proof cost nothing: zero transactions, a reason in the status', async () => {
     const bodies: Uint8Array[] = [];
     const A = await walletWithNote(W, 1_000_000_000n, { onRelay: (b) => { bodies.push(b); return false; } });
@@ -361,6 +375,9 @@ describe('WP10c adversarial flows (litesvm, real programs)', () => {
   }, 900_000);
 
   it('ledger: every lamport of the relayer key accounted for; the net of the completed flows is at least zero', async () => {
+    // a rebroadcast already on its way can land after the flow it belongs to (the bridge runs one transaction at a
+    // time): read the ledger once the relayer key's transactions have stopped moving
+    for (let n = -1; n !== relayerTxs().length;) { n = relayerTxs().length; await new Promise((r) => setTimeout(r, 2_000)); }
     const txs = relayerTxs();
     const fees = txs.reduce((s, l) => s + BigInt(l.fee), 0n);
     const vjs = txs.filter((l) => l.ok && isVjs(l)).length;

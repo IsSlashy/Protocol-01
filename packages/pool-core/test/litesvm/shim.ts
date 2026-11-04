@@ -6,6 +6,7 @@
  * Signatures are not verified by the bridge; every program check runs for real.
  */
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
+import { randomBytes } from 'node:crypto';
 import { createServer, type Server } from 'node:http';
 import { createInterface } from 'node:readline';
 import type { AddressInfo } from 'node:net';
@@ -144,12 +145,15 @@ export function decodeWire(wire: Uint8Array, tables: Map<string, string[]> = new
   return { sig, payer: msg.staticAccounts[0], ixs, keys: msg.staticAccounts, header: { s: h.numSignerAccounts, rs: h.numReadonlySignerAccounts, ru: h.numReadonlyNonSignerAccounts }, legacy, v1: msg.version === 1 ? message : null };
 }
 
+const ZERO_SIG = bs58.encode(new Uint8Array(64));
+
 export interface Shim { url: string; wsUrl: string; bridge: Bridge; landed: Landed[]; close(): Promise<void>; exec(payer: string, ixs: BridgeIx[]): Promise<ExecResult & { sig: string }> }
 
 /** Start the JSON-RPC (port p) and WebSocket (port p + 1) endpoints over the bridge. */
 export async function startShim(bridge: Bridge): Promise<Shim> {
   const landed: Landed[] = [];
   const bySig = new Map<string, Landed>();
+  const inFlight = new Set<string>();
   const subs = new Map<number, { ws: WebSocket; kind: 'logs' | 'sig'; key: string }>();
   let subId = 1;
   let counter = 0;
@@ -186,8 +190,10 @@ export async function startShim(bridge: Bridge): Promise<Shim> {
   async function rpc(method: string, params: unknown[]): Promise<unknown> {
     switch (method) {
       case 'getLatestBlockhash': {
-        const b = await bridge.call<{ blockhash: string }>('blockhash');
-        return { context: await ctx(), value: { blockhash: b.blockhash, lastValidBlockHeight: 1_000_000_000 } };
+        // lane ext4-2 (D14): a new blockhash at every read, as a cluster has a new one every slot, so a transaction
+        // signed again (a restarted worker, a re-signed send) gets a new signature, as it would there. The bridge does
+        // not check blockhashes; litesvm's own stays fixed.
+        return { context: await ctx(), value: { blockhash: bs58.encode(randomBytes(32)), lastValidBlockHeight: 1_000_000_000 } };
       }
       case 'getSlot': case 'getBlockHeight': return (await ctx()).slot;
       case 'getMinimumBalanceForRentExemption': return (await bridge.call<{ lamports: number }>('rent', { len: params[0] })).lamports;
@@ -203,13 +209,24 @@ export async function startShim(bridge: Bridge): Promise<Shim> {
           tables.set(a, AddressLookupTableAccount.deserialize(acc.data).addresses.map((k) => k.toBase58()));
         }
         const d = decodeWire(wire, tables);
-        const bad = hostEd25519(d.ixs);
-        if (bad) {
-          const c = await bridge.call<{ slot: number; unix: number }>('clock');
-          return (await record(d, { ok: false, err: `InstructionError(${bad.i}, Custom(${bad.code}))`, logs: [`host Ed25519 precompile check: instruction ${bad.i} refused with ${bad.code}`], cu: 0, slot: c.slot, unix: c.unix })).sig;
+        // lane ext4-2 (D14): a cluster refuses a signature it has already processed, and charges nothing for it; the
+        // bridge would run a rebroadcast of a landed transaction again and charge it. Answer with the signature, as an
+        // RPC node does for a send it then drops.
+        // A send still on its way through the bridge counts as processed too (the leader dedupes within a block).
+        const real = d.sig !== ZERO_SIG;
+        if (real && (bySig.has(d.sig) || inFlight.has(d.sig))) return d.sig;
+        if (real) inFlight.add(d.sig);
+        try {
+          const bad = hostEd25519(d.ixs);
+          if (bad) {
+            const c = await bridge.call<{ slot: number; unix: number }>('clock');
+            return (await record(d, { ok: false, err: `InstructionError(${bad.i}, Custom(${bad.code}))`, logs: [`host Ed25519 precompile check: instruction ${bad.i} refused with ${bad.code}`], cu: 0, slot: c.slot, unix: c.unix })).sig;
+          }
+          const r = await bridge.call<ExecResult>('exec', { payer: d.payer, ixs: d.ixs });
+          return (await record(d, r)).sig;
+        } finally {
+          if (real) inFlight.delete(d.sig);
         }
-        const r = await bridge.call<ExecResult>('exec', { payer: d.payer, ixs: d.ixs });
-        return (await record(d, r)).sig;
       }
       case 'getSignatureStatuses': {
         const c = await ctx();
