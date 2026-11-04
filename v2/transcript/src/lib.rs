@@ -2,11 +2,12 @@
 //! salted statement digest. The byte-level specification is `SPEC.md`; an
 //! independent Python implementation (`reference/transcript_ref.py`) pins it.
 //!
-//! - Every challenge is drawn in F_p^3 (`p01-ext3`) by rejection sampling,
+//! - Every challenge is drawn in the extension field [`Ext`] = F_p^4
+//!   (`p01-ext4`, lane ext4 2026-11-03; F_p^3 before) by rejection sampling,
 //!   never `u64 % p` (audit F52); every batch coefficient is its own random
 //!   element, none fixed at 1 (audit F02).
-//! - Query positions are drawn without modulo bias; grinding is 16 bits for
-//!   profile R ([`GRINDING_BITS_V2`]).
+//! - Query positions are drawn without modulo bias; grinding is 20 bits
+//!   ([`GRINDING_BITS_V2`]).
 //! - The statement digest binds the public inputs, the deployment and the
 //!   submitter (audit F05 / F55 / F70), and refuses non-canonical inputs (F28).
 //! - [`StarkTranscript`] enforces the order of protocol steps and every length.
@@ -28,8 +29,19 @@ pub use stark::{Params, StarkTranscript};
 pub use statement::{statement_digest, Statement, STATEMENT_DS};
 pub use transcript::{leading_zero_bits, Transcript, FS_DS};
 
-/// Grinding bits for profile R (founder decision D1, 2026-09-23).
-pub const GRINDING_BITS_V2: u8 = 16;
+/// The extension field every challenge lives in: F_p^4 = F_p[x]/(x^4 - 7).
+/// The one alias the v2 crates use, so the field is named in one place.
+pub type Ext = p01_ext4::Ext4;
+/// Encoded size of one [`Ext`] element (four canonical u64le limbs).
+pub const EXT_BYTES: usize = p01_ext4::EXT4_BYTES;
+/// Degree of [`Ext`] over F_p.
+pub const EXT_DEGREE: usize = 4;
+const _: () = assert!(EXT_BYTES == 8 * EXT_DEGREE);
+
+/// Grinding bits: 20 (lane ext4, 2026-11-03, FRONTIER.md section 4: with
+/// e = 4, blowup 32 and q = 61 the quantum line reaches the SHA-256 ceiling
+/// 256/3; 16 before, founder decision D1 of 2026-09-23).
+pub const GRINDING_BITS_V2: u8 = 20;
 
 /// Protocol steps. The discriminant is the domain-separation byte (SPEC §5).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]

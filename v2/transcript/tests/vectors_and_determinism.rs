@@ -7,12 +7,12 @@ mod common;
 mod py_vectors;
 
 use common::*;
-use p01_ext3::Ext3;
+use p01_ext4::Ext4;
 use p01_transcript_v2::{statement_digest, Sha2Backend, Statement};
 use py_vectors::*;
 
-fn e(c: [u64; 3]) -> Ext3 {
-    Ext3::from_canonical_u64s(c).unwrap()
+fn e(c: [u64; 4]) -> Ext4 {
+    Ext4::from_canonical_u64s(c).unwrap()
 }
 
 fn pis_bytes() -> Vec<u8> {
@@ -77,12 +77,28 @@ fn transcript_is_deterministic() {
 }
 
 #[test]
-fn grinding_nonce_meets_16_bits() {
+fn grinding_nonce_is_the_smallest_valid_one() {
     let inp = fixed_inputs(digest_for([0xA1; 32], &pis_bytes()));
     let o = run(&inp, None).unwrap();
     // smallest valid nonce: every smaller nonce is rejected by the verifier path
     for bad in [0, 1, o.nonce - 1] {
         assert!(run(&inp, Some(bad)).is_err(), "nonce {bad} must be rejected");
     }
-    assert_eq!(p01_transcript_v2::GRINDING_BITS_V2, 16);
+}
+
+#[test]
+fn deployed_grinding_matches_python() {
+    // The vector runs above grind 16 bits (cheap, many tests replay them); this
+    // one runs the deployed GRINDING_BITS_V2 = 20 (lane ext4, 2026-11-03) once.
+    assert_eq!(p01_transcript_v2::GRINDING_BITS_V2, 20);
+    let mut p = params();
+    p.grinding_bits = p01_transcript_v2::GRINDING_BITS_V2;
+    let inp = fixed_inputs(digest_for([0xA1; 32], &pis_bytes()));
+    let o = run_with(&inp, None, p).unwrap();
+    assert_eq!(o.nonce, PY_RUN_A20.nonce, "grinding nonce at 20 bits (smallest valid)");
+    assert_eq!(o.queries, PY_RUN_A20.queries.to_vec(), "query positions after 20-bit grinding");
+    assert_eq!(hex(&o.final_state), PY_RUN_A20.final_state, "final state");
+    // the verifier side accepts it and refuses the nonce just below
+    assert_eq!(run_with(&inp, Some(o.nonce), p).unwrap(), o);
+    assert!(run_with(&inp, Some(o.nonce - 1), p).is_err());
 }

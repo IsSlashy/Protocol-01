@@ -8,7 +8,7 @@
 //!
 //! (V35, V36, B25a, B25b, the four untested `Params::valid` clauses, are in
 //! `order_and_encoding.rs::params_are_validated`.)
-use p01_ext3::Ext3;
+use p01_ext4::Ext4;
 use p01_transcript_v2::{leading_zero_bits, Error, Params, Sha2Backend, StarkTranscript, Step};
 
 type T = StarkTranscript<Sha2Backend>;
@@ -30,18 +30,18 @@ fn params() -> Params {
 /// Runs every step up to (not including) grinding.
 fn to_grinding(t: &mut T, p: &Params) {
     t.commit_trace(&vec![1u8; p.commitment_bytes]).unwrap();
-    let mut c = vec![Ext3::ZERO; p.num_composition_coeffs];
+    let mut c = vec![Ext4::ZERO; p.num_composition_coeffs];
     t.draw_composition_coeffs(&mut c).unwrap();
     t.commit_quotient(&vec![2u8; p.commitment_bytes]).unwrap();
     t.draw_ood_point().unwrap();
-    t.absorb_ood_evals(&vec![0u8; 24 * p.num_ood_evals]).unwrap();
-    let mut d = vec![Ext3::ZERO; p.num_deep_coeffs];
+    t.absorb_ood_evals(&vec![0u8; 32 * p.num_ood_evals]).unwrap();
+    let mut d = vec![Ext4::ZERO; p.num_deep_coeffs];
     t.draw_deep_coeffs(&mut d).unwrap();
     for _ in 0..p.num_fri_layers {
         t.commit_fri_layer(&vec![3u8; p.commitment_bytes]).unwrap();
         t.draw_fri_fold().unwrap();
     }
-    t.absorb_fri_final_poly(&vec![0u8; 24 * p.fri_final_poly_len]).unwrap();
+    t.absorb_fri_final_poly(&vec![0u8; 32 * p.fri_final_poly_len]).unwrap();
 }
 
 #[test]
@@ -75,7 +75,7 @@ fn refused_composition_count_leaves_state_unchanged() {
     t.commit_trace(&[1u8; 32]).unwrap();
     let s0 = t.state();
     for n in [0usize, 1, 3, 64] {
-        let mut c = vec![Ext3::ZERO; n];
+        let mut c = vec![Ext4::ZERO; n];
         assert!(
             matches!(t.draw_composition_coeffs(&mut c), Err(Error::WrongLength { step: Step::CompositionCoeffs, .. })),
             "count {n}"
@@ -85,7 +85,7 @@ fn refused_composition_count_leaves_state_unchanged() {
     // the right count still draws the same coefficients as a transcript that never saw a refusal
     let mut fresh = T::new(&[7; 32], p).unwrap();
     fresh.commit_trace(&[1u8; 32]).unwrap();
-    let (mut a, mut b) = (vec![Ext3::ZERO; 2], vec![Ext3::ZERO; 2]);
+    let (mut a, mut b) = (vec![Ext4::ZERO; 2], vec![Ext4::ZERO; 2]);
     t.draw_composition_coeffs(&mut a).unwrap();
     fresh.draw_composition_coeffs(&mut b).unwrap();
     assert_eq!(a, b);
