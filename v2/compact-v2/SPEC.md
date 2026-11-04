@@ -1,6 +1,6 @@
 # p01-compact-v2: specification
 
-Status: WP4 and WP4b implemented, revision 5, 2026-09-27. Nothing here is deployed. The crate compiles for the host, `x86_64-unknown-none` and `wasm32-unknown-unknown`, it is a member of the `v2/` workspace, and its tests run (§17 for WP4, §20 for WP4b). This file is the contract for WP5 (the AIRs), WP6 (the verifier-v2 program), WP7 (the hiding evidence) and WP9 (the clients). Any change to a byte below changes every proof.
+Status: WP4 and WP4b implemented, revision 5, 2026-09-27; revision 6 (lane ext4 of the frontier run, 2026-11-03 to 11-04) moves the format to F_p^4 and profile V61. Nothing here is deployed. The crate compiles for the host, `x86_64-unknown-none` and `wasm32-unknown-unknown`, it is a member of the `v2/` workspace, and its tests run (§17 for WP4, §20 for WP4b). This file is the contract for WP5 (the AIRs), WP6 (the verifier-v2 program), WP7 (the hiding evidence) and WP9 (the clients). Any change to a byte below changes every proof.
 
 **What revision 2 changes.** The hiding analysis of 2026-09-23 found that DESIGN-V2 and revision 1 of this spec copied v1's lift and randomizer columns. With them, v2 would inherit v1's limit: the whole view is identically distributed only outside a rank-condition event, so the defensible v1 statement is a statistical distance (2^-52.92 per certified proof), never an equality. Revision 2 adopts the construction of Haböck and Al Kindi, IACR ePrint 2024/1037 (HK24), §4.1: a randomized quotient split, a FRI mask polynomial opened only at the FRI query points, at least 150 mask rows per constrained column, no next-row openings, and salted Merkle leaves. §12 states the resulting theorem, its assumptions, the counts, the simulator and the random-oracle residual. The proof grows from 97,584 to 98,496 bytes and stays at 26 chunks.
 
@@ -10,52 +10,59 @@ Status: WP4 and WP4b implemented, revision 5, 2026-09-27. Nothing here is deploy
 
 **What revision 5 changes (WP4b, 2026-09-27).** (1) The crate is generic over a shape descriptor (`shape::Shape`): the trace length, the constrained columns, the queries, the fragments, the public-input felts and the witness rows (plus the composition coefficients drawn, the output records the buffer carries, and the header and statement identifiers). Every other count and offset is derived once, and each profile pins its numbers with compile-time assertions (`params.rs`, `layout.rs`, `zk.rs`, `envelope.rs`, `test_air.rs`). (2) Profile R is the format of revision 4, byte for byte: `tests/profile_r_bytes.rs` holds eleven honest and faulty R proofs to the SHA-256 of the proofs the committed WP4 code made from the same witnesses and sources. (3) Profile V48 is added: the value join-split (VJS) shape of SPEC-DELTA-V2-VALUE §1.2 (founder decision D-V2), with w_c = 61 as WP5's placeholder and q following w_c by the calculator rule (48 below 64 columns, 49 from 64). §19 gives its parameters, layout, counts and calculator figures. (4) Profile V36 is pinned as the tested fallback of founder decision D-V19 (2026-09-27), used only if the WP10 latency gate fails with V48: the V48 descriptor with q = 36 in 6 fragments of 6, with its own header shape field and air id (3 and 3), §19.5. SPEC-DELTA-V2-VALUE gained this item while WP4b ran: the version the lane started from rejected V36 (§20). Its ninth design round then gave the last two of the 40 public-input felts a meaning (index 38 the tree index g, 39 the era; they had been padding), so the VJS-shaped test AIR fills all 40 slots, and the padding rule is tested on the shape's other test circuit (36 public inputs) and on the probe AIR of `tests/round_trip.rs` (§19.1, §20). (5) The one envelope change of founder decision D-V10: leased protocol-owned buffers beside the per-flow buffer, which stays as committed and always accepted (§10.1, `lease.rs`). (6) Every WP4 test runs on every pinned shape, the Merkle known answers are rebuilt for V48 and V36 with the unchanged leaf format, `tools/security-levels/tests/v2_format.rs` pins V48 and V36 and recomputes V48's q with the calculator, and the WP4 mutation set runs on the generic code with the WP4b mutants added (§20). Interfaces moved: the AIR names its shape (`AirV2::Shape`) and takes the shape's fixed-length arrays; a statement is a `PublicStatement<S>` (circuit id and limbs); `ProofView`, `verify_fragment`, `ProverInput` and the layout functions take the shape; a fragment may hold fewer queries than the others when q is not a multiple of the fragment count (V48 at q = 49: 9 fragments, the last with one query). `verify::finalize` checks what it checked; only its types are the shape's.
 
+**What revision 6 changes (lane ext4, 2026-11-03 to 11-04; branch `feat/ext4-ceiling`).** The run's calculation (`FRONTIER.md` of the frontier run, §1 to §5) found that F_p^3 caps the quantum line near 66 bits whatever q is, because the field terms of the Johnson regime bind; F_p^4 lifts them above the query term, and the SHA-256 ceiling (128 classical, 256/3 = 85.33 quantum) is reached at q = 61 with g = 20. (1) The extension field is F_p^4 = F_p[x]/(x^4 - 7) (crate `p01-ext4`; `p01_transcript_v2::Ext` is the one alias every crate uses), encoded as 32 bytes, c0 ‖ c1 ‖ c2 ‖ c3, each canonical. Every challenge is in F_p^4, and the Galois closure of z has at most 4 points (§12.2). (2) Profile V61 replaces V48 as the shape of the value join-split: q = 61, g = 20, blowup 32, 16 fragments of 4 queries (the last with 1), header shape field 4, air id 4 (§2, §7, §8, §19.6). (3) Profiles R, V48 and V36 are retired: their descriptors, their tests and the profile-R byte identity (`tests/profile_r_bytes.rs`, which pinned F_p^3 proofs) are removed from the crate. Their text stays below as the record of what WP4 and WP4b built and measured. (4) The VJS AIR's constraints are unchanged. Only `WITNESS_ROWS` (3,844 = n - 252) and the idle slots move; phase 2 is split across 4 transactions by measured compute units (§9, §11). (5) Sections 3 to 6, 9, 10 and 12.4 to 12.7 describe the construction and keep profile R's numbers as revision 5 wrote them; read F_p^3 as F_p^4, 24 bytes as 32, and the closure factor 3 as 4. The live numbers are in §2, §7, §8, §11, §12.3, §13 and §19.6.
+
 Tags: [M] measured, with its source · [D] derived by arithmetic from [M] values · [E] estimate · [WP5] a placeholder the AIR work must confirm.
 
 Sources: DESIGN-V2 (profile R, uniform envelope), `v2/ext3` (F_p^3), `v2/transcript/SPEC.md` (Fiat-Shamir, statement digest), `v2/poseidon2/SPEC.md` (note-tree hash), the WP0f report (SBF primitive costs), v1 `stark/src/compact.rs` and `programs/p01_stark_verifier/src/*` (what is reused), `docs/UNIFORM-MASKING-2026-09-11.md` and `docs/zk-simulation-argument.md` (v1 mask counting and its lessons), `docs/SECURITY-LEVELS.md` (every security figure), the 2026-09-23 hiding analysis in the v2 run's scratchpad (`zk-proof/THEORY.md` §4, §6, §11; `ATTACKS.md` §2, §6; `ZK-PROOF-PLAN.md` §3.5), and the papers of §18.
 
-Notation: `H` = SHA-256. `‖` = concatenation. `p = 2^64 - 2^32 + 1`. `F_p^3 = F_p[x]/(x^3 - x - 1)`. Felts are 8-byte u64 little-endian, canonical (< p); F_p^3 elements are 24 bytes, `c0 ‖ c1 ‖ c2`, each canonical. Decoders refuse, never reduce (audit F28): `Error::NonCanonical { offset }` names the offset of the felt, or of the 24-byte value for an F_p^3 element (`tests/decoders.rs` covers every decoded position). `w_c` = constrained columns, `k` = quotient chunks, `h_p` = chunk-randomizer length, `m` = split stride, `b` = mask rows per constrained column, `R` = the FRI mask polynomial.
+Notation: `H` = SHA-256. `‖` = concatenation. `p = 2^64 - 2^32 + 1`. `F_p^4 = F_p[x]/(x^4 - 7)` (revision 6; revisions 1 to 5 used `F_p^3 = F_p[x]/(x^3 - x - 1)`). Felts are 8-byte u64 little-endian, canonical (< p); F_p^4 elements are 32 bytes, `c0 ‖ c1 ‖ c2 ‖ c3`, each canonical (F_p^3 elements were 24 bytes). Decoders refuse, never reduce (audit F28): `Error::NonCanonical { offset }` names the offset of the felt, or of the 24-byte value for an F_p^3 element (`tests/decoders.rs` covers every decoded position). `w_c` = constrained columns, `k` = quotient chunks, `h_p` = chunk-randomizer length, `m` = split stride, `b` = mask rows per constrained column, `R` = the FRI mask polynomial.
 
 ## 1. Scope
 
 - Profile R (WP4): one proof shape for C6v2 (insert: C, old_root, new_root, leaf_index) and C7v2 (spend: N, root, pool_tag, bind), per decision D6. The shape fixes every length, every count and the transcript schedule, so a proof, its upload and its verification fragments are identical in form for both circuits.
 - Profile V48 (WP4b): one proof shape for the value join-split of SPEC-DELTA-V2-VALUE (circuit 8, air id 2, 40 public-input felts), §19.
-- Profile V36 (WP4b): the V48 shape with 36 queries, the tested fallback of founder decision D-V19 (circuit 8, air id 3, 40 public-input felts), §19.5. The three shapes differ in the header's shape field, in their air ids and in their lengths, so a proof of one is never read as a proof of another (`tests/shapes.rs`). The sections below state profile R's numbers unless they name V48 or V36.
+- Profile V36 (WP4b): the V48 shape with 36 queries, the tested fallback of founder decision D-V19 (circuit 8, air id 3, 40 public-input felts), §19.5.
+- Profile V61 (revision 6, the only profile the crate builds): the value join-split over F_p^4 with 61 queries and 20 grinding bits (circuit 8, air id 4, header shape field 4, 40 public-input felts), §2 and §19.6. R, V48 and V36 are retired; the bullets above are their record. The three shapes differ in the header's shape field, in their air ids and in their lengths, so a proof of one is never read as a proof of another (`tests/shapes.rs`). The sections below state profile R's numbers unless they name V48 or V36.
 - DEEP-ALI over one batched arity-2 FRI. Every challenge is in F_p^3.
 - Hiding by construction (§12). A simulator that never sees the witness outputs the whole view of the interactive proof with the identical distribution, for every witness and every challenge. The compiled proof adds a random-oracle residual of at most `q_H·N_u·2^-256 + q_H·(N_P + ν + 2)·2^-256 + q_H^2·2^-256` (§12.5). This is proven on paper here, and WP7 tests it.
-- The proof has a FIXED length: **98,496 bytes** [D] (§7), 26 chunks of 3,840 bytes, for profile R; **173,664 bytes** for profile V48 at w_c = 61, 46 chunks with its two output records (§19); **133,344 bytes** for profile V36, 36 chunks with the same records (§19.5). Every proof the prover makes has that length [M] (`tests/round_trip.rs`, both circuit shapes, several witnesses; log `40-final-workspace-test.log` in `v2-run/logs/v2c-wp4-resume/`).
-- The 36 queries are verified in **4 independent fragments** of 9 (§8); profile V48's 48 in 8 fragments of 6, profile V36's 36 in 6 fragments of 6. The AIR identity at the out-of-domain point is checked once, in the consuming transaction (§9).
+- The proof has a FIXED length: **230,144 bytes** for profile V61, 61 chunks with its two output records [M: every V61 proof the tests make has that length, `tests/round_trip.rs`] (§7, §19.6). Retired profiles: **98,496 bytes** [D], 26 chunks of 3,840 bytes, for profile R; **173,664 bytes** for profile V48 at w_c = 61, 46 chunks with its two output records (§19); **133,344 bytes** for profile V36, 36 chunks with the same records (§19.5). Every proof the prover makes has that length [M] (`tests/round_trip.rs`, both circuit shapes, several witnesses; log `40-final-workspace-test.log` in `v2-run/logs/v2c-wp4-resume/`).
+- Profile V61's 61 queries are verified in **16 independent fragments**, 15 of 4 and the last of 1 (§8). Retired profiles: the 36 queries in **4 independent fragments** of 9; profile V48's 48 in 8 fragments of 6, profile V36's 36 in 6 fragments of 6. The AIR identity at the out-of-domain point is checked once, in the consuming transaction (§9).
 
-## 2. Parameters (profile R)
+## 2. Parameters (profile V61)
 
-Profiles V48 and V36 are in §19; the three profiles are `shape::Shape` implementations in `params.rs`.
+Profile R's table of revisions 1 to 5 is the R column of §19.1; V48 and V36 are there too. `shape::Shape` for `ProfileV61` in `params.rs` holds these values, and the `const` asserts below its definition pin every derived number.
 
 | Symbol | Value | Source / status |
 |---|---|---|
-| e (extension degree) | 3 | D1, `v2/ext3` |
-| n (trace rows) | 2^10 = 1,024 | DESIGN-V2 §2 [WP5] |
-| blowup | 32 (rate 1/32) | profile R |
-| \|D0\| (LDE) | 2^15 = 32,768, coset 7·<omega> | profile R |
-| w_c (constrained columns) | 31 | DESIGN-V2's 31. The 2 lift columns are gone: the randomized split replaces them (§12) [WP5] |
-| mask columns | 3: the base coordinates of R ∈ F_p^3[X], degree < n, every row random | HK24 Protocol 2; they replace DESIGN-V2's 3 randomizer columns |
-| trace-tree width | 34 felts per row (31 + 3) | this spec |
-| b (mask rows per constrained column) | at least 150 = 2(e·n_F + n_D) = 4q + 6 | HK24 eq. (10) [WP5 picks b] |
-| k (quotient chunks, F_p^3 coefficients, degree < n) | 8 | calculator assumption A2 [WP5] |
-| h_p (F_p^3 coefficients per chunk randomizer) | 73 = n_F + n_D = 2q + 1 | HK24 eq. (9) |
-| m (split stride) | 951 = n - h_p | this spec (§6.2) |
-| composition degree | < 7,681 = (k - 1)·m + n | this spec [WP5] |
-| C (composition coefficients drawn) | 64 for both circuits | calculator assumption A3 |
-| DEEP coefficients drawn | 40 = 31 gamma + 8 delta + beta_0 | option B of Q12, decided 2026-09-23 (§6.3) |
-| L (functions batched into layer 0) | 40 = 31 two-point column quotients + 8 chunk quotients + R | §13; `params::BATCHED_FUNCTIONS` |
-| q (queries, drawn with replacement) | 36 | profile R, transcript SPEC §3 |
-| g (grinding bits) | 16 | `GRINDING_BITS_V2` |
-| Merkle cap height | 5 (32 nodes, 1,024 bytes per commitment) | DESIGN-V2 |
-| leaf salt | 32 bytes in every trace and quotient leaf; none in FRI leaves | §4, §12.5 |
-| FRI | arity 2, **5 folds**, 4 committed layers, final polynomial of **32 coefficients** on a final domain of 1,024 points; degree bound on layer 0 = 1,024 = n | §6, §13 |
-| fragments | 4 × 9 queries | §8 |
-| public inputs | 16 felts for both circuits (C6v2: 13 + 3 zeros) | §9 |
+| e (extension degree) | 4: F_p^4 = F_p[x]/(x^4 - 7) | `v2/ext4` (x^4 - 7 irreducible: 7 is a non-residue and p = 1 mod 4) |
+| n (trace rows) | 2^12 = 4,096 | the VJS AIR (`v2/vjs`, `TRACE_ROWS`) |
+| blowup | 32 (rate 1/32) | unchanged |
+| \|D0\| (LDE) | 2^17 = 131,072, coset 7·<omega> | 32n |
+| w_c (constrained columns) | 61 | the VJS AIR |
+| mask columns | 4: the base coordinates of R ∈ F_p^4[X], degree < n, every row random | HK24 Protocol 2 |
+| trace-tree width | 65 felts per row (61 + 4) | w_c + e |
+| b (mask rows per constrained column) | at least 252 = 2(e·n_F + n_D) = 4q + 8 | HK24 eq. (10), §12.3 |
+| witness rows | 3,844 = n - b, what the VJS AIR declares (`WITNESS_ROWS`) | `zk.rs`, `v2/vjs/src/layout.rs` |
+| k (quotient chunks, F_p^4 coefficients, degree < n) | 8 | unchanged |
+| h_p (F_p^4 coefficients per chunk randomizer) | 123 = n_F + n_D = 2q + 1 | HK24 eq. (9) |
+| m (split stride) | 3,973 = n - h_p | §6.2 |
+| composition degree | < 31,907 = (k - 1)·m + n | §6.2; the VJS AIR's composition has degree at most 28,790 (3,968 + 7 × 4,095 over Z_T of degree 3,843, `v2/vjs/src/constraints.rs` header, `v2/vjs/tests/theorem_h.rs`); `prove` refuses one that does not fit, and every V61 round trip proves |
+| C (composition coefficients drawn) | 256 | the VJS AIR |
+| DEEP coefficients drawn | 70 = 61 gamma + 8 delta + beta_0 | option B of Q12 |
+| L (functions batched into layer 0) | 70 = 61 + 8 + R | §13 |
+| OOD values | 130 = 61 T_c(z) + 61 T_c(z·g) + 8 ĉ_j(z) | 2w_c + k |
+| q (queries, drawn with replacement) | 61 | the smallest q whose quantum line reaches 256/3 at g = 20 (§13; `tools/security-levels/tests/v2_format.rs`) |
+| g (grinding bits) | 20 | `GRINDING_BITS_V2` |
+| Merkle cap height | 5 (32 nodes, 1,024 bytes per commitment) | unchanged |
+| leaf salt | 32 bytes in every trace and quotient leaf; none in FRI leaves | unchanged |
+| FRI | arity 2, 5 folds, 4 committed layers, final polynomial of 128 coefficients on a final domain of 4,096 points; degree bound on layer 0 = n | unchanged rule (n/32 on \|D0\|/32) |
+| fragments | 16: fragments 0 to 14 hold 4 queries, fragment 15 holds 1 | §8, set by measured CU (§11) |
+| public inputs | 40 felts | the VJS AIR |
+| circuit id, air id, header shape field | 8, 4, 4 | a V48 proof (air id 2, shape 2) is refused as a V61 proof |
+| output records in the buffer | 2 × 1,344 bytes | unchanged |
 
-`params.rs` holds these values; `layout.rs`, `envelope.rs` and `zk.rs` pin the numbers derived from them with `const` asserts. Every committed polynomial (constrained columns, mask columns, randomized chunks) has degree < n. So FRI enforces n on layer 0, and the rate, rho+ and the LDE size are those of revision 1 (`params.rs` asserts `FRI_DEGREE_BOUND == TRACE_LEN`).
+`layout.rs`, `envelope.rs` and `zk.rs` pin the numbers derived from these with `const` asserts. Every committed polynomial (constrained columns, mask columns, randomized chunks) has degree < n. So FRI enforces n on layer 0, and the rate, rho+ and the LDE size are those of revision 1 (`params.rs` asserts `FRI_DEGREE_BOUND == TRACE_LEN`).
 
 ## 3. Domains and encodings
 
@@ -185,50 +192,54 @@ Measured [M] on the test AIR of this shape (`examples/prove_timing.rs`, 15 proof
 
 ## 7. Wire format, byte by byte
 
-`Proof = HEADER ‖ Q_0 ‖ Q_1 ‖ … ‖ Q_35`, where `Q_i` is query i in draw order. Length **98,496 bytes**, always. `ProofView::new` refuses any other length, and a wrong magic, version or shape.
+`Proof = HEADER ‖ Q_0 ‖ Q_1 ‖ … ‖ Q_60`, where `Q_i` is query i in draw order. Length **230,144 bytes** for profile V61, always [M: `tests/round_trip.rs`, `tests/wire.rs`]. `ProofView::new` refuses any other length, and a wrong magic, version or shape. The offsets are pinned in `layout.rs`.
 
-**Header** (8,640 bytes):
+**Header** (14,448 bytes):
 
 | Offset | Bytes | Field |
 |---|---|---|
 | 0 | 4 | magic `P1V2` |
 | 4 | 2 | version, u16 LE = 2 |
-| 6 | 2 | shape, u16 LE = 1 (profile R, C6v2/C7v2). Not a circuit id: nothing on the wire names the circuit |
+| 6 | 2 | shape, u16 LE = 4 (profile V61). Not a circuit id: nothing on the wire names the circuit |
 | 8 | 32 | statement salt (the statement digest's salt; not a leaf salt) |
-| 40 | 1,024 | trace cap (31 constrained + 3 mask columns) |
+| 40 | 1,024 | trace cap (61 constrained + 4 mask columns) |
 | 1,064 | 1,024 | quotient cap |
-| 2,088 | 1,680 | 70 OOD values: T_0..30(z), T_0..30(z·g), ĉ_0..7(z) |
-| 3,768 | 1,024 | cap of FRI layer 1 |
-| 4,792 | 1,024 | cap of FRI layer 2 |
-| 5,816 | 1,024 | cap of FRI layer 3 |
-| 6,840 | 1,024 | cap of FRI layer 4 |
-| 7,864 | 768 | final polynomial, 32 coefficients, ascending |
-| 8,632 | 8 | grinding nonce, u64 LE |
+| 2,088 | 4,160 | 130 OOD values: T_0..60(z), T_0..60(z·g), ĉ_0..7(z), 32 bytes each |
+| 6,248 | 1,024 | cap of FRI layer 1 |
+| 7,272 | 1,024 | cap of FRI layer 2 |
+| 8,296 | 1,024 | cap of FRI layer 3 |
+| 9,320 | 1,024 | cap of FRI layer 4 |
+| 10,344 | 4,096 | final polynomial, 128 coefficients, ascending |
+| 14,440 | 8 | grinding nonce, u64 LE |
 
-**One query** (2,496 bytes). The offsets are relative to the start of the query, and query i starts at 8,640 + 2,496·i. `j` is the pair index of §3.
+**One query** (3,536 bytes). The offsets are relative to the start of the query, and query i starts at 14,448 + 3,536·i. `j` is the pair index of §3 (j < 2^16; the pair is (x_j, x_(j + 2^16)) = (x_j, -x_j)).
 
 | Offset | Bytes | Field |
 |---|---|---|
-| 0 | 272 | trace-tree row at position j (point x_j): 31 constrained felts, then R_0, R_1, R_2 |
-| 272 | 272 | trace-tree row at position j + 2^14 (point -x_j) |
-| 544 | 32 | trace leaf salt |
-| 576 | 288 | trace path, 9 siblings |
-| 864 | 192 | ĉ_0..7 at x_j |
-| 1,056 | 192 | ĉ_0..7 at -x_j |
-| 1,248 | 32 | quotient leaf salt |
-| 1,280 | 288 | quotient path, 9 siblings |
-| 1,568 | 24 | layer 1: sibling value |
-| 1,592 | 256 | layer 1: path, 8 siblings |
-| 1,848 | 24 | layer 2: sibling |
-| 1,872 | 224 | layer 2: path, 7 |
-| 2,096 | 24 | layer 3: sibling |
-| 2,120 | 192 | layer 3: path, 6 |
-| 2,312 | 24 | layer 4: sibling |
-| 2,336 | 160 | layer 4: path, 5 |
+| 0 | 520 | trace-tree row at position j (point x_j): 61 constrained felts, then R_0, R_1, R_2, R_3 |
+| 520 | 520 | trace-tree row at position j + 2^16 (point -x_j) |
+| 1,040 | 32 | trace leaf salt |
+| 1,072 | 352 | trace path, 11 siblings |
+| 1,424 | 256 | ĉ_0..7 at x_j |
+| 1,680 | 256 | ĉ_0..7 at -x_j |
+| 1,936 | 32 | quotient leaf salt |
+| 1,968 | 352 | quotient path, 11 siblings |
+| 2,320 | 32 | layer 1: sibling value |
+| 2,352 | 320 | layer 1: path, 10 siblings |
+| 2,672 | 32 | layer 2: sibling |
+| 2,704 | 288 | layer 2: path, 9 |
+| 2,992 | 32 | layer 3: sibling |
+| 3,024 | 256 | layer 3: path, 8 |
+| 3,280 | 32 | layer 4: sibling |
+| 3,312 | 224 | layer 4: path, 7 |
+
+Bytes hashed per leaf [D, §4's format]: trace 2 + 32 + 2 × 520 = 1,074, quotient 2 + 32 + 2 × 256 = 546, FRI 2 + 2 × 32 = 66. `tests/merkle_known_answers.rs` rebuilds every tree of a V61 proof from raw SHA-256 with these numbers.
+
+Profile R's tables of revisions 1 to 5 (header 8,640 bytes, query 2,496 bytes, proof 98,496 bytes) are in the history of this file; the two paragraphs below are profile R's and stay as its record.
 
 **Sibling only.** For a committed layer the verifier has already computed one slot of the pair (the fold of the layer below). The proof carries the other slot. The leaf is rebuilt with the computed value in its slot (low if the position is below half, high otherwise), so a wrong computed value fails the Merkle check exactly as a wrong opened value would.
 
-**Nothing is variable.** No length prefixes, no query count, no position, no deduplication of shared paths. A duplicated position (probability ~0.04 for 36 draws over 2^14 pairs [D]) is opened twice.
+**Nothing is variable.** No length prefixes, no query count, no position, no deduplication of shared paths. A duplicated position is opened twice (probability about 1 - prod_{i<61}(1 - i/2^16) ≈ 0.027 for 61 draws over 2^16 pairs at V61 [D]; ~0.04 for 36 draws over 2^14 pairs at R).
 
 **What changed from revision 1** (97,584 bytes) [D]: the header loses 240 bytes (80 → 70 OOD values: no lift or randomizer column has one). Each query gains 32: the two rows lose 32 bytes (36 → 34 felts), and the two salts add 64. Net +912 bytes, still 26 chunks. DESIGN-V2 estimated about 158 KB with four trace rows and two trace paths per query, both values of every FRI pair, and full paths. This format drops all three, and caps save 5 levels on each of the 6 paths of a query.
 
@@ -246,15 +257,15 @@ Measured [M] on the test AIR of this shape (`examples/prove_timing.rs`, 15 proof
 
 ## 8. Fragments
 
-- Fragment f (0..3) owns queries 9f .. 9f + 8, the byte range `[8,640 + 22,464·f, 8,640 + 22,464·(f + 1))`. For any shape, fragment f owns queries f·QPF .. min((f + 1)·QPF, q) with QPF = ceil(q / fragments), and no fragment is empty (`shape::fragment_queries`): profile V48 has 8 fragments of 6, profile V36 6 of 6.
+- Profile V61: fragment f (0..15) owns queries 4f .. min(4f + 3, 60), the byte range `[14,448 + 14,144·f, 14,448 + 14,144·(f + 1))`, clamped to the proof for fragment 15, which owns query 60 alone. Four queries is the most a fragment can verify under the margin rule of §11: 941,863 CU measured for the worst fragment of a leased payment, against a cap of 958,801 (§11). Profile R: fragment f (0..3) owned queries 9f .. 9f + 8. For any shape, fragment f owns queries f·QPF .. min((f + 1)·QPF, q) with QPF = ceil(q / fragments), and no fragment is empty (`shape::fragment_queries`): profile V48 has 8 fragments of 6, profile V36 6 of 6.
 - **Input:** the statement digest (32 bytes, salted, so it reveals neither the circuit nor the public inputs) and the whole proof (read-only).
 - **Work:**
   1. Replay the whole transcript from the header (§5), including the proof of work.
   2. Precompute `sum gamma_c T_c(z)`, `sum gamma_c T_c(z·g)`, their slope over (z·g - z) and `sum delta_j ĉ_j(z)` (`deep::DeepPrecomp`).
-  3. For each of its 9 queries: the two salted layer-0 openings to their caps, D̂ at x_j and -x_j, fold 0, then for layers 1..4 the Merkle check of the rebuilt leaf and the fold, and finally the final polynomial at the layer-5 point equal to the folded value.
+  3. For each of its queries (4 at V61, 9 at R): the two salted layer-0 openings to their caps, D̂ at x_j and -x_j, fold 0, then for layers 1..4 the Merkle check of the rebuilt leaf and the fold, and finally the final polynomial at the layer-5 point equal to the folded value.
 - **Output:** a receipt holding the fragment index and the transcript's final state.
 - **Independence.** No fragment reads another's output, and none writes the buffer. They can run in any order, in parallel, in the same slot.
-- **Completeness.** Four receipts with the same final state, plus phase 2, check everything a monolithic verifier checks. Every query is checked by exactly one fragment. The header is replayed by all of them and by phase 2.
+- **Completeness.** The fragment receipts (16 at V61, 4 at R) with the same final state, plus phase 2, check everything a monolithic verifier checks. Every query is checked by exactly one fragment. The header is replayed by all of them and by phase 2.
 
 ## 9. Phase 2 (Finalize, in the consuming transaction)
 
@@ -306,7 +317,33 @@ This is the one change of the committed envelope (SPEC-DELTA-V2-VALUE §1.1, §6
 
 **Tests.** `tests/lease.rs`: each rule has a negative test with a positive control, on every shape where the chunk and fragment counts matter, and a mutant that removes or weakens it (§20).
 
-## 11. Compute-unit estimates
+## 11. Compute units
+
+### 11.1 Profile V61, measured (revision 6)
+
+Every figure is [M], measured in litesvm on the SBF builds of this tree (cargo-build-sbf 3.1.9, the solana-release 3.1.9 toolchain), on 2026-11-04, logs in `D:/Protocol-01-runs/frontier-2026-11-03/logs/ext4/`.
+
+**Primitives** (`programs/p01_stark_verifier_v2/tests/ext4_mul_cu.rs` on the probe program `tests/ext4_probe`, slope over 8 to 128 repetitions, log `25-ext4_mul_cu.log`): Felt multiply 87.50; F_p^4 add 61.12; F_p^4 multiply 1,059.81 (Karatsuba over F_p^2, the form the verifier uses), against 1,495.12 with a wide accumulation and 1,489.62 schoolbook; F_p^4 square 952.72 (through F_p^2), against 1,089.22; F_p^4 × F_p 340.27; the SBF multiply with a base-field operand 346.27, with general operands 1,064.81; Frobenius 94.00; inverse (through the norm to F_p) 7,932.88. An F_p^3 multiply in the same build: 585.22.
+
+**What bought the margin** (lane ext4; each is a cheaper evaluation of the same value, and a test holds it to the form it replaces): the Karatsuba multiply and the F_p^2 squaring (`v2/ext4`); on SBF only, the 4-multiply path when an operand is in the base field; the base-field inverse by an addition chain of 64 squarings and 9 multiplies, in place of exponentiation by p - 2 (`v2/ext3`); the domain points x_j and 1/x_j from compile-time tables of the squares of omega (`domain.rs`, `tests/domain_tables.rs` over all 131,072 positions); in phase 2, 1/Z_T by pairs of factors with the pair coefficients stepped geometrically, the powers of g from a 12-entry table, each part's own event denominators only, and the row indicators with their numerator folded into the batch inversion (`v2/vjs/src/air.rs`, `v2/vjs/tests/phase2_context.rs`). No constraint and no check changed. The first V61 build took 1,125,483 CU for the work of a 4-query fragment without the batch inversion (log `18-measure-cu_v2.txt`), 966,005 after these changes; with the batch inversion, the worst leased fragment went from 966,498 CU with the Karatsuba multiply alone (log `21-measure-cu_v2.txt`, over the cap) to 942,675.
+
+**Per transaction**, the worst over the four flows the suite runs (payment, merge, envelope creation, envelope draw), totals of the transaction with its compute-budget instruction (`tests/cu_v2.rs`, log `26-measure-cu_v2.txt`). The margin rule is WP6's: at most 1,399,850 / 1.46 = 958,801 CU, with 1,000 CU of spread between proofs; lane ext4 applies the same rule to the phase-2 parts.
+
+| Transaction | Worst CU | Worst flow | Room under 958,801 |
+|---|---|---|---|
+| verify_fragment, 4 queries (fragments 0 to 14) | 942,675 | merge | 16,126 |
+| verify_phase2_part 0: periodic columns, resets, 1/Z_T, transitions | 942,137 | merge | 16,664 |
+| verify_phase2_part 1: event rows 0 to 15 | 736,282 | envelope creation | 222,519 |
+| verify_phase2_part 2: event rows 16 to 31 | 767,877 | envelope creation | 190,924 |
+| verify_phase2_part 3: event rows 32 to 47 | 619,262 | envelope creation | 339,539 |
+
+For comparison, profile V48 measured live on devnet over 14 flows (2026-10-06): verify_fragment at most 956,318 and verify_phase2_part 830,451, about 2,500 CU under the same margin cap (`docs/CLAIMS-v2.md` W92 and W93; source `v2-run/WP10-DEPLOY.md` WP10c). Litesvm and devnet count the same program, but the V61 figures are litesvm figures only.
+
+**A fragment, piece by piece** (the cu-probe build, payment proof, log `26-measure-cu_v2.txt`): the fixed work (transcript replay and the DEEP precomputation) is 310,408 CU with the batch inversion of the layer-0 denominators, 302,378 without; a query then costs 157,204 CU on average with it (165,906 without). Four queries: 939,227 against 966,005. The batch inversion is what the program runs.
+
+**Phase 2, piece by piece** (same log): digest 788, transcript replay 129,271, OOD values and public inputs 10,588; then periodic columns 196,304, resets 69,872, 1/Z_T 232,220, transition constraints 299,250, the 48 event denominators 196,930, and the event rows from 8,359 to 75,723 CU each. The AIR identity at z in one piece is 2,502,421 CU, 2.6 times the cap, hence the split of §9 into 4 parts. Four parts is the least count at these costs: part 0 alone is 942,137, and two event parts would carry the three's 2,121,851 CU less one part's fixed work of 140,647, so one of them would take at least 990,602.
+
+### 11.2 Revision 1 estimates (profile R over F_p^3), kept as history
 
 Primitives [M] (WP0f, litesvm, cargo-build-sbf 3.1.9, sbpf v0): Felt mul 76.933, Felt add 12.180, Felt inv 10,556.9, F_p^3 mul (Karatsuba) 663.171, F_p^3 × F_p 227.139, SHA-256 node 161, path level 168.417, SHA-256 at 0.5 CU per byte. The leaf model here is 128.5 + 0.5·(bytes), calibrated on the 65-byte node [D]. An F_p^3 add is 3 Felt adds, ~36.5 [D]. A canonicity check is ~15 CU per felt [E].
 
@@ -370,28 +407,34 @@ Revision 1 of this spec copied the lift (2, then 3) and randomizer (3) columns. 
 
 ### 12.2 The construction against HK24, and the two changes
 
-HK24 (§18) proves a simulator with identical distribution against an honest verifier (their Theorem 7) for DEEP-ALI with the canonical split randomized by eq. (8). It needs witness randomizers of h >= 2(e·n_F + n_D) (eq. (10)), chunk randomizers of h_p >= n_F + n_D (eq. (9)), and the FRI mask R of Protocol 2: uniform on the batch degree bound, committed before the batching challenge, and opened only at the FRI query points (Lemma 2, the decoupling lemma). Here n_F = 1 (z; the translate z·g is the factor 2 in eq. (10)), n_D = 2q = 72, and e = 3. HK24 speaks of n_D query rounds; what its Lemma 1 needs is the number of domain points opened, and with pair leaves each query opens two. That gives h >= 150 and h_p >= 73.
+HK24 (§18) proves a simulator with identical distribution against an honest verifier (their Theorem 7) for DEEP-ALI with the canonical split randomized by eq. (8). It needs witness randomizers of h >= 2(e·n_F + n_D) (eq. (10)), chunk randomizers of h_p >= n_F + n_D (eq. (9)), and the FRI mask R of Protocol 2: uniform on the batch degree bound, committed before the batching challenge, and opened only at the FRI query points (Lemma 2, the decoupling lemma). Here n_F = 1 (z; the translate z·g is the factor 2 in eq. (10)) and e = 4 (revision 6; e = 3 before). HK24 speaks of n_D query rounds; what its Lemma 1 needs is the number of domain points opened, and with pair leaves each query opens two, so n_D = 2q. At V61, n_D = 122: h >= 2(4 + 122) = 252 and h_p >= 123 (profile R: n_D = 72, e = 3, h >= 150, h_p >= 73).
+
+**The Galois closure over F_p^4.** e enters eq. (10) as the size of the Galois closure of z over F_p: a base-coefficient column's value at z fixes its values at every conjugate of z. For F_p^4 the closure has at most 4 points, and fewer when z lies in a proper subfield. z is drawn from F_p^4 \ F_p (transcript SPEC §3), and the one proper subfield above F_p is F_p^2 = F_p[x^2] (the elements with c1 = c3 = 0; x^2 is a square root of 7, which is not a square in F_p). So z has 4 conjugates, or 2 when z ∈ F_p^2 (probability about p^2/p^4 = 2^-128 per draw); none lies in F_p, hence none in H or D0. The conjugates of z and those of z·g never coincide: z^(p^i) = g^(±1)·z for some 0 <= i < 4 gives, after applying the Frobenius until it returns to z, g^(±d) = 1 with d in {1, 2, 4}, false since g has order n = 4,096. The bound b >= 4q + 2e is an upper bound either way; a smaller closure only lowers what the mask must cover. What the subfield case changes is the law of T_c(z): T_c has base-field coefficients, so T_c(z) lies in F_p(z), which is F_p^2 when z does. Lemma 1 makes T_c(z) uniform on F_p(z), and a simulator must sample it there, not on all of F_p^4 (S_v2 step 2, §12.4; the test simulator `v2/vjs/tests/zk/sim.rs` does). With e = 3 the question did not arise: 3 is prime, so F_p^3 has no proper subfield above F_p.
 
 Two changes keep every committed polynomial below degree n. Neither touches what the lemmas use:
 
-1. **Row masks in place of v_H·r.** The mask part of a constrained column is Z_W·s, with s uniform of degree < b (THEORY Lemma 1). HK24 Lemma 1's proof needs only that the randomizer space maps onto the values at the Galois closure of the opened points. That holds for Z_W·F_p[X]_{<b} whenever b >= the closure's size, because Z_W and the closure's vanishing polynomial are coprime (no closure point lies in H). The price is an AIR requirement (A4b below).
+1. **Row masks in place of v_H·r.** The mask part of a constrained column is Z_W·s, with s uniform of degree < b (THEORY Lemma 1). HK24 Lemma 1's proof needs only that the randomizer space maps onto the values at the Galois closure of the opened points. That holds for Z_W·F_p[X]_{<b} whenever b >= the closure's size, because Z_W and the closure's vanishing polynomial are coprime (no closure point lies in H; for F_p^4 see the paragraph above). The price is an AIR requirement (A4b below).
 2. **Stride m = n - h_p in place of k̂.** HK24 Lemma 4's proof uses that the t_i are independent and uniform with h_p >= n_F + n_D, and that at a point p the map from (t_i(p)) to the chunk values is triangular with diagonal p^m ≠ 0. Neither depends on the stride. The price is the composition bound (A4c).
 
 ### 12.3 The counts, per column and per opened point
 
-Counting unit: one base-field dimension. For a polynomial with F_p coefficients, a value at a point of D0 counts 1, and a value at z or z·g counts 3 (the Galois closure of each has 3 points). For the chunks and R (F_p^3 coefficients) the unit is one F_p^3 value, with no closure factor. Counts are upper bounds: coinciding points only lower them. `zk.rs` pins every number.
+Counting unit: one base-field dimension. For a polynomial with F_p coefficients, a value at a point of D0 counts 1, and a value at z or z·g counts e = 4 (the Galois closure of each has at most 4 points, §12.2). For the chunks and R (F_p^4 coefficients) the unit is one F_p^4 value, with no closure factor. Counts are upper bounds: coinciding points only lower them. `zk.rs` pins every number. Profile V61 (q = 61, w_c = 61, n = 4,096):
 
-| Polynomial | Coefficients | Per query: opened | Per query: fixed, not opened | OOD | Total the randomness must cover (q = 36) | Randomness it carries | HK24 bound | Margin at the minimum |
+| Polynomial | Coefficients | Per query: opened | Per query: fixed, not opened | OOD | Total the randomness must cover (q = 61) | Randomness it carries | HK24 bound | Margin at the minimum |
 |---|---|---|---|---|---|---|---|---|
-| each constrained column T_c (31) | F_p, degree < n | T(x_j), T(-x_j): 2 | T(g·x_j), T(-g·x_j): 2, through the recombined quotient at ±x_j | T(z), T(z·g): 2 × 3 = 6 | **4q + 6 = 150** base dims | b mask rows | eq. (10): 2(e·n_F + n_D) = 150 | 0 at b = 150 |
-| R (3 mask columns, one F_p^3 polynomial) | F_p^3, degree < n | R(x_j), R(-x_j): 2 | none | none | 2q = 72 F_p^3 values (216 base dims) | all 1,024 F_p^3 coefficients (3,072 base dims): every row random | Lemma 2: uniform on the whole FRI bound (not a count) | not a count: no row of R may be fixed |
-| each chunk ĉ_i (8) | F_p^3, degree < n | ĉ_i(x_j), ĉ_i(-x_j): 2 | none | ĉ_i(z): 1 | 2q + 1 = **73** F_p^3 values; k - 1 = 7 of the 8 chunk values are free at each point: 7 × 73 × 3 = **1,533** base dims | t_1..t_7: 73 F_p^3 coefficients each, 511 in all (1,533 base dims) | eq. (9): n_F + n_D = 73 | 0 at h_p = 73 |
-| D̂ = D + R (FRI layer 0) | F_p^3, degree < n | D̂(±x_j): computed from the rows above, not sent | none | none | not applicable: computed, not sent | R | Lemma 2 | not applicable |
-| FRI layers 1 to 4 and the final polynomial | F_p^3 | 1 sibling per committed layer | none | none | 144 siblings + 32 coefficients | covered by R through Lemma 2 | not applicable | layer 4 (64 coefficients against ~71 opened values) is determined by the view in almost every proof, and layer 5 is sent whole: both are public, and the simulator builds them |
+| each constrained column T_c (61) | F_p, degree < n | T(x_j), T(-x_j): 2 | T(g·x_j), T(-g·x_j): 2, through the recombined quotient at ±x_j | T(z), T(z·g): 2 × 4 = 8 | **4q + 8 = 252** base dims | b = 252 mask rows (`WITNESS_ROWS` = 3,844) | eq. (10): 2(e·n_F + n_D) = 252 | 0 at b = 252 |
+| R (4 mask columns, one F_p^4 polynomial) | F_p^4, degree < n | R(x_j), R(-x_j): 2 | none | none | 2q = 122 F_p^4 values (488 base dims) | all 4,096 F_p^4 coefficients (16,384 base dims): every row random | Lemma 2: uniform on the whole FRI bound (not a count) | not a count: no row of R may be fixed |
+| each chunk ĉ_i (8) | F_p^4, degree < n | ĉ_i(x_j), ĉ_i(-x_j): 2 | none | ĉ_i(z): 1 | 2q + 1 = **123** F_p^4 values; k - 1 = 7 of the 8 chunk values are free at each point: 7 × 123 × 4 = **3,444** base dims | t_1..t_7: 123 F_p^4 coefficients each (3,444 base dims) | eq. (9): n_F + n_D = 123 | 0 at h_p = 123 |
+| D̂ = D + R (FRI layer 0) | F_p^4, degree < n | D̂(±x_j): computed from the rows above, not sent | none | none | not applicable: computed, not sent | R | Lemma 2 | not applicable |
+| FRI layers 1 to 4 and the final polynomial | F_p^4 | 1 sibling per committed layer | none | none | 244 siblings + 128 coefficients | covered by R through Lemma 2 | not applicable | the final polynomial is sent whole: public, and the simulator builds it |
 
-**The IOP view in all** [D]: 31 × (72 + 6) + 216 + 3 × 8 × 73 + 3 × (144 + 32) = 2,418 + 216 + 1,752 + 528 = **4,914 base-field dimensions** (upper bound, `zk::VIEW_DIMS`). With b = 150 the witness keeps at most 874 rows per column, minus WP5's gate rows.
+**The IOP view in all** [D]: 61 × (122 + 8) + 488 + 4 × 8 × 123 + 4 × (244 + 128) = 7,930 + 488 + 3,936 + 1,488 = **13,842 base-field dimensions** (upper bound, `ProfileV61::VIEW_DIMS`; `tests/wire.rs` counts every byte of a V61 proof to that number). With b = 252 the witness keeps at most 3,844 rows per column, which is what the VJS AIR declares. Salted leaves: 2 × 2^16 = 131,072.
+
+Profile R's counts (q = 36, e = 3): b = 150, h_p = 73, 7 × 73 × 3 = 1,533 free chunk dimensions, 4,914 base dimensions in the view; V48's and V36's are in §19.3 and §19.5.
 
 ### 12.4 Theorem H (IOP level)
+
+Numbers in this subsection are profile R's as revision 5 wrote them; at V61 read e = 4, b = 252, h_p = 123, q = 61, 130 OOD values, 65-felt rows, a composition bound of 31,907 and 128 final coefficients (§2, §12.3). Steps 1 and 2 of the simulator and step 1 of the proof are written for both fields.
 
 **Setting.** The IOP view is every field element an honest verifier reads: the 70 OOD values; per query, the two trace-tree rows (62 constrained felts and 6 mask felts), the 16 chunk values and the 4 FRI siblings; and the 32 final coefficients. Merkle caps and paths, salts, the nonce and the statement salt belong to the compiled proof (§12.5). A challenge tuple is ch = (alpha_0..63, z, the DEEP coefficients with beta_0, beta_1..beta_4, the 36 positions).
 
@@ -407,7 +450,7 @@ Counting unit: one base-field dimension. For a polynomial with F_p coefficients,
 
 **Proof (sketch; HK24 Lemmas 1, 2 and 4 with the changes of §12.2).**
 
-1. *Trace block.* Let P be the Galois closure of {z, z·g} ∪ {±x_j} ∪ {±g·x_j}. It has at most 6 + 4q = 150 points, and none lies in H. z ∉ F_p. D0 = 7·<omega> misses <omega>, which contains H. And z, z^p, z^(p^2), z·g, (z·g)^p, (z·g)^(p^2) are pairwise distinct. z has degree 3 over F_p, so its three conjugates differ. A conjugate of z·g equal to one of z would need z^(p^i) = g^(±1)·z for i = 1 or 2. Both cases reduce to z^p = g^(±1)·z, and then z = z^(p^3) = g^(±3)·z, so g^3 = 1, which is false (g has order 1,024). By §12.2 change 1 and HK24 Lemma 1, the values of each constrained column at P are uniform on F_p^(4q) × (F_p^3)^2 whenever b >= |P|. They are independent across columns and of everything below. The published values and the fixed values T(±g·x_j) are coordinates of this block.
+1. *Trace block.* Let P be the Galois closure of {z, z·g} ∪ {±x_j} ∪ {±g·x_j}. It has at most 2e + 4q points (150 at R; 252 at V61, where §12.2 gives the F_p^4 argument), and none lies in H. z ∉ F_p. D0 = 7·<omega> misses <omega>, which contains H. And z, z^p, z^(p^2), z·g, (z·g)^p, (z·g)^(p^2) are pairwise distinct. z has degree 3 over F_p, so its three conjugates differ. A conjugate of z·g equal to one of z would need z^(p^i) = g^(±1)·z for i = 1 or 2. Both cases reduce to z^p = g^(±1)·z, and then z = z^(p^3) = g^(±3)·z, so g^3 = 1, which is false (g has order 1,024). By §12.2 change 1 and HK24 Lemma 1, the values of each constrained column at P are uniform on F_p^(4q) × F_p(z)^2 whenever b >= |P| (F_p(z) = F_p^3 at R; F_p^4, or F_p^2 when z lies in that subfield, at V61). They are independent across columns and of everything below. The published values and the fixed values T(±g·x_j) are coordinates of this block.
 2. *R at the query points.* R is uniform on F_p^3[X] of degree < 1,024, and at most 72 points are opened, so (R(±x_j)) is uniform on (F_p^3)^72, independent of step 1.
 3. *Chunks.* At each p in {z} ∪ {±x_j} (at most 73 points), q(p) is a fixed function of the step-1 values at p and g·p (A4a) and of public data. The values (t_i(p)) at the at most 73 points are uniform (Vandermonde over F_p^3, h_p = 73). The map from them to (ĉ_0(p), …, ĉ_6(p)) minus q's blocks is triangular with diagonal p^m ≠ 0. So these 7 values per point are uniform and independent of steps 1 and 2. ĉ_7(p) = p^(-7m)·(q(p) - sum_{i<7} p^(i·m) ĉ_i(p)) is then fixed (§12.2 change 2, HK24 Lemma 4).
 4. *FRI.* D is a fixed function of the committed polynomials and ch, of degree < n - 1. Given steps 1 to 3 and R(±x_j), R is uniform on {R' : deg R' < 1,024, R'(±x_j) = given}. So D̂ = D + R is uniform on A = {F : deg F < 1,024, F(±x_j) = D(±x_j) + R(±x_j)}, whatever D is (HK24 Lemma 2, for the fixed batching coefficients). The siblings and the final polynomial are a fixed function of D̂ and the betas.
@@ -417,8 +460,8 @@ The honest view therefore has this law: steps 1 to 3 as described, and step 4 th
 **The simulator S_v2** (input: public inputs and ch; no witness, trace, mask, randomizer or salt):
 
 1. Points: X_o = {±x_j} and X_i = {±g·x_j} from the positions, and z, z·g. Coinciding points merge (a repeated position, or g·x_i = ±x_j).
-2. For each constrained column: uniform values at X_o ∪ X_i, and uniform T(z), T(z·g) in F_p^3.
-3. R(y) uniform in F_p^3 for y in X_o.
+2. For each constrained column: uniform values at X_o ∪ X_i, and uniform T(z), T(z·g) in F_p(z): F_p^3 at R; at V61 F_p^4, or F_p^2 = {c0 + c2·x^2} when z lies in it (§12.2).
+3. R(y) uniform in the extension field (F_p^3 at R, F_p^4 at V61) for y in X_o.
 4. For p in {z} ∪ X_o: q(p) from the AIR, using the step-2 values at p and g·p. Then ĉ_0(p)..ĉ_6(p) uniform in F_p^3, and ĉ_7(p) solved from the recombination.
 5. D̂(y) = D(y) + R(y) for y in X_o, by the verifier's formula.
 6. D̂* uniform in A (the interpolant of the X_o values plus Z_{X_o} times a uniform polynomial of degree < 1,024 - |X_o|). Fold it with beta_0..beta_4 over the full layers, read the siblings at the positions, and take layer 5 in coefficient form as the final polynomial.
@@ -481,6 +524,18 @@ Each test prints a positive control, so an instrument that always answers "ok" i
 Already in WP4, at the level of the wire format and the prover: V1's count (`tests/wire.rs`: every byte in exactly one named field, 4,914 base dims, and a next-row block moves the count), V4 (above), V9 (`tests/wire.rs`, with a positive control: the same randomness twice shares every word), and a provenance guard for the prover's own draws (`tests/randomness.rs`). The guard recomputes the trace cap from the witness rows and a replay of the documented draws (the mask rows and R included), the quotient cap and ĉ_j(z) from the split with the drawn t_i, and the FRI caps from the folds of D̂, each with a positive control. Perturbing only the mask-row draws moves the trace cap; perturbing only the randomizer draws moves the quotient cap and ĉ_j(z), and nothing drawn before them. That is the provenance part of V5 for R, and the same guard for the mask rows and the t_i. It is not V2, V3 or the two-witness test of V5, which stay WP7's. Mutation runs show that each can fail while the round trip stays green (`v2-run/logs/v2c-wp4-resume/mutations-final/`): constant salts are caught by `tests/merkle_caps.rs`, the skeleton's salted-leaf test and V9; a fixed R by V9, the salt replay and the recomputations; mask rows kept at zero with the same draws, zero chunk randomizers, t_1 kept alone, or the top coefficient of every t_i dropped, by the recomputations and the perturbation tests. WP7 owns the rest of the list and the statistical tests.
 
 ## 13. Soundness
+
+**Profile V61 (revision 6).** From `tools/security-levels` (`cargo run -- --terms`, log `D:/Protocol-01-runs/frontier-2026-11-03/logs/ext4/17-calc-terms.log`, 2026-11-03; `--check` prints "docs/SECURITY-LEVELS.md is current", log `17-calc-check.log`), truncated to two decimals, union bound over every term, classical figures in the random-oracle model. The shape: n = 4,096, w = 65 committed columns (61 constrained, plus R's 4), k = 8, rate 1/32, |D0| = 131,072, q = 61, g = 20, e = 4, 5 folds to a final polynomial of 128 coefficients on 4,096 points, L = 70, C <= 256.
+
+- **Johnson, BCIKS20 (theorem, the headline):** 171.02 (m = 34) as an IOP figure; 128.00 with the SHA-256 cap. **Quantum line (CMS19: half, capped at 256/3):** 85.33, the cap.
+- **Johnson, BCHKS25 (theorem, 2025, informational):** 172.39 (m = 656) as an IOP figure, 128.00 with the cap; quantum 85.33.
+- **Unique decoding (theorem):** 78.28; quantum 39.14.
+- **Conjectured (repository formula; strong forms of the proximity-gaps conjecture it assumes had counterexamples published in 2025):** 236.60 as an IOP figure, 128.00 with the cap; quantum 85.33.
+- **Johnson BCIKS20 terms:** ALI 240.39, DEEP point 233.22, FRI batching 174.20, FRI queries plus grinding 171.19. The query term binds; the field terms are now above it, which F_p^3 could not give (the FRONTIER calculation of the run).
+
+`tools/security-levels/tests/v2_format.rs` holds the calculator's profile V61 to the crate's pins and recomputes q: 61 is the smallest q whose quantum line reaches 256/3 at g = 20, and q = 60 does not. `docs/SECURITY-LEVELS.md` is regenerated by the calculator and `--check` passes; whether profile V61 should be published there is a question for the founder (lane report).
+
+**Profile R (revisions 1 to 5, retired).** The figures below are profile R's, kept as its record.
 
 Figures come from `docs/SECURITY-LEVELS.md`, regenerated by `tools/security-levels` for this format (2026-09-23, logs `53-calculator-write.log` to `58-calculator-terms.log` in `v2-run/logs/v2c-wp4/`; regenerated again on 2026-09-26 after a wording fix that moved no figure, logs `11-calc-write.log`, `12-security-levels-doc.diff` and `53-calculator-terms.log` in `v2-run/logs/v2c-wp4-resume/`), truncated to two decimals, each with its regime, union bound over every term. The calculator models this format: n = 1,024, w = 34 committed columns (w_c = 31, plus R's 3), k = 8, rate 1/32, q = 36, g = 16, e = 3, **r = 5 folds** to a final polynomial of 32 coefficients on 1,024 points, **L = w_c + k + 1 = 40**. `tools/security-levels/tests/v2_format.rs` reads this crate's `params.rs` pins and fails if the calculator's profile R differs from them; `tests/independent_values.rs` there pins every term against an independent recomputation (`WP4-calc-indep.py`, log `50-calc-indep.log`; re-run on 2026-09-26 with identical output, resume log `54-calc-indep.log`).
 
@@ -650,7 +705,9 @@ The final tree was re-run end to end after the last code edit (fix-r2 logs 30 to
 - [CY24] A. Chiesa, E. Yogev, *Building Cryptographic Proofs from Hash Functions*, 2024. https://snargsbook.org/
 - In the repository and the v2 run: `docs/zk-simulation-argument.md` (the withdrawn v1 argument, F69), `stark/tests/next_row_openings_are_published.rs` (F69's measurement), `stark/src/compact/zk_hiding.rs` (v1 instruments), and the 2026-09-23 analysis (`zk-proof/THEORY.md`, `ATTACKS.md`, `ARCHIVE.md`, `ZK-PROOF-PLAN.md`).
 
-## 19. Profiles V48 and V36 (WP4b)
+## 19. Profiles V48 and V36 (WP4b; retired in revision 6), and V61 (revision 6)
+
+§19.1 to §19.5 are the record of WP4b's two shapes over F_p^3. §19.6 is the live profile.
 
 The value join-split (VJS) shape of SPEC-DELTA-V2-VALUE §1.2, decided by the founder on 2026-09-26 (D-V2). One circuit (id 8, air id 2) replaces C6v2 and C7v2. Its w_c is WP5's to fix: 61 here [WP5] (60 if the output zero flag sits in the kind column of the output slots; 62 to 64 in the sensitivity rows of SPEC-DELTA-V2-VALUE §2.1). q follows w_c by the calculator rule of D-V2, the smallest q whose quantum line under Johnson BCIKS20 reaches 64: 48 for w_c 60 to 63, 49 for 64 to 68 (`params::v48_queries`). The fragments follow q, at most 6 queries each (`params::v48_fragments`): 8 × 6 at q = 48; 9 at q = 49, the last with one query (the test-only shape of `params::tests` at w_c = 64 proves and verifies that case). Profile V36 (§19.5) is its fallback (founder decision D-V19, 2026-09-27): the same AIR and statements with q = 36. Every number below is pinned in the crate (`params.rs`, `layout.rs`, `zk.rs`, `envelope.rs`, `test_air.rs`) and written again as a literal in `tests/each_shape/mod.rs`, from these rules and not from the crate.
 
@@ -729,6 +786,26 @@ These are the figures of SPEC-DELTA-V2-VALUE §2.1 (log synthesis-11, a byte-ide
 - **Johnson BCIKS20 terms:** ALI 176.23, DEEP point 169.06, FRI batching 109.09, FRI folds (5 rounds) 162.91, FRI queries plus grinding 105.30. The query term binds; the batching term is 3.79 above it [D].
 
 These are the figures of SPEC-DELTA-V2-VALUE §2.1, row V36 (logs synthesis-11 and synthesis-34), recomputed by the worktree's calculator. The quantum line of 52.60 is below the target of 64 that fixes V48's q; SPEC-DELTA-V2-VALUE §1.2 and §11 item 7 state what that level means for a hidden-value pool, which is why V36 is a fallback of the latency gate only. `tools/security-levels/tests/v2_format.rs` holds the calculator's profile V36 to the crate's pins, checks that everything but q is V48's, and checks that its quantum line is below that target.
+
+### 19.6 Profile V61 (revision 6, lane ext4)
+
+**Why.** The frontier run's calculation (`FRONTIER.md`) found that over F_p^3 the field terms of the Johnson regime cap the quantum line near 66 bits whatever q is. Over F_p^4 they move above the query term, and q = 61 with g = 20 reaches the SHA-256 ceiling: 128.00 classical with the cap, 85.33 quantum (§13). Blowup, n, w_c, k and the AIR stay; only the extension field, the shape constants, the hiding counts and what follows from them move.
+
+**Parameters, wire format, counts, soundness.** §2, §7, §12.3 and §13. The descriptor is `ProfileV61` (`params.rs`); `tests/each_shape/mod.rs` writes every number again as a literal.
+
+**The AIR.** The VJS AIR of `v2/vjs` with its constraints unchanged. Against master 5d2ef286, `v2/vjs/src/constraints.rs` changes only in its degree comment, the name of the extension-field type (the alias `Ext` in place of `Ext3`) and one `inline(never)` attribute compiled on SBF only; the checked-in SMT problems of `v2/vjs/smt/` do not change (log `D:/Protocol-01-runs/frontier-2026-11-03/logs/ext4/29-constraints-diff.log`); and the SMT problems that `vjs_emit` writes from master and from this tree are byte-identical, 1,228 files (log `29-smt-base-vs-after.log` beside it; `v2/vjs/tests/template_source.rs` holds the template source to its bytes). `WITNESS_ROWS` is 3,844 = 4,096 - 252, so the idle slots shrink; nothing else in the layout moves.
+
+**Envelope.** The payload is the proof, then the two records: 232,832 bytes in 61 chunks of 3,840 (the last 2,432 bytes). The buffer account is 232,896 bytes, records at offsets 230,208 and 231,552 (`envelope.rs`). A per-flow buffer's transient rent [D, the rent model of §10]: (128 + 232,896) × 6,960 = 1,621,847,040 lamports. Its receipts: 16 fragment receipts of 80 bytes and 4 part receipts of 112 bytes (the 80-byte receipt and the part's F_p^4 value), 16 × (128 + 80) × 6,960 + 4 × (128 + 112) × 6,960 = 29,844,480 lamports [D], which the value pool's litesvm suite measures (`vp_expire_lease` moves the 0.01 SOL bond plus 29,844,480 lamports, log `27b-measure-value_pool.txt`). V48 for comparison: 1,228,746,240 and 16,425,600 [D].
+
+**Phase 2.** Four `verify_phase2_part` transactions beside the fragments, in the same stage: part 0 the transition constraints over Z_T, parts 1 to 3 the event rows 0 to 15, 16 to 31 and 32 to 47 (`v2/vjs/src/air.rs`, `PHASE2_EVENT_BOUNDS`). The pool transaction's finalize checks that the four part values sum to q(z) recombined from the chunks, as for V48's three. Compute units per part: §11.1.
+
+**Transactions per flow.** Tx A, 61 chunks, 16 fragments, 4 parts, the stage write and the pool transaction: 84, against V48's 60 (`programs/zk_shielded/tests/value_pool.rs`, log `27b-measure-value_pool.txt`). The slot-stages after the proof are still three: upload, fragments and parts, pool transaction.
+
+**The pool transaction.** It names the 20 receipts. Its compute stays small (282,132 to 293,281 CU over the value pool suite's flows in litesvm, log `27b-measure-value_pool.txt`; V48 measured 238,630 live, `docs/CLAIMS-v2.md` W92), but its size does not fit every path any more: a payment through the pool's lookup table is 1,138 to 1,172 bytes as a v0 transaction with pool-core's accounts, while as a legacy transaction it is over the packet (1,441 bytes in the value pool suite, 1,505 to 1,539 with pool-core's accounts); a claim, which adds the Ed25519 instruction, is 1,285 bytes as v0 and 1,621 as legacy, both over the 1,232-byte packet (`value_pool.rs` claims, log `27b-value_pool.log`; the account counts of `packages/pool-core` in `D:/Protocol-01-runs/frontier-2026-11-03/logs/ext4/23-pooltx-size.log`). V48's 11 receipts fit every path. This is open: the lane's report puts the options to the founder, and nothing in this crate decides it.
+
+**Stack.** `verify::Challenges` is 11,144 bytes for V61 [M, `tests/shapes.rs`]; the verifier's heap scratch (challenges, OOD frame, final polynomial) 19,400 bytes [D].
+
+**Proving time.** Measured [M] on 2026-11-04 on one machine, at low priority on the allowed cores while other work ran (the CPU load sampled before each round went from 0 to 31 %), before and after alternated round by round. Before is master 5d2ef286 (V48, F_p^3, 16 grinding bits), after is this tree (V61, F_p^4, 20 grinding bits); grinding is inside every figure. Native (`v2/vjs/examples/vjs_timing.rs`, release build, one thread per proof, 15 scenarios, 5 rounds): the median of the round medians over all scenarios is 3,427 ms before and 4,684 ms after, a ratio of 1.37; over the three quieter rounds 3,529 and 4,684 (1.33); the payment alone 3,454 and 4,364 (1.26). wasm32 (the shipped blobs in Node 26.7, the payment witness, 6 rounds of 5 proofs): pooled median 6,114 ms before and 7,932 ms after over 30 proofs each (1.30); over the three quieter rounds 5,940 and 7,534 (1.27). Single proofs reached 70 s under load, so the medians are the figures to read, not the extremes (log `D:/Protocol-01-runs/frontier-2026-11-03/logs/ext4/29-timing-summary.log` and the round logs beside it). The wasm blob is 373,675 bytes against 330,486.
 
 ## 20. What WP4b ran (2026-09-27)
 
