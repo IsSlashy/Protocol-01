@@ -445,38 +445,9 @@ mod prover_half {
     use alloc::vec::Vec;
     use constraints::{eval_form, events, transition_values, Form, CHANNELS, C_EVENT, NUM_TRANSITION};
     use p01_compact_v2::domain::SHIFT;
-    use p01_compact_v2::ntt;
+    use p01_compact_v2::ntt::{self, WideSum as Wide};
     use p01_compact_v2::params::EXT_DEGREE;
     use p01_compact_v2::prover::{AirProver, TraceLde};
-
-    /// An exact sum of products of canonical felts, value = lo + hi·2^128,
-    /// reduced once at the end instead of once per product (lane prover,
-    /// decision D13). Every add carries at most 1 into `hi`, so `hi` stays
-    /// below the number of products (at most a few thousand here, far below
-    /// the 2^32 that `reduce` needs).
-    #[derive(Clone, Copy)]
-    pub(crate) struct Wide {
-        lo: u128,
-        hi: u64,
-    }
-
-    impl Wide {
-        pub(crate) const ZERO: Wide = Wide { lo: 0, hi: 0 };
-
-        #[inline(always)]
-        pub(crate) fn add_prod(&mut self, a: Felt, b: Felt) {
-            let (lo, carry) = self.lo.overflowing_add((a.as_u64() as u128) * (b.as_u64() as u128));
-            self.lo = lo;
-            self.hi += carry as u64;
-        }
-
-        /// 2^128 = (2^64)^2 = (2^32 - 1)^2 = -2^32 (mod p), so the value is
-        /// lo - hi·2^32 mod p.
-        #[inline(always)]
-        pub(crate) fn reduce(self) -> Felt {
-            Felt::from_u128_reduced(self.lo) - Felt::from_u64_reduced(self.hi << 32)
-        }
-    }
 
     /// The events of every event row, flattened once per proof in
     /// `constraints::events` order: (event row, channel, form).
@@ -500,7 +471,7 @@ mod prover_half {
         ///
         /// so every event term is one base-field product (the inner sum per
         /// channel) instead of an extension-by-base product, and each of the 4
-        /// coordinates of the alpha sums is reduced once ([`Wide`]). The event
+        /// coordinates of the alpha sums is reduced once (`ntt::WideSum`). The event
         /// denominators come from one table: with g = omega^B (B = |D0| / n)
         /// and x_p = 7·omega^p,
         ///

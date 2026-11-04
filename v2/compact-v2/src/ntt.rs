@@ -261,6 +261,36 @@ pub fn coset_interpolate_ext(evals: &[Ext], shift: Felt) -> Vec<Ext> {
     join_ext(&parts.map(|c| coset_interpolate(&c, shift)))
 }
 
+/// An exact sum of products of canonical felts, value = lo + hi·2^128,
+/// reduced once at the end instead of once per product (lane prover,
+/// decision D13). Every add carries at most 1 into `hi`, so `hi` stays below
+/// the number of products added; [`WideSum::reduce`] needs it below 2^32.
+#[derive(Clone, Copy, Debug)]
+pub struct WideSum {
+    lo: u128,
+    hi: u64,
+}
+
+impl WideSum {
+    pub const ZERO: WideSum = WideSum { lo: 0, hi: 0 };
+
+    /// self += a·b, exactly.
+    #[inline(always)]
+    pub fn add_prod(&mut self, a: Felt, b: Felt) {
+        let (lo, carry) = self.lo.overflowing_add((a.as_u64() as u128) * (b.as_u64() as u128));
+        self.lo = lo;
+        self.hi += carry as u64;
+    }
+
+    /// The sum mod p. 2^128 = (2^64)^2 = (2^32 - 1)^2 = -2^32 (mod p), so the
+    /// value is lo - hi·2^32 mod p.
+    #[inline(always)]
+    pub fn reduce(self) -> Felt {
+        debug_assert!(self.hi < 1 << 32);
+        Felt::from_u128_reduced(self.lo) - Felt::from_u64_reduced(self.hi << 32)
+    }
+}
+
 /// Montgomery's trick: every inverse for 3(n - 1) multiplies and one
 /// inversion. `None` if any input is zero.
 pub fn batch_inverse(v: &[Felt]) -> Option<Vec<Felt>> {
