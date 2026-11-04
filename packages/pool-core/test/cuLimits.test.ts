@@ -8,8 +8,8 @@
 import { describe, expect, it } from 'vitest';
 import { ComputeBudgetProgram, Keypair, SystemProgram, Transaction, type TransactionInstruction } from '@solana/web3.js';
 import {
-  BUMP_TAIL, bumpTriesBound, CU_KINDS, CU_LIMITS, CU_MARGIN, CU_MEASURED_SHAPE, cuLimitFor, cuLimitsAt, ixLike, namedCuLimit, PDA_TRY_CU, signedWithLimit, TRIES,
-  txKind, withCuLimit,
+  BUDGET_PROGRAM_ID, BUMP_TAIL, bumpTriesBound, CU_KINDS, CU_LIMITS, CU_MARGIN, CU_MEASURED_SHAPE, cuLimitFor, cuLimitsAt, ixLike, namedCuLimit, PDA_TRY_CU, signedWithLimit, TRIES,
+  SYSTEM_PROGRAM_ID, txKind, withCuLimit,
 } from '../src/chain/cuLimits.js';
 import {
   chunkBytes, closePerFlow, DEPOSIT_CU, initPerFlowBuffer, PHASE2_PARTS, pdas, RECEIPTS, receiptsOf, VERIFY_CU, verifyFragment, verifyPhase2Part, vpDeposit, vpStageWrite,
@@ -86,6 +86,11 @@ function builtKinds(R = key()): Record<string, TransactionInstruction[]> {
 }
 
 describe('privacy-2026-11 fix 8: compute limits of the non-pool transactions', () => {
+  it('the two builtin program ids it names as text are web3.js own', () => {
+    expect(BUDGET_PROGRAM_ID).toBe(ComputeBudgetProgram.programId.toBase58());
+    expect(SYSTEM_PROGRAM_ID).toBe(SystemProgram.programId.toBase58());
+  });
+
   it('the limit of a kind is its base plus its failed bump tries, plus 10 % and at least 3,000 CU, rounded up to 1,000', () => {
     expect(PDA_TRY_CU).toBe(1_500);
     expect(CU_MARGIN).toEqual({ percent: 10, min: 3_000 });

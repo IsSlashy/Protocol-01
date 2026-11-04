@@ -12,7 +12,7 @@
  * caller's, from the on-chain config), the deposit (DEPOSIT_CU, a forensic choice of its fee shape), the operator crank
  * (vp_flush, vp_checkpoint) and the v1 migration (MIGRATE_CU, SWEEP_CU): every other named limit is kept.
  */
-import { ComputeBudgetProgram, SystemProgram, Transaction, type Keypair, type TransactionInstruction } from '@solana/web3.js';
+import { ComputeBudgetProgram, Transaction, type Keypair, type TransactionInstruction } from '@solana/web3.js';
 import { disc, ED25519_PROGRAM, RECEIPTS, VERIFIER_V2, VERIFY_CU, ZK_SHIELDED } from './ix';
 import { PAYLOAD_BYTES } from '../constants';
 
@@ -24,8 +24,12 @@ const NAMES = [
 ] as const;
 const hex = (b: Uint8Array) => Array.from(b, (x) => x.toString(16).padStart(2, '0')).join('');
 const BY_DISC = new Map<string, string>(NAMES.map((n) => [hex(disc(n)), n]));
-const BUDGET = ComputeBudgetProgram.programId.toBase58();
-const SYSTEM = SystemProgram.programId.toBase58();
+// the two builtin program ids as text: nothing of web3.js is read when this module loads (the web tests' stand-in for
+// web3.js has no ComputeBudgetProgram, and every module that imports the relayer service loads this one)
+export const BUDGET_PROGRAM_ID = 'ComputeBudget111111111111111111111111111111';
+export const SYSTEM_PROGRAM_ID = '11111111111111111111111111111111';
+const BUDGET = BUDGET_PROGRAM_ID;
+const SYSTEM = SYSTEM_PROGRAM_ID;
 const OURS = new Set([ZK_SHIELDED.toBase58(), VERIFIER_V2.toBase58()]);
 
 /** one instruction as a transaction names it (program id in base58, its data) */
