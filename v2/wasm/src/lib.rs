@@ -59,16 +59,35 @@ impl Profile {
 /// `u64 % p`.
 pub struct OsCsprng;
 
+/// Felts per `getrandom` call in [`OsCsprng::fill_felts`]: 32 KiB of bytes.
+const OS_FELTS_PER_CALL: usize = 4096;
+
 impl Csprng for OsCsprng {
+    /// Every felt is 8 fresh OS bytes read as a little-endian u64 and kept
+    /// when below p; a value at or above p (probability (2^32 - 1) / 2^64)
+    /// is replaced by another 8 fresh bytes, as many times as needed. The
+    /// bytes of up to `OS_FELTS_PER_CALL` felts come from one call (lane
+    /// prover, decision D13: one call per felt cost about 35,000 calls into
+    /// JavaScript per proof); the source, the rule and so the distribution
+    /// are those of one call per felt.
     fn fill_felts(&mut self, out: &mut [Felt]) {
-        let mut buf = [0u8; 8];
-        for o in out.iter_mut() {
-            *o = loop {
-                getrandom::getrandom(&mut buf).expect("the platform CSPRNG");
-                if let Some(x) = Felt::from_canonical(u64::from_le_bytes(buf)) {
-                    break x;
-                }
-            };
+        let mut buf = vec![0u8; 8 * out.len().min(OS_FELTS_PER_CALL)];
+        for part in out.chunks_mut(OS_FELTS_PER_CALL) {
+            let bytes = &mut buf[..8 * part.len()];
+            getrandom::getrandom(bytes).expect("the platform CSPRNG");
+            for (o, w) in part.iter_mut().zip(bytes.chunks_exact(8)) {
+                let mut v = [0u8; 8];
+                v.copy_from_slice(w);
+                *o = match Felt::from_canonical(u64::from_le_bytes(v)) {
+                    Some(x) => x,
+                    None => loop {
+                        getrandom::getrandom(&mut v).expect("the platform CSPRNG");
+                        if let Some(x) = Felt::from_canonical(u64::from_le_bytes(v)) {
+                            break x;
+                        }
+                    },
+                };
+            }
         }
     }
     fn fill_bytes(&mut self, out: &mut [u8]) {
