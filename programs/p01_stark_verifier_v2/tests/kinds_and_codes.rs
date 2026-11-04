@@ -10,7 +10,7 @@
 //!   Each refusal leaves the buffer, its lease record and its receipts as they were.
 //!
 //! From D:/Protocol-01-circuits commit 70da8ef2; the shape is the rig's, V61
-//! since lane ext4.
+//! since lane ext4. D12 (lane ext4-2): the aggregate receipts' discriminators.
 
 mod common;
 
@@ -62,6 +62,38 @@ fn every_receipt_carries_its_kinds_discriminator() {
     for r in leased_receipts(&pool, n) {
         assert_eq!(discriminator(&rig, &r), LEASED_RECEIPT_DISCRIMINATOR, "leased receipt {r}");
     }
+}
+
+/// D12: every aggregate receipt carries its kind's discriminator (per-flow
+/// "P1V2AGG\0", leased "P1V2LAG\0"), both differ from the receipts', and its
+/// size (105 bytes) is neither receipt size.
+#[test]
+fn every_aggregate_carries_its_kinds_discriminator() {
+    let fl = flow("payment");
+    let mut rig = Rig::new();
+    let sub = submitter();
+    let (pf, _) = rig.create_per_flow(&sub);
+    let pf = pf.pubkey();
+    rig.write_all(&sub, &pf, false, &fl.payload);
+    let rs = per_flow_receipts(&pf);
+    rig.verify_all(&pf, &rs, false, &fl);
+    let a = rig.aggregate(&pf, &rs, None);
+    let owner = Keypair::new();
+    rig.fund(&owner, 10_000_000_000);
+    let pool = rig.create_pool_buffer(&owner);
+    let (n, _) = rig.lease(&sub, &pool);
+    rig.write_all(&sub, &pool, true, &fl.payload);
+    let lrs = leased_receipts(&pool, n);
+    rig.verify_all(&pool, &lrs, true, &fl);
+    let la = rig.aggregate(&pool, &lrs, Some((n, &lease_record(&pool))));
+    for (acc, want) in [(a, b"P1V2AGG\0"), (la, b"P1V2LAG\0")] {
+        let d = rig.data(&acc).expect("aggregate");
+        assert_eq!(d.len(), AGGREGATE_BYTES);
+        assert_eq!(&d[..8], want);
+        assert_ne!(&d[..8], &RECEIPT_DISCRIMINATOR);
+        assert_ne!(&d[..8], &LEASED_RECEIPT_DISCRIMINATOR);
+    }
+    assert!(AGGREGATE_BYTES != receipt_len(0) && AGGREGATE_BYTES != receipt_len(NUM_FRAGMENTS));
 }
 
 #[test]

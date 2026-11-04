@@ -4,6 +4,13 @@
 //! refused, replays refused, the lease rules of SPEC-DELTA 6.9 / 12.4, and the
 //! consumer-PDA rule of finalize and expire_lease. Measured CU, transaction
 //! sizes and counts are printed as `[measure]` lines.
+//!
+//! D12 (founder 2026-11-04, lane ext4-2): finalize takes the ONE aggregate
+//! receipt that aggregate_receipts writes from the 20 receipts. Every refusal
+//! finalize made on the receipts is now made by the aggregation (receipt
+//! missing, doubled, out of place, of another buffer, kind or nonce, not
+//! verified, of another transcript) or by finalize on the aggregate (of
+//! another buffer, kind or nonce, not the verifier's, another statement).
 
 mod common;
 
@@ -88,18 +95,31 @@ fn per_flow_payment_is_accepted_end_to_end_and_pays_all_rent_back() {
     }
     let worst = frags.iter().map(|s| s.cu).max().unwrap();
     assert!(worst <= CU_CAP, "worst fragment {worst} over the cap");
-    let fin = rig.try_finalize(0, &buf, &sub.pubkey(), &sub, &rs, None, 8, &fl.limbs).expect("finalize");
-    measure(&format!("pool tx = mock CPI finalize (phase 2, per-flow close): cu {} = {:.1}% of {CU_CAP}; size {} B accounts {}", fin.cu, 100.0 * fin.cu as f64 / CU_CAP as f64, fin.size, fin.accounts));
+    // D12: the aggregation; the receipts close in it, their rent back to the authority.
+    let state = rig.data(&rs[0]).unwrap()[48..80].to_vec();
+    let before_agg = rig.balance(&sub.pubkey());
+    let (agg, a) = rig.try_aggregate(&sub, &buf, &rs, None);
+    let a = a.expect("aggregate");
+    measure(&format!("aggregate_receipts (per-flow): cu {} = {:.1}% of {CU_CAP}, x1.46 = {:.1}%; size {} B accounts {}", a.cu, 100.0 * a.cu as f64 / CU_CAP as f64, 146.0 * a.cu as f64 / CU_CAP as f64, a.size, a.accounts));
+    for r in &rs {
+        assert_eq!(rig.owner(r), None, "receipt closed by the aggregation");
+    }
+    assert_eq!(rig.balance(&sub.pubkey()), before_agg + rig.receipts_rent() - rig.aggregate_rent(), "receipts' rent back, the aggregate's paid");
+    let d = rig.data(&agg).expect("aggregate");
+    assert_eq!(d.len(), AGGREGATE_BYTES);
+    assert_eq!(&d[..8], b"P1V2AGG\0");
+    assert_eq!(&d[8..40], buf.as_ref());
+    assert_eq!(d[AGG_STATE..AGG_STATE + 32].to_vec(), state, "the receipts' transcript state");
+    let fin = rig.try_finalize(0, &buf, &sub.pubkey(), &sub, &[agg], None, 8, &fl.limbs).expect("finalize");
+    measure(&format!("pool tx = mock CPI finalize (phase 2 on the aggregate, per-flow close): cu {} = {:.1}% of {CU_CAP}; size {} B accounts {}", fin.cu, 100.0 * fin.cu as f64 / CU_CAP as f64, fin.size, fin.accounts));
     let mut want = vec![8u8, 0];
     want.extend_from_slice(&fl.digest);
     assert_eq!(fin.ret, want, "return data = circuit 8 LE || digest");
     assert_eq!(rig.owner(&buf), None, "buffer closed");
-    for r in &rs {
-        assert_eq!(rig.owner(r), None, "receipt closed");
-    }
-    let n_tx = 1 + writes.len() + frags.len() + 1;
-    assert_eq!(n_tx, 1 + NUM_CHUNKS + NUM_RECEIPTS + 1);
-    measure(&format!("per-flow flow: {n_tx} transactions (1 create + {} chunks + {} fragments and phase-2 parts + 1 pool)", writes.len(), frags.len()));
+    assert_eq!(rig.owner(&agg), None, "aggregate closed");
+    let n_tx = 1 + writes.len() + frags.len() + 1 + 1;
+    assert_eq!(n_tx, 1 + NUM_CHUNKS + NUM_RECEIPTS + 1 + 1);
+    measure(&format!("per-flow flow: {n_tx} transactions (1 create + {} chunks + {} fragments and phase-2 parts + 1 aggregation + 1 pool)", writes.len(), frags.len()));
     // Every lamport of rent came back: the submitter paid only fees (the rig's
     // payer pays fees; the submitter signs A, the writes and the pool tx).
     assert_eq!(rig.balance(&sub.pubkey()), before, "all rent back to the authority");
@@ -123,20 +143,26 @@ fn leased_buffer_runs_payment_merge_and_subscription_flows_back_to_back() {
         let w = rig.write_all(&sub, &buf, true, &fl.payload);
         let rs = leased_receipts(&buf, nonce);
         let frags = rig.verify_all(&buf, &rs, true, &fl);
+        let lr = lease_record(&buf);
+        let (agg, a) = rig.try_aggregate(&sub, &buf, &rs, Some((nonce, &lr)));
+        let a = a.unwrap_or_else(|f| panic!("{name} aggregate: {:?} {:#?}", f.err, f.logs));
+        assert_eq!(&rig.data(&agg).expect("aggregate")[..8], b"P1V2LAG\0");
         let fin = rig
-            .try_finalize(0, &buf, &sub.pubkey(), &sub, &rs, Some(&lease_record(&buf)), 8, &fl.limbs)
+            .try_finalize(0, &buf, &sub.pubkey(), &sub, &[agg], Some(&lr), 8, &fl.limbs)
             .unwrap_or_else(|f| panic!("{name}: {:?} {:#?}", f.err, f.logs));
         if i == 0 {
             measure(&format!("leased write_chunk: cu max {} size max {} B", w.iter().map(|s| s.cu).max().unwrap(), w.iter().map(|s| s.size).max().unwrap()));
             measure(&format!("leased verify_fragment / part: cu max {}", frags.iter().map(|s| s.cu).max().unwrap()));
-            measure(&format!("pool tx = mock CPI finalize (phase 2, lease release): cu {} size {} B accounts {}", fin.cu, fin.size, fin.accounts));
+            measure(&format!("leased aggregate_receipts: cu {} size {} B accounts {}", a.cu, a.size, a.accounts));
+            measure(&format!("pool tx = mock CPI finalize (phase 2 on the aggregate, lease release): cu {} size {} B accounts {}", fin.cu, fin.size, fin.accounts));
         }
         assert_eq!(&fin.ret[2..], &fl.digest);
         assert_eq!(rig.lease_state(&buf), 0, "{name}: lease released");
-        assert_eq!(rig.balance(&sub.pubkey()), before, "{name}: bond and receipts' rent back to the lessee");
+        assert_eq!(rig.balance(&sub.pubkey()), before, "{name}: bond, receipts' and aggregate's rent back to the lessee");
         for r in &rs {
             assert_eq!(rig.owner(r), None, "{name}: receipt closed");
         }
+        assert_eq!(rig.owner(&agg), None, "{name}: aggregate closed");
         assert_eq!(rig.owner(&buf), Some(verifier_id()), "{name}: buffer kept");
         eprintln!("[flow] {name}: accepted on leased buffer, nonce {nonce}");
     }
@@ -212,7 +238,8 @@ fn every_forged_fragment_class_is_refused_and_other_fragments_still_pass() {
     verify_refused(&mut rig, &buf, &rs[0], false, &d2, 0, code::TRANSCRIPT, "another digest");
     // The honest flow still finalizes after all of that.
     rig.verify_all(&buf, &rs, false, &fl);
-    rig.try_finalize(0, &buf, &sub.pubkey(), &sub, &rs, None, 8, &fl.limbs).expect("control finalize");
+    let agg = rig.aggregate(&buf, &rs, None);
+    rig.try_finalize(0, &buf, &sub.pubkey(), &sub, &[agg], None, 8, &fl.limbs).expect("control finalize");
 }
 
 #[test]
@@ -231,11 +258,12 @@ fn the_air_identity_at_z_is_checked_in_finalize_only() {
     let mut rig = Rig::new();
     let sub = submitter();
     let (buf, rs) = per_flow_written(&mut rig, &fl);
-    // Phase 1 accepts q + 1 (it is of low degree) ...
+    // Phase 1 accepts q + 1 (it is of low degree), so does the aggregation (one transcript state) ...
     rig.verify_all(&buf, &rs, false, &fl);
+    let agg = rig.aggregate(&buf, &rs, None);
     // ... and only the AIR identity at z refuses it.
     rig.refused(
-        &[ix_via_pool(0, finalize_accounts(&buf, &sub.pubkey(), &sub.pubkey(), &rs, None), &finalize_data(8, &fl.limbs))],
+        &[ix_via_pool(0, finalize_accounts(&buf, &sub.pubkey(), &sub.pubkey(), &[agg], None), &finalize_data(8, &fl.limbs))],
         &[&sub],
         code::PHASE2,
         "phase-2 forgery",
@@ -249,10 +277,12 @@ fn finalize_binds_public_inputs_circuit_submitter_deployment_and_salt() {
     let sub = submitter();
     let (buf, rs) = per_flow_written(&mut rig, &fl);
     rig.verify_all(&buf, &rs, false, &fl);
+    let agg = rig.aggregate(&buf, &rs, None);
+    let ag = [agg];
     let fin = |rig: &mut Rig, limbs: &[u64; 40], circuit: u16, code: u32, what: &str| {
         let sub = submitter();
         rig.refused(
-            &[ix_via_pool(0, finalize_accounts(&buf, &sub.pubkey(), &sub.pubkey(), &rs, None), &finalize_data(circuit, limbs))],
+            &[ix_via_pool(0, finalize_accounts(&buf, &sub.pubkey(), &sub.pubkey(), &ag, None), &finalize_data(circuit, limbs))],
             &[&sub],
             code,
             what,
@@ -274,25 +304,27 @@ fn finalize_binds_public_inputs_circuit_submitter_deployment_and_salt() {
     // Rent to another key than the authority.
     let other = Keypair::new();
     rig.refused(
-        &[ix_via_pool(0, finalize_accounts(&buf, &other.pubkey(), &sub.pubkey(), &rs, None), &finalize_data(8, &fl.limbs))],
+        &[ix_via_pool(0, finalize_accounts(&buf, &other.pubkey(), &sub.pubkey(), &[agg], None), &finalize_data(8, &fl.limbs))],
         &[&sub],
         code::RENT_TO,
         "rent_to not the authority",
     );
     // The submitter named but not signing (the digest binds the pool tx signer).
-    let mut unsigned = finalize_accounts(&buf, &sub.pubkey(), &sub.pubkey(), &rs, None);
+    let mut unsigned = finalize_accounts(&buf, &sub.pubkey(), &sub.pubkey(), &[agg], None);
     unsigned[2].is_signer = false;
     rig.refused(&[ix_via_pool(0, unsigned, &finalize_data(8, &fl.limbs))], &[], code::ANCHOR_NOT_SIGNER, "submitter not a signer");
     // Control.
-    rig.try_finalize(0, &buf, &sub.pubkey(), &sub, &rs, None, 8, &fl.limbs).expect("control");
+    rig.try_finalize(0, &buf, &sub.pubkey(), &sub, &[agg], None, 8, &fl.limbs).expect("control");
 
     // A proof bound to another submitter: every fragment and part accepts under
-    // the prover's own digest; finalize, signed by the real submitter, refuses.
+    // the prover's own digest, so does the aggregation (one transcript state);
+    // finalize, signed by the real submitter, refuses.
     let f2 = flow("submitter-other");
     let (b2, r2) = per_flow_written(&mut rig, &f2);
     rig.verify_all(&b2, &r2, false, &f2);
+    let a2 = rig.aggregate(&b2, &r2, None);
     rig.refused(
-        &[ix_via_pool(0, finalize_accounts(&b2, &sub.pubkey(), &sub.pubkey(), &r2, None), &finalize_data(8, &f2.limbs))],
+        &[ix_via_pool(0, finalize_accounts(&b2, &sub.pubkey(), &sub.pubkey(), &[a2], None), &finalize_data(8, &f2.limbs))],
         &[&sub],
         code::TRANSCRIPT,
         "submitter-other",
@@ -317,31 +349,42 @@ fn replays_are_refused() {
     let (b, rb) = per_flow_written(&mut rig, &fl);
     rig.verify_all(&a, &ra, false, &fl);
     rig.verify_all(&b, &rb, false, &fl);
-    // Receipts of another buffer, all or one.
-    assert_eq!(rig.try_finalize(0, &a, &sub.pubkey(), &sub, &rb, None, 8, &fl.limbs).unwrap_err().code(), Some(code::RECEIPT));
+    let agg_code = |rig: &mut Rig, buf: &Address, rs: &[Address]| rig.try_aggregate(&submitter(), buf, rs, None).1.unwrap_err().code();
+    // Receipts of another buffer, all or one: the aggregation refuses.
+    assert_eq!(agg_code(&mut rig, &a, &rb), Some(code::RECEIPT));
     let mut mixed = ra.clone();
     mixed[5] = rb[5];
-    assert_eq!(rig.try_finalize(0, &a, &sub.pubkey(), &sub, &mixed, None, 8, &fl.limbs).unwrap_err().code(), Some(code::RECEIPT));
+    assert_eq!(agg_code(&mut rig, &a, &mixed), Some(code::RECEIPT));
     // Receipts out of order.
     let mut swapped = ra.clone();
     swapped.swap(0, 1);
-    assert_eq!(rig.try_finalize(0, &a, &sub.pubkey(), &sub, &swapped, None, 8, &fl.limbs).unwrap_err().code(), Some(code::RECEIPT));
-    // Finalize, then finalize again: the buffer is gone.
-    rig.try_finalize(0, &a, &sub.pubkey(), &sub, &ra, None, 8, &fl.limbs).expect("first finalize");
-    assert_eq!(rig.try_finalize(0, &a, &sub.pubkey(), &sub, &ra, None, 8, &fl.limbs).unwrap_err().code(), Some(code::BAD_ACCOUNT));
+    assert_eq!(agg_code(&mut rig, &a, &swapped), Some(code::RECEIPT));
+    let aa = rig.aggregate(&a, &ra, None);
+    let ab = rig.aggregate(&b, &rb, None);
+    // The aggregate of another buffer at finalize.
+    assert_eq!(rig.try_finalize(0, &a, &sub.pubkey(), &sub, &[ab], None, 8, &fl.limbs).unwrap_err().code(), Some(code::AGGREGATE));
+    // Aggregate twice: the receipts are gone; the aggregate stays as it was.
+    let before = rig.data(&aa);
+    assert_eq!(agg_code(&mut rig, &a, &ra), Some(code::RECEIPT));
+    assert_eq!(rig.data(&aa), before, "the aggregate unchanged");
+    // Finalize, then finalize again: the buffer is gone, and so is the aggregate; aggregating again too.
+    rig.try_finalize(0, &a, &sub.pubkey(), &sub, &[aa], None, 8, &fl.limbs).expect("first finalize");
+    assert_eq!(rig.try_finalize(0, &a, &sub.pubkey(), &sub, &[aa], None, 8, &fl.limbs).unwrap_err().code(), Some(code::BAD_ACCOUNT));
+    assert_eq!(rig.owner(&aa), None, "aggregate closed");
+    assert_eq!(agg_code(&mut rig, &a, &ra), Some(code::BAD_ACCOUNT));
     // A receipt not verified.
     let (c, rc) = per_flow_written(&mut rig, &fl);
     for f in 0..7u8 {
         verify_one(&mut rig, &c, &rc[f as usize], false, &fl.digest, f).unwrap();
     }
-    assert_eq!(rig.try_finalize(0, &c, &sub.pubkey(), &sub, &rc, None, 8, &fl.limbs).unwrap_err().code(), Some(code::RECEIPT_STATE));
+    assert_eq!(agg_code(&mut rig, &c, &rc), Some(code::RECEIPT_STATE));
     // The same with every phase-2 part verified: only fragment 7 is missing.
     for k in 0..NUM_PARTS {
         let ix = ix_verify_part(&sub.pubkey(), &c, &rc[NUM_FRAGMENTS + k], false, &fl.limbs, &fl.submitter, k as u8);
         rig.must(&[ix], &[&sub], "verify part");
     }
-    assert_eq!(rig.try_finalize(0, &c, &sub.pubkey(), &sub, &rc, None, 8, &fl.limbs).unwrap_err().code(), Some(code::RECEIPT_STATE));
-    // Every fragment verified, phase-2 part 2 not.
+    assert_eq!(agg_code(&mut rig, &c, &rc), Some(code::RECEIPT_STATE));
+    // Every fragment verified, phase-2 part 2 (the last) not.
     let (e, re) = per_flow_written(&mut rig, &fl);
     for f in 0..NUM_FRAGMENTS as u8 {
         verify_one(&mut rig, &e, &re[f as usize], false, &fl.digest, f).unwrap();
@@ -350,23 +393,45 @@ fn replays_are_refused() {
         let ix = ix_verify_part(&sub.pubkey(), &e, &re[NUM_FRAGMENTS + k], false, &fl.limbs, &fl.submitter, k as u8);
         rig.must(&[ix], &[&sub], "verify part");
     }
-    assert_eq!(rig.try_finalize(0, &e, &sub.pubkey(), &sub, &re, None, 8, &fl.limbs).unwrap_err().code(), Some(code::RECEIPT_STATE));
-    // Receipts of another transcript: fragments verified on one proof, then the
-    // authority writes another proof into the same buffer.
+    assert_eq!(agg_code(&mut rig, &e, &re), Some(code::RECEIPT_STATE));
+    // Fragment 0 alone not verified (the receipt the aggregation reads first).
+    let (z, rz) = per_flow_written(&mut rig, &fl);
+    for f in 1..NUM_FRAGMENTS as u8 {
+        verify_one(&mut rig, &z, &rz[f as usize], false, &fl.digest, f).unwrap();
+    }
+    for k in 0..NUM_PARTS {
+        let ix = ix_verify_part(&sub.pubkey(), &z, &rz[NUM_FRAGMENTS + k], false, &fl.limbs, &fl.submitter, k as u8);
+        rig.must(&[ix], &[&sub], "verify part");
+    }
+    assert_eq!(agg_code(&mut rig, &z, &rz), Some(code::RECEIPT_STATE));
+    // Receipts of another transcript: fragments and parts verified on one proof,
+    // then the authority writes another proof into the same buffer. The
+    // aggregation takes them (one state), finalize refuses on the new proof.
     let m = flow("merge");
     let (dbuf, rd) = per_flow_written(&mut rig, &fl);
     rig.verify_all(&dbuf, &rd, false, &fl);
     rig.write_all(&sub, &dbuf, false, &m.payload);
-    assert_eq!(rig.try_finalize(0, &dbuf, &sub.pubkey(), &sub, &rd, None, 8, &m.limbs).unwrap_err().code(), Some(code::RECEIPTS));
+    let ad = rig.aggregate(&dbuf, &rd, None);
+    assert_eq!(rig.try_finalize(0, &dbuf, &sub.pubkey(), &sub, &[ad], None, 8, &m.limbs).unwrap_err().code(), Some(code::RECEIPTS));
     // The same with the phase-2 parts run again on the new proof: only the
-    // fragment receipts are stale (the new proof's queries were never checked).
+    // fragment receipts are stale (the new proof's queries were never checked),
+    // and the aggregation refuses the two states.
+    let (d2, rd2) = per_flow_written(&mut rig, &fl);
+    rig.verify_all(&d2, &rd2, false, &fl);
+    rig.write_all(&sub, &d2, false, &m.payload);
     for k in 0..NUM_PARTS {
-        let ix = ix_verify_part(&sub.pubkey(), &dbuf, &rd[NUM_FRAGMENTS + k], false, &m.limbs, &m.submitter, k as u8);
+        let ix = ix_verify_part(&sub.pubkey(), &d2, &rd2[NUM_FRAGMENTS + k], false, &m.limbs, &m.submitter, k as u8);
         rig.must(&[ix], &[&sub], "part on the new proof");
     }
-    assert_eq!(rig.try_finalize(0, &dbuf, &sub.pubkey(), &sub, &rd, None, 8, &m.limbs).unwrap_err().code(), Some(code::RECEIPTS));
+    assert_eq!(agg_code(&mut rig, &d2, &rd2), Some(code::RECEIPTS));
+    // One fragment re-verified on the new proof, the rest stale: refused too.
+    let (d3, rd3) = per_flow_written(&mut rig, &fl);
+    rig.verify_all(&d3, &rd3, false, &fl);
+    rig.write_all(&sub, &d3, false, &m.payload);
+    verify_one(&mut rig, &d3, &rd3[NUM_FRAGMENTS - 1], false, &m.digest, (NUM_FRAGMENTS - 1) as u8).unwrap();
+    assert_eq!(agg_code(&mut rig, &d3, &rd3), Some(code::RECEIPTS));
     // The honest B still finalizes.
-    rig.try_finalize(0, &b, &sub.pubkey(), &sub, &rb, None, 8, &fl.limbs).expect("control");
+    rig.try_finalize(0, &b, &sub.pubkey(), &sub, &[ab], None, 8, &fl.limbs).expect("control");
 }
 
 #[test]
@@ -409,18 +474,33 @@ fn lease_rules() {
     rig.write_all(&sub, &buf, true, &fl.payload);
     let rs1 = leased_receipts(&buf, 1);
     rig.verify_all(&buf, &rs1, true, &fl);
+    // D12, the aggregation of a leased buffer: by the live lessee only, with its lease record, of its own nonce's
+    // receipts, into its own nonce's aggregate.
+    let a1 = leased_aggregate(&buf, 1);
+    rig.refused(&[ix_aggregate(&thief.pubkey(), &buf, &a1, &rs1, Some(&lr))], &[&thief], code::NOT_LESSEE, "aggregation by non-lessee");
+    rig.refused(&[ix_aggregate(&owner.pubkey(), &buf, &a1, &rs1, Some(&lr))], &[&owner], code::NOT_LESSEE, "aggregation by buffer authority");
+    rig.refused(&[ix_aggregate(&sub.pubkey(), &buf, &a1, &rs1, None)], &[&sub], code::NOT_LEASED, "aggregation without the lease record");
+    rig.refused(&[ix_aggregate(&sub.pubkey(), &buf, &a1, &per_flow_receipts(&buf), Some(&lr))], &[&sub], code::RECEIPT, "per-flow receipts of a leased buffer");
+    rig.refused(&[ix_aggregate(&sub.pubkey(), &buf, &per_flow_aggregate(&buf), &rs1, Some(&lr))], &[&sub], code::AGGREGATE, "the per-flow aggregate of a leased buffer");
+    rig.refused(&[ix_aggregate(&sub.pubkey(), &buf, &leased_aggregate(&buf, 2), &rs1, Some(&lr))], &[&sub], code::AGGREGATE, "the next nonce's aggregate");
+    let before_agg = rig.balance(&sub.pubkey());
+    assert_eq!(rig.aggregate(&buf, &rs1, Some((1, &lr))), a1);
+    // The pre-funded receipt's lamports come back with it.
+    assert_eq!(rig.balance(&sub.pubkey()), before_agg + rig.receipts_rent() - rig.aggregate_rent());
     // Pool tx: submitter not the lessee; rent not to the lessee; the per-flow
-    // receipts of this buffer instead of the leased ones.
+    // aggregate of this buffer instead of the leased one.
     let other = Keypair::new();
     rig.fund(&other, 1_000_000_000);
-    assert_eq!(rig.try_finalize(0, &buf, &other.pubkey(), &other, &rs1, Some(&lr), 8, &fl.limbs).unwrap_err().code(), Some(code::NOT_LESSEE));
-    assert_eq!(rig.try_finalize(0, &buf, &other.pubkey(), &sub, &rs1, Some(&lr), 8, &fl.limbs).unwrap_err().code(), Some(code::RENT_TO));
+    assert_eq!(rig.try_finalize(0, &buf, &other.pubkey(), &other, &[a1], Some(&lr), 8, &fl.limbs).unwrap_err().code(), Some(code::NOT_LESSEE));
+    assert_eq!(rig.try_finalize(0, &buf, &other.pubkey(), &sub, &[a1], Some(&lr), 8, &fl.limbs).unwrap_err().code(), Some(code::RENT_TO));
     assert_eq!(
-        rig.try_finalize(0, &buf, &sub.pubkey(), &sub, &per_flow_receipts(&buf), Some(&lr), 8, &fl.limbs).unwrap_err().code(),
-        Some(code::RECEIPT)
+        rig.try_finalize(0, &buf, &sub.pubkey(), &sub, &[per_flow_aggregate(&buf)], Some(&lr), 8, &fl.limbs).unwrap_err().code(),
+        Some(code::AGGREGATE)
     );
+    // The 20 receipts instead of the aggregate (closed now): refused (receipt 1 sits where the lease record must be).
+    assert_eq!(rig.try_finalize(0, &buf, &sub.pubkey(), &sub, &rs1, Some(&lr), 8, &fl.limbs).unwrap_err().code(), Some(code::BAD_ACCOUNT));
     // Without the lease record: refused.
-    assert_eq!(rig.try_finalize(0, &buf, &sub.pubkey(), &sub, &rs1, None, 8, &fl.limbs).unwrap_err().code(), Some(code::NOT_LEASED));
+    assert_eq!(rig.try_finalize(0, &buf, &sub.pubkey(), &sub, &[a1], None, 8, &fl.limbs).unwrap_err().code(), Some(code::NOT_LEASED));
     // After the expiry slot: writes, fragments and the pool tx are refused.
     let exp = rig.slot() + 150;
     rig.warp(exp);
@@ -428,37 +508,39 @@ fn lease_rules() {
     rig.warp(exp + 1);
     rig.refused(&[ix_write_chunk(&sub.pubkey(), &buf, true, 0, &fl.payload[c0a..c0b])], &[&sub], code::EXPIRED, "write after expiry");
     verify_refused(&mut rig, &buf, &rs1[0], true, &fl.digest, 0, code::EXPIRED, "fragment after expiry");
-    assert_eq!(rig.try_finalize(0, &buf, &sub.pubkey(), &sub, &rs1, Some(&lr), 8, &fl.limbs).unwrap_err().code(), Some(code::EXPIRED));
+    assert_eq!(rig.try_finalize(0, &buf, &sub.pubkey(), &sub, &[a1], Some(&lr), 8, &fl.limbs).unwrap_err().code(), Some(code::EXPIRED));
     // An expired lease still cannot be taken over until expire_lease frees it.
     assert_eq!(rig.try_lease(&thief, &buf, LEASE_BOND, 150).unwrap_err().code(), Some(code::NOT_FREE));
     // expire_lease: at the expiry slot refused, after it the bond and the
-    // receipts' rent go to the fee pot.
+    // aggregate's rent go to the fee pot (the receipts are already closed).
     let pot = Keypair::new().pubkey();
     rig.warp(exp);
-    rig.refused(&[ix_via_pool(0, expire_accounts(&buf, &pot, &rs1), &disc("expire_lease"))], &[], code::NOT_EXPIRED, "expire at expiry slot");
+    rig.refused(&[ix_via_pool(0, expire_accounts(&buf, &pot, &[a1]), &disc("expire_lease"))], &[], code::NOT_EXPIRED, "expire at expiry slot");
     rig.warp(exp + 1);
     let rent_r = rig.svm.minimum_balance_for_rent_exemption(80);
-    let rents = rig.receipts_rent();
-    let e = rig.must(&[ix_via_pool(0, expire_accounts(&buf, &pot, &rs1), &disc("expire_lease"))], &[], "expire_lease");
-    let expect = LEASE_BOND + rents;
+    // The closed receipts in place of the aggregate: refused.
+    rig.refused(&[ix_via_pool(0, expire_accounts(&buf, &pot, &rs1), &disc("expire_lease"))], &[], code::RECEIPT, "expire with the closed receipts");
+    let e = rig.must(&[ix_via_pool(0, expire_accounts(&buf, &pot, &[a1]), &disc("expire_lease"))], &[], "expire_lease");
+    let expect = LEASE_BOND + rig.aggregate_rent();
     assert_eq!(u64::from_le_bytes(e.ret[..8].try_into().unwrap()), expect, "return data = lamports to the pot");
-    assert_eq!(rig.balance(&pot), expect, "bond and receipts' rent to the fee pot");
-    measure(&format!("expire_lease via pool CPI: cu {} size {} B; to the pot {} lamports", e.cu, e.size, expect));
+    assert_eq!(rig.balance(&pot), expect, "bond and the aggregate's rent to the fee pot");
+    measure(&format!("expire_lease of an aggregated lease via pool CPI: cu {} size {} B; to the pot {} lamports", e.cu, e.size, expect));
     assert_eq!(rig.lease_state(&buf), 0);
-    for r in &rs1 {
-        assert_eq!(rig.owner(r), None, "stale receipt closed");
-    }
-    // The lessee lost its bond and the receipts' rent (the pre-funded lamports stayed with the receipt).
-    assert_eq!(lessee_before - rig.balance(&sub.pubkey()), LEASE_BOND + rents - prefund);
+    assert_eq!(rig.owner(&a1), None, "stale aggregate closed");
+    // The lessee lost its bond and the aggregate's rent; the receipts' rent (and the pre-funded lamports) came back
+    // at the aggregation.
+    assert_eq!(lessee_before + prefund - rig.balance(&sub.pubkey()), LEASE_BOND + rig.aggregate_rent());
     // Expired twice: refused.
-    assert_eq!(rig.send(&[ix_via_pool(0, expire_accounts(&buf, &pot, &rs1), &disc("expire_lease"))], &[]).unwrap_err().code(), Some(code::NOT_LEASED));
+    assert_eq!(rig.send(&[ix_via_pool(0, expire_accounts(&buf, &pot, &[a1]), &disc("expire_lease"))], &[]).unwrap_err().code(), Some(code::NOT_LEASED));
 
     // Lease 2. A receipt left under nonce 1 (planted: verified, honest state)
-    // neither satisfies lease 2's pool tx nor blocks lease 2's receipts.
+    // neither satisfies lease 2's aggregation nor blocks lease 2's receipts, and
+    // an aggregate left under nonce 1 (planted, honest content) does not
+    // satisfy lease 2's pool tx.
     let (n2, _) = rig.lease(&sub, &buf);
     assert_eq!(n2, 2);
     let rs2 = leased_receipts(&buf, 2);
-    // Every chunk must be rewritten in this lease: all but one written -> refused.
+    // Every chunk must be rewritten in this lease: all but one written -> refused at the pool tx.
     for c in 0..NUM_CHUNKS - 1 {
         let (a, b) = chunk_range::<S>(c);
         rig.must(&[ix_write_chunk(&sub.pubkey(), &buf, true, c as u8, &fl.payload[a..b])], &[&sub], "write");
@@ -467,9 +549,6 @@ fn lease_rules() {
     rig.refused(&[ix_verify_part(&thief.pubkey(), &buf, &rs2[NUM_FRAGMENTS], true, &fl.limbs, &fl.submitter, 0)], &[&thief], code::NOT_LESSEE, "part by non-lessee");
     rig.refused(&[ix_verify_part(&owner.pubkey(), &buf, &rs2[NUM_FRAGMENTS], true, &fl.limbs, &fl.submitter, 0)], &[&owner], code::NOT_LESSEE, "part by buffer authority");
     rig.verify_all(&buf, &rs2, true, &fl);
-    assert_eq!(rig.try_finalize(0, &buf, &sub.pubkey(), &sub, &rs2, Some(&lr), 8, &fl.limbs).unwrap_err().code(), Some(code::CHUNKS));
-    let (a, b) = chunk_range::<S>(NUM_CHUNKS - 1);
-    rig.must(&[ix_write_chunk(&sub.pubkey(), &buf, true, (NUM_CHUNKS - 1) as u8, &fl.payload[a..b])], &[&sub], "last chunk");
     let state = rig.data(&rs2[0]).unwrap()[48..80].to_vec();
     let mut stale = rs2.clone();
     for f in [0usize, 4] {
@@ -487,10 +566,36 @@ fn lease_rules() {
             .expect("plant stale receipt");
         stale[f] = addr;
     }
-    assert_eq!(rig.try_finalize(0, &buf, &sub.pubkey(), &sub, &stale, Some(&lr), 8, &fl.limbs).unwrap_err().code(), Some(code::RECEIPT));
+    let a2 = leased_aggregate(&buf, 2);
+    rig.refused(&[ix_aggregate(&sub.pubkey(), &buf, &a2, &stale, Some(&lr))], &[&sub], code::RECEIPT, "nonce-1 receipts in lease 2's aggregation");
     verify_refused(&mut rig, &buf, &stale[0], true, &fl.digest, 0, code::RECEIPT, "fragment into a nonce-1 receipt");
-    rig.try_finalize(0, &buf, &sub.pubkey(), &sub, &rs2, Some(&lr), 8, &fl.limbs).expect("lease 2 finalizes");
-    assert_eq!(rig.try_finalize(0, &buf, &sub.pubkey(), &sub, &rs2, Some(&lr), 8, &fl.limbs).unwrap_err().code(), Some(code::NOT_LEASED), "finalize twice");
+    assert_eq!(rig.aggregate(&buf, &rs2, Some((2, &lr))), a2);
+    assert_eq!(rig.try_finalize(0, &buf, &sub.pubkey(), &sub, &[a2], Some(&lr), 8, &fl.limbs).unwrap_err().code(), Some(code::CHUNKS));
+    let (a, b) = chunk_range::<S>(NUM_CHUNKS - 1);
+    rig.must(&[ix_write_chunk(&sub.pubkey(), &buf, true, (NUM_CHUNKS - 1) as u8, &fl.payload[a..b])], &[&sub], "last chunk");
+    // A nonce-1 aggregate with lease 2's honest content, planted at nonce 1's address.
+    let mut honest = rig.data(&a2).unwrap();
+    let a1_bump = Address::find_program_address(&[b"p01v2-lagg", buf.as_ref(), &1u64.to_le_bytes()], &verifier_id()).1;
+    honest[40] = a1_bump;
+    rig.svm
+        .set_account(a1, solana_account_like(rig.aggregate_rent(), honest))
+        .expect("plant stale aggregate");
+    assert_eq!(rig.try_finalize(0, &buf, &sub.pubkey(), &sub, &[a1], Some(&lr), 8, &fl.limbs).unwrap_err().code(), Some(code::AGGREGATE), "nonce-1 aggregate");
+    rig.try_finalize(0, &buf, &sub.pubkey(), &sub, &[a2], Some(&lr), 8, &fl.limbs).expect("lease 2 finalizes");
+    assert_eq!(rig.try_finalize(0, &buf, &sub.pubkey(), &sub, &[a2], Some(&lr), 8, &fl.limbs).unwrap_err().code(), Some(code::NOT_LEASED), "finalize twice");
+
+    // Lease 3: verified, then expired before the aggregation: the aggregation is
+    // refused, and expire_lease takes the 20 receipts.
+    let (n3, _) = rig.lease(&sub, &buf);
+    rig.write_all(&sub, &buf, true, &fl.payload);
+    let rs3 = leased_receipts(&buf, n3);
+    rig.verify_all(&buf, &rs3, true, &fl);
+    let s3 = rig.slot();
+    rig.warp(s3 + 151);
+    rig.refused(&[ix_aggregate(&sub.pubkey(), &buf, &leased_aggregate(&buf, n3), &rs3, Some(&lr))], &[&sub], code::EXPIRED, "aggregation after expiry");
+    let pot3 = Keypair::new().pubkey();
+    rig.must(&[ix_via_pool(0, expire_accounts(&buf, &pot3, &rs3), &disc("expire_lease"))], &[], "expire lease 3 with its receipts");
+    assert_eq!(rig.balance(&pot3), LEASE_BOND + rig.receipts_rent());
 }
 
 fn solana_account_like(lamports: u64, data: Vec<u8>) -> litesvm_account::Account {
@@ -516,7 +621,8 @@ fn a_per_flow_buffer_is_accepted_while_every_leased_buffer_is_held() {
     }
     let (buf, rs) = per_flow_written(&mut rig, &fl);
     rig.verify_all(&buf, &rs, false, &fl);
-    rig.try_finalize(0, &buf, &sub.pubkey(), &sub, &rs, None, 8, &fl.limbs).expect("per-flow accepted");
+    let agg = rig.aggregate(&buf, &rs, None);
+    rig.try_finalize(0, &buf, &sub.pubkey(), &sub, &[agg], None, 8, &fl.limbs).expect("per-flow accepted");
 }
 
 #[test]
@@ -526,18 +632,20 @@ fn finalize_and_expire_lease_need_the_consumer_pda_signature() {
     let sub = submitter();
     let (buf, rs) = per_flow_written(&mut rig, &fl);
     rig.verify_all(&buf, &rs, false, &fl);
+    let agg = rig.aggregate(&buf, &rs, None);
+    let ag = [agg];
     // Through the pool but unsigned by its PDA.
-    assert_eq!(rig.try_finalize(1, &buf, &sub.pubkey(), &sub, &rs, None, 8, &fl.limbs).unwrap_err().code(), Some(code::CONSUMER));
+    assert_eq!(rig.try_finalize(1, &buf, &sub.pubkey(), &sub, &ag, None, 8, &fl.limbs).unwrap_err().code(), Some(code::CONSUMER));
     // Called directly, not by CPI.
     let direct = solana_instruction::Instruction {
         program_id: verifier_id(),
-        accounts: finalize_accounts(&buf, &sub.pubkey(), &sub.pubkey(), &rs, None),
+        accounts: finalize_accounts(&buf, &sub.pubkey(), &sub.pubkey(), &ag, None),
         data: finalize_data(8, &fl.limbs),
     };
     rig.refused(&[direct], &[&sub], code::CONSUMER, "finalize called directly");
     // A forged consumer key that signs.
     let fake = Keypair::new();
-    let mut accs = finalize_accounts(&buf, &sub.pubkey(), &sub.pubkey(), &rs, None);
+    let mut accs = finalize_accounts(&buf, &sub.pubkey(), &sub.pubkey(), &ag, None);
     accs[3] = solana_instruction::AccountMeta::new_readonly(fake.pubkey(), true);
     let ix = solana_instruction::Instruction { program_id: verifier_id(), accounts: accs, data: finalize_data(8, &fl.limbs) };
     rig.refused(&[ix], &[&sub, &fake], code::CONSUMER, "another signer as consumer");
@@ -557,7 +665,7 @@ fn finalize_and_expire_lease_need_the_consumer_pda_signature() {
     rig.refused(&[direct], &[], code::CONSUMER, "expire_lease called directly");
     rig.refused(&[ix_via_pool(1, expire_accounts(&pb, &pot, &leased_receipts(&pb, n)), &disc("expire_lease"))], &[], code::CONSUMER, "expire unsigned");
     // Control: the pool's signed CPI.
-    rig.try_finalize(0, &buf, &sub.pubkey(), &sub, &rs, None, 8, &fl.limbs).expect("control");
+    rig.try_finalize(0, &buf, &sub.pubkey(), &sub, &ag, None, 8, &fl.limbs).expect("control");
 }
 
 #[test]
@@ -596,6 +704,23 @@ fn per_flow_rules_init_write_and_close() {
         assert_eq!(rig.owner(r), None);
     }
     measure(&format!("per-flow transient rent (buffer {BUFFER_BYTES} B + {NUM_RECEIPTS} receipts): {rent} lamports; leased flow fronts bond {LEASE_BOND} + receipts {}", rig.receipts_rent()));
+    measure(&format!("D12 aggregate receipt ({AGGREGATE_BYTES} B): {} lamports, held from the aggregation to the pool tx in place of the receipts", rig.aggregate_rent()));
+
+    // D12: an abandoned flow after its aggregation: close_per_flow takes the
+    // aggregate (the receipts are closed), all rent back to the authority.
+    let (b2, r2) = per_flow_written(&mut rig, &fl);
+    rig.verify_all(&b2, &r2, false, &fl);
+    let a2 = rig.aggregate(&b2, &r2, None);
+    rig.refused(&[ix_close_per_flow_with(&sub.pubkey(), &b2, &r2)], &[&sub], code::RECEIPT, "close with the closed receipts");
+    let mut by_other = ix_close_per_flow_with(&other.pubkey(), &b2, &[a2]);
+    by_other.accounts[0].is_signer = true;
+    rig.refused(&[by_other], &[&other], code::NOT_AUTHORITY, "close by non-authority");
+    let before = rig.balance(&sub.pubkey());
+    let rent = rig.svm.minimum_balance_for_rent_exemption(BUFFER_BYTES) + rig.aggregate_rent();
+    rig.must(&[ix_close_per_flow_with(&sub.pubkey(), &b2, &[a2])], &[&sub], "close an aggregated flow");
+    assert_eq!(rig.balance(&sub.pubkey()) - before, rent);
+    assert_eq!(rig.owner(&b2), None);
+    assert_eq!(rig.owner(&a2), None);
 }
 
 #[test]
@@ -607,11 +732,13 @@ fn phase_2_parts_are_bound_to_the_statement_and_all_required() {
     rig.verify_all(&buf, &rs, false, &fl);
     let p = Keypair::new();
     rig.fund(&p, 1_000_000_000);
+    // D12: what finalize refused on the receipts, the aggregation refuses now.
     let fin = |rig: &mut Rig, rs: &[Address], code: u32, what: &str| {
-        let sub = submitter();
-        let r = rig.try_finalize(0, &buf, &sub.pubkey(), &sub, rs, None, 8, &fl.limbs);
+        let r = rig.try_aggregate(&submitter(), &buf, rs, None).1;
         assert_eq!(r.err().and_then(|f| f.code()), Some(code), "{what}");
     };
+    // The aggregation by a third party (not the buffer authority): refused, like a part.
+    rig.refused(&[ix_aggregate(&p.pubkey(), &buf, &per_flow_aggregate(&buf), &rs, None)], &[&p], code::NOT_AUTHORITY, "aggregation by a third party");
     // A part signed by a third party (not the buffer authority): refused, so
     // nobody can overwrite an honest part receipt with another statement's
     // value between the parts and the pool transaction.
@@ -641,19 +768,28 @@ fn phase_2_parts_are_bound_to_the_statement_and_all_required() {
         for f in 0..NUM_FRAGMENTS as u8 {
             verify_one(&mut rig, &b3, &r3[f as usize], false, &m.digest, f).unwrap();
         }
-        assert_eq!(rig.try_finalize(0, &b3, &sub.pubkey(), &sub, &r3, None, 8, &m.limbs).unwrap_err().code(), Some(code::RECEIPTS), "parts of another transcript");
+        assert_eq!(rig.try_aggregate(&sub, &b3, &r3, None).1.unwrap_err().code(), Some(code::RECEIPTS), "parts of another transcript");
         // Control: the parts rerun on the merge proof.
         for k in 0..NUM_PARTS {
             rig.must(&[ix_verify_part(&sub.pubkey(), &b3, &r3[NUM_FRAGMENTS + k], false, &m.limbs, &m.submitter, k as u8)], &[&sub], "part");
         }
-        rig.try_finalize(0, &b3, &sub.pubkey(), &sub, &r3, None, 8, &m.limbs).expect("merge control");
+        let a3 = rig.aggregate(&b3, &r3, None);
+        rig.try_finalize(0, &b3, &sub.pubkey(), &sub, &[a3], None, 8, &m.limbs).expect("merge control");
     }
     // Parts out of place: part 1's receipt in part 0's place.
     let mut swapped = rs.clone();
     swapped.swap(NUM_FRAGMENTS, NUM_FRAGMENTS + 1);
     fin(&mut rig, &swapped, code::RECEIPT, "parts swapped");
-    // Too few receipts.
+    // Too few receipts: no part receipts, or the last one missing.
     fin(&mut rig, &rs[..NUM_FRAGMENTS], code::RECEIPT, "no part receipts");
+    fin(&mut rig, &rs[..NUM_RECEIPTS - 1], code::RECEIPT, "the last part receipt missing");
+    // A receipt doubled: part 0's receipt in part 1's place too, fragment 2's in fragment 3's.
+    let mut doubled = rs.clone();
+    doubled[NUM_FRAGMENTS + 1] = rs[NUM_FRAGMENTS];
+    fin(&mut rig, &doubled, code::RECEIPT, "part 0 doubled");
+    let mut doubled = rs.clone();
+    doubled[3] = rs[2];
+    fin(&mut rig, &doubled, code::RECEIPT, "fragment 2 doubled");
     // A part never run.
     let (b2, r2) = per_flow_written(&mut rig, &fl);
     for f in 0..NUM_FRAGMENTS as u8 {
@@ -662,9 +798,10 @@ fn phase_2_parts_are_bound_to_the_statement_and_all_required() {
     for k in 0..NUM_PARTS - 1 {
         rig.must(&[ix_verify_part(&sub.pubkey(), &b2, &r2[NUM_FRAGMENTS + k], false, &fl.limbs, &fl.submitter, k as u8)], &[&sub], "part");
     }
-    assert_eq!(rig.try_finalize(0, &b2, &sub.pubkey(), &sub, &r2, None, 8, &fl.limbs).unwrap_err().code(), Some(code::RECEIPT_STATE));
+    assert_eq!(rig.try_aggregate(&sub, &b2, &r2, None).1.unwrap_err().code(), Some(code::RECEIPT_STATE));
     // Control.
-    rig.try_finalize(0, &buf, &sub.pubkey(), &sub, &rs, None, 8, &fl.limbs).expect("control");
+    let agg = rig.aggregate(&buf, &rs, None);
+    rig.try_finalize(0, &buf, &sub.pubkey(), &sub, &[agg], None, 8, &fl.limbs).expect("control");
 }
 
 /// Lamports and data of every account in `addrs`.
@@ -829,4 +966,173 @@ fn release_lease_refuses_foreign_receipts() {
     assert_eq!(rig.lease_state(&buf), 0);
     assert_eq!(rig.balance(&op.pubkey()), op_before + LEASE_BOND + rig.receipts_rent());
     assert_eq!(snapshot(&rig, &all), before, "victims unchanged after the honest release");
+}
+
+/// D12: finalize trusts the aggregate only as an account the verifier wrote at
+/// its own address for this buffer (and nonce), and checks its content against
+/// its own replay of THIS statement: anything else in its place is refused.
+/// The forgeries are planted with litesvm (no transaction can write them: the
+/// address is the verifier's PDA); each is refused, then the honest one passes.
+#[test]
+fn finalize_refuses_an_aggregate_not_written_by_the_verifier_for_this_statement() {
+    let fl = flow("payment");
+    let mut rig = Rig::new();
+    let sub = submitter();
+    let (a, ra) = per_flow_written(&mut rig, &fl);
+    rig.verify_all(&a, &ra, false, &fl);
+    let agg = rig.aggregate(&a, &ra, None);
+    let (b, rb) = per_flow_written(&mut rig, &fl);
+    let honest = rig.svm.get_account(&agg).expect("aggregate");
+    let fin = |rig: &mut Rig, accts: &[Address], limbs: &[u64; 40], code: u32, what: &str| {
+        let sub = submitter();
+        let r = rig.try_finalize(0, &a, &sub.pubkey(), &sub, accts, None, 8, limbs);
+        assert_eq!(r.err().and_then(|f| f.code()), Some(code), "{what}");
+    };
+    // Nothing, a receipt, an address never created (b's aggregate), the receipts' list.
+    fin(&mut rig, &[], &fl.limbs, code::AGGREGATE, "no aggregate");
+    fin(&mut rig, &[rb[0]], &fl.limbs, code::AGGREGATE, "another buffer's receipt");
+    fin(&mut rig, &[per_flow_aggregate(&b)], &fl.limbs, code::AGGREGATE, "an aggregate address never created");
+    fin(&mut rig, &[leased_aggregate(&a, 1)], &fl.limbs, code::AGGREGATE, "a leased aggregate address of this buffer");
+    // Forgeries at the honest address.
+    let plant = |rig: &mut Rig, f: &dyn Fn(&mut solana_account::Account)| {
+        let mut acc = honest.clone();
+        f(&mut acc);
+        rig.svm.set_account(agg, acc).expect("plant");
+    };
+    let cases: Vec<(&str, u32, Box<dyn Fn(&mut solana_account::Account)>)> = vec![
+        ("owned by another program", code::AGGREGATE, Box::new(|x| x.owner = pool_id())),
+        ("one byte short", code::AGGREGATE, Box::new(|x| { x.data.pop(); })),
+        ("one byte long", code::AGGREGATE, Box::new(|x| x.data.push(0))),
+        ("the leased discriminator", code::AGGREGATE, Box::new(|x| x.data[..8].copy_from_slice(b"P1V2LAG\0"))),
+        ("a receipt's discriminator", code::AGGREGATE, Box::new(|x| x.data[..8].copy_from_slice(b"P1V2RCP\0"))),
+        ("another buffer in its buffer field", code::AGGREGATE, Box::new(move |x| x.data[8..40].copy_from_slice(b.as_ref()))),
+        ("another bump", code::AGGREGATE, Box::new(|x| x.data[40] = x.data[40].wrapping_sub(1))),
+        ("another transcript state", code::RECEIPTS, Box::new(|x| x.data[AGG_STATE + 7] ^= 0x01)),
+        ("another parts' sum", code::PHASE2, Box::new(|x| x.data[AGG_SUM] ^= 0x01)),
+        ("a non-canonical parts' sum", code::INTERNAL, Box::new(|x| x.data[AGG_SUM..AGG_SUM + 8].copy_from_slice(&u64::MAX.to_le_bytes()))),
+    ];
+    for (what, code, f) in &cases {
+        plant(&mut rig, f.as_ref());
+        fin(&mut rig, &[agg], &fl.limbs, *code, what);
+        assert_eq!(rig.owner(&a), Some(verifier_id()), "{what}: buffer still open");
+    }
+    plant(&mut rig, &|_| {});
+    // The honest aggregate under another statement: refused by the replay.
+    let mut l = fl.limbs;
+    l[21] ^= 1;
+    fin(&mut rig, &[agg], &l, code::TRANSCRIPT, "another statement");
+    // Another submitter (signing, and as rent_to the authority stays): the digest binds the pool tx signer.
+    let other = Keypair::new();
+    rig.fund(&other, 1_000_000_000);
+    let r = rig.send(&[ix_via_pool(0, finalize_accounts(&a, &sub.pubkey(), &other.pubkey(), &[agg], None), &finalize_data(8, &fl.limbs))], &[&other]);
+    assert_eq!(r.unwrap_err().code(), Some(code::TRANSCRIPT), "another submitter");
+    // Control.
+    rig.try_finalize(0, &a, &sub.pubkey(), &sub, &[agg], None, 8, &fl.limbs).expect("control");
+}
+
+/// D12: an aggregate address someone pre-funded is still created by the
+/// aggregation (nobody can block it), and the aggregate holds exactly the
+/// receipts' state and the sum of the parts' values.
+#[test]
+fn the_aggregation_creates_a_prefunded_address_and_writes_the_receipts_content() {
+    let fl = flow("payment");
+    let mut rig = Rig::new();
+    let sub = submitter();
+    let (a, ra) = per_flow_written(&mut rig, &fl);
+    rig.verify_all(&a, &ra, false, &fl);
+    let state = rig.data(&ra[0]).unwrap()[48..80].to_vec();
+    let mut sum = p01_compact_v2::Ext::ZERO;
+    for k in 0..NUM_PARTS {
+        let d = rig.data(&ra[NUM_FRAGMENTS + k]).unwrap();
+        sum += p01_compact_v2::Ext::from_slice(&d[80..112]).unwrap();
+    }
+    let grief = Keypair::new();
+    rig.fund(&grief, 1_000_000_000);
+    let prefund = rig.svm.minimum_balance_for_rent_exemption(0);
+    let agg = per_flow_aggregate(&a);
+    rig.must(&[ix_transfer(&grief.pubkey(), &agg, prefund)], &[&grief], "pre-fund");
+    assert_eq!(rig.aggregate(&a, &ra, None), agg);
+    let d = rig.data(&agg).unwrap();
+    assert_eq!(d[AGG_STATE..AGG_STATE + 32].to_vec(), state);
+    assert_eq!(d[AGG_SUM..AGG_SUM + 32].to_vec(), sum.to_bytes().to_vec(), "the parts' sum");
+    assert_eq!(rig.balance(&agg), rig.aggregate_rent(), "topped up to its rent");
+    rig.try_finalize(0, &a, &sub.pubkey(), &sub, &[agg], None, 8, &fl.limbs).expect("finalize");
+}
+
+/// D12: once a flow is aggregated, close_per_flow, release_lease and
+/// expire_lease take its aggregate (its receipts are closed), and refuse
+/// another flow's aggregate, of the other kind or of another buffer, leaving it
+/// as it was. The honest closes give the aggregate's rent where the receipts'
+/// went.
+#[test]
+fn the_close_paths_take_the_aggregate_and_refuse_foreign_ones() {
+    let fl = flow("payment");
+    let mut rig = Rig::new();
+    let sub = submitter();
+    // X: per-flow, aggregated.
+    let (x, rx) = per_flow_written(&mut rig, &fl);
+    rig.verify_all(&x, &rx, false, &fl);
+    let ax = rig.aggregate(&x, &rx, None);
+    // O: an operator buffer of `sub`, leased, aggregated.
+    let bk = Keypair::new();
+    let o = bk.pubkey();
+    let rent = rig.svm.minimum_balance_for_rent_exemption(BUFFER_BYTES);
+    rig.must(
+        &[ix_create_account(&sub.pubkey(), &o, rent, BUFFER_BYTES as u64, &verifier_id()), ix_init_operator_buffer(&sub.pubkey(), &o)],
+        &[&sub, &bk],
+        "create operator buffer",
+    );
+    let (no, _) = rig.lease(&sub, &o);
+    rig.write_all(&sub, &o, false, &fl.payload);
+    let ro = leased_receipts(&o, no);
+    rig.verify_all(&o, &ro, true, &fl);
+    let ao = rig.aggregate(&o, &ro, Some((no, &lease_record(&o))));
+    // P: a pool buffer leased by `sub`, aggregated.
+    let owner = Keypair::new();
+    rig.fund(&owner, 10_000_000_000);
+    let p = rig.create_pool_buffer(&owner);
+    let (np, _) = rig.lease(&sub, &p);
+    rig.write_all(&sub, &p, true, &fl.payload);
+    let rp = leased_receipts(&p, np);
+    rig.verify_all(&p, &rp, true, &fl);
+    let ap = rig.aggregate(&p, &rp, Some((np, &lease_record(&p))));
+    let watched = [x, o, p, ax, ao, ap, lease_record(&o), lease_record(&p)];
+    let before = snapshot(&rig, &watched);
+    let sub_before = rig.balance(&sub.pubkey());
+    let unchanged = |rig: &Rig, what: &str| {
+        assert_eq!(snapshot(rig, &watched), before, "{what}: every account unchanged");
+        assert_eq!(rig.balance(&submitter().pubkey()), sub_before, "{what}: nothing moved to the signer");
+    };
+    // close_per_flow of X with O's or P's aggregate, or X's closed receipts.
+    for (what, held, code) in [("O's aggregate", vec![ao], code::AGGREGATE), ("P's aggregate", vec![ap], code::AGGREGATE), ("X's closed receipts", rx.clone(), code::RECEIPT)] {
+        rig.refused(&[ix_close_per_flow_with(&sub.pubkey(), &x, &held)], &[&sub], code, &format!("close_per_flow with {what}"));
+        unchanged(&rig, &format!("close_per_flow with {what}"));
+    }
+    // release_lease of O with X's or P's aggregate, or O's closed receipts.
+    for (what, held, code) in [("X's aggregate", vec![ax], code::AGGREGATE), ("P's aggregate", vec![ap], code::AGGREGATE), ("O's closed receipts", ro.clone(), code::RECEIPT)] {
+        rig.refused(&[ix_release_lease(&sub.pubkey(), &o, &held)], &[&sub], code, &format!("release_lease with {what}"));
+        unchanged(&rig, &format!("release_lease with {what}"));
+    }
+    // expire_lease of P, past its expiry, with X's or O's aggregate.
+    let s = rig.slot();
+    rig.warp(s + 151);
+    let pot = Keypair::new().pubkey();
+    for (what, held) in [("X's aggregate", ax), ("O's aggregate", ao)] {
+        rig.refused(&[ix_via_pool(0, expire_accounts(&p, &pot, &[held]), &disc("expire_lease"))], &[], code::AGGREGATE, &format!("expire_lease with {what}"));
+        unchanged(&rig, &format!("expire_lease with {what}"));
+        assert_eq!(rig.balance(&pot), 0);
+    }
+    // Controls: each with its own aggregate.
+    let agg_rent = rig.aggregate_rent();
+    rig.must(&[ix_close_per_flow_with(&sub.pubkey(), &x, &[ax])], &[&sub], "close X");
+    assert_eq!(rig.balance(&sub.pubkey()), sub_before + rent + agg_rent, "X: buffer and aggregate rent back");
+    rig.must(&[ix_release_lease(&sub.pubkey(), &o, &[ao])], &[&sub], "release O");
+    assert_eq!(rig.balance(&sub.pubkey()), sub_before + rent + 2 * agg_rent + LEASE_BOND, "O: bond and aggregate rent back");
+    assert_eq!(rig.lease_state(&o), 0);
+    let e = rig.must(&[ix_via_pool(0, expire_accounts(&p, &pot, &[ap]), &disc("expire_lease"))], &[], "expire P");
+    assert_eq!(u64::from_le_bytes(e.ret[..8].try_into().unwrap()), LEASE_BOND + agg_rent);
+    assert_eq!(rig.balance(&pot), LEASE_BOND + agg_rent, "P: bond and aggregate rent to the pot");
+    for acc in [ax, ao, ap] {
+        assert_eq!(rig.owner(&acc), None, "aggregate closed");
+    }
 }

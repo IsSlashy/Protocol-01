@@ -266,9 +266,14 @@ pub const BUF_SIZE: usize = 232_896;
 pub const BUF_REC0: usize = 230_208;
 pub const BUF_REC1: usize = 231_552;
 pub const REC_LEN: usize = 1_344;
-/// Receipts the verifier's finalize and expire_lease take: 16 fragments +
-/// 4 phase-2 parts (p01_stark_verifier_v2 NUM_RECEIPTS, profile V61).
+/// Receipts of one flow before the aggregation: 16 fragments + 4 phase-2
+/// parts (p01_stark_verifier_v2 NUM_RECEIPTS, profile V61). expire_lease
+/// forwards at most these.
 pub const N_RCPT: usize = 20;
+/// D12 (founder 2026-11-04, lane ext4-2): the receipt accounts the pool
+/// transaction names and forwards to finalize: the ONE aggregate receipt, for
+/// payments and claims alike.
+pub const N_AGG: usize = 1;
 
 // ---- WP10c nullifier reservation: PDA [S_RES, era u64le, nf value (32)], owner zk_shielded ----
 pub const M_RES: &[u8; 8] = b"P1V2RES\0";

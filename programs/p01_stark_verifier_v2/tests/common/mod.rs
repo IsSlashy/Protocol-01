@@ -111,6 +111,17 @@ pub fn leased_receipt(buffer: &Address, nonce: u64, f: u8) -> Address {
 pub fn lease_record(buffer: &Address) -> Address {
     Address::find_program_address(&[b"p01v2-lease", buffer.as_ref()], &verifier_id()).0
 }
+/// D12: the aggregate receipt of a per-flow buffer, and of a leased buffer's nonce.
+pub fn per_flow_aggregate(buffer: &Address) -> Address {
+    Address::find_program_address(&[b"p01v2-agg", buffer.as_ref()], &verifier_id()).0
+}
+pub fn leased_aggregate(buffer: &Address, nonce: u64) -> Address {
+    Address::find_program_address(&[b"p01v2-lagg", buffer.as_ref(), &nonce.to_le_bytes()], &verifier_id()).0
+}
+/// D12 layout (program constants): discriminator 8, buffer 32, bump 1, state 32, parts' sum 32.
+pub const AGGREGATE_BYTES: usize = 105;
+pub const AGG_STATE: usize = 41;
+pub const AGG_SUM: usize = 73;
 
 pub fn ix_create_account(from: &Address, to: &Address, lamports: u64, space: u64, owner: &Address) -> Instruction {
     let mut data = vec![0u8, 0, 0, 0];
@@ -208,6 +219,21 @@ pub fn ix_verify_part(payer: &Address, buffer: &Address, receipt: &Address, leas
     Instruction { program_id: verifier_id(), accounts, data }
 }
 
+/// D12: aggregate_receipts(payer = authority or lessee, buffer, aggregate, system; rem: receipts, then the lease record).
+pub fn ix_aggregate(payer: &Address, buffer: &Address, aggregate: &Address, receipts: &[Address], lease: Option<&Address>) -> Instruction {
+    let mut accounts = vec![
+        AccountMeta::new(*payer, true),
+        AccountMeta::new_readonly(*buffer, false),
+        AccountMeta::new(*aggregate, false),
+        AccountMeta::new_readonly(system_id(), false),
+    ];
+    accounts.extend(receipts_meta(receipts));
+    if let Some(l) = lease {
+        accounts.push(AccountMeta::new_readonly(*l, false));
+    }
+    Instruction { program_id: verifier_id(), accounts, data: disc("aggregate_receipts").to_vec() }
+}
+
 pub fn finalize_data(circuit: u16, limbs: &[u64; 40]) -> Vec<u8> {
     let mut data = disc("finalize").to_vec();
     data.extend_from_slice(&circuit.to_le_bytes());
@@ -217,7 +243,8 @@ pub fn finalize_data(circuit: u16, limbs: &[u64; 40]) -> Vec<u8> {
     data
 }
 
-/// The verifier's finalize accounts (in order).
+/// The verifier's finalize accounts (in order); `receipts` is the aggregate
+/// alone in an honest call (D12), anything else in a forged one.
 pub fn finalize_accounts(buffer: &Address, rent_to: &Address, submitter: &Address, receipts: &[Address], lease: Option<&Address>) -> Vec<AccountMeta> {
     let mut a = vec![
         AccountMeta::new(*buffer, false),
@@ -253,9 +280,14 @@ pub fn expire_accounts(buffer: &Address, fee_pot: &Address, receipts: &[Address]
 }
 
 pub fn ix_close_per_flow(authority: &Address, buffer: &Address) -> Instruction {
-    let mut accounts = vec![AccountMeta::new(*authority, true), AccountMeta::new(*buffer, false)];
     let rs: Vec<Address> = (0..NUM_RECEIPTS as u8).map(|f| per_flow_receipt(buffer, f)).collect();
-    accounts.extend(receipts_meta(&rs));
+    ix_close_per_flow_with(authority, buffer, &rs)
+}
+
+/// close_per_flow naming `held`: the receipts, or the aggregate once aggregated (D12).
+pub fn ix_close_per_flow_with(authority: &Address, buffer: &Address, held: &[Address]) -> Instruction {
+    let mut accounts = vec![AccountMeta::new(*authority, true), AccountMeta::new(*buffer, false)];
+    accounts.extend(receipts_meta(held));
     Instruction { program_id: verifier_id(), accounts, data: disc("close_per_flow").to_vec() }
 }
 
@@ -326,6 +358,9 @@ pub mod code {
     pub const PHASE2: u32 = 6027;
     pub const AIR: u32 = 6028;
     pub const RECEIPTS: u32 = 6029;
+    pub const INTERNAL: u32 = 6030;
+    /// D12: the aggregate receipt (appended after INTERNAL).
+    pub const AGGREGATE: u32 = 6031;
     /// Anchor ErrorCode::AccountNotSigner.
     pub const ANCHOR_NOT_SIGNER: u32 = 3010;
 }
@@ -495,6 +530,30 @@ impl Rig {
     /// Rent of the receipts of one flow.
     pub fn receipts_rent(&self) -> u64 {
         (0..NUM_RECEIPTS).map(|f| self.svm.minimum_balance_for_rent_exemption(receipt_len(f))).sum()
+    }
+
+    /// D12: rent of one aggregate receipt.
+    pub fn aggregate_rent(&self) -> u64 {
+        self.svm.minimum_balance_for_rent_exemption(AGGREGATE_BYTES)
+    }
+
+    /// D12: the aggregation of `buffer`'s receipts by `signer`; returns the aggregate's address with the outcome.
+    pub fn try_aggregate(&mut self, signer: &Keypair, buffer: &Address, receipts: &[Address], lease: Option<(u64, &Address)>) -> (Address, Result<Sent, Failed>) {
+        let agg = match lease {
+            None => per_flow_aggregate(buffer),
+            Some((n, _)) => leased_aggregate(buffer, n),
+        };
+        let ix = ix_aggregate(&signer.pubkey(), buffer, &agg, receipts, lease.map(|(_, l)| l));
+        (agg, self.send(&[ix], &[signer]))
+    }
+
+    /// D12: the honest aggregation by `submitter()` (the authority of the per-flow test buffers, the lessee of the
+    /// leased ones); returns the aggregate.
+    pub fn aggregate(&mut self, buffer: &Address, receipts: &[Address], lease: Option<(u64, &Address)>) -> Address {
+        let sub = submitter();
+        let (agg, r) = self.try_aggregate(&sub, buffer, receipts, lease);
+        r.unwrap_or_else(|f| panic!("aggregate: {:?}\n{:#?}", f.err, &f.logs[f.logs.len().saturating_sub(12)..]));
+        agg
     }
 
     pub fn try_finalize(

@@ -131,6 +131,10 @@ fn stage_pda(sub: &Address) -> Address {
 fn rcpt(buffer: &Address, f: u8) -> Address {
     Address::find_program_address(&[b"p01v2-rcpt", buffer.as_ref(), &[f]], &verifier_id()).0
 }
+/// D12: the per-flow aggregate receipt the pool transaction names.
+fn agg(buffer: &Address) -> Address {
+    Address::find_program_address(&[b"p01v2-agg", buffer.as_ref()], &verifier_id()).0
+}
 fn rd(d: &[u8], o: usize) -> u64 {
     u64::from_le_bytes(d[o..o + 8].try_into().unwrap())
 }
@@ -592,6 +596,20 @@ impl Pool {
             };
             self.must(&[ix], &[&rel], "verify_phase2_part");
         }
+        // D12: the aggregation, signed by the buffer authority (the relayer)
+        let mut accounts = vec![
+            AccountMeta::new(rel.pubkey(), true),
+            AccountMeta::new_readonly(buf.pubkey(), false),
+            AccountMeta::new(agg(&buf.pubkey()), false),
+            AccountMeta::new_readonly(system_id(), false),
+        ];
+        for fr in 0..NUM_RECEIPTS as u8 {
+            accounts.push(AccountMeta::new(rcpt(&buf.pubkey(), fr), false));
+        }
+        let ix = Instruction { program_id: verifier_id(), accounts, data: disc("aggregate_receipts").to_vec() };
+        let s = self.must(&[ix], &[&rel], "aggregate_receipts");
+        static ONCE: std::sync::Once = std::sync::Once::new();
+        ONCE.call_once(|| measure(&format!("aggregate_receipts (per-flow, 20 receipts) cu={} size={} accounts={}", s.cu, s.size, s.accounts)));
         buf.pubkey()
     }
 
@@ -614,8 +632,8 @@ impl Pool {
         let st = stage_pda(&who.pubkey());
         static ONCE: std::sync::Once = std::sync::Once::new();
         ONCE.call_once(|| {
-            let n = 1 + NUM_CHUNKS + NUM_FRAGMENTS + NUM_PARTS + b.len().div_ceil(800) + 1;
-            measure(&format!("relayer transactions per VJS with a per-flow buffer: init_buffer 1 + write_chunk {NUM_CHUNKS} + verify_fragment {NUM_FRAGMENTS} + verify_phase2_part {NUM_PARTS} + vp_stage_write {} ({} B) + vp_vjs 1 = {n}", b.len().div_ceil(800), b.len()));
+            let n = 1 + NUM_CHUNKS + NUM_FRAGMENTS + NUM_PARTS + 1 + b.len().div_ceil(800) + 1;
+            measure(&format!("relayer transactions per VJS with a per-flow buffer: init_buffer 1 + write_chunk {NUM_CHUNKS} + verify_fragment {NUM_FRAGMENTS} + verify_phase2_part {NUM_PARTS} + aggregate_receipts 1 + vp_stage_write {} ({} B) + vp_vjs 1 = {n}", b.len().div_ceil(800), b.len()));
         });
         for (k, chunk) in b.chunks(800).enumerate() {
             let mut args = ((k * 800) as u32).to_le_bytes().to_vec();
@@ -668,10 +686,9 @@ impl Pool {
             AccountMeta::new(*rent_to, false),
             AccountMeta::new_readonly(consumer(), false),
         ];
-        for fr in 0..NUM_RECEIPTS as u8 {
-            rem.push(AccountMeta::new(rcpt(buffer, fr), false));
-        }
-        // WP10c: the two reservations of the submitter's staged nullifiers follow the receipts
+        // D12: the one aggregate receipt
+        rem.push(AccountMeta::new(agg(buffer), false));
+        // WP10c: the two reservations of the submitter's staged nullifiers follow the aggregate
         if let Some([n1, n2]) = self.staged.borrow().get(who).copied() {
             rem.push(AccountMeta::new(self.res_pda(&n1), false));
             rem.push(AccountMeta::new(self.res_pda(&n2), false));
@@ -886,6 +903,8 @@ fn the_pool_buffer_layout_and_receipt_count_are_the_verifiers() {
     assert_eq!((vp::BUF_REC0, vp::BUF_REC1), (buf_record::<S>(0), buf_record::<S>(1)));
     assert_eq!(vp::BUF_REC1 + vp::REC_LEN, vp::BUF_SIZE);
     assert_eq!(vp::N_RCPT, NUM_RECEIPTS);
+    // D12: the pool transaction names the one aggregate receipt
+    assert_eq!(vp::N_AGG, 1);
     assert_eq!(<S as Shape>::PROOF_BYTES, 230_144);
 }
 
@@ -1603,6 +1622,17 @@ fn value_pool_expire_lease_surplus() {
     pl.warp(to);
     let pot = pl.pot();
     let pot_before = pl.bal(&pot);
+    // D12: the pool forwards what follows its 6 accounts (up to N_RCPT); one receipt of a flow never aggregated is
+    // neither its aggregate nor its 20 receipts, so the verifier refuses it.
+    {
+        let mut ix = exp_ix(&pl);
+        ix.accounts.truncate(ix.accounts.len() - (NUM_RECEIPTS - 1));
+        assert!(pl.send(&[ix], &[]).is_err(), "expire_lease with one receipt of an unaggregated lease");
+        assert_eq!(pl.bal(&pot), pot_before);
+        let mut ix = exp_ix(&pl);
+        ix.accounts.truncate(ix.accounts.len() - NUM_RECEIPTS);
+        assert!(pl.send(&[ix], &[]).is_err(), "expire_lease with nothing after the 6 accounts");
+    }
     let ix = exp_ix(&pl);
     let s = pl.must(&[ix], &[], "expire_lease after expiry");
     let moved = pl.bal(&pot) - pot_before;

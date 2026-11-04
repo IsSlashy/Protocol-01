@@ -9,8 +9,14 @@
 //! account creation and closing.
 //!
 //! Instructions: init_buffer (per-flow), init_pool_buffer, lease, write_chunk,
-//! verify_fragment, finalize (CPI from zk_shielded only), expire_lease (CPI from
-//! zk_shielded only), close_per_flow.
+//! verify_fragment, verify_phase2_part, aggregate_receipts, finalize (CPI from
+//! zk_shielded only), expire_lease (CPI from zk_shielded only), close_per_flow.
+//!
+//! D12 (founder 2026-11-04, lane ext4-2): after the fragments and the parts,
+//! `aggregate_receipts` checks the NUM_RECEIPTS receipts as finalize did,
+//! writes their one transcript state and the parts' sum into ONE aggregate
+//! receipt, and closes them; the pool transaction (payments and claims alike)
+//! names that account instead of the receipts.
 
 use anchor_lang::prelude::*;
 use anchor_lang::solana_program::program::set_return_data;
@@ -26,10 +32,10 @@ use p01_compact_v2::lease::{
     LEASE_ACCOUNT_BYTES, LEASE_BUMP, LEASE_SEED,
 };
 use p01_compact_v2::params::CIRCUIT_VJS;
-use p01_compact_v2::shape::{FixedArray, Shape};
+use p01_compact_v2::shape::Shape;
 use p01_compact_v2::statement::PublicStatement;
 use p01_compact_v2::proof::ProofView;
-use p01_compact_v2::verify::{recombine_quotient, receipts_match, replay_transcript_into, verify_fragment_in, FragmentReceipt, Scratch};
+use p01_compact_v2::verify::{recombine_quotient, replay_transcript_into, verify_fragment_in, Scratch};
 use p01_compact_v2::{Ext, EXT_BYTES};
 
 declare_id!("DpqfTShwGBKQVe21EDHpg6rxkWsMYVVmbMUuK33nnAJN");
@@ -64,6 +70,27 @@ pub const fn receipt_len(f: usize) -> usize {
         PART_RECEIPT_BYTES
     }
 }
+/// D12: the aggregate receipt of a buffer, written once by `aggregate_receipts`
+/// when every receipt is verified and carries one transcript state, named by
+/// the pool transaction, closed by finalize (or with an abandoned flow).
+/// Per-flow PDA [AGGREGATE_SEED, buffer]; leased PDA [LEASED_AGGREGATE_SEED,
+/// buffer, u64le(nonce)], so an aggregate of one lease never serves another.
+/// Layout: discriminator 8, buffer 32, bump 1, the receipts' transcript state
+/// 32, the sum of the parts' values (an F_p^4 element, EXT_BYTES = 32): 105
+/// bytes. No state byte: the account exists only once complete.
+pub const AGGREGATE_SEED: &[u8] = b"p01v2-agg";
+pub const LEASED_AGGREGATE_SEED: &[u8] = b"p01v2-lagg";
+pub const AGGREGATE_DISCRIMINATOR: [u8; 8] = *b"P1V2AGG\0";
+pub const LEASED_AGGREGATE_DISCRIMINATOR: [u8; 8] = *b"P1V2LAG\0";
+pub const AGG_DISCRIMINATOR: usize = 0;
+pub const AGG_BUFFER: usize = 8;
+pub const AGG_BUMP: usize = 40;
+pub const AGG_TRANSCRIPT_STATE: usize = 41;
+pub const AGG_PARTS_SUM: usize = 73;
+pub const AGGREGATE_ACCOUNT_BYTES: usize = AGG_PARTS_SUM + EXT_BYTES;
+const _: () = assert!(AGGREGATE_ACCOUNT_BYTES == 105);
+// An aggregate never has a receipt's size, so the close paths tell them apart before any check.
+const _: () = assert!(AGGREGATE_ACCOUNT_BYTES != RECEIPT_ACCOUNT_BYTES && AGGREGATE_ACCOUNT_BYTES != PART_RECEIPT_BYTES);
 pub const NUM_CHUNKS: usize = <S as Shape>::NUM_CHUNKS;
 pub const BUFFER_BYTES: usize = buffer_account_bytes::<S>();
 pub const PI_LIMBS: usize = 40;
@@ -142,6 +169,9 @@ pub enum VerifierError {
     Receipts,
     #[msg("internal")]
     Internal,
+    // D12, appended so that no earlier code moves
+    #[msg("aggregate receipt")]
+    Aggregate,
 }
 
 fn verr(e: p01_compact_v2::Error) -> Error {
@@ -254,6 +284,13 @@ impl Kind {
             Kind::Leased(_) => LEASED_RECEIPT_DISCRIMINATOR,
         }
     }
+
+    fn aggregate_discriminator(self) -> [u8; 8] {
+        match self {
+            Kind::PerFlow => AGGREGATE_DISCRIMINATOR,
+            Kind::Leased(_) => LEASED_AGGREGATE_DISCRIMINATOR,
+        }
+    }
 }
 
 /// WP10c repair (CU): true when `key` is the address `create_program_address(seeds, crate::ID)` returns, the
@@ -311,6 +348,79 @@ fn read_receipt(acc: &AccountInfo, kind: Kind, buffer: &Pubkey, f: u8) -> Result
     drop(d);
     require!(receipt_matches(kind, acc.key, buffer, f, bump), VerifierError::Receipt);
     Ok((state, ts))
+}
+
+/// D12: every receipt of `buffer` in family `kind`, rem[f] for f = 0..NUM_RECEIPTS
+/// (the fragments, then the parts), read as finalize read them before D12: each
+/// one at its own index and address, of this kind and buffer, verified; and all
+/// with ONE transcript state, the one finalize compared each of them with.
+/// Returns (that state, the sum of the parts' values).
+fn collect_receipts(rem: &[AccountInfo], kind: Kind, buffer: &Pubkey) -> Result<([u8; 32], Ext)> {
+    require!(rem.len() >= NUM_RECEIPTS, VerifierError::Receipt);
+    let (state, first) = read_receipt(&rem[0], kind, buffer, 0)?;
+    require!(state == 1, VerifierError::ReceiptState);
+    let mut sum = Ext::ZERO;
+    for (f, acc) in rem.iter().enumerate().take(NUM_RECEIPTS).skip(1) {
+        let (state, ts) = read_receipt(acc, kind, buffer, f as u8)?;
+        require!(state == 1, VerifierError::ReceiptState);
+        require!(ts == first, VerifierError::Receipts);
+        if f >= NUM_FRAGMENTS {
+            let d = acc.try_borrow_data()?;
+            sum += Ext::from_slice(&d[PART_VALUE..PART_VALUE + EXT_BYTES]).map_err(|_| error!(VerifierError::Internal))?;
+        }
+    }
+    Ok((first, sum))
+}
+
+fn aggregate_matches(kind: Kind, key: &Pubkey, buffer: &Pubkey, bump: u8) -> bool {
+    match kind {
+        Kind::PerFlow => is_pda(key, &[AGGREGATE_SEED, buffer.as_ref(), &[bump]]),
+        Kind::Leased(n) => is_pda(key, &[LEASED_AGGREGATE_SEED, buffer.as_ref(), &n.to_le_bytes(), &[bump]]),
+    }
+}
+
+fn find_aggregate(kind: Kind, buffer: &Pubkey) -> (Pubkey, u8) {
+    match kind {
+        Kind::PerFlow => Pubkey::find_program_address(&[AGGREGATE_SEED, buffer.as_ref()], &crate::ID),
+        Kind::Leased(n) => Pubkey::find_program_address(&[LEASED_AGGREGATE_SEED, buffer.as_ref(), &n.to_le_bytes()], &crate::ID),
+    }
+}
+
+/// D12: the aggregate receipt of `buffer` in family `kind`: owner, size,
+/// discriminator, buffer field, and its address from the stored bump (the
+/// nonce in the seeds for a leased buffer). Returns (transcript state, parts' sum).
+fn read_aggregate(acc: &AccountInfo, kind: Kind, buffer: &Pubkey) -> Result<([u8; 32], Ext)> {
+    require_keys_eq!(*acc.owner, crate::ID, VerifierError::Aggregate);
+    let d = acc.try_borrow_data()?;
+    require!(d.len() == AGGREGATE_ACCOUNT_BYTES, VerifierError::Aggregate);
+    require!(d[AGG_DISCRIMINATOR..AGG_DISCRIMINATOR + 8] == kind.aggregate_discriminator(), VerifierError::Aggregate);
+    require!(d[AGG_BUFFER..AGG_BUFFER + 32] == buffer.to_bytes(), VerifierError::Aggregate);
+    let bump = d[AGG_BUMP];
+    let mut ts = [0u8; 32];
+    ts.copy_from_slice(&d[AGG_TRANSCRIPT_STATE..AGG_TRANSCRIPT_STATE + 32]);
+    let sum = Ext::from_slice(&d[AGG_PARTS_SUM..AGG_PARTS_SUM + EXT_BYTES]).map_err(|_| error!(VerifierError::Internal))?;
+    drop(d);
+    require!(aggregate_matches(kind, acc.key, buffer, bump), VerifierError::Aggregate);
+    Ok((ts, sum))
+}
+
+/// What a flow holds besides its buffer, for the close paths (expire_lease,
+/// release_lease, close_per_flow): its NUM_RECEIPTS receipts before the
+/// aggregation, its aggregate after it (the aggregation closes the receipts
+/// in the same instruction, so a flow never holds both). rem[0] of an
+/// aggregate's size selects the aggregate; either way every account is
+/// checked before anything moves. Returns how many accounts of `rem` to close.
+fn check_flow_accounts(rem: &[AccountInfo], kind: Kind, buffer: &Pubkey) -> Result<usize> {
+    let first = rem.first().ok_or(VerifierError::Receipt)?;
+    if first.data_len() == AGGREGATE_ACCOUNT_BYTES {
+        read_aggregate(first, kind, buffer)?;
+        return Ok(1);
+    }
+    require!(rem.len() >= NUM_RECEIPTS, VerifierError::Receipt);
+    for (f, acc) in rem.iter().take(NUM_RECEIPTS).enumerate() {
+        read_receipt(acc, kind, buffer, f as u8)?;
+    }
+    Ok(NUM_RECEIPTS)
 }
 
 /// Create the PDA `target` (seeds `signer_seeds`) owned by this program, with
@@ -640,10 +750,72 @@ pub mod p01_stark_verifier_v2 {
         Ok(())
     }
 
+    /// D12 (founder 2026-11-04): the aggregation, after the fragments and the
+    /// parts. Signed by the buffer authority (per-flow) or the live lessee
+    /// (leased), like a part. It reads every receipt as finalize read them
+    /// (`collect_receipts`: each at its own index and address, of this kind
+    /// and buffer, verified, all with one transcript state), creates the
+    /// aggregate receipt at its PDA with that state and the parts' sum (rent
+    /// from the signer), and closes the receipts to the signer (who paid their
+    /// rent: the authority in tx A, the lessee at lease). An aggregate cannot
+    /// be created twice: its address must be empty, and the receipts are gone.
+    /// rem: receipts f = 0..NUM_RECEIPTS, then the lease record for a protocol-owned buffer.
+    pub fn aggregate_receipts<'info>(ctx: Context<'_, '_, 'info, 'info, AggregateReceipts<'info>>) -> Result<()> {
+        let buffer = ctx.accounts.buffer.to_account_info();
+        let header = read_buffer(&buffer)?;
+        let rem = ctx.remaining_accounts;
+        let lease = if header.is_protocol_owned() {
+            let rec = rem.get(NUM_RECEIPTS).ok_or(VerifierError::NotLeased)?;
+            Some(read_lease(rec, buffer.key)?.0)
+        } else {
+            None
+        };
+        let now = Clock::get()?.slot;
+        let kind = receipt_kind(&header, lease.as_ref(), now)?;
+        let signer = key_bytes(ctx.accounts.payer.key);
+        match &lease {
+            None => require!(signer == header.authority, VerifierError::NotAuthority),
+            Some(l) => require!(signer == l.lessee, VerifierError::NotLessee),
+        }
+        let (ts, sum) = collect_receipts(rem, kind, buffer.key)?;
+        let agg = ctx.accounts.aggregate.to_account_info();
+        let (addr, bump) = find_aggregate(kind, buffer.key);
+        require_keys_eq!(addr, *agg.key, VerifierError::Aggregate);
+        // Effects: the aggregate is created and written, then the receipts close
+        // to the signer, in this order: a lamport move before the CreateAccount
+        // CPI would leave the receipts out of the CPI's account sync, and the
+        // runtime refuses the instruction as unbalanced. Same instruction, so
+        // the effect is atomic either way; the signer advances the aggregate's
+        // rent for the length of the instruction.
+        let payer = ctx.accounts.payer.to_account_info();
+        let sys = ctx.accounts.system_program.to_account_info();
+        match kind {
+            Kind::PerFlow => create_pda(&payer, &agg, &sys, AGGREGATE_ACCOUNT_BYTES, &[AGGREGATE_SEED, buffer.key.as_ref(), &[bump]])?,
+            Kind::Leased(n) => create_pda(
+                &payer,
+                &agg,
+                &sys,
+                AGGREGATE_ACCOUNT_BYTES,
+                &[LEASED_AGGREGATE_SEED, buffer.key.as_ref(), &n.to_le_bytes(), &[bump]],
+            )?,
+        }
+        {
+            let mut d = agg.try_borrow_mut_data()?;
+            d[AGG_DISCRIMINATOR..AGG_DISCRIMINATOR + 8].copy_from_slice(&kind.aggregate_discriminator());
+            d[AGG_BUFFER..AGG_BUFFER + 32].copy_from_slice(buffer.key.as_ref());
+            d[AGG_BUMP] = bump;
+            d[AGG_TRANSCRIPT_STATE..AGG_TRANSCRIPT_STATE + 32].copy_from_slice(&ts);
+            d[AGG_PARTS_SUM..AGG_PARTS_SUM + EXT_BYTES].copy_from_slice(&sum.to_bytes());
+        }
+        for acc in rem.iter().take(NUM_RECEIPTS) {
+            close(acc, &payer)?;
+        }
+        Ok(())
+    }
+
     /// Finalize (SPEC §9) by CPI from the pool transaction only (the consumer
-    /// PDA of zk_shielded signs). rem: receipts f = 0..NUM_RECEIPTS (the
-    /// fragments, then the phase-2 parts), then the lease record for a
-    /// protocol-owned buffer. Return data: u16 LE circuit id ‖ digest.
+    /// PDA of zk_shielded signs). rem: the aggregate receipt (D12), then the
+    /// lease record for a protocol-owned buffer. Return data: u16 LE circuit id ‖ digest.
     pub fn finalize<'info>(
         ctx: Context<'_, '_, 'info, 'info, Finalize<'info>>,
         circuit_id: u16,
@@ -656,10 +828,10 @@ pub mod p01_stark_verifier_v2 {
         let submitter = key_bytes(ctx.accounts.submitter.key);
         let header = read_buffer(&buffer)?;
         let rem = ctx.remaining_accounts;
-        require!(rem.len() >= NUM_RECEIPTS, VerifierError::Receipt);
+        let agg = rem.first().ok_or(VerifierError::Aggregate)?;
         let now = Clock::get()?.slot;
         let lease = if header.is_protocol_owned() {
-            let rec = rem.get(NUM_RECEIPTS).ok_or(VerifierError::NotLeased)?;
+            let rec = rem.get(1).ok_or(VerifierError::NotLeased)?;
             Some(read_lease(rec, buffer.key)?)
         } else {
             None
@@ -673,43 +845,25 @@ pub mod p01_stark_verifier_v2 {
                 require!(rent_to.key.to_bytes() == l.lessee, VerifierError::RentTo);
             }
         }
-        let mut receipts = <S as Shape>::Receipts::filled(FragmentReceipt::EMPTY);
-        for (f, r) in receipts.as_mut().iter_mut().enumerate() {
-            let (state, ts) = read_receipt(&rem[f], kind, buffer.key, f as u8)?;
-            require!(state == 1, VerifierError::ReceiptState);
-            *r = FragmentReceipt { fragment: f as u8, transcript_state: ts };
-        }
-        let mut parts = [([0u8; 32], Ext::ZERO); NUM_PARTS];
-        for (k, pr) in parts.iter_mut().enumerate() {
-            let f = NUM_FRAGMENTS + k;
-            let (state, ts) = read_receipt(&rem[f], kind, buffer.key, f as u8)?;
-            require!(state == 1, VerifierError::ReceiptState);
-            let d = rem[f].try_borrow_data()?;
-            let v = Ext::from_slice(&d[PART_VALUE..PART_VALUE + EXT_BYTES]).map_err(|_| error!(VerifierError::Internal))?;
-            *pr = (ts, v);
-        }
+        let (ts, sum) = read_aggregate(agg, kind, buffer.key)?;
         let st = PublicStatement::<S>::new(circuit_id, public_inputs);
         let digest = {
             let d = buffer.try_borrow_data()?;
             let mut s = scratch();
-            check_phase2(&d[BUF_PROOF..BUF_PROOF + S::PROOF_BYTES], &st, &submitter, &receipts, &parts, &mut s)?
+            check_phase2(&d[BUF_PROOF..BUF_PROOF + S::PROOF_BYTES], &st, &submitter, &ts, sum, &mut s)?
         };
         // Effects.
         match lease {
             None => {
-                for acc in rem.iter().take(NUM_RECEIPTS) {
-                    close(acc, &rent_to)?;
-                }
+                close(agg, &rent_to)?;
                 close(&buffer, &rent_to)?;
             }
             Some((mut l, bump)) => {
-                let rec = &rem[NUM_RECEIPTS];
+                let rec = &rem[1];
                 let s = l.release().map_err(lerr)?;
                 write_lease(rec, &l, bump)?;
                 move_lamports(rec, &rent_to, s.bond)?;
-                for acc in rem.iter().take(NUM_RECEIPTS) {
-                    close(acc, &rent_to)?;
-                }
+                close(agg, &rent_to)?;
             }
         }
         let mut out = [0u8; 34];
@@ -722,7 +876,8 @@ pub mod p01_stark_verifier_v2 {
     /// expire_lease (rule 3) by CPI from the pool only (the pool instruction is
     /// the permissionless one): refused up to and at the expiry slot; bond and
     /// the stale receipts' rent to `fee_pot`. rem: the NUM_RECEIPTS receipts
-    /// of the expired nonce. Return data: u64 LE lamports moved to fee_pot.
+    /// of the expired nonce, or its aggregate receipt once aggregated (D12).
+    /// Return data: u64 LE lamports moved to fee_pot.
     pub fn expire_lease<'info>(ctx: Context<'_, '_, 'info, 'info, ExpireLease<'info>>) -> Result<()> {
         check_consumer(&ctx.accounts.consumer)?;
         let buffer = ctx.accounts.buffer.to_account_info();
@@ -735,14 +890,11 @@ pub mod p01_stark_verifier_v2 {
         let s = l.expire_checked(&header, now).map_err(lerr)?;
         let kind = Kind::Leased(s.receipts_of_nonce);
         let rem = ctx.remaining_accounts;
-        require!(rem.len() >= NUM_RECEIPTS, VerifierError::Receipt);
-        for (f, acc) in rem.iter().take(NUM_RECEIPTS).enumerate() {
-            read_receipt(acc, kind, buffer.key, f as u8)?;
-        }
+        let n = check_flow_accounts(rem, kind, buffer.key)?;
         write_lease(&rec, &l, bump)?;
         move_lamports(&rec, &pot, s.bond)?;
         let mut total = s.bond;
-        for acc in rem.iter().take(NUM_RECEIPTS) {
+        for acc in rem.iter().take(n) {
             total = total.checked_add(close(acc, &pot)?).ok_or(VerifierError::Internal)?;
         }
         set_return_data(&total.to_le_bytes());
@@ -752,7 +904,7 @@ pub mod p01_stark_verifier_v2 {
     /// WP10c clean abort of an operator buffer's lease, by the operator, live
     /// or past its expiry: the bond and the lease's receipts' rent go back to
     /// the operator; the buffer is free for the next flow. rem: the
-    /// NUM_RECEIPTS receipts of the lease's nonce.
+    /// NUM_RECEIPTS receipts of the lease's nonce, or its aggregate receipt (D12).
     pub fn release_lease<'info>(ctx: Context<'_, '_, 'info, 'info, ReleaseLease<'info>>) -> Result<()> {
         let buffer = ctx.accounts.buffer.to_account_info();
         let rec = ctx.accounts.lease_record.to_account_info();
@@ -762,13 +914,10 @@ pub mod p01_stark_verifier_v2 {
         let s = l.release_operator(&header, &key_bytes(op.key)).map_err(lerr)?;
         let kind = Kind::Leased(s.receipts_of_nonce);
         let rem = ctx.remaining_accounts;
-        require!(rem.len() >= NUM_RECEIPTS, VerifierError::Receipt);
-        for (f, acc) in rem.iter().take(NUM_RECEIPTS).enumerate() {
-            read_receipt(acc, kind, buffer.key, f as u8)?;
-        }
+        let n = check_flow_accounts(rem, kind, buffer.key)?;
         write_lease(&rec, &l, bump)?;
         move_lamports(&rec, &op, s.bond)?;
-        for acc in rem.iter().take(NUM_RECEIPTS) {
+        for acc in rem.iter().take(n) {
             close(acc, &op)?;
         }
         Ok(())
@@ -790,8 +939,9 @@ pub mod p01_stark_verifier_v2 {
         Ok(())
     }
 
-    /// An abandoned per-flow flow: the buffer and its receipts close, all rent
-    /// back to the authority. rem: the NUM_RECEIPTS per-flow receipts.
+    /// An abandoned per-flow flow: the buffer and its receipts (or its
+    /// aggregate receipt, D12) close, all rent back to the authority. rem: the
+    /// NUM_RECEIPTS per-flow receipts, or the aggregate.
     pub fn close_per_flow<'info>(ctx: Context<'_, '_, 'info, 'info, ClosePerFlow<'info>>) -> Result<()> {
         let buffer = ctx.accounts.buffer.to_account_info();
         let auth = ctx.accounts.authority.to_account_info();
@@ -799,9 +949,8 @@ pub mod p01_stark_verifier_v2 {
         require!(!header.is_protocol_owned(), VerifierError::WrongBuffer);
         require!(auth.key.to_bytes() == header.authority, VerifierError::NotAuthority);
         let rem = ctx.remaining_accounts;
-        require!(rem.len() >= NUM_RECEIPTS, VerifierError::Receipt);
-        for (f, acc) in rem.iter().take(NUM_RECEIPTS).enumerate() {
-            read_receipt(acc, Kind::PerFlow, buffer.key, f as u8)?;
+        let n = check_flow_accounts(rem, Kind::PerFlow, buffer.key)?;
+        for acc in rem.iter().take(n) {
             close(acc, &auth)?;
         }
         close(&buffer, &auth)?;
@@ -958,22 +1107,14 @@ fn part_at(proof: &[u8], st: &PublicStatement<S>, submitter: &[u8; 32], part: us
     Ok((s.ch.final_state, v))
 }
 
-/// The pool transaction's phase 2 (SPEC §9 with the split): digest
-/// recomputed, transcript replayed, every fragment receipt and every part
-/// receipt carries this replay's final state, and the parts sum to
-/// sum_i z^(i m) q_i(z) from the OOD chunks (the AIR identity at z).
-fn check_phase2(
-    proof: &[u8],
-    st: &PublicStatement<S>,
-    submitter: &[u8; 32],
-    receipts: &<S as Shape>::Receipts,
-    parts: &[([u8; 32], Ext); NUM_PARTS],
-    s: &mut Scratch<S>,
-) -> Result<[u8; 32]> {
+/// The pool transaction's phase 2 (SPEC §9 with the split and D12): digest
+/// recomputed, transcript replayed, the aggregate's transcript state (the one
+/// state every fragment and part receipt carried, `collect_receipts`) is this
+/// replay's final state, and the parts' sum it holds is sum_i z^(i m) q_i(z)
+/// from the OOD chunks (the AIR identity at z).
+fn check_phase2(proof: &[u8], st: &PublicStatement<S>, submitter: &[u8; 32], ts: &[u8; 32], sum: Ext, s: &mut Scratch<S>) -> Result<[u8; 32]> {
     let (digest, _) = replay_statement(proof, st, submitter, s)?;
-    require!(receipts_match::<S>(receipts, &s.ch), VerifierError::Receipts);
-    require!(parts.iter().all(|(ts, _)| *ts == s.ch.final_state), VerifierError::Receipts);
-    let sum = parts.iter().fold(Ext::ZERO, |a, (_, v)| a + *v);
+    require!(*ts == s.ch.final_state, VerifierError::Receipts);
     require!(recombine_quotient::<S>(s.ch.z, &s.frame.quot) == sum, VerifierError::Phase2Mismatch);
     Ok(digest)
 }
@@ -1047,6 +1188,20 @@ pub struct VerifyFragment<'info> {
     /// CHECK: `read_receipt`.
     #[account(mut)]
     pub receipt: UncheckedAccount<'info>,
+}
+
+#[derive(Accounts)]
+pub struct AggregateReceipts<'info> {
+    /// The buffer authority (per-flow) or the live lessee (leased): pays the
+    /// aggregate's rent and gets the receipts' rent back.
+    #[account(mut)]
+    pub payer: Signer<'info>,
+    /// CHECK: `read_buffer`; read-only.
+    pub buffer: UncheckedAccount<'info>,
+    /// CHECK: the aggregate PDA (`find_aggregate`), created here.
+    #[account(mut)]
+    pub aggregate: UncheckedAccount<'info>,
+    pub system_program: Program<'info, System>,
 }
 
 #[derive(Accounts)]

@@ -120,7 +120,7 @@ fn leased_verify_fragment_keeps_the_wp6_margin_with_the_proof_spread() {
     let owner = Keypair::new();
     rig.fund(&owner, 10_000_000_000);
     let buf = rig.create_pool_buffer(&owner);
-    let (mut worst, mut worst_part) = (0u64, 0u64);
+    let (mut worst, mut worst_part, mut worst_agg) = (0u64, 0u64, 0u64);
     for name in ["payment", "merge", "envelope_creation", "envelope_draw"] {
         let fl = flow(name);
         let (nonce, _) = rig.lease(&sub, &buf);
@@ -133,11 +133,20 @@ fn leased_verify_fragment_keeps_the_wp6_margin_with_the_proof_spread() {
         let parts: Vec<u64> = frags[NUM_FRAGMENTS..].iter().map(|s| s.cu).collect();
         measure(&format!("leased verify_phase2_part {name}: CU per part {parts:?} (tx total, cu-limit ix included)"));
         worst_part = worst_part.max(*parts.iter().max().unwrap());
-        rig.try_finalize(0, &buf, &sub.pubkey(), &sub, &rs, Some(&lease_record(&buf)), 8, &fl.limbs)
+        // D12: the aggregation on the leased path (lease record, 20 leased receipts, the leased aggregate)
+        let lr = lease_record(&buf);
+        let (agg, a) = rig.try_aggregate(&sub, &buf, &rs, Some((nonce, &lr)));
+        let a = a.unwrap_or_else(|f| panic!("{name} aggregate: {:?} {:#?}", f.err, f.logs));
+        measure(&format!("leased aggregate_receipts {name}: {} CU (tx total, cu-limit ix included), size {} B, accounts {}", a.cu, a.size, a.accounts));
+        worst_agg = worst_agg.max(a.cu);
+        rig.try_finalize(0, &buf, &sub.pubkey(), &sub, &[agg], Some(&lr), 8, &fl.limbs)
             .unwrap_or_else(|f| panic!("{name}: {:?} {:#?}", f.err, f.logs));
     }
     measure(&format!("leased verify_fragment worst {worst} CU; margin cap {MARGIN_CAP}; room {}", MARGIN_CAP as i64 - worst as i64));
     measure(&format!("leased verify_phase2_part worst {worst_part} CU; margin cap {MARGIN_CAP}; room {}", MARGIN_CAP as i64 - worst_part as i64));
+    measure(&format!("leased aggregate_receipts worst {worst_agg} CU; margin cap {MARGIN_CAP}; room {}", MARGIN_CAP as i64 - worst_agg as i64));
+    // D12: the aggregation keeps the same rule.
+    assert!(worst_agg + PROOF_SPREAD <= MARGIN_CAP, "aggregate_receipts {worst_agg} + spread {PROOF_SPREAD} over the WP6 margin cap {MARGIN_CAP}");
     // Lane ext4: the parts keep the same rule as the fragments.
     assert!(worst_part + PROOF_SPREAD <= MARGIN_CAP, "verify_phase2_part {worst_part} + spread {PROOF_SPREAD} over the WP6 margin cap {MARGIN_CAP}");
     assert!(worst + PROOF_SPREAD <= MARGIN_CAP, "verify_fragment {worst} + spread {PROOF_SPREAD} over the WP6 margin cap {MARGIN_CAP}");
