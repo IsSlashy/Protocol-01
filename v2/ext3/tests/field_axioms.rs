@@ -54,6 +54,8 @@ proptest! {
             None => prop_assert_eq!(a, Felt::ZERO),
             Some(i) => prop_assert_eq!(a.mul(i), Felt::ONE),
         }
+        // The addition chain is the Fermat power (lane ext4).
+        prop_assert_eq!(a.inv(), a.inv_fermat());
     }
 
     // -------------------------------------------------------------- extension
@@ -192,4 +194,11 @@ fn generator_x_satisfies_the_modulus() {
 fn zero_has_no_inverse() {
     assert_eq!(Ext3::ZERO.inv(), None);
     assert_eq!(Felt::ZERO.inv(), None);
+    assert_eq!(Felt::ZERO.inv_fermat(), None);
+    // The addition chain on the edges of the field (lane ext4).
+    for v in [1u64, 2, 3, 7, 0xFFFF_FFFF, 1 << 32, (1 << 32) + 1, 1 << 63, MODULUS - 2, MODULUS - 1] {
+        let a = Felt::from_canonical(v).unwrap();
+        assert_eq!(a.inv(), a.inv_fermat(), "{v}");
+        assert_eq!(a.mul(a.inv().unwrap()), Felt::ONE, "{v}");
+    }
 }

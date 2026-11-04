@@ -1,0 +1,29 @@
+[package]
+name = "p01-ext4"
+version = "0.1.0"
+description = "Quartic extension F_p[x]/(x^4 - 7) of the Goldilocks field, no_std, no heap"
+edition.workspace = true
+license-file.workspace = true
+publish.workspace = true
+
+[lib]
+path = "src/lib.rs"
+
+[features]
+default = []
+# Enables `std`-only helpers (none in the hot path). The core is `#![no_std]`.
+std = []
+
+[dependencies]
+# The base field F_p (Felt), its encoding errors and its u128 reduction live in
+# p01-ext3, which has no dependency itself: the verifier path stays
+# dependency-free and deterministic.
+p01-ext3 = { path = "../ext3" }
+
+[dev-dependencies]
+proptest = { version = "1", default-features = false, features = ["std"] }
+
+# `Mul` takes the base-field shortcut on the SBF target only (src/ext4.rs).
+[lints.rust.unexpected_cfgs]
+level = "warn"
+check-cfg = ['cfg(target_os, values("solana"))']
