@@ -95,11 +95,12 @@ describe('one person, not one people', () => {
     fireEvent.change(screen.getByLabelText(s.toLabel), { target: { value: REQUEST } });
     await waitFor(() => expect(document.body.textContent).toContain(s.enteredOne));
     expect(document.body.textContent).not.toMatch(/\b1 people\b/);
-    expect(s.enteredOne).toBe('1 person entered');
-    expect(s.enteredMany.replace('{n}', '3')).toBe('3 people entered');
-    expect(en.v2.links.depositedOne).toMatch(/^1 other person /);
-    expect(fr.v2.send.enteredOne).toBe('1 personne est entrée');
-    expect(fr.v2.send.enteredMany.replace('{n}', '3')).toBe('3 personnes sont entrées');
+    // privacy-2026-11 fix 6: the crowd is counted in wallets (those first funded by one address count as one)
+    expect(s.enteredOne).toBe('1 wallet entered');
+    expect(s.enteredMany.replace('{n}', '3')).toBe('3 wallets entered');
+    expect(en.v2.links.depositedOne).toMatch(/^1 other wallet /);
+    expect(fr.v2.send.enteredOne).toBe('1 wallet est entré');
+    expect(fr.v2.send.enteredMany.replace('{n}', '3')).toBe('3 wallets sont entrés');
     for (const dict of [en, fr]) for (const k of ['max', 'feeOnly', 'feeOnlyButton'] as const) expect(dict.v2.send[k]).toBeTruthy();
   });
 });

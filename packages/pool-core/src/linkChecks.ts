@@ -3,7 +3,7 @@
  * 54, 58 and 59). Pure, no I/O: the inputs are the wallet's local record and the bulk-synced pool data. Nothing
  * here leaves the device.
  */
-import type { PoolDeposit } from './guard';
+import { crowdGroups, type PoolDeposit } from './guard';
 import { GUARD_THRESHOLD, mintedValue, V_EXIT, type PoolParams } from './constants';
 
 /* ---------------- self-link (point 54) ---------------- */
@@ -55,7 +55,7 @@ export interface RequestTimeInput {
 export interface RequestTimeWarning {
   /** own deposits that landed after the request could have been created */
   ownDepositsAfter: number;
-  /** other wallets that deposited enough to pay this amount since then */
+  /** other wallets that deposited enough to pay this amount since then (fix 6: wallets linked by a first funder count once) */
   othersSince: number;
   threshold: number;
 }
@@ -68,13 +68,15 @@ export interface RequestTimeWarning {
 export function requestTimeCheck(i: RequestTimeInput): RequestTimeWarning | null {
   const from = i.requestSeenAt - REQUEST_LOOKBACK_SECONDS;
   const own = new Set([...i.ownAddresses, ...i.ownDeposits.map((d) => d.address)]);
+  // privacy-2026-11 fix 6 (P9): counted as the guard counts, one per group of wallets linked by a first funder
+  const groups = crowdGroups(i.poolDeposits, own);
   const after = i.ownDeposits.filter((d) => d.time >= from && d.time <= i.now);
   if (after.length === 0) return null;
   const need = i.amount + i.params.F;
   // others whose minted notes (door minus the deposit fee, as in the guard) could pay it in the same span as the payer (from the request, lookback included, to now)
   const sums = new Map<string, bigint>();
-  for (const d of i.poolDeposits) if (d.time >= from && d.time <= i.now && !own.has(d.address)) sums.set(d.address, (sums.get(d.address) ?? 0n) + mintedValue(d.door, i.params.depositFeeBps));
-  const othersSince = [...sums.values()].filter((s) => s >= need).length;
+  for (const d of i.poolDeposits) if (d.time >= from && d.time <= i.now && !groups.own(d.address)) sums.set(d.address, (sums.get(d.address) ?? 0n) + mintedValue(d.door, i.params.depositFeeBps));
+  const othersSince = new Set([...sums].filter(([, s]) => s >= need).map(([a]) => groups.key(a))).size;
   // WP10e point 64: the guard's threshold, a constant of the core
   if (othersSince + 1 >= GUARD_THRESHOLD) return null;
   return { ownDepositsAfter: after.length, othersSince, threshold: GUARD_THRESHOLD };

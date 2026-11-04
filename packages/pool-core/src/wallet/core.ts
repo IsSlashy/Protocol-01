@@ -15,7 +15,7 @@ import { decodeRequest, depositX, encodeRequest, freshNoteSecrets, freshRequestS
 import { platformCsprng, randomBytes } from '../rng';
 import { restoreEntries, Vault } from '../vault';
 import { decodeStatic, encodeStatic, staticKeys } from '../staticAddr';
-import { PoolReplica, SyncError, type SyncedEvent } from '../sync';
+import { depositFunder, PoolReplica, SyncError, type SyncedEvent, type TxMeta } from '../sync';
 import { guardSend, type GuardInput, type GuardVerdict, type PoolDeposit, type PoolExit } from '../guard';
 import { routeSend } from '../routing';
 import { drawIndex, oneDoorReach, planTopUp, SPREAD_MAX_S, SPREAD_MIN_S, topUpChoices, twoDoorReach } from '../topup';
@@ -270,6 +270,12 @@ export function createStyxWallet(deps: StyxWalletDeps) {
     return out;
   }
 
+  /** privacy-2026-11 fix 6: the deposit wallet's first funder, when the mirror window carries it */
+  const funderOf = (m: TxMeta): { funder?: string } => {
+    const f = depositFunder(m);
+    return f ? { funder: new PublicKey(f).toBase58() } : {};
+  };
+
   function poolData(): { deposits: PoolDeposit[]; exits: PoolExit[] } {
     const deposits: PoolDeposit[] = [];
     const exits: PoolExit[] = [];
@@ -279,7 +285,7 @@ export function createStyxWallet(deps: StyxWalletDeps) {
     const doorOf = new Map<bigint, bigint>((p?.doors ?? []).map((d) => [mintedValue(d, p?.depositFeeBps), d]));
     for (const ev of replica.events) {
       // a migration's payer is our relayer for everyone: each migrated note counts as its own source
-      if (ev.kind === 'deposit') deposits.push({ address: ev.log.migrated ? `mig:${toHex(ev.log.x)}` : new PublicKey(ev.meta.feePayer).toBase58(), door: ev.log.migrated ? ev.log.door : (doorOf.get(ev.log.door) ?? ev.log.door), time: ev.meta.unixTs, g: ev.log.tree });
+      if (ev.kind === 'deposit') deposits.push({ address: ev.log.migrated ? `mig:${toHex(ev.log.x)}` : new PublicKey(ev.meta.feePayer).toBase58(), door: ev.log.migrated ? ev.log.door : (doorOf.get(ev.log.door) ?? ev.log.door), time: ev.meta.unixTs, g: ev.log.tree, ...(ev.log.migrated ? {} : funderOf(ev.meta)) });
       if (ev.kind === 'vjs' && ev.meta.vOut > 0n) exits.push({ recipient: new PublicKey(ev.meta.recipient).toBase58(), amount: ev.meta.vOut, time: ev.meta.unixTs });
     }
     return { deposits, exits };
