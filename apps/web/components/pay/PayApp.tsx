@@ -981,7 +981,7 @@ export default function PayApp() {
       )}
 
       {inWords && wordsBalance && (
-        <WordsApp session={wordsBalance} connection={connection} token={poolToken} onClose={() => setWordsBalance(null)} onSendBusy={onSendBusy} onToolsBusy={onPoolBusy} />
+        <WordsApp key={wordsBalance.storeName} session={wordsBalance} connection={connection} token={poolToken} onClose={() => setWordsBalance(null)} onSwitch={setWordsBalance} onSendBusy={onSendBusy} onToolsBusy={onPoolBusy} />
       )}
 
       {/* Ready — tabs */}

@@ -32,7 +32,7 @@ import {
 } from "@protocol-01/pool-core";
 import { oneTimeDepositSource, oneTimeKeys, pdas, rawBatchOfConnection, readPoolAccounts, readTxsAnyVersion, vpDeposit, ZK_SHIELDED, type OneTimeSignerOptions } from "@protocol-01/pool-core/chain";
 import { findPoolV3 } from "@/lib/privacy/pool/denominatedPool";
-import { openPrivateBalance, openWordsBalance, restorePrivateBalance, type OpenOptions, type PrivateBalance, type WordsSession } from "@protocol-01/pool-core/easy";
+import { openPrivateBalance, openWordsBalance, restorePrivateBalance, wordsSession, type OpenOptions, type PrivateBalance, type WordsSession } from "@protocol-01/pool-core/easy";
 import { sha256 } from "@noble/hashes/sha2.js";
 import { bytesToHex, utf8ToBytes } from "@noble/hashes/utils.js";
 import { PayV2Context, type PayV2Value } from "@/lib/pay-v2/wire";
@@ -194,6 +194,11 @@ export default function PayV2Live(props: {
   frame?: FrameBalance | null;
   /** words mode: the balance of these 24 words, no wallet (owner null); its store and local key come from the words */
   words?: WordsSession | null;
+  /**
+   * words mode: a restore from other words opens THEIR balance in place of this one (a session of their own: their
+   * store, their local key), never rewrites this store under these words' key
+   */
+  onWords?: ((s: WordsSession) => void) | null;
   children: ReactNode;
 }) {
   const { meta, owner, connection, signOne, signAll, localKey, frame, words } = props;
@@ -215,6 +220,8 @@ export default function PayV2Live(props: {
   const frameWords = frame?.words ?? null;
   const wordsRef = useRef(words ?? null);
   wordsRef.current = words ?? null;
+  const onWordsRef = useRef(props.onWords ?? null);
+  onWordsRef.current = props.onWords ?? null;
   const wordsStore = words?.storeName ?? null;
   // option d: the funding the one-time deposit shows now (one at a time), for the screens
   const [fund] = useState(fundingStore);
@@ -427,6 +434,15 @@ export default function PayV2Live(props: {
         // the balance made here is replaced only while it holds nothing; one this signature cannot open must open
         // under the words (pool-core refuses, with a code, before anything changes)
         if (pb && !pb.canRestore()) throw Object.assign(new Error("this private balance holds notes or requests"), { code: "not-empty" });
+        // words mode: the store and the local key belong to the session's words, so other words open as a session of
+        // their own (refused here, with pool-core's code, when they are not 24 valid words); the same words: nothing to do
+        if (session) {
+          const next = wordsSession({ words });
+          if (next.storeName === session.storeName) return;
+          if (!onWordsRef.current) throw Object.assign(new Error("this words balance cannot switch here"), { code: "not-ready" });
+          onWordsRef.current(next);
+          return;
+        }
         if (pb) await pb.restore(words);
         const next = pb ?? (await restorePrivateBalance({ ...open, words }));
         // the screens' own keys of the balance that was here (its static address, a scheduled send, the flow record):

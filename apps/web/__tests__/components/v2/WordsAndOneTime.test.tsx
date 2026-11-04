@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import type { Connection, PublicKey } from '@solana/web3.js';
 import { Keypair } from '@solana/web3.js';
 import en from '@/i18n/en';
@@ -21,8 +21,12 @@ import { planPaymentTopUp } from '../../../../../packages/pool-core/src/topup';
  * as the fallback).
  */
 
-const torBase = vi.hoisted(() => ({ value: null as string | null }));
-vi.mock('@/lib/net/torRoute', async (orig) => ({ ...(await orig<object>()), torBaseOnce: async () => torBase.value }));
+// the browser's own environment as torRoute reads it (torSignal stays the real one); the .onion probe answers nothing,
+// as on route 1 through Tor: words mode needs no probe
+const torEnv = vi.hoisted(() => ({ value: null as { hostname: string; origin: string; userAgent: string; timeZone: string } | null }));
+vi.mock('@/lib/net/torRoute', async (orig) => ({ ...(await orig<object>()), browserTorEnv: () => torEnv.value, torBaseOnce: async () => null }));
+const TOR_BROWSER = { hostname: 'styx.cash', origin: 'https://styx.cash', userAgent: 'Mozilla/5.0 (Windows NT 10.0; rv:128.0) Gecko/20100101 Firefox/128.0', timeZone: 'UTC' };
+const ONION = { hostname: 'abcdefghijklmnopqrstuvwxyz234567abcdefghijklmnopqrstuvwx.onion', origin: 'http://abcdefghijklmnopqrstuvwxyz234567abcdefghijklmnopqrstuvwx.onion', userAgent: 'Mozilla/5.0 (Windows NT 10.0; rv:128.0) Gecko/20100101 Firefox/128.0', timeZone: 'UTC' };
 vi.mock('@/lib/privacy/shieldClient', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/lib/privacy/shieldClient')>()),
   loadEncryptedNotes: async () => [],
@@ -40,7 +44,7 @@ const wd = en.v2.words;
 
 afterEach(() => {
   vi.unstubAllGlobals();
-  torBase.value = null;
+  torEnv.value = null;
   window.history.replaceState(null, '', '/');
 });
 
@@ -334,16 +338,27 @@ describe('words mode: the gate', () => {
     expect(onOpen.mock.calls[0][0].typed).toBe(false);
   });
 
-  it('under Tor with nothing kept: the balance opens at once (silent creation), with the warning; with one kept, it waits for the words', async () => {
-    torBase.value = 'http://abcdefghijklmnopqrstuvwxyz234567abcdefghijklmnopqrstuvwx.onion';
+  it('under Tor with nothing kept: the balance opens at once (silent creation), with the warning; on the .onion page and in Tor Browser whose .onion did not answer alike', async () => {
+    for (const env of [ONION, TOR_BROWSER]) {
+      torEnv.value = env;
+      const onOpen = await gate();
+      await waitFor(() => expect(onOpen).toHaveBeenCalledTimes(1));
+      expect(onOpen.mock.calls[0][0].typed).toBe(false);
+      expect(screen.getByText(wd.torWarning)).toBeInTheDocument();
+      cleanup();
+    }
+  });
+
+  it('outside Tor (the same browser in another time zone): no warning, nothing opens by itself', async () => {
+    torEnv.value = { ...TOR_BROWSER, timeZone: 'Europe/Paris' };
     const onOpen = await gate();
-    await waitFor(() => expect(onOpen).toHaveBeenCalledTimes(1));
-    expect(onOpen.mock.calls[0][0].typed).toBe(false);
-    expect(screen.getByText(wd.torWarning)).toBeInTheDocument();
+    await new Promise((r) => setTimeout(r, 50));
+    expect(onOpen).not.toHaveBeenCalled();
+    expect(screen.queryByText(wd.torWarning)).toBeNull();
   });
 
   it('under Tor with a balance kept (a reload in the same session): no new balance, the words are asked', async () => {
-    torBase.value = 'http://abcdefghijklmnopqrstuvwxyz234567abcdefghijklmnopqrstuvwx.onion';
+    torEnv.value = TOR_BROWSER;
     const onOpen = await gate({ kept: true });
     await waitFor(() => expect(screen.getByTestId('v2-words-kept')).toBeInTheDocument());
     expect(onOpen).not.toHaveBeenCalled();

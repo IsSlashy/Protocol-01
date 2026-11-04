@@ -6,7 +6,7 @@ import type { Connection } from "@solana/web3.js";
 import { Power } from "lucide-react";
 import { WORDS_STORE_PREFIX, wordsSession, type WordsSession } from "@protocol-01/pool-core/easy";
 import { useT } from "@/i18n";
-import { torBaseOnce } from "@/lib/net/torRoute";
+import { browserTorEnv, torSignal } from "@/lib/net/torRoute";
 import { wordsBalanceOnDevice } from "@/lib/v2/live/oneTimeFunding";
 import type { PoolToken } from "@/lib/privacy/pool/denominatedPool";
 import AppV2 from "./AppV2";
@@ -21,15 +21,23 @@ const PayV2Live = dynamic(() => import("@/lib/v2/live/PayV2Live"), { ssr: false 
  *
  * - Nothing on the device opens the balance without the words (pool-core easy.ts wordsSession): the session lives in
  *   this page's memory only, so a reload asks the words again.
- * - A browser that keeps no words-mode balance makes one silently on "Use without a wallet"; under Tor (confirmed by
- *   reaching our .onion) with nothing kept, at once, as the founder chose.
+ * - A browser that keeps no words-mode balance makes one silently on "Use without a wallet"; under Tor with nothing
+ *   kept, at once, as the founder chose. Under Tor means a .onion page or the Tor Browser signal (lib/net/torRoute.ts
+ *   torSignal), on either route: a Tor Browser whose .onion did not answer (route 1 through Tor) forgets its storage
+ *   at closing all the same, so it gets the warning too.
  * - A browser that keeps one never makes a second one silently: it asks the words first, with "Start a new balance"
  *   one click away (a new balance there would hide the first, and its funds, behind words the user may not have noted).
  */
+/** a .onion page or the Tor Browser signal, on either route (no probe: the storage rule is Tor Browser's, not the route's) */
+export function underTor(): boolean {
+  const env = browserTorEnv();
+  return !!env && torSignal(env);
+}
+
 export function WordsGate({ onOpen }: { onOpen: (s: WordsSession) => void }) {
   const t = useT();
   const [kept, setKept] = useState<boolean | null>(null);
-  const [tor, setTor] = useState(false);
+  const [tor] = useState(underTor);
   const [entry, setEntry] = useState(false);
   const [text, setText] = useState("");
   const [error, setError] = useState<string | null>(null);
@@ -42,11 +50,10 @@ export function WordsGate({ onOpen }: { onOpen: (s: WordsSession) => void }) {
   };
   useEffect(() => {
     let gone = false;
-    void Promise.all([wordsBalanceOnDevice(WORDS_STORE_PREFIX), torBaseOnce().catch(() => null)]).then(([k, base]) => {
+    void wordsBalanceOnDevice(WORDS_STORE_PREFIX).then((k) => {
       if (gone) return;
       setKept(k);
-      setTor(!!base);
-      if (base && !k) open(wordsSession());
+      if (tor && !k) open(wordsSession());
     });
     return () => {
       gone = true;
@@ -137,18 +144,9 @@ export function WordsGate({ onOpen }: { onOpen: (s: WordsSession) => void }) {
 }
 
 /** The private balance of a words session: the v2 app with no wallet (no deposit from a wallet, no older pools). */
-export function WordsApp(props: { session: WordsSession; connection: Connection; token: PoolToken; onClose: () => void; onSendBusy?: (b: boolean) => void; onToolsBusy?: (b: boolean) => void; children?: ReactNode }) {
+export function WordsApp(props: { session: WordsSession; connection: Connection; token: PoolToken; onClose: () => void; onSwitch?: (s: WordsSession) => void; onSendBusy?: (b: boolean) => void; onToolsBusy?: (b: boolean) => void; children?: ReactNode }) {
   const t = useT();
-  const [tor, setTor] = useState(false);
-  useEffect(() => {
-    let gone = false;
-    void torBaseOnce()
-      .catch(() => null)
-      .then((b) => !gone && setTor(!!b));
-    return () => {
-      gone = true;
-    };
-  }, []);
+  const [tor] = useState(underTor);
   return (
     <div data-testid="v2-words-app">
       {tor && (
@@ -156,7 +154,7 @@ export function WordsApp(props: { session: WordsSession; connection: Connection;
           {t("v2.words.torWarning")}
         </p>
       )}
-      <PayV2Live meta="" owner={null} connection={props.connection} signOne={null} words={props.session}>
+      <PayV2Live meta="" owner={null} connection={props.connection} signOne={null} words={props.session} onWords={props.onSwitch ?? null}>
         <AppV2
           meta=""
           owner={null}
