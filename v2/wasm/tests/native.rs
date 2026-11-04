@@ -67,6 +67,28 @@ fn the_os_csprng_proves_too() {
     assert_ne!(a, b, "two proofs of one witness share their randomness");
 }
 
+/// `OsCsprng::fill_felts` draws up to 4,096 felts per OS call (lane prover,
+/// decision D13): every felt of a slice longer than two calls is filled,
+/// across the call boundaries and in the short last part, and two draws
+/// differ, and no call repeats the previous call's bytes. For a uniform
+/// source each failure below has probability about 2^-64 per felt.
+#[test]
+fn the_os_csprng_fills_every_felt_across_its_calls() {
+    use p01_compact_v2::prover::Csprng;
+    use p01_compact_v2::Felt;
+    for len in [1usize, 4_095, 4_096, 4_097, 8_197] {
+        let mut a = vec![Felt::ZERO; len];
+        let mut b = vec![Felt::ZERO; len];
+        OsCsprng.fill_felts(&mut a);
+        OsCsprng.fill_felts(&mut b);
+        assert!(a.iter().all(|v| !v.is_zero()), "len {len}: an unfilled felt");
+        assert!(a.iter().zip(b.iter()).all(|(x, y)| x != y), "len {len}: two draws agree");
+        for k in 4_096..len {
+            assert_ne!(a[k], a[k - 4_096], "len {len}: felt {k} repeats the previous call");
+        }
+    }
+}
+
 #[test]
 fn a_witness_outside_the_relation_is_refused_before_proving() {
     let mut sc = payment();

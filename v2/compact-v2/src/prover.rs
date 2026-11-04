@@ -28,7 +28,7 @@ use alloc::vec::Vec;
 use core::marker::PhantomData;
 
 use crate::air::AirV2;
-use crate::deep::{deep_fraction, mask_at, DeepCoeffs, DeepPrecomp, OodFrame};
+use crate::deep::{DeepCoeffs, DeepPrecomp, OodFrame};
 use crate::domain::{SHIFT, SHIFT_INV};
 use crate::fri::fold_pair;
 use crate::layout::*;
@@ -292,36 +292,129 @@ fn put(out: &mut [u8], off: usize, bytes: &[u8]) {
     out[off..off + bytes.len()].copy_from_slice(bytes);
 }
 
-/// The FRI layer-0 function D̂ = D + R on D0 (SPEC §6.3, option B), with the
-/// verifier's own formula (`deep::deep_fraction`) and one batch inversion of
-/// the denominators over the domain.
-fn deep_layer0<S: Shape>(
+/// The FRI layer-0 function D̂ = D + R on D0 (SPEC §6.3, option B): at every
+/// x of D0 the value `deep::deep_at` gives from the opened row and chunk
+/// values, computed another way (lane prover, decision D13). The numerator of
+/// `deep::deep_fraction`,
+///
+///   num(x) = A(x) - a_z - (x - z)·slope + (C(x) - c_z)·(x - z·g),
+///
+/// with A = sum_c gamma_c T_c and C = sum_j delta_j ĉ_j (degree < n each), is
+/// a polynomial of degree at most n. Its coefficients come from the trace
+/// columns' and the chunks' coefficients, and its values on D0 from one LDE of
+/// its n low coefficients (`plan`) plus the top one times x^n, which takes
+/// |D0| / n values on D0. The denominator (x - z)(x - z·g) =
+/// x^2 - (z + z·g)·x + z·z·g, inverted in one batch; R(x) is the row's four
+/// mask felts (`deep::mask_at`). Field arithmetic is exact, so every value is
+/// `deep_at`'s; the proof bytes are held to those of 516b914e
+/// (`v2/vjs/tests/prover_bytes.rs`), and `tests/prover_internals.rs` holds
+/// this function to `deep_at` point by point.
+#[allow(clippy::too_many_arguments)]
+pub fn deep_layer0<S: Shape>(
     pre: &DeepPrecomp,
     co: &DeepCoeffs<S>,
+    plan: &ntt::LdePlan,
     xs: &[Felt],
+    trace_coeffs: &[Vec<Felt>],
+    chunks: &[Vec<Ext>],
     lde: &[Vec<Felt>],
-    chunk_lde: &[Vec<Ext>],
 ) -> Result<Vec<Ext>, Error> {
-    let mut nums = Vec::with_capacity(S::LDE_SIZE);
-    let mut dens = Vec::with_capacity(S::LDE_SIZE);
-    let mut masks = Vec::with_capacity(S::LDE_SIZE);
-    let mut row = S::Row::filled(Felt::ZERO);
-    for (p, &x) in xs.iter().enumerate() {
-        for (c, v) in row.as_mut().iter_mut().enumerate() {
-            *v = lde[c][p];
-        }
-        let quot: [Ext; QUOTIENT_SEGMENTS] = core::array::from_fn(|j| chunk_lde[j][p]);
-        let (num, den) = deep_fraction::<S>(pre, co, x, &row, &quot);
-        nums.push(num);
-        dens.push(den);
-        masks.push(mask_at::<S>(&row));
+    let n = S::TRACE_LEN;
+    let wc = S::CONSTRAINED_COLUMNS;
+    if trace_coeffs.len() < wc
+        || trace_coeffs[..wc].iter().any(|c| c.len() != n)
+        || chunks.len() != QUOTIENT_SEGMENTS
+        || chunks.iter().any(|c| c.len() != n)
+        || lde.len() != S::TRACE_TREE_WIDTH
+        || lde.iter().any(|c| c.len() != S::LDE_SIZE)
+        || xs.len() != S::LDE_SIZE
+    {
+        return Err(Error::ProverInvariant);
     }
+    // C_k = sum_j delta_j ĉ_j,k, k < n.
+    let mut c = vec![Ext::ZERO; n];
+    for (dj, chunk) in co.delta.iter().zip(chunks.iter()) {
+        for (ck, v) in c.iter_mut().zip(chunk.iter()) {
+            *ck += *dj * *v;
+        }
+    }
+    // P(X) = A(X) + (C(X) - c_z)(X - z·g) - (X - z)·slope - a_z: P_k = A_k +
+    // C_(k-1) - z·g·C_k for k < n, plus c_z·z·g + z·slope - a_z at k = 0 and
+    // -c_z - slope at k = 1; P_n = C_(n-1). A_k = sum_c gamma_c T_c,k, one
+    // exact sum per coordinate.
+    let gamma: Vec<[Felt; EXT_DEGREE]> = co.gamma.as_ref().iter().map(|g| g.coeffs()).collect();
+    let mut p_lo = vec![Ext::ZERO; n];
+    for (k, pk) in p_lo.iter_mut().enumerate() {
+        let mut acc = [ntt::WideSum::ZERO; EXT_DEGREE];
+        for (g, col) in gamma.iter().zip(trace_coeffs.iter()) {
+            let t = col[k];
+            for (a, gd) in acc.iter_mut().zip(g.iter()) {
+                a.add_prod(*gd, t);
+            }
+        }
+        let a_k = Ext::new(acc[0].reduce(), acc[1].reduce(), acc[2].reduce(), acc[3].reduce());
+        let prev = if k > 0 { c[k - 1] } else { Ext::ZERO };
+        *pk = a_k + prev - pre.zg * c[k];
+    }
+    p_lo[0] += pre.c_z * pre.zg + pre.z * pre.slope - pre.a_z;
+    p_lo[1] -= pre.c_z + pre.slope;
+    let p_n = c[n - 1];
+    drop(c);
+    let num_lo = plan.evaluate_ext(&p_lo);
+    drop(p_lo);
+    // x^n on D0 repeats with period |D0| / n.
+    let period = S::LDE_SIZE / n;
+    let xn: Vec<Felt> = xs[..period].iter().map(|x| x.exp(n as u64)).collect();
+    let s = pre.z + pre.zg;
+    let zzg = pre.z * pre.zg;
+    let dens: Vec<Ext> = xs.iter().map(|&x| Ext::from_base(x * x) - s.mul_base(x) + zzg).collect();
     let inv = ntt::batch_inverse_ext(&dens).ok_or(Error::DeepDenominatorZero)?;
-    Ok(nums.iter().zip(inv.iter()).zip(masks.iter()).map(|((n, i), r)| *n * *i + *r).collect())
+    drop(dens);
+    Ok((0..S::LDE_SIZE)
+        .map(|p| {
+            let num = num_lo[p] + p_n.mul_base(xn[p % period]);
+            let r = Ext::new(lde[wc][p], lde[wc + 1][p], lde[wc + 2][p], lde[wc + 3][p]);
+            num * inv[p] + r
+        })
+        .collect())
 }
 
-/// Where a test can make the prover deviate from the protocol (feature
-/// `test-air`). [`prove`] passes [`Honest`], whose hooks do nothing.
+/// The prover's stages, in order, for a profiling clock
+/// ([`prove_with_stage_clock`], feature `test-air`): the clock is read when a
+/// stage ends. The numbers are SPEC.md §6.4's steps.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Stage {
+    /// Steps 1 and 2: the statement salt and digest, the prover's randomness.
+    Setup,
+    /// Step 3: the trace-tree columns to coefficients, their LDE on D0.
+    TraceLde,
+    /// Step 4: the trace tree (leaf salts, leaves, nodes).
+    TraceTree,
+    /// Step 6: q on D0 from the AIR.
+    Composition,
+    /// Step 6: q to coefficients, its degree check, the randomized split.
+    CompositionSplit,
+    /// Step 6: the chunks' LDE on D0.
+    ChunkLde,
+    /// Step 7: the quotient tree.
+    QuotientTree,
+    /// Steps 8 and 9: the out-of-domain values, the DEEP coefficients.
+    Ood,
+    /// Step 10: D̂ = D + R on D0.
+    DeepLayer0,
+    /// Step 11: the FRI folds and the trees of layers 1 to 4.
+    Fri,
+    /// Step 12: layer 5 to coefficients, the final polynomial.
+    FinalPoly,
+    /// Step 13: grinding and the query positions.
+    Grinding,
+    /// Step 14: serialisation.
+    Serialise,
+}
+
+/// Where a test can make the prover deviate from the protocol, or read a
+/// clock (feature `test-air`). [`prove`] passes [`Honest`], whose hooks do
+/// nothing.
 trait StepHook<S: Shape> {
     /// Layer 5 in coefficient form, all FINAL_DOMAIN coefficients, before the
     /// prover's degree check (step 12).
@@ -329,6 +422,33 @@ trait StepHook<S: Shape> {
     /// The final polynomial's FINAL_POLY_LEN coefficients, after the prover's
     /// degree check (step 12) and before the transcript absorbs them.
     fn final_poly(&self, _coeffs: &mut [Ext]) {}
+    /// `stage` has just ended. Never sees a value of the proof.
+    #[inline(always)]
+    fn stage_done(&self, _stage: Stage) {}
+}
+
+/// A profiling clock (feature `test-air`, tests and timing tools only): the
+/// prover follows the protocol and calls the closure at the end of every
+/// [`Stage`].
+#[cfg(feature = "test-air")]
+pub struct StageClock<F: Fn(Stage)>(pub F);
+
+#[cfg(feature = "test-air")]
+impl<S: Shape, F: Fn(Stage)> StepHook<S> for StageClock<F> {
+    fn stage_done(&self, stage: Stage) {
+        (self.0)(stage)
+    }
+}
+
+/// [`prove`] with a clock read at the end of every [`Stage`] (feature
+/// `test-air`, tests and timing tools only). The proof is [`prove`]'s.
+#[cfg(feature = "test-air")]
+pub fn prove_with_stage_clock<A: AirProver, H: Sha256, R: Csprng, F: Fn(Stage)>(
+    input: &ProverInput<'_, A::Shape>,
+    rng: &mut R,
+    clock: F,
+) -> Result<Vec<u8>, Error> {
+    prove_steps::<A::Shape, A, H, R, StageClock<F>>(input, rng, &StageClock(clock))
 }
 
 /// The protocol as SPEC.md §6.4 states it.
@@ -428,6 +548,7 @@ fn prove_steps<S: Shape, A: AirProver<Shape = S>, H: Sha256, R: Csprng, K: StepH
     let mask_columns = draw_mask_columns::<S, R>(rng);
     let randomizers = draw_chunk_randomizers::<S, R>(rng);
     let seed = draw_salt_seed(rng);
+    hook.stage_done(Stage::Setup);
 
     // 3. The trace-tree columns to coefficients (inverse NTT on H), then
     //    their LDE on D0 = 7·<omega>.
@@ -436,8 +557,12 @@ fn prove_steps<S: Shape, A: AirProver<Shape = S>, H: Sha256, R: Csprng, K: StepH
         ntt::intt(&mut c, S::OMEGA_TRACE);
         trace_coeffs.push(c);
     }
-    let lde: Vec<Vec<Felt>> = trace_coeffs.iter().map(|c| ntt::coset_evaluate(c, S::LDE_LOG2, SHIFT)).collect();
+    // One plan for every LDE of n coefficients onto D0 (the trace-tree
+    // columns here, the quotient chunks in step 6).
+    let plan = ntt::LdePlan::new(S::TRACE_LEN_LOG2, S::LDE_LOG2, SHIFT);
+    let lde: Vec<Vec<Felt>> = trace_coeffs.iter().map(|c| plan.evaluate(c)).collect();
     let (xs, xs_inv) = lde_points::<S>();
+    hook.stage_done(Stage::TraceLde);
 
     // 4. The trace tree over salted pair leaves; commit its cap. R is inside.
     let mut lo = vec![0u8; S::ROW_BYTES];
@@ -454,6 +579,7 @@ fn prove_steps<S: Shape, A: AirProver<Shape = S>, H: Sha256, R: Csprng, K: StepH
         .collect();
     let trace_tree = CapTree::build::<H>(trace_leaves);
     let trace_cap = trace_tree.cap_bytes();
+    hook.stage_done(Stage::TraceTree);
     let mut ts = StarkTranscript::<H>::new(&digest, transcript_params::<S>())?;
     ts.commit_trace(&trace_cap)?;
 
@@ -467,13 +593,16 @@ fn prove_steps<S: Shape, A: AirProver<Shape = S>, H: Sha256, R: Csprng, K: StepH
     if q_evals.len() != S::LDE_SIZE {
         return Err(Error::Air);
     }
+    hook.stage_done(Stage::Composition);
     let mut q = ntt::coset_interpolate_ext(&q_evals, SHIFT);
     if q[S::COMPOSITION_DEGREE_BOUND..].iter().any(|c| !c.is_zero()) {
         return Err(Error::Air);
     }
     q.truncate(S::COMPOSITION_DEGREE_BOUND);
     let chunks = randomized_split::<S>(&q, &randomizers)?;
-    let chunk_lde: Vec<Vec<Ext>> = chunks.iter().map(|c| ntt::coset_evaluate_ext(c, S::LDE_LOG2, SHIFT)).collect();
+    hook.stage_done(Stage::CompositionSplit);
+    let chunk_lde: Vec<Vec<Ext>> = chunks.iter().map(|c| plan.evaluate_ext(c)).collect();
+    hook.stage_done(Stage::ChunkLde);
 
     // 7. The quotient tree over salted pair leaves; commit its cap.
     let mut qlo = [0u8; QROW_BYTES];
@@ -490,6 +619,7 @@ fn prove_steps<S: Shape, A: AirProver<Shape = S>, H: Sha256, R: Csprng, K: StepH
         .collect();
     let quot_tree = CapTree::build::<H>(quot_leaves);
     let quot_cap = quot_tree.cap_bytes();
+    hook.stage_done(Stage::QuotientTree);
     ts.commit_quotient(&quot_cap)?;
 
     // 8. z; T_c(z), T_c(z·g) (constrained columns only, not R) and ĉ_j(z),
@@ -518,9 +648,11 @@ fn prove_steps<S: Shape, A: AirProver<Shape = S>, H: Sha256, R: Csprng, K: StepH
     ts.draw_deep_coeffs(d.as_mut())?;
     let co = DeepCoeffs::<S>::from_draw(&d);
     let pre = DeepPrecomp::new(z, S::OMEGA_TRACE, &frame, &co)?;
+    hook.stage_done(Stage::Ood);
 
     // 10. D̂ = D + R on D0.
-    let layer0 = deep_layer0::<S>(&pre, &co, &xs, &lde, &chunk_lde)?;
+    let layer0 = deep_layer0::<S>(&pre, &co, &plan, &xs, &trace_coeffs, &chunks, &lde)?;
+    hook.stage_done(Stage::DeepLayer0);
 
     // 11. Fold 0 into layer 1, then commit, draw and fold layers 1..=4.
     let mut cur: Vec<Ext> = (0..S::PAIR_LEAVES)
@@ -551,6 +683,7 @@ fn prove_steps<S: Shape, A: AirProver<Shape = S>, H: Sha256, R: Csprng, K: StepH
         fri_trees.push(tree);
         fri_caps.push(cap);
     }
+    hook.stage_done(Stage::Fri);
 
     // 12. Layer 5 (FINAL_DOMAIN points on 7^32·<g>) to coefficients; the
     //     prover-side twin of the degree bound: coefficients FINAL_POLY_LEN
@@ -567,11 +700,13 @@ fn prove_steps<S: Shape, A: AirProver<Shape = S>, H: Sha256, R: Csprng, K: StepH
         put(&mut final_bytes, i * EXT_BYTES, &c.to_bytes());
     }
     ts.absorb_fri_final_poly(&final_bytes)?;
+    hook.stage_done(Stage::FinalPoly);
 
     // 13. Grinding, then the query positions.
     let nonce = ts.grind()?;
     let mut positions = S::Positions::filled(0);
     ts.draw_query_positions(positions.as_mut())?;
+    hook.stage_done(Stage::Grinding);
 
     // 14. Serialise: the header, then the queries in draw order.
     let mut out = vec![0u8; S::PROOF_BYTES];
@@ -614,6 +749,8 @@ fn prove_steps<S: Shape, A: AirProver<Shape = S>, H: Sha256, R: Csprng, K: StepH
             pos = pair;
         }
     }
+
+    hook.stage_done(Stage::Serialise);
 
     // 15. The mask rows, R, the randomizers and the seed are dropped with this
     //     frame; no other proof reuses them.

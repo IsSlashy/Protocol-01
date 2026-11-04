@@ -443,17 +443,73 @@ mod prover_half {
     use super::*;
     use alloc::vec;
     use alloc::vec::Vec;
+    use constraints::{eval_form, events, transition_values, Form, CHANNELS, C_EVENT, NUM_TRANSITION};
     use p01_compact_v2::domain::SHIFT;
-    use p01_compact_v2::ntt;
+    use p01_compact_v2::ntt::{self, WideSum as Wide};
+    use p01_compact_v2::params::EXT_DEGREE;
     use p01_compact_v2::prover::{AirProver, TraceLde};
 
-    /// Points of the LDE domain processed together (one batch inversion of the
-    /// event denominators per block).
-    const BLOCK: usize = 2_048;
+    /// The events of every event row, flattened once per proof in
+    /// `constraints::events` order: (event row, channel, form).
+    fn event_table() -> Vec<(usize, usize, Form)> {
+        let mut t = Vec::new();
+        for e in 0..NUM_EVENT_ROWS {
+            events(e, |ch, form| t.push((e, ch, form)));
+        }
+        t
+    }
+
+    /// The event terms grouped by (channel, form), in order of first
+    /// appearance: for each pair, its channel, its form and the range of its
+    /// event rows in the second vector (a row appears as often as the pair
+    /// appears at it). On V61 the 959 terms are 227 pairs [M, lane prover log
+    /// 25-form-count].
+    fn event_groups() -> (Vec<(usize, Form, usize, usize)>, Vec<usize>) {
+        let mut keys: Vec<(usize, Form)> = Vec::new();
+        let mut members: Vec<Vec<usize>> = Vec::new();
+        for (e, ch, form) in event_table() {
+            match keys.iter().position(|&(c, f)| c == ch && f == form) {
+                Some(i) => members[i].push(e),
+                None => {
+                    keys.push((ch, form));
+                    members.push(vec![e]);
+                }
+            }
+        }
+        let mut groups = Vec::with_capacity(keys.len());
+        let mut rows = Vec::new();
+        for ((ch, form), m) in keys.into_iter().zip(members) {
+            groups.push((ch, form, rows.len(), m.len()));
+            rows.extend(m);
+        }
+        (groups, rows)
+    }
 
     impl<S: Shape> AirProver for VjsAir<S> {
         const WITNESS_ROWS: usize = WITNESS_ROWS;
 
+        /// `constraints::composition` at every point of D0, computed as the
+        /// same field sum in another order (lane prover, decision D13; the
+        /// proof bytes are held to those of 516b914e by `tests/prover_bytes.rs`):
+        ///
+        ///   q(x) = zt_inv·sum_t alpha_t C_t + sum_e ev_inv_e·sum_ch alpha_ch F_(e,ch)
+        ///        = zt_inv·sum_t alpha_t C_t + sum_ch alpha_ch·(sum_e ev_inv_e F_(e,ch)),
+        ///
+        /// so every event term is one base-field product (the inner sum per
+        /// channel) instead of an extension-by-base product, and each of the 4
+        /// coordinates of the alpha sums is reduced once (`ntt::WideSum`). One
+        /// form F serves a channel at several event rows, so the inner sum is
+        /// taken per (channel, form) pair as F·(sum of ev_inv_e over its rows):
+        /// one evaluation of F per pair instead of one per row. The event
+        /// denominators come from one table: with g = omega^B (B = |D0| / n)
+        /// and x_p = 7·omega^p,
+        ///
+        ///   1 / (x_p - g^r) = g^(-r) / (x_((p - B r) mod |D0|) - 1),
+        ///
+        /// so one batch inversion of the |D0| values x_j - 1 serves the 48
+        /// event rows (one product per row and point). Field arithmetic is
+        /// exact, so every value equals the one `constraints::composition`
+        /// gives (`tests/equivalence.rs` holds the two at points of D0).
         fn composition_on_lde(lde: &TraceLde<'_, S>, alphas: &S::Alphas, pi: &S::PiFelts) -> Vec<Ext> {
             let () = Self::FITS;
             let g = S::OMEGA_TRACE;
@@ -485,39 +541,68 @@ mod prover_half {
             let pex_lde = ntt::coset_evaluate(&pex, S::LDE_LOG2, SHIFT);
             let zn: Vec<Felt> = (0..32).map(|q| xs[q].exp(TRACE_ROWS as u64) - Felt::ONE).collect();
             let zn_inv = ntt::batch_inverse(&zn).expect("x^n != 1 on the coset");
-            let ev_pts: [Felt; NUM_EVENT_ROWS] = core::array::from_fn(|e| g.exp(EVENT_ROWS[e] as u64));
+            // The event denominators: u_j = 1 / (x_j - 1), and per event row
+            // the scale g^(-r_e) and the index shift B·r_e.
+            let xm1: Vec<Felt> = xs.iter().map(|&x| x - Felt::ONE).collect();
+            let u = ntt::batch_inverse(&xm1).expect("1 is not on the coset 7·<omega>");
+            drop(xm1);
+            let blowup = n / TRACE_ROWS;
+            let ev_scale: [Felt; NUM_EVENT_ROWS] =
+                core::array::from_fn(|e| g.exp(EVENT_ROWS[e] as u64).inv().expect("a root of unity is non-zero"));
+            let ev_shift: [usize; NUM_EVENT_ROWS] = core::array::from_fn(|e| (blowup * EVENT_ROWS[e]) % n);
             let reset_pts: Vec<Vec<Felt>> =
                 CARRY_GROUPS.iter().map(|grp| grp.resets.iter().map(|&s| g.exp(link_row(s) as u64)).collect()).collect();
+            let (groups, group_rows) = event_groups();
+            // The base-field coordinates of the alphas, transitions then channels.
+            let alpha_t: [[Felt; NUM_TRANSITION]; EXT_DEGREE] =
+                core::array::from_fn(|k| core::array::from_fn(|id| alphas[id].coeffs()[k]));
+            let alpha_e: [[Felt; CHANNELS]; EXT_DEGREE] =
+                core::array::from_fn(|k| core::array::from_fn(|ch| alphas[C_EVENT + ch].coeffs()[k]));
             let mut out = Vec::with_capacity(n);
-            let mut inv_block = vec![Felt::ZERO; NUM_EVENT_ROWS * BLOCK];
             let mut cur = [Felt::ZERO; W_C];
             let mut nxt = [Felt::ZERO; W_C];
-            for b0 in (0..n).step_by(BLOCK) {
-                let bl = BLOCK.min(n - b0);
-                for e in 0..NUM_EVENT_ROWS {
-                    for t in 0..bl {
-                        inv_block[e * BLOCK + t] = xs[b0 + t] - ev_pts[e];
-                    }
+            for pt in 0..n {
+                let x = xs[pt];
+                for c in 0..W_C {
+                    cur[c] = lde.cur(c, pt);
+                    nxt[c] = lde.next(c, pt);
                 }
-                let flat = ntt::batch_inverse(&inv_block[..]).expect("the coset misses every event row");
-                for t in 0..bl {
-                    let pt = b0 + t;
-                    let x = xs[pt];
-                    for c in 0..W_C {
-                        cur[c] = lde.cur(c, pt);
-                        nxt[c] = lde.next(c, pt);
+                let ev_inv: [Felt; NUM_EVENT_ROWS] =
+                    core::array::from_fn(|e| ntt::mul(ev_scale[e], u[(pt + n - ev_shift[e]) & (n - 1)]));
+                let reset = core::array::from_fn(|k| {
+                    let mut prod = Felt::ONE;
+                    for &r in &reset_pts[k] {
+                        prod = ntt::mul(prod, x - r);
                     }
-                    let ev_inv = core::array::from_fn(|e| flat[e * BLOCK + t]);
-                    let reset = core::array::from_fn(|k| {
-                        let mut prod = Felt::ONE;
-                        for &r in &reset_pts[k] {
-                            prod *= x - r;
-                        }
-                        prod
-                    });
-                    let ctx = Ctx { per: per_table[pt % period], zt_inv: pex_lde[pt] * zn_inv[pt % 32], ev_inv, reset };
-                    out.push(constraints::composition(&ctx, &cur, &nxt, &p, alphas));
+                    prod
+                });
+                let zt_inv = ntt::mul(pex_lde[pt], zn_inv[pt % 32]);
+                let tv = transition_values(&per_table[pt % period], &reset, &cur, &nxt);
+                let mut ev = [Wide::ZERO; CHANNELS];
+                for &(ch, form, start, len) in groups.iter() {
+                    let rows = &group_rows[start..start + len];
+                    let s = if let [e] = rows {
+                        ev_inv[*e]
+                    } else {
+                        // At most 48 canonical felts: the u128 sum cannot overflow.
+                        Felt::from_u128_reduced(rows.iter().map(|&e| ev_inv[e].as_u64() as u128).sum())
+                    };
+                    ev[ch].add_prod(s, eval_form(form, &cur, &nxt, &p));
                 }
+                let ev: [Felt; CHANNELS] = ev.map(Wide::reduce);
+                let q: [Felt; EXT_DEGREE] = core::array::from_fn(|k| {
+                    let mut t = Wide::ZERO;
+                    for (a, c) in alpha_t[k].iter().zip(tv.iter()) {
+                        t.add_prod(*a, *c);
+                    }
+                    let mut acc = Wide::ZERO;
+                    acc.add_prod(t.reduce(), zt_inv);
+                    for (a, f) in alpha_e[k].iter().zip(ev.iter()) {
+                        acc.add_prod(*a, *f);
+                    }
+                    acc.reduce()
+                });
+                out.push(Ext::new(q[0], q[1], q[2], q[3]));
             }
             out
         }

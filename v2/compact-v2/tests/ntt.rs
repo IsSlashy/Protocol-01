@@ -169,3 +169,39 @@ fn batch_inversion_matches_one_by_one_and_refuses_zero() {
     }
     assert!(batch_inverse(&[]).unwrap().is_empty());
 }
+
+/// The products of the prover's hot loops (`wide_mul`, its 32-bit form
+/// `wide_mul_split` that wasm32 uses, `mul`, `mul_base`, `WideSum`) against
+/// the 128-bit product and `Felt::mul`, on the edges of u64 and of F_p and on
+/// pseudo-random words (lane prover, decision D13).
+#[test]
+fn the_split_product_is_the_128_bit_product() {
+    let p = p01_compact_v2::MODULUS;
+    let mut words = vec![0, 1, 2, 0xFFFF_FFFF, 1 << 32, (1 << 32) + 1, p - 2, p - 1, p, p + 1, u64::MAX - 1, u64::MAX];
+    let mut z = 0x9e37_79b9_7f4a_7c15u64;
+    for _ in 0..2000 {
+        z ^= z << 13;
+        z ^= z >> 7;
+        z ^= z << 17;
+        words.push(z);
+    }
+    for &a in &words {
+        for &b in words.iter().step_by(7) {
+            let want = (a as u128) * (b as u128);
+            assert_eq!(wide_mul_split(a, b), want, "{a:#x} * {b:#x}");
+            assert_eq!(wide_mul(a, b), want, "{a:#x} * {b:#x}");
+            let (fa, fb) = (Felt::from_u64_reduced(a), Felt::from_u64_reduced(b));
+            assert_eq!(mul(fa, fb), fa * fb);
+        }
+    }
+    let f = felts(7, 64);
+    let mut acc = WideSum::ZERO;
+    let mut want = Felt::ZERO;
+    for w in f.chunks_exact(2) {
+        acc.add_prod(w[0], w[1]);
+        want += w[0] * w[1];
+        let e = Ext::new(w[0], w[1], w[1], w[0]);
+        assert_eq!(mul_base(e, w[1]), e.mul_base(w[1]));
+    }
+    assert_eq!(acc.reduce(), want);
+}
