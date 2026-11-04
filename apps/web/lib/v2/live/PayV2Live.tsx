@@ -294,8 +294,9 @@ export default function PayV2Live(props: {
       } catch {
         xlock = undefined; // a key config that does not match its pin
       }
-      // the mirror read in time (a window that does not answer is tried again)
-      const timedMirror = httpMirror(routes.mirrorBase, timedFetch(browserFetch, MIRROR_TIMEOUT_MS));
+      // the mirror read in time (a window that does not answer is tried again); privacy-2026-11 fix 7: the first sync
+      // asks the same tail whatever this device holds, so the site cannot date its last session (pool-core catchUpPlan)
+      const timedMirror = httpMirror(routes.mirrorBase, timedFetch(browserFetch, MIRROR_TIMEOUT_MS), { tail: true });
       // speed2-2026-10-15 item 1: the core's own ?last answers time the next sync on the mirror's grid (attach)
       let lastSeen: ((epoch: bigint) => void) | null = null;
       const watchedMirror = watchLast(timedMirror, (e) => lastSeen?.(e));

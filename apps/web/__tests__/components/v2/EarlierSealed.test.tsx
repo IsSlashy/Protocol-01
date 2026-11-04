@@ -4,6 +4,9 @@
  * it. PayV2Live now waits for the private balance's signature, seals the store under that wallet's local key before the
  * core reads it (pool-core sealClearBalance), and reads it through the seal; a store sealed by another wallet is left
  * as it is and this wallet opens its own balance.
+ *
+ * The same page harness checks fix 7 (plan review P5) at the page: the mirror the page hands the core asks the
+ * catch-up tail at its first ?last (pool-core catchUpPlan), whatever the device holds.
  */
 import React from 'react';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
@@ -16,7 +19,9 @@ import type { KeyValueStore } from '@protocol-01/pool-core';
 
 const h = vi.hoisted(() => ({
   stores: new Map<string, Map<string, unknown>>(),
-  cores: [] as { storage: KeyValueStore }[],
+  cores: [] as { storage: KeyValueStore; mirror?: { lastCompletedEpoch(): Promise<bigint> } }[],
+  mirrorUrls: [] as string[],
+  lastEpoch: '0',
   lives: [] as { records?: unknown; plug?: unknown }[],
   opens: 0,
   value: null as null | { privateBalance: { signToOpen?: unknown } | null },
@@ -117,7 +122,10 @@ async function boot(localKey: Uint8Array | null) {
   const config = pdas.config(0n).toBase58();
   vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
     const u = new URL(String(input));
-    if (u.pathname === '/api/v2/mirror') return Response.json({ epoch: '0' });
+    if (u.pathname === '/api/v2/mirror') {
+      h.mirrorUrls.push(u.search);
+      return u.search === '?last=1' ? Response.json({ epoch: h.lastEpoch }) : new Response('', { status: 404 });
+    }
     const req = init?.body ? JSON.parse(String(init.body)) : null;
     const one = (x: { id: unknown; method: string; params?: unknown[] }) => ({
       jsonrpc: '2.0', id: x.id,
@@ -155,6 +163,8 @@ afterEach(() => {
   vi.unstubAllGlobals();
   vi.unstubAllEnvs();
   h.stores.clear();
+  h.mirrorUrls = [];
+  h.lastEpoch = '0';
 });
 
 describe('privacy-2026-11 fix 4: the earlier balance is sealed at open', () => {
@@ -202,5 +212,19 @@ describe('privacy-2026-11 fix 4: the earlier balance is sealed at open', () => {
     await wait(() => expect(h.cores).toHaveLength(1));
     expect(hex(await h.cores[0].storage.get('wallet:ms'))).toBe(hex(ms));
     expect(new Map([...m].map(([k, v]) => [k, hex(v)]))).toEqual(before);
+  });
+});
+
+describe('privacy-2026-11 fix 7: the mirror of the page asks the catch-up tail', () => {
+  it('at its first ?last: the newest 16 ranges of 16 and the windows after them, whatever the device holds', async () => {
+    seedEarlier();
+    await boot(KEY_A);
+    await wait(() => expect(h.cores).toHaveLength(1));
+    h.lastEpoch = '300';
+    h.mirrorUrls = [];
+    await h.cores[0].mirror!.lastCompletedEpoch();
+    // last 300: the ranges of 16 from 32 to 287, then 288 to 300 alone (a device lacking nothing asks them too)
+    const want = [...Array.from({ length: 16 }, (_, k) => `?range=${32 + 16 * k}-${47 + 16 * k}`), ...Array.from({ length: 13 }, (_, k) => `?epoch=${288 + k}`)];
+    await wait(() => expect(new Set(h.mirrorUrls)).toEqual(new Set(['?last=1', ...want])));
   });
 });

@@ -9,7 +9,7 @@
 import type { MirrorClient } from '../sync';
 import type { RelayerClient } from '../wallet/types';
 import { isNotReadyBody, NOT_READY_STATUS, SUBMISSION_BYTES } from '../relayer/submission';
-import { decodeRange, expandWindow, RANGE_SIZES, rangeQuery } from '../mirror/index';
+import { compactWindow, decodeRange, expandWindow, RANGE_SIZES, rangeQuery } from '../mirror/index';
 
 export type FetchLike = (url: string, init?: { method?: string; body?: Uint8Array; headers?: Record<string, string> }) => Promise<{
   ok: boolean; status: number; arrayBuffer(): Promise<ArrayBuffer>; json(): Promise<unknown>;
@@ -49,6 +49,43 @@ const RANGES_AHEAD = 4;
 const RANGES_KEPT = 8;
 
 /**
+ * privacy-2026-11 fix 7 (plan review P5, report I3): a device that came back asked first the range or the window that
+ * holds the first window it lacked, so the site's records dated its last session to within 256 or 16 windows, or to
+ * the window. With `tail`, the first sync of a page asks the same things whatever the device holds: the tail (the
+ * newest TAIL_RANGES complete ranges of 16, then every completed window after them, all at once), and, only when the
+ * device lacks a window older than the tail, every complete range of 256 from epoch 0, in order, as a new device does
+ * (the ones it holds are read and dropped). The site learns whether the device lacked anything older than the tail
+ * (256 to 271 windows, about 21 to 23 hours at 300 s a window), and nothing more: that answer is the same for a new
+ * device. The cost: every open reads the tail, and a device away longer reads the whole history again (edge-cached).
+ */
+export const TAIL_RANGES = 16;
+
+export interface CatchUpPlan {
+  /** the tail's ranges of 16, oldest first */
+  tail: { from: bigint; count: bigint }[];
+  /** the completed windows after the tail's ranges */
+  singles: bigint[];
+  /** the first epoch the tail holds */
+  tailStart: bigint;
+  /** every complete range of 256, oldest first: read by a device that lacks a window before tailStart */
+  cold: { from: bigint; count: bigint }[];
+}
+
+/** What the first sync of a page asks when `last` is the mirror's last completed epoch (the same for every device). */
+export function catchUpPlan(last: bigint): CatchUpPlan {
+  const [big, small] = RANGE_SIZES;
+  const next = last + 1n;
+  const b16 = next - (next % small);
+  const tail: CatchUpPlan['tail'] = [];
+  for (let k = BigInt(TAIL_RANGES); k >= 1n; k--) if (b16 - small * k >= 0n) tail.push({ from: b16 - small * k, count: small });
+  const singles: bigint[] = [];
+  for (let e = b16; e <= last; e++) singles.push(e);
+  const cold: CatchUpPlan['cold'] = [];
+  for (let from = 0n; from + big <= next; from += big) cold.push({ from, count: big });
+  return { tail, singles, tailStart: tail[0]?.from ?? b16, cold };
+}
+
+/**
  * `ranges` (default on, rangeblocks-2026-10-17): a missing window comes in the aligned range of 256 epochs that holds
  * it, else of 16, once that range is completed, else alone. The choice depends on the epoch and the mirror's last
  * completed epoch only, so every wallet asks the same ranges for the same history. Each window of a range is checked
@@ -56,7 +93,7 @@ const RANGES_KEPT = 8;
  * mirror does not know (400: an older worker or site) turns ranges off; a range that fails is asked one size smaller,
  * and a range whose bytes are refused is read as single windows.
  */
-export function httpMirror(base: string, fetchFn: FetchLike, o: { retryMs?: number; ranges?: boolean } = {}): MirrorClient {
+export function httpMirror(base: string, fetchFn: FetchLike, o: { retryMs?: number; ranges?: boolean; tail?: boolean } = {}): MirrorClient {
   // WP10c (live flood 2026-10-06): a busy mirror (503) or a dropped connection is tried again, 3 times at most.
   // Production 2026-10-07 14:11Z: the worker's ?last=1 answered 500 once (its finalized-slot read failed) and the wallet's
   // sync stopped on it: every 5xx is tried again, ?last=1 included.
@@ -89,36 +126,93 @@ export function httpMirror(base: string, fetchFn: FetchLike, o: { retryMs?: numb
     }
     return null;
   };
+  /** one range's windows (compact), or null: a range unknown here turns ranges off, bytes refused are never asked again */
+  const rangeBytes = async (r: { from: bigint; count: bigint }): Promise<Uint8Array[] | null> => {
+    const k = key(r.from, r.count);
+    try {
+      const res = await retry(`${base}${MIRROR_PATH}?range=${rangeQuery(r.from, r.count)}`);
+      if (res.status === 400) {
+        rangesOn = false;
+        return null;
+      }
+      if (!res.ok) throw httpError('mirror range', res.status);
+      const b = new Uint8Array(await res.arrayBuffer());
+      try {
+        return decodeRange(b, r.from, r.count);
+      } catch {
+        // its bytes are wrong: these epochs come as single windows (pick stops at a refused range, so the smaller
+        // ranges inside it are not asked either)
+        refused.add(k);
+        return null;
+      }
+    } catch {
+      failed.add(k);
+      return null;
+    }
+  };
   const fetchRange = (r: { from: bigint; count: bigint }): Promise<Uint8Array[] | null> => {
     const k = key(r.from, r.count);
     const had = got.get(k);
     if (had) return had.p;
-    const p = (async () => {
-      try {
-        const res = await retry(`${base}${MIRROR_PATH}?range=${rangeQuery(r.from, r.count)}`);
-        if (res.status === 400) {
-          rangesOn = false;
-          return null;
-        }
-        if (!res.ok) throw httpError('mirror range', res.status);
-        const b = new Uint8Array(await res.arrayBuffer());
-        try {
-          return decodeRange(b, r.from, r.count);
-        } catch {
-          // its bytes are wrong: these epochs come as single windows (pick stops at a refused range, so the smaller
-          // ranges inside it are not asked either)
-          refused.add(k);
-          return null;
-        }
-      } catch {
-        failed.add(k);
-        return null;
-      }
-    })();
+    const p = rangeBytes(r);
     got.set(k, { p, end: r.from + r.count });
     if (got.size > RANGES_KEPT) got.delete([...got].reduce((a, b) => (b[1].end < a[1].end ? b : a))[0]);
     p.then((ws) => { if (!ws && got.get(k)?.p === p) got.delete(k); });
     return p;
+  };
+  // fix 7: the first sync's plan, what it asked, and the walk through the ranges of 256 (oldest first, RANGES_AHEAD
+  // ahead of the one read, each one below the one wanted read before the next is asked: a new device's order and pace)
+  const tailOn = o.tail ?? false;
+  let plan: (CatchUpPlan & { last: bigint }) | null = null;
+  const tailRanges = new Map<string, Promise<Uint8Array[] | null>>();
+  const tailSingles = new Map<bigint, Promise<Uint8Array | null>>();
+  const cold = new Map<number, Promise<Uint8Array[] | null>>();
+  let coldAsked = 0;
+  let coldRead = 0;
+  const sendTail = (p: CatchUpPlan) => {
+    for (const r of p.tail) {
+      const x = rangeBytes(r);
+      x.catch(() => {});
+      tailRanges.set(key(r.from, r.count), x);
+    }
+    for (const e of p.singles) tailSingles.set(e, single(e).then(compactWindow, () => null));
+  };
+  const coldRange = async (i: number): Promise<Uint8Array[] | null> => {
+    const p = plan!;
+    if (i < coldRead || i >= p.cold.length) return null;
+    for (;;) {
+      for (const top = Math.min(coldRead + RANGES_AHEAD, p.cold.length - 1); coldAsked <= top; coldAsked++) {
+        const x = rangeBytes(p.cold[coldAsked]);
+        x.catch(() => {});
+        cold.set(coldAsked, x);
+      }
+      if (coldRead >= i) return (await cold.get(i)) ?? null;
+      await cold.get(coldRead);
+      cold.delete(coldRead);
+      coldRead++;
+    }
+  };
+  /** the window from what the first sync asked, or null (not in it, or its read failed: the usual reads then) */
+  const fromPlan = async (e: bigint): Promise<Uint8Array | null> => {
+    const p = plan;
+    if (!p) return null;
+    const s = tailSingles.get(e);
+    if (s) {
+      const c = await s;
+      tailSingles.delete(e);
+      return c ? expandWindow(c) : null;
+    }
+    const t = p.tail.find((r) => e >= r.from && e < r.from + r.count);
+    if (t) {
+      const ws = await tailRanges.get(key(t.from, t.count));
+      return ws ? expandWindow(ws[Number(e - t.from)]) : null;
+    }
+    if (e < p.tailStart) {
+      const [big] = RANGE_SIZES;
+      const ws = await coldRange(Number(e / big));
+      return ws ? expandWindow(ws[Number(e % big)]) : null;
+    }
+    return null;
   };
   return {
     async lastCompletedEpoch() {
@@ -128,9 +222,21 @@ export function httpMirror(base: string, fetchFn: FetchLike, o: { retryMs?: numb
       last = BigInt(j.epoch);
       // a range that failed on a busy mirror or a dropped connection is asked again by the next pull
       failed = new Set();
+      if (tailOn && !plan && rangesOn) {
+        plan = { ...catchUpPlan(last), last };
+        sendTail(plan);
+      } else if (plan && last > plan.last && tailRanges.size) {
+        // a later window completed: the first sync is over, what it asked and nobody read goes
+        tailRanges.clear();
+        tailSingles.clear();
+      }
       return last;
     },
     async window(e) {
+      if (tailOn) {
+        const w = await fromPlan(e);
+        if (w) return w;
+      }
       // each size at most once per read: the next one down, then the window alone
       for (const tried = new Set<string>(); ;) {
         const r = pick(e);
