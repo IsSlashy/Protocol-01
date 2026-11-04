@@ -1193,6 +1193,17 @@ fn value_pool_end_to_end() {
         let e = pl.send_raw(&[ix_cu(CU_LIMIT), ix], &[&relk], &relk).err().expect(what);
         assert_eq!(e.code(), Some(6031), "{what}: {:?} {:#?}", e.err, &e.logs[e.logs.len().saturating_sub(6)..]);
     }
+    // WP10c + D12: a per-flow vp_vjs that stops after its aggregate (no reservations): the CPI forwards exactly the
+    // aggregate (a per-flow buffer has no lease record), finalize passes, and the reservation rule refuses (9148).
+    {
+        let relk = pl.relayer.insecure_clone();
+        pl.stage(&relk, &fl1.pi, row0, 0, &fl1.nfs);
+        let mut ix = pl.vjs_ix(&rel, 0, &none, &buf1, &rel);
+        let at = ix.accounts.iter().position(|a| a.pubkey == agg(&buf1)).unwrap();
+        ix.accounts.truncate(at + 1);
+        let e = pl.send_raw(&[ix_cu(CU_LIMIT), ix], &[&relk], &relk).err().expect("no reservations");
+        assert_eq!(e.code(), Some(9148), "no reservations: {:?} {:#?}", e.err, &e.logs[e.logs.len().saturating_sub(6)..]);
+    }
     // ext mismatch through the records: fl1's proof with other records in its buffer
     {
         let buf_rec = pl.upload(&fl1, Some(&records("other")));
