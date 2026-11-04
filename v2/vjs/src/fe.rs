@@ -1,14 +1,14 @@
 //! The one arithmetic interface every constraint is written against.
 //!
 //! The same constraint code runs on three types: [`Felt`] (the prover, on the
-//! low-degree extension domain), [`Ext3`] (the verifier, at the out-of-domain
+//! low-degree extension domain), [`Ext`] (the verifier, at the out-of-domain
 //! point z) and, with feature `std`, `sym::Sym` (symbolic terms: the SMT-LIB
 //! and text emitters of the value template, `sym.rs`). So the constraints the
 //! verifier checks, the ones the prover's composition divides and the ones
 //! the SMT proof reasons about are one source (SPEC-DELTA-V2-VALUE 11 item 2).
 
 use core::ops::{Add, Mul, Neg, Sub};
-use p01_ext3::{Ext3, Felt};
+use p01_compact_v2::{Ext, Felt};
 
 pub trait Fe: Copy + Add<Output = Self> + Sub<Output = Self> + Mul<Output = Self> + Neg<Output = Self> {
     /// The constant v mod p.
@@ -16,7 +16,7 @@ pub trait Fe: Copy + Add<Output = Self> + Sub<Output = Self> + Mul<Output = Self
     /// A base-field constant.
     fn felt(v: Felt) -> Self;
     /// alpha · self, the weighted term of the composition polynomial.
-    fn weigh(self, alpha: Ext3) -> Ext3;
+    fn weigh(self, alpha: Ext) -> Ext;
 
     fn zero() -> Self {
         Self::cst(0)
@@ -36,22 +36,22 @@ impl Fe for Felt {
         v
     }
     #[inline]
-    fn weigh(self, alpha: Ext3) -> Ext3 {
+    fn weigh(self, alpha: Ext) -> Ext {
         alpha.mul_base(self)
     }
 }
 
-impl Fe for Ext3 {
+impl Fe for Ext {
     #[inline]
     fn cst(v: u64) -> Self {
-        Ext3::from_base(Felt::from_u64_reduced(v))
+        Ext::from_base(Felt::from_u64_reduced(v))
     }
     #[inline]
     fn felt(v: Felt) -> Self {
-        Ext3::from_base(v)
+        Ext::from_base(v)
     }
     #[inline]
-    fn weigh(self, alpha: Ext3) -> Ext3 {
+    fn weigh(self, alpha: Ext) -> Ext {
         alpha * self
     }
 }

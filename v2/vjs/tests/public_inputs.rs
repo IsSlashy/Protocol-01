@@ -9,17 +9,17 @@
 mod common;
 
 use common::*;
-use p01_compact_v2::params::ProfileV48;
+use p01_compact_v2::params::ProfileV61;
 use p01_compact_v2::proof::ProofView;
 use p01_compact_v2::statement::digest;
 use p01_compact_v2::verify::{replay_transcript, verify_phase2};
 use p01_compact_v2::Error;
-use p01_ext3::Felt;
+use p01_compact_v2::Felt;
 use p01_transcript_v2::Sha2Backend as H;
 use p01_vjs::constraints::Form;
 use p01_vjs::native::{pi, Public};
 use p01_vjs::trace::Failure;
-use p01_vjs::VjsAirV48;
+use p01_vjs::VjsAirV61;
 
 #[test]
 fn each_of_the_40_felts_changed_after_proving_is_refused() {
@@ -72,34 +72,34 @@ fn with_two_dummy_inputs_a_statement_off_the_trace_in_a_pinned_felt_is_refused_b
         let fails = p01_vjs::trace::check_trace(&b.trace.columns, &b.public);
         let own_pin = |x: &Failure| matches!(x, Failure::Event { form: Form::LoadPub(_, i), .. } if *i as usize == idx);
         assert!(!fails.is_empty() && fails.iter().all(own_pin), "felt {idx}: {:?}", &fails[..fails.len().min(6)]);
-        assert_eq!(prove_built::<ProfileV48>(&b, "pin").err(), Some(Error::Air), "felt {idx}: prove did not refuse");
+        assert_eq!(prove_built::<ProfileV61>(&b, "pin").err(), Some(Error::Air), "felt {idx}: prove did not refuse");
     }
 }
 
 fn every_felt_changed_after_proving_is_refused(sc: &Scenario) {
     let sc = *sc;
     let b = honest(&sc);
-    let proof = prove_built::<ProfileV48>(&b, "pi").expect("honest");
-    verify::<ProfileV48>(&proof, &sc.p).expect("positive control");
-    let st = statement::<ProfileV48>(&sc.p);
-    let view = ProofView::<ProfileV48>::new(&proof).unwrap();
-    let dg = digest::<ProfileV48, H>(&st, &DEPLOYMENT, &SUBMITTER, view.salt()).unwrap();
-    let ch = replay_transcript::<ProfileV48, H>(&dg, &view).unwrap();
+    let proof = prove_built::<ProfileV61>(&b, "pi").expect("honest");
+    verify::<ProfileV61>(&proof, &sc.p).expect("positive control");
+    let st = statement::<ProfileV61>(&sc.p);
+    let view = ProofView::<ProfileV61>::new(&proof).unwrap();
+    let dg = digest::<ProfileV61, H>(&st, &DEPLOYMENT, &SUBMITTER, view.salt()).unwrap();
+    let ch = replay_transcript::<ProfileV61, H>(&dg, &view).unwrap();
     let frame = view.ood_frame().unwrap();
     let felts = st.to_felts().unwrap();
-    assert_eq!(verify_phase2::<VjsAirV48>(&ch, &frame, &felts), Ok(()), "phase 2 control");
+    assert_eq!(verify_phase2::<VjsAirV61>(&ch, &frame, &felts), Ok(()), "phase 2 control");
     let mut refused_whole = 0;
     let mut refused_phase2 = 0;
     for k in 0..pi::COUNT {
         let mut limbs = st.limbs;
         limbs.as_mut()[k] = (Felt::from_canonical(limbs.as_ref()[k]).unwrap() + Felt::ONE).as_u64();
-        let st2 = p01_compact_v2::statement::PublicStatement::<ProfileV48>::new(st.circuit_id, limbs);
-        let whole = p01_compact_v2::verify::verify_proof::<VjsAirV48, H>(&proof, &st2, &DEPLOYMENT, &SUBMITTER);
+        let st2 = p01_compact_v2::statement::PublicStatement::<ProfileV61>::new(st.circuit_id, limbs);
+        let whole = p01_compact_v2::verify::verify_proof::<VjsAirV61, H>(&proof, &st2, &DEPLOYMENT, &SUBMITTER);
         assert!(whole.is_err(), "felt {k}: the whole verifier accepted");
         refused_whole += 1;
         let mut f2 = felts;
         f2.as_mut()[k] += Felt::ONE;
-        assert_eq!(verify_phase2::<VjsAirV48>(&ch, &frame, &f2), Err(Error::Phase2Mismatch), "felt {k}: phase 2 alone accepted");
+        assert_eq!(verify_phase2::<VjsAirV61>(&ch, &frame, &f2), Err(Error::Phase2Mismatch), "felt {k}: phase 2 alone accepted");
         refused_phase2 += 1;
     }
     assert_eq!((refused_whole, refused_phase2), (40, 40));
@@ -120,6 +120,6 @@ fn v_min_g_and_the_era_are_pinned_where_they_are_read() {
         edit(&mut b.public);
         let fails = p01_vjs::trace::check_trace(&b.trace.columns, &b.public);
         assert!(!fails.is_empty(), "{name}");
-        assert_eq!(prove_built::<ProfileV48>(&b, name).err(), Some(Error::Air), "{name}");
+        assert_eq!(prove_built::<ProfileV61>(&b, name).err(), Some(Error::Air), "{name}");
     }
 }

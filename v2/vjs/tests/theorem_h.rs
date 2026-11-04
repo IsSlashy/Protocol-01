@@ -5,31 +5,33 @@
 //!   columns. The AIR's two halves take nothing but T(x), T(g·x) and public
 //!   data (their signatures; `tests/equivalence.rs` holds them to one rational
 //!   function), and every row a per-row constraint names is a witness row.
-//! - A4b: every committed column keeps at least 4q + 6 unread rows: the
+//! - A4b: every committed column keeps at least 4q + 2e unread rows: the
 //!   transition zerofier's last root is the transition W - 2 -> W - 1, every
-//!   event row and every reset link is below W - 1, and the 198 rows W..n are
-//!   read by no constraint (198 = 4 × 48 + 6 for V48; V36 asks 150).
+//!   event row and every reset link is below W - 1, and the 252 rows W..n are
+//!   read by no constraint (252 = 4 × 61 + 2 × 4 for V61, lane ext4).
 //! - A4c: the composition degree. Each constraint's numerator, measured by
 //!   interpolation on a random trace, has at most degree 32,633 (the rounds:
 //!   a period-32 selector of degree 3,968 times the S-box, 7 × 4,095); over
-//!   Z_T (degree 3,897) that is 28,736, below 32,089 = (k - 1)m + n at k = 8
-//!   (V48; 32,257 for V36). No numerator reaches 36,601, the degree a product
-//!   of two period-32 selectors with the S-box would have. An event over its
-//!   one row: at most 16,379. The composition of every honest scenario is
+//!   Z_T (degree 3,843) that is 28,790, below 31,907 = (k - 1)m + n at k = 8
+//!   (V61). No numerator reaches 36,601, the degree a product of two
+//!   period-32 selectors with the S-box would have. An event over its one
+//!   row: at most 16,379. The composition of every honest scenario is
 //!   measured too.
-//! - A4d: no constraint reads the 3 mask columns: the prover hands the AIR the
+//! - A4d: no constraint reads the 4 mask columns: the prover hands the AIR the
 //!   w_c = 61 constrained columns only.
-//! - The Galois-closure step: g has order 4,096 and g^3 != 1.
+//! - The Galois-closure step at e = 4: g has order 4,096, so g^2 != 1 and
+//!   g^4 != 1 (a conjugate of z·g equal to a conjugate of z would force
+//!   g^(4/gcd(k, 4)) = 1 for a Frobenius power k in 1..3).
 #![cfg(feature = "prover")]
 mod common;
 
 use common::*;
 use p01_compact_v2::domain::SHIFT;
 use p01_compact_v2::ntt;
-use p01_compact_v2::params::{ProfileV36, ProfileV48, MASK_COLUMNS};
+use p01_compact_v2::params::{ProfileV61, MASK_COLUMNS};
 use p01_compact_v2::prover::{AirProver, TraceLde};
 use p01_compact_v2::shape::{FixedArray, Shape};
-use p01_ext3::{Ext3, Felt};
+use p01_compact_v2::{Ext, Felt};
 use p01_vjs::air::row_indicators;
 use p01_vjs::constraints::{self as c, periodic_from_indicators, Periodic, NUM_TRANSITION};
 use p01_vjs::layout::*;
@@ -41,7 +43,7 @@ fn degree(v: &[Felt]) -> usize {
     coeffs.iter().rposition(|x| !x.is_zero()).unwrap_or(0)
 }
 
-fn degree_ext(v: &[Ext3]) -> usize {
+fn degree_ext(v: &[Ext]) -> usize {
     let coeffs = ntt::coset_interpolate_ext(v, SHIFT);
     coeffs.iter().rposition(|x| !x.is_zero()).unwrap_or(0)
 }
@@ -60,18 +62,17 @@ fn a4b_no_constraint_reads_a_row_at_or_after_the_last_witness_row() {
     assert_eq!(last_event, link_row(PIN_SLOTS[1]));
     assert_eq!(last_event, 2_847);
     // The transition zerofier's roots: rows 0..W - 2 (the transition W - 2 -> W - 1 is the last).
-    assert_eq!(<VjsAir<ProfileV48> as AirProver>::WITNESS_ROWS, 3_898);
+    assert_eq!(<VjsAir<ProfileV61> as AirProver>::WITNESS_ROWS, 3_844);
     let unread = TRACE_ROWS - WITNESS_ROWS;
-    assert_eq!(unread, 198);
-    assert!(unread >= ProfileV48::MASK_ROWS_MIN && ProfileV48::MASK_ROWS_MIN == 4 * 48 + 6);
-    assert!(unread >= ProfileV36::MASK_ROWS_MIN && ProfileV36::MASK_ROWS_MIN == 150);
-    // The row budget: 87 slots of work fit, 3,898 rows in all.
+    assert_eq!(unread, 252);
+    assert!(unread >= ProfileV61::MASK_ROWS_MIN && ProfileV61::MASK_ROWS_MIN == 4 * 61 + 2 * 4);
+    // The row budget: 87 slots of work fit, 3,844 rows in all.
     const { assert!(WORK_SLOTS * SLOT_ROWS <= WITNESS_ROWS) };
 }
 
 #[test]
 fn a4c_every_constraint_numerator_and_the_composition_stay_below_the_bound() {
-    type S = ProfileV48;
+    type S = ProfileV61;
     let n = S::LDE_SIZE;
     let g = S::OMEGA_TRACE;
     let mut r = Felts::new("degrees");
@@ -122,10 +123,9 @@ fn a4c_every_constraint_numerator_and_the_composition_stay_below_the_bound() {
     }
     assert_eq!(max_t, 3_968 + 7 * 4_095, "the rounds: one period-32 selector times the S-box");
     assert!(max_t < 2 * 3_968 + 7 * 4_095, "no two selectors with the S-box");
-    assert_eq!(max_t - zt, 28_736);
-    // V36's bound (32,257) is no smaller than V48's (32,089): V48's is the one to meet.
-    const { assert!(ProfileV48::COMPOSITION_DEGREE_BOUND <= ProfileV36::COMPOSITION_DEGREE_BOUND) };
-    assert!(max_t - zt < ProfileV48::COMPOSITION_DEGREE_BOUND);
+    assert_eq!(max_t - zt, 28_790);
+    assert_eq!(ProfileV61::COMPOSITION_DEGREE_BOUND, 31_907);
+    assert!(max_t - zt < ProfileV61::COMPOSITION_DEGREE_BOUND);
     let mut max_e = 0;
     for (e, ch, form, v) in evs.iter() {
         let d = degree(v);
@@ -138,7 +138,7 @@ fn a4c_every_constraint_numerator_and_the_composition_stay_below_the_bound() {
 
 #[test]
 fn a4c_the_composition_of_every_honest_scenario_is_below_the_bound() {
-    type S = ProfileV48;
+    type S = ProfileV61;
     let mut worst = 0;
     for (name, sc) in scenarios() {
         let b = honest(&sc);
@@ -164,15 +164,15 @@ fn a4c_the_composition_of_every_honest_scenario_is_below_the_bound() {
             x *= S::OMEGA_LDE;
         }
         let view = TraceLde::<S>::new(&lde, &xs).unwrap();
-        let mut alphas = <S as Shape>::Alphas::filled(Ext3::ZERO);
+        let mut alphas = <S as Shape>::Alphas::filled(Ext::ZERO);
         for a in alphas.as_mut().iter_mut() {
-            *a = Ext3::new(r.next(), r.next(), r.next());
+            *a = Ext::new(r.next(), r.next(), r.next(), r.next());
         }
         let pfe = statement::<S>(&b.public).to_felts().unwrap();
         let q = <VjsAir<S> as AirProver>::composition_on_lde(&view, &alphas, &pfe);
         let d = degree_ext(&q);
         assert!(d < S::COMPOSITION_DEGREE_BOUND, "{name}: {d}");
-        assert!(d <= 28_736, "{name}: {d}");
+        assert!(d <= 28_790, "{name}: {d}");
         worst = worst.max(d);
     }
     println!("A4c: the highest composition degree over the honest scenarios is {worst}");
@@ -180,20 +180,23 @@ fn a4c_the_composition_of_every_honest_scenario_is_below_the_bound() {
 
 #[test]
 fn a4d_the_air_reads_the_constrained_columns_only() {
-    assert_eq!(ProfileV48::CONSTRAINED_COLUMNS, W_C);
-    assert_eq!(ProfileV48::TRACE_TREE_WIDTH, W_C + MASK_COLUMNS);
+    assert_eq!(ProfileV61::CONSTRAINED_COLUMNS, W_C);
+    assert_eq!(ProfileV61::TRACE_TREE_WIDTH, W_C + MASK_COLUMNS);
     // The prover's view of the trace takes exactly the w_c constrained columns.
-    let n = ProfileV48::LDE_SIZE;
+    let n = ProfileV61::LDE_SIZE;
     let cols = vec![vec![Felt::ZERO; n]; W_C + MASK_COLUMNS];
     let xs = vec![Felt::ONE; n];
-    assert!(TraceLde::<ProfileV48>::new(&cols, &xs).is_none(), "the mask columns are not AIR columns");
-    assert!(TraceLde::<ProfileV48>::new(&cols[..W_C], &xs).is_some());
+    assert!(TraceLde::<ProfileV61>::new(&cols, &xs).is_none(), "the mask columns are not AIR columns");
+    assert!(TraceLde::<ProfileV61>::new(&cols[..W_C], &xs).is_some());
 }
 
 #[test]
 fn the_galois_closure_step_holds_at_n_4096() {
-    let g = ProfileV48::OMEGA_TRACE;
+    let g = ProfileV61::OMEGA_TRACE;
     assert_eq!(g.exp(4_096), Felt::ONE);
     assert_ne!(g.exp(2_048), Felt::ONE);
-    assert_ne!(g.exp(3), Felt::ONE);
+    // e = 4: the step needs g^(4 / gcd(k, 4)) != 1 for k = 1, 2, 3, so g^4 and g^2.
+    assert_ne!(g.exp(4), Felt::ONE);
+    assert_ne!(g.exp(2), Felt::ONE);
+    assert_ne!(g, Felt::ONE);
 }

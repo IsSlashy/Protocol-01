@@ -1,4 +1,4 @@
-//! S_v2 and S_v2^ROM (compact-v2 SPEC 12.4 and 12.5) for the VJS AIR at V48.
+//! S_v2 and S_v2^ROM (compact-v2 SPEC 12.4 and 12.5) for the VJS AIR at V61.
 //! Input: the public inputs, a CSPRNG and the program of the calling thread
 //! (which fixes the challenges). No witness, trace, mask, randomizer or salt
 //! of any prover is used.
@@ -24,9 +24,23 @@ fn felts(rng: &mut HashDrbg, n: usize) -> Vec<Felt> {
     v
 }
 
-fn ext(rng: &mut HashDrbg) -> Ext3 {
-    let v = felts(rng, 3);
-    Ext3::new(v[0], v[1], v[2])
+fn ext(rng: &mut HashDrbg) -> Ext {
+    let v = felts(rng, 4);
+    Ext::new(v[0], v[1], v[2], v[3])
+}
+
+/// A uniform element of F_p(z), the field a base-coefficient polynomial takes
+/// its value at z in: F_p^4, or the subfield F_p^2 = F_p[x^2] when z lies in
+/// it (c1 = c3 = 0; z is never in F_p). Same draws in both cases.
+fn ext_in_field_of(rng: &mut HashDrbg, z: Ext) -> Ext {
+    let e = ext(rng);
+    let [_, z1, _, z3] = z.to_u64s();
+    if z1 == 0 && z3 == 0 {
+        let [e0, _, e2, _] = e.to_u64s();
+        Ext::new(Felt::from_u64_reduced(e0), Felt::ZERO, Felt::from_u64_reduced(e2), Felt::ZERO)
+    } else {
+        e
+    }
 }
 
 fn put(out: &mut [u8], off: usize, b: &[u8]) {
@@ -45,11 +59,11 @@ pub fn challenges(p: &Public, salt: &[u8; 32]) -> Challenges<S> {
 }
 
 /// ĉ_0..ĉ_6 uniform, ĉ_7 solved from sum p^(i·m) ĉ_i = q (step 4).
-fn chunks_at(rng: &mut HashDrbg, p: Ext3, q: Ext3) -> [Ext3; K] {
+fn chunks_at(rng: &mut HashDrbg, p: Ext, q: Ext) -> [Ext; K] {
     let pm = p.exp_u64(<S as Shape>::QUOTIENT_STRIDE as u64);
-    let mut c = [Ext3::ZERO; K];
-    let mut acc = Ext3::ZERO;
-    let mut w = Ext3::ONE;
+    let mut c = [Ext::ZERO; K];
+    let mut acc = Ext::ZERO;
+    let mut w = Ext::ONE;
     for ci in c.iter_mut().take(K - 1) {
         *ci = ext(rng);
         acc += w * *ci;
@@ -62,11 +76,11 @@ fn chunks_at(rng: &mut HashDrbg, p: Ext3, q: Ext3) -> [Ext3; K] {
 /// D̂* uniform among the polynomials of degree < n with the given values at
 /// the opened points (step 6), on D0 in natural order: a uniform U plus the
 /// Lagrange interpolant of (target - U) on the opened points.
-fn d_hat_star(rng: &mut HashDrbg, targets: &BTreeMap<usize, Ext3>) -> Vec<Ext3> {
+fn d_hat_star(rng: &mut HashDrbg, targets: &BTreeMap<usize, Ext>) -> Vec<Ext> {
     let n = <S as Shape>::FRI_DEGREE_BOUND;
-    let u: Vec<Ext3> = (0..n).map(|_| ext(rng)).collect();
+    let u: Vec<Ext> = (0..n).map(|_| ext(rng)).collect();
     let mut ev = ntt::coset_evaluate_ext(&u, <S as Shape>::LDE_LOG2, SHIFT);
-    let pts: Vec<(usize, Felt, Ext3)> = targets.iter().map(|(&i, &t)| (i, x_of(i), t - ev[i])).collect();
+    let pts: Vec<(usize, Felt, Ext)> = targets.iter().map(|(&i, &t)| (i, x_of(i), t - ev[i])).collect();
     let xs: Vec<Felt> = (0..L).map(x_of_fast()).collect();
     // w_k = 1 / prod_{i != k} (y_k - y_i)
     let w: Vec<Felt> = pts
@@ -79,7 +93,7 @@ fn d_hat_star(rng: &mut HashDrbg, targets: &BTreeMap<usize, Ext3>) -> Vec<Ext3> 
             *zi *= x - y;
         }
     }
-    let mut corr = vec![Ext3::ZERO; L];
+    let mut corr = vec![Ext::ZERO; L];
     for (k, &(_, y, e)) in pts.iter().enumerate() {
         let d: Vec<Felt> = xs.iter().map(|&x| if x == y { Felt::ONE } else { x - y }).collect();
         let inv = ntt::batch_inverse(&d).unwrap();
@@ -131,16 +145,16 @@ pub fn simulate(p: &Public, rng: &mut HashDrbg, merge: bool) -> Vec<u8> {
     }
     let mut frame = OodFrame::<S>::zero();
     for v in frame.cur.iter_mut().chain(frame.next.iter_mut()) {
-        *v = ext(rng);
+        *v = ext_in_field_of(rng, ch.z);
     }
     // Step 3: R at X_o.
-    let masks: BTreeMap<usize, Vec<Felt>> = open.iter().map(|&i| (i, felts(rng, 3))).collect();
+    let masks: BTreeMap<usize, Vec<Felt>> = open.iter().map(|&i| (i, felts(rng, 4))).collect();
     // Step 4: q and the chunks at z and at X_o.
     let qz = A::quotient_at_z(ch.z, &frame.cur, &frame.next, &ch.alphas, &pi).unwrap();
     frame.quot = chunks_at(rng, ch.z, qz);
-    let mut quot: BTreeMap<usize, [Ext3; K]> = BTreeMap::new();
+    let mut quot: BTreeMap<usize, [Ext; K]> = BTreeMap::new();
     for &i in &open {
-        let x = Ext3::from_base(x_of(i));
+        let x = Ext::from_base(x_of(i));
         let q = A::quotient_at_z(x, &cols(&rows[&i]), &cols(&next[&i]), &ch.alphas, &pi).unwrap();
         quot.insert(i, chunks_at(rng, x, q));
     }
@@ -152,12 +166,12 @@ pub fn simulate(p: &Public, rng: &mut HashDrbg, merge: bool) -> Vec<u8> {
         r.as_mut()[WC..].copy_from_slice(&masks[&i]);
         r
     };
-    let targets: BTreeMap<usize, Ext3> =
+    let targets: BTreeMap<usize, Ext> =
         open.iter().map(|&i| (i, deep_at::<S>(&pre, &ch.deep, x_of(i), &full_row(i), &quot[&i]).unwrap())).collect();
     // Step 6: D̂*, folded with the betas; the FRI trees are honest and unsalted.
     let layer0 = d_hat_star(rng, &targets);
     let xs_inv: Vec<Felt> = (0..P).map(p01_compact_v2::domain::lde_x_inv::<S>).collect();
-    let mut cur: Vec<Ext3> = (0..P).map(|j| fold_pair(layer0[j], layer0[j + P], xs_inv[j], ch.betas[0])).collect();
+    let mut cur: Vec<Ext> = (0..P).map(|j| fold_pair(layer0[j], layer0[j + P], xs_inv[j], ch.betas[0])).collect();
     let omega_inv = <S as Shape>::OMEGA_LDE.inv().unwrap();
     let mut layers = Vec::new();
     let mut trees = Vec::new();

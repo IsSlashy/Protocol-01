@@ -16,7 +16,7 @@ mod common;
 
 use common::faults::*;
 use common::*;
-use p01_ext3::{Ext3, Felt};
+use p01_compact_v2::{Ext, Felt};
 use p01_vjs::constraints::{
     composition, eval_form, events, transition_values, Ctx, Form, Periodic, CHANNELS, C_BIT0, C_EVENT, C_ROUND, NUM_CONSTRAINTS,
     NUM_TRANSITION,
@@ -118,7 +118,7 @@ fn every_constraint_is_weighted_by_its_own_composition_coefficient() {
         dig: r.next(),
     };
     let reset: [Felt; CARRY_GROUPS.len()] = r.arr();
-    let unit = |k: usize| -> Vec<Ext3> { (0..NUM_CONSTRAINTS).map(|i| if i == k { Ext3::ONE } else { Ext3::ZERO }).collect() };
+    let unit = |k: usize| -> Vec<Ext> { (0..NUM_CONSTRAINTS).map(|i| if i == k { Ext::ONE } else { Ext::ZERO }).collect() };
     assert_eq!(NUM_CONSTRAINTS, NUM_TRANSITION + CHANNELS);
     // Transitions: 1/Z_T random, every event denominator 0.
     let zt_inv = r.next();
@@ -127,7 +127,7 @@ fn every_constraint_is_weighted_by_its_own_composition_coefficient() {
     for (t, v) in tv.iter().enumerate() {
         assert!(!v.is_zero(), "transition {t} vanishes on the random frame");
         let q = composition(&ctx, &cur, &nxt, &p, &unit(t));
-        assert_eq!(q, Ext3::from_base(*v * zt_inv), "transition {t} is not weighted by coefficient {t} alone");
+        assert_eq!(q, Ext::from_base(*v * zt_inv), "transition {t} is not weighted by coefficient {t} alone");
     }
     // Events: one event row at a time, one channel at a time.
     let mut held_pairs = 0;
@@ -147,7 +147,7 @@ fn every_constraint_is_weighted_by_its_own_composition_coefficient() {
                 held_pairs += 1;
             }
             let q = composition(&ctx, &cur, &nxt, &p, &unit(C_EVENT + ch));
-            assert_eq!(q, Ext3::from_base(on[ch] * ev_inv[e]), "event row {e}, channel {ch}: not weighted by coefficient {} alone", C_EVENT + ch);
+            assert_eq!(q, Ext::from_base(on[ch] * ev_inv[e]), "event row {e}, channel {ch}: not weighted by coefficient {} alone", C_EVENT + ch);
         }
     }
     println!("{NUM_TRANSITION} transition constraints and {held_pairs} (event row, channel) pairs, each weighted by its own coefficient");

@@ -8,7 +8,7 @@
 //! `constraints::periodic_at_row`) vanish on the library's rows, and one lane
 //! changed by one on any transition makes that lane's constraint non-zero.
 
-use p01_ext3::{Felt, MODULUS};
+use p01_compact_v2::{Felt, MODULUS};
 use p01_poseidon2::constants::{DIAG_M_1, EXT_FINAL, EXT_INIT, INTERNAL};
 use p01_poseidon2::field;
 use p01_poseidon2::permutation::{external_linear_layer, internal_linear_layer, permute};

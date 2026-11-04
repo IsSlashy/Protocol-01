@@ -4,7 +4,7 @@
 #![allow(dead_code)]
 
 use super::*;
-use p01_compact_v2::params::ProfileV48;
+use p01_compact_v2::params::ProfileV61;
 use p01_compact_v2::Error;
 use p01_vjs::constraints::{Form, C_CARRY};
 use p01_vjs::layout::CARRY_GROUPS;
@@ -14,8 +14,8 @@ use p01_vjs::trace::{check_trace, Built, Carry, Failure, Hooks};
 pub fn accepted(b: &Built, tag: &str) {
     let fails = check_trace(&b.trace.columns, &b.public);
     assert!(fails.is_empty(), "{tag}: the checker finds {:?}", &fails[..fails.len().min(6)]);
-    let proof = prove_built::<ProfileV48>(b, tag).unwrap_or_else(|e| panic!("{tag}: honest proof refused: {e:?}"));
-    verify::<ProfileV48>(&proof, &b.public).unwrap_or_else(|e| panic!("{tag}: honest proof not verified: {e:?}"));
+    let proof = prove_built::<ProfileV61>(b, tag).unwrap_or_else(|e| panic!("{tag}: honest proof refused: {e:?}"));
+    verify::<ProfileV61>(&proof, &b.public).unwrap_or_else(|e| panic!("{tag}: honest proof not verified: {e:?}"));
 }
 
 /// `prove` refuses the trace, and the checker's failures satisfy `named`.
@@ -23,7 +23,7 @@ pub fn refused(b: &Built, tag: &str, named: impl Fn(&Failure) -> bool) -> Vec<Fa
     let fails = check_trace(&b.trace.columns, &b.public);
     assert!(!fails.is_empty(), "{tag}: the checker finds nothing");
     assert!(fails.iter().any(&named), "{tag}: no failure of the named kind in {:?}", &fails[..fails.len().min(8)]);
-    let r = prove_built::<ProfileV48>(b, tag);
+    let r = prove_built::<ProfileV61>(b, tag);
     assert_eq!(r.err(), Some(Error::Air), "{tag}: prove did not refuse");
     fails
 }

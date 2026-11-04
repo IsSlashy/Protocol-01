@@ -24,7 +24,7 @@ mod common;
 
 use common::faults::*;
 use common::*;
-use p01_ext3::Felt;
+use p01_compact_v2::Felt;
 use p01_poseidon2::hash::DOMAIN_TAG;
 use p01_vjs::constraints::{events, Form, CH_LOAD, CH_MISC, CH_RANGE, CH_STATE};
 use p01_vjs::layout::{sub, *};

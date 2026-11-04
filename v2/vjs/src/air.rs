@@ -4,9 +4,10 @@
 //! so they compute one polynomial (`tests/equivalence.rs` holds them equal at
 //! points of the LDE domain for random traces).
 //!
-//! The AIR is laid out for profile V48 and runs unchanged on the V36 fallback
-//! (founder decision D-V19): same n, w_c, public inputs and witness rows; V36
-//! asks 150 mask rows and leaves 198 here.
+//! The AIR is laid out for profile V61 (lane ext4, 2026-11-03: the shape of
+//! V48 over F_p^4 with q = 61). It uses exactly the witness rows V61 allows,
+//! 3,844, and leaves the 252 mask rows V61 asks. Profiles V48 and V36 of
+//! F_p^3 were removed; the constraints did not move.
 
 use core::marker::PhantomData;
 
@@ -15,16 +16,18 @@ use crate::fe::Fe;
 use crate::layout::*;
 use crate::native::pi;
 use p01_compact_v2::air::AirV2;
-use p01_compact_v2::params::{ProfileV36, ProfileV48, CIRCUIT_VJS};
+use p01_compact_v2::params::{ProfileV61, CIRCUIT_VJS};
 use p01_compact_v2::shape::Shape;
 use p01_compact_v2::Error;
-use p01_ext3::{Ext3, Felt};
+use p01_compact_v2::{Ext, Felt};
 
-/// The VJS AIR for shape `S` (profile V48, or its fallback V36).
+/// The VJS AIR for shape `S` (profile V61).
 pub struct VjsAir<S: Shape>(PhantomData<S>);
 
-pub type VjsAirV48 = VjsAir<ProfileV48>;
-pub type VjsAirV36 = VjsAir<ProfileV36>;
+pub type VjsAirV61 = VjsAir<ProfileV61>;
+
+// The witness fills exactly what V61 allows: 4,096 rows minus 4q + 2e = 252.
+const _: () = assert!(WITNESS_ROWS == ProfileV61::MAX_WITNESS_ROWS);
 
 impl<S: Shape> VjsAir<S> {
     /// The shape takes this AIR: its columns, public inputs, trace length,
@@ -41,10 +44,8 @@ impl<S: Shape> VjsAir<S> {
 
 /// g, the generator of the trace domain (order 4,096), as the shapes derive it.
 pub fn trace_generator() -> Felt {
-    ProfileV48::OMEGA_TRACE
+    ProfileV61::OMEGA_TRACE
 }
-
-const _: () = assert!(ProfileV48::OMEGA_TRACE.as_u64() == ProfileV36::OMEGA_TRACE.as_u64());
 
 /// The 32 row indicators I_r at a point x off the trace domain:
 /// I_r(x) = (x^n - 1) / (32 (g^(-128 r) x^128 - 1)).
@@ -96,7 +97,7 @@ pub fn batch_inv_in_place<F: Fe + PartialEq, const N: usize>(v: &mut [F; N], inv
     true
 }
 
-/// A field type with an inverse, for the phase-2 context (Ext3 on the
+/// A field type with an inverse, for the phase-2 context (Ext on the
 /// verifier; a counting wrapper in `examples/vjs_timing.rs`).
 pub trait Invert: Fe + PartialEq {
     fn invert(self) -> Option<Self>;
@@ -113,7 +114,7 @@ pub trait Invert: Fe + PartialEq {
     }
 }
 
-impl Invert for Ext3 {
+impl Invert for Ext {
     fn invert(self) -> Option<Self> {
         self.inv()
     }
@@ -126,7 +127,7 @@ impl Invert for Felt {
 }
 
 /// The public context of the composition at the out-of-domain point z.
-pub fn ctx_at_z(z: Ext3, g: Felt) -> Result<Ctx<Ext3>, Error> {
+pub fn ctx_at_z(z: Ext, g: Felt) -> Result<Ctx<Ext>, Error> {
     ctx_at(z, g)
 }
 
@@ -149,8 +150,41 @@ pub fn ctx_into<F: Invert>(z: F, g: Felt, out: &mut Ctx<F>) -> Result<(), Error>
 }
 
 /// 1/Z_T at z: prod_{i >= W - 1} (z - g^i) / (z^n - 1).
+///
+/// The product runs two factors at a time, (z - u)(z - v) = z^2 - (u + v)·z
+/// + u·v with u + v and u·v in the base field, so a pair costs one product by
+/// a base element and one full product instead of two full products (lane
+/// ext4: 253 factors at V61). The value is the factor-by-factor product's
+/// (`zt_inv_at_by_factors`, which the tests hold it to).
 #[cfg_attr(target_os = "solana", inline(never))]
 pub fn zt_inv_at<F: Invert>(z: F, g: Felt) -> Result<F, Error> {
+    let zn1 = z.pow(TRACE_ROWS as u64) - F::one();
+    let z2 = z * z;
+    let mut excl = F::one();
+    // Pair k holds rows u = g^(W - 1 + 2k) and v = u·g: s = u + v = u(1 + g)
+    // and p = u·v = u^2·g, so s steps by g^2 and p by g^4 from pair to pair.
+    let u0 = g.exp((WITNESS_ROWS - 1) as u64);
+    let (g2, g4) = (g * g, g * g * g * g);
+    let mut s = u0 * (Felt::ONE + g);
+    let mut p = u0 * u0 * g;
+    for _ in 0..EXCLUDED_ROWS / 2 {
+        excl = excl * (z2 - z * F::felt(s) + F::felt(p));
+        s *= g2;
+        p *= g4;
+    }
+    if EXCLUDED_ROWS % 2 == 1 {
+        // the last row, n - 1: g^(n - 1) = g^-1
+        excl = excl * (z - F::felt(g.exp((TRACE_ROWS - 1) as u64)));
+    }
+    Ok(excl * zn1.invert().ok_or(Error::Air)?)
+}
+
+/// The rows Z_T leaves out, W - 1..n (253 at V61).
+const EXCLUDED_ROWS: usize = TRACE_ROWS - (WITNESS_ROWS - 1);
+
+/// [`zt_inv_at`] one factor at a time, as written before lane ext4: the
+/// reference the tests hold the paired product to.
+pub fn zt_inv_at_by_factors<F: Invert>(z: F, g: Felt) -> Result<F, Error> {
     let zn1 = z.pow(TRACE_ROWS as u64) - F::one();
     let mut excl = F::one();
     let mut gi = g.exp((WITNESS_ROWS - 1) as u64);
@@ -161,51 +195,132 @@ pub fn zt_inv_at<F: Invert>(z: F, g: Felt) -> Result<F, Error> {
     Ok(excl * zn1.invert().ok_or(Error::Air)?)
 }
 
-/// 1 / (z - g^(r_e)) for each event row.
-#[cfg_attr(target_os = "solana", inline(never))]
-pub fn ev_inv_into<F: Invert>(z: F, g: Felt, out: &mut [F; NUM_EVENT_ROWS]) -> Result<(), Error> {
-    let inv1 = |v: F| v.invert();
-    for (e, v) in out.iter_mut().enumerate() {
-        *v = z - F::felt(g.exp(EVENT_ROWS[e] as u64));
+/// g^(2^k), k < 12: a power g^r with r < n = 4,096 (every event row and every
+/// link row) is one multiply per set bit of r instead of a square-and-multiply
+/// (lane ext4: 91 such powers in phase 2).
+pub struct GPow([Felt; 12]);
+
+const _: () = assert!(TRACE_ROWS == 1 << 12);
+
+impl GPow {
+    pub fn new(g: Felt) -> Self {
+        let mut t = [Felt::ONE; 12];
+        let mut x = g;
+        for v in t.iter_mut() {
+            *v = x;
+            x = x.square();
+        }
+        GPow(t)
     }
-    if !batch_inv_in_place(out, inv1) {
+
+    /// g^r, r < 4,096.
+    pub fn pow(&self, r: usize) -> Felt {
+        assert!(r < TRACE_ROWS);
+        let mut acc = Felt::ONE;
+        for (k, t) in self.0.iter().enumerate() {
+            if (r >> k) & 1 == 1 {
+                acc = acc.mul(*t);
+            }
+        }
+        acc
+    }
+}
+
+/// 1 / (z - g^(r_e)) for each event row.
+pub fn ev_inv_into<F: Invert>(z: F, g: Felt, out: &mut [F; NUM_EVENT_ROWS]) -> Result<(), Error> {
+    ev_inv_range_into(z, g, out, 0, NUM_EVENT_ROWS)
+}
+
+/// 1 / (z - g^(r_e)) for the event rows `first..end` only, the entries a
+/// phase-2 part reads (the others are left as they are). One batch
+/// inversion over the range.
+#[cfg_attr(target_os = "solana", inline(never))]
+pub fn ev_inv_range_into<F: Invert>(z: F, g: Felt, out: &mut [F; NUM_EVENT_ROWS], first: usize, end: usize) -> Result<(), Error> {
+    if first >= end || end > NUM_EVENT_ROWS {
+        return Err(Error::Air);
+    }
+    let gp = GPow::new(g);
+    for e in first..end {
+        out[e] = z - F::felt(gp.pow(EVENT_ROWS[e]));
+    }
+    if !batch_inv_slice(&mut out[first..end], |v: F| v.invert()) {
         return Err(Error::Air);
     }
     Ok(())
 }
 
+/// [`batch_inv_in_place`] on a slice of at most NUM_EVENT_ROWS values.
+fn batch_inv_slice<F: Fe + PartialEq>(v: &mut [F], inv1: impl Fn(F) -> Option<F>) -> bool {
+    let mut prefix = [F::one(); NUM_EVENT_ROWS];
+    if v.len() > NUM_EVENT_ROWS {
+        return false;
+    }
+    let mut acc = F::one();
+    for i in 0..v.len() {
+        if v[i] == F::zero() {
+            return false;
+        }
+        prefix[i] = acc;
+        acc = acc * v[i];
+    }
+    let mut inv = match inv1(acc) {
+        Some(i) => i,
+        None => return false,
+    };
+    for i in (0..v.len()).rev() {
+        let vi = v[i];
+        v[i] = inv * prefix[i];
+        inv = inv * vi;
+    }
+    true
+}
+
 /// The product of (z - g^r) over the reset links of each carry group.
 #[cfg_attr(target_os = "solana", inline(never))]
 pub fn reset_into<F: Invert>(z: F, g: Felt, out: &mut [F; CARRY_GROUPS.len()]) {
+    let gp = GPow::new(g);
     for (k, r) in out.iter_mut().enumerate() {
         let mut prod = F::one();
         for &s in CARRY_GROUPS[k].resets {
-            prod = prod * (z - F::felt(g.exp(link_row(s) as u64)));
+            prod = prod * (z - F::felt(gp.pow(link_row(s))));
         }
         *r = prod;
     }
 }
 
-/// Phase 2 split across transactions (the AIR identity at z measured at
-/// 1,854,859 CU on SBF for V48, over the 1,399,850 CU a program gets per
-/// transaction): the sum of the parts is `VjsAir::quotient_at_z`.
-/// Part 0: the transition constraints over Z_T (periodic columns, resets,
-/// 1/Z_T); parts 1 and 2: the event rows 0..PHASE2_EVENT_SPLIT and
-/// PHASE2_EVENT_SPLIT..48.
-pub const PHASE2_PARTS: usize = 3;
-pub const PHASE2_EVENT_SPLIT: usize = 24;
+/// Phase 2 split across transactions: the sum of the parts is
+/// `VjsAir::quotient_at_z`. Part 0: the transition constraints over Z_T
+/// (periodic columns, resets, 1/Z_T); part k >= 1: the event rows
+/// `PHASE2_EVENT_BOUNDS[k - 1]..PHASE2_EVENT_BOUNDS[k]`.
+/// Bounds set by measured CU (lane ext4, 2026-11-04, the verifier's cu_v2
+/// suite, log 26-measure-cu_v2.txt of the frontier run): the worst flow's
+/// part transactions take 942,137 / 735,860 / 767,384 / 618,607 CU against
+/// the margin cap 1,399,850 / 1.46 = 958,801. Part 0 alone is near the cap.
+/// Two event parts would carry the three's 2,121,851 CU less one part's fixed
+/// work (digest, replay and OOD: 140,647 CU measured), so one of them would
+/// take at least 990,602: 4 parts is the least count at this cost.
+pub const PHASE2_EVENT_BOUNDS: [usize; PHASE2_PARTS] = [0, 16, 32, 48];
+pub const PHASE2_PARTS: usize = 4;
+const _: () = {
+    assert!(PHASE2_EVENT_BOUNDS[0] == 0 && PHASE2_EVENT_BOUNDS[PHASE2_PARTS - 1] == NUM_EVENT_ROWS);
+    let mut k = 1;
+    while k < PHASE2_PARTS {
+        assert!(PHASE2_EVENT_BOUNDS[k - 1] < PHASE2_EVENT_BOUNDS[k]);
+        k += 1;
+    }
+};
 
 /// Part `part` (< PHASE2_PARTS) of q(z) for the frame (cur, nxt) at z.
 #[cfg_attr(target_os = "solana", inline(never))]
 pub fn quotient_part_at_z(
     part: usize,
-    z: Ext3,
+    z: Ext,
     g: Felt,
-    cur: &[Ext3; W_C],
-    nxt: &[Ext3; W_C],
-    alphas: &[Ext3],
+    cur: &[Ext; W_C],
+    nxt: &[Ext; W_C],
+    alphas: &[Ext],
     pi: &[Felt],
-) -> Result<Ext3, Error> {
+) -> Result<Ext, Error> {
     if pi.len() < pi::COUNT {
         return Err(Error::PublicInputs);
     }
@@ -217,11 +332,10 @@ pub fn quotient_part_at_z(
             ctx.zt_inv = zt_inv_at(z, g)?;
             Ok(constraints::composition_transitions(&ctx, cur, nxt, alphas))
         }
-        1 | 2 => {
-            ev_inv_into(z, g, &mut ctx.ev_inv)?;
-            let p: [Ext3; pi::COUNT] = core::array::from_fn(|k| Ext3::from_base(pi[k]));
-            let (a, b) = if part == 1 { (0, PHASE2_EVENT_SPLIT) } else { (PHASE2_EVENT_SPLIT, NUM_EVENT_ROWS) };
-            Ok(constraints::composition_events(&ctx, cur, nxt, &p, alphas, a, b))
+        k if k < PHASE2_PARTS => {
+            let (a, b) = (PHASE2_EVENT_BOUNDS[k - 1], PHASE2_EVENT_BOUNDS[k]);
+            ev_inv_range_into(z, g, &mut ctx.ev_inv, a, b)?;
+            Ok(events_at_z(&ctx, cur, nxt, alphas, pi, a, b))
         }
         _ => Err(Error::Air),
     }
@@ -230,10 +344,63 @@ pub fn quotient_part_at_z(
 /// The periodic columns at z (the row indicators, then their combination).
 #[cfg_attr(target_os = "solana", inline(never))]
 pub fn periodic_into<F: Invert>(z: F, g: Felt, out: &mut constraints::Periodic<F>) -> Result<(), Error> {
-    let inv1 = |v: F| v.invert();
-    let ind = row_indicators(z, g, |d| batch_inv_in_place(d, inv1)).ok_or(Error::Air)?;
+    let ind = row_indicators_at(z, g).ok_or(Error::Air)?;
     *out = constraints::periodic_from_indicators(&ind);
     Ok(())
+}
+
+/// [`row_indicators`] at the out-of-domain point, the same 32 values with
+/// fewer products (lane ext4; the tests hold it to [`row_indicators`]):
+/// g^-128 as g^(n - 128), with no inversion; each denominator 32·(w·y - 1)
+/// as (32w)·y - 32, one product by a base element; and the numerator x^n - 1
+/// folded into the batch's one inversion, so every I_r comes out of the
+/// batch with no product after it.
+#[cfg_attr(target_os = "solana", inline(never))]
+pub fn row_indicators_at<F: Invert>(x: F, g: Felt) -> Option<[F; SLOT_ROWS]> {
+    let mut y = x;
+    for _ in 0..7 {
+        y = y * y; // x^128
+    }
+    let mut xn = y;
+    for _ in 0..5 {
+        xn = xn * xn; // x^4096
+    }
+    let step = g.exp((TRACE_ROWS - 128) as u64); // g^-128
+    let mut c = Felt::from_u64_reduced(32);
+    let mut den = [F::zero(); SLOT_ROWS];
+    for d in den.iter_mut() {
+        *d = F::felt(c) * y - F::cst(32);
+        c *= step;
+    }
+    let num = xn - F::one();
+    if !batch_inv_scaled(&mut den, num, |v: F| v.invert()) {
+        return None;
+    }
+    Some(den)
+}
+
+/// scale / v_i for every i, from one inversion (Montgomery's trick with the
+/// scale applied to the inverse of the product). False if a v_i is zero.
+fn batch_inv_scaled<F: Fe + PartialEq, const N: usize>(v: &mut [F; N], scale: F, inv1: impl Fn(F) -> Option<F>) -> bool {
+    let mut prefix = [F::one(); N];
+    let mut acc = F::one();
+    for i in 0..N {
+        if v[i] == F::zero() {
+            return false;
+        }
+        prefix[i] = acc;
+        acc = acc * v[i];
+    }
+    let mut inv = match inv1(acc) {
+        Some(i) => i * scale,
+        None => return false,
+    };
+    for i in (0..N).rev() {
+        let vi = v[i];
+        v[i] = inv * prefix[i];
+        inv = inv * vi;
+    }
+    true
 }
 
 impl<S: Shape> AirV2 for VjsAir<S> {
@@ -242,21 +409,33 @@ impl<S: Shape> AirV2 for VjsAir<S> {
     const NUM_PUBLIC_INPUTS: usize = pi::COUNT;
     const NUM_CONSTRAINTS: usize = NUM_CONSTRAINTS;
 
-    fn quotient_at_z(z: Ext3, cur: &S::Cols, next: &S::Cols, alphas: &S::Alphas, pi: &S::PiFelts) -> Result<Ext3, Error> {
+    fn quotient_at_z(z: Ext, cur: &S::Cols, next: &S::Cols, alphas: &S::Alphas, pi: &S::PiFelts) -> Result<Ext, Error> {
         let () = Self::FITS;
         // Borrowed in place (no copy): SBF stack frames are 4 KB.
-        let cur = <&[Ext3; W_C]>::try_from(&cur.as_ref()[..W_C]).map_err(|_| Error::Air)?;
-        let nxt = <&[Ext3; W_C]>::try_from(&next.as_ref()[..W_C]).map_err(|_| Error::Air)?;
+        let cur = <&[Ext; W_C]>::try_from(&cur.as_ref()[..W_C]).map_err(|_| Error::Air)?;
+        let nxt = <&[Ext; W_C]>::try_from(&next.as_ref()[..W_C]).map_err(|_| Error::Air)?;
         quotient_at_z_cols(z, S::OMEGA_TRACE, cur, nxt, alphas.as_ref(), pi.as_ref())
     }
 }
 
+/// `constraints::composition` at z, written as its own two terms
+/// (`composition` is `composition_transitions` plus `composition_events` over
+/// every event row): the public inputs lifted to F_p^4 (1,280 bytes) live in
+/// the frame of [`events_at_z`], not next to the context (2,528 bytes), so no
+/// SBF frame passes 4 KB (lane ext4).
 #[cfg_attr(target_os = "solana", inline(never))]
-fn quotient_at_z_cols(z: Ext3, g: Felt, cur: &[Ext3; W_C], nxt: &[Ext3; W_C], alphas: &[Ext3], pi: &[Felt]) -> Result<Ext3, Error> {
+fn quotient_at_z_cols(z: Ext, g: Felt, cur: &[Ext; W_C], nxt: &[Ext; W_C], alphas: &[Ext], pi: &[Felt]) -> Result<Ext, Error> {
     let mut ctx = Ctx::zero();
     ctx_into(z, g, &mut ctx)?;
-    let p: [Ext3; pi::COUNT] = core::array::from_fn(|k| Ext3::from_base(pi[k]));
-    Ok(constraints::composition(&ctx, cur, nxt, &p, alphas))
+    Ok(constraints::composition_transitions(&ctx, cur, nxt, alphas) + events_at_z(&ctx, cur, nxt, alphas, pi, 0, NUM_EVENT_ROWS))
+}
+
+/// `constraints::composition_events` over the event rows `first..end` at z,
+/// with the public inputs lifted to F_p^4 in this frame.
+#[cfg_attr(target_os = "solana", inline(never))]
+fn events_at_z(ctx: &Ctx<Ext>, cur: &[Ext; W_C], nxt: &[Ext; W_C], alphas: &[Ext], pi: &[Felt], first: usize, end: usize) -> Ext {
+    let p: [Ext; pi::COUNT] = core::array::from_fn(|k| Ext::from_base(pi[k]));
+    constraints::composition_events(ctx, cur, nxt, &p, alphas, first, end)
 }
 
 #[cfg(feature = "prover")]
@@ -275,7 +454,7 @@ mod prover_half {
     impl<S: Shape> AirProver for VjsAir<S> {
         const WITNESS_ROWS: usize = WITNESS_ROWS;
 
-        fn composition_on_lde(lde: &TraceLde<'_, S>, alphas: &S::Alphas, pi: &S::PiFelts) -> Vec<Ext3> {
+        fn composition_on_lde(lde: &TraceLde<'_, S>, alphas: &S::Alphas, pi: &S::PiFelts) -> Vec<Ext> {
             let () = Self::FITS;
             let g = S::OMEGA_TRACE;
             let xs = lde.points();

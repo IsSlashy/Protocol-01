@@ -5,7 +5,7 @@ mod common;
 
 use common::faults::*;
 use common::*;
-use p01_ext3::Felt;
+use p01_compact_v2::Felt;
 use p01_vjs::constraints::Form;
 use p01_vjs::template::Quantity;
 
