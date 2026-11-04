@@ -213,7 +213,8 @@ export function createChainRunner(cfg: ChainRunnerConfig): FlowTransport & Buffe
       const tx = new VersionedTransaction(msg);
       tx.sign([cfg.signer]);
       const wire = tx.serialize();
-      if (wire.length > LEGACY_MAX_WIRE_BYTES) throw new Error(`v0 transaction ${wire.length} bytes`);
+      // what is in it, so an operator can tell a missing table entry from a transaction that cannot fit
+      if (wire.length > LEGACY_MAX_WIRE_BYTES) throw new Error(`v0 transaction ${wire.length} bytes (${ixs.length} instructions, ${msg.staticAccountKeys.length} static keys, ${msg.addressTableLookups.reduce((n, l) => n + l.writableIndexes.length + l.readonlyIndexes.length, 0)} from the table)`);
       return { wire, sig: b58(tx.signatures[0]) };
     }, ixs, rpc, level, landed);
   }
