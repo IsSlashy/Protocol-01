@@ -139,6 +139,11 @@ describe('the app and home v2 words after point 82 and the launch (2026-10-07)',
     expect(d.today9).toContain(en.v2.fund.finish);
     expect(f.today9).toContain(fr.v2.fund.finish);
     expect(d.today8).toMatch(/one-time addresses are spaced the same way/);
+    // founder 2026-11-04 (Q7, document only): a funded address that never deposited is known only on its device
+    expect(d.today9).toMatch(/Finish a deposit before you restore your balance on another device/);
+    expect(d.today9).toMatch(/known only on the device that made it/);
+    expect(f.today9).toMatch(/Terminez un dépôt avant de restaurer votre solde sur un autre appareil/);
+    expect(f.today9).toMatch(/connue que de l’appareil qui l’a créée/);
     expect(d.depositNote).toMatch(/one-time address whose funding transfer is public too/);
     // the /pay page and its note in /app no longer say a wallet is the only way
     for (const k of ['next', 'appFixed', 'appOpen', 'appAddress'] as const) {
