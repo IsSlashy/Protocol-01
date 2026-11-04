@@ -8,12 +8,12 @@ import { describe, expect, it, vi } from 'vitest';
 import { Keypair } from '@solana/web3.js';
 import { sha256 } from '@noble/hashes/sha2.js';
 import { encodeWindow } from '../src/mirror/index.js';
-import { memoryRecordStore, rpcEpochSource, type MirrorRpc, type RawTx } from '../src/mirror/rpcSource.js';
+import { memoryRecordStore, pastPreviousFlow, rpcEpochSource, type MirrorRpc, type RawTx } from '../src/mirror/rpcSource.js';
 import { decodeTxMeta, PoolReplica } from '../src/sync.js';
 import { concat, readU64le, u32le, u64le } from '../src/felt.js';
 import { ACK_BYTES, createRelayer, decodeSubmission, encodeSubmission, jobIdOf, NotReadyError, type RelayerPoolView, type Submission } from '../src/relayer/index.js';
 import { computeExt, encodeStatement, type Statement } from '../src/vjs.js';
-import { CHUNKS, F, LAST_CHUNK_BYTES, PROOF_BYTES_V48, RECORD_BYTES } from '../src/constants.js';
+import { CHUNKS, F, LAST_CHUNK_BYTES, PROOF_BYTES_V61, RECORD_BYTES } from '../src/constants.js';
 import { platformCsprng, randomBytes } from '../src/rng.js';
 import { MemoryStore } from '../src/vault.js';
 import type { PoolChain } from '../src/wallet/types.js';
@@ -33,9 +33,13 @@ describe('verify9b (V02, V03): the window build reads a payment\'s records back 
     const keys = Array.from({ length: 20 }, () => Keypair.generate().publicKey.toBase58());
     const buffer = keys[15];
     const wc = (c: number, data: Uint8Array) => concat(Uint8Array.of(c), u32le(data.length), data);
-    const last = wc(CHUNKS - 1, concat(rb(LAST_CHUNK_BYTES - 2 * RECORD_BYTES), recs[0], recs[1]));
+    // at V61 the records (2,688 bytes) start in the chunk before the last one (2,432 bytes)
+    const both = concat(recs[0], recs[1]);
+    const inPrev = Math.max(0, both.length - LAST_CHUNK_BYTES);
+    const last = wc(CHUNKS - 1, concat(rb(LAST_CHUNK_BYTES - (both.length - inPrev)), both.subarray(inPrev)));
+    const prev = wc(CHUNKS - 2, concat(rb(3_840 - inPrev), both.subarray(0, inPrev)));
     // newest first before the pool tx: this flow's chunks, then the flow before it on the same buffer
-    const onBuffer = [wc(CHUNKS - 2, rb(3_840)), last, wc(CHUNKS - 3, rb(3_840)), wc(CHUNKS - 4, rb(3_840)), wc(CHUNKS - 1, rb(LAST_CHUNK_BYTES)), wc(CHUNKS - 2, rb(3_840))];
+    const onBuffer = [prev, last, wc(CHUNKS - 3, rb(3_840)), wc(CHUNKS - 4, rb(3_840)), wc(CHUNKS - 1, rb(LAST_CHUNK_BYTES)), wc(CHUNKS - 2, rb(3_840))];
     let reads = 0;
     const tx: RawTx = { slot: 10_005, blockTime: 1_800_000_005, err: null, logMessages: [`Program data: ${Buffer.from(log).toString('base64')}`], accountKeys: keys, vjsAccounts: keys.map((_, i) => i), preBalances: keys.map(() => 0), postBalances: keys.map(() => 0) };
     const rpc: MirrorRpc = {
@@ -49,7 +53,7 @@ describe('verify9b (V02, V03): the window build reads a payment\'s records back 
         for (const d of onBuffer) {
           reads++;
           out.push(d);
-          if (enough?.(out) || out.filter((x) => x[0] === CHUNKS - 1).length >= 2) break;
+          if (enough?.(out) || pastPreviousFlow(out)) break;
         }
         return out;
       },
@@ -73,7 +77,7 @@ function makeSub(): Submission {
     tLo: 1_000n, tHi: 2_500n, pk: new Uint8Array(40), ext: new Uint8Array(32), vMin: BOUNDS.vMin, g: 0n, era: 0n,
   };
   st.ext = computeExt(POOL, recipient, records[0], records[1], st.era, st.g);
-  return { mode: 'immediate', kind: 'real', statement: encodeStatement(st), proof: rb(PROOF_BYTES_V48), records, recipient };
+  return { mode: 'immediate', kind: 'real', statement: encodeStatement(st), proof: rb(PROOF_BYTES_V61), records, recipient };
 }
 const view = (): RelayerPoolView => ({
   era: 0n, nullifiers: new Set(), epoch: { payouts: 0n, fees: 0n, L_out: 10n ** 15n, L_fee: 10n ** 12n },

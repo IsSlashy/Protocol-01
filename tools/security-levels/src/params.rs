@@ -2,9 +2,12 @@
 //!
 //! v1 is read from the deployed verifier's source (`compact_proof.rs`, compiled
 //! into this crate). v2 is defined HERE, in the format `v2/compact-v2`
-//! implements (WP4, and profiles V48 and V36 since WP4b); `tests/v2_format.rs` reads
-//! that crate's compile-time pins and fails when the two disagree. Documents take the v2 numbers from this
-//! module (through `docs/SECURITY-LEVELS.md`) rather than restate them.
+//! implements: profile V61 (F_p^4, lane ext4, 2026-11-04), held by
+//! `tests/v2_format.rs` to that crate's compile-time pins. Profiles R, V48 and
+//! V36 are the F_p^3 formats it implemented before (WP4, WP4b); the same test
+//! holds them to the pins of that crate as of commit 5d2ef286, frozen in
+//! `tests/data/compact-v2-params-5d2ef286.rs`. Documents take the v2 numbers
+//! from this module (through `docs/SECURITY-LEVELS.md`) rather than restate them.
 
 use crate::compact_proof::{self, CircuitConfig};
 
@@ -225,10 +228,11 @@ pub const PROFILE_R128: V2Profile =
 
 pub const V2_PROFILES: [V2Profile; 3] = [PROFILE_Q, PROFILE_R, PROFILE_R128];
 
-// ── the shared C6v2 / C7v2 shape, as `v2/compact-v2` implements it (WP4) ─────
+// ── the shared C6v2 / C7v2 shape, as `v2/compact-v2` implemented it (WP4) ────
 //
-// `tests/v2_format.rs` reads the compile-time pins of
-// `v2/compact-v2/src/params.rs` and holds profile R to them.
+// `tests/v2_format.rs` holds profile R to the compile-time pins of
+// `v2/compact-v2/src/params.rs` as of commit 5d2ef286 (frozen in
+// `tests/data/`): lane ext4 (2026-11-04) moved that crate to profile V61.
 
 /// The AIR's committed base-field columns (DESIGN-V2's 31). Each carries at
 /// least 150 mask rows (compact-v2 SPEC §12). [E] until the AIRs exist (WP5).
@@ -317,13 +321,14 @@ pub fn d1_gate_profiles() -> Vec<StarkParams> {
     V2_PROFILES.iter().map(|p| p.d1_gate_params()).collect()
 }
 
-// ── profile V48: the value join-split shape, as `v2/compact-v2` implements it (WP4b) ──
+// ── profile V48: the value join-split shape over F_p^3, as `v2/compact-v2` implemented it (WP4b) ──
 //
-// SPEC-DELTA-V2-VALUE §1.2, founder decision D-V2 (2026-09-26). `tests/v2_format.rs`
-// holds it to `ProfileV48` in `v2/compact-v2/src/params.rs` and recomputes its
-// query count with the rule below. It is kept out of `v2_profiles()`, so the
-// published document is unchanged until the VJS AIR exists (WP5); `--terms`
-// prints its terms.
+// SPEC-DELTA-V2-VALUE §1.2, founder decision D-V2 (2026-09-26). Retired by lane
+// ext4 (2026-11-04), which replaced it by profile V61 below. `tests/v2_format.rs`
+// holds it to `ProfileV48` in the frozen copy of `v2/compact-v2/src/params.rs`
+// (commit 5d2ef286) and recomputes its query count with the rule below. It is
+// kept out of `v2_profiles()` and `v2_value_profiles()`; profile V61 is built
+// from it.
 
 /// [E] until the VJS AIR exists (WP5): w_c of profile V48 (SPEC-DELTA-V2-VALUE
 /// §1.2: 61; 60 if the output zero flag sits in the kind column).
@@ -376,9 +381,9 @@ pub fn profile_v48() -> StarkParams {
 //
 // SPEC-DELTA-V2-VALUE §1.2 and §2.1 (2026-09-27): used only if the WP10
 // latency gate fails with V48 and the free levers of SPEC-DELTA §8. The V48
-// shape with q = 36. `tests/v2_format.rs` holds it to `ProfileV36` in
-// `v2/compact-v2/src/params.rs`. Like V48, it is kept out of `v2_profiles()`;
-// `--terms` prints its terms.
+// shape with q = 36. Retired with V48 by lane ext4 (2026-11-04).
+// `tests/v2_format.rs` holds it to `ProfileV36` in the frozen copy of
+// `v2/compact-v2/src/params.rs` (commit 5d2ef286).
 
 /// The queries of profile V36 (founder decision D-V19): fixed at 36, not given
 /// by the rule of D-V2.
@@ -397,7 +402,58 @@ pub fn profile_v36() -> StarkParams {
     }
 }
 
-/// The value-pool profiles (WP4b): V48, and its fallback V36.
-pub fn v2_value_profiles() -> Vec<StarkParams> {
+/// The F_p^3 value-pool profiles of WP4b, retired by lane ext4: V48, and its
+/// fallback V36.
+pub fn v2_retired_value_profiles() -> Vec<StarkParams> {
     vec![profile_v48(), profile_v36()]
+}
+
+// ── profile V61: the VJS shape over F_p^4, at the SHA-256 ceiling (lane ext4) ──
+//
+// D:\Protocol-01-runs\frontier-2026-11-03\FRONTIER.md (2026-11-03): over F_p^3
+// the field-size terms cap the quantum line near 66 bits whatever q is; F_p^4
+// lifts them by 64 bits, so only the query term binds and the quantum line
+// reaches the SHA-256 ceiling 256/3. `v2/compact-v2` implements this profile
+// alone since lane ext4 (`ProfileV61`, 2026-11-04); `tests/v2_format.rs` holds
+// it to that crate's pins and recomputes q with the rule below. `--terms`
+// prints it. It is not in the published document: putting it there is a
+// founder decision (lane ext4 report).
+
+/// The quantum target of profile V61: the SHA-256 ceiling 256/3 (the BHT
+/// collision bound, at which `calc::quantum_bits` caps every quantum line).
+pub const V2_V61_QUANTUM_TARGET: f64 = 256.0 / 3.0;
+/// e = 4: F_p^4 = F_p[x]/(x^4 - 7) (`v2/ext4`).
+pub const V2_V61_EXT_DEGREE: u32 = 4;
+/// The 4 base-field coordinates of the FRI mask polynomial R in F_p^4[X].
+pub const V2_V61_MASK_COLUMNS: usize = 4;
+/// Grinding of profile V61 (FRONTIER.md §4): 20 bits.
+pub const V2_V61_GRINDING_BITS: u32 = 20;
+/// The queries of profile V61: the smallest q whose quantum Johnson BCIKS20
+/// line reaches V2_V61_QUANTUM_TARGET at g = 20, e = 4 and the V48 shape
+/// otherwise (`tests/v2_format.rs` recomputes it): 61.
+pub const V2_V61_QUERIES: usize = 61;
+/// The 61 queries are verified in 16 fragments of at most 4 (the count the
+/// measured CU of `verify_fragment` allows under the margin 1,399,850 / 1.46,
+/// v2/compact-v2/SPEC.md §8). Every query is checked by exactly one fragment,
+/// so the grouping moves no term.
+pub const V2_V61_FRAGMENTS: usize = 16;
+
+/// Profile V61 in the compact-v2 format: profile V48 with e = 4, 65 committed
+/// columns (61 constrained, plus R's 4), q = 61 and g = 20. L = 70, 5 folds to
+/// a final polynomial of 128 coefficients on |D0| / 32 points, C <= 256.
+pub fn profile_v61() -> StarkParams {
+    StarkParams {
+        label: "V61".to_string(),
+        name: "VJS shape over F_p^4 (lane ext4)".to_string(),
+        ext_degree: V2_V61_EXT_DEGREE,
+        trace_width: V2_VJS_CONSTRAINED_COLUMNS + V2_V61_MASK_COLUMNS,
+        num_queries: V2_V61_QUERIES,
+        grinding_bits: V2_V61_GRINDING_BITS,
+        ..profile_v48()
+    }
+}
+
+/// The value-pool profile `v2/compact-v2` implements (lane ext4): V61.
+pub fn v2_value_profiles() -> Vec<StarkParams> {
+    vec![profile_v61()]
 }

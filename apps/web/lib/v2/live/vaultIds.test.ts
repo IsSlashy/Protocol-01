@@ -17,7 +17,7 @@ import { claimSigOk } from '../../../../../packages/pool-core/src/relayer/claimS
 import { httpMirror, httpRelayer, type FetchLike } from '../../../../../packages/pool-core/src/transport/http';
 import { MemoryStore, type KeyValueStore, type VaultEntry } from '../../../../../packages/pool-core/src/vault';
 import { platformCsprng, randomBytes } from '../../../../../packages/pool-core/src/rng';
-import { DEFAULT_POOL_PARAMS, PROFILE_V48 } from '../../../../../packages/pool-core/src/constants';
+import { DEFAULT_POOL_PARAMS, PROFILE_V61 } from '../../../../../packages/pool-core/src/constants';
 import { deriveKeys, msFromWords } from '../../../../../packages/pool-core/src/keys';
 import { toHex } from '../../../../../packages/pool-core/src/felt';
 import { linkIdHex } from '../../../../../packages/pool-core/src/shortLink';
@@ -53,9 +53,9 @@ function setting() {
   const sim = new SimPool(w, h);
   const relayer = createRelayer({
     endpoints: ['https://rpc-a.example'], transport: sim.transport(SUBMITTER), view: async () => sim.view(),
-    verifyProof: (s) => w.vjs_verify(s.proof, s.statement, sim.deployment, SUBMITTER, PROFILE_V48),
+    verifyProof: (s) => w.vjs_verify(s.proof, s.statement, sim.deployment, SUBMITTER, PROFILE_V61),
     rng, epochSlots: 750n, store: new MemoryStore(), sleep: async () => {}, relayerKey: new PublicKey(SUBMITTER), log: () => {},
-    claimOk: (s) => claimSigOk(s, (x) => w.vjs_digest(x.proof, x.statement, sim.deployment, SUBMITTER, PROFILE_V48)),
+    claimOk: (s) => claimSigOk(s, (x) => w.vjs_digest(x.proof, x.statement, sim.deployment, SUBMITTER, PROFILE_V61)),
   });
   const mirror = sim.mirror();
   const fetchFn: FetchLike = async (url, init) => {

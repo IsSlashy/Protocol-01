@@ -1,6 +1,6 @@
 //! `p01-v2-wasm`: what the web client of Protocol 01 v2 runs in a Web Worker.
 //!
-//! - The VJS prover of `p01-vjs` (profiles V48 and V36), with an OS CSPRNG
+//! - The VJS prover of `p01-vjs` (profile V61, F_p^4), with an OS CSPRNG
 //!   (`crypto.getRandomValues` through getrandom): no API takes a mask, a
 //!   salt or a seed from its caller.
 //! - The native relation (`native::check`, `native::derive_public`), so the
@@ -20,12 +20,12 @@
 pub mod codec;
 
 use codec::{decode_public, decode_witness, encode_public, felts_from, CodecError};
-use p01_compact_v2::params::{ProfileV36, ProfileV48, CIRCUIT_VJS};
+use p01_compact_v2::params::{ProfileV61, CIRCUIT_VJS};
 use p01_compact_v2::prover::{prove, Csprng, ProverInput};
 use p01_compact_v2::shape::{FixedArray, Shape};
 use p01_compact_v2::statement::{digest_for_proof, PublicStatement};
 use p01_compact_v2::verify::verify_proof;
-use p01_ext3::Felt;
+use p01_compact_v2::Felt;
 use p01_poseidon2::tree::ZEROS_V2;
 use p01_transcript_v2::Sha2Backend as H;
 use p01_vjs::native::{self, digest_felts, Public, Witness, D4, DEPTH};
@@ -33,25 +33,24 @@ use p01_vjs::trace::{build, Hooks};
 use p01_vjs::VjsAir;
 use wasm_bindgen::prelude::*;
 
-/// The proving profiles this blob serves.
+/// The proving profiles this blob serves: V61 (F_p^4, q = 61) only. The codes
+/// 48 (V48) and 36 (V36) of the F_p^3 shapes are refused: no verifier accepts
+/// their proofs any more.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Profile {
-    V48,
-    V36,
+    V61,
 }
 
 impl Profile {
     pub fn from_code(code: u8) -> Result<Profile, String> {
         match code {
-            48 => Ok(Profile::V48),
-            36 => Ok(Profile::V36),
-            c => Err(format!("unknown profile {c}: 48 (V48) or 36 (V36, the D-V19 fallback)")),
+            61 => Ok(Profile::V61),
+            c => Err(format!("unknown profile {c}: 61 (V61); 48 and 36 (F_p^3) are retired")),
         }
     }
     pub fn proof_bytes(self) -> usize {
         match self {
-            Profile::V48 => ProfileV48::PROOF_BYTES,
-            Profile::V36 => ProfileV36::PROOF_BYTES,
+            Profile::V61 => ProfileV61::PROOF_BYTES,
         }
     }
 }
@@ -118,8 +117,7 @@ pub fn prove_vjs_with(
     let submitter = key32(submitter, "submitter")?;
     native::check(&w, &p).map_err(|v| format!("witness outside the relation: {v:?}"))?;
     match profile {
-        Profile::V48 => prove_shape::<ProfileV48>(&w, &p, &deployment, &submitter, rng),
-        Profile::V36 => prove_shape::<ProfileV36>(&w, &p, &deployment, &submitter, rng),
+        Profile::V61 => prove_shape::<ProfileV61>(&w, &p, &deployment, &submitter, rng),
     }
 }
 
@@ -129,8 +127,7 @@ pub fn verify_vjs_bytes(proof: &[u8], public: &[u8], deployment: &[u8], submitte
     let deployment = key32(deployment, "deployment")?;
     let submitter = key32(submitter, "submitter")?;
     let r = match profile {
-        Profile::V48 => verify_proof::<VjsAir<ProfileV48>, H>(proof, &statement::<ProfileV48>(&p), &deployment, &submitter),
-        Profile::V36 => verify_proof::<VjsAir<ProfileV36>, H>(proof, &statement::<ProfileV36>(&p), &deployment, &submitter),
+        Profile::V61 => verify_proof::<VjsAir<ProfileV61>, H>(proof, &statement::<ProfileV61>(&p), &deployment, &submitter),
     };
     r.map(|_| ()).map_err(|e| format!("{e:?}"))
 }
@@ -141,8 +138,7 @@ pub fn digest_vjs_bytes(proof: &[u8], public: &[u8], deployment: &[u8], submitte
     let deployment = key32(deployment, "deployment")?;
     let submitter = key32(submitter, "submitter")?;
     let r = match profile {
-        Profile::V48 => digest_for_proof::<ProfileV48, H>(proof, &statement::<ProfileV48>(&p), &deployment, &submitter),
-        Profile::V36 => digest_for_proof::<ProfileV36, H>(proof, &statement::<ProfileV36>(&p), &deployment, &submitter),
+        Profile::V61 => digest_for_proof::<ProfileV61, H>(proof, &statement::<ProfileV61>(&p), &deployment, &submitter),
     };
     r.map_err(|e| format!("{e:?}"))
 }
@@ -178,7 +174,7 @@ pub fn v2_abi_version() -> u32 {
 }
 
 /// Prove a VJS: witness (`codec::WITNESS_BYTES`), statement (40 felts, 320
-/// bytes), deployment and submitter (32 bytes each), profile 48 or 36.
+/// bytes), deployment and submitter (32 bytes each), profile 61.
 #[wasm_bindgen]
 pub fn vjs_prove(witness: &[u8], public: &[u8], deployment: &[u8], submitter: &[u8], profile: u8) -> Result<Vec<u8>, JsError> {
     prove_vjs_with(witness, public, deployment, submitter, profile, &mut OsCsprng).map_err(js)
@@ -220,7 +216,7 @@ pub fn vjs_digest(proof: &[u8], public: &[u8], deployment: &[u8], submitter: &[u
     digest_vjs_bytes(proof, public, deployment, submitter, profile).map(|d| d.to_vec()).map_err(js)
 }
 
-/// Proof length of a profile (173,664 for V48, 133,344 for V36).
+/// Proof length of a profile (230,144 for V61).
 #[wasm_bindgen]
 pub fn vjs_proof_bytes(profile: u8) -> Result<u32, JsError> {
     Ok(Profile::from_code(profile).map_err(js)?.proof_bytes() as u32)

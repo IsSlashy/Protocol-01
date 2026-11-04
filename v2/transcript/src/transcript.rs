@@ -5,11 +5,9 @@
 use core::marker::PhantomData;
 use core::num::NonZeroU64;
 
-use p01_ext3::Ext3;
-
 use crate::hash::Sha256;
 use crate::sampler::{self, ChunkSource};
-use crate::Step;
+use crate::{Ext, Step};
 
 /// Domain separator of the transcript initialisation.
 pub const FS_DS: &[u8; 18] = b"P01/v2/fiat-shamir";
@@ -122,24 +120,24 @@ impl<H: Sha256> Transcript<H> {
         r
     }
 
-    /// One uniform element of F_p^3.
-    pub fn challenge_ext(&mut self, step: Step, round: u32) -> Ext3 {
-        self.with_stream(step, round, |s| sampler::ext3(s))
+    /// One uniform element of the extension field.
+    pub fn challenge_ext(&mut self, step: Step, round: u32) -> Ext {
+        self.with_stream(step, round, |s| sampler::ext(s))
     }
 
-    /// `out.len()` independent uniform elements of F_p^3 (audit F02: no
-    /// coefficient is fixed at 1, none is a power of another).
-    pub fn challenge_exts(&mut self, step: Step, round: u32, out: &mut [Ext3]) {
+    /// `out.len()` independent uniform elements of the extension field (audit
+    /// F02: no coefficient is fixed at 1, none is a power of another).
+    pub fn challenge_exts(&mut self, step: Step, round: u32, out: &mut [Ext]) {
         self.with_stream(step, round, |s| {
             for o in out.iter_mut() {
-                *o = sampler::ext3(s);
+                *o = sampler::ext(s);
             }
         })
     }
 
-    /// The out-of-domain point z: uniform on F_p^3 \ F_p.
-    pub fn challenge_ood_point(&mut self) -> Ext3 {
-        self.with_stream(Step::OodPoint, 0, |s| sampler::ext3_outside_base(s))
+    /// The out-of-domain point z: uniform on F_p^4 \ F_p.
+    pub fn challenge_ood_point(&mut self) -> Ext {
+        self.with_stream(Step::OodPoint, 0, |s| sampler::ext_outside_base(s))
     }
 
     /// `out.len()` independent uniform indices in [0, n), with replacement.

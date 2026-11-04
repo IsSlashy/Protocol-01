@@ -16,9 +16,13 @@ export const VERIFY_CU = 1_400_000;
 export const DEPOSIT_CU = 310_000;
 /** forensics pass 3 (2026-10-07): one fixed price on every deposit, so a wallet that adds a price only when none is set leaves the shape uniform (310 lamports at the limit) */
 export const DEPOSIT_CU_PRICE_MICROLAMPORTS = 1_000;
-/** wp6-interface 22:50: 8 fragment receipts + 3 phase-2 part receipts per buffer */
-export const RECEIPTS = 11;
-export const PHASE2_PARTS = 3;
+/** wp6-interface 22:50, profile V61 (lane ext4): 16 fragment receipts + 4 phase-2 part receipts per buffer */
+export const RECEIPTS = 20;
+export const PHASE2_PARTS = 4;
+/** D12 (lane ext4-2): the aggregate receipt (verifier AGGREGATE_ACCOUNT_BYTES) the pool transaction names instead of the 20 receipts */
+export const AGGREGATE_BYTES = 105;
+/** its rent [D], mainnet and devnet rent: (128 + 105) x 6,960 = 1,621,680 lamports */
+export const AGGREGATE_RENT = (128 + AGGREGATE_BYTES) * 6_960;
 
 export function disc(name: string): Uint8Array {
   return sha256(utf8(`global:${name}`)).slice(0, 8);
@@ -42,6 +46,8 @@ export const pdas = {
   receipt: (buffer: PublicKey, f: number) => pda([utf8('p01v2-rcpt'), buffer.toBytes(), Uint8Array.of(f)], VERIFIER_V2),
   leasedReceipt: (buffer: PublicKey, nonce: bigint, f: number) => pda([utf8('p01v2-lrcpt'), buffer.toBytes(), u64le(nonce), Uint8Array.of(f)], VERIFIER_V2),
   lease: (buffer: PublicKey) => pda([utf8('p01v2-lease'), buffer.toBytes()], VERIFIER_V2),
+  aggregate: (buffer: PublicKey) => pda([utf8('p01v2-agg'), buffer.toBytes()], VERIFIER_V2),
+  leasedAggregate: (buffer: PublicKey, nonce: bigint) => pda([utf8('p01v2-lagg'), buffer.toBytes(), u64le(nonce)], VERIFIER_V2),
 };
 
 /** Addresses a pool transaction names; the keypair accounts come from the config and tree states. */
@@ -91,20 +97,20 @@ export interface VjsAccounts {
   recipient: PublicKey;
   buffer: PublicKey;
   rentTo: PublicKey;
-  receipts: PublicKey[];
+  /** D12: the aggregate receipt of the buffer (aggregateOf), written by aggregate_receipts after the 20 verify transactions */
+  aggregate: PublicKey;
   leaseRecord?: PublicKey;
   /** WP10c: the two nullifier reservations of this submitter (chain/operator.ts reservationPda), after the lease record */
   reservations?: readonly PublicKey[];
 }
 
 export function vpVjs(a: VjsAccounts, cuLimit = VERIFY_CU): TransactionInstruction[] {
-  if (a.receipts.length !== RECEIPTS) throw new Error('11 receipts');
   const era = a.pa.era;
   const keys: AccountMeta[] = [
     s(a.submitter), w(pdas.config(era)), w(pdas.vault(era)), w(pdas.pot(era)), w(a.pa.queue), r(a.pa.cptable), w(pdas.acc(era)),
     w(pdas.tree(era, a.g)), w(a.pa.nfTree(a.g)), w(pdas.tree(era, a.pa.currentTree)), w(pdas.tree(era, a.pa.currentTree + 1)),
     w(pdas.stage(a.submitter)), w(a.recipient), r(SYSVAR_INSTRUCTIONS_PUBKEY), r(VERIFIER_V2), w(a.buffer), w(a.rentTo), r(pdas.consumer()),
-    ...a.receipts.map(w),
+    w(a.aggregate),
   ];
   if (a.leaseRecord) keys.push(w(a.leaseRecord));
   for (const k of a.reservations ?? []) keys.push(w(k));
@@ -114,7 +120,7 @@ export function vpVjs(a: VjsAccounts, cuLimit = VERIFY_CU): TransactionInstructi
 
 /* ---------------- verifier v2 ---------------- */
 
-/** Per-flow tx A: CreateAccount of the 176,416-byte buffer (top level) + init_buffer creating the 11 receipts. */
+/** Per-flow tx A: CreateAccount of the 232,896-byte buffer (top level) + init_buffer creating the 20 receipts. */
 export function initPerFlowBuffer(authority: PublicKey, buffer: PublicKey, rentLamports: number): TransactionInstruction[] {
   const create = SystemProgram.createAccount({ fromPubkey: authority, newAccountPubkey: buffer, lamports: rentLamports, space: BUFFER_BYTES, programId: VERIFIER_V2 });
   const receipts = Array.from({ length: RECEIPTS }, (_, f) => w(pdas.receipt(buffer, f)));
@@ -126,10 +132,34 @@ export function initPerFlowBuffer(authority: PublicKey, buffer: PublicKey, rentL
   return [create, init];
 }
 
-/** close_per_flow: an abandoned per-flow flow; the buffer and its 11 receipts close, all rent back to the authority. */
-export function closePerFlow(authority: PublicKey, buffer: PublicKey): TransactionInstruction {
-  const receipts = Array.from({ length: RECEIPTS }, (_, f) => w(pdas.receipt(buffer, f)));
-  return new TransactionInstruction({ programId: VERIFIER_V2, keys: [s(authority), w(buffer), ...receipts], data: Buffer.from(disc('close_per_flow')) });
+/**
+ * close_per_flow: an abandoned per-flow flow; the buffer and what it holds close, all rent back to the authority. It
+ * holds its 20 receipts until the aggregation and its aggregate after it (D12: never both); `aggregated` picks which.
+ */
+export function closePerFlow(authority: PublicKey, buffer: PublicKey, aggregated = false): TransactionInstruction {
+  return new TransactionInstruction({ programId: VERIFIER_V2, keys: [s(authority), w(buffer), ...heldOf(buffer, undefined, aggregated).map(w)], data: Buffer.from(disc('close_per_flow')) });
+}
+
+/** D12: the aggregate receipt of a buffer (per-flow, or leased of the live nonce) */
+export function aggregateOf(buffer: PublicKey, nonce?: bigint): PublicKey {
+  return nonce === undefined ? pdas.aggregate(buffer) : pdas.leasedAggregate(buffer, nonce);
+}
+
+/** D12: what a flow's buffer holds besides itself, for the close paths: its aggregate once aggregated, else its 20 receipts */
+export function heldOf(buffer: PublicKey, nonce: bigint | undefined, aggregated: boolean): PublicKey[] {
+  return aggregated ? [aggregateOf(buffer, nonce)] : receiptsOf(buffer, nonce);
+}
+
+/**
+ * D12 (founder 2026-11-04, option c): aggregate_receipts, one transaction after the 16 fragments and 4 parts. The
+ * verifier reads the 20 receipts as finalize did, writes the aggregate (rent from `payer`), and closes the 20
+ * receipts to `payer` (their rent comes back inside the flow). `payer` MUST be the buffer authority or the live
+ * lessee. A legacy transaction: 26 keys, no lookup table needed.
+ */
+export function aggregateReceipts(payer: PublicKey, buffer: PublicKey, lease?: { record: PublicKey; nonce: bigint }): TransactionInstruction {
+  const keys = [s(payer), r(buffer), w(aggregateOf(buffer, lease?.nonce)), r(SystemProgram.programId), ...receiptsOf(buffer, lease?.nonce).map(w)];
+  if (lease) keys.push(r(lease.record));
+  return new TransactionInstruction({ programId: VERIFIER_V2, keys, data: Buffer.from(disc('aggregate_receipts')) });
 }
 
 export function chunkBytes(payload: Uint8Array, chunk: number): Uint8Array {
@@ -157,7 +187,7 @@ export function verifyFragment(payer: PublicKey, buffer: PublicKey, receipt: Pub
 /** verify_phase2_part (wp6 22:50): payer MUST be the buffer authority or the live lessee; submitter = the pool tx signer. */
 export function verifyPhase2Part(payer: PublicKey, buffer: PublicKey, publicInputs: readonly bigint[], submitter: PublicKey, part: number, leaseRecord?: PublicKey, nonce?: bigint): TransactionInstruction[] {
   if (publicInputs.length !== 40) throw new Error('40 public inputs');
-  if (part < 0 || part >= PHASE2_PARTS) throw new Error('part < 3');
+  if (part < 0 || part >= PHASE2_PARTS) throw new Error('part < 4');
   const receipt = leaseRecord ? pdas.leasedReceipt(buffer, nonce ?? 0n, FRAGMENTS + part) : pdas.receipt(buffer, FRAGMENTS + part);
   const keys = [s(payer), r(buffer), w(receipt)];
   if (leaseRecord) keys.push(r(leaseRecord));
@@ -167,7 +197,7 @@ export function verifyPhase2Part(payer: PublicKey, buffer: PublicKey, publicInpu
   ];
 }
 
-/** The receipts a pool tx names, in order f = 0..10 (per-flow or leased of the live nonce). */
+/** The receipts a pool tx names, in order f = 0..19 (per-flow or leased of the live nonce). */
 export function receiptsOf(buffer: PublicKey, nonce?: bigint): PublicKey[] {
   return Array.from({ length: RECEIPTS }, (_, f) => (nonce === undefined ? pdas.receipt(buffer, f) : pdas.leasedReceipt(buffer, nonce, f)));
 }

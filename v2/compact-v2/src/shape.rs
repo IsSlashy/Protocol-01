@@ -3,10 +3,10 @@
 //! One descriptor fixes every length, every count and the transcript schedule
 //! of a proof, so every proof of one shape is identical in form: its length,
 //! its upload chunks, its fragments and its phase-2 data. This crate
-//! implements three shapes (`params.rs`): profile R (WP4, C6v2 and C7v2, byte
-//! for byte the committed WP4 format), profile V48 (WP4b, the value
-//! join-split of SPEC-DELTA-V2-VALUE §1.2) and profile V36 (WP4b, V48 with 36
-//! queries, the tested fallback of founder decision D-V19).
+//! implements one shape (`params.rs`): profile V61 (lane ext4, 2026-11-03,
+//! the value join-split of SPEC-DELTA-V2-VALUE §1.2 over F_p^4). Profiles R,
+//! V48 and V36 of WP4 / WP4b were removed with the move from F_p^3; the trait
+//! stays generic, so the tests below still build shapes of other parameters.
 //!
 //! A shape is given by its descriptor: the trace length, the constrained
 //! columns, the queries, the fragments, the public-input felts and the
@@ -30,7 +30,7 @@ use crate::params::{
     FRI_FOLDS, MASK_COLUMNS, MAX_PI_FELTS, NODE_BYTES, QUOTIENT_SEGMENTS, RECORD_BYTES,
 };
 use crate::verify::FragmentReceipt;
-use p01_ext3::{Ext3, Felt, MODULUS};
+use crate::{Ext, Felt, MODULUS};
 
 /// A fixed-length array used as shape-dependent storage: `[T; N]` for every N.
 pub trait FixedArray<T>: Copy + Debug + PartialEq + Eq + AsRef<[T]> + AsMut<[T]> {
@@ -59,7 +59,7 @@ pub const N_F: usize = 1;
 /// The descriptor of one proof shape, and everything derived from it.
 pub trait Shape: sealed::Sealed + Copy + Debug + Default + PartialEq + Eq + Send + Sync + 'static {
     // ---- identity -------------------------------------------------------------
-    /// "R", "V48" or "V36".
+    /// "V61" (R, V48 and V36 before lane ext4).
     const LABEL: &'static str;
     /// The header's shape field (SPEC §7, offset 6). Not a circuit id: nothing
     /// on the wire names the circuit.
@@ -88,18 +88,18 @@ pub trait Shape: sealed::Sealed + Copy + Debug + Default + PartialEq + Eq + Send
     /// transcript shape must not depend on the circuit).
     const NUM_COMPOSITION_COEFFS: usize;
     /// Output records of RECORD_BYTES the buffer carries after the proof
-    /// (SPEC-DELTA-V2-VALUE §4.3): 0 for R, 2 for V48 and V36.
+    /// (SPEC-DELTA-V2-VALUE §4.3): 2 for V61.
     const RECORDS: usize;
 
     // ---- storage (exact lengths, held to the constants by `storage_matches`) ----
-    /// w_c F_p^3 values: T_c(z), T_c(z·g), the gamma_c of the DEEP draw.
-    type Cols: FixedArray<Ext3>;
-    /// One trace-tree row: w_c constrained felts, then the 3 mask felts of R.
+    /// w_c F_p^4 values: T_c(z), T_c(z·g), the gamma_c of the DEEP draw.
+    type Cols: FixedArray<Ext>;
+    /// One trace-tree row: w_c constrained felts, then the 4 mask felts of R.
     type Row: FixedArray<Felt>;
     /// The composition coefficients alpha.
-    type Alphas: FixedArray<Ext3>;
+    type Alphas: FixedArray<Ext>;
     /// The DEEP draw: gamma_c (w_c), delta_j (k), beta_0.
-    type DeepDraw: FixedArray<Ext3>;
+    type DeepDraw: FixedArray<Ext>;
     /// The query positions.
     type Positions: FixedArray<u64>;
     /// The public inputs as felts.
@@ -107,7 +107,7 @@ pub trait Shape: sealed::Sealed + Copy + Debug + Default + PartialEq + Eq + Send
     /// The public inputs as u64 limbs (the statement digest's encoding).
     type PiLimbs: FixedArray<u64>;
     /// The final polynomial's coefficients.
-    type FinalPoly: FixedArray<Ext3>;
+    type FinalPoly: FixedArray<Ext>;
     /// One receipt per fragment.
     type Receipts: FixedArray<FragmentReceipt>;
 
@@ -123,7 +123,7 @@ pub trait Shape: sealed::Sealed + Copy + Debug + Default + PartialEq + Eq + Send
     /// Base-field values in one trace-tree row: the constrained columns, then
     /// the mask columns.
     const TRACE_TREE_WIDTH: usize = Self::CONSTRAINED_COLUMNS + MASK_COLUMNS;
-    /// h_p: F_p^3 coefficients of each chunk randomizer t_i. HK24 eq. (9) asks
+    /// h_p: F_p^4 coefficients of each chunk randomizer t_i. HK24 eq. (9) asks
     /// h_p >= n_F + n_D = 1 + 2q.
     const QUOTIENT_RANDOMIZER_LEN: usize = 2 * Self::NUM_QUERIES + 1;
     /// m, the stride of the split q = sum_{i<k} X^(i·m) q_i; with m = n - h_p
@@ -158,19 +158,19 @@ pub trait Shape: sealed::Sealed + Copy + Debug + Default + PartialEq + Eq + Send
     /// n_D: points of D0 at which every committed polynomial is opened (x_j
     /// and -x_j for each query).
     const N_D: usize = 2 * Self::NUM_QUERIES;
-    /// HK24 eq. (10): at least 2(e·n_F + n_D) = 4q + 6 mask rows per
-    /// constrained column.
+    /// HK24 eq. (10): at least 2(e·n_F + n_D) = 4q + 2e mask rows per
+    /// constrained column (4q + 8 at e = 4).
     const MASK_ROWS_MIN: usize = 2 * (EXT_DEGREE * N_F + Self::N_D);
     /// The witness rows an AIR may declare: n minus MASK_ROWS_MIN.
     const MAX_WITNESS_ROWS: usize = Self::TRACE_LEN - Self::MASK_ROWS_MIN;
-    /// HK24 eq. (9): at least n_F + n_D F_p^3 coefficients per chunk randomizer.
+    /// HK24 eq. (9): at least n_F + n_D F_p^4 coefficients per chunk randomizer.
     const QUOTIENT_RANDOMIZER_MIN: usize = N_F + Self::N_D;
     /// Chunk values the split must make uniform: k - 1 free values at each of
-    /// the n_F + n_D points, 3 base dimensions each.
+    /// the n_F + n_D points, e = 4 base dimensions each.
     const QUOTIENT_FREE_DIMS: usize = EXT_DEGREE * (QUOTIENT_SEGMENTS - 1) * (N_F + Self::N_D);
-    /// Randomness the split draws: (k - 1)·h_p coefficients of F_p^3.
+    /// Randomness the split draws: (k - 1)·h_p coefficients of F_p^4.
     const QUOTIENT_RANDOMIZER_DIMS: usize = EXT_DEGREE * (QUOTIENT_SEGMENTS - 1) * Self::QUOTIENT_RANDOMIZER_LEN;
-    /// R is uniform on F_p^3[X] of degree < FRI_DEGREE_BOUND: its 3 coordinate
+    /// R is uniform on F_p^4[X] of degree < FRI_DEGREE_BOUND: its 4 coordinate
     /// columns fill every row.
     const MASK_POLY_DIMS: usize = MASK_COLUMNS * Self::TRACE_LEN;
     /// R is opened at the n_D points of D0 and nowhere else.
@@ -187,7 +187,7 @@ pub trait Shape: sealed::Sealed + Copy + Debug + Default + PartialEq + Eq + Send
         + EXT_DEGREE * (Self::NUM_QUERIES * FRI_COMMITTED_LAYERS + Self::FINAL_POLY_LEN);
 
     // ---- derived: the wire format of SPEC §7 ----------------------------------
-    /// T_c(z), T_c(z·g), then the chunks at z, 24 bytes each.
+    /// T_c(z), T_c(z·g), then the chunks at z, 32 bytes each.
     const OOD_BYTES: usize = Self::NUM_OOD_EVALS * EXT_BYTES;
     const H_FRI_CAPS: usize = H_OOD + Self::OOD_BYTES;
     const H_FINAL_POLY: usize = Self::H_FRI_CAPS + FRI_COMMITTED_LAYERS * COMMITMENT_BYTES;
@@ -263,14 +263,14 @@ pub const fn shape_is_valid<S: Shape>() -> bool {
 
 /// Every storage type has the length its constant states.
 pub const fn storage_matches<S: Shape>() -> bool {
-    <S::Cols as FixedArray<Ext3>>::LEN == S::CONSTRAINED_COLUMNS
+    <S::Cols as FixedArray<Ext>>::LEN == S::CONSTRAINED_COLUMNS
         && <S::Row as FixedArray<Felt>>::LEN == S::TRACE_TREE_WIDTH
-        && <S::Alphas as FixedArray<Ext3>>::LEN == S::NUM_COMPOSITION_COEFFS
-        && <S::DeepDraw as FixedArray<Ext3>>::LEN == S::NUM_DEEP_COEFFS
+        && <S::Alphas as FixedArray<Ext>>::LEN == S::NUM_COMPOSITION_COEFFS
+        && <S::DeepDraw as FixedArray<Ext>>::LEN == S::NUM_DEEP_COEFFS
         && <S::Positions as FixedArray<u64>>::LEN == S::NUM_QUERIES
         && <S::PiFelts as FixedArray<Felt>>::LEN == S::PI_FELTS
         && <S::PiLimbs as FixedArray<u64>>::LEN == S::PI_FELTS
-        && <S::FinalPoly as FixedArray<Ext3>>::LEN == S::FINAL_POLY_LEN
+        && <S::FinalPoly as FixedArray<Ext>>::LEN == S::FINAL_POLY_LEN
         && <S::Receipts as FixedArray<FragmentReceipt>>::LEN == S::NUM_FRAGMENTS
 }
 
@@ -292,9 +292,10 @@ mod tests {
     //! round 2, 2026-09-28), then the mask-row bound and the lower bounds on
     //! the public inputs, the constrained columns and the composition
     //! coefficients (the WP4b gate removed each of them with every test green,
-    //! round 1, 2026-09-28). Every descriptor is V48's at w_c = 61
-    //! (n = 4,096, q = 48, 40 public inputs, 256 composition coefficients,
-    //! 2 records) except where its name or its parameters say. Header id and
+    //! round 1, 2026-09-28). Every descriptor is V61's at w_c = 61
+    //! (n = 4,096, q = 61 in 16 fragments, 40 public inputs, 256 composition
+    //! coefficients, 2 records; lane ext4 moved them from V48's, 2026-11-03)
+    //! except where its name or its parameters say. Header id and
     //! air_id 0xFFFE are no verifier's; nothing here reads `Shape::CHECK`,
     //! which would refuse the broken ones at compile time.
     //!
@@ -307,11 +308,11 @@ mod tests {
     //! divides by the fragment count, rustc error E0080, with or without the
     //! clause).
     use super::*;
-    use crate::params::ProfileV48;
+    use crate::params::ProfileV61;
 
     macro_rules! test_shape {
         ($name:ident, $label:literal, fragments = $f:expr, receipts = $r:expr) => {
-            test_shape!($name, $label, queries = 48, fragments = $f, receipts = $r, pi_felts = 40);
+            test_shape!($name, $label, queries = 61, fragments = $f, receipts = $r, pi_felts = 40);
         };
         ($name:ident, $label:literal, queries = $q:expr, fragments = $f:expr, receipts = $r:expr, pi_felts = $pi:expr) => {
             #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -328,32 +329,32 @@ mod tests {
                 const PI_FELTS: usize = $pi;
                 const NUM_COMPOSITION_COEFFS: usize = 256;
                 const RECORDS: usize = 2;
-                type Cols = [Ext3; 61];
-                type Row = [Felt; 64];
-                type Alphas = [Ext3; 256];
-                type DeepDraw = [Ext3; 70];
+                type Cols = [Ext; 61];
+                type Row = [Felt; 65];
+                type Alphas = [Ext; 256];
+                type DeepDraw = [Ext; 70];
                 type Positions = [u64; $q];
                 type PiFelts = [Felt; $pi];
                 type PiLimbs = [u64; $pi];
-                type FinalPoly = [Ext3; 128];
+                type FinalPoly = [Ext; 128];
                 type Receipts = [FragmentReceipt; $r];
             }
         };
     }
 
-    test_shape!(Control, "V48 at w_c = 61 (tests only)", fragments = 8, receipts = 8);
-    test_shape!(EmptyLastFragment, "V48 with 9 fragments (tests only)", fragments = 9, receipts = 9);
-    test_shape!(ShortReceipts, "V48 with 7 receipts for 8 fragments (tests only)", fragments = 8, receipts = 7);
-    test_shape!(LongReceipts, "V48 with 9 receipts for 8 fragments (tests only)", fragments = 8, receipts = 9);
-    test_shape!(Queries68, "V48 with q = 68 in 12 fragments (tests only)", queries = 68, fragments = 12, receipts = 12, pi_felts = 40);
-    test_shape!(Queries69, "V48 with q = 69 in 12 fragments (tests only)", queries = 69, fragments = 12, receipts = 12, pi_felts = 40);
-    test_shape!(PiFelts64, "V48 with 64 public-input felts (tests only)", queries = 48, fragments = 8, receipts = 8, pi_felts = 64);
-    test_shape!(PiFelts65, "V48 with 65 public-input felts (tests only)", queries = 48, fragments = 8, receipts = 8, pi_felts = 65);
-    test_shape!(PiFelts1, "V48 with 1 public-input felt (tests only)", queries = 48, fragments = 8, receipts = 8, pi_felts = 1);
-    test_shape!(PiFelts0, "V48 with no public-input felt (tests only)", queries = 48, fragments = 8, receipts = 8, pi_felts = 0);
+    test_shape!(Control, "V61 at w_c = 61 (tests only)", fragments = 16, receipts = 16);
+    test_shape!(EmptyLastFragment, "V61 with q = 60 in 16 fragments (tests only)", queries = 60, fragments = 16, receipts = 16, pi_felts = 40);
+    test_shape!(ShortReceipts, "V61 with 15 receipts for 16 fragments (tests only)", fragments = 16, receipts = 15);
+    test_shape!(LongReceipts, "V61 with 17 receipts for 16 fragments (tests only)", fragments = 16, receipts = 17);
+    test_shape!(Queries64, "V61 with q = 64 in 16 fragments (tests only)", queries = 64, fragments = 16, receipts = 16, pi_felts = 40);
+    test_shape!(Queries65, "V61 with q = 65 in 17 fragments (tests only)", queries = 65, fragments = 17, receipts = 17, pi_felts = 40);
+    test_shape!(PiFelts64, "V61 with 64 public-input felts (tests only)", queries = 61, fragments = 16, receipts = 16, pi_felts = 64);
+    test_shape!(PiFelts65, "V61 with 65 public-input felts (tests only)", queries = 61, fragments = 16, receipts = 16, pi_felts = 65);
+    test_shape!(PiFelts1, "V61 with 1 public-input felt (tests only)", queries = 61, fragments = 16, receipts = 16, pi_felts = 1);
+    test_shape!(PiFelts0, "V61 with no public-input felt (tests only)", queries = 61, fragments = 16, receipts = 16, pi_felts = 0);
 
     /// A descriptor with every parameter given, and its storage lengths as
-    /// literals worked out by hand: a trace row holds w_c + 3 felts, the DEEP
+    /// literals worked out by hand: a trace row holds w_c + 4 felts, the DEEP
     /// draw w_c + 8 + 1 values, the final polynomial n / 32 coefficients.
     macro_rules! descriptor {
         ($name:ident, $label:literal, log_n = $t:expr, w_c = $w:expr, q = $q:expr, fragments = $f:expr, pi_felts = $pi:expr,
@@ -372,55 +373,58 @@ mod tests {
                 const PI_FELTS: usize = $pi;
                 const NUM_COMPOSITION_COEFFS: usize = $a;
                 const RECORDS: usize = 2;
-                type Cols = [Ext3; $w];
+                type Cols = [Ext; $w];
                 type Row = [Felt; $row];
-                type Alphas = [Ext3; $a];
-                type DeepDraw = [Ext3; $deep];
+                type Alphas = [Ext; $a];
+                type DeepDraw = [Ext; $deep];
                 type Positions = [u64; $q];
                 type PiFelts = [Felt; $pi];
                 type PiLimbs = [u64; $pi];
-                type FinalPoly = [Ext3; $fin];
+                type FinalPoly = [Ext; $fin];
                 type Receipts = [FragmentReceipt; $f];
             }
         };
     }
 
-    descriptor!(MaskRows62, "n = 256 with q = 62 (tests only)", log_n = 8, w_c = 61, q = 62, fragments = 11, pi_felts = 40,
-        coeffs = 256, row = 64, deep = 70, final_poly = 8);
-    descriptor!(MaskRows63, "n = 256 with q = 63 (tests only)", log_n = 8, w_c = 61, q = 63, fragments = 11, pi_felts = 40,
-        coeffs = 256, row = 64, deep = 70, final_poly = 8);
-    descriptor!(Columns1, "V48 with 1 constrained column (tests only)", log_n = 12, w_c = 1, q = 48, fragments = 8, pi_felts = 40,
-        coeffs = 256, row = 4, deep = 10, final_poly = 128);
-    descriptor!(Columns0, "V48 with no constrained column (tests only)", log_n = 12, w_c = 0, q = 48, fragments = 8, pi_felts = 40,
-        coeffs = 256, row = 3, deep = 9, final_poly = 128);
-    descriptor!(Coeffs1, "V48 with 1 composition coefficient (tests only)", log_n = 12, w_c = 61, q = 48, fragments = 8,
-        pi_felts = 40, coeffs = 1, row = 64, deep = 70, final_poly = 128);
-    descriptor!(Coeffs0, "V48 with no composition coefficient (tests only)", log_n = 12, w_c = 61, q = 48, fragments = 8,
-        pi_felts = 40, coeffs = 0, row = 64, deep = 70, final_poly = 128);
+    descriptor!(MaskRows61, "n = 256 with q = 61 (tests only)", log_n = 8, w_c = 61, q = 61, fragments = 16, pi_felts = 40,
+        coeffs = 256, row = 65, deep = 70, final_poly = 8);
+    descriptor!(MaskRows62, "n = 256 with q = 62 (tests only)", log_n = 8, w_c = 61, q = 62, fragments = 16, pi_felts = 40,
+        coeffs = 256, row = 65, deep = 70, final_poly = 8);
+    descriptor!(Columns1, "V61 with 1 constrained column (tests only)", log_n = 12, w_c = 1, q = 61, fragments = 16, pi_felts = 40,
+        coeffs = 256, row = 5, deep = 10, final_poly = 128);
+    descriptor!(Columns0, "V61 with no constrained column (tests only)", log_n = 12, w_c = 0, q = 61, fragments = 16, pi_felts = 40,
+        coeffs = 256, row = 4, deep = 9, final_poly = 128);
+    descriptor!(Coeffs1, "V61 with 1 composition coefficient (tests only)", log_n = 12, w_c = 61, q = 61, fragments = 16,
+        pi_felts = 40, coeffs = 1, row = 65, deep = 70, final_poly = 128);
+    descriptor!(Coeffs0, "V61 with no composition coefficient (tests only)", log_n = 12, w_c = 61, q = 61, fragments = 16,
+        pi_felts = 40, coeffs = 0, row = 65, deep = 70, final_poly = 128);
 
     /// The positive control: the descriptor of these tests is a valid shape
-    /// with V48's derived numbers.
+    /// with V61's derived numbers.
     #[test]
-    fn the_control_descriptor_is_a_valid_shape_with_v48s_numbers() {
+    fn the_control_descriptor_is_a_valid_shape_with_v61s_numbers() {
         let () = Control::CHECK;
         assert!(shape_is_valid::<Control>() && storage_matches::<Control>());
         assert_eq!(
             (Control::PROOF_BYTES, Control::NUM_CHUNKS, Control::QUERIES_PER_FRAGMENT, Control::TRACE_TREE_WIDTH),
-            (ProfileV48::PROOF_BYTES, ProfileV48::NUM_CHUNKS, ProfileV48::QUERIES_PER_FRAGMENT, ProfileV48::TRACE_TREE_WIDTH)
+            (ProfileV61::PROOF_BYTES, ProfileV61::NUM_CHUNKS, ProfileV61::QUERIES_PER_FRAGMENT, ProfileV61::TRACE_TREE_WIDTH)
         );
+        assert_eq!((Control::PROOF_BYTES, Control::NUM_CHUNKS, Control::QUERIES_PER_FRAGMENT), (230_144, 61, 4));
         assert_eq!((Control::NUM_DEEP_COEFFS, Control::FINAL_POLY_LEN), (70, 128));
     }
 
-    /// q = 48 in 9 fragments: 6 queries per fragment, so fragments 0 to 7 hold
-    /// all 48 and fragment 8 none (the fragment count of q = 49 kept after q
-    /// drops back to 48). Its storage is right, and the shape is refused.
+    /// q = 60 in 16 fragments: 4 queries per fragment, so fragments 0 to 14
+    /// hold all 60 and fragment 15 none (the fragment count of q = 61 kept
+    /// after q drops to 60). Its storage is right, and the shape is refused.
     #[test]
     fn a_shape_with_an_empty_fragment_is_refused() {
-        assert_eq!(EmptyLastFragment::QUERIES_PER_FRAGMENT, 6);
-        assert_eq!(fragment_queries::<EmptyLastFragment>(7), (42, 48));
-        assert_eq!(fragment_queries::<EmptyLastFragment>(8), (48, 48), "fragment 8 would verify no query");
+        assert_eq!(EmptyLastFragment::QUERIES_PER_FRAGMENT, 4);
+        assert_eq!(fragment_queries::<EmptyLastFragment>(14), (56, 60));
+        assert_eq!(fragment_queries::<EmptyLastFragment>(15), (60, 60), "fragment 15 would verify no query");
         assert!(storage_matches::<EmptyLastFragment>());
         assert!(!shape_is_valid::<EmptyLastFragment>());
+        // Control: q = 61 in the same 16 fragments leaves query 60 to fragment 15.
+        assert_eq!(fragment_queries::<Control>(15), (60, 61));
     }
 
     /// A receipt array one short of, or one longer than, the fragments: the
@@ -428,25 +432,26 @@ mod tests {
     #[test]
     fn a_receipt_array_of_another_length_than_the_fragments_is_refused() {
         assert!(shape_is_valid::<ShortReceipts>() && shape_is_valid::<LongReceipts>());
-        assert_eq!(<<ShortReceipts as Shape>::Receipts as FixedArray<FragmentReceipt>>::LEN, 7);
-        assert_eq!(<<LongReceipts as Shape>::Receipts as FixedArray<FragmentReceipt>>::LEN, 9);
+        assert_eq!(<<ShortReceipts as Shape>::Receipts as FixedArray<FragmentReceipt>>::LEN, 15);
+        assert_eq!(<<LongReceipts as Shape>::Receipts as FixedArray<FragmentReceipt>>::LEN, 17);
         assert!(!storage_matches::<ShortReceipts>());
         assert!(!storage_matches::<LongReceipts>());
     }
 
-    /// The buffer's chunk bitmap is a u64: q = 68 fills 64 chunks and is a
-    /// valid shape, q = 69 needs 65 and is refused (both in 12 fragments of
-    /// at most 6 queries, V48's rule).
+    /// The buffer's chunk bitmap is a u64: q = 64 fills 64 chunks and is a
+    /// valid shape, q = 65 needs 65 and is refused (in 16 and 17 fragments of
+    /// at most 4 queries, V61's rule).
     #[test]
     fn a_shape_of_64_chunks_is_valid_and_one_of_65_is_refused() {
-        // 12,384 + 3,360 q proof bytes and 2 x 1,344 record bytes, in chunks of 3,840.
-        assert_eq!((Queries68::PAYLOAD_BYTES, Queries68::NUM_CHUNKS), (243_552, 64));
-        assert_eq!((Queries69::PAYLOAD_BYTES, Queries69::NUM_CHUNKS), (246_912, 65));
-        assert_eq!((Queries68::QUERIES_PER_FRAGMENT, Queries69::QUERIES_PER_FRAGMENT), (6, 6));
-        assert_eq!(Queries68::CHUNKS_FULL, u64::MAX);
-        assert!(shape_is_valid::<Queries68>() && storage_matches::<Queries68>());
-        assert!(storage_matches::<Queries69>());
-        assert!(!shape_is_valid::<Queries69>());
+        // 14,448 + 3,536 q proof bytes and 2 x 1,344 record bytes, in chunks of 3,840.
+        assert_eq!((Queries64::HEADER_BYTES, Queries64::QUERY_BYTES), (14_448, 3_536));
+        assert_eq!((Queries64::PAYLOAD_BYTES, Queries64::NUM_CHUNKS), (243_440, 64));
+        assert_eq!((Queries65::PAYLOAD_BYTES, Queries65::NUM_CHUNKS), (246_976, 65));
+        assert_eq!((Queries64::QUERIES_PER_FRAGMENT, Queries65::QUERIES_PER_FRAGMENT), (4, 4));
+        assert_eq!(Queries64::CHUNKS_FULL, u64::MAX);
+        assert!(shape_is_valid::<Queries64>() && storage_matches::<Queries64>());
+        assert!(storage_matches::<Queries65>());
+        assert!(!shape_is_valid::<Queries65>());
     }
 
     /// The statement digest encodes the public inputs in a buffer of
@@ -460,21 +465,24 @@ mod tests {
         assert!(!shape_is_valid::<PiFelts65>());
     }
 
-    /// HK24 eq. (10) asks 4q + 6 mask rows in each constrained column of n
-    /// rows. At n = 256, q = 62 needs 254 and is a valid shape; q = 63 needs
-    /// 258 and is refused. Both are in 11 fragments of at most 6 queries
-    /// (V48's rule) and 46 chunks: 9,504 header bytes and 2,592 per query
-    /// (paths of 7, then 6, 5, 4 and 3 siblings), plus the 2 records.
+    /// HK24 eq. (10) asks 4q + 2e = 4q + 8 mask rows in each constrained
+    /// column of n rows, and the clause wants at least one witness row. At
+    /// n = 256, q = 61 needs 252 and is a valid shape; q = 62 needs 256, all
+    /// of the trace, and is refused. Both are in 16 fragments of at most 4
+    /// queries (V61's rule): 10,608 header bytes and 2,768 per query (paths
+    /// of 7, then 6, 5, 4 and 3 siblings), plus the 2 records, in 48 and 49
+    /// chunks.
     #[test]
     fn a_shape_whose_mask_rows_do_not_fit_in_its_trace_is_refused() {
-        assert_eq!((MaskRows62::TRACE_LEN, MaskRows62::MASK_ROWS_MIN, MaskRows63::MASK_ROWS_MIN), (256, 254, 258));
-        assert_eq!((MaskRows62::HEADER_BYTES, MaskRows62::QUERY_BYTES), (9_504, 2_592));
-        assert_eq!((MaskRows62::PROOF_BYTES, MaskRows63::PROOF_BYTES), (170_208, 172_800));
-        assert_eq!((MaskRows62::NUM_CHUNKS, MaskRows63::NUM_CHUNKS), (46, 46));
-        assert_eq!((MaskRows62::QUERIES_PER_FRAGMENT, MaskRows63::QUERIES_PER_FRAGMENT), (6, 6));
-        assert!(shape_is_valid::<MaskRows62>() && storage_matches::<MaskRows62>());
-        assert!(storage_matches::<MaskRows63>());
-        assert!(!shape_is_valid::<MaskRows63>());
+        assert_eq!((MaskRows61::TRACE_LEN, MaskRows61::MASK_ROWS_MIN, MaskRows62::MASK_ROWS_MIN), (256, 252, 256));
+        assert_eq!((MaskRows61::MAX_WITNESS_ROWS, MaskRows62::MAX_WITNESS_ROWS), (4, 0));
+        assert_eq!((MaskRows61::HEADER_BYTES, MaskRows61::QUERY_BYTES), (10_608, 2_768));
+        assert_eq!((MaskRows61::PROOF_BYTES, MaskRows62::PROOF_BYTES), (179_456, 182_224));
+        assert_eq!((MaskRows61::NUM_CHUNKS, MaskRows62::NUM_CHUNKS), (48, 49));
+        assert_eq!((MaskRows61::QUERIES_PER_FRAGMENT, MaskRows62::QUERIES_PER_FRAGMENT), (4, 4));
+        assert!(shape_is_valid::<MaskRows61>() && storage_matches::<MaskRows61>());
+        assert!(storage_matches::<MaskRows62>());
+        assert!(!shape_is_valid::<MaskRows62>());
     }
 
     /// A statement of no public-input felt is refused; one felt is a valid
@@ -487,12 +495,12 @@ mod tests {
         assert!(!shape_is_valid::<PiFelts0>());
     }
 
-    /// A shape of no constrained column (a trace row of the 3 mask felts
+    /// A shape of no constrained column (a trace row of the 4 mask felts
     /// alone) is refused; one column is a valid shape.
     #[test]
     fn a_shape_without_a_constrained_column_is_refused() {
-        assert_eq!((Columns1::TRACE_TREE_WIDTH, Columns1::NUM_DEEP_COEFFS), (4, 10));
-        assert_eq!((Columns0::TRACE_TREE_WIDTH, Columns0::NUM_DEEP_COEFFS), (3, 9));
+        assert_eq!((Columns1::TRACE_TREE_WIDTH, Columns1::NUM_DEEP_COEFFS), (5, 10));
+        assert_eq!((Columns0::TRACE_TREE_WIDTH, Columns0::NUM_DEEP_COEFFS), (4, 9));
         assert!(shape_is_valid::<Columns1>() && storage_matches::<Columns1>());
         assert!(storage_matches::<Columns0>());
         assert!(!shape_is_valid::<Columns0>());
@@ -550,24 +558,24 @@ mod tests {
             const RCP: usize,
         > Shape for Storage<COLS, ROW, ALPHAS, DEEP, POS, PIF, PIL, FIN, RCP>
     {
-        const LABEL: &'static str = "V48 at w_c = 61, storage lengths as parameters (tests only)";
+        const LABEL: &'static str = "V61 at w_c = 61, storage lengths as parameters (tests only)";
         const SHAPE_ID: u16 = 0xFFFE;
         const AIR_ID: u16 = 0xFFFE;
         const TRACE_LEN_LOG2: u32 = 12;
         const CONSTRAINED_COLUMNS: usize = 61;
-        const NUM_QUERIES: usize = 48;
-        const NUM_FRAGMENTS: usize = 8;
+        const NUM_QUERIES: usize = 61;
+        const NUM_FRAGMENTS: usize = 16;
         const PI_FELTS: usize = 40;
         const NUM_COMPOSITION_COEFFS: usize = 256;
         const RECORDS: usize = 2;
-        type Cols = [Ext3; COLS];
+        type Cols = [Ext; COLS];
         type Row = [Felt; ROW];
-        type Alphas = [Ext3; ALPHAS];
-        type DeepDraw = [Ext3; DEEP];
+        type Alphas = [Ext; ALPHAS];
+        type DeepDraw = [Ext; DEEP];
         type Positions = [u64; POS];
         type PiFelts = [Felt; PIF];
         type PiLimbs = [u64; PIL];
-        type FinalPoly = [Ext3; FIN];
+        type FinalPoly = [Ext; FIN];
         type Receipts = [FragmentReceipt; RCP];
     }
 
@@ -581,58 +589,58 @@ mod tests {
     /// storage is refused. With every length right, it is accepted.
     #[test]
     fn a_storage_array_one_shorter_or_one_longer_than_its_constant_is_refused() {
-        type Right = Storage<61, 64, 256, 70, 48, 40, 40, 128, 8>;
+        type Right = Storage<61, 65, 256, 70, 61, 40, 40, 128, 16>;
         assert!(shape_is_valid::<Right>() && storage_matches::<Right>());
         assert_eq!(
             (Right::CONSTRAINED_COLUMNS, Right::TRACE_TREE_WIDTH, Right::NUM_COMPOSITION_COEFFS, Right::NUM_DEEP_COEFFS),
-            (61, 64, 256, 70)
+            (61, 65, 256, 70)
         );
-        assert_eq!((Right::NUM_QUERIES, Right::PI_FELTS, Right::FINAL_POLY_LEN, Right::NUM_FRAGMENTS), (48, 40, 128, 8));
+        assert_eq!((Right::NUM_QUERIES, Right::PI_FELTS, Right::FINAL_POLY_LEN, Right::NUM_FRAGMENTS), (61, 40, 128, 16));
         let cases = [
             (
                 "constrained columns",
-                storage_refused::<Storage<60, 64, 256, 70, 48, 40, 40, 128, 8>>(),
-                storage_refused::<Storage<62, 64, 256, 70, 48, 40, 40, 128, 8>>(),
+                storage_refused::<Storage<60, 65, 256, 70, 61, 40, 40, 128, 16>>(),
+                storage_refused::<Storage<62, 65, 256, 70, 61, 40, 40, 128, 16>>(),
             ),
             (
                 "trace row",
-                storage_refused::<Storage<61, 63, 256, 70, 48, 40, 40, 128, 8>>(),
-                storage_refused::<Storage<61, 65, 256, 70, 48, 40, 40, 128, 8>>(),
+                storage_refused::<Storage<61, 64, 256, 70, 61, 40, 40, 128, 16>>(),
+                storage_refused::<Storage<61, 66, 256, 70, 61, 40, 40, 128, 16>>(),
             ),
             (
                 "composition coefficients",
-                storage_refused::<Storage<61, 64, 255, 70, 48, 40, 40, 128, 8>>(),
-                storage_refused::<Storage<61, 64, 257, 70, 48, 40, 40, 128, 8>>(),
+                storage_refused::<Storage<61, 65, 255, 70, 61, 40, 40, 128, 16>>(),
+                storage_refused::<Storage<61, 65, 257, 70, 61, 40, 40, 128, 16>>(),
             ),
             (
                 "DEEP draw",
-                storage_refused::<Storage<61, 64, 256, 69, 48, 40, 40, 128, 8>>(),
-                storage_refused::<Storage<61, 64, 256, 71, 48, 40, 40, 128, 8>>(),
+                storage_refused::<Storage<61, 65, 256, 69, 61, 40, 40, 128, 16>>(),
+                storage_refused::<Storage<61, 65, 256, 71, 61, 40, 40, 128, 16>>(),
             ),
             (
                 "positions",
-                storage_refused::<Storage<61, 64, 256, 70, 47, 40, 40, 128, 8>>(),
-                storage_refused::<Storage<61, 64, 256, 70, 49, 40, 40, 128, 8>>(),
+                storage_refused::<Storage<61, 65, 256, 70, 60, 40, 40, 128, 16>>(),
+                storage_refused::<Storage<61, 65, 256, 70, 62, 40, 40, 128, 16>>(),
             ),
             (
                 "public inputs as felts",
-                storage_refused::<Storage<61, 64, 256, 70, 48, 39, 40, 128, 8>>(),
-                storage_refused::<Storage<61, 64, 256, 70, 48, 41, 40, 128, 8>>(),
+                storage_refused::<Storage<61, 65, 256, 70, 61, 39, 40, 128, 16>>(),
+                storage_refused::<Storage<61, 65, 256, 70, 61, 41, 40, 128, 16>>(),
             ),
             (
                 "public inputs as limbs",
-                storage_refused::<Storage<61, 64, 256, 70, 48, 40, 39, 128, 8>>(),
-                storage_refused::<Storage<61, 64, 256, 70, 48, 40, 41, 128, 8>>(),
+                storage_refused::<Storage<61, 65, 256, 70, 61, 40, 39, 128, 16>>(),
+                storage_refused::<Storage<61, 65, 256, 70, 61, 40, 41, 128, 16>>(),
             ),
             (
                 "final polynomial",
-                storage_refused::<Storage<61, 64, 256, 70, 48, 40, 40, 127, 8>>(),
-                storage_refused::<Storage<61, 64, 256, 70, 48, 40, 40, 129, 8>>(),
+                storage_refused::<Storage<61, 65, 256, 70, 61, 40, 40, 127, 16>>(),
+                storage_refused::<Storage<61, 65, 256, 70, 61, 40, 40, 129, 16>>(),
             ),
             (
                 "receipts",
-                storage_refused::<Storage<61, 64, 256, 70, 48, 40, 40, 128, 7>>(),
-                storage_refused::<Storage<61, 64, 256, 70, 48, 40, 40, 128, 9>>(),
+                storage_refused::<Storage<61, 65, 256, 70, 61, 40, 40, 128, 15>>(),
+                storage_refused::<Storage<61, 65, 256, 70, 61, 40, 40, 128, 17>>(),
             ),
         ];
         for (what, short, long) in cases {
@@ -641,33 +649,33 @@ mod tests {
         }
     }
 
-    /// V48's descriptor with the trace length a parameter, for the two
+    /// V61's descriptor with the trace length a parameter, for the two
     /// clauses of [`shape_is_valid`] that only the trace length reaches. Its
-    /// storage is V48's and is not held to its constants (nothing here calls
+    /// storage is V61's and is not held to its constants (nothing here calls
     /// [`storage_matches`] on it).
     #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
     struct TraceLog2<const T: u32>;
     impl<const T: u32> sealed::Sealed for TraceLog2<T> {}
     impl<const T: u32> Shape for TraceLog2<T> {
-        const LABEL: &'static str = "V48 at n = 2^T (tests only)";
+        const LABEL: &'static str = "V61 at n = 2^T (tests only)";
         const SHAPE_ID: u16 = 0xFFFE;
         const AIR_ID: u16 = 0xFFFE;
         const TRACE_LEN_LOG2: u32 = T;
         const CONSTRAINED_COLUMNS: usize = 61;
-        const NUM_QUERIES: usize = 48;
-        const NUM_FRAGMENTS: usize = 8;
+        const NUM_QUERIES: usize = 61;
+        const NUM_FRAGMENTS: usize = 16;
         const PI_FELTS: usize = 40;
         const NUM_COMPOSITION_COEFFS: usize = 256;
         const RECORDS: usize = 2;
-        type Cols = [Ext3; 61];
-        type Row = [Felt; 64];
-        type Alphas = [Ext3; 256];
-        type DeepDraw = [Ext3; 70];
-        type Positions = [u64; 48];
+        type Cols = [Ext; 61];
+        type Row = [Felt; 65];
+        type Alphas = [Ext; 256];
+        type DeepDraw = [Ext; 70];
+        type Positions = [u64; 61];
         type PiFelts = [Felt; 40];
         type PiLimbs = [u64; 40];
-        type FinalPoly = [Ext3; 128];
-        type Receipts = [FragmentReceipt; 8];
+        type FinalPoly = [Ext; 128];
+        type Receipts = [FragmentReceipt; 16];
     }
 
     /// No descriptor breaks the cap clause alone (every committed tree has at
@@ -724,7 +732,7 @@ mod tests {
 
     /// Nor does any descriptor break `LDE_LOG2 <= 32` alone: from n = 2^28
     /// (|D0| = 2^33) on, the final polynomial alone, n / 32 coefficients of
-    /// 24 bytes, is longer than the 64 chunks of 3,840 bytes that the u64
+    /// 32 bytes, is longer than the 64 chunks of 3,840 bytes that the u64
     /// chunk bitmap allows (245,760 bytes), so the chunk clause refuses every
     /// such shape (a longer trace only lengthens it). If the constants move so
     /// that the final polynomial of n = 2^28 fits in 64 chunks, this test
@@ -733,7 +741,7 @@ mod tests {
     fn no_trace_length_past_the_two_adic_bound_fits_in_the_chunk_bitmap() {
         assert_eq!(64 * CHUNK_BYTES, 245_760);
         assert_eq!((TraceLog2::<28>::LDE_LOG2, TraceLog2::<28>::FINAL_POLY_LEN), (33, 1 << 23));
-        assert_eq!(TraceLog2::<28>::FINAL_POLY_BYTES, 201_326_592);
+        assert_eq!(TraceLog2::<28>::FINAL_POLY_BYTES, 268_435_456);
         let past = [
             (TraceLog2::<28>::FINAL_POLY_BYTES, TraceLog2::<28>::PAYLOAD_BYTES, TraceLog2::<28>::NUM_CHUNKS, shape_is_valid::<TraceLog2<28>>()),
             (TraceLog2::<29>::FINAL_POLY_BYTES, TraceLog2::<29>::PAYLOAD_BYTES, TraceLog2::<29>::NUM_CHUNKS, shape_is_valid::<TraceLog2<29>>()),
@@ -744,8 +752,8 @@ mod tests {
             assert!(final_poly > 64 * CHUNK_BYTES && payload >= final_poly, "n = 2^{t}");
             assert!(chunks > 64 && !valid, "n = 2^{t}");
         }
-        // Control: the descriptor is V48's at n = 2^12, and valid there.
+        // Control: the descriptor is V61's at n = 2^12, and valid there.
         assert!(shape_is_valid::<TraceLog2<12>>());
-        assert_eq!(TraceLog2::<12>::NUM_CHUNKS, ProfileV48::NUM_CHUNKS);
+        assert_eq!(TraceLog2::<12>::NUM_CHUNKS, ProfileV61::NUM_CHUNKS);
     }
 }

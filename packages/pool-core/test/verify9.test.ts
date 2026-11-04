@@ -22,7 +22,7 @@ import { createService } from '../src/relayer/service.js';
 import { PoolReplica, type MirrorClient } from '../src/sync.js';
 import { ACK_BYTES, createRelayer, encodeSubmission, jobIdOf, NotReadyError, type RelayerPoolView, type Submission } from '../src/relayer/index.js';
 import { computeExt, encodeStatement, type Statement } from '../src/vjs.js';
-import { CHUNKS, F, LAST_CHUNK_BYTES, PROOF_BYTES_V48, RECORD_BYTES } from '../src/constants.js';
+import { CHUNK_BYTES, CHUNKS, F, LAST_CHUNK_BYTES, PROOF_BYTES_V61, RECORD_BYTES } from '../src/constants.js';
 import { platformCsprng, randomBytes } from '../src/rng.js';
 import { MemoryStore } from '../src/vault.js';
 import { h } from './fixture.js';
@@ -39,7 +39,7 @@ function makeSub(): Submission {
     tLo: 1_000n, tHi: 2_500n, pk: new Uint8Array(40), ext: new Uint8Array(32), vMin: BOUNDS.vMin, g: 0n, era: 0n,
   };
   st.ext = computeExt(POOL, recipient, records[0], records[1], st.era, st.g);
-  return { mode: 'immediate', kind: 'real', statement: encodeStatement(st), proof: rb(PROOF_BYTES_V48), records, recipient };
+  return { mode: 'immediate', kind: 'real', statement: encodeStatement(st), proof: rb(PROOF_BYTES_V61), records, recipient };
 }
 const view = (): RelayerPoolView => ({
   era: 0n, nullifiers: new Set(), epoch: { payouts: 0n, fees: 0n, L_out: 10n ** 15n, L_fee: 10n ** 12n },
@@ -100,8 +100,16 @@ describe('verify9 (fix a): the buffer read stops at this flow\'s last chunk, and
     d.fill(fill, 5);
     return d;
   };
+  // at V61 the records (2,688 bytes) start in the chunk before the last one (2,432 bytes)
+  const prevChunk = (fill: number) => {
+    const d = new Uint8Array(5 + CHUNK_BYTES);
+    d[0] = CHUNKS - 2;
+    new DataView(d.buffer).setUint32(1, CHUNK_BYTES, true);
+    d.fill(fill, 5);
+    return d;
+  };
   const mid = () => Uint8Array.of(3, 0, 0, 0, 0);
-  const hashOf = (fill: number) => createHash('sha256').update(lastChunk(fill).subarray(5 + LAST_CHUNK_BYTES - 2 * RECORD_BYTES)).digest('hex');
+  const hashOf = (fill: number) => createHash('sha256').update(new Uint8Array(2 * RECORD_BYTES).fill(fill)).digest('hex');
   /** the buffer's transactions newest first before the pool tx (null: one with no write_chunk) */
   function onBuffer(txs: (Uint8Array | null)[]) {
     const reads: string[] = [];
@@ -118,27 +126,28 @@ describe('verify9 (fix a): the buffer read stops at this flow\'s last chunk, and
   const BUF = '11111111111111111111111111111111';
   const enough = (hex: string) => (d: Uint8Array[]) => !!recordsFromChunks(d, hex);
 
-  it('this flow\'s last chunk is the newest transaction: one read', async () => {
-    const b = onBuffer([lastChunk(7), mid(), mid(), lastChunk(9), mid()]);
+  it('this flow\'s last two chunks are the newest transactions: two reads', async () => {
+    expect(LAST_CHUNK_BYTES).toBeLessThan(2 * RECORD_BYTES);
+    const b = onBuffer([lastChunk(7), prevChunk(7), mid(), lastChunk(9), prevChunk(9), mid()]);
     const datas = await b.rpc.chunkData!(BUF, 'pool', 120, enough(hashOf(7)));
-    expect(b.reads).toEqual(['S0']);
+    expect(b.reads).toEqual(['S0', 'S1']);
     expect(recordsFromChunks(datas, hashOf(7))).toBeDefined();
   });
 
-  it('the same last chunk written twice (a rebroadcast): stops at the first', async () => {
-    const b = onBuffer([null, lastChunk(7), lastChunk(7), mid(), lastChunk(9)]);
+  it('the same last chunk written twice (a rebroadcast): the read goes on to the chunk before it, and stops there', async () => {
+    const b = onBuffer([null, lastChunk(7), lastChunk(7), prevChunk(7), mid(), lastChunk(9), prevChunk(9)]);
     await b.rpc.chunkData!(BUF, 'pool', 120, enough(hashOf(7)));
-    expect(b.reads).toEqual(['S0', 'S1']);
+    expect(b.reads).toEqual(['S0', 'S1', 'S2', 'S3']);
   });
 
-  it('no chunk holds the landed records: the read ends where it ended before (two last chunks), nothing found', async () => {
-    const txs = [mid(), lastChunk(5), mid(), lastChunk(6), mid(), lastChunk(8), mid()];
+  it('no chunk holds the landed records: the read ends where it ends without the predicate (two last chunks and two before them), nothing found', async () => {
+    const txs = [mid(), lastChunk(5), prevChunk(5), mid(), lastChunk(6), prevChunk(6), mid(), lastChunk(8), prevChunk(8), mid()];
     const a = onBuffer(txs);
     const datas = await a.rpc.chunkData!(BUF, 'pool', 120, enough(hashOf(7)));
     const b = onBuffer(txs);
     await b.rpc.chunkData!(BUF, 'pool', 120);
     expect(a.reads).toEqual(b.reads);
-    expect(a.reads).toEqual(['S0', 'S1', 'S2', 'S3']);
+    expect(a.reads).toEqual(['S0', 'S1', 'S2', 'S3', 'S4', 'S5']);
     expect(recordsFromChunks(datas, hashOf(7))).toBeUndefined();
   });
 });

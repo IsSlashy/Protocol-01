@@ -1,8 +1,9 @@
 /**
- * The chain side of one relayed VJS (Node only): tx A (per-flow buffer), the 46
+ * The chain side of one relayed VJS (Node only): tx A (per-flow buffer), the 61
  * chunk writes fanned out over several RPC endpoints (lever 1; each provider's
- * terms of service are an open item), the 8 fragments and 3 phase-2 parts in
- * parallel, the stage writes, then vp_vjs. Every stage waits for its
+ * terms of service are an open item), the 16 fragments and 4 phase-2 parts in
+ * parallel, the aggregation (D12: one transaction that turns the 20 receipts
+ * into the one aggregate the pool transaction names), the stage writes, then vp_vjs. Every stage waits for its
  * transactions at `confirmed` through a WebSocket signature subscription
  * (lever 3), never HTTP polling. Every signature is the relayer's own key.
  */
@@ -13,7 +14,7 @@ import { compileV1, encodeV1, type Lifetime } from '../chain/txv1';
 import { decodeStatement, type Statement } from '../vjs';
 import { bufferPayload } from '../vjs';
 import { planFlow, stageWrites } from '../chain/flow';
-import { closePerFlow, ed25519Ix, initPerFlowBuffer, vpMigrateV1, vpSweepMigrate, type PoolAccounts } from '../chain/ix';
+import { aggregateOf, closePerFlow, ed25519Ix, initPerFlowBuffer, vpMigrateV1, vpSweepMigrate, type PoolAccounts } from '../chain/ix';
 import { pkFromLimbs } from '../vjs';
 import type { MigrationRequest } from '../migrate';
 import { stagePayload, type NfModel } from '../chain/nft';
@@ -60,10 +61,15 @@ export interface ChainRunnerConfig {
   bufferRentLamports: number;
   /** rent of the 11 per-flow receipts init_buffer creates with the buffer (they close with it); counted in lockedRent */
   receiptsRentLamports?: number;
+  /**
+   * D12: rent of the aggregate receipt (chain/ix.ts AGGREGATE_RENT). The aggregation pays it and gets the receipts'
+   * rent back in the same instruction, so from then on a flow holds this instead of receiptsRentLamports
+   */
+  aggregateRentLamports?: number;
   /** rent of a nullifier tree account (224,144 bytes), paid when the relayer opens the next tree itself (SD 8 check 5) */
   nftRentLamports?: number;
   /** per-stage timing hook for the bench (ms) */
-  onStage?: (stage: 'txA' | 'chunks' | 'verify' | 'pool', ms: number) => void;
+  onStage?: (stage: FlowStage, ms: number) => void;
   /** test and bench hook: every transaction sent, with its endpoint and wire size */
   onSend?: (rpc: string, ixs: TransactionInstruction[], wireBytes: number) => void;
   /**
@@ -80,9 +86,9 @@ export interface ChainRunnerConfig {
   /** a recent blockhash serves every transaction for this long (default 20 s, well inside its ~150-block life) */
   blockhashMaxAgeMs?: number;
   /**
-   * WP10b opt-in: the chunk, stage and verify transactions wait for `processed` only, so the next stage starts a slot
-   * or two earlier. Tx A and vp_vjs keep `confirmed`. A dropped fork then fails the flow (vp_vjs refuses), which the
-   * wallet retries; no value moves before vp_vjs. Default `confirmed`.
+   * WP10b opt-in: the chunk, stage, verify and aggregation (D12) transactions wait for `processed` only, so the next
+   * stage starts a slot or two earlier. Tx A and vp_vjs keep `confirmed`. A dropped fork then fails the flow (vp_vjs
+   * refuses), which the wallet retries; no value moves before vp_vjs. Default `confirmed`.
    */
   stageCommitment?: 'processed' | 'confirmed';
   /**
@@ -110,6 +116,9 @@ export interface ChainRunnerConfig {
    */
   era?: bigint;
 }
+
+/** the stages of a flow, in order (D12 added 'aggregate' between the verify transactions and the pool transaction) */
+export type FlowStage = 'txA' | 'chunks' | 'verify' | 'aggregate' | 'pool';
 
 interface Reservations { ix: TransactionInstruction | null; keys: PublicKey[]; landed: () => Promise<boolean> }
 const toHexId = (b: Uint8Array) => Buffer.from(b.subarray(0, 16)).toString('hex');
@@ -156,8 +165,16 @@ export function createChainRunner(cfg: ChainRunnerConfig): FlowTransport & Buffe
   const locked = new Set<string>();
   const opened = (b: Keypair) => { const k = b.publicKey.toBase58(); live.add(k); locked.add(k); };
   const perBuffer = BigInt(cfg.bufferRentLamports + (cfg.receiptsRentLamports ?? 0));
+  // D12: once a flow's aggregation lands it holds the aggregate's rent instead of the receipts' (they closed back to the key)
+  const aggDelta = BigInt((cfg.receiptsRentLamports ?? 0) - (cfg.aggregateRentLamports ?? 0));
+  const aggregatedBufs = new Set<string>();
   // WP10c: the float out in operator leases and reservations of this runner's flows (back at the pool transaction)
   let opOut = 0n;
+  /** D12: whether a flow's aggregation landed (its aggregate exists): read from the chain when the runner can, else what the flow saw */
+  async function aggregatedOnChain(buf: PublicKey, nonce: bigint | undefined, seen: boolean): Promise<boolean> {
+    if (!cfg.account) return seen;
+    try { return (await cfg.account(aggregateOf(buf, nonce))) !== null; } catch { return seen; }
+  }
   // the spare buffer (opt-in): made by the relayer key ahead of the next flow
   let spare: Promise<Keypair> | null = null;
   function makeSpare(): Promise<Keypair> {
@@ -213,7 +230,8 @@ export function createChainRunner(cfg: ChainRunnerConfig): FlowTransport & Buffe
       const tx = new VersionedTransaction(msg);
       tx.sign([cfg.signer]);
       const wire = tx.serialize();
-      if (wire.length > LEGACY_MAX_WIRE_BYTES) throw new Error(`v0 transaction ${wire.length} bytes`);
+      // what is in it, so an operator can tell a missing table entry from a transaction that cannot fit
+      if (wire.length > LEGACY_MAX_WIRE_BYTES) throw new Error(`v0 transaction ${wire.length} bytes (${ixs.length} instructions, ${msg.staticAccountKeys.length} static keys, ${msg.addressTableLookups.reduce((n, l) => n + l.writableIndexes.length + l.readonlyIndexes.length, 0)} from the table)`);
       return { wire, sig: b58(tx.signatures[0]) };
     }, ixs, rpc, level, landed);
   }
@@ -248,7 +266,7 @@ export function createChainRunner(cfg: ChainRunnerConfig): FlowTransport & Buffe
     return { wire, sig };
   }
   const next = () => cfg.rpcs[rr++ % cfg.rpcs.length];
-  async function stage<T>(name: 'txA' | 'chunks' | 'verify' | 'pool', f: () => Promise<T>): Promise<T> {
+  async function stage<T>(name: FlowStage, f: () => Promise<T>): Promise<T> {
     const t0 = performance.now();
     const out = await f();
     cfg.onStage?.(name, performance.now() - t0);
@@ -294,10 +312,10 @@ export function createChainRunner(cfg: ChainRunnerConfig): FlowTransport & Buffe
 
   return {
     sent,
-    lockedRent: () => BigInt(locked.size) * perBuffer + opOut,
+    lockedRent: () => BigInt(locked.size) * perBuffer - BigInt([...locked].filter((k) => aggregatedBufs.has(k)).length) * aggDelta + opOut,
     liveBuffers: () => live,
     lockedBuffers: () => locked,
-    forget(buffers) { for (const k of buffers) { locked.delete(k); live.delete(k); } },
+    forget(buffers) { for (const k of buffers) { locked.delete(k); live.delete(k); aggregatedBufs.delete(k); } },
     async warm() {
       if (!cfg.spareBuffer) return;
       spare ??= makeSpare();
@@ -359,6 +377,8 @@ export function createChainRunner(cfg: ChainRunnerConfig): FlowTransport & Buffe
       }
       const submitter = cfg.signer.publicKey;
       const rpc0 = cfg.rpcs[0];
+      // D12: set once this flow's aggregation is confirmed; an abort then names the aggregate, not the closed receipts
+      let aggSeen = false;
       // WP10c: the two nullifier reservations ride in the flow's first transaction (vp_vjs refuses a flow without them).
       // speed2-2026-10-15 item 2: an operator-buffer flow does not wait for the pool accounts before its other reads
       if (cfg.operatorPool) return operatorFlow();
@@ -383,15 +403,18 @@ export function createChainRunner(cfg: ChainRunnerConfig): FlowTransport & Buffe
       }
       const key = buffer.publicKey.toBase58();
       try {
-        const sig = await afterTxA(buffer.publicKey, undefined, res.keys);
-        live.delete(key); locked.delete(key); // the pool transaction closed the buffer
+        const sig = await afterTxA(buffer.publicKey, undefined, res.keys, () => aggregatedBufs.add(key));
+        live.delete(key); locked.delete(key); aggregatedBufs.delete(key); // the pool transaction closed the buffer
         return sig;
       } catch (e) {
         live.delete(key);
-        // an abandoned flow: the buffer and its receipts close, the rent comes back (best effort; a pool transaction
-        // that did land has already closed the buffer, and this close then fails harmlessly). A close that fails
-        // leaves the buffer in the book as locked and not live: the reaper closes it later.
-        try { await sendAny([closePerFlow(submitter, buffer.publicKey)], [], rpc0); locked.delete(key); } catch { /* reported by the flow error */ }
+        // an abandoned flow: the buffer and its receipts (or its aggregate, D12) close, the rent comes back (best effort;
+        // a pool transaction that did land has already closed the buffer, and this close then fails harmlessly). A close
+        // that fails leaves the buffer in the book as locked and not live: the reaper closes it later.
+        try {
+          await sendAny([closePerFlow(submitter, buffer.publicKey, await aggregatedOnChain(buffer.publicKey, undefined, aggSeen))], [], rpc0);
+          locked.delete(key); aggregatedBufs.delete(key);
+        } catch { /* reported by the flow error */ }
         throw e;
       } finally {
         if (cfg.spareBuffer && !spare) spare = makeSpare();
@@ -425,7 +448,8 @@ export function createChainRunner(cfg: ChainRunnerConfig): FlowTransport & Buffe
           if (rec.leased) {
             // a lease of this key left by a flow that did not end (a killed worker): the clean abort gives it all back
             if (!rec.lessee.equals(submitter)) throw new Error('operator buffer leased by another key');
-            await sendAny([releaseLease(submitter, buf, rec.nonce)], [], rpc0, undefined, async () => !(await leaseOf(buf)).leased);
+            const agg = await aggregatedOnChain(buf, rec.nonce, false);
+            await sendAny([releaseLease(submitter, buf, rec.nonce, agg)], [], rpc0, undefined, async () => !(await leaseOf(buf)).leased);
           }
           const n = rec.nonce + 1n;
           const leasedNow = async () => { const x = await leaseOf(buf); return x.leased && x.nonce === n && x.lessee.equals(submitter); };
@@ -434,16 +458,20 @@ export function createChainRunner(cfg: ChainRunnerConfig): FlowTransport & Buffe
           const out = LEASE_BOND + BigInt(cfg.receiptsRentLamports ?? 0) + (r.ix ? 2n * (RES_RENT + RES_BOND) : 0n);
           opOut += out;
           held = out;
-          const sig = await afterTxA(buf, { record, nonce: n, operator: true }, r.keys);
-          nonce = null; // the pool transaction released the lease (bond and receipts back)
+          // D12: from the aggregation on, the lease holds the aggregate's rent, not the receipts'
+          const sig = await afterTxA(buf, { record, nonce: n, operator: true }, r.keys, () => { opOut -= aggDelta; held -= aggDelta; });
+          nonce = null; // the pool transaction released the lease (bond and the aggregate's rent back)
           return sig;
         } catch (e) {
           cfg.log?.(`operator: flow cut (${(e as Error).message.slice(0, 160)})`);
           if (nonce !== null) {
             const n = nonce;
-            // the clean abort (bond and receipts' rent back); if it fails, the next flow on this buffer (or the
-            // worker's start) releases it, since only this key can lease it
-            try { await sendAny([releaseLease(submitter, buf, n)], [], rpc0, undefined, async () => !(await leaseOf(buf)).leased); } catch { /* recovered later */ }
+            // the clean abort (bond and the rent of the receipts, or of the aggregate after the aggregation, back); if it
+            // fails, the next flow on this buffer (or the worker's start) releases it, since only this key can lease it
+            try {
+              const agg = await aggregatedOnChain(buf, n, aggSeen);
+              await sendAny([releaseLease(submitter, buf, n, agg)], [], rpc0, undefined, async () => !(await leaseOf(buf)).leased);
+            } catch { /* recovered later */ }
           }
           throw e;
         } finally {
@@ -452,7 +480,7 @@ export function createChainRunner(cfg: ChainRunnerConfig): FlowTransport & Buffe
         }
       }
 
-      async function afterTxA(bufferKey: PublicKey, lease: { record: PublicKey; nonce: bigint; operator?: boolean } | undefined, reservations: PublicKey[]): Promise<string> {
+      async function afterTxA(bufferKey: PublicKey, lease: { record: PublicKey; nonce: bigint; operator?: boolean } | undefined, reservations: PublicKey[], onAggregated: () => void): Promise<string> {
       const row = await rowP;
       const plan = planFlow({
         submitter, buffer: bufferKey, lease, payload: bufferPayload(sub.proof, sub.records), statement: sub.statement,
@@ -486,7 +514,15 @@ export function createChainRunner(cfg: ChainRunnerConfig): FlowTransport & Buffe
       stageDone.catch(() => {});
       try {
         await stage('chunks', () => Promise.all(plan.chunks.map((ixs) => send(ixs, [], next(), mid))));
-        await stage('verify', () => Promise.all([...plan.verify.map((ixs) => send(ixs, [], next(), mid)), stageDone]));
+        await stage('verify', () => Promise.all(plan.verify.map((ixs) => send(ixs, [], next(), mid))));
+        // D12: the aggregation, once every receipt is written; the stage writes still overlap it. It landed when its
+        // aggregate exists (one address per buffer and nonce, never written twice)
+        const aggAddr = aggregateOf(bufferKey, lease?.nonce);
+        const aggLanded = cfg.account ? async () => (await cfg.account!(aggAddr)) !== null : undefined;
+        await stage('aggregate', () => Promise.all([
+          send(plan.aggregate, [], next(), mid, aggLanded).then((s) => { aggSeen = true; onAggregated(); return s; }),
+          stageDone,
+        ]));
         // the pool transaction landed when its reservations are gone (consumed by it alone)
         const vjsLanded = cfg.account ? async () => (await cfg.account!(reservations[0])) === null : undefined;
         return await stage('pool', async () => {

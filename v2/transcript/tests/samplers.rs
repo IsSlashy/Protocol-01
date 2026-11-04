@@ -4,7 +4,7 @@
 mod common;
 use common::*;
 use core::num::NonZeroU64;
-use p01_ext3::{Ext3, Felt, MODULUS};
+use p01_ext4::{Ext4, Felt, MODULUS};
 use p01_transcript_v2::sampler::{self, ChunkSource};
 use p01_transcript_v2::{Sha2Backend, Step, Transcript};
 
@@ -65,23 +65,29 @@ fn felt_sampler_rejects_values_at_or_above_p() {
 }
 
 #[test]
-fn ext_sampler_uses_three_accepted_chunks_in_order() {
-    let mut s = [5u64, u64::MAX, 6, 7, 8].into_iter();
-    assert_eq!(sampler::ext3(&mut s).to_u64s(), [5, 6, 7]);
-    assert_eq!(s.next(), Some(8));
+fn ext_sampler_uses_four_accepted_chunks_in_order() {
+    let mut s = [5u64, u64::MAX, 6, 7, MODULUS, 8, 9].into_iter();
+    assert_eq!(sampler::ext(&mut s).to_u64s(), [5, 6, 7, 8]);
+    assert_eq!(s.next(), Some(9));
 }
 
 #[test]
 fn ood_sampler_rejects_base_field_points() {
-    // (9, 0, 0) and (1, 0, 0) are in F_p and must be skipped
-    let mut s = [9u64, 0, 0, 1, 0, 0, 4, 5, 6].into_iter();
-    assert_eq!(sampler::ext3_outside_base(&mut s).to_u64s(), [4, 5, 6]);
+    // (9, 0, 0, 0) and (1, 0, 0, 0) are in F_p and must be skipped
+    let mut s = [9u64, 0, 0, 0, 1, 0, 0, 0, 4, 5, 6, 7].into_iter();
+    assert_eq!(sampler::ext_outside_base(&mut s).to_u64s(), [4, 5, 6, 7]);
+    assert_eq!(s.next(), None);
 }
 
 #[test]
 fn ood_sampler_accepts_first_point_outside_base() {
-    let mut s = [9u64, 0, 0, 1, 0, 3].into_iter();
-    assert_eq!(sampler::ext3_outside_base(&mut s).to_u64s(), [1, 0, 3]);
+    // a single nonzero x-coefficient, in each position, is enough
+    let mut s = [9u64, 0, 0, 0, 1, 0, 0, 3].into_iter();
+    assert_eq!(sampler::ext_outside_base(&mut s).to_u64s(), [1, 0, 0, 3]);
+    let mut s = [2u64, 0, 5, 0].into_iter();
+    assert_eq!(sampler::ext_outside_base(&mut s).to_u64s(), [2, 0, 5, 0]);
+    let mut s = [2u64, 6, 0, 0].into_iter();
+    assert_eq!(sampler::ext_outside_base(&mut s).to_u64s(), [2, 6, 0, 0]);
 }
 
 #[test]
@@ -150,9 +156,9 @@ fn felt_and_ext_challenges_are_uniform() {
     // 16 buckets on the top 4 bits of each coefficient. p is 2^64 - 2^32 + 1,
     // so the top bucket is short by 2^32 - 1 elements out of 2^60: negligible.
     let draws = 60_000;
-    let mut counts = [[0u64; 16]; 3];
+    let mut counts = [[0u64; 16]; 4];
     let mut t = Transcript::<Sha2Backend>::new(&[9u8; 32]);
-    let mut out = vec![Ext3::ZERO; 100];
+    let mut out = vec![Ext4::ZERO; 100];
     for i in 0..draws / 100 {
         t.absorb(Step::TraceCommit, 0, &(i as u64).to_le_bytes());
         t.challenge_exts(Step::CompositionCoeffs, 0, &mut out);
@@ -164,7 +170,7 @@ fn felt_and_ext_challenges_are_uniform() {
     }
     for (k, row) in counts.iter().enumerate() {
         let (x, c) = (chi2(row), crit(15));
-        println!("ext3 coefficient c{k}: chi2 = {x:.2}, critical = {c:.2} (df 15)");
+        println!("ext coefficient c{k}: chi2 = {x:.2}, critical = {c:.2} (df 15)");
         assert!(x < c);
     }
 }
@@ -198,7 +204,7 @@ fn batch_coefficients_are_all_random_none_fixed_at_one() {
         let o = run(&fixed_inputs([seed; 32]), None).unwrap();
         for batch in [&o.comp, &o.deep] {
             for (i, c) in batch.iter().enumerate() {
-                assert_ne!(*c, Ext3::ONE, "coefficient {i} fixed at 1 (audit F02)");
+                assert_ne!(*c, Ext4::ONE, "coefficient {i} fixed at 1 (audit F02)");
                 assert!(!c.is_base(), "coefficient {i} lies in the base field");
             }
             // not the powers of one challenge (alpha^0 = 1 is the F02 pattern)

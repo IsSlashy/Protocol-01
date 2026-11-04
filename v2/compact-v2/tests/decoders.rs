@@ -4,10 +4,10 @@
 //! is a `ProofView`. Each test writes a value >= p into one limb of one
 //! decoded position, and expects `Error::NonCanonical { offset }` from the
 //! decoder that reads it, where `offset` is the felt's own offset for a
-//! trace-tree value and the offset of the 24-byte value for an F_p^3 value. It
+//! trace-tree value and the offset of the 32-byte value for an F_p^4 value. It
 //! then writes p - 1, the largest canonical value, and expects the decoder to
 //! accept it. Every decoded position of the wire is covered: the trace-tree
-//! rows at x_j and -x_j (w_c constrained felts and R's 3 mask felts), the k
+//! rows at x_j and -x_j (w_c constrained felts and R's 4 mask felts), the k
 //! chunk values at x_j and -x_j, the sibling of each committed FRI layer, in
 //! every query; the OOD values and the final coefficients.
 //!
@@ -22,7 +22,11 @@ use p01_compact_v2::layout::*;
 use p01_compact_v2::params::*;
 use p01_compact_v2::proof::ProofView;
 use p01_compact_v2::{Error, Shape};
-use p01_ext3::MODULUS;
+use p01_compact_v2::MODULUS;
+
+/// Limbs of an F_p^4 value on the wire (SPEC.md §7), written here, not read
+/// from the crate: every limb, the fourth included, must be refused alone.
+const EXT_LIMBS: usize = 4;
 
 /// Non-canonical values that fit in 8 bytes, cycled over the positions.
 const NON_CANONICAL: [u64; 4] = [MODULUS, MODULUS + 1, u64::MAX - 1, u64::MAX];
@@ -107,8 +111,8 @@ fn every_chunk_value_is_refused_at_its_offset<S: Expect>() {
     for i in 0..S::NUM_QUERIES {
         for (slot, point) in [(S::Q_QUOT_LO, "x_j"), (S::Q_QUOT_HI, "-x_j")] {
             for j in 0..QUOTIENT_SEGMENTS {
-                let off = query_offset::<S>(i) + slot + j * EXT_BYTES;
-                for limb in 0..3 {
+                let off = query_offset::<S>(i) + slot + j * 32;
+                for limb in 0..EXT_LIMBS {
                     let what = format!("query {i}, chunk {j} at {point}, limb {limb}");
                     refused_then_accepted::<S>(&mut b, &mut k, off + limb * FELT_BYTES, off, &what, |p| {
                         let v = p.query(i);
@@ -118,7 +122,7 @@ fn every_chunk_value_is_refused_at_its_offset<S: Expect>() {
             }
         }
     }
-    assert_eq!(k, S::SPEC_NUM_QUERIES * 2 * QUOTIENT_SEGMENTS * 3);
+    assert_eq!(k, S::SPEC_NUM_QUERIES * 2 * QUOTIENT_SEGMENTS * EXT_LIMBS);
 }
 
 fn every_fri_sibling_is_refused_at_its_offset<S: Expect>() {
@@ -127,7 +131,7 @@ fn every_fri_sibling_is_refused_at_its_offset<S: Expect>() {
     for i in 0..S::NUM_QUERIES {
         for l in 1..=FRI_COMMITTED_LAYERS {
             let off = query_offset::<S>(i) + q_fri_sibling::<S>(l);
-            for limb in 0..3 {
+            for limb in 0..EXT_LIMBS {
                 let what = format!("query {i}, layer {l} sibling, limb {limb}");
                 refused_then_accepted::<S>(&mut b, &mut k, off + limb * FELT_BYTES, off, &what, |p| {
                     p.query(i).fri_sibling(l).map(|_| ())
@@ -135,25 +139,25 @@ fn every_fri_sibling_is_refused_at_its_offset<S: Expect>() {
             }
         }
     }
-    assert_eq!(k, S::SPEC_NUM_QUERIES * FRI_COMMITTED_LAYERS * 3);
+    assert_eq!(k, S::SPEC_NUM_QUERIES * FRI_COMMITTED_LAYERS * EXT_LIMBS);
 }
 
 fn every_ood_value_and_final_coefficient_is_refused_at_its_offset<S: Expect>() {
     let mut b = blank::<S>();
     let mut k = 0;
     for e in 0..S::NUM_OOD_EVALS {
-        let off = H_OOD + e * EXT_BYTES;
-        for limb in 0..3 {
+        let off = H_OOD + e * 32;
+        for limb in 0..EXT_LIMBS {
             let what = format!("OOD value {e}, limb {limb}");
             refused_then_accepted::<S>(&mut b, &mut k, off + limb * FELT_BYTES, off, &what, |p| p.ood_frame().map(|_| ()));
         }
     }
     for c in 0..S::FINAL_POLY_LEN {
-        let off = S::H_FINAL_POLY + c * EXT_BYTES;
-        for limb in 0..3 {
+        let off = S::H_FINAL_POLY + c * 32;
+        for limb in 0..EXT_LIMBS {
             let what = format!("final coefficient {c}, limb {limb}");
             refused_then_accepted::<S>(&mut b, &mut k, off + limb * FELT_BYTES, off, &what, |p| p.final_poly().map(|_| ()));
         }
     }
-    assert_eq!(k, (S::SPEC_NUM_OOD_EVALS + S::SPEC_FINAL_POLY_LEN) * 3);
+    assert_eq!(k, (S::SPEC_NUM_OOD_EVALS + S::SPEC_FINAL_POLY_LEN) * EXT_LIMBS);
 }

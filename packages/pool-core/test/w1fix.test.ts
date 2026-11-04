@@ -23,7 +23,7 @@ import { catchingUpError, httpError, httpRelayer, isCatchingUp, type FetchLike }
 import { ohttpRelayer } from '../src/transport/ohttp.js';
 import { createReadGuard } from '../src/server/read.js';
 import { computeExt, encodeStatement, type Statement } from '../src/vjs.js';
-import { CHUNKS, F, LAST_CHUNK_BYTES, PROOF_BYTES_V48, RECORD_BYTES } from '../src/constants.js';
+import { CHUNK_BYTES, CHUNKS, F, LAST_CHUNK_BYTES, PROOF_BYTES_V61, RECORD_BYTES } from '../src/constants.js';
 import { platformCsprng, randomBytes } from '../src/rng.js';
 import { MemoryStore } from '../src/vault.js';
 import { CATCH_UP_STOP_SLOTS, refusalStatus } from '../src/wallet/core.js';
@@ -48,7 +48,7 @@ function makeSub(): Submission {
     tLo: 1_000n, tHi: 2_500n, pk: new Uint8Array(40), ext: new Uint8Array(32), vMin: BOUNDS.vMin, g: 0n, era: 0n,
   };
   st.ext = computeExt(POOL, recipient, records[0], records[1], st.era, st.g);
-  return { mode: 'immediate', kind: 'real', statement: encodeStatement(st), proof: rb(PROOF_BYTES_V48), records, recipient };
+  return { mode: 'immediate', kind: 'real', statement: encodeStatement(st), proof: rb(PROOF_BYTES_V61), records, recipient };
 }
 const view = (): RelayerPoolView => ({
   era: 0n, nullifiers: new Set(), epoch: { payouts: 0n, fees: 0n, L_out: 10n ** 15n, L_fee: 10n ** 12n },
@@ -135,11 +135,18 @@ describe('w1fix (4): a flow\'s records are read back only as far as its own last
       d.fill(fill, 5);
       return d;
     };
+    // at V61 the records (2,688 bytes) start in the chunk before the last one (2,432 bytes)
+    const prevChunk = (fill: number) => {
+      const d = new Uint8Array(5 + CHUNK_BYTES);
+      d[0] = CHUNKS - 2;
+      new DataView(d.buffer).setUint32(1, CHUNK_BYTES, true);
+      d.fill(fill, 5);
+      return d;
+    };
     const midChunk = () => Uint8Array.of(3, 0, 0, 0, 0);
-    // newest first before the pool tx: 2 verify-like txs, a middle chunk, this flow's last chunk, then the flow before
-    const onBuffer = [null, null, midChunk(), lastChunk(7), midChunk(), midChunk(), lastChunk(9), midChunk(), midChunk(), midChunk()];
-    const tail = lastChunk(7).subarray(5 + LAST_CHUNK_BYTES - 2 * RECORD_BYTES);
-    const hashHex = createHash('sha256').update(tail).digest('hex');
+    // newest first before the pool tx: 2 verify-like txs, this flow's last two chunks, then the flow before
+    const onBuffer = [null, null, prevChunk(7), lastChunk(7), midChunk(), midChunk(), lastChunk(9), prevChunk(9), midChunk(), midChunk()];
+    const hashHex = createHash('sha256').update(new Uint8Array(2 * RECORD_BYTES).fill(7)).digest('hex');
     const reads: string[] = [];
     const raw = async (method: string, params: unknown[]) => {
       if (method === 'getSignaturesForAddress') return onBuffer.map((_d, i) => ({ signature: `S${i}`, slot: 100 - i, err: null }));
@@ -153,10 +160,10 @@ describe('w1fix (4): a flow\'s records are read back only as far as its own last
     const datas = await rpc.chunkData!('11111111111111111111111111111111', 'pool', 120, (d) => !!recordsFromChunks(d, hashHex));
     expect(reads).toEqual(['S0', 'S1', 'S2', 'S3']);
     expect(recordsFromChunks(datas, hashHex)).toBeDefined();
-    // without the predicate, as before: on to the flow before's last chunk
+    // without the predicate: on to the flow before's last two chunks
     reads.length = 0;
     await rpc.chunkData!('11111111111111111111111111111111', 'pool', 120);
-    expect(reads).toHaveLength(7);
+    expect(reads).toHaveLength(8);
   });
 });
 

@@ -12,7 +12,7 @@
 import { createHash } from 'node:crypto';
 import { PublicKey } from '@solana/web3.js';
 import { getBase58Encoder } from '@solana/kit';
-import { CHUNKS, LAST_CHUNK_BYTES, RECORD_BYTES } from '../constants';
+import { CHUNK_BYTES, CHUNKS, LAST_CHUNK_BYTES, RECORD_BYTES } from '../constants';
 import { encodeTxMeta } from '../sync';
 import { VERIFIER_V2, ZK_SHIELDED } from '../chain/ix';
 import type { EpochSource } from './index';
@@ -90,15 +90,37 @@ const VJS_RECIPIENT_INDEX = 12;
 const VJS_BUFFER_INDEX = 15;
 const CHUNK_SCAN = 120;
 
-/** The records closing a flow's payload, from the write_chunk data on its buffer, when they hash to the landed value. */
+/** The two records close the payload. When the last chunk is shorter than them (profile V61: 2,432 bytes against
+ *  2,688), they start in the chunk before it: RECORDS_IN_PREV bytes there, the rest in the last chunk. */
+const RECORDS_BYTES = 2 * RECORD_BYTES;
+const RECORDS_IN_PREV = Math.max(0, RECORDS_BYTES - LAST_CHUNK_BYTES);
+
+/** The read of a buffer's write_chunk data has reached the flow before this one (see chunkData). */
+export function pastPreviousFlow(out: Uint8Array[]): boolean {
+  const lasts = out.filter((d) => d[0] === CHUNKS - 1).length;
+  return lasts >= 2 && (RECORDS_IN_PREV === 0 || out.filter((d) => d[0] === CHUNKS - 2).length >= 2);
+}
+
+/** The body of write_chunk data for chunk `chunk` of length `len` (index u8, length u32 LE, body), or undefined. */
+function chunkBody(d: Uint8Array, chunk: number, len: number): Uint8Array | undefined {
+  if (d.length < 5 || d[0] !== chunk) return undefined;
+  if (new DataView(d.buffer, d.byteOffset).getUint32(1, true) !== len || d.length !== 5 + len) return undefined;
+  return d.subarray(5);
+}
+
+/** The records closing a flow's payload, from the write_chunk data on its buffer, when they hash to the landed value.
+ *  A reused buffer may show the last chunks of several flows: every pairing is tried, and only the landed hash picks. */
 export function recordsFromChunks(datas: Uint8Array[], hashHex: string): [Uint8Array, Uint8Array] | undefined {
-  for (const d of datas) {
-    if (d.length < 5 || d[0] !== CHUNKS - 1) continue;
-    const len = new DataView(d.buffer, d.byteOffset).getUint32(1, true);
-    if (len !== LAST_CHUNK_BYTES || d.length !== 5 + len) continue;
-    const tail = d.subarray(5 + len - 2 * RECORD_BYTES);
-    if (createHash('sha256').update(tail).digest('hex') !== hashHex) continue;
-    return [tail.slice(0, RECORD_BYTES), tail.slice(RECORD_BYTES)];
+  const lasts = datas.map((d) => chunkBody(d, CHUNKS - 1, LAST_CHUNK_BYTES)).filter((b): b is Uint8Array => b !== undefined);
+  const prevs = RECORDS_IN_PREV === 0 ? [new Uint8Array(0)] : datas.map((d) => chunkBody(d, CHUNKS - 2, CHUNK_BYTES)).filter((b): b is Uint8Array => b !== undefined);
+  for (const last of lasts) {
+    for (const prev of prevs) {
+      const tail = new Uint8Array(RECORDS_BYTES);
+      tail.set(prev.subarray(prev.length - RECORDS_IN_PREV), 0);
+      tail.set(last.subarray(last.length - (RECORDS_BYTES - RECORDS_IN_PREV)), RECORDS_IN_PREV);
+      if (createHash('sha256').update(tail).digest('hex') !== hashHex) continue;
+      return [tail.slice(0, RECORD_BYTES), tail.slice(RECORD_BYTES)];
+    }
   }
   return undefined;
 }
@@ -283,8 +305,10 @@ export function connectionMirrorRpc(conn: Pick<import('@solana/web3.js').Connect
           const data = b58.encode(c.data);
           if (keys[c.programIdIndex] === VERIFIER_V2.toBase58() && Buffer.from(data.subarray(0, 8)).equals(chunkDisc)) out.push(Uint8Array.from(data.subarray(8)));
         }
-        // newest first before the pool tx: this flow's last chunk is normally the first met; the hash check picks it
-        if (enough?.(out) || out.filter((d) => d[0] === CHUNKS - 1).length >= 2) break;
+        // newest first before the pool tx: this flow's last chunks are normally the first met; the hash check picks them.
+        // Without a match the read ends once it has passed into the flow before: two last chunks seen, and two of the
+        // chunk before the last when the records start there (profile V61)
+        if (enough?.(out) || pastPreviousFlow(out)) break;
       }
       return out;
     },

@@ -11,11 +11,11 @@ import { buildClaimCreation, buildClaimRefund, buildClaimSpend, claimMessage, cl
 import { encodeStatement, pkFromLimbs, pkLimbs, planVjs } from '../src/vjs.js';
 import { freshNoteSecrets } from '../src/notes.js';
 import { LocalTree } from '../src/hashes.js';
-import { DEFAULT_POOL_PARAMS as P, PROFILE_V48 } from '../src/constants.js';
+import { DEFAULT_POOL_PARAMS as P, PROFILE_V61 } from '../src/constants.js';
 import { platformCsprng } from '../src/rng.js';
 import { claimSigOk, ed25519Verify } from '../src/relayer/claimSig.js';
 import { preUploadChecks, type RelayerPoolView, type Submission } from '../src/relayer/index.js';
-import { ed25519Ix, ED25519_PROGRAM, poolLookupAddresses, receiptsOf, vpVjs } from '../src/chain/ix.js';
+import { aggregateOf, ed25519Ix, ED25519_PROGRAM, poolLookupAddresses, vpVjs } from '../src/chain/ix.js';
 import { toHex } from '../src/felt.js';
 import { builder, h, makeTree, makeWallet, rootCtx, w, tick } from './fixture.js';
 
@@ -39,8 +39,8 @@ describe('claims (okind 1) with real proofs', () => {
     const cr = await buildClaimCreation(pCtx, notes, { pkB, tExp, amount, betaRef, psi, r }, rootCtx(tree), 'claim-create');
     const cpub = encodeStatement(cr.statement);
     await tick();
-    const cproof = w.vjs_prove(cr.witness, cpub, pCtx.deployment, pCtx.submitter, PROFILE_V48);
-    expect(w.vjs_verify(cproof, cpub, pCtx.deployment, pCtx.submitter, PROFILE_V48)).toBe(true);
+    const cproof = w.vjs_prove(cr.witness, cpub, pCtx.deployment, pCtx.submitter, PROFILE_V61);
+    expect(w.vjs_verify(cproof, cpub, pCtx.deployment, pCtx.submitter, PROFILE_V61)).toBe(true);
     expect(cr.statement.pk.every((b) => b === 0)).toBe(true);
 
     // the link (off chain), then the claim note lands as output 0
@@ -65,8 +65,8 @@ describe('claims (okind 1) with real proofs', () => {
     expect(toHex(pkFromLimbs(cl.statement.pk)!)).toBe(toHex(pkB));
     const pub = encodeStatement(cl.statement);
     await tick();
-    const proof = w.vjs_prove(cl.witness, pub, bCtx.deployment, bCtx.submitter, PROFILE_V48);
-    expect(w.vjs_verify(proof, pub, bCtx.deployment, bCtx.submitter, PROFILE_V48)).toBe(true);
+    const proof = w.vjs_prove(cl.witness, pub, bCtx.deployment, bCtx.submitter, PROFILE_V61);
+    expect(w.vjs_verify(proof, pub, bCtx.deployment, bCtx.submitter, PROFILE_V61)).toBe(true);
     const digest = claimMessage(w, proof, pub, bCtx.deployment, bCtx.submitter);
     const sig = signWith(bob, digest);
     expect(ed25519Verify(pkB, digest, sig)).toBe(true);
@@ -96,21 +96,24 @@ describe('claims (okind 1) with real proofs', () => {
     const relayerKey = Keypair.generate().publicKey;
     const pa = { era: 0n, queue: Keypair.generate().publicKey, cptable: Keypair.generate().publicKey, nfTree: (g: number) => PublicKey.findProgramAddressSync([Uint8Array.of(g)], ED25519_PROGRAM)[0], currentTree: 0 };
     const buffer = Keypair.generate().publicKey;
-    const [cu, vjsIx] = vpVjs({ submitter: relayerKey, pa, g: 0, recipient: relayerKey, buffer, rentTo: relayerKey, receipts: receiptsOf(buffer) });
+    const [cu, vjsIx] = vpVjs({ submitter: relayerKey, pa, g: 0, recipient: relayerKey, buffer, rentTo: relayerKey, aggregate: aggregateOf(buffer) });
     const alt = new AddressLookupTableAccount({ key: Keypair.generate().publicKey, state: { deactivationSlot: BigInt('18446744073709551615'), lastExtendedSlot: 0, lastExtendedSlotStartIndex: 0, authority: relayerKey, addresses: poolLookupAddresses(pa) } });
     const msg = new TransactionMessage({ payerKey: relayerKey, recentBlockhash: '11111111111111111111111111111111', instructions: [cu, edIx, vjsIx] }).compileToV0Message([alt]);
     const wire = new VersionedTransaction(msg).serialize().length;
     console.log(`WIRE claim pool tx (v0, lookup table): ${wire} B`);
     expect(wire).toBeLessThanOrEqual(1_232);
-    // as a legacy transaction it fits only when the note's tree is the current one; a spend from an older tree does not (why the lookup table)
+    // as a legacy transaction: before D12 (20 receipts) it fit only when the note's tree was the current one and a
+    // spend from an older tree did not (why the lookup table); with the one aggregate (D12, lane ext4-2) both fit. The
+    // runner still sends every claim as v0 through the table: dropping the table is a founder question, not taken here
     const legacyBytes = (ixs: import('@solana/web3.js').TransactionInstruction[]) => {
       try { return new Transaction({ feePayer: relayerKey, blockhash: '11111111111111111111111111111111', lastValidBlockHeight: 0 }).add(...ixs).serialize({ requireAllSignatures: false, verifySignatures: false }).length; } catch { return Infinity; }
     };
-    const [, vjsOld] = vpVjs({ submitter: relayerKey, pa: { ...pa, currentTree: 1 }, g: 0, recipient: relayerKey, buffer, rentTo: relayerKey, receipts: receiptsOf(buffer) });
+    const [, vjsOld] = vpVjs({ submitter: relayerKey, pa: { ...pa, currentTree: 1 }, g: 0, recipient: relayerKey, buffer, rentTo: relayerKey, aggregate: aggregateOf(buffer) });
     const lSame = legacyBytes([cu, edIx, vjsIx]);
     const lOld = legacyBytes([cu, edIx, vjsOld]);
     console.log(`WIRE claim pool tx as legacy: ${lSame} B (note in the current tree), ${lOld === Infinity ? 'above 1,232 B (does not serialize)' : `${lOld} B`} (note in an older tree)`);
-    expect(lOld).toBeGreaterThan(1_232);
+    expect(lSame).toBeLessThanOrEqual(1_232);
+    expect(lOld).toBeLessThanOrEqual(1_232);
     const altOld = new AddressLookupTableAccount({ key: alt.key, state: { ...alt.state, addresses: poolLookupAddresses({ ...pa, currentTree: 0 }) } });
     const wOld = new VersionedTransaction(new TransactionMessage({ payerKey: relayerKey, recentBlockhash: '11111111111111111111111111111111', instructions: [cu, edIx, vjsOld] }).compileToV0Message([altOld])).serialize().length;
     console.log(`WIRE claim pool tx (v0, lookup table), note in an older tree: ${wOld} B`);
@@ -126,8 +129,8 @@ describe('claims (okind 1) with real proofs', () => {
     expect(rf.statement.pk.every((b) => b === 0)).toBe(true);
     const rpub = encodeStatement(rf.statement);
     await tick();
-    const rproof = w.vjs_prove(rf.witness, rpub, pCtx.deployment, pCtx.submitter, PROFILE_V48);
-    expect(w.vjs_verify(rproof, rpub, pCtx.deployment, pCtx.submitter, PROFILE_V48)).toBe(true);
+    const rproof = w.vjs_prove(rf.witness, rpub, pCtx.deployment, pCtx.submitter, PROFILE_V61);
+    expect(w.vjs_verify(rproof, rpub, pCtx.deployment, pCtx.submitter, PROFILE_V61)).toBe(true);
     // claim and refund spend the same note: one nullifier, only one can land
     expect(toHex(rf.statement.nf1)).toBe(toHex(cl.statement.nf1));
     // someone holding the link but not beta_ref cannot refund: its spend is the claim branch, which needs t_hi < t_exp

@@ -13,11 +13,11 @@ use std::sync::{Arc, Mutex, OnceLock};
 use litesvm::LiteSVM;
 use p01_compact_v2::envelope::buffer_account_bytes;
 use p01_compact_v2::layout::chunk_range;
-use p01_compact_v2::params::{ProfileV48, RECORD_BYTES};
+use p01_compact_v2::params::{ProfileV61, RECORD_BYTES};
 use p01_compact_v2::prover::{prove, prove_with_fault, AirProver, Fault, ProverInput, TraceLde};
 use p01_compact_v2::shape::{FixedArray, Shape};
 use p01_compact_v2::statement::{digest_for_proof, PublicStatement};
-use p01_compact_v2::{air::AirV2, Error, Ext3};
+use p01_compact_v2::{air::AirV2, Error, Ext, EXT_BYTES};
 use p01_transcript_v2::Sha2Backend as H;
 use p01_vjs::VjsAir;
 use sha2::{Digest, Sha256};
@@ -33,15 +33,17 @@ use solana_transaction_error::TransactionError;
 #[path = "../../../../v2/vjs/tests/common/mod.rs"]
 pub mod vjs;
 
-pub type S = ProfileV48;
+pub type S = ProfileV61;
 pub const NUM_FRAGMENTS: usize = <S as Shape>::NUM_FRAGMENTS;
 pub const NUM_PARTS: usize = p01_vjs::air::PHASE2_PARTS;
 pub const NUM_RECEIPTS: usize = NUM_FRAGMENTS + NUM_PARTS;
+/// A fragment receipt is 80 bytes; a phase-2 part receipt adds the part's
+/// value, an F_p^4 element (EXT_BYTES = 32): 112 bytes.
 pub fn receipt_len(f: usize) -> usize {
     if f < NUM_FRAGMENTS {
         80
     } else {
-        104
+        80 + EXT_BYTES
     }
 }
 pub const NUM_CHUNKS: usize = <S as Shape>::NUM_CHUNKS;
@@ -109,6 +111,17 @@ pub fn leased_receipt(buffer: &Address, nonce: u64, f: u8) -> Address {
 pub fn lease_record(buffer: &Address) -> Address {
     Address::find_program_address(&[b"p01v2-lease", buffer.as_ref()], &verifier_id()).0
 }
+/// D12: the aggregate receipt of a per-flow buffer, and of a leased buffer's nonce.
+pub fn per_flow_aggregate(buffer: &Address) -> Address {
+    Address::find_program_address(&[b"p01v2-agg", buffer.as_ref()], &verifier_id()).0
+}
+pub fn leased_aggregate(buffer: &Address, nonce: u64) -> Address {
+    Address::find_program_address(&[b"p01v2-lagg", buffer.as_ref(), &nonce.to_le_bytes()], &verifier_id()).0
+}
+/// D12 layout (program constants): discriminator 8, buffer 32, bump 1, state 32, parts' sum 32.
+pub const AGGREGATE_BYTES: usize = 105;
+pub const AGG_STATE: usize = 41;
+pub const AGG_SUM: usize = 73;
 
 pub fn ix_create_account(from: &Address, to: &Address, lamports: u64, space: u64, owner: &Address) -> Instruction {
     let mut data = vec![0u8, 0, 0, 0];
@@ -206,6 +219,21 @@ pub fn ix_verify_part(payer: &Address, buffer: &Address, receipt: &Address, leas
     Instruction { program_id: verifier_id(), accounts, data }
 }
 
+/// D12: aggregate_receipts(payer = authority or lessee, buffer, aggregate, system; rem: receipts, then the lease record).
+pub fn ix_aggregate(payer: &Address, buffer: &Address, aggregate: &Address, receipts: &[Address], lease: Option<&Address>) -> Instruction {
+    let mut accounts = vec![
+        AccountMeta::new(*payer, true),
+        AccountMeta::new_readonly(*buffer, false),
+        AccountMeta::new(*aggregate, false),
+        AccountMeta::new_readonly(system_id(), false),
+    ];
+    accounts.extend(receipts_meta(receipts));
+    if let Some(l) = lease {
+        accounts.push(AccountMeta::new_readonly(*l, false));
+    }
+    Instruction { program_id: verifier_id(), accounts, data: disc("aggregate_receipts").to_vec() }
+}
+
 pub fn finalize_data(circuit: u16, limbs: &[u64; 40]) -> Vec<u8> {
     let mut data = disc("finalize").to_vec();
     data.extend_from_slice(&circuit.to_le_bytes());
@@ -215,7 +243,8 @@ pub fn finalize_data(circuit: u16, limbs: &[u64; 40]) -> Vec<u8> {
     data
 }
 
-/// The verifier's finalize accounts (in order).
+/// The verifier's finalize accounts (in order); `receipts` is the aggregate
+/// alone in an honest call (D12), anything else in a forged one.
 pub fn finalize_accounts(buffer: &Address, rent_to: &Address, submitter: &Address, receipts: &[Address], lease: Option<&Address>) -> Vec<AccountMeta> {
     let mut a = vec![
         AccountMeta::new(*buffer, false),
@@ -251,9 +280,14 @@ pub fn expire_accounts(buffer: &Address, fee_pot: &Address, receipts: &[Address]
 }
 
 pub fn ix_close_per_flow(authority: &Address, buffer: &Address) -> Instruction {
-    let mut accounts = vec![AccountMeta::new(*authority, true), AccountMeta::new(*buffer, false)];
     let rs: Vec<Address> = (0..NUM_RECEIPTS as u8).map(|f| per_flow_receipt(buffer, f)).collect();
-    accounts.extend(receipts_meta(&rs));
+    ix_close_per_flow_with(authority, buffer, &rs)
+}
+
+/// close_per_flow naming `held`: the receipts, or the aggregate once aggregated (D12).
+pub fn ix_close_per_flow_with(authority: &Address, buffer: &Address, held: &[Address]) -> Instruction {
+    let mut accounts = vec![AccountMeta::new(*authority, true), AccountMeta::new(*buffer, false)];
+    accounts.extend(receipts_meta(held));
     Instruction { program_id: verifier_id(), accounts, data: disc("close_per_flow").to_vec() }
 }
 
@@ -324,6 +358,9 @@ pub mod code {
     pub const PHASE2: u32 = 6027;
     pub const AIR: u32 = 6028;
     pub const RECEIPTS: u32 = 6029;
+    pub const INTERNAL: u32 = 6030;
+    /// D12: the aggregate receipt (appended after INTERNAL).
+    pub const AGGREGATE: u32 = 6031;
     /// Anchor ErrorCode::AccountNotSigner.
     pub const ANCHOR_NOT_SIGNER: u32 = 3010;
 }
@@ -495,6 +532,30 @@ impl Rig {
         (0..NUM_RECEIPTS).map(|f| self.svm.minimum_balance_for_rent_exemption(receipt_len(f))).sum()
     }
 
+    /// D12: rent of one aggregate receipt.
+    pub fn aggregate_rent(&self) -> u64 {
+        self.svm.minimum_balance_for_rent_exemption(AGGREGATE_BYTES)
+    }
+
+    /// D12: the aggregation of `buffer`'s receipts by `signer`; returns the aggregate's address with the outcome.
+    pub fn try_aggregate(&mut self, signer: &Keypair, buffer: &Address, receipts: &[Address], lease: Option<(u64, &Address)>) -> (Address, Result<Sent, Failed>) {
+        let agg = match lease {
+            None => per_flow_aggregate(buffer),
+            Some((n, _)) => leased_aggregate(buffer, n),
+        };
+        let ix = ix_aggregate(&signer.pubkey(), buffer, &agg, receipts, lease.map(|(_, l)| l));
+        (agg, self.send(&[ix], &[signer]))
+    }
+
+    /// D12: the honest aggregation by `submitter()` (the authority of the per-flow test buffers, the lessee of the
+    /// leased ones); returns the aggregate.
+    pub fn aggregate(&mut self, buffer: &Address, receipts: &[Address], lease: Option<(u64, &Address)>) -> Address {
+        let sub = submitter();
+        let (agg, r) = self.try_aggregate(&sub, buffer, receipts, lease);
+        r.unwrap_or_else(|f| panic!("aggregate: {:?}\n{:#?}", f.err, &f.logs[f.logs.len().saturating_sub(12)..]));
+        agg
+    }
+
     pub fn try_finalize(
         &mut self,
         op: u8,
@@ -571,21 +632,21 @@ impl AirV2 for OffsetVjs {
     const NUM_PUBLIC_INPUTS: usize = <VjsAir<S> as AirV2>::NUM_PUBLIC_INPUTS;
     const NUM_CONSTRAINTS: usize = <VjsAir<S> as AirV2>::NUM_CONSTRAINTS;
     fn quotient_at_z(
-        z: Ext3,
+        z: Ext,
         cur: &<S as Shape>::Cols,
         next: &<S as Shape>::Cols,
         alphas: &<S as Shape>::Alphas,
         pi: &<S as Shape>::PiFelts,
-    ) -> Result<Ext3, Error> {
-        Ok(<VjsAir<S> as AirV2>::quotient_at_z(z, cur, next, alphas, pi)? + Ext3::ONE)
+    ) -> Result<Ext, Error> {
+        Ok(<VjsAir<S> as AirV2>::quotient_at_z(z, cur, next, alphas, pi)? + Ext::ONE)
     }
 }
 impl AirProver for OffsetVjs {
     const WITNESS_ROWS: usize = <VjsAir<S> as AirProver>::WITNESS_ROWS;
-    fn composition_on_lde(lde: &TraceLde<'_, S>, alphas: &<S as Shape>::Alphas, pi: &<S as Shape>::PiFelts) -> Vec<Ext3> {
+    fn composition_on_lde(lde: &TraceLde<'_, S>, alphas: &<S as Shape>::Alphas, pi: &<S as Shape>::PiFelts) -> Vec<Ext> {
         let mut q = <VjsAir<S> as AirProver>::composition_on_lde(lde, alphas, pi);
         for v in q.iter_mut() {
-            *v += Ext3::ONE;
+            *v += Ext::ONE;
         }
         q
     }
@@ -608,7 +669,7 @@ fn build_flow(name: &str) -> Flow {
     let t = std::time::Instant::now();
     let proof = match name {
         "final-poly" => {
-            prove_with_fault::<VjsAir<S>, H, _>(&input, &mut rng, Fault::FinalPolyCoeff { index: 5, delta: Ext3::ONE })
+            prove_with_fault::<VjsAir<S>, H, _>(&input, &mut rng, Fault::FinalPolyCoeff { index: 5, delta: Ext::ONE })
         }
         "phase2-offset" => prove::<OffsetVjs, H, _>(&input, &mut rng),
         _ => prove::<VjsAir<S>, H, _>(&input, &mut rng),

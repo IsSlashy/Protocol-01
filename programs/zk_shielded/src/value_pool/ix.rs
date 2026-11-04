@@ -630,10 +630,11 @@ const IX_VERIFIER: usize = 13;
 const IX_BUFFER: usize = 14;
 const IX_RENT_TO: usize = 15;
 const IX_CONSUMER: usize = 16;
-const IX_RCPT: usize = 17;
+/// D12: the aggregate receipt (the verifier checks it in finalize).
+const IX_AGG: usize = 17;
 
 pub fn vjs<'info>(signer: &Ai<'info>, rem: &[Ai<'info>]) -> Result<()> {
-    require!(rem.len() >= IX_RCPT + N_RCPT, VpError::Account);
+    require!(rem.len() >= IX_AGG + N_AGG, VpError::Account);
     let config = &rem[IX_CONFIG];
     let (vault, pot, queue, cpt, acc) = (&rem[IX_VAULT], &rem[IX_POT], &rem[IX_QUEUE], &rem[IX_CPT], &rem[IX_ACC]);
     let (tree_g, nft_ai, cur, next) = (&rem[IX_TREE], &rem[IX_NFT], &rem[IX_CUR], &rem[IX_NEXT]);
@@ -711,7 +712,7 @@ pub fn vjs<'info>(signer: &Ai<'info>, rem: &[Ai<'info>]) -> Result<()> {
     let (rec_hash, ext, leased) = {
         let b = buffer.try_borrow_data()?;
         require!(b.len() == BUF_SIZE, VpError::Verifier);
-        // WP10c: whether a lease record follows the receipts, read now: the CPI below closes a per-flow buffer
+        // WP10c: whether a lease record follows the aggregate, read now: the CPI below closes a per-flow buffer
         let leased = b[48] & 2 != 0;
         let r1 = &b[BUF_REC0..BUF_REC0 + REC_LEN];
         let r2 = &b[BUF_REC1..BUF_REC1 + REC_LEN];
@@ -754,9 +755,9 @@ pub fn vjs<'info>(signer: &Ai<'info>, rem: &[Ai<'info>]) -> Result<()> {
     if !pk_zero {
         claim_sig(ixs, &pi[pi::PK..pi::PK + 5], &digest)?;
     }
-    // WP10c: the two nullifier reservations, made by this submitter, follow the receipts (and the lease record)
+    // WP10c: the two nullifier reservations, made by this submitter, follow the aggregate (and the lease record)
     {
-        let at = IX_RCPT + N_RCPT + leased as usize;
+        let at = IX_AGG + N_AGG + leased as usize;
         require!(rem.len() >= at + 2, VpError::Reservation);
         reserve::consume(signer, &rem[at], &rem[at + 1], era, &nf1, &nf2)?;
     }
@@ -952,9 +953,9 @@ fn finalize_cpi<'info>(signer: &Ai<'info>, rem: &[Ai<'info>], pi: &[u64; 40]) ->
         AccountMeta::new_readonly(ckey, true),
     ];
     let mut infos = vec![buffer.clone(), rent_to.clone(), signer.clone(), consumer.clone()];
-    let n = N_RCPT + leased as usize;
-    require!(rem.len() >= IX_RCPT + n, VpError::Verifier);
-    for ai in &rem[IX_RCPT..IX_RCPT + n] {
+    let n = N_AGG + leased as usize;
+    require!(rem.len() >= IX_AGG + n, VpError::Verifier);
+    for ai in &rem[IX_AGG..IX_AGG + n] {
         metas.push(AccountMeta::new(*ai.key, false));
         infos.push(ai.clone());
     }
@@ -973,9 +974,12 @@ fn finalize_cpi<'info>(signer: &Ai<'info>, rem: &[Ai<'info>], pi: &[u64; 40]) ->
 
 // -------------------------------------------------------------- expire_lease
 
-/// rem: [config, pot (w), verifier, buffer, lease record (w), consumer PDA, leased receipts 0..N_RCPT (w)]
+/// rem: [config, pot (w), verifier, buffer, lease record (w), consumer PDA, then the expired nonce's leased receipts
+/// 0..N_RCPT (w), or its one aggregate receipt (w) once aggregated (D12)]; the verifier checks which and refuses
+/// anything else.
 pub fn expire_lease<'info>(_signer: &Ai<'info>, rem: &[Ai<'info>]) -> Result<()> {
-    require!(rem.len() >= 6 + N_RCPT, VpError::Account);
+    require!(rem.len() > 6, VpError::Account);
+    let held = (rem.len() - 6).min(N_RCPT);
     let (config, pot, verifier, buffer, lease, consumer) = (&rem[0], &rem[1], &rem[2], &rem[3], &rem[4], &rem[5]);
     let era = cfg_era(config)?;
     chk_key(pot, &stored_key(&config.try_borrow_data()?, C_POT), M_POT, era)?;
@@ -989,7 +993,7 @@ pub fn expire_lease<'info>(_signer: &Ai<'info>, rem: &[Ai<'info>]) -> Result<()>
         AccountMeta::new_readonly(ckey, true),
     ];
     let mut infos = vec![buffer.clone(), lease.clone(), pot.clone(), consumer.clone()];
-    for ai in &rem[6..6 + N_RCPT] {
+    for ai in &rem[6..6 + held] {
         metas.push(AccountMeta::new(*ai.key, false));
         infos.push(ai.clone());
     }

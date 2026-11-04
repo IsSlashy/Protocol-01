@@ -28,7 +28,7 @@ import { MAX_AUTO_RETRIES, mintedValue, OWN_EXIT_CAP_MAX_SECONDS, OWN_EXIT_CAP_M
 import { mergeNoteCopies, noteFromEntry, scanEvents, type RecoverScan, type StaticScan } from './scan';
 import type { Balance, ClaimRefund, CreatedWallet, DepositSigner, PaymentPlan, PayTo, PreparedPayment, SendResult, StyxEvent, StyxListener, StyxWalletDeps } from './types';
 import { claimExpiry, claimNoteFromLink, decodeClaimLink, encodeClaimLink, newLinkKey, refundNote, type ClaimLink } from '../claim';
-import { PROFILE_V48 } from '../constants';
+import { PROFILE_V61 } from '../constants';
 import { ed25519 } from '@noble/curves/ed25519.js';
 import { observedSlotMs, vjsNf1Of } from '../chain/poolChain';
 import { gridFirstSlot, maturityShown } from './maturity';
@@ -121,7 +121,7 @@ export function createStyxWallet(deps: StyxWalletDeps) {
     return params?.claimsOn ? randomBytes(rng, 32) : undefined;
   }
   function padSig(secret: Uint8Array | undefined, proof: Uint8Array, pub: Uint8Array, submitter: Uint8Array): Uint8Array | undefined {
-    return secret ? ed25519.sign(deps.w.vjs_digest(proof, pub, deps.pool.deployment, submitter, PROFILE_V48), secret) : undefined;
+    return secret ? ed25519.sign(deps.w.vjs_digest(proof, pub, deps.pool.deployment, submitter, PROFILE_V61), secret) : undefined;
   }
 
   /** Build one attempt and start its proof on the prover worker (nothing leaves the device). */
@@ -1255,7 +1255,7 @@ export function createStyxWallet(deps: StyxWalletDeps) {
       const proof = await run.proof;
       // the link's one-time key signs; a tampered link (a key that does not own this note) is refused here, before
       // any hand-over: the pool would refuse it too (claim_sig against the statement's PK)
-      const sig = ed25519.sign(deps.w.vjs_digest(proof, run.pub, deps.pool.deployment, submitter, PROFILE_V48), key);
+      const sig = ed25519.sign(deps.w.vjs_digest(proof, run.pub, deps.pool.deployment, submitter, PROFILE_V61), key);
       await writeHandoff(ctx, vp, run.at);
       const nf1 = toHex(run.at.statement.nf1);
       const landed = new Promise<bigint>((ok) => landings.set(nf1, ok));

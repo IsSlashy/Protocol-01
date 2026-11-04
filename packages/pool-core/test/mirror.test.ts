@@ -133,10 +133,17 @@ describe('mirror: records of a VJS landed by another submitter (chunk reader)', 
     const log = concat(ascii('P1V2VJS'), u32le(0), rb(32), rb(32), rb(32), rb(32), u32le(0), u32le(0), u32le(1), u64le(0n), u64le(1n), sha256(concat(recs[0], recs[1])), u64le(0n));
     const keys = Array.from({ length: 20 }, () => Keypair.generate().publicKey.toBase58());
     const buffer = keys[15];
-    const last = concat(rb(LAST_CHUNK_BYTES - 2 * RECORD_BYTES), recs[0], recs[1]);
+    // the records close the payload; at V61 the last chunk (2,432 bytes) is shorter than them (2,688), so they start in
+    // the chunk before it
+    const both = concat(recs[0], recs[1]);
+    const inPrev = Math.max(0, both.length - LAST_CHUNK_BYTES);
+    expect(inPrev).toBe(256);
+    const last = concat(rb(LAST_CHUNK_BYTES - (both.length - inPrev)), both.subarray(inPrev));
+    const prev = concat(rb(3_840 - inPrev), both.subarray(0, inPrev));
     const wc = (c: number, data: Uint8Array) => concat(Uint8Array.of(c), u32le(data.length), data);
-    // a last chunk whose records do not hash to the landed value is skipped
-    const onBuffer = [wc(CHUNKS - 2, rb(3_840)), wc(CHUNKS - 1, rb(LAST_CHUNK_BYTES)), wc(CHUNKS - 1, last)];
+    // a last chunk whose records do not hash to the landed value is skipped, and so is a chunk before it that does not
+    // carry their start
+    const onBuffer = [wc(CHUNKS - 2, rb(3_840)), wc(CHUNKS - 2, prev), wc(CHUNKS - 1, rb(LAST_CHUNK_BYTES)), wc(CHUNKS - 1, last)];
     const asked: string[] = [];
     const tx: RawTx = { slot: 10_005, blockTime: 1_800_000_005, err: null, logMessages: [`Program data: ${b64(log)}`], accountKeys: keys, vjsAccounts: keys.map((_, i) => i), preBalances: keys.map(() => 0), postBalances: keys.map(() => 0) };
     const rpc: MirrorRpc = {

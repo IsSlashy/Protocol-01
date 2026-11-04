@@ -6,10 +6,10 @@
 //! D-V21, the output minimum and abandon term of D-V5, and a nullifier that
 //! absorbs the note's position, the tree index and the era), with the
 //! monthly-envelope branch (okind 2) of SPEC-DELTA-SUBSCRIPTIONS 2.7, on the
-//! compact-v2 proof of profile V48 (and its fallback V36):
+//! compact-v2 proof of profile V61 (F_p^4, q = 61, lane ext4):
 //!
 //! - `layout.rs`: 61 constrained columns, 87 permutation slots of 32 rows,
-//!   3,898 witness rows (198 mask rows per column);
+//!   3,844 witness rows (252 mask rows per column);
 //! - `constraints.rs`: every constraint, written once for any field type
 //!   (`fe.rs`); the value sub-template is `template.rs`;
 //! - `air.rs`: `AirV2` (phase 2 at z) and, with feature `prover`,
@@ -43,4 +43,4 @@ pub mod template;
 #[cfg(feature = "prover")]
 pub mod trace;
 
-pub use air::{VjsAir, VjsAirV36, VjsAirV48};
+pub use air::{VjsAir, VjsAirV61};

@@ -11,7 +11,7 @@ import { claimSigOk } from '../src/relayer/claimSig.js';
 import { httpMirror, httpRelayer, type FetchLike } from '../src/transport/http.js';
 import { MemoryMedium, MemoryStore, type KeyValueStore } from '../src/vault.js';
 import { platformCsprng, randomBytes, type Csprng } from '../src/rng.js';
-import { DEFAULT_POOL_PARAMS, PROFILE_V48, type PoolParams } from '../src/constants.js';
+import { DEFAULT_POOL_PARAMS, PROFILE_V61, type PoolParams } from '../src/constants.js';
 import { h, w } from './fixture.js';
 import type { PoolChain } from '../src/wallet/types.js';
 import { SimPool } from './simpool.js';
@@ -22,9 +22,9 @@ export function world(o: { params?: Partial<PoolParams>; store?: KeyValueStore; 
   const sim = new SimPool(w, h);
   const relayer = createRelayer({
     endpoints: ['https://rpc-a.example', 'https://rpc-b.example'], transport: sim.transport(SUBMITTER), view: async () => sim.view(),
-    verifyProof: (s) => w.vjs_verify(s.proof, s.statement, sim.deployment, SUBMITTER, PROFILE_V48),
+    verifyProof: (s) => w.vjs_verify(s.proof, s.statement, sim.deployment, SUBMITTER, PROFILE_V61),
     rng: platformCsprng, epochSlots: 750n, store: o.store ?? new MemoryStore(), sleep: async () => {}, relayerKey: new PublicKey(SUBMITTER), log: () => {}, ready: o.ready,
-    claimOk: (s) => claimSigOk(s, (x) => w.vjs_digest(x.proof, x.statement, sim.deployment, SUBMITTER, PROFILE_V48)),
+    claimOk: (s) => claimSigOk(s, (x) => w.vjs_digest(x.proof, x.statement, sim.deployment, SUBMITTER, PROFILE_V61)),
   });
   const mirror = sim.mirror();
   const requests: { url: string; body?: Uint8Array; at: number }[] = [];

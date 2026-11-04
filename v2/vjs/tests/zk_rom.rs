@@ -1,5 +1,5 @@
 //! WP7: the inputs of the random-oracle residual of compact-v2 SPEC 12.5
-//! (Theorem H-ROM), measured on real VJS proofs at V48: N_u, the unopened
+//! (Theorem H-ROM), measured on real VJS proofs at V61: N_u, the unopened
 //! salted leaves per proof; N_P, the challenge-stream blocks of one replay
 //! (the points S_v2^ROM programs); nu, the proof-of-work nonce, over 32
 //! proofs of the 8 scenarios (okinds 0, 1 and 2). Every proof verifies. The

@@ -3,7 +3,7 @@
 
 use crate::hash::Sha256;
 use crate::Error;
-use p01_ext3::Felt;
+use p01_ext4::Felt;
 
 pub const STATEMENT_DS: &[u8; 16] = b"P01/v2/statement";
 

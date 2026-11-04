@@ -34,7 +34,7 @@ use std::vec::Vec;
 
 use crate::instance::{self, Tag};
 use crate::sym::{self, Linear};
-use p01_ext3::MODULUS;
+use p01_compact_v2::MODULUS;
 
 /// What a leaf ranges over.
 #[derive(Clone, Debug, PartialEq, Eq)]

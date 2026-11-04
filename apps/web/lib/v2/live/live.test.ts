@@ -15,7 +15,7 @@ import { httpMirror, httpRelayer, type FetchLike } from '../../../../../packages
 import { MemoryStore } from '../../../../../packages/pool-core/src/vault';
 import { platformCsprng, randomBytes } from '../../../../../packages/pool-core/src/rng';
 import { u64le } from '../../../../../packages/pool-core/src/felt';
-import { PROFILE_V48 } from '../../../../../packages/pool-core/src/constants';
+import { PROFILE_V61 } from '../../../../../packages/pool-core/src/constants';
 import { SUBMISSION_BYTES, decodeSubmission } from '../../../../../packages/pool-core/src/relayer/submission';
 import { decodeStatement } from '../../../../../packages/pool-core/src/vjs';
 import { h, w } from '../../../../../packages/pool-core/test/fixture';
@@ -63,9 +63,9 @@ function world() {
   const sim = new SimPool(w, h);
   const relayer = createRelayer({
     endpoints: ['https://rpc-a.example'], transport: sim.transport(SUBMITTER), view: async () => sim.view(),
-    verifyProof: (s) => w.vjs_verify(s.proof, s.statement, sim.deployment, SUBMITTER, PROFILE_V48),
+    verifyProof: (s) => w.vjs_verify(s.proof, s.statement, sim.deployment, SUBMITTER, PROFILE_V61),
     rng: platformCsprng, epochSlots: 750n, store: new MemoryStore(), sleep: async () => {}, relayerKey: new PublicKey(SUBMITTER), log: () => {},
-    claimOk: (s) => claimSigOk(s, (x) => w.vjs_digest(x.proof, x.statement, sim.deployment, SUBMITTER, PROFILE_V48)),
+    claimOk: (s) => claimSigOk(s, (x) => w.vjs_digest(x.proof, x.statement, sim.deployment, SUBMITTER, PROFILE_V61)),
   });
   const mirror = sim.mirror();
   const bodies: Uint8Array[] = [];

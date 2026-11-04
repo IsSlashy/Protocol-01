@@ -3,11 +3,13 @@
 //! the bound 32,089), and C = 105 constraints combined (`p01_vjs::constraints::
 //! NUM_CONSTRAINTS`); the shape draws 256 coefficients, so C = 256 is printed
 //! too. Profile V48 (q by the rule of founder decision D-V2) and its fallback
-//! V36. Every figure truncated to two decimals, with its regime.
+//! V36, both over F_p^3 and retired by lane ext4; then profile V61 (F_p^4,
+//! q = 61, g = 20), the shape compact-v2 implements since lane ext4. Every
+//! figure truncated to two decimals, with its regime.
 //!
 //! cargo run --release --manifest-path tools/security-levels/Cargo.toml --example wp5_vjs
 use p01_security_levels::calc::{self, Regime};
-use p01_security_levels::params::{profile_v36, profile_v48, Sampler, StarkParams, V2_VJS_QUANTUM_TARGET};
+use p01_security_levels::params::{profile_v36, profile_v48, profile_v61, Sampler, StarkParams, V2_VJS_QUANTUM_TARGET};
 
 const W_C: usize = 61;
 const C_REAL: usize = 105;
@@ -59,6 +61,7 @@ fn main() {
     for c in [C_REAL, 256] {
         show(&with(profile_v48(), c));
         show(&with(profile_v36(), c));
+        show(&StarkParams { constraint_bound: c, ..profile_v61() });
     }
     // The query rule of D-V2 at the real w_c: the smallest q whose Johnson
     // BCIKS20 quantum line reaches 64.

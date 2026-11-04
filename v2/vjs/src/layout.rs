@@ -19,10 +19,11 @@
 //! event rows of [`EVENT_SLOTS`]; the 42 links between two Merkle levels are
 //! selected by the path flag instead (the KIND column holds 2 during a path).
 //!
-//! The witness is `WITNESS_ROWS` = 3,898 rows (n minus the 198 mask rows of
-//! profile V48): 87 slots of work, then idle slots that only run the
-//! permutation, so that the transition zerofier excludes the 199 rows at the
-//! end of the trace and nothing else.
+//! The witness is `WITNESS_ROWS` = 3,844 rows (n minus the 252 mask rows of
+//! profile V61, lane ext4): 87 slots of work, then idle slots that only run
+//! the permutation, so that the transition zerofier excludes the 253 rows at
+//! the end of the trace and nothing else. Only this count and the idle slots
+//! moved from profile V48 (3,898 rows, 198 mask rows); no constraint did.
 
 /// Constrained columns of the VJS AIR (the shape's w_c).
 pub const W_C: usize = 61;
@@ -65,12 +66,12 @@ const _: () = assert!(BAL + 1 == W_C);
 // ---- rows ----------------------------------------------------------------------
 /// Rows of one slot.
 pub const SLOT_ROWS: usize = 32;
-/// Rows of the trace (profiles V48 and V36).
+/// Rows of the trace (profile V61).
 pub const TRACE_ROWS: usize = 4_096;
-/// The witness rows. Profile V48 leaves 198 mask rows (4q + 6 at q = 48);
-/// profile V36 needs 150, so the same witness leaves it 198 as well.
-pub const WITNESS_ROWS: usize = 3_898;
-/// Slots with at least one witness row (the last one, 121, has 26).
+/// The witness rows. Profile V61 leaves 252 mask rows (4q + 2e at q = 61,
+/// e = 4; `ProfileV61::MAX_WITNESS_ROWS`, which `air.rs` holds this to).
+pub const WITNESS_ROWS: usize = 3_844;
+/// Slots with at least one witness row (the last one, 120, has 4).
 pub const SLOTS: usize = WITNESS_ROWS.div_ceil(SLOT_ROWS);
 /// Slots whose 32 rows are all witness rows.
 pub const FULL_SLOTS: usize = WITNESS_ROWS / SLOT_ROWS;
@@ -83,9 +84,10 @@ pub const OUTPUT_SLOTS: usize = 6;
 /// Merkle levels.
 pub const DEPTH: usize = 22;
 
-const _: () = assert!(WORK_SLOTS == 87 && SLOTS == 122 && FULL_SLOTS == 121);
+const _: () = assert!(WORK_SLOTS == 87 && SLOTS == 121 && FULL_SLOTS == 120);
 const _: () = assert!(WORK_SLOTS * SLOT_ROWS == 2_784);
-const _: () = assert!(WITNESS_ROWS == 3_898 && TRACE_ROWS - WITNESS_ROWS == 198);
+const _: () = assert!(WITNESS_ROWS == 3_844 && TRACE_ROWS - WITNESS_ROWS == 252);
+const _: () = assert!(WITNESS_ROWS - FULL_SLOTS * SLOT_ROWS == 4);
 
 /// Row 0 of slot `s`.
 pub const fn load_row(s: usize) -> usize {

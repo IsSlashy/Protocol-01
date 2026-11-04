@@ -19,12 +19,12 @@ use p01_compact_v2::params::*;
 use p01_compact_v2::proof::ProofView;
 use p01_compact_v2::prover::{prove, prove_with_fault, AirProver, Fault, ProverInput, TraceLde};
 use p01_compact_v2::shape::FixedArray;
-use p01_compact_v2::statement::{digest_for_proof, PublicInputs, PublicStatement};
+use p01_compact_v2::statement::{digest_for_proof, PublicStatement};
 use p01_compact_v2::test_air::HashDrbg;
 use p01_compact_v2::verify::{
     finalize, recombine_quotient, replay_transcript, verify_fragment, verify_phase2, verify_proof, FragmentReceipt,
 };
-use p01_compact_v2::{Error, Ext3, Felt, Shape};
+use p01_compact_v2::{Error, Ext, Felt, Shape};
 use p01_transcript_v2::Sha2Backend as H;
 
 type Receipts<S> = <S as Shape>::Receipts;
@@ -102,7 +102,7 @@ fn every_honest_proof_has_the_fixed_length_whatever_the_witness_and_the_randomne
 
 /// Phase 2 under another digest: the replay stops at the proof of work (the
 /// nonce was ground for the proof's own digest; it passes another state with
-/// probability 2^-16), and if it passes, the receipts do not match.
+/// probability 2^-20), and if it passes, the receipts do not match.
 fn other_statement(res: Result<(u16, [u8; 32]), Error>) -> bool {
     matches!(res, Err(Error::Transcript(p01_transcript_v2::Error::PowRejected)) | Err(Error::Receipts))
 }
@@ -152,13 +152,13 @@ fn phase_2_checks_the_air_identity_at_z<S: Fixture>() {
     // Any change to one chunk value, one column value at z or at z·g, or one
     // public input breaks the identity.
     let mut f2 = frame;
-    f2.quot[7] += Ext3::ONE;
+    f2.quot[7] += Ext::ONE;
     assert_eq!(verify_phase2::<S::Main>(&ch, &f2, &pi), Err(Error::Phase2Mismatch));
     let mut f3 = frame;
-    f3.cur.as_mut()[S::CONSTRAINED_COLUMNS - 1] += Ext3::ONE;
+    f3.cur.as_mut()[S::CONSTRAINED_COLUMNS - 1] += Ext::ONE;
     assert_eq!(verify_phase2::<S::Main>(&ch, &f3, &pi), Err(Error::Phase2Mismatch));
     let mut f4 = frame;
-    f4.next.as_mut()[0] += Ext3::ONE;
+    f4.next.as_mut()[0] += Ext::ONE;
     assert_eq!(verify_phase2::<S::Main>(&ch, &f4, &pi), Err(Error::Phase2Mismatch));
     let mut pi2 = pi;
     pi2.as_mut()[<S::Main as AirV2>::NUM_PUBLIC_INPUTS - 1] += Felt::ONE;
@@ -204,14 +204,14 @@ impl<S: Fixture> AirV2 for PaddingProbeAir<S> {
     const CIRCUIT_ID: u16 = <S::Main as AirV2>::CIRCUIT_ID;
     const NUM_PUBLIC_INPUTS: usize = <S::Alt as AirV2>::NUM_PUBLIC_INPUTS;
     const NUM_CONSTRAINTS: usize = <S::Alt as AirV2>::NUM_CONSTRAINTS;
-    fn quotient_at_z(z: Ext3, cur: &S::Cols, next: &S::Cols, alphas: &S::Alphas, pi: &S::PiFelts) -> Result<Ext3, Error> {
+    fn quotient_at_z(z: Ext, cur: &S::Cols, next: &S::Cols, alphas: &S::Alphas, pi: &S::PiFelts) -> Result<Ext, Error> {
         S::Alt::quotient_at_z(z, cur, next, alphas, pi)
     }
 }
 
 impl<S: Fixture> AirProver for PaddingProbeAir<S> {
     const WITNESS_ROWS: usize = <S::Alt as AirProver>::WITNESS_ROWS;
-    fn composition_on_lde(lde: &TraceLde<'_, S>, alphas: &S::Alphas, pi: &S::PiFelts) -> Vec<Ext3> {
+    fn composition_on_lde(lde: &TraceLde<'_, S>, alphas: &S::Alphas, pi: &S::PiFelts) -> Vec<Ext> {
         S::Alt::composition_on_lde(lde, alphas, pi)
     }
 }
@@ -281,17 +281,17 @@ impl<S: Fixture, const OFF: i64> AirV2 for DegreeProbeAir<S, OFF> {
     const CIRCUIT_ID: u16 = <S::Main as AirV2>::CIRCUIT_ID;
     const NUM_PUBLIC_INPUTS: usize = <S::Main as AirV2>::NUM_PUBLIC_INPUTS;
     const NUM_CONSTRAINTS: usize = <S::Main as AirV2>::NUM_CONSTRAINTS;
-    fn quotient_at_z(z: Ext3, cur: &S::Cols, next: &S::Cols, alphas: &S::Alphas, pi: &S::PiFelts) -> Result<Ext3, Error> {
+    fn quotient_at_z(z: Ext, cur: &S::Cols, next: &S::Cols, alphas: &S::Alphas, pi: &S::PiFelts) -> Result<Ext, Error> {
         Ok(S::Main::quotient_at_z(z, cur, next, alphas, pi)? + z.exp_u64(Self::D))
     }
 }
 
 impl<S: Fixture, const OFF: i64> AirProver for DegreeProbeAir<S, OFF> {
     const WITNESS_ROWS: usize = <S::Main as AirProver>::WITNESS_ROWS;
-    fn composition_on_lde(lde: &TraceLde<'_, S>, alphas: &S::Alphas, pi: &S::PiFelts) -> Vec<Ext3> {
+    fn composition_on_lde(lde: &TraceLde<'_, S>, alphas: &S::Alphas, pi: &S::PiFelts) -> Vec<Ext> {
         let mut q = S::Main::composition_on_lde(lde, alphas, pi);
         for (v, x) in q.iter_mut().zip(lde.points()) {
-            *v += Ext3::from_base(x.exp(Self::D));
+            *v += Ext::from_base(x.exp(Self::D));
         }
         q
     }
@@ -328,17 +328,17 @@ impl<S: Fixture, const DELTA: i64, const EMPTY: bool> AirV2 for WrongLengthAir<S
     const CIRCUIT_ID: u16 = <S::Main as AirV2>::CIRCUIT_ID;
     const NUM_PUBLIC_INPUTS: usize = <S::Main as AirV2>::NUM_PUBLIC_INPUTS;
     const NUM_CONSTRAINTS: usize = <S::Main as AirV2>::NUM_CONSTRAINTS;
-    fn quotient_at_z(z: Ext3, cur: &S::Cols, next: &S::Cols, alphas: &S::Alphas, pi: &S::PiFelts) -> Result<Ext3, Error> {
+    fn quotient_at_z(z: Ext, cur: &S::Cols, next: &S::Cols, alphas: &S::Alphas, pi: &S::PiFelts) -> Result<Ext, Error> {
         S::Main::quotient_at_z(z, cur, next, alphas, pi)
     }
 }
 
 impl<S: Fixture, const DELTA: i64, const EMPTY: bool> AirProver for WrongLengthAir<S, DELTA, EMPTY> {
     const WITNESS_ROWS: usize = <S::Main as AirProver>::WITNESS_ROWS;
-    fn composition_on_lde(lde: &TraceLde<'_, S>, alphas: &S::Alphas, pi: &S::PiFelts) -> Vec<Ext3> {
+    fn composition_on_lde(lde: &TraceLde<'_, S>, alphas: &S::Alphas, pi: &S::PiFelts) -> Vec<Ext> {
         let mut q = S::Main::composition_on_lde(lde, alphas, pi);
         let len = if EMPTY { 0 } else { (S::LDE_SIZE as i64 + DELTA) as usize };
-        q.resize(len, Ext3::ZERO);
+        q.resize(len, Ext::ZERO);
         q
     }
 }
@@ -364,7 +364,7 @@ fn the_prover_refuses_a_layer_5_of_degree_final_poly_len_or_more<S: Fixture>() {
     // and at the highest coefficient above the bound.
     assert_eq!((S::FINAL_POLY_LEN, S::FINAL_DOMAIN), (S::SPEC_FINAL_POLY_LEN, S::SPEC_FINAL_DOMAIN));
     for index in [S::FINAL_POLY_LEN, S::FINAL_DOMAIN - 1] {
-        let fault = Fault::Layer5AboveBound { index, delta: Ext3::ONE };
+        let fault = Fault::Layer5AboveBound { index, delta: Ext::ONE };
         assert_eq!(
             prove_with_fault::<S::Main, H, _>(&input, &mut main_rng::<S>(n, 0), fault),
             Err(Error::ProverInvariant),
@@ -403,26 +403,24 @@ fn a_mask_row_takes_any_value<S: Fixture>() {
     assert_eq!(verify_proof::<S::Main, H>(&proof, &pi, &DEPLOYMENT, &SUBMITTER).map(|v| v.0), Ok(<S::Main as AirV2>::CIRCUIT_ID));
 }
 
-/// Profile R's statement encodings (C6v2 and C7v2).
+/// A V61 statement is its circuit id and its 40 limbs, as given; a
+/// non-canonical limb is refused when the statement becomes felts, in every
+/// slot (the profile-R encodings of C6v2 and C7v2 went with that profile).
 #[test]
-fn the_public_input_encodings_of_profile_r_are_the_documented_ones() {
-    // Insert: C ‖ old_root ‖ new_root ‖ leaf_index ‖ 0 0 0.
-    let limbs = insert_pi(3).to_limbs();
-    assert_eq!(&limbs[13..], &[0, 0, 0]);
-    assert_eq!(limbs[12], 1_003);
-    if let PublicInputs::Insert { commitment, .. } = insert_pi(3) {
-        assert_eq!(&limbs[..4], &commitment.limbs());
+fn a_statement_with_a_non_canonical_limb_is_refused() {
+    let st = <ProfileV61 as Fixture>::main_pi(3);
+    assert_eq!(st.circuit_id, CIRCUIT_VJS);
+    assert_eq!(st.limbs.len(), 40);
+    let felts = st.to_felts().expect("canonical");
+    assert!(felts.iter().zip(st.limbs.iter()).all(|(f, l)| f.as_u64() == *l));
+    for slot in [0, 4, 39] {
+        for v in [p01_ext4::MODULUS, u64::MAX] {
+            let mut bad = st;
+            bad.limbs[slot] = v;
+            assert_eq!(bad.to_felts(), Err(Error::PublicInputs), "slot {slot}, limb {v}");
+        }
+        let mut edge = st;
+        edge.limbs[slot] = p01_ext4::MODULUS - 1;
+        assert!(edge.to_felts().is_ok(), "slot {slot}: p - 1 is canonical");
     }
-    // Spend: N ‖ root ‖ pool_tag ‖ bind.
-    if let PublicInputs::Spend { bind, .. } = spend_pi(3) {
-        assert_eq!(&spend_pi(3).to_limbs()[12..], &bind.limbs());
-    }
-    // The statement the verifier takes carries the circuit id and these limbs.
-    let st = spend_pi(3).statement();
-    assert_eq!((st.circuit_id, st.limbs), (CIRCUIT_SPEND, spend_pi(3).to_limbs()));
-    assert_eq!(insert_pi(3).statement().circuit_id, CIRCUIT_INSERT);
-    // A non-canonical limb is refused when the statement becomes felts.
-    let mut bad = st;
-    bad.limbs[4] = p01_ext3::MODULUS;
-    assert_eq!(bad.to_felts(), Err(Error::PublicInputs));
 }

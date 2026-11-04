@@ -1,5 +1,5 @@
 //! The witness builder (feature `prover`): a witness of R_VJS laid out in the
-//! 61 × 3,898 witness rows of `layout.rs`, slot by slot, following the event
+//! 61 × 3,844 witness rows of `layout.rs`, slot by slot, following the event
 //! schedule of `constraints::events` (the range checks are read from it).
 //!
 //! [`Hooks`] let a test deviate at one step while every later step follows the
@@ -17,7 +17,7 @@ use crate::native::{pi, Public, Witness, D4};
 use crate::p2::{self, dom, len, IV_MERKLE};
 use crate::template::{self as tpl, QInputs, Quantity};
 use p01_compact_v2::prover::Trace;
-use p01_ext3::Felt;
+use p01_compact_v2::Felt;
 
 fn f(v: u64) -> Felt {
     Felt::from_u64_reduced(v)

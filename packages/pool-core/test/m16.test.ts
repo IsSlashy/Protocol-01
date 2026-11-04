@@ -11,7 +11,7 @@
 import { describe, expect, it } from 'vitest';
 import { createRelayer, encodeSubmission, ACK_BYTES, type RelayerPoolView, type Submission } from '../src/relayer/index.js';
 import { computeExt, decodeStatement, encodeStatement, type Statement } from '../src/vjs.js';
-import { F, PROOF_BYTES_V48, RECORD_BYTES } from '../src/constants.js';
+import { F, PROOF_BYTES_V61, RECORD_BYTES } from '../src/constants.js';
 import { platformCsprng, randomBytes } from '../src/rng.js';
 import { MemoryStore } from '../src/vault.js';
 import { toHex } from '../src/felt.js';
@@ -28,7 +28,7 @@ function makeSub(mode: 'immediate' | 'discreet'): Submission {
     tLo: 1_000n, tHi: 2_500n, pk: new Uint8Array(40), ext: new Uint8Array(32), vMin: BOUNDS.vMin, g: 0n, era: 0n,
   };
   st.ext = computeExt(POOL, recipient, records[0], records[1], st.era, st.g);
-  return { mode, kind: 'real', statement: encodeStatement(st), proof: rb(PROOF_BYTES_V48), records, recipient };
+  return { mode, kind: 'real', statement: encodeStatement(st), proof: rb(PROOF_BYTES_V61), records, recipient };
 }
 
 const view = (): RelayerPoolView => ({

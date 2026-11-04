@@ -10,11 +10,11 @@
 
 use p01_compact_v2::envelope::*;
 use p01_compact_v2::lease::*;
-use p01_compact_v2::params::ProfileV48;
+use p01_compact_v2::params::ProfileV61;
 use p01_compact_v2::Shape;
 use p01_transcript_v2::Sha2Backend as H;
 
-type S = ProfileV48;
+type S = ProfileV61;
 const PROGRAM: [u8; 32] = [0x71; 32];
 const OPERATOR: [u8; 32] = [0x0B; 32];
 const OTHER: [u8; 32] = [0x07; 32];

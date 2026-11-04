@@ -20,7 +20,7 @@ import { MemoryStore } from '../src/vault.js';
 import { createProverClient, inlineBackend } from '../src/prover/client.js';
 import { createRelayer } from '../src/relayer/index.js';
 import { claimSigOk } from '../src/relayer/claimSig.js';
-import { DEFAULT_POOL_PARAMS, PROFILE_V48 } from '../src/constants.js';
+import { DEFAULT_POOL_PARAMS, PROFILE_V61 } from '../src/constants.js';
 import { platformCsprng, randomBytes } from '../src/rng.js';
 import { parsePoolLog } from '../src/chain/logs.js';
 import { localKeyFromSignature, openPrivateBalance } from '../src/easy.js';
@@ -364,9 +364,9 @@ function setting(tamper?: (u: URL, b: Uint8Array) => Uint8Array) {
   const sim = new SimPool(w, h);
   const relayer = createRelayer({
     endpoints: ['https://rpc-a.example'], transport: sim.transport(SUBMITTER), view: async () => sim.view(),
-    verifyProof: (s) => w.vjs_verify(s.proof, s.statement, sim.deployment, SUBMITTER, PROFILE_V48),
+    verifyProof: (s) => w.vjs_verify(s.proof, s.statement, sim.deployment, SUBMITTER, PROFILE_V61),
     rng: platformCsprng, epochSlots: 750n, store: new MemoryStore(), sleep: async () => {}, relayerKey: new PublicKey(SUBMITTER), log: () => {},
-    claimOk: (s) => claimSigOk(s, (x) => w.vjs_digest(x.proof, x.statement, sim.deployment, SUBMITTER, PROFILE_V48)),
+    claimOk: (s) => claimSigOk(s, (x) => w.vjs_digest(x.proof, x.statement, sim.deployment, SUBMITTER, PROFILE_V61)),
   });
   const mirror = sim.mirror();
   const urls: string[] = [];

@@ -10,7 +10,7 @@ use std::str::FromStr;
 use litesvm::LiteSVM;
 use p01_compact_v2::envelope::buffer_account_bytes;
 use p01_compact_v2::layout::chunk_range;
-use p01_compact_v2::params::ProfileV48;
+use p01_compact_v2::params::ProfileV61;
 use p01_compact_v2::prover::{prove, ProverInput};
 use p01_compact_v2::shape::Shape;
 use p01_compact_v2::statement::digest_for_proof;
@@ -42,16 +42,18 @@ mod guards;
 mod v1pools;
 #[path = "value_pool/deposit_fee.rs"]
 mod deposit_fee;
+#[path = "value_pool/vjs_edges.rs"]
+mod vjs_edges;
 
 #[path = "../../../v2/vjs/tests/common/mod.rs"]
 #[allow(dead_code)]
 mod vjs;
 
-type S = ProfileV48;
+type S = ProfileV61;
 const NUM_CHUNKS: usize = <S as Shape>::NUM_CHUNKS;
 const NUM_FRAGMENTS: usize = <S as Shape>::NUM_FRAGMENTS;
-/// Phase 2 runs in 3 permissionless parts (p01_stark_verifier_v2 NUM_PARTS).
-const NUM_PARTS: usize = 3;
+/// Phase 2 runs in PHASE2_PARTS permissionless parts (p01_stark_verifier_v2 NUM_PARTS).
+const NUM_PARTS: usize = p01_vjs::air::PHASE2_PARTS;
 const NUM_RECEIPTS: usize = NUM_FRAGMENTS + NUM_PARTS;
 const BUFFER_BYTES: usize = buffer_account_bytes::<S>();
 const CU_LIMIT: u32 = 1_400_000;
@@ -130,6 +132,20 @@ fn stage_pda(sub: &Address) -> Address {
 }
 fn rcpt(buffer: &Address, f: u8) -> Address {
     Address::find_program_address(&[b"p01v2-rcpt", buffer.as_ref(), &[f]], &verifier_id()).0
+}
+/// D12: the per-flow aggregate receipt the pool transaction names.
+fn agg(buffer: &Address) -> Address {
+    Address::find_program_address(&[b"p01v2-agg", buffer.as_ref()], &verifier_id()).0
+}
+/// D12 + WP10c: a leased buffer's receipt f, aggregate, and lease record (verifier PDAs).
+fn lrcpt(buffer: &Address, nonce: u64, f: u8) -> Address {
+    Address::find_program_address(&[b"p01v2-lrcpt", buffer.as_ref(), &nonce.to_le_bytes(), &[f]], &verifier_id()).0
+}
+fn lagg(buffer: &Address, nonce: u64) -> Address {
+    Address::find_program_address(&[b"p01v2-lagg", buffer.as_ref(), &nonce.to_le_bytes()], &verifier_id()).0
+}
+fn lease_pda(buffer: &Address) -> Address {
+    Address::find_program_address(&[b"p01v2-lease", buffer.as_ref()], &verifier_id()).0
 }
 fn rd(d: &[u8], o: usize) -> u64 {
     u64::from_le_bytes(d[o..o + 8].try_into().unwrap())
@@ -592,6 +608,20 @@ impl Pool {
             };
             self.must(&[ix], &[&rel], "verify_phase2_part");
         }
+        // D12: the aggregation, signed by the buffer authority (the relayer)
+        let mut accounts = vec![
+            AccountMeta::new(rel.pubkey(), true),
+            AccountMeta::new_readonly(buf.pubkey(), false),
+            AccountMeta::new(agg(&buf.pubkey()), false),
+            AccountMeta::new_readonly(system_id(), false),
+        ];
+        for fr in 0..NUM_RECEIPTS as u8 {
+            accounts.push(AccountMeta::new(rcpt(&buf.pubkey(), fr), false));
+        }
+        let ix = Instruction { program_id: verifier_id(), accounts, data: disc("aggregate_receipts").to_vec() };
+        let s = self.must(&[ix], &[&rel], "aggregate_receipts");
+        static ONCE: std::sync::Once = std::sync::Once::new();
+        ONCE.call_once(|| measure(&format!("aggregate_receipts (per-flow, 20 receipts) cu={} size={} accounts={}", s.cu, s.size, s.accounts)));
         buf.pubkey()
     }
 
@@ -614,8 +644,8 @@ impl Pool {
         let st = stage_pda(&who.pubkey());
         static ONCE: std::sync::Once = std::sync::Once::new();
         ONCE.call_once(|| {
-            let n = 1 + NUM_CHUNKS + NUM_FRAGMENTS + NUM_PARTS + b.len().div_ceil(800) + 1;
-            measure(&format!("relayer transactions per VJS with a per-flow buffer: init_buffer 1 + write_chunk {NUM_CHUNKS} + verify_fragment {NUM_FRAGMENTS} + verify_phase2_part {NUM_PARTS} + vp_stage_write {} ({} B) + vp_vjs 1 = {n}", b.len().div_ceil(800), b.len()));
+            let n = 1 + NUM_CHUNKS + NUM_FRAGMENTS + NUM_PARTS + 1 + b.len().div_ceil(800) + 1;
+            measure(&format!("relayer transactions per VJS with a per-flow buffer: init_buffer 1 + write_chunk {NUM_CHUNKS} + verify_fragment {NUM_FRAGMENTS} + verify_phase2_part {NUM_PARTS} + aggregate_receipts 1 + vp_stage_write {} ({} B) + vp_vjs 1 = {n}", b.len().div_ceil(800), b.len()));
         });
         for (k, chunk) in b.chunks(800).enumerate() {
             let mut args = ((k * 800) as u32).to_le_bytes().to_vec();
@@ -668,10 +698,9 @@ impl Pool {
             AccountMeta::new(*rent_to, false),
             AccountMeta::new_readonly(consumer(), false),
         ];
-        for fr in 0..NUM_RECEIPTS as u8 {
-            rem.push(AccountMeta::new(rcpt(buffer, fr), false));
-        }
-        // WP10c: the two reservations of the submitter's staged nullifiers follow the receipts
+        // D12: the one aggregate receipt
+        rem.push(AccountMeta::new(agg(buffer), false));
+        // WP10c: the two reservations of the submitter's staged nullifiers follow the aggregate
         if let Some([n1, n2]) = self.staged.borrow().get(who).copied() {
             rem.push(AccountMeta::new(self.res_pda(&n1), false));
             rem.push(AccountMeta::new(self.res_pda(&n2), false));
@@ -693,6 +722,98 @@ impl Pool {
         all.extend_from_slice(pre);
         all.push(ix);
         let r = self.send_raw(&all, &[&rel], &rel);
+        if r.is_ok() {
+            self.nfm[g as usize].insert_pair(&fl.nfs[0], &fl.nfs[1]);
+            let cur = self.cur_tree() as usize;
+            self.leaves[cur].push([f(pi[12]), f(pi[13]), f(pi[14]), f(pi[15])]);
+            self.leaves[cur].push([f(pi[16]), f(pi[17]), f(pi[18]), f(pi[19])]);
+        }
+        r
+    }
+
+    /// D12 + WP10c: a flow on a PUBLIC pool buffer (authority: the payer) leased by the relayer for 150 slots: the
+    /// lease (bond 10,000,000, its 20 receipts of nonce 1), 61 chunk writes, 16 fragments and 4 parts with the lease
+    /// record, then the lessee's aggregation. Returns the buffer (nonce 1).
+    fn upload_leased(&mut self, fl: &Flow) -> Address {
+        let buf = Keypair::new();
+        let (b, lr) = (buf.pubkey(), lease_pda(&buf.pubkey()));
+        let rel = self.relayer.insecure_clone();
+        let p = self.payer.pubkey();
+        let r = self.rent(BUFFER_BYTES);
+        let init = Instruction {
+            program_id: verifier_id(),
+            accounts: vec![AccountMeta::new(p, true), AccountMeta::new(b, true), AccountMeta::new(lr, false), AccountMeta::new_readonly(system_id(), false)],
+            data: disc("init_pool_buffer").to_vec(),
+        };
+        self.must(&[ix_create(&p, &b, r, BUFFER_BYTES as u64, &verifier_id()), init], &[&buf], "init pool buffer");
+        let rs: Vec<Address> = (0..NUM_RECEIPTS as u8).map(|f| lrcpt(&b, 1, f)).collect();
+        let mut acc = vec![AccountMeta::new(rel.pubkey(), true), AccountMeta::new(b, false), AccountMeta::new(lr, false), AccountMeta::new_readonly(system_id(), false)];
+        acc.extend(rs.iter().map(|k| AccountMeta::new(*k, false)));
+        let mut data = disc("lease").to_vec();
+        data.extend_from_slice(&10_000_000u64.to_le_bytes());
+        data.extend_from_slice(&150u64.to_le_bytes());
+        self.must(&[Instruction { program_id: verifier_id(), accounts: acc, data }], &[&rel], "lease");
+        for c in 0..NUM_CHUNKS {
+            let (a, e) = chunk_range::<S>(c);
+            let mut data = disc("write_chunk").to_vec();
+            data.push(c as u8);
+            data.extend_from_slice(&((e - a) as u32).to_le_bytes());
+            data.extend_from_slice(&fl.payload[a..e]);
+            let accounts = vec![AccountMeta::new(rel.pubkey(), true), AccountMeta::new(b, false), AccountMeta::new_readonly(lr, false)];
+            self.must(&[Instruction { program_id: verifier_id(), accounts, data }], &[&rel], "leased write_chunk");
+        }
+        for f in 0..NUM_FRAGMENTS as u8 {
+            let mut data = disc("verify_fragment").to_vec();
+            data.extend_from_slice(&fl.digest);
+            data.push(f);
+            let accounts = vec![
+                AccountMeta::new(self.payer.pubkey(), true),
+                AccountMeta::new_readonly(b, false),
+                AccountMeta::new(rs[f as usize], false),
+                AccountMeta::new_readonly(lr, false),
+            ];
+            self.must(&[Instruction { program_id: verifier_id(), accounts, data }], &[], "leased verify_fragment");
+        }
+        for part in 0..NUM_PARTS as u8 {
+            let mut data = disc("verify_phase2_part").to_vec();
+            for v in &fl.pi {
+                data.extend_from_slice(&v.to_le_bytes());
+            }
+            data.extend_from_slice(&rel.pubkey().to_bytes());
+            data.push(part);
+            let accounts = vec![
+                AccountMeta::new(rel.pubkey(), true),
+                AccountMeta::new_readonly(b, false),
+                AccountMeta::new(rs[NUM_FRAGMENTS + part as usize], false),
+                AccountMeta::new_readonly(lr, false),
+            ];
+            self.must(&[Instruction { program_id: verifier_id(), accounts, data }], &[&rel], "leased verify_phase2_part");
+        }
+        let mut accounts = vec![
+            AccountMeta::new(rel.pubkey(), true),
+            AccountMeta::new_readonly(b, false),
+            AccountMeta::new(lagg(&b, 1), false),
+            AccountMeta::new_readonly(system_id(), false),
+        ];
+        accounts.extend(rs.iter().map(|k| AccountMeta::new(*k, false)));
+        accounts.push(AccountMeta::new_readonly(lr, false));
+        self.must(&[Instruction { program_id: verifier_id(), accounts, data: disc("aggregate_receipts").to_vec() }], &[&rel], "leased aggregate_receipts");
+        b
+    }
+
+    /// vp_vjs of the relayer on a leased buffer (nonce 1): the leased aggregate where the per-flow one goes, then
+    /// the lease record, then the reservations. `edit` changes the account list before sending (refusal cases).
+    fn submit_leased(&mut self, fl: &Flow, buffer: &Address, recipient: &Address, edit: &dyn Fn(&mut Vec<AccountMeta>)) -> Result<Sent, Failed> {
+        let rel = self.relayer.insecure_clone();
+        let pi = fl.pi;
+        let g = pi[38];
+        self.stage(&rel, &pi, fl.row, g, &fl.nfs);
+        let mut ix = self.vjs_ix(&rel.pubkey(), g, recipient, buffer, &rel.pubkey());
+        let at = ix.accounts.iter().position(|a| a.pubkey == agg(buffer)).expect("the aggregate");
+        ix.accounts[at] = AccountMeta::new(lagg(buffer, 1), false);
+        ix.accounts.insert(at + 1, AccountMeta::new(lease_pda(buffer), false));
+        edit(&mut ix.accounts);
+        let r = self.send_raw(&[ix_cu(CU_LIMIT), ix], &[&rel], &rel);
         if r.is_ok() {
             self.nfm[g as usize].insert_pair(&fl.nfs[0], &fl.nfs[1]);
             let cur = self.cur_tree() as usize;
@@ -876,6 +997,21 @@ fn x_of(inp: &Input, sk: &D4) -> [u64; 4] {
     limbs(&inp.x(&native::nk(sk)))
 }
 
+/// Lane ext4: the pool's copy of the verifier's buffer layout and receipt
+/// count (value_pool/mod.rs) is compact-v2's for the verifier's shape V61, and
+/// the receipt count is the verifier's fragments plus its phase-2 parts.
+#[test]
+fn the_pool_buffer_layout_and_receipt_count_are_the_verifiers() {
+    use p01_compact_v2::envelope::buf_record;
+    assert_eq!(vp::BUF_SIZE, BUFFER_BYTES);
+    assert_eq!((vp::BUF_REC0, vp::BUF_REC1), (buf_record::<S>(0), buf_record::<S>(1)));
+    assert_eq!(vp::BUF_REC1 + vp::REC_LEN, vp::BUF_SIZE);
+    assert_eq!(vp::N_RCPT, NUM_RECEIPTS);
+    // D12: the pool transaction names the one aggregate receipt
+    assert_eq!(vp::N_AGG, 1);
+    assert_eq!(<S as Shape>::PROOF_BYTES, 230_144);
+}
+
 // =====================================================================================
 
 /// The whole flow; the pool transactions land (phase 2 by CPI to the real verifier).
@@ -1047,6 +1183,29 @@ fn value_pool_end_to_end() {
         let ix = pl.vjs_ix(&mallory.pubkey(), 0, &none, &buf1, &rel);
         assert!(pl.send_raw(&[ix_cu(CU_LIMIT), ix], &[&mallory], &mallory).is_err(), "submitter not the signer");
     }
+    // D12: the pool transaction naming an aggregate the verifier did not write for this statement and buffer:
+    // another flow's aggregate (buf_dup's, a real aggregate of another buffer and statement), and an address
+    // nothing was written at. Both refused by the verifier's finalize through the CPI (Aggregate, 6031).
+    for (what, other) in [("another flow's aggregate", agg(&buf_dup)), ("an aggregate never written", agg(&Keypair::new().pubkey()))] {
+        let relk = pl.relayer.insecure_clone();
+        pl.stage(&relk, &fl1.pi, row0, 0, &fl1.nfs);
+        let mut ix = pl.vjs_ix(&rel, 0, &none, &buf1, &rel);
+        let at = ix.accounts.iter().position(|a| a.pubkey == agg(&buf1)).expect("vp_vjs names buf1's aggregate");
+        ix.accounts[at] = AccountMeta::new(other, false);
+        let e = pl.send_raw(&[ix_cu(CU_LIMIT), ix], &[&relk], &relk).err().expect(what);
+        assert_eq!(e.code(), Some(6031), "{what}: {:?} {:#?}", e.err, &e.logs[e.logs.len().saturating_sub(6)..]);
+    }
+    // WP10c + D12: a per-flow vp_vjs that stops after its aggregate (no reservations): the CPI forwards exactly the
+    // aggregate (a per-flow buffer has no lease record), finalize passes, and the reservation rule refuses (9148).
+    {
+        let relk = pl.relayer.insecure_clone();
+        pl.stage(&relk, &fl1.pi, row0, 0, &fl1.nfs);
+        let mut ix = pl.vjs_ix(&rel, 0, &none, &buf1, &rel);
+        let at = ix.accounts.iter().position(|a| a.pubkey == agg(&buf1)).unwrap();
+        ix.accounts.truncate(at + 1);
+        let e = pl.send_raw(&[ix_cu(CU_LIMIT), ix], &[&relk], &relk).err().expect("no reservations");
+        assert_eq!(e.code(), Some(9148), "no reservations: {:?} {:#?}", e.err, &e.logs[e.logs.len().saturating_sub(6)..]);
+    }
     // ext mismatch through the records: fl1's proof with other records in its buffer
     {
         let buf_rec = pl.upload(&fl1, Some(&records("other")));
@@ -1126,11 +1285,30 @@ fn value_pool_end_to_end() {
     });
     assert_eq!(pl.submit(&fl2, &buf2, &fl2.pi.clone(), &carol.pubkey()).err().unwrap().code(), Some(code::LIMIT_OUT), "L_out");
     pl.patch(&cfgk, |d| d.copy_from_slice(&saved));
+    // g is the current tree: the cur account must be that tree (ix.rs:686-687), another account is refused
+    {
+        let relk = pl.relayer.insecure_clone();
+        let g2 = fl2.pi[38];
+        assert_eq!(g2, pl.cur_tree());
+        pl.stage(&relk, &fl2.pi, fl2.row, g2, &fl2.nfs);
+        let mut ix = pl.vjs_ix(&rel, g2, &carol.pubkey(), &buf2, &rel);
+        assert_eq!(ix.accounts[9].pubkey, tree_pda(0, g2));
+        ix.accounts[9] = AccountMeta::new(Keypair::new().pubkey(), false);
+        let e = pl.send_raw(&[ix_cu(CU_LIMIT), ix], &[&relk], &relk).err().expect("a cur account that is not the current tree");
+        assert_eq!(e.code(), Some(code::ACCOUNT), "cur is not g's tree: {:?}", e.err);
+    }
 
     let s2 = pl.submit(&fl2, &buf2, &fl2.pi.clone(), &carol.pubkey()).unwrap_or_else(|e| panic!("vjs 2: {:?} {:#?}", e.err, &e.logs[e.logs.len().saturating_sub(16)..]));
     measure(&format!("vp_vjs exit (different gaps) cu={} size={} accounts={}", s2.cu, s2.size, s2.accounts));
     assert_eq!(pl.bal(&carol.pubkey()), vexit, "the exit pays V_exit");
     assert_eq!(pl.monitor(), (0, 0), "monitor after the exit");
+    // the limiter after the exit: this epoch's payouts and fees grow by V_exit and F (ix.rs:782-784)
+    {
+        let e2 = pl.slot / params[vp::P_E];
+        let (lp0, lf0) = if rd(&saved, vp::C_LIM_EPOCH) == e2 { (rd(&saved, vp::C_LIM_PAY), rd(&saved, vp::C_LIM_FEE)) } else { (0, 0) };
+        let c = pl.data(&cfgk);
+        assert_eq!((rd(&c, vp::C_LIM_EPOCH), rd(&c, vp::C_LIM_PAY), rd(&c, vp::C_LIM_FEE)), (e2, lp0 + vexit, lf0 + f_), "the limiter after the exit");
+    }
 
     // ---- donation step: 1 lamport to the vault and to the pot; everything still runs ----
     let p = pl.payer.pubkey();
@@ -1149,9 +1327,47 @@ fn value_pool_end_to_end() {
     let w3 = Witness { sk: sk_a, inputs: [vjs::dummy_input("wp8-d3"), in_chg], outputs: [out_d, out_c2], delta: 0 };
     pl.warp(pl.row(row2).2 + 3);
     let fl3 = pl.prove("pay-2", w3, row2, 0, none);
-    let buf3 = pl.upload(&fl3, None);
-    let s3 = pl.submit(&fl3, &buf3, &fl3.pi.clone(), &none).unwrap_or_else(|e| panic!("vjs 3: {:?} {:#?}", e.err, &e.logs[e.logs.len().saturating_sub(16)..]));
-    measure(&format!("vp_vjs internal after donation cu={}", s3.cu));
+    // D12 + WP10c: this flow runs on a public pool buffer leased by the relayer, so the pool's own suite lands a
+    // leased flow: the leased aggregate, then the lease record, then the reservations.
+    let buf3 = pl.upload_leased(&fl3);
+    let lr3 = lease_pda(&buf3);
+    // without the lease record (the per-flow layout), or naming the per-flow aggregate address: refused
+    let e = pl
+        .submit_leased(&fl3, &buf3, &none, &|a| {
+            let i = a.iter().position(|m| m.pubkey == lr3).unwrap();
+            a.remove(i);
+        })
+        .err()
+        .expect("no lease record");
+    assert!(e.code().is_some(), "no lease record: {:?}", e.err);
+    let e = pl
+        .submit_leased(&fl3, &buf3, &none, &|a| {
+            let i = a.iter().position(|m| m.pubkey == lagg(&buf3, 1)).unwrap();
+            a[i] = AccountMeta::new(agg(&buf3), false);
+        })
+        .err()
+        .expect("per-flow aggregate");
+    assert_eq!(e.code(), Some(6031), "the per-flow aggregate of a leased buffer: {:?}", e.err);
+    let rel_before3 = pl.bal(&rel);
+    let agg_rent3 = pl.bal(&lagg(&buf3, 1));
+    assert_eq!(agg_rent3, pl.rent(105), "the leased aggregate's rent");
+    // v_out = 0: the recipient account is not bound (ext takes zeros, ix.rs:719), so any account may stand there
+    let stranger3 = Keypair::new().pubkey();
+    let s3 = pl.submit_leased(&fl3, &buf3, &stranger3, &|_| {}).unwrap_or_else(|e| panic!("vjs 3: {:?} {:#?}", e.err, &e.logs[e.logs.len().saturating_sub(16)..]));
+    measure(&format!("vp_vjs internal after donation, on a leased pool buffer cu={} size={} accounts={}", s3.cu, s3.size, s3.accounts));
+    assert_eq!(pl.bal(&lagg(&buf3, 1)), 0, "the leased aggregate closed");
+    assert_eq!(pl.bal(&stranger3), 0, "v_out = 0 pays nobody");
+    assert!(pl.bal(&buf3) > 0, "the pool buffer stays, free for the next lease");
+    // the lessee gets its share of F, the bond and the aggregate's rent back (and the reservations' rent and bonds);
+    // it paid the stage writes, the reservation and the pool transaction
+    assert!(pl.bal(&rel) + 100_000 >= rel_before3 + (f_ - 938) + 10_000_000 + agg_rent3, "lessee repaid");
+    let mut acc = vec![AccountMeta::new(rel, true), AccountMeta::new(buf3, false), AccountMeta::new(lr3, false), AccountMeta::new_readonly(system_id(), false)];
+    acc.extend((0..NUM_RECEIPTS as u8).map(|f| AccountMeta::new(lrcpt(&buf3, 2, f), false)));
+    let mut data = disc("lease").to_vec();
+    data.extend_from_slice(&10_000_000u64.to_le_bytes());
+    data.extend_from_slice(&150u64.to_le_bytes());
+    let relk = pl.relayer.insecure_clone();
+    pl.must(&[Instruction { program_id: verifier_id(), accounts: acc, data }], &[&relk], "the buffer leased again: the pool tx released it");
     assert_eq!(pl.monitor(), (1, 1));
     pl.flush_all();
 
@@ -1590,14 +1806,89 @@ fn value_pool_expire_lease_surplus() {
     pl.warp(to);
     let pot = pl.pot();
     let pot_before = pl.bal(&pot);
+    // D12: the pool forwards what follows its 6 accounts (up to N_RCPT); one receipt of a flow never aggregated is
+    // neither its aggregate nor its 20 receipts, so the verifier refuses it.
+    {
+        let mut ix = exp_ix(&pl);
+        ix.accounts.truncate(ix.accounts.len() - (NUM_RECEIPTS - 1));
+        assert!(pl.send(&[ix], &[]).is_err(), "expire_lease with one receipt of an unaggregated lease");
+        assert_eq!(pl.bal(&pot), pot_before);
+        let mut ix = exp_ix(&pl);
+        ix.accounts.truncate(ix.accounts.len() - NUM_RECEIPTS);
+        assert!(pl.send(&[ix], &[]).is_err(), "expire_lease with nothing after the 6 accounts");
+    }
     let ix = exp_ix(&pl);
     let s = pl.must(&[ix], &[], "expire_lease after expiry");
     let moved = pl.bal(&pot) - pot_before;
     let surplus = rd(&pl.data(&pot), vp::POT_SURPLUS);
-    measure(&format!("vp_expire_lease cu={} moved {moved} lamports to the pot (bond 10,000,000 + 11 receipts' rent), surplus {surplus}", s.cu));
+    measure(&format!("vp_expire_lease cu={} moved {moved} lamports to the pot (bond 10,000,000 + {} receipts' rent), surplus {surplus}", s.cu, vp::N_RCPT));
     assert_eq!(surplus, moved);
     assert!(moved > 10_000_000);
     assert_eq!(pl.monitor(), (0, 0), "monitor after expire_lease");
+
+    // D12: an AGGREGATED lease expired through the pool. Lease 2 of the same buffer; its 20 receipts are marked
+    // verified with one transcript state in place (the aggregation reads only that; the proofs are the verifier
+    // suite's), the lessee aggregates, the lease expires: the pool forwards the one aggregate that follows its 6
+    // accounts, and the verifier sends the bond and the aggregate's rent to the pot.
+    let mut acc2 = vec![
+        AccountMeta::new(rel.pubkey(), true),
+        AccountMeta::new(bk, false),
+        AccountMeta::new(lease_rec, false),
+        AccountMeta::new_readonly(system_id(), false),
+    ];
+    let rs2: Vec<Address> = (0..NUM_RECEIPTS as u8).map(|fr| lrc(2, fr)).collect();
+    acc2.extend(rs2.iter().map(|k| AccountMeta::new(*k, false)));
+    let mut data = disc("lease").to_vec();
+    data.extend_from_slice(&10_000_000u64.to_le_bytes());
+    data.extend_from_slice(&150u64.to_le_bytes());
+    pl.must(&[Instruction { program_id: verifier_id(), accounts: acc2, data }], &[&rel], "lease 2");
+    for k in &rs2 {
+        pl.patch(k, |d| {
+            d[41] = 1;
+            d[48..80].copy_from_slice(&[7u8; 32]);
+        });
+    }
+    let lagg = move |n: u64| Address::find_program_address(&[b"p01v2-lagg", bk.as_ref(), &n.to_le_bytes()], &verifier_id()).0;
+    let mut acc3 = vec![
+        AccountMeta::new(rel.pubkey(), true),
+        AccountMeta::new_readonly(bk, false),
+        AccountMeta::new(lagg(2), false),
+        AccountMeta::new_readonly(system_id(), false),
+    ];
+    acc3.extend(rs2.iter().map(|k| AccountMeta::new(*k, false)));
+    acc3.push(AccountMeta::new_readonly(lease_rec, false));
+    pl.must(&[Instruction { program_id: verifier_id(), accounts: acc3, data: disc("aggregate_receipts").to_vec() }], &[&rel], "aggregate lease 2");
+    let agg_rent = pl.bal(&lagg(2));
+    assert_eq!(agg_rent, pl.rent(105), "the aggregate's rent");
+    let exp2 = |pl: &Pool, tail: &[Address]| {
+        let mut rem = vec![
+            AccountMeta::new_readonly(pl.config(), false),
+            AccountMeta::new(pl.pot(), false),
+            AccountMeta::new_readonly(verifier_id(), false),
+            AccountMeta::new_readonly(bk, false),
+            AccountMeta::new(lease_rec, false),
+            AccountMeta::new_readonly(consumer(), false),
+        ];
+        rem.extend(tail.iter().map(|k| AccountMeta::new(*k, false)));
+        vp_ix("vp_expire_lease", &pl.payer.pubkey(), rem, &[])
+    };
+    let to = pl.slot + 151;
+    pl.warp(to);
+    let pot_before = pl.bal(&pot);
+    // The closed receipts, or the aggregate of another nonce (never written): refused, nothing moves.
+    let ix = exp2(&pl, &rs2);
+    assert!(pl.send(&[ix], &[]).is_err(), "expire an aggregated lease with its closed receipts");
+    let ix = exp2(&pl, &[lagg(1)]);
+    assert!(pl.send(&[ix], &[]).is_err(), "expire with another nonce's aggregate");
+    assert_eq!(pl.bal(&pot), pot_before);
+    let ix = exp2(&pl, &[lagg(2)]);
+    let s = pl.must(&[ix], &[], "expire an aggregated lease");
+    let moved2 = pl.bal(&pot) - pot_before;
+    measure(&format!("vp_expire_lease of an aggregated lease cu={} moved {moved2} lamports to the pot (bond 10,000,000 + the aggregate's {agg_rent})", s.cu));
+    assert_eq!(moved2, 10_000_000 + agg_rent);
+    assert_eq!(rd(&pl.data(&pot), vp::POT_SURPLUS), surplus + moved2);
+    assert_eq!(pl.bal(&lagg(2)), 0, "the aggregate closed");
+    assert_eq!(pl.monitor(), (0, 0), "monitor after the aggregated expire_lease");
 }
 
 /// SD 12.4 nullifier tree (ix): an empty slot opened as the low leaf (index at

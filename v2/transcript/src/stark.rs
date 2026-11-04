@@ -14,11 +14,9 @@
 
 use core::num::NonZeroU64;
 
-use p01_ext3::{Ext3, EXT3_BYTES};
-
 use crate::hash::Sha256;
 use crate::transcript::Transcript;
-use crate::{Error, Step};
+use crate::{Error, Ext, Step, EXT_BYTES};
 
 /// Shape of one proof. Fixed per (version, air_id), so the statement digest
 /// commits to it indirectly.
@@ -94,9 +92,9 @@ impl<H: Sha256> StarkTranscript<H> {
 
     /// Length and canonicity of a run of encoded extension elements.
     fn canonical_exts(step: Step, count: usize, data: &[u8]) -> Result<(), Error> {
-        Self::len_is(step, count * EXT3_BYTES, data.len())?;
-        for (i, c) in data.as_chunks::<EXT3_BYTES>().0.iter().enumerate() {
-            if Ext3::from_bytes(c).is_err() {
+        Self::len_is(step, count * EXT_BYTES, data.len())?;
+        for (i, c) in data.as_chunks::<EXT_BYTES>().0.iter().enumerate() {
+            if Ext::from_bytes(c).is_err() {
                 return Err(Error::NonCanonical { step, index: i });
             }
         }
@@ -116,7 +114,7 @@ impl<H: Sha256> StarkTranscript<H> {
         Ok(())
     }
 
-    pub fn draw_composition_coeffs(&mut self, out: &mut [Ext3]) -> Result<(), Error> {
+    pub fn draw_composition_coeffs(&mut self, out: &mut [Ext]) -> Result<(), Error> {
         self.expect(Step::CompositionCoeffs)?;
         Self::len_is(Step::CompositionCoeffs, self.p.num_composition_coeffs, out.len())?;
         self.t.challenge_exts(Step::CompositionCoeffs, 0, out);
@@ -130,7 +128,7 @@ impl<H: Sha256> StarkTranscript<H> {
         Ok(())
     }
 
-    pub fn draw_ood_point(&mut self) -> Result<Ext3, Error> {
+    pub fn draw_ood_point(&mut self) -> Result<Ext, Error> {
         self.expect(Step::OodPoint)?;
         let z = self.t.challenge_ood_point();
         self.next = Some(Step::OodEvals);
@@ -138,7 +136,7 @@ impl<H: Sha256> StarkTranscript<H> {
     }
 
     /// The OOD evaluations exactly as they appear in the proof:
-    /// `num_ood_evals` canonical 24-byte extension elements.
+    /// `num_ood_evals` canonical 32-byte extension elements.
     pub fn absorb_ood_evals(&mut self, evals: &[u8]) -> Result<(), Error> {
         self.expect(Step::OodEvals)?;
         Self::canonical_exts(Step::OodEvals, self.p.num_ood_evals, evals)?;
@@ -147,7 +145,7 @@ impl<H: Sha256> StarkTranscript<H> {
         Ok(())
     }
 
-    pub fn draw_deep_coeffs(&mut self, out: &mut [Ext3]) -> Result<(), Error> {
+    pub fn draw_deep_coeffs(&mut self, out: &mut [Ext]) -> Result<(), Error> {
         self.expect(Step::DeepCoeffs)?;
         Self::len_is(Step::DeepCoeffs, self.p.num_deep_coeffs, out.len())?;
         self.t.challenge_exts(Step::DeepCoeffs, 0, out);
@@ -169,7 +167,7 @@ impl<H: Sha256> StarkTranscript<H> {
         Ok(())
     }
 
-    pub fn draw_fri_fold(&mut self) -> Result<Ext3, Error> {
+    pub fn draw_fri_fold(&mut self) -> Result<Ext, Error> {
         self.expect(Step::FriFold)?;
         let beta = self.t.challenge_ext(Step::FriFold, self.layer);
         self.layer += 1;

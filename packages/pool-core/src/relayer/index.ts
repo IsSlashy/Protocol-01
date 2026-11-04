@@ -22,7 +22,7 @@ export * from './submission';
 export * from './checks';
 export * from './guards';
 
-/** The chain side of one flow (lease or tx A, 46 chunks, 8 fragments + 3 parts, pool tx). */
+/** The chain side of one flow (lease or tx A, 61 chunks, 16 fragments + 4 parts, pool tx). */
 export interface FlowTransport {
   /** runs the whole flow; chunk and fragment sends fan out over the endpoint list; resolves with the pool tx signature */
   runFlow(sub: Submission, opts: { openNextTree: boolean; endpoints: readonly string[]; maxTx?: number; jobId?: string }): Promise<string>;

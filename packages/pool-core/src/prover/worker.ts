@@ -7,7 +7,7 @@
 // @ts-ignore: generated wasm-bindgen glue (types in p01_v2.d.ts)
 import * as glue from '../../wasm/p01_v2';
 import { V2_WASM_BASE64 } from './v2WasmData';
-import { PROFILE_V48 } from '../constants';
+import { PROFILE_V61 } from '../constants';
 import type { V2Wasm } from '../hashes';
 
 let w: (V2Wasm & { initSync(o: { module: BufferSource }): unknown }) | null = null;
@@ -24,7 +24,7 @@ function load() {
 self.onmessage = (ev: MessageEvent<{ id: number; witness: Uint8Array; statement: Uint8Array; deployment: Uint8Array; submitter: Uint8Array }>) => {
   const { id, witness, statement, deployment, submitter } = ev.data;
   try {
-    const proof = load().vjs_prove(witness, statement, deployment, submitter, PROFILE_V48);
+    const proof = load().vjs_prove(witness, statement, deployment, submitter, PROFILE_V61);
     witness.fill(0);
     (self as unknown as Worker).postMessage({ id, proof }, [proof.buffer]);
   } catch (e) {

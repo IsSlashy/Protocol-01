@@ -99,8 +99,7 @@ dependencies = [
 name = "p01-compact-v2"
 version = "0.1.0"
 dependencies = [
- "p01-ext3",
- "p01-poseidon2",
+ "p01-ext4",
  "p01-transcript-v2",
 ]
 
@@ -113,6 +112,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "p01-ext4"
+version = "0.1.0"
+dependencies = [
+ "p01-ext3",
+ "proptest",
+]
+
+[[package]]
 name = "p01-poseidon2"
 version = "0.1.0"
 
@@ -120,7 +127,7 @@ version = "0.1.0"
 name = "p01-transcript-v2"
 version = "0.1.0"
 dependencies = [
- "p01-ext3",
+ "p01-ext4",
  "proptest",
  "sha2",
 ]
@@ -130,7 +137,6 @@ name = "p01-vjs"
 version = "0.1.0"
 dependencies = [
  "p01-compact-v2",
- "p01-ext3",
  "p01-poseidon2",
  "p01-transcript-v2",
 ]

@@ -1,6 +1,6 @@
-//! WP7 V1 and V9 (compact-v2 SPEC 12.7) on real VJS proofs at V48.
+//! WP7 V1 and V9 (compact-v2 SPEC 12.7) on real VJS proofs at V61.
 //! V1: every byte of the wire lies in exactly one named field, and the value
-//! fields carry exactly the 9,798 base dimensions of the IOP view; a next-row
+//! fields carry exactly the 13,842 base dimensions of the IOP view; a next-row
 //! block or an R value at z put back on the wire breaks the count (controls).
 //! V9: two proofs of one witness share no trace or quotient leaf salt, and no
 //! salt repeats across leaves; the same randomness twice gives the same proof
@@ -16,7 +16,7 @@ use p01_compact_v2::layout::*;
 use p01_compact_v2::params::{COMMITMENT_BYTES, FRI_COMMITTED_LAYERS};
 use p01_compact_v2::proof::ProofView;
 use p01_compact_v2::shape::Shape;
-use p01_ext3::Felt;
+use p01_compact_v2::Felt;
 use p01_transcript_v2::Sha2Backend;
 use p01_vjs::native::Public;
 use zk::*;
@@ -79,14 +79,14 @@ fn tiling(f: &[Field]) -> (bool, usize, usize) {
 }
 
 #[test]
-fn v1_every_byte_of_a_vjs_proof_is_in_one_named_field_and_the_view_is_9798_dims() {
+fn v1_every_byte_of_a_vjs_proof_is_in_one_named_field_and_the_view_is_13842_dims() {
     let sc = claim();
     let proof = prove_h::<Sha2Backend>(&honest(&sc), &mut rng("v1"));
     let f = fields(false, false);
     let (ok, len, dims) = tiling(&f);
     assert!(ok && len == proof.len() && len == <S as Shape>::PROOF_BYTES, "exact tiling");
     assert_eq!(dims, <S as Shape>::VIEW_DIMS);
-    assert_eq!(dims, 9_798);
+    assert_eq!(dims, 13_842);
     assert_eq!(values(&proof).len(), dims, "the V8 extraction reads the same coordinates");
     for x in f.iter().filter(|x| x.3 > 0) {
         for w in proof[x.1..x.1 + x.2].chunks(FELT_BYTES) {

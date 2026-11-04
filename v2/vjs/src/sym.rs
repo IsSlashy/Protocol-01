@@ -12,7 +12,7 @@ use std::string::{String, ToString};
 use std::vec::Vec;
 
 use crate::fe::Fe;
-use p01_ext3::{Ext3, Felt, MODULUS};
+use p01_compact_v2::{Ext, Felt, MODULUS};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Node {
@@ -115,7 +115,7 @@ impl Fe for Sym {
     fn felt(v: Felt) -> Self {
         Sym::constant(v.as_u64())
     }
-    fn weigh(self, _alpha: Ext3) -> Ext3 {
+    fn weigh(self, _alpha: Ext) -> Ext {
         panic!("a symbolic term has no value to weigh")
     }
 }

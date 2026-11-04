@@ -11,7 +11,7 @@ import { cheapReject, DEFAULT_ABUSE, type AbuseConfig } from '../src/relayer/gua
 import { createChainRunner, type RpcLike } from '../src/relayer/runner.js';
 import { computeExt, decodeStatement, encodeStatement, type Statement } from '../src/vjs.js';
 import { NfModel } from '../src/chain/nft.js';
-import { F, PROOF_BYTES_V48, RECORD_BYTES } from '../src/constants.js';
+import { F, PROOF_BYTES_V61, RECORD_BYTES } from '../src/constants.js';
 import { platformCsprng, randomBytes } from '../src/rng.js';
 import { MemoryStore } from '../src/vault.js';
 import { toHex } from '../src/felt.js';
@@ -29,7 +29,7 @@ function makeSub(over: Partial<Statement> = {}): Submission {
     pk: new Uint8Array(40), ext: new Uint8Array(32), vMin: BOUNDS.vMin, g: 0n, era: 0n, ...over,
   };
   st.ext = computeExt(POOL, recipient, records[0], records[1], st.era, st.g);
-  return { mode: 'immediate', kind: 'real', statement: encodeStatement(st), proof: rb(PROOF_BYTES_V48), records, recipient };
+  return { mode: 'immediate', kind: 'real', statement: encodeStatement(st), proof: rb(PROOF_BYTES_V61), records, recipient };
 }
 
 function view(over: Partial<RelayerPoolView> = {}): RelayerPoolView {

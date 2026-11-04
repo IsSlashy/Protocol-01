@@ -3,7 +3,8 @@
 //! so each output is exactly uniform given uniform chunks.
 
 use core::num::NonZeroU64;
-use p01_ext3::{Ext3, Felt};
+use crate::Ext;
+use p01_ext4::Felt;
 
 /// A source of uniform 64-bit chunks (the transcript's challenge stream).
 pub trait ChunkSource {
@@ -30,19 +31,20 @@ pub fn felt<S: ChunkSource>(s: &mut S) -> Felt {
     }
 }
 
-/// Uniform on F_p^3: three base elements, c0 then c1 then c2.
-pub fn ext3<S: ChunkSource>(s: &mut S) -> Ext3 {
+/// Uniform on F_p^4: four base elements, c0 then c1 then c2 then c3.
+pub fn ext<S: ChunkSource>(s: &mut S) -> Ext {
     let c0 = felt(s);
     let c1 = felt(s);
     let c2 = felt(s);
-    Ext3::new(c0, c1, c2)
+    let c3 = felt(s);
+    Ext::new(c0, c1, c2, c3)
 }
 
-/// Uniform on F_p^3 \ F_p: redraw while the candidate lies in the base field
-/// (where it could hit the trace or evaluation domain). Probability 2^-128 per draw.
-pub fn ext3_outside_base<S: ChunkSource>(s: &mut S) -> Ext3 {
+/// Uniform on F_p^4 \ F_p: redraw while the candidate lies in the base field
+/// (where it could hit the trace or evaluation domain). Probability 2^-192 per draw.
+pub fn ext_outside_base<S: ChunkSource>(s: &mut S) -> Ext {
     loop {
-        let z = ext3(s);
+        let z = ext(s);
         if !z.is_base() {
             return z;
         }

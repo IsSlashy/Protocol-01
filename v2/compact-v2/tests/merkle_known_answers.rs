@@ -8,9 +8,8 @@
 //! written as numbers (here, and per shape in `each_shape::Expect`):
 //!
 //! - salted leaf (trace, quotient) = H(0x00 ‖ tree_id ‖ salt ‖ lo ‖ hi):
-//!   578 and 418 bytes hashed for profile R, 1,058 and 418 for profiles V48
-//!   and V36;
-//!   unsalted leaf (FRI layers 1 to 4) = H(0x00 ‖ tree_id ‖ lo ‖ hi), 50 bytes
+//!   1,074 and 546 bytes hashed for profile V61 (32-byte F_p^4 values);
+//!   unsalted leaf (FRI layers 1 to 4) = H(0x00 ‖ tree_id ‖ lo ‖ hi), 66 bytes
 //!   hashed; tree_id 0 = trace, 1 = quotient, 1 + i = FRI layer i; lo and hi
 //!   are the wire encodings of the values at pair positions j and j + size/2;
 //! - node = H(0x01 ‖ left ‖ right);
@@ -20,8 +19,8 @@
 //! - salt(tree, j) = H("P01/v2/leaf-salt" ‖ seed ‖ u8(tree_id) ‖ u32le(j)).
 //!
 //! The leaf format is the same for every shape (WP4b changes no rule of
-//! SPEC §4); only the tree sizes, the row width and the offsets move (V36 has
-//! V48's trees and offsets; its proof opens 36 queries instead of 48).
+//! SPEC §4); only the tree sizes, the row width, the value width and the
+//! offsets move (lane ext4 moved them from V48's to V61's, 2026-11-03).
 //!
 //! The hash is `Sha2Backend` on one contiguous byte string, and
 //! `the_hash_is_sha256_by_its_published_test_vectors` holds it to published
@@ -63,7 +62,7 @@ use p01_compact_v2::prover::{AirProver, Csprng, TraceLde};
 use p01_compact_v2::shape::FixedArray;
 use p01_compact_v2::test_air::test_witness_rows;
 use p01_compact_v2::verify::replay_transcript;
-use p01_compact_v2::{Ext3, Felt, ProfileR, ProfileV36, ProfileV48, Shape};
+use p01_compact_v2::{Ext, Felt, ProfileV61, Shape};
 use p01_transcript_v2::{Sha256, Sha2Backend as H};
 
 // ---- SPEC §4, as written there --------------------------------------------
@@ -86,7 +85,7 @@ const H_TRACE_CAP: usize = 40;
 const H_QUOTIENT_CAP: usize = 1_064;
 const CAP_BYTES: usize = 1_024;
 const Q_TRACE_LO: usize = 0;
-const QROW_BYTES: usize = 192;
+const QROW_BYTES: usize = 256;
 
 // ---- raw SHA-256 over the byte strings of SPEC §4 ---------------------------
 
@@ -176,16 +175,16 @@ struct Rebuild {
     /// The trace-tree columns on D0, natural order.
     trace: Vec<Vec<Felt>>,
     /// The 8 randomized chunks on D0, natural order.
-    chunks: Vec<Vec<Ext3>>,
+    chunks: Vec<Vec<Ext>>,
     /// Committed FRI layers 1..=4 (index 0 is layer 1), natural order.
-    fri: Vec<Vec<Ext3>>,
+    fri: Vec<Vec<Ext>>,
 }
 
 /// SPEC §6.2: q in blocks of m coefficients (the top block takes the rest),
 /// then ĉ_0 = q_0 + X^m·t_1, ĉ_i = q_i - t_i + X^m·t_(i+1), ĉ_7 = q_7 - t_7.
-fn split<S: Shape>(q: &[Ext3], t: &[Vec<Ext3>]) -> Vec<Vec<Ext3>> {
+fn split<S: Shape>(q: &[Ext], t: &[Vec<Ext>]) -> Vec<Vec<Ext>> {
     let (m, k) = (S::QUOTIENT_STRIDE, QUOTIENT_SEGMENTS);
-    let mut chunks = vec![vec![Ext3::ZERO; S::TRACE_LEN]; k];
+    let mut chunks = vec![vec![Ext::ZERO; S::TRACE_LEN]; k];
     for (i, chunk) in chunks.iter_mut().enumerate() {
         let end = if i == k - 1 { q.len() } else { (i + 1) * m };
         chunk[..end - i * m].copy_from_slice(&q[i * m..end]);
@@ -225,13 +224,13 @@ fn rebuild_of<S: Fixture>() -> Rebuild {
         rng.fill_felts(&mut c);
         columns.push(c);
     }
-    let t: Vec<Vec<Ext3>> = (0..QUOTIENT_SEGMENTS - 1)
+    let t: Vec<Vec<Ext>> = (0..QUOTIENT_SEGMENTS - 1)
         .map(|_| {
             (0..S::QUOTIENT_RANDOMIZER_LEN)
                 .map(|_| {
-                    let mut v = [Felt::ZERO; 3];
+                    let mut v = [Felt::ZERO; 4];
                     rng.fill_felts(&mut v);
-                    Ext3::new(v[0], v[1], v[2])
+                    Ext::new(v[0], v[1], v[2], v[3])
                 })
                 .collect()
         })
@@ -256,7 +255,7 @@ fn rebuild_of<S: Fixture>() -> Rebuild {
         ntt::coset_interpolate_ext(&<S::Main as AirProver>::composition_on_lde(&view, &ch.alphas, &pi), SHIFT);
     assert!(q[S::COMPOSITION_DEGREE_BOUND..].iter().all(|c| c.is_zero()), "q has degree < the bound");
     q.truncate(S::COMPOSITION_DEGREE_BOUND);
-    let chunks: Vec<Vec<Ext3>> =
+    let chunks: Vec<Vec<Ext>> =
         split::<S>(&q, &t).iter().map(|c| ntt::coset_evaluate_ext(c, S::LDE_LOG2, SHIFT)).collect();
 
     // Layer 0 (D̂ = D + R, never committed), by the verifier's formula at
@@ -265,16 +264,16 @@ fn rebuild_of<S: Fixture>() -> Rebuild {
     let frame = p.ood_frame().expect("OOD frame");
     let pre = DeepPrecomp::new(ch.z, S::OMEGA_TRACE, &frame, &ch.deep).expect("DEEP precomputation");
     let mut row = S::Row::filled(Felt::ZERO);
-    let d_hat: Vec<Ext3> = (0..S::LDE_SIZE)
+    let d_hat: Vec<Ext> = (0..S::LDE_SIZE)
         .map(|pos| {
             for (c, v) in row.as_mut().iter_mut().enumerate() {
                 *v = trace[c][pos];
             }
-            let quot: [Ext3; QUOTIENT_SEGMENTS] = core::array::from_fn(|k| chunks[k][pos]);
+            let quot: [Ext; QUOTIENT_SEGMENTS] = core::array::from_fn(|k| chunks[k][pos]);
             deep_at::<S>(&pre, &ch.deep, xs[pos], &row, &quot).expect("x is off {z, z·g}")
         })
         .collect();
-    let fold = |layer: &[Ext3], i: usize, beta: Ext3| -> Vec<Ext3> {
+    let fold = |layer: &[Ext], i: usize, beta: Ext| -> Vec<Ext> {
         let half = layer.len() / 2;
         (0..half)
             .map(|pos| fold_pair(layer[pos], layer[pos + half], xs[pos].exp(1u64 << i).inv().expect("y != 0"), beta))
@@ -297,21 +296,7 @@ trait Rebuilt: Fixture {
     fn rebuild() -> &'static Rebuild;
 }
 
-impl Rebuilt for ProfileR {
-    fn rebuild() -> &'static Rebuild {
-        static R: OnceLock<Rebuild> = OnceLock::new();
-        R.get_or_init(rebuild_of::<Self>)
-    }
-}
-
-impl Rebuilt for ProfileV48 {
-    fn rebuild() -> &'static Rebuild {
-        static R: OnceLock<Rebuild> = OnceLock::new();
-        R.get_or_init(rebuild_of::<Self>)
-    }
-}
-
-impl Rebuilt for ProfileV36 {
+impl Rebuilt for ProfileV61 {
     fn rebuild() -> &'static Rebuild {
         static R: OnceLock<Rebuild> = OnceLock::new();
         R.get_or_init(rebuild_of::<Self>)
@@ -398,10 +383,10 @@ fn the_quotient_tree_of_a_proof_is_spec_4_rebuilt_from_raw_sha256<S: Rebuilt>() 
     let pairs = S::SPEC_LDE_SIZE / 2;
     let [_, _, q_quot_lo, q_quot_salt, q_quot_path, _] = S::SPEC_QUERY_OFFSETS;
     let q_quot_hi = q_quot_lo + QROW_BYTES;
-    // lo and hi: ĉ_0..7 at positions j and j + |D0|/2, 24 bytes each (c0 ‖ c1 ‖ c2).
+    // lo and hi: ĉ_0..7 at positions j and j + |D0|/2, 32 bytes each (c0 ‖ c1 ‖ c2 ‖ c3).
     let row = |pos: usize| -> Vec<u8> { r.chunks.iter().flat_map(|c| c[pos].to_bytes()).collect() };
     let salts: Vec<[u8; 32]> = (0..pairs).map(|j| salt(&r.seed, QUOTIENT_ID, j)).collect();
-    assert_eq!(salted_leaf_preimage(QUOTIENT_ID, &salts[0], &row(0), &row(pairs)).len(), 418, "2 + 32 + 384 bytes");
+    assert_eq!(salted_leaf_preimage(QUOTIENT_ID, &salts[0], &row(0), &row(pairs)).len(), 546, "2 + 32 + 512 bytes");
     let leaves: Vec<[u8; 32]> =
         (0..pairs).map(|j| salted_leaf(QUOTIENT_ID, &salts[j], &row(j), &row(j + pairs))).collect();
     let lv = levels(leaves);
@@ -433,12 +418,12 @@ fn the_fri_trees_of_a_proof_are_spec_4_rebuilt_from_raw_sha256<S: Rebuilt>() {
     let r = S::rebuild();
     let q_fri = S::SPEC_QUERY_OFFSETS[5];
     // Offsets of the sibling and the path of layer k inside a query (SPEC §7:
-    // per committed layer, 24 bytes of sibling, then its path).
+    // per committed layer, 32 bytes of sibling, then its path).
     let mut q_fri_sibling = [0usize; 4];
     let mut off = q_fri;
     for (k, s) in q_fri_sibling.iter_mut().enumerate() {
         *s = off;
-        off += 24 + 32 * S::SPEC_FRI_TREES[k].2;
+        off += 32 + 32 * S::SPEC_FRI_TREES[k].2;
     }
     assert_eq!(off, S::SPEC_QUERY_BYTES, "the FRI openings end the query");
     // Fold 0 lands on position j of layer 1. At each committed layer the
@@ -452,7 +437,7 @@ fn the_fri_trees_of_a_proof_are_spec_4_rebuilt_from_raw_sha256<S: Rebuilt>() {
         assert_eq!(half, pairs, "layer {i}: pair leaves");
         let pair_bytes = |p: usize| (layer[p].to_bytes(), layer[p + half].to_bytes());
         let (lo0, hi0) = pair_bytes(0);
-        assert_eq!(unsalted_leaf_preimage(fri_id(i), &lo0, &hi0).len(), 50, "layer {i}: 2 + 48 bytes");
+        assert_eq!(unsalted_leaf_preimage(fri_id(i), &lo0, &hi0).len(), 66, "layer {i}: 2 + 64 bytes");
         let leaves: Vec<[u8; 32]> = (0..half)
             .map(|p| {
                 let (lo, hi) = pair_bytes(p);
@@ -469,11 +454,11 @@ fn the_fri_trees_of_a_proof_are_spec_4_rebuilt_from_raw_sha256<S: Rebuilt>() {
             let at = |off: usize, len: usize| query_bytes::<S>(r.proof, q, off, len);
             let (pair, other) = if *p < half { (*p, *p + half) } else { (*p - half, *p - half) };
             let computed = layer[*p].to_bytes();
-            let sibling = at(q_fri_sibling[k], 24);
+            let sibling = at(q_fri_sibling[k], 32);
             assert!(sibling == layer[other].to_bytes(), "layer {i}, query {q}: the sibling is the other slot");
             let (lo, hi): (&[u8], &[u8]) = if *p < half { (&computed, sibling) } else { (sibling, &computed) };
             let leaf = unsalted_leaf(fri_id(i), lo, hi);
-            let path = at(q_fri_sibling[k] + 24, 32 * siblings);
+            let path = at(q_fri_sibling[k] + 32, 32 * siblings);
             check_path(&lv, pair, leaf, path, header_cap, &format!("layer {i}, query {q}"));
             *p = pair;
         }

@@ -13,11 +13,11 @@
 
 use crate::params::{CHUNK_BYTES, COMMITMENT_BYTES, FRI_COMMITTED_LAYERS, NODE_BYTES, QUOTIENT_SEGMENTS};
 use crate::params::{CAP_HEIGHT, LEAF_SALT_BYTES};
-use crate::params::{ProfileR, ProfileV36, ProfileV48};
+use crate::params::ProfileV61;
 use crate::shape::{fragment_queries, Shape};
 
 pub const FELT_BYTES: usize = 8;
-pub const EXT_BYTES: usize = 24;
+pub const EXT_BYTES: usize = p01_transcript_v2::EXT_BYTES;
 
 pub const MAGIC: [u8; 4] = *b"P1V2";
 
@@ -46,19 +46,19 @@ pub const fn fri_layer_size<S: Shape>(i: usize) -> usize {
 pub const fn fri_tree_depth<S: Shape>(i: usize) -> u32 {
     S::LDE_LOG2 - 1 - i as u32
 }
-/// Siblings on a layer-`i` path (R: 8, 7, 6, 5; V48 and V36: 10, 9, 8, 7).
+/// Siblings on a layer-`i` path (V61: 10, 9, 8, 7).
 pub const fn fri_path_len<S: Shape>(i: usize) -> usize {
     (fri_tree_depth::<S>(i) - CAP_HEIGHT) as usize
 }
 
 // ---- one query (shape-independent part) -----------------------------------------
 /// The trace-tree row at pair index j (the point x_j) opens every query. A row
-/// is the w_c constrained felts, then the 3 mask felts (the coordinates of R
+/// is the w_c constrained felts, then the 4 mask felts (the coordinates of R
 /// at that point); the row at -x_j follows (`S::Q_TRACE_HI`).
 pub const Q_TRACE_LO: usize = 0;
 /// A leaf salt (SPEC §4). Not a field element: no canonicity check.
 pub const SALT_BYTES: usize = LEAF_SALT_BYTES;
-/// The k chunk values at one point, 24 bytes each.
+/// The k chunk values at one point, 32 bytes each.
 pub const QROW_BYTES: usize = QUOTIENT_SEGMENTS * EXT_BYTES;
 
 /// Offset, inside a query, of the sibling of committed layer `i` (1..=4).
@@ -96,26 +96,11 @@ pub const fn chunk_range<S: Shape>(c: usize) -> (usize, usize) {
 }
 
 // Pins: SPEC.md §7 states these numbers; a change to a parameter must move them.
-// Profile R, the committed WP4 format.
-const _: () = assert!(ProfileR::HEADER_BYTES == 8_640);
-const _: () = assert!(ProfileR::Q_TRACE_SALT == 544 && ProfileR::Q_QUOT_SALT == 1_248 && ProfileR::Q_FRI == 1_568);
-const _: () = assert!(ProfileR::QUERY_BYTES == 2_496);
-const _: () = assert!(ProfileR::PROOF_BYTES == 98_496);
-const _: () = assert!(fragment_range::<ProfileR>(1).1 - fragment_range::<ProfileR>(1).0 == 22_464);
-const _: () = assert!(ProfileR::NUM_CHUNKS == 26);
-const _: () = assert!(FRI_COMMITTED_LAYERS == 4 && ProfileR::NUM_CHUNKS <= 64); // the buffer's chunk bitmap is a u64
-// Profile V48 at w_c = 61 [WP5]: SPEC.md §19 and SPEC-DELTA-V2-VALUE §1.2.
-const _: () = assert!(ProfileV48::HEADER_BYTES == 12_384);
-const _: () = assert!(ProfileV48::Q_TRACE_SALT == 1_024 && ProfileV48::Q_QUOT_SALT == 1_792 && ProfileV48::Q_FRI == 2_176);
-const _: () = assert!(ProfileV48::QUERY_BYTES == 3_360);
-const _: () = assert!(ProfileV48::PROOF_BYTES == 173_664);
-const _: () = assert!(fragment_range::<ProfileV48>(1).1 - fragment_range::<ProfileV48>(1).0 == 20_160);
-const _: () = assert!(ProfileV48::NUM_CHUNKS == 46 && ProfileV48::NUM_CHUNKS <= 64);
-// Profile V36 at w_c = 61 [WP5]: V48's header and query layout, 36 queries
-// (SPEC.md §19.5 and SPEC-DELTA-V2-VALUE §2.1, row V36).
-const _: () = assert!(ProfileV36::HEADER_BYTES == 12_384);
-const _: () = assert!(ProfileV36::Q_TRACE_SALT == 1_024 && ProfileV36::Q_QUOT_SALT == 1_792 && ProfileV36::Q_FRI == 2_176);
-const _: () = assert!(ProfileV36::QUERY_BYTES == 3_360);
-const _: () = assert!(ProfileV36::PROOF_BYTES == 133_344);
-const _: () = assert!(fragment_range::<ProfileV36>(1).1 - fragment_range::<ProfileV36>(1).0 == 20_160);
-const _: () = assert!(ProfileV36::NUM_CHUNKS == 36 && ProfileV36::NUM_CHUNKS <= 64);
+// Profile V61: SPEC.md §7 and §19.
+const _: () = assert!(EXT_BYTES == 32 && FELT_BYTES == 8);
+const _: () = assert!(ProfileV61::HEADER_BYTES == 14_448);
+const _: () = assert!(ProfileV61::Q_TRACE_SALT == 1_040 && ProfileV61::Q_QUOT_SALT == 1_936 && ProfileV61::Q_FRI == 2_320);
+const _: () = assert!(ProfileV61::QUERY_BYTES == 3_536);
+const _: () = assert!(ProfileV61::PROOF_BYTES == 230_144);
+const _: () = assert!(fragment_range::<ProfileV61>(1).1 - fragment_range::<ProfileV61>(1).0 == 14_144);
+const _: () = assert!(FRI_COMMITTED_LAYERS == 4 && ProfileV61::NUM_CHUNKS == 61 && ProfileV61::NUM_CHUNKS <= 64); // the buffer's chunk bitmap is a u64

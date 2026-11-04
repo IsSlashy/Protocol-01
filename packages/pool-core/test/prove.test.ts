@@ -5,7 +5,7 @@
  */
 import { describe, expect, it } from 'vitest';
 import { buildAttempt, encodeStatement, planVjs, writeHandoff } from '../src/vjs.js';
-import { DEFAULT_POOL_PARAMS as P, PROFILE_V48, PROOF_BYTES_V48 } from '../src/constants.js';
+import { DEFAULT_POOL_PARAMS as P, PROFILE_V61, PROOF_BYTES_V61 } from '../src/constants.js';
 import { builder, makeTree, makeWallet, rootCtx, w, tick } from './fixture.js';
 
 describe('wasm prover (V48)', () => {
@@ -18,16 +18,16 @@ describe('wasm prover (V48)', () => {
     const pub1 = encodeStatement(a1.statement);
     const t0 = performance.now();
     await tick();
-    const proof = w.vjs_prove(a1.witness, pub1, ctx.deployment, ctx.submitter, PROFILE_V48);
+    const proof = w.vjs_prove(a1.witness, pub1, ctx.deployment, ctx.submitter, PROFILE_V61);
     const ms = performance.now() - t0;
     console.log(`PROVE_MS wasm32 single-thread node: ${ms.toFixed(0)} ms, ${proof.length} bytes`);
-    expect(proof.length).toBe(PROOF_BYTES_V48);
-    expect(w.vjs_verify(proof, pub1, ctx.deployment, ctx.submitter, PROFILE_V48)).toBe(true);
+    expect(proof.length).toBe(PROOF_BYTES_V61);
+    expect(w.vjs_verify(proof, pub1, ctx.deployment, ctx.submitter, PROFILE_V61)).toBe(true);
     // another submitter: the digest binds the submitter
-    expect(w.vjs_verify(proof, pub1, ctx.deployment, new Uint8Array(32).fill(1), PROFILE_V48)).toBe(false);
+    expect(w.vjs_verify(proof, pub1, ctx.deployment, new Uint8Array(32).fill(1), PROFILE_V61)).toBe(false);
     await writeHandoff(ctx, plan, a1);
     const a2 = await buildAttempt(ctx, plan, rootCtx(tree));
     const pub2 = encodeStatement(a2.statement);
-    expect(w.vjs_verify(proof, pub2, ctx.deployment, ctx.submitter, PROFILE_V48)).toBe(false);
+    expect(w.vjs_verify(proof, pub2, ctx.deployment, ctx.submitter, PROFILE_V61)).toBe(false);
   }, 600_000);
 });

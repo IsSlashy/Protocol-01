@@ -1,6 +1,6 @@
 //! WP7 shared code: the programmed oracle, the simulator S_v2 and S_v2^ROM
 //! (compact-v2 SPEC 12.4 and 12.5), the relation battery (V6) and the view
-//! extraction (V1, V8), on the VJS AIR at profile V48 (n = 4,096).
+//! extraction (V1, V8), on the VJS AIR at profile V61 (n = 4,096, F_p^4).
 #![allow(dead_code)]
 
 pub mod oracle;
@@ -11,12 +11,12 @@ use std::collections::{BTreeMap, BTreeSet};
 use crate::common::*;
 use p01_compact_v2::air::AirV2;
 use p01_compact_v2::domain::lde_x;
-use p01_compact_v2::params::{ProfileV48, BLOWUP};
+use p01_compact_v2::params::{ProfileV61, BLOWUP};
 use p01_compact_v2::proof::ProofView;
 use p01_compact_v2::prover::{prove, Csprng, ProverInput};
 use p01_compact_v2::shape::{FixedArray, Shape};
 use p01_compact_v2::verify::{recombine_quotient, replay_transcript, verify_fragment, verify_phase2, Challenges};
-use p01_ext3::{Ext3, Felt};
+use p01_compact_v2::{Ext, Felt};
 use p01_transcript_v2::{Sha256, Sha2Backend};
 use p01_vjs::native::Public;
 use p01_vjs::trace::Built;
@@ -24,8 +24,8 @@ use p01_vjs::VjsAir;
 
 pub use oracle::{Prog, Program};
 
-pub type S = ProfileV48;
-pub type A = VjsAir<ProfileV48>;
+pub type S = ProfileV61;
+pub type A = VjsAir<ProfileV61>;
 /// g·x_i = x_(i + BLOWUP): the trace generator is omega_LDE^BLOWUP.
 pub const B: usize = BLOWUP;
 pub const P: usize = <S as Shape>::PAIR_LEAVES;
@@ -57,16 +57,16 @@ pub fn opened(positions: &[u64]) -> BTreeSet<usize> {
 }
 
 pub fn cols(v: &[Felt]) -> <S as Shape>::Cols {
-    <S as Shape>::Cols::filled(Ext3::ZERO).map_from(v)
+    <S as Shape>::Cols::filled(Ext::ZERO).map_from(v)
 }
 
 trait MapFrom {
     fn map_from(self, v: &[Felt]) -> Self;
 }
-impl<const N: usize> MapFrom for [Ext3; N] {
+impl<const N: usize> MapFrom for [Ext; N] {
     fn map_from(mut self, v: &[Felt]) -> Self {
         for (o, x) in self.iter_mut().zip(v) {
-            *o = Ext3::from_base(*x);
+            *o = Ext::from_base(*x);
         }
         self
     }
@@ -80,7 +80,7 @@ pub fn program(tag: &str, positions: Option<Vec<u64>>, nu: u64) -> Program {
     Program { seed: seed(tag), positions, nu }
 }
 
-/// 48 positions with a forced coincidence: g·x_a = x_b for the pairs of
+/// q positions with a forced coincidence: g·x_a = x_b for the pairs of
 /// queries 0 and 1 (and g·(-x_a) = -x_b), the other pairs spread.
 pub fn positions_with_coincidence(a: usize) -> Vec<u64> {
     let n = <S as Shape>::NUM_QUERIES;
@@ -100,11 +100,11 @@ pub fn positions_with_coincidence(a: usize) -> Vec<u64> {
     v
 }
 
-/// One opened row: the w_c constrained felts and the 3 mask felts, and the 8
+/// One opened row: the w_c constrained felts and the 4 mask felts, and the 8
 /// chunk values, at LDE index idx.
 pub struct Opened {
     pub row: Vec<Felt>,
-    pub quot: [Ext3; 8],
+    pub quot: [Ext; 8],
 }
 
 pub fn openings(proof: &[u8], positions: &[u64]) -> BTreeMap<usize, Opened> {
@@ -133,7 +133,7 @@ pub fn battery<H: Sha256>(proof: &[u8], p: &Public) -> Result<usize, String> {
     let mut coincidences = 0;
     for (&i, o) in rows.iter() {
         let Some(nx) = rows.get(&((i + B) % L)) else { continue };
-        let x = Ext3::from_base(x_of(i));
+        let x = Ext::from_base(x_of(i));
         let q = A::quotient_at_z(x, &cols(&o.row[..WC]), &cols(&nx.row[..WC]), &ch.alphas, &pi)
             .map_err(|e| format!("q at x_{i}: {e:?}"))?;
         if recombine_quotient::<S>(x, &o.quot) != q {
@@ -154,7 +154,7 @@ pub fn battery<H: Sha256>(proof: &[u8], p: &Public) -> Result<usize, String> {
 pub fn values(proof: &[u8]) -> Vec<(u8, Felt)> {
     let v = ProofView::<S>::new(proof).unwrap();
     let mut out = Vec::new();
-    let ext = |out: &mut Vec<(u8, Felt)>, c: u8, e: Ext3| out.extend(e.coeffs().map(|f| (c, f)));
+    let ext = |out: &mut Vec<(u8, Felt)>, c: u8, e: Ext| out.extend(e.coeffs().map(|f| (c, f)));
     let frame = v.ood_frame().unwrap();
     for e in frame.cur.iter().chain(frame.next.iter()).chain(frame.quot.iter()) {
         ext(&mut out, 3, *e);

@@ -14,7 +14,7 @@ default = ["sha2"]
 sha2 = ["dep:sha2"]
 
 [dependencies]
-p01-ext3 = { path = "../ext3" }
+p01-ext4 = { path = "../ext4" }
 sha2 = { version = "0.10.9", default-features = false, optional = true }
 
 [dev-dependencies]

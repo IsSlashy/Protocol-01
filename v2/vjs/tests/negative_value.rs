@@ -8,7 +8,7 @@ mod common;
 
 use common::faults::*;
 use common::*;
-use p01_ext3::{Felt, MODULUS};
+use p01_compact_v2::{Felt, MODULUS};
 use p01_vjs::constraints::{Form, C_BIT0, C_BIT1};
 use p01_vjs::layout::sub;
 use p01_vjs::template::Quantity;

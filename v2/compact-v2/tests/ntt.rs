@@ -11,7 +11,7 @@ mod each_shape;
 use each_shape::Expect;
 use p01_compact_v2::domain::{GENERATOR, SHIFT};
 use p01_compact_v2::ntt::*;
-use p01_compact_v2::{Ext3, Felt};
+use p01_compact_v2::{Ext, Felt};
 
 fn felts(seed: u64, len: usize) -> Vec<Felt> {
     let mut z = seed | 1;
@@ -136,12 +136,13 @@ fn interpolation_inverts_evaluation() {
 
 #[test]
 fn extension_transforms_work_coordinate_by_coordinate() {
-    let c: Vec<Ext3> = (0..64).map(|i| Ext3::new(felts(i, 1)[0], felts(i + 100, 1)[0], felts(i + 200, 1)[0])).collect();
+    let c: Vec<Ext> =
+        (0..64).map(|i| Ext::new(felts(i, 1)[0], felts(i + 100, 1)[0], felts(i + 200, 1)[0], felts(i + 300, 1)[0])).collect();
     let ev = coset_evaluate_ext(&c, 8, SHIFT);
     let omega = root_of_unity(8);
     let mut x = SHIFT;
     for (i, v) in ev.iter().enumerate() {
-        let want = c.iter().rev().fold(Ext3::ZERO, |acc, k| acc.mul_base(x) + *k);
+        let want = c.iter().rev().fold(Ext::ZERO, |acc, k| acc.mul_base(x) + *k);
         assert_eq!(*v, want, "point {i}");
         x *= omega;
     }
@@ -161,10 +162,10 @@ fn batch_inversion_matches_one_by_one_and_refuses_zero() {
     let mut z = v.clone();
     z[100] = Felt::ZERO;
     assert!(batch_inverse(&z).is_none());
-    let e: Vec<Ext3> = v.as_chunks::<3>().0.iter().map(|w| Ext3::new(w[0], w[1], w[2])).collect();
+    let e: Vec<Ext> = v.as_chunks::<4>().0.iter().map(|w| Ext::new(w[0], w[1], w[2], w[3])).collect();
     let einv = batch_inverse_ext(&e).unwrap();
     for (a, b) in e.iter().zip(einv.iter()) {
-        assert_eq!(*a * *b, Ext3::ONE);
+        assert_eq!(*a * *b, Ext::ONE);
     }
     assert!(batch_inverse(&[]).unwrap().is_empty());
 }
