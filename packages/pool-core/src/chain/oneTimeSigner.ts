@@ -7,7 +7,10 @@
  * - Short: the screen asks for the rest, to the same key.
  * - Over: the extra goes back to the address that sent it, in the deposit transaction itself (a system transfer after
  *   vp_deposit; the program allows other instructions next to the one deposit, value_pool/ix.rs one_deposit), so the
- *   key still ends at 0. That address is already the key's funder on chain: this adds no link.
+ *   key still ends at 0. That address is already the key's funder on chain: this adds no link. It cannot wait for a
+ *   second transaction: the runtime refuses a transaction that leaves an account between 0 and its rent-exempt
+ *   minimum, so a deposit leaving a small extra on the key would fail. The same rule refuses a small extra sent back
+ *   to a sender left at 0: that deposit waits (code 'over-funded-dust') until the sender holds SOL again.
  * - Stopped by the user before anything arrived: nothing was broadcast (`depositNotSent`, the core marks the entry).
  *   Stopped after part arrived: the deposit stays pending and can be finished later with the same key
  *   (StyxWallet.resumeOneTime).
@@ -60,6 +63,13 @@ export interface OneTimeSignerOptions {
   lamportsPerSignature?: bigint;
 }
 
+/**
+ * The rent-exempt minimum of an account with no data under Solana's default rent: 3,480 lamports per byte-year, two
+ * years, the 128 bytes every account is counted for (solana-rent DEFAULT_LAMPORTS_PER_BYTE_YEAR, ACCOUNT_STORAGE_OVERHEAD).
+ * A system transfer may not leave an account between 0 and this.
+ */
+export const RENT_EXEMPT_EMPTY = 3_480n * 2n * 128n;
+
 /** a failure before anything was broadcast, flagged for the core (DepositSigner.sendDeposit) */
 function notSent(e: Error): Error {
   return Object.assign(e, { depositNotSent: true });
@@ -70,6 +80,20 @@ export class FundingStoppedError extends Error {
     super(msg);
     this.name = 'FundingStoppedError';
   }
+}
+
+/**
+ * What the screens pass to StyxWallet.deposit for a one-time deposit: not a signer itself (it never signs), the source
+ * of the key the core draws for that deposit.
+ */
+export function oneTimeDepositSource(o: OneTimeSignerOptions): DepositSigner {
+  return {
+    address: '',
+    oneTimeKeys: oneTimeKeys(o),
+    async sendDeposit() {
+      throw new Error('a one-time deposit source never signs: the core draws a key and its signer signs');
+    },
+  };
 }
 
 /** The one-time keys of a balance on this connection: freshness read and signer (StyxWallet.deposit draws them). */
@@ -133,6 +157,9 @@ export function oneTimeSigner(o: OneTimeSignerOptions, key: { index: bigint; see
         if (st.kind === 'over') {
           const back = (await o.funders(key.address)).find((a) => a !== key.address);
           if (!back) throw Object.assign(new Error('more than asked arrived and its sender could not be read'), { code: 'over-funded' });
+          if (st.excess < RENT_EXEMPT_EMPTY && (await o.connection.getBalance(new PublicKey(back), 'confirmed')) === 0) {
+            throw Object.assign(new Error('a little more than asked arrived and its sender holds nothing: it cannot be sent back yet'), { code: 'over-funded-dust' });
+          }
           ixs.push(SystemProgram.transfer({ fromPubkey: kp.publicKey, toPubkey: new PublicKey(back), lamports: st.excess }));
         }
         const bh = await o.connection.getLatestBlockhash('confirmed');

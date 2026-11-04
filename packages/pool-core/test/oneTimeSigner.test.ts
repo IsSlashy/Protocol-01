@@ -14,7 +14,7 @@ vi.mock('../src/relayer/chainView', async (orig) => ({
   }),
 }));
 
-import { oneTimeKeys, oneTimeSigner, type FundingProgress, type FundingRequest, type OneTimeConnection } from '../src/chain/oneTimeSigner.js';
+import { oneTimeDepositSource, oneTimeKeys, oneTimeSigner, RENT_EXEMPT_EMPTY, type FundingProgress, type FundingRequest, type OneTimeConnection } from '../src/chain/oneTimeSigner.js';
 import { oneTimeFunding, solanaPayUrl } from '../src/oneTimeDeposit.js';
 import { DEPOSIT_CU, DEPOSIT_CU_PRICE_MICROLAMPORTS, TREASURY_AUTHORITY, ZK_SHIELDED } from '../src/chain/ix.js';
 import { depositKeySeed } from '../src/keys.js';
@@ -26,11 +26,12 @@ const key = { index: 4n, seed, address: Keypair.fromSeed(seed).publicKey.toBase5
 const FUNDER = Keypair.generate().publicKey.toBase58();
 const X = new Uint8Array(32).map((_, i) => i);
 
-function conn(balances: bigint[], o: { history?: number; failOnChain?: boolean } = {}) {
+function conn(balances: bigint[], o: { history?: number; failOnChain?: boolean; others?: Record<string, bigint> } = {}) {
   const sent: Transaction[] = [];
   let reads = 0;
   const c = {
-    getBalance: vi.fn(async () => Number(balances[Math.min(reads++, balances.length - 1)])),
+    // the key's balance read after read; any other address from `others` (a sender that kept SOL by default)
+    getBalance: vi.fn(async (a: PublicKey) => (a.toBase58() === key.address ? Number(balances[Math.min(reads++, balances.length - 1)]) : Number(o.others?.[a.toBase58()] ?? 1_000_000_000n))),
     getSignaturesForAddress: vi.fn(async () => Array.from({ length: o.history ?? 0 }, (_, i) => ({ signature: `s${i}` }))),
     getLatestBlockhash: vi.fn(async () => ({ blockhash: new PublicKey(new Uint8Array(32).fill(8)).toBase58(), lastValidBlockHeight: 100 })),
     sendRawTransaction: vi.fn(async (b: Uint8Array | Buffer) => { sent.push(Transaction.from(b)); return 'depsig'; }),
@@ -115,6 +116,33 @@ describe('the one-time key signer', () => {
     expect(t.fromPubkey.toBase58()).toBe(key.address);
     expect(t.toPubkey.toBase58()).toBe(FUNDER);
     expect(t.lamports).toBe(1_234_567n);
+  });
+
+  it('a small extra to a sender left at 0 would fail on chain: the deposit waits, nothing is sent; a sender with SOL gets it back', async () => {
+    // Solana's default rent for an empty account (3,480 x 2 x 128), the bar a system transfer must clear
+    expect(RENT_EXEMPT_EMPTY).toBe(890_880n);
+    const dust = RENT_EXEMPT_EMPTY - 1n;
+    const a = conn([NEED + dust], { others: { [FUNDER]: 0n } });
+    const e = await oneTimeSigner(opts(a.c, screen()), key).sendDeposit(DOOR, X).catch((x: unknown) => x);
+    expect(e).toMatchObject({ code: 'over-funded-dust' });
+    expect((e as { depositNotSent?: boolean }).depositNotSent).toBeUndefined();
+    expect(a.sent).toHaveLength(0);
+    // the same extra to a sender that holds SOL goes back with the deposit
+    const b = conn([NEED + dust], { others: { [FUNDER]: 1n } });
+    await oneTimeSigner(opts(b.c, screen()), key).sendDeposit(DOOR, X);
+    expect(SystemInstruction.decodeTransfer(b.sent[0].instructions[3]).lamports).toBe(dust);
+    // an extra at the bar goes back even to a sender at 0 (no read of its balance)
+    const c = conn([NEED + RENT_EXEMPT_EMPTY], { others: { [FUNDER]: 0n } });
+    await oneTimeSigner(opts(c.c, screen()), key).sendDeposit(DOOR, X);
+    expect(c.sent).toHaveLength(1);
+    expect(c.raw.getBalance.mock.calls.every(([p]) => (p as PublicKey).toBase58() === key.address)).toBe(true);
+  });
+
+  it('the deposit source never signs, it hands the core its keys', async () => {
+    const src = oneTimeDepositSource(opts(conn([0n]).c, screen()));
+    expect(src.address).toBe('');
+    expect(src.oneTimeKeys?.bind(key).address).toBe(key.address);
+    await expect(src.sendDeposit(DOOR, X)).rejects.toThrow('never signs');
   });
 
   it('more than asked with no sender read: refused, and not as "not sent" (the key holds the SOL)', async () => {
