@@ -83,6 +83,7 @@ describe('words mode: open', () => {
     S.sim.endEpoch();
     await pb.sync();
     expect(pb.wallet.balance().totalLamports).toBe(SOL);
+    await pb.records.put('screen', new Uint8Array([1, 2, 3]));
     pb.close();
     // nothing in the store gives the words or the master secret away
     const dump = [...storage.m.values()].map(toHex).join('');
@@ -93,6 +94,8 @@ describe('words mode: open', () => {
     expect(again.created).toBe(false);
     expect(again.wallet.balance().totalLamports).toBe(SOL);
     expect(again.backup().wordsNoted).toBe(true);
+    // opened as kept, not rebuilt: the app's own records of this balance are still there
+    expect(Array.from((await again.records.get('screen')) ?? [])).toEqual([1, 2, 3]);
     again.close();
     // other words never open it (in practice their store has another name)
     await expect(openWordsBalance({ deps: S.deps, storage, session: wordsSession() })).rejects.toBeInstanceOf(WrongLocalKeyError);

@@ -75,7 +75,8 @@ vi.mock('@/lib/v2/live/idbStore', () => ({
     };
   },
 }));
-vi.mock('@/lib/v2/live/v1Bridge', () => ({ v1Bridge: () => ({ list: () => [], refresh: async () => [], prover: undefined }) }));
+// a v1 note on the page's bridge: words mode must not hand it to the balance (it belongs to a wallet's v1 identity)
+vi.mock('@/lib/v2/live/v1Bridge', () => ({ v1Bridge: () => ({ list: () => [{ id: 'v1:a', lamports: 100_000_000n }], refresh: async () => [], prover: undefined }) }));
 vi.mock('@/lib/v2/live/powSolver', () => ({ workerPowSolver: () => async () => new Uint8Array(0) }));
 vi.mock('@/lib/privacy/pool/denominatedPool', () => ({ findPoolV3: () => null }));
 vi.mock('@/app/_styx/StyxScene', () => ({ default: () => null }));

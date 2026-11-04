@@ -101,6 +101,23 @@ describe('one-time deposit keys in the core', () => {
     await A.wal.deposit(DOOR, src.signer);
     expect(src.bound.map((b) => b.index)).toEqual([0n, 1n]);
     expect(new Set(deposits(A).map((d) => d.data.address))).toEqual(new Set([addressOf(words, 0n), addressOf(words, 1n)]));
+    // the counter kept on the device moved past every key drawn (mutation pass: a key whose entry is lost is still
+    // never drawn again from this device)
+    expect(new TextDecoder().decode(await A.storage.get('wallet:otkctr'))).toBe('2');
+  }, 120_000);
+
+  it('finishes a deposit only with the key its entry names: an entry whose address is not the key of these words is refused', async () => {
+    const W = world();
+    const A = W.mk();
+    await A.wal.create({ mode: 'recoverable' });
+    await A.wal.sync();
+    const partly = Object.assign(new Error('stopped after part of it arrived'), { code: 'funding-stopped-partly' });
+    await expect(A.wal.deposit(DOOR, source(W, { send: async () => { throw partly; } }).signer)).rejects.toBe(partly);
+    const [p] = A.wal.pendingOneTime();
+    await A.wal.vault().update(p.id, { data: { address: new Keypair().publicKey.toBase58() } });
+    const src = source(W);
+    await expect(A.wal.resumeOneTime(p.id, src.signer.oneTimeKeys!)).rejects.toMatchObject({ code: 'deposit-key' });
+    expect(src.bound).toHaveLength(0);
   }, 120_000);
 
   it('a wallet deposit and a one-time deposit hold each other for the hour, a stranger wallet does not', async () => {
