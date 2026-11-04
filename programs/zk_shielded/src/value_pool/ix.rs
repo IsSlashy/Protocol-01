@@ -126,7 +126,9 @@ fn all_zero(d: &[u8]) -> bool {
 // ------------------------------------------------------------------ init_era
 
 /// rem: [config, vault, pot, acc, queue, cptable, system, (previous era's config when era > 0)]
-pub fn init_era<'info>(signer: &Ai<'info>, rem: &[Ai<'info>], era: u64, params: [u64; N_PARAMS], pause_head: [u8; 32], rows: u64, deposit_fee_bps: u64) -> Result<()> {
+/// `pause_commitment` = pause_commit(pause_head, brake_head) of the era's two hash chains (D7, 2026-11-04),
+/// computed off-chain; the program cannot check it (only the heads' holders can open it later).
+pub fn init_era<'info>(signer: &Ai<'info>, rem: &[Ai<'info>], era: u64, params: [u64; N_PARAMS], pause_commitment: [u8; 32], rows: u64, deposit_fee_bps: u64) -> Result<()> {
     require!(rem.len() >= 7, VpError::Account);
     let (config, vault, pot, acc, queue, cpt, system) = (&rem[0], &rem[1], &rem[2], &rem[3], &rem[4], &rem[5], &rem[6]);
     validate_params(&params, None)?;
@@ -164,7 +166,7 @@ pub fn init_era<'info>(signer: &Ai<'info>, rem: &[Ai<'info>], era: u64, params: 
     wr(&mut d, 8, era);
     wr32(&mut d, C_AUTH, &signer.key.to_bytes());
     wr_params(&mut d, C_P, &params);
-    wr32(&mut d, C_PAUSE_HEAD, &pause_head);
+    wr32(&mut d, C_PAUSE_HEAD, &pause_commitment);
     wr(&mut d, C_DFEE, deposit_fee_bps);
     for (o, k) in [(C_VAULT, vault.key), (C_POT, pot.key), (C_QUEUE, queue.key), (C_CPT, cpt.key), (C_ACC, acc.key)] {
         wr32(&mut d, o, &k.to_bytes());
@@ -1012,34 +1014,73 @@ pub fn expire_lease<'info>(_signer: &Ai<'info>, rem: &[Ai<'info>]) -> Result<()>
 
 // ------------------------------------------------------- pause and config
 
-/// rem: [config (w)]. sha256(preimage) = head; head := preimage; toggles.
-pub fn pause<'info>(_signer: &Ai<'info>, rem: &[Ai<'info>], preimage: [u8; 32]) -> Result<()> {
+/// rem: [config (w)]. The deposit pause (D7, 2026-11-04: its own chain). The commitment C_PAUSE_HEAD must be
+/// pause_commit(sha256(preimage), brake_head): the preimage is the next link of the pause chain and `brake_head`
+/// the brake chain's current head, which the commitment pins. Toggles the deposit pause and consumes the link
+/// (the commitment becomes pause_commit(preimage, brake_head)). Anyone holding the link can make this call; a
+/// link of the brake chain opens nothing here.
+pub fn pause<'info>(_signer: &Ai<'info>, rem: &[Ai<'info>], preimage: [u8; 32], brake_head: [u8; 32]) -> Result<()> {
     let config = rem.first().ok_or(error!(VpError::Account))?;
     cfg_era(config)?;
     let mut c = config.try_borrow_mut_data()?;
-    require!(hashv(&[&preimage[..]]).to_bytes() == rd32(&c, C_PAUSE_HEAD), VpError::PausePreimage);
-    wr32(&mut c, C_PAUSE_HEAD, &preimage);
+    require!(pause_commit(&hashv(&[&preimage[..]]).to_bytes(), &brake_head) == rd32(&c, C_PAUSE_HEAD), VpError::PausePreimage);
+    wr32(&mut c, C_PAUSE_HEAD, &pause_commit(&preimage, &brake_head));
     let p = rd(&c, C_PAUSED);
     wr(&mut c, C_PAUSED, p ^ DEPOSITS_PAUSED);
     Ok(())
 }
 
-/// rem: [config (w)]. The spend brake (2026-11-03): sha256(preimage) = head; head := preimage, the same chain
-/// as `pause`, one link per call. engage: every VJS is refused for BRAKE_SECS seconds of Clock::unix_timestamp;
-/// refused while engaged and during the cooldown of BRAKE_SECS after the previous end. release: ends an engaged
-/// brake now. Both are refused under a negative clock.
-pub fn brake<'info>(_signer: &Ai<'info>, rem: &[Ai<'info>], preimage: [u8; 32], engage: bool) -> Result<()> {
+/// rem: [config (w)]. The spend brake (2026-11-03; unix seconds since D5; its own chain and no flag since D7,
+/// 2026-11-04). The commitment must be pause_commit(pause_head, sha256(preimage)): the preimage is the next link
+/// of the brake chain, `pause_head` the pause chain's current head. The state alone decides (brake_step): free,
+/// engage for BRAKE_SECS; engaged, release now; in the cooldown, no change. The link is consumed in all three
+/// cases, so a copied or leaked link can only step the brake the way the state says, once. Refused only under a
+/// clock that is not a unix time (BrakeState), and then the link is not consumed.
+pub fn brake<'info>(_signer: &Ai<'info>, rem: &[Ai<'info>], preimage: [u8; 32], pause_head: [u8; 32]) -> Result<()> {
     let config = rem.first().ok_or(error!(VpError::Account))?;
     cfg_era(config)?;
     let mut c = config.try_borrow_mut_data()?;
-    require!(hashv(&[&preimage[..]]).to_bytes() == rd32(&c, C_PAUSE_HEAD), VpError::PausePreimage);
-    let next = brake_next(rd(&c, C_PAUSED), Clock::get()?.unix_timestamp, engage).ok_or_else(|| error!(VpError::BrakeState))?;
-    wr32(&mut c, C_PAUSE_HEAD, &preimage);
+    require!(pause_commit(&pause_head, &hashv(&[&preimage[..]]).to_bytes()) == rd32(&c, C_PAUSE_HEAD), VpError::PausePreimage);
+    let (next, step) = brake_step(rd(&c, C_PAUSED), Clock::get()?.unix_timestamp).ok_or_else(|| error!(VpError::BrakeState))?;
+    wr32(&mut c, C_PAUSE_HEAD, &pause_commit(&pause_head, &preimage));
     wr(&mut c, C_PAUSED, next);
+    match step {
+        BrakeStep::Engage => msg!("vp_brake: engaged until {}", brake_end(next)),
+        BrakeStep::Release => msg!("vp_brake: released at {}", brake_end(next)),
+        BrakeStep::Cooldown => msg!("vp_brake: cooldown until {}, no change", brake_end(next) + BRAKE_SECS),
+    }
+    Ok(())
+}
+
+/// rem: [config (w)], signer = the config authority. Devnet only: the one-time move of a config written before D7
+/// (C_PAUSE_HEAD holds a plain head h of the single shared chain) to the commitment of two chains. The preimage p
+/// is the next link of the old chain (sha256(p) = h); the commitment becomes pause_commit(p, brake_head), so the
+/// old chain carries on as the deposit pause chain and `brake_head` starts the brake chain. The deposit pause
+/// state does not change.
+///
+/// One time only: after it, C_PAUSE_HEAD is SHA-256 of an 82-byte message (PAUSE_TAG and two heads), and a 32-byte
+/// value p' with sha256(p') equal to it would be a SHA-256 collision between messages of different lengths (about
+/// 2^128 work even for an authority free to choose brake_head). So the legacy check below never passes again; and
+/// before the move, neither the vp_pause check nor the vp_brake check can pass (each would need an 82-byte
+/// preimage of h).
+///
+/// The authority signs because the old link cannot commit to a brake head: without the signature, whoever saw p in
+/// flight could land it first with a brake head of their own and hold the brake chain for the era. A mainnet era
+/// starts with the commitment (vp_init_era), so the mainnet build leaves this instruction out.
+#[cfg(not(feature = "mainnet"))]
+pub fn pause_convert<'info>(signer: &Ai<'info>, rem: &[Ai<'info>], preimage: [u8; 32], brake_head: [u8; 32]) -> Result<()> {
+    let config = rem.first().ok_or(error!(VpError::Account))?;
+    cfg_era(config)?;
+    let mut c = config.try_borrow_mut_data()?;
+    require!(stored_key(&c, C_AUTH) == *signer.key, VpError::Authority);
+    require!(hashv(&[&preimage[..]]).to_bytes() == rd32(&c, C_PAUSE_HEAD), VpError::PausePreimage);
+    wr32(&mut c, C_PAUSE_HEAD, &pause_commit(&preimage, &brake_head));
     Ok(())
 }
 
 /// rem: [config (w)], signer = the config authority. The treasury share (point 19) is proposed with the block.
+/// The change is due P_DELAY seconds after the proposal (D5, 2026-11-04), on Clock::unix_timestamp; a clock below
+/// PEND_AT_MIN (or negative) is refused. A new proposal replaces a pending one and restarts its delay.
 pub fn config_propose<'info>(signer: &Ai<'info>, rem: &[Ai<'info>], params: [u64; N_PARAMS], treasury_share: u64, deposit_fee_bps: u64) -> Result<()> {
     let config = rem.first().ok_or(error!(VpError::Account))?;
     cfg_era(config)?;
@@ -1049,26 +1090,31 @@ pub fn config_propose<'info>(signer: &Ai<'info>, rem: &[Ai<'info>], params: [u64
     validate_params(&params, Some(cur[P_VMIN]))?;
     validate_treasury_share(&params, treasury_share)?;
     validate_deposit_fee(&params, deposit_fee_bps)?;
+    let now = u64::try_from(Clock::get()?.unix_timestamp).unwrap_or(0);
+    require!(now >= PEND_AT_MIN, VpError::ConfigDelay);
+    let at = now.checked_add(cur[P_DELAY].max(1)).ok_or_else(|| error!(VpError::ConfigDelay))?;
     wr_params(&mut c, C_PEND, &params);
     wr(&mut c, C_TSHARE_PEND, treasury_share);
     wr(&mut c, C_DFEE_PEND, deposit_fee_bps);
-    wr(&mut c, C_PEND_SLOT, Clock::get()?.slot + cur[P_DELAY].max(1));
+    wr(&mut c, C_PEND_AT, at);
     Ok(())
 }
 
-/// rem: [config (w)]; anyone, after the delay.
+/// rem: [config (w)]; anyone, once Clock::unix_timestamp reaches C_PEND_AT. A C_PEND_AT below PEND_AT_MIN is a
+/// slot written before D5 and is never applied (a new proposal replaces it).
 pub fn config_apply<'info>(_signer: &Ai<'info>, rem: &[Ai<'info>]) -> Result<()> {
     let config = rem.first().ok_or(error!(VpError::Account))?;
     cfg_era(config)?;
     let mut c = config.try_borrow_mut_data()?;
-    let at = rd(&c, C_PEND_SLOT);
-    require!(at != 0 && Clock::get()?.slot >= at, VpError::ConfigDelay);
+    let at = rd(&c, C_PEND_AT);
+    let now = u64::try_from(Clock::get()?.unix_timestamp).unwrap_or(0);
+    require!(at >= PEND_AT_MIN && now >= at, VpError::ConfigDelay);
     let p = rd_params(&c, C_PEND);
     wr_params(&mut c, C_P, &p);
     let share = rd(&c, C_TSHARE_PEND);
     wr(&mut c, C_TSHARE, share);
     let dfee = rd(&c, C_DFEE_PEND);
     wr(&mut c, C_DFEE, dfee);
-    wr(&mut c, C_PEND_SLOT, 0);
+    wr(&mut c, C_PEND_AT, 0);
     Ok(())
 }

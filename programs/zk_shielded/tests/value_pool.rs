@@ -42,6 +42,8 @@ mod guards;
 mod v1pools;
 #[path = "value_pool/deposit_fee.rs"]
 mod deposit_fee;
+#[path = "value_pool/pause_convert.rs"]
+mod pause_convert;
 
 #[path = "../../../v2/vjs/tests/common/mod.rs"]
 #[allow(dead_code)]
@@ -189,6 +191,7 @@ struct Sent {
     cu: u64,
     size: usize,
     accounts: usize,
+    logs: Vec<String>,
 }
 #[derive(Debug)]
 struct Failed {
@@ -236,6 +239,8 @@ struct Pool {
     nfm: Vec<nft::model::Model>,
     slot: u64,
     pause_chain: Vec<[u8; 32]>,
+    /// D7 (2026-11-04): the spend brake has its own chain; vp_init_era takes pause_commit(pause head, brake head)
+    brake_chain: Vec<[u8; 32]>,
     check_roots: bool,
     /// deposit fee in basis points written at init_era (points 30 and 34); deposits name the treasury when > 0
     dfee: u64,
@@ -260,13 +265,17 @@ impl Pool {
         svm.airdrop(&payer.pubkey(), 100_000_000_000_000).unwrap();
         svm.airdrop(&relayer.pubkey(), 100_000_000_000).unwrap();
         svm.warp_to_slot(10_000);
-        // pause chain: head = sha^12(seed) (deposit pause and spend brake share it, one link per call)
-        let mut chain = vec![[0x5Au8; 32]];
-        for _ in 0..12 {
-            let h = sha(chain.last().unwrap());
-            chain.push(h);
-        }
-        chain.reverse(); // chain[0] = head, chain[i+1] = preimage of chain[i]
+        // two hash chains (D7): the deposit pause and the spend brake, head = sha^12(seed), one link per call
+        let chain_of = |seed: u8| {
+            let mut chain = vec![[seed; 32]];
+            for _ in 0..12 {
+                let h = sha(chain.last().unwrap());
+                chain.push(h);
+            }
+            chain.reverse(); // chain[0] = head, chain[i+1] = preimage of chain[i]
+            chain
+        };
+        let (chain, brake_chain) = (chain_of(0x5A), chain_of(0xB7));
         Pool {
             svm,
             payer,
@@ -279,6 +288,7 @@ impl Pool {
             nfm: vec![],
             slot: 10_000,
             pause_chain: chain,
+            brake_chain,
             check_roots: true,
             dfee: 0,
             staged: Default::default(),
@@ -302,7 +312,7 @@ impl Pool {
         let size = 1 + 64 * tx.signatures.len() + msg.serialize().len();
         let accounts = msg.account_keys.len();
         match self.svm.send_transaction(tx) {
-            Ok(m) => Ok(Sent { cu: m.compute_units_consumed, size, accounts }),
+            Ok(m) => Ok(Sent { cu: m.compute_units_consumed, size, accounts, logs: m.logs }),
             Err(fl) => Err(Failed { err: fl.err, logs: fl.meta.logs }),
         }
     }
@@ -338,6 +348,27 @@ impl Pool {
         let mut c: solana_clock::Clock = self.svm.get_sysvar();
         c.unix_timestamp = t;
         self.svm.set_sysvar(&c);
+    }
+    /// D5 (2026-11-04): a configuration change is due P_DELAY seconds after its proposal; move the clock there.
+    fn after_delay(&mut self, delay: u64) {
+        let t = self.now() + delay as i64;
+        self.set_time(t);
+    }
+    /// vp_pause (D7): the next pause link and the brake chain's current head.
+    fn pause_ix(&self, who: &Address, link: [u8; 32], brake_head: [u8; 32]) -> Instruction {
+        let mut a = link.to_vec();
+        a.extend_from_slice(&brake_head);
+        vp_ix("vp_pause", who, vec![AccountMeta::new(self.config(), false)], &a)
+    }
+    /// vp_brake (D7): the next brake link and the pause chain's current head; no flag.
+    fn brake_ix(&self, who: &Address, link: [u8; 32], pause_head: [u8; 32]) -> Instruction {
+        let mut a = link.to_vec();
+        a.extend_from_slice(&pause_head);
+        vp_ix("vp_brake", who, vec![AccountMeta::new(self.config(), false)], &a)
+    }
+    /// C_PAUSE_HEAD: the commitment to the two chains' heads.
+    fn commitment(&self) -> [u8; 32] {
+        self.data(&self.config())[vp::C_PAUSE_HEAD..vp::C_PAUSE_HEAD + 32].try_into().unwrap()
     }
     fn data(&self, a: &Address) -> Vec<u8> {
         self.svm.get_account(a).map(|x| x.data).unwrap_or_default()
@@ -388,7 +419,7 @@ impl Pool {
         for v in params {
             args.extend_from_slice(&v.to_le_bytes());
         }
-        args.extend_from_slice(&self.pause_chain[0]);
+        args.extend_from_slice(&vp::pause_commit(&self.pause_chain[0], &self.brake_chain[0]));
         args.extend_from_slice(&ROWS.to_le_bytes());
         args.extend_from_slice(&dfee.to_le_bytes());
         let rem = vec![
@@ -923,16 +954,21 @@ fn value_pool_end_to_end() {
     pl.refused(&two, &[&alice], code::ONE_DEPOSIT, "two deposits in one transaction");
     let ix = pl.deposit_ix(&alice.pubkey(), 5_000_000, [vp::GL_P, 0, 0, 0]);
     pl.refused(&[ix], &[&alice], 9107, "non-canonical X");
-    // pause with a wrong preimage, then a real pause
-    let cfg = pl.config();
-    let pause = |pre: [u8; 32], who: &Address| vp_ix("vp_pause", who, vec![AccountMeta::new(cfg, false)], &pre);
-    pl.refused(&[pause([9u8; 32], &alice.pubkey())], &[&alice], code::PAUSE_PRE, "pause wrong preimage");
-    let pre1 = pl.pause_chain[1];
-    pl.must(&[pause(pre1, &alice.pubkey())], &[&alice], "pause");
+    // pause with a wrong preimage, then a real pause (D7: the pause chain's link and the brake chain's head)
+    let bh0 = pl.brake_chain[0];
+    let ix = pl.pause_ix(&alice.pubkey(), [9u8; 32], bh0);
+    pl.refused(&[ix], &[&alice], code::PAUSE_PRE, "pause wrong preimage");
+    let ix = pl.pause_ix(&alice.pubkey(), pl.brake_chain[1], bh0);
+    pl.refused(&[ix], &[&alice], code::PAUSE_PRE, "a brake link in vp_pause");
+    let ix = pl.pause_ix(&alice.pubkey(), pl.pause_chain[1], pl.brake_chain[1]);
+    pl.refused(&[ix], &[&alice], code::PAUSE_PRE, "vp_pause with a wrong brake head");
+    let ix = pl.pause_ix(&alice.pubkey(), pl.pause_chain[1], bh0);
+    pl.must(&[ix], &[&alice], "pause");
+    assert_eq!(pl.commitment(), vp::pause_commit(&pl.pause_chain[1], &bh0), "the pause link is consumed, the brake head kept");
     let ix = pl.deposit_ix(&alice.pubkey(), 5_000_000, [1, 2, 3, 4]);
     pl.refused(&[ix], &[&alice], code::PAUSED, "deposit while paused");
-    let pre2 = pl.pause_chain[2];
-    let sp = pl.must(&[pause(pre2, &alice.pubkey())], &[&alice], "resume");
+    let ix = pl.pause_ix(&alice.pubkey(), pl.pause_chain[2], bh0);
+    let sp = pl.must(&[ix], &[&alice], "resume");
     measure(&format!("vp_pause cu={}", sp.cu));
 
     // the 0.005 SOL door: accepted
@@ -1140,46 +1176,93 @@ fn value_pool_end_to_end() {
     assert_eq!(pl.submit(&fl2, &buf2, &fl2.pi.clone(), &carol.pubkey()).err().unwrap().code(), Some(code::LIMIT_OUT), "L_out");
     pl.patch(&cfgk, |d| d.copy_from_slice(&saved));
 
-    // ---- spend brake (2026-11-03): one link of the pause chain per call ----
+    // ---- spend brake (2026-11-03; D7 2026-11-04: its own chain, the state alone decides, every call consumes) ----
     // It counts in unix seconds since D5 (2026-11-04). This suite's clock reads 0 up to here; the brake runs on a
     // 2026 clock: the unix_timestamp devnet checkpoint row 8,715 recorded (read 2026-11-03).
     let t0: i64 = 1_793_746_844;
     pl.set_time(t0);
-    let brake = |pre: [u8; 32], engage: bool, who: &Address| {
-        let mut a = pre.to_vec();
-        a.push(engage as u8);
-        vp_ix("vp_brake", who, vec![AccountMeta::new(cfgk, false)], &a)
-    };
     let op = Keypair::new();
     pl.svm.airdrop(&op.pubkey(), 1_000_000_000).unwrap();
+    let thief = Keypair::new();
+    pl.svm.airdrop(&thief.pubkey(), 1_000_000_000).unwrap();
     let paused_word = |pl: &Pool| rd(&pl.data(&cfgk), vp::C_PAUSED);
-    pl.refused(&[brake(pl.pause_chain[3], false, &op.pubkey())], &[&op], code::BRAKE_STATE, "release while not engaged");
-    pl.refused(&[brake([7u8; 32], true, &op.pubkey())], &[&op], code::PAUSE_PRE, "brake with a wrong preimage");
-    pl.refused(&[brake(pl.pause_chain[4], true, &op.pubkey())], &[&op], code::PAUSE_PRE, "brake skipping a link");
-    let sb = pl.must(&[brake(pl.pause_chain[3], true, &op.pubkey())], &[&op], "engage the brake");
+    let (ph, bc) = (pl.pause_chain[2], pl.brake_chain.clone());
+    let ix = pl.brake_ix(&op.pubkey(), [7u8; 32], ph);
+    pl.refused(&[ix], &[&op], code::PAUSE_PRE, "brake with a wrong preimage");
+    let ix = pl.brake_ix(&op.pubkey(), bc[2], ph);
+    pl.refused(&[ix], &[&op], code::PAUSE_PRE, "brake skipping a link");
+    let ix = pl.brake_ix(&op.pubkey(), pl.pause_chain[3], ph);
+    pl.refused(&[ix], &[&op], code::PAUSE_PRE, "a pause link in vp_brake");
+    let ix = pl.brake_ix(&op.pubkey(), bc[1], pl.pause_chain[1]);
+    pl.refused(&[ix], &[&op], code::PAUSE_PRE, "vp_brake with a stale pause head");
+    // front-run: the holder's call, copied and landed first by someone else, does what the holder meant, once
+    let holders = pl.brake_ix(&op.pubkey(), bc[1], ph);
+    let copied = pl.brake_ix(&thief.pubkey(), bc[1], ph);
+    let sb = pl.must(&[copied], &[&thief], "the copied link lands first: it engages, as the holder meant");
     measure(&format!("vp_brake engage cu={}", sb.cu));
+    assert!(sb.logs.iter().any(|l| l.contains(&format!("vp_brake: engaged until {}", t0 as u64 + vp::BRAKE_SECS))), "{:?}", sb.logs);
+    pl.refused(&[holders], &[&op], code::PAUSE_PRE, "the holder's own call after it: the link is consumed");
     let w = paused_word(&pl);
     assert_eq!(w & vp::DEPOSITS_PAUSED, 0, "the brake leaves deposits open");
     assert_eq!(w >> 1, t0 as u64 + vp::BRAKE_SECS, "the brake ends BRAKE_SECS after the engage time");
+    assert_eq!(pl.commitment(), vp::pause_commit(&ph, &bc[1]), "the brake link is consumed, the pause head kept");
     assert_eq!(pl.submit(&fl2, &buf2, &fl2.pi.clone(), &carol.pubkey()).err().unwrap().code(), Some(code::SPEND_BRAKE), "exit while braked");
-    pl.refused(&[brake(pl.pause_chain[4], true, &op.pubkey())], &[&op], code::BRAKE_STATE, "engage while engaged");
     // ten minutes later (the slot unchanged: the brake reads the clock, not the slot)
     let t1 = t0 + 600;
     pl.set_time(t1);
     assert_eq!(pl.submit(&fl2, &buf2, &fl2.pi.clone(), &carol.pubkey()).err().unwrap().code(), Some(code::SPEND_BRAKE), "exit while braked, ten minutes in");
-    pl.must(&[brake(pl.pause_chain[4], false, &op.pubkey())], &[&op], "release the brake");
+    // a call that fails for a reason other than the state (here a stale pause head) puts its link in the clear;
+    // whoever lands that link first gets the effect the state gives it, which is the holder's: a release
+    let ix = pl.brake_ix(&op.pubkey(), bc[2], pl.pause_chain[1]);
+    pl.refused(&[ix], &[&op], code::PAUSE_PRE, "a release with a stale pause head: refused, its link now public");
+    let ix = pl.brake_ix(&thief.pubkey(), bc[2], ph);
+    let sr = pl.must(&[ix], &[&thief], "the public link landed by another: it releases, as the holder meant");
+    measure(&format!("vp_brake release cu={}", sr.cu));
     assert_eq!(paused_word(&pl) >> 1, t1 as u64, "release ends the brake at the current time");
-    pl.refused(&[brake(pl.pause_chain[5], true, &op.pubkey())], &[&op], code::BRAKE_STATE, "engage during the cooldown");
+    // in the cooldown a call changes nothing, says so, and consumes its link
+    let w = paused_word(&pl);
+    let ix = pl.brake_ix(&op.pubkey(), bc[3], ph);
+    let sc = pl.must(&[ix], &[&op], "a call in the cooldown");
+    measure(&format!("vp_brake in the cooldown (no change) cu={}", sc.cu));
+    assert!(sc.logs.iter().any(|l| l.contains(&format!("vp_brake: cooldown until {}, no change", t1 as u64 + vp::BRAKE_SECS))), "{:?}", sc.logs);
+    assert_eq!(paused_word(&pl), w, "no change in the cooldown");
+    assert_eq!(pl.commitment(), vp::pause_commit(&ph, &bc[3]), "the cooldown call consumed its link");
+    let ix = pl.brake_ix(&op.pubkey(), bc[3], ph);
+    pl.refused(&[ix], &[&op], code::PAUSE_PRE, "the same link twice");
     // the cooldown ends BRAKE_SECS after the release, exact to the second
     pl.set_time(t1 + vp::BRAKE_SECS as i64 - 1);
-    pl.refused(&[brake(pl.pause_chain[5], true, &op.pubkey())], &[&op], code::BRAKE_STATE, "engage one second before the end of the cooldown");
-    pl.set_time(t1);
-    // the deposit pause toggles bit 0 only: the brake's end time survives it
+    let ix = pl.brake_ix(&op.pubkey(), bc[4], ph);
+    pl.must(&[ix], &[&op], "a call one second before the end of the cooldown");
+    assert_eq!(paused_word(&pl), w, "still the cooldown one second before its end");
+    let t2 = t1 + vp::BRAKE_SECS as i64;
+    pl.set_time(t2);
+    let ix = pl.brake_ix(&op.pubkey(), bc[5], ph);
+    pl.must(&[ix], &[&op], "a call at the end of the cooldown");
+    assert_eq!(paused_word(&pl) >> 1, t2 as u64 + vp::BRAKE_SECS, "engaged again at the end of the cooldown");
+    let ix = pl.brake_ix(&op.pubkey(), bc[6], ph);
+    pl.must(&[ix], &[&op], "release");
+    assert_eq!(paused_word(&pl) >> 1, t2 as u64);
+    // a leaked deeper link: its holder reaches the next link by hashing, and can only step the brake as the state
+    // says (here the cooldown: no change), once; and a brake link opens no deposit pause
+    let mut x = bc[9];
+    while sha(&x) != bc[6] {
+        x = sha(&x);
+    }
+    assert_eq!(x, bc[7]);
     let w = paused_word(&pl);
-    pl.must(&[vp_ix("vp_pause", &op.pubkey(), vec![AccountMeta::new(cfgk, false)], &pl.pause_chain[5])], &[&op], "deposit pause over a released brake");
+    let ix = pl.pause_ix(&thief.pubkey(), x, bc[6]);
+    pl.refused(&[ix], &[&thief], code::PAUSE_PRE, "a leaked brake link in vp_pause");
+    let ix = pl.brake_ix(&thief.pubkey(), x, ph);
+    pl.must(&[ix], &[&thief], "a leaked brake link in the cooldown");
+    assert_eq!(paused_word(&pl), w, "a leaked link in the cooldown changes nothing");
+    // the deposit pause toggles bit 0 only: the brake's end time survives it
+    let ix = pl.pause_ix(&op.pubkey(), pl.pause_chain[3], bc[7]);
+    pl.must(&[ix], &[&op], "deposit pause over a released brake");
     assert_eq!(paused_word(&pl), w | 1);
-    pl.must(&[vp_ix("vp_pause", &op.pubkey(), vec![AccountMeta::new(cfgk, false)], &pl.pause_chain[6])], &[&op], "deposit resume");
+    let ix = pl.pause_ix(&op.pubkey(), pl.pause_chain[4], bc[7]);
+    pl.must(&[ix], &[&op], "deposit resume");
     assert_eq!(paused_word(&pl), w);
+    assert_eq!(pl.commitment(), vp::pause_commit(&pl.pause_chain[4], &bc[7]));
 
     let s2 = pl.submit(&fl2, &buf2, &fl2.pi.clone(), &carol.pubkey()).unwrap_or_else(|e| panic!("vjs 2: {:?} {:#?}", e.err, &e.logs[e.logs.len().saturating_sub(16)..]));
     measure(&format!("vp_vjs exit (different gaps) cu={} size={} accounts={}", s2.cu, s2.size, s2.accounts));
@@ -1215,12 +1298,10 @@ fn value_pool_end_to_end() {
     assert_eq!(pl.submit(&fl3, &buf3, &fl3.pi.clone(), &none).err().unwrap().code(), Some(code::BRAKE_STATE), "a VJS under a negative clock");
     let opn = Keypair::new();
     pl.svm.airdrop(&opn.pubkey(), 1_000_000_000).unwrap();
-    let mut an = pl.pause_chain[7].to_vec();
-    an.push(1);
-    pl.refused(&[vp_ix("vp_brake", &opn.pubkey(), vec![AccountMeta::new(cfgk, false)], &an)], &[&opn], code::BRAKE_STATE, "engage under a negative clock");
-    let mut an = pl.pause_chain[7].to_vec();
-    an.push(0);
-    pl.refused(&[vp_ix("vp_brake", &opn.pubkey(), vec![AccountMeta::new(cfgk, false)], &an)], &[&opn], code::BRAKE_STATE, "release under a negative clock");
+    let c_before = pl.commitment();
+    let ix = pl.brake_ix(&opn.pubkey(), pl.brake_chain[8], pl.pause_chain[4]);
+    pl.refused(&[ix], &[&opn], code::BRAKE_STATE, "vp_brake under a negative clock");
+    assert_eq!(pl.commitment(), c_before, "the link is not consumed");
     pl.set_time(soon as i64);
     let s3 = pl.submit(&fl3, &buf3, &fl3.pi.clone(), &none).unwrap_or_else(|e| panic!("vjs 3: {:?} {:#?}", e.err, &e.logs[e.logs.len().saturating_sub(16)..]));
     measure(&format!("vp_vjs internal after donation cu={}", s3.cu));
@@ -1268,38 +1349,71 @@ fn value_pool_end_to_end() {
     good[vp::P_VEXIT] = 1_500_000;
     let sprop = prop(&mut pl, good, &auth).unwrap();
     measure(&format!("vp_config_propose cu={}", sprop.cu));
+    let t_prop = pl.now() as u64;
+    assert_eq!(rd(&pl.data(&pl.config()), vp::C_PEND_AT), t_prop + params[vp::P_DELAY], "due P_DELAY seconds after the proposal");
     let apply = |pl: &Pool| vp_ix("vp_config_apply", &pl.payer.pubkey(), vec![AccountMeta::new(pl.config(), false)], &[]);
     let ix = apply(&pl);
     pl.refused(&[ix], &[], code::CONFIG_DELAY, "apply before the delay");
-    pl.warp(pl.slot + params[vp::P_DELAY]);
+    // D5: the delay is in seconds; slots alone never make it due
+    let slot0 = pl.slot;
+    pl.warp(slot0 + params[vp::P_DELAY]);
     let ix = apply(&pl);
-    let sa = pl.must(&[ix], &[], "apply after the delay");
+    pl.refused(&[ix], &[], code::CONFIG_DELAY, "P_DELAY slots later, the clock unchanged");
+    pl.set_time((t_prop + params[vp::P_DELAY] - 1) as i64);
+    let ix = apply(&pl);
+    pl.refused(&[ix], &[], code::CONFIG_DELAY, "apply one second before the delay");
+    // a pending time that is a slot (written before D5) is never applied, however late the clock
+    let pend_off = vp::C_PEND_AT;
+    let at = rd(&pl.data(&pl.config()), pend_off);
+    for legacy in [518_393_453u64, vp::PEND_AT_MIN - 1] {
+        pl.patch(&pl.config(), |d| d[pend_off..pend_off + 8].copy_from_slice(&legacy.to_le_bytes()));
+        let ix = apply(&pl);
+        pl.refused(&[ix], &[], code::CONFIG_DELAY, "a pre-D5 pending slot");
+    }
+    pl.patch(&pl.config(), |d| d[pend_off..pend_off + 8].copy_from_slice(&at.to_le_bytes()));
+    pl.set_time((t_prop + params[vp::P_DELAY]) as i64);
+    let ix = apply(&pl);
+    let sa = pl.must(&[ix], &[], "apply at the delay, to the second");
     measure(&format!("vp_config_apply cu={}", sa.cu));
+    assert_eq!(rd(&pl.data(&pl.config()), vp::C_PEND_AT), 0);
+    let ix = apply(&pl);
+    pl.refused(&[ix], &[], code::CONFIG_DELAY, "nothing pending");
+    // the bound: P_DELAY at most 30 days; a clock before 2026 (or negative) cannot propose
+    let mut over = good;
+    over[vp::P_DELAY] = vp::P_DELAY_MAX + 1;
+    assert_eq!(prop(&mut pl, over, &auth).err().unwrap().code(), Some(code::CONFIG), "P_DELAY above 30 days");
+    let mut at_max = good;
+    at_max[vp::P_DELAY] = vp::P_DELAY_MAX;
+    prop(&mut pl, at_max, &auth).unwrap();
+    let now_t = pl.now();
+    for t in [vp::PEND_AT_MIN as i64 - 1, -1] {
+        pl.set_time(t);
+        assert_eq!(prop(&mut pl, good, &auth).err().unwrap().code(), Some(code::CONFIG_DELAY), "a proposal under a clock before 2026");
+    }
+    pl.set_time(now_t);
+    prop(&mut pl, good, &auth).unwrap(); // replaces the 30-day proposal (same params as applied)
 
-    // ---- spend brake: engage exactly at the end of the cooldown, to the second (end patched) ----
+    // ---- spend brake: exactly at the end of the cooldown, to the second (end patched) ----
     let cfgk = pl.config();
     let w = rd(&pl.data(&cfgk), vp::C_PAUSED);
     let now = pl.now() as u64;
     let end = now - vp::BRAKE_SECS;
-    pl.patch(&cfgk, |d| d[vp::C_PAUSED..vp::C_PAUSED + 8].copy_from_slice(&((end << 1) | (w & 1)).to_le_bytes()));
     let op = Keypair::new();
     pl.svm.airdrop(&op.pubkey(), 1_000_000_000).unwrap();
-    let brake_args = |pre: [u8; 32], engage: bool| {
-        let mut a = pre.to_vec();
-        a.push(engage as u8);
-        a
-    };
+    let ph = pl.pause_chain[4];
     pl.patch(&cfgk, |d| d[vp::C_PAUSED..vp::C_PAUSED + 8].copy_from_slice(&(((end + 1) << 1) | (w & 1)).to_le_bytes()));
-    let ix = vp_ix("vp_brake", &op.pubkey(), vec![AccountMeta::new(cfgk, false)], &brake_args(pl.pause_chain[7], true));
-    pl.refused(&[ix], &[&op], code::BRAKE_STATE, "engage one second before the end of the cooldown");
+    let ix = pl.brake_ix(&op.pubkey(), pl.brake_chain[8], ph);
+    pl.must(&[ix], &[&op], "a call one second before the end of the cooldown");
+    assert_eq!(rd(&pl.data(&cfgk), vp::C_PAUSED) >> 1, end + 1, "no change one second before the end of the cooldown");
     pl.patch(&cfgk, |d| d[vp::C_PAUSED..vp::C_PAUSED + 8].copy_from_slice(&((end << 1) | (w & 1)).to_le_bytes()));
-    let ix = vp_ix("vp_brake", &op.pubkey(), vec![AccountMeta::new(cfgk, false)], &brake_args(pl.pause_chain[7], true));
-    pl.must(&[ix], &[&op], "engage exactly at the end of the cooldown");
-    assert_eq!(rd(&pl.data(&cfgk), vp::C_PAUSED) >> 1, now + vp::BRAKE_SECS);
+    let ix = pl.brake_ix(&op.pubkey(), pl.brake_chain[9], ph);
+    pl.must(&[ix], &[&op], "a call exactly at the end of the cooldown");
+    assert_eq!(rd(&pl.data(&cfgk), vp::C_PAUSED) >> 1, now + vp::BRAKE_SECS, "engaged");
     // deposits stay open while spends are braked
     pl.deposit(&alice, 5_000_000, [6, 6, 6, 6]).expect("a deposit while the spend brake is engaged");
-    let ix = vp_ix("vp_brake", &op.pubkey(), vec![AccountMeta::new(cfgk, false)], &brake_args(pl.pause_chain[8], false));
+    let ix = pl.brake_ix(&op.pubkey(), pl.brake_chain[10], ph);
     pl.must(&[ix], &[&op], "release");
+    assert_eq!(rd(&pl.data(&cfgk), vp::C_PAUSED) >> 1, now);
 
     // ---- queue full: 1,024 unflushed entries (head patched back) ----
     let qk = pl.queue;
@@ -1362,12 +1476,13 @@ fn treasury_run(tag: &str, share: u64) -> ShareRun {
     let treasury = Address::from_str(TREASURY).unwrap();
     pl.svm.airdrop(&treasury, 1_000_000_000).unwrap();
     if share > 0 {
+        pl.set_time(T2026);
         let auth = pl.payer.insecure_clone();
         let ix = propose_ix(&pl, &auth.pubkey(), params, share);
         pl.must(&[ix], &[&auth], "propose share");
         assert_eq!(rd(&pl.data(&pl.config()), vp::C_TSHARE), 0, "{tag}: not active before apply");
         assert_eq!(rd(&pl.data(&pl.config()), vp::C_TSHARE_PEND), share);
-        pl.warp(pl.slot + params[vp::P_DELAY]);
+        pl.after_delay(params[vp::P_DELAY]);
         let ix = vp_ix("vp_config_apply", &pl.payer.pubkey(), vec![AccountMeta::new(pl.config(), false)], &[]);
         pl.must(&[ix], &[], "apply share");
         assert_eq!(rd(&pl.data(&pl.config()), vp::C_TSHARE), share, "{tag}: active after apply");
@@ -1426,6 +1541,7 @@ fn value_pool_treasury_share() {
     let f_ = params[vp::P_F];
     // the bound: above F - 2 kappa refused at the proposal; F - 2 kappa itself accepted; not the authority refused
     let mut pl = fresh_pool();
+    pl.set_time(T2026);
     let auth = pl.payer.insecure_clone();
     let ix = propose_ix(&pl, &auth.pubkey(), params, f_ - 2 * vp::KAPPA + 1);
     pl.refused(&[ix], &[&auth], code::CONFIG, "share above F - 2 kappa");
@@ -1486,6 +1602,9 @@ fn treasury_run_patched(tag: &str, share: u64) -> Option<u32> {
     ix.accounts.push(AccountMeta::new(treasury, false));
     pl.send_raw(&[ix_cu(CU_LIMIT), ix], &[&rel], &rel).err().map(|e| e.code().unwrap_or(0))
 }
+
+/// A 2026 clock: the unix_timestamp devnet checkpoint row 8,715 recorded (read 2026-11-03).
+const T2026: i64 = 1_793_746_844;
 
 fn fresh_pool() -> Pool {
     let mut pl = Pool::new();
@@ -2202,15 +2321,18 @@ fn value_pool_migrate_v1_and_sweep() {
     pl.refused(&[ix], &[&mg], MIG_POOL, "migrate_v1 from an SPL-token pool");
     // paused, then the stage TVL cap
     let cfg = pl.config();
-    let pause = |pre: [u8; 32], who: &Address| vp_ix("vp_pause", who, vec![AccountMeta::new(cfg, false)], &pre);
+    let bh0 = pl.brake_chain[0];
+    let pause = |pl: &Pool, pre: [u8; 32], who: &Address| pl.pause_ix(who, pre, bh0);
     let (p1, p2) = (pl.pause_chain[1], pl.pause_chain[2]);
-    pl.must(&[pause(p1, &mg.pubkey())], &[&mg], "pause");
+    let ix = pause(&pl, p1, &mg.pubkey());
+    pl.must(&[ix], &[&mg], "pause");
     let ix = pl.migrate_ix(&mg.pubkey(), &v1, &a, nf32(a.nf), &b, &to, era, x);
     pl.refused(&[ix], &[&mg], code::PAUSED, "migrate_v1 while paused");
     pl.svm.airdrop(&mig_pda(era, &[1, 1, 1, 1]), 995_000_000).unwrap();
     let ix = pl.sweep_ix(&other.pubkey(), era, [1, 1, 1, 1]);
     pl.refused(&[ix], &[&other], code::PAUSED, "sweep while paused");
-    pl.must(&[pause(p2, &mg.pubkey())], &[&mg], "resume");
+    let ix = pause(&pl, p2, &mg.pubkey());
+    pl.must(&[ix], &[&mg], "resume");
     let tvl_off = vp::C_P + 8 * vp::P_TVL;
     let cap = rd(&pl.data(&cfg), tvl_off);
     let room = (pl.tin() - rd128(&pl.data(&cfg), vp::C_TOTAL_OUT)) as u64 + 999_999_999;
@@ -2225,16 +2347,14 @@ fn value_pool_migrate_v1_and_sweep() {
 
     // the honest migration: exactly 1 SOL from the v1 pool to the vault, total_in and the leaf;
     // it runs while the spend brake is engaged (2026-11-03: the brake stops spends, never deposits)
-    let mut a3 = pl.pause_chain[3].to_vec();
-    a3.push(1);
-    pl.must(&[vp_ix("vp_brake", &mg.pubkey(), vec![AccountMeta::new(cfg, false)], &a3)], &[&mg], "engage the brake");
+    let ix = pl.brake_ix(&mg.pubkey(), pl.brake_chain[1], p2);
+    pl.must(&[ix], &[&mg], "engage the brake");
     let (pool_l, vault_l, tin, seq) = (pl.bal(&v1.pool), pl.bal(&pl.vault()), pl.tin(), pl.qtail());
     let st0 = pl.v1_state(&v1);
     let ix = pl.migrate_ix(&mg.pubkey(), &v1, &a, nf32(a.nf), &b, &to, era, x);
     let s = pl.must(&[ix], &[&mg], "migrate_v1 while the spend brake is engaged");
-    let mut a4 = pl.pause_chain[4].to_vec();
-    a4.push(0);
-    pl.must(&[vp_ix("vp_brake", &mg.pubkey(), vec![AccountMeta::new(cfg, false)], &a4)], &[&mg], "release the brake");
+    let ix = pl.brake_ix(&mg.pubkey(), pl.brake_chain[2], p2);
+    pl.must(&[ix], &[&mg], "release the brake");
     measure(&format!("vp_migrate_v1 cu={} size={} accounts={}", s.cu, s.size, s.accounts));
     let st1 = pl.v1_state(&v1);
     assert_eq!(pool_l - pl.bal(&v1.pool), 1_000_000_000, "v1 pool lamports fall by exactly 1 SOL");

@@ -11,7 +11,8 @@
 //! registered one with something else (a deserialization or account error). So
 //! 101 means "not in this binary". The mainnet build must answer 101 to exactly
 //! the instructions it gates out and dispatch the 14 vp_* it keeps; the default
-//! build must dispatch all of them.
+//! build must dispatch all of them. vp_pause and vp_brake are also sent with
+//! their D7 argument layout (2026-11-04) and with the layout before it.
 use std::collections::BTreeSet;
 use std::str::FromStr;
 
@@ -33,7 +34,7 @@ const V2: [&str; 14] = [
     "vp_config_apply",
 ];
 /// Gated out of the mainnet build.
-const OUT: [&str; 32] = [
+const OUT: [&str; 33] = [
     "initialize_pool", "init_denominated_pool", "resize_denominated_pool", "migrate_tree_depth",
     "migrate_pool_capacity", "init_pool_directory", "init_pool_era", "open_next_era", "init_denominated_pool_v3",
     "shield_denominated_v3", "unshield_denominated_stark_v3", "unshield_denominated_stark_v4",
@@ -41,9 +42,13 @@ const OUT: [&str; 32] = [
     "pause_private_stark", "resume_private_stark", "sweep_fee_escrow", "transfer_denominated_stark_v3",
     "split_note_stark", "propose_authority_transfer", "accept_authority_transfer", "update_escrow_vk",
     "init_escrow_vk_data", "write_escrow_vk_data", "claim_period", "pause_normal", "resume_normal",
-    "revoke_attestation", "check_compliance", "vp_migrate_v1", "vp_sweep_migrate",
+    "revoke_attestation", "check_compliance", "vp_migrate_v1", "vp_sweep_migrate", "vp_pause_convert",
 ];
 const FALLBACK_NOT_FOUND: u32 = 101;
+/// Anchor: the arguments do not deserialize.
+const DID_NOT_DESERIALIZE: u32 = 102;
+/// VpError::Account: the handler ran and found no config account.
+const VP_ACCOUNT: u32 = 9100;
 const GATE: &str = "#[cfg(not(feature = \"mainnet\"))] pub fn ";
 
 fn disc(name: &str) -> [u8; 8] {
@@ -132,4 +137,19 @@ fn the_instruction_surface_of_the_binary() {
         }
     }
     assert!(wrong.is_empty(), "{flavor} build: {wrong:#?}");
+
+    // D7 (2026-11-04): vp_pause and vp_brake take a link and the other chain's head, 64 bytes. With them the call
+    // reaches the handler (no config account: VpError::Account); the pre-D7 layouts (vp_pause 32 bytes, vp_brake 33
+    // with its flag) no longer deserialize. vp_pause_convert (64 bytes) is dispatched in the default build only.
+    let with = |n: &str, len: usize| {
+        let mut d = disc(n).to_vec();
+        d.extend(std::iter::repeat_n(7u8, len));
+        d
+    };
+    for (n, old) in [("vp_pause", 32), ("vp_brake", 33)] {
+        assert_eq!(custom_code(&mut svm, &payer, with(n, 64)), Some(VP_ACCOUNT), "{n}: 64 bytes of arguments");
+        assert_eq!(custom_code(&mut svm, &payer, with(n, old)), Some(DID_NOT_DESERIALIZE), "{n}: the pre-D7 layout");
+    }
+    let conv = custom_code(&mut svm, &payer, with("vp_pause_convert", 64));
+    assert_eq!(conv, Some(if mainnet { FALLBACK_NOT_FOUND } else { VP_ACCOUNT }), "vp_pause_convert, {flavor}");
 }
