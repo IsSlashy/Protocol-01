@@ -117,7 +117,7 @@ function PairFlow({ ask, opener }: { ask: PairAsk; opener: Window }) {
     );
   }
   return (
-    <PayV2Live meta="" owner={publicKey} connection={connection} signOne={signTransaction ?? null} signAll={signAllTransactions ?? null} localKey={localKey} openWithSignature={open} signing={signing}>
+    <PayV2Live owner={publicKey} connection={connection} signOne={signTransaction ?? null} signAll={signAllTransactions ?? null} localKey={localKey} openWithSignature={open} signing={signing}>
       {ask.purpose === "wallet" ? (
         <WalletBridge ask={ask} opener={opener} owner={publicKey.toBase58()} />
       ) : (

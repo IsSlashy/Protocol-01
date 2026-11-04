@@ -259,7 +259,7 @@ function FrameLive({ integrator, request, amount, guard, tell }: { integrator: I
   const inline = useContext(Inline);
   if (!localKey) return inline ? <InlineBusy amount={request.mode === "claim" ? "" : showSol(amount)} text="" /> : <Busy text="" />;
   return (
-    <PayV2Live meta="" owner={null} connection={connection} signOne={null} localKey={localKey} frame={frame}>
+    <PayV2Live owner={null} connection={connection} signOne={null} localKey={localKey} frame={frame}>
       <FrameBody integrator={integrator} request={request} amount={amount} guard={guard} tell={tell} onWords={setWords} session={session} onSession={setSession} />
     </PayV2Live>
   );

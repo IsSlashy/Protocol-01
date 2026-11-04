@@ -79,3 +79,39 @@ export function v1Bridge(meta: string, owner: string) {
     } satisfies V1Prover,
   };
 }
+
+/**
+ * privacy-2026-11 fix 11 (plan review P7): the v1 bridge of a private balance opened with its own signature alone. The
+ * v1 identity (the older pools' signature) is no longer asked to open the balance: until it is given the bridge holds
+ * no note, and "Look for my old v1 funds" asks it first (`meta` then answers). The same bridge, by meta, after that.
+ */
+export function lazyV1Bridge(meta: () => string | null, owner: string) {
+  let inner: ReturnType<typeof v1Bridge> | null = null;
+  let innerMeta: string | null = null;
+  const current = () => {
+    const m = meta();
+    if (!m) return null;
+    if (m !== innerMeta) {
+      inner = v1Bridge(m, owner);
+      innerMeta = m;
+    }
+    return inner;
+  };
+  return {
+    /** whether the v1 identity is here (the search needs it) */
+    ready: () => !!meta(),
+    list: (): V1NoteRef[] => current()?.list() ?? [],
+    async refresh(): Promise<V1NoteRef[]> {
+      const b = current();
+      if (!b) throw new Error("the older pools' signature was not given");
+      return b.refresh();
+    },
+    prover: {
+      async proveToRecipient(noteId, recipient, relayerKey) {
+        const b = current();
+        if (!b) throw new Error("the older pools' signature was not given");
+        return b.prover.proveToRecipient(noteId, recipient, relayerKey);
+      },
+    } satisfies V1Prover,
+  };
+}

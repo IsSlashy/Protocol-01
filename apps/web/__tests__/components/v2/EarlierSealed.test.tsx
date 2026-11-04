@@ -75,7 +75,7 @@ vi.mock('@/lib/v2/live/idbStore', () => ({
   },
   memoryRawStore: () => ({}),
 }));
-vi.mock('@/lib/v2/live/v1Bridge', () => ({ v1Bridge: () => ({ list: () => [], refresh: async () => [], prover: undefined }) }));
+vi.mock('@/lib/v2/live/v1Bridge', () => ({ lazyV1Bridge: () => ({ ready: () => false, list: () => [], refresh: async () => [], prover: undefined }) }));
 vi.mock('@/lib/v2/live/powSolver', () => ({ workerPowSolver: () => async () => new Uint8Array(0) }));
 vi.mock('@/lib/privacy/pool/denominatedPool', () => ({ findPoolV3: () => null }));
 vi.mock('@/app/_styx/StyxScene', () => ({ default: () => null }));
@@ -149,7 +149,7 @@ async function boot(localKey: Uint8Array | null) {
     const { connection } = useConnection();
     const signOne = async (tx: Transaction) => tx;
     return (
-      <PayV2Live meta="meta" owner={owner.publicKey} connection={connection} signOne={signOne} localKey={localKey} openWithSignature={async () => false}>
+      <PayV2Live owner={owner.publicKey} connection={connection} signOne={signOne} localKey={localKey} openWithSignature={async () => false}>
         <Grab />
       </PayV2Live>
     );

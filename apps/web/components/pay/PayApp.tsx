@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useConnection, useWallet } from "@solana/wallet-adapter-react";
 import { Keypair, Transaction } from "@solana/web3.js";
 import { Buffer } from "buffer";
@@ -369,6 +369,8 @@ export default function PayApp() {
   // with the identity; it seals the device's copy of the balance's master secret, which is random from the CSPRNG.
   const [v2LocalKey, setV2LocalKey] = useState<Uint8Array | null>(null);
   const [v2Signing, setV2Signing] = useState(false);
+  // the wallet the Solana identity was derived for (privacy-2026-11 fix 11): v1Identity never hands out another's
+  const identityWallet = useRef<string | null>(null);
   useEffect(() => {
     setV2LocalKey(null);
     setIdentities((prev) => {
@@ -405,7 +407,11 @@ export default function PayApp() {
   }, [p01Keypair, signAllTransactions]);
 
   const chainConnected = solConnected;
-  const step: 0 | 1 | 2 = !chainConnected ? 0 : !identity ? 1 : 2;
+  // the v2 private balance (founder 2026-10-04 point 21): Solana only, like the pools; every other chain keeps the classic
+  // send and receive. privacy-2026-11 fix 11 (plan review P7): it opens with its own signature alone (unlockMessage);
+  // the v1 identity ("Sign to create your keys") is asked only for the older pools, when the user asks
+  const v2Route = isStyxV2() && chain === "solana" && !!solPub;
+  const step: 0 | 1 | 2 = !chainConnected ? 0 : v2Route ? (v2LocalKey ? 2 : 1) : !identity ? 1 : 2;
 
   /**
    * Signers shown to be deterministic — recorded as a label derived from the
@@ -471,13 +477,14 @@ export default function PayApp() {
     }
   }
 
-  async function deriveSolana() {
+  /** the v1 identity of the connected wallet; returns its meta (null when it was not given) */
+  async function deriveSolana(): Promise<string | null> {
     const doSign = p01Keypair
       ? async (m: Uint8Array) => nacl.sign.detached(m, p01Keypair.secretKey)
       : signMessage;
     if (!solPub || !doSign) {
       setDeriveError(t("pay.errors.cannotSignMsg"));
-      return;
+      return null;
     }
     setDeriveError(null);
     setDeriving(true);
@@ -575,17 +582,25 @@ export default function PayApp() {
       // worker holds the derived keys.
       sig.fill(0);
       setIdentities((prev) => ({ ...prev, solana: derived }));
-      // the private balance opens with its own signature, right after; a wallet that serialises its prompts needs
-      // the first one torn down first (the 250 ms yield above)
-      if (isStyxV2()) {
-        await new Promise((r) => setTimeout(r, 250));
-        void openV2Balance();
-      }
+      identityWallet.current = solPub.toBase58();
+      // privacy-2026-11 fix 11: the private balance no longer follows this signature; it opens with its own
+      return derived.meta;
     } catch (e) {
       setDeriveError((e as Error).message || "Signature rejected.");
+      return null;
     } finally {
       setDeriving(false);
     }
+  }
+
+  /**
+   * privacy-2026-11 fix 11 (plan review P7): the v1 identity for the older pools only ("Look for my old v1 funds", the
+   * tools of the older pools under Advanced): the one already given for this wallet, else its signature, asked now.
+   */
+  async function v1Identity(): Promise<string | null> {
+    const have = identities.solana;
+    if (have && solPub && identityWallet.current === solPub.toBase58()) return have.meta;
+    return deriveSolana();
   }
 
   /** The private balance's own signature (decision 80): unlockMessage, which says it moves no funds. */
@@ -870,7 +885,7 @@ export default function PayApp() {
       {/* `keyBackedUp` gates this so the backup step is not competing with a
           signature prompt. A device key that is not saved yet has nothing to
           derive TO that the user could keep. */}
-      {chainConnected && !identity && (!keyIsDevice || keyBackedUp) && (
+      {chainConnected && !identity && !v2Route && (!keyIsDevice || keyBackedUp) && (
         <div className="glass styx-app-gate" data-gate="sign">
           <div className="styx-app-gate-text">
             {/* "Derive your private keys" is the operation's name in the
@@ -942,10 +957,11 @@ export default function PayApp() {
 
       {/* Ready, v2 switch on (founder 2026-10-04 point 21): the private balance and three tabs, Send, Receive and
           Subscriptions, no Shield tab, the old-note tools under Advanced (components/pay/v2/AppV2.tsx). Solana only,
-          like the pools; every other chain keeps the classic send and receive below. */}
-      {chainConnected && identity && isStyxV2() && chain === "solana" && solPub && (
+          like the pools; every other chain keeps the classic send and receive below. privacy-2026-11 fix 11: no v1
+          identity first; the balance's card asks its own signature, the older pools ask theirs when used. */}
+      {chainConnected && v2Route && solPub && (!keyIsDevice || keyBackedUp) && (
         <PayV2Live
-          meta={identity.meta}
+          v1Identity={v1Identity}
           owner={solPub}
           connection={connection}
           signOne={signSolanaTx}
@@ -956,7 +972,8 @@ export default function PayApp() {
           signing={v2Signing}
         >
         <AppV2
-          meta={identity.meta}
+          meta={identity?.meta ?? null}
+          v1Identity={v1Identity}
           owner={solPub}
           connection={connection}
           signOne={signSolanaTx}
@@ -973,7 +990,7 @@ export default function PayApp() {
       )}
 
       {/* Ready — tabs */}
-      {chainConnected && identity && !(isStyxV2() && chain === "solana" && solPub) && (
+      {chainConnected && identity && !v2Route && (
         <div className="styx-app-ready">
           <div className="styx-app-toolbar">
             {/* A row of cells, the open tab filled, as the site's tab bars are

@@ -32,7 +32,7 @@ import type { DepositSigner, PrivateBalanceView } from "@/lib/pay-v2/core";
 import { chosenMedium } from "./backupMedia";
 import { idbStore, memoryRawStore } from "./idbStore";
 import { ADDRESS_KEY, FLOW_RECORD_KEY, liveWallet, meteredMirror, MIRROR_TIMEOUT_MS, SCHEDULE_KEY, timedFetch, type LiveWallet } from "./adapter";
-import { v1Bridge } from "./v1Bridge";
+import { lazyV1Bridge } from "./v1Bridge";
 import { routesFor, torBaseOnce } from "@/lib/net/torRoute";
 import { linksGeneration, noteLinksGeneration, onLinksGeneration, pageReadRoute, readRouteBase } from "@/lib/net/readRoute";
 import { powFetch } from "@protocol-01/pool-core/transport/pow";
@@ -170,7 +170,12 @@ interface AttachedCore {
 }
 
 export default function PayV2Live(props: {
-  meta: string;
+  /**
+   * privacy-2026-11 fix 11 (plan review P7): the v1 identity (its meta) of the connected wallet, for "Look for my old v1
+   * funds" only: it asks the older pools' signature when it is not given yet. The private balance opens with its own
+   * signature alone; absent (a partner frame, the pairing page), there is no v1 search
+   */
+  v1Identity?: (() => Promise<string | null>) | null;
   /** the connected wallet; null in a partner frame (`frame`) */
   owner: PublicKey | null;
   connection: Connection;
@@ -187,7 +192,7 @@ export default function PayV2Live(props: {
   frame?: FrameBalance | null;
   children: ReactNode;
 }) {
-  const { meta, owner, connection, signOne, signAll, localKey, frame } = props;
+  const { owner, connection, signOne, signAll, localKey, frame } = props;
   const [live, setLive] = useState<LiveWallet | null>(null);
   const [version, setVersion] = useState(0);
   const [plugged, setPlugged] = useState<{ cannotOpen: boolean; waiting?: boolean } | null>(null);
@@ -195,13 +200,18 @@ export default function PayV2Live(props: {
   const openRef = useRef(props.openWithSignature);
   openRef.current = props.openWithSignature;
   const pbRef = useRef<PrivateBalance | null>(null);
-  const v1Ref = useRef<ReturnType<typeof v1Bridge> | null>(null);
+  const v1Ref = useRef<ReturnType<typeof lazyV1Bridge> | null>(null);
+  const ownerKey = owner?.toBase58() ?? "";
+  // privacy-2026-11 fix 11: the v1 identity the search was given, read by the v1 bridge when it is used (a v1 identity
+  // given later reopens nothing); kept with the wallet it was given for, never read for another one
+  const metaRef = useRef<{ owner: string; meta: string } | null>(null);
+  const identityRef = useRef(props.v1Identity);
+  identityRef.current = props.v1Identity;
   const restoreRef = useRef<((words: string[]) => Promise<void>) | null>(null);
   // sdkv2-2026-10-17: opens a partner site's balance from its words with this page's deps (/app only)
   const partnerRef = useRef<((words: string[]) => Promise<{ wallet: LiveWallet; close(): void }>) | null>(null);
   const confirmRef = useRef(props.confirmWallet);
   confirmRef.current = props.confirmWallet;
-  const ownerKey = owner?.toBase58() ?? "";
   const frameStore = frame?.storeName ?? null;
   const frameWords = frame?.words ?? null;
 
@@ -244,7 +254,7 @@ export default function PayV2Live(props: {
       const plug = !earlierOurs;
       const store = plug ? idbStore(frameStore ?? balanceStoreName(ownerKey)) : earlier;
       const medium = chosenMedium(store);
-      const v1 = v1Bridge(meta, ownerKey);
+      const v1 = lazyV1Bridge(() => (metaRef.current?.owner === ownerKey ? metaRef.current.meta : null), ownerKey);
       // Under Tor (founder 2026-10-04 points 26 and 27) the relayer, the reads and the mirror are our .onion endpoint.
       const tor = await torBaseOnce();
       // point 86: on our read route (no WebSocket) the landings come from a polled feed, read only while one is awaited
@@ -445,7 +455,7 @@ export default function PayV2Live(props: {
       restoreRef.current = null;
       partnerRef.current = null;
     };
-  }, [meta, ownerKey, connection, localKey, frameStore, frameWords]);
+  }, [ownerKey, connection, localKey, frameStore, frameWords]);
 
   const privateBalance = useMemo((): PrivateBalanceView | null => {
     if (!plugged) return null;
@@ -495,6 +505,12 @@ export default function PayV2Live(props: {
         async find() {
           const v1 = v1Ref.current;
           if (!v1) throw new Error("the private balance is not open");
+          // privacy-2026-11 fix 11: the older pools' signature is asked here, on this request only
+          if (!v1.ready()) {
+            const m = (await identityRef.current?.()) ?? null;
+            if (!m) throw Object.assign(new Error("the older pools' signature was not given"), { code: "v1-identity" });
+            metaRef.current = { owner: ownerKey, meta: m };
+          }
           const notes = await v1.refresh();
           setVersion((n) => n + 1);
           return { count: notes.length, lamports: notes.reduce((s, n) => s + n.lamports, 0n) };
