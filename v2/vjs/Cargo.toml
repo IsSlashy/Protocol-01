@@ -26,6 +26,11 @@ path = "examples/vjs_timing.rs"
 required-features = ["prover", "std"]
 
 [[example]]
+name = "prove_stages"
+path = "examples/prove_stages.rs"
+required-features = ["prover", "std"]
+
+[[example]]
 name = "vjs_emit"
 path = "examples/vjs_emit.rs"
 required-features = ["std"]
