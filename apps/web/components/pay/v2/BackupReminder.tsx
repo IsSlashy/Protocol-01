@@ -12,6 +12,10 @@ import { PRIMARY, WARN } from "./parts";
  * until the user says the words are written down, and says it louder once the balance holds funds. The words show only
  * after one signature of the connected wallet (it sends nothing), in a dialog that never leaves this page; "Done"
  * after the user ticks that they wrote them down. A balance made the earlier way (no private balance view) shows none.
+ *
+ * Words mode (wallet-2026-11-04): the words are the only way back to the balance from the first second, so the
+ * reminder is urgent at once, the words show with no signature (there is no wallet), and leaving the page asks first
+ * while they are not noted.
  */
 export default function BackupReminder() {
   const t = useT();
@@ -23,15 +27,27 @@ export default function BackupReminder() {
   const [asking, setAsking] = useState(false);
   const [failed, setFailed] = useState(false);
   const [ack, setAck] = useState(false);
-
-  if (!pb || pb.cannotOpen) return null;
+  const wordsMode = !!pb?.wordsMode;
   let state = { wordsNoted: true, urgent: false };
   try {
-    state = pb.backup();
+    if (pb && !pb.cannotOpen) state = pb.backup();
   } catch {
     /* not open yet */
   }
+  const leaveAsks = wordsMode && !state.wordsNoted;
+  useEffect(() => {
+    if (!leaveAsks) return;
+    const ask = (e: BeforeUnloadEvent) => {
+      e.preventDefault();
+      e.returnValue = "";
+    };
+    window.addEventListener("beforeunload", ask);
+    return () => window.removeEventListener("beforeunload", ask);
+  }, [leaveAsks]);
+
+  if (!pb || pb.cannotOpen) return null;
   if (state.wordsNoted && !words) return null;
+  const urgent = state.urgent || wordsMode;
 
   async function show() {
     if (!pb) return;
@@ -55,16 +71,16 @@ export default function BackupReminder() {
 
   return (
     <>
-      <div className={clsx("card mb-4 space-y-2 p-4", state.urgent && "border-p01-yellow/60")} data-testid="v2-backup-reminder">
+      <div className={clsx("card mb-4 space-y-2 p-4", urgent && "border-p01-yellow/60")} data-testid="v2-backup-reminder" data-urgent={urgent ? "true" : undefined}>
         <p className="font-display text-sm text-p01-text">{t("v2.backup.title")}</p>
         <p className="text-xs text-p01-text-muted">{t("v2.backup.body")}</p>
-        {state.urgent && <p className={WARN}>{t("v2.backup.urgent")}</p>}
+        {urgent && <p className={WARN}>{t(wordsMode ? "v2.words.urgent" : "v2.backup.urgent")}</p>}
         <div className="flex flex-wrap items-center gap-3">
           <button type="button" className="btn-secondary inline-flex items-center gap-2 px-3 py-1 text-xs" onClick={() => void show()} disabled={asking}>
             {asking && <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />}
             {t("v2.backup.show")}
           </button>
-          <span className="text-xs text-p01-text-dim">{t("v2.backup.confirmNote")}</span>
+          <span className="text-xs text-p01-text-dim">{t(wordsMode ? "v2.words.backupNote" : "v2.backup.confirmNote")}</span>
         </div>
         {failed && <p className="text-xs text-p01-yellow">{t("v2.backup.confirmFailed")}</p>}
       </div>

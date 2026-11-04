@@ -27,6 +27,13 @@ const CODES: Record<string, string> = {
   // WP10f item 2: one door per deposit action, the next one from the same wallet an hour later at least
   "deposit-spacing": "depositSpacing",
   "deposit-split": "depositSplit",
+  // option d (wallet-2026-11-04): a deposit from a one-time address (pool-core chain/oneTimeSigner.ts, wallet/core.ts)
+  "deposit-key": "depositKey",
+  "funding-stopped": "fundingStopped",
+  "funding-stopped-partly": "fundingStoppedPartly",
+  "key-used": "keyUsed",
+  "over-funded": "overFunded",
+  "over-funded-dust": "overFundedDust",
   unflushed: "unflushed",
   "two-foreign": "twoForeign",
   tree: "tree",

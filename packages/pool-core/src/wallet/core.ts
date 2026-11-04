@@ -212,9 +212,10 @@ export function createStyxWallet(deps: StyxWalletDeps) {
       throw e;
     }
     if (signer.oneTime) {
-      // option d: who funded the key, now that it was funded; a read that fails keeps them unknown (fix3)
+      // option d: who funded the key, now that it was funded; a read that fails keeps them unknown (fix3). The deposit
+      // went out (depositedAt): it no longer waits for its funding, even before a sync sees it land
       const fr = await fundersOf(signer);
-      await v.update(id, { data: { funders: fr.funders, fundersUnknown: fr.unknown ? '1' : '' } }).catch(() => {});
+      await v.update(id, { data: { funders: fr.funders, fundersUnknown: fr.unknown ? '1' : '', depositedAt: String(now()) } }).catch(() => {});
     }
     emit({ kind: 'signatureGiven', what: 'deposit', address: signer.address });
     emit({ kind: 'depositSent', signature: sig, door });
@@ -814,14 +815,14 @@ export function createStyxWallet(deps: StyxWalletDeps) {
       return sendPendingDeposit(v, id, door, x, signer);
     },
     /**
-     * Option d (wallet-2026-11-04): the one-time deposits this device started that never landed and were not cancelled
-     * before any funding (notSentAt): their key may hold its funding. Local only, no read.
+     * Option d (wallet-2026-11-04): the one-time deposits this device started that were neither sent (depositedAt) nor
+     * seen landing, nor cancelled before any funding (notSentAt): their key may hold its funding. Local only, no read.
      */
     pendingOneTime(): { id: string; door: bigint; address: string; index: bigint; sentAt: number }[] {
       const v = need(vault, 'pending');
       return v
         .all()
-        .filter((e) => e.type === 'deposit' && e.data.otk !== undefined && e.status !== 'confirmed' && !e.data.landedAt && !e.data.notSentAt)
+        .filter((e) => e.type === 'deposit' && e.data.otk !== undefined && e.status !== 'confirmed' && !e.data.landedAt && !e.data.notSentAt && !e.data.depositedAt)
         .map((e) => ({ id: e.id, door: BigInt(e.data.door), address: e.data.address, index: BigInt(e.data.otk), sentAt: Number(e.data.sentAt || 0) }));
     },
     /**
@@ -831,7 +832,7 @@ export function createStyxWallet(deps: StyxWalletDeps) {
     async resumeOneTime(id: string, keys2: { bind: OneTimeKeysBind }): Promise<string> {
       const v = need(vault, 'resume');
       const e = v.get(id);
-      if (!e || e.type !== 'deposit' || e.data.otk === undefined || e.status === 'confirmed' || e.data.landedAt || e.data.notSentAt) throw new PlanError('deposit-key', 'no one-time deposit waits under this id');
+      if (!e || e.type !== 'deposit' || e.data.otk === undefined || e.status === 'confirmed' || e.data.landedAt || e.data.notSentAt || e.data.depositedAt) throw new PlanError('deposit-key', 'no one-time deposit waits under this id');
       const index = BigInt(e.data.otk);
       const seed = depositKeySeed(keys!.ms, index);
       const address = new PublicKey(ed25519.getPublicKey(seed)).toBase58();

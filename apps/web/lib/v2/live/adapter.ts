@@ -164,6 +164,8 @@ export interface LiveExtras {
   scheduleStore: { load(): Promise<SavedSchedule | null>; save(s: SavedSchedule): Promise<void>; clear(): Promise<void> };
   /** WP10d point 55: the guard decisions kept in this browser (the local flow record), oldest first */
   flowRecord(): Promise<GuardDecisionRecord[]>;
+  /** option d (wallet-2026-11-04): finishes a one-time deposit whose funding was stopped part way (pool-core) */
+  resumeOneTime(id: string, keys: Parameters<StyxWallet["resumeOneTime"]>[1]): Promise<string>;
 }
 
 export async function liveWallet(o: {
@@ -543,6 +545,8 @@ export async function liveWallet(o: {
       withdraw: (x) => core.withdraw(x) as Promise<SendResult>,
       ownWallet: (address: string) => core.connect(address),
       selfLinkFor: (address: string) => core.selfLinkFor(address),
+      pendingOneTime: () => (open ? core.pendingOneTime().map((p) => ({ id: p.id, door: p.door, address: p.address, sentAt: p.sentAt })) : []),
+      resumeOneTime: (id, keys) => core.resumeOneTime(id, keys),
       claimRefunds(): ClaimRefundView[] {
         if (!open) return [];
         return core.claimRefunds().map((c) => ({

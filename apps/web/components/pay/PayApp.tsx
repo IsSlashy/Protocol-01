@@ -28,6 +28,8 @@ import SubscribePanel from "@/components/pay/SubscribePanel";
 import SubscriptionsPanel from "@/components/pay/SubscriptionsPanel";
 import AppV2 from "@/components/pay/v2/AppV2";
 import PayIntentNote from "@/components/pay/v2/PayIntentNote";
+import { WordsApp, WordsGate } from "@/components/pay/v2/WordsMode";
+import type { WordsSession } from "@protocol-01/pool-core/easy";
 import dynamic from "next/dynamic";
 // The real client core (wasm prover, vault, relayer, mirror) loads only with the v2 switch on, in the browser.
 const PayV2Live = dynamic(() => import("@/lib/v2/live/PayV2Live"), { ssr: false });
@@ -405,7 +407,11 @@ export default function PayApp() {
   }, [p01Keypair, signAllTransactions]);
 
   const chainConnected = solConnected;
-  const step: 0 | 1 | 2 = !chainConnected ? 0 : !identity ? 1 : 2;
+  // words mode (founder picks 2026-10-15; wallet-2026-11-04): a private balance opened with the 24 words, no wallet;
+  // the session lives in this page's memory only
+  const [wordsBalance, setWordsBalance] = useState<WordsSession | null>(null);
+  const inWords = !chainConnected && !!wordsBalance && isStyxV2();
+  const step: 0 | 1 | 2 = inWords ? 2 : !chainConnected ? 0 : !identity ? 1 : 2;
 
   /**
    * Signers shown to be deterministic — recorded as a label derived from the
@@ -689,7 +695,7 @@ export default function PayApp() {
       {/* Two columns from 1024px, where this app widens: what pressing does on
           the left, the doors on the right, in the order the argument below
           sets. One column below. */}
-      {!chainConnected && (
+      {!chainConnected && !inWords && (
         <div className="glass styx-app-gate" data-gate="connect">
           <div className="styx-app-gate-text">
             {/* ⚠️ THIS SCREEN USED TO OPEN ON SOMEBODY ELSE'S WALLET.
@@ -846,6 +852,8 @@ export default function PayApp() {
               )}
             </div>
           )}
+          {/* Words mode (founder picks 2026-10-15): everywhere, with or without a wallet in this browser */}
+          {isStyxV2() && <WordsGate onOpen={setWordsBalance} />}
           </div>
           {/* A buyer that is not a wallet at all.
               Everything downstream already supports this: `p01Keypair` replaces
@@ -970,6 +978,10 @@ export default function PayApp() {
           }
         />
         </PayV2Live>
+      )}
+
+      {inWords && wordsBalance && (
+        <WordsApp session={wordsBalance} connection={connection} token={poolToken} onClose={() => setWordsBalance(null)} onSendBusy={onSendBusy} onToolsBusy={onPoolBusy} />
       )}
 
       {/* Ready — tabs */}

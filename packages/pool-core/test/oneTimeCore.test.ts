@@ -54,6 +54,11 @@ describe('one-time deposit keys in the core', () => {
     expect(d.data.otk).toBe('0');
     expect(d.data.funders).toBe('FunderWa11et1111111111111111111111111111111');
     expect(d.data.fundersUnknown).toBe('');
+    // sent: it no longer waits for its funding, before any sync, and it cannot be finished again
+    expect(d.data.depositedAt).toBeTruthy();
+    expect(A.wal.pendingOneTime()).toEqual([]);
+    const id = A.wal.vault().all().find((e) => e.type === 'deposit')!.id;
+    await expect(A.wal.resumeOneTime(id, src.signer.oneTimeKeys!)).rejects.toMatchObject({ code: 'deposit-key' });
     W.sim.endEpoch();
     await A.wal.sync();
     expect(A.wal.notes().map((n) => n.v)).toEqual([DOOR]);
