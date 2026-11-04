@@ -13,9 +13,9 @@ import { Keypair, SystemProgram, Transaction, type TransactionInstruction } from
 import { compileV1, encodeV1 } from '../src/chain/txv1.js';
 import { createChainRunner, type RpcLike } from '../src/relayer/runner.js';
 import { NfModel } from '../src/chain/nft.js';
-import { PROOF_BYTES_V48, RECORD_BYTES } from '../src/constants.js';
+import { CHUNKS, FRAGMENTS, PROOF_BYTES_V61, RECORD_BYTES } from '../src/constants.js';
 import { platformCsprng, randomBytes, randomCanonicalLimbs } from '../src/rng.js';
-import { disc, VERIFIER_V2, ZK_SHIELDED } from '../src/chain/ix.js';
+import { disc, PHASE2_PARTS, VERIFIER_V2, ZK_SHIELDED } from '../src/chain/ix.js';
 import type { Submission } from '../src/relayer/submission.js';
 
 type Ev = { kind: 'send' | 'confirm' | 'read' | 'blockhash'; what?: string; ixs?: TransactionInstruction[] };
@@ -41,7 +41,7 @@ function sub(): Submission {
   const statement = randomCanonicalLimbs(platformCsprng, 40);
   statement.fill(0, 21 * 8, 22 * 8);
   statement.fill(0, 28 * 8, 33 * 8);
-  return { mode: 'immediate', kind: 'real', statement, proof: randomBytes(platformCsprng, PROOF_BYTES_V48), records: [new Uint8Array(RECORD_BYTES), new Uint8Array(RECORD_BYTES)], recipient: new Uint8Array(32) };
+  return { mode: 'immediate', kind: 'real', statement, proof: randomBytes(platformCsprng, PROOF_BYTES_V61), records: [new Uint8Array(RECORD_BYTES), new Uint8Array(RECORD_BYTES)], recipient: new Uint8Array(32) };
 }
 function runnerIn(w: ReturnType<typeof world>, signer: Keypair, o: { spareBuffer?: boolean } = {}) {
   const read = (what: string) => { w.ev.push({ kind: 'read', what }); };
@@ -113,16 +113,20 @@ describe('chain runner: fewer sequential stages (WP10b)', () => {
   });
 
   it('spare buffer: the per-flow transaction limit still counts the buffer (a flow with a spare is cut where one without is)', async () => {
+    // tx A, the chunks, the fragments, the parts, the stage write and vp_vjs: 60 at V48, 84 at V61; a limit of that
+    // many cuts the flow, one more lets it through
+    const FLOW_TX = 1 + CHUNKS + FRAGMENTS + PHASE2_PARTS + 2;
+    expect(FLOW_TX).toBe(84);
     const plain = world();
-    await expect(runnerIn(plain, Keypair.generate()).runFlow(sub(), { openNextTree: false, endpoints: [], maxTx: 60 })).rejects.toThrow(/per-flow transaction limit/);
+    await expect(runnerIn(plain, Keypair.generate()).runFlow(sub(), { openNextTree: false, endpoints: [], maxTx: FLOW_TX })).rejects.toThrow(/per-flow transaction limit/);
     const w = world();
     const r = runnerIn(w, Keypair.generate(), { spareBuffer: true });
     await r.warm!();
-    await expect(r.runFlow(sub(), { openNextTree: false, endpoints: [], maxTx: 60 })).rejects.toThrow(/per-flow transaction limit/);
+    await expect(r.runFlow(sub(), { openNextTree: false, endpoints: [], maxTx: FLOW_TX })).rejects.toThrow(/per-flow transaction limit/);
     const ok = world();
     const r2 = runnerIn(ok, Keypair.generate(), { spareBuffer: true });
     await r2.warm!();
-    await r2.runFlow(sub(), { openNextTree: false, endpoints: [], maxTx: 61 });
+    await r2.runFlow(sub(), { openNextTree: false, endpoints: [], maxTx: FLOW_TX + 1 });
   });
 
   it('the verify transactions do not wait for the stage writes to confirm (only vp_vjs does)', async () => {
@@ -239,7 +243,7 @@ describe('chain runner: the CPU of building a flow (perf-2026-10-10, lane SPEED)
     try {
       const { r, wires } = wired();
       await r.runFlow(sub(), { openNextTree: false, endpoints: [] });
-      expect(wires.filter((x) => isChunk(x.ixs)).length).toBe(46);
+      expect(wires.filter((x) => isChunk(x.ixs)).length).toBe(CHUNKS);
       expect(compiled.length).toBeGreaterThan(0);
       expect(compiled.filter((b) => b > 1_232)).toEqual([]);
       // the stage writes and the verify transactions still go as legacy transactions

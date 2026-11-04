@@ -27,7 +27,7 @@ import { NoteHashes } from '../../src/hashes.js';
 import { nfModelWithTail } from '../../src/relayer/service.js';
 import { rowOfTable } from '../../src/relayer/precheck.js';
 import { parseConfig, readPoolAccounts } from '../../src/relayer/chainView.js';
-import { BUFFER_BYTES, PROFILE_V48 } from '../../src/constants.js';
+import { BUFFER_BYTES, PROFILE_V61 } from '../../src/constants.js';
 import type { Submission } from '../../src/relayer/submission.js';
 import { w } from '../fixture.js';
 import { decodeLease, decodeReservation, RES_BOND, reservationPda, vpReserve } from '../../src/chain/operator.js';
@@ -160,7 +160,7 @@ describe('WP10c adversarial flows (litesvm, real programs)', () => {
       for (const r of reservations) expect(decodeReservation((await W.bridge.get(r))!.data)!.payer.toBase58()).toBe(kp.publicKey.toBase58());
       const fp = planFlow({
         submitter: kp.publicKey, buffer: buf, lease: { record: pdas.lease(buf), nonce }, payload: bufferPayload(sub.proof, sub.records), statement: sub.statement,
-        digest: w.vjs_digest(sub.proof, sub.statement, ZK_SHIELDED.toBytes(), kp.publicKey.toBytes(), PROFILE_V48), pa, g: Number(st.g),
+        digest: w.vjs_digest(sub.proof, sub.statement, ZK_SHIELDED.toBytes(), kp.publicKey.toBytes(), PROFILE_V61), pa, g: Number(st.g),
         recipient: st.vOut > 0n ? new PublicKey(sub.recipient) : kp.publicKey,
         stage: stagePayload(sub.statement, row, nfModelWithTail(replica, Number(st.g), []), st.nf1, st.nf2), reservations,
       });

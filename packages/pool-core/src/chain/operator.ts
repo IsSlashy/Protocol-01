@@ -40,7 +40,7 @@ export function initOperatorBuffer(operator: PublicKey, buffer: PublicKey, rentL
   return [create, init];
 }
 
-/** lease(bond, slots): `nonce` is the NEW nonce (the record's nonce + 1); its 11 receipts are created, rent from the lessee */
+/** lease(bond, slots): `nonce` is the NEW nonce (the record's nonce + 1); its 20 receipts are created, rent from the lessee */
 export function leaseBuffer(lessee: PublicKey, buffer: PublicKey, nonce: bigint, slots: bigint, bond = LEASE_BOND): TransactionInstruction {
   return new TransactionInstruction({
     programId: VERIFIER_V2,

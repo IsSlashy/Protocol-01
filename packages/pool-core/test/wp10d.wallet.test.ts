@@ -14,7 +14,7 @@ import { decodeSubmission, encodeSubmission } from '../src/relayer/submission.js
 import { decodeStatement, pkFromLimbs } from '../src/vjs.js';
 import { ed25519Verify } from '../src/relayer/claimSig.js';
 import { PlanError } from '../src/vjs.js';
-import { PROFILE_V48 } from '../src/constants.js';
+import { PROFILE_V61 } from '../src/constants.js';
 import { decodeClaimLink } from '../src/claim.js';
 import { EXIT_SHIFT_BPS } from '../src/linkChecks.js';
 import { w } from './fixture.js';
@@ -251,7 +251,7 @@ describe('WP10d point 60 (b): every VJS has the shape of a claim redemption when
     const pk = pkFromLimbs(st.pk);
     expect(pk).not.toBeNull();
     expect(sub.claimSig).toBeDefined();
-    expect(ed25519Verify(pk!, w.vjs_digest(sub.proof, sub.statement, W.sim.deployment, SUBMITTER, PROFILE_V48), sub.claimSig!)).toBe(true);
+    expect(ed25519Verify(pk!, w.vjs_digest(sub.proof, sub.statement, W.sim.deployment, SUBMITTER, PROFILE_V61), sub.claimSig!)).toBe(true);
   }, 600_000);
 
   it('claims off: no PK and no signature (the program refuses a PK then)', async () => {

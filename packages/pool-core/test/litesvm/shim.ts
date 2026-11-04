@@ -255,6 +255,11 @@ export async function startShim(bridge: Bridge): Promise<Shim> {
       res.end(JSON.stringify(out));
     });
   });
+  // The wasm prover runs on this process's event loop: a V61 proof blocks it for longer than node's 5 s keep-alive
+  // timeout, and the client's next request on the idle socket then met the socket the server was closing
+  // ("fetch failed", lane ext4, logs 28 and 28b). Keep idle sockets open well past one proof.
+  server.keepAliveTimeout = 120_000;
+  server.headersTimeout = 125_000;
   // web3.js derives the WebSocket endpoint as the HTTP port + 1: take a pair of free ports, retrying when another
   // process already holds port + 1 (gate r1: EADDRINUSE, then a foreign server answered the client's upgrade with 403)
   let port = 0;

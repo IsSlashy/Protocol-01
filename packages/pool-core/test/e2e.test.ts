@@ -26,7 +26,7 @@ import { linkIdHex } from '../src/shortLink.js';
 import { shortLinkClient } from '../src/transport/shortLink.js';
 import { lockClaimLink, newLockDraft, readLockedLink, unlockClaimLink } from '../src/xlock.js';
 import { betaStatic, msFromWords } from '../src/keys.js';
-import { PROFILE_V48 } from '../src/constants.js';
+import { PROFILE_V61 } from '../src/constants.js';
 import { h, w } from './fixture.js';
 import { SimPool } from './simpool.js';
 import type { PoolChain } from '../src/wallet/types.js';
@@ -37,9 +37,9 @@ function world() {
   const sim = new SimPool(w, h);
   const relayer = createRelayer({
     endpoints: ['https://rpc-a.example', 'https://rpc-b.example'], transport: sim.transport(SUBMITTER), view: async () => sim.view(),
-    verifyProof: (s) => w.vjs_verify(s.proof, s.statement, sim.deployment, SUBMITTER, PROFILE_V48),
+    verifyProof: (s) => w.vjs_verify(s.proof, s.statement, sim.deployment, SUBMITTER, PROFILE_V61),
     rng: platformCsprng, epochSlots: 750n, store: new MemoryStore(), sleep: async () => {}, relayerKey: new PublicKey(SUBMITTER), log: (l) => { if (process.env.P01_RELAYER_LOG) console.log('[relayer]', l); },
-    claimOk: (s) => claimSigOk(s, (x) => w.vjs_digest(x.proof, x.statement, sim.deployment, SUBMITTER, PROFILE_V48)),
+    claimOk: (s) => claimSigOk(s, (x) => w.vjs_digest(x.proof, x.statement, sim.deployment, SUBMITTER, PROFILE_V61)),
   });
   const mirror = sim.mirror();
   const requests: { url: string; body?: Uint8Array; at: number }[] = [];

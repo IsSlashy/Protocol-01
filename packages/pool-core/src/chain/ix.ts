@@ -16,9 +16,9 @@ export const VERIFY_CU = 1_400_000;
 export const DEPOSIT_CU = 310_000;
 /** forensics pass 3 (2026-10-07): one fixed price on every deposit, so a wallet that adds a price only when none is set leaves the shape uniform (310 lamports at the limit) */
 export const DEPOSIT_CU_PRICE_MICROLAMPORTS = 1_000;
-/** wp6-interface 22:50: 8 fragment receipts + 3 phase-2 part receipts per buffer */
-export const RECEIPTS = 11;
-export const PHASE2_PARTS = 3;
+/** wp6-interface 22:50, profile V61 (lane ext4): 16 fragment receipts + 4 phase-2 part receipts per buffer */
+export const RECEIPTS = 20;
+export const PHASE2_PARTS = 4;
 
 export function disc(name: string): Uint8Array {
   return sha256(utf8(`global:${name}`)).slice(0, 8);
@@ -98,7 +98,7 @@ export interface VjsAccounts {
 }
 
 export function vpVjs(a: VjsAccounts, cuLimit = VERIFY_CU): TransactionInstruction[] {
-  if (a.receipts.length !== RECEIPTS) throw new Error('11 receipts');
+  if (a.receipts.length !== RECEIPTS) throw new Error('20 receipts');
   const era = a.pa.era;
   const keys: AccountMeta[] = [
     s(a.submitter), w(pdas.config(era)), w(pdas.vault(era)), w(pdas.pot(era)), w(a.pa.queue), r(a.pa.cptable), w(pdas.acc(era)),
@@ -114,7 +114,7 @@ export function vpVjs(a: VjsAccounts, cuLimit = VERIFY_CU): TransactionInstructi
 
 /* ---------------- verifier v2 ---------------- */
 
-/** Per-flow tx A: CreateAccount of the 176,416-byte buffer (top level) + init_buffer creating the 11 receipts. */
+/** Per-flow tx A: CreateAccount of the 232,896-byte buffer (top level) + init_buffer creating the 20 receipts. */
 export function initPerFlowBuffer(authority: PublicKey, buffer: PublicKey, rentLamports: number): TransactionInstruction[] {
   const create = SystemProgram.createAccount({ fromPubkey: authority, newAccountPubkey: buffer, lamports: rentLamports, space: BUFFER_BYTES, programId: VERIFIER_V2 });
   const receipts = Array.from({ length: RECEIPTS }, (_, f) => w(pdas.receipt(buffer, f)));
@@ -126,7 +126,7 @@ export function initPerFlowBuffer(authority: PublicKey, buffer: PublicKey, rentL
   return [create, init];
 }
 
-/** close_per_flow: an abandoned per-flow flow; the buffer and its 11 receipts close, all rent back to the authority. */
+/** close_per_flow: an abandoned per-flow flow; the buffer and its 20 receipts close, all rent back to the authority. */
 export function closePerFlow(authority: PublicKey, buffer: PublicKey): TransactionInstruction {
   const receipts = Array.from({ length: RECEIPTS }, (_, f) => w(pdas.receipt(buffer, f)));
   return new TransactionInstruction({ programId: VERIFIER_V2, keys: [s(authority), w(buffer), ...receipts], data: Buffer.from(disc('close_per_flow')) });
@@ -157,7 +157,7 @@ export function verifyFragment(payer: PublicKey, buffer: PublicKey, receipt: Pub
 /** verify_phase2_part (wp6 22:50): payer MUST be the buffer authority or the live lessee; submitter = the pool tx signer. */
 export function verifyPhase2Part(payer: PublicKey, buffer: PublicKey, publicInputs: readonly bigint[], submitter: PublicKey, part: number, leaseRecord?: PublicKey, nonce?: bigint): TransactionInstruction[] {
   if (publicInputs.length !== 40) throw new Error('40 public inputs');
-  if (part < 0 || part >= PHASE2_PARTS) throw new Error('part < 3');
+  if (part < 0 || part >= PHASE2_PARTS) throw new Error('part < 4');
   const receipt = leaseRecord ? pdas.leasedReceipt(buffer, nonce ?? 0n, FRAGMENTS + part) : pdas.receipt(buffer, FRAGMENTS + part);
   const keys = [s(payer), r(buffer), w(receipt)];
   if (leaseRecord) keys.push(r(leaseRecord));
@@ -167,7 +167,7 @@ export function verifyPhase2Part(payer: PublicKey, buffer: PublicKey, publicInpu
   ];
 }
 
-/** The receipts a pool tx names, in order f = 0..10 (per-flow or leased of the live nonce). */
+/** The receipts a pool tx names, in order f = 0..19 (per-flow or leased of the live nonce). */
 export function receiptsOf(buffer: PublicKey, nonce?: bigint): PublicKey[] {
   return Array.from({ length: RECEIPTS }, (_, f) => (nonce === undefined ? pdas.receipt(buffer, f) : pdas.leasedReceipt(buffer, nonce, f)));
 }

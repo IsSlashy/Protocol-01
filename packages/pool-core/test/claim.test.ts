@@ -11,7 +11,7 @@ import { buildClaimCreation, buildClaimRefund, buildClaimSpend, claimMessage, cl
 import { encodeStatement, pkFromLimbs, pkLimbs, planVjs } from '../src/vjs.js';
 import { freshNoteSecrets } from '../src/notes.js';
 import { LocalTree } from '../src/hashes.js';
-import { DEFAULT_POOL_PARAMS as P, PROFILE_V48 } from '../src/constants.js';
+import { DEFAULT_POOL_PARAMS as P, PROFILE_V61 } from '../src/constants.js';
 import { platformCsprng } from '../src/rng.js';
 import { claimSigOk, ed25519Verify } from '../src/relayer/claimSig.js';
 import { preUploadChecks, type RelayerPoolView, type Submission } from '../src/relayer/index.js';
@@ -39,8 +39,8 @@ describe('claims (okind 1) with real proofs', () => {
     const cr = await buildClaimCreation(pCtx, notes, { pkB, tExp, amount, betaRef, psi, r }, rootCtx(tree), 'claim-create');
     const cpub = encodeStatement(cr.statement);
     await tick();
-    const cproof = w.vjs_prove(cr.witness, cpub, pCtx.deployment, pCtx.submitter, PROFILE_V48);
-    expect(w.vjs_verify(cproof, cpub, pCtx.deployment, pCtx.submitter, PROFILE_V48)).toBe(true);
+    const cproof = w.vjs_prove(cr.witness, cpub, pCtx.deployment, pCtx.submitter, PROFILE_V61);
+    expect(w.vjs_verify(cproof, cpub, pCtx.deployment, pCtx.submitter, PROFILE_V61)).toBe(true);
     expect(cr.statement.pk.every((b) => b === 0)).toBe(true);
 
     // the link (off chain), then the claim note lands as output 0
@@ -65,8 +65,8 @@ describe('claims (okind 1) with real proofs', () => {
     expect(toHex(pkFromLimbs(cl.statement.pk)!)).toBe(toHex(pkB));
     const pub = encodeStatement(cl.statement);
     await tick();
-    const proof = w.vjs_prove(cl.witness, pub, bCtx.deployment, bCtx.submitter, PROFILE_V48);
-    expect(w.vjs_verify(proof, pub, bCtx.deployment, bCtx.submitter, PROFILE_V48)).toBe(true);
+    const proof = w.vjs_prove(cl.witness, pub, bCtx.deployment, bCtx.submitter, PROFILE_V61);
+    expect(w.vjs_verify(proof, pub, bCtx.deployment, bCtx.submitter, PROFILE_V61)).toBe(true);
     const digest = claimMessage(w, proof, pub, bCtx.deployment, bCtx.submitter);
     const sig = signWith(bob, digest);
     expect(ed25519Verify(pkB, digest, sig)).toBe(true);
@@ -126,8 +126,8 @@ describe('claims (okind 1) with real proofs', () => {
     expect(rf.statement.pk.every((b) => b === 0)).toBe(true);
     const rpub = encodeStatement(rf.statement);
     await tick();
-    const rproof = w.vjs_prove(rf.witness, rpub, pCtx.deployment, pCtx.submitter, PROFILE_V48);
-    expect(w.vjs_verify(rproof, rpub, pCtx.deployment, pCtx.submitter, PROFILE_V48)).toBe(true);
+    const rproof = w.vjs_prove(rf.witness, rpub, pCtx.deployment, pCtx.submitter, PROFILE_V61);
+    expect(w.vjs_verify(rproof, rpub, pCtx.deployment, pCtx.submitter, PROFILE_V61)).toBe(true);
     // claim and refund spend the same note: one nullifier, only one can land
     expect(toHex(rf.statement.nf1)).toBe(toHex(cl.statement.nf1));
     // someone holding the link but not beta_ref cannot refund: its spend is the claim branch, which needs t_hi < t_exp

@@ -9,7 +9,7 @@ import { Keypair, PublicKey } from '@solana/web3.js';
 import { reapOrphans } from '../src/relayer/reaper.js';
 import { createChainRunner, type RpcLike } from '../src/relayer/runner.js';
 import { NfModel } from '../src/chain/nft.js';
-import { PROOF_BYTES_V48, RECORD_BYTES } from '../src/constants.js';
+import { PROOF_BYTES_V61, RECORD_BYTES } from '../src/constants.js';
 import { platformCsprng, randomBytes, randomCanonicalLimbs } from '../src/rng.js';
 import { disc } from '../src/chain/ix.js';
 import type { Submission } from '../src/relayer/submission.js';
@@ -69,7 +69,7 @@ describe('the runner tracks its open buffers (lockedRent and live)', () => {
     const statement = randomCanonicalLimbs(platformCsprng, 40);
     statement.fill(0, 21 * 8, 22 * 8);
     statement.fill(0, 28 * 8, 33 * 8);
-    const sub: Submission = { mode: 'immediate', kind: 'real', statement, proof: randomBytes(platformCsprng, PROOF_BYTES_V48), records: [new Uint8Array(RECORD_BYTES), new Uint8Array(RECORD_BYTES)], recipient: new Uint8Array(32) };
+    const sub: Submission = { mode: 'immediate', kind: 'real', statement, proof: randomBytes(platformCsprng, PROOF_BYTES_V61), records: [new Uint8Array(RECORD_BYTES), new Uint8Array(RECORD_BYTES)], recipient: new Uint8Array(32) };
     return { runner, sub, sends };
   }
   it('a landed flow leaves nothing open', async () => {

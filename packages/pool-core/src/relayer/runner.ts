@@ -1,7 +1,7 @@
 /**
- * The chain side of one relayed VJS (Node only): tx A (per-flow buffer), the 46
+ * The chain side of one relayed VJS (Node only): tx A (per-flow buffer), the 61
  * chunk writes fanned out over several RPC endpoints (lever 1; each provider's
- * terms of service are an open item), the 8 fragments and 3 phase-2 parts in
+ * terms of service are an open item), the 16 fragments and 4 phase-2 parts in
  * parallel, the stage writes, then vp_vjs. Every stage waits for its
  * transactions at `confirmed` through a WebSocket signature subscription
  * (lever 3), never HTTP polling. Every signature is the relayer's own key.

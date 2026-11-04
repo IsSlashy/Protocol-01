@@ -5,7 +5,7 @@
 import { describe, expect, it } from 'vitest';
 import { buildAttempt, computeExt, encodeStatement, planVjs, writeHandoff, PlanError, type VjsPlan, residualR4 } from '../src/vjs.js';
 import { noteNullifier } from '../src/notes.js';
-import { PROFILE_V48 } from '../src/constants.js';
+import { PROFILE_V61 } from '../src/constants.js';
 import { BackupWriteError, MemoryMedium, Vault, restoreEntries } from '../src/vault.js';
 import { DEFAULT_POOL_PARAMS as P } from '../src/constants.js';
 import { toHex } from '../src/felt.js';
@@ -288,8 +288,8 @@ describe('bindings with era and tree index other than 0 (X17, X20, X21, X22)', (
     expect(new Set([nf(2n, 3n), nf(2n, 0n), nf(0n, 3n)]).size).toBe(3);
     const pub = encodeStatement(a.statement);
     await tick();
-    const proof = w.vjs_prove(a.witness, pub, ctx.deployment, ctx.submitter, PROFILE_V48);
-    expect(w.vjs_verify(proof, pub, ctx.deployment, ctx.submitter, PROFILE_V48)).toBe(true);
+    const proof = w.vjs_prove(a.witness, pub, ctx.deployment, ctx.submitter, PROFILE_V61);
+    expect(w.vjs_verify(proof, pub, ctx.deployment, ctx.submitter, PROFILE_V61)).toBe(true);
     expect(toHex(a.statement.ext)).toBe(toHex(computeExt(ctx.pool, a.recipient, a.records[0], a.records[1], 3n, 2n)));
   }, 300_000);
 

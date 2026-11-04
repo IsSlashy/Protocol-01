@@ -1,9 +1,9 @@
 /**
  * One VJS flow on chain (wp6-interface 22:50): stage 0 lease or tx A, stage 1
- * the 46 write_chunk, stage 2 the 8 verify_fragment and 3 verify_phase2_part
+ * the 61 write_chunk, stage 2 the 16 verify_fragment and 4 verify_phase2_part
  * (parallel), stage 3 the pool transaction (nullifier-witness stage writes,
- * then vp_vjs whose finalize CPI closes or releases the buffer): 59
- * transactions. Every signer here is the relayer's key (or a one-time key
+ * then vp_vjs whose finalize CPI closes or releases the buffer): 83
+ * transactions besides the stage writes (profile V61, lane ext4). Every signer here is the relayer's key (or a one-time key
  * never funded from the sender's wallet): the buffer authority or lessee, the
  * phase-2 signer and the pool tx submitter sit next to the payment on chain.
  */

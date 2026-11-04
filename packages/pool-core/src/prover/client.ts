@@ -6,7 +6,7 @@
  * The thread count never depends on the witness (M8).
  */
 import type { V2Wasm } from '../hashes';
-import { PROFILE_V48 } from '../constants';
+import { PROFILE_V61 } from '../constants';
 
 export interface ProveRequest {
   witness: Uint8Array;
@@ -71,7 +71,7 @@ export function inlineBackend(w: V2Wasm): ProverBackend {
     async prove(r) {
       // a macrotask yield: the host's event loop (timers, I/O, a test runner's RPC) runs before the blocking proof
       await new Promise((ok) => setTimeout(ok, 0));
-      return w.vjs_prove(r.witness, r.statement, r.deployment, r.submitter, PROFILE_V48);
+      return w.vjs_prove(r.witness, r.statement, r.deployment, r.submitter, PROFILE_V61);
     },
   };
 }

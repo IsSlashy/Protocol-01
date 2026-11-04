@@ -12,7 +12,7 @@
 import { concat, toHex, u64le } from './felt';
 import { base64url, fromBase64url, type OwnNote } from './notes';
 import { buildAttempt, planVjs, type Attempt, type BuilderContext, type Payee, type RootContext } from './vjs';
-import { PROFILE_V48 } from './constants';
+import { PROFILE_V61 } from './constants';
 import { ed25519 } from '@noble/curves/ed25519.js';
 
 export interface ClaimTerms { pkB: Uint8Array; tExp: bigint; amount: bigint; betaRef: Uint8Array; psi: Uint8Array; r: Uint8Array }
@@ -63,7 +63,7 @@ export async function buildClaimRefund(ctx: BuilderContext, note: OwnNote, rc: R
 
 /** The message pk_B signs: the statement digest the verifier's finalize returns (compact-v2 statement::digest). */
 export function claimMessage(w: { vjs_digest(proof: Uint8Array, pub: Uint8Array, deployment: Uint8Array, submitter: Uint8Array, profile: number): Uint8Array }, proof: Uint8Array, pub: Uint8Array, deployment: Uint8Array, submitter: Uint8Array): Uint8Array {
-  return w.vjs_digest(proof, pub, deployment, submitter, PROFILE_V48);
+  return w.vjs_digest(proof, pub, deployment, submitter, PROFILE_V61);
 }
 
 /* ---------------- the link (off chain) ---------------- */

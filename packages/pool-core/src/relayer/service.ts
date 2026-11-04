@@ -9,7 +9,7 @@ import { Connection, PublicKey, Transaction, type AddressLookupTableAccount, typ
 import { claimSigOk } from './claimSig';
 import { NoteHashes } from '../hashes';
 import { loadV2WasmInline } from '../prover/inlineWasm';
-import { BUFFER_BYTES, PROFILE_V48 } from '../constants';
+import { BUFFER_BYTES, PROFILE_V61 } from '../constants';
 import { platformCsprng } from '../rng';
 import { MemoryStore, type KeyValueStore } from '../vault';
 import { PoolReplica } from '../sync';
@@ -152,16 +152,19 @@ export function nfModelWithTail(replica: PoolReplica, g: number, tail: readonly 
   return m;
 }
 
-/** Rent of the per-flow buffer account (176,416 bytes): wp6 22:50, 1,245,171,840 with its 11 receipts minus 16,425,600. */
 /** rent of a nullifier tree account (224,144 bytes) at 6,960 lamports per byte-year x 2 with its 128-byte header */
 export const NFT_RENT = (NFT_BYTES + 128) * 6_960;
 /** the tree state PDA rent and the two transactions' fees, kept above the nullifier tree rent */
 export const OPEN_TREE_MARGIN = 20_000_000;
 
+/** Rent of the per-flow buffer account: (128 + 232,896) x 6,960 = 1,621,847,040 at profile V61 (lane ext4). */
 export const PER_FLOW_BUFFER_RENT = (BUFFER_BYTES + 128) * 6_960;
-/** the 11 per-flow receipts init_buffer creates, measured on devnet 2026-10-05 (WP10b b12-reaper-live: tx A took
- *  1,240,745,040 = buffer 1,228,746,240 + receipts 11,988,800 + two signature fees) */
-export const PER_FLOW_RECEIPTS_RENT = 11_988_800;
+/** the 20 per-flow receipts init_buffer creates at profile V61 (lane ext4): 16 fragment receipts x (128 + 80) x 6,960
+ *  + 4 part receipts x (128 + 112) x 6,960 = 23,162,880 + 6,681,600, and measured in litesvm on 2026-11-04 (zk_shielded
+ *  value_pool suite: vp_expire_lease moves the bond 10,000,000 + the receipts' rent = 39,844,480). The V48 value was
+ *  measured on devnet 2026-10-05 (WP10b b12-reaper-live: 11,988,800 for 11 receipts), below its own derivation
+ *  (16,425,600); no devnet measurement exists at V61. */
+export const PER_FLOW_RECEIPTS_RENT = 29_844_480;
 
 /** The relayer's nullifier view: every landed nullifier and both nullifiers of every flow in flight. */
 export function nullifierView(landed: Iterable<string>, inFlight: ReadonlyMap<string, { nf2: string }>): Set<string> {
@@ -257,7 +260,7 @@ export function createService(c: ServiceConfig): Service {
   const perFlow = (operatorPool ? BigInt(PER_FLOW_RECEIPTS_RENT) + LEASE_BOND + 2n * (RES_RENT + RES_BOND) : BigInt(c.bufferRentLamports + PER_FLOW_RECEIPTS_RENT)) + (c.abuse?.flowCostLamports ?? DEFAULT_ABUSE.flowCostLamports);
   const runner = createChainRunner({
     rpcs: c.wrapRpc ? rpcs.map((r, i) => c.wrapRpc!(r, i)) : rpcs, signer: c.signer, bufferRentLamports: c.bufferRentLamports, receiptsRentLamports: PER_FLOW_RECEIPTS_RENT, nftRentLamports: NFT_RENT,
-    digest: (s) => w.vjs_digest(s.proof, s.statement, ZK_SHIELDED.toBytes(), submitter, PROFILE_V48),
+    digest: (s) => w.vjs_digest(s.proof, s.statement, ZK_SHIELDED.toBytes(), submitter, PROFILE_V61),
     alt: c.altAddress ? (() => { const a = c.altAddress!; let p: Promise<AddressLookupTableAccount | null> | null = null; return () => (p ??= conn.getAddressLookupTable(a).then((r) => r.value)); })() : undefined,
     nfModel: async (g) => { await catchUp(); return nfModelWithTail(replica, g, await vjsTail()); },
     async rowOf(tLo) {
@@ -317,8 +320,8 @@ export function createService(c: ServiceConfig): Service {
       const nfs = liveNullifiers(replica.nullifiers, inFlight);
       return readRelayerView(conn, { era: c.era, pool: pdas.config(c.era), nullifiers: () => nfs, inFlight: () => [...inFlight.values()], stageSlots: 10n, marginSlots: 20n, canOpenNextTree: BigInt(await conn.getBalance(c.signer.publicKey, 'confirmed')) >= BigInt(NFT_RENT + OPEN_TREE_MARGIN) + (c.budget?.floorLamports ?? 0n) + (c.budget?.stopLossWorthLamports ?? 0n) + BigInt(c.operatorBuffers?.length || 1) * perFlow });
     },
-    verifyProof: (s) => w.vjs_verify(s.proof, s.statement, ZK_SHIELDED.toBytes(), submitter, PROFILE_V48),
-    claimOk: (s) => (c.altAddress ? claimSigOk(s, (x) => w.vjs_digest(x.proof, x.statement, ZK_SHIELDED.toBytes(), submitter, PROFILE_V48)) : !s.claimSig && s.statement.subarray(8 * 28, 8 * 33).every((b) => b === 0)),
+    verifyProof: (s) => w.vjs_verify(s.proof, s.statement, ZK_SHIELDED.toBytes(), submitter, PROFILE_V61),
+    claimOk: (s) => (c.altAddress ? claimSigOk(s, (x) => w.vjs_digest(x.proof, x.statement, ZK_SHIELDED.toBytes(), submitter, PROFILE_V61)) : !s.claimSig && s.statement.subarray(8 * 28, 8 * 33).every((b) => b === 0)),
     rng: platformCsprng, epochSlots: BigInt(c.epochSlots), store: c.store ?? new MemoryStore(), log: c.log, relayerKey: c.signer.publicKey, abuse: c.abuse, slotMs: c.slotMs,
     discreetHeadroomSlots: BigInt(c.headroomSlots ?? 150),
     ready: follow?.ready,
