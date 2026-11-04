@@ -318,6 +318,16 @@ describe('WP10c adversarial flows (litesvm, real programs)', () => {
     const end = await bal(W.relayerKey.publicKey);
     for (const b of W.operatorBuffers) expect(decodeLease((await W.bridge.get(pdas.lease(b)))!.data)!.leased).toBe(false);
     log(`relayer ledger: start ${start}, end ${end}, earned ${earned} over ${vjs} flows, fees ${fees} over ${txs.length} transactions (${txs.filter((l) => !l.ok).length} failed)`);
+    // what the relayer key paid for: the top-level programs each transaction invoked and its account count (lane ext4:
+    // the count moved between runs, 630 and 631 in two runs, 696 in a third)
+    const names: Record<string, string> = { [VERIFIER_V2.toBase58()]: 'verifier', [ZK_SHIELDED.toBase58()]: 'pool', ComputeBudget111111111111111111111111111111: 'budget', '11111111111111111111111111111111': 'system' };
+    const kinds = new Map<string, number>();
+    for (const l of txs) {
+      const top = l.logs.map((x) => /^Program (\w+) invoke \[1\]/.exec(x)?.[1]).filter((x): x is string => !!x).map((p) => names[p] ?? p.slice(0, 6));
+      const k = `${top.join('+') || 'none'}/${l.keys.length}`;
+      kinds.set(k, (kinds.get(k) ?? 0) + 1);
+    }
+    log(`relayer transactions by kind: ${[...kinds].sort((a, b) => b[1] - a[1]).map(([k, n]) => `${k} ${n}`).join(', ')}`);
     // the relayer's stage PDA (4,096 bytes), made once by its first vp_stage_write: a fixed account of the key, like its buffers
     const stageRent = BigInt((await W.bridge.get(pdas.stage(W.relayerKey.publicKey)))?.lamports ?? 0);
     log(`stage PDA rent ${stageRent} (made once, kept)`);
