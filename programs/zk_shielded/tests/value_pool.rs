@@ -10,7 +10,7 @@ use std::str::FromStr;
 use litesvm::LiteSVM;
 use p01_compact_v2::envelope::buffer_account_bytes;
 use p01_compact_v2::layout::chunk_range;
-use p01_compact_v2::params::ProfileV48;
+use p01_compact_v2::params::ProfileV61;
 use p01_compact_v2::prover::{prove, ProverInput};
 use p01_compact_v2::shape::Shape;
 use p01_compact_v2::statement::digest_for_proof;
@@ -47,11 +47,11 @@ mod deposit_fee;
 #[allow(dead_code)]
 mod vjs;
 
-type S = ProfileV48;
+type S = ProfileV61;
 const NUM_CHUNKS: usize = <S as Shape>::NUM_CHUNKS;
 const NUM_FRAGMENTS: usize = <S as Shape>::NUM_FRAGMENTS;
-/// Phase 2 runs in 3 permissionless parts (p01_stark_verifier_v2 NUM_PARTS).
-const NUM_PARTS: usize = 3;
+/// Phase 2 runs in PHASE2_PARTS permissionless parts (p01_stark_verifier_v2 NUM_PARTS).
+const NUM_PARTS: usize = p01_vjs::air::PHASE2_PARTS;
 const NUM_RECEIPTS: usize = NUM_FRAGMENTS + NUM_PARTS;
 const BUFFER_BYTES: usize = buffer_account_bytes::<S>();
 const CU_LIMIT: u32 = 1_400_000;
@@ -876,6 +876,19 @@ fn x_of(inp: &Input, sk: &D4) -> [u64; 4] {
     limbs(&inp.x(&native::nk(sk)))
 }
 
+/// Lane ext4: the pool's copy of the verifier's buffer layout and receipt
+/// count (value_pool/mod.rs) is compact-v2's for the verifier's shape V61, and
+/// the receipt count is the verifier's fragments plus its phase-2 parts.
+#[test]
+fn the_pool_buffer_layout_and_receipt_count_are_the_verifiers() {
+    use p01_compact_v2::envelope::buf_record;
+    assert_eq!(vp::BUF_SIZE, BUFFER_BYTES);
+    assert_eq!((vp::BUF_REC0, vp::BUF_REC1), (buf_record::<S>(0), buf_record::<S>(1)));
+    assert_eq!(vp::BUF_REC1 + vp::REC_LEN, vp::BUF_SIZE);
+    assert_eq!(vp::N_RCPT, NUM_RECEIPTS);
+    assert_eq!(<S as Shape>::PROOF_BYTES, 230_144);
+}
+
 // =====================================================================================
 
 /// The whole flow; the pool transactions land (phase 2 by CPI to the real verifier).
@@ -1594,7 +1607,7 @@ fn value_pool_expire_lease_surplus() {
     let s = pl.must(&[ix], &[], "expire_lease after expiry");
     let moved = pl.bal(&pot) - pot_before;
     let surplus = rd(&pl.data(&pot), vp::POT_SURPLUS);
-    measure(&format!("vp_expire_lease cu={} moved {moved} lamports to the pot (bond 10,000,000 + 11 receipts' rent), surplus {surplus}", s.cu));
+    measure(&format!("vp_expire_lease cu={} moved {moved} lamports to the pot (bond 10,000,000 + {} receipts' rent), surplus {surplus}", s.cu, vp::N_RCPT));
     assert_eq!(surplus, moved);
     assert!(moved > 10_000_000);
     assert_eq!(pl.monitor(), (0, 0), "monitor after expire_lease");

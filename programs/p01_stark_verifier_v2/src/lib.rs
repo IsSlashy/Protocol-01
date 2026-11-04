@@ -30,18 +30,17 @@ use p01_compact_v2::shape::{FixedArray, Shape};
 use p01_compact_v2::statement::PublicStatement;
 use p01_compact_v2::proof::ProofView;
 use p01_compact_v2::verify::{recombine_quotient, receipts_match, replay_transcript_into, verify_fragment_in, FragmentReceipt, Scratch};
-use p01_compact_v2::Ext3;
+use p01_compact_v2::{Ext, EXT_BYTES};
 
 declare_id!("DpqfTShwGBKQVe21EDHpg6rxkWsMYVVmbMUuK33nnAJN");
 
 /// The one consuming program (the "deployment" of every statement): zk_shielded.
 pub const CONSUMER_PROGRAM: Pubkey = pubkey!("GbVM5yvetrSD194Hnn1BXnR56F8ZWNKnij7DoVP9j27c");
 
-/// The pinned shape: V48 (D-V2); the feature `shape-v36` builds the V36 fallback.
-#[cfg(not(feature = "shape-v36"))]
-pub type S = p01_compact_v2::ProfileV48;
-#[cfg(feature = "shape-v36")]
-pub type S = p01_compact_v2::ProfileV36;
+/// The pinned shape: V61 (F_p^4, q = 61, grinding 20; lane ext4). The F_p^3
+/// shapes V48 (D-V2) and its fallback V36 (feature `shape-v36`) are retired:
+/// their proofs are refused by length and by the header's shape field.
+pub type S = p01_compact_v2::ProfileV61;
 
 /// The program's AIR table: the VJS AIR alone (circuit 8). No test AIR.
 pub type Air = p01_vjs::VjsAir<S>;
@@ -49,13 +48,15 @@ pub type Air = p01_vjs::VjsAir<S>;
 pub const NUM_FRAGMENTS: usize = <S as Shape>::NUM_FRAGMENTS;
 /// Phase 2 runs in PHASE2_PARTS permissionless transactions next to the
 /// fragments (`verify_phase2_part`), each leaving a part receipt: index
-/// NUM_FRAGMENTS + k in the receipt family, 104 bytes (the 80-byte receipt,
-/// then the part's value, 24 bytes). The pool transaction's finalize checks
-/// that the parts sum to q(z) recombined from the OOD chunks.
+/// NUM_FRAGMENTS + k in the receipt family, 112 bytes (the 80-byte receipt,
+/// then the part's value, an F_p^4 element of EXT_BYTES = 32 bytes). The pool
+/// transaction's finalize checks that the parts sum to q(z) recombined from
+/// the OOD chunks.
 pub const NUM_PARTS: usize = p01_vjs::air::PHASE2_PARTS;
 pub const NUM_RECEIPTS: usize = NUM_FRAGMENTS + NUM_PARTS;
 pub const PART_VALUE: usize = RECEIPT_ACCOUNT_BYTES;
-pub const PART_RECEIPT_BYTES: usize = RECEIPT_ACCOUNT_BYTES + 24;
+pub const PART_RECEIPT_BYTES: usize = RECEIPT_ACCOUNT_BYTES + EXT_BYTES;
+const _: () = assert!(PART_RECEIPT_BYTES == 112);
 pub const fn receipt_len(f: usize) -> usize {
     if f < NUM_FRAGMENTS {
         RECEIPT_ACCOUNT_BYTES
@@ -185,7 +186,9 @@ fn lerr(e: LeaseError) -> Error {
 // ---- helpers ---------------------------------------------------------------------
 
 /// The working state of a fragment or of phase 2, on the heap and zeroed in
-/// place (14.6 KB for V48; an SBF stack frame is 4 KB).
+/// place (19,400 bytes for V61 [D]: the challenges 11,144, the OOD frame
+/// 4,160 and the final polynomial 4,096, the sizes compact-v2's
+/// tests/shapes.rs pins; an SBF stack frame is 4 KB).
 fn scratch() -> Box<Scratch<S>> {
     let layout = core::alloc::Layout::new::<Scratch<S>>();
     // SAFETY: Scratch holds only arrays of integers and field elements (u64
@@ -438,7 +441,7 @@ pub mod p01_stark_verifier_v2 {
 
     /// Per-flow buffer (SPEC §10 row A): in the transaction that created the
     /// buffer account (SystemProgram::CreateAccount, BUFFER_BYTES, owner this
-    /// program); creates its 8 receipts. rem: receipts f = 0..NUM_RECEIPTS.
+    /// program); creates its NUM_RECEIPTS receipts. rem: receipts f = 0..NUM_RECEIPTS.
     pub fn init_buffer<'info>(ctx: Context<'_, '_, 'info, 'info, InitBuffer<'info>>) -> Result<()> {
         let buffer = ctx.accounts.buffer.to_account_info();
         init_header(&buffer, BufferHeader::per_flow(key_bytes(ctx.accounts.authority.key)))?;
@@ -487,8 +490,8 @@ pub mod p01_stark_verifier_v2 {
     }
 
     /// lease(buffer) (rule 1 and 3): fresh nonce, bond held by the lease
-    /// record, bitmap emptied, the 8 receipts of the new nonce created (rent
-    /// from the lessee). rem: those receipts.
+    /// record, bitmap emptied, the NUM_RECEIPTS receipts of the new nonce
+    /// created (rent from the lessee). rem: those receipts.
     pub fn lease<'info>(ctx: Context<'_, '_, 'info, 'info, LeaseBuffer<'info>>, bond: u64, slots: u64) -> Result<()> {
         let buffer = ctx.accounts.buffer.to_account_info();
         let rec = ctx.accounts.lease_record.to_account_info();
@@ -633,7 +636,7 @@ pub mod p01_stark_verifier_v2 {
         let mut d = receipt.try_borrow_mut_data()?;
         d[RCPT_STATE] = 1;
         d[RCPT_TRANSCRIPT_STATE..RCPT_TRANSCRIPT_STATE + 32].copy_from_slice(&ts);
-        d[PART_VALUE..PART_VALUE + 24].copy_from_slice(&value.to_bytes());
+        d[PART_VALUE..PART_VALUE + EXT_BYTES].copy_from_slice(&value.to_bytes());
         Ok(())
     }
 
@@ -676,13 +679,13 @@ pub mod p01_stark_verifier_v2 {
             require!(state == 1, VerifierError::ReceiptState);
             *r = FragmentReceipt { fragment: f as u8, transcript_state: ts };
         }
-        let mut parts = [([0u8; 32], Ext3::ZERO); NUM_PARTS];
+        let mut parts = [([0u8; 32], Ext::ZERO); NUM_PARTS];
         for (k, pr) in parts.iter_mut().enumerate() {
             let f = NUM_FRAGMENTS + k;
             let (state, ts) = read_receipt(&rem[f], kind, buffer.key, f as u8)?;
             require!(state == 1, VerifierError::ReceiptState);
             let d = rem[f].try_borrow_data()?;
-            let v = Ext3::from_slice(&d[PART_VALUE..PART_VALUE + 24]).map_err(|_| error!(VerifierError::Internal))?;
+            let v = Ext::from_slice(&d[PART_VALUE..PART_VALUE + EXT_BYTES]).map_err(|_| error!(VerifierError::Internal))?;
             *pr = (ts, v);
         }
         let st = PublicStatement::<S>::new(circuit_id, public_inputs);
@@ -718,8 +721,8 @@ pub mod p01_stark_verifier_v2 {
 
     /// expire_lease (rule 3) by CPI from the pool only (the pool instruction is
     /// the permissionless one): refused up to and at the expiry slot; bond and
-    /// the stale receipts' rent to `fee_pot`. rem: the 8 receipts of the
-    /// expired nonce. Return data: u64 LE lamports moved to fee_pot.
+    /// the stale receipts' rent to `fee_pot`. rem: the NUM_RECEIPTS receipts
+    /// of the expired nonce. Return data: u64 LE lamports moved to fee_pot.
     pub fn expire_lease<'info>(ctx: Context<'_, '_, 'info, 'info, ExpireLease<'info>>) -> Result<()> {
         check_consumer(&ctx.accounts.consumer)?;
         let buffer = ctx.accounts.buffer.to_account_info();
@@ -748,8 +751,8 @@ pub mod p01_stark_verifier_v2 {
 
     /// WP10c clean abort of an operator buffer's lease, by the operator, live
     /// or past its expiry: the bond and the lease's receipts' rent go back to
-    /// the operator; the buffer is free for the next flow. rem: the 11
-    /// receipts of the lease's nonce.
+    /// the operator; the buffer is free for the next flow. rem: the
+    /// NUM_RECEIPTS receipts of the lease's nonce.
     pub fn release_lease<'info>(ctx: Context<'_, '_, 'info, 'info, ReleaseLease<'info>>) -> Result<()> {
         let buffer = ctx.accounts.buffer.to_account_info();
         let rec = ctx.accounts.lease_record.to_account_info();
@@ -788,7 +791,7 @@ pub mod p01_stark_verifier_v2 {
     }
 
     /// An abandoned per-flow flow: the buffer and its receipts close, all rent
-    /// back to the authority. rem: the 8 per-flow receipts.
+    /// back to the authority. rem: the NUM_RECEIPTS per-flow receipts.
     pub fn close_per_flow<'info>(ctx: Context<'_, '_, 'info, 'info, ClosePerFlow<'info>>) -> Result<()> {
         let buffer = ctx.accounts.buffer.to_account_info();
         let auth = ctx.accounts.authority.to_account_info();
@@ -870,8 +873,56 @@ pub mod p01_stark_verifier_v2 {
         sol_log_compute_units();
         verify_phase2::<Air>(&s.ch, &s.frame, &felts).map_err(verr)?;
         sol_log_compute_units();
-        Ok(())
+        probe_phase2_pieces(&s, felts.as_ref(), sol_log_compute_units)
     }
+}
+
+/// CU measurement only (feature `cu-probe`): the pieces of the phase-2 split
+/// after `probe_phase2`'s steps, one `log` after each: the transition context
+/// (periodic columns, resets, 1/Z_T, three steps), the transition
+/// constraints, the 48 event denominators, then each event row on its own
+/// (lane ext4, to set the parts).
+#[cfg(feature = "cu-probe")]
+#[inline(never)]
+fn probe_phase2_pieces(s: &Scratch<S>, felts: &[p01_compact_v2::Felt], log: fn()) -> Result<()> {
+    use p01_vjs::air;
+    use p01_vjs::layout::{NUM_EVENT_ROWS, W_C};
+    let cur = <&[Ext; W_C]>::try_from(&s.frame.cur.as_ref()[..W_C]).map_err(|_| error!(VerifierError::Internal))?;
+    let nxt = <&[Ext; W_C]>::try_from(&s.frame.next.as_ref()[..W_C]).map_err(|_| error!(VerifierError::Internal))?;
+    let (z, g, alphas) = (s.ch.z, S::OMEGA_TRACE, s.ch.alphas.as_ref());
+    let mut ctx = p01_vjs::constraints::Ctx::<Ext>::zero();
+    air::periodic_into(z, g, &mut ctx.per).map_err(verr)?;
+    log();
+    air::reset_into(z, g, &mut ctx.reset);
+    log();
+    ctx.zt_inv = air::zt_inv_at(z, g).map_err(verr)?;
+    log();
+    let t = p01_vjs::constraints::composition_transitions(&ctx, cur, nxt, alphas);
+    log();
+    air::ev_inv_into(z, g, &mut ctx.ev_inv).map_err(verr)?;
+    log();
+    let mut q = t;
+    for e in 0..NUM_EVENT_ROWS {
+        q += probe_event_rows(&ctx, cur, nxt, alphas, felts, e);
+        log();
+    }
+    core::hint::black_box(q);
+    Ok(())
+}
+
+/// One event row of `composition_events`, the public inputs lifted in this frame.
+#[cfg(feature = "cu-probe")]
+#[inline(never)]
+fn probe_event_rows(
+    ctx: &p01_vjs::constraints::Ctx<Ext>,
+    cur: &[Ext; p01_vjs::layout::W_C],
+    nxt: &[Ext; p01_vjs::layout::W_C],
+    alphas: &[Ext],
+    felts: &[p01_compact_v2::Felt],
+    e: usize,
+) -> Ext {
+    let p: [Ext; p01_vjs::native::pi::COUNT] = core::array::from_fn(|k| Ext::from_base(felts[k]));
+    p01_vjs::constraints::composition_events(ctx, cur, nxt, &p, alphas, e, e + 1)
 }
 
 /// The statement digest (consumer program as deployment, header salt), the
@@ -897,11 +948,11 @@ fn replay_statement(
 }
 
 /// Phase-2 part `part`: (the replay's final state, the part of q(z)).
-fn part_at(proof: &[u8], st: &PublicStatement<S>, submitter: &[u8; 32], part: usize, s: &mut Scratch<S>) -> Result<([u8; 32], Ext3)> {
+fn part_at(proof: &[u8], st: &PublicStatement<S>, submitter: &[u8; 32], part: usize, s: &mut Scratch<S>) -> Result<([u8; 32], Ext)> {
     use p01_vjs::layout::W_C;
     let (_, felts) = replay_statement(proof, st, submitter, s)?;
-    let cur = <&[Ext3; W_C]>::try_from(&s.frame.cur.as_ref()[..W_C]).map_err(|_| error!(VerifierError::Internal))?;
-    let nxt = <&[Ext3; W_C]>::try_from(&s.frame.next.as_ref()[..W_C]).map_err(|_| error!(VerifierError::Internal))?;
+    let cur = <&[Ext; W_C]>::try_from(&s.frame.cur.as_ref()[..W_C]).map_err(|_| error!(VerifierError::Internal))?;
+    let nxt = <&[Ext; W_C]>::try_from(&s.frame.next.as_ref()[..W_C]).map_err(|_| error!(VerifierError::Internal))?;
     let v = p01_vjs::air::quotient_part_at_z(part, s.ch.z, S::OMEGA_TRACE, cur, nxt, s.ch.alphas.as_ref(), felts.as_ref())
         .map_err(verr)?;
     Ok((s.ch.final_state, v))
@@ -916,13 +967,13 @@ fn check_phase2(
     st: &PublicStatement<S>,
     submitter: &[u8; 32],
     receipts: &<S as Shape>::Receipts,
-    parts: &[([u8; 32], Ext3); NUM_PARTS],
+    parts: &[([u8; 32], Ext); NUM_PARTS],
     s: &mut Scratch<S>,
 ) -> Result<[u8; 32]> {
     let (digest, _) = replay_statement(proof, st, submitter, s)?;
     require!(receipts_match::<S>(receipts, &s.ch), VerifierError::Receipts);
     require!(parts.iter().all(|(ts, _)| *ts == s.ch.final_state), VerifierError::Receipts);
-    let sum = parts.iter().fold(Ext3::ZERO, |a, (_, v)| a + *v);
+    let sum = parts.iter().fold(Ext::ZERO, |a, (_, v)| a + *v);
     require!(recombine_quotient::<S>(s.ch.z, &s.frame.quot) == sum, VerifierError::Phase2Mismatch);
     Ok(digest)
 }
@@ -1064,7 +1115,7 @@ mod pda_tests {
         for i in 0..64u8 {
             let buffer = Pubkey::new_from_array([i.wrapping_mul(37).wrapping_add(1); 32]);
             let n = 1_000u64 + i as u64;
-            let f = i % 11;
+            let f = i % NUM_RECEIPTS as u8;
             let lists: [Vec<Vec<u8>>; 3] = [
                 vec![LEASE_SEED.to_vec(), buffer.to_bytes().to_vec()],
                 vec![RECEIPT_SEED.to_vec(), buffer.to_bytes().to_vec(), vec![f]],

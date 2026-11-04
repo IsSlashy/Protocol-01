@@ -70,7 +70,7 @@ fn per_flow_payment_is_accepted_end_to_end_and_pays_all_rent_back() {
     let before = rig.balance(&sub.pubkey());
     let (bufkp, a) = rig.create_per_flow(&sub);
     let buf = bufkp.pubkey();
-    measure(&format!("tx A (CreateAccount + init_buffer, 8 receipts): cu {} size {} B accounts {}", a.cu, a.size, a.accounts));
+    measure(&format!("tx A (CreateAccount + init_buffer, {NUM_RECEIPTS} receipts): cu {} size {} B accounts {}", a.cu, a.size, a.accounts));
     let writes = rig.write_all(&sub, &buf, false, &fl.payload);
     let wmax = writes.iter().map(|s| s.cu).max().unwrap();
     let smax = writes.iter().map(|s| s.size).max().unwrap();
@@ -78,7 +78,12 @@ fn per_flow_payment_is_accepted_end_to_end_and_pays_all_rent_back() {
     let rs = per_flow_receipts(&buf);
     let frags = rig.verify_all(&buf, &rs, false, &fl);
     for (f, s) in frags.iter().enumerate() {
-        let what = if f < NUM_FRAGMENTS { format!("verify_fragment {f} (6 queries, batch inversion)") } else { format!("verify_phase2_part {}", f - NUM_FRAGMENTS) };
+        let what = if f < NUM_FRAGMENTS {
+            let (q0, q1) = fragment_queries::<S>(f);
+            format!("verify_fragment {f} ({} queries, batch inversion)", q1 - q0)
+        } else {
+            format!("verify_phase2_part {}", f - NUM_FRAGMENTS)
+        };
         measure(&format!("{what}: cu {} = {:.1}% of {CU_CAP}, x1.46 = {:.1}%; size {} B accounts {}", s.cu, 100.0 * s.cu as f64 / CU_CAP as f64, 146.0 * s.cu as f64 / CU_CAP as f64, s.size, s.accounts));
     }
     let worst = frags.iter().map(|s| s.cu).max().unwrap();
@@ -113,7 +118,7 @@ fn leased_buffer_runs_payment_merge_and_subscription_flows_back_to_back() {
         let (nonce, l) = rig.lease(&sub, &buf);
         assert_eq!(nonce, i as u64 + 1);
         if i == 0 {
-            measure(&format!("lease (8 receipts created): cu {} size {} B accounts {}", l.cu, l.size, l.accounts));
+            measure(&format!("lease ({NUM_RECEIPTS} receipts created): cu {} size {} B accounts {}", l.cu, l.size, l.accounts));
         }
         let w = rig.write_all(&sub, &buf, true, &fl.payload);
         let rs = leased_receipts(&buf, nonce);
@@ -161,7 +166,7 @@ fn every_forged_fragment_class_is_refused_and_other_fragments_still_pass() {
         verify_refused(&mut rig, &buf, &rs[3], false, &d, 3, code, what);
         restore(&mut rig, &sub, &buf, false, &fl.payload, off);
     }
-    // Query fields: fragment f refuses, fragment (f + 1) % 8 still accepts.
+    // Query fields: fragment f refuses, fragment (f + 1) % NUM_FRAGMENTS still accepts.
     for f in 0..NUM_FRAGMENTS {
         let (q0, q1) = fragment_queries::<S>(f);
         let q = q0 + (f % (q1 - q0));
@@ -199,7 +204,7 @@ fn every_forged_fragment_class_is_refused_and_other_fragments_still_pass() {
         restore(&mut rig, &sub, &buf, false, &fl.payload, off);
     }
     // Fragment index out of range, and a receipt of another fragment.
-    verify_refused(&mut rig, &buf, &rs[0], false, &d, NUM_FRAGMENTS as u8, code::FRAGMENT, "fragment 8");
+    verify_refused(&mut rig, &buf, &rs[0], false, &d, NUM_FRAGMENTS as u8, code::FRAGMENT, &format!("fragment {NUM_FRAGMENTS}"));
     verify_refused(&mut rig, &buf, &rs[1], false, &d, 0, code::RECEIPT, "receipt of fragment 1 for fragment 0");
     // A wrong digest (another statement) at a fragment.
     let mut d2 = d;
@@ -400,7 +405,7 @@ fn lease_rules() {
     rig.refused(&[ix_write_chunk(&sub.pubkey(), &buf, false, 0, &fl.payload[c0a..c0b])], &[&sub], code::NOT_LEASED, "write without lease record");
     // Wrong length and index.
     rig.refused(&[ix_write_chunk(&sub.pubkey(), &buf, true, 0, &fl.payload[c0a..c0b - 1])], &[&sub], code::CHUNK_INDEX, "short chunk");
-    rig.refused(&[ix_write_chunk(&sub.pubkey(), &buf, true, NUM_CHUNKS as u8, &fl.payload[c0a..c0b])], &[&sub], code::CHUNK_INDEX, "chunk 46");
+    rig.refused(&[ix_write_chunk(&sub.pubkey(), &buf, true, NUM_CHUNKS as u8, &fl.payload[c0a..c0b])], &[&sub], code::CHUNK_INDEX, &format!("chunk {NUM_CHUNKS}"));
     rig.write_all(&sub, &buf, true, &fl.payload);
     let rs1 = leased_receipts(&buf, 1);
     rig.verify_all(&buf, &rs1, true, &fl);

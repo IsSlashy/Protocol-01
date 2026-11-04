@@ -259,13 +259,16 @@ pub const STG_LEN: usize = 48;
 pub const STG_PAYLOAD: usize = 56;
 
 // ---- verifier buffer ----
-pub const BUF_SIZE: usize = 176_416;
-pub const BUF_REC0: usize = 173_728;
-pub const BUF_REC1: usize = 175_072;
+/// The verifier v2 buffer of profile V61 (F_p^4, lane ext4): header 64 + the
+/// 230,144-byte proof + two 1,344-byte records (compact-v2
+/// `envelope::buffer_account_bytes::<ProfileV61>()`, `buf_record`).
+pub const BUF_SIZE: usize = 232_896;
+pub const BUF_REC0: usize = 230_208;
+pub const BUF_REC1: usize = 231_552;
 pub const REC_LEN: usize = 1_344;
-/// Receipts the verifier's finalize and expire_lease take: 8 fragments + 3
-/// phase-2 parts (p01_stark_verifier_v2 NUM_RECEIPTS).
-pub const N_RCPT: usize = 11;
+/// Receipts the verifier's finalize and expire_lease take: 16 fragments +
+/// 4 phase-2 parts (p01_stark_verifier_v2 NUM_RECEIPTS, profile V61).
+pub const N_RCPT: usize = 20;
 
 // ---- WP10c nullifier reservation: PDA [S_RES, era u64le, nf value (32)], owner zk_shielded ----
 pub const M_RES: &[u8; 8] = b"P1V2RES\0";

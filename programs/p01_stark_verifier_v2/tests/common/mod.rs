@@ -13,11 +13,11 @@ use std::sync::{Arc, Mutex, OnceLock};
 use litesvm::LiteSVM;
 use p01_compact_v2::envelope::buffer_account_bytes;
 use p01_compact_v2::layout::chunk_range;
-use p01_compact_v2::params::{ProfileV48, RECORD_BYTES};
+use p01_compact_v2::params::{ProfileV61, RECORD_BYTES};
 use p01_compact_v2::prover::{prove, prove_with_fault, AirProver, Fault, ProverInput, TraceLde};
 use p01_compact_v2::shape::{FixedArray, Shape};
 use p01_compact_v2::statement::{digest_for_proof, PublicStatement};
-use p01_compact_v2::{air::AirV2, Error, Ext3};
+use p01_compact_v2::{air::AirV2, Error, Ext, EXT_BYTES};
 use p01_transcript_v2::Sha2Backend as H;
 use p01_vjs::VjsAir;
 use sha2::{Digest, Sha256};
@@ -33,15 +33,17 @@ use solana_transaction_error::TransactionError;
 #[path = "../../../../v2/vjs/tests/common/mod.rs"]
 pub mod vjs;
 
-pub type S = ProfileV48;
+pub type S = ProfileV61;
 pub const NUM_FRAGMENTS: usize = <S as Shape>::NUM_FRAGMENTS;
 pub const NUM_PARTS: usize = p01_vjs::air::PHASE2_PARTS;
 pub const NUM_RECEIPTS: usize = NUM_FRAGMENTS + NUM_PARTS;
+/// A fragment receipt is 80 bytes; a phase-2 part receipt adds the part's
+/// value, an F_p^4 element (EXT_BYTES = 32): 112 bytes.
 pub fn receipt_len(f: usize) -> usize {
     if f < NUM_FRAGMENTS {
         80
     } else {
-        104
+        80 + EXT_BYTES
     }
 }
 pub const NUM_CHUNKS: usize = <S as Shape>::NUM_CHUNKS;
@@ -571,21 +573,21 @@ impl AirV2 for OffsetVjs {
     const NUM_PUBLIC_INPUTS: usize = <VjsAir<S> as AirV2>::NUM_PUBLIC_INPUTS;
     const NUM_CONSTRAINTS: usize = <VjsAir<S> as AirV2>::NUM_CONSTRAINTS;
     fn quotient_at_z(
-        z: Ext3,
+        z: Ext,
         cur: &<S as Shape>::Cols,
         next: &<S as Shape>::Cols,
         alphas: &<S as Shape>::Alphas,
         pi: &<S as Shape>::PiFelts,
-    ) -> Result<Ext3, Error> {
-        Ok(<VjsAir<S> as AirV2>::quotient_at_z(z, cur, next, alphas, pi)? + Ext3::ONE)
+    ) -> Result<Ext, Error> {
+        Ok(<VjsAir<S> as AirV2>::quotient_at_z(z, cur, next, alphas, pi)? + Ext::ONE)
     }
 }
 impl AirProver for OffsetVjs {
     const WITNESS_ROWS: usize = <VjsAir<S> as AirProver>::WITNESS_ROWS;
-    fn composition_on_lde(lde: &TraceLde<'_, S>, alphas: &<S as Shape>::Alphas, pi: &<S as Shape>::PiFelts) -> Vec<Ext3> {
+    fn composition_on_lde(lde: &TraceLde<'_, S>, alphas: &<S as Shape>::Alphas, pi: &<S as Shape>::PiFelts) -> Vec<Ext> {
         let mut q = <VjsAir<S> as AirProver>::composition_on_lde(lde, alphas, pi);
         for v in q.iter_mut() {
-            *v += Ext3::ONE;
+            *v += Ext::ONE;
         }
         q
     }
@@ -608,7 +610,7 @@ fn build_flow(name: &str) -> Flow {
     let t = std::time::Instant::now();
     let proof = match name {
         "final-poly" => {
-            prove_with_fault::<VjsAir<S>, H, _>(&input, &mut rng, Fault::FinalPolyCoeff { index: 5, delta: Ext3::ONE })
+            prove_with_fault::<VjsAir<S>, H, _>(&input, &mut rng, Fault::FinalPolyCoeff { index: 5, delta: Ext::ONE })
         }
         "phase2-offset" => prove::<OffsetVjs, H, _>(&input, &mut rng),
         _ => prove::<VjsAir<S>, H, _>(&input, &mut rng),
