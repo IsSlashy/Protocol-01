@@ -55,7 +55,7 @@ describe('the runner tracks its open buffers (lockedRent and live)', () => {
     };
     const sends: string[] = [];
     const runner = createChainRunner({
-      rpcs: [rpc], signer, bufferRentLamports: 1_000, receiptsRentLamports: 100, digest: () => new Uint8Array(32), rowOf: async () => 3n,
+      rpcs: [rpc], signer, bufferRentLamports: 1_000, receiptsRentLamports: 100, aggregateRentLamports: 10, digest: () => new Uint8Array(32), rowOf: async () => 3n,
       nfModel: async () => new NfModel(),
       pa: async () => ({ era: 0n, queue: Keypair.generate().publicKey, cptable: Keypair.generate().publicKey, nfTree: () => Keypair.generate().publicKey, currentTree: 0 }),
       onSend: (_n, ixs) => {
@@ -83,7 +83,8 @@ describe('the runner tracks its open buffers (lockedRent and live)', () => {
     await expect(S.runner.runFlow(S.sub, { openNextTree: false, endpoints: [] })).rejects.toThrow(/pool tx refused/);
     expect(S.sends.filter((x) => x === 'close').length).toBe(1);
     expect(S.runner.liveBuffers!().size).toBe(0);
-    expect(S.runner.lockedRent!()).toBe(1_100n);
+    // D12: the pool transaction failed after the aggregation, so the buffer holds its aggregate (10), not its receipts
+    expect(S.runner.lockedRent!()).toBe(1_010n);
     S.runner.forget!([...S.runner.lockedBuffers!()]);
     expect(S.runner.lockedRent!()).toBe(0n);
   });

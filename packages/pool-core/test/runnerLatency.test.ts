@@ -114,10 +114,10 @@ describe('chain runner: fewer sequential stages (WP10b)', () => {
   });
 
   it('spare buffer: the per-flow transaction limit still counts the buffer (a flow with a spare is cut where one without is)', async () => {
-    // tx A, the chunks, the fragments, the parts, the stage write and vp_vjs: 60 at V48, 84 at V61; a limit of that
-    // many cuts the flow, one more lets it through
-    const FLOW_TX = 1 + CHUNKS + FRAGMENTS + PHASE2_PARTS + 2;
-    expect(FLOW_TX).toBe(84);
+    // tx A, the chunks, the fragments, the parts, the aggregation (D12), the stage write and vp_vjs: 60 at V48, 84 at
+    // V61, 85 at V61 with the aggregation; a limit of that many cuts the flow, one more lets it through
+    const FLOW_TX = 1 + CHUNKS + FRAGMENTS + PHASE2_PARTS + 1 + 2;
+    expect(FLOW_TX).toBe(85);
     const plain = world();
     await expect(runnerIn(plain, Keypair.generate()).runFlow(sub(), { openNextTree: false, endpoints: [], maxTx: FLOW_TX })).rejects.toThrow(/per-flow transaction limit/);
     const w = world();
