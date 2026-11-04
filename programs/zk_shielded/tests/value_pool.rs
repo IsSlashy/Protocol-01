@@ -46,6 +46,8 @@ mod deposit_fee;
 mod config_delay;
 #[path = "value_pool/pause_convert.rs"]
 mod pause_convert;
+#[path = "value_pool/flush_bound.rs"]
+mod flush_bound;
 
 #[path = "../../../v2/vjs/tests/common/mod.rs"]
 #[allow(dead_code)]
