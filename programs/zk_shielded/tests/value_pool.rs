@@ -50,6 +50,9 @@ mod config_delay;
 mod pause_convert;
 #[path = "value_pool/flush_bound.rs"]
 mod flush_bound;
+// [T1 pool pass 2, 2026-11-04] the edges the SBF mutation pass showed untested
+#[path = "value_pool/edges.rs"]
+mod edges;
 
 #[path = "../../../v2/vjs/tests/common/mod.rs"]
 #[allow(dead_code)]
