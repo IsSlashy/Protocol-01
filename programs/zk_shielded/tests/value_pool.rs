@@ -1653,6 +1653,70 @@ fn value_pool_expire_lease_surplus() {
     assert_eq!(surplus, moved);
     assert!(moved > 10_000_000);
     assert_eq!(pl.monitor(), (0, 0), "monitor after expire_lease");
+
+    // D12: an AGGREGATED lease expired through the pool. Lease 2 of the same buffer; its 20 receipts are marked
+    // verified with one transcript state in place (the aggregation reads only that; the proofs are the verifier
+    // suite's), the lessee aggregates, the lease expires: the pool forwards the one aggregate that follows its 6
+    // accounts, and the verifier sends the bond and the aggregate's rent to the pot.
+    let mut acc2 = vec![
+        AccountMeta::new(rel.pubkey(), true),
+        AccountMeta::new(bk, false),
+        AccountMeta::new(lease_rec, false),
+        AccountMeta::new_readonly(system_id(), false),
+    ];
+    let rs2: Vec<Address> = (0..NUM_RECEIPTS as u8).map(|fr| lrc(2, fr)).collect();
+    acc2.extend(rs2.iter().map(|k| AccountMeta::new(*k, false)));
+    let mut data = disc("lease").to_vec();
+    data.extend_from_slice(&10_000_000u64.to_le_bytes());
+    data.extend_from_slice(&150u64.to_le_bytes());
+    pl.must(&[Instruction { program_id: verifier_id(), accounts: acc2, data }], &[&rel], "lease 2");
+    for k in &rs2 {
+        pl.patch(k, |d| {
+            d[41] = 1;
+            d[48..80].copy_from_slice(&[7u8; 32]);
+        });
+    }
+    let lagg = move |n: u64| Address::find_program_address(&[b"p01v2-lagg", bk.as_ref(), &n.to_le_bytes()], &verifier_id()).0;
+    let mut acc3 = vec![
+        AccountMeta::new(rel.pubkey(), true),
+        AccountMeta::new_readonly(bk, false),
+        AccountMeta::new(lagg(2), false),
+        AccountMeta::new_readonly(system_id(), false),
+    ];
+    acc3.extend(rs2.iter().map(|k| AccountMeta::new(*k, false)));
+    acc3.push(AccountMeta::new_readonly(lease_rec, false));
+    pl.must(&[Instruction { program_id: verifier_id(), accounts: acc3, data: disc("aggregate_receipts").to_vec() }], &[&rel], "aggregate lease 2");
+    let agg_rent = pl.bal(&lagg(2));
+    assert_eq!(agg_rent, pl.rent(105), "the aggregate's rent");
+    let exp2 = |pl: &Pool, tail: &[Address]| {
+        let mut rem = vec![
+            AccountMeta::new_readonly(pl.config(), false),
+            AccountMeta::new(pl.pot(), false),
+            AccountMeta::new_readonly(verifier_id(), false),
+            AccountMeta::new_readonly(bk, false),
+            AccountMeta::new(lease_rec, false),
+            AccountMeta::new_readonly(consumer(), false),
+        ];
+        rem.extend(tail.iter().map(|k| AccountMeta::new(*k, false)));
+        vp_ix("vp_expire_lease", &pl.payer.pubkey(), rem, &[])
+    };
+    let to = pl.slot + 151;
+    pl.warp(to);
+    let pot_before = pl.bal(&pot);
+    // The closed receipts, or the aggregate of another nonce (never written): refused, nothing moves.
+    let ix = exp2(&pl, &rs2);
+    assert!(pl.send(&[ix], &[]).is_err(), "expire an aggregated lease with its closed receipts");
+    let ix = exp2(&pl, &[lagg(1)]);
+    assert!(pl.send(&[ix], &[]).is_err(), "expire with another nonce's aggregate");
+    assert_eq!(pl.bal(&pot), pot_before);
+    let ix = exp2(&pl, &[lagg(2)]);
+    let s = pl.must(&[ix], &[], "expire an aggregated lease");
+    let moved2 = pl.bal(&pot) - pot_before;
+    measure(&format!("vp_expire_lease of an aggregated lease cu={} moved {moved2} lamports to the pot (bond 10,000,000 + the aggregate's {agg_rent})", s.cu));
+    assert_eq!(moved2, 10_000_000 + agg_rent);
+    assert_eq!(rd(&pl.data(&pot), vp::POT_SURPLUS), surplus + moved2);
+    assert_eq!(pl.bal(&lagg(2)), 0, "the aggregate closed");
+    assert_eq!(pl.monitor(), (0, 0), "monitor after the aggregated expire_lease");
 }
 
 /// SD 12.4 nullifier tree (ix): an empty slot opened as the low leaf (index at
