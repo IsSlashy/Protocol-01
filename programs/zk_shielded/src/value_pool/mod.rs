@@ -109,9 +109,9 @@ pub enum VpError {
     Reserved, // 9147
     #[msg("value pool: nullifier reservation missing, not the submitter's, or not expired")]
     Reservation, // 9148
-    #[msg("value pool: spends stopped by the emergency brake until its end slot")]
+    #[msg("value pool: spends stopped by the emergency brake until its end time")]
     SpendBrake, // 9149
-    #[msg("value pool: brake refused (engage during its cooldown, or release while not engaged)")]
+    #[msg("value pool: brake refused (engage during its cooldown, release while not engaged, or a negative clock)")]
     BrakeState, // 9150
 }
 
@@ -173,48 +173,59 @@ pub const C_PEND: usize = 304;
 pub const C_PEND_SLOT: usize = 560;
 pub const C_PAUSE_HEAD: usize = 568;
 /// One u64 holding two states (2026-11-03, no layout change): bit 0 = deposits paused (`vp_pause` toggles it);
-/// bits 1..63 = the slot at which the spend brake ends (`vp_brake`), 0 when it was never engaged. Every value
-/// a deployed config holds before this change (0 or 1) reads as "brake never engaged".
+/// bits 1..63 = the unix time, in seconds, at which the spend brake ends (`vp_brake`), 0 when it was never
+/// engaged. Every value a deployed config holds before this change (0 or 1) reads as "brake never engaged".
 pub const C_PAUSED: usize = 600;
 /// Bit 0 of C_PAUSED: deposits, migrate_v1 and sweep_migrate are refused while it is set.
 pub const DEPOSITS_PAUSED: u64 = 1;
-/// Duration of one engagement of the spend brake, in slots: 2 days at 400 ms. The brake stops every VJS
-/// (payments, claims, exits) so that a soundness bug can be stopped faster than any upgrade path allows;
-/// it ends on its own at its end slot, and a new engagement is refused until BRAKE_SLOTS after the previous
-/// end, so a leaked pause chain can stop spends at most half of the time.
-pub const BRAKE_SLOTS: u64 = 432_000;
+/// Duration of one engagement of the spend brake, in seconds of the cluster clock (`Clock::unix_timestamp`):
+/// 48 hours. Decision D5 of 2026-11-04: a duration meant in human time counts in unix seconds, not slots
+/// (mainnet slots measured 214.4 ms on 2026-11-03 where a slot count sized at 400 ms would have lasted 25.7 h).
+/// The brake stops every VJS (payments, claims, exits) so that a soundness bug can be stopped faster than any
+/// upgrade path allows; it ends on its own at its end time, and a new engagement is refused until BRAKE_SECS
+/// after the previous end, so a leaked pause chain can stop spends at most half of the time.
+pub const BRAKE_SECS: u64 = 172_800;
 
-/// The slot at which the spend brake ends (0 = never engaged).
+/// The unix time, in seconds, at which the spend brake ends (0 = never engaged).
 pub fn brake_end(paused_word: u64) -> u64 {
     paused_word >> 1
 }
 
-/// True while the spend brake stops spends at `slot`.
-pub fn brake_active(paused_word: u64, slot: u64) -> bool {
-    slot < brake_end(paused_word)
+/// The time a brake decision reads: `Clock::unix_timestamp` in seconds, or None for a negative timestamp, which
+/// every brake decision refuses (BrakeState) instead of reading it as a time.
+pub fn brake_now(unix_timestamp: i64) -> Option<u64> {
+    u64::try_from(unix_timestamp).ok()
 }
 
-/// The new C_PAUSED word after `vp_brake`, or None when the call must be refused.
-/// engage: refused while engaged and during the cooldown of BRAKE_SLOTS after the previous end;
-/// release: refused unless engaged, and ends the brake at `slot` (the cooldown then starts at `slot`).
-pub fn brake_next(paused_word: u64, slot: u64, engage: bool) -> Option<u64> {
+/// Whether the spend brake stops spends at `unix_timestamp`; None (refused) for a negative timestamp.
+pub fn brake_active(paused_word: u64, unix_timestamp: i64) -> Option<bool> {
+    let now = brake_now(unix_timestamp)?;
+    Some(now < brake_end(paused_word))
+}
+
+/// The new C_PAUSED word after `vp_brake` at `unix_timestamp`, or None when the call must be refused.
+/// engage: refused while engaged and during the cooldown of BRAKE_SECS after the previous end;
+/// release: refused unless engaged, and ends the brake now (the cooldown then starts now).
+/// Both refuse a negative timestamp.
+pub fn brake_next(paused_word: u64, unix_timestamp: i64, engage: bool) -> Option<u64> {
+    let now = brake_now(unix_timestamp)?;
     let end = brake_end(paused_word);
     let dep = paused_word & DEPOSITS_PAUSED;
     if engage {
-        let free = end == 0 || slot >= end.checked_add(BRAKE_SLOTS)?;
+        let free = end == 0 || now >= end.checked_add(BRAKE_SECS)?;
         if !free {
             return None;
         }
-        let new_end = slot.checked_add(BRAKE_SLOTS)?;
+        let new_end = now.checked_add(BRAKE_SECS)?;
         if new_end >= 1u64 << 63 {
             return None;
         }
         Some((new_end << 1) | dep)
     } else {
-        if !brake_active(paused_word, slot) {
+        if !brake_active(paused_word, unix_timestamp)? {
             return None;
         }
-        Some((slot << 1) | dep)
+        Some((now << 1) | dep)
     }
 }
 pub const C_TOTAL_IN: usize = 608;
@@ -484,9 +495,11 @@ mod tests {
 
     #[test]
     fn brake_state_machine() {
-        let b = BRAKE_SLOTS;
-        // never engaged: inactive at every slot, engage works, release refused
-        assert!(!brake_active(0, 0) && !brake_active(1, u64::MAX));
+        let b = BRAKE_SECS;
+        let t = |x: u64| x as i64;
+        // never engaged: inactive at every time, engage works, release refused
+        assert_eq!(brake_active(0, 0), Some(false));
+        assert_eq!(brake_active(1, i64::MAX), Some(false));
         assert_eq!(brake_next(0, 100, false), None);
         assert_eq!(brake_next(0, 100, true), Some((100 + b) << 1));
         // the deposit bit survives both directions, and the brake never touches it
@@ -494,31 +507,51 @@ mod tests {
         let w = brake_next(1, 100, true).unwrap();
         assert_eq!(w & DEPOSITS_PAUSED, 1);
         assert_eq!(brake_next(w, 150, false), Some((150 << 1) | 1));
-        // engaged: active from the engage slot up to end - 1, inactive at end
+        // engaged: active from the engage second up to end - 1, inactive at end
         let w = brake_next(0, 100, true).unwrap();
-        assert!(brake_active(w, 100) && brake_active(w, 100 + b - 1) && !brake_active(w, 100 + b));
-        // engage while engaged or in the cooldown: refused up to the end of the cooldown
+        assert_eq!(brake_end(w), 100 + b);
+        assert_eq!(brake_active(w, 100), Some(true));
+        assert_eq!(brake_active(w, t(100 + b - 1)), Some(true));
+        assert_eq!(brake_active(w, t(100 + b)), Some(false));
+        // engage while engaged or in the cooldown: refused up to the end of the cooldown, exact to the second
         assert_eq!(brake_next(w, 100, true), None);
-        assert_eq!(brake_next(w, 100 + b, true), None);
-        assert_eq!(brake_next(w, 100 + 2 * b - 1, true), None);
-        assert_eq!(brake_next(w, 100 + 2 * b, true), Some((100 + 3 * b) << 1));
+        assert_eq!(brake_next(w, t(100 + b), true), None);
+        assert_eq!(brake_next(w, t(100 + 2 * b - 1), true), None);
+        assert_eq!(brake_next(w, t(100 + 2 * b), true), Some((100 + 3 * b) << 1));
         // release: only while engaged; it ends the brake now and the cooldown starts now
-        assert_eq!(brake_next(w, 100 + b, false), None);
+        assert_eq!(brake_next(w, t(100 + b), false), None);
         let r = brake_next(w, 200, false).unwrap();
         assert_eq!(r, 200 << 1);
-        assert!(!brake_active(r, 200));
-        assert_eq!(brake_next(r, 200 + b - 1, true), None);
-        assert_eq!(brake_next(r, 200 + b, true), Some((200 + 2 * b) << 1));
-        // a release at the engage slot itself leaves end = slot: inactive, cooldown from there
+        assert_eq!(brake_active(r, 200), Some(false));
+        assert_eq!(brake_next(r, t(200 + b - 1), true), None);
+        assert_eq!(brake_next(r, t(200 + b), true), Some((200 + 2 * b) << 1));
+        // a release at the engage second itself leaves end = now: inactive, cooldown from there
         let r0 = brake_next(w, 100, false).unwrap();
-        assert!(!brake_active(r0, 100));
-        assert_eq!(brake_next(r0, 100 + b - 1, true), None);
-        // no overflow near the top of the slot range
-        assert_eq!(brake_next(0, u64::MAX - 1, true), None);
-        assert_eq!(brake_next(0, (1u64 << 63) - b, true), None);
-        assert_eq!(brake_next(0, (1u64 << 63) - b - 1, true), Some(((1u64 << 63) - 1) << 1));
+        assert_eq!(brake_active(r0, 100), Some(false));
+        assert_eq!(brake_next(r0, t(100 + b - 1), true), None);
+        // a negative clock is refused by every decision, whatever the state (BrakeState at the program)
+        assert_eq!(brake_now(-1), None);
+        assert_eq!(brake_now(0), Some(0));
+        for word in [0, 1, w, r, w | 1] {
+            assert_eq!(brake_active(word, -1), None);
+            assert_eq!(brake_active(word, i64::MIN), None);
+            assert_eq!(brake_next(word, -1, true), None);
+            assert_eq!(brake_next(word, -1, false), None);
+        }
+        // a 2026 clock (Clock::unix_timestamp of devnet row 8,715 read on 2026-11-03: 1,793,746,844)
+        let now = 1_793_746_844i64;
+        let w26 = brake_next(0, now, true).unwrap();
+        assert_eq!(brake_end(w26), now as u64 + 172_800);
+        assert_eq!(brake_active(w26, now + 172_799), Some(true));
+        assert_eq!(brake_active(w26, now + 172_800), Some(false));
+        // no overflow near the top of the time range (i64::MAX = 2^63 - 1)
+        assert_eq!(brake_next(0, i64::MAX, true), None);
+        assert_eq!(brake_next(0, t((1u64 << 63) - b), true), None);
+        assert_eq!(brake_next(0, t((1u64 << 63) - b - 1), true), Some(((1u64 << 63) - 1) << 1));
         let top = ((1u64 << 63) - 1) << 1;
-        assert_eq!(brake_next(top, u64::MAX, true), None);
+        assert_eq!(brake_next(top, i64::MAX, true), None);
+        assert_eq!(brake_active(top, i64::MAX - 1), Some(true));
+        assert_eq!(brake_active(top, i64::MAX), Some(false));
     }
     #[test]
     fn launch_params_are_valid_and_doors_match() {

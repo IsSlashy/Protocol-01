@@ -674,9 +674,11 @@ pub fn vjs<'info>(signer: &Ai<'info>, rem: &[Ai<'info>]) -> Result<()> {
     let share = rd(&c, C_TSHARE);
     let paused_word = rd(&c, C_PAUSED);
     drop(c);
-    // the spend brake (2026-11-03): every VJS is refused until the brake's end slot
+    // the spend brake (2026-11-03; in unix seconds since D5 of 2026-11-04): every VJS is refused until the
+    // brake's end time, and under a negative clock
     let clock = Clock::get()?;
-    require!(!brake_active(paused_word, clock.slot), VpError::SpendBrake);
+    let braked = brake_active(paused_word, clock.unix_timestamp).ok_or_else(|| error!(VpError::BrakeState))?;
+    require!(!braked, VpError::SpendBrake);
     require!(g <= cur_g, VpError::TreeIndex);
     chk_key(tree_g, &tree_key(era, g), M_TRE, era)?;
     let (tree_nft, t_final, t_froot, t_fcount) = {
@@ -1023,14 +1025,15 @@ pub fn pause<'info>(_signer: &Ai<'info>, rem: &[Ai<'info>], preimage: [u8; 32]) 
 }
 
 /// rem: [config (w)]. The spend brake (2026-11-03): sha256(preimage) = head; head := preimage, the same chain
-/// as `pause`, one link per call. engage: every VJS is refused for BRAKE_SLOTS slots; refused while engaged
-/// and during the cooldown of BRAKE_SLOTS after the previous end. release: ends an engaged brake now.
+/// as `pause`, one link per call. engage: every VJS is refused for BRAKE_SECS seconds of Clock::unix_timestamp;
+/// refused while engaged and during the cooldown of BRAKE_SECS after the previous end. release: ends an engaged
+/// brake now. Both are refused under a negative clock.
 pub fn brake<'info>(_signer: &Ai<'info>, rem: &[Ai<'info>], preimage: [u8; 32], engage: bool) -> Result<()> {
     let config = rem.first().ok_or(error!(VpError::Account))?;
     cfg_era(config)?;
     let mut c = config.try_borrow_mut_data()?;
     require!(hashv(&[&preimage[..]]).to_bytes() == rd32(&c, C_PAUSE_HEAD), VpError::PausePreimage);
-    let next = brake_next(rd(&c, C_PAUSED), Clock::get()?.slot, engage).ok_or(error!(VpError::BrakeState))?;
+    let next = brake_next(rd(&c, C_PAUSED), Clock::get()?.unix_timestamp, engage).ok_or_else(|| error!(VpError::BrakeState))?;
     wr32(&mut c, C_PAUSE_HEAD, &preimage);
     wr(&mut c, C_PAUSED, next);
     Ok(())
