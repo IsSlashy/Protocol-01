@@ -5,7 +5,7 @@
  * the caller, never logged), the era and the epoch origin. The service keeps
  * no record that joins an IP, or its hash, to a submission (principal goal (c)).
  */
-import { Connection, PublicKey, Transaction, type AddressLookupTableAccount, type Keypair } from '@solana/web3.js';
+import { Connection, PublicKey, type AddressLookupTableAccount, type Keypair } from '@solana/web3.js';
 import { claimSigOk } from './claimSig';
 import { NoteHashes } from '../hashes';
 import { loadV2WasmInline } from '../prover/inlineWasm';
@@ -25,6 +25,7 @@ import { readU64le } from '../felt';
 import { poolLogsOf, type PoolLog } from '../chain/logs';
 import { rawRpcOfConnection, readTxLogs, type RawRpcCall } from '../chain/txLogs';
 import { NFT_BYTES } from '../chain/admin';
+import { signedWithLimit } from '../chain/cuLimits';
 import { createMirror, type Mirror } from '../mirror/index';
 import { connectionMirrorRpc, memoryRecordStore, persistentRecordStore, rawRpcOf, rpcEpochSource, type RawRpc } from '../mirror/rpcSource';
 import { createCatchUp, heldWindows, type CatchUp, type CatchUpConfig } from './catchUp';
@@ -383,8 +384,7 @@ export function createService(c: ServiceConfig): Service {
       slot: () => conn.getSlot('confirmed'),
       close: async (b) => {
         const lt = await conn.getLatestBlockhash('confirmed');
-        const tx = new Transaction({ feePayer: c.signer.publicKey, blockhash: lt.blockhash, lastValidBlockHeight: lt.lastValidBlockHeight }).add(closePerFlow(c.signer.publicKey, b));
-        tx.sign(c.signer);
+        const tx = signedWithLimit(c.signer, lt, closePerFlow(c.signer.publicKey, b));
         const sig = await conn.sendRawTransaction(tx.serialize(), { skipPreflight: false });
         const res = await conn.confirmTransaction({ signature: sig, ...lt }, 'confirmed');
         if (res.value.err) throw new Error(`close_per_flow: ${JSON.stringify(res.value.err)}`);
@@ -404,8 +404,7 @@ export function createService(c: ServiceConfig): Service {
       slot: () => conn.getSlot('confirmed'),
       expire: async (res) => {
         const lt = await conn.getLatestBlockhash('confirmed');
-        const tx = new Transaction({ feePayer: c.signer.publicKey, blockhash: lt.blockhash, lastValidBlockHeight: lt.lastValidBlockHeight }).add(vpExpireReservation(c.signer.publicKey, c.era, res, c.signer.publicKey));
-        tx.sign(c.signer);
+        const tx = signedWithLimit(c.signer, lt, vpExpireReservation(c.signer.publicKey, c.era, res, c.signer.publicKey));
         const sig = await conn.sendRawTransaction(tx.serialize(), { skipPreflight: false });
         const out = await conn.confirmTransaction({ signature: sig, ...lt }, 'confirmed');
         if (out.value.err) throw new Error(`vp_expire_reservation: ${JSON.stringify(out.value.err)}`);
@@ -443,8 +442,7 @@ export function createService(c: ServiceConfig): Service {
         const l = a ? decodeLease(new Uint8Array(a.data)) : null;
         if (!l?.leased || !l.lessee.equals(c.signer.publicKey)) continue;
         const lt = await conn.getLatestBlockhash('confirmed');
-        const tx = new Transaction({ feePayer: c.signer.publicKey, blockhash: lt.blockhash, lastValidBlockHeight: lt.lastValidBlockHeight }).add(releaseLease(c.signer.publicKey, b, l.nonce));
-        tx.sign(c.signer);
+        const tx = signedWithLimit(c.signer, lt, releaseLease(c.signer.publicKey, b, l.nonce));
         const sig = await conn.sendRawTransaction(tx.serialize(), { skipPreflight: false });
         await conn.confirmTransaction({ signature: sig, blockhash: lt.blockhash, lastValidBlockHeight: lt.lastValidBlockHeight }, 'confirmed');
         c.log?.(`recover: released the lease ${l.nonce} of ${b.toBase58().slice(0, 8)} (${sig})`);

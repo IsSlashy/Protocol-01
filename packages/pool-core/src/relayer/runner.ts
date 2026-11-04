@@ -10,6 +10,7 @@ import { createOwned, NFT_BYTES, vpOpenTree } from '../chain/admin';
 import { createPrivateKey, sign as edSign } from 'node:crypto';
 import { Keypair, PublicKey, Transaction, TransactionMessage, VersionedTransaction, type AddressLookupTableAccount, type TransactionInstruction } from '@solana/web3.js';
 import { compileV1, encodeV1, type Lifetime } from '../chain/txv1';
+import { withCuLimit } from '../chain/cuLimits';
 import { decodeStatement, type Statement } from '../vjs';
 import { bufferPayload } from '../vjs';
 import { planFlow, stageWrites } from '../chain/flow';
@@ -220,7 +221,9 @@ export function createChainRunner(cfg: ChainRunnerConfig): FlowTransport & Buffe
   async function sendAny(ixs: TransactionInstruction[], extra: Keypair[], rpc: RpcLike, level?: 'processed' | 'confirmed', landed?: () => Promise<boolean>): Promise<string> {
     return robust(() => wireOf(ixs, extra), ixs, rpc, level, landed);
   }
-  async function wireOf(ixs: TransactionInstruction[], extra: Keypair[]): Promise<{ wire: Uint8Array; sig: string }> {
+  async function wireOf(given: TransactionInstruction[], extra: Keypair[]): Promise<{ wire: Uint8Array; sig: string }> {
+    // privacy-2026-11 fix 8: each non-pool kind with its fixed compute limit (chain/cuLimits.ts); the rest as given
+    const ixs = withCuLimit(given);
     const lt = await life();
     // legacy when it fits (the mirror reads pool transactions with the stock decoders), v1 otherwise (the 3,840-byte chunks).
     // perf-2026-10-10: instruction data past the 1,232-byte packet can never fit, so it skips the legacy attempt: web3.js
