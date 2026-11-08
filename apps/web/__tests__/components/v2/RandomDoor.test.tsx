@@ -78,6 +78,32 @@ describe('privacy-2026-11 fix 2: the drawn door and the wallet', () => {
     expect(lamports).toHaveBeenCalledTimes(1);
   });
 
+  // merge-2026-11-08 (feat/wallet-words into the T7 tree): the send deposits from a one-time address by default (option
+  // d), funded for the drawn door itself. A cap found on the wallet route must not follow the user back to that address.
+  it('the cap is the wallet route\'s only: back on the one-time address, the drawn door again and no wallet line', async () => {
+    const w = wallet();
+    const lamports = vi.fn(async () => 700_000_000n);
+    const source: DepositSigner = { address: '', sendDeposit: vi.fn() };
+    render(
+      <PayV2Context.Provider value={{ wallet: w, depositSigner: { address: 'W', sendDeposit: vi.fn(), lamports }, oneTimeDeposit: { source, funding: null, resume: vi.fn() } }}>
+        <FreeAmountSend />
+      </PayV2Context.Provider>,
+    );
+    await fill();
+    fireEvent.click(screen.getByTestId('v2-deposit-route'));
+    fireEvent.click(screen.getByRole('button', { name: en.v2.schedule.button }));
+    await screen.findByTestId('v2-schedule-redrawn');
+    expect(document.body.textContent).toContain(shortLine('0.5'));
+    fireEvent.click(screen.getByTestId('v2-deposit-route'));
+    expect(screen.queryByTestId('v2-schedule-redrawn')).toBeNull();
+    expect(document.body.textContent).toContain(shortLine('1'));
+    fireEvent.click(screen.getByRole('button', { name: en.v2.schedule.button }));
+    await waitFor(() => expect(w.deposit).toHaveBeenCalledTimes(1));
+    expect(w.deposit.mock.calls[0][0]).toBe(SOL);
+    expect(w.deposit.mock.calls[0][1]).toBe(source);
+    expect(lamports).toHaveBeenCalledTimes(1);
+  });
+
   it('a wallet that holds the drawn door: no second press, the drawn door is deposited', async () => {
     const w = wallet();
     renderSend(w, { address: 'W', sendDeposit: vi.fn(), lamports: async () => 5n * SOL });

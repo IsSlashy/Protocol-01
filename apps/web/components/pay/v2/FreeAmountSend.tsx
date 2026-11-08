@@ -136,7 +136,9 @@ export default function FreeAmountSend({
   // the doors the core plans for this payment (at most two, one VJS); what the screen shows is what will be deposited
   // privacy-2026-11 fix 2: the core draws the door; once the click read what the wallet holds, the draw stays within it
   const [walletCap, setWalletCap] = useState<{ a: bigint; cap: bigint; has: bigint } | null>(null);
-  const capFor = walletCap && any.ok && walletCap.a === any.lamports ? walletCap.cap : undefined;
+  // the cap is the deposit wallet's (fix 2): it applies on that route only. merge-2026-11-08: back on the one-time
+  // address (option d, which has no lamports()), the drawn door goes again, funded for itself, with no wallet line
+  const capFor = walletCap && any.ok && walletCap.a === any.lamports && depositor?.lamports ? walletCap.cap : undefined;
   const topUp = missing > 0n && wallet && any.ok ? safe(() => depositPieces(wallet, missing, { amountLamports: any.lamports }, capFor)) : null;
   const toDeposit = topUp && topUp.length ? topUp.reduce((s, d) => s + d, 0n) : missing;
   const asked = recipient?.kind === "request" ? requestAmount(recipient.text) : 0n;
