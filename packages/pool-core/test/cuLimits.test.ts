@@ -12,7 +12,7 @@ import {
   SYSTEM_PROGRAM_ID, txKind, withCuLimit,
 } from '../src/chain/cuLimits.js';
 import {
-  aggregateReceipts, chunkBytes, closePerFlow, DEPOSIT_CU, initPerFlowBuffer, PHASE2_PARTS, pdas, RECEIPTS, receiptsOf, VERIFY_CU, aggregateOf, verifyFragment, verifyPhase2Part, vpDeposit, vpStageWrite,
+  aggregateReceipts, chunkBytes, closePerFlow, DEPOSIT_CU, initPerFlowBuffer, PHASE2_PARTS, pdas, RECEIPTS, VERIFY_CU, aggregateOf, verifyFragment, verifyPhase2Part, vpDeposit, vpStageWrite,
   vpVjs, writeChunk,
 } from '../src/chain/ix.js';
 import { leaseBuffer, OPERATOR_LEASE_MAX_SLOTS, releaseLease, vpExpireReservation, vpReserve } from '../src/chain/operator.js';
