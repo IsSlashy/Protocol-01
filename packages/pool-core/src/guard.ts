@@ -62,6 +62,14 @@ export interface GuardInput {
     payees: { id: string; time: number }[];
     /** WP10f item 3: landing times of the payments this wallet received (local record only) */
     received?: { time: number }[];
+    /**
+     * merge-2026-11-08 repair: the wallets that funded the user's one-time deposit addresses, as the wallet read them
+     * after each funding (local record only). The windows carry only the first funder; a top-up from another wallet
+     * ties the address to that wallet as well, one hop back.
+     */
+    links?: { address: string; funder: string }[];
+    /** merge-2026-11-08 repair: own deposit addresses whose funders could not be read (fix3's list): any funder, any group */
+    fundersUnknown?: string[];
   };
   pool: { deposits: PoolDeposit[]; exits: PoolExit[] };
   /** point 82: an exit that is the user's OWN withdrawal (the exit-crowd check is for it only; a send never waits) */
@@ -145,8 +153,10 @@ export function sumMatches(sum: bigint, amount: bigint, p: PoolParams): boolean 
  * privacy-2026-11 fix 6 (P9): the crowd's unit. Wallets linked by a first funder (a wallet and its first funder, two
  * wallets with one first funder, and so on along those links) form one group; `key` names a wallet's group and `own`
  * says whether it is the sender's (any of `ownAddresses` in it). Without a known funder a wallet is its own group.
+ * `links` (merge-2026-11-08 repair): more wallet-funder links, the funders the wallet read for its own one-time
+ * deposit addresses (GuardInput.own.links).
  */
-export function crowdGroups(deposits: Iterable<PoolDeposit>, ownAddresses: Iterable<string>): { key(address: string): string; own(address: string): boolean } {
+export function crowdGroups(deposits: Iterable<PoolDeposit>, ownAddresses: Iterable<string>, links: Iterable<{ address: string; funder: string }> = []): { key(address: string): string; own(address: string): boolean } {
   const up = new Map<string, string>();
   const key = (a: string): string => {
     let r = a;
@@ -154,12 +164,14 @@ export function crowdGroups(deposits: Iterable<PoolDeposit>, ownAddresses: Itera
     for (let x = a; x !== r; ) { const n = up.get(x)!; up.set(x, r); x = n; }
     return r;
   };
-  for (const d of deposits) {
-    if (!d.funder || d.funder === d.address) continue;
-    const a = key(d.address);
-    const b = key(d.funder);
+  const join = (x: string, f: string | undefined) => {
+    if (!f || f === x) return;
+    const a = key(x);
+    const b = key(f);
     if (a !== b) up.set(a < b ? b : a, a < b ? a : b);
-  }
+  };
+  for (const d of deposits) join(d.address, d.funder);
+  for (const l of links) join(l.address, l.funder);
   const mine = new Set([...ownAddresses].map(key));
   return { key, own: (a) => mine.has(key(a)) };
 }
@@ -193,15 +205,23 @@ function addressHasMatchingSubset(doors: bigint[], amount: bigint, p: PoolParams
 
 type Groups = ReturnType<typeof crowdGroups>;
 
-/** Distinct groups (outside the sender's) holding an address with a matching subset of its deposits in [from, to]. */
-function perAddressMatchers(deps: PoolDeposit[], from: number, to: number, amount: bigint, p: PoolParams, groups: Groups, cap: number): number {
+/** merge-2026-11-08 repair: a deposit seen one hop back, under the first funder of its wallet (its own address when unknown) */
+const firstFunderOf = (d: PoolDeposit): string => (d.funder && d.funder !== d.address ? d.funder : d.address);
+
+/**
+ * Distinct groups (outside the sender's) holding an address with a matching subset of its deposits in [from, to].
+ * `unitOf` (merge-2026-11-08 repair): whom a deposit is put under, its address by default; firstFunderOf puts it under
+ * its first funder, as the receiver who looks one hop back does.
+ */
+function perAddressMatchers(deps: PoolDeposit[], from: number, to: number, amount: bigint, p: PoolParams, groups: Groups, cap: number, unitOf: (d: PoolDeposit) => string = (d) => d.address): number {
   const unit = gcdAll(p.doors);
   const by = new Map<string, bigint[]>();
   for (const d of deps) {
     if (d.time < from || d.time > to || groups.own(d.address)) continue;
-    const a = by.get(d.address) ?? [];
+    const k = unitOf(d);
+    const a = by.get(k) ?? [];
     a.push(d.door);
-    by.set(d.address, a);
+    by.set(k, a);
   }
   const found = new Set<string>();
   for (const [address, doors] of by) {
@@ -254,8 +274,10 @@ function evaluate(inp: GuardInput, T: number): Eval {
   const window = GUARD_WINDOW_SECONDS;
   const ownSet = new Set(inp.own.addresses);
   for (const d of inp.own.deposits) ownSet.add(d.address);
-  // fix 6: the crowd counts groups of wallets linked by a first funder; the sender's group is the sender
-  const groups = crowdGroups(inp.pool.deposits, ownSet);
+  // fix 6: the crowd counts groups of wallets linked by a first funder; the sender's group is the sender (with the
+  // funders the wallet read for its one-time addresses, merge-2026-11-08 repair)
+  const groups = crowdGroups(inp.pool.deposits, ownSet, inp.own.links ?? []);
+  const unknown = new Set(inp.own.fundersUnknown ?? []);
   const inTree = inp.pool.deposits.filter((d) => d.g === inp.g && mature(d, T, p));
   const reasons: GuardReason[] = [];
   let crowd = Number.POSITIVE_INFINITY;
@@ -288,6 +310,8 @@ function evaluate(inp: GuardInput, T: number): Eval {
   const m = ownRecent.length;
   let worstSum = Number.POSITIVE_INFINITY;
   let worstCombo = Number.POSITIVE_INFINITY;
+  // the one-hop count depends on the subset's first landing only (one count per own deposit at most)
+  const oneHop = new Map<number, number>();
   for (let mask = 1; mask < 1 << m; mask++) {
     const U = ownRecent.filter((_, i) => mask & (1 << i));
     const sum = U.reduce((s, d) => s + d.door, 0n);
@@ -299,6 +323,20 @@ function evaluate(inp: GuardInput, T: number): Eval {
     if (addrs.size === 1) {
       // per-address subset: others with a matching subset in [tMin, T - maturity]
       const n = perAddressMatchers(inTree, tMin, T - p.maturitySeconds, inp.amount, p, groups, cap);
+      worstSum = Math.min(worstSum, n + 1);
+    }
+    // merge-2026-11-08 repair (fix 6 with option d): deposits from several addresses one funder links (two one-time
+    // addresses funded from one wallet, or that wallet and an address it funded) are one wallet one hop back, where the
+    // receiver who puts each deposit under its first funder sees their sum at one address. When the subset lies in one
+    // group (an address whose funders could not be read may be in any), the others are put under their first funders
+    // the same way and counted by group, so an address of the sender alone with the sum gives the same notice as the
+    // wallet's own deposits do
+    if (new Set(U.filter((d) => !unknown.has(d.address)).map((d) => groups.key(d.address))).size <= 1) {
+      let n = oneHop.get(tMin);
+      if (n === undefined) {
+        n = perAddressMatchers(inTree, tMin, T - p.maturitySeconds, inp.amount, p, groups, cap, firstFunderOf);
+        oneHop.set(tMin, n);
+      }
       worstSum = Math.min(worstSum, n + 1);
     }
     if (U.length <= 3 && U.length >= 2) {
