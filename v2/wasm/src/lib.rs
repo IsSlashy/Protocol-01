@@ -450,9 +450,82 @@ mod tests {
 
     #[test]
     fn wipe_zeroes_every_byte() {
-        let mut b: Vec<u8> = (0..=255u8).cycle().take(32_768).collect();
-        wipe(&mut b);
-        assert!(b.iter().all(|&x| x == 0));
+        for len in [1usize, 7, 32_768] {
+            // No zero byte before the wipe, so a byte it misses shows.
+            let mut b: Vec<u8> = (1..=255u8).cycle().take(len).collect();
+            wipe(&mut b);
+            assert!(b.iter().all(|&x| x == 0), "{len} bytes");
+        }
         wipe(&mut []);
+    }
+
+    /// This test binary's global allocator: while a thread watches a block
+    /// size, every block of that size freed on that thread is counted, and
+    /// counted again when it still holds a non-zero byte as it is freed. It
+    /// sees what the optimizer left of the wipe in the build under test: plain
+    /// stores right before a free are dead stores it may delete, volatile
+    /// writes are not.
+    #[allow(unsafe_code)]
+    mod freed {
+        use std::alloc::{GlobalAlloc, Layout, System};
+        use std::cell::Cell;
+
+        thread_local! {
+            static WATCH: Cell<usize> = const { Cell::new(0) };
+            static SEEN: Cell<usize> = const { Cell::new(0) };
+            static DIRTY: Cell<usize> = const { Cell::new(0) };
+        }
+
+        pub struct Checking;
+
+        // SAFETY: every call goes to the system allocator unchanged; `dealloc`
+        // reads the block it is handed, valid for `l.size()` bytes until it is
+        // passed on, and the thread-locals neither allocate nor drop.
+        unsafe impl GlobalAlloc for Checking {
+            unsafe fn alloc(&self, l: Layout) -> *mut u8 {
+                unsafe { System.alloc(l) }
+            }
+            unsafe fn dealloc(&self, p: *mut u8, l: Layout) {
+                let watched = WATCH.try_with(|w| w.get()).unwrap_or(0);
+                if watched != 0 && l.size() == watched {
+                    let dirty = unsafe { core::slice::from_raw_parts(p, l.size()) }.iter().any(|&b| b != 0);
+                    let _ = SEEN.try_with(|s| s.set(s.get() + 1));
+                    if dirty {
+                        let _ = DIRTY.try_with(|d| d.set(d.get() + 1));
+                    }
+                }
+                unsafe { System.dealloc(p, l) }
+            }
+        }
+
+        #[global_allocator]
+        static CHECKING: Checking = Checking;
+
+        /// Watch the blocks of `size` bytes freed on this thread from now on.
+        pub fn watch(size: usize) {
+            WATCH.with(|w| w.set(size));
+            SEEN.with(|s| s.set(0));
+            DIRTY.with(|d| d.set(0));
+        }
+
+        /// Stop watching: (blocks of that size freed, of which non-zero when freed).
+        pub fn stop() -> (usize, usize) {
+            WATCH.with(|w| w.set(0));
+            (SEEN.with(|s| s.get()), DIRTY.with(|d| d.get()))
+        }
+    }
+
+    #[test]
+    fn the_os_source_frees_its_buffer_wiped() {
+        // 4,095 felts: one byte buffer of 8 x 4,095 = 32,760 bytes, a size
+        // nothing else frees on this thread meanwhile.
+        let mut out = vec![Felt::ZERO; 4_095];
+        let mut os = OsCsprng;
+        freed::watch(8 * 4_095);
+        os.fill_felts(&mut out);
+        let (seen, dirty) = freed::stop();
+        assert_eq!(seen, 1, "the byte buffer is freed once");
+        assert_eq!(dirty, 0, "and holds only zeros when it is freed");
+        assert!(out.iter().any(|f| !f.is_zero()), "felts were drawn");
     }
 }
