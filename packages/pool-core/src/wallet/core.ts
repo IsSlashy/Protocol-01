@@ -398,7 +398,28 @@ export function createStyxWallet(deps: StyxWalletDeps) {
       depositWallets.push(d.address);
       if (!d.migrated && !fundersUnknown.includes(d.address)) fundersUnknown.push(d.address);
     }
+    // merge-2026-11-08 repair: such a wallet keeps the mark (its other funders stay unknown), but the synced windows
+    // carry its first funder (fix 6): an exit to that funder is the user's own withdrawal (the exit guard and the
+    // dilution), not a stranger's that leaves undiluted once confirmed
+    if (fundersUnknown.length) {
+      const first = windowFunders();
+      for (const a of fundersUnknown) {
+        const f = first.get(a);
+        if (f && !funders.includes(f)) funders.push(f);
+      }
+    }
     return { depositWallets, funders, fundersUnknown, received, exitedTo };
+  }
+
+  /** merge-2026-11-08 repair: each deposit wallet's first funder, as the synced windows carry it (fix 6), local only */
+  function windowFunders(): Map<string, string> {
+    const out = new Map<string, string>();
+    for (const ev of replica.events) {
+      if (ev.kind !== 'deposit' || ev.log.migrated) continue;
+      const f = depositFunder(ev.meta);
+      if (f) out.set(new PublicKey(ev.meta.feePayer).toBase58(), new PublicKey(f).toBase58());
+    }
+    return out;
   }
 
   function ownRecord(): GuardInput['own'] {
