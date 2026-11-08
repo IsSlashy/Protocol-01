@@ -5,7 +5,8 @@
  * restores from its own words on a new device. What the receiver holds and syncs names nothing of the payer: not its
  * words, its master secret, its local key, its store or its one-time keys; and no receiver attacker on the public
  * deposits (adversary.ts) puts either key in a set of fewer than 20 addresses. The one hop back to the key's funder
- * is checked on the real programs (litesvm/oneTime.test.ts).
+ * is checked on the real programs (litesvm/oneTime.test.ts), and here for two keys one wallet funded (merge-2026-11-08
+ * repair): a payment their doors make together is one the payer is told about before it pays.
  */
 import { describe, expect, it } from 'vitest';
 import { PublicKey } from '@solana/web3.js';
@@ -22,6 +23,7 @@ import { toHex } from '../src/felt.js';
 import { depositKeySeed } from '../src/keys.js';
 import { openWordsBalance, wordsSession, type WordsSession } from '../src/easy.js';
 import { attackReceiverView, type ViewDeposit } from '../src/adversary.js';
+import { sumMatches } from '../src/guard.js';
 import type { DepositSigner, OneTimeKeys } from '../src/wallet/types.js';
 import { h, w } from './fixture.js';
 import { SimPool } from './simpool.js';
@@ -54,22 +56,31 @@ function world() {
     prover: createProverClient(inlineBackend(w)), chain: { ...sim.chain(), params: async () => DEFAULT_POOL_PARAMS },
     pool: { config: sim.config, deployment: sim.deployment }, now: () => clock,
   };
-  // the public deposits, exactly as anyone bulk-downloads them: the depositing key, the door, the second
+  // the public deposits, exactly as anyone bulk-downloads them: the depositing key, the door, the second; and one hop
+  // back (merge-2026-11-08 repair), each deposit under its key's first funder, as the fix 6 windows carry it
   const pub: ViewDeposit[] = [];
+  const hop: ViewDeposit[] = [];
   const land = sim.deposit.bind(sim);
-  sim.deposit = (feePayer: Uint8Array, door: bigint, x: Uint8Array) => {
+  sim.deposit = (feePayer: Uint8Array, door: bigint, x: Uint8Array, funder?: Uint8Array) => {
     pub.push({ address: new PublicKey(feePayer).toBase58(), door, time: sim.unixTs, g: 0 });
-    return land(feePayer, door, x);
+    hop.push({ address: new PublicKey(funder ?? feePayer).toBase58(), door, time: sim.unixTs, g: 0 });
+    return land(feePayer, door, x, funder);
   };
   // option d on this pool: the core draws the key from the words and binds it; the key "funded" deposits at once
   const keys: OneTimeKeys = {
     bind: (k) => ({ address: k.address, oneTime: { index: k.index }, sendDeposit: async (door, x) => sim.deposit(new PublicKey(k.address).toBytes(), door, x) }),
   };
   const oneTime: DepositSigner = { address: '', oneTimeKeys: keys, sendDeposit: async () => { throw new Error('never signs'); } };
-  const crowd = (n = 25) => { for (let i = 0; i < n; i++) sim.deposit(randomBytes(platformCsprng, 32), DOOR, randomBytes(platformCsprng, 32).map((b, k) => (k % 8 === 7 ? b & 0x3f : b))); };
+  // keys funded by wallet `p`: the windows show p as their first funder, and the wallet reads p after each funding
+  const fundedBy = (p: PublicKey): DepositSigner => ({
+    address: '',
+    oneTimeKeys: { bind: (k) => ({ address: k.address, oneTime: { index: k.index }, funders: async () => [p.toBase58()], sendDeposit: async (door, x) => sim.deposit(new PublicKey(k.address).toBytes(), door, x, p.toBytes()) }) },
+    sendDeposit: async () => { throw new Error('never signs'); },
+  });
+  const crowd = (n = 25, door = DOOR) => { for (let i = 0; i < n; i++) sim.deposit(randomBytes(platformCsprng, 32), door, randomBytes(platformCsprng, 32).map((b, k) => (k % 8 === 7 ? b & 0x3f : b))); };
   // the wallet's clock and the chain's move together (a deposit an hour later is an hour later on chain too)
   const wait = (s: number) => { sim.unixTs += s; clock = sim.unixTs; };
-  return { sim, deps, pub, oneTime, crowd, wait, setClock: (t: number) => { clock = t; } };
+  return { sim, deps, pub, hop, oneTime, fundedBy, crowd, wait, setClock: (t: number) => { clock = t; } };
 }
 
 /** every way the payer could be named: its words, secret, local key, store and one-time keys */
@@ -164,4 +175,39 @@ describe('words mode: the adversarial receiver', () => {
     expect(deps.map((e) => e.data.otk).sort()).toEqual(['0', '1']);
     A.close();
   }, 1_800_000);
+
+  it('merge-2026-11-08 repair (review): two one-time keys one wallet funded, and a payment their doors make together: one hop back the receiver would find that wallet, so the payer is told before it pays', async () => {
+    const W = world();
+    const A = await openWordsBalance({ deps: W.deps, storage: new MemoryStore(), session: wordsSession() });
+    await A.sync();
+    const P = new PublicKey(randomBytes(platformCsprng, 32));
+    await A.wallet.deposit(DOOR, W.fundedBy(P));
+    W.wait(3_601);
+    await A.wallet.deposit(DOOR, W.fundedBy(P));
+    const keys = W.pub.map((d) => d.address);
+    expect(keys).toHaveLength(2);
+    // 25 wallets of 0.5 SOL (their pairs make the sum, by address), then 25 of 2 SOL (the crowd and the timing)
+    W.crowd(25, DOOR);
+    W.crowd(25, 2_000_000_000n);
+    W.sim.endEpoch(); W.sim.endEpoch(); W.sim.endEpoch();
+    const now = W.sim.unixTs + 400;
+    W.setClock(now);
+    await A.sync();
+    expect(A.wallet.balance().v2.ready).toBe(2n * DOOR);
+    const amount = 800_000_000n;
+    // not vacuous: the two doors pay R(a + F) together
+    expect(sumMatches(2n * DOOR, amount, DEFAULT_POOL_PARAMS)).toBe(true);
+    const plan = A.wallet.planPayment({ to: { kind: 'claim' }, amountLamports: amount });
+    // the receiver at the landing the guard assumed (now + 5 s), by key and one hop back
+    const linked = (view: ViewDeposit[], who: string[]) => [amount, amount + DEFAULT_POOL_PARAMS.F].some((a) =>
+      attackReceiverView({ amount: a, landingTime: now + 5, g: 0, kind: 'internal', poolDeposits: view, params: DEFAULT_POOL_PARAMS })
+        .some((s) => s.addresses.length < 20 && who.some((k) => s.addresses.includes(k))));
+    expect(linked(W.hop, [P.toBase58()])).toBe(true);
+    // a link exists, so the payer is told (Point 82: a send to others never waits, the hold is the notice)
+    expect(plan.guard).toMatchObject({ verdict: 'send', notice: true });
+    expect(plan.guard.reasons.find((r) => r.code === 'top-up-sum')).toMatchObject({ blocking: true, crowd: 1 });
+    // by key alone nothing links: the notice comes from the view one hop back
+    expect(linked(W.pub, keys)).toBe(false);
+    A.close();
+  }, 600_000);
 });

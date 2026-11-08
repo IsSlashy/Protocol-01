@@ -5,6 +5,9 @@
  * exactly 0 (a key left between 0 and the rent-exempt minimum would make the deposit fail). An excess goes back to its
  * sender in the deposit transaction. Then a payment from that balance, and the adversarial receiver on exactly what
  * the payee synced, with one hop more than the other suites: each deposit replaced by whoever funded its key.
+ * merge-2026-11-08 repair (review): two keys one wallet funded, and a payment their doors make together, the case
+ * where that one hop does find the wallet: the payer's plan carries the notice. The shim now answers jsonParsed for
+ * system transfers (shim.ts parsedIx), so the mirror's windows carry each key's first funder here too (fix 6).
  */
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { Keypair, PublicKey, SystemProgram } from '@solana/web3.js';
@@ -14,6 +17,8 @@ import { depositKeySeed } from '../../src/keys.js';
 import { ZK_SHIELDED } from '../../src/chain/ix.js';
 import { platformCsprng, randomBytes } from '../../src/rng.js';
 import { attackReceiverView, type ViewDeposit } from '../../src/adversary.js';
+import { sumMatches } from '../../src/guard.js';
+import { depositFunder } from '../../src/sync.js';
 import { ERA, startWorld, type World } from './world.js';
 import { fund, makeWallet } from './wallets.js';
 
@@ -174,5 +179,58 @@ describe('one-time deposit keys on the real programs (litesvm)', () => {
     const held = JSON.stringify(B.vault().all(), (_k, v) => (typeof v === 'bigint' ? v.toString() : v));
     expect(held.includes(keyA)).toBe(false);
     expect(held.includes(P.publicKey.toBase58())).toBe(false);
+  }, 1_800_000);
+
+  it('two keys one wallet funded, a payment their doors make together: one hop back the receiver would find that wallet, and the plan of the payer says so', async () => {
+    const C = makeWallet(W);
+    await C.create();
+    const P = await fund(W, 3_000_000_000);
+    const P58 = P.publicKey.toBase58();
+    const door = 500_000_000n;
+    const keys: string[] = [];
+    for (let i = 0; i < 2; i++) {
+      // D17: an hour apart, like the deposits of one wallet (9,003 slots of 400 ms: 3,601 s)
+      if (i) await W.warp(9_003);
+      const s = payingScreen(P, (p) => p.ask);
+      await C.deposit(door, oneTimeDepositSource({ connection: W.conn, era: ERA, show: s.show, funders: sendersOf, pollMs: 20 }));
+      expect(s.seen.errors).toEqual([]);
+      keys.push(s.seen.req!.address);
+    }
+    expect(new Set(keys).size).toBe(2);
+    // the wallet read each key's funder after its funding: P for both
+    expect(C.vault().all().filter((e) => e.type === 'deposit').map((e) => e.data.funders)).toEqual([P58, P58]);
+    // 25 wallets of 0.5 SOL (their pairs make the sum, by key), then 25 of 2 SOL (the crowd and the timing)
+    for (let i = 0; i < 25; i++) { await W.warp(8); await W.depositAs(await fund(W, 1_000_000_000), door, blind()); }
+    for (let i = 0; i < 25; i++) { await W.warp(8); await W.depositAs(await fund(W, 3_000_000_000), 2_000_000_000n, blind()); }
+    await W.crank();
+    await W.checkpoint(); await W.checkpoint(); await W.checkpoint();
+    await C.sync();
+    expect(C.balance().v2.ready).toBe(2n * door);
+    // fix 6 on the real programs: the windows C synced carry P as the first funder of both keys
+    const firsts = C.replica.events.flatMap((e) => (e.kind === 'deposit' && keys.includes(new PublicKey(e.meta.feePayer).toBase58()) ? [depositFunder(e.meta)] : []));
+    expect(firsts.map((f) => (f ? new PublicKey(f).toBase58() : null))).toEqual([P58, P58]);
+    const amount = 800_000_000n;
+    const params = C.poolParams();
+    // not vacuous: the two doors pay R(a + F) together
+    expect(sumMatches(2n * door, amount, params)).toBe(true);
+    const plan = C.planPayment({ to: { kind: 'claim' }, amountLamports: amount });
+    // what a receiver reads: every deposit's key, and one hop back the key's funders, at the landing the guard assumed
+    const deps: ViewDeposit[] = C.replica.events.filter((e) => e.kind === 'deposit').map((e) => (e.kind === 'deposit' ? { address: new PublicKey(e.meta.feePayer).toBase58(), door: e.log.door, time: e.meta.unixTs, g: e.log.tree } : null!));
+    for (const k of keys) expect(deps.map((d) => d.address)).toContain(k);
+    const hop: ViewDeposit[] = [];
+    for (const d of deps) {
+      const s = await sendersOf(d.address);
+      for (const a of s.length ? s : [d.address]) hop.push({ ...d, address: a });
+    }
+    const T = W.unix + 5;
+    const linked = (view: ViewDeposit[], who: string[]) => [amount, amount + params.F].some((a) =>
+      attackReceiverView({ amount: a, landingTime: T, g: 0, kind: 'internal', poolDeposits: view, params })
+        .some((s) => s.addresses.length < 20 && who.some((k) => s.addresses.includes(k))));
+    expect(linked(hop, [P58])).toBe(true);
+    // a link exists one hop back, so the payer is told (Point 82: a send to others never waits, the hold is the notice)
+    expect(plan.guard).toMatchObject({ verdict: 'send', notice: true });
+    expect(plan.guard.reasons.find((r) => r.code === 'top-up-sum')).toMatchObject({ blocking: true, crowd: 1 });
+    expect(linked(deps, keys)).toBe(false);
+    log(`two keys funded by one wallet: notice ${plan.guard.notice}, reasons ${plan.guard.reasons.map((r) => `${r.code}:${r.crowd}${r.blocking ? '(blocking)' : ''}`).join(', ')}`);
   }, 1_800_000);
 });

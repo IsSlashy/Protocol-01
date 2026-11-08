@@ -61,7 +61,23 @@ export class Bridge {
   close() { this.proc.kill(); }
 }
 
-interface Landed { sig: string; slot: number; unix: number; ok: boolean; err?: string; logs: string[]; keys: string[]; legacy: unknown | null; fee: number; v1?: unknown | null; cu?: number; kind?: string; limit?: number | null }
+interface Landed { sig: string; slot: number; unix: number; ok: boolean; err?: string; logs: string[]; keys: string[]; legacy: unknown | null; fee: number; v1?: unknown | null; cu?: number; kind?: string; limit?: number | null; ixs?: BridgeIx[] }
+
+const SYSTEM = '11111111111111111111111111111111';
+
+/**
+ * merge-2026-11-08 repair (review): one instruction as an RPC node answers getTransaction with jsonParsed, for what the
+ * mirror's first-funder read (fix 6, rpcSource.ts solSourceInto) looks at: a system transfer is parsed, any other
+ * instruction comes as program id, accounts and data. Before, every encoding got the compiled message, so fix 6 read
+ * no funder on litesvm.
+ */
+function parsedIx(ix: BridgeIx): Record<string, unknown> {
+  const data = Buffer.from(ix.d, 'base64');
+  if (ix.p === SYSTEM && data.length === 12 && data.readUInt32LE(0) === 2 && ix.a.length >= 2) {
+    return { program: 'system', programId: SYSTEM, parsed: { type: 'transfer', info: { source: ix.a[0][0], destination: ix.a[1][0], lamports: Number(data.readBigUInt64LE(4)) } }, stackHeight: null };
+  }
+  return { programId: ix.p, accounts: ix.a.map((a) => a[0]), data: bs58.encode(data), stackHeight: null };
+}
 
 /**
  * privacy-2026-11 fix 8: every transaction the bridge ran, its kind (chain/cuLimits.ts txKind), the compute it used
@@ -184,7 +200,7 @@ export async function startShim(bridge: Bridge): Promise<Shim> {
   async function record(d: ReturnType<typeof decodeWire> & { bytes?: number }, r: ExecResult, sigOverride?: string): Promise<Landed> {
     const sig = sigOverride ?? (d.sig === bs58.encode(new Uint8Array(64)) ? bs58.encode(Buffer.from(`synthetic-${++counter}`.padEnd(64, '.'))) : d.sig);
     const k = cuRow(d.ixs, r, { env: d.v1 ? 'v1' : d.legacy ? 'legacy' : 'other', bytes: d.bytes ?? null });
-    const l: Landed = { sig, slot: r.slot, unix: r.unix, ok: r.ok, err: r.err, logs: r.logs, keys: d.keys, legacy: d.legacy, fee: 5_000 * d.header.s, v1: d.v1 ?? null, cu: r.cu, kind: k.kind, limit: k.limit };
+    const l: Landed = { sig, slot: r.slot, unix: r.unix, ok: r.ok, err: r.err, logs: r.logs, keys: d.keys, legacy: d.legacy, fee: 5_000 * d.header.s, v1: d.v1 ?? null, cu: r.cu, kind: k.kind, limit: k.limit, ixs: d.ixs };
     landed.push(l); bySig.set(sig, l);
     for (const [id, s] of subs) {
       if (s.kind === 'sig' && s.key === sig) {
@@ -271,9 +287,10 @@ export async function startShim(bridge: Bridge): Promise<Shim> {
         if (l.v1 && !(max !== undefined && max >= 1)) {
           throw Object.assign(new Error('Transaction version (1) is not supported by the requesting client. Please try the request again with the following configuration parameter: "maxSupportedTransactionVersion": 1'), { code: -32015 });
         }
+        const parsed = (params[1] as { encoding?: string } | undefined)?.encoding === 'jsonParsed';
         return {
           slot: l.slot, blockTime: l.unix, version: l.v1 ? 1 : 'legacy',
-          transaction: { signatures: [l.sig], message: l.v1 ?? l.legacy },
+          transaction: { signatures: [l.sig], message: parsed ? { accountKeys: l.keys.map((k, i) => ({ pubkey: k, signer: i === 0, writable: true, source: 'transaction' })), instructions: (l.ixs ?? []).map(parsedIx) } : l.v1 ?? l.legacy },
           meta: { err: l.ok ? null : { InstructionError: l.err }, fee: l.fee, logMessages: l.logs, preBalances: l.keys.map(() => 0), postBalances: l.keys.map(() => 0), innerInstructions: [], loadedAddresses: { writable: [], readonly: [] }, preTokenBalances: [], postTokenBalances: [], rewards: [], status: l.ok ? { Ok: null } : { Err: l.err }, computeUnitsConsumed: 0 },
         };
       }
