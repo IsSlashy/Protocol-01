@@ -164,17 +164,17 @@ describe('privacy-2026-11 fix 8: compute limits of the non-pool transactions', (
     expect(CU_LIMITS).toEqual({
       write_chunk: 6_000, // 2,600 + 3,000
       vp_stage_write: 55_000, // 6,300 + 29 tries = 49,800, + 10 %
-      'system.0+init_buffer': 232_000, // 96,200 + 76 tries = 210,200, + 10 %
-      'system.0+init_buffer+vp_reserve': 289_000, // 117,000 + 97 tries = 262,500, + 10 %
+      'system.0+init_buffer': 232_000, // 96,400 + 76 tries = 210,400, + 10 %
+      'system.0+init_buffer+vp_reserve': 289_000, // 117,100 + 97 tries = 262,600, + 10 %
       vp_reserve: 136_000, // 20,900 + 68 tries = 122,900, + 10 %
-      lease: 235_000, // 98,900 + 76 tries = 212,900, + 10 %
-      'lease+vp_reserve': 292_000, // 119,600 + 97 tries = 265,100, + 10 %
-      release_lease: 22_000, // 18,300 + 3,000
-      close_per_flow: 21_000, // 17,200 + 3,000
+      lease: 235_000, // 99,000 + 76 tries = 213,000, + 10 %
+      'lease+vp_reserve': 292_000, // 119,700 + 97 tries = 265,200, + 10 %
+      release_lease: 22_000, // 18,400 + 3,000
+      close_per_flow: 21_000, // 17,300 + 3,000
       vp_expire_reservation: 10_000, // 6,400 + 3,000
       verify_fragment: 1_038_000, // 943,200 + 10 %: 1,037,520
-      verify_phase2_part: 1_037_000, // 942,500 + 10 %: 1,036,750
-      aggregate_receipts: 76_000, // 25,000 + 29 tries = 68,500, + 10 %
+      verify_phase2_part: 1_038_000, // 942,800 + 10 %: 1,037,080
+      aggregate_receipts: 76_000, // 25,200 + 29 tries = 68,700, + 10 %
     });
   });
 

@@ -3,7 +3,7 @@
  *
  * A transaction with no ComputeBudget limit asks the runtime default (200,000 CU per program instruction), and a v1
  * message compiled without one carries 200,000 in its config (chain/txv1.ts). A write_chunk uses about 1,800 of it,
- * yet the leader reserves the whole request in the block and in the write lock of the buffer the 46 chunks share.
+ * yet the leader reserves the whole request in the block and in the write lock of the buffer its chunks share (61 at V61).
  * Each kind of transaction here gets one fixed limit: its measured worst case plus a stated margin. One value per
  * kind, the same for every flow, so the limit tells nothing about the payment.
  *
@@ -145,31 +145,37 @@ export interface ProofShape { receipts: number; payloadBytes: number }
  * (test/litesvm/cuLimits.test.ts with P01_CU_N=400 P01_CU_MEASURE=1; cu-v61-cheap.json). Each variant's base was the
  * same in every instance (vp_expire_reservation: 6,180 to 6,372), so the failed tries account for the spread.
  * Measured (largest variant): write_chunk 2,563 (a leased chunk; 1,772 otherwise); vp_stage_write 6,288 (the write
- * that creates the stage; 1,822 after); init_buffer 96,175, with vp_reserve 116,906; vp_reserve 20,881 (fresh;
- * 18,685 taken over, 15,005 own again); lease 98,806, with vp_reserve 119,537; release_lease 18,219; close_per_flow
- * 17,108 (both with the 20 receipts); vp_expire_reservation 6,372.
+ * that creates the stage; 1,822 after); vp_reserve 20,881 (fresh; 18,685 taken over, 15,005 own again);
+ * vp_expire_reservation 6,372. The kinds with no limit at the old shape were sent there without a SetComputeUnitLimit
+ * instruction, whose own 150 CU every sent transaction pays: with it (2026-11-08 02:07, cu-v61-after.jsonl, the
+ * full suite with these limits wired) init_buffer 96,325, with vp_reserve 117,056; lease 98,956, with vp_reserve
+ * 119,687; release_lease 18,369; close_per_flow 17,258 (both with the 20 receipts); each exactly 150 above its
+ * first measurement (96,175, 116,906, 98,806, 119,537, 18,219, 17,108). The measure mode now adds the instruction.
  * The kinds that need a real proof come from every flow of the full litesvm suite on the same programs, 2026-11-04
  * 22:13 (cu-v61-suite.jsonl, 16,702 transactions, the per-flow file included): verify_fragment 467,145 to 943,196
  * over 2,336 (fragments 0 to 14 from 935,949, fragment 15 at most 469,564; per fragment the spread over 146 proofs is
- * 0.45 % to 0.66 %), verify_phase2_part 617,814 to 942,468 over 584, aggregate_receipts 24,963 to 24,975 without its
- * failed tries over 144 leased flows and 23,936 over 2 per-flow ones. The close paths with the aggregate instead of
+ * 0.45 % to 0.66 %), verify_phase2_part 617,814 to 942,468 over 584; the suite again with the limits wired,
+ * 2026-11-08 02:07 (cu-v61-after.jsonl, 15,138 transactions, none over its limit): verify_fragment at most 943,081,
+ * verify_phase2_part at most 942,762 (a new largest proof, so its base moved), aggregate_receipts 24,970 to 25,129
+ * without its failed tries over 144 leased flows and 24,084 to 24,086 over 2 per-flow ones (with its limit
+ * instruction; 24,963 to 24,975 and 23,936 without it). The close paths with the aggregate instead of
  * the receipts cost less (release_lease 3,081 against 18,219 in the suite rows; close_per_flow with the aggregate is
  * not in the samples, and reads and closes one account where the receipts variant reads and closes 20).
  */
 export const CU_KINDS: Record<string, CuKind> = {
   write_chunk: { base: 2_600, tries: TRIES.none },
   vp_stage_write: { base: 6_300, tries: TRIES.stage },
-  'system.0+init_buffer': { base: 96_200, tries: TRIES.receipts, perShape: true },
-  'system.0+init_buffer+vp_reserve': { base: 117_000, tries: TRIES.receiptsReserve, perShape: true },
+  'system.0+init_buffer': { base: 96_400, tries: TRIES.receipts, perShape: true },
+  'system.0+init_buffer+vp_reserve': { base: 117_100, tries: TRIES.receiptsReserve, perShape: true },
   vp_reserve: { base: 20_900, tries: TRIES.reserve },
-  lease: { base: 98_900, tries: TRIES.receipts, perShape: true },
-  'lease+vp_reserve': { base: 119_600, tries: TRIES.receiptsReserve, perShape: true },
-  release_lease: { base: 18_300, tries: TRIES.none, perShape: true },
-  close_per_flow: { base: 17_200, tries: TRIES.none, perShape: true },
+  lease: { base: 99_000, tries: TRIES.receipts, perShape: true },
+  'lease+vp_reserve': { base: 119_700, tries: TRIES.receiptsReserve, perShape: true },
+  release_lease: { base: 18_400, tries: TRIES.none, perShape: true },
+  close_per_flow: { base: 17_300, tries: TRIES.none, perShape: true },
   vp_expire_reservation: { base: 6_400, tries: TRIES.none },
   verify_fragment: { base: 943_200, tries: TRIES.none, perShape: true },
-  verify_phase2_part: { base: 942_500, tries: TRIES.none, perShape: true },
-  aggregate_receipts: { base: 25_000, tries: TRIES.aggregate, perShape: true },
+  verify_phase2_part: { base: 942_800, tries: TRIES.none, perShape: true },
+  aggregate_receipts: { base: 25_200, tries: TRIES.aggregate, perShape: true },
 };
 
 /** the limit of a kind: (base + its failed tries) plus the margin, rounded up to 1,000 CU (integers throughout) */

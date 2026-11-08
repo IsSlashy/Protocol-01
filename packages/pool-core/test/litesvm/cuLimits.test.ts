@@ -5,12 +5,13 @@
  * each, counted here from the bumps the seeds give) must stay within the base the limit was derived from.
  * P01_CU_N sets the instances per kind (default 48); P01_CU_LIMITS_OUT receives the per-kind summary.
  * P01_CU_MEASURE=1 is the re-measurement at a new proof shape (T7 merge, 2026-11-04): the kinds that depend on the
- * shape have no limit there (cuLimitsAt), so each transaction is sent as withCuLimit leaves it (no limit, the runtime
- * default) and only the summary is wanted; the limit checks are skipped and the run is not a test of the table.
+ * shape have no limit there (cuLimitsAt), so such a transaction gets a SetComputeUnitLimit at the 1,400,000 cap
+ * instead (every sent transaction carries the instruction, and it costs 150 CU: measuring without it made the bases
+ * 150 short, found 2026-11-08); only the summary is wanted, the limit checks are skipped.
  */
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { writeFileSync } from 'node:fs';
-import { Keypair, PublicKey, SystemProgram, TransactionInstruction } from '@solana/web3.js';
+import { ComputeBudgetProgram, Keypair, PublicKey, SystemProgram, TransactionInstruction } from '@solana/web3.js';
 import { chunkBytes, closePerFlow, disc, initPerFlowBuffer, pdas, RECEIPTS, vpStageWrite, writeChunk, VERIFIER_V2, ZK_SHIELDED } from '../../src/chain/ix.js';
 import { decodeLease, leaseBuffer, OPERATOR_LEASE_MAX_SLOTS, releaseLease, reservationPda, vpExpireReservation, vpReserve } from '../../src/chain/operator.js';
 import { nfValue } from '../../src/chain/nft.js';
@@ -42,7 +43,8 @@ const payload = () => randomBytes(platformCsprng, PAYLOAD_BYTES);
 
 /** the transaction as the relayer sends it (withCuLimit), on the real programs: it must land; one row */
 async function run(kind: string, ixs: TransactionInstruction[], payer: Keypair, t: number, variant = ''): Promise<void> {
-  const all = withCuLimit(ixs);
+  const limited = withCuLimit(ixs);
+  const all = MEASURE && namedCuLimit(limited.map(ixLike)) === null ? [ComputeBudgetProgram.setComputeUnitLimit({ units: 1_400_000 }), ...limited] : limited;
   expect(txKind(all.map(ixLike))).toBe(kind);
   if (!MEASURE) expect(namedCuLimit(all.map(ixLike))).toBe(CU_LIMITS[kind]);
   const r = await W.must(all, `${kind} ${variant}`, payer);
@@ -63,7 +65,7 @@ beforeAll(async () => {
 afterAll(async () => { await W?.close(); });
 
 describe('privacy-2026-11 fix 8: the relayer non-pool transactions under their limits (litesvm)', () => {
-  it('per-flow tx A (with and without vp_reserve), its 46 chunks and close_per_flow', async () => {
+  it(`per-flow tx A (with and without vp_reserve), its ${CHUNKS} chunks and close_per_flow`, async () => {
     const R = W.relayerKey;
     const bufs: PublicKey[] = [];
     for (let i = 0; i < N; i++) {
@@ -106,7 +108,7 @@ describe('privacy-2026-11 fix 8: the relayer non-pool transactions under their l
     }
   }, 900_000);
 
-  it('operator buffer: lease (with and without vp_reserve), 46 chunks, release_lease', async () => {
+  it(`operator buffer: lease (with and without vp_reserve), ${CHUNKS} chunks, release_lease`, async () => {
     const R = W.relayerKey;
     const buf = W.operatorBuffers[0];
     for (let i = 0; i < N; i++) {

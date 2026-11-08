@@ -1,5 +1,5 @@
 /**
- * WP10b (founder point 42.2, latency): the relayer's confirmations of a stage (46 chunks, 11 verify transactions) are
+ * WP10b (founder point 42.2, latency): the relayer's confirmations of a stage (46 chunks, 11 verify transactions at V48) are
  * found by ONE batched status read per poll for every pending signature, polled often enough that a landed stage is
  * seen within about half a second when the WebSocket stays silent (devnet run-lat-spare: the chunk stage took a
  * median 3.1 s while its transactions landed within 2 slots, the 2 s per-signature poll being the floor).

@@ -41,7 +41,7 @@ export function connectionRpc(name: string, url: string, meter: () => RateMeter,
   // WP10 devnet finding (run-live-3d): a confirmation the WebSocket never reported held a flow forever; the status
   // is polled too, and a transaction not confirmed by the deadline (past its blockhash life) fails the flow
   // WP10b: one batched getSignatureStatuses per poll for every pending signature, every 400 ms by default (a stage of
-  // 46 chunks was a 2 s per-signature poll each: the poll interval was the floor of the stage)
+  // 46 chunks at V48 was a 2 s per-signature poll each: the poll interval was the floor of the stage)
   const pollMs = o.pollMs ?? 400;
   const timeoutMs = o.timeoutMs ?? 90_000;
   const connection = new Connection(url, {
