@@ -176,8 +176,8 @@ pub const C_PEND: usize = 304;
 /// D5, and read as a unix time it would already be due.
 pub const C_PEND_AT: usize = 560;
 /// The smallest plausible apply time: 2026-01-01T00:00:00Z. No proposal of this code predates it, and slot numbers
-/// stay below it for years (devnet slot 518,393,453 and mainnet slot about 465,000,000 on 2026-11-04, growing by
-/// about 400,000 a day): a pre-D5 pending slot can never be applied, only replaced by a new proposal.
+/// stay below it for years (devnet 518,393,453 at 2026-11-04T00:18Z, mainnet 465,083,223 at 2026-11-03T23:27Z,
+/// about 403,000 more a day at 214.4 ms a slot): a pre-D5 pending slot is never applied, only replaced.
 pub const PEND_AT_MIN: u64 = 1_767_225_600;
 /// The largest P_DELAY validate_params accepts: 30 days in seconds. Without a bound, a P_DELAY close to 2^64
 /// would make every later proposal overflow (overflow-checks are on in release) and freeze the config for the era.
