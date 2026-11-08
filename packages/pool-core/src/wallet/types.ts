@@ -73,6 +73,24 @@ export interface DepositSigner {
    * an exit to an address then asks for a confirmation), never "no funder".
    */
   funders?(): Promise<string[]>;
+  /**
+   * Option d (wallet-2026-11-04): this signer is one-time deposit key `index` (keys.ts depositKeySeed). Its funders are
+   * read after the funding arrived, and every one-time deposit of a balance waits out the hour of WP10f item 2 after
+   * any other deposit of that balance, as the deposits of one wallet do.
+   */
+  oneTime?: { index: bigint };
+  /**
+   * Option d: not a signer yet but the source of one-time keys (`address` is then ''): the core draws the next unused
+   * key from the 24 words for this deposit alone and asks `bind` for its signer. `fresh` reads the chain: false when
+   * the address was ever used (never reused, even after a restore or on another device); a failed read throws.
+   */
+  oneTimeKeys?: OneTimeKeys;
+}
+
+/** Option d: where the core gets the signer of a one-time deposit key it drew (chain/oneTimeSigner.ts). */
+export interface OneTimeKeys {
+  fresh?(address: string): Promise<boolean>;
+  bind(key: { index: bigint; seed: Uint8Array; address: string }, o?: { resume?: boolean }): DepositSigner;
 }
 
 /** Our relayer as the wallet reaches it: one fixed-size submission, one fixed-size answer. */

@@ -15,6 +15,7 @@ import { linkMinimum } from "@protocol-01/pool-core/link-floor";
 import { AmountField, countPhrase, formatWait, INPUT, LABEL, PRIMARY, WARN } from "./parts";
 import SetupDialog from "./SetupDialog";
 import { FreshBackupButton } from "./FreshBackup";
+import FundingCard from "./OneTimeFunding";
 import { claimShareMessage, claimShareUrl } from "@/lib/pay-v2/claimLink";
 import { useShortLink, useShortLinkPaste } from "@/lib/pay-v2/shortLink";
 
@@ -58,7 +59,12 @@ export default function FreeAmountSend({
   initialAsLink?: boolean;
 }) {
   const t = useT();
-  const { wallet, setup, depositSigner } = usePayV2();
+  const { wallet, setup, depositSigner, oneTimeDeposit } = usePayV2();
+  // Option d (founder pick 2026-10-15; wallet-2026-11-04): a send's deposits go from a one-time address funded by a
+  // Solana Pay request, by default; the connected wallet's own deposit is the fallback the user picks
+  const [viaWallet, setViaWallet] = useState(false);
+  const depositor = viaWallet && depositSigner ? depositSigner : (oneTimeDeposit?.source ?? depositSigner);
+  const oneTimeFunding = depositor && depositor === oneTimeDeposit?.source ? oneTimeDeposit.funding : null;
   const [scheduled, setScheduled] = useState<Scheduled | null>(null);
   const [schedule, setSchedule] = useState<ScheduleState | null>(null);
   const [setupOpen, setSetupOpen] = useState(false);
@@ -115,7 +121,7 @@ export default function FreeAmountSend({
   // (a plan would offer a deposit the user may not need); the screen says it waits.
   const syncWait = !needsSetup && !!wallet?.syncState && safe(() => wallet.syncState!().everSynced) !== true;
   // Above the private balance with a wallet to deposit from: no refusal, a scheduled send (point 21).
-  const short = !syncWait && any.ok && spendable !== null && any.lamports + limits.fee > spendable && !!wallet && !!depositSigner;
+  const short = !syncWait && any.ok && spendable !== null && any.lamports + limits.fee > spendable && !!wallet && !!depositor;
   const check = short || syncWait ? any : checkFreeAmount(amountText, { ...limits, spendable });
   const missing = short && any.ok ? missingFor({ amount: any.lamports, fee: limits.fee, ready: spendable ?? 0n, maturing }) : 0n;
   // Max (founder 2026-10-07): the private balance less the fee, on the 0.0001 SOL grid for a withdrawal
@@ -290,17 +296,18 @@ export default function FreeAmountSend({
 
   const startingRef = useRef(false);
   async function startSchedule() {
-    if (!wallet || !depositSigner || !scheduleReady || !any.ok || !recipient || scheduled || needsSetup || startingRef.current) return;
+    if (!wallet || !depositor || !scheduleReady || !any.ok || !recipient || scheduled || needsSetup || startingRef.current) return;
     // nothing missing (what is maturing covers it): a send that only waits, no deposit (2026-10-16; topUp is null then)
     const pieces = topUp ?? (missing === 0n ? [] : null);
     if (!pieces) return setError(t("v2.schedule.failed").replace("{reason}", t("v2.errors.depositGeneric")));
     // privacy-2026-11 fix 2: a drawn door the wallet cannot pay while a smaller one fits is drawn again within what it
-    // holds, shown, and sent only at the next press (never a door other than the one on the screen)
-    if (pieces.length > 0 && depositSigner.lamports && capFor === undefined) {
+    // holds, shown, and sent only at the next press (never a door other than the one on the screen). A one-time
+    // address (option d) has no lamports(): it is funded for the drawn door itself, so it has no cap to apply
+    if (pieces.length > 0 && depositor.lamports && capFor === undefined) {
       startingRef.current = true;
       let has: bigint | null = null;
       try {
-        has = await depositSigner.lamports();
+        has = await depositor.lamports();
       } catch {
         has = null;
       } finally {
@@ -319,22 +326,22 @@ export default function FreeAmountSend({
   // only waits for the guard (pieces []).
   const resumed = useRef(false);
   useEffect(() => {
-    if (resumed.current || !wallet?.scheduleStore || !depositSigner || needsSetup || syncWait || scheduled || sent) return;
+    if (resumed.current || !wallet?.scheduleStore || !depositor || needsSetup || syncWait || scheduled || sent) return;
     resumed.current = true;
     void wallet.scheduleStore
       .load()
       .then((saved) => saved && runSchedule(saved.to, BigInt(saved.amountLamports), []))
       .catch(() => {});
-  }, [wallet, depositSigner, needsSetup, syncWait]);
+  }, [wallet, depositor, needsSetup, syncWait]);
 
   function runSchedule(to: Payee, amountLamports: bigint, pieces: bigint[]) {
-    if (!wallet || !depositSigner) return;
+    if (!wallet || !depositor) return;
     setError(null);
     onBusyChange?.(true);
     void wallet.scheduleStore?.save({ to, amountLamports: amountLamports.toString() }).catch(() => {});
     const run = scheduleSend({
       wallet,
-      signer: depositSigner,
+      signer: depositor,
       to,
       amountLamports,
       pieces,
@@ -708,6 +715,14 @@ export default function FreeAmountSend({
         );
       })()}
       {running && schedule && <ScheduleLine state={schedule} />}
+      {running && schedule?.phase === "depositing" && oneTimeFunding && (
+        <FundingCard funding={oneTimeFunding} onUseWallet={depositSigner ? () => (setViaWallet(true), oneTimeFunding.stop()) : null} />
+      )}
+      {short && !running && depositSigner && oneTimeDeposit && (
+        <button type="button" className="styx-app-link text-left text-xs text-p01-text-muted hover:text-p01-cyan" onClick={() => setViaWallet((v) => !v)} data-testid="v2-deposit-route">
+          {viaWallet ? t("v2.fund.useAddress") : t("v2.fund.useWallet")}
+        </button>
+      )}
       {!running && schedule?.phase === "cancelled" && (
         <p className="text-xs text-p01-text-muted" data-testid="v2-schedule-cancelled">
           {t("v2.schedule.cancelled")}

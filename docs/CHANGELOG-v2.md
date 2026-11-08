@@ -4,6 +4,15 @@ Styx v2 has run on Solana devnet at styx.cash since 2026-10-07, 10:11 Paris time
 
 Each line names the test or the devnet record behind it. Tests and records live in our repository, which has been private since 2026-10-02; the transactions are public on Solana devnet.
 
+## Not released yet: Styx without a wallet, and deposits from a one-time address
+
+Built and tested on 2026-11-04 (branch feat/wallet-words), on a local copy of the programs; not on devnet yet. At release, this heading takes the date and the build.
+
+- **Styx without a wallet.** Use without a wallet opens a private balance made from 24 new words, with no wallet extension and nothing to sign; it receives, claims a payment link, pays and comes back from its words. Nothing stays unlocked on the device: the page keeps the balance open in its memory only, so after a reload, or in another browser, Open my balance with my 24 words opens it again. A browser that already keeps such a balance asks for its words before it makes another. Backed by: pool-core wordsMode.test.ts; web WordsAndOneTime.test.tsx and WordsLive.test.tsx.
+- **Tor Browser needs no wallet extension.** With nothing kept from an earlier visit, a balance made from 24 new words opens at once, on either route, with a warning that Tor Browser forgets it when it closes unless you keep the words. Backed by: web WordsAndOneTime.test.tsx (the .onion page, Tor Browser on route 1, another browser).
+- **Deposits from a one-time address, by default.** The app shows the exact amount to send to an address used once, as a QR code any wallet app or exchange can pay; the deposit then leaves from that address, not from your wallet. The amount is the deposit plus 0.000005779 SOL of fees; part of it asks for the rest at the same address, and an extra goes back to the address that sent it in the deposit itself. The transfer to that address is public, like any transfer. Deposit from my connected wallet instead keeps the earlier way. On a local copy of the programs the address ended at exactly 0 after an exact, a two-part and an over-funded deposit (2026-11-04). Backed by: pool-core oneTimeDeposit.test.ts, oneTimeSigner.test.ts, oneTimeCore.test.ts and litesvm/oneTime.test.ts; web WordsAndOneTime.test.tsx.
+- **The receiver still finds nothing.** A balance with no wallet paid by a request and by a link, two deposits from one-time addresses an hour apart: the receiver, and the receiver brought back from its words on a new device, hold nothing of the payer, and no receiver attacker found a set under 20 addresses holding the one-time addresses, nor their funder one hop back (local copy of the programs and in-process pool, 25 other depositors, 2026-11-04). Backed by: pool-core wordsReceiver.test.ts and litesvm/oneTime.test.ts.
+
 ## 2026-10-18: the deposit fee in every view, Loofta's own page, the SDK package
 
 In production on styx.cash since 2026-10-18, about 01:20 Paris (build d797f11c).

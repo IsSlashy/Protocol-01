@@ -1,7 +1,7 @@
 "use client";
 
 import { createContext, useContext } from "react";
-import type { DepositSigner, PrivateBalanceView, StyxWalletView, WalletSetupView } from "./core";
+import type { DepositSigner, OneTimeDepositView, PrivateBalanceView, StyxWalletView, WalletSetupView } from "./core";
 
 /**
  * Where the classic screens get the client core when the v2 switch is on. The integration provides the real wallet
@@ -29,6 +29,11 @@ export interface PayV2Value {
    * partner frame and in a build without the v2 core.
    */
   partnerBalance?: { open(words: string[]): Promise<{ wallet: StyxWalletView; close(): void }> } | null;
+  /**
+   * Option d (founder pick 2026-10-15; wallet-2026-11-04): deposits from a one-time address the 24 words give, funded
+   * by a Solana Pay request from any wallet or exchange, by default. Absent: deposits go from `depositSigner`.
+   */
+  oneTimeDeposit?: OneTimeDepositView | null;
 }
 
 export const PayV2Context = createContext<PayV2Value>({ wallet: null, depositSigner: null });

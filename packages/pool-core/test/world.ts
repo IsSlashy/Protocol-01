@@ -44,13 +44,14 @@ export function world(o: { params?: Partial<PoolParams>; store?: KeyValueStore; 
   const mk = (mo: { wrapRelayer?: (r: ReturnType<typeof httpRelayer>) => ReturnType<typeof httpRelayer>; rng?: Csprng; wrapChain?: (c: PoolChain) => PoolChain; v1Notes?: () => { id: string; lamports: bigint }[]; storage?: KeyValueStore } = {}) => {
     const events: StyxEvent[] = [];
     const chain = (mo.wrapChain ?? ((c) => c))({ ...sim.chain(), params: async () => params });
+    const storage = mo.storage ?? new MemoryStore();
     const wal = createStyxWallet({
-      w, storage: mo.storage ?? new MemoryStore(), media: [new MemoryMedium('usb')], mirror: httpMirror('https://styx.test', fetchFn),
+      w, storage, media: [new MemoryMedium('usb')], mirror: httpMirror('https://styx.test', fetchFn),
       relayer: (mo.wrapRelayer ?? ((r) => r))(httpRelayer('https://styx.test', fetchFn)), prover: createProverClient(inlineBackend(w)), chain,
       pool: { config: sim.config, deployment: sim.deployment }, now: () => clock, ...(mo.rng ? { rng: mo.rng } : {}), ...(mo.v1Notes ? { v1Notes: mo.v1Notes } : {}),
     });
     wal.on((e) => events.push(e));
-    return { wal, events };
+    return { wal, events, storage };
   };
   return { sim, relayer, requests, mk, setClock: (t: number) => { clock = t; }, clock: () => clock };
 }

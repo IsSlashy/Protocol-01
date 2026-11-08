@@ -234,6 +234,8 @@ export interface StyxWalletView {
    * yet (wp9core-api.md CLAIMS); the integration wires them, and the screen says so while they are absent.
    */
   claimRefunds?(): ClaimRefundView[];
+  /** option d: the deposits from a one-time address that wait for their funding (pool-core pendingOneTime), local */
+  pendingOneTime?(): { id: string; door: bigint; address: string; sentAt: number }[];
   refundClaim?(id: string): Promise<SendResult>;
   /**
    * The private balance's sync with the pool, run in the background once the balance is open (hotfix 2026-10-07: it
@@ -284,6 +286,38 @@ export interface PrivateBalanceView {
   signToOpen?: () => Promise<void>;
   /** the wallet is asking for that signature right now */
   signing?: boolean;
+  /**
+   * words mode (wallet-2026-11-04): opened with the 24 words alone, no wallet. Nothing on the device opens it without
+   * the words, so the reminder says so from the start, and the words show with no signature to ask.
+   */
+  wordsMode?: boolean;
+}
+
+/**
+ * Option d (wallet-2026-11-04): one funding of a one-time address, as the screen shows it. Any wallet or exchange pays
+ * `url` (a Solana Pay transfer for `ask`, the amount only); the deposit then leaves from that address by itself.
+ */
+export interface OneTimeFundingView {
+  address: string;
+  /** what the address must hold in all, and the door it deposits */
+  need: bigint;
+  door: bigint;
+  held: bigint;
+  state: "waiting" | "short" | "exact" | "over";
+  /** what to send now: all of it, or the rest; 0 once funded */
+  ask: bigint;
+  url: string | null;
+  /** the user stops waiting: nothing is lost (what arrived waits, see pendingOneTime) */
+  stop(): void;
+}
+
+export interface OneTimeDepositView {
+  /** what StyxWalletView.deposit takes for a deposit from a one-time address (pool-core oneTimeDepositSource) */
+  source: DepositSigner;
+  /** the funding shown now, null when none waits */
+  funding: OneTimeFundingView | null;
+  /** finishes a deposit whose funding was stopped part way, with the same address (pool-core resumeOneTime) */
+  resume(id: string): Promise<string>;
 }
 
 export interface ClaimRefundView {

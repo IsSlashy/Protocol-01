@@ -27,6 +27,7 @@ import BackupReminder from "./BackupReminder";
 import RestoreDialog from "./RestoreDialog";
 import PartnerBalances from "./PartnerBalances";
 import BringInBalance from "./BringInBalance";
+import { PendingDeposits } from "./OneTimeFunding";
 
 /**
  * /app with the v2 switch on (founder 2026-10-04 point 21, "trop d'info"): the private balance and three tabs, Send,
@@ -58,7 +59,8 @@ export default function AppV2(props: {
   meta: string | null;
   /** asks the v1 identity (the older pools' signature) and returns its meta */
   v1Identity?: (() => Promise<string | null>) | null;
-  owner: PublicKey;
+  /** the connected wallet; null in words mode (wallet-2026-11-04): no older pools' tools, no subscriptions */
+  owner: PublicKey | null;
   connection: Connection;
   signOne: ((tx: Transaction) => Promise<Transaction>) | null;
   token: PoolToken;
@@ -96,6 +98,7 @@ export default function AppV2(props: {
     <div className="styx-app-ready" data-variant="v2">
       <PrivateBalance />
       <BackupReminder />
+      <PendingDeposits />
       <div className="styx-app-toolbar">
         <div className="styx-app-tabs">
           {TABS.map(({ id, key }) => (
@@ -140,7 +143,7 @@ export default function AppV2(props: {
           </div>
         </div>
       )}
-      {visited.has("subs") && (
+      {visited.has("subs") && props.owner && (
         <div className={clsx("styx-app-pane", show("subs"))}>
           {props.meta ? (
             <SubscriptionsTab meta={props.meta} owner={props.owner} connection={props.connection} />
@@ -171,20 +174,22 @@ export default function AppV2(props: {
             <UnclaimedLinks slot={slot} neverLocked />
             <PartnerBalances />
             <BringInBalance />
-            {/* privacy-2026-11 fix 11: the older pools' tools read with the v1 identity, asked here when it is not given */}
-            {props.meta ? (
-              <PoolPanel
-                tools
-                token={props.token}
-                meta={props.meta}
-                owner={props.owner}
-                connection={props.connection}
-                signOne={props.signOne}
-                onBusyChange={props.onToolsBusy}
-              />
-            ) : (
-              <OlderPoolsSign v1Identity={props.v1Identity ?? null} />
-            )}
+            {/* privacy-2026-11 fix 11: the older pools' tools read with the v1 identity, asked here when it is not given;
+                words mode (no wallet, owner null): no older pools' tools */}
+            {props.owner &&
+              (props.meta ? (
+                <PoolPanel
+                  tools
+                  token={props.token}
+                  meta={props.meta}
+                  owner={props.owner}
+                  connection={props.connection}
+                  signOne={props.signOne}
+                  onBusyChange={props.onToolsBusy}
+                />
+              ) : (
+                <OlderPoolsSign v1Identity={props.v1Identity ?? null} />
+              ))}
           </div>
         )}
       </details>

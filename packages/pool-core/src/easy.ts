@@ -22,7 +22,7 @@ import { xchacha20poly1305 } from '@noble/ciphers/chacha.js';
 import { concat, u32le, utf8 } from './felt';
 import { compactWindow, expandWindow } from './mirror/index';
 import { platformCsprng, randomBytes, type Csprng } from './rng';
-import { deriveKeys, msFromWords, wordsOf } from './keys';
+import { deriveKeys, msFromWords, newMasterSecret, wordsLocalKey, wordsOf, wordsStoreTag } from './keys';
 import { isVaultRow, Vault, type KeyValueStore } from './vault';
 import { refusedWindow, type MirrorClient } from './sync';
 import type { FetchLike } from './transport/http';
@@ -483,6 +483,8 @@ export interface OpenOptions {
   /** the completed mirror windows (public, may be shared by every private balance of the device) */
   windows?: KeyValueStore;
   localKey: Uint8Array;
+  /** words mode: a storage with no balance gets one made from these 32 bytes (wordsSession), not from new ones */
+  createMs?: Uint8Array;
   stallMs?: number;
   /** the waits before a failed sync runs again by itself (SYNC_RETRY_MS by default) */
   retryMs?: readonly number[];
@@ -556,7 +558,7 @@ export async function openPrivateBalance(o: OpenOptions & { restoreWords?: strin
     await core.unlock();
     noted = !!(await storage.get(NOTED_KEY));
   } else {
-    await core.create({ mode: 'recoverable' });
+    await core.create({ mode: 'recoverable', ...(o.createMs ? { ms: o.createMs } : {}) });
     created = true;
   }
 
@@ -643,4 +645,54 @@ export async function openPrivateBalance(o: OpenOptions & { restoreWords?: strin
       listeners.clear();
     },
   };
+}
+
+/** Words mode: the stores of balances opened with the 24 words alone, one per set of words. */
+export const WORDS_STORE_PREFIX = 'styx-v2-wb-';
+
+/**
+ * Words mode (founder picks 2026-10-15: "use without a wallet" everywhere, silent creation; wallet-2026-11-04): a private
+ * balance with no browser wallet. Its local key and the name of its store come from the 24 words themselves
+ * (keys.ts wordsLocalKey, wordsStoreTag), so nothing on the device opens it without them, and typing them again
+ * reopens the same store. Hold it in memory only.
+ */
+export interface WordsSession {
+  readonly words: string[];
+  readonly storeName: string;
+  readonly localKey: Uint8Array;
+  /** the master secret, for a silent creation (openWordsBalance) */
+  readonly ms: Uint8Array;
+  /** the user typed these words (a restore when the device keeps no store of them), rather than a new balance */
+  readonly typed: boolean;
+}
+
+/** A new words-mode balance (from the CSPRNG), or the session of 24 typed words (RestoreRefusedError when not valid). */
+export function wordsSession(o: { words: string[] } | { rng?: Csprng } = {}): WordsSession {
+  const typed = 'words' in o;
+  const ms = typed ? wordsChecked(o.words) : newMasterSecret(o.rng ?? platformCsprng);
+  const tag = wordsStoreTag(ms);
+  return { words: wordsOf(ms), storeName: WORDS_STORE_PREFIX + Array.from(tag, (b) => b.toString(16).padStart(2, '0')).join(''), localKey: wordsLocalKey(ms), ms, typed };
+}
+
+/**
+ * Open the words-mode balance of `session` in `storage` (the store named session.storeName): the store this device
+ * keeps for these words, else a silent creation for new words, else a restore from the pool for typed ones. The balance
+ * opened is checked to be the session's (RestoreMismatchError otherwise, nothing kept open).
+ */
+export async function openWordsBalance(o: Omit<OpenOptions, 'localKey' | 'createMs'> & { session: WordsSession }): Promise<PrivateBalance> {
+  const s = o.session;
+  const base = { ...o, localKey: s.localKey };
+  const kept = !!(await o.storage.get(MS_KEY));
+  const pb = kept
+    ? await openPrivateBalance(base)
+    : s.typed
+      ? await restorePrivateBalance({ ...base, words: s.words })
+      : await openPrivateBalance({ ...base, createMs: s.ms });
+  if ((await pb.words()).join(' ') !== s.words.join(' ')) {
+    pb.close();
+    throw new RestoreMismatchError();
+  }
+  // whoever typed the words has them
+  if (s.typed && !pb.backup().wordsNoted) await pb.markWordsNoted();
+  return pb;
 }
