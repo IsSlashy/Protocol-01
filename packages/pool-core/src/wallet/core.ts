@@ -907,6 +907,8 @@ export function createStyxWallet(deps: StyxWalletDeps) {
      * waited for its funding). The signer refuses a key that already spent its funding (`resume`).
      */
     async resumeOneTime(id: string, keys2: { bind: OneTimeKeysBind }): Promise<string> {
+      // privacy-2026-11 fix 2: a deposit ends the top-ups drawn so far (merge-2026-11-08 repair: a resume is a deposit too)
+      topUpDraws.clear();
       const v = need(vault, 'resume');
       const e = v.get(id);
       if (!e || e.type !== 'deposit' || e.data.otk === undefined || e.status === 'confirmed' || e.data.landedAt || e.data.notSentAt || e.data.depositedAt) throw new PlanError('deposit-key', 'no one-time deposit waits under this id');
