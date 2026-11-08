@@ -67,6 +67,7 @@ CU_EXCUSED_WHY="its one test is #[ignore] and reads proof files only a staged wa
 LOAD_MARKER='add_program|load verifier'
 
 failures=0
+build_seq=0
 QUIET=""
 
 in_ci() { [ -n "${GITHUB_ACTIONS:-}" ]; }
@@ -161,9 +162,24 @@ build_one() {
   # Removed first, so a failed build cannot leave an older .so looking current.
   rm -f "$so"
   local start=$SECONDS
-  CARGO_TARGET_DIR="$(native "$SBF_TARGET")" cargo-build-sbf \
-    --manifest-path "$manifest" --sbf-out-dir "$(native "$OUT")" "$@" \
-    || die "cargo-build-sbf failed for $manifest"
+  # cargo -v prints every rustc command line, which overflow-flags.sh reads: every crate compiled for the SBF target
+  # must get overflow checks (five verifier mutants are caught only by an overflow panic, reports/t1.md). The output
+  # goes to a log of its own; its tail is shown when the build fails.
+  local args=("$@")
+  case " ${args[*]} " in
+    *" -- "*) args+=(-v) ;;
+    *) args+=(-- -v) ;;
+  esac
+  build_seq=$((build_seq + 1))
+  local blog
+  blog="$LOGDIR/build-$(printf '%02d' "$build_seq")-$name.log"
+  mkdir -p "$LOGDIR"
+  if ! CARGO_TARGET_DIR="$(native "$SBF_TARGET")" cargo-build-sbf \
+    --manifest-path "$manifest" --sbf-out-dir "$(native "$OUT")" "${args[@]}" > "$blog" 2>&1; then
+    tail -n 40 "$blog" >&2
+    die "cargo-build-sbf failed for $manifest (log: $blog)"
+  fi
+  bash "$here/overflow-flags.sh" "$blog" || die "$manifest: a crate of the SBF build has no overflow checks (log: $blog)"
   [ -s "$so" ] || die "cargo-build-sbf exited 0 for $manifest but $so is missing or empty"
   [ "$(head -c 4 "$so" | od -An -tx1 | tr -d ' \n')" = "7f454c46" ] \
     || die "$so is not an ELF file"
@@ -420,6 +436,35 @@ assertion \`left == right\` failed
   planted reject "run: non-zero exit"                          check_run_log s "$d/green.log" 101 3
   planted reject "run: a failed test, even with exit 0"        check_run_log s "$d/load-only.log" 0 2
   planted reject "run: a build error"                          check_run_log s "$d/compile-error.log" 101 3
+  # The overflow-checks reader (overflow-flags.sh) against planted cargo -v lines. The value that turns the checks
+  # off is spelled through a variable, so overflow_checks.rs's scan of the committed scripts does not read this
+  # planted line as a setting.
+  local rl='     Running `rustc --crate-name p01_x --edition=2021 src/lib.rs --crate-type lib -C opt-level=3'
+  local tl='--target sbpf-solana-solana -C strip=debuginfo'
+  local off=off
+  printf '%s -C overflow-checks=on %s
+%s -C overflow-checks=on %s
+' "$rl" "$tl" "$rl" "$tl" > "$d/of-on.log"
+  printf '%s -C overflow-checks=on %s
+%s %s
+' "$rl" "$tl" "$rl" "$tl" > "$d/of-missing.log"
+  printf '%s -C overflow-checks=on %s -C overflow-checks=%s
+' "$rl" "$tl" "$off" > "$d/of-later-off.log"
+  printf '%s --crate-type proc-macro %s
+%s -C overflow-checks=on %s
+' "$rl" '-C strip=debuginfo' "$rl" "$tl" > "$d/of-host-only.log"
+  printf '       Fresh p01_x v0.1.0 (programs/p01_x)
+    Finished `release` profile
+' > "$d/of-fresh.log"
+  printf '   Compiling p01_x v0.1.0 (programs/p01_x)
+    Finished `release` profile
+' > "$d/of-not-verbose.log"
+  planted accept "overflow: every SBF crate with the checks on"  bash "$here/overflow-flags.sh" "$d/of-on.log"
+  planted reject "overflow: an SBF crate with no flag at all"    bash "$here/overflow-flags.sh" "$d/of-missing.log"
+  planted reject "overflow: a later flag turns them off"         bash "$here/overflow-flags.sh" "$d/of-later-off.log"
+  planted accept "overflow: a host crate (no SBF target) is not read" bash "$here/overflow-flags.sh" "$d/of-host-only.log"
+  planted accept "overflow: every crate fresh (cargo -v)"        bash "$here/overflow-flags.sh" "$d/of-fresh.log"
+  planted reject "overflow: a log not built with cargo -v"      bash "$here/overflow-flags.sh" "$d/of-not-verbose.log"
 
   QUIET=""
   rm -rf "$d"
