@@ -15,7 +15,10 @@
 //! Byte encodings (`codec.rs`): every felt is a u64 little-endian limb, a
 //! digest is 4 limbs (32 bytes). Decoders refuse a non-canonical limb, never
 //! reduce it.
-#![forbid(unsafe_code)]
+//!
+//! No unsafe code but `wipe` (run2, 2026-11-08): the volatile writes that
+//! clear the OS source's byte buffer, which `forbid` would not allow.
+#![deny(unsafe_code)]
 
 pub mod codec;
 
@@ -69,30 +72,57 @@ impl Csprng for OsCsprng {
     /// bytes of up to `OS_FELTS_PER_CALL` felts come from one call (lane
     /// prover, decision D13: one call per felt cost about 35,000 calls into
     /// JavaScript per proof); the source, the rule and so the distribution
-    /// are those of one call per felt.
+    /// are those of one call per felt. The 32 KiB byte buffer is wiped before
+    /// it is freed (`fill_felts_through`).
     fn fill_felts(&mut self, out: &mut [Felt]) {
         let mut buf = vec![0u8; 8 * out.len().min(OS_FELTS_PER_CALL)];
-        for part in out.chunks_mut(OS_FELTS_PER_CALL) {
-            let bytes = &mut buf[..8 * part.len()];
-            getrandom::getrandom(bytes).expect("the platform CSPRNG");
-            for (o, w) in part.iter_mut().zip(bytes.chunks_exact(8)) {
-                let mut v = [0u8; 8];
-                v.copy_from_slice(w);
-                *o = match Felt::from_canonical(u64::from_le_bytes(v)) {
-                    Some(x) => x,
-                    None => loop {
-                        getrandom::getrandom(&mut v).expect("the platform CSPRNG");
-                        if let Some(x) = Felt::from_canonical(u64::from_le_bytes(v)) {
-                            break x;
-                        }
-                    },
-                };
-            }
-        }
+        fill_felts_through(out, &mut buf, &mut |b: &mut [u8]| getrandom::getrandom(b).expect("the platform CSPRNG"));
     }
     fn fill_bytes(&mut self, out: &mut [u8]) {
         getrandom::getrandom(out).expect("the platform CSPRNG");
     }
+}
+
+/// [`OsCsprng::fill_felts`] from the byte source `source`, through `buf`: the
+/// bytes of up to `OS_FELTS_PER_CALL` felts per call of `source` (`buf` holds
+/// at least 8 bytes per felt of the first part), each 8-byte word kept when
+/// below p and otherwise replaced by 8 more bytes from `source`. Before it
+/// returns, `buf` and the 8-byte word are wiped ([`wipe`]): they held the
+/// bytes of the prover's mask rows and randomizers, and the allocator would
+/// otherwise hand them, unchanged, to the next allocation.
+fn fill_felts_through(out: &mut [Felt], buf: &mut [u8], source: &mut impl FnMut(&mut [u8])) {
+    let mut v = [0u8; 8];
+    for part in out.chunks_mut(OS_FELTS_PER_CALL) {
+        let bytes = &mut buf[..8 * part.len()];
+        source(bytes);
+        for (o, w) in part.iter_mut().zip(bytes.chunks_exact(8)) {
+            v.copy_from_slice(w);
+            *o = match Felt::from_canonical(u64::from_le_bytes(v)) {
+                Some(x) => x,
+                None => loop {
+                    source(&mut v);
+                    if let Some(x) = Felt::from_canonical(u64::from_le_bytes(v)) {
+                        break x;
+                    }
+                },
+            };
+        }
+    }
+    wipe(buf);
+    wipe(&mut v);
+}
+
+/// Zeros over `buf` that the optimizer keeps: one volatile write per byte,
+/// then a compiler fence, so the writes are neither removed as dead stores
+/// before a free nor moved after later code. The zeroize crate is not in
+/// this crate's lockfile, and no dependency is added for these lines.
+#[allow(unsafe_code)]
+fn wipe(buf: &mut [u8]) {
+    for b in buf.iter_mut() {
+        // SAFETY: `b` is a valid, aligned and exclusive reference to one byte.
+        unsafe { core::ptr::write_volatile(b, 0) };
+    }
+    core::sync::atomic::compiler_fence(core::sync::atomic::Ordering::SeqCst);
 }
 
 fn key32(b: &[u8], what: &str) -> Result<[u8; 32], String> {
@@ -349,5 +379,80 @@ impl core::fmt::Display for CodecError {
             CodecError::Length { what, expected, got } => write!(f, "{what} must be {expected} bytes, got {got}"),
             CodecError::NonCanonical { offset } => write!(f, "non-canonical felt at byte {offset}"),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A deterministic byte stream: word i (8 bytes, little-endian) is
+    /// u64::MAX, which is at or above p, when i % 5 == 3, and 2^32 + i
+    /// otherwise; `taken` counts the words handed out.
+    struct Words {
+        taken: u64,
+    }
+
+    impl Words {
+        fn word(i: u64) -> u64 {
+            if i % 5 == 3 {
+                u64::MAX
+            } else {
+                (1 << 32) + i
+            }
+        }
+        fn fill(&mut self, out: &mut [u8]) {
+            assert_eq!(out.len() % 8, 0);
+            for w in out.chunks_exact_mut(8) {
+                w.copy_from_slice(&Self::word(self.taken).to_le_bytes());
+                self.taken += 1;
+            }
+        }
+    }
+
+    /// The felts the rule gives on that stream, written out on its own: each
+    /// part's words first, then one replacement word per rejected word, in
+    /// order, after the part's words.
+    fn expected(len: usize) -> (Vec<Felt>, u64) {
+        let mut out = Vec::with_capacity(len);
+        let mut next = 0u64;
+        let mut left = len;
+        while left > 0 {
+            let part = left.min(OS_FELTS_PER_CALL);
+            let first = next;
+            next += part as u64;
+            for i in first..first + part as u64 {
+                let mut w = Words::word(i);
+                while w >= p01_compact_v2::MODULUS {
+                    w = Words::word(next);
+                    next += 1;
+                }
+                out.push(Felt::from_canonical(w).unwrap());
+            }
+            left -= part;
+        }
+        (out, next)
+    }
+
+    #[test]
+    fn the_os_source_keeps_its_rule_and_wipes_its_buffer() {
+        for len in [1usize, 7, 4_096, 4_097, 8_197] {
+            let mut buf = vec![0u8; 8 * len.min(OS_FELTS_PER_CALL)];
+            let mut out = vec![Felt::ZERO; len];
+            let mut words = Words { taken: 0 };
+            fill_felts_through(&mut out, &mut buf, &mut |b: &mut [u8]| words.fill(b));
+            let (want, taken) = expected(len);
+            assert_eq!(out, want, "len {len}: the felts of the rule");
+            assert_eq!(words.taken, taken, "len {len}: the words drawn");
+            assert!(buf.iter().all(|&b| b == 0), "len {len}: the byte buffer is wiped");
+        }
+    }
+
+    #[test]
+    fn wipe_zeroes_every_byte() {
+        let mut b: Vec<u8> = (0..=255u8).cycle().take(32_768).collect();
+        wipe(&mut b);
+        assert!(b.iter().all(|&x| x == 0));
+        wipe(&mut []);
     }
 }
