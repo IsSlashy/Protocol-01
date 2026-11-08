@@ -23,6 +23,8 @@ type Deps = { relayer: { submitter(): Promise<Uint8Array> }; v1Notes?: () => unk
 const h = vi.hoisted(() => ({
   wordsOpens: [] as { storeName: string; localKey: string; v1Notes: unknown[] | null }[],
   opens: 0, restores: 0, pbRestores: 0, stores: [] as string[],
+  // merge-2026-11-08 repair: stores the test seeds (by name, shared by every open of that name) and the keys read there
+  seeded: new Map<string, Map<string, unknown>>(), seededReads: [] as string[],
 }));
 
 vi.mock('@solana/wallet-adapter-react', async () => {
@@ -68,10 +70,12 @@ vi.mock('@/lib/v2/live/adapter', async (orig) => ({
 vi.mock('@/lib/v2/live/idbStore', () => ({
   idbStore: (name: string) => {
     h.stores.push(name);
-    const m = new Map<string, unknown>();
+    const seeded = h.seeded.get(name);
+    const m = seeded ?? new Map<string, unknown>();
+    const read = (k: string) => { if (seeded) h.seededReads.push(`${name}:${k}`); return m.get(k); };
     return {
-      get: async (k: string) => m.get(k), put: async (k: string, v: unknown) => void m.set(k, v), delete: async (k: string) => void m.delete(k),
-      keys: async () => [...m.keys()], getAny: async (k: string) => m.get(k), putAny: async (k: string, v: unknown) => void m.set(k, v),
+      get: async (k: string) => read(k), put: async (k: string, v: unknown) => void m.set(k, v), delete: async (k: string) => void m.delete(k),
+      keys: async () => [...m.keys()], getAny: async (k: string) => read(k), putAny: async (k: string, v: unknown) => void m.set(k, v),
     };
   },
 }));
@@ -92,9 +96,9 @@ afterAll(() => {
 });
 const SUBMITTER = new Uint8Array(32).fill(21);
 
-async function boot(session: WordsSession, onWords: ((s: WordsSession) => void) | null) {
+async function boot(session: WordsSession, onWords: ((s: WordsSession) => void) | null, seeded: [string, Map<string, unknown>][] = []) {
   vi.resetModules();
-  Object.assign(h, { wordsOpens: [], opens: 0, restores: 0, pbRestores: 0, stores: [] });
+  Object.assign(h, { wordsOpens: [], opens: 0, restores: 0, pbRestores: 0, stores: [], seeded: new Map(seeded), seededReads: [] });
   const rb = (n: number) => Uint8Array.from({ length: n }, () => Math.floor(Math.random() * 256));
   const gw = await createGateway({ keyId: 1, secretKey: rb(32), randomBytes: rb });
   vi.stubEnv('NEXT_PUBLIC_STYX_V2', '1');
@@ -200,5 +204,25 @@ describe('words mode on the page (wallet-2026-11-04)', () => {
     const e = await t.value().privateBalance!.restore(wordsSession().words).catch((x: unknown) => x);
     expect((e as { code?: string }).code).toBe('not-ready');
     expect(h.pbRestores).toBe(0);
+  });
+
+  // merge-2026-11-08 repair (review): privacy fix 4 seals a balance made the earlier way (the clear store
+  // "styx-v2-wallet", 2026-10-07) under the key of the wallet that opens it. A words session must never do that with
+  // its own key, nor open that store: it would tie the earlier wallet's balance to these words on this device
+  it('an earlier clear balance on the device stays as it is, unread; the words open their own store', async () => {
+    const ms = Uint8Array.from({ length: 32 }, (_, i) => i + 1);
+    const earlier = new Map<string, unknown>([
+      ['wallet:ms', ms.slice()],
+      ['wallet:mode', new TextEncoder().encode('everlasting')],
+      ['v2h:00112233445566778899aabbccddeeff', new Uint8Array(90).fill(5)],
+    ]);
+    const before = [...earlier.entries()].map(([k, v]) => [k, hex(v as Uint8Array)]);
+    const s = wordsSession();
+    await boot(s, null, [['styx-v2-wallet', earlier]]);
+    expect(h.wordsOpens).toHaveLength(1);
+    expect(h.wordsOpens[0].storeName).toBe(s.storeName);
+    expect(h.opens + h.restores).toBe(0);
+    expect([...earlier.entries()].map(([k, v]) => [k, hex(v as Uint8Array)])).toEqual(before);
+    expect(h.seededReads).toEqual([]);
   });
 });

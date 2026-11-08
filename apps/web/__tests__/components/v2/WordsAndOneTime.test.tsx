@@ -13,7 +13,8 @@ import { PayV2Context, type PayV2Value } from '@/lib/pay-v2/wire';
 import type { DepositSigner, GuardVerdict, OneTimeFundingView, PaymentPlan, PrivateBalanceView, StyxWalletView } from '@/lib/pay-v2/core';
 import { fundingStore, wordsBalanceOnDevice } from '@/lib/v2/live/oneTimeFunding';
 import { errorKey } from '@/lib/pay-v2/errors';
-import { planPaymentTopUp } from '../../../../../packages/pool-core/src/topup';
+import { formatSol } from '@/lib/pay-v2/amount';
+import { planPaymentTopUp, topUpChoices } from '../../../../../packages/pool-core/src/topup';
 
 /**
  * wallet-2026-11-04: words mode (a private balance with the 24 words alone, no wallet) and option d (a deposit from a
@@ -126,6 +127,9 @@ const OWNER = { toBase58: () => ADDRESS, equals: () => false } as unknown as Pub
 const SEND: GuardVerdict = { verdict: 'send', crowd: 31, threshold: 20, reasons: [], waitSeconds: null, youngNote: false };
 
 function fakeWallet(o: { ready?: bigint; pending?: { id: string; door: bigint; address: string; sentAt: number }[] } = {}) {
+  // privacy fix 2 (merge-2026-11-08 repair, review): the core keeps its draw for one payment until the wallet's next
+  // deposit (core.ts topUpDraws), so the door on the screen is the door deposited; the fake keeps it the same way
+  const draws = new Map<string, bigint[] | null>();
   const wallet = {
     balance: vi.fn(() => ({
       totalLamports: o.ready ?? 0n,
@@ -138,8 +142,12 @@ function fakeWallet(o: { ready?: bigint; pending?: { id: string; door: bigint; a
     prepare: vi.fn(async (plan: PaymentPlan) => ({ plan, proofStartedAt: 1, cancel: vi.fn() })),
     send: vi.fn(async () => ({ planId: 'pay:1', attempts: 1, slot: 777n })),
     createRequest: vi.fn(async () => ({ id: 'r', text: 'x'.repeat(311) })),
-    deposit: vi.fn(async () => 'sig'),
-    planPaymentTopUp: vi.fn((x: { amountLamports: bigint }) => planPaymentTopUp({ amountLamports: x.amountLamports, params: wallet.poolParams() as never, notes: o.ready ? [o.ready] : [] })),
+    deposit: vi.fn(async () => { draws.clear(); return 'sig'; }),
+    planPaymentTopUp: vi.fn((x: { amountLamports: bigint; oneDoor?: boolean; maxDoorSum?: bigint }) => {
+      const k = `${x.amountLamports}:${x.oneDoor ? 1 : 0}:${x.maxDoorSum ?? ''}`;
+      if (!draws.has(k)) draws.set(k, planPaymentTopUp({ amountLamports: x.amountLamports, oneDoor: x.oneDoor, maxDoorSum: x.maxDoorSum, params: wallet.poolParams() as never, notes: o.ready ? [o.ready] : [] }));
+      return draws.get(k)!;
+    }),
     pendingOneTime: vi.fn(() => o.pending ?? []),
     on: vi.fn(() => () => {}),
   };
@@ -160,15 +168,22 @@ async function typePayment(amount: string) {
   fireEvent.change(screen.getByLabelText(en.v2.send.amountLabel), { target: { value: amount } });
   fireEvent.change(screen.getByLabelText(en.v2.send.toLabel), { target: { value: ADDRESS } });
 }
+/** the door the screen says the send deposits ("the send deposits {deposit} SOL") */
+const shownDoor = () => screen.getByTestId('v2-schedule-short').textContent!.match(/deposits ([0-9.]+) SOL/)![1];
 
 describe('option d in the send: a one-time address by default, the wallet as the fallback', () => {
   it('the missing door is deposited from a one-time address, not by the connected wallet', async () => {
     const wallet = fakeWallet({ ready: 0n });
     renderApp({ wallet, depositSigner: walletSigner, oneTimeDeposit: { source, funding: null, resume: vi.fn() } });
     await typePayment('0.2');
+    // not vacuous: the core draws this payment's door among two (0.5 SOL and 1 SOL)
+    expect(topUpChoices({ amountLamports: 200_000_000n, params: wallet.poolParams() as never, notes: [] })).toHaveLength(2);
+    const shown = shownDoor();
     await act(async () => fireEvent.click(screen.getByRole('button', { name: en.v2.schedule.button })));
     await waitFor(() => expect(wallet.deposit).toHaveBeenCalled());
     expect(wallet.deposit.mock.calls[0][1]).toBe(source);
+    // the door on the screen is the door the one-time key is funded for (its request asks for that door: oneTimeSigner)
+    expect(formatSol(wallet.deposit.mock.calls[0][0])).toBe(shown);
   });
 
   it('the user can pick the connected wallet instead, and back', async () => {
@@ -178,9 +193,11 @@ describe('option d in the send: a one-time address by default, the wallet as the
     expect(screen.getByTestId('v2-deposit-route').textContent).toBe(f.useWallet);
     fireEvent.click(screen.getByTestId('v2-deposit-route'));
     expect(screen.getByTestId('v2-deposit-route').textContent).toBe(f.useAddress);
+    const shown = shownDoor();
     await act(async () => fireEvent.click(screen.getByRole('button', { name: en.v2.schedule.button })));
     await waitFor(() => expect(wallet.deposit).toHaveBeenCalled());
     expect(wallet.deposit.mock.calls[0][1]).toBe(walletSigner);
+    expect(formatSol(wallet.deposit.mock.calls[0][0])).toBe(shown);
   });
 
   it('words mode (no wallet): a send above the balance still deposits, through the one-time address only', async () => {
@@ -188,9 +205,11 @@ describe('option d in the send: a one-time address by default, the wallet as the
     renderApp({ wallet, depositSigner: null, oneTimeDeposit: { source, funding: null, resume: vi.fn() } }, null);
     await typePayment('0.2');
     expect(screen.queryByTestId('v2-deposit-route')).toBeNull();
+    const shown = shownDoor();
     await act(async () => fireEvent.click(screen.getByRole('button', { name: en.v2.schedule.button })));
     await waitFor(() => expect(wallet.deposit).toHaveBeenCalled());
     expect(wallet.deposit.mock.calls[0][1]).toBe(source);
+    expect(formatSol(wallet.deposit.mock.calls[0][0])).toBe(shown);
     // no older pools' tools without a wallet
     fireEvent.click(screen.getByText(en.v2.app.advanced));
     expect(screen.queryByTestId('older-subs')).toBeNull();
