@@ -1,11 +1,13 @@
 //! End to end on the test AIR (feature `test-air`), on each proof shape: an
 //! honest proof has exactly the shape's length, verifies in each fragment and
 //! in phase 2, for both circuits of the shape; phase 2 refuses another
-//! statement; the prover refuses a witness that breaks the AIR, refuses a
-//! statement whose padding past the AIR's public inputs is not zero, and
-//! accepts any value in a mask row; the prover's two degree checks sit exactly
-//! at their bounds (a composition polynomial of degree COMPOSITION_DEGREE_BOUND,
-//! a layer 5 of degree FINAL_POLY_LEN or more).
+//! statement; the prover refuses a witness that breaks the AIR (by the AIR's
+//! row check, before any draw: founder decision D21), refuses a statement
+//! whose padding past the AIR's public inputs is not zero, and accepts any
+//! value in a mask row; the prover's two degree checks sit exactly at their
+//! bounds (a composition polynomial of degree COMPOSITION_DEGREE_BOUND, up to
+//! |D_q| - 1, a layer 5 of degree FINAL_POLY_LEN or more); q on D_q is q on
+//! D0 at every s-th point.
 #![cfg(feature = "test-air")]
 
 #[macro_use]
@@ -14,10 +16,15 @@ mod common;
 
 use common::*;
 use p01_compact_v2::air::AirV2;
+use p01_compact_v2::domain::SHIFT;
 use p01_compact_v2::layout::*;
+use p01_compact_v2::ntt;
 use p01_compact_v2::params::*;
 use p01_compact_v2::proof::ProofView;
-use p01_compact_v2::prover::{prove, prove_with_fault, AirProver, Fault, ProverInput, TraceLde};
+use p01_compact_v2::prover::{
+    composition_domain_size, composition_domain_stride, prove, prove_with_fault, AirProver, Csprng, Fault, ProverInput, Trace,
+    TraceLde,
+};
 use p01_compact_v2::shape::FixedArray;
 use p01_compact_v2::statement::{digest_for_proof, PublicStatement};
 use p01_compact_v2::test_air::HashDrbg;
@@ -49,6 +56,9 @@ shape_tests!(
     the_prover_refuses_an_air_that_returns_q_on_the_wrong_number_of_points,
     the_prover_refuses_a_layer_5_of_degree_final_poly_len_or_more,
     a_mask_row_takes_any_value,
+    the_row_check_refuses_a_broken_witness_before_any_draw,
+    the_composition_on_d_q_is_the_composition_on_d0_at_every_s_th_point,
+    the_trace_view_takes_the_cosets_from_n_to_d0_points,
 );
 
 fn an_honest_main_proof_verifies_in_every_fragment_and_in_phase_2<S: Fixture>() {
@@ -211,6 +221,9 @@ impl<S: Fixture> AirV2 for PaddingProbeAir<S> {
 
 impl<S: Fixture> AirProver for PaddingProbeAir<S> {
     const WITNESS_ROWS: usize = <S::Alt as AirProver>::WITNESS_ROWS;
+    fn rows_hold(trace: &Trace, pi: &S::PiFelts) -> bool {
+        S::Alt::rows_hold(trace, pi)
+    }
     fn composition_on_lde(lde: &TraceLde<'_, S>, alphas: &S::Alphas, pi: &S::PiFelts) -> Vec<Ext> {
         S::Alt::composition_on_lde(lde, alphas, pi)
     }
@@ -288,6 +301,9 @@ impl<S: Fixture, const OFF: i64> AirV2 for DegreeProbeAir<S, OFF> {
 
 impl<S: Fixture, const OFF: i64> AirProver for DegreeProbeAir<S, OFF> {
     const WITNESS_ROWS: usize = <S::Main as AirProver>::WITNESS_ROWS;
+    fn rows_hold(trace: &Trace, pi: &S::PiFelts) -> bool {
+        S::Main::rows_hold(trace, pi)
+    }
     fn composition_on_lde(lde: &TraceLde<'_, S>, alphas: &S::Alphas, pi: &S::PiFelts) -> Vec<Ext> {
         let mut q = S::Main::composition_on_lde(lde, alphas, pi);
         for (v, x) in q.iter_mut().zip(lde.points()) {
@@ -319,8 +335,9 @@ fn the_prover_bounds_the_composition_degree_at_exactly_its_bound<S: Fixture>() {
     assert_eq!(prove::<DegreeProbeAir<S, 0>, H, _>(&input, &mut main_rng::<S>(n, 0)), Err(Error::Air));
 }
 
-/// The main test AIR returning q on LDE_SIZE + DELTA points instead of
-/// LDE_SIZE (cut short or padded with zeros), or on none (EMPTY): a malformed AIR.
+/// The main test AIR returning q on |D_q| + DELTA points instead of the
+/// |D_q| points of its view (cut short or padded with zeros), or on none
+/// (EMPTY): a malformed AIR.
 struct WrongLengthAir<S: Fixture, const DELTA: i64, const EMPTY: bool>(core::marker::PhantomData<S>);
 
 impl<S: Fixture, const DELTA: i64, const EMPTY: bool> AirV2 for WrongLengthAir<S, DELTA, EMPTY> {
@@ -335,9 +352,13 @@ impl<S: Fixture, const DELTA: i64, const EMPTY: bool> AirV2 for WrongLengthAir<S
 
 impl<S: Fixture, const DELTA: i64, const EMPTY: bool> AirProver for WrongLengthAir<S, DELTA, EMPTY> {
     const WITNESS_ROWS: usize = <S::Main as AirProver>::WITNESS_ROWS;
+    fn rows_hold(trace: &Trace, pi: &S::PiFelts) -> bool {
+        S::Main::rows_hold(trace, pi)
+    }
     fn composition_on_lde(lde: &TraceLde<'_, S>, alphas: &S::Alphas, pi: &S::PiFelts) -> Vec<Ext> {
         let mut q = S::Main::composition_on_lde(lde, alphas, pi);
-        let len = if EMPTY { 0 } else { (S::LDE_SIZE as i64 + DELTA) as usize };
+        assert_eq!(q.len(), lde.points().len());
+        let len = if EMPTY { 0 } else { (lde.points().len() as i64 + DELTA) as usize };
         q.resize(len, Ext::ZERO);
         q
     }
@@ -351,7 +372,7 @@ fn the_prover_refuses_an_air_that_returns_q_on_the_wrong_number_of_points<S: Fix
     assert_eq!(prove::<WrongLengthAir<S, 1, false>, H, _>(&input, &mut main_rng::<S>(n, 0)), Err(Error::Air));
     assert_eq!(prove::<WrongLengthAir<S, 0, true>, H, _>(&input, &mut main_rng::<S>(n, 0)), Err(Error::Air));
     // Control: the same AIR at the right length proves.
-    let p = prove::<WrongLengthAir<S, 0, false>, H, _>(&input, &mut main_rng::<S>(n, 0)).expect("q on all of D0");
+    let p = prove::<WrongLengthAir<S, 0, false>, H, _>(&input, &mut main_rng::<S>(n, 0)).expect("q on all of D_q");
     assert_eq!(verify_proof::<S::Main, H>(&p, &pi, &DEPLOYMENT, &SUBMITTER).map(|v| v.0), Ok(<S::Main as AirV2>::CIRCUIT_ID));
 }
 
@@ -423,4 +444,168 @@ fn a_statement_with_a_non_canonical_limb_is_refused() {
         edge.limbs[slot] = p01_ext4::MODULUS - 1;
         assert!(edge.to_felts().is_ok(), "slot {slot}: p - 1 is canonical");
     }
+}
+
+/// A source that counts what `prove` asks of it.
+struct Counting {
+    inner: HashDrbg,
+    felts: usize,
+    bytes: usize,
+}
+
+impl Counting {
+    fn new(seed: u8) -> Self {
+        Counting { inner: HashDrbg::new([seed; 32]), felts: 0, bytes: 0 }
+    }
+}
+
+impl Csprng for Counting {
+    fn fill_felts(&mut self, out: &mut [Felt]) {
+        self.felts += out.len();
+        self.inner.fill_felts(out)
+    }
+    fn fill_bytes(&mut self, out: &mut [u8]) {
+        self.bytes += out.len();
+        self.inner.fill_bytes(out)
+    }
+}
+
+/// The row check of the main test AIR (founder decision D21) refuses a
+/// witness that breaks its last enforced transition (W - 2 -> W - 1) or a
+/// boundary constraint of row 0, and `prove` refuses such a witness with
+/// `Error::Air` before it draws anything: no salt, mask row, randomizer or
+/// seed is drawn, nothing is committed, and the error carries no value.
+fn the_row_check_refuses_a_broken_witness_before_any_draw<S: Fixture>() {
+    let n = 6;
+    let w = <S::Main as AirProver>::WITNESS_ROWS;
+    let pi = S::main_pi(n);
+    let pf = pi.to_felts().unwrap();
+    let honest = main_trace::<S>(n);
+    assert!(<S::Main as AirProver>::rows_hold(&honest, &pf));
+    // The last witness row: only the transition W - 2 -> W - 1 reads it (the
+    // transition W - 1 -> W, into the mask rows, is not enforced).
+    let mut last = main_trace::<S>(n);
+    last.columns[0][w - 1] += Felt::ONE;
+    assert!(!<S::Main as AirProver>::rows_hold(&last, &pf));
+    // Row 0 of one witness under the statement of another: a boundary fails.
+    let other = S::main_pi(n + 1);
+    assert!(!<S::Main as AirProver>::rows_hold(&honest, &other.to_felts().unwrap()));
+    // A trace that is not the witness rows: false, not a panic.
+    let mut short = main_trace::<S>(n);
+    short.columns[1].pop();
+    assert!(!<S::Main as AirProver>::rows_hold(&short, &pf));
+    for (trace, st) in [(&last, &pi), (&honest, &other)] {
+        let mut rng = Counting::new(0x45);
+        let input = ProverInput { trace, public_inputs: st, deployment: &DEPLOYMENT, submitter: &SUBMITTER };
+        assert_eq!(prove::<S::Main, H, _>(&input, &mut rng), Err(Error::Air));
+        assert_eq!((rng.felts, rng.bytes), (0, 0), "refused before any draw");
+    }
+    // Control: the honest witness draws its randomness and proves.
+    let mut rng = Counting::new(0x45);
+    let input = ProverInput { trace: &honest, public_inputs: &pi, deployment: &DEPLOYMENT, submitter: &SUBMITTER };
+    let proof = prove::<S::Main, H, _>(&input, &mut rng).expect("an honest witness proves");
+    assert_eq!(proof.len(), S::PROOF_BYTES);
+    assert!(rng.felts > 0 && rng.bytes > 0);
+}
+
+/// The constrained columns of the main witness `n` on D0 (natural order),
+/// with mask rows from `rng`, and the points of D0.
+fn main_lde<S: Fixture>(n: u64, rng: &mut HashDrbg) -> (Vec<Vec<Felt>>, Vec<Felt>) {
+    let cols = main_trace::<S>(n)
+        .columns
+        .into_iter()
+        .map(|mut c| {
+            let mut mask = vec![Felt::ZERO; S::TRACE_LEN - c.len()];
+            rng.fill_felts(&mut mask);
+            c.extend(mask);
+            ntt::intt(&mut c, S::OMEGA_TRACE);
+            ntt::coset_evaluate(&c, S::LDE_LOG2, SHIFT)
+        })
+        .collect();
+    let mut xs = Vec::with_capacity(S::LDE_SIZE);
+    let mut x = SHIFT;
+    for _ in 0..S::LDE_SIZE {
+        xs.push(x);
+        x *= S::OMEGA_LDE;
+    }
+    (cols, xs)
+}
+
+/// The main test AIR's composition on D_q (|D_q| points, every s-th point
+/// of D0, founder decision D21) is its composition on all of D0 at every
+/// s-th point, and the interpolant from D_q has the D0 interpolant's
+/// coefficients, both below the bound.
+fn the_composition_on_d_q_is_the_composition_on_d0_at_every_s_th_point<S: Fixture>() {
+    let n = 9;
+    let mut rng = HashDrbg::new([0x46; 32]);
+    let (cols, xs) = main_lde::<S>(n, &mut rng);
+    let s = composition_domain_stride::<S>();
+    let xq: Vec<Felt> = xs.iter().step_by(s).copied().collect();
+    assert_eq!(xq.len(), composition_domain_size::<S>());
+    let mut alphas = S::Alphas::filled(Ext::ZERO);
+    for a in alphas.as_mut().iter_mut() {
+        let mut v = [Felt::ZERO; 4];
+        rng.fill_felts(&mut v);
+        *a = Ext::new(v[0], v[1], v[2], v[3]);
+    }
+    let pi = S::main_pi(n).to_felts().unwrap();
+    let on_d0 = S::Main::composition_on_lde(&TraceLde::<S>::new(&cols, &xs).unwrap(), &alphas, &pi);
+    let on_dq = S::Main::composition_on_lde(&TraceLde::<S>::new(&cols, &xq).unwrap(), &alphas, &pi);
+    assert_eq!((on_d0.len(), on_dq.len()), (S::LDE_SIZE, composition_domain_size::<S>()));
+    assert!(on_dq.iter().zip(on_d0.iter().step_by(s)).all(|(a, b)| a == b), "every s-th point of D0");
+    let full = ntt::coset_interpolate_ext(&on_d0, SHIFT);
+    let quarter = ntt::coset_interpolate_ext(&on_dq, SHIFT);
+    let bound = S::COMPOSITION_DEGREE_BOUND;
+    assert!(full[bound..].iter().chain(&quarter[bound..]).all(|c| c.is_zero()));
+    assert!(full[..bound] == quarter[..bound]);
+}
+
+/// The trace view takes the cosets of D0's group with n to |D0| points and
+/// nothing else, and reads position p·s of D0 for point p (founder decision
+/// D21).
+fn the_trace_view_takes_the_cosets_from_n_to_d0_points<S: Fixture>() {
+    let dq = composition_domain_size::<S>();
+    assert_eq!(dq, S::COMPOSITION_DEGREE_BOUND.next_power_of_two());
+    assert_eq!(dq * composition_domain_stride::<S>(), S::LDE_SIZE);
+    let mut cols = vec![vec![Felt::ZERO; S::LDE_SIZE]; S::CONSTRAINED_COLUMNS];
+    for (j, v) in cols[0].iter_mut().enumerate() {
+        *v = Felt::from_u64_reduced(j as u64);
+    }
+    for m in [S::TRACE_LEN, dq, S::LDE_SIZE] {
+        let xs = vec![Felt::ONE; m];
+        let view = TraceLde::<S>::new(&cols, &xs).unwrap_or_else(|| panic!("{m} points"));
+        let s = S::LDE_SIZE / m;
+        for p in [0, 1, m / 2, m - 1] {
+            assert_eq!(view.cur(0, p), Felt::from_u64_reduced((p * s) as u64), "{m} points, point {p}");
+            let next = (p * s + BLOWUP) % S::LDE_SIZE;
+            assert_eq!(view.next(0, p), Felt::from_u64_reduced(next as u64), "{m} points, point {p}");
+        }
+    }
+    for m in [0, S::TRACE_LEN / 2, dq - 1, dq + 1, 2 * S::LDE_SIZE] {
+        let xs = vec![Felt::ONE; m];
+        assert!(TraceLde::<S>::new(&cols, &xs).is_none(), "{m} points");
+    }
+}
+
+/// The tail check on D_q (founder decision D21) covers every index from the
+/// composition degree bound to |D_q| - 1: X^31,907 and X^32,767 are refused.
+/// X^32,768 takes the constant value 7^32,768 on D_q, so the prover takes it
+/// for a constant and the proof it makes is refused at phase 2: an AIR must
+/// keep q below the bound itself, by its row check and its degree analysis
+/// (`AirProver::rows_hold`). Before D21 the prover refused it (on all of D0).
+#[test]
+fn the_tail_check_covers_the_window_to_d_q_and_degree_d_q_aliases() {
+    type S = ProfileV61;
+    assert_eq!(composition_domain_size::<S>(), 32_768);
+    assert_eq!((DegreeProbeAir::<S, 860>::D, DegreeProbeAir::<S, 861>::D), (32_767, 32_768));
+    let n = 15;
+    let (trace, pi) = (main_trace::<S>(n), S::main_pi(n));
+    let input = ProverInput { trace: &trace, public_inputs: &pi, deployment: &DEPLOYMENT, submitter: &SUBMITTER };
+    assert_eq!(prove::<DegreeProbeAir<S, 0>, H, _>(&input, &mut main_rng::<S>(n, 0)), Err(Error::Air));
+    assert_eq!(prove::<DegreeProbeAir<S, 860>, H, _>(&input, &mut main_rng::<S>(n, 0)), Err(Error::Air));
+    let p = prove::<DegreeProbeAir<S, 861>, H, _>(&input, &mut main_rng::<S>(n, 0)).expect("X^32,768 is a constant on D_q");
+    assert_eq!(
+        verify_proof::<DegreeProbeAir<S, 861>, H>(&p, &pi, &DEPLOYMENT, &SUBMITTER).err(),
+        Some(Error::Phase2Mismatch)
+    );
 }

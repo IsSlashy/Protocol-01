@@ -47,7 +47,7 @@ use p01_compact_v2::merkle::{leaf_salt, salted_leaf_hash, tree_id, CapTree};
 use p01_compact_v2::ntt;
 use p01_compact_v2::params::*;
 use p01_compact_v2::proof::ProofView;
-use p01_compact_v2::prover::{prove, AirProver, Csprng, ProverInput, TraceLde};
+use p01_compact_v2::prover::{prove, AirProver, Csprng, ProverInput, Trace, TraceLde};
 use p01_compact_v2::shape::FixedArray;
 use p01_compact_v2::statement::digest_for_proof;
 use p01_compact_v2::test_air::test_witness_rows;
@@ -469,6 +469,9 @@ impl<S: Fixture> AirV2 for ShortMaskAir<S> {
 
 impl<S: Fixture> AirProver for ShortMaskAir<S> {
     const WITNESS_ROWS: usize = <S::Main as AirProver>::WITNESS_ROWS + 1;
+    fn rows_hold(trace: &Trace, pi: &S::PiFelts) -> bool {
+        <S::Main as AirProver>::rows_hold(trace, pi)
+    }
     fn composition_on_lde(lde: &TraceLde<'_, S>, alphas: &S::Alphas, pi: &S::PiFelts) -> Vec<Ext> {
         <S::Main as AirProver>::composition_on_lde(lde, alphas, pi)
     }

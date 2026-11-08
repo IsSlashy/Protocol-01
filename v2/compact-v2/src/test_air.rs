@@ -161,12 +161,33 @@ impl<S: Shape, const CIRCUIT: u16> AirV2 for TestAir<S, CIRCUIT> {
 impl<S: Shape, const CIRCUIT: u16> AirProver for TestAir<S, CIRCUIT> {
     const WITNESS_ROWS: usize = test_witness_rows::<S>();
 
+    /// The row check: the transition on each enforced transition i -> i + 1
+    /// (i < W - 1, the roots of Z_A) and the boundary constraints of row 0
+    /// (the root of x - 1), the two families the composition divides.
+    fn rows_hold(trace: &Trace, pi: &S::PiFelts) -> bool {
+        let () = Self::FITS;
+        let w = test_witness_rows::<S>();
+        if !trace.is_well_formed::<S>(w) {
+            return false;
+        }
+        let (cols, pi, wc) = (&trace.columns, pi.as_ref(), S::CONSTRAINED_COLUMNS);
+        if (0..Self::NUM_PUBLIC_INPUTS).any(|c| cols[c][0] != pi[c]) {
+            return false;
+        }
+        let k: Vec<Felt> = (0..wc).map(round_constant).collect();
+        (0..w - 1).all(|i| {
+            (0..wc).all(|c| cols[c][i + 1] == pow7(cols[c][i] + k[c]) * cols[(c + 1) % wc][i] + cols[(c + 2) % wc][i])
+        })
+    }
+
     fn composition_on_lde(lde: &TraceLde<'_, S>, alphas: &S::Alphas, pi: &S::PiFelts) -> Vec<Ext> {
         let () = Self::FITS;
         let (alphas, pi) = (alphas.as_ref(), pi.as_ref());
         let wc = S::CONSTRAINED_COLUMNS;
         let xs = lde.points();
-        // P(X) = prod_{i >= W - 1} (X - g^i), in coefficient form, then on D0.
+        let n = xs.len();
+        // P(X) = prod_{i >= W - 1} (X - g^i), in coefficient form, then at the
+        // view's points (D_q in `prove`).
         let mut gated = vec![Felt::ONE];
         let mut gi = S::OMEGA_TRACE.exp(test_active_transitions::<S>() as u64);
         for _ in test_active_transitions::<S>()..S::TRACE_LEN {
@@ -178,15 +199,16 @@ impl<S: Shape, const CIRCUIT: u16> AirProver for TestAir<S, CIRCUIT> {
             gated = next;
             gi *= S::OMEGA_TRACE;
         }
-        let gated_lde = ntt::coset_evaluate(&gated, S::LDE_LOG2, SHIFT);
-        // x^n - 1 and x - 1 on D0 (non-zero: the coset misses every subgroup).
+        let gated_lde = ntt::coset_evaluate(&gated, n.trailing_zeros(), SHIFT);
+        // x^n - 1 and x - 1 at the view's points (non-zero: the coset misses
+        // every subgroup).
         let zn1: Vec<Felt> = xs.iter().map(|x| x.exp(S::TRACE_LEN as u64) - Felt::ONE).collect();
         let zn1_inv = ntt::batch_inverse(&zn1).expect("x^n != 1 on the coset");
         let x1: Vec<Felt> = xs.iter().map(|x| *x - Felt::ONE).collect();
         let x1_inv = ntt::batch_inverse(&x1).expect("x != 1 on the coset");
         let k: Vec<Felt> = (0..wc).map(round_constant).collect();
         let npi = Self::NUM_PUBLIC_INPUTS;
-        (0..S::LDE_SIZE)
+        (0..n)
             .map(|p| {
                 let za_inv = gated_lde[p] * zn1_inv[p];
                 let mut acc = Ext::ZERO;

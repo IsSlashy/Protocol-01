@@ -24,20 +24,28 @@
 //! values of `periodic_at_row(i mod 32)` that the row check uses, and every
 //! event row names each channel at most once (each channel's residue at an
 //! event row is one form's value, not a sum of forms).
+//!
+//! On the prover of D21: the AIR's composition on the view of D_q is its
+//! composition on D0 at every fourth point; the row check holds on every
+//! honest scenario, reads the statement's public inputs, and is what refuses
+//! the aliasing witness (the VJS AIR with the row check removed proves it,
+//! and the verifier refuses that proof at phase 2).
 #![cfg(feature = "prover")]
 mod common;
 
 use common::*;
+use p01_compact_v2::air::AirV2;
 use p01_compact_v2::domain::SHIFT;
 use p01_compact_v2::ntt;
 use p01_compact_v2::params::ProfileV61;
-use p01_compact_v2::prover::{AirProver, TraceLde};
+use p01_compact_v2::prover::{composition_domain_size, composition_domain_stride, prove, AirProver, ProverInput, Trace, TraceLde};
 use p01_compact_v2::shape::{FixedArray, Shape};
 use p01_compact_v2::{Error, Ext, Felt};
+use p01_transcript_v2::Sha2Backend as H;
 use p01_vjs::air::{batch_inv_in_place, row_indicators};
 use p01_vjs::constraints::{events, periodic_at_row, periodic_from_indicators, Periodic, CHANNELS, C_RANGE_ACC};
 use p01_vjs::layout::*;
-use p01_vjs::trace::{check_trace, Built, Failure};
+use p01_vjs::trace::{check_rows, check_trace, Built, Failure};
 use p01_vjs::VjsAir;
 
 type S = ProfileV61;
@@ -286,4 +294,126 @@ fn every_event_row_names_each_channel_at_most_once() {
             seen[ch] = true;
         });
     }
+}
+
+#[test]
+fn the_composition_on_d_q_is_the_composition_on_d0_at_every_fourth_point() {
+    assert_eq!((composition_domain_size::<S>(), composition_domain_stride::<S>()), (QUARTER, STRIDE));
+    let mut witnesses: Vec<(&str, Built)> =
+        vec![("payment", honest(&payment())), ("claim", honest(&claim())), ("take-back of two", honest(&two_envelopes(0)))];
+    // Whatever q is: the aliasing witness's q is not a polynomial.
+    witnesses.push(("aliasing", aliasing_witness()));
+    for (name, b) in witnesses {
+        let mut r = Felts::new(&format!("dq-{name}"));
+        let cols = d0_columns(&b, &mut r);
+        let xs = d0_points();
+        let xq: Vec<Felt> = xs.iter().step_by(STRIDE).copied().collect();
+        let alphas = random_alphas(&mut r);
+        let pfe = statement::<S>(&b.public).to_felts().unwrap();
+        let on_d0 = <VjsAir<S> as AirProver>::composition_on_lde(&TraceLde::<S>::new(&cols, &xs).unwrap(), &alphas, &pfe);
+        let on_dq = <VjsAir<S> as AirProver>::composition_on_lde(&TraceLde::<S>::new(&cols, &xq).unwrap(), &alphas, &pfe);
+        assert_eq!(on_dq.len(), QUARTER);
+        assert!(on_dq == quarter_of(&on_d0), "{name}: q on D_q is q on D0 at every fourth point");
+    }
+}
+
+#[test]
+fn the_row_check_holds_on_every_honest_scenario_and_reads_the_statement() {
+    for (name, sc) in contrasting() {
+        let b = honest(&sc);
+        let pfe = statement::<S>(&b.public).to_felts().unwrap();
+        assert_eq!(pfe.as_ref(), &b.public.to_felts()[..], "{name}: the statement's felts are the public inputs");
+        assert!(<VjsAir<S> as AirProver>::rows_hold(&b.trace, &pfe), "{name}");
+    }
+    // The payment's witness under the claim's public inputs: events fail.
+    let (pay, other_b) = (honest(&payment()), honest(&claim()));
+    assert!(!check_trace(&pay.trace.columns, &other_b.public).is_empty());
+    let other = statement::<S>(&other_b.public).to_felts().unwrap();
+    assert!(!<VjsAir<S> as AirProver>::rows_hold(&pay.trace, &other));
+    // A trace that is not the witness rows: false, not a panic.
+    let mut short = Trace { columns: pay.trace.columns.clone() };
+    short.columns[BAL].pop();
+    let own = statement::<S>(&pay.public).to_felts().unwrap();
+    assert!(!<VjsAir<S> as AirProver>::rows_hold(&short, &own));
+}
+
+#[test]
+fn the_row_check_reports_every_failure_or_stops_at_the_first() {
+    // `check_rows` hands `on_fail` each constraint that fails, in row order,
+    // while `on_fail` asks to go on, and returns false; it stops at the first
+    // one when `on_fail` says stop (what `rows_hold` does). One witness breaks
+    // transitions only (the aliasing witness: 862 BAL carries), the other
+    // events only (the payment's rows under the claim's public inputs: the
+    // transitions read no public input).
+    let pay = honest(&payment());
+    assert!(check_rows(&pay.trace.columns, &pay.public.to_felts(), |f| panic!("the honest payment fails {f:?}")));
+    let alias = aliasing_witness();
+    let claim_public = honest(&claim()).public;
+    let cases = [("aliasing", &alias.trace.columns, &alias.public), ("payment under the claim's inputs", &pay.trace.columns, &claim_public)];
+    for (name, cols, public) in cases {
+        let all = check_trace(cols, public);
+        let transitions = all.iter().filter(|f| matches!(f, Failure::Transition { .. })).count();
+        let events = all.iter().filter(|f| matches!(f, Failure::Event { .. })).count();
+        match name {
+            "aliasing" => assert_eq!((transitions, events), (alias_transitions().count(), 0)),
+            _ => assert!(transitions == 0 && events >= 2, "{name}: {transitions} transitions, {events} events"),
+        }
+        let mut seen = Vec::new();
+        let holds = check_rows(cols, &public.to_felts(), |f| {
+            seen.push(f);
+            true
+        });
+        assert!(!holds && seen == all, "{name}: every failure, and false");
+        let mut calls = 0;
+        let holds = check_rows(cols, &public.to_felts(), |_| {
+            calls += 1;
+            false
+        });
+        assert!(!holds && calls == 1, "{name}: stops at the first failure ({calls} calls)");
+    }
+}
+
+/// The VJS AIR without its row check: `prove` with the tail check on D_q
+/// alone.
+struct NoRowCheck;
+
+impl AirV2 for NoRowCheck {
+    type Shape = S;
+    const CIRCUIT_ID: u16 = <VjsAir<S> as AirV2>::CIRCUIT_ID;
+    const NUM_PUBLIC_INPUTS: usize = <VjsAir<S> as AirV2>::NUM_PUBLIC_INPUTS;
+    const NUM_CONSTRAINTS: usize = <VjsAir<S> as AirV2>::NUM_CONSTRAINTS;
+    fn quotient_at_z(
+        z: Ext,
+        cur: &<S as Shape>::Cols,
+        next: &<S as Shape>::Cols,
+        alphas: &<S as Shape>::Alphas,
+        pi: &<S as Shape>::PiFelts,
+    ) -> Result<Ext, Error> {
+        <VjsAir<S> as AirV2>::quotient_at_z(z, cur, next, alphas, pi)
+    }
+}
+
+impl AirProver for NoRowCheck {
+    const WITNESS_ROWS: usize = <VjsAir<S> as AirProver>::WITNESS_ROWS;
+    fn rows_hold(_: &Trace, _: &<S as Shape>::PiFelts) -> bool {
+        true
+    }
+    fn composition_on_lde(lde: &TraceLde<'_, S>, alphas: &<S as Shape>::Alphas, pi: &<S as Shape>::PiFelts) -> Vec<Ext> {
+        <VjsAir<S> as AirProver>::composition_on_lde(lde, alphas, pi)
+    }
+}
+
+#[test]
+fn the_row_check_is_what_refuses_the_aliasing_witness() {
+    let b = aliasing_witness();
+    let st = statement::<S>(&b.public);
+    assert!(!<VjsAir<S> as AirProver>::rows_hold(&b.trace, &st.to_felts().unwrap()));
+    // Without the row check, the prover takes the aliased q for a polynomial
+    // below the bound and makes a proof, which the verifier refuses at phase
+    // 2. With it, `prove` refuses the witness before any draw.
+    let input = ProverInput { trace: &b.trace, public_inputs: &st, deployment: &DEPLOYMENT, submitter: &SUBMITTER };
+    let proof = prove::<NoRowCheck, H, _>(&input, &mut rng("alias-no-row-check")).expect("the tail check alone lets it through");
+    assert_eq!(proof.len(), S::PROOF_BYTES);
+    assert_eq!(verify::<S>(&proof, &b.public).err(), Some(Error::Phase2Mismatch));
+    assert_eq!(prove_built::<S>(&b, "alias-no-row-check").err(), Some(Error::Air));
 }

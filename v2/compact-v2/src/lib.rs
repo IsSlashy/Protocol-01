@@ -104,8 +104,9 @@ pub enum Error {
     /// the randomized split, SPEC §9) differs from the AIR's value at z.
     Phase2Mismatch,
     /// The AIR refused its inputs (WP5 defines the cases). On the prover side:
-    /// the witness does not satisfy the AIR, so the composition polynomial
-    /// exceeds `S::COMPOSITION_DEGREE_BOUND`.
+    /// the trace is not the AIR's witness rows, the AIR's row check finds a
+    /// constraint that fails on them (founder decision D21), or the
+    /// composition polynomial reaches `S::COMPOSITION_DEGREE_BOUND`.
     Air,
     /// Phase 2: a receipt is missing, out of place, or carries another
     /// transcript state than the replay under the recomputed digest.
