@@ -297,6 +297,11 @@ export default function FreeAmountSend({
   }
 
   const startingRef = useRef(false);
+  // merge-2026-11-08 repair: while a press reads the wallet's balance, the route (option d) and the payment are frozen
+  // (no route switch shown, the fields and the button locked), and the press starts only what it was made for
+  const [starting, setStarting] = useState(false);
+  const pressNow = useRef({ depositor, key: "" });
+  pressNow.current = { depositor, key: `${any.ok ? any.lamports : ""}|${byLink ? "link" : toText.trim()}` };
   async function startSchedule() {
     if (!wallet || !depositor || !scheduleReady || !any.ok || !recipient || scheduled || needsSetup || startingRef.current) return;
     // nothing missing (what is maturing covers it): a send that only waits, no deposit (2026-10-16; topUp is null then)
@@ -306,7 +311,9 @@ export default function FreeAmountSend({
     // holds, shown, and sent only at the next press (never a door other than the one on the screen). A one-time
     // address (option d) has no lamports(): it is funded for the drawn door itself, so it has no cap to apply
     if (pieces.length > 0 && depositor.lamports && capFor === undefined) {
+      const pressed = pressNow.current;
       startingRef.current = true;
+      setStarting(true);
       let has: bigint | null = null;
       try {
         has = await depositor.lamports();
@@ -314,7 +321,11 @@ export default function FreeAmountSend({
         has = null;
       } finally {
         startingRef.current = false;
+        setStarting(false);
       }
+      // the deposit route or the payment changed during the read (the wallet went, for one): nothing starts, the
+      // screen shows what is chosen now and the next press starts that
+      if (pressNow.current.depositor !== pressed.depositor || pressNow.current.key !== pressed.key) return;
       const budget = doorBudget(has, pieces.length);
       if (budget !== null && has !== null && pieces.reduce((s, d) => s + d, 0n) > budget) {
         const again = safe(() => depositPieces(wallet, missing, { amountLamports: any.lamports }, budget));
@@ -459,7 +470,7 @@ export default function FreeAmountSend({
   }
 
   const running = !!scheduled;
-  const busy = sending || running || !!withdrawing;
+  const busy = sending || running || starting || !!withdrawing;
 
   return (
     <div className="card min-w-0 space-y-4 p-4" data-testid="v2-send-card">
@@ -720,7 +731,7 @@ export default function FreeAmountSend({
       {running && schedule?.phase === "depositing" && oneTimeFunding && (
         <FundingCard funding={oneTimeFunding} onUseWallet={depositSigner ? () => (setViaWallet(true), oneTimeFunding.stop()) : null} />
       )}
-      {short && !running && depositSigner && oneTimeDeposit && (
+      {short && !running && !starting && depositSigner && oneTimeDeposit && (
         <button type="button" className="styx-app-link text-left text-xs text-p01-text-muted hover:text-p01-cyan" onClick={() => setViaWallet((v) => !v)} data-testid="v2-deposit-route">
           {viaWallet ? t("v2.fund.useAddress") : t("v2.fund.useWallet")}
         </button>
@@ -742,7 +753,7 @@ export default function FreeAmountSend({
           </button>
         )
       ) : short ? (
-        <button type="button" onClick={startSchedule} disabled={!scheduleReady || needsSetup} className={PRIMARY}>
+        <button type="button" onClick={startSchedule} disabled={!scheduleReady || needsSetup || starting} aria-busy={starting || undefined} className={PRIMARY}>
           {t("v2.schedule.button")}
         </button>
       ) : withdrawing ? (
