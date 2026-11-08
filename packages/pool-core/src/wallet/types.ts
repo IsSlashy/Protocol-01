@@ -90,7 +90,12 @@ export interface DepositSigner {
 /** Option d: where the core gets the signer of a one-time deposit key it drew (chain/oneTimeSigner.ts). */
 export interface OneTimeKeys {
   fresh?(address: string): Promise<boolean>;
-  bind(key: { index: bigint; seed: Uint8Array; address: string }, o?: { resume?: boolean }): DepositSigner;
+  /**
+   * `beforeBroadcast` (D17, merge-2026-11-08 repair): the core's spacing check, which the signer calls once the key holds
+   * its funding, right before it signs the deposit. A throw stops the deposit with the funding still on the key: the
+   * deposit stays pending (StyxWallet.resumeOneTime), and the error goes to the caller.
+   */
+  bind(key: { index: bigint; seed: Uint8Array; address: string }, o?: { resume?: boolean; beforeBroadcast?: () => void }): DepositSigner;
 }
 
 /** Our relayer as the wallet reaches it: one fixed-size submission, one fixed-size answer. */

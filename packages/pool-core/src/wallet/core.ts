@@ -184,7 +184,7 @@ export function createStyxWallet(deps: StyxWalletDeps) {
    * is handed out (a crash never hands one out twice); a key any vault entry names (a deposit started here, or found
    * again from the words after a restore) is skipped with no read; the chain then confirms the key was never used.
    */
-  async function drawOneTimeKey(src: OneTimeKeys, v: Vault): Promise<DepositSigner> {
+  async function drawOneTimeKey(src: OneTimeKeys, v: Vault, beforeBroadcast: () => void): Promise<DepositSigner> {
     const named = new Set<string>();
     for (const e of v.all()) if (e.data.address) named.add(e.data.address);
     let i = await readNumber(OTK_CTR_KEY);
@@ -194,11 +194,50 @@ export function createStyxWallet(deps: StyxWalletDeps) {
       const address = new PublicKey(ed25519.getPublicKey(seed)).toBase58();
       if (named.has(address)) continue;
       if (src.fresh && !(await src.fresh(address))) continue;
-      const s = src.bind({ index: i, seed, address });
+      const s = src.bind({ index: i, seed, address }, { beforeBroadcast });
       if (s.address !== address || s.oneTime?.index !== i) throw new Error('one-time signer: not the key asked');
       return s;
     }
     throw new PlanError('deposit-key', `no unused one-time deposit key in ${OTK_TRIES} tries`);
+  }
+
+  /** D17: the one-time deposits this session let broadcast, before their entry says so (depositedAt): id, moment, chain */
+  const broadcasting = new Map<string, { at: number; chain?: string }>();
+
+  /**
+   * D17 (founder 2026-11-04; merge-2026-11-08 repair): the latest moment a deposit of this balance that holds the next
+   * one went out: its press (sentAt), the broadcast of a one-time key (depositedAt: its funding may arrive long after
+   * the press), its landing, or a broadcast this session allowed. Never entry `except` (a deposit is not held by
+   * itself), a deposit never sent (notSentAt) or one of chain `chain`. `presses` false: a one-time deposit counts from
+   * its broadcast only, what the chain shows (a wallet's deposit is broadcast at its press).
+   */
+  function lastDeposit(v: Vault, spaced: (e: { data: Record<string, string> }) => boolean, o: { chain?: string; except?: string; presses: boolean }): number {
+    let last = 0;
+    for (const e of v.all()) {
+      if (e.type !== 'deposit' || e.id === o.except || !spaced(e) || e.data.notSentAt || (o.chain !== undefined && e.data.chain === o.chain)) continue;
+      const press = o.presses || e.data.otk === undefined ? Number(e.data.sentAt || 0) : 0;
+      last = Math.max(last, press, Number(e.data.depositedAt || 0), Number(e.data.landedAt || 0));
+    }
+    for (const [id, b] of broadcasting) if (id !== o.except && (o.chain === undefined || b.chain !== o.chain)) last = Math.max(last, b.at);
+    return last;
+  }
+
+  function spacingError(last: number): PlanError {
+    const mins = Math.ceil((SPREAD_MIN_S - (now() - last)) / 60);
+    return new PlanError('deposit-spacing', `one deposit per wallet at a time: several deposits at once would show the amount; this wallet can deposit again in ${mins} min`);
+  }
+
+  /**
+   * D17: what a one-time key runs once it holds its funding, right before it signs (OneTimeKeys.bind beforeBroadcast):
+   * the deposit leaves only SPREAD_MIN_S after every other deposit of the balance went out. Too soon, it throws and the
+   * funding stays on the key, the deposit pending ("Finish it" later, checked again then).
+   */
+  function broadcastGate(v: Vault, at: { id: string; chain?: string }): () => void {
+    return () => {
+      const last = lastDeposit(v, () => true, { chain: at.chain, except: at.id, presses: false });
+      if (last > 0 && now() - last < SPREAD_MIN_S) throw spacingError(last);
+      broadcasting.set(at.id, { at: now(), chain: at.chain });
+    };
   }
 
   /** The signature of pending deposit entry `id`, its failure marked (notSentAt) when nothing was broadcast. */
@@ -832,20 +871,18 @@ export function createStyxWallet(deps: StyxWalletDeps) {
       const oneTime = !!signer0.oneTimeKeys || !!signer0.oneTime;
       const spaced = (e: { data: Record<string, string> }) => (oneTime ? true : e.data.address === signer0.address || e.data.otk !== undefined);
       // a deposit the wallet never sent (notSentAt, below) published nothing and does not count; one of the same chain
-      // does not hold the next
-      const last = v
-        .all()
-        .filter((e) => e.type === 'deposit' && spaced(e) && !e.data.notSentAt && (o?.chain === undefined || e.data.chain !== o.chain))
-        .reduce((m, e) => Math.max(m, Number(e.data.sentAt || e.data.landedAt || 0)), 0);
-      if (last > 0 && now() - last < SPREAD_MIN_S) {
-        const mins = Math.ceil((SPREAD_MIN_S - (now() - last)) / 60);
-        throw new PlanError('deposit-spacing', `one deposit per wallet at a time: several deposits at once would show the amount; this wallet can deposit again in ${mins} min`);
-      }
-      // option d: the key is drawn only once the deposit is allowed, so a refused deposit uses up no key
-      const signer = signer0.oneTimeKeys ? await drawOneTimeKey(signer0.oneTimeKeys, v) : signer0;
+      // does not hold the next. merge-2026-11-08 repair (D17): from the latest of its press, its broadcast and its
+      // landing (a one-time deposit pressed an hour ago may have gone out a minute ago)
+      const last = lastDeposit(v, spaced, { chain: o?.chain, presses: true });
+      if (last > 0 && now() - last < SPREAD_MIN_S) throw spacingError(last);
+      // option d: the key is drawn only once the deposit is allowed, so a refused deposit uses up no key. D17: the key
+      // checks the spacing again once funded, right before it signs (its entry's id is known below)
+      const at: { id: string; chain?: string } = { id: '', chain: o?.chain };
+      const signer = signer0.oneTimeKeys ? await drawOneTimeKey(signer0.oneTimeKeys, v, broadcastGate(v, at)) : signer0;
       const sec = await depositSecrets();
       const { x } = depositX(h, nk!, 0n, sec.beta, sec.psi, sec.r);
       const id = `dep:${toHex(x)}`;
+      at.id = id;
       // option d: a one-time key is funded while its deposit waits, so its funders are read after the funding; until
       // then they are unknown (fix3's safe side: an exit to another wallet asks first)
       const fr = signer.oneTime ? { funders: '', unknown: true } : await fundersOf(signer);
@@ -877,7 +914,12 @@ export function createStyxWallet(deps: StyxWalletDeps) {
       const seed = depositKeySeed(keys!.ms, index);
       const address = new PublicKey(ed25519.getPublicKey(seed)).toBase58();
       if (address !== e.data.address) throw new PlanError('deposit-key', 'this deposit was not made with a key of these words');
-      const signer = keys2.bind({ index, seed, address }, { resume: true });
+      // merge-2026-11-08 repair (D17): spaced like any deposit of the balance, from every other one (not its own press),
+      // here and again once the key holds its funding
+      const chain = e.data.chain;
+      const last = lastDeposit(v, () => true, { chain, except: id, presses: true });
+      if (last > 0 && now() - last < SPREAD_MIN_S) throw spacingError(last);
+      const signer = keys2.bind({ index, seed, address }, { resume: true, beforeBroadcast: broadcastGate(v, { id, chain }) });
       if (signer.address !== address || signer.oneTime?.index !== index) throw new Error('one-time signer: not the key asked');
       return sendPendingDeposit(v, id, BigInt(e.data.door), fromHex(e.data.x), signer);
     },

@@ -6,7 +6,7 @@
  */
 import { describe, expect, it } from 'vitest';
 import { Keypair } from '@solana/web3.js';
-import { fresh, world } from './world.js';
+import { crowd, fresh, world } from './world.js';
 import { depositKeySeed, msFromWords } from '../src/keys.js';
 import type { DepositSigner, OneTimeKeys } from '../src/wallet/types.js';
 
@@ -14,8 +14,12 @@ type W = ReturnType<typeof world>;
 const DOOR = 50_000_000n;
 const addressOf = (words: string[], i: bigint) => Keypair.fromSeed(depositKeySeed(msFromWords(words), i)).publicKey.toBase58();
 
-/** a source whose keys "receive" their funding at once and land their deposit in the simulated pool */
-function source(W: W, o: { funders?: () => Promise<string[]>; fresh?: (a: string) => Promise<boolean>; send?: (key: { index: bigint; address: string }, door: bigint, x: Uint8Array) => Promise<string> } = {}) {
+/**
+ * a source whose keys "receive" their funding at once (or once `funded` settles) and land their deposit in the
+ * simulated pool, first funded by `funder` in the windows (fix 6); like oneTimeSigner, a key runs the core's spacing
+ * gate (beforeBroadcast) once funded, right before it signs
+ */
+function source(W: W, o: { funders?: () => Promise<string[]>; fresh?: (a: string) => Promise<boolean>; send?: (key: { index: bigint; address: string }, door: bigint, x: Uint8Array) => Promise<string>; funded?: Promise<void>; waiting?: () => void; funder?: Uint8Array; sent?: () => void; confirmed?: Promise<void> } = {}) {
   const bound: { index: bigint; address: string; resume: boolean }[] = [];
   const freshAsked: string[] = [];
   const keys: OneTimeKeys = {
@@ -31,12 +35,25 @@ function source(W: W, o: { funders?: () => Promise<string[]>; fresh?: (a: string
         address: key.address,
         oneTime: { index: key.index },
         funders: o.funders ?? (async () => ['FunderWa11et1111111111111111111111111111111']),
-        sendDeposit: (door, x) => (o.send ? o.send(key, door, x) : Promise.resolve(W.sim.deposit(kp.publicKey.toBytes(), door, x))),
+        sendDeposit: async (door, x) => {
+          if (o.send) return o.send(key, door, x);
+          o.waiting?.();
+          await o.funded;
+          b?.beforeBroadcast?.();
+          const sig = W.sim.deposit(kp.publicKey.toBytes(), door, x, o.funder);
+          // broadcast; the confirmation may take a while
+          o.sent?.();
+          await o.confirmed;
+          return sig;
+        },
       };
     },
   };
   return { signer: { address: '', oneTimeKeys: keys, sendDeposit: async () => { throw new Error('a source never signs'); } } as DepositSigner, bound, freshAsked };
 }
+
+/** the wallet's clock and the chain's move together */
+const wait = (W: W, s: number) => { W.sim.unixTs += s; W.setClock(W.sim.unixTs); };
 
 const deposits = (A: { wal: { vault(): { all(): { type: string; data: Record<string, string>; status: string }[] } } }) => A.wal.vault().all().filter((e) => e.type === 'deposit');
 
@@ -236,6 +253,185 @@ describe('one-time deposit keys in the core', () => {
     await A.wal.deposit(DOOR, src.signer);
     expect(src.bound.map((b) => b.index)).toEqual([1n]);
   }, 120_000);
+
+  it('D17 (merge-2026-11-08 repair): a key whose funding arrives late goes out an hour after the last deposit went out, not before; until then it waits, pending', async () => {
+    const W = world();
+    const A = W.mk();
+    await A.wal.create({ mode: 'recoverable' });
+    await A.wal.sync();
+    let fund!: () => void;
+    let waiting!: () => void;
+    const isWaiting = new Promise<void>((ok) => { waiting = ok; });
+    const first = A.wal.deposit(DOOR, source(W, { funded: new Promise<void>((ok) => { fund = ok; }), waiting }).signer);
+    first.catch(() => {});
+    await isWaiting;
+    // an hour after the first press, its funding still awaited: the next deposit is allowed and goes out at once
+    wait(W, 3_601);
+    const n0 = W.sim.seq;
+    await A.wal.deposit(DOOR, source(W).signer);
+    expect(W.sim.seq - n0).toBe(1n);
+    // the first key's funding arrives 99 s later: going out then would put two deposits of the balance 99 s apart
+    wait(W, 99);
+    fund();
+    await expect(first).rejects.toMatchObject({ code: 'deposit-spacing' });
+    expect(W.sim.seq - n0).toBe(1n);
+    const pend = A.wal.pendingOneTime();
+    expect(pend).toHaveLength(1);
+    expect(pend[0].index).toBe(0n);
+    // "Finish it" counts from the second deposit's broadcast: refused before the hour, then it goes with the same key
+    await expect(A.wal.resumeOneTime(pend[0].id, source(W).signer.oneTimeKeys!)).rejects.toMatchObject({ code: 'deposit-spacing' });
+    wait(W, 3_600);
+    await A.wal.resumeOneTime(pend[0].id, source(W).signer.oneTimeKeys!);
+    expect(W.sim.seq - n0).toBe(2n);
+    expect(A.wal.pendingOneTime()).toHaveLength(0);
+  }, 120_000);
+
+  it('D17 (merge-2026-11-08 repair): finishing a pending deposit is a deposit too, never within the hour of another one', async () => {
+    const W = world();
+    const A = W.mk();
+    await A.wal.create({ mode: 'recoverable' });
+    await A.wal.sync();
+    const partly = Object.assign(new Error('stopped after part of it arrived'), { code: 'funding-stopped-partly' });
+    await expect(A.wal.deposit(DOOR, source(W, { send: async () => { throw partly; } }).signer)).rejects.toBe(partly);
+    const [pend] = A.wal.pendingOneTime();
+    wait(W, 3_601);
+    const n0 = W.sim.seq;
+    await A.wal.deposit(DOOR, source(W).signer);
+    wait(W, 49);
+    const src = source(W);
+    await expect(A.wal.resumeOneTime(pend.id, src.signer.oneTimeKeys!)).rejects.toMatchObject({ code: 'deposit-spacing' });
+    expect(src.bound).toHaveLength(0);
+    expect(W.sim.seq - n0).toBe(1n);
+    wait(W, 3_600);
+    await A.wal.resumeOneTime(pend.id, src.signer.oneTimeKeys!);
+    expect(src.bound.map((b) => b.resume)).toEqual([true]);
+    expect(W.sim.seq - n0).toBe(2n);
+  }, 120_000);
+
+  it('D17 (merge-2026-11-08 repair): a resumed key whose rest arrives late waits too, when another deposit went out meanwhile', async () => {
+    const W = world();
+    const A = W.mk();
+    await A.wal.create({ mode: 'recoverable' });
+    await A.wal.sync();
+    const partly = Object.assign(new Error('stopped after part of it arrived'), { code: 'funding-stopped-partly' });
+    await expect(A.wal.deposit(DOOR, source(W, { send: async () => { throw partly; } }).signer)).rejects.toBe(partly);
+    const [pend] = A.wal.pendingOneTime();
+    wait(W, 3_601);
+    let fund!: () => void;
+    let waiting!: () => void;
+    const isWaiting = new Promise<void>((ok) => { waiting = ok; });
+    const resumed = A.wal.resumeOneTime(pend.id, source(W, { funded: new Promise<void>((ok) => { fund = ok; }), waiting }).signer.oneTimeKeys!);
+    resumed.catch(() => {});
+    await isWaiting;
+    const n0 = W.sim.seq;
+    await A.wal.deposit(DOOR, source(W).signer);
+    wait(W, 99);
+    fund();
+    await expect(resumed).rejects.toMatchObject({ code: 'deposit-spacing' });
+    expect(W.sim.seq - n0).toBe(1n);
+    expect(A.wal.pendingOneTime().map((p) => p.id)).toEqual([pend.id]);
+  }, 120_000);
+
+  it('D17 (merge-2026-11-08 repair): two keys funded together: the second to reach its gate waits, even while the first is still being confirmed', async () => {
+    const W = world();
+    const A = W.mk();
+    await A.wal.create({ mode: 'recoverable' });
+    await A.wal.sync();
+    const later = () => { let ok!: () => void; const p = new Promise<void>((r) => { ok = r; }); return { p, ok }; };
+    const [fundA, waitsA, sentA, confirmA, fundB, waitsB] = [later(), later(), later(), later(), later(), later()];
+    const n0 = W.sim.seq;
+    const first = A.wal.deposit(DOOR, source(W, { funded: fundA.p, waiting: waitsA.ok, sent: sentA.ok, confirmed: confirmA.p }).signer);
+    await waitsA.p;
+    wait(W, 3_601);
+    const second = A.wal.deposit(DOOR, source(W, { funded: fundB.p, waiting: waitsB.ok }).signer);
+    second.catch(() => {});
+    await waitsB.p;
+    fundA.ok();
+    await sentA.p;
+    wait(W, 10);
+    fundB.ok();
+    await expect(second).rejects.toMatchObject({ code: 'deposit-spacing' });
+    confirmA.ok();
+    await first;
+    expect(W.sim.seq - n0).toBe(1n);
+    expect(A.wal.pendingOneTime()).toHaveLength(1);
+  }, 120_000);
+
+  it('D17: the pieces of one chained funding pass each other\'s gates; another deposit waits for them', async () => {
+    const W = world();
+    const A = W.mk();
+    await A.wal.create({ mode: 'recoverable' });
+    await A.wal.sync();
+    const chain = 'c'.repeat(32);
+    const n0 = W.sim.seq;
+    await A.wal.deposit(DOOR, source(W).signer, { chain });
+    await A.wal.deposit(DOOR, source(W).signer, { chain });
+    expect(W.sim.seq - n0).toBe(2n);
+    await expect(A.wal.deposit(DOOR, source(W).signer)).rejects.toMatchObject({ code: 'deposit-spacing' });
+  }, 120_000);
+
+  it('after a restore from the words, the first funder the synced windows show for a key found again is its funder; other wallets stay unknown (merge-2026-11-08 repair)', async () => {
+    const W = world();
+    const A = W.mk();
+    const { words } = await A.wal.create({ mode: 'recoverable' });
+    await A.wal.sync();
+    const P = fresh();
+    await A.wal.deposit(DOOR, source(W, { funder: P.toBytes(), funders: async () => [P.toBase58()] }).signer);
+    expect(A.wal.selfLinkFor(P.toBase58())).toEqual({ kind: 'funder', address: P.toBase58() });
+    W.sim.endEpoch();
+    W.sim.endEpoch();
+    const B = W.mk();
+    await B.wal.restore({ words, mode: 'recoverable' });
+    await B.wal.sync();
+    expect(B.wal.selfLinkFor(addressOf(words, 0n))).toEqual({ kind: 'own-deposit-wallet', address: addressOf(words, 0n) });
+    // an exit to P is the user's own withdrawal (the exit guard, the dilution), as before the restore
+    expect(B.wal.selfLinkFor(P.toBase58())).toEqual({ kind: 'funder', address: P.toBase58() });
+    // the key's other funders could not come back with the words: any other wallet still asks first (fix3)
+    expect(B.wal.selfLinkFor(fresh().toBase58())).toMatchObject({ kind: 'funders-unknown' });
+  }, 120_000);
+
+  it('fix 6 with option d (merge-2026-11-08 repair): two one-time deposits one wallet funded are that wallet one hop back, so the payment they would make together carries the notice', async () => {
+    // a payment of 0.08 SOL: R(a + F) = 0.1 SOL, the two 0.05 SOL deposits. 25 strangers of 0.05 SOL (their pairs make
+    // the sum, by address), then 25 of 0.5 SOL (the crowd and the timing): only the sum one hop back is short
+    const guardOf = async (window: (Uint8Array | undefined)[], read: (string | null)[]) => {
+      const W = world();
+      const A = W.mk();
+      await A.wal.create({ mode: 'recoverable' });
+      await A.wal.sync();
+      for (let i = 0; i < 2; i++) {
+        if (i) wait(W, 3_601);
+        const r = read[i];
+        await A.wal.deposit(DOOR, source(W, { funder: window[i], funders: async () => { if (r === null) throw new Error('read failed'); return [r]; } }).signer);
+      }
+      crowd(W.sim, 25, DOOR);
+      crowd(W.sim, 25, 500_000_000n);
+      W.sim.endEpoch(); W.sim.endEpoch(); W.sim.endEpoch();
+      wait(W, 400);
+      await A.wal.sync();
+      expect(A.wal.balance().v2.ready).toBe(2n * DOOR);
+      return A.wal.planPayment({ to: { kind: 'claim' }, amountLamports: 80_000_000n }).guard;
+    };
+    const sum = (g: { reasons: { code: string; blocking: boolean; crowd?: number }[] }) => g.reasons.find((r) => r.code === 'top-up-sum');
+    const P = fresh();
+    // the windows show P as both keys' first funder
+    const byWindow = await guardOf([P.toBytes(), P.toBytes()], [P.toBase58(), P.toBase58()]);
+    expect(sum(byWindow)).toMatchObject({ blocking: true, crowd: 1 });
+    expect(byWindow).toMatchObject({ verdict: 'send', notice: true });
+    // windows without funders: the funders the wallet read after each funding link them (own.links)
+    const byRecord = await guardOf([undefined, undefined], [P.toBase58(), P.toBase58()]);
+    expect(sum(byRecord)).toMatchObject({ blocking: true, crowd: 1 });
+    expect(byRecord.notice).toBe(true);
+    // funders that could not be read, windows without them: they may be one wallet (fix3: unknown is not none)
+    const unread = await guardOf([undefined, undefined], [null, null]);
+    expect(sum(unread)).toMatchObject({ blocking: true, crowd: 1 });
+    expect(unread.notice).toBe(true);
+    // positive control: two funders nothing links, the same pool: no notice (the crowd, the timing and the pairs pass)
+    const P2 = fresh();
+    const apart = await guardOf([P.toBytes(), P2.toBytes()], [P.toBase58(), P2.toBase58()]);
+    expect(sum(apart)).toBeUndefined();
+    expect(apart.verdict).toBe('send');
+    expect(apart.notice).toBeFalsy();
+  }, 240_000);
 
   it('create takes the master secret it is given (words mode)', async () => {
     const W = world();

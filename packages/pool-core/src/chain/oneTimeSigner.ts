@@ -110,7 +110,7 @@ export function oneTimeKeys(o: OneTimeSignerOptions): OneTimeKeys {
   };
 }
 
-export function oneTimeSigner(o: OneTimeSignerOptions, key: { index: bigint; seed: Uint8Array; address: string }, b: { resume?: boolean } = {}): DepositSigner {
+export function oneTimeSigner(o: OneTimeSignerOptions, key: { index: bigint; seed: Uint8Array; address: string }, b: { resume?: boolean; beforeBroadcast?: () => void } = {}): DepositSigner {
   const kp = Keypair.fromSeed(key.seed);
   if (kp.publicKey.toBase58() !== key.address) throw new Error('one-time key: the seed does not give this address');
   const pollMs = o.pollMs ?? 3_000;
@@ -162,6 +162,9 @@ export function oneTimeSigner(o: OneTimeSignerOptions, key: { index: bigint; see
           }
           ixs.push(SystemProgram.transfer({ fromPubkey: kp.publicKey, toPubkey: new PublicKey(back), lamports: st.excess }));
         }
+        // D17 (merge-2026-11-08 repair): the core's spacing check, at the moment the deposit would go out (the funding may
+        // have arrived long after the press); a refusal leaves the funding on the key and the deposit pending
+        b.beforeBroadcast?.();
         const bh = await o.connection.getLatestBlockhash('confirmed');
         const tx = new Transaction({ feePayer: kp.publicKey, recentBlockhash: bh.blockhash }).add(...ixs);
         tx.sign(kp);

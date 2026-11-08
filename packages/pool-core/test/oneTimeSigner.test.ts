@@ -210,4 +210,27 @@ describe('the one-time key signer', () => {
     const bound = oneTimeKeys(opts(c, screen())).bind(key);
     expect(bound.address).toBe(key.address);
   });
+
+  it('D17 (merge-2026-11-08 repair): the core\'s spacing gate runs once the key is funded, right before it signs; a refusal sends nothing and is not "not sent"', async () => {
+    const order: string[] = [];
+    const a = conn([0n, NEED]);
+    a.raw.getLatestBlockhash.mockImplementation(async () => { order.push('blockhash'); return { blockhash: new PublicKey(new Uint8Array(32).fill(8)).toBase58(), lastValidBlockHeight: 100 }; });
+    const s = screen();
+    await oneTimeSigner(opts(a.c, s), key, { beforeBroadcast: () => { order.push(`gate after ${s.updates.length} reads, ${s.updates.at(-1)!.state.kind}`); } }).sendDeposit(DOOR, X);
+    expect(order).toEqual(['gate after 2 reads, exact', 'blockhash']);
+    expect(a.sent).toHaveLength(1);
+    // too soon: it throws, nothing is broadcast, and the key keeps its funding (the deposit stays pending)
+    const b = conn([NEED]);
+    const s2 = screen();
+    const spacing = Object.assign(new Error('one deposit per wallet at a time'), { code: 'deposit-spacing' });
+    const e = await oneTimeSigner(opts(b.c, s2), key, { beforeBroadcast: () => { throw spacing; } }).sendDeposit(DOOR, X).catch((x: unknown) => x);
+    expect(e).toBe(spacing);
+    expect((e as { depositNotSent?: boolean }).depositNotSent).toBeUndefined();
+    expect(b.raw.sendRawTransaction).not.toHaveBeenCalled();
+    expect(s2.closed()).toBe(1);
+    // the binding hands the gate on (OneTimeKeys.bind)
+    const c = conn([NEED]);
+    await expect(oneTimeKeys(opts(c.c, screen())).bind(key, { beforeBroadcast: () => { throw spacing; } }).sendDeposit(DOOR, X)).rejects.toBe(spacing);
+    expect(c.raw.sendRawTransaction).not.toHaveBeenCalled();
+  });
 });
