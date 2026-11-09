@@ -549,6 +549,7 @@ assertion \`left == right\` failed
   # build_one's stamp, against a model of cargo (a crate with a fingerprint is Fresh, any other compiles with the
   # flags of $sf): the second build_one call decides the verdict
   planted reject "overflow stamp: a rerun after a rejected build is read again"   overflow_rerun "$d" "" "" no
+  planted accept "overflow stamp: once the override is gone, the next run is green" overflow_rerun "$d" "" "-C overflow-checks=on" no
   planted accept "overflow stamp: a rerun after a passing build keeps its fresh crates" overflow_rerun "$d" "-C overflow-checks=on" "-C overflow-checks=on" no
   planted reject "overflow stamp: a crate another tool built after the stamp"    overflow_rerun "$d" "-C overflow-checks=on" "" yes
   planted reject "overflow stamp: a rejected build leaves no .so in the out dir"  overflow_so_left "$d"
