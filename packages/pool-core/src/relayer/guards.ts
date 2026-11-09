@@ -57,11 +57,17 @@ export interface AbuseConfig {
   maxQueued: number;
   /** flows (and migrations) started per clock hour, all clients together */
   flowsPerHour: number;
-  /** transactions one flow may send: tx A, 61 chunks, 16 fragments, 4 parts, the aggregation, the pool transactions */
+  /**
+   * transactions one flow may send: tx A, 61 chunks, 16 fragments, 4 parts, the aggregation, the pool transactions (1 to
+   * 3 stage writes, then vp_vjs), and one kept back for the close of an abandoned flow
+   */
   maxTxPerFlow: number;
   /** hard cap of lamports the float may commit per clock hour */
   floatLamportsPerHour: bigint;
-  /** lamports reserved against that cap when a flow starts (fees of every transaction of the flow, never refunded) */
+  /**
+   * lamports reserved against that cap when a flow starts, counted in the budget and the stop-loss: the signature fees
+   * of one clean flow (never refunded); the rent a flow fronts is counted apart (service.ts perFlowLamports)
+   */
   flowCostLamports: bigint;
   /** discreet submissions held for their slot at most */
   maxDiscreetStored: number;
@@ -103,9 +109,20 @@ export const DEFAULT_ABUSE: AbuseConfig = {
   maxRunning: 4,
   maxQueued: 32,
   flowsPerHour: 600,
-  maxTxPerFlow: 1 + 61 + 16 + 4 + 1 + 4 + 1, // the aggregation (D12, lane ext4-2); + 1: the close_per_flow of an abandoned flow (WP10)
+  // D28 (founder 2026-11-08): at most 88 = tx A 1 + chunks 61 + fragments 16 + parts 4 + the aggregation 1 (D12, lane
+  // ext4-2) + the pool transactions 4 (at most 3 stage writes: the largest stage payload is 2,200 bytes, two nullifier
+  // witnesses with all 26 siblings, in writes of STAGE_WRITE_BYTES 900; then vp_vjs) + 1 kept for the close of an
+  // abandoned flow (WP10). Pinned against the constants in test/relayerCosts.test.ts.
+  maxTxPerFlow: 1 + 61 + 16 + 4 + 1 + 4 + 1,
+  // at 430,000 per flow this cap admits at most 465 flows per clock hour, below flowsPerHour (it admitted 666 at 300,000)
   floatLamportsPerHour: 200_000_000n,
-  flowCostLamports: 300_000n,
+  // D29 (founder 2026-11-08, lane ext4-2 D14): 86 signatures at 5,000 lamports, the fees of one clean flow on the
+  // costlier path: a per-flow buffer (tx A signed by the key and the new buffer) with one stage write. A clean flow
+  // signs 84 + s times on an operator buffer and 85 + s on a per-flow buffer, s the stage writes (1 to 3, by the
+  // nullifier tree's fill): covered are operator flows with s <= 2 and per-flow flows with s = 1; NOT covered are a third
+  // stage write, any extra transaction (a resend that lands and fails, a 9123 or a config re-stage, an abort's release
+  // or close, opening the next tree), a priority fee (none today) and the rent a flow fronts (counted apart).
+  flowCostLamports: 430_000n,
   maxDiscreetStored: 256,
   breaker: { failures: 8, windowMs: 60_000, cooldownMs: 30_000 },
   lossLamportsPerDay: 250_000_000n,

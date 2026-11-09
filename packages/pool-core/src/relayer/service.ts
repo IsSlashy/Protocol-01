@@ -167,6 +167,19 @@ export const PER_FLOW_BUFFER_RENT = (BUFFER_BYTES + 128) * 6_960;
  *  (16,425,600); no devnet measurement exists at V61. */
 export const PER_FLOW_RECEIPTS_RENT = 29_844_480;
 
+/**
+ * What one flow may need at most from the relayer key (the budget's perFlowLamports): the rent it fronts (it comes back)
+ * and its fees. A per-flow buffer: the buffer and its 20 receipts. Operator buffers (WP10c): the leased receipts, the
+ * lease bond and two reservations, rent and bond (all back at the pool transaction or the clean abort); the buffer
+ * itself is the operator's fixed capacity. D12, confirmed as D28 (founder 2026-11-08): + the aggregate's rent,
+ * AGGREGATE_RENT 1,621,680, which the aggregation pays before the receipts' rent comes back in the same instruction.
+ * + flowCostLamports, the fees (D29: 430,000).
+ */
+export function perFlowLamports(o: { operator: boolean; bufferRentLamports: number; flowCostLamports: bigint }): bigint {
+  const rent = o.operator ? BigInt(PER_FLOW_RECEIPTS_RENT) + LEASE_BOND + 2n * (RES_RENT + RES_BOND) : BigInt(o.bufferRentLamports + PER_FLOW_RECEIPTS_RENT);
+  return rent + BigInt(AGGREGATE_RENT) + o.flowCostLamports;
+}
+
 /** The relayer's nullifier view: every landed nullifier and both nullifiers of every flow in flight. */
 export function nullifierView(landed: Iterable<string>, inFlight: ReadonlyMap<string, { nf2: string }>): Set<string> {
   const nfs = new Set(landed);
@@ -255,12 +268,7 @@ export function createService(c: ServiceConfig): Service {
   }
 
   const operatorPool = c.operatorBuffers?.length ? createOperatorPool(c.operatorBuffers) : null;
-  /** what one flow may need at most: buffer and receipts rent (it comes back) + the fees of every transaction */
-  // WP10c: with operator buffers a flow fronts the leased receipts' rent, the lease bond and two reservations (all
-  // back at the pool transaction or the clean abort) and its fees; the buffer itself is the operator's fixed capacity.
-  // D12: + the aggregate's rent, which the aggregation pays before the receipts' rent comes back in the same instruction
-  const perFlow = (operatorPool ? BigInt(PER_FLOW_RECEIPTS_RENT) + LEASE_BOND + 2n * (RES_RENT + RES_BOND) : BigInt(c.bufferRentLamports + PER_FLOW_RECEIPTS_RENT))
-    + BigInt(AGGREGATE_RENT) + (c.abuse?.flowCostLamports ?? DEFAULT_ABUSE.flowCostLamports);
+  const perFlow = perFlowLamports({ operator: !!operatorPool, bufferRentLamports: c.bufferRentLamports, flowCostLamports: c.abuse?.flowCostLamports ?? DEFAULT_ABUSE.flowCostLamports });
   const runner = createChainRunner({
     rpcs: c.wrapRpc ? rpcs.map((r, i) => c.wrapRpc!(r, i)) : rpcs, signer: c.signer, bufferRentLamports: c.bufferRentLamports, receiptsRentLamports: PER_FLOW_RECEIPTS_RENT,
     aggregateRentLamports: AGGREGATE_RENT, nftRentLamports: NFT_RENT,
