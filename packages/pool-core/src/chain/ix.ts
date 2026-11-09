@@ -88,6 +88,8 @@ export function vjsBudgetIxs(b: VjsBudget): TransactionInstruction[] {
   return [ComputeBudgetProgram.setComputeUnitLimit({ units: b.cuLimit }), ...(b.cuPrice > 0n ? [ComputeBudgetProgram.setComputeUnitPrice({ microLamports: b.cuPrice })] : [])];
 }
 export const sameVjsBudget = (a: VjsBudget, b: VjsBudget): boolean => a.cuLimit === b.cuLimit && a.cuPrice === b.cuPrice;
+/** the priority fee a pool transaction with budget `b` pays, in lamports: ceil(limit x price / 1,000,000), charged even when it fails */
+export const vjsPriorityFee = (b: VjsBudget): bigint => (BigInt(b.cuLimit) * b.cuPrice + 999_999n) / 1_000_000n;
 
 /** TREASURY_AUTHORITY of programs/zk_shielded/src/fee.rs (rotated 2026-10-04, founder point 11). */
 export const TREASURY_AUTHORITY = new PublicKey('9MXYTFcskcyU5G7WGvhBwaNA5jeyg9aM95qjZPNLnLYb');

@@ -30,7 +30,7 @@ describe('D25: whose flow a live lease holds', () => {
     expect(CHUNKS_FULL).toBe((1n << 61n) - 1n);
     expect(BUF_PROOF + PAYLOAD_BYTES).toBe(BUFFER_BYTES);
     expect(RESUME_MIN_SLOTS).toBe(150);
-    expect(RESUME_HOLD_MS).toBe(60_000);
+    expect(RESUME_HOLD_MS).toBe(900_000); // the backstop only (review 2026-11-09): the hold ends with its job
   });
 
   it('a lease is the job\'s when every written chunk holds the job\'s bytes; none written names no job', () => {
@@ -166,8 +166,8 @@ describe('D25: the pool-transaction journal', () => {
     expect(sent.length).toBe(0);
   });
 
-  it('failed, or expired unknown (block height past its last valid one): the job runs as new', async () => {
-    for (const [st, h] of [['err', 10], [null, 501]] as const) {
+  it('failed, or expired unknown (block height past its last valid one and the margin of 10): the job runs as new', async () => {
+    for (const [st, h] of [['err', 10], [null, 511]] as const) {
       const j = new MemoryStore();
       await put(j, 'J4', ['old'], 500);
       const sent: TransactionInstruction[][] = [];

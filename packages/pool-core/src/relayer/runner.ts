@@ -15,7 +15,7 @@ import { withCuLimit } from '../chain/cuLimits';
 import { decodeStatement, type Statement } from '../vjs';
 import { bufferPayload } from '../vjs';
 import { planFlow, stageWrites } from '../chain/flow';
-import { aggregateOf, closePerFlow, ed25519Ix, initPerFlowBuffer, LAUNCH_VJS_BUDGET, receiptsOf, sameVjsBudget, vjsBudgetIxs, VJS_BUDGET_ERROR, vpMigrateV1, vpSweepMigrate, type PoolAccounts, type VjsBudget } from '../chain/ix';
+import { aggregateOf, closePerFlow, ed25519Ix, initPerFlowBuffer, LAUNCH_VJS_BUDGET, receiptsOf, sameVjsBudget, vjsBudgetIxs, vjsPriorityFee, VJS_BUDGET_ERROR, vpMigrateV1, vpSweepMigrate, type PoolAccounts, type VjsBudget } from '../chain/ix';
 import { pkFromLimbs } from '../vjs';
 import type { MigrationRequest } from '../migrate';
 import { stagePayload, type NfModel } from '../chain/nft';
@@ -23,7 +23,9 @@ import type { Submission } from './submission';
 import type { FlowTransport } from './index';
 import { decodeLease, decodeReservation, LEASE_BOND, leaseBuffer, OPERATOR_LEASE_MAX_SLOTS, releaseLease, RES_BOND, RES_RENT, reservationPda, vpReserve, type LeaseState } from '../chain/operator';
 import type { KeyValueStore } from '../vault';
-import { CHUNKS_FULL, holdsPayload, isWritten, RESUME_MIN_SLOTS, verifiedOf, writtenChunks, type ResumeState } from './resume';
+import { CHUNKS_FULL, holdsPayload, isWritten, RESUME_MIN_SLOTS, trustedReceipts, writtenChunks, type ResumeState } from './resume';
+import { FRAGMENTS } from '../constants';
+import { MAX_POOL_PRIORITY_FEE_LAMPORTS } from './guards';
 import { pdas } from '../chain/ix';
 import type { OperatorPool } from './operatorPool';
 
@@ -143,6 +145,15 @@ export interface ChainRunnerConfig {
   /** run2 relayer (D25): a live lease with fewer slots left than this is released and leased again, not resumed */
   resumeMinSlots?: number;
   /**
+   * run2 relayer review (2026-11-09): the most priority fee one flow's pool transactions may cost in all (lamports,
+   * ceil(P_CULIM x P_CUPRICE / 1,000,000) each; default guards.ts MAX_POOL_PRIORITY_FEE_LAMPORTS). P_CUPRICE has no
+   * bound on chain and comes from an RPC read: past this the pool transaction is not sent and the flow is cut.
+   */
+  maxPriorityFeeLamports?: bigint;
+  /** test hook: the longest wait of priorPool (default JOURNAL_WAIT_MS) and its poll interval (default 1,000 ms) */
+  journalWaitMs?: number;
+  journalPollMs?: number;
+  /**
    * speed2-2026-10-15 item 2: the era of every flow (the worker's own, pa().era), so an operator-buffer flow reads its
    * reservations while the pool accounts are read; pa().era must equal it before tx A. Absent: they wait for pa().
    */
@@ -162,6 +173,26 @@ interface PoolJournal { sigs: string[]; lvbh: number }
 export const BLOCKHASH_LIFE_BLOCKS = 150;
 /** D25: the longest wait for the pool transactions of a killed run to land or expire (a blockhash lives about 60 s) */
 export const JOURNAL_WAIT_MS = 120_000;
+/**
+ * Review 2026-11-09: blocks past a journalled signature's last valid block height before it counts as expired. The
+ * height and the statuses may come from two nodes of one provider, not at the same block; a parameter, not a measurement.
+ */
+export const JOURNAL_EXPIRY_MARGIN_BLOCKS = 10;
+/**
+ * Review 2026-11-09 (priorPool failed open): the wait ended with a pool transaction of an earlier run that may still
+ * land (slow blocks, status reads failing). The job does not run beside it: the flow fails with this message and the
+ * journal entry stays for the next run.
+ */
+export const UNSETTLED = 'pool: an earlier pool transaction of this job is not settled';
+/** what priorPool found: a landed signature, nothing that can land any more, or the wait ran out */
+type Prior = { landed: string } | 'clear' | 'unsettled';
+/** every promise settled, then the first failure if any: nothing of a stage is still being sent when it gives up */
+async function allSettled<T>(ps: readonly Promise<T>[]): Promise<T[]> {
+  const r = await Promise.allSettled(ps);
+  const bad = r.find((x): x is PromiseRejectedResult => x.status === 'rejected');
+  if (bad) throw bad.reason;
+  return r.map((x) => (x as PromiseFulfilledResult<T>).value);
+}
 const toHexId = (b: Uint8Array) => Buffer.from(b.subarray(0, 16)).toString('hex');
 
 export interface BufferBook {
@@ -416,51 +447,74 @@ export function createChainRunner(cfg: ChainRunnerConfig): FlowTransport & Buffe
       // D25: the pool transactions an earlier run of this job signed (a killed worker): none may land beside a new one
       // The entry is removed once its signatures are settled (landed, failed or expired) or the flow landed; a flow that
       // fails keeps it, so the next run of the job (the relayer's retry, or a restarted worker's) waits for them first.
+      // Review 2026-11-09: a wait that runs out with a signature still unknown fails the flow (UNSETTLED), entry kept.
       const jkey = `pool:${opts.jobId ?? toHexId(decodeStatement(sub.statement).nf1)}`;
       const prior = await priorPool(jkey);
+      if (prior === 'unsettled') throw new Error(UNSETTLED);
       await cfg.journal?.delete(jkey).catch(() => {});
-      if (prior) return prior;
+      if (prior !== 'clear') return prior.landed;
       const sig = await runFlowOnce(sub, opts, jkey);
       await cfg.journal?.delete(jkey).catch(() => {});
       return sig;
     },
     async landedBefore(jobId: string) {
       // D25: asked by a restarted worker before it takes a persisted job in again; the entry stays unless it landed
-      // (runFlow reads it again, and settles it, if the job runs)
+      // (runFlow reads it again, and settles it, if the job runs). Rejects with UNSETTLED when the wait ran out.
       const jkey = `pool:${jobId}`;
-      const sig = await priorPool(jkey);
-      if (sig) await cfg.journal?.delete(jkey).catch(() => {});
-      return sig;
+      const prior = await priorPool(jkey);
+      if (prior === 'unsettled') throw new Error(UNSETTLED);
+      if (prior === 'clear') return null;
+      await cfg.journal?.delete(jkey).catch(() => {});
+      return prior.landed;
     },
   };
 
   /**
    * D25: the journal of an earlier run of this job. A signature that landed: the flow is done, its signature is the
-   * answer. Otherwise the runner waits, polling, until each signature is known or its blockhash has expired (the
-   * block height passed its lastValidBlockHeight), at most JOURNAL_WAIT_MS; then the job runs as new.
+   * answer. Otherwise the runner waits, polling, until each signature is known failed or its blockhash has expired (the
+   * block height passed its lastValidBlockHeight by JOURNAL_EXPIRY_MARGIN_BLOCKS), at most JOURNAL_WAIT_MS.
+   * Review 2026-11-09, fail closed: a status or height read that fails is read again, never taken as "unknown"; an entry
+   * that cannot be read, or an endpoint without a status reader, waits a whole blockhash life from now (whatever was
+   * signed before is then expired); when the wait runs out the answer is 'unsettled', never "run as new".
    */
-  async function priorPool(key: string): Promise<string | null> {
-    const raw = cfg.journal ? await cfg.journal.get(key).catch(() => undefined) : undefined;
-    if (!raw) return null;
-    let j: PoolJournal;
-    try { j = JSON.parse(new TextDecoder().decode(raw)) as PoolJournal; } catch { return null; }
+  async function priorPool(key: string): Promise<Prior> {
+    if (!cfg.journal) return 'clear';
+    let raw: Uint8Array | undefined;
+    try { raw = await cfg.journal.get(key); } catch { return 'unsettled'; }
+    if (!raw) return 'clear';
+    let j: PoolJournal | null = null;
+    try {
+      const x = JSON.parse(new TextDecoder().decode(raw)) as PoolJournal;
+      if (Array.isArray(x.sigs) && x.sigs.every((g) => typeof g === 'string') && Number.isFinite(x.lvbh)) j = x;
+    } catch { /* unreadable: the wait below */ }
+    if (j && j.sigs.length === 0) return 'clear';
     const rpc = cfg.rpcs[0];
-    if (!rpc.status || !j.sigs?.length) return null;
+    const sigs = j?.sigs ?? [];
+    const status = j && rpc.status ? () => Promise.all(sigs.map((x) => rpc.status!(x))) : null;
+    let lvbh: number | null = status && j ? j.lvbh : null;
     const t0 = Date.now();
     for (;;) {
-      const sts = await Promise.all(j.sigs.map((x) => rpc.status!(x).catch(() => null)));
-      const ok = sts.findIndex((x) => x === 'ok');
-      if (ok >= 0) { cfg.log?.('resume: the pool transaction of the earlier run landed'); return j.sigs[ok]; }
-      if (sts.every((x) => x === 'err')) return null;
-      const height = (await rpc.latestBlockhash()).lastValidBlockHeight - BLOCKHASH_LIFE_BLOCKS;
-      if (height > j.lvbh) {
-        // expired: one last read, in case it landed just before
-        const again = await Promise.all(j.sigs.map((x) => rpc.status!(x).catch(() => null)));
-        const k = again.findIndex((x) => x === 'ok');
-        return k >= 0 ? j.sigs[k] : null;
+      try {
+        const sts = status ? await status() : null;
+        const ok = sts ? sts.findIndex((x) => x === 'ok') : -1;
+        if (ok >= 0) { cfg.log?.('resume: the pool transaction of the earlier run landed'); return { landed: sigs[ok] }; }
+        if (sts && sts.every((x) => x === 'err')) return 'clear';
+        const height = (await rpc.latestBlockhash()).lastValidBlockHeight - BLOCKHASH_LIFE_BLOCKS;
+        if (lvbh === null) lvbh = height + BLOCKHASH_LIFE_BLOCKS;
+        if (height > lvbh + JOURNAL_EXPIRY_MARGIN_BLOCKS) {
+          if (!status) return 'clear';
+          // expired: one last read, in case it landed just before
+          const again = await status();
+          const k = again.findIndex((x) => x === 'ok');
+          if (k >= 0) cfg.log?.('resume: the pool transaction of the earlier run landed');
+          return k >= 0 ? { landed: sigs[k] } : 'clear';
+        }
+      } catch { /* a read failed: read again */ }
+      if (Date.now() - t0 > (cfg.journalWaitMs ?? JOURNAL_WAIT_MS)) {
+        cfg.log?.('resume: a pool transaction of the earlier run is still not settled');
+        return 'unsettled';
       }
-      if (Date.now() - t0 > JOURNAL_WAIT_MS) return null;
-      await new Promise((r) => setTimeout(r, 1_000));
+      await new Promise((r) => setTimeout(r, cfg.journalPollMs ?? 1_000));
     }
   }
 
@@ -556,7 +610,9 @@ export function createChainRunner(cfg: ChainRunnerConfig): FlowTransport & Buffe
       /**
        * D25: what the live lease `rec` of this key holds of this job's flow, or null: not this job's chunks (or none
        * written), fewer than resumeMinSlots before its expiry, or no account reader. The receipts' states count only
-       * once every chunk is written (the runner verifies after the last chunk; before that they are verified again).
+       * once every chunk is written (the runner verifies after the last chunk; before that they are verified again),
+       * and a fragment receipt only when its transcript state is the one of a part this key verified (resume.ts
+       * trustedReceipts, review 2026-11-09: anyone can set a fragment receipt's state byte over the previous lease's bytes).
        */
       async function resumable(buf: PublicKey, rec: LeaseState): Promise<ResumeState | null> {
         if (!cfg.account || !cfg.slot) return null;
@@ -571,7 +627,7 @@ export function createChainRunner(cfg: ChainRunnerConfig): FlowTransport & Buffe
         const verified = aggregated
           ? receiptsOf(buf, rec.nonce).map(() => true)
           : written === CHUNKS_FULL
-            ? verifiedOf(await Promise.all(receiptsOf(buf, rec.nonce).map((k) => cfg.account!(k))))
+            ? trustedReceipts(await Promise.all(receiptsOf(buf, rec.nonce).map((k) => cfg.account!(k))), FRAGMENTS)
             : receiptsOf(buf, rec.nonce).map(() => false);
         return { written, verified, aggregated };
       }
@@ -628,7 +684,8 @@ export function createChainRunner(cfg: ChainRunnerConfig): FlowTransport & Buffe
           }
           nonce = n;
           // what the flow holds out: the lease bond and the receipts' rent (the aggregate's once aggregated)
-          const out = LEASE_BOND + BigInt(resume?.aggregated ? (cfg.aggregateRentLamports ?? 0) : (cfg.receiptsRentLamports ?? 0)) + (r.ix ? 2n * (RES_RENT + RES_BOND) : 0n);
+          // (review 2026-11-09: the two reservations are out of the key whether this run paid them or an earlier one did)
+          const out = LEASE_BOND + BigInt(resume?.aggregated ? (cfg.aggregateRentLamports ?? 0) : (cfg.receiptsRentLamports ?? 0)) + 2n * (RES_RENT + RES_BOND);
           opOut += out;
           held = out;
           // D12: from the aggregation on, the lease holds the aggregate's rent, not the receipts'
@@ -689,8 +746,22 @@ export function createChainRunner(cfg: ChainRunnerConfig): FlowTransport & Buffe
         // D25: a resumed flow sends only the chunks its bitmap lacks and the verify transactions of its unverified receipts
         const chunkTxs = resume ? plan.chunks.filter((_, c) => !isWritten(resume.written, c)) : plan.chunks;
         const verifyTxs = resume ? plan.verify.filter((_, f) => !resume.verified[f]) : plan.verify;
-        await stage('chunks', () => Promise.all(chunkTxs.map((ixs) => send(ixs, [], next(), mid))));
-        await stage('verify', () => Promise.all(verifyTxs.map((ixs) => send(ixs, [], next(), mid))));
+        const aggAddr = aggregateOf(bufferKey, lease?.nonce);
+        const aggLanded = cfg.account ? async () => (await cfg.account!(aggAddr)) !== null : undefined;
+        const aggExists = async () => !!aggLanded && (await aggLanded().catch(() => false));
+        // Review 2026-11-09: a stage that fails waits for every transaction of it to settle before the flow gives up
+        // (as the stage writes do): a chunk write names no lease nonce, so one still being sent when the lease is
+        // released could land in the next job's lease on this buffer and overwrite its chunk
+        const later = <T>(f: () => Promise<T>) => Promise.resolve().then(f);
+        await stage('chunks', () => allSettled(chunkTxs.map((ixs) => later(() => send(ixs, [], next(), mid)))));
+        // D25, review 2026-11-09: on a resumed flow the killed worker's aggregation may land while these go out (it was
+        // in flight at the kill): it closes the receipts and a verify then fails on a program error. With the aggregate
+        // there, every receipt was verified: the refusal counts as done
+        const verifyOne = (ixs: TransactionInstruction[]) => later(() => send(ixs, [], next(), mid)).catch(async (e: unknown) => {
+          if (resume && PROGRAM_ERROR.test((e as Error).message ?? '') && (await aggExists())) return 'aggregated before';
+          throw e;
+        });
+        await stage('verify', () => allSettled(verifyTxs.map(verifyOne)));
         // D12: the aggregation, once every receipt is written; the stage writes still overlap it. It landed when its
         // aggregate exists (one address per buffer and nonce, never written twice)
         // run2 relayer (task 4): the config's compute budget, read while the aggregation lands (one account read); a
@@ -699,16 +770,27 @@ export function createChainRunner(cfg: ChainRunnerConfig): FlowTransport & Buffe
         const readBudget = cfg.vjsBudget ?? (async () => (await cfg.pa()).vjsBudget ?? LAUNCH_VJS_BUDGET);
         const budgetP = readBudget();
         budgetP.catch(() => {});
-        const aggAddr = aggregateOf(bufferKey, lease?.nonce);
-        const aggLanded = cfg.account ? async () => (await cfg.account!(aggAddr)) !== null : undefined;
-        // D25: a resumed flow whose aggregate exists skips it; on a resumed flow, an aggregation refused because the
-        // aggregate exists (the killed run's, landed after the restart read the chain) counts as done: one address per
-        // buffer and nonce, written only by this lessee
-        const aggregate = resume?.aggregated
-          ? Promise.resolve().then(() => { aggSeen = true; return 'resumed'; })
-          : send(plan.aggregate, [], next(), mid, aggLanded)
-            .catch(async (e: unknown) => { if (resume && aggLanded && (await aggLanded().catch(() => false))) return 'landed before'; throw e; })
-            .then((s) => { aggSeen = true; onAggregated(); return s; });
+        // D25: a resumed flow whose aggregate exists skips it (read again here: the killed run's aggregation may have
+        // landed after the restart read the chain); an aggregation refused because the aggregate exists counts as done:
+        // one address per buffer and nonce, written only by this lessee. Review 2026-11-09: any other program refusal of
+        // a resumed flow's aggregation means a receipt this run trusted does not hold (the set must share one transcript
+        // state): every receipt is verified again, once, then the aggregation is sent again
+        const aggregate = (async (): Promise<string> => {
+          if (resume?.aggregated) return 'resumed';
+          if (resume && (await aggExists())) return 'landed before';
+          try {
+            return await send(plan.aggregate, [], next(), mid, aggLanded);
+          } catch (e) {
+            if (!resume) throw e;
+            if (await aggExists()) return 'landed before';
+            if (!PROGRAM_ERROR.test((e as Error).message ?? '')) throw e;
+            cfg.log?.('operator: the aggregation of the resumed flow was refused, every receipt is verified again');
+            await allSettled(plan.verify.map(verifyOne));
+            if (await aggExists()) return 'landed before';
+            return await send(plan.aggregate, [], next(), mid, aggLanded);
+          }
+        })().then((how) => { aggSeen = true; if (how !== 'resumed') onAggregated(); return how; });
+        aggregate.catch(() => {});
         await stage('aggregate', () => Promise.all([aggregate, stageDone]));
         // the pool transaction landed when its reservations are gone (consumed by it alone)
         const vjsLanded = cfg.account ? async () => (await cfg.account!(reservations[0])) === null : undefined;
@@ -737,12 +819,27 @@ export function createChainRunner(cfg: ChainRunnerConfig): FlowTransport & Buffe
           // runner re-reads the model, re-stages it and sends the pool transaction again, at most twice (not a claim)
           // run2 relayer (task 4): a config apply between the budget read and the pool transaction (9133): the runner
           // reads the new budget and sends the pool transaction again with it, at most twice
+          // review 2026-11-09: the priority fee this flow's pool transactions may cost in all (charged on a refused one
+          // too); past the ceiling nothing is sent: P_CUPRICE has no bound on chain and is taken from an RPC read
+          const feeCap = cfg.maxPriorityFeeLamports ?? MAX_POOL_PRIORITY_FEE_LAMPORTS;
+          let priority = 0n;
+          /** review 2026-11-09: another pool transaction this run signed (a re-signed send) that landed meanwhile */
+          const wonBefore = async (): Promise<string | null> => {
+            if (journal.sigs.length < 2 || !rpc0.status) return null;
+            for (const x of journal.sigs) if ((await rpc0.status(x).catch(() => null)) === 'ok') return x;
+            return null;
+          };
           for (let stale = 0, rebudget = 0; ;) {
             try {
+              const fee = vjsPriorityFee(budget);
+              if (priority + fee > feeCap) throw new Error(`pool: priority fee ${priority + fee} lamports (${budget.cuLimit} CU at ${budget.cuPrice} micro-lamports) above the ceiling ${feeCap}`);
+              priority += fee;
               const ixs = poolIxs(budget);
               return await (alt ? sendV0(ixs, rpc0, alt, vjsLanded, journaled) : sendWith(ixs, vjsLanded, journaled));
             } catch (e) {
               const m = (e as Error).message ?? '';
+              // a program refusal of this pool transaction while an earlier signature of this run landed: the flow is done
+              if (PROGRAM_ERROR.test(m)) { const won = await wonBefore(); if (won) return won; }
               if (customCode(m, VJS_BUDGET_ERROR) && rebudget < 2) { rebudget++; budget = await newerBudget(budget, e); continue; }
               if (claim || stale >= 2 || !customCode(m, 9123)) throw e;
               stale++;

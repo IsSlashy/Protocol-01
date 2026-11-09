@@ -38,8 +38,14 @@ export interface FlowTransport {
    * run2 relayer (D25): the signature of a pool transaction an earlier run of this job (a killed worker) sent and that
    * landed, or null. A restarted worker asks it before taking a persisted job in again: once that transaction landed,
    * its nullifiers are spent and the cheap checks would refuse the job ('nullifier') although its payment went through.
+   * Rejects when such a transaction may still land and its wait ran out (runner.ts UNSETTLED).
    */
   landedBefore?(jobId: string): Promise<string | null>;
+  /**
+   * run2 relayer review (2026-11-09): the job left this relayer (landed, refused, shed, failed, or stored for a
+   * discreet release). What a restarted worker kept for it and it never took (D25: the lease of its flow) is given back.
+   */
+  ended?(jobId: string): void;
 }
 
 /** WP10c: what a sender may learn of its own job, by the id only it and the relayer can compute (jobIdOf) */
@@ -121,8 +127,9 @@ export interface Relayer {
   /**
    * WP10c durable worker: after a restart, the jobs accepted before it (persisted in the store) run again through
    * every check, and the stored discreet sends are counted again. Returns the number of jobs taken back.
+   * `first` (run2 relayer, D25): the ids of the jobs a lease was kept for; they are taken first and start at once.
    */
-  resume(): Promise<number>;
+  resume(first?: readonly string[]): Promise<number>;
   /** (a) the cheap path alone, synchronous: the reason a body is refused before any work, or null */
   screen(body: Uint8Array): CheapReject | null;
   /** (g) aggregate counters: numbers by reason, no id, no nullifier, no address, no time finer than the hour */
@@ -133,7 +140,7 @@ export interface Relayer {
 }
 
 /** RPC-side failures that say nothing about the submission itself */
-const TRANSIENT = /fetch failed|ECONNRESET|ETIMEDOUT|EAI_AGAIN|socket hang up|timed? ?out|\b(?:429|502|503|504)\b|block height exceeded|Blockhash not found|TransactionExpired/i;
+const TRANSIENT = /fetch failed|ECONNRESET|ETIMEDOUT|EAI_AGAIN|socket hang up|timed? ?out|\b(?:429|502|503|504)\b|block height exceeded|Blockhash not found|TransactionExpired|no fresh blockhash|earlier pool transaction of this job is not settled/i;
 /** errors the program gave about the submission itself: final whatever else the text carries */
 const PROGRAM_ERROR = /custom program error|InstructionError/;
 
@@ -228,14 +235,23 @@ export function createRelayer(cfg: RelayerConfig): Relayer {
   };
   const reserve = (st: Statement) => { inFlight.add(toHex(st.nf1)); inFlight.add(toHex(st.nf2)); };
   const release = (st: Statement) => { inFlight.delete(toHex(st.nf1)); inFlight.delete(toHex(st.nf2)); };
-  function localState(v: RelayerPoolView): LocalState {
+  /** `own`: the statement of a job a restart took back, whose nullifiers this relayer itself holds in flight for it */
+  function localState(v: RelayerPoolView, own?: Statement): LocalState {
     const at = fetchedAt.get(v) ?? cached?.at;
     const age = at !== undefined ? Math.max(0, Math.floor((now() - at) / slotMs)) : 0;
+    const mine = own ? new Set([toHex(own.nf1), toHex(own.nf2)]) : null;
     return {
       era: v.era, slot: v.slot + BigInt(age), stageSlots: v.stageSlots, marginSlots: v.marginSlots,
-      known: (h) => landedNf.has(h) || v.nullifiers.has(h), inFlight: (h) => inFlight.has(h), bounds: cfg.bounds ?? v.bounds,
+      known: (h) => landedNf.has(h) || v.nullifiers.has(h), inFlight: (h) => inFlight.has(h) && !mine?.has(h), bounds: cfg.bounds ?? v.bounds,
     };
   }
+  /** whether job `id` is held here now (queued, running or stored): its status and its persisted copy are its own */
+  const heldNow = (id: string): boolean => {
+    const j = jobs.get(id);
+    return !!j && now() - j.at <= 3_600_000 && /^(queued|running|discreet)$/.test(j.s.state);
+  };
+  /** D25: the jobs a restarted worker kept a lease for (resume): they start at once, past the queue */
+  const keptFor = new Set<string>();
   /** the part of the cheap checks that needs no state at all (field bounds, the pair of nullifiers) */
   function structural(st: Statement): CheapReject | null {
     return cheapReject(st, {
@@ -331,40 +347,59 @@ export function createRelayer(cfg: RelayerConfig): Relayer {
   // digest of the body each listed job came with (a copy is the same bytes; no IP, kept in memory like the status)
   const taking = new Set<string>();
   const bodyOf = new Map<string, string>();
-  async function handle(body: Uint8Array): Promise<void> {
+  /**
+   * `own` (run2 relayer review 2026-11-09): the body is a persisted job a restarted worker takes back (resume): its
+   * nullifiers are already held in flight for it, its status reads 'running' and its copy is still in the store; every
+   * way out of here that does not run it gives all three back.
+   */
+  async function handle(body: Uint8Array, own = false): Promise<void> {
     adm.received();
     const p = parse(body);
     if (typeof p === 'string') { reject(p); return; }
     const { sub, st } = p;
     for (const f of ['mode', 'kind', 'statement', 'proof', 'record_1', 'record_2', 'recipient']) fields.add(f);
     if (sub.kind === 'cover' || !st) return;
+    const id = jobIdOf(sub.statement);
     // (a) cheap checks: field bounds first (no state), then the cached view and our own sets (no RPC on this path)
     const pre = structural(st);
-    if (pre) { reject(pre); return; }
+    if (pre) {
+      reject(pre);
+      if (own) { release(st); mark(id, { state: 'refused', reason: pre }); await unpersist(id); cfg.transport.ended?.(id); }
+      return;
+    }
     // fix-2026-10-11 D1: a submission the sender sent again (its answer was lost: a timeout or a 5xx on the way) is the
     // job this relayer already holds: never a second flow, and its status and its persisted copy stay that job's. Only
     // the same bytes are a copy (another body for the same statement, an invalid proof for instance, is checked as
     // before), and only of a job still held or landed (a refused or failed one is checked again, as before: R1)
-    const id = jobIdOf(sub.statement);
     const digest = toHex(sha256(body).subarray(0, 16));
     const held = jobs.get(id);
     const holds = !!held && now() - held.at <= 3_600_000 && /^(queued|running|discreet|landed)$/.test(held.s.state);
-    if (bodyOf.get(id) === digest && (taking.has(id) || holds)) { adm.rejected('nullifier'); log('duplicate: the job is already held'); return; }
+    if (!own && bodyOf.get(id) === digest && (taking.has(id) || holds)) { adm.rejected('nullifier'); log('duplicate: the job is already held'); return; }
     bodyOf.delete(id);
     bodyOf.set(id, digest);
     while (bodyOf.size > JOBS_MAX) bodyOf.delete(bodyOf.keys().next().value as string);
     taking.add(id);
-    try { await take(body, sub, st, id); } finally { taking.delete(id); }
+    try { await take(body, sub, st, id, own); } finally { taking.delete(id); }
   }
-  async function take(body: Uint8Array, sub: Submission, st: Statement, id: string): Promise<void> {
+  async function take(body: Uint8Array, sub: Submission, st: Statement, id: string, own = false): Promise<void> {
     let v = await localView();
-    let local = cheapReject(st, localState(v));
+    let local = cheapReject(st, localState(v, own ? st : undefined));
     // a statement newer than the cached view waits for the next refresh (one per half second whatever the load)
     if (local === 'stale' && st.tLo > localState(v).slot && cached) {
       v = await refreshForNewer();
-      local = cheapReject(st, localState(v));
+      local = cheapReject(st, localState(v, own ? st : undefined));
     }
-    if (local) { reject(local); mark(id, { state: 'refused', reason: local }); await unpersist(id); return; }
+    if (local) {
+      reject(local);
+      // review 2026-11-09: another body for the statement of a job held here (queued, running, stored, or waiting on a
+      // restart) is refused without touching that job: its status and its persisted copy stay
+      if (!own && heldNow(id)) return;
+      if (own) release(st);
+      mark(id, { state: 'refused', reason: local });
+      await unpersist(id);
+      cfg.transport.ended?.(id);
+      return;
+    }
     // (b) one in-flight submission per nullifier; the bounded queue and the breaker come before any verification
     reserve(st);
     // WP10c: an accepted job is persisted before anything runs, so a restarted worker finishes it (resume)
@@ -401,9 +436,11 @@ export function createRelayer(cfg: RelayerConfig): Relayer {
       } finally {
         if (!keep) release(st);
         await unpersist(id);
+        keptFor.delete(id);
+        cfg.transport.ended?.(id);
       }
-    });
-    if (shed) { release(st); log(`shed: ${shed}`); mark(id, { state: 'refused', reason: `shed-${shed}` }); await unpersist(id); }
+    }, own && keptFor.has(id));
+    if (shed) { release(st); log(`shed: ${shed}`); mark(id, { state: 'refused', reason: `shed-${shed}` }); await unpersist(id); keptFor.delete(id); cfg.transport.ended?.(id); }
   }
 
   // the budget reserved by the flows running now (one perFlowLamports each, from start to end)
@@ -423,7 +460,7 @@ export function createRelayer(cfg: RelayerConfig): Relayer {
     return false;
   }
   /** waits until the key's worth covers every running flow plus this one above the floor; nothing is sent meanwhile */
-  async function awaitBudget(st: Statement, say: (line: string) => void): Promise<boolean> {
+  async function awaitBudget(st: Statement, say: (line: string) => void, cost: bigint = abuse.flowCostLamports): Promise<boolean> {
     const b = cfg.budget;
     if (!b) return true;
     const wait = b.wait ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
@@ -446,7 +483,7 @@ export function createRelayer(cfg: RelayerConfig): Relayer {
         worth = (await b.balance()) + b.lockedRent();
         chain = b.stopLossWorthLamports ? (cwP ? await cwP : worth) : worth;
       } catch { worth = -1n; }
-      if (worth >= 0n && underStopLoss(chain, abuse.flowCostLamports)) {
+      if (worth >= 0n && underStopLoss(chain, cost)) {
         adm.shed('budget'); say('shed: budget (stop-loss)'); return false;
       }
       if (worth >= 0n && worth - BigInt(reserved + 1) * b.perFlowLamports >= b.floorLamports) { reserved++; return true; }
@@ -457,7 +494,19 @@ export function createRelayer(cfg: RelayerConfig): Relayer {
 
   /** `say`: the relayer's log, or nothing for a discreet release (I1: its lines would date the job; the counters stay) */
   async function run(sub: Submission, st: Statement, openNextTree: boolean, id = jobIdOf(sub.statement), say = log): Promise<void> {
-    if (!(await awaitBudget(st, say))) { mark(id, { state: 'refused', reason: 'budget' }); return; }
+    // run2 relayer review (2026-11-09): the priority fee of the pool transaction under the config as the view read it.
+    // Above the ceiling nothing is sent (P_CUPRICE has no bound on chain; a typing error at an apply or a wrong RPC
+    // answer would drain the float); under it, it is counted with the flow's fees in the stop-loss, the hourly float
+    // cap and the daily loss. A view that cannot be read counts 0 here: the runner holds the same ceiling on the
+    // budget it reads itself before the pool transaction (runner.ts feeCap), so nothing above it is ever sent
+    const priority = await localView().then((x) => x.poolPriorityFeeLamports ?? 0n, () => 0n);
+    if (priority > abuse.maxPriorityFeeLamports) {
+      say(`refused: priority fee ${priority} lamports above the ceiling ${abuse.maxPriorityFeeLamports}`);
+      mark(id, { state: 'refused', reason: 'priority-fee' });
+      return;
+    }
+    const cost = abuse.flowCostLamports + priority;
+    if (!(await awaitBudget(st, say, cost))) { mark(id, { state: 'refused', reason: 'budget' }); return; }
     mark(id, { state: 'running' });
     try {
       // at most two runs: a flow cut by a transient RPC failure (network, rate limit, an expired blockhash) runs once
@@ -469,12 +518,12 @@ export function createRelayer(cfg: RelayerConfig): Relayer {
           if (st.tHi < s.slot + s.stageSlots + s.marginSlots) { say('refused: stale before retry'); mark(id, { state: 'failed', reason: 'stale' }); return; }
           say('retry: transient');
         }
-        const sh = adm.commit();
+        const sh = adm.commit(cost);
         if (sh) { say(`shed: ${sh}`); mark(id, { state: 'refused', reason: `shed-${sh}` }); return; }
         try {
           const sig = await cfg.transport.runFlow(sub, { openNextTree, endpoints: cfg.endpoints, maxTx: abuse.maxTxPerFlow, jobId: id });
           remember(st);
-          adm.outcome(true);
+          adm.outcome(true, false, cost);
           say(`landed: ${sig}`);
           mark(id, { state: 'landed', signature: sig });
           return;
@@ -482,12 +531,13 @@ export function createRelayer(cfg: RelayerConfig): Relayer {
           const msg = (e as Error).message;
           // a refusal before any transaction (precheck, a live reservation of another key) is not a failure of ours
           const before = /^precheck: |^nullifier reserved/.test(msg);
-          if (!before) adm.outcome(false, /per-flow transaction limit/.test(msg));
+          if (!before) adm.outcome(false, /per-flow transaction limit/.test(msg), cost);
           say(`flow failed: ${msg}`);
           // WP10c (live flood, S80): a flow about to run again stays 'running'; a 'failed' read meanwhile made the
           // wallet prove again, and the worker then refused the new proof for the same note (in flight)
           const again = tries === 0 && TRANSIENT.test(msg) && !PROGRAM_ERROR.test(msg);
-          mark(id, again ? { state: 'running' } : { state: before ? 'refused' : 'failed', reason: before ? msg.replace(/^precheck: /, '').replace(/^nullifier reserved.*/, 'reserved') : 'chain' });
+          // (review 2026-11-09: 'unsettled' = a pool transaction of an earlier run of this job may still land)
+          mark(id, again ? { state: 'running' } : { state: before ? 'refused' : 'failed', reason: before ? msg.replace(/^precheck: /, '').replace(/^nullifier reserved.*/, 'reserved') : /earlier pool transaction of this job is not settled/.test(msg) ? 'unsettled' : 'chain' });
           if (!again) return;
         }
       }
@@ -532,27 +582,66 @@ export function createRelayer(cfg: RelayerConfig): Relayer {
       }
       return { ...j.s };
     },
-    async resume() {
+    async resume(first = []) {
       let n = 0;
       discreetStored = (await cfg.store.keys()).filter((k) => k.startsWith('discreet:')).length;
-      for (const k of await cfg.store.keys()) {
-        if (!k.startsWith('job:')) continue;
+      // D25, review 2026-11-09: the jobs a lease was kept for come first (the store lists its keys in no useful order;
+      // behind maxRunning other jobs waiting for the buffer only it may take, such a job never ran)
+      const all = (await cfg.store.keys()).filter((k) => k.startsWith('job:'));
+      const lead = new Set(first);
+      const keys = [...all.filter((k) => lead.has(k.slice(4))), ...all.filter((k) => !lead.has(k.slice(4)))];
+      for (const k of keys) {
         const v = await cfg.store.get(k);
-        await cfg.store.delete(k);
         if (!v) continue;
         const hex = new TextDecoder().decode(v);
         const body = Uint8Array.from(hex.match(/../g) ?? [], (x) => parseInt(x, 16));
         n++;
         const id = k.slice(4);
+        const p = parse(body);
+        if (typeof p === 'string' || !p.st || jobIdOf(p.sub.statement) !== id) {
+          // not a job this relayer wrote: dropped, as the checks would
+          adm.received();
+          reject(typeof p === 'string' ? p : 'decode');
+          await cfg.store.delete(k).catch(() => {});
+          cfg.transport.ended?.(id);
+          continue;
+        }
+        const st = p.st;
+        // Review 2026-11-09 (a second kill lost the payment): the job STAYS in the store while the journal of its
+        // earlier run is settled (up to JOURNAL_WAIT_MS); it leaves it when it is answered 'landed', or through the
+        // checks and the run as any job does. Meanwhile it is this relayer's: its nullifiers are in flight, its status
+        // reads 'running', and a copy of its body is the job already held
+        if (lead.has(id)) keptFor.add(id);
+        reserve(st);
+        mark(id, { state: 'running' });
+        bodyOf.set(id, toHex(sha256(body).subarray(0, 16)));
+        taking.add(id);
         track((async () => {
           // run2 relayer (D25): the killed worker's pool transaction landed: the job is done, its signature is the answer
-          const sig = cfg.transport.landedBefore ? await cfg.transport.landedBefore(id).catch(() => null) : null;
-          if (!sig) return handle(body);
-          const p = parse(body);
-          if (typeof p !== 'string' && p.st) remember(p.st);
+          let sig: string | null = null;
+          try {
+            sig = cfg.transport.landedBefore ? await cfg.transport.landedBefore(id) : null;
+          } catch (e) {
+            // not settled within the wait: the run below waits for it again and fails closed (runner.ts UNSETTLED)
+            log(`resume: ${errText(e)}`);
+          } finally { taking.delete(id); }
+          if (!sig) return handle(body, true);
+          remember(st);
+          release(st);
           log(`landed: ${sig}`);
           mark(id, { state: 'landed', signature: sig });
-        })().catch((e) => log(`error: ${errText(e)}`)));
+          await unpersist(id);
+          keptFor.delete(id);
+          cfg.transport.ended?.(id);
+        })().catch(async (e) => {
+          // the checks could not run (the view could not be read): the job is given up, as before this lane
+          log(`error: ${errText(e)}`);
+          release(st);
+          mark(id, { state: 'failed', reason: 'chain' });
+          await unpersist(id);
+          keptFor.delete(id);
+          cfg.transport.ended?.(id);
+        }));
       }
       if (n) log(`resumed: ${n} job(s)`);
       return n;

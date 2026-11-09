@@ -24,8 +24,15 @@ export const CHUNKS_FULL = (1n << BigInt(CHUNKS)) - 1n;
  * almost 3), so a resumed flow does not run into vp_expire_lease.
  */
 export const RESUME_MIN_SLOTS = 150;
-/** how long a restarted worker keeps a lease for the job it found in it before releasing it (the job was refused) */
-export const RESUME_HOLD_MS = 60_000;
+/**
+ * The backstop of a kept lease's hold (operatorPool.hold): a lease lives at most OPERATOR_LEASE_MAX_SLOTS 2,250 slots,
+ * 900 s at 400 ms a slot [D]; past that nothing is left to resume. The hold itself ends with its job (taken, or dropped
+ * when the job ends without it). Review 2026-11-09: it was a 60 s clock, shorter than the wait for a killed run's pool
+ * transaction (runner.ts JOURNAL_WAIT_MS 120,000) and than the budget wait, so the lease was released under the job.
+ */
+export const RESUME_HOLD_MS = 900_000;
+/** receipt layout (envelope.rs): the transcript state verify_fragment and verify_phase2_part write, 32 bytes */
+export const RCPT_TRANSCRIPT_STATE = 48;
 
 /** the chunk bitmap of an operator buffer's data */
 export function writtenChunks(buffer: Uint8Array): bigint {
@@ -51,7 +58,27 @@ export function holdsPayload(buffer: Uint8Array, payload: Uint8Array): boolean {
 /** what a resumed flow skips: the chunks written, the receipts verified (trusted only once every chunk is written), the aggregation */
 export interface ResumeState { written: bigint; verified: boolean[]; aggregated: boolean }
 
-/** the verified receipts of a lease, from the receipts' data in order (null: no account) */
+/** the receipts whose state byte reads verified, from the receipts' data in order (null: no account) */
 export function verifiedOf(receipts: readonly (Uint8Array | null)[]): boolean[] {
   return receipts.map((d) => !!d && d.length > RCPT_STATE && d[RCPT_STATE] === 1);
+}
+
+/**
+ * Review 2026-11-09 (the state byte alone is not enough): the receipts a resumed flow may skip. verify_fragment is
+ * permissionless, takes its digest from the caller and reads whatever bytes the buffer holds: between a new `lease`
+ * (which empties the bitmap and leaves the previous flow's proof in place) and this flow's chunk writes, anyone can
+ * verify a fragment of the new nonce against the previous flow and leave state 1 with THAT flow's transcript state;
+ * the aggregation then refuses the set (one transcript state for all, verifier collect_receipts). verify_phase2_part
+ * is signed by the lessee, and the runner sends it only after its own last chunk: a verified part receipt of the live
+ * nonce carries this flow's transcript state. So: a part counts when its state byte is 1 and every verified part
+ * agrees; a fragment counts when its state byte is 1 AND its transcript state equals the parts'. With no verified
+ * part (or parts that disagree) nothing is trusted and every receipt is verified again (20 transactions at most).
+ */
+export function trustedReceipts(receipts: readonly (Uint8Array | null)[], fragments: number): boolean[] {
+  const ok = verifiedOf(receipts);
+  const ts = (d: Uint8Array | null): string | null => (d && d.length >= RCPT_TRANSCRIPT_STATE + 32 ? Buffer.from(d.subarray(RCPT_TRANSCRIPT_STATE, RCPT_TRANSCRIPT_STATE + 32)).toString('hex') : null);
+  const parts = receipts.map((d, f) => (f >= fragments && ok[f] ? ts(d) : null)).filter((x, f) => f >= fragments && ok[f]);
+  const ref = parts.length > 0 && parts.every((x) => x !== null && x === parts[0]) ? parts[0] : null;
+  if (ref === null) return receipts.map(() => false);
+  return receipts.map((d, f) => ok[f] && ts(d) === ref);
 }

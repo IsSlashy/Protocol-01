@@ -80,6 +80,13 @@ export interface AbuseConfig {
   lossLamportsPerDay: bigint;
   /** what one landed flow pays the relayer key on chain: F - 2 kappa (the treasury share is 0 at launch) */
   flowEarnLamports: bigint;
+  /**
+   * run2 relayer review (2026-11-09): the most priority fee the pool transactions of one flow may cost (lamports). The
+   * fee per pool transaction is ceil(P_CULIM x P_CUPRICE / 1,000,000), both read from the config; P_CUPRICE has no bound
+   * on chain. A flow is refused before any transaction when one pool transaction would cost more, and the runner cuts
+   * a flow rather than pass it. Default MAX_POOL_PRIORITY_FEE_LAMPORTS.
+   */
+  maxPriorityFeeLamports: bigint;
 }
 
 /** the one budget injected in the relayer key (founder 2026-10-05 ~21:30: "16 sol soit le seul budget") */
@@ -104,6 +111,18 @@ export function budgetFromEnv(env: Record<string, string | undefined>): { floorL
   return { floorLamports: big('P01_V2_FLOOR_LAMPORTS'), stopLossWorthLamports: stop, maxWaitMs: wait ? Number(wait) : undefined };
 }
 
+/** D29 (founder 2026-11-08): the fees the guards count per flow, 86 signatures at 5,000 lamports */
+export const FLOW_COST_LAMPORTS = 430_000n;
+/**
+ * run2 relayer review (2026-11-09), the ceiling on the priority fee of one flow's pool transactions: what a landed flow
+ * earns less the fees the guards count for it, (F - 2 kappa) - FLOW_COST_LAMPORTS = 649,062 - 430,000 = 219,062 lamports
+ * [D] from F 650,000 (D25), kappa 469 and D29. Up to it a flow whose signatures stay within D29's count still nets at
+ * or above zero; above it every flow would run at a loss, so none starts. At P_CULIM 1,400,000 this is a P_CUPRICE of
+ * 156,472 micro-lamports per CU at most [D: floor(219,062 x 1,000,000 / 1,400,000)]. A choice of this lane, put to the
+ * founder (reports/run2-relayer.md); the operator can set another (P01_V2_MAX_PRIORITY_FEE_LAMPORTS).
+ */
+export const MAX_POOL_PRIORITY_FEE_LAMPORTS = F - 2n * KAPPA - FLOW_COST_LAMPORTS;
+
 /** Defaults [E]: parameters, set by the operator (WP10 recipe), not measurements. */
 export const DEFAULT_ABUSE: AbuseConfig = {
   maxRunning: 4,
@@ -122,7 +141,8 @@ export const DEFAULT_ABUSE: AbuseConfig = {
   // nullifier tree's fill): covered are operator flows with s <= 2 and per-flow flows with s = 1; NOT covered are a third
   // stage write, any extra transaction (a resend that lands and fails, a 9123 or a config re-stage, an abort's release
   // or close, opening the next tree), a priority fee (none today) and the rent a flow fronts (counted apart).
-  flowCostLamports: 430_000n,
+  flowCostLamports: FLOW_COST_LAMPORTS,
+  maxPriorityFeeLamports: MAX_POOL_PRIORITY_FEE_LAMPORTS,
   maxDiscreetStored: 256,
   breaker: { failures: 8, windowMs: 60_000, cooldownMs: 30_000 },
   lossLamportsPerDay: 250_000_000n,
@@ -214,16 +234,16 @@ export function createAdmission(cfg: AbuseConfig, now: () => number) {
     return now() < openUntil ? 'open' : 'half-open';
   };
 
+  function start(job: () => Promise<void>) {
+    running++;
+    c.queued = queue.length; c.running = running;
+    void job().finally(() => {
+      running--; c.running = running; pump();
+      if (running === 0 && queue.length === 0) { const w = drainWaiters; drainWaiters = []; for (const r of w) r(); }
+    });
+  }
   function pump() {
-    while (running < cfg.maxRunning && queue.length) {
-      const job = queue.shift()!;
-      running++;
-      c.queued = queue.length; c.running = running;
-      void job().finally(() => {
-        running--; c.running = running; pump();
-        if (running === 0 && queue.length === 0) { const w = drainWaiters; drainWaiters = []; for (const r of w) r(); }
-      });
-    }
+    while (running < cfg.maxRunning && queue.length) start(queue.shift()!);
   }
 
   return {
@@ -240,10 +260,14 @@ export function createAdmission(cfg: AbuseConfig, now: () => number) {
     /**
      * Admit one job (proof verification, then the flow) that passed the cheap checks into the bounded queue:
      * returns null and queues it, or the reason it is shed. Nothing is spent here.
+     * `now` (run2 relayer review 2026-11-09): a job a restarted worker kept a lease for starts at once, past the queue
+     * and the running bound (at most one per operator buffer, and only at a start): behind maxRunning jobs that wait
+     * for a buffer it alone may take, it would never run.
      */
-    admit(job: () => Promise<void>): Shed | null {
+    admit(job: () => Promise<void>, now = false): Shed | null {
       const b = breakerState();
       if (b === 'open' || (b === 'half-open' && halfOpenTrial)) { c.shed.breaker++; return 'breaker'; }
+      if (now) { start(job); return null; }
       if (queue.length >= cfg.maxQueued) { c.shed.queue++; return 'queue'; }
       if (b === 'half-open') halfOpenTrial = true;
       queue.push(job);

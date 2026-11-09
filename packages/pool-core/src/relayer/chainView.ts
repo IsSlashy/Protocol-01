@@ -5,7 +5,7 @@
  */
 import { PublicKey, type Connection } from '@solana/web3.js';
 import { readU64le } from '../felt';
-import { pdas, type VjsBudget } from '../chain/ix';
+import { pdas, vjsPriorityFee, type VjsBudget } from '../chain/ix';
 import type { RelayerPoolView } from './checks';
 
 export const TREE_CAPACITY = 1 << 22;
@@ -54,6 +54,7 @@ export async function readRelayerView(conn: Connection, o: {
     inFlight: o.inFlight(), queueFree: q ? queueFree(new Uint8Array(q.data)) : 0, currentTreeRoom: cur ? treeRoom(new Uint8Array(cur.data)) : 0,
     nextTreeOpen: !!next, canOpenNextTree: o.canOpenNextTree, slot: BigInt(slot), stageSlots: o.stageSlots, marginSlots: o.marginSlots,
     pool: o.pool.toBytes(), bounds: { cNote: c.cNote, vMin: c.vMin, vExit: c.vExit, windowSlots: c.windowSlots },
+    poolPriorityFeeLamports: vjsPriorityFee(c.vjsBudget),
   };
 }
 
