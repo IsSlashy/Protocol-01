@@ -80,7 +80,8 @@ for (const [v, d] of [[0, 0], [10, 10], [100, 50], [1_000, 500], [10_000, 5_000]
 }
 
 // ---- 3. queue spam: what keeps the queue full, and what the caps bound ----
-const DOOR = 5_000_000; const DFEE_BPS = 100; const DEP_CU_PRICE = 1_000; const DEP_CU_LIMIT = 310_000;
+// DEP_CU_LIMIT: packages/pool-core/src/chain/ix.ts DEPOSIT_CU (363,000 since D9, run2 relayer 2026-11-09; was 310,000)
+const DOOR = 5_000_000; const DFEE_BPS = 100; const DEP_CU_PRICE = 1_000; const DEP_CU_LIMIT = 363_000;
 const sunkPerDeposit = DOOR * DFEE_BPS / 10_000 + KAPPA + FEE + (DEP_CU_PRICE * DEP_CU_LIMIT) / 1_000_000;
 const lockedPerDeposit = DOOR - DOOR * DFEE_BPS / 10_000;
 const depositsPerHour = leavesPerSlot * 3_600_000 / SLOT_MS;

@@ -13,8 +13,14 @@ import { BUFFER_BYTES, CHUNK_BYTES, CHUNKS, FRAGMENTS, LAST_CHUNK_BYTES, PAYLOAD
 export const ZK_SHIELDED = new PublicKey('GbVM5yvetrSD194Hnn1BXnR56F8ZWNKnij7DoVP9j27c');
 export const VERIFIER_V2 = new PublicKey('DpqfTShwGBKQVe21EDHpg6rxkWsMYVVmbMUuK33nnAJN');
 export const VERIFY_CU = 1_400_000;
-export const DEPOSIT_CU = 310_000;
-/** forensics pass 3 (2026-10-07): one fixed price on every deposit, so a wallet that adds a price only when none is set leaves the shape uniform (310 lamports at the limit) */
+/**
+ * The one compute limit every deposit asks, whatever its door, fee, refund or tree: part of every deposit's look.
+ * D9 (founder 2026-11-04), re-measured 2026-11-09 by lane run2 relayer: chain/cuLimits.ts DEPOSIT_KIND, by the rule
+ * of fix 8 (cuLimitFor; pinned in test/cuLimits.test.ts). It was 310,000, which a deposit that closes a tree while
+ * the queue is empty passes (test/litesvm/depositCu.test.ts, logs/run2/relayer/m03): every such deposit would fail.
+ */
+export const DEPOSIT_CU = 363_000;
+/** forensics pass 3 (2026-10-07): one fixed price on every deposit, so a wallet that adds a price only when none is set leaves the shape uniform (363 lamports at the limit) */
 export const DEPOSIT_CU_PRICE_MICROLAMPORTS = 1_000;
 /** wp6-interface 22:50, profile V61 (lane ext4): 16 fragment receipts + 4 phase-2 part receipts per buffer */
 export const RECEIPTS = 20;

@@ -15,8 +15,8 @@
  *
  * The verify transactions are built with VERIFY_CU (chain/ix.ts), the 1,400,000 CU cap of a transaction rather than a
  * measured value: their table limit replaces it. Kept as they were: the pool transaction (vp_vjs, its limit is the
- * caller's, from the on-chain config), the deposit (DEPOSIT_CU, a forensic choice of its fee shape), the operator crank
- * (vp_flush, vp_checkpoint) and the v1 migration (MIGRATE_CU, SWEEP_CU): every other named limit is kept.
+ * caller's, from the on-chain config), the operator crank (vp_flush, vp_checkpoint) and the v1 migration (MIGRATE_CU,
+ * SWEEP_CU): every other named limit is kept. The deposit (DEPOSIT_CU) follows the same rule since D9 (DEPOSIT_KIND).
  */
 import { ComputeBudgetProgram, Transaction, type Keypair, type TransactionInstruction } from '@solana/web3.js';
 import { disc, ED25519_PROGRAM, RECEIPTS, VERIFIER_V2, VERIFY_CU, ZK_SHIELDED } from './ix';
@@ -177,6 +177,29 @@ export const CU_KINDS: Record<string, CuKind> = {
   verify_phase2_part: { base: 942_800, tries: TRIES.none, perShape: true },
   aggregate_receipts: { base: 25_200, tries: TRIES.aggregate, perShape: true },
 };
+
+/**
+ * D9 (founder 2026-11-04; re-measured 2026-11-09 by lane run2 relayer): the deposit's limit DEPOSIT_CU (chain/ix.ts)
+ * follows the same rule, over the deposit's own base and tries; one value for every deposit.
+ * The tries: a deposit searches the config PDA of its era and the tree PDA of the current tree, and a deposit that
+ * closes a tree also the next tree's (value_pool/ix.rs cfg_era, place). These bumps do not vary with the payment: they
+ * are fixed per program id, era and tree. On GbVM5yvetrSD194Hnn1BXnR56F8ZWNKnij7DoVP9j27c (ZK_SHIELDED) the most failed
+ * tries of one deposit over eras 0..7 and trees 0..255 are 16 (era 2, the deposit that closes tree 247: config 3, tree
+ * 247 8, tree 248 5), and 10 over eras 0..3 and trees 0..63 (logs/run2/relayer/m01, recomputed in test/cuLimits.test.ts).
+ * A tree holds 4,194,304 positions, so 256 trees are about a billion deposits per era.
+ * The base: the largest deposit less its failed tries, rounded up to 100, on the T7 programs in litesvm (P01_CU_MEASURE=1,
+ * each deposit at the 1,400,000 cap, 2026-11-09, test/litesvm/depositCu.test.ts, logs/run2/relayer/m02 to m05; the
+ * transaction's whole compute, its SetComputeUnitLimit and SetComputeUnitPrice at 150 CU each included): a deposit
+ * 301,194 to 301,550 (fee 0, 1,600 deposits) and 303,553 to 303,957 (fee 100 or 500 bps: the third system CPI, to the
+ * treasury); with a transfer back in the same transaction (a one-time key's refund) 302,033 to 302,380 (fee 0) and
+ * 304,393 to 304,785; a deposit that closes a tree 305,342 to 305,818 over 32 rollovers (m05; 305,551 to 305,818 when
+ * the queue is empty: it then also finalizes the closed tree), the largest. 3 failed tries measured 4,491 to 4,497 CU
+ * (PDA_TRY_CU 1,500 each). Limit: (305,900 + 16 x 1,500) x 1.1, rounded up to 1,000 = 363,000. At 310,000 the
+ * rollover with an empty queue ran out of compute (m03: the program had 309,700 left after the two budget
+ * instructions); D9's 332,000 covered the fee-0 deposit alone (301,478, 2026-11-04) by the same rule without tries.
+ */
+export const DEPOSIT_TRIES = 16;
+export const DEPOSIT_KIND: CuKind = { base: 305_900, tries: DEPOSIT_TRIES };
 
 /** the limit of a kind: (base + its failed tries) plus the margin, rounded up to 1,000 CU (integers throughout) */
 export function cuLimitFor(k: CuKind): number {

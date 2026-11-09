@@ -6,14 +6,14 @@
  * programs: test/litesvm/cuLimits.test.ts.
  */
 import { describe, expect, it } from 'vitest';
-import { ComputeBudgetProgram, Keypair, SystemProgram, Transaction, type TransactionInstruction } from '@solana/web3.js';
+import { ComputeBudgetProgram, Keypair, PublicKey, SystemProgram, Transaction, type TransactionInstruction } from '@solana/web3.js';
 import {
-  BUDGET_PROGRAM_ID, BUMP_TAIL, bumpTriesBound, CU_KINDS, CU_LIMITS, CU_MARGIN, CU_MEASURED_SHAPE, cuLimitFor, cuLimitsAt, ixLike, namedCuLimit, PDA_TRY_CU, signedWithLimit, TRIES,
-  SYSTEM_PROGRAM_ID, txKind, withCuLimit,
+  BUDGET_PROGRAM_ID, BUMP_TAIL, bumpTriesBound, CU_KINDS, CU_LIMITS, CU_MARGIN, CU_MEASURED_SHAPE, cuLimitFor, cuLimitsAt, DEPOSIT_KIND, DEPOSIT_TRIES, ixLike, namedCuLimit, PDA_TRY_CU,
+  signedWithLimit, TRIES, SYSTEM_PROGRAM_ID, txKind, withCuLimit,
 } from '../src/chain/cuLimits.js';
 import {
   aggregateReceipts, chunkBytes, closePerFlow, DEPOSIT_CU, initPerFlowBuffer, PHASE2_PARTS, pdas, RECEIPTS, VERIFY_CU, aggregateOf, verifyFragment, verifyPhase2Part, vpDeposit, vpStageWrite,
-  vpVjs, writeChunk,
+  vpVjs, writeChunk, ZK_SHIELDED,
 } from '../src/chain/ix.js';
 import { leaseBuffer, OPERATOR_LEASE_MAX_SLOTS, releaseLease, vpExpireReservation, vpReserve } from '../src/chain/operator.js';
 import { vpFlush } from '../src/chain/admin.js';
@@ -332,5 +332,41 @@ describe('privacy-2026-11 fix 8: compute limits of the non-pool transactions', (
       expect(namedCuLimit(like)).toBe(CU_LIMITS[txKind(like)]);
       expect(d.legacy).not.toBeNull();
     }
+  });
+});
+
+describe('D9: the deposit limit (run2 relayer, 2026-11-09)', () => {
+  /** the failed bump tries of one find_program_address on the pool program: 255 less the bump */
+  const tries = (seeds: Uint8Array[]) => 255 - PublicKey.findProgramAddressSync(seeds, ZK_SHIELDED)[1];
+  const u64 = (n: number) => { const b = new Uint8Array(8); new DataView(b.buffer).setBigUint64(0, BigInt(n), true); return b; };
+  const u32 = (n: number) => u64(n).subarray(0, 4);
+  const enc = (t: string) => new TextEncoder().encode(t);
+
+  it('DEPOSIT_CU is the rule of fix 8 over the deposit base and its tries: 363,000', () => {
+    expect(DEPOSIT_KIND).toEqual({ base: 305_900, tries: DEPOSIT_TRIES });
+    expect(DEPOSIT_CU).toBe(cuLimitFor(DEPOSIT_KIND));
+    expect(DEPOSIT_CU).toBe(363_000);
+  });
+
+  it('DEPOSIT_TRIES is the most failed tries of one deposit on this program id, eras 0..7 and trees 0..255 (16; 10 over eras 0..3 and trees 0..63)', () => {
+    let wide = 0;
+    let near = 0;
+    for (let e = 0; e < 8; e++) {
+      const c = tries([enc('p01v2-config'), u64(e)]);
+      const t = Array.from({ length: 257 }, (_, g) => tries([enc('p01v2-tree'), u64(e), u32(g)]));
+      for (let g = 0; g < 256; g++) {
+        // a deposit into tree g (config + tree g), and the one that closes tree g (+ tree g + 1)
+        const worst = c + t[g] + t[g + 1];
+        wide = Math.max(wide, worst);
+        if (e < 4 && g < 64) near = Math.max(near, worst);
+      }
+    }
+    expect(wide).toBe(DEPOSIT_TRIES);
+    expect(near).toBe(10);
+    // the same seeds as the deposit's accounts (chain/ix.ts pdas)
+    expect(PublicKey.findProgramAddressSync([enc('p01v2-tree'), u64(2), u32(247)], ZK_SHIELDED)[0].equals(pdas.tree(2n, 247))).toBe(true);
+    expect(PublicKey.findProgramAddressSync([enc('p01v2-config'), u64(2)], ZK_SHIELDED)[0].equals(pdas.config(2n))).toBe(true);
+    // the limit covers the worst deposit with the margin of every other kind on top
+    expect(DEPOSIT_CU).toBeGreaterThanOrEqual(Math.ceil((DEPOSIT_KIND.base + PDA_TRY_CU * wide) * 1.1));
   });
 });
