@@ -312,12 +312,16 @@ export async function startShim(bridge: Bridge): Promise<Shim> {
     }
   }
 
+  // run2 relayer repair (2026-11-10): what is still asked once close() began (a client that keeps polling holds its
+  // keep-alive socket open, and server.close() then never ends: the afterAll hook of resumeRepair timed out at 300 s)
+  let closing: Map<string, number> | null = null;
   const server: Server = createServer((req, res) => {
     const parts: Buffer[] = [];
     req.on('data', (c: Buffer) => parts.push(c));
     req.on('end', async () => {
       const body = JSON.parse(Buffer.concat(parts).toString('utf8')) as { id: unknown; method: string; params?: unknown[] } | { id: unknown; method: string; params?: unknown[] }[];
       const one = async (q: { id: unknown; method: string; params?: unknown[] }) => {
+        if (closing) closing.set(q.method, (closing.get(q.method) ?? 0) + 1);
         try { return { jsonrpc: '2.0', id: q.id, result: await rpc(q.method, q.params ?? []) }; } catch (e) { if (process.env.P01_LITESVM_VERBOSE) console.log(`[shim] ${q.method}: ${(e as Error).stack}`); return { jsonrpc: '2.0', id: q.id, error: { code: (e as { code?: number }).code ?? -32601, message: (e as Error).message } }; }
       };
       const out = Array.isArray(body) ? await Promise.all(body.map(one)) : await one(body);
@@ -365,7 +369,20 @@ export async function startShim(bridge: Bridge): Promise<Shim> {
   const out: Shim = {
     url: `http://127.0.0.1:${port}`, wsUrl: `ws://127.0.0.1:${port + 1}`, bridge, landed, exec,
     get blockHeight() { return hook.blockHeight; }, set blockHeight(f) { hook.blockHeight = f; },
-    async close() { for (const c of wss.clients) c.terminate(); await new Promise<void>((r) => wss.close(() => r())); await new Promise<void>((r) => server.close(() => r())); bridge.close(); },
+    async close() {
+      for (const c of wss.clients) c.terminate();
+      await new Promise<void>((r) => wss.close(() => r()));
+      closing = new Map();
+      await new Promise<void>((r) => {
+        // 5 s for the requests in flight, then the sockets still open are closed and what kept them open is logged
+        const t = setTimeout(() => {
+          console.log(`[shim] close: sockets still open after 5 s, closed now; asked meanwhile: ${[...closing!].map(([m, n]) => `${m} ${n}`).join(', ') || 'nothing'}`);
+          (server as unknown as { closeAllConnections?: () => void }).closeAllConnections?.();
+        }, 5_000);
+        server.close(() => { clearTimeout(t); r(); });
+      });
+      bridge.close();
+    },
   };
   return out;
 }

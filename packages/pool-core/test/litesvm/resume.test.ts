@@ -123,14 +123,18 @@ describe('D25: the restarted worker resumes the flow in its live lease (litesvm,
     start = await bal(W.relayerKey.publicKey);
   }, 900_000);
 
-  const points: { name: string; tx: string; after: number; kept: number }[] = [
+  // `again` (review 2026-11-09): the verify transactions the new worker sends a second time. A fragment receipt is
+  // skipped only when its transcript state is the one of a part this key verified (resume.ts trustedReceipts: anyone
+  // can set a fragment receipt's state byte); killed before any part, the 8 verified fragments are verified again
+  const points: { name: string; tx: string; after: number; kept: number; again?: number }[] = [
     { name: 'after 20 of the 61 chunk writes', tx: 'write_chunk', after: 20, kept: 1 },
-    { name: 'after 8 of the 20 verify transactions', tx: 'verify_fragment', after: 8, kept: 1 },
+    { name: 'after 8 of the 16 fragment verifies, no part yet (the 8 are verified again: nothing ties them to this flow)', tx: 'verify_fragment', after: 8, kept: 1, again: 8 },
+    { name: 'after 2 of the 4 part verifies (the fragments and the 2 parts are skipped)', tx: 'verify_phase2_part', after: 2, kept: 1 },
     { name: 'right after the aggregation', tx: 'aggregate_receipts', after: 1, kept: 1 },
     { name: 'right after the pool transaction is sent, before its confirmation', tx: 'vp_vjs', after: 1, kept: 0 },
   ];
   points.forEach((pt, i) => {
-    it(`killed ${pt.name}: the new worker finishes the flow in the same lease, nothing twice but the stage writes, net >= 0`, async () => {
+    it(`killed ${pt.name}: the new worker finishes the flow in the same lease, nothing twice but the stage writes and the verifies it cannot trust, net >= 0`, async () => {
       const fz = freezer(pt.tx, pt.after);
       const S1 = W.newService({ store: new FileStore(dir), wrapRpc: fz.wrap, reapEveryMs: 0 });
       expect(await S1.recover()).toEqual({ released: 0, resumed: 0, kept: 0 });
@@ -180,13 +184,13 @@ describe('D25: the restarted worker resumes the flow in its live lease (litesvm,
       } else {
         expect(W.relayerLog.some((x) => /operator: resumed the lease/.test(x))).toBe(true);
       }
-      // what an observer sees: the clean flow's kinds, each chunk, verify and aggregation once; stage writes up to twice
+      // what an observer sees: the clean flow's kinds, each chunk, verify and aggregation once (a fragment verify twice when no part ties it to this flow); stage writes up to twice
       const seen = look(after);
       const ref = clean!;
       expect(new Set(seen.keys())).toEqual(new Set(ref.keys()));
       // (the stage writes rewrite the key's stage PDA: the new worker writes the whole stage again, their count follows
       // the nullifier model's size, so it is logged, not compared)
-      for (const [k, n] of ref) if (k !== 'vp_stage_write') expect([k, seen.get(k)]).toEqual([k, n]);
+      for (const [k, n] of ref) if (k !== 'vp_stage_write') expect([k, seen.get(k)]).toEqual([k, n + (k === 'verify_fragment' ? (pt.again ?? 0) : 0)]);
       log(`${pt.name}: stage writes ${seen.get('vp_stage_write') ?? 0} (clean flow ${ref.get('vp_stage_write') ?? 0})`);
       // distinct signatures: nothing executed twice
       expect(new Set(after.map((l) => l.sig)).size).toBe(after.length);
@@ -205,9 +209,9 @@ describe('D25: the restarted worker resumes the flow in its live lease (litesvm,
     }, 900_000);
   });
 
-  it('ledger over the four resumed flows', async () => {
+  it('ledger over the five resumed flows', async () => {
     for (const c of cases) log(`case "${c.name}": ${c.txs} transactions, fees ${c.fees}, net ${c.net} at F ${F}`);
-    expect(cases.length).toBe(4);
+    expect(cases.length).toBe(points.length);
     const endBal = await bal(W.relayerKey.publicKey);
     expect(endBal - start).toBe(cases.reduce((s, c) => s + c.net, 0n));
   }, 60_000);
