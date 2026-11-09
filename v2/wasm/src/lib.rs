@@ -16,8 +16,8 @@
 //! digest is 4 limbs (32 bytes). Decoders refuse a non-canonical limb, never
 //! reduce it.
 //!
-//! No unsafe code but `wipe` (run2, 2026-11-08): the volatile writes that
-//! clear the OS source's byte buffer, which `forbid` would not allow.
+//! Two `allow(unsafe_code)` sites (run2): `wipe`, the volatile writes that
+//! clear the OS source's buffer, and the unit tests' allocator (test-only).
 #![deny(unsafe_code)]
 
 pub mod codec;
