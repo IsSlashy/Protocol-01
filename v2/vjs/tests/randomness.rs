@@ -454,6 +454,9 @@ fn an_air_that_leaves_fewer_than_the_minimum_mask_rows_is_refused<S: Shape>() {
         c.resize(<ShortMask<S> as AirProver>::WITNESS_ROWS, Felt::ZERO);
     }
     let st = statement::<S>(&sc().p);
+    // The row check holds (the VJS check reads the first WITNESS_ROWS rows and
+    // no constraint reads the extra one): the refusal is the mask-row guard's.
+    assert!(<ShortMask<S> as AirProver>::rows_hold(&trace, &st.to_felts().unwrap()));
     let input = ProverInput { trace: &trace, public_inputs: &st, deployment: &DEPLOYMENT, submitter: &SUBMITTER };
     assert_eq!(prove::<ShortMask<S>, H, _>(&input, &mut source()).map(|p| p.len()), Err(Error::Air));
     // And the VJS AIR itself keeps at least the minimum on both shapes.

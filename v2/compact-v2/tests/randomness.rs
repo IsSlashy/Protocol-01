@@ -469,8 +469,14 @@ impl<S: Fixture> AirV2 for ShortMaskAir<S> {
 
 impl<S: Fixture> AirProver for ShortMaskAir<S> {
     const WITNESS_ROWS: usize = <S::Main as AirProver>::WITNESS_ROWS + 1;
+    /// The main AIR's row check on the main AIR's witness rows: the extra row
+    /// W this AIR declares is read by no constraint, so the check holds on an
+    /// honest trace and `prove`'s refusal is the mask-row guard's alone (the
+    /// main AIR's own check, which wants exactly W rows, would refuse first).
     fn rows_hold(trace: &Trace, pi: &S::PiFelts) -> bool {
-        <S::Main as AirProver>::rows_hold(trace, pi)
+        let w = <S::Main as AirProver>::WITNESS_ROWS;
+        let main = Trace { columns: trace.columns.iter().map(|c| c[..w.min(c.len())].to_vec()).collect() };
+        <S::Main as AirProver>::rows_hold(&main, pi)
     }
     fn composition_on_lde(lde: &TraceLde<'_, S>, alphas: &S::Alphas, pi: &S::PiFelts) -> Vec<Ext> {
         <S::Main as AirProver>::composition_on_lde(lde, alphas, pi)
@@ -484,6 +490,11 @@ fn an_air_that_leaves_fewer_than_the_minimum_mask_rows_is_refused<S: Fixture>() 
         c.push(Felt::ZERO); // row W: no transition of the test AIR reads it
     }
     let pi = S::main_pi(N);
+    // The trace is the AIR's witness rows and its row check holds on them, so
+    // the only refusal left in `prove` is the guard on the mask-row count
+    // (A4b): without it, this AIR would prove.
+    assert!(trace.is_well_formed::<S>(<ShortMaskAir<S> as AirProver>::WITNESS_ROWS));
+    assert!(<ShortMaskAir<S> as AirProver>::rows_hold(&trace, &pi.to_felts().unwrap()));
     let input = ProverInput { trace: &trace, public_inputs: &pi, deployment: &DEPLOYMENT, submitter: &SUBMITTER };
     // Ok(PROOF_BYTES) would mean the proof was made with MASK_ROWS_MIN - 1 mask rows per column.
     let got = prove::<ShortMaskAir<S>, H, _>(&input, &mut main_rng::<S>(N, RUN)).map(|p| p.len());
