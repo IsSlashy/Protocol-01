@@ -27,8 +27,9 @@
  * no credentialless), COEP on the worker scripts under /_next/static (a worker script without it is refused in an
  * isolated page, measured), and the Torus adapter removed first: a founder question in reports/run2-threads.md.
  *
- * A page reached by a client-side navigation keeps the isolation of the document it started in: /app opened from a
- * link on /docs proves single-thread until it is reloaded. Nothing else changes for the user.
+ * A page reached by a client-side navigation (a Next <Link>) keeps the isolation of the document it started in. The
+ * links between /, /docs and /app are plain anchors, so full navigations: /docs to /app arrives isolated, / to /docs
+ * arrives unisolated (Chrome 156, 2026-11-09, logs/run2/threads/p1.json "nav"). Nothing else changes for the user.
  */
 
 /** the routes isolated, as Next's headers() sources: "/" alone, "/app" and every path below it */
