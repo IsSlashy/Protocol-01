@@ -453,6 +453,24 @@ describe('guard: deposits linked by a funder are one wallet one hop back (merge-
     expect(sumReason(v)).toMatchObject({ blocking: true, crowd: 1 });
   });
 
+  it('an own deposit address whose funders could not be read may join two of the sender\'s groups: the sum check runs on every subset (merge-2026-11-08 repair, review)', () => {
+    // A1 and A2 first funded by P1 and P2, which nothing links; X, an older deposit of the user's in another tree and
+    // outside the subset, first funded by P1, its other funders unread: one of them may be P2 (a one-time address
+    // topped up from a second wallet), and then the receiver one hop back sees A1, X and A2 as one wallet
+    const X = { address: 'X', door: SOL, time: T - 50_000, g: 1 };
+    const pool = [{ ...A1, funder: 'P1' }, { ...A2, funder: 'P2' }, { ...X, funder: 'P1' }];
+    const v = run([A1, A2, X], pool, { fundersUnknown: ['X'] });
+    expect(sumReason(v)).toMatchObject({ blocking: true, crowd: 1 });
+    // positive control: X's funders read (P1 only), the two groups stay two, the combination check alone passes
+    const known = run([A1, A2, X], pool);
+    expect(sumReason(known)).toBeUndefined();
+    expect(known.verdict).toBe('send');
+    // an address still waiting for its funding (no landed deposit) is no deposit wallet yet: it joins nothing
+    const pending = run([A1, A2, X], pool, { addresses: ['A1', 'A2', 'X', 'Y'], fundersUnknown: ['Y'] });
+    expect(sumReason(pending)).toBeUndefined();
+    expect(pending.verdict).toBe('send');
+  });
+
   it('positive control: two addresses with funders nothing links stay two wallets (the combination check alone, which passes here)', () => {
     const pool = [{ ...A1, funder: 'P1' }, { ...A2, funder: 'P2' }];
     const v = run([A1, A2], pool);
@@ -480,15 +498,17 @@ describe('guard: deposits linked by a funder are one wallet one hop back (merge-
 });
 
 /** a pool of the receiver simulation with every wallet's first funder (absent: unknown) */
-interface HopSim { deposits: PoolDeposit[]; ownDeps: PoolDeposit[]; links: { address: string; funder: string }[]; amount: bigint; T: number }
+interface HopSim { deposits: PoolDeposit[]; ownDeps: PoolDeposit[]; links: { address: string; funder: string }[]; unknown: string[]; amount: bigint; T: number }
 
 /**
  * The simulation above, one hop back. A share of the crowd (`shared`) has a first funder in common with a few others,
  * most have their own, a fifth none; the sender's deposits come from one-time addresses its wallet P funded, `spread`
- * apart, which the windows show (`inWindows`) or only the wallet's own record holds (own.links: a window built before
- * fix 6, a top-up after another first funder).
+ * apart, which the windows show (`seen` 'windows'), or only the wallet's own record holds (own.links: a window built
+ * before fix 6, a top-up after another first funder), or nobody but the chain does (`seen` 'unknown': a window without
+ * the funder and a read of the wallet that failed, or a restore from the words; own.fundersUnknown). `mixed`: the
+ * sender's first deposit comes from P itself (the route toggle), the second from a one-time address P funded.
  */
-function simulateHop(seed: number, o: { crowd: number; span: number; offset: number; spread: number; sumTrap: boolean; inWindows: boolean; shared: number; perWallet: number }): HopSim {
+function simulateHop(seed: number, o: { crowd: number; span: number; offset: number; spread: number; sumTrap: boolean; seen: 'windows' | 'links' | 'unknown'; mixed?: boolean; shared: number; perWallet: number }): HopSim {
   const r = prng(seed);
   const T = 2_000_000;
   const deps: PoolDeposit[] = [];
@@ -504,17 +524,20 @@ function simulateHop(seed: number, o: { crowd: number; span: number; offset: num
   if (o.sumTrap) {
     amount = 1_126_700_000n;
     ownDeps = [
-      { address: 'S1', door: SOL, time: T - o.offset - o.spread, g: 0 },
+      { address: o.mixed ? 'P' : 'S1', door: SOL, time: T - o.offset - o.spread, g: 0 },
       { address: 'S2', door: 200_000_000n, time: T - o.offset, g: 0 },
     ];
   } else {
     amount = BigInt(Math.floor(r() * 4_000)) * 100_000n + V_MIN;
     ownDeps = [{ address: 'S1', door: 5n * SOL, time: T - o.offset, g: 0 }];
   }
+  // the one-time addresses P funded (P's own deposit has no first funder here)
+  const viaP = ownDeps.filter((d) => d.address !== 'P');
   return {
-    deposits: [...deps, ...ownDeps.map((d) => (o.inWindows ? { ...d, funder: 'P' } : d))],
+    deposits: [...deps, ...ownDeps.map((d) => (o.seen === 'windows' && d.address !== 'P' ? { ...d, funder: 'P' } : d))],
     ownDeps,
-    links: o.inWindows ? [] : ownDeps.map((d) => ({ address: d.address, funder: 'P' })),
+    links: o.seen === 'links' ? viaP.map((d) => ({ address: d.address, funder: 'P' })) : [],
+    unknown: o.seen === 'unknown' ? viaP.map((d) => d.address) : [],
     amount,
     T,
   };
@@ -533,7 +556,7 @@ function winsOn(view: ReceiverView['poolDeposits'], s: HopSim, who: Set<string>,
 function hopGuardOf(s: HopSim) {
   return guardSend({
     kind: 'internal', amount: s.amount, landingTime: s.T, g: 0, params: p,
-    own: { addresses: s.ownDeps.map((d) => d.address), deposits: s.ownDeps, exits: [], inflows: [], payees: [], links: s.links },
+    own: { addresses: s.ownDeps.map((d) => d.address), deposits: s.ownDeps, exits: [], inflows: [], payees: [], links: s.links, fundersUnknown: s.unknown },
     pool: { deposits: s.deposits, exits: [] },
   });
 }
@@ -559,28 +582,37 @@ describe('adversarial RECEIVER test one hop back (merge-2026-11-08 repair)', () 
       let held = 0;
       let hopWinsHeld = 0;
       let heldByOneHopOnly = 0;
+      // per view of the sender's funder (windows, the wallet's links, unread) and per route, the pools held by the sum alone
+      const sumOnly = new Map<string, number>();
       const leaks: string[] = [];
       let seed = seed0;
       for (const c of cases)
         for (let rep = 0; rep < 4; rep++) {
-          const s = simulateHop(seed++, { ...c, inWindows: rep % 2 === 0 });
+          // rep 0 and 3 the windows (3 on the mixed route), 1 the wallet's links, 2 unread funders
+          const seen = (['windows', 'links', 'unknown'] as const)[rep % 3];
+          const s = simulateHop(seed++, { ...c, seen, mixed: rep === 3 });
           const v = hopGuardOf(s);
           const byAddress = winsOn(plainViewOf(s), s, new Set(s.ownDeps.map((d) => d.address)));
           const byHop = winsOn(hopViewOf(s), s, new Set(['P']));
           if (v.verdict === 'send') {
             sent++;
-            if (byAddress || byHop) leaks.push(JSON.stringify({ ...c, rep, byAddress, byHop, crowd: v.crowd }));
+            if (byAddress || byHop) leaks.push(JSON.stringify({ ...c, rep, seen, byAddress, byHop, crowd: v.crowd }));
           } else {
             held++;
             if (byHop) hopWinsHeld++;
-            if (v.reasons.filter((r) => r.blocking).every((r) => r.code === 'top-up-sum')) heldByOneHopOnly++;
+            if (v.reasons.filter((r) => r.blocking).every((r) => r.code === 'top-up-sum')) {
+              heldByOneHopOnly++;
+              const k = rep === 3 ? 'mixed' : seen;
+              sumOnly.set(k, (sumOnly.get(k) ?? 0) + 1);
+            }
           }
         }
-      console.log(`receiver-test one hop (${name}): sent ${sent}, held ${held}, one-hop attacker wins on held ${hopWinsHeld}, held by the top-up sum alone ${heldByOneHopOnly}, links on sent ${leaks.length}`);
+      console.log(`receiver-test one hop (${name}): sent ${sent}, held ${held}, one-hop attacker wins on held ${hopWinsHeld}, held by the top-up sum alone ${heldByOneHopOnly} (${[...sumOnly].map(([k, n]) => `${k} ${n}`).join(', ')}), links on sent ${leaks.length}`);
       expect(leaks).toEqual([]);
       expect(sent).toBeGreaterThan(0);
       expect(hopWinsHeld).toBeGreaterThan(0);
-      if (name === 'busy') expect(heldByOneHopOnly).toBeGreaterThan(0);
+      // on busy pools the sum one hop back is the only thing that holds, in every view of the funder and on both routes
+      if (name === 'busy') for (const k of ['windows', 'links', 'unknown', 'mixed']) expect(sumOnly.get(k) ?? 0, k).toBeGreaterThan(0);
     });
   }
 
@@ -588,7 +620,7 @@ describe('adversarial RECEIVER test one hop back (merge-2026-11-08 repair)', () 
     let hop = 0;
     let flat = 0;
     for (let seed = 9_000; seed < 9_020; seed++) {
-      const s = simulateHop(seed, { crowd: 600, span: 2 * 86_400, offset: 12 * 3_600, spread: 6 * 3_600, sumTrap: true, inWindows: true, shared: 0, perWallet: 1 });
+      const s = simulateHop(seed, { crowd: 600, span: 2 * 86_400, offset: 12 * 3_600, spread: 6 * 3_600, sumTrap: true, seen: 'windows', shared: 0, perWallet: 1 });
       if (winsOn(hopViewOf(s), s, new Set(['P']), /^subset-/)) hop++;
       if (winsOn(plainViewOf(s), s, new Set(['S1', 'S2']), /^subset-/)) flat++;
     }

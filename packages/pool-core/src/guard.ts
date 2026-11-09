@@ -278,6 +278,10 @@ function evaluate(inp: GuardInput, T: number): Eval {
   // funders the wallet read for its one-time addresses, merge-2026-11-08 repair)
   const groups = crowdGroups(inp.pool.deposits, ownSet, inp.own.links ?? []);
   const unknown = new Set(inp.own.fundersUnknown ?? []);
+  // merge-2026-11-08 repair (review): a landed deposit address of the user's whose funders could not be read may have
+  // been funded from two of the sender's groups (a one-time address topped up from a second wallet), and then joins
+  // them one hop back, inside the subset or not. An address still waiting for its funding is no deposit wallet yet
+  const bridged = inp.own.deposits.some((d) => unknown.has(d.address));
   const inTree = inp.pool.deposits.filter((d) => d.g === inp.g && mature(d, T, p));
   const reasons: GuardReason[] = [];
   let crowd = Number.POSITIVE_INFINITY;
@@ -328,10 +332,10 @@ function evaluate(inp: GuardInput, T: number): Eval {
     // merge-2026-11-08 repair (fix 6 with option d): deposits from several addresses one funder links (two one-time
     // addresses funded from one wallet, or that wallet and an address it funded) are one wallet one hop back, where the
     // receiver who puts each deposit under its first funder sees their sum at one address. When the subset lies in one
-    // group (an address whose funders could not be read may be in any), the others are put under their first funders
-    // the same way and counted by group, so an address of the sender alone with the sum gives the same notice as the
-    // wallet's own deposits do
-    if (new Set(U.filter((d) => !unknown.has(d.address)).map((d) => groups.key(d.address))).size <= 1) {
+    // group (or `bridged`: an own address whose funders could not be read may join any of them), the others are put
+    // under their first funders the same way and counted by group, so an address of the sender alone with the sum gives
+    // the same notice as the wallet's own deposits do
+    if (bridged || new Set(U.map((d) => groups.key(d.address))).size <= 1) {
       let n = oneHop.get(tMin);
       if (n === undefined) {
         n = perAddressMatchers(inTree, tMin, T - p.maturitySeconds, inp.amount, p, groups, cap, firstFunderOf);
