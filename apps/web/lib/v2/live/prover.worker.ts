@@ -1,3 +1,7 @@
 /// <reference lib="webworker" />
-/** The v2 prover web worker of the app: the pool-core worker module (inlined wasm blob, one proof per message). */
+/**
+ * The v2 prover web worker of the app: the pool-core worker module (one proof per message). It proves with the
+ * threaded build only when this page is cross-origin isolated (lib/isolation/headers.mjs) and that build loads, else
+ * with the inlined single-thread blob (pool-core src/prover/runtime.ts).
+ */
 import "@protocol-01/pool-core/prover/worker";
