@@ -537,7 +537,9 @@ assertion \`left == right\` failed
   printf '%s -C opt-level=3 -C debug-assertions=on %s -C overflow-checks=%s\n' "$rl0" "$tl" "$off" > "$d/of-debug-then-off.log"
   printf '%s -C debug-assertions=on -C overflow-checks=on %s -C debug-assertions=%s\n' "$rl0" "$tl" "$off" > "$d/of-on-then-debug-off.log"
   printf '%s %s\n' "$rl0" "$tl" > "$d/of-opt0.log"
-  printf '%s -C opt-level=3 -C overflow-checks=on --target bpfel-unknown-none\n' "$rl0" > "$d/of-other-target.log"
+  # with a crate of the SBF target beside it, so skipping the unknown target would leave a log that passes
+  printf '%s -C overflow-checks=on %s\n%s -C opt-level=3 -C overflow-checks=on --target bpfel-unknown-none\n' \
+    "$rl" "$tl" "$rl0" > "$d/of-other-target.log"
   printf '%s -C overflow-checks=on %s\n       Fresh p01_y v0.1.0 (programs/p01_y)\n' "$rl" "$tl" > "$d/of-some-fresh.log"
   planted accept "overflow: debug-assertions on and no overflow-checks flag" bash "$here/overflow-flags.sh" "$d/of-debug-on.log"
   planted reject "overflow: debug-assertions on, then overflow-checks off"    bash "$here/overflow-flags.sh" "$d/of-debug-then-off.log"
