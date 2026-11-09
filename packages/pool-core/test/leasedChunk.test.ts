@@ -6,9 +6,18 @@
  * (3,840 bytes): over V1_MAX_WIRE_BYTES 4,096, so encodeV1 refuses it and no client can send it (T7 finding,
  * reports/t7.md, 2026-11-04 22:28). The runner's two flows never build one: a per-flow buffer has no lease, and an
  * operator lease (operator: true) names no record in its chunks. The first two tests drive both flows of the shipped
- * runner and fail if a chunk transaction names anything but its signer and its buffer, or passes 4,096 bytes. The last
+ * runner and fail if a chunk transaction names anything but its signer and its buffer, or passes 4,096 bytes. The third
  * one pins the arithmetic of the unused leased path, so a change to the chunk size, the encoder or the cap shows here.
+ *
+ * Review of 2026-11-09: those three drive the runner's two current modes only, and a NEW caller (a wallet flow that
+ * leases a public pool buffer, which is what white paper claim W60 describes) would pass them and fail only on a
+ * cluster, where encodeV1 refuses 4,110 bytes (the litesvm bridge has no wire-size check). The last test reads the
+ * shipped sources (every package's src and the three apps, tests and builds left out): planFlow is called by the
+ * runner alone, the runner hands it no lease but an operator one, and no other code builds a write_chunk.
  */
+import { readFileSync, readdirSync } from 'node:fs';
+import { join, relative } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import { Keypair, PublicKey, SystemProgram, type TransactionInstruction } from '@solana/web3.js';
 import { createChainRunner, type RpcLike } from '../src/relayer/runner.js';
@@ -150,4 +159,99 @@ describe('no shipped flow names a lease record in a full chunk (run2 item 4)', (
     expect(wire(leased.chunks[CHUNKS - 1])).toBe(2_702);
     expect(V1_MAX_WIRE_BYTES).toBe(4_096);
   });
+
+  it('the shipped sources: planFlow has one caller, the runner, which hands it no lease but an operator one', () => {
+    const files = shippedSources();
+    console.log(`shipped source files read: ${files.length}`);
+    // not vacuous: the scan reaches the runner, the wallet and the web client
+    for (const f of ['packages/pool-core/src/relayer/runner.ts', 'packages/pool-core/src/wallet/core.ts', 'apps/web/lib/v2/live/PayV2Live.tsx']) {
+      expect(files.map((x) => x.rel), `the scan reads ${f}`).toContain(f);
+    }
+    const where = (re: RegExp) => files.filter((x) => re.test(x.text)).map((x) => x.rel).sort();
+    // the identifiers, so an aliased import counts too
+    expect(where(/\bplanFlow\b/), 'files naming planFlow').toEqual(['packages/pool-core/src/chain/flow.ts', 'packages/pool-core/src/relayer/runner.ts']);
+    expect(where(/\bwriteChunk\b/), 'files naming writeChunk').toEqual(['packages/pool-core/src/chain/flow.ts', 'packages/pool-core/src/chain/ix.ts']);
+    expect(where(/\bafterTxA\b/), 'files naming afterTxA').toEqual(['packages/pool-core/src/relayer/runner.ts']);
+    // no write_chunk built by hand: its discriminator is computed by the builder in ix.ts and, to READ chunk data, by
+    // the mirror
+    expect(where(/disc\(\s*['"`]write_chunk['"`]\s*\)/), 'files building a write_chunk').toEqual(['packages/pool-core/src/chain/ix.ts']);
+    expect(where(/global:write_chunk/), 'files hashing the write_chunk discriminator').toEqual(['packages/pool-core/src/mirror/rpcSource.ts']);
+    const runner = files.find((x) => x.rel === 'packages/pool-core/src/relayer/runner.ts')!.text;
+    expect(callArgs(runner, 'planFlow').length, 'planFlow calls in the runner').toBe(1);
+    const leases = callArgs(runner, 'afterTxA').map((a) => (a[1] ?? '').replace(/\s+/g, ' ').trim());
+    // today: the per-flow buffer (no lease) and the operator buffer (operator: true)
+    expect(leases.length, `afterTxA calls: ${JSON.stringify(leases)}`).toBe(2);
+    for (const l of leases) {
+      expect(l === 'undefined' || (/^\{.*\}$/.test(l) && /\boperator: true\b/.test(l)), `afterTxA lease argument: ${l}`).toBe(true);
+    }
+  });
 });
+
+const ROOT = fileURLToPath(new URL('../../../', import.meta.url));
+/** folders that hold no shipped code: tests, builds, dependencies, native projects, static assets */
+const SKIP_DIRS = new Set(['node_modules', '.next', 'dist', 'build', 'out', 'coverage', 'public', 'android', 'ios', '.expo', '.turbo', '__tests__', '__mocks__', 'test', 'tests', 'test-timing', 'e2e']);
+const SOURCE = /\.(?:[cm]?[jt]sx?)$/;
+const TEST_FILE = /\.(?:test|spec)\.[cm]?[jt]sx?$/;
+
+/** every source file of every package's src and of the three apps, with its text and its path from the repo root */
+function shippedSources(): { rel: string; text: string }[] {
+  const out: { rel: string; text: string }[] = [];
+  const walk = (dir: string) => {
+    for (const e of readdirSync(dir, { withFileTypes: true })) {
+      if (e.isDirectory()) {
+        if (!SKIP_DIRS.has(e.name)) walk(join(dir, e.name));
+      } else if (SOURCE.test(e.name) && !TEST_FILE.test(e.name)) {
+        const p = join(dir, e.name);
+        out.push({ rel: relative(ROOT, p).split('\\').join('/'), text: readFileSync(p, 'utf8') });
+      }
+    }
+  };
+  for (const pkg of readdirSync(join(ROOT, 'packages'), { withFileTypes: true })) {
+    if (pkg.isDirectory()) {
+      try {
+        walk(join(ROOT, 'packages', pkg.name, 'src'));
+      } catch (e) {
+        if ((e as NodeJS.ErrnoException).code !== 'ENOENT') throw e;
+      }
+    }
+  }
+  for (const app of ['web', 'extension', 'mobile']) walk(join(ROOT, 'apps', app));
+  return out;
+}
+
+/** the top-level arguments of every call `name(...)` in `text` (a declaration `function name(` is not a call) */
+function callArgs(text: string, name: string): string[][] {
+  const calls: string[][] = [];
+  const re = new RegExp(`(function\\s+)?\\b${name}\\s*\\(`, 'g');
+  for (let m = re.exec(text); m; m = re.exec(text)) {
+    if (m[1]) continue;
+    const args: string[] = [];
+    let depth = 0;
+    let quote = '';
+    let cur = '';
+    for (let i = m.index + m[0].length; i < text.length; i++) {
+      const c = text[i];
+      if (quote) {
+        cur += c;
+        if (c === '\\') cur += text[++i];
+        else if (c === quote) quote = '';
+        continue;
+      }
+      if (c === "'" || c === '"' || c === '`') quote = c;
+      if (c === '(' || c === '{' || c === '[') depth++;
+      if (c === ')' || c === '}' || c === ']') {
+        if (depth === 0) break;
+        depth--;
+      }
+      if (c === ',' && depth === 0) {
+        args.push(cur);
+        cur = '';
+        continue;
+      }
+      cur += c;
+    }
+    args.push(cur);
+    calls.push(args);
+  }
+  return calls;
+}
