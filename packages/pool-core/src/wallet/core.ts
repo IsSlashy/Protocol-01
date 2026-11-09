@@ -472,6 +472,9 @@ export function createStyxWallet(deps: StyxWalletDeps) {
     const received: { time: number }[] = [];
     // merge-2026-11-08 repair: the funders read for each one-time deposit address (the windows carry the first only)
     const links: { address: string; funder: string }[] = [];
+    // merge-2026-11-08 repair (review, session 3): every funder the record names for a deposit address, the connected
+    // wallet's included, for the guard's sum check one hop back only (GuardInput.own.fundedBy)
+    const fundedBy: { address: string; funder: string }[] = [];
     const attempted = new Set<string>();
     for (const e of v.all()) {
       if (e.type === 'inflow') inflows.push({ time: Number(e.data.time), amount: BigInt(e.data.amount) });
@@ -483,6 +486,9 @@ export function createStyxWallet(deps: StyxWalletDeps) {
       }
       if (e.type === 'deposit' && e.data.otk !== undefined && e.data.address && e.data.funders && !e.data.notSentAt) {
         for (const f of e.data.funders.split(',').filter(Boolean)) links.push({ address: e.data.address, funder: f });
+      }
+      if (e.type === 'deposit' && e.data.address && e.data.funders && !e.data.notSentAt) {
+        for (const f of e.data.funders.split(',').filter(Boolean)) fundedBy.push({ address: e.data.address, funder: f });
       }
       if (e.type === 'vjs-attempt' && e.data.landedAt) {
         if (e.data.nf1) attempted.add(e.data.nf1);
@@ -501,7 +507,7 @@ export function createStyxWallet(deps: StyxWalletDeps) {
     }
     // merge-2026-11-08 repair: the deposit addresses whose funders could not be read (fix3's list, a restore from the
     // words included): the guard puts them in any group of the sender's
-    return { addresses, deposits, exits, inflows, payees, received, links, fundersUnknown: linkRecord().fundersUnknown };
+    return { addresses, deposits, exits, inflows, payees, received, links, fundersUnknown: linkRecord().fundersUnknown, fundedBy };
   }
 
   function rootContext(): RootContext {

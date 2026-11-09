@@ -471,6 +471,36 @@ describe('guard: deposits linked by a funder are one wallet one hop back (merge-
     expect(pending.verdict).toBe('send');
   });
 
+  it('a funder the record names in common joins the wallet route and a one-time address: the sum check runs one hop back, the crowd stays (merge-2026-11-08 repair, review session 3)', () => {
+    // P deposits from the connected wallet (its first funder E); A2 is a one-time address Q funded; Q also paid P (the
+    // wallet read Q among P's funders at that deposit). A receiver who reads every funder one hop back, as
+    // litesvm/oneTime.test.ts does, puts P's deposit under E and under Q, and A2's under Q: their sum shows at Q
+    const atP = { ...A1, address: 'P' };
+    const pool = [{ ...atP, funder: 'E' }, { ...A2, funder: 'Q' }];
+    const everyFunder = [...hop(others), { ...atP, address: 'E' }, { ...atP, address: 'Q' }, { ...A2, address: 'Q' }];
+    expect(attackReceiverView({ amount: a, landingTime: T, g: 0, kind: 'internal', poolDeposits: everyFunder, params: p }).some((c) => c.addresses.length < 20 && c.addresses.includes('Q'))).toBe(true);
+    // under first funders alone nothing shows it, and the record without P's funders lets it go (as 9768e556 did)
+    expect(hopWins(pool, 'Q') || hopWins(pool, 'E')).toBe(false);
+    const without = run([atP, A2], pool);
+    expect(sumReason(without)).toBeUndefined();
+    expect(without.verdict).toBe('send');
+    const v = run([atP, A2], pool, { fundedBy: [{ address: 'P', funder: 'Q' }, { address: 'A2', funder: 'Q' }] });
+    expect(sumReason(v)).toMatchObject({ blocking: true, crowd: 1 });
+    // the crowd and the timing stay fix 6's: whoever paid the connected wallet is not the sender
+    const crowds = (x: ReturnType<typeof guardSend>) => x.reasons.filter((r) => r.code === 'crowd' || r.code === 'timing').map((r) => r.crowd);
+    expect(crowds(v)).toEqual(crowds(without));
+    // even when the funder they share first funded a stranger the crowd and the timing count (r1, first funder R)
+    const r1 = { address: 'r1', door: 2n * SOL, time: T - 15_000, g: 0, funder: 'R' };
+    const base = run([atP, A2], [...pool, r1]);
+    const viaR = run([atP, A2], [...pool, r1], { fundedBy: [{ address: 'P', funder: 'R' }, { address: 'A2', funder: 'R' }] });
+    expect(sumReason(viaR)).toMatchObject({ blocking: true, crowd: 1 });
+    expect(crowds(viaR)).toEqual(crowds(base));
+    // positive control: a funder named for one address only joins nothing
+    const one = run([atP, A2], pool, { fundedBy: [{ address: 'P', funder: 'R' }, { address: 'A2', funder: 'Q' }] });
+    expect(sumReason(one)).toBeUndefined();
+    expect(one.verdict).toBe('send');
+  });
+
   it('positive control: two addresses with funders nothing links stay two wallets (the combination check alone, which passes here)', () => {
     const pool = [{ ...A1, funder: 'P1' }, { ...A2, funder: 'P2' }];
     const v = run([A1, A2], pool);

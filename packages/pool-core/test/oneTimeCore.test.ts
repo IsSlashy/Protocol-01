@@ -433,6 +433,43 @@ describe('one-time deposit keys in the core', () => {
     expect(apart.notice).toBeFalsy();
   }, 240_000);
 
+  it('the wallet route and a one-time address with a funder in common carry the notice; the crowd stays (merge-2026-11-08 repair, review session 3)', async () => {
+    // a payment of 0.08 SOL: R(a + F) = 0.1 SOL, one 0.05 SOL deposit from the connected wallet P (first funder E in the
+    // windows) and one from a one-time key Q funded. Q also paid P: one hop back, read through every funder, both
+    // deposits sit under Q. Same pool as above: only that sum is short
+    const P = fresh();
+    const E = fresh();
+    const Q = fresh();
+    const guardOf = async (paidP: string) => {
+      const W = world();
+      const A = W.mk();
+      await A.wal.create({ mode: 'recoverable' });
+      await A.wal.sync();
+      const wallet: DepositSigner = { address: P.toBase58(), funders: async () => [paidP], sendDeposit: async (door, x) => W.sim.deposit(P.toBytes(), door, x, E.toBytes()) };
+      await A.wal.deposit(DOOR, wallet);
+      wait(W, 3_601);
+      await A.wal.deposit(DOOR, source(W, { funder: Q.toBytes(), funders: async () => [Q.toBase58()] }).signer);
+      crowd(W.sim, 25, DOOR);
+      crowd(W.sim, 25, 500_000_000n);
+      W.sim.endEpoch(); W.sim.endEpoch(); W.sim.endEpoch();
+      wait(W, 400);
+      await A.wal.sync();
+      expect(A.wal.balance().v2.ready).toBe(2n * DOOR);
+      expect(deposits(A).map((e) => e.data.funders)).toEqual([paidP, Q.toBase58()]);
+      return A.wal.planPayment({ to: { kind: 'claim' }, amountLamports: 80_000_000n }).guard;
+    };
+    const sum = (g: { reasons: { code: string; blocking: boolean; crowd?: number }[] }) => g.reasons.find((r) => r.code === 'top-up-sum');
+    const crowds = (g: { reasons: { code: string; crowd?: number }[] }) => g.reasons.filter((r) => r.code === 'crowd' || r.code === 'timing').map((r) => r.crowd);
+    const joined = await guardOf(Q.toBase58());
+    expect(sum(joined)).toMatchObject({ blocking: true, crowd: 1 });
+    expect(joined).toMatchObject({ verdict: 'send', notice: true });
+    // positive control: P paid by someone else, the same pool: no notice, and the same crowd and timing as above
+    const apart = await guardOf(fresh().toBase58());
+    expect(sum(apart)).toBeUndefined();
+    expect(apart.notice).toBeFalsy();
+    expect(crowds(joined)).toEqual(crowds(apart));
+  }, 240_000);
+
   it('create takes the master secret it is given (words mode)', async () => {
     const W = world();
     const A = W.mk();

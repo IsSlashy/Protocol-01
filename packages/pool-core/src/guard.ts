@@ -70,6 +70,14 @@ export interface GuardInput {
     links?: { address: string; funder: string }[];
     /** merge-2026-11-08 repair: own deposit addresses whose funders could not be read (fix3's list): any funder, any group */
     fundersUnknown?: string[];
+    /**
+     * merge-2026-11-08 repair (review, session 3): every wallet the local record names as a funder of one of the user's
+     * deposit addresses, the connected wallet's funders included (read at each deposit, WP10d point 54). A receiver who
+     * reads every funder one hop back puts a deposit under each of them, so two deposit addresses with a funder in common
+     * show their sum there. Used only to decide when the sum check runs one hop back: whoever paid the connected wallet
+     * is not the sender, so the crowd keeps fix 6's groups.
+     */
+    fundedBy?: { address: string; funder: string }[];
   };
   pool: { deposits: PoolDeposit[]; exits: PoolExit[] };
   /** point 82: an exit that is the user's OWN withdrawal (the exit-crowd check is for it only; a send never waits) */
@@ -282,6 +290,9 @@ function evaluate(inp: GuardInput, T: number): Eval {
   // been funded from two of the sender's groups (a one-time address topped up from a second wallet), and then joins
   // them one hop back, inside the subset or not. An address still waiting for its funding is no deposit wallet yet
   const bridged = inp.own.deposits.some((d) => unknown.has(d.address));
+  // merge-2026-11-08 repair (review, session 3): the sender's deposit addresses as a receiver reading every funder one
+  // hop back joins them (fix 6's groups plus every funder the record names, own.fundedBy); for the sum check only
+  const reach = inp.own.fundedBy?.length ? crowdGroups(inp.pool.deposits, ownSet, [...(inp.own.links ?? []), ...inp.own.fundedBy]) : groups;
   const inTree = inp.pool.deposits.filter((d) => d.g === inp.g && mature(d, T, p));
   const reasons: GuardReason[] = [];
   let crowd = Number.POSITIVE_INFINITY;
@@ -332,10 +343,10 @@ function evaluate(inp: GuardInput, T: number): Eval {
     // merge-2026-11-08 repair (fix 6 with option d): deposits from several addresses one funder links (two one-time
     // addresses funded from one wallet, or that wallet and an address it funded) are one wallet one hop back, where the
     // receiver who puts each deposit under its first funder sees their sum at one address. When the subset lies in one
-    // group (or `bridged`: an own address whose funders could not be read may join any of them), the others are put
-    // under their first funders the same way and counted by group, so an address of the sender alone with the sum gives
-    // the same notice as the wallet's own deposits do
-    if (bridged || new Set(U.map((d) => groups.key(d.address))).size <= 1) {
+    // group (`reach`: a funder the record names in common joins them too; `bridged`: an own address whose funders could
+    // not be read may join any of them), the others are put under their first funders the same way and counted by
+    // group, so an address of the sender alone with the sum gives the same notice as the wallet's own deposits do
+    if (bridged || new Set(U.map((d) => reach.key(d.address))).size <= 1) {
       let n = oneHop.get(tMin);
       if (n === undefined) {
         n = perAddressMatchers(inTree, tMin, T - p.maturitySeconds, inp.amount, p, groups, cap, firstFunderOf);
