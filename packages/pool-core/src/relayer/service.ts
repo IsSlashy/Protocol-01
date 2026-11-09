@@ -197,6 +197,26 @@ export function perFlowLamports(o: { operator: boolean; bufferRentLamports: numb
  */
 export const isPerFlowBuffer = (flags: number): boolean => (flags & 2) === 0;
 
+/**
+ * What one live lease of this key holds out of it, for the stop-loss worth: the bond and the lamports its aggregate and
+ * its receipts hold now, as read (`held`: the aggregate then the receipts, null for an account that does not exist).
+ * Read, not PER_FLOW_RECEIPTS_RENT: the constant is litesvm's 6,960 lamports a byte; where a cluster charges less it
+ * overstated the worth and the stop-loss tripped late (review 2026-11-09).
+ */
+export function liveLeaseWorth(held: readonly ({ lamports: number } | null)[]): bigint {
+  return LEASE_BOND + held.reduce((s, a) => s + BigInt(a?.lamports ?? 0), 0n);
+}
+
+/**
+ * Of the persisted jobs whose payload a live lease holds, the one the lease is kept for. A job is persisted before
+ * its proof is checked and a buffer holds the proof and the records, not the statement: another submission can carry
+ * the same payload under another statement. One candidate is taken as it is (its own checks refuse it later and the
+ * hold then ends with it); of several, the first whose proof verifies (review 2026-11-09: it was the first match).
+ */
+export function leaseJob<T extends { ok: () => boolean }>(holding: readonly T[]): T | undefined {
+  return holding.length > 1 ? holding.find((j) => j.ok()) : holding[0];
+}
+
 /** The relayer's nullifier view: every landed nullifier and both nullifiers of every flow in flight. */
 export function nullifierView(landed: Iterable<string>, inFlight: ReadonlyMap<string, { nf2: string }>): Set<string> {
   const nfs = new Set(landed);
@@ -394,10 +414,7 @@ export function createService(c: ServiceConfig): Service {
         // 6,960 lamports a byte): on a cluster that charges less the constant overstated the worth, so the stop-loss
         // tripped late (8,061,440 per live lease at 5,080 a byte)
         const live = operatorPool ? leases.flatMap((d, i) => { const l = d ? decodeLease(new Uint8Array(d.data)) : null; return l?.leased ? [[aggregateOf(operatorPool.buffers[i], l.nonce), ...receiptsOf(operatorPool.buffers[i], l.nonce)]] : []; }) : [];
-        for (const keys of live) {
-          const held = await conn.getMultipleAccountsInfo(keys, 'confirmed');
-          worth += LEASE_BOND + held.reduce((s, a) => s + BigInt(a?.lamports ?? 0), 0n);
-        }
+        for (const keys of live) worth += liveLeaseWorth(await conn.getMultipleAccountsInfo(keys, 'confirmed'));
         return worth;
       },
       perFlowLamports: perFlow,
@@ -567,7 +584,7 @@ export function createService(c: ServiceConfig): Service {
           // review 2026-11-09: a job is persisted before its proof is checked, and the buffer holds the proof and the
           // records, not the statement: of several jobs whose payload the lease holds, the one whose proof verifies
           const holding = data ? jobs.filter((j) => holdsPayload(new Uint8Array(data.data), j.payload)) : [];
-          const job = holding.length > 1 ? holding.find((j) => j.ok()) : holding[0];
+          const job = leaseJob(holding);
           const nonce = l.nonce;
           if (job) {
             // what the lease holds out of the key, for the budget's worth while the job has not taken it yet

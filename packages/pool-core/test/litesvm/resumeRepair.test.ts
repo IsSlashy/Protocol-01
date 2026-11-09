@@ -30,7 +30,10 @@ import { handleRelay } from '../../src/server/handlers.js';
 import { FileStore } from '../../src/server/fileStore.js';
 import { BLOCKHASH_LIFE_BLOCKS, JOURNAL_EXPIRY_MARGIN_BLOCKS, type RpcLike } from '../../src/relayer/runner.js';
 import { RCPT_STATE } from '../../src/relayer/resume.js';
-import type { Service } from '../../src/relayer/service.js';
+import { perFlowLamports, PER_FLOW_BUFFER_RENT, type Service } from '../../src/relayer/service.js';
+import { DEFAULT_ABUSE } from '../../src/relayer/guards.js';
+import { AGGREGATE_RENT } from '../../src/chain/ix.js';
+import { LEASE_BOND, RES_BOND, RES_RENT } from '../../src/chain/operator.js';
 import { CHUNKS, F, FRAGMENTS, KAPPA } from '../../src/constants.js';
 import { platformCsprng, randomBytes } from '../../src/rng.js';
 import { ERA, startWorld, type World } from './world.js';
@@ -239,6 +242,43 @@ describe('D25 after the review of 2026-11-09 (litesvm, real programs)', () => {
     await S3.relayer.idle();
     await ended({ body, B: p.B, amount }, from, b0, S3, buf, nonce, 'killed twice, the second time in the journal wait');
     S3.stop();
+  }, 900_000);
+
+  it('5. a float near its floor: what the kept lease holds out of the key counts in the budget\'s worth, the resumed job is not shed', async () => {
+    const k = worker({ at: { name: 'aggregate_receipts', after: 1 } });
+    const S1 = W.newService({ store: new FileStore(dir), wrapRpc: k.wrap, reapEveryMs: 0 });
+    expect(await S1.recover()).toEqual({ released: 0, resumed: 0, kept: 0 });
+    const amount = 125_000_000n;
+    const p = await prepared(amount, () => S1);
+    const body = await p.make();
+    const b0 = await bal(W.relayerKey.publicKey);
+    const from = W.shim.landed.length;
+    await handleRelay(S1.relayer, S1.submitter, { method: 'POST', ip: '203.0.113.65', body });
+    await until(() => k.st.frozen, 120_000);
+    await until(() => count(mine(from), 'aggregate_receipts') >= 1, 30_000);
+    await sleep(300);
+    S1.stop();
+    const killed = mine(from);
+    expect(count(killed, 'vp_vjs')).toBe(0);
+    const buf = bufferOf(killed.find((l) => has(l, 'lease'))!, 'lease');
+    const nonce = decodeLease((await W.bridge.get(pdas.lease(buf)))!.data)!.nonce;
+    // the aggregated lease holds the bond, the aggregate's rent and the two reservations out of the key
+    const out = LEASE_BOND + BigInt(AGGREGATE_RENT) + 2n * (RES_RENT + RES_BOND);
+    expect(out).toBe(16_405_680n);
+    const perFlow = perFlowLamports({ operator: true, bufferRentLamports: PER_FLOW_BUFFER_RENT, flowCostLamports: DEFAULT_ABUSE.flowCostLamports });
+    expect(perFlow).toBe(46_680_160n);
+    // the floor leaves room for exactly one flow when that outlay counts, 1,000,000 lamports to spare; without it the
+    // key reads 15,405,680 lamports short and the job is shed as "budget" after the wait (3 s here)
+    const balance = await bal(W.relayerKey.publicKey);
+    const floor = balance + out - perFlow - 1_000_000n;
+    const S2 = W.newService({ store: new FileStore(dir), reapEveryMs: 0, budget: { floorLamports: floor, maxWaitMs: 3_000 } });
+    expect(await S2.recover()).toEqual({ released: 0, resumed: 1, kept: 1 });
+    await S2.relayer.idle();
+    const { after } = await ended({ body, B: p.B, amount }, from, b0, S2, buf, nonce, 'float near its floor');
+    const resumed = after.slice(killed.length);
+    expect(resumed.every((l) => has(l, 'vp_stage_write') || has(l, 'vp_vjs'))).toBe(true);
+    expect(W.relayerLog.slice(-40).some((x) => /shed: budget/.test(x))).toBe(false);
+    S2.stop();
   }, 900_000);
 
   it('3. every fragment receipt of the new lease set to verified by a third party over the previous flow\'s bytes; 4. the buffer cools after the restart', async () => {

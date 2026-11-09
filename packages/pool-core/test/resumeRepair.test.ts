@@ -14,9 +14,9 @@ import { Keypair, PublicKey, type TransactionInstruction } from '@solana/web3.js
 import { createRelayer, encodeSubmission, jobIdOf, type RelayerPoolView, type Submission } from '../src/relayer/index.js';
 import { DEFAULT_ABUSE, FLOW_COST_LAMPORTS, MAX_POOL_PRIORITY_FEE_LAMPORTS, type AbuseConfig } from '../src/relayer/guards.js';
 import { createOperatorPool } from '../src/relayer/operatorPool.js';
-import { createChainRunner, JOURNAL_EXPIRY_MARGIN_BLOCKS, UNSETTLED, type RpcLike } from '../src/relayer/runner.js';
+import { createChainRunner, JOURNAL_EXPIRY_MARGIN_BLOCKS, JOURNAL_WAIT_MS, UNSETTLED, type RpcLike } from '../src/relayer/runner.js';
 import { BUF_CHUNK_BITMAP, BUF_PROOF, CHUNKS_FULL, isWritten, RCPT_STATE, RCPT_TRANSCRIPT_STATE, RESUME_HOLD_MS, trustedReceipts } from '../src/relayer/resume.js';
-import { isPerFlowBuffer } from '../src/relayer/service.js';
+import { isPerFlowBuffer, leaseJob, liveLeaseWorth } from '../src/relayer/service.js';
 import { NfModel } from '../src/chain/nft.js';
 import { aggregateOf, chunkBytes, disc, pdas, receiptsOf, vjsPriorityFee, VERIFIER_V2, ZK_SHIELDED } from '../src/chain/ix.js';
 import { LEASE_BOND, RES_BOND, RES_RENT, reservationPda } from '../src/chain/operator.js';
@@ -377,7 +377,9 @@ describe('(g) the journal of an earlier run fails closed', () => {
     const j = new MemoryStore();
     await put(j, 'J', { sigs: ['old'], lvbh: 500 });
     const sent: string[] = [];
-    const r = runnerWith({ height: () => 400, journal: j, sent });
+    // the wait is JOURNAL_WAIT_MS 120,000 in the worker; 300 ms here (the same code path, the test hook journalWaitMs)
+    expect(JOURNAL_WAIT_MS).toBe(120_000);
+    const r = runnerWith({ height: () => 400, journal: j, sent, waitMs: 300 });
     await expect(r.runFlow(rawSub(), { openNextTree: false, endpoints: [], jobId: 'J' })).rejects.toThrow(UNSETTLED);
     expect(sent).toEqual([]);
     expect(await j.keys()).toEqual(['pool:J']);
@@ -451,6 +453,8 @@ function opWorld(o: {
   before?: (kind: string, w: { acc: Map<string, Uint8Array> }) => void;
   /** how long the endpoint takes to confirm a transaction it accepted (default 0) */
   confirmMs?: number;
+  /** a send that fails on the network (no program error): the runner signs it again when `attempts` allows */
+  netFail?: (kind: string, n: number) => boolean; attempts?: number; journal?: MemoryStore; status?: (sig: string) => Promise<'ok' | 'err' | null>;
 } = {}) {
   const signer = Keypair.generate();
   const buf = Keypair.generate().publicKey;
@@ -495,6 +499,7 @@ function opWorld(o: {
   const counts = new Map<string, number>();
   const logs: string[] = [];
   let failNext: number | null = null;
+  let netNext = false;
   let n = 0;
   const locked: bigint[] = [];
   // transactions handed to the endpoint and not settled yet, and how many were open when the lease was released
@@ -503,13 +508,14 @@ function opWorld(o: {
   const rpc: RpcLike = {
     name: 'a',
     latestBlockhash: async () => ({ blockhash: Keypair.generate().publicKey.toBase58(), lastValidBlockHeight: 1_000 }),
-    sendRaw: async () => { if (failNext !== null) { const code = failNext; failNext = null; open--; throw new Error(`{"InstructionError":[1,{"Custom":${code}}]}`); } return `s-${n++}`; },
+    sendRaw: async () => { if (netNext) { netNext = false; open--; throw new Error('fetch failed'); } if (failNext !== null) { const code = failNext; failNext = null; open--; throw new Error(`{"InstructionError":[1,{"Custom":${code}}]}`); } return `s-${n++}`; },
     confirmed: async () => { if (o.confirmMs) await sleep(o.confirmMs); open--; },
+    status: o.status,
   };
   const pool = createOperatorPool([buf]);
   const r = createChainRunner({
     rpcs: [rpc], signer, bufferRentLamports: 1, receiptsRentLamports: 29_844_480, aggregateRentLamports: 1_621_680, digest: () => new Uint8Array(32), rowOf: async () => 3n,
-    nfModel: async () => new NfModel(), pa: PA, operatorPool: pool, account: async (k) => acc.get(k.toBase58()) ?? null, slot: async () => SLOT, rebroadcastMs: 0, sendAttempts: 1,
+    nfModel: async () => new NfModel(), pa: PA, operatorPool: pool, account: async (k) => acc.get(k.toBase58()) ?? null, slot: async () => SLOT, rebroadcastMs: 0, sendAttempts: o.attempts ?? 1, journal: o.journal,
     log: (l) => logs.push(l), vjsBudget: o.budget ? async () => o.budget!() : undefined, maxPriorityFeeLamports: o.maxPriorityFeeLamports,
     onSend: (_n, ixs) => {
       const kind = kindOf(ixs);
@@ -519,6 +525,7 @@ function opWorld(o: {
       if (kind === 'release_lease') openAtRelease.push(open);
       open++;
       o.before?.(kind, { acc });
+      if (o.netFail?.(kind, c)) { netNext = true; return; }
       const bad = o.fail?.(kind, c);
       if (bad) { failNext = bad === true ? 6000 : bad; return; }
       if (kind === 'aggregate_receipts') { acc.set(aggKey.toBase58(), new Uint8Array(105)); for (const k of rcptKeys) acc.delete(k.toBase58()); }
@@ -635,6 +642,70 @@ describe('the resumable lease: its boundaries and what the flow holds out', () =
     const w = opWorld({ receipts: () => ({ state: 1, ts }) });
     await w.run();
     expect(w.locked).toEqual([LEASE_BOND + 1_621_680n + 2n * (RES_RENT + RES_BOND)]);
+  });
+});
+
+describe('(g) a pool transaction signed again while its first signature lands', () => {
+  // the first vp_vjs fails on the network (it reached the chain all the same), the runner signs it again, and the
+  // second is refused by the program (the first one spent the nullifiers): the flow landed, with the first signature
+  const world = (firstLands: boolean) => {
+    const journal = new MemoryStore();
+    let second = false;
+    // every signature the journal was given, in order (the entry itself is removed once the flow landed)
+    const sigs: string[] = [];
+    const put = journal.put.bind(journal);
+    journal.put = async (k: string, v: Uint8Array) => {
+      for (const x of (JSON.parse(new TextDecoder().decode(v)) as { sigs: string[] }).sigs) if (!sigs.includes(x)) sigs.push(x);
+      return put(k, v);
+    };
+    const first = async () => sigs[0];
+    const w = opWorld({
+      aggregated: true, attempts: 2, journal,
+      netFail: (k, n) => k === 'vp_vjs' && n === 1,
+      fail: (k, n) => { if (k === 'vp_vjs' && n === 2) { second = true; return 6001; } return false; },
+      status: async (sig) => (firstLands && second && sig === (await first()) ? 'ok' : null),
+    });
+    return { w, journal, sigs };
+  };
+
+  it('the program refuses the second one and the first one landed: the flow is done with the first signature, the journal entry removed', async () => {
+    const { w, journal, sigs } = world(true);
+    const sig = await w.run();
+    expect(sigs.length).toBe(2);
+    expect(sig).toBe(sigs[0]);
+    expect([w.count('vp_vjs'), w.count('release_lease')]).toEqual([2, 0]);
+    expect(await journal.keys()).toEqual([]);
+  });
+
+  it('the program refuses the second one and the first one never landed: the refusal stands, the flow is cut', async () => {
+    const { w } = world(false);
+    await expect(w.run()).rejects.toThrow(/6001/);
+    expect(w.count('vp_vjs')).toBe(2);
+  });
+});
+
+describe('recover: what a live lease is worth and whose it is', () => {
+  it('liveLeaseWorth: the bond and what the aggregate and the receipts hold as read, at 5,080 and at 6,960 lamports a byte', () => {
+    // 16 fragment receipts of 80 bytes and 4 part receipts of 112: (128 + 80) and (128 + 112) bytes of rent each
+    const receipts = (rate: number) => [...Array.from({ length: 16 }, () => ({ lamports: 208 * rate })), ...Array.from({ length: 4 }, () => ({ lamports: 240 * rate }))];
+    // before the aggregation: no aggregate, the 20 receipts
+    expect(liveLeaseWorth([null, ...receipts(5_080)])).toBe(LEASE_BOND + 21_783_040n);
+    expect(liveLeaseWorth([null, ...receipts(6_960)])).toBe(LEASE_BOND + 29_844_480n);
+    // after it: the aggregate (105 bytes), the receipts closed
+    expect(liveLeaseWorth([{ lamports: 233 * 5_080 }, ...receipts(0).map(() => null)])).toBe(LEASE_BOND + 1_183_640n);
+    expect(liveLeaseWorth([{ lamports: 233 * 6_960 }, ...receipts(0).map(() => null)])).toBe(LEASE_BOND + 1_621_680n);
+    expect(liveLeaseWorth([])).toBe(LEASE_BOND);
+  });
+
+  it('leaseJob: one candidate is taken unchecked; of several, the first whose proof verifies; none when no proof does', () => {
+    let calls = 0;
+    const j = (id: string, ok: boolean) => ({ id, ok: () => { calls++; return ok; } });
+    expect(leaseJob([])).toBeUndefined();
+    expect(leaseJob([j('a', false)])?.id).toBe('a');
+    expect(calls).toBe(0);
+    expect(leaseJob([j('copy', false), j('real', true), j('late', true)])?.id).toBe('real');
+    expect(calls).toBe(2);
+    expect(leaseJob([j('x', false), j('y', false)])).toBeUndefined();
   });
 });
 
