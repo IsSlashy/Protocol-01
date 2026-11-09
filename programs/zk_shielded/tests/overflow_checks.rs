@@ -12,9 +12,15 @@
 //! to a program build: cargo reads profiles from the workspace root only.
 //!
 //! This file checks those sources, with no build: the root manifest sets it, no profile entry, rustflags line or
-//! committed script turns it off, every program crate is a root member with no nearer cargo config, and every program
-//! Anchor.toml deploys is one of those crates. What the compiler actually received is checked at build time by
-//! scripts/ci/sbf-litesvm.sh (build_one).
+//! committed script turns it off, every program crate is a root member with no nearer cargo config, no other cargo
+//! config file (the root's legacy `.cargo/config`, one in a folder above the repository, CARGO_HOME's) touches a
+//! profile or rustflags, and every program Anchor.toml deploys is one of those crates. What the compiler actually
+//! received is checked at build time by scripts/ci/overflow-flags.sh, which scripts/ci/sbf-litesvm.sh (build_one)
+//! runs on every SBF build.
+//!
+//! Limits of a source scan (the build-time reader covers each one): an environment variable or a command-line flag
+//! given by hand, and a committed script that spells the value through a variable (`v=off; ... overflow-checks=$v`)
+//! instead of writing it out.
 //!
 //! P01_REPO_ROOT (optional) points the checks at another copy of the repository; the guard's mutation runs use it.
 use std::fs;
@@ -106,14 +112,15 @@ fn no_profile_entry_turns_overflow_checks_off() {
 }
 
 /// programs/<name>/Cargo.toml with a cdylib: the on-chain programs. The test programs under programs/*/tests/ are
-/// their own workspaces and are never deployed.
+/// their own workspaces and are never deployed. "cdylib" anywhere in the manifest's code counts, so a crate-type
+/// array written over several lines, or a `lib = { ... }` inline table, still makes the crate a program here.
 fn program_crates() -> Vec<(String, String)> {
     let mut v = vec![];
     for e in fs::read_dir(repo().join("programs")).expect("programs/") {
         let dir = e.unwrap().path();
         let m = dir.join("Cargo.toml");
         let Ok(text) = fs::read_to_string(&m) else { continue };
-        if !toml_lines(&text).iter().any(|(_, t, c)| t == "lib" && c.starts_with("crate-type") && c.contains("cdylib")) {
+        if !toml_lines(&text).iter().any(|(_, _, c)| c.contains("cdylib")) {
             continue;
         }
         let name = toml_lines(&text)
@@ -179,6 +186,53 @@ fn every_program_builds_under_the_root_profiles() {
         }
     }
     assert!(bad.is_empty(), "a program build would not read the root release profile: {bad:#?}");
+}
+
+/// The lines of a cargo config file that could change a program build's profile: a [profile...] table, an
+/// overflow-checks or debug-assertions key, a rustflags key (in [build], [target...] or [env]).
+fn profile_lines(path: &Path) -> Vec<String> {
+    let Ok(text) = fs::read_to_string(path) else { return vec![] };
+    toml_lines(&text)
+        .into_iter()
+        .filter(|(_, t, c)| {
+            let l = c.to_ascii_lowercase();
+            !c.is_empty()
+                && (t.starts_with("profile")
+                    || mentions_overflow_checks(&l)
+                    || l.contains("debug-assertions")
+                    || l.contains("debug_assertions")
+                    || l.contains("rustflags"))
+        })
+        .map(|(n, t, c)| format!("{}:{n} [{t}] {c}", path.display()))
+        .collect()
+}
+
+#[test]
+fn no_other_cargo_config_touches_the_profiles() {
+    let root = repo();
+    let mut bad = vec![];
+    // cargo prefers the legacy name: with both files present it reads `.cargo/config` and ignores config.toml
+    // ("both .cargo/config and .cargo/config.toml exist. Using .cargo/config", review of 2026-11-09), so the root
+    // profile checked above would no longer apply at all
+    if root.join(".cargo").join("config").exists() {
+        bad.push(format!("{}/.cargo/config exists: cargo reads it instead of .cargo/config.toml", root.display()));
+    }
+    // cargo also reads every .cargo/config(.toml) in the folders above the one it runs in, then CARGO_HOME's
+    let root_abs = fs::canonicalize(&root).unwrap_or(root.clone());
+    let mut outer: Vec<PathBuf> = root_abs.ancestors().skip(1).map(|a| a.join(".cargo")).collect();
+    // CARGO_HOME, else the home folder cargo uses (USERPROFILE on Windows, HOME elsewhere) + .cargo
+    let user_home = std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" });
+    let home = std::env::var_os("CARGO_HOME").map(PathBuf::from);
+    outer.extend(home.or_else(|| user_home.map(|h| PathBuf::from(h).join(".cargo"))));
+    for d in outer {
+        for f in ["config", "config.toml"] {
+            bad.extend(profile_lines(&d.join(f)));
+        }
+    }
+    assert!(
+        bad.is_empty(),
+        "a cargo config other than the repository's .cargo/config.toml can change a program build's profile: {bad:#?}"
+    );
 }
 
 #[test]
