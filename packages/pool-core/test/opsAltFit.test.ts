@@ -10,7 +10,7 @@
  */
 import { describe, expect, it } from 'vitest';
 import { AddressLookupTableAccount, Keypair, PublicKey, TransactionMessage, VersionedTransaction, type TransactionInstruction } from '@solana/web3.js';
-import { aggregateOf, ed25519Ix, pdas, poolLookupAddresses, vpVjs, TREASURY_AUTHORITY, type PoolAccounts } from '../src/chain/ix.js';
+import { aggregateOf, ed25519Ix, pdas, poolLookupAddresses, vjsBudgetIxs, vpVjs, TREASURY_AUTHORITY, type PoolAccounts } from '../src/chain/ix.js';
 import { reservationPda } from '../src/chain/operator.js';
 import { LEGACY_MAX_WIRE_BYTES } from '../src/relayer/runner.js';
 
@@ -100,6 +100,25 @@ describe('the pool transaction through the lookup table', () => {
       }
     }
     console.log(`[alt] the claim with the treasury share on (the largest shape)\n  ${rows.join('\n  ')}`);
+  });
+
+  it('run2 relayer (task 4, review 2026-11-09): with a price instruction (P_CUPRICE above 0) every shape still fits, in the order the runner sends it', () => {
+    // relayer/runner.ts poolIxs: [limit, price, vp_vjs], and for a claim [limit, Ed25519 precompile, price, vp_vjs]
+    const budget = vjsBudgetIxs({ cuLimit: 1_400_000, cuPrice: 0xffff_ffff_ffff_ffffn });
+    expect(budget.length).toBe(2);
+    const rows: string[] = [];
+    for (const s of SHAPES) {
+      const plain = poolTx(s, pa, submitter);
+      const vjs = plain[plain.length - 1];
+      const priced = s.claim ? [budget[0], plain[1], budget[1], vjs] : [...budget, vjs];
+      const w0 = wire(plain, submitter, full);
+      const w1 = wire(priced, submitter, full);
+      rows.push(`${s.name}: ${w0.bytes} bytes without a price, ${w1.bytes} with one (+${w1.bytes - w0.bytes}), room ${LEGACY_MAX_WIRE_BYTES - w1.bytes}`);
+      expect(w1.bytes).toBeLessThanOrEqual(LEGACY_MAX_WIRE_BYTES);
+      // the price instruction: one program index, no account, 9 bytes of data
+      expect(w1.bytes - w0.bytes).toBe(12);
+    }
+    console.log(`[alt] with a price instruction\n  ${rows.join('\n  ')}`);
   });
 
   it('D12: the largest pool transaction names one aggregate, so the receipt count no longer sizes it; the room left', () => {

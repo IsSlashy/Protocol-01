@@ -61,7 +61,7 @@ export class Bridge {
   close() { this.proc.kill(); }
 }
 
-interface Landed { sig: string; slot: number; unix: number; ok: boolean; err?: string; logs: string[]; keys: string[]; legacy: unknown | null; fee: number; v1?: unknown | null; cu?: number; kind?: string; limit?: number | null; ixs?: BridgeIx[] }
+interface Landed { sig: string; slot: number; unix: number; ok: boolean; err?: string; logs: string[]; keys: string[]; legacy: unknown | null; fee: number; v1?: unknown | null; cu?: number; kind?: string; limit?: number | null; ixs?: BridgeIx[]; bytes?: number | null }
 
 const SYSTEM = '11111111111111111111111111111111';
 
@@ -186,7 +186,16 @@ export function decodeWire(wire: Uint8Array, tables: Map<string, string[]> = new
 
 const ZERO_SIG = bs58.encode(new Uint8Array(64));
 
-export interface Shim { url: string; wsUrl: string; bridge: Bridge; landed: Landed[]; close(): Promise<void>; exec(payer: string, ixs: BridgeIx[]): Promise<ExecResult & { sig: string }> }
+export interface Shim {
+  url: string; wsUrl: string; bridge: Bridge; landed: Landed[]; close(): Promise<void>; exec(payer: string, ixs: BridgeIx[]): Promise<ExecResult & { sig: string }>;
+  /**
+   * run2 relayer review (2026-11-09): a block height the test moves. Unset (the default, every other suite): a
+   * blockhash never expires (lastValidBlockHeight 1,000,000,000) and getBlockHeight is the slot, as before. Set: a
+   * blockhash read at height h is valid through h + 150, as on a cluster, so a test can let a signed transaction that
+   * never landed expire (the journal of pool transactions, relayer/runner.ts priorPool).
+   */
+  blockHeight: (() => number) | null;
+}
 
 /** Start the JSON-RPC (port p) and WebSocket (port p + 1) endpoints over the bridge. */
 export async function startShim(bridge: Bridge): Promise<Shim> {
@@ -196,11 +205,13 @@ export async function startShim(bridge: Bridge): Promise<Shim> {
   const subs = new Map<number, { ws: WebSocket; kind: 'logs' | 'sig'; key: string }>();
   let subId = 1;
   let counter = 0;
+  // run2 relayer review (2026-11-09): the test's block height, when it sets one (Shim.blockHeight)
+  const hook: { blockHeight: (() => number) | null } = { blockHeight: null };
 
   async function record(d: ReturnType<typeof decodeWire> & { bytes?: number }, r: ExecResult, sigOverride?: string): Promise<Landed> {
     const sig = sigOverride ?? (d.sig === bs58.encode(new Uint8Array(64)) ? bs58.encode(Buffer.from(`synthetic-${++counter}`.padEnd(64, '.'))) : d.sig);
     const k = cuRow(d.ixs, r, { env: d.v1 ? 'v1' : d.legacy ? 'legacy' : 'other', bytes: d.bytes ?? null });
-    const l: Landed = { sig, slot: r.slot, unix: r.unix, ok: r.ok, err: r.err, logs: r.logs, keys: d.keys, legacy: d.legacy, fee: 5_000 * d.header.s, v1: d.v1 ?? null, cu: r.cu, kind: k.kind, limit: k.limit, ixs: d.ixs };
+    const l: Landed = { sig, slot: r.slot, unix: r.unix, ok: r.ok, err: r.err, logs: r.logs, keys: d.keys, legacy: d.legacy, fee: 5_000 * d.header.s, v1: d.v1 ?? null, cu: r.cu, kind: k.kind, limit: k.limit, ixs: d.ixs, bytes: d.bytes ?? null };
     landed.push(l); bySig.set(sig, l);
     for (const [id, s] of subs) {
       if (s.kind === 'sig' && s.key === sig) {
@@ -233,9 +244,10 @@ export async function startShim(bridge: Bridge): Promise<Shim> {
         // lane ext4-2 (D14): a new blockhash at every read, as a cluster has a new one every slot, so a transaction
         // signed again (a restarted worker, a re-signed send) gets a new signature, as it would there. The bridge does
         // not check blockhashes; litesvm's own stays fixed.
-        return { context: await ctx(), value: { blockhash: bs58.encode(randomBytes(32)), lastValidBlockHeight: 1_000_000_000 } };
+        return { context: await ctx(), value: { blockhash: bs58.encode(randomBytes(32)), lastValidBlockHeight: hook.blockHeight ? hook.blockHeight() + 150 : 1_000_000_000 } };
       }
-      case 'getSlot': case 'getBlockHeight': return (await ctx()).slot;
+      case 'getSlot': return (await ctx()).slot;
+      case 'getBlockHeight': return hook.blockHeight ? hook.blockHeight() : (await ctx()).slot;
       case 'getMinimumBalanceForRentExemption': return (await bridge.call<{ lamports: number }>('rent', { len: params[0] })).lamports;
       case 'getBalance': return { context: await ctx(), value: (await bridge.get(String(params[0])))?.lamports ?? 0 };
       case 'getAccountInfo': return { context: await ctx(), value: acct(await bridge.get(String(params[0]))) };
@@ -350,10 +362,12 @@ export async function startShim(bridge: Bridge): Promise<Shim> {
       } else ws.send(JSON.stringify({ jsonrpc: '2.0', error: { code: -32601, message: 'no' }, id: q.id }));
     });
   });
-  return {
+  const out: Shim = {
     url: `http://127.0.0.1:${port}`, wsUrl: `ws://127.0.0.1:${port + 1}`, bridge, landed, exec,
+    get blockHeight() { return hook.blockHeight; }, set blockHeight(f) { hook.blockHeight = f; },
     async close() { for (const c of wss.clients) c.terminate(); await new Promise<void>((r) => wss.close(() => r())); await new Promise<void>((r) => server.close(() => r())); bridge.close(); },
   };
+  return out;
 }
 
 export const pk = (b: Uint8Array | string) => new PublicKey(b);

@@ -30,6 +30,8 @@ import { ERA, startWorld, type World } from './world.js';
 
 const N = Number(process.env.P01_CU_N ?? 40);
 const ROLL = Number(process.env.P01_CU_ROLL ?? 8);
+/** review 2026-11-09: rollovers WITH the transfer back, queue empty, per fee (32 for the measurement, 4 in the gates) */
+const ROLLB = Number(process.env.P01_CU_ROLLB ?? 4);
 const MEASURE = process.env.P01_CU_MEASURE === '1';
 const log = (s: string) => console.log(`[depositCu] ${s}`);
 /** the limit the deposits go with: DEPOSIT_CU, or the transaction cap in measure mode */
@@ -161,4 +163,52 @@ describe('D9: every deposit shape against DEPOSIT_CU (litesvm, real programs)', 
     // branches of the field arithmetic, a few hundred CU over a thousand deposits, rp4-cu.jsonl)
     expect(Math.abs(med(tree1) - med(before) - t1 * PDA_TRY_CU)).toBeLessThanOrEqual(600);
   }, 900_000);
+
+  // Review 2026-11-09 (the shape the lane had not measured): a one-time deposit that closes tree g while the queue is
+  // empty (it also finalizes the tree) AND sends its over-funding back in the same transaction, the costliest deposit a
+  // wallet can send. Sent with DEPOSIT_CU as wallets send it (the decided limit, D33): each must land. Its compute
+  // without failed tries is logged against DEPOSIT_KIND.base, not asserted under it: the base and the limit are the
+  // founder's (D33), and this measurement is what the question to him rests on (reports/run2-relayer.md).
+  for (const fee of [100n, 500n]) {
+    it(`deposit fee ${fee} bps: ${ROLLB} deposits that roll a tree over with the queue empty and send a transfer back, each lands at the limit`, async () => {
+      const W = await world(fee);
+      const back = Keypair.generate().publicKey;
+      await W.bridge.call('airdrop', { to: back.toBase58(), lamports: 1_000_000_000 });
+      const nftRent = (await W.bridge.call<{ lamports: number }>('rent', { len: NFT_BYTES })).lamports;
+      const got: number[] = [];
+      for (let g = 0; g < ROLLB; g++) {
+        // a few deposits in tree g, then the queue is flushed: the rollover finds it empty
+        for (let i = 0; i < 2; i++) await deposit(W, fee, null, g, triesConfig + triesTree(g), door(SMALL));
+        await W.crank();
+        const nf = Keypair.generate();
+        await W.must([createOwned(W.operator.publicKey, nf.publicKey, NFT_BYTES, nftRent)], `create nullifier tree ${g + 1}`);
+        await W.must([vpOpenTree(W.operator.publicKey, ERA, g + 1, nf.publicKey)], `vp_open_tree ${g + 1}`);
+        const tg = pdas.tree(ERA, g);
+        const a = (await W.bridge.get(tg))!;
+        const data = a.data.slice();
+        new DataView(data.buffer, data.byteOffset).setBigUint64(T_ASSIGNED, TREE_POSITIONS - 1n, true);
+        await W.bridge.call('set_account', { key: tg.toBase58(), lamports: a.lamports, data: Buffer.from(data).toString('base64'), owner: a.owner });
+        const tries = triesConfig + triesTree(g) + triesTree(g + 1);
+        const d = door(SMALL);
+        const who = Keypair.generate();
+        await W.bridge.call('airdrop', { to: who.publicKey.toBase58(), lamports: Number(d) + 50_000_000 });
+        const pa = await readPoolAccounts(W.conn, ERA);
+        expect(pa.currentTree).toBe(g);
+        const ixs = asSent(vpDeposit(who.publicKey, pa, d, limbs(note())));
+        ixs.push(SystemProgram.transfer({ fromPubkey: who.publicKey, toPubkey: back, lamports: 1_000_000 }));
+        const r = await W.must(ixs, `rollover deposit with a transfer back ${g} to ${g + 1}`, who);
+        const sent = W.shim.landed.at(-1)!;
+        expect([sent.kind, sent.limit]).toEqual(['vp_deposit+system.2', LIMIT]);
+        expect(readU64le((await W.bridge.get(pdas.config(ERA)))!.data, 664)).toBe(BigInt(g + 1));
+        rows.push({ fee, shape: 'deposit+refund (rollover, queue empty)', tree: g, cu: r.cu, tries });
+        got.push(r.cu - PDA_TRY_CU * tries);
+        // it landed within the limit it named, and would with every failed try the rule covers
+        expect(r.cu).toBeLessThanOrEqual(LIMIT);
+        if (!MEASURE) expect(r.cu - PDA_TRY_CU * tries + PDA_TRY_CU * DEPOSIT_KIND.tries).toBeLessThanOrEqual(DEPOSIT_CU);
+      }
+      const top = Math.max(...got);
+      const base100 = Math.ceil(top / 100) * 100;
+      log(`fee ${fee} bps: rollover with a transfer back, queue empty, without failed tries ${Math.min(...got)} to ${top} over ${got.length}; base rounded up to 100: ${base100}; the rule of fix 8 over it with ${DEPOSIT_KIND.tries} tries: ${cuLimitFor({ ...DEPOSIT_KIND, base: base100 })}; stated base ${DEPOSIT_KIND.base}, DEPOSIT_CU ${DEPOSIT_CU}; spare at DEPOSIT_CU with every try: ${DEPOSIT_CU - (top + PDA_TRY_CU * DEPOSIT_KIND.tries)} CU`);
+    }, 900_000);
+  }
 });

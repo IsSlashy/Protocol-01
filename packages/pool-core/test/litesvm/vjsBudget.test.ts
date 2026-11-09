@@ -70,7 +70,8 @@ async function pay(S: Service, amount: bigint, ip: string) {
 }
 
 beforeAll(async () => {
-  W = await startWorld({ delay: 1n });
+  // claims on (review 2026-11-09): the second test claims a link after the config holds a price
+  W = await startWorld({ delay: 1n, claims: true });
   await crowd(20);
 }, 300_000);
 afterAll(async () => { await W?.close(); });
@@ -131,6 +132,45 @@ describe('task 4: P_CULIM and P_CUPRICE read from the config (litesvm, real prog
     for (const [p, v] of [[p1, 100_000_000n], [p2, 110_000_000n], [p3, 120_000_000n]] as const) { await p.B.sync(); expect(p.B.balance().v2.lamports).toBe(v); }
     for (const l of [...v1, ...v2, ...v3].filter((x) => x.ok)) expect(l.cu ?? 0).toBeLessThanOrEqual(budgetOf(l).limit ?? 0);
     log(`pool transactions: ${[...v1, ...v2, ...v3].map((l) => `${l.ok ? 'ok' : 'refused'} ${budgetOf(l).limit}/${budgetOf(l).price} ${l.cu} CU`).join(', ')}`);
+    S.stop();
+  }, 900_000);
+
+  // Review 2026-11-09: a claim's pool transaction carries the Ed25519 precompile instruction between the limit and the
+  // price ([limit, Ed25519, price, vp_vjs], runner.ts poolIxs); no test sent one with a price above 0. The config
+  // holds 600,000 CU at 2 micro-lamports from the first test.
+  it('a claim after the change: its pool transaction names the limit, the precompile, the price and vp_vjs, lands, and fits the packet', async () => {
+    const cfg = async () => (await W.bridge.get(pdas.config(ERA)))!.data;
+    expect(parseConfig(await cfg()).vjsBudget).toEqual({ cuLimit: 600_000, cuPrice: 2n });
+    const S = W.newService({ reapEveryMs: 0 });
+    const A = await walletWithNote(W, 1_000_000_000n, { svc: () => S });
+    const B = makeWallet(W, { svc: () => S }); await B.create();
+    await A.vault().restoreTest();
+    await settle(); await A.sync(); await B.sync();
+    await A.vault().restoreTest();
+    const plan = A.planPayment({ to: { kind: 'claim' }, amountLamports: 250_000_000n });
+    const sent = await A.send(await A.prepare(plan), { waitLandingMs: 120_000 });
+    expect(sent.claimLink).toMatch(/^styx-claim:/);
+    await W.crank(); await W.checkpoint(); await W.checkpoint();
+    await A.sync(); await B.sync();
+    const from = W.shim.landed.length;
+    const c = await B.claim(sent.claimLink!, { waitLandingMs: 60_000 });
+    expect(c.attempts).toBe(1);
+    const ED = 'Ed25519SigVerify111111111111111111111111111';
+    const pool = W.shim.landed.slice(from).filter((l) => l.keys[0] === rk() && isVjsTx(l));
+    expect(pool.length).toBe(1);
+    const tx = pool[0];
+    expect(tx.ok).toBe(true);
+    expect(budgetOf(tx)).toEqual({ limit: 600_000, price: 2n });
+    // the order the runner sends: the limit, the precompile, the price, vp_vjs
+    const order = (tx.ixs ?? []).map((ix) => (ix.p === BUDGET ? `budget.${Buffer.from(ix.d, 'base64')[0]}` : ix.p === ED ? 'ed25519' : ix.p === ZK_SHIELDED.toBase58() ? 'vp_vjs' : 'other'));
+    expect(order).toEqual(['budget.2', 'ed25519', 'budget.3', 'vp_vjs']);
+    expect(tx.bytes ?? 0).toBeGreaterThan(0);
+    expect(tx.bytes ?? 0).toBeLessThanOrEqual(1_232);
+    expect(tx.cu ?? 0).toBeLessThanOrEqual(600_000);
+    log(`claim with a price: ${tx.bytes} bytes of 1,232, ${tx.cu} CU of 600,000, instructions ${order.join(', ')}`);
+    await W.crank(); await W.checkpoint();
+    await B.sync();
+    expect(B.balance().v2.lamports).toBe(250_000_000n - plan.fee);
     S.stop();
   }, 900_000);
 });
