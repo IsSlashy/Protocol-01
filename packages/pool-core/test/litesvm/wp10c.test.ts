@@ -9,8 +9,10 @@
  * - the race the other way, then griefing: a rival or a third party holding the reservation makes our relayer send
  *   nothing; after its expiry the owner pays again and the blocker's bond goes to the fee pot;
  * - a client killed right after its submission: the flow completes;
- * - the worker killed mid-flow: the restarted worker releases the lease and finishes the persisted job;
- * - D12: the worker killed right after its aggregation: the restart releases the lease naming the aggregate;
+ * - the worker killed after its tx A: the restarted worker releases the empty lease and finishes the persisted job
+ *   (a lease holding the job's chunks is resumed instead: run2 relayer D25, resume.test.ts);
+ * - D12: the worker killed right after its aggregation, its state lost: the restart releases the lease naming the
+ *   aggregate, and the body sent again lands;
  * - a dropped transaction: sent again (same signature), the flow lands with no failed transaction.
  */
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
@@ -260,17 +262,19 @@ describe('WP10c adversarial flows (litesvm, real programs)', () => {
     expect(B.balance().v2.lamports).toBe(120_000_000n);
   }, 900_000);
 
-  it('the worker killed mid-flow: the restarted worker releases the lease (bond and receipts back) and finishes the persisted job', async () => {
+  // run2 relayer (D25): a lease that holds a persisted job's chunks is resumed, not released (test/litesvm/resume.test.ts);
+  // the clean abort stays for a lease that names no job: here the worker is killed right after its tx A, before any chunk
+  it('the worker killed after its tx A, before any chunk: the restarted worker releases the empty lease (bond and receipts back) and finishes the persisted job', async () => {
     let sends = 0; let frozen = false;
     const freeze = (r: RpcLike): RpcLike => ({
       name: r.name,
-      sendRaw: (tx) => { if (frozen) return new Promise<string>(() => {}); if (++sends >= 12) frozen = true; return r.sendRaw(tx); },
+      sendRaw: (tx) => { if (frozen) return new Promise<string>(() => {}); if (++sends >= 1) frozen = true; return r.sendRaw(tx); },
       confirmed: (sig, level) => (frozen ? new Promise<void>(() => {}) : r.confirmed(sig, level)),
       status: r.status ? (sig) => (frozen ? new Promise<null>(() => {}) : r.status!(sig)) : undefined,
       latestBlockhash: () => r.latestBlockhash(),
     });
     const S1 = W.newService({ store: new FileStore(dir), wrapRpc: freeze, reapEveryMs: 0 });
-    expect(await S1.recover()).toEqual({ released: 0, resumed: 0 });
+    expect(await S1.recover()).toEqual({ released: 0, resumed: 0, kept: 0 });
     const bodies: Uint8Array[] = [];
     const A = await walletWithNote(W, 1_000_000_000n, { svc: () => S1, onRelay: (b) => { bodies.push(b); return false; } });
     const B = makeWallet(W); await B.create();
@@ -288,7 +292,7 @@ describe('WP10c adversarial flows (litesvm, real programs)', () => {
     // the restarted worker: same key, same buffers, same state directory
     const S2 = W.newService({ store: new FileStore(dir), reapEveryMs: 0 });
     const r = await S2.recover();
-    expect(r).toEqual({ released: 1, resumed: 1 });
+    expect(r).toEqual({ released: 1, resumed: 1, kept: 0 });
     await S2.relayer.idle();
     expect(S2.relayer.status(jobOf(bodies[0])).state).toBe('landed');
     for (const b of W.operatorBuffers) expect(decodeLease((await W.bridge.get(pdas.lease(b)))!.data)!.leased).toBe(false);
@@ -298,7 +302,9 @@ describe('WP10c adversarial flows (litesvm, real programs)', () => {
     log(`worker killed after ${sends} sends: the restart released 1 lease and finished 1 job`);
   }, 900_000);
 
-  it('D12: the worker killed right after its aggregation: the restart releases the lease naming the aggregate and finishes the job', async () => {
+  // run2 relayer (D25): with the job persisted the restart now resumes this lease (resume.test.ts); the release naming
+  // the aggregate stays for a lease no persisted job holds: here the worker's state directory is lost with it
+  it('D12: the worker killed right after its aggregation, its state lost: the restart releases the lease naming the aggregate; the body sent again lands', async () => {
     // the aggregation goes through, then nothing more: not its confirmation, not the pool transaction
     const aggDisc = Buffer.from(disc('aggregate_receipts'));
     let frozen = false;
@@ -309,8 +315,9 @@ describe('WP10c adversarial flows (litesvm, real programs)', () => {
       status: r.status ? (sig) => (frozen ? new Promise<null>(() => {}) : r.status!(sig)) : undefined,
       latestBlockhash: () => r.latestBlockhash(),
     });
-    const S1 = W.newService({ store: new FileStore(dir), wrapRpc: freeze, reapEveryMs: 0 });
-    expect(await S1.recover()).toEqual({ released: 0, resumed: 0 });
+    const lost = mkdtempSync(join(tmpdir(), 'wp10c-lost-'));
+    const S1 = W.newService({ store: new FileStore(lost), wrapRpc: freeze, reapEveryMs: 0 });
+    expect(await S1.recover()).toEqual({ released: 0, resumed: 0, kept: 0 });
     const bodies: Uint8Array[] = [];
     const A = await walletWithNote(W, 1_000_000_000n, { svc: () => S1, onRelay: (b) => { bodies.push(b); return false; } });
     const B = makeWallet(W); await B.create();
@@ -333,11 +340,13 @@ describe('WP10c adversarial flows (litesvm, real programs)', () => {
     for (const k of receiptsOf(b, nonce)) expect(((await W.bridge.get(k))?.lamports ?? 0)).toBe(0);
     const aggRent = await bal(agg);
     expect(aggRent).toBe(BigInt(AGGREGATE_RENT));
-    // the restarted worker: same key, same buffers, same state directory; its release names the aggregate
+    // the restarted worker: same key, same buffers, the file's state directory (the killed worker's is lost with its
+    // job); no persisted job holds the lease, so its release names the aggregate. The sender's body comes again.
     const S2 = W.newService({ store: new FileStore(dir), reapEveryMs: 0 });
     const r = await S2.recover();
-    expect(r).toEqual({ released: 1, resumed: 1 });
+    expect(r).toEqual({ released: 1, resumed: 0, kept: 0 });
     expect(((await W.bridge.get(agg))?.lamports ?? 0)).toBe(0);
+    await handleRelay(S2.relayer, S2.submitter, { method: 'POST', ip: '203.0.113.7', body: bodies[0] });
     await S2.relayer.idle();
     expect(S2.relayer.status(jobOf(bodies[0])).state).toBe('landed');
     for (const ob of W.operatorBuffers) expect(decodeLease((await W.bridge.get(pdas.lease(ob)))!.data)!.leased).toBe(false);

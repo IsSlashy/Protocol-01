@@ -34,6 +34,12 @@ export interface FlowTransport {
   runSweep?(era: bigint, x: Uint8Array): Promise<string>;
   /** WP10c: the job's place in the operator buffer queue (0 holding a buffer, n >= 1 waiting), null when unknown */
   position?(jobId: string): number | null;
+  /**
+   * run2 relayer (D25): the signature of a pool transaction an earlier run of this job (a killed worker) sent and that
+   * landed, or null. A restarted worker asks it before taking a persisted job in again: once that transaction landed,
+   * its nullifiers are spent and the cheap checks would refuse the job ('nullifier') although its payment went through.
+   */
+  landedBefore?(jobId: string): Promise<string | null>;
 }
 
 /** WP10c: what a sender may learn of its own job, by the id only it and the relayer can compute (jobIdOf) */
@@ -537,7 +543,16 @@ export function createRelayer(cfg: RelayerConfig): Relayer {
         const hex = new TextDecoder().decode(v);
         const body = Uint8Array.from(hex.match(/../g) ?? [], (x) => parseInt(x, 16));
         n++;
-        track(handle(body).catch((e) => log(`error: ${errText(e)}`)));
+        const id = k.slice(4);
+        track((async () => {
+          // run2 relayer (D25): the killed worker's pool transaction landed: the job is done, its signature is the answer
+          const sig = cfg.transport.landedBefore ? await cfg.transport.landedBefore(id).catch(() => null) : null;
+          if (!sig) return handle(body);
+          const p = parse(body);
+          if (typeof p !== 'string' && p.st) remember(p.st);
+          log(`landed: ${sig}`);
+          mark(id, { state: 'landed', signature: sig });
+        })().catch((e) => log(`error: ${errText(e)}`)));
       }
       if (n) log(`resumed: ${n} job(s)`);
       return n;

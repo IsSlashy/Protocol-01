@@ -104,7 +104,7 @@ export async function main(): Promise<void> {
   });
   if (!stateDir) console.log('v2 worker: no P01_V2_STATE_DIR, jobs are kept in memory only');
   const rec = await svc.recover();
-  console.log(`v2 worker: recovered ${rec.released} lease(s), resumed ${rec.resumed} job(s)`);
+  console.log(`v2 worker: recovered ${rec.released} lease(s), kept ${rec.kept} for their jobs (D25), resumed ${rec.resumed} job(s)`);
   const crankFile = process.env.P01_V2_CRANK_KEYPAIR_FILE?.trim();
   if (crankFile) {
     const crankKey = Keypair.fromSecretKey(Uint8Array.from(JSON.parse(readFileSync(crankFile, 'utf8')) as number[]));

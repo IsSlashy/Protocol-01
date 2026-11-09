@@ -21,7 +21,7 @@ import { reapOrphans, reapReservations } from './reaper';
 import { createOperatorPool } from './operatorPool';
 import { precheck, rowOfTable } from './precheck';
 import { decodeLease, decodeReservation, LEASE_BOND, releaseLease, RES_BOND, RES_BYTES, RES_RENT, vpExpireReservation } from '../chain/operator';
-import { readU64le } from '../felt';
+import { fromHex, readU64le } from '../felt';
 import { poolLogsOf, type PoolLog } from '../chain/logs';
 import { rawRpcOfConnection, readTxLogs, type RawRpcCall } from '../chain/txLogs';
 import { NFT_BYTES } from '../chain/admin';
@@ -29,7 +29,10 @@ import { signedWithLimit } from '../chain/cuLimits';
 import { createMirror, type Mirror } from '../mirror/index';
 import { connectionMirrorRpc, memoryRecordStore, persistentRecordStore, rawRpcOf, rpcEpochSource, type RawRpc } from '../mirror/rpcSource';
 import { createCatchUp, heldWindows, type CatchUp, type CatchUpConfig } from './catchUp';
-import { createRelayer, type AbuseConfig, type Relayer } from './index';
+import { createRelayer, jobIdOf, type AbuseConfig, type Relayer } from './index';
+import { holdsPayload, RESUME_HOLD_MS, RESUME_MIN_SLOTS } from './resume';
+import { decodeSubmission } from './submission';
+import { bufferPayload } from '../vjs';
 import { createChainRunner, type FlowStage, type RpcLike } from './runner';
 import { connectionRpc, newMeter, type RateMeter } from './rpc';
 import { parseConfig, readPoolAccounts, readRelayerView } from './chainView';
@@ -85,6 +88,8 @@ export interface ServiceConfig {
   wrapRpc?: (r: RpcLike, i: number) => RpcLike;
   /** WP10c: a transaction not confirmed after this long is sent again as is (ChainRunnerConfig.rebroadcastMs) */
   rebroadcastMs?: number;
+  /** WP10c: attempts per transaction on a failure that is not a program error (ChainRunnerConfig.sendAttempts, default 3) */
+  sendAttempts?: number;
   /** test hook: the stage write size (ChainRunnerConfig.stageWriteBytes) */
   stageWriteBytes?: number;
   /**
@@ -109,9 +114,10 @@ export interface Service {
   reap: () => Promise<{ closed: number; lamports: number }>;
   /**
    * WP10c worker start: every operator buffer this key left leased (a killed worker) is released (bond and receipts'
-   * rent back), then the persisted jobs run again. Call once, before serving. Returns what it did.
+   * rent back), then the persisted jobs run again. Call once, before serving. Returns what it did. run2 relayer (D25):
+   * a lease that holds a persisted job's chunks is kept for that job instead (`kept`), which resumes its flow in it.
    */
-  recover: () => Promise<{ released: number; resumed: number }>;
+  recover: () => Promise<{ released: number; resumed: number; kept: number }>;
   /**
    * WP10c float ledger: true when `amount` can leave the relayer key as margin: its balance less `amount` still covers
    * the stop-loss, the floor (the launch reserve) and the float of every flow that may run at once.
@@ -284,13 +290,17 @@ export function createService(c: ServiceConfig): Service {
       return rowOfTable(replica.checkpoints, new Uint8Array(t.data), tLo);
     },
     pa: () => readPoolAccounts(conn, c.era),
+    // run2 relayer (task 4): the pool transaction's compute budget, from the config as it is now
+    vjsBudget: async () => (await cfgRead()).vjsBudget,
     // speed2-2026-10-15 item 2: the era is this worker's, so a flow's reservations are read while the pool accounts are
     era: c.era,
     spareBuffer: c.operatorBuffers?.length ? false : c.spareBuffer, onStage: c.onStage, stageCommitment: c.stageCommitment,
     operatorPool: operatorPool ?? undefined,
     account: async (k) => { const a = await conn.getAccountInfo(k, 'confirmed'); return a && a.lamports > 0 ? new Uint8Array(a.data) : null; },
     slot: async () => BigInt(await conn.getSlot('confirmed')),
-    log: c.log, rebroadcastMs: c.rebroadcastMs, stageWriteBytes: c.stageWriteBytes,
+    log: c.log, rebroadcastMs: c.rebroadcastMs, stageWriteBytes: c.stageWriteBytes, sendAttempts: c.sendAttempts,
+    // D25: the pool transactions' journal in the worker's durable store (a restart never sends one beside another)
+    journal: c.store,
     precheck: async (st) => {
       // perf-2026-10-10: the nullifier set (replica and open-epoch tail) is read while the accounts are, and the slot
       // with the accounts the config names; the checks below are the same
@@ -326,6 +336,7 @@ export function createService(c: ServiceConfig): Service {
       heldAt: async (pda) => BigInt(await conn.getBalance(pda, 'confirmed')),
       runSweep: (era, x) => runner.runSweep!(era, x),
       position: (id) => operatorPool?.position(id) ?? null,
+      landedBefore: (id) => runner.landedBefore!(id),
     },
     view: async () => {
       await catchUp();
@@ -454,22 +465,63 @@ export function createService(c: ServiceConfig): Service {
     },
     async recover() {
       let released = 0;
-      for (const b of c.operatorBuffers ?? []) {
+      let kept = 0;
+      const me = c.signer.publicKey;
+      // D25: the persisted jobs (read here, taken by resume() below), each with its buffer payload; the pool-transaction
+      // journal of a job no longer persisted is dropped (the job ended, or was refused at its intake)
+      const jobs: { id: string; payload: Uint8Array }[] = [];
+      if (store) {
+        const keys = await store.keys();
+        const ids = new Set(keys.filter((k) => k.startsWith('job:')).map((k) => k.slice(4)));
+        for (const k of keys) if (k.startsWith('pool:') && !ids.has(k.slice(5))) await store.delete(k).catch(() => {});
+        if (operatorPool) {
+          for (const k of keys) {
+            if (!k.startsWith('job:')) continue;
+            const v = await store.get(k);
+            if (!v) continue;
+            try {
+              const sub = decodeSubmission(fromHex(new TextDecoder().decode(v)));
+              if (sub.kind === 'real') jobs.push({ id: jobIdOf(sub.statement), payload: bufferPayload(sub.proof, sub.records) });
+            } catch { /* not a submission: resume() refuses it */ }
+          }
+        }
+      }
+      /** the clean abort of the lease `nonce` of b while it is still this key's and live (bond and what it holds back) */
+      async function release(b: PublicKey, nonce: bigint): Promise<boolean> {
         const a = await conn.getAccountInfo(pdas.lease(b), 'confirmed');
         const l = a ? decodeLease(new Uint8Array(a.data)) : null;
-        if (!l?.leased || !l.lessee.equals(c.signer.publicKey)) continue;
+        if (!l?.leased || !l.lessee.equals(me) || l.nonce !== nonce) return false;
         // D12: a lease whose flow stopped after its aggregation holds the aggregate, not the receipts
         const agg = await conn.getAccountInfo(aggregateOf(b, l.nonce), 'confirmed');
         const lt = await conn.getLatestBlockhash('confirmed');
-        const tx = signedWithLimit(c.signer, lt, releaseLease(c.signer.publicKey, b, l.nonce, !!agg && agg.lamports > 0));
+        const tx = signedWithLimit(c.signer, lt, releaseLease(me, b, l.nonce, !!agg && agg.lamports > 0));
         const sig = await conn.sendRawTransaction(tx.serialize(), { skipPreflight: false });
         await conn.confirmTransaction({ signature: sig, blockhash: lt.blockhash, lastValidBlockHeight: lt.lastValidBlockHeight }, 'confirmed');
         c.log?.(`recover: released the lease ${l.nonce} of ${b.toBase58().slice(0, 8)} (${sig})`);
-        released++;
+        return true;
+      }
+      const slot = jobs.length ? BigInt(await conn.getSlot('confirmed')) : 0n;
+      for (const b of c.operatorBuffers ?? []) {
+        const a = await conn.getAccountInfo(pdas.lease(b), 'confirmed');
+        const l = a ? decodeLease(new Uint8Array(a.data)) : null;
+        if (!l?.leased || !l.lessee.equals(me)) continue;
+        // D25: a lease that holds the chunks of a persisted job, with time left, stays for that job, which resumes the
+        // flow in it; not taken within RESUME_HOLD_MS, it is released then (the job was refused or did not come back)
+        if (operatorPool && jobs.length && l.expiry >= slot + BigInt(RESUME_MIN_SLOTS)) {
+          const data = await conn.getAccountInfo(b, 'confirmed');
+          const job = data ? jobs.find((j) => holdsPayload(new Uint8Array(data.data), j.payload)) : undefined;
+          const nonce = l.nonce;
+          if (job && operatorPool.hold(b, job.id, RESUME_HOLD_MS, async () => { await release(b, nonce).catch(() => false); })) {
+            c.log?.(`recover: kept the lease ${nonce} of ${b.toBase58().slice(0, 8)} for its job`);
+            kept++;
+            continue;
+          }
+        }
+        if (await release(b, l.nonce)) released++;
       }
       if ('load' in records) await (records as { load(): Promise<number> }).load();
       const resumed = await relayer.resume();
-      return { released, resumed };
+      return { released, resumed, kept };
     },
   };
 }

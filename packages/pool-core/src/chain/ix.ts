@@ -68,7 +68,26 @@ export interface PoolAccounts {
   treasuryShare?: bigint;
   /** the treasury fee on a deposit, basis points (config, founder points 30 and 34); when not 0 the deposit names the treasury last */
   depositFeeBps?: bigint;
+  /** run2 relayer: the pool transaction's compute budget in the config's live parameters (P_CULIM, P_CUPRICE) */
+  vjsBudget?: VjsBudget;
 }
+
+/**
+ * The compute budget the pool transaction must name (value_pool/ix.rs compute_budget, step 9 of vp_vjs): exactly one
+ * SetComputeUnitLimit equal to P_CULIM and, when P_CUPRICE > 0, exactly one SetComputeUnitPrice equal to it; any
+ * other ComputeBudget instruction, or another value, fails the transaction with VJS_BUDGET_ERROR. The same values for
+ * every flow of the era until a config apply changes them, so they tell nothing about the payment.
+ */
+export interface VjsBudget { cuLimit: number; cuPrice: bigint }
+/** VpError::ComputeBudget (value_pool/mod.rs, from 9100): the pool transaction's budget differs from the config's */
+export const VJS_BUDGET_ERROR = 9133;
+/** the budget the config holds at launch (value_pool/mod.rs launch params: P_CULIM 1,400,000, P_CUPRICE 0) */
+export const LAUNCH_VJS_BUDGET: VjsBudget = Object.freeze({ cuLimit: VERIFY_CU, cuPrice: 0n });
+/** the pool transaction's compute-budget instructions for `b`: the limit, then the price when it is above 0 */
+export function vjsBudgetIxs(b: VjsBudget): TransactionInstruction[] {
+  return [ComputeBudgetProgram.setComputeUnitLimit({ units: b.cuLimit }), ...(b.cuPrice > 0n ? [ComputeBudgetProgram.setComputeUnitPrice({ microLamports: b.cuPrice })] : [])];
+}
+export const sameVjsBudget = (a: VjsBudget, b: VjsBudget): boolean => a.cuLimit === b.cuLimit && a.cuPrice === b.cuPrice;
 
 /** TREASURY_AUTHORITY of programs/zk_shielded/src/fee.rs (rotated 2026-10-04, founder point 11). */
 export const TREASURY_AUTHORITY = new PublicKey('9MXYTFcskcyU5G7WGvhBwaNA5jeyg9aM95qjZPNLnLYb');
@@ -110,7 +129,12 @@ export interface VjsAccounts {
   reservations?: readonly PublicKey[];
 }
 
-export function vpVjs(a: VjsAccounts, cuLimit = VERIFY_CU): TransactionInstruction[] {
+/**
+ * The pool transaction: its compute budget (run2 relayer: the config's, `budget` or else a.pa.vjsBudget, else the
+ * launch values; a bare number is a limit with no price), then vp_vjs.
+ */
+export function vpVjs(a: VjsAccounts, budget?: number | VjsBudget): TransactionInstruction[] {
+  const b: VjsBudget = typeof budget === 'number' ? { cuLimit: budget, cuPrice: 0n } : budget ?? a.pa.vjsBudget ?? LAUNCH_VJS_BUDGET;
   const era = a.pa.era;
   const keys: AccountMeta[] = [
     s(a.submitter), w(pdas.config(era)), w(pdas.vault(era)), w(pdas.pot(era)), w(a.pa.queue), r(a.pa.cptable), w(pdas.acc(era)),
@@ -121,7 +145,7 @@ export function vpVjs(a: VjsAccounts, cuLimit = VERIFY_CU): TransactionInstructi
   if (a.leaseRecord) keys.push(w(a.leaseRecord));
   for (const k of a.reservations ?? []) keys.push(w(k));
   if ((a.pa.treasuryShare ?? 0n) > 0n) keys.push(w(TREASURY_AUTHORITY));
-  return [ComputeBudgetProgram.setComputeUnitLimit({ units: cuLimit }), new TransactionInstruction({ programId: ZK_SHIELDED, keys, data: Buffer.from(disc('vp_vjs')) })];
+  return [...vjsBudgetIxs(b), new TransactionInstruction({ programId: ZK_SHIELDED, keys, data: Buffer.from(disc('vp_vjs')) })];
 }
 
 /* ---------------- verifier v2 ---------------- */
