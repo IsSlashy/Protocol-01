@@ -26,6 +26,11 @@ export interface RelayerPoolView {
   pool: Uint8Array;
   /** WP10c: the pool constants of the chain config (C_note, V_min, V_exit, W) for the cheap checks */
   bounds?: { cNote: bigint; vMin: bigint; vExit: bigint; windowSlots: bigint };
+  /**
+   * run2 relayer review (2026-11-09): what one pool transaction pays as priority fee under the config's P_CULIM and
+   * P_CUPRICE as this view read them (chain/ix.ts vjsPriorityFee); absent: 0 (the launch config)
+   */
+  poolPriorityFeeLamports?: bigint;
 }
 
 export type CheckFailure = 'proof' | 'nullifier' | 'era' | 'limiter' | 'queue' | 'tree-room' | 'thi-margin' | 'ext' | 'fee' | 'claim-sig';

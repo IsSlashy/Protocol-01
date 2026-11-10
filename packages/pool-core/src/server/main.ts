@@ -81,6 +81,9 @@ export async function main(): Promise<void> {
   if (process.env.P01_V2_FLOAT_LAMPORTS_PER_HOUR) abuse.floatLamportsPerHour = BigInt(process.env.P01_V2_FLOAT_LAMPORTS_PER_HOUR.trim());
   if (process.env.P01_V2_FLOW_COST_LAMPORTS) abuse.flowCostLamports = BigInt(process.env.P01_V2_FLOW_COST_LAMPORTS.trim());
   if (process.env.P01_V2_LOSS_LAMPORTS_PER_DAY) abuse.lossLamportsPerDay = BigInt(process.env.P01_V2_LOSS_LAMPORTS_PER_DAY.trim());
+  // run2 relayer review (2026-11-09): the ceiling on one flow's pool-transaction priority fee (guards.ts
+  // MAX_POOL_PRIORITY_FEE_LAMPORTS by default; 0 refuses every flow while the config's P_CUPRICE is above 0)
+  if (process.env.P01_V2_MAX_PRIORITY_FEE_LAMPORTS) abuse.maxPriorityFeeLamports = BigInt(process.env.P01_V2_MAX_PRIORITY_FEE_LAMPORTS.trim());
   // WP10c durable worker: the accepted jobs and discreet sends persist here (a Railway volume), the operator buffers
   // of this key, the precheck headroom, and the crank with its refill
   const stateDir = process.env.P01_V2_STATE_DIR?.trim();
@@ -104,7 +107,7 @@ export async function main(): Promise<void> {
   });
   if (!stateDir) console.log('v2 worker: no P01_V2_STATE_DIR, jobs are kept in memory only');
   const rec = await svc.recover();
-  console.log(`v2 worker: recovered ${rec.released} lease(s), resumed ${rec.resumed} job(s)`);
+  console.log(`v2 worker: recovered ${rec.released} lease(s), kept ${rec.kept} for their jobs (D25), resumed ${rec.resumed} job(s)`);
   const crankFile = process.env.P01_V2_CRANK_KEYPAIR_FILE?.trim();
   if (crankFile) {
     const crankKey = Keypair.fromSecretKey(Uint8Array.from(JSON.parse(readFileSync(crankFile, 'utf8')) as number[]));
