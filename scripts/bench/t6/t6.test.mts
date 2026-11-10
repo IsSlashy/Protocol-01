@@ -108,6 +108,11 @@ test('the newest stage write wins: in chain order, and walking back from the poo
   // a transaction that could not be read hides what it wrote: unread, not guessed
   assert.equal(stageHeadBefore([tx(partial), tx([], { unreadable: true }), tx(old)]), null);
   assert.equal(statementOf(stageHeadBefore([tx(fresh), tx([], { unreadable: true })])!).tLo, 5_000n, 'covered before the unreadable one');
+  // overlapping writes that only cover the head together: each byte is the newest write of that byte. The newer write
+  // holds bytes 300 and up (the row index sits at 320), the older one the whole stage: T_LO is the older, the row the newer
+  const newTail = restaged.filter((p) => p.offset === 300);
+  assert.equal(newTail.length, 1);
+  assert.deepEqual(statementOf(stageHeadBefore([tx(newTail), tx(old)])!), { tLo: 1_000n, tHi: 3_250n, bDep: 11n, row: 3n });
 });
 
 test('a failed stage write is skipped: it wrote nothing', () => {
@@ -231,6 +236,11 @@ test('the reader: --n counts pool transactions, paging past deposits and failed 
   assert.equal(capped.ended, 'max-sigs');
   assert.deepEqual(capped.rows.map((x) => x.sig), ['c-vjs', 'b-vjs']);
   assert.equal(capped.scanned, 20);
+  // n is a count of pool transactions: the scan stops at the n-th, inside a page, and looks at nothing after it
+  const two = await scan(rpc, 2);
+  assert.equal(two.ended, 'n-reached');
+  assert.deepEqual(two.rows.map((x) => x.sig), ['c-vjs', 'b-vjs']);
+  assert.equal(two.scanned, 12);
   const s = summarize(r.rows);
   assert.deepEqual({ n: s.poolTransactions, i: s.immediateOnly, e: s.either, min: s.ageSlotsMin, med: s.ageSlotsMedian, max: s.ageSlotsMax }, { n: 3, i: 2, e: 1, min: 100, med: 700, max: 800 });
 });
@@ -292,6 +302,21 @@ test('the reader: an RPC error keeps the rows read so far; an unreadable stage w
   const gap = await scan(fakeChain(chain, configBytes(750, 2_250), { missing: ['b-s0'] }).rpc, 2);
   assert.deepEqual(gap.rows.map((x) => x.sig), ['a-vjs']);
   assert.equal(gap.stageUnread, 1);
+});
+
+test('the reader: an uncovered stage never borrows bytes from an earlier flow', async () => {
+  const a = flowTxs('a', 10_700, payloadOf(10_000n, 2_250n, 5n, 1n));
+  const cut = flowTxs('cut', 12_000, payloadOf(11_900n, 2_250n, 6n, 2n), { noVjs: true });
+  const b = flowTxs('b', 13_100, payloadOf(13_000n, 2_250n, 7n, 3n));
+  // b's write of offset 0 cannot be read; a flow cut before it left a complete stage behind: b stays unread
+  const unreadable = await scan(fakeChain([...a, ...cut, ...b], configBytes(750, 2_250), { missing: ['b-s0'] }).rpc, 5);
+  assert.deepEqual(unreadable.rows.map((x) => [x.sig, x.tLo]), [['a-vjs', '10000']]);
+  assert.equal(unreadable.stageUnread, 1);
+  // b's write of offset 0 failed and the flow before it landed: the walk ends at that flow's pool transaction
+  const bFailed = b.map((t) => (t.sig === 'b-s0' ? { ...t, failed: true } : t));
+  const bounded = await scan(fakeChain([...a, ...bFailed], configBytes(750, 2_250)).rpc, 5);
+  assert.deepEqual(bounded.rows.map((x) => [x.sig, x.tLo]), [['a-vjs', '10000']]);
+  assert.equal(bounded.stageUnread, 1);
 });
 
 test('the HTTP transport retries 429 and 5xx, and gives up on other errors', async () => {
