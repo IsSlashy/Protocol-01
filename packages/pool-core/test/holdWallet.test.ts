@@ -383,7 +383,8 @@ describe('the forced send (D39): explicit, recorded on the device only, like any
       expect(plan.guard.verdict).toBe(forced ? 'hold' : 'send');
       const before = W.requests.length;
       const pp = await A.wal.prepare(plan, forced ? { forceHeld: force(plan.id) } : {});
-      await A.wal.send(pp, { waitLandingMs: 30_000, discreetWaitMs: 2_000, discreetPollMs: 100 });
+      // short waits: a send the relayer would hold (another mode) fails here in seconds instead of waiting it out
+      await A.wal.send(pp, { waitLandingMs: 5_000, queueWaitMs: 5_000 });
       const reqs = W.requests.slice(before);
       const body = relays(W, before)[0].body!;
       const sub = decodeSubmission(body);
