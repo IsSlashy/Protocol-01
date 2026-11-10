@@ -10,8 +10,9 @@ import {
   STAGE_HEAD, PI_B_DEP, PI_T_HI, PI_T_LO, VJS_CONFIG_ACCOUNT, VJS_STAGE_ACCOUNT, type RpcFn, type StageTx,
 } from './proofAge.mts';
 import { stageWrites } from '../../../packages/pool-core/src/chain/flow.ts';
-import { disc, ZK_SHIELDED } from '../../../packages/pool-core/src/chain/ix.ts';
+import { disc, pdas, vpVjs, ZK_SHIELDED } from '../../../packages/pool-core/src/chain/ix.ts';
 import { PUBLIC_FELTS, RECORD_BYTES } from '../../../packages/pool-core/src/constants.ts';
+import { PublicKey } from '@solana/web3.js';
 import { FLOW_KINDS, FLOW_SET, generate, generateFlows, KINDS } from './records.mts';
 
 const DAY = new Date(2026, 10, 10, 12, 0, 0); // local 2026-11-10
@@ -69,6 +70,23 @@ test('the stage head round-trips through the real vp_stage_write builder', () =>
   assert.ok(isVjs(new Uint8Array(disc('vp_vjs'))));
   assert.ok(!isVjs(new Uint8Array(ixs[0].data)));
   assert.throws(() => statementOf(new Uint8Array(STAGE_HEAD - 1)));
+  // a stage write whose length field does not match its bytes is not read as one
+  const whole = new Uint8Array(ixs[0].data);
+  assert.equal(stageWriteOf(whole.subarray(0, whole.length - 1)), null);
+  assert.equal(stageWriteOf(Uint8Array.from([...whole, 0])), null);
+});
+
+test('the account positions the reader uses are the ones the real vp_vjs builder writes', () => {
+  const key = (n: number) => new PublicKey(Uint8Array.from({ length: 32 }, (_, i) => (i === 0 ? n : 7)));
+  const submitter = key(1);
+  const era = 3n;
+  const [, ix] = vpVjs({
+    submitter, pa: { era, queue: key(2), cptable: key(3), nfTree: () => key(4), currentTree: 0 }, g: 0,
+    recipient: key(5), buffer: key(6), rentTo: key(8), aggregate: key(9),
+  });
+  assert.ok(isVjs(new Uint8Array(ix.data)));
+  assert.equal(ix.keys[VJS_CONFIG_ACCOUNT].pubkey.toBase58(), pdas.config(era).toBase58());
+  assert.equal(ix.keys[VJS_STAGE_ACCOUNT].pubkey.toBase58(), pdas.stage(submitter).toBase58());
 });
 
 test('the newest stage write wins: in chain order, and walking back from the pool transaction', () => {
@@ -142,7 +160,7 @@ function configBytes(epochSlots: number, windowSlots: number): Uint8Array {
 
 interface FakeTx { sig: string; slot: number; failed?: boolean; kind: 'vjs' | 'stage' | 'deposit'; data?: Uint8Array[] }
 /** a chain as a list of transactions, OLDEST FIRST; the RPC answers newest first, as a node does */
-function fakeChain(txs: FakeTx[], cfg: Uint8Array, o: { failAt?: number; missing?: string[] } = {}) {
+function fakeChain(txs: FakeTx[], cfg: Uint8Array, o: { failAt?: number; missing?: string[]; hideSigErr?: boolean } = {}) {
   const calls: { method: string; params: unknown[] }[] = [];
   const json = (t: FakeTx) => {
     const accountKeys = [OTHER, CONFIG, STAGE, POOL];
@@ -164,7 +182,7 @@ function fakeChain(txs: FakeTx[], cfg: Uint8Array, o: { failAt?: number; missing
       const [address, opt] = params as [string, { limit: number; before?: string }];
       let list = [...txs].reverse().filter((t) => named(t, address));
       if (opt.before) { const i = list.findIndex((t) => t.sig === opt.before); list = i < 0 ? [] : list.slice(i + 1); }
-      return list.slice(0, opt.limit).map((t) => ({ signature: t.sig, err: t.failed ? {} : null }));
+      return list.slice(0, opt.limit).map((t) => ({ signature: t.sig, err: t.failed && !o.hideSigErr ? {} : null }));
     }
     if (method === 'getTransaction') {
       const sig = (params as [string])[0];
@@ -230,6 +248,11 @@ test('the reader: a flow cut after its stage writes does not lend its T_LO to th
   const r = await scan(rpc, 2);
   assert.deepEqual(r.rows.map((x) => [x.sig, x.tLo, x.ageSlots]), [['b-vjs', '13000', 100], ['a-vjs', '10000', 700]]);
   assert.equal(r.stageUnread, 0);
+  // the same when only the transaction itself says it failed (a signature list without the err field)
+  const failedPool: FakeTx[] = [...chain, ...flowTxs('f', 13_400, payloadOf(13_300n, 2_250n, 8n, 4n), { vjsFailed: true })];
+  const quiet = await scan(fakeChain(failedPool, configBytes(750, 2_250), { hideSigErr: true }).rpc, 5);
+  assert.deepEqual(quiet.rows.map((x) => [x.sig, x.tLo]), [['b-vjs', '13000'], ['a-vjs', '10000']]);
+  assert.equal(quiet.ended, 'history-end');
 });
 
 test('the reader: E and W come from the config account, and a statement that does not fit W is set apart', async () => {
