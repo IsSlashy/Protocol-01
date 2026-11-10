@@ -36,16 +36,17 @@ function chi2(counts: number[]): number {
   const e = n / counts.length;
   return counts.reduce((a, c) => a + ((c - e) * (c - e)) / e, 0);
 }
-// chi-square 99.9 % points: 19 degrees of freedom 43.82, 399 degrees of freedom 492.1. The inputs are fixed (no
+// chi-square 99.9 % points: 19 degrees of freedom 43.82, 39 degrees of freedom 72.05, 799 degrees of freedom 928.2. The inputs are fixed (no
 // random seed at run time), so these tests cannot flake: they pass or fail the same way every run.
 const CHI_19 = 43.82;
-const CHI_399 = 492.1;
+const CHI_39 = 72.05;
+const CHI_799 = 928.2;
 
 describe('hold: the constants the founder decided', () => {
-  it('k is 1 + U{0..19} (D39, D40), the time range is 7 days (D44), the hold is on the balance and the request rule is "never ready" (the recommended answers of Q1 and Q2)', () => {
+  it('k is 1 + U{0..39} (D39, D48: 1 to 40), the time range is 7 days (D44), the hold is on the whole balance (D46) and the request rule is "never ready" (D47)', () => {
     expect(HOLD_COUNT_MIN).toBe(1);
-    expect(HOLD_COUNT_SPREAD).toBe(19);
-    expect(HOLD_COUNT_MAX).toBe(20);
+    expect(HOLD_COUNT_SPREAD).toBe(39);
+    expect(HOLD_COUNT_MAX).toBe(40);
     expect(HOLD_SPREAD_SECONDS).toBe(7 * DAY);
     expect(HOLD_SCOPE).toBe('balance');
     expect(HOLD_AFTER_REQUEST).toBe('never-ready');
@@ -77,21 +78,21 @@ describe('hold: the secret draws', () => {
     expect(() => holdDraw(KEY, x.subarray(0, 31))).toThrow();
   });
 
-  it('in range and uniform: 40,000 deposits, k covers 1..20 and the time covers [0, 7 d), both flat (chi-square, 99.9 % point)', () => {
+  it('in range and uniform: 40,000 deposits, k covers 1..40 and the time covers [0, 7 d), both flat (chi-square, 99.9 % point)', () => {
     const N = 40_000;
-    const ks = new Array(20).fill(0);
+    const ks = new Array(40).fill(0);
     const ts = new Array(20).fill(0);
     let minW = Infinity, maxW = -Infinity, bad = 0;
     for (let i = 0; i < N; i++) {
       const d = holdDraw(KEY, bytes('x', i));
-      if (!(Number.isInteger(d.k) && d.k >= 1 && d.k <= 20)) bad++;
+      if (!(Number.isInteger(d.k) && d.k >= 1 && d.k <= 40)) bad++;
       if (!(Number.isInteger(d.waitSeconds) && d.waitSeconds >= 0 && d.waitSeconds < HOLD_SPREAD_SECONDS)) bad++;
       ks[d.k - 1]++;
       ts[Math.floor((d.waitSeconds * 20) / HOLD_SPREAD_SECONDS)]++;
       minW = Math.min(minW, d.waitSeconds); maxW = Math.max(maxW, d.waitSeconds);
     }
     expect(bad).toBe(0);
-    expect(chi2(ks)).toBeLessThan(CHI_19);
+    expect(chi2(ks)).toBeLessThan(CHI_39);
     expect(chi2(ts)).toBeLessThan(CHI_19);
     // the time is drawn over the whole range, to the second: not a few values, not a part of the range
     expect(minW).toBeLessThan(120);
@@ -99,31 +100,31 @@ describe('hold: the secret draws', () => {
     expect(ks.every((c) => c > 0)).toBe(true);
   });
 
-  it('domain-separated: the count and the time of one deposit are independent draws (20 x 20 table flat)', () => {
+  it('domain-separated: the count and the time of one deposit are independent draws (40 x 20 table flat)', () => {
     const N = 40_000;
-    const cells = new Array(400).fill(0);
+    const cells = new Array(800).fill(0);
     for (let i = 0; i < N; i++) {
       const d = holdDraw(KEY, bytes('y', i));
       cells[(d.k - 1) * 20 + Math.floor((d.waitSeconds * 20) / HOLD_SPREAD_SECONDS)]++;
     }
-    expect(chi2(cells)).toBeLessThan(CHI_399);
-    // and not two readings of one number: the time modulo 20 says nothing of the count (equal about 1 time in 20)
+    expect(chi2(cells)).toBeLessThan(CHI_799);
+    // and not two readings of one number: the time modulo 40 says nothing of the count (equal about 1 time in 40)
     let tied = 0;
-    for (let i = 0; i < N; i++) { const d = holdDraw(KEY, bytes('y', i)); if (d.waitSeconds % 20 === d.k - 1) tied++; }
-    expect(tied).toBeGreaterThan(1_700);
-    expect(tied).toBeLessThan(2_300);
+    for (let i = 0; i < N; i++) { const d = holdDraw(KEY, bytes('y', i)); if (d.waitSeconds % 40 === d.k - 1) tied++; }
+    expect(tied).toBeGreaterThan(850);
+    expect(tied).toBeLessThan(1_150);
   });
 
   it('no public quantity determines the draw: for one deposit, the wallets of 4,000 other secrets draw every k, flat, and a time unrelated to it', () => {
     const x = bytes('x', 99);
-    const ks = new Array(20).fill(0);
+    const ks = new Array(40).fill(0);
     const ts = new Array(20).fill(0);
     for (let i = 0; i < 4_000; i++) {
       const d = holdDraw(holdKey(bytes('other-ms', i)), x);
       ks[d.k - 1]++;
       ts[Math.floor((d.waitSeconds * 20) / HOLD_SPREAD_SECONDS)]++;
     }
-    expect(chi2(ks)).toBeLessThan(CHI_19);
+    expect(chi2(ks)).toBeLessThan(CHI_39);
     expect(chi2(ts)).toBeLessThan(CHI_19);
   });
 
@@ -191,12 +192,12 @@ describe('hold: the count of other wallet groups after a deposit, at the proof\'
     expect(at(4_950_001n)).toBe(0);
     expect(othersAfter(holdPool(pool, ['me'], [], undefined), ME, row(20), 5_000_000n)).toBe(1);
   });
-  it('capped at 20, the most the hold can ask for', () => {
-    const pool = [mine, ...Array.from({ length: 40 }, (_, i) => dep(`o${i}`, 11 + i))];
-    expect(count(pool)).toBe(HOLD_COUNT_MAX);
-    expect(count(pool, row(30))).toBe(19);
-    expect(count(pool, row(31))).toBe(20);
-    expect(count(pool, row(32))).toBe(20);
+  it('capped at 40, the most the hold can ask for', () => {
+    const pool = [mine, ...Array.from({ length: 60 }, (_, i) => dep(`o${i}`, 11 + i))];
+    expect(count(pool, row(100))).toBe(HOLD_COUNT_MAX);
+    expect(count(pool, row(50))).toBe(39);
+    expect(count(pool, row(51))).toBe(40);
+    expect(count(pool, row(52))).toBe(40);
   });
   it('a deposit with no leaf index cannot be placed and counts for nothing; the order of the input does not matter', () => {
     const noIdx = dep('a', 11);
@@ -223,7 +224,7 @@ function inputFor(d: OwnHoldDeposit, pool: PoolDeposit[], r: ReturnType<typeof r
 
 describe('hold: a payment leaves only when the count AND the time are both there', () => {
   const draw = holdDraw(KEY, ME.x);
-  const pool = [dep('me', 10), ...crowdAfter(30)];
+  const pool = [dep('me', 10), ...crowdAfter(50)];
   const rowAt = (others: number, secondsAfter: number) => row(11 + others, ME.time + secondsAfter);
 
   it('exact on both sides: k - 1 others hold, k release; one second before the time holds, the second itself releases', () => {
@@ -232,8 +233,8 @@ describe('hold: a payment leaves only when the count AND the time are both there
     expect(st(draw.k, draw.waitSeconds - 1)).toBe('held');
     expect(st(draw.k, draw.waitSeconds)).toBe('ready');
     expect(st(draw.k - 1, HOLD_SPREAD_SECONDS * 10)).toBe('held');
-    expect(st(30, draw.waitSeconds - 1)).toBe('held');
-    expect(st(30, HOLD_SPREAD_SECONDS)).toBe('ready');
+    expect(st(45, draw.waitSeconds - 1)).toBe('held');
+    expect(st(45, HOLD_SPREAD_SECONDS)).toBe('ready');
   });
 
   it('property, 3,000 random cases (seed 20261110): ready exactly when others >= k and the row\'s time >= landing + wait; never before both', () => {
@@ -242,7 +243,7 @@ describe('hold: a payment leaves only when the count AND the time are both there
     for (let n = 0; n < 3_000; n++) {
       const me: OwnHoldDeposit = { x: bytes('prop', n), leaf: `l${n}`, g: 0, idx: 10, time: T0 + 100 };
       const d = holdDraw(KEY, me.x);
-      const others = Math.floor(rnd() * 26);
+      const others = Math.floor(rnd() * 46);
       const s = Math.floor(rnd() * HOLD_SPREAD_SECONDS * 1.2);
       const det = holdDetail(inputFor(me, pool, row(11 + others, me.time + s)));
       const want = others >= d.k && s >= d.waitSeconds;
@@ -266,9 +267,9 @@ describe('hold: a payment leaves only when the count AND the time are both there
       const me: OwnHoldDeposit = { x: bytes('walk', n), leaf: `w${n}`, g: 0, idx: 10, time: T0 + 100 };
       let others = 0, s = 0, was = false;
       for (let step = 0; step < 40; step++) {
-        others += Math.floor(rnd() * 3);
+        others += Math.floor(rnd() * 5);
         s += Math.floor(rnd() * DAY);
-        const now = holdStatus(inputFor(me, pool, row(11 + Math.min(others, 30), me.time + s))).state === 'ready';
+        const now = holdStatus(inputFor(me, pool, row(11 + Math.min(others, 45), me.time + s))).state === 'ready';
         if (was && !now) back++;
         was = now;
       }
@@ -279,25 +280,25 @@ describe('hold: a payment leaves only when the count AND the time are both there
   });
 
   it('the clock is the row\'s, not the device\'s: the status takes no "now"', () => {
-    const i = inputFor(ME, pool, rowAt(30, HOLD_SPREAD_SECONDS));
+    const i = inputFor(ME, pool, rowAt(45, HOLD_SPREAD_SECONDS));
     expect(Object.keys(i).sort()).toEqual(['amount', 'key', 'own', 'params', 'pool', 'row']);
     expect(holdStatus(i).state).toBe('ready');
   });
 
   it('no row yet, or a row that does not hold the deposit yet: held, nobody counted', () => {
-    expect(holdStatus(inputFor(ME, pool, undefined))).toEqual({ state: 'held', others: 0, of: 20, held: 1, afterRequest: false });
-    expect(holdStatus(inputFor(ME, pool, row(10, ME.time + 30 * DAY)))).toEqual({ state: 'held', others: 0, of: 20, held: 1, afterRequest: false });
+    expect(holdStatus(inputFor(ME, pool, undefined))).toEqual({ state: 'held', others: 0, of: 40, held: 1, afterRequest: false });
+    expect(holdStatus(inputFor(ME, pool, row(10, ME.time + 30 * DAY)))).toEqual({ state: 'held', others: 0, of: 40, held: 1, afterRequest: false });
     expect(holdStatus(inputFor(ME, pool, row(11, ME.time + 30 * DAY))).others).toBe(0);
   });
 
   it('a wallet with no deposit of its own (it only received money) is ready', () => {
-    expect(holdStatus({ key: KEY, amount: 1n, params: p, row: undefined, own: { deposits: [], pending: [], addresses: [] }, pool: [] })).toEqual({ state: 'ready', others: 20, of: 20, held: 0, afterRequest: false });
+    expect(holdStatus({ key: KEY, amount: 1n, params: p, row: undefined, own: { deposits: [], pending: [], addresses: [] }, pool: [] })).toEqual({ state: 'ready', others: 40, of: 40, held: 0, afterRequest: false });
   });
 
   it('several deposits: every one must be through its hold; the count shown is the one after the newest', () => {
     const a: OwnHoldDeposit = { x: bytes('two', 1), leaf: 'a', g: 0, idx: 10, time: T0 };
     const b: OwnHoldDeposit = { x: bytes('two', 2), leaf: 'b', g: 0, idx: 25, time: T0 + 5 * DAY };
-    const pl = [dep('me', 10), ...crowdAfter(14), dep('me', 25), ...crowdAfter(30, 26).map((d) => ({ ...d, address: `p${d.idx}` }))];
+    const pl = [dep('me', 10), ...crowdAfter(14), dep('me', 25), ...crowdAfter(45, 26).map((d) => ({ ...d, address: `p${d.idx}` }))];
     const own = { deposits: [a, b], pending: [], addresses: ['me'] };
     const at = (n: number, t: number) => holdDetail({ key: KEY, amount: 300_000_000n, params: p, row: row(n, t), own, pool: pl });
     const late = T0 + 30 * DAY;
@@ -307,16 +308,16 @@ describe('hold: a payment leaves only when the count AND the time are both there
     expect(d.ready).toBe(false);
     expect(holdStatus({ key: KEY, amount: 300_000_000n, params: p, row: row(26, late), own, pool: pl }).others).toBe(0);
     // everything in: both ready
-    d = at(56, late);
-    expect(d.deposits.map((x) => x.others)).toEqual([20, 20]);
+    d = at(71, late);
+    expect(d.deposits.map((x) => x.others)).toEqual([40, 40]);
     expect(d.ready).toBe(true);
     // b's time not over: held although a is through
     const db = holdDraw(KEY, b.x);
-    d = at(56, b.time + db.waitSeconds - 1);
+    d = at(71, b.time + db.waitSeconds - 1);
     expect(d.deposits[0].ready).toBe(true);
     expect(d.deposits[1].ready).toBe(false);
     expect(d.ready).toBe(false);
-    expect(holdStatus({ key: KEY, amount: 300_000_000n, params: p, row: row(56, b.time + db.waitSeconds - 1), own, pool: pl }).held).toBe(1);
+    expect(holdStatus({ key: KEY, amount: 300_000_000n, params: p, row: row(71, b.time + db.waitSeconds - 1), own, pool: pl }).held).toBe(1);
   });
 
   it('the amount matters only through who can pay it: a larger payment counts fewer others', () => {
@@ -351,9 +352,9 @@ describe('hold: a deposit sent and not on chain yet', () => {
   const pool = [dep('z', 1)];
   const base = (r: ReturnType<typeof row> | undefined, sentAt: number, scope?: 'balance' | 'notes'): HoldInput => ({ key: KEY, amount: 1n, params: p, row: r, own: { deposits: [], pending: [{ sentAt }], addresses: ['me'] }, pool, scope });
   it('holds the wallet\'s payments until a synced row is 900 s past its sending; then it never landed', () => {
-    expect(holdStatus(base(undefined, T0))).toEqual({ state: 'held', others: 0, of: 20, held: 1, afterRequest: false });
+    expect(holdStatus(base(undefined, T0))).toEqual({ state: 'held', others: 0, of: 40, held: 1, afterRequest: false });
     expect(holdStatus(base(row(2, T0 + HOLD_UNLANDED_SECONDS - 1), T0)).state).toBe('held');
-    expect(holdStatus(base(row(2, T0 + HOLD_UNLANDED_SECONDS), T0))).toEqual({ state: 'ready', others: 20, of: 20, held: 0, afterRequest: false });
+    expect(holdStatus(base(row(2, T0 + HOLD_UNLANDED_SECONDS), T0))).toEqual({ state: 'ready', others: 40, of: 40, held: 0, afterRequest: false });
   });
   it('under the per-note scope it funds no note yet and holds nothing', () => {
     expect(holdStatus(base(undefined, T0, 'notes')).state).toBe('ready');
@@ -361,32 +362,32 @@ describe('hold: a deposit sent and not on chain yet', () => {
 });
 
 describe('hold: the request rule (D45)', () => {
-  const pool = [dep('me', 10), ...crowdAfter(30)];
-  const r = row(41, ME.time + 30 * DAY); // 30 others, 30 days: the hold itself is over
+  const pool = [dep('me', 10), ...crowdAfter(45)];
+  const r = row(56, ME.time + 30 * DAY); // 45 others, 30 days: the hold itself is over
   it('a deposit made after the wallet saw the request never becomes ready for that request, whatever it waited', () => {
     const v = holdStatus(inputFor(ME, pool, r, { requestSeenAt: ME.time - 60 }));
-    expect(v).toEqual({ state: 'held', others: 20, of: 20, held: 1, afterRequest: true });
-    expect(holdStatus(inputFor(ME, pool, row(41, ME.time + 3_650 * DAY), { requestSeenAt: ME.time - 60 })).state).toBe('held');
+    expect(v).toEqual({ state: 'held', others: 40, of: 40, held: 1, afterRequest: true });
+    expect(holdStatus(inputFor(ME, pool, row(56, ME.time + 3_650 * DAY), { requestSeenAt: ME.time - 60 })).state).toBe('held');
   });
   it('the lookback is one hour: the request may be that much older than the moment the wallet saw it', () => {
     expect(REQUEST_LOOKBACK_SECONDS).toBe(3_600);
     expect(holdStatus(inputFor(ME, pool, r, { requestSeenAt: ME.time + REQUEST_LOOKBACK_SECONDS })).state).toBe('held');
-    expect(holdStatus(inputFor(ME, pool, r, { requestSeenAt: ME.time + REQUEST_LOOKBACK_SECONDS + 1 }))).toEqual({ state: 'ready', others: 20, of: 20, held: 0, afterRequest: false });
+    expect(holdStatus(inputFor(ME, pool, r, { requestSeenAt: ME.time + REQUEST_LOOKBACK_SECONDS + 1 }))).toEqual({ state: 'ready', others: 40, of: 40, held: 0, afterRequest: false });
   });
   it('money added before the request pays it as soon as its own hold is over; with no request there is no such rule', () => {
     expect(holdStatus(inputFor(ME, pool, r, { requestSeenAt: ME.time + 2 * DAY })).state).toBe('ready');
     expect(holdStatus(inputFor(ME, pool, r)).state).toBe('ready');
   });
   it('the other answer of Q2 ("as any deposit") drops the rule', () => {
-    expect(holdStatus(inputFor(ME, pool, r, { requestSeenAt: ME.time - 60, afterRequest: 'as-any-deposit' }))).toEqual({ state: 'ready', others: 20, of: 20, held: 0, afterRequest: false });
+    expect(holdStatus(inputFor(ME, pool, r, { requestSeenAt: ME.time - 60, afterRequest: 'as-any-deposit' }))).toEqual({ state: 'ready', others: 40, of: 40, held: 0, afterRequest: false });
   });
 });
 
 describe('hold: the two scopes (Q1)', () => {
   const a: OwnHoldDeposit = { x: bytes('sc', 1), leaf: 'la', g: 0, idx: 10, time: T0 };
-  const b: OwnHoldDeposit = { x: bytes('sc', 2), leaf: 'lb', g: 0, idx: 45, time: T0 + 20 * DAY };
-  const pl = [dep('me', 10), ...crowdAfter(30), dep('me', 45)];
-  const r = row(46, T0 + 20 * DAY + 60);
+  const b: OwnHoldDeposit = { x: bytes('sc', 2), leaf: 'lb', g: 0, idx: 60, time: T0 + 20 * DAY };
+  const pl = [dep('me', 10), ...crowdAfter(45), dep('me', 60)];
+  const r = row(61, T0 + 20 * DAY + 60);
   const base = (over: Partial<HoldInput>): HoldInput => ({ key: KEY, amount: 300_000_000n, params: p, row: r, own: { deposits: [a, b], pending: [], addresses: ['me'] }, pool: pl, ...over });
   it('balance (the default): a fresh deposit holds every payment, also one that spends only old money', () => {
     expect(holdStatus(base({})).state).toBe('held');
@@ -445,7 +446,7 @@ describe('hold: what a screen may see', () => {
   it('the view has five fields and none is a draw', () => {
     const v = holdStatus(inputFor(ME, [dep('me', 10), ...crowdAfter(5)], row(16, ME.time + 60)));
     expect(Object.keys(v).sort()).toEqual(['afterRequest', 'held', 'of', 'others', 'state']);
-    expect(v.of).toBe(20);
+    expect(v.of).toBe(40);
   });
 
   it('a held view is the same for every secret: 2,000 wallets with the same public history that are held show the same thing', () => {
@@ -457,9 +458,9 @@ describe('hold: what a screen may see', () => {
       const v = holdStatus({ ...inputFor(ME, pool, r), key: holdKey(bytes('wallet', i)) });
       if (v.state === 'held') { held++; seen.add(JSON.stringify(v)); } else ready++;
     }
-    // 7 others, 3 days: some wallets are through (k <= 7 and a wait under 3 days), most are not
+    // 7 others, 3 days: some wallets are through (k <= 7 and a wait under 3 days: about 7.5 %), most are not
     expect(held).toBeGreaterThan(1_500);
-    expect(ready).toBeGreaterThan(100);
-    expect([...seen]).toEqual([JSON.stringify({ state: 'held', others: 7, of: 20, held: 1, afterRequest: false })]);
+    expect(ready).toBeGreaterThan(90);
+    expect([...seen]).toEqual([JSON.stringify({ state: 'held', others: 7, of: 40, held: 1, afterRequest: false })]);
   });
 });

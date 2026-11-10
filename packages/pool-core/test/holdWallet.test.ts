@@ -49,9 +49,9 @@ function others(W: W, n: number, unixTs?: number) {
   if (unixTs !== undefined && unixTs > W.sim.unixTs) W.sim.unixTs = unixTs;
 }
 
-/** through its hold: 20 others after it and the chain's clock 7 days past it */
+/** through its hold: 40 others after it and the chain's clock 7 days past it */
 async function through(W: W, A: M, at: number) {
-  others(W, 20, at + HOLD_SPREAD_SECONDS);
+  others(W, 40, at + HOLD_SPREAD_SECONDS);
   await rowAndSync(W, A);
 }
 
@@ -62,7 +62,7 @@ async function requestOf(B: M, amount = PAY) {
   return (await B.wal.createRequest({ amountLamports: amount })).text;
 }
 
-const HELD = { state: 'held', of: 20, afterRequest: false };
+const HELD = { state: 'held', of: 40, afterRequest: false };
 
 describe('the hold in the wallet: a payment from money just added does not leave', () => {
   it('held right after the deposit: the plan says so with the public count only, nothing is proved or handed over', async () => {
@@ -103,26 +103,26 @@ describe('the hold in the wallet: a payment from money just added does not leave
     others(W, 1);
     await rowAndSync(W, A);
     plan = A.wal.planPayment({ to: { kind: 'request', text }, amountLamports: PAY });
-    expect(plan.guard.hold).toEqual({ state: 'ready', others: draw.k, of: 20, held: 0, afterRequest: false });
+    expect(plan.guard.hold).toEqual({ state: 'ready', others: draw.k, of: 40, held: 0, afterRequest: false });
     expect(plan.guard.verdict).toBe('send');
     const r = await A.wal.send(await A.wal.prepare(plan), { waitLandingMs: 30_000 });
     expect(r.slot).toBeGreaterThan(0n);
   }, 600_000);
 
-  it('the time: with 20 others in, a row one second before the secret time still holds; a row past it releases', async () => {
+  it('the time: with 40 others in, a row one second before the secret time still holds; a row past it releases', async () => {
     const W = world();
     const A = W.mk();
     const B = W.mk();
     const { draw, at } = await added(W, A);
     const text = await requestOf(B);
     // the row's own time decides, not the device's clock (which runs 400 s ahead of the row here)
-    others(W, 20, at + draw.waitSeconds - 1);
+    others(W, 40, at + draw.waitSeconds - 1);
     const early = W.sim.unixTs === at + draw.waitSeconds - 1;
     await rowAndSync(W, A);
     let plan = A.wal.planPayment({ to: { kind: 'request', text }, amountLamports: PAY });
     if (early) {
       expect(plan.guard.verdict).toBe('hold');
-      expect(plan.guard.hold).toEqual({ ...HELD, others: 20, held: 1 });
+      expect(plan.guard.hold).toEqual({ ...HELD, others: 40, held: 1 });
     }
     await rowAndSync(W, A);
     plan = A.wal.planPayment({ to: { kind: 'request', text }, amountLamports: PAY });
@@ -148,7 +148,7 @@ describe('the hold in the wallet: a payment from money just added does not leave
     expect(d.kind === 'guardDecision' && d.verdict).toBe('hold');
     expect(d.kind === 'guardDecision' && d.waitSeconds).toBeNull();
     const fm = d.kind === 'guardDecision' ? d.reasons.find((x) => x.code === 'fresh-money') : undefined;
-    expect(fm).toEqual({ code: 'fresh-money', blocking: true, crowd: undefined, detail: 'money was added to this balance a short while ago: 5 of 20 other wallets have added money since' });
+    expect(fm).toEqual({ code: 'fresh-money', blocking: true, crowd: undefined, detail: 'money was added to this balance a short while ago: 5 of 40 other wallets have added money since' });
     const h = A.events.filter((e) => e.kind === 'guardHold').at(-1)!;
     expect(h.kind === 'guardHold' && h.waitSeconds).toBeNull();
   }, 600_000);
@@ -175,7 +175,7 @@ describe('the hold in the wallet: a payment from money just added does not leave
     expect(plan.guard.verdict).toBe('hold');
     expect(plan.guard.hold).toEqual({ ...HELD, others: 0, held: 1 });
     // (the request seen before that deposit is held by the request rule as well)
-    expect(A.wal.planPayment({ to: { kind: 'request', text }, amountLamports: PAY }).guard.hold).toEqual({ state: 'held', others: 0, of: 20, held: 1, afterRequest: true });
+    expect(A.wal.planPayment({ to: { kind: 'request', text }, amountLamports: PAY }).guard.hold).toEqual({ state: 'held', others: 0, of: 40, held: 1, afterRequest: true });
     const second = A.wal.replica.events.filter((v) => v.kind === 'deposit').at(-1)!;
     await through(W, A, second.kind === 'deposit' ? second.meta.unixTs : 0);
     plan = link();
@@ -263,7 +263,7 @@ describe('the hold in the wallet: a payment from money just added does not leave
     await rowAndSync(W, B);
     const toC = await requestOf(C, 100_000_000n);
     const plan = B.wal.planPayment({ to: { kind: 'request', text: toC }, amountLamports: 100_000_000n });
-    expect(plan.guard.hold).toEqual({ state: 'ready', others: 20, of: 20, held: 0, afterRequest: false });
+    expect(plan.guard.hold).toEqual({ state: 'ready', others: 40, of: 40, held: 0, afterRequest: false });
     expect(plan.guard.verdict).toBe('send');
   }, 600_000);
 
@@ -334,7 +334,7 @@ describe('the forced send (D39): explicit, recorded on the device only, like any
     const r = await A.wal.send(pp, { waitLandingMs: 30_000 });
     expect(r.slot).toBeGreaterThan(0n);
     const log = JSON.parse(new TextDecoder().decode((await A.storage.get('wallet:hold-log'))!));
-    expect(log).toEqual([{ planId: plan.id, at: W.clock(), reason: 'the user confirmed the dialog', others: 0, of: 20, afterRequest: false }]);
+    expect(log).toEqual([{ planId: plan.id, at: W.clock(), reason: 'the user confirmed the dialog', others: 0, of: 40, afterRequest: false }]);
     const ev = A.events.filter((e) => e.kind === 'holdForced');
     expect(ev).toEqual([{ kind: 'holdForced', planId: plan.id, at: W.clock() }]);
     // the two re-checks before the hand-over were forced too, and say so locally
@@ -378,7 +378,7 @@ describe('the forced send (D39): explicit, recorded on the device only, like any
       const B = W.mk();
       const { at } = await added(W, A);
       const text = await requestOf(B);
-      if (forced) { others(W, 20); await rowAndSync(W, A); W.setClock(W.clock() + 7_200); } else await through(W, A, at);
+      if (forced) { others(W, 40); await rowAndSync(W, A); W.setClock(W.clock() + 7_200); } else await through(W, A, at);
       const plan = A.wal.planPayment({ to: { kind: 'request', text }, amountLamports: PAY });
       expect(plan.guard.verdict).toBe(forced ? 'hold' : 'send');
       const before = W.requests.length;
@@ -420,19 +420,19 @@ describe('the request rule (D45): money added after a request is never ready for
     await rowAndSync(W, A);
     const dep = A.wal.replica.events.find((v) => v.kind === 'deposit')!;
     await through(W, A, dep.kind === 'deposit' ? dep.meta.unixTs : 0);
-    // its own hold is over (20 others, 7 days), another payee is paid at once, this request is not
+    // its own hold is over (40 others, 7 days), another payee is paid at once, this request is not
     const other = await requestOf(W.mk());
     expect(A.wal.planPayment({ to: { kind: 'request', text: other }, amountLamports: PAY }).guard.verdict).toBe('send');
     const plan = A.wal.planPayment({ to: { kind: 'request', text }, amountLamports: PAY });
     expect(plan.guard.verdict).toBe('hold');
-    expect(plan.guard.hold).toEqual({ state: 'held', others: 20, of: 20, held: 1, afterRequest: true });
+    expect(plan.guard.hold).toEqual({ state: 'held', others: 40, of: 40, held: 1, afterRequest: true });
     expect(plan.guard.reasons.find((x) => x.code === 'after-request')?.blocking).toBe(true);
     // a reload: a new wallet object on the same device storage still knows when it first saw the request
     const A2 = W.mk({ storage });
     await A2.wal.unlock();
     await A2.wal.sync();
     const again = A2.wal.planPayment({ to: { kind: 'request', text }, amountLamports: PAY });
-    expect(again.guard.hold).toEqual({ state: 'held', others: 20, of: 20, held: 1, afterRequest: true });
+    expect(again.guard.hold).toEqual({ state: 'held', others: 40, of: 40, held: 1, afterRequest: true });
     // a later "first seen" handed in by a caller does not move it forward
     expect(A2.wal.planPayment({ to: { kind: 'request', text }, amountLamports: PAY, requestSeenAt: W.clock() }).guard.verdict).toBe('hold');
     expect(A2.wal.requestSeen(text)).toBe(seenAt);

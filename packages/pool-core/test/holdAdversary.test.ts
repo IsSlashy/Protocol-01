@@ -10,21 +10,39 @@
  *
  * The receiver, written apart from hold.ts on purpose (leaf arithmetic only, no shared helper): for every real deposit
  * i before the payment's row J it computes the exact chance that a payer who deposited at t_i leaves at row J,
- *   P_i = Fk(C_i(J)) Ft(T_J - t_i) - Fk(C_i(J-1)) Ft(T_(J-1) - t_i),  Fk(c) = min(c, 20) / 20,  Ft(x) = P(time <= x),
+ *   P_i = Fk(C_i(J)) Ft(T_J - t_i) - Fk(C_i(J-1)) Ft(T_(J-1) - t_i),  Fk(c) = min(c, 40) / 40,  Ft(x) = P(time <= x),
  * and guesses the deposit of highest P. A hit is a guess that is the payer's deposit.
  *
- * Every figure here is a SIMULATION figure under that model, not a measurement. The reference figures are those of
- * f12-floor-attack.md section 5.3, "fixed 7 d" (2026-11-10, seeds 20261110 and 97531 pooled): passive 9.0 / 7.7 /
- * 2.6 %, steady flood of 99 deposits per real one 10.9 / 4.4 / 1.5 %, at 1.43 / 3.58 / 10 real deposits a day.
+ * Every figure here is a SIMULATION figure under that model, not a measurement. The count is drawn in 1..40 (founder
+ * D48 of 2026-11-10; part 1 drew it in 1..20). The reference figures are the simulator's on the same rule (a fixed
+ * 7 day secret time next to a count in 1..40; frontier run, run2/hold/sim1b.py over logs/f12/attack/f12_floor_attack.py,
+ * logs/run2/hold/b1/sim-s1.txt and sim-s2.txt, 2026-11-10, seeds 20261110 and 97531 pooled), at 1.43 / 3.58 / 10 /
+ * 100 / 1,000 real deposits a day: passive 4.9 / 4.9 / 3.1 / 0.3 / 0.0 %, steady flood of 99 deposits per real one 11.7 / 4.6 / 1.6 / 0.1 / 0.0 %.
  * Seed of this test: 20261110 (each cell adds its own number). Tolerances are stated at each assertion.
+ *
+ * The comparison of the report: P01_HOLD_ADV_KMAX=20 runs the same worlds and the same seeds under the 1..20 draw of
+ * part 1 (a mock of two constants, in this file only). The reference assertions are for the shipped draw and are
+ * skipped then; the run only prints and writes its figures.
  */
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { sha256 } from '@noble/hashes/sha2.js';
 import { writeFileSync } from 'node:fs';
 import { holdDetail, holdPool, holdStatus, type HoldInput, type HoldPool } from '../src/hold.js';
 import { holdKey } from '../src/keys.js';
 import { DEFAULT_POOL_PARAMS, HOLD_COUNT_MAX, HOLD_SPREAD_SECONDS } from '../src/constants.js';
 import type { PoolDeposit } from '../src/guard.js';
+
+// the report's comparison only (see the header): another largest count for this file, never the default
+const KMAX_ENV = Number(process.env.P01_HOLD_ADV_KMAX ?? 0);
+vi.mock('../src/constants.js', async (orig) => {
+  const real = await orig<Record<string, unknown>>();
+  const k = Number(process.env.P01_HOLD_ADV_KMAX ?? 0);
+  return k > 0 ? { ...real, HOLD_COUNT_SPREAD: k - 1, HOLD_COUNT_MAX: k } : real;
+});
+/** the shipped draw is under test (no comparison switch): the reference assertions apply */
+const SHIPPED = KMAX_ENV === 0;
+/** the worlds are sized for a count of up to 40 whatever the draw under test, so the comparison runs on the same worlds */
+const WORLD_K = 40;
 
 const DAY = 86_400;
 const E = 161; // one checkpoint epoch, seconds: 750 slots at 214.25 ms (the simulation's value)
@@ -65,7 +83,7 @@ interface World {
 /** real deposits at `ratePerDay` over [-back, +fwd], the payer's at 0, and the receiver's flood of `m` per real deposit */
 function makeWorld(rnd: () => number, ratePerDay: number, m: number, extra: { t: number; real: boolean }[] = []): World {
   const r = ratePerDay / DAY;
-  const span = S + (3 * HOLD_COUNT_MAX) / r;
+  const span = S + (3 * Math.max(WORLD_K, HOLD_COUNT_MAX)) / r;
   const ev: { t: number; real: boolean; v?: boolean }[] = [{ t: 0, real: true, v: true }, ...extra];
   for (let t = -span - Math.log(1 - rnd()) / r; t < span; t += -Math.log(1 - rnd()) / r) ev.push({ t, real: true });
   if (m > 0) {
@@ -135,13 +153,21 @@ function receiver(w: World, J: number, rnd: () => number, prior?: (i: number) =>
   return { guess: best, pv: sum > 0 ? pv / sum : 0, max: sum > 0 ? bestP / sum : 0, sum };
 }
 
-interface Cell { trials: number; hits: number; hit: number; halfWidth: number; meanMaxPosterior: number; censored: number; mismatch: number; waitMeanDays: number }
+interface Cell { trials: number; hits: number; hit: number; halfWidth: number; meanMaxPosterior: number; censored: number; mismatch: number; waitMeanDays: number; waitMedianDays: number; waitP95Days: number }
 
-function runCell(name: string, seedOffset: number, ratePerDay: number, m: number, trials0: number): Cell {
+/**
+ * One cell. It gives the event loop a turn every two seconds: a test that computes for a long time without one cuts the
+ * test worker off from the runner (seen 2026-11-10 on the cells of 20 s and more: "Timeout calling onTaskUpdate",
+ * "Channel closed").
+ */
+async function runCell(name: string, seedOffset: number, ratePerDay: number, m: number, trials0: number): Promise<Cell> {
   const trials = trials0 * X;
   const rnd = prng(SEED + seedOffset);
   let hits = 0, n = 0, censored = 0, mismatch = 0, maxSum = 0, waitSum = 0;
+  const waits: number[] = [];
+  let turn = Date.now();
   for (let t = 0; t < trials; t++) {
+    if (Date.now() - turn > 2_000) { await new Promise<void>((done) => setImmediate(done)); turn = Date.now(); }
     const w = makeWorld(rnd, ratePerDay, m);
     const J = releaseRow(w, sha256(new TextEncoder().encode(`${name}:${t}`)));
     if (J < 0) { censored++; continue; }
@@ -152,26 +178,38 @@ function runCell(name: string, seedOffset: number, ratePerDay: number, m: number
     if (a.guess === w.v) hits++;
     maxSum += a.max;
     waitSum += w.phase + J * E;
+    waits.push(w.phase + J * E);
   }
+  waits.sort((a, b) => a - b);
+  const q = (f: number) => (waits.length ? waits[Math.min(waits.length - 1, Math.floor(f * waits.length))] / DAY : 0);
   const hit = hits / n;
-  const c: Cell = { trials: n, hits, hit, halfWidth: 1.96 * Math.sqrt((hit * (1 - hit)) / n), meanMaxPosterior: maxSum / n, censored, mismatch, waitMeanDays: waitSum / n / DAY };
-  results[name] = { ratePerDay, flood: m, seed: SEED + seedOffset, ...c };
-  console.log(`[hold adversary] ${name}: hit ${(100 * hit).toFixed(1)} % (+- ${(100 * c.halfWidth).toFixed(1)}), n ${n}, mean max posterior ${(100 * c.meanMaxPosterior).toFixed(1)} %, mean wait ${c.waitMeanDays.toFixed(1)} d, censored ${censored}, mismatch ${mismatch}`);
+  const c: Cell = { trials: n, hits, hit, halfWidth: 1.96 * Math.sqrt((hit * (1 - hit)) / n), meanMaxPosterior: maxSum / n, censored, mismatch, waitMeanDays: waitSum / n / DAY, waitMedianDays: q(0.5), waitP95Days: q(0.95) };
+  results[name] = { ratePerDay, flood: m, seed: SEED + seedOffset, countMax: HOLD_COUNT_MAX, ...c };
+  console.log(`[hold adversary] ${name}: hit ${(100 * hit).toFixed(1)} % (+- ${(100 * c.halfWidth).toFixed(1)}), n ${n}, mean max posterior ${(100 * c.meanMaxPosterior).toFixed(1)} %, wait mean ${c.waitMeanDays.toFixed(2)} d median ${c.waitMedianDays.toFixed(2)} d 95 % under ${c.waitP95Days.toFixed(2)} d, count 1..${HOLD_COUNT_MAX}, censored ${censored}, mismatch ${mismatch}`);
   if (OUT) writeFileSync(OUT, JSON.stringify(results, null, 1));
   return c;
 }
 
-const RATES = [1.4286, 3.5833, 10];
+const RATES = [1.4286, 3.5833, 10, 100, 1000];
+
+describe('adversarial receiver: the draw under test', () => {
+  it('is the shipped one, 1 to 40 (D48), unless the comparison switch of the report is set', () => {
+    expect(HOLD_COUNT_MAX).toBe(SHIPPED ? 40 : KMAX_ENV);
+  });
+});
 
 describe('adversarial receiver: the passive receiver (it reads the chain and the payment\'s row)', () => {
-  // reference (simulation, f12-floor-attack.md 5.3 "fixed 7 d", passive): 9.0 / 7.7 / 2.6 %
-  const REF = [0.090, 0.077, 0.026];
+  // reference (simulation, sim1b.py "fixed7d.k40.passive", 2026-11-10, two seeds pooled)
+  const REF = [0.049, 0.049, 0.031, 0.003, 0.000];
+  const TOL = [0.02, 0.02, 0.02, 0.01, 0.005];
+  const TRIALS = [4_000, 4_000, 4_000, 4_000, 2_000];
   for (let k = 0; k < RATES.length; k++) {
-    it(`at ${RATES[k]} real deposits a day the receiver's best guess is right about ${(100 * REF[k]).toFixed(1)} % of the time (4,000 trials, tolerance 2 points)`, () => {
-      const c = runCell(`passive-r${RATES[k]}`, 10 + k, RATES[k], 0, 4_000);
+    it(`at ${RATES[k]} real deposits a day the receiver's best guess is right about ${(100 * REF[k]).toFixed(1)} % of the time (${TRIALS[k]} trials, tolerance ${(100 * TOL[k]).toFixed(1)} points)`, async () => {
+      const c = await runCell(`passive-r${RATES[k]}`, 10 + k, RATES[k], 0, TRIALS[k]);
       expect(c.mismatch).toBe(0);
       expect(c.censored).toBeLessThan(10);
-      expect(Math.abs(c.hit - REF[k])).toBeLessThan(0.02);
+      if (!SHIPPED) return;
+      expect(Math.abs(c.hit - REF[k])).toBeLessThan(TOL[k]);
       // the receiver's rule is the exact one for this wallet: its mean confidence equals its hit rate (within 2 points)
       expect(Math.abs(c.meanMaxPosterior - c.hit)).toBeLessThan(0.02);
     }, 600_000);
@@ -179,23 +217,30 @@ describe('adversarial receiver: the passive receiver (it reads the chain and the
 });
 
 describe('adversarial receiver: the receiver that deposits itself (a steady flood of 99 deposits per real one)', () => {
-  // reference (simulation, same section, "steady flood m = 99", any budget): 10.9 / 4.4 / 1.5 %
-  const REF = [0.109, 0.044, 0.015];
-  const TOL = [0.025, 0.02, 0.015];
+  // reference (simulation, sim1b.py "fixed7d.k40.steady-m99", 2026-11-10, two seeds pooled). A larger count does not
+  // help here: the receiver's own deposits fill any count, what is left is the secret time
+  const REF = [0.117, 0.046, 0.016, 0.001, 0.000];
+  const TOL = [0.025, 0.02, 0.015, 0.01, 0.02];
+  // one world holds 100 deposits per real one over 14 days and more: fewer trials where that is 164,000 and 1,420,000.
+  // 3,000 at 3.58 a day: the first 1,500 trials of the default seed are a low stretch (2.3 % where the receiver's own
+  // model says 4.4 %; 6,000 trials of the same seed give 3.8 %, two other seeds 4.2 and 4.3 %; logs of 2026-11-10)
+  const TRIALS = [1_500, 3_000, 1_500, 600, 60];
+  const WAIT_TOL = [0.25, 0.25, 0.25, 0.3, 0.8];
   for (let k = 0; k < RATES.length; k++) {
-    it(`at ${RATES[k]} real deposits a day it stays at about ${(100 * REF[k]).toFixed(1)} %: its deposits fill the count, the secret time does not move (1,500 trials, tolerance ${(100 * TOL[k]).toFixed(1)} points)`, () => {
-      const c = runCell(`flood99-r${RATES[k]}`, 20 + k, RATES[k], 99, 1_500);
+    it(`at ${RATES[k]} real deposits a day it stays at about ${(100 * REF[k]).toFixed(1)} %: its deposits fill the count, the secret time does not move (${TRIALS[k]} trials, tolerance ${(100 * TOL[k]).toFixed(1)} points)`, async () => {
+      const c = await runCell(`flood99-r${RATES[k]}`, 20 + k, RATES[k], 99, TRIALS[k]);
       expect(c.mismatch).toBe(0);
       expect(c.censored).toBe(0);
-      expect(Math.abs(c.hit - REF[k])).toBeLessThan(TOL[k]);
       // under the flood the count is filled within hours: what is left is the time alone, half the range on average
-      expect(Math.abs(c.waitMeanDays - 3.5)).toBeLessThan(0.25);
-    }, 900_000);
+      expect(Math.abs(c.waitMeanDays - 3.5)).toBeLessThan(WAIT_TOL[k]);
+      if (!SHIPPED) return;
+      expect(Math.abs(c.hit - REF[k])).toBeLessThan(TOL[k]);
+    }, 1_800_000);
   }
 });
 
 describe('adversarial receiver: counting back from a fixed threshold', () => {
-  it('the receiver that counts back 20 (or any fixed number of) deposits from the payment finds the payer no more often than chance among 20: the count is a secret draw (1.43 a day, 3,000 trials)', () => {
+  it('the receiver that counts back 40 (or any fixed number of) deposits from the payment finds the payer no more often than chance among 40: the count is a secret draw (1.43 a day, 3,000 trials)', () => {
     const rnd = prng(SEED + 31);
     const hitsAt = new Array(HOLD_COUNT_MAX + 1).fill(0);
     let n = 0, countEnded = 0;
@@ -212,15 +257,15 @@ describe('adversarial receiver: counting back from a fixed threshold', () => {
       if (nJ > nJm) { countEnded++; for (let K = 1; K <= HOLD_COUNT_MAX; K++) if (nJ - 1 - K === w.v) hitsAt[K]++; }
     }
     const best = Math.max(...hitsAt) / n;
-    const at20 = hitsAt[HOLD_COUNT_MAX] / n;
-    results['count-back-r1.4286'] = { trials: n, seed: SEED + 31, bestFixedK: best, at20, countEndedShare: countEnded / n, byK: hitsAt.slice(1).map((h: number) => h / n) };
-    console.log(`[hold adversary] count-back at 1.43 a day: best fixed K ${(100 * best).toFixed(1)} %, K = 20 ${(100 * at20).toFixed(1)} %, a deposit landed in the row's epoch in ${(100 * countEnded / n).toFixed(1)} % of payments, n ${n}`);
+    const atMax = hitsAt[HOLD_COUNT_MAX] / n;
+    results['count-back-r1.4286'] = { trials: n, seed: SEED + 31, bestFixedK: best, atMax, countMax: HOLD_COUNT_MAX, countEndedShare: countEnded / n, byK: hitsAt.slice(1).map((h: number) => h / n) };
+    console.log(`[hold adversary] count-back at 1.43 a day: best fixed K ${(100 * best).toFixed(1)} %, K = ${HOLD_COUNT_MAX} ${(100 * atMax).toFixed(1)} %, a deposit landed in the row's epoch in ${(100 * countEnded / n).toFixed(1)} % of payments, n ${n}`);
     if (OUT) writeFileSync(OUT, JSON.stringify(results, null, 1));
     expect(n).toBeGreaterThan(2_900);
-    // a fixed public threshold of 20 would give this attacker every payment the count releases (most of them at this
-    // traffic); with the secret draw each K gets about one payment in 20 of those: under 8 % for every K
-    expect(best).toBeLessThan(0.08);
-    expect(at20).toBeLessThan(0.08);
+    // a fixed public threshold would give this attacker every payment the count releases (most of them at this
+    // traffic); with the secret draw each K gets about one payment in 40 of those: under 5 % for every K
+    expect(best).toBeLessThan(SHIPPED ? 0.05 : 0.08);
+    expect(atMax).toBeLessThan(SHIPPED ? 0.05 : 0.08);
     // and the attack had its chance: at this traffic the count, not the time, ends most holds
     expect(countEnded / n).toBeGreaterThan(0.5);
   }, 600_000);
@@ -314,6 +359,7 @@ describe('adversarial receiver: the request time (D45) and the scope of the hold
     console.log(`[hold adversary] top-up then pay from older money at 1.43 a day: per-note scope ${(100 * notesHits / n).toFixed(1)} %, balance scope ${(100 * balHits / nb).toFixed(1)} % (n ${n})`);
     if (OUT) writeFileSync(OUT, JSON.stringify(results, null, 1));
     expect(notesHits / n).toBeGreaterThan(0.97);
-    expect(Math.abs(balHits / nb - 0.09)).toBeLessThan(0.025);
+    // (the balance scope's figure is the passive one at this traffic: reference 4.9 %)
+    if (SHIPPED) expect(Math.abs(balHits / nb - 0.049)).toBeLessThan(0.02);
   }, 600_000);
 });

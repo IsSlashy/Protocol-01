@@ -25,10 +25,10 @@ describe('HOLD_SCOPE "notes": the hold follows the money, note by note', () => {
     const W = world();
     const A = W.mk();
     await A.wal.create();
-    // the first deposit, through its hold: 20 others and 7 days
+    // the first deposit, through its hold: 40 others and 7 days
     await A.wal.deposit(SOL, signerOf(W));
     await rowAndSync(W, A);
-    crowd(W.sim, 20);
+    crowd(W.sim, 40);
     W.sim.unixTs += HOLD_SPREAD_SECONDS;
     await rowAndSync(W, A);
     // a payment from it: its change (about 0.699 SOL) comes from ready money
@@ -44,12 +44,12 @@ describe('HOLD_SCOPE "notes": the hold follows the money, note by note', () => {
     await rowAndSync(W, A);
     // 0.3 SOL is paid from the change of the first deposit (the planner's smallest clean change): not held
     plan = link(A, 300_000_000n);
-    expect(plan.guard.hold).toEqual({ state: 'ready', others: 20, of: 20, held: 0, afterRequest: false });
+    expect(plan.guard.hold).toEqual({ state: 'ready', others: 40, of: 40, held: 0, afterRequest: false });
     expect(plan.guard.verdict).toBe('send');
     // 0.9 SOL needs the fresh deposit's note: held
     const big = link(A, 900_000_000n);
     expect(big.guard.verdict).toBe('hold');
-    expect(big.guard.hold).toEqual({ state: 'held', others: 0, of: 20, held: 1, afterRequest: false });
+    expect(big.guard.hold).toEqual({ state: 'held', others: 0, of: 40, held: 1, afterRequest: false });
     // the balance as a whole holds a fresh note
     expect(A.wal.moneyHold().state).toBe('held');
     // the ready payment leaves; what is left of the first deposit's money is ready again
@@ -78,9 +78,9 @@ describe('HOLD_SCOPE "notes": the hold follows the money, note by note', () => {
     expect(A.wal.notes().filter((n) => n.state === 'ready')).toHaveLength(1);
     const next = link(A, 100_000_000n);
     expect(next.guard.verdict).toBe('hold');
-    expect(next.guard.hold).toEqual({ state: 'held', others: 0, of: 20, held: 1, afterRequest: false });
+    expect(next.guard.hold).toEqual({ state: 'held', others: 0, of: 40, held: 1, afterRequest: false });
     // and it becomes ready when that deposit's hold is over
-    crowd(W.sim, 20);
+    crowd(W.sim, 40);
     W.sim.unixTs += HOLD_SPREAD_SECONDS;
     await rowAndSync(W, A);
     expect(link(A, 100_000_000n).guard.verdict).toBe('send');

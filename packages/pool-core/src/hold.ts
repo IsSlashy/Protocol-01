@@ -1,9 +1,9 @@
 /**
- * The hold on money just added (finding F12; founder D39, D40, D43, D44, D45 of 2026-11-10).
+ * The hold on money just added (finding F12; founder D39, D43 to D49 of 2026-11-10).
  *
  * The problem: at low traffic a receiver, or any reader of the chain, matches a payment to the deposit that came
  * just before it. The rule: after each deposit of the user, the wallet holds its payments until BOTH
- *   (count) k other wallet groups able to pay the amount added money after that deposit, k secret, 1 to 20; and
+ *   (count) k other wallet groups able to pay the amount added money after that deposit, k secret, 1 to 40; and
  *   (time)  a secret time has passed since the deposit, uniform in [0, HOLD_SPREAD_SECONDS).
  * k is never the fixed threshold: a payment released when a public count is reached names its sender by counting
  * back. The time is never computed from chain data: a wait that shortens when the pool looks busy is bought by a

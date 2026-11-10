@@ -71,29 +71,31 @@ export const OWN_EXIT_CAP_MIN_SECONDS = 8 * 60;
 export const OWN_EXIT_CAP_MAX_SECONDS = 12 * 60;
 
 /**
- * The hold on money just added (finding F12; founder D39, D40, D43, D44, D45 of 2026-11-10; src/hold.ts). After each
+ * The hold on money just added (finding F12; founder D39, D43 to D49 of 2026-11-10; src/hold.ts). After each
  * deposit of the user the wallet holds its payments until BOTH: a secret count of other wallet groups able to pay the
- * amount added money after that deposit, HOLD_COUNT_MIN + U{0..HOLD_COUNT_SPREAD} (1 to 20, D40's "1 in 20"); and a
+ * amount added money after that deposit, HOLD_COUNT_MIN + U{0..HOLD_COUNT_SPREAD} (1 to 40, D48; it was 1 to 20 under
+ * D40: next to the time rule that left the passive receiver at about 9 % at 1.43 to 3.58 deposits a day, 1 to 40
+ * brings it to about 5 %, simulation of 2026-11-10, reports/run2-hold.md part 1b); and a
  * secret time has passed since the deposit, uniform in [0, HOLD_SPREAD_SECONDS). Both are drawn once per deposit from
  * a wallet secret (keys.holdKey) and the deposit's X, read at the checkpoint row the proof names, and never shown.
  * Constants of the core (point 64): no caller sets them, and none is ever computed from chain data (D43: a wait that
  * shortens when the chain looks busy can be bought by a receiver who deposits itself; logs/f12/attack, 2026-11-10).
  */
 export const HOLD_COUNT_MIN = 1;
-export const HOLD_COUNT_SPREAD = 19;
-/** the largest count the hold can ask for: the "20" of "N of 20" (D42) */
+export const HOLD_COUNT_SPREAD = 39;
+/** the largest count the hold can ask for: the "40" of "N of 40" (D42, D48) */
 export const HOLD_COUNT_MAX = HOLD_COUNT_MIN + HOLD_COUNT_SPREAD;
 /** D44: the range of the secret time at launch, 7 days. Set by the team per release, the same for everyone. */
 export const HOLD_SPREAD_SECONDS = 7 * 24 * 3600;
 /**
- * What a deposit in its hold holds (a founder question, reports/run2-hold.md Q1). 'balance': every payment of the
+ * What a deposit in its hold holds (founder D46: the whole balance). 'balance': every payment of the
  * wallet, whichever notes it spends: the chain does not show which notes a payment spends, so a payment minutes after
  * the user's own deposit is matched to it by time even when it spends older money. 'notes': only a payment that
  * spends that deposit's note or a note made from it (its change); money that was ready stays ready.
  */
 export const HOLD_SCOPE: 'balance' | 'notes' = 'balance';
 /**
- * D45, the request rule (a founder question, reports/run2-hold.md Q2). The payee knows when it asked. 'never-ready':
+ * D45, the request rule (founder D47: never ready). The payee knows when it asked. 'never-ready':
  * a deposit made after the wallet first saw a request (less REQUEST_LOOKBACK_SECONDS) never becomes ready for THAT
  * request, whatever it waits (simulation of 2026-11-10, reports/f12-floor-attack.md 4.7: the deposit's own time gives
  * the payer away, the wait after it changes nothing); only money added before the request pays it, or the forced send.
