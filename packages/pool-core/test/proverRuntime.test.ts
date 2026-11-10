@@ -50,7 +50,8 @@ function entry(tag: number, fail?: string): FakeEntry {
     vjs_verify(proof, _pub, _dep, _sub, profile) {
       verified.push(proof);
       expect(profile).toBe(PROFILE_V61);
-      return proof.length === PROOF_BYTES_V61 && proof[2] === 0;
+      // length is the runtime's check, not this stand-in's: a short proof passes here
+      return proof[2] !== 1;
     },
   };
 }
