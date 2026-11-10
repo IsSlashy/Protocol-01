@@ -240,7 +240,11 @@ export function holdDetail(i: HoldInput): HoldDetail {
 
 /** The hold of a payment as a screen may show it. */
 export function holdStatus(i: HoldInput): HoldView {
-  const d = holdDetail(i);
+  return holdView(holdDetail(i));
+}
+
+/** What a screen may show of a hold computed in full: the state and the public count, never a draw. */
+export function holdView(d: HoldDetail): HoldView {
   // the count shown is the one after the user's newest deposit in play (the smallest), held or not: public either way
   const others = d.deposits.length ? Math.min(...d.deposits.map((x) => x.others)) : d.pending ? 0 : HOLD_COUNT_MAX;
   return {

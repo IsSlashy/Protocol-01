@@ -11,7 +11,7 @@ import { HOLD_FORCE_ACK, HOLD_SPREAD_SECONDS, HOLD_UNLANDED_SECONDS, OWN_EXIT_CA
 import { holdDraw } from '../src/hold.js';
 import { holdKey, msFromWords } from '../src/keys.js';
 import { fromHex } from '../src/felt.js';
-import { GuardHoldError } from '../src/wallet.js';
+import { GuardHoldError, HoldForceError } from '../src/wallet.js';
 import { decodeSubmission } from '../src/relayer/submission.js';
 import { MemoryStore } from '../src/vault.js';
 import { crowd, fresh, world } from './world.js';
@@ -304,7 +304,11 @@ describe('the forced send (D39): explicit, recorded on the device only, like any
       { ack: HOLD_FORCE_ACK, planId: 'pay:0000000000000000', reason: 'x' }, { ack: HOLD_FORCE_ACK, reason: 'x' }, { ack: HOLD_FORCE_ACK, planId: plan.id }, { ack: HOLD_FORCE_ACK, planId: plan.id, reason: '   ' },
       { ack: HOLD_FORCE_ACK, planId: plan.id, reason: 'x'.repeat(201) },
     ];
-    for (const b of bad) await expect(A.wal.prepare(plan, { forceHeld: b as never })).rejects.toMatchObject({ code: 'force-ack' });
+    for (const b of bad) {
+      const e = await A.wal.prepare(plan, { forceHeld: b as never }).then(() => null, (x: unknown) => x);
+      expect(e).toBeInstanceOf(HoldForceError);
+      expect(e).toMatchObject({ code: 'force-ack', name: 'HoldForceError' });
+    }
     // the other confirmations do not force it either
     await expect(A.wal.prepare(plan, { confirmSelfLink: true, confirmExactExit: true })).rejects.toBeInstanceOf(GuardHoldError);
     expect(relays(W, before)).toHaveLength(0);
@@ -379,7 +383,7 @@ describe('the forced send (D39): explicit, recorded on the device only, like any
       expect(plan.guard.verdict).toBe(forced ? 'hold' : 'send');
       const before = W.requests.length;
       const pp = await A.wal.prepare(plan, forced ? { forceHeld: force(plan.id) } : {});
-      await A.wal.send(pp, { waitLandingMs: 30_000 });
+      await A.wal.send(pp, { waitLandingMs: 30_000, discreetWaitMs: 2_000, discreetPollMs: 100 });
       const reqs = W.requests.slice(before);
       const body = relays(W, before)[0].body!;
       const sub = decodeSubmission(body);

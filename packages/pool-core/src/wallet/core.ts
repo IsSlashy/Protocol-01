@@ -9,7 +9,7 @@ import { fromHex, toHex } from '../felt';
 import { sha256 } from '@noble/hashes/sha2.js';
 import { NoteHashes } from '../hashes';
 import { betaI, betaStatic, claimSecrets, depI, depositKeySeed, deriveKeys, holdKey, msFromWords, newMasterSecret, reqI, wordsOf, type MasterKeys, type WalletMode } from '../keys';
-import { holdDetail, holdStatus, noteOrigins, originsOf, type HoldInput, type HoldView } from '../hold';
+import { holdDetail, holdStatus, holdView, noteOrigins, originsOf, type HoldInput, type HoldView } from '../hold';
 import { shortLinkPayload, shortLinkSecrets, shortLinkWalletKey, type ShortLinkKind } from '../shortLink';
 import { lockClaimLink, lockDraftData, lockDraftOf, xLockOwner, xLockWalletKey, type LockDraft } from '../xlock';
 import { decodeRequest, depositX, encodeRequest, freshNoteSecrets, freshRequestSecret, type OwnNote } from '../notes';
@@ -61,6 +61,15 @@ export const LANDING_POLL_MS = 1_000;
 export function refusalStatus(e: unknown): number | null {
   const s = (e as { status?: unknown } | null)?.status;
   return typeof s === 'number' && s >= 400 && s < 500 && s !== 408 && s !== 425 && s !== 429 ? s : null;
+}
+
+/**
+ * D39: prepare's forceHeld did not carry the exact sentence, the id of the plan and a reason. A caller's error (a
+ * screen never shows it): its own class, with the code 'force-ack'.
+ */
+export class HoldForceError extends Error {
+  readonly code = 'force-ack';
+  constructor() { super('a held payment is sent now only with the exact confirmation sentence, the id of this plan and a reason'); this.name = 'HoldForceError'; }
 }
 
 export class GuardHoldError extends Error {
@@ -620,10 +629,10 @@ export function createStyxWallet(deps: StyxWalletDeps) {
   }
 
   /** The hold of a payment of `amount` at `row`, in full (the draws come out of it: never shown, emitted or sent). */
-  function holdInput(amount: bigint, row: GuardRow | undefined, requestSeenAt: number | undefined, spends: OwnNote[]): HoldInput {
+  function holdInput(amount: bigint, row: GuardRow | undefined, requestSeenAt: number | undefined, spends: OwnNote[], pool: PoolDeposit[] = poolData().deposits): HoldInput {
     const scope: 'balance' | 'notes' = HOLD_SCOPE;
     return {
-      key: holdKey(need(msMem, 'keys')), amount, params: need(params, 'params'), row, own: ownHold(), pool: poolData().deposits, requestSeenAt,
+      key: holdKey(need(msMem, 'keys')), amount, params: need(params, 'params'), row, own: ownHold(), pool, requestSeenAt,
       ...(scope === 'notes' ? { origins: spendOrigins(spends) } : {}),
     };
   }
@@ -640,7 +649,8 @@ export function createStyxWallet(deps: StyxWalletDeps) {
     // the exit crowd, its target drawn from a wallet secret that is never sent anywhere).
     const own = kind === 'exit' && recipient !== undefined && ownWithdrawal(recipient);
     const releaseKey = sha256(new Uint8Array([...need(nk, 'keys'), ...new TextEncoder().encode('p01-guard-release-key')]));
-    const v = guardSend({ kind, amount, landingTime, discreetEarliestLanding, g, row, params: p, recipient, own: ownRecord(), pool: poolData(), ownWithdrawal: own, releaseKey });
+    const pool = poolData();
+    const v = guardSend({ kind, amount, landingTime, discreetEarliestLanding, g, row, params: p, recipient, own: ownRecord(), pool, ownWithdrawal: own, releaseKey });
     const young = spends.some((n) => (n.landedAt ?? 0) > now() - YOUNG_SECONDS);
     const seen = young && !v.youngNote ? { ...v, youngNote: true } : v;
     let out: GuardVerdict = own || seen.verdict === 'send' ? seen : { ...seen, verdict: 'send', notice: true, waitSeconds: 0 };
@@ -656,10 +666,9 @@ export function createStyxWallet(deps: StyxWalletDeps) {
     // own withdrawal keeps the rule above. The wait is never given (it would tell the draw): waitSeconds is null. A
     // forced send (D39, prepare's forceHeld) leaves with the notice. Nothing here reaches the relayer or the chain.
     if (!own) {
-      const hi = holdInput(amount, row, x.requestSeenAt, spends);
-      const hv: HoldView = holdStatus(hi);
+      const det = holdDetail(holdInput(amount, row, x.requestSeenAt, spends, pool.deposits));
+      const hv: HoldView = holdView(det);
       if (hv.state === 'held') {
-        const det = holdDetail(hi);
         const fresh = det.pending > 0 || det.deposits.some((d) => !(d.countDone && d.timeDone));
         const reasons = [
           ...out.reasons,
@@ -1352,7 +1361,7 @@ export function createStyxWallet(deps: StyxWalletDeps) {
     /**
      * D39 (the hold on money just added): `forceHeld` sends a payment the hold holds, now. It must carry the exact
      * sentence HOLD_FORCE_ACK (what the user was told: the payment can then be matched to the money just added), the id
-     * of THIS plan and a reason (what confirmed it, kept on the device only). Anything else is refused ('force-ack'):
+     * of THIS plan and a reason (what confirmed it, kept on the device only). Anything else is refused (HoldForceError):
      * no boolean, no default. It forces the hold only: every other check and confirmation stays, and the user's own
      * withdrawal is not forced by it.
      */
@@ -1363,7 +1372,7 @@ export function createStyxWallet(deps: StyxWalletDeps) {
       if (o.forceHeld !== undefined) {
         const f = o.forceHeld as unknown as { ack?: unknown; planId?: unknown; reason?: unknown } | null;
         const ok = typeof f === 'object' && f !== null && f.ack === HOLD_FORCE_ACK && f.planId === plan.id && typeof f.reason === 'string' && f.reason.trim().length > 0 && f.reason.length <= 200;
-        if (!ok) throw new PlanError('force-ack', 'a held payment is sent now only with the exact confirmation sentence, the id of this plan and a reason');
+        if (!ok) throw new HoldForceError();
         if (plan.guard.hold?.state === 'held' && !plan.guard.forced) {
           // the guard again, on the data of this moment, with the hold forced: any other check still decides
           const g = guardFor(st.guard.kind, st.guard.amount, st.guard.recipient, st.guard.spends, plan.id, 'plan', { requestSeenAt: st.guard.requestSeenAt, forced: true });
