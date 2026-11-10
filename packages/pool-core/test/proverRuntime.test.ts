@@ -476,6 +476,17 @@ describe('no request can stall the queue', () => {
     expect(headOf(replies[0])).toEqual([1, 3, 0]);
   });
 
+  it('a request whose end throws after its answer (a witness that cannot be zeroed) does not stop the next request', async () => {
+    const hs = harness({ ...ISOLATED, crossOriginIsolated: false }, threadedOf(entry(9)));
+    const msg = mk(1, 4);
+    Object.defineProperty(msg.witness, 'fill', { value: () => { throw new TypeError('detached'); } });
+    await hs.handle(msg); // resolves: the queue swallowed the throw of the finally block
+    expect(headOf(hs.all[0]!.reply)).toEqual([1, 4, 0]);
+    await hs.prove(2, 5);
+    expect(hs.all).toHaveLength(2);
+    expect(headOf(hs.all[1]!.reply)).toEqual([1, 5, 0]);
+  });
+
   it('a threaded load that never settles: the request is proved single-thread after the deadline, load is not called again', async () => {
     const t = threadedOf(never<ProverEntry>());
     const s = entry(1);
