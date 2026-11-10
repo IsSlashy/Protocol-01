@@ -6,6 +6,7 @@
  * its own rule. Real proofs, the simulated pool and relayer of the e2e suite (test/world.ts), the real constants.
  */
 import { describe, expect, it } from 'vitest';
+import { sha256 } from '@noble/hashes/sha2.js';
 import { HOLD_FORCE_ACK, HOLD_SPREAD_SECONDS, HOLD_UNLANDED_SECONDS, OWN_EXIT_CAP_MAX_SECONDS } from '../src/constants.js';
 import { holdDraw } from '../src/hold.js';
 import { holdKey, msFromWords } from '../src/keys.js';
@@ -234,7 +235,7 @@ describe('the hold in the wallet: a payment from money just added does not leave
     await expect(A.wal.withdraw({ address: stranger, amountLamports: 200_000_000n, pollMs: 20 })).rejects.toBeInstanceOf(GuardHoldError);
     expect(Date.now() - t0).toBeLessThan(5_000);
     expect(relays(W, before)).toHaveLength(0);
-  }, 600_000);
+  }, 60_000);
 
   it('the user\'s own withdrawal keeps its own rule: no hold of this kind, today\'s guard and its time limit', async () => {
     const W = world();
@@ -430,6 +431,11 @@ describe('the request rule (D45): money added after a request is never ready for
     // a later "first seen" handed in by a caller does not move it forward
     expect(A2.wal.planPayment({ to: { kind: 'request', text }, amountLamports: PAY, requestSeenAt: W.clock() }).guard.verdict).toBe('hold');
     expect(A2.wal.requestSeen(text)).toBe(seenAt);
+    // the device's row names the request by a hash under the wallet's key: the request's text alone does not find it
+    const rows = Object.keys(JSON.parse(new TextDecoder().decode((await storage.get('wallet:reqseen'))!)));
+    const plain = Buffer.from(sha256(new TextEncoder().encode(`P01/v2/reqseen ${text.trim()}`)).subarray(0, 12)).toString('hex');
+    expect(rows.length).toBeGreaterThan(0);
+    expect(rows).not.toContain(plain);
     // the forced send pays it
     const pp = await A2.wal.prepare(again, { forceHeld: { ack: HOLD_FORCE_ACK, planId: again.id, reason: 'the user confirmed the dialog' } });
     const r = await A2.wal.send(pp, { waitLandingMs: 30_000 });

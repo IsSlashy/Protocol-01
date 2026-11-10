@@ -6,7 +6,7 @@
 import { describe, expect, it } from 'vitest';
 import { sha256 } from '@noble/hashes/sha2.js';
 import { holdDetail, holdDraw, holdPool, holdStatus, noteOrigins, originsOf, othersAfter, type HoldInput, type OwnHoldDeposit } from '../src/hold.js';
-import { holdKey } from '../src/keys.js';
+import { depositKeySeed, deriveKeys, holdKey, wordsLocalKey } from '../src/keys.js';
 import { DEFAULT_POOL_PARAMS, F, HOLD_AFTER_REQUEST, HOLD_COUNT_MAX, HOLD_COUNT_MIN, HOLD_COUNT_SPREAD, HOLD_SCOPE, HOLD_SPREAD_SECONDS, HOLD_UNLANDED_SECONDS } from '../src/constants.js';
 import { REQUEST_LOOKBACK_SECONDS } from '../src/linkChecks.js';
 import type { PoolDeposit } from '../src/guard.js';
@@ -61,6 +61,14 @@ describe('hold: the secret draws', () => {
     expect(() => holdKey(new Uint8Array(31))).toThrow();
   });
 
+  it('it is none of the other keys of the wallet: not the spend, backup or self key, not a one-time deposit key, not the words-mode local key', () => {
+    const ms = bytes('ms', 1);
+    const k = deriveKeys(ms);
+    const others = [k.sk, k.bk, k.self, depositKeySeed(ms, 0n), wordsLocalKey(ms), ms].map(hexOf);
+    expect(others).not.toContain(hexOf(holdKey(ms)));
+    expect(new Set(others).size).toBe(others.length);
+  });
+
   it('stable: the same key and deposit always give the same hold; inputs of the wrong size are refused', () => {
     const x = bytes('x', 7);
     const a = holdDraw(KEY, x);
@@ -99,6 +107,11 @@ describe('hold: the secret draws', () => {
       cells[(d.k - 1) * 20 + Math.floor((d.waitSeconds * 20) / HOLD_SPREAD_SECONDS)]++;
     }
     expect(chi2(cells)).toBeLessThan(CHI_399);
+    // and not two readings of one number: the time modulo 20 says nothing of the count (equal about 1 time in 20)
+    let tied = 0;
+    for (let i = 0; i < N; i++) { const d = holdDraw(KEY, bytes('y', i)); if (d.waitSeconds % 20 === d.k - 1) tied++; }
+    expect(tied).toBeGreaterThan(1_700);
+    expect(tied).toBeLessThan(2_300);
   });
 
   it('no public quantity determines the draw: for one deposit, the wallets of 4,000 other secrets draw every k, flat, and a time unrelated to it', () => {
@@ -311,6 +324,18 @@ describe('hold: a payment leaves only when the count AND the time are both there
     const r = row(20, ME.time + HOLD_SPREAD_SECONDS);
     expect(holdStatus(inputFor(ME, pl, r, { amount: 50_000_000n })).others).toBe(3);
     expect(holdStatus(inputFor(ME, pl, r, { amount: 300_000_000n })).others).toBe(1);
+  });
+
+  it('able to pay means the amount AND the fee: a wallet that holds exactly the amount does not count', () => {
+    const r = row(20, ME.time + HOLD_SPREAD_SECONDS);
+    const pl = (door: bigint) => [dep('me', 10), dep('a', 11, { door })];
+    expect(holdStatus(inputFor(ME, pl(300_000_000n), r, { amount: 300_000_000n })).others).toBe(0);
+    expect(holdStatus(inputFor(ME, pl(300_000_000n + F - 1n), r, { amount: 300_000_000n })).others).toBe(0);
+    expect(holdStatus(inputFor(ME, pl(300_000_000n + F), r, { amount: 300_000_000n })).others).toBe(1);
+    // and the pool's deposit fee is taken off what a deposit minted
+    const bps = { ...p, depositFeeBps: 100n };
+    expect(holdStatus(inputFor(ME, pl(310_000_000n), r, { amount: 300_000_000n, params: bps })).others).toBe(1);
+    expect(holdStatus(inputFor(ME, pl(303_000_000n), r, { amount: 300_000_000n, params: bps })).others).toBe(0);
   });
 
   it('the pool may be given as the index built once from it: the same answer', () => {
