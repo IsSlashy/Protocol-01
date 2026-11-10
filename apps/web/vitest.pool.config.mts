@@ -25,7 +25,5 @@ export default defineConfig({
     // module, rather than under `pool/`, is picked up instead of silently lost.
     include: ['lib/**/*.test.ts'],
     environment: 'node',
-    // the hold on money just added (F12): the real-flow suites run with the hold pinned open until part 2 adapts them
-    setupFiles: ['./vitest.legacyHold.setup.ts'],
   },
 });

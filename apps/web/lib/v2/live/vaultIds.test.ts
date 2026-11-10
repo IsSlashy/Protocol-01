@@ -8,7 +8,15 @@
  * requests, exits, link payments, address, scheduled send and guard decisions, through a crash in the middle of its
  * move. Real proofs throughout (pool-core test/simpool.ts).
  */
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
+
+// Test setup only, a stopgap of the pool-core lane "hold" (finding F12, founder D39 to D45 of 2026-11-10) for part 2:
+// this suite deposits and pays in one go, which the wallet now holds for up to 20 other deposits and 7 days. Until it
+// ripens its money or forces the send, it runs with the hold pinned open (count draw 0, time draw 0, the plain request
+// rule), as packages/pool-core/test/setupLegacyHold.ts does. Nothing shipped changes; the core has no such switch.
+vi.mock('../../../../../packages/pool-core/src/constants', async (orig) => ({
+  ...(await orig<Record<string, unknown>>()), HOLD_COUNT_MIN: 0, HOLD_COUNT_SPREAD: 0, HOLD_SPREAD_SECONDS: 1, HOLD_AFTER_REQUEST: 'as-any-deposit',
+}));
 import { PublicKey } from '@solana/web3.js';
 import { createProverClient, inlineBackend } from '../../../../../packages/pool-core/src/prover/client';
 import { createRelayer } from '../../../../../packages/pool-core/src/relayer/index';
