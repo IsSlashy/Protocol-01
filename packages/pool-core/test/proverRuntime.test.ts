@@ -585,6 +585,22 @@ describe('no threaded proof leaves the worker unchecked', () => {
     });
   }
 
+  it('the bytes checked are the bytes handed over: a shared memory that changes after the check changes nothing', async () => {
+    const memory = new Uint8Array(new SharedArrayBuffer(PROOF_BYTES_V61 + 16));
+    memory[16] = 9;
+    const s = entry(1);
+    const check = s.vjs_verify.bind(s);
+    // a pool thread still writing: the memory the proof was a view of changes as soon as the proof is checked
+    s.vjs_verify = (...a) => { const ok = check(...a); memory.fill(0xee); return ok; };
+    const hs = harness(ISOLATED, threadedOf({ vjs_prove: () => memory.subarray(16) }), s);
+    await hs.prove(1);
+    const proof = (hs.answers()[0]!.reply as { proof: Uint8Array }).proof;
+    expect(s.verified).toHaveLength(1);
+    expect(proof).toBe(s.verified[0]);
+    expect([...proof.subarray(0, 3)]).toEqual([9, 0, 0]);
+    expect(s.calls).toHaveLength(0);
+  });
+
   it('a refused threaded proof on a request the single-thread blob refuses: the error is answered, never the proof', async () => {
     const t = threadedOf({ vjs_prove: () => proofOf(9, 0, true) });
     const hs = harness(ISOLATED, t, entry(1, 'single: witness refused'));

@@ -296,7 +296,10 @@ export function proverWorker(
     let failure: SingleReason;
     let threadedError: unknown = null;
     try {
-      const p = await within(Promise.resolve().then(() => c.entry.vjs_prove(witness, statement, deployment, submitter, PROFILE_V61)), opts.proveDeadlineMs);
+      const r = await within(Promise.resolve().then(() => c.entry.vjs_prove(witness, statement, deployment, submitter, PROFILE_V61)), opts.proveDeadlineMs);
+      // a private copy first: the bytes the verifier checks are the bytes that leave (a view into a shared memory
+      // could change under a faulty pool between the check and the handover)
+      const p = r instanceof Uint8Array ? ownBytes(r) : r;
       if (p === TIMED_OUT) {
         failure = 'threaded-prove-timeout';
       } else if (p instanceof Uint8Array && p.length === PROOF_BYTES_V61 && loadSingle().vjs_verify(ownBytes(p), statement, deployment, submitter, PROFILE_V61) === true) {
