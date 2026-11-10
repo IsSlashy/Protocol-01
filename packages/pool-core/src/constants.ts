@@ -70,6 +70,48 @@ export const EXIT_CROWD_SPREAD = 39;
 export const OWN_EXIT_CAP_MIN_SECONDS = 8 * 60;
 export const OWN_EXIT_CAP_MAX_SECONDS = 12 * 60;
 
+/**
+ * The hold on money just added (finding F12; founder D39, D40, D43, D44, D45 of 2026-11-10; src/hold.ts). After each
+ * deposit of the user the wallet holds its payments until BOTH: a secret count of other wallet groups able to pay the
+ * amount added money after that deposit, HOLD_COUNT_MIN + U{0..HOLD_COUNT_SPREAD} (1 to 20, D40's "1 in 20"); and a
+ * secret time has passed since the deposit, uniform in [0, HOLD_SPREAD_SECONDS). Both are drawn once per deposit from
+ * a wallet secret (keys.holdKey) and the deposit's X, read at the checkpoint row the proof names, and never shown.
+ * Constants of the core (point 64): no caller sets them, and none is ever computed from chain data (D43: a wait that
+ * shortens when the chain looks busy can be bought by a receiver who deposits itself; logs/f12/attack, 2026-11-10).
+ */
+export const HOLD_COUNT_MIN = 1;
+export const HOLD_COUNT_SPREAD = 19;
+/** the largest count the hold can ask for: the "20" of "N of 20" (D42) */
+export const HOLD_COUNT_MAX = HOLD_COUNT_MIN + HOLD_COUNT_SPREAD;
+/** D44: the range of the secret time at launch, 7 days. Set by the team per release, the same for everyone. */
+export const HOLD_SPREAD_SECONDS = 7 * 24 * 3600;
+/**
+ * What a deposit in its hold holds (a founder question, reports/run2-hold.md Q1). 'balance': every payment of the
+ * wallet, whichever notes it spends: the chain does not show which notes a payment spends, so a payment minutes after
+ * the user's own deposit is matched to it by time even when it spends older money. 'notes': only a payment that
+ * spends that deposit's note or a note made from it (its change); money that was ready stays ready.
+ */
+export const HOLD_SCOPE: 'balance' | 'notes' = 'balance';
+/**
+ * D45, the request rule (a founder question, reports/run2-hold.md Q2). The payee knows when it asked. 'never-ready':
+ * a deposit made after the wallet first saw a request (less REQUEST_LOOKBACK_SECONDS) never becomes ready for THAT
+ * request, whatever it waits (simulation of 2026-11-10, reports/f12-floor-attack.md 4.7: the deposit's own time gives
+ * the payer away, the wait after it changes nothing); only money added before the request pays it, or the forced send.
+ * 'as-any-deposit': such a deposit is held like any other and no more.
+ */
+export const HOLD_AFTER_REQUEST: 'never-ready' | 'as-any-deposit' = 'never-ready';
+/**
+ * A deposit the wallet sent that no synced row shows yet holds the wallet's payments too (it is public as soon as it
+ * lands). One that is still not on chain when a synced row is this many seconds past its sending never landed (a
+ * deposit transaction is valid for about a minute) and holds nothing.
+ */
+export const HOLD_UNLANDED_SECONDS = 900;
+/**
+ * The forced send (D39): the exact sentence a caller hands back, with the plan's id and a reason, to send a held
+ * payment now. It says what the user was told. No flag, no default: nothing sends a held payment by accident.
+ */
+export const HOLD_FORCE_ACK = 'send now: this payment can be matched to the money I just added';
+
 /** Backups (SD 9 backups items 3 and 4). */
 export const BACKUP_WARN_LAMPORTS = 100_000_000n;
 export const BACKUP_WARN_SECONDS = 24 * 3600;

@@ -1,0 +1,315 @@
+/**
+ * The hold on money just added (finding F12; founder D39, D40, D43, D44, D45 of 2026-11-10).
+ *
+ * The problem: at low traffic a receiver, or any reader of the chain, matches a payment to the deposit that came
+ * just before it. The rule: after each deposit of the user, the wallet holds its payments until BOTH
+ *   (count) k other wallet groups able to pay the amount added money after that deposit, k secret, 1 to 20; and
+ *   (time)  a secret time has passed since the deposit, uniform in [0, HOLD_SPREAD_SECONDS).
+ * k is never the fixed threshold: a payment released when a public count is reached names its sender by counting
+ * back. The time is never computed from chain data: a wait that shortens when the pool looks busy is bought by a
+ * receiver who deposits itself (reports/f12-floor-attack.md, simulation of 2026-11-10).
+ *
+ * Both draws come from a wallet secret (keys.holdKey, from the master secret) and the deposit's X, by SHA-256 under
+ * two tags: the same on every device and after every reload, unknown to anyone without the words, and the same for
+ * every payment, amount and retry (nothing the user repeats draws again).
+ *
+ * Both conditions are read at the checkpoint ROW the payment's proof names (F2): the count is the wallet groups whose
+ * deposits lie after the user's and below the row's bound, the clock is the row's own time. So the answer depends on
+ * chain data and the secret only, never on the device's clock, and it never goes back from ready to held.
+ *
+ * Inputs, and only these: the bulk-synced pool data every wallet reads alike, and the wallet's local record. Pure, no
+ * I/O. What may be shown is HoldView: the public count and the state. The draws and the moment a hold ends are not in
+ * it and must never reach a screen, an event, a log or a request.
+ */
+import { sha256 } from '@noble/hashes/sha2.js';
+import {
+  HOLD_AFTER_REQUEST, HOLD_COUNT_MAX, HOLD_COUNT_MIN, HOLD_COUNT_SPREAD, HOLD_SCOPE, HOLD_SPREAD_SECONDS, HOLD_UNLANDED_SECONDS, mintedValue, type PoolParams,
+} from './constants';
+import { crowdGroups, type GuardRow, type PoolDeposit } from './guard';
+import { REQUEST_LOOKBACK_SECONDS } from './linkChecks';
+
+const utf8 = (s: string) => new TextEncoder().encode(s);
+
+/** One deposit of the user as the chain shows it: its X (public), its leaf, its place in the tree and its time. */
+export interface OwnHoldDeposit {
+  /** the deposit's X (32 bytes, in its public log): what the draws are bound to */
+  x: Uint8Array;
+  /** the deposit's leaf, hex (HOLD_SCOPE 'notes': what a note's origins name) */
+  leaf: string;
+  g: number;
+  idx: number;
+  /** unix seconds of the landing (the chain's clock) */
+  time: number;
+}
+
+/** The two secret draws of one deposit. Never shown, stored or sent. */
+export interface HoldDraw {
+  /** other wallet groups to wait for, HOLD_COUNT_MIN to HOLD_COUNT_MAX */
+  k: number;
+  /** seconds to wait from the deposit's landing, 0 to HOLD_SPREAD_SECONDS - 1 */
+  waitSeconds: number;
+}
+
+/** a uniform integer in [0, n) from SHA-256(tag || key || x): the first 8 bytes modulo n (bias below n / 2^64) */
+function drawBelow(tag: string, key: Uint8Array, x: Uint8Array, n: number): number {
+  const t = utf8(tag);
+  const m = new Uint8Array(t.length + key.length + x.length);
+  m.set(t, 0); m.set(key, t.length); m.set(x, t.length + key.length);
+  const h = sha256(m);
+  let v = 0n;
+  for (let i = 0; i < 8; i++) v = (v << 8n) | BigInt(h[i]);
+  return Number(v % BigInt(n));
+}
+
+/**
+ * The hold of the deposit with X `x`, from the wallet's hold key. Deterministic: the same key and X always give the
+ * same hold. Bound to nothing else (no amount, payee, time or counter), so no retry of the user draws another one.
+ */
+export function holdDraw(key: Uint8Array, x: Uint8Array): HoldDraw {
+  if (key.length !== 32) throw new Error('hold key: 32 bytes');
+  if (x.length !== 32) throw new Error('deposit X: 32 bytes');
+  return {
+    k: HOLD_COUNT_MIN + drawBelow('P01/v2/hold/count\0', key, x, HOLD_COUNT_SPREAD + 1),
+    waitSeconds: drawBelow('P01/v2/hold/time\0', key, x, HOLD_SPREAD_SECONDS),
+  };
+}
+
+/* ---------------- the count: other wallet groups after a deposit, below the row ---------------- */
+
+interface Placed { g: number; idx: number; addr: number; group: string; own: boolean }
+
+/** The pool's deposits placed in leaf order, with each wallet's group (guard.crowdGroups) and running minted sums. */
+export interface HoldPool {
+  placed: Placed[];
+  /** per wallet: the places (indices into `placed`) of its deposits, and the running sum of their minted values */
+  byAddr: { at: number[]; sum: bigint[] }[];
+}
+
+const before = (g: number, idx: number, g2: number, idx2: number) => g < g2 || (g === g2 && idx < idx2);
+
+/**
+ * Index the pool once for the counts. A deposit with no leaf index cannot be placed and counts for nothing (the safe
+ * side). `ownAddresses` and `links` are the sender's, as the guard takes them: its own wallets and the wallets one
+ * first funder links to them form its group, which never counts.
+ */
+export function holdPool(deposits: readonly PoolDeposit[], ownAddresses: Iterable<string>, links: Iterable<{ address: string; funder: string }>, depositFeeBps: bigint | undefined): HoldPool {
+  const groups = crowdGroups(deposits, ownAddresses, links);
+  const ds = deposits.filter((d) => d.idx !== undefined).sort((a, b) => (a.g - b.g) || (a.idx! - b.idx!));
+  const addrIx = new Map<string, number>();
+  const byAddr: HoldPool['byAddr'] = [];
+  const placed: Placed[] = [];
+  ds.forEach((d, i) => {
+    let a = addrIx.get(d.address);
+    if (a === undefined) { a = byAddr.length; addrIx.set(d.address, a); byAddr.push({ at: [], sum: [] }); }
+    const e = byAddr[a];
+    e.at.push(i);
+    e.sum.push((e.sum.length ? e.sum[e.sum.length - 1] : 0n) + mintedValue(d.door, depositFeeBps));
+    placed.push({ g: d.g, idx: d.idx!, addr: a, group: groups.key(d.address), own: groups.own(d.address) });
+  });
+  return { placed, byAddr };
+}
+
+/** the first place in `placed` that is not before (g, idx) */
+function lowerBound(placed: Placed[], g: number, idx: number): number {
+  let lo = 0;
+  let hi = placed.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >>> 1;
+    if (before(placed[mid].g, placed[mid].idx, g, idx)) lo = mid + 1; else hi = mid;
+  }
+  return lo;
+}
+
+/**
+ * The wallet groups, other than the sender's, that added money AFTER the deposit at (g, idx) and below the row's
+ * bound, and that could pay `need` (the amount plus the fee) from their deposits below that bound: what no receiver
+ * can exclude from "the one who added money and then paid". Capped at HOLD_COUNT_MAX. One per group (a first funder's
+ * wallets count once); the sender's own deposits never count.
+ */
+export function othersAfter(pool: HoldPool, at: { g: number; idx: number }, row: GuardRow, need: bigint): number {
+  const from = lowerBound(pool.placed, at.g, at.idx + 1);
+  const to = lowerBound(pool.placed, row.tree, row.count);
+  const seen = new Set<string>();
+  const able = new Map<number, boolean>();
+  for (let i = from; i < to && seen.size < HOLD_COUNT_MAX; i++) {
+    const d = pool.placed[i];
+    if (d.own || seen.has(d.group)) continue;
+    let ok = able.get(d.addr);
+    if (ok === undefined) {
+      // the wallet's minted value below the row's bound, all of it (a receiver cannot tell what is already spent)
+      const e = pool.byAddr[d.addr];
+      let lo = 0;
+      let hi = e.at.length;
+      while (lo < hi) { const mid = (lo + hi) >>> 1; if (e.at[mid] < to) lo = mid + 1; else hi = mid; }
+      ok = lo > 0 && e.sum[lo - 1] >= need;
+      able.set(d.addr, ok);
+    }
+    if (ok) seen.add(d.group);
+  }
+  return seen.size;
+}
+
+/* ---------------- the status ---------------- */
+
+export interface HoldInput {
+  /** keys.holdKey of the wallet */
+  key: Uint8Array;
+  /** what the receiver sees: the payee note's value or the exit's v_out */
+  amount: bigint;
+  params: PoolParams;
+  /** the row the proof names, or would name now (F2); absent: no row yet, every deposit of the user holds */
+  row: GuardRow | undefined;
+  own: {
+    /** the user's deposits the chain shows */
+    deposits: readonly OwnHoldDeposit[];
+    /** the user's deposits sent and not seen on chain yet: when each was sent (unix seconds) */
+    pending: readonly { sentAt: number }[];
+    addresses: readonly string[];
+    links?: readonly { address: string; funder: string }[];
+  };
+  /** the bulk-synced pool deposits, each with its leaf index; or the index built from them (holdPool) */
+  pool: readonly PoolDeposit[] | HoldPool;
+  /** D45: unix seconds the wallet first saw the payment request this payment answers, when there is one */
+  requestSeenAt?: number;
+  /**
+   * HOLD_SCOPE 'notes' only: the leaves of the deposits the spent notes come from (noteOrigins), or 'unknown' when a
+   * note's history cannot be read (then every deposit of the user holds, the safe side)
+   */
+  origins?: ReadonlySet<string> | 'unknown';
+  /** tests and the report's comparison only: the wallet never sets these two, the constants of the core decide */
+  scope?: 'balance' | 'notes';
+  afterRequest?: 'never-ready' | 'as-any-deposit';
+}
+
+/** One deposit's hold, in full. Holds the draws: for the core and the tests, never for a screen. */
+export interface HoldDetail {
+  deposits: { deposit: OwnHoldDeposit; draw: HoldDraw; others: number; countDone: boolean; timeDone: boolean; afterRequest: boolean; ready: boolean }[];
+  /** deposits sent and not on chain yet that still hold */
+  pending: number;
+  ready: boolean;
+}
+
+/**
+ * What a screen may show of a hold. `others` is public chain data (anyone counts it); the state is what the user sees
+ * anyway when a payment leaves. Nothing here tells the draws: not which of the two conditions holds, not how far the
+ * count is from its target, not when the hold ends.
+ */
+export interface HoldView {
+  state: 'ready' | 'held';
+  /**
+   * other wallet groups able to pay this amount that added money after the user's newest deposit, capped at `of`
+   * (`of` when the user has no deposit in play)
+   */
+  others: number;
+  /** HOLD_COUNT_MAX: the most the hold can ask for, never the count it asks for */
+  of: number;
+  /** the user's deposits that hold this payment now, those not yet on chain included */
+  held: number;
+  /** D45: a deposit was made after the request this payment answers: waiting does not make it ready for that request */
+  afterRequest: boolean;
+}
+
+const isIndex = (p: HoldInput['pool']): p is HoldPool => !Array.isArray(p);
+
+export function holdDetail(i: HoldInput): HoldDetail {
+  const scope = i.scope ?? HOLD_SCOPE;
+  const rule = i.afterRequest ?? HOLD_AFTER_REQUEST;
+  const row = i.row;
+  const inPlay = scope === 'notes' && i.origins !== undefined && i.origins !== 'unknown'
+    ? i.own.deposits.filter((d) => (i.origins as ReadonlySet<string>).has(d.leaf))
+    : i.own.deposits;
+  // a deposit sent and not on chain: it holds until a synced row is HOLD_UNLANDED_SECONDS past its sending (then it
+  // never landed). Under 'notes' it funds no note yet and holds nothing
+  const pending = scope === 'notes' ? 0 : i.own.pending.filter((p) => !row || row.unixTs < p.sentAt + HOLD_UNLANDED_SECONDS).length;
+  const need = i.amount + i.params.F;
+  let pool: HoldPool | null = null;
+  const requestFrom = i.requestSeenAt !== undefined && rule === 'never-ready' ? i.requestSeenAt - REQUEST_LOOKBACK_SECONDS : null;
+  const deposits = inPlay.map((d) => {
+    const draw = holdDraw(i.key, d.x);
+    const afterRequest = requestFrom !== null && d.time >= requestFrom;
+    // a deposit the row does not hold yet: nobody is counted after it and its time has not run (as seen from the row)
+    if (!row || !before(d.g, d.idx, row.tree, row.count)) return { deposit: d, draw, others: 0, countDone: false, timeDone: false, afterRequest, ready: false };
+    pool ??= isIndex(i.pool) ? i.pool : holdPool(i.pool, [...i.own.addresses], i.own.links ?? [], i.params.depositFeeBps);
+    const others = othersAfter(pool, d, row, need);
+    const countDone = others >= draw.k;
+    const timeDone = row.unixTs >= d.time + draw.waitSeconds;
+    return { deposit: d, draw, others, countDone, timeDone, afterRequest, ready: countDone && timeDone && !afterRequest };
+  });
+  return { deposits, pending, ready: pending === 0 && deposits.every((d) => d.ready) };
+}
+
+/** The hold of a payment as a screen may show it. */
+export function holdStatus(i: HoldInput): HoldView {
+  const d = holdDetail(i);
+  // the count shown is the one after the user's newest deposit in play (the smallest), held or not: public either way
+  const others = d.deposits.length ? Math.min(...d.deposits.map((x) => x.others)) : d.pending ? 0 : HOLD_COUNT_MAX;
+  return {
+    state: d.ready ? 'ready' : 'held',
+    others: d.pending ? 0 : others,
+    of: HOLD_COUNT_MAX,
+    held: d.pending + d.deposits.filter((x) => !x.ready).length,
+    afterRequest: d.deposits.some((x) => x.afterRequest),
+  };
+}
+
+/* ---------------- HOLD_SCOPE 'notes': where a note's money comes from ---------------- */
+
+export interface OriginNote {
+  /** the note's commitment (leaf), hex */
+  cm: string;
+  /** its nullifier, hex, once the wallet knows it */
+  nf?: string;
+  /** a deposit note (its leaf is the deposit's) */
+  deposit: boolean;
+}
+
+/**
+ * The deposits a note's money comes from, by the leaves of those deposits: a deposit note is its own origin; a note a
+ * payment made (a change, a merge) has the origins of the own notes that payment spent; a note someone else paid has
+ * none. 'unknown' when the payment that made the note is not in the synced data, or when an own note has no nullifier
+ * recorded (its spending could not be recognised): the caller then holds on every deposit of the user.
+ */
+export function noteOrigins(notes: readonly OriginNote[], vjs: readonly { nf1: string; nf2: string; cm1: string; cm2: string }[]): (cm: string) => ReadonlySet<string> | 'unknown' {
+  const byCm = new Map(notes.map((n) => [n.cm, n]));
+  const byNf = new Map(notes.filter((n) => n.nf).map((n) => [n.nf!, n]));
+  const blind = notes.some((n) => !n.nf);
+  const made = new Map<string, { nf1: string; nf2: string }>();
+  for (const e of vjs) { made.set(e.cm1, e); made.set(e.cm2, e); }
+  const memo = new Map<string, ReadonlySet<string> | 'unknown'>();
+  const of = (cm: string, depth: number): ReadonlySet<string> | 'unknown' => {
+    const had = memo.get(cm);
+    if (had) return had;
+    let out: ReadonlySet<string> | 'unknown';
+    const n = byCm.get(cm);
+    if (n?.deposit) out = new Set([cm]);
+    else {
+      const e = made.get(cm);
+      if (!e || blind || depth > 10_000) out = 'unknown';
+      else {
+        const acc = new Set<string>();
+        let unknown = false;
+        for (const nf of [e.nf1, e.nf2]) {
+          const src = byNf.get(nf);
+          if (!src) continue;
+          const o = of(src.cm, depth + 1);
+          if (o === 'unknown') unknown = true; else for (const x of o) acc.add(x);
+        }
+        out = unknown ? 'unknown' : acc;
+      }
+    }
+    memo.set(cm, out);
+    return out;
+  };
+  return (cm) => of(cm, 0);
+}
+
+/** the origins of several notes together: the union, or 'unknown' when any is */
+export function originsOf(cms: readonly string[], origins: (cm: string) => ReadonlySet<string> | 'unknown'): ReadonlySet<string> | 'unknown' {
+  const acc = new Set<string>();
+  for (const cm of cms) {
+    const o = origins(cm);
+    if (o === 'unknown') return 'unknown';
+    for (const x of o) acc.add(x);
+  }
+  return acc;
+}

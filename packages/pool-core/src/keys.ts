@@ -70,6 +70,15 @@ export function depositKeySeed(ms: Uint8Array, i: bigint): Uint8Array {
 }
 
 /**
+ * The hold on money just added (src/hold.ts, founder D39 and D43): the secret the wallet draws each deposit's hold
+ * from. From the master secret, so every device of the wallet draws the same hold; never stored, sent or shown.
+ */
+export function holdKey(ms: Uint8Array): Uint8Array {
+  if (ms.length !== 32) throw new Error('ms: 32 bytes');
+  return hk(ms, utf8('P01/v2/hold'), 32);
+}
+
+/**
  * Words mode (founder pick 2026-10-15, "use without a wallet"): the local key that seals the device copy of a balance
  * opened by its 24 words alone. Derived from the words, so nothing kept on the device opens the balance without them.
  */
