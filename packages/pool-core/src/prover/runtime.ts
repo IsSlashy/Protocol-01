@@ -1,42 +1,80 @@
 /**
- * The prover worker's runtime (founder decision D22, wasm threads; run2 lane threads, 2026-11-09): which v2 build
- * proves, chosen once per worker. The threaded build (wasm threads over a shared memory) is used only when all three
- * hold, in this order:
+ * The prover worker's runtime (founder decision D22, wasm threads; run2 lane threads, 2026-11-09, repaired 2026-11-10):
+ * which v2 build proves. The threaded build (wasm threads over a shared memory) is used only when all of these hold,
+ * in this order:
  *  1. the worker's global is cross-origin isolated (`self.crossOriginIsolated`): the page that started it was served
  *     with Document-Isolation-Policy (apps/web lib/isolation/headers.mjs), or with COOP same-origin and a COEP that
  *     isolates;
  *  2. `SharedArrayBuffer` exists there (an isolated context could still withhold it);
- *  3. the threaded build is shipped in this package (./threaded.ts) and its load starts the thread pool without error.
+ *  3. the switch PROVER_THREADS_ENABLED is on (it is OFF: see its comment);
+ *  4. the threaded build is shipped in this package (./threaded.ts) and its load starts the thread pool, without
+ *     error and inside THREADED_LOAD_DEADLINE_MS.
  * Anything else proves with the single-thread blob (./v2WasmData.ts), the bytes every page proves with today: a page
  * that is not isolated (the partner frame /embed/<id>, Firefox and Safari while only Document-Isolation-Policy is
- * sent, an old browser) proves exactly as before. A threaded proof that throws is proved again by the single-thread
- * blob; when that one succeeds, the threaded build is dropped for this worker's later requests, and when it fails too
- * the request itself was refused and the threaded build stays.
+ * sent, an old browser) proves exactly as before.
+ *
+ * The threaded step is taken once per worker (`load` is never called twice). Once the threaded build is dropped it
+ * stays dropped for this worker and `dispose()` is called on it, once. It is dropped when:
+ *  - its load rejects (threaded-init-failed) or does not settle in time (threaded-init-timeout);
+ *  - a threaded proof throws and the single-thread blob then makes that proof (threaded-prove-failed); when the
+ *    single-thread blob refuses the request too, the request itself was at fault: the threaded error is answered and
+ *    the threaded build stays;
+ *  - a threaded proof does not settle inside THREADED_PROVE_DEADLINE_MS (threaded-prove-timeout);
+ *  - a threaded proof has the wrong length or the single-thread blob's verifier refuses it, and the single-thread blob
+ *    then makes the proof (threaded-proof-rejected): no threaded proof leaves the worker unchecked;
+ *  - the page asks for it (page-forced-single: client.ts, after a worker that died or ran out of time).
+ * Both deadlines are constants: they never depend on the witness or the request (M8).
  *
  * The thread count depends on the device alone (`navigator.hardwareConcurrency`, at most MAX_PROVER_THREADS), never on
  * the witness (M8). A probe message ({ id, probe: true }) answers the choice (mode, reason, threads) inside the
  * device; nothing here logs, stores or sends anything else.
+ *
+ * WHAT IS ZEROED, AND WHAT IS NOT. After every request the handler zeroes the worker's JS copy of the witness (the
+ * message's Uint8Array). It cannot zero the copies inside a wasm memory: the wasm-bindgen glue copies the witness into
+ * the build's linear memory (wasm/p01_v2.js vjs_prove, passArray8ToWasm0), and that copy and the trace derived from it
+ * stay there until the allocator reuses the bytes. That is so for the single-thread blob today; a threaded build keeps
+ * them in a SharedArrayBuffer that every pool worker maps, which is why a dropped threaded build is disposed.
  */
-import { PROFILE_V61 } from '../constants';
+import { PROFILE_V61, PROOF_BYTES_V61 } from '../constants';
 
 /** A loaded build's proving entry: the blob's `vjs_prove` (a threaded build may answer asynchronously). */
 export interface ProverEntry {
   vjs_prove(witness: Uint8Array, pub: Uint8Array, deployment: Uint8Array, submitter: Uint8Array, profile: number): Uint8Array | Promise<Uint8Array>;
 }
 
+/** The single-thread blob: it proves, and its verifier checks every proof a threaded build hands back. */
+export interface SingleEntry extends ProverEntry {
+  vjs_verify(proof: Uint8Array, pub: Uint8Array, deployment: Uint8Array, submitter: Uint8Array, profile: number): boolean;
+}
+
 /**
  * The threaded v2 build, as the prover lane ships it into this package (./threaded.ts). `available` is false while no
  * threaded blob is in the package. `load(threads)` instantiates the threaded blob on a shared memory and starts a pool
  * of `threads` wasm threads (wasm-bindgen-rayon's initThreadPool); it rejects on any failure and never resolves with a
- * pool that did not start. It is called at most once per worker.
+ * pool that did not start. The runtime calls it at most once per worker and does not trust it to settle: a load still
+ * pending after THREADED_LOAD_DEADLINE_MS is abandoned. `dispose()` terminates every pool worker and drops the
+ * references to the shared memory and the instance; it must be safe to call after a load that failed, while a load or
+ * a proof is still pending, and when nothing was loaded. The runtime calls it once, when it drops the build, does not
+ * wait for it and ignores its errors.
  */
 export interface ThreadedBuild {
   readonly available: boolean;
   load(threads: number): Promise<ProverEntry>;
+  dispose(): void | Promise<void>;
 }
 
 export type ProverMode = 'threaded' | 'single';
-export type SingleReason = 'not-isolated' | 'no-shared-array-buffer' | 'threaded-unavailable' | 'threaded-init-failed' | 'threaded-prove-failed';
+export type SingleReason =
+  | 'not-isolated'
+  | 'no-shared-array-buffer'
+  | 'threads-off'
+  | 'threaded-unavailable'
+  | 'threaded-init-failed'
+  | 'threaded-init-timeout'
+  | 'threaded-prove-failed'
+  | 'threaded-prove-timeout'
+  | 'threaded-proof-rejected'
+  | 'page-forced-single';
 
 /** What a worker global offers the choice. */
 export interface WorkerEnv {
@@ -45,8 +83,48 @@ export interface WorkerEnv {
   hardwareConcurrency: number | undefined;
 }
 
-/** The most wasm threads a proof uses, whatever the device reports. */
+/**
+ * THE THREADS SWITCH. Off: every worker proves single-thread (reason "threads-off"), whatever ./threaded.ts ships.
+ * Shipping a threaded blob does not turn threads on; this constant does, and it stays false until the founder has
+ * answered the timing question of reports/run2-threads.md ("Review and repair", question 1): with threads on, proof
+ * time depends on the browser class (isolated Chromium against the rest) and on the device's core count, and the
+ * thread count shows in how many pool workers start. The test "the threads switch is off" (proverRuntime.test.ts)
+ * holds the value; whoever turns it on changes that test and cites the decision there.
+ */
+export const PROVER_THREADS_ENABLED: boolean = false;
+
+/**
+ * The most wasm threads a proof uses, whatever the device reports. 8 is a provisional cap with no measurement behind
+ * it (no threaded blob existed on 2026-11-10): D22 part 2 sets it from the scaling it measures, and decides whether
+ * one core stays free for the page.
+ */
 export const MAX_PROVER_THREADS = 8;
+
+/**
+ * The deadlines of the threaded build, in milliseconds. Constants, never derived from the witness or the request.
+ * Provisional: no threaded blob existed on 2026-11-10, so none is measured; they bound a hang, they are not
+ * performance targets, and D22 part 2 sets them from measured load and proof times on the slowest supported device.
+ * A threaded load pending after the first is abandoned; a threaded proof pending after the second is abandoned and
+ * made single-thread. The third is the page's (client.ts): a worker that announced a threaded attempt and has not
+ * answered by then is terminated, the only way to stop a wasm call that blocks its thread. It is longer than the two
+ * others together, so the worker's own fallback answers first whenever the worker can still run.
+ */
+export const THREADED_LOAD_DEADLINE_MS = 30_000;
+export const THREADED_PROVE_DEADLINE_MS = 120_000;
+export const THREADED_PAGE_DEADLINE_MS = 165_000;
+
+export interface RuntimeOptions {
+  threadsEnabled: boolean;
+  loadDeadlineMs: number;
+  proveDeadlineMs: number;
+}
+
+/** What the shipped worker runs with (worker.ts passes nothing else). */
+export const SHIPPED_OPTIONS: Readonly<RuntimeOptions> = Object.freeze({
+  threadsEnabled: PROVER_THREADS_ENABLED,
+  loadDeadlineMs: THREADED_LOAD_DEADLINE_MS,
+  proveDeadlineMs: THREADED_PROVE_DEADLINE_MS,
+});
 
 /** The worker's environment, read from its global (`self` in a worker). */
 export function envOf(g: { crossOriginIsolated?: boolean; SharedArrayBuffer?: unknown; navigator?: { hardwareConcurrency?: number } }): WorkerEnv {
@@ -72,20 +150,63 @@ export interface ChosenProver {
   entry: ProverEntry;
 }
 
-/** The choice of the header comment, steps 1 to 3. `single` loads the single-thread blob (called at most once here). */
-export async function chooseProver(env: WorkerEnv, threaded: ThreadedBuild, single: () => ProverEntry): Promise<ChosenProver> {
-  const one = (reason: SingleReason): ChosenProver => ({ mode: 'single', reason, threads: 1, entry: single() });
-  if (env.crossOriginIsolated !== true) return one('not-isolated');
-  if (!env.hasSharedArrayBuffer) return one('no-shared-array-buffer');
-  if (!threaded.available) return one('threaded-unavailable');
-  const threads = proverThreads(env.hardwareConcurrency);
-  let entry: ProverEntry;
+const TIMED_OUT = Symbol('timed out');
+
+/** `p`, or TIMED_OUT when it has not settled after `ms`; a late rejection of `p` is swallowed. */
+function within<T>(p: Promise<T>, ms: number): Promise<T | typeof TIMED_OUT> {
+  return new Promise((ok, err) => {
+    const t = setTimeout(() => ok(TIMED_OUT), ms);
+    p.then(
+      (v) => { clearTimeout(t); ok(v); },
+      (e: unknown) => { clearTimeout(t); err(e); },
+    );
+  });
+}
+
+/** dispose() of a dropped threaded build: not waited for, its errors ignored */
+function release(threaded: ThreadedBuild): void {
   try {
-    entry = await threaded.load(threads);
+    void Promise.resolve(threaded.dispose()).catch(() => {});
   } catch {
-    return one('threaded-init-failed');
+    /* a dispose that throws changes nothing: the build is not used again */
   }
-  return { mode: 'threaded', reason: null, threads, entry };
+}
+
+/** why no threaded attempt can be made here, before any load; null when one can */
+function threadedRefusal(env: WorkerEnv, threaded: ThreadedBuild, opts: RuntimeOptions): SingleReason | null {
+  if (env.crossOriginIsolated !== true) return 'not-isolated';
+  if (!env.hasSharedArrayBuffer) return 'no-shared-array-buffer';
+  if (opts.threadsEnabled !== true) return 'threads-off';
+  if (!threaded.available) return 'threaded-unavailable';
+  return null;
+}
+
+/**
+ * The threaded step, steps 1 to 4 of the header comment: the started threaded build, or why there is none. Never
+ * rejects. Calls `threaded.load` at most once, and `threaded.dispose` after a load that rejected or ran out of time.
+ */
+export async function startThreaded(env: WorkerEnv, threaded: ThreadedBuild, opts: RuntimeOptions = SHIPPED_OPTIONS): Promise<{ threads: number; entry: ProverEntry } | SingleReason> {
+  const refusal = threadedRefusal(env, threaded, opts);
+  if (refusal !== null) return refusal;
+  const threads = proverThreads(env.hardwareConcurrency);
+  try {
+    const entry = await within(Promise.resolve().then(() => threaded.load(threads)), opts.loadDeadlineMs);
+    if (entry === TIMED_OUT) {
+      release(threaded);
+      return 'threaded-init-timeout';
+    }
+    return { threads, entry };
+  } catch {
+    release(threaded);
+    return 'threaded-init-failed';
+  }
+}
+
+/** The choice of the header comment. `single` loads the single-thread blob (called at most once here). */
+export async function chooseProver(env: WorkerEnv, threaded: ThreadedBuild, single: () => ProverEntry, opts: RuntimeOptions = SHIPPED_OPTIONS): Promise<ChosenProver> {
+  const step = await startThreaded(env, threaded, opts);
+  if (typeof step === 'string') return { mode: 'single', reason: step, threads: 1, entry: single() };
+  return { mode: 'threaded', reason: null, threads: step.threads, entry: step.entry };
 }
 
 export interface ProveMessage {
@@ -94,15 +215,20 @@ export interface ProveMessage {
   statement: Uint8Array;
   deployment: Uint8Array;
   submitter: Uint8Array;
+  /** the page's order to drop the threaded build first (client.ts, after a worker that died or ran out of time) */
+  single?: true;
 }
 export interface ProbeMessage {
   id: number;
   probe: true;
+  single?: true;
 }
 export type ProverReply =
   | { id: number; proof: Uint8Array }
   | { id: number; error: string }
-  | { id: number; mode: ProverMode; reason: SingleReason | null; threads: number };
+  | { id: number; mode: ProverMode; reason: SingleReason | null; threads: number }
+  /** a notice, not an answer: request `id` is about to use the threaded build (the page arms its deadline) */
+  | { id: number; threaded: true };
 
 /** A proof the worker can hand over: a plain ArrayBuffer of its own, never a view into a (shared) wasm memory. */
 function ownBytes(p: Uint8Array): Uint8Array {
@@ -110,59 +236,120 @@ function ownBytes(p: Uint8Array): Uint8Array {
 }
 
 /**
- * The worker's message handler: one request at a time, in arrival order. `post` is the worker's postMessage. The
- * witness is zeroed after every request, proved or refused.
+ * The worker's message handler: one request at a time, in arrival order. `post` is the worker's postMessage. Every
+ * request is answered, by a proof, a probe answer or an error, and a request that fails in any way leaves the queue
+ * usable for the next one. The JS copy of the witness is zeroed after every request, proved or refused (the header
+ * comment says what that does not cover).
  */
 export function proverWorker(
   env: WorkerEnv,
   threaded: ThreadedBuild,
-  single: () => ProverEntry,
+  single: () => SingleEntry,
   post: (reply: ProverReply, transfer: Transferable[]) => void,
+  opts: RuntimeOptions = SHIPPED_OPTIONS,
 ): (msg: ProveMessage | ProbeMessage) => Promise<void> {
-  let singleEntry: ProverEntry | null = null;
+  let singleEntry: SingleEntry | null = null;
+  // a single-thread blob that did not load is loaded again by the next request, as before D22
   const loadSingle = () => (singleEntry ??= single());
-  let chosen: Promise<ChosenProver> | null = null;
-  // a choice that threw (the single-thread blob did not load) is made again by the next request, as before D22
-  const pick = () =>
-    (chosen ??= chooseProver(env, threaded, loadSingle).catch((e: unknown) => {
-      chosen = null;
-      throw e;
-    }));
+  // the threaded step: taken once per worker, whatever the single-thread blob does
+  let step: Promise<{ threads: number; entry: ProverEntry } | SingleReason> | null = null;
+  // why this worker proves single-thread; null while the threaded build may still prove
+  let off: SingleReason | null = null;
   let tail: Promise<void> = Promise.resolve();
 
-  async function one(msg: ProveMessage | ProbeMessage): Promise<void> {
-    if ('probe' in msg && msg.probe === true) {
-      const c = await pick();
-      post({ id: msg.id, mode: c.mode, reason: c.reason, threads: c.threads }, []);
+  /** the threaded build is not used again by this worker, and is disposed (once: `off` is set once) */
+  function drop(reason: SingleReason): void {
+    if (off !== null) return;
+    off = reason;
+    release(threaded);
+  }
+
+  async function current(): Promise<ChosenProver> {
+    if (off === null) {
+      const s = await (step ??= startThreaded(env, threaded, opts));
+      if (off === null) {
+        if (typeof s !== 'string') return { mode: 'threaded', reason: null, threads: s.threads, entry: s.entry };
+        off = s; // startThreaded disposed what it had to
+      }
+    }
+    return { mode: 'single', reason: off, threads: 1, entry: loadSingle() };
+  }
+
+  async function forceSingle(): Promise<void> {
+    if (off !== null) return;
+    if (step === null) {
+      off = 'page-forced-single'; // nothing was loaded: nothing to dispose
       return;
     }
-    const { id, witness, statement, deployment, submitter } = msg as ProveMessage;
+    const s = await step;
+    if (off !== null) return;
+    if (typeof s === 'string') off = s;
+    else drop('page-forced-single');
+  }
+
+  async function prove(id: number, witness: Uint8Array, statement: Uint8Array, deployment: Uint8Array, submitter: Uint8Array): Promise<Uint8Array> {
+    // the notice comes before the load and before the proof: either may block this thread for good
+    if (off === null && threadedRefusal(env, threaded, opts) === null) post({ id, threaded: true }, []);
+    const c = await current();
+    if (c.mode === 'single') return c.entry.vjs_prove(witness, statement, deployment, submitter, PROFILE_V61);
+
+    let failure: SingleReason;
+    let threadedError: unknown = null;
     try {
-      const c = await pick();
-      let proof: Uint8Array;
-      if (c.mode === 'threaded') {
-        try {
-          proof = await c.entry.vjs_prove(witness, statement, deployment, submitter, PROFILE_V61);
-        } catch (threadedError) {
-          // the same request on the single-thread blob: its success means the threaded build is at fault
-          try {
-            proof = await loadSingle().vjs_prove(witness, statement, deployment, submitter, PROFILE_V61);
-          } catch {
-            throw threadedError;
-          }
-          chosen = Promise.resolve({ mode: 'single', reason: 'threaded-prove-failed', threads: 1, entry: loadSingle() });
-        }
+      const p = await within(Promise.resolve().then(() => c.entry.vjs_prove(witness, statement, deployment, submitter, PROFILE_V61)), opts.proveDeadlineMs);
+      if (p === TIMED_OUT) {
+        failure = 'threaded-prove-timeout';
+      } else if (p instanceof Uint8Array && p.length === PROOF_BYTES_V61 && loadSingle().vjs_verify(ownBytes(p), statement, deployment, submitter, PROFILE_V61) === true) {
+        return p;
       } else {
-        proof = await c.entry.vjs_prove(witness, statement, deployment, submitter, PROFILE_V61);
+        failure = 'threaded-proof-rejected';
       }
-      const out = ownBytes(proof);
+    } catch (e) {
+      failure = 'threaded-prove-failed';
+      threadedError = e;
+    }
+    // a pool that did not answer cannot be used again, whatever the single-thread blob says of this request
+    if (failure === 'threaded-prove-timeout') drop(failure);
+    let proof: Uint8Array;
+    try {
+      proof = await loadSingle().vjs_prove(witness, statement, deployment, submitter, PROFILE_V61);
+    } catch (singleError) {
+      // both builds refuse: the request is at fault; the threaded build's own error answers when it gave one
+      throw threadedError ?? singleError;
+    }
+    // the single-thread blob made the proof the threaded build did not: the threaded build is at fault
+    drop(failure);
+    return proof;
+  }
+
+  async function one(msg: unknown): Promise<void> {
+    const m = (typeof msg === 'object' && msg !== null ? msg : {}) as Partial<ProveMessage> & Partial<ProbeMessage>;
+    const id = m.id as number;
+    const witness = m.witness instanceof Uint8Array ? m.witness : null;
+    try {
+      if (m.single === true) await forceSingle();
+      if (m.probe === true) {
+        const c = await current();
+        post({ id, mode: c.mode, reason: c.reason, threads: c.threads }, []);
+        return;
+      }
+      const { statement, deployment, submitter } = m;
+      if (witness === null || !(statement instanceof Uint8Array) || !(deployment instanceof Uint8Array) || !(submitter instanceof Uint8Array)) {
+        throw new Error('malformed prover request');
+      }
+      const out = ownBytes(await prove(id, witness, statement, deployment, submitter));
       post({ id, proof: out }, [out.buffer as ArrayBuffer]);
     } catch (e) {
-      post({ id, error: (e as Error)?.message ?? String(e) }, []);
+      try {
+        post({ id, error: (e as Error)?.message ?? String(e) }, []);
+      } catch {
+        /* the reply could not be posted: the next request still runs */
+      }
     } finally {
-      witness.fill(0);
+      witness?.fill(0);
     }
   }
 
-  return (msg) => (tail = tail.then(() => one(msg)));
+  // the queue never holds a rejection: one() catches everything, and the catch here covers what it could not
+  return (msg) => (tail = tail.then(() => one(msg)).catch(() => {}));
 }
