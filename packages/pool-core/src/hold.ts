@@ -23,7 +23,8 @@
  */
 import { sha256 } from '@noble/hashes/sha2.js';
 import {
-  HOLD_AFTER_REQUEST, HOLD_COUNT_MAX, HOLD_COUNT_MIN, HOLD_COUNT_SPREAD, HOLD_SCOPE, HOLD_SPREAD_SECONDS, HOLD_UNLANDED_SECONDS, mintedValue, type PoolParams,
+  HOLD_AFTER_REQUEST, HOLD_COUNT_MAX, HOLD_COUNT_MIN, HOLD_COUNT_SPREAD, HOLD_SCOPE, HOLD_SPREAD_SECONDS, HOLD_UNLANDED_SECONDS, mintedValue, OWN_EXIT_COUNT_MIN, OWN_EXIT_COUNT_SPREAD,
+  type PoolParams,
 } from './constants';
 import { crowdGroups, type GuardRow, type PoolDeposit } from './guard';
 import { REQUEST_LOOKBACK_SECONDS } from './linkChecks';
@@ -72,6 +73,18 @@ export function holdDraw(key: Uint8Array, x: Uint8Array): HoldDraw {
     k: HOLD_COUNT_MIN + drawBelow('P01/v2/hold/count\0', key, x, HOLD_COUNT_SPREAD + 1),
     waitSeconds: drawBelow('P01/v2/hold/time\0', key, x, HOLD_SPREAD_SECONDS),
   };
+}
+
+/**
+ * D49: the count the user's OWN withdrawal waits for after the deposit with X `x` (the guard's 'timing' check), 1 to
+ * 40, in place of the fixed public threshold a reader could count back. From the same wallet secret as the hold, under
+ * its own tag: it is not the hold's count of that deposit, and neither says anything of the other. Deterministic,
+ * bound to the key and the deposit alone. Never shown, stored or sent.
+ */
+export function ownExitDraw(key: Uint8Array, x: Uint8Array): number {
+  if (key.length !== 32) throw new Error('hold key: 32 bytes');
+  if (x.length !== 32) throw new Error('deposit X: 32 bytes');
+  return OWN_EXIT_COUNT_MIN + drawBelow('P01/v2/hold/own-exit-count\0', key, x, OWN_EXIT_COUNT_SPREAD + 1);
 }
 
 /* ---------------- the count: other wallet groups after a deposit, below the row ---------------- */

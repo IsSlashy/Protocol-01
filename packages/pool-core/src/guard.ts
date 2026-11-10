@@ -26,7 +26,7 @@
  * exchange, still count apart.
  */
 import { sha256 } from '@noble/hashes/sha2.js';
-import { EXIT_CROWD_MIN, EXIT_CROWD_SPREAD, GUARD_THRESHOLD, GUARD_WINDOW_SECONDS, mintedValue, type PoolParams } from './constants';
+import { EXIT_CROWD_MIN, EXIT_CROWD_SPREAD, GUARD_THRESHOLD, GUARD_WINDOW_SECONDS, mintedValue, OWN_EXIT_COUNT_MAX, type PoolParams } from './constants';
 import type { HoldView } from './hold';
 
 export interface PoolDeposit {
@@ -101,6 +101,14 @@ export interface GuardInput {
    * payment. The wallet always passes it; without it the target is the bare minimum (EXIT_CROWD_MIN).
    */
   releaseKey?: Uint8Array;
+  /**
+   * D49: for the user's OWN withdrawal, the secret number of other wallet groups the 'timing' check waits for since
+   * the user's latest deposit `d` (one of own.deposits), in place of the fixed threshold a reader could count back.
+   * The wallet always gives it (hold.ownExitDraw, from a wallet secret and the deposit's X); a caller with none gets
+   * the public threshold, as before. Never read for a payment to someone else. What it returns appears nowhere in the
+   * verdict: not in a reason, not in the wait.
+   */
+  ownExitCount?: (d: PoolDeposit) => number;
 }
 
 export type ReasonCode =
@@ -349,7 +357,10 @@ function evaluate(inp: GuardInput, T: number): Eval {
   if (ownMature.length) {
     const tS = Math.max(...ownMature.map((d) => d.time));
     const since = new Set(inTree.filter((d) => d.time >= tS && eligible.has(d.address)).map((d) => groups.key(d.address)));
-    note({ code: 'timing', blocking: since.size + 1 < threshold, crowd: since.size + 1, detail: `${since.size} other wallet groups who could pay this amount entered since your last deposit` });
+    // D49: the user's own withdrawal waits for a secret count of others (the largest when several deposits share the
+    // latest second), never for the public threshold; every other payment keeps the threshold (its notice)
+    const others = inp.ownWithdrawal && inp.ownExitCount ? Math.max(...ownMature.filter((d) => d.time === tS).map((d) => inp.ownExitCount!(d))) : threshold - 1;
+    note({ code: 'timing', blocking: since.size < others, crowd: since.size + 1, detail: `${since.size} other wallet groups who could pay this amount entered since your last deposit` });
   }
 
   // (3) top-up trap: any subset of the own recent deposits (whatever the addresses) whose sum matches
@@ -458,7 +469,10 @@ export function guardSend(inp: GuardInput): GuardVerdict {
     : new Set(inp.pool.deposits.filter((d) => d.g === inp.g && d.time >= T - window && d.time <= T).map((d) => groups.key(d.address)));
   const rate = recent.size / window;
   const tR = Math.max(0, ...(inp.own.received ?? []).map((x) => x.time));
-  const missing = onlyExit ? Math.max(1, exitCrowdTarget(inp.releaseKey, tR) - (ex!.crowd! - 1)) : Math.max(1, threshold - now.crowd);
+  // D49: an own withdrawal held by its secret count: the wait is given for the largest count anyone can draw (public),
+  // never for the wallet's own
+  const tm = inp.ownWithdrawal && inp.ownExitCount ? now.reasons.find((r) => r.code === 'timing' && r.blocking) : undefined;
+  const missing = onlyExit ? Math.max(1, exitCrowdTarget(inp.releaseKey, tR) - (ex!.crowd! - 1)) : Math.max(1, threshold - now.crowd, tm ? OWN_EXIT_COUNT_MAX - (tm.crowd! - 1) : 0);
   const waitSeconds = rate > 0 ? Math.ceil(missing / rate) + (onlyExit ? 0 : inp.params.maturitySeconds) : null;
   return { verdict: 'hold', crowd: now.crowd, threshold, reasons: now.reasons, waitSeconds, youngNote };
 }

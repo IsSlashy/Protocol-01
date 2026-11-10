@@ -92,11 +92,14 @@ type M = ReturnType<W['mk']>;
 const signerOf = (W: W) => { const dep = fresh(); return { address: dep.toBase58(), sendDeposit: async (door: bigint, x: Uint8Array) => W.sim.deposit(dep.toBytes(), door, x) }; };
 const relays = (W: W, from: number) => W.requests.slice(from).filter((r) => r.body && r.url.includes('/api/v2/relay'));
 
-/** A deposits 1 SOL, then 25 others deposit; one row holds them all and they are mature: A's own withdrawal may leave */
+/**
+ * A deposits 1 SOL, then 40 others deposit; one row holds them all and they are mature: A's own withdrawal may leave
+ * whatever its secret count (D49: 1 to 40 others since the deposit; it was the fixed 19, and 25 others here)
+ */
 async function funded(W: W, A: M) {
   await A.wal.create();
   await A.wal.deposit(SOL, signerOf(W));
-  crowd(W.sim, 25);
+  crowd(W.sim, 40);
   W.sim.endEpoch(); W.sim.endEpoch();
   W.setClock(W.sim.unixTs + 400);
   await A.wal.sync();
@@ -111,7 +114,7 @@ describe('F2 in the wallet: the re-check before the hand-over counts at the row 
     A.wal.connect(own);
     const plan = A.wal.planPayment({ to: { kind: 'address', address: own }, amountLamports: 300_000_000n });
     expect(plan.guard.verdict).toBe('send');
-    expect(plan.guard.reasons.find((r) => r.code === 'crowd')?.crowd).toBe(26);
+    expect(plan.guard.reasons.find((r) => r.code === 'crowd')?.crowd).toBe(41);
     const pp = await A.wal.prepare(plan, { confirmExactExit: true });
     const rowAtProof = A.wal.replica.latestCheckpoint()!;
     // 30 more wallets deposit after the proof's row; a sync brings them and a newer row into the replica
@@ -130,10 +133,10 @@ describe('F2 in the wallet: the re-check before the hand-over counts at the row 
     const st = decodeStatement(sub.statement);
     expect(st.tLo).toBe(rowAtProof.slot);
     expect(st.bDep).toBe(BigInt(rowAtProof.count));
-    // every guard decision of the send was taken on the 25 others below that row, never on the 55 the replica holds
+    // every guard decision of the send was taken on the 40 others below that row, never on the 70 the replica holds
     const ds = A.events.filter((e) => e.kind === 'guardDecision' && (e.phase === 'send' || e.phase === 'recheck'));
     expect(ds.length).toBeGreaterThanOrEqual(2);
-    for (const d of ds) expect(d.kind === 'guardDecision' && d.reasons.find((x) => x.code === 'crowd')?.crowd).toBe(26);
+    for (const d of ds) expect(d.kind === 'guardDecision' && d.reasons.find((x) => x.code === 'crowd')?.crowd).toBe(41);
   }, 600_000);
 
   it('an own withdrawal whose crowd is only there past the proof\'s row is held at the re-check, nothing is handed over', async () => {

@@ -8,6 +8,8 @@
  * setup pins the hold open: the count draw is 0, the time draw is 0, and the request rule is the plain one. A payment
  * then waits only until a checkpoint row holds the user's deposit, which is the rule those suites were written for.
  * Everything else in the hold stays real (a deposit sent and not on chain still holds, the row, the view).
+ * Part 1b (D49): for the same suites the user's own withdrawal waits for the former fixed count, 19 other wallets, in
+ * place of its secret draw: they test the time limit, the re-checks and the exit crowd around that count.
  *
  * The hold itself is tested with the REAL constants: test/hold.test.ts, test/holdWallet.test.ts,
  * test/holdAdversary.test.ts, test/holdOwnExit.test.ts, test/f2Row.test.ts. No suite outside this list is touched: a
@@ -37,5 +39,11 @@ if (legacy) {
     HOLD_COUNT_SPREAD: 0,
     HOLD_SPREAD_SECONDS: 1,
     HOLD_AFTER_REQUEST: 'as-any-deposit',
+    // D49: the same suites were written for an own withdrawal that waits for the former fixed 19 other wallets; the
+    // secret count (1 to 40, test/ownExitDraw.test.ts and test/holdOwnExit.test.ts with the real constants) is pinned
+    // at 19 for them, so their crowds of 18, 19 and 25 mean what they meant
+    OWN_EXIT_COUNT_MIN: 19,
+    OWN_EXIT_COUNT_SPREAD: 0,
+    OWN_EXIT_COUNT_MAX: 19,
   }));
 }

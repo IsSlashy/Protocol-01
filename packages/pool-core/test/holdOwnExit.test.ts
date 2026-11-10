@@ -1,20 +1,21 @@
 /**
- * A proof for the founder, not a rule: the user's OWN withdrawal is not under the hold on money just added (D39 is
- * about payments; the lane was told not to change the own withdrawal silently). It keeps today's guard: it waits until
- * 19 other wallet groups have entered since the user's last deposit (the FIXED threshold, guard.ts) or until its time
- * limit of 8 to 12 minutes (point 84).
+ * The user's OWN withdrawal in the wallet (founder D49 of 2026-11-10). It is not under the hold on money just added
+ * (D39 is about payments to someone else); it keeps the guard and its time limit of 8 to 12 minutes (point 84). What
+ * changed: the number of other wallet groups it waits for since the user's last deposit was the FIXED threshold (19
+ * others), which a reader of the chain counted back from the withdrawal's public bound to name the deposit wallet
+ * (six of six in part 1's version of this file; its log against this code is kept, frontier run,
+ * logs/run2/hold/b1/red/d49-old-test.log). It is now a secret draw, 1 to 40, from the wallet's hold key and the
+ * deposit's X under its own tag (hold.ownExitDraw).
  *
- * This file shows the count-back the F12 study suspected (f12-study.md 2.3, side observation): when the fixed
- * threshold is what releases the withdrawal, a reader of the chain names the deposit it came from by counting back 19
- * wallet groups from the withdrawal's public bound. The pair linked is the deposit wallet and the withdrawal wallet,
- * both on chain. It needs traffic at which 19 groups enter and mature inside the time limit (about 5,500 eligible
- * deposits a day or more, arithmetic in reports/run2-hold.md); below that the time limit releases the withdrawal and
- * the newest deposit before it is the guess, as today.
- *
- * Real constants, real proofs, the simulated pool of the e2e suite. Question Q3 of reports/run2-hold.md.
+ * This file, through the wallet with real proofs and the simulated pool of the e2e suite: each wallet leaves at its
+ * own secret count, exactly; the reader who counts back the former 19 names no deposit it could not name by chance;
+ * nothing the wallet emits or shows tells the count.
  */
 import { describe, expect, it } from 'vitest';
-import { GUARD_THRESHOLD } from '../src/constants.js';
+import { GUARD_THRESHOLD, OWN_EXIT_COUNT_MAX } from '../src/constants.js';
+import { holdDraw, ownExitDraw } from '../src/hold.js';
+import { holdKey, msFromWords } from '../src/keys.js';
+import { fromHex } from '../src/felt.js';
 import { decodeStatement } from '../src/vjs.js';
 import { decodeSubmission } from '../src/relayer/submission.js';
 import { crowd, fresh, world } from './world.js';
@@ -22,13 +23,20 @@ import { PublicKey } from '@solana/web3.js';
 
 const SOL = 1_000_000_000n;
 type W = ReturnType<typeof world>;
+type M = ReturnType<W['mk']>;
 const relays = (W: W, from: number) => W.requests.slice(from).filter((r) => r.body && r.url.includes('/api/v2/relay'));
-const tick = (ms = 200) => new Promise((r) => setTimeout(r, ms));
+
+/** close one epoch (a row that holds everything deposited so far), then sync with the clock past the maturity */
+async function rowAndSync(W: W, A: M) {
+  W.sim.endEpoch();
+  W.setClock(W.sim.unixTs + 400);
+  await A.wal.sync();
+}
 
 /**
  * The chain reader. Public inputs only: the withdrawal's bound (B_DEP, in its statement) and every deposit below it
- * with its wallet, in leaf order. It knows the wallet's rule (19 other groups since the last own deposit) and guesses
- * the deposit that has exactly 19 distinct other wallets after it below the bound.
+ * with its wallet, in leaf order. It guesses the deposit that has exactly `others` distinct other wallets after it
+ * below the bound: the rule that named every deposit when the wallet waited for a fixed number.
  */
 function countBack(deposits: { address: string; idx: number }[], bDep: number, others: number): string | null {
   const below = deposits.filter((d) => d.idx < bDep).sort((a, b) => a.idx - b.idx);
@@ -41,54 +49,74 @@ function countBack(deposits: { address: string; idx: number }[], bDep: number, o
   return null;
 }
 
-describe('the own withdrawal and its fixed threshold: counting back names the deposit', () => {
-  it('six withdrawals released by the 19th other group: the chain reader names the deposit wallet in six of six', async () => {
+describe('the own withdrawal waits for a secret count: counting back the former threshold no longer names the deposit', () => {
+  it('six wallets on the same kind of history: each leaves exactly at its own draw, not at 19 others; the reader who counts back 19 names only a wallet whose draw happens to be 19', async () => {
     expect(GUARD_THRESHOLD).toBe(20);
+    const FORMER = GUARD_THRESHOLD - 1;
+    const releasedAt: number[] = [];
+    const draws: number[] = [];
     let named = 0;
     for (let trial = 0; trial < 6; trial++) {
       const W = world();
       const A = W.mk();
       const reader = W.mk();
-      await A.wal.create();
+      const { words } = await A.wal.create();
       await reader.wal.create();
-      // an older crowd of varying size, then the user's deposit, then 18 other wallets: one short of the threshold
+      // an older crowd of varying size, then the user's deposit
       crowd(W.sim, 22 + 3 * trial);
       const dep = fresh();
       await A.wal.deposit(SOL, { address: dep.toBase58(), sendDeposit: async (door, x) => W.sim.deposit(dep.toBytes(), door, x) });
-      crowd(W.sim, GUARD_THRESHOLD - 2);
-      W.sim.endEpoch(); W.sim.endEpoch();
-      W.setClock(W.sim.unixTs + 400);
-      await A.wal.sync();
+      await rowAndSync(W, A);
+      const x = fromHex(A.wal.vault().all().find((v) => v.type === 'deposit')!.data.x);
+      const key = holdKey(msFromWords(words));
+      const k = ownExitDraw(key, x);
+      draws.push(k);
       const own = fresh().toBase58();
       A.wal.connect(own);
+      const plan = () => A.wal.planPayment({ to: { kind: 'address', address: own }, amountLamports: 300_000_000n });
+      // the others enter one at a time, one row each: the plan holds on the timing check alone until the k-th
+      let n = 0;
+      for (; n < OWN_EXIT_COUNT_MAX + 1; n++) {
+        const g = plan().guard;
+        if (g.verdict !== 'hold') break;
+        expect(g.reasons.filter((r) => r.blocking).map((r) => r.code)).toEqual(['timing']);
+        // the plan says the public count, and no time it could only know from the draw: with no click yet, the
+        // longest time limit or the guard's public estimate, the same for every wallet on this history
+        expect(g.reasons.find((r) => r.code === 'timing')!.crowd).toBe(n + 1);
+        expect(g.hold).toBeUndefined();
+        crowd(W.sim, 1);
+        await rowAndSync(W, A);
+      }
+      releasedAt.push(n);
+      expect(n).toBe(k);
+      // the withdrawal itself, at that row: it leaves at once (released by the count, not by the time limit)
       const before = W.requests.length;
-      let held = 0;
-      const run = A.wal.withdraw({ address: own, amountLamports: 300_000_000n, confirmExactExit: true, pollMs: 20, waitLandingMs: 30_000, onHold: () => { held++; } });
-      let done = false;
-      void run.then(() => { done = true; }, () => { done = true; });
-      await tick();
-      // held by the timing check alone, well inside its time limit (the clock has not moved): nothing handed over
-      expect(held).toBeGreaterThan(0);
-      expect(done).toBe(false);
-      expect(relays(W, before)).toHaveLength(0);
-      const hold = A.events.filter((e) => e.kind === 'guardDecision' && e.payment === 'exit').at(-1)!;
-      expect(hold.kind === 'guardDecision' && hold.reasons.filter((r) => r.blocking).map((r) => r.code)).toEqual(['timing']);
-      // the 19th other wallet enters; the next row holds it; the clock moves by nothing (still inside the limit)
-      crowd(W.sim, 1);
-      W.sim.endEpoch();
-      const r = await run;
+      const r = await A.wal.withdraw({ address: own, amountLamports: 300_000_000n, confirmExactExit: true, pollMs: 20, waitLandingMs: 30_000 });
       expect(r.slot).toBeGreaterThan(0n);
-      const last = A.events.filter((e) => e.kind === 'guardDecision' && e.payment === 'exit').at(-1)!;
-      expect(last.kind === 'guardDecision' && last.verdict).toBe('send');
-      // (released by the count, not by the time limit)
-      expect(A.events.some((e) => e.kind === 'guardDecision' && e.verdict === 'send' && e.reasons.some((x) => x.code === 'timing' && x.blocking))).toBe(false);
-      // the reader: the statement's public bound and the public deposits
+      expect(A.events.some((e) => e.kind === 'guardDecision' && e.payment === 'exit' && e.verdict === 'send' && e.reasons.some((y) => y.code === 'timing' && y.blocking))).toBe(false);
+      // nothing emitted holds the draw: no event field equals it by name, and the decisions carry the public
+      // threshold and the public counts only
+      for (const e of A.events) {
+        if (e.kind !== 'guardDecision' && e.kind !== 'guardHold') continue;
+        expect(e.threshold).toBe(GUARD_THRESHOLD);
+        expect(JSON.stringify(e)).not.toMatch(/ownExit|exitCount|draw/i);
+      }
+      // the reader: the statement's public bound and the public deposits; it counts back the former 19
       const st = decodeStatement(decodeSubmission(relays(W, before)[0].body!).statement);
       await reader.wal.sync();
       const deposits = reader.wal.replica.events.flatMap((e) => (e.kind === 'deposit' ? [{ address: new PublicKey(e.meta.feePayer).toBase58(), idx: e.log.idx }] : []));
-      const guess = countBack(deposits, Number(st.bDep), GUARD_THRESHOLD - 1);
+      const guess = countBack(deposits, Number(st.bDep), FORMER);
       if (guess === dep.toBase58()) named++;
+      // (and counting back the wallet's own secret count does name it: the reader's rule is sound, it lacks the count)
+      expect(countBack(deposits, Number(st.bDep), k)).toBe(dep.toBase58());
+      // the count is its own draw, not the hold's count of the same deposit read again (they agree 1 time in 40)
+      if (k !== holdDraw(key, x).k) expect(n).not.toBe(holdDraw(key, x).k);
     }
-    expect(named).toBe(6);
-  }, 900_000);
+    console.log(`[own exit] six wallets: draws ${draws.join(', ')}; released at ${releasedAt.join(', ')} others; counting back 19 named ${named} of 6`);
+    expect(releasedAt).toEqual(draws);
+    expect(named).toBe(draws.filter((k) => k === FORMER).length);
+    // six draws in 1..40: not all at one count (the fixed threshold released every wallet at 19)
+    expect(new Set(releasedAt).size).toBeGreaterThan(1);
+    expect(named).toBeLessThan(6);
+  }, 1_800_000);
 });

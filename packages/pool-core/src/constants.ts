@@ -69,6 +69,17 @@ export const EXIT_CROWD_SPREAD = 39;
  */
 export const OWN_EXIT_CAP_MIN_SECONDS = 8 * 60;
 export const OWN_EXIT_CAP_MAX_SECONDS = 12 * 60;
+/**
+ * D49 (founder 2026-11-10): how many other wallet groups the user's own withdrawal waits for since the user's latest
+ * deposit (the guard's 'timing' check). It was the fixed public threshold (19 others): a reader of the chain counted
+ * 19 groups back from the withdrawal's public bound and named the deposit wallet (frontier run, reports/run2-hold.md).
+ * It is now a secret draw per deposit, OWN_EXIT_COUNT_MIN + U{0..OWN_EXIT_COUNT_SPREAD} (1 to 40, the range of the
+ * hold's count), from the same wallet secret as the hold and the deposit's X under its own tag (hold.ownExitDraw). The
+ * time limit above is unchanged: it still ends the wait, and at low traffic it is what ends it. Constants of the core.
+ */
+export const OWN_EXIT_COUNT_MIN = 1;
+export const OWN_EXIT_COUNT_SPREAD = 39;
+export const OWN_EXIT_COUNT_MAX = OWN_EXIT_COUNT_MIN + OWN_EXIT_COUNT_SPREAD;
 
 /**
  * The hold on money just added (finding F12; founder D39, D43 to D49 of 2026-11-10; src/hold.ts). After each

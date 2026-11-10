@@ -9,7 +9,7 @@ import { fromHex, toHex } from '../felt';
 import { sha256 } from '@noble/hashes/sha2.js';
 import { NoteHashes } from '../hashes';
 import { betaI, betaStatic, claimSecrets, depI, depositKeySeed, deriveKeys, holdKey, msFromWords, newMasterSecret, reqI, wordsOf, type MasterKeys, type WalletMode } from '../keys';
-import { holdDetail, holdStatus, holdView, noteOrigins, originsOf, type HoldInput, type HoldView } from '../hold';
+import { holdDetail, holdStatus, holdView, noteOrigins, originsOf, ownExitDraw, type HoldInput, type HoldView } from '../hold';
 import { shortLinkPayload, shortLinkSecrets, shortLinkWalletKey, type ShortLinkKind } from '../shortLink';
 import { lockClaimLink, lockDraftData, lockDraftOf, xLockOwner, xLockWalletKey, type LockDraft } from '../xlock';
 import { decodeRequest, depositX, encodeRequest, freshNoteSecrets, freshRequestSecret, type OwnNote } from '../notes';
@@ -26,7 +26,7 @@ import { ROUTE_NOTICE_PLAIN } from '../transport/ohttp';
 import { isCatchingUp } from '../transport/http';
 import { buildAttempt, encodeStatement, planVjs, residualR4, writeHandoff, PlanError, pkLimbs, type Attempt, type BuilderContext, type Payee, type RootContext, type VjsPlan } from '../vjs';
 import { decodeSubmission, encodeSubmission, type Submission } from '../relayer/submission';
-import { HOLD_FORCE_ACK, HOLD_SCOPE, MAX_AUTO_RETRIES, mintedValue, OWN_EXIT_CAP_MAX_SECONDS, OWN_EXIT_CAP_MIN_SECONDS, V1_POOL_DENOMINATIONS, type PoolParams } from '../constants';
+import { HOLD_FORCE_ACK, HOLD_SCOPE, MAX_AUTO_RETRIES, mintedValue, OWN_EXIT_CAP_MAX_SECONDS, OWN_EXIT_CAP_MIN_SECONDS, OWN_EXIT_COUNT_MAX, V1_POOL_DENOMINATIONS, type PoolParams } from '../constants';
 import { mergeNoteCopies, noteFromEntry, scanEvents, type RecoverScan, type StaticScan } from './scan';
 import type { Balance, ClaimRefund, CreatedWallet, DepositSigner, OneTimeKeys, PaymentPlan, PayTo, PreparedPayment, SendResult, StyxEvent, StyxListener, StyxWalletDeps } from './types';
 import { claimExpiry, claimNoteFromLink, decodeClaimLink, encodeClaimLink, newLinkKey, refundNote, type ClaimLink } from '../claim';
@@ -444,10 +444,10 @@ export function createStyxWallet(deps: StyxWalletDeps) {
    * deposit or migration entry. Their notes name the wallet that paid each one (the fee payer of its transaction), the
    * door (the note holds the minted value), the landing time and the tree, all from the chain.
    */
-  function recoveredDeposits(v: Vault): { address: string; door: bigint; time: number; g: number; migrated: boolean }[] {
+  function recoveredDeposits(v: Vault): { address: string; door: bigint; time: number; g: number; migrated: boolean; x?: string }[] {
     const p = params;
     const doorOf = new Map<bigint, bigint>((p?.doors ?? []).map((d) => [mintedValue(d, p?.depositFeeBps), d]));
-    const out: { address: string; door: bigint; time: number; g: number; migrated: boolean }[] = [];
+    const out: { address: string; door: bigint; time: number; g: number; migrated: boolean; x?: string }[] = [];
     for (const e of v.all()) {
       if (e.type !== 'note' || e.data.kind !== '1' || e.data.index === undefined || !e.data.landedAt) continue;
       const migrated = e.data.migrated === '1';
@@ -455,7 +455,7 @@ export function createStyxWallet(deps: StyxWalletDeps) {
       const address = migrated ? (e.data.x ? `mig:${e.data.x}` : '') : e.data.address;
       if (!address) continue;
       const minted = BigInt(e.data.v);
-      out.push({ address, door: migrated ? minted : (doorOf.get(minted) ?? minted), time: Number(e.data.landedAt), g: Number(e.data.g ?? '0'), migrated });
+      out.push({ address, door: migrated ? minted : (doorOf.get(minted) ?? minted), time: Number(e.data.landedAt), g: Number(e.data.g ?? '0'), migrated, ...(e.data.x ? { x: e.data.x } : {}) });
     }
     return out;
   }
@@ -509,6 +509,17 @@ export function createStyxWallet(deps: StyxWalletDeps) {
     return out;
   }
 
+  /**
+   * D49: the X of each of the user's deposits as ownRecord hands them to the guard, by the object itself (local, in
+   * memory): what the secret count of an own withdrawal is drawn from. A deposit whose X the record does not hold (an
+   * older restored note) asks for the largest count, the safe side; the time limit still ends its wait.
+   */
+  const xOfOwnDeposit = new WeakMap<PoolDeposit, string>();
+  function ownExitCount(d: PoolDeposit): number {
+    const x = xOfOwnDeposit.get(d);
+    return x && x.length === 64 ? ownExitDraw(holdKey(need(msMem, 'keys')), fromHex(x)) : OWN_EXIT_COUNT_MAX;
+  }
+
   function ownRecord(): GuardInput['own'] {
     const v = need(vault, 'record');
     const deposits: PoolDeposit[] = [];
@@ -530,7 +541,11 @@ export function createStyxWallet(deps: StyxWalletDeps) {
       if (e.type === 'received' && e.data.at) received.push({ time: Number(e.data.at) });
       if ((e.type === 'deposit' || e.type === 'migration') && e.data.address) {
         addresses.push(e.data.address);
-        if (e.data.landedAt) deposits.push({ address: e.data.address, door: BigInt(e.data.door), time: Number(e.data.landedAt), g: Number(e.data.g ?? '0') });
+        if (e.data.landedAt) {
+          const d: PoolDeposit = { address: e.data.address, door: BigInt(e.data.door), time: Number(e.data.landedAt), g: Number(e.data.g ?? '0') };
+          if (e.data.x) xOfOwnDeposit.set(d, e.data.x);
+          deposits.push(d);
+        }
       }
       if (e.type === 'deposit' && e.data.otk !== undefined && e.data.address && e.data.funders && !e.data.notSentAt) {
         for (const f of e.data.funders.split(',').filter(Boolean)) links.push({ address: e.data.address, funder: f });
@@ -548,7 +563,9 @@ export function createStyxWallet(deps: StyxWalletDeps) {
     // that no landed attempt of this device names
     for (const d of recoveredDeposits(v)) {
       addresses.push(d.address);
-      deposits.push({ address: d.address, door: d.door, time: d.time, g: d.g });
+      const rec: PoolDeposit = { address: d.address, door: d.door, time: d.time, g: d.g };
+      if (d.x) xOfOwnDeposit.set(rec, d.x);
+      deposits.push(rec);
     }
     for (const e of v.all()) {
       if (e.type === 'exited' && e.data.at && e.data.to && e.data.v && !attempted.has(e.id.slice('exited:'.length))) exits.push({ recipient: e.data.to, amount: BigInt(e.data.v), time: Number(e.data.at) });
@@ -650,7 +667,9 @@ export function createStyxWallet(deps: StyxWalletDeps) {
     const own = kind === 'exit' && recipient !== undefined && ownWithdrawal(recipient);
     const releaseKey = sha256(new Uint8Array([...need(nk, 'keys'), ...new TextEncoder().encode('p01-guard-release-key')]));
     const pool = poolData();
-    const v = guardSend({ kind, amount, landingTime, discreetEarliestLanding, g, row, params: p, recipient, own: ownRecord(), pool, ownWithdrawal: own, releaseKey });
+    // D49: the own withdrawal's count since the user's latest deposit is a secret draw (hold.ownExitDraw), never the
+    // fixed threshold a reader could count back; it is given for an own withdrawal only
+    const v = guardSend({ kind, amount, landingTime, discreetEarliestLanding, g, row, params: p, recipient, own: ownRecord(), pool, ownWithdrawal: own, releaseKey, ...(own ? { ownExitCount } : {}) });
     const young = spends.some((n) => (n.landedAt ?? 0) > now() - YOUNG_SECONDS);
     const seen = young && !v.youngNote ? { ...v, youngNote: true } : v;
     let out: GuardVerdict = own || seen.verdict === 'send' ? seen : { ...seen, verdict: 'send', notice: true, waitSeconds: 0 };
