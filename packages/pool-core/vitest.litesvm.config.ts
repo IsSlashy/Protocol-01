@@ -9,6 +9,8 @@ export default defineConfig({
   test: {
     include: ['test/litesvm/**/*.test.ts'],
     environment: 'node',
+    // the hold on money just added (F12): the older flow suites run with the hold pinned open (see the file)
+    setupFiles: ['test/setupLegacyHold.ts'],
     pool: 'forks',
     fileParallelism: false,
     maxWorkers: 1,
