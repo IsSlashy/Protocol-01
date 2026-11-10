@@ -1,10 +1,11 @@
 /// <reference lib="webworker" />
 /**
- * The prover web worker: proves one request per message, in arrival order. The build that proves is chosen once
- * (./runtime.ts): the threaded build (./threaded.ts) when this worker is cross-origin isolated, has SharedArrayBuffer
- * and the threaded build loads; else the inlined single-thread v2 blob (twin of packages/pool-core/wasm/p01_v2_bg.wasm,
- * checked by scripts/ci/wasm-repro-v2.mjs). A probe message ({ id, probe: true }) answers that choice. Nothing is
- * logged or persisted.
+ * The prover web worker: proves one request per message, in arrival order, and answers every request. The build that
+ * proves is chosen by ./runtime.ts: the threaded build (./threaded.ts) only when the threads switch is on (it is off),
+ * this worker is cross-origin isolated, has SharedArrayBuffer and the threaded build loads in time; else the inlined
+ * single-thread v2 blob (twin of packages/pool-core/wasm/p01_v2_bg.wasm, checked by scripts/ci/wasm-repro-v2.mjs),
+ * which also verifies every proof a threaded build hands back. A probe message ({ id, probe: true }) answers that
+ * choice. Nothing is logged or persisted.
  */
 // @ts-ignore: generated wasm-bindgen glue (types in p01_v2.d.ts)
 import * as glue from '../../wasm/p01_v2';
