@@ -124,9 +124,9 @@ export default function ExtensionPage() {
         }
         actions={
           <>
-            <Link href="/app" className="styx-btn">
+            <a href="/app" className="styx-btn">
               {t("waitlist.extensionIncompatCta")}
-            </Link>
+            </a>
             <Link href="/waitlist" className="styx-btn-ghost">
               {t("waitlist.extensionNoticeCta")}
             </Link>
@@ -201,9 +201,9 @@ export default function ExtensionPage() {
       <section className="styx-section">
         <div className="styx-container">
           <div className="styx-btn-row">
-            <Link href="/" className="styx-btn-ghost">
+            <a href="/" className="styx-btn-ghost">
               {t("notFound.returnHome")}
-            </Link>
+            </a>
           </div>
         </div>
       </section>

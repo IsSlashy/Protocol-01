@@ -1,7 +1,6 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import Link from "next/link";
 import { useConnection } from "@solana/wallet-adapter-react";
 import { useLocale, useT } from "@/i18n";
 import StyxScene from "../_styx/StyxScene";
@@ -81,9 +80,9 @@ export default function ClaimLanding({ go }: { go?: (url: string) => void }) {
             .replace("{min}", sol(LAUNCH_FLOORS.V_min))}
         </p>
         <div className="styx-btn-row styx-claim-actions">
-          <Link href="/" className="styx-btn-ghost">
+          <a href="/" className="styx-btn-ghost">
             {t("v2.claimPage.home")}
-          </Link>
+          </a>
         </div>
       </div>
     );
@@ -116,9 +115,9 @@ export default function ClaimLanding({ go }: { go?: (url: string) => void }) {
         </div>
         <p className="styx-claim-discover">
           {t("v2.claimPage.discover")}{" "}
-          <Link href="/" className="styx-claim-discover-link">
+          <a href="/" className="styx-claim-discover-link">
             {t("v2.claimPage.discoverLink")}
-          </Link>
+          </a>
         </p>
       </div>
     );
