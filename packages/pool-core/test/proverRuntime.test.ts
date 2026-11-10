@@ -596,7 +596,8 @@ describe('no threaded proof leaves the worker unchecked', () => {
     await hs.prove(1);
     const proof = (hs.answers()[0]!.reply as { proof: Uint8Array }).proof;
     expect(s.verified).toHaveLength(1);
-    expect(proof).toBe(s.verified[0]);
+    // compared as a boolean: a failure must not print two proofs of 230,144 bytes
+    expect(proof === s.verified[0]).toBe(true);
     expect([...proof.subarray(0, 3)]).toEqual([9, 0, 0]);
     expect(s.calls).toHaveLength(0);
   });
