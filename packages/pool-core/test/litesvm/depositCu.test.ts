@@ -166,9 +166,9 @@ describe('D9: every deposit shape against DEPOSIT_CU (litesvm, real programs)', 
 
   // Review 2026-11-09 (the shape the lane had not measured): a one-time deposit that closes tree g while the queue is
   // empty (it also finalizes the tree) AND sends its over-funding back in the same transaction, the costliest deposit a
-  // wallet can send. Sent with DEPOSIT_CU as wallets send it (the decided limit, D33): each must land. Its compute
-  // without failed tries is logged against DEPOSIT_KIND.base, not asserted under it: the base and the limit are the
-  // founder's (D33), and this measurement is what the question to him rests on (reports/run2-relayer.md).
+  // wallet can send. Sent with DEPOSIT_CU as wallets send it (the decided limit, D36): each must land. Its compute
+  // without failed tries is the base DEPOSIT_KIND states since D36 (306,700: 306,376 to 306,668 over 32 rollovers per
+  // fee, logs/run2/relayer/rm1-litesvm.log, 2026-11-09), so the rule over this run's own base must give DEPOSIT_CU.
   for (const fee of [100n, 500n]) {
     it(`deposit fee ${fee} bps: ${ROLLB} deposits that roll a tree over with the queue empty and send a transfer back, each lands at the limit`, async () => {
       const W = await world(fee);
@@ -208,6 +208,8 @@ describe('D9: every deposit shape against DEPOSIT_CU (litesvm, real programs)', 
       }
       const top = Math.max(...got);
       const base100 = Math.ceil(top / 100) * 100;
+      // D36: the limit is the rule over the largest shape, this one; a run whose base gives more asks for a new limit
+      if (!MEASURE) expect(cuLimitFor({ ...DEPOSIT_KIND, base: base100 })).toBeLessThanOrEqual(DEPOSIT_CU);
       log(`fee ${fee} bps: rollover with a transfer back, queue empty, without failed tries ${Math.min(...got)} to ${top} over ${got.length}; base rounded up to 100: ${base100}; the rule of fix 8 over it with ${DEPOSIT_KIND.tries} tries: ${cuLimitFor({ ...DEPOSIT_KIND, base: base100 })}; stated base ${DEPOSIT_KIND.base}, DEPOSIT_CU ${DEPOSIT_CU}; spare at DEPOSIT_CU with every try: ${DEPOSIT_CU - (top + PDA_TRY_CU * DEPOSIT_KIND.tries)} CU`);
     }, 900_000);
   }

@@ -59,9 +59,10 @@ describe('words mode keys', () => {
 describe('what a one-time key is funded with', () => {
   it('the transaction fee: one signature and the fixed priority on the fixed limit, rounded up', () => {
     expect(LAMPORTS_PER_SIGNATURE).toBe(5_000n);
-    // today's constants (chain/ix.ts): 363,000 CU at 1,000 micro-lamports = 363 lamports (D9, run2 relayer 2026-11-09)
+    // today's constants (chain/ix.ts): 364,000 CU at 1,000 micro-lamports = 364 lamports (D36, founder 2026-11-10)
     expect(depositTxFee()).toBe(5_000n + BigInt(Math.ceil((DEPOSIT_CU * DEPOSIT_CU_PRICE_MICROLAMPORTS) / 1_000_000)));
-    expect(depositTxFee()).toBe(5_363n);
+    expect(depositTxFee()).toBe(5_364n);
+    expect(depositTxFee(5_000n, 363_000, 1_000)).toBe(5_363n);
     expect(depositTxFee(5_000n, 310_000, 1_000)).toBe(5_310n);
     expect(depositTxFee(5_000n, 332_000, 1_000)).toBe(5_332n);
     expect(depositTxFee(5_000n, 310_001, 1_000)).toBe(5_311n);
@@ -73,6 +74,8 @@ describe('what a one-time key is funded with', () => {
     expect(KAPPA).toBe(469n);
     for (const d of DOORS) expect(oneTimeFunding(d)).toBe(d + 469n + depositTxFee());
     expect(oneTimeFunding(500_000_000n, 5_000n)).toBe(500_000_000n + 469n + depositTxFee(5_000n));
+    // the one-time ask above the door at today's constants: 469 + 5,000 + 364 = 5,833 lamports (D36, 2026-11-10)
+    expect(oneTimeFunding(500_000_000n) - 500_000_000n).toBe(5_833n);
     expect(() => oneTimeFunding(0n)).toThrow();
   });
 

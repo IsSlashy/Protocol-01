@@ -18,9 +18,11 @@ export const VERIFY_CU = 1_400_000;
  * D9 (founder 2026-11-04), re-measured 2026-11-09 by lane run2 relayer: chain/cuLimits.ts DEPOSIT_KIND, by the rule
  * of fix 8 (cuLimitFor; pinned in test/cuLimits.test.ts). It was 310,000, which a deposit that closes a tree while
  * the queue is empty passes (test/litesvm/depositCu.test.ts, logs/run2/relayer/m03): every such deposit would fail.
+ * D36 (founder 2026-11-10): 364,000, the rule over the base 306,700 of the largest shape, the rollover deposit with
+ * a transfer back (logs/run2/relayer/rm1-litesvm.log, 2026-11-09); it was 363,000 (D33) over the base 305,900.
  */
-export const DEPOSIT_CU = 363_000;
-/** forensics pass 3 (2026-10-07): one fixed price on every deposit, so a wallet that adds a price only when none is set leaves the shape uniform (363 lamports at the limit) */
+export const DEPOSIT_CU = 364_000;
+/** forensics pass 3 (2026-10-07): one fixed price on every deposit, so a wallet that adds a price only when none is set leaves the shape uniform (364 lamports at the limit) */
 export const DEPOSIT_CU_PRICE_MICROLAMPORTS = 1_000;
 /** wp6-interface 22:50, profile V61 (lane ext4): 16 fragment receipts + 4 phase-2 part receipts per buffer */
 export const RECEIPTS = 20;

@@ -179,7 +179,7 @@ export const CU_KINDS: Record<string, CuKind> = {
 };
 
 /**
- * D9 (founder 2026-11-04; re-measured 2026-11-09 by lane run2 relayer): the deposit's limit DEPOSIT_CU (chain/ix.ts)
+ * D9 (founder 2026-11-04; re-measured 2026-11-09 by lane run2 relayer; D36, 2026-11-10): the deposit's limit DEPOSIT_CU (chain/ix.ts)
  * follows the same rule, over the deposit's own base and tries; one value for every deposit.
  * The tries: a deposit searches the config PDA of its era and the tree PDA of the current tree, and a deposit that
  * closes a tree also the next tree's (value_pool/ix.rs cfg_era, place). These bumps do not vary with the payment: they
@@ -193,13 +193,16 @@ export const CU_KINDS: Record<string, CuKind> = {
  * 301,194 to 301,550 (fee 0, 1,600 deposits) and 303,553 to 303,957 (fee 100 or 500 bps: the third system CPI, to the
  * treasury); with a transfer back in the same transaction (a one-time key's refund) 302,033 to 302,380 (fee 0) and
  * 304,393 to 304,785; a deposit that closes a tree 305,342 to 305,818 over 32 rollovers (m05; 305,551 to 305,818 when
- * the queue is empty: it then also finalizes the closed tree), the largest. 3 failed tries measured 4,491 to 4,497 CU
- * (PDA_TRY_CU 1,500 each). Limit: (305,900 + 16 x 1,500) x 1.1, rounded up to 1,000 = 363,000. At 310,000 the
+ * the queue is empty: it then also finalizes the closed tree); and that rollover with an empty queue AND a transfer
+ * back in the same transaction 306,376 to 306,668 (fee 100 and 500 bps, 32 rollovers per fee, 2026-11-09,
+ * logs/run2/relayer/rm1-litesvm.log), the largest: base 306,700 (D36, founder 2026-11-10; the base was 305,900 and
+ * the limit 363,000 before that shape was measured, D33). 3 failed tries measured 4,491 to 4,497 CU
+ * (PDA_TRY_CU 1,500 each). Limit: 306,700 + 16 x 1,500 = 330,700, plus 10 % (33,070) = 363,770, rounded up to 1,000 = 364,000. At 310,000 the
  * rollover with an empty queue ran out of compute (m03: the program had 309,700 left after the two budget
  * instructions); D9's 332,000 covered the fee-0 deposit alone (301,478, 2026-11-04) by the same rule without tries.
  */
 export const DEPOSIT_TRIES = 16;
-export const DEPOSIT_KIND: CuKind = { base: 305_900, tries: DEPOSIT_TRIES };
+export const DEPOSIT_KIND: CuKind = { base: 306_700, tries: DEPOSIT_TRIES };
 
 /** the limit of a kind: (base + its failed tries) plus the margin, rounded up to 1,000 CU (integers throughout) */
 export function cuLimitFor(k: CuKind): number {

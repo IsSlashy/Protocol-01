@@ -342,10 +342,14 @@ describe('D9: the deposit limit (run2 relayer, 2026-11-09)', () => {
   const u32 = (n: number) => u64(n).subarray(0, 4);
   const enc = (t: string) => new TextEncoder().encode(t);
 
-  it('DEPOSIT_CU is the rule of fix 8 over the deposit base and its tries: 363,000', () => {
-    expect(DEPOSIT_KIND).toEqual({ base: 305_900, tries: DEPOSIT_TRIES });
+  it('DEPOSIT_CU is the rule of fix 8 over the deposit base and its tries: 364,000 (D36)', () => {
+    expect(DEPOSIT_KIND).toEqual({ base: 306_700, tries: DEPOSIT_TRIES });
     expect(DEPOSIT_CU).toBe(cuLimitFor(DEPOSIT_KIND));
-    expect(DEPOSIT_CU).toBe(363_000);
+    expect(DEPOSIT_CU).toBe(364_000);
+    // the rule by hand: 306,700 + 16 x 1,500 = 330,700, plus 10 % (33,070) = 363,770, rounded up to 1,000
+    expect(cuLimitFor({ base: 306_700, tries: 16 })).toBe(364_000);
+    // the base before the rollover with a transfer back was measured (D33) gives 363,000: that shape moves the limit
+    expect(cuLimitFor({ base: 305_900, tries: 16 })).toBe(363_000);
   });
 
   it('DEPOSIT_TRIES is the most failed tries of one deposit on this program id, eras 0..7 and trees 0..255 (16; 10 over eras 0..3 and trees 0..63)', () => {
