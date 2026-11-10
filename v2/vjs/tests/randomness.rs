@@ -32,7 +32,7 @@ use p01_compact_v2::merkle::{leaf_salt, salted_leaf_hash, tree_id, CapTree};
 use p01_compact_v2::ntt;
 use p01_compact_v2::params::*;
 use p01_compact_v2::proof::ProofView;
-use p01_compact_v2::prover::{prove, AirProver, Csprng, ProverInput, TraceLde};
+use p01_compact_v2::prover::{prove, AirProver, Csprng, ProverInput, Trace, TraceLde};
 use p01_compact_v2::shape::FixedArray;
 use p01_compact_v2::statement::digest_for_proof;
 use p01_compact_v2::test_air::HashDrbg;
@@ -439,6 +439,9 @@ impl<S: Shape> AirV2 for ShortMask<S> {
 
 impl<S: Shape> AirProver for ShortMask<S> {
     const WITNESS_ROWS: usize = S::MAX_WITNESS_ROWS + 1;
+    fn rows_hold(trace: &Trace, pi: &S::PiFelts) -> bool {
+        <VjsAir<S> as AirProver>::rows_hold(trace, pi)
+    }
     fn composition_on_lde(lde: &TraceLde<'_, S>, alphas: &S::Alphas, pi: &S::PiFelts) -> Vec<Ext> {
         <VjsAir<S> as AirProver>::composition_on_lde(lde, alphas, pi)
     }
@@ -451,6 +454,9 @@ fn an_air_that_leaves_fewer_than_the_minimum_mask_rows_is_refused<S: Shape>() {
         c.resize(<ShortMask<S> as AirProver>::WITNESS_ROWS, Felt::ZERO);
     }
     let st = statement::<S>(&sc().p);
+    // The row check holds (the VJS check reads the first WITNESS_ROWS rows and
+    // no constraint reads the extra one): the refusal is the mask-row guard's.
+    assert!(<ShortMask<S> as AirProver>::rows_hold(&trace, &st.to_felts().unwrap()));
     let input = ProverInput { trace: &trace, public_inputs: &st, deployment: &DEPLOYMENT, submitter: &SUBMITTER };
     assert_eq!(prove::<ShortMask<S>, H, _>(&input, &mut source()).map(|p| p.len()), Err(Error::Air));
     // And the VJS AIR itself keeps at least the minimum on both shapes.

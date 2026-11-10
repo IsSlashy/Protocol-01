@@ -17,7 +17,7 @@ use p01_compact_v2::air::AirV2;
 use p01_compact_v2::layout::*;
 use p01_compact_v2::params::*;
 use p01_compact_v2::proof::ProofView;
-use p01_compact_v2::prover::{prove, prove_with_fault, AirProver, Fault, ProverInput, TraceLde};
+use p01_compact_v2::prover::{prove, prove_with_fault, AirProver, Fault, ProverInput, Trace, TraceLde};
 use p01_compact_v2::shape::{fragment_queries, FixedArray};
 use p01_compact_v2::statement::{digest_for_proof, PublicStatement};
 use p01_compact_v2::test_air::{build_trace, test_num_pi, TestAir, TEST_CIRCUIT_ALT};
@@ -96,6 +96,9 @@ impl<S: Shape> AirV2 for Offset<S> {
 
 impl<S: Shape> AirProver for Offset<S> {
     const WITNESS_ROWS: usize = <VjsAir<S> as AirProver>::WITNESS_ROWS;
+    fn rows_hold(trace: &Trace, pi: &S::PiFelts) -> bool {
+        <VjsAir<S> as AirProver>::rows_hold(trace, pi)
+    }
     fn composition_on_lde(lde: &TraceLde<'_, S>, alphas: &S::Alphas, pi: &S::PiFelts) -> Vec<Ext> {
         let mut q = <VjsAir<S> as AirProver>::composition_on_lde(lde, alphas, pi);
         for v in q.iter_mut() {

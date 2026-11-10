@@ -447,7 +447,7 @@ mod prover_half {
     use p01_compact_v2::domain::SHIFT;
     use p01_compact_v2::ntt::{self, WideSum as Wide};
     use p01_compact_v2::params::EXT_DEGREE;
-    use p01_compact_v2::prover::{AirProver, TraceLde};
+    use p01_compact_v2::prover::{AirProver, Trace, TraceLde};
 
     /// The events of every event row, flattened once per proof in
     /// `constraints::events` order: (event row, channel, form).
@@ -488,9 +488,20 @@ mod prover_half {
     impl<S: Shape> AirProver for VjsAir<S> {
         const WITNESS_ROWS: usize = WITNESS_ROWS;
 
-        /// `constraints::composition` at every point of D0, computed as the
-        /// same field sum in another order (lane prover, decision D13; the
-        /// proof bytes are held to those of 516b914e by `tests/prover_bytes.rs`):
+        /// The row check (founder decision D21): `trace::check_rows`, every
+        /// transition on rows 0..W - 1 and every event of each event row,
+        /// with the statement's public inputs, stopping at the first
+        /// constraint that fails.
+        fn rows_hold(trace: &Trace, pi: &S::PiFelts) -> bool {
+            let () = Self::FITS;
+            let p: [Felt; pi::COUNT] = core::array::from_fn(|k| pi.as_ref()[k]);
+            crate::trace::check_rows(&trace.columns, &p, |_| false)
+        }
+
+        /// `constraints::composition` at every point of the view (D_q in
+        /// `prove`, founder decision D21; all of D0 in some tests), computed
+        /// as the same field sum in another order (lane prover, decision D13;
+        /// the proof bytes are held to those of 516b914e by `tests/prover_bytes.rs`):
         ///
         ///   q(x) = zt_inv·sum_t alpha_t C_t + sum_e ev_inv_e·sum_ch alpha_ch F_(e,ch)
         ///        = zt_inv·sum_t alpha_t C_t + sum_ch alpha_ch·(sum_e ev_inv_e F_(e,ch)),
@@ -501,23 +512,25 @@ mod prover_half {
         /// form F serves a channel at several event rows, so the inner sum is
         /// taken per (channel, form) pair as F·(sum of ev_inv_e over its rows):
         /// one evaluation of F per pair instead of one per row. The event
-        /// denominators come from one table: with g = omega^B (B = |D0| / n)
-        /// and x_p = 7·omega^p,
+        /// denominators come from one table: the view's N points are x_p =
+        /// 7·w^p with w of order N, g = w^B (B = N / n), and
         ///
-        ///   1 / (x_p - g^r) = g^(-r) / (x_((p - B r) mod |D0|) - 1),
+        ///   1 / (x_p - g^r) = g^(-r) / (x_((p - B r) mod N) - 1),
         ///
-        /// so one batch inversion of the |D0| values x_j - 1 serves the 48
+        /// so one batch inversion of the N values x_j - 1 serves the 48
         /// event rows (one product per row and point). Field arithmetic is
         /// exact, so every value equals the one `constraints::composition`
-        /// gives (`tests/equivalence.rs` holds the two at points of D0).
+        /// gives (`tests/equivalence.rs` holds the two at points of D0, and
+        /// `tests/composition_domain.rs` the view on D_q to the one on D0).
         fn composition_on_lde(lde: &TraceLde<'_, S>, alphas: &S::Alphas, pi: &S::PiFelts) -> Vec<Ext> {
             let () = Self::FITS;
             let g = S::OMEGA_TRACE;
             let xs = lde.points();
-            let n = S::LDE_SIZE;
+            // N, a power of two from n to |D0| (`TraceLde::new`).
+            let n = xs.len();
             let alphas = alphas.as_ref();
             let p: [Felt; pi::COUNT] = core::array::from_fn(|k| pi.as_ref()[k]);
-            // The period-32 columns repeat every |D0| / 128 points (x^128 has that order).
+            // The period-32 columns repeat every N / 128 points (x^128 has that order).
             let period = n / 128;
             let per_table: Vec<constraints::Periodic<Felt>> = (0..period)
                 .map(|q| {
@@ -526,7 +539,7 @@ mod prover_half {
                     constraints::periodic_from_indicators(&ind)
                 })
                 .collect();
-            // 1/Z_T = P(x)/(x^n - 1), P = prod_{i >= W - 1} (X - g^i), evaluated on D0.
+            // 1/Z_T = P(x)/(x^n - 1), P = prod_{i >= W - 1} (X - g^i), evaluated at the view's points.
             let mut pex = vec![Felt::ONE];
             let mut gi = g.exp((WITNESS_ROWS - 1) as u64);
             for _ in WITNESS_ROWS - 1..TRACE_ROWS {
@@ -538,15 +551,16 @@ mod prover_half {
                 pex = nx;
                 gi *= g;
             }
-            let pex_lde = ntt::coset_evaluate(&pex, S::LDE_LOG2, SHIFT);
-            let zn: Vec<Felt> = (0..32).map(|q| xs[q].exp(TRACE_ROWS as u64) - Felt::ONE).collect();
+            let pex_lde = ntt::coset_evaluate(&pex, n.trailing_zeros(), SHIFT);
+            // x^n repeats every B = N / n points (32 on D0, 8 on D_q).
+            let blowup = n / TRACE_ROWS;
+            let zn: Vec<Felt> = (0..blowup).map(|q| xs[q].exp(TRACE_ROWS as u64) - Felt::ONE).collect();
             let zn_inv = ntt::batch_inverse(&zn).expect("x^n != 1 on the coset");
             // The event denominators: u_j = 1 / (x_j - 1), and per event row
             // the scale g^(-r_e) and the index shift B·r_e.
             let xm1: Vec<Felt> = xs.iter().map(|&x| x - Felt::ONE).collect();
             let u = ntt::batch_inverse(&xm1).expect("1 is not on the coset 7·<omega>");
             drop(xm1);
-            let blowup = n / TRACE_ROWS;
             let ev_scale: [Felt; NUM_EVENT_ROWS] =
                 core::array::from_fn(|e| g.exp(EVENT_ROWS[e] as u64).inv().expect("a root of unity is non-zero"));
             let ev_shift: [usize; NUM_EVENT_ROWS] = core::array::from_fn(|e| (blowup * EVENT_ROWS[e]) % n);
@@ -576,8 +590,8 @@ mod prover_half {
                     }
                     prod
                 });
-                let zt_inv = ntt::mul(pex_lde[pt], zn_inv[pt % 32]);
-                let tv = transition_values(&per_table[pt % period], &reset, &cur, &nxt);
+                let zt_inv = ntt::mul(pex_lde[pt], zn_inv[pt & (blowup - 1)]);
+                let tv = transition_values(&per_table[pt & (period - 1)], &reset, &cur, &nxt);
                 let mut ev = [Wide::ZERO; CHANNELS];
                 for &(ch, form, start, len) in groups.iter() {
                     let rows = &group_rows[start..start + len];

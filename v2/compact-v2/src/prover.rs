@@ -70,43 +70,77 @@ impl Trace {
     }
 }
 
-/// Read-only view of the constrained columns' low-degree extension on D0, in
-/// natural order (position p is the point x_p = 7·omega^p), for the AIR.
+/// log2 |D_q|, the composition domain (founder decision D21): the smallest
+/// power of two at or above `S::COMPOSITION_DEGREE_BOUND`. D_q is the coset
+/// 7·<omega^s> of |D_q| points, s = |D0| / |D_q|, so its point p is position
+/// p·s of D0: every s-th point of D0. Profile V61: 2^15 = 32,768 points,
+/// every fourth point of D0 (bound 31,907, |D0| = 131,072).
+pub const fn composition_domain_log2<S: Shape>() -> u32 {
+    let log2 = S::COMPOSITION_DEGREE_BOUND.next_power_of_two().trailing_zeros();
+    // D_q determines a polynomial of degree < the bound, lies inside D0, and
+    // its group holds g = omega^BLOWUP (|D_q| >= n).
+    assert!(log2 >= S::TRACE_LEN_LOG2 && log2 <= S::LDE_LOG2, "D_q must hold n to |D0| points");
+    log2
+}
+
+/// |D_q| (founder decision D21; V61: 32,768).
+pub const fn composition_domain_size<S: Shape>() -> usize {
+    1 << composition_domain_log2::<S>()
+}
+
+/// s = |D0| / |D_q|: positions of D0 per point of D_q (V61: 4).
+pub const fn composition_domain_stride<S: Shape>() -> usize {
+    S::LDE_SIZE >> composition_domain_log2::<S>()
+}
+
+const _: () = assert!(composition_domain_size::<ProfileV61>() == 32_768 && composition_domain_stride::<ProfileV61>() == 4);
+
+/// Read-only view of the constrained columns' low-degree extension for the
+/// AIR, at the points of a coset 7·<omega^s> of D0's group: the columns hold
+/// their |D0| values on D0 (natural order, position j is 7·omega^j), and
+/// point p of the view (x_p = 7·omega^(p·s)) reads position p·s. [`prove`]
+/// builds the view on D_q ([`composition_domain_size`] points, founder
+/// decision D21); an AIR's tests can build one on all of D0 (s = 1).
 pub struct TraceLde<'a, S: Shape> {
     cols: &'a [Vec<Felt>],
     xs: &'a [Felt],
+    stride_log2: u32,
     _shape: PhantomData<S>,
 }
 
 impl<'a, S: Shape> TraceLde<'a, S> {
     /// A view of `cols` (the |D0| values of each constrained column on D0,
-    /// natural order) and of the points `xs` of D0. [`prove`] builds it; an
-    /// AIR's tests can build one to check `composition_on_lde` against
-    /// `AirV2::quotient_at_z`. `None` unless there are `S::CONSTRAINED_COLUMNS`
-    /// columns and every slice has `S::LDE_SIZE` values.
+    /// natural order) at the points `xs`, the coset 7·<omega^s> in natural
+    /// order with s = |D0| / xs.len() (the points themselves are not checked).
+    /// [`prove`] builds it on D_q; an AIR's tests can build one on D0 or on D_q
+    /// to check `composition_on_lde` against `AirV2::quotient_at_z`. `None`
+    /// unless there are `S::CONSTRAINED_COLUMNS` columns of `S::LDE_SIZE`
+    /// values each and xs.len() is a power of two from n to |D0|.
     pub fn new(cols: &'a [Vec<Felt>], xs: &'a [Felt]) -> Option<Self> {
+        let m = xs.len();
         let ok = cols.len() == S::CONSTRAINED_COLUMNS
             && cols.iter().all(|c| c.len() == S::LDE_SIZE)
-            && xs.len() == S::LDE_SIZE;
-        ok.then_some(TraceLde { cols, xs, _shape: PhantomData })
+            && m.is_power_of_two()
+            && (S::TRACE_LEN..=S::LDE_SIZE).contains(&m);
+        ok.then(|| TraceLde { cols, xs, stride_log2: S::LDE_LOG2 - m.trailing_zeros(), _shape: PhantomData })
     }
 
     /// T_c(x_p).
     #[inline]
     pub fn cur(&self, c: usize, p: usize) -> Felt {
-        self.cols[c][p]
+        self.cols[c][p << self.stride_log2]
     }
-    /// T_c(g·x_p): g = omega^BLOWUP, so g·x_p is position p + BLOWUP.
+    /// T_c(g·x_p): g = omega^BLOWUP, so g·x_p is position p·s + BLOWUP of D0.
     #[inline]
     pub fn next(&self, c: usize, p: usize) -> Felt {
-        self.cols[c][(p + BLOWUP) & (S::LDE_SIZE - 1)]
+        self.cols[c][((p << self.stride_log2) + BLOWUP) & (S::LDE_SIZE - 1)]
     }
     /// x_p.
     #[inline]
     pub fn x(&self, p: usize) -> Felt {
         self.xs[p]
     }
-    /// All the points of D0, natural order.
+    /// All the points of the view, natural order.
     pub fn points(&self) -> &[Felt] {
         self.xs
     }
@@ -122,12 +156,30 @@ pub trait AirProver: AirV2 {
     /// `S::MASK_ROWS_MIN` of them (WITNESS_ROWS > `S::MAX_WITNESS_ROWS`).
     const WITNESS_ROWS: usize;
 
+    /// The row check (founder decision D21): every transition and boundary
+    /// constraint of the AIR evaluated on the witness rows of `trace`, row by
+    /// row, with the statement's public inputs `pi` and no randomness.
+    /// [`prove`] calls it on a well-formed trace before it draws anything and
+    /// refuses with `Error::Air`, having drawn, committed and returned
+    /// nothing, when it returns false.
+    ///
+    /// Contract: true only if every constraint numerator vanishes at every
+    /// root of its zerofier on this trace, so that, whatever the mask rows,
+    /// the composition polynomial is a polynomial; the AIR's degree analysis
+    /// must then keep it below `S::COMPOSITION_DEGREE_BOUND`. [`prove`]
+    /// evaluates q on D_q alone, which sees q modulo X^|D_q| - 7^|D_q|: its
+    /// tail check refuses a q with a coefficient at an index from the bound
+    /// to |D_q| - 1, but a q that is not a polynomial can alias on D_q to one
+    /// below the bound. That is why this check, not the tail check, is what
+    /// refuses a broken witness.
+    fn rows_hold(trace: &Trace, pi: &<Self::Shape as Shape>::PiFelts) -> bool;
+
     /// The composition polynomial q = sum_i alpha_i C_i / Z_i + boundary
-    /// terms, evaluated on D0 in natural order: |D0| values in F_p^4. It must
-    /// agree with `AirV2::quotient_at_z` as a polynomial. [`prove`]
-    /// interpolates it and refuses when its degree reaches
-    /// `S::COMPOSITION_DEGREE_BOUND`: with a witness that breaks a constraint,
-    /// C_i / Z_i is not a polynomial and the interpolant has full degree.
+    /// terms, evaluated at the points of the view in natural order: one value
+    /// in F_p^4 per point (`lde.points().len()` of them). It must agree with
+    /// `AirV2::quotient_at_z` as a rational function. [`prove`] hands it the
+    /// view on D_q, interpolates the values and refuses when the interpolant
+    /// has a coefficient at `S::COMPOSITION_DEGREE_BOUND` or above.
     fn composition_on_lde(
         lde: &TraceLde<'_, Self::Shape>,
         alphas: &<Self::Shape as Shape>::Alphas,
@@ -384,13 +436,14 @@ pub fn deep_layer0<S: Shape>(
 /// stage ends. The numbers are SPEC.md §6.4's steps.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Stage {
-    /// Steps 1 and 2: the statement salt and digest, the prover's randomness.
+    /// The input checks with the AIR's row check (founder decision D21), then
+    /// steps 1 and 2: the statement salt and digest, the prover's randomness.
     Setup,
     /// Step 3: the trace-tree columns to coefficients, their LDE on D0.
     TraceLde,
     /// Step 4: the trace tree (leaf salts, leaves, nodes).
     TraceTree,
-    /// Step 6: q on D0 from the AIR.
+    /// Step 6: q on D_q (every s-th point of D0) from the AIR.
     Composition,
     /// Step 6: q to coefficients, its degree check, the randomized split.
     CompositionSplit,
@@ -508,9 +561,11 @@ pub fn prove_with_fault<A: AirProver, H: Sha256, R: Csprng>(
 ///
 /// Refuses (and publishes nothing) when the trace is not the AIR's witness
 /// rows (`Trace::is_well_formed`), when the statement names another circuit
-/// than `A` or carries non-zero padding, and when the composition polynomial
-/// reaches `S::COMPOSITION_DEGREE_BOUND`, which is what a witness that breaks
-/// the AIR produces.
+/// than `A` or carries non-zero padding, when the AIR's row check
+/// ([`AirProver::rows_hold`]) finds a constraint that fails on the witness
+/// rows (before anything is drawn), and when the interpolant of q on D_q has
+/// a coefficient at `S::COMPOSITION_DEGREE_BOUND` or above. The refusals are
+/// `Error::Air` or `Error::PublicInputs`, which carry no witness value.
 pub fn prove<A: AirProver, H: Sha256, R: Csprng>(input: &ProverInput<'_, A::Shape>, rng: &mut R) -> Result<Vec<u8>, Error> {
     prove_steps::<A::Shape, A, H, R, Honest>(input, rng, &Honest)
 }
@@ -533,6 +588,14 @@ fn prove_steps<S: Shape, A: AirProver<Shape = S>, H: Sha256, R: Csprng, K: StepH
     let pi = input.public_inputs.to_felts()?;
     if pi.as_ref()[A::NUM_PUBLIC_INPUTS..].iter().any(|v| !v.is_zero()) {
         return Err(Error::PublicInputs);
+    }
+    // The AIR's row check (founder decision D21), before any draw: step 6
+    // evaluates q on D_q alone, whose tail check cannot see every witness
+    // that breaks a constraint (q is then not a polynomial, and it can alias
+    // on D_q to one below the bound). This check refuses every such witness,
+    // with nothing drawn, committed or returned.
+    if !A::rows_hold(input.trace, &pi) {
+        return Err(Error::Air);
     }
 
     // 1. The statement salt and the salted digest.
@@ -587,10 +650,21 @@ fn prove_steps<S: Shape, A: AirProver<Shape = S>, H: Sha256, R: Csprng, K: StepH
     let mut alphas = S::Alphas::filled(Ext::ZERO);
     ts.draw_composition_coeffs(alphas.as_mut())?;
 
-    // 6. q from the AIR, its degree checked, the randomized split, the chunks' LDE.
-    let view = TraceLde::<S> { cols: &lde[..S::CONSTRAINED_COLUMNS], xs: &xs, _shape: PhantomData };
+    // 6. q from the AIR on D_q, its degree checked, the randomized split, the
+    //    chunks' LDE. D_q is every s-th point of D0 (founder decision D21).
+    //    The row check passed, so q is a polynomial of degree < the bound <=
+    //    |D_q|: its values on D_q determine it, and the coefficients are the
+    //    ones its values on all of D0 would give.
+    let stride = composition_domain_stride::<S>();
+    let xq: Vec<Felt> = xs.iter().step_by(stride).copied().collect();
+    let view = TraceLde::<S> {
+        cols: &lde[..S::CONSTRAINED_COLUMNS],
+        xs: &xq,
+        stride_log2: stride.trailing_zeros(),
+        _shape: PhantomData,
+    };
     let q_evals = A::composition_on_lde(&view, &alphas, &pi);
-    if q_evals.len() != S::LDE_SIZE {
+    if q_evals.len() != composition_domain_size::<S>() {
         return Err(Error::Air);
     }
     hook.stage_done(Stage::Composition);

@@ -3,7 +3,10 @@
 //! - a constraint that reads a mask row (A4b) cannot be met: the prover's
 //!   mask rows are random, so an AIR with one more constraint on the
 //!   transition from the last witness row into mask row W is refused
-//!   by `prove`; the same constraint one row earlier proves and verifies;
+//!   by `prove`; the same constraint one row earlier proves and verifies.
+//!   The row check (founder decision D21) cannot see a mask row, so what
+//!   refuses it is the prover's tail check on D_q: one pole cannot alias
+//!   there, which shows that check still runs;
 //! - a composition polynomial at the degree bound (A4c) is refused: the VJS
 //!   composition plus alpha_0 x^31,907 is refused, plus alpha_0 x^31,906
 //!   proves and verifies (the verifier adding the same term at z).
@@ -15,7 +18,7 @@ use core::marker::PhantomData;
 use common::*;
 use p01_compact_v2::air::AirV2;
 use p01_compact_v2::params::ProfileV61;
-use p01_compact_v2::prover::{prove, AirProver, ProverInput, TraceLde};
+use p01_compact_v2::prover::{prove, AirProver, ProverInput, Trace, TraceLde};
 use p01_compact_v2::shape::Shape;
 use p01_compact_v2::verify::verify_proof;
 use p01_compact_v2::Error;
@@ -51,6 +54,9 @@ impl<const ROW: usize> AirV2 for ExtraRow<ROW> {
 
 impl<const ROW: usize> AirProver for ExtraRow<ROW> {
     const WITNESS_ROWS: usize = WITNESS_ROWS;
+    fn rows_hold(trace: &Trace, pi: &<ProfileV61 as Shape>::PiFelts) -> bool {
+        VjsAirV61::rows_hold(trace, pi)
+    }
     fn composition_on_lde(lde: &TraceLde<'_, ProfileV61>, alphas: &<ProfileV61 as Shape>::Alphas, pi: &<ProfileV61 as Shape>::PiFelts) -> Vec<Ext> {
         let mut q = VjsAirV61::composition_on_lde(lde, alphas, pi);
         let r = g().exp(ROW as u64);
@@ -83,6 +89,9 @@ impl<const D: u64> AirV2 for Degree<D> {
 
 impl<const D: u64> AirProver for Degree<D> {
     const WITNESS_ROWS: usize = WITNESS_ROWS;
+    fn rows_hold(trace: &Trace, pi: &<ProfileV61 as Shape>::PiFelts) -> bool {
+        VjsAirV61::rows_hold(trace, pi)
+    }
     fn composition_on_lde(lde: &TraceLde<'_, ProfileV61>, alphas: &<ProfileV61 as Shape>::Alphas, pi: &<ProfileV61 as Shape>::PiFelts) -> Vec<Ext> {
         let mut q = VjsAirV61::composition_on_lde(lde, alphas, pi);
         for (p, v) in q.iter_mut().enumerate() {
@@ -102,7 +111,12 @@ fn prove_with<A: AirProver<Shape = ProfileV61>>(sc: &Scenario, tag: &str) -> Res
 #[test]
 fn a_constraint_that_reads_a_mask_row_is_refused() {
     let sc = payment();
-    // Row W - 1 -> W: BAL of mask row W is random.
+    // Row W - 1 -> W: BAL of mask row W is random. The witness passes the row
+    // check (its rows hold every constraint; the extra one reads a mask row),
+    // so the refusal is the tail check's.
+    let b = honest(&sc);
+    let pf = statement::<ProfileV61>(&b.public).to_felts().unwrap();
+    assert!(<ExtraRow<{ WITNESS_ROWS - 1 }> as AirProver>::rows_hold(&b.trace, &pf));
     assert_eq!(prove_with::<ExtraRow<{ WITNESS_ROWS - 1 }>>(&sc, "mask").err(), Some(Error::Air));
     // Control: the same constraint on the last witness transition proves and verifies.
     let proof = prove_with::<ExtraRow<{ WITNESS_ROWS - 2 }>>(&sc, "no-mask").expect("control");
