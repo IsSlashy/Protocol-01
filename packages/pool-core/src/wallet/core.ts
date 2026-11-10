@@ -8,7 +8,8 @@ import { Keypair, PublicKey } from '@solana/web3.js';
 import { fromHex, toHex } from '../felt';
 import { sha256 } from '@noble/hashes/sha2.js';
 import { NoteHashes } from '../hashes';
-import { betaI, betaStatic, claimSecrets, depI, depositKeySeed, deriveKeys, msFromWords, newMasterSecret, reqI, wordsOf, type MasterKeys, type WalletMode } from '../keys';
+import { betaI, betaStatic, claimSecrets, depI, depositKeySeed, deriveKeys, holdKey, msFromWords, newMasterSecret, reqI, wordsOf, type MasterKeys, type WalletMode } from '../keys';
+import { holdDetail, holdStatus, noteOrigins, originsOf, type HoldInput, type HoldView } from '../hold';
 import { shortLinkPayload, shortLinkSecrets, shortLinkWalletKey, type ShortLinkKind } from '../shortLink';
 import { lockClaimLink, lockDraftData, lockDraftOf, xLockOwner, xLockWalletKey, type LockDraft } from '../xlock';
 import { decodeRequest, depositX, encodeRequest, freshNoteSecrets, freshRequestSecret, type OwnNote } from '../notes';
@@ -25,7 +26,7 @@ import { ROUTE_NOTICE_PLAIN } from '../transport/ohttp';
 import { isCatchingUp } from '../transport/http';
 import { buildAttempt, encodeStatement, planVjs, residualR4, writeHandoff, PlanError, pkLimbs, type Attempt, type BuilderContext, type Payee, type RootContext, type VjsPlan } from '../vjs';
 import { decodeSubmission, encodeSubmission, type Submission } from '../relayer/submission';
-import { MAX_AUTO_RETRIES, mintedValue, OWN_EXIT_CAP_MAX_SECONDS, OWN_EXIT_CAP_MIN_SECONDS, V1_POOL_DENOMINATIONS, type PoolParams } from '../constants';
+import { HOLD_FORCE_ACK, HOLD_SCOPE, MAX_AUTO_RETRIES, mintedValue, OWN_EXIT_CAP_MAX_SECONDS, OWN_EXIT_CAP_MIN_SECONDS, V1_POOL_DENOMINATIONS, type PoolParams } from '../constants';
 import { mergeNoteCopies, noteFromEntry, scanEvents, type RecoverScan, type StaticScan } from './scan';
 import type { Balance, ClaimRefund, CreatedWallet, DepositSigner, OneTimeKeys, PaymentPlan, PayTo, PreparedPayment, SendResult, StyxEvent, StyxListener, StyxWalletDeps } from './types';
 import { claimExpiry, claimNoteFromLink, decodeClaimLink, encodeClaimLink, newLinkKey, refundNote, type ClaimLink } from '../claim';
@@ -95,6 +96,17 @@ export const SELF_SUBMIT_FUND_LAMPORTS = 1_240_648_680n;
 export const SELF_SUBMIT_F_SHARE_LAMPORTS = 649_062n;
 /** after a restore from the words, the static addresses 1..STATIC_GAP are scanned even without a vault entry (M19 (iii)) */
 const STATIC_GAP = 3;
+/**
+ * The hold on money just added (D45): when this device first saw each payment request, one sealed row of the device's
+ * own storage (never in a backup, never sent): a map from a keyed hash of the request to unix seconds.
+ */
+const REQSEEN_KEY = 'wallet:reqseen';
+const REQSEEN_MAX = 512;
+/** D39: the forced sends of this device, one sealed row of the device's own storage (never in a backup, never sent) */
+const HOLD_LOG_KEY = 'wallet:hold-log';
+const HOLD_LOG_MAX = 200;
+/** D39: what a caller hands prepare to send a held payment now (constants.HOLD_FORCE_ACK) */
+export interface ForceHeld { ack: string; planId: string; reason: string }
 /** keep-windows 2026-10-15: how long the check waits before it reads the accumulator again (a read behind the mirror) */
 const REREAD_MS = 2_000;
 
@@ -119,11 +131,31 @@ export function createStyxWallet(deps: StyxWalletDeps) {
   let params: PoolParams | null = null;
   const replica = new PoolReplica(h);
   interface Running { at: Attempt; pub: Uint8Array; proof: Promise<Uint8Array>; cancel: () => void; startedAt: number }
-  interface GuardArgs { kind: GuardInput['kind']; amount: bigint; recipient: string | undefined; spends: OwnNote[] }
-  interface Prep { plan: PaymentPlan; payee: Payee; startedAt: number; submitter: Uint8Array; guard: GuardArgs; ctx?: BuilderContext; vp?: VjsPlan; next?: Running; pad?: Uint8Array }
+  interface GuardArgs { kind: GuardInput['kind']; amount: bigint; recipient: string | undefined; spends: OwnNote[]; requestSeenAt?: number }
+  /** `forced` (D39): the user forced this held payment (prepare's forceHeld); `forcedReason`: what the device keeps of it */
+  interface Prep { plan: PaymentPlan; payee: Payee; startedAt: number; submitter: Uint8Array; guard: GuardArgs; ctx?: BuilderContext; vp?: VjsPlan; next?: Running; pad?: Uint8Array; forced?: boolean; forcedReason?: string; forcedLogged?: boolean }
   const prepared = new Map<string, Prep>();
-  /** WP10d point 59: when this wallet first saw each request (local only) */
+  /**
+   * WP10d point 59, D45: when this wallet first saw each request, by a keyed hash of its text (local only). Kept in the
+   * device's storage (REQSEEN_KEY) so a reload does not forget it: a request seen again later would look newer than
+   * the deposit made to pay it.
+   */
   const requestSeen = new Map<string, number>();
+  const requestKey = (text: string) => toHex(sha256(new Uint8Array([...holdKey(need(msMem, 'keys')), ...new TextEncoder().encode(`P01/v2/reqseen\0${text.trim()}`)])).subarray(0, 12));
+  /** The moment this wallet first saw request `text`: the earliest of what it kept, `hint` (a caller that saw it sooner) and now. */
+  function requestFirstSeen(text: string, hint?: number): number {
+    const key = requestKey(text);
+    const had = requestSeen.get(key);
+    const seen = Math.min(hint ?? Number.POSITIVE_INFINITY, had ?? now());
+    if (had !== seen) {
+      requestSeen.set(key, seen);
+      const rows = [...requestSeen].sort((a, b) => b[1] - a[1]).slice(0, REQSEEN_MAX);
+      void deps.storage.put(REQSEEN_KEY, new TextEncoder().encode(JSON.stringify(Object.fromEntries(rows)))).catch(() => {});
+    }
+    return seen;
+  }
+  /** the deposits a wallet signed in this session, by entry id: when the signature came back (the hold counts from it) */
+  const signedAt = new Map<string, number>();
 
   /** WP10d point 60 (b): a one-time PK for a VJS that claims nothing, when the pool's claims switch is on */
   function padKey(): Uint8Array | undefined {
@@ -245,6 +277,7 @@ export function createStyxWallet(deps: StyxWalletDeps) {
     let sig: string;
     try {
       sig = await signer.sendDeposit(door, x);
+      signedAt.set(id, now());
     } catch (e) {
       // [2026-10-09] Refused in the wallet (or not enough SOL to sign): nothing was broadcast, so the entry must not
       // hold this wallet's next deposit for an hour nor count as money at risk. Its secrets stay: an x that never
@@ -274,6 +307,12 @@ export function createStyxWallet(deps: StyxWalletDeps) {
     vault = new Vault(deps.storage, deps.media, keys.bk, rng, m);
     await vault.load();
     await repairNotes(vault);
+    // D45: the requests this device saw before, and when
+    requestSeen.clear();
+    try {
+      const b = await deps.storage.get(REQSEEN_KEY);
+      if (b) for (const [k, t] of Object.entries(JSON.parse(new TextDecoder().decode(b)) as Record<string, number>)) if (Number.isFinite(t)) requestSeen.set(k, t);
+    } catch { /* an unreadable row: the requests count as first seen now */ }
     params = await deps.chain.params();
     unsubscribeLogs?.();
     // landings learned from one continuous subscription to the pool program's logs, matched locally; a polled feed
@@ -537,10 +576,62 @@ export function createStyxWallet(deps: StyxWalletDeps) {
     return cp ? { tree: cp.tree, count: cp.count, unixTs: Number(cp.unixTs) } : undefined;
   }
 
-  function guardFor(kind: GuardInput['kind'], amount: bigint, recipient: string | undefined, spends: OwnNote[], planId = '', phase: 'plan' | 'send' | 'recheck' = 'plan', at?: Attempt): GuardVerdict {
+  /**
+   * The hold on money just added (hold.ts): the user's deposits as the synced chain data shows them (matched by X or
+   * by leaf to the vault's deposits, the migrations and the deposit notes found from the words), and those this wallet
+   * sent that no synced window shows yet. Local data and the bulk-synced pool only: no read is made for it.
+   */
+  function ownHold(): HoldInput['own'] {
+    const v = need(vault, 'record');
+    const xs = new Set<string>();
+    const leaves = new Set<string>();
+    const sent: { x: string; sentAt: number }[] = [];
+    for (const e of v.all()) {
+      if ((e.type === 'deposit' || e.type === 'migration') && e.data.x && !e.data.notSentAt) {
+        xs.add(e.data.x);
+        if (e.type === 'deposit') {
+          // a wallet's deposit is public from its signature (its press when this session did not see the signature
+          // come back); a one-time key's from its broadcast
+          const t = Math.max(e.data.otk === undefined ? Number(e.data.sentAt || 0) : Number(e.data.depositedAt || 0), signedAt.get(e.id) ?? 0, broadcasting.get(e.id)?.at ?? 0);
+          if (t > 0) sent.push({ x: e.data.x, sentAt: t });
+        }
+      }
+      if (e.type === 'note' && e.data.kind === '1' && e.data.cm) leaves.add(e.data.cm);
+    }
+    const deposits: HoldInput['own']['deposits'][number][] = [];
+    const landed = new Set<string>();
+    for (const ev of replica.events) {
+      if (ev.kind !== 'deposit') continue;
+      const xh = toHex(ev.log.x);
+      const leaf = toHex(ev.log.leaf);
+      if (!xs.has(xh) && !leaves.has(leaf)) continue;
+      landed.add(xh);
+      deposits.push({ x: ev.log.x, leaf, g: ev.log.tree, idx: ev.log.idx, time: ev.meta.unixTs });
+    }
+    const rec = ownRecord();
+    return { deposits, pending: sent.filter((d) => !landed.has(d.x)).map((d) => ({ sentAt: d.sentAt })), addresses: rec.addresses, links: rec.links };
+  }
+
+  /** HOLD_SCOPE 'notes': the deposits the notes `spends` come from (hold.noteOrigins), from the vault and the synced payments */
+  function spendOrigins(spends: OwnNote[]): ReadonlySet<string> | 'unknown' {
+    const notes = need(vault, 'record').all().filter((e) => e.type === 'note' && e.data.cm).map((e) => ({ cm: e.data.cm, nf: e.data.nf || undefined, deposit: e.data.kind === '1' }));
+    const vjs = replica.events.flatMap((e) => (e.kind === 'vjs' ? [{ nf1: toHex(e.log.nf1), nf2: toHex(e.log.nf2), cm1: toHex(e.log.cm1), cm2: toHex(e.log.cm2) }] : []));
+    return originsOf(spends.map((n) => (n.cm ? toHex(n.cm) : '')), noteOrigins(notes, vjs));
+  }
+
+  /** The hold of a payment of `amount` at `row`, in full (the draws come out of it: never shown, emitted or sent). */
+  function holdInput(amount: bigint, row: GuardRow | undefined, requestSeenAt: number | undefined, spends: OwnNote[]): HoldInput {
+    const scope: 'balance' | 'notes' = HOLD_SCOPE;
+    return {
+      key: holdKey(need(msMem, 'keys')), amount, params: need(params, 'params'), row, own: ownHold(), pool: poolData().deposits, requestSeenAt,
+      ...(scope === 'notes' ? { origins: spendOrigins(spends) } : {}),
+    };
+  }
+
+  function guardFor(kind: GuardInput['kind'], amount: bigint, recipient: string | undefined, spends: OwnNote[], planId = '', phase: 'plan' | 'send' | 'recheck' = 'plan', x: { at?: Attempt; requestSeenAt?: number; forced?: boolean } = {}): GuardVerdict {
     const p = need(params, 'params');
     const cp = replica.latestCheckpoint();
-    const row = rowFor(at);
+    const row = rowFor(x.at);
     const g = row ? row.tree : cp ? cp.tree : Number(p.g);
     const landingTime = now() + (deps.landingSeconds ?? 5);
     const discreetEarliestLanding = cp ? Number(cp.unixTs) + Math.ceil((p.epochSlots * p.slotMs) / 1000) : undefined;
@@ -559,6 +650,28 @@ export function createStyxWallet(deps: StyxWalletDeps) {
       const c = clicks.get(recipient!);
       if (c && now() >= c.at + c.cap) out = { ...seen, verdict: 'send', capped: true, waitSeconds: 0 };
       else out = { ...seen, waitSeconds: Math.min(seen.waitSeconds ?? Number.POSITIVE_INFINITY, c ? c.at + c.cap - now() : OWN_EXIT_CAP_MAX_SECONDS) };
+    }
+    // The hold on money just added (founder D39 to D45, hold.ts): the one case where a send to someone else waits. A
+    // deposit of the user in its hold (or made after the request this payment answers) holds the payment; the user's
+    // own withdrawal keeps the rule above. The wait is never given (it would tell the draw): waitSeconds is null. A
+    // forced send (D39, prepare's forceHeld) leaves with the notice. Nothing here reaches the relayer or the chain.
+    if (!own) {
+      const hi = holdInput(amount, row, x.requestSeenAt, spends);
+      const hv: HoldView = holdStatus(hi);
+      if (hv.state === 'held') {
+        const det = holdDetail(hi);
+        const fresh = det.pending > 0 || det.deposits.some((d) => !(d.countDone && d.timeDone));
+        const reasons = [
+          ...out.reasons,
+          ...(fresh ? [{ code: 'fresh-money' as const, blocking: !x.forced, detail: `money was added to this balance a short while ago: ${hv.others} of ${hv.of} other wallets have added money since` }] : []),
+          ...(hv.afterRequest ? [{ code: 'after-request' as const, blocking: !x.forced, detail: 'money was added to this balance after this payment was requested: the payee can match the two by time, however long the payment waits' }] : []),
+        ];
+        if (x.forced) out = { ...out, reasons, hold: hv, forced: true, notice: true };
+        else {
+          const { notice: _notice, ...rest } = out;
+          out = { ...rest, verdict: 'hold', waitSeconds: null, reasons, hold: hv };
+        }
+      } else out = { ...out, hold: hv };
     }
     // WP10d point 55: the decision goes to the local listeners only (the flow record); nothing is sent anywhere
     emit({
@@ -615,9 +728,7 @@ export function createStyxWallet(deps: StyxWalletDeps) {
       if (risk) { plan.exactExit = risk; plan.dilution = dilutionFor(plan.to.address, plan.amount); }
     }
     if (plan.to.kind === 'request') {
-      const key = plan.to.text.trim();
-      const seen = Math.min(requestSeenAt ?? Number.POSITIVE_INFINITY, requestSeen.get(key) ?? now());
-      requestSeen.set(key, seen);
+      const seen = requestFirstSeen(plan.to.text, requestSeenAt);
       const own = ownRecord();
       const w = requestTimeCheck({ requestSeenAt: seen, now: now(), amount: plan.amount, params: p, ownDeposits: own.deposits, ownAddresses: own.addresses, poolDeposits: poolData().deposits });
       if (w) plan.requestTime = w;
@@ -1175,9 +1286,30 @@ export function createStyxWallet(deps: StyxWalletDeps) {
       const pp = await this.prepare(plan, { submitter: kp.publicKey.toBytes() });
       return this.send(pp, { waitLandingMs: o.waitLandingMs, via: async (body) => { await o.run(decodeSubmission(body), kp); } });
     },
+    /**
+     * The hold on money just added (founder D39 to D45, hold.ts) as a screen may show it, with no payment at hand: for
+     * a payment of `amountLamports` to someone else (default: the smallest note, which every other deposit can pay)
+     * made now. `others` of `of` is public chain data; the state is 'held' while a deposit of the user is in its hold.
+     * It carries no draw, and must not be shown with a time or a date. No read is made for it.
+     */
+    moneyHold(o: { amountLamports?: bigint } = {}): HoldView {
+      const p = need(params, 'params');
+      return holdStatus(holdInput(o.amountLamports ?? p.V_min, rowFor(), undefined, ownNotes().filter((n) => n.state !== 'spent')));
+    },
+    /**
+     * D45: tell the wallet it saw payment request `text` (a pay link opened, a checkout, the partner frame), at `at`
+     * when the caller saw it sooner than now. Returns the moment kept: the earliest ever given for that request. A
+     * deposit made after it (less the lookback) is never ready for that request. Kept on the device only.
+     */
+    requestSeen(text: string, at?: number): number {
+      return requestFirstSeen(text, at);
+    },
     /** Route, plan inputs and run the guard; nothing leaves the device. */
     planPayment(o: { to: PayTo; amountLamports: bigint; source?: 'v2-balance' | 'public-wallet' | 'v1-note' | 'auto'; requestSeenAt?: number }): PaymentPlan {
       const p = need(params, 'params');
+      // D45: the moment this wallet first saw the request, kept before anything can refuse the plan (a wallet with no
+      // money yet sees the request now, adds money, and pays later: the deposit came after the request)
+      const seenAt = o.to.kind === 'request' ? requestFirstSeen(o.to.text, o.requestSeenAt) : undefined;
       // privacy-2026-11 fix 10: a link payment carries at least the link minimum, so its claim keeps a note after F
       if (o.to.kind === 'claim' && o.amountLamports < linkMinimum(p)) throw new PlanError('link-minimum', `a payment link carries at least ${linkMinimum(p)} lamports, so its claim keeps something after the fee`);
       const notes = ownNotes();
@@ -1199,13 +1331,13 @@ export function createStyxWallet(deps: StyxWalletDeps) {
         if (!vpTry) {
           const kind: GuardInput['kind'] = o.to.kind === 'address' ? 'exit' : 'internal';
           const recipient = o.to.kind === 'address' ? o.to.address : undefined;
-          return linkChecks({ id, route, amount: o.amountLamports, to: o.to, guard: guardFor(kind, o.amountLamports, recipient, [], id), fee: p.F, abandonLamports: 0n }, o.requestSeenAt);
+          return linkChecks({ id, route, amount: o.amountLamports, to: o.to, guard: guardFor(kind, o.amountLamports, recipient, [], id, 'plan', { requestSeenAt: seenAt }), fee: p.F, abandonLamports: 0n }, o.requestSeenAt);
         }
       }
       const vp = planVjs(notes, payee, p, id);
       const spends = vp.inputs.filter((n): n is OwnNote => !!n);
-      const ga: GuardArgs = { kind: o.to.kind === 'address' ? 'exit' : 'internal', amount: o.amountLamports, recipient: o.to.kind === 'address' ? o.to.address : undefined, spends };
-      const g = guardFor(ga.kind, ga.amount, ga.recipient, ga.spends, id);
+      const ga: GuardArgs = { kind: o.to.kind === 'address' ? 'exit' : 'internal', amount: o.amountLamports, recipient: o.to.kind === 'address' ? o.to.address : undefined, spends, requestSeenAt: seenAt };
+      const g = guardFor(ga.kind, ga.amount, ga.recipient, ga.spends, id, 'plan', { requestSeenAt: seenAt });
       const plan: PaymentPlan = { id, route, amount: o.amountLamports, to: o.to, guard: g, fee: vp.fee, abandonLamports: vp.delta };
       if (g.youngNote) plan.youngNoteWarning = `This payment spends money that arrived less than an hour ago. ${g.crowd} other people have entered since. Topping up ahead of time makes payments harder to tie to you.`;
       linkChecks(plan, o.requestSeenAt);
@@ -1217,10 +1349,29 @@ export function createStyxWallet(deps: StyxWalletDeps) {
      * WP10d: an exit back to the user's own deposit wallet or its funder (point 54) and an exact exit that its amount
      * gives away (point 58) are built only after the user confirmed the plain warning (confirmSelfLink, confirmExactExit).
      */
-    async prepare(plan: PaymentPlan, o: { submitter?: Uint8Array; confirmSelfLink?: boolean; confirmExactExit?: boolean } = {}): Promise<PreparedPayment> {
+    /**
+     * D39 (the hold on money just added): `forceHeld` sends a payment the hold holds, now. It must carry the exact
+     * sentence HOLD_FORCE_ACK (what the user was told: the payment can then be matched to the money just added), the id
+     * of THIS plan and a reason (what confirmed it, kept on the device only). Anything else is refused ('force-ack'):
+     * no boolean, no default. It forces the hold only: every other check and confirmation stays, and the user's own
+     * withdrawal is not forced by it.
+     */
+    async prepare(plan: PaymentPlan, o: { submitter?: Uint8Array; confirmSelfLink?: boolean; confirmExactExit?: boolean; forceHeld?: ForceHeld } = {}): Promise<PreparedPayment> {
       const st = prepared.get(plan.id);
       if (!st || plan.route.route !== 'v2') throw new PlanError('plan', 'only a planned v2 payment is prepared');
       if (plan.route.migration) throw new PlanError('migrate-first', 'move the v1 note into your private balance first (migrate), then pay once it is ready');
+      if (o.forceHeld !== undefined) {
+        const f = o.forceHeld as unknown as { ack?: unknown; planId?: unknown; reason?: unknown } | null;
+        const ok = typeof f === 'object' && f !== null && f.ack === HOLD_FORCE_ACK && f.planId === plan.id && typeof f.reason === 'string' && f.reason.trim().length > 0 && f.reason.length <= 200;
+        if (!ok) throw new PlanError('force-ack', 'a held payment is sent now only with the exact confirmation sentence, the id of this plan and a reason');
+        if (plan.guard.hold?.state === 'held' && !plan.guard.forced) {
+          // the guard again, on the data of this moment, with the hold forced: any other check still decides
+          const g = guardFor(st.guard.kind, st.guard.amount, st.guard.recipient, st.guard.spends, plan.id, 'plan', { requestSeenAt: st.guard.requestSeenAt, forced: true });
+          plan = { ...plan, guard: g };
+          st.plan = plan;
+          if (g.forced) { st.forced = true; st.forcedReason = (f!.reason as string).trim(); }
+        }
+      }
       if (plan.guard.verdict === 'hold') {
         emit({ kind: 'guardHold', planId: plan.id, crowd: plan.guard.crowd, threshold: plan.guard.threshold, waitSeconds: plan.guard.waitSeconds, reasons: plan.guard.reasons.map((r) => r.detail) });
         throw new GuardHoldError(plan.guard);
@@ -1252,9 +1403,12 @@ export function createStyxWallet(deps: StyxWalletDeps) {
       const sendMode = o.mode ?? 'immediate';
       // the guard runs again right before every handoff, on the record and pool data of that moment:
       // a deposit made between the plan and the click is checked too (principal goal (b))
+      let forcedNow: { planId: string; at: number; reason: string; others: number; of: number; afterRequest: boolean } | null = null;
       // run2 F2: counted at the row of the attempt about to be handed over, not at the newest row the replica holds
       const recheck = (phase: 'send' | 'recheck', at: Attempt) => {
-        const g = guardFor(st.guard.kind, st.guard.amount, st.guard.recipient, st.guard.spends, pp.plan.id, phase, at);
+        const g = guardFor(st.guard.kind, st.guard.amount, st.guard.recipient, st.guard.spends, pp.plan.id, phase, { at, requestSeenAt: st.guard.requestSeenAt, forced: st.forced });
+        // D39: a forced send is kept on this device, once, when it is about to be handed over (never sent anywhere)
+        if (phase === 'recheck' && g.forced && !st.forcedLogged) { st.forcedLogged = true; forcedNow = { planId: pp.plan.id, at: now(), reason: st.forcedReason ?? '', others: g.hold?.others ?? 0, of: g.hold?.of ?? 0, afterRequest: !!g.hold?.afterRequest }; }
         if (g.verdict === 'hold' || (g.verdict === 'discreet' && sendMode !== 'discreet')) {
           emit({ kind: 'guardHold', planId: pp.plan.id, crowd: g.crowd, threshold: g.threshold, waitSeconds: g.waitSeconds, reasons: g.reasons.map((r) => r.detail) });
           throw new GuardHoldError(g);
@@ -1296,6 +1450,14 @@ export function createStyxWallet(deps: StyxWalletDeps) {
         const proof = await cur.proof;
         if (!prepared.has(pp.plan.id)) { proof.fill(0); throw new PlanError('cancelled', 'this payment was cancelled'); }
         recheck('recheck', at);
+        if (forcedNow) {
+          const rec: { planId: string; at: number } = forcedNow;
+          forcedNow = null;
+          let log: unknown[] = [];
+          try { const b = await deps.storage.get(HOLD_LOG_KEY); if (b) log = JSON.parse(new TextDecoder().decode(b)) as unknown[]; } catch { /* an unreadable row starts again */ }
+          await deps.storage.put(HOLD_LOG_KEY, new TextEncoder().encode(JSON.stringify([...log, rec].slice(-HOLD_LOG_MAX)))).catch(() => {});
+          emit({ kind: 'holdForced', planId: rec.planId, at: rec.at });
+        }
         await writeHandoff(ctx, vp, at); // throws when no local medium takes it: nothing is handed over
         // the lock's draft beside the link's opening, under the same rule: no local medium, nothing handed over
         if (o.xLock) await vault!.update(`refund:${toHex(at.statement.cm1)}`, { data: lockDraftData(o.xLock) });
@@ -1352,6 +1514,12 @@ export function createStyxWallet(deps: StyxWalletDeps) {
           stop();
           const plan = this.planPayment({ to: { kind: 'address', address: o.address }, amountLamports: o.amountLamports });
           if (plan.route.route !== 'v2') throw new PlanError(plan.route.reason ?? 'plan', 'this withdrawal cannot be paid from the private balance as it stands');
+          // the hold on money just added (a payout to someone else): it has no time limit to wait out here; said at
+          // once, the caller waits or forces it through planPayment and prepare
+          if (plan.guard.hold?.state === 'held') {
+            emit({ kind: 'guardHold', planId: plan.id, crowd: plan.guard.crowd, threshold: plan.guard.threshold, waitSeconds: plan.guard.waitSeconds, reasons: plan.guard.reasons.map((r) => r.detail) });
+            throw new GuardHoldError(plan.guard);
+          }
           if (plan.guard.verdict !== 'hold') {
             const pp = await this.prepare(plan, { confirmSelfLink: o.confirmSelfLink, confirmExactExit: o.confirmExactExit });
             if (o.signal?.aborted) { pp.cancel(); stop(); }
@@ -1403,6 +1571,8 @@ export function createStyxWallet(deps: StyxWalletDeps) {
           for (;;) {
             try { plan = this.planPayment({ to: { kind: 'address', address: o.address }, amountLamports: d.pieces[k] }); } catch (e) { if (!(e instanceof PlanError) || e.code !== 'insufficient') throw e; plan = null; }
             if (plan && plan.route.route === 'v2' && plan.guard.verdict !== 'hold') break;
+            // the hold on money just added (parts paid to someone else): no time limit ends it here; said at once
+            if (plan && plan.guard.hold?.state === 'held') throw new GuardHoldError(plan.guard);
             if (plan && plan.route.route === 'v2') emit({ kind: 'guardHold', planId: plan.id, crowd: plan.guard.crowd, threshold: plan.guard.threshold, waitSeconds: plan.guard.waitSeconds, reasons: plan.guard.reasons.map((r) => r.detail) });
             else if (Date.now() > until) throw new PlanError('not-ready', `part ${k + 1} of ${d.pieces.length}: the change of the previous part is not ready yet; try again in a few minutes`);
             const left = c.at + c.cap - now();

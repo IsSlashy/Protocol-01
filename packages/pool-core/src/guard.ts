@@ -27,6 +27,7 @@
  */
 import { sha256 } from '@noble/hashes/sha2.js';
 import { EXIT_CROWD_MIN, EXIT_CROWD_SPREAD, GUARD_THRESHOLD, GUARD_WINDOW_SECONDS, mintedValue, type PoolParams } from './constants';
+import type { HoldView } from './hold';
 
 export interface PoolDeposit {
   address: string;
@@ -103,7 +104,9 @@ export interface GuardInput {
 }
 
 export type ReasonCode =
-  | 'crowd' | 'timing' | 'top-up-sum' | 'top-up-combo' | 'exchange-inflow' | 'payee-edge' | 'recurrence' | 'fiat-clock' | 'young-note' | 'exit-crowd';
+  | 'crowd' | 'timing' | 'top-up-sum' | 'top-up-combo' | 'exchange-inflow' | 'payee-edge' | 'recurrence' | 'fiat-clock' | 'young-note' | 'exit-crowd'
+  /** the hold on money just added (hold.ts; set by the wallet, never by guardSend): a deposit in its hold, a deposit made after the request */
+  | 'fresh-money' | 'after-request';
 
 export interface GuardReason { code: ReasonCode; blocking: boolean; crowd?: number; detail: string }
 
@@ -126,6 +129,14 @@ export interface GuardVerdict {
    * or entered). Set by the wallet, never by guardSend.
    */
   capped?: boolean;
+  /**
+   * The hold on money just added (founder D39 to D45, hold.ts), for every payment that is not the user's own
+   * withdrawal: what a screen may show of it. Set by the wallet, never by guardSend. 'held' makes the verdict 'hold'
+   * unless the user forced the send.
+   */
+  hold?: HoldView;
+  /** D39: the user forced a held payment after the explicit confirmation; it leaves, and can be matched to the deposit */
+  forced?: boolean;
 }
 
 const YOUNG_SECONDS = 3_600;
