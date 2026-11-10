@@ -257,6 +257,50 @@ describe('(a) a restarted worker keeps the job in its store until it is answered
   });
 });
 
+describe('(b) the relayer tells the transport when a job ends, whatever the way out', () => {
+  it('a job taken back and refused inside its run (the priority fee is above the ceiling): ended once, so the lease kept for it is released', async () => {
+    const store = new MemoryStore();
+    const sub = makeSub();
+    const id = jobIdOf(sub.statement);
+    await store.put(`job:${id}`, hexBody(sub));
+    const ended: string[] = [];
+    let runs = 0;
+    const A = relayerOn(store, { runFlow: async () => { runs++; return 'sig'; }, landedBefore: async () => null, ended: (j) => ended.push(j) },
+      { view: () => view({ poolPriorityFeeLamports: MAX_POOL_PRIORITY_FEE_LAMPORTS + 1n }) });
+    await A.relayer.resume([id]);
+    await A.relayer.idle();
+    expect(runs).toBe(0);
+    expect(A.relayer.status(id)).toMatchObject({ state: 'refused', reason: 'priority-fee' });
+    expect(ended).toEqual([id]);
+    expect(await store.keys()).toEqual([]);
+  });
+
+  it('a job that ran and landed, and one that ran and failed: ended once each', async () => {
+    for (const fails of [false, true]) {
+      const store = new MemoryStore();
+      const sub = makeSub();
+      const id = jobIdOf(sub.statement);
+      const ended: string[] = [];
+      const A = relayerOn(store, { runFlow: async () => { if (fails) throw new Error('{"InstructionError":[1,{"Custom":6000}]}'); return 'sig'; }, ended: (j) => ended.push(j) });
+      await A.relayer.submit('x', encodeSubmission(sub));
+      await A.relayer.idle();
+      expect(A.relayer.status(id).state).toBe(fails ? 'failed' : 'landed');
+      expect(ended).toEqual([id]);
+    }
+  });
+
+  it('a flow cut because no fresh blockhash came for a transaction already sent (a stalled cluster) runs once more, as any transient failure', async () => {
+    const store = new MemoryStore();
+    const sub = makeSub();
+    let runs = 0;
+    const A = relayerOn(store, { runFlow: async () => { if (++runs === 1) throw new Error('no fresh blockhash for a transaction already sent'); return 'sig-2'; } });
+    await A.relayer.submit('x', encodeSubmission(sub));
+    await A.relayer.idle();
+    expect(runs).toBe(2);
+    expect(A.relayer.status(jobIdOf(sub.statement))).toMatchObject({ state: 'landed', signature: 'sig-2' });
+  });
+});
+
 describe('(c) under load the job a lease is kept for runs first', () => {
   it('1 buffer, 1 kept lease, 5 other persisted jobs, 4 running slots: the kept job takes its buffer at once, no release', async () => {
     const store = new MemoryStore();
@@ -387,6 +431,16 @@ describe('(g) the journal of an earlier run fails closed', () => {
     expect(await j.keys()).toEqual(['pool:J']);
   });
 
+  it('a journal that cannot be read at all (the store fails): UNSETTLED, nothing sent', async () => {
+    const j = new MemoryStore();
+    j.get = async () => { throw new Error('EIO'); };
+    const sent: string[] = [];
+    const r = runnerWith({ height: () => 900, journal: j, sent, waitMs: 100 });
+    await expect(r.runFlow(rawSub(), { openNextTree: false, endpoints: [], jobId: 'J' })).rejects.toThrow(UNSETTLED);
+    await expect(r.landedBefore!('J')).rejects.toThrow(UNSETTLED);
+    expect(sent).toEqual([]);
+  });
+
   it('expired only past its last valid block height plus the margin', async () => {
     expect(JOURNAL_EXPIRY_MARGIN_BLOCKS).toBe(10);
     for (const [h, runs] of [[500 + JOURNAL_EXPIRY_MARGIN_BLOCKS, false], [500 + JOURNAL_EXPIRY_MARGIN_BLOCKS + 1, true]] as const) {
@@ -451,8 +505,8 @@ function opWorld(o: {
   fail?: (kind: string, n: number) => boolean | number; budget?: () => { cuLimit: number; cuPrice: bigint }; maxPriorityFeeLamports?: bigint;
   /** runs when a transaction of this kind is about to be sent (before the endpoint sees it) */
   before?: (kind: string, w: { acc: Map<string, Uint8Array> }) => void;
-  /** how long the endpoint takes to confirm a transaction it accepted (default 0) */
-  confirmMs?: number;
+  /** how long the endpoint takes to confirm a transaction it accepted, by its kind (default 0) */
+  confirmMs?: (kind: string) => number;
   /** a send that fails on the network (no program error): the runner signs it again when `attempts` allows */
   netFail?: (kind: string, n: number) => boolean; attempts?: number; journal?: MemoryStore; status?: (sig: string) => Promise<'ok' | 'err' | null>;
 } = {}) {
@@ -501,6 +555,8 @@ function opWorld(o: {
   let failNext: number | null = null;
   let netNext = false;
   let n = 0;
+  let lastKind = '';
+  const kindOfSig = new Map<string, string>();
   const locked: bigint[] = [];
   // transactions handed to the endpoint and not settled yet, and how many were open when the lease was released
   let open = 0;
@@ -508,8 +564,8 @@ function opWorld(o: {
   const rpc: RpcLike = {
     name: 'a',
     latestBlockhash: async () => ({ blockhash: Keypair.generate().publicKey.toBase58(), lastValidBlockHeight: 1_000 }),
-    sendRaw: async () => { if (netNext) { netNext = false; open--; throw new Error('fetch failed'); } if (failNext !== null) { const code = failNext; failNext = null; open--; throw new Error(`{"InstructionError":[1,{"Custom":${code}}]}`); } return `s-${n++}`; },
-    confirmed: async () => { if (o.confirmMs) await sleep(o.confirmMs); open--; },
+    sendRaw: async () => { if (netNext) { netNext = false; open--; throw new Error('fetch failed'); } if (failNext !== null) { const code = failNext; failNext = null; open--; throw new Error(`{"InstructionError":[1,{"Custom":${code}}]}`); } const sig = `s-${n++}`; kindOfSig.set(sig, lastKind); return sig; },
+    confirmed: async (sig) => { const ms = o.confirmMs?.(kindOfSig.get(sig) ?? '') ?? 0; if (ms) await sleep(ms); open--; },
     status: o.status,
   };
   const pool = createOperatorPool([buf]);
@@ -522,6 +578,7 @@ function opWorld(o: {
       const c = (counts.get(kind) ?? 0) + 1;
       counts.set(kind, c);
       sent.push(kind);
+      lastKind = kind;
       if (kind === 'release_lease') openAtRelease.push(open);
       open++;
       o.before?.(kind, { acc });
@@ -563,6 +620,14 @@ describe('(d) the resumed flow on the runner: which verify transactions it sends
     expect([w.count('verify_fragment'), w.count('verify_phase2_part'), w.count('aggregate_receipts')]).toEqual([2, 0, 1]);
   });
 
+  it('a chunk still missing: no receipt is skipped whatever its state and transcript state (they were set over other bytes), all 20 after the chunk', async () => {
+    const ts = rb(32);
+    const w = opWorld({ bitmap: CHUNKS_FULL ^ (1n << 5n), receipts: () => ({ state: 1, ts }) });
+    await w.run();
+    expect([w.count('write_chunk'), w.count('verify_fragment'), w.count('verify_phase2_part'), w.count('aggregate_receipts'), w.count('vp_vjs')]).toEqual([1, 16, 4, 1, 1]);
+    expect(w.sent.indexOf('write_chunk')).toBeLessThan(w.sent.findIndex((k) => /^verify/.test(k)));
+  });
+
   it('an aggregation refused on a resumed flow (a receipt did not hold after all): every receipt once more, then the aggregation again', async () => {
     const ts = rb(32);
     const w = opWorld({ receipts: () => ({ state: 1, ts }), fail: (k, n) => k === 'aggregate_receipts' && n === 1 });
@@ -593,7 +658,7 @@ describe('(e) the killed worker\'s aggregation lands under the resumed flow', ()
   });
 
   it('a verify refused with no aggregate there is a real failure: the flow is cut', async () => {
-    const w = opWorld({ receipts: () => ({ state: 0, ts: new Uint8Array(32) }), fail: (k, n) => k === 'verify_fragment' && n === 3, confirmMs: 40 });
+    const w = opWorld({ receipts: () => ({ state: 0, ts: new Uint8Array(32) }), fail: (k, n) => k === 'verify_fragment' && n === 3, confirmMs: (k) => (/^verify/.test(k) ? 200 : 0) });
     await expect(w.run()).rejects.toThrow(/6000/);
     expect(w.count('vp_vjs')).toBe(0);
     // every verify of the stage was sent and settled before the flow gave up (none is left in flight on the buffer)
@@ -602,11 +667,12 @@ describe('(e) the killed worker\'s aggregation lands under the resumed flow', ()
   });
 
   it('a chunk stage that fails waits for every chunk write of it to settle before the lease is released', async () => {
-    const w = opWorld({ bitmap: 1n, receipts: () => ({ state: 0, ts: new Uint8Array(32) }), fail: (k, n) => k === 'write_chunk' && n === 2, confirmMs: 40 });
+    const w = opWorld({ bitmap: 1n, receipts: () => ({ state: 0, ts: new Uint8Array(32) }), fail: (k, n) => k === 'write_chunk' && n === 2, confirmMs: (k) => (k === 'write_chunk' ? 200 : 0) });
     await expect(w.run()).rejects.toThrow(/6000/);
     expect(w.count('write_chunk')).toBe(60);
     expect(verifies(w)).toBe(0);
-    // the 59 other chunk writes were still on their way when the second one was refused: the release waited for them
+    // the 59 other chunk writes were still on their way when the second one was refused (each takes 200 ms to confirm
+    // here, the stage write none): the release waited for them
     expect(w.openAtRelease).toEqual([0]);
   });
 });
