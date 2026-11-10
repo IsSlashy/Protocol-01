@@ -186,7 +186,8 @@ describe('hold: the count of other wallet groups after a deposit, at the proof\'
     expect(count(pool, row(32))).toBe(20);
   });
   it('a deposit with no leaf index cannot be placed and counts for nothing; the order of the input does not matter', () => {
-    const { idx: _i, ...noIdx } = dep('a', 11);
+    const noIdx = dep('a', 11);
+    delete noIdx.idx;
     expect(count([mine, noIdx, dep('b', 12)])).toBe(1);
     expect(count([dep('c', 13), dep('b', 12), mine, dep('a', 11)])).toBe(3);
   });

@@ -668,8 +668,8 @@ export function createStyxWallet(deps: StyxWalletDeps) {
         ];
         if (x.forced) out = { ...out, reasons, hold: hv, forced: true, notice: true };
         else {
-          const { notice: _notice, ...rest } = out;
-          out = { ...rest, verdict: 'hold', waitSeconds: null, reasons, hold: hv };
+          out = { ...out, verdict: 'hold', waitSeconds: null, reasons, hold: hv };
+          delete out.notice;
         }
       } else out = { ...out, hold: hv };
     }

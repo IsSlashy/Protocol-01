@@ -61,7 +61,7 @@ describe('F2: the guard counts at the proof\'s row', () => {
   });
 
   it('a deposit whose leaf index is not known is placed by its time against the row\'s time', () => {
-    const noIdx = { deposits: pool.deposits.map(({ idx: _i, ...d }) => d), exits: [] };
+    const noIdx = { deposits: pool.deposits.map((d) => { const c = { ...d }; delete c.idx; return c; }), exits: [] };
     expect(crowdOf(guardSend(input({ pool: noIdx, row })), 'crowd')).toBe(16);
     expect(crowdOf(guardSend(input({ pool: noIdx, row: { ...row, unixTs: T - 10_000 } })), 'crowd')).toBe(26);
   });
