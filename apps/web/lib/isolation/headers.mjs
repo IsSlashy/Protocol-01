@@ -1,8 +1,10 @@
 /**
  * Cross-origin isolation of the pages that prove (founder decision D22, real wasm threads; run2 lane threads,
  * 2026-11-09). wasm threads need a SharedArrayBuffer memory, which a browser hands only to a cross-origin isolated
- * page and its workers. The prover worker (pool-core src/prover/runtime.ts) proves with the threaded build when its
- * page is isolated and with the single-thread blob otherwise, so a page left out here proves exactly as before.
+ * page and its workers. The prover worker (pool-core src/prover/runtime.ts) may prove with the threaded build only
+ * when its page is isolated, and proves with the single-thread blob otherwise, so a page left out here proves exactly
+ * as before. Isolation alone turns no thread on: the switch PROVER_THREADS_ENABLED in that file is off until the
+ * founder decides on the timing signal, so today every page proves single-thread, isolated or not.
  *
  * WHICH PAGES. Those that mount the prover (lib/v2/live/PayV2Live.tsx): "/" (the landing mounts the pay app,
  * _home/HomeSimple.tsx) and "/app" with anything below it. Not /embed/<id> (a partner's frame) nor /embed/pair (a tab
@@ -27,9 +29,29 @@
  * no credentialless), COEP on the worker scripts under /_next/static (a worker script without it is refused in an
  * isolated page, measured), and the Torus adapter removed first: a founder question in reports/run2-threads.md.
  *
- * A page reached by a client-side navigation (a Next <Link>) keeps the isolation of the document it started in. The
- * links between /, /docs and /app are plain anchors, so full navigations: /docs to /app arrives isolated, / to /docs
- * arrives unisolated (Chrome 156, 2026-11-09, logs/run2/threads/p1.json "nav"). Nothing else changes for the user.
+ * WHAT IT DOES NOT GIVE, AND WHAT IT HANDS OUT (review of 2026-11-10).
+ *  - It does not cut window.opener, which is why it was chosen: a page on another site that opened "/" or "/app", or
+ *    that one of them opened, keeps its window handle. It can still count the page's frames (for instance whether the
+ *    Torus iframe is there), read `closed`, navigate the tab and post messages to it. COOP same-origin would have cut
+ *    that; nothing here is new, it is today's exposure, kept.
+ *  - Every script that runs in an isolated page gets SharedArrayBuffer and finer timers: the bundled wallet adapters,
+ *    the landing's scene, and the scripts a wallet extension injects into the page. That is the price of threads.
+ *  - The header is marked experimental (MDN browser-compat-data) and was measured in one engine build only, Chrome
+ *    156.0.8078.80 desktop headless on this PC. Chrome Android, WebView and a headed Chrome with a wallet extension
+ *    are unmeasured. A browser that ignores or drops the header proves single-thread, as before.
+ *  - A document with this header is isolated inside a cross-site frame too (stub i3): /embed stays unisolated only
+ *    because it is not in the list below.
+ *
+ * NAVIGATION. A page reached by a client-side navigation (a Next <Link>, router.push) keeps the isolation of the
+ * document it started in: an unisolated page that links to "/" or "/app" that way would open them unisolated (they
+ * would prove single-thread, nothing breaks), and an isolated page that links out that way would carry its isolation
+ * to a page that must not have it (/r: the X sign-in popup reads its opener synchronously). So every link to "/" or
+ * "/app" is a plain <a> (a full navigation), and the isolated pages hold no next/link at all. Until 2026-11-10
+ * thirteen next/link sites reached "/" or "/app" (the claim, pay and short-link landings, the 404 page, /extension,
+ * /demo/auth, the waitlist results, the doors under the legal pages); they are plain anchors now, and
+ * __tests__/lib/isolationHeaders.test.ts fails on a next/link or a router that targets an isolated route, or that an
+ * isolated page can reach. Measured: /docs to /app arrives isolated, / to /docs arrives unisolated (Chrome 156,
+ * 2026-11-09, logs/run2/threads/p1.json "nav"); the link cases of the repair are in reports/run2-threads.md.
  */
 
 /** the routes isolated, as Next's headers() sources: "/" alone, "/app" and every path below it */

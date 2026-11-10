@@ -270,9 +270,9 @@ export default function AuthDemoPage() {
             <Link className="styx-btn-ghost" href="/docs">
               Read the docs
             </Link>
-            <Link className="styx-btn-ghost" href="/">
+            <a className="styx-btn-ghost" href="/">
               Back to the site
-            </Link>
+            </a>
           </>
         }
         wideAside

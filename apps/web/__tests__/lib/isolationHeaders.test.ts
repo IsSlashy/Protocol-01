@@ -116,6 +116,53 @@ function entriesFor(page: string): string[] {
   return entries;
 }
 
+/** every source file `entries` reach through relative and "@/" imports */
+function closure(entries: string[]): Set<string> {
+  const stack = [...entries];
+  const seen = new Set<string>();
+  while (stack.length > 0) {
+    const f = stack.pop()!;
+    if (seen.has(f) || !/\.(tsx?|jsx?|mjs)$/.test(f)) continue;
+    seen.add(f);
+    stack.push(...importsOf(f));
+  }
+  return seen;
+}
+
+/** a source file without its comments */
+function codeOf(file: string): string {
+  return readFileSync(file, 'utf8').replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '');
+}
+
+function sourcesUnder(dir: string): string[] {
+  const out: string[] = [];
+  for (const name of readdirSync(dir)) {
+    const full = path.join(dir, name);
+    if (statSync(full).isDirectory()) {
+      if (name === 'node_modules' || name === '__tests__' || name.startsWith('.')) continue;
+      out.push(...sourcesUnder(full));
+    } else if (/\.(tsx|ts|jsx|js|mjs)$/.test(name) && !/\.(test|spec)\./.test(name)) out.push(full);
+  }
+  return out;
+}
+
+/** the site's own sources: pages, components and libraries */
+const SOURCES = ['app', 'components', 'lib', 'i18n'].flatMap((d) => sourcesUnder(path.join(WEB, d)));
+
+/**
+ * The client-side navigations a file can make: a next/link import, the pages router, or an app router used to move
+ * (push, replace, back, forward, prefetch). `router.refresh()` reloads the current route's data in the same document
+ * and is not one (i18n/index.tsx uses it to change the language).
+ */
+function navigatesClientSide(code: string): boolean {
+  if (/from\s*['"]next\/link['"]|from\s*['"]next\/router['"]/.test(code)) return true;
+  for (const m of code.matchAll(/(?:const|let|var)\s+(\w+)\s*=\s*useRouter\(\)/g)) {
+    if (new RegExp(`\\b${m[1]}\\s*\\.\\s*(push|replace|back|forward|prefetch)\\b`).test(code)) return true;
+  }
+  // a router that is not held in a plain variable cannot be followed here
+  return /\buseRouter\(\)\s*\./.test(code);
+}
+
 const PROVER = path.join(WEB, 'lib/v2/live/PayV2Live.tsx');
 const ALL_PAGES = pagesUnder(path.join(WEB, 'app'));
 const ALL_ROUTES = ALL_PAGES.map(routeOf);
@@ -172,6 +219,66 @@ describe('cross-origin isolation of the pages that prove (D22)', () => {
     // the walker does see it where it is mounted
     const mounting = ALL_PAGES.filter((p) => entriesFor(p).some((e) => reaches(e, claim))).map(routeOf).sort();
     expect(mounting).toEqual(['/embed/sample-integrator', '/r']);
+  });
+
+  it('no next/link and no router leads to an isolated page: only a full navigation arrives isolated', async () => {
+    // A client-side navigation keeps the starting document, so a next/link from an unisolated page to "/" or "/app"
+    // would open them unisolated (lib/isolation/headers.mjs, NAVIGATION). Every such link is a plain <a>.
+    const all = await rules();
+    const isolated = (href: string) => effective(all, new URL(href, 'http://site.invalid').pathname).has('document-isolation-policy');
+    expect(isolated('/')).toBe(true);
+    expect(isolated('/app#claim=x')).toBe(true);
+    expect(isolated('/app/settings?x=1')).toBe(true);
+    expect(isolated('/docs')).toBe(false);
+    const bad: string[] = [];
+    const links: string[] = [];
+    for (const file of SOURCES) {
+      const rel = path.relative(WEB, file).split(path.sep).join('/');
+      const code = codeOf(file);
+      if (navigatesClientSide(code.replace(/from\s*['"]next\/link['"]/g, ''))) bad.push(`${rel}: a router that navigates (its targets are not checked here: use a full navigation, or extend this test)`);
+      for (const m of code.matchAll(/<Link\b([^>]*)>/g)) {
+        const lit = /\bhref=(?:"([^"]*)"|'([^']*)'|\{\s*["'`]([^"'`$]*)["'`]\s*\})/.exec(m[1]!);
+        const href = lit?.[1] ?? lit?.[2] ?? lit?.[3];
+        if (href === undefined) bad.push(`${rel}: a next/link whose href is not a literal: ${m[0].slice(0, 80)}`);
+        else {
+          links.push(`${rel} ${href}`);
+          if (href.startsWith('/') && isolated(href)) bad.push(`${rel}: next/link to the isolated route ${href}`);
+        }
+      }
+    }
+    expect(bad).toEqual([]);
+    // the scan does see the links that remain (none of them to an isolated route)
+    expect(links.sort()).toEqual([
+      'app/demo/auth/page.tsx /docs',
+      'app/extension/page.tsx /waitlist',
+      'app/not-found.tsx /docs',
+      'app/terms/page.tsx /licenses',
+      'app/updates/page.tsx /roadmap',
+      'app/waitlist/invalid/InvalidResult.tsx /waitlist',
+    ]);
+  });
+
+  it('no isolated page holds a next/link or a router: an isolated document never walks into another page', async () => {
+    // The other direction: a client-side navigation from "/" or "/app" would carry the isolation to a page that must
+    // not have it. /r mounts the locked-link claim, whose X sign-in popup reads its opener synchronously and throws
+    // when that opener is isolated (logs/run2/threads/p3.out, 2026-11-09).
+    const all = await rules();
+    const isolated = ALL_PAGES.filter((p) => effective(all, routeOf(p)).has('document-isolation-policy'));
+    expect(isolated.map(routeOf).sort()).toEqual(['/', '/app']);
+    for (const page of isolated) {
+      const files = closure(entriesFor(page));
+      expect(files.size, routeOf(page)).toBeGreaterThan(20);
+      const holders = [...files].filter((f) => navigatesClientSide(codeOf(f)));
+      expect(holders.map((f) => path.relative(WEB, f)), routeOf(page)).toEqual([]);
+    }
+    // the walker does see a next/link where one is
+    const notFound = closure([path.join(WEB, 'app/not-found.tsx')]);
+    expect([...notFound].some((f) => navigatesClientSide(codeOf(f)))).toBe(true);
+    expect(navigatesClientSide('const r = useRouter(); r.push("/r");')).toBe(true);
+    expect(navigatesClientSide('const router = useRouter();\n router . replace(x)')).toBe(true);
+    expect(navigatesClientSide('useRouter().push("/r")')).toBe(true);
+    expect(navigatesClientSide('const router = useRouter(); router.refresh(); list.push(1);')).toBe(false);
+    expect(navigatesClientSide('import { usePathname } from "next/navigation";')).toBe(false);
   });
 
   it('the header and its value are the ones the browser reads, and the frame rules stay as they were', async () => {
