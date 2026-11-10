@@ -37,7 +37,14 @@ export interface PoolDeposit {
   g: number;
   /** privacy-2026-11 fix 6: the first funder of `address`, from the mirror window (absent: unknown) */
   funder?: string;
+  /** run2 F2: the deposit's leaf index in its tree (absent: not known, the deposit is then placed by its time) */
+  idx?: number;
 }
+/**
+ * run2 F2 (reports/run2-t6.md item 4): the checkpoint row a payment's proof names. Its leaf count is the payment's
+ * public bound (B_DEP): only the deposits below it can have funded the payment, and every receiver reads that.
+ */
+export interface GuardRow { tree: number; count: number; unixTs: number }
 export interface PoolExit { recipient: string; amount: bigint; time: number }
 
 export interface GuardInput {
@@ -50,6 +57,12 @@ export interface GuardInput {
   discreetEarliestLanding?: number;
   /** tree the VJS names */
   g: number;
+  /**
+   * run2 F2: the row the proof names (or would name now). When given, a deposit at or past its count is in no crowd,
+   * whatever its age: the payment's public bound excludes it. Absent (a caller with no row): every mature deposit
+   * counts, as before.
+   */
+  row?: GuardRow;
   params: PoolParams;
   /** exit recipient or a stable id of the private payee (local record only) */
   recipient?: string;
@@ -188,6 +201,12 @@ function mature(d: PoolDeposit, T: number, p: PoolParams): boolean {
   return d.time <= T - p.maturitySeconds;
 }
 
+/** run2 F2: the deposit is below the row's bound (by its leaf index; by its time when the index is not known) */
+export function belowRow(d: PoolDeposit, row: GuardRow): boolean {
+  if (d.g !== row.tree) return d.g < row.tree;
+  return d.idx !== undefined ? d.idx < row.count : d.time <= row.unixTs;
+}
+
 /** per-address subset sums by DP over the door unit (every door is a multiple of the gcd) */
 function gcdAll(xs: readonly bigint[]): bigint {
   const g2 = (a: bigint, b: bigint): bigint => (b === 0n ? a : g2(b, a % b));
@@ -293,7 +312,9 @@ function evaluate(inp: GuardInput, T: number): Eval {
   // merge-2026-11-08 repair (review, session 3): the sender's deposit addresses as a receiver reading every funder one
   // hop back joins them (fix 6's groups plus every funder the record names, own.fundedBy); for the sum check only
   const reach = inp.own.fundedBy?.length ? crowdGroups(inp.pool.deposits, ownSet, [...(inp.own.links ?? []), ...inp.own.fundedBy]) : groups;
-  const inTree = inp.pool.deposits.filter((d) => d.g === inp.g && mature(d, T, p));
+  // run2 F2: counted at the proof's row: mature at the landing AND below the row's bound (what no receiver can exclude)
+  const row = inp.row;
+  const inTree = inp.pool.deposits.filter((d) => d.g === inp.g && mature(d, T, p) && (!row || belowRow(d, row)));
   const reasons: GuardReason[] = [];
   let crowd = Number.POSITIVE_INFINITY;
   const note = (r: GuardReason) => { reasons.push(r); if (r.crowd !== undefined) crowd = Math.min(crowd, r.crowd); };

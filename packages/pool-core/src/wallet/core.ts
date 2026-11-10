@@ -16,7 +16,7 @@ import { platformCsprng, randomBytes } from '../rng';
 import { restoreEntries, Vault } from '../vault';
 import { decodeStatic, encodeStatic, staticKeys } from '../staticAddr';
 import { depositFunder, PoolReplica, SyncError, type SyncedEvent, type TxMeta } from '../sync';
-import { guardSend, type GuardInput, type GuardVerdict, type PoolDeposit, type PoolExit } from '../guard';
+import { guardSend, type GuardInput, type GuardRow, type GuardVerdict, type PoolDeposit, type PoolExit } from '../guard';
 import { routeSend } from '../routing';
 import { drawIndex, oneDoorReach, planTopUp, SPREAD_MAX_S, SPREAD_MIN_S, topUpChoices, twoDoorReach } from '../topup';
 import { moveAmount } from '../moveAmount';
@@ -377,7 +377,7 @@ export function createStyxWallet(deps: StyxWalletDeps) {
     const doorOf = new Map<bigint, bigint>((p?.doors ?? []).map((d) => [mintedValue(d, p?.depositFeeBps), d]));
     for (const ev of replica.events) {
       // a migration's payer is our relayer for everyone: each migrated note counts as its own source
-      if (ev.kind === 'deposit') deposits.push({ address: ev.log.migrated ? `mig:${toHex(ev.log.x)}` : new PublicKey(ev.meta.feePayer).toBase58(), door: ev.log.migrated ? ev.log.door : (doorOf.get(ev.log.door) ?? ev.log.door), time: ev.meta.unixTs, g: ev.log.tree, ...(ev.log.migrated ? {} : funderOf(ev.meta)) });
+      if (ev.kind === 'deposit') deposits.push({ address: ev.log.migrated ? `mig:${toHex(ev.log.x)}` : new PublicKey(ev.meta.feePayer).toBase58(), door: ev.log.migrated ? ev.log.door : (doorOf.get(ev.log.door) ?? ev.log.door), time: ev.meta.unixTs, g: ev.log.tree, idx: ev.log.idx, ...(ev.log.migrated ? {} : funderOf(ev.meta)) });
       if (ev.kind === 'vjs' && ev.meta.vOut > 0n) exits.push({ recipient: new PublicKey(ev.meta.recipient).toBase58(), amount: ev.meta.vOut, time: ev.meta.unixTs });
     }
     return { deposits, exits };
@@ -521,10 +521,27 @@ export function createStyxWallet(deps: StyxWalletDeps) {
     };
   }
 
-  function guardFor(kind: GuardInput['kind'], amount: bigint, recipient: string | undefined, spends: OwnNote[], planId = '', phase: 'plan' | 'send' | 'recheck' = 'plan'): GuardVerdict {
+  /**
+   * run2 F2: the row a payment's proof names, as the guard counts against it: the row of attempt `at` when one is
+   * built (the replica may hold newer rows and deposits by then: a sync ran since), else the newest synced row, the one
+   * a proof made now would name. A row the replica does not hold (it never should) has no time: nothing is mature
+   * against it, the safe side.
+   */
+  function rowFor(at?: Attempt): GuardRow | undefined {
+    if (at) {
+      const tree = Number(at.statement.g);
+      const cp = replica.checkpoints.find((c) => c.slot === at.statement.tLo && c.tree === tree);
+      return { tree, count: Number(at.statement.bDep), unixTs: cp ? Number(cp.unixTs) : 0 };
+    }
+    const cp = replica.latestCheckpoint();
+    return cp ? { tree: cp.tree, count: cp.count, unixTs: Number(cp.unixTs) } : undefined;
+  }
+
+  function guardFor(kind: GuardInput['kind'], amount: bigint, recipient: string | undefined, spends: OwnNote[], planId = '', phase: 'plan' | 'send' | 'recheck' = 'plan', at?: Attempt): GuardVerdict {
     const p = need(params, 'params');
     const cp = replica.latestCheckpoint();
-    const g = cp ? cp.tree : Number(p.g);
+    const row = rowFor(at);
+    const g = row ? row.tree : cp ? cp.tree : Number(p.g);
     const landingTime = now() + (deps.landingSeconds ?? 5);
     const discreetEarliestLanding = cp ? Number(cp.unixTs) + Math.ceil((p.epochSlots * p.slotMs) / 1000) : undefined;
     // Point 82 (founder 2026-10-07): the SENDER never waits. A send of any kind leaves at once; a small crowd is the
@@ -532,7 +549,7 @@ export function createStyxWallet(deps: StyxWalletDeps) {
     // the exit crowd, its target drawn from a wallet secret that is never sent anywhere).
     const own = kind === 'exit' && recipient !== undefined && ownWithdrawal(recipient);
     const releaseKey = sha256(new Uint8Array([...need(nk, 'keys'), ...new TextEncoder().encode('p01-guard-release-key')]));
-    const v = guardSend({ kind, amount, landingTime, discreetEarliestLanding, g, params: p, recipient, own: ownRecord(), pool: poolData(), ownWithdrawal: own, releaseKey });
+    const v = guardSend({ kind, amount, landingTime, discreetEarliestLanding, g, row, params: p, recipient, own: ownRecord(), pool: poolData(), ownWithdrawal: own, releaseKey });
     const young = spends.some((n) => (n.landedAt ?? 0) > now() - YOUNG_SECONDS);
     const seen = young && !v.youngNote ? { ...v, youngNote: true } : v;
     let out: GuardVerdict = own || seen.verdict === 'send' ? seen : { ...seen, verdict: 'send', notice: true, waitSeconds: 0 };
@@ -1235,8 +1252,9 @@ export function createStyxWallet(deps: StyxWalletDeps) {
       const sendMode = o.mode ?? 'immediate';
       // the guard runs again right before every handoff, on the record and pool data of that moment:
       // a deposit made between the plan and the click is checked too (principal goal (b))
-      const recheck = (phase: 'send' | 'recheck') => {
-        const g = guardFor(st.guard.kind, st.guard.amount, st.guard.recipient, st.guard.spends, pp.plan.id, phase);
+      // run2 F2: counted at the row of the attempt about to be handed over, not at the newest row the replica holds
+      const recheck = (phase: 'send' | 'recheck', at: Attempt) => {
+        const g = guardFor(st.guard.kind, st.guard.amount, st.guard.recipient, st.guard.spends, pp.plan.id, phase, at);
         if (g.verdict === 'hold' || (g.verdict === 'discreet' && sendMode !== 'discreet')) {
           emit({ kind: 'guardHold', planId: pp.plan.id, crowd: g.crowd, threshold: g.threshold, waitSeconds: g.waitSeconds, reasons: g.reasons.map((r) => r.detail) });
           throw new GuardHoldError(g);
@@ -1247,7 +1265,7 @@ export function createStyxWallet(deps: StyxWalletDeps) {
         emit({ kind: 'guardHold', planId: pp.plan.id, crowd: g0.crowd, threshold: g0.threshold, waitSeconds: g0.waitSeconds, reasons: g0.reasons.map((r) => r.detail) });
         throw new GuardHoldError(g0);
       }
-      recheck('send');
+      recheck('send', st.next.at);
       if (o.xLock && (st.payee.kind !== 'claim' || !st.payee.linkKey)) throw new PlanError('x-lock', 'only a link payment can be locked to an X account');
       const ctx = st.ctx;
       const vp = st.vp;
@@ -1277,7 +1295,7 @@ export function createStyxWallet(deps: StyxWalletDeps) {
         const { at, pub } = cur;
         const proof = await cur.proof;
         if (!prepared.has(pp.plan.id)) { proof.fill(0); throw new PlanError('cancelled', 'this payment was cancelled'); }
-        recheck('recheck');
+        recheck('recheck', at);
         await writeHandoff(ctx, vp, at); // throws when no local medium takes it: nothing is handed over
         // the lock's draft beside the link's opening, under the same rule: no local medium, nothing handed over
         if (o.xLock) await vault!.update(`refund:${toHex(at.statement.cm1)}`, { data: lockDraftData(o.xLock) });
