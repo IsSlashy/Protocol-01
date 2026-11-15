@@ -438,7 +438,7 @@ describe('the request rule (D45): money added after a request is never ready for
     expect(A2.wal.requestSeen(text)).toBe(seenAt);
     // the device's row names the request by a hash under the wallet's key: the request's text alone does not find it
     const rows = Object.keys(JSON.parse(new TextDecoder().decode((await storage.get('wallet:reqseen'))!)));
-    const plain = Buffer.from(sha256(new TextEncoder().encode(`P01/v2/reqseen ${text.trim()}`)).subarray(0, 12)).toString('hex');
+    const plain = Buffer.from(sha256(new TextEncoder().encode(`P01/v2/reqseen\0${text.trim()}`)).subarray(0, 12)).toString('hex');
     expect(rows.length).toBeGreaterThan(0);
     expect(rows).not.toContain(plain);
     // the forced send pays it
