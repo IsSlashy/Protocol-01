@@ -692,7 +692,7 @@ export function createStyxWallet(deps: StyxWalletDeps) {
   /**
    * The hold on money just added (hold.ts): the user's deposits as the synced chain data shows them (matched by X or
    * by leaf to the vault's deposits, the migrations and the deposit notes found from the words), and those this wallet
-   * sent that no synced window shows yet. Local data and the bulk-synced pool only: no read is made for it.
+   * sent that no synced window shows yet (deposits, and since part 4 of 2026-11-19 the v1 notes moved in). Local data and the bulk-synced pool only: no read is made for it.
    */
   function ownHold(): HoldInput['own'] {
     const v = need(vault, 'record');
@@ -706,6 +706,11 @@ export function createStyxWallet(deps: StyxWalletDeps) {
           // a wallet's deposit is public from its signature (its press when this session did not see the signature
           // come back); a one-time key's from its broadcast
           const t = Math.max(e.data.otk === undefined ? Number(e.data.sentAt || 0) : Number(e.data.depositedAt || 0), signedAt.get(e.id) ?? 0, broadcasting.get(e.id)?.at ?? 0);
+          if (t > 0) sent.push({ x: e.data.x, sentAt: t });
+        } else {
+          // a v1 note moved in: on its way from its hand-over to the relayer (migrate, sweepMigrations). A move made
+          // by a version that did not record that time holds once a sync shows it, as before
+          const t = Number(e.data.sentAt || 0);
           if (t > 0) sent.push({ x: e.data.x, sentAt: t });
         }
       }
@@ -727,15 +732,15 @@ export function createStyxWallet(deps: StyxWalletDeps) {
     const pending = sent.filter((d) => !landed.has(d.x)).map((d) => { const s = syncedAfterSend.get(d.x); return { sentAt: d.sentAt, rowAfter: s && s.t === d.sentAt ? s.row : null }; });
     return { deposits, pending, addresses: rec.addresses, links: rec.links };
   }
-  /** review L2: the deposits sent and not on chain yet, by X, with the sending time ownHold reads for each */
+  /** review L2: the deposits (and the v1 notes moved in) sent and not on chain yet, by X, with the sending time ownHold reads for each */
   function sentNotLanded(): { x: string; sentAt: number }[] {
     if (!vault) return [];
     const landed = new Set<string>();
     for (const ev of replica.events) if (ev.kind === 'deposit') landed.add(toHex(ev.log.x));
     const out: { x: string; sentAt: number }[] = [];
     for (const e of vault.all()) {
-      if (e.type !== 'deposit' || !e.data.x || e.data.notSentAt || landed.has(e.data.x)) continue;
-      const t = Math.max(e.data.otk === undefined ? Number(e.data.sentAt || 0) : Number(e.data.depositedAt || 0), signedAt.get(e.id) ?? 0, broadcasting.get(e.id)?.at ?? 0);
+      if ((e.type !== 'deposit' && e.type !== 'migration') || !e.data.x || e.data.notSentAt || landed.has(e.data.x)) continue;
+      const t = e.type === 'migration' ? Number(e.data.sentAt || 0) : Math.max(e.data.otk === undefined ? Number(e.data.sentAt || 0) : Number(e.data.depositedAt || 0), signedAt.get(e.id) ?? 0, broadcasting.get(e.id)?.at ?? 0);
       if (t > 0) out.push({ x: e.data.x, sentAt: t });
     }
     return out;
@@ -814,6 +819,8 @@ export function createStyxWallet(deps: StyxWalletDeps) {
         else {
           out = { ...out, verdict: 'hold', waitSeconds: null, reasons, hold: hv, ...(exitHeld ? { exitHeld } : {}) };
           delete out.notice;
+          // D50: the time limit of a withdrawal the user clicked (point 84) never releases money the hold holds
+          delete out.capped;
         }
       } else out = { ...out, hold: hv };
     }
@@ -1331,6 +1338,10 @@ export function createStyxWallet(deps: StyxWalletDeps) {
         args: { nullifier: pr.nullifier, merkleRoot: pr.merkleRoot, subtreeRoot: pr.subtreeRoot, siblings: pr.siblings, directions: pr.directions, era: p.era, x },
       });
       emit({ kind: 'routeNotice', ...(({ oblivious, notice }) => ({ oblivious, message: notice }))(routeInfo()) });
+      // Part 4 of the hold lane (2026-11-19; security review N2): the move is on its way from this hand-over, and
+      // holds the balance like a deposit on its way (ownHold). Written before the hand-over: a move the relayer took
+      // is never one the wallet does not know was sent
+      await v.update(id, { data: { sentAt: String(now()) } });
       await deps.relayer.migrate(body);
       emit({ kind: 'migrationSent', v1NoteId, noteId: id, lamports: note.lamports });
       return id;
@@ -1349,6 +1360,8 @@ export function createStyxWallet(deps: StyxWalletDeps) {
       const todo = v.all().filter((e) => e.type === 'migration' && !e.data.noteId && e.data.x);
       if (todo.length) emit({ kind: 'routeNotice', ...(({ oblivious, notice }) => ({ oblivious, message: notice }))(routeInfo()) });
       for (const e of todo) {
+        // (a sweep asked for now can land the move now: on its way again from this moment, for the hold)
+        await v.update(e.id, { data: { sentAt: String(now()) } });
         await deps.relayer.sweep(encodeSweep({ era: BigInt(e.data.era ?? p.era.toString()), x: fromHex(e.data.x) }));
         emit({ kind: 'sweepRequested', noteId: e.id });
       }

@@ -194,6 +194,14 @@ describe('security review H1: an address paid before, or a funder, does not esca
     expect(leavesBy - t0).toBeLessThanOrEqual(OWN_EXIT_CAP_MAX_SECONDS);
     expect(relays(W, before)).toHaveLength(0);
     W.setClock(leavesBy);
+    // the time limit of that click is over, and it is the forced withdrawal's alone: a plan of the same withdrawal made
+    // now WITHOUT the confirmation (the screen planning again) is held by the hold, not let go by the limit
+    const unforced = A.wal.planPayment({ to: { kind: 'address', address: own }, amountLamports: PAY });
+    expect(unforced.guard.verdict).toBe('hold');
+    expect(unforced.guard.hold?.state).toBe('held');
+    expect(unforced.guard.capped).toBeUndefined();
+    expect(unforced.guard.forced).toBeUndefined();
+    expect(unforced.guard.waitSeconds).toBeNull();
     const r = await run;
     expect(r.slot).toBeGreaterThan(0n);
     expect(A.events.filter((x) => x.kind === 'holdForced')).toHaveLength(1);

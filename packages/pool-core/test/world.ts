@@ -6,7 +6,8 @@ import { PublicKey } from '@solana/web3.js';
 import { createProverClient, inlineBackend } from '../src/prover/client.js';
 import { createStyxWallet, type StyxEvent } from '../src/wallet.js';
 import { createRelayer } from '../src/relayer/index.js';
-import { handleMirror, handleRelay, handleStatus } from '../src/server/handlers.js';
+import { handleMigrate, handleMirror, handleRelay, handleStatus, handleSweep } from '../src/server/handlers.js';
+import type { V1Prover } from '../src/migrate.js';
 import { claimSigOk } from '../src/relayer/claimSig.js';
 import { httpMirror, httpRelayer, type FetchLike } from '../src/transport/http.js';
 import { MemoryMedium, MemoryStore, type KeyValueStore } from '../src/vault.js';
@@ -33,22 +34,26 @@ export function world(o: { params?: Partial<PoolParams>; store?: KeyValueStore; 
     const u = new URL(url);
     const r = u.pathname === '/api/v2/relay'
       ? await handleRelay(relayer, SUBMITTER, { method: init?.method ?? 'GET', ip: o.ip ?? '203.0.113.9', body: init?.body })
-      : u.pathname === '/api/v2/status'
-        ? handleStatus(relayer, u.searchParams)
-        : await handleMirror(mirror, u.searchParams);
+      : u.pathname === '/api/v2/migrate'
+        ? await handleMigrate(relayer, { method: init?.method ?? 'GET', ip: o.ip ?? '203.0.113.9', body: init?.body })
+        : u.pathname === '/api/v2/sweep'
+          ? await handleSweep(relayer, { method: init?.method ?? 'GET', ip: o.ip ?? '203.0.113.9', body: init?.body })
+          : u.pathname === '/api/v2/status'
+            ? handleStatus(relayer, u.searchParams)
+            : await handleMirror(mirror, u.searchParams);
     const b = typeof r.body === 'string' ? new TextEncoder().encode(r.body) : r.body;
     return { ok: r.status === 200, status: r.status, arrayBuffer: async () => b.slice().buffer, json: async () => JSON.parse(new TextDecoder().decode(b)) };
   };
   let clock = sim.unixTs;
   const params = { ...DEFAULT_POOL_PARAMS, ...(o.params ?? {}) };
-  const mk = (mo: { wrapRelayer?: (r: ReturnType<typeof httpRelayer>) => ReturnType<typeof httpRelayer>; rng?: Csprng; wrapChain?: (c: PoolChain) => PoolChain; v1Notes?: () => { id: string; lamports: bigint }[]; storage?: KeyValueStore } = {}) => {
+  const mk = (mo: { wrapRelayer?: (r: ReturnType<typeof httpRelayer>) => ReturnType<typeof httpRelayer>; rng?: Csprng; wrapChain?: (c: PoolChain) => PoolChain; v1Notes?: () => { id: string; lamports: bigint }[]; v1Prover?: V1Prover; storage?: KeyValueStore } = {}) => {
     const events: StyxEvent[] = [];
     const chain = (mo.wrapChain ?? ((c) => c))({ ...sim.chain(), params: async () => params });
     const storage = mo.storage ?? new MemoryStore();
     const wal = createStyxWallet({
       w, storage, media: [new MemoryMedium('usb')], mirror: httpMirror('https://styx.test', fetchFn),
       relayer: (mo.wrapRelayer ?? ((r) => r))(httpRelayer('https://styx.test', fetchFn)), prover: createProverClient(inlineBackend(w)), chain,
-      pool: { config: sim.config, deployment: sim.deployment }, now: () => clock, ...(mo.rng ? { rng: mo.rng } : {}), ...(mo.v1Notes ? { v1Notes: mo.v1Notes } : {}),
+      pool: { config: sim.config, deployment: sim.deployment }, now: () => clock, ...(mo.rng ? { rng: mo.rng } : {}), ...(mo.v1Notes ? { v1Notes: mo.v1Notes } : {}), ...(mo.v1Prover ? { v1Prover: mo.v1Prover } : {}),
     });
     wal.on((e) => events.push(e));
     return { wal, events, storage };
