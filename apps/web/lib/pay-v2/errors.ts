@@ -82,10 +82,16 @@ export function stageError(stage: "deposit" | "plan" | "prove" | "send", e: unkn
   const name = typeof e === "object" && e !== null && "name" in e ? String((e as { name: unknown }).name) : "";
   const message = e instanceof Error ? e.message : String(e);
   const code =
-    name === "GuardHoldError" ? "hold"
+    name === "GuardHoldError" ? (heldByMoney(e) ? "hold-money" : "hold")
     : stage === "deposit" ? (/reject|denied|declin|cancel/i.test(message) ? "deposit-rejected" : "deposit-failed")
     : `${stage}-failed`;
   return Object.assign(new Error(message), { code, cause: e });
+}
+
+/** D39 to D49: the guard's refusal is the hold on money just added (its verdict carries a held HoldView) */
+function heldByMoney(e: unknown): boolean {
+  const v = (e as { verdict?: { hold?: { state?: unknown } } } | null)?.verdict;
+  return v?.hold?.state === "held";
 }
 
 /** An error as one line safe to paste: no api key, long keys and signatures cut, at most 400 characters. */
@@ -110,6 +116,8 @@ export type ErrorScreen = "generic" | "sendGeneric" | "depositGeneric" | "reques
 export function errorKey(e: unknown, fallback: ErrorScreen): string {
   const code = typeof e === "object" && e !== null && "code" in e ? String((e as { code: unknown }).code) : null;
   // the core's guard refusal carries a name, not a code (core.ts GuardHoldError)
-  if (!code && typeof e === "object" && e !== null && (e as { name?: unknown }).name === "GuardHoldError") return "v2.errors.hold";
+  if (!code && typeof e === "object" && e !== null && (e as { name?: unknown }).name === "GuardHoldError") return heldByMoney(e) ? "hold.errors.held" : "v2.errors.hold";
+  // the same refusal after a scheduled send's stage gave it a code (stageError); its words are in i18n/hold.ts
+  if (code === "hold-money") return "hold.errors.held";
   return `v2.errors.${(code && CODES[code]) || fallback}`;
 }

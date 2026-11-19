@@ -26,6 +26,7 @@ import LockedLinkClaim from "@/components/xlock/LockedLinkClaim";
 import { useConfirmGate } from "@/lib/embed/confirmGate";
 import { claimPageBase, type Integrator } from "@/lib/embed/integrators";
 import { intentUrl } from "@/lib/embed/intent";
+import { moneyHeld } from "@/lib/pay-v2/hold";
 import { FRAME_KEY, openWalletTab, type FrameKeySession } from "./frameKey";
 import type { SelfLinkKind } from "@/lib/embed/pairing";
 import { embedThemeProps } from "./embedTheme";
@@ -626,6 +627,10 @@ function LinkPay(props: PayProps & { payee?: Payee }) {
   const check = checkFreeAmount(amount, { spendable: ready, fee, min: minPay });
   const short = typeof lamports === "bigint" && !check.ok && check.reason === "overBalance" ? lamports + fee - ready : 0n;
   const [prepared, setPrepared] = useState<PreparedPayment | null>(null);
+  // The hold on money just added (D39 to D49): a balance of this frame that holds a deposit of its own in its hold
+  // (rare: it is funded by payments) proves nothing and pays nothing here; the frame says so and offers the same
+  // payment on styx.cash, where the hold's screen is. The partner's page hears nothing of it: no status, no size.
+  const [heldHere, setHeldHere] = useState(false);
   // a click the gate refused (a press from before the frame was in view and in focus for a second): never swallowed,
   // the user is told to click again; the anti-clickjacking rule itself is unchanged
   const [refused, setRefused] = useState(false);
@@ -722,6 +727,9 @@ function LinkPay(props: PayProps & { payee?: Payee }) {
       const planned = check.lamports;
       const plan = wallet.planPayment({ to: payee, amountLamports: planned, source: "v2-balance" });
       if (plan.route.route !== "v2") throw new Error("route");
+      const held = !!moneyHeld(plan);
+      setHeldHere(held);
+      if (held) return;
       void wallet.prepare(plan).then(
         (p) => {
           if (cancelled) return p.cancel();
@@ -883,6 +891,18 @@ function LinkPay(props: PayProps & { payee?: Payee }) {
   // the page keeps this frame from paying (the browser says it is fully in view yet not visible as drawn, for 2 s): said,
   // with the same payment on styx.cash in a new tab of its own; the partner hears nothing of it
   const stuck = gate.covered && state.phase === "idle";
+  const heldOut = heldHere && state.phase === "idle" && (
+    <a
+      href={intentUrl(window.location.origin, toStyx ? { mode: "send", amount: shown, to: payee.text } : { mode: "link", amount: shown })}
+      target="_blank"
+      rel="noopener noreferrer"
+      className={inline ? "btn-secondary flex w-full items-center justify-center" : "btn-secondary block w-full text-center"}
+      title={inline ? t("hold.frame.heldLong") : undefined}
+      data-testid="embed-held-out"
+    >
+      {t("hold.frame.open")}
+    </a>
+  );
   const out = stuck && (
     <a
       href={intentUrl(window.location.origin, toStyx ? { mode: "send", amount: shown, to: payee.text } : { mode: "link", amount: shown })}
@@ -927,6 +947,7 @@ function LinkPay(props: PayProps & { payee?: Payee }) {
     if (state.phase === "failed") [line, tone, testid] = [t("v2.embed.failed").replace("{reason}", state.reason), "text-p01-red", "embed-failed"];
     else if (lockProblem) [line, tone, testid] = [lockProblem, "text-p01-yellow", "embed-lock-problem"];
     else if (locking) line = t("xlock.frame.locking");
+    else if (heldHere) [line, tone, testid, full] = [t("hold.frame.held"), "text-p01-yellow", "embed-held", t("hold.frame.heldLong")];
     else if (stuck) [line, tone, testid, full] = [t("v2.embed.coveredShort"), "text-p01-yellow", "embed-covered", t("v2.embed.covered")];
     else if (refused) [line, tone, testid] = [t("v2.embed.gateAgain"), "text-p01-yellow", "embed-gate-again"];
     else if (amountWrong) [line, tone] = [amountWrong, "text-p01-yellow"];
@@ -937,7 +958,7 @@ function LinkPay(props: PayProps & { payee?: Payee }) {
     // change given up: said in the line before the click, once the button is awake (the lead 2026-10-18)
     else if (abandon > 0n) [line, tone, testid] = [t("v2.send.abandon").replace("{amount}", formatSol(abandon)), "text-p01-yellow", "embed-abandon"];
     const lineEl = (
-      <p className={`embed-line ${tone}${wait ? " embed-wait" : ""}`} role="status" title={testid === "embed-line" || testid === "embed-covered" ? full : typeof line === "string" ? line : undefined} data-testid={testid}>
+      <p className={`embed-line ${tone}${wait ? " embed-wait" : ""}`} role="status" title={testid === "embed-line" || testid === "embed-covered" || testid === "embed-held" ? full : typeof line === "string" ? line : undefined} data-testid={testid}>
         {wait ? <Waiting text={line} /> : line}
       </p>
     );
@@ -945,6 +966,8 @@ function LinkPay(props: PayProps & { payee?: Payee }) {
     const funding = !covered && !landing && !tooBig;
     const action = funding ? (
       <FRAME_KEY.Setup integrator={integrator} fundOnly compact hint={lineEl} onWords={(_w, s) => onSession(s)} />
+    ) : heldHere && state.phase === "idle" ? (
+      heldOut
     ) : stuck ? (
       out
     ) : state.phase === "failed" ? (
@@ -1042,7 +1065,13 @@ function LinkPay(props: PayProps & { payee?: Payee }) {
           )}
         </div>
       )}
-      {check.ok && !prepared && state.phase === "idle" && <Busy text={t("v2.embed.proving")} />}
+      {heldHere && state.phase === "idle" && (
+        <p className={WARN} role="status" data-testid="embed-held">
+          {t("hold.frame.heldLong")}
+        </p>
+      )}
+      {heldOut && !inline && heldOut}
+      {check.ok && !prepared && !heldHere && state.phase === "idle" && <Busy text={t("v2.embed.proving")} />}
       {state.phase === "failed" && (
         <div className="space-y-2" data-testid="embed-failed">
           <p className="text-sm text-p01-red">{t("v2.embed.failed").replace("{reason}", state.reason)}</p>
