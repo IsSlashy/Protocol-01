@@ -73,6 +73,8 @@ export default function PanelsPreview() {
   // the `sm` breakpoint); the transform makes the dialog's fixed overlay fill the column, not the window.
   const [narrow, setNarrow] = useState(0);
   useEffect(() => setNarrow(Number(new URLSearchParams(window.location.search).get("w")) || 0), []);
+  // (the partner's funding tab is not previewed here: importing it would make this route one that mounts the prover,
+  // which __tests__/lib/isolationHeaders.test.ts rightly asks to be cross-origin isolated)
   // `&s=3-5`: only those sections of ?only=hold (from 0), so one screenshot holds a few screens at a readable size
   const [range, setRange] = useState([0, 99]);
   useEffect(() => {

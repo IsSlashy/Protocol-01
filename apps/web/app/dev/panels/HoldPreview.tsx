@@ -7,7 +7,6 @@ import AddMoney from "@/components/pay/v2/AddMoney";
 import FreeAmountSend from "@/components/pay/v2/FreeAmountSend";
 import ForceSendDialog from "@/components/pay/v2/ForceSendDialog";
 import HoldLine, { BalanceHold } from "@/components/pay/v2/HoldLine";
-import { FundStep } from "@/components/embed/PairPage";
 
 /**
  * /dev/panels?only=hold and ?only=hold-dialog: DESIGN PREVIEW ONLY, development builds only (the page itself answers
@@ -137,12 +136,6 @@ export function holdSections(): [string, ReactNode][] {
       "hold · a payout to an address paid before, held by the exit guard alone",
       <On key="lk" wallet={standIn({ ready: 2n * SOL, guard: LINKED, money: READY })} deposit>
         <FreeAmountSend initialTo={"9xQeWvG816bUx9EPjHmaT23yvVM2ZWbrrpZb9PusVFin"} initialAmount="0.5" />
-      </On>,
-    ],
-    [
-      "hold · the partner's funding tab, before a deposit",
-      <On key="pf" wallet={standIn({ ready: 0n, guard: AFTER, money: READY })} deposit>
-        <FundStep request={OPEN_REQUEST} min={250_000_000n} name="Loofta" onDone={() => {}} />
       </On>,
     ],
     [

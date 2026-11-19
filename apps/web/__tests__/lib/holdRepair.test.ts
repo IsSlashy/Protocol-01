@@ -40,7 +40,7 @@ function schedWallet(guards: (GuardVerdict | 'insufficient')[]) {
       return { plan: forced, proofStartedAt: 1, cancel: vi.fn() };
     }),
     send: vi.fn(async () => (order.push('send'), { planId: 'x', attempts: 1, slot: 9n })),
-    withdraw: vi.fn(async (_o: { address: string; amountLamports: bigint; forceHeld?: unknown; signal?: AbortSignal; onHold?: (h: { leavesBy: number }) => void }) => (order.push('withdraw'), { planId: 'x', attempts: 1, slot: 11n })),
+    withdraw: vi.fn(async (o: { address: string; amountLamports: bigint; forceHeld?: unknown; signal?: AbortSignal; onHold?: (h: { leavesBy: number }) => void }) => (order.push(`withdraw ${o.address}`), { planId: 'x', attempts: 1, slot: 11n })),
     createRequest: vi.fn(),
     deposit: vi.fn(async () => (order.push('deposit'), 'sig')),
     requestSeen: vi.fn((_text: string, at?: number) => (order.push('requestSeen'), at ?? 1_000)),
