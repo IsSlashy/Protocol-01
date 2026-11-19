@@ -5,7 +5,7 @@ import { Loader2 } from "lucide-react";
 import QRCode from "react-qr-code";
 import { useT } from "@/i18n";
 import { usePayV2 } from "@/lib/pay-v2/wire";
-import type { PaymentPlan, PreparedPayment, SendResult, Payee } from "@/lib/pay-v2/core";
+import type { ForceHeld, PaymentPlan, PreparedPayment, SendResult, Payee } from "@/lib/pay-v2/core";
 import { checkFreeAmount, EXIT_GRID_LAMPORTS, formatSol, parseRecipient, requestAmount } from "@/lib/pay-v2/amount";
 import SuccessBurst from "../SuccessBurst";
 import { errorKey, isBackupRefusal } from "@/lib/pay-v2/errors";
@@ -173,7 +173,8 @@ export default function FreeAmountSend({
 
   // The plan's whole input as one string, so the plan is redone only when the payment itself changes.
   // a running scheduled send carries the payment alone: no second, direct plan once its deposit lands
-  const planKey = check.ok && recipient && !alert && !short && !syncWait && !scheduled ? JSON.stringify({ a: check.lamports.toString(), to: recipient }) : null;
+  // (repair 2026-11-19, C2: nor while the sent card shows: a payment that left is not planned or proved again)
+  const planKey = check.ok && recipient && !alert && !short && !syncWait && !scheduled && !sent ? JSON.stringify({ a: check.lamports.toString(), to: recipient }) : null;
   // a held payment is planned again every 30 s (the scheduler's own pace; local, no read), so its line follows the pool
   const [holdTick, setHoldTick] = useState(0);
   const planned = useMemo((): { plan: PaymentPlan } | { error: string } | null => {
@@ -204,9 +205,18 @@ export default function FreeAmountSend({
   // the screen may show of it; an own withdrawal's hold carries none and keeps the screen of point 84.
   const holdView = moneyHeld(usable);
   const ownHeld = held && !holdView;
-  // D39: the sentence the dialog handed back, for this payment alone (a new amount or address asks again)
-  const [forced, setForced] = useState<{ key: string | null; sentence: string } | null>(null);
-  const forcedOn = !!holdView && !!usable && !!forced && forced.key === planKey && !!forceHeldFor(usable, forced.sentence, "send");
+  // D39: the sentence the dialog handed back, for ONE plan, by its id (repair 2026-11-19, reviews C1, C2 and sec H2):
+  // the core binds a forced send to a plan id and so does this screen. A plan made again for any reason (a new amount
+  // or payee, the same payment typed again, the wallet view re-created, a language switch) has another id and shows
+  // the held block again: nothing leaves on an old confirmation. Cleared once sent, at "send another", and whenever
+  // the plan on screen is no longer the one confirmed.
+  // The wallet view that made the plan is part of the binding: a view made again starts with nothing confirmed.
+  const [forced, setForced] = useState<{ planId: string; by: object; sentence: string } | null>(null);
+  const forcedOn = !!holdView && !!usable && !!wallet && !!forced && forced.planId === usable.id && forced.by === wallet && !!forceHeldFor(usable, forced.sentence, "send");
+  const planId = usable?.id ?? null;
+  useEffect(() => {
+    setForced((f) => (f && (f.planId !== planId || f.by !== wallet) ? null : f));
+  }, [planId, wallet]);
   // held and not forced: nothing is proved, nothing is sent
   const waits = held && !forcedOn;
   const [forceDialog, setForceDialog] = useState<"send" | "scheduled" | null>(null);
@@ -290,8 +300,11 @@ export default function FreeAmountSend({
   const [withdrawing, setWithdrawing] = useState<{ leavesBy: number | null; ctl: AbortController } | null>(null);
   const canWithdraw = !!wallet?.withdraw && !!usable && usable.to.kind === "address" && ownHeld && !sending && !alert && !blocked && !diluted && !withdrawing;
 
-  async function withdrawHeld() {
-    if (!wallet?.withdraw || !usable || usable.to.kind !== "address" || !canWithdraw) return;
+  // `forceHeld` (repair 2026-11-19, sec H1): a payout to an address paid before, or to a funder, that the hold holds
+  // AND the exit guard holds. Forced from the dialog, it still waits for the exit guard, at most its time limit.
+  async function withdrawHeld(forceHeld?: ForceHeld | null) {
+    if (!wallet?.withdraw || !usable || usable.to.kind !== "address") return;
+    if (forceHeld === undefined ? !canWithdraw : !forceHeld || sending || !!alert || blocked || !!diluted || !!withdrawing) return;
     const ctl = new AbortController();
     setWithdrawing({ leavesBy: null, ctl });
     onBusyChange?.(true);
@@ -302,6 +315,7 @@ export default function FreeAmountSend({
         amountLamports: usable.amount,
         confirmSelfLink: conf.self || undefined,
         confirmExactExit: conf.exact || undefined,
+        ...(forceHeld ? { forceHeld } : {}),
         signal: ctl.signal,
         onHold: (h) => setWithdrawing((w) => (w ? { ...w, leavesBy: h.leavesBy } : w)),
       });
@@ -316,7 +330,8 @@ export default function FreeAmountSend({
   }
 
   async function submit() {
-    if (!wallet || !prepared || !usable || waits || sending) return;
+    // (C2: nothing is sent once this payment left, whatever calls this)
+    if (!wallet || !prepared || !usable || waits || sending || sent || sentRef.current) return;
     setSending(true);
     onBusyChange?.(true);
     setError(null);
@@ -327,6 +342,7 @@ export default function FreeAmountSend({
     try {
       const result = await wallet.send(prepared, { mode: discreet ? "discreet" : "immediate" });
       sentRef.current = true;
+      setForced(null);
       setSent(result);
     } catch (e) {
       setError(t("v2.send.failed").replace("{reason}", t(errorKey(e, "sendGeneric"))));
@@ -338,14 +354,16 @@ export default function FreeAmountSend({
     }
   }
 
-  // D39: "Send now" in the dialog is the send itself: once the forced payment is prepared it leaves, once. A failure
-  // leaves the Send button, as for any payment.
-  const forcedSent = useRef<PreparedPayment | null>(null);
+  // D39: "Send now" in the dialog is the send itself: once the forced payment is prepared it leaves. ONE automatic
+  // send per confirmation (repair 2026-11-19, C1 and C2): the mark is the confirmation itself, not the prepared
+  // payment, so a payment prepared again under the same confirmation is never sent by this effect a second time, and
+  // nothing is sent once the payment left. A failure leaves the Send button, as for any payment.
+  const forcedSent = useRef<object | null>(null);
   useEffect(() => {
-    if (!forcedOn || !prepared || sending || forcedSent.current === prepared) return;
-    forcedSent.current = prepared;
+    if (!forcedOn || !forced || !prepared || sending || sent || sentRef.current || forcedSent.current === forced) return;
+    forcedSent.current = forced;
     void submit();
-  }, [forcedOn, prepared, sending]);
+  }, [forcedOn, forced, prepared, sending, sent]);
 
   const startingRef = useRef(false);
   // merge-2026-11-08 repair: while a press reads the wallet's balance, the route (option d) and the payment are frozen
@@ -508,6 +526,7 @@ export default function FreeAmountSend({
           className="btn-secondary w-full"
           onClick={() => {
             sentRef.current = false;
+            setForced(null);
             setSent(null);
             setSchedule(null);
             setCopied(false);
@@ -624,7 +643,7 @@ export default function FreeAmountSend({
           {t("v2.send.smallAmountCrowd").replace("{n}", String(amountCrowd))}
         </p>
       )}
-      {usable && holdView && !forcedOn && !running && (
+      {usable && holdView && !forcedOn && !running && !withdrawing && (
         // D39 to D49: held by the hold on money just added. Two ways on, same style and size; neither is the default.
         <div className="space-y-2" data-testid="v2-money-hold">
           <p className="text-sm text-p01-text">{t("hold.send.heldTitle")}</p>
@@ -643,10 +662,12 @@ export default function FreeAmountSend({
         </div>
       )}
       {forcedOn && !sending && (
+        // before the send: it leaves by itself once proved, and "Stop" takes the choice back. After a send that
+        // failed (an error is on screen): what was chosen, the way back, and the Send button below to try again
         <div className={WARN} data-testid="v2-hold-forced">
-          <p>{t("hold.send.forcedReady")}</p>
+          <p>{t(error ? "hold.send.forcedChosen" : "hold.send.forcedReady")}</p>
           <button type="button" className="btn-secondary mt-2 px-3 py-1 text-xs" onClick={() => setForced(null)} data-testid="v2-hold-forced-undo">
-            {t("hold.send.forcedUndo")}
+            {t(error ? "hold.send.forcedUndo" : "hold.send.forcedStop")}
           </button>
         </div>
       )}
@@ -900,8 +921,12 @@ export default function FreeAmountSend({
           afterRequest={holdView.afterRequest}
           onClose={() => setForceDialog(null)}
           onConfirm={(sentence) => {
-            setForced({ key: planKey, sentence });
             setForceDialog(null);
+            if (!usable) return;
+            // an address paid before or a funder that the exit guard holds as well: the forced send goes through the
+            // withdrawal, which waits for that guard at most its time limit (sec H1)
+            if (usable.guard.exitHeld && wallet?.withdraw) return void withdrawHeld(forceHeldFor(usable, sentence, "send"));
+            if (wallet) setForced({ planId: usable.id, by: wallet, sentence });
           }}
         />
       )}

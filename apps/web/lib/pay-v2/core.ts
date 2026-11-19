@@ -31,6 +31,14 @@ export interface GuardVerdict {
   hold?: HoldView;
   /** D39: the user forced this held payment (prepare's forceHeld); it leaves with the notice */
   forced?: boolean;
+  /**
+   * pool-core, repair 2026-11-19 (sec H1): a payout of the own-withdrawal class. 'own': the connected wallet or one of
+   * the user's deposit wallets (no hold). 'linked': an address this balance paid before, or the funder of a deposit
+   * wallet: it may be somebody else's, and gets the hold as well as the exit guard.
+   */
+  ownExit?: "own" | "linked";
+  /** a held 'linked' payout the exit guard holds too: forced, it still waits for that guard (withdraw with forceHeld) */
+  exitHeld?: boolean;
 }
 
 /**
@@ -211,7 +219,7 @@ export interface StyxWalletView {
    * proved or sent; it leaves at the latest at a time limit the core draws (8 to 12 minutes), `leavesBy` in unix
    * seconds. The plain warnings are confirmed as for prepare; `signal` cancels it while it waits.
    */
-  withdraw?(o: { address: string; amountLamports: bigint; confirmSelfLink?: boolean; confirmExactExit?: boolean; signal?: AbortSignal; onHold?: (h: { leavesBy: number }) => void }): Promise<SendResult>;
+  withdraw?(o: { address: string; amountLamports: bigint; confirmSelfLink?: boolean; confirmExactExit?: boolean; forceHeld?: ForceHeld; signal?: AbortSignal; onHold?: (h: { leavesBy: number }) => void }): Promise<SendResult>;
   /**
    * framedesign-2026-10-20 (founder: a partner balance withdraws to the user's own wallet): this address is the user's
    * own wallet, so a payout to it is the user's own withdrawal, with every protection that keeps (the exit guard's wait,
