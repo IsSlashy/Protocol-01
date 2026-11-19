@@ -17,7 +17,7 @@ The v2 section below was checked on 2026-10-07; the v1 sections after it describ
 - A payment to a Styx address is sealed with ML-KEM-768 combined with X25519. The private balance's secret is drawn on the device, not derived from a wallet signature; Solana signatures, and so the deposits, stay Ed25519.
 - No browser request reaches Helius: payments, reads and deposits go sealed through styx.cash (an Oblivious HTTP relay) to our worker. Styx runs both, so the split holds only while their logs are never joined.
 - Measured (devnet): 30 payments from a funded balance, median 20.0 s, p90 33.0 s (2026-10-06); one payment through the private route 32.5 s (2026-10-07).
-- Limits, stated in the app: sends leave at once, so in quiet periods a receiver could match a payment to its deposit by its time or its amount; the sender of a link sees when it is claimed; on devnet most of the crowd is our own test wallets. The third internal attack pass (2026-10-07) found no link between payer and payee beyond those accepted limits; it was internal, not an external audit.
+- Limits, stated in the app: a send from money just added is held unless the user confirms it; a send that leaves at once (from money past its hold, or confirmed) could in quiet periods be matched to its deposit by its time or its amount; the sender of a link sees when it is claimed; on devnet most of the crowd is our own test wallets. The third internal attack pass (2026-10-07) found no link between payer and payee beyond those accepted limits; it was internal, not an external audit.
 - Try it: open [styx.cash/app](https://styx.cash/app) with a devnet wallet, connect (two signatures, no transaction), then Receive or Send. Subscriptions are parked for deeper work (2026-10-07).
 
 ---
