@@ -145,6 +145,15 @@ export interface GuardVerdict {
   hold?: HoldView;
   /** D39: the user forced a held payment after the explicit confirmation; it leaves, and can be matched to the deposit */
   forced?: boolean;
+  /**
+   * Repair 2026-11-19 (security review H1). Set by the wallet on a payout of the own-withdrawal class (the exit guard
+   * and the dilution): 'own', the connected wallet or one of the user's deposit wallets, which the hold spares;
+   * 'linked', an address this wallet paid before or the funder of a deposit wallet, which may be somebody else's and
+   * gets the hold as well.
+   */
+  ownExit?: 'own' | 'linked';
+  /** with a held `hold` on a 'linked' payout: the exit guard holds it too; a forced send still waits for that guard */
+  exitHeld?: boolean;
 }
 
 const YOUNG_SECONDS = 3_600;

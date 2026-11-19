@@ -1,0 +1,162 @@
+/**
+ * Repair of 2026-11-19 (security review H1 of the hold lane). The wallet classes a payout to an address it paid before,
+ * or to the funder of one of its deposit wallets, with the user's own withdrawals (point 82: the exit guard and the
+ * dilution). Before this repair that class also escaped the hold on money just added, so a shop paid once by address
+ * was paid a second time, right after a deposit, within the own withdrawal's 12 minutes: the returning receiver matched
+ * the payment to the deposit by time and amount.
+ *
+ * The rule now: the hold spares only the connected wallet and the user's own deposit wallets. An address paid before
+ * and a funder keep the exit guard AND get the hold. Real proofs, the simulated pool of the e2e suite, real constants.
+ */
+import { describe, expect, it } from 'vitest';
+import { HOLD_FORCE_ACK, HOLD_SPREAD_SECONDS, OWN_EXIT_CAP_MAX_SECONDS, OWN_EXIT_CAP_MIN_SECONDS } from '../src/constants.js';
+import { GuardHoldError, HoldForceError } from '../src/wallet.js';
+import { crowd, fresh, world } from './world.js';
+
+const SOL = 1_000_000_000n;
+const PAY = 300_000_000n;
+type W = ReturnType<typeof world>;
+type M = ReturnType<W['mk']>;
+
+const relays = (W: W, from = 0) => W.requests.slice(from).filter((r) => r.body && r.url.includes('/api/v2/relay'));
+const tick = (ms = 150) => new Promise((r) => setTimeout(r, ms));
+const force = (planId: string) => ({ ack: HOLD_FORCE_ACK, planId, reason: 'the user confirmed the dialog' });
+
+async function rowAndSync(W: W, A: M) {
+  W.sim.endEpoch();
+  W.setClock(W.sim.unixTs + 400);
+  await A.wal.sync();
+}
+
+/** one deposit of 1 SOL from a new deposit wallet (with the funders the app read for it, when given); one row holds it */
+async function add(W: W, A: M, funders?: string[]) {
+  const dep = fresh();
+  await A.wal.deposit(SOL, { address: dep.toBase58(), sendDeposit: async (door, x) => W.sim.deposit(dep.toBytes(), door, x), ...(funders ? { funders: async () => funders } : {}) });
+  await rowAndSync(W, A);
+  return dep.toBase58();
+}
+
+/** through the hold of everything deposited so far: 40 others and 7 days on the chain's clock */
+async function through(W: W, A: M) {
+  crowd(W.sim, 40);
+  W.sim.unixTs += HOLD_SPREAD_SECONDS;
+  await rowAndSync(W, A);
+}
+
+describe('security review H1: an address paid before, or a funder, does not escape the hold', () => {
+  it('pay A by address from ready money, add money, pay A again: held by the hold, nothing proved or handed over; forced, it still waits for the exit guard, and leaves at its time limit', async () => {
+    const W = world();
+    const A = W.mk();
+    await A.wal.create();
+    await add(W, A);
+    await through(W, A);
+    const shop = fresh().toBase58();
+    // the first payment, from money through its hold: a payment to someone else's address, it leaves at once
+    const first = A.wal.planPayment({ to: { kind: 'address', address: shop }, amountLamports: PAY });
+    expect(first.guard.verdict).toBe('send');
+    expect(first.guard.ownExit).toBeUndefined();
+    expect(first.guard.hold?.state).toBe('ready');
+    await A.wal.send(await A.wal.prepare(first), { waitLandingMs: 30_000 });
+    await rowAndSync(W, A);
+    // the wallet now knows the shop as an address it paid: the own class (exit guard), by the existing rule
+    expect(A.wal.vault().all().some((e) => e.type === 'exited' && e.data.to === shop)).toBe(true);
+    // weeks later the user adds money and pays the shop again
+    await add(W, A);
+    const before = W.requests.length;
+    const again = A.wal.planPayment({ to: { kind: 'address', address: shop }, amountLamports: PAY });
+    expect(again.guard.ownExit).toBe('linked');
+    expect(again.guard.verdict).toBe('hold');
+    expect(again.guard.hold).toMatchObject({ state: 'held', held: 1, of: 40, afterRequest: false });
+    expect(again.guard.waitSeconds).toBeNull();
+    expect(again.guard.reasons.find((r) => r.code === 'fresh-money')?.blocking).toBe(true);
+    await expect(A.wal.prepare(again, { confirmExactExit: true })).rejects.toBeInstanceOf(GuardHoldError);
+    // the own withdrawal's route does not let it through either: no time limit ends the hold
+    await expect(A.wal.withdraw({ address: shop, amountLamports: PAY, confirmExactExit: true, pollMs: 20 })).rejects.toBeInstanceOf(GuardHoldError);
+    expect(relays(W, before)).toHaveLength(0);
+    expect(A.events.filter((e) => e.kind === 'proofStarted')).toHaveLength(1); // the first payment's only
+
+    // forced with the exact confirmation: the hold is forced, the exit guard is not (the same address class as before)
+    const held = A.wal.planPayment({ to: { kind: 'address', address: shop }, amountLamports: PAY });
+    expect(held.guard.exitHeld).toBe(true);
+    const e = await A.wal.prepare(held, { forceHeld: force(held.id), confirmExactExit: true }).then(() => null, (x: unknown) => x);
+    expect(e).toBeInstanceOf(GuardHoldError);
+    expect((e as GuardHoldError).verdict).toMatchObject({ forced: true, exitHeld: true, ownExit: 'linked', verdict: 'hold' });
+    expect((e as GuardHoldError).verdict.waitSeconds!).toBeLessThanOrEqual(OWN_EXIT_CAP_MAX_SECONDS);
+    expect(relays(W, before)).toHaveLength(0);
+
+    // withdraw refuses a confirmation that is not for a held plan of this address and amount
+    const other = fresh().toBase58();
+    for (const bad of [true, {}, { ack: HOLD_FORCE_ACK, planId: 'pay:0000000000000000', reason: 'x' }, { ack: 'yes', planId: held.id, reason: 'x' }, { ack: HOLD_FORCE_ACK, planId: held.id, reason: ' ' }]) {
+      await expect(A.wal.withdraw({ address: shop, amountLamports: PAY, forceHeld: bad as never, pollMs: 20 })).rejects.toBeInstanceOf(HoldForceError);
+    }
+    await expect(A.wal.withdraw({ address: other, amountLamports: PAY, forceHeld: force(held.id), pollMs: 20 })).rejects.toBeInstanceOf(HoldForceError);
+    await expect(A.wal.withdraw({ address: shop, amountLamports: PAY + 100_000n, forceHeld: force(held.id), pollMs: 20 })).rejects.toBeInstanceOf(HoldForceError);
+    expect(relays(W, before)).toHaveLength(0);
+
+    // with it: the withdrawal waits for the exit guard, at most its time limit, then is proved, sent and lands
+    const t0 = W.clock();
+    let leavesBy = 0;
+    const run = A.wal.withdraw({ address: shop, amountLamports: PAY, forceHeld: force(held.id), confirmExactExit: true, pollMs: 20, waitLandingMs: 30_000, onHold: (h) => { leavesBy = h.leavesBy; } });
+    let out: unknown = null;
+    void run.then((r) => { out = r; }, (x) => { out = x; });
+    await tick();
+    expect(leavesBy - t0).toBeGreaterThanOrEqual(OWN_EXIT_CAP_MIN_SECONDS);
+    expect(leavesBy - t0).toBeLessThanOrEqual(OWN_EXIT_CAP_MAX_SECONDS);
+    expect(out).toBeNull();
+    expect(relays(W, before)).toHaveLength(0);
+    W.setClock(leavesBy);
+    const r = await run;
+    expect(r.slot).toBeGreaterThan(0n);
+    expect(relays(W, before).length).toBeGreaterThan(0);
+    // the device keeps the forced send, once, and says so locally
+    const log = JSON.parse(new TextDecoder().decode((await A.storage.get('wallet:hold-log'))!)) as { planId: string }[];
+    expect(log).toHaveLength(1);
+    expect(A.events.filter((x) => x.kind === 'holdForced')).toHaveLength(1);
+  }, 900_000);
+
+  it('the funder of a deposit wallet: the self-link warning and the exit guard as before, and the hold as well', async () => {
+    const W = world();
+    const A = W.mk();
+    await A.wal.create();
+    const funder = fresh().toBase58();
+    await add(W, A, [funder]);
+    const before = W.requests.length;
+    const plan = A.wal.planPayment({ to: { kind: 'address', address: funder }, amountLamports: PAY });
+    expect(plan.selfLink).toEqual({ kind: 'funder', address: funder });
+    expect(plan.guard.ownExit).toBe('linked');
+    expect(plan.guard.verdict).toBe('hold');
+    expect(plan.guard.hold).toMatchObject({ state: 'held', held: 1 });
+    expect(plan.guard.reasons.find((r) => r.code === 'fresh-money')?.blocking).toBe(true);
+    await expect(A.wal.prepare(plan, { confirmSelfLink: true, confirmExactExit: true })).rejects.toBeInstanceOf(GuardHoldError);
+    expect(relays(W, before)).toHaveLength(0);
+    // once the money is through its hold the funder is paid under the exit guard alone, as before the hold existed
+    await through(W, A);
+    const later = A.wal.planPayment({ to: { kind: 'address', address: funder }, amountLamports: PAY });
+    expect(later.guard.hold?.state).toBe('ready');
+    expect(later.guard.ownExit).toBe('linked');
+    expect(later.guard.reasons.some((r) => r.code === 'fresh-money')).toBe(false);
+  }, 600_000);
+
+  it('the two payouts the hold spares stay spared: the connected wallet and the user\'s own deposit wallet', async () => {
+    const W = world();
+    const A = W.mk();
+    await A.wal.create();
+    const dep = await add(W, A);
+    const own = fresh().toBase58();
+    A.wal.connect(own);
+    for (const to of [own, dep]) {
+      const plan = A.wal.planPayment({ to: { kind: 'address', address: to }, amountLamports: PAY });
+      expect(plan.guard.ownExit).toBe('own');
+      expect(plan.guard.hold).toBeUndefined();
+      expect(plan.guard.exitHeld).toBeUndefined();
+      expect(plan.guard.reasons.some((r) => r.code === 'fresh-money' || r.code === 'after-request')).toBe(false);
+      expect(plan.guard.verdict).toBe('hold');
+      expect(plan.guard.waitSeconds!).toBeLessThanOrEqual(OWN_EXIT_CAP_MAX_SECONDS);
+    }
+    // and a stranger's address is no own-class payout at all: the hold alone
+    const stranger = A.wal.planPayment({ to: { kind: 'address', address: fresh().toBase58() }, amountLamports: PAY });
+    expect(stranger.guard.ownExit).toBeUndefined();
+    expect(stranger.guard.exitHeld).toBeUndefined();
+    expect(stranger.guard.hold?.state).toBe('held');
+  }, 600_000);
+});

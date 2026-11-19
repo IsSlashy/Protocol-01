@@ -665,6 +665,10 @@ export function createStyxWallet(deps: StyxWalletDeps) {
     // notice, never a hold or a discreet delay. Only the user's own withdrawal keeps the exit guard (and, WP10f item 3,
     // the exit crowd, its target drawn from a wallet secret that is never sent anywhere).
     const own = kind === 'exit' && recipient !== undefined && ownWithdrawal(recipient);
+    // Repair 2026-11-19 (security review H1): the hold spares only a payout to the connected wallet or to one of the
+    // user's own deposit wallets. An address this wallet paid before, or the funder of a deposit wallet, keeps the exit
+    // guard and the dilution above AND gets the hold: either can be somebody else's wallet (a shop paid twice)
+    const spared = own && holdSpares(recipient!);
     const releaseKey = sha256(new Uint8Array([...need(nk, 'keys'), ...new TextEncoder().encode('p01-guard-release-key')]));
     const pool = poolData();
     // D49: the own withdrawal's count since the user's latest deposit is a secret draw (hold.ownExitDraw), never the
@@ -684,7 +688,7 @@ export function createStyxWallet(deps: StyxWalletDeps) {
     // deposit of the user in its hold (or made after the request this payment answers) holds the payment; the user's
     // own withdrawal keeps the rule above. The wait is never given (it would tell the draw): waitSeconds is null. A
     // forced send (D39, prepare's forceHeld) leaves with the notice. Nothing here reaches the relayer or the chain.
-    if (!own) {
+    if (!spared) {
       const det = holdDetail(holdInput(amount, row, x.requestSeenAt, spends, pool.deposits));
       const hv: HoldView = holdView(det);
       if (hv.state === 'held') {
@@ -694,18 +698,38 @@ export function createStyxWallet(deps: StyxWalletDeps) {
           ...(fresh ? [{ code: 'fresh-money' as const, blocking: !x.forced, detail: `money was added to this balance a short while ago: ${hv.others} of ${hv.of} other wallets have added money since` }] : []),
           ...(hv.afterRequest ? [{ code: 'after-request' as const, blocking: !x.forced, detail: 'money was added to this balance after this payment was requested: the payee can match the two by time, however long the payment waits' }] : []),
         ];
-        if (x.forced) out = { ...out, reasons, hold: hv, forced: true, notice: true };
+        // `exitHeld`: the exit guard holds it as well (an address of the own class that the hold does not spare). A
+        // forced send then still waits for that guard, at most its time limit (withdraw with forceHeld)
+        const exitHeld = own && out.verdict === 'hold';
+        if (x.forced) out = { ...out, reasons, hold: hv, forced: true, notice: true, ...(exitHeld ? { exitHeld } : {}) };
         else {
-          out = { ...out, verdict: 'hold', waitSeconds: null, reasons, hold: hv };
+          out = { ...out, verdict: 'hold', waitSeconds: null, reasons, hold: hv, ...(exitHeld ? { exitHeld } : {}) };
           delete out.notice;
         }
       } else out = { ...out, hold: hv };
     }
+    if (own) out = { ...out, ownExit: spared ? 'own' : 'linked' };
     // WP10d point 55: the decision goes to the local listeners only (the flow record); nothing is sent anywhere
     emit({
       kind: 'guardDecision', planId, phase, payment: kind, verdict: out.verdict, crowd: out.crowd, threshold: out.threshold, waitSeconds: out.waitSeconds,
       reasons: out.reasons.map((r) => ({ code: r.code, blocking: r.blocking, crowd: r.crowd, detail: r.detail })), at: now(),
     });
+    return out;
+  }
+
+  /** D39: the reason of a well-formed forceHeld for the plan `planId`; anything else throws HoldForceError */
+  function forceReasonOf(forceHeld: unknown, planId: string): string {
+    const f = forceHeld as { ack?: unknown; planId?: unknown; reason?: unknown } | null;
+    const ok = typeof f === 'object' && f !== null && f.ack === HOLD_FORCE_ACK && f.planId === planId && typeof f.reason === 'string' && f.reason.trim().length > 0 && f.reason.length <= 200;
+    if (!ok) throw new HoldForceError();
+    return (f!.reason as string).trim();
+  }
+  /** D39: the guard again for a held plan, on the data of this moment, with the hold forced: any other check still decides */
+  function forcePlan(plan: PaymentPlan, st: Prep, reason: string): PaymentPlan {
+    const g = guardFor(st.guard.kind, st.guard.amount, st.guard.recipient, st.guard.spends, plan.id, 'plan', { requestSeenAt: st.guard.requestSeenAt, forced: true });
+    const out = { ...plan, guard: g };
+    st.plan = out;
+    if (g.forced) { st.forced = true; st.forcedReason = reason; }
     return out;
   }
 
@@ -741,6 +765,14 @@ export function createStyxWallet(deps: StyxWalletDeps) {
     // fix3: funders that could not be read ask for a confirmation; they do not make every address the user's own
     const sl = selfLinkOf(address, lr);
     return (!!sl && sl.kind !== 'funders-unknown') || lr.exitedTo.has(address);
+  }
+
+  /**
+   * Repair 2026-11-19 (security review H1): the payouts the hold on money just added does not apply to: the connected
+   * wallet and the user's own deposit wallets, nothing else. Stricter than ownWithdrawal on purpose.
+   */
+  function holdSpares(address: string): boolean {
+    return address === connected || linkRecord().depositWallets.includes(address);
   }
 
   /** WP10d points 54, 58 and 59: the self-link, the exact-exit and the request-time checks on the local record */
@@ -1389,16 +1421,8 @@ export function createStyxWallet(deps: StyxWalletDeps) {
       if (!st || plan.route.route !== 'v2') throw new PlanError('plan', 'only a planned v2 payment is prepared');
       if (plan.route.migration) throw new PlanError('migrate-first', 'move the v1 note into your private balance first (migrate), then pay once it is ready');
       if (o.forceHeld !== undefined) {
-        const f = o.forceHeld as unknown as { ack?: unknown; planId?: unknown; reason?: unknown } | null;
-        const ok = typeof f === 'object' && f !== null && f.ack === HOLD_FORCE_ACK && f.planId === plan.id && typeof f.reason === 'string' && f.reason.trim().length > 0 && f.reason.length <= 200;
-        if (!ok) throw new HoldForceError();
-        if (plan.guard.hold?.state === 'held' && !plan.guard.forced) {
-          // the guard again, on the data of this moment, with the hold forced: any other check still decides
-          const g = guardFor(st.guard.kind, st.guard.amount, st.guard.recipient, st.guard.spends, plan.id, 'plan', { requestSeenAt: st.guard.requestSeenAt, forced: true });
-          plan = { ...plan, guard: g };
-          st.plan = plan;
-          if (g.forced) { st.forced = true; st.forcedReason = (f!.reason as string).trim(); }
-        }
+        const reason = forceReasonOf(o.forceHeld, plan.id);
+        if (plan.guard.hold?.state === 'held' && !plan.guard.forced) plan = forcePlan(plan, st, reason);
       }
       if (plan.guard.verdict === 'hold') {
         emit({ kind: 'guardHold', planId: plan.id, crowd: plan.guard.crowd, threshold: plan.guard.threshold, waitSeconds: plan.guard.waitSeconds, reasons: plan.guard.reasons.map((r) => r.detail) });
@@ -1533,18 +1557,29 @@ export function createStyxWallet(deps: StyxWalletDeps) {
      * like any payment, the plain warnings confirmed by the caller as for prepare. A payout to someone else's address is
      * a send and leaves at once (point 82). `signal` cancels it while it waits.
      */
-    async withdraw(o: { address: string; amountLamports: bigint; confirmSelfLink?: boolean; confirmExactExit?: boolean; signal?: AbortSignal; onHold?: (h: { leavesBy: number; guard: GuardVerdict }) => void; pollMs?: number; waitLandingMs?: number }): Promise<SendResult> {
+    async withdraw(o: { address: string; amountLamports: bigint; confirmSelfLink?: boolean; confirmExactExit?: boolean; forceHeld?: ForceHeld; signal?: AbortSignal; onHold?: (h: { leavesBy: number; guard: GuardVerdict }) => void; pollMs?: number; waitLandingMs?: number }): Promise<SendResult> {
       need(params, 'params');
+      // Repair 2026-11-19 (H1): a withdrawal the hold holds too (an address paid before, a funder) leaves before the
+      // hold ends only with the same confirmation as prepare: the exact sentence, a reason, and the id of the HELD plan
+      // of this very address and amount the user was shown. It forces the hold alone: the exit guard's wait stays
+      let forceReason: string | null = null;
+      if (o.forceHeld !== undefined) {
+        const shown = prepared.get((o.forceHeld as { planId?: string } | null)?.planId ?? '');
+        const p0 = shown?.plan;
+        if (!p0 || p0.to.kind !== 'address' || p0.to.address !== o.address || p0.amount !== o.amountLamports || p0.guard.hold?.state !== 'held') throw new HoldForceError();
+        forceReason = forceReasonOf(o.forceHeld, p0.id);
+      }
       const c = click(o.address);
       const stop = () => { if (o.signal?.aborted) throw new PlanError('cancelled', 'this withdrawal was cancelled'); };
       try {
         for (;;) {
           stop();
-          const plan = this.planPayment({ to: { kind: 'address', address: o.address }, amountLamports: o.amountLamports });
+          let plan = this.planPayment({ to: { kind: 'address', address: o.address }, amountLamports: o.amountLamports });
           if (plan.route.route !== 'v2') throw new PlanError(plan.route.reason ?? 'plan', 'this withdrawal cannot be paid from the private balance as it stands');
           // the hold on money just added (a payout to someone else): it has no time limit to wait out here; said at
-          // once, the caller waits or forces it through planPayment and prepare
-          if (plan.guard.hold?.state === 'held') {
+          // once, the caller waits, or forces it (forceHeld: here, or through planPayment and prepare)
+          if (plan.guard.hold?.state === 'held' && forceReason !== null) plan = forcePlan(plan, prepared.get(plan.id)!, forceReason);
+          if (plan.guard.hold?.state === 'held' && !plan.guard.forced) {
             emit({ kind: 'guardHold', planId: plan.id, crowd: plan.guard.crowd, threshold: plan.guard.threshold, waitSeconds: plan.guard.waitSeconds, reasons: plan.guard.reasons.map((r) => r.detail) });
             throw new GuardHoldError(plan.guard);
           }
