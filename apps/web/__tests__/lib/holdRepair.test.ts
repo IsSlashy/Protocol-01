@@ -232,6 +232,8 @@ describe('D50: the user\'s own withdrawal left to wait under the hold, from a sc
   const OWN_EXIT_GUARD = guard({ hold: READY, ownExit: 'own', waitSeconds: 700 });
   const OWN_SENDS = guard({ verdict: 'send', waitSeconds: 0, hold: READY, ownExit: 'own' });
   const to: Payee = { kind: 'address', address: 'MINE' };
+  /** the send's end, or 1.5 s (then it is stopped): a send that would wait for ever fails an assertion, not a timeout */
+  const ended = (run: { done: Promise<void>; cancel(): void }) => Promise.race([run.done, new Promise<void>((r) => setTimeout(r, 1_500))]).finally(() => run.cancel());
 
   it('held by the hold: it waits with the hold line and no wait in seconds, however long; no withdrawal, no time limit', async () => {
     vi.useFakeTimers();
@@ -256,7 +258,7 @@ describe('D50: the user\'s own withdrawal left to wait under the hold, from a sc
       return { planId: 'x', attempts: 1, slot: 12n };
     });
     const run = scheduleSend({ wallet: w, signer, to, amountLamports: 5n, pieces: [], onState: (s) => states.push(s), recheckMs: 5, confirm: { self: true, exact: true } });
-    await run.done;
+    await ended(run);
     expect(w.withdraw).toHaveBeenCalledTimes(1);
     const arg = w.withdraw.mock.calls[0][0] as Record<string, unknown>;
     expect(arg).toMatchObject({ address: 'MINE', amountLamports: 5n, confirmSelfLink: true, confirmExactExit: true });
@@ -270,7 +272,8 @@ describe('D50: the user\'s own withdrawal left to wait under the hold, from a sc
   it('a warning the user did not accept is not passed: the core then asks for it by refusing', async () => {
     const w = schedWallet([OWN_EXIT_GUARD]);
     const run = scheduleSend({ wallet: w, signer, to, amountLamports: 5n, pieces: [], onState: () => {}, recheckMs: 5, confirm: { exact: true } });
-    await run.done;
+    await ended(run);
+    expect(w.withdraw).toHaveBeenCalledTimes(1);
     const arg = w.withdraw.mock.calls[0][0] as Record<string, unknown>;
     expect(arg.confirmExactExit).toBe(true);
     expect('confirmSelfLink' in arg).toBe(false);
@@ -318,7 +321,8 @@ describe('D50: the user\'s own withdrawal left to wait under the hold, from a sc
     w.withdraw.mockImplementationOnce(async () => {
       throw Object.assign(new Error('confirm the warning first'), { code: 'self-link' });
     });
-    await scheduleSend({ wallet: w, signer, to, amountLamports: 5n, pieces: [], onState: (s) => states.push(s), recheckMs: 5 }).done;
+    await ended(scheduleSend({ wallet: w, signer, to, amountLamports: 5n, pieces: [], onState: (s) => states.push(s), recheckMs: 5 }));
+    expect(w.withdraw).toHaveBeenCalledTimes(1);
     expect(states.at(-1)).toMatchObject({ phase: 'failed' });
   });
 
