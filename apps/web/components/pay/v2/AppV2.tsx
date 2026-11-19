@@ -28,6 +28,8 @@ import RestoreDialog from "./RestoreDialog";
 import PartnerBalances from "./PartnerBalances";
 import BringInBalance from "./BringInBalance";
 import { PendingDeposits } from "./OneTimeFunding";
+import AddMoney from "./AddMoney";
+import { BalanceHold } from "./HoldLine";
 
 /**
  * /app with the v2 switch on (founder 2026-10-04 point 21, "trop d'info"): the private balance and three tabs, Send,
@@ -39,13 +41,19 @@ import { PendingDeposits } from "./OneTimeFunding";
  * is claimed from Receive (ClaimBlock, also opened by /app#claim=...); the payer takes back an unclaimed one under
  * Advanced once it has expired (UnclaimedLinks). Founder 2026-10-15: the old v1 notes are looked for only when the user
  * asks, with "Look for my old v1 funds" at the top of Advanced (OldV1Funds); nothing scans the v1 pools at open.
+ *
+ * Founder D45 (2026-11-10): a standing balance is the default path, so "Add money" is the first tab, and the one /app
+ * opens on when the private balance is known to be empty and no link, request or partner payment was opened. Money
+ * just added is held (D39 to D49): the balance card says so under the amount (BalanceHold), and Add money says it
+ * before the deposit.
  */
 
-type V2Tab = "send" | "receive" | "subs";
+type V2Tab = "add" | "send" | "receive" | "subs";
 // Point 95 (founder 2026-10-07): subscriptions are parked for deeper work; v2 is send and receive. The tab and its
 // code stay for the day they come back (set SUBS_PARKED to false).
 const SUBS_PARKED = true;
 const TABS: { id: V2Tab; key: string }[] = [
+  { id: "add", key: "hold.add.tab" },
   { id: "send", key: "v2.app.tabSend" },
   { id: "receive", key: "v2.app.tabReceive" },
   ...(SUBS_PARKED ? [] : [{ id: "subs" as const, key: "v2.app.tabSubs" }]),
@@ -81,7 +89,11 @@ export default function AppV2(props: {
   useEffect(() => {
     if (openedLink || openedPay || openedIntent) window.history.replaceState(null, "", window.location.pathname + window.location.search);
   }, [openedLink, openedPay, openedIntent]);
-  const [tab, setTab] = useState<V2Tab>(openedLink ? "receive" : "send");
+  // D45: the tab is the user's once they pick one, or once something was opened; else it is chosen ONCE, when the
+  // balance is first known: Add money for an empty balance, Send otherwise. It never moves by itself after that.
+  const [chosen, setChosen] = useState<V2Tab | null>(openedLink ? "receive" : openedPay || openedIntent ? "send" : null);
+  const tab: V2Tab = chosen ?? "send";
+  const setTab = setChosen;
   const [visited, setVisited] = useState<ReadonlySet<V2Tab>>(() => new Set<V2Tab>([openedLink ? "receive" : "send"]));
   const slot = useSlot(props.connection);
   const [sendBusy, setSendBusy] = useState(false);
@@ -92,6 +104,16 @@ export default function AppV2(props: {
   const show = (id: V2Tab) => (tab === id ? undefined : "hidden");
   // Receive says once, at its top, what this build has not connected (not inside each card).
   const { wallet, opening } = usePayV2();
+  const [, setEventTick] = useState(0);
+  useEffect(() => (chosen === null ? wallet?.on(() => setEventTick((n) => n + 1)) : undefined), [wallet, chosen]);
+  const empty = balanceEmpty(wallet);
+  useEffect(() => {
+    if (chosen === null && empty !== null) setChosen(empty ? "add" : "send");
+  }, [chosen, empty]);
+  const [startedEmpty, setStartedEmpty] = useState(false);
+  useEffect(() => {
+    if (chosen === null && empty) setStartedEmpty(true);
+  }, [chosen, empty]);
   const receiveOff = !wallet ? (opening ? null : t("v2.app.receiveOff")) : !wallet.claim ? t("v2.claim.notConnected") : null;
 
   return (
@@ -118,6 +140,11 @@ export default function AppV2(props: {
         {props.walletButton}
       </div>
 
+      {visited.has("add") && (
+        <div className={clsx("styx-app-pane", show("add"))}>
+          <AddMoney empty={startedEmpty} onBusyChange={props.onToolsBusy} onGoSend={() => setTab("send")} />
+        </div>
+      )}
       {visited.has("send") && (
         <div className={clsx("styx-app-pane", show("send"))}>
           <FreeAmountSend
@@ -195,6 +222,21 @@ export default function AppV2(props: {
       </details>
     </div>
   );
+}
+
+/**
+ * D45: whether the private balance is known to be empty: null until a balance is open and its first sync has ended
+ * (before that its notes read as empty), true when nothing is ready, maturing or held as an older note.
+ */
+function balanceEmpty(wallet: ReturnType<typeof usePayV2>["wallet"]): boolean | null {
+  if (!wallet) return null;
+  try {
+    if (wallet.syncState && wallet.syncState().everSynced !== true) return null;
+    const b = wallet.balance();
+    return b.v2.ready + b.v2.maturing.reduce((s, n) => s + n.v, 0n) + b.v1.lamports === 0n;
+  } catch {
+    return null;
+  }
 }
 
 /**
@@ -426,6 +468,7 @@ function PrivateBalance() {
               {t("v2.app.balanceMaturing").replace("{amount}", formatSol(maturing)).replace("{wait}", formatWait(wait, waitMin))}
             </p>
           )}
+          <BalanceHold />
           {unbacked > 0n && (
             // phase 1c: value that landed but is not in a checked backup yet is said at once, with the fresh backup
             <div className="mt-2 flex flex-wrap items-center gap-3" data-testid="v2-unbacked">

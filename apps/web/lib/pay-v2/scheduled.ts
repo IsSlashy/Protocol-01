@@ -1,4 +1,5 @@
-import type { DepositSigner, Payee, StyxWalletView } from "./core";
+import type { DepositSigner, ForceHeld, HoldView, Payee, StyxWalletView } from "./core";
+import { forceHeldFor, moneyHeld, type ForceWhere } from "./hold";
 import { stageError } from "./errors";
 
 /**
@@ -7,6 +8,13 @@ import { stageError } from "./errors";
  * wallet guard allows (maturity and crowd). It is built only from the core's names in wp9core-api.md: planDeposit,
  * deposit, planPayment and its guard verdict (waitSeconds), prepare, send, on. The guard is never bypassed: a 'hold'
  * verdict waits, a 'discreet' one sends in discreet mode, and only 'send' or 'discreet' ever reaches wallet.send.
+ *
+ * The hold on money just added (founder D39 to D49): the deposit this send makes is held like any deposit, so the send
+ * waits for the hold, for as long as it lasts, and says so with the hold's public view (state 'waiting', reason
+ * 'hold'). It asks the core again at the same pace as any waiting send and sends nothing meanwhile. The one way out
+ * before the hold ends is `forceNow`, called with the sentence the user ticked in the dialog: the core's forced send
+ * (prepare's forceHeld), never a bypass. A request is told to the wallet BEFORE the deposit (requestSeen), so the
+ * deposit counts as made after it (D47) whenever the send is planned, also after a reload hours later.
  *
  * It runs while the page is open. Surviving a reload (the deposit done, the send still waiting) is the integration's
  * part: it can resume a schedule by calling scheduleSend with no pieces left to deposit.
@@ -22,7 +30,9 @@ export type ScheduleState =
   | { phase: "depositing"; n: number; count: number; nextInSeconds?: number }
   // reason (point 82): 'deposit', the next checkpoint must hold the deposit (protocol); 'crowd', an own withdrawal held
   // waitMinSeconds (fix/maturity-display 2026-10-15): the earliest case, when the wallet shows the wait as a range
-  | { phase: "waiting"; waitSeconds: number | null; waitMinSeconds?: number; reason?: "deposit" | "crowd" }
+  // reason 'hold' (D39 to D49): the money just added is held; `hold` is what a screen may show of it, waitSeconds is
+  // null (the wallet gives no wait on purpose) and hold.afterRequest says that waiting never helps for this request
+  | { phase: "waiting"; waitSeconds: number | null; waitMinSeconds?: number; reason?: "deposit" | "crowd" | "hold"; hold?: HoldView }
   | { phase: "leaving" }
   | { phase: "sent"; slot: bigint; claimLink?: string }
   // deposits: how many doors were deposited before it stopped (they stay in the private balance)
@@ -94,6 +104,12 @@ function maturityRange(wallet: StyxWalletView): { waitSeconds: number | null; wa
 export interface Scheduled {
   /** Stops the send if it has not started to leave; what was deposited stays in the private balance. */
   cancel(): void;
+  /**
+   * D39: send it now although the hold holds it. `confirmed` is the sentence the user ticked in the forced-send dialog
+   * (anything else forces nothing); the send then leaves at its next look, through the core's forced send. A send
+   * that is no longer held by then leaves as any other, not forced.
+   */
+  forceNow(confirmed: string, where: ForceWhere): void;
   done: Promise<void>;
 }
 
@@ -120,6 +136,8 @@ export function scheduleSend(o: {
   // the step running, named in a failure that has no code of its own (founder 2026-10-07)
   let stage: "deposit" | "plan" | "prove" | "send" = "deposit";
   let wake: (() => void) | null = null;
+  // D39: the user's confirmation of a forced send, kept for this send alone
+  let force: { confirmed: string; where: ForceWhere } | null = null;
 
   /** Resolves on the next core event, after `ms`, or at a cancel, whichever comes first. */
   function nap(ms: number) {
@@ -137,6 +155,14 @@ export function scheduleSend(o: {
   }
 
   async function run() {
+    // D45, D47: the wallet learns of the request before any deposit of this send, whenever the send is planned
+    if (o.to.kind === "request") {
+      try {
+        wallet.requestSeen?.(o.to.text);
+      } catch {
+        // a balance not open yet: planPayment records it at the first plan
+      }
+    }
     // WP10f item 2 (forensics pass 2: 10M + 50M doors from one wallet in the same second published the amount; this
     // replaces the single approval of founder point 22): one door at a time, the next one after a random wait of 1 to
     // 6 hours drawn by the core; the core refuses a second door from the same wallet within the hour anyway
@@ -179,17 +205,25 @@ export function scheduleSend(o: {
         continue;
       }
       if (plan.route.route !== "v2") throw Object.assign(new Error("refused"), { code: plan.route.reason ?? "refused" });
+      let forceHeld: ForceHeld | null = null;
       if (plan.guard.verdict === "hold") {
-        o.onState({ phase: "waiting", waitSeconds: plan.guard.waitSeconds, reason: "crowd" });
-        await nap(Math.min(o.recheckMs ?? RECHECK_MS, (plan.guard.waitSeconds ?? Infinity) * 1000));
-        continue;
+        const held = moneyHeld(plan);
+        forceHeld = held && force ? forceHeldFor(plan, force.confirmed, force.where) : null;
+        if (!forceHeld) {
+          // the same nap whatever holds it: the page asks the core again at one pace, held by the hold or by a crowd
+          o.onState(held ? { phase: "waiting", waitSeconds: null, reason: "hold", hold: held } : { phase: "waiting", waitSeconds: plan.guard.waitSeconds, reason: "crowd" });
+          await nap(Math.min(o.recheckMs ?? RECHECK_MS, (plan.guard.waitSeconds ?? Infinity) * 1000));
+          continue;
+        }
       }
       leaving = true;
       o.onState({ phase: "leaving" });
       stage = "prove";
-      const prepared = await wallet.prepare(plan);
+      // a forced send is sent with the plan prepare returns (the guard ran again with the hold forced)
+      const prepared = forceHeld ? await wallet.prepare(plan, { forceHeld }) : await wallet.prepare(plan);
+      const verdict = forceHeld ? prepared.plan.guard.verdict : plan.guard.verdict;
       stage = "send";
-      const result = await wallet.send(prepared, { mode: plan.guard.verdict === "discreet" ? "discreet" : "immediate" });
+      const result = await wallet.send(prepared, { mode: verdict === "discreet" ? "discreet" : "immediate" });
       return o.onState({ phase: "sent", slot: result.slot, claimLink: result.claimLink });
     }
   }
@@ -199,6 +233,11 @@ export function scheduleSend(o: {
     cancel() {
       if (leaving) return;
       cancelled = true;
+      wake?.();
+    },
+    forceNow(confirmed, where) {
+      if (leaving || cancelled) return;
+      force = { confirmed, where };
       wake?.();
     },
     done,

@@ -3,6 +3,7 @@ import { v2Fr } from './v2';
 import { v2SiteFr } from './v2site';
 import { securityPageFr } from './security';
 import { xlockFr } from './xlock';
+import { holdFr } from './hold';
 
 const fr: Translations = {
   // ── Navigation ─────────────────────────────────────────────
@@ -2014,6 +2015,8 @@ const fr: Translations = {
   securityPage: securityPageFr,
   // Le lien verrouillé du verrou X et sa fenêtre de connexion (fondateur 2026-10-17) : i18n/xlock.ts.
   xlock: xlockFr,
+  // La retenue des fonds tout juste ajoutés (F12, fondateur D39 à D49) : i18n/hold.ts, tous ses mots en un fichier.
+  hold: holdFr,
 };
 
 export default fr;

@@ -24,6 +24,35 @@ export interface GuardVerdict {
   youngNote: boolean;
   /** point 82: a send whose crowd is small leaves anyway; the screen shows the short notice */
   notice?: boolean;
+  /**
+   * The hold on money just added (founder D39 to D49; pool-core hold.ts HoldView): what a screen may show of it. Absent
+   * for the user's own withdrawal. With verdict 'hold' and state 'held', the payment waits for the hold or is forced.
+   */
+  hold?: HoldView;
+  /** D39: the user forced this held payment (prepare's forceHeld); it leaves with the notice */
+  forced?: boolean;
+}
+
+/**
+ * pool-core's HoldView, by its own names. `others` of `of` is public chain data (anyone counts it). It carries no draw:
+ * not the count the wallet waits for, not the time, not which of the two is missing. lib/pay-v2/hold.ts decides what
+ * of it reaches a screen.
+ */
+export interface HoldView {
+  state: "ready" | "held";
+  others: number;
+  /** the most the hold can ask for (pool-core HOLD_COUNT_MAX), never the count it asks for */
+  of: number;
+  held: number;
+  /** money was added after the request this payment answers: waiting never makes it ready for that request */
+  afterRequest: boolean;
+}
+
+/** D39: what prepare needs to send a held payment now (pool-core ForceHeld): the exact sentence, this plan's id, a reason */
+export interface ForceHeld {
+  ack: string;
+  planId: string;
+  reason: string;
 }
 
 export interface Route {
@@ -163,7 +192,18 @@ export interface StyxWalletView {
   balance(): BalanceView;
   poolParams(): PoolParamsView;
   planPayment(o: { to: Payee; amountLamports: bigint; source?: "v2-balance" | "public-wallet" | "v1-note" | "auto" }): PaymentPlan;
-  prepare(plan: PaymentPlan, o?: { confirmSelfLink?: boolean; confirmExactExit?: boolean }): Promise<PreparedPayment>;
+  /**
+   * `forceHeld` (D39): sends a payment the hold holds, now, after the user confirmed the dialog (lib/pay-v2/hold.ts
+   * forceHeldFor). The plan to send is the one prepare returns.
+   */
+  prepare(plan: PaymentPlan, o?: { confirmSelfLink?: boolean; confirmExactExit?: boolean; forceHeld?: ForceHeld }): Promise<PreparedPayment>;
+  /**
+   * The hold on money just added with no payment at hand (pool-core moneyHold): local, no read. Absent: an older core,
+   * the screens show no hold line.
+   */
+  moneyHold?(o?: { amountLamports?: bigint }): HoldView;
+  /** D45: the wallet saw this payment request now (or at `at`, unix seconds); kept on the device only */
+  requestSeen?(text: string, at?: number): number;
   /** WP10d point 58, WP10e item 4: withdraw the shifted amount (absent: the screen offers the exact exit after the warning only) */
   exitDiluted?(o: DilutedExitView): Promise<{ pieces: bigint[]; kept: bigint; results: SendResult[] }>;
   /**

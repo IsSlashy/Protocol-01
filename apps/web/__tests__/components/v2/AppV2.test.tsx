@@ -109,12 +109,14 @@ afterEach(() => vi.clearAllMocks());
 const a = en.v2.app;
 
 describe('/app v2: the private balance and three tabs', () => {
-  it('shows the private balance and Send and Receive, subscriptions parked (point 95), with no Shield or Top up tab', () => {
+  it('shows the private balance and Add money, Send and Receive (D45: Add money first), subscriptions parked (point 95), with no Shield tab', () => {
     const { container } = renderApp({ wallet: fakeWallet({ ready: 2n * SOL, maturing: [{ v: SOL / 2n, secondsLeft: 240 }] }), depositSigner: signer });
     expect(screen.getByTestId('v2-balance').textContent).toContain('2 SOL');
     expect(screen.getByTestId('v2-balance').textContent).toContain(a.balanceMaturing.replace('{amount}', '0.5').replace('{wait}', '4 min'));
     const tabs = [...container.querySelectorAll('.styx-app-tab')].map((b) => b.textContent);
-    expect(tabs).toEqual([a.tabSend, a.tabReceive]);
+    expect(tabs).toEqual([en.hold.add.tab, a.tabSend, a.tabReceive]);
+    // a balance that holds money opens on Send; Add money is drawn only once it is opened
+    expect(container.querySelector('.styx-app-tab[data-active="true"]')!.textContent).toBe(a.tabSend);
     expect(screen.getByTestId('v2-subs-parked').textContent).toBe(a.subsParked);
     for (const gone of [en.pay.tabs.pool, en.v2.topup.amountLabel, en.v2.topup.button]) expect(container.textContent).not.toContain(gone);
     expect(container.textContent).not.toMatch(/\bv[12]\b/i);

@@ -18,6 +18,9 @@ import { FreshBackupButton } from "./FreshBackup";
 import FundingCard from "./OneTimeFunding";
 import { claimShareMessage, claimShareUrl } from "@/lib/pay-v2/claimLink";
 import { useShortLink, useShortLinkPaste } from "@/lib/pay-v2/shortLink";
+import { forceHeldFor, moneyHeld } from "@/lib/pay-v2/hold";
+import HoldLine from "./HoldLine";
+import ForceSendDialog from "./ForceSendDialog";
 
 /** WP10d point 58: the first standard part leaves at a random moment of this span (the page stays open) */
 export const DILUTED_SPREAD_SECONDS = EXIT_SPREAD_SECONDS;
@@ -44,6 +47,11 @@ export const DILUTED_SPREAD_SECONDS = EXIT_SPREAD_SECONDS;
  *    link (WP10e point 63): the wallet draws its one-time key, the link carries it, whoever holds the link claims it;
  *    the screen says before and after the send that a link is like cash and that the payer sees when it is claimed.
  *    The guard and the scheduled send apply to every kind.
+ *  - The hold on money just added (founder D39 and D42 to D49; lib/pay-v2/hold.ts): a payment to someone else that the
+ *    hold holds shows the hold line ("N of 40", or the request case) and two ways on, of equal weight: "Send when the
+ *    hold ends" (the scheduled send, which waits and sends nothing meanwhile; not offered when money was added after
+ *    the request, where waiting never helps) and "Send now" (the forced send, behind its dialog). A send that would
+ *    add money first says before the deposit that this money is held. The user's own withdrawal keeps its own screen.
  */
 export default function FreeAmountSend({
   onBusyChange,
@@ -105,6 +113,17 @@ export default function FreeAmountSend({
   // founder 2026-10-16: a pasted short link (/r#...) becomes the long link it holds, a request or a Styx address
   useShortLinkPaste(toText, (payload) => /^(request|address)=/.test(payload) && setToText(`${window.location.origin}/pay#${payload}`));
   const parsed = parseRecipient(toText);
+  // D45, D47: the wallet learns of a request as soon as this screen shows it (kept on the device only), so money added
+  // from then on counts as added after it, whatever the user does next
+  const seenRequest = parsed?.kind === "request" ? parsed.text : null;
+  useEffect(() => {
+    if (!wallet?.requestSeen || !seenRequest) return;
+    try {
+      wallet.requestSeen(seenRequest);
+    } catch {
+      // a balance that is not open yet: the plan records it once it is
+    }
+  }, [wallet, seenRequest]);
   // A payment link (WP10e point 63) needs no recipient: the wallet draws the link's one-time key.
   const byLink = asLink;
   const recipient: Payee | null = byLink ? { kind: "claim" } : parsed;
@@ -155,6 +174,8 @@ export default function FreeAmountSend({
   // The plan's whole input as one string, so the plan is redone only when the payment itself changes.
   // a running scheduled send carries the payment alone: no second, direct plan once its deposit lands
   const planKey = check.ok && recipient && !alert && !short && !syncWait && !scheduled ? JSON.stringify({ a: check.lamports.toString(), to: recipient }) : null;
+  // a held payment is planned again every 30 s (the scheduler's own pace; local, no read), so its line follows the pool
+  const [holdTick, setHoldTick] = useState(0);
   const planned = useMemo((): { plan: PaymentPlan } | { error: string } | null => {
     if (!wallet || !planKey) return null;
     const { a, to } = JSON.parse(planKey) as { a: string; to: Payee };
@@ -163,7 +184,7 @@ export default function FreeAmountSend({
     } catch (e) {
       return { error: t(errorKey(e, "generic")) };
     }
-  }, [wallet, planKey, t]);
+  }, [wallet, planKey, t, holdTick]);
 
   // The first send on this device opens the create or unlock dialog (point 8) once the payment is fully typed.
   const scheduleReady = short && !!recipient && !alert;
@@ -179,6 +200,22 @@ export default function FreeAmountSend({
   // connected wallet, an earlier exit wallet, or a deposit wallet or its funders) can still be held, and only it
   // carries the exact-amount check and the shifted withdrawal (pool-core wallet/core.ts guardFor, linkChecks).
   const held = verdict === "hold";
+  // The hold on money just added (D39 to D49): the one case where a payment to someone else waits. `holdView` is what
+  // the screen may show of it; an own withdrawal's hold carries none and keeps the screen of point 84.
+  const holdView = moneyHeld(usable);
+  const ownHeld = held && !holdView;
+  // D39: the sentence the dialog handed back, for this payment alone (a new amount or address asks again)
+  const [forced, setForced] = useState<{ key: string | null; sentence: string } | null>(null);
+  const forcedOn = !!holdView && !!usable && !!forced && forced.key === planKey && !!forceHeldFor(usable, forced.sentence, "send");
+  // held and not forced: nothing is proved, nothing is sent
+  const waits = held && !forcedOn;
+  const [forceDialog, setForceDialog] = useState<"send" | "scheduled" | null>(null);
+  const holdPolling = !!holdView && !forcedOn;
+  useEffect(() => {
+    if (!holdPolling) return;
+    const timer = setInterval(() => setHoldTick((n) => n + 1), 30_000);
+    return () => clearInterval(timer);
+  }, [holdPolling]);
   // Point 87: the funders whose deposits could cover the amount plus fees (the guard's crowd check, the sender included);
   // when few, the receiver could also find the sender by the amount. A notice only, no hold.
   const amountCrowd = usable?.guard.reasons.find((r) => r.code === "crowd" && r.blocking && r.crowd !== undefined)?.crowd ?? null;
@@ -193,12 +230,17 @@ export default function FreeAmountSend({
   const [diluted, setDiluted] = useState<{ n: number; k: number; startsAt: number | null; done: boolean } | null>(null);
 
   useEffect(() => {
-    if (!wallet || !usable || held || blocked) return;
+    if (!wallet || !usable || waits || blocked) return;
     let cancelled = false;
     let pp: PreparedPayment | null = null;
     setError(null);
     setProving(true);
-    const opts = conf.self || conf.exact ? { confirmSelfLink: conf.self || undefined, confirmExactExit: conf.exact || undefined } : undefined;
+    // D39: a forced send is prepared with the core's forceHeld, built from the sentence the dialog handed back
+    const forceHeld = forcedOn && forced ? forceHeldFor(usable, forced.sentence, "send") : null;
+    const opts =
+      conf.self || conf.exact || forceHeld
+        ? { confirmSelfLink: conf.self || undefined, confirmExactExit: conf.exact || undefined, ...(forceHeld ? { forceHeld } : {}) }
+        : undefined;
     (opts ? wallet.prepare(usable, opts) : wallet.prepare(usable))
       .then((p) => {
         if (cancelled) return p.cancel();
@@ -213,7 +255,7 @@ export default function FreeAmountSend({
       setPrepared(null);
       setProving(false);
     };
-  }, [wallet, usable, t, blocked, held, conf.self, conf.exact]);
+  }, [wallet, usable, t, blocked, waits, forcedOn, conf.self, conf.exact]);
 
   async function withdrawInParts() {
     if (!wallet?.exitDiluted || !usable || usable.to.kind !== "address" || !usable.dilution) return;
@@ -240,13 +282,13 @@ export default function FreeAmountSend({
   }
 
   const discreet = verdict === "discreet" || (verdict === "send" && discreetChosen);
-  const canSend = !!wallet && !!prepared && !!usable && !held && !sending && !alert && !blocked && !diluted;
+  const canSend = !!wallet && !!prepared && !!usable && !waits && !sending && !alert && !blocked && !diluted;
 
   // Point 84 (founder 2026-10-07): a held own withdrawal leaves at the latest 12 minutes after the click. The
   // core's withdraw waits for the exit guard until a time limit it draws (8 to 12 minutes); nothing is proved or sent
   // while it waits, and Cancel stops it.
   const [withdrawing, setWithdrawing] = useState<{ leavesBy: number | null; ctl: AbortController } | null>(null);
-  const canWithdraw = !!wallet?.withdraw && !!usable && usable.to.kind === "address" && held && !sending && !alert && !blocked && !diluted && !withdrawing;
+  const canWithdraw = !!wallet?.withdraw && !!usable && usable.to.kind === "address" && ownHeld && !sending && !alert && !blocked && !diluted && !withdrawing;
 
   async function withdrawHeld() {
     if (!wallet?.withdraw || !usable || usable.to.kind !== "address" || !canWithdraw) return;
@@ -274,7 +316,7 @@ export default function FreeAmountSend({
   }
 
   async function submit() {
-    if (!wallet || !prepared || !usable || held || sending) return;
+    if (!wallet || !prepared || !usable || waits || sending) return;
     setSending(true);
     onBusyChange?.(true);
     setError(null);
@@ -295,6 +337,15 @@ export default function FreeAmountSend({
       onBusyChange?.(false);
     }
   }
+
+  // D39: "Send now" in the dialog is the send itself: once the forced payment is prepared it leaves, once. A failure
+  // leaves the Send button, as for any payment.
+  const forcedSent = useRef<PreparedPayment | null>(null);
+  useEffect(() => {
+    if (!forcedOn || !prepared || sending || forcedSent.current === prepared) return;
+    forcedSent.current = prepared;
+    void submit();
+  }, [forcedOn, prepared, sending]);
 
   const startingRef = useRef(false);
   // merge-2026-11-08 repair: while a press reads the wallet's balance, the route (option d) and the payment are frozen
@@ -339,22 +390,24 @@ export default function FreeAmountSend({
   // only waits for the guard (pieces []).
   const resumed = useRef(false);
   useEffect(() => {
-    if (resumed.current || !wallet?.scheduleStore || !depositor || needsSetup || syncWait || scheduled || sent) return;
+    // (it deposits nothing, so it needs no deposit route: a send held for days resumes on a device with none connected)
+    if (resumed.current || !wallet?.scheduleStore || needsSetup || syncWait || scheduled || sent) return;
     resumed.current = true;
     void wallet.scheduleStore
       .load()
       .then((saved) => saved && runSchedule(saved.to, BigInt(saved.amountLamports), []))
       .catch(() => {});
-  }, [wallet, depositor, needsSetup, syncWait]);
+  }, [wallet, needsSetup, syncWait]);
 
   function runSchedule(to: Payee, amountLamports: bigint, pieces: bigint[]) {
-    if (!wallet || !depositor) return;
+    const signer = depositor ?? (pieces.length === 0 ? NO_DEPOSIT : null);
+    if (!wallet || !signer) return;
     setError(null);
     onBusyChange?.(true);
     void wallet.scheduleStore?.save({ to, amountLamports: amountLamports.toString() }).catch(() => {});
     const run = scheduleSend({
       wallet,
-      signer: depositor,
+      signer,
       to,
       amountLamports,
       pieces,
@@ -571,16 +624,46 @@ export default function FreeAmountSend({
           {t("v2.send.smallAmountCrowd").replace("{n}", String(amountCrowd))}
         </p>
       )}
-      {usable && held && (
+      {usable && holdView && !forcedOn && !running && (
+        // D39 to D49: held by the hold on money just added. Two ways on, same style and size; neither is the default.
+        <div className="space-y-2" data-testid="v2-money-hold">
+          <p className="text-sm text-p01-text">{t("hold.send.heldTitle")}</p>
+          <HoldLine view={holdView} />
+          <div className="flex flex-wrap gap-2">
+            {!holdView.afterRequest && (
+              <button type="button" className="btn-secondary flex-1" onClick={() => recipient && runSchedule(recipient, usable.amount, [])} disabled={busy || !!alert || blocked} data-testid="v2-hold-wait">
+                {t("hold.send.waitButton")}
+              </button>
+            )}
+            <button type="button" className="btn-secondary flex-1" onClick={() => setForceDialog("send")} disabled={busy || !!alert || blocked} data-testid="v2-hold-now">
+              {t("hold.send.nowButton")}
+            </button>
+          </div>
+          {!holdView.afterRequest && <p className="text-xs text-p01-text-dim">{t("hold.send.waitNote")}</p>}
+        </div>
+      )}
+      {forcedOn && !sending && (
+        <div className={WARN} data-testid="v2-hold-forced">
+          <p>{t("hold.send.forcedReady")}</p>
+          <button type="button" className="btn-secondary mt-2 px-3 py-1 text-xs" onClick={() => setForced(null)} data-testid="v2-hold-forced-undo">
+            {t("hold.send.forcedUndo")}
+          </button>
+        </div>
+      )}
+      {usable && ownHeld && (
         <p className={WARN} data-testid="v2-guard-hold">
-          {t("v2.send.hold").replace("{entered}", countPhrase(t, usable.guard.crowd, "v2.send.enteredOne", "v2.send.enteredMany")).replace("{threshold}", String(usable.guard.threshold))}{" "}
+          {/* D49: an own withdrawal can be held with the public crowd at or above its threshold (it then waits for a
+              count chosen in secret): the sentence with the two numbers would be false there, and is not shown */}
+          {usable.guard.crowd >= usable.guard.threshold
+            ? t("hold.own.held")
+            : t("v2.send.hold").replace("{entered}", countPhrase(t, usable.guard.crowd, "v2.send.enteredOne", "v2.send.enteredMany")).replace("{threshold}", String(usable.guard.threshold))}{" "}
           {usable.guard.waitSeconds === null
             ? t("v2.send.holdNoWait")
             : t("v2.send.holdWait").replace("{wait}", formatWait(usable.guard.waitSeconds))}{" "}
           {!withdrawing && t("v2.send.holdAdvice")}
         </p>
       )}
-      {usable && held && wallet?.withdraw && (
+      {usable && ownHeld && wallet?.withdraw && (
         // point 84: the short notice when few others withdrew (or entered), before the click
         <p className="text-xs text-p01-text-muted" data-testid="v2-own-cap">
           {t(usable.guard.reasons.some((r) => r.code === "exit-crowd" && r.blocking) ? "v2.send.ownCapExits" : "v2.send.ownCapCrowd")}
@@ -710,6 +793,12 @@ export default function FreeAmountSend({
           {missing > 0n ? t("v2.schedule.short").replace("{missing}", formatSol(missing)).replace("{deposit}", formatSol(toDeposit)) : t("v2.schedule.maturing")}
         </p>
       )}
+      {short && !running && missing > 0n && wallet?.moneyHold && (
+        // D45, D47: said before the deposit, never after: the money this send adds is held, and never ready for a request
+        <p className={WARN} data-testid="v2-schedule-hold">
+          {t(recipient?.kind === "request" ? "hold.send.oneGoRequest" : "hold.send.oneGo")}
+        </p>
+      )}
       {short && !running && capFor !== undefined && walletCap && (
         <p className={WARN} data-testid="v2-schedule-redrawn">
           {t("v2.schedule.redrawn").replace("{has}", formatSol(walletCap.has)).replace("{deposit}", formatSol(toDeposit))}
@@ -728,6 +817,15 @@ export default function FreeAmountSend({
         );
       })()}
       {running && schedule && <ScheduleLine state={schedule} />}
+      {running && schedule?.phase === "waiting" && schedule.reason === "hold" && (
+        // the scheduled send is held: the same line, and the forced send behind its dialog; Cancel stays below
+        <div className="space-y-2" data-testid="v2-schedule-held">
+          <HoldLine view={schedule.hold} />
+          <button type="button" className="btn-secondary w-full" onClick={() => setForceDialog("scheduled")} data-testid="v2-schedule-now">
+            {t("hold.send.nowButton")}
+          </button>
+        </div>
+      )}
       {running && schedule?.phase === "depositing" && oneTimeFunding && (
         <FundingCard funding={oneTimeFunding} onUseWallet={depositSigner ? () => (setViaWallet(true), oneTimeFunding.stop()) : null} />
       )}
@@ -760,17 +858,17 @@ export default function FreeAmountSend({
         <button type="button" className="btn-secondary w-full" onClick={() => withdrawing.ctl.abort()} data-testid="v2-own-cancel">
           {t("v2.schedule.cancel")}
         </button>
-      ) : held && wallet?.withdraw ? (
+      ) : ownHeld && wallet?.withdraw ? (
         <button type="button" onClick={() => void withdrawHeld()} disabled={!canWithdraw} className={PRIMARY} data-testid="v2-own-withdraw">
           {t("v2.send.withdraw")}
         </button>
-      ) : (
+      ) : holdView && !forcedOn ? null : (
         <button type="button" onClick={() => void submit()} disabled={!canSend} aria-busy={sending || undefined} className={PRIMARY}>
           {sending && <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />}
           {discreet ? t("v2.send.buttonDiscreet") : t("v2.send.button")}
         </button>
       )}
-      {running && <p className="text-xs text-p01-text-dim">{t("v2.schedule.keepOpen")}</p>}
+      {running && <p className="text-xs text-p01-text-dim">{t(schedule?.phase === "waiting" && schedule.reason === "hold" ? "hold.send.keepOpen" : "v2.schedule.keepOpen")}</p>}
       {sending && processing && (
         <p className="text-xs text-p01-text-dim" role="status" data-testid="v2-still-processing">
           {t("v2.send.stillProcessing")}
@@ -797,9 +895,37 @@ export default function FreeAmountSend({
       {error && <p className="text-sm text-p01-red">{error}</p>}
       {error && backupRefused && <FreshBackupButton onDone={() => void submit()} />}
       {setupOpen && setup && <SetupDialog setup={setup} onClose={() => setSetupOpen(false)} />}
+      {forceDialog === "send" && holdView && (
+        <ForceSendDialog
+          afterRequest={holdView.afterRequest}
+          onClose={() => setForceDialog(null)}
+          onConfirm={(sentence) => {
+            setForced({ key: planKey, sentence });
+            setForceDialog(null);
+          }}
+        />
+      )}
+      {forceDialog === "scheduled" && scheduled && schedule?.phase === "waiting" && schedule.reason === "hold" && (
+        <ForceSendDialog
+          afterRequest={!!schedule.hold?.afterRequest}
+          onClose={() => setForceDialog(null)}
+          onConfirm={(sentence) => {
+            scheduled.forceNow(sentence, "scheduled");
+            setForceDialog(null);
+          }}
+        />
+      )}
     </div>
   );
 }
+
+/** A send that only waits (no deposit left to make) never calls its signer. */
+const NO_DEPOSIT = {
+  address: "",
+  sendDeposit: async (): Promise<string> => {
+    throw new Error("no deposit in a send that only waits");
+  },
+};
 
 /** Where a scheduled send stands, in one line. */
 function ScheduleLine({ state }: { state: ScheduleState }) {
@@ -812,6 +938,9 @@ function ScheduleLine({ state }: { state: ScheduleState }) {
   else if (state.phase === "waiting" && state.reason === "deposit")
     // point 82: a send waits only for the protocol, the next checkpoint holding its deposit
     text = state.waitSeconds === null ? t("v2.schedule.waitingDeposit") : t("v2.schedule.waitingDepositIn").replace("{wait}", formatWait(state.waitSeconds, state.waitMinSeconds));
+  else if (state.phase === "waiting" && state.reason === "hold")
+    // D39 to D49: held by the hold on money just added; no wait is said, the wallet gives none on purpose
+    text = t(state.hold?.afterRequest ? "hold.send.waitingAfterRequest" : "hold.send.waiting");
   else if (state.phase === "waiting")
     text = state.waitSeconds === null ? t("v2.schedule.waitingUnknown") : t("v2.schedule.waiting").replace("{wait}", formatWait(state.waitSeconds));
   else if (state.phase === "leaving") text = t("v2.schedule.leaving");

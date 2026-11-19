@@ -523,6 +523,9 @@ export async function liveWallet(o: {
           void run.done.finally(() => void scheduleStore.clear());
         });
       },
+      // the hold on money just added (D39 to D49): what a screen may show, and the request's first sight; both local
+      moneyHold: (x) => core.moneyHold(x),
+      requestSeen: (text: string, at?: number) => core.requestSeen(text, at),
       createRequest: (x) => core.createRequest(x),
       deposit: (door: bigint, signer: DepositSigner, o?: { chain?: string }) => (o?.chain ? core.deposit(door, signer, { chain: o.chain }) : core.deposit(door, signer)),
       depositMany: (doors: bigint[], signer: DepositSigner) => core.depositMany(doors, signer),

@@ -12,6 +12,7 @@ import SuccessBurst from "../SuccessBurst";
 import { AmountField, PRIMARY, WARN, setupState } from "./parts";
 import SetupDialog from "./SetupDialog";
 import { FreshBackupButton } from "./FreshBackup";
+import FundingCard from "./OneTimeFunding";
 
 /** The smallest door (0.005 SOL): a top-up is a sum of doors, so it is a multiple of this. */
 const STEP = 5_000_000n;
@@ -23,10 +24,17 @@ const STEP = 5_000_000n;
  * until the user overrides it explicitly (SD 9 backups, item 4), and warned above 0.1 SOL or 24 h unbacked. With no
  * private balance open on this device yet, the button opens the create or unlock dialog first (point 8) and nothing
  * is deposited before it (hotfix 2026-10-07).
+ *
+ * `oneTime` ("Add money", founder D45): the deposit goes from a one-time address funded by a Solana Pay request, by
+ * default, as a send's deposits do (option d); the connected wallet's own deposit is the fallback the user picks.
  */
-export default function FreeAmountTopUp({ onBusyChange }: { onBusyChange?: (busy: boolean) => void }) {
+export default function FreeAmountTopUp({ onBusyChange, oneTime }: { onBusyChange?: (busy: boolean) => void; oneTime?: boolean }) {
   const t = useT();
-  const { wallet, depositSigner, setup } = usePayV2();
+  const { wallet, depositSigner: walletSigner, setup, oneTimeDeposit } = usePayV2();
+  const [viaWallet, setViaWallet] = useState(false);
+  const oneTimeSource = oneTime ? (oneTimeDeposit?.source ?? null) : null;
+  const depositSigner = viaWallet && walletSigner ? walletSigner : (oneTimeSource ?? walletSigner);
+  const oneTimeFunding = oneTimeSource && depositSigner === oneTimeSource ? (oneTimeDeposit?.funding ?? null) : null;
   const [amountText, setAmountText] = useState("");
   const [override, setOverride] = useState(false);
   const [progress, setProgress] = useState<{ n: number; count: number } | null>(null);
@@ -156,6 +164,14 @@ export default function FreeAmountTopUp({ onBusyChange }: { onBusyChange?: (busy
         {busy && <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />}
         {t("v2.topup.button")}
       </button>
+      {busy && oneTimeFunding && (
+        <FundingCard funding={oneTimeFunding} onUseWallet={walletSigner ? () => (setViaWallet(true), oneTimeFunding.stop()) : null} />
+      )}
+      {!busy && oneTimeSource && walletSigner && (
+        <button type="button" className="styx-app-link text-left text-xs text-p01-text-muted hover:text-p01-cyan" onClick={() => setViaWallet((v) => !v)} data-testid="v2-topup-route">
+          {viaWallet ? t("v2.fund.useAddress") : t("v2.fund.useWallet")}
+        </button>
+      )}
       {progress && (
         <p className="text-xs text-p01-text-dim">
           {t("v2.topup.depositing").replace("{n}", String(progress.n)).replace("{count}", String(progress.count))}
