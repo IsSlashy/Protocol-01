@@ -68,6 +68,17 @@ export default function PanelsPreview() {
   // read after mount (the server's draw has no query): null until then, "" when there is none
   const [only, setOnly] = useState<string | null>(null);
   useEffect(() => setOnly(new URLSearchParams(window.location.search).get("only") ?? ""), []);
+  // `&w=400` (hold repair, copy review M9): the hold's screens in a column of that width. Headless Chrome on Windows
+  // will not open a window under 500 px, so a narrow phone is drawn as a narrow column in a 500 px window (still under
+  // the `sm` breakpoint); the transform makes the dialog's fixed overlay fill the column, not the window.
+  const [narrow, setNarrow] = useState(0);
+  useEffect(() => setNarrow(Number(new URLSearchParams(window.location.search).get("w")) || 0), []);
+  // `&s=3-5`: only those sections of ?only=hold (from 0), so one screenshot holds a few screens at a readable size
+  const [range, setRange] = useState([0, 99]);
+  useEffect(() => {
+    const m = /^(\d+)-(\d+)$/.exec(new URLSearchParams(window.location.search).get("s") ?? "");
+    if (m) setRange([Number(m[1]), Number(m[2])]);
+  }, []);
   const connection = new Connection("https://api.devnet.solana.com", "confirmed");
   const adapter = getAdapter("solana");
   const asset = ALL_ASSETS.find((a) => a.status === "live") ?? ALL_ASSETS[0]!;
@@ -92,11 +103,14 @@ export default function PanelsPreview() {
     return (
       <StyxShell>
         <StyxCalmGround />
-        <div className="styx-container" style={{ paddingBlock: "2rem", display: "grid", gap: "2.5rem" }}>
+        <div
+          className="styx-container"
+          style={{ paddingBlock: "2rem", display: "grid", gap: "2.5rem", ...(narrow ? { width: narrow, maxWidth: narrow, marginInline: 0, paddingInline: "0.75rem", transform: "translateZ(0)", minHeight: 900 } : {}) }}
+        >
           <p className="styx-overline" style={{ margin: 0, color: "var(--styx-paper)" }}>
             dev · the hold, preview on a stand-in wallet · nothing here is live
           </p>
-          {only === "hold" ? holdSections().map(([title, node]) => <Boundary key={title} name={title}>{section(title, node)}</Boundary>) : section("hold · the forced send's dialog", <HoldDialogPreview afterRequest={only === "hold-dialog-request"} />)}
+          {only === "hold" ? holdSections().slice(range[0], range[1] + 1).map(([title, node]) => <Boundary key={title} name={title}>{section(title, node)}</Boundary>) : section("hold · the forced send's dialog", <HoldDialogPreview afterRequest={only === "hold-dialog-request"} />)}
         </div>
       </StyxShell>
     );

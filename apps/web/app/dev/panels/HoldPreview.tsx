@@ -1,12 +1,13 @@
 "use client";
 
-import type { ReactNode } from "react";
+import { useEffect, useRef, type ReactNode } from "react";
 import { PayV2Context } from "@/lib/pay-v2/wire";
 import type { GuardVerdict, HoldView, PaymentPlan, StyxWalletView } from "@/lib/pay-v2/core";
 import AddMoney from "@/components/pay/v2/AddMoney";
 import FreeAmountSend from "@/components/pay/v2/FreeAmountSend";
 import ForceSendDialog from "@/components/pay/v2/ForceSendDialog";
-import { BalanceHold } from "@/components/pay/v2/HoldLine";
+import HoldLine, { BalanceHold } from "@/components/pay/v2/HoldLine";
+import { FundStep } from "@/components/embed/PairPage";
 
 /**
  * /dev/panels?only=hold and ?only=hold-dialog: DESIGN PREVIEW ONLY, development builds only (the page itself answers
@@ -28,9 +29,15 @@ const OPEN_REQUEST = (() => {
 const view = (o: Partial<HoldView> = {}): HoldView => ({ state: "held", others: 7, of: 40, held: 1, afterRequest: false, ...o });
 const READY = view({ state: "ready", others: 40, held: 0 });
 
-function standIn(o: { ready: bigint; guard: GuardVerdict; money: HoldView }): StyxWalletView {
+function standIn(o: { ready: bigint; guard: GuardVerdict; money: HoldView; scheduled?: boolean }): StyxWalletView {
   const never = () => new Promise<never>(() => {});
   return {
+    // a scheduled send saved before a reload: the Send screen resumes it by itself (here: held)
+    ...(o.scheduled
+      ? { scheduleStore: { load: async () => ({ to: { kind: "request" as const, text: OPEN_REQUEST }, amountLamports: "500000000" }), save: async () => {}, clear: async () => {} } }
+      : {}),
+    twoDoorReach: () => 5n * SOL,
+    oneDoorReach: () => 5n * SOL,
     balance: () => ({
       totalLamports: o.ready,
       v1: { notes: [], lamports: 0n },
@@ -54,12 +61,22 @@ function standIn(o: { ready: bigint; guard: GuardVerdict; money: HoldView }): St
 
 const HELD: GuardVerdict = { verdict: "hold", crowd: 3, threshold: 20, reasons: [], waitSeconds: null, youngNote: false, hold: view() };
 const AFTER: GuardVerdict = { ...HELD, hold: view({ afterRequest: true }) };
-const OWN: GuardVerdict = { verdict: "hold", crowd: 26, threshold: 20, reasons: [{ code: "timing", blocking: true, crowd: 26, detail: "" }], waitSeconds: 700, youngNote: false };
+const OWN: GuardVerdict = { verdict: "hold", crowd: 26, threshold: 20, reasons: [{ code: "timing", blocking: true, crowd: 26, detail: "" }], waitSeconds: 700, youngNote: false, ownExit: "own" };
+const LINKED: GuardVerdict = { ...OWN, ownExit: "linked" };
 const SEND: GuardVerdict = { verdict: "send", crowd: 41, threshold: 20, reasons: [], waitSeconds: 0, youngNote: false, hold: READY };
 const signer = { address: ADDRESS, sendDeposit: () => new Promise<string>(() => {}) };
 
 function On({ wallet, deposit, children }: { wallet: StyxWalletView; deposit?: boolean; children: ReactNode }) {
   return <PayV2Context.Provider value={{ wallet, depositSigner: deposit ? signer : null }}>{children}</PayV2Context.Provider>;
+}
+
+/** every fold inside it opened, so a screenshot shows the folded words too */
+function Unfolded({ children }: { children: ReactNode }) {
+  const box = useRef(null as HTMLDivElement | null);
+  useEffect(() => {
+    for (const d of box.current?.querySelectorAll("details") ?? []) d.open = true;
+  });
+  return <div ref={box}>{children}</div>;
 }
 
 /** the sections of ?only=hold, as [title, node] for the page's own `section` */
@@ -79,6 +96,53 @@ export function holdSections(): [string, ReactNode][] {
       "hold · Add money, the first step (empty balance)",
       <On key="a" wallet={standIn({ ready: 0n, guard: SEND, money: READY })} deposit>
         <AddMoney empty />
+      </On>,
+    ],
+    [
+      "hold · Add money with money ready to pay (the whole balance is held again)",
+      <On key="a2" wallet={standIn({ ready: SOL, guard: SEND, money: READY })} deposit>
+        <AddMoney />
+      </On>,
+    ],
+    [
+      "hold · Add money with a balance already held, the folded words opened",
+      <On key="a3" wallet={standIn({ ready: SOL, guard: HELD, money: view({ others: 3 }) })} deposit>
+        <Unfolded>
+          <AddMoney />
+        </Unfolded>
+      </On>,
+    ],
+    [
+      "hold · the hold line with its notes opened, and the request case",
+      <div key="l" className="space-y-3">
+        <Unfolded>
+          <HoldLine view={view({ others: 12 })} />
+        </Unfolded>
+        <HoldLine view={view({ afterRequest: true })} />
+      </div>,
+    ],
+    [
+      "hold · Send, scheduled and held (a saved send resumed after a reload)",
+      <On key="sc" wallet={standIn({ ready: 2n * SOL, guard: HELD, money: view(), scheduled: true })}>
+        <FreeAmountSend />
+      </On>,
+    ],
+    [
+      "hold · Send that adds money first, to an address (it leaves by itself once the hold ends)",
+      <On key="oa" wallet={standIn({ ready: 0n, guard: SEND, money: READY })} deposit>
+        <FreeAmountSend initialTo={"9xQeWvG816bUx9EPjHmaT23yvVM2ZWbrrpZb9PusVFin"} initialAmount="0.5" />
+      </On>,
+    ],
+    [
+      "hold · a payout to an address paid before, held by the exit guard alone",
+      <On key="lk" wallet={standIn({ ready: 2n * SOL, guard: LINKED, money: READY })} deposit>
+        <FreeAmountSend initialTo={"9xQeWvG816bUx9EPjHmaT23yvVM2ZWbrrpZb9PusVFin"} initialAmount="0.5" />
+      </On>,
+    ],
+    [
+      "hold · the partner's funding tab, before a deposit",
+      <On key="pf" wallet={standIn({ ready: 0n, guard: AFTER, money: READY })} deposit>
+        <FundStep request={OPEN_REQUEST} min={250_000_000n} name="Loofta" onDone={() => {}} />
       </On>,
     ],
     [

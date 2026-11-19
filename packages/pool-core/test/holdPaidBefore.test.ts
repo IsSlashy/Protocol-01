@@ -94,7 +94,11 @@ describe('security review H1: an address paid before, or a funder, does not esca
     }
     await expect(A.wal.withdraw({ address: other, amountLamports: PAY, forceHeld: force(held.id), pollMs: 20 })).rejects.toBeInstanceOf(HoldForceError);
     // nor the id of a plan the user saw when nothing was held: no held payment was ever shown for it
-    await expect(A.wal.withdraw({ address: shop, amountLamports: PAY, forceHeld: force(whileReady.id), pollMs: 20 })).rejects.toBeInstanceOf(HoldForceError);
+    // (stopped after 3 s if it were taken: a withdrawal that accepted it would wait for the exit guard, not refuse)
+    const giveUp = new AbortController();
+    const timer = setTimeout(() => giveUp.abort(), 3_000);
+    await expect(A.wal.withdraw({ address: shop, amountLamports: PAY, forceHeld: force(whileReady.id), pollMs: 20, signal: giveUp.signal })).rejects.toBeInstanceOf(HoldForceError);
+    clearTimeout(timer);
     await expect(A.wal.withdraw({ address: shop, amountLamports: PAY + 100_000n, forceHeld: force(held.id), pollMs: 20 })).rejects.toBeInstanceOf(HoldForceError);
     expect(relays(W, before)).toHaveLength(0);
 
