@@ -75,9 +75,15 @@ function On({ wallet, deposit, children }: { wallet: StyxWalletView; deposit?: b
 /** every fold inside it opened, so a screenshot shows the folded words too (the hold line's fold is a button, D54) */
 function Unfolded({ children }: { children: ReactNode }) {
   const box = useRef(null as HTMLDivElement | null);
+  // each fold button is pressed once (a development build runs an effect twice: two presses would fold it again)
+  const pressed = useRef(new WeakSet<Element>());
   useEffect(() => {
     for (const d of box.current?.querySelectorAll("details") ?? []) d.open = true;
-    for (const b of box.current?.querySelectorAll<HTMLButtonElement>('button[aria-expanded="false"]') ?? []) b.click();
+    for (const b of box.current?.querySelectorAll<HTMLButtonElement>('button[aria-expanded="false"]') ?? []) {
+      if (pressed.current.has(b)) continue;
+      pressed.current.add(b);
+      b.click();
+    }
   });
   return <div ref={box}>{children}</div>;
 }
