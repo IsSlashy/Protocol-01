@@ -66,6 +66,9 @@ export const EXIT_CROWD_SPREAD = 39;
  * the latest at a time limit after the click, drawn per withdrawal uniformly in [OWN_EXIT_CAP_MIN_SECONDS,
  * OWN_EXIT_CAP_MAX_SECONDS] (the CSPRNG), so that the limit is not a fixed tell. Constants of the core (point 64): no
  * caller sets them.
+ * D50 (founder 2026-11-19): this limit ends the wait of the exit guard only. Money just added is under the hold
+ * (HOLD_* below) whoever is paid, and no time limit releases it: the limit applies to money past its hold, and to a
+ * withdrawal the user forced behind the confirmation.
  */
 export const OWN_EXIT_CAP_MIN_SECONDS = 8 * 60;
 export const OWN_EXIT_CAP_MAX_SECONDS = 12 * 60;
@@ -76,6 +79,8 @@ export const OWN_EXIT_CAP_MAX_SECONDS = 12 * 60;
  * It is now a secret draw per deposit, OWN_EXIT_COUNT_MIN + U{0..OWN_EXIT_COUNT_SPREAD} (1 to 40, the range of the
  * hold's count), from the same wallet secret as the hold and the deposit's X under its own tag (hold.ownExitDraw). The
  * time limit above is unchanged: it still ends the wait, and at low traffic it is what ends it. Constants of the core.
+ * D50: kept. For money past its hold the 'timing' check still runs, and a fixed count there would bring the
+ * count-back for those withdrawals back.
  */
 export const OWN_EXIT_COUNT_MIN = 1;
 export const OWN_EXIT_COUNT_SPREAD = 39;

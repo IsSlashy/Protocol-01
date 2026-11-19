@@ -2,12 +2,12 @@
  * The hold on money just added, in the wallet (finding F12; founder D39 to D45 of 2026-11-10): a payment made while a
  * deposit of the user is in its hold does not leave; it leaves once the secret count and the secret time are both
  * there at the row the proof names; the forced send needs the exact sentence, the plan's id and a reason, is recorded
- * on the device only and looks like any other send to the relayer; the request rule; the user's own withdrawal keeps
- * its own rule. Real proofs, the simulated pool and relayer of the e2e suite (test/world.ts), the real constants.
+ * on the device only and looks like any other send to the relayer; the request rule; the user's own withdrawal is
+ * under the same hold (D50 of 2026-11-19). Real proofs, the simulated pool and relayer of the e2e suite (test/world.ts), the real constants.
  */
 import { describe, expect, it } from 'vitest';
 import { sha256 } from '@noble/hashes/sha2.js';
-import { HOLD_FORCE_ACK, HOLD_SPREAD_SECONDS, HOLD_UNLANDED_SECONDS, OWN_EXIT_CAP_MAX_SECONDS } from '../src/constants.js';
+import { HOLD_FORCE_ACK, HOLD_SPREAD_SECONDS, HOLD_UNLANDED_SECONDS, OWN_EXIT_CAP_MAX_SECONDS, OWN_EXIT_CAP_MIN_SECONDS } from '../src/constants.js';
 import { holdDraw } from '../src/hold.js';
 import { holdKey, msFromWords } from '../src/keys.js';
 import { fromHex } from '../src/felt.js';
@@ -251,18 +251,75 @@ describe('the hold in the wallet: a payment from money just added does not leave
     expect(relays(W, before)).toHaveLength(0);
   }, 60_000);
 
-  it('the user\'s own withdrawal keeps its own rule: no hold of this kind, today\'s guard and its time limit', async () => {
+  it('D50: the user\'s own withdrawal of money just added is under the same hold as a payment: the same view at every row, no time limit releases it, and past the hold the exit guard alone decides, with its limit', async () => {
     const W = world();
     const A = W.mk();
-    await added(W, A);
+    const { at, draw } = await added(W, A);
     const own = fresh().toBase58();
     A.wal.connect(own);
-    const plan = A.wal.planPayment({ to: { kind: 'address', address: own }, amountLamports: PAY });
-    expect(plan.guard.hold).toBeUndefined();
-    expect(plan.guard.reasons.some((x) => x.code === 'fresh-money' || x.code === 'after-request')).toBe(false);
-    expect(plan.guard.verdict).toBe('hold');
-    expect(plan.guard.waitSeconds!).toBeLessThanOrEqual(OWN_EXIT_CAP_MAX_SECONDS);
-  }, 600_000);
+    const stranger = fresh().toBase58();
+    const toOwn = () => A.wal.planPayment({ to: { kind: 'address', address: own }, amountLamports: PAY });
+    const toOther = () => A.wal.planPayment({ to: { kind: 'address', address: stranger }, amountLamports: PAY });
+    const before = W.requests.length;
+    let p = toOwn();
+    expect(p.guard.ownExit).toBe('own');
+    expect(p.guard.verdict).toBe('hold');
+    expect(p.guard.hold).toMatchObject({ ...HELD, held: 1, others: 0 });
+    expect(p.guard.hold).toEqual(toOther().guard.hold);
+    expect(p.guard.waitSeconds).toBeNull();
+    expect(p.guard.capped).toBeUndefined();
+    expect(p.guard.reasons.find((x) => x.code === 'fresh-money')?.blocking).toBe(true);
+    // the withdrawal's own route refuses at once, and still does once the longest time limit has passed since
+    await expect(A.wal.withdraw({ address: own, amountLamports: PAY, confirmExactExit: true, pollMs: 20 })).rejects.toBeInstanceOf(GuardHoldError);
+    W.setClock(W.clock() + OWN_EXIT_CAP_MAX_SECONDS + 60);
+    await expect(A.wal.withdraw({ address: own, amountLamports: PAY, confirmExactExit: true, pollMs: 20 })).rejects.toBeInstanceOf(GuardHoldError);
+    p = toOwn();
+    expect(p.guard.verdict).toBe('hold');
+    expect(p.guard.capped).toBeUndefined();
+    await expect(A.wal.prepare(p, { confirmExactExit: true })).rejects.toBeInstanceOf(GuardHoldError);
+    expect(relays(W, before)).toHaveLength(0);
+    expect(A.events.some((e) => e.kind === 'proofStarted')).toBe(false);
+    // one other short of the secret count, the secret time long past: still held, and the same view as the payment
+    if (draw.k > 1) {
+      others(W, draw.k - 1, at + HOLD_SPREAD_SECONDS);
+      await rowAndSync(W, A);
+      p = toOwn();
+      expect(p.guard.hold).toMatchObject({ ...HELD, held: 1, others: draw.k - 1 });
+      expect(p.guard.hold).toEqual(toOther().guard.hold);
+      expect(p.guard.verdict).toBe('hold');
+      expect(p.guard.waitSeconds).toBeNull();
+    }
+    // the k-th other: the hold is over for the withdrawal at the row it is over for the payment
+    others(W, 1, at + HOLD_SPREAD_SECONDS);
+    await rowAndSync(W, A);
+    p = toOwn();
+    expect(p.guard.hold?.state).toBe('ready');
+    expect(toOther().guard.hold?.state).toBe('ready');
+    expect(toOther().guard.verdict).toBe('send');
+    expect(p.guard.ownExit).toBe('own');
+    expect(p.guard.reasons.some((x) => x.code === 'fresh-money' || x.code === 'after-request')).toBe(false);
+    // what is left is the exit guard of money past its hold (point 84): held by it, the withdrawal waits at most the
+    // 8 to 12 minute limit from the click, then leaves; not held, it leaves at once. Never a forced send.
+    const waits = p.guard.verdict === 'hold';
+    if (waits) expect(p.guard.waitSeconds!).toBeLessThanOrEqual(OWN_EXIT_CAP_MAX_SECONDS);
+    const t0 = W.clock();
+    let leavesBy = 0;
+    const run = A.wal.withdraw({ address: own, amountLamports: PAY, confirmExactExit: true, pollMs: 20, waitLandingMs: 30_000, onHold: (h) => { leavesBy = h.leavesBy; } });
+    if (waits) {
+      let out: unknown = null;
+      void run.then((r) => { out = r; }, (x) => { out = x; });
+      await new Promise((r) => setTimeout(r, 150));
+      expect(out).toBeNull();
+      expect(leavesBy - t0).toBeGreaterThanOrEqual(OWN_EXIT_CAP_MIN_SECONDS);
+      expect(leavesBy - t0).toBeLessThanOrEqual(OWN_EXIT_CAP_MAX_SECONDS);
+      expect(relays(W, before)).toHaveLength(0);
+      W.setClock(leavesBy);
+    }
+    const r = await run;
+    expect(r.slot).toBeGreaterThan(0n);
+    expect(relays(W, before).length).toBeGreaterThan(0);
+    expect(A.events.some((e) => e.kind === 'holdForced')).toBe(false);
+  }, 900_000);
 
   it('a wallet that only received money has no deposit to hold it: it pays at once', async () => {
     const W = world();

@@ -1,18 +1,21 @@
 /**
- * The user's OWN withdrawal in the wallet (founder D49 of 2026-11-10). It is not under the hold on money just added
- * (D39 is about payments to someone else); it keeps the guard and its time limit of 8 to 12 minutes (point 84). What
+ * The user's OWN withdrawal in the wallet (founder D49 of 2026-11-10, D50 of 2026-11-19). Since D50 it is under the
+ * hold on money just added like any payment; its exit guard and the time limit of 8 to 12 minutes (point 84) decide
+ * once the hold is over, or forced. This file is about that exit guard's count, which D50 keeps. What D49
  * changed: the number of other wallet groups it waits for since the user's last deposit was the FIXED threshold (19
  * others), which a reader of the chain counted back from the withdrawal's public bound to name the deposit wallet
  * (six of six in part 1's version of this file; its log against this code is kept, frontier run,
  * logs/run2/hold/b1/red/d49-old-test.log). It is now a secret draw, 1 to 40, from the wallet's hold key and the
  * deposit's X under its own tag (hold.ownExitDraw).
  *
- * This file, through the wallet with real proofs and the simulated pool of the e2e suite: each wallet leaves at its
- * own secret count, exactly; the reader who counts back the former 19 names no deposit it could not name by chance;
+ * This file, through the wallet with real proofs and the simulated pool of the e2e suite: the exit guard of each
+ * wallet lets go at its own secret count, exactly (the withdrawal itself is forced through the hold with the user's
+ * confirmation where the hold still holds it: the wallets here deposited minutes ago); the reader who counts back the former 19 names no deposit it could not name by chance;
  * nothing the wallet emits or shows tells the count.
  */
 import { describe, expect, it } from 'vitest';
-import { GUARD_THRESHOLD, OWN_EXIT_COUNT_MAX } from '../src/constants.js';
+import { GUARD_THRESHOLD, HOLD_FORCE_ACK, OWN_EXIT_COUNT_MAX } from '../src/constants.js';
+import { GuardHoldError } from '../src/wallet.js';
 import { holdDraw, ownExitDraw } from '../src/hold.js';
 import { holdKey, msFromWords } from '../src/keys.js';
 import { fromHex } from '../src/felt.js';
@@ -74,24 +77,40 @@ describe('the own withdrawal waits for a secret count: counting back the former 
       const own = fresh().toBase58();
       A.wal.connect(own);
       const plan = () => A.wal.planPayment({ to: { kind: 'address', address: own }, amountLamports: 300_000_000n });
-      // the others enter one at a time, one row each: the plan holds on the timing check alone until the k-th
+      // the others enter one at a time, one row each: the exit guard holds on the timing check alone until the k-th.
+      // D50: the hold on money just added holds the withdrawal as well (a deposit of minutes ago), with no wait given
       let n = 0;
       for (; n < OWN_EXIT_COUNT_MAX + 1; n++) {
         const g = plan().guard;
-        if (g.verdict !== 'hold') break;
-        expect(g.reasons.filter((r) => r.blocking).map((r) => r.code)).toEqual(['timing']);
-        // the plan says the public count, and no time it could only know from the draw: with no click yet, the
-        // longest time limit or the guard's public estimate, the same for every wallet on this history
-        expect(g.reasons.find((r) => r.code === 'timing')!.crowd).toBe(n + 1);
-        expect(g.hold).toBeUndefined();
+        expect(g.hold).toBeDefined();
+        const heldByHold = g.hold!.state === 'held';
+        if (heldByHold) {
+          expect(g.verdict).toBe('hold');
+          expect(g.waitSeconds).toBeNull();
+        }
+        const timing = g.reasons.find((r) => r.code === 'timing')!;
+        if (!timing.blocking) break;
+        expect(g.verdict).toBe('hold');
+        expect(g.reasons.filter((r) => r.blocking && r.code !== 'fresh-money').map((r) => r.code)).toEqual(['timing']);
+        if (heldByHold) expect(g.exitHeld).toBe(true);
+        // the plan says the public count, and no time it could only know from the draw
+        expect(timing.crowd).toBe(n + 1);
         crowd(W.sim, 1);
         await rowAndSync(W, A);
       }
       releasedAt.push(n);
       expect(n).toBe(k);
-      // the withdrawal itself, at that row: it leaves at once (released by the count, not by the time limit)
+      // the withdrawal itself, at that row. Still under the hold: refused at once, then forced with the confirmation
+      // of the held plan; the exit guard already lets go (its count is there), so it leaves at once, not at the limit
       const before = W.requests.length;
-      const r = await A.wal.withdraw({ address: own, amountLamports: 300_000_000n, confirmExactExit: true, pollMs: 20, waitLandingMs: 30_000 });
+      const shown = plan();
+      const stillHeld = shown.guard.hold?.state === 'held';
+      if (stillHeld) {
+        expect(shown.guard.exitHeld).toBeUndefined();
+        await expect(A.wal.withdraw({ address: own, amountLamports: 300_000_000n, confirmExactExit: true, pollMs: 20 })).rejects.toBeInstanceOf(GuardHoldError);
+        expect(relays(W, before)).toHaveLength(0);
+      }
+      const r = await A.wal.withdraw({ address: own, amountLamports: 300_000_000n, confirmExactExit: true, pollMs: 20, waitLandingMs: 30_000, ...(stillHeld ? { forceHeld: { ack: HOLD_FORCE_ACK, planId: shown.id, reason: 'the user confirmed the dialog' } } : {}) });
       expect(r.slot).toBeGreaterThan(0n);
       expect(A.events.some((e) => e.kind === 'guardDecision' && e.payment === 'exit' && e.verdict === 'send' && e.reasons.some((y) => y.code === 'timing' && y.blocking))).toBe(false);
       // nothing emitted holds the draw: no event field equals it by name, and the decisions carry the public

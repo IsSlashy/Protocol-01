@@ -5,8 +5,11 @@
  * was paid a second time, right after a deposit, within the own withdrawal's 12 minutes: the returning receiver matched
  * the payment to the deposit by time and amount.
  *
- * The rule now: the hold spares only the connected wallet and the user's own deposit wallets. An address paid before
- * and a funder keep the exit guard AND get the hold. Real proofs, the simulated pool of the e2e suite, real constants.
+ * The rule of that repair: the hold spared only the connected wallet and the user's own deposit wallets; an address
+ * paid before and a funder keep the exit guard AND get the hold.
+ * D50 (founder 2026-11-19): the hold spares nothing any more. The connected wallet and the user's own deposit wallets
+ * are held like any payee; the verdict still names them ('own') for the screen's words.
+ * Real proofs, the simulated pool of the e2e suite, real constants.
  */
 import { describe, expect, it } from 'vitest';
 import { HOLD_FORCE_ACK, HOLD_SPREAD_SECONDS, OWN_EXIT_CAP_MAX_SECONDS, OWN_EXIT_CAP_MIN_SECONDS } from '../src/constants.js';
@@ -146,26 +149,55 @@ describe('security review H1: an address paid before, or a funder, does not esca
     expect(later.guard.reasons.some((r) => r.code === 'fresh-money')).toBe(false);
   }, 600_000);
 
-  it('the two payouts the hold spares stay spared: the connected wallet and the user\'s own deposit wallet', async () => {
+  it('D50: the two payouts the hold used to spare are held too, the connected wallet and the user\'s own deposit wallet; forced, the withdrawal waits for the exit guard at most its time limit, and is recorded once', async () => {
     const W = world();
     const A = W.mk();
     await A.wal.create();
     const dep = await add(W, A);
     const own = fresh().toBase58();
     A.wal.connect(own);
+    const before = W.requests.length;
     for (const to of [own, dep]) {
       const plan = A.wal.planPayment({ to: { kind: 'address', address: to }, amountLamports: PAY });
       expect(plan.guard.ownExit).toBe('own');
-      expect(plan.guard.hold).toBeUndefined();
-      expect(plan.guard.exitHeld).toBeUndefined();
-      expect(plan.guard.reasons.some((r) => r.code === 'fresh-money' || r.code === 'after-request')).toBe(false);
+      expect(plan.guard.hold).toMatchObject({ state: 'held', held: 1, of: 40, afterRequest: false });
+      expect(plan.guard.exitHeld).toBe(true);
+      expect(plan.guard.reasons.find((r) => r.code === 'fresh-money')?.blocking).toBe(true);
       expect(plan.guard.verdict).toBe('hold');
-      expect(plan.guard.waitSeconds!).toBeLessThanOrEqual(OWN_EXIT_CAP_MAX_SECONDS);
+      // no wait is given: the time limit of the exit guard is not the hold's end
+      expect(plan.guard.waitSeconds).toBeNull();
+      await expect(A.wal.prepare(plan, { confirmSelfLink: true, confirmExactExit: true })).rejects.toBeInstanceOf(GuardHoldError);
+      await expect(A.wal.withdraw({ address: to, amountLamports: PAY, confirmSelfLink: true, confirmExactExit: true, pollMs: 20 })).rejects.toBeInstanceOf(GuardHoldError);
     }
-    // and a stranger's address is no own-class payout at all: the hold alone
+    expect(relays(W, before)).toHaveLength(0);
+    expect(A.events.some((e) => e.kind === 'proofStarted')).toBe(false);
+    // and a stranger's address is no own-class payout at all: the hold alone, the same view as the own withdrawal's
     const stranger = A.wal.planPayment({ to: { kind: 'address', address: fresh().toBase58() }, amountLamports: PAY });
     expect(stranger.guard.ownExit).toBeUndefined();
     expect(stranger.guard.exitHeld).toBeUndefined();
     expect(stranger.guard.hold?.state).toBe('held');
+    expect(stranger.guard.hold).toEqual(A.wal.planPayment({ to: { kind: 'address', address: own }, amountLamports: PAY }).guard.hold);
+    // forced with the exact confirmation of the held plan the user saw: the hold is forced, the exit guard is not
+    const held = A.wal.planPayment({ to: { kind: 'address', address: own }, amountLamports: PAY });
+    const e = await A.wal.prepare(held, { forceHeld: force(held.id), confirmExactExit: true }).then(() => null, (x: unknown) => x);
+    expect(e).toBeInstanceOf(GuardHoldError);
+    expect((e as GuardHoldError).verdict).toMatchObject({ forced: true, exitHeld: true, ownExit: 'own', verdict: 'hold' });
+    expect((e as GuardHoldError).verdict.waitSeconds!).toBeLessThanOrEqual(OWN_EXIT_CAP_MAX_SECONDS);
+    const t0 = W.clock();
+    let leavesBy = 0;
+    const run = A.wal.withdraw({ address: own, amountLamports: PAY, forceHeld: force(held.id), confirmExactExit: true, pollMs: 20, waitLandingMs: 30_000, onHold: (h) => { leavesBy = h.leavesBy; } });
+    let out: unknown = null;
+    void run.then((r) => { out = r; }, (x) => { out = x; });
+    await tick();
+    expect(out).toBeNull();
+    expect(leavesBy - t0).toBeGreaterThanOrEqual(OWN_EXIT_CAP_MIN_SECONDS);
+    expect(leavesBy - t0).toBeLessThanOrEqual(OWN_EXIT_CAP_MAX_SECONDS);
+    expect(relays(W, before)).toHaveLength(0);
+    W.setClock(leavesBy);
+    const r = await run;
+    expect(r.slot).toBeGreaterThan(0n);
+    expect(A.events.filter((x) => x.kind === 'holdForced')).toHaveLength(1);
+    const log = JSON.parse(new TextDecoder().decode((await A.storage.get('wallet:hold-log'))!)) as { planId: string }[];
+    expect(log).toHaveLength(1);
   }, 600_000);
 });

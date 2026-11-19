@@ -6,6 +6,9 @@
  * that made the deposit. Without the X it would wait for the largest count, 40: a fixed public number, which a reader
  * of the chain counts back, the fault D49 removes.
  *
+ * D50 (2026-11-19): both devices also hold the withdrawal under the hold on money just added (the same deposit, the
+ * same draws from the same words); this file follows the exit guard's own count, which decides once the hold is over.
+ *
  * Real constants, real proofs, the simulated pool of the e2e suite.
  */
 import { describe, expect, it } from 'vitest';
@@ -60,8 +63,12 @@ describe('the own withdrawal on a device restored from the words waits for the d
         expect(g2.verdict).toBe(g.verdict);
         expect(g2.reasons.filter((r) => r.blocking).map((r) => r.code)).toEqual(g.reasons.filter((r) => r.blocking).map((r) => r.code));
         expect(g2.reasons.find((r) => r.code === 'timing')?.crowd).toBe(n + 1);
-        if (g.verdict !== 'hold') break;
-        expect(g.reasons.filter((r) => r.blocking).map((r) => r.code)).toEqual(['timing']);
+        // D50: the same hold view on both devices, the restored one included
+        expect(g.hold).toBeDefined();
+        expect(g2.hold).toEqual(g.hold);
+        if (!g.reasons.find((r) => r.code === 'timing')!.blocking) break;
+        expect(g.verdict).toBe('hold');
+        expect(g.reasons.filter((r) => r.blocking && r.code !== 'fresh-money').map((r) => r.code)).toEqual(['timing']);
         crowd(W.sim, 1);
         await rowAndSync(W, A, A2);
       }

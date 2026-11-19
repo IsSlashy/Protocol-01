@@ -138,22 +138,23 @@ export interface GuardVerdict {
    */
   capped?: boolean;
   /**
-   * The hold on money just added (founder D39 to D45, hold.ts): what a screen may show of it. For every payment but a
-   * payout to the connected wallet or to one of the user's own deposit wallets (`ownExit` 'own'); an address paid
-   * before and a funder get it too (security review H1, 2026-11-19). Set by the wallet, never by guardSend. 'held'
-   * makes the verdict 'hold' unless the user forced the send.
+   * The hold on money just added (founder D39 to D50, hold.ts): what a screen may show of it. For every payment and,
+   * since D50 (2026-11-19), every payout: the user's own withdrawal to the connected wallet or to one of their
+   * deposit wallets (`ownExit` 'own') is held like a payment to someone else, as an address paid before and a
+   * funder already were (security review H1). Set by the wallet, never by guardSend. 'held' makes the verdict
+   * 'hold' unless the user forced the send.
    */
   hold?: HoldView;
   /** D39: the user forced a held payment after the explicit confirmation; it leaves, and can be matched to the deposit */
   forced?: boolean;
   /**
    * Repair 2026-11-19 (security review H1). Set by the wallet on a payout of the own-withdrawal class (the exit guard
-   * and the dilution): 'own', the connected wallet or one of the user's deposit wallets, which the hold spares;
-   * 'linked', an address this wallet paid before or the funder of a deposit wallet, which may be somebody else's and
-   * gets the hold as well.
+   * and the dilution): 'own', the connected wallet or one of the user's deposit wallets; 'linked', an address this
+   * wallet paid before or the funder of a deposit wallet, which may be somebody else's. Both are under the hold on
+   * money just added (D50); the name only chooses the screen's words.
    */
   ownExit?: 'own' | 'linked';
-  /** with a held `hold` on a 'linked' payout: the exit guard holds it too; a forced send still waits for that guard */
+  /** with a held `hold` on a payout of the own class: the exit guard holds it too; a forced send still waits for that guard */
   exitHeld?: boolean;
 }
 

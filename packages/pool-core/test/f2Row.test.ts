@@ -6,7 +6,7 @@
  */
 import { describe, expect, it } from 'vitest';
 import { guardSend, type GuardInput, type PoolDeposit } from '../src/guard.js';
-import { DEFAULT_POOL_PARAMS } from '../src/constants.js';
+import { DEFAULT_POOL_PARAMS, HOLD_SPREAD_SECONDS } from '../src/constants.js';
 import { GuardHoldError } from '../src/wallet.js';
 import { decodeStatement } from '../src/vjs.js';
 import { decodeSubmission } from '../src/relayer/submission.js';
@@ -94,11 +94,15 @@ const relays = (W: W, from: number) => W.requests.slice(from).filter((r) => r.bo
 
 /**
  * A deposits 1 SOL, then 40 others deposit; one row holds them all and they are mature: A's own withdrawal may leave
- * whatever its secret count (D49: 1 to 40 others since the deposit; it was the fixed 19, and 25 others here)
+ * whatever its secret count (D49: 1 to 40 others since the deposit; it was the fixed 19, and 25 others here).
+ * D50 (2026-11-19): the own withdrawal is under the hold on money just added as well, so the 40 others come 7 days
+ * later on the chain's clock: the deposit is through its hold whatever its two draws, and the 40 are inside the exit
+ * guard's 7 day window.
  */
 async function funded(W: W, A: M) {
   await A.wal.create();
   await A.wal.deposit(SOL, signerOf(W));
+  W.sim.unixTs += HOLD_SPREAD_SECONDS;
   crowd(W.sim, 40);
   W.sim.endEpoch(); W.sim.endEpoch();
   W.setClock(W.sim.unixTs + 400);

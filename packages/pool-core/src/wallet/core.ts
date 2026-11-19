@@ -768,10 +768,12 @@ export function createStyxWallet(deps: StyxWalletDeps) {
     // notice, never a hold or a discreet delay. Only the user's own withdrawal keeps the exit guard (and, WP10f item 3,
     // the exit crowd, its target drawn from a wallet secret that is never sent anywhere).
     const own = kind === 'exit' && recipient !== undefined && ownWithdrawal(recipient);
-    // Repair 2026-11-19 (security review H1): the hold spares only a payout to the connected wallet or to one of the
-    // user's own deposit wallets. An address this wallet paid before, or the funder of a deposit wallet, keeps the exit
-    // guard and the dilution above AND gets the hold: either can be somebody else's wallet (a shop paid twice)
-    const spared = own && holdSpares(recipient!);
+    // D50 (founder 2026-11-19): the hold on money just added spares NO payout. The user's own withdrawal (to the
+    // connected wallet or to one of their deposit wallets) is held like a payment to someone else: with the 8 to 12
+    // minute limit as its only wait, a reader of the chain matched it to the deposit before it 99.8 % of the time at
+    // 1.43 deposits a day (simulation of 2026-11-18, reports/run2-hold.md B4). `ownSelf` only names the class for the
+    // screen's words; an address paid before and a funder ('linked', security review H1) are held the same way
+    const ownSelf = own && ownSelfPayout(recipient!);
     const releaseKey = sha256(new Uint8Array([...need(nk, 'keys'), ...new TextEncoder().encode('p01-guard-release-key')]));
     const pool = poolData();
     // D49: the own withdrawal's count since the user's latest deposit is a secret draw (hold.ownExitDraw), never the
@@ -787,12 +789,13 @@ export function createStyxWallet(deps: StyxWalletDeps) {
       if (c && now() >= c.at + c.cap) out = { ...seen, verdict: 'send', capped: true, waitSeconds: 0 };
       else out = { ...seen, waitSeconds: Math.min(seen.waitSeconds ?? Number.POSITIVE_INFINITY, c ? c.at + c.cap - now() : OWN_EXIT_CAP_MAX_SECONDS) };
     }
-    // The hold on money just added (founder D39 to D45, hold.ts): the one case where a send to someone else waits. A
-    // deposit of the user in its hold (or made after the request this payment answers) holds the payment. A payout to
-    // the connected wallet or to an own deposit wallet keeps the rule above alone; an address paid before and a funder
-    // keep the rule above and get this one too (`spared`). The wait is never given (it would tell the draw): waitSeconds is null. A
-    // forced send (D39, prepare's forceHeld) leaves with the notice. Nothing here reaches the relayer or the chain.
-    if (!spared) {
+    // The hold on money just added (founder D39 to D50, hold.ts): the one case where a send to someone else waits,
+    // and since D50 every own withdrawal as well. A deposit of the user in its hold (or made after the request this
+    // payment answers) holds the payment, whoever is paid. For a payout of the own class the rule above (the exit
+    // guard and its time limit) decides only once the hold is over, or forced: the time limit never releases money
+    // the hold still holds. The wait is never given (it would tell the draw): waitSeconds is null. A forced send
+    // (D39, prepare's forceHeld) leaves with the notice. Nothing here reaches the relayer or the chain.
+    {
       const det = holdDetail(holdInput(amount, row, x.requestSeenAt, spends, pool.deposits));
       const hv: HoldView = holdView(det);
       if (hv.state === 'held') {
@@ -804,8 +807,8 @@ export function createStyxWallet(deps: StyxWalletDeps) {
           ...(fresh ? [{ code: 'fresh-money' as const, blocking: !x.forced, detail: 'money added to this balance is still held' }] : []),
           ...(hv.afterRequest ? [{ code: 'after-request' as const, blocking: !x.forced, detail: 'money was added to this balance after this payment was requested: the payee can match the two by time, however long the payment waits' }] : []),
         ];
-        // `exitHeld`: the exit guard holds it as well (an address of the own class that the hold does not spare). A
-        // forced send then still waits for that guard, at most its time limit (withdraw with forceHeld)
+        // `exitHeld`: the exit guard holds it as well (a payout of the own class). A forced send then still waits
+        // for that guard, at most its time limit (withdraw with forceHeld)
         const exitHeld = own && out.verdict === 'hold';
         if (x.forced) out = { ...out, reasons, hold: hv, forced: true, notice: true, ...(exitHeld ? { exitHeld } : {}) };
         else {
@@ -814,7 +817,7 @@ export function createStyxWallet(deps: StyxWalletDeps) {
         }
       } else out = { ...out, hold: hv };
     }
-    if (own) out = { ...out, ownExit: spared ? 'own' : 'linked' };
+    if (own) out = { ...out, ownExit: ownSelf ? 'own' : 'linked' };
     // WP10d point 55: the decision goes to the local listeners only (the flow record); nothing is sent anywhere
     emit({
       kind: 'guardDecision', planId, phase, payment: kind, verdict: out.verdict, crowd: out.crowd, threshold: out.threshold, waitSeconds: out.waitSeconds,
@@ -874,10 +877,12 @@ export function createStyxWallet(deps: StyxWalletDeps) {
   }
 
   /**
-   * Repair 2026-11-19 (security review H1): the payouts the hold on money just added does not apply to: the connected
-   * wallet and the user's own deposit wallets, nothing else. Stricter than ownWithdrawal on purpose.
+   * The payouts that are the user's own beyond doubt: the connected wallet and the user's own deposit wallets, nothing
+   * else (stricter than ownWithdrawal on purpose: an address paid before, or a funder, can be somebody else's). Until
+   * D50 these two escaped the hold on money just added; they no longer do. What is left is the name the verdict gives
+   * the screen (`ownExit` 'own'), so that it says "your own wallet" only where that is true.
    */
-  function holdSpares(address: string): boolean {
+  function ownSelfPayout(address: string): boolean {
     return address === connected || linkRecord().depositWallets.includes(address);
   }
 
@@ -1458,8 +1463,8 @@ export function createStyxWallet(deps: StyxWalletDeps) {
       return this.send(pp, { waitLandingMs: o.waitLandingMs, via: async (body) => { await o.run(decodeSubmission(body), kp); } });
     },
     /**
-     * The hold on money just added (founder D39 to D45, hold.ts) as a screen may show it, with no payment at hand: for
-     * a payment of `amountLamports` to someone else (default: the smallest note, which every other deposit can pay)
+     * The hold on money just added (founder D39 to D50, hold.ts) as a screen may show it, with no payment at hand: for
+     * a payment or a withdrawal of `amountLamports` (default: the smallest note, which every other deposit can pay)
      * made now. `others` of `of` is public chain data; the state is 'held' while a deposit of the user is in its hold.
      * It carries no draw, and must not be shown with a time or a date. No read is made for it.
      */
@@ -1683,10 +1688,16 @@ export function createStyxWallet(deps: StyxWalletDeps) {
      * (OWN_EXIT_CAP_MIN_SECONDS to OWN_EXIT_CAP_MAX_SECONDS, the CSPRNG; no caller sets it). Then it is proved and sent
      * like any payment, the plain warnings confirmed by the caller as for prepare. A payout to someone else's address is
      * a send and leaves at once (point 82). `signal` cancels it while it waits.
+     *
+     * D50 (founder 2026-11-19): money just added is under the hold here as everywhere. While the hold holds, this
+     * throws GuardHoldError at once: the time limit is for the exit guard of money that is past its hold, and never
+     * releases held money. With `forceHeld` (the confirmation of the held plan the user was shown) the hold is forced
+     * and the withdrawal then waits for the exit guard alone, at most its time limit: a withdrawal a reader of the
+     * chain can match to the deposit, which is what the user confirmed.
      */
     async withdraw(o: { address: string; amountLamports: bigint; confirmSelfLink?: boolean; confirmExactExit?: boolean; forceHeld?: ForceHeld; signal?: AbortSignal; onHold?: (h: { leavesBy: number; guard: GuardVerdict }) => void; pollMs?: number; waitLandingMs?: number }): Promise<SendResult> {
       need(params, 'params');
-      // Repair 2026-11-19 (H1): a withdrawal the hold holds too (an address paid before, a funder) leaves before the
+      // Repair 2026-11-19 (H1), every own withdrawal since D50: a withdrawal the hold holds leaves before the
       // hold ends only with the same confirmation as prepare: the exact sentence, a reason, and the id of the HELD plan
       // of this very address and amount the user was shown. It forces the hold alone: the exit guard's wait stays
       let forceReason: string | null = null;
@@ -1703,7 +1714,7 @@ export function createStyxWallet(deps: StyxWalletDeps) {
           stop();
           let plan = this.planPayment({ to: { kind: 'address', address: o.address }, amountLamports: o.amountLamports });
           if (plan.route.route !== 'v2') throw new PlanError(plan.route.reason ?? 'plan', 'this withdrawal cannot be paid from the private balance as it stands');
-          // the hold on money just added (a payout to someone else): it has no time limit to wait out here; said at
+          // the hold on money just added (D50: whoever is paid): it has no time limit to wait out here; said at
           // once, the caller waits, or forces it (forceHeld: here, or through planPayment and prepare)
           if (plan.guard.hold?.state === 'held' && forceReason !== null) plan = forcePlan(plan, prepared.get(plan.id)!, forceReason);
           if (plan.guard.hold?.state === 'held' && !plan.guard.forced) {
@@ -1761,7 +1772,8 @@ export function createStyxWallet(deps: StyxWalletDeps) {
           for (;;) {
             try { plan = this.planPayment({ to: { kind: 'address', address: o.address }, amountLamports: d.pieces[k] }); } catch (e) { if (!(e instanceof PlanError) || e.code !== 'insufficient') throw e; plan = null; }
             if (plan && plan.route.route === 'v2' && plan.guard.verdict !== 'hold') break;
-            // the hold on money just added (parts paid to someone else): no time limit ends it here; said at once
+            // the hold on money just added (D50: whoever is paid): no time limit ends it here; said at once. A
+            // withdrawal in parts cannot be forced: the user waits, or withdraws the exact amount behind the dialog
             if (plan && plan.guard.hold?.state === 'held') throw new GuardHoldError(plan.guard);
             if (plan && plan.route.route === 'v2') emit({ kind: 'guardHold', planId: plan.id, crowd: plan.guard.crowd, threshold: plan.guard.threshold, waitSeconds: plan.guard.waitSeconds, reasons: plan.guard.reasons.map((r) => r.detail) });
             else if (Date.now() > until) throw new PlanError('not-ready', `part ${k + 1} of ${d.pieces.length}: the change of the previous part is not ready yet; try again in a few minutes`);

@@ -1,5 +1,11 @@
 /**
- * The hold on money just added (finding F12; founder D39, D43 to D49 of 2026-11-10).
+ * The hold on money just added (finding F12; founder D39, D43 to D49 of 2026-11-10, D50 of 2026-11-19).
+ *
+ * D50: the hold covers every way money leaves the balance, the user's own withdrawal included (to the connected
+ * wallet or to one of their deposit wallets). Until then that withdrawal waited at most 8 to 12 minutes, and a reader
+ * of the chain matched it to the deposit before it (simulation of 2026-11-18, reports/run2-hold.md B4). The exit
+ * guard of an own withdrawal (guard.ts, its own secret count and its time limit) now decides only for money that is
+ * past its hold, or forced.
  *
  * The problem: at low traffic a receiver, or any reader of the chain, matches a payment to the deposit that came
  * just before it. The rule: after each deposit of the user, the wallet holds its payments until BOTH
@@ -231,8 +237,9 @@ export interface HoldDetail {
 export interface HoldView {
   state: 'ready' | 'held';
   /**
-   * other wallet groups able to pay this amount that added money after the user's newest deposit, capped at `of`
-   * (`of` when the user has no deposit in play)
+   * other wallet groups able to pay this amount (plus the fee) that added money after the user's newest deposit,
+   * capped at `of` (`of` when the user has no deposit in play). The count depends on the amount: few wallets can pay
+   * a large one, so a large payment can be held while a small one from the same balance is ready (D53)
    */
   others: number;
   /** HOLD_COUNT_MAX: the most the hold can ask for, never the count it asks for */
