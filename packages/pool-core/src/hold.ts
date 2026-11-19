@@ -14,8 +14,21 @@
  * every payment, amount and retry (nothing the user repeats draws again).
  *
  * Both conditions are read at the checkpoint ROW the payment's proof names (F2): the count is the wallet groups whose
- * deposits lie after the user's and below the row's bound, the clock is the row's own time. So the answer depends on
- * chain data and the secret only, never on the device's clock, and it never goes back from ready to held.
+ * deposits lie after the user's and below the row's bound, the clock is the row's own time. For a deposit the chain
+ * shows, the count and the time depend on the synced pool data and the secret only, not on the device's clock.
+ *
+ * What this file does NOT promise (repair of 2026-11-19, after the three reviews):
+ *  - "Never back from ready to held" holds for the TIME alone. The COUNT is of wallet groups, and the groups are read
+ *    from every deposit the wallet has synced, also beyond the row: a later deposit that shows two counted wallets to
+ *    share a first funder merges them, the count drops by one, and a hold that was ready can be held again at the
+ *    same row. That is the stricter reading on purpose (a reader of the chain sees that later deposit too), and the
+ *    core's re-check before every hand-over refuses the payment then.
+ *  - Two inputs come from the device: when a deposit not yet on chain was sent, and when a request was first seen.
+ *    The wallet stamps both against the synced rows where it can (wallet/core.ts ownHold and requestFirstSeen); a
+ *    device clock that is wrong while nothing is synced can still move them.
+ *  - The pool data itself (each deposit's time, its fee payer and first funder, each row's time) is what the mirror
+ *    served. The wallet checks the newest row's tree, count, root and slot against the chain and the accumulator; it
+ *    checks no time and no fee payer. A mirror that lies on those moves this hold.
  *
  * Inputs, and only these: the bulk-synced pool data every wallet reads alike, and the wallet's local record. Pure, no
  * I/O. What may be shown is HoldView: the public count and the state. The draws and the moment a hold ends are not in
@@ -175,8 +188,14 @@ export interface HoldInput {
   own: {
     /** the user's deposits the chain shows */
     deposits: readonly OwnHoldDeposit[];
-    /** the user's deposits sent and not seen on chain yet: when each was sent (unix seconds) */
-    pending: readonly { sentAt: number }[];
+    /**
+     * the user's deposits sent and not seen on chain yet: when each was sent (unix seconds, the device's clock).
+     * `rowAfter` (repair 2026-11-19, review L2): the time of the newest row at the end of the first sync that STARTED
+     * after the sending, null while no such sync ended. A caller that gives it never lets two clocks decide: the
+     * deposit holds until that sync, then until a row HOLD_UNLANDED_SECONDS past the later of the two times. Absent
+     * (tests, the simulations): the sending time alone, as before.
+     */
+    pending: readonly { sentAt: number; rowAfter?: number | null }[];
     addresses: readonly string[];
     links?: readonly { address: string; funder: string }[];
   };
@@ -199,6 +218,8 @@ export interface HoldDetail {
   deposits: { deposit: OwnHoldDeposit; draw: HoldDraw; others: number; countDone: boolean; timeDone: boolean; afterRequest: boolean; ready: boolean }[];
   /** deposits sent and not on chain yet that still hold */
   pending: number;
+  /** review L4: one of those was sent after the request this payment answers (it will never be ready for it) */
+  pendingAfterRequest: boolean;
   ready: boolean;
 }
 
@@ -233,10 +254,14 @@ export function holdDetail(i: HoldInput): HoldDetail {
     : i.own.deposits;
   // a deposit sent and not on chain: it holds until a synced row is HOLD_UNLANDED_SECONDS past its sending (then it
   // never landed). Under 'notes' it funds no note yet and holds nothing
-  const pending = scope === 'notes' ? 0 : i.own.pending.filter((p) => !row || row.unixTs < p.sentAt + HOLD_UNLANDED_SECONDS).length;
+  const onItsWay = scope === 'notes' ? [] : i.own.pending.filter((p) => !row || p.rowAfter === null || row.unixTs < Math.max(p.sentAt, p.rowAfter ?? 0) + HOLD_UNLANDED_SECONDS);
+  const pending = onItsWay.length;
   const need = i.amount + i.params.F;
   let pool: HoldPool | null = null;
   const requestFrom = i.requestSeenAt !== undefined && rule === 'never-ready' ? i.requestSeenAt - REQUEST_LOOKBACK_SECONDS : null;
+  // review L4: a deposit on its way, sent after the request, is said to be after it from the start (not only once a
+  // row shows it): the screen never offers to wait for a payment that waiting cannot make ready
+  const pendingAfterRequest = requestFrom !== null && onItsWay.some((p) => p.sentAt >= requestFrom);
   const deposits = inPlay.map((d) => {
     const draw = holdDraw(i.key, d.x);
     const afterRequest = requestFrom !== null && d.time >= requestFrom;
@@ -248,7 +273,7 @@ export function holdDetail(i: HoldInput): HoldDetail {
     const timeDone = row.unixTs >= d.time + draw.waitSeconds;
     return { deposit: d, draw, others, countDone, timeDone, afterRequest, ready: countDone && timeDone && !afterRequest };
   });
-  return { deposits, pending, ready: pending === 0 && deposits.every((d) => d.ready) };
+  return { deposits, pending, pendingAfterRequest, ready: pending === 0 && deposits.every((d) => d.ready) };
 }
 
 /** The hold of a payment as a screen may show it. */
@@ -265,7 +290,7 @@ export function holdView(d: HoldDetail): HoldView {
     others: d.pending ? 0 : others,
     of: HOLD_COUNT_MAX,
     held: d.pending + d.deposits.filter((x) => !x.ready).length,
-    afterRequest: d.deposits.some((x) => x.afterRequest),
+    afterRequest: d.pendingAfterRequest || d.deposits.some((x) => x.afterRequest),
   };
 }
 

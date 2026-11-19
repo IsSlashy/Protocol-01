@@ -111,9 +111,25 @@ const STATIC_GAP = 3;
  */
 const REQSEEN_KEY = 'wallet:reqseen';
 const REQSEEN_MAX = 512;
+/**
+ * Repair 2026-11-19 (security review L4): a sight is dropped only to make room, and only once it is this old (the
+ * hold's 7 days several times over). While every kept sight is younger, a request that finds no room is not kept and
+ * counts as seen at the OLDEST kept sight: a page that shows hundreds of requests cannot make an older one new again.
+ */
+const REQSEEN_KEEP_SECONDS = 30 * 86_400;
 /** D39: the forced sends of this device, one sealed row of the device's own storage (never in a backup, never sent) */
 const HOLD_LOG_KEY = 'wallet:hold-log';
 const HOLD_LOG_MAX = 200;
+/**
+ * Repair 2026-11-19 (security review L3): both rows are written at every open and padded with spaces to one fixed
+ * length each, so their presence and their size say nothing of how many sends were forced or requests seen. A row
+ * that would be longer than its length (it cannot be, at the caps above) is written as it is.
+ */
+const REQSEEN_ROW_BYTES = 32_768;
+const HOLD_LOG_ROW_BYTES = 65_536;
+const paddedRow = (json: string, bytes: number) => new TextEncoder().encode(json.padEnd(bytes, ' '));
+/** review L7: plans kept without a proof started (a held payment is planned again every 30 s for as long as a page is open) */
+const PLANS_KEPT = 64;
 /** D39: what a caller hands prepare to send a held payment now (constants.HOLD_FORCE_ACK) */
 export interface ForceHeld { ack: string; planId: string; reason: string }
 /** keep-windows 2026-10-15: how long the check waits before it reads the accumulator again (a read behind the mirror) */
@@ -142,7 +158,7 @@ export function createStyxWallet(deps: StyxWalletDeps) {
   interface Running { at: Attempt; pub: Uint8Array; proof: Promise<Uint8Array>; cancel: () => void; startedAt: number }
   interface GuardArgs { kind: GuardInput['kind']; amount: bigint; recipient: string | undefined; spends: OwnNote[]; requestSeenAt?: number }
   /** `forced` (D39): the user forced this held payment (prepare's forceHeld); `forcedReason`: what the device keeps of it */
-  interface Prep { plan: PaymentPlan; payee: Payee; startedAt: number; submitter: Uint8Array; guard: GuardArgs; ctx?: BuilderContext; vp?: VjsPlan; next?: Running; pad?: Uint8Array; forced?: boolean; forcedReason?: string; forcedLogged?: boolean }
+  interface Prep { plan: PaymentPlan; payee: Payee; startedAt: number; submitter: Uint8Array; guard: GuardArgs; ctx?: BuilderContext; vp?: VjsPlan; next?: Running; pad?: Uint8Array; forced?: boolean; forcedReason?: string; forcedLogged?: boolean; preparing?: boolean }
   const prepared = new Map<string, Prep>();
   /**
    * WP10d point 59, D45: when this wallet first saw each request, by a keyed hash of its text (local only). Kept in the
@@ -151,18 +167,82 @@ export function createStyxWallet(deps: StyxWalletDeps) {
    */
   const requestSeen = new Map<string, number>();
   const requestKey = (text: string) => toHex(sha256(new Uint8Array([...holdKey(need(msMem, 'keys')), ...new TextEncoder().encode(`P01/v2/reqseen\0${text.trim()}`)])).subarray(0, 12));
-  /** The moment this wallet first saw request `text`: the earliest of what it kept, `hint` (a caller that saw it sooner) and now. */
+  /** review L3: sights stamped on the device's clock alone (nothing synced and verified yet), lowered at the next verified sync */
+  const requestUnclamped = new Set<string>();
+  /**
+   * Review L3 (2026-11-19): how far the device's clock ran ahead of the newest row when this session's latest sync
+   * verified (seconds, never negative; null before one). It includes the row's age, at most an epoch and the mirror's
+   * delay, which only makes a sight earlier: the safe side.
+   */
+  let clockAhead: number | null = null;
+  /** the two device rows are written one after the other, in order (security review L3 and L4: never a stale row last) */
+  let rowWrites: Promise<void> = Promise.resolve();
+  let requestWriteDue = false;
+  /** one write for any number of sights of the same moment; what another page of this wallet wrote meanwhile is kept (the earlier sight wins) */
+  function writeRequestSeen() {
+    if (requestWriteDue) return;
+    requestWriteDue = true;
+    rowWrites = rowWrites.then(async () => {
+      requestWriteDue = false;
+      try {
+        const b = await deps.storage.get(REQSEEN_KEY);
+        if (b) for (const [k, t] of Object.entries(JSON.parse(new TextDecoder().decode(b)) as Record<string, number>)) {
+          const mine = requestSeen.get(k);
+          if (Number.isFinite(t) && (mine === undefined ? requestSeen.size < REQSEEN_MAX : t < mine)) requestSeen.set(k, t);
+        }
+      } catch { /* an unreadable row is written again from what this page knows */ }
+      const json = JSON.stringify(Object.fromEntries([...requestSeen].sort((a, b) => b[1] - a[1])));
+      await deps.storage.put(REQSEEN_KEY, paddedRow(json, REQSEEN_ROW_BYTES));
+    }).catch(() => {});
+  }
+  /**
+   * The moment this wallet first saw request `text`: the earliest of what it kept, `hint` (a caller that saw it sooner)
+   * and now. Review L3 (2026-11-19): "now" is the device's clock less what it ran ahead of the chain's newest row at
+   * this session's latest verified sync, so a device clock that runs fast does not make a deposit look older than the
+   * request. With nothing verified yet the device's clock is taken, and corrected at the next verified sync. A clock
+   * the user moves between a sync and the sight is not seen: a limit.
+   */
   function requestFirstSeen(text: string, hint?: number): number {
     const key = requestKey(text);
     const had = requestSeen.get(key);
-    const seen = Math.min(hint ?? Number.POSITIVE_INFINITY, had ?? now());
+    let first = had;
+    if (first === undefined) {
+      first = now() - (clockAhead ?? 0);
+      if (clockAhead === null) requestUnclamped.add(key);
+      // security review L4: room is made only by sights past REQSEEN_KEEP_SECONDS, oldest first; with none, this
+      // request is not kept and counts as seen at the oldest kept sight (never as new)
+      if (requestSeen.size >= REQSEEN_MAX) {
+        const old = [...requestSeen].filter(([, t]) => t < now() - REQSEEN_KEEP_SECONDS).sort((a, b) => a[1] - b[1]);
+        for (const [k] of old) { if (requestSeen.size < REQSEEN_MAX) break; requestSeen.delete(k); requestUnclamped.delete(k); }
+        if (requestSeen.size >= REQSEEN_MAX) { requestUnclamped.delete(key); return Math.min(hint ?? Number.POSITIVE_INFINITY, first, ...requestSeen.values()); }
+      }
+    }
+    const seen = Math.min(hint ?? Number.POSITIVE_INFINITY, first);
     if (had !== seen) {
       requestSeen.set(key, seen);
-      const rows = [...requestSeen].sort((a, b) => b[1] - a[1]).slice(0, REQSEEN_MAX);
-      void deps.storage.put(REQSEEN_KEY, new TextEncoder().encode(JSON.stringify(Object.fromEntries(rows)))).catch(() => {});
+      writeRequestSeen();
     }
     return seen;
   }
+  /** review L3: after a verified sync, the sights taken on the device's clock alone lose what that clock runs ahead */
+  function clampRequestSights() {
+    const cp = replica.latestCheckpoint();
+    if (!cp) return;
+    clockAhead = Math.max(0, now() - Number(cp.unixTs));
+    let moved = false;
+    for (const key of requestUnclamped) {
+      const t = requestSeen.get(key);
+      if (t !== undefined && clockAhead > 0) { requestSeen.set(key, t - clockAhead); moved = true; }
+    }
+    requestUnclamped.clear();
+    if (moved) writeRequestSeen();
+  }
+  /**
+   * Review L2 (2026-11-19): for each deposit sent and not yet seen on chain (by its X), the newest row's time at the
+   * end of the first sync that started after its sending (`t`, the sending time that sync saw). In memory: after a
+   * reload the deposit holds until this session's first sync ends.
+   */
+  const syncedAfterSend = new Map<string, { t: number; row: number }>();
   /** the deposits a wallet signed in this session, by entry id: when the signature came back (the hold counts from it) */
   const signedAt = new Map<string, number>();
 
@@ -318,10 +398,17 @@ export function createStyxWallet(deps: StyxWalletDeps) {
     await repairNotes(vault);
     // D45: the requests this device saw before, and when
     requestSeen.clear();
+    requestUnclamped.clear();
+    clockAhead = null;
+    syncedAfterSend.clear();
     try {
       const b = await deps.storage.get(REQSEEN_KEY);
       if (b) for (const [k, t] of Object.entries(JSON.parse(new TextDecoder().decode(b)) as Record<string, number>)) if (Number.isFinite(t)) requestSeen.set(k, t);
     } catch { /* an unreadable row: the requests count as first seen now */ }
+    // security review L3: both device rows exist from the first open on, at their fixed length
+    writeRequestSeen();
+    rowWrites = rowWrites.then(async () => { if (!(await deps.storage.get(HOLD_LOG_KEY))) await deps.storage.put(HOLD_LOG_KEY, paddedRow('[]', HOLD_LOG_ROW_BYTES)); }).catch(() => {});
+    await rowWrites;
     params = await deps.chain.params();
     unsubscribeLogs?.();
     // landings learned from one continuous subscription to the pool program's logs, matched locally; a polled feed
@@ -635,7 +722,23 @@ export function createStyxWallet(deps: StyxWalletDeps) {
       deposits.push({ x: ev.log.x, leaf, g: ev.log.tree, idx: ev.log.idx, time: ev.meta.unixTs });
     }
     const rec = ownRecord();
-    return { deposits, pending: sent.filter((d) => !landed.has(d.x)).map((d) => ({ sentAt: d.sentAt })), addresses: rec.addresses, links: rec.links };
+    // review L2: a deposit on its way holds until a sync that started after its sending ended, then by that sync's
+    // newest row (hold.ts HoldInput.own.pending.rowAfter); the device's clock alone never lets it go
+    const pending = sent.filter((d) => !landed.has(d.x)).map((d) => { const s = syncedAfterSend.get(d.x); return { sentAt: d.sentAt, rowAfter: s && s.t === d.sentAt ? s.row : null }; });
+    return { deposits, pending, addresses: rec.addresses, links: rec.links };
+  }
+  /** review L2: the deposits sent and not on chain yet, by X, with the sending time ownHold reads for each */
+  function sentNotLanded(): { x: string; sentAt: number }[] {
+    if (!vault) return [];
+    const landed = new Set<string>();
+    for (const ev of replica.events) if (ev.kind === 'deposit') landed.add(toHex(ev.log.x));
+    const out: { x: string; sentAt: number }[] = [];
+    for (const e of vault.all()) {
+      if (e.type !== 'deposit' || !e.data.x || e.data.notSentAt || landed.has(e.data.x)) continue;
+      const t = Math.max(e.data.otk === undefined ? Number(e.data.sentAt || 0) : Number(e.data.depositedAt || 0), signedAt.get(e.id) ?? 0, broadcasting.get(e.id)?.at ?? 0);
+      if (t > 0) out.push({ x: e.data.x, sentAt: t });
+    }
+    return out;
   }
 
   /** HOLD_SCOPE 'notes': the deposits the notes `spends` come from (hold.noteOrigins), from the vault and the synced payments */
@@ -695,7 +798,9 @@ export function createStyxWallet(deps: StyxWalletDeps) {
         const fresh = det.pending > 0 || det.deposits.some((d) => !(d.countDone && d.timeDone));
         const reasons = [
           ...out.reasons,
-          ...(fresh ? [{ code: 'fresh-money' as const, blocking: !x.forced, detail: `money was added to this balance a short while ago: ${hv.others} of ${hv.of} other wallets have added money since` }] : []),
+          // (security review L3: no count in this text; it goes to the device's flow record, and a count beside a
+          // time is what names a deposit. The screen reads the count from `hold`)
+          ...(fresh ? [{ code: 'fresh-money' as const, blocking: !x.forced, detail: 'money added to this balance is still held' }] : []),
           ...(hv.afterRequest ? [{ code: 'after-request' as const, blocking: !x.forced, detail: 'money was added to this balance after this payment was requested: the payee can match the two by time, however long the payment waits' }] : []),
         ];
         // `exitHeld`: the exit guard holds it as well (an address of the own class that the hold does not spare). A
@@ -892,8 +997,13 @@ export function createStyxWallet(deps: StyxWalletDeps) {
   async function sync(): Promise<SyncedEvent[]> {
     const v = need(vault, 'sync');
     verified = null;
+    // review L2: the deposits on their way when this sync starts
+    const onTheirWay = sentNotLanded();
     const evs = await replica.pull(deps.mirror);
     verified = { slot: await verifySynced() };
+    const newest = replica.latestCheckpoint();
+    if (newest) for (const d of onTheirWay) { const s = syncedAfterSend.get(d.x); if (!s || s.t !== d.sentAt) syncedAfterSend.set(d.x, { t: d.sentAt, row: Number(newest.unixTs) }); }
+    clampRequestSights();
     const era = need(params, 'params').era;
     const statics = await staticScan(v);
     let from = mode === 'recoverable' ? await readNumber(SCAN_FROM_KEY) : 0n;
@@ -1402,6 +1512,14 @@ export function createStyxWallet(deps: StyxWalletDeps) {
       if (g.youngNote) plan.youngNoteWarning = `This payment spends money that arrived less than an hour ago. ${g.crowd} other people have entered since. Topping up ahead of time makes payments harder to tie to you.`;
       linkChecks(plan, o.requestSeenAt);
       prepared.set(id, { plan, payee, startedAt: 0, submitter: new Uint8Array(32), guard: ga });
+      // review L7: a plan nobody prepared is forgotten once PLANS_KEPT newer ones exist (oldest first; the map keeps
+      // the order of planning). A plan being prepared, proved or sent is never dropped here
+      if (prepared.size > PLANS_KEPT) {
+        for (const [k, s] of prepared) {
+          if (prepared.size <= PLANS_KEPT) break;
+          if (k !== id && !s.preparing && !s.next) prepared.delete(k);
+        }
+      }
       return plan;
     },
     /**
@@ -1433,6 +1551,7 @@ export function createStyxWallet(deps: StyxWalletDeps) {
         throw new PlanError('self-link', 'this address is one of your deposit wallets or funded one: confirm the warning first');
       }
       if (plan.exactExit && !o.confirmExactExit) throw new PlanError('exact-exit', 'an exact withdrawal of this amount can be matched to the payment you received: confirm the warning first, or withdraw in standard parts');
+      st.preparing = true;
       st.submitter = o.submitter ?? await deps.relayer.submitter();
       const ri = routeInfo();
       emit({ kind: 'routeNotice', oblivious: ri.oblivious, message: ri.notice });
@@ -1455,12 +1574,13 @@ export function createStyxWallet(deps: StyxWalletDeps) {
       const sendMode = o.mode ?? 'immediate';
       // the guard runs again right before every handoff, on the record and pool data of that moment:
       // a deposit made between the plan and the click is checked too (principal goal (b))
-      let forcedNow: { planId: string; at: number; reason: string; others: number; of: number; afterRequest: boolean } | null = null;
+      // (security review L3: the fact, its time and the reason, nothing else: no count and no state of the hold)
+      let forcedNow: { planId: string; at: number; reason: string } | null = null;
       // run2 F2: counted at the row of the attempt about to be handed over, not at the newest row the replica holds
       const recheck = (phase: 'send' | 'recheck', at: Attempt) => {
         const g = guardFor(st.guard.kind, st.guard.amount, st.guard.recipient, st.guard.spends, pp.plan.id, phase, { at, requestSeenAt: st.guard.requestSeenAt, forced: st.forced });
         // D39: a forced send is kept on this device, once, when it is about to be handed over (never sent anywhere)
-        if (phase === 'recheck' && g.forced && !st.forcedLogged) { st.forcedLogged = true; forcedNow = { planId: pp.plan.id, at: now(), reason: st.forcedReason ?? '', others: g.hold?.others ?? 0, of: g.hold?.of ?? 0, afterRequest: !!g.hold?.afterRequest }; }
+        if (phase === 'recheck' && g.forced && !st.forcedLogged) { st.forcedLogged = true; forcedNow = { planId: pp.plan.id, at: now(), reason: st.forcedReason ?? '' }; }
         if (g.verdict === 'hold' || (g.verdict === 'discreet' && sendMode !== 'discreet')) {
           emit({ kind: 'guardHold', planId: pp.plan.id, crowd: g.crowd, threshold: g.threshold, waitSeconds: g.waitSeconds, reasons: g.reasons.map((r) => r.detail) });
           throw new GuardHoldError(g);
@@ -1503,12 +1623,18 @@ export function createStyxWallet(deps: StyxWalletDeps) {
         if (!prepared.has(pp.plan.id)) { proof.fill(0); throw new PlanError('cancelled', 'this payment was cancelled'); }
         recheck('recheck', at);
         if (forcedNow) {
-          const rec: { planId: string; at: number } = forcedNow;
+          const rec: { planId: string; at: number; reason: string } = forcedNow;
           forcedNow = null;
-          let log: unknown[] = [];
-          try { const b = await deps.storage.get(HOLD_LOG_KEY); if (b) log = JSON.parse(new TextDecoder().decode(b)) as unknown[]; } catch { /* an unreadable row starts again */ }
-          await deps.storage.put(HOLD_LOG_KEY, new TextEncoder().encode(JSON.stringify([...log, rec].slice(-HOLD_LOG_MAX)))).catch(() => {});
-          emit({ kind: 'holdForced', planId: rec.planId, at: rec.at });
+          // one write after the other (two forced sends of one wallet never lose an entry to each other in this page)
+          let kept = true;
+          rowWrites = rowWrites.then(async () => {
+            let log: unknown[] = [];
+            try { const b = await deps.storage.get(HOLD_LOG_KEY); if (b) log = JSON.parse(new TextDecoder().decode(b)) as unknown[]; } catch { /* an unreadable row starts again */ }
+            await deps.storage.put(HOLD_LOG_KEY, paddedRow(JSON.stringify([...log, rec].slice(-HOLD_LOG_MAX)), HOLD_LOG_ROW_BYTES));
+          }).catch(() => { kept = false; });
+          await rowWrites;
+          // `kept` false: the device refused the write; the send goes on (the user confirmed it) and the event says so
+          emit({ kind: 'holdForced', planId: rec.planId, at: rec.at, ...(kept ? {} : { notKept: true }) });
         }
         await writeHandoff(ctx, vp, at); // throws when no local medium takes it: nothing is handed over
         // the lock's draft beside the link's opening, under the same rule: no local medium, nothing handed over

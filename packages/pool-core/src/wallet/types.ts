@@ -51,7 +51,8 @@ export type StyxEvent =
    * D39 (the hold on money just added): the user forced a held payment after the explicit confirmation, said when it is
    * handed over. For the LOCAL listeners only, like every guard decision: nothing of it goes to the relayer or on chain.
    */
-  | { kind: 'holdForced'; planId: string; at: number };
+  // `notKept`: the device refused to keep the record (the send went on: the user confirmed it)
+  | { kind: 'holdForced'; planId: string; at: number; notKept?: boolean };
 
 export type StyxListener = (e: StyxEvent) => void;
 

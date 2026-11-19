@@ -421,7 +421,9 @@ describe('a full cycle (deposit, payment received, open request, exit, link paym
     pb.close();
 
     const ns = needles(kept, [from.address, exitTo, asked.text, open.text, sent.claimLink!, staticText, '1000000000', '370000000', '250000000', '150000000', '123456789']);
-    const allowed = /^(v2h:[0-9a-f]{32}|wallet:[a-z]+|easy:[a-z:-]+)$/;
+    // 'wallet:hold-log' (D39, the forced sends' record) exists from the first open since the repair of 2026-11-19
+    // (security review L3): a fixed name, letters and one hyphen, no identifier in it
+    const allowed = /^(v2h:[0-9a-f]{32}|wallet:[a-z]+(-[a-z]+)?|easy:[a-z:-]+)$/;
     expect(namesNothing(storage.m, ns, allowed)).toEqual([]);
 
     // the same balance as 152598c2 kept it: its vault rows under their old names, every other row as it is
