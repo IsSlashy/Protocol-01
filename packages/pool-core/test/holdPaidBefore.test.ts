@@ -60,6 +60,9 @@ describe('security review H1: an address paid before, or a funder, does not esca
     await rowAndSync(W, A);
     // the wallet now knows the shop as an address it paid: the own class (exit guard), by the existing rule
     expect(A.wal.vault().all().some((e) => e.type === 'exited' && e.data.to === shop)).toBe(true);
+    // (a plan of the same payment made while the money was ready: it must not serve as a confirmation later)
+    const whileReady = A.wal.planPayment({ to: { kind: 'address', address: shop }, amountLamports: PAY });
+    expect(whileReady.guard.hold?.state).toBe('ready');
     // weeks later the user adds money and pays the shop again
     await add(W, A);
     const before = W.requests.length;
@@ -90,6 +93,8 @@ describe('security review H1: an address paid before, or a funder, does not esca
       await expect(A.wal.withdraw({ address: shop, amountLamports: PAY, forceHeld: bad as never, pollMs: 20 })).rejects.toBeInstanceOf(HoldForceError);
     }
     await expect(A.wal.withdraw({ address: other, amountLamports: PAY, forceHeld: force(held.id), pollMs: 20 })).rejects.toBeInstanceOf(HoldForceError);
+    // nor the id of a plan the user saw when nothing was held: no held payment was ever shown for it
+    await expect(A.wal.withdraw({ address: shop, amountLamports: PAY, forceHeld: force(whileReady.id), pollMs: 20 })).rejects.toBeInstanceOf(HoldForceError);
     await expect(A.wal.withdraw({ address: shop, amountLamports: PAY + 100_000n, forceHeld: force(held.id), pollMs: 20 })).rejects.toBeInstanceOf(HoldForceError);
     expect(relays(W, before)).toHaveLength(0);
 

@@ -457,6 +457,49 @@ describe('Send: a payment the hold holds', () => {
     expect((await screen.findByTestId('v2-schedule-hold')).textContent).toBe(h.send.oneGoRequest);
   });
 
+  it('copy review H1: a request paid in one go speaks with one voice: the short line and the button say "held until Send now", nothing says it leaves by itself', async () => {
+    // an address: the scheduled send of before (it does leave by itself, once its hold ends)
+    const r = renderSend(fakeWallet({ ready: 0n }), ADDRESS, '0.5', signer);
+    expect((await screen.findByTestId('v2-schedule-short')).textContent).toContain('leaves by itself');
+    expect(screen.getByRole('button', { name: en.v2.schedule.button })).toBeInTheDocument();
+    r.unmount();
+    // a request: money added now comes after it, so the payment only ever leaves as a forced send
+    renderSend(fakeWallet({ ready: 0n }), OPEN, '0.5', signer);
+    const short = await screen.findByTestId('v2-schedule-short');
+    expect(short.textContent).toMatch(/stays held until you choose "Send now"/);
+    expect(short.textContent).toMatch(/^0\.\d+ SOL short\. This adds 0\.\d+ SOL from your wallet/);
+    const card = screen.getByTestId('v2-send-card');
+    expect(card.textContent).not.toMatch(/leaves by itself|when the guard allows/);
+    expect(screen.queryByRole('button', { name: en.v2.schedule.button })).toBeNull();
+    expect(screen.getByRole('button', { name: h.send.buttonRequest })).toBeEnabled();
+  });
+
+  it('copy review H2: the older request-time warning is not shown beside the hold\'s request line; alone, it no longer says that waiting makes it safer', async () => {
+    const TIME = { ownDepositsAfter: 1, othersSince: 2, threshold: 20 };
+    const planWith = (g: GuardVerdict) => (p: { to: PaymentPlan['to']; amountLamports: bigint }) => ({ id: 'pay:t', route: { route: 'v2' }, amount: p.amountLamports, to: p.to, guard: g, fee: 650_000n, abandonLamports: 0n, requestTime: TIME }) as PaymentPlan;
+    // held after the request: the hold's line says waiting will not help, and nothing beside it says the opposite
+    const w = fakeWallet();
+    w.planPayment.mockImplementation(planWith(guard({ hold: view({ afterRequest: true }), reasons: [{ code: 'after-request', blocking: true, detail: 'x' }] })) as never);
+    const r = renderSend(w);
+    expect((await screen.findByTestId('v2-hold-line')).querySelector('p')!.textContent).toBe(h.line.afterRequest);
+    expect(screen.queryByTestId('v2-request-time')).toBeNull();
+    r.unmount();
+    // forced from the dialog and still after the request: not shown either
+    const f = fakeWallet();
+    f.planPayment.mockImplementation(planWith({ ...SENDS, forced: true, hold: view({ afterRequest: true }) }) as never);
+    const r2 = renderSend(f);
+    await waitFor(() => expect(screen.getByRole('button', { name: s.button })).toBeEnabled());
+    expect(screen.queryByTestId('v2-request-time')).toBeNull();
+    r2.unmount();
+    // with no hold in play (an older core): the warning shows, without its last sentence
+    const o = fakeWallet();
+    o.planPayment.mockImplementation(planWith({ verdict: 'send', crowd: 41, threshold: 20, reasons: [], waitSeconds: 0, youngNote: false }) as never);
+    renderSend(o);
+    const warn = await screen.findByTestId('v2-request-time');
+    expect(warn.textContent).toContain('could guess this payment is yours by its timing');
+    expect(warn.textContent).not.toMatch(/makes it safer|Waiting for more/);
+  });
+
   it('a payment that may leave shows nothing of a hold: no line, no dialog, the plain Send', async () => {
     const w = fakeWallet();
     renderSend(w);
