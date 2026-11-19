@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { useState } from 'react';
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import type { Connection, PublicKey } from '@solana/web3.js';
 import { HOLD_COUNT_MAX, HOLD_FORCE_ACK, OWN_EXIT_CAP_MAX_SECONDS } from '@protocol-01/pool-core';
@@ -13,8 +14,9 @@ import { PayV2Context, type PayV2Value } from '@/lib/pay-v2/wire';
 import type { DepositSigner, GuardVerdict, HoldView, PaymentPlan, StyxWalletView } from '@/lib/pay-v2/core';
 
 /**
- * The web screens of the hold on money just added (founder D39 and D42 to D49): "Add money" first, the hold line, the
- * forced send behind its dialog, the own withdrawal's line, and what none of them may show or send.
+ * The web screens of the hold on money just added (founder D39 and D42 to D57): "Add money" first, the hold line
+ * ("held" by default, the count only in its unfolded detail: D54), the forced send behind its dialog, the own
+ * withdrawal under the same hold (D50) and its line once past the hold, and what none of them may show or send.
  */
 
 vi.mock('@/lib/privacy/shieldClient', async (importOriginal) => ({
@@ -367,6 +369,62 @@ describe('the forced send\'s dialog (D39)', () => {
     expect(screen.getByTestId('v2-force-tick').getAttribute('aria-describedby')).toBeNull();
   });
 
+  it('the page behind is inert while the dialog is open: every element outside the dialog\'s own ancestors, at every level; what was inert before stays so; all given back at close, and the opener takes the focus', () => {
+    function Page() {
+      const [open, setOpen] = useState(false);
+      return (
+        <div data-testid="page">
+          <header data-testid="p-header">
+            <a href="#x">nav</a>
+          </header>
+          <aside data-testid="p-was-inert" inert>
+            <button>old</button>
+          </aside>
+          <main data-testid="p-main">
+            <section data-testid="p-other">
+              <input aria-label="amount" />
+            </section>
+            <section data-testid="p-own">
+              <button onClick={() => setOpen(true)} data-testid="opener">
+                open
+              </button>
+              <p data-testid="p-sibling">beside the dialog</p>
+              {open && <ForceSendDialog afterRequest={false} onConfirm={() => setOpen(false)} onClose={() => setOpen(false)} />}
+            </section>
+          </main>
+        </div>
+      );
+    }
+    const outside = document.createElement('div');
+    outside.setAttribute('data-testid', 'p-outside');
+    document.body.appendChild(outside);
+    render(<Page />);
+    const inertNow = () => [...document.querySelectorAll('[inert]')].map((e) => e.getAttribute('data-testid')).sort();
+    expect(inertNow()).toEqual(['p-was-inert']);
+    const opener = screen.getByTestId('opener');
+    opener.focus();
+    fireEvent.click(opener);
+    const dialog = screen.getByTestId('v2-force-dialog');
+    // everything that is not the dialog or one of its ancestors: the opener and the text beside it, the other
+    // section, the header, the element that was inert already, and what sits beside the page in the body
+    expect(inertNow()).toEqual(['opener', 'p-header', 'p-other', 'p-outside', 'p-sibling', 'p-was-inert']);
+    // never the dialog, never an ancestor of it (an inert ancestor would silence the dialog itself)
+    for (let el: Element | null = dialog; el; el = el.parentElement) expect(el.hasAttribute('inert')).toBe(false);
+    expect(dialog.querySelector('[inert]')).toBeNull();
+    // closed: all given back, what was inert before still is, and the focus is back on what opened it
+    fireEvent.keyDown(document, { key: 'Escape' });
+    expect(screen.queryByTestId('v2-force-dialog')).toBeNull();
+    expect(inertNow()).toEqual(['p-was-inert']);
+    expect(document.activeElement).toBe(opener);
+    // confirmed: the same
+    fireEvent.click(opener);
+    expect(inertNow()).toContain('p-header');
+    fireEvent.click(screen.getByTestId('v2-force-tick'));
+    fireEvent.click(screen.getByTestId('v2-force-confirm'));
+    expect(inertNow()).toEqual(['p-was-inert']);
+    outside.remove();
+  });
+
   it('money added after the request: the dialog says that waiting does not help, and the other button says "Do not send"', () => {
     render(<ForceSendDialog afterRequest onConfirm={vi.fn()} onClose={vi.fn()} />);
     expect(screen.getByRole('dialog').textContent!.indexOf(h.force.titleAfterRequest)).toBe(0);
@@ -624,6 +682,60 @@ describe('D50: the user\'s own withdrawal of money just added is under the same 
     expect(arg.forceHeld.ack).toBe(HOLD_FORCE_ACK);
     expect(arg.forceHeld.planId).toBe(w.planPayment.mock.results.at(-1)!.value.id);
     expect(w.prepare).not.toHaveBeenCalled();
+  });
+
+  // the hold over, the exit guard of point 84 still holding it
+  const OWN_EXIT_GUARD = guard({ hold: READY, ownExit: 'own', crowd: 26, threshold: 20, waitSeconds: 700, reasons: [{ code: 'timing', blocking: true, crowd: 26, detail: 'x' }] });
+  /** a wallet whose plans carry the self-link warning (a payout to the user's own side) and the guard of `state.guard` */
+  const ownWallet = (first: GuardVerdict) => {
+    const w = fakeWallet();
+    const state = { guard: first };
+    let n = 0;
+    w.planPayment.mockImplementation((p) => ({ id: `own:${++n}`, route: { route: 'v2' }, amount: p.amountLamports, to: p.to, guard: state.guard, fee: 650_000n, abandonLamports: 0n, selfLink: { kind: 'funder', address: ADDRESS } }) as PaymentPlan);
+    return { w, state };
+  };
+
+  it('"Wait for the hold to end" on an own withdrawal: the self-link warning is asked first, kept with the saved send, and handed to the core\'s withdrawal once the hold is over; never a forced send', async () => {
+    const { w, state } = ownWallet(OWN_HELD);
+    const save = vi.fn(async () => {});
+    Object.assign(w, { scheduleStore: { load: async () => null, save, clear: vi.fn(async () => {}) } });
+    w.withdraw.mockImplementation(async () => ({ planId: 'pay', attempts: 1, slot: 78n }));
+    renderSend(w, ADDRESS, '0.5', signer);
+    await screen.findByTestId('v2-money-hold');
+    // the two ways on wait for the plain warning of a payout to the user's own side
+    expect(screen.getByTestId('v2-hold-wait')).toBeDisabled();
+    expect(screen.getByTestId('v2-hold-now')).toBeDisabled();
+    fireEvent.click(within(screen.getByTestId('v2-self-link')).getByRole('button', { name: en.v2.links.selfConfirm }));
+    await waitFor(() => expect(screen.getByTestId('v2-hold-wait')).toBeEnabled());
+    await act(async () => fireEvent.click(screen.getByTestId('v2-hold-wait')));
+    expect(save).toHaveBeenCalledWith({ to: { kind: 'address', address: ADDRESS }, amountLamports: '500000000', confirm: { self: true } });
+    // held: it waits, whatever is asked again; nothing is withdrawn
+    await screen.findByTestId('v2-schedule-held');
+    act(() => w.emit());
+    await act(async () => {});
+    expect(w.withdraw).not.toHaveBeenCalled();
+    // the hold ends; the exit guard still holds it: the core's withdrawal takes it from there
+    state.guard = OWN_EXIT_GUARD;
+    act(() => w.emit());
+    await waitFor(() => expect(w.withdraw).toHaveBeenCalledTimes(1));
+    const arg = w.withdraw.mock.calls[0][0] as Record<string, unknown>;
+    expect(arg).toMatchObject({ address: ADDRESS, amountLamports: 500_000_000n, confirmSelfLink: true });
+    expect('forceHeld' in arg).toBe(false);
+    expect('confirmExactExit' in arg).toBe(false);
+    expect(w.prepare).not.toHaveBeenCalled();
+  });
+
+  it('a reloaded page resumes that send with the warning the user had accepted', async () => {
+    const { w } = ownWallet(OWN_EXIT_GUARD);
+    Object.assign(w, { scheduleStore: { load: async () => ({ to: { kind: 'address', address: ADDRESS }, amountLamports: '500000000', confirm: { self: true } }), save: vi.fn(async () => {}), clear: vi.fn(async () => {}) } });
+    w.withdraw.mockImplementation(async () => ({ planId: 'pay', attempts: 1, slot: 79n }));
+    render(
+      <PayV2Context.Provider value={{ wallet: w, depositSigner: null }}>
+        <FreeAmountSend />
+      </PayV2Context.Provider>,
+    );
+    await waitFor(() => expect(w.withdraw).toHaveBeenCalledTimes(1));
+    expect(w.withdraw.mock.calls[0][0]).toMatchObject({ address: ADDRESS, amountLamports: 500_000_000n, confirmSelfLink: true });
   });
 
   it('a payment to someone else keeps its own title and the dialog that names the receiver, with no line about minutes', async () => {

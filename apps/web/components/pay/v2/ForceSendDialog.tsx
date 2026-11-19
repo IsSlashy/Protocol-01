@@ -20,8 +20,10 @@ import { canForce, FORCE_SENTENCE } from "@/lib/pay-v2/hold";
  * For a keyboard and a screen reader (copy review M7): the title takes the focus when the dialog opens, never a
  * button; Tab stays inside the dialog; Escape closes it from anywhere; the focus goes back to what opened it; the
  * sentence is marked as English on a page in another language; the dialog is described by what the user gives up, and
- * the box by its sentence and its gloss. The page behind is not made inert (its controls are covered and Tab cannot
- * reach them while the dialog is open).
+ * the box by its sentence and its gloss. The page behind is inert while the dialog is open (part 4, 2026-11-19): every
+ * element outside the dialog's own line of ancestors gets the `inert` attribute, so a pointer, a keyboard and a screen
+ * reader's virtual cursor all stay in the dialog; what was inert before stays so, and the rest is given back when the
+ * dialog closes, before the focus returns to what opened it.
  *
  * D50 (founder 2026-11-19): the same dialog for the user's own withdrawal of money just added. `kind` changes the one
  * paragraph that says who can match it: 'own', anyone who reads the chain (a withdrawal is public, there is no
@@ -41,6 +43,22 @@ export default function ForceSendDialog({ afterRequest, kind = "payment", exitWa
   const tick = useRef(null as HTMLInputElement | null);
   const live = useRef({ busy, onClose });
   live.current = { busy, onClose };
+
+  // The page behind, inert while the dialog is open: from the dialog's layer up to the body, every sibling on the way.
+  // Declared before the focus effect on purpose: at close its clean-up runs first, so the opener can take the focus.
+  useEffect(() => {
+    const made: Element[] = [];
+    for (let el: Element | null = box.current?.parentElement ?? null; el && el.parentElement && el !== document.body; el = el.parentElement) {
+      for (const other of el.parentElement.children) {
+        if (other === el || other.hasAttribute("inert") || other.tagName === "SCRIPT" || other.tagName === "STYLE") continue;
+        other.setAttribute("inert", "");
+        made.push(other);
+      }
+    }
+    return () => {
+      for (const el of made) el.removeAttribute("inert");
+    };
+  }, []);
 
   useEffect(() => {
     const opener = document.activeElement instanceof HTMLElement ? document.activeElement : null;
