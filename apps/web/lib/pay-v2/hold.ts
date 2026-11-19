@@ -2,7 +2,7 @@ import { HOLD_FORCE_ACK } from "@protocol-01/pool-core";
 import type { ForceHeld, HoldView, PaymentPlan } from "./core";
 
 /**
- * The hold on money just added (finding F12; founder D39 and D42 to D49), as the web screens may show it. Pure: no
+ * The hold on money just added (finding F12; founder D39, D42 to D50), as the web screens may show it. Pure: no
  * state, no storage, no network, no log. Everything a screen says about a hold goes through this file, so that what
  * the page can reveal is decided in one place.
  *
@@ -15,6 +15,11 @@ import type { ForceHeld, HoldView, PaymentPlan } from "./core";
  *   conditions is missing (the sentence itself says that the hold ends at a secret number and after a secret time,
  *   so "N of at most 40" is not read as progress toward 40);
  * - 'after-request' with NO count: waiting never helps for that request, and a count would read as progress.
+ *
+ * D54 (founder 2026-11-19): by default a screen says "held" and no number. The count "N of at most 40" is in
+ * holdWords' `count`, which a screen draws only once the user unfolds the detail, with the warning not to share it
+ * right after it (`countNote`). The reason: the count beside the time of a screenshot lets a receiver find the
+ * deposit, so a screenshot of the default state must give nothing beyond "held".
  * No date, no wait, no rate. Nothing here is written to a URL, a log, an analytics event or a message to another page.
  */
 export type HoldShown =
@@ -41,9 +46,9 @@ export function holdShown(view: HoldView | null | undefined): HoldShown {
 
 /**
  * The hold of a planned payment when the hold is what stops it: verdict 'hold' with a held HoldView. null for a
- * payment that may leave, and for a withdrawal to the connected wallet or to an own deposit wallet (its verdict carries
- * no HoldView; it keeps its own screen). A payout to an address paid before, or to a funder, carries one like any
- * payment to someone else (pool-core, security review H1).
+ * payment that may leave, and for a payout that only the exit guard holds (money past its hold: it keeps the screen
+ * of point 84). Since D50 (founder 2026-11-19) every payout carries a HoldView, the withdrawal to the connected
+ * wallet or to an own deposit wallet included: the held block and the dialog apply to it as to any payment.
  */
 export function moneyHeld(plan: PaymentPlan | null | undefined): HoldView | null {
   const g = plan?.guard;
@@ -56,6 +61,8 @@ export const FORCE_REASON = {
   send: "web /app, Send: the user ticked the sentence in the dialog and pressed Send now",
   scheduled: "web /app, scheduled send: the user ticked the sentence in the dialog and pressed Send now",
   pair: "web /embed/pair, funding: the user ticked the sentence in the dialog and pressed Send now",
+  move: "web /app, bring in a balance: the user ticked the sentence in the dialog and pressed Move it now",
+  sweep: "web /app, partner balance moved in: the user ticked the sentence in the dialog and pressed Move it now",
 } as const;
 export type ForceWhere = keyof typeof FORCE_REASON;
 
@@ -80,15 +87,22 @@ export function canForce(o: { ticked: boolean; busy: boolean }): boolean {
 type T = (key: string) => string;
 
 /**
- * The hold line's words. `n` and `of` are the only figures, both read from the HoldView. `folded`: the notes go under
- * a fold. Not in the request case (copy review M8): its one note is the only way on, so it is shown.
+ * The hold line's words. `line` is what shows by default and carries NO figure (D54). `count` is the one sentence with
+ * figures, `n` and `of`, both read from the HoldView; with `countNote` (do not share it) it belongs under the fold and
+ * nowhere else. `folded`: the notes go under a fold. Not in the request case (copy review M8): its one note is the
+ * only way on, so it is shown, and it has no count at all.
+ * `payment` (D53's wording): the line is beside a payment of a known amount, so the detail says that the count is of
+ * wallets that could pay that amount; without it (the balance card) it says the count shown is the one of a small
+ * payment.
  */
-export function holdWords(t: T, shown: HoldShown): { line: string; notes: string[]; folded: boolean } | null {
+export function holdWords(t: T, shown: HoldShown, o: { payment?: boolean } = {}): { line: string; count: string | null; countNote: string | null; notes: string[]; folded: boolean } | null {
   if (shown.kind === "none") return null;
-  if (shown.kind === "after-request") return { line: t("hold.line.afterRequest"), notes: [t("hold.line.afterRequestWays")], folded: false };
+  if (shown.kind === "after-request") return { line: t("hold.line.afterRequest"), count: null, countNote: null, notes: [t("hold.line.afterRequestWays")], folded: false };
   return {
-    line: t("hold.line.held").replace("{n}", String(shown.n)).replace("{of}", String(shown.of)),
-    notes: [t("hold.line.secret"), t("hold.line.notPeople"), t("hold.line.share")],
+    line: t("hold.line.held"),
+    count: t("hold.line.count").replace("{n}", String(shown.n)).replace("{of}", String(shown.of)),
+    countNote: t("hold.line.share"),
+    notes: [t(o.payment ? "hold.line.amountPayment" : "hold.line.amountBalance"), t("hold.line.secret"), t("hold.line.notPeople")],
     folded: true,
   };
 }

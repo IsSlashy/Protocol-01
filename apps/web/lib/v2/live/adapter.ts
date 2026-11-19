@@ -173,6 +173,12 @@ export function sameDecision(last: GuardDecisionRecord | undefined, next: GuardD
 export interface SavedSchedule {
   to: Payee;
   amountLamports: string;
+  /**
+   * D50: the plain warnings the user accepted for this payout before leaving it to wait (a withdrawal to their own
+   * wallet waits under the hold like any payment). Two flags, kept with the send in the sealed vault; absent on a
+   * send saved before, which then asks again by failing at its warning.
+   */
+  confirm?: { self?: boolean; exact?: boolean };
 }
 
 export interface LiveWallet {

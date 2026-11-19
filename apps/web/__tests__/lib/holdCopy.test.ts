@@ -32,11 +32,43 @@ describe('the hold\'s words, one file, two languages', () => {
     // {missing} and {deposit}: the two amounts of the payment on screen (the one-go request line)
     expect([...placeholders].sort()).toEqual(['{deposit}', '{minutes}', '{missing}', '{n}', '{name}', '{of}'].sort());
     for (const d of [holdEn, holdFr]) {
-      expect(d.line.held).toContain('{n}');
-      expect(d.line.held).toContain('{of}');
+      // D54: the line shown by default carries no figure and no placeholder; the count is its own sentence
+      expect(d.line.held).not.toMatch(/\{|\d/);
+      expect(d.line.count).toContain('{n}');
+      expect(d.line.count).toContain('{of}');
       expect(d.add.how).toContain('{of}');
-      expect(d.add.ownExit).toContain('{minutes}');
+      // D50: no sentence promises minutes for money just added. {minutes} is the exit guard's limit: money past its
+      // hold (own.*), and what a forced payout may still wait (force.exitWait)
+      expect(d.add.ownExit).not.toMatch(/\{minutes\}|minutes/);
     }
+    expect(ALL.filter(([, v]) => v.includes('{minutes}')).map(([k]) => k).sort()).toEqual(['en force.exitWait', 'en own.held', 'en own.heldLinked', 'fr force.exitWait', 'fr own.held', 'fr own.heldLinked']);
+    // only the count sentence carries {n}
+    expect(ALL.filter(([, v]) => v.includes('{n}')).map(([k]) => k)).toEqual(['en line.count', 'fr line.count']);
+  });
+
+  it('D50: taking money back to the user\'s own wallet is said to be held the same way, before the deposit and in the dialog', () => {
+    expect(holdEn.add.how).toMatch(/to pay someone or to go back to your own wallet/);
+    expect(holdEn.add.ownExit).toMatch(/held the same way/);
+    expect(holdEn.add.ownExit).toMatch(/anyone who reads the chain may then match the withdrawal to your deposit/);
+    expect(holdFr.add.ownExit).toMatch(/retenu de la même façon/);
+    expect(holdEn.force.giveUpOwn).toMatch(/anyone who reads the chain may link it to your deposit by its time and its amount/);
+    expect(holdFr.force.giveUpOwn).toMatch(/quiconque lit la chaîne pourrait le relier à votre dépôt par son heure et son montant/);
+    // the default line names both ways out of the balance
+    expect(holdEn.line.held).toMatch(/payments and withdrawals wait/);
+    expect(holdFr.line.held).toMatch(/les paiements et les retraits attendent/);
+  });
+
+  it('D53 (wording): the detail says the count depends on the amount, beside a payment and on the balance card', () => {
+    expect(holdEn.line.amountPayment).toMatch(/the count is of wallets that could pay this amount/);
+    expect(holdEn.line.amountPayment).toMatch(/a large payment can be held much longer than a small one/);
+    expect(holdFr.line.amountPayment).toMatch(/le compte est celui des wallets qui pourraient payer ce montant/);
+    expect(holdEn.line.amountBalance).toMatch(/only the wallets that could pay its amount count/);
+    expect(holdFr.line.amountBalance).toMatch(/seuls comptent les wallets qui pourraient payer son montant/);
+  });
+
+  it('D54: the warning not to share is about the count, and sits with it', () => {
+    expect(holdEn.line.share).toMatch(/Do not share this count, or a screenshot of it/);
+    expect(holdFr.line.share).toMatch(/Ne partagez pas ce compte/);
   });
 
   it('carry no dash used as punctuation, no emoji, and none of the words Styx does not use', () => {

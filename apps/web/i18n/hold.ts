@@ -1,6 +1,10 @@
 /**
- * Every word a user reads about the hold on money just added (finding F12; founder D39 and D42 to D49), mounted as
+ * Every word a user reads about the hold on money just added (finding F12; founder D39, D42 to D57), mounted as
  * `hold` in en.ts and fr.ts. One file, so that counsel reads one file: these are DRAFTS, none is cleared.
+ *
+ * D54 (founder 2026-11-19): `line.held` is what a screen says by default and carries no figure. The count is
+ * `line.count`, shown only once the user unfolds the detail, with `line.share` right after it.
+ * D53: `line.amountPayment` and `line.amountBalance` say that the count depends on the amount.
  *
  * Rules of this file (tested in __tests__/lib/holdCopy.test.ts):
  * - no date, no countdown, no estimate of when a hold ends, no percentage and no odds;
@@ -9,6 +13,10 @@
  * - never "perfect", "audited", "untraceable", "unlinkable", "anonymous", "impossible", "guarantee";
  * - a count of wallets is never called a count of people;
  * - the forced send says what the user gives up before anything else.
+ *
+ * D50 (founder 2026-11-19): taking money back to the user's own wallet is under the same hold as a payment. Nothing
+ * here says any more that a withdrawal of money just added leaves within minutes: `{minutes}` is the exit guard's
+ * limit and appears only in sentences about money that is past its hold, or about a send the user forced.
  *
  * Words (repair of 2026-11-19, after the copy review):
  * - the one who holds payments and picks the secrets is "Styx", never "your wallet": in this app "your wallet" is the
@@ -26,7 +34,7 @@ export const holdEn = {
     tab: 'Add money',
     title: 'Add money ahead of time',
     lead: 'A payment from money that has been in your private balance for a while leaves at once.',
-    how: 'Money you just added is held before it can pay someone else. Styx waits until a secret number of other wallets (at most {of}) have added money and a secret length of time has passed. That makes it harder to link a payment to your deposit.',
+    how: 'Money you just added is held before it can leave your balance, whether to pay someone or to go back to your own wallet. Styx waits until a secret number of other wallets (at most {of}) have added money and a secret length of time has passed. That makes it harder to link what leaves to your deposit.',
     length: 'The hold has no fixed end. With little traffic it can last days or weeks. No date is shown, because a date would give the secret away.',
     forceShort: 'You can always send at once instead.',
     reHoldReady: 'You have money that is ready to pay now. If you add more, your whole balance is held again, the ready part included.',
@@ -34,7 +42,7 @@ export const holdEn = {
     whole: 'Each time you add money, your whole balance is held again, older money included.',
     force: 'If you send at once, the app asks you to confirm that the receiver may match that payment to your deposit.',
     request: 'Money added after this device saw a payment request is never ready for that request. This is why adding money comes first. Styx only knows the requests shown to it on this device: one you saw elsewhere, or one the receiver sends again in another form, is not covered.',
-    ownExit: 'Taking money back to your own wallet is not held this way: it leaves within {minutes} minutes. A withdrawal made soon after a deposit can be matched to it by anyone who reads the chain.',
+    ownExit: 'Taking money back to your own wallet is held the same way. To take it back sooner you have to send at once, and anyone who reads the chain may then match the withdrawal to your deposit. Add only money you can leave here for a while.',
     paidBefore: 'An address you paid before is not your own wallet: a payment to it is held like any other.',
     more: 'How the hold works',
     emptyHint: 'Your private balance is empty. Start here.',
@@ -44,16 +52,20 @@ export const holdEn = {
     publicLine: 'Adding money is public: each deposit shows its amount, its time and the wallet that paid it. What it is built not to show is which later payment it funds.',
   },
   line: {
-    held: 'Payments to others are held. Other wallets that added money since you did: {n} of at most {of}. The hold ends at a secret number of them and after a secret length of time.',
+    held: 'Held. Money added to this balance is not ready yet, so payments and withdrawals wait.',
+    count: 'Other wallets that added money since you did: {n} of at most {of}. The hold ends at a secret number of them and after a secret length of time.',
+    amountPayment: 'For this payment, the count is of wallets that could pay this amount. Few wallets can pay a large amount, so a large payment can be held much longer than a small one.',
+    amountBalance: 'This count is the one of a small payment. For a larger payment only the wallets that could pay its amount count, so its count can be lower.',
     secret: 'No end date is shown, because a date would give the secret away.',
     notPeople: 'One person can own several of these wallets. The count is not a number of people.',
-    share: 'Do not share a screenshot of this count. With the count and the time, the receiver could find your deposit.',
+    share: 'Do not share this count, or a screenshot of it. With the count and the time, the receiver could find your deposit.',
     afterRequest: 'You added money after this payment was requested. Waiting will not make it ready for this request: the receiver knows when they asked.',
     afterRequestWays: 'You can send it now and accept that the receiver may match it to your deposit, or pay another time from money added before a request reaches you.',
-    details: 'What this means',
+    details: 'Show the count and what it means',
   },
   send: {
     heldTitle: 'This payment is held',
+    heldTitleOwn: 'This withdrawal is held',
     waitButton: 'Wait for the hold to end',
     waitNote: 'It leaves once the hold has ended and Styx is open on this device. You can close this page: it starts again when you open Styx here. You can cancel until it leaves.',
     nowButton: 'Send now',
@@ -61,6 +73,8 @@ export const holdEn = {
     forcedStop: 'Stop',
     forcedChosen: 'You chose to send now. The receiver may match this payment to your deposit.',
     forcedUndo: 'Go back to waiting',
+    forcedReadyOwn: 'Sending now. Anyone who reads the chain may match this withdrawal to your deposit.',
+    forcedChosenOwn: 'You chose to send now. Anyone who reads the chain may match this withdrawal to your deposit.',
     oneGo: 'This adds money first. Money just added is held, so the payment waits for the hold to end unless you choose to send it now.',
     oneGoRequest: 'This money arrives after the request, so it is never ready for this request: waiting will not help. If you send it now, the receiver may match it to your deposit. To pay a request privately, the money must be in your balance before you open the request.',
     shortRequest: '{missing} SOL short. This adds {deposit} SOL from your wallet (public, one signature). The payment then stays held until you choose "Send now".',
@@ -72,6 +86,9 @@ export const holdEn = {
     title: 'Send now, before the hold ends?',
     titleAfterRequest: 'Send this payment now?',
     giveUp: 'The money you added is still held. If this payment leaves now, the receiver may link it to your deposit by its time and its amount. Your deposit is public and shows the wallet it came from, so the receiver may learn which wallet paid them.',
+    giveUpOwn: 'The money you added is still held. If this withdrawal leaves now, anyone who reads the chain may link it to your deposit by its time and its amount. Both are public, so the wallet you withdraw to may be tied to the wallet your deposit came from.',
+    giveUpMove: 'Money added to that balance is still held. If it moves now, anyone who reads the chain may match the move to that deposit by its time. A payment made from this balance soon after could then be traced back to that deposit more easily.',
+    exitWait: 'After you confirm, it may still wait up to {minutes} minutes before it leaves. You can stop it while it waits.',
     keep: 'Nothing else changes: the same payment, the same fee.',
     wait: 'If you wait instead, the payment can leave by itself once the hold ends. The hold has no fixed end.',
     waitAfterRequest: 'Waiting will not help for this request. The other way is to pay from money added before a request reaches you.',
@@ -86,6 +103,10 @@ export const holdEn = {
   own: {
     held: 'This withdrawal to your own wallet waits for other wallets, {minutes} minutes at most, then leaves. Nothing was sent yet.',
     heldLinked: 'This payment goes to an address you paid before, or one that funded your deposit wallet. It waits for other wallets, {minutes} minutes at most, then leaves. Nothing was sent yet.',
+  },
+  move: {
+    waiting: 'It moves by itself once the hold ends, while this page stays open.',
+    nowButton: 'Move it now',
   },
   pair: {
     held: 'Money you added to your Styx balance is still held, so this payment into your {name} balance is held.',
@@ -106,7 +127,7 @@ export const holdFr: typeof holdEn = {
     tab: 'Ajouter de l’argent',
     title: 'Ajoutez de l’argent à l’avance',
     lead: 'Un paiement fait avec de l’argent présent depuis un moment dans votre solde privé part tout de suite.',
-    how: 'L’argent que vous venez d’ajouter est retenu avant de pouvoir payer quelqu’un d’autre. Styx attend qu’un nombre secret d’autres wallets ({of} au plus) aient ajouté de l’argent et qu’un temps secret se soit écoulé. Il devient ainsi plus difficile de relier un paiement à votre dépôt.',
+    how: 'L’argent que vous venez d’ajouter est retenu avant de pouvoir quitter votre solde, que ce soit pour payer quelqu’un ou pour revenir vers votre propre wallet. Styx attend qu’un nombre secret d’autres wallets ({of} au plus) aient ajouté de l’argent et qu’un temps secret se soit écoulé. Il devient ainsi plus difficile de relier ce qui sort à votre dépôt.',
     length: 'L’attente n’a pas de fin fixe. Avec peu de trafic, elle peut durer des jours ou des semaines. Aucune date n’est affichée : une date révélerait le secret.',
     forceShort: 'Vous pouvez toujours envoyer tout de suite.',
     reHoldReady: 'Vous avez de l’argent prêt à payer maintenant. Si vous en ajoutez, tout votre solde est de nouveau retenu, y compris la partie prête.',
@@ -114,7 +135,7 @@ export const holdFr: typeof holdEn = {
     whole: 'À chaque ajout d’argent, tout votre solde est de nouveau retenu, argent plus ancien compris.',
     force: 'Si vous envoyez tout de suite, l’app vous demande de confirmer que le destinataire pourrait relier ce paiement à votre dépôt.',
     request: 'L’argent ajouté après que cet appareil a vu une demande de paiement n’est jamais prêt pour cette demande. C’est pourquoi l’ajout d’argent vient en premier. Styx ne connaît que les demandes qui lui ont été montrées sur cet appareil : une demande vue ailleurs, ou renvoyée par le destinataire sous une autre forme, n’est pas couverte.',
-    ownExit: 'Reprendre de l’argent vers votre propre wallet n’est pas retenu de cette façon : le retrait part en {minutes} minutes au plus. Un retrait fait peu après un dépôt peut lui être relié par quiconque lit la chaîne.',
+    ownExit: 'Reprendre de l’argent vers votre propre wallet est retenu de la même façon. Pour le reprendre plus tôt, il faut envoyer tout de suite, et quiconque lit la chaîne pourrait alors relier le retrait à votre dépôt. N’ajoutez que de l’argent que vous pouvez laisser ici un moment.',
     paidBefore: 'Une adresse que vous avez déjà payée n’est pas votre propre wallet : un paiement vers elle est retenu comme un autre.',
     more: 'Comment fonctionne l’attente',
     emptyHint: 'Votre solde privé est vide. Commencez ici.',
@@ -124,16 +145,20 @@ export const holdFr: typeof holdEn = {
     publicLine: 'Un ajout d’argent est public : chaque dépôt montre son montant, son heure et le wallet qui l’a payé. Ce qu’il est fait pour ne pas montrer, c’est quel paiement ultérieur il finance.',
   },
   line: {
-    held: 'Les paiements vers d’autres sont retenus. Autres wallets ayant ajouté de l’argent depuis votre ajout : {n} sur {of} au plus. L’attente prend fin à un nombre secret d’entre eux et après un temps secret.',
+    held: 'Retenu. L’argent ajouté à ce solde n’est pas encore prêt : les paiements et les retraits attendent.',
+    count: 'Autres wallets ayant ajouté de l’argent depuis votre ajout : {n} sur {of} au plus. L’attente prend fin à un nombre secret d’entre eux et après un temps secret.',
+    amountPayment: 'Pour ce paiement, le compte est celui des wallets qui pourraient payer ce montant. Peu de wallets peuvent payer un gros montant : un gros paiement peut donc être retenu bien plus longtemps qu’un petit.',
+    amountBalance: 'Ce compte est celui d’un petit paiement. Pour un paiement plus gros, seuls comptent les wallets qui pourraient payer son montant : son compte peut donc être plus bas.',
     secret: 'Aucune date de fin n’est affichée : une date révélerait le secret.',
     notPeople: 'Une seule personne peut posséder plusieurs de ces wallets. Ce compte n’est pas un nombre de personnes.',
-    share: 'Ne partagez pas de capture d’écran de ce compte. Avec le compte et l’heure, le destinataire pourrait retrouver votre dépôt.',
+    share: 'Ne partagez pas ce compte, ni une capture d’écran qui le montre. Avec le compte et l’heure, le destinataire pourrait retrouver votre dépôt.',
     afterRequest: 'Vous avez ajouté de l’argent après la demande de ce paiement. Attendre ne le rendra pas prêt pour cette demande : le destinataire sait quand il l’a faite.',
     afterRequestWays: 'Vous pouvez l’envoyer maintenant en acceptant que le destinataire puisse le relier à votre dépôt, ou payer une autre fois avec de l’argent ajouté avant qu’une demande vous parvienne.',
-    details: 'Ce que cela veut dire',
+    details: 'Afficher le compte et ce qu’il veut dire',
   },
   send: {
     heldTitle: 'Ce paiement est retenu',
+    heldTitleOwn: 'Ce retrait est retenu',
     waitButton: 'Laisser en attente',
     waitNote: 'Il part une fois l’attente terminée et Styx ouvert sur cet appareil. Vous pouvez fermer cette page : il reprend quand vous ouvrez Styx ici. Vous pouvez l’annuler jusqu’à son départ.',
     nowButton: 'Envoyer maintenant',
@@ -141,6 +166,8 @@ export const holdFr: typeof holdEn = {
     forcedStop: 'Arrêter',
     forcedChosen: 'Vous avez choisi d’envoyer maintenant. Le destinataire pourrait relier ce paiement à votre dépôt.',
     forcedUndo: 'Revenir à l’attente',
+    forcedReadyOwn: 'Envoi en cours. Quiconque lit la chaîne pourrait relier ce retrait à votre dépôt.',
+    forcedChosenOwn: 'Vous avez choisi d’envoyer maintenant. Quiconque lit la chaîne pourrait relier ce retrait à votre dépôt.',
     oneGo: 'Ceci ajoute d’abord de l’argent. L’argent tout juste ajouté est retenu : le paiement attend donc la fin de l’attente, sauf si vous choisissez de l’envoyer maintenant.',
     oneGoRequest: 'Cet argent arrive après la demande : il n’est jamais prêt pour cette demande, et attendre n’aidera pas. Si vous l’envoyez maintenant, le destinataire pourrait le relier à votre dépôt. Pour payer une demande en privé, l’argent doit être dans votre solde avant que vous ouvriez la demande.',
     shortRequest: 'Il manque {missing} SOL. Ceci ajoute {deposit} SOL depuis votre wallet (public, une signature). Le paiement reste ensuite retenu jusqu’à ce que vous choisissiez « Envoyer maintenant ».',
@@ -152,6 +179,9 @@ export const holdFr: typeof holdEn = {
     title: 'Envoyer maintenant, avant la fin de l’attente ?',
     titleAfterRequest: 'Envoyer ce paiement maintenant ?',
     giveUp: 'L’argent que vous avez ajouté est encore retenu. Si ce paiement part maintenant, le destinataire pourrait le relier à votre dépôt par son heure et son montant. Votre dépôt est public et montre le wallet d’où il vient : le destinataire pourrait donc apprendre de quel wallet vient son paiement.',
+    giveUpOwn: 'L’argent que vous avez ajouté est encore retenu. Si ce retrait part maintenant, quiconque lit la chaîne pourrait le relier à votre dépôt par son heure et son montant. Les deux sont publics : le wallet vers lequel vous retirez pourrait donc être rattaché au wallet d’où vient votre dépôt.',
+    giveUpMove: 'L’argent ajouté à ce solde est encore retenu. S’il se déplace maintenant, quiconque lit la chaîne pourrait relier ce déplacement à ce dépôt par son heure. Un paiement fait depuis ce solde peu après pourrait alors être plus facilement rattaché à ce dépôt.',
+    exitWait: 'Après votre confirmation, il peut encore attendre jusqu’à {minutes} minutes avant de partir. Vous pouvez l’arrêter pendant ce temps.',
     keep: 'Rien d’autre ne change : le même paiement, les mêmes frais.',
     wait: 'Si vous attendez, le paiement peut partir de lui-même à la fin de l’attente. L’attente n’a pas de fin fixe.',
     waitAfterRequest: 'Attendre n’aidera pas pour cette demande. L’autre solution : payer avec de l’argent ajouté avant qu’une demande vous parvienne.',
@@ -166,6 +196,10 @@ export const holdFr: typeof holdEn = {
   own: {
     held: 'Ce retrait vers votre propre wallet attend d’autres wallets, {minutes} minutes au plus, puis part. Rien n’a encore été envoyé.',
     heldLinked: 'Ce paiement va vers une adresse que vous avez déjà payée, ou qui a financé votre wallet de dépôt. Il attend d’autres wallets, {minutes} minutes au plus, puis part. Rien n’a encore été envoyé.',
+  },
+  move: {
+    waiting: 'Il se déplace de lui-même à la fin de l’attente, tant que cette page reste ouverte.',
+    nowButton: 'Le déplacer maintenant',
   },
   pair: {
     held: 'L’argent ajouté à votre solde Styx est encore retenu : ce paiement vers votre solde {name} l’est donc aussi.',

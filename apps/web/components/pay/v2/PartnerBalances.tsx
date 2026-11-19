@@ -10,6 +10,7 @@ import { errorKey } from "@/lib/pay-v2/errors";
 import { scheduleSend, type Scheduled, type ScheduleState } from "@/lib/pay-v2/scheduled";
 import type { DepositSigner, StyxWalletView } from "@/lib/pay-v2/core";
 import { integrators, type Integrator } from "@/lib/embed/integrators";
+import HeldMove from "./HeldMove";
 
 /** a sweep never deposits: it moves what the partner balance already holds */
 const NO_DEPOSIT: DepositSigner = {
@@ -31,6 +32,9 @@ type Row =
  * Styx knows (one per integrator, pool-core partnerBalanceWords), each opened here in memory on the user's request,
  * shown, and moved into this balance with one button: a private payment to a request of this balance, through the
  * usual guard (a hold waits). For a partner site that is gone, or a browser that lost its frame. Nothing is kept.
+ *
+ * QP6 (founder 2026-11-19): a sweep the hold on money just added holds shows the hold line and "Move it now" behind
+ * the forced send's dialog (HeldMove), not the generic wait.
  */
 export default function PartnerBalances() {
   const t = useT();
@@ -38,6 +42,8 @@ export default function PartnerBalances() {
   const [rows, setRows] = useState<Row[] | null>(null);
   const opened = useRef<{ close(): void }[]>([]);
   const runs = useRef<Scheduled[]>([]);
+  // the sweep running for each partner balance, to hand it the forced send's confirmation
+  const runOf = useRef(new Map<string, Scheduled>());
   // one sweep per partner balance at a time, held before the first await (a double click moves once)
   const sweeping = useRef(new Set<string>());
   useEffect(
@@ -119,6 +125,7 @@ export default function PartnerBalances() {
         },
       });
       runs.current.push(run);
+      runOf.current.set(id, run);
     } catch (e) {
       sweeping.current.delete(id);
       set(row.integrator.id, { integrator: row.integrator, phase: "failed", reason: t(errorKey(e, "sendGeneric")) });
@@ -135,14 +142,14 @@ export default function PartnerBalances() {
             {t("v2.partners.look")}
           </button>
         ) : (
-          rows.map((r) => <PartnerRow key={r.integrator.id} row={r} onSweep={sweep} />)
+          rows.map((r) => <PartnerRow key={r.integrator.id} row={r} onSweep={sweep} onForce={(sentence) => runOf.current.get(r.integrator.id)?.forceNow(sentence, "sweep")} />)
         )}
       </div>
     </div>
   );
 }
 
-function PartnerRow({ row, onSweep }: { row: Row; onSweep: (r: Extract<Row, { phase: "ready" }>) => void }) {
+function PartnerRow({ row, onSweep, onForce }: { row: Row; onSweep: (r: Extract<Row, { phase: "ready" }>) => void; onForce: (sentence: string) => void }) {
   const t = useT();
   const name = row.integrator.name;
   if (row.phase !== "ready") {
@@ -171,6 +178,8 @@ function PartnerRow({ row, onSweep }: { row: Row; onSweep: (r: Extract<Row, { ph
         <p className="styx-tool-note text-p01-cyan" data-testid="v2-partner-moved">{t("v2.partners.moved").replace("{amount}", formatSol(row.moving ?? movable))}</p>
       ) : run?.phase === "failed" ? (
         <p className="styx-tool-note text-p01-red">{t("v2.partners.failed").replace("{name}", name).replace("{reason}", t(errorKey(run.error, "sendGeneric")))}</p>
+      ) : run?.phase === "waiting" && run.reason === "hold" ? (
+        <HeldMove hold={run.hold} onForce={onForce} testid={`v2-partner-held-${row.integrator.id}`} />
       ) : line ? (
         <p className="styx-tool-note flex items-center gap-1.5" role="status">
           <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" /> {line}

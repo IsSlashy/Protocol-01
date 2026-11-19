@@ -8,6 +8,7 @@ import { formatSol } from "@/lib/pay-v2/amount";
 import { errorKey } from "@/lib/pay-v2/errors";
 import { scheduleSend, type Scheduled, type ScheduleState } from "@/lib/pay-v2/scheduled";
 import type { DepositSigner, StyxWalletView } from "@/lib/pay-v2/core";
+import HeldMove from "./HeldMove";
 import { LABEL } from "./parts";
 
 /** a move never deposits: it moves what the other balance already holds */
@@ -37,6 +38,10 @@ const wordsOf = (text: string) => text.trim().toLowerCase().split(/\s+/).filter(
  * balance by private payments to requests of this balance: the scheduled send of /app, with its guard (a hold waits),
  * no deposit, one VJS at a time (pool-core moveAmount: the largest one-VJS amount with a clean change). Nothing is
  * kept on the device: the words are wiped once it is open, and the balance closes when this goes.
+ *
+ * QP6 (founder 2026-11-19): when the other balance's money was just added, the move is held by the hold on money just
+ * added. The row then shows the hold line and "Move it now" behind the forced send's dialog (HeldMove), not the
+ * generic wait.
  */
 export default function BringInBalance() {
   const t = useT();
@@ -188,7 +193,9 @@ export default function BringInBalance() {
           </p>
         )}
         {r?.phase === "failed" && <p className="styx-tool-note text-p01-red">{t("v2.bringIn.failed").replace("{reason}", t(errorKey(r.error, "sendGeneric")))}</p>}
-        {busy ? (
+        {busy && r?.phase === "waiting" && r.reason === "hold" ? (
+          <HeldMove hold={r.hold} onForce={(sentence) => run.current?.forceNow(sentence, "move")} testid="v2-bring-in-held" />
+        ) : busy ? (
           <p className="styx-tool-note flex items-center gap-1.5" role="status">
             <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" /> {r?.phase === "leaving" ? t("v2.schedule.leaving") : t("v2.partners.waiting")}
           </p>

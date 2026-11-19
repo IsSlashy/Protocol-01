@@ -12,7 +12,10 @@
  *  3. what that one number tells whoever watched the screen: bounds on the two draws of a hold that is over, no more;
  *  4. the case the screen cannot hide: "40 of 40" while still held means the time is what is missing;
  *  5. the screenshot: the count at a known moment names the deposit to anyone who reads the chain. This is why the
- *     line says to keep it to oneself, and why it is in no URL, log, event or message.
+ *     line says to keep it to oneself, and why it is in no URL, log, event or message;
+ *  5b. D54 (founder 2026-11-19): by default the screen says "held" with NO count; the count shows only once the user
+ *     unfolds the detail. A screenshot of the default state gives a chain reader nothing beyond "held": every deposit
+ *     under the row stays a candidate.
  * No network, no clock: the inputs are fixed, so the test passes or fails the same way every run.
  */
 import { describe, expect, it } from 'vitest';
@@ -21,7 +24,8 @@ import { holdDetail, holdDraw, holdPool, holdStatus, othersAfter, type HoldInput
 import { holdKey } from '../../../../packages/pool-core/src/keys';
 import { DEFAULT_POOL_PARAMS, HOLD_COUNT_MAX, HOLD_SPREAD_SECONDS } from '../../../../packages/pool-core/src/constants';
 import type { PoolDeposit } from '../../../../packages/pool-core/src/guard';
-import { holdShown, type HoldShown } from './hold';
+import { holdShown, holdWords, type HoldShown } from './hold';
+import { holdEn } from '../../i18n/hold';
 
 const p = DEFAULT_POOL_PARAMS;
 const SOL = 1_000_000_000n;
@@ -131,6 +135,41 @@ describe('the hold\'s screen against an observer: 400 wallets with different sec
     expect(shownAt(keyOf(late), 45)).toEqual({ kind: 'held', n: HOLD_COUNT_MAX, of: HOLD_COUNT_MAX });
     expect(candidates(HOLD_COUNT_MAX, 45).length).toBeGreaterThan(5);
     expect(candidates(HOLD_COUNT_MAX, 45)).toContain(10);
+  });
+
+  it('5b. D54, the default screen: every held wallet shows one and the same sentence with no figure at every row; a screenshot of it leaves the reader with every deposit under the row, where the unfolded count leaves one', () => {
+    const t = (key: string) => key.split('.').reduce<unknown>((o, k) => (o as Record<string, unknown>)?.[k], { hold: holdEn }) as string;
+    const defaults = new Set<string>();
+    let held = 0;
+    for (let i = 0; i < WALLETS; i++)
+      for (let r = 0; r < ROWS; r++) {
+        const w = holdWords(t, transcripts[i][r], { payment: i % 2 === 0 });
+        if (!w) continue;
+        held++;
+        defaults.add(w.line);
+        // the count is a separate sentence, for the unfolded detail only, with its warning
+        expect(w.folded).toBe(true);
+        expect(w.count).toMatch(/\d+ of at most 40/);
+        expect(w.countNote).toBe(holdEn.line.share);
+      }
+    expect(held).toBeGreaterThan(10_000);
+    // one sentence for all 400 wallets at all rows, with no digit: the default screen is the same whatever the
+    // count, the row, the draws and the amount
+    expect([...defaults]).toEqual([holdEn.line.held]);
+    expect(holdEn.line.held).not.toMatch(/\d|\{/);
+    // the reader with a screenshot of the DEFAULT state taken at row r knows "a wallet was held at row r": any
+    // deposit under the row whose hold may not be over fits. With the unfolded count it is one deposit (test 5).
+    const reader = holdPool(POOL, [], [], p.depositFeeBps);
+    const need = AMOUNT + p.F;
+    for (const r of [1, 7, 23, 39]) {
+      const under = POOL.filter((d) => d.idx! < row(r).count);
+      // (every one of them could still be held at that row: none has 40 others after it yet, and 7 days have not passed for the newest)
+      const stillPossible = under.filter((d) => othersAfter(reader, { g: d.g, idx: d.idx! }, row(r), need) < HOLD_COUNT_MAX || row(r).unixTs - d.time < HOLD_SPREAD_SECONDS);
+      const withCount = under.filter((d) => othersAfter(reader, { g: d.g, idx: d.idx! }, row(r), need) === r);
+      expect(withCount.map((d) => d.idx)).toEqual([10]);
+      expect(stillPossible.length).toBe(under.length);
+      expect(stillPossible.length).toBeGreaterThanOrEqual(11 + r);
+    }
   });
 
   it('money added after the request, and a hold that ended: no count on the page, so nothing a screenshot could be counted back from', () => {

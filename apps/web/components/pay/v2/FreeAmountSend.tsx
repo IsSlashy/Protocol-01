@@ -48,8 +48,8 @@ export const DILUTED_SPREAD_SECONDS = EXIT_SPREAD_SECONDS;
  *    link (WP10e point 63): the wallet draws its one-time key, the link carries it, whoever holds the link claims it;
  *    the screen says before and after the send that a link is like cash and that the payer sees when it is claimed.
  *    The guard and the scheduled send apply to every kind.
- *  - The hold on money just added (founder D39 and D42 to D49; lib/pay-v2/hold.ts): a payment to someone else that the
- *    hold holds shows the hold line ("N of at most 40", or the request case) and two ways on, of equal weight: "Wait
+ *  - The hold on money just added (founder D39 and D42 to D50; lib/pay-v2/hold.ts): a payment, or since D50 the
+ *    user's own withdrawal, that the hold holds shows the hold line ("N of at most 40", or the request case) and two ways on, of equal weight: "Wait
  *    for the hold to end" (the scheduled send, which waits and sends nothing meanwhile; not offered when money was added after
  *    the request, where waiting never helps) and "Send now" (the forced send, behind its dialog). A send that would
  *    add money first says before the deposit that this money is held. The user's own withdrawal keeps its own screen.
@@ -201,12 +201,15 @@ export default function FreeAmountSend({
   // connected wallet, an earlier exit wallet, or a deposit wallet or its funders) can still be held by the exit guard,
   // and only it carries the exact-amount check and the shifted withdrawal (pool-core wallet/core.ts guardFor,
   // linkChecks). Since the hold (D39), a payment to someone else from money just added is held too; so is, since the
-  // repair of 2026-11-19, a payout to an earlier exit wallet or a funder (they may be somebody else's).
+  // repair of 2026-11-19, a payout to an earlier exit wallet or a funder (they may be somebody else's); and since D50
+  // (founder 2026-11-19) the user's own withdrawal as well: no payout of money just added leaves at a time limit.
   const held = verdict === "hold";
-  // The hold on money just added (D39 to D49): the one case where a payment to someone else waits. `holdView` is what
-  // the screen may show of it; an own withdrawal's hold carries none and keeps the screen of point 84.
+  // The hold on money just added (D39 to D50): it holds every payment and every payout. `holdView` is what the screen
+  // may show of it. `ownHeld`: a payout the exit guard alone holds (money past its hold, or received money): it keeps
+  // the screen of point 84 and its time limit. `ownPayout`: the user's own withdrawal, for the words only.
   const holdView = moneyHeld(usable);
   const ownHeld = held && !holdView;
+  const ownPayout = usable?.guard.ownExit === "own";
   // D49: held with the public crowd at or above its threshold: it waits for a count chosen in secret
   const secretCount = !!usable && usable.guard.crowd >= usable.guard.threshold;
   const ownCapExits = !!usable && usable.guard.reasons.some((r) => r.code === "exit-crowd" && r.blocking);
@@ -428,22 +431,26 @@ export default function FreeAmountSend({
     resumed.current = true;
     void wallet.scheduleStore
       .load()
-      .then((saved) => saved && runSchedule(saved.to, BigInt(saved.amountLamports), []))
+      .then((saved) => saved && runSchedule(saved.to, BigInt(saved.amountLamports), [], saved.confirm))
       .catch(() => {});
   }, [wallet, needsSetup, syncWait]);
 
-  function runSchedule(to: Payee, amountLamports: bigint, pieces: bigint[]) {
+  // `confirm` (D50): the plain warnings accepted on this screen for a payout left to wait under the hold (the user's
+  // own withdrawal waits like any payment); kept with the saved send so that a reload does not lose them
+  function runSchedule(to: Payee, amountLamports: bigint, pieces: bigint[], confirm?: { self?: boolean; exact?: boolean }) {
+    const accepted = confirm?.self || confirm?.exact ? { ...(confirm.self ? { self: true } : {}), ...(confirm.exact ? { exact: true } : {}) } : undefined;
     const signer = depositor ?? (pieces.length === 0 ? NO_DEPOSIT : null);
     if (!wallet || !signer) return;
     setError(null);
     onBusyChange?.(true);
-    void wallet.scheduleStore?.save({ to, amountLamports: amountLamports.toString() }).catch(() => {});
+    void wallet.scheduleStore?.save({ to, amountLamports: amountLamports.toString(), ...(accepted ? { confirm: accepted } : {}) }).catch(() => {});
     const run = scheduleSend({
       wallet,
       signer,
       to,
       amountLamports,
       pieces,
+      ...(accepted ? { confirm: accepted } : {}),
       onState: (state) => {
         setSchedule(state);
         if (state.phase === "sent") {
@@ -663,12 +670,14 @@ export default function FreeAmountSend({
       {usable && holdView && !forcedOn && !running && !withdrawing && (
         // D39 to D49: held by the hold on money just added. Two ways on, same style and size; neither is the default.
         <div className="space-y-2" data-testid="v2-money-hold">
-          <p className="text-sm text-p01-text">{t("hold.send.heldTitle")}</p>
-          <HoldLine view={holdView} />
+          <p className="text-sm text-p01-text" data-testid="v2-money-hold-title">
+            {t(ownPayout ? "hold.send.heldTitleOwn" : "hold.send.heldTitle")}
+          </p>
+          <HoldLine view={holdView} payment />
           {/* (copy review M9: one above the other on a narrow screen, side by side from `sm`) */}
           <div className="flex flex-col gap-2 sm:flex-row">
             {!holdView.afterRequest && (
-              <button type="button" className="btn-secondary flex-1" onClick={() => recipient && runSchedule(recipient, usable.amount, [])} disabled={busy || !!alert || blocked} data-testid="v2-hold-wait">
+              <button type="button" className="btn-secondary flex-1" onClick={() => recipient && runSchedule(recipient, usable.amount, [], conf)} disabled={busy || !!alert || blocked} data-testid="v2-hold-wait">
                 {t("hold.send.waitButton")}
               </button>
             )}
@@ -683,7 +692,7 @@ export default function FreeAmountSend({
         // before the send: it leaves by itself once proved, and "Stop" takes the choice back. After a send that
         // failed (an error is on screen): what was chosen, the way back, and the Send button below to try again
         <div className={WARN} data-testid="v2-hold-forced">
-          <p>{t(error ? "hold.send.forcedChosen" : "hold.send.forcedReady")}</p>
+          <p>{t(error ? (ownPayout ? "hold.send.forcedChosenOwn" : "hold.send.forcedChosen") : ownPayout ? "hold.send.forcedReadyOwn" : "hold.send.forcedReady")}</p>
           <button type="button" className="btn-secondary mt-2 px-3 py-1 text-xs" onClick={() => setForced(null)} data-testid="v2-hold-forced-undo">
             {t(error ? "hold.send.forcedUndo" : "hold.send.forcedStop")}
           </button>
@@ -867,7 +876,7 @@ export default function FreeAmountSend({
       {running && schedule?.phase === "waiting" && schedule.reason === "hold" && (
         // the scheduled send is held: the same line, and the forced send behind its dialog; Cancel stays below
         <div className="space-y-2" data-testid="v2-schedule-held">
-          <HoldLine view={schedule.hold} />
+          <HoldLine view={schedule.hold} payment />
           <button type="button" className="btn-secondary w-full" onClick={() => setForceDialog("scheduled")} data-testid="v2-schedule-now">
             {t("hold.send.nowButton")}
           </button>
@@ -951,12 +960,15 @@ export default function FreeAmountSend({
       {forceDialog === "send" && holdView && (
         <ForceSendDialog
           afterRequest={holdView.afterRequest}
+          kind={ownPayout ? "own" : "payment"}
+          exitWaitMinutes={usable?.guard.exitHeld ? OWN_CAP_MINUTES : undefined}
           onClose={() => setForceDialog(null)}
           onConfirm={(sentence) => {
             setForceDialog(null);
             if (!usable) return;
-            // an address paid before or a funder that the exit guard holds as well: the forced send goes through the
-            // withdrawal, which waits for that guard at most its time limit (sec H1)
+            // a payout of the own class (D50: the user's own withdrawal; sec H1: an address paid before, a funder) that
+            // the exit guard holds as well: the forced send goes through the withdrawal, which waits for that guard at
+            // most its time limit
             if (usable.guard.exitHeld && wallet?.withdraw) return void withdrawHeld(forceHeldFor(usable, sentence, "send"));
             if (wallet) setForced({ planId: usable.id, by: wallet, sentence });
           }}
@@ -965,6 +977,8 @@ export default function FreeAmountSend({
       {forceDialog === "scheduled" && scheduled && schedule?.phase === "waiting" && schedule.reason === "hold" && (
         <ForceSendDialog
           afterRequest={!!schedule.hold?.afterRequest}
+          kind={ownPayout ? "own" : "payment"}
+          exitWaitMinutes={usable?.guard.exitHeld ? OWN_CAP_MINUTES : undefined}
           onClose={() => setForceDialog(null)}
           onConfirm={(sentence) => {
             scheduled.forceNow(sentence, "scheduled");

@@ -6,6 +6,7 @@ import type { GuardVerdict, HoldView, PaymentPlan, StyxWalletView } from "@/lib/
 import AddMoney from "@/components/pay/v2/AddMoney";
 import FreeAmountSend from "@/components/pay/v2/FreeAmountSend";
 import ForceSendDialog from "@/components/pay/v2/ForceSendDialog";
+import HeldMove from "@/components/pay/v2/HeldMove";
 import HoldLine, { BalanceHold } from "@/components/pay/v2/HoldLine";
 
 /**
@@ -62,6 +63,8 @@ const HELD: GuardVerdict = { verdict: "hold", crowd: 3, threshold: 20, reasons: 
 const AFTER: GuardVerdict = { ...HELD, hold: view({ afterRequest: true }) };
 const OWN: GuardVerdict = { verdict: "hold", crowd: 26, threshold: 20, reasons: [{ code: "timing", blocking: true, crowd: 26, detail: "" }], waitSeconds: 700, youngNote: false, ownExit: "own" };
 const LINKED: GuardVerdict = { ...OWN, ownExit: "linked" };
+// D50: the user's own withdrawal of money just added, under the hold (and the exit guard holds it too)
+const OWN_HELD: GuardVerdict = { ...HELD, ownExit: "own", exitHeld: true, reasons: [{ code: "timing", blocking: true, crowd: 4, detail: "" }] };
 const SEND: GuardVerdict = { verdict: "send", crowd: 41, threshold: 20, reasons: [], waitSeconds: 0, youngNote: false, hold: READY };
 const signer = { address: ADDRESS, sendDeposit: () => new Promise<string>(() => {}) };
 
@@ -69,11 +72,12 @@ function On({ wallet, deposit, children }: { wallet: StyxWalletView; deposit?: b
   return <PayV2Context.Provider value={{ wallet, depositSigner: deposit ? signer : null }}>{children}</PayV2Context.Provider>;
 }
 
-/** every fold inside it opened, so a screenshot shows the folded words too */
+/** every fold inside it opened, so a screenshot shows the folded words too (the hold line's fold is a button, D54) */
 function Unfolded({ children }: { children: ReactNode }) {
   const box = useRef(null as HTMLDivElement | null);
   useEffect(() => {
     for (const d of box.current?.querySelectorAll("details") ?? []) d.open = true;
+    for (const b of box.current?.querySelectorAll<HTMLButtonElement>('button[aria-expanded="false"]') ?? []) b.click();
   });
   return <div ref={box}>{children}</div>;
 }
@@ -82,7 +86,7 @@ function Unfolded({ children }: { children: ReactNode }) {
 export function holdSections(): [string, ReactNode][] {
   return [
     [
-      "hold · the balance card's line (held, 12 of 40)",
+      "hold · the balance card's line, default state (held, no count: D54)",
       <On key="b" wallet={standIn({ ready: SOL, guard: SEND, money: view({ others: 12 }) })}>
         <div className="card p-4">
           <p className="text-xs uppercase tracking-wider text-p01-text-muted">Private balance</p>
@@ -112,12 +116,12 @@ export function holdSections(): [string, ReactNode][] {
       </On>,
     ],
     [
-      "hold · the hold line with its notes opened, and the request case",
+      "hold · the hold line unfolded (the count, the warning, the amount sentence of a payment), and the request case",
       <div key="l" className="space-y-3">
         <Unfolded>
-          <HoldLine view={view({ others: 12 })} />
+          <HoldLine view={view({ others: 12 })} payment />
         </Unfolded>
-        <HoldLine view={view({ afterRequest: true })} />
+        <HoldLine view={view({ afterRequest: true })} payment />
       </div>,
     ],
     [
@@ -139,7 +143,7 @@ export function holdSections(): [string, ReactNode][] {
       </On>,
     ],
     [
-      "hold · Send, held (7 of 40)",
+      "hold · Send, held (default state, no count)",
       <On key="s" wallet={standIn({ ready: 2n * SOL, guard: HELD, money: view() })}>
         <FreeAmountSend initialTo={OPEN_REQUEST} initialAmount="0.5" />
       </On>,
@@ -157,15 +161,41 @@ export function holdSections(): [string, ReactNode][] {
       </On>,
     ],
     [
-      "hold · the own withdrawal, held (D49)",
+      "hold · the own withdrawal of money past its hold, held by the exit guard (D49, point 84)",
       <On key="w" wallet={standIn({ ready: 2n * SOL, guard: OWN, money: READY })} deposit>
         <FreeAmountSend initialTo={ADDRESS} initialAmount="0.5" />
       </On>,
     ],
+    [
+      "hold · the own withdrawal of money just added, under the hold (D50)",
+      <On key="wh" wallet={standIn({ ready: 2n * SOL, guard: OWN_HELD, money: view() })} deposit>
+        <FreeAmountSend initialTo={ADDRESS} initialAmount="0.5" />
+      </On>,
+    ],
+    [
+      "hold · a move between the user's balances that the hold holds (QP6), and the balance card's line unfolded",
+      <div key="mv" className="space-y-3">
+        <div className="styx-tool-row">
+          <div className="min-w-0 space-y-2">
+            <p className="styx-tool-title">Bring in another private balance</p>
+            <HeldMove hold={view({ others: 6 })} onForce={() => {}} testid="preview-held-move" />
+          </div>
+        </div>
+        <On wallet={standIn({ ready: SOL, guard: SEND, money: view({ others: 12 }) })}>
+          <Unfolded>
+            <div className="card p-4">
+              <p className="text-xs uppercase tracking-wider text-p01-text-muted">Private balance</p>
+              <p className="mt-1 font-mono text-2xl text-p01-text">1 SOL</p>
+              <BalanceHold />
+            </div>
+          </Unfolded>
+        </On>
+      </div>,
+    ],
   ];
 }
 
-/** ?only=hold-dialog: the forced send's dialog, alone (it covers the page) */
-export function HoldDialogPreview({ afterRequest }: { afterRequest: boolean }) {
-  return <ForceSendDialog afterRequest={afterRequest} onConfirm={() => {}} onClose={() => {}} />;
+/** ?only=hold-dialog: the forced send's dialog, alone (it covers the page); `kind` 'own' is D50's, 'move' QP6's */
+export function HoldDialogPreview({ afterRequest, kind = "payment" }: { afterRequest: boolean; kind?: "payment" | "own" | "move" }) {
+  return <ForceSendDialog afterRequest={afterRequest} kind={kind} exitWaitMinutes={kind === "own" ? "12" : undefined} onConfirm={() => {}} onClose={() => {}} />;
 }

@@ -225,6 +225,116 @@ describe('a forced payout to an address paid before, from a scheduled send (secu
   });
 });
 
+describe('D50: the user\'s own withdrawal left to wait under the hold, from a scheduled send', () => {
+  const READY = view({ state: 'ready', others: 40, held: 0 });
+  const OWN_HELD = guard({ hold: view({ others: 5 }), ownExit: 'own', exitHeld: true });
+  // the hold is over; the exit guard of point 84 holds it (few others entered or withdrew)
+  const OWN_EXIT_GUARD = guard({ hold: READY, ownExit: 'own', waitSeconds: 700 });
+  const OWN_SENDS = guard({ verdict: 'send', waitSeconds: 0, hold: READY, ownExit: 'own' });
+  const to: Payee = { kind: 'address', address: 'MINE' };
+
+  it('held by the hold: it waits with the hold line and no wait in seconds, however long; no withdrawal, no time limit', async () => {
+    vi.useFakeTimers();
+    const w = schedWallet([OWN_HELD]);
+    const states: ScheduleState[] = [];
+    const run = scheduleSend({ wallet: w, signer, to, amountLamports: 5n, pieces: [], onState: (s) => states.push(s), recheckMs: 30_000 });
+    await flush();
+    await vi.advanceTimersByTimeAsync(24 * 3_600_000);
+    expect(w.planPayment.mock.calls.length).toBeGreaterThan(100);
+    expect(states.every((s) => s.phase === 'waiting' && s.reason === 'hold' && s.waitSeconds === null)).toBe(true);
+    expect(w.withdraw).not.toHaveBeenCalled();
+    expect(w.prepare).not.toHaveBeenCalled();
+    run.cancel();
+    await run.done;
+  });
+
+  it('the hold is over and the exit guard holds it: it leaves through the core\'s withdrawal (the one that draws the time limit), with the warnings the user accepted, and not as a forced send', async () => {
+    const w = schedWallet([OWN_HELD, OWN_EXIT_GUARD]);
+    const states: ScheduleState[] = [];
+    w.withdraw.mockImplementationOnce(async (o) => {
+      o.onHold?.({ leavesBy: Math.floor(Date.now() / 1000) + 600 });
+      return { planId: 'x', attempts: 1, slot: 12n };
+    });
+    const run = scheduleSend({ wallet: w, signer, to, amountLamports: 5n, pieces: [], onState: (s) => states.push(s), recheckMs: 5, confirm: { self: true, exact: true } });
+    await run.done;
+    expect(w.withdraw).toHaveBeenCalledTimes(1);
+    const arg = w.withdraw.mock.calls[0][0] as Record<string, unknown>;
+    expect(arg).toMatchObject({ address: 'MINE', amountLamports: 5n, confirmSelfLink: true, confirmExactExit: true });
+    expect('forceHeld' in arg).toBe(false);
+    expect(w.prepare).not.toHaveBeenCalled();
+    expect(states.some((s) => s.phase === 'waiting' && s.reason === 'hold')).toBe(true);
+    expect(states.some((s) => s.phase === 'waiting' && s.reason === 'crowd' && (s.waitSeconds ?? 0) > 590)).toBe(true);
+    expect(states.at(-1)).toEqual({ phase: 'sent', slot: 12n, claimLink: undefined });
+  });
+
+  it('a warning the user did not accept is not passed: the core then asks for it by refusing', async () => {
+    const w = schedWallet([OWN_EXIT_GUARD]);
+    const run = scheduleSend({ wallet: w, signer, to, amountLamports: 5n, pieces: [], onState: () => {}, recheckMs: 5, confirm: { exact: true } });
+    await run.done;
+    const arg = w.withdraw.mock.calls[0][0] as Record<string, unknown>;
+    expect(arg.confirmExactExit).toBe(true);
+    expect('confirmSelfLink' in arg).toBe(false);
+  });
+
+  it('the hold is over and nothing holds it: prepared with the accepted warnings and sent; with none accepted, prepare keeps its one argument', async () => {
+    const w = schedWallet([OWN_HELD, OWN_SENDS]);
+    await scheduleSend({ wallet: w, signer, to, amountLamports: 5n, pieces: [], onState: () => {}, recheckMs: 5, confirm: { self: true } }).done;
+    expect(w.withdraw).not.toHaveBeenCalled();
+    expect(w.prepare.mock.calls[0][1]).toEqual({ confirmSelfLink: true });
+    expect(w.send).toHaveBeenCalledTimes(1);
+    const plain = schedWallet([OWN_SENDS]);
+    await scheduleSend({ wallet: plain, signer, to, amountLamports: 5n, pieces: [], onState: () => {}, recheckMs: 5 }).done;
+    expect(plain.prepare.mock.calls[0]).toHaveLength(1);
+  });
+
+  it('forced while the hold holds it and the exit guard too: the withdrawal with this plan\'s confirmation and the accepted warnings', async () => {
+    const w = schedWallet([OWN_HELD]);
+    const run = scheduleSend({ wallet: w, signer, to, amountLamports: 5n, pieces: [], onState: () => {}, recheckMs: 3_600_000, confirm: { self: true } });
+    await flush();
+    run.forceNow(HOLD_FORCE_ACK, 'scheduled');
+    await run.done;
+    const planned = w.planPayment.mock.results.at(-1)!.value as PaymentPlan;
+    expect(w.withdraw.mock.calls[0][0]).toMatchObject({ address: 'MINE', confirmSelfLink: true, forceHeld: { ack: HOLD_FORCE_ACK, planId: planned.id, reason: FORCE_REASON.scheduled } });
+  });
+
+  it('money added between the look and the withdrawal: the core refuses with the hold, and the send waits again instead of failing', async () => {
+    const w = schedWallet([OWN_EXIT_GUARD, OWN_HELD]);
+    const states: ScheduleState[] = [];
+    w.withdraw.mockImplementationOnce(async () => {
+      throw Object.assign(new Error('the wallet guard holds this payment'), { name: 'GuardHoldError', verdict: OWN_HELD });
+    });
+    const run = scheduleSend({ wallet: w, signer, to, amountLamports: 5n, pieces: [], onState: (s) => states.push(s), recheckMs: 3_600_000 });
+    await flush();
+    expect(w.withdraw).toHaveBeenCalledTimes(1);
+    expect(states.at(-1)).toMatchObject({ phase: 'waiting', reason: 'hold' });
+    expect(states.some((s) => s.phase === 'failed')).toBe(false);
+    run.cancel();
+    await run.done;
+  });
+
+  it('any other refusal of the withdrawal is a failure, said as one', async () => {
+    const w = schedWallet([OWN_EXIT_GUARD]);
+    const states: ScheduleState[] = [];
+    w.withdraw.mockImplementationOnce(async () => {
+      throw Object.assign(new Error('confirm the warning first'), { code: 'self-link' });
+    });
+    await scheduleSend({ wallet: w, signer, to, amountLamports: 5n, pieces: [], onState: (s) => states.push(s), recheckMs: 5 }).done;
+    expect(states.at(-1)).toMatchObject({ phase: 'failed' });
+  });
+
+  it('a payment to someone else that only a crowd holds is not sent through the withdrawal', async () => {
+    vi.useFakeTimers();
+    const w = schedWallet([guard({ hold: READY, waitSeconds: 700 })]);
+    const states: ScheduleState[] = [];
+    const run = scheduleSend({ wallet: w, signer, to: { kind: 'address', address: 'SHOP' }, amountLamports: 5n, pieces: [], onState: (s) => states.push(s), recheckMs: 30_000 });
+    await flush();
+    expect(states.at(-1)).toMatchObject({ phase: 'waiting', reason: 'crowd' });
+    expect(w.withdraw).not.toHaveBeenCalled();
+    run.cancel();
+    await run.done;
+  });
+});
+
 describe('the send of a moved v1 note under the hold (correctness review M1)', () => {
   it('held at its first look: it stops and says "held" (hold-money); nothing is proved or sent and nothing keeps waiting', async () => {
     const w = schedWallet([HELD]);

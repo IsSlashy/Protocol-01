@@ -22,8 +22,15 @@ import { canForce, FORCE_SENTENCE } from "@/lib/pay-v2/hold";
  * sentence is marked as English on a page in another language; the dialog is described by what the user gives up, and
  * the box by its sentence and its gloss. The page behind is not made inert (its controls are covered and Tab cannot
  * reach them while the dialog is open).
+ *
+ * D50 (founder 2026-11-19): the same dialog for the user's own withdrawal of money just added. `kind` changes the one
+ * paragraph that says who can match it: 'own', anyone who reads the chain (a withdrawal is public, there is no
+ * receiver to name); 'move' (QP6), a move between two balances of the same user. `exitWaitMinutes`: the payout is of
+ * the kind the exit guard can still hold after the confirmation; the dialog says so before the tick, with the core's
+ * limit.
  */
-export default function ForceSendDialog({ afterRequest, busy = false, onConfirm, onClose }: { afterRequest: boolean; busy?: boolean; onConfirm(sentence: string): void; onClose(): void }) {
+const GIVE_UP = { payment: "hold.force.giveUp", own: "hold.force.giveUpOwn", move: "hold.force.giveUpMove" } as const;
+export default function ForceSendDialog({ afterRequest, kind = "payment", exitWaitMinutes, busy = false, onConfirm, onClose }: { afterRequest: boolean; kind?: keyof typeof GIVE_UP; exitWaitMinutes?: string; busy?: boolean; onConfirm(sentence: string): void; onClose(): void }) {
   const t = useT();
   const { locale } = useLocale();
   const [ticked, setTicked] = useState(false);
@@ -81,8 +88,13 @@ export default function ForceSendDialog({ afterRequest, busy = false, onConfirm,
           {t(afterRequest ? "hold.force.titleAfterRequest" : "hold.force.title")}
         </p>
         <p id="p01-v2-force-giveup" className="text-sm text-p01-text" data-testid="v2-force-giveup">
-          {t("hold.force.giveUp")}
+          {t(GIVE_UP[kind])}
         </p>
+        {exitWaitMinutes && (
+          <p className="text-xs text-p01-text-muted" data-testid="v2-force-exit-wait">
+            {t("hold.force.exitWait").replace("{minutes}", exitWaitMinutes)}
+          </p>
+        )}
         <p className="text-xs text-p01-text-muted">{t("hold.force.keep")}</p>
         <p className="text-xs text-p01-text-muted" data-testid="v2-force-wait">
           {t(afterRequest ? "hold.force.waitAfterRequest" : "hold.force.wait")}

@@ -105,7 +105,16 @@ function renderApp(value: PayV2Value) {
   );
 }
 const activeTab = () => document.querySelector('.styx-app-tab[data-active="true"]')!.textContent;
-const HELD_LINE = (n: number, of = 40) => h.line.held.replace('{n}', String(n)).replace('{of}', String(of));
+// D54: the line a screen shows by default carries no number; the count is one sentence of the unfolded detail
+const HELD_LINE = h.line.held;
+const COUNT_LINE = (n: number, of = 40) => h.line.count.replace('{n}', String(n)).replace('{of}', String(of));
+/** every figure the page carries now: its text, and every attribute but class, style, id and the testing ids */
+const figuresOf = (root: Element) => {
+  const out: string[] = [...(root.textContent!.match(/\d+/g) ?? [])];
+  for (const el of [root, ...root.querySelectorAll('*')])
+    for (const a of el.attributes) if (!['class', 'style', 'id', 'data-testid', 'aria-controls', 'for'].includes(a.name)) out.push(...(a.value.match(/\d+/g) ?? []));
+  return out;
+};
 
 afterEach(() => {
   vi.clearAllMocks();
@@ -113,31 +122,87 @@ afterEach(() => {
 });
 
 describe('the hold line', () => {
-  it('held: "N of 40" from the view, with the folded notes; the count is in the text and nowhere else in the page', () => {
+  it('D54, the default state: "held" and no number anywhere: not in the text, not in a folded element, not in an attribute, a title, an aria label or an id', () => {
     const { container } = render(<HoldLine view={view({ others: 17 })} />);
     const line = screen.getByTestId('v2-hold-line');
-    expect(line.querySelector('p')!.textContent).toBe(HELD_LINE(17));
-    for (const note of [h.line.secret, h.line.notPeople, h.line.share]) expect(line.textContent).toContain(note);
-    // no attribute of any element carries a figure (no data-n, no title, no aria value, no progress element)
-    for (const el of container.querySelectorAll('*'))
-      for (const a of el.attributes) expect(`${a.name}=${a.value}`).not.toMatch(a.name === 'class' ? /17/ : /(17|40)/);
-    expect(container.querySelector('progress, meter, [role="progressbar"], time')).toBeNull();
-    expect(container.textContent!.match(/\d+/g)).toEqual(['17', '40']);
+    expect(line.querySelector('p')!.textContent).toBe(HELD_LINE);
+    // the whole page in its default state: the line and the button that unfolds, nothing else
+    expect(container.textContent).toBe(`${HELD_LINE}${h.line.details}`);
+    expect(container.textContent).not.toMatch(/\d/);
+    // (the class names and the testing ids aside: the yellow box's opacity is "/40" in its Tailwind class, the ids start with "v2")
+    expect(container.innerHTML.replace(/ (class|data-testid)="[^"]*"/g, '')).not.toMatch(/\d/);
+    expect(figuresOf(container)).toEqual([]);
+    // no element that keeps its content in the markup while closed, no hidden element, no title, no aria text
+    expect(container.querySelector('details, [hidden], [aria-hidden], [title], [aria-label], [aria-description], [aria-valuenow], [aria-valuetext], progress, meter, [role="progressbar"], time')).toBeNull();
+    expect(screen.queryByTestId('v2-hold-line-detail')).toBeNull();
+    expect(screen.queryByTestId('v2-hold-line-count')).toBeNull();
+    const more = screen.getByTestId('v2-hold-line-more');
+    expect(more.getAttribute('aria-expanded')).toBe('false');
+    expect(more.hasAttribute('aria-controls')).toBe(false);
+    // the same markup whatever the count: a screenshot or a copy of the default page tells no count apart
+    const pages = [0, 1, 17, 39, 40].map((others) => {
+      const r = render(<HoldLine view={view({ others })} />);
+      const html = r.container.innerHTML.replace(/id="[^"]*"/g, '').replace(/aria-controls="[^"]*"/g, '');
+      r.unmount();
+      return html;
+    });
+    expect(new Set(pages).size).toBe(1);
   });
 
-  it('the five states: nothing with no deposit in play, 0 of 40 while the deposit is on its way, N of 40, the request case with no count, nothing once ready', () => {
+  it('D54, unfolded: the count "N of at most 40" from the view, the warning not to share it right after it, then the notes; the count is in that one sentence and in no attribute', () => {
+    const { container } = render(<HoldLine view={view({ others: 17 })} />);
+    fireEvent.click(screen.getByTestId('v2-hold-line-more'));
+    const more = screen.getByTestId('v2-hold-line-more');
+    expect(more.getAttribute('aria-expanded')).toBe('true');
+    const detail = screen.getByTestId('v2-hold-line-detail');
+    expect(more.getAttribute('aria-controls')).toBe(detail.id);
+    const ps = [...detail.querySelectorAll('p')].map((p) => p.textContent);
+    // the warning not to share stays next to the count: the very next sentence
+    expect(ps).toEqual([COUNT_LINE(17), h.line.share, h.line.amountBalance, h.line.secret, h.line.notPeople]);
+    expect(container.textContent!.match(/\d+/g)).toEqual(['17', '40']);
+    // the default line did not change, and it is still the only live region
+    expect(screen.getByTestId('v2-hold-line').querySelector('p')!.textContent).toBe(HELD_LINE);
+    expect([...container.querySelectorAll('[role="status"]')].map((e) => e.textContent)).toEqual([HELD_LINE]);
+    // no attribute of any element carries a figure (no data-n, no title, no aria value, no progress element)
+    for (const el of container.querySelectorAll('*'))
+      for (const a of el.attributes) if (!['class', 'id', 'aria-controls'].includes(a.name)) expect(`${a.name}=${a.value}`).not.toMatch(/17|40/);
+    expect(container.querySelector('progress, meter, [role="progressbar"], time, [title], [aria-label]')).toBeNull();
+    // folded again: the count leaves the page
+    fireEvent.click(more);
+    expect(screen.queryByTestId('v2-hold-line-detail')).toBeNull();
+    expect(container.innerHTML.replace(/ (class|data-testid)="[^"]*"/g, '')).not.toMatch(/\d/);
+  });
+
+  it('D53 (wording): beside a payment the unfolded detail says the count is of wallets that could pay this amount', () => {
+    render(<HoldLine view={view({ others: 3 })} payment />);
+    expect(screen.getByTestId('v2-hold-line').textContent).not.toContain(h.line.amountPayment);
+    fireEvent.click(screen.getByTestId('v2-hold-line-more'));
+    const ps = [...screen.getByTestId('v2-hold-line-detail').querySelectorAll('p')].map((p) => p.textContent);
+    expect(ps).toEqual([COUNT_LINE(3), h.line.share, h.line.amountPayment, h.line.secret, h.line.notPeople]);
+  });
+
+  it('the five states: nothing with no deposit in play, "held" while the deposit is on its way and while it is held (the count only unfolded), the request case with no count and no fold, nothing once ready; a hold that ended folds the detail', () => {
     const r = render(<HoldLine view={view({ state: 'ready', others: 40, held: 0 })} />);
     expect(r.container.textContent).toBe('');
     r.rerender(<HoldLine view={view({ others: 0 })} />);
-    expect(screen.getByTestId('v2-hold-line').querySelector('p')!.textContent).toBe(HELD_LINE(0));
+    expect(screen.getByTestId('v2-hold-line').querySelector('p')!.textContent).toBe(HELD_LINE);
+    expect(r.container.textContent).not.toMatch(/\d/);
+    fireEvent.click(screen.getByTestId('v2-hold-line-more'));
+    expect(screen.getByTestId('v2-hold-line-count').textContent).toBe(COUNT_LINE(0));
     r.rerender(<HoldLine view={view({ others: 23 })} />);
-    expect(screen.getByTestId('v2-hold-line').querySelector('p')!.textContent).toBe(HELD_LINE(23));
+    expect(screen.getByTestId('v2-hold-line').querySelector('p')!.textContent).toBe(HELD_LINE);
+    expect(screen.getByTestId('v2-hold-line-count').textContent).toBe(COUNT_LINE(23));
     r.rerender(<HoldLine view={view({ others: 23, afterRequest: true })} />);
     expect(screen.getByTestId('v2-hold-line').querySelector('p')!.textContent).toBe(h.line.afterRequest);
     expect(r.container.textContent).not.toMatch(/\d/);
+    expect(screen.queryByTestId('v2-hold-line-more')).toBeNull();
+    expect(screen.getByTestId('v2-hold-line').textContent).toContain(h.line.afterRequestWays);
     // ready after a hold: nothing, never the count frozen at the moment it ended
     r.rerender(<HoldLine view={view({ state: 'ready', others: 23, held: 0 })} />);
     expect(r.container.textContent).toBe('');
+    // held again later (money added again): folded, no number, although the user had unfolded the earlier hold
+    r.rerender(<HoldLine view={view({ others: 2 })} />);
+    expect(r.container.textContent).toBe(`${HELD_LINE}${h.line.details}`);
     r.rerender(<HoldLine view={null} />);
     expect(r.container.textContent).toBe('');
   });
@@ -152,13 +217,16 @@ describe('the hold line', () => {
         <BalanceHold />
       </PayV2Context.Provider>,
     );
-    expect(screen.getByTestId('v2-balance-hold').querySelector('p')!.textContent).toBe(HELD_LINE(2));
+    expect(screen.getByTestId('v2-balance-hold').querySelector('p')!.textContent).toBe(HELD_LINE);
+    expect(screen.getByTestId('v2-balance-hold').textContent).not.toMatch(/\d/);
+    fireEvent.click(screen.getByTestId('v2-balance-hold-more'));
+    expect(screen.getByTestId('v2-balance-hold-count').textContent).toBe(COUNT_LINE(2));
     const calls = w.moneyHold.mock.calls.length;
     act(() => void vi.advanceTimersByTime(600_000));
     expect(w.moneyHold.mock.calls.length).toBe(calls);
     money = view({ others: 3 });
     act(() => w.emit());
-    expect(screen.getByTestId('v2-balance-hold').querySelector('p')!.textContent).toBe(HELD_LINE(3));
+    expect(screen.getByTestId('v2-balance-hold-count').textContent).toBe(COUNT_LINE(3));
     money = READY;
     act(() => w.emit());
     expect(screen.queryByTestId('v2-balance-hold')).toBeNull();
@@ -326,7 +394,13 @@ describe('Send: a payment the hold holds', () => {
     renderSend(w);
     const block = await screen.findByTestId('v2-money-hold');
     expect(block.textContent).toContain(h.send.heldTitle);
-    expect(screen.getByTestId('v2-hold-line').querySelector('p')!.textContent).toBe(HELD_LINE(7));
+    expect(screen.getByTestId('v2-hold-line').querySelector('p')!.textContent).toBe(HELD_LINE);
+    // D54: the held payment says "held" with no number until its detail is unfolded
+    expect(block.textContent).not.toMatch(/\d/);
+    fireEvent.click(screen.getByTestId('v2-hold-line-more'));
+    expect(screen.getByTestId('v2-hold-line-count').textContent).toBe(COUNT_LINE(7));
+    expect(screen.getByTestId('v2-hold-line-detail').textContent).toContain(h.line.amountPayment);
+    fireEvent.click(screen.getByTestId('v2-hold-line-more'));
     const wait = screen.getByTestId('v2-hold-wait');
     const now = screen.getByTestId('v2-hold-now');
     expect(wait.className).toBe(now.className);
@@ -406,7 +480,8 @@ describe('Send: a payment the hold holds', () => {
     renderSend(w);
     await act(async () => fireEvent.click(await screen.findByTestId('v2-hold-wait')));
     const held = await screen.findByTestId('v2-schedule-held');
-    expect(held.querySelector('p')!.textContent).toBe(HELD_LINE(7));
+    expect(held.querySelector('p')!.textContent).toBe(HELD_LINE);
+    expect(held.textContent).not.toMatch(/\d/);
     expect(screen.getByTestId('v2-schedule-state').textContent).toContain(h.send.waiting);
     expect(screen.getByTestId('v2-schedule-note').textContent).toBe(h.send.waitNote);
     expect(screen.getByTestId('v2-schedule-cancel')).toBeInTheDocument();
@@ -509,7 +584,60 @@ describe('Send: a payment the hold holds', () => {
   });
 });
 
-describe('the own withdrawal under D49', () => {
+describe('D50: the user\'s own withdrawal of money just added is under the same hold', () => {
+  const OWN_HELD = guard({ hold: view({ others: 4 }), ownExit: 'own', exitHeld: true, reasons: [{ code: 'timing', blocking: true, crowd: 5, detail: 'x' }, { code: 'fresh-money', blocking: true, detail: 'x' }] });
+
+  it('the held block with its own title, the hold line with no number, the two ways on; not the 12 minute screen, no Withdraw button, nothing proved or sent', async () => {
+    const w = fakeWallet({ guards: [OWN_HELD] });
+    renderSend(w, ADDRESS, '0.5', signer);
+    const block = await screen.findByTestId('v2-money-hold');
+    expect(screen.getByTestId('v2-money-hold-title').textContent).toBe(h.send.heldTitleOwn);
+    expect(within(block).getByTestId('v2-hold-line').querySelector('p')!.textContent).toBe(HELD_LINE);
+    expect(block.textContent).not.toMatch(/\d/);
+    expect(screen.getByTestId('v2-hold-wait')).toBeEnabled();
+    expect(screen.getByTestId('v2-hold-now')).toBeEnabled();
+    for (const id of ['v2-guard-hold', 'v2-own-cap', 'v2-own-withdraw', 'v2-own-leaving']) expect(screen.queryByTestId(id)).toBeNull();
+    expect(document.body.textContent).not.toContain(h.own.held.replace('{minutes}', String(OWN_EXIT_CAP_MAX_SECONDS / 60)));
+    expect(w.prepare).not.toHaveBeenCalled();
+    expect(w.withdraw).not.toHaveBeenCalled();
+    expect(w.send).not.toHaveBeenCalled();
+  });
+
+  it('"Send now": the dialog says anyone who reads the chain may link the withdrawal, and that it may still wait the exit guard\'s minutes; confirmed, it goes through the core\'s withdrawal with this plan\'s confirmation', async () => {
+    const w = fakeWallet({ guards: [OWN_HELD] });
+    w.withdraw.mockImplementation(async () => ({ planId: 'pay', attempts: 1, slot: 77n }));
+    renderSend(w, ADDRESS, '0.5', signer);
+    await screen.findByTestId('v2-money-hold');
+    fireEvent.click(screen.getByTestId('v2-hold-now'));
+    expect(screen.getByTestId('v2-force-giveup').textContent).toBe(h.force.giveUpOwn);
+    expect(screen.getByTestId('v2-force-giveup').textContent).not.toMatch(/receiver/);
+    expect(screen.getByTestId('v2-force-exit-wait').textContent).toBe(h.force.exitWait.replace('{minutes}', String(OWN_EXIT_CAP_MAX_SECONDS / 60)));
+    // unticked: nothing
+    fireEvent.click(screen.getByTestId('v2-force-confirm'));
+    expect(w.withdraw).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByTestId('v2-force-tick'));
+    await act(async () => fireEvent.click(screen.getByTestId('v2-force-confirm')));
+    await waitFor(() => expect(w.withdraw).toHaveBeenCalledTimes(1));
+    const arg = w.withdraw.mock.calls[0][0] as { address: string; amountLamports: bigint; forceHeld: { ack: string; planId: string; reason: string } };
+    expect(arg.address).toBe(ADDRESS);
+    expect(arg.amountLamports).toBe(500_000_000n);
+    expect(arg.forceHeld.ack).toBe(HOLD_FORCE_ACK);
+    expect(arg.forceHeld.planId).toBe(w.planPayment.mock.results.at(-1)!.value.id);
+    expect(w.prepare).not.toHaveBeenCalled();
+  });
+
+  it('a payment to someone else keeps its own title and the dialog that names the receiver, with no line about minutes', async () => {
+    const HELD = guard({ hold: view({ others: 4 }), reasons: [{ code: 'fresh-money', blocking: true, detail: 'x' }] });
+    renderSend(fakeWallet({ guards: [HELD] }));
+    await screen.findByTestId('v2-money-hold');
+    expect(screen.getByTestId('v2-money-hold-title').textContent).toBe(h.send.heldTitle);
+    fireEvent.click(screen.getByTestId('v2-hold-now'));
+    expect(screen.getByTestId('v2-force-giveup').textContent).toBe(h.force.giveUp);
+    expect(screen.queryByTestId('v2-force-exit-wait')).toBeNull();
+  });
+});
+
+describe('the own withdrawal of money past its hold: the exit guard and its limit (D49, point 84)', () => {
   it('held with the public crowd at or above its threshold: no sentence with the two numbers, no "N of 40", the limit in minutes from pool-core', async () => {
     const OWN = guard({ crowd: 26, threshold: 20, waitSeconds: 700, reasons: [{ code: 'timing', blocking: true, crowd: 26, detail: 'x' }] });
     const w = fakeWallet({ guards: [OWN] });
@@ -645,7 +773,10 @@ describe('"Add money", the first step (D45)', () => {
     expect(held.textContent).toContain(h.add.how.replace('{of}', '40'));
     expect(held.textContent).toContain(h.add.length);
     for (const k of ['whole', 'force', 'request'] as const) expect(held.textContent).toContain(h.add[k]);
-    expect(screen.getByTestId('v2-add-own-exit').textContent).toBe(h.add.ownExit.replace('{minutes}', String(OWN_EXIT_CAP_MAX_SECONDS / 60)));
+    // D50: taking money back is held the same way; no minutes are promised before the deposit
+    expect(held.textContent).toMatch(/to pay someone or to go back to your own wallet/);
+    expect(screen.getByTestId('v2-add-own-exit').textContent).toBe(h.add.ownExit);
+    expect(screen.getByTestId('v2-add-own-exit').textContent).not.toMatch(/\d|minutes/);
     // the words come before the button that deposits
     // copy review L7: on this tab the button says what the tab says
     const button = within(card).getByRole('button', { name: h.add.button });
@@ -739,12 +870,21 @@ describe('"Add money", the first step (D45)', () => {
     expect(screen.getByTestId('v2-add-held').textContent).toContain(h.add.how.replace('{of}', String(HOLD_COUNT_MAX)));
   });
 
-  it('the balance card says the money is held, under the amount', async () => {
+  it('D54: the balance card says the money is held, under the amount, with no count; the count shows only once its detail is unfolded', async () => {
     renderApp({ wallet: fakeWallet({ ready: SOL, money: view({ others: 12 }) }), depositSigner: signer });
     await act(async () => {});
     const card = screen.getByTestId('v2-balance');
     expect(card.textContent).toContain('1 SOL');
-    expect(screen.getByTestId('v2-balance-hold').querySelector('p')!.textContent).toBe(HELD_LINE(12));
+    const line = screen.getByTestId('v2-balance-hold');
+    expect(line.querySelector('p')!.textContent).toBe(HELD_LINE);
+    // the whole page, as a screenshot or a copy of it gives it: no "12", and no "of at most"
+    expect(document.body.innerHTML).not.toMatch(/\b12\b[^<]*of at most|of at most/);
+    expect(line.textContent).toBe(`${HELD_LINE}${h.line.details}`);
+    expect(figuresOf(line)).toEqual([]);
+    fireEvent.click(screen.getByTestId('v2-balance-hold-more'));
+    expect(screen.getByTestId('v2-balance-hold-count').textContent).toBe(COUNT_LINE(12));
+    expect(screen.getByTestId('v2-balance-hold-detail').textContent).toContain(h.line.share);
+    expect(screen.getByTestId('v2-balance-hold-detail').textContent).toContain(h.line.amountBalance);
   });
 });
 

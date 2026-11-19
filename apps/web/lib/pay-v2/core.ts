@@ -294,8 +294,8 @@ export interface StyxWalletView {
   resync?(): void;
   /** A scheduled send survives a page reload (founder 2026-10-04 point 22): saved at its start, cleared at its end. */
   scheduleStore?: {
-    load(): Promise<{ to: Payee; amountLamports: string } | null>;
-    save(s: { to: Payee; amountLamports: string }): Promise<void>;
+    load(): Promise<{ to: Payee; amountLamports: string; confirm?: { self?: boolean; exact?: boolean } } | null>;
+    save(s: { to: Payee; amountLamports: string; confirm?: { self?: boolean; exact?: boolean } }): Promise<void>;
     clear(): Promise<void>;
   };
 }

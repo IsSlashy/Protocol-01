@@ -10,7 +10,7 @@ import { seeRequest } from "./requestSight";
  * deposit, planPayment and its guard verdict (waitSeconds), prepare, send, on. The guard is never bypassed: a 'hold'
  * verdict waits, a 'discreet' one sends in discreet mode, and only 'send' or 'discreet' ever reaches wallet.send.
  *
- * The hold on money just added (founder D39 to D49): the deposit this send makes is held like any deposit, so the send
+ * The hold on money just added (founder D39 to D50): the deposit this send makes is held like any deposit, so the send
  * waits for the hold, for as long as it lasts, and says so with the hold's public view (state 'waiting', reason
  * 'hold'). It asks the core again at the same pace as any waiting send and sends nothing meanwhile. The one way out
  * before the hold ends is `forceNow`, called with the sentence the user ticked in the dialog: the core's forced send
@@ -61,6 +61,12 @@ export function depositPieces(wallet: StyxWalletView, missing: bigint, pay: { am
   if (missing <= 0n) return [];
   if (!wallet.planPaymentTopUp) return null;
   return wallet.planPaymentTopUp(maxDoorSum === undefined ? { amountLamports: pay.amountLamports } : { amountLamports: pay.amountLamports, maxDoorSum });
+}
+
+/** the core's refusal of a payout because the hold on money just added holds it (its verdict carries a held view) */
+function heldAgain(e: unknown): boolean {
+  const v = (e as { name?: unknown; verdict?: { hold?: { state?: unknown }; forced?: unknown } } | null) ?? null;
+  return !!v && v.name === "GuardHoldError" && v.verdict?.hold?.state === "held" && !v.verdict.forced;
 }
 
 /** a deposit's network fee and margin, beyond its door, the wallet must hold (one signature, a few accounts) */
@@ -123,6 +129,12 @@ export function scheduleSend(o: {
   pieces: bigint[];
   onState(state: ScheduleState): void;
   recheckMs?: number;
+  /**
+   * D50 (founder 2026-11-19): the plain warnings the user accepted on the screen for THIS payout before it was left to
+   * wait (the self-link of point 54, the exact amount of point 58). A withdrawal to the user's own wallet waits under
+   * the hold like any payment, and leaves through the core's withdraw or prepare with these, never without them.
+   */
+  confirm?: { self?: boolean; exact?: boolean };
   /**
    * framedesign-2026-10-20 (founder decision: several deposits in a row, an explicit choice per funding, after the
    * warning that they can be added up and linked to the payment): the name of that chained funding. Its doors go one
@@ -209,31 +221,40 @@ export function scheduleSend(o: {
       }
       if (plan.route.route !== "v2") throw Object.assign(new Error("refused"), { code: plan.route.reason ?? "refused" });
       let forceHeld: ForceHeld | null = null;
+      // D50: a payout of the own class (the connected wallet, a deposit wallet, an address paid before, a funder).
+      // Once the hold on money just added no longer holds it (over, or forced), what can still hold it is the exit
+      // guard, which lets go at the latest at a time limit counted from the click: only the core's withdraw draws
+      // that limit, so the payout leaves through it. Cancel stops it while it waits.
+      const ownPayout = o.to.kind === "address" && !!plan.guard.ownExit && !!wallet.withdraw;
+      let viaWithdraw = false;
       if (plan.guard.verdict === "hold") {
         const held = moneyHeld(plan);
         forceHeld = held && forcing ? forceHeldFor(plan, forcing.confirmed, forcing.where) : null;
-        if (!forceHeld) {
+        if (ownPayout && (held ? !!forceHeld && !!plan.guard.exitHeld : true)) viaWithdraw = true;
+        else if (!forceHeld) {
           // the same nap whatever holds it: the page asks the core again at one pace, held by the hold or by a crowd
           o.onState(held ? { phase: "waiting", waitSeconds: null, reason: "hold", hold: held } : { phase: "waiting", waitSeconds: plan.guard.waitSeconds, reason: "crowd" });
           await nap(Math.min(o.recheckMs ?? RECHECK_MS, (plan.guard.waitSeconds ?? Infinity) * 1000));
           continue;
         }
       }
-      // security review H1: an address this balance paid before (or a funder) that the exit guard holds as well. The
-      // forced send goes through the withdrawal, which waits for that guard at most its time limit; Cancel stops it
-      if (forceHeld && plan.guard.exitHeld && o.to.kind === "address" && wallet.withdraw) {
+      const confirms = { ...(o.confirm?.self ? { confirmSelfLink: true } : {}), ...(o.confirm?.exact ? { confirmExactExit: true } : {}) };
+      if (viaWithdraw && o.to.kind === "address" && wallet.withdraw) {
         const ctl = new AbortController();
         stopWithdraw = () => ctl.abort();
         o.onState({ phase: "waiting", waitSeconds: null, reason: "crowd" });
         stage = "send";
         try {
           const result = await wallet.withdraw({
-            address: o.to.address, amountLamports: o.amountLamports, forceHeld, signal: ctl.signal,
+            address: o.to.address, amountLamports: o.amountLamports, ...confirms, ...(forceHeld ? { forceHeld } : {}), signal: ctl.signal,
             onHold: (h) => o.onState({ phase: "waiting", waitSeconds: Math.max(0, h.leavesBy - Math.floor(Date.now() / 1000)), reason: "crowd" }),
           });
           return o.onState({ phase: "sent", slot: result.slot, claimLink: result.claimLink });
         } catch (e) {
           if (cancelled) return o.onState({ phase: "cancelled", deposited, deposits });
+          // money was added between this look and the withdrawal's own: the hold holds it again. Not a failure: the
+          // next look shows the held line (a confirmation given for the look before is used up, as for any send)
+          if (!forceHeld && heldAgain(e)) continue;
           throw e;
         } finally {
           stopWithdraw = null;
@@ -243,7 +264,8 @@ export function scheduleSend(o: {
       o.onState({ phase: "leaving" });
       stage = "prove";
       // a forced send is sent with the plan prepare returns (the guard ran again with the hold forced)
-      const prepared = forceHeld ? await wallet.prepare(plan, { forceHeld }) : await wallet.prepare(plan);
+      const opts = { ...confirms, ...(forceHeld ? { forceHeld } : {}) };
+      const prepared = Object.keys(opts).length ? await wallet.prepare(plan, opts) : await wallet.prepare(plan);
       const verdict = forceHeld ? prepared.plan.guard.verdict : plan.guard.verdict;
       stage = "send";
       const result = await wallet.send(prepared, { mode: verdict === "discreet" ? "discreet" : "immediate" });

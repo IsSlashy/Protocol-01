@@ -112,7 +112,7 @@ export default function PanelsPreview() {
           <p className="styx-overline" style={{ margin: 0, color: "var(--styx-paper)" }}>
             dev · the hold, preview on a stand-in wallet · nothing here is live
           </p>
-          {only === "hold" ? holdSections().slice(range[0], range[1] + 1).map(([title, node]) => <Boundary key={title} name={title}>{section(title, node)}</Boundary>) : section("hold · the forced send's dialog", <HoldDialogPreview afterRequest={only === "hold-dialog-request"} />)}
+          {only === "hold" ? holdSections().slice(range[0], range[1] + 1).map(([title, node]) => <Boundary key={title} name={title}>{section(title, node)}</Boundary>) : section("hold · the forced send's dialog", <HoldDialogPreview afterRequest={only === "hold-dialog-request"} kind={only === "hold-dialog-own" ? "own" : only === "hold-dialog-move" ? "move" : "payment"} />)}
         </div>
       </StyxShell>
     );

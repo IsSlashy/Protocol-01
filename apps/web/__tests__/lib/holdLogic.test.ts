@@ -47,18 +47,35 @@ describe('what a screen shows of a hold (holdShown)', () => {
     expect(holdShown({ ...view(), k: 23, waitSeconds: 4_000, endsAt: 1_800_000_000 } as HoldView)).toEqual(a);
   });
 
-  it('the words: one sentence whatever the count, with the two figures of the view and no other', () => {
+  it('the words (D54): the line shown by default is one sentence with NO figure; the count is one separate sentence with the two figures of the view and no other, with the warning not to share it', () => {
     const w = holdWords(t, holdShown(view({ others: 17 })))!;
-    expect(w.line).toBe(en.hold.line.held.replace('{n}', '17').replace('{of}', '40'));
-    expect(w.line.match(/\d+/g)).toEqual(['17', '40']);
-    expect(w.notes).toEqual([en.hold.line.secret, en.hold.line.notPeople, en.hold.line.share]);
-    for (const n of w.notes) expect(n).not.toMatch(/\d/);
+    // the default line: the same for every count, no digit, no placeholder left
+    expect(w.line).toBe(en.hold.line.held);
+    expect(w.line).not.toMatch(/\d|\{/);
+    expect(new Set([0, 1, 17, 20, 39, 40].map((n) => holdWords(t, holdShown(view({ others: n })))!.line)).size).toBe(1);
+    // the count: for the unfolded detail only
+    expect(w.folded).toBe(true);
+    expect(w.count).toBe(en.hold.line.count.replace('{n}', '17').replace('{of}', '40'));
+    expect(w.count!.match(/\d+/g)).toEqual(['17', '40']);
+    expect(w.countNote).toBe(en.hold.line.share);
     // the same sentence at 0, in the middle and at the most: the screen never says which condition is missing
-    const shape = (n: number) => holdWords(t, holdShown(view({ others: n })))!.line.replace(String(n), 'N');
+    const shape = (n: number) => holdWords(t, holdShown(view({ others: n })))!.count!.replace(String(n), 'N');
     expect(new Set([0, 1, 20, 39].map(shape)).size).toBe(1);
+    // the notes carry no figure. D53's wording: beside a payment, the count is of wallets that could pay its amount;
+    // on the balance card, it is the count of a small payment
+    expect(w.notes).toEqual([en.hold.line.amountBalance, en.hold.line.secret, en.hold.line.notPeople]);
+    const pay = holdWords(t, holdShown(view({ others: 17 })), { payment: true })!;
+    expect(pay.notes).toEqual([en.hold.line.amountPayment, en.hold.line.secret, en.hold.line.notPeople]);
+    expect(pay.line).toBe(w.line);
+    expect(pay.count).toBe(w.count);
+    for (const n of [...w.notes, ...pay.notes, w.countNote!]) expect(n).not.toMatch(/\d/);
     expect(holdWords(t, holdShown(view({ others: 40 })))!.notes).toEqual(w.notes);
-    const r = holdWords(t, holdShown(view({ afterRequest: true })))!;
+    // the request case: no count at all, shown unfolded
+    const r = holdWords(t, holdShown(view({ afterRequest: true })), { payment: true })!;
     expect(r.line).toBe(en.hold.line.afterRequest);
+    expect(r.count).toBeNull();
+    expect(r.countNote).toBeNull();
+    expect(r.folded).toBe(false);
     expect(`${r.line} ${r.notes.join(' ')}`).not.toMatch(/\d/);
     expect(holdWords(t, { kind: 'none' })).toBeNull();
   });

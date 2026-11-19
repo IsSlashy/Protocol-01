@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useId, useState } from "react";
 import { useT } from "@/i18n";
 import { usePayV2 } from "@/lib/pay-v2/wire";
 import type { HoldView } from "@/lib/pay-v2/core";
@@ -8,28 +8,57 @@ import { holdShown, holdWords } from "@/lib/pay-v2/hold";
 import { WARN } from "./parts";
 
 /**
- * The hold line (founder D42, D48: "N of 40"): what the screen says while money just added is held. It draws what
- * lib/pay-v2/hold.ts holdShown gives and nothing more: the public count and the most the hold can ask for, or the
- * request case with no count. Nothing once the hold ended. No date, no countdown, no bar: a bar toward 40 would read
- * as progress toward an end the wallet keeps secret.
+ * The hold line: what the screen says while money just added is held. It draws what lib/pay-v2/hold.ts holdShown
+ * gives and nothing more. Nothing once the hold ended. No date, no countdown, no bar: a bar toward 40 would read as
+ * progress toward an end the wallet keeps secret.
  *
- * The count is in the text only: no data attribute, no title, no id carries it, and nothing here logs, stores or
- * sends anything. The longer words are folded, as the other notices of this app are; in the request case the one
- * note says the only two ways on, and is shown.
+ * D54 (founder 2026-11-19): by default it says "held" and NO number. The count "N of at most 40" (D42, D48) is drawn
+ * only once the user unfolds the detail, with the warning not to share it right under it. Until then the count is not
+ * in the page at all: not in the text, not in a folded element, not in an attribute, a title, an aria label or an id.
+ * A screenshot, a copy of the page or a reader of its markup in the default state gets "held" and nothing else. The
+ * fold is a button that mounts the detail, not a <details> element (whose content stays in the markup while closed).
+ * It closes by itself when the hold ends, so a later hold starts folded again.
+ *
+ * `payment`: the line is beside a payment of a known amount (D53's wording, see holdWords). Nothing here logs, stores
+ * or sends anything. In the request case the one note says the only two ways on, and is shown; it has no count.
  */
-export default function HoldLine({ view, tone = "warn", testid = "v2-hold-line" }: { view: HoldView | null | undefined; tone?: "warn" | "quiet"; testid?: string }) {
+export default function HoldLine({ view, tone = "warn", testid = "v2-hold-line", payment = false }: { view: HoldView | null | undefined; tone?: "warn" | "quiet"; testid?: string; payment?: boolean }) {
   const t = useT();
-  const words = holdWords(t, holdShown(view));
+  const shown = holdShown(view);
+  const words = holdWords(t, shown, { payment });
+  const [open, setOpen] = useState(false);
+  const detailId = useId();
+  const countable = shown.kind === "held";
+  useEffect(() => {
+    if (!countable) setOpen(false);
+  }, [countable]);
   if (!words) return null;
   // (copy review M8: the live region is the line alone, never the fold a user opens and closes)
   return (
     <div className={tone === "warn" ? WARN : "text-xs text-p01-text-muted"} data-testid={testid}>
       <p role="status">{words.line}</p>
       {words.folded ? (
-        <details className="mt-1">
-          <summary className="cursor-pointer">{t("hold.line.details")}</summary>
-          <Notes notes={words.notes} />
-        </details>
+        <>
+          <button
+            type="button"
+            className="mt-1 cursor-pointer text-left underline underline-offset-2"
+            aria-expanded={open}
+            aria-controls={open ? detailId : undefined}
+            onClick={() => setOpen((v) => !v)}
+            data-testid={`${testid}-more`}
+          >
+            {t("hold.line.details")}
+          </button>
+          {open && countable && (
+            <div id={detailId} data-testid={`${testid}-detail`}>
+              <p className="mt-1" data-testid={`${testid}-count`}>
+                {words.count}
+              </p>
+              <p className="mt-1">{words.countNote}</p>
+              <Notes notes={words.notes} />
+            </div>
+          )}
+        </>
       ) : (
         <Notes notes={words.notes} />
       )}

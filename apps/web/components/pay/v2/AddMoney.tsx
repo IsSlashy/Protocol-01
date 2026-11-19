@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { HOLD_COUNT_MAX, OWN_EXIT_CAP_MAX_SECONDS } from "@protocol-01/pool-core";
+import { HOLD_COUNT_MAX } from "@protocol-01/pool-core";
 import { useT } from "@/i18n";
 import { usePayV2 } from "@/lib/pay-v2/wire";
 import FreeAmountTopUp from "./FreeAmountTopUp";
@@ -15,9 +15,9 @@ import { WARN } from "./parts";
  * the two ways out are (wait, or the forced send). The deposit itself is the classic top-up (FreeAmountTopUp), from a
  * one-time address by default as everywhere else in this app.
  *
- * The two figures on this screen are read from pool-core: the most the hold can ask for (the wallet's own HoldView.of,
- * HOLD_COUNT_MAX until a balance is open) and the own withdrawal's limit in minutes (OWN_EXIT_CAP_MAX_SECONDS).
- * Founder questions QB1 and QB3 change words here, nothing else: see i18n/hold.ts `add.ownExit` and `add.length`.
+ * The one figure on this screen is read from pool-core: the most the hold can ask for (the wallet's own HoldView.of,
+ * HOLD_COUNT_MAX until a balance is open). D50 (founder 2026-11-19): taking money back to the user's own wallet is
+ * held the same way, said here before the deposit (`add.how`, `add.ownExit`); no minutes are promised any more.
  */
 export default function AddMoney({ empty, onBusyChange, onGoSend }: { empty?: boolean; onBusyChange?: (busy: boolean) => void; onGoSend?: () => void }) {
   const t = useT();
@@ -28,7 +28,6 @@ export default function AddMoney({ empty, onBusyChange, onGoSend }: { empty?: bo
   } catch {
     // a balance not open yet: the core's constant
   }
-  const minutes = String(OWN_EXIT_CAP_MAX_SECONDS / 60);
   // Copy review H4 (2026-11-19): adding money holds the WHOLE balance again (D46). For a user who already has money
   // that is the one consequence of this click that costs something, so it is said above the amount field, unfolded,
   // from what the balance holds now: money ready to pay, or money already held.
@@ -61,7 +60,7 @@ export default function AddMoney({ empty, onBusyChange, onGoSend }: { empty?: bo
           <p className="mt-1">{t("hold.add.request")}</p>
           <p className="mt-1">{t("hold.line.notPeople")}</p>
           <p className="mt-1" data-testid="v2-add-own-exit">
-            {t("hold.add.ownExit").replace("{minutes}", minutes)}
+            {t("hold.add.ownExit")}
           </p>
           <p className="mt-1">{t("hold.add.paidBefore")}</p>
         </details>
