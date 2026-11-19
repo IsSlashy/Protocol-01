@@ -31,9 +31,19 @@ const sentences: [string, string][] = [
 
 describe('D50: no sentence says a withdrawal of money just added leaves within minutes', () => {
   for (const [lang, d] of [['en', en], ['fr', fr]] as const) {
-    it(`${lang}: the hold's words about the own withdrawal name no minutes; the site's and the screen's say that money just added is held`, () => {
+    it(`${lang}: the hold's words about the own withdrawal name no minutes; the site says that such a withdrawal is held, and keeps the minutes for money past its hold`, () => {
       expect(d.hold.add.ownExit).not.toMatch(/minutes|\d/);
-      expect(d.v2.send.ownCapCrowd).toMatch(lang === 'en' ? /money you just added stays held/ : /l’argent tout juste ajouté reste retenu/);
+      expect(d.hold.add.ownExit).toMatch(lang === 'en' ? /held the same way/ : /retenu de la même façon/);
+      // the site: held first, then the 12 minutes, said of money past its hold only
+      const site = d.v2site.docs.today4;
+      const heldAt = site.search(lang === 'en' ? /are held like payments while the money was just added/ : /sont retenus comme les paiements tant que l’argent vient d’être ajouté/);
+      const pastAt = site.search(lang === 'en' ? /Once the money is past its hold/ : /Une fois l’attente terminée/);
+      const minutesAt = site.indexOf('12 minutes');
+      expect(heldAt).toBeGreaterThanOrEqual(0);
+      expect(pastAt).toBeGreaterThan(heldAt);
+      expect(minutesAt).toBeGreaterThan(pastAt);
+      const limit = d.v2.page.limit4Body;
+      expect(limit.indexOf('12 minutes')).toBeGreaterThan(limit.search(lang === 'en' ? /from money past its hold keep their protection/ : /dont l’attente est terminée gardent leur protection/));
     });
   }
 });

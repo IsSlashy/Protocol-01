@@ -1,11 +1,16 @@
 import { describe, expect, it } from 'vitest';
 import en from '@/i18n/en';
 import fr from '@/i18n/fr';
+import { GUARD_THRESHOLD, HOLD_COUNT_MAX } from '@protocol-01/pool-core';
 
 /**
  * The site's words around v2 (docs essentials, 2026-10-07): honest status, the wallet as it behaves now (founder point
  * 82: sends leave at once, a notice in quiet periods; own withdrawals keep their guard), the private route as it runs
  * on styx.cash (point 74), the code private since 2026-10-02, and the org's wording rules.
+ *
+ * D56 (founder 2026-11-19): the lines the hold on money just added makes false are rewritten as DRAFTS for counsel
+ * (today3, today4, limit 4 and its rows): money just added is held, the user's own withdrawal included (D50); money
+ * past its hold leaves at once. The pins below follow them.
  */
 
 function strings(o: unknown): string[] {
@@ -51,12 +56,37 @@ describe('v2site: the status, the figures and the wording rules', () => {
     for (const s of all) expect(s).not.toMatch(/about 7 s|environ 7 s/);
   });
 
-  it('point 82: the docs say sends leave at once and never claim protection against timing', () => {
-    expect(en.v2site.docs.today3).toMatch(/Sends leave at once/);
+  it('point 82 with the hold (D56 draft, 2026-11-19): the docs say money past its hold leaves at once, money just added is held, and never claim protection against timing', () => {
+    // what leaves at once is said with its condition; the bare "Sends leave at once" is gone (the hold makes it false)
+    expect(en.v2site.docs.today3).toMatch(/A payment from money that is past its hold leaves at once/);
+    expect(en.v2site.docs.today3).not.toMatch(/^Sends leave at once/);
+    expect(en.v2site.docs.today3).toMatch(/A payment from money you just added is held until a secret number of other wallets \(at most 40\) have added money and a secret length of time has passed/);
+    expect(en.v2site.docs.today3).toMatch(/days or weeks/);
+    // the forced send is said with what it costs
+    expect(en.v2site.docs.today3).toMatch(/You can always send at once: the app then asks you to confirm that the receiver may match the payment to your deposit/);
     expect(en.v2site.docs.today3).toMatch(/could pair your payment with your deposit/);
-    expect(fr.v2site.docs.today3).toMatch(/partent tout de suite/);
+    expect(fr.v2site.docs.today3).toMatch(/dont l’attente est terminée part tout de suite/);
+    expect(fr.v2site.docs.today3).toMatch(/est retenu jusqu’à ce qu’un nombre secret d’autres wallets \(40 au plus\)/);
     for (const s of all) expect(s).not.toMatch(/protect(s|ed|ion)? (you )?against timing|hides? the timing/i);
-    expect(en.v2site.docs.today4).toMatch(/own wallets keep their protection/);
+    // D50: the own withdrawal of money just added is held like a payment; past its hold it keeps its protection
+    expect(en.v2site.docs.today4).toMatch(/are held like payments while the money was just added/);
+    expect(en.v2site.docs.today4).toMatch(/anyone who reads the chain may then match the withdrawal to your deposit/);
+    expect(en.v2site.docs.today4).toMatch(/Once the money is past its hold, withdrawals to your own wallets keep their protection/);
+    expect(fr.v2site.docs.today4).toMatch(/sont retenus comme les paiements tant que l’argent vient d’être ajouté/);
+    // a count of wallets is never called people in the two rewritten paragraphs
+    for (const d of [en.v2site.docs, fr.v2site.docs]) for (const s of [d.today3, d.today4]) expect(s).not.toMatch(/people|personnes/);
+    // no promise, no figure of odds, no date for the end of a hold
+    for (const d of [en.v2site.docs, fr.v2site.docs]) for (const s of [d.today3, d.today4]) expect(s).not.toMatch(/cannot be (linked|matched)|guarantee|garanti|perfect|parfait|audited|audité|\d ?%/i);
+  });
+
+  it('the figures of the rewritten lines are the core\'s: at most 40 other wallets, 20 for the notice', () => {
+    expect(HOLD_COUNT_MAX).toBe(40);
+    expect(GUARD_THRESHOLD).toBe(20);
+    for (const s of [en.v2site.docs.today3, en.v2.page.limit4Body, en.v2.page.limit4Row2Value]) expect(s).toContain(`at most ${HOLD_COUNT_MAX}`);
+    for (const s of [fr.v2site.docs.today3, fr.v2.page.limit4Body, fr.v2.page.limit4Row2Value]) expect(s).toContain(`${HOLD_COUNT_MAX} au plus`);
+    expect(en.v2site.docs.today3).toContain(`Below ${GUARD_THRESHOLD},`);
+    expect(en.v2.page.limit4Row3Key).toContain(`fewer than ${GUARD_THRESHOLD} wallets`);
+    expect(fr.v2.page.limit4Row3Key).toContain(`moins de ${GUARD_THRESHOLD} wallets`);
   });
 
   it('points 83 and 84 as they ship on master: own withdrawals wait at most 12 minutes, deposits go one at a time', () => {
@@ -75,12 +105,28 @@ describe('v2site: the status, the figures and the wording rules', () => {
 });
 
 describe('the app and home v2 words after point 82 and the launch (2026-10-07)', () => {
-  it('limit 4 no longer says the send is held', () => {
+  it('limit 4 with the hold (D56 draft, 2026-11-19): money just added is held, money past its hold leaves at once; the crowd notice still never holds a send', () => {
     for (const d of [en.v2.page, fr.v2.page]) {
+      // the crowd notice of point 82 is still a notice: nothing says the guard holds a send for a small crowd
       expect(d.limit4Body).not.toMatch(/holds the send|retient l’envoi|never sends such a payment silently/);
       expect(d.limit4Row3Value).not.toMatch(/held|retenu/);
     }
-    expect(en.v2.page.limit4Body).toMatch(/Sends leave at once/);
+    expect(en.v2.page.limit4Body).toMatch(/^Money you just added is held: a payment or a withdrawal from it waits until/);
+    expect(en.v2.page.limit4Body).toMatch(/unless you confirm that you want it sent at once/);
+    expect(en.v2.page.limit4Body).toMatch(/Money past its hold leaves at once/);
+    expect(en.v2.page.limit4Body).not.toMatch(/(^|\. )Sends leave at once/);
+    expect(fr.v2.page.limit4Body).toMatch(/^L’argent que vous venez d’ajouter est retenu/);
+    expect(fr.v2.page.limit4Body).toMatch(/L’argent dont l’attente est terminée part tout de suite/);
+    // what a forced send gives up is said
+    expect(en.v2.page.limit4Body).toMatch(/a payment you send at once has no hold against that/);
+    // D53's wording and D57's limit are stated: the count is of wallets able to pay; a request issued again is a new one
+    expect(en.v2.page.limit4Body).toMatch(/The hold counts only the wallets that could pay the amount, so a large payment can stay held much longer than a small one/);
+    expect(en.v2.page.limit4Body).toMatch(/a receiver, or a partner site, that sends its request again in another form starts a new one/);
+    expect(fr.v2.page.limit4Body).toMatch(/un destinataire, ou un site partenaire, qui renvoie sa demande sous une autre forme en commence une nouvelle/);
+    // the three rows are about the hold first, then the notice
+    expect(en.v2.page.limit4Row1Value).toMatch(/held; sent at once only after you confirm/);
+    expect(en.v2.page.limit4Row3Value).toBe('a one-line notice, the send leaves at once');
+    for (const d of [en.v2.page, fr.v2.page]) expect(`${d.limit4Body} ${d.limit4Row1Key} ${d.limit4Row1Value} ${d.limit4Row2Key} ${d.limit4Row2Value} ${d.limit4Row3Key}`).not.toMatch(/people|personnes|cannot be (linked|matched)|guarantee|garanti|perfect|parfait|audited|audité|[–—]/i);
   });
 
   it('limit 5 describes both routes as they run: the private route for everyone, Tor optional (2026-10-15)', () => {
