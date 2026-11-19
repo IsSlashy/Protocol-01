@@ -5,10 +5,14 @@
  */
 import { describe, expect, it, vi } from 'vitest';
 
-// Test setup only, a stopgap of the pool-core lane "hold" (finding F12, founder D39 to D45 of 2026-11-10) for part 2:
-// this suite deposits and pays in one go, which the wallet now holds for up to 20 other deposits and 7 days. Until it
-// ripens its money or forces the send, it runs with the hold pinned open (count draw 0, time draw 0, the plain request
-// rule), as packages/pool-core/test/setupLegacyHold.ts does. Nothing shipped changes; the core has no such switch.
+// Test setup only, a stopgap of the pool-core lane "hold" (finding F12, founder D39 to D49), KEPT by hold part 2
+// (2026-11-19): this suite deposits and pays in one go through ten flows (the scheduled send, the moves of v1 notes,
+// the quiet-pool notice), which the wallet now holds for up to 40 other deposits and 7 days. Several of its tests state
+// what the hold changes on purpose ("leaves at once with the notice"), so moving it to the real hold means writing
+// those tests again, with real proofs, not adding a force to each send; it is on the debt list of
+// reports/run2-hold.md (B8 and part 2). Until then it runs with the hold pinned open (count draw 0, time draw 0, the
+// plain request rule), as packages/pool-core/test/setupLegacyHold.ts does. Nothing shipped changes; the core has no
+// such switch. vaultIds.test.ts beside it no longer has this mock: it runs the real hold and forces its sends.
 vi.mock('../../../../../packages/pool-core/src/constants', async (orig) => ({
   ...(await orig<Record<string, unknown>>()), HOLD_COUNT_MIN: 0, HOLD_COUNT_SPREAD: 0, HOLD_SPREAD_SECONDS: 1, HOLD_AFTER_REQUEST: 'as-any-deposit',
 }));

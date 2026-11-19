@@ -10,13 +10,10 @@
  */
 import { describe, expect, it, vi } from 'vitest';
 
-// Test setup only, a stopgap of the pool-core lane "hold" (finding F12, founder D39 to D45 of 2026-11-10) for part 2:
-// this suite deposits and pays in one go, which the wallet now holds for up to 20 other deposits and 7 days. Until it
-// ripens its money or forces the send, it runs with the hold pinned open (count draw 0, time draw 0, the plain request
-// rule), as packages/pool-core/test/setupLegacyHold.ts does. Nothing shipped changes; the core has no such switch.
-vi.mock('../../../../../packages/pool-core/src/constants', async (orig) => ({
-  ...(await orig<Record<string, unknown>>()), HOLD_COUNT_MIN: 0, HOLD_COUNT_SPREAD: 0, HOLD_SPREAD_SECONDS: 1, HOLD_AFTER_REQUEST: 'as-any-deposit',
-}));
+// The hold on money just added (finding F12, founder D39 to D49) runs here as shipped: this suite deposits and pays in
+// one go, so its three payments are FORCED sends (prepare's forceHeld, the sentence a user confirms), and the record a
+// forced send leaves on the device is part of what the dump below must not name. The stopgap that pinned the hold open
+// (hold part 1, a mock of three constants at this place) is gone.
 import { PublicKey } from '@solana/web3.js';
 import { createProverClient, inlineBackend } from '../../../../../packages/pool-core/src/prover/client';
 import { createRelayer } from '../../../../../packages/pool-core/src/relayer/index';
@@ -25,7 +22,7 @@ import { claimSigOk } from '../../../../../packages/pool-core/src/relayer/claimS
 import { httpMirror, httpRelayer, type FetchLike } from '../../../../../packages/pool-core/src/transport/http';
 import { MemoryStore, type KeyValueStore, type VaultEntry } from '../../../../../packages/pool-core/src/vault';
 import { platformCsprng, randomBytes } from '../../../../../packages/pool-core/src/rng';
-import { DEFAULT_POOL_PARAMS, PROFILE_V61 } from '../../../../../packages/pool-core/src/constants';
+import { DEFAULT_POOL_PARAMS, HOLD_FORCE_ACK, PROFILE_V61 } from '../../../../../packages/pool-core/src/constants';
 import { deriveKeys, msFromWords } from '../../../../../packages/pool-core/src/keys';
 import { toHex } from '../../../../../packages/pool-core/src/felt';
 import { linkIdHex } from '../../../../../packages/pool-core/src/shortLink';
@@ -93,6 +90,10 @@ function setting() {
   return { sim, deps, depositor, mature };
 }
 
+/** D39: what forces a payment the hold holds (the money was added a moment ago); a payment that is not held ignores it */
+const FORCE_REASON = 'vaultIds test: sent now, forced';
+const forced = (plan: { id: string }) => ({ ack: HOLD_FORCE_ACK, planId: plan.id, reason: FORCE_REASON });
+
 /** short links in memory: the ids put */
 function links() {
   const puts: string[] = [];
@@ -135,7 +136,8 @@ async function shown(x: { pb: PrivateBalance; live: LiveWallet }) {
 
 /** every raw key and value: no key outside the allowed names, no needle in a key or a value (as text and as hex) */
 function namesNothing(m: Map<string, unknown>, ns: string[]): string[] {
-  const allowed = /^(v2h:[0-9a-f]{32}|wallet:[a-z]+|easy:[a-z:-]+)$/;
+  // 'wallet:hold-log' (D39, the forced sends' record) is a fixed name: letters and a hyphen, no identifier in it
+  const allowed = /^(v2h:[0-9a-f]{32}|wallet:[a-z]+(-[a-z]+)?|easy:[a-z:-]+)$/;
   const found: string[] = [];
   for (const [k, v] of m) {
     if (!allowed.test(k)) found.push(`key ${k.slice(0, 40)}`);
@@ -184,7 +186,11 @@ describe('a dump of the browser storage without the wallet names nothing (B1)', 
     await payer.wallet.deposit(SOL, S.depositor());
     S.mature();
     await payer.sync();
-    await payer.wallet.send(await payer.wallet.prepare(payer.wallet.planPayment({ to: { kind: 'request', text: asked.text }, amountLamports: 370_000_000n })), { waitLandingMs: 30_000 });
+    // the payer added money after the request: held, never ready for it, and sent as a forced send
+    const pay = payer.wallet.planPayment({ to: { kind: 'request', text: asked.text }, amountLamports: 370_000_000n });
+    expect(pay.guard.verdict).toBe('hold');
+    expect(pay.guard.hold).toMatchObject({ state: 'held', afterRequest: true });
+    await payer.wallet.send(await payer.wallet.prepare(pay, { forceHeld: forced(pay) }), { waitLandingMs: 30_000 });
     payer.close();
     S.mature();
     await A.live.sync();
@@ -192,10 +198,16 @@ describe('a dump of the browser storage without the wallet names nothing (B1)', 
     const open = await v.createRequest({ amountLamports: 123_456_789n });
     await v.shortLink!('request', open.text);
     const exitTo = new PublicKey(randomBytes(rng, 32)).toBase58();
-    await v.send(await v.prepare(v.planPayment({ to: { kind: 'address', address: exitTo }, amountLamports: 250_000_000n }), { confirmExactExit: true }));
+    const exit = v.planPayment({ to: { kind: 'address', address: exitTo }, amountLamports: 250_000_000n });
+    expect(exit.guard.verdict).toBe('hold');
+    expect(exit.guard.hold?.state).toBe('held');
+    const exitSent = await v.prepare(exit, { confirmExactExit: true, forceHeld: forced(exit) });
+    expect(exitSent.plan.guard.forced).toBe(true);
+    await v.send(exitSent);
     S.mature();
     await A.live.sync();
-    const sent = await v.send(await v.prepare(v.planPayment({ to: { kind: 'claim', expiresInSlots: 1 }, amountLamports: 150_000_000n })));
+    const link = v.planPayment({ to: { kind: 'claim', expiresInSlots: 1 }, amountLamports: 150_000_000n });
+    const sent = await v.send(await v.prepare(link, { forceHeld: forced(link) }));
     await v.shortLink!('claim', sent.claimLink!);
     await v.shortLink!('address', v.address!(), { make: true });
     S.sim.endEpoch();
@@ -217,8 +229,12 @@ describe('a dump of the browser storage without the wallet names nothing (B1)', 
     const ns = needles(kept, [
       from.address, exitTo, recipient, asked.text, open.text, sent.claimLink!, was.address, ...L.puts,
       ...decisions.map((d) => d.planId), '1000000000', '370000000', '250000000', '150000000', '123456789', '444555666',
+      // D39: the forced sends' record (pool-core 'wallet:hold-log': plan id, time, reason) is kept on the device, sealed
+      exit.id, link.id, FORCE_REASON,
     ]);
     expect(namesNothing(raw.m, ns)).toEqual([]);
+    // the forced sends were recorded, and the row is sealed (namesNothing above read it as bytes that name nothing)
+    expect(raw.m.get('wallet:hold-log')).toBeInstanceOf(Uint8Array);
 
     // the same balance as 152598c2 kept it: the vault's rows under their old names, the screens' records in clear
     const old = rawStore();
