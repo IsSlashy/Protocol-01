@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Loader2 } from "lucide-react";
 import { useT } from "@/i18n";
 import { errorKey, isBackupRefusal } from "@/lib/pay-v2/errors";
@@ -42,6 +42,8 @@ export default function FreeAmountTopUp({ onBusyChange, oneTime }: { onBusyChang
   const [done, setDone] = useState(false);
   const [setupOpen, setSetupOpen] = useState(false);
   const [backupRefused, setBackupRefused] = useState(false);
+  // the user pressed "use my wallet" during the running deposit (see deposit's catch)
+  const switchedRoute = useRef(false);
   // "Add money" (copy review L7 of 2026-11-19): on that tab the button, the public line and the done title say "add
   // money", as the tab does; the older Shield screen keeps "top up"
   const words = oneTime
@@ -77,6 +79,7 @@ export default function FreeAmountTopUp({ onBusyChange, oneTime }: { onBusyChang
   async function deposit() {
     if (!wallet || !depositSigner || !plan || blocked || busy) return;
     if (setup && setupState(setup) !== "ready") return setSetupOpen(true);
+    switchedRoute.current = false;
     setError(null);
     setBackupRefused(false);
     onBusyChange?.(true);
@@ -88,8 +91,14 @@ export default function FreeAmountTopUp({ onBusyChange, oneTime }: { onBusyChang
       }
       setDone(true);
     } catch (e) {
-      setError(t("v2.topup.failed").replace("{reason}", t(errorKey(e, "depositGeneric"))));
-      setBackupRefused(isBackupRefusal(e));
+      // Repair 2026-11-19 (the correctness review's missing case): "use my wallet" pressed while the one-time address
+      // waited for its funding stops that wait, which ends this deposit. The user chose it: no red "failed" line, the
+      // button now deposits from the wallet. Money that already reached the address is kept (the core's pending list).
+      const stoppedByChoice = switchedRoute.current && /^funding-stopped/.test(String((e as { code?: unknown } | null)?.code ?? ""));
+      if (!stoppedByChoice) {
+        setError(t("v2.topup.failed").replace("{reason}", t(errorKey(e, "depositGeneric"))));
+        setBackupRefused(isBackupRefusal(e));
+      }
     } finally {
       setProgress(null);
       onBusyChange?.(false);
@@ -170,7 +179,7 @@ export default function FreeAmountTopUp({ onBusyChange, oneTime }: { onBusyChang
         {t(words.button)}
       </button>
       {busy && oneTimeFunding && (
-        <FundingCard funding={oneTimeFunding} onUseWallet={walletSigner ? () => (setViaWallet(true), oneTimeFunding.stop()) : null} />
+        <FundingCard funding={oneTimeFunding} onUseWallet={walletSigner ? () => ((switchedRoute.current = true), setViaWallet(true), oneTimeFunding.stop()) : null} />
       )}
       {!busy && oneTimeSource && walletSigner && (
         <button type="button" className="styx-app-link text-left text-xs text-p01-text-muted hover:text-p01-cyan" onClick={() => setViaWallet((v) => !v)} data-testid="v2-topup-route">

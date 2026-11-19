@@ -197,9 +197,11 @@ export default function FreeAmountSend({
   const usable = plan && plan.route.route === "v2" ? plan : null;
   const verdict = usable?.guard.verdict ?? null;
   // Point 82 (founder 2026-10-07): the SENDER never waits. The core gives every send the verdict 'send', with the
-  // notice when the crowd is small (the receiver could match it by time); only the user's OWN withdrawal (to the
-  // connected wallet, an earlier exit wallet, or a deposit wallet or its funders) can still be held, and only it
-  // carries the exact-amount check and the shifted withdrawal (pool-core wallet/core.ts guardFor, linkChecks).
+  // notice when the crowd is small (the receiver could match it by time); the user's OWN withdrawal (to the
+  // connected wallet, an earlier exit wallet, or a deposit wallet or its funders) can still be held by the exit guard,
+  // and only it carries the exact-amount check and the shifted withdrawal (pool-core wallet/core.ts guardFor,
+  // linkChecks). Since the hold (D39), a payment to someone else from money just added is held too; so is, since the
+  // repair of 2026-11-19, a payout to an earlier exit wallet or a funder (they may be somebody else's).
   const held = verdict === "hold";
   // The hold on money just added (D39 to D49): the one case where a payment to someone else waits. `holdView` is what
   // the screen may show of it; an own withdrawal's hold carries none and keeps the screen of point 84.

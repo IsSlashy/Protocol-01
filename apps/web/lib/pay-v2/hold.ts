@@ -41,7 +41,9 @@ export function holdShown(view: HoldView | null | undefined): HoldShown {
 
 /**
  * The hold of a planned payment when the hold is what stops it: verdict 'hold' with a held HoldView. null for a
- * payment that may leave, and for the user's own withdrawal (its verdict carries no HoldView; it keeps its own screen).
+ * payment that may leave, and for a withdrawal to the connected wallet or to an own deposit wallet (its verdict carries
+ * no HoldView; it keeps its own screen). A payout to an address paid before, or to a funder, carries one like any
+ * payment to someone else (pool-core, security review H1).
  */
 export function moneyHeld(plan: PaymentPlan | null | undefined): HoldView | null {
   const g = plan?.guard;

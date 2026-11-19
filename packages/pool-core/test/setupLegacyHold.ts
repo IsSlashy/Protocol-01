@@ -2,7 +2,7 @@
  * Test setup only (never shipped, no switch in the core): the flow suites written BEFORE the hold on money just added
  * (finding F12, founder D39 to D45 of 2026-11-10) deposit and pay in one go, on purpose: they test the proof, the
  * relayer, the vault, the restore, the guard's other checks. Under the hold every one of those payments now waits for
- * up to 20 other deposits and up to 7 days, so those suites would test nothing.
+ * up to 40 other deposits and up to 7 days, so those suites would test nothing.
  *
  * For the suites NAMED below (and the litesvm suite, which runs the same flows against the real programs), this
  * setup pins the hold open: the count draw is 0, the time draw is 0, and the request rule is the plain one. A payment
@@ -15,7 +15,7 @@
  * test/holdAdversary.test.ts, test/holdOwnExit.test.ts, test/f2Row.test.ts. No suite outside this list is touched: a
  * new suite that pays from fresh money meets the real hold.
  *
- * Debt, stated in reports/run2-hold.md: each suite below should in time ripen its money (20 other deposits, 7 days on
+ * Debt, stated in reports/run2-hold.md: each suite below should in time ripen its money (40 other deposits, 7 days on
  * the chain's clock) or force the send, and leave this list.
  */
 import { expect, vi } from 'vitest';

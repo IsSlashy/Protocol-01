@@ -190,7 +190,9 @@ describe('a dump of the browser storage without the wallet names nothing (B1)', 
     const pay = payer.wallet.planPayment({ to: { kind: 'request', text: asked.text }, amountLamports: 370_000_000n });
     expect(pay.guard.verdict).toBe('hold');
     expect(pay.guard.hold).toMatchObject({ state: 'held', afterRequest: true });
-    await payer.wallet.send(await payer.wallet.prepare(pay, { forceHeld: forced(pay) }), { waitLandingMs: 30_000 });
+    const paySent = await payer.wallet.prepare(pay, { forceHeld: forced(pay) });
+    expect(paySent.plan.guard.forced).toBe(true);
+    await payer.wallet.send(paySent, { waitLandingMs: 30_000 });
     payer.close();
     S.mature();
     await A.live.sync();
@@ -207,7 +209,12 @@ describe('a dump of the browser storage without the wallet names nothing (B1)', 
     S.mature();
     await A.live.sync();
     const link = v.planPayment({ to: { kind: 'claim', expiresInSlots: 1 }, amountLamports: 150_000_000n });
-    const sent = await v.send(await v.prepare(link, { forceHeld: forced(link) }));
+    // the third payment too: held, then forced (correctness review R2: it was sent with no assertion either way)
+    expect(link.guard.verdict).toBe('hold');
+    expect(link.guard.hold?.state).toBe('held');
+    const linkSent = await v.prepare(link, { forceHeld: forced(link) });
+    expect(linkSent.plan.guard.forced).toBe(true);
+    const sent = await v.send(linkSent);
     await v.shortLink!('claim', sent.claimLink!);
     await v.shortLink!('address', v.address!(), { make: true });
     S.sim.endEpoch();
@@ -235,6 +242,16 @@ describe('a dump of the browser storage without the wallet names nothing (B1)', 
     expect(namesNothing(raw.m, ns)).toEqual([]);
     // the forced sends were recorded, and the row is sealed (namesNothing above read it as bytes that name nothing)
     expect(raw.m.get('wallet:hold-log')).toBeInstanceOf(Uint8Array);
+    // the rows with a readable name, exactly (the correctness review's ask: a list, not only a pattern). A new row
+    // here is a decision: its name is visible to whoever holds the device, whatever seals its value
+    expect([...raw.m.keys()].filter((k) => !/^v2h:[0-9a-f]{32}$/.test(k)).sort()).toEqual([
+      'easy:app:flow-record', 'easy:app:scheduled-send', 'easy:app:short-address-until', 'easy:app:short-links-made', 'easy:app:short-links-quiet',
+      'easy:app:static-address', 'wallet:depctr', 'wallet:hold-log', 'wallet:mode', 'wallet:ms', 'wallet:reqseen',
+    ]);
+    // security review L3: the hold's two rows have one length each whatever they hold (sealed: the padding is inside)
+    const sizes = (k: string) => (raw.m.get(k) as Uint8Array).length;
+    expect(sizes('wallet:hold-log')).toBeGreaterThan(65_536);
+    expect(sizes('wallet:reqseen')).toBeGreaterThan(32_768);
 
     // the same balance as 152598c2 kept it: the vault's rows under their old names, the screens' records in clear
     const old = rawStore();

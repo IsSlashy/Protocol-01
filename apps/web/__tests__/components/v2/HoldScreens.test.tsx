@@ -498,6 +498,61 @@ describe('the own withdrawal under D49', () => {
   });
 });
 
+describe('Add money from a one-time address, the default route (the correctness review\'s missing case)', () => {
+  const source = { address: '', sendDeposit: vi.fn(), oneTimeKeys: {} } as unknown as DepositSigner;
+  const fundingOf = (stop: () => void) => ({ address: 'OneTimeAddress1111111111111111111111111111111', need: 10_100_000n, door: 10_000_000n, held: 0n, state: 'waiting' as const, ask: 10_100_000n, url: null, stop });
+  function setting() {
+    const w = fakeWallet({ ready: 0n });
+    let fail: (e: unknown) => void = () => {};
+    w.deposit.mockImplementationOnce((() => new Promise<string>((_ok, no) => { fail = no; })) as never);
+    const stop = vi.fn(() => fail(Object.assign(new Error('the funding was stopped'), { code: 'funding-stopped' })));
+    const ui = (funding: ReturnType<typeof fundingOf> | null) => (
+      <PayV2Context.Provider value={{ wallet: w, depositSigner: signer, oneTimeDeposit: { source, funding, resume: vi.fn() } }}>
+        <AddMoney empty />
+      </PayV2Context.Provider>
+    );
+    return { w, stop, ui };
+  }
+  const press = () => fireEvent.click(within(screen.getByTestId('v2-add-money')).getByRole('button', { name: h.add.button }));
+
+  it('the deposit goes from the one-time address, after the hold\'s words; "use my wallet" while the address waits ends that wait with no failure line, and the next press deposits from the wallet', async () => {
+    const { w, stop, ui } = setting();
+    const r = render(ui(null));
+    fireEvent.change(screen.getByLabelText(en.v2.topup.amountLabel), { target: { value: '0.01' } });
+    expect(screen.getByTestId('v2-add-held').textContent).toContain(h.add.length);
+    await act(async () => press());
+    expect(w.deposit).toHaveBeenCalledTimes(1);
+    expect((w.deposit.mock.calls[0] as unknown[])[1]).toBe(source);
+    // the address waits for its funding
+    r.rerender(ui(fundingOf(stop)));
+    expect(screen.getByTestId('v2-funding')).toBeInTheDocument();
+    await act(async () => fireEvent.click(screen.getByTestId('v2-funding-use-wallet')));
+    expect(stop).toHaveBeenCalledTimes(1);
+    await act(async () => {});
+    expect(r.container.querySelector('.text-p01-red')).toBeNull();
+    expect(r.container.textContent).not.toContain(en.v2.topup.failed.replace('{reason}', '').trim());
+    expect(screen.queryByTestId('v2-funding')).toBeNull();
+    // the same amount, now from the connected wallet
+    r.rerender(ui(null));
+    await act(async () => press());
+    expect(w.deposit).toHaveBeenCalledTimes(2);
+    expect((w.deposit.mock.calls[1] as unknown[])[1]).toBe(signer);
+  });
+
+  it('"Stop" is not a change of route: the deposit says it stopped', async () => {
+    const { w, stop, ui } = setting();
+    const r = render(ui(null));
+    fireEvent.change(screen.getByLabelText(en.v2.topup.amountLabel), { target: { value: '0.01' } });
+    await act(async () => press());
+    r.rerender(ui(fundingOf(stop)));
+    await act(async () => fireEvent.click(screen.getByTestId('v2-funding-stop')));
+    expect(stop).toHaveBeenCalledTimes(1);
+    await act(async () => {});
+    expect(r.container.querySelector('.text-p01-red')).not.toBeNull();
+    expect(w.deposit).toHaveBeenCalledTimes(1);
+  });
+});
+
 describe('Send follows money added elsewhere (correctness review L6)', () => {
   it('a ready payment typed on Send, then a deposit from the Add money tab: the held block shows at once, with both buttons, and no Send button', async () => {
     const HELD_NOW = guard({ hold: view({ others: 0 }), reasons: [{ code: 'fresh-money', blocking: true, detail: 'x' }] });

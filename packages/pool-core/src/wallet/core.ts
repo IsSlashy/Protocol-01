@@ -788,8 +788,9 @@ export function createStyxWallet(deps: StyxWalletDeps) {
       else out = { ...seen, waitSeconds: Math.min(seen.waitSeconds ?? Number.POSITIVE_INFINITY, c ? c.at + c.cap - now() : OWN_EXIT_CAP_MAX_SECONDS) };
     }
     // The hold on money just added (founder D39 to D45, hold.ts): the one case where a send to someone else waits. A
-    // deposit of the user in its hold (or made after the request this payment answers) holds the payment; the user's
-    // own withdrawal keeps the rule above. The wait is never given (it would tell the draw): waitSeconds is null. A
+    // deposit of the user in its hold (or made after the request this payment answers) holds the payment. A payout to
+    // the connected wallet or to an own deposit wallet keeps the rule above alone; an address paid before and a funder
+    // keep the rule above and get this one too (`spared`). The wait is never given (it would tell the draw): waitSeconds is null. A
     // forced send (D39, prepare's forceHeld) leaves with the notice. Nothing here reaches the relayer or the chain.
     if (!spared) {
       const det = holdDetail(holdInput(amount, row, x.requestSeenAt, spends, pool.deposits));
@@ -1531,8 +1532,8 @@ export function createStyxWallet(deps: StyxWalletDeps) {
      * D39 (the hold on money just added): `forceHeld` sends a payment the hold holds, now. It must carry the exact
      * sentence HOLD_FORCE_ACK (what the user was told: the payment can then be matched to the money just added), the id
      * of THIS plan and a reason (what confirmed it, kept on the device only). Anything else is refused (HoldForceError):
-     * no boolean, no default. It forces the hold only: every other check and confirmation stays, and the user's own
-     * withdrawal is not forced by it.
+     * no boolean, no default. It forces the hold only: every other check and confirmation stays, and the exit guard of
+     * a withdrawal is not forced by it (a payout the exit guard still holds goes through withdraw with forceHeld).
      */
     async prepare(plan: PaymentPlan, o: { submitter?: Uint8Array; confirmSelfLink?: boolean; confirmExactExit?: boolean; forceHeld?: ForceHeld } = {}): Promise<PreparedPayment> {
       const st = prepared.get(plan.id);

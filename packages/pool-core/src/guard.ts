@@ -138,9 +138,10 @@ export interface GuardVerdict {
    */
   capped?: boolean;
   /**
-   * The hold on money just added (founder D39 to D45, hold.ts), for every payment that is not the user's own
-   * withdrawal: what a screen may show of it. Set by the wallet, never by guardSend. 'held' makes the verdict 'hold'
-   * unless the user forced the send.
+   * The hold on money just added (founder D39 to D45, hold.ts): what a screen may show of it. For every payment but a
+   * payout to the connected wallet or to one of the user's own deposit wallets (`ownExit` 'own'); an address paid
+   * before and a funder get it too (security review H1, 2026-11-19). Set by the wallet, never by guardSend. 'held'
+   * makes the verdict 'hold' unless the user forced the send.
    */
   hold?: HoldView;
   /** D39: the user forced a held payment after the explicit confirmation; it leaves, and can be matched to the deposit */
