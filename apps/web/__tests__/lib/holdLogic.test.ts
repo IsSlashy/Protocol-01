@@ -1,0 +1,273 @@
+import { describe, expect, it, vi } from 'vitest';
+import { HOLD_COUNT_MAX, HOLD_FORCE_ACK } from '@protocol-01/pool-core';
+import en from '@/i18n/en';
+import { canForce, FORCE_REASON, FORCE_SENTENCE, forceHeldFor, holdShown, holdWords, moneyHeld } from '@/lib/pay-v2/hold';
+import { scheduleSend, type ScheduleState } from '@/lib/pay-v2/scheduled';
+import type { GuardVerdict, HoldView, PaymentPlan, Payee, StyxWalletView } from '@/lib/pay-v2/core';
+
+/**
+ * The hold on money just added (founder D39 and D42 to D49), the web's own logic: what of a HoldView reaches a screen
+ * (lib/pay-v2/hold.ts), what forces a held send, and how the scheduled send waits on a hold (lib/pay-v2/scheduled.ts).
+ */
+
+const view = (o: Partial<HoldView> = {}): HoldView => ({ state: 'held', others: 7, of: 40, held: 1, afterRequest: false, ...o });
+const guard = (o: Partial<GuardVerdict> = {}): GuardVerdict => ({ verdict: 'hold', crowd: 3, threshold: 20, reasons: [], waitSeconds: null, youngNote: false, ...o });
+const plan = (g: GuardVerdict, id = 'pay:7'): PaymentPlan => ({ id, route: { route: 'v2' }, amount: 1_000_000n, to: { kind: 'static', text: 'x' }, guard: g, fee: 1n, abandonLamports: 0n });
+const t = (key: string) => key.split('.').reduce<unknown>((o, k) => (o as Record<string, unknown>)?.[k], en) as string;
+
+describe('what a screen shows of a hold (holdShown)', () => {
+  it('nothing with no view, and nothing once ready: a hold that ended never shows the count it ended at', () => {
+    expect(holdShown(null)).toEqual({ kind: 'none' });
+    expect(holdShown(undefined)).toEqual({ kind: 'none' });
+    for (const others of [0, 1, 17, 39, 40]) expect(holdShown(view({ state: 'ready', others }))).toEqual({ kind: 'none' });
+    expect(holdShown(view({ state: 'ready', afterRequest: true }))).toEqual({ kind: 'none' });
+  });
+
+  it('held: the public count of the view and the most the hold can ask for, read from the view, never written here', () => {
+    expect(holdShown(view({ others: 0 }))).toEqual({ kind: 'held', n: 0, of: 40 });
+    expect(holdShown(view({ others: 17 }))).toEqual({ kind: 'held', n: 17, of: 40 });
+    expect(holdShown(view({ others: 3, of: 20 }))).toEqual({ kind: 'held', n: 3, of: 20 });
+    expect(holdShown(view({ others: 40, of: HOLD_COUNT_MAX }))).toEqual({ kind: 'held', n: HOLD_COUNT_MAX, of: HOLD_COUNT_MAX });
+  });
+
+  it('a count above the most is shown as the most; a view that cannot be read shows nothing', () => {
+    expect(holdShown(view({ others: 55 }))).toEqual({ kind: 'held', n: 40, of: 40 });
+    for (const bad of [{ others: -1 }, { others: 1.5 }, { others: Number.NaN }, { of: 0 }, { of: -4 }, { of: 2.5 }, { others: '7' as unknown as number }])
+      expect(holdShown(view(bad))).toEqual({ kind: 'none' });
+  });
+
+  it('money added after the request: no count at all (a count would read as progress, and waiting never helps)', () => {
+    for (const others of [0, 12, 40]) expect(holdShown(view({ afterRequest: true, others }))).toEqual({ kind: 'after-request' });
+  });
+
+  it('is a function of the state, the public count, the most and the request flag alone', () => {
+    const a = holdShown(view({ held: 1 }));
+    for (const held of [0, 2, 9]) expect(holdShown(view({ held }))).toEqual(a);
+    // extra fields a later core could add never reach the screen
+    expect(holdShown({ ...view(), k: 23, waitSeconds: 4_000, endsAt: 1_800_000_000 } as HoldView)).toEqual(a);
+  });
+
+  it('the words: one sentence whatever the count, with the two figures of the view and no other', () => {
+    const w = holdWords(t, holdShown(view({ others: 17 })))!;
+    expect(w.line).toBe(en.hold.line.held.replace('{n}', '17').replace('{of}', '40'));
+    expect(w.line.match(/\d+/g)).toEqual(['17', '40']);
+    expect(w.notes).toEqual([en.hold.line.secret, en.hold.line.notPeople, en.hold.line.share]);
+    for (const n of w.notes) expect(n).not.toMatch(/\d/);
+    // the same sentence at 0, in the middle and at the most: the screen never says which condition is missing
+    const shape = (n: number) => holdWords(t, holdShown(view({ others: n })))!.line.replace(String(n), 'N');
+    expect(new Set([0, 1, 20, 39].map(shape)).size).toBe(1);
+    expect(holdWords(t, holdShown(view({ others: 40 })))!.notes).toEqual(w.notes);
+    const r = holdWords(t, holdShown(view({ afterRequest: true })))!;
+    expect(r.line).toBe(en.hold.line.afterRequest);
+    expect(`${r.line} ${r.notes.join(' ')}`).not.toMatch(/\d/);
+    expect(holdWords(t, { kind: 'none' })).toBeNull();
+  });
+});
+
+describe('which payment the hold holds (moneyHeld)', () => {
+  it('a hold verdict that carries a held view', () => {
+    const v = view();
+    expect(moneyHeld(plan(guard({ hold: v })))).toBe(v);
+  });
+  it('not the user\'s own withdrawal (its verdict carries no view), not a payment that may leave, not a forced one', () => {
+    expect(moneyHeld(plan(guard()))).toBeNull();
+    expect(moneyHeld(plan(guard({ hold: view({ state: 'ready' }) })))).toBeNull();
+    expect(moneyHeld(plan(guard({ verdict: 'send', hold: view() })))).toBeNull();
+    expect(moneyHeld(plan(guard({ verdict: 'send', hold: view(), forced: true, notice: true })))).toBeNull();
+    expect(moneyHeld(null)).toBeNull();
+  });
+});
+
+describe('the forced send (D39): only the sentence the user ticked forces anything', () => {
+  const held = plan(guard({ hold: view() }), 'pay:abc');
+  it('the sentence shown is pool-core\'s, unchanged', () => {
+    expect(FORCE_SENTENCE).toBe(HOLD_FORCE_ACK);
+  });
+  it('with the sentence: the core\'s forceHeld, with this plan\'s id and a reason the core accepts', () => {
+    const f = forceHeldFor(held, HOLD_FORCE_ACK, 'send')!;
+    expect(f).toEqual({ ack: HOLD_FORCE_ACK, planId: 'pay:abc', reason: FORCE_REASON.send });
+    for (const r of Object.values(FORCE_REASON)) {
+      expect(r.trim().length).toBeGreaterThan(0);
+      expect(r.length).toBeLessThanOrEqual(200);
+    }
+  });
+  it('anything else forces nothing: a boolean, an empty string, another case, a trailing space, null', () => {
+    for (const bad of [true, '', HOLD_FORCE_ACK.toUpperCase(), `${HOLD_FORCE_ACK} `, 'yes', null, undefined])
+      expect(forceHeldFor(held, bad as never, 'send')).toBeNull();
+  });
+  it('a payment the hold does not hold is never forced (an own withdrawal, a payment that may leave)', () => {
+    expect(forceHeldFor(plan(guard()), HOLD_FORCE_ACK, 'send')).toBeNull();
+    expect(forceHeldFor(plan(guard({ verdict: 'send', hold: view({ state: 'ready' }) })), HOLD_FORCE_ACK, 'send')).toBeNull();
+  });
+  it('the dialog\'s button is live only once the sentence is ticked and nothing is being sent', () => {
+    expect(canForce({ ticked: false, busy: false })).toBe(false);
+    expect(canForce({ ticked: true, busy: true })).toBe(false);
+    expect(canForce({ ticked: false, busy: true })).toBe(false);
+    expect(canForce({ ticked: true, busy: false })).toBe(true);
+  });
+});
+
+/* ---------------- the scheduled send under a hold ---------------- */
+
+const REQUEST: Payee = { kind: 'request', text: 'req-text' };
+
+function schedWallet(guards: GuardVerdict[]) {
+  const listeners = new Set<(e: { kind: string }) => void>();
+  const order: string[] = [];
+  let n = 0;
+  const w = {
+    order,
+    balance: vi.fn(() => ({ totalLamports: 0n, v1: { notes: [], lamports: 0n }, v2: { ready: 0n, maturing: [], lamports: 0n }, backup: { backedLamports: 0n, unbackedLamports: 0n, notInOnlineCopyLamports: 0n, lastBackupAt: null, warning: false, blockNewNotes: false } })),
+    poolParams: vi.fn(),
+    planPayment: vi.fn((o: { to: Payee; amountLamports: bigint }) => {
+      order.push('plan');
+      const g = guards.length > 1 ? guards.shift()! : guards[0];
+      return { ...plan(g, `pay:${++n}`), to: o.to, amount: o.amountLamports };
+    }),
+    prepare: vi.fn(async (p: PaymentPlan, o?: { forceHeld?: unknown }) => {
+      order.push(o?.forceHeld ? 'prepare-forced' : 'prepare');
+      const forced = o?.forceHeld ? { ...p, guard: { ...p.guard, verdict: 'send' as const, forced: true, notice: true } } : p;
+      return { plan: forced, proofStartedAt: 1, cancel: vi.fn() };
+    }),
+    send: vi.fn(async () => (order.push('send'), { planId: 'x', attempts: 1, slot: 9n })),
+    createRequest: vi.fn(),
+    deposit: vi.fn(async () => (order.push('deposit'), 'sig')),
+    requestSeen: vi.fn(() => (order.push('requestSeen'), 1)),
+    on: vi.fn((l: (e: { kind: string }) => void) => (listeners.add(l), () => listeners.delete(l))),
+    emit: () => [...listeners].forEach((l) => l({ kind: 'noteReady' })),
+  };
+  return w as unknown as StyxWalletView & typeof w;
+}
+const signer = { address: 'A', sendDeposit: vi.fn(async () => 'sig') };
+const flush = async () => { for (let i = 0; i < 20; i++) await Promise.resolve(); };
+
+describe('the scheduled send under the hold', () => {
+  const HELD = guard({ hold: view({ others: 5 }) });
+  const SEND = guard({ verdict: 'send', waitSeconds: 0, hold: view({ state: 'ready', others: 40, held: 0 }) });
+
+  it('waits on the hold with the hold\'s public view, proves nothing and sends nothing; it leaves by itself, unforced, once ready', async () => {
+    vi.useFakeTimers();
+    try {
+      const w = schedWallet([HELD, HELD, SEND]);
+      const states: ScheduleState[] = [];
+      const run = scheduleSend({ wallet: w, signer, to: { kind: 'static', text: 's' }, amountLamports: 5n, pieces: [], onState: (s) => states.push(s), recheckMs: 30_000 });
+      await flush();
+      expect(states.at(-1)).toEqual({ phase: 'waiting', waitSeconds: null, reason: 'hold', hold: HELD.hold });
+      expect(w.prepare).not.toHaveBeenCalled();
+      expect(w.send).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(30_000);
+      expect(w.planPayment).toHaveBeenCalledTimes(2);
+      expect(w.send).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(30_000);
+      await run.done;
+      expect(w.prepare).toHaveBeenCalledTimes(1);
+      expect(w.prepare.mock.calls[0]).toHaveLength(1);
+      expect(states.at(-1)).toMatchObject({ phase: 'sent' });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('asks the core again at one pace, held by the hold or by an own withdrawal\'s crowd: the page behaves the same', async () => {
+    vi.useFakeTimers();
+    try {
+      const looks = async (g: GuardVerdict) => {
+        const w = schedWallet([g]);
+        const run = scheduleSend({ wallet: w, signer, to: { kind: 'static', text: 's' }, amountLamports: 5n, pieces: [], onState: () => {}, recheckMs: 30_000 });
+        await flush();
+        await vi.advanceTimersByTimeAsync(10 * 30_000);
+        run.cancel();
+        await run.done;
+        return w.planPayment.mock.calls.length;
+      };
+      const byHold = await looks(HELD);
+      expect(byHold).toBe(11);
+      expect(await looks(guard({ hold: view({ afterRequest: true }) }))).toBe(byHold);
+      expect(await looks(guard({ waitSeconds: null }))).toBe(byHold);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('forceNow with the ticked sentence: the core\'s forced send, with the id of the plan it forces, sent with the plan prepare returned', async () => {
+    const w = schedWallet([HELD]);
+    const states: ScheduleState[] = [];
+    const run = scheduleSend({ wallet: w, signer, to: { kind: 'static', text: 's' }, amountLamports: 5n, pieces: [], onState: (s) => states.push(s), recheckMs: 3_600_000 });
+    await flush();
+    run.forceNow(HOLD_FORCE_ACK, 'scheduled');
+    await run.done;
+    const [planned, opt] = w.prepare.mock.calls[0] as [PaymentPlan, { forceHeld: { ack: string; planId: string; reason: string } }];
+    expect(opt.forceHeld).toEqual({ ack: HOLD_FORCE_ACK, planId: planned.id, reason: FORCE_REASON.scheduled });
+    expect(planned.id).toBe('pay:2');
+    const sent = (w.send.mock.calls[0] as unknown as [{ plan: PaymentPlan }, { mode: string }]);
+    expect(sent[0].plan.guard.forced).toBe(true);
+    expect(sent[1]).toEqual({ mode: 'immediate' });
+    expect(states.at(-1)).toMatchObject({ phase: 'sent' });
+  });
+
+  it('forceNow with anything but the sentence forces nothing: the send keeps waiting', async () => {
+    vi.useFakeTimers();
+    try {
+      const w = schedWallet([HELD]);
+      const states: ScheduleState[] = [];
+      const run = scheduleSend({ wallet: w, signer, to: { kind: 'static', text: 's' }, amountLamports: 5n, pieces: [], onState: (s) => states.push(s), recheckMs: 30_000 });
+      await flush();
+      for (const bad of ['', 'true', HOLD_FORCE_ACK.toUpperCase()]) run.forceNow(bad, 'scheduled');
+      await vi.advanceTimersByTimeAsync(90_000);
+      expect(w.prepare).not.toHaveBeenCalled();
+      expect(w.send).not.toHaveBeenCalled();
+      expect(states.at(-1)).toMatchObject({ phase: 'waiting', reason: 'hold' });
+      run.cancel();
+      await run.done;
+      expect(states.at(-1)).toMatchObject({ phase: 'cancelled' });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('a send that is ready by the time the force is read leaves as any other: not forced, nothing recorded as forced', async () => {
+    const w = schedWallet([HELD, SEND]);
+    const run = scheduleSend({ wallet: w, signer, to: { kind: 'static', text: 's' }, amountLamports: 5n, pieces: [], onState: () => {}, recheckMs: 3_600_000 });
+    await flush();
+    run.forceNow(HOLD_FORCE_ACK, 'scheduled');
+    await run.done;
+    expect(w.order.filter((x) => x.startsWith('prepare'))).toEqual(['prepare']);
+  });
+
+  it('an own withdrawal held by its crowd is never forced by forceNow (the hold\'s force is the hold\'s alone)', async () => {
+    vi.useFakeTimers();
+    try {
+      const w = schedWallet([guard({ waitSeconds: 600 })]);
+      const states: ScheduleState[] = [];
+      const run = scheduleSend({ wallet: w, signer, to: { kind: 'address', address: 'A' }, amountLamports: 5n, pieces: [], onState: (s) => states.push(s), recheckMs: 30_000 });
+      await flush();
+      expect(states.at(-1)).toEqual({ phase: 'waiting', waitSeconds: 600, reason: 'crowd' });
+      run.forceNow(HOLD_FORCE_ACK, 'scheduled');
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(w.prepare).not.toHaveBeenCalled();
+      run.cancel();
+      await run.done;
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('D47: a request is told to the wallet before the deposit this send makes, and says when waiting never helps', async () => {
+    const after = guard({ hold: view({ afterRequest: true }) });
+    const w = schedWallet([after]);
+    const states: ScheduleState[] = [];
+    const run = scheduleSend({ wallet: w, signer, to: REQUEST, amountLamports: 5n, pieces: [10n], onState: (s) => states.push(s), recheckMs: 3_600_000 });
+    await flush();
+    expect(w.requestSeen).toHaveBeenCalledWith('req-text');
+    expect(w.order.slice(0, 3)).toEqual(['requestSeen', 'deposit', 'plan']);
+    const last = states.at(-1) as Extract<ScheduleState, { phase: 'waiting' }>;
+    expect(last.reason).toBe('hold');
+    expect(last.hold?.afterRequest).toBe(true);
+    run.cancel();
+    await run.done;
+    // a payee that is not a request tells the wallet of none
+    const w2 = schedWallet([SEND]);
+    await scheduleSend({ wallet: w2, signer, to: { kind: 'static', text: 's' }, amountLamports: 5n, pieces: [], onState: () => {} }).done;
+    expect(w2.requestSeen).not.toHaveBeenCalled();
+  });
+});

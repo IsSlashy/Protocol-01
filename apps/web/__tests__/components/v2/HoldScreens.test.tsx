@@ -1,0 +1,557 @@
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import type { Connection, PublicKey } from '@solana/web3.js';
+import { HOLD_COUNT_MAX, HOLD_FORCE_ACK, OWN_EXIT_CAP_MAX_SECONDS } from '@protocol-01/pool-core';
+import en from '@/i18n/en';
+import AppV2 from '@/components/pay/v2/AppV2';
+import AddMoney from '@/components/pay/v2/AddMoney';
+import FreeAmountSend from '@/components/pay/v2/FreeAmountSend';
+import ForceSendDialog from '@/components/pay/v2/ForceSendDialog';
+import HoldLine, { BalanceHold } from '@/components/pay/v2/HoldLine';
+import { FORCE_REASON } from '@/lib/pay-v2/hold';
+import { PayV2Context, type PayV2Value } from '@/lib/pay-v2/wire';
+import type { DepositSigner, GuardVerdict, HoldView, PaymentPlan, StyxWalletView } from '@/lib/pay-v2/core';
+
+/**
+ * The web screens of the hold on money just added (founder D39 and D42 to D49): "Add money" first, the hold line, the
+ * forced send behind its dialog, the own withdrawal's line, and what none of them may show or send.
+ */
+
+vi.mock('@/lib/privacy/shieldClient', async (importOriginal) => ({
+  ...(await importOriginal<Record<string, unknown>>()),
+  loadEncryptedNotes: async () => [],
+  knownSpentNoteKeys: async () => ({ keys: new Set<string>(), staleWorker: false, lostSession: false }),
+  resolveSpentNotes: async () => ({ spent: [] }),
+  scanPool: async () => ({ notes: [], shieldedBalance: 0, poolSizes: [], complete: true }),
+  scanPoolLocal: async () => ({ kind: 'poolScanLocal', notes: [], skipped: 0 }),
+  loadPayouts: async () => [],
+}));
+vi.mock('@/lib/pay/handoffs', () => ({
+  HANDOFFS_CHANGED_EVENT: 'p01:handoffs-changed',
+  handoffKeys: async () => ({ keys: new Set<string>(), staleWorker: false, lostSession: false }),
+  recordHandoff: async () => undefined,
+  forgetHandoff: async () => undefined,
+}));
+
+const h = en.hold;
+const s = en.v2.send;
+const SOL = 1_000_000_000n;
+const ADDRESS = '7gWpzSZALYz3Um8G7yUxaT6Av2tvw1Cn6VAhSZSB6QmU';
+// an open Styx request (it names no amount): a payment to someone else
+const OPEN = (() => {
+  const raw = Uint8Array.from({ length: 233 }, (_, i) => (i === 0 ? 1 : 7));
+  raw.fill(0, 217, 225);
+  return Buffer.from(raw).toString('base64url');
+})();
+
+const view = (o: Partial<HoldView> = {}): HoldView => ({ state: 'held', others: 7, of: 40, held: 1, afterRequest: false, ...o });
+const READY = view({ state: 'ready', others: 40, held: 0 });
+const guard = (o: Partial<GuardVerdict> = {}): GuardVerdict => ({ verdict: 'hold', crowd: 3, threshold: 20, reasons: [], waitSeconds: null, youngNote: false, ...o });
+const SENDS: GuardVerdict = { verdict: 'send', crowd: 41, threshold: 20, reasons: [], waitSeconds: 0, youngNote: false, hold: READY };
+
+function fakeWallet(o: { guards?: GuardVerdict[]; ready?: bigint; money?: HoldView | null } = {}) {
+  const listeners = new Set<(e: { kind: string }) => void>();
+  const guards = [...(o.guards ?? [SENDS])];
+  let n = 0;
+  const ready = o.ready ?? 2n * SOL;
+  const w = {
+    balance: vi.fn(() => ({
+      totalLamports: ready,
+      v1: { notes: [], lamports: 0n },
+      v2: { ready, maturing: [], lamports: ready },
+      backup: { backedLamports: 0n, unbackedLamports: 0n, notInOnlineCopyLamports: 0n, lastBackupAt: null, warning: false, blockNewNotes: false },
+    })),
+    poolParams: vi.fn(() => ({ F: 650_000n, V_min: 2_250_000n, V_exit: 1_600_000n, C_note: 10n * SOL, doors: [SOL, 500_000_000n, 100_000_000n, 10_000_000n, 5_000_000n] })),
+    planPayment: vi.fn((p: { to: PaymentPlan['to']; amountLamports: bigint }) => {
+      const g = guards.length > 1 ? guards.shift()! : guards[0];
+      return { id: `pay:${++n}`, route: { route: 'v2' }, amount: p.amountLamports, to: p.to, guard: g, fee: 650_000n, abandonLamports: 0n } as PaymentPlan;
+    }),
+    prepare: vi.fn(async (plan: PaymentPlan, opt?: { forceHeld?: unknown }) => ({
+      plan: opt?.forceHeld ? { ...plan, guard: { ...plan.guard, verdict: 'send' as const, forced: true, notice: true } } : plan,
+      proofStartedAt: 1,
+      cancel: vi.fn(),
+    })),
+    send: vi.fn(async () => ({ planId: 'pay', attempts: 1, slot: 4242n })),
+    createRequest: vi.fn(),
+    deposit: vi.fn(async () => 'sig'),
+    planPaymentTopUp: vi.fn(() => [10_000_000n]),
+    moneyHold: vi.fn(() => (o.money === undefined ? READY : (o.money as HoldView))),
+    requestSeen: vi.fn(() => 1),
+    withdraw: vi.fn(),
+    on: vi.fn((l: (e: { kind: string }) => void) => (listeners.add(l), () => listeners.delete(l))),
+    emit: (kind = 'noteReady') => [...listeners].forEach((l) => l({ kind })),
+  };
+  return w as unknown as StyxWalletView & typeof w;
+}
+const signer: DepositSigner = { address: ADDRESS, sendDeposit: vi.fn(async () => 'sig') };
+
+function renderSend(wallet: StyxWalletView, to = OPEN, amount = '0.5', depositSigner: DepositSigner | null = null) {
+  const r = render(
+    <PayV2Context.Provider value={{ wallet, depositSigner }}>
+      <FreeAmountSend />
+    </PayV2Context.Provider>,
+  );
+  fireEvent.change(screen.getByLabelText(s.amountLabel), { target: { value: amount } });
+  fireEvent.change(screen.getByLabelText(s.toLabel), { target: { value: to } });
+  return r;
+}
+const connection = { rpcEndpoint: 'https://fake.test', getBalance: async () => 0, getAccountInfo: async () => null, getMultipleAccountsInfo: async (k: unknown[]) => k.map(() => null) } as unknown as Connection;
+const OWNER = { toBase58: () => ADDRESS, equals: () => false } as unknown as PublicKey;
+function renderApp(value: PayV2Value) {
+  return render(
+    <PayV2Context.Provider value={value}>
+      <AppV2 meta="meta-1" owner={OWNER} connection={connection} signOne={null} token="SOL" walletButton={<button>wallet</button>} />
+    </PayV2Context.Provider>,
+  );
+}
+const activeTab = () => document.querySelector('.styx-app-tab[data-active="true"]')!.textContent;
+const HELD_LINE = (n: number, of = 40) => h.line.held.replace('{n}', String(n)).replace('{of}', String(of));
+
+afterEach(() => {
+  vi.clearAllMocks();
+  vi.useRealTimers();
+});
+
+describe('the hold line', () => {
+  it('held: "N of 40" from the view, with the folded notes; the count is in the text and nowhere else in the page', () => {
+    const { container } = render(<HoldLine view={view({ others: 17 })} />);
+    const line = screen.getByTestId('v2-hold-line');
+    expect(line.querySelector('p')!.textContent).toBe(HELD_LINE(17));
+    for (const note of [h.line.secret, h.line.notPeople, h.line.share]) expect(line.textContent).toContain(note);
+    // no attribute of any element carries a figure (no data-n, no title, no aria value, no progress element)
+    for (const el of container.querySelectorAll('*'))
+      for (const a of el.attributes) expect(`${a.name}=${a.value}`).not.toMatch(a.name === 'class' ? /17/ : /(17|40)/);
+    expect(container.querySelector('progress, meter, [role="progressbar"], time')).toBeNull();
+    expect(container.textContent!.match(/\d+/g)).toEqual(['17', '40']);
+  });
+
+  it('the five states: nothing with no deposit in play, 0 of 40 while the deposit is on its way, N of 40, the request case with no count, nothing once ready', () => {
+    const r = render(<HoldLine view={view({ state: 'ready', others: 40, held: 0 })} />);
+    expect(r.container.textContent).toBe('');
+    r.rerender(<HoldLine view={view({ others: 0 })} />);
+    expect(screen.getByTestId('v2-hold-line').querySelector('p')!.textContent).toBe(HELD_LINE(0));
+    r.rerender(<HoldLine view={view({ others: 23 })} />);
+    expect(screen.getByTestId('v2-hold-line').querySelector('p')!.textContent).toBe(HELD_LINE(23));
+    r.rerender(<HoldLine view={view({ others: 23, afterRequest: true })} />);
+    expect(screen.getByTestId('v2-hold-line').querySelector('p')!.textContent).toBe(h.line.afterRequest);
+    expect(r.container.textContent).not.toMatch(/\d/);
+    // ready after a hold: nothing, never the count frozen at the moment it ended
+    r.rerender(<HoldLine view={view({ state: 'ready', others: 23, held: 0 })} />);
+    expect(r.container.textContent).toBe('');
+    r.rerender(<HoldLine view={null} />);
+    expect(r.container.textContent).toBe('');
+  });
+
+  it('under the private balance: read from the wallet (local), drawn again at the core\'s events only, no timer of its own', () => {
+    vi.useFakeTimers();
+    let money: HoldView = view({ others: 2 });
+    const w = fakeWallet();
+    w.moneyHold.mockImplementation(() => money);
+    render(
+      <PayV2Context.Provider value={{ wallet: w, depositSigner: null }}>
+        <BalanceHold />
+      </PayV2Context.Provider>,
+    );
+    expect(screen.getByTestId('v2-balance-hold').querySelector('p')!.textContent).toBe(HELD_LINE(2));
+    const calls = w.moneyHold.mock.calls.length;
+    act(() => void vi.advanceTimersByTime(600_000));
+    expect(w.moneyHold.mock.calls.length).toBe(calls);
+    money = view({ others: 3 });
+    act(() => w.emit());
+    expect(screen.getByTestId('v2-balance-hold').querySelector('p')!.textContent).toBe(HELD_LINE(3));
+    money = READY;
+    act(() => w.emit());
+    expect(screen.queryByTestId('v2-balance-hold')).toBeNull();
+  });
+
+  it('a core with no hold, or a balance that is not open, shows no line and breaks nothing', () => {
+    const w = fakeWallet();
+    delete (w as Partial<typeof w>).moneyHold;
+    const r = render(
+      <PayV2Context.Provider value={{ wallet: w, depositSigner: null }}>
+        <BalanceHold />
+      </PayV2Context.Provider>,
+    );
+    expect(r.container.textContent).toBe('');
+    const locked = fakeWallet();
+    locked.moneyHold.mockImplementation(() => {
+      throw new Error('locked');
+    });
+    r.rerender(
+      <PayV2Context.Provider value={{ wallet: locked, depositSigner: null }}>
+        <BalanceHold />
+      </PayV2Context.Provider>,
+    );
+    expect(r.container.textContent).toBe('');
+  });
+});
+
+describe('the forced send\'s dialog (D39)', () => {
+  it('says what the user gives up before anything else, shows the exact sentence, and sends nothing until it is ticked', () => {
+    const onConfirm = vi.fn();
+    const onClose = vi.fn();
+    render(<ForceSendDialog afterRequest={false} onConfirm={onConfirm} onClose={onClose} />);
+    const dialog = screen.getByRole('dialog');
+    const text = dialog.textContent!;
+    // the order on screen: the title, what is given up, what does not change, what waiting does, the sentence, the buttons
+    const at = (x: string) => text.indexOf(x);
+    expect(at(h.force.title)).toBe(0);
+    expect(at(h.force.giveUp)).toBeGreaterThan(0);
+    expect(at(h.force.giveUp)).toBeLessThan(at(h.force.keep));
+    expect(at(h.force.keep)).toBeLessThan(at(h.force.wait));
+    expect(at(h.force.wait)).toBeLessThan(at(HOLD_FORCE_ACK));
+    expect(at(HOLD_FORCE_ACK)).toBeLessThan(text.lastIndexOf(h.force.confirm));
+    expect(screen.getByTestId('v2-force-sentence').textContent).toBe(HOLD_FORCE_ACK);
+    const tick = screen.getByTestId('v2-force-tick') as HTMLInputElement;
+    const confirm = screen.getByTestId('v2-force-confirm') as HTMLButtonElement;
+    expect(tick.checked).toBe(false);
+    expect(confirm).toBeDisabled();
+    fireEvent.click(confirm);
+    fireEvent.keyDown(dialog, { key: 'Enter' });
+    expect(onConfirm).not.toHaveBeenCalled();
+    fireEvent.click(tick);
+    expect(confirm).toBeEnabled();
+    fireEvent.keyDown(dialog, { key: 'Enter' });
+    expect(onConfirm).not.toHaveBeenCalled();
+    fireEvent.click(confirm);
+    expect(onConfirm).toHaveBeenCalledTimes(1);
+    expect(onConfirm).toHaveBeenCalledWith(HOLD_FORCE_ACK);
+    expect(onClose).not.toHaveBeenCalled();
+  });
+
+  it('no dark pattern either way: the two buttons have one style, the sending one is not first and not the default; unticking takes it back; Escape and the other button close', () => {
+    const onConfirm = vi.fn();
+    const onClose = vi.fn();
+    render(<ForceSendDialog afterRequest={false} onConfirm={onConfirm} onClose={onClose} />);
+    const cancel = screen.getByTestId('v2-force-cancel');
+    const confirm = screen.getByTestId('v2-force-confirm');
+    expect(cancel.className).toBe(confirm.className);
+    expect(cancel.className).not.toContain('btn-primary');
+    expect(cancel.compareDocumentPosition(confirm) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(confirm.getAttribute('type')).toBe('button');
+    expect(document.activeElement).not.toBe(confirm);
+    expect(screen.getByRole('dialog').querySelector('[autofocus]')).toBeNull();
+    const tick = screen.getByTestId('v2-force-tick');
+    fireEvent.click(tick);
+    fireEvent.click(tick);
+    expect(confirm).toBeDisabled();
+    fireEvent.click(cancel);
+    fireEvent.keyDown(screen.getByRole('dialog'), { key: 'Escape' });
+    expect(onClose).toHaveBeenCalledTimes(2);
+    expect(onConfirm).not.toHaveBeenCalled();
+    expect(cancel.textContent).toBe(h.force.cancel);
+  });
+
+  it('money added after the request: the dialog says that waiting does not help, and the other button says "Do not send"', () => {
+    render(<ForceSendDialog afterRequest onConfirm={vi.fn()} onClose={vi.fn()} />);
+    expect(screen.getByTestId('v2-force-wait').textContent).toBe(h.force.waitAfterRequest);
+    expect(screen.getByTestId('v2-force-cancel').textContent).toBe(h.force.cancelAfterRequest);
+    expect(screen.getByTestId('v2-force-giveup').textContent).toBe(h.force.giveUp);
+  });
+
+  it('while a send runs nothing in it can be pressed', () => {
+    const onConfirm = vi.fn();
+    const onClose = vi.fn();
+    render(<ForceSendDialog afterRequest={false} busy onConfirm={onConfirm} onClose={onClose} />);
+    expect(screen.getByTestId('v2-force-tick')).toBeDisabled();
+    expect(screen.getByTestId('v2-force-confirm')).toBeDisabled();
+    fireEvent.keyDown(screen.getByRole('dialog'), { key: 'Escape' });
+    expect(onClose).not.toHaveBeenCalled();
+  });
+});
+
+describe('Send: a payment the hold holds', () => {
+  const HELD = guard({ hold: view({ others: 7 }), reasons: [{ code: 'fresh-money', blocking: true, detail: 'x' }] });
+
+  it('shows the hold line and the two ways on, of one style; nothing is proved, nothing is sent, no Send button', async () => {
+    const w = fakeWallet({ guards: [HELD] });
+    renderSend(w);
+    const block = await screen.findByTestId('v2-money-hold');
+    expect(block.textContent).toContain(h.send.heldTitle);
+    expect(screen.getByTestId('v2-hold-line').querySelector('p')!.textContent).toBe(HELD_LINE(7));
+    const wait = screen.getByTestId('v2-hold-wait');
+    const now = screen.getByTestId('v2-hold-now');
+    expect(wait.className).toBe(now.className);
+    expect(wait.textContent).toBe(h.send.waitButton);
+    expect(now.textContent).toBe(h.send.nowButton);
+    expect(screen.queryByRole('button', { name: s.button })).toBeNull();
+    // the own withdrawal's screen is not this one
+    for (const id of ['v2-guard-hold', 'v2-own-cap', 'v2-own-withdraw']) expect(screen.queryByTestId(id)).toBeNull();
+    await act(async () => {});
+    expect(w.prepare).not.toHaveBeenCalled();
+    expect(w.send).not.toHaveBeenCalled();
+    expect(w.withdraw).not.toHaveBeenCalled();
+  });
+
+  it('"Send now": the dialog, the ticked sentence, then the core\'s forced send with this plan\'s id, and the payment leaves once', async () => {
+    const w = fakeWallet({ guards: [HELD] });
+    renderSend(w);
+    fireEvent.click(await screen.findByTestId('v2-hold-now'));
+    expect(screen.getByTestId('v2-force-dialog')).toBeInTheDocument();
+    expect(w.prepare).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByTestId('v2-force-tick'));
+    await act(async () => fireEvent.click(screen.getByTestId('v2-force-confirm')));
+    await waitFor(() => expect(w.send).toHaveBeenCalledTimes(1));
+    const [planned, opt] = w.prepare.mock.calls[0] as unknown as [PaymentPlan, { forceHeld: unknown }];
+    expect(opt.forceHeld).toEqual({ ack: HOLD_FORCE_ACK, planId: planned.id, reason: FORCE_REASON.send });
+    expect(w.prepare).toHaveBeenCalledTimes(1);
+    const sent = w.send.mock.calls[0] as unknown as [{ plan: PaymentPlan }, { mode: string }];
+    expect(sent[0].plan.guard.forced).toBe(true);
+    expect(sent[1]).toEqual({ mode: 'immediate' });
+    expect(await screen.findByText(s.sentBody.replace('{slot}', '4242'))).toBeInTheDocument();
+    expect(w.send).toHaveBeenCalledTimes(1);
+  });
+
+  it('closing the dialog, or leaving the sentence unticked, forces nothing; a new amount asks again', async () => {
+    const w = fakeWallet({ guards: [HELD] });
+    renderSend(w);
+    fireEvent.click(await screen.findByTestId('v2-hold-now'));
+    fireEvent.click(screen.getByTestId('v2-force-confirm'));
+    fireEvent.click(screen.getByTestId('v2-force-cancel'));
+    expect(screen.queryByTestId('v2-force-dialog')).toBeNull();
+    await act(async () => {});
+    expect(w.prepare).not.toHaveBeenCalled();
+    // confirmed for 0.5, then the amount changes before the proof is used: the new payment is held again, not forced
+    let release: (v: unknown) => void = () => {};
+    w.prepare.mockImplementationOnce(() => new Promise((r) => { release = r; }) as never);
+    fireEvent.click(screen.getByTestId('v2-hold-now'));
+    fireEvent.click(screen.getByTestId('v2-force-tick'));
+    await act(async () => fireEvent.click(screen.getByTestId('v2-force-confirm')));
+    expect(w.prepare).toHaveBeenCalledTimes(1);
+    expect(screen.getByTestId('v2-hold-forced').textContent).toContain(h.send.forcedReady);
+    await act(async () => fireEvent.change(screen.getByLabelText(s.amountLabel), { target: { value: '0.6' } }));
+    await act(async () => release({ plan: {}, proofStartedAt: 1, cancel: vi.fn() }));
+    expect(await screen.findByTestId('v2-money-hold')).toBeInTheDocument();
+    expect(screen.queryByTestId('v2-hold-forced')).toBeNull();
+    expect(w.prepare).toHaveBeenCalledTimes(1);
+    expect(w.send).not.toHaveBeenCalled();
+  });
+
+  it('"Go back to waiting" while the forced proof is made takes the force back: nothing leaves', async () => {
+    const w = fakeWallet({ guards: [HELD] });
+    const cancel = vi.fn();
+    let release: (v: unknown) => void = () => {};
+    w.prepare.mockImplementationOnce(() => new Promise((r) => { release = r; }) as never);
+    renderSend(w);
+    fireEvent.click(await screen.findByTestId('v2-hold-now'));
+    fireEvent.click(screen.getByTestId('v2-force-tick'));
+    await act(async () => fireEvent.click(screen.getByTestId('v2-force-confirm')));
+    await act(async () => fireEvent.click(screen.getByTestId('v2-hold-forced-undo')));
+    await act(async () => release({ plan: { guard: { forced: true } }, proofStartedAt: 1, cancel }));
+    expect(cancel).toHaveBeenCalledTimes(1);
+    expect(w.send).not.toHaveBeenCalled();
+    expect(screen.getByTestId('v2-money-hold')).toBeInTheDocument();
+  });
+
+  it('"Send when the hold ends": the scheduled send waits with the same line, sends nothing, and leaves unforced once the hold ends', async () => {
+    const w = fakeWallet({ guards: [HELD, HELD, HELD, SENDS] });
+    renderSend(w);
+    await act(async () => fireEvent.click(await screen.findByTestId('v2-hold-wait')));
+    const held = await screen.findByTestId('v2-schedule-held');
+    expect(held.querySelector('p')!.textContent).toBe(HELD_LINE(7));
+    expect(screen.getByTestId('v2-schedule-state').textContent).toContain(h.send.waiting);
+    expect(screen.getByText(h.send.keepOpen)).toBeInTheDocument();
+    expect(screen.getByTestId('v2-schedule-cancel')).toBeInTheDocument();
+    expect(w.prepare).not.toHaveBeenCalled();
+    // the next looks of the scheduler (woken by the core's events): still held, then ready
+    await act(async () => w.emit());
+    expect(w.send).not.toHaveBeenCalled();
+    await act(async () => w.emit());
+    await waitFor(() => expect(w.send).toHaveBeenCalledTimes(1));
+    expect(w.prepare.mock.calls.at(-1)).toHaveLength(1);
+    expect(await screen.findByText(s.sentBody.replace('{slot}', '4242'))).toBeInTheDocument();
+  });
+
+  it('a scheduled send that is held can be sent now, behind the same dialog', async () => {
+    const w = fakeWallet({ guards: [HELD] });
+    renderSend(w);
+    await act(async () => fireEvent.click(await screen.findByTestId('v2-hold-wait')));
+    fireEvent.click(await screen.findByTestId('v2-schedule-now'));
+    expect(w.prepare).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByTestId('v2-force-tick'));
+    await act(async () => fireEvent.click(screen.getByTestId('v2-force-confirm')));
+    await waitFor(() => expect(w.send).toHaveBeenCalledTimes(1));
+    const [planned, opt] = w.prepare.mock.calls[0] as unknown as [PaymentPlan, { forceHeld: unknown }];
+    expect(opt.forceHeld).toEqual({ ack: HOLD_FORCE_ACK, planId: planned.id, reason: FORCE_REASON.scheduled });
+  });
+
+  it('money added after the request: no count, no "wait" offered (waiting never helps), only "Send now" behind its dialog', async () => {
+    const AFTER = guard({ hold: view({ others: 31, afterRequest: true }), reasons: [{ code: 'after-request', blocking: true, detail: 'x' }] });
+    const w = fakeWallet({ guards: [AFTER] });
+    renderSend(w);
+    const block = await screen.findByTestId('v2-money-hold');
+    expect(w.requestSeen).toHaveBeenCalledWith(OPEN);
+    expect(screen.getByTestId('v2-hold-line').querySelector('p')!.textContent).toBe(h.line.afterRequest);
+    expect(block.textContent).toContain(h.line.afterRequestWays);
+    expect(block.textContent).not.toMatch(/\d/);
+    expect(screen.queryByTestId('v2-hold-wait')).toBeNull();
+    fireEvent.click(screen.getByTestId('v2-hold-now'));
+    expect(screen.getByTestId('v2-force-wait').textContent).toBe(h.force.waitAfterRequest);
+  });
+
+  it('a send that adds money first says, before the deposit, that this money is held; for a request, that it is never ready for it', async () => {
+    const w = fakeWallet({ ready: 0n });
+    const r = renderSend(w, ADDRESS, '0.5', signer);
+    expect((await screen.findByTestId('v2-schedule-hold')).textContent).toBe(h.send.oneGo);
+    expect(w.deposit).not.toHaveBeenCalled();
+    r.unmount();
+    renderSend(fakeWallet({ ready: 0n }), OPEN, '0.5', signer);
+    expect((await screen.findByTestId('v2-schedule-hold')).textContent).toBe(h.send.oneGoRequest);
+  });
+
+  it('a payment that may leave shows nothing of a hold: no line, no dialog, the plain Send', async () => {
+    const w = fakeWallet();
+    renderSend(w);
+    await waitFor(() => expect(screen.getByRole('button', { name: s.button })).toBeEnabled());
+    for (const id of ['v2-money-hold', 'v2-hold-line', 'v2-hold-forced', 'v2-force-dialog']) expect(screen.queryByTestId(id)).toBeNull();
+    expect(w.prepare.mock.calls[0]).toHaveLength(1);
+  });
+});
+
+describe('the own withdrawal under D49', () => {
+  it('held with the public crowd at or above its threshold: no sentence with the two numbers, no "N of 40", the limit in minutes from pool-core', async () => {
+    const OWN = guard({ crowd: 26, threshold: 20, waitSeconds: 700, reasons: [{ code: 'timing', blocking: true, crowd: 26, detail: 'x' }] });
+    const w = fakeWallet({ guards: [OWN] });
+    renderSend(w, ADDRESS, '0.5', signer);
+    const line = await screen.findByTestId('v2-guard-hold');
+    expect(line.textContent).toContain(h.own.held);
+    expect(line.textContent).not.toContain('26');
+    expect(line.textContent).not.toContain('20');
+    expect(screen.queryByTestId('v2-hold-line')).toBeNull();
+    expect(screen.queryByTestId('v2-money-hold')).toBeNull();
+    expect(screen.getByTestId('v2-own-cap').textContent).toContain(`${OWN_EXIT_CAP_MAX_SECONDS / 60} minutes`);
+    expect(screen.getByTestId('v2-own-withdraw')).toBeEnabled();
+  });
+  it('held with the crowd under its threshold: the sentence of point 84, as before', async () => {
+    const OWN = guard({ crowd: 3, threshold: 20, waitSeconds: 700, reasons: [{ code: 'crowd', blocking: true, crowd: 3, detail: 'x' }] });
+    renderSend(fakeWallet({ guards: [OWN] }), ADDRESS, '0.5', signer);
+    expect((await screen.findByTestId('v2-guard-hold')).textContent).toContain(s.hold.replace('{entered}', s.enteredMany.replace('{n}', '3')).replace('{threshold}', '20'));
+  });
+});
+
+describe('"Add money", the first step (D45)', () => {
+  it('an empty private balance opens on Add money, which says before the deposit that money just added is held, with no fixed end', async () => {
+    renderApp({ wallet: fakeWallet({ ready: 0n }), depositSigner: signer });
+    await waitFor(() => expect(activeTab()).toBe(h.add.tab));
+    const card = screen.getByTestId('v2-add-money');
+    expect(card.textContent).toContain(h.add.title);
+    expect(screen.getByTestId('v2-add-empty').textContent).toBe(h.add.emptyHint);
+    const held = screen.getByTestId('v2-add-held');
+    expect(held.textContent).toContain(h.add.how.replace('{of}', '40'));
+    expect(held.textContent).toContain(h.add.length);
+    for (const k of ['whole', 'force', 'request'] as const) expect(held.textContent).toContain(h.add[k]);
+    expect(screen.getByTestId('v2-add-own-exit').textContent).toBe(h.add.ownExit.replace('{minutes}', String(OWN_EXIT_CAP_MAX_SECONDS / 60)));
+    // the words come before the button that deposits
+    const button = screen.getByRole('button', { name: en.v2.topup.button });
+    expect(held.compareDocumentPosition(button) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+
+  it('a balance that holds money opens on Send, and Add money stays the first tab; the tab never moves by itself afterwards', async () => {
+    const w = fakeWallet({ ready: 2n * SOL });
+    const { container } = renderApp({ wallet: w, depositSigner: signer });
+    await act(async () => {});
+    expect(activeTab()).toBe(en.v2.app.tabSend);
+    expect([...container.querySelectorAll('.styx-app-tab')].map((b) => b.textContent)).toEqual([h.add.tab, en.v2.app.tabSend, en.v2.app.tabReceive]);
+    expect(screen.queryByTestId('v2-add-money')).toBeNull();
+    // the balance empties later (a payment left): the tab stays where it is
+    w.balance.mockImplementation(() => ({ totalLamports: 0n, v1: { notes: [], lamports: 0n }, v2: { ready: 0n, maturing: [], lamports: 0n }, backup: { backedLamports: 0n, unbackedLamports: 0n, notInOnlineCopyLamports: 0n, lastBackupAt: null, warning: false, blockNewNotes: false } }));
+    await act(async () => w.emit());
+    expect(activeTab()).toBe(en.v2.app.tabSend);
+    fireEvent.click(screen.getByRole('button', { name: h.add.tab }));
+    expect(screen.getByTestId('v2-add-money')).toBeInTheDocument();
+    expect(screen.queryByTestId('v2-add-empty')).toBeNull();
+  });
+
+  it('a balance not known yet (no core, or the first sync still running) opens on Send and moves once, when it is known empty', async () => {
+    let synced = false;
+    const w = fakeWallet({ ready: 0n });
+    (w as unknown as { syncState: () => unknown }).syncState = () => ({ phase: synced ? 'synced' : 'syncing', done: 0, total: null, startedAt: 1, everSynced: synced, error: null });
+    renderApp({ wallet: w, depositSigner: signer });
+    await act(async () => {});
+    expect(activeTab()).toBe(en.v2.app.tabSend);
+    synced = true;
+    await act(async () => w.emit('syncState'));
+    expect(activeTab()).toBe(h.add.tab);
+  });
+
+  it('the most the hold can ask for is the wallet\'s own figure, and pool-core\'s constant until a balance is open', () => {
+    const w = fakeWallet({ money: view({ state: 'ready', of: 20, others: 20, held: 0 }) });
+    const r = render(
+      <PayV2Context.Provider value={{ wallet: w, depositSigner: signer }}>
+        <AddMoney />
+      </PayV2Context.Provider>,
+    );
+    expect(screen.getByTestId('v2-add-held').textContent).toContain(h.add.how.replace('{of}', '20'));
+    r.unmount();
+    render(
+      <PayV2Context.Provider value={{ wallet: null, depositSigner: null }}>
+        <AddMoney />
+      </PayV2Context.Provider>,
+    );
+    expect(screen.getByTestId('v2-add-held').textContent).toContain(h.add.how.replace('{of}', String(HOLD_COUNT_MAX)));
+  });
+
+  it('the balance card says the money is held, under the amount', async () => {
+    renderApp({ wallet: fakeWallet({ ready: SOL, money: view({ others: 12 }) }), depositSigner: signer });
+    await act(async () => {});
+    const card = screen.getByTestId('v2-balance');
+    expect(card.textContent).toContain('1 SOL');
+    expect(screen.getByTestId('v2-balance-hold').querySelector('p')!.textContent).toBe(HELD_LINE(12));
+  });
+});
+
+describe('the page gives nothing new to anyone (the receiver first)', () => {
+  it('held, forced or waiting: nothing about the hold reaches a URL, the history, a storage, the console, the network or another window', async () => {
+    const spies = [vi.spyOn(console, 'log'), vi.spyOn(console, 'info'), vi.spyOn(console, 'warn'), vi.spyOn(console, 'error'), vi.spyOn(console, 'debug')];
+    const fetchSpy = vi.fn(async () => new Response('{}'));
+    vi.stubGlobal('fetch', fetchSpy);
+    const beacon = vi.fn(() => true);
+    Object.defineProperty(navigator, 'sendBeacon', { value: beacon, configurable: true });
+    const post = vi.spyOn(window, 'postMessage');
+    const parentPost = vi.spyOn(window.parent, 'postMessage');
+    const push = vi.spyOn(window.history, 'pushState');
+    const replace = vi.spyOn(window.history, 'replaceState');
+    const setItem = vi.spyOn(Storage.prototype, 'setItem');
+    const href = window.location.href;
+    const cookie = document.cookie;
+    const title = document.title;
+
+    const HELD = guard({ hold: view({ others: 9 }), reasons: [{ code: 'fresh-money', blocking: true, detail: 'x' }] });
+    const w = fakeWallet({ guards: [HELD], money: view({ others: 9 }) });
+    const r = renderApp({ wallet: w, depositSigner: signer });
+    fireEvent.change(screen.getByLabelText(s.amountLabel), { target: { value: '0.5' } });
+    fireEvent.change(screen.getByLabelText(s.toLabel), { target: { value: OPEN } });
+    await screen.findByTestId('v2-money-hold');
+    await act(async () => fireEvent.click(screen.getByTestId('v2-hold-wait')));
+    await screen.findByTestId('v2-schedule-held');
+    fireEvent.click(screen.getByTestId('v2-schedule-now'));
+    fireEvent.click(screen.getByTestId('v2-force-tick'));
+    await act(async () => fireEvent.click(screen.getByTestId('v2-force-confirm')));
+    await waitFor(() => expect(w.send).toHaveBeenCalledTimes(1));
+
+    expect(window.location.href).toBe(href);
+    expect(document.cookie).toBe(cookie);
+    expect(document.title).toBe(title);
+    expect(push).not.toHaveBeenCalled();
+    expect(replace).not.toHaveBeenCalled();
+    expect(setItem).not.toHaveBeenCalled();
+    expect(fetchSpy).not.toHaveBeenCalled();
+    expect(beacon).not.toHaveBeenCalled();
+    expect(post).not.toHaveBeenCalled();
+    expect(parentPost).not.toHaveBeenCalled();
+    for (const spy of spies) expect(spy).not.toHaveBeenCalled();
+    r.unmount();
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+  });
+
+  it('two wallets with the same public view draw the same page, whatever their secrets: the page is a function of the view', () => {
+    // the view has no room for a secret; a core that put one there (a field more) would still not reach the page
+    const a = render(<HoldLine view={view({ others: 14 })} />);
+    const one = a.container.innerHTML;
+    a.unmount();
+    const b = render(<HoldLine view={{ ...view({ others: 14, held: 3 }), k: 31, waitSeconds: 123_456, endsAt: 1_800_000_000 } as HoldView} />);
+    expect(b.container.innerHTML).toBe(one);
+    expect(one).not.toMatch(/31|123|1800/);
+  });
+});
