@@ -6,6 +6,7 @@ import StyxScene from "../_styx/StyxScene";
 import { formatSol } from "@/lib/pay-v2/amount";
 import { appPayPath, payLinkExpired, readPayFragment, type PayLink } from "@/lib/pay-v2/payLink";
 import { KEPT_PAY, keepInEntry, keptInEntry } from "@/lib/pay-v2/keptFragment";
+import { requestSighted } from "@/lib/pay-v2/requestSight";
 
 /** a fragment that names a payment; anything else (none, "#app", the skip link) is not a payment link */
 const PAY_FRAGMENT = /^#(request|address)=/;
@@ -46,6 +47,15 @@ export default function PayLanding({ forward }: { forward?: (url: string) => voi
     return () => window.removeEventListener("hashchange", reread);
     // read once, at mount: `forward` is a test seam, not a dependency
   }, []);
+
+  // The hold's request rule (founder D45, D47; security review M1 of 2026-11-19): money added after a request was
+  // seen is never ready for it, and this page is where a new user first sees one, with no balance open. The page
+  // keeps the moment under a salted hash of the request (lib/pay-v2/requestSight.ts: never the request itself, sent
+  // nowhere), and /app hands it to the balance.
+  const seenText = link?.kind === "request" ? link.text : null;
+  useEffect(() => {
+    if (seenText) requestSighted(seenText);
+  }, [seenText]);
 
   const expired = !!link && payLinkExpired(link, Date.now() / 1000);
   const amount = link ? formatSol(link.amount) : "";

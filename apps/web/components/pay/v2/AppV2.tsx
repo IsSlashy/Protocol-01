@@ -146,7 +146,9 @@ export default function AppV2(props: {
         </div>
       )}
       {visited.has("send") && (
-        <div className={clsx("styx-app-pane", show("send"))}>
+        // (correctness review L5: the first thing typed here makes Send the user's tab; it no longer moves to Add money
+        // when the first sync then shows an empty balance)
+        <div className={clsx("styx-app-pane", show("send"))} onInputCapture={() => chosen === null && setChosen("send")}>
           <FreeAmountSend
             onBusyChange={setSendBusy}
             initialTo={openedPay?.text ?? (openedIntent?.mode === "send" ? openedIntent.to : undefined)}

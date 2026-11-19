@@ -115,7 +115,8 @@ describe('the free amount send', () => {
     expect(w.planPayment).not.toHaveBeenCalled();
     fireEvent.change(toField(), { target: { value: REQ_OPEN } });
     await waitFor(() => expect(w.prepare).toHaveBeenCalledTimes(1));
-    expect(w.planPayment).toHaveBeenCalledWith({ to: { kind: 'request', text: REQ_OPEN }, amountLamports: 1_000_000_000n, source: 'auto' });
+    // (the page's first sight of the request goes with the plan, D45; lib/pay-v2/requestSight.ts)
+    expect(w.planPayment).toHaveBeenCalledWith({ to: { kind: 'request', text: REQ_OPEN }, amountLamports: 1_000_000_000n, source: 'auto', requestSeenAt: expect.any(Number) });
     await waitFor(() => expect(sendButton()).toBeEnabled());
     expect(w.send).not.toHaveBeenCalled();
     await act(async () => fireEvent.click(sendButton()));
@@ -317,7 +318,7 @@ describe('the free amount send', () => {
     fireEvent.change(amountField(), { target: { value: '1.1' } });
     expect(screen.queryByRole('alert')).toBeNull();
     await waitFor(() => expect(w.prepare).toHaveBeenCalledTimes(1));
-    expect(w.planPayment).toHaveBeenCalledWith({ to: { kind: 'request', text: REQ_OPEN }, amountLamports: 1_100_000_000n, source: 'auto' });
+    expect(w.planPayment).toHaveBeenCalledWith({ to: { kind: 'request', text: REQ_OPEN }, amountLamports: 1_100_000_000n, source: 'auto', requestSeenAt: expect.any(Number) });
     expect(screen.getByTestId('v2-migration').textContent).toBe(s.migration);
   });
 

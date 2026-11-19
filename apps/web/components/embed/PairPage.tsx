@@ -20,6 +20,7 @@ import { acceptFund, acceptPaired, fundedMessage, pairMessage, readPairFragment,
 import { Ferry } from "./Ferry";
 import HoldLine from "@/components/pay/v2/HoldLine";
 import ForceSendDialog from "@/components/pay/v2/ForceSendDialog";
+import { seeRequest } from "@/lib/pay-v2/requestSight";
 
 const PayV2Live = dynamic(() => import("@/lib/v2/live/PayV2Live"), { ssr: false });
 
@@ -286,14 +287,12 @@ export function FundStep(props: { request: string; min: bigint; name: string; wa
   useEffect(() => wallet?.on(() => setTick((n) => n + 1)), [wallet]);
   const synced = !!wallet && (wallet.syncState?.().everSynced ?? true);
   // D45, D47: the wallet learns of the partner balance's request as soon as this tab shows it (kept on the device only)
+  // Repair 2026-11-19 (security review M1): also before the balance is open or synced (the page keeps the sight and
+  // hands it over, lib/pay-v2/requestSight.ts), and a request the partner's frame hands over later in this page counts
+  // as seen when its first one was: a frame that asks again does not make the money added meanwhile look older.
   useEffect(() => {
-    if (!synced || !wallet?.requestSeen) return;
-    try {
-      wallet.requestSeen(request);
-    } catch {
-      // not open yet: the plan records it
-    }
-  }, [wallet, synced, request]);
+    seeRequest(synced ? wallet : null, request, { group: `partner:${name}` });
+  }, [wallet, synced, request, name]);
   const [forceOpen, setForceOpen] = useState(false);
   const params = synced ? safe(() => wallet!.poolParams()) : null;
   const check = checkFreeAmount(text, { spendable: null, fee: params?.F ?? 0n, min });

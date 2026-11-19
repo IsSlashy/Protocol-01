@@ -1,0 +1,279 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { HOLD_FORCE_ACK } from '@protocol-01/pool-core';
+import { FORCE_REASON } from '@/lib/pay-v2/hold';
+import { requestSighted, resetRequestSights, seeRequest } from '@/lib/pay-v2/requestSight';
+import { scheduleSend, type ScheduleState } from '@/lib/pay-v2/scheduled';
+import { sameDecision, sendMoved, type GuardDecisionRecord } from '@/lib/v2/live/adapter';
+import type { GuardVerdict, HoldView, PaymentPlan, Payee, StyxWalletView } from '@/lib/pay-v2/core';
+
+/**
+ * The hold lane's repair round of 2026-11-19, the web's own logic: the first sight of a request kept with no balance
+ * open (security review M1), a scheduled send's confirmation used for one look (security L1, correctness L9), a
+ * forced payout to an address paid before (security H1), the send of a moved v1 note under the hold (correctness M1)
+ * and the device's flow record (security L3).
+ */
+
+const view = (o: Partial<HoldView> = {}): HoldView => ({ state: 'held', others: 7, of: 40, held: 1, afterRequest: false, ...o });
+const guard = (o: Partial<GuardVerdict> = {}): GuardVerdict => ({ verdict: 'hold', crowd: 3, threshold: 20, reasons: [], waitSeconds: null, youngNote: false, ...o });
+const HELD = guard({ hold: view({ others: 5 }) });
+const SEND = guard({ verdict: 'send', waitSeconds: 0, hold: view({ state: 'ready', others: 40, held: 0 }) });
+const signer = { address: 'A', sendDeposit: vi.fn(async () => 'sig') };
+const flush = async () => { for (let i = 0; i < 30; i++) await Promise.resolve(); };
+
+function schedWallet(guards: (GuardVerdict | 'insufficient')[]) {
+  const listeners = new Set<(e: { kind: string }) => void>();
+  const order: string[] = [];
+  let n = 0;
+  const w = {
+    order,
+    balance: vi.fn(() => ({ totalLamports: 0n, v1: { notes: [], lamports: 0n }, v2: { ready: 0n, maturing: [], lamports: 0n }, backup: { backedLamports: 0n, unbackedLamports: 0n, notInOnlineCopyLamports: 0n, lastBackupAt: null, warning: false, blockNewNotes: false } })),
+    poolParams: vi.fn(),
+    planPayment: vi.fn((o: { to: Payee; amountLamports: bigint; requestSeenAt?: number }) => {
+      order.push('plan');
+      const g = guards.length > 1 ? guards.shift()! : guards[0];
+      if (g === 'insufficient') throw Object.assign(new Error('insufficient'), { code: 'insufficient' });
+      return { id: `pay:${++n}`, route: { route: 'v2' }, amount: o.amountLamports, to: o.to, guard: g, fee: 1n, abandonLamports: 0n } as PaymentPlan;
+    }),
+    prepare: vi.fn(async (p: PaymentPlan, o?: { forceHeld?: unknown }) => {
+      order.push(o?.forceHeld ? 'prepare-forced' : 'prepare');
+      const forced = o?.forceHeld ? { ...p, guard: { ...p.guard, verdict: 'send' as const, forced: true, notice: true } } : p;
+      return { plan: forced, proofStartedAt: 1, cancel: vi.fn() };
+    }),
+    send: vi.fn(async () => (order.push('send'), { planId: 'x', attempts: 1, slot: 9n })),
+    withdraw: vi.fn(async (_o: { address: string; amountLamports: bigint; forceHeld?: unknown; signal?: AbortSignal; onHold?: (h: { leavesBy: number }) => void }) => (order.push('withdraw'), { planId: 'x', attempts: 1, slot: 11n })),
+    createRequest: vi.fn(),
+    deposit: vi.fn(async () => (order.push('deposit'), 'sig')),
+    requestSeen: vi.fn((_text: string, at?: number) => (order.push('requestSeen'), at ?? 1_000)),
+    on: vi.fn((l: (e: { kind: string }) => void) => (listeners.add(l), () => listeners.delete(l))),
+    emit: () => [...listeners].forEach((l) => l({ kind: 'noteReady' })),
+  };
+  return w as unknown as StyxWalletView & typeof w;
+}
+
+beforeEach(() => resetRequestSights());
+afterEach(() => {
+  vi.useRealTimers();
+  vi.restoreAllMocks();
+});
+
+describe('the first sight of a request with no balance open (security review M1)', () => {
+  const stored = () => localStorage.getItem('p01-v2-request-sights');
+
+  it('the page keeps the earliest sight, by a salted hash: never the request, and another device salt gives another name', () => {
+    const text = 'styx-request-text-AAAA-1234567890';
+    expect(requestSighted(text, 1_000)).toBe(1_000);
+    expect(requestSighted(text, 5_000)).toBe(1_000);
+    expect(requestSighted(` ${text}\n`, 6_000)).toBe(1_000);
+    const raw = stored()!;
+    expect(raw).not.toContain('AAAA');
+    expect(raw).not.toContain(text);
+    const a = JSON.parse(raw) as { salt: string; seen: Record<string, number> };
+    expect(a.salt).toMatch(/^[0-9a-f]{32}$/);
+    expect(Object.entries(a.seen)).toEqual([[expect.stringMatching(/^[0-9a-f]{24}$/), 1_000]]);
+    resetRequestSights();
+    requestSighted(text, 1_000);
+    const b = JSON.parse(stored()!) as { salt: string; seen: Record<string, number> };
+    expect(b.salt).not.toBe(a.salt);
+    expect(Object.keys(b.seen)).not.toEqual(Object.keys(a.seen));
+  });
+
+  it('at most 32 sights, none past 60 days: the oldest go first', () => {
+    for (let i = 0; i < 40; i++) requestSighted(`r-${i}`, 1_000 + i);
+    expect(Object.keys((JSON.parse(stored()!) as { seen: object }).seen)).toHaveLength(32);
+    // the newest 32 are kept
+    expect(requestSighted('r-39', 9_000)).toBe(1_039);
+    expect(requestSighted('r-0', 9_000)).toBe(9_000);
+    const later = 9_000 + 61 * 86_400;
+    requestSighted('much-later', later);
+    expect(Object.keys((JSON.parse(stored()!) as { seen: object }).seen)).toHaveLength(1);
+  });
+
+  it('a balance that opens later is told the first sight, and the page then forgets it', () => {
+    const text = 'the-request';
+    // /pay, then /app with no balance, then a locked balance (requestSeen throws): three sights, one moment
+    expect(seeRequest(null, text, { nowSeconds: 1_000 })).toBe(1_000);
+    expect(seeRequest(undefined, text, { nowSeconds: 2_000 })).toBe(1_000);
+    const locked = { requestSeen: vi.fn(() => { throw new Error('locked'); }) } as unknown as StyxWalletView;
+    expect(seeRequest(locked, text, { nowSeconds: 3_000 })).toBe(1_000);
+    expect(stored()).not.toBeNull();
+    // hours later the balance is open: it gets the page's first sight, not "now"
+    const open = { requestSeen: vi.fn((_t: string, at?: number) => at ?? 99_999) } as unknown as StyxWalletView & { requestSeen: ReturnType<typeof vi.fn> };
+    expect(seeRequest(open, text, { nowSeconds: 50_000 })).toBe(1_000);
+    expect(open.requestSeen).toHaveBeenCalledWith(text, 1_000);
+    expect(stored()).toBeNull();
+    // from then on the wallet's own record answers, and the page writes nothing
+    open.requestSeen.mockImplementation(() => 1_000);
+    expect(seeRequest(open, text, { nowSeconds: 60_000 })).toBe(1_000);
+    expect(open.requestSeen).toHaveBeenLastCalledWith(text);
+    expect(stored()).toBeNull();
+  });
+
+  it('a partner\'s tab: every request it shows in one page counts from the first one, for that partner alone', () => {
+    const open = { requestSeen: vi.fn((_t: string, at?: number) => at ?? 99_999) } as unknown as StyxWalletView & { requestSeen: ReturnType<typeof vi.fn> };
+    expect(seeRequest(open, 'r1', { group: 'partner:Shop', nowSeconds: 1_000 })).toBe(1_000);
+    // the frame hands over another request an hour later: seen when the first one was
+    expect(seeRequest(open, 'r2', { group: 'partner:Shop', nowSeconds: 4_600 })).toBe(1_000);
+    expect(open.requestSeen).toHaveBeenLastCalledWith('r2', 1_000);
+    // another partner starts from its own first request; a request with no partner from now
+    expect(seeRequest(open, 'r3', { group: 'partner:Other', nowSeconds: 4_700 })).toBe(4_700);
+    seeRequest(open, 'r4', { nowSeconds: 4_800 });
+    expect(open.requestSeen).toHaveBeenLastCalledWith('r4');
+  });
+
+  it('storage that refuses (a private window) keeps the sight for the page\'s life and breaks nothing', () => {
+    const set = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => { throw new Error('denied'); });
+    expect(requestSighted('x', 1_000)).toBe(1_000);
+    expect(requestSighted('x', 2_000)).toBe(1_000);
+    expect(set).toHaveBeenCalled();
+  });
+
+  it('the scheduled send hands the page\'s first sight to the wallet before its deposit, and plans with it', async () => {
+    requestSighted('req-text', 1_234);
+    const w = schedWallet([guard({ hold: view({ afterRequest: true }) })]);
+    const run = scheduleSend({ wallet: w, signer, to: { kind: 'request', text: 'req-text' }, amountLamports: 5n, pieces: [10n], onState: () => {}, recheckMs: 3_600_000 });
+    await flush();
+    expect(w.requestSeen).toHaveBeenCalledWith('req-text', 1_234);
+    expect(w.order.slice(0, 3)).toEqual(['requestSeen', 'deposit', 'plan']);
+    expect(w.planPayment.mock.calls[0][0]).toMatchObject({ requestSeenAt: 1_234 });
+    run.cancel();
+    await run.done;
+  });
+});
+
+describe('a scheduled send\'s confirmation is for its next look only (security L1, correctness L9)', () => {
+  it('a confirmation given while the send cannot even be planned is gone after that look: held later, it waits and asks again', async () => {
+    vi.useFakeTimers();
+    const w = schedWallet([HELD, 'insufficient', HELD, HELD]);
+    const states: ScheduleState[] = [];
+    const run = scheduleSend({ wallet: w, signer, to: { kind: 'static', text: 's' }, amountLamports: 5n, pieces: [], onState: (s) => states.push(s), recheckMs: 30_000 });
+    await flush();
+    expect(states.at(-1)).toMatchObject({ phase: 'waiting', reason: 'hold' });
+    // the user confirms; the look it wakes finds the balance short (a new deposit is on its way): nothing to force
+    run.forceNow(HOLD_FORCE_ACK, 'scheduled');
+    await flush();
+    expect(states.at(-1)).toMatchObject({ phase: 'waiting', reason: 'deposit' });
+    // minutes or days later it is held again, under another hold than the dialog showed: no forced send
+    await vi.advanceTimersByTimeAsync(5 * 30_000);
+    expect(w.planPayment.mock.calls.length).toBeGreaterThanOrEqual(4);
+    expect(w.prepare).not.toHaveBeenCalled();
+    expect(w.send).not.toHaveBeenCalled();
+    expect(states.at(-1)).toMatchObject({ phase: 'waiting', reason: 'hold' });
+    // a new confirmation, for the look it wakes: it leaves, forced, with that plan's id
+    run.forceNow(HOLD_FORCE_ACK, 'scheduled');
+    await run.done;
+    const [planned, opt] = w.prepare.mock.calls[0] as unknown as [PaymentPlan, { forceHeld: { planId: string; reason: string } }];
+    expect(opt.forceHeld).toEqual({ ack: HOLD_FORCE_ACK, planId: planned.id, reason: FORCE_REASON.scheduled });
+    expect(w.send).toHaveBeenCalledTimes(1);
+  });
+
+  it('a hold that ended by the look the confirmation wakes: sent unforced, and the confirmation does not live on', async () => {
+    const w = schedWallet([HELD, SEND]);
+    const run = scheduleSend({ wallet: w, signer, to: { kind: 'static', text: 's' }, amountLamports: 5n, pieces: [], onState: () => {}, recheckMs: 3_600_000 });
+    await flush();
+    run.forceNow(HOLD_FORCE_ACK, 'scheduled');
+    await run.done;
+    expect(w.order.filter((x) => x.startsWith('prepare'))).toEqual(['prepare']);
+  });
+});
+
+describe('a forced payout to an address paid before, from a scheduled send (security H1)', () => {
+  const LINKED = guard({ hold: view({ others: 5 }), ownExit: 'linked', exitHeld: true });
+  const to: Payee = { kind: 'address', address: 'SHOP' };
+
+  it('goes through the withdrawal with this plan\'s confirmation, which waits for the exit guard; nothing is prepared here', async () => {
+    const w = schedWallet([LINKED]);
+    const states: ScheduleState[] = [];
+    w.withdraw.mockImplementationOnce(async (o) => {
+      o.onHold?.({ leavesBy: Math.floor(Date.now() / 1000) + 600 });
+      return { planId: 'x', attempts: 1, slot: 11n };
+    });
+    const run = scheduleSend({ wallet: w, signer, to, amountLamports: 5n, pieces: [], onState: (s) => states.push(s), recheckMs: 3_600_000 });
+    await flush();
+    run.forceNow(HOLD_FORCE_ACK, 'scheduled');
+    await run.done;
+    const planned = w.planPayment.mock.results.at(-1)!.value as PaymentPlan;
+    expect(w.withdraw.mock.calls[0][0]).toMatchObject({ address: 'SHOP', amountLamports: 5n, forceHeld: { ack: HOLD_FORCE_ACK, planId: planned.id, reason: FORCE_REASON.scheduled } });
+    expect(w.prepare).not.toHaveBeenCalled();
+    expect(states.some((s) => s.phase === 'waiting' && s.reason === 'crowd' && (s.waitSeconds ?? 0) > 590)).toBe(true);
+    expect(states.at(-1)).toEqual({ phase: 'sent', slot: 11n, claimLink: undefined });
+  });
+
+  it('Cancel stops it while it waits for the exit guard', async () => {
+    const w = schedWallet([LINKED]);
+    const states: ScheduleState[] = [];
+    w.withdraw.mockImplementationOnce((o) => new Promise((_ok, fail) => o.signal!.addEventListener('abort', () => fail(Object.assign(new Error('cancelled'), { code: 'cancelled' })))));
+    const run = scheduleSend({ wallet: w, signer, to, amountLamports: 5n, pieces: [], onState: (s) => states.push(s), recheckMs: 3_600_000 });
+    await flush();
+    run.forceNow(HOLD_FORCE_ACK, 'scheduled');
+    await flush();
+    expect(w.withdraw).toHaveBeenCalledTimes(1);
+    run.cancel();
+    await run.done;
+    expect(states.at(-1)).toMatchObject({ phase: 'cancelled' });
+    expect(w.send).not.toHaveBeenCalled();
+  });
+
+  it('not forced, it waits like any held payment', async () => {
+    const w = schedWallet([LINKED]);
+    const states: ScheduleState[] = [];
+    const run = scheduleSend({ wallet: w, signer, to, amountLamports: 5n, pieces: [], onState: (s) => states.push(s), recheckMs: 3_600_000 });
+    await flush();
+    expect(states.at(-1)).toMatchObject({ phase: 'waiting', reason: 'hold' });
+    expect(w.withdraw).not.toHaveBeenCalled();
+    run.cancel();
+    await run.done;
+  });
+});
+
+describe('the send of a moved v1 note under the hold (correctness review M1)', () => {
+  it('held at its first look: it stops and says "held" (hold-money); nothing is proved or sent and nothing keeps waiting', async () => {
+    const w = schedWallet([HELD]);
+    const end = vi.fn();
+    const e = await sendMoved(w, { kind: 'static', text: 's' }, 5n, end).then(() => null, (x: unknown) => x);
+    expect(e).toMatchObject({ code: 'hold-money' });
+    expect(w.planPayment).toHaveBeenCalledTimes(1);
+    expect(w.prepare).not.toHaveBeenCalled();
+    expect(w.send).not.toHaveBeenCalled();
+    await flush();
+    expect(end).toHaveBeenCalledTimes(1);
+  });
+
+  it('held only after the moved note landed (it waited for the deposit first): the same stop', async () => {
+    vi.useFakeTimers();
+    const w = schedWallet(['insufficient', 'insufficient', HELD]);
+    const end = vi.fn();
+    let out: unknown = 'pending';
+    void sendMoved(w, { kind: 'static', text: 's' }, 5n, end).then((r) => { out = r; }, (x: unknown) => { out = x; });
+    await flush();
+    expect(out).toBe('pending');
+    await vi.advanceTimersByTimeAsync(3 * 30_000);
+    expect(out).toMatchObject({ code: 'hold-money' });
+    expect(w.send).not.toHaveBeenCalled();
+    expect(end).toHaveBeenCalledTimes(1);
+  });
+
+  it('not held: it leaves by itself once the note is ready, as before', async () => {
+    const w = schedWallet([SEND]);
+    const end = vi.fn();
+    await expect(sendMoved(w, { kind: 'static', text: 's' }, 5n, end)).resolves.toEqual({ planId: 'moved', attempts: 1, slot: 9n, claimLink: undefined });
+    expect(w.order).toEqual(['plan', 'prepare', 'send']);
+  });
+});
+
+describe('the device\'s flow record (security review L3)', () => {
+  const d = (o: Partial<GuardDecisionRecord> = {}): GuardDecisionRecord => ({ kind: 'guardDecision', planId: 'pay:1', phase: 'plan', payment: 'internal', verdict: 'hold', crowd: 3, threshold: 20, waitSeconds: null, reasons: [{ code: 'fresh-money', blocking: true, detail: 'money added to this balance is still held' }], at: 1_000, ...o });
+
+  it('the same plan decision as the one before it is not written again, whatever its plan id and its time', () => {
+    expect(sameDecision(d(), d({ planId: 'pay:2', at: 1_030 }))).toBe(true);
+    expect(sameDecision(undefined, d())).toBe(false);
+  });
+
+  it('anything that differs is written: the verdict, a reason, the crowd, or a decision at the send', () => {
+    expect(sameDecision(d(), d({ verdict: 'send' }))).toBe(false);
+    expect(sameDecision(d(), d({ crowd: 4 }))).toBe(false);
+    expect(sameDecision(d(), d({ reasons: [] }))).toBe(false);
+    expect(sameDecision(d(), d({ phase: 'send' }))).toBe(false);
+    expect(sameDecision(d({ phase: 'recheck' }), d())).toBe(false);
+    expect(sameDecision(d({ phase: 'send' }), d({ phase: 'send' }))).toBe(false);
+  });
+});

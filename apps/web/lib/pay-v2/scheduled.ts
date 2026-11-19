@@ -1,6 +1,7 @@
 import type { DepositSigner, ForceHeld, HoldView, Payee, StyxWalletView } from "./core";
 import { forceHeldFor, moneyHeld, type ForceWhere } from "./hold";
 import { stageError } from "./errors";
+import { seeRequest } from "./requestSight";
 
 /**
  * The scheduled send of /app with the v2 switch on (founder 2026-10-04 point 21): when the private balance does not
@@ -13,7 +14,7 @@ import { stageError } from "./errors";
  * waits for the hold, for as long as it lasts, and says so with the hold's public view (state 'waiting', reason
  * 'hold'). It asks the core again at the same pace as any waiting send and sends nothing meanwhile. The one way out
  * before the hold ends is `forceNow`, called with the sentence the user ticked in the dialog: the core's forced send
- * (prepare's forceHeld), never a bypass. A request is told to the wallet BEFORE the deposit (requestSeen), so the
+ * (prepare's forceHeld), never a bypass, and for the send's next look only. A request is told to the wallet BEFORE the deposit (requestSeen), so the
  * deposit counts as made after it (D47) whenever the send is planned, also after a reload hours later.
  *
  * It runs while the page is open. Surviving a reload (the deposit done, the send still waiting) is the integration's
@@ -107,7 +108,8 @@ export interface Scheduled {
   /**
    * D39: send it now although the hold holds it. `confirmed` is the sentence the user ticked in the forced-send dialog
    * (anything else forces nothing); the send then leaves at its next look, through the core's forced send. A send
-   * that is no longer held by then leaves as any other, not forced.
+   * that is no longer held by then leaves as any other, not forced. The confirmation is used up by that look: a send
+   * that could not leave at it and is held again later needs a new one.
    */
   forceNow(confirmed: string, where: ForceWhere): void;
   done: Promise<void>;
@@ -136,8 +138,11 @@ export function scheduleSend(o: {
   // the step running, named in a failure that has no code of its own (founder 2026-10-07)
   let stage: "deposit" | "plan" | "prove" | "send" = "deposit";
   let wake: (() => void) | null = null;
-  // D39: the user's confirmation of a forced send, kept for this send alone
+  // D39: the user's confirmation of a forced send, for the NEXT look of this send alone (repair 2026-11-19, security
+  // review L1): it is taken at that look and gone after it, whatever the look finds. A send still held later (the look
+  // failed to plan, a new deposit) shows the held line again and asks again
   let force: { confirmed: string; where: ForceWhere } | null = null;
+  let stopWithdraw: (() => void) | null = null;
 
   /** Resolves on the next core event, after `ms`, or at a cancel, whichever comes first. */
   function nap(ms: number) {
@@ -155,14 +160,9 @@ export function scheduleSend(o: {
   }
 
   async function run() {
-    // D45, D47: the wallet learns of the request before any deposit of this send, whenever the send is planned
-    if (o.to.kind === "request") {
-      try {
-        wallet.requestSeen?.(o.to.text);
-      } catch {
-        // a balance not open yet: planPayment records it at the first plan
-      }
-    }
+    // D45, D47: the wallet learns of the request before any deposit of this send, whenever the send is planned, with
+    // the first sight the page kept if it saw the request before a balance was open (requestSight.ts)
+    const seenAt = o.to.kind === "request" ? seeRequest(wallet, o.to.text) : undefined;
     // WP10f item 2 (forensics pass 2: 10M + 50M doors from one wallet in the same second published the amount; this
     // replaces the single approval of founder point 22): one door at a time, the next one after a random wait of 1 to
     // 6 hours drawn by the core; the core refuses a second door from the same wallet within the hour anyway
@@ -183,9 +183,12 @@ export function scheduleSend(o: {
     for (;;) {
       if (cancelled) return o.onState({ phase: "cancelled", deposited, deposits });
       stage = "plan";
+      // the confirmation, if one was given since the last look: this look's, and no later one's
+      const forcing = force;
+      force = null;
       let plan;
       try {
-        plan = wallet.planPayment({ to: o.to, amountLamports: o.amountLamports, source: "auto" });
+        plan = wallet.planPayment({ to: o.to, amountLamports: o.amountLamports, source: "auto", ...(seenAt !== undefined ? { requestSeenAt: seenAt } : {}) });
       } catch (e) {
         const code = typeof e === "object" && e !== null && "code" in e ? String((e as { code: unknown }).code) : "";
         if (!WAITING_CODES.has(code)) throw e;
@@ -208,12 +211,32 @@ export function scheduleSend(o: {
       let forceHeld: ForceHeld | null = null;
       if (plan.guard.verdict === "hold") {
         const held = moneyHeld(plan);
-        forceHeld = held && force ? forceHeldFor(plan, force.confirmed, force.where) : null;
+        forceHeld = held && forcing ? forceHeldFor(plan, forcing.confirmed, forcing.where) : null;
         if (!forceHeld) {
           // the same nap whatever holds it: the page asks the core again at one pace, held by the hold or by a crowd
           o.onState(held ? { phase: "waiting", waitSeconds: null, reason: "hold", hold: held } : { phase: "waiting", waitSeconds: plan.guard.waitSeconds, reason: "crowd" });
           await nap(Math.min(o.recheckMs ?? RECHECK_MS, (plan.guard.waitSeconds ?? Infinity) * 1000));
           continue;
+        }
+      }
+      // security review H1: an address this balance paid before (or a funder) that the exit guard holds as well. The
+      // forced send goes through the withdrawal, which waits for that guard at most its time limit; Cancel stops it
+      if (forceHeld && plan.guard.exitHeld && o.to.kind === "address" && wallet.withdraw) {
+        const ctl = new AbortController();
+        stopWithdraw = () => ctl.abort();
+        o.onState({ phase: "waiting", waitSeconds: null, reason: "crowd" });
+        stage = "send";
+        try {
+          const result = await wallet.withdraw({
+            address: o.to.address, amountLamports: o.amountLamports, forceHeld, signal: ctl.signal,
+            onHold: (h) => o.onState({ phase: "waiting", waitSeconds: Math.max(0, h.leavesBy - Math.floor(Date.now() / 1000)), reason: "crowd" }),
+          });
+          return o.onState({ phase: "sent", slot: result.slot, claimLink: result.claimLink });
+        } catch (e) {
+          if (cancelled) return o.onState({ phase: "cancelled", deposited, deposits });
+          throw e;
+        } finally {
+          stopWithdraw = null;
         }
       }
       leaving = true;
@@ -233,6 +256,7 @@ export function scheduleSend(o: {
     cancel() {
       if (leaving) return;
       cancelled = true;
+      stopWithdraw?.();
       wake?.();
     },
     forceNow(confirmed, where) {

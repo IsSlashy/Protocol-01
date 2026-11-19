@@ -429,6 +429,44 @@ describe('the own withdrawal under D49', () => {
   });
 });
 
+describe('Send follows money added elsewhere (correctness review L6)', () => {
+  it('a ready payment typed on Send, then a deposit from the Add money tab: the held block shows at once, with both buttons, and no Send button', async () => {
+    const HELD_NOW = guard({ hold: view({ others: 0 }), reasons: [{ code: 'fresh-money', blocking: true, detail: 'x' }] });
+    const w = fakeWallet({ guards: [SENDS, HELD_NOW] });
+    renderSend(w);
+    const button = await screen.findByRole('button', { name: s.button });
+    await waitFor(() => expect(button).toBeEnabled());
+    expect(w.planPayment).toHaveBeenCalledTimes(1);
+    // an event that changes no hold plans nothing again (a sync, a note that matured)
+    await act(async () => w.emit('noteReady'));
+    await act(async () => w.emit('maturity'));
+    expect(w.planPayment).toHaveBeenCalledTimes(1);
+    // money added on the other tab
+    await act(async () => w.emit('depositSent'));
+    expect(w.planPayment).toHaveBeenCalledTimes(2);
+    expect(await screen.findByTestId('v2-money-hold')).toBeInTheDocument();
+    expect(screen.getByTestId('v2-hold-wait')).toBeEnabled();
+    expect(screen.getByTestId('v2-hold-now')).toBeEnabled();
+    expect(screen.queryByRole('button', { name: s.button })).toBeNull();
+    expect(w.send).not.toHaveBeenCalled();
+  });
+
+  it('never during a send: the payment in flight is not planned again by a deposit event', async () => {
+    const w = fakeWallet({ guards: [SENDS] });
+    let land: (r: { planId: string; attempts: number; slot: bigint }) => void = () => {};
+    w.send.mockImplementationOnce(() => new Promise((ok) => { land = ok; }));
+    renderSend(w);
+    const button = await screen.findByRole('button', { name: s.button });
+    await waitFor(() => expect(button).toBeEnabled());
+    await act(async () => fireEvent.click(button));
+    await act(async () => w.emit('depositConfirmed'));
+    expect(w.planPayment).toHaveBeenCalledTimes(1);
+    await act(async () => land({ planId: 'pay', attempts: 1, slot: 4242n }));
+    await act(async () => w.emit('depositConfirmed'));
+    expect(w.planPayment).toHaveBeenCalledTimes(1);
+  });
+});
+
 describe('"Add money", the first step (D45)', () => {
   it('an empty private balance opens on Add money, which says before the deposit that money just added is held, with no fixed end', async () => {
     renderApp({ wallet: fakeWallet({ ready: 0n }), depositSigner: signer });
@@ -472,6 +510,20 @@ describe('"Add money", the first step (D45)', () => {
     synced = true;
     await act(async () => w.emit('syncState'));
     expect(activeTab()).toBe(h.add.tab);
+  });
+
+  it('correctness review L5: a payment typed on Send before the balance is known makes Send the user\'s tab: it does not move to Add money when the first sync ends empty', async () => {
+    let synced = false;
+    const w = fakeWallet({ ready: 0n });
+    (w as unknown as { syncState: () => unknown }).syncState = () => ({ phase: synced ? 'synced' : 'syncing', done: 0, total: null, startedAt: 1, everSynced: synced, error: null });
+    renderApp({ wallet: w, depositSigner: signer });
+    await act(async () => {});
+    expect(activeTab()).toBe(en.v2.app.tabSend);
+    fireEvent.input(screen.getByLabelText(s.amountLabel), { target: { value: '0.5' } });
+    synced = true;
+    await act(async () => w.emit('syncState'));
+    expect(activeTab()).toBe(en.v2.app.tabSend);
+    expect((screen.getByLabelText(s.amountLabel) as HTMLInputElement).value).toBe('0.5');
   });
 
   it('the most the hold can ask for is the wallet\'s own figure, and pool-core\'s constant until a balance is open', () => {

@@ -132,6 +132,44 @@ export interface GuardDecisionRecord {
   at: number;
 }
 
+/**
+ * The payment of a v1 note once its move into the private balance was asked: it leaves by itself when the moved note
+ * is ready (the scheduled send with nothing to deposit), and the promise settles on sent, failed or cancelled.
+ *
+ * Repair 2026-11-19 (correctness review M1): the moved note is held like a deposit (pool-core ownHold), for up to 40
+ * other wallets and 7 days. This send does not wait that out behind a spinner with no way on: at the first look that
+ * finds the hold it stops and fails with the code "hold-money" (the screens' "this payment is held"). The note is in
+ * the private balance by then, and the Send screen plans the payment as any held one, with both of its buttons.
+ */
+export function sendMoved(wallet: StyxWalletView, to: Payee, amountLamports: bigint, onEnd: () => void): Promise<SendResult> {
+  return new Promise<SendResult>((ok, fail) => {
+    let held = false;
+    let run: ReturnType<typeof scheduleSend> | null = null;
+    run = scheduleSend({
+      wallet, signer: NO_DEPOSIT, to, amountLamports, pieces: [],
+      onState: (s) => {
+        if (s.phase === "sent") ok({ planId: "moved", attempts: 1, slot: s.slot, claimLink: s.claimLink });
+        if (s.phase === "failed") fail(s.error);
+        if (s.phase === "waiting" && s.reason === "hold") {
+          held = true;
+          run?.cancel();
+        }
+        if (s.phase === "cancelled") fail(Object.assign(new Error(held ? "held" : "cancelled"), { code: held ? "hold-money" : "cancelled" }));
+      },
+    });
+    // (the first look runs inside scheduleSend, before `run` is set)
+    if (held) run.cancel();
+    void run.done.finally(onEnd);
+  });
+}
+
+/** a plan-phase decision that says what the entry before it said (its plan id and its time aside) */
+export function sameDecision(last: GuardDecisionRecord | undefined, next: GuardDecisionRecord): boolean {
+  if (!last || next.phase !== "plan" || last.phase !== "plan") return false;
+  const strip = (d: GuardDecisionRecord) => JSON.stringify({ ...d, planId: "", at: 0 });
+  return strip(last) === strip(next);
+}
+
 export interface SavedSchedule {
   to: Payee;
   amountLamports: string;
@@ -217,7 +255,14 @@ export async function liveWallet(o: {
     if (e.kind !== "guardDecision") return;
     const entry = { ...(e as unknown as GuardDecisionRecord) };
     recordChain = recordChain
-      .then(async () => recs.put(FLOW_RECORD_KEY, [...(await readRecord()), entry].slice(-FLOW_RECORD_MAX)))
+      .then(async () => {
+        const had = await readRecord();
+        // Repair 2026-11-19 (security review L3): a held payment is planned again every 30 s for as long as its page
+        // is open. The same plan-phase decision as the entry before it is not written again: four hours of an open
+        // held page no longer push every older decision out, and the record holds no series of times.
+        if (sameDecision(had[had.length - 1], entry)) return;
+        await recs.put(FLOW_RECORD_KEY, [...had, entry].slice(-FLOW_RECORD_MAX));
+      })
       .catch(() => {});
   });
 
@@ -511,17 +556,7 @@ export async function liveWallet(o: {
         const m = pp.plan.route.migration as { v1NoteId: string; v1NoteIds?: string[] };
         for (const id of m.v1NoteIds ?? [m.v1NoteId]) await core.migrate(id, { residualShown: true });
         await scheduleStore.save({ to: pp.plan.to, amountLamports: pp.plan.amount.toString() });
-        return await new Promise<SendResult>((ok, fail) => {
-          const run = scheduleSend({
-            wallet: v, signer: NO_DEPOSIT, to: pp.plan.to, amountLamports: pp.plan.amount, pieces: [],
-            onState: (s) => {
-              if (s.phase === "sent") ok({ planId: "moved", attempts: 1, slot: s.slot, claimLink: s.claimLink });
-              if (s.phase === "failed") fail(s.error);
-              if (s.phase === "cancelled") fail(Object.assign(new Error("cancelled"), { code: "cancelled" }));
-            },
-          });
-          void run.done.finally(() => void scheduleStore.clear());
-        });
+        return await sendMoved(v, pp.plan.to, pp.plan.amount, () => void scheduleStore.clear());
       },
       // the hold on money just added (D39 to D49): what a screen may show, and the request's first sight; both local
       moneyHold: (x) => core.moneyHold(x),

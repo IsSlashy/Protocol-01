@@ -1,7 +1,6 @@
 "use client";
 
 import { Component, useEffect, useState, type ReactNode } from "react";
-import { notFound } from "next/navigation";
 import { Connection, Keypair } from "@solana/web3.js";
 import StyxShell from "../../_styx/StyxShell";
 import StyxCalmGround from "../../_styx/StyxCalmGround";
@@ -31,7 +30,9 @@ import "@/components/pay/styx-app.css";
  * every panel side by side with inert props (a random owner, no signer, a
  * devnet connection) so their look can be checked against the rest of the
  * site without a wallet. Nothing here can move funds: `signOne` is null and
- * the owner key is thrown away on every load. `notFound()` in production.
+ * the owner key is thrown away on every load. Not found in production: the
+ * route's page.tsx (a server component) answers before this file is loaded,
+ * and imports it in development builds only.
  *
  * Since 2026-09-30 it previews the panels the way the redesigned site frames
  * them: over /app's calm river (StyxCalmGround), each panel on a sheet in the
@@ -67,7 +68,6 @@ export default function PanelsPreview() {
   // read after mount (the server's draw has no query): null until then, "" when there is none
   const [only, setOnly] = useState<string | null>(null);
   useEffect(() => setOnly(new URLSearchParams(window.location.search).get("only") ?? ""), []);
-  if (process.env.NODE_ENV === "production") notFound();
   const connection = new Connection("https://api.devnet.solana.com", "confirmed");
   const adapter = getAdapter("solana");
   const asset = ALL_ASSETS.find((a) => a.status === "live") ?? ALL_ASSETS[0]!;

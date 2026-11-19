@@ -720,6 +720,9 @@ function LinkPay(props: PayProps & { payee?: Payee }) {
 
   // the proof starts as soon as the balance covers it (D-V19 reading (b)): the click only submits
   useEffect(() => {
+    // (correctness review M2: the held line is this plan's, never the last plan's: an amount that no longer plans, a
+    // wallet that went or a failure takes it away)
+    if (!sending.current) setHeldHere(false);
     if (!wallet || !check.ok || sending.current || userCancelled) return;
     let cancelled = false;
     let pp: PreparedPayment | null = null;
@@ -740,6 +743,7 @@ function LinkPay(props: PayProps & { payee?: Payee }) {
         (e) => !cancelled && setState({ phase: "failed", reason: t(errorKey(said(e, "proof"), "generic")) }),
       );
     } catch (e) {
+      setHeldHere(false);
       setState({ phase: "failed", reason: t(errorKey(said(e, "plan"), "generic")) });
     }
     return () => {

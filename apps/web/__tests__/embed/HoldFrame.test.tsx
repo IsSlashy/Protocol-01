@@ -83,7 +83,8 @@ describe('the funding tab of a partner frame under the hold', () => {
   it('a funding that deposits says before the click that the payment then only leaves as "Send now", which whoever is paid there may match', async () => {
     const w = wallet({ ready: 0n, guards: [AFTER] });
     await fund(w);
-    expect(w.requestSeen).toHaveBeenCalledWith(OPEN);
+    // (with the moment this page first showed a request of this partner: a frame that asks again changes nothing)
+    expect(w.requestSeen).toHaveBeenCalledWith(OPEN, expect.any(Number));
     expect(screen.getByTestId('pair-fund-hold').textContent).toBe(h.pair.deposit.replaceAll('{name}', 'Loofta'));
     expect(w.deposit).not.toHaveBeenCalled();
     expect(screen.getByTestId('pair-fund-button')).toBeEnabled();
@@ -171,6 +172,26 @@ describe('a partner frame whose own balance is held', () => {
     await act(async () => {});
     expect(w.send).not.toHaveBeenCalled();
     expect(screen.queryByTestId('embed-failed')).toBeNull();
+  });
+
+  it('correctness review M2: the held line is the current plan\'s: an amount the balance no longer covers takes it, and its styx.cash offer, away', async () => {
+    const w = wallet({ ready: 1_000_000_000n, guards: [HELD] });
+    await open(w, 'page');
+    expect(await screen.findByTestId('embed-held')).toBeInTheDocument();
+    expect(screen.getByTestId('embed-held-out')).toBeInTheDocument();
+    // the partner raises the amount above the balance: the frame offers its funding, and says nothing of a hold
+    deliver(LOOFTA, parent, { type: 'styx:amount', v: 2, id: ID, amount: '3' });
+    await act(async () => {});
+    expect(screen.queryByTestId('embed-held')).toBeNull();
+    expect(screen.queryByTestId('embed-held-out')).toBeNull();
+    // back to an amount it covers, and still held: the line is back with its plan
+    deliver(LOOFTA, parent, { type: 'styx:amount', v: 2, id: ID, amount: '0.25' });
+    expect(await screen.findByTestId('embed-held')).toBeInTheDocument();
+    // a plan that fails takes it away too
+    w.planPayment.mockImplementation(() => { throw Object.assign(new Error('tree'), { code: 'tree' }); });
+    deliver(LOOFTA, parent, { type: 'styx:amount', v: 2, id: ID, amount: '0.3' });
+    await act(async () => {});
+    expect(screen.queryByTestId('embed-held')).toBeNull();
   });
 
   it('the partner\'s page hears nothing of it: the same messages, of the same sizes, held or not', async () => {

@@ -19,6 +19,7 @@ import FundingCard from "./OneTimeFunding";
 import { claimShareMessage, claimShareUrl } from "@/lib/pay-v2/claimLink";
 import { useShortLink, useShortLinkPaste } from "@/lib/pay-v2/shortLink";
 import { forceHeldFor, moneyHeld } from "@/lib/pay-v2/hold";
+import { seeRequest } from "@/lib/pay-v2/requestSight";
 import HoldLine from "./HoldLine";
 import ForceSendDialog from "./ForceSendDialog";
 
@@ -115,14 +116,11 @@ export default function FreeAmountSend({
   const parsed = parseRecipient(toText);
   // D45, D47: the wallet learns of a request as soon as this screen shows it (kept on the device only), so money added
   // from then on counts as added after it, whatever the user does next
+  // Repair 2026-11-19 (security review M1): also with NO balance open. The page then keeps the first sight itself (a
+  // salted hash and a time, lib/pay-v2/requestSight.ts) and hands it to the balance once one is open.
   const seenRequest = parsed?.kind === "request" ? parsed.text : null;
   useEffect(() => {
-    if (!wallet?.requestSeen || !seenRequest) return;
-    try {
-      wallet.requestSeen(seenRequest);
-    } catch {
-      // a balance that is not open yet: the plan records it once it is
-    }
+    if (seenRequest) seeRequest(wallet, seenRequest);
   }, [wallet, seenRequest]);
   // A payment link (WP10e point 63) needs no recipient: the wallet draws the link's one-time key.
   const byLink = asLink;
@@ -181,7 +179,9 @@ export default function FreeAmountSend({
     if (!wallet || !planKey) return null;
     const { a, to } = JSON.parse(planKey) as { a: string; to: Payee };
     try {
-      return { plan: wallet.planPayment({ to, amountLamports: BigInt(a), source: "auto" }) };
+      // the first sight the page kept of this request goes with the plan itself (an effect would come after it)
+      const seenAt = to.kind === "request" ? seeRequest(wallet, to.text) : undefined;
+      return { plan: wallet.planPayment({ to, amountLamports: BigInt(a), source: "auto", ...(seenAt !== undefined ? { requestSeenAt: seenAt } : {}) }) };
     } catch (e) {
       return { error: t(errorKey(e, "generic")) };
     }
@@ -226,6 +226,16 @@ export default function FreeAmountSend({
     const timer = setInterval(() => setHoldTick((n) => n + 1), 30_000);
     return () => clearInterval(timer);
   }, [holdPolling]);
+  // Repair 2026-11-19 (correctness review L6): money added or moved in while a payment is typed here (the Add money
+  // tab, an older note's move) changes what holds it. The plan is made again at those events of the core, so a
+  // payment that was ready shows the held block at once, not a Send button the core then refuses. Never during a send.
+  useEffect(
+    () =>
+      wallet?.on((e) => {
+        if (REPLAN_EVENTS.has(e.kind) && !sendingRef.current && !sentRef.current) setHoldTick((n) => n + 1);
+      }),
+    [wallet],
+  );
   // Point 87: the funders whose deposits could cover the amount plus fees (the guard's crowd check, the sender included);
   // when few, the receiver could also find the sender by the amount. A notice only, no hold.
   const amountCrowd = usable?.guard.reasons.find((r) => r.code === "crowd" && r.blocking && r.crowd !== undefined)?.crowd ?? null;
@@ -943,6 +953,9 @@ export default function FreeAmountSend({
     </div>
   );
 }
+
+/** the core's events after which a typed payment is planned again: money on its way in, landed, or moved from v1 */
+const REPLAN_EVENTS: ReadonlySet<string> = new Set(["depositSent", "depositConfirmed", "migrationSent"]);
 
 /** A send that only waits (no deposit left to make) never calls its signer. */
 const NO_DEPOSIT = {
