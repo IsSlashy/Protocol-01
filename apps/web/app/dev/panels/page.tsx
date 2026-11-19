@@ -1,6 +1,6 @@
 "use client";
 
-import { Component, useState, type ReactNode } from "react";
+import { Component, useEffect, useState, type ReactNode } from "react";
 import { notFound } from "next/navigation";
 import { Connection, Keypair } from "@solana/web3.js";
 import StyxShell from "../../_styx/StyxShell";
@@ -15,6 +15,7 @@ import SendForm from "@/components/pay/SendForm";
 import ReceivePanel from "@/components/pay/ReceivePanel";
 import { ALL_ASSETS, getAdapter } from "@/lib/privacy/chains";
 import type { DerivedIdentity } from "@/lib/privacy/chains/types";
+import { HoldDialogPreview, holdSections } from "./HoldPreview";
 /* The app's own sheet, which PayApp loads for /app and the landing. The
    panels here are mounted without PayApp (lib/analyticsScope.test.ts derives
    the private routes from what imports PayApp), so the sheet is imported by
@@ -37,6 +38,10 @@ import "@/components/pay/styx-app.css";
  * `styx-pay` skin, and a switch between the two grounds the skin follows,
  * paper (the landing, /app) and ink (a `styx-ink` block), so one visit checks
  * both. The old WebGL field (StyxField) was deleted on 2026-09-30.
+ *
+ * 2026-11-19 (hold part 2): `?only=hold` shows the screens of the hold on money just added alone, on a stand-in
+ * wallet (HoldPreview.tsx), and `?only=hold-dialog` / `?only=hold-dialog-request` the forced send's dialog; the
+ * other panels are then not mounted, so that view reads nothing from devnet.
  */
 
 class Boundary extends Component<{ name: string; children: ReactNode }, { err: string | null }> {
@@ -59,6 +64,9 @@ type Ground = "paper" | "ink";
 
 export default function PanelsPreview() {
   const [ground, setGround] = useState<Ground>("paper");
+  // read after mount (the server's draw has no query): null until then, "" when there is none
+  const [only, setOnly] = useState<string | null>(null);
+  useEffect(() => setOnly(new URLSearchParams(window.location.search).get("only") ?? ""), []);
   if (process.env.NODE_ENV === "production") notFound();
   const connection = new Connection("https://api.devnet.solana.com", "confirmed");
   const adapter = getAdapter("solana");
@@ -78,6 +86,20 @@ export default function PanelsPreview() {
       </div>
     </section>
   );
+
+  if (only === null) return null;
+  if (only.startsWith("hold"))
+    return (
+      <StyxShell>
+        <StyxCalmGround />
+        <div className="styx-container" style={{ paddingBlock: "2rem", display: "grid", gap: "2.5rem" }}>
+          <p className="styx-overline" style={{ margin: 0, color: "var(--styx-paper)" }}>
+            dev · the hold, preview on a stand-in wallet · nothing here is live
+          </p>
+          {only === "hold" ? holdSections().map(([title, node]) => <Boundary key={title} name={title}>{section(title, node)}</Boundary>) : section("hold · the forced send's dialog", <HoldDialogPreview afterRequest={only === "hold-dialog-request"} />)}
+        </div>
+      </StyxShell>
+    );
 
   return (
     <StyxShell>
