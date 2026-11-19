@@ -8,7 +8,7 @@
  * requests, exits, link payments, address, scheduled send and guard decisions, through a crash in the middle of its
  * move. Real proofs throughout (pool-core test/simpool.ts).
  */
-import { describe, expect, it, vi } from 'vitest';
+import { describe, expect, it } from 'vitest';
 
 // The hold on money just added (finding F12, founder D39 to D49) runs here as shipped: this suite deposits and pays in
 // one go, so its three payments are FORCED sends (prepare's forceHeld, the sentence a user confirms), and the record a
