@@ -42,6 +42,11 @@ export default function FreeAmountTopUp({ onBusyChange, oneTime }: { onBusyChang
   const [done, setDone] = useState(false);
   const [setupOpen, setSetupOpen] = useState(false);
   const [backupRefused, setBackupRefused] = useState(false);
+  // "Add money" (copy review L7 of 2026-11-19): on that tab the button, the public line and the done title say "add
+  // money", as the tab does; the older Shield screen keeps "top up"
+  const words = oneTime
+    ? { button: "hold.add.button", doneTitle: "hold.add.doneTitle", publicLine: "hold.add.publicLine" }
+    : { button: "v2.topup.button", doneTitle: "v2.topup.doneTitle", publicLine: "v2.topup.publicLine" };
 
   const params = useMemo(() => safe(() => wallet?.poolParams() ?? null), [wallet]);
   // The core's events (a deposit confirmed, a note ready, a payment landed) refresh the balance shown.
@@ -94,13 +99,13 @@ export default function FreeAmountTopUp({ onBusyChange, oneTime }: { onBusyChang
   if (done) {
     return (
       <div className="space-y-2">
-        <SuccessBurst label={t("v2.topup.doneTitle")} />
+        <SuccessBurst label={t(words.doneTitle)} />
         <div className="card p-4">
-          <p className="font-display text-sm text-p01-text">{t("v2.topup.doneTitle")}</p>
+          <p className="font-display text-sm text-p01-text">{t(words.doneTitle)}</p>
           <p className="mt-1 text-xs text-p01-text-muted">{t("v2.topup.doneBody")}</p>
         </div>
         <button type="button" className="btn-secondary w-full" onClick={() => (setDone(false), setAmountText(""))}>
-          {t("v2.topup.button")}
+          {t(words.button)}
         </button>
       </div>
     );
@@ -118,7 +123,7 @@ export default function FreeAmountTopUp({ onBusyChange, oneTime }: { onBusyChang
         disabled={busy}
         onChange={setAmountText}
       />
-      <p className="text-xs text-p01-text-muted">{t("v2.topup.publicLine")}</p>
+      <p className="text-xs text-p01-text-muted">{t(words.publicLine)}</p>
       {plan && (
         <p className="font-mono text-xs text-p01-text-dim" data-testid="v2-pieces">
           {t("v2.topup.pieces")
@@ -162,7 +167,7 @@ export default function FreeAmountTopUp({ onBusyChange, oneTime }: { onBusyChang
       {wallet && !depositSigner && <p className="text-xs text-p01-text-dim">{t("v2.topup.noSigner")}</p>}
       <button type="button" onClick={() => void deposit()} disabled={!canDeposit} aria-busy={busy || undefined} className={PRIMARY}>
         {busy && <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />}
-        {t("v2.topup.button")}
+        {t(words.button)}
       </button>
       {busy && oneTimeFunding && (
         <FundingCard funding={oneTimeFunding} onUseWallet={walletSigner ? () => (setViaWallet(true), oneTimeFunding.stop()) : null} />

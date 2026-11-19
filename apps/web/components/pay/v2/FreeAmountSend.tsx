@@ -10,7 +10,7 @@ import { checkFreeAmount, EXIT_GRID_LAMPORTS, formatSol, parseRecipient, request
 import SuccessBurst from "../SuccessBurst";
 import { errorKey, isBackupRefusal } from "@/lib/pay-v2/errors";
 import { depositPieces, doorBudget, missingFor, scheduleSend, type Scheduled, type ScheduleState } from "@/lib/pay-v2/scheduled";
-import { depositFee, EXIT_SPREAD_SECONDS } from "@protocol-01/pool-core";
+import { depositFee, EXIT_SPREAD_SECONDS, OWN_EXIT_CAP_MAX_SECONDS } from "@protocol-01/pool-core";
 import { linkMinimum } from "@protocol-01/pool-core/link-floor";
 import { AmountField, countPhrase, formatWait, INPUT, LABEL, PRIMARY, WARN } from "./parts";
 import SetupDialog from "./SetupDialog";
@@ -49,8 +49,8 @@ export const DILUTED_SPREAD_SECONDS = EXIT_SPREAD_SECONDS;
  *    the screen says before and after the send that a link is like cash and that the payer sees when it is claimed.
  *    The guard and the scheduled send apply to every kind.
  *  - The hold on money just added (founder D39 and D42 to D49; lib/pay-v2/hold.ts): a payment to someone else that the
- *    hold holds shows the hold line ("N of 40", or the request case) and two ways on, of equal weight: "Send when the
- *    hold ends" (the scheduled send, which waits and sends nothing meanwhile; not offered when money was added after
+ *    hold holds shows the hold line ("N of at most 40", or the request case) and two ways on, of equal weight: "Wait
+ *    for the hold to end" (the scheduled send, which waits and sends nothing meanwhile; not offered when money was added after
  *    the request, where waiting never helps) and "Send now" (the forced send, behind its dialog). A send that would
  *    add money first says before the deposit that this money is held. The user's own withdrawal keeps its own screen.
  */
@@ -205,6 +205,9 @@ export default function FreeAmountSend({
   // the screen may show of it; an own withdrawal's hold carries none and keeps the screen of point 84.
   const holdView = moneyHeld(usable);
   const ownHeld = held && !holdView;
+  // D49: held with the public crowd at or above its threshold: it waits for a count chosen in secret
+  const secretCount = !!usable && usable.guard.crowd >= usable.guard.threshold;
+  const ownCapExits = !!usable && usable.guard.reasons.some((r) => r.code === "exit-crowd" && r.blocking);
   // D39: the sentence the dialog handed back, for ONE plan, by its id (repair 2026-11-19, reviews C1, C2 and sec H2):
   // the core binds a forced send to a plan id and so does this screen. A plan made again for any reason (a new amount
   // or payee, the same payment typed again, the wallet view re-created, a language switch) has another id and shows
@@ -553,6 +556,8 @@ export default function FreeAmountSend({
 
   const running = !!scheduled;
   const busy = sending || running || starting || !!withdrawing;
+  // D47: a request paid in one go (money added now, after the request) only ever leaves as a forced send
+  const oneGoRequest = short && missing > 0n && recipient?.kind === "request" && !!wallet?.moneyHold;
 
   return (
     <div className="card min-w-0 space-y-4 p-4" data-testid="v2-send-card">
@@ -658,7 +663,8 @@ export default function FreeAmountSend({
         <div className="space-y-2" data-testid="v2-money-hold">
           <p className="text-sm text-p01-text">{t("hold.send.heldTitle")}</p>
           <HoldLine view={holdView} />
-          <div className="flex flex-wrap gap-2">
+          {/* (copy review M9: one above the other on a narrow screen, side by side from `sm`) */}
+          <div className="flex flex-col gap-2 sm:flex-row">
             {!holdView.afterRequest && (
               <button type="button" className="btn-secondary flex-1" onClick={() => recipient && runSchedule(recipient, usable.amount, [])} disabled={busy || !!alert || blocked} data-testid="v2-hold-wait">
                 {t("hold.send.waitButton")}
@@ -684,20 +690,26 @@ export default function FreeAmountSend({
       {usable && ownHeld && (
         <p className={WARN} data-testid="v2-guard-hold">
           {/* D49: an own withdrawal can be held with the public crowd at or above its threshold (it then waits for a
-              count chosen in secret): the sentence with the two numbers would be false there, and is not shown */}
-          {usable.guard.crowd >= usable.guard.threshold
-            ? t("hold.own.held")
-            : t("v2.send.hold").replace("{entered}", countPhrase(t, usable.guard.crowd, "v2.send.enteredOne", "v2.send.enteredMany")).replace("{threshold}", String(usable.guard.threshold))}{" "}
-          {usable.guard.waitSeconds === null
-            ? t("v2.send.holdNoWait")
-            : t("v2.send.holdWait").replace("{wait}", formatWait(usable.guard.waitSeconds))}{" "}
-          {!withdrawing && t("v2.send.holdAdvice")}
+              count chosen in secret). Copy review M5 (2026-11-19): ONE sentence there, with the time limit read from
+              the core: the sentence with the two numbers, an "expected wait" and "few wallets entered" would each be
+              false or say that the secret count is above the public one. An address paid before, or a funder
+              (security review H1), is not called "your own wallet". */}
+          {secretCount ? (
+            t(usable.guard.ownExit === "linked" ? "hold.own.heldLinked" : "hold.own.held").replace("{minutes}", OWN_CAP_MINUTES)
+          ) : (
+            <>
+              {t("v2.send.hold").replace("{entered}", countPhrase(t, usable.guard.crowd, "v2.send.enteredOne", "v2.send.enteredMany")).replace("{threshold}", String(usable.guard.threshold))}{" "}
+              {usable.guard.waitSeconds === null ? t("v2.send.holdNoWait") : t("v2.send.holdWait").replace("{wait}", formatWait(usable.guard.waitSeconds))}{" "}
+              {!withdrawing && t("v2.send.holdAdvice")}
+            </>
+          )}
         </p>
       )}
-      {usable && ownHeld && wallet?.withdraw && (
-        // point 84: the short notice when few others withdrew (or entered), before the click
+      {usable && ownHeld && wallet?.withdraw && (ownCapExits || !secretCount) && (
+        // point 84: the short notice when few others withdrew (or entered), before the click. Not the "few wallets
+        // entered" one when the public crowd is at or above its threshold: it would be false (M5)
         <p className="text-xs text-p01-text-muted" data-testid="v2-own-cap">
-          {t(usable.guard.reasons.some((r) => r.code === "exit-crowd" && r.blocking) ? "v2.send.ownCapExits" : "v2.send.ownCapCrowd")}
+          {t(ownCapExits ? "v2.send.ownCapExits" : "v2.send.ownCapCrowd")}
         </p>
       )}
       {withdrawing && (
@@ -776,7 +788,8 @@ export default function FreeAmountSend({
               : t("v2.links.exactRunning").replace("{k}", String(diluted.k)).replace("{n}", String(diluted.n))}
         </p>
       )}
-      {usable?.requestTime && (
+      {usable?.requestTime && !usable.guard.hold?.afterRequest && (
+        // copy review H2 (2026-11-19): not beside the hold's own request line, which says that waiting will not help
         <div className={WARN} data-testid="v2-request-time">
           <p>{t("v2.links.requestTime").replace("{deposited}", countPhrase(t, usable.requestTime.othersSince, "v2.links.depositedOne", "v2.links.depositedMany"))}</p>
           <button type="button" className="btn-secondary mt-2" onClick={() => { setToText(""); setAmountText(""); }}>
@@ -821,13 +834,14 @@ export default function FreeAmountSend({
       )}
       {short && !running && (
         <p className={WARN} data-testid="v2-schedule-short">
-          {missing > 0n ? t("v2.schedule.short").replace("{missing}", formatSol(missing)).replace("{deposit}", formatSol(toDeposit)) : t("v2.schedule.maturing")}
+          {/* copy review H1 (2026-11-19): a request paid in one go never "leaves by itself": said in one voice */}
+          {missing > 0n ? t(oneGoRequest ? "hold.send.shortRequest" : "v2.schedule.short").replace("{missing}", formatSol(missing)).replace("{deposit}", formatSol(toDeposit)) : t("v2.schedule.maturing")}
         </p>
       )}
       {short && !running && missing > 0n && wallet?.moneyHold && (
         // D45, D47: said before the deposit, never after: the money this send adds is held, and never ready for a request
         <p className={WARN} data-testid="v2-schedule-hold">
-          {t(recipient?.kind === "request" ? "hold.send.oneGoRequest" : "hold.send.oneGo")}
+          {t(oneGoRequest ? "hold.send.oneGoRequest" : "hold.send.oneGo")}
         </p>
       )}
       {short && !running && capFor !== undefined && walletCap && (
@@ -883,7 +897,7 @@ export default function FreeAmountSend({
         )
       ) : short ? (
         <button type="button" onClick={startSchedule} disabled={!scheduleReady || needsSetup || starting} aria-busy={starting || undefined} className={PRIMARY}>
-          {t("v2.schedule.button")}
+          {t(oneGoRequest ? "hold.send.buttonRequest" : "v2.schedule.button")}
         </button>
       ) : withdrawing ? (
         <button type="button" className="btn-secondary w-full" onClick={() => withdrawing.ctl.abort()} data-testid="v2-own-cancel">
@@ -899,7 +913,13 @@ export default function FreeAmountSend({
           {discreet ? t("v2.send.buttonDiscreet") : t("v2.send.button")}
         </button>
       )}
-      {running && <p className="text-xs text-p01-text-dim">{t(schedule?.phase === "waiting" && schedule.reason === "hold" ? "hold.send.keepOpen" : "v2.schedule.keepOpen")}</p>}
+      {running && !(schedule?.phase === "waiting" && schedule.reason === "hold" && schedule.hold?.afterRequest) && (
+        // held: the one note of the wait (copy review M4). Held after the request: nothing leaves by itself, and the
+        // line above already says so
+        <p className="text-xs text-p01-text-dim" data-testid="v2-schedule-note">
+          {t(schedule?.phase === "waiting" && schedule.reason === "hold" ? "hold.send.waitNote" : "v2.schedule.keepOpen")}
+        </p>
+      )}
       {sending && processing && (
         <p className="text-xs text-p01-text-dim" role="status" data-testid="v2-still-processing">
           {t("v2.send.stillProcessing")}
@@ -953,6 +973,9 @@ export default function FreeAmountSend({
     </div>
   );
 }
+
+/** the own withdrawal's time limit in minutes, read from the core (never written in a sentence) */
+const OWN_CAP_MINUTES = String(OWN_EXIT_CAP_MAX_SECONDS / 60);
 
 /** the core's events after which a typed payment is planned again: money on its way in, landed, or moved from v1 */
 const REPLAN_EVENTS: ReadonlySet<string> = new Set(["depositSent", "depositConfirmed", "migrationSent"]);

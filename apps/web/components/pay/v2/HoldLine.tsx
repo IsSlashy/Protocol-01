@@ -14,24 +14,38 @@ import { WARN } from "./parts";
  * as progress toward an end the wallet keeps secret.
  *
  * The count is in the text only: no data attribute, no title, no id carries it, and nothing here logs, stores or
- * sends anything. The longer words are folded, as the other notices of this app are.
+ * sends anything. The longer words are folded, as the other notices of this app are; in the request case the one
+ * note says the only two ways on, and is shown.
  */
 export default function HoldLine({ view, tone = "warn", testid = "v2-hold-line" }: { view: HoldView | null | undefined; tone?: "warn" | "quiet"; testid?: string }) {
   const t = useT();
   const words = holdWords(t, holdShown(view));
   if (!words) return null;
+  // (copy review M8: the live region is the line alone, never the fold a user opens and closes)
   return (
-    <div className={tone === "warn" ? WARN : "text-xs text-p01-text-muted"} data-testid={testid} role="status">
-      <p>{words.line}</p>
-      <details className="mt-1">
-        <summary className="cursor-pointer">{t("hold.line.details")}</summary>
-        {words.notes.map((n) => (
-          <p key={n} className="mt-1">
-            {n}
-          </p>
-        ))}
-      </details>
+    <div className={tone === "warn" ? WARN : "text-xs text-p01-text-muted"} data-testid={testid}>
+      <p role="status">{words.line}</p>
+      {words.folded ? (
+        <details className="mt-1">
+          <summary className="cursor-pointer">{t("hold.line.details")}</summary>
+          <Notes notes={words.notes} />
+        </details>
+      ) : (
+        <Notes notes={words.notes} />
+      )}
     </div>
+  );
+}
+
+function Notes({ notes }: { notes: string[] }) {
+  return (
+    <>
+      {notes.map((n) => (
+        <p key={n} className="mt-1">
+          {n}
+        </p>
+      ))}
+    </>
   );
 }
 

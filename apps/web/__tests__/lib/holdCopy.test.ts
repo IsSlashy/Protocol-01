@@ -29,7 +29,8 @@ describe('the hold\'s words, one file, two languages', () => {
   it('carry no figure of their own: every number on screen is a placeholder read from pool-core', () => {
     for (const [k, v] of ALL) expect(v.replace(/\{[a-z]+\}/g, ''), k).not.toMatch(/\d/);
     const placeholders = new Set(ALL.flatMap(([, v]) => v.match(/\{[a-z]+\}/g) ?? []));
-    expect([...placeholders].sort()).toEqual(['{minutes}', '{n}', '{name}', '{of}'].sort());
+    // {missing} and {deposit}: the two amounts of the payment on screen (the one-go request line)
+    expect([...placeholders].sort()).toEqual(['{deposit}', '{minutes}', '{missing}', '{n}', '{name}', '{of}'].sort());
     for (const d of [holdEn, holdFr]) {
       expect(d.line.held).toContain('{n}');
       expect(d.line.held).toContain('{of}');
@@ -62,7 +63,13 @@ describe('the hold\'s words, one file, two languages', () => {
   it('the forced send says first what the user gives up: the receiver may link the payment to the deposit by time and amount', () => {
     expect(holdEn.force.giveUp).toMatch(/the receiver may link it to your deposit by its time and its amount/);
     expect(holdEn.force.giveUp).toMatch(/may learn which wallet paid them/);
-    expect(holdFr.force.giveUp).toMatch(/le destinataire peut le relier à votre dépôt par son heure et son montant/);
+    // French says "pourrait" where English says "may" (copy review F3)
+    expect(holdFr.force.giveUp).toMatch(/le destinataire pourrait le relier à votre dépôt par son heure et son montant/);
+    for (const [k, v] of FR) expect(v, k).not.toMatch(/destinataire peut (le )?relier|la retenue|\bfonds\b|depuis vous\b/);
+    // "a short while ago" is false after a hold of weeks (copy review M3): no hold sentence dates the deposit
+    for (const [k, v] of ALL) expect(v, k).not.toMatch(/short while ago|il y a peu/i);
+    // the one who holds and picks the secrets is Styx, never "your wallet" (copy review M1)
+    for (const [k, v] of ALL) expect(v, k).not.toMatch(/your wallet (holds|picks|also waits|chose)|votre wallet (retient|choisit|attend)/i);
     // "may", never "will" and never "cannot": the copy states the risk, not an outcome
     for (const d of [holdEn, holdFr]) expect(`${d.force.giveUp} ${d.send.forcedReady}`).not.toMatch(/\bwill\b|\bva\b|certain/i);
     // the two buttons name what they do; neither is called a recommendation
@@ -72,7 +79,7 @@ describe('the hold\'s words, one file, two languages', () => {
   it('the confirmed sentence is pool-core\'s own, shown as it is; French readers get its meaning beside it', () => {
     expect(HOLD_FORCE_ACK).toBe('send now: this payment can be matched to the money I just added');
     expect(holdEn.force.sentenceGloss).toBe('');
-    expect(holdFr.force.sentenceGloss).toMatch(/ce paiement peut être relié aux fonds que je viens d’ajouter/);
+    expect(holdFr.force.sentenceGloss).toMatch(/ce paiement peut être relié à l’argent que je viens d’ajouter/);
     for (const [k, v] of ALL) expect(v, k).not.toContain(HOLD_FORCE_ACK);
   });
 
@@ -82,6 +89,11 @@ describe('the hold\'s words, one file, two languages', () => {
     expect(holdFr.add.length).toMatch(/pas de fin fixe/);
     expect(holdEn.add.request).toMatch(/never ready for that request/);
     expect(holdEn.send.oneGoRequest).toMatch(/never ready for this request/);
+    // the request rule's limit is said (security review M1): only requests shown on this device
+    expect(holdEn.add.request).toMatch(/only knows the requests shown to it on this device/);
+    expect(holdFr.add.request).toMatch(/que les demandes qui lui ont été montrées sur cet appareil/);
+    // the one-go request screen speaks with one voice (copy review H1): nothing in it says "leaves by itself"
+    for (const d of [holdEn, holdFr]) expect(`${d.send.shortRequest} ${d.send.oneGoRequest} ${d.send.buttonRequest}`).not.toMatch(/by itself|de lui-même|part seul|schedule|programm/i);
   });
 
   it('the hold is spoken of in the screens only through this file (no sentence about it written in a component)', () => {

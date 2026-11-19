@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import type { Connection, PublicKey } from '@solana/web3.js';
 import { HOLD_COUNT_MAX, HOLD_FORCE_ACK, OWN_EXIT_CAP_MAX_SECONDS } from '@protocol-01/pool-core';
 import en from '@/i18n/en';
@@ -205,12 +205,20 @@ describe('the forced send\'s dialog (D39)', () => {
     const tick = screen.getByTestId('v2-force-tick') as HTMLInputElement;
     const confirm = screen.getByTestId('v2-force-confirm') as HTMLButtonElement;
     expect(tick.checked).toBe(false);
-    expect(confirm).toBeDisabled();
+    // copy review M6: the button is not greyed out; unticked it is aria-disabled, and a press sends nothing, says
+    // "tick the box first" and moves to the box
+    expect(confirm).toBeEnabled();
+    expect(confirm.getAttribute('aria-disabled')).toBe('true');
+    expect(screen.queryByTestId('v2-force-tick-first')).toBeNull();
     fireEvent.click(confirm);
+    expect(screen.getByTestId('v2-force-tick-first').textContent).toBe(h.force.tickFirst);
+    expect(screen.getByTestId('v2-force-tick-first').getAttribute('role')).toBe('alert');
+    expect(document.activeElement).toBe(tick);
     fireEvent.keyDown(dialog, { key: 'Enter' });
     expect(onConfirm).not.toHaveBeenCalled();
     fireEvent.click(tick);
-    expect(confirm).toBeEnabled();
+    expect(confirm.getAttribute('aria-disabled')).toBeNull();
+    expect(screen.queryByTestId('v2-force-tick-first')).toBeNull();
     fireEvent.keyDown(dialog, { key: 'Enter' });
     expect(onConfirm).not.toHaveBeenCalled();
     fireEvent.click(confirm);
@@ -234,7 +242,13 @@ describe('the forced send\'s dialog (D39)', () => {
     const tick = screen.getByTestId('v2-force-tick');
     fireEvent.click(tick);
     fireEvent.click(tick);
-    expect(confirm).toBeDisabled();
+    expect(confirm.getAttribute('aria-disabled')).toBe('true');
+    fireEvent.click(confirm);
+    expect(onConfirm).not.toHaveBeenCalled();
+    // drawn the same ticked or not (the class never changes), stacked on a narrow screen
+    expect(cancel.className).toBe(confirm.className);
+    expect(cancel.parentElement!.className).toContain('flex-col');
+    expect(cancel.parentElement!.className).toContain('sm:flex-row');
     fireEvent.click(cancel);
     fireEvent.keyDown(screen.getByRole('dialog'), { key: 'Escape' });
     expect(onClose).toHaveBeenCalledTimes(2);
@@ -242,8 +256,52 @@ describe('the forced send\'s dialog (D39)', () => {
     expect(cancel.textContent).toBe(h.force.cancel);
   });
 
+  it('copy review M7: the title takes the focus, Tab stays inside, Escape closes from anywhere, the focus goes back to what opened it; the dialog and the box are described', () => {
+    const onClose = vi.fn();
+    const opener = document.createElement('button');
+    document.body.appendChild(opener);
+    opener.focus();
+    const r = render(<ForceSendDialog afterRequest={false} onConfirm={vi.fn()} onClose={onClose} />);
+    const dialog = screen.getByRole('dialog');
+    const title = document.getElementById('p01-v2-force-title')!;
+    expect(document.activeElement).toBe(title);
+    expect(title.getAttribute('tabindex')).toBe('-1');
+    expect(dialog.getAttribute('aria-labelledby')).toBe('p01-v2-force-title');
+    expect(dialog.getAttribute('aria-describedby')).toBe('p01-v2-force-giveup');
+    expect(document.getElementById('p01-v2-force-giveup')!.textContent).toBe(h.force.giveUp);
+    const tick = screen.getByTestId('v2-force-tick');
+    const cancel = screen.getByTestId('v2-force-cancel');
+    const confirm = screen.getByTestId('v2-force-confirm');
+    // Tab from the title goes to the box; from the last button back to the box; Shift+Tab from the box to the last
+    fireEvent.keyDown(document, { key: 'Tab' });
+    expect(document.activeElement).toBe(tick);
+    confirm.focus();
+    fireEvent.keyDown(document, { key: 'Tab' });
+    expect(document.activeElement).toBe(tick);
+    fireEvent.keyDown(document, { key: 'Tab', shiftKey: true });
+    expect(document.activeElement).toBe(confirm);
+    // in between the browser's own order is left alone
+    cancel.focus();
+    const moved = fireEvent.keyDown(document, { key: 'Tab' });
+    expect(moved).toBe(true);
+    // Escape with the focus anywhere (here: outside the dialog's box)
+    opener.focus();
+    fireEvent.keyDown(document, { key: 'Escape' });
+    expect(onClose).toHaveBeenCalledTimes(1);
+    // closing gives the focus back to what opened it
+    tick.focus();
+    r.unmount();
+    expect(document.activeElement).toBe(opener);
+    opener.remove();
+    // an English page: the sentence needs no language mark, and has no gloss to point to
+    render(<ForceSendDialog afterRequest={false} onConfirm={vi.fn()} onClose={vi.fn()} />);
+    expect(screen.getByTestId('v2-force-sentence').getAttribute('lang')).toBeNull();
+    expect(screen.getByTestId('v2-force-tick').getAttribute('aria-describedby')).toBeNull();
+  });
+
   it('money added after the request: the dialog says that waiting does not help, and the other button says "Do not send"', () => {
     render(<ForceSendDialog afterRequest onConfirm={vi.fn()} onClose={vi.fn()} />);
+    expect(screen.getByRole('dialog').textContent!.indexOf(h.force.titleAfterRequest)).toBe(0);
     expect(screen.getByTestId('v2-force-wait').textContent).toBe(h.force.waitAfterRequest);
     expect(screen.getByTestId('v2-force-cancel').textContent).toBe(h.force.cancelAfterRequest);
     expect(screen.getByTestId('v2-force-giveup').textContent).toBe(h.force.giveUp);
@@ -350,7 +408,7 @@ describe('Send: a payment the hold holds', () => {
     const held = await screen.findByTestId('v2-schedule-held');
     expect(held.querySelector('p')!.textContent).toBe(HELD_LINE(7));
     expect(screen.getByTestId('v2-schedule-state').textContent).toContain(h.send.waiting);
-    expect(screen.getByText(h.send.keepOpen)).toBeInTheDocument();
+    expect(screen.getByTestId('v2-schedule-note').textContent).toBe(h.send.waitNote);
     expect(screen.getByTestId('v2-schedule-cancel')).toBeInTheDocument();
     expect(w.prepare).not.toHaveBeenCalled();
     // the next looks of the scheduler (woken by the core's events): still held, then ready
@@ -414,13 +472,24 @@ describe('the own withdrawal under D49', () => {
     const w = fakeWallet({ guards: [OWN] });
     renderSend(w, ADDRESS, '0.5', signer);
     const line = await screen.findByTestId('v2-guard-hold');
-    expect(line.textContent).toContain(h.own.held);
+    // copy review M5: one sentence, with the limit read from pool-core; no "expected wait", no "few wallets entered"
+    // (false here: the public crowd is above its threshold), and "nothing was sent" said once
+    expect(line.textContent).toBe(h.own.held.replace('{minutes}', String(OWN_EXIT_CAP_MAX_SECONDS / 60)));
     expect(line.textContent).not.toContain('26');
     expect(line.textContent).not.toContain('20');
     expect(screen.queryByTestId('v2-hold-line')).toBeNull();
     expect(screen.queryByTestId('v2-money-hold')).toBeNull();
-    expect(screen.getByTestId('v2-own-cap').textContent).toContain(`${OWN_EXIT_CAP_MAX_SECONDS / 60} minutes`);
+    expect(screen.queryByTestId('v2-own-cap')).toBeNull();
     expect(screen.getByTestId('v2-own-withdraw')).toBeEnabled();
+  });
+
+  it('the same hold on a payout to an address paid before (security review H1): it is not called "your own wallet"; after a received payment the exits notice still shows', async () => {
+    const LINKED = guard({ crowd: 26, threshold: 20, waitSeconds: 700, ownExit: 'linked', reasons: [{ code: 'exit-crowd', blocking: true, crowd: 2, detail: 'x' }] });
+    renderSend(fakeWallet({ guards: [LINKED] }), ADDRESS, '0.5', signer);
+    const line = await screen.findByTestId('v2-guard-hold');
+    expect(line.textContent).toBe(h.own.heldLinked.replace('{minutes}', String(OWN_EXIT_CAP_MAX_SECONDS / 60)));
+    expect(line.textContent).not.toMatch(/your own wallet/);
+    expect(screen.getByTestId('v2-own-cap').textContent).toBe(s.ownCapExits);
   });
   it('held with the crowd under its threshold: the sentence of point 84, as before', async () => {
     const OWN = guard({ crowd: 3, threshold: 20, waitSeconds: 700, reasons: [{ code: 'crowd', blocking: true, crowd: 3, detail: 'x' }] });
@@ -480,8 +549,37 @@ describe('"Add money", the first step (D45)', () => {
     for (const k of ['whole', 'force', 'request'] as const) expect(held.textContent).toContain(h.add[k]);
     expect(screen.getByTestId('v2-add-own-exit').textContent).toBe(h.add.ownExit.replace('{minutes}', String(OWN_EXIT_CAP_MAX_SECONDS / 60)));
     // the words come before the button that deposits
-    const button = screen.getByRole('button', { name: en.v2.topup.button });
+    // copy review L7: on this tab the button says what the tab says
+    const button = within(card).getByRole('button', { name: h.add.button });
     expect(held.compareDocumentPosition(button) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(card.textContent).toContain(h.add.publicLine);
+    expect(card.textContent).not.toContain(en.v2.topup.publicLine);
+    // "you can always send at once" is not under the fold (copy review L2); an empty balance has nothing to hold again
+    expect(held.querySelector('details')!.textContent).not.toContain(h.add.forceShort);
+    expect(held.textContent).toContain(h.add.forceShort);
+    expect(screen.queryByTestId('v2-add-rehold')).toBeNull();
+  });
+
+  it('copy review H4: with money in the balance, Add money says above the amount field, unfolded, that adding more holds the whole balance again', async () => {
+    const amountField = () => screen.getByTestId('v2-add-money').querySelector('input')!;
+    // money that is ready to pay now
+    const ready = fakeWallet({ ready: 2n * SOL });
+    const r = renderApp({ wallet: ready, depositSigner: signer });
+    await act(async () => {});
+    fireEvent.click(screen.getByRole('button', { name: h.add.tab }));
+    let line = screen.getByTestId('v2-add-rehold');
+    expect(line.textContent).toBe(h.add.reHoldReady);
+    expect(line.closest('details')).toBeNull();
+    expect(line.compareDocumentPosition(amountField()) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    r.unmount();
+    // money that is held already: the other sentence (the first would be false)
+    const heldNow = fakeWallet({ ready: 2n * SOL, money: view({ others: 3 }) });
+    renderApp({ wallet: heldNow, depositSigner: signer });
+    await act(async () => {});
+    fireEvent.click(screen.getByRole('button', { name: h.add.tab }));
+    line = screen.getByTestId('v2-add-rehold');
+    expect(line.textContent).toBe(h.add.reHoldHeld);
+    expect(line.textContent).not.toContain(h.add.reHoldReady);
   });
 
   it('a balance that holds money opens on Send, and Add money stays the first tab; the tab never moves by itself afterwards', async () => {

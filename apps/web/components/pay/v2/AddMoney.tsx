@@ -1,5 +1,6 @@
 "use client";
 
+import { useEffect, useState } from "react";
 import { HOLD_COUNT_MAX, OWN_EXIT_CAP_MAX_SECONDS } from "@protocol-01/pool-core";
 import { useT } from "@/i18n";
 import { usePayV2 } from "@/lib/pay-v2/wire";
@@ -28,6 +29,18 @@ export default function AddMoney({ empty, onBusyChange, onGoSend }: { empty?: bo
     // a balance not open yet: the core's constant
   }
   const minutes = String(OWN_EXIT_CAP_MAX_SECONDS / 60);
+  // Copy review H4 (2026-11-19): adding money holds the WHOLE balance again (D46). For a user who already has money
+  // that is the one consequence of this click that costs something, so it is said above the amount field, unfolded,
+  // from what the balance holds now: money ready to pay, or money already held.
+  const [, setTick] = useState(0);
+  useEffect(() => wallet?.on(() => setTick((n) => n + 1)), [wallet]);
+  let reHold: "reHoldReady" | "reHoldHeld" | null = null;
+  try {
+    const b = wallet?.balance();
+    if (b && b.v2.lamports > 0n) reHold = wallet?.moneyHold?.().state === "held" ? "reHoldHeld" : "reHoldReady";
+  } catch {
+    // a balance not open yet has nothing to hold again
+  }
   return (
     <div className="card min-w-0 space-y-4 p-4" data-testid="v2-add-money">
       <p className="font-display text-sm text-p01-text">{t("hold.add.title")}</p>
@@ -40,6 +53,7 @@ export default function AddMoney({ empty, onBusyChange, onGoSend }: { empty?: bo
       <div className={WARN} data-testid="v2-add-held">
         <p>{t("hold.add.how").replace("{of}", String(of))}</p>
         <p className="mt-1">{t("hold.add.length")}</p>
+        <p className="mt-1">{t("hold.add.forceShort")}</p>
         <details className="mt-1">
           <summary className="cursor-pointer">{t("hold.add.more")}</summary>
           <p className="mt-1">{t("hold.add.whole")}</p>
@@ -49,8 +63,14 @@ export default function AddMoney({ empty, onBusyChange, onGoSend }: { empty?: bo
           <p className="mt-1" data-testid="v2-add-own-exit">
             {t("hold.add.ownExit").replace("{minutes}", minutes)}
           </p>
+          <p className="mt-1">{t("hold.add.paidBefore")}</p>
         </details>
       </div>
+      {reHold && (
+        <p className={WARN} role="note" data-testid="v2-add-rehold">
+          {t(`hold.add.${reHold}`)}
+        </p>
+      )}
       <FreeAmountTopUp oneTime onBusyChange={onBusyChange} />
       {onGoSend && (
         <button type="button" className="text-xs text-p01-text-muted underline underline-offset-2 hover:text-p01-cyan" onClick={onGoSend} data-testid="v2-add-go-send">

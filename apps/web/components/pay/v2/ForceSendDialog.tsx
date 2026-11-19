@@ -1,7 +1,7 @@
 "use client";
 
-import { useState } from "react";
-import { useT } from "@/i18n";
+import { useEffect, useRef, useState } from "react";
+import { useLocale, useT } from "@/i18n";
 import { canForce, FORCE_SENTENCE } from "@/lib/pay-v2/hold";
 
 /**
@@ -11,28 +11,76 @@ import { canForce, FORCE_SENTENCE } from "@/lib/pay-v2/hold";
  * (HOLD_FORCE_ACK, shown as it is) and presses Send now; `onConfirm` hands that sentence back, and only that value
  * lets lib/pay-v2/hold.ts forceHeldFor build the core's forceHeld.
  *
- * No dark pattern either way: the box starts unticked, the two buttons have the same style and size, the one that
- * sends is not the default (Enter does nothing, Escape closes), nothing is timed and nothing is said twice to push
- * the user toward one of them.
+ * No dark pattern either way: the box starts unticked, the two buttons have the same style and size and are drawn the
+ * same before and after the tick (repair of 2026-11-19, copy review M6: a greyed "Send now" beside a solid "Keep it
+ * held" leaned toward waiting), the one that sends is not the default (Enter does nothing, Escape closes), nothing is
+ * timed and nothing is said twice to push the user toward one of them. A press on Send now with the box unticked
+ * sends nothing: it says "tick the box first" and moves to the box.
+ *
+ * For a keyboard and a screen reader (copy review M7): the title takes the focus when the dialog opens, never a
+ * button; Tab stays inside the dialog; Escape closes it from anywhere; the focus goes back to what opened it; the
+ * sentence is marked as English on a page in another language; the dialog is described by what the user gives up, and
+ * the box by its sentence and its gloss. The page behind is not made inert (its controls are covered and Tab cannot
+ * reach them while the dialog is open).
  */
 export default function ForceSendDialog({ afterRequest, busy = false, onConfirm, onClose }: { afterRequest: boolean; busy?: boolean; onConfirm(sentence: string): void; onClose(): void }) {
   const t = useT();
+  const { locale } = useLocale();
   const [ticked, setTicked] = useState(false);
+  const [askTick, setAskTick] = useState(false);
   const gloss = t("hold.force.sentenceGloss");
+  const box = useRef(null as HTMLDivElement | null);
+  const title = useRef(null as HTMLParagraphElement | null);
+  const tick = useRef(null as HTMLInputElement | null);
+  const live = useRef({ busy, onClose });
+  live.current = { busy, onClose };
+
+  useEffect(() => {
+    const opener = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    title.current?.focus();
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape" && !live.current.busy) {
+        e.preventDefault();
+        live.current.onClose();
+        return;
+      }
+      if (e.key !== "Tab" || !box.current) return;
+      const stops = ([...box.current.querySelectorAll("input, button")] as HTMLElement[]).filter((el) => !el.hasAttribute("disabled"));
+      if (stops.length === 0) return;
+      const first = stops[0];
+      const last = stops[stops.length - 1];
+      const at = document.activeElement;
+      const inside = at instanceof Node && box.current.contains(at) && at !== title.current;
+      if (e.shiftKey ? !inside || at === first : !inside || at === last) {
+        e.preventDefault();
+        (e.shiftKey ? last : first).focus();
+      }
+    };
+    document.addEventListener("keydown", onKey);
+    return () => {
+      document.removeEventListener("keydown", onKey);
+      if (opener && document.contains(opener)) opener.focus();
+    };
+  }, []);
+
+  const ready = canForce({ ticked, busy });
+  function confirm() {
+    if (busy) return;
+    if (!ready) {
+      setAskTick(true);
+      tick.current?.focus();
+      return;
+    }
+    onConfirm(FORCE_SENTENCE);
+  }
+
   return (
-    <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4"
-      role="dialog"
-      aria-modal
-      aria-labelledby="p01-v2-force-title"
-      onKeyDown={(e) => e.key === "Escape" && !busy && onClose()}
-      data-testid="v2-force-dialog"
-    >
-      <div className="glass w-full max-w-md space-y-3 p-6">
-        <p id="p01-v2-force-title" className="font-display text-p01-text">
-          {t("hold.force.title")}
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4" data-testid="v2-force-dialog">
+      <div ref={box} className="glass w-full max-w-md space-y-3 p-6" role="dialog" aria-modal aria-labelledby="p01-v2-force-title" aria-describedby="p01-v2-force-giveup">
+        <p id="p01-v2-force-title" ref={title} tabIndex={-1} className="font-display text-p01-text outline-none">
+          {t(afterRequest ? "hold.force.titleAfterRequest" : "hold.force.title")}
         </p>
-        <p className="text-sm text-p01-text" data-testid="v2-force-giveup">
+        <p id="p01-v2-force-giveup" className="text-sm text-p01-text" data-testid="v2-force-giveup">
           {t("hold.force.giveUp")}
         </p>
         <p className="text-xs text-p01-text-muted">{t("hold.force.keep")}</p>
@@ -42,17 +90,40 @@ export default function ForceSendDialog({ afterRequest, busy = false, onConfirm,
         <div>
           <p className="text-xs text-p01-text-muted">{t("hold.force.sentenceLabel")}</p>
           <label className="mt-1 flex items-start gap-2 text-sm text-p01-text">
-            <input type="checkbox" className="mt-1" checked={ticked} disabled={busy} onChange={(e) => setTicked(e.target.checked)} data-testid="v2-force-tick" />
-            <span data-testid="v2-force-sentence">{FORCE_SENTENCE}</span>
+            <input
+              ref={tick}
+              type="checkbox"
+              className="mt-1"
+              checked={ticked}
+              disabled={busy}
+              aria-describedby={gloss ? "p01-v2-force-gloss" : undefined}
+              onChange={(e) => {
+                setTicked(e.target.checked);
+                if (e.target.checked) setAskTick(false);
+              }}
+              data-testid="v2-force-tick"
+            />
+            <span lang={locale === "en" ? undefined : "en"} data-testid="v2-force-sentence">
+              {FORCE_SENTENCE}
+            </span>
           </label>
-          {gloss && <p className="mt-1 text-xs text-p01-text-muted">{gloss}</p>}
+          {gloss && (
+            <p id="p01-v2-force-gloss" className="mt-1 text-xs text-p01-text-muted">
+              {gloss}
+            </p>
+          )}
+          {askTick && !ticked && (
+            <p className="mt-1 text-xs text-p01-yellow" role="alert" data-testid="v2-force-tick-first">
+              {t("hold.force.tickFirst")}
+            </p>
+          )}
         </div>
-        <p className="text-xs text-p01-text-dim">{t("hold.force.record")}</p>
-        <div className="flex flex-wrap gap-2">
+        <p className="text-xs text-p01-text-muted">{t("hold.force.record")}</p>
+        <div className="flex flex-col gap-2 sm:flex-row">
           <button type="button" className="btn-secondary flex-1" onClick={onClose} disabled={busy} data-testid="v2-force-cancel">
             {t(afterRequest ? "hold.force.cancelAfterRequest" : "hold.force.cancel")}
           </button>
-          <button type="button" className="btn-secondary flex-1" onClick={() => canForce({ ticked, busy }) && onConfirm(FORCE_SENTENCE)} disabled={!canForce({ ticked, busy })} data-testid="v2-force-confirm">
+          <button type="button" className="btn-secondary flex-1" onClick={confirm} disabled={busy} aria-disabled={!ready || undefined} data-testid="v2-force-confirm">
             {t("hold.force.confirm")}
           </button>
         </div>
