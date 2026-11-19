@@ -61,8 +61,8 @@ export const FORCE_REASON = {
   send: "web /app, Send: the user ticked the sentence in the dialog and pressed Send now",
   scheduled: "web /app, scheduled send: the user ticked the sentence in the dialog and pressed Send now",
   pair: "web /embed/pair, funding: the user ticked the sentence in the dialog and pressed Send now",
-  move: "web /app, bring in a balance: the user ticked the sentence in the dialog and pressed Move it now",
-  sweep: "web /app, partner balance moved in: the user ticked the sentence in the dialog and pressed Move it now",
+  move: "web /app, bring in a balance: the user ticked the sentence in the dialog and pressed Send now",
+  sweep: "web /app, partner balance moved in: the user ticked the sentence in the dialog and pressed Send now",
 } as const;
 export type ForceWhere = keyof typeof FORCE_REASON;
 
