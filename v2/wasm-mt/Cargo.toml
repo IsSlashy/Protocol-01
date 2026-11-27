@@ -1,0 +1,34 @@
+[package]
+name = "p01-v2-wasm-mt"
+version = "0.1.0"
+description = "Protocol 01 v2: the threaded build of the VJS prover for the web client (wasm32 with atomics on a shared memory, founder decision D22). The single-thread blob is p01-v2-wasm and is not built from this crate"
+edition = "2021"
+license-file = "../../LICENSE"
+publish = false
+rust-version = "1.88"
+
+# Its own workspace and lock, as v2/wasm: nothing here enters the manifest or
+# the lock of the single-thread blob. Built by scripts/ci/wasm-repro-v2-mt.mjs
+# (a dated nightly, -Z build-std, +atomics; the recipe is in that script).
+[workspace]
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+path = "src/lib.rs"
+
+[dependencies]
+# The single-thread crate as a library: the same OS randomness source, the
+# same witness check before proving, the same prover call.
+p01-v2-wasm = { path = "../wasm" }
+p01-compact-v2 = { path = "../compact-v2", features = ["prover", "threads"] }
+p01-par = { path = "../par" }
+wasm-bindgen = "=0.2.114"
+getrandom = { version = "0.2", features = ["js"] }
+
+[profile.release]
+debug = false
+overflow-checks = true
+opt-level = 3
+lto = true
+codegen-units = 1
+panic = "abort"
