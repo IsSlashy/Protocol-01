@@ -9,8 +9,8 @@
  *  - two deposits from two wallets, a withdrawal to one of them: held;
  *  - the connected wallet as such: held (what counts is the graph, not the class);
  *  - the funder of the deposit wallet: held, whether the record and the mirror both name it or the funders could not
- *    be read. The funder half of D60 is NOT built: a receiver can make itself the first funder of a wallet nobody
- *    funded yet (test/mirrorFunder.test.ts, "a transfer sent first to an address nobody funded yet");
+ *    be read. D61 (founder 2026-11-27): the funder stays held; a receiver can make itself the first funder of a
+ *    wallet nobody funded yet (test/firstFunderMade.test.ts);
  *  - an address merely paid before: held (test/holdPaidBefore.test.ts, the H1 of the first review);
  *  - a payment to a request or by a link: held, whoever made the request: the wallet cannot know where it goes;
  *  - a v1 note being moved in, a deposit the record and the chain do not agree on: held;

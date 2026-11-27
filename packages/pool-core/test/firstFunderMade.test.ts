@@ -1,5 +1,6 @@
 /**
- * Part 5 of the hold lane (2026-11-27), the evidence behind one decision: D60's funder half is NOT built.
+ * Part 5 of the hold lane (2026-11-27), the evidence behind one decision: D60's funder half is NOT built, and the
+ * founder decided on this evidence that the funder of a deposit wallet stays held (D61, 2026-11-27).
  *
  * D60 exempts from the hold a withdrawal to the wallet that made the deposit, "or to the wallet that funded that
  * deposit wallet". The first funder of a wallet is read by the mirror from the wallet's oldest transactions

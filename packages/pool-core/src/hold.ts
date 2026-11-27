@@ -9,6 +9,7 @@
  * past its hold, or forced.
  * D60: one withdrawal is exempt, the one to the wallet that made every deposit now in its hold (ownNotTiedTo below):
  * the chain ties that wallet to the deposit whatever the timing, so the hold would cost days and hide nothing.
+ * D61: the funder of a deposit wallet is not such a wallet; a payout to it is held.
  * D59: no cap on the wait of old money; a large payment from it leaves by the forced send.
  *
  * The problem: at low traffic a receiver, or any reader of the chain, matches a payment to the deposit that came
@@ -315,9 +316,10 @@ export function holdDetail(i: HoldInput): HoldDetail {
  * withdrawal to `destination` is computed on what this returns: it is exempt exactly when every deposit in its hold,
  * or on its way, is tied to it; one deposit that is not holds the whole withdrawal.
  *
- * The deposit wallet half of D60 only. The other half (the wallet that FUNDED the deposit wallet) is not built: a
+ * D61 (founder 2026-11-27): the wallet that FUNDED the deposit wallet is NOT tied and stays held like any payee. A
  * receiver can make itself the first funder of a wallet nobody funded yet with one small transfer, and would then be
- * paid outside the hold (reports/run2-hold.md part 5; the founder's question). A funder is never tied here.
+ * paid outside the hold (test/firstFunderMade.test.ts; reports/run2-hold.md part 5). D60 is this function and
+ * nothing more: the wallet that made the deposit.
  */
 export function ownNotTiedTo(own: HoldInput['own'], destination: string): HoldInput['own'] {
   const tied = (w: string | undefined) => w !== undefined && w === destination;
