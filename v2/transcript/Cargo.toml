@@ -12,6 +12,10 @@ default = ["sha2"]
 # implements `Sha256` over the `sol_sha256` syscall instead and can build
 # with `default-features = false`.
 sha2 = ["dep:sha2"]
+# The prover's grinding search handed to its caller (`StarkTranscript::grind_by`,
+# the threaded build of founder decision D22). Adds no step and changes none.
+# Never enabled by a verifier or by the single-thread client blob.
+threads = []
 
 [dependencies]
 p01-ext4 = { path = "../ext4" }
