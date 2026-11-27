@@ -145,6 +145,13 @@ export interface GuardVerdict {
    * 'hold' unless the user forced the send.
    */
   hold?: HoldView;
+  /**
+   * D60 (founder 2026-11-27): this withdrawal goes to the wallet that made every deposit of the user now in its hold
+   * (or on its way), so the hold does not apply to it and `hold` is the hold of the user's other deposits alone. It
+   * leaves under the exit guard and its time limit, as before D50. Set by the wallet, never by guardSend; never set
+   * for a payment that is not a payout to an address, for a funder, or for an address merely paid before.
+   */
+  holdExempt?: 'deposit-wallet';
   /** D39: the user forced a held payment after the explicit confirmation; it leaves, and can be matched to the deposit */
   forced?: boolean;
   /**

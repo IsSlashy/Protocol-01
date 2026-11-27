@@ -9,7 +9,7 @@ import { fromHex, toHex } from '../felt';
 import { sha256 } from '@noble/hashes/sha2.js';
 import { NoteHashes } from '../hashes';
 import { betaI, betaStatic, claimSecrets, depI, depositKeySeed, deriveKeys, holdKey, msFromWords, newMasterSecret, reqI, wordsOf, type MasterKeys, type WalletMode } from '../keys';
-import { holdDetail, holdStatus, holdView, noteOrigins, originsOf, ownExitDraw, type HoldInput, type HoldView } from '../hold';
+import { holdDetail, holdStatus, holdView, noteOrigins, originsOf, ownExitDraw, ownNotTiedTo, type HoldInput, type HoldView } from '../hold';
 import { shortLinkPayload, shortLinkSecrets, shortLinkWalletKey, type ShortLinkKind } from '../shortLink';
 import { lockClaimLink, lockDraftData, lockDraftOf, xLockOwner, xLockWalletKey, type LockDraft } from '../xlock';
 import { decodeRequest, depositX, encodeRequest, freshNoteSecrets, freshRequestSecret, type OwnNote } from '../notes';
@@ -699,9 +699,12 @@ export function createStyxWallet(deps: StyxWalletDeps) {
     const xs = new Set<string>();
     const leaves = new Set<string>();
     const sent: { x: string; sentAt: number }[] = [];
+    // D60: the wallet this device's own record names for each deposit it made (by X); a v1 note moved in has none
+    const madeBy = new Map<string, string | null>();
     for (const e of v.all()) {
       if ((e.type === 'deposit' || e.type === 'migration') && e.data.x && !e.data.notSentAt) {
         xs.add(e.data.x);
+        madeBy.set(e.data.x, e.type === 'deposit' && e.data.address ? e.data.address : null);
         if (e.type === 'deposit') {
           // a wallet's deposit is public from its signature (its press when this session did not see the signature
           // come back); a one-time key's from its broadcast
@@ -724,12 +727,18 @@ export function createStyxWallet(deps: StyxWalletDeps) {
       const leaf = toHex(ev.log.leaf);
       if (!xs.has(xh) && !leaves.has(leaf)) continue;
       landed.add(xh);
-      deposits.push({ x: ev.log.x, leaf, g: ev.log.tree, idx: ev.log.idx, time: ev.meta.unixTs });
+      // D60: the wallet that made the deposit is the fee payer the chain shows (our relayer pays a v1 note's move:
+      // none). Where this device made the deposit, its own record must name the same wallet; a deposit found again
+      // from the words has the chain's alone. Anything else: no wallet, and no destination is tied to it
+      const payer = ev.log.migrated ? null : new PublicKey(ev.meta.feePayer).toBase58();
+      const mine = madeBy.get(xh);
+      const wallet = payer !== null && (mine === undefined || mine === payer) ? payer : null;
+      deposits.push({ x: ev.log.x, leaf, g: ev.log.tree, idx: ev.log.idx, time: ev.meta.unixTs, ...(wallet ? { wallet } : {}) });
     }
     const rec = ownRecord();
     // review L2: a deposit on its way holds until a sync that started after its sending ended, then by that sync's
     // newest row (hold.ts HoldInput.own.pending.rowAfter); the device's clock alone never lets it go
-    const pending = sent.filter((d) => !landed.has(d.x)).map((d) => { const s = syncedAfterSend.get(d.x); return { sentAt: d.sentAt, rowAfter: s && s.t === d.sentAt ? s.row : null }; });
+    const pending = sent.filter((d) => !landed.has(d.x)).map((d) => { const s = syncedAfterSend.get(d.x); const w = madeBy.get(d.x); return { sentAt: d.sentAt, rowAfter: s && s.t === d.sentAt ? s.row : null, ...(w ? { wallet: w } : {}) }; });
     return { deposits, pending, addresses: rec.addresses, links: rec.links };
   }
   /** review L2: the deposits (and the v1 notes moved in) sent and not on chain yet, by X, with the sending time ownHold reads for each */
@@ -773,11 +782,13 @@ export function createStyxWallet(deps: StyxWalletDeps) {
     // notice, never a hold or a discreet delay. Only the user's own withdrawal keeps the exit guard (and, WP10f item 3,
     // the exit crowd, its target drawn from a wallet secret that is never sent anywhere).
     const own = kind === 'exit' && recipient !== undefined && ownWithdrawal(recipient);
-    // D50 (founder 2026-11-19): the hold on money just added spares NO payout. The user's own withdrawal (to the
-    // connected wallet or to one of their deposit wallets) is held like a payment to someone else: with the 8 to 12
+    // D50 (founder 2026-11-19): the hold on money just added spares no payout by its class. The user's own withdrawal
+    // (to the connected wallet or to one of their deposit wallets) is held like a payment to someone else: with the 8 to 12
     // minute limit as its only wait, a reader of the chain matched it to the deposit before it 99.8 % of the time at
     // 1.43 deposits a day (simulation of 2026-11-18, reports/run2-hold.md B4). `ownSelf` only names the class for the
-    // screen's words; an address paid before and a funder ('linked', security review H1) are held the same way
+    // screen's words; an address paid before and a funder ('linked', security review H1) are held the same way.
+    // D60 (founder 2026-11-27) exempts one case, decided by the address graph and not by the class: a withdrawal to
+    // the wallet that made every deposit now in its hold (below)
     const ownSelf = own && ownSelfPayout(recipient!);
     const releaseKey = sha256(new Uint8Array([...need(nk, 'keys'), ...new TextEncoder().encode('p01-guard-release-key')]));
     const pool = poolData();
@@ -801,8 +812,21 @@ export function createStyxWallet(deps: StyxWalletDeps) {
     // the hold still holds. The wait is never given (it would tell the draw): waitSeconds is null. A forced send
     // (D39, prepare's forceHeld) leaves with the notice. Nothing here reaches the relayer or the chain.
     {
-      const det = holdDetail(holdInput(amount, row, x.requestSeenAt, spends, pool.deposits));
-      const hv: HoldView = holdView(det);
+      const input = holdInput(amount, row, x.requestSeenAt, spends, pool.deposits);
+      let det = holdDetail(input);
+      let hv: HoldView = holdView(det);
+      // D60 (founder 2026-11-27): a withdrawal to the wallet that made the deposit is exempt from the hold, and
+      // leaves under the exit guard above as before D50: the chain shows that wallet on the deposit and on the
+      // withdrawal whatever the time between them. Narrow on purpose: only a payout to an address of the own class,
+      // and only when EVERY deposit of the user in its hold, or on its way, was made by that very wallet
+      // (hold.ownNotTiedTo): one deposit made by another wallet, or a v1 note being moved in, holds the whole
+      // withdrawal. Never the connected wallet as such, a funder, or an address paid before. The hold shown is then
+      // the one of the user's other deposits, which are all past theirs
+      let exempt = false;
+      if (hv.state === 'held' && own && recipient !== undefined) {
+        const rest = holdDetail({ ...input, own: ownNotTiedTo(input.own, recipient) });
+        if (rest.ready) { exempt = true; det = rest; hv = holdView(rest); }
+      }
       if (hv.state === 'held') {
         const fresh = det.pending > 0 || det.deposits.some((d) => !(d.countDone && d.timeDone));
         const reasons = [
@@ -822,7 +846,7 @@ export function createStyxWallet(deps: StyxWalletDeps) {
           // D50: the time limit of a withdrawal the user clicked (point 84) never releases money the hold holds
           delete out.capped;
         }
-      } else out = { ...out, hold: hv };
+      } else out = { ...out, hold: hv, ...(exempt ? { holdExempt: 'deposit-wallet' as const } : {}) };
     }
     if (own) out = { ...out, ownExit: ownSelf ? 'own' : 'linked' };
     // WP10d point 55: the decision goes to the local listeners only (the flow record); nothing is sent anywhere
@@ -1707,6 +1731,10 @@ export function createStyxWallet(deps: StyxWalletDeps) {
      * releases held money. With `forceHeld` (the confirmation of the held plan the user was shown) the hold is forced
      * and the withdrawal then waits for the exit guard alone, at most its time limit: a withdrawal a reader of the
      * chain can match to the deposit, which is what the user confirmed.
+     *
+     * D60 (founder 2026-11-27): a withdrawal to the wallet that made every deposit now in its hold is not held by the
+     * hold (guardFor, `holdExempt`): it waits for the exit guard here, at most the time limit, as before D50. A deposit
+     * made by another wallet while it waits holds it again at the next look: GuardHoldError, nothing handed over.
      */
     async withdraw(o: { address: string; amountLamports: bigint; confirmSelfLink?: boolean; confirmExactExit?: boolean; forceHeld?: ForceHeld; signal?: AbortSignal; onHold?: (h: { leavesBy: number; guard: GuardVerdict }) => void; pollMs?: number; waitLandingMs?: number }): Promise<SendResult> {
       need(params, 'params');

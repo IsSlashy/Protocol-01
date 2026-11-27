@@ -1,11 +1,15 @@
 /**
- * The hold on money just added (finding F12; founder D39, D43 to D49 of 2026-11-10, D50 of 2026-11-19).
+ * The hold on money just added (finding F12; founder D39, D43 to D49 of 2026-11-10, D50 of 2026-11-19, D59 and D60
+ * of 2026-11-27).
  *
  * D50: the hold covers every way money leaves the balance, the user's own withdrawal included (to the connected
  * wallet or to one of their deposit wallets). Until then that withdrawal waited at most 8 to 12 minutes, and a reader
  * of the chain matched it to the deposit before it (simulation of 2026-11-18, reports/run2-hold.md B4). The exit
  * guard of an own withdrawal (guard.ts, its own secret count and its time limit) now decides only for money that is
  * past its hold, or forced.
+ * D60: one withdrawal is exempt, the one to the wallet that made every deposit now in its hold (ownNotTiedTo below):
+ * the chain ties that wallet to the deposit whatever the timing, so the hold would cost days and hide nothing.
+ * D59: no cap on the wait of old money; a large payment from it leaves by the forced send.
  *
  * The problem: at low traffic a receiver, or any reader of the chain, matches a payment to the deposit that came
  * just before it. The rule: after each deposit of the user, the wallet holds its payments until BOTH
@@ -60,6 +64,12 @@ export interface OwnHoldDeposit {
   idx: number;
   /** unix seconds of the landing (the chain's clock) */
   time: number;
+  /**
+   * D60: the wallet that made this deposit (the fee payer its transaction shows), when the wallet's record and the
+   * synced data agree on it. Absent: not known, or a v1 note moved in (no wallet of the user made it): then no
+   * destination is ever tied to this deposit
+   */
+  wallet?: string;
 }
 
 /** The two secret draws of one deposit. Never shown, stored or sent. */
@@ -201,7 +211,7 @@ export interface HoldInput {
      * deposit holds until that sync, then until a row HOLD_UNLANDED_SECONDS past the later of the two times. Absent
      * (tests, the simulations): the sending time alone, as before.
      */
-    pending: readonly { sentAt: number; rowAfter?: number | null }[];
+    pending: readonly { sentAt: number; rowAfter?: number | null; /** D60: the wallet that signed it, as for a landed deposit */ wallet?: string }[];
     addresses: readonly string[];
     links?: readonly { address: string; funder: string }[];
   };
@@ -281,6 +291,22 @@ export function holdDetail(i: HoldInput): HoldDetail {
     return { deposit: d, draw, others, countDone, timeDone, afterRequest, ready: countDone && timeDone && !afterRequest };
   });
   return { deposits, pending, pendingAfterRequest, ready: pending === 0 && deposits.every((d) => d.ready) };
+}
+
+/**
+ * D60 (founder 2026-11-27): the user's deposits that are NOT tied to `destination` by the address graph. A deposit is
+ * tied to a destination when the destination is the wallet that made it: the chain shows that wallet on the deposit
+ * and on the withdrawal, whatever the time between the two, so holding that withdrawal hides nothing. The hold of a
+ * withdrawal to `destination` is computed on what this returns: it is exempt exactly when every deposit in its hold,
+ * or on its way, is tied to it; one deposit that is not holds the whole withdrawal.
+ *
+ * The deposit wallet half of D60 only. The other half (the wallet that FUNDED the deposit wallet) is not built: a
+ * receiver can make itself the first funder of a wallet nobody funded yet with one small transfer, and would then be
+ * paid outside the hold (reports/run2-hold.md part 5; the founder's question). A funder is never tied here.
+ */
+export function ownNotTiedTo(own: HoldInput['own'], destination: string): HoldInput['own'] {
+  const tied = (w: string | undefined) => w !== undefined && w === destination;
+  return { ...own, deposits: own.deposits.filter((d) => !tied(d.wallet)), pending: own.pending.filter((p) => !tied(p.wallet)) };
 }
 
 /** The hold of a payment as a screen may show it. */

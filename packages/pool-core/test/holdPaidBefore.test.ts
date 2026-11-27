@@ -9,6 +9,9 @@
  * paid before and a funder keep the exit guard AND get the hold.
  * D50 (founder 2026-11-19): the hold spares nothing any more. The connected wallet and the user's own deposit wallets
  * are held like any payee; the verdict still names them ('own') for the screen's words.
+ * D60 (founder 2026-11-27): one exemption comes back, by the address graph and not by the class: a withdrawal to the
+ * wallet that made every deposit now in its hold (test/holdExempt.test.ts). The connected wallet as such, an address
+ * paid before and a funder stay held: the three tests below.
  * Real proofs, the simulated pool of the e2e suite, real constants.
  */
 import { describe, expect, it } from 'vitest';
@@ -149,7 +152,7 @@ describe('security review H1: an address paid before, or a funder, does not esca
     expect(later.guard.reasons.some((r) => r.code === 'fresh-money')).toBe(false);
   }, 600_000);
 
-  it('D50: the two payouts the hold used to spare are held too, the connected wallet and the user\'s own deposit wallet; forced, the withdrawal waits for the exit guard at most its time limit, and is recorded once', async () => {
+  it('D50: the connected wallet, which the hold used to spare, is held too (D60: the wallet that made the deposit is the one exemption); forced, the withdrawal waits for the exit guard at most its time limit, and is recorded once', async () => {
     const W = world();
     const A = W.mk();
     await A.wal.create();
@@ -157,8 +160,11 @@ describe('security review H1: an address paid before, or a funder, does not esca
     const own = fresh().toBase58();
     A.wal.connect(own);
     const before = W.requests.length;
-    for (const to of [own, dep]) {
+    // D60: the deposit wallet itself is exempt (the chain ties it to the deposit); the connected wallet is not
+    expect(A.wal.planPayment({ to: { kind: 'address', address: dep }, amountLamports: PAY }).guard).toMatchObject({ holdExempt: 'deposit-wallet', ownExit: 'own', hold: { state: 'ready' } });
+    for (const to of [own]) {
       const plan = A.wal.planPayment({ to: { kind: 'address', address: to }, amountLamports: PAY });
+      expect(plan.guard.holdExempt).toBeUndefined();
       expect(plan.guard.ownExit).toBe('own');
       expect(plan.guard.hold).toMatchObject({ state: 'held', held: 1, of: 40, afterRequest: false });
       expect(plan.guard.exitHeld).toBe(true);
