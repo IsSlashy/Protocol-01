@@ -784,6 +784,32 @@ describe('review F2: no count of wallets on the Send card while the hold holds t
   });
 });
 
+describe('review F5: a forced withdrawal that failed is confirmed again on a new plan', () => {
+  it('the core takes one confirmation for one withdrawal: after a failure the payment is planned again, and the next "Send now" hands over the new plan\'s id', async () => {
+    const OWN_HELD = guard({ hold: view({ others: 4 }), ownExit: 'own', exitHeld: true, reasons: [{ code: 'timing', blocking: true, crowd: 5, detail: 'x' }, { code: 'fresh-money', blocking: true, detail: 'x' }] });
+    const w = fakeWallet({ guards: [OWN_HELD] });
+    w.withdraw.mockRejectedValueOnce(new Error('the relayer did not answer'));
+    w.withdraw.mockImplementation(() => new Promise(() => {}));
+    renderSend(w, ADDRESS, '0.5', signer);
+    const forceOnce = async () => {
+      fireEvent.click(await screen.findByTestId('v2-hold-now'));
+      fireEvent.click(screen.getByTestId('v2-force-tick'));
+      await act(async () => fireEvent.click(screen.getByTestId('v2-force-confirm')));
+    };
+    await forceOnce();
+    expect(w.withdraw).toHaveBeenCalledTimes(1);
+    const first = (w.withdraw.mock.calls[0][0] as { forceHeld: { planId: string } }).forceHeld.planId;
+    const plans = w.planPayment.mock.calls.length;
+    // the failure is on screen, and the payment was planned again: the held block is the new plan's
+    await waitFor(() => expect(w.planPayment.mock.calls.length).toBeGreaterThan(plans - 1));
+    await screen.findByTestId('v2-money-hold');
+    await forceOnce();
+    expect(w.withdraw).toHaveBeenCalledTimes(2);
+    const second = (w.withdraw.mock.calls[1][0] as { forceHeld: { planId: string } }).forceHeld.planId;
+    expect(second).not.toBe(first);
+  });
+});
+
 describe('review F3: an own withdrawal left to wait is confirmed with its own words', () => {
   const OWN_HELD = guard({ hold: view({ others: 4 }), ownExit: 'own', exitHeld: true, reasons: [{ code: 'timing', blocking: true, crowd: 5, detail: 'x' }, { code: 'fresh-money', blocking: true, detail: 'x' }] });
 

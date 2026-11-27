@@ -158,7 +158,8 @@ export function createStyxWallet(deps: StyxWalletDeps) {
   interface Running { at: Attempt; pub: Uint8Array; proof: Promise<Uint8Array>; cancel: () => void; startedAt: number }
   interface GuardArgs { kind: GuardInput['kind']; amount: bigint; recipient: string | undefined; spends: OwnNote[]; requestSeenAt?: number }
   /** `forced` (D39): the user forced this held payment (prepare's forceHeld); `forcedReason`: what the device keeps of it */
-  interface Prep { plan: PaymentPlan; payee: Payee; startedAt: number; submitter: Uint8Array; guard: GuardArgs; ctx?: BuilderContext; vp?: VjsPlan; next?: Running; pad?: Uint8Array; forced?: boolean; forcedReason?: string; forcedLogged?: boolean; preparing?: boolean }
+  /** `forceUsed` (part 5, review F5): this plan's confirmation started a forced withdrawal; it serves no second one */
+  interface Prep { plan: PaymentPlan; payee: Payee; startedAt: number; submitter: Uint8Array; guard: GuardArgs; ctx?: BuilderContext; vp?: VjsPlan; next?: Running; pad?: Uint8Array; forced?: boolean; forcedReason?: string; forcedLogged?: boolean; preparing?: boolean; forceUsed?: boolean }
   const prepared = new Map<string, Prep>();
   /**
    * WP10d point 59, D45: when this wallet first saw each request, by a keyed hash of its text (local only). Kept in the
@@ -1630,6 +1631,8 @@ export function createStyxWallet(deps: StyxWalletDeps) {
       if (plan.route.migration) throw new PlanError('migrate-first', 'move the v1 note into your private balance first (migrate), then pay once it is ready');
       if (o.forceHeld !== undefined) {
         const reason = forceReasonOf(o.forceHeld, plan.id);
+        // (review F5: a confirmation a forced withdrawal already used is not taken again here)
+        if (st.forceUsed) throw new HoldForceError();
         if (plan.guard.hold?.state === 'held' && !plan.guard.forced) plan = forcePlan(plan, st, reason);
       }
       if (plan.guard.verdict === 'hold') {
@@ -1792,8 +1795,13 @@ export function createStyxWallet(deps: StyxWalletDeps) {
       if (o.forceHeld !== undefined) {
         const shown = prepared.get((o.forceHeld as { planId?: string } | null)?.planId ?? '');
         const p0 = shown?.plan;
-        if (!p0 || p0.to.kind !== 'address' || p0.to.address !== o.address || p0.amount !== o.amountLamports || p0.guard.hold?.state !== 'held') throw new HoldForceError();
+        if (!shown || !p0 || shown.forceUsed || p0.to.kind !== 'address' || p0.to.address !== o.address || p0.amount !== o.amountLamports || p0.guard.hold?.state !== 'held') throw new HoldForceError();
         forceReason = forceReasonOf(o.forceHeld, p0.id);
+        // Review F5 (part 5): one confirmation, one withdrawal. Until now the plan the user was shown stayed good for
+        // any number of forced withdrawals of that address and amount while it was kept (64 plans): a caller that
+        // called twice sent twice on one ticked sentence. The shown plan is used up here, when the forced withdrawal
+        // starts, whatever becomes of it: a withdrawal that stops or fails asks for a new plan and a new confirmation
+        shown.forceUsed = true;
       }
       const c = click(o.address);
       const stop = () => { if (o.signal?.aborted) throw new PlanError('cancelled', 'this withdrawal was cancelled'); };

@@ -350,6 +350,9 @@ export default function FreeAmountSend({
     } finally {
       setWithdrawing(null);
       onBusyChange?.(false);
+      // review F5: the core takes one confirmation for one withdrawal. A forced withdrawal that stopped or failed used
+      // its plan up: the payment is planned again, so the next "Send now" confirms a plan the core still takes
+      if (forceHeld && !sentRef.current) setHoldTick((n) => n + 1);
     }
   }
 
