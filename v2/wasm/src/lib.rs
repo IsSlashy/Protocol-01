@@ -217,21 +217,21 @@ fn out4(d: &D4) -> Vec<u8> {
 // ---- wasm-bindgen surface ----------------------------------------------------
 
 /// The blob's interface version (the TS loader refuses another).
-#[wasm_bindgen]
+#[cfg_attr(not(feature = "lib-only"), wasm_bindgen)]
 pub fn v2_abi_version() -> u32 {
     1
 }
 
 /// Prove a VJS: witness (`codec::WITNESS_BYTES`), statement (40 felts, 320
 /// bytes), deployment and submitter (32 bytes each), profile 61.
-#[wasm_bindgen]
+#[cfg_attr(not(feature = "lib-only"), wasm_bindgen)]
 pub fn vjs_prove(witness: &[u8], public: &[u8], deployment: &[u8], submitter: &[u8], profile: u8) -> Result<Vec<u8>, JsError> {
     prove_vjs_with(witness, public, deployment, submitter, profile, &mut OsCsprng).map_err(js)
 }
 
 /// The statement with nf, cm and root derived from the witness; every other
 /// field is `base`'s.
-#[wasm_bindgen]
+#[cfg_attr(not(feature = "lib-only"), wasm_bindgen)]
 pub fn vjs_derive_public(witness: &[u8], base: &[u8]) -> Result<Vec<u8>, JsError> {
     let w = decode_witness(witness).map_err(js)?;
     let p = decode_public(base).map_err(js)?;
@@ -239,7 +239,7 @@ pub fn vjs_derive_public(witness: &[u8], base: &[u8]) -> Result<Vec<u8>, JsError
 }
 
 /// "" when the witness and statement satisfy C1 to C12, else the first failed clause.
-#[wasm_bindgen]
+#[cfg_attr(not(feature = "lib-only"), wasm_bindgen)]
 pub fn vjs_check(witness: &[u8], public: &[u8]) -> Result<String, JsError> {
     let w = decode_witness(witness).map_err(js)?;
     let p = decode_public(public).map_err(js)?;
@@ -250,7 +250,7 @@ pub fn vjs_check(witness: &[u8], public: &[u8]) -> Result<String, JsError> {
 }
 
 /// Off-chain verification of a whole proof (every fragment and phase 2).
-#[wasm_bindgen]
+#[cfg_attr(not(feature = "lib-only"), wasm_bindgen)]
 pub fn vjs_verify(proof: &[u8], public: &[u8], deployment: &[u8], submitter: &[u8], profile: u8) -> Result<bool, JsError> {
     match verify_vjs_bytes(proof, public, deployment, submitter, profile) {
         Ok(()) => Ok(true),
@@ -260,55 +260,55 @@ pub fn vjs_verify(proof: &[u8], public: &[u8], deployment: &[u8], submitter: &[u
 }
 
 /// The statement digest of a proof (its header salt): VerifyFragment's data.
-#[wasm_bindgen]
+#[cfg_attr(not(feature = "lib-only"), wasm_bindgen)]
 pub fn vjs_digest(proof: &[u8], public: &[u8], deployment: &[u8], submitter: &[u8], profile: u8) -> Result<Vec<u8>, JsError> {
     digest_vjs_bytes(proof, public, deployment, submitter, profile).map(|d| d.to_vec()).map_err(js)
 }
 
 /// Proof length of a profile (230,144 for V61).
-#[wasm_bindgen]
+#[cfg_attr(not(feature = "lib-only"), wasm_bindgen)]
 pub fn vjs_proof_bytes(profile: u8) -> Result<u32, JsError> {
     Ok(Profile::from_code(profile).map_err(js)?.proof_bytes() as u32)
 }
 
 /// nk = S_257(sk).
-#[wasm_bindgen]
+#[cfg_attr(not(feature = "lib-only"), wasm_bindgen)]
 pub fn p2_nk(sk: &[u8]) -> Result<Vec<u8>, JsError> {
     Ok(out4(&native::nk(&d4(sk, "sk")?)))
 }
 
 /// T1 = S_258(nk ‖ d ‖ beta).
-#[wasm_bindgen]
+#[cfg_attr(not(feature = "lib-only"), wasm_bindgen)]
 pub fn p2_owner(nk: &[u8], d: u64, beta: &[u8]) -> Result<Vec<u8>, JsError> {
     Ok(out4(&native::owner(&d4(nk, "nk")?, felt(d, "d")?, &fixed::<12>(beta, "beta")?)))
 }
 
 /// S_260(pk ‖ o_ref ‖ t_exp): owner of an address-bound claim note.
-#[wasm_bindgen]
+#[cfg_attr(not(feature = "lib-only"), wasm_bindgen)]
 pub fn p2_claim_owner(pk: &[u8], o_ref: &[u8], t_exp: u64) -> Result<Vec<u8>, JsError> {
     Ok(out4(&native::claim_owner(&fixed::<5>(pk, "pk")?, &d4(o_ref, "o_ref")?, felt(t_exp, "t_exp")?)))
 }
 
 /// S_265(o_S ‖ 0 ‖ o_M ‖ t_due): owner of a monthly envelope.
-#[wasm_bindgen]
+#[cfg_attr(not(feature = "lib-only"), wasm_bindgen)]
 pub fn p2_env_owner(o_s: &[u8], o_m: &[u8], t_due: u64) -> Result<Vec<u8>, JsError> {
     Ok(out4(&native::env_owner(&d4(o_s, "o_S")?, &d4(o_m, "o_M")?, felt(t_due, "t_due")?)))
 }
 
 /// X = S_261(o ‖ psi ‖ r).
-#[wasm_bindgen]
+#[cfg_attr(not(feature = "lib-only"), wasm_bindgen)]
 pub fn p2_note_x(o: &[u8], psi: &[u8], r: &[u8]) -> Result<Vec<u8>, JsError> {
     Ok(out4(&native::note_x(&d4(o, "o")?, &fixed::<8>(psi, "psi")?, &fixed::<8>(r, "r")?)))
 }
 
 /// L = S_262(v ‖ a ‖ tag ‖ rho ‖ X ‖ s).
-#[wasm_bindgen]
+#[cfg_attr(not(feature = "lib-only"), wasm_bindgen)]
 pub fn p2_leaf(v: u64, a: u64, tag: u64, rho: &[u8], x: &[u8], s: &[u8]) -> Result<Vec<u8>, JsError> {
     Ok(out4(&native::leaf(felt(v, "v")?, felt(a, "a")?, felt(tag, "tag")?, &d4(rho, "rho")?, &d4(x, "X")?, &fixed::<8>(s, "s")?)))
 }
 
 /// nf of a Styx-key note: S_263(nk ‖ beta ‖ rho ‖ psi ‖ idx ‖ g ‖ era).
-#[wasm_bindgen]
+#[cfg_attr(not(feature = "lib-only"), wasm_bindgen)]
 pub fn p2_nf_styx(nk: &[u8], beta: &[u8], rho: &[u8], psi: &[u8], idx: u64, g: u64, era: u64) -> Result<Vec<u8>, JsError> {
     Ok(out4(&native::nf_styx(
         &d4(nk, "nk")?,
@@ -322,7 +322,7 @@ pub fn p2_nf_styx(nk: &[u8], beta: &[u8], rho: &[u8], psi: &[u8], idx: u64, g: u
 }
 
 /// nf of an address-bound note or an envelope: S_264(L ‖ 0^12 ‖ rho ‖ psi ‖ idx ‖ g ‖ era).
-#[wasm_bindgen]
+#[cfg_attr(not(feature = "lib-only"), wasm_bindgen)]
 pub fn p2_nf_claim(l: &[u8], rho: &[u8], psi: &[u8], idx: u64, g: u64, era: u64) -> Result<Vec<u8>, JsError> {
     Ok(out4(&native::nf_claim(
         &d4(l, "L")?,
@@ -335,14 +335,14 @@ pub fn p2_nf_claim(l: &[u8], rho: &[u8], psi: &[u8], idx: u64, g: u64, era: u64)
 }
 
 /// A Merkle node: compress(left, right).
-#[wasm_bindgen]
+#[cfg_attr(not(feature = "lib-only"), wasm_bindgen)]
 pub fn p2_node(left: &[u8], right: &[u8]) -> Result<Vec<u8>, JsError> {
     Ok(out4(&native::node(&d4(left, "left")?, &d4(right, "right")?)))
 }
 
 /// Many Merkle nodes at once: `pairs` is n × 64 bytes (left ‖ right), the
 /// result n × 32 bytes. One call per tree level keeps the boundary cost low.
-#[wasm_bindgen]
+#[cfg_attr(not(feature = "lib-only"), wasm_bindgen)]
 pub fn p2_nodes(pairs: &[u8]) -> Result<Vec<u8>, JsError> {
     if pairs.len() % 64 != 0 {
         return Err(JsError::new("pairs must be a multiple of 64 bytes"));
@@ -355,13 +355,13 @@ pub fn p2_nodes(pairs: &[u8]) -> Result<Vec<u8>, JsError> {
 }
 
 /// The empty subtree roots ZEROS_V2[0..=22], 23 × 32 bytes.
-#[wasm_bindgen]
+#[cfg_attr(not(feature = "lib-only"), wasm_bindgen)]
 pub fn p2_zeros() -> Vec<u8> {
     ZEROS_V2.iter().flat_map(|z| out4(&digest_felts(z))).collect()
 }
 
 /// The root from a leaf, its position and 22 siblings (704 bytes).
-#[wasm_bindgen]
+#[cfg_attr(not(feature = "lib-only"), wasm_bindgen)]
 pub fn p2_merkle_root(leaf: &[u8], idx: u32, siblings: &[u8]) -> Result<Vec<u8>, JsError> {
     if siblings.len() != DEPTH * 32 {
         return Err(JsError::new("siblings must be 22 × 32 bytes"));

@@ -142,6 +142,9 @@ export function makeStage(stage, repo = REPO) {
 export function rustFlags({ cargoHome, repo = REPO, stage, rustSrc, commitHash = PINS_MT.rustc.commitHash }) {
   const flags = [...remapArgs(cargoHome), `--remap-path-prefix=${repo}=p01`, `--remap-path-prefix=${stage}=p01`];
   flags.push(`--remap-path-prefix=${rustSrc}=/rustc/${commitHash}`);
+  // One front-end thread: with this nightly's default the build came out in two variants (2 of 7 clean builds had two
+  // local indices swapped in one function, measured 2026-11-27, logs w1 and w2 of the lane).
+  flags.push('-Z', 'threads=1');
   flags.push('-C', `target-feature=${MT_TARGET_FEATURES}`);
   for (const a of MT_LINK_ARGS) flags.push('-C', `link-arg=${a}`);
   return flags;

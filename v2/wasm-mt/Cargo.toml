@@ -17,9 +17,11 @@ crate-type = ["cdylib", "rlib"]
 path = "src/lib.rs"
 
 [dependencies]
-# The single-thread crate as a library: the same OS randomness source, the
-# same witness check before proving, the same prover call.
-p01-v2-wasm = { path = "../wasm" }
+# The single-thread crate as a library (no export of its own in this blob:
+# the page keeps the single-thread blob for verification and the note hashes):
+# the same OS randomness source, the same witness check before proving, the
+# same prover call.
+p01-v2-wasm = { path = "../wasm", features = ["lib-only"] }
 p01-compact-v2 = { path = "../compact-v2", features = ["prover", "threads"] }
 p01-par = { path = "../par" }
 wasm-bindgen = "=0.2.114"

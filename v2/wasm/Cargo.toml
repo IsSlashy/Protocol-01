@@ -16,6 +16,13 @@ rust-version = "1.88"
 crate-type = ["cdylib", "rlib"]
 path = "src/lib.rs"
 
+[features]
+# The crate as a library only, with no wasm-bindgen export: the threaded blob
+# (v2/wasm-mt) links it for its prover call and its OS source and exports its
+# own entry. Never enabled for the single-thread blob, which is built with no
+# feature, as before.
+lib-only = []
+
 [dependencies]
 p01-poseidon2 = { path = "../poseidon2" }
 p01-transcript-v2 = { path = "../transcript" }
