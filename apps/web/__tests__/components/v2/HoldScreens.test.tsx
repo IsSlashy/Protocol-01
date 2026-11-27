@@ -749,6 +749,37 @@ describe('D50: the user\'s own withdrawal of money just added is under the same 
   });
 });
 
+describe('review F1: the unfolded detail says what the count is taken for', () => {
+  const unfold = async () => {
+    const block = await screen.findByTestId('v2-money-hold');
+    expect(block.textContent).not.toMatch(/\d/);
+    fireEvent.click(within(block).getByTestId('v2-hold-line-more'));
+    return screen.getByTestId('v2-hold-line-detail').textContent!;
+  };
+  const HELD_FRESH = [{ code: 'fresh-money', blocking: true, detail: 'x' }];
+
+  it('a payout to an address this balance paid before: the count is of wallets that could pay the total sent there', async () => {
+    renderSend(fakeWallet({ guards: [guard({ hold: view({ others: 0, summed: true }), reasons: HELD_FRESH })] }), ADDRESS);
+    const detail = await unfold();
+    expect(detail).toContain(h.line.amountSummed);
+    expect(detail).not.toContain(h.line.amountPayment);
+    expect(detail).not.toContain(h.line.partsAlone);
+  });
+
+  it('a payment to a request: counted alone, and the detail states that limit; a first payout to an address states neither', async () => {
+    const a = renderSend(fakeWallet({ guards: [guard({ hold: view({ others: 3 }), reasons: HELD_FRESH })] }));
+    let detail = await unfold();
+    expect(detail).toContain(h.line.amountPayment);
+    expect(detail).toContain(h.line.partsAlone);
+    a.unmount();
+    renderSend(fakeWallet({ guards: [guard({ hold: view({ others: 3 }), reasons: HELD_FRESH })] }), ADDRESS);
+    detail = await unfold();
+    expect(detail).toContain(h.line.amountPayment);
+    expect(detail).not.toContain(h.line.partsAlone);
+    expect(detail).not.toContain(h.line.amountSummed);
+  });
+});
+
 describe('D59: old money held by its amount has words of its own, and still no count by default', () => {
   const OLD = view({ others: 0, oldMoney: true });
 

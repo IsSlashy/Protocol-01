@@ -60,6 +60,8 @@ export interface HoldView {
   held: number;
   /** money was added after the request this payment answers: waiting never makes it ready for that request */
   afterRequest: boolean;
+  /** review F1: the count was taken for this amount plus what this balance already sent to the same address */
+  summed?: true;
   /**
    * D59: held although every deposit is older than the whole time range: what is missing is the count for this amount
    * (pool-core HoldView.oldMoney; it tells no draw). The screens then say that the amount is what holds the payment

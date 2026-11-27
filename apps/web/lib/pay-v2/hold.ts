@@ -24,7 +24,7 @@ import type { ForceHeld, HoldView, PaymentPlan } from "./core";
  */
 export type HoldShown =
   | { kind: "none" }
-  | { kind: "held"; n: number; of: number; old?: true }
+  | { kind: "held"; n: number; of: number; old?: true; summed?: true }
   | { kind: "after-request" };
 
 const NONE: HoldShown = { kind: "none" };
@@ -42,7 +42,7 @@ export function holdShown(view: HoldView | null | undefined): HoldShown {
   const others = count(view.others);
   if (of === null || of === 0 || others === null) return NONE;
   // D59: old money (every deposit past the whole time range): the amount is what holds it; said, never a figure
-  return { kind: "held", n: Math.min(others, of), of, ...(view.oldMoney === true ? { old: true as const } : {}) };
+  return { kind: "held", n: Math.min(others, of), of, ...(view.oldMoney === true ? { old: true as const } : {}), ...(view.summed === true ? { summed: true as const } : {}) };
 }
 
 /**
@@ -95,8 +95,11 @@ type T = (key: string) => string;
  * `payment` (D53's wording): the line is beside a payment of a known amount, so the detail says that the count is of
  * wallets that could pay that amount; without it (the balance card) it says the count shown is the one of a small
  * payment.
+ * Review F1 (part 5): for a payout to an address this balance paid before (the view's `summed`) the detail says that
+ * the count is of wallets that could pay the TOTAL sent to that address. `alone`: the payment goes to a request or by
+ * a link, which the wallet cannot add up: the detail states that limit (a payment in parts is counted part by part).
  */
-export function holdWords(t: T, shown: HoldShown, o: { payment?: boolean } = {}): { line: string; count: string | null; countNote: string | null; notes: string[]; folded: boolean } | null {
+export function holdWords(t: T, shown: HoldShown, o: { payment?: boolean; alone?: boolean } = {}): { line: string; count: string | null; countNote: string | null; notes: string[]; folded: boolean } | null {
   if (shown.kind === "none") return null;
   if (shown.kind === "after-request") return { line: t("hold.line.afterRequest"), count: null, countNote: null, notes: [t("hold.line.afterRequestWays")], folded: false };
   return {
@@ -104,7 +107,12 @@ export function holdWords(t: T, shown: HoldShown, o: { payment?: boolean } = {})
     line: t(shown.old && o.payment ? "hold.line.heldOld" : "hold.line.held"),
     count: t("hold.line.count").replace("{n}", String(shown.n)).replace("{of}", String(shown.of)),
     countNote: t("hold.line.share"),
-    notes: [t(o.payment ? "hold.line.amountPayment" : "hold.line.amountBalance"), t("hold.line.secret"), t("hold.line.notPeople")],
+    notes: [
+      t(!o.payment ? "hold.line.amountBalance" : shown.summed ? "hold.line.amountSummed" : "hold.line.amountPayment"),
+      ...(o.payment && o.alone && !shown.summed ? [t("hold.line.partsAlone")] : []),
+      t("hold.line.secret"),
+      t("hold.line.notPeople"),
+    ],
     folded: true,
   };
 }

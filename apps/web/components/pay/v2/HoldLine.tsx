@@ -22,10 +22,10 @@ import { WARN } from "./parts";
  * `payment`: the line is beside a payment of a known amount (D53's wording, see holdWords). Nothing here logs, stores
  * or sends anything. In the request case the one note says the only two ways on, and is shown; it has no count.
  */
-export default function HoldLine({ view, tone = "warn", testid = "v2-hold-line", payment = false }: { view: HoldView | null | undefined; tone?: "warn" | "quiet"; testid?: string; payment?: boolean }) {
+export default function HoldLine({ view, tone = "warn", testid = "v2-hold-line", payment = false, alone = false }: { view: HoldView | null | undefined; tone?: "warn" | "quiet"; testid?: string; payment?: boolean; /** review F1: a payment to a request or by a link, which the wallet cannot add up */ alone?: boolean }) {
   const t = useT();
   const shown = holdShown(view);
-  const words = holdWords(t, shown, { payment });
+  const words = holdWords(t, shown, { payment, alone });
   const [open, setOpen] = useState(false);
   const detailId = useId();
   const countable = shown.kind === "held";

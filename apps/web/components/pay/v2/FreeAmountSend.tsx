@@ -677,7 +677,7 @@ export default function FreeAmountSend({
           <p className="text-sm text-p01-text" data-testid="v2-money-hold-title">
             {t(ownPayout ? "hold.send.heldTitleOwn" : "hold.send.heldTitle")}
           </p>
-          <HoldLine view={holdView} payment />
+          <HoldLine view={holdView} payment alone={!toAddress} />
           {/* (copy review M9: one above the other on a narrow screen, side by side from `sm`) */}
           <div className="flex flex-col gap-2 sm:flex-row">
             {!holdView.afterRequest && (
