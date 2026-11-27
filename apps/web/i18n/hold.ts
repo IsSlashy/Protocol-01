@@ -37,7 +37,7 @@ export const holdEn = {
   add: {
     tab: 'Add money',
     title: 'Add money ahead of time',
-    lead: 'A payment from money that has been in your private balance for a while leaves at once.',
+    lead: 'A payment from money that is past its hold leaves at once. The hold of a large payment can last much longer than the hold of a small one.',
     how: 'Money you just added is held before it can leave your balance, to pay someone or to go to another wallet of yours. Styx waits until a secret number of other wallets (at most {of}) have added money and a secret length of time has passed. That makes it harder to link what leaves to your deposit.',
     length: 'The hold has no fixed end. With little traffic it can last days or weeks. No date is shown, because a date would give the secret away.',
     forceShort: 'You can always send at once instead.',
@@ -139,6 +139,7 @@ export const holdEn = {
   frame: {
     held: 'Held: money added to this balance is not ready yet.',
     heldLong: 'Money added to this balance is still held, so this payment is held. Open it on styx.cash to wait, or to send it now.',
+    heldWithdraw: 'Money added to this balance is still held, so this withdrawal is held. It cannot leave from here before the hold ends.',
     open: 'Open on styx.cash',
   },
   errors: {
@@ -150,7 +151,7 @@ export const holdFr: typeof holdEn = {
   add: {
     tab: 'Ajouter de l’argent',
     title: 'Ajoutez de l’argent à l’avance',
-    lead: 'Un paiement fait avec de l’argent présent depuis un moment dans votre solde privé part tout de suite.',
+    lead: 'Un paiement fait avec de l’argent dont l’attente est terminée part tout de suite. L’attente d’un gros paiement peut durer bien plus longtemps que celle d’un petit.',
     how: 'L’argent que vous venez d’ajouter est retenu avant de pouvoir quitter votre solde, que ce soit pour payer quelqu’un ou pour aller vers un autre de vos wallets. Styx attend qu’un nombre secret d’autres wallets ({of} au plus) aient ajouté de l’argent et qu’un temps secret se soit écoulé. Il devient ainsi plus difficile de relier ce qui sort à votre dépôt.',
     length: 'L’attente n’a pas de fin fixe. Avec peu de trafic, elle peut durer des jours ou des semaines. Aucune date n’est affichée : une date révélerait le secret.',
     forceShort: 'Vous pouvez toujours envoyer tout de suite.',
@@ -252,6 +253,7 @@ export const holdFr: typeof holdEn = {
   frame: {
     held: 'Retenu : l’argent ajouté à ce solde n’est pas encore prêt.',
     heldLong: 'L’argent ajouté à ce solde est encore retenu, ce paiement aussi. Ouvrez-le sur styx.cash pour attendre, ou pour l’envoyer maintenant.',
+    heldWithdraw: 'L’argent ajouté à ce solde est encore retenu, ce retrait aussi. Il ne peut pas partir d’ici avant la fin de l’attente.',
     open: 'Ouvrir sur styx.cash',
   },
   errors: {

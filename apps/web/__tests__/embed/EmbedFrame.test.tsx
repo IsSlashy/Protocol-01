@@ -1119,6 +1119,20 @@ describe('framedesign-2026-10-20 (founder): this site balance withdraws to the u
     fireEvent.click(screen.getByTestId('embed-withdraw-next'));
   };
 
+  it('part 5 of the hold lane: a frame balance with money of its own still held says that the withdrawal is held, with no count and no 12 minutes, and sends nothing', async () => {
+    const w = withdrawer({ plan: { guard: { verdict: 'hold', reasons: [{ code: 'fresh-money', blocking: true, detail: 'x' }], crowd: 3, threshold: 20, waitSeconds: null, youngNote: false, hold: { state: 'held', others: 3, of: 40, held: 1, afterRequest: false } } } });
+    await open(w);
+    paste(DEST);
+    const line = await screen.findByTestId('embed-withdraw-held');
+    expect(line.textContent).toBe(en.hold.frame.held);
+    expect(line.getAttribute('title')).toBe(en.hold.frame.heldWithdraw);
+    expect(line.textContent).not.toMatch(/[0-9]/);
+    expect(screen.queryByTestId('embed-withdraw-line')).toBeNull();
+    expect(screen.getByTestId('embed-withdraw-go')).toBeDisabled();
+    fireEvent.click(screen.getByTestId('embed-withdraw-go'));
+    expect(w.withdraw).not.toHaveBeenCalled();
+  });
+
   it('from the foot, in place of the block, in the same box; a refused invalid address; the user own wallet, all that can leave, one line; held, then Stop: nothing left; again: withdrawn; the partner hears nothing', async () => {
     const w = withdrawer({ hold: true });
     const view = await open(w);

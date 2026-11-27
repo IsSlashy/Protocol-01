@@ -1746,6 +1746,17 @@ export function Withdraw({ integrator, onBack, preset }: { integrator: Integrato
         </div>
       );
       line = lineEl(t("v2.embed.withdrawExact"), "text-p01-yellow", "embed-withdraw-exact-line");
+    } else if (moneyHeld(plan)) {
+      // Part 5 (close-out item of part 4): a frame balance that holds a deposit of its own in its hold (rare: a frame
+      // balance receives payments). The core refuses this withdrawal; until now the step still said "it may wait up
+      // to 12 minutes" and failed at the click. It says that the withdrawal is held, with no count, and sends nothing
+      action = (
+        <div className="flex gap-2">
+          {amountField}
+          {primary(t("v2.embed.withdrawButton").replace("{amount}", check.ok ? formatSol(check.lamports) : "0"), () => undefined, "embed-withdraw-go", true)}
+        </div>
+      );
+      line = lineEl(t("hold.frame.held"), "text-p01-yellow", "embed-withdraw-held", t("hold.frame.heldWithdraw"));
     } else {
       action = (
         <div className="flex gap-2">

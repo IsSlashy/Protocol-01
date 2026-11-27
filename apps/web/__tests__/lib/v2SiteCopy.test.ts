@@ -56,6 +56,38 @@ describe('v2site: the status, the figures and the wording rules', () => {
     for (const s of all) expect(s).not.toMatch(/about 7 s|environ 7 s/);
   });
 
+  it('part 5 (2026-11-27): the sentences the review found still false are gone, and the site says the whole balance, the one exemption, the limit of parts and that a large payment has no limit', () => {
+    const { docs } = en.v2site;
+    const frDocs = fr.v2site.docs;
+    // C1: no sentence says that a send funded by a deposit leaves after that deposit, or "as soon as" its checkpoint
+    expect(docs.today8).not.toMatch(/leaves after that one deposit/);
+    expect(docs.today8).toMatch(/A send that begins by adding money is held like any payment from money just added/);
+    expect(frDocs.today8).not.toMatch(/part après ce dépôt/);
+    for (const d of [en, fr]) for (const s of [d.v2.schedule.waitingDeposit, d.v2.schedule.waitingDepositIn]) expect(s).not.toMatch(/leaves as soon as|départ dès que/);
+    expect(en.v2.schedule.waitingDeposit).toMatch(/That money is then held, like any money just added/);
+    expect(fr.v2.schedule.waitingDeposit).toMatch(/Cet argent est ensuite retenu/);
+    expect(en.hold.add.lead).not.toMatch(/for a while leaves at once/);
+    expect(en.hold.add.lead).toMatch(/The hold of a large payment can last much longer/);
+    // C3: the whole balance, older money included
+    for (const s of [docs.today3, en.v2.page.limit4Body]) expect(s).toMatch(/your whole balance is held again, older money included/);
+    for (const s of [frDocs.today3, fr.v2.page.limit4Body]) expect(s).toMatch(/tout votre solde est de nouveau retenu, argent plus ancien compris/);
+    // C4: a count of wallets is not a count of people
+    expect(frDocs.today4).not.toMatch(/peu de gens/);
+    // D59: no limit to the wait of a large payment; review F1: what is added up, and what is not
+    expect(en.v2.page.limit4Body).toMatch(/That wait has no limit/);
+    expect(en.v2.page.limit4Body).toMatch(/counts the amount together with what this balance already sent to that address/);
+    expect(en.v2.page.limit4Body).toMatch(/a payment made in parts is counted part by part/);
+    expect(fr.v2.page.limit4Body).toMatch(/Cette attente n’a pas de limite/);
+    expect(fr.v2.page.limit4Body).toMatch(/compté fois par fois/);
+    // D60: the one exemption, as built: the wallet the deposit was made from, never "a wallet that funded"
+    for (const s of [docs.today4, en.v2.page.limit4Body]) expect(s).toMatch(/a withdrawal to the very wallet a deposit was made from is (not held|the one exception to the hold)/i);
+    expect(docs.today4).toMatch(/A deposit made through a one-time address was made by that address, not by your wallet/);
+    expect(frDocs.today4).toMatch(/Une exception : un retrait vers le portefeuille même depuis lequel un dépôt a été fait n’est pas retenu/);
+    // the partner frame's withdrawal line: the 12 minutes are for money the balance received; money added to it is held
+    expect(en.v2.embed.withdrawLineTitle).toMatch(/Money added to this balance itself is held first/);
+    expect(fr.v2.embed.withdrawLineTitle).toMatch(/L’argent ajouté à ce solde lui-même est d’abord retenu/);
+  });
+
   it('point 82 with the hold (D56 draft, 2026-11-19): the docs say money past its hold leaves at once, money just added is held, and never claim protection against timing', () => {
     // what leaves at once is said with its condition; the bare "Sends leave at once" is gone (the hold makes it false)
     expect(en.v2site.docs.today3).toMatch(/A payment from money that is past its hold leaves at once/);
