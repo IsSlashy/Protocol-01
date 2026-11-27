@@ -12,7 +12,7 @@
  * time draw, a count of 0 is under every count draw and 40 is at or above every one.
  */
 import { describe, expect, it } from 'vitest';
-import { HOLD_FORCE_ACK, HOLD_SPREAD_SECONDS } from '../src/constants.js';
+import { HOLD_FORCE_ACK, HOLD_SPREAD_SECONDS, mintedValue } from '../src/constants.js';
 import { GuardHoldError } from '../src/wallet.js';
 import { crowd, fresh, world } from './world.js';
 
@@ -67,6 +67,14 @@ describe('review F1: paying one address in parts no longer passes the amount par
     await expect(A.wal.withdraw({ address: shop, amountLamports: PART, confirmExactExit: true, pollMs: 20 })).rejects.toBeInstanceOf(GuardHoldError);
     // a smaller second part that the others could still pay with the first (0.3 + 0.1 and two fees under 0.5): ready
     expect(plan(shop, 100_000_000n).guard.hold).toEqual({ ...READY, summed: true });
+    // to the lamport: each part paid its own fee, so a wallet that could have paid both holds the two amounts and
+    // two fees. The largest second part the others (0.5 SOL each, less the deposit fee) could still have paid, on the
+    // withdrawal grid, is ready; four grid steps more is held
+    const pp = A.wal.poolParams();
+    const most = mintedValue(500_000_000n, pp.depositFeeBps) - PART - 2n * pp.F;
+    const onGrid = (most / 100_000n) * 100_000n;
+    expect(plan(shop, onGrid).guard.hold).toEqual({ ...READY, summed: true });
+    expect(plan(shop, onGrid + 400_000n).guard.hold).toMatchObject({ state: 'held', others: 0, summed: true });
     expect(relays(W, before)).toHaveLength(0);
     expect(A.events.some((e) => e.kind === 'holdForced')).toBe(false);
     // the limit, as stated to the user: another address, a request and a link are each counted alone

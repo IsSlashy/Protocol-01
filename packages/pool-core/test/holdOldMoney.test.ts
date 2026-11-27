@@ -66,8 +66,13 @@ describe('D59: old money, no cap; the view says that the amount is what holds th
     const forced = await A.wal.prepare(big, { forceHeld: { ack: HOLD_FORCE_ACK, planId: big.id, reason: 'the user confirmed the dialog' } });
     expect(forced.plan.guard).toMatchObject({ forced: true, verdict: 'send', hold: { state: 'held', oldMoney: true } });
     forced.cancel();
-    // a new deposit: the balance holds a deposit younger than the range, so nothing is said to be old any more
-    await add(W, A, SOL / 10n);
+    // a new deposit on its way (signed, in no row yet): nothing is said to be old while it is
+    const dep2 = fresh();
+    await A.wal.deposit(SOL / 10n, { address: dep2.toBase58(), sendDeposit: async (d, x) => W.sim.deposit(dep2.toBytes(), d, x) });
+    expect(hold(600_000_000n)).toMatchObject({ state: 'held', held: 2 });
+    expect(hold(600_000_000n).oldMoney).toBeUndefined();
+    // landed: the balance holds a deposit younger than the range, so nothing is said to be old any more
+    await rowAndSync(W, A);
     expect(hold(600_000_000n)).toMatchObject({ state: 'held', held: 2 });
     expect(hold(600_000_000n).oldMoney).toBeUndefined();
     expect(hold(300_000_000n).oldMoney).toBeUndefined();
@@ -79,11 +84,19 @@ describe('D59: old money, no cap; the view says that the amount is what holds th
     const B = W.mk();
     await A.wal.create();
     await B.wal.create();
+    // a request this wallet saw BEFORE it added money: the deposit is after it for ever
+    const early = await B.wal.createRequest({ amountLamports: 600_000_000n });
+    A.wal.requestSeen(early.text);
     await add(W, A);
     W.sim.unixTs += HOLD_SPREAD_SECONDS + 3_600;
     crowd(W.sim, 40);
     W.sim.endEpoch();
     await rowAndSync(W, A);
+    // that request, with every deposit past the whole range: the request case, never "old" (waiting does not help
+    // there, whatever the amount)
+    const toEarly = A.wal.planPayment({ to: { kind: 'request', text: early.text }, amountLamports: 600_000_000n }).guard.hold!;
+    expect(toEarly).toMatchObject({ state: 'held', afterRequest: true });
+    expect(toEarly.oldMoney).toBeUndefined();
     // a request first seen now, long after the deposit: old money, held by the amount
     const late = await B.wal.createRequest({ amountLamports: 600_000_000n });
     expect(A.wal.planPayment({ to: { kind: 'request', text: late.text }, amountLamports: 600_000_000n }).guard.hold).toEqual({ state: 'held', others: 0, of: 40, held: 1, afterRequest: false, oldMoney: true });

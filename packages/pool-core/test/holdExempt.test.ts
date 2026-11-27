@@ -252,6 +252,8 @@ describe('D60: a withdrawal to the wallet that made the deposit is exempt from t
     const y = fresh();
     await send(W, C, x, { payer: y });
     await rowAndSync(W, C);
+    // (the chain's payer is even the connected wallet, a payout of the own class: still not tied, the record says x)
+    C.wal.connect(y.toBase58());
     for (const to of [x.toBase58(), y.toBase58()]) {
       const gc = guardOf(C, to);
       expect(gc.holdExempt).toBeUndefined();
