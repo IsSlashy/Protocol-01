@@ -151,6 +151,7 @@ export function threadedBuild(deps: MtDeps): MtBuild {
   let memory: WebAssembly.Memory | null = null;
   let workers: MtPoolWorker[] = [];
   let exited: Promise<unknown>[] = [];
+  let starting: ((e: Error) => void)[] = [];
   let degraded = false;
 
   const pause = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
@@ -161,6 +162,7 @@ export function threadedBuild(deps: MtDeps): MtBuild {
     let left: () => void = () => {};
     exited.push(new Promise<void>((r) => (left = r)));
     return new Promise<void>((ready, failed) => {
+      starting.push(failed);
       w.onMessage((data) => {
         const m = data as { ready?: boolean; exit?: boolean; died?: string; failed?: string };
         if (m.ready) return ready();
@@ -180,11 +182,14 @@ export function threadedBuild(deps: MtDeps): MtBuild {
   async function dispose(): Promise<void> {
     if (state === 'disposed') return;
     state = 'disposed';
-    const [g, mem, ws, gone] = [glue, memory, workers, exited];
+    const [g, mem, ws, gone, pending] = [glue, memory, workers, exited, starting];
     glue = null;
     memory = null;
     workers = [];
     exited = [];
+    starting = [];
+    // A load still waiting for a pool worker ends here (a worker that already answered ignores this).
+    for (const fail of pending) fail(new Error('the threaded build was dropped while it loaded'));
     // Let the pool workers leave their loop (a worker in the middle of a chunk ends it first), then end them all.
     try {
       g?.mt_pool_shutdown();
