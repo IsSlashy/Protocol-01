@@ -3,7 +3,7 @@ import { HOLD_FORCE_ACK } from '@protocol-01/pool-core';
 import { FORCE_REASON } from '@/lib/pay-v2/hold';
 import { requestSighted, resetRequestSights, seeRequest } from '@/lib/pay-v2/requestSight';
 import { scheduleSend, type ScheduleState } from '@/lib/pay-v2/scheduled';
-import { sameDecision, sendMoved, type GuardDecisionRecord } from '@/lib/v2/live/adapter';
+import { recordOf, sameDecision, sendMoved, type GuardDecisionRecord } from '@/lib/v2/live/adapter';
 import type { GuardVerdict, HoldView, PaymentPlan, Payee, StyxWalletView } from '@/lib/pay-v2/core';
 
 /**
@@ -371,6 +371,69 @@ describe('the send of a moved v1 note under the hold (correctness review M1)', (
     const end = vi.fn();
     await expect(sendMoved(w, { kind: 'static', text: 's' }, 5n, end)).resolves.toEqual({ planId: 'moved', attempts: 1, slot: 9n, claimLink: undefined });
     expect(w.order).toEqual(['plan', 'prepare', 'send']);
+  });
+});
+
+describe('review F6: a move between two balances of the user takes no request sight', () => {
+  const REQ = { kind: 'request' as const, text: 'Q'.repeat(311) };
+  beforeEach(() => resetRequestSights());
+
+  it('ownMove: the request is not told to the paying balance and the plan carries ownRequest; held, the state is the hold\'s with no "after the request"', async () => {
+    const w = schedWallet([HELD]);
+    const states: ScheduleState[] = [];
+    const run = scheduleSend({ wallet: w as unknown as StyxWalletView, signer: { address: '', sendDeposit: async () => 'x' }, to: REQ, amountLamports: 5n, pieces: [], ownMove: true, onState: (s) => states.push(s), recheckMs: 20 });
+    await vi.waitFor(() => expect(states.length).toBeGreaterThan(0));
+    run.cancel();
+    await run.done;
+    expect(w.requestSeen).not.toHaveBeenCalled();
+    expect(w.planPayment.mock.calls[0][0]).toMatchObject({ to: REQ, amountLamports: 5n, ownRequest: true });
+    expect((w.planPayment.mock.calls[0][0] as { requestSeenAt?: number }).requestSeenAt).toBeUndefined();
+    expect(states[0]).toMatchObject({ phase: 'waiting', reason: 'hold', hold: { afterRequest: false } });
+  });
+
+  it('a payment to anyone else keeps the sight, and its plan never carries ownRequest', async () => {
+    const w = schedWallet([HELD]);
+    const states: ScheduleState[] = [];
+    const run = scheduleSend({ wallet: w as unknown as StyxWalletView, signer: { address: '', sendDeposit: async () => 'x' }, to: REQ, amountLamports: 5n, pieces: [], onState: (s) => states.push(s), recheckMs: 20 });
+    await vi.waitFor(() => expect(states.length).toBeGreaterThan(0));
+    run.cancel();
+    await run.done;
+    expect(w.requestSeen).toHaveBeenCalled();
+    expect('ownRequest' in (w.planPayment.mock.calls[0][0] as object)).toBe(false);
+  });
+});
+
+describe('the flow record under a hold keeps no count (part 5, the D54 note of the review)', () => {
+  const held = (crowd: number, since: number): GuardDecisionRecord => ({
+    kind: 'guardDecision', planId: `pay:${since}`, phase: 'plan', payment: 'exit', verdict: 'hold', crowd, threshold: 20, waitSeconds: 700 + since, at: 1_000 + since,
+    reasons: [
+      { code: 'crowd', blocking: true, crowd, detail: `${crowd} wallet groups (one per first funder) with mature notes in tree 0 that could pay this amount` },
+      { code: 'timing', blocking: true, crowd: since + 1, detail: `${since} other wallet groups who could pay this amount entered since your last deposit` },
+      { code: 'fresh-money', blocking: true, detail: 'money added to this balance is still held' },
+    ],
+  });
+
+  it('a decision the hold holds is kept with the hold\'s reason alone: no crowd, no wait, no count in any text', () => {
+    const r = recordOf(held(7, 3));
+    expect(r).toEqual({ kind: 'guardDecision', planId: 'pay:3', phase: 'plan', payment: 'exit', verdict: 'hold', crowd: 0, threshold: 20, waitSeconds: null, at: 1_003, reasons: [{ code: 'fresh-money', blocking: true, detail: 'money added to this balance is still held' }] });
+    expect(r.reasons.map((x) => x.detail).join(' ')).not.toMatch(/[0-9]/);
+    expect(r.reasons.some((x) => 'crowd' in x)).toBe(false);
+  });
+
+  it('so a held payment is ONE entry while the pool moves: every later look says the same', () => {
+    const looks = [held(7, 3), held(8, 4), held(9, 5), held(12, 8)].map(recordOf);
+    for (let i = 1; i < looks.length; i++) expect(sameDecision(looks[i - 1], looks[i])).toBe(true);
+    // (kept whole, each of them would have been a new entry: a count and its time)
+    expect(sameDecision(held(7, 3), held(8, 4))).toBe(false);
+  });
+
+  it('what the hold does not hold is kept whole: a send, a forced send, a payout only the exit guard holds', () => {
+    const send: GuardDecisionRecord = { ...held(7, 3), verdict: 'send', reasons: [{ code: 'crowd', blocking: true, crowd: 7, detail: '7 wallet groups' }] };
+    expect(recordOf(send)).toEqual(send);
+    const forced: GuardDecisionRecord = { ...held(7, 3), verdict: 'send', reasons: held(7, 3).reasons.map((x) => ({ ...x, blocking: false })) };
+    expect(recordOf(forced)).toEqual(forced);
+    const exitOnly: GuardDecisionRecord = { ...held(7, 3), reasons: held(7, 3).reasons.slice(0, 2) };
+    expect(recordOf(exitOnly)).toEqual(exitOnly);
   });
 });
 

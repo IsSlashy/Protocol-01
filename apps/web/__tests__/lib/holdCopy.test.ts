@@ -146,6 +146,16 @@ describe('the hold\'s words, one file, two languages', () => {
     // (part 5, D59: "the money I added", true of old money too)
     expect(HOLD_FORCE_ACK).toBe('send now: this payment can be matched to the money I added');
     expect(holdEn.force.sentenceGloss).toBe('');
+    // copy review C5: for a withdrawal and a move the gloss says what "this payment" is, in both languages
+    expect(holdEn.force.sentenceGlossOwn).toMatch(/"this payment" is this withdrawal/);
+    expect(holdEn.force.sentenceGlossMove).toMatch(/"this payment" is this move/);
+    expect(holdFr.force.sentenceGlossOwn).toMatch(/ce retrait peut être relié à l’argent que j’ai ajouté/);
+    expect(holdFr.force.sentenceGlossMove).toMatch(/ce déplacement peut être relié à l’argent que j’ai ajouté/);
+    // French names the two balances of a move apart
+    expect(holdFr.force.giveUpMove).toMatch(/l’autre solde/);
+    expect(holdFr.force.giveUpMove).toMatch(/le solde ouvert ici/);
+    expect(holdFr.force.cancelOwn).toBe('Garder le retrait retenu');
+    expect(holdFr.force.cancelMove).toBe('Garder le déplacement retenu');
     expect(holdFr.force.sentenceGloss).toMatch(/ce paiement peut être relié à l’argent que j’ai ajouté/);
     for (const [k, v] of ALL) expect(v, k).not.toContain(HOLD_FORCE_ACK);
   });

@@ -163,6 +163,22 @@ export function sendMoved(wallet: StyxWalletView, to: Payee, amountLamports: big
   });
 }
 
+/**
+ * Part 5 (review of part 4, the D54 note): what the flow record keeps of a decision. While the hold on money just
+ * added holds a payment (not forced), the guard's other reasons still carry counts ("N other wallet groups ... entered
+ * since your last deposit") and the verdict a crowd. Written at each change with its time, they were a series of
+ * counts and times of the very kind D54 keeps off the default screen, in a record that is sealed but lasts. Such a
+ * decision is kept with the hold's own reasons and no figure: no crowd, no wait, no count. Every decision after it
+ * that says the same is then the same entry (sameDecision), so one held payment is one entry, whatever the pool does.
+ * A decision the hold does not hold (a send, a forced send, the exit guard alone) is kept whole, as before.
+ */
+const HOLD_REASONS = new Set(["fresh-money", "after-request"]);
+export function recordOf(e: GuardDecisionRecord): GuardDecisionRecord {
+  const held = e.verdict === "hold" && e.reasons.some((r) => HOLD_REASONS.has(r.code) && r.blocking);
+  if (!held) return { ...e };
+  return { ...e, crowd: 0, waitSeconds: null, reasons: e.reasons.filter((r) => HOLD_REASONS.has(r.code)).map((r) => ({ code: r.code, blocking: r.blocking, detail: r.detail })) };
+}
+
 /** a plan-phase decision that says what the entry before it said (its plan id and its time aside) */
 export function sameDecision(last: GuardDecisionRecord | undefined, next: GuardDecisionRecord): boolean {
   if (!last || next.phase !== "plan" || last.phase !== "plan") return false;
@@ -259,13 +275,14 @@ export async function liveWallet(o: {
   const readRecord = async () => ((await recs.get(FLOW_RECORD_KEY)) as GuardDecisionRecord[] | undefined) ?? [];
   core.on((e) => {
     if (e.kind !== "guardDecision") return;
-    const entry = { ...(e as unknown as GuardDecisionRecord) };
+    const entry = recordOf(e as unknown as GuardDecisionRecord);
     recordChain = recordChain
       .then(async () => {
         const had = await readRecord();
         // Repair 2026-11-19 (security review L3): a held payment is planned again every 30 s for as long as its page
         // is open. The same plan-phase decision as the entry before it is not written again: four hours of an open
-        // held page no longer push every older decision out, and the record holds no series of times.
+        // held page no longer push every older decision out. Part 5: with recordOf above, a payment the hold holds
+        // is one entry with no count, so the record holds no series of counts and times for it either.
         if (sameDecision(had[had.length - 1], entry)) return;
         await recs.put(FLOW_RECORD_KEY, [...had, entry].slice(-FLOW_RECORD_MAX));
       })

@@ -16,14 +16,15 @@ import type { HoldView } from '@/lib/pay-v2/core';
 
 const MAIN = wordsOf(new Uint8Array(32).fill(9));
 const OTHER = wordsOf(new Uint8Array(32).fill(4));
-type Call = { wallet: unknown; to: unknown; amountLamports: bigint; pieces: bigint[]; onState: (s: ScheduleState) => void; forceNow: ReturnType<typeof vi.fn> };
+type Call = { wallet: unknown; to: unknown; amountLamports: bigint; pieces: bigint[]; ownMove?: boolean; onState: (s: ScheduleState) => void; forceNow: ReturnType<typeof vi.fn>; cancel: ReturnType<typeof vi.fn> };
 const runs = vi.hoisted(() => ({ calls: [] as Call[] }));
 vi.mock('@/lib/pay-v2/scheduled', async (orig) => ({
   ...(await orig<object>()),
-  scheduleSend: (o: Omit<Call, 'forceNow'>) => {
+  scheduleSend: (o: Omit<Call, 'forceNow' | 'cancel'>) => {
     const forceNow = vi.fn();
-    runs.calls.push({ ...o, forceNow });
-    return { cancel: vi.fn(), forceNow, done: Promise.resolve() };
+    const cancel = vi.fn();
+    runs.calls.push({ ...o, forceNow, cancel });
+    return { cancel, forceNow, done: Promise.resolve() };
   },
 }));
 const list = vi.hoisted(() => ({ only: 'loofta' as string | null }));
@@ -102,9 +103,19 @@ async function heldThenForced(run: Call, testid: string, where: 'move' | 'sweep'
   expect(screen.getByTestId(`${testid}-line-count`).textContent).toBe(h.line.count.replace('{n}', '6').replace('{of}', '40'));
   expect(screen.getByTestId(`${testid}-line-detail`).textContent).toContain(h.line.amountPayment);
   // the forced send: the same dialog, with the paragraph of a move; nothing is handed over until the tick and the press
+  // (review F6: the move is planned with no request sight)
+  expect(run.ownMove).toBe(true);
   fireEvent.click(screen.getByTestId(`${testid}-now`));
   expect(screen.getByTestId('v2-force-giveup').textContent).toBe(h.force.giveUpMove);
   expect(screen.getByTestId('v2-force-sentence').textContent).toBe(HOLD_FORCE_ACK);
+  // copy review C5: the dialog speaks of a move, and its button says what the screen's button says
+  const dialog = screen.getByTestId('v2-force-dialog');
+  expect(dialog.textContent).toContain(h.force.titleMove);
+  expect(screen.getByTestId('v2-force-keep').textContent).toBe(h.force.keepMove);
+  expect(screen.getByTestId('v2-force-wait').textContent).toBe(h.force.waitMove);
+  expect(screen.getByTestId('v2-force-confirm').textContent).toBe(h.force.confirmMove);
+  expect(dialog.textContent).toContain(h.force.sentenceGlossMove);
+  expect(dialog.textContent).not.toContain(h.force.keep);
   fireEvent.click(screen.getByTestId('v2-force-confirm'));
   expect(run.forceNow).not.toHaveBeenCalled();
   expect(screen.getByTestId('v2-force-tick-first')).toBeInTheDocument();
@@ -123,14 +134,23 @@ describe('QP6: a move between the user\'s balances that the hold holds', () => {
     fireEvent.click(screen.getByTestId('v2-bring-in-held-now'));
     fireEvent.click(screen.getByTestId('v2-force-cancel'));
     expect(run.forceNow).toHaveBeenCalledTimes(1);
-    // once it leaves, the held block is gone
-    act(() => run.onState({ phase: 'leaving' }));
+    // review F6: a held move can be stopped; the stop goes to that move's scheduled send, and nothing was forced by it
+    expect(run.cancel).not.toHaveBeenCalled();
+    expect(screen.getByTestId('v2-bring-in-held-stop').textContent).toBe(h.move.stop);
+    fireEvent.click(screen.getByTestId('v2-bring-in-held-stop'));
+    expect(run.cancel).toHaveBeenCalledTimes(1);
+    expect(run.forceNow).toHaveBeenCalledTimes(1);
+    // stopped: the row offers the move again
+    act(() => run.onState({ phase: 'cancelled', deposited: false }));
     expect(screen.queryByTestId('v2-bring-in-held')).toBeNull();
+    expect(screen.getByTestId('v2-bring-in-move')).toBeInTheDocument();
   });
 
   it('the partner sweep: the same', async () => {
     const run = await sweep();
     await heldThenForced(run, 'v2-partner-held-loofta', 'sweep');
+    fireEvent.click(screen.getByTestId('v2-partner-held-loofta-stop'));
+    expect(run.cancel).toHaveBeenCalledTimes(1);
     act(() => run.onState({ phase: 'sent', slot: 5n }));
     expect(screen.queryByTestId('v2-partner-held-loofta')).toBeNull();
     expect(screen.getByTestId('v2-partner-moved')).toBeInTheDocument();

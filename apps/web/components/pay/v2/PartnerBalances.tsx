@@ -118,6 +118,8 @@ export default function PartnerBalances() {
         to: { kind: "request", text: req.text },
         amountLamports: amount,
         pieces: [],
+        // review F6: this balance made the request a moment ago, for this sweep: no request sight in the partner one
+        ownMove: true,
         onState: (st) => {
           // over (landed, stopped or cancelled): a later look may move what arrives since
           if (st.phase === "sent" || st.phase === "failed" || st.phase === "cancelled") sweeping.current.delete(id);
@@ -142,14 +144,16 @@ export default function PartnerBalances() {
             {t("v2.partners.look")}
           </button>
         ) : (
-          rows.map((r) => <PartnerRow key={r.integrator.id} row={r} onSweep={sweep} onForce={(sentence) => runOf.current.get(r.integrator.id)?.forceNow(sentence, "sweep")} />)
+          rows.map((r) => (
+            <PartnerRow key={r.integrator.id} row={r} onSweep={sweep} onForce={(sentence) => runOf.current.get(r.integrator.id)?.forceNow(sentence, "sweep")} onStop={() => runOf.current.get(r.integrator.id)?.cancel()} />
+          ))
         )}
       </div>
     </div>
   );
 }
 
-function PartnerRow({ row, onSweep, onForce }: { row: Row; onSweep: (r: Extract<Row, { phase: "ready" }>) => void; onForce: (sentence: string) => void }) {
+function PartnerRow({ row, onSweep, onForce, onStop }: { row: Row; onSweep: (r: Extract<Row, { phase: "ready" }>) => void; onForce: (sentence: string) => void; onStop: () => void }) {
   const t = useT();
   const name = row.integrator.name;
   if (row.phase !== "ready") {
@@ -179,7 +183,7 @@ function PartnerRow({ row, onSweep, onForce }: { row: Row; onSweep: (r: Extract<
       ) : run?.phase === "failed" ? (
         <p className="styx-tool-note text-p01-red">{t("v2.partners.failed").replace("{name}", name).replace("{reason}", t(errorKey(run.error, "sendGeneric")))}</p>
       ) : run?.phase === "waiting" && run.reason === "hold" ? (
-        <HeldMove hold={run.hold} onForce={onForce} testid={`v2-partner-held-${row.integrator.id}`} />
+        <HeldMove hold={run.hold} onForce={onForce} onStop={onStop} testid={`v2-partner-held-${row.integrator.id}`} />
       ) : line ? (
         <p className="styx-tool-note flex items-center gap-1.5" role="status">
           <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" /> {line}

@@ -103,6 +103,8 @@ export default function BringInBalance() {
         to: { kind: "request", text: req.text },
         amountLamports: amount,
         pieces: [],
+        // review F6: this balance made the request a moment ago, for this move: no request sight in the other one
+        ownMove: true,
         onState: (st) => {
           const over = st.phase === "sent" || st.phase === "failed" || st.phase === "cancelled";
           if (over) moving.current = false;
@@ -194,7 +196,7 @@ export default function BringInBalance() {
         )}
         {r?.phase === "failed" && <p className="styx-tool-note text-p01-red">{t("v2.bringIn.failed").replace("{reason}", t(errorKey(r.error, "sendGeneric")))}</p>}
         {busy && r?.phase === "waiting" && r.reason === "hold" ? (
-          <HeldMove hold={r.hold} onForce={(sentence) => run.current?.forceNow(sentence, "move")} testid="v2-bring-in-held" />
+          <HeldMove hold={r.hold} onForce={(sentence) => run.current?.forceNow(sentence, "move")} onStop={() => run.current?.cancel()} testid="v2-bring-in-held" />
         ) : busy ? (
           <p className="styx-tool-note flex items-center gap-1.5" role="status">
             <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" /> {r?.phase === "leaving" ? t("v2.schedule.leaving") : t("v2.partners.waiting")}

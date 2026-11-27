@@ -184,7 +184,7 @@ export function holdSections(): [string, ReactNode][] {
         <div className="styx-tool-row">
           <div className="min-w-0 space-y-2">
             <p className="styx-tool-title">Bring in another private balance</p>
-            <HeldMove hold={view({ others: 6 })} onForce={() => {}} testid="preview-held-move" />
+            <HeldMove hold={view({ others: 6 })} onForce={() => {}} onStop={() => {}} testid="preview-held-move" />
           </div>
         </div>
         <On wallet={standIn({ ready: SOL, guard: SEND, money: view({ others: 12 }) })}>

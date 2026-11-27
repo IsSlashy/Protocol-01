@@ -784,6 +784,93 @@ describe('review F2: no count of wallets on the Send card while the hold holds t
   });
 });
 
+describe('review F4: no withdrawal in parts is offered while the hold holds', () => {
+  const OWN_HELD = guard({ hold: view({ others: 4 }), ownExit: 'own', exitHeld: true, reasons: [{ code: 'fresh-money', blocking: true, detail: 'x' }] });
+  const withParts = (g: GuardVerdict) => {
+    const w = fakeWallet({ guards: [g] });
+    w.planPayment.mockImplementation((p: { to: PaymentPlan['to']; amountLamports: bigint }) => ({ id: 'pay:parts', route: { route: 'v2' }, amount: p.amountLamports, to: p.to, guard: g, fee: 650_000n, abandonLamports: 0n, exactExit: 'not-standard', dilution: { pieces: [200_000_000n, 200_000_000n], kept: 100_000_000n, total: 400_000_000n, topUp: 0n, noOtherBalance: false } }) as unknown as PaymentPlan);
+    const exitDiluted = vi.fn(() => new Promise(() => {}));
+    return { w: { ...w, exitDiluted } as unknown as StyxWalletView, exitDiluted };
+  };
+
+  it('held: the exact-amount warning says the parts are not offered and has no parts button; the exact amount, then the hold\'s two buttons', async () => {
+    const { w, exitDiluted } = withParts(OWN_HELD);
+    renderSend(w, ADDRESS, '0.5', signer);
+    const warn = await screen.findByTestId('v2-exact-exit');
+    expect(screen.getByTestId('v2-exact-parts-held').textContent).toBe(h.send.partsHeld);
+    expect(screen.queryByTestId('v2-exact-parts')).toBeNull();
+    expect(warn.textContent).not.toContain(en.v2.links.exactParts);
+    expect(screen.getByTestId('v2-hold-now')).toBeDisabled();
+    fireEvent.click(within(warn).getByRole('button', { name: en.v2.links.exactForce }));
+    expect(screen.getByTestId('v2-hold-now')).toBeEnabled();
+    expect(screen.getByTestId('v2-hold-wait')).toBeEnabled();
+    expect(exitDiluted).not.toHaveBeenCalled();
+  });
+
+  it('money past its hold: the parts button is there, as before', async () => {
+    const { w } = withParts(guard({ hold: READY, ownExit: 'own', crowd: 26, threshold: 20, waitSeconds: 700 }));
+    renderSend(w, ADDRESS, '0.5', signer);
+    await screen.findByTestId('v2-exact-exit');
+    expect(screen.getByTestId('v2-exact-parts').textContent).toBe(en.v2.links.exactParts);
+    expect(screen.queryByTestId('v2-exact-parts-held')).toBeNull();
+  });
+});
+
+describe('note c of the review: a scheduled send that waits is not lost when its screen goes away', () => {
+  const HELD = guard({ hold: view({ others: 4 }), reasons: [{ code: 'fresh-money', blocking: true, detail: 'x' }] });
+
+  it('the page unmounts while the send waits: the run stops, plans nothing more, and the saved send is NOT cleared; a send the user cancels is', async () => {
+    const w = fakeWallet({ guards: [HELD] });
+    const store = { load: vi.fn(async () => null), save: vi.fn(async () => {}), clear: vi.fn(async () => {}) };
+    const wallet = { ...w, scheduleStore: store } as unknown as StyxWalletView;
+    const a = render(
+      <PayV2Context.Provider value={{ wallet, depositSigner: null }}>
+        <FreeAmountSend />
+      </PayV2Context.Provider>,
+    );
+    fireEvent.change(screen.getByLabelText(s.amountLabel), { target: { value: '0.5' } });
+    fireEvent.change(screen.getByLabelText(s.toLabel), { target: { value: OPEN } });
+    await act(async () => fireEvent.click(await screen.findByTestId('v2-hold-wait')));
+    await screen.findByTestId('v2-schedule-held');
+    expect(store.save).toHaveBeenCalledTimes(1);
+    const plans = w.planPayment.mock.calls.length;
+    a.unmount();
+    // the balance closes under the old run: before the fix its next look failed and its end cleared the saved send
+    w.planPayment.mockImplementation(() => { throw new Error('the private balance is not open'); });
+    await act(async () => { w.emit(); await new Promise((r) => setTimeout(r, 50)); });
+    expect(store.clear).not.toHaveBeenCalled();
+    expect(w.planPayment.mock.calls.length).toBe(plans);
+
+    // the user's own cancel still clears it
+    const w2 = fakeWallet({ guards: [HELD] });
+    const store2 = { load: vi.fn(async () => null), save: vi.fn(async () => {}), clear: vi.fn(async () => {}) };
+    renderSend({ ...w2, scheduleStore: store2 } as unknown as StyxWalletView);
+    await act(async () => fireEvent.click(await screen.findByTestId('v2-hold-wait')));
+    await screen.findByTestId('v2-schedule-held');
+    await act(async () => fireEvent.click(screen.getByTestId('v2-schedule-cancel')));
+    await waitFor(() => expect(store2.clear).toHaveBeenCalledTimes(1));
+  });
+});
+
+describe('copy review C5: the dialog of a withdrawal speaks of a withdrawal', () => {
+  it('own: the lines and the other button name the withdrawal, and the sentence\'s "this payment" is glossed', () => {
+    render(<ForceSendDialog afterRequest={false} kind="own" onConfirm={() => {}} onClose={() => {}} />);
+    expect(screen.getByTestId('v2-force-keep').textContent).toBe(h.force.keepOwn);
+    expect(screen.getByTestId('v2-force-wait').textContent).toBe(h.force.waitOwn);
+    expect(screen.getByTestId('v2-force-cancel').textContent).toBe(h.force.cancelOwn);
+    expect(screen.getByTestId('v2-force-dialog').textContent).toContain(h.force.sentenceGlossOwn);
+    expect(screen.getByTestId('v2-force-dialog').textContent).not.toContain(h.force.keep);
+  });
+
+  it('a payment keeps its own', () => {
+    render(<ForceSendDialog afterRequest={false} onConfirm={() => {}} onClose={() => {}} />);
+    expect(screen.getByTestId('v2-force-keep').textContent).toBe(h.force.keep);
+    expect(screen.getByTestId('v2-force-wait').textContent).toBe(h.force.wait);
+    expect(screen.getByTestId('v2-force-confirm').textContent).toBe(h.force.confirm);
+    expect(screen.getByTestId('v2-force-cancel').textContent).toBe(h.force.cancel);
+  });
+});
+
 describe('review F5: a forced withdrawal that failed is confirmed again on a new plan', () => {
   it('the core takes one confirmation for one withdrawal: after a failure the payment is planned again, and the next "Send now" hands over the new plan\'s id', async () => {
     const OWN_HELD = guard({ hold: view({ others: 4 }), ownExit: 'own', exitHeld: true, reasons: [{ code: 'timing', blocking: true, crowd: 5, detail: 'x' }, { code: 'fresh-money', blocking: true, detail: 'x' }] });

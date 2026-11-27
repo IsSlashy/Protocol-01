@@ -139,6 +139,14 @@ export function scheduleSend(o: {
    */
   confirm?: { self?: boolean; exact?: boolean };
   /**
+   * Part 5 (review F6): a move between two balances of the same user, to a request the caller made itself in the same
+   * action (bring a balance in, the partner sweep). The request is not told to the paying balance as a request seen,
+   * and the core plans it with `ownRequest`: money added to that balance within the hour before the click was "after
+   * the request", the line said "the receiver knows when they asked" of the user's own move, and the move could never
+   * leave by itself. The hold's count and time still hold it. Never set for a payment to anyone else.
+   */
+  ownMove?: boolean;
+  /**
    * framedesign-2026-10-20 (founder decision: several deposits in a row, an explicit choice per funding, after the
    * warning that they can be added up and linked to the payment): the name of that chained funding. Its doors go one
    * right after the other, each its own wallet signature, with no wait drawn between them (pool-core deposit's chain).
@@ -177,7 +185,7 @@ export function scheduleSend(o: {
   async function run() {
     // D45, D47: the wallet learns of the request before any deposit of this send, whenever the send is planned, with
     // the first sight the page kept if it saw the request before a balance was open (requestSight.ts)
-    const seenAt = o.to.kind === "request" ? seeRequest(wallet, o.to.text) : undefined;
+    const seenAt = o.to.kind === "request" && !o.ownMove ? seeRequest(wallet, o.to.text) : undefined;
     // WP10f item 2 (forensics pass 2: 10M + 50M doors from one wallet in the same second published the amount; this
     // replaces the single approval of founder point 22): one door at a time, the next one after a random wait of 1 to
     // 6 hours drawn by the core; the core refuses a second door from the same wallet within the hour anyway
@@ -203,7 +211,7 @@ export function scheduleSend(o: {
       force = null;
       let plan;
       try {
-        plan = wallet.planPayment({ to: o.to, amountLamports: o.amountLamports, source: "auto", ...(seenAt !== undefined ? { requestSeenAt: seenAt } : {}) });
+        plan = wallet.planPayment({ to: o.to, amountLamports: o.amountLamports, source: "auto", ...(seenAt !== undefined ? { requestSeenAt: seenAt } : {}), ...(o.ownMove ? { ownRequest: true } : {}) });
       } catch (e) {
         const code = typeof e === "object" && e !== null && "code" in e ? String((e as { code: unknown }).code) : "";
         if (!WAITING_CODES.has(code)) throw e;

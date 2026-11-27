@@ -213,7 +213,8 @@ export interface StyxWalletView {
   balance(): BalanceView;
   poolParams(): PoolParamsView;
   /** `requestSeenAt` (D45): unix seconds the page first saw the request this payment answers, when it saw it before the balance did */
-  planPayment(o: { to: Payee; amountLamports: bigint; source?: "v2-balance" | "public-wallet" | "v1-note" | "auto"; requestSeenAt?: number }): PaymentPlan;
+  /** `ownRequest` (review F6): a request this device made for a move between the user's own balances: no request sight (pool-core) */
+  planPayment(o: { to: Payee; amountLamports: bigint; source?: "v2-balance" | "public-wallet" | "v1-note" | "auto"; requestSeenAt?: number; ownRequest?: boolean }): PaymentPlan;
   /**
    * `forceHeld` (D39): sends a payment the hold holds, now, after the user confirmed the dialog (lib/pay-v2/hold.ts
    * forceHeldFor). The plan to send is the one prepare returns.

@@ -38,12 +38,23 @@ const GIVE_UP = { payment: "hold.force.giveUp", own: "hold.force.giveUpOwn", mov
  * something without risk. A move between two balances of the user shows no amount to anyone: it keeps its words.
  */
 const GIVE_UP_OLD = { payment: "hold.force.giveUpOld", own: "hold.force.giveUpOwnOld", move: "hold.force.giveUpMove" } as const;
+/**
+ * Part 5 (copy review C5): the dialog's other lines and its buttons name what is sent. They said "payment" and "Send
+ * now" of a withdrawal and of a move, whose screen button says "Move it now". The sentence the user ticks is the
+ * core's one sentence for every kind ("this payment"): its gloss says what "this payment" is here.
+ */
+const WORDS = {
+  payment: { title: "hold.force.title", keep: "hold.force.keep", wait: "hold.force.wait", label: "hold.force.sentenceLabel", gloss: "hold.force.sentenceGloss", confirm: "hold.force.confirm", cancel: "hold.force.cancel" },
+  own: { title: "hold.force.title", keep: "hold.force.keepOwn", wait: "hold.force.waitOwn", label: "hold.force.sentenceLabel", gloss: "hold.force.sentenceGlossOwn", confirm: "hold.force.confirm", cancel: "hold.force.cancelOwn" },
+  move: { title: "hold.force.titleMove", keep: "hold.force.keepMove", wait: "hold.force.waitMove", label: "hold.force.sentenceLabelMove", gloss: "hold.force.sentenceGlossMove", confirm: "hold.force.confirmMove", cancel: "hold.force.cancelMove" },
+} as const;
 export default function ForceSendDialog({ afterRequest, kind = "payment", old = false, exitWaitMinutes, busy = false, onConfirm, onClose }: { afterRequest: boolean; kind?: keyof typeof GIVE_UP; old?: boolean; exitWaitMinutes?: string; busy?: boolean; onConfirm(sentence: string): void; onClose(): void }) {
   const t = useT();
   const { locale } = useLocale();
   const [ticked, setTicked] = useState(false);
   const [askTick, setAskTick] = useState(false);
-  const gloss = t("hold.force.sentenceGloss");
+  const words = WORDS[kind];
+  const gloss = t(words.gloss);
   const box = useRef(null as HTMLDivElement | null);
   const title = useRef(null as HTMLParagraphElement | null);
   const tick = useRef(null as HTMLInputElement | null);
@@ -109,7 +120,7 @@ export default function ForceSendDialog({ afterRequest, kind = "payment", old = 
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4" data-testid="v2-force-dialog">
       <div ref={box} className="glass w-full max-w-md space-y-3 p-6" role="dialog" aria-modal aria-labelledby="p01-v2-force-title" aria-describedby="p01-v2-force-giveup">
         <p id="p01-v2-force-title" ref={title} tabIndex={-1} className="font-display text-p01-text outline-none">
-          {t(afterRequest ? "hold.force.titleAfterRequest" : "hold.force.title")}
+          {t(afterRequest ? "hold.force.titleAfterRequest" : words.title)}
         </p>
         <p id="p01-v2-force-giveup" className="text-sm text-p01-text" data-testid="v2-force-giveup">
           {t((old && !afterRequest ? GIVE_UP_OLD : GIVE_UP)[kind])}
@@ -119,12 +130,14 @@ export default function ForceSendDialog({ afterRequest, kind = "payment", old = 
             {t("hold.force.exitWait").replace("{minutes}", exitWaitMinutes)}
           </p>
         )}
-        <p className="text-xs text-p01-text-muted">{t("hold.force.keep")}</p>
+        <p className="text-xs text-p01-text-muted" data-testid="v2-force-keep">
+          {t(words.keep)}
+        </p>
         <p className="text-xs text-p01-text-muted" data-testid="v2-force-wait">
-          {t(afterRequest ? "hold.force.waitAfterRequest" : "hold.force.wait")}
+          {t(afterRequest ? "hold.force.waitAfterRequest" : words.wait)}
         </p>
         <div>
-          <p className="text-xs text-p01-text-muted">{t("hold.force.sentenceLabel")}</p>
+          <p className="text-xs text-p01-text-muted">{t(words.label)}</p>
           <label className="mt-1 flex items-start gap-2 text-sm text-p01-text">
             <input
               ref={tick}
@@ -157,10 +170,10 @@ export default function ForceSendDialog({ afterRequest, kind = "payment", old = 
         <p className="text-xs text-p01-text-muted">{t("hold.force.record")}</p>
         <div className="flex flex-col gap-2 sm:flex-row">
           <button type="button" className="btn-secondary flex-1" onClick={onClose} disabled={busy} data-testid="v2-force-cancel">
-            {t(afterRequest ? "hold.force.cancelAfterRequest" : "hold.force.cancel")}
+            {t(afterRequest ? "hold.force.cancelAfterRequest" : words.cancel)}
           </button>
           <button type="button" className="btn-secondary flex-1" onClick={confirm} disabled={busy} aria-disabled={!ready || undefined} data-testid="v2-force-confirm">
-            {t("hold.force.confirm")}
+            {t(words.confirm)}
           </button>
         </div>
       </div>

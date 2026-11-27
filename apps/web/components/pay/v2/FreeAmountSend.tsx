@@ -444,6 +444,27 @@ export default function FreeAmountSend({
       .catch(() => {});
   }, [wallet, needsSetup, syncWait]);
 
+  // Part 5 (review of part 4, note c: verified, real). When this screen goes away, or its wallet view is replaced
+  // (the wallet disconnected, another one connected), a scheduled send that waits here was left running on a balance
+  // that closes: its next look failed, and its end CLEARED the saved send, so the send the user left to wait was gone
+  // at the next visit, with nothing said. The run is now stopped when the screen or its wallet goes, and a run
+  // stopped that way keeps its saved copy: the next open of that balance resumes it. A send that already left, or
+  // that the user cancelled, clears it as before.
+  const runRef = useRef<Scheduled | null>(null);
+  const dropped = useRef(new WeakSet<Scheduled>());
+  useEffect(
+    () => () => {
+      const run = runRef.current;
+      if (run) {
+        dropped.current.add(run);
+        run.cancel();
+      }
+      // the next wallet view resumes its own saved send
+      resumed.current = false;
+    },
+    [wallet],
+  );
+
   // `confirm` (D50): the plain warnings accepted on this screen for a payout left to wait under the hold (the user's
   // own withdrawal waits like any payment); kept with the saved send so that a reload does not lose them
   function runSchedule(to: Payee, amountLamports: bigint, pieces: bigint[], confirm?: { self?: boolean; exact?: boolean }) {
@@ -453,6 +474,7 @@ export default function FreeAmountSend({
     setError(null);
     onBusyChange?.(true);
     void wallet.scheduleStore?.save({ to, amountLamports: amountLamports.toString(), ...(accepted ? { confirm: accepted } : {}) }).catch(() => {});
+    let last: ScheduleState["phase"] | null = null;
     const run = scheduleSend({
       wallet,
       signer,
@@ -461,6 +483,7 @@ export default function FreeAmountSend({
       pieces,
       ...(accepted ? { confirm: accepted } : {}),
       onState: (state) => {
+        last = state.phase;
         setSchedule(state);
         if (state.phase === "sent") {
           sentRef.current = true;
@@ -468,10 +491,13 @@ export default function FreeAmountSend({
         }
       },
     });
+    runRef.current = run;
     setScheduled(run);
     setScheduledTo(to);
     void run.done.finally(() => {
-      void wallet.scheduleStore?.clear().catch(() => {});
+      if (runRef.current === run) runRef.current = null;
+      // (note c: not when this screen dropped it by going away: its saved copy is what resumes it)
+      if (!(dropped.current.has(run) && last === "cancelled")) void wallet.scheduleStore?.clear().catch(() => {});
       setScheduled(null);
       onBusyChange?.(false);
     });
@@ -781,7 +807,11 @@ export default function FreeAmountSend({
         <div role="alertdialog" aria-labelledby="v2-exact-title" className={WARN} data-testid="v2-exact-exit">
           <p id="v2-exact-title" className="font-medium">{t("v2.links.exactTitle")}</p>
           <p>{t(usable.exactExit === "equals-received" ? "v2.links.exactReceived" : "v2.links.exactNotStandard").replace("{amount}", formatSol(usable.amount))}</p>
-          {usable.dilution && usable.dilution.pieces.length > 0 ? (
+          {holdView ? (
+            // review F4 (part 5): a withdrawal in parts cannot be forced and the core refuses it at once while the hold
+            // holds: it is not offered, and the line says why. The exact amount stays, then the hold's two buttons
+            <p data-testid="v2-exact-parts-held">{t("hold.send.partsHeld")}</p>
+          ) : usable.dilution && usable.dilution.pieces.length > 0 ? (
             <>
               <p>
                 {t(usable.dilution.topUp > 0n ? "v2.links.exactShiftedUp" : "v2.links.exactShiftedDown")
@@ -796,8 +826,8 @@ export default function FreeAmountSend({
             <p>{t("v2.links.exactNoParts")}</p>
           )}
           <div className="mt-2 flex flex-wrap gap-2">
-            {wallet?.exitDiluted && usable.dilution && usable.dilution.pieces.length > 0 && (
-              <button type="button" className="btn-secondary" onClick={() => void withdrawInParts()}>
+            {wallet?.exitDiluted && !holdView && usable.dilution && usable.dilution.pieces.length > 0 && (
+              <button type="button" className="btn-secondary" onClick={() => void withdrawInParts()} data-testid="v2-exact-parts">
                 {t("v2.links.exactParts")}
               </button>
             )}
