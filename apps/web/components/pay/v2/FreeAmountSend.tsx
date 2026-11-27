@@ -967,6 +967,7 @@ export default function FreeAmountSend({
       {forceDialog === "send" && holdView && (
         <ForceSendDialog
           afterRequest={holdView.afterRequest}
+          old={holdView.oldMoney === true}
           kind={ownPayout ? "own" : "payment"}
           exitWaitMinutes={usable?.guard.exitHeld ? OWN_CAP_MINUTES : undefined}
           onClose={() => setForceDialog(null)}
@@ -984,6 +985,7 @@ export default function FreeAmountSend({
       {forceDialog === "scheduled" && scheduled && schedule?.phase === "waiting" && schedule.reason === "hold" && (
         <ForceSendDialog
           afterRequest={!!schedule.hold?.afterRequest}
+          old={schedule.hold?.oldMoney === true}
           kind={ownPayout ? "own" : "payment"}
           exitWaitMinutes={usable?.guard.exitHeld ? OWN_CAP_MINUTES : undefined}
           onClose={() => setForceDialog(null)}

@@ -231,7 +231,8 @@ export interface HoldInput {
 
 /** One deposit's hold, in full. Holds the draws: for the core and the tests, never for a screen. */
 export interface HoldDetail {
-  deposits: { deposit: OwnHoldDeposit; draw: HoldDraw; others: number; countDone: boolean; timeDone: boolean; afterRequest: boolean; ready: boolean }[];
+  /** `pastRange`: the row is at least the whole time range (HOLD_SPREAD_SECONDS) past the deposit: its time is over whatever its draw */
+  deposits: { deposit: OwnHoldDeposit; draw: HoldDraw; others: number; countDone: boolean; timeDone: boolean; pastRange: boolean; afterRequest: boolean; ready: boolean }[];
   /** deposits sent and not on chain yet that still hold */
   pending: number;
   /** review L4: one of those was sent after the request this payment answers (it will never be ready for it) */
@@ -258,6 +259,14 @@ export interface HoldView {
   held: number;
   /** D45: a deposit was made after the request this payment answers: waiting does not make it ready for that request */
   afterRequest: boolean;
+  /**
+   * D59 (founder 2026-11-27: no cap on the wait of old money; it gets words of its own). Present and true when the
+   * payment is held although EVERY deposit of the user in play is older than the whole time range, none is on its way
+   * and none came after the request: the time part is over for any draw, so what is missing is the count for this
+   * amount. It tells no draw: it follows from the deposits' ages and a constant that is the same for everyone. A
+   * screen then says that the amount is what holds the payment, and what sending now gives the receiver
+   */
+  oldMoney?: true;
 }
 
 const isIndex = (p: HoldInput['pool']): p is HoldPool => !Array.isArray(p);
@@ -283,12 +292,12 @@ export function holdDetail(i: HoldInput): HoldDetail {
     const draw = holdDraw(i.key, d.x);
     const afterRequest = requestFrom !== null && d.time >= requestFrom;
     // a deposit the row does not hold yet: nobody is counted after it and its time has not run (as seen from the row)
-    if (!row || !before(d.g, d.idx, row.tree, row.count)) return { deposit: d, draw, others: 0, countDone: false, timeDone: false, afterRequest, ready: false };
+    if (!row || !before(d.g, d.idx, row.tree, row.count)) return { deposit: d, draw, others: 0, countDone: false, timeDone: false, pastRange: false, afterRequest, ready: false };
     pool ??= isIndex(i.pool) ? i.pool : holdPool(i.pool, [...i.own.addresses], i.own.links ?? [], i.params.depositFeeBps);
     const others = othersAfter(pool, d, row, need);
     const countDone = others >= draw.k;
     const timeDone = row.unixTs >= d.time + draw.waitSeconds;
-    return { deposit: d, draw, others, countDone, timeDone, afterRequest, ready: countDone && timeDone && !afterRequest };
+    return { deposit: d, draw, others, countDone, timeDone, pastRange: row.unixTs >= d.time + HOLD_SPREAD_SECONDS, afterRequest, ready: countDone && timeDone && !afterRequest };
   });
   return { deposits, pending, pendingAfterRequest, ready: pending === 0 && deposits.every((d) => d.ready) };
 }
@@ -318,12 +327,16 @@ export function holdStatus(i: HoldInput): HoldView {
 export function holdView(d: HoldDetail): HoldView {
   // the count shown is the one after the user's newest deposit in play (the smallest), held or not: public either way
   const others = d.deposits.length ? Math.min(...d.deposits.map((x) => x.others)) : d.pending ? 0 : HOLD_COUNT_MAX;
+  const afterRequest = d.pendingAfterRequest || d.deposits.some((x) => x.afterRequest);
+  // D59: old money, said only when it is certain whatever the draws (every deposit in play past the whole range)
+  const oldMoney = !d.ready && d.pending === 0 && !afterRequest && d.deposits.length > 0 && d.deposits.every((x) => x.pastRange);
   return {
     state: d.ready ? 'ready' : 'held',
     others: d.pending ? 0 : others,
     of: HOLD_COUNT_MAX,
     held: d.pending + d.deposits.filter((x) => !x.ready).length,
-    afterRequest: d.pendingAfterRequest || d.deposits.some((x) => x.afterRequest),
+    afterRequest,
+    ...(oldMoney ? { oldMoney: true as const } : {}),
   };
 }
 

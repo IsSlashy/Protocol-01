@@ -83,6 +83,23 @@ describe('the hold\'s words, one file, two languages', () => {
     for (const d of [holdEn, holdFr]) expect(`${d.add.ownExitBack} ${d.own.exempt}`).not.toMatch(/funded|financé|connected|connecté|your own wallet|votre propre wallet/i);
   });
 
+  it('D59: old money has words of its own, on the line and in the dialog: the amount is what holds it, and sending now lets the amount narrow down who paid; never that it is without risk', () => {
+    expect(holdEn.line.heldOld).toMatch(/past the time part of its hold/);
+    expect(holdEn.line.heldOld).toMatch(/too few other wallets that could pay this amount have added money so far/);
+    expect(holdFr.line.heldOld).toMatch(/trop peu d’autres wallets capables de payer ce montant ont ajouté de l’argent/);
+    expect(holdEn.force.giveUpOld).toMatch(/the receiver sees an amount that few other wallets could have paid/);
+    expect(holdEn.force.giveUpOld).toMatch(/narrows down who can have sent it, and may point to your deposit/);
+    expect(holdEn.force.giveUpOwnOld).toMatch(/anyone who reads the chain sees an amount that few other wallets could have paid/);
+    expect(holdFr.force.giveUpOld).toMatch(/le destinataire voit un montant que peu d’autres wallets auraient pu payer/);
+    expect(holdFr.force.giveUpOwnOld).toMatch(/quiconque lit la chaîne voit un montant que peu d’autres wallets auraient pu payer/);
+    for (const d of [holdEn, holdFr]) {
+      // no figure, no count, no placeholder: D54 holds for old money as for any
+      for (const v of [d.line.heldOld, d.force.giveUpOld, d.force.giveUpOwnOld]) expect(v).not.toMatch(/\{|\d/);
+      // and no word that says the send is without risk, or that the time made it so
+      expect(`${d.line.heldOld} ${d.force.giveUpOld} ${d.force.giveUpOwnOld}`).not.toMatch(/safe|sûr\b|no risk|sans risque|nothing to fear|only the amount|seul le montant/i);
+    }
+  });
+
   it('D54: the warning not to share is about the count, and sits with it', () => {
     expect(holdEn.line.share).toMatch(/Do not share this count, or a screenshot of it/);
     expect(holdFr.line.share).toMatch(/Ne partagez pas ce compte/);
@@ -126,9 +143,10 @@ describe('the hold\'s words, one file, two languages', () => {
   });
 
   it('the confirmed sentence is pool-core\'s own, shown as it is; French readers get its meaning beside it', () => {
-    expect(HOLD_FORCE_ACK).toBe('send now: this payment can be matched to the money I just added');
+    // (part 5, D59: "the money I added", true of old money too)
+    expect(HOLD_FORCE_ACK).toBe('send now: this payment can be matched to the money I added');
     expect(holdEn.force.sentenceGloss).toBe('');
-    expect(holdFr.force.sentenceGloss).toMatch(/ce paiement peut être relié à l’argent que je viens d’ajouter/);
+    expect(holdFr.force.sentenceGloss).toMatch(/ce paiement peut être relié à l’argent que j’ai ajouté/);
     for (const [k, v] of ALL) expect(v, k).not.toContain(HOLD_FORCE_ACK);
   });
 

@@ -127,8 +127,10 @@ export const HOLD_UNLANDED_SECONDS = 900;
 /**
  * The forced send (D39): the exact sentence a caller hands back, with the plan's id and a reason, to send a held
  * payment now. It says what the user was told. No flag, no default: nothing sends a held payment by accident.
+ * Part 5 (2026-11-27, D59): "the money I added", no longer "just added": a large payment from OLD money is held too
+ * (no cap), and the sentence the user ticks must be true of it as well.
  */
-export const HOLD_FORCE_ACK = 'send now: this payment can be matched to the money I just added';
+export const HOLD_FORCE_ACK = 'send now: this payment can be matched to the money I added';
 
 /** Backups (SD 9 backups items 3 and 4). */
 export const BACKUP_WARN_LAMPORTS = 100_000_000n;

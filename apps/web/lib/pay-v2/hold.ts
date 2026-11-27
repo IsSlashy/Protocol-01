@@ -24,7 +24,7 @@ import type { ForceHeld, HoldView, PaymentPlan } from "./core";
  */
 export type HoldShown =
   | { kind: "none" }
-  | { kind: "held"; n: number; of: number }
+  | { kind: "held"; n: number; of: number; old?: true }
   | { kind: "after-request" };
 
 const NONE: HoldShown = { kind: "none" };
@@ -41,7 +41,8 @@ export function holdShown(view: HoldView | null | undefined): HoldShown {
   const of = count(view.of);
   const others = count(view.others);
   if (of === null || of === 0 || others === null) return NONE;
-  return { kind: "held", n: Math.min(others, of), of };
+  // D59: old money (every deposit past the whole time range): the amount is what holds it; said, never a figure
+  return { kind: "held", n: Math.min(others, of), of, ...(view.oldMoney === true ? { old: true as const } : {}) };
 }
 
 /**
@@ -99,7 +100,8 @@ export function holdWords(t: T, shown: HoldShown, o: { payment?: boolean } = {})
   if (shown.kind === "none") return null;
   if (shown.kind === "after-request") return { line: t("hold.line.afterRequest"), count: null, countNote: null, notes: [t("hold.line.afterRequestWays")], folded: false };
   return {
-    line: t("hold.line.held"),
+    // D59: beside a payment from old money the default line says that the amount is what holds it (no figure either)
+    line: t(shown.old && o.payment ? "hold.line.heldOld" : "hold.line.held"),
     count: t("hold.line.count").replace("{n}", String(shown.n)).replace("{of}", String(shown.of)),
     countNote: t("hold.line.share"),
     notes: [t(o.payment ? "hold.line.amountPayment" : "hold.line.amountBalance"), t("hold.line.secret"), t("hold.line.notPeople")],

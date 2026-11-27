@@ -32,7 +32,13 @@ import { canForce, FORCE_SENTENCE } from "@/lib/pay-v2/hold";
  * limit.
  */
 const GIVE_UP = { payment: "hold.force.giveUp", own: "hold.force.giveUpOwn", move: "hold.force.giveUpMove" } as const;
-export default function ForceSendDialog({ afterRequest, kind = "payment", exitWaitMinutes, busy = false, onConfirm, onClose }: { afterRequest: boolean; kind?: keyof typeof GIVE_UP; exitWaitMinutes?: string; busy?: boolean; onConfirm(sentence: string): void; onClose(): void }) {
+/**
+ * D59 (founder 2026-11-27): old money (`old`: every deposit past the whole time range, pool-core HoldView.oldMoney).
+ * What sending now gives is then the amount, which narrows down who can have paid it: said as it is, never as
+ * something without risk. A move between two balances of the user shows no amount to anyone: it keeps its words.
+ */
+const GIVE_UP_OLD = { payment: "hold.force.giveUpOld", own: "hold.force.giveUpOwnOld", move: "hold.force.giveUpMove" } as const;
+export default function ForceSendDialog({ afterRequest, kind = "payment", old = false, exitWaitMinutes, busy = false, onConfirm, onClose }: { afterRequest: boolean; kind?: keyof typeof GIVE_UP; old?: boolean; exitWaitMinutes?: string; busy?: boolean; onConfirm(sentence: string): void; onClose(): void }) {
   const t = useT();
   const { locale } = useLocale();
   const [ticked, setTicked] = useState(false);
@@ -106,7 +112,7 @@ export default function ForceSendDialog({ afterRequest, kind = "payment", exitWa
           {t(afterRequest ? "hold.force.titleAfterRequest" : "hold.force.title")}
         </p>
         <p id="p01-v2-force-giveup" className="text-sm text-p01-text" data-testid="v2-force-giveup">
-          {t(GIVE_UP[kind])}
+          {t((old && !afterRequest ? GIVE_UP_OLD : GIVE_UP)[kind])}
         </p>
         {exitWaitMinutes && (
           <p className="text-xs text-p01-text-muted" data-testid="v2-force-exit-wait">

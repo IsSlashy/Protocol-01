@@ -225,7 +225,7 @@ describe('the wallet: what the device keeps (security L3, L4; correctness L7)', 
     for (let i = 0; i < 5; i++) A.wal.requestSeen(await requestOf(W));
     const text = await requestOf(W);
     const plan = A.wal.planPayment({ to: { kind: 'request', text }, amountLamports: PAY });
-    await A.wal.send(await A.wal.prepare(plan, { forceHeld: { ack: 'send now: this payment can be matched to the money I just added', planId: plan.id, reason: 'test' } }), { waitLandingMs: 30_000 });
+    await A.wal.send(await A.wal.prepare(plan, { forceHeld: { ack: 'send now: this payment can be matched to the money I added', planId: plan.id, reason: 'test' } }), { waitLandingMs: 30_000 });
     expect(await size('wallet:reqseen')).toBe(32_768);
     expect(await size('wallet:hold-log')).toBe(65_536);
     expect(Object.keys(JSON.parse(new TextDecoder().decode((await storage.get('wallet:reqseen'))!)))).toHaveLength(6);
@@ -239,7 +239,7 @@ describe('the wallet: what the device keeps (security L3, L4; correctness L7)', 
     await C.wal.deposit(SOL, signerOf(W));
     await rowAndSync(W, C);
     const again = C.wal.planPayment({ to: { kind: 'request', text: await requestOf(W) }, amountLamports: PAY });
-    const r = await C.wal.send(await C.wal.prepare(again, { forceHeld: { ack: 'send now: this payment can be matched to the money I just added', planId: again.id, reason: 'test' } }), { waitLandingMs: 30_000 });
+    const r = await C.wal.send(await C.wal.prepare(again, { forceHeld: { ack: 'send now: this payment can be matched to the money I added', planId: again.id, reason: 'test' } }), { waitLandingMs: 30_000 });
     expect(r.slot).toBeGreaterThan(0n);
     expect(C.events.filter((e) => e.kind === 'holdForced')).toEqual([{ kind: 'holdForced', planId: again.id, at: W.clock(), notKept: true }]);
   }, 600_000);
@@ -285,7 +285,7 @@ describe('the wallet: what the device keeps (security L3, L4; correctness L7)', 
     const first = A.wal.planPayment({ to: { kind: 'request', text }, amountLamports: PAY });
     let last = first;
     for (let i = 0; i < 300; i++) last = A.wal.planPayment({ to: { kind: 'request', text }, amountLamports: PAY });
-    const force = (planId: string) => ({ ack: 'send now: this payment can be matched to the money I just added', planId, reason: 'test' });
+    const force = (planId: string) => ({ ack: 'send now: this payment can be matched to the money I added', planId, reason: 'test' });
     await expect(A.wal.prepare(first, { forceHeld: force(first.id) })).rejects.toMatchObject({ code: 'plan' });
     const pp = await A.wal.prepare(last, { forceHeld: force(last.id) });
     // a plan being prepared survives any number of later plans

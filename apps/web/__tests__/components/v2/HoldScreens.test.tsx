@@ -749,6 +749,44 @@ describe('D50: the user\'s own withdrawal of money just added is under the same 
   });
 });
 
+describe('D59: old money held by its amount has words of its own, and still no count by default', () => {
+  const OLD = view({ others: 0, oldMoney: true });
+
+  it('a payment: the line says the amount is what holds it, with no figure; the count is under the fold as for any hold; the dialog says what the amount gives the receiver', async () => {
+    renderSend(fakeWallet({ guards: [guard({ hold: OLD, reasons: [{ code: 'fresh-money', blocking: true, detail: 'x' }] })] }));
+    const block = await screen.findByTestId('v2-money-hold');
+    const line = within(block).getByTestId('v2-hold-line');
+    expect(line.querySelector('p')!.textContent).toBe(h.line.heldOld);
+    expect(block.textContent).not.toMatch(/\d/);
+    expect(screen.queryByTestId('v2-hold-line-detail')).toBeNull();
+    fireEvent.click(within(line).getByTestId('v2-hold-line-more'));
+    expect(screen.getByTestId('v2-hold-line-count').textContent).toBe(COUNT_LINE(0));
+    fireEvent.click(screen.getByTestId('v2-hold-now'));
+    expect(screen.getByTestId('v2-force-giveup').textContent).toBe(h.force.giveUpOld);
+    expect(screen.getByTestId('v2-force-dialog').textContent).not.toContain(h.force.giveUp);
+    expect(screen.getByTestId('v2-force-dialog').textContent).not.toMatch(/\d/);
+  });
+
+  it('an own withdrawal: the dialog names anyone who reads the chain; a move keeps its own words; the request case is never the old one', () => {
+    const { unmount } = render(<ForceSendDialog afterRequest={false} kind="own" old onConfirm={() => {}} onClose={() => {}} />);
+    expect(screen.getByTestId('v2-force-giveup').textContent).toBe(h.force.giveUpOwnOld);
+    unmount();
+    const move = render(<ForceSendDialog afterRequest={false} kind="move" old onConfirm={() => {}} onClose={() => {}} />);
+    expect(screen.getByTestId('v2-force-giveup').textContent).toBe(h.force.giveUpMove);
+    move.unmount();
+    render(<ForceSendDialog afterRequest kind="payment" old onConfirm={() => {}} onClose={() => {}} />);
+    expect(screen.getByTestId('v2-force-giveup').textContent).toBe(h.force.giveUp);
+  });
+
+  it('the balance card keeps the plain line (it has no amount to speak of), and money that is not old keeps it too', () => {
+    const a = render(<HoldLine view={OLD} />);
+    expect(screen.getByTestId('v2-hold-line').querySelector('p')!.textContent).toBe(HELD_LINE);
+    a.unmount();
+    render(<HoldLine view={view({ others: 0 })} payment />);
+    expect(screen.getByTestId('v2-hold-line').querySelector('p')!.textContent).toBe(HELD_LINE);
+  });
+});
+
 describe('D60: a withdrawal to the wallet that made the deposit shows the exit guard\'s screen, not the hold\'s block', () => {
   // as pool-core gives it: not held by the hold (the view of the user's other deposits, ready), held by the exit guard
   const EXEMPT = guard({ hold: READY, holdExempt: 'deposit-wallet', ownExit: 'own', crowd: 1, threshold: 20, waitSeconds: 700, youngNote: true, reasons: [{ code: 'payee-edge', blocking: true, crowd: 1, detail: 'x' }, { code: 'timing', blocking: true, crowd: 3, detail: 'x' }] });
