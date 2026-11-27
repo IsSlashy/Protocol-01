@@ -29,7 +29,7 @@ const OPEN_REQUEST = (() => {
 const view = (o: Partial<HoldView> = {}): HoldView => ({ state: "held", others: 7, of: 40, held: 1, afterRequest: false, ...o });
 const READY = view({ state: "ready", others: 40, held: 0 });
 
-function standIn(o: { ready: bigint; guard: GuardVerdict; money: HoldView; scheduled?: boolean }): StyxWalletView {
+function standIn(o: { ready: bigint; guard: GuardVerdict; money: HoldView; scheduled?: boolean; plan?: Partial<PaymentPlan> }): StyxWalletView {
   const never = () => new Promise<never>(() => {});
   return {
     // a scheduled send saved before a reload: the Send screen resumes it by itself (here: held)
@@ -45,7 +45,8 @@ function standIn(o: { ready: bigint; guard: GuardVerdict; money: HoldView; sched
       backup: { backedLamports: o.ready, unbackedLamports: 0n, notInOnlineCopyLamports: 0n, lastBackupAt: null, warning: false, blockNewNotes: false },
     }),
     poolParams: () => ({ F: 650_000n, V_min: 2_250_000n, V_exit: 1_600_000n, C_note: 10n * SOL, doors: [SOL, 500_000_000n, 100_000_000n, 10_000_000n, 5_000_000n] }),
-    planPayment: (p) => ({ id: "pay:preview", route: { route: "v2" }, amount: p.amountLamports, to: p.to, guard: o.guard, fee: 650_000n, abandonLamports: 0n }) as PaymentPlan,
+    planPayment: (p) => ({ id: "pay:preview", route: { route: "v2" }, amount: p.amountLamports, to: p.to, guard: o.guard, fee: 650_000n, abandonLamports: 0n, ...(o.plan ?? {}) }) as PaymentPlan,
+    exitDiluted: never,
     prepare: never,
     send: never,
     createRequest: never,
@@ -66,6 +67,10 @@ const LINKED: GuardVerdict = { ...OWN, ownExit: "linked" };
 // D50: the user's own withdrawal of money just added, under the hold (and the exit guard holds it too)
 const OWN_HELD: GuardVerdict = { ...HELD, ownExit: "own", exitHeld: true, reasons: [{ code: "timing", blocking: true, crowd: 4, detail: "" }] };
 const SEND: GuardVerdict = { verdict: "send", crowd: 41, threshold: 20, reasons: [], waitSeconds: 0, youngNote: false, hold: READY };
+// part 5. D60: a withdrawal to the wallet that made the deposit (not held by the hold; the exit guard's screen)
+const EXEMPT: GuardVerdict = { verdict: "hold", crowd: 1, threshold: 20, reasons: [{ code: "payee-edge", blocking: true, crowd: 1, detail: "" }], waitSeconds: 700, youngNote: true, hold: READY, holdExempt: "deposit-wallet", ownExit: "own" };
+// D59: old money held by its amount; review F1: a payout to an address this balance paid before
+const OLD: GuardVerdict = { ...HELD, hold: view({ others: 0, oldMoney: true }) };
 const signer = { address: ADDRESS, sendDeposit: () => new Promise<string>(() => {}) };
 
 function On({ wallet, deposit, children }: { wallet: StyxWalletView; deposit?: boolean; children: ReactNode }) {
@@ -198,10 +203,44 @@ export function holdSections(): [string, ReactNode][] {
         </On>
       </div>,
     ],
+    // ---- part 5 (2026-11-27)
+    [
+      "hold · D60: a withdrawal to the wallet that made the deposit, not held (the exit guard's screen, no count)",
+      <On key="ex" wallet={standIn({ ready: 2n * SOL, guard: EXEMPT, money: view({ others: 3 }) })} deposit>
+        <FreeAmountSend initialTo={ADDRESS} initialAmount="0.5" />
+      </On>,
+    ],
+    [
+      "hold · D59: old money held by its amount, default state, and its line unfolded",
+      <div key="old" className="space-y-3">
+        <On wallet={standIn({ ready: 2n * SOL, guard: OLD, money: READY })}>
+          <FreeAmountSend initialTo={OPEN_REQUEST} initialAmount="1.5" />
+        </On>
+        <Unfolded>
+          <HoldLine view={view({ others: 0, oldMoney: true })} payment alone />
+        </Unfolded>
+      </div>,
+    ],
+    [
+      "hold · review F1: the unfolded detail for an address this balance paid before (the total is counted)",
+      <Unfolded key="sum">
+        <HoldLine view={view({ others: 0, summed: true })} payment />
+      </Unfolded>,
+    ],
+    [
+      "hold · review F4: a held own withdrawal with the exact-amount warning (no withdrawal in parts is offered)",
+      <On
+        key="f4"
+        wallet={standIn({ ready: 2n * SOL, guard: OWN_HELD, money: view(), plan: { exactExit: "not-standard", dilution: { pieces: [200_000_000n, 200_000_000n], kept: 100_000_000n, total: 400_000_000n, topUp: 0n, noOtherBalance: false } } })}
+        deposit
+      >
+        <FreeAmountSend initialTo={ADDRESS} initialAmount="0.5" />
+      </On>,
+    ],
   ];
 }
 
 /** ?only=hold-dialog: the forced send's dialog, alone (it covers the page); `kind` 'own' is D50's, 'move' QP6's */
-export function HoldDialogPreview({ afterRequest, kind = "payment" }: { afterRequest: boolean; kind?: "payment" | "own" | "move" }) {
-  return <ForceSendDialog afterRequest={afterRequest} kind={kind} exitWaitMinutes={kind === "own" ? "12" : undefined} onConfirm={() => {}} onClose={() => {}} />;
+export function HoldDialogPreview({ afterRequest, kind = "payment", old = false }: { afterRequest: boolean; kind?: "payment" | "own" | "move"; old?: boolean }) {
+  return <ForceSendDialog afterRequest={afterRequest} kind={kind} old={old} exitWaitMinutes={kind === "own" ? "12" : undefined} onConfirm={() => {}} onClose={() => {}} />;
 }

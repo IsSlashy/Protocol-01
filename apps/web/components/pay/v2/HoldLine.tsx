@@ -15,9 +15,12 @@ import { WARN } from "./parts";
  * D54 (founder 2026-11-19): by default it says "held" and NO number. The count "N of at most 40" (D42, D48) is drawn
  * only once the user unfolds the detail, with the warning not to share it right under it. Until then the count is not
  * in the page at all: not in the text, not in a folded element, not in an attribute, a title, an aria label or an id.
- * A screenshot, a copy of the page or a reader of its markup in the default state gets "held" and nothing else. The
- * fold is a button that mounts the detail, not a <details> element (whose content stays in the markup while closed).
- * It closes by itself when the hold ends, so a later hold starts folded again.
+ * A screenshot, a copy of the page or a reader of its markup in the default state gets "held" and nothing else FROM
+ * THIS LINE. That is a claim about this component, not about the card around it: until part 5 (review F2) the Send
+ * card drew a count of its own beside it (the young-note line); the card now draws none while the hold holds
+ * (FreeAmountSend). The fold is a button that mounts the detail, not a <details> element (whose content stays in the
+ * markup while closed). It closes by itself when the hold ends, so a later hold starts folded again.
+ * D59: beside a payment from old money the default line says that the amount is what holds it (still no figure).
  *
  * `payment`: the line is beside a payment of a known amount (D53's wording, see holdWords). Nothing here logs, stores
  * or sends anything. In the request case the one note says the only two ways on, and is shown; it has no count.

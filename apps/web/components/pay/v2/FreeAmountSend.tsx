@@ -48,11 +48,16 @@ export const DILUTED_SPREAD_SECONDS = EXIT_SPREAD_SECONDS;
  *    link (WP10e point 63): the wallet draws its one-time key, the link carries it, whoever holds the link claims it;
  *    the screen says before and after the send that a link is like cash and that the payer sees when it is claimed.
  *    The guard and the scheduled send apply to every kind.
- *  - The hold on money just added (founder D39 and D42 to D50; lib/pay-v2/hold.ts): a payment, or since D50 the
- *    user's own withdrawal, that the hold holds shows the hold line ("N of at most 40", or the request case) and two ways on, of equal weight: "Wait
- *    for the hold to end" (the scheduled send, which waits and sends nothing meanwhile; not offered when money was added after
- *    the request, where waiting never helps) and "Send now" (the forced send, behind its dialog). A send that would
- *    add money first says before the deposit that this money is held. The user's own withdrawal keeps its own screen.
+ *  - The hold on money just added (founder D39 and D42 to D60; lib/pay-v2/hold.ts): a payment, or since D50 the
+ *    user's own withdrawal, that the hold holds shows the hold line ("held" and no count by default, D54; the count
+ *    only once its detail is unfolded; or the request case) and two ways on, of equal weight: "Wait for the hold to
+ *    end" (the scheduled send, which waits and sends nothing meanwhile; not offered when money was added after the
+ *    request, where waiting never helps) and "Send now" (the forced send, behind its dialog). A send that would add
+ *    money first says before the deposit that this money is held. While the hold holds and is not forced, no count of
+ *    wallets is drawn anywhere on this card (part 5, review F2). The user's own withdrawal is under the same hold
+ *    (D50), with its own title and dialog words; the one withdrawal the hold does not hold is the one to the wallet
+ *    that made the deposit (D60), which shows the exit guard's screen with its 12 minute limit, as money past its
+ *    hold does.
  */
 export default function FreeAmountSend({
   onBusyChange,
