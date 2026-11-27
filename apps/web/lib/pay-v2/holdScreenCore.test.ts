@@ -223,7 +223,9 @@ describe('a page reloaded with a held scheduled send', () => {
     mount(viewOf(A2, saved));
     // nothing was typed: the saved send resumes by itself, still held, with the count of this moment
     const held = await screen.findByTestId('v2-schedule-held');
-    expect(held.querySelector('p')!.textContent).toBe(heldLine(draw.k - 1));
+    // (part 5, D59: two ranges after the deposit the money is old, and the line says that the amount is what holds it;
+    // still no figure, the count is under the fold)
+    expect(held.querySelector('p')!.textContent).toBe(h.line.heldOld);
     expect(screen.getByTestId('v2-schedule-state').textContent).toContain(h.send.waiting);
     expect(screen.getByTestId('v2-schedule-cancel')).toBeTruthy();
     await act(async () => { await new Promise((r) => setTimeout(r, 100)); });
