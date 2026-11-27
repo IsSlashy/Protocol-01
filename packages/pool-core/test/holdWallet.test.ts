@@ -105,7 +105,8 @@ describe('the hold in the wallet: a payment from money just added does not leave
     await rowAndSync(W, A);
     let plan = A.wal.planPayment({ to: { kind: 'request', text }, amountLamports: PAY });
     expect(plan.guard.verdict).toBe('hold');
-    expect(plan.guard.hold).toEqual({ ...HELD, others: draw.k - 1, held: 1 });
+    // (D59: three ranges after the deposit the money is old, and the view says so: what is missing is the count)
+    expect(plan.guard.hold).toEqual({ ...HELD, others: draw.k - 1, held: 1, oldMoney: true });
     others(W, 1);
     await rowAndSync(W, A);
     plan = A.wal.planPayment({ to: { kind: 'request', text }, amountLamports: PAY });
@@ -349,7 +350,7 @@ describe('the hold in the wallet: a payment from money just added does not leave
     const state = (m: M) => m.wal.planPayment({ to: { kind: 'request', text }, amountLamports: PAY }).guard.hold;
     others(W, draw.k - 1, at + 3 * HOLD_SPREAD_SECONDS);
     await rowAndSync(W, A, A2);
-    expect(state(A)).toEqual({ ...HELD, others: draw.k - 1, held: 1 });
+    expect(state(A)).toEqual({ ...HELD, others: draw.k - 1, held: 1, oldMoney: true });
     expect(state(A2)).toEqual(state(A));
     others(W, 1);
     await rowAndSync(W, A, A2);

@@ -812,9 +812,13 @@ export function createStyxWallet(deps: StyxWalletDeps) {
     // the hold still holds. The wait is never given (it would tell the draw): waitSeconds is null. A forced send
     // (D39, prepare's forceHeld) leaves with the notice. Nothing here reaches the relayer or the chain.
     {
-      const input = holdInput(amount, row, x.requestSeenAt, spends, pool.deposits);
+      // review F1: for a payout to an address the count is of wallets able to pay what that address got from this
+      // balance in all (sentTo), this payment included; a request or a link is counted alone (the stated limit)
+      const before = kind === 'exit' && recipient !== undefined ? sentTo(recipient, planId) : { total: 0n, parts: 0 };
+      const input = holdInput(amount + before.total + BigInt(before.parts) * p.F, row, x.requestSeenAt, spends, pool.deposits);
       let det = holdDetail(input);
       let hv: HoldView = holdView(det);
+      if (before.parts > 0) hv = { ...hv, summed: true };
       // D60 (founder 2026-11-27): a withdrawal to the wallet that made the deposit is exempt from the hold, and
       // leaves under the exit guard above as before D50: the chain shows that wallet on the deposit and on the
       // withdrawal whatever the time between them. Narrow on purpose: only a payout to an address of the own class,
@@ -825,7 +829,7 @@ export function createStyxWallet(deps: StyxWalletDeps) {
       let exempt = false;
       if (hv.state === 'held' && own && recipient !== undefined) {
         const rest = holdDetail({ ...input, own: ownNotTiedTo(input.own, recipient) });
-        if (rest.ready) { exempt = true; det = rest; hv = holdView(rest); }
+        if (rest.ready) { exempt = true; det = rest; hv = { ...holdView(rest), ...(before.parts > 0 ? { summed: true as const } : {}) }; }
       }
       if (hv.state === 'held') {
         const fresh = det.pending > 0 || det.deposits.some((d) => !(d.countDone && d.timeDone));
@@ -855,6 +859,49 @@ export function createStyxWallet(deps: StyxWalletDeps) {
       reasons: out.reasons.map((r) => ({ code: r.code, blocking: r.blocking, crowd: r.crowd, detail: r.detail })), at: now(),
     });
     return out;
+  }
+
+  /**
+   * Part 5 (review F1, 2026-11-27): what this balance already sent to `address`, for the hold's count. The hold
+   * counts the wallets able to pay "the amount", and until now that was the amount of ONE payment: 0.6 SOL that no
+   * other wallet could pay was held for ever, and the same 0.6 SOL left at once as two payments of 0.3 SOL to the
+   * same address, with no confirmation. The receiver, and any reader of the chain, adds up what one address got.
+   * So for a payout to an address the count is taken for this amount plus everything this balance sent there before:
+   *  - landed (the 'exited' entries, which a sync also reads back from the chain after a restore), and
+   *  - handed over and not seen landing yet (an attempt of ANOTHER plan that names the address): a second part
+   *    planned while the first is still on its way must not pass; a failed attempt counts until the synced windows
+   *    pass its t_hi and clear it, since it may still land. Never an attempt of plan `exceptPlan` itself (its own
+   *    retries are one payment).
+   * No window, on purpose. A window is a way through (parts spaced just past it), the exit's own amount checks
+   * already add up by destination with no window (WP10e item 4, linkRecord().exitedTo), and what an old part costs
+   * is a longer hold that ends in the forced send's dialog, never a silent send. Each payment paid its fee, so a
+   * wallet that could have paid them all holds the total plus one fee a part.
+   * NOT closed, stated to the user: a payment to a request or by a link cannot be added up (a request's text is the
+   * receiver's to renew, a link has no destination), nor a payout to another address of the same receiver.
+   */
+  function sentTo(address: string, exceptPlan: string): PriorExits {
+    const v = need(vault, 'record');
+    let total = 0n;
+    let parts = 0;
+    const seen = new Set<string>();
+    for (const e of v.all()) {
+      if (e.type !== 'exited' || e.data.to !== address || !e.data.v) continue;
+      total += BigInt(e.data.v);
+      parts++;
+      seen.add(e.id.slice('exited:'.length));
+    }
+    for (const e of v.all()) {
+      if (e.type !== 'vjs-attempt' || e.data.exitTo !== address || !e.data.vOut) continue;
+      const plan = e.id.slice('attempt:'.length, e.id.lastIndexOf(':'));
+      if (plan === exceptPlan) continue;
+      // one payment, however many attempts it took: by the nullifier it spends, else by its plan
+      const key = e.data.nf1 || `plan:${plan}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      total += BigInt(e.data.vOut);
+      parts++;
+    }
+    return { total, parts };
   }
 
   /** D39: the reason of a well-formed forceHeld for the plan `planId`; anything else throws HoldForceError */

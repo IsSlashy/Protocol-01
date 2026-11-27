@@ -42,9 +42,13 @@ async function add(W: W, A: M, funders?: string[]) {
   return dep.toBase58();
 }
 
-/** through the hold of everything deposited so far: 40 others and 7 days on the chain's clock */
+/**
+ * through the hold of everything deposited so far: 40 others and 7 days on the chain's clock. The others add 1 SOL
+ * each (part 5, review F1): a second payment to the shop is counted with the first, 0.6 SOL in all, and they could
+ * pay that too, so what holds it below is the money just added and nothing else
+ */
 async function through(W: W, A: M) {
-  crowd(W.sim, 40);
+  crowd(W.sim, 40, SOL);
   W.sim.unixTs += HOLD_SPREAD_SECONDS;
   await rowAndSync(W, A);
 }

@@ -260,6 +260,12 @@ export interface HoldView {
   /** D45: a deposit was made after the request this payment answers: waiting does not make it ready for that request */
   afterRequest: boolean;
   /**
+   * Part 5 (review F1): the count was taken for this amount PLUS what this balance already sent to the same address
+   * (wallet/core.ts sentTo). Set by the wallet on a payout to an address it paid before; a screen then says that the
+   * count is of wallets that could pay the total. Never set for a request or a link: the wallet cannot add those up
+   */
+  summed?: true;
+  /**
    * D59 (founder 2026-11-27: no cap on the wait of old money; it gets words of its own). Present and true when the
    * payment is held although EVERY deposit of the user in play is older than the whole time range, none is on its way
    * and none came after the request: the time part is over for any draw, so what is missing is the count for this
