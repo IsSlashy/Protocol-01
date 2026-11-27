@@ -1,0 +1,22 @@
+[package]
+name = "p01-par"
+version = "0.1.0"
+description = "Protocol 01 v2: a fork-join pool of persistent threads for the threaded prover build (founder decision D22). No dependency; the threads come from the embedder (Web Workers on wasm32, std threads natively)"
+edition.workspace = true
+license-file.workspace = true
+publish.workspace = true
+rust-version = "1.88"
+
+[lib]
+path = "src/lib.rs"
+
+[dependencies]
+
+# The prover on this pool (tests/prover_bytes_threads.rs). They are dev-dependencies of this crate, and not the
+# reverse, so that the stage of the single-thread blob (scripts/ci/wasm-repro-v2.mjs), which loads the manifests of
+# compact-v2 and vjs, never needs this crate's.
+[dev-dependencies]
+p01-compact-v2 = { path = "../compact-v2", features = ["test-air", "threads"] }
+p01-vjs = { path = "../vjs", features = ["prover", "threads"] }
+p01-transcript-v2 = { path = "../transcript" }
+p01-poseidon2 = { path = "../poseidon2" }
