@@ -784,6 +784,49 @@ describe('review F2: no count of wallets on the Send card while the hold holds t
   });
 });
 
+describe('the forced send says who may match it: the receiver for a payment, anyone who reads the chain for an own withdrawal', () => {
+  // an own withdrawal the exit guard does not hold as well: forced, it goes through prepare like a payment
+  const OWN_HELD = guard({ hold: view({ others: 4 }), ownExit: 'own', reasons: [{ code: 'fresh-money', blocking: true, detail: 'x' }] });
+  const PAY_HELD = guard({ hold: view({ others: 4 }), reasons: [{ code: 'fresh-money', blocking: true, detail: 'x' }] });
+  const forceIt = async () => {
+    fireEvent.click(await screen.findByTestId('v2-hold-now'));
+    fireEvent.click(screen.getByTestId('v2-force-tick'));
+    await act(async () => fireEvent.click(screen.getByTestId('v2-force-confirm')));
+  };
+
+  it('an own withdrawal: "sending now" names the chain\'s readers while it is proved, and "you chose to send now" names them after a send that failed', async () => {
+    const w = fakeWallet({ guards: [OWN_HELD] });
+    let fail: ((e: Error) => void) | null = null;
+    w.send.mockImplementation(() => new Promise((_ok, no) => { fail = no; }));
+    let prepared: (() => void) | null = null;
+    w.prepare.mockImplementation((plan: PaymentPlan) => new Promise((ok) => { prepared = () => ok({ plan: { ...plan, guard: { ...plan.guard, verdict: 'send' as const, forced: true, notice: true } }, proofStartedAt: 1, cancel: vi.fn() }); }));
+    renderSend(w, ADDRESS, '0.5', signer);
+    await forceIt();
+    expect((await screen.findByTestId('v2-hold-forced')).textContent).toContain(h.send.forcedReadyOwn);
+    expect(screen.getByTestId('v2-hold-forced').textContent).not.toContain(h.send.forcedReady);
+    await act(async () => prepared!());
+    await waitFor(() => expect(w.send).toHaveBeenCalledTimes(1));
+    await act(async () => fail!(new Error('the relayer did not answer')));
+    expect((await screen.findByTestId('v2-hold-forced')).textContent).toContain(h.send.forcedChosenOwn);
+    expect(screen.getByTestId('v2-hold-forced').textContent).not.toContain(h.send.forcedChosen);
+  });
+
+  it('a payment to someone else: the same two lines name the receiver', async () => {
+    const w = fakeWallet({ guards: [PAY_HELD] });
+    let fail: ((e: Error) => void) | null = null;
+    w.send.mockImplementation(() => new Promise((_ok, no) => { fail = no; }));
+    let prepared: (() => void) | null = null;
+    w.prepare.mockImplementation((plan: PaymentPlan) => new Promise((ok) => { prepared = () => ok({ plan: { ...plan, guard: { ...plan.guard, verdict: 'send' as const, forced: true, notice: true } }, proofStartedAt: 1, cancel: vi.fn() }); }));
+    renderSend(w);
+    await forceIt();
+    expect((await screen.findByTestId('v2-hold-forced')).textContent).toContain(h.send.forcedReady);
+    await act(async () => prepared!());
+    await waitFor(() => expect(w.send).toHaveBeenCalledTimes(1));
+    await act(async () => fail!(new Error('the relayer did not answer')));
+    expect((await screen.findByTestId('v2-hold-forced')).textContent).toContain(h.send.forcedChosen);
+  });
+});
+
 describe('review F4: no withdrawal in parts is offered while the hold holds', () => {
   const OWN_HELD = guard({ hold: view({ others: 4 }), ownExit: 'own', exitHeld: true, reasons: [{ code: 'fresh-money', blocking: true, detail: 'x' }] });
   const withParts = (g: GuardVerdict) => {

@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import type { ReactNode } from 'react';
 import { HOLD_FORCE_ACK } from '@protocol-01/pool-core';
 import en from '@/i18n/en';
@@ -106,6 +106,15 @@ describe('the funding tab of a partner frame under the hold', () => {
     expect(screen.getByTestId('pair-fund-state').textContent).toContain(h.send.waiting);
     expect(screen.getByTestId('pair-fund-stop')).toBeInTheDocument();
     expect(w.prepare).not.toHaveBeenCalled();
+    // part 5 (the review's section 7): this tab's line is the one of a PAYMENT, to a request: unfolded, it says that
+    // the count is of wallets that could pay this amount, and that a payment in parts is counted part by part; never
+    // the balance card's sentence
+    fireEvent.click(within(held).getByTestId('v2-hold-line-more'));
+    const detail = within(held).getByTestId('v2-hold-line-detail').textContent!;
+    expect(detail).toContain(h.line.amountPayment);
+    expect(detail).toContain(h.line.partsAlone);
+    expect(detail).not.toContain(h.line.amountBalance);
+    fireEvent.click(within(held).getByTestId('v2-hold-line-more'));
     fireEvent.click(screen.getByTestId('pair-fund-now'));
     fireEvent.click(screen.getByTestId('v2-force-confirm'));
     expect(w.prepare).not.toHaveBeenCalled();

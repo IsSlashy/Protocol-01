@@ -487,7 +487,7 @@ export function FundStep(props: { request: string; min: bigint; name: string; wa
       {heldNow && (
         <div className="space-y-2" data-testid="pair-fund-held">
           <p className="text-xs text-p01-text-muted">{t("hold.pair.held").replace("{name}", name)}</p>
-          <HoldLine view={heldNow} payment />
+          <HoldLine view={heldNow} payment alone />
           <button type="button" className="btn-secondary w-full" onClick={() => setForceOpen(true)} data-testid="pair-fund-now">
             {t("hold.send.nowButton")}
           </button>

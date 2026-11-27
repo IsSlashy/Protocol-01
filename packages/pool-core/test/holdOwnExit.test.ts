@@ -59,6 +59,7 @@ describe('the own withdrawal waits for a secret count: counting back the former 
     const releasedAt: number[] = [];
     const draws: number[] = [];
     let named = 0;
+    let remade = 0;
     for (let trial = 0; trial < 6; trial++) {
       const W = world();
       const A = W.mk();
@@ -72,6 +73,10 @@ describe('the own withdrawal waits for a secret count: counting back the former 
       await rowAndSync(W, A);
       const x = fromHex(A.wal.vault().all().find((v) => v.type === 'deposit')!.data.x);
       const key = holdKey(msFromWords(words));
+      // Part 5 (the review's section 7): the forced branch below must not depend on a draw. A balance whose hold could
+      // end by itself during this test (its secret time under two days: the test moves the chain's clock by hours) is
+      // made again; with the others, the hold's time alone then keeps it held at every row
+      if (holdDraw(key, x).waitSeconds <= 2 * 86_400 && remade++ < 200) { trial--; continue; }
       const k = ownExitDraw(key, x);
       draws.push(k);
       const own = fresh().toBase58();
@@ -105,7 +110,8 @@ describe('the own withdrawal waits for a secret count: counting back the former 
       const before = W.requests.length;
       const shown = plan();
       const stillHeld = shown.guard.hold?.state === 'held';
-      if (stillHeld) {
+      expect(stillHeld).toBe(true);
+      {
         expect(shown.guard.exitHeld).toBeUndefined();
         await expect(A.wal.withdraw({ address: own, amountLamports: 300_000_000n, confirmExactExit: true, pollMs: 20 })).rejects.toBeInstanceOf(GuardHoldError);
         expect(relays(W, before)).toHaveLength(0);

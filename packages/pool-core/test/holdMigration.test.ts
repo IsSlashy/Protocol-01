@@ -66,8 +66,8 @@ describe('a v1 note being moved in holds the balance like a deposit on its way (
     const before = W.requests.length;
     await expect(A.wal.prepare(held)).rejects.toBeInstanceOf(GuardHoldError);
     // (a plan made while the money was ready is refused at its re-check as well)
-    const pp = await A.wal.prepare(ready).catch(() => null);
-    if (pp) await expect(A.wal.send(pp, { waitLandingMs: 5_000 })).rejects.toBeInstanceOf(GuardHoldError);
+    const pp = await A.wal.prepare(ready);
+    await expect(A.wal.send(pp, { waitLandingMs: 5_000 })).rejects.toBeInstanceOf(GuardHoldError);
     expect(W.requests.slice(before).filter((r) => r.body && r.url.includes('/api/v2/relay'))).toHaveLength(0);
 
     // the move lands; a sync shows it: now a deposit of the user in its hold (nobody after it yet)

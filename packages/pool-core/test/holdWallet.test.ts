@@ -8,7 +8,7 @@
 import { describe, expect, it } from 'vitest';
 import { sha256 } from '@noble/hashes/sha2.js';
 import { HOLD_FORCE_ACK, HOLD_SPREAD_SECONDS, HOLD_UNLANDED_SECONDS, OWN_EXIT_CAP_MAX_SECONDS, OWN_EXIT_CAP_MIN_SECONDS } from '../src/constants.js';
-import { holdDraw } from '../src/hold.js';
+import { holdDraw, ownExitDraw } from '../src/hold.js';
 import { holdKey, msFromWords } from '../src/keys.js';
 import { fromHex } from '../src/felt.js';
 import { GuardHoldError, HoldForceError } from '../src/wallet.js';
@@ -40,7 +40,7 @@ async function added(W: W, A: M, mode: 'everlasting' | 'recoverable' = 'everlast
   const x = fromHex(e.data.x);
   const ev = A.wal.replica.events.find((v) => v.kind === 'deposit' && Buffer.from(v.log.x).equals(Buffer.from(x)))!;
   const at = ev.kind === 'deposit' ? ev.meta.unixTs : 0;
-  return { words, draw: holdDraw(holdKey(msFromWords(words)), x), at };
+  return { words, draw: holdDraw(holdKey(msFromWords(words)), x), at, ownCount: ownExitDraw(holdKey(msFromWords(words)), x) };
 }
 
 /** `n` other wallets add 0.5 SOL each, and the chain's clock moves to `unixTs` (never back) before the next row */
@@ -253,9 +253,20 @@ describe('the hold in the wallet: a payment from money just added does not leave
   }, 60_000);
 
   it('D50: the user\'s own withdrawal of money just added is under the same hold as a payment: the same view at every row, no time limit releases it, and past the hold the exit guard alone decides, with its limit', async () => {
-    const W = world();
-    const A = W.mk();
-    const { at, draw } = await added(W, A);
+    // Part 5 (the review's section 7): no branch of this test depends on a draw. A balance is made again until its
+    // deposit's draws are the case under test: a count above 1 (so that "one short of the count" exists), and an
+    // own-withdrawal count above it (so that the exit guard still holds once the hold is over)
+    let W = world();
+    let A = W.mk();
+    let got = await added(W, A);
+    for (let i = 0; i < 400 && !(got.draw.k > 1 && got.ownCount > got.draw.k); i++) {
+      W = world();
+      A = W.mk();
+      got = await added(W, A);
+    }
+    const { at, draw } = got;
+    expect(draw.k).toBeGreaterThan(1);
+    expect(got.ownCount).toBeGreaterThan(draw.k);
     const own = fresh().toBase58();
     A.wal.connect(own);
     const stranger = fresh().toBase58();
@@ -281,7 +292,7 @@ describe('the hold in the wallet: a payment from money just added does not leave
     expect(relays(W, before)).toHaveLength(0);
     expect(A.events.some((e) => e.kind === 'proofStarted')).toBe(false);
     // one other short of the secret count, the secret time long past: still held, and the same view as the payment
-    if (draw.k > 1) {
+    {
       others(W, draw.k - 1, at + HOLD_SPREAD_SECONDS);
       await rowAndSync(W, A);
       p = toOwn();
@@ -301,12 +312,13 @@ describe('the hold in the wallet: a payment from money just added does not leave
     expect(p.guard.reasons.some((x) => x.code === 'fresh-money' || x.code === 'after-request')).toBe(false);
     // what is left is the exit guard of money past its hold (point 84): held by it, the withdrawal waits at most the
     // 8 to 12 minute limit from the click, then leaves; not held, it leaves at once. Never a forced send.
-    const waits = p.guard.verdict === 'hold';
-    if (waits) expect(p.guard.waitSeconds!).toBeLessThanOrEqual(OWN_EXIT_CAP_MAX_SECONDS);
+    // (the balance was chosen so that the exit guard holds here: its own count is above the hold's)
+    expect(p.guard.verdict).toBe('hold');
+    expect(p.guard.waitSeconds!).toBeLessThanOrEqual(OWN_EXIT_CAP_MAX_SECONDS);
     const t0 = W.clock();
     let leavesBy = 0;
     const run = A.wal.withdraw({ address: own, amountLamports: PAY, confirmExactExit: true, pollMs: 20, waitLandingMs: 30_000, onHold: (h) => { leavesBy = h.leavesBy; } });
-    if (waits) {
+    {
       let out: unknown = null;
       void run.then((r) => { out = r; }, (x) => { out = x; });
       await new Promise((r) => setTimeout(r, 150));
