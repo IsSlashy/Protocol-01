@@ -100,6 +100,30 @@ fn a_task_that_panics_loses_its_chunk_and_the_pool_goes_on() {
     }
 }
 
+/// The same on a worker's chunk for certain (every thread is inside the job before a worker panics).
+#[test]
+fn a_task_that_panics_on_a_worker_loses_its_chunk_too() {
+    for threads in [2usize, 4, 8] {
+        let t = Threads::new(threads).unwrap();
+        let me = std::thread::current().id();
+        let armed = AtomicBool::new(true);
+        let barrier = Barrier::new(threads);
+        let ran = AtomicUsize::new(0);
+        let ok = t.pool().run(threads + 16, &|k| {
+            if k < threads {
+                barrier.wait();
+            }
+            if std::thread::current().id() != me && armed.swap(false, Ordering::SeqCst) {
+                panic!("a worker's chunk (expected by the test)");
+            }
+            ran.fetch_add(1, Ordering::Relaxed);
+        });
+        assert!(!ok, "{threads} threads: the worker's lost chunk is reported");
+        assert_eq!(ran.load(Ordering::Relaxed), threads + 15);
+        assert_eq!(t.pool().joined(), threads - 1, "the worker goes on");
+    }
+}
+
 #[test]
 fn the_after_job_hook_runs_on_every_worker_that_took_part_before_run_returns() {
     for threads in [2usize, 4, 8] {

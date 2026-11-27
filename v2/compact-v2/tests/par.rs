@@ -27,6 +27,12 @@ fn under_every_executor(f: impl Fn(&str)) {
         par::with_executor(par::scoped_executor(t), || f(&format!("{t} scoped threads")));
         assert_eq!(par::take_fallbacks(), 0, "{t} threads: no stage ran twice");
     }
+    // The chunks in descending order, on the caller: neither the join nor the search may lean on the order of execution.
+    let descending: Executor = Arc::new(|chunks: usize, task: &(dyn Fn(usize) + Sync)| {
+        (0..chunks).rev().for_each(task);
+        true
+    });
+    par::with_executor(descending, || f("descending order"));
 }
 
 fn felts(tag: &str, n: usize) -> Vec<Felt> {
