@@ -76,6 +76,8 @@ export default function FreeAmountSend({
   const oneTimeFunding = depositor && depositor === oneTimeDeposit?.source ? oneTimeDeposit.funding : null;
   const [scheduled, setScheduled] = useState<Scheduled | null>(null);
   const [schedule, setSchedule] = useState<ScheduleState | null>(null);
+  // whom the running scheduled send pays (after a reload the form is empty: the saved send knows)
+  const [scheduledTo, setScheduledTo] = useState<Payee | null>(null);
   const [setupOpen, setSetupOpen] = useState(false);
   const [amountText, setAmountText] = useState(initialAmount ?? "");
   const [toText, setToText] = useState(initialTo ?? "");
@@ -464,6 +466,7 @@ export default function FreeAmountSend({
       },
     });
     setScheduled(run);
+    setScheduledTo(to);
     void run.done.finally(() => {
       void wallet.scheduleStore?.clear().catch(() => {});
       setScheduled(null);
@@ -737,8 +740,12 @@ export default function FreeAmountSend({
             : t("v2.send.ownLeaving").replace("{wait}", formatWait(Math.max(0, withdrawing.leavesBy - Math.floor(Date.now() / 1000))))}
         </p>
       )}
-      {usable?.guard.youngNote && !exempt && (
-        // (D60: not beside an exempt withdrawal: the balance is under a hold then, and this line carries a count)
+      {usable?.guard.youngNote && !exempt && !(holdView && !forcedOn) && (
+        // Review F2 (part 5): never while the hold holds this payment and it is not forced. This line carries a count
+        // of wallets ("3 wallets entered since") and "under an hour ago": beside "held" it put, on the default state
+        // of the card, what D54 keeps under the fold, also in the request case where the hold line has no count on
+        // purpose. D60: nor beside an exempt withdrawal (the balance is under a hold then). A forced send shows it
+        // again with the notice: the user chose to send, and is told how small the crowd is.
         <p className={WARN} data-testid="v2-young">
           {t("v2.send.young").replace("{entered}", countPhrase(t, usable.guard.crowd, "v2.send.enteredOne", "v2.send.enteredMany"))}
         </p>
@@ -883,7 +890,7 @@ export default function FreeAmountSend({
       {running && schedule?.phase === "waiting" && schedule.reason === "hold" && (
         // the scheduled send is held: the same line, and the forced send behind its dialog; Cancel stays below
         <div className="space-y-2" data-testid="v2-schedule-held">
-          <HoldLine view={schedule.hold} payment />
+          <HoldLine view={schedule.hold} payment alone={scheduledTo ? scheduledTo.kind !== "address" : !toAddress} />
           <button type="button" className="btn-secondary w-full" onClick={() => setForceDialog("scheduled")} data-testid="v2-schedule-now">
             {t("hold.send.nowButton")}
           </button>
@@ -983,11 +990,12 @@ export default function FreeAmountSend({
         />
       )}
       {forceDialog === "scheduled" && scheduled && schedule?.phase === "waiting" && schedule.reason === "hold" && (
+        // review F3: the words come from the waiting send's own state (no plan exists on the screen while it runs)
         <ForceSendDialog
           afterRequest={!!schedule.hold?.afterRequest}
           old={schedule.hold?.oldMoney === true}
-          kind={ownPayout ? "own" : "payment"}
-          exitWaitMinutes={usable?.guard.exitHeld ? OWN_CAP_MINUTES : undefined}
+          kind={schedule.ownExit === "own" ? "own" : "payment"}
+          exitWaitMinutes={schedule.exitHeld ? OWN_CAP_MINUTES : undefined}
           onClose={() => setForceDialog(null)}
           onConfirm={(sentence) => {
             scheduled.forceNow(sentence, "scheduled");

@@ -749,6 +749,83 @@ describe('D50: the user\'s own withdrawal of money just added is under the same 
   });
 });
 
+describe('review F2: no count of wallets on the Send card while the hold holds the payment (D54)', () => {
+  const YOUNG = (o: Partial<HoldView>, code: string) => guard({ hold: view({ others: 2, ...o }), youngNote: true, crowd: 3, reasons: [{ code: 'timing', blocking: false, crowd: 3, detail: 'x' }, { code, blocking: true, detail: 'x' }] });
+
+  it('money under an hour old, held: the card says "held" and carries no count and no "under an hour"; the fold is the only place for a count', async () => {
+    renderSend(fakeWallet({ guards: [YOUNG({}, 'fresh-money')] }));
+    await screen.findByTestId('v2-money-hold');
+    expect(screen.queryByTestId('v2-young')).toBeNull();
+    const card = screen.getByTestId('v2-send-card');
+    expect(card.textContent).toContain(h.line.held);
+    expect(card.textContent).not.toMatch(/wallets? entered|under an hour/);
+    // neither the count of the hold (2) nor the guard's crowd (3) is anywhere in the card's text
+    expect(card.textContent).not.toMatch(/\b[23]\b/);
+  });
+
+  it('the same in the request case, where the hold line has no count on purpose', async () => {
+    renderSend(fakeWallet({ guards: [YOUNG({ afterRequest: true }, 'after-request')] }));
+    await screen.findByTestId('v2-money-hold');
+    expect(screen.queryByTestId('v2-young')).toBeNull();
+    expect(screen.getByTestId('v2-send-card').textContent).not.toMatch(/wallets? entered|under an hour/);
+  });
+
+  it('a payment that may leave, and a forced one, still show the line: nothing is held then', async () => {
+    const a = renderSend(fakeWallet({ guards: [{ ...SENDS, youngNote: true, crowd: 3 }] }));
+    expect((await screen.findByTestId('v2-young')).textContent).toBe(s.young.replace('{entered}', s.enteredMany.replace('{n}', '3')));
+    a.unmount();
+    const w = fakeWallet({ guards: [YOUNG({}, 'fresh-money')] });
+    w.send.mockImplementation(() => new Promise(() => {}));
+    renderSend(w);
+    fireEvent.click(await screen.findByTestId('v2-hold-now'));
+    fireEvent.click(screen.getByTestId('v2-force-tick'));
+    await act(async () => fireEvent.click(screen.getByTestId('v2-force-confirm')));
+    expect(await screen.findByTestId('v2-young')).toBeTruthy();
+  });
+});
+
+describe('review F3: an own withdrawal left to wait is confirmed with its own words', () => {
+  const OWN_HELD = guard({ hold: view({ others: 4 }), ownExit: 'own', exitHeld: true, reasons: [{ code: 'timing', blocking: true, crowd: 5, detail: 'x' }, { code: 'fresh-money', blocking: true, detail: 'x' }] });
+
+  it('"Send now" on the scheduled own withdrawal: the dialog names anyone who reads the chain and says the exit guard\'s minutes, as the direct dialog does', async () => {
+    renderSend(fakeWallet({ guards: [OWN_HELD] }), ADDRESS, '0.5', signer);
+    await screen.findByTestId('v2-money-hold');
+    await act(async () => fireEvent.click(screen.getByTestId('v2-hold-wait')));
+    await screen.findByTestId('v2-schedule-held');
+    fireEvent.click(screen.getByTestId('v2-schedule-now'));
+    expect(screen.getByTestId('v2-force-giveup').textContent).toBe(h.force.giveUpOwn);
+    expect(screen.getByTestId('v2-force-exit-wait').textContent).toBe(h.force.exitWait.replace('{minutes}', String(OWN_EXIT_CAP_MAX_SECONDS / 60)));
+  });
+
+  it('the same after a reload, when the form is empty: the saved send carries what the dialog needs', async () => {
+    const w = fakeWallet({ guards: [OWN_HELD] });
+    const store = { load: vi.fn(async () => ({ to: { kind: 'address' as const, address: ADDRESS }, amountLamports: '500000000', confirm: { self: true } })), save: vi.fn(async () => {}), clear: vi.fn(async () => {}) };
+    render(
+      <PayV2Context.Provider value={{ wallet: { ...w, scheduleStore: store } as unknown as StyxWalletView, depositSigner: null }}>
+        <FreeAmountSend />
+      </PayV2Context.Provider>,
+    );
+    await screen.findByTestId('v2-schedule-held');
+    fireEvent.click(screen.getByTestId('v2-schedule-now'));
+    expect(screen.getByTestId('v2-force-giveup').textContent).toBe(h.force.giveUpOwn);
+    expect(screen.getByTestId('v2-force-exit-wait')).toBeTruthy();
+    // an address payout: the detail does not state the request limit, also with the form empty
+    fireEvent.click(screen.getByTestId('v2-force-cancel'));
+    fireEvent.click(within(screen.getByTestId('v2-schedule-held')).getByTestId('v2-hold-line-more'));
+    expect(screen.getByTestId('v2-hold-line-detail').textContent).not.toContain(h.line.partsAlone);
+  });
+
+  it('a payment to someone else left to wait keeps the payment\'s words and no minutes', async () => {
+    renderSend(fakeWallet({ guards: [guard({ hold: view({ others: 4 }), reasons: [{ code: 'fresh-money', blocking: true, detail: 'x' }] })] }));
+    await screen.findByTestId('v2-money-hold');
+    await act(async () => fireEvent.click(screen.getByTestId('v2-hold-wait')));
+    await screen.findByTestId('v2-schedule-held');
+    fireEvent.click(screen.getByTestId('v2-schedule-now'));
+    expect(screen.getByTestId('v2-force-giveup').textContent).toBe(h.force.giveUp);
+    expect(screen.queryByTestId('v2-force-exit-wait')).toBeNull();
+  });
+});
+
 describe('review F1: the unfolded detail says what the count is taken for', () => {
   const unfold = async () => {
     const block = await screen.findByTestId('v2-money-hold');

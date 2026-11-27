@@ -33,7 +33,10 @@ export type ScheduleState =
   // waitMinSeconds (fix/maturity-display 2026-10-15): the earliest case, when the wallet shows the wait as a range
   // reason 'hold' (D39 to D49): the money just added is held; `hold` is what a screen may show of it, waitSeconds is
   // null (the wallet gives no wait on purpose) and hold.afterRequest says that waiting never helps for this request
-  | { phase: "waiting"; waitSeconds: number | null; waitMinSeconds?: number; reason?: "deposit" | "crowd" | "hold"; hold?: HoldView }
+  // ownExit, exitHeld (part 5, review F3): the held plan's own class and whether the exit guard holds it too, as the
+  // core gave them at this look: the "Send now" dialog of a send left to wait reads them here (no other plan exists
+  // while a schedule runs), so a withdrawal is not confirmed with the words of a payment
+  | { phase: "waiting"; waitSeconds: number | null; waitMinSeconds?: number; reason?: "deposit" | "crowd" | "hold"; hold?: HoldView; ownExit?: "own" | "linked"; exitHeld?: boolean }
   | { phase: "leaving" }
   | { phase: "sent"; slot: bigint; claimLink?: string }
   // deposits: how many doors were deposited before it stopped (they stay in the private balance)
@@ -233,7 +236,11 @@ export function scheduleSend(o: {
         if (ownPayout && (held ? !!forceHeld && !!plan.guard.exitHeld : true)) viaWithdraw = true;
         else if (!forceHeld) {
           // the same nap whatever holds it: the page asks the core again at one pace, held by the hold or by a crowd
-          o.onState(held ? { phase: "waiting", waitSeconds: null, reason: "hold", hold: held } : { phase: "waiting", waitSeconds: plan.guard.waitSeconds, reason: "crowd" });
+          o.onState(
+            held
+              ? { phase: "waiting", waitSeconds: null, reason: "hold", hold: held, ...(plan.guard.ownExit ? { ownExit: plan.guard.ownExit } : {}), ...(plan.guard.exitHeld ? { exitHeld: true } : {}) }
+              : { phase: "waiting", waitSeconds: plan.guard.waitSeconds, reason: "crowd" },
+          );
           await nap(Math.min(o.recheckMs ?? RECHECK_MS, (plan.guard.waitSeconds ?? Infinity) * 1000));
           continue;
         }
