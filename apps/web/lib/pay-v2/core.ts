@@ -29,6 +29,12 @@ export interface GuardVerdict {
    * for the user's own withdrawal. With verdict 'hold' and state 'held', the payment waits for the hold or is forced.
    */
   hold?: HoldView;
+  /**
+   * D60 (founder 2026-11-27): a withdrawal to the wallet that made every deposit now in its hold. The hold does not
+   * apply to it (`hold` is then the hold of the user's other deposits, 'ready'); the exit guard and its time limit
+   * decide, as before D50. Never set for a funder, an address paid before, or the connected wallet as such.
+   */
+  holdExempt?: "deposit-wallet";
   /** D39: the user forced this held payment (prepare's forceHeld); it leaves with the notice */
   forced?: boolean;
   /**

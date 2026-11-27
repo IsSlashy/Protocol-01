@@ -41,13 +41,17 @@ describe('the hold\'s words, one file, two languages', () => {
       // hold (own.*), and what a forced payout may still wait (force.exitWait)
       expect(d.add.ownExit).not.toMatch(/\{minutes\}|minutes/);
     }
-    expect(ALL.filter(([, v]) => v.includes('{minutes}')).map(([k]) => k).sort()).toEqual(['en force.exitWait', 'en own.held', 'en own.heldLinked', 'fr force.exitWait', 'fr own.held', 'fr own.heldLinked']);
+    // D60: and the one withdrawal the hold does not hold, to the wallet that made the deposit (own.exempt, add.ownExitBack)
+    expect(ALL.filter(([, v]) => v.includes('{minutes}')).map(([k]) => k).sort()).toEqual(
+      ['en add.ownExitBack', 'en force.exitWait', 'en own.exempt', 'en own.held', 'en own.heldLinked', 'fr add.ownExitBack', 'fr force.exitWait', 'fr own.exempt', 'fr own.held', 'fr own.heldLinked'],
+    );
     // only the count sentence carries {n}
     expect(ALL.filter(([, v]) => v.includes('{n}')).map(([k]) => k)).toEqual(['en line.count', 'fr line.count']);
   });
 
   it('D50: taking money back to the user\'s own wallet is said to be held the same way, before the deposit and in the dialog', () => {
-    expect(holdEn.add.how).toMatch(/to pay someone or to go back to your own wallet/);
+    expect(holdEn.add.how).toMatch(/to pay someone or to go to another wallet of yours/);
+    expect(holdFr.add.how).toMatch(/pour payer quelqu’un ou pour aller vers un autre de vos wallets/);
     expect(holdEn.add.ownExit).toMatch(/held the same way/);
     expect(holdEn.add.ownExit).toMatch(/anyone who reads the chain may then match the withdrawal to your deposit/);
     expect(holdFr.add.ownExit).toMatch(/retenu de la même façon/);
@@ -64,6 +68,19 @@ describe('the hold\'s words, one file, two languages', () => {
     expect(holdFr.line.amountPayment).toMatch(/le compte est celui des wallets qui pourraient payer ce montant/);
     expect(holdEn.line.amountBalance).toMatch(/only the wallets that could pay its amount count/);
     expect(holdFr.line.amountBalance).toMatch(/seuls comptent les wallets qui pourraient payer son montant/);
+  });
+
+  it('D60: the one exception is said as it is built: the very wallet the deposit was made from, the minutes of the exit guard, and not a deposit made through a one-time address', () => {
+    expect(holdEn.add.ownExitBack).toMatch(/money deposited straight from a wallet can go back to that same wallet without the hold/);
+    expect(holdEn.add.ownExitBack).toMatch(/waits \{minutes\} minutes at most/);
+    expect(holdEn.add.ownExitBack).toMatch(/A deposit made through a one-time address is not in that case/);
+    expect(holdFr.add.ownExitBack).toMatch(/peut revenir vers ce même wallet sans attente/);
+    expect(holdFr.add.ownExitBack).toMatch(/Un dépôt fait par une adresse à usage unique n’est pas dans ce cas/);
+    expect(holdEn.own.exempt).toMatch(/goes back to the wallet this money was added from/);
+    expect(holdEn.own.exempt).toMatch(/is not held: it waits \{minutes\} minutes at most, then leaves/);
+    expect(holdFr.own.exempt).toMatch(/n’est donc pas retenu\. Il attend \{minutes\} minutes au plus, puis part/);
+    // it never says that a funder, the connected wallet or "your own wallet" in general is exempt
+    for (const d of [holdEn, holdFr]) expect(`${d.add.ownExitBack} ${d.own.exempt}`).not.toMatch(/funded|financé|connected|connecté|your own wallet|votre propre wallet/i);
   });
 
   it('D54: the warning not to share is about the count, and sits with it', () => {

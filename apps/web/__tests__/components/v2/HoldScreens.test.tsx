@@ -749,6 +749,50 @@ describe('D50: the user\'s own withdrawal of money just added is under the same 
   });
 });
 
+describe('D60: a withdrawal to the wallet that made the deposit shows the exit guard\'s screen, not the hold\'s block', () => {
+  // as pool-core gives it: not held by the hold (the view of the user's other deposits, ready), held by the exit guard
+  const EXEMPT = guard({ hold: READY, holdExempt: 'deposit-wallet', ownExit: 'own', crowd: 1, threshold: 20, waitSeconds: 700, youngNote: true, reasons: [{ code: 'payee-edge', blocking: true, crowd: 1, detail: 'x' }, { code: 'timing', blocking: true, crowd: 3, detail: 'x' }] });
+
+  it('one sentence that says why it is not held, with the limit in minutes from pool-core; the Withdraw button; no hold block, no dialog, and no count of wallets anywhere on the card', async () => {
+    const w = fakeWallet({ guards: [EXEMPT], money: view({ others: 3 }) });
+    renderSend(w, ADDRESS, '0.5', signer);
+    const line = await screen.findByTestId('v2-guard-hold');
+    expect(line.textContent).toBe(h.own.exempt.replace('{minutes}', String(OWN_EXIT_CAP_MAX_SECONDS / 60)));
+    expect(screen.getByTestId('v2-own-withdraw')).toBeEnabled();
+    for (const id of ['v2-money-hold', 'v2-hold-line', 'v2-hold-now', 'v2-hold-wait', 'v2-force-dialog', 'v2-own-cap', 'v2-young']) expect(screen.queryByTestId(id)).toBeNull();
+    // the balance is under a hold meanwhile: no crowd figure beside it (D54). The only figures: the minutes and the fee
+    const card = screen.getByTestId('v2-send-card');
+    expect(card.textContent).not.toMatch(/wallets? entered/);
+    expect(card.textContent).not.toContain(s.hold.split('{entered}')[0]);
+    expect(w.prepare).not.toHaveBeenCalled();
+    expect(w.send).not.toHaveBeenCalled();
+  });
+
+  it('the click goes through the core\'s withdrawal with no forced send, and the screen says it leaves by itself', async () => {
+    const w = fakeWallet({ guards: [EXEMPT] });
+    let hold: ((x: { leavesBy: number }) => void) | null = null;
+    w.withdraw.mockImplementation((o: { onHold?: (x: { leavesBy: number }) => void }) => { hold = o.onHold ?? null; return new Promise(() => {}); });
+    renderSend(w, ADDRESS, '0.5', signer);
+    await act(async () => fireEvent.click(await screen.findByTestId('v2-own-withdraw')));
+    expect(w.withdraw).toHaveBeenCalledTimes(1);
+    expect(w.withdraw.mock.calls[0][0]).toMatchObject({ address: ADDRESS, amountLamports: 500_000_000n });
+    expect(w.withdraw.mock.calls[0][0].forceHeld).toBeUndefined();
+    await act(async () => hold!({ leavesBy: Math.floor(Date.now() / 1000) + 600 }));
+    expect(screen.getByTestId('v2-own-leaving').textContent).toMatch(/leaves by itself/);
+    expect(screen.getByTestId('v2-own-cancel')).toBeEnabled();
+    expect(screen.queryByTestId('v2-money-hold')).toBeNull();
+  });
+
+  it('a held withdrawal keeps the hold\'s block: the same address once a deposit of another wallet is in its hold', async () => {
+    const HELD_AGAIN = guard({ hold: view({ others: 2, held: 2 }), ownExit: 'own', exitHeld: true, reasons: [{ code: 'payee-edge', blocking: true, crowd: 1, detail: 'x' }, { code: 'fresh-money', blocking: true, detail: 'x' }] });
+    renderSend(fakeWallet({ guards: [HELD_AGAIN] }), ADDRESS, '0.5', signer);
+    await screen.findByTestId('v2-money-hold');
+    expect(screen.getByTestId('v2-money-hold-title').textContent).toBe(h.send.heldTitleOwn);
+    for (const id of ['v2-guard-hold', 'v2-own-withdraw']) expect(screen.queryByTestId(id)).toBeNull();
+    expect(document.body.textContent).not.toContain(h.own.exempt.replace('{minutes}', String(OWN_EXIT_CAP_MAX_SECONDS / 60)));
+  });
+});
+
 describe('the own withdrawal of money past its hold: the exit guard and its limit (D49, point 84)', () => {
   it('held with the public crowd at or above its threshold: no sentence with the two numbers, no "N of 40", the limit in minutes from pool-core', async () => {
     const OWN = guard({ crowd: 26, threshold: 20, waitSeconds: 700, reasons: [{ code: 'timing', blocking: true, crowd: 26, detail: 'x' }] });
@@ -886,9 +930,11 @@ describe('"Add money", the first step (D45)', () => {
     expect(held.textContent).toContain(h.add.length);
     for (const k of ['whole', 'force', 'request'] as const) expect(held.textContent).toContain(h.add[k]);
     // D50: taking money back is held the same way; no minutes are promised before the deposit
-    expect(held.textContent).toMatch(/to pay someone or to go back to your own wallet/);
+    expect(held.textContent).toMatch(/to pay someone or to go to another wallet of yours/);
     expect(screen.getByTestId('v2-add-own-exit').textContent).toBe(h.add.ownExit);
     expect(screen.getByTestId('v2-add-own-exit').textContent).not.toMatch(/\d|minutes/);
+    // D60: the one exception right after it, with the exit guard's limit read from pool-core
+    expect(screen.getByTestId('v2-add-own-exit-back').textContent).toBe(h.add.ownExitBack.replace('{minutes}', String(OWN_EXIT_CAP_MAX_SECONDS / 60)));
     // the words come before the button that deposits
     // copy review L7: on this tab the button says what the tab says
     const button = within(card).getByRole('button', { name: h.add.button });

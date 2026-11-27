@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { HOLD_COUNT_MAX } from "@protocol-01/pool-core";
+import { HOLD_COUNT_MAX, OWN_EXIT_CAP_MAX_SECONDS } from "@protocol-01/pool-core";
 import { useT } from "@/i18n";
 import { usePayV2 } from "@/lib/pay-v2/wire";
 import FreeAmountTopUp from "./FreeAmountTopUp";
@@ -17,7 +17,10 @@ import { WARN } from "./parts";
  *
  * The one figure on this screen is read from pool-core: the most the hold can ask for (the wallet's own HoldView.of,
  * HOLD_COUNT_MAX until a balance is open). D50 (founder 2026-11-19): taking money back to the user's own wallet is
- * held the same way, said here before the deposit (`add.how`, `add.ownExit`); no minutes are promised any more.
+ * held the same way, said here before the deposit (`add.how`, `add.ownExit`). D60 (founder 2026-11-27): the one
+ * exception, a withdrawal to the very wallet that made the deposit, is said right after it with the exit guard's
+ * limit read from pool-core (`add.ownExitBack`); it does not cover a deposit made through a one-time address, the
+ * default route of this screen, and the sentence says so.
  */
 export default function AddMoney({ empty, onBusyChange, onGoSend }: { empty?: boolean; onBusyChange?: (busy: boolean) => void; onGoSend?: () => void }) {
   const t = useT();
@@ -61,6 +64,9 @@ export default function AddMoney({ empty, onBusyChange, onGoSend }: { empty?: bo
           <p className="mt-1">{t("hold.line.notPeople")}</p>
           <p className="mt-1" data-testid="v2-add-own-exit">
             {t("hold.add.ownExit")}
+          </p>
+          <p className="mt-1" data-testid="v2-add-own-exit-back">
+            {t("hold.add.ownExitBack").replace("{minutes}", String(OWN_EXIT_CAP_MAX_SECONDS / 60))}
           </p>
           <p className="mt-1">{t("hold.add.paidBefore")}</p>
         </details>

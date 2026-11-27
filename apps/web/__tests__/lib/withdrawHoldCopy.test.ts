@@ -34,6 +34,10 @@ describe('D50: no sentence says a withdrawal of money just added leaves within m
     it(`${lang}: the hold's words about the own withdrawal name no minutes; the site says that such a withdrawal is held, and keeps the minutes for money past its hold`, () => {
       expect(d.hold.add.ownExit).not.toMatch(/minutes|\d/);
       expect(d.hold.add.ownExit).toMatch(lang === 'en' ? /held the same way/ : /retenu de la même façon/);
+      // D60: the minutes come back for one withdrawal only, the one to the wallet the deposit was made from
+      expect(d.hold.add.ownExitBack).toMatch(lang === 'en' ? /that same wallet without the hold/ : /ce même wallet sans attente/);
+      expect(d.hold.add.ownExitBack).toContain('{minutes} minutes');
+      expect(d.hold.own.exempt).toContain('{minutes} minutes');
       // the site: held first, then the 12 minutes, said of money past its hold only
       const site = d.v2site.docs.today4;
       const heldAt = site.search(lang === 'en' ? /are held like payments while the money was just added/ : /sont retenus comme les paiements tant que l’argent vient d’être ajouté/);

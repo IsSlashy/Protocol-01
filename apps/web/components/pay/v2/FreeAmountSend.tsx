@@ -210,6 +210,10 @@ export default function FreeAmountSend({
   const holdView = moneyHeld(usable);
   const ownHeld = held && !holdView;
   const ownPayout = usable?.guard.ownExit === "own";
+  // D60 (founder 2026-11-27): a withdrawal to the wallet that made every deposit now in its hold. The core does not
+  // hold it (holdView is null) and the exit guard's screen shows, with one sentence of its own and no count: the
+  // balance is under a hold meanwhile, and a count beside it is what D54 keeps off the default screen
+  const exempt = usable?.guard.holdExempt === "deposit-wallet";
   // D49: held with the public crowd at or above its threshold: it waits for a count chosen in secret
   const secretCount = !!usable && usable.guard.crowd >= usable.guard.threshold;
   const ownCapExits = !!usable && usable.guard.reasons.some((r) => r.code === "exit-crowd" && r.blocking);
@@ -705,7 +709,9 @@ export default function FreeAmountSend({
               the core: the sentence with the two numbers, an "expected wait" and "few wallets entered" would each be
               false or say that the secret count is above the public one. An address paid before, or a funder
               (security review H1), is not called "your own wallet". */}
-          {secretCount ? (
+          {exempt ? (
+            t("hold.own.exempt").replace("{minutes}", OWN_CAP_MINUTES)
+          ) : secretCount ? (
             t(usable.guard.ownExit === "linked" ? "hold.own.heldLinked" : "hold.own.held").replace("{minutes}", OWN_CAP_MINUTES)
           ) : (
             <>
@@ -716,7 +722,7 @@ export default function FreeAmountSend({
           )}
         </p>
       )}
-      {usable && ownHeld && wallet?.withdraw && (ownCapExits || !secretCount) && (
+      {usable && ownHeld && wallet?.withdraw && (ownCapExits || (!secretCount && !exempt)) && (
         // point 84: the short notice when few others withdrew (or entered), before the click. Not the "few wallets
         // entered" one when the public crowd is at or above its threshold: it would be false (M5)
         <p className="text-xs text-p01-text-muted" data-testid="v2-own-cap">
@@ -731,7 +737,8 @@ export default function FreeAmountSend({
             : t("v2.send.ownLeaving").replace("{wait}", formatWait(Math.max(0, withdrawing.leavesBy - Math.floor(Date.now() / 1000))))}
         </p>
       )}
-      {usable?.guard.youngNote && (
+      {usable?.guard.youngNote && !exempt && (
+        // (D60: not beside an exempt withdrawal: the balance is under a hold then, and this line carries a count)
         <p className={WARN} data-testid="v2-young">
           {t("v2.send.young").replace("{entered}", countPhrase(t, usable.guard.crowd, "v2.send.enteredOne", "v2.send.enteredMany"))}
         </p>
