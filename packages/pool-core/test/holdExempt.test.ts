@@ -261,6 +261,40 @@ describe('D60: a withdrawal to the wallet that made the deposit is exempt from t
     }
   }, 600_000);
 
+  it('tied by the chain alone to a wallet that is not of the own class: held. The exemption never applies outside the exit guard (mutant P07 of part 5)', async () => {
+    // A state in which the chain ties a deposit to a wallet the user's record does not name: the device marked its
+    // deposit as never sent (the signer said so), yet it landed, and from another fee payer than the address the
+    // record holds. The deposit is found again by its leaf, so the only wallet known for it is the chain's payer.
+    // That payer is no deposit wallet of the record, not the connected wallet, not paid before: a payout to it is a
+    // payment to someone else, which leaves at once when nothing holds it. Exempt from the hold, it would leave
+    // minutes after the deposit with no exit guard at all. The rule is exempt only inside the own class: it is held.
+    const W = world();
+    const A = W.mk();
+    await A.wal.create();
+    const x = fresh();
+    const y = fresh();
+    await expect(
+      A.wal.deposit(SOL, { address: x.toBase58(), sendDeposit: async (door, X) => { W.sim.deposit(y.toBytes(), door, X); throw Object.assign(new Error('the wallet said it sent nothing'), { depositNotSent: true }); } }),
+    ).rejects.toThrow(/sent nothing/);
+    await rowAndSync(W, A);
+    expect(A.wal.vault().all().find((e) => e.type === 'deposit')!.data.notSentAt).toBeDefined();
+    // the money is there (the deposit landed) and it is held like any money just added
+    const stranger = A.wal.planPayment({ to: { kind: 'address', address: fresh().toBase58() }, amountLamports: PAY });
+    expect(stranger.route.route).toBe('v2');
+    expect(stranger.guard.hold).toMatchObject({ state: 'held', held: 1 });
+    const toPayer = A.wal.planPayment({ to: { kind: 'address', address: y.toBase58() }, amountLamports: PAY });
+    expect(toPayer.guard.ownExit).toBeUndefined();
+    expect(toPayer.guard.holdExempt).toBeUndefined();
+    expect(toPayer.guard.hold).toMatchObject({ state: 'held', held: 1 });
+    expect(toPayer.guard.verdict).toBe('hold');
+    await expect(A.wal.prepare(toPayer)).rejects.toBeInstanceOf(GuardHoldError);
+    // the address the record names is of the own class, and the chain does not tie the deposit to it: held as well
+    const toRecord = guardOf(A, x.toBase58());
+    expect(toRecord.ownExit).toBe('own');
+    expect(toRecord.holdExempt).toBeUndefined();
+    expect(toRecord.hold).toMatchObject({ state: 'held', held: 1 });
+  }, 600_000);
+
   it('a device restored from the words: the same exemption for the deposit wallet the chain shows, and for nothing else', async () => {
     const W = world();
     const A = W.mk();
