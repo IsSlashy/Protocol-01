@@ -713,7 +713,12 @@ export function createStyxWallet(deps: StyxWalletDeps) {
           if (t > 0) sent.push({ x: e.data.x, sentAt: t });
         } else {
           // a v1 note moved in: on its way from its hand-over to the relayer (migrate, sweepMigrations). A move made
-          // by a version that did not record that time holds once a sync shows it, as before
+          // by a version that did not record that time holds once a sync shows it, as before.
+          // OPEN (review F8 of part 4, not closed in part 5): the hold lets go of a move HOLD_UNLANDED_SECONDS after
+          // its hand-over, the bound of a signed deposit (its transaction expires). A move has no such end: the
+          // relayer answers a move with one fixed acknowledgment and serves no status for it, so the wallet has no
+          // evidence of when, or whether, it lands. A move that lands later than that leaves the balance ready in
+          // between. Next step: measure the landing delay of moves on devnet, or a status for moves in the relayer
           const t = Number(e.data.sentAt || 0);
           if (t > 0) sent.push({ x: e.data.x, sentAt: t });
         }
@@ -966,7 +971,7 @@ export function createStyxWallet(deps: StyxWalletDeps) {
   }
 
   /** WP10d points 54, 58 and 59: the self-link, the exact-exit and the request-time checks on the local record */
-  function linkChecks(plan: PaymentPlan, requestSeenAt?: number): PaymentPlan {
+  function linkChecks(plan: PaymentPlan, requestSeenAt?: number, answersRequest = true): PaymentPlan {
     const p = need(params, 'params');
     const lr = linkRecord();
     if (plan.to.kind === 'address') {
@@ -977,7 +982,8 @@ export function createStyxWallet(deps: StyxWalletDeps) {
       const risk = ownWithdrawal(plan.to.address) ? exactExitRisk(plan.amount, lr.received, p.F, lr.exitedTo.get(plan.to.address)) : null;
       if (risk) { plan.exactExit = risk; plan.dilution = dilutionFor(plan.to.address, plan.amount); }
     }
-    if (plan.to.kind === 'request') {
+    // (review F6: not for a request another balance of the same user made for a move: planPayment's ownRequest)
+    if (plan.to.kind === 'request' && answersRequest) {
       const seen = requestFirstSeen(plan.to.text, requestSeenAt);
       const own = ownRecord();
       const w = requestTimeCheck({ requestSeenAt: seen, now: now(), amount: plan.amount, params: p, ownDeposits: own.deposits, ownAddresses: own.addresses, poolDeposits: poolData().deposits });
@@ -1433,7 +1439,10 @@ export function createStyxWallet(deps: StyxWalletDeps) {
       if (todo.length) emit({ kind: 'routeNotice', ...(({ oblivious, notice }) => ({ oblivious, message: notice }))(routeInfo()) });
       for (const e of todo) {
         // (a sweep asked for now can land the move now: on its way again from this moment, for the hold)
-        await v.update(e.id, { data: { sentAt: String(now()) } });
+        // Review F7 (part 5): only a move that WAS handed over (migrate wrote its time before the hand-over). One whose
+        // v1 proof failed never reached the relayer: no proof of it exists anywhere, nothing can land, and marking it
+        // held the whole balance for 15 minutes of row time at every sweep (for ever under a sweep on a timer)
+        if (e.data.sentAt) await v.update(e.id, { data: { sentAt: String(now()) } });
         await deps.relayer.sweep(encodeSweep({ era: BigInt(e.data.era ?? p.era.toString()), x: fromHex(e.data.x) }));
         emit({ kind: 'sweepRequested', noteId: e.id });
       }
@@ -1566,11 +1575,20 @@ export function createStyxWallet(deps: StyxWalletDeps) {
       return requestFirstSeen(text, at);
     },
     /** Route, plan inputs and run the guard; nothing leaves the device. */
-    planPayment(o: { to: PayTo; amountLamports: bigint; source?: 'v2-balance' | 'public-wallet' | 'v1-note' | 'auto'; requestSeenAt?: number }): PaymentPlan {
+    /**
+     * `ownRequest` (part 5, review F6): the request was made on this device by another balance of the SAME user, for a
+     * move between the user's own balances (bring a balance in, the partner sweep). Nobody but the user knows when it
+     * was made and no receiver reads its payment, so the rule "money added after the request is never ready for it"
+     * (D47) does not apply: the request is not kept as seen and takes no part in the hold or in the request-time
+     * warning. The hold's count and time apply to the move as to any payment. A caller sets it only for a request it
+     * made itself, in the same action; for anyone else's request it would give up D47 for that payment.
+     */
+    planPayment(o: { to: PayTo; amountLamports: bigint; source?: 'v2-balance' | 'public-wallet' | 'v1-note' | 'auto'; requestSeenAt?: number; ownRequest?: boolean }): PaymentPlan {
       const p = need(params, 'params');
+      const answers = o.to.kind === 'request' && o.ownRequest !== true;
       // D45: the moment this wallet first saw the request, kept before anything can refuse the plan (a wallet with no
       // money yet sees the request now, adds money, and pays later: the deposit came after the request)
-      const seenAt = o.to.kind === 'request' ? requestFirstSeen(o.to.text, o.requestSeenAt) : undefined;
+      const seenAt = answers && o.to.kind === 'request' ? requestFirstSeen(o.to.text, o.requestSeenAt) : undefined;
       // privacy-2026-11 fix 10: a link payment carries at least the link minimum, so its claim keeps a note after F
       if (o.to.kind === 'claim' && o.amountLamports < linkMinimum(p)) throw new PlanError('link-minimum', `a payment link carries at least ${linkMinimum(p)} lamports, so its claim keeps something after the fee`);
       const notes = ownNotes();
@@ -1592,7 +1610,7 @@ export function createStyxWallet(deps: StyxWalletDeps) {
         if (!vpTry) {
           const kind: GuardInput['kind'] = o.to.kind === 'address' ? 'exit' : 'internal';
           const recipient = o.to.kind === 'address' ? o.to.address : undefined;
-          return linkChecks({ id, route, amount: o.amountLamports, to: o.to, guard: guardFor(kind, o.amountLamports, recipient, [], id, 'plan', { requestSeenAt: seenAt }), fee: p.F, abandonLamports: 0n }, o.requestSeenAt);
+          return linkChecks({ id, route, amount: o.amountLamports, to: o.to, guard: guardFor(kind, o.amountLamports, recipient, [], id, 'plan', { requestSeenAt: seenAt }), fee: p.F, abandonLamports: 0n }, o.requestSeenAt, answers);
         }
       }
       const vp = planVjs(notes, payee, p, id);
@@ -1601,7 +1619,7 @@ export function createStyxWallet(deps: StyxWalletDeps) {
       const g = guardFor(ga.kind, ga.amount, ga.recipient, ga.spends, id, 'plan', { requestSeenAt: seenAt });
       const plan: PaymentPlan = { id, route, amount: o.amountLamports, to: o.to, guard: g, fee: vp.fee, abandonLamports: vp.delta };
       if (g.youngNote) plan.youngNoteWarning = `This payment spends money that arrived less than an hour ago. ${g.crowd} other people have entered since. Topping up ahead of time makes payments harder to tie to you.`;
-      linkChecks(plan, o.requestSeenAt);
+      linkChecks(plan, o.requestSeenAt, answers);
       prepared.set(id, { plan, payee, startedAt: 0, submitter: new Uint8Array(32), guard: ga });
       // review L7: a plan nobody prepared is forgotten once PLANS_KEPT newer ones exist (oldest first; the map keeps
       // the order of planning). A plan being prepared, proved or sent is never dropped here
@@ -1846,6 +1864,18 @@ export function createStyxWallet(deps: StyxWalletDeps) {
       const d = dilutionFor(o.address, o.amountLamports);
       dilutions.delete(`${o.address}:${o.amountLamports}`);
       if (d.pieces.length === 0) throw new PlanError('exit-too-small', 'no safe amount fits this withdrawal: keep it private for now, or withdraw it exactly after the warning');
+      // Review F4 (part 5): the hold on money just added is asked ONCE for the whole withdrawal, here, before the random
+      // start is drawn or said. Until now a held withdrawal in parts drew its start, told the screen "the first part
+      // leaves within about 2 hours", waited up to that long, and only then said it was held. The whole (the sum of
+      // the parts, with what this balance already sent to the address: review F1) is what the parts add up to at that
+      // wallet, so parts that pass this pass one by one as well, unless money is added meanwhile (the loop below)
+      {
+        const whole = guardFor('exit', d.pieces.reduce((s, x) => s + x, 0n), o.address, [], '', 'plan');
+        if (whole.hold?.state === 'held') {
+          emit({ kind: 'guardHold', planId: '', crowd: whole.crowd, threshold: whole.threshold, waitSeconds: whole.waitSeconds, reasons: whole.reasons.map((r) => r.detail) });
+          throw new GuardHoldError(whole);
+        }
+      }
       // the first part leaves at a uniform random moment of the next EXIT_SPREAD_SECONDS (drawn from the CSPRNG): the
       // exit then starts at any time of that span, not right after the payment it comes from; each next part follows
       // once the change of the previous one is ready, at a random slot of its own discreet window. WP10e point 64: the
@@ -1868,8 +1898,10 @@ export function createStyxWallet(deps: StyxWalletDeps) {
           for (;;) {
             try { plan = this.planPayment({ to: { kind: 'address', address: o.address }, amountLamports: d.pieces[k] }); } catch (e) { if (!(e instanceof PlanError) || e.code !== 'insufficient') throw e; plan = null; }
             if (plan && plan.route.route === 'v2' && plan.guard.verdict !== 'hold') break;
-            // the hold on money just added (D50: whoever is paid): no time limit ends it here; said at once. A
-            // withdrawal in parts cannot be forced: the user waits, or withdraws the exact amount behind the dialog
+            // the hold on money just added (D50: whoever is paid), for money added since the check above (while the
+            // withdrawal waited for its start, or between two parts): no time limit ends it, the withdrawal stops
+            // here with the parts already sent. A withdrawal in parts cannot be forced: the user waits, or withdraws
+            // the exact amount behind the dialog
             if (plan && plan.guard.hold?.state === 'held') throw new GuardHoldError(plan.guard);
             if (plan && plan.route.route === 'v2') emit({ kind: 'guardHold', planId: plan.id, crowd: plan.guard.crowd, threshold: plan.guard.threshold, waitSeconds: plan.guard.waitSeconds, reasons: plan.guard.reasons.map((r) => r.detail) });
             else if (Date.now() > until) throw new PlanError('not-ready', `part ${k + 1} of ${d.pieces.length}: the change of the previous part is not ready yet; try again in a few minutes`);
