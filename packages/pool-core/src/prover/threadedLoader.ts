@@ -21,6 +21,10 @@
  * runtime goes back to the single-thread blob. A trap on the proving thread throws out of `vjs_prove`; the loader drops
  * the build before rethrowing.
  *
+ * One glue per build: a wasm-bindgen glue keeps the first instance it was given (its `initSync` returns that one ever
+ * after), and `dispose()` zero-fills that instance's memory. Each `threadedBuild` therefore needs a freshly imported
+ * glue module; `load` refuses a glue that already ran a build, or that already holds an instance (D22 review F-A).
+ *
  * What is zeroed: the blob zeroes its heap blocks as they are freed, the stack of every thread after its work and the
  * OS source's scratch (v2/wasm-mt/src/wipe.rs). Nothing of that runs after a trap, so `dispose()` ends the pool workers
  * and then fills the whole shared memory with zeros. Not zeroed by this file: the caller's own copy of the witness.
@@ -57,7 +61,7 @@ export interface MtPoolWorker {
 }
 
 export interface MtDeps {
-  /** The threaded glue, imported lazily (it is a module of its own: one instance per worker). */
+  /** The threaded glue, imported lazily and freshly for this build (one glue module runs one build: see above). */
   glue(): MtGlue | Promise<MtGlue>;
   /** The threaded blob: its bytes, or a compiled module. */
   wasm(): BufferSource | WebAssembly.Module | Promise<BufferSource | WebAssembly.Module>;
@@ -143,6 +147,19 @@ export function webSpawn(source: string): MtPoolWorker {
 }
 
 type State = 'new' | 'loading' | 'ready' | 'disposed';
+
+/** Every glue a build has taken: their instance is the old one, zero-filled by its build's `dispose` (F-A). */
+const usedGlue = new WeakSet<object>();
+
+/** A wasm-bindgen glue answers its exports once it holds an instance; before, they throw (there is none). */
+function holdsInstance(g: MtGlue): boolean {
+  try {
+    g.mt_abi_version();
+    return true;
+  } catch {
+    return false;
+  }
+}
 
 /** The threaded build over `deps`. `load` is taken once; after `dispose` every call refuses. */
 export function threadedBuild(deps: MtDeps): MtBuild {
@@ -233,6 +250,10 @@ export function threadedBuild(deps: MtDeps): MtBuild {
     state = 'loading';
     try {
       const g = await deps.glue();
+      if (usedGlue.has(g) || holdsInstance(g)) {
+        throw new Error('this glue already holds an instance: each threaded build needs a freshly imported glue');
+      }
+      usedGlue.add(g);
       const blob = await deps.wasm();
       if ((state as State) === 'disposed') throw new Error('the threaded build was dropped while it loaded');
       const module = blob instanceof WebAssembly.Module ? blob : new WebAssembly.Module(blob);
