@@ -25,15 +25,20 @@
  *  - the page asks for it (page-forced-single: client.ts, after a worker that died or ran out of time).
  * Both deadlines are constants: they never depend on the witness or the request (M8).
  *
- * The thread count depends on the device alone (`navigator.hardwareConcurrency`, at most MAX_PROVER_THREADS), never on
- * the witness (M8). A probe message ({ id, probe: true }) answers the choice (mode, reason, threads) inside the
- * device; nothing here logs, stores or sends anything else.
+ * The thread count is one constant for every client, PROVER_THREAD_COUNT (founder decision D38): it depends neither
+ * on the device nor on the witness (M8), and the device's core count is not read. A probe message
+ * ({ id, probe: true }) answers the choice (mode, reason, threads) inside the device; nothing here logs, stores or
+ * sends anything else.
  *
  * WHAT IS ZEROED, AND WHAT IS NOT. After every request the handler zeroes the worker's JS copy of the witness (the
- * message's Uint8Array). It cannot zero the copies inside a wasm memory: the wasm-bindgen glue copies the witness into
- * the build's linear memory (wasm/p01_v2.js vjs_prove, passArray8ToWasm0), and that copy and the trace derived from it
- * stay there until the allocator reuses the bytes. That is so for the single-thread blob today; a threaded build keeps
- * them in a SharedArrayBuffer that every pool worker maps, which is why a dropped threaded build is disposed.
+ * message's Uint8Array). The copies inside a wasm memory are the blobs' to wipe, and both do (run2 lane prover-d22):
+ * the wasm-bindgen glue copies the witness into the build's linear memory (wasm/p01_v2.js vjs_prove,
+ * passArray8ToWasm0), and each blob zeroes every heap block as it frees it and wipes the stack below its exports
+ * (single-thread: v2/wasm/src/seal.rs, scope item A6, 2026-11-28; threaded: v2/wasm-mt/src/wipe.rs, on every
+ * thread). test/wipeV2.test.ts scans the single-thread blob's memory after a proof and after a refused witness and
+ * finds none of the witness (its windows that are the blob's own public constants left out). A trap stops a blob
+ * before it wipes: a threaded build that trapped is dropped, and its `dispose()` ends the pool workers and fills the
+ * whole shared memory with zeros.
  */
 import { PROFILE_V61, PROOF_BYTES_V61 } from '../constants';
 
@@ -80,25 +85,31 @@ export type SingleReason =
 export interface WorkerEnv {
   crossOriginIsolated: boolean | undefined;
   hasSharedArrayBuffer: boolean;
-  hardwareConcurrency: number | undefined;
 }
 
 /**
- * THE THREADS SWITCH. Off: every worker proves single-thread (reason "threads-off"), whatever ./threaded.ts ships.
- * Shipping a threaded blob does not turn threads on; this constant does, and it stays false until the founder has
- * answered the timing question of reports/run2-threads.md ("Review and repair", question 1): with threads on, proof
- * time depends on the browser class (isolated Chromium against the rest) and on the device's core count, and the
- * thread count shows in how many pool workers start. The test "the threads switch is off" (proverRuntime.test.ts)
- * holds the value; whoever turns it on changes that test and cites the decision there.
+ * THE THREADS SWITCH. Off: every worker proves single-thread (reason "threads-off"), although ./threaded.ts ships the
+ * threaded build (since 2026-11-28, scope item A2). Shipping it does not turn threads on; this constant does. The
+ * founder's answer to the timing question is D38 (PLAN.md, 2026-11-10): threads on, with one thread count for every
+ * client, once part 2 has measured them; until then this stays false. With threads on, proof time still depends on
+ * the browser class (isolated Chromium proves threaded, every other browser single-thread); the thread count no longer
+ * does (PROVER_THREAD_COUNT). Part 2's measurement and the five preconditions of reports/run2-threads.md 14.4 are in
+ * logs/run2/prover-d22/RESULTS.txt (A2, 2026-11-28): one machine was measured, not two, so the switch stays off. The
+ * test "the threads switch is off" (proverRuntime.test.ts) holds the value; whoever turns it on changes that test and
+ * cites the decision there.
  */
 export const PROVER_THREADS_ENABLED: boolean = false;
 
 /**
- * The most wasm threads a proof uses, whatever the device reports. 8 is a provisional cap with no measurement behind
- * it (no threaded blob existed on 2026-11-10): D22 part 2 sets it from the scaling it measures, and decides whether
- * one core stays free for the page.
+ * The wasm threads of every threaded proof: one count for every client (founder decision D38, 2026-11-10), so the
+ * count tells nothing of the device; the device's core count is not read. 4 is the loader's MT_THREADS
+ * (./threadedLoader.ts; a test holds the two equal), the lane's recommendation. Its measurement, this PC only, is in
+ * logs/run2/prover-d22/RESULTS.txt (A2, 2026-11-28).
+ * OPEN, the founder's (scope item B7; reports/run2-threads.md 14.8, question 4): what a device with fewer logical
+ * processors than this does. As coded it starts 4 threads anyway; the alternatives are the single-thread blob there
+ * (one more class) or fewer threads (the count signal again). And whether one core is left to the page.
  */
-export const MAX_PROVER_THREADS = 8;
+export const PROVER_THREAD_COUNT = 4;
 
 /**
  * The deadlines of the threaded build, in milliseconds. Constants, never derived from the witness or the request.
@@ -126,19 +137,12 @@ export const SHIPPED_OPTIONS: Readonly<RuntimeOptions> = Object.freeze({
   proveDeadlineMs: THREADED_PROVE_DEADLINE_MS,
 });
 
-/** The worker's environment, read from its global (`self` in a worker). */
-export function envOf(g: { crossOriginIsolated?: boolean; SharedArrayBuffer?: unknown; navigator?: { hardwareConcurrency?: number } }): WorkerEnv {
+/** The worker's environment, read from its global (`self` in a worker): isolation and SharedArrayBuffer, never the core count. */
+export function envOf(g: { crossOriginIsolated?: boolean; SharedArrayBuffer?: unknown }): WorkerEnv {
   return {
     crossOriginIsolated: g.crossOriginIsolated,
     hasSharedArrayBuffer: typeof g.SharedArrayBuffer === 'function',
-    hardwareConcurrency: g.navigator?.hardwareConcurrency,
   };
-}
-
-/** The thread count: the device's logical processors, at least 1, at most MAX_PROVER_THREADS; never the witness. */
-export function proverThreads(hardwareConcurrency: number | undefined): number {
-  const n = typeof hardwareConcurrency === 'number' && Number.isFinite(hardwareConcurrency) ? Math.floor(hardwareConcurrency) : 1;
-  return Math.min(MAX_PROVER_THREADS, Math.max(1, n));
 }
 
 export interface ChosenProver {
@@ -188,7 +192,7 @@ function threadedRefusal(env: WorkerEnv, threaded: ThreadedBuild, opts: RuntimeO
 export async function startThreaded(env: WorkerEnv, threaded: ThreadedBuild, opts: RuntimeOptions = SHIPPED_OPTIONS): Promise<{ threads: number; entry: ProverEntry } | SingleReason> {
   const refusal = threadedRefusal(env, threaded, opts);
   if (refusal !== null) return refusal;
-  const threads = proverThreads(env.hardwareConcurrency);
+  const threads = PROVER_THREAD_COUNT;
   try {
     const entry = await within(Promise.resolve().then(() => threaded.load(threads)), opts.loadDeadlineMs);
     if (entry === TIMED_OUT) {
