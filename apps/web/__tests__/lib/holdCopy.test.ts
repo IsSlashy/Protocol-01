@@ -210,13 +210,27 @@ describe('the hold\'s words, one file, two languages', () => {
     expect(holdFr.send.maturingHeld).toBe('L’argent que vous venez d’ajouter n’est pas encore prêt, donc ce paiement est retenu.');
   });
 
+  it('French typography (part 6, from the 400 px shots): a sign with a space before it (: ; ? ! ») never starts a line and « never ends one: those spaces are no-break', () => {
+    const all: string[] = [];
+    const walk = (o: unknown) => {
+      if (typeof o === 'string') all.push(o);
+      else if (o && typeof o === 'object') for (const v of Object.values(o)) walk(v);
+    };
+    walk(holdFr);
+    expect(all.length).toBeGreaterThan(50);
+    for (const s of all) {
+      expect(s, s).not.toMatch(/ [:;?!»]/);
+      expect(s, s).not.toMatch(/« /);
+    }
+  });
+
   it('D63: the queue says it is queued, that it leaves by itself only while Styx is open, and gives an estimate as an estimate, made of public traffic only', () => {
     expect(holdEn.queue.line).toMatch(/^Queued\. Styx sends it by itself when the hold ends\.$/);
     expect(holdFr.queue.line).toMatch(/^En file d’attente\./);
     expect(holdEn.queue.open).toMatch(/only leave while Styx is open on this device/);
     expect(holdFr.queue.open).toMatch(/que si Styx est ouvert sur cet appareil/);
     expect(holdEn.queue.estimate).toBe('Estimated: within about {days} days.');
-    expect(holdFr.queue.estimate).toMatch(/^Estimation : .*\{days\} jours environ\.$/);
+    expect(holdFr.queue.estimate).toMatch(/^Estimation\u00a0: .*\{days\} jours environ\.$/);
     for (const d of [holdEn, holdFr]) expect(d.queue.noEstimate).not.toMatch(/\{|\d/);
     expect(holdEn.queue.how).toMatch(/in the past week/);
     expect(holdEn.queue.how).toMatch(/does not use your deposit or the hold's secrets/);
