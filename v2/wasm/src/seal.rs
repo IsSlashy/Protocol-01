@@ -73,9 +73,9 @@ unsafe impl<A: GlobalAlloc> GlobalAlloc for ZeroOnFree<A> {
 #[global_allocator]
 static ALLOC: ZeroOnFree<std::alloc::System> = ZeroOnFree(std::alloc::System);
 
-/// Bytes of stack that [`stack`] zeroes below its caller. The prover's
-/// deepest frame chain is about 40 KB (the lane's probe, 2026-11-27: 40,332
-/// bytes); the blob's stack is 1 MiB, and [`sealed`] runs at a shallow depth.
+/// Bytes of stack that [`stack`] zeroes below its caller. One proof on one
+/// thread reaches 47,052 bytes below the export (the lane's probe, 2026-11-28);
+/// the blob's stack is 1 MiB, and [`sealed`] runs at a shallow depth.
 pub const STACK_WIPE: usize = 256 * 1024;
 
 /// Zero [`STACK_WIPE`] bytes of the stack below the caller's frame: what
