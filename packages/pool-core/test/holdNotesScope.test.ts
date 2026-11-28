@@ -68,7 +68,12 @@ describe('HOLD_SCOPE "notes": the hold follows the money, note by note', () => {
     await A.wal.deposit(SOL, signerOf(W));
     await rowAndSync(W, A);
     W.setClock(W.clock() + 7_200);
-    const plan = link(A, 300_000_000n);
+    // D64 (founder 2026-11-28): only the user's own money is forced; a move into another balance of the user is (a
+    // request that balance made, planned with ownRequest). Until part 6 this test forced a link payment
+    const B = W.mk();
+    await B.wal.create();
+    const text = (await B.wal.createRequest({ amountLamports: 300_000_000n })).text;
+    const plan = A.wal.planPayment({ to: { kind: 'request', text }, amountLamports: 300_000_000n, ownRequest: true });
     expect(plan.guard.verdict).toBe('hold');
     const pp = await A.wal.prepare(plan, { forceHeld: { ack: HOLD_FORCE_ACK, planId: plan.id, reason: 'the user confirmed the dialog' } });
     await A.wal.send(pp, { waitLandingMs: 30_000 });

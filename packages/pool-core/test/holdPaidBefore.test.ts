@@ -12,6 +12,8 @@
  * D60 (founder 2026-11-27): one exemption comes back, by the address graph and not by the class: a withdrawal to the
  * wallet that made every deposit now in its hold (test/holdExempt.test.ts). The connected wallet as such, an address
  * paid before and a funder stay held: the three tests below.
+ * D64 (founder 2026-11-28): only the user's own money is forced (the connected wallet, an own deposit wallet, a move).
+ * An address paid before and a funder are someone else's for that rule: the forced send to them is refused.
  * Real proofs, the simulated pool of the e2e suite, real constants.
  */
 import { describe, expect, it } from 'vitest';
@@ -54,7 +56,7 @@ async function through(W: W, A: M) {
 }
 
 describe('security review H1: an address paid before, or a funder, does not escape the hold', () => {
-  it('pay A by address from ready money, add money, pay A again: held by the hold, nothing proved or handed over; forced, it still waits for the exit guard, and leaves at its time limit', async () => {
+  it('pay A by address from ready money, add money, pay A again: held by the hold, nothing proved or handed over; D64: a forced send to it is refused, nothing recorded', async () => {
     const W = world();
     const A = W.mk();
     await A.wal.create();
@@ -88,16 +90,18 @@ describe('security review H1: an address paid before, or a funder, does not esca
     expect(relays(W, before)).toHaveLength(0);
     expect(A.events.filter((e) => e.kind === 'proofStarted')).toHaveLength(1); // the first payment's only
 
-    // forced with the exact confirmation: the hold is forced, the exit guard is not (the same address class as before)
+    // D64 (founder 2026-11-28): an address paid before is someone else's here, so the exact confirmation of the held
+    // plan the user saw forces NOTHING: prepare and withdraw refuse it ('force-own-only'), nothing is proved or handed
+    // over, nothing is recorded. It waits for its hold (the queue). Until part 6 it was forced and left at the exit
+    // guard's time limit, 8 to 12 minutes after a deposit
     const held = A.wal.planPayment({ to: { kind: 'address', address: shop }, amountLamports: PAY });
     expect(held.guard.exitHeld).toBe(true);
     const e = await A.wal.prepare(held, { forceHeld: force(held.id), confirmExactExit: true }).then(() => null, (x: unknown) => x);
-    expect(e).toBeInstanceOf(GuardHoldError);
-    expect((e as GuardHoldError).verdict).toMatchObject({ forced: true, exitHeld: true, ownExit: 'linked', verdict: 'hold' });
-    expect((e as GuardHoldError).verdict.waitSeconds!).toBeLessThanOrEqual(OWN_EXIT_CAP_MAX_SECONDS);
+    expect(e).toBeInstanceOf(HoldForceError);
+    expect(e).toMatchObject({ code: 'force-own-only' });
     expect(relays(W, before)).toHaveLength(0);
 
-    // withdraw refuses a confirmation that is not for a held plan of this address and amount
+    // withdraw refuses a confirmation that is not for a held plan of this address and amount (as before: 'force-ack')
     const other = fresh().toBase58();
     for (const bad of [true, {}, { ack: HOLD_FORCE_ACK, planId: 'pay:0000000000000000', reason: 'x' }, { ack: 'yes', planId: held.id, reason: 'x' }, { ack: HOLD_FORCE_ACK, planId: held.id, reason: ' ' }]) {
       await expect(A.wal.withdraw({ address: shop, amountLamports: PAY, forceHeld: bad as never, pollMs: 20 })).rejects.toBeInstanceOf(HoldForceError);
@@ -110,27 +114,18 @@ describe('security review H1: an address paid before, or a funder, does not esca
     await expect(A.wal.withdraw({ address: shop, amountLamports: PAY, forceHeld: force(whileReady.id), pollMs: 20, signal: giveUp.signal })).rejects.toBeInstanceOf(HoldForceError);
     clearTimeout(timer);
     await expect(A.wal.withdraw({ address: shop, amountLamports: PAY + 100_000n, forceHeld: force(held.id), pollMs: 20 })).rejects.toBeInstanceOf(HoldForceError);
-    expect(relays(W, before)).toHaveLength(0);
-
-    // with it: the withdrawal waits for the exit guard, at most its time limit, then is proved, sent and lands
+    // and the well-formed confirmation of the held plan of this very address and amount: refused as well, at once
     const t0 = W.clock();
-    let leavesBy = 0;
-    const run = A.wal.withdraw({ address: shop, amountLamports: PAY, forceHeld: force(held.id), confirmExactExit: true, pollMs: 20, waitLandingMs: 30_000, onHold: (h) => { leavesBy = h.leavesBy; } });
-    let out: unknown = null;
-    void run.then((r) => { out = r; }, (x) => { out = x; });
-    await tick();
-    expect(leavesBy - t0).toBeGreaterThanOrEqual(OWN_EXIT_CAP_MIN_SECONDS);
-    expect(leavesBy - t0).toBeLessThanOrEqual(OWN_EXIT_CAP_MAX_SECONDS);
-    expect(out).toBeNull();
+    const w = await A.wal.withdraw({ address: shop, amountLamports: PAY, forceHeld: force(held.id), confirmExactExit: true, pollMs: 20, waitLandingMs: 30_000 }).then(() => null, (x: unknown) => x);
+    expect(w).toBeInstanceOf(HoldForceError);
+    expect(w).toMatchObject({ code: 'force-own-only' });
+    expect(W.clock()).toBe(t0);
     expect(relays(W, before)).toHaveLength(0);
-    W.setClock(leavesBy);
-    const r = await run;
-    expect(r.slot).toBeGreaterThan(0n);
-    expect(relays(W, before).length).toBeGreaterThan(0);
-    // the device keeps the forced send, once, and says so locally
-    const log = JSON.parse(new TextDecoder().decode((await A.storage.get('wallet:hold-log'))!)) as { planId: string }[];
-    expect(log).toHaveLength(1);
-    expect(A.events.filter((x) => x.kind === 'holdForced')).toHaveLength(1);
+    expect(A.events.filter((x) => x.kind === 'proofStarted')).toHaveLength(1);
+    expect(A.events.some((x) => x.kind === 'holdForced')).toBe(false);
+    expect(JSON.parse(new TextDecoder().decode((await A.storage.get('wallet:hold-log'))!))).toEqual([]);
+    // the plan the user saw was not used up by the refusal: it is still the held plan (the queue plans again anyway)
+    expect(A.wal.planPayment({ to: { kind: 'address', address: shop }, amountLamports: PAY }).guard.hold?.state).toBe('held');
   }, 900_000);
 
   it('the funder of a deposit wallet: the self-link warning and the exit guard as before, and the hold as well', async () => {

@@ -101,7 +101,14 @@ export const HOLD_COUNT_MIN = 1;
 export const HOLD_COUNT_SPREAD = 39;
 /** the largest count the hold can ask for: the "40" of "N of 40" (D42, D48) */
 export const HOLD_COUNT_MAX = HOLD_COUNT_MIN + HOLD_COUNT_SPREAD;
-/** D44: the range of the secret time at launch, 7 days. Set by the team per release, the same for everyone. */
+/**
+ * D44: the range of the secret time at launch, 7 days. Set by the team per release, the same for everyone.
+ * D63 (founder 2026-11-28): this is the hold's FIXED time cap (a deposit's time part ends at most this long after it).
+ * It is lowered only by a founder decision taken on off-chain evidence of real users (the D62 study's guide lines:
+ * about 100 able deposits a day for 1 day, about 1,000 for 6 hours; reports/run2-hold-adaptive.txt 4.5). No code may
+ * read the traffic rate, or any other chain data, to change it: a receiver who floods the pool with its own deposits
+ * would then switch the hold off for everyone (99.88 % at 1.43 real able deposits a day, same study, 4.2 (c)).
+ */
 export const HOLD_SPREAD_SECONDS = 7 * 24 * 3600;
 /**
  * What a deposit in its hold holds (founder D46: the whole balance). 'balance': every payment of the
@@ -129,6 +136,9 @@ export const HOLD_UNLANDED_SECONDS = 900;
  * payment now. It says what the user was told. No flag, no default: nothing sends a held payment by accident.
  * Part 5 (2026-11-27, D59): "the money I added", no longer "just added": a large payment from OLD money is held too
  * (no cap), and the sentence the user ticks must be true of it as well.
+ * D64 (founder 2026-11-28): the sentence forces the user's OWN money only (a withdrawal to the connected wallet or an
+ * own deposit wallet, a move between own balances; wallet/core.ts mayForce). A payment to someone else is never
+ * forced: it waits in the wallet's queue until its hold ends.
  */
 export const HOLD_FORCE_ACK = 'send now: this payment can be matched to the money I added';
 

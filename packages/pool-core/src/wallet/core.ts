@@ -66,10 +66,16 @@ export function refusalStatus(e: unknown): number | null {
 /**
  * D39: prepare's forceHeld did not carry the exact sentence, the id of the plan and a reason. A caller's error (a
  * screen never shows it): its own class, with the code 'force-ack'.
+ * D64 (founder 2026-11-28): code 'force-own-only', a forceHeld for a payment that is not the user's own money: a
+ * payment to someone else's address, a request or a link is never forced, it waits for its hold (the queue).
  */
 export class HoldForceError extends Error {
-  readonly code = 'force-ack';
-  constructor() { super('a held payment is sent now only with the exact confirmation sentence, the id of this plan and a reason'); this.name = 'HoldForceError'; }
+  constructor(readonly code: 'force-ack' | 'force-own-only' = 'force-ack') {
+    super(code === 'force-own-only'
+      ? 'only the user\'s own money is taken back before its hold ends (a withdrawal to the connected wallet or an own deposit wallet, a move between own balances): a payment to someone else waits for its hold'
+      : 'a held payment is sent now only with the exact confirmation sentence, the id of this plan and a reason');
+    this.name = 'HoldForceError';
+  }
 }
 
 export class GuardHoldError extends Error {
@@ -156,7 +162,8 @@ export function createStyxWallet(deps: StyxWalletDeps) {
   let params: PoolParams | null = null;
   const replica = new PoolReplica(h);
   interface Running { at: Attempt; pub: Uint8Array; proof: Promise<Uint8Array>; cancel: () => void; startedAt: number }
-  interface GuardArgs { kind: GuardInput['kind']; amount: bigint; recipient: string | undefined; spends: OwnNote[]; requestSeenAt?: number }
+  /** `ownMove` (D64): a move between two balances of the user (planPayment's ownRequest, for a request this device never saw as a payment request) */
+  interface GuardArgs { kind: GuardInput['kind']; amount: bigint; recipient: string | undefined; spends: OwnNote[]; requestSeenAt?: number; ownMove?: boolean }
   /** `forced` (D39): the user forced this held payment (prepare's forceHeld); `forcedReason`: what the device keeps of it */
   /** `forceUsed` (part 5, review F5): this plan's confirmation started a forced withdrawal; it serves no second one */
   interface Prep { plan: PaymentPlan; payee: Payee; startedAt: number; submitter: Uint8Array; guard: GuardArgs; ctx?: BuilderContext; vp?: VjsPlan; next?: Running; pad?: Uint8Array; forced?: boolean; forcedReason?: string; forcedLogged?: boolean; preparing?: boolean; forceUsed?: boolean }
@@ -777,8 +784,23 @@ export function createStyxWallet(deps: StyxWalletDeps) {
     };
   }
 
-  function guardFor(kind: GuardInput['kind'], amount: bigint, recipient: string | undefined, spends: OwnNote[], planId = '', phase: 'plan' | 'send' | 'recheck' = 'plan', x: { at?: Attempt; requestSeenAt?: number; forced?: boolean } = {}): GuardVerdict {
+  /**
+   * D64 (founder 2026-11-28): the hold is forced for the user's OWN money only, and the core decides it here, not the
+   * screen: a withdrawal to an address that is the user's beyond doubt (ownSelfPayout: the connected wallet or one of
+   * the user's own deposit wallets), or a move between two balances of the user (`ownMove`). Never a payment to
+   * someone else's address, to a request or by a link: those wait for their hold (D63, the queue). An address paid
+   * before and the funder of a deposit wallet are someone else's here (D61): a receiver can make itself either.
+   */
+  function mayForce(kind: GuardInput['kind'], recipient: string | undefined, ownMove: boolean | undefined): boolean {
+    if (kind === 'exit') return recipient !== undefined && ownSelfPayout(recipient);
+    return kind === 'internal' && ownMove === true;
+  }
+
+  function guardFor(kind: GuardInput['kind'], amount: bigint, recipient: string | undefined, spends: OwnNote[], planId = '', phase: 'plan' | 'send' | 'recheck' = 'plan', x: { at?: Attempt; requestSeenAt?: number; forced?: boolean; ownMove?: boolean } = {}): GuardVerdict {
     const p = need(params, 'params');
+    // D64: a force asked for a payment that is not the user's own money forces nothing (prepare and withdraw refuse it
+    // before this; this is the second lock, on every look, the re-checks before the hand-over included)
+    const forced = x.forced === true && mayForce(kind, recipient, x.ownMove);
     const cp = replica.latestCheckpoint();
     const row = rowFor(x.at);
     const g = row ? row.tree : cp ? cp.tree : Number(p.g);
@@ -816,7 +838,9 @@ export function createStyxWallet(deps: StyxWalletDeps) {
     // payment answers) holds the payment, whoever is paid. For a payout of the own class the rule above (the exit
     // guard and its time limit) decides only once the hold is over, or forced: the time limit never releases money
     // the hold still holds. The wait is never given (it would tell the draw): waitSeconds is null. A forced send
-    // (D39, prepare's forceHeld) leaves with the notice. Nothing here reaches the relayer or the chain.
+    // (D39, prepare's forceHeld) leaves with the notice; since D64 (founder 2026-11-28) only the user's own money is
+    // forced (mayForce): a payment to someone else is held until its hold ends, and the wallet's queue sends it then.
+    // Nothing here reaches the relayer or the chain.
     {
       // review F1: for a payout to an address the count is of wallets able to pay what that address got from this
       // balance in all (sentTo), this payment included; a request or a link is counted alone (the stated limit)
@@ -843,13 +867,13 @@ export function createStyxWallet(deps: StyxWalletDeps) {
           ...out.reasons,
           // (security review L3: no count in this text; it goes to the device's flow record, and a count beside a
           // time is what names a deposit. The screen reads the count from `hold`)
-          ...(fresh ? [{ code: 'fresh-money' as const, blocking: !x.forced, detail: 'money added to this balance is still held' }] : []),
-          ...(hv.afterRequest ? [{ code: 'after-request' as const, blocking: !x.forced, detail: 'money was added to this balance after this payment was requested: the payee can match the two by time, however long the payment waits' }] : []),
+          ...(fresh ? [{ code: 'fresh-money' as const, blocking: !forced, detail: 'money added to this balance is still held' }] : []),
+          ...(hv.afterRequest ? [{ code: 'after-request' as const, blocking: !forced, detail: 'money was added to this balance after this payment was requested: the payee can match the two by time, however long the payment waits' }] : []),
         ];
         // `exitHeld`: the exit guard holds it as well (a payout of the own class). A forced send then still waits
         // for that guard, at most its time limit (withdraw with forceHeld)
         const exitHeld = own && out.verdict === 'hold';
-        if (x.forced) out = { ...out, reasons, hold: hv, forced: true, notice: true, ...(exitHeld ? { exitHeld } : {}) };
+        if (forced) out = { ...out, reasons, hold: hv, forced: true, notice: true, ...(exitHeld ? { exitHeld } : {}) };
         else {
           out = { ...out, verdict: 'hold', waitSeconds: null, reasons, hold: hv, ...(exitHeld ? { exitHeld } : {}) };
           delete out.notice;
@@ -917,9 +941,13 @@ export function createStyxWallet(deps: StyxWalletDeps) {
     if (!ok) throw new HoldForceError();
     return (f!.reason as string).trim();
   }
-  /** D39: the guard again for a held plan, on the data of this moment, with the hold forced: any other check still decides */
+  /**
+   * D39: the guard again for a held plan, on the data of this moment, with the hold forced: any other check still decides.
+   * D64: only for the user's own money (mayForce); anything else throws HoldForceError 'force-own-only', nothing forced.
+   */
   function forcePlan(plan: PaymentPlan, st: Prep, reason: string): PaymentPlan {
-    const g = guardFor(st.guard.kind, st.guard.amount, st.guard.recipient, st.guard.spends, plan.id, 'plan', { requestSeenAt: st.guard.requestSeenAt, forced: true });
+    if (!mayForce(st.guard.kind, st.guard.recipient, st.guard.ownMove)) throw new HoldForceError('force-own-only');
+    const g = guardFor(st.guard.kind, st.guard.amount, st.guard.recipient, st.guard.spends, plan.id, 'plan', { requestSeenAt: st.guard.requestSeenAt, forced: true, ownMove: st.guard.ownMove });
     const out = { ...plan, guard: g };
     st.plan = out;
     if (g.forced) { st.forced = true; st.forcedReason = reason; }
@@ -1582,10 +1610,15 @@ export function createStyxWallet(deps: StyxWalletDeps) {
      * (D47) does not apply: the request is not kept as seen and takes no part in the hold or in the request-time
      * warning. The hold's count and time apply to the move as to any payment. A caller sets it only for a request it
      * made itself, in the same action; for anyone else's request it would give up D47 for that payment.
+     * D64 (founder 2026-11-28): such a move is the user's own money, the one kind of payment besides an own withdrawal
+     * whose hold may be forced. A request this device was ever shown as a payment request (requestSeen: a pay link, a
+     * checkout, the partner frame) is not taken as a move, whatever the caller says: it answers that request (D47
+     * applies) and is never forced.
      */
     planPayment(o: { to: PayTo; amountLamports: bigint; source?: 'v2-balance' | 'public-wallet' | 'v1-note' | 'auto'; requestSeenAt?: number; ownRequest?: boolean }): PaymentPlan {
       const p = need(params, 'params');
-      const answers = o.to.kind === 'request' && o.ownRequest !== true;
+      const ownMove = o.to.kind === 'request' && o.ownRequest === true && !requestSeen.has(requestKey(o.to.text));
+      const answers = o.to.kind === 'request' && !ownMove;
       // D45: the moment this wallet first saw the request, kept before anything can refuse the plan (a wallet with no
       // money yet sees the request now, adds money, and pays later: the deposit came after the request)
       const seenAt = answers && o.to.kind === 'request' ? requestFirstSeen(o.to.text, o.requestSeenAt) : undefined;
@@ -1615,7 +1648,7 @@ export function createStyxWallet(deps: StyxWalletDeps) {
       }
       const vp = planVjs(notes, payee, p, id);
       const spends = vp.inputs.filter((n): n is OwnNote => !!n);
-      const ga: GuardArgs = { kind: o.to.kind === 'address' ? 'exit' : 'internal', amount: o.amountLamports, recipient: o.to.kind === 'address' ? o.to.address : undefined, spends, requestSeenAt: seenAt };
+      const ga: GuardArgs = { kind: o.to.kind === 'address' ? 'exit' : 'internal', amount: o.amountLamports, recipient: o.to.kind === 'address' ? o.to.address : undefined, spends, requestSeenAt: seenAt, ...(ownMove ? { ownMove: true } : {}) };
       const g = guardFor(ga.kind, ga.amount, ga.recipient, ga.spends, id, 'plan', { requestSeenAt: seenAt });
       const plan: PaymentPlan = { id, route, amount: o.amountLamports, to: o.to, guard: g, fee: vp.fee, abandonLamports: vp.delta };
       if (g.youngNote) plan.youngNoteWarning = `This payment spends money that arrived less than an hour ago. ${g.crowd} other people have entered since. Topping up ahead of time makes payments harder to tie to you.`;
@@ -1642,6 +1675,9 @@ export function createStyxWallet(deps: StyxWalletDeps) {
      * of THIS plan and a reason (what confirmed it, kept on the device only). Anything else is refused (HoldForceError):
      * no boolean, no default. It forces the hold only: every other check and confirmation stays, and the exit guard of
      * a withdrawal is not forced by it (a payout the exit guard still holds goes through withdraw with forceHeld).
+     * D64 (founder 2026-11-28): for the user's OWN money only (mayForce: a withdrawal to the connected wallet or an
+     * own deposit wallet, a move between own balances). For any other payment a well-formed forceHeld is refused
+     * (HoldForceError 'force-own-only'), held or not: a payment to someone else waits for its hold.
      */
     async prepare(plan: PaymentPlan, o: { submitter?: Uint8Array; confirmSelfLink?: boolean; confirmExactExit?: boolean; forceHeld?: ForceHeld } = {}): Promise<PreparedPayment> {
       const st = prepared.get(plan.id);
@@ -1651,6 +1687,8 @@ export function createStyxWallet(deps: StyxWalletDeps) {
         const reason = forceReasonOf(o.forceHeld, plan.id);
         // (review F5: a confirmation a forced withdrawal already used is not taken again here)
         if (st.forceUsed) throw new HoldForceError();
+        // D64: refused for a payment that is not the user's own money, held or not: nothing is proved or handed over
+        if (!mayForce(st.guard.kind, st.guard.recipient, st.guard.ownMove)) throw new HoldForceError('force-own-only');
         if (plan.guard.hold?.state === 'held' && !plan.guard.forced) plan = forcePlan(plan, st, reason);
       }
       if (plan.guard.verdict === 'hold') {
@@ -1689,7 +1727,7 @@ export function createStyxWallet(deps: StyxWalletDeps) {
       let forcedNow: { planId: string; at: number; reason: string } | null = null;
       // run2 F2: counted at the row of the attempt about to be handed over, not at the newest row the replica holds
       const recheck = (phase: 'send' | 'recheck', at: Attempt) => {
-        const g = guardFor(st.guard.kind, st.guard.amount, st.guard.recipient, st.guard.spends, pp.plan.id, phase, { at, requestSeenAt: st.guard.requestSeenAt, forced: st.forced });
+        const g = guardFor(st.guard.kind, st.guard.amount, st.guard.recipient, st.guard.spends, pp.plan.id, phase, { at, requestSeenAt: st.guard.requestSeenAt, forced: st.forced, ownMove: st.guard.ownMove });
         // D39: a forced send is kept on this device, once, when it is about to be handed over (never sent anywhere)
         if (phase === 'recheck' && g.forced && !st.forcedLogged) { st.forcedLogged = true; forcedNow = { planId: pp.plan.id, at: now(), reason: st.forcedReason ?? '' }; }
         if (g.verdict === 'hold' || (g.verdict === 'discreet' && sendMode !== 'discreet')) {
@@ -1815,6 +1853,10 @@ export function createStyxWallet(deps: StyxWalletDeps) {
         const p0 = shown?.plan;
         if (!shown || !p0 || shown.forceUsed || p0.to.kind !== 'address' || p0.to.address !== o.address || p0.amount !== o.amountLamports || p0.guard.hold?.state !== 'held') throw new HoldForceError();
         forceReason = forceReasonOf(o.forceHeld, p0.id);
+        // D64 (founder 2026-11-28): a withdrawal is forced only to an address that is the user's beyond doubt (the
+        // connected wallet, an own deposit wallet); an address paid before or a funder waits for its hold. Refused
+        // before the plan is used up: nothing was confirmed that the core can take
+        if (!mayForce('exit', o.address, undefined)) throw new HoldForceError('force-own-only');
         // Review F5 (part 5): one confirmation, one withdrawal. Until now the plan the user was shown stayed good for
         // any number of forced withdrawals of that address and amount while it was kept (64 plans): a caller that
         // called twice sent twice on one ticked sentence. The shown plan is used up here, when the forced withdrawal

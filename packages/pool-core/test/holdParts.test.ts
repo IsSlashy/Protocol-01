@@ -13,7 +13,7 @@
  */
 import { describe, expect, it } from 'vitest';
 import { HOLD_FORCE_ACK, HOLD_SPREAD_SECONDS, mintedValue } from '../src/constants.js';
-import { GuardHoldError } from '../src/wallet.js';
+import { GuardHoldError, HoldForceError } from '../src/wallet.js';
 import { crowd, fresh, world } from './world.js';
 
 const SOL = 1_000_000_000n;
@@ -84,13 +84,14 @@ describe('review F1: paying one address in parts no longer passes the amount par
     const req = await B.wal.createRequest({ amountLamports: PART });
     expect(A.wal.planPayment({ to: { kind: 'request', text: req.text }, amountLamports: PART }).guard.hold).toEqual(READY);
     expect(A.wal.planPayment({ to: { kind: 'claim' }, amountLamports: PART }).guard.hold).toEqual(READY);
-    // the way out for the second part is the forced send, behind the same confirmation as any held payment
+    // D64 (founder 2026-11-28): no way out for the second part before its hold ends. An address paid before is someone
+    // else's for the forced send: the exact confirmation is refused, nothing is proved, handed over or recorded; the
+    // payment waits in the queue (until part 6 the forced send was its way out)
     const forced = await A.wal.prepare(second, { forceHeld: { ack: HOLD_FORCE_ACK, planId: second.id, reason: 'the user confirmed the dialog' }, confirmExactExit: true }).then((p) => p, (e: unknown) => e);
-    // (an address paid before is of the own class: forced, the exit guard may still hold it; either way the hold was forced)
-    const g = forced instanceof GuardHoldError ? forced.verdict : (forced as { plan: { guard: typeof second.guard } }).plan.guard;
-    expect(g.forced).toBe(true);
-    expect(g.hold).toMatchObject({ state: 'held', summed: true });
-    if (!(forced instanceof Error)) (forced as { cancel(): void }).cancel();
+    expect(forced).toBeInstanceOf(HoldForceError);
+    expect(forced).toMatchObject({ code: 'force-own-only' });
+    expect(relays(W, before)).toHaveLength(0);
+    expect(A.events.some((e) => e.kind === 'holdForced')).toBe(false);
   }, 900_000);
 
   it('a first part handed over and not landed yet counts too: the second part planned meanwhile is held', async () => {

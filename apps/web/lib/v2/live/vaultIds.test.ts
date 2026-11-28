@@ -10,10 +10,11 @@
  */
 import { describe, expect, it } from 'vitest';
 
-// The hold on money just added (finding F12, founder D39 to D49) runs here as shipped: this suite deposits and pays in
-// one go, so its three payments are FORCED sends (prepare's forceHeld, the sentence a user confirms), and the record a
-// forced send leaves on the device is part of what the dump below must not name. The stopgap that pinned the hold open
-// (hold part 1, a mock of three constants at this place) is gone.
+// The hold on money just added (finding F12, founder D39 to D49) runs here as shipped. Since D64 (founder 2026-11-28)
+// only the user's own money is forced: the payment received comes from another balance as a MOVE (ownRequest), forced
+// (prepare's forceHeld, the sentence a user confirms); the exit and the link payment leave once the money is past its
+// hold (`through`: 50 other wallets and 7 days), as a payment to someone else must. Until part 6 all three were forced.
+// The stopgap that pinned the hold open (hold part 1, a mock of three constants at this place) is gone.
 import { PublicKey } from '@solana/web3.js';
 import { createProverClient, inlineBackend } from '../../../../../packages/pool-core/src/prover/client';
 import { createRelayer } from '../../../../../packages/pool-core/src/relayer/index';
@@ -87,7 +88,9 @@ function setting() {
     for (let i = 0; i < 25; i++) sim.deposit(randomBytes(rng, 32), 500_000_000n, randomBytes(rng, 32).map((b, k) => (k % 8 === 7 ? b & 0x3f : b)));
   };
   const mature = () => { sim.endEpoch(); crowd(); sim.endEpoch(); sim.endEpoch(); clock.t = sim.unixTs + 400; };
-  return { sim, deps, depositor, mature };
+  // D64: past the hold of everything deposited so far, for any draw: 75 other wallets able to pay and 7 days
+  const through = () => { crowd(); crowd(); sim.unixTs += 7 * 86_400; mature(); };
+  return { sim, deps, depositor, mature, through };
 }
 
 /** D39: what forces a payment the hold holds (the money was added a moment ago); a payment that is not held ignores it */
@@ -186,34 +189,34 @@ describe('a dump of the browser storage without the wallet names nothing (B1)', 
     await payer.wallet.deposit(SOL, S.depositor());
     S.mature();
     await payer.sync();
-    // the payer added money after the request: held, never ready for it, and sent as a forced send
-    const pay = payer.wallet.planPayment({ to: { kind: 'request', text: asked.text }, amountLamports: 370_000_000n });
+    // the payer is another balance of the same user, moving money in (ownRequest): held as money just added, and
+    // forced, the one kind of payment to a request that D64 lets the user force
+    const pay = payer.wallet.planPayment({ to: { kind: 'request', text: asked.text }, amountLamports: 370_000_000n, ownRequest: true });
     expect(pay.guard.verdict).toBe('hold');
-    expect(pay.guard.hold).toMatchObject({ state: 'held', afterRequest: true });
+    expect(pay.guard.hold).toMatchObject({ state: 'held', afterRequest: false });
     const paySent = await payer.wallet.prepare(pay, { forceHeld: forced(pay) });
     expect(paySent.plan.guard.forced).toBe(true);
     await payer.wallet.send(paySent, { waitLandingMs: 30_000 });
     payer.close();
-    S.mature();
+    S.through();
     await A.live.sync();
     // an open request and its short link; an exit; a link payment and its short link; the address's short link
     const open = await v.createRequest({ amountLamports: 123_456_789n });
     await v.shortLink!('request', open.text);
     const exitTo = new PublicKey(randomBytes(rng, 32)).toBase58();
+    // a payment to someone else's address from money past its hold: it leaves at once (D64: never forced)
     const exit = v.planPayment({ to: { kind: 'address', address: exitTo }, amountLamports: 250_000_000n });
-    expect(exit.guard.verdict).toBe('hold');
-    expect(exit.guard.hold?.state).toBe('held');
-    const exitSent = await v.prepare(exit, { confirmExactExit: true, forceHeld: forced(exit) });
-    expect(exitSent.plan.guard.forced).toBe(true);
+    expect(exit.guard.verdict).toBe('send');
+    expect(exit.guard.hold?.state).toBe('ready');
+    const exitSent = await v.prepare(exit, { confirmExactExit: true });
     await v.send(exitSent);
     S.mature();
     await A.live.sync();
     const link = v.planPayment({ to: { kind: 'claim', expiresInSlots: 1 }, amountLamports: 150_000_000n });
-    // the third payment too: held, then forced (correctness review R2: it was sent with no assertion either way)
-    expect(link.guard.verdict).toBe('hold');
-    expect(link.guard.hold?.state).toBe('held');
-    const linkSent = await v.prepare(link, { forceHeld: forced(link) });
-    expect(linkSent.plan.guard.forced).toBe(true);
+    // the third payment: past its hold too, it leaves at once (correctness review R2: asserted either way)
+    expect(link.guard.verdict).toBe('send');
+    expect(link.guard.hold?.state).toBe('ready');
+    const linkSent = await v.prepare(link);
     const sent = await v.send(linkSent);
     await v.shortLink!('claim', sent.claimLink!);
     await v.shortLink!('address', v.address!(), { make: true });

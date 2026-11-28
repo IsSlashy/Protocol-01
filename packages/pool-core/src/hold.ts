@@ -10,7 +10,10 @@
  * D60: one withdrawal is exempt, the one to the wallet that made every deposit now in its hold (ownNotTiedTo below):
  * the chain ties that wallet to the deposit whatever the timing, so the hold would cost days and hide nothing.
  * D61: the funder of a deposit wallet is not such a wallet; a payout to it is held.
- * D59: no cap on the wait of old money; a large payment from it leaves by the forced send.
+ * D59: no cap on the wait of old money.
+ * D63, D64 (founder 2026-11-28): no switch on traffic; the time part keeps its FIXED cap (HOLD_SPREAD_SECONDS, lowered
+ * only by a founder decision). A payment to someone else is never forced: the wallet queues it and sends it when its
+ * hold ends. Only the user's own money (a withdrawal to an own wallet, a move) can be taken back before.
  *
  * The problem: at low traffic a receiver, or any reader of the chain, matches a payment to the deposit that came
  * just before it. The rule: after each deposit of the user, the wallet holds its payments until BOTH

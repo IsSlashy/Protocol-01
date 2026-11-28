@@ -400,14 +400,16 @@ describe('the forced send (D39): explicit, recorded on the device only, like any
     expect(await holdLog(A.storage)).toEqual([]);
   }, 600_000);
 
-  it('with them, the held payment leaves and lands; the device keeps the fact and the reason, the plan says it was forced', async () => {
+  it('with them, a held move of the user\'s own money leaves and lands; the device keeps the fact and the reason, the plan says it was forced', async () => {
     const W = world();
     const A = W.mk();
     const B = W.mk();
     await added(W, A);
     const text = await requestOf(B);
     W.setClock(W.clock() + 7_200);
-    const plan = A.wal.planPayment({ to: { kind: 'request', text }, amountLamports: PAY });
+    // D64 (founder 2026-11-28): forced only for the user's own money; a move into another balance of the user (a
+    // request it made, planned with ownRequest) is one. Until part 6 this test forced a payment to someone's request
+    const plan = A.wal.planPayment({ to: { kind: 'request', text }, amountLamports: PAY, ownRequest: true });
     expect(plan.guard.verdict).toBe('hold');
     const pp = await A.wal.prepare(plan, { forceHeld: force(plan.id) });
     expect(pp.plan.guard.verdict).toBe('send');
@@ -427,14 +429,14 @@ describe('the forced send (D39): explicit, recorded on the device only, like any
     for (const d of ds) expect(d.kind === 'guardDecision' && d.verdict).toBe('send');
   }, 600_000);
 
-  it('the force covers the hold only: it is for this plan, and a payment that is not held records nothing', async () => {
+  it('the force covers the hold only: it is for this plan, and a move that is not held records nothing', async () => {
     const W = world();
     const A = W.mk();
     const B = W.mk();
     const { at } = await added(W, A);
     const text = await requestOf(B);
     await through(W, A, at);
-    const plan = A.wal.planPayment({ to: { kind: 'request', text }, amountLamports: PAY });
+    const plan = A.wal.planPayment({ to: { kind: 'request', text }, amountLamports: PAY, ownRequest: true });
     expect(plan.guard.verdict).toBe('send');
     const pp = await A.wal.prepare(plan, { forceHeld: force(plan.id) });
     expect(pp.plan.guard.forced).toBeUndefined();
@@ -463,7 +465,8 @@ describe('the forced send (D39): explicit, recorded on the device only, like any
       const { at } = await added(W, A);
       const text = await requestOf(B);
       if (forced) { others(W, 40); await rowAndSync(W, A); W.setClock(W.clock() + 7_200); } else await through(W, A, at);
-      const plan = A.wal.planPayment({ to: { kind: 'request', text }, amountLamports: PAY });
+      // (D64: a forced send is a move of the user's own money, so both runs are moves)
+      const plan = A.wal.planPayment({ to: { kind: 'request', text }, amountLamports: PAY, ownRequest: true });
       expect(plan.guard.verdict).toBe(forced ? 'hold' : 'send');
       const before = W.requests.length;
       const pp = await A.wal.prepare(plan, forced ? { forceHeld: force(plan.id) } : {});
@@ -487,7 +490,7 @@ describe('the forced send (D39): explicit, recorded on the device only, like any
 });
 
 describe('the request rule (D45): money added after a request is never ready for that request', () => {
-  it('the wallet keeps the moment it first saw a request, also when it could not pay yet and across a reload; the deposit made after it stays held for it, and only the forced send pays', async () => {
+  it('the wallet keeps the moment it first saw a request, also when it could not pay yet and across a reload; the deposit made after it stays held for it, and since D64 nothing pays it', async () => {
     const W = world();
     const storage = new MemoryStore();
     const A = W.mk({ storage });
@@ -527,11 +530,17 @@ describe('the request rule (D45): money added after a request is never ready for
     const plain = Buffer.from(sha256(new TextEncoder().encode(`P01/v2/reqseen\0${text.trim()}`)).subarray(0, 12)).toString('hex');
     expect(rows.length).toBeGreaterThan(0);
     expect(rows).not.toContain(plain);
-    // the forced send pays it
-    const pp = await A2.wal.prepare(again, { forceHeld: { ack: HOLD_FORCE_ACK, planId: again.id, reason: 'the user confirmed the dialog' } });
-    const r = await A2.wal.send(pp, { waitLandingMs: 30_000 });
-    expect(r.slot).toBeGreaterThan(0n);
-    expect(await holdLog(storage)).toEqual([{ planId: again.id, at: W.clock(), reason: 'the user confirmed the dialog' }]);
+    // D64 (founder 2026-11-28): until part 6 the forced send paid it. It is refused now (a request is someone else's),
+    // and a caller that calls this request its own move (ownRequest) does not get it forced either: this device saw it
+    // as a payment request, so it answers that request (D47) and stays held
+    const no = await A2.wal.prepare(again, { forceHeld: { ack: HOLD_FORCE_ACK, planId: again.id, reason: 'the user confirmed the dialog' } }).then(() => null, (x: unknown) => x);
+    expect(no).toBeInstanceOf(HoldForceError);
+    expect(no).toMatchObject({ code: 'force-own-only' });
+    const asMove = A2.wal.planPayment({ to: { kind: 'request', text }, amountLamports: PAY, ownRequest: true });
+    expect(asMove.guard.hold).toEqual({ state: 'held', others: 40, of: 40, held: 1, afterRequest: true });
+    await expect(A2.wal.prepare(asMove, { forceHeld: { ack: HOLD_FORCE_ACK, planId: asMove.id, reason: 'the user confirmed the dialog' } })).rejects.toMatchObject({ code: 'force-own-only' });
+    expect(A2.events.some((e) => e.kind === 'proofStarted' || e.kind === 'holdForced')).toBe(false);
+    expect(await holdLog(storage)).toEqual([]);
   }, 600_000);
 
   it('money added more than an hour before the request was seen pays it once its own hold is over; an earlier sighting handed in by the caller counts', async () => {

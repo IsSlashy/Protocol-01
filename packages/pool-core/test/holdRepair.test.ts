@@ -222,9 +222,11 @@ describe('the wallet: what the device keeps (security L3, L4; correctness L7)', 
     expect(JSON.parse(new TextDecoder().decode((await storage.get('wallet:hold-log'))!))).toEqual([]);
     await A.wal.deposit(SOL, signerOf(W));
     await rowAndSync(W, A);
-    for (let i = 0; i < 5; i++) A.wal.requestSeen(await requestOf(W));
+    for (let i = 0; i < 6; i++) A.wal.requestSeen(await requestOf(W));
+    // D64 (founder 2026-11-28): the forced send is for the user's own money only; a move into another balance of the
+    // user (ownRequest) is one, and is not kept as a request seen. Until part 6 this forced a payment to a request
     const text = await requestOf(W);
-    const plan = A.wal.planPayment({ to: { kind: 'request', text }, amountLamports: PAY });
+    const plan = A.wal.planPayment({ to: { kind: 'request', text }, amountLamports: PAY, ownRequest: true });
     await A.wal.send(await A.wal.prepare(plan, { forceHeld: { ack: 'send now: this payment can be matched to the money I added', planId: plan.id, reason: 'test' } }), { waitLandingMs: 30_000 });
     expect(await size('wallet:reqseen')).toBe(32_768);
     expect(await size('wallet:hold-log')).toBe(65_536);
@@ -238,7 +240,7 @@ describe('the wallet: what the device keeps (security L3, L4; correctness L7)', 
     await C.wal.sync();
     await C.wal.deposit(SOL, signerOf(W));
     await rowAndSync(W, C);
-    const again = C.wal.planPayment({ to: { kind: 'request', text: await requestOf(W) }, amountLamports: PAY });
+    const again = C.wal.planPayment({ to: { kind: 'request', text: await requestOf(W) }, amountLamports: PAY, ownRequest: true });
     const r = await C.wal.send(await C.wal.prepare(again, { forceHeld: { ack: 'send now: this payment can be matched to the money I added', planId: again.id, reason: 'test' } }), { waitLandingMs: 30_000 });
     expect(r.slot).toBeGreaterThan(0n);
     expect(C.events.filter((e) => e.kind === 'holdForced')).toEqual([{ kind: 'holdForced', planId: again.id, at: W.clock(), notKept: true }]);
@@ -282,14 +284,15 @@ describe('the wallet: what the device keeps (security L3, L4; correctness L7)', 
     await A.wal.deposit(SOL, signerOf(W));
     await rowAndSync(W, A);
     const text = await requestOf(W);
-    const first = A.wal.planPayment({ to: { kind: 'request', text }, amountLamports: PAY });
+    // (D64: forced, so a move into another balance of the user: a request planned with ownRequest)
+    const first = A.wal.planPayment({ to: { kind: 'request', text }, amountLamports: PAY, ownRequest: true });
     let last = first;
-    for (let i = 0; i < 300; i++) last = A.wal.planPayment({ to: { kind: 'request', text }, amountLamports: PAY });
+    for (let i = 0; i < 300; i++) last = A.wal.planPayment({ to: { kind: 'request', text }, amountLamports: PAY, ownRequest: true });
     const force = (planId: string) => ({ ack: 'send now: this payment can be matched to the money I added', planId, reason: 'test' });
     await expect(A.wal.prepare(first, { forceHeld: force(first.id) })).rejects.toMatchObject({ code: 'plan' });
     const pp = await A.wal.prepare(last, { forceHeld: force(last.id) });
     // a plan being prepared survives any number of later plans
-    for (let i = 0; i < 300; i++) A.wal.planPayment({ to: { kind: 'request', text }, amountLamports: PAY });
+    for (let i = 0; i < 300; i++) A.wal.planPayment({ to: { kind: 'request', text }, amountLamports: PAY, ownRequest: true });
     const r = await A.wal.send(pp, { waitLandingMs: 30_000 });
     expect(r.slot).toBeGreaterThan(0n);
   }, 600_000);

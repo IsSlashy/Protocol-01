@@ -9,7 +9,7 @@
  */
 import { describe, expect, it } from 'vitest';
 import { HOLD_FORCE_ACK, HOLD_SPREAD_SECONDS } from '../src/constants.js';
-import { GuardHoldError } from '../src/wallet.js';
+import { GuardHoldError, HoldForceError } from '../src/wallet.js';
 import { crowd, fresh, world } from './world.js';
 
 const SOL = 1_000_000_000n;
@@ -62,10 +62,12 @@ describe('D59: old money, no cap; the view says that the amount is what holds th
     expect(hold(600_000_000n)).toEqual({ state: 'held', others: 0, of: 40, held: 1, afterRequest: false, oldMoney: true });
     // the balance card (the smallest payment) is ready: the money is old AND its count is reached
     expect(A.wal.moneyHold()).toEqual({ state: 'ready', others: 40, of: 40, held: 0, afterRequest: false });
-    // the way out is the forced send, with the same confirmation as any held payment
-    const forced = await A.wal.prepare(big, { forceHeld: { ack: HOLD_FORCE_ACK, planId: big.id, reason: 'the user confirmed the dialog' } });
-    expect(forced.plan.guard).toMatchObject({ forced: true, verdict: 'send', hold: { state: 'held', oldMoney: true } });
-    forced.cancel();
+    // D64 (founder 2026-11-28): a payment to someone else from old money is never forced either: the confirmation is
+    // refused, nothing is proved, and it waits in the queue (until part 6 the forced send was its way out)
+    const refused = await A.wal.prepare(big, { forceHeld: { ack: HOLD_FORCE_ACK, planId: big.id, reason: 'the user confirmed the dialog' } }).then(() => null, (x: unknown) => x);
+    expect(refused).toBeInstanceOf(HoldForceError);
+    expect(refused).toMatchObject({ code: 'force-own-only' });
+    expect(A.events.some((e) => e.kind === 'proofStarted' || e.kind === 'holdForced')).toBe(false);
     // a new deposit on its way (signed, in no row yet): nothing is said to be old while it is
     const dep2 = fresh();
     await A.wal.deposit(SOL / 10n, { address: dep2.toBase58(), sendDeposit: async (d, x) => W.sim.deposit(dep2.toBytes(), d, x) });
