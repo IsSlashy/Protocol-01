@@ -89,3 +89,39 @@ test('F-A: a second build on the same glue is refused: the glue keeps its first 
   started.initSync({ module: new WebAssembly.Module(BYTES) });
   await assert.rejects(build(started).load(2), /freshly imported glue/);
 });
+
+test('F-B: a refusal of the blob drops the build: the next proof is refused by the loader and the memory is zero-filled', { timeout: 60_000 }, async () => {
+  const glue = await freshGlue();
+  const b = build(glue);
+  const entry = await b.load(4);
+  const memory = glue.initSync().memory;
+  let refusal = null;
+  try {
+    entry.vjs_prove(...REFUSED);
+  } catch (e) {
+    refusal = e;
+  }
+  assert.ok(refusal instanceof Error && !(refusal instanceof WebAssembly.RuntimeError), `an Error of the blob, not a trap: ${refusal}`);
+  assert.throws(() => entry.vjs_prove(...REFUSED), /not loaded/);
+  // dispose() hands every caller the one teardown: it settles once the memory is zero-filled.
+  await b.dispose();
+  assert.equal(nonZero(memory), 0);
+});
+
+test('F-B: a JS exception out of the proving call (an engine stack overflow, an import that throws) drops the build', { timeout: 60_000 }, async () => {
+  const real = await freshGlue();
+  const overflow = new RangeError('Maximum call stack size exceeded');
+  const glue = {
+    ...real,
+    vjs_prove_mt: () => {
+      throw overflow;
+    },
+  };
+  const b = build(glue);
+  const entry = await b.load(4);
+  const memory = real.initSync().memory;
+  assert.throws(() => entry.vjs_prove(...REFUSED), (e) => e === overflow);
+  assert.throws(() => entry.vjs_prove(...REFUSED), /not loaded/);
+  await b.dispose();
+  assert.equal(nonZero(memory), 0);
+});

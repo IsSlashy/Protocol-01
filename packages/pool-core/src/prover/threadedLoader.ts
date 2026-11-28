@@ -18,8 +18,11 @@
  *
  * Failure: a pool thread whose call traps reports itself to the blob (`mt_worker_died`); the proof in flight still
  * completes on the other threads, and this loader then drops the build, so the next proof is refused here and the
- * runtime goes back to the single-thread blob. A trap on the proving thread throws out of `vjs_prove`; the loader drops
- * the build before rethrowing.
+ * runtime goes back to the single-thread blob. Any exception out of `vjs_prove` drops the build before it is rethrown:
+ * a trap leaves the instance where it stopped, a JS exception (an import that threw, an engine stack overflow) abandons
+ * the blob's frames in the same way (the pool's job lock and the proof's heap with them), and a refusal of the blob (a
+ * witness it does not accept) is not told apart from those (D22 review F-B, 2026-11-28). So after a refusal too the
+ * next proof goes to the single-thread blob.
  *
  * One glue per build: a wasm-bindgen glue keeps the first instance it was given (its `initSync` returns that one ever
  * after), and `dispose()` zero-fills that instance's memory. Each `threadedBuild` therefore needs a freshly imported
@@ -28,6 +31,7 @@
  * What is zeroed: the blob zeroes its heap blocks as they are freed, the stack of every thread after its work and the
  * OS source's scratch (v2/wasm-mt/src/wipe.rs). Nothing of that runs after a trap, so `dispose()` ends the pool workers
  * and then fills the whole shared memory with zeros. Not zeroed by this file: the caller's own copy of the witness.
+ * `dispose()` hands every caller the one teardown: it settles when the pool workers are ended and the memory is zero.
  */
 
 /** One thread count for every client (D38). Provisional until the web lane has measured it in browsers. */
@@ -171,6 +175,8 @@ export function threadedBuild(deps: MtDeps): MtBuild {
   let starting: ((e: Error) => void)[] = [];
   let degraded = false;
 
+  let teardown: Promise<void> | null = null;
+
   const pause = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 
   function startWorker(module: WebAssembly.Module, mem: WebAssembly.Memory): Promise<void> {
@@ -196,8 +202,13 @@ export function threadedBuild(deps: MtDeps): MtBuild {
     });
   }
 
-  async function dispose(): Promise<void> {
-    if (state === 'disposed') return;
+  /** The one teardown of this build: every call, the first and the later ones, gets the same promise. */
+  function dispose(): Promise<void> {
+    if (!teardown) teardown = end();
+    return teardown;
+  }
+
+  async function end(): Promise<void> {
     state = 'disposed';
     const [g, mem, ws, gone, pending] = [glue, memory, workers, exited, starting];
     glue = null;
@@ -235,8 +246,8 @@ export function threadedBuild(deps: MtDeps): MtBuild {
     try {
       proof = glue.vjs_prove_mt(witness, pub, deployment, submitter, profile);
     } catch (e) {
-      // A trap leaves the instance where it stopped: the build is over. A refusal (an Error of the blob) is not a trap.
-      if (e instanceof WebAssembly.RuntimeError) void dispose();
+      // Whatever was thrown, the build is over (see the file's comment, Failure).
+      void dispose();
       throw e;
     }
     // A pool thread died during this proof: the proof is whole (its stage ran again on this thread), the build is not.
