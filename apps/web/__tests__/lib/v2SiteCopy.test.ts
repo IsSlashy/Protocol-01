@@ -94,8 +94,10 @@ describe('v2site: the status, the figures and the wording rules', () => {
     expect(en.v2site.docs.today3).not.toMatch(/^Sends leave at once/);
     expect(en.v2site.docs.today3).toMatch(/A payment from money you just added is held until a secret number of other wallets \(at most 40\) have added money and a secret length of time has passed/);
     expect(en.v2site.docs.today3).toMatch(/days or weeks/);
-    // the forced send is said with what it costs
-    expect(en.v2site.docs.today3).toMatch(/You can always send at once: the app then asks you to confirm that the receiver may match the payment to your deposit/);
+    // D63, D64 (founder 2026-11-28): a held payment is queued and a payment to someone else is never sent sooner
+    expect(en.v2site.docs.today3).toMatch(/One click queues a payment from it: Styx sends it by itself when the hold ends, while Styx is open on this device/);
+    expect(en.v2site.docs.today3).toMatch(/A payment to someone else is never sent before its hold ends/);
+    expect(fr.v2site.docs.today3).toMatch(/Un paiement vers quelqu’un d’autre ne part jamais avant la fin de son attente/);
     expect(en.v2site.docs.today3).toMatch(/could pair your payment with your deposit/);
     expect(fr.v2site.docs.today3).toMatch(/dont l’attente est terminée part tout de suite/);
     expect(fr.v2site.docs.today3).toMatch(/est retenu jusqu’à ce qu’un nombre secret d’autres wallets \(40 au plus\)/);
@@ -109,6 +111,26 @@ describe('v2site: the status, the figures and the wording rules', () => {
     for (const d of [en.v2site.docs, fr.v2site.docs]) for (const s of [d.today3, d.today4]) expect(s).not.toMatch(/people|personnes/);
     // no promise, no figure of odds, no date for the end of a hold
     for (const d of [en.v2site.docs, fr.v2site.docs]) for (const s of [d.today3, d.today4]) expect(s).not.toMatch(/cannot be (linked|matched)|guarantee|garanti|perfect|parfait|audited|audité|\d ?%/i);
+  });
+
+  it('part 6 (D63, D64, D65; 2026-11-28): no sentence of the docs or of the app\'s limits offers to send a payment to someone else at once; only the user\'s own money is taken back, after a confirmation; a request paid with money added after it is said plainly', () => {
+    const d = en.v2site.docs;
+    const f = fr.v2site.docs;
+    for (const s of [d.today3, d.today4, d.today8, en.v2.page.limit4Body, en.v2.page.limit4Row1Value]) expect(s).not.toMatch(/You can always send at once|at once if you confirm|sent at once|send at once/);
+    for (const s of [f.today3, f.today4, f.today8, fr.v2.page.limit4Body, fr.v2.page.limit4Row1Value]) expect(s).not.toMatch(/envoyer tout de suite|tout de suite si vous le confirmez|envoyé tout de suite/);
+    expect(d.today4).toMatch(/Only a withdrawal to the wallet you connected, or to a wallet you deposited from, can be taken back before its hold ends/);
+    expect(d.today4).toMatch(/A withdrawal to a wallet you withdrew to before, or to a wallet that funded your deposits, waits for its hold like a payment/);
+    expect(f.today4).toMatch(/Seul un retrait vers le portefeuille connecté, ou vers un portefeuille depuis lequel vous avez déposé, peut être repris avant la fin de son attente/);
+    expect(d.today8).toMatch(/it is queued and leaves once the hold ends\. A request cannot be paid that way/);
+    expect(f.today8).toMatch(/il est mis en file d’attente et part à la fin de l’attente\. Une demande ne peut pas être payée ainsi/);
+    expect(en.v2.page.limit4Body).toMatch(/A payment to someone else is never sent before its hold ends; only your own money can leave sooner, after a confirmation/);
+    expect(fr.v2.page.limit4Body).toMatch(/Un paiement vers quelqu’un d’autre ne part jamais avant la fin de son attente ; seul votre propre argent peut partir plus tôt, après une confirmation/);
+    // D63: the queue leaves only while the app is open, with an estimate made of public traffic
+    for (const s of [d.today3, en.v2.page.limit4Body]) expect(s).toMatch(/while Styx is open on this device, and shows a rough estimate of when, made from public traffic only/);
+    for (const s of [f.today3, fr.v2.page.limit4Body]) expect(s).toMatch(/tant que Styx est ouvert sur cet appareil, et montre une estimation grossière du moment, faite à partir du seul trafic public/);
+    // D65 (open, the interim): the plain statement, no promise of a later way
+    expect(en.v2.page.limit4Body).toMatch(/so the app does not queue such a payment: to pay a request privately, the money must already be in your balance before the request/);
+    expect(fr.v2.page.limit4Body).toMatch(/pour payer une demande en privé, l’argent doit déjà être dans votre solde avant la demande/);
   });
 
   it('the figures of the rewritten lines are the core\'s: at most 40 other wallets, 20 for the notice', () => {
@@ -144,19 +166,21 @@ describe('the app and home v2 words after point 82 and the launch (2026-10-07)',
       expect(d.limit4Row3Value).not.toMatch(/held|retenu/);
     }
     expect(en.v2.page.limit4Body).toMatch(/^Money you just added is held: a payment or a withdrawal from it waits until/);
-    expect(en.v2.page.limit4Body).toMatch(/unless you confirm that you want it sent at once/);
+    expect(en.v2.page.limit4Body).not.toMatch(/unless you confirm/);
+    expect(en.v2.page.limit4Body).toMatch(/One click queues such a payment/);
     expect(en.v2.page.limit4Body).toMatch(/Money past its hold leaves at once/);
     expect(en.v2.page.limit4Body).not.toMatch(/(^|\. )Sends leave at once/);
     expect(fr.v2.page.limit4Body).toMatch(/^L’argent que vous venez d’ajouter est retenu/);
     expect(fr.v2.page.limit4Body).toMatch(/L’argent dont l’attente est terminée part tout de suite/);
-    // what a forced send gives up is said
-    expect(en.v2.page.limit4Body).toMatch(/a payment you send at once has no hold against that/);
+    // what a withdrawal taken back sooner gives up is said (D64: only the user's own money leaves sooner)
+    expect(en.v2.page.limit4Body).toMatch(/a withdrawal taken back sooner has no hold against that/);
     // D53's wording and D57's limit are stated: the count is of wallets able to pay; a request issued again is a new one
     expect(en.v2.page.limit4Body).toMatch(/The hold counts only the wallets that could pay the amount, so a large payment can stay held much longer than a small one/);
     expect(en.v2.page.limit4Body).toMatch(/a receiver, or a partner site, that sends its request again in another form starts a new one/);
     expect(fr.v2.page.limit4Body).toMatch(/un destinataire, ou un site partenaire, qui renvoie sa demande sous une autre forme en commence une nouvelle/);
     // the three rows are about the hold first, then the notice
-    expect(en.v2.page.limit4Row1Value).toMatch(/held; sent at once only after you confirm/);
+    expect(en.v2.page.limit4Row1Value).toBe('held; queued, it leaves when the hold ends');
+    expect(fr.v2.page.limit4Row1Value).toBe('retenu ; mis en file d’attente, il part à la fin de l’attente');
     expect(en.v2.page.limit4Row3Value).toBe('a one-line notice, the send leaves at once');
     for (const d of [en.v2.page, fr.v2.page]) expect(`${d.limit4Body} ${d.limit4Row1Key} ${d.limit4Row1Value} ${d.limit4Row2Key} ${d.limit4Row2Value} ${d.limit4Row3Key}`).not.toMatch(/people|personnes|cannot be (linked|matched)|guarantee|garanti|perfect|parfait|audited|audité|[–—]/i);
   });

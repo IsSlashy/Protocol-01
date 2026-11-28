@@ -24,13 +24,30 @@ describe('the docs say the hold is not released yet', () => {
   it('the changelog has the entry, as drafts, with what it rests on and no claim of a launch or of use', () => {
     expect(entry).toMatch(/not on devnet, not read by counsel/);
     expect(entry).toMatch(/Every sentence here is a draft/);
-    for (const part of [/Money you just added is held/, /your whole balance is held again, older money included/, /One confirmation sends one payment/, /with no limit to the wait/, /a payment made in parts is counted part by part/, /A withdrawal to the very wallet a deposit was made from is not held/, /A wallet that funded your deposit wallet, the wallet you connected and an address you paid before are held like any payee/]) expect(entry).toMatch(part);
+    for (const part of [/Money you just added is held/, /your whole balance is held again, older money included/, /One confirmation sends one withdrawal or move/, /with no limit to the wait/, /a payment made in parts is counted part by part/, /A withdrawal to the very wallet a deposit was made from is not held/, /A wallet that funded your deposit wallet, the wallet you connected and an address you paid before are held like any payee/]) expect(entry).toMatch(part);
     // the figures are simulations, said so, with their date and their log
     expect(entry).toMatch(/in simulation only/);
     expect(entry).toMatch(/2026-11-19, internal log p4\/fg-adversary\.json/);
     expect(entry).toMatch(/Nothing was measured on a live pool/);
     expect(entry).not.toMatch(/[–—]|\p{Extended_Pictographic}/u);
     expect(entry).not.toMatch(/perfect|audited|untraceable|unlinkable|anonymous|guarantee|launched|live on mainnet|users? (use|rely)|\bpeople\b/i);
+  });
+
+  it('part 6 (D63, D64, D65; 2026-11-28): the entry says the queue, the take-back of own money only, the public estimate and the interim answer for a request, and no longer that any payment can be sent at once', () => {
+    expect(entry).toMatch(/\*\*A payment from money under its hold is queued with one click\.\*\*/);
+    expect(entry).toMatch(/A payment to someone else \(an address, a request, a link\) is never sent before its hold ends: no screen offers it, and the core refuses it/);
+    expect(entry).toMatch(/\*\*Only your own money can leave sooner, after a confirmation\.\*\*/);
+    expect(entry).toMatch(/\*\*An arrival estimate, from public traffic only\.\*\*/);
+    expect(entry).toMatch(/never your deposit, its time, the count since it or the hold's secrets/);
+    expect(entry).toMatch(/It is an estimate, not a promise/);
+    expect(entry).toMatch(/This is an interim answer to an open question/);
+    expect(entry).not.toMatch(/You can always send at once|at once after the confirmation|or at once if you confirm|A payment sent at once/);
+    // the white paper and the claims say the same, still under "not released yet"
+    const wp = doc('WHITEPAPER-v2.md');
+    expect(wp).not.toMatch(/unless you confirm that you want it sent at once/);
+    expect(wp).toMatch(/a payment to someone else is never sent sooner, and only your own withdrawal or move can be/);
+    const claims = doc('CLAIMS-v2.md');
+    expect(claims).not.toMatch(/or leaves at once after a confirmation|for a withdrawal sent at once after the confirmation|only as a send the user confirms/);
   });
 
   it('the standing sections say what is released today, and point to the entry', () => {
