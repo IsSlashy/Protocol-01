@@ -39,6 +39,8 @@ function schedWallet(g: GuardVerdict) {
     send: vi.fn(async () => (order.push('send'), { planId: 'x', attempts: 1, slot: 9n })),
     deposit: vi.fn(async () => (order.push('deposit'), 'sig')),
     requestSeen: vi.fn(() => (order.push('requestSeen'), 1)),
+    // a core with the hold on money just added, as every screen asks D65 on that ground
+    moneyHold: vi.fn(() => view()),
     holdEstimate: vi.fn(() => ({ days: 9, able: 30 })),
     on: vi.fn(() => () => {}),
   };

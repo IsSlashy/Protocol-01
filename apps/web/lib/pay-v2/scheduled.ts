@@ -24,8 +24,9 @@ import { seeRequest } from "./requestSight";
  * deposit counts as made after it (D47) whenever the send is planned, also after a reload hours later.
  * D65 (founder 2026-11-28, OPEN; the interim, reading (a)): a request that money added after it would pay can never
  * leave (D47, D64), so the queue does not keep it. It asks pool-core requestFunding (through lib/pay-v2/hold.ts
- * requestRefused), the one decision point: a send that would deposit for a request stops before anything is seen,
- * deposited or planned, and a queued request whose hold says money came after it stops at that look. Both end as
+ * requestRefused), the one decision point: a send that would deposit for a request, from a wallet that holds money
+ * just added (moneyHold, the screens' own ground), stops before anything is seen, deposited or planned, and a queued
+ * request whose hold says money came after it stops at that look. Both end as
  * 'failed' with the code 'money-after-request', whose line says that the money must already be in the balance before
  * the request; nothing was sent, and the saved copy goes with the run.
  *
@@ -214,8 +215,10 @@ export function scheduleSend(o: {
   async function run() {
     // a payment that answers a request shown to this device (a move pays the caller's own request: not one)
     const toRequest = o.to.kind === "request" && !o.ownMove;
-    // D65 (open, the interim): what this send would deposit comes after the request and could never pay it
-    if (o.pieces.length > 0 && requestRefused({ request: toRequest, addsMoney: true })) throw moneyAfterRequest();
+    // D65 (open, the interim): what this send would deposit comes after the request and could never pay it. Asked on
+    // the ground the Send card and the pair tab ask it: a wallet that holds money just added (moneyHold). A core with
+    // no hold has no request rule, and those screens offer its deposit: refusing it here failed the press they offered
+    if (o.pieces.length > 0 && !!wallet.moneyHold && requestRefused({ request: toRequest, addsMoney: true })) throw moneyAfterRequest();
     // D45, D47: the wallet learns of the request before any deposit of this send, whenever the send is planned, with
     // the first sight the page kept if it saw the request before a balance was open (requestSight.ts)
     const seenAt = toRequest && o.to.kind === "request" ? seeRequest(wallet, o.to.text) : undefined;

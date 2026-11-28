@@ -44,6 +44,8 @@ function schedWallet(guards: (GuardVerdict | 'insufficient')[]) {
     createRequest: vi.fn(),
     deposit: vi.fn(async () => (order.push('deposit'), 'sig')),
     requestSeen: vi.fn((_text: string, at?: number) => (order.push('requestSeen'), at ?? 1_000)),
+    // a core with the hold on money just added (D65's refusal of a deposit for a request is asked on that ground)
+    moneyHold: vi.fn(() => view()),
     on: vi.fn((l: (e: { kind: string }) => void) => (listeners.add(l), () => listeners.delete(l))),
     emit: () => [...listeners].forEach((l) => l({ kind: 'noteReady' })),
   };
@@ -154,6 +156,25 @@ describe('the first sight of a request with no balance open (security review M1)
     expect(m.order.slice(0, 2)).toEqual(['deposit', 'plan']);
     run.cancel();
     await run.done;
+  });
+
+  it('D65 (open, the interim): the queue refuses on the same ground as the Send card and the pair tab, a wallet that holds money just added (moneyHold); a core with no hold (no moneyHold) deposits for the request those screens offered, and it leaves', async () => {
+    const REQ: Payee = { kind: 'request', text: 'req-text' };
+    // a wallet with the hold: refused before anything is seen, deposited or planned
+    const held = schedWallet([HELD]);
+    Object.assign(held, { moneyHold: vi.fn(() => view()) });
+    const s1: ScheduleState[] = [];
+    await scheduleSend({ wallet: held, signer, to: REQ, amountLamports: 5n, pieces: [10n], onState: (s) => s1.push(s), recheckMs: 3_600_000 }).done;
+    expect(held.order).toEqual([]);
+    expect(s1.at(-1)).toMatchObject({ phase: 'failed', deposited: false, error: { code: 'money-after-request' } });
+    // a core with no hold has no request rule (D47 is the hold's): the Send card shows the deposit and its button
+    // (oneGoRequest needs moneyHold), so the queue makes that deposit, plans after it and sends
+    const old = schedWallet([SEND]);
+    delete (old as { moneyHold?: unknown }).moneyHold;
+    const s2: ScheduleState[] = [];
+    await scheduleSend({ wallet: old, signer, to: REQ, amountLamports: 5n, pieces: [10n], onState: (s) => s2.push(s), recheckMs: 3_600_000 }).done;
+    expect(old.order).toEqual(['requestSeen', 'deposit', 'plan', 'prepare', 'send']);
+    expect(s2.map((s) => s.phase)).toEqual(['depositing', 'leaving', 'sent']);
   });
 });
 
