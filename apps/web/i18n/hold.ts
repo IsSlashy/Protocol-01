@@ -105,7 +105,7 @@ export const holdEn = {
   force: {
     title: 'Take it back now, before the hold ends?',
     giveUpOwn: 'The money you added is still held. If this withdrawal leaves now, anyone who reads the chain may link it to your deposit by its time and its amount. Both are public, so the wallet you withdraw to may be tied to the wallet your deposit came from.',
-    giveUpOwnOld: 'This money is past the time part of its hold; what holds this withdrawal is its amount. If it leaves now, anyone who reads the chain sees an amount that few other wallets could have paid. That narrows down where it can come from, and may tie the wallet you withdraw to to the wallet your deposit came from.',
+    giveUpOwnOld: 'This money is past the time part of its hold; what holds this withdrawal is its amount. If it leaves now, anyone who reads the chain sees an amount that few other wallets could have paid. That narrows down where it can come from, and may tie the wallet your deposit came from to the wallet you withdraw to.',
     giveUpMove: 'Money added to the other balance is still held. If it moves now, anyone who reads the chain may match the move to that deposit by its time. A payment made soon after from the balance open here could then be traced back to that deposit more easily.',
     exitWait: 'After you confirm, it may still wait up to {minutes} minutes before it leaves. You can stop it while it waits.',
     keepOwn: 'Nothing else changes: the same withdrawal, the same fee.',
