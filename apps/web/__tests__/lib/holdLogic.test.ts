@@ -1,7 +1,11 @@
 import { describe, expect, it, vi } from 'vitest';
 import { HOLD_COUNT_MAX, HOLD_FORCE_ACK } from '@protocol-01/pool-core';
 import en from '@/i18n/en';
-import { canForce, FORCE_REASON, FORCE_SENTENCE, forceHeldFor, holdShown, holdWords, moneyHeld, ownMoney, queueWords } from '@/lib/pay-v2/hold';
+import { canForce, FORCE_REASON, FORCE_SENTENCE, forceHeldFor, holdShown, holdWords, moneyHeld, ownMoney, queueWords, refusedRequest, requestRefused } from '@/lib/pay-v2/hold';
+import { errorKey } from '@/lib/pay-v2/errors';
+import { requestFunding } from '@protocol-01/pool-core';
+import { readFileSync } from 'node:fs';
+import path from 'node:path';
 import { scheduleSend, type ScheduleState } from '@/lib/pay-v2/scheduled';
 import type { GuardVerdict, HoldView, PaymentPlan, Payee, StyxWalletView } from '@/lib/pay-v2/core';
 
@@ -102,6 +106,38 @@ describe('the queue\'s words (D63): a function of the hold\'s public state and t
     for (const others of [1, 17, 39, 40]) for (const held of [0, 1, 6]) expect(queueWords(t, view({ others, held }), e)).toEqual(a);
     expect(queueWords(t, { ...view(), k: 23, waitSeconds: 4_000, endsAt: 1_800_000_000 } as HoldView, e)).toEqual(a);
     expect(JSON.stringify(a)).not.toMatch(/\b(0|19|23|4000|1800000000)\b/);
+  });
+});
+
+describe('D65 (founder 2026-11-28, OPEN; the interim): the screens ask pool-core requestFunding, and nothing else', () => {
+  it('requestRefused is pool-core\'s verdict, case by case; refusedRequest reads the hold\'s view', () => {
+    for (const request of [false, true]) for (const addsMoney of [undefined, false, true]) for (const afterRequest of [undefined, false, true]) {
+      const x = { request, ...(addsMoney === undefined ? {} : { addsMoney }), ...(afterRequest === undefined ? {} : { afterRequest }) };
+      expect(requestRefused(x), JSON.stringify(x)).toBe(requestFunding(x).verdict === 'refuse');
+    }
+    expect(requestRefused({ request: true, addsMoney: true })).toBe(true);
+    expect(requestRefused({ request: true, afterRequest: true })).toBe(true);
+    expect(requestRefused({ request: true })).toBe(false);
+    expect(requestRefused({ request: false, addsMoney: true, afterRequest: true })).toBe(false);
+    expect(refusedRequest(view({ afterRequest: true }))).toBe(true);
+    for (const v of [view(), view({ state: 'ready', afterRequest: true }), null, undefined]) expect(refusedRequest(v)).toBe(false);
+    // the screen's words follow it: the request line, no queue
+    expect(holdShown(view({ afterRequest: true }))).toEqual({ kind: 'after-request' });
+    expect(queueWords(t, view({ afterRequest: true }), { days: 9, able: 30 })).toBeNull();
+  });
+
+  it('no screen decides the request case on its own: the Send card, the pair tab and the queue read refusedRequest or requestRefused, never the view\'s flag', () => {
+    const web = path.resolve(__dirname, '../..');
+    const code = (f: string) => readFileSync(path.join(web, f), 'utf8').replace(/\{\/\*[\s\S]*?\*\/\}/g, '').replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '');
+    for (const f of ['components/pay/v2/FreeAmountSend.tsx', 'components/embed/PairPage.tsx', 'lib/pay-v2/scheduled.ts']) {
+      // the one read left is the queue handing the view's flag to the decision point
+      expect(code(f).replaceAll('afterRequest: held.afterRequest', ''), f).not.toMatch(/\.afterRequest\b/);
+      expect(code(f), f).not.toMatch(/kind === "request" && !!wallet\?\.moneyHold/);
+    }
+    expect(code('components/pay/v2/FreeAmountSend.tsx')).toMatch(/requestRefused\(\{ request: recipient\?\.kind === "request", addsMoney: true \}\)/);
+    expect(code('components/embed/PairPage.tsx')).toMatch(/requestRefused\(\{ request: true, addsMoney: true \}\)/);
+    expect(code('lib/pay-v2/scheduled.ts')).toMatch(/requestRefused\(\{ request: toRequest, addsMoney: true \}\)/);
+    expect(code('lib/pay-v2/scheduled.ts')).toMatch(/requestRefused\(\{ request: toRequest, afterRequest: held\.afterRequest \}\)/);
   });
 });
 
@@ -352,19 +388,29 @@ describe('the scheduled send under the hold', () => {
     }
   });
 
-  it('D47: a request is told to the wallet before the deposit this send makes, and says when waiting never helps', async () => {
+  it('D47 with D65 (open, the interim): a request is told to the wallet before it is planned; a queued request whose money came after it stops at that look, unsent, with the one line', async () => {
     const after = guard({ hold: view({ afterRequest: true }) });
     const w = schedWallet([after]);
     const states: ScheduleState[] = [];
-    const run = scheduleSend({ wallet: w, signer, to: REQUEST, amountLamports: 5n, pieces: [10n], onState: (s) => states.push(s), recheckMs: 3_600_000 });
-    await flush();
-    expect(w.requestSeen).toHaveBeenCalledWith('req-text');
-    expect(w.order.slice(0, 3)).toEqual(['requestSeen', 'deposit', 'plan']);
-    const last = states.at(-1) as Extract<ScheduleState, { phase: 'waiting' }>;
-    expect(last.reason).toBe('hold');
-    expect(last.hold?.afterRequest).toBe(true);
-    run.cancel();
+    const run = scheduleSend({ wallet: w, signer, to: REQUEST, amountLamports: 5n, pieces: [], onState: (s) => states.push(s), recheckMs: 3_600_000 });
     await run.done;
+    expect(w.requestSeen).toHaveBeenCalledWith('req-text');
+    expect(w.order).toEqual(['requestSeen', 'plan']);
+    expect(w.prepare).not.toHaveBeenCalled();
+    expect(w.send).not.toHaveBeenCalled();
+    const last = states.at(-1) as Extract<ScheduleState, { phase: 'failed' }>;
+    expect(last).toMatchObject({ phase: 'failed', deposited: false, error: { code: 'money-after-request' } });
+    expect(errorKey(last.error, 'sendGeneric')).toBe('hold.errors.afterRequest');
+    // queued while the money was from before the request, then money added after it: it stops at the next look
+    const w1 = schedWallet([HELD, after]);
+    const s1: ScheduleState[] = [];
+    const r1 = scheduleSend({ wallet: w1, signer, to: REQUEST, amountLamports: 5n, pieces: [], onState: (s) => s1.push(s), recheckMs: 3_600_000 });
+    await flush();
+    expect(s1.at(-1)).toMatchObject({ phase: 'waiting', reason: 'hold' });
+    w1.emit();
+    await r1.done;
+    expect(s1.at(-1)).toMatchObject({ phase: 'failed', error: { code: 'money-after-request' } });
+    expect(w1.send).not.toHaveBeenCalled();
     // a payee that is not a request tells the wallet of none
     const w2 = schedWallet([SEND]);
     await scheduleSend({ wallet: w2, signer, to: { kind: 'static', text: 's' }, amountLamports: 5n, pieces: [], onState: () => {} }).done;

@@ -169,14 +169,39 @@ describe('the hold\'s words, one file, two languages', () => {
     expect(holdEn.add.length).toMatch(/days or weeks/);
     expect(holdFr.add.length).toMatch(/pas de fin fixe/);
     expect(holdEn.add.request).toMatch(/never ready for that request/);
-    // part 6 (D47 x D64, reading (a)): the one-go request line says the request cannot be paid that way at all
-    expect(holdEn.send.oneGoRequest).toMatch(/never be ready for it: this request cannot be paid that way/);
-    expect(holdFr.send.oneGoRequest).toMatch(/il ne serait jamais prêt pour elle, et cette demande ne peut pas être payée ainsi/);
+    // part 6, D65 (open, the interim, reading (a)): the one-go request line says money added now cannot pay it
+    expect(holdEn.send.oneGoRequest).toMatch(/^Money added now would come after this request, so it cannot pay it\./);
+    expect(holdFr.send.oneGoRequest).toMatch(/^L’argent ajouté maintenant arriverait après cette demande, donc il ne peut pas la payer\./);
     // the request rule's limit is said (security review M1): only requests shown on this device
     expect(holdEn.add.request).toMatch(/only knows the requests shown to it on this device/);
     expect(holdFr.add.request).toMatch(/que les demandes qui lui ont été montrées sur cet appareil/);
     // the one-go request screen speaks with one voice (copy review H1): nothing in it says "leaves by itself"
     for (const d of [holdEn, holdFr]) expect(`${d.send.shortRequest} ${d.send.oneGoRequest}`).not.toMatch(/by itself|de lui-même|part seul|schedule|programm/i);
+  });
+
+  it('D65 (founder 2026-11-28, OPEN; the interim): one plain statement wherever a request would be paid with money added after it, and no promise of a later way', () => {
+    const D65 = 'To pay this request privately, the money must already be in your balance before the request.';
+    const D65_FR = 'Pour payer cette demande en privé, l’argent doit déjà être dans votre solde avant la demande.';
+    expect(holdEn.line.afterRequestWays).toBe(D65);
+    expect(holdFr.line.afterRequestWays).toBe(D65_FR);
+    expect(holdEn.send.oneGoRequest.endsWith(D65)).toBe(true);
+    expect(holdFr.send.oneGoRequest.endsWith(D65_FR)).toBe(true);
+    expect(holdEn.pair.deposit).toMatch(/the money must already be in your Styx balance before you start here\.$/);
+    expect(holdFr.pair.deposit).toMatch(/l’argent doit déjà être dans votre solde Styx avant de commencer ici\.$/);
+    expect(holdEn.errors.afterRequest).toMatch(/the money must already be in your balance before the request$/);
+    expect(holdFr.errors.afterRequest).toMatch(/l’argent doit déjà être dans votre solde avant la demande$/);
+    // the short line of a request no longer repeats it; it gives the amount only
+    expect(holdEn.send.shortRequest).toBe('{missing} SOL short: your private balance does not cover this request.');
+    for (const d of [holdEn, holdFr]) {
+      const all = `${d.line.afterRequest} ${d.line.afterRequestWays} ${d.send.oneGoRequest} ${d.send.shortRequest} ${d.pair.deposit} ${d.errors.afterRequest}`;
+      // no promise of a way that is not built (D65 is open), no queue, no wait
+      expect(all).not.toMatch(/soon|later|coming|will be able|bientôt|plus tard|prochainement|pourrez|queue|file d’attente|by itself|de lui-même/i);
+    }
+  });
+
+  it('the maturing line under the hold says the payment is held, never "when the guard allows"', () => {
+    expect(holdEn.send.maturingHeld).toBe('Money you just added is not ready yet, so this payment is held.');
+    expect(holdFr.send.maturingHeld).toBe('L’argent que vous venez d’ajouter n’est pas encore prêt, donc ce paiement est retenu.');
   });
 
   it('D63: the queue says it is queued, that it leaves by itself only while Styx is open, and gives an estimate as an estimate, made of public traffic only', () => {

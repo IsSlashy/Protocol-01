@@ -18,7 +18,7 @@ import { FreshBackupButton } from "./FreshBackup";
 import FundingCard from "./OneTimeFunding";
 import { claimShareMessage, claimShareUrl } from "@/lib/pay-v2/claimLink";
 import { useShortLink, useShortLinkPaste } from "@/lib/pay-v2/shortLink";
-import { forceHeldFor, moneyHeld, queueWords } from "@/lib/pay-v2/hold";
+import { forceHeldFor, moneyHeld, queueWords, refusedRequest, requestRefused } from "@/lib/pay-v2/hold";
 import { seeRequest } from "@/lib/pay-v2/requestSight";
 import HoldLine from "./HoldLine";
 import ForceSendDialog from "./ForceSendDialog";
@@ -239,8 +239,9 @@ export default function FreeAmountSend({
   }, [planId, wallet]);
   // held and not forced: nothing is proved, nothing is sent
   const waits = held && !forcedOn;
-  // D63: the queue. A held payment that waiting can make ready (not the request case) is queued with one click
-  const queueable = !!holdView && !holdView.afterRequest;
+  // D63: the queue. A held payment that waiting can make ready is queued with one click; D65 (open, the interim): not
+  // a request that money added after it would pay (pool-core requestFunding decides)
+  const queueable = !!holdView && !refusedRequest(holdView);
   // D63: the arrival estimate, from public data only (pool-core holdEstimate); read again with the held plan
   const estimate = useMemo(
     () => (holdView && usable && wallet?.holdEstimate ? safe(() => wallet.holdEstimate!({ amountLamports: usable.amount })) : null),
@@ -631,8 +632,9 @@ export default function FreeAmountSend({
   const running = !!scheduled;
   const busy = sending || running || starting || !!withdrawing;
   // D47: a request paid in one go (money added now, after the request) is never ready for it; since D64 nothing sends
-  // it before, so it cannot be paid that way at all: said before any deposit, and no button deposits for it
-  const oneGoRequest = short && missing > 0n && recipient?.kind === "request" && !!wallet?.moneyHold;
+  // it before, so it cannot be paid that way at all. D65 (open, the interim): pool-core requestFunding refuses it, so
+  // it is said before any deposit, and no button deposits for it
+  const oneGoRequest = short && missing > 0n && !!wallet?.moneyHold && requestRefused({ request: recipient?.kind === "request", addsMoney: true });
 
   return (
     <div className="card min-w-0 space-y-4 p-4" data-testid="v2-send-card">
@@ -876,7 +878,7 @@ export default function FreeAmountSend({
               : t("v2.links.exactRunning").replace("{k}", String(diluted.k)).replace("{n}", String(diluted.n))}
         </p>
       )}
-      {usable?.requestTime && !usable.guard.hold?.afterRequest && (
+      {usable?.requestTime && !refusedRequest(usable.guard.hold) && (
         // copy review H2 (2026-11-19): not beside the hold's own request line, which says that waiting will not help
         <div className={WARN} data-testid="v2-request-time">
           <p>{t("v2.links.requestTime").replace("{deposited}", countPhrase(t, usable.requestTime.othersSince, "v2.links.depositedOne", "v2.links.depositedMany"))}</p>
@@ -924,7 +926,9 @@ export default function FreeAmountSend({
         <p className={WARN} data-testid="v2-schedule-short">
           {/* copy review H1 (2026-11-19): a request paid in one go never "leaves by itself": said in one voice. Part 6 (p5
               defect 2): under the hold, the short line no longer says "when the guard allows" above the hold's own line */}
-          {missing > 0n ? t(oneGoRequest ? "hold.send.shortRequest" : wallet?.moneyHold ? "hold.send.shortHeld" : "v2.schedule.short").replace("{missing}", formatSol(missing)).replace("{deposit}", formatSol(toDeposit)) : t("v2.schedule.maturing")}
+          {missing > 0n
+            ? t(oneGoRequest ? "hold.send.shortRequest" : wallet?.moneyHold ? "hold.send.shortHeld" : "v2.schedule.short").replace("{missing}", formatSol(missing)).replace("{deposit}", formatSol(toDeposit))
+            : t(wallet?.moneyHold ? "hold.send.maturingHeld" : "v2.schedule.maturing")}
         </p>
       )}
       {short && !running && missing > 0n && wallet?.moneyHold && (
@@ -955,7 +959,7 @@ export default function FreeAmountSend({
         // D63: queued. The estimate, the hold's fold (its line only for old money, D59), Cancel below. D64: "Take it
         // back now" only for the user's own withdrawal, inside the unfolded detail
         <div className="space-y-2" data-testid="v2-schedule-held">
-          {!schedule.hold?.afterRequest && (
+          {!refusedRequest(schedule.hold) && (
             <p className="text-xs text-p01-text-muted" data-testid="v2-queue-estimate">
               {queueWords(t, schedule.hold, schedule.estimate)?.estimate}
             </p>
@@ -964,9 +968,9 @@ export default function FreeAmountSend({
             view={schedule.hold}
             payment
             lineless
-            estimateHow={!schedule.hold?.afterRequest}
+            estimateHow={!refusedRequest(schedule.hold)}
             alone={scheduledTo ? scheduledTo.kind !== "address" : !toAddress}
-            takeBack={schedule.ownExit === "own" && !schedule.hold?.afterRequest ? { label: t("hold.own.takeBack"), onPress: () => setForceDialog("scheduled") } : undefined}
+            takeBack={schedule.ownExit === "own" && !refusedRequest(schedule.hold) ? { label: t("hold.own.takeBack"), onPress: () => setForceDialog("scheduled") } : undefined}
           />
         </div>
       )}
@@ -1029,7 +1033,7 @@ export default function FreeAmountSend({
           {discreet ? t("v2.send.buttonDiscreet") : t("v2.send.button")}
         </button>
       )}
-      {running && !(schedule?.phase === "waiting" && schedule.reason === "hold" && schedule.hold?.afterRequest) && (
+      {running && !(schedule?.phase === "waiting" && schedule.reason === "hold" && refusedRequest(schedule.hold)) && (
         // queued: the one note of the wait, in one short plain line (D63: a browser wallet cannot send while closed).
         // Held after the request: nothing leaves by itself, and the line above already says so
         <p className="text-xs text-p01-text-dim" data-testid="v2-schedule-note">
@@ -1123,7 +1127,7 @@ function ScheduleLine({ state }: { state: ScheduleState }) {
     text = state.waitSeconds === null ? t("v2.schedule.waitingDeposit") : t("v2.schedule.waitingDepositIn").replace("{wait}", formatWait(state.waitSeconds, state.waitMinSeconds));
   else if (state.phase === "waiting" && state.reason === "hold")
     // D39 to D49: held by the hold on money just added; no wait is said, the wallet gives none on purpose
-    text = t(state.hold?.afterRequest ? "hold.send.waitingAfterRequest" : "hold.queue.line");
+    text = t(refusedRequest(state.hold) ? "hold.send.waitingAfterRequest" : "hold.queue.line");
   else if (state.phase === "waiting")
     text = state.waitSeconds === null ? t("v2.schedule.waitingUnknown") : t("v2.schedule.waiting").replace("{wait}", formatWait(state.waitSeconds));
   else if (state.phase === "leaving") text = t("v2.schedule.leaving");

@@ -130,18 +130,18 @@ describe('the funding tab of a partner frame under the hold', () => {
     for (const c of w.prepare.mock.calls) expect((c as unknown as [PaymentPlan, { forceHeld?: unknown } | undefined])[1]?.forceHeld).toBeUndefined();
   });
 
-  it('held after the request: the line says waiting does not help; Stop ends it and nothing was sent', async () => {
+  it('D65 (open, the interim): held after the request, it is not queued: the tab stops at once with the one line, and nothing was sent', async () => {
     const w = wallet({ ready: 2_000_000_000n, guards: [AFTER] });
     await fund(w);
     await act(async () => fireEvent.click(screen.getByTestId('pair-fund-button')));
-    expect((await screen.findByTestId('pair-fund-state')).textContent).toContain(h.send.waitingAfterRequest);
-    expect(screen.getByTestId('pair-fund-held').textContent).toContain(h.line.afterRequest);
-    expect(screen.getByTestId('pair-fund-held').textContent).not.toMatch(/\d/);
-    // waiting does not help here: no queue words, no estimate, and nothing that sends it sooner
-    for (const id of ['pair-fund-estimate', 'pair-fund-now', 'pair-fund-hold-line-take-back']) expect(screen.queryByTestId(id)).toBeNull();
-    await act(async () => fireEvent.click(screen.getByTestId('pair-fund-stop')));
-    await waitFor(() => expect(screen.getByTestId('pair-fund').getAttribute('data-phase')).toBe('cancelled'));
+    await waitFor(() => expect(screen.getByTestId('pair-fund').getAttribute('data-phase')).toBe('failed'));
+    expect(screen.getByTestId('pair-fund-failed').textContent).toContain(h.errors.afterRequest);
+    expect(screen.getByTestId('pair-fund-failed').textContent).not.toMatch(/\d/);
+    // no queue words, no estimate, and nothing that sends it sooner
+    for (const id of ['pair-fund-held', 'pair-fund-estimate', 'pair-fund-now', 'pair-fund-hold-line-take-back', 'pair-fund-stop']) expect(screen.queryByTestId(id)).toBeNull();
+    expect(w.prepare).not.toHaveBeenCalled();
     expect(w.send).not.toHaveBeenCalled();
+    expect(w.deposit).not.toHaveBeenCalled();
   });
 });
 

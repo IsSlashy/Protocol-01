@@ -10,7 +10,7 @@ import { useT } from "@/i18n";
 import { WalletProvider } from "@/components/WalletProvider";
 import { PRIMARY, WARN } from "@/components/pay/v2/parts";
 import { usePayV2 } from "@/lib/pay-v2/wire";
-import { queueWords } from "@/lib/pay-v2/hold";
+import { queueWords, refusedRequest, requestRefused } from "@/lib/pay-v2/hold";
 import { errorKey } from "@/lib/pay-v2/errors";
 import { checkFreeAmount, formatSol, parseRecipient, requestAmount } from "@/lib/pay-v2/amount";
 import { DEPOSIT_FEE_MARGIN_LAMPORTS, doorBudget, scheduleSend, type Scheduled, type ScheduleState } from "@/lib/pay-v2/scheduled";
@@ -264,12 +264,12 @@ export function WalletBridge({ ask, opener, owner }: { ask: PairAsk; opener: Win
  *
  * The hold on money just added (founder D39 and D42 to D49): this payment goes from the user's own balance into the
  * partner balance's request, so it is held like any payment while money just added is in its hold, and a deposit made
- * here comes after that request (D47: never ready for it). Said BEFORE the click when the plan deposits; while held,
- * the hold line and "Send now" behind the forced send's dialog, or Stop. Nothing of it reaches the partner's page.
+ * here comes after that request (D47: never ready for it). Nothing of it reaches the partner's page.
  * Part 6 (D63, D64, founder 2026-11-28): this pays a request, so it is never forced (pool-core refuses it too). Held,
  * it is queued and leaves by itself when the hold ends, while this tab is open, with its arrival estimate (public
- * data only) and Stop. A plan that deposits first, while the hold is on, has no button: what it deposits would come
- * after this request and could never pay it (founder question D47 x D64, reading (a) until the founder decides).
+ * data only) and Stop. D65 (founder 2026-11-28, OPEN; the interim, reading (a)): a plan that deposits first, while
+ * the hold is on, has no button, and the line before it says that the money must already be in the Styx balance
+ * before starting here; pool-core requestFunding decides it, this tab only asks.
  */
 export function FundStep(props: { request: string; min: bigint; name: string; walletLamports?: () => Promise<bigint>; onBusy?: (busy: boolean) => void; onDone: () => void }) {
   const { request, min, name, walletLamports, onBusy, onDone } = props;
@@ -385,7 +385,7 @@ export function FundStep(props: { request: string; min: bigint; name: string; wa
   let line: string | null = null;
   if (state.phase === "checking") line = t("v2.pairPage.fundChecking");
   else if (state.phase === "depositing") line = t("v2.schedule.depositing").replace("{n}", String(state.n)).replace("{count}", String(state.count));
-  else if (state.phase === "waiting" && state.reason === "hold") line = t(state.hold?.afterRequest ? "hold.send.waitingAfterRequest" : "hold.queue.line");
+  else if (state.phase === "waiting" && state.reason === "hold") line = t(refusedRequest(state.hold) ? "hold.send.waitingAfterRequest" : "hold.queue.line");
   else if (state.phase === "waiting")
     line = state.waitSeconds === null ? t("v2.schedule.waitingDeposit") : t("v2.schedule.waitingDepositIn").replace("{wait}", formatWait(state.waitSeconds, state.waitMinSeconds));
   else if (state.phase === "leaving") line = t("v2.schedule.leaving");
@@ -398,9 +398,11 @@ export function FundStep(props: { request: string; min: bigint; name: string; wa
   const reason = state.phase === "failed" ? t(errorKey(state.error, "sendGeneric")) : "";
   // held by the hold: the wait has no end to show, so the user can always stop it (what was deposited stays theirs)
   const heldNow = state.phase === "waiting" && state.reason === "hold" ? (state.hold ?? null) : null;
-  const queued = heldNow && !heldNow.afterRequest ? queueWords(t, heldNow, state.phase === "waiting" ? state.estimate : null) : null;
-  // D47 x D64, reading (a): while the hold is on, a deposit made here could never pay this request
-  const depositBlocked = (plan?.kind === "door" || plan?.kind === "doors") && !!wallet?.moneyHold;
+  // D65 (open, the interim): queueWords gives nothing for a request that money added after it would pay
+  const queued = heldNow ? queueWords(t, heldNow, state.phase === "waiting" ? state.estimate : null) : null;
+  // D65 (open, the interim): a plan that deposits first would pay this request with money added after it; pool-core
+  // requestFunding refuses that, so no button deposits for it while the hold is on
+  const depositBlocked = (plan?.kind === "door" || plan?.kind === "doors") && !!wallet?.moneyHold && requestRefused({ request: true, addsMoney: true });
   const canStop = (state.phase === "depositing" && state.count > 1) || (state.phase === "waiting" && (chain.current !== null || !!heldNow));
   return (
     <div className="space-y-2" data-testid="pair-fund" data-phase={state.phase}>

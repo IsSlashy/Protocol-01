@@ -521,6 +521,23 @@ describe('Send: a payment the hold holds (D63: queued with one click; D64: never
     expect(await screen.findByText(s.sentBody.replace('{slot}', '4242'))).toBeInTheDocument();
   });
 
+  it('D65 (open, the interim): a queued request whose money then came after it (a top-up after the request) stops at that look: nothing leaves, the saved copy is cleared, and the line says the money must be in the balance before the request', async () => {
+    const AFTER = guard({ hold: view({ others: 31, afterRequest: true }), reasons: [{ code: 'after-request', blocking: true, detail: 'x' }] });
+    const w = fakeWallet({ guards: [HELD, HELD, AFTER] });
+    const store = storeOf();
+    Object.assign(w, { scheduleStore: store });
+    renderSend(w);
+    await act(async () => fireEvent.click(await screen.findByTestId('v2-hold-queue')));
+    await screen.findByTestId('v2-schedule-held');
+    await act(async () => w.emit());
+    await waitFor(() => expect(store.clear).toHaveBeenCalledTimes(1));
+    expect(screen.getByTestId('v2-send-card').textContent).toContain(en.v2.schedule.failed.replace('{reason}', h.errors.afterRequest));
+    for (const id of ['v2-schedule-held', 'v2-schedule-cancel', 'v2-hold-queue']) expect(screen.queryByTestId(id)).toBeNull();
+    expect(w.prepare).not.toHaveBeenCalled();
+    expect(w.send).not.toHaveBeenCalled();
+    expect(w.deposit).not.toHaveBeenCalled();
+  });
+
   it('the estimate is pool-core\'s public figure for this amount, shown as it is: the only figure of the default block', async () => {
     const w = fakeWallet({ guards: [HELD] });
     const holdEstimate = vi.fn(() => ({ days: 9, able: 31 }));
@@ -611,7 +628,10 @@ describe('Send: a payment the hold holds (D63: queued with one click; D64: never
     // a request: money added now comes after it, so it could never pay it, and nothing sends it sooner
     renderSend(fakeWallet({ ready: 0n }), OPEN, '0.5', signer);
     const shortR = await screen.findByTestId('v2-schedule-short');
-    expect(shortR.textContent).toMatch(/^0\.\d+ SOL short\. Your private balance does not cover this request/);
+    expect(shortR.textContent).toMatch(/^0\.\d+ SOL short: your private balance does not cover this request\.$/);
+    // D65 (open, the interim): the one line, said before any deposit
+    expect(screen.getByTestId('v2-schedule-hold').textContent).toBe(h.send.oneGoRequest);
+    expect(h.send.oneGoRequest).toContain(h.line.afterRequestWays);
     const card = screen.getByTestId('v2-send-card');
     expect(card.textContent).not.toMatch(/leaves by itself|when the guard allows|Send now/);
     expect(screen.queryByRole('button', { name: en.v2.schedule.button })).toBeNull();

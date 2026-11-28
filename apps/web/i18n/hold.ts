@@ -42,6 +42,10 @@
  * here offers to. The user's OWN money (a withdrawal to their own wallet, a move between their balances) can be taken
  * back sooner, from one control inside the unfolded detail (`own.takeBack`, `move.nowButton`), behind the dialog
  * (`force.*`, own and move only). The estimate is the one figure besides the count and the minutes of the exit guard.
+ * D65 (founder 2026-11-28, OPEN; the interim, reading (a)): a request that money added after it would pay is not
+ * queued and no deposit is offered for it (pool-core hold.ts requestFunding decides, the screens only ask). Its words
+ * say one thing, plainly: to pay this request privately, the money must already be in the balance before the request
+ * (`send.oneGoRequest`, `line.afterRequestWays`, `pair.deposit`, `errors.afterRequest`). They promise no later way.
  */
 export const holdEn = {
   add: {
@@ -77,8 +81,8 @@ export const holdEn = {
     secret: 'No end date is shown, because a date would give the secret away.',
     notPeople: 'One person can own several of these wallets. The count is not a number of people.',
     share: 'Do not share this count, or a screenshot of it. With the count and the time, the receiver could find your deposit.',
-    afterRequest: 'You added money after this payment was requested. Waiting will not make it ready for this request: the receiver knows when they asked.',
-    afterRequestWays: 'It cannot be sent from this balance. Money that is in your balance before a request reaches you can pay that request once it is past its hold.',
+    afterRequest: 'You added money after this request, so this balance cannot pay it: the receiver knows when they asked.',
+    afterRequestWays: 'To pay this request privately, the money must already be in your balance before the request.',
     details: 'Show the count and what it means',
   },
   send: {
@@ -89,8 +93,9 @@ export const holdEn = {
     forcedReadyOwn: 'Taking it back now. Anyone who reads the chain may match this withdrawal to your deposit.',
     forcedChosenOwn: 'You chose to take it back now. Anyone who reads the chain may match this withdrawal to your deposit.',
     oneGo: 'This adds money first. Money just added is held, so the payment is queued: Styx sends it by itself when the hold ends.',
-    oneGoRequest: 'Money added now would arrive after this request, so it would never be ready for it: this request cannot be paid that way. To pay a request privately, the money must be in your balance before you open the request.',
-    shortRequest: '{missing} SOL short. Your private balance does not cover this request, and money added now cannot pay it.',
+    oneGoRequest: 'Money added now would come after this request, so it cannot pay it. To pay this request privately, the money must already be in your balance before the request.',
+    shortRequest: '{missing} SOL short: your private balance does not cover this request.',
+    maturingHeld: 'Money you just added is not ready yet, so this payment is held.',
     shortHeld: '{missing} SOL short: the send first deposits {deposit} SOL from your wallet (public, one signature).',
     waitingAfterRequest: 'Held, and waiting will not help: the money was added after this request.',
     partsHeld: 'While this money is held, the withdrawal in standard parts is not offered: it cannot leave before the hold ends. You can confirm the exact amount; the withdrawal is then queued.',
@@ -130,7 +135,7 @@ export const holdEn = {
   },
   pair: {
     held: 'Money you added to your Styx balance is still held, so this payment into your {name} balance is queued: it leaves by itself when the hold ends, while this page stays open.',
-    deposit: 'Money added here would arrive after this request, so it could never pay it. To fund your {name} balance, the money must already be in your Styx balance before you start here; it leaves once past its hold.',
+    deposit: 'Money added here would come after this request, so it cannot pay it. To fund your {name} balance privately, the money must already be in your Styx balance before you start here.',
   },
   frame: {
     held: 'Held: money added to this balance is not ready yet.',
@@ -140,6 +145,7 @@ export const holdEn = {
   },
   errors: {
     held: 'this payment is held: money added to your balance is not ready yet',
+    afterRequest: 'money added after this request cannot pay it; to pay a request privately, the money must already be in your balance before the request',
   },
   queue: {
     button: 'Send when ready',
@@ -187,8 +193,8 @@ export const holdFr: typeof holdEn = {
     secret: 'Aucune date de fin n’est affichée : une date révélerait le secret.',
     notPeople: 'Une seule personne peut posséder plusieurs de ces wallets. Ce compte n’est pas un nombre de personnes.',
     share: 'Ne partagez pas ce compte, ni une capture d’écran qui le montre. Avec le compte et l’heure, le destinataire pourrait retrouver votre dépôt.',
-    afterRequest: 'Vous avez ajouté de l’argent après la demande de ce paiement. Attendre ne le rendra pas prêt pour cette demande : le destinataire sait quand il l’a faite.',
-    afterRequestWays: 'Il ne peut pas partir de ce solde. L’argent présent dans votre solde avant qu’une demande vous parvienne peut payer cette demande une fois son attente terminée.',
+    afterRequest: 'Vous avez ajouté de l’argent après cette demande, donc ce solde ne peut pas la payer : le destinataire sait quand il l’a faite.',
+    afterRequestWays: 'Pour payer cette demande en privé, l’argent doit déjà être dans votre solde avant la demande.',
     details: 'Afficher le compte et ce qu’il veut dire',
   },
   send: {
@@ -199,8 +205,9 @@ export const holdFr: typeof holdEn = {
     forcedReadyOwn: 'Reprise en cours. Quiconque lit la chaîne pourrait relier ce retrait à votre dépôt.',
     forcedChosenOwn: 'Vous avez choisi de le reprendre maintenant. Quiconque lit la chaîne pourrait relier ce retrait à votre dépôt.',
     oneGo: 'Ceci ajoute d’abord de l’argent. L’argent tout juste ajouté est retenu : le paiement est donc mis en file d’attente, et Styx l’envoie de lui-même à la fin de l’attente.',
-    oneGoRequest: 'L’argent ajouté maintenant arriverait après cette demande : il ne serait jamais prêt pour elle, et cette demande ne peut pas être payée ainsi. Pour payer une demande en privé, l’argent doit être dans votre solde avant que vous ouvriez la demande.',
-    shortRequest: 'Il manque {missing} SOL. Votre solde privé ne couvre pas cette demande, et l’argent ajouté maintenant ne peut pas la payer.',
+    oneGoRequest: 'L’argent ajouté maintenant arriverait après cette demande, donc il ne peut pas la payer. Pour payer cette demande en privé, l’argent doit déjà être dans votre solde avant la demande.',
+    shortRequest: 'Il manque {missing} SOL : votre solde privé ne couvre pas cette demande.',
+    maturingHeld: 'L’argent que vous venez d’ajouter n’est pas encore prêt, donc ce paiement est retenu.',
     shortHeld: 'Il manque {missing} SOL : l’envoi dépose d’abord {deposit} SOL depuis votre wallet (public, une signature).',
     waitingAfterRequest: 'Retenu, et attendre n’aidera pas : l’argent a été ajouté après cette demande.',
     partsHeld: 'Tant que cet argent est retenu, le retrait en parts standard n’est pas proposé : il ne peut pas partir avant la fin de l’attente. Vous pouvez confirmer le montant exact ; le retrait est alors mis en file d’attente.',
@@ -240,7 +247,7 @@ export const holdFr: typeof holdEn = {
   },
   pair: {
     held: 'L’argent ajouté à votre solde Styx est encore retenu : ce paiement vers votre solde {name} est donc mis en file d’attente. Il part de lui-même à la fin de l’attente, tant que cette page reste ouverte.',
-    deposit: 'L’argent ajouté ici arriverait après cette demande : il ne pourrait jamais la payer. Pour alimenter votre solde {name}, l’argent doit déjà être dans votre solde Styx avant de commencer ici ; il part une fois son attente terminée.',
+    deposit: 'L’argent ajouté ici arriverait après cette demande, donc il ne peut pas la payer. Pour alimenter votre solde {name} en privé, l’argent doit déjà être dans votre solde Styx avant de commencer ici.',
   },
   frame: {
     held: 'Retenu : l’argent ajouté à ce solde n’est pas encore prêt.',
@@ -250,6 +257,7 @@ export const holdFr: typeof holdEn = {
   },
   errors: {
     held: 'ce paiement est retenu : l’argent ajouté à votre solde n’est pas encore prêt',
+    afterRequest: 'l’argent ajouté après cette demande ne peut pas la payer ; pour payer une demande en privé, l’argent doit déjà être dans votre solde avant la demande',
   },
   queue: {
     button: 'Envoyer dès que possible',

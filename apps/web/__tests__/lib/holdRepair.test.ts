@@ -127,14 +127,31 @@ describe('the first sight of a request with no balance open (security review M1)
     expect(set).toHaveBeenCalled();
   });
 
-  it('the scheduled send hands the page\'s first sight to the wallet before its deposit, and plans with it', async () => {
+  it('the scheduled send hands the page\'s first sight to the wallet before it plans, and plans with it', async () => {
     requestSighted('req-text', 1_234);
-    const w = schedWallet([guard({ hold: view({ afterRequest: true }) })]);
-    const run = scheduleSend({ wallet: w, signer, to: { kind: 'request', text: 'req-text' }, amountLamports: 5n, pieces: [10n], onState: () => {}, recheckMs: 3_600_000 });
+    const w = schedWallet([HELD]);
+    const run = scheduleSend({ wallet: w, signer, to: { kind: 'request', text: 'req-text' }, amountLamports: 5n, pieces: [], onState: () => {}, recheckMs: 3_600_000 });
     await flush();
     expect(w.requestSeen).toHaveBeenCalledWith('req-text', 1_234);
-    expect(w.order.slice(0, 3)).toEqual(['requestSeen', 'deposit', 'plan']);
+    expect(w.order.slice(0, 2)).toEqual(['requestSeen', 'plan']);
     expect(w.planPayment.mock.calls[0][0]).toMatchObject({ requestSeenAt: 1_234 });
+    run.cancel();
+    await run.done;
+  });
+
+  it('D65 (open, the interim): a send that would deposit for a request stops before anything is seen, deposited or planned', async () => {
+    requestSighted('req-text', 1_234);
+    const w = schedWallet([HELD]);
+    const states: ScheduleState[] = [];
+    await scheduleSend({ wallet: w, signer, to: { kind: 'request', text: 'req-text' }, amountLamports: 5n, pieces: [10n], onState: (s) => states.push(s), recheckMs: 3_600_000 }).done;
+    expect(w.order).toEqual([]);
+    expect(states).toHaveLength(1);
+    expect(states[0]).toMatchObject({ phase: 'failed', deposited: false, error: { code: 'money-after-request' } });
+    // a move pays the caller's own request: not this rule's business, it deposits and waits as before
+    const m = schedWallet([HELD]);
+    const run = scheduleSend({ wallet: m, signer, to: { kind: 'request', text: 'mine' }, amountLamports: 5n, pieces: [10n], ownMove: true, onState: () => {}, recheckMs: 3_600_000 });
+    await flush();
+    expect(m.order.slice(0, 2)).toEqual(['deposit', 'plan']);
     run.cancel();
     await run.done;
   });

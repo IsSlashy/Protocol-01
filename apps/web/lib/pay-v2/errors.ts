@@ -119,5 +119,7 @@ export function errorKey(e: unknown, fallback: ErrorScreen): string {
   if (!code && typeof e === "object" && e !== null && (e as { name?: unknown }).name === "GuardHoldError") return heldByMoney(e) ? "hold.errors.held" : "v2.errors.hold";
   // the same refusal after a scheduled send's stage gave it a code (stageError); its words are in i18n/hold.ts
   if (code === "hold-money") return "hold.errors.held";
+  // D65 (open, the interim): the queue does not keep a request that money added after it would pay (scheduled.ts)
+  if (code === "money-after-request") return "hold.errors.afterRequest";
   return `v2.errors.${(code && CODES[code]) || fallback}`;
 }

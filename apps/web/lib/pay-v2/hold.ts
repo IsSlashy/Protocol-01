@@ -1,4 +1,4 @@
-import { HOLD_FORCE_ACK } from "@protocol-01/pool-core";
+import { HOLD_FORCE_ACK, requestFunding } from "@protocol-01/pool-core";
 import type { ForceHeld, HoldEstimate, HoldView, PaymentPlan } from "./core";
 
 /**
@@ -34,10 +34,27 @@ function count(x: unknown): number | null {
   return typeof x === "number" && Number.isInteger(x) && x >= 0 ? x : null;
 }
 
+/**
+ * D65 (founder 2026-11-28, OPEN): the screens' one question about a request paid with money added after it, before
+ * the deposit (`addsMoney`: the Send card's one go, the frame's funding tab) or once made (`afterRequest`: the hold's
+ * view says so). The answer is pool-core's requestFunding (hold.ts, over constants.HOLD_MONEY_AFTER_REQUEST), the one
+ * decision point: today 'refuse' (the interim, reading (a)): no queue, no deposit for it, and the screen says that to
+ * pay a request privately the money must already be in the balance before the request. No screen decides this alone.
+ * `request`: the payment answers a request this device was shown; a move between the user's own balances is not one.
+ */
+export function requestRefused(x: { request: boolean; addsMoney?: boolean; afterRequest?: boolean }): boolean {
+  return requestFunding(x).verdict === "refuse";
+}
+
+/** D65: the hold's view says money in play came after the request, and the decision point refuses that request */
+export function refusedRequest(view: HoldView | null | undefined): boolean {
+  return !!view && view.state === "held" && view.afterRequest === true && requestRefused({ request: true, afterRequest: true });
+}
+
 /** What a screen shows of a hold. A view that cannot be read shows nothing (and the guard still holds the payment). */
 export function holdShown(view: HoldView | null | undefined): HoldShown {
   if (!view || view.state !== "held") return NONE;
-  if (view.afterRequest) return { kind: "after-request" };
+  if (refusedRequest(view)) return { kind: "after-request" };
   const of = count(view.of);
   const others = count(view.others);
   if (of === null || of === 0 || others === null) return NONE;
