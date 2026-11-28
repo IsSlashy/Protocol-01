@@ -274,7 +274,10 @@ export function threadedBuild(deps: MtDeps): MtBuild {
       if (g.mt_abi_version() !== MT_ABI_VERSION) throw new Error('the threaded blob has another interface version');
       await Promise.all(Array.from({ length: threads - 1 }, () => startWorker(module, exports.memory)));
       // `ready` comes just before a worker enters the pool: wait until the blob counts them all.
-      for (let i = 0; g.mt_pool_joined() < threads - 1; i++) {
+      for (let i = 0; ; i++) {
+        // A dispose meanwhile: the instance is being zero-filled, never call it again (D22 review F-J).
+        if ((state as State) === 'disposed') throw new Error('the threaded build was dropped while it loaded');
+        if (g.mt_pool_joined() >= threads - 1) break;
         if (i >= 5_000 || degraded || g.mt_pool_dead() > 0) throw new Error('the pool of the threaded build did not start');
         await pause(1);
       }

@@ -125,3 +125,33 @@ test('F-B: a JS exception out of the proving call (an engine stack overflow, an 
   await b.dispose();
   assert.equal(nonZero(memory), 0);
 });
+
+test('F-J: a dispose while load waits for the pool to join ends that wait at once, as dropped', { timeout: 60_000 }, async () => {
+  const real = await freshGlue();
+  let polls = 0;
+  const glue = {
+    ...real,
+    mt_pool_joined: () => {
+      polls++;
+      return real.mt_pool_joined();
+    },
+  };
+  // Pool workers that say ready and then never join the pool: load keeps polling mt_pool_joined.
+  const silent = () => nodeSpawn("const { parentPort } = require('node:worker_threads'); parentPort.once('message', () => parentPort.postMessage({ ready: true })); setInterval(() => {}, 1000);");
+  const b = build(glue, silent);
+  const loading = b.load(3).then(
+    () => 'loaded',
+    (e) => e,
+  );
+  for (let i = 0; polls < 3 && i < 2_000; i++) await pause(5);
+  assert.ok(polls >= 3, `load is in its wait for the pool (${polls} polls)`);
+  const t0 = performance.now();
+  const dropped = b.dispose();
+  const atDispose = polls;
+  const outcome = await loading;
+  const ms = performance.now() - t0;
+  assert.ok(outcome instanceof Error && /dropped/.test(outcome.message), `the load ends as dropped: ${outcome}`);
+  assert.equal(polls, atDispose, 'no poll of the dropped instance after dispose');
+  assert.ok(ms < 5_000, `the load ended ${Math.round(ms)} ms after dispose (the teardown's grace is ${loader.MT_DISPOSE_GRACE_MS} ms)`);
+  await dropped;
+});
