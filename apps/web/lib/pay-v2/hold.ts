@@ -1,8 +1,8 @@
 import { HOLD_FORCE_ACK } from "@protocol-01/pool-core";
-import type { ForceHeld, HoldView, PaymentPlan } from "./core";
+import type { ForceHeld, HoldEstimate, HoldView, PaymentPlan } from "./core";
 
 /**
- * The hold on money just added (finding F12; founder D39, D42 to D50), as the web screens may show it. Pure: no
+ * The hold on money just added (finding F12; founder D39, D42 to D50, D63, D64), as the web screens may show it. Pure: no
  * state, no storage, no network, no log. Everything a screen says about a hold goes through this file, so that what
  * the page can reveal is decided in one place.
  *
@@ -57,13 +57,17 @@ export function moneyHeld(plan: PaymentPlan | null | undefined): HoldView | null
   return g.hold && g.hold.state === "held" ? g.hold : null;
 }
 
-/** Where a forced send was confirmed: kept in the device's own record beside the plan's id (pool-core hold log). */
+/**
+ * Where a forced send was confirmed: kept in the device's own record beside the plan's id (pool-core hold log).
+ * D64 (founder 2026-11-28): only the user's own money is forced, from "Take it back now" (an own withdrawal, on the
+ * Send card or while it is queued) or "Move it now" (a move between own balances), each inside the unfolded detail.
+ * The partner pair page's funding pays a request the partner page handed over: it is never forced (no `pair` here).
+ */
 export const FORCE_REASON = {
-  send: "web /app, Send: the user ticked the sentence in the dialog and pressed Send now",
-  scheduled: "web /app, scheduled send: the user ticked the sentence in the dialog and pressed Send now",
-  pair: "web /embed/pair, funding: the user ticked the sentence in the dialog and pressed Send now",
-  move: "web /app, bring in a balance: the user ticked the sentence in the dialog and pressed Send now",
-  sweep: "web /app, partner balance moved in: the user ticked the sentence in the dialog and pressed Send now",
+  send: "web /app, Send: the user unfolded the detail, pressed Take it back now, ticked the sentence and confirmed",
+  scheduled: "web /app, queued withdrawal: the user unfolded the detail, pressed Take it back now, ticked the sentence and confirmed",
+  move: "web /app, bring in a balance: the user unfolded the detail, pressed Move it now, ticked the sentence and confirmed",
+  sweep: "web /app, partner balance moved in: the user unfolded the detail, pressed Move it now, ticked the sentence and confirmed",
 } as const;
 export type ForceWhere = keyof typeof FORCE_REASON;
 
@@ -71,13 +75,46 @@ export type ForceWhere = keyof typeof FORCE_REASON;
 export const FORCE_SENTENCE = HOLD_FORCE_ACK;
 
 /**
+ * D64: the payment is the user's own money in the sense of the core's forced send. A move (`where` 'move' or 'sweep':
+ * the caller's own request, planned with ownRequest) or a withdrawal to an address the core names the user's own
+ * ('own': the connected wallet, an own deposit wallet). Never an address paid before or a funder ('linked'), a
+ * payment to someone else's address, a request or a link. The core decides it again (pool-core mayForce).
+ */
+export function ownMoney(plan: PaymentPlan | null | undefined, where: ForceWhere): boolean {
+  if (!plan) return false;
+  if (where === "move" || where === "sweep") return plan.to.kind === "request";
+  return plan.to.kind === "address" && plan.guard.ownExit === "own";
+}
+
+/**
  * What prepare takes to send a held payment now. Built ONLY from a confirmation the dialog returned (`confirmed` is
- * the sentence the user ticked): any other value gives null and nothing is forced. The id is this plan's.
+ * the sentence the user ticked), and only for the user's own money (D64): any other value gives null and nothing is
+ * forced. The id is this plan's.
  */
 export function forceHeldFor(plan: PaymentPlan, confirmed: string | null | undefined, where: ForceWhere): ForceHeld | null {
   if (confirmed !== HOLD_FORCE_ACK) return null;
   if (!moneyHeld(plan)) return null;
+  if (!ownMoney(plan, where)) return null;
   return { ack: HOLD_FORCE_ACK, planId: plan.id, reason: FORCE_REASON[where] };
+}
+
+/**
+ * D63 (founder 2026-11-28): the words of a queued payment. `line` and `open` are what shows by default: queued, it
+ * leaves by itself, and only while Styx is open on this device (a browser wallet cannot send while closed). `estimate`
+ * is the arrival estimate (pool-core holdEstimate: public data that does not depend on the user, never the deposit's
+ * time, the count since it or a draw): "within about N days", or no estimate. `how` says what the estimate is made of;
+ * it goes under the fold with the count. null for a payment that waiting cannot make ready (the request case).
+ */
+export function queueWords(t: T, view: HoldView | null | undefined, estimate: HoldEstimate | null | undefined, o: { move?: boolean } = {}): { line: string; estimate: string; open: string; how: string } | null {
+  const shown = holdShown(view);
+  if (shown.kind !== "held") return null;
+  const days = estimate && typeof estimate.days === "number" && Number.isInteger(estimate.days) && estimate.days > 0 ? estimate.days : null;
+  return {
+    line: t(o.move ? "hold.queue.lineMove" : "hold.queue.line"),
+    estimate: days === null ? t("hold.queue.noEstimate") : t("hold.queue.estimate").replace("{days}", String(days)),
+    open: t("hold.queue.open"),
+    how: t("hold.queue.how"),
+  };
 }
 
 /** The dialog's own rule: Send now is live only once the sentence is ticked and nothing is being sent. */

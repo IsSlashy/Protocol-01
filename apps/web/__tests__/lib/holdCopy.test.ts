@@ -8,7 +8,9 @@ import { holdEn, holdFr } from '@/i18n/hold';
 
 /**
  * The words of the hold (i18n/hold.ts): drafts for counsel, held to the rules of that file's header. Every sentence a
- * user reads about the hold is in that one file, in English and in French.
+ * user reads about the hold is in that one file, in English and in French. Part 6 (D63, D64, founder 2026-11-28): the
+ * queue and its estimate ({days}, the one new figure), and the take-back of the user's own money; no sentence offers
+ * to send a payment to someone else before its hold ends.
  */
 
 function leaves(o: unknown, prefix = ''): [string, string][] {
@@ -29,8 +31,11 @@ describe('the hold\'s words, one file, two languages', () => {
   it('carry no figure of their own: every number on screen is a placeholder read from pool-core', () => {
     for (const [k, v] of ALL) expect(v.replace(/\{[a-z]+\}/g, ''), k).not.toMatch(/\d/);
     const placeholders = new Set(ALL.flatMap(([, v]) => v.match(/\{[a-z]+\}/g) ?? []));
-    // {missing} and {deposit}: the two amounts of the payment on screen (the one-go request line)
-    expect([...placeholders].sort()).toEqual(['{deposit}', '{minutes}', '{missing}', '{n}', '{name}', '{of}'].sort());
+    // {missing} and {deposit}: the amounts of the payment on screen (the one-go lines); {days}: the estimate (D63)
+    expect([...placeholders].sort()).toEqual(['{days}', '{deposit}', '{minutes}', '{missing}', '{n}', '{name}', '{of}'].sort());
+    // only the estimate carries {days}, and only the one-go line to an address carries {deposit}
+    expect(ALL.filter(([, v]) => v.includes('{days}')).map(([k]) => k)).toEqual(['en queue.estimate', 'fr queue.estimate']);
+    expect(ALL.filter(([, v]) => v.includes('{deposit}')).map(([k]) => k)).toEqual(['en send.shortHeld', 'fr send.shortHeld']);
     for (const d of [holdEn, holdFr]) {
       // D54: the line shown by default carries no figure and no placeholder; the count is its own sentence
       expect(d.line.held).not.toMatch(/\{|\d/);
@@ -87,16 +92,13 @@ describe('the hold\'s words, one file, two languages', () => {
     expect(holdEn.line.heldOld).toMatch(/past the time part of its hold/);
     expect(holdEn.line.heldOld).toMatch(/too few other wallets that could pay this amount have added money so far/);
     expect(holdFr.line.heldOld).toMatch(/trop peu d’autres wallets capables de payer ce montant ont ajouté de l’argent/);
-    expect(holdEn.force.giveUpOld).toMatch(/the receiver sees an amount that few other wallets could have paid/);
-    expect(holdEn.force.giveUpOld).toMatch(/narrows down who can have sent it, and may point to your deposit/);
     expect(holdEn.force.giveUpOwnOld).toMatch(/anyone who reads the chain sees an amount that few other wallets could have paid/);
-    expect(holdFr.force.giveUpOld).toMatch(/le destinataire voit un montant que peu d’autres wallets auraient pu payer/);
     expect(holdFr.force.giveUpOwnOld).toMatch(/quiconque lit la chaîne voit un montant que peu d’autres wallets auraient pu payer/);
     for (const d of [holdEn, holdFr]) {
       // no figure, no count, no placeholder: D54 holds for old money as for any
-      for (const v of [d.line.heldOld, d.force.giveUpOld, d.force.giveUpOwnOld]) expect(v).not.toMatch(/\{|\d/);
+      for (const v of [d.line.heldOld, d.force.giveUpOwnOld]) expect(v).not.toMatch(/\{|\d/);
       // and no word that says the send is without risk, or that the time made it so
-      expect(`${d.line.heldOld} ${d.force.giveUpOld} ${d.force.giveUpOwnOld}`).not.toMatch(/safe|sûr\b|no risk|sans risque|nothing to fear|only the amount|seul le montant/i);
+      expect(`${d.line.heldOld} ${d.force.giveUpOwnOld}`).not.toMatch(/safe|sûr\b|no risk|sans risque|nothing to fear|only the amount|seul le montant/i);
     }
   });
 
@@ -126,26 +128,29 @@ describe('the hold\'s words, one file, two languages', () => {
     expect(holdFr.line.notPeople).toMatch(/pas un nombre de personnes/);
   });
 
-  it('the forced send says first what the user gives up: the receiver may link the payment to the deposit by time and amount', () => {
-    expect(holdEn.force.giveUp).toMatch(/the receiver may link it to your deposit by its time and its amount/);
-    expect(holdEn.force.giveUp).toMatch(/may learn which wallet paid them/);
+  it('D64: the take-back says first what the user gives up (anyone who reads the chain may link the withdrawal to the deposit); no sentence offers to send a payment to someone else sooner', () => {
+    expect(holdEn.force.giveUpOwn.indexOf('anyone who reads the chain may link it to your deposit')).toBeGreaterThan(0);
     // French says "pourrait" where English says "may" (copy review F3)
-    expect(holdFr.force.giveUp).toMatch(/le destinataire pourrait le relier à votre dépôt par son heure et son montant/);
+    expect(holdFr.force.giveUpOwn).toMatch(/quiconque lit la chaîne pourrait le relier à votre dépôt par son heure et son montant/);
+    expect(holdEn.add.force).toMatch(/A payment to someone else is never sent before its hold ends/);
+    expect(holdEn.own.takeBack).toBe('Take it back now');
+    expect(holdFr.own.takeBack).toBe('Le reprendre maintenant');
+    for (const [k, v] of ALL) expect(v, k).not.toMatch(/Send now|Envoyer maintenant|send it now|l’envoyer maintenant/);
     for (const [k, v] of FR) expect(v, k).not.toMatch(/destinataire peut (le )?relier|la retenue|\bfonds\b|depuis vous\b/);
     // "a short while ago" is false after a hold of weeks (copy review M3): no hold sentence dates the deposit
     for (const [k, v] of ALL) expect(v, k).not.toMatch(/short while ago|il y a peu/i);
     // the one who holds and picks the secrets is Styx, never "your wallet" (copy review M1)
     for (const [k, v] of ALL) expect(v, k).not.toMatch(/your wallet (holds|picks|also waits|chose)|votre wallet (retient|choisit|attend)/i);
     // "may", never "will" and never "cannot": the copy states the risk, not an outcome
-    for (const d of [holdEn, holdFr]) expect(`${d.force.giveUp} ${d.send.forcedReady}`).not.toMatch(/\bwill\b|\bva\b|certain/i);
-    // the two buttons name what they do; neither is called a recommendation
-    for (const d of [holdEn, holdFr]) expect(`${d.force.confirm} ${d.force.cancel} ${d.force.cancelAfterRequest}`).not.toMatch(/recommend|conseill|safe|sûr|anyway|quand même/i);
+    for (const d of [holdEn, holdFr]) expect(`${d.force.giveUpOwn} ${d.force.giveUpMove} ${d.send.forcedReadyOwn}`).not.toMatch(/\bwill\b|\bva\b|certain/i);
+    // the buttons name what they do; none is called a recommendation
+    for (const d of [holdEn, holdFr])
+      expect(`${d.force.confirm} ${d.force.cancelOwn} ${d.force.confirmMove} ${d.force.cancelMove} ${d.own.takeBack} ${d.move.nowButton} ${d.queue.button} ${d.queue.buttonOwn}`).not.toMatch(/recommend|conseill|safe|sûr|anyway|quand même/i);
   });
 
   it('the confirmed sentence is pool-core\'s own, shown as it is; French readers get its meaning beside it', () => {
     // (part 5, D59: "the money I added", true of old money too)
     expect(HOLD_FORCE_ACK).toBe('send now: this payment can be matched to the money I added');
-    expect(holdEn.force.sentenceGloss).toBe('');
     // copy review C5: for a withdrawal and a move the gloss says what "this payment" is, in both languages
     expect(holdEn.force.sentenceGlossOwn).toMatch(/"this payment" is this withdrawal/);
     expect(holdEn.force.sentenceGlossMove).toMatch(/"this payment" is this move/);
@@ -156,7 +161,6 @@ describe('the hold\'s words, one file, two languages', () => {
     expect(holdFr.force.giveUpMove).toMatch(/le solde ouvert ici/);
     expect(holdFr.force.cancelOwn).toBe('Garder le retrait retenu');
     expect(holdFr.force.cancelMove).toBe('Garder le déplacement retenu');
-    expect(holdFr.force.sentenceGloss).toMatch(/ce paiement peut être relié à l’argent que j’ai ajouté/);
     for (const [k, v] of ALL) expect(v, k).not.toContain(HOLD_FORCE_ACK);
   });
 
@@ -165,17 +169,35 @@ describe('the hold\'s words, one file, two languages', () => {
     expect(holdEn.add.length).toMatch(/days or weeks/);
     expect(holdFr.add.length).toMatch(/pas de fin fixe/);
     expect(holdEn.add.request).toMatch(/never ready for that request/);
-    expect(holdEn.send.oneGoRequest).toMatch(/never ready for this request/);
+    // part 6 (D47 x D64, reading (a)): the one-go request line says the request cannot be paid that way at all
+    expect(holdEn.send.oneGoRequest).toMatch(/never be ready for it: this request cannot be paid that way/);
+    expect(holdFr.send.oneGoRequest).toMatch(/il ne serait jamais prêt pour elle, et cette demande ne peut pas être payée ainsi/);
     // the request rule's limit is said (security review M1): only requests shown on this device
     expect(holdEn.add.request).toMatch(/only knows the requests shown to it on this device/);
     expect(holdFr.add.request).toMatch(/que les demandes qui lui ont été montrées sur cet appareil/);
     // the one-go request screen speaks with one voice (copy review H1): nothing in it says "leaves by itself"
-    for (const d of [holdEn, holdFr]) expect(`${d.send.shortRequest} ${d.send.oneGoRequest} ${d.send.buttonRequest}`).not.toMatch(/by itself|de lui-même|part seul|schedule|programm/i);
+    for (const d of [holdEn, holdFr]) expect(`${d.send.shortRequest} ${d.send.oneGoRequest}`).not.toMatch(/by itself|de lui-même|part seul|schedule|programm/i);
+  });
+
+  it('D63: the queue says it is queued, that it leaves by itself only while Styx is open, and gives an estimate as an estimate, made of public traffic only', () => {
+    expect(holdEn.queue.line).toMatch(/^Queued\. Styx sends it by itself when the hold ends\.$/);
+    expect(holdFr.queue.line).toMatch(/^En file d’attente\./);
+    expect(holdEn.queue.open).toMatch(/only leave while Styx is open on this device/);
+    expect(holdFr.queue.open).toMatch(/que si Styx est ouvert sur cet appareil/);
+    expect(holdEn.queue.estimate).toBe('Estimated: within about {days} days.');
+    expect(holdFr.queue.estimate).toMatch(/^Estimation : .*\{days\} jours environ\.$/);
+    for (const d of [holdEn, holdFr]) expect(d.queue.noEstimate).not.toMatch(/\{|\d/);
+    expect(holdEn.queue.how).toMatch(/in the past week/);
+    expect(holdEn.queue.how).toMatch(/does not use your deposit or the hold's secrets/);
+    expect(holdEn.queue.how).toMatch(/an estimate, not a promise/);
+    expect(holdFr.queue.how).toMatch(/pas une promesse/);
+    // the buttons queue; they never say "now"
+    for (const d of [holdEn, holdFr]) expect(`${d.queue.button} ${d.queue.buttonOwn}`).not.toMatch(/now|maintenant/i);
   });
 
   it('the hold is spoken of in the screens only through this file (no sentence about it written in a component)', () => {
     const dir = path.resolve(__dirname, '../../components/pay/v2');
-    for (const f of ['HoldLine.tsx', 'ForceSendDialog.tsx', 'AddMoney.tsx']) {
+    for (const f of ['HoldLine.tsx', 'ForceSendDialog.tsx', 'AddMoney.tsx', 'HeldMove.tsx']) {
       const src = readFileSync(path.join(dir, f), 'utf8').replace(/\/\*[\s\S]*?\*\/|\/\/.*$/gm, '');
       // JSX text: anything between > and < that holds a letter and is not an expression
       const text = [...src.matchAll(/>([^<>{}]*[A-Za-z][^<>{}]*)</g)].map((m) => m[1].trim()).filter(Boolean);

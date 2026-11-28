@@ -1,17 +1,16 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import type { ReactNode } from 'react';
-import { HOLD_FORCE_ACK } from '@protocol-01/pool-core';
 import en from '@/i18n/en';
 import { PayV2Context, type PayV2Value } from '@/lib/pay-v2/wire';
-import { FORCE_REASON } from '@/lib/pay-v2/hold';
 import type { GuardVerdict, HoldView, PaymentPlan } from '@/lib/pay-v2/core';
 
 /**
- * The hold on money just added in the partner frame and in its funding tab (hold part 2; founder D39, D45, D47): the
- * funding tab says before a deposit that the payment can then only leave as a forced send, shows the hold and the
- * forced send's dialog while held; a frame whose own balance is held proves nothing, pays nothing and tells the
- * partner's page nothing (no status, and the fixed box keeps its height).
+ * The hold on money just added in the partner frame and in its funding tab (hold part 2; founder D39, D45, D47): a
+ * frame whose own balance is held proves nothing, pays nothing and tells the partner's page nothing (no status, and
+ * the fixed box keeps its height). Part 6 (D63, D64, founder 2026-11-28): the funding tab pays a request, so it is
+ * never forced; held, it is queued with its estimate and Stop; a plan that would deposit first, while the hold is on,
+ * has no button, because that money could never pay this request (D47 x D64, reading (a), a founder question).
  */
 
 const LOOFTA = 'https://www.loofta.com';
@@ -80,14 +79,18 @@ describe('the funding tab of a partner frame under the hold', () => {
     return onDone;
   }
 
-  it('a funding that deposits says before the click that the payment then only leaves as "Send now", which whoever is paid there may match', async () => {
+  it('a funding that would deposit first, while the hold is on: said before any click that money added here could never pay this request, and no button deposits for it', async () => {
     const w = wallet({ ready: 0n, guards: [AFTER] });
     await fund(w);
     // (with the moment this page first showed a request of this partner: a frame that asks again changes nothing)
     expect(w.requestSeen).toHaveBeenCalledWith(OPEN, expect.any(Number));
     expect(screen.getByTestId('pair-fund-hold').textContent).toBe(h.pair.deposit.replaceAll('{name}', 'Loofta'));
+    expect(screen.getByTestId('pair-fund-button')).toBeDisabled();
+    fireEvent.click(screen.getByTestId('pair-fund-button'));
+    await act(async () => {});
     expect(w.deposit).not.toHaveBeenCalled();
-    expect(screen.getByTestId('pair-fund-button')).toBeEnabled();
+    expect(w.planPayment).not.toHaveBeenCalled();
+    expect(screen.getByTestId('pair-fund').textContent).not.toMatch(/Send now/);
   });
 
   it('a funding from a standing balance says nothing of a hold before the click', async () => {
@@ -96,34 +99,35 @@ describe('the funding tab of a partner frame under the hold', () => {
     expect(screen.queryByTestId('pair-fund-hold')).toBeNull();
   });
 
-  it('held: the line, Stop, and "Send now" behind the dialog; the forced send carries the sentence, the plan\'s id and this tab\'s reason', async () => {
-    const w = wallet({ ready: 2_000_000_000n, guards: [HELD] });
+  it('held: queued (D63) with the partner\'s line, its estimate and Stop; no way to send it sooner, folded or not; it leaves unforced once the hold ends', async () => {
+    const READY_SEND: GuardVerdict = { ...HELD, verdict: 'send', reasons: [], hold: view({ state: 'ready', others: 40, held: 0 }) };
+    const w = wallet({ ready: 2_000_000_000n, guards: [HELD, HELD, READY_SEND] });
     const onDone = await fund(w);
     await act(async () => fireEvent.click(screen.getByTestId('pair-fund-button')));
     const held = await screen.findByTestId('pair-fund-held');
     expect(held.textContent).toContain(h.pair.held.replace('{name}', 'Loofta'));
-    expect(held.textContent).toContain(h.line.held.replace('{n}', '4').replace('{of}', '40'));
-    expect(screen.getByTestId('pair-fund-state').textContent).toContain(h.send.waiting);
+    expect(screen.getByTestId('pair-fund-estimate').textContent).toBe(h.queue.noEstimate);
+    expect(screen.getByTestId('pair-fund-state').textContent).toContain(h.queue.line);
+    expect(held.textContent).not.toMatch(/\d/);
     expect(screen.getByTestId('pair-fund-stop')).toBeInTheDocument();
     expect(w.prepare).not.toHaveBeenCalled();
     // part 5 (the review's section 7): this tab's line is the one of a PAYMENT, to a request: unfolded, it says that
     // the count is of wallets that could pay this amount, and that a payment in parts is counted part by part; never
-    // the balance card's sentence
-    fireEvent.click(within(held).getByTestId('v2-hold-line-more'));
-    const detail = within(held).getByTestId('v2-hold-line-detail').textContent!;
+    // the balance card's sentence. Part 6: how the estimate is made, and no take-back (someone else's request)
+    fireEvent.click(within(held).getByTestId('pair-fund-hold-line-more'));
+    const detail = within(held).getByTestId('pair-fund-hold-line-detail').textContent!;
     expect(detail).toContain(h.line.amountPayment);
     expect(detail).toContain(h.line.partsAlone);
     expect(detail).not.toContain(h.line.amountBalance);
-    fireEvent.click(within(held).getByTestId('v2-hold-line-more'));
-    fireEvent.click(screen.getByTestId('pair-fund-now'));
-    fireEvent.click(screen.getByTestId('v2-force-confirm'));
-    expect(w.prepare).not.toHaveBeenCalled();
-    fireEvent.click(screen.getByTestId('v2-force-tick'));
-    await act(async () => fireEvent.click(screen.getByTestId('v2-force-confirm')));
+    expect(within(held).getByTestId('pair-fund-hold-line-estimate-how').textContent).toBe(h.queue.how);
+    expect(within(held).queryByTestId('pair-fund-hold-line-take-back')).toBeNull();
+    for (const id of ['pair-fund-now', 'v2-force-dialog']) expect(screen.queryByTestId(id)).toBeNull();
+    // the hold ends: it leaves by itself, unforced
+    await act(async () => w.emit());
+    await act(async () => w.emit());
     await waitFor(() => expect(onDone).toHaveBeenCalledTimes(1));
-    const [planned, opt] = w.prepare.mock.calls[0] as unknown as [PaymentPlan, { forceHeld: unknown }];
-    expect(opt.forceHeld).toEqual({ ack: HOLD_FORCE_ACK, planId: planned.id, reason: FORCE_REASON.pair });
     expect(w.send).toHaveBeenCalledTimes(1);
+    for (const c of w.prepare.mock.calls) expect((c as unknown as [PaymentPlan, { forceHeld?: unknown } | undefined])[1]?.forceHeld).toBeUndefined();
   });
 
   it('held after the request: the line says waiting does not help; Stop ends it and nothing was sent', async () => {
@@ -133,6 +137,8 @@ describe('the funding tab of a partner frame under the hold', () => {
     expect((await screen.findByTestId('pair-fund-state')).textContent).toContain(h.send.waitingAfterRequest);
     expect(screen.getByTestId('pair-fund-held').textContent).toContain(h.line.afterRequest);
     expect(screen.getByTestId('pair-fund-held').textContent).not.toMatch(/\d/);
+    // waiting does not help here: no queue words, no estimate, and nothing that sends it sooner
+    for (const id of ['pair-fund-estimate', 'pair-fund-now', 'pair-fund-hold-line-take-back']) expect(screen.queryByTestId(id)).toBeNull();
     await act(async () => fireEvent.click(screen.getByTestId('pair-fund-stop')));
     await waitFor(() => expect(screen.getByTestId('pair-fund').getAttribute('data-phase')).toBe('cancelled'));
     expect(w.send).not.toHaveBeenCalled();

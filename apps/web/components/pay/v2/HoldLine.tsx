@@ -4,7 +4,7 @@ import { useEffect, useId, useState } from "react";
 import { useT } from "@/i18n";
 import { usePayV2 } from "@/lib/pay-v2/wire";
 import type { HoldView } from "@/lib/pay-v2/core";
-import { holdShown, holdWords } from "@/lib/pay-v2/hold";
+import { holdShown, holdWords, queueWords } from "@/lib/pay-v2/hold";
 import { WARN } from "./parts";
 
 /**
@@ -23,9 +23,33 @@ import { WARN } from "./parts";
  * D59: beside a payment from old money the default line says that the amount is what holds it (still no figure).
  *
  * `payment`: the line is beside a payment of a known amount (D53's wording, see holdWords). Nothing here logs, stores
- * or sends anything. In the request case the one note says the only two ways on, and is shown; it has no count.
+ * or sends anything. In the request case the one note says why it cannot leave, and is shown; it has no count.
+ *
+ * Part 6 (D63, D64, founder 2026-11-28): `estimateHow` adds, under the fold, what the queue's arrival estimate is made
+ * of (lib/pay-v2/hold.ts queueWords). `takeBack`: the user's own money only (an own withdrawal, a move), the one control
+ * that sends it before its hold ends; it is drawn INSIDE the unfolded detail and nowhere else, so the default flow
+ * never shows it. `lineless`: a queued payment says "queued" already; the line is drawn only for old money (D59).
  */
-export default function HoldLine({ view, tone = "warn", testid = "v2-hold-line", payment = false, alone = false }: { view: HoldView | null | undefined; tone?: "warn" | "quiet"; testid?: string; payment?: boolean; /** review F1: a payment to a request or by a link, which the wallet cannot add up */ alone?: boolean }) {
+export default function HoldLine({
+  view,
+  tone = "warn",
+  testid = "v2-hold-line",
+  payment = false,
+  alone = false,
+  estimateHow = false,
+  takeBack,
+  lineless = false,
+}: {
+  view: HoldView | null | undefined;
+  tone?: "warn" | "quiet";
+  testid?: string;
+  payment?: boolean;
+  /** review F1: a payment to a request or by a link, which the wallet cannot add up */
+  alone?: boolean;
+  estimateHow?: boolean;
+  takeBack?: { label: string; onPress(): void };
+  lineless?: boolean;
+}) {
   const t = useT();
   const shown = holdShown(view);
   const words = holdWords(t, shown, { payment, alone });
@@ -37,9 +61,10 @@ export default function HoldLine({ view, tone = "warn", testid = "v2-hold-line",
   }, [countable]);
   if (!words) return null;
   // (copy review M8: the live region is the line alone, never the fold a user opens and closes)
+  const how = estimateHow ? queueWords(t, view, null)?.how : null;
   return (
     <div className={tone === "warn" ? WARN : "text-xs text-p01-text-muted"} data-testid={testid}>
-      <p role="status">{words.line}</p>
+      {(!lineless || (shown.kind === "held" && shown.old)) && <p role="status">{words.line}</p>}
       {words.folded ? (
         <>
           <button
@@ -59,6 +84,16 @@ export default function HoldLine({ view, tone = "warn", testid = "v2-hold-line",
               </p>
               <p className="mt-1">{words.countNote}</p>
               <Notes notes={words.notes} />
+              {how && (
+                <p className="mt-1" data-testid={`${testid}-estimate-how`}>
+                  {how}
+                </p>
+              )}
+              {takeBack && (
+                <button type="button" className="btn-secondary mt-2 px-3 py-1 text-xs" onClick={takeBack.onPress} data-testid={`${testid}-take-back`}>
+                  {takeBack.label}
+                </button>
+              )}
             </div>
           )}
         </>

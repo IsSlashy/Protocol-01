@@ -18,7 +18,7 @@ import { FreshBackupButton } from "./FreshBackup";
 import FundingCard from "./OneTimeFunding";
 import { claimShareMessage, claimShareUrl } from "@/lib/pay-v2/claimLink";
 import { useShortLink, useShortLinkPaste } from "@/lib/pay-v2/shortLink";
-import { forceHeldFor, moneyHeld } from "@/lib/pay-v2/hold";
+import { forceHeldFor, moneyHeld, queueWords } from "@/lib/pay-v2/hold";
 import { seeRequest } from "@/lib/pay-v2/requestSight";
 import HoldLine from "./HoldLine";
 import ForceSendDialog from "./ForceSendDialog";
@@ -48,16 +48,17 @@ export const DILUTED_SPREAD_SECONDS = EXIT_SPREAD_SECONDS;
  *    link (WP10e point 63): the wallet draws its one-time key, the link carries it, whoever holds the link claims it;
  *    the screen says before and after the send that a link is like cash and that the payer sees when it is claimed.
  *    The guard and the scheduled send apply to every kind.
- *  - The hold on money just added (founder D39 and D42 to D60; lib/pay-v2/hold.ts): a payment, or since D50 the
+ *  - The hold on money just added (founder D39 and D42 to D64; lib/pay-v2/hold.ts): a payment, or since D50 the
  *    user's own withdrawal, that the hold holds shows the hold line ("held" and no count by default, D54; the count
- *    only once its detail is unfolded; or the request case) and two ways on, of equal weight: "Wait for the hold to
- *    end" (the scheduled send, which waits and sends nothing meanwhile; not offered when money was added after the
- *    request, where waiting never helps) and "Send now" (the forced send, behind its dialog). A send that would add
- *    money first says before the deposit that this money is held. While the hold holds and is not forced, no count of
- *    wallets is drawn anywhere on this card (part 5, review F2). The user's own withdrawal is under the same hold
- *    (D50), with its own title and dialog words; the one withdrawal the hold does not hold is the one to the wallet
- *    that made the deposit (D60), which shows the exit guard's screen with its 12 minute limit, as money past its
- *    hold does.
+ *    only once its detail is unfolded; or the request case), the arrival estimate, and ONE button, "Send when ready"
+ *    (D63: the queue, one click and no dialog; the scheduled send keeps it, sends nothing meanwhile and sends it by
+ *    itself when the hold ends, while Styx is open on this device). A payment to someone else is never forced (D64):
+ *    no "Send now" anywhere. The user's own withdrawal (the connected wallet, an own deposit wallet) has one more
+ *    control, "Take it back now", inside the unfolded detail only, behind the own-money dialog. Money added after a
+ *    request cannot pay that request: no queue is offered then (waiting never helps), nor a deposit to pay it in one go.
+ *    While the hold holds and is not forced, no count of wallets is drawn anywhere on this card (part 5, review F2).
+ *    The one withdrawal the hold does not hold is the one to the wallet that made the deposit (D60), which shows the
+ *    exit guard's screen with its 12 minute limit, as money past its hold does.
  */
 export default function FreeAmountSend({
   onBusyChange,
@@ -238,6 +239,13 @@ export default function FreeAmountSend({
   }, [planId, wallet]);
   // held and not forced: nothing is proved, nothing is sent
   const waits = held && !forcedOn;
+  // D63: the queue. A held payment that waiting can make ready (not the request case) is queued with one click
+  const queueable = !!holdView && !holdView.afterRequest;
+  // D63: the arrival estimate, from public data only (pool-core holdEstimate); read again with the held plan
+  const estimate = useMemo(
+    () => (holdView && usable && wallet?.holdEstimate ? safe(() => wallet.holdEstimate!({ amountLamports: usable.amount })) : null),
+    [wallet, usable, holdView],
+  );
   const [forceDialog, setForceDialog] = useState<"send" | "scheduled" | null>(null);
   const holdPolling = !!holdView && !forcedOn;
   useEffect(() => {
@@ -445,7 +453,12 @@ export default function FreeAmountSend({
     resumed.current = true;
     void wallet.scheduleStore
       .load()
-      .then((saved) => saved && runSchedule(saved.to, BigInt(saved.amountLamports), [], saved.confirm))
+      .then((saved) => {
+        if (!saved) return;
+        // part 6 (part 5's defect 3): the fields show the payment that waits, not an empty form beside it
+        showSaved(saved.to, BigInt(saved.amountLamports));
+        runSchedule(saved.to, BigInt(saved.amountLamports), [], saved.confirm);
+      })
       .catch(() => {});
   }, [wallet, needsSetup, syncWait]);
 
@@ -469,6 +482,17 @@ export default function FreeAmountSend({
     },
     [wallet],
   );
+
+  /** the saved send's payment in the fields (they are locked while it runs) */
+  function showSaved(to: Payee, amountLamports: bigint) {
+    setAmountText(formatSol(amountLamports));
+    if (to.kind === "claim") {
+      setAsLink(true);
+      return;
+    }
+    setAsLink(false);
+    setToText(to.kind === "address" ? to.address : to.text);
+  }
 
   // `confirm` (D50): the plain warnings accepted on this screen for a payout left to wait under the hold (the user's
   // own withdrawal waits like any payment); kept with the saved send so that a reload does not lose them
@@ -606,7 +630,8 @@ export default function FreeAmountSend({
 
   const running = !!scheduled;
   const busy = sending || running || starting || !!withdrawing;
-  // D47: a request paid in one go (money added now, after the request) only ever leaves as a forced send
+  // D47: a request paid in one go (money added now, after the request) is never ready for it; since D64 nothing sends
+  // it before, so it cannot be paid that way at all: said before any deposit, and no button deposits for it
   const oneGoRequest = short && missing > 0n && recipient?.kind === "request" && !!wallet?.moneyHold;
 
   return (
@@ -709,31 +734,31 @@ export default function FreeAmountSend({
         </p>
       )}
       {usable && holdView && !forcedOn && !running && !withdrawing && (
-        // D39 to D49: held by the hold on money just added. Two ways on, same style and size; neither is the default.
+        // D63: held by the hold on money just added. The line, the estimate, and below ONE button that queues it. D64:
+        // the user's own withdrawal alone has "Take it back now", inside the unfolded detail, never in this default
         <div className="space-y-2" data-testid="v2-money-hold">
           <p className="text-sm text-p01-text" data-testid="v2-money-hold-title">
             {t(ownPayout ? "hold.send.heldTitleOwn" : "hold.send.heldTitle")}
           </p>
-          <HoldLine view={holdView} payment alone={!toAddress} />
-          {/* (copy review M9: one above the other on a narrow screen, side by side from `sm`) */}
-          <div className="flex flex-col gap-2 sm:flex-row">
-            {!holdView.afterRequest && (
-              <button type="button" className="btn-secondary flex-1" onClick={() => recipient && runSchedule(recipient, usable.amount, [], conf)} disabled={busy || !!alert || blocked} data-testid="v2-hold-wait">
-                {t("hold.send.waitButton")}
-              </button>
-            )}
-            <button type="button" className="btn-secondary flex-1" onClick={() => setForceDialog("send")} disabled={busy || !!alert || blocked} data-testid="v2-hold-now">
-              {t("hold.send.nowButton")}
-            </button>
-          </div>
-          {!holdView.afterRequest && <p className="text-xs text-p01-text-dim">{t("hold.send.waitNote")}</p>}
+          <HoldLine
+            view={holdView}
+            payment
+            alone={!toAddress}
+            estimateHow={queueable}
+            takeBack={ownPayout && queueable && !blocked && !alert ? { label: t("hold.own.takeBack"), onPress: () => setForceDialog("send") } : undefined}
+          />
+          {queueable && (
+            <p className="text-xs text-p01-text-muted" data-testid="v2-hold-estimate">
+              {queueWords(t, holdView, estimate)?.estimate}
+            </p>
+          )}
         </div>
       )}
       {forcedOn && !sending && (
-        // before the send: it leaves by itself once proved, and "Stop" takes the choice back. After a send that
-        // failed (an error is on screen): what was chosen, the way back, and the Send button below to try again
+        // the user's own withdrawal taken back (D64): before the send it leaves by itself once proved, and "Stop" takes
+        // the choice back. After a send that failed: what was chosen, the way back, and the Send button to try again
         <div className={WARN} data-testid="v2-hold-forced">
-          <p>{t(error ? (ownPayout ? "hold.send.forcedChosenOwn" : "hold.send.forcedChosen") : ownPayout ? "hold.send.forcedReadyOwn" : "hold.send.forcedReady")}</p>
+          <p>{t(error ? "hold.send.forcedChosenOwn" : "hold.send.forcedReadyOwn")}</p>
           <button type="button" className="btn-secondary mt-2 px-3 py-1 text-xs" onClick={() => setForced(null)} data-testid="v2-hold-forced-undo">
             {t(error ? "hold.send.forcedUndo" : "hold.send.forcedStop")}
           </button>
@@ -897,8 +922,9 @@ export default function FreeAmountSend({
       )}
       {short && !running && (
         <p className={WARN} data-testid="v2-schedule-short">
-          {/* copy review H1 (2026-11-19): a request paid in one go never "leaves by itself": said in one voice */}
-          {missing > 0n ? t(oneGoRequest ? "hold.send.shortRequest" : "v2.schedule.short").replace("{missing}", formatSol(missing)).replace("{deposit}", formatSol(toDeposit)) : t("v2.schedule.maturing")}
+          {/* copy review H1 (2026-11-19): a request paid in one go never "leaves by itself": said in one voice. Part 6 (p5
+              defect 2): under the hold, the short line no longer says "when the guard allows" above the hold's own line */}
+          {missing > 0n ? t(oneGoRequest ? "hold.send.shortRequest" : wallet?.moneyHold ? "hold.send.shortHeld" : "v2.schedule.short").replace("{missing}", formatSol(missing)).replace("{deposit}", formatSol(toDeposit)) : t("v2.schedule.maturing")}
         </p>
       )}
       {short && !running && missing > 0n && wallet?.moneyHold && (
@@ -926,12 +952,22 @@ export default function FreeAmountSend({
       })()}
       {running && schedule && <ScheduleLine state={schedule} />}
       {running && schedule?.phase === "waiting" && schedule.reason === "hold" && (
-        // the scheduled send is held: the same line, and the forced send behind its dialog; Cancel stays below
+        // D63: queued. The estimate, the hold's fold (its line only for old money, D59), Cancel below. D64: "Take it
+        // back now" only for the user's own withdrawal, inside the unfolded detail
         <div className="space-y-2" data-testid="v2-schedule-held">
-          <HoldLine view={schedule.hold} payment alone={scheduledTo ? scheduledTo.kind !== "address" : !toAddress} />
-          <button type="button" className="btn-secondary w-full" onClick={() => setForceDialog("scheduled")} data-testid="v2-schedule-now">
-            {t("hold.send.nowButton")}
-          </button>
+          {!schedule.hold?.afterRequest && (
+            <p className="text-xs text-p01-text-muted" data-testid="v2-queue-estimate">
+              {queueWords(t, schedule.hold, schedule.estimate)?.estimate}
+            </p>
+          )}
+          <HoldLine
+            view={schedule.hold}
+            payment
+            lineless
+            estimateHow={!schedule.hold?.afterRequest}
+            alone={scheduledTo ? scheduledTo.kind !== "address" : !toAddress}
+            takeBack={schedule.ownExit === "own" && !schedule.hold?.afterRequest ? { label: t("hold.own.takeBack"), onPress: () => setForceDialog("scheduled") } : undefined}
+          />
         </div>
       )}
       {running && schedule?.phase === "depositing" && oneTimeFunding && (
@@ -959,9 +995,13 @@ export default function FreeAmountSend({
           </button>
         )
       ) : short ? (
-        <button type="button" onClick={startSchedule} disabled={!scheduleReady || needsSetup || starting} aria-busy={starting || undefined} className={PRIMARY}>
-          {t(oneGoRequest ? "hold.send.buttonRequest" : "v2.schedule.button")}
-        </button>
+        // D64 with D47: money added now would come after the request and never be ready for it, and nothing sends it
+        // before: no button that deposits for it (reading (a) of hold part 6, a founder question)
+        oneGoRequest ? null : (
+          <button type="button" onClick={startSchedule} disabled={!scheduleReady || needsSetup || starting} aria-busy={starting || undefined} className={PRIMARY}>
+            {t("v2.schedule.button")}
+          </button>
+        )
       ) : withdrawing ? (
         <button type="button" className="btn-secondary w-full" onClick={() => withdrawing.ctl.abort()} data-testid="v2-own-cancel">
           {t("v2.schedule.cancel")}
@@ -970,17 +1010,30 @@ export default function FreeAmountSend({
         <button type="button" onClick={() => void withdrawHeld()} disabled={!canWithdraw} className={PRIMARY} data-testid="v2-own-withdraw">
           {t("v2.send.withdraw")}
         </button>
-      ) : holdView && !forcedOn ? null : (
+      ) : holdView && !forcedOn ? (
+        // D63: one click, no dialog: the scheduled send keeps it and sends it by itself when the hold ends
+        queueable ? (
+          <button
+            type="button"
+            className={PRIMARY}
+            onClick={() => recipient && usable && runSchedule(recipient, usable.amount, [], conf)}
+            disabled={busy || !!alert || blocked}
+            data-testid="v2-hold-queue"
+          >
+            {t(ownPayout ? "hold.queue.buttonOwn" : "hold.queue.button")}
+          </button>
+        ) : null
+      ) : (
         <button type="button" onClick={() => void submit()} disabled={!canSend} aria-busy={sending || undefined} className={PRIMARY}>
           {sending && <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />}
           {discreet ? t("v2.send.buttonDiscreet") : t("v2.send.button")}
         </button>
       )}
       {running && !(schedule?.phase === "waiting" && schedule.reason === "hold" && schedule.hold?.afterRequest) && (
-        // held: the one note of the wait (copy review M4). Held after the request: nothing leaves by itself, and the
-        // line above already says so
+        // queued: the one note of the wait, in one short plain line (D63: a browser wallet cannot send while closed).
+        // Held after the request: nothing leaves by itself, and the line above already says so
         <p className="text-xs text-p01-text-dim" data-testid="v2-schedule-note">
-          {t(schedule?.phase === "waiting" && schedule.reason === "hold" ? "hold.send.waitNote" : "v2.schedule.keepOpen")}
+          {t(schedule?.phase === "waiting" && schedule.reason === "hold" ? "hold.queue.open" : "v2.schedule.keepOpen")}
         </p>
       )}
       {sending && processing && (
@@ -1009,30 +1062,28 @@ export default function FreeAmountSend({
       {error && <p className="text-sm text-p01-red">{error}</p>}
       {error && backupRefused && <FreshBackupButton onDone={() => void submit()} />}
       {setupOpen && setup && <SetupDialog setup={setup} onClose={() => setSetupOpen(false)} />}
-      {forceDialog === "send" && holdView && (
+      {forceDialog === "send" && holdView && ownPayout && (
+        // D64: the user's own withdrawal alone (the connected wallet, an own deposit wallet), from the unfolded detail
         <ForceSendDialog
-          afterRequest={holdView.afterRequest}
           old={holdView.oldMoney === true}
-          kind={ownPayout ? "own" : "payment"}
+          kind="own"
           exitWaitMinutes={usable?.guard.exitHeld ? OWN_CAP_MINUTES : undefined}
           onClose={() => setForceDialog(null)}
           onConfirm={(sentence) => {
             setForceDialog(null);
             if (!usable) return;
-            // a payout of the own class (D50: the user's own withdrawal; sec H1: an address paid before, a funder) that
-            // the exit guard holds as well: the forced send goes through the withdrawal, which waits for that guard at
-            // most its time limit
+            // a withdrawal the exit guard holds as well: the forced send goes through the withdrawal, which waits for
+            // that guard at most its time limit
             if (usable.guard.exitHeld && wallet?.withdraw) return void withdrawHeld(forceHeldFor(usable, sentence, "send"));
             if (wallet) setForced({ planId: usable.id, by: wallet, sentence });
           }}
         />
       )}
-      {forceDialog === "scheduled" && scheduled && schedule?.phase === "waiting" && schedule.reason === "hold" && (
+      {forceDialog === "scheduled" && scheduled && schedule?.phase === "waiting" && schedule.reason === "hold" && schedule.ownExit === "own" && (
         // review F3: the words come from the waiting send's own state (no plan exists on the screen while it runs)
         <ForceSendDialog
-          afterRequest={!!schedule.hold?.afterRequest}
           old={schedule.hold?.oldMoney === true}
-          kind={schedule.ownExit === "own" ? "own" : "payment"}
+          kind="own"
           exitWaitMinutes={schedule.exitHeld ? OWN_CAP_MINUTES : undefined}
           onClose={() => setForceDialog(null)}
           onConfirm={(sentence) => {
@@ -1072,7 +1123,7 @@ function ScheduleLine({ state }: { state: ScheduleState }) {
     text = state.waitSeconds === null ? t("v2.schedule.waitingDeposit") : t("v2.schedule.waitingDepositIn").replace("{wait}", formatWait(state.waitSeconds, state.waitMinSeconds));
   else if (state.phase === "waiting" && state.reason === "hold")
     // D39 to D49: held by the hold on money just added; no wait is said, the wallet gives none on purpose
-    text = t(state.hold?.afterRequest ? "hold.send.waitingAfterRequest" : "hold.send.waiting");
+    text = t(state.hold?.afterRequest ? "hold.send.waitingAfterRequest" : "hold.queue.line");
   else if (state.phase === "waiting")
     text = state.waitSeconds === null ? t("v2.schedule.waitingUnknown") : t("v2.schedule.waiting").replace("{wait}", formatWait(state.waitSeconds));
   else if (state.phase === "leaving") text = t("v2.schedule.leaving");

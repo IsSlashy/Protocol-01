@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { HOLD_FORCE_ACK } from '@protocol-01/pool-core';
 import en from '@/i18n/en';
 import fr from '@/i18n/fr';
@@ -14,6 +14,9 @@ import type { GuardVerdict, HoldView, PaymentPlan, StyxWalletView } from '@/lib/
  * again, an amount changed and changed back, a later link of the same amount, the wallet view re-created or the
  * language switched with the sent card on screen or during the send, and a send that failed. In every one of them
  * nothing leaves without a new dialog, a new tick and a new press.
+ * Part 6 (D64, founder 2026-11-28): the only forced send left is the user's own withdrawal taken back ("Take it back
+ * now", inside the hold line's unfolded detail), so the scenarios run on it. A link payment and a payout to an address
+ * paid before are queued (D63) and never taken back.
  */
 
 // The language of this file's screens can be switched while they are mounted: `t` then changes identity, as it does
@@ -55,8 +58,10 @@ const OPEN = (() => {
 })();
 const view = (o: Partial<HoldView> = {}): HoldView => ({ state: 'held', others: 7, of: 40, held: 1, afterRequest: false, ...o });
 const HELD = { verdict: 'hold', crowd: 3, threshold: 20, reasons: [{ code: 'fresh-money', blocking: true, detail: 'x' }], waitSeconds: null, youngNote: false, hold: view() } as unknown as GuardVerdict;
+// the user's own withdrawal under the hold, the exit guard not holding it as well: taken back, it goes through prepare
+const OWN = { ...HELD, ownExit: 'own' } as unknown as GuardVerdict;
 
-function fakeWallet(guard: GuardVerdict = HELD) {
+function fakeWallet(guard: GuardVerdict = OWN) {
   const listeners = new Set<(e: { kind: string }) => void>();
   let n = 0;
   const ready = 5n * SOL;
@@ -87,12 +92,15 @@ const ui = (wallet: StyxWalletView) => (
     <FreeAmountSend />
   </PayV2Context.Provider>
 );
-function type(amount: string, to: string | null = OPEN) {
+function type(amount: string, to: string | null = ADDRESS) {
   fireEvent.change(screen.getByLabelText(s.amountLabel), { target: { value: amount } });
   if (to !== null) fireEvent.change(screen.getByLabelText(s.toLabel), { target: { value: to } });
 }
 async function forceOnce() {
-  fireEvent.click(await screen.findByTestId('v2-hold-now'));
+  // D64: "Take it back now" is inside the hold line's unfolded detail
+  const block = await screen.findByTestId('v2-money-hold');
+  if (!screen.queryByTestId('v2-hold-line-take-back')) fireEvent.click(within(block).getByTestId('v2-hold-line-more'));
+  fireEvent.click(screen.getByTestId('v2-hold-line-take-back'));
   fireEvent.click(screen.getByTestId('v2-force-tick'));
   await act(async () => fireEvent.click(screen.getByTestId('v2-force-confirm')));
 }
@@ -149,22 +157,30 @@ describe('a forced send is confirmed for one plan (reviews C1, C2, sec H2)', () 
     expect(screen.queryByTestId('v2-hold-forced')).toBeNull();
   });
 
-  it('C1, the link payee: a forced link payment does not force the next link of the same amount (every link has the same payee key)', async () => {
-    const w = fakeWallet();
-    w.send.mockResolvedValue({ planId: 'pay', attempts: 1, slot: 4242n, claimLink: 'styx-claim-link' });
+  it('D64, the link payee: a held link payment is someone else\'s payment: queued, with no take-back folded or not, and nothing is proved', async () => {
+    const w = fakeWallet(HELD);
     render(ui(w));
     fireEvent.click(screen.getByTestId('v2-by-link'));
     type('0.5', null);
-    await forceOnce();
-    await waitFor(() => expect(w.send).toHaveBeenCalledTimes(1));
-    expect((w.prepare.mock.calls[0] as unknown as [PaymentPlan])[0].to).toEqual({ kind: 'claim' });
-    fireEvent.click(await screen.findByRole('button', { name: s.another }));
-    // the Send card is still on "payment link": only the amount is typed
-    await act(async () => type('0.5', null));
+    const block = await screen.findByTestId('v2-money-hold');
+    fireEvent.click(within(block).getByTestId('v2-hold-line-more'));
+    expect(screen.queryByTestId('v2-hold-line-take-back')).toBeNull();
+    expect(screen.getByTestId('v2-hold-queue').textContent).toBe(en.hold.queue.button);
     await settle();
-    expect(await screen.findByTestId('v2-money-hold')).toBeInTheDocument();
-    expect(w.prepare).toHaveBeenCalledTimes(1);
-    expect(w.send).toHaveBeenCalledTimes(1);
+    expect(w.prepare).not.toHaveBeenCalled();
+    expect(w.send).not.toHaveBeenCalled();
+  });
+
+  it('D64, a request: the same, whatever the guard says of the payee (only ownExit "own" is the user\'s own money)', async () => {
+    const w = fakeWallet(HELD);
+    render(ui(w));
+    type('0.5', OPEN);
+    const block = await screen.findByTestId('v2-money-hold');
+    fireEvent.click(within(block).getByTestId('v2-hold-line-more'));
+    expect(screen.queryByTestId('v2-hold-line-take-back')).toBeNull();
+    expect(screen.getByTestId('v2-hold-queue')).toBeEnabled();
+    await settle();
+    expect(forcedCalls(w)).toHaveLength(0);
   });
 
   it('C2: with the sent card on screen after a forced send, a re-created wallet view plans, proves and sends nothing', async () => {
@@ -230,7 +246,7 @@ describe('a forced send is confirmed for one plan (reviews C1, C2, sec H2)', () 
     await settle();
     expect(w.send).toHaveBeenCalledTimes(1);
     // the confirmation stands for this plan: the screen says what was chosen and offers the way back
-    expect(screen.getByTestId('v2-hold-forced').textContent).toContain(en.hold.send.forcedChosen);
+    expect(screen.getByTestId('v2-hold-forced').textContent).toContain(en.hold.send.forcedChosenOwn);
     const button = screen.getByRole('button', { name: s.button });
     await waitFor(() => expect(button).toBeEnabled());
     await act(async () => fireEvent.click(button));
@@ -248,7 +264,7 @@ describe('a forced send is confirmed for one plan (reviews C1, C2, sec H2)', () 
     await settle();
     expect(w2.send).toHaveBeenCalledTimes(1);
     expect(forcedCalls(w2)).toHaveLength(1);
-    expect(screen.getByTestId('v2-money-hold').textContent).toContain(fr.hold.send.heldTitle);
+    expect(screen.getByTestId('v2-money-hold').textContent).toContain(fr.hold.send.heldTitleOwn);
   });
 
   it('control: an ordinary, unforced send is sent once; a re-created wallet view with the sent card on screen proves nothing', async () => {
@@ -268,36 +284,25 @@ describe('a forced send is confirmed for one plan (reviews C1, C2, sec H2)', () 
   });
 });
 
-describe('sec H1 on the screen: an address paid before that the hold holds', () => {
+describe('sec H1 on the screen: an address paid before that the hold holds (D64 with D61: not the user\'s own money)', () => {
   const LINKED = { ...HELD, ownExit: 'linked', exitHeld: true, reasons: [{ code: 'timing', blocking: true, detail: 'x' }, { code: 'fresh-money', blocking: true, detail: 'x' }] } as unknown as GuardVerdict;
 
-  it('shows the hold (not the own withdrawal\'s screen); "Send now" goes through the withdrawal with the confirmation of this plan, which waits for the exit guard', async () => {
+  it('shows the hold (not the own withdrawal\'s screen), queued like a payment to someone else; never taken back, and nothing reaches the withdrawal', async () => {
     const w = fakeWallet(LINKED);
     render(ui(w));
     type('0.5', ADDRESS);
-    expect(await screen.findByTestId('v2-money-hold')).toBeInTheDocument();
+    const block = await screen.findByTestId('v2-money-hold');
+    expect(screen.getByTestId('v2-money-hold-title').textContent).toBe(en.hold.send.heldTitle);
     expect(screen.queryByTestId('v2-guard-hold')).toBeNull();
     expect(screen.queryByTestId('v2-own-withdraw')).toBeNull();
-    await forceOnce();
-    await waitFor(() => expect(w.withdraw).toHaveBeenCalledTimes(1));
-    const plan = w.planPayment.mock.results.at(-1)!.value as PaymentPlan;
-    const arg = (w.withdraw.mock.calls[0] as unknown as [{ address: string; amountLamports: bigint; forceHeld: unknown }])[0];
-    expect(arg.address).toBe(ADDRESS);
-    expect(arg.amountLamports).toBe(500_000_000n);
-    expect(arg.forceHeld).toEqual({ ack: HOLD_FORCE_ACK, planId: plan.id, reason: FORCE_REASON.send });
-    expect(w.prepare).not.toHaveBeenCalled();
-    expect(w.send).not.toHaveBeenCalled();
-    expect(await screen.findByText(s.sentBody.replace('{slot}', '777'))).toBeInTheDocument();
-  });
-
-  it('without the dialog nothing reaches the withdrawal', async () => {
-    const w = fakeWallet(LINKED);
-    render(ui(w));
-    type('0.5', ADDRESS);
-    fireEvent.click(await screen.findByTestId('v2-hold-now'));
-    fireEvent.click(screen.getByTestId('v2-force-cancel'));
+    fireEvent.click(within(block).getByTestId('v2-hold-line-more'));
+    expect(screen.queryByTestId('v2-hold-line-take-back')).toBeNull();
+    await act(async () => fireEvent.click(screen.getByTestId('v2-hold-queue')));
+    await screen.findByTestId('v2-schedule-held');
+    expect(screen.queryByTestId('v2-force-dialog')).toBeNull();
     await settle();
     expect(w.withdraw).not.toHaveBeenCalled();
     expect(w.prepare).not.toHaveBeenCalled();
+    expect(w.send).not.toHaveBeenCalled();
   });
 });

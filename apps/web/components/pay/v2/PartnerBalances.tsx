@@ -34,7 +34,8 @@ type Row =
  * usual guard (a hold waits). For a partner site that is gone, or a browser that lost its frame. Nothing is kept.
  *
  * QP6 (founder 2026-11-19): a sweep the hold on money just added holds shows the hold line and "Move it now" behind
- * the forced send's dialog (HeldMove), not the generic wait.
+ * the forced send's dialog (HeldMove), not the generic wait. Part 6 (D63, D64): the sweep is queued and goes by itself,
+ * with its arrival estimate; "Move it now" sits inside the hold line's unfolded detail.
  */
 export default function PartnerBalances() {
   const t = useT();
@@ -183,7 +184,7 @@ function PartnerRow({ row, onSweep, onForce, onStop }: { row: Row; onSweep: (r: 
       ) : run?.phase === "failed" ? (
         <p className="styx-tool-note text-p01-red">{t("v2.partners.failed").replace("{name}", name).replace("{reason}", t(errorKey(run.error, "sendGeneric")))}</p>
       ) : run?.phase === "waiting" && run.reason === "hold" ? (
-        <HeldMove hold={run.hold} onForce={onForce} onStop={onStop} testid={`v2-partner-held-${row.integrator.id}`} />
+        <HeldMove hold={run.hold} estimate={run.estimate} onForce={onForce} onStop={onStop} testid={`v2-partner-held-${row.integrator.id}`} />
       ) : line ? (
         <p className="styx-tool-note flex items-center gap-1.5" role="status">
           <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" /> {line}

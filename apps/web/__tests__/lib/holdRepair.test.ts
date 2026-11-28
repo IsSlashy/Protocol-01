@@ -141,11 +141,12 @@ describe('the first sight of a request with no balance open (security review M1)
 });
 
 describe('a scheduled send\'s confirmation is for its next look only (security L1, correctness L9)', () => {
-  it('a confirmation given while the send cannot even be planned is gone after that look: held later, it waits and asks again', async () => {
+  it('a confirmation given while the send cannot even be planned is gone after that look: held later, it waits and asks again (the user\'s own withdrawal, D64)', async () => {
     vi.useFakeTimers();
-    const w = schedWallet([HELD, 'insufficient', HELD, HELD]);
+    const OWN = guard({ hold: view({ others: 5 }), ownExit: 'own' });
+    const w = schedWallet([OWN, 'insufficient', OWN, OWN]);
     const states: ScheduleState[] = [];
-    const run = scheduleSend({ wallet: w, signer, to: { kind: 'static', text: 's' }, amountLamports: 5n, pieces: [], onState: (s) => states.push(s), recheckMs: 30_000 });
+    const run = scheduleSend({ wallet: w, signer, to: { kind: 'address', address: 'MINE' }, amountLamports: 5n, pieces: [], onState: (s) => states.push(s), recheckMs: 30_000 });
     await flush();
     expect(states.at(-1)).toMatchObject({ phase: 'waiting', reason: 'hold' });
     // the user confirms; the look it wakes finds the balance short (a new deposit is on its way): nothing to force
@@ -176,44 +177,26 @@ describe('a scheduled send\'s confirmation is for its next look only (security L
   });
 });
 
-describe('a forced payout to an address paid before, from a scheduled send (security H1)', () => {
+describe('a payout to an address paid before, from a scheduled send (security H1; D64 with D61: never forced)', () => {
   const LINKED = guard({ hold: view({ others: 5 }), ownExit: 'linked', exitHeld: true });
   const to: Payee = { kind: 'address', address: 'SHOP' };
 
-  it('goes through the withdrawal with this plan\'s confirmation, which waits for the exit guard; nothing is prepared here', async () => {
+  it('the ticked sentence forces nothing: no withdrawal, nothing prepared; it keeps waiting with the hold', async () => {
     const w = schedWallet([LINKED]);
     const states: ScheduleState[] = [];
-    w.withdraw.mockImplementationOnce(async (o) => {
-      o.onHold?.({ leavesBy: Math.floor(Date.now() / 1000) + 600 });
-      return { planId: 'x', attempts: 1, slot: 11n };
-    });
     const run = scheduleSend({ wallet: w, signer, to, amountLamports: 5n, pieces: [], onState: (s) => states.push(s), recheckMs: 3_600_000 });
     await flush();
     run.forceNow(HOLD_FORCE_ACK, 'scheduled');
-    await run.done;
-    const planned = w.planPayment.mock.results.at(-1)!.value as PaymentPlan;
-    expect(w.withdraw.mock.calls[0][0]).toMatchObject({ address: 'SHOP', amountLamports: 5n, forceHeld: { ack: HOLD_FORCE_ACK, planId: planned.id, reason: FORCE_REASON.scheduled } });
+    await flush();
+    expect(w.withdraw).not.toHaveBeenCalled();
     expect(w.prepare).not.toHaveBeenCalled();
-    expect(states.some((s) => s.phase === 'waiting' && s.reason === 'crowd' && (s.waitSeconds ?? 0) > 590)).toBe(true);
-    expect(states.at(-1)).toEqual({ phase: 'sent', slot: 11n, claimLink: undefined });
-  });
-
-  it('Cancel stops it while it waits for the exit guard', async () => {
-    const w = schedWallet([LINKED]);
-    const states: ScheduleState[] = [];
-    w.withdraw.mockImplementationOnce((o) => new Promise((_ok, fail) => o.signal!.addEventListener('abort', () => fail(Object.assign(new Error('cancelled'), { code: 'cancelled' })))));
-    const run = scheduleSend({ wallet: w, signer, to, amountLamports: 5n, pieces: [], onState: (s) => states.push(s), recheckMs: 3_600_000 });
-    await flush();
-    run.forceNow(HOLD_FORCE_ACK, 'scheduled');
-    await flush();
-    expect(w.withdraw).toHaveBeenCalledTimes(1);
+    expect(states.at(-1)).toMatchObject({ phase: 'waiting', reason: 'hold', ownExit: 'linked' });
     run.cancel();
     await run.done;
     expect(states.at(-1)).toMatchObject({ phase: 'cancelled' });
-    expect(w.send).not.toHaveBeenCalled();
   });
 
-  it('not forced, it waits like any held payment', async () => {
+  it('not forced, it waits like any held payment; Cancel ends it with nothing sent', async () => {
     const w = schedWallet([LINKED]);
     const states: ScheduleState[] = [];
     const run = scheduleSend({ wallet: w, signer, to, amountLamports: 5n, pieces: [], onState: (s) => states.push(s), recheckMs: 3_600_000 });
@@ -222,6 +205,8 @@ describe('a forced payout to an address paid before, from a scheduled send (secu
     expect(w.withdraw).not.toHaveBeenCalled();
     run.cancel();
     await run.done;
+    expect(states.at(-1)).toMatchObject({ phase: 'cancelled' });
+    expect(w.send).not.toHaveBeenCalled();
   });
 });
 

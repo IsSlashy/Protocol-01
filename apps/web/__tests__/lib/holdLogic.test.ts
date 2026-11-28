@@ -1,13 +1,15 @@
 import { describe, expect, it, vi } from 'vitest';
 import { HOLD_COUNT_MAX, HOLD_FORCE_ACK } from '@protocol-01/pool-core';
 import en from '@/i18n/en';
-import { canForce, FORCE_REASON, FORCE_SENTENCE, forceHeldFor, holdShown, holdWords, moneyHeld } from '@/lib/pay-v2/hold';
+import { canForce, FORCE_REASON, FORCE_SENTENCE, forceHeldFor, holdShown, holdWords, moneyHeld, ownMoney, queueWords } from '@/lib/pay-v2/hold';
 import { scheduleSend, type ScheduleState } from '@/lib/pay-v2/scheduled';
 import type { GuardVerdict, HoldView, PaymentPlan, Payee, StyxWalletView } from '@/lib/pay-v2/core';
 
 /**
  * The hold on money just added (founder D39 and D42 to D49), the web's own logic: what of a HoldView reaches a screen
  * (lib/pay-v2/hold.ts), what forces a held send, and how the scheduled send waits on a hold (lib/pay-v2/scheduled.ts).
+ * Part 6 (D63, D64, founder 2026-11-28): only the user's own money is forced (an own withdrawal, a move); the queue's
+ * words and its estimate.
  */
 
 const view = (o: Partial<HoldView> = {}): HoldView => ({ state: 'held', others: 7, of: 40, held: 1, afterRequest: false, ...o });
@@ -81,6 +83,28 @@ describe('what a screen shows of a hold (holdShown)', () => {
   });
 });
 
+describe('the queue\'s words (D63): a function of the hold\'s public state and the estimate alone', () => {
+  it('queued words for a held payment: the line, the estimate in whole days or none, the note that it leaves only while Styx is open, how the estimate is made', () => {
+    const q = queueWords(t, view(), { days: 12, able: 24 })!;
+    expect(q).toEqual({ line: en.hold.queue.line, estimate: en.hold.queue.estimate.replace('{days}', '12'), open: en.hold.queue.open, how: en.hold.queue.how });
+    expect(queueWords(t, view(), { days: 12, able: 24 }, { move: true })!.line).toBe(en.hold.queue.lineMove);
+    for (const e of [null, undefined, { days: null, able: 3 }, { days: 0, able: 9 }, { days: -2, able: 9 }, { days: 1.5, able: 9 }, { days: Number.NaN, able: 9 }])
+      expect(queueWords(t, view(), e as never)!.estimate).toBe(en.hold.queue.noEstimate);
+  });
+  it('no queue words where waiting cannot help (the request case) or nothing is held', () => {
+    expect(queueWords(t, view({ afterRequest: true }), { days: 9, able: 30 })).toBeNull();
+    expect(queueWords(t, view({ state: 'ready' }), { days: 9, able: 30 })).toBeNull();
+    expect(queueWords(t, null, { days: 9, able: 30 })).toBeNull();
+  });
+  it('never a function of the count or of anything a later core adds to the view (a draw, an end time): the same words for every count', () => {
+    const e = { days: 15, able: 19 };
+    const a = queueWords(t, view({ others: 0 }), e);
+    for (const others of [1, 17, 39, 40]) for (const held of [0, 1, 6]) expect(queueWords(t, view({ others, held }), e)).toEqual(a);
+    expect(queueWords(t, { ...view(), k: 23, waitSeconds: 4_000, endsAt: 1_800_000_000 } as HoldView, e)).toEqual(a);
+    expect(JSON.stringify(a)).not.toMatch(/\b(0|19|23|4000|1800000000)\b/);
+  });
+});
+
 describe('which payment the hold holds (moneyHeld)', () => {
   it('a hold verdict that carries a held view', () => {
     const v = view();
@@ -95,8 +119,9 @@ describe('which payment the hold holds (moneyHeld)', () => {
   });
 });
 
-describe('the forced send (D39): only the sentence the user ticked forces anything', () => {
-  const held = plan(guard({ hold: view() }), 'pay:abc');
+describe('the forced send (D39): only the sentence the user ticked forces anything, and only the user\'s own money (D64)', () => {
+  // the user's own withdrawal under the hold
+  const held: PaymentPlan = { ...plan(guard({ hold: view(), ownExit: 'own' }), 'pay:abc'), to: { kind: 'address', address: 'A' } };
   it('the sentence shown is pool-core\'s, unchanged', () => {
     expect(FORCE_SENTENCE).toBe(HOLD_FORCE_ACK);
   });
@@ -115,6 +140,31 @@ describe('the forced send (D39): only the sentence the user ticked forces anythi
   it('a payment the hold does not hold is never forced (an own withdrawal, a payment that may leave)', () => {
     expect(forceHeldFor(plan(guard()), HOLD_FORCE_ACK, 'send')).toBeNull();
     expect(forceHeldFor(plan(guard({ verdict: 'send', hold: view({ state: 'ready' }) })), HOLD_FORCE_ACK, 'send')).toBeNull();
+  });
+  it('D64: a payment to someone else is never forced, with the sentence or not: a link, a request, an address that is not the user\'s, a funder or an address paid before', () => {
+    const someone: PaymentPlan[] = [
+      plan(guard({ hold: view() })),
+      { ...plan(guard({ hold: view() })), to: { kind: 'claim' } },
+      { ...plan(guard({ hold: view() })), to: { kind: 'request', text: 'r' } },
+      { ...plan(guard({ hold: view() })), to: { kind: 'address', address: 'B' } },
+      { ...plan(guard({ hold: view(), ownExit: 'linked' })), to: { kind: 'address', address: 'B' } },
+      // an own-looking guard on a payee that is not an address is not a withdrawal
+      { ...plan(guard({ hold: view(), ownExit: 'own' })), to: { kind: 'request', text: 'r' } },
+    ];
+    for (const p of someone) for (const where of ['send', 'scheduled'] as const) {
+      expect(ownMoney(p, where)).toBe(false);
+      expect(forceHeldFor(p, HOLD_FORCE_ACK, where)).toBeNull();
+    }
+    // a move (the caller's own request, from the move's screens) and the own withdrawal are the user's own money
+    const move: PaymentPlan = { ...plan(guard({ hold: view() })), to: { kind: 'request', text: 'mine' } };
+    expect(forceHeldFor(move, HOLD_FORCE_ACK, 'move')).toEqual({ ack: HOLD_FORCE_ACK, planId: move.id, reason: FORCE_REASON.move });
+    expect(forceHeldFor(move, HOLD_FORCE_ACK, 'sweep')).toEqual({ ack: HOLD_FORCE_ACK, planId: move.id, reason: FORCE_REASON.sweep });
+    // but a move's place never forces an address payout, nor the send's place a request
+    expect(forceHeldFor(held, HOLD_FORCE_ACK, 'move')).toBeNull();
+    expect(forceHeldFor(move, HOLD_FORCE_ACK, 'send')).toBeNull();
+    expect(forceHeldFor(held, HOLD_FORCE_ACK, 'scheduled')).toEqual({ ack: HOLD_FORCE_ACK, planId: 'pay:abc', reason: FORCE_REASON.scheduled });
+    // the pair tab's place is gone: it pays a request
+    expect(Object.keys(FORCE_REASON).sort()).toEqual(['move', 'scheduled', 'send', 'sweep']);
   });
   it('the dialog\'s button is live only once the sentence is ticked and nothing is being sent', () => {
     expect(canForce({ ticked: false, busy: false })).toBe(false);
@@ -169,7 +219,8 @@ describe('the scheduled send under the hold', () => {
       const states: ScheduleState[] = [];
       const run = scheduleSend({ wallet: w, signer, to: { kind: 'static', text: 's' }, amountLamports: 5n, pieces: [], onState: (s) => states.push(s), recheckMs: 30_000 });
       await flush();
-      expect(states.at(-1)).toEqual({ phase: 'waiting', waitSeconds: null, reason: 'hold', hold: HELD.hold });
+      // (D63: the estimate is null with a core that gives none)
+      expect(states.at(-1)).toEqual({ phase: 'waiting', waitSeconds: null, reason: 'hold', hold: HELD.hold, estimate: null });
       expect(w.prepare).not.toHaveBeenCalled();
       expect(w.send).not.toHaveBeenCalled();
       await vi.advanceTimersByTimeAsync(30_000);
@@ -206,10 +257,26 @@ describe('the scheduled send under the hold', () => {
     }
   });
 
-  it('forceNow with the ticked sentence: the core\'s forced send, with the id of the plan it forces, sent with the plan prepare returned', async () => {
-    const w = schedWallet([HELD]);
+  it('D63: the waiting state carries the core\'s estimate for this amount, read again at every look; none when the core gives none or fails', async () => {
+    const w = schedWallet([HELD, HELD]);
+    const holdEstimate = vi.fn().mockReturnValueOnce({ days: 21, able: 14 }).mockImplementationOnce(() => { throw new Error('no row'); });
+    Object.assign(w, { holdEstimate });
     const states: ScheduleState[] = [];
     const run = scheduleSend({ wallet: w, signer, to: { kind: 'static', text: 's' }, amountLamports: 5n, pieces: [], onState: (s) => states.push(s), recheckMs: 3_600_000 });
+    await flush();
+    expect(states.at(-1)).toMatchObject({ phase: 'waiting', reason: 'hold', estimate: { days: 21, able: 14 } });
+    expect(holdEstimate).toHaveBeenCalledWith({ amountLamports: 5n });
+    w.emit();
+    await flush();
+    expect(states.at(-1)).toMatchObject({ phase: 'waiting', reason: 'hold', estimate: null });
+    run.cancel();
+    await run.done;
+  });
+
+  it('forceNow with the ticked sentence on the user\'s own withdrawal: the core\'s forced send, with the id of the plan it forces, sent with the plan prepare returned', async () => {
+    const w = schedWallet([guard({ hold: view({ others: 5 }), ownExit: 'own' })]);
+    const states: ScheduleState[] = [];
+    const run = scheduleSend({ wallet: w, signer, to: { kind: 'address', address: 'A' }, amountLamports: 5n, pieces: [], onState: (s) => states.push(s), recheckMs: 3_600_000 });
     await flush();
     run.forceNow(HOLD_FORCE_ACK, 'scheduled');
     await run.done;
@@ -220,6 +287,22 @@ describe('the scheduled send under the hold', () => {
     expect(sent[0].plan.guard.forced).toBe(true);
     expect(sent[1]).toEqual({ mode: 'immediate' });
     expect(states.at(-1)).toMatchObject({ phase: 'sent' });
+  });
+
+  it('D64: forceNow on a payment to someone else forces nothing, even with the sentence: it keeps waiting, then leaves unforced once ready', async () => {
+    for (const to of [{ kind: 'static', text: 's' }, REQUEST, { kind: 'address', address: 'B' }, { kind: 'claim' }] as Payee[]) {
+      const w = schedWallet([HELD, HELD, SEND]);
+      const states: ScheduleState[] = [];
+      const run = scheduleSend({ wallet: w, signer, to, amountLamports: 5n, pieces: [], onState: (s) => states.push(s), recheckMs: 3_600_000 });
+      await flush();
+      run.forceNow(HOLD_FORCE_ACK, 'scheduled');
+      await flush();
+      expect(w.prepare).not.toHaveBeenCalled();
+      expect(states.at(-1)).toMatchObject({ phase: 'waiting', reason: 'hold' });
+      w.emit();
+      await run.done;
+      expect(w.order.filter((x) => x.startsWith('prepare'))).toEqual(['prepare']);
+    }
   });
 
   it('forceNow with anything but the sentence forces nothing: the send keeps waiting', async () => {

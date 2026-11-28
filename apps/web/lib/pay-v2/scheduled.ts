@@ -1,4 +1,4 @@
-import type { DepositSigner, ForceHeld, HoldView, Payee, StyxWalletView } from "./core";
+import type { DepositSigner, ForceHeld, HoldEstimate, HoldView, Payee, StyxWalletView } from "./core";
 import { forceHeldFor, moneyHeld, type ForceWhere } from "./hold";
 import { stageError } from "./errors";
 import { seeRequest } from "./requestSight";
@@ -12,9 +12,15 @@ import { seeRequest } from "./requestSight";
  *
  * The hold on money just added (founder D39 to D50): the deposit this send makes is held like any deposit, so the send
  * waits for the hold, for as long as it lasts, and says so with the hold's public view (state 'waiting', reason
- * 'hold'). It asks the core again at the same pace as any waiting send and sends nothing meanwhile. The one way out
- * before the hold ends is `forceNow`, called with the sentence the user ticked in the dialog: the core's forced send
- * (prepare's forceHeld), never a bypass, and for the send's next look only. A request is told to the wallet BEFORE the deposit (requestSeen), so the
+ * 'hold'). It asks the core again at the same pace as any waiting send and sends nothing meanwhile.
+ * D63 (founder 2026-11-28): this is the QUEUE. A held payment is handed to it with one click and no dialog; it keeps
+ * the payment (the saved copy survives a reload and a closed tab) and sends it at the first look the hold allows,
+ * while the app is open. A browser wallet cannot send while closed: the screens say so in one line. Each held look
+ * carries the arrival estimate (pool-core holdEstimate, public data only, `estimate`).
+ * D64: the one way out before the hold ends is `forceNow`, for the user's OWN money only (an own withdrawal, a move),
+ * called with the sentence the user ticked in the dialog: the core's forced send (prepare's forceHeld), never a bypass,
+ * and for the send's next look only. For any other payment it forces nothing (lib/pay-v2/hold.ts forceHeldFor gives
+ * null, and the core refuses it too). A request is told to the wallet BEFORE the deposit (requestSeen), so the
  * deposit counts as made after it (D47) whenever the send is planned, also after a reload hours later.
  *
  * It runs while the page is open. Surviving a reload (the deposit done, the send still waiting) is the integration's
@@ -36,7 +42,8 @@ export type ScheduleState =
   // ownExit, exitHeld (part 5, review F3): the held plan's own class and whether the exit guard holds it too, as the
   // core gave them at this look: the "Send now" dialog of a send left to wait reads them here (no other plan exists
   // while a schedule runs), so a withdrawal is not confirmed with the words of a payment
-  | { phase: "waiting"; waitSeconds: number | null; waitMinSeconds?: number; reason?: "deposit" | "crowd" | "hold"; hold?: HoldView; ownExit?: "own" | "linked"; exitHeld?: boolean }
+  // estimate (D63): the arrival estimate of the queued payment at this look (public data only), when the hold holds it
+  | { phase: "waiting"; waitSeconds: number | null; waitMinSeconds?: number; reason?: "deposit" | "crowd" | "hold"; hold?: HoldView; ownExit?: "own" | "linked"; exitHeld?: boolean; estimate?: HoldEstimate | null }
   | { phase: "leaving" }
   | { phase: "sent"; slot: bigint; claimLink?: string }
   // deposits: how many doors were deposited before it stopped (they stay in the private balance)
@@ -70,6 +77,15 @@ export function depositPieces(wallet: StyxWalletView, missing: bigint, pay: { am
 function heldAgain(e: unknown): boolean {
   const v = (e as { name?: unknown; verdict?: { hold?: { state?: unknown }; forced?: unknown } } | null) ?? null;
   return !!v && v.name === "GuardHoldError" && v.verdict?.hold?.state === "held" && !v.verdict.forced;
+}
+
+/** D63: the arrival estimate of a queued payment (pool-core holdEstimate; null when the core has none or it fails) */
+function estimateOf(wallet: StyxWalletView, amountLamports: bigint): HoldEstimate | null {
+  try {
+    return wallet.holdEstimate?.({ amountLamports }) ?? null;
+  } catch {
+    return null;
+  }
 }
 
 /** a deposit's network fee and margin, beyond its door, the wallet must hold (one signature, a few accounts) */
@@ -119,6 +135,8 @@ export interface Scheduled {
    * (anything else forces nothing); the send then leaves at its next look, through the core's forced send. A send
    * that is no longer held by then leaves as any other, not forced. The confirmation is used up by that look: a send
    * that could not leave at it and is held again later needs a new one.
+   * D64: the user's own money only (an own withdrawal, where 'scheduled'; a move, where 'move' or 'sweep'). For a
+   * payment to someone else it forces nothing: the send stays queued.
    */
   forceNow(confirmed: string, where: ForceWhere): void;
   done: Promise<void>;
@@ -246,7 +264,7 @@ export function scheduleSend(o: {
           // the same nap whatever holds it: the page asks the core again at one pace, held by the hold or by a crowd
           o.onState(
             held
-              ? { phase: "waiting", waitSeconds: null, reason: "hold", hold: held, ...(plan.guard.ownExit ? { ownExit: plan.guard.ownExit } : {}), ...(plan.guard.exitHeld ? { exitHeld: true } : {}) }
+              ? { phase: "waiting", waitSeconds: null, reason: "hold", hold: held, ...(plan.guard.ownExit ? { ownExit: plan.guard.ownExit } : {}), ...(plan.guard.exitHeld ? { exitHeld: true } : {}), estimate: estimateOf(wallet, o.amountLamports) }
               : { phase: "waiting", waitSeconds: plan.guard.waitSeconds, reason: "crowd" },
           );
           await nap(Math.min(o.recheckMs ?? RECHECK_MS, (plan.guard.waitSeconds ?? Infinity) * 1000));

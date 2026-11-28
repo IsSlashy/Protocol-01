@@ -2,7 +2,8 @@
 
 import { useState } from "react";
 import { useT } from "@/i18n";
-import type { HoldView } from "@/lib/pay-v2/core";
+import type { HoldEstimate, HoldView } from "@/lib/pay-v2/core";
+import { queueWords } from "@/lib/pay-v2/hold";
 import ForceSendDialog from "./ForceSendDialog";
 import HoldLine from "./HoldLine";
 
@@ -16,26 +17,39 @@ import HoldLine from "./HoldLine";
  *
  * Part 5 (review F6): `onStop` ends the move (the caller cancels its scheduled send; nothing was sent, the money stays
  * in the other balance). Until now a held move had no end but "Move it now" or leaving the page.
+ * Part 6 (D63, D64, founder 2026-11-28): the move is queued and moves by itself; the default shows that, the arrival
+ * estimate (`estimate`, public data only) and Stop. "Move it now" is the user's own money taken back early: it sits
+ * INSIDE the unfolded detail of the hold line, never in the default flow, behind the same dialog as before.
  */
-export default function HeldMove({ hold, onForce, onStop, testid }: { hold: HoldView | null | undefined; onForce(sentence: string): void; onStop(): void; testid: string }) {
+export default function HeldMove({ hold, estimate, onForce, onStop, testid }: { hold: HoldView | null | undefined; estimate?: HoldEstimate | null; onForce(sentence: string): void; onStop(): void; testid: string }) {
   const t = useT();
   const [dialog, setDialog] = useState(false);
   if (!hold || hold.state !== "held") return null;
+  const words = queueWords(t, hold, estimate, { move: true });
   return (
     <div className="space-y-2" data-testid={testid}>
-      <HoldLine view={hold} payment testid={`${testid}-line`} />
+      {words && !hold.afterRequest && (
+        <>
+          <p className="styx-tool-note" data-testid={`${testid}-queued`}>{words.line}</p>
+          <p className="styx-tool-note" data-testid={`${testid}-estimate`}>{words.estimate}</p>
+        </>
+      )}
+      <HoldLine
+        view={hold}
+        payment
+        lineless={!hold.afterRequest}
+        estimateHow={!hold.afterRequest}
+        testid={`${testid}-line`}
+        takeBack={!hold.afterRequest ? { label: t("hold.move.nowButton"), onPress: () => setDialog(true) } : undefined}
+      />
       {!hold.afterRequest && <p className="styx-tool-note">{t("hold.move.waiting")}</p>}
       <div className="flex flex-wrap gap-2">
-        <button type="button" className="btn-secondary px-3 py-1 text-xs" onClick={() => setDialog(true)} data-testid={`${testid}-now`}>
-          {t("hold.move.nowButton")}
-        </button>
         <button type="button" className="btn-secondary px-3 py-1 text-xs" onClick={onStop} data-testid={`${testid}-stop`}>
           {t("hold.move.stop")}
         </button>
       </div>
       {dialog && (
         <ForceSendDialog
-          afterRequest={hold.afterRequest}
           kind="move"
           onClose={() => setDialog(false)}
           onConfirm={(sentence) => {

@@ -26,7 +26,8 @@ export interface GuardVerdict {
   notice?: boolean;
   /**
    * The hold on money just added (founder D39 to D49; pool-core hold.ts HoldView): what a screen may show of it. Absent
-   * for the user's own withdrawal. With verdict 'hold' and state 'held', the payment waits for the hold or is forced.
+   * for the user's own withdrawal. With verdict 'hold' and state 'held', the payment waits for the hold (the queue,
+   * D63); only the user's own money is forced (D64).
    */
   hold?: HoldView;
   /**
@@ -39,8 +40,9 @@ export interface GuardVerdict {
   forced?: boolean;
   /**
    * pool-core, repair 2026-11-19 (sec H1): a payout of the own-withdrawal class. 'own': the connected wallet or one of
-   * the user's deposit wallets (no hold). 'linked': an address this balance paid before, or the funder of a deposit
-   * wallet: it may be somebody else's, and gets the hold as well as the exit guard.
+   * the user's deposit wallets: the user's own money, the one payout that can be taken back before its hold ends
+   * (D64). 'linked': an address this balance paid before, or the funder of a deposit wallet: it may be somebody
+   * else's, and gets the hold as well as the exit guard; it is never forced (D64).
    */
   ownExit?: "own" | "linked";
   /** a held 'linked' payout the exit guard holds too: forced, it still waits for that guard (withdraw with forceHeld) */
@@ -67,6 +69,15 @@ export interface HoldView {
    * (pool-core HoldView.oldMoney; it tells no draw). The screens then say that the amount is what holds the payment
    */
   oldMoney?: true;
+}
+
+/**
+ * D63: pool-core HoldEstimate. `days`: the queued payment should leave within about this many whole days (at least the
+ * time cap); null: no estimate. `able`: the public count the figure comes from. Neither tells a draw or the deposit.
+ */
+export interface HoldEstimate {
+  days: number | null;
+  able: number;
 }
 
 /** D39: what prepare needs to send a held payment now (pool-core ForceHeld): the exact sentence, this plan's id, a reason */
@@ -225,6 +236,12 @@ export interface StyxWalletView {
    * the screens show no hold line.
    */
   moneyHold?(o?: { amountLamports?: bigint }): HoldView;
+  /**
+   * D63 (founder 2026-11-28): the arrival estimate of a payment of this amount that the hold holds (pool-core
+   * holdEstimate): from public data that does not depend on this user, display only, local, no read. Absent: an older
+   * core, the screens say no estimate.
+   */
+  holdEstimate?(o: { amountLamports: bigint }): HoldEstimate;
   /** D45: the wallet saw this payment request now (or at `at`, unix seconds); kept on the device only */
   requestSeen?(text: string, at?: number): number;
   /** WP10d point 58, WP10e item 4: withdraw the shifted amount (absent: the screen offers the exact exit after the warning only) */

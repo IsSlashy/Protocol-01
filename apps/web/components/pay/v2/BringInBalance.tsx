@@ -41,7 +41,8 @@ const wordsOf = (text: string) => text.trim().toLowerCase().split(/\s+/).filter(
  *
  * QP6 (founder 2026-11-19): when the other balance's money was just added, the move is held by the hold on money just
  * added. The row then shows the hold line and "Move it now" behind the forced send's dialog (HeldMove), not the
- * generic wait.
+ * generic wait. Part 6 (D63, D64): the move is queued and goes by itself, with its arrival estimate; "Move it now" sits
+ * inside the hold line's unfolded detail.
  */
 export default function BringInBalance() {
   const t = useT();
@@ -196,7 +197,7 @@ export default function BringInBalance() {
         )}
         {r?.phase === "failed" && <p className="styx-tool-note text-p01-red">{t("v2.bringIn.failed").replace("{reason}", t(errorKey(r.error, "sendGeneric")))}</p>}
         {busy && r?.phase === "waiting" && r.reason === "hold" ? (
-          <HeldMove hold={r.hold} onForce={(sentence) => run.current?.forceNow(sentence, "move")} onStop={() => run.current?.cancel()} testid="v2-bring-in-held" />
+          <HeldMove hold={r.hold} estimate={r.estimate} onForce={(sentence) => run.current?.forceNow(sentence, "move")} onStop={() => run.current?.cancel()} testid="v2-bring-in-held" />
         ) : busy ? (
           <p className="styx-tool-note flex items-center gap-1.5" role="status">
             <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" /> {r?.phase === "leaving" ? t("v2.schedule.leaving") : t("v2.partners.waiting")}

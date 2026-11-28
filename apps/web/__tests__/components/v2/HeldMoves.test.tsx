@@ -12,6 +12,8 @@ import type { HoldView } from '@/lib/pay-v2/core';
  * private payments from that other balance, so the hold on money just added holds them like any payment. Until this
  * change they showed the generic wait. They now show the hold line (no number by default, D54) and the forced send
  * behind the same dialog, and the confirmation goes to the scheduled send of that very move and to no other.
+ * Part 6 (D63, D64, founder 2026-11-28): the move is queued and moves by itself, with its arrival estimate; "Move it
+ * now" is the user's own money taken back, from inside the hold line's unfolded detail.
  */
 
 const MAIN = wordsOf(new Uint8Array(32).fill(9));
@@ -87,25 +89,35 @@ async function sweep() {
   return runs.calls[0];
 }
 
-/** the held block of a move: the line with no number, the note, the button; then the dialog, ticked, and the hand-over */
+/**
+ * the held block of a move: queued (D63), its estimate, the note that it moves only while the page is open, Stop; no
+ * number by default; then, unfolded, the count and "Move it now" (D64); the dialog, ticked, and the hand-over
+ */
 async function heldThenForced(run: Call, testid: string, where: 'move' | 'sweep') {
   // before the hold shows, the generic wait
   expect(screen.queryByTestId(testid)).toBeNull();
   act(() => run.onState(HELD));
   const block = await screen.findByTestId(testid);
-  expect(screen.getByTestId(`${testid}-line`).querySelector('p')!.textContent).toBe(h.line.held);
+  expect(screen.getByTestId(`${testid}-queued`).textContent).toBe(h.queue.lineMove);
+  expect(screen.getByTestId(`${testid}-estimate`).textContent).toBe(h.queue.noEstimate);
   expect(block.textContent).toContain(h.move.waiting);
-  // D54: no count in the default state
+  // the hold's own line is not said again under "queued"
+  expect(block.textContent).not.toContain(h.line.held);
+  // D54: no count in the default state, and no way to move it sooner there
   expect(block.textContent).not.toMatch(/\d/);
   expect(block.textContent).not.toContain(en.v2.partners.waiting);
-  // the count shows once unfolded, with the amount sentence of a payment
+  expect(screen.queryByTestId(`${testid}-line-take-back`)).toBeNull();
+  expect(block.textContent).not.toContain(h.move.nowButton);
+  // the count shows once unfolded, with the amount sentence of a payment and how the estimate is made
   fireEvent.click(screen.getByTestId(`${testid}-line-more`));
   expect(screen.getByTestId(`${testid}-line-count`).textContent).toBe(h.line.count.replace('{n}', '6').replace('{of}', '40'));
   expect(screen.getByTestId(`${testid}-line-detail`).textContent).toContain(h.line.amountPayment);
+  expect(screen.getByTestId(`${testid}-line-estimate-how`).textContent).toBe(h.queue.how);
   // the forced send: the same dialog, with the paragraph of a move; nothing is handed over until the tick and the press
   // (review F6: the move is planned with no request sight)
   expect(run.ownMove).toBe(true);
-  fireEvent.click(screen.getByTestId(`${testid}-now`));
+  expect(screen.getByTestId(`${testid}-line-take-back`).textContent).toBe(h.move.nowButton);
+  fireEvent.click(screen.getByTestId(`${testid}-line-take-back`));
   expect(screen.getByTestId('v2-force-giveup').textContent).toBe(h.force.giveUpMove);
   expect(screen.getByTestId('v2-force-sentence').textContent).toBe(HOLD_FORCE_ACK);
   // copy review C5: the dialog speaks of a move, and its button says what the screen's button says
@@ -115,7 +127,7 @@ async function heldThenForced(run: Call, testid: string, where: 'move' | 'sweep'
   expect(screen.getByTestId('v2-force-wait').textContent).toBe(h.force.waitMove);
   expect(screen.getByTestId('v2-force-confirm').textContent).toBe(h.force.confirmMove);
   expect(dialog.textContent).toContain(h.force.sentenceGlossMove);
-  expect(dialog.textContent).not.toContain(h.force.keep);
+  expect(dialog.textContent).not.toContain(h.force.keepOwn);
   fireEvent.click(screen.getByTestId('v2-force-confirm'));
   expect(run.forceNow).not.toHaveBeenCalled();
   expect(screen.getByTestId('v2-force-tick-first')).toBeInTheDocument();
@@ -127,11 +139,11 @@ async function heldThenForced(run: Call, testid: string, where: 'move' | 'sweep'
 }
 
 describe('QP6: a move between the user\'s balances that the hold holds', () => {
-  it('bringing another balance in: the hold line and "Move it now" behind the dialog, not the generic wait; the confirmation goes to that move\'s scheduled send', async () => {
+  it('bringing another balance in: queued with its estimate, "Move it now" inside the fold behind the dialog, not the generic wait; the confirmation goes to that move\'s scheduled send', async () => {
     const run = await bringIn();
     await heldThenForced(run, 'v2-bring-in-held', 'move');
     // closing the dialog without confirming hands nothing over
-    fireEvent.click(screen.getByTestId('v2-bring-in-held-now'));
+    fireEvent.click(screen.getByTestId('v2-bring-in-held-line-take-back'));
     fireEvent.click(screen.getByTestId('v2-force-cancel'));
     expect(run.forceNow).toHaveBeenCalledTimes(1);
     // review F6: a held move can be stopped; the stop goes to that move's scheduled send, and nothing was forced by it
@@ -156,15 +168,21 @@ describe('QP6: a move between the user\'s balances that the hold holds', () => {
     expect(screen.getByTestId('v2-partner-moved')).toBeInTheDocument();
   });
 
-  it('money added to that balance after the request: no count, no "it moves by itself", the dialog says waiting does not help', async () => {
+  it('the estimate is the one the scheduled send carries (pool-core holdEstimate, public data only), shown as it is', async () => {
+    const run = await bringIn();
+    act(() => run.onState({ ...HELD, estimate: { days: 11, able: 25 } } as ScheduleState));
+    expect((await screen.findByTestId('v2-bring-in-held-estimate')).textContent).toBe(h.queue.estimate.replace('{days}', '11'));
+    expect(screen.getByTestId('v2-bring-in-held').textContent!.match(/\d+/g)).toEqual(['11']);
+  });
+
+  it('money added to that balance after the request: no count, no queue, no "it moves by itself", and no way to move it sooner; Stop stays', async () => {
     const run = await bringIn();
     act(() => run.onState({ phase: 'waiting', waitSeconds: null, reason: 'hold', hold: view({ afterRequest: true }) }));
     const block = await screen.findByTestId('v2-bring-in-held');
     expect(block.textContent).toContain(h.line.afterRequest);
     expect(block.textContent).not.toContain(h.move.waiting);
-    expect(screen.queryByTestId('v2-bring-in-held-line-more')).toBeNull();
-    fireEvent.click(screen.getByTestId('v2-bring-in-held-now'));
-    expect(screen.getByTestId('v2-force-wait').textContent).toBe(h.force.waitAfterRequest);
+    for (const id of ['v2-bring-in-held-line-more', 'v2-bring-in-held-line-take-back', 'v2-bring-in-held-queued', 'v2-bring-in-held-estimate']) expect(screen.queryByTestId(id)).toBeNull();
+    expect(screen.getByTestId('v2-bring-in-held-stop')).toBeEnabled();
   });
 
   it('a wait that is not the hold (a deposit maturing, a crowd) keeps the generic line and offers no forced send', async () => {

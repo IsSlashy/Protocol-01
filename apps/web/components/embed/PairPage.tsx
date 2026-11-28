@@ -10,6 +10,7 @@ import { useT } from "@/i18n";
 import { WalletProvider } from "@/components/WalletProvider";
 import { PRIMARY, WARN } from "@/components/pay/v2/parts";
 import { usePayV2 } from "@/lib/pay-v2/wire";
+import { queueWords } from "@/lib/pay-v2/hold";
 import { errorKey } from "@/lib/pay-v2/errors";
 import { checkFreeAmount, formatSol, parseRecipient, requestAmount } from "@/lib/pay-v2/amount";
 import { DEPOSIT_FEE_MARGIN_LAMPORTS, doorBudget, scheduleSend, type Scheduled, type ScheduleState } from "@/lib/pay-v2/scheduled";
@@ -19,7 +20,6 @@ import { isStyxV2 } from "@/lib/pay-v2/switch";
 import { acceptFund, acceptPaired, fundedMessage, pairMessage, readPairFragment, walletMessage, type PairAsk } from "@/lib/embed/pairing";
 import { Ferry } from "./Ferry";
 import HoldLine from "@/components/pay/v2/HoldLine";
-import ForceSendDialog from "@/components/pay/v2/ForceSendDialog";
 import { seeRequest } from "@/lib/pay-v2/requestSight";
 
 const PayV2Live = dynamic(() => import("@/lib/v2/live/PayV2Live"), { ssr: false });
@@ -266,6 +266,10 @@ export function WalletBridge({ ask, opener, owner }: { ask: PairAsk; opener: Win
  * partner balance's request, so it is held like any payment while money just added is in its hold, and a deposit made
  * here comes after that request (D47: never ready for it). Said BEFORE the click when the plan deposits; while held,
  * the hold line and "Send now" behind the forced send's dialog, or Stop. Nothing of it reaches the partner's page.
+ * Part 6 (D63, D64, founder 2026-11-28): this pays a request, so it is never forced (pool-core refuses it too). Held,
+ * it is queued and leaves by itself when the hold ends, while this tab is open, with its arrival estimate (public
+ * data only) and Stop. A plan that deposits first, while the hold is on, has no button: what it deposits would come
+ * after this request and could never pay it (founder question D47 x D64, reading (a) until the founder decides).
  */
 export function FundStep(props: { request: string; min: bigint; name: string; walletLamports?: () => Promise<bigint>; onBusy?: (busy: boolean) => void; onDone: () => void }) {
   const { request, min, name, walletLamports, onBusy, onDone } = props;
@@ -293,7 +297,6 @@ export function FundStep(props: { request: string; min: bigint; name: string; wa
   useEffect(() => {
     seeRequest(synced ? wallet : null, request, { group: `partner:${name}` });
   }, [wallet, synced, request, name]);
-  const [forceOpen, setForceOpen] = useState(false);
   const params = synced ? safe(() => wallet!.poolParams()) : null;
   const check = checkFreeAmount(text, { spendable: null, fee: params?.F ?? 0n, min });
   const busy = !["idle", "failed", "low", "cancelled"].includes(state.phase);
@@ -382,7 +385,7 @@ export function FundStep(props: { request: string; min: bigint; name: string; wa
   let line: string | null = null;
   if (state.phase === "checking") line = t("v2.pairPage.fundChecking");
   else if (state.phase === "depositing") line = t("v2.schedule.depositing").replace("{n}", String(state.n)).replace("{count}", String(state.count));
-  else if (state.phase === "waiting" && state.reason === "hold") line = t(state.hold?.afterRequest ? "hold.send.waitingAfterRequest" : "hold.send.waiting");
+  else if (state.phase === "waiting" && state.reason === "hold") line = t(state.hold?.afterRequest ? "hold.send.waitingAfterRequest" : "hold.queue.line");
   else if (state.phase === "waiting")
     line = state.waitSeconds === null ? t("v2.schedule.waitingDeposit") : t("v2.schedule.waitingDepositIn").replace("{wait}", formatWait(state.waitSeconds, state.waitMinSeconds));
   else if (state.phase === "leaving") line = t("v2.schedule.leaving");
@@ -395,6 +398,9 @@ export function FundStep(props: { request: string; min: bigint; name: string; wa
   const reason = state.phase === "failed" ? t(errorKey(state.error, "sendGeneric")) : "";
   // held by the hold: the wait has no end to show, so the user can always stop it (what was deposited stays theirs)
   const heldNow = state.phase === "waiting" && state.reason === "hold" ? (state.hold ?? null) : null;
+  const queued = heldNow && !heldNow.afterRequest ? queueWords(t, heldNow, state.phase === "waiting" ? state.estimate : null) : null;
+  // D47 x D64, reading (a): while the hold is on, a deposit made here could never pay this request
+  const depositBlocked = (plan?.kind === "door" || plan?.kind === "doors") && !!wallet?.moneyHold;
   const canStop = (state.phase === "depositing" && state.count > 1) || (state.phase === "waiting" && (chain.current !== null || !!heldNow));
   return (
     <div className="space-y-2" data-testid="pair-fund" data-phase={state.phase}>
@@ -466,7 +472,7 @@ export function FundStep(props: { request: string; min: bigint; name: string; wa
           <button
             type="button"
             className={PRIMARY}
-            disabled={!synced || !wallet || !depositSigner || !plan || plan.kind === "too-large"}
+            disabled={!synced || !wallet || !depositSigner || !plan || plan.kind === "too-large" || depositBlocked}
             onClick={() => void start()}
             data-testid="pair-fund-button"
           >
@@ -486,22 +492,16 @@ export function FundStep(props: { request: string; min: bigint; name: string; wa
       )}
       {heldNow && (
         <div className="space-y-2" data-testid="pair-fund-held">
-          <p className="text-xs text-p01-text-muted">{t("hold.pair.held").replace("{name}", name)}</p>
-          <HoldLine view={heldNow} payment alone />
-          <button type="button" className="btn-secondary w-full" onClick={() => setForceOpen(true)} data-testid="pair-fund-now">
-            {t("hold.send.nowButton")}
-          </button>
+          {queued && (
+            <>
+              <p className="text-xs text-p01-text-muted">{t("hold.pair.held").replace("{name}", name)}</p>
+              <p className="text-xs text-p01-text-muted" data-testid="pair-fund-estimate">
+                {queued.estimate}
+              </p>
+            </>
+          )}
+          <HoldLine view={heldNow} payment alone lineless={!!queued} estimateHow={!!queued} testid="pair-fund-hold-line" />
         </div>
-      )}
-      {forceOpen && heldNow && (
-        <ForceSendDialog
-          afterRequest={heldNow.afterRequest}
-          onClose={() => setForceOpen(false)}
-          onConfirm={(sentence) => {
-            run.current?.forceNow(sentence, "pair");
-            setForceOpen(false);
-          }}
-        />
       )}
       {canStop && (
         <button type="button" className="text-xs text-p01-text-muted underline underline-offset-2" onClick={() => run.current?.cancel()} data-testid="pair-fund-stop">

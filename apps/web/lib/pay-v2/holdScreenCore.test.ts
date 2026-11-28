@@ -11,7 +11,7 @@
  */
 import { createElement } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import en from '@/i18n/en';
 
 vi.mock('@/i18n', async (importOriginal) => {
@@ -63,6 +63,7 @@ function viewOf(A: M, saved: { row: { to: Payee; amountLamports: string } | null
     prepare: (p: Parameters<typeof wal.prepare>[0], o?: Parameters<typeof wal.prepare>[1]) => wal.prepare(p, o),
     send: (pp: Parameters<typeof wal.send>[0], o?: { mode?: 'immediate' | 'discreet' }) => wal.send(pp, { ...o, waitLandingMs: 30_000 }),
     moneyHold: (x?: { amountLamports?: bigint }) => wal.moneyHold(x),
+    holdEstimate: (x: { amountLamports: bigint }) => wal.holdEstimate(x),
     requestSeen: (text: string, at?: number) => wal.requestSeen(text, at),
     createRequest: (x?: { amountLamports?: bigint }) => wal.createRequest(x),
     on: (l: (e: { kind: string }) => void) => wal.on(l as never),
@@ -93,7 +94,7 @@ afterEach(() => {
 });
 
 describe('the Send screen on the real core\'s hold', () => {
-  it('money just added: the screen shows the core\'s own public count and proves nothing; "Send now" behind the dialog is the core\'s forced send, it lands once, and the device keeps the fact', async () => {
+  it('money just added: the screen shows the hold and the core\'s own estimate, and proves nothing; one click queues it with no dialog; nothing on it forces a payment to a request, and the real core refuses one (D63, D64)', async () => {
     const W = world();
     const A = W.mk();
     const B = W.mk();
@@ -108,44 +109,42 @@ describe('the Send screen on the real core\'s hold', () => {
     await rowAndSync(W, A);
     const { text } = await B.wal.createRequest({});
     const before = W.requests.length;
-    mount(viewOf(A, { row: null }));
+    const saved: { row: { to: Payee; amountLamports: string } | null } = { row: null };
+    mount(viewOf(A, saved));
     type('0.3', text);
-    expect(await screen.findByTestId('v2-money-hold')).toBeTruthy();
-    // the count on screen is the one the core counted (5 others), and the draw is nowhere
+    const block = await screen.findByTestId('v2-money-hold');
+    // the count is the core's (5 others), and the draw is nowhere; by default the line has no number (D54)
     expect(A.wal.moneyHold({ amountLamports: 300_000_000n })).toMatchObject({ state: 'held', others: 5, of: 40, afterRequest: false });
     expect(lineOf('v2-hold-line')).toBe(heldLine(5));
+    // the estimate is the core's, from public data, shown as it is
+    const est = A.wal.holdEstimate({ amountLamports: 300_000_000n });
+    expect(screen.getByTestId('v2-hold-estimate').textContent).toBe(est.days === null ? h.queue.noEstimate : h.queue.estimate.replace('{days}', String(est.days)));
     expect(screen.queryByRole('button', { name: s.button })).toBeNull();
+    fireEvent.click(within(block).getByTestId('v2-hold-line-more'));
+    expect(screen.queryByTestId('v2-hold-line-take-back')).toBeNull();
     await act(async () => { await new Promise((r) => setTimeout(r, 50)); });
     expect(A.events.some((e) => e.kind === 'proofStarted')).toBe(false);
     expect(relays(W, before)).toHaveLength(0);
 
-    // the dialog: unticked, a press on "Send now" sends nothing
-    fireEvent.click(screen.getByTestId('v2-hold-now'));
-    fireEvent.click(screen.getByTestId('v2-force-confirm'));
-    expect(screen.getByTestId('v2-force-tick-first')).toBeTruthy();
-    expect(screen.getByTestId('v2-force-sentence').textContent).toBe(HOLD_FORCE_ACK);
-    fireEvent.click(screen.getByTestId('v2-force-tick'));
-    await act(async () => fireEvent.click(screen.getByTestId('v2-force-confirm')));
-    // the core proved and sent it, forced: one payment at the relayer, the sent card, the device's record
-    await waitFor(() => expect(document.body.textContent).toContain(s.sentTitle), { timeout: 60_000 });
-    expect(relays(W, before)).toHaveLength(1);
-    expect(A.events.filter((e) => e.kind === 'holdForced')).toHaveLength(1);
-    const forcedPlan = A.events.find((e) => e.kind === 'holdForced') as { planId: string };
-    const log = JSON.parse(new TextDecoder().decode((await A.storage.get('wallet:hold-log'))!)) as { planId: string; reason: string }[];
-    expect(log.map((e) => e.planId)).toEqual([forcedPlan.planId]);
-    expect(log[0].reason).toMatch(/Send: the user ticked the sentence/);
-    // "Send another", the same payment typed again: held again, and nothing more leaves (reviews C1, C2 on the real core)
-    fireEvent.click(screen.getByRole('button', { name: s.another }));
-    // (a row later, so that the change of the first payment is spendable)
-    await act(async () => { await rowAndSync(W, A); });
-    type('0.3', (await B.wal.createRequest({})).text);
-    expect(await screen.findByTestId('v2-money-hold')).toBeTruthy();
-    await act(async () => { await new Promise((r) => setTimeout(r, 200)); });
-    expect(relays(W, before)).toHaveLength(1);
-    expect(A.events.filter((e) => e.kind === 'holdForced')).toHaveLength(1);
+    // one click, no dialog: queued, saved, nothing proved or relayed
+    await act(async () => fireEvent.click(screen.getByTestId('v2-hold-queue')));
+    expect(screen.queryByTestId('v2-force-dialog')).toBeNull();
+    expect(await screen.findByTestId('v2-schedule-held')).toBeTruthy();
+    expect(screen.getByTestId('v2-schedule-note').textContent).toBe(h.queue.open);
+    expect(saved.row).toEqual({ to: { kind: 'request', text }, amountLamports: '300000000' });
+    await act(async () => { await new Promise((r) => setTimeout(r, 100)); });
+    expect(relays(W, before)).toHaveLength(0);
+
+    // D64 on the real core: the forced send a screen could still ask for is refused before anything is used or relayed
+    const plan = A.wal.planPayment({ to: { kind: 'request', text }, amountLamports: 300_000_000n, source: 'auto' });
+    await expect(A.wal.prepare(plan, { forceHeld: { ack: HOLD_FORCE_ACK, planId: plan.id, reason: 'a test' } })).rejects.toMatchObject({ code: 'force-own-only' });
+    expect(A.events.some((e) => e.kind === 'holdForced')).toBe(false);
+    expect(relays(W, before)).toHaveLength(0);
+    // (the record exists from the first open, padded to its fixed size: it stays empty)
+    expect(JSON.parse(new TextDecoder().decode((await A.storage.get('wallet:hold-log'))!))).toEqual([]);
   }, 600_000);
 
-  it('money added after the request was on screen: the request line with no count, no "wait" button; and the core kept the first sight', async () => {
+  it('money added after the request was on screen: the request line with no count, no queue and no way to send it; and the core kept the first sight', async () => {
     const W = world();
     const A = W.mk();
     const B = W.mk();
@@ -173,8 +172,7 @@ describe('the Send screen on the real core\'s hold', () => {
     expect(screen.getByTestId('v2-hold-line').textContent).toContain(h.line.afterRequestWays);
     expect(screen.getByTestId('v2-hold-line').querySelector('details')).toBeNull();
     expect(screen.getByTestId('v2-hold-line').textContent).not.toMatch(/\d/);
-    expect(screen.queryByTestId('v2-hold-wait')).toBeNull();
-    expect(screen.getByTestId('v2-hold-now')).toBeTruthy();
+    for (const id of ['v2-hold-queue', 'v2-hold-estimate', 'v2-hold-now', 'v2-hold-wait']) expect(screen.queryByTestId(id)).toBeNull();
     expect(screen.queryByTestId('v2-request-time')).toBeNull();
     expect(A.wal.requestSeen(text)).toBe(seen);
     // another receiver's request, first seen now: the same money pays it at once
@@ -187,7 +185,7 @@ describe('the Send screen on the real core\'s hold', () => {
 });
 
 describe('a page reloaded with a held scheduled send', () => {
-  it('"Wait for the hold to end", the page closed, the balance opened again on the same device: it is still held and nothing left; once the secret count and time are there it leaves by itself, unforced, once', async () => {
+  it('"Send when ready" (D63), the page closed, the balance opened again on the same device: it is still queued and nothing left; once the secret count and time are there it leaves by itself, unforced, once', async () => {
     const W = world();
     const storage = new MemoryStore();
     const saved: { row: { to: Payee; amountLamports: string } | null } = { row: null };
@@ -205,9 +203,9 @@ describe('a page reloaded with a held scheduled send', () => {
     const before = W.requests.length;
     const first = mount(viewOf(A, saved));
     type('0.3', text);
-    await act(async () => fireEvent.click(await screen.findByTestId('v2-hold-wait')));
+    await act(async () => fireEvent.click(await screen.findByTestId('v2-hold-queue')));
     expect(await screen.findByTestId('v2-schedule-held')).toBeTruthy();
-    expect(screen.getByTestId('v2-schedule-note').textContent).toBe(h.send.waitNote);
+    expect(screen.getByTestId('v2-schedule-note').textContent).toBe(h.queue.open);
     expect(saved.row).toEqual({ to: { kind: 'request', text }, amountLamports: '300000000' });
     // the page is closed
     first.unmount();
@@ -225,8 +223,10 @@ describe('a page reloaded with a held scheduled send', () => {
     const held = await screen.findByTestId('v2-schedule-held');
     // (part 5, D59: two ranges after the deposit the money is old, and the line says that the amount is what holds it;
     // still no figure, the count is under the fold)
-    expect(held.querySelector('p')!.textContent).toBe(h.line.heldOld);
-    expect(screen.getByTestId('v2-schedule-state').textContent).toContain(h.send.waiting);
+    expect(within(held).getByTestId('v2-hold-line').querySelector('p')!.textContent).toBe(h.line.heldOld);
+    expect(screen.getByTestId('v2-schedule-state').textContent).toContain(h.queue.line);
+    // part 6, defect 3 of part 5: the fields show the payment that waits
+    expect((screen.getByLabelText(s.amountLabel) as HTMLInputElement).value).toBe('0.3');
     expect(screen.getByTestId('v2-schedule-cancel')).toBeTruthy();
     await act(async () => { await new Promise((r) => setTimeout(r, 100)); });
     expect(relays(W, before)).toHaveLength(0);
