@@ -9,7 +9,7 @@
 import { describe, expect, it } from 'vitest';
 import { readFileSync, readdirSync, statSync } from 'node:fs';
 import { join } from 'node:path';
-import { HOLD_COUNT_MAX, HOLD_ESTIMATE_MIN_ABLE, HOLD_ESTIMATE_WINDOW_SECONDS, HOLD_SPREAD_SECONDS } from '../src/constants.js';
+import { HOLD_COUNT_MAX, HOLD_ESTIMATE_MIN_ABLE, HOLD_ESTIMATE_WINDOW_SECONDS, HOLD_SPREAD_SECONDS, mintedValue } from '../src/constants.js';
 import { holdDraw, holdEstimate } from '../src/hold.js';
 import { holdKey, msFromWords } from '../src/keys.js';
 import { fromHex } from '../src/felt.js';
@@ -101,6 +101,12 @@ describe('holdEstimate in the wallet: the same for every user on one pool, whate
     expect(A.wal.holdEstimate({ amountLamports: 300_000_000n })).toEqual({ days: Math.ceil((HOLD_COUNT_MAX * 7) / 14), able: 14 });
     // only the two users could pay 0.8 SOL: no estimate
     expect(A.wal.holdEstimate({ amountLamports: 800_000_000n })).toEqual({ days: null, able: 2 });
+    // to the lamport: a wallet is counted when it could pay the amount AND the fee (the 12 others hold 0.5 SOL less
+    // the deposit fee each)
+    const pp = A.wal.poolParams();
+    const most = mintedValue(500_000_000n, pp.depositFeeBps) - pp.F;
+    expect(A.wal.holdEstimate({ amountLamports: most })).toEqual({ days: Math.ceil((HOLD_COUNT_MAX * 7) / 14), able: 14 });
+    expect(A.wal.holdEstimate({ amountLamports: most + 1n })).toEqual({ days: null, able: 2 });
     // public traffic moves it: 26 more others, and it shortens for both alike
     crowd(W.sim, 26);
     W.sim.endEpoch();

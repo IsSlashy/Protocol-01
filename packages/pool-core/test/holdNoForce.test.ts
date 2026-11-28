@@ -75,6 +75,8 @@ describe('D64: a payment to someone else is never forced; the core refuses it', 
     // withdraw: the exact confirmation of the held plan of that very address and amount is refused at once too
     await refusedOwnOnly(A.wal.withdraw({ address: stranger, amountLamports: PAY, forceHeld: force(plans[0].id), pollMs: 20 }));
     await refusedOwnOnly(A.wal.withdraw({ address: funder, amountLamports: PAY, forceHeld: force(plans[3].id), confirmSelfLink: true, confirmExactExit: true, pollMs: 20 }));
+    // refused before anything is used up: the same confirmation, again, gets the same refusal (not "already used")
+    await refusedOwnOnly(A.wal.withdraw({ address: stranger, amountLamports: PAY, forceHeld: force(plans[0].id), pollMs: 20 }));
     // a wrong sentence is still the caller's error of D39, not this one
     await expect(A.wal.prepare(plans[1], { forceHeld: { ack: 'yes', planId: plans[1].id, reason: 'x' } })).rejects.toMatchObject({ code: 'force-ack' });
     expect(relays(W, before)).toHaveLength(0);

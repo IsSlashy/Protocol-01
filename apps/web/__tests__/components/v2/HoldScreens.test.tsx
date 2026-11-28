@@ -797,6 +797,12 @@ describe('D50, D64: the user\'s own withdrawal of money just added is under the 
     expect(screen.getByTestId('v2-hold-queue').textContent).toBe(h.queue.button);
     fireEvent.click(within(block).getByTestId('v2-hold-line-more'));
     expect(screen.queryByTestId('v2-hold-line-take-back')).toBeNull();
+    // queued, the same: its unfolded detail has no take-back either
+    await act(async () => fireEvent.click(screen.getByTestId('v2-hold-queue')));
+    const queued = await screen.findByTestId('v2-schedule-held');
+    fireEvent.click(within(queued).getByTestId('v2-hold-line-more'));
+    expect(within(queued).getByTestId('v2-hold-line-detail')).toBeTruthy();
+    expect(within(queued).queryByTestId('v2-hold-line-take-back')).toBeNull();
   });
 });
 
