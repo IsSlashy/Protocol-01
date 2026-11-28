@@ -6,13 +6,17 @@
  * every heap block as it frees it and wipes the stack below every export that takes the caller's data
  * (v2/wasm/src/seal.rs). This file scans the memory of the blob the tests prove with, the shipped one
  * (packages/pool-core/wasm/p01_v2_bg.wasm), for the witness: 16-byte windows at every 8-byte step, the near-constant
- * ones left out (as the lane's scan, run2/prover-d22/mt-scan.mjs).
+ * ones left out (as the lane's scan, run2/prover-d22/mt-scan.mjs), and so are the windows that are bytes of the module
+ * itself. Those are public, in every instance's memory before any input: this fixture's tree is small, so most of the
+ * witness's Merkle siblings are the empty-subtree roots, constants of the blob (83 of 196 windows on 2026-11-28).
  */
+import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 // @ts-ignore: generated wasm-bindgen glue (types in p01_v2.d.ts); the same module instance as the fixture's `w`
 import * as glue from '../wasm/p01_v2';
 import { buildAttempt, encodeStatement, planVjs } from '../src/vjs.js';
 import { DEFAULT_POOL_PARAMS as P, PROFILE_V61 } from '../src/constants.js';
+import { wasmPath } from '../src/prover/nodeWasm.js';
 import { builder, makeTree, makeWallet, rootCtx, tick, w } from './fixture.js';
 
 interface Raw {
@@ -23,6 +27,8 @@ interface Raw {
 // The glue's initSync returns the instance it already holds (the one `w` proves with).
 const raw = (glue as unknown as { initSync(): Raw }).initSync();
 
+// The module the fixture's `w` was instantiated from (src/prover/nodeWasm.ts reads this file).
+const blob = readFileSync(wasmPath());
 const distinct = (b: Uint8Array) => new Set(b).size;
 function windowsOf(bytes: Uint8Array, size = 16, step = 8): Buffer[] {
   const seen = new Set<string>();
@@ -30,7 +36,7 @@ function windowsOf(bytes: Uint8Array, size = 16, step = 8): Buffer[] {
   for (let i = 0; i + size <= bytes.length; i += step) {
     const win = Buffer.from(bytes.subarray(i, i + size));
     const hex = win.toString('hex');
-    if (distinct(win) < size * 0.6 || seen.has(hex)) continue;
+    if (distinct(win) < size * 0.6 || seen.has(hex) || blob.indexOf(win) >= 0) continue;
     seen.add(hex);
     out.push(win);
   }
@@ -56,7 +62,7 @@ describe('single-thread v2 blob: what it leaves in its memory (A6)', () => {
   it('control: the scan finds bytes held in the blob, and a block the blob frees is zero', async () => {
     const { a } = await attempt();
     const wins = windowsOf(a.witness);
-    expect(wins.length).toBeGreaterThan(100);
+    expect(wins.length).toBeGreaterThan(80);
     const size = 4_096;
     const ptr = raw.__wbindgen_malloc(size, 1);
     const block = new Uint8Array(raw.memory.buffer, ptr, size);
