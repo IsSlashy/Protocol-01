@@ -12,7 +12,6 @@
  */
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
-// @ts-ignore: generated wasm-bindgen glue (types in p01_v2.d.ts); the same module instance as the fixture's `w`
 import * as glue from '../wasm/p01_v2';
 import { buildAttempt, encodeStatement, planVjs } from '../src/vjs.js';
 import { DEFAULT_POOL_PARAMS as P, PROFILE_V61 } from '../src/constants.js';

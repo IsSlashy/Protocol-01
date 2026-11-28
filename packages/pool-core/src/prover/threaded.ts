@@ -27,7 +27,6 @@ async function blobBytes(): Promise<Uint8Array> {
 /** The shipped threaded build, its pool workers started by `spawn` (a browser: `webSpawn`; Node tests: a worker thread). */
 export function shippedThreadedBuild(spawn: (source: string) => MtPoolWorker = webSpawn): ThreadedBuild {
   return threadedOver({
-    // @ts-ignore: generated wasm-bindgen glue (types in p01_v2_mt.d.ts)
     glue: () => import('../../wasm/p01_v2_mt'),
     wasm: blobBytes,
     spawn,
