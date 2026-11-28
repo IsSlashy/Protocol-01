@@ -30,9 +30,9 @@
 //!
 //! `CANONICAL_DEPTH` in `air/spend.rs` is **12**. The pool tree is **15**. A
 //! verified C7 proof therefore asserts:
-//!
-//!     "I know a leaf and a twelve-level path from it to the root I published."
-//!
+//! ```text
+//! "I know a leaf and a twelve-level path from it to the root I published."
+//! ```
 //! and NOT "that leaf is in this pool". Anyone who builds their own twelve
 //! levels over an invented leaf gets a proof the deployed verifier accepts.
 //! Routing a payout on that alone is `unshield` C5 before 2026-08-18 — a

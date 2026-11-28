@@ -7,13 +7,13 @@
 //! circuit says nothing about which subtree it is. The pool tree is depth 15.
 //!
 //! So a C7 proof, verified and accepted on its own, means:
-//!
-//!     "I know a leaf and a twelve-level path from it to the root I published."
-//!
+//! ```text
+//! "I know a leaf and a twelve-level path from it to the root I published."
+//! ```
 //! and NOT:
-//!
-//!     "that leaf is in this pool."
-//!
+//! ```text
+//! "that leaf is in this pool."
+//! ```
 //! ⛔ Anyone who builds their own twelve-level tree over a leaf they invented
 //! produces a proof the verifier accepts. Spending on that alone drains the
 //! pool, in the same class as `unshield` C5 before 2026-08-18. The circuit is
