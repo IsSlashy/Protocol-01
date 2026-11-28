@@ -166,7 +166,8 @@ impl Pool {
 
     /// A worker thread's whole life in the pool: join, run chunks of the jobs
     /// that come, return at [`Pool::shutdown`]. A panic in a task is caught
-    /// here and loses that chunk; the thread goes on.
+    /// here and loses that chunk; the thread goes on. Once shutdown is set it
+    /// claims no chunk: it ends the one it holds and leaves.
     pub fn worker_main(&self) {
         let inner = &*self.inner;
         let mut s = inner.lock();
@@ -177,14 +178,14 @@ impl Pool {
             while !s.shutdown && !(s.task.is_some() && s.next < s.chunks) {
                 s = inner.work.wait(s).unwrap_or_else(|e| e.into_inner());
             }
-            if !(s.task.is_some() && s.next < s.chunks) {
+            if s.shutdown {
                 break;
             }
             s.inside += 1;
             IN_JOB.set(true);
             loop {
                 let task = match s.task {
-                    Some(t) if s.next < s.chunks => t,
+                    Some(t) if !s.shutdown && s.next < s.chunks => t,
                     _ => break,
                 };
                 let k = s.next;
@@ -299,8 +300,11 @@ impl Pool {
         inner.idle.notify_all();
     }
 
-    /// End every worker's `worker_main` once it is between jobs. A job in
-    /// flight still ends: its caller runs what the workers leave.
+    /// End every worker's `worker_main`. From now on no worker claims a
+    /// chunk: one inside a job runs the chunk it holds to its end and leaves
+    /// (in a browser `Worker.terminate()` does not wait for the worker, so
+    /// the loader must not find it taking up new work). A job in flight still
+    /// ends: its caller runs what the workers leave.
     pub fn shutdown(&self) {
         let inner = &*self.inner;
         inner.lock().shutdown = true;

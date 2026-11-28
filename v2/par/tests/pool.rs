@@ -233,6 +233,94 @@ fn shutdown_ends_the_workers_and_a_later_job_runs_on_the_caller() {
     assert_eq!(hits.load(Ordering::Relaxed), 9);
 }
 
+/// Shutdown in the middle of a job (D22 review F-C, 2026-11-28): a worker
+/// ends the chunk it is running and claims no other; the job's caller runs
+/// what is left, and every chunk still runs once. In a browser
+/// `Worker.terminate()` does not wait for the worker, so a worker that went
+/// on claiming chunks after shutdown could still be writing while the loader
+/// zero-fills the memory.
+#[test]
+fn after_shutdown_a_worker_claims_no_chunk_and_the_caller_runs_the_rest() {
+    const CHUNKS: usize = 200;
+    let t = Threads::new(3).unwrap();
+    let pool = t.pool().clone();
+    let me = std::thread::current().id();
+    let hits: Vec<AtomicUsize> = (0..CHUNKS).map(|_| AtomicUsize::new(0)).collect();
+    let on_workers = AtomicUsize::new(0);
+    let at_shutdown = AtomicUsize::new(usize::MAX);
+    let ok = pool.run(CHUNKS, &|k| {
+        if k == 0 {
+            // Chunk 0 is the caller's: `run` claims it before it lets go of the lock.
+            assert_eq!(std::thread::current().id(), me);
+            let t0 = std::time::Instant::now();
+            while on_workers.load(Ordering::SeqCst) < 2 && t0.elapsed() < Duration::from_secs(20) {
+                std::thread::yield_now();
+            }
+            pool.shutdown();
+            at_shutdown.store(on_workers.load(Ordering::SeqCst), Ordering::SeqCst);
+            // Time for the workers to run every other chunk, were they still claiming.
+            std::thread::sleep(Duration::from_millis(300));
+        } else if std::thread::current().id() != me {
+            on_workers.fetch_add(1, Ordering::SeqCst);
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        hits[k].fetch_add(1, Ordering::Relaxed);
+    });
+    assert!(ok);
+    assert!(hits.iter().all(|h| h.load(Ordering::Relaxed) == 1), "every chunk ran once");
+    let started = at_shutdown.load(Ordering::SeqCst);
+    assert!(started >= 2, "both workers were inside the job before shutdown ({started} chunks)");
+    // A worker may have claimed one chunk just before shutdown and started it
+    // just after the count was read: at most one per worker.
+    let after = on_workers.load(Ordering::SeqCst) - started;
+    assert!(after <= 2, "{after} chunks started on workers after shutdown");
+    assert_eq!(pool.joined(), 0, "the workers left");
+}
+
+/// A worker that joins after shutdown, while a job is still in flight, takes
+/// no chunk of it and runs no after-job hook: it returns at once.
+#[test]
+fn a_worker_that_joins_after_shutdown_takes_no_chunk_of_the_job_in_flight() {
+    let hooks = Arc::new(AtomicUsize::new(0));
+    let h = hooks.clone();
+    let pool = Pool::with_after_job(Arc::new(move || {
+        h.fetch_add(1, Ordering::SeqCst);
+    }));
+    let me = std::thread::current().id();
+    let elsewhere = AtomicUsize::new(0);
+    let returned = Arc::new(AtomicBool::new(false));
+    let prompt = AtomicBool::new(false);
+    let late = Mutex::new(None);
+    let hits: Vec<AtomicUsize> = (0..16).map(|_| AtomicUsize::new(0)).collect();
+    let ok = pool.run(16, &|k| {
+        if k == 0 {
+            pool.shutdown();
+            let (p, r) = (pool.clone(), returned.clone());
+            *late.lock().unwrap() = Some(std::thread::spawn(move || {
+                p.worker_main();
+                r.store(true, Ordering::SeqCst);
+            }));
+            // Not a join: a worker that kept serving this job would wait for its caller.
+            let t0 = std::time::Instant::now();
+            while !returned.load(Ordering::SeqCst) && t0.elapsed() < Duration::from_secs(5) {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            prompt.store(returned.load(Ordering::SeqCst), Ordering::SeqCst);
+        }
+        if std::thread::current().id() != me {
+            elsewhere.fetch_add(1, Ordering::SeqCst);
+        }
+        hits[k].fetch_add(1, Ordering::Relaxed);
+    });
+    late.lock().unwrap().take().unwrap().join().unwrap();
+    assert!(ok);
+    assert!(hits.iter().all(|h| h.load(Ordering::Relaxed) == 1), "every chunk ran once");
+    assert_eq!(elsewhere.load(Ordering::SeqCst), 0, "the late worker ran no chunk");
+    assert_eq!(hooks.load(Ordering::SeqCst), 0, "the late worker ran no after-job hook");
+    assert!(prompt.load(Ordering::SeqCst), "the late worker returned while the job was in flight");
+    assert_eq!(pool.joined(), 0);
+}
+
 /// A worker that dies inside a task, as a wasm thread does on a trap: it says
 /// so and never runs again (here it parks for ever, holding its abandoned
 /// frame, as a trapped instance does).

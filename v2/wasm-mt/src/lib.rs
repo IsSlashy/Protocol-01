@@ -106,7 +106,8 @@ pub fn mt_pool_dead() -> u32 {
     pool().dead() as u32
 }
 
-/// End every pool worker's [`mt_worker_entry`] once it is between jobs.
+/// End every pool worker's [`mt_worker_entry`]: from now on no pool worker
+/// claims a chunk; one inside a job ends the chunk it holds and leaves.
 #[wasm_bindgen]
 pub fn mt_pool_shutdown() {
     pool().shutdown();
