@@ -85,19 +85,31 @@ function On({ wallet, deposit, children }: { wallet: StyxWalletView; deposit?: b
   return <PayV2Context.Provider value={{ wallet, depositSigner: deposit ? signer : null }}>{children}</PayV2Context.Provider>;
 }
 
-/** every fold inside it opened, so a screenshot shows the folded words too (the hold line's fold is a button, D54) */
+/**
+ * every fold inside it opened, so a screenshot shows the folded words too (the hold line's fold is a button, D54). A
+ * fold drawn later (a queued send resumed from its saved copy, which loads after the first render) is opened when it
+ * appears: the effect watches the box for new elements.
+ */
 function Unfolded({ children }: { children: ReactNode }) {
   const box = useRef(null as HTMLDivElement | null);
   // each fold button is pressed once (a development build runs an effect twice: two presses would fold it again)
   const pressed = useRef(new WeakSet<Element>());
   useEffect(() => {
-    for (const d of box.current?.querySelectorAll("details") ?? []) d.open = true;
-    for (const b of box.current?.querySelectorAll<HTMLButtonElement>('button[aria-expanded="false"]') ?? []) {
-      if (pressed.current.has(b)) continue;
-      pressed.current.add(b);
-      b.click();
-    }
-  });
+    const el = box.current;
+    if (!el) return;
+    const open = () => {
+      for (const d of el.querySelectorAll("details")) d.open = true;
+      for (const b of el.querySelectorAll<HTMLButtonElement>('button[aria-expanded="false"]')) {
+        if (pressed.current.has(b)) continue;
+        pressed.current.add(b);
+        b.click();
+      }
+    };
+    open();
+    const watch = new MutationObserver(open);
+    watch.observe(el, { childList: true, subtree: true });
+    return () => watch.disconnect();
+  }, []);
   return <div ref={box}>{children}</div>;
 }
 

@@ -598,6 +598,9 @@ describe('Send: a payment the hold holds (D63: queued with one click; D64: never
     renderSend(w);
     const block = await screen.findByTestId('v2-money-hold');
     expect(w.requestSeen).toHaveBeenCalledWith(OPEN);
+    // D65 (the interim): it is not "held" (nothing will release it): the title says it cannot be paid from this balance
+    expect(screen.getByTestId('v2-money-hold-title').textContent).toBe(h.send.requestTitle);
+    expect(block.textContent).not.toMatch(/\bheld\b/i);
     expect(screen.getByTestId('v2-hold-line').querySelector('p')!.textContent).toBe(h.line.afterRequest);
     expect(block.textContent).toContain(h.line.afterRequestWays);
     expect(block.textContent).not.toMatch(/\d/);

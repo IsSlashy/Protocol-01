@@ -188,12 +188,18 @@ describe('the hold\'s words, one file, two languages', () => {
     expect(holdFr.send.oneGoRequest.endsWith(D65_FR)).toBe(true);
     expect(holdEn.pair.deposit).toMatch(/the money must already be in your Styx balance before you start here\.$/);
     expect(holdFr.pair.deposit).toMatch(/l’argent doit déjà être dans votre solde Styx avant de commencer ici\.$/);
+    // its title says it cannot be paid from this balance, never "held" (nothing will release it)
+    expect(holdEn.send.requestTitle).toBe('This request cannot be paid from this balance');
+    expect(holdFr.send.requestTitle).toBe('Cette demande ne peut pas être payée depuis ce solde');
+    expect(holdEn.send.requestTitle).not.toMatch(/held/i);
+    expect(holdFr.send.requestTitle).not.toMatch(/retenu/i);
+    expect(holdEn.line.afterRequest).toBe('You added money after this request, and the receiver knows when they asked.');
     expect(holdEn.errors.afterRequest).toMatch(/the money must already be in your balance before the request$/);
     expect(holdFr.errors.afterRequest).toMatch(/l’argent doit déjà être dans votre solde avant la demande$/);
     // the short line of a request no longer repeats it; it gives the amount only
     expect(holdEn.send.shortRequest).toBe('{missing} SOL short: your private balance does not cover this request.');
     for (const d of [holdEn, holdFr]) {
-      const all = `${d.line.afterRequest} ${d.line.afterRequestWays} ${d.send.oneGoRequest} ${d.send.shortRequest} ${d.pair.deposit} ${d.errors.afterRequest}`;
+      const all = `${d.send.requestTitle} ${d.line.afterRequest} ${d.line.afterRequestWays} ${d.send.oneGoRequest} ${d.send.shortRequest} ${d.pair.deposit} ${d.errors.afterRequest}`;
       // no promise of a way that is not built (D65 is open), no queue, no wait
       expect(all).not.toMatch(/soon|later|coming|will be able|bientôt|plus tard|prochainement|pourrez|queue|file d’attente|by itself|de lui-même/i);
     }

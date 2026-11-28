@@ -740,7 +740,7 @@ export default function FreeAmountSend({
         // the user's own withdrawal alone has "Take it back now", inside the unfolded detail, never in this default
         <div className="space-y-2" data-testid="v2-money-hold">
           <p className="text-sm text-p01-text" data-testid="v2-money-hold-title">
-            {t(ownPayout ? "hold.send.heldTitleOwn" : "hold.send.heldTitle")}
+            {t(refusedRequest(holdView) ? "hold.send.requestTitle" : ownPayout ? "hold.send.heldTitleOwn" : "hold.send.heldTitle")}
           </p>
           <HoldLine
             view={holdView}
