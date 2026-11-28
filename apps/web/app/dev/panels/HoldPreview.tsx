@@ -2,7 +2,10 @@
 
 import { useEffect, useRef, type ReactNode } from "react";
 import { PayV2Context } from "@/lib/pay-v2/wire";
-import type { GuardVerdict, HoldView, PaymentPlan, StyxWalletView } from "@/lib/pay-v2/core";
+import type { GuardVerdict, HoldEstimate, HoldView, Payee, PaymentPlan, StyxWalletView } from "@/lib/pay-v2/core";
+import { integratorById } from "@/lib/embed/integrators";
+import { Withdraw } from "@/components/embed/EmbedFrame";
+import "@/components/embed/embedTheme.css";
 import AddMoney from "@/components/pay/v2/AddMoney";
 import FreeAmountSend from "@/components/pay/v2/FreeAmountSend";
 import ForceSendDialog from "@/components/pay/v2/ForceSendDialog";
@@ -15,6 +18,10 @@ import HoldLine, { BalanceHold } from "@/components/pay/v2/HoldLine";
  * real app with a private balance that holds a fresh deposit, which no screenshot tool has. Each one is mounted here
  * on a stand-in wallet: fixed answers, no key, no network, nothing that can move funds (its deposit, prepare and send
  * never resolve to anything real and are never called by a preview that is only looked at).
+ * Part 6 (D63, D64, 2026-11-28): the queue (a saved send resumed after a reload is the same state as one queued by its
+ * button), its estimate (the stand-in's holdEstimate: a fixed figure, no draw), own money's "Take it back now" in the
+ * unfolded detail, old money queued, and the frame's withdrawal step held (the frame's own Withdraw, address pasted by
+ * the preview: part 5's missing shot).
  */
 
 const SOL = 1_000_000_000n;
@@ -29,13 +36,16 @@ const OPEN_REQUEST = (() => {
 const view = (o: Partial<HoldView> = {}): HoldView => ({ state: "held", others: 7, of: 40, held: 1, afterRequest: false, ...o });
 const READY = view({ state: "ready", others: 40, held: 0 });
 
-function standIn(o: { ready: bigint; guard: GuardVerdict; money: HoldView; scheduled?: boolean; plan?: Partial<PaymentPlan> }): StyxWalletView {
+/** the stand-in's arrival estimate: a fixed figure (D63: it is made of public traffic only, never of a draw) */
+const ESTIMATE: HoldEstimate = { days: 14, able: 21 };
+
+function standIn(o: { ready: bigint; guard: GuardVerdict; money: HoldView; scheduled?: boolean | Payee; plan?: Partial<PaymentPlan>; estimate?: HoldEstimate }): StyxWalletView {
   const never = () => new Promise<never>(() => {});
+  const saved: Payee | null = o.scheduled === true ? { kind: "request", text: OPEN_REQUEST } : o.scheduled ? o.scheduled : null;
   return {
-    // a scheduled send saved before a reload: the Send screen resumes it by itself (here: held)
-    ...(o.scheduled
-      ? { scheduleStore: { load: async () => ({ to: { kind: "request" as const, text: OPEN_REQUEST }, amountLamports: "500000000" }), save: async () => {}, clear: async () => {} } }
-      : {}),
+    // a scheduled send saved before a reload: the Send screen resumes it by itself (here: held, so queued)
+    ...(saved ? { scheduleStore: { load: async () => ({ to: saved, amountLamports: "500000000" }), save: async () => {}, clear: async () => {} } } : {}),
+    holdEstimate: () => o.estimate ?? ESTIMATE,
     twoDoorReach: () => 5n * SOL,
     oneDoorReach: () => 5n * SOL,
     balance: () => ({
@@ -92,6 +102,26 @@ function Unfolded({ children }: { children: ReactNode }) {
   });
   return <div ref={box}>{children}</div>;
 }
+
+/** the frame's withdrawal step, the address pasted and "Next" pressed once (the step a held frame balance reaches) */
+function PastedTo({ address, children }: { address: string; children: ReactNode }) {
+  const box = useRef(null as HTMLDivElement | null);
+  const done = useRef(false);
+  useEffect(() => {
+    const input = box.current?.querySelector<HTMLInputElement>('[data-testid="embed-withdraw-address"]');
+    if (done.current || !input) return;
+    done.current = true;
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set?.call(input, address);
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+    setTimeout(() => box.current?.querySelector<HTMLButtonElement>('[data-testid="embed-withdraw-next"]')?.click(), 0);
+  });
+  return <div ref={box}>{children}</div>;
+}
+
+const PAYEE: Payee = { kind: "address", address: "9xQeWvG816bUx9EPjHmaT23yvVM2ZWbrrpZb9PusVFin" };
+const OWN_PAYEE: Payee = { kind: "address", address: ADDRESS };
+// the frame balance's own withdrawal while a deposit of its own is in its hold (part 5, EmbedFrame moneyHeld)
+const FRAME_HELD: GuardVerdict = { ...HELD, reasons: [{ code: "fresh-money", blocking: true, crowd: 3, detail: "" }] };
 
 /** the sections of ?only=hold, as [title, node] for the page's own `section` */
 export function holdSections(): [string, ReactNode][] {
@@ -237,10 +267,66 @@ export function holdSections(): [string, ReactNode][] {
         <FreeAmountSend initialTo={ADDRESS} initialAmount="0.5" />
       </On>,
     ],
+    // ---- part 6 (2026-11-28): D63 the queue and its estimate, D64 own money only
+    [
+      "hold · D63: Send, a payment to someone else queued (one click, no dialog), default state",
+      <On key="q1" wallet={standIn({ ready: 2n * SOL, guard: HELD, money: view(), scheduled: PAYEE })}>
+        <FreeAmountSend />
+      </On>,
+    ],
+    [
+      "hold · D63: the same, its detail unfolded (the count, how the estimate is made; no way to send it sooner)",
+      <On key="q2" wallet={standIn({ ready: 2n * SOL, guard: HELD, money: view(), scheduled: PAYEE })}>
+        <Unfolded>
+          <FreeAmountSend />
+        </Unfolded>
+      </On>,
+    ],
+    [
+      "hold · D64: the own withdrawal held, before the click, its detail unfolded (Take it back now, inside)",
+      <On key="q3" wallet={standIn({ ready: 2n * SOL, guard: OWN_HELD, money: view() })} deposit>
+        <Unfolded>
+          <FreeAmountSend initialTo={ADDRESS} initialAmount="0.5" />
+        </Unfolded>
+      </On>,
+    ],
+    [
+      "hold · D64: the own withdrawal queued, its detail unfolded (Take it back now, inside)",
+      <On key="q4" wallet={standIn({ ready: 2n * SOL, guard: OWN_HELD, money: view(), scheduled: OWN_PAYEE })} deposit>
+        <Unfolded>
+          <FreeAmountSend />
+        </Unfolded>
+      </On>,
+    ],
+    [
+      "hold · D59 + D63: old money held by its amount, queued (its own line kept)",
+      <On key="q5" wallet={standIn({ ready: 2n * SOL, guard: OLD, money: READY, scheduled: true })}>
+        <FreeAmountSend />
+      </On>,
+    ],
+    [
+      "hold · D63: queued with no estimate (few wallets able to pay this amount in the past week)",
+      <On key="q6" wallet={standIn({ ready: 2n * SOL, guard: HELD, money: view(), scheduled: PAYEE, estimate: { days: null, able: 3 } })}>
+        <FreeAmountSend />
+      </On>,
+    ],
+    [
+      "hold · part 5 leftover: the partner frame's withdrawal step, its balance held (nothing can leave from the frame)",
+      <On key="fw" wallet={standIn({ ready: 2n * SOL, guard: FRAME_HELD, money: view() })}>
+        <PastedTo address={ADDRESS}>
+          <div className="card p-4">
+            <Withdraw integrator={integratorById("loofta")!} onBack={() => {}} />
+          </div>
+        </PastedTo>
+      </On>,
+    ],
   ];
 }
 
-/** ?only=hold-dialog: the forced send's dialog, alone (it covers the page); `kind` 'own' is D50's, 'move' QP6's */
-export function HoldDialogPreview({ afterRequest, kind = "payment", old = false }: { afterRequest: boolean; kind?: "payment" | "own" | "move"; old?: boolean }) {
-  return <ForceSendDialog afterRequest={afterRequest} kind={kind} old={old} exitWaitMinutes={kind === "own" ? "12" : undefined} onConfirm={() => {}} onClose={() => {}} />;
+/**
+ * ?only=hold-dialog: the take-back dialog, alone (it covers the page); `kind` 'own' is D50's, 'move' QP6's. D64: own
+ * money only, so there is no payment kind any more.
+ */
+export function HoldDialogPreview({ kind = "own", old = false }: { kind?: "own" | "move"; old?: boolean }) {
+  return <ForceSendDialog kind={kind} old={old} exitWaitMinutes={kind === "own" ? "12" : undefined} onConfirm={() => {}} onClose={() => {}} />;
 }
