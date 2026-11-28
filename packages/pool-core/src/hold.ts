@@ -50,10 +50,10 @@
  */
 import { sha256 } from '@noble/hashes/sha2.js';
 import {
-  HOLD_AFTER_REQUEST, HOLD_COUNT_MAX, HOLD_COUNT_MIN, HOLD_COUNT_SPREAD, HOLD_SCOPE, HOLD_SPREAD_SECONDS, HOLD_UNLANDED_SECONDS, mintedValue, OWN_EXIT_COUNT_MIN, OWN_EXIT_COUNT_SPREAD,
-  type PoolParams,
+  HOLD_AFTER_REQUEST, HOLD_COUNT_MAX, HOLD_COUNT_MIN, HOLD_COUNT_SPREAD, HOLD_ESTIMATE_MIN_ABLE, HOLD_ESTIMATE_WINDOW_SECONDS, HOLD_SCOPE, HOLD_SPREAD_SECONDS, HOLD_UNLANDED_SECONDS, mintedValue,
+  OWN_EXIT_COUNT_MIN, OWN_EXIT_COUNT_SPREAD, type PoolParams,
 } from './constants';
-import { crowdGroups, type GuardRow, type PoolDeposit } from './guard';
+import { belowRow, crowdGroups, type GuardRow, type PoolDeposit } from './guard';
 import { REQUEST_LOOKBACK_SECONDS } from './linkChecks';
 
 const utf8 = (s: string) => new TextEncoder().encode(s);
@@ -349,6 +349,55 @@ export function holdView(d: HoldDetail): HoldView {
     afterRequest,
     ...(oldMoney ? { oldMoney: true as const } : {}),
   };
+}
+
+/* ---------------- D63: the arrival estimate of a queued payment (display only) ---------------- */
+
+/** What a screen may say of when a queued payment leaves. `days`: null when there is no estimate. */
+export interface HoldEstimate {
+  /** whole days from the row: the payment should leave within about this many; at least the time cap in days */
+  days: number | null;
+  /** the wallet groups able to pay the amount that added money in the window before the row (public, anyone counts it) */
+  able: number;
+}
+
+/**
+ * D63 (founder 2026-11-28): "an arrival estimate" for a payment the wallet queues. It must not show the secret draws to
+ * a person looking at the screen, nor the user's deposit, so it is built from PUBLIC data that does not depend on the
+ * user at all: the constants, the amount, and the pool's deposits below the row. Inputs, and only these: no key, no own
+ * deposit, no own address, no link the wallet read for its own wallets, no count since the user's deposit. Anyone who
+ * knows the amount and reads the chain computes the same figure at the same row.
+ *
+ * The rule: `able` is the number of wallet groups (by the public first funder, guard.crowdGroups with no own address)
+ * with a deposit below the row in the last HOLD_ESTIMATE_WINDOW_SECONDS and able to pay `need` from all their deposits
+ * below the row. From any moment, a hold needs at most HOLD_COUNT_MAX more such groups and at most
+ * HOLD_SPREAD_SECONDS more time, whatever its draws and whenever the deposit was made. At the window's rate the groups
+ * take HOLD_COUNT_MAX x window / able; so `days` = the larger of that and the time cap, rounded up to whole days. An
+ * ESTIMATE, not a bound: arrivals vary, a group may split or merge, and traffic changes. Under HOLD_ESTIMATE_MIN_ABLE
+ * groups it gives none (null): a rate read from one to four arrivals says nothing.
+ *
+ * Display only: the hold never reads it (holdDetail takes no part of it), and no wait changes with it. The time cap
+ * stays fixed (constants.HOLD_SPREAD_SECONDS, D63).
+ */
+export function holdEstimate(deposits: readonly PoolDeposit[], row: GuardRow | undefined, need: bigint, depositFeeBps: bigint | undefined): HoldEstimate {
+  if (!row) return { days: null, able: 0 };
+  const groups = crowdGroups(deposits, [], []);
+  const from = row.unixTs - HOLD_ESTIMATE_WINDOW_SECONDS;
+  const sum = new Map<string, bigint>();
+  const recent = new Set<string>();
+  for (const d of deposits) {
+    if (!belowRow(d, row)) continue;
+    sum.set(d.address, (sum.get(d.address) ?? 0n) + mintedValue(d.door, depositFeeBps));
+    if (d.time > from) recent.add(d.address);
+  }
+  const able = new Set<string>();
+  for (const a of recent) if ((sum.get(a) ?? 0n) >= need) able.add(groups.key(a));
+  const n = able.size;
+  if (n < HOLD_ESTIMATE_MIN_ABLE) return { days: null, able: n };
+  const day = 86_400;
+  const cap = Math.ceil(HOLD_SPREAD_SECONDS / day);
+  const count = Math.ceil((HOLD_COUNT_MAX * HOLD_ESTIMATE_WINDOW_SECONDS) / (n * day));
+  return { days: Math.max(cap, count), able: n };
 }
 
 /* ---------------- HOLD_SCOPE 'notes': where a note's money comes from ---------------- */

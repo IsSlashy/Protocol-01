@@ -12,7 +12,7 @@ export * from './records';
 export * from './vault';
 export * from './guard';
 // the hold on money just added (F12, founder D39 to D45): what a screen may show of it. The draws stay in hold.ts
-export type { HoldView } from './hold';
+export type { HoldEstimate, HoldView } from './hold';
 export { EXIT_SPREAD_SECONDS, STANDARD_EXIT_SIZES } from './linkChecks';
 export * from './routing';
 export * from './vjs';

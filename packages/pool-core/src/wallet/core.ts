@@ -9,7 +9,7 @@ import { fromHex, toHex } from '../felt';
 import { sha256 } from '@noble/hashes/sha2.js';
 import { NoteHashes } from '../hashes';
 import { betaI, betaStatic, claimSecrets, depI, depositKeySeed, deriveKeys, holdKey, msFromWords, newMasterSecret, reqI, wordsOf, type MasterKeys, type WalletMode } from '../keys';
-import { holdDetail, holdStatus, holdView, noteOrigins, originsOf, ownExitDraw, ownNotTiedTo, type HoldInput, type HoldView } from '../hold';
+import { holdDetail, holdEstimate, holdStatus, holdView, noteOrigins, originsOf, ownExitDraw, ownNotTiedTo, type HoldEstimate, type HoldInput, type HoldView } from '../hold';
 import { shortLinkPayload, shortLinkSecrets, shortLinkWalletKey, type ShortLinkKind } from '../shortLink';
 import { lockClaimLink, lockDraftData, lockDraftOf, xLockOwner, xLockWalletKey, type LockDraft } from '../xlock';
 import { decodeRequest, depositX, encodeRequest, freshNoteSecrets, freshRequestSecret, type OwnNote } from '../notes';
@@ -1593,6 +1593,17 @@ export function createStyxWallet(deps: StyxWalletDeps) {
     moneyHold(o: { amountLamports?: bigint } = {}): HoldView {
       const p = need(params, 'params');
       return holdStatus(holdInput(o.amountLamports ?? p.V_min, rowFor(), undefined, ownNotes().filter((n) => n.state !== 'spent')));
+    },
+    /**
+     * D63 (founder 2026-11-28): the arrival estimate of a payment of `amountLamports` that the hold holds and the
+     * wallet queues (hold.holdEstimate). DISPLAY ONLY, from public data that does not depend on this user: the amount
+     * and the fee, the constants, the synced pool's deposits below the newest row. Not the user's deposits, their
+     * times, the count since them, what this balance sent before (a payment to an address paid before is estimated for
+     * its own amount, so the estimate can be short for it: said in the unfolded detail), nor the draws. No read is made.
+     */
+    holdEstimate(o: { amountLamports: bigint }): HoldEstimate {
+      const p = need(params, 'params');
+      return holdEstimate(poolData().deposits, rowFor(), o.amountLamports + p.F, p.depositFeeBps);
     },
     /**
      * D45: tell the wallet it saw payment request `text` (a pay link opened, a checkout, the partner frame), at `at`

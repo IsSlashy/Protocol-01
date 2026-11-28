@@ -111,6 +111,14 @@ export const HOLD_COUNT_MAX = HOLD_COUNT_MIN + HOLD_COUNT_SPREAD;
  */
 export const HOLD_SPREAD_SECONDS = 7 * 24 * 3600;
 /**
+ * D63 (founder 2026-11-28): the arrival estimate of a queued payment (hold.ts holdEstimate). DISPLAY ONLY: nothing in
+ * the hold reads it, and it changes no wait. It reads the public traffic of the last HOLD_ESTIMATE_WINDOW_SECONDS
+ * (the wallet groups able to pay the amount that added money then) and never the user's deposits, their times, the
+ * count since them or the draws. Under HOLD_ESTIMATE_MIN_ABLE such groups it gives no estimate.
+ */
+export const HOLD_ESTIMATE_WINDOW_SECONDS = 7 * 24 * 3600;
+export const HOLD_ESTIMATE_MIN_ABLE = 5;
+/**
  * What a deposit in its hold holds (founder D46: the whole balance). 'balance': every payment of the
  * wallet, whichever notes it spends: the chain does not show which notes a payment spends, so a payment minutes after
  * the user's own deposit is matched to it by time even when it spends older money. 'notes': only a payment that
