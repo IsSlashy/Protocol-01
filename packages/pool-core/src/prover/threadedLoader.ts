@@ -34,7 +34,7 @@
  * `dispose()` hands every caller the one teardown: it settles when the pool workers are ended and the memory is zero.
  */
 
-/** One thread count for every client (D38). Provisional until the web lane has measured it in browsers. */
+/** One thread count for every client (D38); the runtime's PROVER_THREAD_COUNT. Measured in Chrome and Node on one machine (A2, 2026-11-28). */
 export const MT_THREADS = 4;
 
 /** A pool thread's stack, in bytes (a multiple of 65,536). The proving thread's stack is the blob's own, 1 MiB too. */

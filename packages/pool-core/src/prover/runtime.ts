@@ -107,14 +107,17 @@ export const PROVER_THREADS_ENABLED: boolean = false;
  * logs/run2/prover-d22/RESULTS.txt (A2, 2026-11-28).
  * OPEN, the founder's (scope item B7; reports/run2-threads.md 14.8, question 4): what a device with fewer logical
  * processors than this does. As coded it starts 4 threads anyway; the alternatives are the single-thread blob there
- * (one more class) or fewer threads (the count signal again). And whether one core is left to the page.
+ * (one more class) or fewer threads (the count signal again). And whether one core is left to the page. Measured on
+ * this PC restricted to 1 and 2 cores (A2, 2026-11-28, Chrome and Node): 4 threads were not slower than one thread
+ * there (1 core: time ratio about 1.0, every interval holding 1; 2 cores: about 1.7 times faster).
  */
 export const PROVER_THREAD_COUNT = 4;
 
 /**
  * The deadlines of the threaded build, in milliseconds. Constants, never derived from the witness or the request.
- * Provisional: no threaded blob existed on 2026-11-10, so none is measured; they bound a hang, they are not
- * performance targets, and D22 part 2 sets them from measured load and proof times on the slowest supported device.
+ * They bound a hang, they are not performance targets. Measured on one machine only (this PC, A2, 2026-11-28, Chrome
+ * and Node, 1 to 28 cores, RESULTS.txt): a threaded load 13 to 103 ms, a threaded proof at most 2.9 s, a single-thread
+ * proof at most 3.6 s. The slowest supported device (a phone) is not measured, so the values stay as set on 2026-11-10.
  * A threaded load pending after the first is abandoned; a threaded proof pending after the second is abandoned and
  * made single-thread. The third is the page's (client.ts): a worker that announced a threaded attempt and has not
  * answered by then is terminated, the only way to stop a wasm call that blocks its thread. It is longer than the two
