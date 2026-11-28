@@ -160,8 +160,9 @@ describe('the first sight of a request with no balance open (security review M1)
 
   it('D65 (open, the interim): the queue refuses on the same ground as the Send card and the pair tab, a wallet that holds money just added (moneyHold); a core with no hold (no moneyHold) deposits for the request those screens offered, and it leaves', async () => {
     const REQ: Payee = { kind: 'request', text: 'req-text' };
-    // a wallet with the hold: refused before anything is seen, deposited or planned
-    const held = schedWallet([HELD]);
+    // a wallet with the hold: refused before anything is seen, deposited or planned (its guard would send at once, so
+    // a queue that did not refuse ends 'sent' here instead of waiting out the test)
+    const held = schedWallet([SEND]);
     Object.assign(held, { moneyHold: vi.fn(() => view()) });
     const s1: ScheduleState[] = [];
     await scheduleSend({ wallet: held, signer, to: REQ, amountLamports: 5n, pieces: [10n], onState: (s) => s1.push(s), recheckMs: 3_600_000 }).done;
