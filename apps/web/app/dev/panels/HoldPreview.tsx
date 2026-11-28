@@ -3,9 +3,6 @@
 import { useEffect, useRef, type ReactNode } from "react";
 import { PayV2Context } from "@/lib/pay-v2/wire";
 import type { GuardVerdict, HoldEstimate, HoldView, Payee, PaymentPlan, StyxWalletView } from "@/lib/pay-v2/core";
-import { integratorById } from "@/lib/embed/integrators";
-import { Withdraw } from "@/components/embed/EmbedFrame";
-import "@/components/embed/embedTheme.css";
 import AddMoney from "@/components/pay/v2/AddMoney";
 import FreeAmountSend from "@/components/pay/v2/FreeAmountSend";
 import ForceSendDialog from "@/components/pay/v2/ForceSendDialog";
@@ -20,8 +17,9 @@ import HoldLine, { BalanceHold } from "@/components/pay/v2/HoldLine";
  * never resolve to anything real and are never called by a preview that is only looked at).
  * Part 6 (D63, D64, 2026-11-28): the queue (a saved send resumed after a reload is the same state as one queued by its
  * button), its estimate (the stand-in's holdEstimate: a fixed figure, no draw), own money's "Take it back now" in the
- * unfolded detail, old money queued, and the frame's withdrawal step held (the frame's own Withdraw, address pasted by
- * the preview: part 5's missing shot).
+ * unfolded detail, and old money queued. The partner frame's withdrawal step is NOT mounted here: importing the
+ * frame makes this page reach the prover in the import graph of __tests__/lib/isolationHeaders.test.ts (D22), which
+ * then asks for it to be isolated; that step stays covered by EmbedFrame.test.tsx.
  */
 
 const SOL = 1_000_000_000n;
@@ -103,25 +101,8 @@ function Unfolded({ children }: { children: ReactNode }) {
   return <div ref={box}>{children}</div>;
 }
 
-/** the frame's withdrawal step, the address pasted and "Next" pressed once (the step a held frame balance reaches) */
-function PastedTo({ address, children }: { address: string; children: ReactNode }) {
-  const box = useRef(null as HTMLDivElement | null);
-  const done = useRef(false);
-  useEffect(() => {
-    const input = box.current?.querySelector<HTMLInputElement>('[data-testid="embed-withdraw-address"]');
-    if (done.current || !input) return;
-    done.current = true;
-    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set?.call(input, address);
-    input.dispatchEvent(new Event("input", { bubbles: true }));
-    setTimeout(() => box.current?.querySelector<HTMLButtonElement>('[data-testid="embed-withdraw-next"]')?.click(), 0);
-  });
-  return <div ref={box}>{children}</div>;
-}
-
 const PAYEE: Payee = { kind: "address", address: "9xQeWvG816bUx9EPjHmaT23yvVM2ZWbrrpZb9PusVFin" };
 const OWN_PAYEE: Payee = { kind: "address", address: ADDRESS };
-// the frame balance's own withdrawal while a deposit of its own is in its hold (part 5, EmbedFrame moneyHeld)
-const FRAME_HELD: GuardVerdict = { ...HELD, reasons: [{ code: "fresh-money", blocking: true, crowd: 3, detail: "" }] };
 
 /** the sections of ?only=hold, as [title, node] for the page's own `section` */
 export function holdSections(): [string, ReactNode][] {
@@ -308,16 +289,6 @@ export function holdSections(): [string, ReactNode][] {
       "hold · D63: queued with no estimate (few wallets able to pay this amount in the past week)",
       <On key="q6" wallet={standIn({ ready: 2n * SOL, guard: HELD, money: view(), scheduled: PAYEE, estimate: { days: null, able: 3 } })}>
         <FreeAmountSend />
-      </On>,
-    ],
-    [
-      "hold · part 5 leftover: the partner frame's withdrawal step, its balance held (nothing can leave from the frame)",
-      <On key="fw" wallet={standIn({ ready: 2n * SOL, guard: FRAME_HELD, money: view() })}>
-        <PastedTo address={ADDRESS}>
-          <div className="card p-4">
-            <Withdraw integrator={integratorById("loofta")!} onBack={() => {}} />
-          </div>
-        </PastedTo>
       </On>,
     ],
   ];
