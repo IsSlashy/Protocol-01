@@ -51,7 +51,7 @@ export default function NotFound() {
             {t("notFound.desc1")} {t("notFound.desc2")}
           </p>
           <div className="styx-btn-row">
-            <Link href="/" className="styx-btn">
+            <a href="/" className="styx-btn">
               <svg
                 className="styx-lost-arrow"
                 viewBox="0 0 24 24"
@@ -63,7 +63,7 @@ export default function NotFound() {
                 <path d="M19 12H5M12 19l-7-7 7-7" />
               </svg>
               {t("notFound.returnHome")}
-            </Link>
+            </a>
             <Link href="/docs" className="styx-btn-ghost">
               {t("notFound.documentation")}
             </Link>

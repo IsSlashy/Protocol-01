@@ -1,3 +1,5 @@
+import { SUBMISSION_BYTES } from '@protocol-01/pool-core/relayer/submission';
+
 /**
  * WP10c (founder point 45, item 4): the one durable relayer worker (the Railway service). When P01_V2_WORKER_URL is
  * set, the v2 routes of this site only validate and enqueue: they forward the padded body to the worker and answer
@@ -9,11 +11,13 @@ export function workerUrl(): string | null {
 }
 
 /**
- * The largest body forwarded: one padded submission (pool-core SUBMISSION_BYTES, 176,772 B) or its OHTTP
- * encapsulation, the same bound as the worker's own (server/main.ts maxBodyBytes). WP10d: it was 64 KiB, so every
- * real payment through Vercel was refused with 413 (found live 2026-10-06; __tests__/api/v2WorkerForward.test.ts).
+ * The largest body forwarded: one padded submission (pool-core SUBMISSION_BYTES) or its OHTTP encapsulation, the
+ * same bound as the worker's own (server/main.ts maxBodyBytes). WP10d: it was 64 KiB, so every real payment through
+ * Vercel was refused with 413 (found live 2026-10-06; __tests__/api/v2WorkerForward.test.ts). merge-2026-11-08: it
+ * was then written as a number, 176,772 B (the V48 submission), and the V61 proof made a submission 233,252 B, so the
+ * same refusal came back; it now follows SUBMISSION_BYTES (relayer/submission.ts only: felt and constants, no relayer).
  */
-const MAX_BODY = 176_772 + 4_096;
+const MAX_BODY = SUBMISSION_BYTES + 4_096;
 
 /**
  * fix-2026-10-11 D1: how long the site waits for the worker. It was 15 s, and right after a worker restart a sealed

@@ -1,6 +1,5 @@
 "use client";
 
-import Link from "next/link";
 import { useT } from "@/i18n";
 import StyxShell from "../../_styx/StyxShell";
 import ContentMast from "../../_content/ContentMast";
@@ -55,12 +54,13 @@ export default function WaitlistConfirmedPage() {
         title={t("waitlist.confirmedTitle")}
         lede={t("waitlist.confirmedBody")}
         actions={
-          /* next/link, href="/": the emails' readers have always landed on the
+          /* a plain anchor, href="/" (a full navigation: "/" is cross-origin isolated,
+             lib/isolation/headers.mjs): the emails' readers have always landed on the
              home page, and sending a visitor who just confirmed back to the
              signup form is the wrong exit. */
-          <Link href="/" className="styx-btn">
+          <a href="/" className="styx-btn">
             {t("waitlist.backHome")}
-          </Link>
+          </a>
         }
       />
 

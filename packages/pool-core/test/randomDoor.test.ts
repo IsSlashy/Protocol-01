@@ -9,6 +9,8 @@ import { drawIndex, planPaymentTopUp, topUpChoices } from '../src/topup';
 import { DEFAULT_POOL_PARAMS as P, mintedValue, type PoolParams } from '../src/constants';
 import { sumMatches } from '../src/guard';
 import { platformCsprng, type Csprng } from '../src/rng';
+import { PublicKey } from '@solana/web3.js';
+import type { DepositSigner, OneTimeKeys } from '../src/wallet/types';
 import { fresh, world } from './world.js';
 
 const SOL = 1_000_000_000n;
@@ -183,6 +185,28 @@ describe('privacy-2026-11 fix 2: the wallet keeps its draw for one payment until
     }
     const dep = fresh();
     await A.wal.deposit(5_000_000n, { address: dep.toBase58(), sendDeposit: async (d, x) => W.sim.deposit(dep.toBytes(), d, x) });
+    draws.push([0, 0, 0, 0]);
+    expect(A.wal.planPaymentTopUp({ amountLamports: 350_000_000n })).toEqual([SOL / 2n]);
+    expect(draws).toHaveLength(0);
+  }, 120_000);
+
+  it('finishing a pending one-time deposit ends the draws too: it is a deposit of this wallet (merge-2026-11-08 repair)', async () => {
+    const draws: number[][] = [];
+    const W = world();
+    const A = W.mk({ rng: steered(draws) });
+    await A.wal.create({ mode: 'recoverable' });
+    await A.wal.sync();
+    const keys = (send: (address: string, door: bigint, x: Uint8Array) => Promise<string>): OneTimeKeys => ({
+      bind: (k) => ({ address: k.address, oneTime: { index: k.index }, sendDeposit: (door, x) => send(k.address, door, x) }),
+    });
+    const partly = Object.assign(new Error('stopped after part of it arrived'), { code: 'funding-stopped-partly' });
+    const stops: DepositSigner = { address: '', oneTimeKeys: keys(async () => { throw partly; }), sendDeposit: async () => { throw new Error('a source never signs'); } };
+    await expect(A.wal.deposit(5_000_000n, stops)).rejects.toBe(partly);
+    const [pend] = A.wal.pendingOneTime();
+    draws.push([0, 0, 0, 1]);
+    expect(A.wal.planPaymentTopUp({ amountLamports: 350_000_000n })).toEqual([SOL]);
+    expect(A.wal.planPaymentTopUp({ amountLamports: 350_000_000n })).toEqual([SOL]);
+    await A.wal.resumeOneTime(pend.id, keys(async (address, d, x) => W.sim.deposit(new PublicKey(address).toBytes(), d, x)));
     draws.push([0, 0, 0, 0]);
     expect(A.wal.planPaymentTopUp({ amountLamports: 350_000_000n })).toEqual([SOL / 2n]);
     expect(draws).toHaveLength(0);

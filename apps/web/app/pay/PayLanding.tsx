@@ -1,7 +1,6 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import Link from "next/link";
 import { useLocale, useT } from "@/i18n";
 import StyxScene from "../_styx/StyxScene";
 import { formatSol } from "@/lib/pay-v2/amount";
@@ -61,9 +60,9 @@ export default function PayLanding({ forward }: { forward?: (url: string) => voi
         <h1 className="styx-h1 styx-claim-title">{t(`v2.payPage.${kind}Title`)}</h1>
         <p className="styx-claim-line">{t(`v2.payPage.${kind}Body`)}</p>
         <div className="styx-btn-row styx-claim-actions">
-          <Link href="/" className="styx-btn-ghost">
+          <a href="/" className="styx-btn-ghost">
             {t("v2.payPage.home")}
-          </Link>
+          </a>
         </div>
       </div>
     );
@@ -91,9 +90,9 @@ export default function PayLanding({ forward }: { forward?: (url: string) => voi
         <p className="styx-claim-line styx-claim-dim">{t("v2.payPage.devnet")}</p>
         <p className="styx-claim-discover">
           {t("v2.payPage.discover")}{" "}
-          <Link href="/" className="styx-claim-discover-link">
+          <a href="/" className="styx-claim-discover-link">
             {t("v2.payPage.discoverLink")}
-          </Link>
+          </a>
         </p>
       </div>
     );

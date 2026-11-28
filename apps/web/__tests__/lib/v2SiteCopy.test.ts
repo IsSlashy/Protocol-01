@@ -115,4 +115,40 @@ describe('the app and home v2 words after point 82 and the launch (2026-10-07)',
     expect(en.landing.how3).toMatch(/private since 2026-10-02/);
     expect(fr.landing.how3).toMatch(/privé depuis le 2026-10-02/);
   });
+
+  it('wallet-2026-11-04: the docs say what words mode and the one-time address do (plan review W2, W3)', () => {
+    const d = en.v2site.docs;
+    const f = fr.v2site.docs;
+    // W2: nothing needs a wallet extension any more, Tor Browser included; the labels are the app's own
+    expect(d.tor4).not.toMatch(/You need a Solana wallet extension|cannot be used in Tor Browser/);
+    expect(f.tor4).not.toMatch(/Il vous faut une extension|ne peut pas servir/);
+    for (const label of [en.v2.words.useWithout, en.v2.words.open, en.v2.words.newBalance]) expect(d.today10).toContain(label);
+    for (const label of [fr.v2.words.useWithout, fr.v2.words.open, fr.v2.words.newBalance]) expect(f.today10).toContain(label);
+    expect(d.tor4).toContain(en.v2.words.open);
+    expect(f.tor4).toContain(fr.v2.words.open);
+    expect(d.tor8).toContain(en.v2.words.close);
+    expect(f.tor8).toContain(fr.v2.words.close);
+    // W3: the deposit by default, its exact extra (pool-core oneTimeFunding: 5,000 + 310 + 469 lamports), the public
+    // transfer, the fallback by its label, the spacing that also covers one-time addresses
+    expect(d.today9).toMatch(/one-time address, not from your wallet/);
+    expect(d.today9).toMatch(/0\.000005779 SOL/);
+    expect(f.today9).toMatch(/0,000005779 SOL/);
+    expect(d.today9).toMatch(/public, like any transfer/);
+    expect(d.today9).toContain(en.v2.fund.useWallet);
+    expect(f.today9).toContain(fr.v2.fund.useWallet);
+    expect(d.today9).toContain(en.v2.fund.finish);
+    expect(f.today9).toContain(fr.v2.fund.finish);
+    expect(d.today8).toMatch(/one-time addresses are spaced the same way/);
+    // founder 2026-11-04 (Q7, document only): a funded address that never deposited is known only on its device
+    expect(d.today9).toMatch(/Finish a deposit before you restore your balance on another device/);
+    expect(d.today9).toMatch(/known only on the device that made it/);
+    expect(f.today9).toMatch(/Terminez un dépôt avant de restaurer votre solde sur un autre appareil/);
+    expect(f.today9).toMatch(/connue que de l’appareil qui l’a créée/);
+    expect(d.depositNote).toMatch(/one-time address whose funding transfer is public too/);
+    // the /pay page and its note in /app no longer say a wallet is the only way
+    for (const k of ['next', 'appFixed', 'appOpen', 'appAddress'] as const) {
+      expect(en.v2.payPage[k]).toMatch(/without one/);
+      expect(fr.v2.payPage[k]).toMatch(/sans wallet/);
+    }
+  });
 });

@@ -58,6 +58,32 @@ export function partnerBalanceWords(words: string[], integratorId: string): stri
   return wordsOf(hk(msFromWords(words), utf8(`P01/v2/partner-balance/${integratorId}`), 32));
 }
 
+/**
+ * Option d (founder pick 2026-10-15, wallet-2026-11-04): the Ed25519 seed of one-time deposit key i,
+ * HKDF-SHA256(ms, "P01/v2/deposit-key" || u64le(i)). Each key funds exactly one deposit and is never used again; it is
+ * derived from the words so that a session that dies between the funding and the deposit loses nothing. One way: the
+ * key says nothing of ms, of the other keys or of the balance's Styx address.
+ */
+export function depositKeySeed(ms: Uint8Array, i: bigint): Uint8Array {
+  if (i < 0n || i >= 1n << 64n) throw new Error('deposit key index: a u64');
+  return hk(ms, concat(utf8('P01/v2/deposit-key'), u64le(i)), 32);
+}
+
+/**
+ * Words mode (founder pick 2026-10-15, "use without a wallet"): the local key that seals the device copy of a balance
+ * opened by its 24 words alone. Derived from the words, so nothing kept on the device opens the balance without them.
+ */
+export function wordsLocalKey(ms: Uint8Array): Uint8Array {
+  if (ms.length !== 32) throw new Error('ms: 32 bytes');
+  return hk(ms, utf8('P01/v2/words-local-key'), 32);
+}
+
+/** Words mode: the name tag of that balance's store on the device (opaque: it names nothing on chain). */
+export function wordsStoreTag(ms: Uint8Array): Uint8Array {
+  if (ms.length !== 32) throw new Error('ms: 32 bytes');
+  return hk(ms, utf8('P01/v2/words-store'), 8);
+}
+
 // keep the generator reachable for tests of the wordlist only
 export const _generateMnemonic = generateMnemonic;
 

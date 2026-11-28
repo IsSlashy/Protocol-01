@@ -23,6 +23,7 @@
     "./hashes": "./src/hashes.ts",
     "./relayer": "./src/relayer/index.ts",
     "./mirror": "./src/mirror/index.ts",
+    "./relayer/submission": "./src/relayer/submission.ts",
     "./relayer/runner": "./src/relayer/runner.ts",
     "./relayer/rpc": "./src/relayer/rpc.ts",
     "./relayer/service": "./src/relayer/service.ts",

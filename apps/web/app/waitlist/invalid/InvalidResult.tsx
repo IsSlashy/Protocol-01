@@ -40,10 +40,11 @@ export default function InvalidResult() {
       lede={t("waitlist.invalidBody")}
       actions={
         <>
-          {/* next/link, href="/": unchanged, primary, same key as before. */}
-          <Link href="/" className="styx-btn">
+          {/* A plain anchor, href="/": primary, same key as before; a full navigation,
+              because "/" is cross-origin isolated (lib/isolation/headers.mjs). */}
+          <a href="/" className="styx-btn">
             {t("waitlist.backHome")}
-          </Link>
+          </a>
           {/* The one thing invalidBody asks the reader to do is join again, so
               the route that carries the form gets a quiet second button. */}
           <Link href="/waitlist" className="styx-btn-ghost">

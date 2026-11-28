@@ -22,6 +22,8 @@ export * from './transport/http';
 export { loadV2WasmInline } from './prover/inlineWasm';
 export * from './topup';
 export { moveAmount } from './moveAmount';
+// option d (wallet-2026-11-04): what a one-time deposit key is funded with, as a Solana Pay request
+export * from './oneTimeDeposit';
 export { connectionPoolChain, observedSlotMs, paramsFromConfig } from './chain/poolChain';
 export * from './envelope';
 export * from './claim';
