@@ -148,7 +148,7 @@ export const HOLD_AFTER_REQUEST: 'never-ready' | 'as-any-deposit' = 'never-ready
  * Read only by hold.ts requestFunding, the ONE decision point the screens and the web queue ask: the coming solution
  * plugs in there, and changes this value, by a founder decision only.
  */
-export const HOLD_MONEY_AFTER_REQUEST: 'refuse' = 'refuse';
+export const HOLD_MONEY_AFTER_REQUEST = 'refuse' as const;
 /**
  * A deposit the wallet sent that no synced row shows yet holds the wallet's payments too (it is public as soon as it
  * lands). One that is still not on chain when a synced row is this many seconds past its sending never landed (a
