@@ -50,7 +50,7 @@
  */
 import { sha256 } from '@noble/hashes/sha2.js';
 import {
-  HOLD_AFTER_REQUEST, HOLD_COUNT_MAX, HOLD_COUNT_MIN, HOLD_COUNT_SPREAD, HOLD_ESTIMATE_MIN_ABLE, HOLD_ESTIMATE_WINDOW_SECONDS, HOLD_SCOPE, HOLD_SPREAD_SECONDS, HOLD_UNLANDED_SECONDS, mintedValue,
+  HOLD_AFTER_REQUEST, HOLD_MONEY_AFTER_REQUEST, HOLD_COUNT_MAX, HOLD_COUNT_MIN, HOLD_COUNT_SPREAD, HOLD_ESTIMATE_MIN_ABLE, HOLD_ESTIMATE_WINDOW_SECONDS, HOLD_SCOPE, HOLD_SPREAD_SECONDS, HOLD_UNLANDED_SECONDS, mintedValue,
   OWN_EXIT_COUNT_MIN, OWN_EXIT_COUNT_SPREAD, type PoolParams,
 } from './constants';
 import { belowRow, crowdGroups, type GuardRow, type PoolDeposit } from './guard';
@@ -398,6 +398,43 @@ export function holdEstimate(deposits: readonly PoolDeposit[], row: GuardRow | u
   const cap = Math.ceil(HOLD_SPREAD_SECONDS / day);
   const count = Math.ceil((HOLD_COUNT_MAX * HOLD_ESTIMATE_WINDOW_SECONDS) / (n * day));
   return { days: Math.max(cap, count), able: n };
+}
+
+/* ---------------- D65: a request paid with money added after it (the one decision point) ---------------- */
+
+/** What a screen, or the web queue, knows when it would pay a request. */
+export interface RequestFunding {
+  /**
+   * The payment answers a request this device was shown: a payment request, a partner's checkout or funding tab. A
+   * move between the user's own balances is NOT one: the caller made that request itself (ownRequest, never seen).
+   */
+  request: boolean;
+  /** It would first add money to this balance: a deposit planned for this very payment (the Send card's one go, the
+   *  frame's funding tab). */
+  addsMoney?: boolean;
+  /** The hold says money in play was added after the request was first seen (HoldView.afterRequest). */
+  afterRequest?: boolean;
+}
+
+export type RequestFundingVerdict = { verdict: 'pay' } | { verdict: 'refuse'; reason: 'money-after-request' };
+
+/**
+ * D65 (founder 2026-11-28, OPEN; constants.HOLD_MONEY_AFTER_REQUEST says the whole case, with its figures): may this
+ * payment to a request be offered, queued or funded, when money added after the request would pay it? D47 makes
+ * such money never ready for that request and D64 sends nothing to someone else before its hold ends, so today the
+ * answer is 'refuse' (reading (a), the interim): no queue, no deposit for it, and the screen says that to pay a
+ * request privately the money must already be in the balance before the request.
+ * Every screen and the web queue ask HERE, and only here; the coming solution changes this function and the constant,
+ * not the screens. Pure, no I/O. With the request rule 'as-any-deposit' (D45's other reading, the legacy test setups)
+ * money added after a request pays it like any money, so nothing is refused.
+ */
+export function requestFunding(x: RequestFunding): RequestFundingVerdict {
+  if (!x.request || HOLD_AFTER_REQUEST !== 'never-ready') return { verdict: 'pay' };
+  if (!x.addsMoney && !x.afterRequest) return { verdict: 'pay' };
+  switch (HOLD_MONEY_AFTER_REQUEST) {
+    case 'refuse':
+      return { verdict: 'refuse', reason: 'money-after-request' };
+  }
 }
 
 /* ---------------- HOLD_SCOPE 'notes': where a note's money comes from ---------------- */

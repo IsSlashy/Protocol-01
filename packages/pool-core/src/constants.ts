@@ -129,10 +129,26 @@ export const HOLD_SCOPE: 'balance' | 'notes' = 'balance';
  * D45, the request rule (founder D47: never ready). The payee knows when it asked. 'never-ready':
  * a deposit made after the wallet first saw a request (less REQUEST_LOOKBACK_SECONDS) never becomes ready for THAT
  * request, whatever it waits (simulation of 2026-11-10, reports/f12-floor-attack.md 4.7: the deposit's own time gives
- * the payer away, the wait after it changes nothing); only money added before the request pays it, or the forced send.
+ * the payer away, the wait after it changes nothing); only money added before the request pays it (since D64 no forced
+ * send pays a request; what the screens do about it is D65, HOLD_MONEY_AFTER_REQUEST below).
  * 'as-any-deposit': such a deposit is held like any other and no more.
  */
 export const HOLD_AFTER_REQUEST: 'never-ready' | 'as-any-deposit' = 'never-ready';
+/**
+ * D65 (founder 2026-11-28, OPEN): a payment to a request made with money added AFTER this device first saw the request
+ * (a checkout, the partner frame's funding tab, a request opened before a top-up). D47 (HOLD_AFTER_REQUEST above) makes
+ * that money never ready for that request, and D64 sends no payment to someone else before its hold ends, so such a
+ * payment can never leave. A receiver that knows when it asked names the payer's deposit by its time whatever the
+ * payment waits for afterwards: 99.6 % at 1.43 able deposits a day, 77.8 % at 100 a day (simulation of 2026-11-10,
+ * reports/f12-floor-attack.md 4.7). Offered to the founder: (a) refuse and explain, (b) pay at once with a plain line,
+ * (c) queue anyway; answer: none of them, find a solution (a study lane looks for one that changes who funds the
+ * deposit or when the money enters). INTERIM (hold part 6, the lead's go of 2026-11-28): 'refuse', reading (a): no
+ * queue and no deposit is offered for such a payment, and the screen says why. Not built on purpose: queueing it like
+ * any deposit (D45's 'as-any-deposit'), since 4.7 shows the wait adds the delay without the protection.
+ * Read only by hold.ts requestFunding, the ONE decision point the screens and the web queue ask: the coming solution
+ * plugs in there, and changes this value, by a founder decision only.
+ */
+export const HOLD_MONEY_AFTER_REQUEST: 'refuse' = 'refuse';
 /**
  * A deposit the wallet sent that no synced row shows yet holds the wallet's payments too (it is public as soon as it
  * lands). One that is still not on chain when a synced row is this many seconds past its sending never landed (a
