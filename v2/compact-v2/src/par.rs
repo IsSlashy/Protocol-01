@@ -14,7 +14,7 @@
 //! outputs in index order. A chunk's output depends on its indices alone, and
 //! field arithmetic and SHA-256 are exact, so the joined output is the
 //! sequential one whatever thread ran which chunk, and so are the proof bytes
-//! (`v2/vjs/tests/prover_bytes_threads.rs`). No transcript operation and no
+//! (`v2/par/tests/prover_bytes_threads.rs`). No transcript operation and no
 //! draw of the prover's randomness is inside a parallel stage: they stay on
 //! the proving thread, in the order of `prover.rs`.
 //!
