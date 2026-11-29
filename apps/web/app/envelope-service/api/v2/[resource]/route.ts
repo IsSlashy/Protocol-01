@@ -1,6 +1,9 @@
 import { NextRequest } from "next/server";
 import { POW_HEADER } from "@protocol-01/pool-core/pow";
 import { SUBMISSION_BYTES } from "@protocol-01/pool-core/envelope/relayer/submission";
+import { handleMirror } from "@protocol-01/pool-core/envelope/server";
+import { envelopeMirror } from "@/lib/v2/envelopeMirror";
+import { mirrorQuery, withMirrorCache } from "@/lib/v2/mirrorCache";
 
 export const dynamic = "force-dynamic";
 export const maxDuration = 90;
@@ -11,7 +14,19 @@ type Context = { params: Promise<{ resource: string }> };
 async function forward(request: NextRequest, context: Context) {
   const { resource } = await context.params;
   const post = request.method === "POST";
-  if (post ? resource !== "ohttp" : !["mirror", "pow", "relay"].includes(resource)) return new Response(null, { status: 404 });
+  if (!post && resource === "mirror") {
+    const query = mirrorQuery(request.nextUrl.searchParams);
+    if (!query) return new Response(null, { status: 400, headers: noStore });
+    try {
+      const reply = await handleMirror(await envelopeMirror(), request.nextUrl.searchParams);
+      return withMirrorCache(new Response(reply.body as BodyInit, {
+        status: reply.status, headers: { "content-type": reply.contentType },
+      }), query.cache);
+    } catch {
+      return new Response(null, { status: 503, headers: noStore });
+    }
+  }
+  if (post ? resource !== "ohttp" : !["pow", "relay"].includes(resource)) return new Response(null, { status: 404 });
   const base = process.env.STYX_ENVELOPE_WORKER_URL;
   const token = process.env.STYX_ENVELOPE_WORKER_TOKEN;
   if (!base || !token) return new Response(null, { status: 503, headers: noStore });
@@ -19,7 +34,7 @@ async function forward(request: NextRequest, context: Context) {
     const target = new URL(base);
     if (target.protocol !== "https:" || target.username || target.password) throw new Error();
     target.pathname = "/api/v2/" + resource;
-    target.search = resource === "mirror" ? request.nextUrl.search : "";
+    target.search = "";
     const headers = new Headers({ authorization: "Bearer " + token });
     let body: ArrayBuffer | undefined;
     if (post) {

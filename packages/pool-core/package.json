@@ -54,6 +54,7 @@
     "./envelope/vault": "./envelope-runtime/src/vault.ts",
     "./envelope/records": "./envelope-runtime/src/records.ts",
     "./envelope/chain": "./envelope-runtime/src/chain/index.ts",
+    "./envelope/mirror-rpc": "./envelope-runtime/src/mirror/rpcSource.ts",
     "./envelope/hashes": "./envelope-runtime/src/hashes.ts",
     "./envelope/relayer": "./envelope-runtime/src/relayer/index.ts",
     "./envelope/relayer/submission": "./envelope-runtime/src/relayer/submission.ts",

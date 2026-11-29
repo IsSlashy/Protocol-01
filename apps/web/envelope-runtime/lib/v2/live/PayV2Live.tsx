@@ -55,7 +55,7 @@ const SYNC_MS = 20_000;
 /** the store of a private balance made the earlier way (setup dialog, backup file), one per browser */
 const EARLIER_STORE = "styx-envelope-devnet-earlier";
 /** the completed mirror windows (public, the same for every wallet), kept for every balance of this browser */
-const WINDOWS_STORE = "styx-envelope-devnet-windows";
+const WINDOWS_STORE = "styx-envelope-devnet-windows-527429030";
 
 /** The plug-and-play balance of one wallet on this device: its own store, named by a short hash of the address. */
 export function balanceStoreName(owner: string): string {
@@ -73,7 +73,8 @@ export const browserFetch: FetchLike = async (url, init) => {
   const local = endpoint.origin === location.origin || (endpoint.protocol === "http:" && /^[a-z2-7]{56}\.onion$/.test(endpoint.hostname));
   if (!local || !endpoint.pathname.startsWith("/envelope-service/api/v2/") ||
       (init?.method === "POST" && endpoint.pathname !== "/envelope-service/api/v2/ohttp")) throw new Error("Unexpected envelope service route");
-  if (!envelopeServiceConfigured) throw new Error("Envelope service unavailable");
+  const publicMirrorRead = endpoint.pathname === "/envelope-service/api/v2/mirror" && (!init?.method || init.method === "GET");
+  if (!publicMirrorRead && !envelopeServiceConfigured) throw new Error("Envelope service unavailable");
   const r = await fetch(url, { method: init?.method, body: init?.body ? init.body.slice().buffer : undefined, headers: init?.headers, cache: "no-store" });
   return { ok: r.ok, status: r.status, arrayBuffer: () => r.arrayBuffer(), json: () => r.json() };
 };
@@ -234,7 +235,7 @@ export default function PayV2Live(props: {
   const [plugged, setPlugged] = useState<{ cannotOpen: boolean; waiting?: boolean } | null>(null);
   const [opening, setOpening] = useState(true);
   const [relayReady, setRelayReady] = useState(false);
-  const [mirrorUnavailable, setMirrorUnavailable] = useState(!envelopeServiceConfigured);
+  const [mirrorUnavailable, setMirrorUnavailable] = useState(false);
   const [envelopePoolBlocked, setEnvelopePoolBlocked] = useState(false);
   const [openAttempt, setOpenAttempt] = useState(0);
   const openRef = useRef(props.openWithSignature);
