@@ -19,7 +19,7 @@ import {
 import { expect, it, vi } from 'vitest';
 import { Bridge, startShim } from '../../../../../packages/pool-core/test/litesvm/shim';
 import { DEFAULT_STARK_VERIFIER_PROGRAM_ID } from '../../../../../packages/stark-prover/src/types';
-import { initStarkWasm } from '../../../../../packages/stark-prover/src/wasm-loader';
+import { initStarkWasm } from '@protocol-01/stark-prover/wasm-loader';
 import { starkProver } from './starkProver';
 import { STARK_WASM_BASE64 } from './starkWasmData';
 import {
@@ -161,6 +161,7 @@ it.skipIf(process.env.P01_V1_SHIELD_SBF !== '1')(
       expect(receipt.leafIndex).toBe(0);
       expect(receipt.denomination).toBe(1_000_000_000n);
       expect(receipt.commitment).toBe(prepared.c6ProofResult.publicInputs[1]);
+      if (receipt.merkleRoot === undefined) throw new Error('The shield receipt must include the Merkle root');
       expect(Buffer.from(state.currentRoot)).toEqual(
         Buffer.from(goldilocksToLeBytes32(receipt.merkleRoot))
       );
