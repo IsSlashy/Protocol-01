@@ -1,10 +1,12 @@
 "use client";
 
-import { useEffect, useId, useMemo, useRef, useState } from "react";
-import { Check, Circle, Loader2 } from "lucide-react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { Check, Loader2 } from "lucide-react";
 import { useT } from "@/i18n";
 import { errorKey, isBackupRefusal } from "@/lib/pay-v2/errors";
 import { useNoteState } from "@/app/_styx/scene/useNoteState";
+import { SCENE_POSTER, SCENE_VIDEO } from "@/app/_styx/StyxScene";
+import { CALM_STILL } from "@/app/_styx/StyxCalmGround";
 import { usePayV2 } from "@/lib/pay-v2/wire";
 import { checkFreeAmount, formatSol, splitIntoDoors } from "@/lib/pay-v2/amount";
 import { depositFee, KAPPA } from "@protocol-01/pool-core";
@@ -35,7 +37,6 @@ export default function FreeAmountTopUp({ onBusyChange, onSend }: { onBusyChange
   const [progress, setProgress] = useState<{ n: number; count: number } | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [done, setDone] = useState<"classic" | { signature: string | null; funding?: { face: bigint; reserve: bigint } } | null>(null);
-  const statusId = useId();
   const depositing = useRef(false);
   const [setupOpen, setSetupOpen] = useState(false);
   const [backupRefused, setBackupRefused] = useState(false);
@@ -146,11 +147,10 @@ export default function FreeAmountTopUp({ onBusyChange, onSend }: { onBusyChange
     }
     return (
       <div className="space-y-2">
-        <DepositNotice phase={ready ? "ready" : spent ? "spent" : failed ? "paused" : "pending"} />
+        <DepositCrossing phase={failed ? "paused" : ready ? "ready" : spent ? "spent" : "pending"}
+          step={ready || spent ? "arrived" : maturing ? "maturing" : signature ? "submitted" : "signing"} />
         <div className="card space-y-2 p-4">
-          <p id={statusId} aria-live="polite" className="text-sm text-p01-text">{description}</p>
-          <progress aria-labelledby={statusId} max={3} value={ready || spent ? 3 : maturing ? 2 : signature ? 1 : 0}
-            className={ready ? styles.complete : styles.progress} />
+          <p aria-live="polite" className="text-sm text-p01-text">{description}</p>
           {!failed && maturing && note.secondsLeft !== undefined && note.secondsLeft > 0 && (
             <p className="text-xs text-p01-text-muted">{t("v2.topup.envelopeEstimate").replace("{wait}", formatWait(note.secondsLeft, note.secondsLeftMin))}</p>
           )}
@@ -274,9 +274,22 @@ export default function FreeAmountTopUp({ onBusyChange, onSend }: { onBusyChange
   );
 }
 
-function DepositNotice({ phase }: { phase: "pending" | "ready" | "spent" | "paused" }) {
+function DepositCrossing({ phase, step }: {
+  phase: "pending" | "ready" | "spent" | "paused";
+  step: "signing" | "submitted" | "maturing" | "arrived";
+}) {
   const t = useT();
   const [dismissed, setDismissed] = useState(false);
+  const [allowMotion, setAllowMotion] = useState(false);
+  const [clipFailed, setClipFailed] = useState(false);
+  useEffect(() => {
+    if (!window.matchMedia) return;
+    const preference = window.matchMedia("(prefers-reduced-motion: reduce)");
+    const update = () => setAllowMotion(!preference.matches);
+    update();
+    preference.addEventListener("change", update);
+    return () => preference.removeEventListener("change", update);
+  }, []);
   useEffect(() => {
     setDismissed(false);
     if (phase !== "ready") return;
@@ -284,11 +297,23 @@ function DepositNotice({ phase }: { phase: "pending" | "ready" | "spent" | "paus
     return () => window.clearTimeout(timer);
   }, [phase]);
   const hidden = phase === "ready" && dismissed;
-  const Icon = phase === "ready" ? Check : phase === "pending" ? Loader2 : Circle;
-  return <div role="status" aria-atomic="true" aria-hidden={hidden} className={styles.notice}
-    data-phase={phase} data-dismissed={hidden}>
-    <Icon aria-hidden="true" className={styles.icon} />
-    <span>{t(phase === "ready" ? "v2.topup.envelopeReceived" : phase === "pending" ? "v2.topup.envelopeInProgress" : "v2.topup.envelopeSubmitted")}</span>
+  return <div role="status" aria-atomic="true" className={styles.crossing}
+    data-phase={phase} data-step={step} data-dismissed={hidden} aria-hidden={hidden}>
+    <div className={styles.river} aria-hidden="true" style={{ backgroundImage: `url(${CALM_STILL})` }}>
+      <div className={styles.route}>
+        <div className={styles.boat}>
+          <img src={SCENE_POSTER} alt="" width={1440} height={1440} />
+          {phase === "pending" && allowMotion && !clipFailed &&
+            <video src={SCENE_VIDEO} poster={SCENE_POSTER} muted autoPlay playsInline disablePictureInPicture
+              onError={() => setClipFailed(true)}
+              onTimeUpdate={({ currentTarget: clip }) => { if (clip.currentTime >= 4 && !clip.paused) clip.pause(); }} />}
+        </div>
+      </div>
+    </div>
+    <p className={styles.caption}>
+      {phase === "ready" && <Check aria-hidden="true" size={16} />}
+      {t(phase === "ready" ? "v2.topup.envelopeReceived" : phase === "pending" ? "v2.topup.envelopeInProgress" : "v2.topup.envelopeSubmitted")}
+    </p>
   </div>;
 }
 
