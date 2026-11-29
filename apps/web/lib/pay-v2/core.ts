@@ -130,6 +130,11 @@ export interface PoolParamsView {
   depositFeeBps?: bigint;
 }
 
+export interface EnvelopeDelivery {
+  faceSol: number;
+  recipient: string;
+}
+
 export interface DepositPlan {
   pieces: bigint[];
   spreadSeconds: number[];
@@ -239,6 +244,8 @@ export interface StyxWalletView {
   /** option d: the deposits from a one-time address that wait for their funding (pool-core pendingOneTime), local */
   pendingOneTime?(): { id: string; door: bigint; address: string; sentAt: number }[];
   refundClaim?(id: string): Promise<SendResult>;
+  saveEnvelopeShare?(claim: string, sealed: string): Promise<void>;
+  loadEnvelopeShare?(id: string): Promise<string | null>;
   /**
    * The private balance's sync with the pool, run in the background once the balance is open (hotfix 2026-10-07: it
    * never holds a dialog or a screen); `resync` starts it again after a failure. Absent: the integration shows none.
@@ -247,8 +254,8 @@ export interface StyxWalletView {
   resync?(): void;
   /** A scheduled send survives a page reload (founder 2026-10-04 point 22): saved at its start, cleared at its end. */
   scheduleStore?: {
-    load(): Promise<{ to: Payee; amountLamports: string } | null>;
-    save(s: { to: Payee; amountLamports: string }): Promise<void>;
+    load(): Promise<{ to: Payee; amountLamports: string; envelope?: EnvelopeDelivery } | null>;
+    save(s: { to: Payee; amountLamports: string; envelope?: EnvelopeDelivery }): Promise<void>;
     clear(): Promise<void>;
   };
 }
@@ -324,6 +331,7 @@ export interface OneTimeDepositView {
 
 export interface ClaimRefundView {
   id: string;
+  recipientEnvelope?: boolean;
   lamports: bigint;
   /** the last slot the payee can claim in; the payer takes it back after it */
   tExp: bigint;

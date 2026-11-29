@@ -17,8 +17,10 @@
  */
 import { linkIdHex, SHORT_LINK_TTL_SECONDS, type KeyValueStore, type PoolParams, type ShortLinkClient, type StyxWallet, type XLockClient } from "@protocol-01/pool-core";
 import { syncRunner, type PrivateBalance, type SyncMeter } from "@protocol-01/pool-core/easy";
+import { isFixedEnvelopePool } from "@protocol-01/pool-core/fixed-envelope";
+import { isSealedEnvelopeShare } from "@/lib/pay-v2/recipientClaim";
 import type {
-  BalanceView, ClaimRefundView, DepositSigner, LockDraftView, PaymentPlan, Payee, PoolParamsView, PreparedPayment,
+  BalanceView, ClaimRefundView, DepositSigner, EnvelopeDelivery, LockDraftView, PaymentPlan, Payee, PoolParamsView, PreparedPayment,
   SendResult, ShortLinkKindView, StyxWalletView, WalletSetupView, XLockOutcomeView,
 } from "@/lib/pay-v2/core";
 import { scheduleSend } from "@/lib/pay-v2/scheduled";
@@ -69,7 +71,7 @@ const FLOW_RECORD_MAX = 500;
  * the wallet that opens it (pool-core sealClearBalance), and its records move the same way (`records`).
  */
 const RECORD_KEYS = [ADDRESS_KEY, SHORT_ADDRESS_KEY, SHORT_QUIET_KEY, SHORT_MADE_KEY, SCHEDULE_KEY, FLOW_RECORD_KEY] as const;
-type RecordKey = (typeof RECORD_KEYS)[number];
+type RecordKey = (typeof RECORD_KEYS)[number] | `v2:envelope-share:${string}`;
 
 function screenRecords(store: RawStore, sealed: KeyValueStore | null) {
   const name = (k: RecordKey) => k.slice("v2:".length);
@@ -135,6 +137,7 @@ export interface GuardDecisionRecord {
 export interface SavedSchedule {
   to: Payee;
   amountLamports: string;
+  envelope?: EnvelopeDelivery;
 }
 
 export interface LiveWallet {
@@ -201,7 +204,8 @@ export async function liveWallet(o: {
   let open = !!plug;
   let hasMs = !!(await store.get(MS_KEY));
   let chosen = !!(await store.getAny("v2:backup-target"));
-  const recs = screenRecords(store, plug?.records ?? o.records ?? null);
+  const protectedRecords = plug?.records ?? o.records ?? null;
+  const recs = screenRecords(store, protectedRecords);
   await recs.move();
   let address: string | null = ((await recs.get(ADDRESS_KEY)) as string | undefined) ?? null;
   const local = new Set<(e: { kind: string }) => void>();
@@ -394,6 +398,10 @@ export async function liveWallet(o: {
   }
 
   function shortLink(kind: ShortLinkKindView, text: string, opt: { make?: boolean } = {}): Promise<string | null> {
+    if (kind === "claim") {
+      const current = params();
+      if (process.env.NEXT_PUBLIC_STYX_FIXED_ENVELOPES === "1" || !current || isFixedEnvelopePool(current)) return Promise.resolve(null);
+    }
     const links = o.links;
     if (!links || !open || !text) return Promise.resolve(null);
     // verify3 F16: the address is never put but on a user action (`make`), and never kept in the page's promises
@@ -470,7 +478,10 @@ export async function liveWallet(o: {
       const raw = (await recs.get(SCHEDULE_KEY)) as string | undefined;
       return raw ? (JSON.parse(raw) as SavedSchedule) : null;
     },
-    save: (s) => recs.put(SCHEDULE_KEY, JSON.stringify(s)),
+    async save(s) {
+      if (s.envelope && !protectedRecords) throw new Error("Encrypted schedule storage unavailable");
+      await recs.put(SCHEDULE_KEY, JSON.stringify(s));
+    },
     clear: () => recs.delete(SCHEDULE_KEY),
   };
 
@@ -551,11 +562,24 @@ export async function liveWallet(o: {
       selfLinkFor: (address: string) => core.selfLinkFor(address),
       pendingOneTime: () => (open ? core.pendingOneTime().map((p) => ({ id: p.id, door: p.door, address: p.address, sentAt: p.sentAt })) : []),
       resumeOneTime: (id, keys) => core.resumeOneTime(id, keys),
+      async saveEnvelopeShare(claim, sealed) {
+        const row = core.claimRefunds().find(c => c.link === claim);
+        if (!protectedRecords || !row || !isSealedEnvelopeShare(sealed)) throw new Error("No sealed envelope to save");
+        await recs.put(`v2:envelope-share:${row.id}`, sealed);
+      },
+      async loadEnvelopeShare(id) {
+        if (!protectedRecords) return null;
+        const sealed = await recs.get(`v2:envelope-share:${id}`);
+        return typeof sealed === "string" && isSealedEnvelopeShare(sealed) ? sealed : null;
+      },
       claimRefunds(): ClaimRefundView[] {
         if (!open) return [];
+        const p = params();
+        const protect = process.env.NEXT_PUBLIC_STYX_FIXED_ENVELOPES === "1" || !p || isFixedEnvelopePool(p);
         return core.claimRefunds().map((c) => ({
-          id: c.id, lamports: c.lamports, tExp: c.tExp, link: c.link,
-          locked: c.locked ? { text: c.locked.text, lockId: c.locked.lockId, cancelled: c.locked.cancelled } : null,
+          id: c.id, lamports: c.lamports, tExp: c.tExp, link: protect ? null : c.link,
+          recipientEnvelope: protect,
+          locked: !protect && c.locked ? { text: c.locked.text, lockId: c.locked.lockId, cancelled: c.locked.cancelled } : null,
           lockUnknown: !!c.lockUnknown,
           claimed: c.claimed || c.refunded,
         }));

@@ -8,6 +8,9 @@ import { PayV2Context } from '@/lib/pay-v2/wire';
 import type { GuardVerdict, PaymentPlan, PreparedPayment, StyxWalletView } from '@/lib/pay-v2/core';
 import { formatSol } from '@/lib/pay-v2/amount';
 import { ENVELOPE_FUNDING_DOORS, ENVELOPE_NOTE_CAP } from '@protocol-01/pool-core/fixed-envelope';
+import { createNoteEncryptionAddress } from '@/lib/privacy/pool/noteCrypto';
+import { openRecipientClaim, sealRecipientClaim } from '@/lib/pay-v2/recipientClaim';
+import UnclaimedLinks from '@/components/pay/v2/UnclaimedLinks';
 import type { Asset, ChainStealthAdapter } from '@/lib/privacy/chains/types';
 
 /**
@@ -81,13 +84,25 @@ function envelopeWallet(guard = SEND) {
   return w;
 }
 
+const recipientSeed = new Uint8Array(32).fill(41);
+const envelopeAddress = createNoteEncryptionAddress(recipientSeed);
+function nativeClaim(amount: bigint) {
+  const bytes = new Uint8Array(273).fill(7);
+  bytes[0] = 2;
+  new DataView(bytes.buffer).setBigUint64(1, amount, true);
+  return 'styx-claim:' + Buffer.from(bytes).toString('base64url');
+}
+
 describe('fixed-denomination payment links', () => {
   it('offers all 24 net amounts, covers the claim fee, and sends the maximum through the existing link route', async () => {
     vi.stubEnv('NEXT_PUBLIC_STYX_FIXED_ENVELOPES', '1');
     const w = envelopeWallet();
+    const gross = 100_000_650_000n;
+    const native = nativeClaim(gross);
+    w.send = vi.fn(async () => ({ planId: 'pay:1', slot: 123n, attempts: 1, claimLink: native }));
+    w.shortLink = vi.fn(async () => null);
+    w.saveEnvelopeShare = vi.fn(async () => {});
     renderSend(w);
-    fireEvent.change(amountField(), { target: { value: '0.4' } });
-    fireEvent.click(screen.getByRole('button', { name: s.linkInstead }));
     const select = screen.getByRole('combobox', { name: s.envelopeFace }) as HTMLSelectElement;
     expect(Array.from(select.options).slice(1).map(o => Number(o.value))).toEqual([
       1, 2, 3, 4, 5, 10, 15, 20, 25, 30, 35, 40, 45, 50, 55, 60, 65, 70, 75, 80, 85, 90, 95, 100,
@@ -95,28 +110,58 @@ describe('fixed-denomination payment links', () => {
     expect(screen.queryByLabelText(s.amountLabel)).toBeNull();
     expect(w.planPayment).not.toHaveBeenCalled();
     fireEvent.change(select, { target: { value: '100' } });
-    const gross = 100_000_650_000n;
-    expect(w.planPayment).toHaveBeenCalledWith({ to: { kind: 'claim' }, amountLamports: gross, source: 'auto' });
+    const recipient = screen.getByLabelText(s.envelopeRecipient);
+    fireEvent.change(recipient, { target: { value: ADDRESS } });
+    expect(w.planPayment).not.toHaveBeenCalled();
+    expect(w.prepare).not.toHaveBeenCalled();
+    expect(screen.getByRole('alert')).toHaveTextContent(s.envelopeAddressInvalid);
+    fireEvent.change(recipient, { target: { value: envelopeAddress } });
+    expect(w.planPayment).toHaveBeenCalledWith({ to: { kind: 'claim' }, amountLamports: gross, source: 'v2-balance' });
     expect(screen.getByText(s.envelopeNet.replace('{face}', '100').replace('{gross}', '100.00065').replace('{fee}', '0.00065'))).toBeVisible();
     await waitFor(() => expect(sendButton()).toBeEnabled());
     await act(async () => fireEvent.click(sendButton()));
     expect(w.send).toHaveBeenCalledWith(expect.objectContaining({ plan: expect.objectContaining({ amount: gross, to: { kind: 'claim' } }) }), { mode: 'immediate' });
+    const url = (await screen.findByTestId('v2-claim-url')).textContent!;
+    const sealed = url.split('#')[1];
+    expect(openRecipientClaim(sealed, recipientSeed)).toBe(native);
+    expect(document.body.innerHTML).not.toContain(native);
+    expect(screen.queryByTestId('v2-claim-raw')).toBeNull();
+    expect(w.shortLink).not.toHaveBeenCalled();
+    expect(w.saveEnvelopeShare).toHaveBeenCalledWith(native, sealed);
+    expect(screen.getByTestId('qr-code')).toHaveAttribute('data-value', url);
+    const copy = vi.fn(async () => {});
+    const share = vi.fn(async () => {});
+    vi.stubGlobal('navigator', Object.assign(Object.create(navigator), { share, clipboard: { writeText: copy } }));
+    try {
+      await act(async () => fireEvent.click(screen.getByRole('button', { name: en.v2.app.copy })));
+      await act(async () => fireEvent.click(screen.getByRole('button', { name: s.share })));
+      expect(copy).toHaveBeenCalledWith(url);
+      expect(share).toHaveBeenCalledWith({ text: expect.stringContaining(url) });
+    } finally { vi.unstubAllGlobals(); }
   });
 
   it('keeps a private payment on hold and restores a free address draft when leaving link mode', async () => {
     vi.stubEnv('NEXT_PUBLIC_STYX_FIXED_ENVELOPES', '1');
     const w = envelopeWallet({ ...SEND, verdict: 'hold', waitSeconds: 60 });
     renderSend(w);
+    fireEvent.click(screen.getByRole('button', { name: s.envelopeWithdraw }));
     fireEvent.change(amountField(), { target: { value: '0.4' } });
-    fireEvent.click(screen.getByRole('button', { name: s.linkInstead }));
+    fireEvent.click(screen.getByRole('button', { name: s.envelopeInstead }));
     fireEvent.change(screen.getByRole('combobox'), { target: { value: '1' } });
+    fireEvent.change(screen.getByLabelText(s.envelopeRecipient), { target: { value: envelopeAddress } });
     await screen.findByTestId('v2-guard-hold');
     expect(sendButton()).toBeDisabled();
     expect(w.prepare).not.toHaveBeenCalled();
     expect(w.send).not.toHaveBeenCalled();
-    fireEvent.click(screen.getByRole('button', { name: s.linkBack }));
+    fireEvent.click(screen.getByRole('button', { name: s.envelopeWithdraw }));
     expect(amountField()).toHaveValue('0.4');
     expect(screen.queryByRole('combobox')).toBeNull();
+    w.planPayment = vi.fn(w.planPayment);
+    fireEvent.change(toField(), { target: { value: REQ_OPEN } });
+    expect(screen.getByRole('alert')).toHaveTextContent(s.envelopeWithdrawalAddress);
+    expect(w.planPayment).not.toHaveBeenCalled();
+    fireEvent.change(toField(), { target: { value: ADDRESS } });
+    expect(w.planPayment).toHaveBeenCalledWith({ to: { kind: 'address', address: ADDRESS }, amountLamports: 400_000_000n, source: 'auto' });
   });
 
   it('does not plan or prove when the pool profile is absent, mismatched or enabled without a local opt-in', () => {
@@ -125,8 +170,6 @@ describe('fixed-denomination payment links', () => {
     for (const [flag, w] of [['1', locked], ['1', fakeWallet()], ['0', envelopeWallet()]] as const) {
       vi.stubEnv('NEXT_PUBLIC_STYX_FIXED_ENVELOPES', flag);
       const view = renderSend(w);
-      fireEvent.change(amountField(), { target: { value: '1' } });
-      fireEvent.click(screen.getByRole('button', { name: s.linkInstead }));
       expect(screen.getByRole('combobox')).toBeDisabled();
       expect(screen.queryByLabelText(s.amountLabel)).toBeNull();
       expect(screen.getByRole('alert')).toHaveTextContent(s.envelopeUnavailable);
@@ -136,6 +179,76 @@ describe('fixed-denomination payment links', () => {
       expect(w.prepare).not.toHaveBeenCalled();
       view.unmount();
     }
+  });
+
+  it('resumes only a schedule that carries the checked face value and original encryption address', async () => {
+    vi.stubEnv('NEXT_PUBLIC_STYX_FIXED_ENVELOPES', '1');
+    const gross = 2_000_650_000n;
+    const native = nativeClaim(gross);
+    for (const envelope of [undefined, { recipient: envelopeAddress, faceSol: 1 }, { recipient: envelopeAddress, faceSol: 2 }]) {
+      const w = envelopeWallet();
+      w.scheduleStore = { load: vi.fn(async () => ({ to: { kind: 'claim' as const }, amountLamports: String(gross), envelope })), save: vi.fn(async () => {}), clear: vi.fn(async () => {}) };
+      w.send = vi.fn(async () => ({ planId: 'scheduled', slot: 23n, attempts: 1, claimLink: native }));
+      w.shortLink = vi.fn();
+      const view = render(<PayV2Context.Provider value={{ wallet: w, depositSigner: { address: ADDRESS, sendDeposit: vi.fn() } }}><FreeAmountSend /></PayV2Context.Provider>);
+      if (envelope?.faceSol === 2) {
+        const url = (await screen.findByTestId('v2-claim-url')).textContent!;
+        expect(openRecipientClaim(url.split('#')[1], recipientSeed)).toBe(native);
+        expect(w.send).toHaveBeenCalledOnce();
+      } else {
+        await screen.findByText(s.envelopeSchedule);
+        expect(w.planPayment).not.toHaveBeenCalled();
+        expect(w.send).not.toHaveBeenCalled();
+      }
+      expect(w.shortLink).not.toHaveBeenCalled();
+      expect(document.body.innerHTML).not.toContain(native);
+      view.unmount();
+    }
+  });
+
+  it('does not share a malformed claim returned after confirmation', async () => {
+    vi.stubEnv('NEXT_PUBLIC_STYX_FIXED_ENVELOPES', '1');
+    const w = envelopeWallet();
+    const invalid = 'styx-claim:sensitive-test';
+    w.send = vi.fn(async () => ({ planId: 'pay:1', slot: 32n, attempts: 1, claimLink: invalid }));
+    w.shortLink = vi.fn();
+    renderSend(w);
+    fireEvent.change(screen.getByRole('combobox'), { target: { value: '1' } });
+    fireEvent.change(screen.getByLabelText(s.envelopeRecipient), { target: { value: envelopeAddress } });
+    await waitFor(() => expect(sendButton()).toBeEnabled());
+    await act(async () => fireEvent.click(sendButton()));
+    expect(await screen.findByRole('alert')).toHaveTextContent(s.envelopeDeliveryFailed);
+    expect(screen.queryByTestId('v2-claim-qr')).toBeNull();
+    expect(screen.queryByRole('button', { name: s.share })).toBeNull();
+    expect(document.body.innerHTML).not.toContain(invalid);
+    expect(w.shortLink).not.toHaveBeenCalled();
+  });
+
+  it('only copies a previously sealed link from history and keeps the refund available', async () => {
+    vi.stubEnv('NEXT_PUBLIC_STYX_FIXED_ENVELOPES', '1');
+    const w = envelopeWallet();
+    const native = nativeClaim(1_000_650_000n);
+    const sealed = sealRecipientClaim(native, envelopeAddress);
+    w.claimRefunds = () => [{ id: 'refund-1', lamports: 1_000_650_000n, tExp: 40n, link: native, claimed: false }];
+    w.refundClaim = vi.fn();
+    w.shortLink = vi.fn();
+    const copy = vi.fn(async () => {});
+    vi.stubGlobal('navigator', Object.assign(Object.create(navigator), { clipboard: { writeText: copy } }));
+    try {
+      for (const returned of [null, native, sealed]) {
+        w.loadEnvelopeShare = vi.fn(async () => returned);
+        const view = render(<PayV2Context.Provider value={{ wallet: w, depositSigner: null }}><UnclaimedLinks slot={50n} neverLocked /></PayV2Context.Provider>);
+        await act(async () => {});
+        if (returned === sealed) {
+          await act(async () => fireEvent.click(screen.getByRole('button', { name: en.v2.takeBack.copy })));
+          expect(copy).toHaveBeenCalledWith(window.location.origin + '/claim#' + sealed);
+        } else expect(screen.queryByRole('button', { name: en.v2.takeBack.copy })).toBeNull();
+        expect(screen.getByRole('button', { name: en.v2.takeBack.button })).toBeEnabled();
+        expect(w.shortLink).not.toHaveBeenCalled();
+        expect(document.body.innerHTML).not.toContain(native);
+        view.unmount();
+      }
+    } finally { vi.unstubAllGlobals(); }
   });
 });
 
@@ -487,10 +600,10 @@ describe('SendForm and the switch', () => {
     vi.stubEnv('NEXT_PUBLIC_STYX_V2', '1');
     vi.stubEnv('NEXT_PUBLIC_STYX_FIXED_ENVELOPES', '1');
     render(<PayV2Context.Provider value={{ wallet: envelopeWallet(), depositSigner: null }}><SendForm {...props} /></PayV2Context.Provider>);
-    expect(screen.queryByRole('combobox', { name: s.envelopeFace })).toBeNull();
-    fireEvent.click(screen.getByRole('button', { name: s.linkInstead }));
     expect(screen.getByRole('combobox', { name: s.envelopeFace })).toBeEnabled();
     expect(screen.queryByLabelText(s.amountLabel)).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: s.envelopeWithdraw }));
+    expect(amountField()).toBeVisible();
   });
 
   it('ON: the free amount field replaces the note picker', () => {
