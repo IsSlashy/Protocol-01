@@ -1,4 +1,4 @@
-import { F, LAMPORTS_PER_SOL } from './constants';
+import { depositFee, F, KAPPA, LAMPORTS_PER_SOL, mintedValue } from './constants';
 
 /** Face value credited to the recipient's private wallet. */
 export const ENVELOPE_DENOMINATIONS_SOL: readonly number[] = Object.freeze([
@@ -37,8 +37,49 @@ export function isEnvelopeClaimAmount(amount: bigint, params: { F: bigint; C_not
     isEnvelopeDenominationSol(Number(net / LAMPORTS_PER_SOL));
 }
 
-export function isFixedEnvelopePool(p: { a?: bigint; claimsOn?: boolean; F: bigint; C_note: bigint; doors: readonly bigint[] }): boolean {
+type EnvelopeProfile = { a?: bigint; claimsOn?: boolean; F: bigint; C_note: bigint; doors: readonly bigint[]; depositFeeBps?: bigint };
+
+export function isFixedEnvelopePool(p: EnvelopeProfile): boolean {
   return p.a === 0n && p.claimsOn === true && p.F === F && p.C_note === ENVELOPE_NOTE_CAP &&
     [ENVELOPE_FUNDING_DOORS, LEGACY_ENVELOPE_FUNDING_DOORS].some(expected =>
       expected.length === p.doors.length && expected.every((door, index) => p.doors[index] === door));
+}
+
+export function isNetEnvelopePool(p: EnvelopeProfile): boolean {
+  return p.doors.length === ENVELOPE_FUNDING_DOORS.length && isFixedEnvelopePool(p);
+}
+
+/** Debit excludes the network's signature and compute fees. All amounts are lamports. */
+export function envelopeDepositQuote(face: bigint, p: EnvelopeProfile) {
+  if (!isNetEnvelopePool(p) || !p.doors.includes(face)) throw new RangeError('Unsupported net envelope deposit');
+  const bps = p.depositFeeBps;
+  if (bps === undefined || bps < 0n || bps > 500n) throw new RangeError('Invalid pool deposit fee');
+  const noteValue = face + p.F;
+  if (noteValue > p.C_note) throw new RangeError('Deposit exceeds the pool note limit');
+  const fee = depositFee(face, bps);
+  return { face, noteValue, fee, total: noteValue + fee + KAPPA };
+}
+
+/** Value of a newly funded note under this configuration. Historical notes use their on-chain log. */
+export function depositNoteValue(face: bigint, p: EnvelopeProfile): bigint {
+  return isNetEnvelopePool(p) ? envelopeDepositQuote(face, p).noteValue : mintedValue(face, p.depositFeeBps);
+}
+
+/** Recheck the terms already authorized before asking a wallet to sign. The program rechecks them at execution. */
+export function assertDepositTerms(face: bigint, expectedEnvelopeFee: bigint | undefined, live: { netEnvelopeDeposits?: boolean; depositFeeBps?: bigint }) {
+  if ((live.netEnvelopeDeposits !== undefined && live.netEnvelopeDeposits !== (expectedEnvelopeFee !== undefined)) ||
+      (expectedEnvelopeFee !== undefined && expectedEnvelopeFee !== depositFee(face, live.depositFeeBps))) {
+    throw new Error('The deposit terms changed. Review a new quote before signing.');
+  }
+}
+
+/** A nine-door era can contain pre-upgrade notes minted at an earlier integral fee rate. */
+export function depositFaceForValue(value: bigint, p: EnvelopeProfile): bigint {
+  if (!isNetEnvelopePool(p)) return p.doors.find(d => mintedValue(d, p.depositFeeBps) === value) ?? value;
+  return p.doors.find(face => {
+    if (value === face + p.F) return true;
+    const fee = face - value;
+    // These doors are whole SOL: each basis point is an integer number of lamports.
+    return fee >= 0n && fee <= depositFee(face, 500n) && fee % (face / 10_000n) === 0n;
+  }) ?? value;
 }

@@ -6,6 +6,8 @@
 import { PublicKey, type Connection } from '@solana/web3.js';
 import { readU64le } from '../felt';
 import { pdas, vjsPriorityFee, type VjsBudget } from '../chain/ix';
+import { paramsFromConfig } from '../chain/poolChain';
+import { isNetEnvelopePool } from '../fixedEnvelope';
 import type { RelayerPoolView } from './checks';
 
 export const TREE_CAPACITY = 1 << 22;
@@ -69,10 +71,11 @@ export async function readPoolAccounts(conn: Connection, era: bigint): Promise<i
   const ts = await Promise.all(gs.map((g) => conn.getAccountInfo(pdas.tree(era, g), 'confirmed')));
   gs.forEach((g, i) => { const t = ts[i]; if (t) trees.set(g, new PublicKey(new Uint8Array(t.data).slice(24, 56))); });
   const cd = new Uint8Array(a.data);
+  const params = paramsFromConfig(cd);
   return {
     era, queue: new PublicKey(cfg.queue), cptable: new PublicKey(cfg.cptable), currentTree: cfg.currentTree,
     treasuryShare: cd.length >= 896 ? readU64le(cd, 888) : 0n,
-    depositFeeBps: cd.length >= 912 ? readU64le(cd, 904) : 0n,
+    depositFeeBps: params.depositFeeBps, netEnvelopeDeposits: isNetEnvelopePool(params),
     vjsBudget: cfg.vjsBudget,
     nfTree: (g) => { const k = trees.get(g); if (!k) throw new Error(`nullifier tree of ${g} unknown`); return k; },
   };

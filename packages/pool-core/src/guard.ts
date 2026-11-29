@@ -31,6 +31,8 @@ import { EXIT_CROWD_MIN, EXIT_CROWD_SPREAD, GUARD_THRESHOLD, GUARD_WINDOW_SECOND
 export interface PoolDeposit {
   address: string;
   door: bigint;
+  /** Credited value from the deposit event, including notes created under older terms. */
+  noteValue?: bigint;
   /** unix seconds of the landing */
   time: number;
   /** tree index the deposit leaf went to */
@@ -304,7 +306,7 @@ function evaluate(inp: GuardInput, T: number): Eval {
   const need = inp.amount + p.F;
   const funded = new Map<string, bigint>();
   // (what a deposit could fund is its minted value: the door less the treasury fee)
-  for (const d of inTree) if (d.time >= T - window && !groups.own(d.address)) funded.set(d.address, (funded.get(d.address) ?? 0n) + mintedValue(d.door, p.depositFeeBps));
+  for (const d of inTree) if (d.time >= T - window && !groups.own(d.address)) funded.set(d.address, (funded.get(d.address) ?? 0n) + (d.noteValue ?? mintedValue(d.door, p.depositFeeBps)));
   const eligible = new Set([...funded].filter(([, s]) => s >= need).map(([a]) => a));
   const crowdN = new Set([...eligible].map(groups.key)).size + 1;
   note({ code: 'crowd', blocking: crowdN < threshold, crowd: crowdN, detail: `${crowdN} wallet groups (one per first funder) with mature notes in tree ${inp.g} that could pay this amount` });

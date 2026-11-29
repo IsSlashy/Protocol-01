@@ -6,7 +6,8 @@
  */
 import type { Csprng } from './rng';
 import { platformCsprng, randomBytes } from './rng';
-import { mintedValue, type PoolParams } from './constants';
+import type { PoolParams } from './constants';
+import { depositNoteValue, envelopeDepositQuote, isNetEnvelopePool } from './fixedEnvelope';
 import { sumMatches } from './guard';
 
 /**
@@ -69,14 +70,14 @@ export function topUpChoices(o: { amountLamports: bigint; params: PoolParams; no
   }
   const scored: { pieces: bigint[]; doorSum: bigint; key: [number, number, number, bigint] }[] = [];
   for (const s of sets) {
-    // a door mints door - fee (founder points 30 and 34); the guard checks both the public door sum and the minted sum
+    // The guard checks both the public face and the amount the note can fund.
     const doorSum = s.pieces.reduce((a, b) => a + b, 0n);
-    const dep = s.pieces.reduce((a, b) => a + mintedValue(b, p.depositFeeBps), 0n);
+    const dep = s.pieces.reduce((a, b) => a + depositNoteValue(b, p), 0n);
     const total = dep + s.with;
     if (total < need || total - need > p.C_note) continue;
     const telling =
       sumMatches(dep, o.amountLamports, p) || sumMatches(doorSum, o.amountLamports, p) ||
-      s.pieces.some((d) => sumMatches(d, o.amountLamports, p) || sumMatches(mintedValue(d, p.depositFeeBps), o.amountLamports, p)) ||
+      s.pieces.some((d) => sumMatches(d, o.amountLamports, p) || sumMatches(depositNoteValue(d, p), o.amountLamports, p)) ||
       (s.with > 0n && sumMatches(total, o.amountLamports, p));
     const ch = total - need;
     scored.push({ pieces: s.pieces, doorSum, key: [telling ? 1 : 0, ch === 0n || ch >= p.V_min ? 0 : 1, s.pieces.length, dep] });
@@ -91,7 +92,10 @@ export function topUpChoices(o: { amountLamports: bigint; params: PoolParams; no
   const out = new Map<string, { pieces: bigint[]; doorSum: bigint }>();
   for (const s of cls) if (s.doorSum <= 2n * min) out.set(s.pieces.join('+'), { pieces: s.pieces, doorSum: s.doorSum });
   const all = [...out.values()].sort((a, b) => (a.doorSum < b.doorSum ? -1 : a.doorSum > b.doorSum ? 1 : a.pieces.join('+') < b.pieces.join('+') ? -1 : 1));
-  const fits = o.maxDoorSum === undefined ? all : all.filter((x) => x.doorSum <= o.maxDoorSum!);
+  const fits = o.maxDoorSum === undefined ? all : all.filter((x) => {
+    const debit = isNetEnvelopePool(p) ? x.pieces.reduce((sum, face) => sum + envelopeDepositQuote(face, p).total, 0n) : x.doorSum;
+    return debit <= o.maxDoorSum!;
+  });
   return (fits.length ? fits : all).map((x) => x.pieces);
 }
 
@@ -105,7 +109,7 @@ export function oneDoorReach(o: { params: PoolParams; notes: readonly bigint[] }
   const p = o.params;
   const top = p.doors.reduce((m, d) => (d > m ? d : m), 0n);
   const held = o.notes.reduce((m, v) => (v > m ? v : m), 0n);
-  const r = mintedValue(top, p.depositFeeBps) + held - p.F;
+  const r = depositNoteValue(top, p) + held - p.F;
   return r > p.C_note ? p.C_note : r > 0n ? r : 0n;
 }
 
@@ -117,7 +121,7 @@ export function oneDoorReach(o: { params: PoolParams; notes: readonly bigint[] }
  */
 export function twoDoorReach(o: { params: PoolParams; notes: readonly bigint[] }): bigint {
   const p = o.params;
-  const top = mintedValue(p.doors.reduce((m, d) => (d > m ? d : m), 0n), p.depositFeeBps);
+  const top = depositNoteValue(p.doors.reduce((m, d) => (d > m ? d : m), 0n), p);
   const held = o.notes.reduce((m, v) => (v > m ? v : m), 0n);
   const r = top + (held > top ? held : top) - p.F;
   return r > p.C_note ? p.C_note : r > 0n ? r : 0n;

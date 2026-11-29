@@ -113,6 +113,8 @@ pub enum VpError {
     SpendBrake, // 9149
     #[msg("value pool: brake refused (a clock that is not a unix time: negative, or past 2^63 - 1 with the brake)")]
     BrakeState, // 9150
+    #[msg("value pool: the deposit fee differs from the signed quote")]
+    DepositFeeChanged, // 9151
 }
 
 // ---- magics ----
@@ -451,12 +453,11 @@ const ENVELOPE_DOORS_9: [u64; 10] = [
     1_000_000_000, 2_000_000_000, 3_000_000_000, 4_000_000_000, 5_000_000_000,
     10_000_000_000, 20_000_000_000, 50_000_000_000, 100_000_000_000, 0,
 ];
+fn net_envelope_doors(p: &[u64; N_PARAMS]) -> bool {
+    p[P_NDOORS] == 9 && p[P_DOORS..] == ENVELOPE_DOORS_9
+}
 fn envelope_doors(p: &[u64; N_PARAMS]) -> bool {
-    match p[P_NDOORS] {
-        6 => p[P_DOORS..] == LEGACY_ENVELOPE_DOORS,
-        9 => p[P_DOORS..] == ENVELOPE_DOORS_9,
-        _ => false,
-    }
+    (p[P_NDOORS] == 6 && p[P_DOORS..] == LEGACY_ENVELOPE_DOORS) || net_envelope_doors(p)
 }
 
 /// Every invariant of SD 7.5 and 7.6 on a parameter block. `era_vmin` is the

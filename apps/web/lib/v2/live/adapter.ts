@@ -535,7 +535,8 @@ export async function liveWallet(o: {
         });
       },
       createRequest: (x) => core.createRequest(x),
-      deposit: (door: bigint, signer: DepositSigner, o?: { chain?: string }) => (o?.chain ? core.deposit(door, signer, { chain: o.chain }) : core.deposit(door, signer)),
+      depositStatus: signature => core.depositStatus(signature),
+      deposit: (door: bigint, signer: DepositSigner, o?: { chain?: string; expectedFee?: bigint | null }) => o ? core.deposit(door, signer, o) : core.deposit(door, signer),
       depositMany: (doors: bigint[], signer: DepositSigner) => core.depositMany(doors, signer),
       planPaymentTopUp: (x: { amountLamports: bigint; oneDoor?: boolean; maxDoorSum?: bigint }) => core.planPaymentTopUp(x),
       oneDoorReach: () => core.oneDoorReach(),

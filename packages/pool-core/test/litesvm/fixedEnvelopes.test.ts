@@ -26,7 +26,8 @@ describe('fixed envelope limits on the real pool', () => {
     const sender = await walletWithNote(W, 100n * SOL);
     await sender.vault().restoreTest();
     const topUp = await fund(W, Number(11n * SOL));
-    await sender.deposit(10n * SOL, { address: topUp.publicKey.toBase58(), sendDeposit: (door, x) => W.depositAs(topUp, door, x) });
+    await sender.deposit(10n * SOL, { address: topUp.publicKey.toBase58(), sendDeposit: (door, x, fee) => W.depositAs(topUp, door, x, fee) });
+    const directSender = await walletWithNote(W, 3n * SOL);
     const receiver = makeWallet(W);
     await receiver.create();
     const identitySeed = randomBytes(platformCsprng, 32);
@@ -38,10 +39,10 @@ describe('fixed envelope limits on the real pool', () => {
       await W.warp(8);
       for (const door of [100n * SOL, SOL]) {
         const blind = randomBytes(platformCsprng, 32).map((b, j) => j % 8 === 7 ? b & 0x3f : b);
-        await W.depositAs(peer, door, blind);
+        await W.depositAs(peer, door, blind, 0n);
       }
     }
-    await checkpointAndSync(3, sender, receiver);
+    await checkpointAndSync(3, sender, receiver, directSender);
     expect(isFixedEnvelopePool(sender.poolParams())).toBe(true);
     expect(receiver.balance().v2.lamports).toBe(0n);
 
@@ -71,14 +72,18 @@ describe('fixed envelope limits on the real pool', () => {
 
     expect(receiver.balance().v2.lamports).toBe(104n * SOL);
     const directAddress = await receiver.staticAddress();
-    const senderBefore = sender.balance().v2.lamports;
-    const direct = sender.planPayment({ to: { kind: 'static', text: directAddress.text }, amountLamports: 3n * SOL });
+    await directSender.sync();
+    await directSender.vault().restoreTest();
+    expect(directSender.balance().v2.ready).toBe(3n * SOL + 650_000n);
+    expect(directSender.balance().v2.readyFeeReserve).toBe(650_000n);
+    const direct = directSender.planPayment({ to: { kind: 'static', text: directAddress.text }, amountLamports: 3n * SOL });
     expect(direct.guard.verdict).toBe('send');
-    const paid = await sender.send(await sender.prepare(direct), { waitLandingMs: 120_000 });
+    const paid = await directSender.send(await directSender.prepare(direct), { waitLandingMs: 120_000 });
     expect(paid.claimLink).toBeUndefined();
-    await checkpointAndSync(3, sender, receiver);
+    await checkpointAndSync(3, directSender, receiver);
     expect(receiver.balance().v2.lamports).toBe(107n * SOL);
-    expect(senderBefore - sender.balance().v2.lamports).toBe(3n * SOL + 650_000n);
+    expect(directSender.balance().v2.lamports).toBe(0n);
+    expect(directSender.balance().v2.readyFeeReserve ?? 0n).toBe(0n);
     const destination = Keypair.generate().publicKey;
     expect((await W.bridge.get(destination))?.lamports ?? 0).toBe(0);
     await receiver.vault().restoreTest();

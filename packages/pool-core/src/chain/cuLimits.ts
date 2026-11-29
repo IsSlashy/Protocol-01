@@ -25,7 +25,7 @@ import { PAYLOAD_BYTES } from '../constants';
 /** the Anchor instructions of the two programs, by discriminator */
 const NAMES = [
   'write_chunk', 'verify_fragment', 'verify_phase2_part', 'aggregate_receipts', 'init_buffer', 'close_per_flow', 'init_operator_buffer', 'init_pool_buffer', 'lease',
-  'release_lease', 'close_operator_buffer', 'vp_stage_write', 'vp_vjs', 'vp_deposit', 'vp_flush', 'vp_checkpoint', 'vp_reserve',
+  'release_lease', 'close_operator_buffer', 'vp_stage_write', 'vp_vjs', 'vp_deposit', 'vp_deposit_envelope', 'vp_flush', 'vp_checkpoint', 'vp_reserve',
   'vp_expire_reservation', 'vp_expire_lease', 'vp_migrate_v1', 'vp_sweep_migrate', 'vp_open_tree', 'vp_init_era', 'vp_config_propose', 'vp_config_apply',
 ] as const;
 const hex = (b: Uint8Array) => Array.from(b, (x) => x.toString(16).padStart(2, '0')).join('');

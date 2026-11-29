@@ -21,6 +21,7 @@ export function paramsFromConfig(b: Uint8Array): PoolParams {
   if (String.fromCharCode(...b.subarray(0, 7)) !== 'P1V2CFG') throw new Error('not a v2 config');
   const P = (i: number) => readU64le(b, 48 + 8 * i);
   const nDoors = Number(P(21));
+  if (nDoors > 10) throw new RangeError('Pool door count exceeds the configuration table');
   const doors = Array.from({ length: nDoors }, (_, k) => P(22 + k));
   const epochSlots = Number(P(11));
   return {

@@ -6,10 +6,28 @@
  */
 import { describe, expect, it } from 'vitest';
 import { fresh, world } from './world.js';
+import { ENVELOPE_FUNDING_DOORS, ENVELOPE_NOTE_CAP } from '../src/fixedEnvelope';
 
 const refused = () => Object.assign(new Error('User rejected the request.'), { depositNotSent: true });
 
 describe('a deposit that never left', () => {
+  it('binds the displayed fee and profile before persisting the new pending credit', async () => {
+    const p = { C_note: ENVELOPE_NOTE_CAP, doors: ENVELOPE_FUNDING_DOORS, claimsOn: true, depositFeeBps: 100n };
+    const { wal } = world({params: p}).mk();
+    await wal.create();
+    const fees: (bigint | undefined)[] = [];
+    const signer = { address: fresh().toBase58(), async sendDeposit(_door: bigint, _x: Uint8Array, fee?: bigint) { fees.push(fee); return 'testsig'; } };
+    const face = 1_000_000_000n;
+    for (const expectedFee of [null, 20_000_000n]) {
+      await expect(wal.deposit(face, signer, { expectedFee })).rejects.toMatchObject({code: 'deposit-quote'});
+    }
+    expect(wal.vault().all().filter(e => e.type === 'deposit')).toHaveLength(0);
+    await wal.deposit(face, signer, { expectedFee: 10_000_000n });
+    expect(fees).toEqual([10_000_000n]);
+    const entry = wal.vault().all().find(e => e.type === 'deposit')!;
+    expect(entry.value).toBe('1000650000');
+    expect(entry.data.expectedEnvelopeFee).toBe('10000000');
+  });
   it('a refused signature does not hold the next deposit, and holds no money', async () => {
     const W = world();
     const A = W.mk();

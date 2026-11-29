@@ -75,7 +75,7 @@ export function requestTimeCheck(i: RequestTimeInput): RequestTimeWarning | null
   const need = i.amount + i.params.F;
   // others whose minted notes (door minus the deposit fee, as in the guard) could pay it in the same span as the payer (from the request, lookback included, to now)
   const sums = new Map<string, bigint>();
-  for (const d of i.poolDeposits) if (d.time >= from && d.time <= i.now && !groups.own(d.address)) sums.set(d.address, (sums.get(d.address) ?? 0n) + mintedValue(d.door, i.params.depositFeeBps));
+  for (const d of i.poolDeposits) if (d.time >= from && d.time <= i.now && !groups.own(d.address)) sums.set(d.address, (sums.get(d.address) ?? 0n) + (d.noteValue ?? mintedValue(d.door, i.params.depositFeeBps)));
   const othersSince = new Set([...sums].filter(([, s]) => s >= need).map(([a]) => groups.key(a))).size;
   // WP10e point 64: the guard's threshold, a constant of the core
   if (othersSince + 1 >= GUARD_THRESHOLD) return null;

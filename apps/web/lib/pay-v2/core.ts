@@ -114,7 +114,7 @@ export interface BalanceView {
   totalLamports: bigint;
   v1: { notes: { id: string; lamports: bigint }[]; lamports: bigint };
   // secondsLeftMin (fix/maturity-display 2026-10-15): the earliest case when the wait is shown as a range
-  v2: { ready: bigint; maturing: { id: string; v: bigint; secondsLeft: number; secondsLeftMin?: number; crowd: number }[]; lamports: bigint };
+  v2: { ready: bigint; readyFeeReserve?: bigint; maturing: { id: string; v: bigint; feeReserve?: bigint; secondsLeft: number; secondsLeftMin?: number; crowd: number }[]; lamports: bigint };
   backup: BackupState;
 }
 
@@ -142,9 +142,9 @@ export interface DepositPlan {
 
 export interface DepositSigner {
   address: string;
-  sendDeposit(door: bigint, x: Uint8Array): Promise<string>;
+  sendDeposit(door: bigint, x: Uint8Array, expectedEnvelopeFee?: bigint): Promise<string>;
   /** several doors under one wallet approval, one transaction each (founder 2026-10-04 point 22) */
-  sendDeposits?(items: { door: bigint; x: Uint8Array }[]): Promise<string[]>;
+  sendDeposits?(items: { door: bigint; x: Uint8Array; expectedEnvelopeFee?: bigint }[]): Promise<string[]>;
   /** WP10d point 54: the wallets that funded this deposit wallet (kept in the local vault only) */
   funders?(): Promise<string[]>;
   /**
@@ -201,6 +201,7 @@ export interface StyxWalletView {
   cancelXLock?(lockId: Uint8Array): Promise<XLockOutcomeView>;
   createRequest(o?: { amountLamports?: bigint }): Promise<{ id: string; text: string }>;
   planDeposit?(o: { targetLamports: bigint }): DepositPlan;
+  depositStatus?(signature: string): { state: "submitted" | "maturing" | "ready" | "spent"; credited: bigint; secondsLeft?: number; secondsLeftMin?: number } | null;
   /** the doors a scheduled send deposits so that ONE VJS (two inputs, one tree) pays it; [] covered; null impossible */
   planPaymentTopUp?(o: { amountLamports: bigint; oneDoor?: boolean; maxDoorSum?: bigint }): bigint[] | null;
   /** the largest payment ONE deposit makes possible next to the notes held (sdkux-2026-10-17, the funding tab) */
@@ -215,7 +216,7 @@ export interface StyxWalletView {
    * `chain` (framedesign-2026-10-20, founder: several deposits in a row, an explicit choice per funding): the doors of
    * one chained funding go back to back; any other deposit still waits out the hour (pool-core deposit)
    */
-  deposit(door: bigint, signer: DepositSigner, o?: { chain?: string }): Promise<string>;
+  deposit(door: bigint, signer: DepositSigner, o?: { chain?: string; expectedFee?: bigint | null }): Promise<string>;
   /** every door's secrets backed up first, then one wallet approval when the signer allows it */
   depositMany?(doors: bigint[], signer: DepositSigner): Promise<string[]>;
   on(listener: (e: { kind: string }) => void): () => void;

@@ -16,7 +16,7 @@ vi.mock('../src/relayer/chainView', async (orig) => ({
 
 import { oneTimeDepositSource, oneTimeKeys, oneTimeSigner, RENT_EXEMPT_EMPTY, type FundingProgress, type FundingRequest, type OneTimeConnection } from '../src/chain/oneTimeSigner.js';
 import { oneTimeFunding, solanaPayUrl } from '../src/oneTimeDeposit.js';
-import { DEPOSIT_CU, DEPOSIT_CU_PRICE_MICROLAMPORTS, TREASURY_AUTHORITY, ZK_SHIELDED } from '../src/chain/ix.js';
+import { DEPOSIT_CU, DEPOSIT_CU_PRICE_MICROLAMPORTS, disc, TREASURY_AUTHORITY, ZK_SHIELDED } from '../src/chain/ix.js';
 import { depositKeySeed } from '../src/keys.js';
 
 const DOOR = 500_000_000n;
@@ -66,6 +66,21 @@ function screen(o: { stopAfter?: number } = {}) {
 const opts = (c: OneTimeConnection, s: ReturnType<typeof screen>, funders: () => Promise<string[]> = async () => [FUNDER]) => ({ connection: c, era: 0n, show: s.show, funders: async () => funders(), pollMs: 1 });
 
 describe('the one-time key signer', () => {
+  it('asks the exact net funding and signs the quoted treasury fee and face on the new instruction', async () => {
+    const face = 1_000_000_000n;
+    const fee = 10_000_000n;
+    const funding = 1_010_655_833n;
+    const { c, sent } = conn([funding]);
+    const s = screen();
+    await oneTimeSigner(opts(c, s), key).sendDeposit(face, X, fee);
+    expect(s.shown[0].need).toBe(funding);
+    const ix = sent[0].instructions.find(i => i.programId.equals(ZK_SHIELDED))!;
+    expect(ix.data.subarray(0, 8)).toEqual(Buffer.from(disc('vp_deposit_envelope')));
+    expect(ix.data.readBigUInt64LE(8)).toBe(face);
+    expect(ix.data.readBigUInt64LE(16)).toBe(fee);
+    expect(ix.data.subarray(24)).toEqual(Buffer.from(X));
+    expect(ix.keys.at(-1)?.pubkey.equals(TREASURY_AUTHORITY)).toBe(true);
+  });
   it('shows the request, waits, then the key alone signs and pays one vp_deposit and ends at 0', async () => {
     const { c, sent } = conn([0n, 0n, NEED]);
     const s = screen();

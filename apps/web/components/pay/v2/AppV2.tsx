@@ -127,7 +127,7 @@ export default function AppV2(props: {
 
       {showTopUp && visited.has("topup") && (
         <div className={clsx("styx-app-pane", show("topup"))}>
-          <FreeAmountTopUp onBusyChange={setTopUpBusy} />
+          <FreeAmountTopUp onBusyChange={setTopUpBusy} onSend={() => setTab("send")} />
         </div>
       )}
       {visited.has("send") && (
@@ -357,6 +357,8 @@ function PrivateBalance({ envelopeTrial }: { envelopeTrial: boolean }) {
   }, [wallet, tick, state]);
   const ready = balance ? balance.v2.ready + (envelopeTrial ? 0n : balance.v1.lamports) : null;
   const maturing = balance ? balance.v2.maturing.reduce((s, n) => s + n.v, 0n) : 0n;
+  const readyReserve = envelopeTrial ? balance?.v2.readyFeeReserve ?? 0n : 0n;
+  const maturingReserve = envelopeTrial && balance ? balance.v2.maturing.reduce((sum, n) => sum + (n.feeReserve ?? 0n), 0n) : 0n;
   const wait = balance && balance.v2.maturing.length ? Math.max(...balance.v2.maturing.map((n) => n.secondsLeft)) : 0;
   // the earliest every maturing note could be ready, when the wallet shows a range (fix/maturity-display 2026-10-15)
   const waitMin = balance && balance.v2.maturing.some((n) => n.secondsLeftMin !== undefined) ? Math.max(...balance.v2.maturing.map((n) => n.secondsLeftMin ?? n.secondsLeft)) : undefined;
@@ -434,7 +436,8 @@ function PrivateBalance({ envelopeTrial }: { envelopeTrial: boolean }) {
         )
       ) : (
         <>
-          <p className="mt-1 font-mono text-2xl text-p01-text">{formatSol(ready)} SOL</p>
+          <p className="mt-1 font-mono text-2xl text-p01-text">{formatSol(ready - readyReserve)} SOL</p>
+          {readyReserve > 0n && <p className="mt-1 text-xs text-p01-text-muted">{t("v2.app.firstSendReserve").replace("{reserve}", formatSol(readyReserve))}</p>}
           {envelopeTrial && balance && balance.v1.lamports > 0n && (
             <p className="mt-1 text-xs text-p01-text-muted">
               {t("v2.app.olderBalance").replace("{amount}", formatSol(balance.v1.lamports))}
@@ -442,7 +445,8 @@ function PrivateBalance({ envelopeTrial }: { envelopeTrial: boolean }) {
           )}
           {maturing > 0n && (
             <p className="mt-1 text-xs text-p01-text-dim">
-              {t("v2.app.balanceMaturing").replace("{amount}", formatSol(maturing)).replace("{wait}", formatWait(wait, waitMin))}
+              {t("v2.app.balanceMaturing").replace("{amount}", formatSol(maturing - maturingReserve)).replace("{wait}", formatWait(wait, waitMin))}
+              {maturingReserve > 0n && <> {t("v2.app.pendingReserve").replace("{reserve}", formatSol(maturingReserve))}</>}
             </p>
           )}
           {unbacked > 0n && (
