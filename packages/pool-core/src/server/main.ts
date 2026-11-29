@@ -92,7 +92,12 @@ export async function main(): Promise<void> {
   const stateDir = process.env.P01_V2_STATE_DIR?.trim();
   const operatorBuffers = (process.env.P01_V2_OPERATOR_BUFFERS ?? '').split(',').map((x) => x.trim()).filter(Boolean).map((x) => new PublicKey(x));
   const budget = budgetFromEnv(process.env);
+  const envelopeProfile = process.env.P01_V2_REQUIRE_ENVELOPE_PROFILE?.trim();
+  if (envelopeProfile !== undefined && envelopeProfile !== '0' && envelopeProfile !== '1') {
+    throw new Error('P01_V2_REQUIRE_ENVELOPE_PROFILE must be 0 or 1');
+  }
   const svc = createService({
+    requireEnvelopeProfile: envelopeProfile === '1',
     store: stateDir ? new FileStore(stateDir) : undefined, operatorBuffers, headroomSlots: num('P01_V2_HEADROOM_SLOTS'),
     rpcUrls: urls, signer, era: BigInt(process.env.P01_V2_ERA ?? '0'), firstSlot: num('P01_V2_FIRST_SLOT') ?? 0,
     epochSlots: num('P01_V2_EPOCH_SLOTS') ?? 750, bufferRentLamports: PER_FLOW_BUFFER_RENT,

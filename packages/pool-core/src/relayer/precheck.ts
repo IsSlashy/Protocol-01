@@ -35,7 +35,7 @@ export interface PrecheckChain {
 
 interface Row { tree: bigint; count: bigint; slot: bigint; ts: bigint; number: bigint; root: Uint8Array }
 
-function readRow(k: Uint8Array, r: bigint): Row | null {
+export function readRow(k: Uint8Array, r: bigint): Row | null {
   const rows = readU64le(k, 16);
   if (r >= rows) return null;
   const o = 32 + 64 * Number(r);

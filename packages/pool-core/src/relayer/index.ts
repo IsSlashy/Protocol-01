@@ -92,6 +92,8 @@ export interface RelayerConfig {
   slotMs?: number;
   /** the cached view is refreshed in the background past this age; the cheap checks never wait for it */
   viewMaxAgeMs?: number;
+  /** A profile-pinned worker re-reads the live configuration before admitting a payment. */
+  requireEnvelopeProfile?: boolean;
   /** real-time wait before the next view refresh a newer statement waits for (default setTimeout; tests inject a clock) */
   refreshWait?: (ms: number) => Promise<void>;
   /** WP10c: the precheck headroom in slots; a discreet release slot is chosen at least this far before t_hi */
@@ -408,7 +410,7 @@ export function createRelayer(cfg: RelayerConfig): Relayer {
     const shed = adm.admit(async () => {
       let keep = false;
       try {
-        const view = await localView();
+        const view = await (cfg.requireEnvelopeProfile ? refresh() : localView());
         const res = preUploadChecks(sub, view, cfg.verifyProof, cfg.claimOk);
         if (!res.ok) { log(`refused: ${res.failures.join(',')}`); mark(id, { state: 'refused', reason: res.failures.join(',') }); return; }
         if (sub.mode === 'discreet') {
@@ -678,7 +680,12 @@ export function createRelayer(cfg: RelayerConfig): Relayer {
         try {
           const view = await cfg.view();
           const res = preUploadChecks(sub, view, cfg.verifyProof, cfg.claimOk);
-          if (!res.ok) { adm.discreet('refusedAtRelease'); continue; }
+          if (!res.ok) {
+            const reason = res.failures.find(failure => failure === 'envelope-crowd' || failure === 'envelope-profile');
+            if (reason) mark(jobIdOf(sub.statement), { state: 'refused', reason });
+            adm.discreet('refusedAtRelease');
+            continue;
+          }
           adm.discreet('released');
           await run(sub, st, res.openNextTree, undefined, () => {});
           out.push(k);

@@ -5,10 +5,11 @@
  */
 import { PublicKey, type Connection } from '@solana/web3.js';
 import { readU64le } from '../felt';
-import { pdas, vjsPriorityFee, type VjsBudget } from '../chain/ix';
+import { pdas, vjsPriorityFee, ZK_SHIELDED, type VjsBudget } from '../chain/ix';
 import { feeReserveActive } from '../chain/feeReserve';
 import { paramsFromConfig } from '../chain/poolChain';
-import { isNetEnvelopePool } from '../fixedEnvelope';
+import { isFixedEnvelopePool, isNetEnvelopePool } from '../fixedEnvelope';
+import type { Statement } from '../vjs';
 import type { RelayerPoolView } from './checks';
 
 export const TREE_CAPACITY = 1 << 22;
@@ -42,17 +43,30 @@ export function treeRoom(b: Uint8Array): number {
   return TREE_CAPACITY - Number(readU64le(b, 56));
 }
 
+export function envelopeRelayProfile(params: Parameters<typeof isFixedEnvelopePool>[0], required = false) {
+  if (isFixedEnvelopePool(params)) return 'fixed';
+  return required ? 'mismatch' : 'historical';
+}
+
 export async function readRelayerView(conn: Connection, o: {
   era: bigint; pool: PublicKey; nullifiers: () => Set<string>; inFlight: () => { vOut: bigint; fee: bigint }[];
   stageSlots: bigint; marginSlots: bigint; canOpenNextTree: boolean;
+  requireEnvelopeProfile?: boolean;
+  envelopeCrowd?: (st: Statement, maturitySeconds: number) => boolean;
 }): Promise<RelayerPoolView> {
   const [cfgAcc, slot] = await Promise.all([conn.getAccountInfo(pdas.config(o.era), 'confirmed'), conn.getSlot('confirmed')]);
   if (!cfgAcc) throw new Error('v2 config missing');
+  if (!cfgAcc.owner.equals(ZK_SHIELDED) || !o.pool.equals(pdas.config(o.era))) throw new Error('invalid v2 config owner or address');
   const c = parseConfig(new Uint8Array(cfgAcc.data));
+  const params = paramsFromConfig(new Uint8Array(cfgAcc.data));
+  const profile = envelopeRelayProfile(params, o.requireEnvelopeProfile);
+  if (c.era !== o.era) throw new Error('invalid v2 config era');
   const [q, cur, next] = await conn.getMultipleAccountsInfo([new PublicKey(c.queue), pdas.tree(o.era, c.currentTree), pdas.tree(o.era, c.currentTree + 1)], 'confirmed');
   const sameEpoch = c.epochSlots > 0n && c.limEpoch === BigInt(slot) / c.epochSlots;
   return {
     era: c.era, nullifiers: o.nullifiers(),
+    ...(profile === 'fixed' ? { envelopeCrowd: (st: Statement) => o.envelopeCrowd?.(st, params.maturitySeconds) ?? false } : {}),
+    envelopeProfileMismatch: profile === 'mismatch',
     epoch: { payouts: sameEpoch ? c.limPayouts : 0n, fees: sameEpoch ? c.limFees : 0n, L_out: c.L_out, L_fee: c.L_fee },
     inFlight: o.inFlight(), queueFree: q ? queueFree(new Uint8Array(q.data)) : 0, currentTreeRoom: cur ? treeRoom(new Uint8Array(cur.data)) : 0,
     nextTreeOpen: !!next, canOpenNextTree: o.canOpenNextTree, slot: BigInt(slot), stageSlots: o.stageSlots, marginSlots: o.marginSlots,

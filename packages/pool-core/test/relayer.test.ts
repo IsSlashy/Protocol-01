@@ -56,6 +56,31 @@ function harness(v: () => RelayerPoolView = () => view(), verify = true, over: P
 }
 
 describe('relayer: principal goal (c) and M9', () => {
+  it.each(['envelope-crowd', 'envelope-profile'] as const)('enforces %s before verifying, including persisted and deferred jobs', async (reason) => {
+    let sufficient = false;
+    let proofs = 0;
+    const H = harness(() => view(reason === 'envelope-profile' ? { envelopeProfileMismatch: !sufficient } : { envelopeCrowd: () => sufficient }), true, {
+      requireEnvelopeProfile: reason === 'envelope-profile', verifyProof: () => { proofs++; return true; },
+    });
+    const sub = makeSub();
+    const id = jobIdOf(sub.statement);
+    const body = encodeSubmission(sub);
+    await H.relayer.submit('test', body); await H.relayer.idle();
+    expect(H.relayer.status(id)).toMatchObject({ state: 'refused', reason });
+    await H.store.put('job:' + id, new TextEncoder().encode(toHex(body)));
+    await H.relayer.resume(); await H.relayer.idle();
+    expect(H.relayer.status(id)).toMatchObject({ state: 'refused', reason });
+    expect(proofs).toBe(0); expect(H.flows).toHaveLength(0);
+    sufficient = true;
+    const deferred = makeSub({}, 'discreet');
+    const deferredId = jobIdOf(deferred.statement);
+    await H.relayer.submit('test', encodeSubmission(deferred)); await H.relayer.idle();
+    expect(H.relayer.status(deferredId).state).toBe('discreet');
+    sufficient = false;
+    expect(await H.relayer.tick(20_000n)).toEqual([]);
+    expect(H.relayer.status(deferredId)).toMatchObject({ state: 'refused', reason });
+    expect(H.flows).toHaveLength(0);
+  });
   it('no store entry and no log line carries an IP or its hash after a run', async () => {
     const H = harness();
     const ips = ['203.0.113.7', '198.51.100.23', '2001:db8::1'];

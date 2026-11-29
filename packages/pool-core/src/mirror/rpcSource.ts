@@ -19,8 +19,9 @@ import { createHash } from 'node:crypto';
 import { PublicKey } from '@solana/web3.js';
 import { getBase58Encoder } from '@solana/kit';
 import { CHUNK_BYTES, CHUNKS, LAST_CHUNK_BYTES, RECORD_BYTES } from '../constants';
-import { encodeTxMeta } from '../sync';
-import { VERIFIER_V2, ZK_SHIELDED } from '../chain/ix';
+import { encodeDepositAttribution, encodeTxMeta } from '../sync';
+import { disc, VERIFIER_V2, ZK_SHIELDED } from '../chain/ix';
+import { parsePoolLog } from '../chain/logs';
 import type { EpochSource } from './index';
 
 export interface RawTx {
@@ -31,6 +32,8 @@ export interface RawTx {
   accountKeys: string[];
   /** the vp_vjs instruction's account indices, when present */
   vjsAccounts?: number[];
+  /** Top-level deposit instruction, authorized signer and deposit log emitted by the pool. */
+  deposit?: { pool: string; signer: string; field: string };
   preBalances: number[];
   postBalances: number[];
 }
@@ -49,7 +52,7 @@ export interface MirrorRpc {
    * privacy-2026-11 fix 6: the address that sent `address` its first SOL, null when unknown (a history longer than the
    * mirror reads, or no SOL transfer into it among its first transactions)
    */
-  firstFunder?(address: string): Promise<string | null>;
+  firstFunder?(address: string, beforeSlot?: number): Promise<string | null>;
 }
 
 export interface RecordStore {
@@ -147,19 +150,19 @@ export function rpcEpochSource(rpc: MirrorRpc, o: { epochSlots: number; firstSlo
   const startOf = (e: bigint) => o.firstSlot + Number(e) * o.epochSlots;
   const scan: { desc: { signature: string; slot: number; err: unknown }[]; done: boolean } = { desc: [], done: false };
   // fix 6: one lookup per deposit wallet (an answer is kept, a failure is tried again at the wallet's next deposit)
-  const funders = new Map<string, Uint8Array>();
-  const funderOf = async (address: string): Promise<Uint8Array> => {
+  const funders = new Map<string, { bytes: Uint8Array; beforeSlot: number }>();
+  const funderOf = async (address: string, beforeSlot: number): Promise<Uint8Array> => {
     const known = funders.get(address);
-    if (known) return known;
+    if (known && known.beforeSlot <= beforeSlot) return known.bytes;
     if (!rpc.firstFunder) return ZERO32;
     let f: string | null;
     try {
-      f = await rpc.firstFunder(address);
+      f = await rpc.firstFunder(address, beforeSlot);
     } catch {
       return ZERO32;
     }
     const b = f ? new PublicKey(f).toBytes() : ZERO32;
-    funders.set(address, b);
+    if (f) funders.set(address, { bytes: b, beforeSlot });
     return b;
   };
   // the scan is shared: one update at a time (fifty wallets asking at once appended the same pages fifty times)
@@ -213,7 +216,7 @@ export function rpcEpochSource(rpc: MirrorRpc, o: { epochSlots: number; firstSlo
         const vjs = pool.find((f) => String.fromCharCode(...f.subarray(0, 7)) === 'P1V2VJS');
         const dep = pool.some((f) => String.fromCharCode(...f.subarray(0, 7)) === 'P1V2DEP');
         // fix 6: a deposit has no exit; its recipient field carries the deposit wallet's first funder
-        let recipient: Uint8Array = !vjs && dep ? await funderOf(tx.accountKeys[0]) : new Uint8Array(32);
+        let recipient: Uint8Array = !vjs && dep ? await funderOf(tx.accountKeys[0], tx.slot) : new Uint8Array(32);
         let vOut = 0n;
         let records: [Uint8Array, Uint8Array] = [ZREC, ZREC];
         if (vjs) {
@@ -234,7 +237,14 @@ export function rpcEpochSource(rpc: MirrorRpc, o: { epochSlots: number; firstSlo
           }
         }
         out.push(encodeTxMeta({ slot: BigInt(tx.slot), unixTs: tx.blockTime ?? 0, feePayer: new PublicKey(tx.accountKeys[0]).toBytes(), recipient, vOut, records }));
-        out.push(...pool);
+        for (const field of pool) {
+          if (tx.deposit && Buffer.from(field).toString('base64') === tx.deposit.field &&
+              pool.filter(f => Buffer.from(f).equals(field)).length === 1) {
+            const funder = tx.deposit.signer === tx.accountKeys[0] && !vjs ? recipient : await funderOf(tx.deposit.signer, tx.slot);
+            out.push(encodeDepositAttribution({ pool: new PublicKey(tx.deposit.pool).toBytes(), signer: new PublicKey(tx.deposit.signer).toBytes(), funder }));
+          }
+          out.push(field);
+        }
       }
       return out;
     },
@@ -289,7 +299,7 @@ export function rawRpcOf(endpoint: string, o: RawRpcOptions = {}): RawRpc {
 
 type ParsedIx = { program?: string; parsed?: { type?: string; info?: Record<string, unknown> } };
 interface ParsedTx {
-  meta: { err: unknown; innerInstructions?: { instructions: ParsedIx[] }[] } | null;
+  meta: { err: unknown; innerInstructions?: { index?: number; instructions: ParsedIx[] }[] } | null;
   transaction: { message: { instructions: ParsedIx[] } };
 }
 
@@ -299,10 +309,14 @@ interface ParsedTx {
  */
 export function solSourceInto(tx: ParsedTx | null, address: string): string | null {
   if (!tx || !tx.meta || tx.meta.err) return null;
-  const all = [...tx.transaction.message.instructions, ...(tx.meta.innerInstructions ?? []).flatMap((x) => x.instructions)];
+  const outer = tx.transaction.message.instructions;
+  const inner = tx.meta.innerInstructions ?? [];
+  const all = outer.flatMap((ix, idx) => [ix, ...inner.filter(group => (group.index ?? (outer.length === 1 ? 0 : -1)) === idx).flatMap(group => group.instructions)]);
   for (const ix of all) {
     if (ix.program !== 'system' || !ix.parsed?.info) continue;
     const i = ix.parsed.info;
+    if (!['transfer', 'transferWithSeed', 'createAccount', 'createAccountWithSeed'].includes(ix.parsed.type ?? '') ||
+        typeof i.lamports !== 'number' || !Number.isFinite(i.lamports) || i.lamports <= 0) continue;
     const into = i.destination === address || i.newAccount === address;
     const from = typeof i.source === 'string' ? i.source : null;
     if (into && from && from !== address) return from;
@@ -313,7 +327,50 @@ export function solSourceInto(tx: ParsedTx | null, address: string): string | nu
 interface JsonTx {
   slot: number; blockTime: number | null;
   meta: { err: unknown; logMessages?: string[]; preBalances?: number[]; postBalances?: number[]; loadedAddresses?: { writable: string[]; readonly: string[] } } | null;
-  transaction: { message: { accountKeys: string[]; instructions: { programIdIndex: number; accounts: number[]; data: string }[] } };
+  transaction: { message: { header?: { numRequiredSignatures: number }; accountKeys: string[]; instructions: { programIdIndex: number; accounts: number[]; data: string }[] } };
+}
+
+const depositDisc = Buffer.from(disc('vp_deposit'));
+const envelopeDisc = Buffer.from(disc('vp_deposit_envelope'));
+const base58 = getBase58Encoder();
+
+/** Attribute a successful outer deposit only when its own runtime frame emitted the matching commitment. */
+function authenticatedDeposit(t: JsonTx, keys: string[], pidx: number): RawTx['deposit'] {
+  if (pidx < 0 || t.meta?.err !== null) return;
+  const msg = t.transaction.message;
+  const poolInstructions = msg.instructions.filter(ix => ix.programIdIndex === pidx);
+  if (poolInstructions.length !== 1) return;
+  const ix = poolInstructions[0];
+  const signerIndex = ix.accounts[0];
+  if (ix.data.length > 77 || !(signerIndex >= 0 && signerIndex < (msg.header?.numRequiredSignatures ?? 0)) || !keys[ix.accounts[1]]) return;
+  const data = Buffer.from(base58.encode(ix.data));
+  if (!(data.length === 48 && data.subarray(0, 8).equals(depositDisc)) &&
+      !(data.length === 56 && data.subarray(0, 8).equals(envelopeDisc))) return;
+  const program = keys[pidx];
+  const stack: string[] = [];
+  let deposit: RawTx['deposit'];
+  let finished = false;
+  for (const line of t.meta.logMessages ?? []) {
+    const enter = /^Program (\S+) invoke \[(\d+)\]$/.exec(line);
+    if (enter) {
+      if (Number(enter[2]) !== stack.length + 1) return;
+      stack.push(enter[1]);
+      continue;
+    }
+    const leave = /^Program (\S+) (success|failed: .*)$/.exec(line);
+    if (leave) {
+      if (stack.pop() !== leave[1]) return;
+      if (!stack.length && leave[1] === program) finished = leave[2] === 'success';
+      continue;
+    }
+    if (stack.length !== 1 || stack[0] !== program || !line.startsWith('Program data: ')) continue;
+    const field = line.slice(14);
+    const log = parsePoolLog(Buffer.from(field, 'base64'));
+    if (log?.kind !== 'deposit' || log.migrated) continue;
+    if (deposit || !Buffer.from(log.x).equals(data.subarray(-32))) return;
+    deposit = { pool: keys[ix.accounts[1]], signer: keys[signerIndex], field };
+  }
+  if (finished && !stack.length) return deposit;
 }
 
 type SigInfo = { signature: string; slot: number; err: unknown };
@@ -347,10 +404,10 @@ export function connectionMirrorRpc(conn: Pick<import('@solana/web3.js').Connect
       const ix = t.transaction.message.instructions.find((c) => c.programIdIndex === pidx && Buffer.from(b58.encode(c.data).subarray(0, 8)).equals(vjsDisc));
       return {
         slot: t.slot, blockTime: t.blockTime ?? null, err: t.meta.err as never, logMessages: t.meta.logMessages ?? [], accountKeys: keys,
-        vjsAccounts: ix?.accounts, preBalances: t.meta.preBalances ?? [], postBalances: t.meta.postBalances ?? [],
+        vjsAccounts: ix?.accounts, deposit: authenticatedDeposit(t, keys, pidx), preBalances: t.meta.preBalances ?? [], postBalances: t.meta.postBalances ?? [],
       };
     },
-    async firstFunder(address) {
+    async firstFunder(address, beforeSlot = Infinity) {
       // back to the wallet's first transaction: a history longer than FUNDER_PAGES pages stays unknown
       let before: string | undefined;
       let last: SigInfo[] = [];
@@ -364,7 +421,9 @@ export function connectionMirrorRpc(conn: Pick<import('@solana/web3.js').Connect
       if (!reached) return null;
       const first = last.filter((x) => !x.err).reverse().slice(0, FUNDER_TXS);
       for (const x of first) {
+        if (x.slot >= beforeSlot) return null;
         const t = (await raw('getTransaction', [x.signature, { encoding: 'jsonParsed', commitment: 'finalized', maxSupportedTransactionVersion: 1 }])) as ParsedTx | null;
+        if (!t?.meta) return null;
         const from = solSourceInto(t, address);
         if (from) return from;
       }

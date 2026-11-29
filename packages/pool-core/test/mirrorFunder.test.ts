@@ -18,7 +18,8 @@ const key = () => Keypair.generate().publicKey.toBase58();
 
 /** the epoch-0 pool transactions of `sim`, each paid by the payer `payers[k]` gives (the k-th pool transaction) */
 function txsOf(sim: SimPool, payers: (k: number) => string) {
-  const evs = sim.epochs.get(0n)!;
+  // Reconstruct chain transactions, excluding the mirror's optional attribution record.
+  const evs = sim.epochs.get(0n)!.filter(ev => String.fromCharCode(...ev.subarray(0, 7)) !== 'P1V2DPR');
   const txs: { sig: string; slot: number; tx: RawTx }[] = [];
   let k = 0;
   for (let i = 0; i < evs.length; i++) {
@@ -121,8 +122,21 @@ describe('privacy-2026-11 fix 6: the first funder of a wallet (connectionMirrorR
     // SOL moved between two others in a transaction the wallet only signed
     expect(solSourceInto(transfer(F, key()), A)).toBeNull();
     expect(solSourceInto(transfer(A, A), A)).toBeNull();
+    const empty = transfer(F, A);
+    Object.assign(empty.transaction.message.instructions[0].parsed.info, { lamports: 0 });
+    expect(solSourceInto(empty, A)).toBeNull();
     expect(solSourceInto({ ...transfer(F, A), meta: { err: { x: 1 } } }, A)).toBeNull();
     expect(solSourceInto(null, A)).toBeNull();
+  });
+
+  it('excludes funding first visible at or after the deposit slot and refuses gaps in earlier history', async () => {
+    const [A, F] = [key(), key()];
+    const future = rawOf({ address: A, n: 3, txOf: i => i === 0 ? transfer(A, F) : transfer(F, A) });
+    const funder = connectionMirrorRpc({ rpcEndpoint: 'x' }, future.raw).firstFunder!;
+    expect(await funder(A, 1)).toBeNull();
+    expect(await funder(A, 2)).toBe(F);
+    const gap = rawOf({ address: A, n: 3, txOf: i => i === 0 ? null : transfer(F, A) });
+    expect(await connectionMirrorRpc({ rpcEndpoint: 'x' }, gap.raw).firstFunder!(A, 2)).toBeNull();
   });
 
   it('a history of exactly 1,000 transactions is read to its first one; a longer one than the pages read stays unknown', async () => {

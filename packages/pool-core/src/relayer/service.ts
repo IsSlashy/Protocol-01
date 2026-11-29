@@ -20,7 +20,9 @@ import { decodeStatement } from '../vjs';
 export { budgetFromEnv } from './guards';
 import { reapOrphans, reapReservations } from './reaper';
 import { createOperatorPool } from './operatorPool';
-import { precheck, rowOfTable } from './precheck';
+import { precheck, readRow, rowIndexOf, rowOfTable } from './precheck';
+import { envelopeCrowdCheck } from './envelopeCrowd';
+import { paramsFromConfig } from '../chain/poolChain';
 import { decodeLease, decodeReservation, LEASE_BOND, releaseLease, RES_BOND, RES_BYTES, RES_RENT, reservationPda, vpExpireReservation } from '../chain/operator';
 import { fromHex, readU64le } from '../felt';
 import { poolLogsOf, type PoolLog } from '../chain/logs';
@@ -36,12 +38,13 @@ import { decodeSubmission } from './submission';
 import { bufferPayload } from '../vjs';
 import { BLOCKHASH_LIFE_BLOCKS, createChainRunner, JOURNAL_EXPIRY_MARGIN_BLOCKS, type FlowStage, type RpcLike } from './runner';
 import { connectionRpc, newMeter, type RateMeter } from './rpc';
-import { parseConfig, readPoolAccounts, readRelayerView } from './chainView';
+import { envelopeRelayProfile, parseConfig, readPoolAccounts, readRelayerView } from './chainView';
 
 export interface ServiceConfig {
   rpcUrls: readonly string[];
   signer: Keypair;
   era: bigint;
+  requireEnvelopeProfile?: boolean;
   firstSlot: number;
   epochSlots: number;
   bufferRentLamports: number;
@@ -288,6 +291,7 @@ export function createService(c: ServiceConfig): Service {
   const mirrorRaw = c.mirrorRaw ?? rawRpcOf(c.rpcUrls[0], { log: c.log });
   const mirror = createMirror(rpcEpochSource(connectionMirrorRpc({ rpcEndpoint: c.rpcUrls[0] }, mirrorRaw), { epochSlots: c.epochSlots, firstSlot: c.firstSlot, records, program: ZK_SHIELDED }), c.store);
   const replica = new PoolReplica(new NoteHashes(w));
+  const sufficientDepositors = envelopeCrowdCheck(replica, pdas.config(c.era).toBytes());
   // verify9-2026-10-18: the windows already on the volume count as pulled (a restart is ready at once)
   const store = c.store;
   const follow = c.catchUp ? createCatchUp(replica, mirror, { ...c.catchUp, log: c.log, held: store ? () => heldWindows(store) : undefined }) : undefined;
@@ -344,9 +348,12 @@ export function createService(c: ServiceConfig): Service {
       const modelP = catchUp().then(() => vjsTail()).then((tail) => nfModelWithTail(replica, Number(st.g), tail));
       modelP.catch(() => {});
       const cfgA = await conn.getAccountInfo(pdas.config(c.era), 'confirmed');
-      if (!cfgA) return 'era';
+      if (!cfgA || !cfgA.owner.equals(ZK_SHIELDED)) return 'era';
       const config = new Uint8Array(cfgA.data);
       const pc = parseConfig(config);
+      const params = paramsFromConfig(config);
+      const profile = envelopeRelayProfile(params, c.requireEnvelopeProfile);
+      if (profile === 'mismatch') return 'envelope-profile';
       const [[cpt, tree, q], slotN] = await Promise.all([
         conn.getMultipleAccountsInfo([new PublicKey(pc.cptable), pdas.tree(c.era, Number(st.g)), new PublicKey(pc.queue)], 'confirmed'),
         conn.getSlot('confirmed'),
@@ -355,12 +362,19 @@ export function createService(c: ServiceConfig): Service {
       if (!cpt || !q) return 'row';
       const model = await modelP;
       const seen = new Set(model.leaves.map(([v]) => hexOf(v)));
-      return precheck(st, { config, cptable: new Uint8Array(cpt.data), tree: tree ? new Uint8Array(tree.data) : null, queue: new Uint8Array(q.data), slot, spent: (nf) => seen.has(hexOf(nfValue(nf))) }, BigInt(c.headroomSlots ?? 150));
+      const table = new Uint8Array(cpt.data);
+      const reason = precheck(st, { config, cptable: table, tree: tree ? new Uint8Array(tree.data) : null, queue: new Uint8Array(q.data), slot, spent: (nf) => seen.has(hexOf(nfValue(nf))) }, BigInt(c.headroomSlots ?? 150));
+      if (reason || profile === 'historical') return reason;
+      if (!cpt.owner.equals(ZK_SHIELDED)) return 'row';
+      const index = rowIndexOf(table, st.tLo);
+      const row = index === null ? null : readRow(table, index);
+      return row && sufficientDepositors(st, row.ts, params.maturitySeconds) ? null : 'envelope-crowd';
     },
   });
 
   const relayer = createRelayer({
     endpoints: rpcs.map((r) => r.name),
+    requireEnvelopeProfile: c.requireEnvelopeProfile,
     transport: {
       async runFlow(sub, opts) {
         records.put(sub.records); // the mirror serves them by hash; the wallet checks them against the landed log
@@ -380,7 +394,13 @@ export function createService(c: ServiceConfig): Service {
     view: async () => {
       await catchUp();
       const nfs = liveNullifiers(replica.nullifiers, inFlight);
-      return readRelayerView(conn, { era: c.era, pool: pdas.config(c.era), nullifiers: () => nfs, inFlight: () => [...inFlight.values()], stageSlots: 10n, marginSlots: 20n, canOpenNextTree: BigInt(await conn.getBalance(c.signer.publicKey, 'confirmed')) >= BigInt(NFT_RENT + OPEN_TREE_MARGIN) + (c.budget?.floorLamports ?? 0n) + (c.budget?.stopLossWorthLamports ?? 0n) + BigInt(c.operatorBuffers?.length || 1) * perFlow });
+      return readRelayerView(conn, { era: c.era, pool: pdas.config(c.era), nullifiers: () => nfs, inFlight: () => [...inFlight.values()], stageSlots: 10n, marginSlots: 20n,
+        requireEnvelopeProfile: c.requireEnvelopeProfile,
+        envelopeCrowd(st, maturity) {
+          const cp = replica.checkpoints.find(checkpoint => checkpoint.slot === st.tLo);
+          return !!cp && st.g <= BigInt(cp.tree) && sufficientDepositors(st, cp.unixTs, maturity);
+        },
+        canOpenNextTree: BigInt(await conn.getBalance(c.signer.publicKey, 'confirmed')) >= BigInt(NFT_RENT + OPEN_TREE_MARGIN) + (c.budget?.floorLamports ?? 0n) + (c.budget?.stopLossWorthLamports ?? 0n) + BigInt(c.operatorBuffers?.length || 1) * perFlow });
     },
     verifyProof: (s) => w.vjs_verify(s.proof, s.statement, ZK_SHIELDED.toBytes(), submitter, PROFILE_V61),
     claimOk: (s) => (c.altAddress ? claimSigOk(s, (x) => w.vjs_digest(x.proof, x.statement, ZK_SHIELDED.toBytes(), submitter, PROFILE_V61)) : !s.claimSig && s.statement.subarray(8 * 28, 8 * 33).every((b) => b === 0)),
