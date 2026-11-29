@@ -117,10 +117,13 @@ export interface RelayerClient {
 }
 
 /** Global pool reads (the same for every wallet) and the program-logs stream. */
+export interface CheckpointRow { tree: number; count: number; root: Uint8Array; slot?: bigint }
+export interface AccumulatorState { acc: Uint8Array; index: bigint }
+
 export interface PoolChain {
   params(): Promise<PoolParams>;
   clock(): Promise<{ slot: bigint; unixTs: number }>;
-  accumulator(): Promise<{ acc: Uint8Array; index: bigint }>;
+  accumulator(): Promise<AccumulatorState>;
   /**
    * one continuous subscription to the pool program's logs (the same stream for every wallet); events as window events.
    * `awaiting` (point 86) says whether the wallet awaits a landing now: a feed that polls instead of subscribing (no
@@ -129,7 +132,9 @@ export interface PoolChain {
   onLogs(cb: (events: Uint8Array[], slot?: bigint) => void, awaiting?: () => boolean): () => void;
   /** the on-chain checkpoint-table row of checkpoint number n (a global read), null once the ring overwrote it */
   /** `slot` (verify3 F7): the row's slot, the same clock.slot the checkpoint's log carries (zk_shielded ix.rs) */
-  checkpointRow?(n: bigint): Promise<{ tree: number; count: number; root: Uint8Array; slot?: bigint } | null>;
+  checkpointRow?(n: bigint): Promise<CheckpointRow | null>;
+  /** The checkpoint table and accumulator from the same finalized RPC bank. */
+  finalizedState?(n: bigint): Promise<{ row: CheckpointRow | null; accumulator: AccumulatorState }>;
   /**
    * speed2-2026-10-15 item 4: the slot of `signature` when that transaction landed this payment (the VJS of `nf1`, hex,
    * with no error), else null: a job status that names a landing is believed only once the chain shows it.

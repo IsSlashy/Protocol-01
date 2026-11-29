@@ -208,7 +208,14 @@ export class PoolReplica {
     return this.checkpoints.length ? this.checkpoints[this.checkpoints.length - 1] : null;
   }
 
-  /** The checkpointed view of tree g with its first `count` leaves (witnesses against a checkpoint root). */
+  /** Read-only witnesses at the checkpoint. A later append cannot change that prefix. */
+  checkpointView(g: number, count: number) {
+    const full = this.tree(g);
+    if (count > full.size) throw new SyncError('checkpoint ahead of the replica');
+    return full.prefix(count);
+  }
+
+  /** An independent, appendable copy of the first `count` leaves. */
   treeAt(g: number, count: number): LocalTree {
     const full = this.tree(g);
     if (count > full.size) throw new SyncError('checkpoint ahead of the replica');

@@ -29,7 +29,7 @@ import { decodeSubmission, encodeSubmission, type Submission } from '../relayer/
 import { KAPPA, LAMPORTS_PER_SOL, MAX_AUTO_RETRIES, mintedValue, OWN_EXIT_CAP_MAX_SECONDS, OWN_EXIT_CAP_MIN_SECONDS, V1_POOL_DENOMINATIONS, type PoolParams } from '../constants';
 import { envelopeInputs, noteFace } from './envelopeNotes';
 import { mergeNoteCopies, noteFromEntry, scanEvents, type RecoverScan, type StaticScan } from './scan';
-import type { Balance, ClaimRefund, CreatedWallet, DepositSigner, OneTimeKeys, PaymentPlan, PayTo, PreparedPayment, SendResult, StyxEvent, StyxListener, StyxWalletDeps } from './types';
+import type { AccumulatorState, Balance, ClaimRefund, CreatedWallet, DepositSigner, OneTimeKeys, PaymentPlan, PayTo, PreparedPayment, SendResult, StyxEvent, StyxListener, StyxWalletDeps } from './types';
 import { claimExpiry, claimNoteFromLink, decodeClaimLink, encodeClaimLink, newLinkKey, refundNote, type ClaimLink } from '../claim';
 import { PROFILE_V61 } from '../constants';
 import { ed25519 } from '@noble/curves/ed25519.js';
@@ -139,6 +139,9 @@ export function createStyxWallet(deps: StyxWalletDeps) {
   let mode: WalletMode = 'everlasting';
   let params: PoolParams | null = null;
   const replica = new PoolReplica(h);
+  // A mirror pull may advance before a subsequent RPC read or vault write fails.
+  let scannedCount = 0;
+  let lastScanned: SyncedEvent | undefined;
   interface Running { at: Attempt; pub: Uint8Array; proof: Promise<Uint8Array>; cancel: () => void; startedAt: number }
   interface GuardArgs { kind: GuardInput['kind']; amount: bigint; recipient: string | undefined; spends: OwnNote[]; requestAt?: number }
   let strictClock: { slot: bigint; unixTs: number } | undefined;
@@ -296,6 +299,8 @@ export function createStyxWallet(deps: StyxWalletDeps) {
 
   async function open(ms: Uint8Array, m: WalletMode) {
     depositReceipts.clear();
+    scannedCount = 0;
+    lastScanned = undefined;
     verified = null;
     keys = deriveKeys(ms);
     msMem = ms;
@@ -587,7 +592,7 @@ export function createStyxWallet(deps: StyxWalletDeps) {
     const cp = replica.latestCheckpoint();
     if (!cp) throw new PlanError('no-checkpoint', 'no checkpoint yet: sync first');
     const p = need(params, 'params');
-    const t = replica.treeAt(cp.tree, cp.count);
+    const t = replica.checkpointView(cp.tree, cp.count);
     return {
       root: cp.root, siblings: (i) => t.siblings(i), tLo: cp.slot, tHi: cp.slot + BigInt(p.windowSlots),
       bDep: BigInt(cp.count), bExit: BigInt(cp.count), g: BigInt(cp.tree), era: p.era,
@@ -860,16 +865,23 @@ export function createStyxWallet(deps: StyxWalletDeps) {
     const live = await deps.chain.params();
     if (isFixedEnvelopePool(need(params, 'params')) && (!isFixedEnvelopePool(live) || live.era !== params!.era)) throw new PlanError('pool-changed', 'The envelope profile changed. Reopen the wallet.');
     params = { ...live, doors: [...live.doors] };
-    const evs = await replica.pull(deps.mirror);
+    await replica.pull(deps.mirror);
     const confirmed = await verifySynced();
     const clock = isFixedEnvelopePool(live) ? await deps.chain.clock() : undefined;
+    // A rebuild replaces the event objects. Replay its history, including a window pulled before a failed sync.
+    const start = replica.events[scannedCount - 1] === lastScanned ? scannedCount : 0;
+    const evs = replica.events.slice(start);
     const era = need(params, 'params').era;
-    const statics = await staticScan(v);
-    let from = mode === 'recoverable' ? await readNumber(SCAN_FROM_KEY) : 0n;
-    const hits = await scanEvents(h, nk!, v, evs, era, statics, mode === 'recoverable' ? recoverScan(from) : undefined);
+    const hasPayment = evs.some(e => e.kind === 'vjs');
+    // A saved detection may become spendable after a backup is restored even when the pool was idle.
+    const needStaticKeys = hasPayment || v.all().some(e => e.type === 'static-detected' && !e.data.noteId);
+    const statics = needStaticKeys ? await staticScan(v) : undefined;
+    const recover = mode === 'recoverable' && (hasPayment || evs.some(e => e.kind === 'deposit'));
+    let from = recover ? await readNumber(SCAN_FROM_KEY) : 0n;
+    const hits = await scanEvents(h, nk!, v, evs, era, statics, recover ? recoverScan(from) : undefined);
     // recoverable mode: an index found moves the window, and the same events are scanned again until none is new
     for (;;) {
-      if (mode !== 'recoverable') break;
+      if (!recover) break;
       const found = hits.reduce((mx, x) => (x.index !== undefined && x.index + 1n > mx ? x.index + 1n : mx), 0n);
       if (found <= from) break;
       from = found;
@@ -905,6 +917,8 @@ export function createStyxWallet(deps: StyxWalletDeps) {
     if (synced) await v.clearExpired(Number(synced.slot), 0);
     if (clock && confirmed.complete && confirmed.slot !== null && clock.slot >= confirmed.slot && clock.slot < confirmed.slot + BigInt(live.windowSlots)) strictClock = clock;
     verified = { slot: confirmed.slot };
+    scannedCount = start + evs.length;
+    lastScanned = replica.events[scannedCount - 1];
     return evs;
   }
 
@@ -918,13 +932,16 @@ export function createStyxWallet(deps: StyxWalletDeps) {
   async function verifySynced(): Promise<{ slot: bigint | null; complete: boolean }> {
     const cp = replica.latestCheckpoint();
     let confirmed: bigint | null = null;
+    let finalizedAccumulator: AccumulatorState | undefined;
     if (cp) {
-      if (toHex(replica.treeAt(cp.tree, cp.count).root()) !== toHex(cp.root)) throw new SyncError('checkpoint root does not match the synced leaves');
-      const row = deps.chain.checkpointRow ? await deps.chain.checkpointRow(cp.number) : null;
+      if (toHex(replica.checkpointView(cp.tree, cp.count).root()) !== toHex(cp.root)) throw new SyncError('checkpoint root does not match the synced leaves');
+      const snapshot = await deps.chain.finalizedState?.(cp.number);
+      finalizedAccumulator = snapshot?.accumulator;
+      const row = snapshot ? snapshot.row : await deps.chain.checkpointRow?.(cp.number);
       if (row && (row.tree !== cp.tree || row.count !== cp.count || toHex(row.root) !== toHex(cp.root) || (row.slot !== undefined && row.slot !== cp.slot))) throw new SyncError('checkpoint does not match the chain');
       if (row && row.slot !== undefined) confirmed = cp.slot;
     }
-    let acc = await deps.chain.accumulator();
+    let acc = finalizedAccumulator ?? await deps.chain.accumulator();
     // the mirror builds a window once its epoch is finalized on the worker's node, and this read may reach a node a
     // slot behind it: read the chain once more after a pause before calling it a mismatch. Nothing is applied
     // meanwhile; still behind, it is one, and the kept windows are read again (founder go 2026-10-15)

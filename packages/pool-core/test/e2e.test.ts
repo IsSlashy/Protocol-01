@@ -728,7 +728,18 @@ describe('end to end: deposit, request, guard, prove before the click, send, rec
       const ascii = (e: Uint8Array) => String.fromCharCode(...e.subarray(0, 7));
       const withWallet = events.map((e, i) => (has(e, wallet) ? i : -1)).filter((i) => i >= 0);
       expect(withWallet.length).toBeGreaterThan(0);
-      for (const i of withWallet) expect(ascii(events[i + 1])).toBe('P1V2DEP');
+      for (const i of withWallet) {
+        if (ascii(events[i]) === 'P1V2DPR') {
+          expect(ascii(events[i - 1])).toBe('P1V2TXS');
+          expect(events[i].slice(39, 71)).toEqual(wallet);
+          expect(ascii(events[i + 1])).toBe('P1V2DEP');
+        } else {
+          expect(ascii(events[i])).toBe('P1V2TXS');
+          expect(events[i].slice(23, 55)).toEqual(wallet);
+          const deposit = ascii(events[i + 1]) === 'P1V2DPR' ? i + 2 : i + 1;
+          expect(ascii(events[deposit])).toBe('P1V2DEP');
+        }
+      }
       const at = events.findIndex((e) => ascii(e) === 'P1V2VJS' && has(e, k1.cm));
       expect(at).toBeGreaterThan(0);
       expect(has(events[at - 1], SUBMITTER)).toBe(true);

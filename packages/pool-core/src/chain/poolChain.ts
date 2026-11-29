@@ -128,35 +128,64 @@ function pollingLogs(conn: Connection, address: PublicKey, cb: (events: Uint8Arr
   return () => { stopped = true; };
 }
 
+function accumulatorFrom(b: Uint8Array) {
+  return { acc: b.slice(16, 48), index: readU64le(b, 48) };
+}
+
+function checkpointFrom(b: Uint8Array, n: bigint) {
+  const rows = readU64le(b, 16);
+  if (rows === 0n || n === 0n) return null;
+  const offset = 32 + 64 * Number((n - 1n) % rows);
+  if (readU64le(b, offset + 24) !== n) return null;
+  const dv = new DataView(b.buffer, b.byteOffset, b.byteLength);
+  return { tree: dv.getUint32(offset, true), count: dv.getUint32(offset + 4, true), slot: readU64le(b, offset + 8), root: b.slice(offset + 32, offset + 64) };
+}
+
 export function connectionPoolChain(conn: Connection, era: bigint, o: { pollLogsMs?: number; idleCheckMs?: number; raw?: RawRpcCall } = {}): PoolChain {
+  let tableHint: PublicKey | undefined;
+  const configKey = pdas.config(era);
+  const accumulatorKey = pdas.acc(era);
+  async function finalizedTableKey() {
+    const c = await conn.getAccountInfo(configKey, 'finalized');
+    if (!c) throw new Error('v2 config missing');
+    return new PublicKey(c.data.subarray(792, 824));
+  }
   return {
     async params() {
-      const a = await conn.getAccountInfo(pdas.config(era), 'confirmed');
+      const a = await conn.getAccountInfo(configKey, 'confirmed');
       if (!a) throw new Error('v2 config missing');
-      return paramsFromConfig(new Uint8Array(a.data));
+      const params = paramsFromConfig(a.data);
+      tableHint = a.data.length >= 824 ? new PublicKey(a.data.subarray(792, 824)) : undefined;
+      return params;
     },
     async clock() {
       const slot = await conn.getSlot('confirmed');
       return { slot: BigInt(slot), unixTs: Math.floor(Date.now() / 1000) };
     },
     async accumulator() {
-      const a = await conn.getAccountInfo(pdas.acc(era), 'finalized');
+      const a = await conn.getAccountInfo(accumulatorKey, 'finalized');
       if (!a) throw new Error('v2 accumulator missing');
-      const b = new Uint8Array(a.data);
-      return { acc: b.slice(16, 48), index: readU64le(b, 48) };
+      return accumulatorFrom(new Uint8Array(a.data));
     },
     async checkpointRow(n) {
-      const c = await conn.getAccountInfo(pdas.config(era), 'finalized');
-      if (!c) throw new Error('v2 config missing');
-      const t = await conn.getAccountInfo(new PublicKey(new Uint8Array(c.data).slice(792, 824)), 'finalized');
+      const t = await conn.getAccountInfo(await finalizedTableKey(), 'finalized');
       if (!t) throw new Error('checkpoint table missing');
-      const b = new Uint8Array(t.data);
-      const rows = readU64le(b, 16);
-      if (rows === 0n || n === 0n) return null;
-      const o = 32 + 64 * Number((n - 1n) % rows);
-      if (readU64le(b, o + 24) !== n) return null; // overwritten by a later checkpoint
-      const dv = new DataView(b.buffer, b.byteOffset);
-      return { tree: dv.getUint32(o, true), count: dv.getUint32(o + 4, true), slot: readU64le(b, o + 8), root: b.slice(o + 32, o + 64) };
+      return checkpointFrom(new Uint8Array(t.data), n);
+    },
+    async finalizedState(n) {
+      let table = tableHint ?? await finalizedTableKey();
+      for (let attempt = 0; attempt < 2; attempt++) {
+        const [cfg, cp, acc] = await conn.getMultipleAccountsInfo([configKey, table, accumulatorKey], 'finalized');
+        if (!cfg?.owner.equals(ZK_SHIELDED) || !acc?.owner.equals(ZK_SHIELDED)) throw new Error('Invalid finalized pool accounts');
+        const actual = new PublicKey(cfg.data.subarray(792, 824));
+        if (actual.equals(table)) {
+          if (!cp?.owner.equals(ZK_SHIELDED)) throw new Error('Invalid finalized checkpoint table');
+          tableHint = actual;
+          return { row: checkpointFrom(new Uint8Array(cp.data), n), accumulator: accumulatorFrom(new Uint8Array(acc.data)) };
+        }
+        table = actual;
+      }
+      throw new Error('Finalized checkpoint table changed while reading the pool');
     },
     async landingOf(signature, nf1) {
       // speed2-2026-10-15 item 4: the transaction a job status names, read once: it is this payment's landing only when it
