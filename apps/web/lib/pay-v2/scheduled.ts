@@ -104,6 +104,8 @@ export function scheduleSend(o: {
   amountLamports: bigint;
   pieces: bigint[];
   onState(state: ScheduleState): void;
+  /** Recheck the pool and the sealed delivery saved for a fixed envelope before moving funds. */
+  validateEnvelope?: () => void;
   recheckMs?: number;
   /**
    * framedesign-2026-10-20 (founder decision: several deposits in a row, an explicit choice per funding, after the
@@ -150,6 +152,7 @@ export function scheduleSend(o: {
         if (cancelled) return o.onState({ phase: "cancelled", deposited, deposits });
       }
       o.onState({ phase: "depositing", n: i + 1, count: o.pieces.length });
+      o.validateEnvelope?.();
       await (o.chain ? wallet.deposit(o.pieces[i], o.signer, { chain: o.chain }) : wallet.deposit(o.pieces[i], o.signer));
       deposited = true;
       deposits = i + 1;
@@ -159,7 +162,8 @@ export function scheduleSend(o: {
       stage = "plan";
       let plan;
       try {
-        plan = wallet.planPayment({ to: o.to, amountLamports: o.amountLamports, source: "auto" });
+        o.validateEnvelope?.();
+        plan = wallet.planPayment({ to: o.to, amountLamports: o.amountLamports, source: o.validateEnvelope ? "v2-balance" : "auto" });
       } catch (e) {
         const code = typeof e === "object" && e !== null && "code" in e ? String((e as { code: unknown }).code) : "";
         if (!WAITING_CODES.has(code)) throw e;
@@ -189,6 +193,7 @@ export function scheduleSend(o: {
       stage = "prove";
       const prepared = await wallet.prepare(plan);
       stage = "send";
+      try { o.validateEnvelope?.(); } catch (error) { prepared.cancel(); throw error; }
       const result = await wallet.send(prepared, { mode: plan.guard.verdict === "discreet" ? "discreet" : "immediate" });
       return o.onState({ phase: "sent", slot: result.slot, claimLink: result.claimLink });
     }

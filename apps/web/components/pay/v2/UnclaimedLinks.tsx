@@ -8,6 +8,8 @@ import { copyWhenReady } from "@/lib/pay-v2/shortLink";
 import { errorKey } from "@/lib/pay-v2/errors";
 import { formatSol } from "@/lib/pay-v2/amount";
 import { claimShareUrl, slotsToSeconds } from "@/lib/pay-v2/claimLink";
+import { isSealedEnvelopeShare } from "@/lib/pay-v2/recipientClaim";
+import { isFixedEnvelopePool } from "@protocol-01/pool-core/fixed-envelope";
 import { formatWait } from "./parts";
 
 /**
@@ -30,6 +32,13 @@ export default function UnclaimedLinks({ slot, neverLocked = false }: { slot: bi
   const [taken, setTaken] = useState(false);
   useEffect(() => wallet?.on(() => setTick((n) => n + 1)), [wallet]);
   const wired = !!wallet?.claimRefunds && !!wallet.refundClaim;
+  const envelopeProfile = useMemo(() => {
+    if (process.env.NEXT_PUBLIC_STYX_FIXED_ENVELOPES === "1") return true;
+    try {
+      const p = wallet?.poolParams();
+      return !!p && isFixedEnvelopePool(p);
+    } catch { return true; }
+  }, [wallet, tick]);
   const open = useMemo(() => {
     try {
       return wallet?.claimRefunds?.().filter((c) => !c.claimed) ?? [];
@@ -70,18 +79,19 @@ export default function UnclaimedLinks({ slot, neverLocked = false }: { slot: bi
       <ul className="space-y-1 pb-3">
         {open.map((c) => {
           const expired = slot !== null && slot > c.tExp;
+          const sealedOnly = envelopeProfile || c.recipientEnvelope;
           return (
             <li key={c.id} className="flex items-center justify-between gap-3 py-1 text-xs">
               <div className="min-w-0">
                 <p className="font-mono text-p01-text">{t("v2.takeBack.row").replace("{amount}", formatSol(c.lamports))}</p>
-                {c.link && c.lockUnknown && !neverLocked ? (
+                {sealedOnly ? <EnvelopeHistoryLink id={c.id} /> : c.link && c.lockUnknown && !neverLocked ? (
                   <p className="styx-tool-note" data-testid="v2-restored-note">
                     {t("xlock.frame.restoredNote")}
                   </p>
                 ) : (
                   c.link && <CopyLinkAgain link={c.link} label={t("v2.takeBack.copy")} />
                 )}
-                {c.locked && <LockedRow locked={c.locked} />}
+                {!sealedOnly && c.locked && <LockedRow locked={c.locked} />}
                 {!expired && slot !== null && (
                   <p className="styx-tool-note">{t("v2.takeBack.waiting").replace("{wait}", formatWait(slotsToSeconds(c.tExp - slot)))}</p>
                 )}
@@ -98,6 +108,22 @@ export default function UnclaimedLinks({ slot, neverLocked = false }: { slot: bi
       </ul>
     </div>
   );
+}
+
+function EnvelopeHistoryLink({ id }: { id: string }) {
+  const { wallet } = usePayV2();
+  const t = useT();
+  const [share, setShare] = useState<string | null>(null);
+  useEffect(() => {
+    let current = true;
+    setShare(null);
+    void wallet?.loadEnvelopeShare?.(id).then(link => {
+      if (current && link && isSealedEnvelopeShare(link)) setShare(link);
+    }).catch(() => {});
+    return () => { current = false; };
+  }, [id, wallet]);
+  return share ? <button type="button" className="styx-tool-note underline underline-offset-2"
+    onClick={() => void copyWhenReady(Promise.resolve(claimShareUrl(share, window.location.origin)))}>{t("v2.takeBack.copy")}</button> : null;
 }
 
 /**

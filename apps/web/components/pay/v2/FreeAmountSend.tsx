@@ -5,7 +5,7 @@ import { Loader2 } from "lucide-react";
 import QRCode from "react-qr-code";
 import { useT } from "@/i18n";
 import { usePayV2 } from "@/lib/pay-v2/wire";
-import type { PaymentPlan, PreparedPayment, SendResult, Payee } from "@/lib/pay-v2/core";
+import type { EnvelopeDelivery, PaymentPlan, PreparedPayment, SendResult, Payee } from "@/lib/pay-v2/core";
 import { checkFreeAmount, EXIT_GRID_LAMPORTS, formatSol, parseRecipient, requestAmount } from "@/lib/pay-v2/amount";
 import SuccessBurst from "../SuccessBurst";
 import { errorKey, isBackupRefusal } from "@/lib/pay-v2/errors";
@@ -17,8 +17,9 @@ import { AmountField, countPhrase, formatWait, INPUT, LABEL, PRIMARY, WARN } fro
 import SetupDialog from "./SetupDialog";
 import { FreshBackupButton } from "./FreshBackup";
 import FundingCard from "./OneTimeFunding";
-import { claimShareMessage, claimShareUrl } from "@/lib/pay-v2/claimLink";
+import { claimShareMessage, claimShareUrl, readClaimLink } from "@/lib/pay-v2/claimLink";
 import { useShortLink, useShortLinkPaste } from "@/lib/pay-v2/shortLink";
+import { isRecipientClaimAddress, isRecipientClaimFragment, sealRecipientClaim } from "@/lib/pay-v2/recipientClaim";
 
 /** WP10d point 58: the first standard part leaves at a random moment of this span (the page stays open) */
 export const DILUTED_SPREAD_SECONDS = EXIT_SPREAD_SECONDS;
@@ -71,8 +72,11 @@ export default function FreeAmountSend({
   const [setupOpen, setSetupOpen] = useState(false);
   const [amountText, setAmountText] = useState(initialAmount ?? "");
   const [toText, setToText] = useState(initialTo ?? "");
-  const [asLink, setAsLink] = useState(initialAsLink ?? false);
+  const [asLink, setAsLink] = useState<boolean | null>(initialAsLink || initialTo ? !!initialAsLink : null);
   const [envelopeFace, setEnvelopeFace] = useState<number | null>(null);
+  const [recipientAddress, setRecipientAddress] = useState("");
+  const [deliveryError, setDeliveryError] = useState(false);
+  const [historyError, setHistoryError] = useState(false);
   const [copied, setCopied] = useState(false);
   const [shared, setShared] = useState(false);
   const [discreetChosen, setDiscreetChosen] = useState(false);
@@ -83,7 +87,8 @@ export default function FreeAmountSend({
   const [backupRefused, setBackupRefused] = useState(false);
   const [sent, setSent] = useState<SendResult | null>(null);
   // founder 2026-10-16: a link payment's short link first once made (/r#...), the full link kept beside it
-  const shortClaim = useShortLink("claim", sent?.claimLink ?? null);
+  const sealedShare = !!sent?.claimLink && isRecipientClaimFragment(sent.claimLink);
+  const shortClaim = useShortLink("claim", sealedShare ? null : sent?.claimLink);
   const [fullCopied, setFullCopied] = useState(false);
   const sentRef = useRef(false);
   // sdkv2-2026-10-17: set before a send starts, so no clean-up cancels the prepared payment the send holds (the SDK
@@ -101,23 +106,28 @@ export default function FreeAmountSend({
   const [catchingUp, setCatchingUp] = useState(false);
   useEffect(() => wallet?.on((e) => e.kind === "relayerCatchingUp" && setCatchingUp(true)), [wallet]);
   const balance = useMemo(() => safe(() => wallet?.balance() ?? null), [wallet, tick, sent]);
-  const spendable = balance ? balance.v2.ready + balance.v1.lamports : null;
   const maturing = balance ? balance.v2.maturing.reduce((s, n) => s + n.v, 0n) : 0n;
 
   // founder 2026-10-16: a pasted short link (/r#...) becomes the long link it holds, a request or a Styx address
   useShortLinkPaste(toText, (payload) => /^(request|address)=/.test(payload) && setToText(`${window.location.origin}/pay#${payload}`));
   const parsed = parseRecipient(toText);
   // A payment link (WP10e point 63) needs no recipient: the wallet draws the link's one-time key.
-  const byLink = asLink;
   const envelopeProfileRequested = process.env.NEXT_PUBLIC_STYX_FIXED_ENVELOPES === "1";
-  const envelopePool = params?.a !== undefined && isFixedEnvelopePool({ ...params, a: params.a });
-  const fixedEnvelope = byLink && (envelopeProfileRequested || envelopePool);
+  const envelopePool = !!params && isFixedEnvelopePool(params);
+  const envelopeProfile = envelopeProfileRequested || envelopePool;
+  const byLink = asLink ?? envelopeProfile;
+  const fixedEnvelope = byLink && envelopeProfile;
+  const spendable = balance ? balance.v2.ready + (fixedEnvelope ? 0n : balance.v1.lamports) : null;
   const canIssueEnvelope = envelopeProfileRequested && envelopePool && process.env.NODE_ENV !== "production"
     && typeof window !== "undefined" && ["localhost", "127.0.0.1", "[::1]"].includes(window.location.hostname);
   const gross = fixedEnvelope && canIssueEnvelope && envelopeFace !== null && params
     ? safe(() => envelopeClaimAmount(envelopeFace, params)) : null;
+  const address = recipientAddress.trim();
+  const validAddress = useMemo(() => fixedEnvelope && isRecipientClaimAddress(address), [fixedEnvelope, address]);
+  const delivery = fixedEnvelope && validAddress && envelopeFace !== null ? { faceSol: envelopeFace, recipient: address } : undefined;
   const paymentText = fixedEnvelope ? (gross === null ? "" : formatSol(gross)) : amountText;
-  const recipient: Payee | null = byLink ? { kind: "claim" } : parsed;
+  const typedRecipient = envelopeProfile && parsed?.kind !== "address" ? null : parsed;
+  const recipient: Payee | null = byLink ? (!params || (fixedEnvelope && !delivery) ? null : { kind: "claim" }) : typedRecipient;
   const toAddress = recipient?.kind === "address";
   const limits = {
     cap: fixedEnvelope ? params?.C_note : undefined,
@@ -157,8 +167,8 @@ export default function FreeAmountSend({
   let alert: string | null = null;
   if (!check.ok && check.reason !== "empty") {
     alert = t(byLink && check.reason === "belowMin" ? "v2.send.linkBelowMin" : `v2.send.${check.reason}`).replace("{min}", formatSol(limits.min));
-  } else if (toText.trim() && !recipient) {
-    alert = t("v2.send.toInvalid");
+  } else if (!byLink && toText.trim() && !recipient) {
+    alert = t(envelopeProfile && !byLink ? "v2.send.envelopeWithdrawalAddress" : "v2.send.toInvalid");
   } else if (check.ok && asked > 0n && asked !== check.lamports) {
     alert = t("v2.send.requestMismatch").replace("{amount}", formatSol(asked));
   }
@@ -170,11 +180,11 @@ export default function FreeAmountSend({
     if (!wallet || !planKey) return null;
     const { a, to } = JSON.parse(planKey) as { a: string; to: Payee };
     try {
-      return { plan: wallet.planPayment({ to, amountLamports: BigInt(a), source: "auto" }) };
+      return { plan: wallet.planPayment({ to, amountLamports: BigInt(a), source: fixedEnvelope ? "v2-balance" : "auto" }) };
     } catch (e) {
       return { error: t(errorKey(e, "generic")) };
     }
-  }, [wallet, planKey, t]);
+  }, [wallet, planKey, fixedEnvelope, t]);
 
   // The first send on this device opens the create or unlock dialog (point 8) once the payment is fully typed.
   const scheduleReady = short && !!recipient && !alert;
@@ -276,7 +286,7 @@ export default function FreeAmountSend({
         onHold: (h) => setWithdrawing((w) => (w ? { ...w, leavesBy: h.leavesBy } : w)),
       });
       sentRef.current = true;
-      setSent(result);
+      finishDelivery(result, usable.amount);
     } catch (e) {
       if (!ctl.signal.aborted) setError(t("v2.send.failed").replace("{reason}", t(errorKey(e, "sendGeneric"))));
     } finally {
@@ -285,8 +295,34 @@ export default function FreeAmountSend({
     }
   }
 
+  function finishDelivery(result: SendResult, expectedAmount: bigint, selected?: EnvelopeDelivery) {
+    if (!selected) {
+      if (envelopeProfile && result.claimLink) {
+        setDeliveryError(true);
+        setSent({ ...result, claimLink: undefined });
+      } else setSent(result);
+      return;
+    }
+    const native = result.claimLink;
+    const sealed = native && readClaimLink(native)?.amount === expectedAmount
+      ? safe(() => sealRecipientClaim(native, selected.recipient)) : null;
+    setDeliveryError(!sealed);
+    setSent({ ...result, claimLink: sealed ?? undefined });
+    if (sealed && native) {
+      if (wallet?.saveEnvelopeShare) void wallet.saveEnvelopeShare(native, sealed).catch(() => setHistoryError(true));
+      else setHistoryError(true);
+    }
+  }
+
   async function submit() {
-    if (!wallet || !prepared || !canSend) return;
+    if (!wallet || !usable || !prepared || !canSend || sendingRef.current) return;
+    if (fixedEnvelope && (!delivery || !safe(() => {
+      const current = wallet.poolParams();
+      return canIssueEnvelope && isFixedEnvelopePool(current) && envelopeClaimAmount(delivery.faceSol, current) === usable.amount;
+    }))) {
+      setError(t("v2.send.envelopeUnavailable"));
+      return;
+    }
     setSending(true);
     onBusyChange?.(true);
     setError(null);
@@ -297,7 +333,7 @@ export default function FreeAmountSend({
     try {
       const result = await wallet.send(prepared, { mode: discreet ? "discreet" : "immediate" });
       sentRef.current = true;
-      setSent(result);
+      finishDelivery(result, usable.amount, delivery);
     } catch (e) {
       setError(t("v2.send.failed").replace("{reason}", t(errorKey(e, "sendGeneric"))));
       setBackupRefused(isBackupRefusal(e));
@@ -313,7 +349,7 @@ export default function FreeAmountSend({
   // (no route switch shown, the fields and the button locked), and the press starts only what it was made for
   const [starting, setStarting] = useState(false);
   const pressNow = useRef({ depositor, key: "" });
-  pressNow.current = { depositor, key: `${any.ok ? any.lamports : ""}|${byLink ? "link" : toText.trim()}` };
+  pressNow.current = { depositor, key: `${any.ok ? any.lamports : ""}|${byLink ? (delivery?.recipient ?? "link") : toText.trim()}` };
   async function startSchedule() {
     if (!wallet || !depositor || !scheduleReady || !any.ok || !recipient || scheduled || needsSetup || startingRef.current) return;
     // nothing missing (what is maturing covers it): a send that only waits, no deposit (2026-10-16; topUp is null then)
@@ -344,7 +380,7 @@ export default function FreeAmountSend({
         if (again && again.join("+") !== pieces.join("+")) return setWalletCap({ a: any.lamports, cap: budget, has });
       }
     }
-    runSchedule(recipient, any.lamports, pieces);
+    void runSchedule(recipient, any.lamports, pieces, delivery);
   }
 
   // A scheduled send saved before a reload resumes once the wallet is open: what was deposited stays deposited, so it
@@ -355,26 +391,55 @@ export default function FreeAmountSend({
     resumed.current = true;
     void wallet.scheduleStore
       .load()
-      .then((saved) => saved && runSchedule(saved.to, BigInt(saved.amountLamports), []))
+      .then((saved) => saved && runSchedule(saved.to, BigInt(saved.amountLamports), [], saved.envelope))
       .catch(() => {});
   }, [wallet, depositor, needsSetup, syncWait]);
 
-  function runSchedule(to: Payee, amountLamports: bigint, pieces: bigint[]) {
+  async function runSchedule(to: Payee, amountLamports: bigint, pieces: bigint[], selected?: EnvelopeDelivery) {
     if (!wallet || !depositor) return;
+    const currentPool = safe(() => wallet.poolParams());
+    if ((to.kind === "claim" && !currentPool) || (selected && to.kind !== "claim")
+      || (envelopeProfile && to.kind !== "address" && to.kind !== "claim")) {
+      setError(t("v2.send.envelopeSchedule"));
+      return;
+    }
+    const requiresEnvelope = to.kind === "claim" && (envelopeProfileRequested || (!!currentPool && isFixedEnvelopePool(currentPool)) || !!selected);
+    const validateEnvelope = () => {
+      const current = wallet.poolParams();
+      if (!canIssueEnvelope || !selected || !isFixedEnvelopePool(current) || !isRecipientClaimAddress(selected.recipient)
+        || envelopeClaimAmount(selected.faceSol, current) !== amountLamports) throw new Error("Envelope profile unavailable");
+    };
+    if (requiresEnvelope) {
+      if (startingRef.current) return;
+      startingRef.current = true;
+      setStarting(true);
+      try {
+        validateEnvelope();
+        if (!wallet.scheduleStore) throw new Error("Envelope schedule storage unavailable");
+        await wallet.scheduleStore.save({ to, amountLamports: amountLamports.toString(), envelope: selected });
+      } catch {
+        setError(t("v2.send.envelopeSchedule"));
+        return;
+      } finally {
+        startingRef.current = false;
+        setStarting(false);
+      }
+    }
     setError(null);
     onBusyChange?.(true);
-    void wallet.scheduleStore?.save({ to, amountLamports: amountLamports.toString() }).catch(() => {});
+    if (!requiresEnvelope) void wallet.scheduleStore?.save({ to, amountLamports: amountLamports.toString() }).catch(() => {});
     const run = scheduleSend({
       wallet,
       signer: depositor,
       to,
       amountLamports,
       pieces,
+      validateEnvelope: requiresEnvelope ? validateEnvelope : undefined,
       onState: (state) => {
-        setSchedule(state);
+        setSchedule(state.phase === "sent" ? { ...state, claimLink: undefined } : state);
         if (state.phase === "sent") {
           sentRef.current = true;
-          setSent({ planId: "scheduled", attempts: 1, slot: state.slot, claimLink: state.claimLink });
+          finishDelivery({ planId: "scheduled", attempts: 1, slot: state.slot, claimLink: state.claimLink }, amountLamports, selected);
         }
       },
     });
@@ -395,6 +460,8 @@ export default function FreeAmountSend({
           <p className="text-sm text-p01-text">{t("v2.send.sentTitle")}</p>
           <p className="mt-1 text-xs text-p01-text-muted">{t("v2.send.sentBody").replace("{slot}", String(sent.slot))}</p>
         </div>
+        {deliveryError && <p role="alert" className={WARN}>{t("v2.send.envelopeDeliveryFailed")}</p>}
+        {historyError && <p role="alert" className={WARN}>{t("v2.send.envelopeHistoryFailed")}</p>}
         {sent.claimLink && (
           <div className="space-y-2 border-t border-p01-border pt-3" data-testid="v2-claim-link">
             <p className="text-xs uppercase tracking-wider text-p01-text-muted">{t("v2.send.linkTitle")}</p>
@@ -419,8 +486,8 @@ export default function FreeAmountSend({
               return (
                 <>
                   <div className="flex flex-col items-start gap-3 sm:flex-row">
-                    <div className="shrink-0 bg-white p-2" data-testid="v2-claim-qr">
-                      <QRCode value={url} size={128} level="L" />
+                    <div className={sealedShare ? "max-w-full bg-white p-4" : "shrink-0 bg-white p-2"} data-testid="v2-claim-qr">
+                      <QRCode value={url} size={sealedShare ? 360 : 128} className="h-auto max-w-full" level="L" />
                     </div>
                     <p className="w-full min-w-0 break-all font-mono text-xs text-p01-text" data-testid="v2-claim-url">
                       {url}
@@ -449,14 +516,14 @@ export default function FreeAmountSend({
                     )}
                   </div>
                   {shared && <p className="text-xs text-p01-text-muted">{t("v2.send.shareCopied")}</p>}
-                  <p className={WARN}>{t("v2.send.linkWarn")}</p>
+                  <p className={WARN}>{t(sealedShare ? "v2.send.envelopeSealed" : "v2.send.linkWarn")}</p>
                   {shortClaim && <p className={WARN} data-testid="v2-claim-short-bearer">{t("v2.short.bearer")}</p>}
-                  <details className="text-xs text-p01-text-muted">
+                  {!sealedShare && <details className="text-xs text-p01-text-muted">
                     <summary className="cursor-pointer">{t("v2.send.rawLink")}</summary>
                     <p className="mt-1 break-all font-mono text-p01-text" data-testid="v2-claim-raw">
                       {sent.claimLink}
                     </p>
-                  </details>
+                  </details>}
                 </>
               );
             })()}
@@ -473,6 +540,9 @@ export default function FreeAmountSend({
             setShared(false);
             setAmountText("");
             setEnvelopeFace(null);
+            setRecipientAddress("");
+            setDeliveryError(false);
+            setHistoryError(false);
             setToText("");
           }}
         >
@@ -508,6 +578,11 @@ export default function FreeAmountSend({
         </p>}
         {(!canIssueEnvelope || (envelopeFace !== null && gross === null) || alert) &&
           <p role="alert" className={WARN}>{alert ?? t("v2.send.envelopeUnavailable")}</p>}
+        <label htmlFor="p01-envelope-recipient" className={LABEL}>{t("v2.send.envelopeRecipient")}</label>
+        <input id="p01-envelope-recipient" className={INPUT} value={recipientAddress} placeholder="p01pq:…"
+          disabled={busy || !canIssueEnvelope} onChange={event => setRecipientAddress(event.target.value)}
+          spellCheck={false} autoComplete="off" autoCapitalize="off" aria-invalid={!!address && !validAddress} />
+        {address && !validAddress && <p role="alert" className={WARN}>{t("v2.send.envelopeAddressInvalid")}</p>}
       </div>}
       {!fixedEnvelope && <AmountField
         id="p01-v2-amount"
@@ -538,7 +613,7 @@ export default function FreeAmountSend({
               id="p01-v2-to"
               value={toText}
               onChange={(e) => setToText(e.target.value)}
-              placeholder={t("v2.send.toPlaceholder")}
+              placeholder={t(envelopeProfile ? "v2.send.envelopeWithdrawalAddress" : "v2.send.toPlaceholder")}
               spellCheck={false}
               autoComplete="off"
               autoCorrect="off"
@@ -559,21 +634,21 @@ export default function FreeAmountSend({
             )}
           </>
         )}
-        {(byLink || parsed) && (
+        {(byLink || typedRecipient) && (
           <p className="mt-1.5 text-xs text-p01-text-dim" data-testid="v2-detected">
-            {t(byLink ? "v2.send.detectLink" : parsed!.kind === "request" ? "v2.send.detectRequest" : parsed!.kind === "static" ? "v2.send.detectStatic" : "v2.send.detectAddress")}
+            {t(byLink ? (fixedEnvelope ? "v2.send.detectEnvelope" : "v2.send.detectLink") : parsed!.kind === "request" ? "v2.send.detectRequest" : parsed!.kind === "static" ? "v2.send.detectStatic" : "v2.send.detectAddress")}
           </p>
         )}
         {byLink && !sent && (
           <p className={`mt-1.5 ${WARN}`} data-testid="v2-link-before">
-            {t("v2.send.linkBefore")}
+            {t(fixedEnvelope ? "v2.send.envelopeBefore" : "v2.send.linkBefore")}
           </p>
         )}
         {asked > 0n && !alert && (
           <p className="mt-1.5 text-xs text-p01-text-muted">{t("v2.send.requestAmount").replace("{amount}", formatSol(asked))}</p>
         )}
         {toAddress && <p className="mt-1.5 text-xs text-p01-text-dim">{t("v2.send.toAddress")}</p>}
-        {(byLink || !toText.trim() || parsed?.kind === "address") && (
+        {(byLink || envelopeProfile || !toText.trim() || parsed?.kind === "address") && (
           <button
             type="button"
             onClick={() => { setEnvelopeFace(null); setAsLink(!byLink); }}
@@ -581,7 +656,7 @@ export default function FreeAmountSend({
             className="mt-1.5 text-xs text-p01-text-muted underline underline-offset-2 hover:text-p01-cyan disabled:opacity-50"
             data-testid="v2-by-link"
           >
-            {byLink ? t("v2.send.linkBack") : t("v2.send.linkInstead")}
+            {t(fixedEnvelope ? "v2.send.envelopeWithdraw" : byLink ? "v2.send.linkBack" : envelopeProfile ? "v2.send.envelopeInstead" : "v2.send.linkInstead")}
           </button>
         )}
       </div>
