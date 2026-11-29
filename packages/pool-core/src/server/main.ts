@@ -14,6 +14,8 @@
  * one per-flow buffer made ahead (WP10b); the fixed budget P01_V2_BUDGET_LAMPORTS (default 16 SOL),
  * P01_V2_MAX_LOSS_LAMPORTS (default 1 SOL; the stop-loss is their difference, on by default, read from the chain),
  * P01_V2_STOP_LOSS_LAMPORTS (overrides it), P01_V2_FLOOR_LAMPORTS, P01_V2_LOSS_LAMPORTS_PER_DAY, P01_V2_BUDGET_WAIT_MS.
+ * A configured common fee reserve is checked outside payments every P01_V2_FEE_RESERVE_EVERY_MS (300000 by
+ * default, 0 disables it). A refill below 80% of the pinned relayer target is journaled in P01_V2_STATE_DIR.
  * WP10c: P01_V2_POW_SECRET (64 hex, shared with the Vercel routes) turns the proof of work on (P01_V2_POW_BASE_BITS 16,
  * P01_V2_POW_MAX_BITS 20, P01_V2_POW_RATE_PER_MINUTE 120). P01_V2_STAGE_LOG=1 logs each flow stage's duration (a latency run).
  * crank-2026-10-15: the crank aims its rows at the mirror grid, P01_V2_CRANK_AIM_SLOTS (60; 0 = off), _LATE_SLOTS (20),
@@ -47,6 +49,7 @@ import { budgetFromEnv, DEFAULT_ABUSE, type AbuseConfig } from '../relayer/guard
 import { createPowGate, powSecretFromHex } from '../pow';
 import { createReadGuard, readRelayToken } from './read';
 import { FileStore } from './fileStore';
+import { createFeeReserveWorker, reserveInterval } from './feeReserve';
 import { crankGridFromEnv, createCrank } from './crank';
 import { createWatchdog, watchdogFromEnv } from './watchdog';
 import { createLinkStore } from './links';
@@ -106,6 +109,18 @@ export async function main(): Promise<void> {
     catchUp: { concurrency: num('P01_V2_CATCHUP_CONCURRENCY') ?? 6, everyMs: num('P01_V2_CATCHUP_EVERY_MS') ?? 30_000 },
   });
   if (!stateDir) console.log('v2 worker: no P01_V2_STATE_DIR, jobs are kept in memory only');
+  let reserveEvery = 0;
+  try { reserveEvery = reserveInterval(process.env.P01_V2_FEE_RESERVE_EVERY_MS); }
+  catch { console.log('fee reserve: state=invalid-check-interval'); }
+  if (reserveEvery) {
+    const reserve = createFeeReserveWorker({
+      conn: new Connection(urls[0], 'confirmed'), era: BigInt(process.env.P01_V2_ERA ?? '0'), signer,
+      store: stateDir ? new FileStore(join(stateDir, 'fee-reserve'), true) : undefined, log: line => console.log(line),
+    });
+    void reserve.tick();
+    const timer = setInterval(() => { void reserve.tick(); }, reserveEvery).unref();
+    process.once('SIGTERM', () => clearInterval(timer));
+  }
   const rec = await svc.recover();
   console.log(`v2 worker: recovered ${rec.released} lease(s), kept ${rec.kept} for their jobs (D25), resumed ${rec.resumed} job(s)`);
   const crankFile = process.env.P01_V2_CRANK_KEYPAIR_FILE?.trim();
