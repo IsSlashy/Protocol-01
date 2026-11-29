@@ -26,6 +26,8 @@ import { FreshBackupButton } from "./FreshBackup";
 import BackupReminder from "./BackupReminder";
 import RestoreDialog from "./RestoreDialog";
 import PartnerBalances from "./PartnerBalances";
+import BringInBalance from "./BringInBalance";
+import { PendingDeposits } from "./OneTimeFunding";
 
 /**
  * /app with the v2 switch on (founder 2026-10-04 point 21, "trop d'info"): the private balance and three tabs, Send,
@@ -50,8 +52,15 @@ const TABS: { id: V2Tab; key: string }[] = [
 ];
 
 export default function AppV2(props: {
-  meta: string;
-  owner: PublicKey;
+  /**
+   * the v1 identity (its meta) for the older pools' tools; privacy-2026-11 fix 11 (plan review P7): null until the user
+   * asks for the older pools, the private balance opens without it
+   */
+  meta: string | null;
+  /** asks the v1 identity (the older pools' signature) and returns its meta */
+  v1Identity?: (() => Promise<string | null>) | null;
+  /** the connected wallet; null in words mode (wallet-2026-11-04): no older pools' tools, no subscriptions */
+  owner: PublicKey | null;
   connection: Connection;
   signOne: ((tx: Transaction) => Promise<Transaction>) | null;
   token: PoolToken;
@@ -89,6 +98,7 @@ export default function AppV2(props: {
     <div className="styx-app-ready" data-variant="v2">
       <PrivateBalance />
       <BackupReminder />
+      <PendingDeposits />
       <div className="styx-app-toolbar">
         <div className="styx-app-tabs">
           {TABS.map(({ id, key }) => (
@@ -133,9 +143,13 @@ export default function AppV2(props: {
           </div>
         </div>
       )}
-      {visited.has("subs") && (
+      {visited.has("subs") && props.owner && (
         <div className={clsx("styx-app-pane", show("subs"))}>
-          <SubscriptionsTab meta={props.meta} owner={props.owner} connection={props.connection} />
+          {props.meta ? (
+            <SubscriptionsTab meta={props.meta} owner={props.owner} connection={props.connection} />
+          ) : (
+            <OlderPoolsSign v1Identity={props.v1Identity ?? null} />
+          )}
         </div>
       )}
 
@@ -155,19 +169,27 @@ export default function AppV2(props: {
         <summary>{t("v2.app.advanced")}</summary>
         {toolsOpened && (
           <div className="pb-2">
-            <OldV1Funds />
+            <OldV1Funds needsSignature={!props.meta} />
             {/* this balance never locks a link (the X lock is the SDK frame's): a restored free link is copied again */}
             <UnclaimedLinks slot={slot} neverLocked />
             <PartnerBalances />
-            <PoolPanel
-              tools
-              token={props.token}
-              meta={props.meta}
-              owner={props.owner}
-              connection={props.connection}
-              signOne={props.signOne}
-              onBusyChange={props.onToolsBusy}
-            />
+            <BringInBalance />
+            {/* privacy-2026-11 fix 11: the older pools' tools read with the v1 identity, asked here when it is not given;
+                words mode (no wallet, owner null): no older pools' tools */}
+            {props.owner &&
+              (props.meta ? (
+                <PoolPanel
+                  tools
+                  token={props.token}
+                  meta={props.meta}
+                  owner={props.owner}
+                  connection={props.connection}
+                  signOne={props.signOne}
+                  onBusyChange={props.onToolsBusy}
+                />
+              ) : (
+                <OlderPoolsSign v1Identity={props.v1Identity ?? null} />
+              ))}
           </div>
         )}
       </details>
@@ -180,17 +202,18 @@ export default function AppV2(props: {
  * wallet. The notes it finds join the private balance and pay through migrate_v1, as they did when the page scanned
  * at every open.
  */
-function OldV1Funds() {
+function OldV1Funds(props: { needsSignature: boolean }) {
   const t = useT();
   const { v1Funds } = usePayV2();
-  const [state, setState] = useState<{ phase: "idle" | "working" | "failed" } | { phase: "done"; count: number; lamports: bigint }>({ phase: "idle" });
+  const [state, setState] = useState<{ phase: "idle" | "working" | "failed" | "refused" } | { phase: "done"; count: number; lamports: bigint }>({ phase: "idle" });
   if (!v1Funds) return null;
   const find = async () => {
     setState({ phase: "working" });
     try {
       setState({ phase: "done", ...(await v1Funds.find()) });
-    } catch {
-      setState({ phase: "failed" });
+    } catch (e) {
+      // privacy-2026-11 fix 11: the older pools' signature was not given, so nothing was read
+      setState({ phase: (e as { code?: string })?.code === "v1-identity" ? "refused" : "failed" });
     }
   };
   return (
@@ -198,6 +221,11 @@ function OldV1Funds() {
       <div className="min-w-0">
         <p className="styx-tool-title">{t("v2.advanced.oldV1Title")}</p>
         <p className="styx-tool-note">{t("v2.advanced.oldV1Note")}</p>
+        {props.needsSignature && state.phase !== "done" && (
+          <p className="styx-tool-note" data-testid="v2-old-v1-sign">
+            {t("v2.advanced.oldV1Sign")}
+          </p>
+        )}
         {state.phase === "done" && (
           <p className="styx-tool-note text-p01-cyan" data-testid="v2-old-v1-result" aria-live="polite">
             {state.count > 0
@@ -206,9 +234,45 @@ function OldV1Funds() {
           </p>
         )}
         {state.phase === "failed" && <p className="styx-tool-note text-p01-red">{t("v2.advanced.oldV1Failed")}</p>}
+        {state.phase === "refused" && (
+          <p className="styx-tool-note text-p01-red" data-testid="v2-old-v1-refused">
+            {t("v2.advanced.oldV1Refused")}
+          </p>
+        )}
       </div>
       <button type="button" className="styx-tool-btn" onClick={() => void find()} disabled={state.phase === "working"}>
         {state.phase === "working" ? t("v2.advanced.working") : t("v2.advanced.oldV1Find")}
+      </button>
+    </div>
+  );
+}
+
+/**
+ * privacy-2026-11 fix 11 (plan review P7): the older pools' tools (and their subscriptions) need the v1 identity, which
+ * the private balance no longer asks. One row says so and asks its signature; once given, the tools mount.
+ */
+function OlderPoolsSign(props: { v1Identity: (() => Promise<string | null>) | null }) {
+  const t = useT();
+  const [state, setState] = useState<"idle" | "working" | "refused">("idle");
+  if (!props.v1Identity) return null;
+  const ask = props.v1Identity;
+  const sign = async () => {
+    setState("working");
+    try {
+      setState((await ask()) ? "idle" : "refused");
+    } catch {
+      setState("refused");
+    }
+  };
+  return (
+    <div className="styx-tool-row" data-testid="v2-older-pools-sign">
+      <div className="min-w-0">
+        <p className="styx-tool-title">{t("v2.advanced.oldToolsTitle")}</p>
+        <p className="styx-tool-note">{t("v2.advanced.oldToolsNote")}</p>
+        {state === "refused" && <p className="styx-tool-note text-p01-red">{t("v2.advanced.oldToolsRefused")}</p>}
+      </div>
+      <button type="button" className="styx-tool-btn" onClick={() => void sign()} disabled={state === "working"}>
+        {state === "working" ? t("pay.derive.waiting") : t("v2.advanced.oldToolsSign")}
       </button>
     </div>
   );

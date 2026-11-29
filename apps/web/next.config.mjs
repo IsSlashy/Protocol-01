@@ -1,4 +1,5 @@
 import { frameHeaderRules } from "./lib/embed/integratorList.mjs";
+import { isolationHeaderRules } from "./lib/isolation/headers.mjs";
 
 /** @type {import('next').NextConfig} */
 const nextConfig = {
@@ -50,6 +51,10 @@ const nextConfig = {
         source: "/embed/v2/styx.js",
         headers: [{ key: "Access-Control-Allow-Origin", value: "*" }],
       },
+      // D22 (run2 threads, 2026-11-09): the pages that prove are cross-origin isolated, so the prover worker may use
+      // wasm threads; Document-Isolation-Policy, not COOP and COEP, so no wallet popup or iframe breaks (the reasons,
+      // the cost and the routes left out are in lib/isolation/headers.mjs).
+      ...isolationHeaderRules(),
     ];
   },
 };

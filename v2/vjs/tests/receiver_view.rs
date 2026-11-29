@@ -38,14 +38,14 @@ use std::collections::HashSet;
 
 use common::*;
 use p01_compact_v2::layout::H_MAGIC;
-use p01_compact_v2::params::ProfileV48;
+use p01_compact_v2::params::ProfileV61;
 use p01_compact_v2::shape::Shape;
-use p01_ext3::Felt;
+use p01_compact_v2::Felt;
 use p01_poseidon2::tree::ZEROS_V2;
 use p01_vjs::layout::{input_base, link_row, sub, S as STATE, W_C};
 use p01_vjs::native::{self, digest_felts, Input, Output, Public, Witness, D4, DEPTH};
 
-type V48 = ProfileV48;
+type V61 = ProfileV61;
 
 fn f(v: u64) -> Felt {
     Felt::from_u64_reduced(v)
@@ -175,8 +175,8 @@ fn receiver_view(proof: &[u8], p: &Public, own: &Output) -> View {
 
 fn prove_scenario(sc: &Scenario, tag: &str) -> Vec<u8> {
     let b = honest(sc);
-    let proof = prove_built::<V48>(&b, tag).expect("honest proof");
-    verify::<V48>(&proof, &b.public).expect("honest proof verified");
+    let proof = prove_built::<V61>(&b, tag).expect("honest proof");
+    verify::<V61>(&proof, &b.public).expect("honest proof verified");
     proof
 }
 
@@ -187,7 +187,7 @@ fn shared_words(a: &[u8], b: &[u8]) -> Vec<usize> {
     assert_eq!(a.len(), b.len());
     (0..a.len() / 8 * 8)
         .step_by(8)
-        .filter(|&off| a[off..off + 8] == b[off..off + 8] && off != H_MAGIC && off != V48::H_POW_NONCE)
+        .filter(|&off| a[off..off + 8] == b[off..off + 8] && off != H_MAGIC && off != V61::H_POW_NONCE)
         .collect()
 }
 
@@ -271,7 +271,7 @@ fn two_payments_of_one_sender_to_two_receivers_share_no_word_of_their_proofs() {
         assert!(found.is_empty(), "{found:?}");
     }
     let b_built = honest(&a);
-    let pa2 = prove_built::<V48>(&b_built, "one-sender-a").expect("honest");
+    let pa2 = prove_built::<V61>(&b_built, "one-sender-a").expect("honest");
     assert_eq!(pa2, pa, "one seed, one proof");
     let all: Vec<usize> = (0..pa.len() / 8 * 8).step_by(8).collect();
     let same = (0..pa.len() / 8 * 8).step_by(8).filter(|&o| pa[o..o + 8] == pa2[o..o + 8]).count();

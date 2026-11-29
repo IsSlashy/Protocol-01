@@ -9,7 +9,7 @@ mod common;
 
 use common::faults::*;
 use common::*;
-use p01_ext3::Felt;
+use p01_compact_v2::Felt;
 use p01_vjs::constraints::{Form, C_PATH_DIR, C_ROUND};
 use p01_vjs::layout::{sub, *};
 use p01_vjs::native::pi;
@@ -147,8 +147,8 @@ fn is_path_link(s: usize) -> bool {
 #[test]
 fn every_carried_column_changed_at_any_link_the_schedule_does_not_free_is_refused_by_its_carry() {
     // One fault per (column, link): the column changed from the slot after
-    // the link on. Every link of the witness rows (slots 0 to 120, their links
-    // into slots 1 to 121), outside the schedule's free links, and outside
+    // the link on. Every link of the witness rows (slots 0 to 119, their links
+    // into slots 1 to 120), outside the schedule's free links, and outside
     // the path's links for idx; the group's lowest column at each such link,
     // and every column of the group at the earliest one.
     let sc = payment();
@@ -175,9 +175,11 @@ fn every_carried_column_changed_at_any_link_the_schedule_does_not_free_is_refuse
             }
         }
     }
-    // 121 links; the free links and idx's 42 path links left out; plus the
-    // other columns of each group at its earliest link.
-    assert_eq!(faults, 1_273);
+    // 120 links (121 at V48: the last slot of V61's 3,844 witness rows is slot
+    // 120, so the 11 groups lose one idle link each, 1,273 - 11); the free
+    // links and idx's 42 path links left out; plus the other columns of each
+    // group at its earliest link.
+    assert_eq!(faults, 1_262);
     // One of them through the prover as well.
     carry_fault(&sc, sl(0, sub::NFA), RHO + 2, |c| c.rho[2] += Felt::ONE, "RHO into nfa");
 }

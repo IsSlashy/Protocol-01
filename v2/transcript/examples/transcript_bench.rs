@@ -1,7 +1,7 @@
 //! Native cost of transcript operations (host CPU, software SHA-256 from `sha2`).
 //! Run: cargo run -p p01-transcript-v2 --profile measure --example transcript_bench
 use core::num::NonZeroU64;
-use p01_ext3::Ext3;
+use p01_transcript_v2::Ext;
 use p01_transcript_v2::{statement_digest, Sha2Backend, Statement, Step, Transcript, GRINDING_BITS_V2};
 use std::hint::black_box;
 use std::time::Instant;
@@ -26,13 +26,13 @@ fn main() {
     report("absorb 32 bytes", runs, "ns/op", n);
 
     let mut runs = Vec::new();
-    let mut acc = Ext3::ZERO;
+    let mut acc = Ext::ZERO;
     for _ in 0..REPS {
         let s = Instant::now();
         for _ in 0..n { acc += t.challenge_ext(Step::FriFold, 0); }
         runs.push(s.elapsed().as_nanos() as f64 / n as f64);
     }
-    report("challenge_ext (1 ext3 + ratchet)", runs, "ns/op", n);
+    report("challenge_ext (1 ext + ratchet)", runs, "ns/op", n);
 
     let mut runs = Vec::new();
     let mut out = [0u64; 36];
@@ -71,6 +71,11 @@ fn main() {
         }
         runs.push(s.elapsed().as_secs_f64() * 1000.0 / 64.0);
     }
-    report("grind 16 bits (prover, per proof)", runs, "ms/op", 64);
-    println!("mean hashes per 16-bit grind: {:.0} (expected 2^16 = 65536)  [{}]", nonces as f64 / (REPS as f64 * 64.0), acc.to_u64s()[0] & 1);
+    report(&format!("grind {GRINDING_BITS_V2} bits (prover, per proof)"), runs, "ms/op", 64);
+    println!(
+        "mean hashes per {GRINDING_BITS_V2}-bit grind: {:.0} (expected 2^{GRINDING_BITS_V2} = {})  [{}]",
+        nonces as f64 / (REPS as f64 * 64.0),
+        1u64 << GRINDING_BITS_V2,
+        acc.to_u64s()[0] & 1
+    );
 }

@@ -14,7 +14,7 @@ import { platformCsprng, type Csprng } from '../src/rng.js';
 import { EXIT_SPREAD_SECONDS, requestTimeCheck } from '../src/linkChecks.js';
 import { decodeSubmission } from '../src/relayer/submission.js';
 import { decodeStatement, pkFromLimbs, PlanError } from '../src/vjs.js';
-import { DEFAULT_POOL_PARAMS, GUARD_THRESHOLD, PROFILE_V48 } from '../src/constants.js';
+import { DEFAULT_POOL_PARAMS, GUARD_THRESHOLD, PROFILE_V61 } from '../src/constants.js';
 import { w } from './fixture.js';
 import { base64url, fromBase64url } from '../src/notes.js';
 import { toHex } from '../src/felt.js';
@@ -122,7 +122,7 @@ describe('WP10e point 63: bearer claim links end to end (real proofs, simulated 
     expect(toHex(pkFromLimbs(st.pk)!)).toBe(linkPk);
     expect(linkPk).not.toBe(toHex(dep.toBytes()));
     expect(sub.claimSig).toBeDefined();
-    expect(ed25519.verify(sub.claimSig!, w.vjs_digest(sub.proof, sub.statement, W.sim.deployment, SUBMITTER, PROFILE_V48), ed25519.getPublicKey(link.key!))).toBe(true);
+    expect(ed25519.verify(sub.claimSig!, w.vjs_digest(sub.proof, sub.statement, W.sim.deployment, SUBMITTER, PROFILE_V61), ed25519.getPublicKey(link.key!))).toBe(true);
     expect(B.events.some((e) => e.kind === 'signatureGiven')).toBe(false);
     // the payer sees the redemption moment: the claim's nullifier is computable from the link and the landing data
     expect(W.sim.landed[W.sim.landed.length - 1].nf1).toBeDefined();

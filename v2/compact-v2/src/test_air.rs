@@ -2,35 +2,32 @@
 //! tests (feature `test-air`). Neither belongs in a verifier or a client
 //! build: the verifier-v2 program must never accept a `TestAir` proof, and a
 //! prover must never draw its randomness from [`HashDrbg`] outside tests.
-//! WP5 writes the real AIR (the VJS of profiles V48 and V36); this one exists
-//! so that the proof system can be proven and verified end to end before it,
-//! for every shape (and by WP6's tests).
+//! The real AIR is the VJS (`v2/vjs`, profile V61); this one exists so that
+//! the proof system can be proven and verified end to end without it, for
+//! every shape (and by WP6's tests).
 //!
 //! The AIR honours what SPEC.md §12 asks of an AIR (A4), for a shape S:
 //!
 //! - w_c constrained columns; rows 0..W are witness rows (W =
 //!   [`test_witness_rows`] = `S::MAX_WITNESS_ROWS`, what [`build_trace`]
 //!   returns) and rows W..n are `S::MASK_ROWS_MIN` mask rows, which
-//!   `prover::prove` draws from its `Csprng` (R: 874 and 150; V48: 3,898 and 198;
-//!   V36: 3,946 and 150);
+//!   `prover::prove` draws from its `Csprng` (V61: 3,844 and 252);
 //! - one transition constraint per column, reading rows at offsets 0 and 1
 //!   only, enforced on the W - 1 transitions i -> i + 1 with both rows in the
 //!   witness block (the transition into the mask block, the mask rows and the
 //!   wrap-around are gated off by the zerofier Z_A of the enforced rows);
 //! - boundary constraints on row 0 only (a witness row): columns
 //!   0..NUM_PUBLIC_INPUTS of row 0 hold the public inputs;
-//! - composition degree 8·(n - 1) - (W - 1) (R: 7,311 < 7,681; V48: 28,863 <
-//!   32,089; V36: 28,815 < 32,257), so the top chunk of the randomized split
-//!   carries part of q;
-//! - no constraint reads the three mask columns of R (they are not AIR columns).
+//! - composition degree 8·(n - 1) - (W - 1) (V61: 28,917 < 31,907), so the top
+//!   chunk of the randomized split carries part of q;
+//! - no constraint reads the four mask columns of R (they are not AIR columns).
 //!
 //! Transition, for c = 0..w_c (indices mod w_c), with public constants k_c:
 //!
 //!   T_c(g·X) = (T_c(X) + k_c)^7 · T_(c+1)(X) + T_(c+2)(X)
 //!
-//! Circuits: profile R has the insert-shaped test AIR (circuit 6, 13 public
-//! inputs) and the spend-shaped one (circuit 7, 16). Profiles V48 and V36
-//! have the VJS-shaped test AIR (circuit 8, 40 public inputs: every slot, as
+//! Circuits: profile V61 has the VJS-shaped test AIR (circuit 8, 40 public
+//! inputs: every slot, as
 //! the VJS itself uses all 40 since the ninth design round, index 37 V_min,
 //! 38 the tree index g and 39 the era, SPEC-DELTA-V2-VALUE §1.2 and §5.1) and
 //! a second, test-only circuit of the same shape ([`TEST_CIRCUIT_ALT`], 36
@@ -49,20 +46,17 @@ use crate::prover::{AirProver, Csprng, Trace, TraceLde};
 use crate::shape::Shape;
 use crate::statement::PublicStatement;
 use crate::Error;
-use p01_ext3::{Ext3, Felt, MODULUS};
+use crate::{Ext, Felt, MODULUS};
 use p01_transcript_v2::{Sha256, Sha2Backend};
 
-/// A circuit id for tests only, of the V48 and V36 shapes: no verifier table
-/// has it.
+/// A circuit id for tests only, of the V61 shape: no verifier table has it.
 pub const TEST_CIRCUIT_ALT: u16 = 0x7E57;
 
 /// Public inputs the test AIR of `circuit` uses (the rest of the slots is
 /// padding, which must be zero). The VJS-shaped one uses all 40 slots of
-/// profiles V48 and V36, as the VJS does (SPEC-DELTA-V2-VALUE §5.1).
+/// profile V61, as the VJS does (SPEC-DELTA-V2-VALUE §5.1).
 pub const fn test_num_pi(circuit: u16) -> usize {
     match circuit {
-        CIRCUIT_INSERT => 13,
-        CIRCUIT_SPEND => 16,
         CIRCUIT_VJS => 40,
         TEST_CIRCUIT_ALT => 36,
         _ => 0,
@@ -86,21 +80,12 @@ pub const fn test_composition_degree<S: Shape>() -> usize {
     8 * (S::TRACE_LEN - 1) - test_active_transitions::<S>()
 }
 
-const _: () = assert!(test_mask_rows::<ProfileR>() == 150 && test_witness_rows::<ProfileR>() == 874);
-const _: () = assert!(test_composition_degree::<ProfileR>() == 7_311);
-const _: () = assert!(test_composition_degree::<ProfileR>() < ProfileR::COMPOSITION_DEGREE_BOUND);
-// The top block of the split starts at (k - 1)·m = 6,657: q reaches it.
-const _: () = assert!(test_composition_degree::<ProfileR>() >= (QUOTIENT_SEGMENTS - 1) * ProfileR::QUOTIENT_STRIDE);
-const _: () = assert!(test_mask_rows::<ProfileV48>() == 198 && test_witness_rows::<ProfileV48>() == 3_898);
-const _: () = assert!(test_composition_degree::<ProfileV48>() == 28_863);
-const _: () = assert!(test_composition_degree::<ProfileV48>() < ProfileV48::COMPOSITION_DEGREE_BOUND);
-// The top block of the split starts at (k - 1)·m = 27,993: q reaches it.
-const _: () = assert!(test_composition_degree::<ProfileV48>() >= (QUOTIENT_SEGMENTS - 1) * ProfileV48::QUOTIENT_STRIDE);
-const _: () = assert!(test_mask_rows::<ProfileV36>() == 150 && test_witness_rows::<ProfileV36>() == 3_946);
-const _: () = assert!(test_composition_degree::<ProfileV36>() == 28_815);
-const _: () = assert!(test_composition_degree::<ProfileV36>() < ProfileV36::COMPOSITION_DEGREE_BOUND);
-// The top block of the split starts at (k - 1)·m = 28,161: q reaches it.
-const _: () = assert!(test_composition_degree::<ProfileV36>() >= (QUOTIENT_SEGMENTS - 1) * ProfileV36::QUOTIENT_STRIDE);
+const _: () = assert!(test_mask_rows::<ProfileV61>() == 252 && test_witness_rows::<ProfileV61>() == 3_844);
+const _: () = assert!(test_composition_degree::<ProfileV61>() == 28_917);
+const _: () = assert!(test_composition_degree::<ProfileV61>() < ProfileV61::COMPOSITION_DEGREE_BOUND);
+// The top block of the split starts at (k - 1)·m = 27,811: q reaches it.
+const _: () = assert!((QUOTIENT_SEGMENTS - 1) * ProfileV61::QUOTIENT_STRIDE == 27_811);
+const _: () = assert!(test_composition_degree::<ProfileV61>() >= (QUOTIENT_SEGMENTS - 1) * ProfileV61::QUOTIENT_STRIDE);
 
 /// The public constant k_c of column c's transition.
 pub fn round_constant(c: usize) -> Felt {
@@ -116,7 +101,7 @@ fn pow7(v: Felt) -> Felt {
 }
 
 #[inline]
-fn pow7_ext(v: Ext3) -> Ext3 {
+fn pow7_ext(v: Ext) -> Ext {
     let v2 = v * v;
     let v3 = v2 * v;
     let v6 = v3 * v3;
@@ -127,16 +112,10 @@ fn pow7_ext(v: Ext3) -> Ext3 {
 /// shape has the same transition and the same shape, as D6 asks of the
 /// circuits of one shape.
 pub struct TestAir<S: Shape, const CIRCUIT: u16>(PhantomData<S>);
-pub type TestInsertAir = TestAir<ProfileR, CIRCUIT_INSERT>;
-pub type TestSpendAir = TestAir<ProfileR, CIRCUIT_SPEND>;
-/// The VJS-shaped test AIR of profile V48 (circuit 8, 40 public inputs, no padding).
-pub type TestVjsAir = TestAir<ProfileV48, CIRCUIT_VJS>;
-/// The test-only second circuit of profile V48 (36 public inputs).
-pub type TestAltAir = TestAir<ProfileV48, TEST_CIRCUIT_ALT>;
-/// The VJS-shaped test AIR of profile V36 (circuit 8, 40 public inputs, no padding).
-pub type TestVjsAirV36 = TestAir<ProfileV36, CIRCUIT_VJS>;
-/// The test-only second circuit of profile V36 (36 public inputs).
-pub type TestAltAirV36 = TestAir<ProfileV36, TEST_CIRCUIT_ALT>;
+/// The VJS-shaped test AIR of profile V61 (circuit 8, 40 public inputs, no padding).
+pub type TestVjsAir = TestAir<ProfileV61, CIRCUIT_VJS>;
+/// The test-only second circuit of profile V61 (36 public inputs).
+pub type TestAltAir = TestAir<ProfileV61, TEST_CIRCUIT_ALT>;
 
 impl<S: Shape, const CIRCUIT: u16> TestAir<S, CIRCUIT> {
     /// The circuit's public inputs fit the shape's slots and row 0.
@@ -152,28 +131,28 @@ impl<S: Shape, const CIRCUIT: u16> AirV2 for TestAir<S, CIRCUIT> {
     const NUM_PUBLIC_INPUTS: usize = test_num_pi(CIRCUIT);
     const NUM_CONSTRAINTS: usize = S::CONSTRAINED_COLUMNS + test_num_pi(CIRCUIT);
 
-    fn quotient_at_z(z: Ext3, cur: &S::Cols, next: &S::Cols, alphas: &S::Alphas, pi: &S::PiFelts) -> Result<Ext3, Error> {
+    fn quotient_at_z(z: Ext, cur: &S::Cols, next: &S::Cols, alphas: &S::Alphas, pi: &S::PiFelts) -> Result<Ext, Error> {
         let () = Self::FITS;
         let (cur, next, alphas, pi) = (cur.as_ref(), next.as_ref(), alphas.as_ref(), pi.as_ref());
         let wc = S::CONSTRAINED_COLUMNS;
         // 1 / Z_A(z) = prod_{i >= W - 1} (z - g^i) / (z^n - 1).
-        let zn1 = z.exp_u64(S::TRACE_LEN as u64) - Ext3::ONE;
-        let mut gated = Ext3::ONE;
+        let zn1 = z.exp_u64(S::TRACE_LEN as u64) - Ext::ONE;
+        let mut gated = Ext::ONE;
         let mut gi = S::OMEGA_TRACE.exp(test_active_transitions::<S>() as u64);
         for _ in test_active_transitions::<S>()..S::TRACE_LEN {
-            gated *= z - Ext3::from_base(gi);
+            gated *= z - Ext::from_base(gi);
             gi *= S::OMEGA_TRACE;
         }
         let za_inv = gated * zn1.inv().ok_or(Error::Air)?;
-        let mut acc = Ext3::ZERO;
+        let mut acc = Ext::ZERO;
         for c in 0..wc {
-            let t = cur[c] + Ext3::from_base(round_constant(c));
+            let t = cur[c] + Ext::from_base(round_constant(c));
             let cval = next[c] - pow7_ext(t) * cur[(c + 1) % wc] - cur[(c + 2) % wc];
             acc += alphas[c] * cval * za_inv;
         }
-        let x1_inv = (z - Ext3::ONE).inv().ok_or(Error::Air)?;
+        let x1_inv = (z - Ext::ONE).inv().ok_or(Error::Air)?;
         for c in 0..Self::NUM_PUBLIC_INPUTS {
-            acc += alphas[wc + c] * (cur[c] - Ext3::from_base(pi[c])) * x1_inv;
+            acc += alphas[wc + c] * (cur[c] - Ext::from_base(pi[c])) * x1_inv;
         }
         Ok(acc)
     }
@@ -182,12 +161,33 @@ impl<S: Shape, const CIRCUIT: u16> AirV2 for TestAir<S, CIRCUIT> {
 impl<S: Shape, const CIRCUIT: u16> AirProver for TestAir<S, CIRCUIT> {
     const WITNESS_ROWS: usize = test_witness_rows::<S>();
 
-    fn composition_on_lde(lde: &TraceLde<'_, S>, alphas: &S::Alphas, pi: &S::PiFelts) -> Vec<Ext3> {
+    /// The row check: the transition on each enforced transition i -> i + 1
+    /// (i < W - 1, the roots of Z_A) and the boundary constraints of row 0
+    /// (the root of x - 1), the two families the composition divides.
+    fn rows_hold(trace: &Trace, pi: &S::PiFelts) -> bool {
+        let () = Self::FITS;
+        let w = test_witness_rows::<S>();
+        if !trace.is_well_formed::<S>(w) {
+            return false;
+        }
+        let (cols, pi, wc) = (&trace.columns, pi.as_ref(), S::CONSTRAINED_COLUMNS);
+        if (0..Self::NUM_PUBLIC_INPUTS).any(|c| cols[c][0] != pi[c]) {
+            return false;
+        }
+        let k: Vec<Felt> = (0..wc).map(round_constant).collect();
+        (0..w - 1).all(|i| {
+            (0..wc).all(|c| cols[c][i + 1] == pow7(cols[c][i] + k[c]) * cols[(c + 1) % wc][i] + cols[(c + 2) % wc][i])
+        })
+    }
+
+    fn composition_on_lde(lde: &TraceLde<'_, S>, alphas: &S::Alphas, pi: &S::PiFelts) -> Vec<Ext> {
         let () = Self::FITS;
         let (alphas, pi) = (alphas.as_ref(), pi.as_ref());
         let wc = S::CONSTRAINED_COLUMNS;
         let xs = lde.points();
-        // P(X) = prod_{i >= W - 1} (X - g^i), in coefficient form, then on D0.
+        let n = xs.len();
+        // P(X) = prod_{i >= W - 1} (X - g^i), in coefficient form, then at the
+        // view's points (D_q in `prove`).
         let mut gated = vec![Felt::ONE];
         let mut gi = S::OMEGA_TRACE.exp(test_active_transitions::<S>() as u64);
         for _ in test_active_transitions::<S>()..S::TRACE_LEN {
@@ -199,18 +199,19 @@ impl<S: Shape, const CIRCUIT: u16> AirProver for TestAir<S, CIRCUIT> {
             gated = next;
             gi *= S::OMEGA_TRACE;
         }
-        let gated_lde = ntt::coset_evaluate(&gated, S::LDE_LOG2, SHIFT);
-        // x^n - 1 and x - 1 on D0 (non-zero: the coset misses every subgroup).
+        let gated_lde = ntt::coset_evaluate(&gated, n.trailing_zeros(), SHIFT);
+        // x^n - 1 and x - 1 at the view's points (non-zero: the coset misses
+        // every subgroup).
         let zn1: Vec<Felt> = xs.iter().map(|x| x.exp(S::TRACE_LEN as u64) - Felt::ONE).collect();
         let zn1_inv = ntt::batch_inverse(&zn1).expect("x^n != 1 on the coset");
         let x1: Vec<Felt> = xs.iter().map(|x| *x - Felt::ONE).collect();
         let x1_inv = ntt::batch_inverse(&x1).expect("x != 1 on the coset");
         let k: Vec<Felt> = (0..wc).map(round_constant).collect();
         let npi = Self::NUM_PUBLIC_INPUTS;
-        (0..S::LDE_SIZE)
+        (0..n)
             .map(|p| {
                 let za_inv = gated_lde[p] * zn1_inv[p];
-                let mut acc = Ext3::ZERO;
+                let mut acc = Ext::ZERO;
                 for c in 0..wc {
                     let cval = lde.next(c, p) - pow7(lde.cur(c, p) + k[c]) * lde.cur((c + 1) % wc, p) - lde.cur((c + 2) % wc, p);
                     acc += alphas[c].mul_base(cval * za_inv);

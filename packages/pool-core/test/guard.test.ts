@@ -391,3 +391,270 @@ describe('adversarial RECEIVER test (principal goal (d))', () => {
     expect(wins).toBeGreaterThan(30);
   });
 });
+
+/* ---------------- one hop back (merge-2026-11-08 repair: fix 6 with option d) ---------------- */
+
+// Option d deposits from one-time addresses; the user's wallet P often funds them. A receiver who puts each deposit
+// under its wallet's first funder (public, one hop back) sees the doors of every address P funded at P. The guard must
+// see the same sum there as it sees on P's own deposits.
+
+describe('guard: deposits linked by a funder are one wallet one hop back (merge-2026-11-08 repair)', () => {
+  const T = 2_000_000;
+  const a = 1_300_000_000n; // R(a + F) = 1.5 SOL = 1 SOL + 0.5 SOL
+  // a busy pool: 20 pairs of 1 SOL and 0.5 SOL 30 s apart (many cross-address pairs make 1.5 SOL), 25 later 2 SOL
+  // deposits (the crowd and the timing pass); every wallet its own first funder
+  const others: PoolDeposit[] = [];
+  for (let i = 0; i < 20; i++) others.push({ address: `x${i}`, door: SOL, time: T - 29_500 + i * 375, g: 0, funder: `fx${i}` });
+  for (let i = 0; i < 20; i++) others.push({ address: `y${i}`, door: SOL / 2n, time: T - 29_470 + i * 375, g: 0, funder: `fy${i}` });
+  for (let i = 0; i < 25; i++) others.push({ address: `z${i}`, door: 2n * SOL, time: T - 19_000 + i * 700, g: 0, funder: `fz${i}` });
+  const A1 = { address: 'A1', door: SOL, time: T - 30_000, g: 0 };
+  const A2 = { address: 'A2', door: SOL / 2n, time: T - 20_000, g: 0 };
+  const run = (own: PoolDeposit[], pool: PoolDeposit[], extra: Partial<GuardInput['own']> = {}) =>
+    guardSend({ ...baseInput({ amount: a, landingTime: T }), own: { addresses: [...new Set(own.map((d) => d.address))], deposits: own, exits: [], inflows: [], payees: [], ...extra }, pool: { deposits: [...others, ...pool], exits: [] } });
+  const sumReason = (v: ReturnType<typeof guardSend>) => v.reasons.find((r) => r.code === 'top-up-sum');
+  /** the receiver's view one hop back: every deposit under its wallet's first funder */
+  const hop = (ds: PoolDeposit[]) => ds.map((d) => ({ address: d.funder ?? d.address, door: d.door, time: d.time, g: d.g }));
+  const hopWins = (pool: PoolDeposit[], who: string) =>
+    attackReceiverView({ amount: a, landingTime: T, g: 0, kind: 'internal', poolDeposits: hop([...others, ...pool]), params: p }).some((c) => c.addresses.length < 20 && c.addresses.includes(who));
+
+  it('not vacuous: the two doors pay the amount, the receiver one hop back finds P, by address it finds nothing', () => {
+    expect(sumMatches(SOL + SOL / 2n, a, p)).toBe(true);
+    const pool = [{ ...A1, funder: 'P' }, { ...A2, funder: 'P' }];
+    expect(hopWins(pool, 'P')).toBe(true);
+    const flat = attackReceiverView({ amount: a, landingTime: T, g: 0, kind: 'internal', poolDeposits: [...others, ...pool], params: p });
+    expect(flat.some((c) => c.addresses.length < 20 && c.addresses.some((x) => x === 'A1' || x === 'A2'))).toBe(false);
+  });
+
+  it('two one-time addresses the windows show funded by P: the same top-up-sum hold as P\'s own two deposits', () => {
+    const v = run([A1, A2], [{ ...A1, funder: 'P' }, { ...A2, funder: 'P' }]);
+    expect(sumReason(v)).toMatchObject({ blocking: true, crowd: 1 });
+    expect(v.verdict).toBe('hold');
+    const direct = run([{ ...A1, address: 'P' }, { ...A2, address: 'P' }], [{ ...A1, address: 'P' }, { ...A2, address: 'P' }]);
+    expect(sumReason(direct)).toMatchObject({ blocking: true, crowd: 1 });
+  });
+
+  it('P\'s own deposit and a one-time address P funded (the route toggle): held too', () => {
+    const v = run([{ ...A1, address: 'P' }, A2], [{ ...A1, address: 'P' }, { ...A2, funder: 'P' }]);
+    expect(sumReason(v)).toMatchObject({ blocking: true, crowd: 1 });
+  });
+
+  it('a window without the funders: the funders the wallet read for its one-time addresses link them (own.links)', () => {
+    const plain = run([A1, A2], [A1, A2]);
+    expect(sumReason(plain)).toBeUndefined();
+    expect(plain.verdict).toBe('send');
+    // a top-up from P on an address an exchange funded first: the window says E, the wallet's record says E and P
+    const v = run([A1, A2], [{ ...A1, funder: 'P' }, { ...A2, funder: 'E' }], { links: [{ address: 'A2', funder: 'E' }, { address: 'A2', funder: 'P' }] });
+    expect(sumReason(v)).toMatchObject({ blocking: true, crowd: 1 });
+    expect(run([A1, A2], [A1, A2], { links: [{ address: 'A1', funder: 'P' }, { address: 'A2', funder: 'P' }] }).verdict).toBe('hold');
+  });
+
+  it('an address whose funders could not be read may be in any group of the sender\'s (fix3: unknown is not none)', () => {
+    const v = run([A1, A2], [{ ...A1, funder: 'P' }, A2], { fundersUnknown: ['A2'] });
+    expect(sumReason(v)).toMatchObject({ blocking: true, crowd: 1 });
+  });
+
+  it('an own deposit address whose funders could not be read may join two of the sender\'s groups: the sum check runs on every subset (merge-2026-11-08 repair, review)', () => {
+    // A1 and A2 first funded by P1 and P2, which nothing links; X, an older deposit of the user's in another tree and
+    // outside the subset, first funded by P1, its other funders unread: one of them may be P2 (a one-time address
+    // topped up from a second wallet), and then the receiver one hop back sees A1, X and A2 as one wallet
+    const X = { address: 'X', door: SOL, time: T - 50_000, g: 1 };
+    const pool = [{ ...A1, funder: 'P1' }, { ...A2, funder: 'P2' }, { ...X, funder: 'P1' }];
+    const v = run([A1, A2, X], pool, { fundersUnknown: ['X'] });
+    expect(sumReason(v)).toMatchObject({ blocking: true, crowd: 1 });
+    // positive control: X's funders read (P1 only), the two groups stay two, the combination check alone passes
+    const known = run([A1, A2, X], pool);
+    expect(sumReason(known)).toBeUndefined();
+    expect(known.verdict).toBe('send');
+    // an address still waiting for its funding (no landed deposit) is no deposit wallet yet: it joins nothing
+    const pending = run([A1, A2, X], pool, { addresses: ['A1', 'A2', 'X', 'Y'], fundersUnknown: ['Y'] });
+    expect(sumReason(pending)).toBeUndefined();
+    expect(pending.verdict).toBe('send');
+  });
+
+  it('a funder the record names in common joins the wallet route and a one-time address: the sum check runs one hop back, the crowd stays (merge-2026-11-08 repair, review session 3)', () => {
+    // P deposits from the connected wallet (its first funder E); A2 is a one-time address Q funded; Q also paid P (the
+    // wallet read Q among P's funders at that deposit). A receiver who reads every funder one hop back, as
+    // litesvm/oneTime.test.ts does, puts P's deposit under E and under Q, and A2's under Q: their sum shows at Q
+    const atP = { ...A1, address: 'P' };
+    const pool = [{ ...atP, funder: 'E' }, { ...A2, funder: 'Q' }];
+    const everyFunder = [...hop(others), { ...atP, address: 'E' }, { ...atP, address: 'Q' }, { ...A2, address: 'Q' }];
+    expect(attackReceiverView({ amount: a, landingTime: T, g: 0, kind: 'internal', poolDeposits: everyFunder, params: p }).some((c) => c.addresses.length < 20 && c.addresses.includes('Q'))).toBe(true);
+    // under first funders alone nothing shows it, and the record without P's funders lets it go (as 9768e556 did)
+    expect(hopWins(pool, 'Q') || hopWins(pool, 'E')).toBe(false);
+    const without = run([atP, A2], pool);
+    expect(sumReason(without)).toBeUndefined();
+    expect(without.verdict).toBe('send');
+    const v = run([atP, A2], pool, { fundedBy: [{ address: 'P', funder: 'Q' }, { address: 'A2', funder: 'Q' }] });
+    expect(sumReason(v)).toMatchObject({ blocking: true, crowd: 1 });
+    // the crowd and the timing stay fix 6's: whoever paid the connected wallet is not the sender
+    const crowds = (x: ReturnType<typeof guardSend>) => x.reasons.filter((r) => r.code === 'crowd' || r.code === 'timing').map((r) => r.crowd);
+    expect(crowds(v)).toEqual(crowds(without));
+    // even when the funder they share first funded a stranger the crowd and the timing count (r1, first funder R)
+    const r1 = { address: 'r1', door: 2n * SOL, time: T - 15_000, g: 0, funder: 'R' };
+    const base = run([atP, A2], [...pool, r1]);
+    const viaR = run([atP, A2], [...pool, r1], { fundedBy: [{ address: 'P', funder: 'R' }, { address: 'A2', funder: 'R' }] });
+    expect(sumReason(viaR)).toMatchObject({ blocking: true, crowd: 1 });
+    expect(crowds(viaR)).toEqual(crowds(base));
+    // positive control: a funder named for one address only joins nothing
+    const one = run([atP, A2], pool, { fundedBy: [{ address: 'P', funder: 'R' }, { address: 'A2', funder: 'Q' }] });
+    expect(sumReason(one)).toBeUndefined();
+    expect(one.verdict).toBe('send');
+  });
+
+  it('positive control: two addresses with funders nothing links stay two wallets (the combination check alone, which passes here)', () => {
+    const pool = [{ ...A1, funder: 'P1' }, { ...A2, funder: 'P2' }];
+    const v = run([A1, A2], pool);
+    expect(sumReason(v)).toBeUndefined();
+    expect(v.verdict).toBe('send');
+    expect(hopWins(pool, 'P1') || hopWins(pool, 'P2')).toBe(false);
+  });
+
+  it('others are put under their first funders too: 20 funders that each seeded the sum at two wallets hide the sender', () => {
+    // the sender's 1.5 SOL from two one-time addresses P funded, and 20 strangers whose funders each seeded 1 SOL and
+    // 0.5 SOL at two wallets: by address none of them holds the sum, one hop back each of them does, as P does
+    const pool = [{ ...A1, funder: 'P' }, { ...A2, funder: 'P' }];
+    for (let i = 0; i < 20; i++) {
+      pool.push({ address: `s${i}a`, door: SOL, time: T - 25_000 + i * 10, g: 0, funder: `S${i}` });
+      pool.push({ address: `s${i}b`, door: SOL / 2n, time: T - 24_000 + i * 10, g: 0, funder: `S${i}` });
+    }
+    const v = run([A1, A2], pool);
+    expect(sumReason(v)).toMatchObject({ blocking: false, crowd: 21 });
+    expect(v.verdict).toBe('send');
+    expect(hopWins(pool, 'P')).toBe(false);
+    // an address of the sender alone with the sum is seen by address too, where the strangers' halves hide nothing
+    const atP = [{ ...A1, address: 'P' }, { ...A2, address: 'P' }];
+    expect(sumReason(run(atP, [...atP, ...pool.slice(2)]))).toMatchObject({ blocking: true, crowd: 1 });
+  });
+});
+
+/** a pool of the receiver simulation with every wallet's first funder (absent: unknown) */
+interface HopSim { deposits: PoolDeposit[]; ownDeps: PoolDeposit[]; links: { address: string; funder: string }[]; unknown: string[]; amount: bigint; T: number }
+
+/**
+ * The simulation above, one hop back. A share of the crowd (`shared`) has a first funder in common with a few others,
+ * most have their own, a fifth none; the sender's deposits come from one-time addresses its wallet P funded, `spread`
+ * apart, which the windows show (`seen` 'windows'), or only the wallet's own record holds (own.links: a window built
+ * before fix 6, a top-up after another first funder), or nobody but the chain does (`seen` 'unknown': a window without
+ * the funder and a read of the wallet that failed, or a restore from the words; own.fundersUnknown). `mixed`: the
+ * sender's first deposit comes from P itself (the route toggle), the second from a one-time address P funded.
+ */
+function simulateHop(seed: number, o: { crowd: number; span: number; offset: number; spread: number; sumTrap: boolean; seen: 'windows' | 'links' | 'unknown'; mixed?: boolean; shared: number; perWallet: number }): HopSim {
+  const r = prng(seed);
+  const T = 2_000_000;
+  const deps: PoolDeposit[] = [];
+  const groupsN = Math.max(1, Math.floor(o.crowd / 4));
+  for (let k = 0; k < o.crowd; k++) {
+    const u = r();
+    const funder = u < o.shared ? `g${Math.floor(r() * groupsN)}` : u < 0.8 ? `u${k}` : undefined;
+    const n = 1 + Math.floor(r() * o.perWallet);
+    for (let j = 0; j < n; j++) deps.push({ address: `f${k}`, door: p.doors[Math.floor(r() * p.doors.length)], time: Math.floor(T - o.span * r()), g: 0, ...(funder ? { funder } : {}) });
+  }
+  let ownDeps: PoolDeposit[];
+  let amount: bigint;
+  if (o.sumTrap) {
+    amount = 1_126_700_000n;
+    ownDeps = [
+      { address: o.mixed ? 'P' : 'S1', door: SOL, time: T - o.offset - o.spread, g: 0 },
+      { address: 'S2', door: 200_000_000n, time: T - o.offset, g: 0 },
+    ];
+  } else {
+    amount = BigInt(Math.floor(r() * 4_000)) * 100_000n + V_MIN;
+    ownDeps = [{ address: 'S1', door: 5n * SOL, time: T - o.offset, g: 0 }];
+  }
+  // the one-time addresses P funded (P's own deposit has no first funder here)
+  const viaP = ownDeps.filter((d) => d.address !== 'P');
+  return {
+    deposits: [...deps, ...ownDeps.map((d) => (o.seen === 'windows' && d.address !== 'P' ? { ...d, funder: 'P' } : d))],
+    ownDeps,
+    links: o.seen === 'links' ? viaP.map((d) => ({ address: d.address, funder: 'P' })) : [],
+    unknown: o.seen === 'unknown' ? viaP.map((d) => d.address) : [],
+    amount,
+    T,
+  };
+}
+
+/** what the receiver sees by address, and one hop back (the sender's one-time addresses are P's, on chain) */
+const plainViewOf = (s: HopSim) => s.deposits.map((d) => ({ address: d.address, door: d.door, time: d.time, g: d.g }));
+function hopViewOf(s: HopSim) {
+  const own = new Set(s.ownDeps.map((d) => d.address));
+  return s.deposits.map((d) => ({ address: own.has(d.address) ? 'P' : (d.funder ?? d.address), door: d.door, time: d.time, g: d.g }));
+}
+function winsOn(view: ReceiverView['poolDeposits'], s: HopSim, who: Set<string>, only?: RegExp): boolean {
+  return attackReceiverView({ amount: s.amount, landingTime: s.T, g: 0, kind: 'internal', poolDeposits: view, params: p })
+    .some((c) => (!only || only.test(c.attacker)) && c.addresses.length < 20 && c.addresses.some((x) => who.has(x)));
+}
+function hopGuardOf(s: HopSim) {
+  return guardSend({
+    kind: 'internal', amount: s.amount, landingTime: s.T, g: 0, params: p,
+    own: { addresses: s.ownDeps.map((d) => d.address), deposits: s.ownDeps, exits: [], inflows: [], payees: [], links: s.links, fundersUnknown: s.unknown },
+    pool: { deposits: s.deposits, exits: [] },
+  });
+}
+
+describe('adversarial RECEIVER test one hop back (merge-2026-11-08 repair)', () => {
+  type Case = { crowd: number; span: number; offset: number; spread: number; sumTrap: boolean; shared: number; perWallet: number };
+  const mixed: Case[] = [];
+  for (const crowd of [10, 25, 60, 200])
+    for (const span of [86_400, 7 * 86_400])
+      for (const offset of [900, 6 * 3_600])
+        for (const spread of [90, 6 * 3_600])
+          for (const sumTrap of [false, true]) mixed.push({ crowd, span, offset, spread, sumTrap, shared: 0.35, perWallet: 2 });
+  // busy pools of one deposit per wallet, where the combination check alone lets the sender's two deposits go
+  const busy: Case[] = [];
+  for (const shared of [0, 0.1])
+    for (const offset of [6 * 3_600, 12 * 3_600])
+      for (const spread of [90, 6 * 3_600])
+        for (const sumTrap of [false, true]) busy.push({ crowd: 600, span: 2 * 86_400, offset, spread, sumTrap, shared, perWallet: 1 });
+
+  for (const [name, cases, seed0] of [['mixed', mixed, 5_000], ['busy', busy, 7_000]] as const) {
+    it(`${name} pools: no link on any sent payment, by address or one hop back (${cases.length * 4} pools)`, () => {
+      let sent = 0;
+      let held = 0;
+      let hopWinsHeld = 0;
+      let heldByOneHopOnly = 0;
+      // per view of the sender's funder (windows, the wallet's links, unread) and per route, the pools held by the sum alone
+      const sumOnly = new Map<string, number>();
+      const leaks: string[] = [];
+      let seed = seed0;
+      for (const c of cases)
+        for (let rep = 0; rep < 4; rep++) {
+          // rep 0 and 3 the windows (3 on the mixed route), 1 the wallet's links, 2 unread funders
+          const seen = (['windows', 'links', 'unknown'] as const)[rep % 3];
+          const s = simulateHop(seed++, { ...c, seen, mixed: rep === 3 });
+          const v = hopGuardOf(s);
+          const byAddress = winsOn(plainViewOf(s), s, new Set(s.ownDeps.map((d) => d.address)));
+          const byHop = winsOn(hopViewOf(s), s, new Set(['P']));
+          if (v.verdict === 'send') {
+            sent++;
+            if (byAddress || byHop) leaks.push(JSON.stringify({ ...c, rep, seen, byAddress, byHop, crowd: v.crowd }));
+          } else {
+            held++;
+            if (byHop) hopWinsHeld++;
+            if (v.reasons.filter((r) => r.blocking).every((r) => r.code === 'top-up-sum')) {
+              heldByOneHopOnly++;
+              const k = rep === 3 ? 'mixed' : seen;
+              sumOnly.set(k, (sumOnly.get(k) ?? 0) + 1);
+            }
+          }
+        }
+      console.log(`receiver-test one hop (${name}): sent ${sent}, held ${held}, one-hop attacker wins on held ${hopWinsHeld}, held by the top-up sum alone ${heldByOneHopOnly} (${[...sumOnly].map(([k, n]) => `${k} ${n}`).join(', ')}), links on sent ${leaks.length}`);
+      expect(leaks).toEqual([]);
+      expect(sent).toBeGreaterThan(0);
+      expect(hopWinsHeld).toBeGreaterThan(0);
+      // on busy pools the sum one hop back is the only thing that holds, in every view of the funder and on both routes
+      if (name === 'busy') for (const k of ['windows', 'links', 'unknown', 'mixed']) expect(sumOnly.get(k) ?? 0, k).toBeGreaterThan(0);
+    });
+  }
+
+  it('positive control: guard off, one hop back the subset attacker finds P on every busy sum-trap pool, by address never', () => {
+    let hop = 0;
+    let flat = 0;
+    for (let seed = 9_000; seed < 9_020; seed++) {
+      const s = simulateHop(seed, { crowd: 600, span: 2 * 86_400, offset: 12 * 3_600, spread: 6 * 3_600, sumTrap: true, seen: 'windows', shared: 0, perWallet: 1 });
+      if (winsOn(hopViewOf(s), s, new Set(['P']), /^subset-/)) hop++;
+      if (winsOn(plainViewOf(s), s, new Set(['S1', 'S2']), /^subset-/)) flat++;
+    }
+    expect(hop).toBe(20);
+    expect(flat).toBe(0);
+  });
+});

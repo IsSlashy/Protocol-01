@@ -27,7 +27,7 @@
  *
  * Why the stage: cargo hashes a path package's source id relative to the
  * workspace root only when the package lies under that root. v2/wasm is its own
- * workspace, so its path dependencies (../ext3 and the others) were hashed by
+ * workspace, so its path dependencies (../ext4, ../ext3 and the others) were hashed by
  * their absolute path, which moved the crate metadata, and the bytes, with the
  * checkout path. In the stage every crate lies under the root, so the bytes no
  * longer depend on where the repository is checked out.
@@ -85,7 +85,7 @@ export function remapsV2(cargoHome, repo = REPO, stage = null) {
 }
 
 /** The v2 crates the blob builds from (v2/wasm and its path dependencies). */
-export const STAGE_CRATES = ['ext3', 'poseidon2', 'transcript', 'compact-v2', 'vjs', 'wasm'];
+export const STAGE_CRATES = ['ext3', 'ext4', 'poseidon2', 'transcript', 'compact-v2', 'vjs', 'wasm'];
 
 /**
  * The stage manifests: the root workspace (v2's [workspace.package], the wasm

@@ -7,7 +7,7 @@ import { encodeSubmission, SUBMISSION_BYTES } from '../src/relayer/submission.js
 import { planFlow } from '../src/chain/flow.js';
 import { planTopUp } from '../src/topup.js';
 import { coverR } from '../src/guard.js';
-import { DEFAULT_POOL_PARAMS as P, DOORS, F, PROFILE_V48, PROOF_BYTES_V48, RECORD_BYTES, CHUNKS } from '../src/constants.js';
+import { DEFAULT_POOL_PARAMS as P, DOORS, F, PROFILE_V61, PROOF_BYTES_V61, RECORD_BYTES, CHUNKS } from '../src/constants.js';
 import { platformCsprng, randomBytes } from '../src/rng.js';
 import { Keypair } from '@solana/web3.js';
 import { NfModel } from '../src/chain/nft.js';
@@ -104,9 +104,9 @@ describe('M13 randomness reuse and M1 shapes (real proofs; M8 timing runs alone 
         const at = await buildAttempt(ctx, plan, rootCtx(tree));
         const pub = encodeStatement(at.statement);
         await tick();
-        const proof = w.vjs_prove(at.witness, pub, ctx.deployment, ctx.submitter, PROFILE_V48);
+        const proof = w.vjs_prove(at.witness, pub, ctx.deployment, ctx.submitter, PROFILE_V61);
         await writeHandoff(ctx, plan, at);
-        expect(proof.length).toBe(PROOF_BYTES_V48);
+        expect(proof.length).toBe(PROOF_BYTES_V61);
         if (k === 'request') { proofs.push(proof); recs.push(...at.records); for (const o of at.owned) owned.push(o.beta, o.psi, o.r); }
         const sub = encodeSubmission({ mode: 'immediate', kind: 'real', statement: pub, proof, records: at.records, recipient: at.recipient });
         subs.push(sub);

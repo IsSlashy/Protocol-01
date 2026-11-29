@@ -166,7 +166,7 @@ impl Pool {
                 let pi = &fl.pi;
                 self.leaves[cur].push([f(pi[12]), f(pi[13]), f(pi[14]), f(pi[15])]);
                 self.leaves[cur].push([f(pi[16]), f(pi[17]), f(pi[18]), f(pi[19])]);
-                Ok((Sent { cu: m.compute_units_consumed, size, accounts }, legacy))
+                Ok((Sent { cu: m.compute_units_consumed, size, accounts, logs: m.logs }, legacy))
             }
             Err(e) => Err(Failed { err: e.err, logs: e.meta.logs }),
         }
@@ -401,6 +401,56 @@ fn value_pool_claims() {
         let a_ix = Instruction { program_id: Address::from_str(ED25519).unwrap(), accounts: vec![], data: a };
         assert!(host_ed25519(&[ix_cu(CU_LIMIT), a_ix.clone(), x_ix.clone()]).is_ok(), "the precompile accepts the cross-instruction signature");
         refuse(&mut pl, &fl, vec![a_ix, x_ix], CLAIM_SIG, "PK and digest in the precompile's data, signature checked on another instruction's key and message");
+    }
+    // [T1 pool pass 2, 2026-11-04] the precompile instruction's own message with PK's key bytes, the signature and
+    // the key it is checked on taken from instruction 2, where mallory signed the digest: the precompile accepts
+    // mallory's signature, so the pool must not read the key from anywhere but where the precompile does (every
+    // offset in the instruction itself): refused
+    {
+        let x_ix = ed_sign(&mallory, &fl.digest);
+        let mut a = vec![1u8, 0];
+        for v in [48u16, 2, 16, 2, 112, 32, u16::MAX] {
+            a.extend_from_slice(&v.to_le_bytes());
+        }
+        a.extend_from_slice(bob_addr.as_ref());
+        a.extend_from_slice(&[0u8; 64]);
+        a.extend_from_slice(&fl.digest);
+        let a_ix = Instruction { program_id: ed, accounts: vec![], data: a };
+        assert!(host_ed25519(&[ix_cu(CU_LIMIT), a_ix.clone(), x_ix.clone()]).is_ok(), "the precompile accepts mallory's signature over the digest");
+        refuse(&mut pl, &fl, vec![a_ix, x_ix], CLAIM_SIG, "PK and digest here, the signature and its key in another instruction");
+    }
+    // two signatures in one precompile instruction, the first PK's over the digest with all its offsets inside the
+    // instruction: refused (one signature per instruction: the rule reads only the first entry's offsets)
+    {
+        let other_msg = [9u8; 32];
+        let mut a = vec![2u8, 0];
+        for v in [62u16, u16::MAX, 30, u16::MAX, 126, 32, u16::MAX, 190, u16::MAX, 158, u16::MAX, 254, 32, u16::MAX] {
+            a.extend_from_slice(&v.to_le_bytes());
+        }
+        a.extend_from_slice(bob_addr.as_ref());
+        a.extend_from_slice(bob.sign_message(&fl.digest).as_ref());
+        a.extend_from_slice(&fl.digest);
+        a.extend_from_slice(mallory.pubkey().as_ref());
+        a.extend_from_slice(mallory.sign_message(&other_msg).as_ref());
+        a.extend_from_slice(&other_msg);
+        assert_eq!(a.len(), 286);
+        let a_ix = Instruction { program_id: ed, accounts: vec![], data: a };
+        assert!(host_ed25519(&[ix_cu(CU_LIMIT), a_ix.clone()]).is_ok(), "the precompile accepts both signatures");
+        refuse(&mut pl, &fl, vec![a_ix], CLAIM_SIG, "PK's signature as the first of two in one instruction");
+    }
+    // the message first in the instruction (offset 16, below 32), mallory's key and signature: refused as ClaimSig
+    // (the key is not PK), the bounds arithmetic on a small message offset neither wraps nor faults
+    {
+        let mut a = vec![1u8, 0];
+        for v in [80u16, u16::MAX, 48, u16::MAX, 16, 32, u16::MAX] {
+            a.extend_from_slice(&v.to_le_bytes());
+        }
+        a.extend_from_slice(&fl.digest);
+        a.extend_from_slice(mallory.pubkey().as_ref());
+        a.extend_from_slice(mallory.sign_message(&fl.digest).as_ref());
+        let a_ix = Instruction { program_id: ed, accounts: vec![], data: a };
+        assert!(host_ed25519(&[ix_cu(CU_LIMIT), a_ix.clone()]).is_ok(), "the precompile accepts the message-first layout");
+        refuse(&mut pl, &fl, vec![a_ix], CLAIM_SIG, "message at offset 16, another key");
     }
     // the switch off (patched): the same claim refused by PK
     let cfg = pl.config();

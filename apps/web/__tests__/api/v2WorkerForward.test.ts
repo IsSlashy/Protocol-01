@@ -59,6 +59,19 @@ describe('v2 routes forward to the durable worker when it is configured', () => 
     expect(new Uint8Array(h.calls[0].init.body as ArrayBuffer).length).toBe(SUBMISSION_BYTES);
   });
 
+  // merge-2026-11-08: the bound was then written as a number, 176,772 B (the V48 submission); the V61 proof made a
+  // submission 233,252 B and the same 413 came back. The bound now follows SUBMISSION_BYTES, as the worker's own does.
+  it('the forward bound is SUBMISSION_BYTES + 4,096, the worker\'s own: at the bound the body goes, one byte past is refused', async () => {
+    const { SUBMISSION_BYTES } = await import('../../../../packages/pool-core/src/relayer/submission');
+    const { forwardToOutcome } = await import('@/lib/v2/worker');
+    const at = await forwardToOutcome('https://worker.example', '/api/v2/relay', 'POST', new Uint8Array(SUBMISSION_BYTES + 4_096));
+    expect('res' in at && at.res.status).toBe(200);
+    expect(h.calls.length).toBe(1);
+    const past = await forwardToOutcome('https://worker.example', '/api/v2/relay', 'POST', new Uint8Array(SUBMISSION_BYTES + 4_097));
+    expect('res' in past && past.res.status).toBe(413);
+    expect(h.calls.length).toBe(1);
+  });
+
   it('status: GET ?id= is answered by the worker', async () => {
     const m = (await import('@/app/api/v2/status/route')) as { GET: (r: never) => Promise<Response> };
     const res = await m.GET(new Request('https://x.example/api/v2/status?id=' + 'ab'.repeat(16)) as never);

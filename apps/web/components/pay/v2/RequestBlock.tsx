@@ -97,6 +97,11 @@ export default function RequestBlock({ inlineNotice = true }: { inlineNotice?: b
       {text && url && (
         <div className="space-y-2">
           <p className="text-xs text-p01-text-muted">{t("v2.request.ready")}</p>
+          {/* privacy-2026-11 fix 3: a request is single-payer by design (its pads and its secret are shared by every
+              payment to it: protocol review 2.4, wallet review W-devices); said where the link is made and shared */}
+          <p className="text-xs text-p01-yellow" role="note" data-testid="v2-request-one-payer">
+            {t("v2.request.onePayer")}
+          </p>
           <div className="flex flex-col items-start gap-3 sm:flex-row">
             <div className="shrink-0 bg-white p-2" data-testid="v2-request-qr">
               <QRCode value={url} size={128} level="L" />

@@ -5,7 +5,7 @@
 //! not (its constraints are in `constraints.rs`).
 
 use crate::p2::{dom, len};
-use p01_ext3::Felt;
+use p01_compact_v2::Felt;
 use p01_poseidon2::hash::{hash_elements, Digest, Domain};
 use p01_poseidon2::tree;
 

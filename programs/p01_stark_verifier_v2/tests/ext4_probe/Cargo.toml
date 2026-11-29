@@ -1,0 +1,32 @@
+[package]
+name = "p01-ext4-sbf-probe"
+version = "0.1.0"
+edition = "2021"
+license-file = "../../../../LICENSE"
+publish = false
+description = "Throwaway SBF program that prices the F_p^4 operations of p01-ext4 (three multiplies, square, inverse, Frobenius) against F_p^3 and F_p. Driven by tests/ext4_mul_cu.rs. Never deployed."
+
+# Its own workspace root, like zk_shielded/tests/p2_sbf_probe: built with
+# cargo-build-sbf only, never deployed; its dependencies are the v2 field
+# crates by path, so it never touches the root lockfile.
+[workspace]
+
+[lib]
+crate-type = ["cdylib", "lib"]
+name = "p01_ext4_sbf_probe"
+
+[dependencies]
+p01-ext3 = { path = "../../../../v2/ext3" }
+p01-ext4 = { path = "../../../../v2/ext4" }
+
+# Mirrors the root workspace's release profile: overflow checks change the
+# emitted multiply, so the probe prices the same code the verifier runs.
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+overflow-checks = true
+
+[profile.release.build-override]
+opt-level = 3
+codegen-units = 1

@@ -1,11 +1,11 @@
 /** Chain runner: fan-out over endpoints (lever 1), stage order, one signer, WebSocket-style confirmations. */
 import { describe, expect, it } from 'vitest';
-import { AddressLookupTableAccount, Keypair, SystemProgram, type TransactionInstruction } from '@solana/web3.js';
+import { AddressLookupTableAccount, Keypair, PublicKey, SystemProgram, type TransactionInstruction } from '@solana/web3.js';
 import { createChainRunner, type RpcLike } from '../src/relayer/runner.js';
 import { NfModel } from '../src/chain/nft.js';
-import { CHUNKS, FRAGMENTS, PROOF_BYTES_V48, RECORD_BYTES } from '../src/constants.js';
+import { CHUNKS, FRAGMENTS, PROOF_BYTES_V61, RECORD_BYTES } from '../src/constants.js';
 import { platformCsprng, randomBytes, randomCanonicalLimbs } from '../src/rng.js';
-import { disc, ED25519_PROGRAM, PHASE2_PARTS, poolLookupAddresses, VERIFIER_V2, ZK_SHIELDED } from '../src/chain/ix.js';
+import { disc, ED25519_PROGRAM, PHASE2_PARTS, pdas, poolLookupAddresses, receiptsOf, VERIFIER_V2, ZK_SHIELDED } from '../src/chain/ix.js';
 import { pkLimbs } from '../src/vjs.js';
 import type { Submission } from '../src/relayer/submission.js';
 
@@ -21,7 +21,7 @@ function fakeRpc(name: string, clock: { t: number }): RpcLike {
 }
 
 describe('chain runner', () => {
-  it('tx A, then 46 chunks fanned out, then 11 verify txs, then the pool tx; one signer throughout', async () => {
+  it('tx A, then 61 chunks fanned out, then 20 verify txs, then the pool tx; one signer throughout', async () => {
     const log: Sent[] = [];
     const clock = { t: 0 };
     const signer = Keypair.generate();
@@ -37,16 +37,17 @@ describe('chain runner', () => {
     const statement = randomCanonicalLimbs(platformCsprng, 40);
     statement.fill(0, 21 * 8, 22 * 8); // v_out = 0: internal payment
     statement.fill(0, 28 * 8, 33 * 8); // PK = 0: not a claim
-    const sub: Submission = { mode: 'immediate', kind: 'real', statement, proof: randomBytes(platformCsprng, PROOF_BYTES_V48), records: [new Uint8Array(RECORD_BYTES), new Uint8Array(RECORD_BYTES)], recipient: new Uint8Array(32) };
+    const sub: Submission = { mode: 'immediate', kind: 'real', statement, proof: randomBytes(platformCsprng, PROOF_BYTES_V61), records: [new Uint8Array(RECORD_BYTES), new Uint8Array(RECORD_BYTES)], recipient: new Uint8Array(32) };
     const sig = await runner.runFlow(sub, { openNextTree: false, endpoints: [] });
     expect(sig.length).toBeGreaterThan(0);
-    expect(stages).toEqual(['txA', 'chunks', 'verify', 'pool']);
+    expect(stages).toEqual(['txA', 'chunks', 'verify', 'aggregate', 'pool']);
     const prog = (l: Sent) => l.ixs[l.ixs.length - 1].programId;
-    const chunkTxs = log.filter((l) => prog(l).equals(VERIFIER_V2) && l.ixs.length === 1);
+    const isAgg = (l: Sent) => prog(l).equals(VERIFIER_V2) && Buffer.from(l.ixs[l.ixs.length - 1].data.subarray(0, 8)).equals(Buffer.from(disc('aggregate_receipts')));
+    const chunkTxs = log.filter((l) => prog(l).equals(VERIFIER_V2) && l.ixs.length === 1 && !isAgg(l));
     expect(chunkTxs.length).toBe(CHUNKS);
     const per = new Map<string, number>();
     for (const c of chunkTxs) per.set(c.name, (per.get(c.name) ?? 0) + 1);
-    expect([...per.values()].sort()).toEqual([15, 15, 16]);
+    expect([...per.values()].sort()).toEqual([20, 20, 21]);
     const verifyTxs = log.filter((l) => prog(l).equals(VERIFIER_V2) && l.ixs.length === 2 && l !== log[0]);
     expect(verifyTxs.length).toBe(FRAGMENTS + PHASE2_PARTS);
     // WP10c: tx A carries vp_reserve (the two nullifier reservations) after init_buffer
@@ -61,27 +62,46 @@ describe('chain runner', () => {
     // the submitter key signs every transaction and pays its fee
     for (const l of log) { expect(l.bytes).toBeLessThanOrEqual(4_096); expect(l.ixs.every((ix) => ix.keys.filter((k) => k.isSigner).every((k) => k.pubkey.equals(signer.publicKey) || l === log[0]))).toBe(true); }
     expect(runner.sent.size).toBe(3);
-    // wp6-interface 22:50: tx A + 46 write_chunk + 8 verify_fragment + 3 verify_phase2_part + the pool txs (stage writes, vp_vjs)
-    expect(log.length).toBe(1 + CHUNKS + FRAGMENTS + PHASE2_PARTS + poolTxs.length);
+    // wp6-interface 22:50, profile V61: tx A + 61 write_chunk + 16 verify_fragment + 4 verify_phase2_part + the
+    // aggregation (D12) + the pool txs (stage writes, vp_vjs)
+    expect(log.length).toBe(1 + CHUNKS + FRAGMENTS + PHASE2_PARTS + 1 + poolTxs.length);
+    // D12: one aggregation, sent once every verify transaction is confirmed and before vp_vjs; signed by the buffer
+    // authority (the relayer key); it names the buffer, the aggregate, the System program and the 20 receipts in order
+    const aggs = log.filter(isAgg);
+    expect(aggs.length).toBe(1);
+    const agg = aggs[0];
+    expect(agg.at).toBeGreaterThanOrEqual(Math.max(...verifyTxs.map((v) => v.at)) + 1);
+    expect(log.indexOf(agg)).toBeLessThan(log.indexOf(poolTxs[poolTxs.length - 1]));
+    const buffer = log[0].ixs.find((ix) => ix.programId.equals(SystemProgram.programId))!.keys[1].pubkey;
+    const aggIx = agg.ixs[0];
+    expect(agg.ixs.length).toBe(1);
+    expect(aggIx.keys[0].pubkey.equals(signer.publicKey) && aggIx.keys[0].isSigner).toBe(true);
+    expect(aggIx.keys[1].pubkey.equals(buffer) && !aggIx.keys[1].isWritable).toBe(true);
+    expect(aggIx.keys[2].pubkey.equals(pdas.aggregate(buffer)) && aggIx.keys[2].isWritable).toBe(true);
+    expect(aggIx.keys[3].pubkey.equals(SystemProgram.programId)).toBe(true);
+    expect(aggIx.keys.slice(4).map((k) => k.pubkey.toBase58())).toEqual(receiptsOf(buffer).map((k) => k.toBase58()));
+    expect(aggIx.keys.length).toBe(4 + FRAGMENTS + PHASE2_PARTS);
+    expect(agg.bytes).toBeLessThanOrEqual(1_232);
     const parts = verifyTxs.filter((v) => Buffer.from(v.ixs[1].data.subarray(0, 8)).equals(Buffer.from(disc('verify_phase2_part'))));
-    expect(parts.length).toBe(3);
+    expect(parts.length).toBe(PHASE2_PARTS);
     for (const [k, v] of parts.entries()) {
       const ix = v.ixs[1];
-      // payer = the buffer authority (the relayer key), receipt f = 8 + part, submitter = the pool tx signer
+      // payer = the buffer authority (the relayer key), receipt f = FRAGMENTS + part, submitter = the pool tx signer
       expect(ix.keys[0].pubkey.equals(signer.publicKey) && ix.keys[0].isSigner).toBe(true);
       expect(ix.data[ix.data.length - 1]).toBe(k);
       expect(Buffer.from(ix.data.subarray(8 + 320, 8 + 352)).equals(Buffer.from(signer.publicKey.toBytes()))).toBe(true);
       expect(ix.data.length).toBe(8 + 320 + 32 + 1);
     }
-    // the pool tx names the 11 receipts
+    // D12: the pool tx names the one aggregate (it named the 20 receipts), right after the consumer PDA
     const vjsIx = poolTxs[poolTxs.length - 1].ixs.find((ix) => ix.programId.equals(ZK_SHIELDED))!;
-    expect(vjsIx.keys.length).toBe(18 + 11 + 2);
+    expect(vjsIx.keys.length).toBe(18 + 1 + 2);
+    expect(vjsIx.keys[18].pubkey.equals(pdas.aggregate(buffer)) && vjsIx.keys[18].isWritable).toBe(true);
     // WP10c: the two reservations of tx A, last
     const reserveIx = log[0].ixs[log[0].ixs.length - 1];
     expect(vjsIx.keys.slice(-2).map((k) => k.pubkey.toBase58())).toEqual([reserveIx.keys[4].pubkey.toBase58(), reserveIx.keys[5].pubkey.toBase58()]);
     // the pool transactions travel as legacy transactions (the mirror reads them with the stock decoders)
     for (const p of poolTxs) expect(p.bytes, `pool tx ${p.bytes} B`).toBeLessThanOrEqual(1_232);
-    console.log(`WIRE vp_vjs ${poolTxs[poolTxs.length - 1].bytes} B, chunk max ${Math.max(...chunkTxs.map((c) => c.bytes))} B`);
+    console.log(`WIRE vp_vjs ${poolTxs[poolTxs.length - 1].bytes} B (legacy, payment), aggregate_receipts ${agg.bytes} B (legacy), chunk max ${Math.max(...chunkTxs.map((c) => c.bytes))} B`);
   });
 
   it('a claim: the pool transaction carries the Ed25519 instruction and goes as v0 through the lookup table; without the table it is refused', async () => {
@@ -101,7 +121,7 @@ describe('chain runner', () => {
     statement.fill(0, 21 * 8, 22 * 8);
     const pkB = Keypair.generate().publicKey.toBytes();
     statement.set(pkLimbs(pkB), 28 * 8);
-    const sub: Submission = { mode: 'immediate', kind: 'real', statement, proof: randomBytes(platformCsprng, PROOF_BYTES_V48), records: [new Uint8Array(RECORD_BYTES), new Uint8Array(RECORD_BYTES)], recipient: new Uint8Array(32), claimSig: randomBytes(platformCsprng, 64) };
+    const sub: Submission = { mode: 'immediate', kind: 'real', statement, proof: randomBytes(platformCsprng, PROOF_BYTES_V61), records: [new Uint8Array(RECORD_BYTES), new Uint8Array(RECORD_BYTES)], recipient: new Uint8Array(32), claimSig: randomBytes(platformCsprng, 64) };
     await expect(mk(false).runFlow(sub, { openNextTree: false, endpoints: [] })).rejects.toThrow(/lookup table/);
     sentWire.length = 0;
     await mk(true).runFlow(sub, { openNextTree: false, endpoints: [] });
@@ -131,7 +151,7 @@ describe('chain runner: opening the next tree (SD 8 check 5)', () => {
       });
       const statement = randomCanonicalLimbs(platformCsprng, 40);
       statement.fill(0, 21 * 8, 22 * 8); statement.fill(0, 28 * 8, 33 * 8);
-      const sub: Submission = { mode: 'immediate', kind: 'real', statement, proof: randomBytes(platformCsprng, PROOF_BYTES_V48), records: [new Uint8Array(RECORD_BYTES), new Uint8Array(RECORD_BYTES)], recipient: new Uint8Array(32) };
+      const sub: Submission = { mode: 'immediate', kind: 'real', statement, proof: randomBytes(platformCsprng, PROOF_BYTES_V61), records: [new Uint8Array(RECORD_BYTES), new Uint8Array(RECORD_BYTES)], recipient: new Uint8Array(32) };
       await runner.runFlow(sub, { openNextTree: open, endpoints: [] });
       return log;
     };
@@ -150,24 +170,31 @@ describe('chain runner: opening the next tree (SD 8 check 5)', () => {
 });
 
 describe('chain runner: an abandoned flow gives its per-flow buffer back (WP10 devnet run-live-2c)', () => {
-  it('the pool transaction fails: the runner sends close_per_flow for the buffer and its 11 receipts, then rethrows', async () => {
+  /** a flow whose first transaction with instruction `failOn` meets a program error no retry can fix (9121 VOut) */
+  async function abandon(failOn: { program: PublicKey; name: string }, chainHasAggregate?: boolean) {
     const clock = { t: 0 };
     const signer = Keypair.generate();
     const sent: TransactionInstruction[][] = [];
+    // the account reader (WP10c): the chain shows this flow's aggregate, or nothing at all
+    const account = chainHasAggregate === undefined ? undefined : async (k: PublicKey) => {
+      const b = sent[0]?.find((ix) => ix.programId.equals(SystemProgram.programId))?.keys[1].pubkey;
+      return chainHasAggregate && b && k.equals(pdas.aggregate(b)) ? new Uint8Array(105) : null;
+    };
     let failNext = false;
     const base = fakeRpc('a', clock);
-    // a program error that no retry can fix (9121 VOut; WP10c retries 9123, a stale nullifier witness, see below)
+    // WP10c retries 9123 only (a stale nullifier witness, see below)
     const rpc: RpcLike = { ...base, sendRaw: async (wire) => { if (failNext) { failNext = false; throw new Error('{"InstructionError":[1,{"Custom":9121}]}'); } return base.sendRaw(wire); } };
+    let failed = false;
     const runner = createChainRunner({
       rpcs: [rpc], signer, bufferRentLamports: 1_228_000_000, digest: () => new Uint8Array(32), rowOf: async () => 3n,
-      nfModel: async () => new NfModel(),
+      nfModel: async () => new NfModel(), account,
       pa: async () => ({ era: 0n, queue: Keypair.generate().publicKey, cptable: Keypair.generate().publicKey, nfTree: () => Keypair.generate().publicKey, currentTree: 0 }),
-      onSend: (_n, ixs) => { sent.push(ixs); if (ixs.some((ix) => ix.programId.equals(ZK_SHIELDED) && Buffer.from(ix.data.subarray(0, 8)).equals(Buffer.from(disc('vp_vjs'))))) failNext = true; },
+      onSend: (_n, ixs) => { sent.push(ixs); if (!failed && ixs.some((ix) => ix.programId.equals(failOn.program) && Buffer.from(ix.data.subarray(0, 8)).equals(Buffer.from(disc(failOn.name))))) { failed = true; failNext = true; } },
     });
     const statement = randomCanonicalLimbs(platformCsprng, 40);
     statement.fill(0, 21 * 8, 22 * 8);
     statement.fill(0, 28 * 8, 33 * 8);
-    const sub: Submission = { mode: 'immediate', kind: 'real', statement, proof: randomBytes(platformCsprng, PROOF_BYTES_V48), records: [new Uint8Array(RECORD_BYTES), new Uint8Array(RECORD_BYTES)], recipient: new Uint8Array(32) };
+    const sub: Submission = { mode: 'immediate', kind: 'real', statement, proof: randomBytes(platformCsprng, PROOF_BYTES_V61), records: [new Uint8Array(RECORD_BYTES), new Uint8Array(RECORD_BYTES)], recipient: new Uint8Array(32) };
     await expect(runner.runFlow(sub, { openNextTree: false, endpoints: [] })).rejects.toThrow(/9121/);
     const buffer = sent[0].find((ix) => ix.programId.equals(SystemProgram.programId))!.keys[1].pubkey;
     const last = sent[sent.length - 1];
@@ -176,7 +203,24 @@ describe('chain runner: an abandoned flow gives its per-flow buffer back (WP10 d
     expect(close!.keys[0].pubkey.equals(signer.publicKey)).toBe(true);
     expect(close!.keys[0].isSigner).toBe(true);
     expect(close!.keys[1].pubkey.equals(buffer)).toBe(true);
-    expect(close!.keys.length).toBe(2 + FRAGMENTS + PHASE2_PARTS);
+    return { buffer, held: close!.keys.slice(2).map((k) => k.pubkey.toBase58()) };
+  }
+  it('the pool transaction fails after the aggregation: the runner sends close_per_flow for the buffer and its aggregate (D12), then rethrows', async () => {
+    const { buffer, held } = await abandon({ program: ZK_SHIELDED, name: 'vp_vjs' });
+    expect(held).toEqual([pdas.aggregate(buffer).toBase58()]);
+  });
+  it('the aggregation fails: the runner closes the buffer and its 20 receipts, then rethrows', async () => {
+    const { buffer, held } = await abandon({ program: VERIFIER_V2, name: 'aggregate_receipts' });
+    expect(held).toEqual(receiptsOf(buffer).map((k) => k.toBase58()));
+    expect(held.length).toBe(FRAGMENTS + PHASE2_PARTS);
+  });
+  it('with the account reader the close follows the chain, not what the flow saw', async () => {
+    // the aggregation's send fails, yet the chain shows its aggregate (it landed unseen): the close names the aggregate
+    const unseen = await abandon({ program: VERIFIER_V2, name: 'aggregate_receipts' }, true);
+    expect(unseen.held).toEqual([pdas.aggregate(unseen.buffer).toBase58()]);
+    // the pool transaction fails and the chain shows no aggregate: the close names the 20 receipts
+    const none = await abandon({ program: ZK_SHIELDED, name: 'vp_vjs' }, false);
+    expect(none.held).toEqual(receiptsOf(none.buffer).map((k) => k.toBase58()));
   });
 });
 
@@ -198,7 +242,7 @@ describe('chain runner: a stale nullifier witness (WP10c live flood, 2026-10-06:
     const statement = randomCanonicalLimbs(platformCsprng, 40);
     statement.fill(0, 21 * 8, 22 * 8);
     statement.fill(0, 28 * 8, 33 * 8);
-    const sub: Submission = { mode: 'immediate', kind: 'real', statement, proof: randomBytes(platformCsprng, PROOF_BYTES_V48), records: [new Uint8Array(RECORD_BYTES), new Uint8Array(RECORD_BYTES)], recipient: new Uint8Array(32) };
+    const sub: Submission = { mode: 'immediate', kind: 'real', statement, proof: randomBytes(platformCsprng, PROOF_BYTES_V61), records: [new Uint8Array(RECORD_BYTES), new Uint8Array(RECORD_BYTES)], recipient: new Uint8Array(32) };
     const r = await runner.runFlow(sub, { openNextTree: false, endpoints: [] }).then(() => 'landed', (e: Error) => e.message);
     const stageWrite = (ixs: TransactionInstruction[]) => ixs.some((ix) => ix.programId.equals(ZK_SHIELDED) && Buffer.from(ix.data.subarray(0, 8)).equals(Buffer.from(disc('vp_stage_write'))));
     return { r, vjs: sent.filter(isVjs).length, stages: sent.filter(stageWrite).length, models };

@@ -5,7 +5,7 @@
  * and closes epochs with a checkpoint. Test code only (the real pool is WP8).
  */
 import { sha256 } from '@noble/hashes/sha2.js';
-import { PROFILE_V48, mintedValue } from '../src/constants.js';
+import { PROFILE_V61, mintedValue } from '../src/constants.js';
 import { concat, toHex, u32le, u64le } from '../src/felt.js';
 import { LocalTree, type NoteHashes, type V2Wasm } from '../src/hashes.js';
 import { depositLeaf } from '../src/notes.js';
@@ -57,11 +57,12 @@ export class SimPool {
   /** the treasury fee on a deposit, basis points (the program logs and commits door - fee, value_pool::deposit) */
   depositFeeBps = 0n;
 
-  deposit(feePayer: Uint8Array, door: bigint, x: Uint8Array): string {
+  /** privacy-2026-11 fix 6: `funder`, the first funder of the fee payer, as the mirror writes it in the deposit's meta */
+  deposit(feePayer: Uint8Array, door: bigint, x: Uint8Array, funder?: Uint8Array): string {
     const v = mintedValue(door, this.depositFeeBps);
     const leaf = depositLeaf(this.h, v, 0n, this.seq, x);
     const idx = this.tree.append(leaf);
-    this.push(this.meta(feePayer), concat(ascii('P1V2DEP'), u64le(this.seq), u64le(v), x, leaf, u32le(0), u32le(idx)));
+    this.push(this.meta(feePayer, funder), concat(ascii('P1V2DEP'), u64le(this.seq), u64le(v), x, leaf, u32le(0), u32le(idx)));
     this.seq += 1n;
     this.unixTs += 1;
     return `depsig${idx}`;
@@ -91,12 +92,12 @@ export class SimPool {
   /** Lands a relayed VJS submitted by `submitter`; throws as the pool program would refuse. */
   landVjs(sub: Submission, submitter: Uint8Array): string {
     const st = decodeStatement(sub.statement);
-    if (!this.w.vjs_verify(sub.proof, sub.statement, this.deployment, submitter, PROFILE_V48)) throw new Error('proof');
+    if (!this.w.vjs_verify(sub.proof, sub.statement, this.deployment, submitter, PROFILE_V61)) throw new Error('proof');
     if (!this.roots.has(toHex(st.root))) throw new Error('root');
     if (st.pk.some((b) => b !== 0)) {
       // SD 7.3 step 4: the Ed25519 precompile verifies PK's signature over the statement digest
       const pk = pkFromLimbs(st.pk);
-      if (!pk || !sub.claimSig || !ed25519Verify(pk, this.w.vjs_digest(sub.proof, sub.statement, this.deployment, submitter, PROFILE_V48), sub.claimSig)) throw new Error('ClaimSig');
+      if (!pk || !sub.claimSig || !ed25519Verify(pk, this.w.vjs_digest(sub.proof, sub.statement, this.deployment, submitter, PROFILE_V61), sub.claimSig)) throw new Error('ClaimSig');
     }
     const ext = computeExt(this.config, sub.recipient, sub.records[0], sub.records[1], st.era, st.g);
     if (toHex(ext) !== toHex(st.ext)) throw new Error('ext');

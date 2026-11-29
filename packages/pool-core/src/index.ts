@@ -21,9 +21,13 @@ export { attackReceiverView, type ReceiverView, type CandidateSet } from './adve
 export * from './transport/http';
 export { loadV2WasmInline } from './prover/inlineWasm';
 export * from './topup';
+export { moveAmount } from './moveAmount';
+// option d (wallet-2026-11-04): what a one-time deposit key is funded with, as a Solana Pay request
+export * from './oneTimeDeposit';
 export { connectionPoolChain, observedSlotMs, paramsFromConfig } from './chain/poolChain';
 export * from './envelope';
 export * from './claim';
+export * from './linkFloor';
 export { encodeMigration, decodeMigration, encodeSweep, decodeSweep, type SweepRequest, type V1Prover, type V1MigrationProof } from './migrate';
 export * from './transport/ohttp';
 // point 86: the app's chain reads over OHTTP (or the site's plain read proxy)

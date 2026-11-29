@@ -12,7 +12,7 @@ import { describe, expect, it } from 'vitest';
 import { createRelayer, encodeSubmission, type RelayerPoolView, type Submission } from '../src/relayer/index.js';
 import { budgetFromEnv, DEFAULT_ABUSE, type AbuseConfig, type BudgetConfig } from '../src/relayer/guards.js';
 import { computeExt, encodeStatement, type Statement } from '../src/vjs.js';
-import { F, KAPPA, PROOF_BYTES_V48, RECORD_BYTES } from '../src/constants.js';
+import { F, KAPPA, PROOF_BYTES_V61, RECORD_BYTES } from '../src/constants.js';
 import { platformCsprng, randomBytes } from '../src/rng.js';
 import { MemoryStore } from '../src/vault.js';
 
@@ -31,7 +31,7 @@ function makeSub(over: Partial<Statement> = {}): Submission {
     pk: new Uint8Array(40), ext: new Uint8Array(32), vMin: BOUNDS.vMin, g: 0n, era: 0n, ...over,
   };
   st.ext = computeExt(POOL, recipient, records[0], records[1], st.era, st.g);
-  return { mode: 'immediate', kind: 'real', statement: encodeStatement(st), proof: rb(PROOF_BYTES_V48), records, recipient };
+  return { mode: 'immediate', kind: 'real', statement: encodeStatement(st), proof: rb(PROOF_BYTES_V61), records, recipient };
 }
 
 function view(slot: bigint): RelayerPoolView {

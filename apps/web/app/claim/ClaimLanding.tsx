@@ -1,7 +1,6 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import Link from "next/link";
 import { useConnection } from "@solana/wallet-adapter-react";
 import { useLocale, useT } from "@/i18n";
 import StyxScene from "../_styx/StyxScene";
@@ -9,6 +8,7 @@ import { formatSol } from "@/lib/pay-v2/amount";
 import { claimLinkFromFragment, readClaimLink, slotsToSeconds } from "@/lib/pay-v2/claimLink";
 import { formatWait } from "@/components/pay/v2/parts";
 import { KEPT_CLAIM, keepInEntry, keptInEntry } from "@/lib/pay-v2/keptFragment";
+import { LAUNCH_FLOORS, mergeCredit } from "@protocol-01/pool-core/link-floor";
 
 /**
  * The claim page's content: the link read from the fragment, here in the browser, then "{amount} SOL for you", the
@@ -19,6 +19,10 @@ import { KEPT_CLAIM, keepInEntry, keptInEntry } from "@/lib/pay-v2/keptFragment"
  * I4 (2026-10-19): the fragment leaves the address bar as soon as it is read; the tab's own history entry keeps the
  * link (history.state, never localStorage), so a reload or Back shows the same claim. `go` is the navigation to /app
  * (replaced in tests).
+ * privacy-2026-11 fix 10: the page says what reaches the private balance (the amount less the fee F), and a link too
+ * small for its claim to keep anything (under V_min after F) says so in a state of its own, with no Claim button:
+ * nothing was claimed. It reads the launch values (pool-core LAUNCH_FLOORS); /app checks the pool's own config, and the
+ * core refuses such a claim before any proof.
  */
 export default function ClaimLanding({ go }: { go?: (url: string) => void }) {
   const t = useT();
@@ -55,23 +59,30 @@ export default function ClaimLanding({ go }: { go?: (url: string) => void }) {
 
   const info = link ? readClaimLink(link) : null;
   const expired = !!info && slot !== null && slot > info.tExp;
-  const amount = info ? formatSol(info.amount) : "";
-  const shown = locale === "fr" ? amount.replace(".", ",") : amount;
+  const sol = (v: bigint) => (locale === "fr" ? formatSol(v).replace(".", ",") : formatSol(v));
+  const shown = info ? sol(info.amount) : "";
+  const credit = info ? mergeCredit(info.amount, LAUNCH_FLOORS) : null;
+  const tooSmall = credit === 0n;
 
   let body;
   if (link === undefined) {
     body = null;
-  } else if (!link || !info || expired) {
-    const kind = !link ? "empty" : !info ? "invalid" : "expired";
+  } else if (!link || !info || expired || tooSmall) {
+    const kind = !link ? "empty" : !info ? "invalid" : expired ? "expired" : "tooSmall";
     body = (
       <div className="styx-claim-words" data-state={kind}>
         <p className="styx-overline">Styx &middot; {t("v2.claimPage.overline")}</p>
         <h1 className="styx-h1 styx-claim-title">{t(`v2.claimPage.${kind}Title`)}</h1>
-        <p className="styx-claim-line">{t(`v2.claimPage.${kind}Body`)}</p>
+        <p className="styx-claim-line" data-testid={`claim-${kind}`}>
+          {t(`v2.claimPage.${kind}Body`)
+            .replace("{amount}", shown)
+            .replace("{fee}", sol(LAUNCH_FLOORS.F))
+            .replace("{min}", sol(LAUNCH_FLOORS.V_min))}
+        </p>
         <div className="styx-btn-row styx-claim-actions">
-          <Link href="/" className="styx-btn-ghost">
+          <a href="/" className="styx-btn-ghost">
             {t("v2.claimPage.home")}
-          </Link>
+          </a>
         </div>
       </div>
     );
@@ -82,6 +93,11 @@ export default function ClaimLanding({ go }: { go?: (url: string) => void }) {
         <h1 className="styx-h1 styx-claim-title" data-testid="claim-amount">
           {t("v2.claimPage.amount").replace("{amount}", shown)}
         </h1>
+        {credit !== null && (
+          <p className="styx-claim-line" data-testid="claim-credit">
+            {t("v2.claimPage.credit").replace("{fee}", sol(LAUNCH_FLOORS.F)).replace("{credit}", sol(credit))}
+          </p>
+        )}
         <p className="styx-claim-line" data-testid="claim-bearer">{t("v2.claimPage.wallet")}</p>
         {slot !== null && (
           <p className="styx-claim-line styx-claim-dim">
@@ -99,9 +115,9 @@ export default function ClaimLanding({ go }: { go?: (url: string) => void }) {
         </div>
         <p className="styx-claim-discover">
           {t("v2.claimPage.discover")}{" "}
-          <Link href="/" className="styx-claim-discover-link">
+          <a href="/" className="styx-claim-discover-link">
             {t("v2.claimPage.discoverLink")}
-          </Link>
+          </a>
         </p>
       </div>
     );

@@ -19,8 +19,8 @@
 //!
 //! Degrees (n = 4,096; a committed column has degree 4,095, a period-32 column
 //! at most 3,968, `tests/theorem_h.rs`): the full and partial rounds are
-//! 3,968 + 7 × 4,095 = 32,633, over Z_T of degree 3,897: q has degree at most
-//! 28,736, below the bound (k - 1)m + n = 32,089 of profile V48 (k = 8). No
+//! 3,968 + 7 × 4,095 = 32,633, over Z_T of degree 3,843: q has degree at most
+//! 28,790, below the bound (k - 1)m + n = 31,907 of profile V61 (k = 8). No
 //! constraint multiplies two selectors with the S-box.
 
 use crate::fe::{is_ok0, is_ok2, is_oknz, is_path, Fe};
@@ -28,7 +28,7 @@ use crate::layout::*;
 use crate::native::pi;
 use crate::p2::{self, dom, len, row_kind, round_constant, RowKind, IV_MERKLE};
 use crate::template::{self as tpl, QInputs, Quantity};
-use p01_ext3::Ext3;
+use p01_compact_v2::Ext;
 use p01_poseidon2::hash::DOMAIN_TAG;
 
 // ---- constraint ids (the composition coefficient each one takes) -----------------
@@ -656,7 +656,9 @@ fn state<F: Fe>(row: &[F; W_C]) -> [F; 12] {
 }
 
 /// The 12 round constraints (lane k): the load, full and partial transitions,
-/// each under its period-32 selector.
+/// each under its period-32 selector. Not inlined on SBF: over F_p^4 its
+/// temporaries would push `transition_values` past the 4 KB frame (lane ext4).
+#[cfg_attr(target_os = "solana", inline(never))]
 pub fn round_constraints<F: Fe>(per: &Periodic<F>, cur: &[F; W_C], nxt: &[F; W_C]) -> [F; 12] {
     let s = state(cur);
     let block: [F; 8] = core::array::from_fn(|k| cur[L + k]);
@@ -722,18 +724,18 @@ pub fn transition_values<F: Fe>(per: &Periodic<F>, reset: &[F; CARRY_GROUPS.len(
 
 /// q at one point (the composition polynomial's value there).
 #[cfg_attr(target_os = "solana", inline(never))]
-pub fn composition<F: Fe>(ctx: &Ctx<F>, cur: &[F; W_C], nxt: &[F; W_C], p: &[F; pi::COUNT], alphas: &[Ext3]) -> Ext3 {
+pub fn composition<F: Fe>(ctx: &Ctx<F>, cur: &[F; W_C], nxt: &[F; W_C], p: &[F; pi::COUNT], alphas: &[Ext]) -> Ext {
     composition_transitions(ctx, cur, nxt, alphas) + composition_events(ctx, cur, nxt, p, alphas, 0, NUM_EVENT_ROWS)
 }
 
 /// The transition part of [`composition`]: sum_id alpha_id C_id / Z_T.
 #[cfg_attr(target_os = "solana", inline(never))]
-pub fn composition_transitions<F: Fe>(ctx: &Ctx<F>, cur: &[F; W_C], nxt: &[F; W_C], alphas: &[Ext3]) -> Ext3 {
-    let mut t = Ext3::ZERO;
+pub fn composition_transitions<F: Fe>(ctx: &Ctx<F>, cur: &[F; W_C], nxt: &[F; W_C], alphas: &[Ext]) -> Ext {
+    let mut t = Ext::ZERO;
     for (id, c) in transition_values(&ctx.per, &ctx.reset, cur, nxt).iter().enumerate() {
         t += c.weigh(alphas[id]);
     }
-    t * ctx.zt_inv.weigh(Ext3::ONE)
+    t * ctx.zt_inv.weigh(Ext::ONE)
 }
 
 /// The event part of [`composition`] over the event rows `first..end`, each
@@ -745,17 +747,17 @@ pub fn composition_events<F: Fe>(
     cur: &[F; W_C],
     nxt: &[F; W_C],
     p: &[F; pi::COUNT],
-    alphas: &[Ext3],
+    alphas: &[Ext],
     first: usize,
     end: usize,
-) -> Ext3 {
-    let mut q = Ext3::ZERO;
+) -> Ext {
+    let mut q = Ext::ZERO;
     for e in first..end.min(NUM_EVENT_ROWS) {
-        let mut row = Ext3::ZERO;
+        let mut row = Ext::ZERO;
         events(e, |ch, form| {
             row += eval_form(form, cur, nxt, p).weigh(alphas[C_EVENT + ch]);
         });
-        q += row * ctx.ev_inv[e].weigh(Ext3::ONE);
+        q += row * ctx.ev_inv[e].weigh(Ext::ONE);
     }
     q
 }

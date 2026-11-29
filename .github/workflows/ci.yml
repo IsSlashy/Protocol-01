@@ -395,6 +395,13 @@ jobs:
         run: |
           cargo test -p zk_shielded --lib
           cargo test -p zk_shielded --test landed_invariants
+          # ADDED 2026-11-08 (run2): every program build keeps overflow-checks.
+          # Five verifier mutants of the T1 campaign die only by an overflow
+          # panic inside the program, and no suite fails when a build loses
+          # the checks, so a profile edit would drop them silently. Source
+          # scans only, no toolchain; the SBF workflow reads what the compiler
+          # actually received.
+          cargo test -p zk_shielded --test overflow_checks
           # 🚨 ADDED 2026-08-26, and it must never be dropped for being cheap.
           # It pins the canonical VALUE bound on the nullifier across every
           # live STARK-backed spend. Without that bound n and n + p are two

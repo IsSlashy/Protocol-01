@@ -5,7 +5,7 @@ import { encodeStatement } from '../src/vjs.js';
 import { freshNoteSecrets, type OwnNote } from '../src/notes.js';
 import { LocalTree } from '../src/hashes.js';
 import { concat } from '../src/felt.js';
-import { PROFILE_V48 } from '../src/constants.js';
+import { PROFILE_V61 } from '../src/constants.js';
 import { platformCsprng } from '../src/rng.js';
 import { builder, h, makeTree, makeWallet, rootCtx, w, tick } from './fixture.js';
 
@@ -20,8 +20,8 @@ describe('monthly envelopes (okind 2)', () => {
     const { psi, r } = freshNoteSecrets(platformCsprng);
     const cr = await buildEnvelopeCreation(sCtx, notes, { oS, oM, tDue, price, psi, r }, rootCtx(tree), 'env-create');
     await tick();
-    const proof = w.vjs_prove(cr.witness, encodeStatement(cr.statement), sCtx.deployment, sCtx.submitter, PROFILE_V48);
-    expect(w.vjs_verify(proof, encodeStatement(cr.statement), sCtx.deployment, sCtx.submitter, PROFILE_V48)).toBe(true);
+    const proof = w.vjs_prove(cr.witness, encodeStatement(cr.statement), sCtx.deployment, sCtx.submitter, PROFILE_V61);
+    expect(w.vjs_verify(proof, encodeStatement(cr.statement), sCtx.deployment, sCtx.submitter, PROFILE_V61)).toBe(true);
     // the envelope lands as output 0 of that VJS
     const t2 = new LocalTree(h);
     for (let i = 0; i < tree.size; i++) t2.append(tree.leafAt(i)!);
@@ -37,8 +37,8 @@ describe('monthly envelopes (okind 2)', () => {
     for (const [at, ctx] of [[tb, sCtx], [dr, mCtx]] as const) {
       const pub = encodeStatement(at.statement);
       await tick();
-      const p = w.vjs_prove(at.witness, pub, ctx.deployment, ctx.submitter, PROFILE_V48);
-      expect(w.vjs_verify(p, pub, ctx.deployment, ctx.submitter, PROFILE_V48)).toBe(true);
+      const p = w.vjs_prove(at.witness, pub, ctx.deployment, ctx.submitter, PROFILE_V61);
+      expect(w.vjs_verify(p, pub, ctx.deployment, ctx.submitter, PROFILE_V61)).toBe(true);
     }
     // both spends reveal the same nullifier (S_264 of the leaf): only one of them can land
     expect(Buffer.from(tb.statement.nf1).equals(Buffer.from(dr.statement.nf1))).toBe(true);

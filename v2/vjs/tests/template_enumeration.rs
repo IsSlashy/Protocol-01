@@ -24,7 +24,7 @@
 #![cfg(feature = "std")]
 use std::collections::BTreeSet;
 
-use p01_ext3::{Felt, MODULUS};
+use p01_compact_v2::{Felt, MODULUS};
 use p01_vjs::instance::{instance_into, Check, Tag, Vars, CHECKS};
 use p01_vjs::template as tpl;
 

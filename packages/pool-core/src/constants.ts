@@ -30,18 +30,19 @@ export const V1_POOL_DENOMINATIONS: readonly bigint[] = [100_000_000n, 1_000_000
 
 /** Commitment tree depth (2^22 positions). */
 export const TREE_DEPTH = 22;
-/** Profile V48 shape (WP5 as built, brief C.1). */
-export const PROOF_BYTES_V48 = 173_664;
+/** Profile V61 shape (F_p^4, q = 61, grinding 20; lane ext4, v2/compact-v2 ProfileV61). */
+export const PROOF_BYTES_V61 = 230_144;
 export const RECORD_BYTES = 1_344;
 export const BUFFER_HEADER_BYTES = 64;
-export const BUFFER_BYTES = 176_416;
-export const PAYLOAD_BYTES = PROOF_BYTES_V48 + 2 * RECORD_BYTES; // 176,352
+export const BUFFER_BYTES = 232_896;
+export const PAYLOAD_BYTES = PROOF_BYTES_V61 + 2 * RECORD_BYTES; // 232,832
 export const CHUNK_BYTES = 3_840;
-export const CHUNKS = 46;
-export const LAST_CHUNK_BYTES = PAYLOAD_BYTES - (CHUNKS - 1) * CHUNK_BYTES; // 3,552
-export const FRAGMENTS = 8;
+export const CHUNKS = 61;
+export const LAST_CHUNK_BYTES = PAYLOAD_BYTES - (CHUNKS - 1) * CHUNK_BYTES; // 2,432
+export const FRAGMENTS = 16;
 export const CIRCUIT_ID = 8;
-export const PROFILE_V48 = 48;
+/** The wasm prover's profile code of V61 (v2/wasm `Profile::from_code`; 48 and 36 are refused). */
+export const PROFILE_V61 = 61;
 /** Public inputs: 40 felts. */
 export const PUBLIC_FELTS = 40;
 /** Witness bytes of the wasm codec (v2/wasm/src/codec.rs). */

@@ -8,6 +8,7 @@ import {
 } from '@solana/web3.js';
 import { concat, readU64le, u32le, u64le } from '../felt';
 import { C_NOTE, DOORS, F, V_EXIT, V_MIN } from '../constants';
+import { ENVELOPE_FUNDING_DOORS, ENVELOPE_NOTE_CAP } from '../fixedEnvelope';
 import { disc, pdas, ZK_SHIELDED } from './ix';
 
 const w = (pubkey: PublicKey): AccountMeta => ({ pubkey, isSigner: false, isWritable: true });
@@ -20,14 +21,16 @@ export const cptableBytes = (rows: number) => 32 + 64 * rows;
 export const FLUSH_CU = 1_400_000;
 
 /** The params block P (32 x u64), launch values of wp8-interface ("vp::launch_params"); overrides by index name. */
-export function launchParams(o: Partial<{ E: bigint; windowCheckpoints: bigint; L_out: bigint; L_fee: bigint; tvl: bigint; delay: bigint; claims: bigint; migCap: bigint; deltaDep: bigint; deltaExit: bigint }> = {}): bigint[] {
+export function launchParams(o: Partial<{ fixedEnvelopes: boolean; E: bigint; windowCheckpoints: bigint; L_out: bigint; L_fee: bigint; tvl: bigint; delay: bigint; claims: bigint; migCap: bigint; deltaDep: bigint; deltaExit: bigint }> = {}): bigint[] {
   const E = o.E ?? 750n;
   const P = new Array<bigint>(32).fill(0n);
-  P[0] = 0n; P[1] = F; P[2] = C_NOTE; P[3] = V_MIN; P[4] = V_EXIT; P[5] = 469n; P[6] = 10_000_000n; P[7] = 150n;
+  const doors = o.fixedEnvelopes ? ENVELOPE_FUNDING_DOORS : DOORS;
+  if (o.fixedEnvelopes && o.claims === 0n) throw new Error('Fixed envelopes require claim links');
+  P[0] = 0n; P[1] = F; P[2] = o.fixedEnvelopes ? ENVELOPE_NOTE_CAP : C_NOTE; P[3] = V_MIN; P[4] = V_EXIT; P[5] = 469n; P[6] = 10_000_000n; P[7] = 150n;
   P[8] = o.deltaDep ?? 0n; P[9] = o.deltaExit ?? 0n; P[10] = 0n; P[11] = E; P[12] = (o.windowCheckpoints ?? 3n) * E; // W = 3E (WP10c, founder point 51); 2 still valid
-  P[13] = o.L_out ?? 100_000_000_000n; P[14] = o.L_fee ?? 20_000n * F; P[15] = o.tvl ?? 1_000_000_000_000n; P[16] = o.delay ?? 3_024_000n;
-  P[17] = 1_400_000n; P[18] = 0n; P[19] = o.migCap ?? 100_000_000_000n; P[20] = o.claims ?? 0n; P[21] = BigInt(DOORS.length);
-  DOORS.forEach((d, k) => { P[22 + k] = d; });
+  P[13] = o.L_out ?? (o.fixedEnvelopes ? ENVELOPE_NOTE_CAP : 100_000_000_000n); P[14] = o.L_fee ?? 20_000n * F; P[15] = o.tvl ?? 1_000_000_000_000n; P[16] = o.delay ?? 1_209_600n;
+  P[17] = 1_400_000n; P[18] = 0n; P[19] = o.migCap ?? 100_000_000_000n; P[20] = o.claims ?? (o.fixedEnvelopes ? 1n : 0n); P[21] = BigInt(doors.length);
+  doors.forEach((d, k) => { P[22 + k] = d; });
   return P;
 }
 
@@ -36,11 +39,12 @@ export function createOwned(payer: PublicKey, account: PublicKey, space: number,
   return SystemProgram.createAccount({ fromPubkey: payer, newAccountPubkey: account, lamports, space, programId: ZK_SHIELDED });
 }
 
-export function vpInitEra(authority: PublicKey, era: bigint, params: bigint[], pauseHead: Uint8Array, rows: number, queue: PublicKey, cptable: PublicKey, prevConfig?: PublicKey, depositFeeBps = 0n): TransactionInstruction {
-  if (params.length !== 32 || pauseHead.length !== 32) throw new Error('params: 32 u64, pause head: 32 bytes');
+/** pauseCommitment: SHA-256(tag || pause head || brake head) of the era's two hash chains (D7, 2026-11-04; chain/brake.ts pauseCommit) */
+export function vpInitEra(authority: PublicKey, era: bigint, params: bigint[], pauseCommitment: Uint8Array, rows: number, queue: PublicKey, cptable: PublicKey, prevConfig?: PublicKey, depositFeeBps = 0n): TransactionInstruction {
+  if (params.length !== 32 || pauseCommitment.length !== 32) throw new Error('params: 32 u64, pause commitment: 32 bytes');
   const keys = [s(authority), w(pdas.config(era)), w(pdas.vault(era)), w(pdas.pot(era)), w(pdas.acc(era)), w(queue), w(cptable), r(SystemProgram.programId)];
   if (prevConfig) keys.push(w(prevConfig));
-  return new TransactionInstruction({ programId: ZK_SHIELDED, keys, data: Buffer.from(concat(disc('vp_init_era'), u64le(era), ...params.map(u64le), pauseHead, u64le(BigInt(rows)), u64le(depositFeeBps))) });
+  return new TransactionInstruction({ programId: ZK_SHIELDED, keys, data: Buffer.from(concat(disc('vp_init_era'), u64le(era), ...params.map(u64le), pauseCommitment, u64le(BigInt(rows)), u64le(depositFeeBps))) });
 }
 
 /** vp_open_tree(era, g): the nullifier tree account is created (NFT_BYTES, zero) in an earlier transaction. */

@@ -1,7 +1,7 @@
 //! Shared fixtures of the VJS tests: deterministic secrets, a sparse note tree,
 //! the scenarios of SPEC-DELTA-V2-VALUE (payment, merge, deposit note, exit,
 //! claim, refund, abandon) and SPEC-DELTA-SUBSCRIPTIONS (envelope creation,
-//! draw, take-back), and proving helpers on profiles V48 and V36.
+//! draw, take-back), and proving helpers on profile V61.
 #![allow(dead_code)]
 
 use std::collections::HashMap;
@@ -12,7 +12,7 @@ use p01_compact_v2::statement::PublicStatement;
 use p01_compact_v2::test_air::HashDrbg;
 use p01_compact_v2::verify::verify_proof;
 use p01_compact_v2::Error;
-use p01_ext3::Felt;
+use p01_compact_v2::Felt;
 use p01_poseidon2::tree::ZEROS_V2;
 use p01_transcript_v2::{Sha256, Sha2Backend as H};
 use p01_vjs::native::{self, digest_felts, Input, Output, Public, Witness, D4, DEPTH};

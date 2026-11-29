@@ -10,7 +10,7 @@ use std::str::FromStr;
 use litesvm::LiteSVM;
 use p01_compact_v2::envelope::buffer_account_bytes;
 use p01_compact_v2::layout::chunk_range;
-use p01_compact_v2::params::ProfileV48;
+use p01_compact_v2::params::ProfileV61;
 use p01_compact_v2::prover::{prove, ProverInput};
 use p01_compact_v2::shape::Shape;
 use p01_compact_v2::statement::digest_for_proof;
@@ -42,16 +42,27 @@ mod guards;
 mod v1pools;
 #[path = "value_pool/deposit_fee.rs"]
 mod deposit_fee;
+#[path = "value_pool/vjs_edges.rs"]
+mod vjs_edges;
+#[path = "value_pool/config_delay.rs"]
+mod config_delay;
+#[path = "value_pool/pause_convert.rs"]
+mod pause_convert;
+#[path = "value_pool/flush_bound.rs"]
+mod flush_bound;
+// [T1 pool pass 2, 2026-11-04] the edges the SBF mutation pass showed untested
+#[path = "value_pool/edges.rs"]
+mod edges;
 
 #[path = "../../../v2/vjs/tests/common/mod.rs"]
 #[allow(dead_code)]
 mod vjs;
 
-type S = ProfileV48;
+type S = ProfileV61;
 const NUM_CHUNKS: usize = <S as Shape>::NUM_CHUNKS;
 const NUM_FRAGMENTS: usize = <S as Shape>::NUM_FRAGMENTS;
-/// Phase 2 runs in 3 permissionless parts (p01_stark_verifier_v2 NUM_PARTS).
-const NUM_PARTS: usize = 3;
+/// Phase 2 runs in PHASE2_PARTS permissionless parts (p01_stark_verifier_v2 NUM_PARTS).
+const NUM_PARTS: usize = p01_vjs::air::PHASE2_PARTS;
 const NUM_RECEIPTS: usize = NUM_FRAGMENTS + NUM_PARTS;
 const BUFFER_BYTES: usize = buffer_account_bytes::<S>();
 const CU_LIMIT: u32 = 1_400_000;
@@ -87,6 +98,8 @@ mod code {
     pub const LIMIT_FEE: u32 = 9132;
     pub const COMPUTE: u32 = 9133;
     pub const PAUSE_PRE: u32 = 9136;
+    pub const SPEND_BRAKE: u32 = 9149;
+    pub const BRAKE_STATE: u32 = 9150;
     pub const CONFIG_DELAY: u32 = 9137;
     pub const AUTHORITY: u32 = 9139;
 }
@@ -130,6 +143,20 @@ fn stage_pda(sub: &Address) -> Address {
 }
 fn rcpt(buffer: &Address, f: u8) -> Address {
     Address::find_program_address(&[b"p01v2-rcpt", buffer.as_ref(), &[f]], &verifier_id()).0
+}
+/// D12: the per-flow aggregate receipt the pool transaction names.
+fn agg(buffer: &Address) -> Address {
+    Address::find_program_address(&[b"p01v2-agg", buffer.as_ref()], &verifier_id()).0
+}
+/// D12 + WP10c: a leased buffer's receipt f, aggregate, and lease record (verifier PDAs).
+fn lrcpt(buffer: &Address, nonce: u64, f: u8) -> Address {
+    Address::find_program_address(&[b"p01v2-lrcpt", buffer.as_ref(), &nonce.to_le_bytes(), &[f]], &verifier_id()).0
+}
+fn lagg(buffer: &Address, nonce: u64) -> Address {
+    Address::find_program_address(&[b"p01v2-lagg", buffer.as_ref(), &nonce.to_le_bytes()], &verifier_id()).0
+}
+fn lease_pda(buffer: &Address) -> Address {
+    Address::find_program_address(&[b"p01v2-lease", buffer.as_ref()], &verifier_id()).0
 }
 fn rd(d: &[u8], o: usize) -> u64 {
     u64::from_le_bytes(d[o..o + 8].try_into().unwrap())
@@ -187,6 +214,7 @@ struct Sent {
     cu: u64,
     size: usize,
     accounts: usize,
+    logs: Vec<String>,
 }
 #[derive(Debug)]
 struct Failed {
@@ -234,6 +262,8 @@ struct Pool {
     nfm: Vec<nft::model::Model>,
     slot: u64,
     pause_chain: Vec<[u8; 32]>,
+    /// D7 (2026-11-04): the spend brake has its own chain; vp_init_era takes pause_commit(pause head, brake head)
+    brake_chain: Vec<[u8; 32]>,
     check_roots: bool,
     /// deposit fee in basis points written at init_era (points 30 and 34); deposits name the treasury when > 0
     dfee: u64,
@@ -258,13 +288,17 @@ impl Pool {
         svm.airdrop(&payer.pubkey(), 100_000_000_000_000).unwrap();
         svm.airdrop(&relayer.pubkey(), 100_000_000_000).unwrap();
         svm.warp_to_slot(10_000);
-        // pause chain: head = sha^3(seed)
-        let mut chain = vec![[0x5Au8; 32]];
-        for _ in 0..4 {
-            let h = sha(chain.last().unwrap());
-            chain.push(h);
-        }
-        chain.reverse(); // chain[0] = head, chain[i+1] = preimage of chain[i]
+        // two hash chains (D7): the deposit pause and the spend brake, head = sha^12(seed), one link per call
+        let chain_of = |seed: u8| {
+            let mut chain = vec![[seed; 32]];
+            for _ in 0..12 {
+                let h = sha(chain.last().unwrap());
+                chain.push(h);
+            }
+            chain.reverse(); // chain[0] = head, chain[i+1] = preimage of chain[i]
+            chain
+        };
+        let (chain, brake_chain) = (chain_of(0x5A), chain_of(0xB7));
         Pool {
             svm,
             payer,
@@ -277,6 +311,7 @@ impl Pool {
             nfm: vec![],
             slot: 10_000,
             pause_chain: chain,
+            brake_chain,
             check_roots: true,
             dfee: 0,
             staged: Default::default(),
@@ -300,7 +335,7 @@ impl Pool {
         let size = 1 + 64 * tx.signatures.len() + msg.serialize().len();
         let accounts = msg.account_keys.len();
         match self.svm.send_transaction(tx) {
-            Ok(m) => Ok(Sent { cu: m.compute_units_consumed, size, accounts }),
+            Ok(m) => Ok(Sent { cu: m.compute_units_consumed, size, accounts, logs: m.logs }),
             Err(fl) => Err(Failed { err: fl.err, logs: fl.meta.logs }),
         }
     }
@@ -325,6 +360,38 @@ impl Pool {
     fn warp(&mut self, slot: u64) {
         self.slot = slot;
         self.svm.warp_to_slot(slot);
+    }
+    /// The Clock sysvar's unix_timestamp (the spend brake counts in it since D5, 2026-11-04).
+    fn now(&self) -> i64 {
+        let c: solana_clock::Clock = self.svm.get_sysvar();
+        c.unix_timestamp
+    }
+    /// Set the Clock sysvar's unix_timestamp, the slot unchanged.
+    fn set_time(&mut self, t: i64) {
+        let mut c: solana_clock::Clock = self.svm.get_sysvar();
+        c.unix_timestamp = t;
+        self.svm.set_sysvar(&c);
+    }
+    /// D5 (2026-11-04): a configuration change is due P_DELAY seconds after its proposal; move the clock there.
+    fn after_delay(&mut self, delay: u64) {
+        let t = self.now() + delay as i64;
+        self.set_time(t);
+    }
+    /// vp_pause (D7): the next pause link and the brake chain's current head.
+    fn pause_ix(&self, who: &Address, link: [u8; 32], brake_head: [u8; 32]) -> Instruction {
+        let mut a = link.to_vec();
+        a.extend_from_slice(&brake_head);
+        vp_ix("vp_pause", who, vec![AccountMeta::new(self.config(), false)], &a)
+    }
+    /// vp_brake (D7): the next brake link and the pause chain's current head; no flag.
+    fn brake_ix(&self, who: &Address, link: [u8; 32], pause_head: [u8; 32]) -> Instruction {
+        let mut a = link.to_vec();
+        a.extend_from_slice(&pause_head);
+        vp_ix("vp_brake", who, vec![AccountMeta::new(self.config(), false)], &a)
+    }
+    /// C_PAUSE_HEAD: the commitment to the two chains' heads.
+    fn commitment(&self) -> [u8; 32] {
+        self.data(&self.config())[vp::C_PAUSE_HEAD..vp::C_PAUSE_HEAD + 32].try_into().unwrap()
     }
     fn data(&self, a: &Address) -> Vec<u8> {
         self.svm.get_account(a).map(|x| x.data).unwrap_or_default()
@@ -375,7 +442,7 @@ impl Pool {
         for v in params {
             args.extend_from_slice(&v.to_le_bytes());
         }
-        args.extend_from_slice(&self.pause_chain[0]);
+        args.extend_from_slice(&vp::pause_commit(&self.pause_chain[0], &self.brake_chain[0]));
         args.extend_from_slice(&ROWS.to_le_bytes());
         args.extend_from_slice(&dfee.to_le_bytes());
         let rem = vec![
@@ -592,6 +659,20 @@ impl Pool {
             };
             self.must(&[ix], &[&rel], "verify_phase2_part");
         }
+        // D12: the aggregation, signed by the buffer authority (the relayer)
+        let mut accounts = vec![
+            AccountMeta::new(rel.pubkey(), true),
+            AccountMeta::new_readonly(buf.pubkey(), false),
+            AccountMeta::new(agg(&buf.pubkey()), false),
+            AccountMeta::new_readonly(system_id(), false),
+        ];
+        for fr in 0..NUM_RECEIPTS as u8 {
+            accounts.push(AccountMeta::new(rcpt(&buf.pubkey(), fr), false));
+        }
+        let ix = Instruction { program_id: verifier_id(), accounts, data: disc("aggregate_receipts").to_vec() };
+        let s = self.must(&[ix], &[&rel], "aggregate_receipts");
+        static ONCE: std::sync::Once = std::sync::Once::new();
+        ONCE.call_once(|| measure(&format!("aggregate_receipts (per-flow, 20 receipts) cu={} size={} accounts={}", s.cu, s.size, s.accounts)));
         buf.pubkey()
     }
 
@@ -614,8 +695,8 @@ impl Pool {
         let st = stage_pda(&who.pubkey());
         static ONCE: std::sync::Once = std::sync::Once::new();
         ONCE.call_once(|| {
-            let n = 1 + NUM_CHUNKS + NUM_FRAGMENTS + NUM_PARTS + b.len().div_ceil(800) + 1;
-            measure(&format!("relayer transactions per VJS with a per-flow buffer: init_buffer 1 + write_chunk {NUM_CHUNKS} + verify_fragment {NUM_FRAGMENTS} + verify_phase2_part {NUM_PARTS} + vp_stage_write {} ({} B) + vp_vjs 1 = {n}", b.len().div_ceil(800), b.len()));
+            let n = 1 + NUM_CHUNKS + NUM_FRAGMENTS + NUM_PARTS + 1 + b.len().div_ceil(800) + 1;
+            measure(&format!("relayer transactions per VJS with a per-flow buffer: init_buffer 1 + write_chunk {NUM_CHUNKS} + verify_fragment {NUM_FRAGMENTS} + verify_phase2_part {NUM_PARTS} + aggregate_receipts 1 + vp_stage_write {} ({} B) + vp_vjs 1 = {n}", b.len().div_ceil(800), b.len()));
         });
         for (k, chunk) in b.chunks(800).enumerate() {
             let mut args = ((k * 800) as u32).to_le_bytes().to_vec();
@@ -668,10 +749,9 @@ impl Pool {
             AccountMeta::new(*rent_to, false),
             AccountMeta::new_readonly(consumer(), false),
         ];
-        for fr in 0..NUM_RECEIPTS as u8 {
-            rem.push(AccountMeta::new(rcpt(buffer, fr), false));
-        }
-        // WP10c: the two reservations of the submitter's staged nullifiers follow the receipts
+        // D12: the one aggregate receipt
+        rem.push(AccountMeta::new(agg(buffer), false));
+        // WP10c: the two reservations of the submitter's staged nullifiers follow the aggregate
         if let Some([n1, n2]) = self.staged.borrow().get(who).copied() {
             rem.push(AccountMeta::new(self.res_pda(&n1), false));
             rem.push(AccountMeta::new(self.res_pda(&n2), false));
@@ -693,6 +773,98 @@ impl Pool {
         all.extend_from_slice(pre);
         all.push(ix);
         let r = self.send_raw(&all, &[&rel], &rel);
+        if r.is_ok() {
+            self.nfm[g as usize].insert_pair(&fl.nfs[0], &fl.nfs[1]);
+            let cur = self.cur_tree() as usize;
+            self.leaves[cur].push([f(pi[12]), f(pi[13]), f(pi[14]), f(pi[15])]);
+            self.leaves[cur].push([f(pi[16]), f(pi[17]), f(pi[18]), f(pi[19])]);
+        }
+        r
+    }
+
+    /// D12 + WP10c: a flow on a PUBLIC pool buffer (authority: the payer) leased by the relayer for 150 slots: the
+    /// lease (bond 10,000,000, its 20 receipts of nonce 1), 61 chunk writes, 16 fragments and 4 parts with the lease
+    /// record, then the lessee's aggregation. Returns the buffer (nonce 1).
+    fn upload_leased(&mut self, fl: &Flow) -> Address {
+        let buf = Keypair::new();
+        let (b, lr) = (buf.pubkey(), lease_pda(&buf.pubkey()));
+        let rel = self.relayer.insecure_clone();
+        let p = self.payer.pubkey();
+        let r = self.rent(BUFFER_BYTES);
+        let init = Instruction {
+            program_id: verifier_id(),
+            accounts: vec![AccountMeta::new(p, true), AccountMeta::new(b, true), AccountMeta::new(lr, false), AccountMeta::new_readonly(system_id(), false)],
+            data: disc("init_pool_buffer").to_vec(),
+        };
+        self.must(&[ix_create(&p, &b, r, BUFFER_BYTES as u64, &verifier_id()), init], &[&buf], "init pool buffer");
+        let rs: Vec<Address> = (0..NUM_RECEIPTS as u8).map(|f| lrcpt(&b, 1, f)).collect();
+        let mut acc = vec![AccountMeta::new(rel.pubkey(), true), AccountMeta::new(b, false), AccountMeta::new(lr, false), AccountMeta::new_readonly(system_id(), false)];
+        acc.extend(rs.iter().map(|k| AccountMeta::new(*k, false)));
+        let mut data = disc("lease").to_vec();
+        data.extend_from_slice(&10_000_000u64.to_le_bytes());
+        data.extend_from_slice(&150u64.to_le_bytes());
+        self.must(&[Instruction { program_id: verifier_id(), accounts: acc, data }], &[&rel], "lease");
+        for c in 0..NUM_CHUNKS {
+            let (a, e) = chunk_range::<S>(c);
+            let mut data = disc("write_chunk").to_vec();
+            data.push(c as u8);
+            data.extend_from_slice(&((e - a) as u32).to_le_bytes());
+            data.extend_from_slice(&fl.payload[a..e]);
+            let accounts = vec![AccountMeta::new(rel.pubkey(), true), AccountMeta::new(b, false), AccountMeta::new_readonly(lr, false)];
+            self.must(&[Instruction { program_id: verifier_id(), accounts, data }], &[&rel], "leased write_chunk");
+        }
+        for f in 0..NUM_FRAGMENTS as u8 {
+            let mut data = disc("verify_fragment").to_vec();
+            data.extend_from_slice(&fl.digest);
+            data.push(f);
+            let accounts = vec![
+                AccountMeta::new(self.payer.pubkey(), true),
+                AccountMeta::new_readonly(b, false),
+                AccountMeta::new(rs[f as usize], false),
+                AccountMeta::new_readonly(lr, false),
+            ];
+            self.must(&[Instruction { program_id: verifier_id(), accounts, data }], &[], "leased verify_fragment");
+        }
+        for part in 0..NUM_PARTS as u8 {
+            let mut data = disc("verify_phase2_part").to_vec();
+            for v in &fl.pi {
+                data.extend_from_slice(&v.to_le_bytes());
+            }
+            data.extend_from_slice(&rel.pubkey().to_bytes());
+            data.push(part);
+            let accounts = vec![
+                AccountMeta::new(rel.pubkey(), true),
+                AccountMeta::new_readonly(b, false),
+                AccountMeta::new(rs[NUM_FRAGMENTS + part as usize], false),
+                AccountMeta::new_readonly(lr, false),
+            ];
+            self.must(&[Instruction { program_id: verifier_id(), accounts, data }], &[&rel], "leased verify_phase2_part");
+        }
+        let mut accounts = vec![
+            AccountMeta::new(rel.pubkey(), true),
+            AccountMeta::new_readonly(b, false),
+            AccountMeta::new(lagg(&b, 1), false),
+            AccountMeta::new_readonly(system_id(), false),
+        ];
+        accounts.extend(rs.iter().map(|k| AccountMeta::new(*k, false)));
+        accounts.push(AccountMeta::new_readonly(lr, false));
+        self.must(&[Instruction { program_id: verifier_id(), accounts, data: disc("aggregate_receipts").to_vec() }], &[&rel], "leased aggregate_receipts");
+        b
+    }
+
+    /// vp_vjs of the relayer on a leased buffer (nonce 1): the leased aggregate where the per-flow one goes, then
+    /// the lease record, then the reservations. `edit` changes the account list before sending (refusal cases).
+    fn submit_leased(&mut self, fl: &Flow, buffer: &Address, recipient: &Address, edit: &dyn Fn(&mut Vec<AccountMeta>)) -> Result<Sent, Failed> {
+        let rel = self.relayer.insecure_clone();
+        let pi = fl.pi;
+        let g = pi[38];
+        self.stage(&rel, &pi, fl.row, g, &fl.nfs);
+        let mut ix = self.vjs_ix(&rel.pubkey(), g, recipient, buffer, &rel.pubkey());
+        let at = ix.accounts.iter().position(|a| a.pubkey == agg(buffer)).expect("the aggregate");
+        ix.accounts[at] = AccountMeta::new(lagg(buffer, 1), false);
+        ix.accounts.insert(at + 1, AccountMeta::new(lease_pda(buffer), false));
+        edit(&mut ix.accounts);
+        let r = self.send_raw(&[ix_cu(CU_LIMIT), ix], &[&rel], &rel);
         if r.is_ok() {
             self.nfm[g as usize].insert_pair(&fl.nfs[0], &fl.nfs[1]);
             let cur = self.cur_tree() as usize;
@@ -876,6 +1048,21 @@ fn x_of(inp: &Input, sk: &D4) -> [u64; 4] {
     limbs(&inp.x(&native::nk(sk)))
 }
 
+/// Lane ext4: the pool's copy of the verifier's buffer layout and receipt
+/// count (value_pool/mod.rs) is compact-v2's for the verifier's shape V61, and
+/// the receipt count is the verifier's fragments plus its phase-2 parts.
+#[test]
+fn the_pool_buffer_layout_and_receipt_count_are_the_verifiers() {
+    use p01_compact_v2::envelope::buf_record;
+    assert_eq!(vp::BUF_SIZE, BUFFER_BYTES);
+    assert_eq!((vp::BUF_REC0, vp::BUF_REC1), (buf_record::<S>(0), buf_record::<S>(1)));
+    assert_eq!(vp::BUF_REC1 + vp::REC_LEN, vp::BUF_SIZE);
+    assert_eq!(vp::N_RCPT, NUM_RECEIPTS);
+    // D12: the pool transaction names the one aggregate receipt
+    assert_eq!(vp::N_AGG, 1);
+    assert_eq!(<S as Shape>::PROOF_BYTES, 230_144);
+}
+
 // =====================================================================================
 
 /// The whole flow; the pool transactions land (phase 2 by CPI to the real verifier).
@@ -910,16 +1097,21 @@ fn value_pool_end_to_end() {
     pl.refused(&two, &[&alice], code::ONE_DEPOSIT, "two deposits in one transaction");
     let ix = pl.deposit_ix(&alice.pubkey(), 5_000_000, [vp::GL_P, 0, 0, 0]);
     pl.refused(&[ix], &[&alice], 9107, "non-canonical X");
-    // pause with a wrong preimage, then a real pause
-    let cfg = pl.config();
-    let pause = |pre: [u8; 32], who: &Address| vp_ix("vp_pause", who, vec![AccountMeta::new(cfg, false)], &pre);
-    pl.refused(&[pause([9u8; 32], &alice.pubkey())], &[&alice], code::PAUSE_PRE, "pause wrong preimage");
-    let pre1 = pl.pause_chain[1];
-    pl.must(&[pause(pre1, &alice.pubkey())], &[&alice], "pause");
+    // pause with a wrong preimage, then a real pause (D7: the pause chain's link and the brake chain's head)
+    let bh0 = pl.brake_chain[0];
+    let ix = pl.pause_ix(&alice.pubkey(), [9u8; 32], bh0);
+    pl.refused(&[ix], &[&alice], code::PAUSE_PRE, "pause wrong preimage");
+    let ix = pl.pause_ix(&alice.pubkey(), pl.brake_chain[1], bh0);
+    pl.refused(&[ix], &[&alice], code::PAUSE_PRE, "a brake link in vp_pause");
+    let ix = pl.pause_ix(&alice.pubkey(), pl.pause_chain[1], pl.brake_chain[1]);
+    pl.refused(&[ix], &[&alice], code::PAUSE_PRE, "vp_pause with a wrong brake head");
+    let ix = pl.pause_ix(&alice.pubkey(), pl.pause_chain[1], bh0);
+    pl.must(&[ix], &[&alice], "pause");
+    assert_eq!(pl.commitment(), vp::pause_commit(&pl.pause_chain[1], &bh0), "the pause link is consumed, the brake head kept");
     let ix = pl.deposit_ix(&alice.pubkey(), 5_000_000, [1, 2, 3, 4]);
     pl.refused(&[ix], &[&alice], code::PAUSED, "deposit while paused");
-    let pre2 = pl.pause_chain[2];
-    let sp = pl.must(&[pause(pre2, &alice.pubkey())], &[&alice], "resume");
+    let ix = pl.pause_ix(&alice.pubkey(), pl.pause_chain[2], bh0);
+    let sp = pl.must(&[ix], &[&alice], "resume");
     measure(&format!("vp_pause cu={}", sp.cu));
 
     // the 0.005 SOL door: accepted
@@ -1047,6 +1239,29 @@ fn value_pool_end_to_end() {
         let ix = pl.vjs_ix(&mallory.pubkey(), 0, &none, &buf1, &rel);
         assert!(pl.send_raw(&[ix_cu(CU_LIMIT), ix], &[&mallory], &mallory).is_err(), "submitter not the signer");
     }
+    // D12: the pool transaction naming an aggregate the verifier did not write for this statement and buffer:
+    // another flow's aggregate (buf_dup's, a real aggregate of another buffer and statement), and an address
+    // nothing was written at. Both refused by the verifier's finalize through the CPI (Aggregate, 6031).
+    for (what, other) in [("another flow's aggregate", agg(&buf_dup)), ("an aggregate never written", agg(&Keypair::new().pubkey()))] {
+        let relk = pl.relayer.insecure_clone();
+        pl.stage(&relk, &fl1.pi, row0, 0, &fl1.nfs);
+        let mut ix = pl.vjs_ix(&rel, 0, &none, &buf1, &rel);
+        let at = ix.accounts.iter().position(|a| a.pubkey == agg(&buf1)).expect("vp_vjs names buf1's aggregate");
+        ix.accounts[at] = AccountMeta::new(other, false);
+        let e = pl.send_raw(&[ix_cu(CU_LIMIT), ix], &[&relk], &relk).err().expect(what);
+        assert_eq!(e.code(), Some(6031), "{what}: {:?} {:#?}", e.err, &e.logs[e.logs.len().saturating_sub(6)..]);
+    }
+    // WP10c + D12: a per-flow vp_vjs that stops after its aggregate (no reservations): the CPI forwards exactly the
+    // aggregate (a per-flow buffer has no lease record), finalize passes, and the reservation rule refuses (9148).
+    {
+        let relk = pl.relayer.insecure_clone();
+        pl.stage(&relk, &fl1.pi, row0, 0, &fl1.nfs);
+        let mut ix = pl.vjs_ix(&rel, 0, &none, &buf1, &rel);
+        let at = ix.accounts.iter().position(|a| a.pubkey == agg(&buf1)).unwrap();
+        ix.accounts.truncate(at + 1);
+        let e = pl.send_raw(&[ix_cu(CU_LIMIT), ix], &[&relk], &relk).err().expect("no reservations");
+        assert_eq!(e.code(), Some(9148), "no reservations: {:?} {:#?}", e.err, &e.logs[e.logs.len().saturating_sub(6)..]);
+    }
     // ext mismatch through the records: fl1's proof with other records in its buffer
     {
         let buf_rec = pl.upload(&fl1, Some(&records("other")));
@@ -1126,11 +1341,118 @@ fn value_pool_end_to_end() {
     });
     assert_eq!(pl.submit(&fl2, &buf2, &fl2.pi.clone(), &carol.pubkey()).err().unwrap().code(), Some(code::LIMIT_OUT), "L_out");
     pl.patch(&cfgk, |d| d.copy_from_slice(&saved));
+    // g is the current tree: the cur account must be that tree (ix.rs:686-687), another account is refused
+    {
+        let relk = pl.relayer.insecure_clone();
+        let g2 = fl2.pi[38];
+        assert_eq!(g2, pl.cur_tree());
+        pl.stage(&relk, &fl2.pi, fl2.row, g2, &fl2.nfs);
+        let mut ix = pl.vjs_ix(&rel, g2, &carol.pubkey(), &buf2, &rel);
+        assert_eq!(ix.accounts[9].pubkey, tree_pda(0, g2));
+        ix.accounts[9] = AccountMeta::new(Keypair::new().pubkey(), false);
+        let e = pl.send_raw(&[ix_cu(CU_LIMIT), ix], &[&relk], &relk).err().expect("a cur account that is not the current tree");
+        assert_eq!(e.code(), Some(code::ACCOUNT), "cur is not g's tree: {:?}", e.err);
+    }
+
+    // ---- spend brake (2026-11-03; D7 2026-11-04: its own chain, the state alone decides, every call consumes) ----
+    // It counts in unix seconds since D5 (2026-11-04). This suite's clock reads 0 up to here; the brake runs on a
+    // 2026 clock: the unix_timestamp devnet checkpoint row 8,715 recorded (read 2026-11-03).
+    let t0: i64 = 1_793_746_844;
+    pl.set_time(t0);
+    let op = Keypair::new();
+    pl.svm.airdrop(&op.pubkey(), 1_000_000_000).unwrap();
+    let thief = Keypair::new();
+    pl.svm.airdrop(&thief.pubkey(), 1_000_000_000).unwrap();
+    let paused_word = |pl: &Pool| rd(&pl.data(&cfgk), vp::C_PAUSED);
+    let (ph, bc) = (pl.pause_chain[2], pl.brake_chain.clone());
+    let ix = pl.brake_ix(&op.pubkey(), [7u8; 32], ph);
+    pl.refused(&[ix], &[&op], code::PAUSE_PRE, "brake with a wrong preimage");
+    let ix = pl.brake_ix(&op.pubkey(), bc[2], ph);
+    pl.refused(&[ix], &[&op], code::PAUSE_PRE, "brake skipping a link");
+    let ix = pl.brake_ix(&op.pubkey(), pl.pause_chain[3], ph);
+    pl.refused(&[ix], &[&op], code::PAUSE_PRE, "a pause link in vp_brake");
+    let ix = pl.brake_ix(&op.pubkey(), bc[1], pl.pause_chain[1]);
+    pl.refused(&[ix], &[&op], code::PAUSE_PRE, "vp_brake with a stale pause head");
+    // front-run: the holder's call, copied and landed first by someone else, does what the holder meant, once
+    let holders = pl.brake_ix(&op.pubkey(), bc[1], ph);
+    let copied = pl.brake_ix(&thief.pubkey(), bc[1], ph);
+    let sb = pl.must(&[copied], &[&thief], "the copied link lands first: it engages, as the holder meant");
+    measure(&format!("vp_brake engage cu={}", sb.cu));
+    assert!(sb.logs.iter().any(|l| l.contains(&format!("vp_brake: engaged until {}", t0 as u64 + vp::BRAKE_SECS))), "{:?}", sb.logs);
+    pl.refused(&[holders], &[&op], code::PAUSE_PRE, "the holder's own call after it: the link is consumed");
+    let w = paused_word(&pl);
+    assert_eq!(w & vp::DEPOSITS_PAUSED, 0, "the brake leaves deposits open");
+    assert_eq!(w >> 1, t0 as u64 + vp::BRAKE_SECS, "the brake ends BRAKE_SECS after the engage time");
+    assert_eq!(pl.commitment(), vp::pause_commit(&ph, &bc[1]), "the brake link is consumed, the pause head kept");
+    assert_eq!(pl.submit(&fl2, &buf2, &fl2.pi.clone(), &carol.pubkey()).err().unwrap().code(), Some(code::SPEND_BRAKE), "exit while braked");
+    // ten minutes later (the slot unchanged: the brake reads the clock, not the slot)
+    let t1 = t0 + 600;
+    pl.set_time(t1);
+    assert_eq!(pl.submit(&fl2, &buf2, &fl2.pi.clone(), &carol.pubkey()).err().unwrap().code(), Some(code::SPEND_BRAKE), "exit while braked, ten minutes in");
+    // a call that fails for a reason other than the state (here a stale pause head) puts its link in the clear;
+    // whoever lands that link first gets the effect the state gives it, which is the holder's: a release
+    let ix = pl.brake_ix(&op.pubkey(), bc[2], pl.pause_chain[1]);
+    pl.refused(&[ix], &[&op], code::PAUSE_PRE, "a release with a stale pause head: refused, its link now public");
+    let ix = pl.brake_ix(&thief.pubkey(), bc[2], ph);
+    let sr = pl.must(&[ix], &[&thief], "the public link landed by another: it releases, as the holder meant");
+    measure(&format!("vp_brake release cu={}", sr.cu));
+    assert_eq!(paused_word(&pl) >> 1, t1 as u64, "release ends the brake at the current time");
+    // in the cooldown a call changes nothing, says so, and consumes its link
+    let w = paused_word(&pl);
+    let ix = pl.brake_ix(&op.pubkey(), bc[3], ph);
+    let sc = pl.must(&[ix], &[&op], "a call in the cooldown");
+    measure(&format!("vp_brake in the cooldown (no change) cu={}", sc.cu));
+    assert!(sc.logs.iter().any(|l| l.contains(&format!("vp_brake: cooldown until {}, no change", t1 as u64 + vp::BRAKE_SECS))), "{:?}", sc.logs);
+    assert_eq!(paused_word(&pl), w, "no change in the cooldown");
+    assert_eq!(pl.commitment(), vp::pause_commit(&ph, &bc[3]), "the cooldown call consumed its link");
+    let ix = pl.brake_ix(&op.pubkey(), bc[3], ph);
+    pl.refused(&[ix], &[&op], code::PAUSE_PRE, "the same link twice");
+    // the cooldown ends BRAKE_SECS after the release, exact to the second
+    pl.set_time(t1 + vp::BRAKE_SECS as i64 - 1);
+    let ix = pl.brake_ix(&op.pubkey(), bc[4], ph);
+    pl.must(&[ix], &[&op], "a call one second before the end of the cooldown");
+    assert_eq!(paused_word(&pl), w, "still the cooldown one second before its end");
+    let t2 = t1 + vp::BRAKE_SECS as i64;
+    pl.set_time(t2);
+    let ix = pl.brake_ix(&op.pubkey(), bc[5], ph);
+    pl.must(&[ix], &[&op], "a call at the end of the cooldown");
+    assert_eq!(paused_word(&pl) >> 1, t2 as u64 + vp::BRAKE_SECS, "engaged again at the end of the cooldown");
+    let ix = pl.brake_ix(&op.pubkey(), bc[6], ph);
+    pl.must(&[ix], &[&op], "release");
+    assert_eq!(paused_word(&pl) >> 1, t2 as u64);
+    // a leaked deeper link: its holder reaches the next link by hashing, and can only step the brake as the state
+    // says (here the cooldown: no change), once; and a brake link opens no deposit pause
+    let mut x = bc[9];
+    while sha(&x) != bc[6] {
+        x = sha(&x);
+    }
+    assert_eq!(x, bc[7]);
+    let w = paused_word(&pl);
+    let ix = pl.pause_ix(&thief.pubkey(), x, bc[6]);
+    pl.refused(&[ix], &[&thief], code::PAUSE_PRE, "a leaked brake link in vp_pause");
+    let ix = pl.brake_ix(&thief.pubkey(), x, ph);
+    pl.must(&[ix], &[&thief], "a leaked brake link in the cooldown");
+    assert_eq!(paused_word(&pl), w, "a leaked link in the cooldown changes nothing");
+    // the deposit pause toggles bit 0 only: the brake's end time survives it
+    let ix = pl.pause_ix(&op.pubkey(), pl.pause_chain[3], bc[7]);
+    pl.must(&[ix], &[&op], "deposit pause over a released brake");
+    assert_eq!(paused_word(&pl), w | 1);
+    let ix = pl.pause_ix(&op.pubkey(), pl.pause_chain[4], bc[7]);
+    pl.must(&[ix], &[&op], "deposit resume");
+    assert_eq!(paused_word(&pl), w);
+    assert_eq!(pl.commitment(), vp::pause_commit(&pl.pause_chain[4], &bc[7]));
 
     let s2 = pl.submit(&fl2, &buf2, &fl2.pi.clone(), &carol.pubkey()).unwrap_or_else(|e| panic!("vjs 2: {:?} {:#?}", e.err, &e.logs[e.logs.len().saturating_sub(16)..]));
     measure(&format!("vp_vjs exit (different gaps) cu={} size={} accounts={}", s2.cu, s2.size, s2.accounts));
     assert_eq!(pl.bal(&carol.pubkey()), vexit, "the exit pays V_exit");
     assert_eq!(pl.monitor(), (0, 0), "monitor after the exit");
+    // the limiter after the exit: this epoch's payouts and fees grow by V_exit and F (ix.rs:782-784)
+    {
+        let e2 = pl.slot / params[vp::P_E];
+        let (lp0, lf0) = if rd(&saved, vp::C_LIM_EPOCH) == e2 { (rd(&saved, vp::C_LIM_PAY), rd(&saved, vp::C_LIM_FEE)) } else { (0, 0) };
+        let c = pl.data(&cfgk);
+        assert_eq!((rd(&c, vp::C_LIM_EPOCH), rd(&c, vp::C_LIM_PAY), rd(&c, vp::C_LIM_FEE)), (e2, lp0 + vexit, lf0 + f_), "the limiter after the exit");
+    }
 
     // ---- donation step: 1 lamport to the vault and to the pot; everything still runs ----
     let p = pl.payer.pubkey();
@@ -1149,9 +1471,65 @@ fn value_pool_end_to_end() {
     let w3 = Witness { sk: sk_a, inputs: [vjs::dummy_input("wp8-d3"), in_chg], outputs: [out_d, out_c2], delta: 0 };
     pl.warp(pl.row(row2).2 + 3);
     let fl3 = pl.prove("pay-2", w3, row2, 0, none);
-    let buf3 = pl.upload(&fl3, None);
-    let s3 = pl.submit(&fl3, &buf3, &fl3.pi.clone(), &none).unwrap_or_else(|e| panic!("vjs 3: {:?} {:#?}", e.err, &e.logs[e.logs.len().saturating_sub(16)..]));
-    measure(&format!("vp_vjs internal after donation cu={}", s3.cu));
+    // D12 + WP10c: this flow runs on a public pool buffer leased by the relayer, so the pool's own suite lands a
+    // leased flow: the leased aggregate, then the lease record, then the reservations.
+    let buf3 = pl.upload_leased(&fl3);
+    let lr3 = lease_pda(&buf3);
+    // T7 merge (2026-11-04): spend-brake's checks, moved from its per-flow upload onto this leased flow. A leased
+    // submission that passes every lease check meets the brake as its only refusal.
+    // spend brake: its end time ends it with no call, exact to the second (end patched one second ahead)
+    let cfgk = pl.config();
+    let w = rd(&pl.data(&cfgk), vp::C_PAUSED);
+    let soon = pl.now() as u64 + 1;
+    pl.patch(&cfgk, |d| d[vp::C_PAUSED..vp::C_PAUSED + 8].copy_from_slice(&((soon << 1) | (w & 1)).to_le_bytes()));
+    assert_eq!(pl.submit_leased(&fl3, &buf3, &none, &|_| {}).err().unwrap().code(), Some(code::SPEND_BRAKE), "internal payment one second before the brake's end");
+    // a negative clock: the vjs gate and vp_brake refuse it with BrakeState (the link is not consumed)
+    pl.set_time(-1);
+    assert_eq!(pl.submit_leased(&fl3, &buf3, &none, &|_| {}).err().unwrap().code(), Some(code::BRAKE_STATE), "a VJS under a negative clock");
+    let opn = Keypair::new();
+    pl.svm.airdrop(&opn.pubkey(), 1_000_000_000).unwrap();
+    let c_before = pl.commitment();
+    let ix = pl.brake_ix(&opn.pubkey(), pl.brake_chain[8], pl.pause_chain[4]);
+    pl.refused(&[ix], &[&opn], code::BRAKE_STATE, "vp_brake under a negative clock");
+    assert_eq!(pl.commitment(), c_before, "the link is not consumed");
+    pl.set_time(soon as i64);
+    // without the lease record (the per-flow layout), or naming the per-flow aggregate address: refused
+    let e = pl
+        .submit_leased(&fl3, &buf3, &none, &|a| {
+            let i = a.iter().position(|m| m.pubkey == lr3).unwrap();
+            a.remove(i);
+        })
+        .err()
+        .expect("no lease record");
+    assert!(e.code().is_some(), "no lease record: {:?}", e.err);
+    let e = pl
+        .submit_leased(&fl3, &buf3, &none, &|a| {
+            let i = a.iter().position(|m| m.pubkey == lagg(&buf3, 1)).unwrap();
+            a[i] = AccountMeta::new(agg(&buf3), false);
+        })
+        .err()
+        .expect("per-flow aggregate");
+    assert_eq!(e.code(), Some(6031), "the per-flow aggregate of a leased buffer: {:?}", e.err);
+    let rel_before3 = pl.bal(&rel);
+    let agg_rent3 = pl.bal(&lagg(&buf3, 1));
+    assert_eq!(agg_rent3, pl.rent(105), "the leased aggregate's rent");
+    // v_out = 0: the recipient account is not bound (ext takes zeros, ix.rs:719), so any account may stand there
+    let stranger3 = Keypair::new().pubkey();
+    let s3 = pl.submit_leased(&fl3, &buf3, &stranger3, &|_| {}).unwrap_or_else(|e| panic!("vjs 3: {:?} {:#?}", e.err, &e.logs[e.logs.len().saturating_sub(16)..]));
+    measure(&format!("vp_vjs internal after donation, on a leased pool buffer cu={} size={} accounts={}", s3.cu, s3.size, s3.accounts));
+    assert_eq!(pl.bal(&lagg(&buf3, 1)), 0, "the leased aggregate closed");
+    assert_eq!(pl.bal(&stranger3), 0, "v_out = 0 pays nobody");
+    assert!(pl.bal(&buf3) > 0, "the pool buffer stays, free for the next lease");
+    // the lessee gets its share of F, the bond and the aggregate's rent back (and the reservations' rent and bonds);
+    // it paid the stage writes, the reservation and the pool transaction
+    assert!(pl.bal(&rel) + 100_000 >= rel_before3 + (f_ - 938) + 10_000_000 + agg_rent3, "lessee repaid");
+    let mut acc = vec![AccountMeta::new(rel, true), AccountMeta::new(buf3, false), AccountMeta::new(lr3, false), AccountMeta::new_readonly(system_id(), false)];
+    acc.extend((0..NUM_RECEIPTS as u8).map(|f| AccountMeta::new(lrcpt(&buf3, 2, f), false)));
+    let mut data = disc("lease").to_vec();
+    data.extend_from_slice(&10_000_000u64.to_le_bytes());
+    data.extend_from_slice(&150u64.to_le_bytes());
+    let relk = pl.relayer.insecure_clone();
+    pl.must(&[Instruction { program_id: verifier_id(), accounts: acc, data }], &[&relk], "the buffer leased again: the pool tx released it");
     assert_eq!(pl.monitor(), (1, 1));
     pl.flush_all();
 
@@ -1196,13 +1574,71 @@ fn value_pool_end_to_end() {
     good[vp::P_VEXIT] = 1_500_000;
     let sprop = prop(&mut pl, good, &auth).unwrap();
     measure(&format!("vp_config_propose cu={}", sprop.cu));
+    let t_prop = pl.now() as u64;
+    assert_eq!(rd(&pl.data(&pl.config()), vp::C_PEND_AT), t_prop + params[vp::P_DELAY], "due P_DELAY seconds after the proposal");
     let apply = |pl: &Pool| vp_ix("vp_config_apply", &pl.payer.pubkey(), vec![AccountMeta::new(pl.config(), false)], &[]);
     let ix = apply(&pl);
     pl.refused(&[ix], &[], code::CONFIG_DELAY, "apply before the delay");
-    pl.warp(pl.slot + params[vp::P_DELAY]);
+    // D5: the delay is in seconds; slots alone never make it due
+    let slot0 = pl.slot;
+    pl.warp(slot0 + params[vp::P_DELAY]);
     let ix = apply(&pl);
-    let sa = pl.must(&[ix], &[], "apply after the delay");
+    pl.refused(&[ix], &[], code::CONFIG_DELAY, "P_DELAY slots later, the clock unchanged");
+    pl.set_time((t_prop + params[vp::P_DELAY] - 1) as i64);
+    let ix = apply(&pl);
+    pl.refused(&[ix], &[], code::CONFIG_DELAY, "apply one second before the delay");
+    // a pending time that is a slot (written before D5) is never applied, however late the clock
+    let pend_off = vp::C_PEND_AT;
+    let at = rd(&pl.data(&pl.config()), pend_off);
+    for legacy in [518_393_453u64, vp::PEND_AT_MIN - 1] {
+        pl.patch(&pl.config(), |d| d[pend_off..pend_off + 8].copy_from_slice(&legacy.to_le_bytes()));
+        let ix = apply(&pl);
+        pl.refused(&[ix], &[], code::CONFIG_DELAY, "a pre-D5 pending slot");
+    }
+    pl.patch(&pl.config(), |d| d[pend_off..pend_off + 8].copy_from_slice(&at.to_le_bytes()));
+    pl.set_time((t_prop + params[vp::P_DELAY]) as i64);
+    let ix = apply(&pl);
+    let sa = pl.must(&[ix], &[], "apply at the delay, to the second");
     measure(&format!("vp_config_apply cu={}", sa.cu));
+    assert_eq!(rd(&pl.data(&pl.config()), vp::C_PEND_AT), 0);
+    let ix = apply(&pl);
+    pl.refused(&[ix], &[], code::CONFIG_DELAY, "nothing pending");
+    // the bound: P_DELAY at most 30 days; a clock before 2026 (or negative) cannot propose
+    let mut over = good;
+    over[vp::P_DELAY] = vp::P_DELAY_MAX + 1;
+    assert_eq!(prop(&mut pl, over, &auth).err().unwrap().code(), Some(code::CONFIG), "P_DELAY above 30 days");
+    let mut at_max = good;
+    at_max[vp::P_DELAY] = vp::P_DELAY_MAX;
+    prop(&mut pl, at_max, &auth).unwrap();
+    let now_t = pl.now();
+    for t in [vp::PEND_AT_MIN as i64 - 1, -1, i64::MIN] {
+        pl.set_time(t);
+        assert_eq!(prop(&mut pl, good, &auth).err().unwrap().code(), Some(code::CONFIG_DELAY), "a proposal under a clock before 2026");
+    }
+    pl.set_time(now_t);
+    prop(&mut pl, good, &auth).unwrap(); // replaces the 30-day proposal (same params as applied)
+
+    // ---- spend brake: exactly at the end of the cooldown, to the second (end patched) ----
+    let cfgk = pl.config();
+    let w = rd(&pl.data(&cfgk), vp::C_PAUSED);
+    let now = pl.now() as u64;
+    let end = now - vp::BRAKE_SECS;
+    let op = Keypair::new();
+    pl.svm.airdrop(&op.pubkey(), 1_000_000_000).unwrap();
+    let ph = pl.pause_chain[4];
+    pl.patch(&cfgk, |d| d[vp::C_PAUSED..vp::C_PAUSED + 8].copy_from_slice(&(((end + 1) << 1) | (w & 1)).to_le_bytes()));
+    let ix = pl.brake_ix(&op.pubkey(), pl.brake_chain[8], ph);
+    pl.must(&[ix], &[&op], "a call one second before the end of the cooldown");
+    assert_eq!(rd(&pl.data(&cfgk), vp::C_PAUSED) >> 1, end + 1, "no change one second before the end of the cooldown");
+    pl.patch(&cfgk, |d| d[vp::C_PAUSED..vp::C_PAUSED + 8].copy_from_slice(&((end << 1) | (w & 1)).to_le_bytes()));
+    let ix = pl.brake_ix(&op.pubkey(), pl.brake_chain[9], ph);
+    pl.must(&[ix], &[&op], "a call exactly at the end of the cooldown");
+    assert_eq!(rd(&pl.data(&cfgk), vp::C_PAUSED) >> 1, now + vp::BRAKE_SECS, "engaged");
+    // deposits stay open while spends are braked
+    pl.deposit(&alice, 5_000_000, [6, 6, 6, 6]).expect("a deposit while the spend brake is engaged");
+    let ix = pl.brake_ix(&op.pubkey(), pl.brake_chain[10], ph);
+    pl.must(&[ix], &[&op], "release");
+    assert_eq!(rd(&pl.data(&cfgk), vp::C_PAUSED) >> 1, now);
 
     // ---- queue full: 1,024 unflushed entries (head patched back) ----
     let qk = pl.queue;
@@ -1265,12 +1701,13 @@ fn treasury_run(tag: &str, share: u64) -> ShareRun {
     let treasury = Address::from_str(TREASURY).unwrap();
     pl.svm.airdrop(&treasury, 1_000_000_000).unwrap();
     if share > 0 {
+        pl.set_time(T2026);
         let auth = pl.payer.insecure_clone();
         let ix = propose_ix(&pl, &auth.pubkey(), params, share);
         pl.must(&[ix], &[&auth], "propose share");
         assert_eq!(rd(&pl.data(&pl.config()), vp::C_TSHARE), 0, "{tag}: not active before apply");
         assert_eq!(rd(&pl.data(&pl.config()), vp::C_TSHARE_PEND), share);
-        pl.warp(pl.slot + params[vp::P_DELAY]);
+        pl.after_delay(params[vp::P_DELAY]);
         let ix = vp_ix("vp_config_apply", &pl.payer.pubkey(), vec![AccountMeta::new(pl.config(), false)], &[]);
         pl.must(&[ix], &[], "apply share");
         assert_eq!(rd(&pl.data(&pl.config()), vp::C_TSHARE), share, "{tag}: active after apply");
@@ -1329,6 +1766,7 @@ fn value_pool_treasury_share() {
     let f_ = params[vp::P_F];
     // the bound: above F - 2 kappa refused at the proposal; F - 2 kappa itself accepted; not the authority refused
     let mut pl = fresh_pool();
+    pl.set_time(T2026);
     let auth = pl.payer.insecure_clone();
     let ix = propose_ix(&pl, &auth.pubkey(), params, f_ - 2 * vp::KAPPA + 1);
     pl.refused(&[ix], &[&auth], code::CONFIG, "share above F - 2 kappa");
@@ -1389,6 +1827,9 @@ fn treasury_run_patched(tag: &str, share: u64) -> Option<u32> {
     ix.accounts.push(AccountMeta::new(treasury, false));
     pl.send_raw(&[ix_cu(CU_LIMIT), ix], &[&rel], &rel).err().map(|e| e.code().unwrap_or(0))
 }
+
+/// A 2026 clock: the unix_timestamp devnet checkpoint row 8,715 recorded (read 2026-11-03).
+const T2026: i64 = 1_793_746_844;
 
 fn fresh_pool() -> Pool {
     let mut pl = Pool::new();
@@ -1590,14 +2031,89 @@ fn value_pool_expire_lease_surplus() {
     pl.warp(to);
     let pot = pl.pot();
     let pot_before = pl.bal(&pot);
+    // D12: the pool forwards what follows its 6 accounts (up to N_RCPT); one receipt of a flow never aggregated is
+    // neither its aggregate nor its 20 receipts, so the verifier refuses it.
+    {
+        let mut ix = exp_ix(&pl);
+        ix.accounts.truncate(ix.accounts.len() - (NUM_RECEIPTS - 1));
+        assert!(pl.send(&[ix], &[]).is_err(), "expire_lease with one receipt of an unaggregated lease");
+        assert_eq!(pl.bal(&pot), pot_before);
+        let mut ix = exp_ix(&pl);
+        ix.accounts.truncate(ix.accounts.len() - NUM_RECEIPTS);
+        assert!(pl.send(&[ix], &[]).is_err(), "expire_lease with nothing after the 6 accounts");
+    }
     let ix = exp_ix(&pl);
     let s = pl.must(&[ix], &[], "expire_lease after expiry");
     let moved = pl.bal(&pot) - pot_before;
     let surplus = rd(&pl.data(&pot), vp::POT_SURPLUS);
-    measure(&format!("vp_expire_lease cu={} moved {moved} lamports to the pot (bond 10,000,000 + 11 receipts' rent), surplus {surplus}", s.cu));
+    measure(&format!("vp_expire_lease cu={} moved {moved} lamports to the pot (bond 10,000,000 + {} receipts' rent), surplus {surplus}", s.cu, vp::N_RCPT));
     assert_eq!(surplus, moved);
     assert!(moved > 10_000_000);
     assert_eq!(pl.monitor(), (0, 0), "monitor after expire_lease");
+
+    // D12: an AGGREGATED lease expired through the pool. Lease 2 of the same buffer; its 20 receipts are marked
+    // verified with one transcript state in place (the aggregation reads only that; the proofs are the verifier
+    // suite's), the lessee aggregates, the lease expires: the pool forwards the one aggregate that follows its 6
+    // accounts, and the verifier sends the bond and the aggregate's rent to the pot.
+    let mut acc2 = vec![
+        AccountMeta::new(rel.pubkey(), true),
+        AccountMeta::new(bk, false),
+        AccountMeta::new(lease_rec, false),
+        AccountMeta::new_readonly(system_id(), false),
+    ];
+    let rs2: Vec<Address> = (0..NUM_RECEIPTS as u8).map(|fr| lrc(2, fr)).collect();
+    acc2.extend(rs2.iter().map(|k| AccountMeta::new(*k, false)));
+    let mut data = disc("lease").to_vec();
+    data.extend_from_slice(&10_000_000u64.to_le_bytes());
+    data.extend_from_slice(&150u64.to_le_bytes());
+    pl.must(&[Instruction { program_id: verifier_id(), accounts: acc2, data }], &[&rel], "lease 2");
+    for k in &rs2 {
+        pl.patch(k, |d| {
+            d[41] = 1;
+            d[48..80].copy_from_slice(&[7u8; 32]);
+        });
+    }
+    let lagg = move |n: u64| Address::find_program_address(&[b"p01v2-lagg", bk.as_ref(), &n.to_le_bytes()], &verifier_id()).0;
+    let mut acc3 = vec![
+        AccountMeta::new(rel.pubkey(), true),
+        AccountMeta::new_readonly(bk, false),
+        AccountMeta::new(lagg(2), false),
+        AccountMeta::new_readonly(system_id(), false),
+    ];
+    acc3.extend(rs2.iter().map(|k| AccountMeta::new(*k, false)));
+    acc3.push(AccountMeta::new_readonly(lease_rec, false));
+    pl.must(&[Instruction { program_id: verifier_id(), accounts: acc3, data: disc("aggregate_receipts").to_vec() }], &[&rel], "aggregate lease 2");
+    let agg_rent = pl.bal(&lagg(2));
+    assert_eq!(agg_rent, pl.rent(105), "the aggregate's rent");
+    let exp2 = |pl: &Pool, tail: &[Address]| {
+        let mut rem = vec![
+            AccountMeta::new_readonly(pl.config(), false),
+            AccountMeta::new(pl.pot(), false),
+            AccountMeta::new_readonly(verifier_id(), false),
+            AccountMeta::new_readonly(bk, false),
+            AccountMeta::new(lease_rec, false),
+            AccountMeta::new_readonly(consumer(), false),
+        ];
+        rem.extend(tail.iter().map(|k| AccountMeta::new(*k, false)));
+        vp_ix("vp_expire_lease", &pl.payer.pubkey(), rem, &[])
+    };
+    let to = pl.slot + 151;
+    pl.warp(to);
+    let pot_before = pl.bal(&pot);
+    // The closed receipts, or the aggregate of another nonce (never written): refused, nothing moves.
+    let ix = exp2(&pl, &rs2);
+    assert!(pl.send(&[ix], &[]).is_err(), "expire an aggregated lease with its closed receipts");
+    let ix = exp2(&pl, &[lagg(1)]);
+    assert!(pl.send(&[ix], &[]).is_err(), "expire with another nonce's aggregate");
+    assert_eq!(pl.bal(&pot), pot_before);
+    let ix = exp2(&pl, &[lagg(2)]);
+    let s = pl.must(&[ix], &[], "expire an aggregated lease");
+    let moved2 = pl.bal(&pot) - pot_before;
+    measure(&format!("vp_expire_lease of an aggregated lease cu={} moved {moved2} lamports to the pot (bond 10,000,000 + the aggregate's {agg_rent})", s.cu));
+    assert_eq!(moved2, 10_000_000 + agg_rent);
+    assert_eq!(rd(&pl.data(&pot), vp::POT_SURPLUS), surplus + moved2);
+    assert_eq!(pl.bal(&lagg(2)), 0, "the aggregate closed");
+    assert_eq!(pl.monitor(), (0, 0), "monitor after the aggregated expire_lease");
 }
 
 /// SD 12.4 nullifier tree (ix): an empty slot opened as the low leaf (index at
@@ -2105,15 +2621,18 @@ fn value_pool_migrate_v1_and_sweep() {
     pl.refused(&[ix], &[&mg], MIG_POOL, "migrate_v1 from an SPL-token pool");
     // paused, then the stage TVL cap
     let cfg = pl.config();
-    let pause = |pre: [u8; 32], who: &Address| vp_ix("vp_pause", who, vec![AccountMeta::new(cfg, false)], &pre);
+    let bh0 = pl.brake_chain[0];
+    let pause = |pl: &Pool, pre: [u8; 32], who: &Address| pl.pause_ix(who, pre, bh0);
     let (p1, p2) = (pl.pause_chain[1], pl.pause_chain[2]);
-    pl.must(&[pause(p1, &mg.pubkey())], &[&mg], "pause");
+    let ix = pause(&pl, p1, &mg.pubkey());
+    pl.must(&[ix], &[&mg], "pause");
     let ix = pl.migrate_ix(&mg.pubkey(), &v1, &a, nf32(a.nf), &b, &to, era, x);
     pl.refused(&[ix], &[&mg], code::PAUSED, "migrate_v1 while paused");
     pl.svm.airdrop(&mig_pda(era, &[1, 1, 1, 1]), 995_000_000).unwrap();
     let ix = pl.sweep_ix(&other.pubkey(), era, [1, 1, 1, 1]);
     pl.refused(&[ix], &[&other], code::PAUSED, "sweep while paused");
-    pl.must(&[pause(p2, &mg.pubkey())], &[&mg], "resume");
+    let ix = pause(&pl, p2, &mg.pubkey());
+    pl.must(&[ix], &[&mg], "resume");
     let tvl_off = vp::C_P + 8 * vp::P_TVL;
     let cap = rd(&pl.data(&cfg), tvl_off);
     let room = (pl.tin() - rd128(&pl.data(&cfg), vp::C_TOTAL_OUT)) as u64 + 999_999_999;
@@ -2126,11 +2645,16 @@ fn value_pool_migrate_v1_and_sweep() {
     pl.refused(&[ix], &[&other], TVL_CAP, "sweep above the TVL cap");
     pl.patch(&cfg, |d| d[tvl_off..tvl_off + 8].copy_from_slice(&cap.to_le_bytes()));
 
-    // the honest migration: exactly 1 SOL from the v1 pool to the vault, total_in and the leaf
+    // the honest migration: exactly 1 SOL from the v1 pool to the vault, total_in and the leaf;
+    // it runs while the spend brake is engaged (2026-11-03: the brake stops spends, never deposits)
+    let ix = pl.brake_ix(&mg.pubkey(), pl.brake_chain[1], p2);
+    pl.must(&[ix], &[&mg], "engage the brake");
     let (pool_l, vault_l, tin, seq) = (pl.bal(&v1.pool), pl.bal(&pl.vault()), pl.tin(), pl.qtail());
     let st0 = pl.v1_state(&v1);
     let ix = pl.migrate_ix(&mg.pubkey(), &v1, &a, nf32(a.nf), &b, &to, era, x);
-    let s = pl.must(&[ix], &[&mg], "migrate_v1");
+    let s = pl.must(&[ix], &[&mg], "migrate_v1 while the spend brake is engaged");
+    let ix = pl.brake_ix(&mg.pubkey(), pl.brake_chain[2], p2);
+    pl.must(&[ix], &[&mg], "release the brake");
     measure(&format!("vp_migrate_v1 cu={} size={} accounts={}", s.cu, s.size, s.accounts));
     let st1 = pl.v1_state(&v1);
     assert_eq!(pool_l - pl.bal(&v1.pool), 1_000_000_000, "v1 pool lamports fall by exactly 1 SOL");

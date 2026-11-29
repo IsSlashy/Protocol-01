@@ -6,6 +6,7 @@
  * Signatures are not verified by the bridge; every program check runs for real.
  */
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
+import { randomBytes } from 'node:crypto';
 import { createServer, type Server } from 'node:http';
 import { createInterface } from 'node:readline';
 import type { AddressInfo } from 'node:net';
@@ -17,6 +18,9 @@ import bs58 from 'bs58';
 import { ed25519Verify } from '../../src/relayer/claimSig.js';
 import { getCompiledTransactionMessageDecoder, getTransactionDecoder } from '@solana/kit';
 import { AddressLookupTableAccount, ComputeBudgetProgram, PublicKey, Transaction, TransactionInstruction } from '@solana/web3.js';
+import { appendFileSync } from 'node:fs';
+import { expect } from 'vitest';
+import { namedCuLimit, txKind, type IxLike } from '../../src/chain/cuLimits.js';
 
 export interface BridgeIx { p: string; a: [string, boolean, boolean][]; d: string }
 export interface ExecResult { ok: boolean; err?: string; logs: string[]; cu: number; slot: number; unix: number }
@@ -57,7 +61,43 @@ export class Bridge {
   close() { this.proc.kill(); }
 }
 
-interface Landed { sig: string; slot: number; unix: number; ok: boolean; err?: string; logs: string[]; keys: string[]; legacy: unknown | null; fee: number; v1?: unknown | null }
+interface Landed { sig: string; slot: number; unix: number; ok: boolean; err?: string; logs: string[]; keys: string[]; legacy: unknown | null; fee: number; v1?: unknown | null; cu?: number; kind?: string; limit?: number | null; ixs?: BridgeIx[]; bytes?: number | null }
+
+const SYSTEM = '11111111111111111111111111111111';
+
+/**
+ * merge-2026-11-08 repair (review): one instruction as an RPC node answers getTransaction with jsonParsed, for what the
+ * mirror's first-funder read (fix 6, rpcSource.ts solSourceInto) looks at: a system transfer is parsed, any other
+ * instruction comes as program id, accounts and data. Before, every encoding got the compiled message, so fix 6 read
+ * no funder on litesvm.
+ */
+function parsedIx(ix: BridgeIx): Record<string, unknown> {
+  const data = Buffer.from(ix.d, 'base64');
+  if (ix.p === SYSTEM && data.length === 12 && data.readUInt32LE(0) === 2 && ix.a.length >= 2) {
+    return { program: 'system', programId: SYSTEM, parsed: { type: 'transfer', info: { source: ix.a[0][0], destination: ix.a[1][0], lamports: Number(data.readBigUInt64LE(4)) } }, stackHeight: null };
+  }
+  return { programId: ix.p, accounts: ix.a.map((a) => a[0]), data: bs58.encode(data), stackHeight: null };
+}
+
+/**
+ * privacy-2026-11 fix 8: every transaction the bridge ran, its kind (chain/cuLimits.ts txKind), the compute it used
+ * (the bridge's compute_units_consumed, the whole transaction) and the limit it named. With P01_CU_OUT set, one JSON
+ * line per transaction is appended there (scripts of the CU measurement).
+ */
+function cuRow(ixs: BridgeIx[], r: ExecResult, extra: Record<string, unknown>): { kind: string; limit: number | null } {
+  const like: IxLike[] = ixs.map((ix) => ({ programId: ix.p, data: new Uint8Array(Buffer.from(ix.d, 'base64')) }));
+  const kind = txKind(like);
+  const limit = namedCuLimit(like);
+  const out = process.env.P01_CU_OUT;
+  if (out) {
+    let file = '', test = '';
+    try { const st = expect.getState(); file = (st.testPath ?? '').split(/[\/]/).pop() ?? ''; test = st.currentTestName ?? ''; } catch { /* outside a test */ }
+    const ix = ixs.map((x, i) => ({ p: x.p, k: x.a.map((a) => a[0]), d: like[i].data.length <= 256 ? Buffer.from(like[i].data).toString('hex') : Buffer.from(like[i].data.subarray(0, 16)).toString('hex'), n: like[i].data.length }));
+    appendFileSync(out, `${JSON.stringify({ file, test, kind, cu: r.cu, limit, ok: r.ok, err: r.err?.slice(0, 160) ?? null, ...extra, ix })}
+`);
+  }
+  return { kind, limit };
+}
 
 const ED25519_PROGRAM = 'Ed25519SigVerify111111111111111111111111111';
 
@@ -144,19 +184,34 @@ export function decodeWire(wire: Uint8Array, tables: Map<string, string[]> = new
   return { sig, payer: msg.staticAccounts[0], ixs, keys: msg.staticAccounts, header: { s: h.numSignerAccounts, rs: h.numReadonlySignerAccounts, ru: h.numReadonlyNonSignerAccounts }, legacy, v1: msg.version === 1 ? message : null };
 }
 
-export interface Shim { url: string; wsUrl: string; bridge: Bridge; landed: Landed[]; close(): Promise<void>; exec(payer: string, ixs: BridgeIx[]): Promise<ExecResult & { sig: string }> }
+const ZERO_SIG = bs58.encode(new Uint8Array(64));
+
+export interface Shim {
+  url: string; wsUrl: string; bridge: Bridge; landed: Landed[]; close(): Promise<void>; exec(payer: string, ixs: BridgeIx[]): Promise<ExecResult & { sig: string }>;
+  /**
+   * run2 relayer review (2026-11-09): a block height the test moves. Unset (the default, every other suite): a
+   * blockhash never expires (lastValidBlockHeight 1,000,000,000) and getBlockHeight is the slot, as before. Set: a
+   * blockhash read at height h is valid through h + 150, as on a cluster, so a test can let a signed transaction that
+   * never landed expire (the journal of pool transactions, relayer/runner.ts priorPool).
+   */
+  blockHeight: (() => number) | null;
+}
 
 /** Start the JSON-RPC (port p) and WebSocket (port p + 1) endpoints over the bridge. */
 export async function startShim(bridge: Bridge): Promise<Shim> {
   const landed: Landed[] = [];
   const bySig = new Map<string, Landed>();
+  const inFlight = new Set<string>();
   const subs = new Map<number, { ws: WebSocket; kind: 'logs' | 'sig'; key: string }>();
   let subId = 1;
   let counter = 0;
+  // run2 relayer review (2026-11-09): the test's block height, when it sets one (Shim.blockHeight)
+  const hook: { blockHeight: (() => number) | null } = { blockHeight: null };
 
-  async function record(d: ReturnType<typeof decodeWire>, r: ExecResult, sigOverride?: string): Promise<Landed> {
+  async function record(d: ReturnType<typeof decodeWire> & { bytes?: number }, r: ExecResult, sigOverride?: string): Promise<Landed> {
     const sig = sigOverride ?? (d.sig === bs58.encode(new Uint8Array(64)) ? bs58.encode(Buffer.from(`synthetic-${++counter}`.padEnd(64, '.'))) : d.sig);
-    const l: Landed = { sig, slot: r.slot, unix: r.unix, ok: r.ok, err: r.err, logs: r.logs, keys: d.keys, legacy: d.legacy, fee: 5_000 * d.header.s, v1: d.v1 ?? null };
+    const k = cuRow(d.ixs, r, { env: d.v1 ? 'v1' : d.legacy ? 'legacy' : 'other', bytes: d.bytes ?? null });
+    const l: Landed = { sig, slot: r.slot, unix: r.unix, ok: r.ok, err: r.err, logs: r.logs, keys: d.keys, legacy: d.legacy, fee: 5_000 * d.header.s, v1: d.v1 ?? null, cu: r.cu, kind: k.kind, limit: k.limit, ixs: d.ixs, bytes: d.bytes ?? null };
     landed.push(l); bySig.set(sig, l);
     for (const [id, s] of subs) {
       if (s.kind === 'sig' && s.key === sig) {
@@ -186,10 +241,13 @@ export async function startShim(bridge: Bridge): Promise<Shim> {
   async function rpc(method: string, params: unknown[]): Promise<unknown> {
     switch (method) {
       case 'getLatestBlockhash': {
-        const b = await bridge.call<{ blockhash: string }>('blockhash');
-        return { context: await ctx(), value: { blockhash: b.blockhash, lastValidBlockHeight: 1_000_000_000 } };
+        // lane ext4-2 (D14): a new blockhash at every read, as a cluster has a new one every slot, so a transaction
+        // signed again (a restarted worker, a re-signed send) gets a new signature, as it would there. The bridge does
+        // not check blockhashes; litesvm's own stays fixed.
+        return { context: await ctx(), value: { blockhash: bs58.encode(randomBytes(32)), lastValidBlockHeight: hook.blockHeight ? hook.blockHeight() + 150 : 1_000_000_000 } };
       }
-      case 'getSlot': case 'getBlockHeight': return (await ctx()).slot;
+      case 'getSlot': return (await ctx()).slot;
+      case 'getBlockHeight': return hook.blockHeight ? hook.blockHeight() : (await ctx()).slot;
       case 'getMinimumBalanceForRentExemption': return (await bridge.call<{ lamports: number }>('rent', { len: params[0] })).lamports;
       case 'getBalance': return { context: await ctx(), value: (await bridge.get(String(params[0])))?.lamports ?? 0 };
       case 'getAccountInfo': return { context: await ctx(), value: acct(await bridge.get(String(params[0]))) };
@@ -202,14 +260,25 @@ export async function startShim(bridge: Bridge): Promise<Shim> {
           if (!acc) throw new Error(`lookup table ${a} missing`);
           tables.set(a, AddressLookupTableAccount.deserialize(acc.data).addresses.map((k) => k.toBase58()));
         }
-        const d = decodeWire(wire, tables);
-        const bad = hostEd25519(d.ixs);
-        if (bad) {
-          const c = await bridge.call<{ slot: number; unix: number }>('clock');
-          return (await record(d, { ok: false, err: `InstructionError(${bad.i}, Custom(${bad.code}))`, logs: [`host Ed25519 precompile check: instruction ${bad.i} refused with ${bad.code}`], cu: 0, slot: c.slot, unix: c.unix })).sig;
+        const d = { ...decodeWire(wire, tables), bytes: wire.length };
+        // lane ext4-2 (D14): a cluster refuses a signature it has already processed, and charges nothing for it; the
+        // bridge would run a rebroadcast of a landed transaction again and charge it. Answer with the signature, as an
+        // RPC node does for a send it then drops.
+        // A send still on its way through the bridge counts as processed too (the leader dedupes within a block).
+        const real = d.sig !== ZERO_SIG;
+        if (real && (bySig.has(d.sig) || inFlight.has(d.sig))) return d.sig;
+        if (real) inFlight.add(d.sig);
+        try {
+          const bad = hostEd25519(d.ixs);
+          if (bad) {
+            const c = await bridge.call<{ slot: number; unix: number }>('clock');
+            return (await record(d, { ok: false, err: `InstructionError(${bad.i}, Custom(${bad.code}))`, logs: [`host Ed25519 precompile check: instruction ${bad.i} refused with ${bad.code}`], cu: 0, slot: c.slot, unix: c.unix })).sig;
+          }
+          const r = await bridge.call<ExecResult>('exec', { payer: d.payer, ixs: d.ixs });
+          return (await record(d, r)).sig;
+        } finally {
+          if (real) inFlight.delete(d.sig);
         }
-        const r = await bridge.call<ExecResult>('exec', { payer: d.payer, ixs: d.ixs });
-        return (await record(d, r)).sig;
       }
       case 'getSignatureStatuses': {
         const c = await ctx();
@@ -230,9 +299,10 @@ export async function startShim(bridge: Bridge): Promise<Shim> {
         if (l.v1 && !(max !== undefined && max >= 1)) {
           throw Object.assign(new Error('Transaction version (1) is not supported by the requesting client. Please try the request again with the following configuration parameter: "maxSupportedTransactionVersion": 1'), { code: -32015 });
         }
+        const parsed = (params[1] as { encoding?: string } | undefined)?.encoding === 'jsonParsed';
         return {
           slot: l.slot, blockTime: l.unix, version: l.v1 ? 1 : 'legacy',
-          transaction: { signatures: [l.sig], message: l.v1 ?? l.legacy },
+          transaction: { signatures: [l.sig], message: parsed ? { accountKeys: l.keys.map((k, i) => ({ pubkey: k, signer: i === 0, writable: true, source: 'transaction' })), instructions: (l.ixs ?? []).map(parsedIx) } : l.v1 ?? l.legacy },
           meta: { err: l.ok ? null : { InstructionError: l.err }, fee: l.fee, logMessages: l.logs, preBalances: l.keys.map(() => 0), postBalances: l.keys.map(() => 0), innerInstructions: [], loadedAddresses: { writable: [], readonly: [] }, preTokenBalances: [], postTokenBalances: [], rewards: [], status: l.ok ? { Ok: null } : { Err: l.err }, computeUnitsConsumed: 0 },
         };
       }
@@ -242,12 +312,16 @@ export async function startShim(bridge: Bridge): Promise<Shim> {
     }
   }
 
+  // run2 relayer repair (2026-11-10): what is still asked once close() began (a client that keeps polling holds its
+  // keep-alive socket open, and server.close() then never ends: the afterAll hook of resumeRepair timed out at 300 s)
+  let closing: Map<string, number> | null = null;
   const server: Server = createServer((req, res) => {
     const parts: Buffer[] = [];
     req.on('data', (c: Buffer) => parts.push(c));
     req.on('end', async () => {
       const body = JSON.parse(Buffer.concat(parts).toString('utf8')) as { id: unknown; method: string; params?: unknown[] } | { id: unknown; method: string; params?: unknown[] }[];
       const one = async (q: { id: unknown; method: string; params?: unknown[] }) => {
+        if (closing) closing.set(q.method, (closing.get(q.method) ?? 0) + 1);
         try { return { jsonrpc: '2.0', id: q.id, result: await rpc(q.method, q.params ?? []) }; } catch (e) { if (process.env.P01_LITESVM_VERBOSE) console.log(`[shim] ${q.method}: ${(e as Error).stack}`); return { jsonrpc: '2.0', id: q.id, error: { code: (e as { code?: number }).code ?? -32601, message: (e as Error).message } }; }
       };
       const out = Array.isArray(body) ? await Promise.all(body.map(one)) : await one(body);
@@ -255,6 +329,11 @@ export async function startShim(bridge: Bridge): Promise<Shim> {
       res.end(JSON.stringify(out));
     });
   });
+  // The wasm prover runs on this process's event loop: a V61 proof blocks it for longer than node's 5 s keep-alive
+  // timeout, and the client's next request on the idle socket then met the socket the server was closing
+  // ("fetch failed", lane ext4, logs 28 and 28b). Keep idle sockets open well past one proof.
+  server.keepAliveTimeout = 120_000;
+  server.headersTimeout = 125_000;
   // web3.js derives the WebSocket endpoint as the HTTP port + 1: take a pair of free ports, retrying when another
   // process already holds port + 1 (gate r1: EADDRINUSE, then a foreign server answered the client's upgrade with 403)
   let port = 0;
@@ -287,10 +366,25 @@ export async function startShim(bridge: Bridge): Promise<Shim> {
       } else ws.send(JSON.stringify({ jsonrpc: '2.0', error: { code: -32601, message: 'no' }, id: q.id }));
     });
   });
-  return {
+  const out: Shim = {
     url: `http://127.0.0.1:${port}`, wsUrl: `ws://127.0.0.1:${port + 1}`, bridge, landed, exec,
-    async close() { for (const c of wss.clients) c.terminate(); await new Promise<void>((r) => wss.close(() => r())); await new Promise<void>((r) => server.close(() => r())); bridge.close(); },
+    get blockHeight() { return hook.blockHeight; }, set blockHeight(f) { hook.blockHeight = f; },
+    async close() {
+      for (const c of wss.clients) c.terminate();
+      await new Promise<void>((r) => wss.close(() => r()));
+      closing = new Map();
+      await new Promise<void>((r) => {
+        // 5 s for the requests in flight, then the sockets still open are closed and what kept them open is logged
+        const t = setTimeout(() => {
+          console.log(`[shim] close: sockets still open after 5 s, closed now; asked meanwhile: ${[...closing!].map(([m, n]) => `${m} ${n}`).join(', ') || 'nothing'}`);
+          (server as unknown as { closeAllConnections?: () => void }).closeAllConnections?.();
+        }, 5_000);
+        server.close(() => { clearTimeout(t); r(); });
+      });
+      bridge.close();
+    },
   };
+  return out;
 }
 
 export const pk = (b: Uint8Array | string) => new PublicKey(b);

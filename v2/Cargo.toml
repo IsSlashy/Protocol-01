@@ -4,10 +4,11 @@
 [workspace]
 resolver = "2"
 members = [
-    "ext3",        # WP3: p01-ext3, F_p[x]/(x^3 - x - 1) over Goldilocks
+    "ext3",        # WP3: p01-ext3, F_p[x]/(x^3 - x - 1) over Goldilocks (and the base field Felt)
+    "ext4",        # lane ext4 (2026-11-03): p01-ext4, F_p[x]/(x^4 - 7) over Goldilocks, the proof's extension field
     "transcript",  # WP3: p01-transcript-v2, Fiat-Shamir + statement digest
     "poseidon2",   # WP2: p01-poseidon2, Poseidon2 Goldilocks t=12 (8+22), sponge, digest, tree
-    "compact-v2",  # WP4, WP4b: p01-compact-v2, the compact proof (profiles R, V48 and V36): prover, no_std verifier core, test AIR, leases
+    "compact-v2",  # WP4, WP4b: p01-compact-v2, the compact proof (profile V61 since lane ext4; R, V48 and V36 retired): prover, no_std verifier core, test AIR, leases
     "vjs",         # WP5: p01-vjs, the value join-split AIR (profiles V48 and V36) with the monthly-envelope branch
 ]
 # WP2: the Plonky3 differential is its own workspace (own Cargo.lock), so the

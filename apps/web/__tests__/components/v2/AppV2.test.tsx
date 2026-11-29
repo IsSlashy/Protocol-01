@@ -10,6 +10,9 @@ import type { DepositSigner, GuardVerdict, PaymentPlan, StyxWalletView, SyncView
 import { missingFor } from '@/lib/pay-v2/scheduled';
 import { planPaymentTopUp } from '../../../../../packages/pool-core/src/topup';
 
+/** privacy-2026-11 fix 2: the zero rng draws the first top-up the core offers, the smallest door (the plan of before) */
+const first = { fill: (o: Uint8Array) => void o.fill(0) };
+
 /**
  * /app with the v2 switch on (founder 2026-10-04 point 21): the private balance and three tabs, no Shield tab, the
  * scheduled send when a deposit is needed, the old-note tools under one collapsed Advanced section.
@@ -78,7 +81,7 @@ function fakeWallet(o: { ready?: bigint; maturing?: { v: bigint; secondsLeft: nu
     createRequest: vi.fn(async () => ({ id: 'r', text: 'x'.repeat(311) })),
     deposit: vi.fn(async () => 'sig'),
     // the core's planner over this balance (one ready note): at most two doors, one VJS
-    planPaymentTopUp: vi.fn((x: { amountLamports: bigint }) => planPaymentTopUp({ amountLamports: x.amountLamports, params: wallet.poolParams() as never, notes: o.ready ? [o.ready] : [] })),
+    planPaymentTopUp: vi.fn((x: { amountLamports: bigint }) => planPaymentTopUp({ amountLamports: x.amountLamports, params: wallet.poolParams() as never, notes: o.ready ? [o.ready] : [], rng: first })),
     on: vi.fn((l: (e: { kind: string }) => void) => {
       listeners.add(l);
       return () => listeners.delete(l);
@@ -226,6 +229,85 @@ describe('/app v2: Advanced in two buttons (founder 2026-10-04)', () => {
     // claim that nothing is waiting.
     expect(tools.textContent).toContain(en.pay.pool.errCannotSignMsgPayout);
     expect(screen.getByTestId('v2-find-summary').textContent).not.toContain(en.v2.advanced.noPayouts);
+  });
+});
+
+describe('privacy-2026-11 fix 11 (plan review P7): the older pools ask their own signature', () => {
+  const v = en.v2.advanced;
+  function renderNoIdentity(value: PayV2Value, v1Identity: () => Promise<string | null>, meta: string | null = null) {
+    return render(
+      <PayV2Context.Provider value={value}>
+        <AppV2 meta={meta} v1Identity={v1Identity} owner={OWNER} connection={connection} signOne={null} token="SOL" walletButton={null} />
+      </PayV2Context.Provider>,
+    );
+  }
+  function open() {
+    const advanced = screen.getByTestId('v2-advanced') as HTMLDetailsElement;
+    advanced.open = true;
+    fireEvent(advanced, new Event('toggle'));
+    return advanced;
+  }
+
+  it('no v1 identity: one row asks it for the older pools; their tools mount only once it is given', async () => {
+    const v1Identity = vi.fn(async () => 'meta-1');
+    const r = renderNoIdentity({ wallet: fakeWallet(), depositSigner: null }, v1Identity);
+    const advanced = open();
+    const row = await waitFor(() => within(advanced).getByTestId('v2-older-pools-sign'));
+    expect(row.querySelector('.styx-tool-title')!.textContent).toBe(v.oldToolsTitle);
+    expect(row.textContent).toContain(v.oldToolsNote);
+    expect(advanced.querySelector('[data-tools]')).toBeNull();
+    expect(v1Identity).not.toHaveBeenCalled();
+    await act(async () => fireEvent.click(within(row).getByRole('button', { name: v.oldToolsSign })));
+    expect(v1Identity).toHaveBeenCalledTimes(1);
+    // PayApp hands the identity back as `meta`: the tools of the older pools mount
+    r.rerender(
+      <PayV2Context.Provider value={{ wallet: fakeWallet(), depositSigner: null }}>
+        <AppV2 meta="meta-1" v1Identity={v1Identity} owner={OWNER} connection={connection} signOne={null} token="SOL" walletButton={null} />
+      </PayV2Context.Provider>,
+    );
+    await waitFor(() => expect(advanced.querySelector('[data-tools]')).not.toBeNull());
+    expect(within(advanced).queryByTestId('v2-older-pools-sign')).toBeNull();
+  });
+
+  it('the signature refused: the row says nothing was read, and can ask again', async () => {
+    const v1Identity = vi.fn(async () => null);
+    renderNoIdentity({ wallet: fakeWallet(), depositSigner: null }, v1Identity);
+    const advanced = open();
+    const row = await waitFor(() => within(advanced).getByTestId('v2-older-pools-sign'));
+    await act(async () => fireEvent.click(within(row).getByRole('button', { name: v.oldToolsSign })));
+    await waitFor(() => expect(within(row).getByText(v.oldToolsRefused)).toBeInTheDocument());
+    expect(within(row).getByRole('button', { name: v.oldToolsSign })).not.toBeDisabled();
+  });
+
+  it('"Look for my old v1 funds" says first that it asks a signature; refused, it says nothing was searched', async () => {
+    const find = vi.fn(async () => {
+      throw Object.assign(new Error('not given'), { code: 'v1-identity' });
+    });
+    renderNoIdentity({ wallet: fakeWallet(), depositSigner: null, v1Funds: { find } }, async () => null);
+    const advanced = open();
+    const row = await waitFor(() => within(advanced).getByTestId('v2-old-v1'));
+    expect(within(row).getByTestId('v2-old-v1-sign').textContent).toBe(v.oldV1Sign);
+    await act(async () => fireEvent.click(within(row).getByRole('button', { name: v.oldV1Find })));
+    await waitFor(() => expect(within(row).getByTestId('v2-old-v1-refused').textContent).toBe(v.oldV1Refused));
+    expect(within(row).queryByText(v.oldV1Failed)).toBeNull();
+  });
+
+  it('with the v1 identity already given, no signature line', async () => {
+    renderNoIdentity({ wallet: fakeWallet(), depositSigner: null, v1Funds: { find: async () => ({ count: 0, lamports: 0n }) } }, async () => 'm', 'meta-1');
+    const advanced = open();
+    const row = await waitFor(() => within(advanced).getByTestId('v2-old-v1'));
+    expect(within(row).queryByTestId('v2-old-v1-sign')).toBeNull();
+  });
+
+  it('the new lines say the signature moves no funds and to sign only on this site, in both locales, no dashes', () => {
+    for (const k of ['oldV1Sign', 'oldToolsNote'] as const) {
+      expect(en.v2.advanced[k]).toContain('It moves no funds.');
+      expect(en.v2.advanced[k]).toContain('Sign only on this site');
+      expect(fr.v2.advanced[k]).toContain('Aucun fonds ne bouge.');
+      expect(fr.v2.advanced[k]).toContain('Signez seulement sur ce site');
+    }
+    for (const d of [en, fr])
+      for (const k of ['oldV1Sign', 'oldV1Refused', 'oldToolsTitle', 'oldToolsNote', 'oldToolsSign', 'oldToolsRefused'] as const) expect(d.v2.advanced[k], k).not.toMatch(/[—–]/);
   });
 });
 

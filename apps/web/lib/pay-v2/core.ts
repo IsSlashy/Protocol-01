@@ -84,6 +84,8 @@ export interface SendResult {
   claimLink?: string;
   /** xlock2: a link payment locked to an X account: the locked text ('styx-lock:...') its short link holds */
   lockedLink?: string;
+  /** privacy-2026-11 fix 10: a claim or a take-back: what reached the private balance (the link's amount less the fee) */
+  credited?: bigint;
 }
 
 /** xlock2-2026-10-18: one lock drawn by the sender before it pays (pool-core xlock.ts LockDraft) */
@@ -138,6 +140,11 @@ export interface DepositSigner {
   sendDeposits?(items: { door: bigint; x: Uint8Array }[]): Promise<string[]>;
   /** WP10d point 54: the wallets that funded this deposit wallet (kept in the local vault only) */
   funders?(): Promise<string[]>;
+  /**
+   * privacy-2026-11 fix 2: the SOL this deposit wallet holds, read at the click only (with the deposit's own reads),
+   * so a drawn door never asks more than the wallet can pay while a smaller one fits
+   */
+  lamports?(): Promise<bigint>;
 }
 
 /** WP10d point 58, WP10e item 4: the shifted withdrawal, a discreet exit at a random moment, the rest kept private */
@@ -188,9 +195,11 @@ export interface StyxWalletView {
   createRequest(o?: { amountLamports?: bigint }): Promise<{ id: string; text: string }>;
   planDeposit?(o: { targetLamports: bigint }): DepositPlan;
   /** the doors a scheduled send deposits so that ONE VJS (two inputs, one tree) pays it; [] covered; null impossible */
-  planPaymentTopUp?(o: { amountLamports: bigint; oneDoor?: boolean }): bigint[] | null;
+  planPaymentTopUp?(o: { amountLamports: bigint; oneDoor?: boolean; maxDoorSum?: bigint }): bigint[] | null;
   /** the largest payment ONE deposit makes possible next to the notes held (sdkux-2026-10-17, the funding tab) */
   oneDoorReach?(): bigint;
+  /** privacy-2026-11 fix 5: the next move of this balance into another, one VJS with a clean change; null: none now */
+  moveAmount?(): bigint | null;
   /** the largest payment a top-up of at most two doors makes possible (framedesign-2026-10-20, the funding tab) */
   twoDoorReach?(): bigint;
   /** WP10f item 2: a random wait (seconds) before the next deposit of one wallet: never several doors at once */
@@ -225,6 +234,8 @@ export interface StyxWalletView {
    * yet (wp9core-api.md CLAIMS); the integration wires them, and the screen says so while they are absent.
    */
   claimRefunds?(): ClaimRefundView[];
+  /** option d: the deposits from a one-time address that wait for their funding (pool-core pendingOneTime), local */
+  pendingOneTime?(): { id: string; door: bigint; address: string; sentAt: number }[];
   refundClaim?(id: string): Promise<SendResult>;
   /**
    * The private balance's sync with the pool, run in the background once the balance is open (hotfix 2026-10-07: it
@@ -275,6 +286,38 @@ export interface PrivateBalanceView {
   signToOpen?: () => Promise<void>;
   /** the wallet is asking for that signature right now */
   signing?: boolean;
+  /**
+   * words mode (wallet-2026-11-04): opened with the 24 words alone, no wallet. Nothing on the device opens it without
+   * the words, so the reminder says so from the start, and the words show with no signature to ask.
+   */
+  wordsMode?: boolean;
+}
+
+/**
+ * Option d (wallet-2026-11-04): one funding of a one-time address, as the screen shows it. Any wallet or exchange pays
+ * `url` (a Solana Pay transfer for `ask`, the amount only); the deposit then leaves from that address by itself.
+ */
+export interface OneTimeFundingView {
+  address: string;
+  /** what the address must hold in all, and the door it deposits */
+  need: bigint;
+  door: bigint;
+  held: bigint;
+  state: "waiting" | "short" | "exact" | "over";
+  /** what to send now: all of it, or the rest; 0 once funded */
+  ask: bigint;
+  url: string | null;
+  /** the user stops waiting: nothing is lost (what arrived waits, see pendingOneTime) */
+  stop(): void;
+}
+
+export interface OneTimeDepositView {
+  /** what StyxWalletView.deposit takes for a deposit from a one-time address (pool-core oneTimeDepositSource) */
+  source: DepositSigner;
+  /** the funding shown now, null when none waits */
+  funding: OneTimeFundingView | null;
+  /** finishes a deposit whose funding was stopped part way, with the same address (pool-core resumeOneTime) */
+  resume(id: string): Promise<string>;
 }
 
 export interface ClaimRefundView {

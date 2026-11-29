@@ -14,7 +14,7 @@ import { MemoryMedium, MemoryStore } from '../src/vault.js';
 import { createStyxWallet, type StyxWallet } from '../src/wallet.js';
 import { crowd } from './world.js';
 import { platformCsprng, randomBytes } from '../src/rng.js';
-import { DEFAULT_POOL_PARAMS, PROFILE_V48 } from '../src/constants.js';
+import { DEFAULT_POOL_PARAMS, PROFILE_V61 } from '../src/constants.js';
 import { toHex, u64le, utf8 } from '../src/felt.js';
 import { buildRecord, claimOf, KEM_BYTES, TAG_BYTES } from '../src/records.js';
 import { claimPad, claimTag, selfTag } from '../src/keys.js';
@@ -41,9 +41,9 @@ function setting(o: { ranges?: boolean } = {}) {
   const sim = new SimPool(w, h);
   const relayer = createRelayer({
     endpoints: ['https://rpc-a.example'], transport: sim.transport(SUBMITTER), view: async () => sim.view(),
-    verifyProof: (s) => w.vjs_verify(s.proof, s.statement, sim.deployment, SUBMITTER, PROFILE_V48),
+    verifyProof: (s) => w.vjs_verify(s.proof, s.statement, sim.deployment, SUBMITTER, PROFILE_V61),
     rng: platformCsprng, epochSlots: 750n, store: new MemoryStore(), sleep: async () => {}, relayerKey: new PublicKey(SUBMITTER), log: () => {},
-    claimOk: (s) => claimSigOk(s, (x) => w.vjs_digest(x.proof, x.statement, sim.deployment, SUBMITTER, PROFILE_V48)),
+    claimOk: (s) => claimSigOk(s, (x) => w.vjs_digest(x.proof, x.statement, sim.deployment, SUBMITTER, PROFILE_V61)),
   });
   const mirror = sim.mirror();
   const windowsFetched: bigint[] = [];

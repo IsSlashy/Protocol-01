@@ -73,6 +73,29 @@ export interface DepositSigner {
    * an exit to an address then asks for a confirmation), never "no funder".
    */
   funders?(): Promise<string[]>;
+  /**
+   * Option d (wallet-2026-11-04): this signer is one-time deposit key `index` (keys.ts depositKeySeed). Its funders are
+   * read after the funding arrived, and every one-time deposit of a balance waits out the hour of WP10f item 2 after
+   * any other deposit of that balance, as the deposits of one wallet do.
+   */
+  oneTime?: { index: bigint };
+  /**
+   * Option d: not a signer yet but the source of one-time keys (`address` is then ''): the core draws the next unused
+   * key from the 24 words for this deposit alone and asks `bind` for its signer. `fresh` reads the chain: false when
+   * the address was ever used (never reused, even after a restore or on another device); a failed read throws.
+   */
+  oneTimeKeys?: OneTimeKeys;
+}
+
+/** Option d: where the core gets the signer of a one-time deposit key it drew (chain/oneTimeSigner.ts). */
+export interface OneTimeKeys {
+  fresh?(address: string): Promise<boolean>;
+  /**
+   * `beforeBroadcast` (D17, merge-2026-11-08 repair): the core's spacing check, which the signer calls once the key holds
+   * its funding, right before it signs the deposit. A throw stops the deposit with the funding still on the key: the
+   * deposit stays pending (StyxWallet.resumeOneTime), and the error goes to the caller.
+   */
+  bind(key: { index: bigint; seed: Uint8Array; address: string }, o?: { resume?: boolean; beforeBroadcast?: () => void }): DepositSigner;
 }
 
 /** Our relayer as the wallet reaches it: one fixed-size submission, one fixed-size answer. */
@@ -189,6 +212,8 @@ export interface SendResult {
   claimLink?: string;
   /** xlock2: a link payment locked to an X account: the locked text its short link holds (xlock.ts); never claimLink alone */
   lockedLink?: string;
+  /** privacy-2026-11 fix 10: a claim or a take-back: the value of the note it made (the link's amount less F) */
+  credited?: bigint;
 }
 
 /** Where a payment goes: a Styx request, a public address (an exit), or an address-bound claim note for a Solana key (SD 4.5). */

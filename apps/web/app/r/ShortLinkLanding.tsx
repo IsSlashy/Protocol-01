@@ -1,7 +1,6 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import Link from "next/link";
 import { useT } from "@/i18n";
 import StyxScene from "../_styx/StyxScene";
 import PayLanding from "../pay/PayLanding";
@@ -101,9 +100,9 @@ export default function ShortLinkLanding({ read, xlock, openPopup }: { read?: Li
           <p className="styx-claim-line">{t(`v2.short.${k}Body`)}</p>
           {k !== "opening" && (
             <div className="styx-btn-row styx-claim-actions">
-              <Link href="/" className="styx-btn-ghost">
+              <a href="/" className="styx-btn-ghost">
                 {t("v2.short.home")}
-              </Link>
+              </a>
             </div>
           )}
         </div>

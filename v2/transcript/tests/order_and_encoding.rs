@@ -6,7 +6,7 @@
 mod common;
 use common::*;
 use core::num::NonZeroU64;
-use p01_ext3::{Ext3, MODULUS};
+use p01_ext4::{Ext4, MODULUS};
 use p01_transcript_v2::{Error, Params, Sha2Backend, Step, Transcript};
 
 fn fresh() -> T {
@@ -17,7 +17,7 @@ fn fresh() -> T {
 fn challenges_cannot_be_drawn_early() {
     let p = params();
     let inp = fixed_inputs([1u8; 32]);
-    let mut c = vec![Ext3::ZERO; p.num_composition_coeffs];
+    let mut c = vec![Ext4::ZERO; p.num_composition_coeffs];
 
     // composition coefficients before the trace commitment
     let mut t = fresh();
@@ -33,7 +33,7 @@ fn challenges_cannot_be_drawn_early() {
     t.draw_ood_point().unwrap();
 
     // deep coefficients before the OOD evaluations
-    let mut d = vec![Ext3::ZERO; p.num_deep_coeffs];
+    let mut d = vec![Ext4::ZERO; p.num_deep_coeffs];
     assert!(matches!(t.draw_deep_coeffs(&mut d), Err(Error::OutOfOrder { got: Step::DeepCoeffs, .. })));
     t.absorb_ood_evals(&enc(&inp.ood)).unwrap();
     t.draw_deep_coeffs(&mut d).unwrap();
@@ -81,7 +81,7 @@ fn wrong_lengths_are_refused() {
     let mut t = fresh();
     assert_eq!(t.commit_trace(&inp.trace[..32]), Err(Error::WrongLength { step: Step::TraceCommit, expected: 64, got: 32 }));
     t.commit_trace(&inp.trace).unwrap();
-    let mut c = vec![Ext3::ZERO; p.num_composition_coeffs + 1];
+    let mut c = vec![Ext4::ZERO; p.num_composition_coeffs + 1];
     assert!(matches!(t.draw_composition_coeffs(&mut c), Err(Error::WrongLength { step: Step::CompositionCoeffs, .. })));
     t.draw_composition_coeffs(&mut c[..p.num_composition_coeffs]).unwrap();
     t.commit_quotient(&inp.quotient).unwrap();
@@ -95,16 +95,16 @@ fn wrong_lengths_are_refused() {
 fn non_canonical_field_encodings_are_refused() {
     let p = params();
     let inp = fixed_inputs([1u8; 32]);
-    for (elem, limb) in [(0usize, 0usize), (1, 2), (3, 1)] {
+    for (elem, limb) in [(0usize, 0usize), (1, 2), (3, 1), (2, 3)] {
         for bad in [MODULUS, u64::MAX] {
             let mut t = fresh();
             t.commit_trace(&inp.trace).unwrap();
-            let mut c = vec![Ext3::ZERO; p.num_composition_coeffs];
+            let mut c = vec![Ext4::ZERO; p.num_composition_coeffs];
             t.draw_composition_coeffs(&mut c).unwrap();
             t.commit_quotient(&inp.quotient).unwrap();
             t.draw_ood_point().unwrap();
             let mut ood = enc(&inp.ood);
-            let off = 24 * elem + 8 * limb;
+            let off = 32 * elem + 8 * limb;
             ood[off..off + 8].copy_from_slice(&bad.to_le_bytes());
             assert_eq!(t.absorb_ood_evals(&ood), Err(Error::NonCanonical { step: Step::OodEvals, index: elem }));
         }
@@ -178,12 +178,12 @@ fn at_final_poly() -> T {
     let inp = fixed_inputs([1u8; 32]);
     let mut t = fresh();
     t.commit_trace(&inp.trace).unwrap();
-    let mut c = vec![Ext3::ZERO; p.num_composition_coeffs];
+    let mut c = vec![Ext4::ZERO; p.num_composition_coeffs];
     t.draw_composition_coeffs(&mut c).unwrap();
     t.commit_quotient(&inp.quotient).unwrap();
     t.draw_ood_point().unwrap();
     t.absorb_ood_evals(&enc(&inp.ood)).unwrap();
-    let mut d = vec![Ext3::ZERO; p.num_deep_coeffs];
+    let mut d = vec![Ext4::ZERO; p.num_deep_coeffs];
     t.draw_deep_coeffs(&mut d).unwrap();
     for layer in &inp.fri {
         t.commit_fri_layer(layer).unwrap();
@@ -198,7 +198,7 @@ fn at_ood_evals() -> T {
     let inp = fixed_inputs([1u8; 32]);
     let mut t = fresh();
     t.commit_trace(&inp.trace).unwrap();
-    let mut c = vec![Ext3::ZERO; p.num_composition_coeffs];
+    let mut c = vec![Ext4::ZERO; p.num_composition_coeffs];
     t.draw_composition_coeffs(&mut c).unwrap();
     t.commit_quotient(&inp.quotient).unwrap();
     t.draw_ood_point().unwrap();
@@ -211,12 +211,12 @@ fn non_canonical_final_poly_is_refused_and_state_unchanged() {
     // element 1 is a non-first element; every limb position is covered.
     let inp = fixed_inputs([1u8; 32]);
     assert_eq!(params().fri_final_poly_len, 2);
-    for (elem, limb) in [(0usize, 0usize), (1, 0), (1, 1), (1, 2)] {
+    for (elem, limb) in [(0usize, 0usize), (1, 0), (1, 1), (1, 2), (1, 3)] {
         for bad in [MODULUS, MODULUS + 1, u64::MAX] {
             let mut t = at_final_poly();
             let s0 = t.state();
             let mut fp = enc(&inp.final_poly);
-            let off = 24 * elem + 8 * limb;
+            let off = 32 * elem + 8 * limb;
             fp[off..off + 8].copy_from_slice(&bad.to_le_bytes());
             assert_eq!(
                 t.absorb_fri_final_poly(&fp),
@@ -228,7 +228,7 @@ fn non_canonical_final_poly_is_refused_and_state_unchanged() {
             let good = enc(&inp.final_poly);
             assert!(matches!(t.absorb_fri_final_poly(&good[..good.len() - 1]), Err(Error::WrongLength { step: Step::FriFinalPoly, .. })));
             let mut long = good.clone();
-            long.extend_from_slice(&[0u8; 24]);
+            long.extend_from_slice(&[0u8; 32]);
             assert!(matches!(t.absorb_fri_final_poly(&long), Err(Error::WrongLength { step: Step::FriFinalPoly, .. })));
             assert_eq!(t.state(), s0);
             // still at the same step: the canonical polynomial is accepted, and the
@@ -246,16 +246,16 @@ fn refused_ood_evals_leave_state_unchanged() {
     let inp = fixed_inputs([1u8; 32]);
     let good = enc(&inp.ood);
     // params(): num_ood_evals = 4; first, middle and last element
-    for (elem, limb) in [(0usize, 0usize), (2, 1), (3, 2)] {
+    for (elem, limb) in [(0usize, 0usize), (2, 1), (3, 2), (3, 3)] {
         for bad in [MODULUS, u64::MAX] {
             let mut t = at_ood_evals();
             let s0 = t.state();
             let mut ev = good.clone();
-            let off = 24 * elem + 8 * limb;
+            let off = 32 * elem + 8 * limb;
             ev[off..off + 8].copy_from_slice(&bad.to_le_bytes());
             assert_eq!(t.absorb_ood_evals(&ev), Err(Error::NonCanonical { step: Step::OodEvals, index: elem }));
             assert_eq!(t.state(), s0, "a refused OOD evaluation changed the state");
-            assert!(matches!(t.absorb_ood_evals(&good[..good.len() - 24]), Err(Error::WrongLength { step: Step::OodEvals, .. })));
+            assert!(matches!(t.absorb_ood_evals(&good[..good.len() - 32]), Err(Error::WrongLength { step: Step::OodEvals, .. })));
             assert_eq!(t.state(), s0);
             t.absorb_ood_evals(&good).unwrap();
             let mut clean = at_ood_evals();
@@ -298,13 +298,13 @@ fn deep_coeff_count_mismatch_is_refused() {
         let mut t = at_ood_evals();
         t.absorb_ood_evals(&enc(&inp.ood)).unwrap();
         let s0 = t.state();
-        let mut d = vec![Ext3::ZERO; n];
+        let mut d = vec![Ext4::ZERO; n];
         assert_eq!(
             t.draw_deep_coeffs(&mut d),
             Err(Error::WrongLength { step: Step::DeepCoeffs, expected: p.num_deep_coeffs, got: n })
         );
         assert_eq!(t.state(), s0);
-        let mut d = vec![Ext3::ZERO; p.num_deep_coeffs];
+        let mut d = vec![Ext4::ZERO; p.num_deep_coeffs];
         t.draw_deep_coeffs(&mut d).unwrap();
         assert_eq!(d, expected.deep);
     }

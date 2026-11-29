@@ -26,7 +26,7 @@ import { linkIdHex } from '../src/shortLink.js';
 import { shortLinkClient } from '../src/transport/shortLink.js';
 import { lockClaimLink, newLockDraft, readLockedLink, unlockClaimLink } from '../src/xlock.js';
 import { betaStatic, msFromWords } from '../src/keys.js';
-import { PROFILE_V48 } from '../src/constants.js';
+import { PROFILE_V61 } from '../src/constants.js';
 import { h, w } from './fixture.js';
 import { SimPool } from './simpool.js';
 import type { PoolChain } from '../src/wallet/types.js';
@@ -37,9 +37,9 @@ function world() {
   const sim = new SimPool(w, h);
   const relayer = createRelayer({
     endpoints: ['https://rpc-a.example', 'https://rpc-b.example'], transport: sim.transport(SUBMITTER), view: async () => sim.view(),
-    verifyProof: (s) => w.vjs_verify(s.proof, s.statement, sim.deployment, SUBMITTER, PROFILE_V48),
+    verifyProof: (s) => w.vjs_verify(s.proof, s.statement, sim.deployment, SUBMITTER, PROFILE_V61),
     rng: platformCsprng, epochSlots: 750n, store: new MemoryStore(), sleep: async () => {}, relayerKey: new PublicKey(SUBMITTER), log: (l) => { if (process.env.P01_RELAYER_LOG) console.log('[relayer]', l); },
-    claimOk: (s) => claimSigOk(s, (x) => w.vjs_digest(x.proof, x.statement, sim.deployment, SUBMITTER, PROFILE_V48)),
+    claimOk: (s) => claimSigOk(s, (x) => w.vjs_digest(x.proof, x.statement, sim.deployment, SUBMITTER, PROFILE_V61)),
   });
   const mirror = sim.mirror();
   const requests: { url: string; body?: Uint8Array; at: number }[] = [];
@@ -635,6 +635,8 @@ describe('end to end: deposit, request, guard, prove before the click, send, rec
     const payerGuesses = Array.from({ length: W.sim.tree.size }, (_, i) => toHex(h.nullifierOfLeaf(lk.cm, lk.rho, lk.psi, BigInt(i), 0n, 0n)));
     expect(payerGuesses.some((g) => W.sim.nullifiers.has(g))).toBe(false);
     const got = await B.wal.claim(res.claimLink!, { waitLandingMs: 30_000 });
+    // privacy-2026-11 fix 10: the result says what reached the balance, the link's amount less the fee
+    expect(got.credited).toBe(250_000_000n - 650_000n);
     expect(W.sim.landed.length).toBe(landedBefore + 1);
     expect(payerGuesses.filter((g) => W.sim.nullifiers.has(g))).toEqual([W.sim.landed[W.sim.landed.length - 1].nf1]);
     // no wallet signature of the holder: the link's one-time key signs inside the wallet
@@ -743,6 +745,7 @@ describe('end to end: deposit, request, guard, prove before the click, send, rec
     await A.wal.vault().restoreTest();
     const landedBefore = W.sim.landed.length;
     const back = await A.wal.refundClaim(l2.id, { waitLandingMs: 30_000 });
+    expect(back.credited).toBe(150_000_000n - 650_000n);
     expect(W.sim.landed.length).toBe(landedBefore + 1);
     W.sim.endEpoch();
     await A.wal.sync();

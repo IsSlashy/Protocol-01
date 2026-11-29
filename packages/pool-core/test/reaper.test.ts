@@ -9,7 +9,7 @@ import { Keypair, PublicKey } from '@solana/web3.js';
 import { reapOrphans } from '../src/relayer/reaper.js';
 import { createChainRunner, type RpcLike } from '../src/relayer/runner.js';
 import { NfModel } from '../src/chain/nft.js';
-import { PROOF_BYTES_V48, RECORD_BYTES } from '../src/constants.js';
+import { PROOF_BYTES_V61, RECORD_BYTES } from '../src/constants.js';
 import { platformCsprng, randomBytes, randomCanonicalLimbs } from '../src/rng.js';
 import { disc } from '../src/chain/ix.js';
 import type { Submission } from '../src/relayer/submission.js';
@@ -55,7 +55,7 @@ describe('the runner tracks its open buffers (lockedRent and live)', () => {
     };
     const sends: string[] = [];
     const runner = createChainRunner({
-      rpcs: [rpc], signer, bufferRentLamports: 1_000, receiptsRentLamports: 100, digest: () => new Uint8Array(32), rowOf: async () => 3n,
+      rpcs: [rpc], signer, bufferRentLamports: 1_000, receiptsRentLamports: 100, aggregateRentLamports: 10, digest: () => new Uint8Array(32), rowOf: async () => 3n,
       nfModel: async () => new NfModel(),
       pa: async () => ({ era: 0n, queue: Keypair.generate().publicKey, cptable: Keypair.generate().publicKey, nfTree: () => Keypair.generate().publicKey, currentTree: 0 }),
       onSend: (_n, ixs) => {
@@ -69,7 +69,7 @@ describe('the runner tracks its open buffers (lockedRent and live)', () => {
     const statement = randomCanonicalLimbs(platformCsprng, 40);
     statement.fill(0, 21 * 8, 22 * 8);
     statement.fill(0, 28 * 8, 33 * 8);
-    const sub: Submission = { mode: 'immediate', kind: 'real', statement, proof: randomBytes(platformCsprng, PROOF_BYTES_V48), records: [new Uint8Array(RECORD_BYTES), new Uint8Array(RECORD_BYTES)], recipient: new Uint8Array(32) };
+    const sub: Submission = { mode: 'immediate', kind: 'real', statement, proof: randomBytes(platformCsprng, PROOF_BYTES_V61), records: [new Uint8Array(RECORD_BYTES), new Uint8Array(RECORD_BYTES)], recipient: new Uint8Array(32) };
     return { runner, sub, sends };
   }
   it('a landed flow leaves nothing open', async () => {
@@ -83,7 +83,8 @@ describe('the runner tracks its open buffers (lockedRent and live)', () => {
     await expect(S.runner.runFlow(S.sub, { openNextTree: false, endpoints: [] })).rejects.toThrow(/pool tx refused/);
     expect(S.sends.filter((x) => x === 'close').length).toBe(1);
     expect(S.runner.liveBuffers!().size).toBe(0);
-    expect(S.runner.lockedRent!()).toBe(1_100n);
+    // D12: the pool transaction failed after the aggregation, so the buffer holds its aggregate (10), not its receipts
+    expect(S.runner.lockedRent!()).toBe(1_010n);
     S.runner.forget!([...S.runner.lockedBuffers!()]);
     expect(S.runner.lockedRent!()).toBe(0n);
   });

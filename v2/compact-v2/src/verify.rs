@@ -16,7 +16,7 @@
 //! [`verify_proof`] runs all of it in one call (tests, off-chain checks).
 //!
 //! The hiding construction (SPEC.md §12) shows up in three places only: a
-//! 32-byte salt in every trace and quotient leaf, the three mask felts at the
+//! 32-byte salt in every trace and quotient leaf, the four mask felts at the
 //! end of each trace-tree row (layer 0 is D̂ = D + R), and the stride m of the
 //! quotient split in phase 2.
 //!
@@ -33,25 +33,25 @@ use crate::proof::ProofView;
 use crate::shape::{fragment_queries, FixedArray, Shape};
 use crate::statement::PublicStatement;
 use crate::Error;
-use p01_ext3::{Ext3, Felt};
+use crate::{Ext, Felt};
 use p01_transcript_v2::{Sha256, StarkTranscript};
 
 /// Every challenge of one proof, in draw order.
 #[derive(Clone, Copy, Debug)]
 pub struct Challenges<S: Shape> {
     pub alphas: S::Alphas,
-    pub z: Ext3,
+    pub z: Ext,
     pub deep: DeepCoeffs<S>,
     /// betas[0] folds the DEEP function; betas[i] folds committed layer i.
-    pub betas: [Ext3; FRI_FOLDS],
+    pub betas: [Ext; FRI_FOLDS],
     /// Positions in [0, |D0|); the pair index is `pos mod |D0|/2`.
     pub positions: S::Positions,
     /// Transcript state after the last step: it binds the digest and the whole header.
     pub final_state: [u8; 32],
 }
 
-/// Replay the transcript from the header (SPEC.md §5). About 28k CU on SBF
-/// for profile R under option B of Q12, canonicity checks included (SPEC §11) [E].
+/// Replay the transcript from the header (SPEC.md §5), canonicity checks
+/// included. SPEC §11 gives its measured compute units inside a fragment.
 pub fn replay_transcript<S: Shape, H: Sha256>(digest: &[u8; 32], p: &ProofView<'_, S>) -> Result<Challenges<S>, Error> {
     let mut ch = Challenges::<S>::zero();
     replay_transcript_into::<S, H>(digest, p, &mut ch)?;
@@ -62,10 +62,10 @@ impl<S: Shape> Challenges<S> {
     /// Every challenge zero (the replay fills it).
     pub fn zero() -> Self {
         Challenges {
-            alphas: S::Alphas::filled(Ext3::ZERO),
-            z: Ext3::ZERO,
-            deep: DeepCoeffs { gamma: S::Cols::filled(Ext3::ZERO), delta: [Ext3::ZERO; QUOTIENT_SEGMENTS], beta0: Ext3::ZERO },
-            betas: [Ext3::ZERO; FRI_FOLDS],
+            alphas: S::Alphas::filled(Ext::ZERO),
+            z: Ext::ZERO,
+            deep: DeepCoeffs { gamma: S::Cols::filled(Ext::ZERO), delta: [Ext::ZERO; QUOTIENT_SEGMENTS], beta0: Ext::ZERO },
+            betas: [Ext::ZERO; FRI_FOLDS],
             positions: S::Positions::filled(0),
             final_state: [0u8; 32],
         }
@@ -73,7 +73,7 @@ impl<S: Shape> Challenges<S> {
 }
 
 /// [`replay_transcript`] into an existing value. The verifier-v2 program keeps
-/// it on the heap: `Challenges` is 8,384 bytes for V48 and an SBF stack frame
+/// it on the heap: `Challenges` is 11,144 bytes for V61 and an SBF stack frame
 /// is 4 KB (SPEC §19.2). On an error `out` holds a partial replay.
 #[cfg_attr(target_os = "solana", inline(never))]
 pub fn replay_transcript_into<S: Shape, H: Sha256>(
@@ -102,7 +102,7 @@ pub fn replay_transcript_into<S: Shape, H: Sha256>(
 
 #[cfg_attr(target_os = "solana", inline(never))]
 fn draw_deep_into<S: Shape, H: Sha256>(t: &mut StarkTranscript<H>, out: &mut DeepCoeffs<S>) -> Result<(), Error> {
-    let mut d = S::DeepDraw::filled(Ext3::ZERO);
+    let mut d = S::DeepDraw::filled(Ext::ZERO);
     t.draw_deep_coeffs(d.as_mut())?;
     out.fill_from_draw(&d);
     Ok(())
@@ -118,11 +118,13 @@ pub struct Scratch<S: Shape> {
 
 impl<S: Shape> Scratch<S> {
     pub fn zero() -> Self {
-        Scratch { ch: Challenges::zero(), frame: OodFrame::zero(), final_poly: S::FinalPoly::filled(Ext3::ZERO) }
+        Scratch { ch: Challenges::zero(), frame: OodFrame::zero(), final_poly: S::FinalPoly::filled(Ext::ZERO) }
     }
 }
 
-/// The most queries a fragment of any pinned shape holds (profile R: 9).
+/// The most queries a fragment of any shape may hold: a cap on the stack
+/// arrays of [`verify_queries`], above the 4 of V61 (`params.rs`) and equal
+/// to the 9 of the removed profile R, which the test shapes still reach.
 pub const MAX_QUERIES_PER_FRAGMENT: usize = 9;
 
 /// What a fragment leaves on chain (SPEC.md §10, receipt account).
@@ -147,7 +149,7 @@ pub fn verify_fragment<S: Shape, H: Sha256>(digest: &[u8; 32], proof: &[u8], f: 
 /// layer-0 inversions: `batch = false` inverts each point's DEEP denominator
 /// on its own (`deep_at`); `batch = true` inverts the fragment's 2 x QPF
 /// denominators at once (Montgomery's trick: 3 extension multiplies per point
-/// and one `Ext3::inv` per fragment, SPEC §11). Both accept and refuse the
+/// and one `Ext::inv` per fragment, SPEC §11). Both accept and refuse the
 /// same proofs: the denominators depend on the positions alone, and the
 /// values are the same field elements.
 pub fn verify_fragment_in<S: Shape, H: Sha256>(
@@ -193,7 +195,7 @@ pub fn verify_queries<S: Shape, H: Sha256>(
         return Ok(());
     }
     let n = 2 * (end_q - first_q);
-    let mut inv = [Ext3::ZERO; 2 * MAX_QUERIES_PER_FRAGMENT];
+    let mut inv = [Ext::ZERO; 2 * MAX_QUERIES_PER_FRAGMENT];
     for q in first_q..end_q {
         let x = lde_x::<S>((ch.positions.as_ref()[q] as usize) % S::PAIR_LEAVES);
         inv[2 * (q - first_q)] = deep_denominator(pre, x);
@@ -207,10 +209,10 @@ pub fn verify_queries<S: Shape, H: Sha256>(
     Ok(())
 }
 
-/// Montgomery's batch inversion in place: one `Ext3::inv` for the whole slice.
-fn batch_inverse(v: &mut [Ext3]) -> Result<(), Error> {
-    let mut prefix = [Ext3::ZERO; 2 * MAX_QUERIES_PER_FRAGMENT];
-    let mut acc = Ext3::ONE;
+/// Montgomery's batch inversion in place: one `Ext::inv` for the whole slice.
+fn batch_inverse(v: &mut [Ext]) -> Result<(), Error> {
+    let mut prefix = [Ext::ZERO; 2 * MAX_QUERIES_PER_FRAGMENT];
+    let mut acc = Ext::ONE;
     for (i, x) in v.iter().enumerate() {
         prefix[i] = acc;
         acc *= *x;
@@ -234,7 +236,7 @@ fn verify_query<S: Shape, H: Sha256>(
     pre: &DeepPrecomp,
     final_poly: &S::FinalPoly,
     q: usize,
-    den_inv: Option<(Ext3, Ext3)>,
+    den_inv: Option<(Ext, Ext)>,
 ) -> Result<(), Error> {
     let qv = p.query(q);
     let qid = q as u8;
@@ -299,10 +301,10 @@ fn verify_query<S: Shape, H: Sha256>(
 /// sum_{i<k} z^(i·m) ĉ_i(z), with m = `S::QUOTIENT_STRIDE`: the value the
 /// randomized split recombines to (SPEC §6.2). The chunk randomizers t_i
 /// cancel in this sum, so it equals the composition polynomial q at z.
-pub fn recombine_quotient<S: Shape>(z: Ext3, quot: &[Ext3; QUOTIENT_SEGMENTS]) -> Ext3 {
+pub fn recombine_quotient<S: Shape>(z: Ext, quot: &[Ext; QUOTIENT_SEGMENTS]) -> Ext {
     let zm = z.exp_u64(S::QUOTIENT_STRIDE as u64);
-    let mut acc = Ext3::ZERO;
-    let mut w = Ext3::ONE;
+    let mut acc = Ext::ZERO;
+    let mut w = Ext::ONE;
     for qj in quot.iter() {
         acc += w * *qj;
         w *= zm;

@@ -65,7 +65,8 @@ const FLOW_RECORD_MAX = 500;
  * balance they are kept in its sealed records (pool-core PrivateBalance.records: under the local key, like the master
  * secret), so a dump of the browser's storage without the wallet names nothing. 152598c2 kept them in clear under the
  * names above: moved at open, each written sealed before its clear row goes, and read from its clear row while it
- * could not be written. A balance made the earlier way has no local key: they stay in clear, like its master secret.
+ * could not be written. privacy-2026-11 fix 4: a balance made the earlier way is sealed at open under the local key of
+ * the wallet that opens it (pool-core sealClearBalance), and its records move the same way (`records`).
  */
 const RECORD_KEYS = [ADDRESS_KEY, SHORT_ADDRESS_KEY, SHORT_QUIET_KEY, SHORT_MADE_KEY, SCHEDULE_KEY, FLOW_RECORD_KEY] as const;
 type RecordKey = (typeof RECORD_KEYS)[number];
@@ -164,6 +165,8 @@ export interface LiveExtras {
   scheduleStore: { load(): Promise<SavedSchedule | null>; save(s: SavedSchedule): Promise<void>; clear(): Promise<void> };
   /** WP10d point 55: the guard decisions kept in this browser (the local flow record), oldest first */
   flowRecord(): Promise<GuardDecisionRecord[]>;
+  /** option d (wallet-2026-11-04): finishes a one-time deposit whose funding was stopped part way (pool-core) */
+  resumeOneTime(id: string, keys: Parameters<StyxWallet["resumeOneTime"]>[1]): Promise<string>;
 }
 
 export async function liveWallet(o: {
@@ -179,6 +182,8 @@ export async function liveWallet(o: {
   retryMs?: readonly number[];
   /** plug and play: the private balance pool-core opened (its core is `core`); no setup step, its own sync */
   plug?: PrivateBalance;
+  /** privacy-2026-11 fix 4: a balance made the earlier way, sealed at open: its records under the same local key */
+  records?: KeyValueStore;
   /** point 86: where the chain reads and deposits go now (lib/net/readRoute.ts kind()); absent under Tor */
   reads?: () => "ohttp" | "site";
   /** founder 2026-10-16: the short links' sealed client (pool-core shortLinkClient); absent, no short link is made */
@@ -196,7 +201,7 @@ export async function liveWallet(o: {
   let open = !!plug;
   let hasMs = !!(await store.get(MS_KEY));
   let chosen = !!(await store.getAny("v2:backup-target"));
-  const recs = screenRecords(store, plug?.records ?? null);
+  const recs = screenRecords(store, plug?.records ?? o.records ?? null);
   await recs.move();
   let address: string | null = ((await recs.get(ADDRESS_KEY)) as string | undefined) ?? null;
   const local = new Set<(e: { kind: string }) => void>();
@@ -521,8 +526,9 @@ export async function liveWallet(o: {
       createRequest: (x) => core.createRequest(x),
       deposit: (door: bigint, signer: DepositSigner, o?: { chain?: string }) => (o?.chain ? core.deposit(door, signer, { chain: o.chain }) : core.deposit(door, signer)),
       depositMany: (doors: bigint[], signer: DepositSigner) => core.depositMany(doors, signer),
-      planPaymentTopUp: (x: { amountLamports: bigint; oneDoor?: boolean }) => core.planPaymentTopUp(x),
+      planPaymentTopUp: (x: { amountLamports: bigint; oneDoor?: boolean; maxDoorSum?: bigint }) => core.planPaymentTopUp(x),
       oneDoorReach: () => core.oneDoorReach(),
+      moveAmount: () => core.moveAmount(),
       twoDoorReach: () => core.twoDoorReach(),
       // WP10f item 2: a multi-door top-up goes one door at a time, hours apart (the core refuses several at once)
       planDeposit: (x: { targetLamports: bigint }) => core.planDeposit(x),
@@ -543,6 +549,8 @@ export async function liveWallet(o: {
       withdraw: (x) => core.withdraw(x) as Promise<SendResult>,
       ownWallet: (address: string) => core.connect(address),
       selfLinkFor: (address: string) => core.selfLinkFor(address),
+      pendingOneTime: () => (open ? core.pendingOneTime().map((p) => ({ id: p.id, door: p.door, address: p.address, sentAt: p.sentAt })) : []),
+      resumeOneTime: (id, keys) => core.resumeOneTime(id, keys),
       claimRefunds(): ClaimRefundView[] {
         if (!open) return [];
         return core.claimRefunds().map((c) => ({

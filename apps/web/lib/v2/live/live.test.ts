@@ -15,9 +15,10 @@ import { httpMirror, httpRelayer, type FetchLike } from '../../../../../packages
 import { MemoryStore } from '../../../../../packages/pool-core/src/vault';
 import { platformCsprng, randomBytes } from '../../../../../packages/pool-core/src/rng';
 import { u64le } from '../../../../../packages/pool-core/src/felt';
-import { PROFILE_V48 } from '../../../../../packages/pool-core/src/constants';
+import { PROFILE_V61 } from '../../../../../packages/pool-core/src/constants';
 import { SUBMISSION_BYTES, decodeSubmission } from '../../../../../packages/pool-core/src/relayer/submission';
 import { decodeStatement } from '../../../../../packages/pool-core/src/vjs';
+import { topUpChoices } from '../../../../../packages/pool-core/src/topup';
 import { h, w } from '../../../../../packages/pool-core/test/fixture';
 import { SimPool } from '../../../../../packages/pool-core/test/simpool';
 import { fakeV1Prover } from '../../../../../packages/pool-core/test/v1fake';
@@ -63,9 +64,9 @@ function world() {
   const sim = new SimPool(w, h);
   const relayer = createRelayer({
     endpoints: ['https://rpc-a.example'], transport: sim.transport(SUBMITTER), view: async () => sim.view(),
-    verifyProof: (s) => w.vjs_verify(s.proof, s.statement, sim.deployment, SUBMITTER, PROFILE_V48),
+    verifyProof: (s) => w.vjs_verify(s.proof, s.statement, sim.deployment, SUBMITTER, PROFILE_V61),
     rng: platformCsprng, epochSlots: 750n, store: new MemoryStore(), sleep: async () => {}, relayerKey: new PublicKey(SUBMITTER), log: () => {},
-    claimOk: (s) => claimSigOk(s, (x) => w.vjs_digest(x.proof, x.statement, sim.deployment, SUBMITTER, PROFILE_V48)),
+    claimOk: (s) => claimSigOk(s, (x) => w.vjs_digest(x.proof, x.statement, sim.deployment, SUBMITTER, PROFILE_V61)),
   });
   const mirror = sim.mirror();
   const bodies: Uint8Array[] = [];
@@ -440,7 +441,10 @@ describe('the classic /app on the real client core (lib/v2/live)', () => {
     const to = { kind: 'request' as const, text: (await B.live.view().createRequest({ amountLamports: amount })).text };
     const p = A.core.poolParams();
     const pieces = depositPieces(v, missingFor({ amount, fee: p.F, ready: 0n, maturing: 0n }), { amountLamports: amount });
-    expect(pieces).toEqual(expected);
+    // privacy-2026-11 fix 2: the top-up is drawn among the core's quiet choices; the smallest is still the one above
+    const choices = topUpChoices({ amountLamports: amount, params: p, notes: [] });
+    expect(choices![0]).toEqual(expected);
+    expect(choices).toContainEqual(pieces);
     const sum = pieces!.reduce((s, d) => s + d, 0n);
     expect(sum).toBeGreaterThanOrEqual(amount + p.F);
     const telling = sumMatches(sum, amount, p) || pieces!.some((d) => sumMatches(d, amount, p));

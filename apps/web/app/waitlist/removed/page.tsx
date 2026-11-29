@@ -1,6 +1,5 @@
 "use client";
 
-import Link from "next/link";
 import { useT } from "@/i18n";
 import StyxShell from "../../_styx/StyxShell";
 import ContentMast from "../../_content/ContentMast";
@@ -39,9 +38,9 @@ export default function WaitlistRemovedPage() {
         actions={
           /* "/" verbatim: the label is waitlist.backHome, so the link goes home.
              Re-joining happens at /waitlist. */
-          <Link href="/" className="styx-btn">
+          <a href="/" className="styx-btn">
             {t("waitlist.backHome")}
-          </Link>
+          </a>
         }
       />
     </StyxShell>

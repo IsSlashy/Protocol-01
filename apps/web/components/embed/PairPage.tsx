@@ -12,7 +12,7 @@ import { PRIMARY, WARN } from "@/components/pay/v2/parts";
 import { usePayV2 } from "@/lib/pay-v2/wire";
 import { errorKey } from "@/lib/pay-v2/errors";
 import { checkFreeAmount, formatSol, parseRecipient, requestAmount } from "@/lib/pay-v2/amount";
-import { scheduleSend, type Scheduled, type ScheduleState } from "@/lib/pay-v2/scheduled";
+import { DEPOSIT_FEE_MARGIN_LAMPORTS, doorBudget, scheduleSend, type Scheduled, type ScheduleState } from "@/lib/pay-v2/scheduled";
 import { formatWait, INPUT, LABEL } from "@/components/pay/v2/parts";
 import { fundingPlan, newChainId, type FundingPlan } from "@/lib/embed/funding";
 import { isStyxV2 } from "@/lib/pay-v2/switch";
@@ -117,7 +117,7 @@ function PairFlow({ ask, opener }: { ask: PairAsk; opener: Window }) {
     );
   }
   return (
-    <PayV2Live meta="" owner={publicKey} connection={connection} signOne={signTransaction ?? null} signAll={signAllTransactions ?? null} localKey={localKey} openWithSignature={open} signing={signing}>
+    <PayV2Live owner={publicKey} connection={connection} signOne={signTransaction ?? null} signAll={signAllTransactions ?? null} localKey={localKey} openWithSignature={open} signing={signing}>
       {ask.purpose === "wallet" ? (
         <WalletBridge ask={ask} opener={opener} owner={publicKey.toBase58()} />
       ) : (
@@ -242,9 +242,6 @@ export function WalletBridge({ ask, opener, owner }: { ask: PairAsk; opener: Win
   );
 }
 
-/** a deposit's network fee and margin, beyond its door, the wallet must hold (one signature, a few accounts) */
-export const DEPOSIT_FEE_MARGIN_LAMPORTS = 100_000n;
-
 /**
  * r3 and r4 (2026-10-17): the tab reused /app's whole send form; its scheduled send failed in a minute (a 0.01 SOL
  * door from a wallet holding 0.0100 SOL) and the form fell back to an empty send with a small error below. Now one
@@ -296,7 +293,10 @@ export function FundStep(props: { request: string; min: bigint; name: string; wa
   }, [min, busy]);
   // said before a click only: while funding, the same plan read from the moving balance would say "nothing is
   // deposited" right after the deposit landed (devnet r3)
-  const plan: FundingPlan | null = synced && check.ok && !busy ? safe(() => fundingPlan(wallet!, check.lamports)) : null;
+  // privacy-2026-11 fix 2: the core draws the door; once the click read the wallet's SOL, the draw stays within it
+  const [walletCap, setWalletCap] = useState<{ a: bigint; cap: bigint; has: bigint } | null>(null);
+  const capFor = walletCap && check.ok && walletCap.a === check.lamports ? walletCap.cap : undefined;
+  const plan: FundingPlan | null = synced && check.ok && !busy ? safe(() => fundingPlan(wallet!, check.lamports, capFor)) : null;
   // two doors now, or one more door of a chained funding already started here: deposits close together, warned of
   const chained = plan?.kind === "doors" || (plan?.kind === "door" && chain.current !== null);
   // beyond what two doors add, and beyond even the shortfall: the partner's amount must come down
@@ -315,7 +315,7 @@ export function FundStep(props: { request: string; min: bigint; name: string; wa
     try {
       // planned again at the click, on the balance as it is now; a plan other than the one on the screen is drawn
       // first, never signed unseen (two deposits never start without their warning shown)
-      const now = fundingPlan(wallet, check.lamports);
+      const now = fundingPlan(wallet, check.lamports, capFor);
       if (!samePlan(now, plan)) {
         starting.current = false;
         return setState({ phase: "idle" });
@@ -325,6 +325,18 @@ export function FundStep(props: { request: string; min: bigint; name: string; wa
       if (pieces.length > 0 && walletLamports) {
         const needs = pieces.reduce((s, d) => s + d + DEPOSIT_FEE_MARGIN_LAMPORTS, 0n);
         const has = await walletLamports();
+        if (has < needs && capFor === undefined) {
+          // privacy-2026-11 fix 2: a smaller door of the draw fits what the wallet holds: drawn again within it and
+          // shown; the next press runs it (never a plan other than the one on the screen)
+          const budget = doorBudget(has, pieces.length)!;
+          const again = budget > 0n ? safe(() => fundingPlan(wallet, check.lamports, budget)) : null;
+          const fits = again && (again.kind === "door" ? [again.door] : again.kind === "doors" ? again.doors : null);
+          if (again && fits && !samePlan(again, now) && fits.reduce((s, d) => s + d + DEPOSIT_FEE_MARGIN_LAMPORTS, 0n) <= has) {
+            starting.current = false;
+            setWalletCap({ a: check.lamports, cap: budget, has });
+            return setState({ phase: "idle" });
+          }
+        }
         if (has < needs) {
           starting.current = false;
           return setState({ phase: "low", has, needs });
@@ -399,6 +411,13 @@ export function FundStep(props: { request: string; min: bigint; name: string; wa
           </p>
           {plan.fee > 0n && <p className="text-xs text-p01-text-dim">{t("v2.pairPage.fundDoorsFee").replace("{fee}", formatSol(plan.fee))}</p>}
         </div>
+      )}
+      {capFor !== undefined && walletCap && plan && (plan.kind === "door" || plan.kind === "doors") && !busy && (
+        <p className={WARN} data-testid="pair-fund-redrawn">
+          {t("v2.schedule.redrawn")
+            .replace("{has}", formatSol(walletCap.has))
+            .replace("{deposit}", formatSol(plan.kind === "door" ? plan.door : plan.doors.reduce((s, d) => s + d, 0n)))}
+        </p>
       )}
       {chained && (
         <p className="text-xs text-p01-yellow" role="note" data-testid="pair-fund-warn">

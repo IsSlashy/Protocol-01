@@ -61,7 +61,7 @@ export function exitAmountOk(v: bigint, p: PoolParams): boolean {
 }
 
 /** two entries of one note: the same commitment, or the same leaf of one tree */
-function sameNote(a: OwnNote, b: OwnNote): boolean {
+export function sameNote(a: OwnNote, b: OwnNote): boolean {
   if (a.cm && b.cm && toHex(a.cm) === toHex(b.cm)) return true;
   return a.idx !== undefined && a.idx === b.idx && a.g === b.g && a.era === b.era;
 }

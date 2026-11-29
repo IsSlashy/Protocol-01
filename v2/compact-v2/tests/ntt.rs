@@ -11,7 +11,7 @@ mod each_shape;
 use each_shape::Expect;
 use p01_compact_v2::domain::{GENERATOR, SHIFT};
 use p01_compact_v2::ntt::*;
-use p01_compact_v2::{Ext3, Felt};
+use p01_compact_v2::{Ext, Felt};
 
 fn felts(seed: u64, len: usize) -> Vec<Felt> {
     let mut z = seed | 1;
@@ -136,12 +136,13 @@ fn interpolation_inverts_evaluation() {
 
 #[test]
 fn extension_transforms_work_coordinate_by_coordinate() {
-    let c: Vec<Ext3> = (0..64).map(|i| Ext3::new(felts(i, 1)[0], felts(i + 100, 1)[0], felts(i + 200, 1)[0])).collect();
+    let c: Vec<Ext> =
+        (0..64).map(|i| Ext::new(felts(i, 1)[0], felts(i + 100, 1)[0], felts(i + 200, 1)[0], felts(i + 300, 1)[0])).collect();
     let ev = coset_evaluate_ext(&c, 8, SHIFT);
     let omega = root_of_unity(8);
     let mut x = SHIFT;
     for (i, v) in ev.iter().enumerate() {
-        let want = c.iter().rev().fold(Ext3::ZERO, |acc, k| acc.mul_base(x) + *k);
+        let want = c.iter().rev().fold(Ext::ZERO, |acc, k| acc.mul_base(x) + *k);
         assert_eq!(*v, want, "point {i}");
         x *= omega;
     }
@@ -161,10 +162,46 @@ fn batch_inversion_matches_one_by_one_and_refuses_zero() {
     let mut z = v.clone();
     z[100] = Felt::ZERO;
     assert!(batch_inverse(&z).is_none());
-    let e: Vec<Ext3> = v.as_chunks::<3>().0.iter().map(|w| Ext3::new(w[0], w[1], w[2])).collect();
+    let e: Vec<Ext> = v.as_chunks::<4>().0.iter().map(|w| Ext::new(w[0], w[1], w[2], w[3])).collect();
     let einv = batch_inverse_ext(&e).unwrap();
     for (a, b) in e.iter().zip(einv.iter()) {
-        assert_eq!(*a * *b, Ext3::ONE);
+        assert_eq!(*a * *b, Ext::ONE);
     }
     assert!(batch_inverse(&[]).unwrap().is_empty());
+}
+
+/// The products of the prover's hot loops (`wide_mul`, its 32-bit form
+/// `wide_mul_split` that wasm32 uses, `mul`, `mul_base`, `WideSum`) against
+/// the 128-bit product and `Felt::mul`, on the edges of u64 and of F_p and on
+/// pseudo-random words (lane prover, decision D13).
+#[test]
+fn the_split_product_is_the_128_bit_product() {
+    let p = p01_compact_v2::MODULUS;
+    let mut words = vec![0, 1, 2, 0xFFFF_FFFF, 1 << 32, (1 << 32) + 1, p - 2, p - 1, p, p + 1, u64::MAX - 1, u64::MAX];
+    let mut z = 0x9e37_79b9_7f4a_7c15u64;
+    for _ in 0..2000 {
+        z ^= z << 13;
+        z ^= z >> 7;
+        z ^= z << 17;
+        words.push(z);
+    }
+    for &a in &words {
+        for &b in words.iter().step_by(7) {
+            let want = (a as u128) * (b as u128);
+            assert_eq!(wide_mul_split(a, b), want, "{a:#x} * {b:#x}");
+            assert_eq!(wide_mul(a, b), want, "{a:#x} * {b:#x}");
+            let (fa, fb) = (Felt::from_u64_reduced(a), Felt::from_u64_reduced(b));
+            assert_eq!(mul(fa, fb), fa * fb);
+        }
+    }
+    let f = felts(7, 64);
+    let mut acc = WideSum::ZERO;
+    let mut want = Felt::ZERO;
+    for w in f.chunks_exact(2) {
+        acc.add_prod(w[0], w[1]);
+        want += w[0] * w[1];
+        let e = Ext::new(w[0], w[1], w[1], w[0]);
+        assert_eq!(mul_base(e, w[1]), e.mul_base(w[1]));
+    }
+    assert_eq!(acc.reduce(), want);
 }

@@ -74,7 +74,7 @@ for (let i = 0; i < n; i++) {
   if (plan) {
     const lt = { blockhash: '11111111111111111111111111111111', lastValidBlockHeight: 1 };
     await time('sign59', () => {
-      for (const ixs of [...plan.chunks, ...plan.verify, ...plan.pool]) {
+      for (const ixs of [...plan.chunks, ...plan.verify, plan.aggregate, ...plan.pool]) {
         try {
           const tx = new Transaction({ feePayer: signer.publicKey, blockhash: lt.blockhash, lastValidBlockHeight: 1 }).add(...ixs);
           tx.sign(signer); tx.serialize();

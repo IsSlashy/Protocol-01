@@ -1,5 +1,5 @@
 //! WP7 V8 (compact-v2 SPEC 12.7), secondary distribution tests on the VJS
-//! AIR at V48: at one fixed challenge tuple (programmed oracle), N honest
+//! AIR at V61: at one fixed challenge tuple (programmed oracle), N honest
 //! proofs of one witness with fresh randomness against N outputs of S_v2^ROM.
 //! Collisions per coordinate, a one-sample chi-square on the top byte per
 //! value category, and a two-sample Kolmogorov-Smirnov honest against S_v2.
@@ -13,7 +13,7 @@ mod zk;
 use common::*;
 use p01_compact_v2::prover::Csprng;
 use p01_compact_v2::test_air::HashDrbg;
-use p01_ext3::Felt;
+use p01_compact_v2::Felt;
 use zk::*;
 
 const N: usize = 6;

@@ -121,7 +121,7 @@ fn query_bytes_of_fragment<S: Fixture>(f: usize) {
 }
 
 /// Every fragment's bytes, each fragment on its own thread (the committed WP4
-/// file had one test per fragment of profile R's four).
+/// file had one test per fragment of the four of profile R, since removed).
 fn every_byte_of_every_fragment_is_bound_by_that_fragment<S: Fixture>() {
     S::main_proof();
     std::thread::scope(|s| {

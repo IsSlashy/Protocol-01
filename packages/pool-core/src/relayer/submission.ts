@@ -4,7 +4,7 @@
  * wallet (encode) and the relayer (decode); browser-safe.
  */
 import { concat } from '../felt';
-import { PROOF_BYTES_V48, PUBLIC_FELTS, RECORD_BYTES } from '../constants';
+import { PROOF_BYTES_V61, PUBLIC_FELTS, RECORD_BYTES } from '../constants';
 import type { Csprng } from '../rng';
 
 export const SUBMISSION_VERSION = 2;
@@ -15,7 +15,7 @@ export type SubmissionKind = 'real' | 'cover';
 const HEAD = 4;
 const STATEMENT_BYTES = 8 * PUBLIC_FELTS;
 /** version, mode, kind, pad || statement || proof || record_1 || record_2 || recipient || claim signature (64, zero unless PK is not zero) */
-export const SUBMISSION_BYTES = HEAD + STATEMENT_BYTES + PROOF_BYTES_V48 + 2 * RECORD_BYTES + 32 + 64;
+export const SUBMISSION_BYTES = HEAD + STATEMENT_BYTES + PROOF_BYTES_V61 + 2 * RECORD_BYTES + 32 + 64;
 export const ACK_BYTES = 64;
 /** fixed delay before every acknowledgment, real or cover, accepted or refused */
 export const ACK_DELAY_MS = 250;
@@ -46,7 +46,7 @@ export interface Submission {
 
 export function encodeSubmission(s: Submission): Uint8Array {
   if (s.statement.length !== STATEMENT_BYTES) throw new Error('statement: 320 bytes');
-  if (s.proof.length !== PROOF_BYTES_V48) throw new Error(`proof: ${PROOF_BYTES_V48} bytes`);
+  if (s.proof.length !== PROOF_BYTES_V61) throw new Error(`proof: ${PROOF_BYTES_V61} bytes`);
   if (s.records.some((r) => r.length !== RECORD_BYTES)) throw new Error('record: 1,344 bytes');
   if (s.recipient.length !== 32) throw new Error('recipient: 32 bytes');
   const sig = s.claimSig ?? new Uint8Array(64);
@@ -63,7 +63,7 @@ export function decodeSubmission(b: Uint8Array): Submission {
   let o = HEAD;
   const take = (n: number) => { const x = b.slice(o, o + n); o += n; return x; };
   const statement = take(STATEMENT_BYTES);
-  const proof = take(PROOF_BYTES_V48);
+  const proof = take(PROOF_BYTES_V61);
   const r1 = take(RECORD_BYTES);
   const r2 = take(RECORD_BYTES);
   const recipient = take(32);

@@ -6,7 +6,7 @@ import {
   type RelayerPoolView, type Submission,
 } from '../src/relayer/index.js';
 import { computeExt, encodeStatement, type Statement } from '../src/vjs.js';
-import { F, PROOF_BYTES_V48, RECORD_BYTES } from '../src/constants.js';
+import { F, PROOF_BYTES_V61, RECORD_BYTES } from '../src/constants.js';
 import { platformCsprng, randomBytes } from '../src/rng.js';
 import { toHex } from '../src/felt.js';
 import { MemoryStore } from '../src/vault.js';
@@ -27,7 +27,7 @@ function makeSub(over: Partial<Statement> = {}, mode: 'immediate' | 'discreet' =
     pk: new Uint8Array(40), ext: new Uint8Array(32), vMin: 2_000_000n, g: 0n, era: 0n, ...over,
   };
   st.ext = over.ext ?? computeExt(POOL, recipient, records[0], records[1], st.era, st.g);
-  return { mode, kind: 'real', statement: encodeStatement(st), proof: rb(PROOF_BYTES_V48), records, recipient };
+  return { mode, kind: 'real', statement: encodeStatement(st), proof: rb(PROOF_BYTES_V61), records, recipient };
 }
 
 function view(over: Partial<RelayerPoolView> = {}): RelayerPoolView {
@@ -342,7 +342,7 @@ describe('relayer: a submission sent again (fix-2026-10-11 D1)', () => {
     let verify = false;
     const H = harness(() => view(), true, { verifyProof: () => verify });
     const sub = makeSub();
-    const bad = encodeSubmission({ ...sub, proof: rb(PROOF_BYTES_V48) });
+    const bad = encodeSubmission({ ...sub, proof: rb(PROOF_BYTES_V61) });
     await H.relayer.submit('203.0.113.7', bad);
     await H.relayer.idle();
     expect(H.relayer.status(jobIdOf(sub.statement)).state).toBe('refused');
@@ -402,7 +402,7 @@ describe('relayer: a submission sent again (fix-2026-10-11 D1)', () => {
     await H.relayer.submit('203.0.113.7', encodeSubmission(sub));
     await settle();
     expect(H.relayer.status(jobIdOf(sub.statement)).state).toBe('running');
-    await H.relayer.submit('203.0.113.7', encodeSubmission({ ...sub, proof: rb(PROOF_BYTES_V48) }));
+    await H.relayer.submit('203.0.113.7', encodeSubmission({ ...sub, proof: rb(PROOF_BYTES_V61) }));
     await settle();
     expect(H.logs).not.toContain('duplicate: the job is already held');
     release();

@@ -17,7 +17,9 @@
  * WP10c: P01_V2_POW_SECRET (64 hex, shared with the Vercel routes) turns the proof of work on (P01_V2_POW_BASE_BITS 16,
  * P01_V2_POW_MAX_BITS 20, P01_V2_POW_RATE_PER_MINUTE 120). P01_V2_STAGE_LOG=1 logs each flow stage's duration (a latency run).
  * crank-2026-10-15: the crank aims its rows at the mirror grid, P01_V2_CRANK_AIM_SLOTS (60; 0 = off), _LATE_SLOTS (20),
- * _SNAP_SLOTS (375), _NEAR_SLOTS (30); see server/crank.ts.
+ * _SNAP_SLOTS (375), _NEAR_SLOTS (30); see server/crank.ts. ops-2026-11-03: the liveness watchdog (server/watchdog.ts),
+ * P01_V2_WATCHDOG_EVERY_MS (30,000; 0 = off), P01_V2_ALERT_WEBHOOK (https, optional, never logged), _MARGIN_SLOTS,
+ * _QUEUE_SLOTS, _EXIT_PCT (50).
  * Point 86: with the OHTTP gateway on, the worker also answers the app's chain reads sealed to it (OHTTP_READ_PATH),
  * from the first P01_V2_RPC_URLS entry, only through the site's relay when P01_V2_POW_SECRET is set (its derived relay
  * token), under P01_V2_READ_PER_HOUR (default 60,000, one count per request or batch) and P01_V2_READ_MAX_IN_FLIGHT (32).
@@ -46,6 +48,7 @@ import { createPowGate, powSecretFromHex } from '../pow';
 import { createReadGuard, readRelayToken } from './read';
 import { FileStore } from './fileStore';
 import { crankGridFromEnv, createCrank } from './crank';
+import { createWatchdog, watchdogFromEnv } from './watchdog';
 import { createLinkStore } from './links';
 import { createXClient, createXLockStore, xAppsFromEnv } from './xlock';
 import { Connection, Transaction, type TransactionInstruction } from '@solana/web3.js';
@@ -78,6 +81,9 @@ export async function main(): Promise<void> {
   if (process.env.P01_V2_FLOAT_LAMPORTS_PER_HOUR) abuse.floatLamportsPerHour = BigInt(process.env.P01_V2_FLOAT_LAMPORTS_PER_HOUR.trim());
   if (process.env.P01_V2_FLOW_COST_LAMPORTS) abuse.flowCostLamports = BigInt(process.env.P01_V2_FLOW_COST_LAMPORTS.trim());
   if (process.env.P01_V2_LOSS_LAMPORTS_PER_DAY) abuse.lossLamportsPerDay = BigInt(process.env.P01_V2_LOSS_LAMPORTS_PER_DAY.trim());
+  // run2 relayer review (2026-11-09): the ceiling on one flow's pool-transaction priority fee (guards.ts
+  // MAX_POOL_PRIORITY_FEE_LAMPORTS by default; 0 refuses every flow while the config's P_CUPRICE is above 0)
+  if (process.env.P01_V2_MAX_PRIORITY_FEE_LAMPORTS) abuse.maxPriorityFeeLamports = BigInt(process.env.P01_V2_MAX_PRIORITY_FEE_LAMPORTS.trim());
   // WP10c durable worker: the accepted jobs and discreet sends persist here (a Railway volume), the operator buffers
   // of this key, the precheck headroom, and the crank with its refill
   const stateDir = process.env.P01_V2_STATE_DIR?.trim();
@@ -101,7 +107,7 @@ export async function main(): Promise<void> {
   });
   if (!stateDir) console.log('v2 worker: no P01_V2_STATE_DIR, jobs are kept in memory only');
   const rec = await svc.recover();
-  console.log(`v2 worker: recovered ${rec.released} lease(s), resumed ${rec.resumed} job(s)`);
+  console.log(`v2 worker: recovered ${rec.released} lease(s), kept ${rec.kept} for their jobs (D25), resumed ${rec.resumed} job(s)`);
   const crankFile = process.env.P01_V2_CRANK_KEYPAIR_FILE?.trim();
   if (crankFile) {
     const crankKey = Keypair.fromSecretKey(Uint8Array.from(JSON.parse(readFileSync(crankFile, 'utf8')) as number[]));
@@ -130,6 +136,14 @@ export async function main(): Promise<void> {
     }, num('P01_V2_CRANK_EVERY_MS') ?? 4_000);
     process.once('SIGTERM', () => clearInterval(t));
   }
+  // ops-2026-11-03 (C6): the liveness watchdog reads the chain whoever cranks; P01_V2_ALERT_WEBHOOK, server/watchdog.ts
+  const wd = watchdogFromEnv(process.env);
+  for (const k of wd.bad) console.log(`watchdog: ${k} ignored (not a whole number, or not an https URL)`);
+  if (wd.everyMs > 0) {
+    const dog = createWatchdog({ conn: new Connection(urls[0], 'confirmed'), era: BigInt(process.env.P01_V2_ERA ?? '0'), config: wd.config, webhook: wd.webhook, log: (l) => console.log(l) });
+    let watching = false;
+    setInterval(() => { if (watching) return; watching = true; void dog.sample().catch(() => {}).finally(() => { watching = false; }); }, wd.everyMs).unref();
+  } else console.log('watchdog: off (P01_V2_WATCHDOG_EVERY_MS=0)');
   // a stop (redeploy, scale-down) gives the spare buffer's rent back; the reaper of the next start covers a kill
   process.once('SIGTERM', () => { svc.stop(); void svc.closeSpare().catch(() => {}).finally(() => process.exit(0)); });
   // I2 2026-10-19: a previous key (P01_V2_OHTTP_PREV_SECRET_KEY, P01_V2_OHTTP_PREV_KEY_ID) stays open during a rotation

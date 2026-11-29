@@ -1,5 +1,5 @@
 //! The witness builder (feature `prover`): a witness of R_VJS laid out in the
-//! 61 × 3,898 witness rows of `layout.rs`, slot by slot, following the event
+//! 61 × 3,844 witness rows of `layout.rs`, slot by slot, following the event
 //! schedule of `constraints::events` (the range checks are read from it).
 //!
 //! [`Hooks`] let a test deviate at one step while every later step follows the
@@ -17,7 +17,7 @@ use crate::native::{pi, Public, Witness, D4};
 use crate::p2::{self, dom, len, IV_MERKLE};
 use crate::template::{self as tpl, QInputs, Quantity};
 use p01_compact_v2::prover::Trace;
-use p01_ext3::Felt;
+use p01_compact_v2::Felt;
 
 fn f(v: u64) -> Felt {
     Felt::from_u64_reduced(v)
@@ -410,23 +410,39 @@ pub enum Failure {
 
 /// Every constraint of the AIR evaluated row by row on the witness rows (no
 /// proof): what the prover's composition divides, as a list of what fails.
-/// Tests use it to show that a fault breaks the constraint it names.
+/// Tests use it to show that a fault breaks the constraint it names. Panics
+/// unless `cols` holds W_C columns of at least WITNESS_ROWS rows.
 pub fn check_trace(cols: &[Vec<Felt>], p: &Public) -> Vec<Failure> {
-    use crate::constraints::{self as c, periodic_at_row, Periodic};
-    let g = crate::air::trace_generator();
-    let pf = p.to_felts();
+    assert!(cols.len() == W_C && cols.iter().all(|c| c.len() >= WITNESS_ROWS), "W_C columns of the witness rows");
     let mut fails = Vec::new();
-    let reset_pts: Vec<Vec<Felt>> =
-        CARRY_GROUPS.iter().map(|grp| grp.resets.iter().map(|&s| g.exp(link_row(s) as u64)).collect()).collect();
-    let mut cur = [Felt::ZERO; W_C];
-    let mut nxt = [Felt::ZERO; W_C];
-    for row in 0..WITNESS_ROWS - 1 {
-        for k in 0..W_C {
-            cur[k] = cols[k][row];
-            nxt[k] = cols[k][row + 1];
-        }
-        let pr = periodic_at_row(row % SLOT_ROWS);
-        let per = Periodic {
+    check_rows(cols, &p.to_felts(), |fail| {
+        fails.push(fail);
+        true
+    });
+    fails
+}
+
+/// The row check of `AirProver::rows_hold` (founder decision D21): every
+/// constraint the composition divides, at each root of its zerofier, on the
+/// witness rows alone (no randomness, no proof). The transitions on every row
+/// 0..W - 1 (the roots of Z_T), with the period-32 columns of the row's slot
+/// offset (the periodic polynomials' values at g^row), the carry groups'
+/// reset products at g^row and the rows `row` and `row + 1`; then the events
+/// of each event row (the root of x - g^row), with the public inputs `p`.
+/// No constraint reads a mask row (A4b), so the witness rows decide every
+/// value. `on_fail` sees each constraint that does not hold, in row order,
+/// and returns whether to go on. Returns true when every constraint holds,
+/// and false at once when `cols` is not W_C columns of at least WITNESS_ROWS
+/// rows.
+pub fn check_rows(cols: &[Vec<Felt>], p: &[Felt; pi::COUNT], mut on_fail: impl FnMut(Failure) -> bool) -> bool {
+    use crate::constraints::{self as c, periodic_at_row, Periodic};
+    if cols.len() != W_C || cols.iter().any(|c| c.len() < WITNESS_ROWS) {
+        return false;
+    }
+    let g = crate::air::trace_generator();
+    let per: [Periodic<Felt>; SLOT_ROWS] = core::array::from_fn(|r| {
+        let pr = periodic_at_row(r);
+        Periodic {
             rc: pr.rc.map(f),
             load: f(pr.load),
             full: f(pr.full),
@@ -435,8 +451,20 @@ pub fn check_trace(cols: &[Vec<Felt>], p: &Public) -> Vec<Failure> {
             acc: f(pr.acc),
             hold: f(pr.hold),
             dig: f(pr.dig),
-        };
-        let x = g.exp(row as u64);
+        }
+    });
+    let reset_pts: Vec<Vec<Felt>> =
+        CARRY_GROUPS.iter().map(|grp| grp.resets.iter().map(|&s| g.exp(link_row(s) as u64)).collect()).collect();
+    let mut holds = true;
+    let mut cur = [Felt::ZERO; W_C];
+    let mut nxt = [Felt::ZERO; W_C];
+    // x = g^row.
+    let mut x = Felt::ONE;
+    for row in 0..WITNESS_ROWS - 1 {
+        for k in 0..W_C {
+            cur[k] = cols[k][row];
+            nxt[k] = cols[k][row + 1];
+        }
         let reset: [Felt; CARRY_GROUPS.len()] = core::array::from_fn(|k| {
             let mut prod = Felt::ONE;
             for &r in &reset_pts[k] {
@@ -444,18 +472,27 @@ pub fn check_trace(cols: &[Vec<Felt>], p: &Public) -> Vec<Failure> {
             }
             prod
         });
-        for (id, v) in c::transition_values(&per, &reset, &cur, &nxt).iter().enumerate() {
+        for (id, v) in c::transition_values(&per[row % SLOT_ROWS], &reset, &cur, &nxt).iter().enumerate() {
             if !v.is_zero() {
-                fails.push(Failure::Transition { id, row });
+                holds = false;
+                if !on_fail(Failure::Transition { id, row }) {
+                    return false;
+                }
             }
         }
-        if let Some(e) = EVENT_ROWS.iter().position(|&r| r == row) {
+        for e in (0..NUM_EVENT_ROWS).filter(|&e| EVENT_ROWS[e] == row) {
+            let mut stop = false;
             events(e, |ch, form| {
-                if !c::eval_form(form, &cur, &nxt, &pf).is_zero() {
-                    fails.push(Failure::Event { form, ch, row });
+                if !stop && !c::eval_form(form, &cur, &nxt, p).is_zero() {
+                    holds = false;
+                    stop = !on_fail(Failure::Event { form, ch, row });
                 }
             });
+            if stop {
+                return false;
+            }
         }
+        x *= g;
     }
-    fails
+    holds
 }

@@ -1,7 +1,7 @@
 [package]
 name = "p01-v2-wasm"
 version = "0.1.0"
-description = "Protocol 01 v2: the VJS prover, its native relation and the Poseidon2 note hashes for the web client (wasm32, wasm-bindgen), profiles V48 and V36"
+description = "Protocol 01 v2: the VJS prover, its native relation and the Poseidon2 note hashes for the web client (wasm32, wasm-bindgen), profile V61 (F_p^4)"
 edition = "2021"
 license-file = "../../LICENSE"
 publish = false
@@ -17,7 +17,6 @@ crate-type = ["cdylib", "rlib"]
 path = "src/lib.rs"
 
 [dependencies]
-p01-ext3 = { path = "../ext3" }
 p01-poseidon2 = { path = "../poseidon2" }
 p01-transcript-v2 = { path = "../transcript" }
 p01-compact-v2 = { path = "../compact-v2", features = ["prover"] }

@@ -341,7 +341,7 @@ export function vjs_digest(proof, _public, deployment, submitter, profile) {
 }
 
 /**
- * Proof length of a profile (173,664 for V48, 133,344 for V36).
+ * Proof length of a profile (230,144 for V61).
  * @param {number} profile
  * @returns {number}
  */
@@ -355,7 +355,7 @@ export function vjs_proof_bytes(profile) {
 
 /**
  * Prove a VJS: witness (`codec::WITNESS_BYTES`), statement (40 felts, 320
- * bytes), deployment and submitter (32 bytes each), profile 48 or 36.
+ * bytes), deployment and submitter (32 bytes each), profile 61.
  * @param {Uint8Array} witness
  * @param {Uint8Array} _public
  * @param {Uint8Array} deployment

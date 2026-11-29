@@ -1,4 +1,4 @@
-//! WP7 V6 and V7 (compact-v2 SPEC 12.7) on the VJS AIR at V48, n = 4,096:
+//! WP7 V6 and V7 (compact-v2 SPEC 12.7) on the VJS AIR at V61, n = 4,096:
 //! the simulator S_v2^ROM run on real VJS statements (okinds 0, 1 and 2),
 //! its output through the real verifier with a programmed SHA-256 (V7), and
 //! the relation battery on honest and simulated proofs at one fixed
@@ -14,13 +14,15 @@ use p01_compact_v2::verify::verify_proof;
 use p01_transcript_v2::Sha2Backend;
 use zk::*;
 
+/// The law of the honest nonce at g = 20 grinding bits: the first success of
+/// a trial that succeeds with probability 2^-20 (20 zero bits of 3 bytes).
 fn geometric_nu(rng: &mut HashDrbg) -> u64 {
     use p01_compact_v2::prover::Csprng;
     let mut n = 0u64;
     loop {
-        let mut b = [0u8; 2];
+        let mut b = [0u8; 3];
         rng.fill_bytes(&mut b);
-        if b == [0, 0] {
+        if b[0] == 0 && b[1] == 0 && b[2] & 0x0F == 0 {
             return n;
         }
         n += 1;

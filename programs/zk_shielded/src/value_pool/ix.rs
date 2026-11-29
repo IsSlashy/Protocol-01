@@ -126,7 +126,9 @@ fn all_zero(d: &[u8]) -> bool {
 // ------------------------------------------------------------------ init_era
 
 /// rem: [config, vault, pot, acc, queue, cptable, system, (previous era's config when era > 0)]
-pub fn init_era<'info>(signer: &Ai<'info>, rem: &[Ai<'info>], era: u64, params: [u64; N_PARAMS], pause_head: [u8; 32], rows: u64, deposit_fee_bps: u64) -> Result<()> {
+/// `pause_commitment` = pause_commit(pause_head, brake_head) of the era's two hash chains (D7, 2026-11-04),
+/// computed off-chain; the program cannot check it (only the heads' holders can open it later).
+pub fn init_era<'info>(signer: &Ai<'info>, rem: &[Ai<'info>], era: u64, params: [u64; N_PARAMS], pause_commitment: [u8; 32], rows: u64, deposit_fee_bps: u64) -> Result<()> {
     require!(rem.len() >= 7, VpError::Account);
     let (config, vault, pot, acc, queue, cpt, system) = (&rem[0], &rem[1], &rem[2], &rem[3], &rem[4], &rem[5], &rem[6]);
     validate_params(&params, None)?;
@@ -164,7 +166,7 @@ pub fn init_era<'info>(signer: &Ai<'info>, rem: &[Ai<'info>], era: u64, params: 
     wr(&mut d, 8, era);
     wr32(&mut d, C_AUTH, &signer.key.to_bytes());
     wr_params(&mut d, C_P, &params);
-    wr32(&mut d, C_PAUSE_HEAD, &pause_head);
+    wr32(&mut d, C_PAUSE_HEAD, &pause_commitment);
     wr(&mut d, C_DFEE, deposit_fee_bps);
     for (o, k) in [(C_VAULT, vault.key), (C_POT, pot.key), (C_QUEUE, queue.key), (C_CPT, cpt.key), (C_ACC, acc.key)] {
         wr32(&mut d, o, &k.to_bytes());
@@ -289,7 +291,7 @@ pub fn deposit<'info>(signer: &Ai<'info>, rem: &[Ai<'info>], door: u64, x: [u64;
     let fee;
     {
         let c = config.try_borrow_data()?;
-        require!(rd(&c, C_PAUSED) == 0, VpError::Paused);
+        require!(rd(&c, C_PAUSED) & DEPOSITS_PAUSED == 0, VpError::Paused);
         require!(rd(&c, C_CLOSED) == 0, VpError::EraClosed);
         chk_key(vault, &stored_key(&c, C_VAULT), M_VLT, era)?;
         chk_key(pot, &stored_key(&c, C_POT), M_POT, era)?;
@@ -630,10 +632,11 @@ const IX_VERIFIER: usize = 13;
 const IX_BUFFER: usize = 14;
 const IX_RENT_TO: usize = 15;
 const IX_CONSUMER: usize = 16;
-const IX_RCPT: usize = 17;
+/// D12: the aggregate receipt (the verifier checks it in finalize).
+const IX_AGG: usize = 17;
 
 pub fn vjs<'info>(signer: &Ai<'info>, rem: &[Ai<'info>]) -> Result<()> {
-    require!(rem.len() >= IX_RCPT + N_RCPT, VpError::Account);
+    require!(rem.len() >= IX_AGG + N_AGG, VpError::Account);
     let config = &rem[IX_CONFIG];
     let (vault, pot, queue, cpt, acc) = (&rem[IX_VAULT], &rem[IX_POT], &rem[IX_QUEUE], &rem[IX_CPT], &rem[IX_ACC]);
     let (tree_g, nft_ai, cur, next) = (&rem[IX_TREE], &rem[IX_NFT], &rem[IX_CUR], &rem[IX_NEXT]);
@@ -672,7 +675,13 @@ pub fn vjs<'info>(signer: &Ai<'info>, rem: &[Ai<'info>]) -> Result<()> {
     let (tin, tout) = (rd128(&c, C_TOTAL_IN), rd128(&c, C_TOTAL_OUT));
     let (lim_epoch, lim_pay, lim_fee) = (rd(&c, C_LIM_EPOCH), rd(&c, C_LIM_PAY), rd(&c, C_LIM_FEE));
     let share = rd(&c, C_TSHARE);
+    let paused_word = rd(&c, C_PAUSED);
     drop(c);
+    // the spend brake (2026-11-03; in unix seconds since D5 of 2026-11-04): every VJS is refused until the
+    // brake's end time, and under a negative clock
+    let clock = Clock::get()?;
+    let braked = brake_active(paused_word, clock.unix_timestamp).ok_or_else(|| error!(VpError::BrakeState))?;
+    require!(!braked, VpError::SpendBrake);
     require!(g <= cur_g, VpError::TreeIndex);
     chk_key(tree_g, &tree_key(era, g), M_TRE, era)?;
     let (tree_nft, t_final, t_froot, t_fcount) = {
@@ -687,7 +696,6 @@ pub fn vjs<'info>(signer: &Ai<'info>, rem: &[Ai<'info>]) -> Result<()> {
     }
 
     // steps 2 and 3: the checkpoint row of the proof's epoch, the pins
-    let clock = Clock::get()?;
     let pk_zero = check_row(cpt, row_ix, &pi, &p, g, t_final, &t_froot, t_fcount, clock.slot)?;
     require!(pi[pi::V_MIN] == p[P_VMIN], VpError::Pinned);
     require!(pi[pi::FEE] == p[P_F] && pi[pi::C_NOTE] == p[P_CNOTE] && pi[pi::A] == p[P_ASSET], VpError::Pinned);
@@ -711,7 +719,7 @@ pub fn vjs<'info>(signer: &Ai<'info>, rem: &[Ai<'info>]) -> Result<()> {
     let (rec_hash, ext, leased) = {
         let b = buffer.try_borrow_data()?;
         require!(b.len() == BUF_SIZE, VpError::Verifier);
-        // WP10c: whether a lease record follows the receipts, read now: the CPI below closes a per-flow buffer
+        // WP10c: whether a lease record follows the aggregate, read now: the CPI below closes a per-flow buffer
         let leased = b[48] & 2 != 0;
         let r1 = &b[BUF_REC0..BUF_REC0 + REC_LEN];
         let r2 = &b[BUF_REC1..BUF_REC1 + REC_LEN];
@@ -754,9 +762,9 @@ pub fn vjs<'info>(signer: &Ai<'info>, rem: &[Ai<'info>]) -> Result<()> {
     if !pk_zero {
         claim_sig(ixs, &pi[pi::PK..pi::PK + 5], &digest)?;
     }
-    // WP10c: the two nullifier reservations, made by this submitter, follow the receipts (and the lease record)
+    // WP10c: the two nullifier reservations, made by this submitter, follow the aggregate (and the lease record)
     {
-        let at = IX_RCPT + N_RCPT + leased as usize;
+        let at = IX_AGG + N_AGG + leased as usize;
         require!(rem.len() >= at + 2, VpError::Reservation);
         reserve::consume(signer, &rem[at], &rem[at + 1], era, &nf1, &nf2)?;
     }
@@ -952,9 +960,9 @@ fn finalize_cpi<'info>(signer: &Ai<'info>, rem: &[Ai<'info>], pi: &[u64; 40]) ->
         AccountMeta::new_readonly(ckey, true),
     ];
     let mut infos = vec![buffer.clone(), rent_to.clone(), signer.clone(), consumer.clone()];
-    let n = N_RCPT + leased as usize;
-    require!(rem.len() >= IX_RCPT + n, VpError::Verifier);
-    for ai in &rem[IX_RCPT..IX_RCPT + n] {
+    let n = N_AGG + leased as usize;
+    require!(rem.len() >= IX_AGG + n, VpError::Verifier);
+    for ai in &rem[IX_AGG..IX_AGG + n] {
         metas.push(AccountMeta::new(*ai.key, false));
         infos.push(ai.clone());
     }
@@ -973,9 +981,12 @@ fn finalize_cpi<'info>(signer: &Ai<'info>, rem: &[Ai<'info>], pi: &[u64; 40]) ->
 
 // -------------------------------------------------------------- expire_lease
 
-/// rem: [config, pot (w), verifier, buffer, lease record (w), consumer PDA, leased receipts 0..N_RCPT (w)]
+/// rem: [config, pot (w), verifier, buffer, lease record (w), consumer PDA, then the expired nonce's leased receipts
+/// 0..N_RCPT (w), or its one aggregate receipt (w) once aggregated (D12)]; the verifier checks which and refuses
+/// anything else.
 pub fn expire_lease<'info>(_signer: &Ai<'info>, rem: &[Ai<'info>]) -> Result<()> {
-    require!(rem.len() >= 6 + N_RCPT, VpError::Account);
+    require!(rem.len() > 6, VpError::Account);
+    let held = (rem.len() - 6).min(N_RCPT);
     let (config, pot, verifier, buffer, lease, consumer) = (&rem[0], &rem[1], &rem[2], &rem[3], &rem[4], &rem[5]);
     let era = cfg_era(config)?;
     chk_key(pot, &stored_key(&config.try_borrow_data()?, C_POT), M_POT, era)?;
@@ -989,7 +1000,7 @@ pub fn expire_lease<'info>(_signer: &Ai<'info>, rem: &[Ai<'info>]) -> Result<()>
         AccountMeta::new_readonly(ckey, true),
     ];
     let mut infos = vec![buffer.clone(), lease.clone(), pot.clone(), consumer.clone()];
-    for ai in &rem[6..6 + N_RCPT] {
+    for ai in &rem[6..6 + held] {
         metas.push(AccountMeta::new(*ai.key, false));
         infos.push(ai.clone());
     }
@@ -1007,19 +1018,73 @@ pub fn expire_lease<'info>(_signer: &Ai<'info>, rem: &[Ai<'info>]) -> Result<()>
 
 // ------------------------------------------------------- pause and config
 
-/// rem: [config (w)]. sha256(preimage) = head; head := preimage; toggles.
-pub fn pause<'info>(_signer: &Ai<'info>, rem: &[Ai<'info>], preimage: [u8; 32]) -> Result<()> {
+/// rem: [config (w)]. The deposit pause (D7, 2026-11-04: its own chain). The commitment C_PAUSE_HEAD must be
+/// pause_commit(sha256(preimage), brake_head): the preimage is the next link of the pause chain and `brake_head`
+/// the brake chain's current head, which the commitment pins. Toggles the deposit pause and consumes the link
+/// (the commitment becomes pause_commit(preimage, brake_head)). Anyone holding the link can make this call; a
+/// link of the brake chain opens nothing here.
+pub fn pause<'info>(_signer: &Ai<'info>, rem: &[Ai<'info>], preimage: [u8; 32], brake_head: [u8; 32]) -> Result<()> {
     let config = rem.first().ok_or(error!(VpError::Account))?;
     cfg_era(config)?;
     let mut c = config.try_borrow_mut_data()?;
-    require!(hashv(&[&preimage[..]]).to_bytes() == rd32(&c, C_PAUSE_HEAD), VpError::PausePreimage);
-    wr32(&mut c, C_PAUSE_HEAD, &preimage);
+    require!(pause_commit(&hashv(&[&preimage[..]]).to_bytes(), &brake_head) == rd32(&c, C_PAUSE_HEAD), VpError::PausePreimage);
+    wr32(&mut c, C_PAUSE_HEAD, &pause_commit(&preimage, &brake_head));
     let p = rd(&c, C_PAUSED);
-    wr(&mut c, C_PAUSED, p ^ 1);
+    wr(&mut c, C_PAUSED, p ^ DEPOSITS_PAUSED);
+    Ok(())
+}
+
+/// rem: [config (w)]. The spend brake (2026-11-03; unix seconds since D5; its own chain and no flag since D7,
+/// 2026-11-04). The commitment must be pause_commit(pause_head, sha256(preimage)): the preimage is the next link
+/// of the brake chain, `pause_head` the pause chain's current head. The state alone decides (brake_step): free,
+/// engage for BRAKE_SECS; engaged, release now; in the cooldown, no change. The link is consumed in all three
+/// cases, so a copied or leaked link can only step the brake the way the state says, once. Refused only under a
+/// clock that is not a unix time (BrakeState), and then the link is not consumed.
+pub fn brake<'info>(_signer: &Ai<'info>, rem: &[Ai<'info>], preimage: [u8; 32], pause_head: [u8; 32]) -> Result<()> {
+    let config = rem.first().ok_or(error!(VpError::Account))?;
+    cfg_era(config)?;
+    let mut c = config.try_borrow_mut_data()?;
+    require!(pause_commit(&pause_head, &hashv(&[&preimage[..]]).to_bytes()) == rd32(&c, C_PAUSE_HEAD), VpError::PausePreimage);
+    let (next, step) = brake_step(rd(&c, C_PAUSED), Clock::get()?.unix_timestamp).ok_or_else(|| error!(VpError::BrakeState))?;
+    wr32(&mut c, C_PAUSE_HEAD, &pause_commit(&pause_head, &preimage));
+    wr(&mut c, C_PAUSED, next);
+    match step {
+        BrakeStep::Engage => msg!("vp_brake: engaged until {}", brake_end(next)),
+        BrakeStep::Release => msg!("vp_brake: released at {}", brake_end(next)),
+        BrakeStep::Cooldown => msg!("vp_brake: cooldown until {}, no change", brake_end(next) + BRAKE_SECS),
+    }
+    Ok(())
+}
+
+/// rem: [config (w)], signer = the config authority. Devnet only: the one-time move of a config written before D7
+/// (C_PAUSE_HEAD holds a plain head h of the single shared chain) to the commitment of two chains. The preimage p
+/// is the next link of the old chain (sha256(p) = h); the commitment becomes pause_commit(p, brake_head), so the
+/// old chain carries on as the deposit pause chain and `brake_head` starts the brake chain. The deposit pause
+/// state does not change.
+///
+/// One time only: after it, C_PAUSE_HEAD is SHA-256 of an 82-byte message (PAUSE_TAG and two heads), and a 32-byte
+/// value p' with sha256(p') equal to it would be a SHA-256 collision between messages of different lengths (about
+/// 2^128 work even for an authority free to choose brake_head). So the legacy check below never passes again; and
+/// before the move, neither the vp_pause check nor the vp_brake check can pass (each would need an 82-byte
+/// preimage of h).
+///
+/// The authority signs because the old link cannot commit to a brake head: without the signature, whoever saw p in
+/// flight could land it first with a brake head of their own and hold the brake chain for the era. A mainnet era
+/// starts with the commitment (vp_init_era), so the mainnet build leaves this instruction out.
+#[cfg(not(feature = "mainnet"))]
+pub fn pause_convert<'info>(signer: &Ai<'info>, rem: &[Ai<'info>], preimage: [u8; 32], brake_head: [u8; 32]) -> Result<()> {
+    let config = rem.first().ok_or(error!(VpError::Account))?;
+    cfg_era(config)?;
+    let mut c = config.try_borrow_mut_data()?;
+    require!(stored_key(&c, C_AUTH) == *signer.key, VpError::Authority);
+    require!(hashv(&[&preimage[..]]).to_bytes() == rd32(&c, C_PAUSE_HEAD), VpError::PausePreimage);
+    wr32(&mut c, C_PAUSE_HEAD, &pause_commit(&preimage, &brake_head));
     Ok(())
 }
 
 /// rem: [config (w)], signer = the config authority. The treasury share (point 19) is proposed with the block.
+/// The change is due P_DELAY seconds after the proposal (D5, 2026-11-04), on Clock::unix_timestamp; a clock below
+/// PEND_AT_MIN (or negative) is refused. A new proposal replaces a pending one and restarts its delay.
 pub fn config_propose<'info>(signer: &Ai<'info>, rem: &[Ai<'info>], params: [u64; N_PARAMS], treasury_share: u64, deposit_fee_bps: u64) -> Result<()> {
     let config = rem.first().ok_or(error!(VpError::Account))?;
     cfg_era(config)?;
@@ -1027,28 +1092,35 @@ pub fn config_propose<'info>(signer: &Ai<'info>, rem: &[Ai<'info>], params: [u64
     require!(stored_key(&c, C_AUTH) == *signer.key, VpError::Authority);
     let cur = rd_params(&c, C_P);
     validate_params(&params, Some(cur[P_VMIN]))?;
+    // Outstanding envelope links promise a fixed net value after redemption.
+    require!(envelope_doors(&params) == envelope_doors(&cur), VpError::ConfigInvariant);
     validate_treasury_share(&params, treasury_share)?;
     validate_deposit_fee(&params, deposit_fee_bps)?;
+    let now = u64::try_from(Clock::get()?.unix_timestamp).unwrap_or(0);
+    require!(now >= PEND_AT_MIN, VpError::ConfigDelay);
+    let at = now.checked_add(cur[P_DELAY].max(1)).ok_or_else(|| error!(VpError::ConfigDelay))?;
     wr_params(&mut c, C_PEND, &params);
     wr(&mut c, C_TSHARE_PEND, treasury_share);
     wr(&mut c, C_DFEE_PEND, deposit_fee_bps);
-    wr(&mut c, C_PEND_SLOT, Clock::get()?.slot + cur[P_DELAY].max(1));
+    wr(&mut c, C_PEND_AT, at);
     Ok(())
 }
 
-/// rem: [config (w)]; anyone, after the delay.
+/// rem: [config (w)]; anyone, once Clock::unix_timestamp reaches C_PEND_AT. A C_PEND_AT below PEND_AT_MIN is a
+/// slot written before D5 and is never applied (a new proposal replaces it).
 pub fn config_apply<'info>(_signer: &Ai<'info>, rem: &[Ai<'info>]) -> Result<()> {
     let config = rem.first().ok_or(error!(VpError::Account))?;
     cfg_era(config)?;
     let mut c = config.try_borrow_mut_data()?;
-    let at = rd(&c, C_PEND_SLOT);
-    require!(at != 0 && Clock::get()?.slot >= at, VpError::ConfigDelay);
+    let at = rd(&c, C_PEND_AT);
+    let now = u64::try_from(Clock::get()?.unix_timestamp).unwrap_or(0);
+    require!(at >= PEND_AT_MIN && now >= at, VpError::ConfigDelay);
     let p = rd_params(&c, C_PEND);
     wr_params(&mut c, C_P, &p);
     let share = rd(&c, C_TSHARE_PEND);
     wr(&mut c, C_TSHARE, share);
     let dfee = rd(&c, C_DFEE_PEND);
     wr(&mut c, C_DFEE, dfee);
-    wr(&mut c, C_PEND_SLOT, 0);
+    wr(&mut c, C_PEND_AT, 0);
     Ok(())
 }

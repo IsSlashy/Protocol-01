@@ -1,0 +1,29 @@
+import { F, LAMPORTS_PER_SOL } from './constants';
+
+/** Face value credited to the recipient's private wallet. */
+export const ENVELOPE_DENOMINATIONS_SOL: readonly number[] = Object.freeze([
+  1, 2, 3, 4, ...Array.from({ length: 20 }, (_, index) => 5 * (index + 1)),
+]);
+
+export const ENVELOPE_NOTE_CAP = 100n * LAMPORTS_PER_SOL + F;
+/** These public top-ups fund any of the private face values. */
+export const ENVELOPE_FUNDING_DOORS = Object.freeze(
+  [1n, 5n, 10n, 20n, 50n, 100n].map(sol => sol * LAMPORTS_PER_SOL),
+);
+
+export function isEnvelopeDenominationSol(value: unknown): value is number {
+  return typeof value === 'number' && ENVELOPE_DENOMINATIONS_SOL.includes(value);
+}
+
+export function envelopeClaimAmount(faceSol: number, params: { F: bigint; C_note: bigint }): bigint {
+  if (!isEnvelopeDenominationSol(faceSol)) throw new RangeError('Unsupported envelope face value');
+  const amount = BigInt(faceSol) * LAMPORTS_PER_SOL + params.F;
+  if (params.F < 0n || amount > params.C_note) throw new RangeError('Envelope exceeds the pool note limit');
+  return amount;
+}
+
+export function isFixedEnvelopePool(p: { a: bigint; claimsOn?: boolean; F: bigint; C_note: bigint; doors: readonly bigint[] }): boolean {
+  return p.a === 0n && p.claimsOn === true && p.F === F && p.C_note === ENVELOPE_NOTE_CAP &&
+    p.doors.length === ENVELOPE_FUNDING_DOORS.length &&
+    ENVELOPE_FUNDING_DOORS.every((door, index) => p.doors[index] === door);
+}

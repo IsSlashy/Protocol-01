@@ -17,15 +17,12 @@ no-log-ix-name = []
 cpi = ["no-entrypoint"]
 default = []
 idl-build = ["anchor-lang/idl-build"]
-# The V36 fallback shape of D-V19 (V48 by default).
-shape-v36 = []
 # CU measurement instruction (probe_queries); never in the deployed build.
 cu-probe = []
 
 [dependencies]
 anchor-lang = "0.32.1"
 solana-sha256-hasher = { version = "2.3.0", features = ["sha2"] }
-p01-ext3 = { path = "../../v2/ext3" }
 p01-transcript-v2 = { path = "../../v2/transcript", default-features = false }
 p01-compact-v2 = { path = "../../v2/compact-v2", default-features = false }
 p01-vjs = { path = "../../v2/vjs", default-features = false }
@@ -44,6 +41,9 @@ p01-compact-v2 = { path = "../../v2/compact-v2", features = ["test-air", "prover
 p01-vjs = { path = "../../v2/vjs", features = ["prover", "std"] }
 p01-transcript-v2 = { path = "../../v2/transcript" }
 p01-poseidon2 = { path = "../../v2/poseidon2" }
+# The F_p^3 and F_p^4 crates themselves, for tests/ext4_mul_cu.rs (lane ext4).
+p01-ext3 = { path = "../../v2/ext3" }
+p01-ext4 = { path = "../../v2/ext4" }
 litesvm = "0.15.1"
 five8_core = { version = "0.1.2", features = ["std"] }
 solana-keypair = "3.1"

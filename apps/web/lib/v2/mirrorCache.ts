@@ -8,7 +8,16 @@
 import { decodeRange, parseRange, RANGE_MAX_BYTES, rangeQuery } from '@protocol-01/pool-core/mirror';
 
 export const WINDOW_CACHE = 'public, max-age=31536000, s-maxage=31536000, immutable';
-export const LAST_CACHE = 'public, max-age=10, s-maxage=10';
+/**
+ * privacy-2026-11 fix 9 (speed lever 4): 3 s, was 10 s. A page probes ?last every 2 s around the predicted move of the
+ * grid (live/gridSync.ts), and the edge answered a lone wallet from its own earlier probe for up to 10 s after the window
+ * completed. Modelled (__tests__/lib/lastCacheLag.test.ts, one wallet, move phases 0 to 8 s): the sync came up to 9.75 s
+ * after the move (mean 5.8 s), now up to 3.75 s (mean 1.9 s). The cost, from the code paths: a lone page asks ?last on its
+ * 20 s tick (a miss with either value) and a few probes an epoch, about 18 misses an epoch either way. Only a region
+ * with many pages open shares the copy; there the worker sees at most one ?last per s-maxage, 28,800 a day per region
+ * (was 8,640), each one function invocation, one worker request and one getSlot of the worker's RPC.
+ */
+export const LAST_CACHE = 'public, max-age=3, s-maxage=3';
 
 /**
  * '?last=1', '?epoch=<n>' (decimal, no leading zero, at most 19 digits like the worker's own check), or

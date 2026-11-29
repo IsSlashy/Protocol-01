@@ -1,7 +1,7 @@
 //! compact-v2 SPEC 16 on the real AIR: the prover's randomness is the
-//! randomness it commits, for VJS proofs on profile V48 and on the V36
-//! fallback (the tests of compact-v2's `tests/randomness.rs`, with the VJS
-//! witness rows in place of the test AIR's):
+//! randomness it commits, for VJS proofs on profile V61 (the tests of
+//! compact-v2's `tests/randomness.rs`, with the VJS witness rows in place of
+//! the test AIR's):
 //!
 //! - the trace cap, recomputed from the VJS witness rows and a replay of the
 //!   documented draws (statement salt, the mask rows W..n column by column,
@@ -32,27 +32,23 @@ use p01_compact_v2::merkle::{leaf_salt, salted_leaf_hash, tree_id, CapTree};
 use p01_compact_v2::ntt;
 use p01_compact_v2::params::*;
 use p01_compact_v2::proof::ProofView;
-use p01_compact_v2::prover::{prove, AirProver, Csprng, ProverInput, TraceLde};
+use p01_compact_v2::prover::{prove, AirProver, Csprng, ProverInput, Trace, TraceLde};
 use p01_compact_v2::shape::FixedArray;
 use p01_compact_v2::statement::digest_for_proof;
 use p01_compact_v2::test_air::HashDrbg;
 use p01_compact_v2::verify::{replay_transcript, Challenges};
-use p01_compact_v2::{Error, Ext3, Felt, Shape};
+use p01_compact_v2::{Error, Ext, Felt, Shape};
 use p01_transcript_v2::{Sha256, Sha2Backend as H};
 use p01_vjs::layout::WITNESS_ROWS;
 use p01_vjs::VjsAir;
 
-macro_rules! both_shapes {
+macro_rules! on_v61 {
     ($($name:ident),* $(,)?) => {
         $(
             mod $name {
                 #[test]
-                fn profile_v48() {
-                    super::$name::<p01_compact_v2::params::ProfileV48>()
-                }
-                #[test]
-                fn profile_v36() {
-                    super::$name::<p01_compact_v2::params::ProfileV36>()
+                fn profile_v61() {
+                    super::$name::<p01_compact_v2::params::ProfileV61>()
                 }
             }
         )*
@@ -97,7 +93,7 @@ fn challenges<S: Shape>(proof: &[u8]) -> Challenges<S> {
 struct Draws {
     statement_salt: [u8; 32],
     columns: Vec<Vec<Felt>>,
-    t: Vec<Vec<Ext3>>,
+    t: Vec<Vec<Ext>>,
     seed: [u8; 32],
 }
 
@@ -121,9 +117,9 @@ fn replay_draws<S: Shape>() -> Draws {
         .map(|_| {
             (0..S::QUOTIENT_RANDOMIZER_LEN)
                 .map(|_| {
-                    let mut v = [Felt::ZERO; 3];
+                    let mut v = [Felt::ZERO; 4];
                     rng.fill_felts(&mut v);
-                    Ext3::new(v[0], v[1], v[2])
+                    Ext::new(v[0], v[1], v[2], v[3])
                 })
                 .collect()
         })
@@ -172,7 +168,7 @@ fn trace_cap_of<S: Shape>(lde: &[Vec<Felt>], seed: &[u8; 32]) -> Vec<u8> {
     salted_cap::<S>(tree_id::TRACE, seed, |j| (trace_row(lde, j), trace_row(lde, j + S::PAIR_LEAVES)))
 }
 
-both_shapes!(
+on_v61!(
     the_trace_commitment_is_the_vjs_witness_rows_and_the_documented_draws,
     the_quotient_commitment_is_the_split_of_the_vjs_composition_with_the_documented_randomizers,
     the_fri_commitments_are_the_documented_trees_of_the_folds_of_d_hat,
@@ -202,9 +198,9 @@ fn the_trace_commitment_is_the_vjs_witness_rows_and_the_documented_draws<S: Shap
     assert!(trace_cap(&proof) != trace_cap_of::<S>(&lde_of::<S>(&zeroed), &d.seed), "control: zero mask rows");
 }
 
-fn split<S: Shape>(q: &[Ext3], t: &[Vec<Ext3>]) -> Vec<Vec<Ext3>> {
+fn split<S: Shape>(q: &[Ext], t: &[Vec<Ext>]) -> Vec<Vec<Ext>> {
     let (m, k) = (S::QUOTIENT_STRIDE, QUOTIENT_SEGMENTS);
-    let mut chunks = vec![vec![Ext3::ZERO; S::TRACE_LEN]; k];
+    let mut chunks = vec![vec![Ext::ZERO; S::TRACE_LEN]; k];
     for (i, chunk) in chunks.iter_mut().enumerate() {
         let end = if i == k - 1 { q.len() } else { (i + 1) * m };
         chunk[..end - i * m].copy_from_slice(&q[i * m..end]);
@@ -222,11 +218,11 @@ fn split<S: Shape>(q: &[Ext3], t: &[Vec<Ext3>]) -> Vec<Vec<Ext3>> {
     chunks
 }
 
-fn horner(coeffs: &[Ext3], z: Ext3) -> Ext3 {
-    coeffs.iter().rev().fold(Ext3::ZERO, |acc, c| acc * z + *c)
+fn horner(coeffs: &[Ext], z: Ext) -> Ext {
+    coeffs.iter().rev().fold(Ext::ZERO, |acc, c| acc * z + *c)
 }
 
-fn composition_of<S: Shape>(lde: &[Vec<Felt>], xs: &[Felt], ch: &Challenges<S>) -> Vec<Ext3> {
+fn composition_of<S: Shape>(lde: &[Vec<Felt>], xs: &[Felt], ch: &Challenges<S>) -> Vec<Ext> {
     let view = TraceLde::<S>::new(&lde[..S::CONSTRAINED_COLUMNS], xs).expect("w_c columns on D0");
     let pi = statement::<S>(&sc().p).to_felts().unwrap();
     let mut q = ntt::coset_interpolate_ext(&<VjsAir<S> as AirProver>::composition_on_lde(&view, &ch.alphas, &pi), SHIFT);
@@ -245,11 +241,11 @@ fn the_quotient_commitment_is_the_split_of_the_vjs_composition_with_the_document
     let chunks = split::<S>(&q, &d.t);
     let at_z: Vec<u8> = chunks.iter().flat_map(|c| horner(c, ch.z).to_bytes()).collect();
     assert!(chunks_at_z::<S>(&proof) == at_z, "the chunks at z of the split with the drawn randomizers");
-    let chunk_lde: Vec<Vec<Ext3>> = chunks.iter().map(|c| ntt::coset_evaluate_ext(c, S::LDE_LOG2, SHIFT)).collect();
+    let chunk_lde: Vec<Vec<Ext>> = chunks.iter().map(|c| ntt::coset_evaluate_ext(c, S::LDE_LOG2, SHIFT)).collect();
     let qrow = |p: usize| -> Vec<u8> { chunk_lde.iter().flat_map(|c| c[p].to_bytes()).collect() };
     let cap = salted_cap::<S>(tree_id::QUOTIENT, &d.seed, |j| (qrow(j), qrow(j + S::PAIR_LEAVES)));
     assert!(quotient_cap(&proof) == cap, "the quotient cap commits the randomized chunks");
-    let zero_t = vec![vec![Ext3::ZERO; S::QUOTIENT_RANDOMIZER_LEN]; QUOTIENT_SEGMENTS - 1];
+    let zero_t = vec![vec![Ext::ZERO; S::QUOTIENT_RANDOMIZER_LEN]; QUOTIENT_SEGMENTS - 1];
     let plain = split::<S>(&q, &zero_t);
     let frame = ProofView::<S>::new(&proof).unwrap().ood_frame().unwrap();
     for (j, c) in plain.iter().enumerate() {
@@ -257,11 +253,11 @@ fn the_quotient_commitment_is_the_split_of_the_vjs_composition_with_the_document
     }
 }
 
-fn fri_leaf(i: usize, lo: &Ext3, hi: &Ext3) -> [u8; 32] {
+fn fri_leaf(i: usize, lo: &Ext, hi: &Ext) -> [u8; 32] {
     H::hashv(&[&[0x00, 1 + i as u8], &lo.to_bytes(), &hi.to_bytes()])
 }
 
-fn fri_cap(i: usize, layer: &[Ext3]) -> Vec<u8> {
+fn fri_cap(i: usize, layer: &[Ext]) -> Vec<u8> {
     let half = layer.len() / 2;
     CapTree::build::<H>((0..half).map(|pos| fri_leaf(i, &layer[pos], &layer[pos + half])).collect()).cap_bytes()
 }
@@ -274,21 +270,21 @@ fn the_fri_commitments_are_the_documented_trees_of_the_folds_of_d_hat<S: Shape>(
     let lde = lde_of::<S>(&d.columns);
     let xs = points::<S>();
     let q = composition_of::<S>(&lde, &xs, &ch);
-    let chunk_lde: Vec<Vec<Ext3>> =
+    let chunk_lde: Vec<Vec<Ext>> =
         split::<S>(&q, &d.t).iter().map(|c| ntt::coset_evaluate_ext(c, S::LDE_LOG2, SHIFT)).collect();
     let frame = p.ood_frame().unwrap();
     let pre = DeepPrecomp::new(ch.z, S::OMEGA_TRACE, &frame, &ch.deep).unwrap();
     let mut row = S::Row::filled(Felt::ZERO);
-    let d_hat: Vec<Ext3> = (0..S::LDE_SIZE)
+    let d_hat: Vec<Ext> = (0..S::LDE_SIZE)
         .map(|pos| {
             for (c, v) in row.as_mut().iter_mut().enumerate() {
                 *v = lde[c][pos];
             }
-            let quot: [Ext3; QUOTIENT_SEGMENTS] = core::array::from_fn(|j| chunk_lde[j][pos]);
+            let quot: [Ext; QUOTIENT_SEGMENTS] = core::array::from_fn(|j| chunk_lde[j][pos]);
             deep_at::<S>(&pre, &ch.deep, xs[pos], &row, &quot).expect("x is off {z, z·g}")
         })
         .collect();
-    let fold = |layer: &[Ext3], i: usize, beta: Ext3| -> Vec<Ext3> {
+    let fold = |layer: &[Ext], i: usize, beta: Ext| -> Vec<Ext> {
         let half = layer.len() / 2;
         (0..half)
             .map(|pos| {
@@ -341,7 +337,7 @@ fn mask_draws<S: Shape>() -> Range<usize> {
 }
 fn t_draws<S: Shape>() -> Range<usize> {
     let r_end = mask_draws::<S>().end + MASK_COLUMNS * S::TRACE_LEN;
-    r_end..r_end + 3 * (QUOTIENT_SEGMENTS - 1) * S::QUOTIENT_RANDOMIZER_LEN
+    r_end..r_end + 4 * (QUOTIENT_SEGMENTS - 1) * S::QUOTIENT_RANDOMIZER_LEN
 }
 
 fn moved_proof<S: Shape>(ranges: Vec<Range<usize>>) -> (Vec<u8>, usize) {
@@ -382,7 +378,7 @@ fn perturbing_only_the_mask_row_draws_moves_the_trace_commitment<S: Shape>() {
 fn perturbing_only_the_randomizer_draws_moves_the_quotient_commitment_and_nothing_drawn_before<S: Shape>() {
     let honest_p = proof_with::<S, _>(&mut source()).unwrap();
     let t = t_draws::<S>();
-    let per_t = 3 * S::QUOTIENT_RANDOMIZER_LEN;
+    let per_t = 4 * S::QUOTIENT_RANDOMIZER_LEN;
     let mut cases: Vec<(String, Vec<Range<usize>>)> = vec![("every randomizer draw".into(), vec![t.clone()])];
     for i in [0, QUOTIENT_SEGMENTS - 2] {
         let s = t.start + per_t * i;
@@ -391,7 +387,7 @@ fn perturbing_only_the_randomizer_draws_moves_the_quotient_commitment_and_nothin
     for e in [0, S::QUOTIENT_RANDOMIZER_LEN - 1] {
         cases.push((
             format!("coefficient {e} of every t_i"),
-            (0..QUOTIENT_SEGMENTS - 1).map(|i| t.start + per_t * i + 3 * e..t.start + per_t * i + 3 * e + 3).collect(),
+            (0..QUOTIENT_SEGMENTS - 1).map(|i| t.start + per_t * i + 4 * e..t.start + per_t * i + 4 * e + 4).collect(),
         ));
     }
     for (name, ranges) in cases {
@@ -436,14 +432,17 @@ impl<S: Shape> AirV2 for ShortMask<S> {
     const CIRCUIT_ID: u16 = <VjsAir<S> as AirV2>::CIRCUIT_ID;
     const NUM_PUBLIC_INPUTS: usize = 40;
     const NUM_CONSTRAINTS: usize = <VjsAir<S> as AirV2>::NUM_CONSTRAINTS;
-    fn quotient_at_z(z: Ext3, cur: &S::Cols, next: &S::Cols, alphas: &S::Alphas, pi: &S::PiFelts) -> Result<Ext3, Error> {
+    fn quotient_at_z(z: Ext, cur: &S::Cols, next: &S::Cols, alphas: &S::Alphas, pi: &S::PiFelts) -> Result<Ext, Error> {
         <VjsAir<S> as AirV2>::quotient_at_z(z, cur, next, alphas, pi)
     }
 }
 
 impl<S: Shape> AirProver for ShortMask<S> {
     const WITNESS_ROWS: usize = S::MAX_WITNESS_ROWS + 1;
-    fn composition_on_lde(lde: &TraceLde<'_, S>, alphas: &S::Alphas, pi: &S::PiFelts) -> Vec<Ext3> {
+    fn rows_hold(trace: &Trace, pi: &S::PiFelts) -> bool {
+        <VjsAir<S> as AirProver>::rows_hold(trace, pi)
+    }
+    fn composition_on_lde(lde: &TraceLde<'_, S>, alphas: &S::Alphas, pi: &S::PiFelts) -> Vec<Ext> {
         <VjsAir<S> as AirProver>::composition_on_lde(lde, alphas, pi)
     }
 }
@@ -455,6 +454,9 @@ fn an_air_that_leaves_fewer_than_the_minimum_mask_rows_is_refused<S: Shape>() {
         c.resize(<ShortMask<S> as AirProver>::WITNESS_ROWS, Felt::ZERO);
     }
     let st = statement::<S>(&sc().p);
+    // The row check holds (the VJS check reads the first WITNESS_ROWS rows and
+    // no constraint reads the extra one): the refusal is the mask-row guard's.
+    assert!(<ShortMask<S> as AirProver>::rows_hold(&trace, &st.to_felts().unwrap()));
     let input = ProverInput { trace: &trace, public_inputs: &st, deployment: &DEPLOYMENT, submitter: &SUBMITTER };
     assert_eq!(prove::<ShortMask<S>, H, _>(&input, &mut source()).map(|p| p.len()), Err(Error::Air));
     // And the VJS AIR itself keeps at least the minimum on both shapes.

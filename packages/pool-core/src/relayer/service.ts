@@ -5,31 +5,36 @@
  * the caller, never logged), the era and the epoch origin. The service keeps
  * no record that joins an IP, or its hash, to a submission (principal goal (c)).
  */
-import { Connection, PublicKey, Transaction, type AddressLookupTableAccount, type Keypair } from '@solana/web3.js';
+import { Connection, PublicKey, type AddressLookupTableAccount, type Keypair } from '@solana/web3.js';
 import { claimSigOk } from './claimSig';
 import { NoteHashes } from '../hashes';
 import { loadV2WasmInline } from '../prover/inlineWasm';
-import { BUFFER_BYTES, PROFILE_V48 } from '../constants';
+import { BUFFER_BYTES, PROFILE_V61 } from '../constants';
 import { platformCsprng } from '../rng';
 import { MemoryStore, type KeyValueStore } from '../vault';
 import { PoolReplica } from '../sync';
 import { NfModel, nfValue } from '../chain/nft';
-import { closePerFlow, pdas, VERIFIER_V2, ZK_SHIELDED } from '../chain/ix';
+import { AGGREGATE_RENT, aggregateOf, closePerFlow, pdas, receiptsOf, VERIFIER_V2, ZK_SHIELDED } from '../chain/ix';
 import { DEFAULT_ABUSE } from './guards';
+import { decodeStatement } from '../vjs';
 export { budgetFromEnv } from './guards';
 import { reapOrphans, reapReservations } from './reaper';
 import { createOperatorPool } from './operatorPool';
 import { precheck, rowOfTable } from './precheck';
-import { decodeLease, decodeReservation, LEASE_BOND, releaseLease, RES_BOND, RES_BYTES, RES_RENT, vpExpireReservation } from '../chain/operator';
-import { readU64le } from '../felt';
+import { decodeLease, decodeReservation, LEASE_BOND, releaseLease, RES_BOND, RES_BYTES, RES_RENT, reservationPda, vpExpireReservation } from '../chain/operator';
+import { fromHex, readU64le } from '../felt';
 import { poolLogsOf, type PoolLog } from '../chain/logs';
 import { rawRpcOfConnection, readTxLogs, type RawRpcCall } from '../chain/txLogs';
 import { NFT_BYTES } from '../chain/admin';
+import { signedWithLimit } from '../chain/cuLimits';
 import { createMirror, type Mirror } from '../mirror/index';
 import { connectionMirrorRpc, memoryRecordStore, persistentRecordStore, rawRpcOf, rpcEpochSource, type RawRpc } from '../mirror/rpcSource';
 import { createCatchUp, heldWindows, type CatchUp, type CatchUpConfig } from './catchUp';
-import { createRelayer, type AbuseConfig, type Relayer } from './index';
-import { createChainRunner, type RpcLike } from './runner';
+import { createRelayer, jobIdOf, type AbuseConfig, type Relayer } from './index';
+import { holdsPayload, RESUME_HOLD_MS, RESUME_MIN_SLOTS } from './resume';
+import { decodeSubmission } from './submission';
+import { bufferPayload } from '../vjs';
+import { BLOCKHASH_LIFE_BLOCKS, createChainRunner, JOURNAL_EXPIRY_MARGIN_BLOCKS, type FlowStage, type RpcLike } from './runner';
 import { connectionRpc, newMeter, type RateMeter } from './rpc';
 import { parseConfig, readPoolAccounts, readRelayerView } from './chainView';
 
@@ -57,7 +62,7 @@ export interface ServiceConfig {
   /** WP10b opt-in: chunk, stage and verify transactions wait for `processed` (ChainRunnerConfig.stageCommitment) */
   stageCommitment?: 'processed' | 'confirmed';
   /** WP10b bench hook: per-stage timing of each flow (ms) */
-  onStage?: (stage: 'txA' | 'chunks' | 'verify' | 'pool', ms: number) => void;
+  onStage?: (stage: FlowStage, ms: number) => void;
   /**
    * One fixed budget for the relayer key (founder 2026-10-05 ~21:30). Always on: a flow starts only when the key's
    * worth covers it and every running flow above floorLamports (default 0), else it waits up to maxWaitMs (default
@@ -84,6 +89,8 @@ export interface ServiceConfig {
   wrapRpc?: (r: RpcLike, i: number) => RpcLike;
   /** WP10c: a transaction not confirmed after this long is sent again as is (ChainRunnerConfig.rebroadcastMs) */
   rebroadcastMs?: number;
+  /** WP10c: attempts per transaction on a failure that is not a program error (ChainRunnerConfig.sendAttempts, default 3) */
+  sendAttempts?: number;
   /** test hook: the stage write size (ChainRunnerConfig.stageWriteBytes) */
   stageWriteBytes?: number;
   /**
@@ -108,9 +115,10 @@ export interface Service {
   reap: () => Promise<{ closed: number; lamports: number }>;
   /**
    * WP10c worker start: every operator buffer this key left leased (a killed worker) is released (bond and receipts'
-   * rent back), then the persisted jobs run again. Call once, before serving. Returns what it did.
+   * rent back), then the persisted jobs run again. Call once, before serving. Returns what it did. run2 relayer (D25):
+   * a lease that holds a persisted job's chunks is kept for that job instead (`kept`), which resumes its flow in it.
    */
-  recover: () => Promise<{ released: number; resumed: number }>;
+  recover: () => Promise<{ released: number; resumed: number; kept: number }>;
   /**
    * WP10c float ledger: true when `amount` can leave the relayer key as margin: its balance less `amount` still covers
    * the stop-loss, the floor (the launch reserve) and the float of every flow that may run at once.
@@ -152,16 +160,62 @@ export function nfModelWithTail(replica: PoolReplica, g: number, tail: readonly 
   return m;
 }
 
-/** Rent of the per-flow buffer account (176,416 bytes): wp6 22:50, 1,245,171,840 with its 11 receipts minus 16,425,600. */
 /** rent of a nullifier tree account (224,144 bytes) at 6,960 lamports per byte-year x 2 with its 128-byte header */
 export const NFT_RENT = (NFT_BYTES + 128) * 6_960;
 /** the tree state PDA rent and the two transactions' fees, kept above the nullifier tree rent */
 export const OPEN_TREE_MARGIN = 20_000_000;
 
+/** Rent of the per-flow buffer account: (128 + 232,896) x 6,960 = 1,621,847,040 at profile V61 (lane ext4). */
 export const PER_FLOW_BUFFER_RENT = (BUFFER_BYTES + 128) * 6_960;
-/** the 11 per-flow receipts init_buffer creates, measured on devnet 2026-10-05 (WP10b b12-reaper-live: tx A took
- *  1,240,745,040 = buffer 1,228,746,240 + receipts 11,988,800 + two signature fees) */
-export const PER_FLOW_RECEIPTS_RENT = 11_988_800;
+/** the 20 per-flow receipts init_buffer creates at profile V61 (lane ext4): 16 fragment receipts x (128 + 80) x 6,960
+ *  + 4 part receipts x (128 + 112) x 6,960 = 23,162,880 + 6,681,600, and measured in litesvm on 2026-11-04 (zk_shielded
+ *  value_pool suite: vp_expire_lease moves the bond 10,000,000 + the receipts' rent = 39,844,480). The V48 value was
+ *  measured on devnet 2026-10-05 (WP10b b12-reaper-live: 11,988,800 for 11 receipts), below its own derivation
+ *  (16,425,600); no devnet measurement exists at V61. */
+export const PER_FLOW_RECEIPTS_RENT = 29_844_480;
+
+/**
+ * What one flow may need at most from the relayer key (the budget's perFlowLamports): the rent it fronts (it comes back)
+ * and its fees. A per-flow buffer: the buffer and its 20 receipts. Operator buffers (WP10c): the leased receipts, the
+ * lease bond and two reservations, rent and bond (all back at the pool transaction or the clean abort); the buffer
+ * itself is the operator's fixed capacity. D12, confirmed as D28 (founder 2026-11-08): + the aggregate's rent,
+ * AGGREGATE_RENT 1,621,680, which the aggregation pays before the receipts' rent comes back in the same instruction.
+ * + flowCostLamports, the fees (D29: 430,000).
+ */
+export function perFlowLamports(o: { operator: boolean; bufferRentLamports: number; flowCostLamports: bigint }): bigint {
+  const rent = o.operator ? BigInt(PER_FLOW_RECEIPTS_RENT) + LEASE_BOND + 2n * (RES_RENT + RES_BOND) : BigInt(o.bufferRentLamports + PER_FLOW_RECEIPTS_RENT);
+  return rent + BigInt(AGGREGATE_RENT) + o.flowCostLamports;
+}
+
+/**
+ * Whether a verifier buffer with header flags `flags` (envelope.rs BUF_FLAGS, byte 48) is a per-flow buffer: not
+ * protocol-owned (bit 0x02 clear). The stop-loss worth (chainWorth) and the reaper count and close these only. An
+ * operator buffer reads 0x07 (initialised, protocol-owned, operator: lease.rs BufferHeader::operator): its rent is the
+ * operator's fixed capital, made once and back only at close_operator_buffer, and is NOT in the worth, so the budget
+ * (P01_V2_BUDGET_LAMPORTS) is the float left in the key once the buffers are made (review 2026-11-09: the runbook said
+ * the opposite; devnet has run so since WP10c, scripts/bench/wp10d/worker.sh).
+ */
+export const isPerFlowBuffer = (flags: number): boolean => (flags & 2) === 0;
+
+/**
+ * What one live lease of this key holds out of it, for the stop-loss worth: the bond and the lamports its aggregate and
+ * its receipts hold now, as read (`held`: the aggregate then the receipts, null for an account that does not exist).
+ * Read, not PER_FLOW_RECEIPTS_RENT: the constant is litesvm's 6,960 lamports a byte; where a cluster charges less it
+ * overstated the worth and the stop-loss tripped late (review 2026-11-09).
+ */
+export function liveLeaseWorth(held: readonly ({ lamports: number } | null)[]): bigint {
+  return LEASE_BOND + held.reduce((s, a) => s + BigInt(a?.lamports ?? 0), 0n);
+}
+
+/**
+ * Of the persisted jobs whose payload a live lease holds, the one the lease is kept for. A job is persisted before
+ * its proof is checked and a buffer holds the proof and the records, not the statement: another submission can carry
+ * the same payload under another statement. One candidate is taken as it is (its own checks refuse it later and the
+ * hold then ends with it); of several, the first whose proof verifies (review 2026-11-09: it was the first match).
+ */
+export function leaseJob<T extends { ok: () => boolean }>(holding: readonly T[]): T | undefined {
+  return holding.length > 1 ? holding.find((j) => j.ok()) : holding[0];
+}
 
 /** The relayer's nullifier view: every landed nullifier and both nullifiers of every flow in flight. */
 export function nullifierView(landed: Iterable<string>, inFlight: ReadonlyMap<string, { nf2: string }>): Set<string> {
@@ -251,13 +305,16 @@ export function createService(c: ServiceConfig): Service {
   }
 
   const operatorPool = c.operatorBuffers?.length ? createOperatorPool(c.operatorBuffers) : null;
-  /** what one flow may need at most: buffer and receipts rent (it comes back) + the fees of every transaction */
-  // WP10c: with operator buffers a flow fronts the leased receipts' rent, the lease bond and two reservations (all
-  // back at the pool transaction or the clean abort) and its fees; the buffer itself is the operator's fixed capacity
-  const perFlow = (operatorPool ? BigInt(PER_FLOW_RECEIPTS_RENT) + LEASE_BOND + 2n * (RES_RENT + RES_BOND) : BigInt(c.bufferRentLamports + PER_FLOW_RECEIPTS_RENT)) + (c.abuse?.flowCostLamports ?? DEFAULT_ABUSE.flowCostLamports);
+  // D25, review 2026-11-09: what each lease kept at a restart holds out of the key (bond, receipts or aggregate, the two
+  // reservations), by job id, until its job takes the buffer (the runner counts it from then) or the lease is released:
+  // the budget's worth must not read that much low while the job waits (it was shed as 'budget' on a float near its floor)
+  const keptOut = new Map<string, bigint>();
+  let stopped = false;
+  const perFlow = perFlowLamports({ operator: !!operatorPool, bufferRentLamports: c.bufferRentLamports, flowCostLamports: c.abuse?.flowCostLamports ?? DEFAULT_ABUSE.flowCostLamports });
   const runner = createChainRunner({
-    rpcs: c.wrapRpc ? rpcs.map((r, i) => c.wrapRpc!(r, i)) : rpcs, signer: c.signer, bufferRentLamports: c.bufferRentLamports, receiptsRentLamports: PER_FLOW_RECEIPTS_RENT, nftRentLamports: NFT_RENT,
-    digest: (s) => w.vjs_digest(s.proof, s.statement, ZK_SHIELDED.toBytes(), submitter, PROFILE_V48),
+    rpcs: c.wrapRpc ? rpcs.map((r, i) => c.wrapRpc!(r, i)) : rpcs, signer: c.signer, bufferRentLamports: c.bufferRentLamports, receiptsRentLamports: PER_FLOW_RECEIPTS_RENT,
+    aggregateRentLamports: AGGREGATE_RENT, nftRentLamports: NFT_RENT,
+    digest: (s) => w.vjs_digest(s.proof, s.statement, ZK_SHIELDED.toBytes(), submitter, PROFILE_V61),
     alt: c.altAddress ? (() => { const a = c.altAddress!; let p: Promise<AddressLookupTableAccount | null> | null = null; return () => (p ??= conn.getAddressLookupTable(a).then((r) => r.value)); })() : undefined,
     nfModel: async (g) => { await catchUp(); return nfModelWithTail(replica, g, await vjsTail()); },
     async rowOf(tLo) {
@@ -269,13 +326,18 @@ export function createService(c: ServiceConfig): Service {
       return rowOfTable(replica.checkpoints, new Uint8Array(t.data), tLo);
     },
     pa: () => readPoolAccounts(conn, c.era),
+    // run2 relayer (task 4): the pool transaction's compute budget, from the config as it is now
+    vjsBudget: async () => (await cfgRead()).vjsBudget,
     // speed2-2026-10-15 item 2: the era is this worker's, so a flow's reservations are read while the pool accounts are
     era: c.era,
     spareBuffer: c.operatorBuffers?.length ? false : c.spareBuffer, onStage: c.onStage, stageCommitment: c.stageCommitment,
     operatorPool: operatorPool ?? undefined,
     account: async (k) => { const a = await conn.getAccountInfo(k, 'confirmed'); return a && a.lamports > 0 ? new Uint8Array(a.data) : null; },
     slot: async () => BigInt(await conn.getSlot('confirmed')),
-    log: c.log, rebroadcastMs: c.rebroadcastMs, stageWriteBytes: c.stageWriteBytes,
+    log: c.log, rebroadcastMs: c.rebroadcastMs, stageWriteBytes: c.stageWriteBytes, sendAttempts: c.sendAttempts,
+    // D25: the pool transactions' journal in the worker's durable store (a restart never sends one beside another)
+    journal: c.store,
+    maxPriorityFeeLamports: c.abuse?.maxPriorityFeeLamports ?? DEFAULT_ABUSE.maxPriorityFeeLamports,
     precheck: async (st) => {
       // perf-2026-10-10: the nullifier set (replica and open-epoch tail) is read while the accounts are, and the slot
       // with the accounts the config names; the checks below are the same
@@ -311,20 +373,23 @@ export function createService(c: ServiceConfig): Service {
       heldAt: async (pda) => BigInt(await conn.getBalance(pda, 'confirmed')),
       runSweep: (era, x) => runner.runSweep!(era, x),
       position: (id) => operatorPool?.position(id) ?? null,
+      landedBefore: (id) => runner.landedBefore!(id),
+      // D25, review 2026-11-09: a job that ended without taking the lease kept for it: the lease is released now
+      ended: (id) => { void operatorPool?.drop(id); },
     },
     view: async () => {
       await catchUp();
       const nfs = liveNullifiers(replica.nullifiers, inFlight);
       return readRelayerView(conn, { era: c.era, pool: pdas.config(c.era), nullifiers: () => nfs, inFlight: () => [...inFlight.values()], stageSlots: 10n, marginSlots: 20n, canOpenNextTree: BigInt(await conn.getBalance(c.signer.publicKey, 'confirmed')) >= BigInt(NFT_RENT + OPEN_TREE_MARGIN) + (c.budget?.floorLamports ?? 0n) + (c.budget?.stopLossWorthLamports ?? 0n) + BigInt(c.operatorBuffers?.length || 1) * perFlow });
     },
-    verifyProof: (s) => w.vjs_verify(s.proof, s.statement, ZK_SHIELDED.toBytes(), submitter, PROFILE_V48),
-    claimOk: (s) => (c.altAddress ? claimSigOk(s, (x) => w.vjs_digest(x.proof, x.statement, ZK_SHIELDED.toBytes(), submitter, PROFILE_V48)) : !s.claimSig && s.statement.subarray(8 * 28, 8 * 33).every((b) => b === 0)),
+    verifyProof: (s) => w.vjs_verify(s.proof, s.statement, ZK_SHIELDED.toBytes(), submitter, PROFILE_V61),
+    claimOk: (s) => (c.altAddress ? claimSigOk(s, (x) => w.vjs_digest(x.proof, x.statement, ZK_SHIELDED.toBytes(), submitter, PROFILE_V61)) : !s.claimSig && s.statement.subarray(8 * 28, 8 * 33).every((b) => b === 0)),
     rng: platformCsprng, epochSlots: BigInt(c.epochSlots), store: c.store ?? new MemoryStore(), log: c.log, relayerKey: c.signer.publicKey, abuse: c.abuse, slotMs: c.slotMs,
     discreetHeadroomSlots: BigInt(c.headroomSlots ?? 150),
     ready: follow?.ready,
     budget: {
       balance: async () => BigInt(await conn.getBalance(c.signer.publicKey, 'confirmed')),
-      lockedRent: () => runner.lockedRent!(),
+      lockedRent: () => runner.lockedRent!() + [...keptOut.values()].reduce((x, y) => x + y, 0n),
       // the stop-loss reads the chain: the key's balance and the rent of every open per-flow buffer of the key, held by
       // this instance, another one, or a killed one the reaper has not closed yet (all of it comes back to the key)
       chainWorth: async () => {
@@ -340,12 +405,16 @@ export function createService(c: ServiceConfig): Service {
           operatorPool ? conn.getProgramAccounts(ZK_SHIELDED, { commitment: 'confirmed', dataSlice: { offset: 0, length: 0 }, filters: [{ dataSize: RES_BYTES }, { memcmp: { offset: 16, bytes: c.signer.publicKey.toBase58() } }] }) : [],
           operatorPool ? conn.getMultipleAccountsInfo(operatorPool.buffers.map((b) => pdas.lease(b)), 'confirmed') : [],
         ]);
-        let worth = BigInt(bal) + accs.filter((a) => (a.account.data[0] & 2) === 0).reduce((s, a) => s + BigInt(a.account.lamports), 0n);
+        // per-flow buffers only: an operator buffer's rent is fixed capital outside the worth (isPerFlowBuffer)
+        let worth = BigInt(bal) + accs.filter((a) => isPerFlowBuffer(a.account.data[0])).reduce((s, a) => s + BigInt(a.account.lamports), 0n);
         worth += res.reduce((s, a) => s + BigInt(a.account.lamports), 0n);
-        for (const d of leases) {
-          const l = d ? decodeLease(new Uint8Array(d.data)) : null;
-          if (l?.leased) worth += LEASE_BOND + BigInt(PER_FLOW_RECEIPTS_RENT);
-        }
+        // D12: a live lease holds its receipts until its aggregation and its aggregate after it (the receipts' rent is
+        // then back in the balance): the aggregate and the receipts of each live lease are read to count what is really
+        // out. Review 2026-11-09: the receipts' own lamports, not the constant PER_FLOW_RECEIPTS_RENT (29,844,480 at
+        // 6,960 lamports a byte): on a cluster that charges less the constant overstated the worth, so the stop-loss
+        // tripped late (8,061,440 per live lease at 5,080 a byte)
+        const live = operatorPool ? leases.flatMap((d, i) => { const l = d ? decodeLease(new Uint8Array(d.data)) : null; return l?.leased ? [[aggregateOf(operatorPool.buffers[i], l.nonce), ...receiptsOf(operatorPool.buffers[i], l.nonce)]] : []; }) : [];
+        for (const keys of live) worth += liveLeaseWorth(await conn.getMultipleAccountsInfo(keys, 'confirmed'));
         return worth;
       },
       perFlowLamports: perFlow,
@@ -369,7 +438,7 @@ export function createService(c: ServiceConfig): Service {
       commitment: 'confirmed', dataSlice: { offset: 0, length: 64 },
       filters: [{ dataSize: BUFFER_BYTES }, { memcmp: { offset: 8, bytes: c.signer.publicKey.toBase58() } }],
     });
-    const perFlowBufs = accs.filter((a) => (a.account.data[48] & 2) === 0);
+    const perFlowBufs = accs.filter((a) => isPerFlowBuffer(a.account.data[48]));
     // the book forgets what is no longer on chain (a pool transaction that landed while its confirmation failed)
     const onChain = new Set(perFlowBufs.map((a) => a.pubkey.toBase58()));
     runner.forget!([...runner.lockedBuffers!()].filter((k) => !onChain.has(k) && !runner.liveBuffers!().has(k)));
@@ -382,9 +451,10 @@ export function createService(c: ServiceConfig): Service {
       },
       slot: () => conn.getSlot('confirmed'),
       close: async (b) => {
+        // D12: an orphan aggregated before its flow stopped holds its aggregate, not its receipts
+        const agg = await conn.getAccountInfo(aggregateOf(b), 'confirmed');
         const lt = await conn.getLatestBlockhash('confirmed');
-        const tx = new Transaction({ feePayer: c.signer.publicKey, blockhash: lt.blockhash, lastValidBlockHeight: lt.lastValidBlockHeight }).add(closePerFlow(c.signer.publicKey, b));
-        tx.sign(c.signer);
+        const tx = signedWithLimit(c.signer, lt, closePerFlow(c.signer.publicKey, b, !!agg && agg.lamports > 0));
         const sig = await conn.sendRawTransaction(tx.serialize(), { skipPreflight: false });
         const res = await conn.confirmTransaction({ signature: sig, ...lt }, 'confirmed');
         if (res.value.err) throw new Error(`close_per_flow: ${JSON.stringify(res.value.err)}`);
@@ -404,8 +474,7 @@ export function createService(c: ServiceConfig): Service {
       slot: () => conn.getSlot('confirmed'),
       expire: async (res) => {
         const lt = await conn.getLatestBlockhash('confirmed');
-        const tx = new Transaction({ feePayer: c.signer.publicKey, blockhash: lt.blockhash, lastValidBlockHeight: lt.lastValidBlockHeight }).add(vpExpireReservation(c.signer.publicKey, c.era, res, c.signer.publicKey));
-        tx.sign(c.signer);
+        const tx = signedWithLimit(c.signer, lt, vpExpireReservation(c.signer.publicKey, c.era, res, c.signer.publicKey));
         const sig = await conn.sendRawTransaction(tx.serialize(), { skipPreflight: false });
         const out = await conn.confirmTransaction({ signature: sig, ...lt }, 'confirmed');
         if (out.value.err) throw new Error(`vp_expire_reservation: ${JSON.stringify(out.value.err)}`);
@@ -429,7 +498,7 @@ export function createService(c: ServiceConfig): Service {
 
   return {
     relayer, mirror, submitter, meter, catchUp: follow,
-    stop: () => { if (ticker) clearInterval(ticker); if (reaper) clearInterval(reaper); follow?.stop(); },
+    stop: () => { stopped = true; if (ticker) clearInterval(ticker); if (reaper) clearInterval(reaper); follow?.stop(); },
     warm: () => runner.warm!(), closeSpare: () => runner.closeSpare!(), reap,
     async canSpend(amount) {
       const bal = BigInt(await conn.getBalance(c.signer.publicKey, 'confirmed'));
@@ -438,21 +507,105 @@ export function createService(c: ServiceConfig): Service {
     },
     async recover() {
       let released = 0;
-      for (const b of c.operatorBuffers ?? []) {
+      let kept = 0;
+      const me = c.signer.publicKey;
+      // D25: the persisted jobs (read here, taken by resume() below), each with its buffer payload; the pool-transaction
+      // journal of a job no longer persisted is dropped (the job ended, or was refused at its intake)
+      const jobs: { id: string; payload: Uint8Array; ok: () => boolean; nfs: [Uint8Array, Uint8Array] }[] = [];
+      if (store) {
+        const keys = await store.keys();
+        const ids = new Set(keys.filter((k) => k.startsWith('job:')).map((k) => k.slice(4)));
+        for (const k of keys) if (k.startsWith('pool:') && !ids.has(k.slice(5))) await store.delete(k).catch(() => {});
+        if (operatorPool) {
+          for (const k of keys) {
+            if (!k.startsWith('job:')) continue;
+            const v = await store.get(k);
+            if (!v) continue;
+            try {
+              const sub = decodeSubmission(fromHex(new TextDecoder().decode(v)));
+              if (sub.kind !== 'real') continue;
+              const st = decodeStatement(sub.statement);
+              jobs.push({
+                id: jobIdOf(sub.statement), payload: bufferPayload(sub.proof, sub.records), nfs: [st.nf1, st.nf2],
+                ok: () => { try { return w.vjs_verify(sub.proof, sub.statement, ZK_SHIELDED.toBytes(), submitter, PROFILE_V61); } catch { return false; } },
+              });
+            } catch { /* not a submission: resume() refuses it */ }
+          }
+        }
+      }
+      /** the clean abort of the lease `nonce` of b while it is still this key's and live (bond and what it holds back) */
+      async function release(b: PublicKey, nonce: bigint): Promise<boolean> {
         const a = await conn.getAccountInfo(pdas.lease(b), 'confirmed');
         const l = a ? decodeLease(new Uint8Array(a.data)) : null;
-        if (!l?.leased || !l.lessee.equals(c.signer.publicKey)) continue;
+        if (!l?.leased || !l.lessee.equals(me) || l.nonce !== nonce) return false;
+        // D12: a lease whose flow stopped after its aggregation holds the aggregate, not the receipts
+        const agg = await conn.getAccountInfo(aggregateOf(b, l.nonce), 'confirmed');
         const lt = await conn.getLatestBlockhash('confirmed');
-        const tx = new Transaction({ feePayer: c.signer.publicKey, blockhash: lt.blockhash, lastValidBlockHeight: lt.lastValidBlockHeight }).add(releaseLease(c.signer.publicKey, b, l.nonce));
-        tx.sign(c.signer);
+        const tx = signedWithLimit(c.signer, lt, releaseLease(me, b, l.nonce, !!agg && agg.lamports > 0));
         const sig = await conn.sendRawTransaction(tx.serialize(), { skipPreflight: false });
         await conn.confirmTransaction({ signature: sig, blockhash: lt.blockhash, lastValidBlockHeight: lt.lastValidBlockHeight }, 'confirmed');
         c.log?.(`recover: released the lease ${l.nonce} of ${b.toBase58().slice(0, 8)} (${sig})`);
-        released++;
+        return true;
+      }
+      /**
+       * Review 2026-11-09: resolves once the chain's block height is past `h` (read every 2 s; a failed read is read
+       * again; never rejects, so a buffer is not lent early), or when the service stops.
+       */
+      const pastHeight = (h: number) => new Promise<void>((done) => {
+        const again = () => {
+          if (stopped) { done(); return; }
+          void conn.getBlockHeight('confirmed').then((x) => x > h, () => false).then((ok) => {
+            if (ok) done();
+            else { const t = setTimeout(again, 2_000); (t as { unref?: () => void }).unref?.(); }
+          });
+        };
+        again();
+      });
+      const slot = jobs.length ? BigInt(await conn.getSlot('confirmed')) : 0n;
+      const keptIds: string[] = [];
+      let height: number | null = null;
+      for (const b of c.operatorBuffers ?? []) {
+        const a = await conn.getAccountInfo(pdas.lease(b), 'confirmed');
+        const l = a ? decodeLease(new Uint8Array(a.data)) : null;
+        if (!l?.leased || !l.lessee.equals(me)) continue;
+        // Review 2026-11-09: the killed worker's transactions may still be in flight for a blockhash life, and a chunk
+        // write names no lease nonce: one landing after this buffer went to ANOTHER job would overwrite that job's
+        // chunk. The buffer cools (it goes to no job but the one it is kept for) until the block height has passed a
+        // blockhash life from here
+        if (operatorPool) {
+          height ??= await conn.getBlockHeight('confirmed');
+          operatorPool.cool(b, pastHeight(height + BLOCKHASH_LIFE_BLOCKS + JOURNAL_EXPIRY_MARGIN_BLOCKS));
+          c.log?.(`recover: the buffer ${b.toBase58().slice(0, 8)} cools for a blockhash life (its lease was live)`);
+        }
+        // D25: a lease that holds the chunks of a persisted job, with time left, stays for that job, which resumes the
+        // flow in it; the hold ends with the job (taken, or released when the job ends without it: Relayer ended)
+        if (operatorPool && jobs.length && l.expiry >= slot + BigInt(RESUME_MIN_SLOTS)) {
+          const data = await conn.getAccountInfo(b, 'confirmed');
+          // review 2026-11-09: a job is persisted before its proof is checked, and the buffer holds the proof and the
+          // records, not the statement: of several jobs whose payload the lease holds, the one whose proof verifies
+          const holding = data ? jobs.filter((j) => holdsPayload(new Uint8Array(data.data), j.payload)) : [];
+          const job = leaseJob(holding);
+          const nonce = l.nonce;
+          if (job) {
+            // what the lease holds out of the key, for the budget's worth while the job has not taken it yet
+            const [agg, r1, r2] = await conn.getMultipleAccountsInfo([aggregateOf(b, nonce), reservationPda(c.era, job.nfs[0]), reservationPda(c.era, job.nfs[1])], 'confirmed');
+            const mine = (x: typeof r1) => { const d = x ? decodeReservation(new Uint8Array(x.data)) : null; return !!d && d.payer.equals(me); };
+            const out = LEASE_BOND + BigInt(agg && agg.lamports > 0 ? AGGREGATE_RENT : PER_FLOW_RECEIPTS_RENT) + BigInt([r1, r2].filter(mine).length) * (RES_RENT + RES_BOND);
+            const id = job.id;
+            if (operatorPool.hold(b, id, RESUME_HOLD_MS, async () => { keptOut.delete(id); await release(b, nonce).catch(() => false); }, () => { keptOut.delete(id); })) {
+              keptOut.set(id, out);
+              keptIds.push(id);
+              c.log?.(`recover: kept the lease ${nonce} of ${b.toBase58().slice(0, 8)} for its job`);
+              kept++;
+              continue;
+            }
+          }
+        }
+        if (await release(b, l.nonce)) released++;
       }
       if ('load' in records) await (records as { load(): Promise<number> }).load();
-      const resumed = await relayer.resume();
-      return { released, resumed };
+      const resumed = await relayer.resume(keptIds);
+      return { released, resumed, kept };
     },
   };
 }

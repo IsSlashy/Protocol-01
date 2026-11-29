@@ -8,7 +8,7 @@
  */
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { Keypair, PublicKey } from '@solana/web3.js';
-import { pdas, receiptsOf } from '../../src/chain/ix.js';
+import { AGGREGATE_RENT, pdas, receiptsOf } from '../../src/chain/ix.js';
 import { closeOperatorBuffer, decodeLease, decodeReservation, initOperatorBuffer, leaseBuffer, LEASE_BOND, OPERATOR_LEASE_MAX_SLOTS, releaseLease, RES_BOND, RES_RENT, reservationPda, vpExpireReservation, vpReserve } from '../../src/chain/operator.js';
 import { BUFFER_BYTES } from '../../src/constants.js';
 import { platformCsprng, randomBytes } from '../../src/rng.js';
@@ -208,7 +208,8 @@ describe('WP10c float ledger wiring (Service.canSpend)', () => {
   it('the service gates a spend at its own stop-loss + floor + running flows x per-flow float (repair T13)', async () => {
     const svc = W.newService({ budget: { floorLamports: 1_000_000_000n, stopLossWorthLamports: 500_000_000n } });
     try {
-      const perFlow = BigInt(PER_FLOW_RECEIPTS_RENT) + LEASE_BOND + 2n * (RES_RENT + RES_BOND) + DEFAULT_ABUSE.flowCostLamports;
+      // D12: + the aggregate's rent, advanced at the aggregation before the receipts' rent comes back
+      const perFlow = BigInt(PER_FLOW_RECEIPTS_RENT) + LEASE_BOND + 2n * (RES_RENT + RES_BOND) + BigInt(AGGREGATE_RENT) + DEFAULT_ABUSE.flowCostLamports;
       const line = 1_500_000_000n + BigInt(W.operatorBuffers.length) * perFlow;
       const b = await bal(W.relayerKey.publicKey);
       expect(b).toBeGreaterThan(line);

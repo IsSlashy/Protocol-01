@@ -11,7 +11,7 @@ import { claimSigOk } from '../src/relayer/claimSig.js';
 import { httpMirror, httpRelayer, type FetchLike } from '../src/transport/http.js';
 import { MemoryMedium, MemoryStore, type KeyValueStore } from '../src/vault.js';
 import { platformCsprng, randomBytes, type Csprng } from '../src/rng.js';
-import { DEFAULT_POOL_PARAMS, PROFILE_V48, type PoolParams } from '../src/constants.js';
+import { DEFAULT_POOL_PARAMS, PROFILE_V61, type PoolParams } from '../src/constants.js';
 import { h, w } from './fixture.js';
 import type { PoolChain } from '../src/wallet/types.js';
 import { SimPool } from './simpool.js';
@@ -22,9 +22,9 @@ export function world(o: { params?: Partial<PoolParams>; store?: KeyValueStore; 
   const sim = new SimPool(w, h);
   const relayer = createRelayer({
     endpoints: ['https://rpc-a.example', 'https://rpc-b.example'], transport: sim.transport(SUBMITTER), view: async () => sim.view(),
-    verifyProof: (s) => w.vjs_verify(s.proof, s.statement, sim.deployment, SUBMITTER, PROFILE_V48),
+    verifyProof: (s) => w.vjs_verify(s.proof, s.statement, sim.deployment, SUBMITTER, PROFILE_V61),
     rng: platformCsprng, epochSlots: 750n, store: o.store ?? new MemoryStore(), sleep: async () => {}, relayerKey: new PublicKey(SUBMITTER), log: () => {}, ready: o.ready,
-    claimOk: (s) => claimSigOk(s, (x) => w.vjs_digest(x.proof, x.statement, sim.deployment, SUBMITTER, PROFILE_V48)),
+    claimOk: (s) => claimSigOk(s, (x) => w.vjs_digest(x.proof, x.statement, sim.deployment, SUBMITTER, PROFILE_V61)),
   });
   const mirror = sim.mirror();
   const requests: { url: string; body?: Uint8Array; at: number }[] = [];
@@ -41,16 +41,17 @@ export function world(o: { params?: Partial<PoolParams>; store?: KeyValueStore; 
   };
   let clock = sim.unixTs;
   const params = { ...DEFAULT_POOL_PARAMS, ...(o.params ?? {}) };
-  const mk = (mo: { wrapRelayer?: (r: ReturnType<typeof httpRelayer>) => ReturnType<typeof httpRelayer>; rng?: Csprng; wrapChain?: (c: PoolChain) => PoolChain; v1Notes?: () => { id: string; lamports: bigint }[] } = {}) => {
+  const mk = (mo: { wrapRelayer?: (r: ReturnType<typeof httpRelayer>) => ReturnType<typeof httpRelayer>; rng?: Csprng; wrapChain?: (c: PoolChain) => PoolChain; v1Notes?: () => { id: string; lamports: bigint }[]; storage?: KeyValueStore } = {}) => {
     const events: StyxEvent[] = [];
     const chain = (mo.wrapChain ?? ((c) => c))({ ...sim.chain(), params: async () => params });
+    const storage = mo.storage ?? new MemoryStore();
     const wal = createStyxWallet({
-      w, storage: new MemoryStore(), media: [new MemoryMedium('usb')], mirror: httpMirror('https://styx.test', fetchFn),
+      w, storage, media: [new MemoryMedium('usb')], mirror: httpMirror('https://styx.test', fetchFn),
       relayer: (mo.wrapRelayer ?? ((r) => r))(httpRelayer('https://styx.test', fetchFn)), prover: createProverClient(inlineBackend(w)), chain,
       pool: { config: sim.config, deployment: sim.deployment }, now: () => clock, ...(mo.rng ? { rng: mo.rng } : {}), ...(mo.v1Notes ? { v1Notes: mo.v1Notes } : {}),
     });
     wal.on((e) => events.push(e));
-    return { wal, events };
+    return { wal, events, storage };
   };
   return { sim, relayer, requests, mk, setClock: (t: number) => { clock = t; }, clock: () => clock };
 }

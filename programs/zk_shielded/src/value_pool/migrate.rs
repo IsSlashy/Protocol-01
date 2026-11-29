@@ -34,7 +34,7 @@ pub fn mig_key(era: u64, x: &[u64; 4]) -> (Pubkey, u8) {
 fn mig_checks(config: &Ai, vault: &Ai, pot: &Ai, queue: &Ai, value: u64, at_cap: bool) -> Result<(u64, [u64; N_PARAMS])> {
     let era = cfg_era(config)?;
     let c = config.try_borrow_data()?;
-    require!(rd(&c, C_PAUSED) == 0, VpError::Paused);
+    require!(rd(&c, C_PAUSED) & DEPOSITS_PAUSED == 0, VpError::Paused);
     require!(rd(&c, C_CLOSED) == 0, VpError::EraClosed);
     chk_key(vault, &stored_key(&c, C_VAULT), M_VLT, era)?;
     chk_key(pot, &stored_key(&c, C_POT), M_POT, era)?;

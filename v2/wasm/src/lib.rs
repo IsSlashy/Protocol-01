@@ -1,6 +1,6 @@
 //! `p01-v2-wasm`: what the web client of Protocol 01 v2 runs in a Web Worker.
 //!
-//! - The VJS prover of `p01-vjs` (profiles V48 and V36), with an OS CSPRNG
+//! - The VJS prover of `p01-vjs` (profile V61, F_p^4), with an OS CSPRNG
 //!   (`crypto.getRandomValues` through getrandom): no API takes a mask, a
 //!   salt or a seed from its caller.
 //! - The native relation (`native::check`, `native::derive_public`), so the
@@ -15,17 +15,20 @@
 //! Byte encodings (`codec.rs`): every felt is a u64 little-endian limb, a
 //! digest is 4 limbs (32 bytes). Decoders refuse a non-canonical limb, never
 //! reduce it.
-#![forbid(unsafe_code)]
+//!
+//! Two `allow(unsafe_code)` sites (run2): `wipe`, the volatile writes that
+//! clear the OS source's buffer, and the unit tests' allocator (test-only).
+#![deny(unsafe_code)]
 
 pub mod codec;
 
 use codec::{decode_public, decode_witness, encode_public, felts_from, CodecError};
-use p01_compact_v2::params::{ProfileV36, ProfileV48, CIRCUIT_VJS};
+use p01_compact_v2::params::{ProfileV61, CIRCUIT_VJS};
 use p01_compact_v2::prover::{prove, Csprng, ProverInput};
 use p01_compact_v2::shape::{FixedArray, Shape};
 use p01_compact_v2::statement::{digest_for_proof, PublicStatement};
 use p01_compact_v2::verify::verify_proof;
-use p01_ext3::Felt;
+use p01_compact_v2::Felt;
 use p01_poseidon2::tree::ZEROS_V2;
 use p01_transcript_v2::Sha2Backend as H;
 use p01_vjs::native::{self, digest_felts, Public, Witness, D4, DEPTH};
@@ -33,25 +36,24 @@ use p01_vjs::trace::{build, Hooks};
 use p01_vjs::VjsAir;
 use wasm_bindgen::prelude::*;
 
-/// The proving profiles this blob serves.
+/// The proving profiles this blob serves: V61 (F_p^4, q = 61) only. The codes
+/// 48 (V48) and 36 (V36) of the F_p^3 shapes are refused: no verifier accepts
+/// their proofs any more.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Profile {
-    V48,
-    V36,
+    V61,
 }
 
 impl Profile {
     pub fn from_code(code: u8) -> Result<Profile, String> {
         match code {
-            48 => Ok(Profile::V48),
-            36 => Ok(Profile::V36),
-            c => Err(format!("unknown profile {c}: 48 (V48) or 36 (V36, the D-V19 fallback)")),
+            61 => Ok(Profile::V61),
+            c => Err(format!("unknown profile {c}: 61 (V61); 48 and 36 (F_p^3) are retired")),
         }
     }
     pub fn proof_bytes(self) -> usize {
         match self {
-            Profile::V48 => ProfileV48::PROOF_BYTES,
-            Profile::V36 => ProfileV36::PROOF_BYTES,
+            Profile::V61 => ProfileV61::PROOF_BYTES,
         }
     }
 }
@@ -60,21 +62,67 @@ impl Profile {
 /// `u64 % p`.
 pub struct OsCsprng;
 
+/// Felts per `getrandom` call in [`OsCsprng::fill_felts`]: 32 KiB of bytes.
+const OS_FELTS_PER_CALL: usize = 4096;
+
 impl Csprng for OsCsprng {
+    /// Every felt is 8 fresh OS bytes read as a little-endian u64 and kept
+    /// when below p; a value at or above p (probability (2^32 - 1) / 2^64)
+    /// is replaced by another 8 fresh bytes, as many times as needed. The
+    /// bytes of up to `OS_FELTS_PER_CALL` felts come from one call (lane
+    /// prover, decision D13: one call per felt cost about 35,000 calls into
+    /// JavaScript per proof); the source, the rule and so the distribution
+    /// are those of one call per felt. The 32 KiB byte buffer is wiped before
+    /// it is freed (`fill_felts_through`).
     fn fill_felts(&mut self, out: &mut [Felt]) {
-        let mut buf = [0u8; 8];
-        for o in out.iter_mut() {
-            *o = loop {
-                getrandom::getrandom(&mut buf).expect("the platform CSPRNG");
-                if let Some(x) = Felt::from_canonical(u64::from_le_bytes(buf)) {
-                    break x;
-                }
-            };
-        }
+        let mut buf = vec![0u8; 8 * out.len().min(OS_FELTS_PER_CALL)];
+        fill_felts_through(out, &mut buf, &mut |b: &mut [u8]| getrandom::getrandom(b).expect("the platform CSPRNG"));
     }
     fn fill_bytes(&mut self, out: &mut [u8]) {
         getrandom::getrandom(out).expect("the platform CSPRNG");
     }
+}
+
+/// [`OsCsprng::fill_felts`] from the byte source `source`, through `buf`: the
+/// bytes of up to `OS_FELTS_PER_CALL` felts per call of `source` (`buf` holds
+/// at least 8 bytes per felt of the first part), each 8-byte word kept when
+/// below p and otherwise replaced by 8 more bytes from `source`. Before it
+/// returns, `buf` and the 8-byte word are wiped ([`wipe`]): they held the
+/// bytes of the prover's mask rows and randomizers, and the allocator would
+/// otherwise hand them, unchanged, to the next allocation.
+fn fill_felts_through(out: &mut [Felt], buf: &mut [u8], source: &mut impl FnMut(&mut [u8])) {
+    let mut v = [0u8; 8];
+    for part in out.chunks_mut(OS_FELTS_PER_CALL) {
+        let bytes = &mut buf[..8 * part.len()];
+        source(bytes);
+        for (o, w) in part.iter_mut().zip(bytes.chunks_exact(8)) {
+            v.copy_from_slice(w);
+            *o = match Felt::from_canonical(u64::from_le_bytes(v)) {
+                Some(x) => x,
+                None => loop {
+                    source(&mut v);
+                    if let Some(x) = Felt::from_canonical(u64::from_le_bytes(v)) {
+                        break x;
+                    }
+                },
+            };
+        }
+    }
+    wipe(buf);
+    wipe(&mut v);
+}
+
+/// Zeros over `buf` that the optimizer keeps: one volatile write per byte,
+/// then a compiler fence, so the writes are neither removed as dead stores
+/// before a free nor moved after later code. The zeroize crate is not in
+/// this crate's lockfile, and no dependency is added for these lines.
+#[allow(unsafe_code)]
+fn wipe(buf: &mut [u8]) {
+    for b in buf.iter_mut() {
+        // SAFETY: `b` is a valid, aligned and exclusive reference to one byte.
+        unsafe { core::ptr::write_volatile(b, 0) };
+    }
+    core::sync::atomic::compiler_fence(core::sync::atomic::Ordering::SeqCst);
 }
 
 fn key32(b: &[u8], what: &str) -> Result<[u8; 32], String> {
@@ -118,8 +166,7 @@ pub fn prove_vjs_with(
     let submitter = key32(submitter, "submitter")?;
     native::check(&w, &p).map_err(|v| format!("witness outside the relation: {v:?}"))?;
     match profile {
-        Profile::V48 => prove_shape::<ProfileV48>(&w, &p, &deployment, &submitter, rng),
-        Profile::V36 => prove_shape::<ProfileV36>(&w, &p, &deployment, &submitter, rng),
+        Profile::V61 => prove_shape::<ProfileV61>(&w, &p, &deployment, &submitter, rng),
     }
 }
 
@@ -129,8 +176,7 @@ pub fn verify_vjs_bytes(proof: &[u8], public: &[u8], deployment: &[u8], submitte
     let deployment = key32(deployment, "deployment")?;
     let submitter = key32(submitter, "submitter")?;
     let r = match profile {
-        Profile::V48 => verify_proof::<VjsAir<ProfileV48>, H>(proof, &statement::<ProfileV48>(&p), &deployment, &submitter),
-        Profile::V36 => verify_proof::<VjsAir<ProfileV36>, H>(proof, &statement::<ProfileV36>(&p), &deployment, &submitter),
+        Profile::V61 => verify_proof::<VjsAir<ProfileV61>, H>(proof, &statement::<ProfileV61>(&p), &deployment, &submitter),
     };
     r.map(|_| ()).map_err(|e| format!("{e:?}"))
 }
@@ -141,8 +187,7 @@ pub fn digest_vjs_bytes(proof: &[u8], public: &[u8], deployment: &[u8], submitte
     let deployment = key32(deployment, "deployment")?;
     let submitter = key32(submitter, "submitter")?;
     let r = match profile {
-        Profile::V48 => digest_for_proof::<ProfileV48, H>(proof, &statement::<ProfileV48>(&p), &deployment, &submitter),
-        Profile::V36 => digest_for_proof::<ProfileV36, H>(proof, &statement::<ProfileV36>(&p), &deployment, &submitter),
+        Profile::V61 => digest_for_proof::<ProfileV61, H>(proof, &statement::<ProfileV61>(&p), &deployment, &submitter),
     };
     r.map_err(|e| format!("{e:?}"))
 }
@@ -178,7 +223,7 @@ pub fn v2_abi_version() -> u32 {
 }
 
 /// Prove a VJS: witness (`codec::WITNESS_BYTES`), statement (40 felts, 320
-/// bytes), deployment and submitter (32 bytes each), profile 48 or 36.
+/// bytes), deployment and submitter (32 bytes each), profile 61.
 #[wasm_bindgen]
 pub fn vjs_prove(witness: &[u8], public: &[u8], deployment: &[u8], submitter: &[u8], profile: u8) -> Result<Vec<u8>, JsError> {
     prove_vjs_with(witness, public, deployment, submitter, profile, &mut OsCsprng).map_err(js)
@@ -220,7 +265,7 @@ pub fn vjs_digest(proof: &[u8], public: &[u8], deployment: &[u8], submitter: &[u
     digest_vjs_bytes(proof, public, deployment, submitter, profile).map(|d| d.to_vec()).map_err(js)
 }
 
-/// Proof length of a profile (173,664 for V48, 133,344 for V36).
+/// Proof length of a profile (230,144 for V61).
 #[wasm_bindgen]
 pub fn vjs_proof_bytes(profile: u8) -> Result<u32, JsError> {
     Ok(Profile::from_code(profile).map_err(js)?.proof_bytes() as u32)
@@ -334,5 +379,153 @@ impl core::fmt::Display for CodecError {
             CodecError::Length { what, expected, got } => write!(f, "{what} must be {expected} bytes, got {got}"),
             CodecError::NonCanonical { offset } => write!(f, "non-canonical felt at byte {offset}"),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A deterministic byte stream: word i (8 bytes, little-endian) is
+    /// u64::MAX, which is at or above p, when i % 5 == 3, and 2^32 + i
+    /// otherwise; `taken` counts the words handed out.
+    struct Words {
+        taken: u64,
+    }
+
+    impl Words {
+        fn word(i: u64) -> u64 {
+            if i % 5 == 3 {
+                u64::MAX
+            } else {
+                (1 << 32) + i
+            }
+        }
+        fn fill(&mut self, out: &mut [u8]) {
+            assert_eq!(out.len() % 8, 0);
+            for w in out.chunks_exact_mut(8) {
+                w.copy_from_slice(&Self::word(self.taken).to_le_bytes());
+                self.taken += 1;
+            }
+        }
+    }
+
+    /// The felts the rule gives on that stream, written out on its own: each
+    /// part's words first, then one replacement word per rejected word, in
+    /// order, after the part's words.
+    fn expected(len: usize) -> (Vec<Felt>, u64) {
+        let mut out = Vec::with_capacity(len);
+        let mut next = 0u64;
+        let mut left = len;
+        while left > 0 {
+            let part = left.min(OS_FELTS_PER_CALL);
+            let first = next;
+            next += part as u64;
+            for i in first..first + part as u64 {
+                let mut w = Words::word(i);
+                while w >= p01_compact_v2::MODULUS {
+                    w = Words::word(next);
+                    next += 1;
+                }
+                out.push(Felt::from_canonical(w).unwrap());
+            }
+            left -= part;
+        }
+        (out, next)
+    }
+
+    #[test]
+    fn the_os_source_keeps_its_rule_and_wipes_its_buffer() {
+        for len in [1usize, 7, 4_096, 4_097, 8_197] {
+            let mut buf = vec![0u8; 8 * len.min(OS_FELTS_PER_CALL)];
+            let mut out = vec![Felt::ZERO; len];
+            let mut words = Words { taken: 0 };
+            fill_felts_through(&mut out, &mut buf, &mut |b: &mut [u8]| words.fill(b));
+            let (want, taken) = expected(len);
+            assert_eq!(out, want, "len {len}: the felts of the rule");
+            assert_eq!(words.taken, taken, "len {len}: the words drawn");
+            assert!(buf.iter().all(|&b| b == 0), "len {len}: the byte buffer is wiped");
+        }
+    }
+
+    #[test]
+    fn wipe_zeroes_every_byte() {
+        for len in [1usize, 7, 32_768] {
+            // No zero byte before the wipe, so a byte it misses shows.
+            let mut b: Vec<u8> = (1..=255u8).cycle().take(len).collect();
+            wipe(&mut b);
+            assert!(b.iter().all(|&x| x == 0), "{len} bytes");
+        }
+        wipe(&mut []);
+    }
+
+    /// This test binary's global allocator: while a thread watches a block
+    /// size, every block of that size freed on that thread is counted, and
+    /// counted again when it still holds a non-zero byte as it is freed. It
+    /// sees what the optimizer left of the wipe in the build under test: plain
+    /// stores right before a free are dead stores it may delete, volatile
+    /// writes are not.
+    #[allow(unsafe_code)]
+    mod freed {
+        use std::alloc::{GlobalAlloc, Layout, System};
+        use std::cell::Cell;
+
+        thread_local! {
+            static WATCH: Cell<usize> = const { Cell::new(0) };
+            static SEEN: Cell<usize> = const { Cell::new(0) };
+            static DIRTY: Cell<usize> = const { Cell::new(0) };
+        }
+
+        pub struct Checking;
+
+        // SAFETY: every call goes to the system allocator unchanged; `dealloc`
+        // reads the block it is handed, valid for `l.size()` bytes until it is
+        // passed on, and the thread-locals neither allocate nor drop.
+        unsafe impl GlobalAlloc for Checking {
+            unsafe fn alloc(&self, l: Layout) -> *mut u8 {
+                unsafe { System.alloc(l) }
+            }
+            unsafe fn dealloc(&self, p: *mut u8, l: Layout) {
+                let watched = WATCH.try_with(|w| w.get()).unwrap_or(0);
+                if watched != 0 && l.size() == watched {
+                    let dirty = unsafe { core::slice::from_raw_parts(p, l.size()) }.iter().any(|&b| b != 0);
+                    let _ = SEEN.try_with(|s| s.set(s.get() + 1));
+                    if dirty {
+                        let _ = DIRTY.try_with(|d| d.set(d.get() + 1));
+                    }
+                }
+                unsafe { System.dealloc(p, l) }
+            }
+        }
+
+        #[global_allocator]
+        static CHECKING: Checking = Checking;
+
+        /// Watch the blocks of `size` bytes freed on this thread from now on.
+        pub fn watch(size: usize) {
+            WATCH.with(|w| w.set(size));
+            SEEN.with(|s| s.set(0));
+            DIRTY.with(|d| d.set(0));
+        }
+
+        /// Stop watching: (blocks of that size freed, of which non-zero when freed).
+        pub fn stop() -> (usize, usize) {
+            WATCH.with(|w| w.set(0));
+            (SEEN.with(|s| s.get()), DIRTY.with(|d| d.get()))
+        }
+    }
+
+    #[test]
+    fn the_os_source_frees_its_buffer_wiped() {
+        // 4,095 felts: one byte buffer of 8 x 4,095 = 32,760 bytes, a size
+        // nothing else frees on this thread meanwhile.
+        let mut out = vec![Felt::ZERO; 4_095];
+        let mut os = OsCsprng;
+        freed::watch(8 * 4_095);
+        os.fill_felts(&mut out);
+        let (seen, dirty) = freed::stop();
+        assert_eq!(seen, 1, "the byte buffer is freed once");
+        assert_eq!(dirty, 0, "and holds only zeros when it is freed");
+        assert!(out.iter().any(|f| !f.is_zero()), "felts were drawn");
     }
 }

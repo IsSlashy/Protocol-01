@@ -7,7 +7,7 @@ import { describe, expect, it } from 'vitest';
 import { Keypair, type TransactionInstruction } from '@solana/web3.js';
 import { createChainRunner, type RpcLike } from '../src/relayer/runner.js';
 import { NfModel } from '../src/chain/nft.js';
-import { PROOF_BYTES_V48, RECORD_BYTES } from '../src/constants.js';
+import { PROOF_BYTES_V61, RECORD_BYTES } from '../src/constants.js';
 import { platformCsprng, randomBytes, randomCanonicalLimbs } from '../src/rng.js';
 import { disc, VERIFIER_V2, ZK_SHIELDED } from '../src/chain/ix.js';
 import type { Submission } from '../src/relayer/submission.js';
@@ -20,7 +20,7 @@ function sub(): Submission {
   const statement = randomCanonicalLimbs(platformCsprng, 40);
   statement.fill(0, 21 * 8, 22 * 8);
   statement.fill(0, 28 * 8, 33 * 8);
-  return { mode: 'immediate', kind: 'real', statement, proof: randomBytes(platformCsprng, PROOF_BYTES_V48), records: [new Uint8Array(RECORD_BYTES), new Uint8Array(RECORD_BYTES)], recipient: new Uint8Array(32) };
+  return { mode: 'immediate', kind: 'real', statement, proof: randomBytes(platformCsprng, PROOF_BYTES_V61), records: [new Uint8Array(RECORD_BYTES), new Uint8Array(RECORD_BYTES)], recipient: new Uint8Array(32) };
 }
 
 /** one endpoint whose stage-write confirmations wait for `stageGate`, and whose chunks of a cut flow fail on `failChunks` */

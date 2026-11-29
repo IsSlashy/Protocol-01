@@ -3,7 +3,7 @@
  * killed process leaves either the old value or the new one). Holds the accepted jobs and the discreet sends of the
  * relayer worker; on Railway it sits on the service's volume. Node only.
  */
-import { mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { closeSync, fsyncSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeSync } from 'node:fs';
 import { join } from 'node:path';
 import type { KeyValueStore } from '../vault';
 
@@ -17,7 +17,13 @@ export class FileStore implements KeyValueStore {
   }
   async put(k: string, v: Uint8Array) {
     const f = join(this.dir, enc(k));
-    writeFileSync(`${f}.tmp`, v);
+    // run2 relayer review (2026-11-09): the bytes are on the disk before the rename (the pool-transaction journal must
+    // be there before its transaction can reach the chain, on a host crash too, not only on a killed process)
+    const fd = openSync(`${f}.tmp`, 'w');
+    try {
+      for (let at = 0; at < v.length;) at += writeSync(fd, v, at, v.length - at);
+      fsyncSync(fd);
+    } finally { closeSync(fd); }
     renameSync(`${f}.tmp`, f);
   }
   async delete(k: string) { rmSync(join(this.dir, enc(k)), { force: true }); }

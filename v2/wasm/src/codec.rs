@@ -13,7 +13,7 @@
 //!
 //! Statement: the 40 felts of SPEC-DELTA-V2-VALUE 5.1 in index order (320 bytes).
 
-use p01_ext3::Felt;
+use p01_compact_v2::Felt;
 use p01_vjs::native::{pi, Input, Output, Public, Witness, D4, DEPTH};
 
 pub const INPUT_LIMBS: usize = 5 + 12 + 5 + 4 + 1 + 4 + 8 + 8 + 8 + 1 + DEPTH * 4;

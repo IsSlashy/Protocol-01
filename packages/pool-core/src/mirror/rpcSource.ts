@@ -7,12 +7,18 @@
  * another submitter landed, the chunk reader takes them from the last
  * write_chunk on the flow's buffer (the records close the payload), checked
  * against the same hash. The queries here are the mirror's own, by program,
- * epoch and pool buffer, never by a wallet's address or note.
+ * epoch and pool buffer, never by a wallet's note.
+ *
+ * privacy-2026-11 fix 6 (plan review P9): for each new deposit wallet the mirror
+ * also reads, once, who first funded it (public data: the wallet's oldest
+ * transactions), and the window carries it in the deposit's meta (sync.ts
+ * depositFunder), so every wallet's guard groups a seeded crowd without asking
+ * anything about anyone.
  */
 import { createHash } from 'node:crypto';
 import { PublicKey } from '@solana/web3.js';
 import { getBase58Encoder } from '@solana/kit';
-import { CHUNKS, LAST_CHUNK_BYTES, RECORD_BYTES } from '../constants';
+import { CHUNK_BYTES, CHUNKS, LAST_CHUNK_BYTES, RECORD_BYTES } from '../constants';
 import { encodeTxMeta } from '../sync';
 import { VERIFIER_V2, ZK_SHIELDED } from '../chain/ix';
 import type { EpochSource } from './index';
@@ -39,6 +45,11 @@ export interface MirrorRpc {
    * first; `enough` (w1fix) ends the read as soon as the data read so far holds what the caller looks for
    */
   chunkData?(buffer: string, before: string, limit: number, enough?: (datas: Uint8Array[]) => boolean): Promise<Uint8Array[]>;
+  /**
+   * privacy-2026-11 fix 6: the address that sent `address` its first SOL, null when unknown (a history longer than the
+   * mirror reads, or no SOL transfer into it among its first transactions)
+   */
+  firstFunder?(address: string): Promise<string | null>;
 }
 
 export interface RecordStore {
@@ -90,24 +101,67 @@ const VJS_RECIPIENT_INDEX = 12;
 const VJS_BUFFER_INDEX = 15;
 const CHUNK_SCAN = 120;
 
-/** The records closing a flow's payload, from the write_chunk data on its buffer, when they hash to the landed value. */
+/** The two records close the payload. When the last chunk is shorter than them (profile V61: 2,432 bytes against
+ *  2,688), they start in the chunk before it: RECORDS_IN_PREV bytes there, the rest in the last chunk. */
+const RECORDS_BYTES = 2 * RECORD_BYTES;
+const RECORDS_IN_PREV = Math.max(0, RECORDS_BYTES - LAST_CHUNK_BYTES);
+
+/** The read of a buffer's write_chunk data has reached the flow before this one (see chunkData). */
+export function pastPreviousFlow(out: Uint8Array[]): boolean {
+  const lasts = out.filter((d) => d[0] === CHUNKS - 1).length;
+  return lasts >= 2 && (RECORDS_IN_PREV === 0 || out.filter((d) => d[0] === CHUNKS - 2).length >= 2);
+}
+
+/** The body of write_chunk data for chunk `chunk` of length `len` (index u8, length u32 LE, body), or undefined. */
+function chunkBody(d: Uint8Array, chunk: number, len: number): Uint8Array | undefined {
+  if (d.length < 5 || d[0] !== chunk) return undefined;
+  if (new DataView(d.buffer, d.byteOffset).getUint32(1, true) !== len || d.length !== 5 + len) return undefined;
+  return d.subarray(5);
+}
+
+/** The records closing a flow's payload, from the write_chunk data on its buffer, when they hash to the landed value.
+ *  A reused buffer may show the last chunks of several flows: every pairing is tried, and only the landed hash picks. */
 export function recordsFromChunks(datas: Uint8Array[], hashHex: string): [Uint8Array, Uint8Array] | undefined {
-  for (const d of datas) {
-    if (d.length < 5 || d[0] !== CHUNKS - 1) continue;
-    const len = new DataView(d.buffer, d.byteOffset).getUint32(1, true);
-    if (len !== LAST_CHUNK_BYTES || d.length !== 5 + len) continue;
-    const tail = d.subarray(5 + len - 2 * RECORD_BYTES);
-    if (createHash('sha256').update(tail).digest('hex') !== hashHex) continue;
-    return [tail.slice(0, RECORD_BYTES), tail.slice(RECORD_BYTES)];
+  const lasts = datas.map((d) => chunkBody(d, CHUNKS - 1, LAST_CHUNK_BYTES)).filter((b): b is Uint8Array => b !== undefined);
+  const prevs = RECORDS_IN_PREV === 0 ? [new Uint8Array(0)] : datas.map((d) => chunkBody(d, CHUNKS - 2, CHUNK_BYTES)).filter((b): b is Uint8Array => b !== undefined);
+  for (const last of lasts) {
+    for (const prev of prevs) {
+      const tail = new Uint8Array(RECORDS_BYTES);
+      tail.set(prev.subarray(prev.length - RECORDS_IN_PREV), 0);
+      tail.set(last.subarray(last.length - (RECORDS_BYTES - RECORDS_IN_PREV)), RECORDS_IN_PREV);
+      if (createHash('sha256').update(tail).digest('hex') !== hashHex) continue;
+      return [tail.slice(0, RECORD_BYTES), tail.slice(RECORD_BYTES)];
+    }
   }
   return undefined;
 }
 const ZREC = new Uint8Array(RECORD_BYTES);
+const ZERO32 = new Uint8Array(32);
+/** fix 6: the signature pages of a wallet the mirror reads back to its first transaction (1,000 each) */
+export const FUNDER_PAGES = 3;
+/** fix 6: the first successful transactions of a wallet the mirror reads for a SOL transfer into it */
+export const FUNDER_TXS = 3;
 
 export function rpcEpochSource(rpc: MirrorRpc, o: { epochSlots: number; firstSlot: number; records: RecordStore; program?: PublicKey }): EpochSource {
   const program = o.program ?? ZK_SHIELDED;
   const startOf = (e: bigint) => o.firstSlot + Number(e) * o.epochSlots;
   const scan: { desc: { signature: string; slot: number; err: unknown }[]; done: boolean } = { desc: [], done: false };
+  // fix 6: one lookup per deposit wallet (an answer is kept, a failure is tried again at the wallet's next deposit)
+  const funders = new Map<string, Uint8Array>();
+  const funderOf = async (address: string): Promise<Uint8Array> => {
+    const known = funders.get(address);
+    if (known) return known;
+    if (!rpc.firstFunder) return ZERO32;
+    let f: string | null;
+    try {
+      f = await rpc.firstFunder(address);
+    } catch {
+      return ZERO32;
+    }
+    const b = f ? new PublicKey(f).toBytes() : ZERO32;
+    funders.set(address, b);
+    return b;
+  };
   // the scan is shared: one update at a time (fifty wallets asking at once appended the same pages fifty times)
   let scanLock: Promise<void> = Promise.resolve();
   const locked = <T>(f: () => Promise<T>): Promise<T> => { const r = scanLock.then(f); scanLock = r.then(() => {}, () => {}); return r; };
@@ -157,7 +211,9 @@ export function rpcEpochSource(rpc: MirrorRpc, o: { epochSlots: number; firstSlo
         const pool = fields.filter((f) => f.length > 7 && /^P1V2(DEP|MIG|VJS|FLB|CKP)$/.test(String.fromCharCode(...f.subarray(0, 7))));
         if (pool.length === 0) continue;
         const vjs = pool.find((f) => String.fromCharCode(...f.subarray(0, 7)) === 'P1V2VJS');
-        let recipient: Uint8Array = new Uint8Array(32);
+        const dep = pool.some((f) => String.fromCharCode(...f.subarray(0, 7)) === 'P1V2DEP');
+        // fix 6: a deposit has no exit; its recipient field carries the deposit wallet's first funder
+        let recipient: Uint8Array = !vjs && dep ? await funderOf(tx.accountKeys[0]) : new Uint8Array(32);
         let vOut = 0n;
         let records: [Uint8Array, Uint8Array] = [ZREC, ZREC];
         if (vjs) {
@@ -231,6 +287,29 @@ export function rawRpcOf(endpoint: string, o: RawRpcOptions = {}): RawRpc {
   };
 }
 
+type ParsedIx = { program?: string; parsed?: { type?: string; info?: Record<string, unknown> } };
+interface ParsedTx {
+  meta: { err: unknown; innerInstructions?: { instructions: ParsedIx[] }[] } | null;
+  transaction: { message: { instructions: ParsedIx[] } };
+}
+
+/**
+ * fix 6: the source of the first SOL transfer into `address` in one transaction (jsonParsed): a system transfer, a
+ * transfer with seed, or an account created for it, at the top level or inside a program's call
+ */
+export function solSourceInto(tx: ParsedTx | null, address: string): string | null {
+  if (!tx || !tx.meta || tx.meta.err) return null;
+  const all = [...tx.transaction.message.instructions, ...(tx.meta.innerInstructions ?? []).flatMap((x) => x.instructions)];
+  for (const ix of all) {
+    if (ix.program !== 'system' || !ix.parsed?.info) continue;
+    const i = ix.parsed.info;
+    const into = i.destination === address || i.newAccount === address;
+    const from = typeof i.source === 'string' ? i.source : null;
+    if (into && from && from !== address) return from;
+  }
+  return null;
+}
+
 interface JsonTx {
   slot: number; blockTime: number | null;
   meta: { err: unknown; logMessages?: string[]; preBalances?: number[]; postBalances?: number[]; loadedAddresses?: { writable: string[]; readonly: string[] } } | null;
@@ -271,6 +350,26 @@ export function connectionMirrorRpc(conn: Pick<import('@solana/web3.js').Connect
         vjsAccounts: ix?.accounts, preBalances: t.meta.preBalances ?? [], postBalances: t.meta.postBalances ?? [],
       };
     },
+    async firstFunder(address) {
+      // back to the wallet's first transaction: a history longer than FUNDER_PAGES pages stays unknown
+      let before: string | undefined;
+      let last: SigInfo[] = [];
+      let reached = false;
+      for (let k = 0; k < FUNDER_PAGES; k++) {
+        const page = await sigsOf(address, before, 1_000);
+        if (page.length > 0) last = page;
+        if (page.length < 1_000) { reached = true; break; }
+        before = page[page.length - 1].signature;
+      }
+      if (!reached) return null;
+      const first = last.filter((x) => !x.err).reverse().slice(0, FUNDER_TXS);
+      for (const x of first) {
+        const t = (await raw('getTransaction', [x.signature, { encoding: 'jsonParsed', commitment: 'finalized', maxSupportedTransactionVersion: 1 }])) as ParsedTx | null;
+        const from = solSourceInto(t, address);
+        if (from) return from;
+      }
+      return null;
+    },
     async chunkData(buffer, before, limit, enough) {
       const sigs = await sigsOf(buffer, before, limit);
       const out: Uint8Array[] = [];
@@ -283,8 +382,10 @@ export function connectionMirrorRpc(conn: Pick<import('@solana/web3.js').Connect
           const data = b58.encode(c.data);
           if (keys[c.programIdIndex] === VERIFIER_V2.toBase58() && Buffer.from(data.subarray(0, 8)).equals(chunkDisc)) out.push(Uint8Array.from(data.subarray(8)));
         }
-        // newest first before the pool tx: this flow's last chunk is normally the first met; the hash check picks it
-        if (enough?.(out) || out.filter((d) => d[0] === CHUNKS - 1).length >= 2) break;
+        // newest first before the pool tx: this flow's last chunks are normally the first met; the hash check picks them.
+        // Without a match the read ends once it has passed into the flow before: two last chunks seen, and two of the
+        // chunk before the last when the records start there (profile V61)
+        if (enough?.(out) || pastPreviousFlow(out)) break;
       }
       return out;
     },

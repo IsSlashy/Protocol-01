@@ -70,6 +70,16 @@ fn read(p: std::path::PathBuf) -> String {
 /// `vec![0u64; MASK_LEN]` — and this test failed with `expected test case to
 /// fail to compile, but it succeeded`. That message IS the A8 defect, stated
 /// as a program. The red log is in the WP0b report.
+///
+/// ⛔ TWO COMPILERS. The `.stderr` files are rustc's own text, so they hold
+/// only for a compiler that prints the same. They are blessed
+/// (`TRYBUILD=overwrite`) with 1.99.0, the compiler ci.yml pins, and must also
+/// pass on 1.98.1, which wasm-repro.yml pins for the blob and the local gates
+/// use (2026-11). A probe whose error reads differently on the two is spelled
+/// another way: the bare `BlindingMask(..)` of `mask_tuple_construction.rs` got
+/// one more note line from 1.99 ("a struct named `BlindingMask` exists in
+/// another namespace"), so it calls the constructor by its path, whose error
+/// is the same on both.
 #[test]
 fn compile_fail_ui() {
     let t = trybuild::TestCases::new();

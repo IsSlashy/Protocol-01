@@ -22,7 +22,7 @@ import { xchacha20poly1305 } from '@noble/ciphers/chacha.js';
 import { concat, u32le, utf8 } from './felt';
 import { compactWindow, expandWindow } from './mirror/index';
 import { platformCsprng, randomBytes, type Csprng } from './rng';
-import { deriveKeys, msFromWords, wordsOf } from './keys';
+import { deriveKeys, msFromWords, newMasterSecret, wordsLocalKey, wordsOf, wordsStoreTag } from './keys';
 import { isVaultRow, Vault, type KeyValueStore } from './vault';
 import { refusedWindow, type MirrorClient } from './sync';
 import type { FetchLike } from './transport/http';
@@ -94,6 +94,85 @@ export function sealedStorage(inner: KeyValueStore, localKey: Uint8Array, rng: C
     },
     delete: (k) => inner.delete(k),
     keys: () => inner.keys(),
+  };
+}
+
+/** privacy-2026-11 fix 4: the sealed copy of a clear master secret, written and read back before the clear row goes */
+const SEAL_STAGE_KEY = 'easy:seal-stage';
+
+/**
+ * privacy-2026-11 fix 4 (plan review W5): a private balance made the earlier way (the web app's store "styx-v2-wallet",
+ * made on 2026-10-07 between 10:11 and 15:27 UTC) keeps its master secret and its other `wallet:` rows in clear, so a
+ * dump of the browser's storage holds its 24 words and any wallet connected on the device opens it. At open, under the
+ * local key of the wallet that opens it, they are sealed the way a plug-and-play balance's rows are (sealedStorage):
+ *
+ * - the master secret first, crash-safe: its sealed copy is written to a staging row and read back; only then is the
+ *   clear row overwritten by a sealed one, which is read back; the staging row goes last, once every row is sealed;
+ * - then every other clear row under the sealed prefixes, each written sealed and read back;
+ * - run again (a crash, a tab closed), it finishes what is left; a staging row or a master secret sealed under another
+ *   wallet's key means that wallet opened it first: nothing is changed ('other').
+ *
+ * 'none': no balance in this store; 'sealed': rows were sealed now; 'already': all were sealed under this key.
+ * A read back that differs throws before the clear row it copies is touched. The vault rows are sealed under the
+ * vault's own key already and are not changed.
+ */
+export async function sealClearBalance(raw: KeyValueStore, localKey: Uint8Array, rng: Csprng = platformCsprng): Promise<'none' | 'sealed' | 'already' | 'other'> {
+  const sealed = sealedStorage(raw, localKey, rng);
+  const opened = async (k: string): Promise<Uint8Array | null> => {
+    try {
+      return (await sealed.get(k)) ?? null;
+    } catch {
+      return null;
+    }
+  };
+  const same = (a: Uint8Array | null, b: Uint8Array) => !!a && a.length === b.length && a.every((x, i) => x === b[i]);
+  const ms = await raw.get(MS_KEY);
+  if (!ms) return 'none';
+  let changed = false;
+  if (ms.length === 32) {
+    const staged = await raw.get(SEAL_STAGE_KEY);
+    if (staged) {
+      // a crash left the staged copy: under this key it holds this secret; under another, that wallet came first
+      const copy = await opened(SEAL_STAGE_KEY);
+      if (!copy) return 'other';
+      if (!same(copy, ms)) throw new Error('seal: the staged copy is not the master secret of this store');
+    } else {
+      await sealed.put(SEAL_STAGE_KEY, ms);
+      if (!same(await opened(SEAL_STAGE_KEY), ms)) throw new Error('seal: the staged copy did not read back');
+    }
+    await sealed.put(MS_KEY, ms);
+    if (!same(await opened(MS_KEY), ms)) throw new Error('seal: the sealed master secret did not read back');
+    changed = true;
+  } else if (!(await opened(MS_KEY))) {
+    return 'other';
+  }
+  for (const k of await raw.keys()) {
+    if (k === MS_KEY || k === SEAL_STAGE_KEY || !SEALED_PREFIXES.some((p) => k.startsWith(p))) continue;
+    if (await opened(k)) continue; // sealed under this key already
+    const v = await raw.get(k);
+    if (!v) continue;
+    await sealed.put(k, v);
+    if (!same(await opened(k), v)) throw new Error(`seal: the row ${k} did not read back`);
+    changed = true;
+  }
+  if (await raw.get(SEAL_STAGE_KEY)) {
+    await raw.delete(SEAL_STAGE_KEY);
+    changed = true;
+  }
+  return changed ? 'sealed' : 'already';
+}
+
+/** The app's own records of a balance (PrivateBalance.records), sealed under the local key, over any raw store. */
+export function sealedRecords(raw: KeyValueStore, localKey: Uint8Array, rng: Csprng = platformCsprng): KeyValueStore {
+  return recordsOf(sealedStorage(raw, localKey, rng));
+}
+
+function recordsOf(storage: KeyValueStore): KeyValueStore {
+  return {
+    get: (k) => storage.get(RECORDS_PREFIX + k),
+    put: (k, v) => storage.put(RECORDS_PREFIX + k, v),
+    delete: (k) => storage.delete(RECORDS_PREFIX + k),
+    keys: async () => (await storage.keys()).filter((k) => k.startsWith(RECORDS_PREFIX)).map((k) => k.slice(RECORDS_PREFIX.length)),
   };
 }
 
@@ -404,6 +483,8 @@ export interface OpenOptions {
   /** the completed mirror windows (public, may be shared by every private balance of the device) */
   windows?: KeyValueStore;
   localKey: Uint8Array;
+  /** words mode: a storage with no balance gets one made from these 32 bytes (wordsSession), not from new ones */
+  createMs?: Uint8Array;
   stallMs?: number;
   /** the waits before a failed sync runs again by itself (SYNC_RETRY_MS by default) */
   retryMs?: readonly number[];
@@ -477,7 +558,7 @@ export async function openPrivateBalance(o: OpenOptions & { restoreWords?: strin
     await core.unlock();
     noted = !!(await storage.get(NOTED_KEY));
   } else {
-    await core.create({ mode: 'recoverable' });
+    await core.create({ mode: 'recoverable', ...(o.createMs ? { ms: o.createMs } : {}) });
     created = true;
   }
 
@@ -522,12 +603,7 @@ export async function openPrivateBalance(o: OpenOptions & { restoreWords?: strin
     get created() {
       return created;
     },
-    records: {
-      get: (k) => storage.get(RECORDS_PREFIX + k),
-      put: (k, v) => storage.put(RECORDS_PREFIX + k, v),
-      delete: (k) => storage.delete(RECORDS_PREFIX + k),
-      keys: async () => (await storage.keys()).filter((k) => k.startsWith(RECORDS_PREFIX)).map((k) => k.slice(RECORDS_PREFIX.length)),
-    },
+    records: recordsOf(storage),
     sync: () => runner.run(),
     syncState: () => runner.state(),
     backup() {
@@ -569,4 +645,54 @@ export async function openPrivateBalance(o: OpenOptions & { restoreWords?: strin
       listeners.clear();
     },
   };
+}
+
+/** Words mode: the stores of balances opened with the 24 words alone, one per set of words. */
+export const WORDS_STORE_PREFIX = 'styx-v2-wb-';
+
+/**
+ * Words mode (founder picks 2026-10-15: "use without a wallet" everywhere, silent creation; wallet-2026-11-04): a private
+ * balance with no browser wallet. Its local key and the name of its store come from the 24 words themselves
+ * (keys.ts wordsLocalKey, wordsStoreTag), so nothing on the device opens it without them, and typing them again
+ * reopens the same store. Hold it in memory only.
+ */
+export interface WordsSession {
+  readonly words: string[];
+  readonly storeName: string;
+  readonly localKey: Uint8Array;
+  /** the master secret, for a silent creation (openWordsBalance) */
+  readonly ms: Uint8Array;
+  /** the user typed these words (a restore when the device keeps no store of them), rather than a new balance */
+  readonly typed: boolean;
+}
+
+/** A new words-mode balance (from the CSPRNG), or the session of 24 typed words (RestoreRefusedError when not valid). */
+export function wordsSession(o: { words: string[] } | { rng?: Csprng } = {}): WordsSession {
+  const typed = 'words' in o;
+  const ms = typed ? wordsChecked(o.words) : newMasterSecret(o.rng ?? platformCsprng);
+  const tag = wordsStoreTag(ms);
+  return { words: wordsOf(ms), storeName: WORDS_STORE_PREFIX + Array.from(tag, (b) => b.toString(16).padStart(2, '0')).join(''), localKey: wordsLocalKey(ms), ms, typed };
+}
+
+/**
+ * Open the words-mode balance of `session` in `storage` (the store named session.storeName): the store this device
+ * keeps for these words, else a silent creation for new words, else a restore from the pool for typed ones. The balance
+ * opened is checked to be the session's (RestoreMismatchError otherwise, nothing kept open).
+ */
+export async function openWordsBalance(o: Omit<OpenOptions, 'localKey' | 'createMs'> & { session: WordsSession }): Promise<PrivateBalance> {
+  const s = o.session;
+  const base = { ...o, localKey: s.localKey };
+  const kept = !!(await o.storage.get(MS_KEY));
+  const pb = kept
+    ? await openPrivateBalance(base)
+    : s.typed
+      ? await restorePrivateBalance({ ...base, words: s.words })
+      : await openPrivateBalance({ ...base, createMs: s.ms });
+  if ((await pb.words()).join(' ') !== s.words.join(' ')) {
+    pb.close();
+    throw new RestoreMismatchError();
+  }
+  // whoever typed the words has them
+  if (s.typed && !pb.backup().wordsNoted) await pb.markWordsNoted();
+  return pb;
 }

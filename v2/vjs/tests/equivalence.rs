@@ -15,10 +15,10 @@ use common::*;
 use p01_compact_v2::air::AirV2;
 use p01_compact_v2::domain::SHIFT;
 use p01_compact_v2::ntt;
-use p01_compact_v2::params::{ProfileV36, ProfileV48};
+use p01_compact_v2::params::ProfileV61;
 use p01_compact_v2::prover::{AirProver, TraceLde};
 use p01_compact_v2::shape::{FixedArray, Shape};
-use p01_ext3::{Ext3, Felt};
+use p01_compact_v2::{Ext, Felt};
 use p01_vjs::layout::*;
 use p01_vjs::trace::check_trace;
 use p01_vjs::VjsAir;
@@ -44,9 +44,9 @@ fn halves_agree<S: Shape>(tag: &str) {
     let (cols, xs) = random_lde::<S>(tag);
     let lde = TraceLde::<S>::new(&cols, &xs).expect("lde");
     let mut r = Felts::new(&format!("{tag}-alpha"));
-    let mut alphas = S::Alphas::filled(Ext3::ZERO);
+    let mut alphas = S::Alphas::filled(Ext::ZERO);
     for a in alphas.as_mut().iter_mut() {
-        *a = Ext3::new(r.next(), r.next(), r.next());
+        *a = Ext::new(r.next(), r.next(), r.next(), r.next());
     }
     let mut pi = S::PiFelts::filled(Felt::ZERO);
     for v in pi.as_mut().iter_mut() {
@@ -59,39 +59,34 @@ fn halves_agree<S: Shape>(tag: &str) {
     let mut checked = 0;
     for k in 0..97 {
         let p = (k * step + k * 13) % S::LDE_SIZE;
-        let mut cur = S::Cols::filled(Ext3::ZERO);
-        let mut next = S::Cols::filled(Ext3::ZERO);
+        let mut cur = S::Cols::filled(Ext::ZERO);
+        let mut next = S::Cols::filled(Ext::ZERO);
         for c in 0..W_C {
-            cur.as_mut()[c] = Ext3::from_base(lde.cur(c, p));
-            next.as_mut()[c] = Ext3::from_base(lde.next(c, p));
+            cur.as_mut()[c] = Ext::from_base(lde.cur(c, p));
+            next.as_mut()[c] = Ext::from_base(lde.next(c, p));
         }
-        let v = <VjsAir<S> as AirV2>::quotient_at_z(Ext3::from_base(xs[p]), &cur, &next, &alphas, &pi).expect("off H");
+        let v = <VjsAir<S> as AirV2>::quotient_at_z(Ext::from_base(xs[p]), &cur, &next, &alphas, &pi).expect("off H");
         assert_eq!(v, q[p], "point {p}");
         checked += 1;
     }
     assert_eq!(checked, 97);
     // Positive control: another set of coefficients gives another value.
     let mut other = alphas;
-    other.as_mut()[p01_vjs::constraints::C_EVENT] += Ext3::ONE;
+    other.as_mut()[p01_vjs::constraints::C_EVENT] += Ext::ONE;
     let p = 5;
-    let mut cur = S::Cols::filled(Ext3::ZERO);
-    let mut next = S::Cols::filled(Ext3::ZERO);
+    let mut cur = S::Cols::filled(Ext::ZERO);
+    let mut next = S::Cols::filled(Ext::ZERO);
     for c in 0..W_C {
-        cur.as_mut()[c] = Ext3::from_base(lde.cur(c, p));
-        next.as_mut()[c] = Ext3::from_base(lde.next(c, p));
+        cur.as_mut()[c] = Ext::from_base(lde.cur(c, p));
+        next.as_mut()[c] = Ext::from_base(lde.next(c, p));
     }
-    let v = <VjsAir<S> as AirV2>::quotient_at_z(Ext3::from_base(xs[p]), &cur, &next, &other, &pi).unwrap();
+    let v = <VjsAir<S> as AirV2>::quotient_at_z(Ext::from_base(xs[p]), &cur, &next, &other, &pi).unwrap();
     assert_ne!(v, q[p]);
 }
 
 #[test]
-fn prover_and_verifier_compute_one_polynomial_on_v48() {
-    halves_agree::<ProfileV48>("eq-v48");
-}
-
-#[test]
-fn prover_and_verifier_compute_one_polynomial_on_v36() {
-    halves_agree::<ProfileV36>("eq-v36");
+fn prover_and_verifier_compute_one_polynomial_on_v61() {
+    halves_agree::<ProfileV61>("eq-v61");
 }
 
 #[test]

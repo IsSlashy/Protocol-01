@@ -24,7 +24,9 @@
 #
 # Environment (all optional):
 #   P01_SBF_OUT_DIR     where the .so files land   (default target/sbf-litesvm/deploy)
-#   P01_SBF_TARGET_DIR  cargo target dir of the SBF builds (default target/sbf-litesvm/sbf)
+#   P01_SBF_TARGET_DIR  cargo target dir of the SBF builds (default target/sbf-litesvm/sbf); this script
+#                       removes its cargo fingerprints after a failed build or a build it did not make
+#                       (build_one, the overflow-checks stamp)
 #   P01_SBF_LOG_DIR     per-suite logs             (default target/sbf-litesvm/logs)
 #   P01_SBF_BIN         a directory holding cargo-build-sbf, used instead of the
 #                       install Anchor.toml pins (its --version is still checked)
@@ -67,6 +69,9 @@ CU_EXCUSED_WHY="its one test is #[ignore] and reads proof files only a staged wa
 LOAD_MARKER='add_program|load verifier'
 
 failures=0
+build_seq=0
+# in $SBF_TARGET: every crate there was compiled under overflow-flags.sh and passed (build_one)
+OVERFLOW_STAMP=".overflow-flags-read"
 QUIET=""
 
 in_ci() { [ -n "${GITHUB_ACTIONS:-}" ]; }
@@ -161,9 +166,41 @@ build_one() {
   # Removed first, so a failed build cannot leave an older .so looking current.
   rm -f "$so"
   local start=$SECONDS
-  CARGO_TARGET_DIR="$(native "$SBF_TARGET")" cargo-build-sbf \
-    --manifest-path "$manifest" --sbf-out-dir "$(native "$OUT")" "$@" \
-    || die "cargo-build-sbf failed for $manifest"
+  # cargo -v prints every rustc command line, which overflow-flags.sh reads: every crate compiled for the SBF target
+  # must get overflow checks (five verifier mutants are caught only by an overflow panic, reports/t1.md). The output
+  # goes to a log of its own; its tail is shown when the build fails.
+  local args=("$@")
+  case " ${args[*]} " in
+    *" -- "*) args+=(-v) ;;
+    *) args+=(-- -v) ;;
+  esac
+  build_seq=$((build_seq + 1))
+  local blog
+  blog="$LOGDIR/build-$(printf '%02d' "$build_seq")-$name.log"
+  mkdir -p "$LOGDIR"
+  # cargo prints no command line for a crate it finds fresh, so its flags were read, if ever, by an earlier build. The
+  # stamp says they were: it exists only while every crate in $SBF_TARGET was compiled under overflow-flags.sh and
+  # passed. Without it (a first run, a failed or interrupted build), or with a fingerprint newer than it (a build this
+  # script did not make), cargo's fingerprints go first, every crate compiles again, and the log may hold no Fresh
+  # line (review of 2026-11-09: a second run accepted, as fresh, crates the first run had rejected).
+  local stamp="$SBF_TARGET/$OVERFLOW_STAMP" fresh=()
+  if [ ! -f "$stamp" ] || [ -n "$(find "$SBF_TARGET" -path '*/.fingerprint/*' -newer "$stamp" -print -quit 2>/dev/null)" ]; then
+    rm -rf "$SBF_TARGET/release/.fingerprint" "$SBF_TARGET"/*/release/.fingerprint
+    fresh=(--no-fresh)
+  fi
+  rm -f "$stamp"
+  if ! CARGO_TARGET_DIR="$(native "$SBF_TARGET")" cargo-build-sbf \
+    --manifest-path "$manifest" --sbf-out-dir "$(native "$OUT")" "${args[@]}" > "$blog" 2>&1; then
+    tail -n 40 "$blog" >&2
+    die "cargo-build-sbf failed for $manifest (log: $blog)"
+  fi
+  if ! bash "$here/overflow-flags.sh" ${fresh[@]+"${fresh[@]}"} "$blog"; then
+    # the .so of a rejected build never stays in the out dir the later stages load from
+    rm -f "$so"
+    die "$manifest: a crate of the SBF build has no overflow checks, or its flags were not read (log: $blog)"
+  fi
+  mkdir -p "$SBF_TARGET"
+  : > "$stamp"
   [ -s "$so" ] || die "cargo-build-sbf exited 0 for $manifest but $so is missing or empty"
   [ "$(head -c 4 "$so" | od -An -tx1 | tr -d ' \n')" = "7f454c46" ] \
     || die "$so is not an ELF file"
@@ -347,6 +384,50 @@ run_suite() {
 # selftest: the reader above against planted logs, both ways
 # ---------------------------------------------------------------------------
 
+# The selftest's model of cargo-build-sbf for build_one's overflow-checks stamp: one SBF crate, p01_x, Fresh when
+# its fingerprint exists, else compiled with the flags in $sf; the .so always lands in the out dir.
+overflow_stub_cargo() {
+  local o="" fp
+  while [ "$#" -gt 0 ]; do
+    if [ "$1" = "--sbf-out-dir" ]; then o="$2"; fi
+    shift
+  done
+  fp="$CARGO_TARGET_DIR/sbpf-solana-solana/release/.fingerprint/p01_x"
+  if [ -e "$fp" ]; then
+    echo "       Fresh p01_x v0.1.0 (programs/p01_x)"
+  else
+    mkdir -p "${fp%/*}" && : > "$fp"
+    echo "     Running \`rustc --crate-name p01_x --crate-type cdylib -C opt-level=3 $sf --target sbpf-solana-solana\`"
+  fi
+  printf '\177ELF' > "$o/p01_x.so"
+}
+
+# overflow_rerun <dir> <flags of build 1> <flags of build 2> <yes: another tool rebuilds the crate in between>:
+# build_one twice into one target dir; the status of the second call
+overflow_rerun() (
+  local t="$1/rerun" sf
+  rm -rf "$t" && mkdir -p "$t/out"
+  OUT="$t/out" SBF_TARGET="$t/sbf" LOGDIR="$t/logs"
+  cargo-build-sbf() { overflow_stub_cargo "$@"; }
+  sf="$2"
+  ( build_one p01_x/Cargo.toml p01_x ) > /dev/null 2>&1 || true
+  if [ "$4" = yes ]; then
+    touch -d "@$(($(date +%s) + 5))" "$t/sbf/sbpf-solana-solana/release/.fingerprint/p01_x"
+  fi
+  sf="$3"
+  ( build_one p01_x/Cargo.toml p01_x ) > /dev/null 2>&1
+)
+
+# overflow_so_left <dir>: true when a build the guard rejects leaves its .so in the out dir
+overflow_so_left() (
+  local t="$1/soleft" sf=""
+  rm -rf "$t" && mkdir -p "$t/out"
+  OUT="$t/out" SBF_TARGET="$t/sbf" LOGDIR="$t/logs"
+  cargo-build-sbf() { overflow_stub_cargo "$@"; }
+  ( build_one p01_x/Cargo.toml p01_x ) > /dev/null 2>&1 || true
+  [ -e "$t/out/p01_x.so" ]
+)
+
 stage_selftest() {
   group "selftest (planted libtest logs)"
   local d wrong=0
@@ -420,6 +501,60 @@ assertion \`left == right\` failed
   planted reject "run: non-zero exit"                          check_run_log s "$d/green.log" 101 3
   planted reject "run: a failed test, even with exit 0"        check_run_log s "$d/load-only.log" 0 2
   planted reject "run: a build error"                          check_run_log s "$d/compile-error.log" 101 3
+  # The overflow-checks reader (overflow-flags.sh) against planted cargo -v lines. The value that turns the checks
+  # off is spelled through a variable, so overflow_checks.rs's scan of the committed scripts does not read this
+  # planted line as a setting.
+  local rl='     Running `rustc --crate-name p01_x --edition=2021 src/lib.rs --crate-type lib -C opt-level=3'
+  local tl='--target sbpf-solana-solana -C strip=debuginfo'
+  local off=off
+  printf '%s -C overflow-checks=on %s
+%s -C overflow-checks=on %s
+' "$rl" "$tl" "$rl" "$tl" > "$d/of-on.log"
+  printf '%s -C overflow-checks=on %s
+%s %s
+' "$rl" "$tl" "$rl" "$tl" > "$d/of-missing.log"
+  printf '%s -C overflow-checks=on %s -C overflow-checks=%s
+' "$rl" "$tl" "$off" > "$d/of-later-off.log"
+  printf '%s --crate-type proc-macro %s
+%s -C overflow-checks=on %s
+' "$rl" '-C strip=debuginfo' "$rl" "$tl" > "$d/of-host-only.log"
+  printf '       Fresh p01_x v0.1.0 (programs/p01_x)
+    Finished `release` profile
+' > "$d/of-fresh.log"
+  printf '   Compiling p01_x v0.1.0 (programs/p01_x)
+    Finished `release` profile
+' > "$d/of-not-verbose.log"
+  planted accept "overflow: every SBF crate with the checks on"  bash "$here/overflow-flags.sh" "$d/of-on.log"
+  planted reject "overflow: an SBF crate with no flag at all"    bash "$here/overflow-flags.sh" "$d/of-missing.log"
+  planted reject "overflow: a later flag turns them off"         bash "$here/overflow-flags.sh" "$d/of-later-off.log"
+  planted accept "overflow: a host crate (no SBF target) is not read" bash "$here/overflow-flags.sh" "$d/of-host-only.log"
+  planted accept "overflow: every crate fresh (cargo -v)"        bash "$here/overflow-flags.sh" "$d/of-fresh.log"
+  planted reject "overflow: a log not built with cargo -v"      bash "$here/overflow-flags.sh" "$d/of-not-verbose.log"
+  # rustc's rule (review of 2026-11-09): with no overflow-checks flag the checks follow debug assertions, and with
+  # neither they follow the opt-level (on at 0). cargo passes debug-assertions=on alone when a profile turns both on.
+  local rl0='     Running `rustc --crate-name p01_x --edition=2021 src/lib.rs --crate-type lib'
+  printf '%s -C opt-level=3 -C debug-assertions=on %s\n' "$rl0" "$tl" > "$d/of-debug-on.log"
+  printf '%s -C opt-level=3 -C debug-assertions=on %s -C overflow-checks=%s\n' "$rl0" "$tl" "$off" > "$d/of-debug-then-off.log"
+  printf '%s -C debug-assertions=on -C overflow-checks=on %s -C debug-assertions=%s\n' "$rl0" "$tl" "$off" > "$d/of-on-then-debug-off.log"
+  printf '%s %s\n' "$rl0" "$tl" > "$d/of-opt0.log"
+  # with a crate of the SBF target beside it, so skipping the unknown target would leave a log that passes
+  printf '%s -C overflow-checks=on %s\n%s -C opt-level=3 -C overflow-checks=on --target bpfel-unknown-none\n' \
+    "$rl" "$tl" "$rl0" > "$d/of-other-target.log"
+  printf '%s -C overflow-checks=on %s\n       Fresh p01_y v0.1.0 (programs/p01_y)\n' "$rl" "$tl" > "$d/of-some-fresh.log"
+  planted accept "overflow: debug-assertions on and no overflow-checks flag" bash "$here/overflow-flags.sh" "$d/of-debug-on.log"
+  planted reject "overflow: debug-assertions on, then overflow-checks off"    bash "$here/overflow-flags.sh" "$d/of-debug-then-off.log"
+  planted accept "overflow: overflow-checks on, a later debug-assertions off" bash "$here/overflow-flags.sh" "$d/of-on-then-debug-off.log"
+  planted accept "overflow: no flag at opt-level 0 (rustc's default)"        bash "$here/overflow-flags.sh" "$d/of-opt0.log"
+  planted reject "overflow: a crate compiled for a target it does not know"  bash "$here/overflow-flags.sh" "$d/of-other-target.log"
+  planted reject "overflow: --no-fresh and a Fresh line"                     bash "$here/overflow-flags.sh" --no-fresh "$d/of-some-fresh.log"
+  planted accept "overflow: --no-fresh, every crate compiled with the checks" bash "$here/overflow-flags.sh" --no-fresh "$d/of-on.log"
+  # build_one's stamp, against a model of cargo (a crate with a fingerprint is Fresh, any other compiles with the
+  # flags of $sf): the second build_one call decides the verdict
+  planted reject "overflow stamp: a rerun after a rejected build is read again"   overflow_rerun "$d" "" "" no
+  planted accept "overflow stamp: once the override is gone, the next run is green" overflow_rerun "$d" "" "-C overflow-checks=on" no
+  planted accept "overflow stamp: a rerun after a passing build keeps its fresh crates" overflow_rerun "$d" "-C overflow-checks=on" "-C overflow-checks=on" no
+  planted reject "overflow stamp: a crate another tool built after the stamp"    overflow_rerun "$d" "-C overflow-checks=on" "" yes
+  planted reject "overflow stamp: a rejected build leaves no .so in the out dir"  overflow_so_left "$d"
 
   QUIET=""
   rm -rf "$d"

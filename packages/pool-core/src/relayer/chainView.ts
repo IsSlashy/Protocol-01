@@ -5,7 +5,7 @@
  */
 import { PublicKey, type Connection } from '@solana/web3.js';
 import { readU64le } from '../felt';
-import { pdas } from '../chain/ix';
+import { pdas, vjsPriorityFee, type VjsBudget } from '../chain/ix';
 import type { RelayerPoolView } from './checks';
 
 export const TREE_CAPACITY = 1 << 22;
@@ -15,6 +15,8 @@ export interface PoolLayoutRead {
   currentTree: number; queue: Uint8Array; cptable: Uint8Array;
   /** WP10c: C_note, V_min, V_exit and W of the live parameter block */
   cNote: bigint; vMin: bigint; vExit: bigint; windowSlots: bigint;
+  /** run2 relayer: the pool transaction's compute budget, P_CULIM and P_CUPRICE of the live parameter block */
+  vjsBudget: VjsBudget;
 }
 
 export function parseConfig(b: Uint8Array): PoolLayoutRead {
@@ -24,6 +26,7 @@ export function parseConfig(b: Uint8Array): PoolLayoutRead {
     era: readU64le(b, 8), epochSlots: P(11), L_out: P(13), L_fee: P(14), limEpoch: readU64le(b, 640), limPayouts: readU64le(b, 648),
     limFees: readU64le(b, 656), currentTree: Number(readU64le(b, 664)), queue: b.slice(760, 792), cptable: b.slice(792, 824),
     cNote: P(2), vMin: P(3), vExit: P(4), windowSlots: P(12),
+    vjsBudget: { cuLimit: Number(P(17)), cuPrice: P(18) },
   };
 }
 
@@ -51,6 +54,7 @@ export async function readRelayerView(conn: Connection, o: {
     inFlight: o.inFlight(), queueFree: q ? queueFree(new Uint8Array(q.data)) : 0, currentTreeRoom: cur ? treeRoom(new Uint8Array(cur.data)) : 0,
     nextTreeOpen: !!next, canOpenNextTree: o.canOpenNextTree, slot: BigInt(slot), stageSlots: o.stageSlots, marginSlots: o.marginSlots,
     pool: o.pool.toBytes(), bounds: { cNote: c.cNote, vMin: c.vMin, vExit: c.vExit, windowSlots: c.windowSlots },
+    poolPriorityFeeLamports: vjsPriorityFee(c.vjsBudget),
   };
 }
 
@@ -69,6 +73,7 @@ export async function readPoolAccounts(conn: Connection, era: bigint): Promise<i
     era, queue: new PublicKey(cfg.queue), cptable: new PublicKey(cfg.cptable), currentTree: cfg.currentTree,
     treasuryShare: cd.length >= 896 ? readU64le(cd, 888) : 0n,
     depositFeeBps: cd.length >= 912 ? readU64le(cd, 904) : 0n,
+    vjsBudget: cfg.vjsBudget,
     nfTree: (g) => { const k = trees.get(g); if (!k) throw new Error(`nullifier tree of ${g} unknown`); return k; },
   };
 }

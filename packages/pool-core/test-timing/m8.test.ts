@@ -6,7 +6,7 @@
  */
 import { describe, expect, it } from 'vitest';
 import { buildAttempt, encodeStatement, planVjs } from '../src/vjs.js';
-import { DEFAULT_POOL_PARAMS as P, PROFILE_V48, PROOF_BYTES_V48 } from '../src/constants.js';
+import { DEFAULT_POOL_PARAMS as P, PROFILE_V61, PROOF_BYTES_V61 } from '../src/constants.js';
 import { builder, makeRequest, makeTree, makeWallet, rootCtx, w } from '../test/fixture.js';
 
 /** Hand the event loop back between proofs: vitest's worker RPC (onTaskUpdate) times out
@@ -27,7 +27,7 @@ describe('M8 proving time by amount (real proofs, alone on the machine)', () => 
     const ROUNDS = 5;
     const times: Record<string, number[]> = { small: [], large: [], request: [] };
     // one warm-up proof, not counted
-    { const at = await buildAttempt(ctx, plans.small, rootCtx(tree)); w.vjs_prove(at.witness, encodeStatement(at.statement), ctx.deployment, ctx.submitter, PROFILE_V48); }
+    { const at = await buildAttempt(ctx, plans.small, rootCtx(tree)); w.vjs_prove(at.witness, encodeStatement(at.statement), ctx.deployment, ctx.submitter, PROFILE_V61); }
     await yieldLoop();
     for (let rep = 0; rep < ROUNDS; rep++) {
       const order = rep % 2 === 0 ? Object.keys(plans) : Object.keys(plans).reverse();
@@ -36,9 +36,9 @@ describe('M8 proving time by amount (real proofs, alone on the machine)', () => 
         const at = await buildAttempt(ctx, plans[k as keyof typeof plans], rootCtx(tree));
         const pub = encodeStatement(at.statement);
         const t0 = performance.now();
-        const proof = w.vjs_prove(at.witness, pub, ctx.deployment, ctx.submitter, PROFILE_V48);
+        const proof = w.vjs_prove(at.witness, pub, ctx.deployment, ctx.submitter, PROFILE_V61);
         times[k].push(performance.now() - t0);
-        expect(proof.length).toBe(PROOF_BYTES_V48);
+        expect(proof.length).toBe(PROOF_BYTES_V61);
       }
     }
     const med = (xs: number[]) => [...xs].sort((a, b) => a - b)[Math.floor(xs.length / 2)];

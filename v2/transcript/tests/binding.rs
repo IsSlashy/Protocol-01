@@ -4,7 +4,7 @@
 
 mod common;
 use common::*;
-use p01_ext3::{Ext3, MODULUS};
+use p01_ext4::{Ext4, MODULUS};
 use p01_transcript_v2::{statement_digest, Error, Sha2Backend, Statement};
 
 /// Index (in `challenges()` order) of the first challenge drawn after each input.
@@ -64,17 +64,17 @@ fn every_absorbed_input_moves_every_later_challenge() {
         }
     }
     for k in 0..p.num_ood_evals {
-        for limb in 0..3 {
+        for limb in 0..4 {
             let mut x = base_in.clone();
             let mut c = x.ood[k].to_u64s();
             c[limb] = (c[limb] + 1) % MODULUS;
-            x.ood[k] = Ext3::from_canonical_u64s(c).unwrap();
+            x.ood[k] = Ext4::from_canonical_u64s(c).unwrap();
             assert_split(&format!("ood[{k}].{limb}"), &base, &run(&x, None).unwrap(), first_affected("ood", &p));
         }
     }
     for k in 0..p.fri_final_poly_len {
         let mut x = base_in.clone();
-        x.final_poly[k] += Ext3::ONE;
+        x.final_poly[k] += Ext4::ONE;
         assert_split(&format!("final[{k}]"), &base, &run(&x, None).unwrap(), first_affected("final", &p));
     }
 }

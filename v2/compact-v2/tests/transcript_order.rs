@@ -22,17 +22,17 @@ use p01_compact_v2::layout::*;
 use p01_compact_v2::params::*;
 use p01_compact_v2::proof::ProofView;
 use p01_compact_v2::verify::replay_transcript;
-use p01_compact_v2::Ext3;
+use p01_compact_v2::Ext;
 use p01_transcript_v2::{Sha2Backend as H, Step, Transcript};
 
 /// Every challenge in draw order, from the low-level transcript, following
 /// the numbered list of SPEC §5 literally.
 #[derive(Clone, Debug, PartialEq)]
 struct Replay {
-    alphas: Vec<Ext3>,
-    z: Ext3,
-    deep: Vec<Ext3>,
-    betas: Vec<Ext3>,
+    alphas: Vec<Ext>,
+    z: Ext,
+    deep: Vec<Ext>,
+    betas: Vec<Ext>,
     positions: Vec<u64>,
     state: [u8; 32],
 }
@@ -42,17 +42,17 @@ fn independent_replay<S: Fixture>(digest: &[u8; 32], proof: &[u8], check_pow: bo
     let mut t = Transcript::<H>::new(digest);
     // 1. TRACE_COMMIT (the cap binds R too).
     t.absorb(Step::TraceCommit, 0, field(H_TRACE_CAP, COMMITMENT_BYTES));
-    // 2. COMPOSITION_COEFFS: C of them (R: 64; V48 and V36: 256).
-    let mut alphas = vec![Ext3::ZERO; S::SPEC_NUM_COMPOSITION_COEFFS];
+    // 2. COMPOSITION_COEFFS: C of them (V61: 256).
+    let mut alphas = vec![Ext::ZERO; S::SPEC_NUM_COMPOSITION_COEFFS];
     t.challenge_exts(Step::CompositionCoeffs, 0, &mut alphas);
     // 3. QUOTIENT_COMMIT.
     t.absorb(Step::QuotientCommit, 0, field(H_QUOTIENT_CAP, COMMITMENT_BYTES));
     // 4. OOD_POINT.
     let z = t.challenge_ood_point();
-    // 5. OOD_EVALS: 2 w_c + 8 values, T(z), T(z·g), chunks(z) (R: 70; V48 and V36: 130).
-    t.absorb(Step::OodEvals, 0, field(H_OOD, S::SPEC_NUM_OOD_EVALS * 24));
-    // 6. DEEP_COEFFS: gamma_c, delta_0..7, beta_0 (option B: R 40; V48 and V36 70).
-    let mut deep = vec![Ext3::ZERO; S::SPEC_NUM_DEEP_COEFFS];
+    // 5. OOD_EVALS: 2 w_c + 8 values of 32 bytes, T(z), T(z·g), chunks(z) (V61: 130).
+    t.absorb(Step::OodEvals, 0, field(H_OOD, S::SPEC_NUM_OOD_EVALS * 32));
+    // 6. DEEP_COEFFS: gamma_c, delta_0..7, beta_0 (option B: V61 70).
+    let mut deep = vec![Ext::ZERO; S::SPEC_NUM_DEEP_COEFFS];
     t.challenge_exts(Step::DeepCoeffs, 0, &mut deep);
     // 7. Layers 1..4: FRI_LAYER_COMMIT round i-1, then FRI_FOLD round i-1.
     let mut betas = vec![deep[S::SPEC_NUM_DEEP_COEFFS - 1]];
@@ -60,19 +60,19 @@ fn independent_replay<S: Fixture>(digest: &[u8; 32], proof: &[u8], check_pow: bo
         t.absorb(Step::FriLayerCommit, i - 1, field(S::SPEC_H_FRI_CAPS[i as usize - 1], COMMITMENT_BYTES));
         betas.push(t.challenge_ext(Step::FriFold, i - 1));
     }
-    // 8. FRI_FINAL_POLY: n / 32 coefficients (R: 32; V48 and V36: 128).
-    t.absorb(Step::FriFinalPoly, 0, field(S::SPEC_H_FINAL_POLY, S::SPEC_FINAL_POLY_LEN * 24));
-    // 9. GRINDING: the nonce, 16 bits.
+    // 8. FRI_FINAL_POLY: n / 32 coefficients of 32 bytes (V61: 128).
+    t.absorb(Step::FriFinalPoly, 0, field(S::SPEC_H_FINAL_POLY, S::SPEC_FINAL_POLY_LEN * 32));
+    // 9. GRINDING: the nonce, 20 bits.
     let mut nonce = [0u8; 8];
     nonce.copy_from_slice(field(S::SPEC_H_POW_NONCE, 8));
     if check_pow {
-        if !t.check_pow(16, u64::from_le_bytes(nonce)) {
+        if !t.check_pow(20, u64::from_le_bytes(nonce)) {
             return None;
         }
     } else {
         t.absorb(Step::Grinding, 0, &nonce);
     }
-    // 10. QUERY_POSITIONS: q in [0, |D0|) (R: 36 in 32,768; V48: 48 in 131,072; V36: 36 in 131,072).
+    // 10. QUERY_POSITIONS: q in [0, |D0|) (V61: 61 in 131,072).
     let mut positions = vec![0u64; S::SPEC_NUM_QUERIES];
     t.challenge_indices(Step::QueryPositions, 0, NonZeroU64::new(S::SPEC_LDE_SIZE as u64).unwrap(), &mut positions);
     Some(Replay { alphas, z, deep, betas, positions, state: t.state() })
@@ -132,7 +132,7 @@ fn each_challenge_depends_on_exactly_the_messages_before_it<S: Fixture>() {
     assert_ne!(r.deep, base.deep);
 
     // The OOD values: not the alphas, not z; the DEEP draw (beta_0 included) and after.
-    let r = with(H_OOD + 24 * (S::SPEC_NUM_OOD_EVALS - 1));
+    let r = with(H_OOD + 32 * (S::SPEC_NUM_OOD_EVALS - 1));
     assert_eq!((r.alphas.clone(), r.z), (base.alphas.clone(), base.z));
     assert_ne!(r.deep, base.deep);
     assert_ne!(r.betas[0], base.betas[0]);

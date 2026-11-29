@@ -8,17 +8,18 @@ import { Keypair, PublicKey } from '@solana/web3.js';
 import { fromHex, toHex } from '../felt';
 import { sha256 } from '@noble/hashes/sha2.js';
 import { NoteHashes } from '../hashes';
-import { betaI, betaStatic, claimSecrets, depI, deriveKeys, msFromWords, newMasterSecret, reqI, wordsOf, type MasterKeys, type WalletMode } from '../keys';
+import { betaI, betaStatic, claimSecrets, depI, depositKeySeed, deriveKeys, msFromWords, newMasterSecret, reqI, wordsOf, type MasterKeys, type WalletMode } from '../keys';
 import { shortLinkPayload, shortLinkSecrets, shortLinkWalletKey, type ShortLinkKind } from '../shortLink';
 import { lockClaimLink, lockDraftData, lockDraftOf, xLockOwner, xLockWalletKey, type LockDraft } from '../xlock';
 import { decodeRequest, depositX, encodeRequest, freshNoteSecrets, freshRequestSecret, type OwnNote } from '../notes';
 import { platformCsprng, randomBytes } from '../rng';
 import { restoreEntries, Vault } from '../vault';
 import { decodeStatic, encodeStatic, staticKeys } from '../staticAddr';
-import { PoolReplica, SyncError, type SyncedEvent } from '../sync';
+import { depositFunder, PoolReplica, SyncError, type SyncedEvent, type TxMeta } from '../sync';
 import { guardSend, type GuardInput, type GuardVerdict, type PoolDeposit, type PoolExit } from '../guard';
 import { routeSend } from '../routing';
-import { oneDoorReach, planPaymentTopUp, planTopUp, SPREAD_MAX_S, SPREAD_MIN_S, twoDoorReach } from '../topup';
+import { drawIndex, oneDoorReach, planTopUp, SPREAD_MAX_S, SPREAD_MIN_S, topUpChoices, twoDoorReach } from '../topup';
+import { moveAmount } from '../moveAmount';
 import { encodeMigration, encodeSweep, migrationPda } from '../migrate';
 import { ROUTE_NOTICE_PLAIN } from '../transport/ohttp';
 import { isCatchingUp } from '../transport/http';
@@ -26,13 +27,14 @@ import { buildAttempt, encodeStatement, planVjs, residualR4, writeHandoff, PlanE
 import { decodeSubmission, encodeSubmission, type Submission } from '../relayer/submission';
 import { MAX_AUTO_RETRIES, mintedValue, OWN_EXIT_CAP_MAX_SECONDS, OWN_EXIT_CAP_MIN_SECONDS, V1_POOL_DENOMINATIONS, type PoolParams } from '../constants';
 import { mergeNoteCopies, noteFromEntry, scanEvents, type RecoverScan, type StaticScan } from './scan';
-import type { Balance, ClaimRefund, CreatedWallet, DepositSigner, PaymentPlan, PayTo, PreparedPayment, SendResult, StyxEvent, StyxListener, StyxWalletDeps } from './types';
+import type { Balance, ClaimRefund, CreatedWallet, DepositSigner, OneTimeKeys, PaymentPlan, PayTo, PreparedPayment, SendResult, StyxEvent, StyxListener, StyxWalletDeps } from './types';
 import { claimExpiry, claimNoteFromLink, decodeClaimLink, encodeClaimLink, newLinkKey, refundNote, type ClaimLink } from '../claim';
-import { PROFILE_V48 } from '../constants';
+import { PROFILE_V61 } from '../constants';
 import { ed25519 } from '@noble/curves/ed25519.js';
 import { observedSlotMs, vjsNf1Of } from '../chain/poolChain';
 import { gridFirstSlot, maturityShown } from './maturity';
 import { EXIT_GRID, EXIT_SPREAD_SECONDS, exactExitRisk, requestTimeCheck, selfLinkOf, shiftedExit, type PriorExits } from '../linkChecks';
+import { linkMinimum, mergeCredit } from '../linkFloor';
 
 /** slots kept between the discreet hand-over and t_lo + E: the proof, the request and the relayer's view */
 const DISCREET_MARGIN_SLOTS = 40n;
@@ -80,6 +82,11 @@ const RECOVER_GAP = 20n;
 /** recoverable mode: the first index the recovery scan looks at (one past the last one found from the words) */
 const SCAN_FROM_KEY = 'wallet:scanfrom';
 const RESTORED_KEY = 'wallet:restored';
+/** option d (wallet-2026-11-04): the next one-time deposit key index (keys.ts depositKeySeed) */
+const OTK_CTR_KEY = 'wallet:otkctr';
+/** option d: how many used keys a draw skips before it gives up (a restore skips the ones it found with no read) */
+const OTK_TRIES = 64;
+type OneTimeKeysBind = OneTimeKeys['bind'];
 /**
  * Self-submission (SD 8 "Refusal"): what the fresh key is funded with, the per-flow buffer figure of SD 8
  * (1,240,648,680 lamports: buffer and receipts rent plus the Solana fees), and the share of F it gets back (649,062).
@@ -93,6 +100,8 @@ const REREAD_MS = 2_000;
 
 export function createStyxWallet(deps: StyxWalletDeps) {
   const rng = deps.rng ?? platformCsprng;
+  /** privacy-2026-11 fix 2: the top-up drawn per payment and choices, until the next deposit (planPaymentTopUp) */
+  const topUpDraws = new Map<string, bigint[]>();
   const now = deps.now ?? (() => Math.floor(Date.now() / 1000));
   const h = new NoteHashes(deps.w);
   const listeners = new Set<StyxListener>();
@@ -121,7 +130,7 @@ export function createStyxWallet(deps: StyxWalletDeps) {
     return params?.claimsOn ? randomBytes(rng, 32) : undefined;
   }
   function padSig(secret: Uint8Array | undefined, proof: Uint8Array, pub: Uint8Array, submitter: Uint8Array): Uint8Array | undefined {
-    return secret ? ed25519.sign(deps.w.vjs_digest(proof, pub, deps.pool.deployment, submitter, PROFILE_V48), secret) : undefined;
+    return secret ? ed25519.sign(deps.w.vjs_digest(proof, pub, deps.pool.deployment, submitter, PROFILE_V61), secret) : undefined;
   }
 
   /** Build one attempt and start its proof on the prover worker (nothing leaves the device). */
@@ -168,6 +177,92 @@ export function createStyxWallet(deps: StyxWalletDeps) {
     } catch {
       return { funders: '', unknown: true };
     }
+  }
+
+  /**
+   * Option d (wallet-2026-11-04): the next unused one-time deposit key of these words. The counter moves before a key
+   * is handed out (a crash never hands one out twice); a key any vault entry names (a deposit started here, or found
+   * again from the words after a restore) is skipped with no read; the chain then confirms the key was never used.
+   */
+  async function drawOneTimeKey(src: OneTimeKeys, v: Vault, beforeBroadcast: () => void): Promise<DepositSigner> {
+    const named = new Set<string>();
+    for (const e of v.all()) if (e.data.address) named.add(e.data.address);
+    let i = await readNumber(OTK_CTR_KEY);
+    for (let n = 0; n < OTK_TRIES; n++, i++) {
+      await deps.storage.put(OTK_CTR_KEY, new TextEncoder().encode((i + 1n).toString()));
+      const seed = depositKeySeed(keys!.ms, i);
+      const address = new PublicKey(ed25519.getPublicKey(seed)).toBase58();
+      if (named.has(address)) continue;
+      if (src.fresh && !(await src.fresh(address))) continue;
+      const s = src.bind({ index: i, seed, address }, { beforeBroadcast });
+      if (s.address !== address || s.oneTime?.index !== i) throw new Error('one-time signer: not the key asked');
+      return s;
+    }
+    throw new PlanError('deposit-key', `no unused one-time deposit key in ${OTK_TRIES} tries`);
+  }
+
+  /** D17: the one-time deposits this session let broadcast, before their entry says so (depositedAt): id, moment, chain */
+  const broadcasting = new Map<string, { at: number; chain?: string }>();
+
+  /**
+   * D17 (founder 2026-11-04; merge-2026-11-08 repair): the latest moment a deposit of this balance that holds the next
+   * one went out: its press (sentAt), the broadcast of a one-time key (depositedAt: its funding may arrive long after
+   * the press), its landing, or a broadcast this session allowed. Never entry `except` (a deposit is not held by
+   * itself), a deposit never sent (notSentAt) or one of chain `chain`. `presses` false: a one-time deposit counts from
+   * its broadcast only, what the chain shows (a wallet's deposit is broadcast at its press).
+   */
+  function lastDeposit(v: Vault, spaced: (e: { data: Record<string, string> }) => boolean, o: { chain?: string; except?: string; presses: boolean }): number {
+    let last = 0;
+    for (const e of v.all()) {
+      if (e.type !== 'deposit' || e.id === o.except || !spaced(e) || e.data.notSentAt || (o.chain !== undefined && e.data.chain === o.chain)) continue;
+      const press = o.presses || e.data.otk === undefined ? Number(e.data.sentAt || 0) : 0;
+      last = Math.max(last, press, Number(e.data.depositedAt || 0), Number(e.data.landedAt || 0));
+    }
+    for (const [id, b] of broadcasting) if (id !== o.except && (o.chain === undefined || b.chain !== o.chain)) last = Math.max(last, b.at);
+    return last;
+  }
+
+  function spacingError(last: number): PlanError {
+    const mins = Math.ceil((SPREAD_MIN_S - (now() - last)) / 60);
+    return new PlanError('deposit-spacing', `one deposit per wallet at a time: several deposits at once would show the amount; this wallet can deposit again in ${mins} min`);
+  }
+
+  /**
+   * D17: what a one-time key runs once it holds its funding, right before it signs (OneTimeKeys.bind beforeBroadcast):
+   * the deposit leaves only SPREAD_MIN_S after every other deposit of the balance went out. Too soon, it throws and the
+   * funding stays on the key, the deposit pending ("Finish it" later, checked again then).
+   */
+  function broadcastGate(v: Vault, at: { id: string; chain?: string }): () => void {
+    return () => {
+      const last = lastDeposit(v, () => true, { chain: at.chain, except: at.id, presses: false });
+      if (last > 0 && now() - last < SPREAD_MIN_S) throw spacingError(last);
+      broadcasting.set(at.id, { at: now(), chain: at.chain });
+    };
+  }
+
+  /** The signature of pending deposit entry `id`, its failure marked (notSentAt) when nothing was broadcast. */
+  async function sendPendingDeposit(v: Vault, id: string, door: bigint, x: Uint8Array, signer: DepositSigner): Promise<string> {
+    let sig: string;
+    try {
+      sig = await signer.sendDeposit(door, x);
+    } catch (e) {
+      // [2026-10-09] Refused in the wallet (or not enough SOL to sign): nothing was broadcast, so the entry must not
+      // hold this wallet's next deposit for an hour nor count as money at risk. Its secrets stay: an x that never
+      // landed is never found. A failure after the broadcast carries no flag and keeps the spacing.
+      if (e && typeof e === 'object' && (e as { depositNotSent?: unknown }).depositNotSent === true) {
+        await v.update(id, { data: { notSentAt: String(now()) } });
+      }
+      throw e;
+    }
+    if (signer.oneTime) {
+      // option d: who funded the key, now that it was funded; a read that fails keeps them unknown (fix3). The deposit
+      // went out (depositedAt): it no longer waits for its funding, even before a sync sees it land
+      const fr = await fundersOf(signer);
+      await v.update(id, { data: { funders: fr.funders, fundersUnknown: fr.unknown ? '1' : '', depositedAt: String(now()) } }).catch(() => {});
+    }
+    emit({ kind: 'signatureGiven', what: 'deposit', address: signer.address });
+    emit({ kind: 'depositSent', signature: sig, door });
+    return sig;
   }
 
   async function open(ms: Uint8Array, m: WalletMode) {
@@ -267,6 +362,12 @@ export function createStyxWallet(deps: StyxWalletDeps) {
     return out;
   }
 
+  /** privacy-2026-11 fix 6: the deposit wallet's first funder, when the mirror window carries it */
+  const funderOf = (m: TxMeta): { funder?: string } => {
+    const f = depositFunder(m);
+    return f ? { funder: new PublicKey(f).toBase58() } : {};
+  };
+
   function poolData(): { deposits: PoolDeposit[]; exits: PoolExit[] } {
     const deposits: PoolDeposit[] = [];
     const exits: PoolExit[] = [];
@@ -276,7 +377,7 @@ export function createStyxWallet(deps: StyxWalletDeps) {
     const doorOf = new Map<bigint, bigint>((p?.doors ?? []).map((d) => [mintedValue(d, p?.depositFeeBps), d]));
     for (const ev of replica.events) {
       // a migration's payer is our relayer for everyone: each migrated note counts as its own source
-      if (ev.kind === 'deposit') deposits.push({ address: ev.log.migrated ? `mig:${toHex(ev.log.x)}` : new PublicKey(ev.meta.feePayer).toBase58(), door: ev.log.migrated ? ev.log.door : (doorOf.get(ev.log.door) ?? ev.log.door), time: ev.meta.unixTs, g: ev.log.tree });
+      if (ev.kind === 'deposit') deposits.push({ address: ev.log.migrated ? `mig:${toHex(ev.log.x)}` : new PublicKey(ev.meta.feePayer).toBase58(), door: ev.log.migrated ? ev.log.door : (doorOf.get(ev.log.door) ?? ev.log.door), time: ev.meta.unixTs, g: ev.log.tree, ...(ev.log.migrated ? {} : funderOf(ev.meta)) });
       if (ev.kind === 'vjs' && ev.meta.vOut > 0n) exits.push({ recipient: new PublicKey(ev.meta.recipient).toBase58(), amount: ev.meta.vOut, time: ev.meta.unixTs });
     }
     return { deposits, exits };
@@ -336,7 +437,28 @@ export function createStyxWallet(deps: StyxWalletDeps) {
       depositWallets.push(d.address);
       if (!d.migrated && !fundersUnknown.includes(d.address)) fundersUnknown.push(d.address);
     }
+    // merge-2026-11-08 repair: such a wallet keeps the mark (its other funders stay unknown), but the synced windows
+    // carry its first funder (fix 6): an exit to that funder is the user's own withdrawal (the exit guard and the
+    // dilution), not a stranger's that leaves undiluted once confirmed
+    if (fundersUnknown.length) {
+      const first = windowFunders();
+      for (const a of fundersUnknown) {
+        const f = first.get(a);
+        if (f && !funders.includes(f)) funders.push(f);
+      }
+    }
     return { depositWallets, funders, fundersUnknown, received, exitedTo };
+  }
+
+  /** merge-2026-11-08 repair: each deposit wallet's first funder, as the synced windows carry it (fix 6), local only */
+  function windowFunders(): Map<string, string> {
+    const out = new Map<string, string>();
+    for (const ev of replica.events) {
+      if (ev.kind !== 'deposit' || ev.log.migrated) continue;
+      const f = depositFunder(ev.meta);
+      if (f) out.set(new PublicKey(ev.meta.feePayer).toBase58(), new PublicKey(f).toBase58());
+    }
+    return out;
   }
 
   function ownRecord(): GuardInput['own'] {
@@ -348,6 +470,11 @@ export function createStyxWallet(deps: StyxWalletDeps) {
     const inflows: { time: number; amount: bigint }[] = [];
     // WP10f item 3: when payments reached this wallet (a received note's landing, a redeemed link's landing)
     const received: { time: number }[] = [];
+    // merge-2026-11-08 repair: the funders read for each one-time deposit address (the windows carry the first only)
+    const links: { address: string; funder: string }[] = [];
+    // merge-2026-11-08 repair (review, session 3): every funder the record names for a deposit address, the connected
+    // wallet's included, for the guard's sum check one hop back only (GuardInput.own.fundedBy)
+    const fundedBy: { address: string; funder: string }[] = [];
     const attempted = new Set<string>();
     for (const e of v.all()) {
       if (e.type === 'inflow') inflows.push({ time: Number(e.data.time), amount: BigInt(e.data.amount) });
@@ -356,6 +483,12 @@ export function createStyxWallet(deps: StyxWalletDeps) {
       if ((e.type === 'deposit' || e.type === 'migration') && e.data.address) {
         addresses.push(e.data.address);
         if (e.data.landedAt) deposits.push({ address: e.data.address, door: BigInt(e.data.door), time: Number(e.data.landedAt), g: Number(e.data.g ?? '0') });
+      }
+      if (e.type === 'deposit' && e.data.otk !== undefined && e.data.address && e.data.funders && !e.data.notSentAt) {
+        for (const f of e.data.funders.split(',').filter(Boolean)) links.push({ address: e.data.address, funder: f });
+      }
+      if (e.type === 'deposit' && e.data.address && e.data.funders && !e.data.notSentAt) {
+        for (const f of e.data.funders.split(',').filter(Boolean)) fundedBy.push({ address: e.data.address, funder: f });
       }
       if (e.type === 'vjs-attempt' && e.data.landedAt) {
         if (e.data.nf1) attempted.add(e.data.nf1);
@@ -372,7 +505,9 @@ export function createStyxWallet(deps: StyxWalletDeps) {
     for (const e of v.all()) {
       if (e.type === 'exited' && e.data.at && e.data.to && e.data.v && !attempted.has(e.id.slice('exited:'.length))) exits.push({ recipient: e.data.to, amount: BigInt(e.data.v), time: Number(e.data.at) });
     }
-    return { addresses, deposits, exits, inflows, payees, received };
+    // merge-2026-11-08 repair: the deposit addresses whose funders could not be read (fix3's list, a restore from the
+    // words included): the guard puts them in any group of the sender's
+    return { addresses, deposits, exits, inflows, payees, received, links, fundersUnknown: linkRecord().fundersUnknown, fundedBy };
   }
 
   function rootContext(): RootContext {
@@ -663,8 +798,13 @@ export function createStyxWallet(deps: StyxWalletDeps) {
   return {
     on(l: StyxListener) { listeners.add(l); return () => listeners.delete(l); },
     hashes: h,
-    async create(o: { mode?: WalletMode } = {}): Promise<CreatedWallet> {
-      const ms = newMasterSecret(rng); // from the CSPRNG, never from a wallet signature
+    /**
+     * `ms` (words mode, wallet-2026-11-04): a master secret the caller already drew from the CSPRNG (easy.ts
+     * newWordsBalance), because the store's name and seal derive from it; never from a wallet signature either.
+     */
+    async create(o: { mode?: WalletMode; ms?: Uint8Array } = {}): Promise<CreatedWallet> {
+      if (o.ms && o.ms.length !== 32) throw new Error('ms: 32 bytes');
+      const ms = o.ms ? o.ms.slice() : newMasterSecret(rng); // from the CSPRNG, never from a wallet signature
       const m = o.mode ?? 'everlasting';
       await deps.storage.put(MS_KEY, ms);
       await deps.storage.put(MODE_KEY, new TextEncoder().encode(m));
@@ -723,44 +863,73 @@ export function createStyxWallet(deps: StyxWalletDeps) {
      * screen at the user's confirm). The doors of one chain go back to back; the first still waits out the hour after
      * any other deposit of this wallet, and any deposit outside the chain still waits out the hour after it.
      */
-    async deposit(door: bigint, signer: DepositSigner, o?: { chain?: string }): Promise<string> {
+    async deposit(door: bigint, signer0: DepositSigner, o?: { chain?: string }): Promise<string> {
+      // privacy-2026-11 fix 2: a deposit ends the top-ups drawn so far; the next payment draws its own door
+      topUpDraws.clear();
       const v = need(vault, 'deposit');
       const p = need(params, 'params');
       if (!p.doors.includes(door)) throw new PlanError('door', 'deposits are made in doors only');
       if (o?.chain !== undefined && !CHAIN.test(o.chain)) throw new PlanError('deposit-spacing', 'a chained funding is named by 32 hex digits');
       if (v.backupState().blockNewNotes) throw new PlanError('backup', 'back up the wallet before adding new notes');
+      // option d (wallet-2026-11-04): the one-time deposits of this balance are spaced like the deposits of one wallet,
+      // from every deposit of the balance, and a wallet's own deposit waits out the hour after a one-time one too: two
+      // keys funded from one wallet minutes apart would show their sum one hop back
+      const oneTime = !!signer0.oneTimeKeys || !!signer0.oneTime;
+      const spaced = (e: { data: Record<string, string> }) => (oneTime ? true : e.data.address === signer0.address || e.data.otk !== undefined);
       // a deposit the wallet never sent (notSentAt, below) published nothing and does not count; one of the same chain
-      // does not hold the next
-      const last = v
-        .all()
-        .filter((e) => e.type === 'deposit' && e.data.address === signer.address && !e.data.notSentAt && (o?.chain === undefined || e.data.chain !== o.chain))
-        .reduce((m, e) => Math.max(m, Number(e.data.sentAt || e.data.landedAt || 0)), 0);
-      if (last > 0 && now() - last < SPREAD_MIN_S) {
-        const mins = Math.ceil((SPREAD_MIN_S - (now() - last)) / 60);
-        throw new PlanError('deposit-spacing', `one deposit per wallet at a time: several deposits at once would show the amount; this wallet can deposit again in ${mins} min`);
-      }
+      // does not hold the next. merge-2026-11-08 repair (D17): from the latest of its press, its broadcast and its
+      // landing (a one-time deposit pressed an hour ago may have gone out a minute ago)
+      const last = lastDeposit(v, spaced, { chain: o?.chain, presses: true });
+      if (last > 0 && now() - last < SPREAD_MIN_S) throw spacingError(last);
+      // option d: the key is drawn only once the deposit is allowed, so a refused deposit uses up no key. D17: the key
+      // checks the spacing again once funded, right before it signs (its entry's id is known below)
+      const at: { id: string; chain?: string } = { id: '', chain: o?.chain };
+      const signer = signer0.oneTimeKeys ? await drawOneTimeKey(signer0.oneTimeKeys, v, broadcastGate(v, at)) : signer0;
       const sec = await depositSecrets();
       const { x } = depositX(h, nk!, 0n, sec.beta, sec.psi, sec.r);
       const id = `dep:${toHex(x)}`;
-      const fr = await fundersOf(signer);
-      const data: Record<string, string> = { x: toHex(x), door: door.toString(), address: signer.address, beta: toHex(sec.beta), psi: toHex(sec.psi), r: toHex(sec.r), funders: fr.funders, ...(fr.unknown ? { fundersUnknown: '1' } : {}), ...(o?.chain ? { chain: o.chain } : {}), sentAt: String(now()) };
+      at.id = id;
+      // option d: a one-time key is funded while its deposit waits, so its funders are read after the funding; until
+      // then they are unknown (fix3's safe side: an exit to another wallet asks first)
+      const fr = signer.oneTime ? { funders: '', unknown: true } : await fundersOf(signer);
+      const data: Record<string, string> = { x: toHex(x), door: door.toString(), address: signer.address, beta: toHex(sec.beta), psi: toHex(sec.psi), r: toHex(sec.r), funders: fr.funders, ...(fr.unknown ? { fundersUnknown: '1' } : {}), ...(o?.chain ? { chain: o.chain } : {}), ...(signer.oneTime ? { otk: signer.oneTime.index.toString() } : {}), sentAt: String(now()) };
       await v.writePending([{ id, type: 'deposit', value: mintedValue(door, p.depositFeeBps).toString(), clear: { kind: 'never' }, data }]);
       emit({ kind: 'backupWritten', ids: [id] });
-      let sig: string;
-      try {
-        sig = await signer.sendDeposit(door, x);
-      } catch (e) {
-        // [2026-10-09] Refused in the wallet (or not enough SOL to sign): nothing was broadcast, so the entry must not
-        // hold this wallet's next deposit for an hour nor count as money at risk. Its secrets stay: an x that never
-        // landed is never found. A failure after the broadcast carries no flag and keeps the spacing.
-        if (e && typeof e === 'object' && (e as { depositNotSent?: unknown }).depositNotSent === true) {
-          await v.update(id, { data: { ...data, notSentAt: String(now()) } });
-        }
-        throw e;
-      }
-      emit({ kind: 'signatureGiven', what: 'deposit', address: signer.address });
-      emit({ kind: 'depositSent', signature: sig, door });
-      return sig;
+      return sendPendingDeposit(v, id, door, x, signer);
+    },
+    /**
+     * Option d (wallet-2026-11-04): the one-time deposits this device started that were neither sent (depositedAt) nor
+     * seen landing, nor cancelled before any funding (notSentAt): their key may hold its funding. Local only, no read.
+     */
+    pendingOneTime(): { id: string; door: bigint; address: string; index: bigint; sentAt: number }[] {
+      const v = need(vault, 'pending');
+      return v
+        .all()
+        .filter((e) => e.type === 'deposit' && e.data.otk !== undefined && e.status !== 'confirmed' && !e.data.landedAt && !e.data.notSentAt && !e.data.depositedAt)
+        .map((e) => ({ id: e.id, door: BigInt(e.data.door), address: e.data.address, index: BigInt(e.data.otk), sentAt: Number(e.data.sentAt || 0) }));
+    },
+    /**
+     * Option d: finishes one-time deposit `id` with the same key and the same note secrets (a page closed while it
+     * waited for its funding). The signer refuses a key that already spent its funding (`resume`).
+     */
+    async resumeOneTime(id: string, keys2: { bind: OneTimeKeysBind }): Promise<string> {
+      // privacy-2026-11 fix 2: a deposit ends the top-ups drawn so far (merge-2026-11-08 repair: a resume is a deposit too)
+      topUpDraws.clear();
+      const v = need(vault, 'resume');
+      const e = v.get(id);
+      if (!e || e.type !== 'deposit' || e.data.otk === undefined || e.status === 'confirmed' || e.data.landedAt || e.data.notSentAt || e.data.depositedAt) throw new PlanError('deposit-key', 'no one-time deposit waits under this id');
+      const index = BigInt(e.data.otk);
+      const seed = depositKeySeed(keys!.ms, index);
+      const address = new PublicKey(ed25519.getPublicKey(seed)).toBase58();
+      if (address !== e.data.address) throw new PlanError('deposit-key', 'this deposit was not made with a key of these words');
+      // merge-2026-11-08 repair (D17): spaced like any deposit of the balance, from every other one (not its own press),
+      // here and again once the key holds its funding
+      const chain = e.data.chain;
+      const last = lastDeposit(v, () => true, { chain, except: id, presses: true });
+      if (last > 0 && now() - last < SPREAD_MIN_S) throw spacingError(last);
+      const signer = keys2.bind({ index, seed, address }, { resume: true, beforeBroadcast: broadcastGate(v, { id, chain }) });
+      if (signer.address !== address || signer.oneTime?.index !== index) throw new Error('one-time signer: not the key asked');
+      return sendPendingDeposit(v, id, BigInt(e.data.door), fromHex(e.data.x), signer);
     },
     /**
      * WP10f item 2 (replaces the single approval for several doors of founder point 22): several doors from one wallet
@@ -789,9 +958,29 @@ export function createStyxWallet(deps: StyxWalletDeps) {
     /**
      * The doors a scheduled send deposits so that one VJS pays `amountLamports` (topup.planPaymentTopUp over the unspent
      * notes of the tree the next deposit lands in); `oneDoor`: a single door or null (sdkux-2026-10-17).
+     * privacy-2026-11 fix 2: the door is drawn (topup.topUpChoices); the draw is kept for the same payment and the same
+     * choices until the next deposit of this wallet, so what a screen shows (the door, its fee) is what the click
+     * deposits, and a next payment draws again. `maxDoorSum`: what the deposit wallet can pay (topup.topUpChoices).
      */
-    planPaymentTopUp(o: { amountLamports: bigint; oneDoor?: boolean }): bigint[] | null {
-      return planPaymentTopUp({ amountLamports: o.amountLamports, params: need(params, 'params'), notes: topUpNotes(), oneDoor: o.oneDoor });
+    planPaymentTopUp(o: { amountLamports: bigint; oneDoor?: boolean; maxDoorSum?: bigint }): bigint[] | null {
+      const p = need(params, 'params');
+      const notes = topUpNotes();
+      const choices = topUpChoices({ amountLamports: o.amountLamports, params: p, notes, oneDoor: o.oneDoor, maxDoorSum: o.maxDoorSum });
+      if (choices === null) return null;
+      const k = `${o.amountLamports}:${o.oneDoor ? 1 : 0}:${choices.map((c) => c.join('+')).join('|')}`;
+      let drawn = topUpDraws.get(k);
+      if (!drawn) {
+        drawn = choices[drawIndex(rng, choices.length)];
+        topUpDraws.set(k, drawn);
+      }
+      return [...drawn];
+    },
+    /**
+     * privacy-2026-11 fix 5: the amount of the next move of this balance into another one (moveAmount.moveAmount): the
+     * largest one-VJS payment of its ready notes with a clean change; null when nothing can move now.
+     */
+    moveAmount(): bigint | null {
+      return moveAmount(ownNotes(), need(params, 'params'));
     },
     /** The largest payment one deposit makes possible next to those notes (topup.oneDoorReach; sdkux-2026-10-17). */
     oneDoorReach(): bigint {
@@ -972,6 +1161,8 @@ export function createStyxWallet(deps: StyxWalletDeps) {
     /** Route, plan inputs and run the guard; nothing leaves the device. */
     planPayment(o: { to: PayTo; amountLamports: bigint; source?: 'v2-balance' | 'public-wallet' | 'v1-note' | 'auto'; requestSeenAt?: number }): PaymentPlan {
       const p = need(params, 'params');
+      // privacy-2026-11 fix 10: a link payment carries at least the link minimum, so its claim keeps a note after F
+      if (o.to.kind === 'claim' && o.amountLamports < linkMinimum(p)) throw new PlanError('link-minimum', `a payment link carries at least ${linkMinimum(p)} lamports, so its claim keeps something after the fee`);
       const notes = ownNotes();
       const v2Ready = notes.filter((n) => n.state === 'ready').reduce((s, n) => s + n.v, 0n);
       const route = routeSend({
@@ -1236,6 +1427,9 @@ export function createStyxWallet(deps: StyxWalletDeps) {
       const p = need(params, 'params');
       let link: ClaimLink;
       try { link = decodeClaimLink(linkText); } catch (e) { throw new PlanError('claim-link', (e as Error).message); }
+      // privacy-2026-11 fix 10: a link whose claim would keep nothing (under V_min after F) is not claimed: nothing is
+      // proved or sent, its note stays where it is (a claim would pay F and abandon the rest to the vault)
+      if (mergeCredit(link.v, p) === 0n) throw new PlanError('link-credits-nothing', 'this link is too small to claim: after the fee nothing would be kept');
       const key = link.key!;
       const cmHex = toHex(link.cm);
       const ev = replica.events.find((e) => e.kind === 'vjs' && (toHex(e.log.cm1) === cmHex || toHex(e.log.cm2) === cmHex));
@@ -1255,7 +1449,7 @@ export function createStyxWallet(deps: StyxWalletDeps) {
       const proof = await run.proof;
       // the link's one-time key signs; a tampered link (a key that does not own this note) is refused here, before
       // any hand-over: the pool would refuse it too (claim_sig against the statement's PK)
-      const sig = ed25519.sign(deps.w.vjs_digest(proof, run.pub, deps.pool.deployment, submitter, PROFILE_V48), key);
+      const sig = ed25519.sign(deps.w.vjs_digest(proof, run.pub, deps.pool.deployment, submitter, PROFILE_V61), key);
       await writeHandoff(ctx, vp, run.at);
       const nf1 = toHex(run.at.statement.nf1);
       const landed = new Promise<bigint>((ok) => landings.set(nf1, ok));
@@ -1269,7 +1463,7 @@ export function createStyxWallet(deps: StyxWalletDeps) {
       // never cleared, since the attempt entry goes once the windows pass its t_hi (live finding 2026-10-07)
       await v.writePending([{ id: `received:${cmHex}`, type: 'received', value: '0', clear: { kind: 'never' }, data: { v: link.v.toString(), at: String(now()) } }]).catch(() => {});
       emit({ kind: 'confirmed', planId: id, slot });
-      return { planId: id, attempts: 1, slot, nf1: run.at.statement.nf1, cm: [run.at.statement.cm1, run.at.statement.cm2] };
+      return { planId: id, attempts: 1, slot, nf1: run.at.statement.nf1, cm: [run.at.statement.cm1, run.at.statement.cm2], credited: vp.change };
     },
     /**
      * The link payments this wallet made (the vault's 'claim-refund' openings, backed up at the handoff): the amount,
@@ -1307,6 +1501,8 @@ export function createStyxWallet(deps: StyxWalletDeps) {
       const e = v.get(refundId);
       if (!e || e.type !== 'claim-refund') throw new PlanError('no-refund', 'no such link payment on this device');
       if (e.data.refunded === '1') throw new PlanError('refunded', 'this link payment was already taken back');
+      // privacy-2026-11 fix 10: the take-back is a merge too; one that would keep nothing is not made
+      if (mergeCredit(BigInt(e.data.v), p) === 0n) throw new PlanError('link-credits-nothing', 'this link payment is too small to take back: after the fee nothing would be kept');
       const cm = fromHex(e.data.cm);
       const at = claimLanding(cm);
       if (!at) throw new PlanError('claim-unlanded', 'the link payment has not landed yet: sync first');
@@ -1336,7 +1532,7 @@ export function createStyxWallet(deps: StyxWalletDeps) {
       if (slot === null) { emit({ kind: 'failed', planId: id, reason: residualR4, retryable: true }); throw new PlanError('ask-user', 'the take-back did not land: ask the user'); }
       await v.update(refundId, { data: { refunded: '1' } });
       emit({ kind: 'confirmed', planId: id, slot });
-      return { planId: id, attempts: 1, slot, nf1: run.at.statement.nf1, cm: [run.at.statement.cm1, run.at.statement.cm2] };
+      return { planId: id, attempts: 1, slot, nf1: run.at.statement.nf1, cm: [run.at.statement.cm1, run.at.statement.cm2], credited: vp.change };
     },
   };
 

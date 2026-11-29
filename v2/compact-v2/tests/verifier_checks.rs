@@ -32,12 +32,12 @@ use p01_compact_v2::air::AirV2;
 use p01_compact_v2::layout::*;
 use p01_compact_v2::params::*;
 use p01_compact_v2::proof::ProofView;
-use p01_compact_v2::prover::{prove, prove_with_fault, AirProver, Fault, ProverInput, TraceLde};
+use p01_compact_v2::prover::{prove, prove_with_fault, AirProver, Fault, ProverInput, Trace, TraceLde};
 use p01_compact_v2::shape::{fragment_queries, FixedArray};
 use p01_compact_v2::statement::{digest_for_proof, PublicStatement};
 use p01_compact_v2::verify::{finalize, replay_transcript, verify_fragment, verify_proof, FragmentReceipt};
-use p01_compact_v2::{Error, Ext3, Felt, Shape};
-use p01_ext3::MODULUS;
+use p01_compact_v2::{Error, Ext, Felt, Shape};
+use p01_compact_v2::MODULUS;
 use p01_transcript_v2::Sha2Backend as H;
 
 fn receipts<S: Shape>(digest: &[u8; 32], proof: &[u8]) -> S::Receipts {
@@ -60,7 +60,7 @@ fn the_terminal_check_refuses_a_final_polynomial_that_disagrees_with_the_last_fo
     let (trace, pi) = (main_trace::<S>(n), S::main_pi(n));
     let input = ProverInput { trace: &trace, public_inputs: &pi, deployment: &DEPLOYMENT, submitter: &SUBMITTER };
     let index = 5;
-    let fault = Fault::FinalPolyCoeff { index, delta: Ext3::ONE };
+    let fault = Fault::FinalPolyCoeff { index, delta: Ext::ONE };
     let faulty = prove_with_fault::<S::Main, H, _>(&input, &mut main_rng::<S>(n, 0), fault).expect("a faulty proof");
     let honest = prove::<S::Main, H, _>(&input, &mut main_rng::<S>(n, 0)).expect("its honest twin");
     assert_eq!(faulty.len(), S::PROOF_BYTES);
@@ -91,7 +91,7 @@ fn the_terminal_check_refuses_a_final_polynomial_that_disagrees_with_the_last_fo
 }
 
 /// What the forger adds to the composition polynomial.
-const OFFSET: Ext3 = Ext3::ONE;
+const OFFSET: Ext = Ext::ONE;
 
 /// A forger's AIR: the main test AIR's circuit and public inputs, and a
 /// composition polynomial equal to the honest q plus the constant OFFSET. Its
@@ -103,14 +103,17 @@ impl<S: Fixture> AirV2 for OffsetMainAir<S> {
     const CIRCUIT_ID: u16 = <S::Main as AirV2>::CIRCUIT_ID;
     const NUM_PUBLIC_INPUTS: usize = <S::Main as AirV2>::NUM_PUBLIC_INPUTS;
     const NUM_CONSTRAINTS: usize = <S::Main as AirV2>::NUM_CONSTRAINTS;
-    fn quotient_at_z(z: Ext3, cur: &S::Cols, next: &S::Cols, alphas: &S::Alphas, pi: &S::PiFelts) -> Result<Ext3, Error> {
+    fn quotient_at_z(z: Ext, cur: &S::Cols, next: &S::Cols, alphas: &S::Alphas, pi: &S::PiFelts) -> Result<Ext, Error> {
         Ok(<S::Main as AirV2>::quotient_at_z(z, cur, next, alphas, pi)? + OFFSET)
     }
 }
 
 impl<S: Fixture> AirProver for OffsetMainAir<S> {
     const WITNESS_ROWS: usize = <S::Main as AirProver>::WITNESS_ROWS;
-    fn composition_on_lde(lde: &TraceLde<'_, S>, alphas: &S::Alphas, pi: &S::PiFelts) -> Vec<Ext3> {
+    fn rows_hold(trace: &Trace, pi: &S::PiFelts) -> bool {
+        <S::Main as AirProver>::rows_hold(trace, pi)
+    }
+    fn composition_on_lde(lde: &TraceLde<'_, S>, alphas: &S::Alphas, pi: &S::PiFelts) -> Vec<Ext> {
         let mut q = <S::Main as AirProver>::composition_on_lde(lde, alphas, pi);
         for v in q.iter_mut() {
             *v += OFFSET;
@@ -172,8 +175,8 @@ fn a_fragment_refuses_a_fri_sibling_in_a_non_canonical_encoding_of_its_honest_va
         for i in 1..=FRI_COMMITTED_LAYERS {
             let off = query_offset::<S>(q) + q_fri_sibling::<S>(i);
             assert!(proof[off..off + EXT_BYTES] == [0u8; EXT_BYTES], "query {q}, layer {i}: the honest sibling is 0");
-            for limb in 0..3 {
-                // The same value, 0, written as p in one limb.
+            for limb in 0..4 {
+                // The same value, 0, written as p in one limb (the fourth included).
                 let mut t = proof.clone();
                 t[off + 8 * limb..off + 8 * limb + 8].copy_from_slice(&p);
                 assert_eq!(
