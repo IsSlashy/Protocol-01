@@ -11,6 +11,26 @@ import { ENVELOPE_FUNDING_DOORS, ENVELOPE_NOTE_CAP } from '../src/fixedEnvelope'
 const refused = () => Object.assign(new Error('User rejected the request.'), { depositNotSent: true });
 
 describe('a deposit that never left', () => {
+  it('allows two separately authorized 1 SOL envelope deposits from the same wallet at the same time on the clock', async () => {
+    const params = { C_note: ENVELOPE_NOTE_CAP, doors: ENVELOPE_FUNDING_DOORS, claimsOn: true, depositFeeBps: 100n };
+    const W = world({ params });
+    const { wal } = W.mk();
+    await wal.create();
+    const payer = fresh();
+    const signer = { address: payer.toBase58(), sendDeposit: async (door: bigint, x: Uint8Array, fee?: bigint) => {
+      expect(fee).toBe(10_000_000n);
+      return W.sim.deposit(payer.toBytes(), door, x);
+    } };
+    const start = W.clock();
+    const first = await wal.deposit(1_000_000_000n, signer, { expectedFee: 10_000_000n });
+    await wal.vault().restoreTest();
+    const second = await wal.deposit(1_000_000_000n, signer, { expectedFee: 10_000_000n });
+    expect(second).not.toBe(first);
+    expect(W.clock()).toBe(start);
+    expect(wal.vault().all().filter(entry => entry.type === 'deposit')).toHaveLength(2);
+    expect(wal.depositSpreadSeconds()).toBe(0);
+  });
+
   it('binds the displayed fee and profile before persisting the new pending credit', async () => {
     const p = { C_note: ENVELOPE_NOTE_CAP, doors: ENVELOPE_FUNDING_DOORS, claimsOn: true, depositFeeBps: 100n };
     const { wal } = world({params: p}).mk();

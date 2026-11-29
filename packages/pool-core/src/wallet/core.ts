@@ -236,6 +236,8 @@ export function createStyxWallet(deps: StyxWalletDeps) {
    * its broadcast only, what the chain shows (a wallet's deposit is broadcast at its press).
    */
   function lastDeposit(v: Vault, spaced: (e: { data: Record<string, string> }) => boolean, o: { chain?: string; except?: string; presses: boolean }): number {
+    // Fixed envelopes are individually authorized public deposits. Their common payer is already visible.
+    if (params && isFixedEnvelopePool(params)) return 0;
     let last = 0;
     for (const e of v.all()) {
       if (e.type !== 'deposit' || e.id === o.except || !spaced(e) || e.data.notSentAt || (o.chain !== undefined && e.data.chain === o.chain)) continue;
@@ -992,7 +994,7 @@ export function createStyxWallet(deps: StyxWalletDeps) {
     /**
      * Deposit one door from a one-time address. The new secrets are written, pending, to the vault and a local medium BEFORE the signature.
      * WP10f item 2 (forensics pass 2: 10M + 50M doors from one wallet in the same second published the amount): one door
-     * per deposit action, and a wallet that deposited less than SPREAD_MIN_S ago is refused; several doors go spread over
+     * per deposit action. Outside the fixed-envelope profile a wallet that deposited less than SPREAD_MIN_S ago is refused; several doors go spread over
      * time (planDeposit, depositSpreadSeconds).
      * framedesign-2026-10-20 (founder decision: several deposits in a row, an explicit choice per funding, after a warning
      * that they can be added up and linked to the payment): `chain` names one such funding (32 hex digits drawn by the
@@ -1124,10 +1126,12 @@ export function createStyxWallet(deps: StyxWalletDeps) {
     planDeposit(o: { targetLamports: bigint }): { pieces: bigint[]; spreadSeconds: number[] } {
       const p = need(params, 'params');
       const ps = planTopUp({ targetLamports: o.targetLamports, balanceLamports: 0n, doors: p.doors, rng });
-      return { pieces: ps.map((x) => x.door), spreadSeconds: ps.map((x, i) => (i === 0 ? 0 : x.delaySeconds - ps[i - 1].delaySeconds)) };
+      const immediate = isFixedEnvelopePool(p);
+      return { pieces: ps.map((x) => x.door), spreadSeconds: ps.map((x, i) => (immediate || i === 0 ? 0 : x.delaySeconds - ps[i - 1].delaySeconds)) };
     },
     /** WP10f item 2: a random wait between two deposits of one wallet, SPREAD_MIN_S to SPREAD_MAX_S (the CSPRNG) */
     depositSpreadSeconds(): number {
+      if (params && isFixedEnvelopePool(params)) return 0;
       const b = randomBytes(rng, 4);
       return SPREAD_MIN_S + Math.floor(((((b[0] << 24) >>> 0) + (b[1] << 16) + (b[2] << 8) + b[3]) / 4_294_967_296) * (SPREAD_MAX_S - SPREAD_MIN_S));
     },
