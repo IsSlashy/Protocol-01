@@ -162,7 +162,7 @@ export default function FreeAmountTopUp({ onBusyChange, onSend }: { onBusyChange
         {onSend && <button type="button" className={PRIMARY} style={{ visibility: ready ? "visible" : "hidden" }}
           disabled={!ready} onClick={openSend}>{t("v2.app.tabSend")}</button>}
         {failed && wallet?.resync && <button type="button" className="btn-secondary w-full" onClick={() => wallet.resync?.()}>{t("v2.app.syncRetry")}</button>}
-        {(ready || spent) && <button type="button" className="btn-secondary w-full" onClick={newDeposit}>{t("v2.topup.envelopeNew")}</button>}
+        {signature && <button type="button" className="btn-secondary w-full" onClick={newDeposit}>{t("v2.topup.envelopeNew")}</button>}
       </div>
     );
   }

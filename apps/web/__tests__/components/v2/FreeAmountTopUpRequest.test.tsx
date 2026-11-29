@@ -67,7 +67,9 @@ describe('single-denomination envelope top-up', () => {
     expect(w.deposit).toHaveBeenCalledExactlyOnceWith(100_000_000_000n, signer, { expectedFee: 1_000_000_000n });
     expect(await screen.findByText(t.envelopeSubmittedBody)).toBeVisible();
     expect(screen.queryByText(t.doneBody)).toBeNull();
-    expect(screen.queryByRole('button', { name: t.envelopeNew })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: t.envelopeNew }));
+    expect(screen.getByRole('combobox')).toHaveValue('');
+    expect(w.deposit).toHaveBeenCalledTimes(1);
   });
 
   it.each([2n, 3n, 4n])('deposits the %s SOL door exactly once without splitting it', async sol => {
