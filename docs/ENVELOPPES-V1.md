@@ -14,6 +14,19 @@ Le parcours reprend la forme de la V1. La dépense se règle avec le vérificate
 | Retirer | Le destinataire retire exactement 100 SOL vers une nouvelle adresse Solana. Il paie les frais avec le reste de son solde. |
 | Remplir un arbre | Le moteur utilise des arbres de 4 194 304 positions et passe à l’arbre suivant une fois que celui-ci est ouvert et financé. Une transaction peut consommer plusieurs positions. |
 
+## Financer les premiers envois sur le mainnet
+
+L’objectif est de servir la première enveloppe puis les suivantes avec zéro débit du portefeuille personnel du fondateur. Une recharge de 1 SOL affecte 1 SOL au destinataire, 0,00065 SOL à la réserve de son premier envoi direct et, au tarif de 1 %, 0,01 SOL à la trésorerie du protocole. La valeur de l’enveloppe et sa réserve privée restent dues au client jusqu’à leur dépense.
+
+Le relais avance les frais réseau et le solde minimum des comptes temporaires de vérification. Il récupère les fonds libérés à la clôture. Avec une part de trésorerie nulle sur l’envoi privé, un règlement réussi lui verse 649 062 lamports. Les 938 autres lamports de la réserve alimentent le traitement du pool. Le relais peut déjà alimenter le compte de maintenance sous plafond. Les frais de recharge arrivent dans une trésorerie distincte. Il reste à organiser leur affectation au fonctionnement. [Règlement du programme](../programs/zk_shielded/src/value_pool/ix.rs) · [Budget du relais](../packages/pool-core/src/relayer/service.ts) · [Alimentation de la maintenance](../packages/pool-core/src/server/crank.ts)
+
+Avec un compte de travail permanent déjà financé, le modèle V61 prévoit 0,046680160 SOL disponibles pour un paiement simultané, avant la réserve de sécurité. Les 0,01 SOL de recette d’une première recharge de 1 SOL ne couvrent donc pas à eux seuls l’avance du relais. Une dotation de lancement appartenant au protocole ou les fonds d’un opérateur indépendant peuvent couvrir le démarrage. Le déploiement des programmes et l’ouverture du pool ont leur propre budget.
+
+Le feu vert mainnet demande deux vérifications distinctes.
+
+1. Avant l’ouverture des dépôts, vérifier la provenance des fonds et les soldes disponibles du déployeur, du relais et du compte de maintenance. Exécuter une recharge, un premier envoi et un retrait avec des fonds de test, vérifier le montant net reçu et constater zéro lamport débité au fondateur. Les frais d’exploitation transitent par des comptes communs à l’activité du protocole pour éviter un virement public du payeur vers le relais à chaque envoi.
+2. Sur une période qui comprend des échecs et des jours sans trafic, comparer les frais réellement encaissés avec les dépenses réseau, la maintenance, le RPC et l’hébergement. Le seuil de rentabilité dépend de ces mesures et du volume. Un test sur devnet ne suffit pas à l’établir.
+
 ## Refaire la vérification
 
 Dans `packages/pool-core`, la première commande vérifie toutes les valeurs nettes sans lancer la chaîne simulée.
