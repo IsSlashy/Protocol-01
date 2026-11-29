@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { Check, Loader2 } from "lucide-react";
 import { useT } from "@/i18n";
 import { errorKey, isBackupRefusal } from "@/lib/pay-v2/errors";
@@ -11,7 +11,7 @@ import { checkFreeAmount, formatSol, splitIntoDoors } from "@/lib/pay-v2/amount"
 import { depositFee, KAPPA } from "@protocol-01/pool-core";
 import { envelopeAmount, envelopeDepositQuote, isFixedEnvelopePool, isNetEnvelopePool } from "@protocol-01/pool-core/fixed-envelope";
 import SuccessBurst from "../SuccessBurst";
-import { AmountField, formatWait, INPUT, LABEL, PRIMARY, WARN, setupState } from "./parts";
+import { AmountField, formatWait, LABEL, PRIMARY, WARN, setupState } from "./parts";
 import SetupDialog from "./SetupDialog";
 import { FreshBackupButton } from "./FreshBackup";
 import styles from "./FreeAmountTopUp.module.css";
@@ -32,6 +32,7 @@ export default function FreeAmountTopUp({ onBusyChange, onSend }: { onBusyChange
   const { wallet, depositSigner, setup } = usePayV2();
   const [amountText, setAmountText] = useState("");
   const [door, setDoor] = useState<bigint | null>(null);
+  const amountGroup = useId();
   const [override, setOverride] = useState(false);
   const [progress, setProgress] = useState<{ n: number; count: number } | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -184,15 +185,16 @@ export default function FreeAmountTopUp({ onBusyChange, onSend }: { onBusyChange
     <div className="space-y-4">
       {!wallet && !envelope && <div className="card p-4 text-sm text-p01-text-muted">{t("v2.topup.notConnected")}</div>}
       {envelope ? <div>
-        <label htmlFor="p01-envelope-deposit" className={LABEL}>{t(netPool ? "v2.topup.netFaceLabel" : "v2.topup.envelopeDoor")}</label>
-        <select id="p01-envelope-deposit" className={INPUT} value={door?.toString() ?? ""}
-          disabled={!localEnvelope || busy} onChange={event => {
-            setDoor(params?.doors.find(value => value.toString() === event.target.value) ?? null);
-            setError(null);
-          }}>
-          <option value="">{t("v2.topup.envelopeChoose")}</option>
-          {localEnvelope && params?.doors.map(value => <option key={String(value)} value={String(value)}>{formatSol(value)} SOL</option>)}
-        </select>
+        <fieldset className={styles.amountPicker} disabled={!localEnvelope || busy}>
+          <legend className={LABEL}>{t(netPool ? "v2.topup.netFaceLabel" : "v2.topup.envelopeDoor")}</legend>
+          {localEnvelope && <div className={styles.denominations}>
+            {params?.doors.map(value => <label key={String(value)} className={styles.denomination}>
+              <input type="radio" name={amountGroup} value={String(value)} checked={door === value}
+                onChange={() => { setDoor(value); setError(null); }} />
+              <span>{formatSol(value)} <small>SOL</small></span>
+            </label>)}
+          </div>}
+        </fieldset>
         {!params ? <p role="status" className="mt-1 text-xs text-p01-text-muted">{t("v2.topup.envelopeOpening")}</p>
           : !localEnvelope && <p role="alert" className={WARN}>{t("v2.topup.envelopeUnavailable")}</p>}
       </div> : <AmountField

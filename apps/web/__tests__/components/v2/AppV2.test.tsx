@@ -123,13 +123,13 @@ describe('fixed envelopes: top up, send and receive', () => {
     const tabs = within(container.querySelector('.styx-app-tabs') as HTMLElement);
     expect(tabs.getAllByRole('button').map(b => b.textContent)).toEqual([a.tabTopUp, a.tabSend, a.tabReceive]);
     expect(tabs.getByRole('button', { name: a.tabTopUp })).toHaveAttribute('aria-current', 'true');
-    expect(screen.getByRole('combobox', { name: en.v2.topup.netFaceLabel })).toBeVisible();
+    expect(screen.getByRole('group', { name: en.v2.topup.netFaceLabel })).toBeVisible();
     expect(screen.queryByRole('textbox', { name: en.v2.send.envelopeRecipient })).toBeNull();
     fireEvent.click(tabs.getByRole('button', { name: a.tabSend }));
     expect(screen.getByText(en.v2.send.fundFirst)).toBeVisible();
     expect(screen.queryByRole('textbox', { name: en.v2.send.envelopeRecipient })).toBeNull();
     fireEvent.click(within(container.querySelector('.styx-app-pane:not(.hidden)') as HTMLElement).getByRole('button', { name: a.tabTopUp }));
-    expect(screen.getByRole('combobox', { name: en.v2.topup.netFaceLabel })).toBeVisible();
+    expect(screen.getByRole('group', { name: en.v2.topup.netFaceLabel })).toBeVisible();
     expect(wallet.deposit).not.toHaveBeenCalled();
     expect(wallet.send).not.toHaveBeenCalled();
   });

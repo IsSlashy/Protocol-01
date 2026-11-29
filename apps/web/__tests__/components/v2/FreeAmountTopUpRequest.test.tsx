@@ -35,6 +35,7 @@ function renderWith(node: React.ReactNode, w: StyxWalletView | null, sign: Depos
 
 const t = en.v2.topup;
 const r = en.v2.request;
+const amountRadio = (sol: number | bigint) => screen.getByRole('radio', { name: `${sol} SOL` });
 
 afterEach(() => vi.unstubAllEnvs());
 
@@ -49,17 +50,20 @@ describe('single-denomination envelope top-up', () => {
     const w = { ...wallet(), poolParams: () => envelopeParams, planDeposit: vi.fn() };
     renderWith(<FreeAmountTopUp />, w);
     expect(screen.getByText(t.strictAvailability)).toBeVisible();
-    const select = screen.getByRole('combobox', { name: t.netFaceLabel }) as HTMLSelectElement;
-    expect(Array.from(select.options).slice(1).map(o => o.textContent)).toEqual(['1 SOL', '2 SOL', '3 SOL', '4 SOL', '5 SOL', '10 SOL', '20 SOL', '50 SOL', '100 SOL']);
+    expect(screen.getByRole('group', { name: t.netFaceLabel })).toBeVisible();
+    expect(screen.getAllByRole('radio')).toHaveLength(9);
+    for (const n of [1, 2, 3, 4, 5, 10, 20, 50, 100]) expect(amountRadio(n)).not.toBeChecked();
     expect(screen.queryByLabelText(t.amountLabel)).toBeNull();
     expect(screen.getByRole('button', { name: t.envelopeConfirm })).toBeDisabled();
-    fireEvent.change(select, { target: { value: '6000000000' } });
+    expect(screen.queryByRole('radio', { name: '6 SOL' })).toBeNull();
     expect(screen.getByRole('button', { name: t.envelopeConfirm })).toBeDisabled();
-    fireEvent.change(select, { target: { value: '1000000000' } });
+    fireEvent.click(amountRadio(1));
     expect(screen.getByText(t.netReserve.replace('{face}', '1').replace('{credit}', '1.00065').replace('{reserve}', '0.00065'))).toBeVisible();
     expect(screen.getByText(t.netFee.replace('{fee}', '0.01'))).toBeVisible();
     expect(screen.getByText(t.netTotal.replace('{total}', '1.010650469').replace('{extra}', '0.000000469'))).toBeVisible();
-    fireEvent.change(select, { target: { value: '100000000000' } });
+    fireEvent.click(amountRadio(100));
+    expect(amountRadio(100)).toBeChecked();
+    expect(amountRadio(1)).not.toBeChecked();
     expect(screen.getByText(t.netTotal.replace('{total}', '101.000650469').replace('{extra}', '0.000000469'))).toBeVisible();
     expect(w.deposit).not.toHaveBeenCalled();
     expect(w.planDeposit).not.toHaveBeenCalled();
@@ -68,7 +72,7 @@ describe('single-denomination envelope top-up', () => {
     expect(await screen.findByText(t.envelopeSubmittedBody)).toBeVisible();
     expect(screen.queryByText(t.doneBody)).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: t.envelopeNew }));
-    expect(screen.getByRole('combobox')).toHaveValue('');
+    expect(screen.queryByRole('radio', { checked: true })).toBeNull();
     expect(w.deposit).toHaveBeenCalledTimes(1);
   });
 
@@ -77,7 +81,7 @@ describe('single-denomination envelope top-up', () => {
     const w = { ...wallet(), poolParams: () => envelopeParams, planDeposit: vi.fn() };
     renderWith(<FreeAmountTopUp />, w);
     const amount = sol * 1_000_000_000n;
-    fireEvent.change(screen.getByRole('combobox'), { target: { value: String(amount) } });
+    fireEvent.click(amountRadio(sol));
     await act(async () => fireEvent.click(screen.getByRole('button', { name: t.envelopeConfirm })));
     expect(w.deposit).toHaveBeenCalledExactlyOnceWith(amount, signer, { expectedFee: amount / 100n });
     expect(w.planDeposit).not.toHaveBeenCalled();
@@ -103,7 +107,7 @@ describe('single-denomination envelope top-up', () => {
       const balance = w.balance();
       w.balance.mockReturnValue({ ...balance, v2: { ...balance.v2, ready: 5_000_000_000n, lamports: 5_000_000_000n } });
       renderWith(<FreeAmountTopUp onSend={onSend} />, w);
-      fireEvent.change(screen.getByRole('combobox'), { target: { value: '1000000000' } });
+      fireEvent.click(amountRadio(1));
       fireEvent.click(screen.getByRole('button', { name: t.envelopeConfirm }));
       const notice = screen.getByRole('status');
       expect(notice).toHaveAttribute('data-phase', 'pending');
@@ -164,7 +168,7 @@ describe('single-denomination envelope top-up', () => {
     const balance = w.balance();
     w.balance.mockReturnValue({ ...balance, v2: { ...balance.v2, ready: 990_000_000n, lamports: 990_000_000n } });
     renderWith(<FreeAmountTopUp onSend={onSend} />, w);
-    fireEvent.change(screen.getByRole('combobox'), { target: { value: '1000000000' } });
+    fireEvent.click(amountRadio(1));
     await act(async () => fireEvent.click(screen.getByRole('button', { name: t.envelopeConfirm })));
     expect(screen.getByRole('alert')).toHaveTextContent(en.v2.app.syncFailedNetwork);
     expect(screen.getByRole('status')).toHaveAttribute('data-phase', 'paused');
@@ -182,7 +186,7 @@ describe('single-denomination envelope top-up', () => {
     expect(onSend).not.toHaveBeenCalled();
     expect(screen.getByText(t.envelopeSpent)).toBeVisible();
     fireEvent.click(screen.getByRole('button', { name: t.envelopeNew }));
-    expect(screen.getByRole('combobox')).toHaveValue('');
+    expect(screen.queryByRole('radio', { checked: true })).toBeNull();
     expect(w.deposit).toHaveBeenCalledOnce();
   });
 
@@ -191,14 +195,14 @@ describe('single-denomination envelope top-up', () => {
     const sizes = [1n, 5n, 10n, 20n, 50n, 100n];
     const w = { ...wallet(), poolParams: () => sixDoorParams };
     renderWith(<FreeAmountTopUp />, w);
-    const select = screen.getByRole('combobox') as HTMLSelectElement;
-    expect(Array.from(select.options).slice(1).map(o => o.textContent)).toEqual(sizes.map(sol => `${sol} SOL`));
+    expect(screen.getAllByRole('radio')).toHaveLength(sizes.length);
+    for (const sol of sizes) expect(amountRadio(sol)).toBeEnabled();
     for (const sol of [2n, 3n, 4n]) {
-      fireEvent.change(select, { target: { value: String(sol * 1_000_000_000n) } });
+      expect(screen.queryByRole('radio', { name: `${sol} SOL` })).toBeNull();
       expect(screen.getByRole('button', { name: t.envelopeConfirm })).toBeDisabled();
     }
     expect(w.deposit).not.toHaveBeenCalled();
-    fireEvent.change(select, { target: { value: '5000000000' } });
+    fireEvent.click(amountRadio(5));
     expect(screen.getByText(t.legacyFunding)).toBeVisible();
     expect(screen.getByText(t.fee.replace('{fee}', '0.05').replace('{pct}', '1').replace('{net}', '4.95'))).toBeVisible();
     expect(screen.queryByTestId('envelope-net-quote')).toBeNull();
@@ -219,7 +223,7 @@ describe('single-denomination envelope top-up', () => {
     for (const [flag, w] of [['0', ready], ['1', wallet()]] as const) {
       vi.stubEnv('NEXT_PUBLIC_STYX_FIXED_ENVELOPES', flag);
       const view = renderWith(<FreeAmountTopUp />, w);
-      expect(screen.getByRole('combobox')).toBeDisabled();
+      expect(screen.getByRole('group')).toBeDisabled();
       expect(screen.getByRole('alert')).toHaveTextContent(t.envelopeUnavailable);
       expect(screen.queryByLabelText(t.amountLabel)).toBeNull();
       expect(screen.getByRole('button', { name: t.envelopeConfirm })).toBeDisabled();
@@ -228,7 +232,7 @@ describe('single-denomination envelope top-up', () => {
     vi.stubEnv('NEXT_PUBLIC_STYX_FIXED_ENVELOPES', '1');
     for (const [w, sign] of [[ready, null], [{ ...wallet({ blockNewNotes: true }), poolParams: ready.poolParams }, signer]] as const) {
       const view = renderWith(<FreeAmountTopUp />, w, sign);
-      fireEvent.change(screen.getByRole('combobox'), { target: { value: '1000000000' } });
+      fireEvent.click(amountRadio(1));
       expect(screen.getByRole('button', { name: t.envelopeConfirm })).toBeDisabled();
       expect(screen.queryByRole('checkbox')).toBeNull();
       expect(w.deposit).not.toHaveBeenCalled();
@@ -240,7 +244,7 @@ describe('single-denomination envelope top-up', () => {
     vi.stubEnv('NEXT_PUBLIC_STYX_FIXED_ENVELOPES', '1');
     const w = { ...wallet(), poolParams: vi.fn(() => ({ ...envelopeParams, depositFeeBps: 0n })) };
     renderWith(<FreeAmountTopUp />, w);
-    fireEvent.change(screen.getByRole('combobox'), { target: { value: '5000000000' } });
+    fireEvent.click(amountRadio(5));
     expect(screen.getByText(t.netFee.replace('{fee}', '0'))).toBeVisible();
     w.poolParams.mockReturnValue(envelopeParams);
     await act(async () => fireEvent.click(screen.getByRole('button', { name: t.envelopeConfirm })));
