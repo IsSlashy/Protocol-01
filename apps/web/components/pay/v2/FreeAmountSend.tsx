@@ -5,7 +5,7 @@ import { Loader2 } from "lucide-react";
 import QRCode from "react-qr-code";
 import { useT } from "@/i18n";
 import { usePayV2 } from "@/lib/pay-v2/wire";
-import type { EnvelopeDelivery, PaymentPlan, PreparedPayment, SendResult, Payee } from "@/lib/pay-v2/core";
+import type { EnvelopeDelivery, GuardVerdict, PaymentPlan, PreparedPayment, SendResult, Payee } from "@/lib/pay-v2/core";
 import { checkFreeAmount, EXIT_GRID_LAMPORTS, formatSol, parseRecipient, requestAmount } from "@/lib/pay-v2/amount";
 import SuccessBurst from "../SuccessBurst";
 import { errorKey, isBackupRefusal } from "@/lib/pay-v2/errors";
@@ -24,6 +24,18 @@ import { isRecipientClaimAddress, isRecipientClaimFragment, sealRecipientClaim }
 
 /** WP10d point 58: the first standard part leaves at a random moment of this span (the page stays open) */
 export const DILUTED_SPREAD_SECONDS = EXIT_SPREAD_SECONDS;
+
+const guardReasonCopy: Record<string, string> = {
+  crowd: "crowd", timing: "timing", "top-up-sum": "sum", "top-up-combo": "sum", "exit-crowd": "exits",
+  "payee-edge": "linkedAddress", "self-link": "linkedAddress", "funders-unknown": "unknownFunders",
+  "exchange-inflow": "exchange", "exact-exit": "distinctAmount", "request-time": "requestTiming", "guard-data": "guardData",
+};
+
+function holdFrom(error: unknown): GuardVerdict | null {
+  if (typeof error !== "object" || !error || !("name" in error) || error.name !== "GuardHoldError" || !("verdict" in error)) return null;
+  const guard = error.verdict as GuardVerdict | undefined;
+  return guard && Array.isArray(guard.reasons) ? guard : null;
+}
 
 /** A public Styx address or its /pay link. Validate the hybrid key before planning a payment. */
 function directRecipient(text: string) {
@@ -97,6 +109,8 @@ export default function FreeAmountSend({
   const [copied, setCopied] = useState(false);
   const [shared, setShared] = useState(false);
   const [discreetChosen, setDiscreetChosen] = useState(false);
+  const [guardCheck, setGuardCheck] = useState(0);
+  const [refusal, setRefusal] = useState<{ plan: PaymentPlan; guard: GuardVerdict } | null>(null);
   const [prepared, setPrepared] = useState<PreparedPayment | null>(null);
   const [proving, setProving] = useState(false);
   const [sending, setSending] = useState(false);
@@ -198,7 +212,7 @@ export default function FreeAmountSend({
 
   // The plan's whole input as one string, so the plan is redone only when the payment itself changes.
   // a running scheduled send carries the payment alone: no second, direct plan once its deposit lands
-  const planKey = check.ok && recipient && !alert && !short && !syncWait && !scheduled && (!envelopeProfile || spendable !== null) ? JSON.stringify({ a: check.lamports.toString(), to: recipient }) : null;
+  const planKey = check.ok && recipient && !alert && !short && !syncWait && !scheduled && (!envelopeProfile || (canIssueEnvelope && spendable !== null)) ? JSON.stringify({ a: check.lamports.toString(), to: recipient }) : null;
   const planned = useMemo((): { plan: PaymentPlan } | { error: string } | null => {
     if (!wallet || !planKey) return null;
     const { a, to } = JSON.parse(planKey) as { a: string; to: Payee };
@@ -207,7 +221,7 @@ export default function FreeAmountSend({
     } catch (e) {
       return { error: t(errorKey(e, "generic")) };
     }
-  }, [wallet, planKey, envelopeProfile, t]);
+  }, [wallet, planKey, envelopeProfile, t, guardCheck]);
 
   // The first send on this device opens the create or unlock dialog (point 8) once the payment is fully typed.
   const scheduleReady = short && !!recipient && !alert;
@@ -217,12 +231,27 @@ export default function FreeAmountSend({
   const route = safe(() => wallet?.route?.() ?? null);
   const plan = planned && "plan" in planned ? planned.plan : null;
   const usable = plan && plan.route.route === "v2" ? plan : null;
-  const verdict = usable?.guard.verdict ?? null;
+  const strictRefusal = usable && refusal?.plan === usable ? refusal.guard : null;
+  const guard = strictRefusal ?? usable?.guard;
+  const verdict = guard?.verdict ?? null;
   // Point 82 (founder 2026-10-07): the SENDER never waits. The core gives every send the verdict 'send', with the
   // notice when the crowd is small (the receiver could match it by time); only the user's OWN withdrawal (to the
   // connected wallet, an earlier exit wallet, or a deposit wallet or its funders) can still be held, and only it
   // carries the exact-amount check and the shifted withdrawal (pool-core wallet/core.ts guardFor, linkChecks).
-  const held = verdict === "hold";
+  const strictBlocked = !!(envelopeProfile && usable && (strictRefusal || verdict !== "send" ||
+    guard?.notice || guard?.reasons.some(reason => reason.blocking) || usable.selfLink || usable.exactExit || usable.requestTime));
+  const held = verdict === "hold" || strictBlocked;
+  const reasons = new Set((guard?.reasons ?? []).filter(r => r.blocking).map(r => guardReasonCopy[r.code] ?? "unknown"));
+  if (usable?.selfLink) reasons.add(usable.selfLink.kind === "funders-unknown" ? "unknownFunders" : "linkedAddress");
+  if (usable?.exactExit) reasons.add("distinctAmount");
+  if (usable?.requestTime) reasons.add("requestTiming");
+  if (!reasons.size) reasons.add(verdict === "discreet" ? "projected" : "unknown");
+  useEffect(() => {
+    if (!strictBlocked || !wallet) return;
+    return wallet.on(event => {
+      if (event.kind === "syncState" && safe(() => wallet.syncState?.().phase) === "synced") setGuardCheck(n => n + 1);
+    });
+  }, [wallet, strictBlocked]);
   // Point 87: the funders whose deposits could cover the amount plus fees (the guard's crowd check, the sender included);
   // when few, the receiver could also find the sender by the amount. A notice only, no hold.
   const amountCrowd = usable?.guard.reasons.find((r) => r.code === "crowd" && r.blocking && r.crowd !== undefined)?.crowd ?? null;
@@ -242,14 +271,19 @@ export default function FreeAmountSend({
     let pp: PreparedPayment | null = null;
     setError(null);
     setProving(true);
-    const opts = conf.self || conf.exact ? { confirmSelfLink: conf.self || undefined, confirmExactExit: conf.exact || undefined } : undefined;
+    const opts = !envelopeProfile && (conf.self || conf.exact) ? { confirmSelfLink: conf.self || undefined, confirmExactExit: conf.exact || undefined } : undefined;
     (opts ? wallet.prepare(usable, opts) : wallet.prepare(usable))
       .then((p) => {
         if (cancelled) return p.cancel();
         pp = p;
         setPrepared(p);
       })
-      .catch((e) => !cancelled && setError(t("v2.send.planError").replace("{reason}", t(errorKey(e, "generic")))))
+      .catch((e) => {
+        if (cancelled) return;
+        const denial = envelopeProfile && holdFrom(e);
+        if (denial) setRefusal({ plan: usable, guard: denial });
+        else setError(t("v2.send.planError").replace("{reason}", t(errorKey(e, "generic"))));
+      })
       .finally(() => !cancelled && setProving(false));
     return () => {
       cancelled = true;
@@ -257,10 +291,10 @@ export default function FreeAmountSend({
       setPrepared(null);
       setProving(false);
     };
-  }, [wallet, usable, t, blocked, held, conf.self, conf.exact]);
+  }, [wallet, usable, t, blocked, held, conf.self, conf.exact, envelopeProfile]);
 
   async function withdrawInParts() {
-    if (!wallet?.exitDiluted || !usable || usable.to.kind !== "address" || !usable.dilution) return;
+    if (envelopeProfile || !wallet?.exitDiluted || !usable || usable.to.kind !== "address" || !usable.dilution) return;
     const n = usable.dilution.pieces.length;
     setDiluted({ n, k: 0, startsAt: null, done: false });
     onBusyChange?.(true);
@@ -283,7 +317,7 @@ export default function FreeAmountSend({
     }
   }
 
-  const discreet = verdict === "discreet" || (verdict === "send" && discreetChosen);
+  const discreet = !envelopeProfile && (verdict === "discreet" || (verdict === "send" && discreetChosen));
   const canSend = !!wallet && !!prepared && !!usable && (!envelopeProfile || prepared.plan === usable)
     && !held && !sending && !alert && !blocked && !diluted;
 
@@ -291,7 +325,7 @@ export default function FreeAmountSend({
   // core's withdraw waits for the exit guard until a time limit it draws (8 to 12 minutes); nothing is proved or sent
   // while it waits, and Cancel stops it.
   const [withdrawing, setWithdrawing] = useState<{ leavesBy: number | null; ctl: AbortController } | null>(null);
-  const canWithdraw = !!wallet?.withdraw && !!usable && usable.to.kind === "address" && held && !sending && !alert && !blocked && !diluted && !withdrawing;
+  const canWithdraw = !envelopeProfile && !!wallet?.withdraw && !!usable && usable.to.kind === "address" && held && !sending && !alert && !blocked && !diluted && !withdrawing;
 
   async function withdrawHeld() {
     if (!wallet?.withdraw || !usable || usable.to.kind !== "address" || !canWithdraw) return;
@@ -345,12 +379,13 @@ export default function FreeAmountSend({
 
   async function submit() {
     if (!wallet || !usable || !prepared || !canSend || sendingRef.current) return;
-    if (fixedEnvelope && (!delivery || !safe(() => {
+    if (envelopeProfile && !safe(() => {
       const current = wallet.poolParams();
-      return canIssueEnvelope && isFixedEnvelopePool(current) &&
-        envelopeAmount(delivery.faceSol, current, direct ? "direct" : "claim") === usable.amount &&
+      if (!canIssueEnvelope || !isFixedEnvelopePool(current)) return false;
+      if (!fixedEnvelope) return usable.to.kind === "address";
+      return !!delivery && envelopeAmount(delivery.faceSol, current, direct ? "direct" : "claim") === usable.amount &&
         (!direct || (usable.to.kind === "static" && usable.to.text === delivery.recipient));
-    }))) {
+    })) {
       setError(t("v2.send.envelopeUnavailable"));
       return;
     }
@@ -366,7 +401,9 @@ export default function FreeAmountSend({
       sentRef.current = true;
       finishDelivery(result, usable.amount, delivery);
     } catch (e) {
-      setError(t("v2.send.failed").replace("{reason}", t(errorKey(e, "sendGeneric"))));
+      const denial = envelopeProfile && holdFrom(e);
+      if (denial) setRefusal({ plan: usable, guard: denial });
+      else setError(t("v2.send.failed").replace("{reason}", t(errorKey(e, "sendGeneric"))));
       setBackupRefused(isBackupRefusal(e));
     } finally {
       sendingRef.current = false;
@@ -428,31 +465,10 @@ export default function FreeAmountSend({
 
   function runSchedule(to: Payee, amountLamports: bigint, pieces: bigint[], saved?: { envelope?: EnvelopeDelivery }) {
     if (!wallet || !depositor) return;
-    const selected = saved?.envelope;
     const currentPool = safe(() => wallet.poolParams());
-    const privateOnly = envelopeProfile || (!!currentPool && isFixedEnvelopePool(currentPool)) || !!selected;
-    if (privateOnly && (!saved || pieces.length > 0)) return;
-    if (to.kind === "claim" && !currentPool) {
+    if (envelopeProfile || saved?.envelope || (currentPool && isFixedEnvelopePool(currentPool)) || (to.kind === "claim" && !currentPool)) {
       setError(t("v2.send.envelopeSchedule"));
       return;
-    }
-    const validateEnvelope = () => {
-      const current = wallet.poolParams();
-      if (!isFixedEnvelopePool(current)) throw new Error("Envelope profile unavailable");
-      if (to.kind === "address" && !selected) return;
-      if (!canIssueEnvelope || !selected || (to.kind !== "claim" && to.kind !== "static")) throw new Error("Invalid envelope delivery");
-      const addressMatches = to.kind === "static" ? directRecipient(selected.recipient)?.text === to.text : isRecipientClaimAddress(selected.recipient);
-      if (!addressMatches || envelopeAmount(selected.faceSol, current, to.kind === "static" ? "direct" : "claim") !== amountLamports) {
-        throw new Error("Envelope amount or recipient changed");
-      }
-    };
-    if (privateOnly) {
-      try {
-        validateEnvelope();
-      } catch {
-        setError(t("v2.send.envelopeSchedule"));
-        return;
-      }
     }
     setError(null);
     onBusyChange?.(true);
@@ -463,12 +479,11 @@ export default function FreeAmountSend({
       to,
       amountLamports,
       pieces,
-      validateEnvelope: privateOnly ? validateEnvelope : undefined,
       onState: (state) => {
         setSchedule(state.phase === "sent" ? { ...state, claimLink: undefined } : state);
         if (state.phase === "sent") {
           sentRef.current = true;
-          finishDelivery({ planId: "scheduled", attempts: 1, slot: state.slot, claimLink: state.claimLink }, amountLamports, selected);
+          finishDelivery({ planId: "scheduled", attempts: 1, slot: state.slot, claimLink: state.claimLink }, amountLamports);
         }
       },
     });
@@ -644,6 +659,7 @@ export default function FreeAmountSend({
         disabled={busy}
         onChange={setAmountText}
       />}
+      {envelopeProfile && !fixedEnvelope && !canIssueEnvelope && <p role="alert" className={WARN}>{t("v2.send.envelopeUnavailable")}</p>}
       {!fixedEnvelope && maxAmount !== null && (
         <button
           type="button"
@@ -672,7 +688,7 @@ export default function FreeAmountSend({
               disabled={busy}
               className={INPUT}
             />
-            {depositSigner && (
+            {depositSigner && !envelopeProfile && (
               <button
                 type="button"
                 onClick={() => setToText(depositSigner.address)}
@@ -720,17 +736,29 @@ export default function FreeAmountSend({
       {planned && "error" in planned && <p className="text-sm text-p01-red">{t("v2.send.planError").replace("{reason}", planned.error)}</p>}
       {plan && plan.route.route !== "v2" && <p className={WARN}>{t("v2.send.refused")}</p>}
 
-      {usable && usable.guard.notice && (
+      {!envelopeProfile && usable && usable.guard.notice && (
         <p className="text-xs text-p01-text-muted" data-testid="v2-guard-notice">
           {t("v2.send.smallCrowd").replace("{entered}", countPhrase(t, usable.guard.crowd, "v2.send.enteredOne", "v2.send.enteredMany"))}
         </p>
       )}
-      {usable && usable.guard.notice && amountCrowd !== null && (
+      {!envelopeProfile && usable && usable.guard.notice && amountCrowd !== null && (
         <p className="text-xs text-p01-text-muted" data-testid="v2-guard-amount-notice">
           {t("v2.send.smallAmountCrowd").replace("{n}", String(amountCrowd))}
         </p>
       )}
-      {usable && held && (
+      {strictBlocked && (
+        <div className={WARN} role="status" data-testid="v2-guard-hold">
+          <p className="font-medium">{t("v2.send.strictHold")}</p>
+          <ul className="mt-1 list-disc pl-4">{Array.from(reasons, key => <li key={key}>{t(`v2.guardReasons.${key}`)}</li>)}</ul>
+          <p className="mt-1">{t("v2.send.strictAvailability")}</p>
+          <button type="button" className="btn-secondary mt-2" disabled={sending} onClick={() => {
+            setError(null);
+            wallet?.resync?.();
+            setGuardCheck(n => n + 1);
+          }}>{t("v2.send.strictRecheck")}</button>
+        </div>
+      )}
+      {!envelopeProfile && usable && held && (
         <p className={WARN} data-testid="v2-guard-hold">
           {t("v2.send.hold").replace("{entered}", countPhrase(t, usable.guard.crowd, "v2.send.enteredOne", "v2.send.enteredMany")).replace("{threshold}", String(usable.guard.threshold))}{" "}
           {usable.guard.waitSeconds === null
@@ -739,7 +767,7 @@ export default function FreeAmountSend({
           {!withdrawing && t("v2.send.holdAdvice")}
         </p>
       )}
-      {usable && held && wallet?.withdraw && (
+      {!envelopeProfile && usable && held && wallet?.withdraw && (
         // point 84: the short notice when few others withdrew (or entered), before the click
         <p className="text-xs text-p01-text-muted" data-testid="v2-own-cap">
           {t(usable.guard.reasons.some((r) => r.code === "exit-crowd" && r.blocking) ? "v2.send.ownCapExits" : "v2.send.ownCapCrowd")}
@@ -753,12 +781,12 @@ export default function FreeAmountSend({
             : t("v2.send.ownLeaving").replace("{wait}", formatWait(Math.max(0, withdrawing.leavesBy - Math.floor(Date.now() / 1000))))}
         </p>
       )}
-      {usable?.guard.youngNote && (
+      {!strictBlocked && usable?.guard.youngNote && (
         <p className={WARN} data-testid="v2-young">
           {t("v2.send.young").replace("{entered}", countPhrase(t, usable.guard.crowd, "v2.send.enteredOne", "v2.send.enteredMany"))}
         </p>
       )}
-      {usable?.selfLink && needSelf && (
+      {!envelopeProfile && usable?.selfLink && needSelf && (
         <div role="alertdialog" aria-labelledby="v2-self-title" className={WARN} data-testid="v2-self-link">
           {usable.selfLink.kind === "funders-unknown" ? (
             // fix3: the funders of a deposit wallet could not be read: the check did not run, said plainly, never a pass
@@ -782,7 +810,7 @@ export default function FreeAmountSend({
           </div>
         </div>
       )}
-      {usable?.exactExit && needExact && !diluted && (
+      {!envelopeProfile && usable?.exactExit && needExact && !diluted && (
         <div role="alertdialog" aria-labelledby="v2-exact-title" className={WARN} data-testid="v2-exact-exit">
           <p id="v2-exact-title" className="font-medium">{t("v2.links.exactTitle")}</p>
           <p>{t(usable.exactExit === "equals-received" ? "v2.links.exactReceived" : "v2.links.exactNotStandard").replace("{amount}", formatSol(usable.amount))}</p>
@@ -821,7 +849,7 @@ export default function FreeAmountSend({
               : t("v2.links.exactRunning").replace("{k}", String(diluted.k)).replace("{n}", String(diluted.n))}
         </p>
       )}
-      {usable?.requestTime && (
+      {!envelopeProfile && usable?.requestTime && (
         <div className={WARN} data-testid="v2-request-time">
           <p>{t("v2.links.requestTime").replace("{deposited}", countPhrase(t, usable.requestTime.othersSince, "v2.links.depositedOne", "v2.links.depositedMany"))}</p>
           <button type="button" className="btn-secondary mt-2" onClick={() => { setToText(""); setAmountText(""); }}>
@@ -841,7 +869,7 @@ export default function FreeAmountSend({
       )}
       {usable && <p className="text-xs text-p01-text-dim">{t("v2.send.fee").replace("{fee}", formatSol(usable.fee))}</p>}
 
-      {verdict === "send" && (
+      {!envelopeProfile && verdict === "send" && (
         <label className="flex items-center gap-2 text-xs text-p01-text-muted">
           <input type="checkbox" checked={discreetChosen} onChange={(e) => setDiscreetChosen(e.target.checked)} disabled={sending} />
           {t("v2.send.discreetToggle")}
@@ -854,7 +882,7 @@ export default function FreeAmountSend({
           <Loader2 className="h-3.5 w-3.5 animate-spin" /> {t("v2.send.proving")}
         </p>
       )}
-      {prepared && !sending && <p className="text-xs text-p01-cyan">{t("v2.send.ready")}</p>}
+      {prepared && !sending && !strictBlocked && <p className="text-xs text-p01-cyan">{t("v2.send.ready")}</p>}
 
       {feeOnly && !fixedEnvelope && !running && maxAmount !== null && (
         <div className={WARN} data-testid="v2-fee-only">
@@ -919,7 +947,7 @@ export default function FreeAmountSend({
         <button type="button" className="btn-secondary w-full" onClick={() => withdrawing.ctl.abort()} data-testid="v2-own-cancel">
           {t("v2.schedule.cancel")}
         </button>
-      ) : held && wallet?.withdraw ? (
+      ) : !envelopeProfile && held && wallet?.withdraw ? (
         <button type="button" onClick={() => void withdrawHeld()} disabled={!canWithdraw} className={PRIMARY} data-testid="v2-own-withdraw">
           {t("v2.send.withdraw")}
         </button>
@@ -937,7 +965,7 @@ export default function FreeAmountSend({
       )}
       {sending && catchingUp && !processing && (
         <p className="text-xs text-p01-text-dim" role="status" data-testid="v2-catching-up">
-          {t("v2.send.catchingUp")}
+          {t(envelopeProfile ? "v2.send.strictCatchingUp" : "v2.send.catchingUp")}
         </p>
       )}
       {wallet &&

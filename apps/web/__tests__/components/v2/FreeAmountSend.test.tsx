@@ -279,7 +279,7 @@ describe('fixed-denomination payment links', () => {
     }
   });
 
-  it('resumes only a schedule that carries the checked face value and original encryption address', async () => {
+  it('keeps every saved envelope paused, including one with valid delivery details', async () => {
     vi.stubEnv('NEXT_PUBLIC_STYX_FIXED_ENVELOPES', '1');
     const gross = 2_000_650_000n;
     const native = nativeClaim(gross);
@@ -290,15 +290,10 @@ describe('fixed-denomination payment links', () => {
       w.shortLink = vi.fn();
       const signer = { address: ADDRESS, sendDeposit: vi.fn() };
       const view = render(<PayV2Context.Provider value={{ wallet: w, depositSigner: signer }}><FreeAmountSend /></PayV2Context.Provider>);
-      if (envelope?.faceSol === 2) {
-        const url = (await screen.findByTestId('v2-claim-url')).textContent!;
-        expect(openRecipientClaim(url.split('#')[1], recipientSeed)).toBe(native);
-        expect(w.send).toHaveBeenCalledOnce();
-      } else {
-        await screen.findByText(s.envelopeSchedule);
-        expect(w.planPayment).not.toHaveBeenCalled();
-        expect(w.send).not.toHaveBeenCalled();
-      }
+      await screen.findByText(s.envelopeSchedule);
+      expect(w.planPayment).not.toHaveBeenCalled();
+      expect(w.prepare).not.toHaveBeenCalled();
+      expect(w.send).not.toHaveBeenCalled();
       expect(w.shortLink).not.toHaveBeenCalled();
       expect(w.scheduleStore.save).not.toHaveBeenCalled();
       expect(w.deposit).not.toHaveBeenCalled();
@@ -306,6 +301,82 @@ describe('fixed-denomination payment links', () => {
       expect(document.body.innerHTML).not.toContain(native);
       view.unmount();
     }
+  });
+
+  it.each(['private', 'withdrawal'] as const)('requires a current decision and a separate send click for a strict %s', async kind => {
+    vi.stubEnv('NEXT_PUBLIC_STYX_FIXED_ENVELOPES', '1');
+    const guard: GuardVerdict = { ...SEND, verdict: 'discreet', waitSeconds: 150, reasons: [] };
+    const w = envelopeWallet(guard);
+    w.withdraw = vi.fn();
+    w.resync = vi.fn();
+    renderSend(w);
+    if (kind === 'withdrawal') {
+      fireEvent.click(screen.getByRole('button', { name: s.envelopeWithdraw }));
+      fireEvent.change(amountField(), { target: { value: '0.4' } });
+      fireEvent.change(toField(), { target: { value: ADDRESS } });
+    } else {
+      fireEvent.change(screen.getByRole('combobox'), { target: { value: '1' } });
+      fireEvent.change(screen.getByLabelText(s.envelopeRecipient), { target: { value: envelopeAddress } });
+    }
+    expect(await screen.findByText(en.v2.guardReasons.projected)).toBeVisible();
+    expect(screen.getByText(s.strictAvailability)).toBeVisible();
+    expect(sendButton()).toBeDisabled();
+    expect(screen.queryByTestId('v2-own-withdraw')).toBeNull();
+    expect(screen.queryByTestId('v2-own-cap')).toBeNull();
+    expect(screen.queryByText(s.discreetLine)).toBeNull();
+    expect(screen.queryByText(s.discreetToggle)).toBeNull();
+    expect(w.prepare).not.toHaveBeenCalled();
+    guard.verdict = 'hold';
+    guard.reasons = [{ code: 'timing', blocking: true, detail: '' }, { code: 'crowd', blocking: true, detail: '' }];
+    fireEvent.click(screen.getByRole('button', { name: s.strictRecheck }));
+    expect(await screen.findByText(en.v2.guardReasons.timing)).toBeVisible();
+    expect(screen.getByText(en.v2.guardReasons.crowd)).toBeVisible();
+    expect(w.prepare).not.toHaveBeenCalled();
+    guard.verdict = 'send';
+    guard.reasons = [];
+    fireEvent.click(screen.getByRole('button', { name: s.strictRecheck }));
+    await waitFor(() => expect(sendButton()).toBeEnabled());
+    expect(w.prepare).toHaveBeenCalledOnce();
+    expect(w.send).not.toHaveBeenCalled();
+    expect(w.withdraw).not.toHaveBeenCalled();
+  });
+
+  it('offers no self-link, exact-amount or split-withdrawal override in the envelope profile', async () => {
+    vi.stubEnv('NEXT_PUBLIC_STYX_FIXED_ENVELOPES', '1');
+    const w = envelopeWallet();
+    const plan = w.planPayment;
+    w.planPayment = o => ({ ...plan(o), selfLink: { kind: 'funder', address: ADDRESS }, exactExit: 'equals-received',
+      dilution: { pieces: [10n], total: 10n, topUp: 0n, kept: 0n, noOtherBalance: true } });
+    w.withdraw = vi.fn();
+    w.exitDiluted = vi.fn();
+    renderSend(w);
+    fireEvent.click(screen.getByRole('button', { name: s.envelopeWithdraw }));
+    fireEvent.change(amountField(), { target: { value: '0.4' } });
+    fireEvent.change(toField(), { target: { value: ADDRESS } });
+    expect(await screen.findByText(en.v2.guardReasons.linkedAddress)).toBeVisible();
+    expect(screen.getByText(en.v2.guardReasons.distinctAmount)).toBeVisible();
+    expect(screen.queryByText(en.v2.links.exactForce)).toBeNull();
+    expect(screen.queryByText(en.v2.links.selfConfirm)).toBeNull();
+    expect(screen.queryByText(en.v2.links.exactParts)).toBeNull();
+    expect(sendButton()).toBeDisabled();
+    expect(w.prepare).not.toHaveBeenCalled();
+    expect(w.withdraw).not.toHaveBeenCalled();
+  });
+
+  it('shows the fresh blocking reason if the guard refuses at the send click', async () => {
+    vi.stubEnv('NEXT_PUBLIC_STYX_FIXED_ENVELOPES', '1');
+    const w = envelopeWallet();
+    w.send = vi.fn().mockRejectedValue(Object.assign(new Error('private diagnostic'), { name: 'GuardHoldError',
+      verdict: { ...SEND, verdict: 'hold', reasons: [{ code: 'payee-edge', blocking: true, detail: 'private diagnostic' }] } }));
+    renderSend(w);
+    fireEvent.change(screen.getByRole('combobox'), { target: { value: '1' } });
+    fireEvent.change(screen.getByLabelText(s.envelopeRecipient), { target: { value: envelopeAddress } });
+    await waitFor(() => expect(sendButton()).toBeEnabled());
+    fireEvent.click(sendButton());
+    expect(await screen.findByText(en.v2.guardReasons.linkedAddress)).toBeVisible();
+    expect(sendButton()).toBeDisabled();
+    expect(screen.queryByText('private diagnostic')).toBeNull();
+    expect(w.send).toHaveBeenCalledOnce();
   });
 
   it('does not share a malformed claim returned after confirmation', async () => {

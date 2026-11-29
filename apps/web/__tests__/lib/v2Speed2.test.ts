@@ -191,6 +191,7 @@ describe('a scheduled send whose maturity shows 0 s left (item 6)', () => {
   it('naps the recheck (the sync wakes it), it does not ask the core again at once', async () => {
     let plans = 0;
     const wallet = {
+      poolParams: () => ({ F: 650_000n, V_min: 2_250_000n, V_exit: 1_600_000n, C_note: 10_000_000_000n, doors: [] }),
       planPayment: () => { plans++; throw Object.assign(new Error('insufficient'), { code: 'insufficient' }); },
       balance: () => ({ totalLamports: 0n, v1: { notes: [], lamports: 0n }, v2: { ready: 0n, maturing: [{ id: 'n', v: 1n, secondsLeft: 0, crowd: 0 }], lamports: 1n }, backup: {} }),
       on: () => () => {},

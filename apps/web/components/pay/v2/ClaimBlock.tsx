@@ -81,6 +81,7 @@ export default function ClaimBlock(props: {
   const sealed = fragment && isRecipientClaimFragment(fragment) ? fragment : null;
   const link = sealed ? (opened?.sealed === sealed ? readClaimLink(opened.claim) : null) : readClaimLink(text);
   const envelopePool = !!params && isFixedEnvelopePool(params);
+  const strict = envelopePool || process.env.NEXT_PUBLIC_STYX_FIXED_ENVELOPES === "1";
   const expired = !!link && props.slot !== null && props.slot > link.tExp;
   const needsSetup = !!setup && safeState(setup) !== "ready";
   // what the claim credits (null until the pool's config is read); 0 = too small, nothing would be kept
@@ -220,11 +221,11 @@ export default function ClaimBlock(props: {
       )}
       {expired && (
         <p className={WARN} data-testid="v2-claim-expired">
-          {t("v2.claim.expired")}
+          {t(strict ? "v2.claim.strictExpired" : "v2.claim.expired")}
         </p>
       )}
       {link && !expired && props.slot !== null && (
-        <p className="text-xs text-p01-text-dim">{t("v2.claim.expires").replace("{wait}", formatWait(slotsToSeconds(link.tExp - props.slot)))}</p>
+        <p className="text-xs text-p01-text-dim">{t(strict ? "v2.claim.strictExpires" : "v2.claim.expires").replace("{wait}", formatWait(slotsToSeconds(link.tExp - props.slot)))}</p>
       )}
       <button type="button" onClick={() => void claim()} disabled={!canClaim} aria-busy={busy || undefined} className={PRIMARY}>
         {busy && <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />}
@@ -237,7 +238,7 @@ export default function ClaimBlock(props: {
       )}
       {busy && catchingUp && (
         <p role="status" className="text-xs text-p01-text-muted" data-testid="v2-claim-catching-up">
-          {t("v2.claim.catchingUp")}
+          {t(strict ? "v2.send.strictCatchingUp" : "v2.claim.catchingUp")}
         </p>
       )}
       {error && <p className="text-sm text-p01-red">{error}</p>}
