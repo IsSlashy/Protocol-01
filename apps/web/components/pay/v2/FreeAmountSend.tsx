@@ -1,7 +1,8 @@
 "use client";
 
-import { useEffect, useMemo, useRef, useState } from "react";
-import { Loader2 } from "lucide-react";
+import { useEffect, useId, useMemo, useRef, useState } from "react";
+import { Check, Loader2, Mail, Search, X } from "lucide-react";
+import styles from "./EnvelopePicker.module.css";
 import QRCode from "react-qr-code";
 import { useT } from "@/i18n";
 import { usePayV2 } from "@/lib/pay-v2/wire";
@@ -47,6 +48,60 @@ function directRecipient(text: string) {
     ml_kem768_x25519.encapsulate(decodeStatic(to.text).pk).sharedSecret.fill(0);
     return to;
   } catch { return null; }
+}
+
+function EnvelopePicker({ notes, numbers, selected, onSelect, disabled }: {
+  notes: { id: string; faceSol: number }[];
+  numbers: ReadonlyMap<string, number>;
+  selected?: string;
+  onSelect(id: string | null): void;
+  disabled: boolean;
+}) {
+  const t = useT();
+  const group = useId();
+  const [filter, setFilter] = useState("");
+  const search = useRef<HTMLInputElement>(null);
+  const searchable = notes.length > 8 && notes.some(n => n.faceSol !== notes[0].faceSol);
+  const visible = searchable && filter ? notes.filter(n => String(n.faceSol) === filter) : notes;
+  useEffect(() => { if (!searchable) setFilter(""); }, [searchable]);
+
+  function filterBy(value: string) {
+    setFilter(value);
+    if (value && selected && !notes.some(n => n.id === selected && String(n.faceSol) === value)) onSelect(null);
+  }
+
+  return <fieldset disabled={disabled || !notes.length} className={styles.picker}>
+    <legend className={styles.legend}>{t("v2.send.envelopeFace")}
+      {notes.length > 0 && <span className={styles.count} aria-hidden="true">{notes.length}</span>}
+    </legend>
+    {searchable && <div className={styles.search}>
+      <Search size={16} aria-hidden="true" />
+      <input ref={search} type="text" inputMode="numeric" autoComplete="off" value={filter}
+        aria-label={t("v2.send.envelopeFilter")} placeholder={t("v2.send.envelopeFilter")}
+        onChange={event => filterBy(event.target.value.trim())}
+        onKeyDown={event => { if (event.key === "Escape" && filter) { event.preventDefault(); filterBy(""); } }} />
+      {filter && <button type="button" aria-label={t("v2.send.envelopeFilterClear")}
+        onClick={() => { filterBy(""); search.current?.focus(); }}><X size={16} aria-hidden="true" /></button>}
+    </div>}
+    {visible.length > 0 && <div className={styles.grid}>
+      {visible.map(note => {
+        const number = String(numbers.get(note.id));
+        return <label key={note.id} className={styles.choice}>
+          <input type="radio" name={group} checked={selected === note.id} onChange={() => onSelect(note.id)}
+            aria-label={t("v2.send.envelopeOption").replace("{number}", number).replace("{face}", String(note.faceSol))} />
+          <span className={styles.tile} aria-hidden="true">
+            <span className={styles.stamp}><Mail size={20} strokeWidth={1.4} /></span>
+            <span className={styles.details}>
+              <span className={styles.serial}>{t("v2.send.envelopeNumber").replace("{number}", number)}</span>
+              <span className={styles.amount}>{note.faceSol} <small>SOL</small></span>
+            </span>
+            <span className={styles.mark}><Check size={12} strokeWidth={3} /></span>
+          </span>
+        </label>;
+      })}
+    </div>}
+    {!!filter && searchable && !visible.length && <p className={styles.empty} role="status">{t("v2.send.envelopeFilterEmpty")}</p>}
+  </fieldset>;
 }
 
 /**
@@ -643,15 +698,7 @@ export default function FreeAmountSend({
       <p className="font-display text-sm text-p01-text">{t("v2.send.title")}</p>
       {!wallet && <p className="text-xs text-p01-text-muted">{t("v2.send.notConnected")}</p>}
       {fixedEnvelope && <div>
-        <label htmlFor="p01-envelope-face" className={LABEL}>{t("v2.send.envelopeFace")}</label>
-        <select id="p01-envelope-face" className={INPUT} value={selectedEnvelope ? envelopeNumbers.get(selectedEnvelope.id) : ""}
-          disabled={busy || !canIssueEnvelope || !envelopes.length}
-          onChange={event => setEnvelopeNoteId(envelopes.find(n => envelopeNumbers.get(n.id) === Number(event.target.value))?.id ?? null)}>
-          <option value="">{t("v2.send.envelopeChoose")}</option>
-          {envelopes.map(note => <option key={note.id} value={envelopeNumbers.get(note.id)}>
-            {t("v2.send.envelopeOption").replace("{number}", String(envelopeNumbers.get(note.id))).replace("{face}", String(note.faceSol))}
-          </option>)}
-        </select>
+        <EnvelopePicker notes={envelopes} numbers={envelopeNumbers} selected={selectedEnvelope?.id} onSelect={setEnvelopeNoteId} disabled={busy || !canIssueEnvelope} />
         {canIssueEnvelope && !envelopes.length && <p role="status" className="mt-1 text-xs text-p01-text-muted">
           {t(maturing > 0n ? "v2.send.waitForBalance" : "v2.send.noEnvelope")}
         </p>}

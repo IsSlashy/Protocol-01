@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { act, render, screen, waitFor, fireEvent } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 import en from '@/i18n/en';
 import fr from '@/i18n/fr';
 import FreeAmountSend from '@/components/pay/v2/FreeAmountSend';
@@ -71,6 +72,8 @@ function renderSend(wallet: StyxWalletView | null) {
 }
 
 const s = en.v2.send;
+const envelopeGroup = () => screen.getByRole('group', { name: s.envelopeFace });
+const envelopeRadio = (number: number, face = 1) => screen.getByRole('radio', { name: s.envelopeOption.replace('{number}', String(number)).replace('{face}', String(face)) });
 const amountField = () => screen.getByLabelText(s.amountLabel);
 const toField = () => screen.getByLabelText(s.toLabel);
 const sendButton = () => screen.getByRole('button', { name: new RegExp(`^(${s.button}|${s.buttonDiscreet})$`) });
@@ -116,7 +119,7 @@ describe('fixed-denomination payment links', () => {
     const view = render(<PayV2Context.Provider value={context}><FreeAmountSend onTopUp={onTopUp} initialTo={envelopeAddress} initialAsLink /></PayV2Context.Provider>);
     const message = state === 'recharge' ? s.fundFirst : state === 'maturing' ? s.waitForBalance : s.receiveFirst;
     expect(screen.getByRole('status')).toHaveTextContent(message);
-    expect(screen.queryByRole('combobox')).toBeNull();
+    expect(screen.queryByRole('group', { name: s.envelopeFace })).toBeNull();
     expect(screen.queryByRole('textbox')).toBeNull();
     expect(screen.queryByRole('button', { name: en.v2.schedule.button })).toBeNull();
     if (onTopUp) {
@@ -144,12 +147,12 @@ describe('fixed-denomination payment links', () => {
       fireEvent.change(toField(), { target: { value: ADDRESS } });
     } else {
       const recipient = kind === 'claim' ? envelopeAddress : encodeStatic({ d: 1, o: new Uint8Array(32).fill(2), pk: ml_kem768_x25519.keygen().publicKey });
-      fireEvent.change(screen.getByRole('combobox'), { target: { value: '1' } });
+      expect(screen.queryByRole('radio')).toBeNull();
       fireEvent.change(screen.getByLabelText(s.envelopeRecipient), { target: { value: recipient } });
     }
     if (kind === 'withdrawal') expect(screen.getByRole('alert')).toHaveTextContent(s.privateCreditNeeded.replace('{needed}', '1.00065').replace('{ready}', '0.125'));
     else {
-      expect(screen.getByRole('combobox')).toBeDisabled();
+      expect(envelopeGroup()).toBeDisabled();
       expect(screen.getByText(s.noEnvelope)).toBeVisible();
     }
     expect(screen.queryByRole('button', { name: en.v2.schedule.button })).toBeNull();
@@ -168,7 +171,7 @@ describe('fixed-denomination payment links', () => {
     setPrivateCredit(w, 125_000_000n, 1_000_000_000n);
     const signer = { address: ADDRESS, sendDeposit: vi.fn() };
     render(<PayV2Context.Provider value={{ wallet: w, depositSigner: signer }}><FreeAmountSend /></PayV2Context.Provider>);
-    fireEvent.change(screen.getByRole('combobox'), { target: { value: '1' } });
+    expect(screen.queryByRole('radio')).toBeNull();
     fireEvent.change(screen.getByLabelText(s.envelopeRecipient), { target: { value: envelopeAddress } });
     expect(screen.getByText(s.waitForBalance)).toBeVisible();
     expect(screen.queryByRole('button', { name: en.v2.schedule.button })).toBeNull();
@@ -176,7 +179,7 @@ describe('fixed-denomination payment links', () => {
     setPrivateCredit(w, 1_125_000_000n);
     act(() => { for (const [listener] of vi.mocked(w.on).mock.calls) listener({ kind: 'noteReady' }); });
     expect(w.prepare).not.toHaveBeenCalled();
-    fireEvent.change(screen.getByRole('combobox'), { target: { value: '1' } });
+    fireEvent.click(envelopeRadio(1));
     await waitFor(() => expect(sendButton()).toBeEnabled());
     expect(w.prepare).toHaveBeenCalledOnce();
     expect(w.send).not.toHaveBeenCalled();
@@ -188,7 +191,7 @@ describe('fixed-denomination payment links', () => {
     const w = envelopeWallet();
     const address = encodeStatic({ d: 1, o: new Uint8Array(32).fill(2), pk: ml_kem768_x25519.keygen().publicKey });
     renderSend(w);
-    fireEvent.change(screen.getByRole('combobox', { name: s.envelopeFace }), { target: { value: '3' } });
+    fireEvent.click(envelopeRadio(3, 3));
     fireEvent.change(screen.getByLabelText(s.envelopeRecipient), { target: { value: 'https://example.test/pay#address=' + address } });
     await waitFor(() => expect(w.prepare).toHaveBeenCalled());
     expect(w.planPayment).toHaveBeenCalledWith({ to: { kind: 'static', text: address }, amountLamports: 3_000_000_000n, source: 'v2-balance', envelopeNoteId: 'local-note-2' });
@@ -207,23 +210,67 @@ describe('fixed-denomination payment links', () => {
     let inventory = [...balance.v2.envelopes!];
     w.balance = () => ({ ...balance, v2: { ...balance.v2, envelopes: inventory } });
     renderSend(w);
-    const select = screen.getByRole('combobox') as HTMLSelectElement;
-    fireEvent.change(select, { target: { value: '2' } });
+    fireEvent.click(envelopeRadio(2));
     fireEvent.change(screen.getByLabelText(s.envelopeRecipient), { target: { value: envelopeAddress } });
     await waitFor(() => expect(sendButton()).toBeEnabled());
     expect(w.planPayment).toHaveBeenLastCalledWith(expect.objectContaining({ envelopeNoteId: 'local-note-1' }));
     const refresh = () => act(() => { for (const [listener] of vi.mocked(w.on).mock.calls) listener({ kind: 'noteReady' }); });
     inventory = [inventory[1], inventory[0]];
     refresh();
-    expect(select.value).toBe('2');
+    expect(envelopeRadio(2)).toBeChecked();
     expect(w.planPayment).toHaveBeenCalledTimes(1);
     inventory = inventory.slice(1);
     refresh();
-    expect(select.value).toBe('');
+    expect(screen.queryByRole('radio', { checked: true })).toBeNull();
     expect(sendButton()).toBeDisabled();
     expect(w.cancel).toHaveBeenCalled();
     expect(w.planPayment).toHaveBeenCalledTimes(1);
     expect(w.send).not.toHaveBeenCalled();
+  });
+
+  it('lets the keyboard choose either duplicate without starting a payment', async () => {
+    vi.stubEnv('NEXT_PUBLIC_STYX_FIXED_ENVELOPES', '1');
+    const w = envelopeWallet();
+    renderSend(w);
+    const user = userEvent.setup();
+    await user.tab();
+    expect(envelopeRadio(1)).toHaveFocus();
+    await user.keyboard(' ');
+    expect(envelopeRadio(1)).toBeChecked();
+    await user.keyboard('{ArrowRight}');
+    expect(envelopeRadio(2)).toBeChecked();
+    expect(envelopeRadio(2)).toHaveFocus();
+    await user.tab();
+    expect(screen.getByLabelText(s.envelopeRecipient)).toHaveFocus();
+    expect(w.planPayment).not.toHaveBeenCalled();
+  });
+
+  it('filters a large inventory by exact face and clears a choice hidden by the filter', async () => {
+    vi.stubEnv('NEXT_PUBLIC_STYX_FIXED_ENVELOPES', '1');
+    const w = envelopeWallet();
+    const balance = w.balance();
+    const notes = Array.from({ length: 24 }, (_, i) => ({ id: 'sensitive-note-' + i, faceSol: i < 12 ? 1 : 10, feeReserve: 650_000n }));
+    w.balance = () => ({ ...balance, v2: { ...balance.v2, envelopes: notes } });
+    renderSend(w);
+    const user = userEvent.setup();
+    const filter = screen.getByRole('textbox', { name: s.envelopeFilter });
+    await user.type(filter, '1');
+    expect(screen.getAllByRole('radio')).toHaveLength(12);
+    await user.click(envelopeRadio(2));
+    await user.type(filter, '0');
+    expect(screen.getAllByRole('radio')).toHaveLength(12);
+    expect(envelopeRadio(13, 10)).toBeVisible();
+    expect(screen.queryByRole('radio', { checked: true })).toBeNull();
+    await user.type(filter, '0');
+    expect(screen.getByRole('status')).toHaveTextContent(s.envelopeFilterEmpty);
+    await user.keyboard('{Escape}');
+    expect(screen.getAllByRole('radio')).toHaveLength(24);
+    await user.type(filter, '1');
+    await user.click(screen.getByRole('button', { name: s.envelopeFilterClear }));
+    expect(filter).toHaveFocus();
+    expect(screen.getAllByRole('radio')).toHaveLength(24);
+    expect(document.body.innerHTML).not.toContain('sensitive-note-');
+    expect(w.planPayment).not.toHaveBeenCalled();
   });
 
   it('retains the face of a received note and rechecks its separate fee when private credit arrives', async () => {
@@ -233,7 +280,7 @@ describe('fixed-denomination payment links', () => {
     vi.mocked(w.planPayment).mockImplementationOnce(() => { throw Object.assign(new Error(), { code: 'envelope-fee' }); });
     renderSend(w);
     const address = encodeStatic({ d: 1, o: new Uint8Array(32).fill(2), pk: ml_kem768_x25519.keygen().publicKey });
-    fireEvent.change(screen.getByRole('combobox'), { target: { value: '1' } });
+    fireEvent.click(envelopeRadio(1));
     fireEvent.change(screen.getByLabelText(s.envelopeRecipient), { target: { value: address } });
     expect(screen.getByText(s.envelopeReserves.replace('{prepaid}', '0').replace('{separate}', '0.00065'))).toBeVisible();
     expect(screen.getByText(s.planError.replace('{reason}', s.separateFeesNeeded))).toBeVisible();
@@ -252,14 +299,13 @@ describe('fixed-denomination payment links', () => {
     w.shortLink = vi.fn(async () => null);
     w.saveEnvelopeShare = vi.fn(async () => {});
     renderSend(w);
-    const select = screen.getByRole('combobox', { name: s.envelopeFace }) as HTMLSelectElement;
-    expect(Array.from(select.options).slice(1).map(o => o.textContent)).toEqual([
+    expect(screen.getAllByRole('radio').map(o => o.getAttribute('aria-label'))).toEqual([
       'Envelope 1 · 1 SOL', 'Envelope 2 · 1 SOL', 'Envelope 3 · 3 SOL', 'Envelope 4 · 100 SOL',
     ]);
     expect(document.body.innerHTML).not.toContain('local-note-');
     expect(screen.queryByLabelText(s.amountLabel)).toBeNull();
     expect(w.planPayment).not.toHaveBeenCalled();
-    fireEvent.change(select, { target: { value: '4' } });
+    fireEvent.click(envelopeRadio(4, 100));
     const recipient = screen.getByLabelText(s.envelopeRecipient);
     fireEvent.change(recipient, { target: { value: ADDRESS } });
     expect(w.planPayment).not.toHaveBeenCalled();
@@ -281,7 +327,7 @@ describe('fixed-denomination payment links', () => {
     expect(screen.getByTestId('qr-code')).toHaveAttribute('data-value', url);
     const copy = vi.fn(async () => {});
     const share = vi.fn(async () => {});
-    vi.stubGlobal('navigator', Object.assign(Object.create(navigator), { share, clipboard: { writeText: copy } }));
+    vi.stubGlobal('navigator', Object.create(navigator, { share: { value: share }, clipboard: { value: { writeText: copy } } }));
     try {
       await act(async () => fireEvent.click(screen.getByRole('button', { name: en.v2.app.copy })));
       await act(async () => fireEvent.click(screen.getByRole('button', { name: s.share })));
@@ -297,7 +343,7 @@ describe('fixed-denomination payment links', () => {
     fireEvent.click(screen.getByRole('button', { name: s.envelopeWithdraw }));
     fireEvent.change(amountField(), { target: { value: '0.4' } });
     fireEvent.click(screen.getByRole('button', { name: s.envelopeInstead }));
-    fireEvent.change(screen.getByRole('combobox'), { target: { value: '1' } });
+    fireEvent.click(envelopeRadio(1));
     fireEvent.change(screen.getByLabelText(s.envelopeRecipient), { target: { value: envelopeAddress } });
     await screen.findByTestId('v2-guard-hold');
     expect(sendButton()).toBeDisabled();
@@ -305,7 +351,7 @@ describe('fixed-denomination payment links', () => {
     expect(w.send).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole('button', { name: s.envelopeWithdraw }));
     expect(amountField()).toHaveValue('0.4');
-    expect(screen.queryByRole('combobox')).toBeNull();
+    expect(screen.queryByRole('group', { name: s.envelopeFace })).toBeNull();
     w.planPayment = vi.fn(w.planPayment);
     const privateAddress = encodeStatic({ d: 1, o: new Uint8Array(32).fill(2), pk: ml_kem768_x25519.keygen().publicKey });
     fireEvent.change(toField(), { target: { value: privateAddress } });
@@ -324,10 +370,10 @@ describe('fixed-denomination payment links', () => {
     for (const [flag, w] of [['1', locked], ['1', fakeWallet()], ['0', envelopeWallet()]] as const) {
       vi.stubEnv('NEXT_PUBLIC_STYX_FIXED_ENVELOPES', flag);
       const view = renderSend(w);
-      expect(screen.getByRole('combobox')).toBeDisabled();
+      expect(envelopeGroup()).toBeDisabled();
       expect(screen.queryByLabelText(s.amountLabel)).toBeNull();
       expect(screen.getByRole('alert')).toHaveTextContent(s.envelopeUnavailable);
-      fireEvent.change(screen.getByRole('combobox'), { target: { value: '100' } });
+      for (const note of screen.queryAllByRole('radio')) expect(note).toBeDisabled();
       expect(sendButton()).toBeDisabled();
       expect(w.planPayment).not.toHaveBeenCalled();
       expect(w.prepare).not.toHaveBeenCalled();
@@ -371,7 +417,7 @@ describe('fixed-denomination payment links', () => {
       fireEvent.change(amountField(), { target: { value: '0.4' } });
       fireEvent.change(toField(), { target: { value: ADDRESS } });
     } else {
-      fireEvent.change(screen.getByRole('combobox'), { target: { value: '1' } });
+      fireEvent.click(envelopeRadio(1));
       fireEvent.change(screen.getByLabelText(s.envelopeRecipient), { target: { value: envelopeAddress } });
     }
     expect(await screen.findByText(en.v2.guardReasons.projected)).toBeVisible();
@@ -425,7 +471,7 @@ describe('fixed-denomination payment links', () => {
     w.send = vi.fn().mockRejectedValue(Object.assign(new Error('private diagnostic'), { name: 'GuardHoldError',
       verdict: { ...SEND, verdict: 'hold', reasons: [{ code: 'payee-edge', blocking: true, detail: 'private diagnostic' }] } }));
     renderSend(w);
-    fireEvent.change(screen.getByRole('combobox'), { target: { value: '1' } });
+    fireEvent.click(envelopeRadio(1));
     fireEvent.change(screen.getByLabelText(s.envelopeRecipient), { target: { value: envelopeAddress } });
     await waitFor(() => expect(sendButton()).toBeEnabled());
     fireEvent.click(sendButton());
@@ -442,7 +488,7 @@ describe('fixed-denomination payment links', () => {
     w.send = vi.fn(async () => ({ planId: 'pay:1', slot: 32n, attempts: 1, claimLink: invalid }));
     w.shortLink = vi.fn();
     renderSend(w);
-    fireEvent.change(screen.getByRole('combobox'), { target: { value: '1' } });
+    fireEvent.click(envelopeRadio(1));
     fireEvent.change(screen.getByLabelText(s.envelopeRecipient), { target: { value: envelopeAddress } });
     await waitFor(() => expect(sendButton()).toBeEnabled());
     await act(async () => fireEvent.click(sendButton()));
@@ -462,7 +508,7 @@ describe('fixed-denomination payment links', () => {
     w.refundClaim = vi.fn();
     w.shortLink = vi.fn();
     const copy = vi.fn(async () => {});
-    vi.stubGlobal('navigator', Object.assign(Object.create(navigator), { clipboard: { writeText: copy } }));
+    vi.stubGlobal('navigator', Object.create(navigator, { clipboard: { value: { writeText: copy } } }));
     try {
       for (const returned of [null, native, sealed]) {
         w.loadEnvelopeShare = vi.fn(async () => returned);
@@ -829,7 +875,7 @@ describe('SendForm and the switch', () => {
     vi.stubEnv('NEXT_PUBLIC_STYX_V2', '1');
     vi.stubEnv('NEXT_PUBLIC_STYX_FIXED_ENVELOPES', '1');
     render(<PayV2Context.Provider value={{ wallet: envelopeWallet(), depositSigner: null }}><SendForm {...props} /></PayV2Context.Provider>);
-    expect(screen.getByRole('combobox', { name: s.envelopeFace })).toBeEnabled();
+    expect(envelopeRadio(1)).toBeEnabled();
     expect(screen.queryByLabelText(s.amountLabel)).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: s.envelopeWithdraw }));
     expect(amountField()).toBeVisible();
