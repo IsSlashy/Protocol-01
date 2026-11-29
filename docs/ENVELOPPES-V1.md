@@ -2,14 +2,14 @@
 
 ## Ce qui fonctionne en local
 
-Le portefeuille envoie une enveloppe pour un montant net de 1, 2, 3, 4 ou 5 SOL, puis de 5 en 5 jusqu’à 100 SOL. Tous les montants utilisent le même pool. Le destinataire donne son adresse d’enveloppes Styx à l’expéditeur. Celui-ci lui transmet un lien chiffré. Le destinataire l’ouvre avec son identité Styx, vérifie le montant puis confirme la réception.
+Le portefeuille envoie une enveloppe pour un montant net de 1, 2, 3, 4 ou 5 SOL, puis de 5 en 5 jusqu’à 100 SOL. Tous les montants utilisent le même pool. Avec l’adresse de réception Styx du destinataire, le paiement lui appartient dès le règlement. Il peut ouvrir son portefeuille pour découvrir la note chiffrée. L’expéditeur peut lui partager le même lien de réception générique que pour tout autre paiement. Avec une ancienne adresse d’enveloppe `p01pq:`, le portefeuille propose le lien chiffré à réclamer.
 
 Le parcours reprend la forme de la V1. La dépense se règle avec le vérificateur STARK V61 du travail T7. L’ancien vérificateur de retrait V1 a un défaut documenté de double dépense. L’instruction de dépôt historique conserve un test de compatibilité distinct.
 
 | Opération | Ce que l’essai vérifie |
 | --- | --- |
 | Alimenter le pool | Les portes de dépôt publiques acceptent 1, 5, 10, 20, 50 ou 100 SOL. Un solde privé déjà alimenté sert à plusieurs paiements. |
-| Envoyer | Le portefeuille vérifie les 24 coupures. Pour 3 SOL nets, il crée une note de 3,00065 SOL. Les frais d’émission de 0,00065 SOL s’ajoutent, soit au minimum 3,00130 SOL de solde privé disponible. Un dépôt unique de 1 SOL depuis un portefeuille vide ne suffit donc pas pour envoyer 1 SOL net. |
+| Envoyer | En paiement direct, le test constate un débit de 3,00065 SOL pour 3 SOL crédités. Avec un lien à réclamer pour le même montant, les deux opérations ont chacune des frais de 0,00065 SOL, soit au minimum 3,00130 SOL de solde privé disponible. Ce calcul porte sur les frais du protocole entre soldes privés. |
 | Recevoir | Le lien partagé contient le paiement chiffré pour l’adresse hybride du destinataire. Trois enveloppes créditent successivement 1, 3 et 100 SOL au même destinataire. Son solde privé atteint 104 SOL. L’expéditeur connaît le secret de l’enveloppe qu’il a créée. |
 | Retirer | Le destinataire retire exactement 100 SOL vers une nouvelle adresse Solana. Il paie les frais avec le reste de son solde. |
 | Remplir un arbre | Le moteur utilise des arbres de 4 194 304 positions et passe à l’arbre suivant une fois que celui-ci est ouvert et financé. Une transaction peut consommer plusieurs positions. |
@@ -42,4 +42,4 @@ Dans une application de développement reliée à cette ère, `NEXT_PUBLIC_STYX_
 
 ## Paiement directement au destinataire
 
-Le portefeuille dispose aussi d’une demande de paiement. Dans un pool avec les liens au porteur désactivés, le programme vérifie la dépense de la note ordinaire par STARK et le destinataire découvre son paiement dans son portefeuille. Le test existant a réglé 0,37 SOL de cette façon. Il offre un point de départ pour un lien qui avertit le destinataire d’un paiement déjà acquis. Ce mode change le moment où le destinataire devient propriétaire et le rôle du remboursement après expiration. [Test de paiement sur demande](../packages/pool-core/test/litesvm/real.test.ts)
+Le formulaire reconnaît l’adresse de réception Styx et son lien de paiement. Il crée une note ordinaire pour son propriétaire. Le lien de notification `/app#received` ouvre l’onglet de réception et ne contient ni adresse, ni montant, ni secret. Le destinataire peut synchroniser son portefeuille même s’il ne reçoit jamais la notification. L’expéditeur ne peut pas reprendre ce paiement après un délai. Le parcours sur demande a également réglé 0,37 SOL dans un pool avec les liens au porteur désactivés. [Test de paiement sur demande](../packages/pool-core/test/litesvm/real.test.ts)

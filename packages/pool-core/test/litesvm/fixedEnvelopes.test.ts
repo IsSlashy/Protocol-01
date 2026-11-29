@@ -25,8 +25,8 @@ describe('fixed envelope limits on the real pool', () => {
   it('credits 1, 3 and 100 SOL net through sealed links and pays 100 SOL to a fresh public address', async () => {
     const sender = await walletWithNote(W, 100n * SOL);
     await sender.vault().restoreTest();
-    const topUp = await fund(W, Number(6n * SOL));
-    await sender.deposit(5n * SOL, { address: topUp.publicKey.toBase58(), sendDeposit: (door, x) => W.depositAs(topUp, door, x) });
+    const topUp = await fund(W, Number(11n * SOL));
+    await sender.deposit(10n * SOL, { address: topUp.publicKey.toBase58(), sendDeposit: (door, x) => W.depositAs(topUp, door, x) });
     const receiver = makeWallet(W);
     await receiver.create();
     const identitySeed = randomBytes(platformCsprng, 32);
@@ -70,6 +70,15 @@ describe('fixed envelope limits on the real pool', () => {
     }
 
     expect(receiver.balance().v2.lamports).toBe(104n * SOL);
+    const directAddress = await receiver.staticAddress();
+    const senderBefore = sender.balance().v2.lamports;
+    const direct = sender.planPayment({ to: { kind: 'static', text: directAddress.text }, amountLamports: 3n * SOL });
+    expect(direct.guard.verdict).toBe('send');
+    const paid = await sender.send(await sender.prepare(direct), { waitLandingMs: 120_000 });
+    expect(paid.claimLink).toBeUndefined();
+    await checkpointAndSync(3, sender, receiver);
+    expect(receiver.balance().v2.lamports).toBe(107n * SOL);
+    expect(senderBefore - sender.balance().v2.lamports).toBe(3n * SOL + 650_000n);
     const destination = Keypair.generate().publicKey;
     expect((await W.bridge.get(destination))?.lamports ?? 0).toBe(0);
     await receiver.vault().restoreTest();
@@ -78,6 +87,6 @@ describe('fixed envelope limits on the real pool', () => {
     await receiver.send(await receiver.prepare(exit, { confirmExactExit: true }), { waitLandingMs: 120_000 });
     expect((await W.bridge.get(destination))?.lamports).toBe(Number(100n * SOL));
     await checkpointAndSync(1, receiver);
-    expect(receiver.balance().v2.lamports).toBe(4n * SOL - exit.fee - exit.abandonLamports);
+    expect(receiver.balance().v2.lamports).toBe(7n * SOL - exit.fee - exit.abandonLamports);
   }, 900_000);
 });

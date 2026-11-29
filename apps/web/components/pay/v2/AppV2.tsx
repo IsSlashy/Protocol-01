@@ -73,16 +73,18 @@ export default function AppV2(props: {
   // A link opened as /app#claim=styx-claim:... lands on Receive with the link in the claim spot; the fragment is then
   // dropped from the address bar so the link does not stay in the page's history entry.
   const [openedLink] = useState(() => (typeof window === "undefined" ? null : claimLinkFromHash(window.location.hash)));
+  const [openedInbox] = useState(() => typeof window !== "undefined" && window.location.hash === "#received");
   // A /pay link's "Connect wallet to pay" (founder 2026-10-07) opens /app#request=... or /app#address=...: Send opens
   // with the recipient filled in, and the amount too when the request names one; the fragment is dropped the same way.
   const [openedPay] = useState(() => (typeof window === "undefined" ? null : readPayFragment(window.location.hash)));
   // an SDK frame's payment opened here (lib/embed/intent.ts): Send opens with it, the user confirms
   const [openedIntent] = useState(() => (typeof window === "undefined" ? null : readIntentFragment(window.location.hash)));
   useEffect(() => {
-    if (openedLink || openedPay || openedIntent) window.history.replaceState(null, "", window.location.pathname + window.location.search);
-  }, [openedLink, openedPay, openedIntent]);
-  const [tab, setTab] = useState<V2Tab>(openedLink ? "receive" : "send");
-  const [visited, setVisited] = useState<ReadonlySet<V2Tab>>(() => new Set<V2Tab>([openedLink ? "receive" : "send"]));
+    if (openedLink || openedPay || openedIntent || openedInbox) window.history.replaceState(null, "", window.location.pathname + window.location.search);
+  }, [openedLink, openedPay, openedIntent, openedInbox]);
+  const firstTab = openedLink || openedInbox ? "receive" : "send";
+  const [tab, setTab] = useState<V2Tab>(firstTab);
+  const [visited, setVisited] = useState<ReadonlySet<V2Tab>>(() => new Set<V2Tab>([firstTab]));
   const slot = useSlot(props.connection);
   const [sendBusy, setSendBusy] = useState(false);
   const [toolsOpened, setToolsOpened] = useState(false);

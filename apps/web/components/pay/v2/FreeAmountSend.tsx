@@ -10,9 +10,10 @@ import { checkFreeAmount, EXIT_GRID_LAMPORTS, formatSol, parseRecipient, request
 import SuccessBurst from "../SuccessBurst";
 import { errorKey, isBackupRefusal } from "@/lib/pay-v2/errors";
 import { depositPieces, doorBudget, missingFor, scheduleSend, type Scheduled, type ScheduleState } from "@/lib/pay-v2/scheduled";
-import { depositFee, EXIT_SPREAD_SECONDS } from "@protocol-01/pool-core";
+import { decodeStatic, depositFee, EXIT_SPREAD_SECONDS } from "@protocol-01/pool-core";
+import { ml_kem768_x25519 } from "@noble/post-quantum/hybrid.js";
 import { linkMinimum } from "@protocol-01/pool-core/link-floor";
-import { ENVELOPE_DENOMINATIONS_SOL, envelopeClaimAmount, isEnvelopeDenominationSol, isFixedEnvelopePool } from "@protocol-01/pool-core/fixed-envelope";
+import { ENVELOPE_DENOMINATIONS_SOL, envelopeAmount, isEnvelopeDenominationSol, isFixedEnvelopePool } from "@protocol-01/pool-core/fixed-envelope";
 import { AmountField, countPhrase, formatWait, INPUT, LABEL, PRIMARY, WARN } from "./parts";
 import SetupDialog from "./SetupDialog";
 import { FreshBackupButton } from "./FreshBackup";
@@ -23,6 +24,16 @@ import { isRecipientClaimAddress, isRecipientClaimFragment, sealRecipientClaim }
 
 /** WP10d point 58: the first standard part leaves at a random moment of this span (the page stays open) */
 export const DILUTED_SPREAD_SECONDS = EXIT_SPREAD_SECONDS;
+
+/** A public Styx address or its /pay link. Validate the hybrid key before funding a scheduled payment. */
+function directRecipient(text: string) {
+  const to = parseRecipient(text);
+  if (to?.kind !== "static") return null;
+  try {
+    ml_kem768_x25519.encapsulate(decodeStatic(to.text).pk).sharedSecret.fill(0);
+    return to;
+  } catch { return null; }
+}
 
 /**
  * The classic send with the v2 switch on (founder 2026-10-04, points 4 and 7): one free amount field where the note
@@ -72,9 +83,13 @@ export default function FreeAmountSend({
   const [setupOpen, setSetupOpen] = useState(false);
   const [amountText, setAmountText] = useState(initialAmount ?? "");
   const [toText, setToText] = useState(initialTo ?? "");
-  const [asLink, setAsLink] = useState<boolean | null>(initialAsLink || initialTo ? !!initialAsLink : null);
+  const [asLink, setAsLink] = useState<boolean | null>(() => {
+    if (initialAsLink) return true;
+    return initialTo && parseRecipient(initialTo)?.kind !== "static" ? false : null;
+  });
   const [envelopeFace, setEnvelopeFace] = useState<number | null>(null);
-  const [recipientAddress, setRecipientAddress] = useState("");
+  const [recipientAddress, setRecipientAddress] = useState(initialTo ?? "");
+  const [directSent, setDirectSent] = useState(false);
   const [deliveryError, setDeliveryError] = useState(false);
   const [historyError, setHistoryError] = useState(false);
   const [copied, setCopied] = useState(false);
@@ -110,6 +125,7 @@ export default function FreeAmountSend({
 
   // founder 2026-10-16: a pasted short link (/r#...) becomes the long link it holds, a request or a Styx address
   useShortLinkPaste(toText, (payload) => /^(request|address)=/.test(payload) && setToText(`${window.location.origin}/pay#${payload}`));
+  useShortLinkPaste(recipientAddress, payload => payload.startsWith("address=") && setRecipientAddress(payload.slice(8)));
   const parsed = parseRecipient(toText);
   // A payment link (WP10e point 63) needs no recipient: the wallet draws the link's one-time key.
   const envelopeProfileRequested = process.env.NEXT_PUBLIC_STYX_FIXED_ENVELOPES === "1";
@@ -120,14 +136,15 @@ export default function FreeAmountSend({
   const spendable = balance ? balance.v2.ready + (fixedEnvelope ? 0n : balance.v1.lamports) : null;
   const canIssueEnvelope = envelopeProfileRequested && envelopePool && process.env.NODE_ENV !== "production"
     && typeof window !== "undefined" && ["localhost", "127.0.0.1", "[::1]"].includes(window.location.hostname);
-  const gross = fixedEnvelope && canIssueEnvelope && envelopeFace !== null && params
-    ? safe(() => envelopeClaimAmount(envelopeFace, params)) : null;
   const address = recipientAddress.trim();
-  const validAddress = useMemo(() => fixedEnvelope && isRecipientClaimAddress(address), [fixedEnvelope, address]);
-  const delivery = fixedEnvelope && validAddress && envelopeFace !== null ? { faceSol: envelopeFace, recipient: address } : undefined;
+  const direct = useMemo(() => fixedEnvelope ? directRecipient(address) : null, [fixedEnvelope, address]);
+  const validAddress = useMemo(() => !!direct || (fixedEnvelope && isRecipientClaimAddress(address)), [direct, fixedEnvelope, address]);
+  const gross = fixedEnvelope && canIssueEnvelope && envelopeFace !== null && params
+    ? safe(() => envelopeAmount(envelopeFace, params, direct ? "direct" : "claim")) : null;
+  const delivery = fixedEnvelope && validAddress && envelopeFace !== null ? { faceSol: envelopeFace, recipient: direct?.text ?? address } : undefined;
   const paymentText = fixedEnvelope ? (gross === null ? "" : formatSol(gross)) : amountText;
   const typedRecipient = envelopeProfile && parsed?.kind !== "address" ? null : parsed;
-  const recipient: Payee | null = byLink ? (!params || (fixedEnvelope && !delivery) ? null : { kind: "claim" }) : typedRecipient;
+  const recipient: Payee | null = byLink ? (!params || (fixedEnvelope && !delivery) ? null : direct ?? { kind: "claim" }) : typedRecipient;
   const toAddress = recipient?.kind === "address";
   const limits = {
     cap: fixedEnvelope ? params?.C_note : undefined,
@@ -296,6 +313,12 @@ export default function FreeAmountSend({
   }
 
   function finishDelivery(result: SendResult, expectedAmount: bigint, selected?: EnvelopeDelivery) {
+    if (selected && !selected.recipient.startsWith("p01pq:")) {
+      setDirectSent(!result.claimLink);
+      setDeliveryError(!!result.claimLink);
+      setSent({ ...result, claimLink: undefined });
+      return;
+    }
     if (!selected) {
       if (envelopeProfile && result.claimLink) {
         setDeliveryError(true);
@@ -318,7 +341,9 @@ export default function FreeAmountSend({
     if (!wallet || !usable || !prepared || !canSend || sendingRef.current) return;
     if (fixedEnvelope && (!delivery || !safe(() => {
       const current = wallet.poolParams();
-      return canIssueEnvelope && isFixedEnvelopePool(current) && envelopeClaimAmount(delivery.faceSol, current) === usable.amount;
+      return canIssueEnvelope && isFixedEnvelopePool(current) &&
+        envelopeAmount(delivery.faceSol, current, direct ? "direct" : "claim") === usable.amount &&
+        (!direct || (usable.to.kind === "static" && usable.to.text === delivery.recipient));
     }))) {
       setError(t("v2.send.envelopeUnavailable"));
       return;
@@ -398,16 +423,20 @@ export default function FreeAmountSend({
   async function runSchedule(to: Payee, amountLamports: bigint, pieces: bigint[], selected?: EnvelopeDelivery) {
     if (!wallet || !depositor) return;
     const currentPool = safe(() => wallet.poolParams());
-    if ((to.kind === "claim" && !currentPool) || (selected && to.kind !== "claim")
-      || (envelopeProfile && to.kind !== "address" && to.kind !== "claim")) {
+    const directSchedule = to.kind === "static" && !!selected;
+    if ((to.kind === "claim" && !currentPool) || (selected && to.kind !== "claim" && !directSchedule)
+      || (envelopeProfile && to.kind !== "address" && to.kind !== "claim" && !directSchedule)) {
       setError(t("v2.send.envelopeSchedule"));
       return;
     }
-    const requiresEnvelope = to.kind === "claim" && (envelopeProfileRequested || (!!currentPool && isFixedEnvelopePool(currentPool)) || !!selected);
+    const requiresEnvelope = directSchedule || (to.kind === "claim" && (envelopeProfileRequested || (!!currentPool && isFixedEnvelopePool(currentPool)) || !!selected));
     const validateEnvelope = () => {
       const current = wallet.poolParams();
-      if (!canIssueEnvelope || !selected || !isFixedEnvelopePool(current) || !isRecipientClaimAddress(selected.recipient)
-        || envelopeClaimAmount(selected.faceSol, current) !== amountLamports) throw new Error("Envelope profile unavailable");
+      if (!canIssueEnvelope || !selected || !isFixedEnvelopePool(current)) throw new Error("Envelope profile unavailable");
+      const addressMatches = to.kind === "static" ? directRecipient(selected.recipient)?.text === to.text : isRecipientClaimAddress(selected.recipient);
+      if (!addressMatches || envelopeAmount(selected.faceSol, current, directSchedule ? "direct" : "claim") !== amountLamports) {
+        throw new Error("Envelope amount or recipient changed");
+      }
     };
     if (requiresEnvelope) {
       if (startingRef.current) return;
@@ -461,6 +490,17 @@ export default function FreeAmountSend({
           <p className="mt-1 text-xs text-p01-text-muted">{t("v2.send.sentBody").replace("{slot}", String(sent.slot))}</p>
         </div>
         {deliveryError && <p role="alert" className={WARN}>{t("v2.send.envelopeDeliveryFailed")}</p>}
+        {directSent && <div className="space-y-2">
+          <p>{t("v2.send.directReceived")}</p>
+          <button type="button" className="btn-secondary" onClick={async () => {
+            const url = `${window.location.origin}/app#received`;
+            try {
+              if (navigator.share) await navigator.share({ url });
+              else { await navigator.clipboard.writeText(url); setCopied(true); }
+            } catch { /* The user can also copy the displayed notification link. */ }
+          }}>{t(copied ? "v2.app.copied" : "v2.send.directNotify")}</button>
+          <p className="break-all text-xs">{window.location.origin}/app#received</p>
+        </div>}
         {historyError && <p role="alert" className={WARN}>{t("v2.send.envelopeHistoryFailed")}</p>}
         {sent.claimLink && (
           <div className="space-y-2 border-t border-p01-border pt-3" data-testid="v2-claim-link">
@@ -535,6 +575,7 @@ export default function FreeAmountSend({
           onClick={() => {
             sentRef.current = false;
             setSent(null);
+            setDirectSent(false);
             setSchedule(null);
             setCopied(false);
             setShared(false);
@@ -568,18 +609,18 @@ export default function FreeAmountSend({
           }}>
           <option value="">{t("v2.send.envelopeChoose")}</option>
           {ENVELOPE_DENOMINATIONS_SOL.map(face => <option key={face} value={face}
-            disabled={!canIssueEnvelope || !params || safe(() => envelopeClaimAmount(face, params)) === null}>{face} SOL</option>)}
+            disabled={!canIssueEnvelope || !params || safe(() => envelopeAmount(face, params, direct ? "direct" : "claim")) === null}>{face} SOL</option>)}
         </select>
         {canIssueEnvelope && params && <p className="mt-1 text-xs text-p01-text-muted">
           {t("v2.send.envelopeLimit").replace("{cap}", formatSol(params.C_note))}
         </p>}
         {gross !== null && params && <p className="mt-1 text-xs text-p01-text-muted">
-          {t("v2.send.envelopeNet").replace("{face}", String(envelopeFace)).replace("{gross}", formatSol(gross)).replace("{fee}", formatSol(params.F))}
+          {t(direct ? "v2.send.directNet" : "v2.send.envelopeNet").replace("{face}", String(envelopeFace)).replace("{gross}", formatSol(gross)).replace("{fee}", formatSol(params.F))}
         </p>}
         {(!canIssueEnvelope || (envelopeFace !== null && gross === null) || alert) &&
           <p role="alert" className={WARN}>{alert ?? t("v2.send.envelopeUnavailable")}</p>}
         <label htmlFor="p01-envelope-recipient" className={LABEL}>{t("v2.send.envelopeRecipient")}</label>
-        <input id="p01-envelope-recipient" className={INPUT} value={recipientAddress} placeholder="p01pq:…"
+        <input id="p01-envelope-recipient" className={INPUT} value={recipientAddress}
           disabled={busy || !canIssueEnvelope} onChange={event => setRecipientAddress(event.target.value)}
           spellCheck={false} autoComplete="off" autoCapitalize="off" aria-invalid={!!address && !validAddress} />
         {address && !validAddress && <p role="alert" className={WARN}>{t("v2.send.envelopeAddressInvalid")}</p>}
@@ -636,10 +677,10 @@ export default function FreeAmountSend({
         )}
         {(byLink || typedRecipient) && (
           <p className="mt-1.5 text-xs text-p01-text-dim" data-testid="v2-detected">
-            {t(byLink ? (fixedEnvelope ? "v2.send.detectEnvelope" : "v2.send.detectLink") : parsed!.kind === "request" ? "v2.send.detectRequest" : parsed!.kind === "static" ? "v2.send.detectStatic" : "v2.send.detectAddress")}
+            {t(byLink ? (direct ? "v2.send.directLabel" : fixedEnvelope ? "v2.send.detectEnvelope" : "v2.send.detectLink") : parsed!.kind === "request" ? "v2.send.detectRequest" : parsed!.kind === "static" ? "v2.send.detectStatic" : "v2.send.detectAddress")}
           </p>
         )}
-        {byLink && !sent && (
+        {byLink && !sent && !direct && (
           <p className={`mt-1.5 ${WARN}`} data-testid="v2-link-before">
             {t(fixedEnvelope ? "v2.send.envelopeBefore" : "v2.send.linkBefore")}
           </p>

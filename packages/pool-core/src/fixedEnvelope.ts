@@ -15,11 +15,15 @@ export function isEnvelopeDenominationSol(value: unknown): value is number {
   return typeof value === 'number' && ENVELOPE_DENOMINATIONS_SOL.includes(value);
 }
 
-export function envelopeClaimAmount(faceSol: number, params: { F: bigint; C_note: bigint }): bigint {
+export function envelopeAmount(faceSol: number, params: { F: bigint; C_note: bigint }, delivery: 'direct' | 'claim'): bigint {
   if (!isEnvelopeDenominationSol(faceSol)) throw new RangeError('Unsupported envelope face value');
-  const amount = BigInt(faceSol) * LAMPORTS_PER_SOL + params.F;
+  const amount = BigInt(faceSol) * LAMPORTS_PER_SOL + (delivery === 'claim' ? params.F : 0n);
   if (params.F < 0n || amount > params.C_note) throw new RangeError('Envelope exceeds the pool note limit');
   return amount;
+}
+
+export function envelopeClaimAmount(faceSol: number, params: { F: bigint; C_note: bigint }): bigint {
+  return envelopeAmount(faceSol, params, 'claim');
 }
 
 /** Checks the gross claim embedded in a note without rounding partial SOL. */

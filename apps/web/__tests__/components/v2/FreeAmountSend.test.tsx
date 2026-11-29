@@ -8,6 +8,8 @@ import { PayV2Context } from '@/lib/pay-v2/wire';
 import type { GuardVerdict, PaymentPlan, PreparedPayment, StyxWalletView } from '@/lib/pay-v2/core';
 import { formatSol } from '@/lib/pay-v2/amount';
 import { ENVELOPE_FUNDING_DOORS, ENVELOPE_NOTE_CAP } from '@protocol-01/pool-core/fixed-envelope';
+import { encodeStatic } from '@protocol-01/pool-core';
+import { ml_kem768_x25519 } from '@noble/post-quantum/hybrid.js';
 import { createNoteEncryptionAddress } from '@/lib/privacy/pool/noteCrypto';
 import { openRecipientClaim, sealRecipientClaim } from '@/lib/pay-v2/recipientClaim';
 import UnclaimedLinks from '@/components/pay/v2/UnclaimedLinks';
@@ -94,6 +96,22 @@ function nativeClaim(amount: bigint) {
 }
 
 describe('fixed-denomination payment links', () => {
+  it('pays the face value to a Styx address and shares a generic inbox link', async () => {
+    vi.stubEnv('NEXT_PUBLIC_STYX_FIXED_ENVELOPES', '1');
+    const w = envelopeWallet();
+    const address = encodeStatic({ d: 1, o: new Uint8Array(32).fill(2), pk: ml_kem768_x25519.keygen().publicKey });
+    renderSend(w);
+    fireEvent.change(screen.getByRole('combobox', { name: s.envelopeFace }), { target: { value: '3' } });
+    fireEvent.change(screen.getByLabelText(s.envelopeRecipient), { target: { value: 'https://example.test/pay#address=' + address } });
+    await waitFor(() => expect(w.prepare).toHaveBeenCalled());
+    expect(w.planPayment).toHaveBeenCalledWith({ to: { kind: 'static', text: address }, amountLamports: 3_000_000_000n, source: 'v2-balance' });
+    const sendButton = screen.getByRole('button', { name: s.button });
+    await waitFor(() => expect(sendButton).toBeEnabled());
+    fireEvent.click(sendButton);
+    expect(await screen.findByText(s.directReceived)).toBeVisible();
+    expect(screen.getByText(window.location.origin + '/app#received')).toBeVisible();
+    expect(screen.queryByTestId('v2-claim-link')).toBeNull();
+  });
   it('offers all 24 net amounts, covers the claim fee, and sends the maximum through the existing link route', async () => {
     vi.stubEnv('NEXT_PUBLIC_STYX_FIXED_ENVELOPES', '1');
     const w = envelopeWallet();
