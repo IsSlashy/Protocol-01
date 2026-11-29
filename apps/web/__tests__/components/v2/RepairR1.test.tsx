@@ -129,7 +129,8 @@ describe('the classic Subscribe button opens the subscriptions flow (founder poi
     // plug and play (founder 2026-10-07 point 78): the local key and the wallet confirmation reach it too
     // privacy-2026-11 fix 11: the v2 route opens without the v1 identity, which it asks for the older pools only
     expect(payApp).toMatch(/const v2Route = isStyxV2\(\) && chain === "solana" && !!solPub;/);
-    expect(payApp).toMatch(/chainConnected && v2Route && solPub && \(!keyIsDevice \|\| keyBackedUp\) && \(\s*<PayV2Live\s+v1Identity=\{v1Identity\}\s+owner=\{solPub\}\s+connection=\{connection\}\s+signOne=\{signSolanaTx\}\s+signAll=\{signSolanaTxs\}\s+localKey=\{v2LocalKey\}\s+confirmWallet=\{confirmV2Wallet\}\s+openWithSignature=\{openV2Balance\}\s+signing=\{v2Signing\}\s*>\s*<AppV2/);
+    expect(payApp).toContain('const v2Owner = chainConnected && v2Route && (!keyIsDevice || keyBackedUp) ? solWalletKey : null;');
+    expect(payApp).toMatch(/v2Owner && solPub && \(\s*<PayV2Live\s+key=\{v2Owner\}\s+v1Identity=\{v1Identity\}\s+owner=\{solPub\}\s+connection=\{connection\}\s+signOne=\{signSolanaTx\}\s+signAll=\{signSolanaTxs\}\s+localKey=\{v2LocalKey\}\s+confirmWallet=\{confirmV2Wallet\}\s+openWithSignature=\{openV2Balance\}\s+signing=\{v2Signing\}\s*>\s*<AppV2/);
     const appV2 = readFileSync(path.join(__dirname, '../../../components/pay/v2/AppV2.tsx'), 'utf8');
     expect(appV2).toMatch(/if \(v2\) return <SubscriptionsV2Pane view="subscribe" \/>/);
   });

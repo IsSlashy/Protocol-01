@@ -86,6 +86,14 @@ function envelopeWallet(guard = SEND) {
   return w;
 }
 
+function setPrivateCredit(wallet: StyxWalletView, ready: bigint, maturing = 0n) {
+  const balance = wallet.balance();
+  wallet.balance = () => ({
+    ...balance, totalLamports: balance.v1.lamports + ready + maturing,
+    v2: { ready, lamports: ready + maturing, maturing: maturing > 0n ? [{ id: 'pending', v: maturing, secondsLeft: 60, crowd: 25 }] : [] },
+  });
+}
+
 const recipientSeed = new Uint8Array(32).fill(41);
 const envelopeAddress = createNoteEncryptionAddress(recipientSeed);
 function nativeClaim(amount: bigint) {
@@ -96,6 +104,78 @@ function nativeClaim(amount: bigint) {
 }
 
 describe('fixed-denomination payment links', () => {
+  it.each(['recharge', 'receive', 'maturing'] as const)('shows the next step before the empty wallet form: %s', async state => {
+    vi.stubEnv('NEXT_PUBLIC_STYX_FIXED_ENVELOPES', '1');
+    const w = envelopeWallet();
+    setPrivateCredit(w, 0n, state === 'maturing' ? 2_000_000_000n : 0n);
+    const onTopUp = state === 'receive' ? undefined : vi.fn();
+    const signer = onTopUp ? { address: ADDRESS, sendDeposit: vi.fn() } : null;
+    const context = { wallet: w, depositSigner: signer };
+    const view = render(<PayV2Context.Provider value={context}><FreeAmountSend onTopUp={onTopUp} initialTo={envelopeAddress} initialAsLink /></PayV2Context.Provider>);
+    const message = state === 'recharge' ? s.fundFirst : state === 'maturing' ? s.waitForBalance : s.receiveFirst;
+    expect(screen.getByRole('status')).toHaveTextContent(message);
+    expect(screen.queryByRole('combobox')).toBeNull();
+    expect(screen.queryByRole('textbox')).toBeNull();
+    expect(screen.queryByRole('button', { name: en.v2.schedule.button })).toBeNull();
+    if (onTopUp) {
+      fireEvent.click(screen.getByRole('button', { name: en.v2.app.tabTopUp }));
+      expect(onTopUp).toHaveBeenCalledOnce();
+      expect(signer!.sendDeposit).not.toHaveBeenCalled();
+    } else expect(screen.queryByRole('button', { name: en.v2.app.tabTopUp })).toBeNull();
+    expect(w.deposit).not.toHaveBeenCalled();
+    expect(w.planPayment).not.toHaveBeenCalled();
+    const funded = envelopeWallet();
+    view.rerender(<PayV2Context.Provider value={{ ...context, wallet: funded }}><FreeAmountSend onTopUp={onTopUp} initialTo={envelopeAddress} initialAsLink /></PayV2Context.Provider>);
+    expect(screen.getByLabelText(s.envelopeRecipient)).toHaveValue(envelopeAddress);
+  });
+
+  it.each(['direct', 'claim', 'withdrawal'] as const)('requires ready private credit for %s even with Phantom connected', async kind => {
+    vi.stubEnv('NEXT_PUBLIC_STYX_FIXED_ENVELOPES', '1');
+    const w = envelopeWallet();
+    setPrivateCredit(w, 125_000_000n);
+    w.planPaymentTopUp = vi.fn();
+    const signer = { address: ADDRESS, sendDeposit: vi.fn(), lamports: vi.fn() };
+    render(<PayV2Context.Provider value={{ wallet: w, depositSigner: signer }}><FreeAmountSend /></PayV2Context.Provider>);
+    if (kind === 'withdrawal') {
+      fireEvent.click(screen.getByRole('button', { name: s.envelopeWithdraw }));
+      fireEvent.change(amountField(), { target: { value: '1' } });
+      fireEvent.change(toField(), { target: { value: ADDRESS } });
+    } else {
+      const recipient = kind === 'claim' ? envelopeAddress : encodeStatic({ d: 1, o: new Uint8Array(32).fill(2), pk: ml_kem768_x25519.keygen().publicKey });
+      fireEvent.change(screen.getByRole('combobox'), { target: { value: '1' } });
+      fireEvent.change(screen.getByLabelText(s.envelopeRecipient), { target: { value: recipient } });
+    }
+    const needed = kind === 'claim' ? '1.0013' : '1.00065';
+    expect(screen.getByRole('alert')).toHaveTextContent(s.privateCreditNeeded.replace('{needed}', needed).replace('{ready}', '0.125'));
+    expect(screen.queryByRole('button', { name: en.v2.schedule.button })).toBeNull();
+    expect(sendButton()).toBeDisabled();
+    expect(w.planPaymentTopUp).not.toHaveBeenCalled();
+    expect(w.planPayment).not.toHaveBeenCalled();
+    expect(w.prepare).not.toHaveBeenCalled();
+    expect(w.deposit).not.toHaveBeenCalled();
+    expect(signer.lamports).not.toHaveBeenCalled();
+    expect(signer.sendDeposit).not.toHaveBeenCalled();
+  });
+
+  it('waits for private credit to mature without scheduling, then lets the user send the existing draft', async () => {
+    vi.stubEnv('NEXT_PUBLIC_STYX_FIXED_ENVELOPES', '1');
+    const w = envelopeWallet();
+    setPrivateCredit(w, 125_000_000n, 1_000_000_000n);
+    const signer = { address: ADDRESS, sendDeposit: vi.fn() };
+    render(<PayV2Context.Provider value={{ wallet: w, depositSigner: signer }}><FreeAmountSend /></PayV2Context.Provider>);
+    fireEvent.change(screen.getByRole('combobox'), { target: { value: '1' } });
+    fireEvent.change(screen.getByLabelText(s.envelopeRecipient), { target: { value: envelopeAddress } });
+    expect(screen.getByRole('alert')).toHaveTextContent(s.waitForBalance);
+    expect(screen.queryByRole('button', { name: en.v2.schedule.button })).toBeNull();
+    expect(w.planPayment).not.toHaveBeenCalled();
+    setPrivateCredit(w, 1_125_000_000n);
+    act(() => { for (const [listener] of vi.mocked(w.on).mock.calls) listener({ kind: 'noteReady' }); });
+    await waitFor(() => expect(sendButton()).toBeEnabled());
+    expect(w.prepare).toHaveBeenCalledOnce();
+    expect(w.send).not.toHaveBeenCalled();
+    expect(signer.sendDeposit).not.toHaveBeenCalled();
+  });
+
   it('pays the face value to a Styx address and shares a generic inbox link', async () => {
     vi.stubEnv('NEXT_PUBLIC_STYX_FIXED_ENVELOPES', '1');
     const w = envelopeWallet();
@@ -179,7 +259,7 @@ describe('fixed-denomination payment links', () => {
     expect(screen.getByRole('alert')).toHaveTextContent(s.envelopeWithdrawalAddress);
     expect(w.planPayment).not.toHaveBeenCalled();
     fireEvent.change(toField(), { target: { value: ADDRESS } });
-    expect(w.planPayment).toHaveBeenCalledWith({ to: { kind: 'address', address: ADDRESS }, amountLamports: 400_000_000n, source: 'auto' });
+    expect(w.planPayment).toHaveBeenCalledWith({ to: { kind: 'address', address: ADDRESS }, amountLamports: 400_000_000n, source: 'v2-balance' });
   });
 
   it('does not plan or prove when the pool profile is absent, mismatched or enabled without a local opt-in', () => {
@@ -208,7 +288,8 @@ describe('fixed-denomination payment links', () => {
       w.scheduleStore = { load: vi.fn(async () => ({ to: { kind: 'claim' as const }, amountLamports: String(gross), envelope })), save: vi.fn(async () => {}), clear: vi.fn(async () => {}) };
       w.send = vi.fn(async () => ({ planId: 'scheduled', slot: 23n, attempts: 1, claimLink: native }));
       w.shortLink = vi.fn();
-      const view = render(<PayV2Context.Provider value={{ wallet: w, depositSigner: { address: ADDRESS, sendDeposit: vi.fn() } }}><FreeAmountSend /></PayV2Context.Provider>);
+      const signer = { address: ADDRESS, sendDeposit: vi.fn() };
+      const view = render(<PayV2Context.Provider value={{ wallet: w, depositSigner: signer }}><FreeAmountSend /></PayV2Context.Provider>);
       if (envelope?.faceSol === 2) {
         const url = (await screen.findByTestId('v2-claim-url')).textContent!;
         expect(openRecipientClaim(url.split('#')[1], recipientSeed)).toBe(native);
@@ -219,6 +300,9 @@ describe('fixed-denomination payment links', () => {
         expect(w.send).not.toHaveBeenCalled();
       }
       expect(w.shortLink).not.toHaveBeenCalled();
+      expect(w.scheduleStore.save).not.toHaveBeenCalled();
+      expect(w.deposit).not.toHaveBeenCalled();
+      expect(signer.sendDeposit).not.toHaveBeenCalled();
       expect(document.body.innerHTML).not.toContain(native);
       view.unmount();
     }

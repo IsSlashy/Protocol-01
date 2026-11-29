@@ -9,6 +9,7 @@ import { PayV2Context, type PayV2Value } from '@/lib/pay-v2/wire';
 import type { DepositSigner, GuardVerdict, PaymentPlan, StyxWalletView, SyncView } from '@/lib/pay-v2/core';
 import { missingFor } from '@/lib/pay-v2/scheduled';
 import { planPaymentTopUp } from '../../../../../packages/pool-core/src/topup';
+import { ENVELOPE_FUNDING_DOORS, ENVELOPE_NOTE_CAP } from '@protocol-01/pool-core/fixed-envelope';
 
 /** privacy-2026-11 fix 2: the zero rng draws the first top-up the core offers, the smallest door (the plan of before) */
 const first = { fill: (o: Uint8Array) => void o.fill(0) };
@@ -96,10 +97,10 @@ function fakeWallet(o: { ready?: bigint; maturing?: { v: bigint; secondsLeft: nu
 
 const signer: DepositSigner = { address: ADDRESS, sendDeposit: vi.fn(async () => 'sig') };
 
-function renderApp(value: PayV2Value) {
+function renderApp(value: PayV2Value, owner: PublicKey | null = OWNER) {
   return render(
     <PayV2Context.Provider value={value}>
-      <AppV2 meta="meta-1" owner={OWNER} connection={connection} signOne={null} token="SOL" walletButton={<button>wallet</button>} />
+      <AppV2 meta="meta-1" owner={owner} connection={connection} signOne={null} token="SOL" walletButton={<button>wallet</button>} />
     </PayV2Context.Provider>,
   );
 }
@@ -107,6 +108,59 @@ function renderApp(value: PayV2Value) {
 afterEach(() => vi.clearAllMocks());
 
 const a = en.v2.app;
+
+describe('fixed envelopes: top up, send and receive', () => {
+  afterEach(() => vi.unstubAllEnvs());
+
+  it('opens a connected wallet on top-up without asking for a recipient; an empty Send links back to it', () => {
+    vi.stubEnv('NEXT_PUBLIC_STYX_FIXED_ENVELOPES', '1');
+    const wallet = fakeWallet();
+    const params = wallet.poolParams();
+    vi.mocked(wallet.poolParams).mockReturnValue({
+      ...params, a: 0n, claimsOn: true, F: 650_000n, C_note: ENVELOPE_NOTE_CAP, doors: ENVELOPE_FUNDING_DOORS,
+    });
+    const { container } = renderApp({ wallet, depositSigner: signer });
+    const tabs = within(container.querySelector('.styx-app-tabs') as HTMLElement);
+    expect(tabs.getAllByRole('button').map(b => b.textContent)).toEqual([a.tabTopUp, a.tabSend, a.tabReceive]);
+    expect(tabs.getByRole('button', { name: a.tabTopUp })).toHaveAttribute('aria-current', 'true');
+    expect(screen.getByRole('combobox', { name: en.v2.topup.envelopeDoor })).toBeVisible();
+    expect(screen.queryByRole('textbox', { name: en.v2.send.envelopeRecipient })).toBeNull();
+    fireEvent.click(tabs.getByRole('button', { name: a.tabSend }));
+    expect(screen.getByText(en.v2.send.fundFirst)).toBeVisible();
+    expect(screen.queryByRole('textbox', { name: en.v2.send.envelopeRecipient })).toBeNull();
+    fireEvent.click(within(container.querySelector('.styx-app-pane:not(.hidden)') as HTMLElement).getByRole('button', { name: a.tabTopUp }));
+    expect(screen.getByRole('combobox', { name: en.v2.topup.envelopeDoor })).toBeVisible();
+    expect(wallet.deposit).not.toHaveBeenCalled();
+    expect(wallet.send).not.toHaveBeenCalled();
+  });
+
+  it('opens the receiving wallet without Phantom directly on Receive', () => {
+    vi.stubEnv('NEXT_PUBLIC_STYX_FIXED_ENVELOPES', '1');
+    renderApp({ wallet: fakeWallet(), depositSigner: null }, null);
+    expect(screen.getByRole('button', { name: a.tabReceive })).toHaveAttribute('aria-current', 'true');
+    expect(screen.queryByRole('button', { name: a.tabTopUp })).toBeNull();
+    expect(screen.getByText(en.v2.request.title)).toBeVisible();
+  });
+
+  it('shows only ready notes in this pool as the envelope balance', () => {
+    vi.stubEnv('NEXT_PUBLIC_STYX_FIXED_ENVELOPES', '1');
+    const wallet = fakeWallet({ ready: SOL });
+    const balance = wallet.balance();
+    vi.mocked(wallet.balance).mockReturnValue({ ...balance, v1: { ...balance.v1, lamports: 3n * SOL } });
+    renderApp({ wallet, depositSigner: signer });
+    const card = within(screen.getByTestId('v2-balance'));
+    expect(card.getByText('1 SOL')).toBeVisible();
+    expect(card.getByText(a.olderBalance.replace('{amount}', '3'))).toBeVisible();
+  });
+
+  it('preserves the inbox destination when opened with Phantom connected', () => {
+    vi.stubEnv('NEXT_PUBLIC_STYX_FIXED_ENVELOPES', '1');
+    window.history.replaceState(null, '', '/app#received');
+    renderApp({ wallet: fakeWallet(), depositSigner: signer });
+    expect(screen.getByRole('button', { name: a.tabReceive })).toHaveAttribute('aria-current', 'true');
+    expect(window.location.hash).toBe('');
+  });
+});
 
 describe('/app v2: the private balance and three tabs', () => {
   it('shows the private balance and Send and Receive, subscriptions parked (point 95), with no Shield or Top up tab', () => {

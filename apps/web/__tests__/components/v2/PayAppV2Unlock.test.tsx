@@ -123,7 +123,7 @@ describe('privacy-2026-11 fix 11: /app opens the private balance with its own si
   });
 
   it('ignores an approval from the previous account and asks again after disconnecting', async () => {
-    let approveFirst!: (signature: Uint8Array) => void;
+    let approveFirst!: (signature: typeof SIGNATURE) => void;
     signMessage.mockImplementationOnce(() => new Promise((resolve) => { approveFirst = resolve; }));
     const app = render(<PayApp />);
     await waitFor(() => expect(unlockAsks()).toBe(1));
