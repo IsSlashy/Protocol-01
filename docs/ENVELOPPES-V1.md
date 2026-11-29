@@ -65,7 +65,7 @@ Dans une application de développement reliée à cette ère, `NEXT_PUBLIC_STYX_
 4. **Portée des coupures.** Le wallet officiel vérifie le montant demandé pour un lien. La preuve actuelle autorise des valeurs privées dans un intervalle. Imposer les 24 coupures à tout client indépendant exige une contrainte vérifiée par le programme pour les notes d’enveloppes.
 5. **Parcours utilisateur.** La simulation établit le règlement de fonds de test. Avant un usage public, il reste à vérifier le parcours avec deux véritables sessions Phantom, mesurer les délais, et faire examiner indépendamment les hypothèses de sécurité de la version retenue.
 
-La promesse doit préciser qui observe quoi. Un tiers qui lit Solana voit les recharges et les retraits publics. Une personne qui reçoit le lien connaît les informations que l’expéditeur lui a communiquées. Un opérateur qui voit le trafic réseau peut disposer d’horodatages supplémentaires. Le seuil du relais et les vérifications locales ne donnent pas une borne chiffrée du risque de rapprochement pour ces observateurs.
+La promesse doit préciser qui observe quoi. Un tiers qui lit Solana voit les recharges et les retraits publics. Une personne qui reçoit le lien connaît les informations que l’expéditeur lui a communiquées. Un opérateur qui voit le trafic réseau peut disposer d’horodatages supplémentaires. Le portefeuille s’appuie sur son miroir pour l’attribution des dépôts publics aux financeurs. La racine de Merkle engage les notes, sans authentifier à elle seule cette attribution. Le seuil du relais et les vérifications locales ne donnent pas une borne chiffrée du risque de rapprochement pour ces observateurs.
 
 ## Paiement directement au destinataire
 
