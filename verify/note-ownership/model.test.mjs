@@ -10,12 +10,13 @@ test('1 SOL of older stock changes hands, reaches the recipient and exits once',
   const [sponsor, depositor, alice, bob, destination] = Array.from({ length: 5 }, key);
   const finalAccount = accountId(destination);
   const pool = new ReferencePool([[accountId(sponsor), SOL], [accountId(depositor), SOL]]);
-  const oldId = pool.seedStock(funding(sponsor));
+  pool.seedStock(funding(sponsor));
+  const oldId = pool.events().at(-1).id;
   assert.equal(pool.account(accountId(sponsor)).balance, 0n);
   assert.deepEqual(pool.totals(), { vault: SOL, stock: SOL, held: 0n });
 
   const issued = pool.shield(funding(depositor), ownerId(alice));
-  assert.equal(issued.id, oldId);
+  assert.equal(pool.events().at(-1).id, oldId);
   assert.equal(pool.account(accountId(depositor)).balance, 0n);
   assert.equal(pool.lot(oldId).owner, ownerId(alice));
   assert.deepEqual(pool.totals(), { vault: 2n * SOL, stock: SOL, held: SOL });
@@ -25,16 +26,17 @@ test('1 SOL of older stock changes hands, reaches the recipient and exits once',
   }
 
   const payment = { ...issued, secret: alice };
-  const received = pool.transfer(payment, ownerId(bob));
-  assert.equal(received.id, oldId);
-  assert.equal(pool.lot(oldId).face, SOL);
+  const holder = pool.holder();
+  const received = holder.transfer(payment, ownerId(bob));
+  assert.equal(pool.events().at(-1).id, oldId);
+  assert.equal(holder.amount({ ...received, secret: bob }), SOL);
   assert.equal(pool.lot(oldId).owner, ownerId(bob));
   assert.throws(() => pool.transfer(payment, ownerId(bob)), /stale/);
   assert.throws(() => pool.withdraw({ ...received, secret: alice }, finalAccount), /spending authorization/);
   assert.equal(pool.account(finalAccount).balance, 0n);
 
   const exit = { ...received, secret: bob };
-  assert.equal(pool.withdraw(exit, finalAccount), SOL);
+  assert.equal(holder.withdraw(exit, finalAccount), SOL);
   assert.equal(pool.account(finalAccount).balance, SOL);
   assert.deepEqual(pool.totals(), { vault: SOL, stock: SOL, held: 0n });
   assert.throws(() => pool.withdraw(exit, finalAccount), /stale/);
@@ -54,25 +56,28 @@ test('a missing, mismatched or invalid lot leaves the shield principal and nonce
   assert.deepEqual(pool.account(accountId(payer)), { balance: 3n * SOL, nonce: 0n });
   assert.deepEqual(pool.totals(), { vault: 2n * SOL, stock: 2n * SOL, held: 0n });
   const issued = submit(2n * SOL);
-  assert.equal(pool.lot(issued.id).face, 2n * SOL);
+  assert.equal(pool.holder().amount({ ...issued, secret: receiver }), 2n * SOL);
 });
 
 test('consecutive shields allocate distinct older lots and a voluntary offer revokes its previous holder', () => {
   const [seed, payerA, payerB, payerC, a, b, c] = Array.from({ length: 7 }, key);
   const pool = new ReferencePool([seed, payerA, payerB, payerC].map(k => [accountId(k), SOL]));
-  const original = pool.seedStock(funding(seed));
+  pool.seedStock(funding(seed));
+  const original = pool.events().at(-1).id;
   const first = pool.shield(funding(payerA), ownerId(a));
   const second = pool.shield(funding(payerB), ownerId(b));
-  assert.equal(first.id, original);
-  assert.notEqual(second.id, first.id);
+  const [firstAllocation, secondAllocation] = pool.events().filter(e => e.action === 'shield');
+  assert.equal(firstAllocation.id, original);
+  assert.notEqual(secondAllocation.id, firstAllocation.id);
   assert.deepEqual(pool.totals(), { vault: 3n * SOL, stock: SOL, held: 2n * SOL });
   pool.offerToStock({ ...first, secret: a });
   assert.equal(pool.lot(original).state, 'stock');
   assert.equal(pool.lot(original).owner, null);
   assert.throws(() => pool.offerToStock({ ...first, secret: a }), /stale/);
   const third = pool.shield(funding(payerC), ownerId(c));
-  assert.notEqual(third.id, second.id);
-  assert.equal(pool.lot(third.id).owner, ownerId(c));
+  assert.notEqual(pool.events().at(-1).id, secondAllocation.id);
+  assert.equal(pool.holder().amount({ ...third, secret: c }), SOL);
+  assert.equal(pool.holder().amount({ ...second, secret: b }), SOL);
   assert.throws(() => pool.transfer({ ...third, secret: a }, ownerId(b)), /spending authorization/);
   assert.deepEqual(pool.totals(), { vault: 4n * SOL, stock: 2n * SOL, held: 2n * SOL });
 });
@@ -85,9 +90,39 @@ test('returning to the same owner commitment cannot revive an earlier authorizat
   const originalOrder = { ...first, secret: alice };
   const second = pool.transfer(originalOrder, ownerId(bob));
   const third = pool.transfer({ ...second, secret: bob }, ownerId(alice));
-  assert(third.version > originalOrder.version);
+  assert.equal(new Set([first.handle, second.handle, third.handle]).size, 3);
   assert.throws(() => pool.transfer(originalOrder, ownerId(bob)), /stale/);
-  assert.equal(pool.lot(third.id).owner, ownerId(alice));
+  assert.equal(pool.holder().amount({ ...third, secret: alice }), SOL);
+});
+
+test('the beneficiary receives only a fresh random handle and sees only the value they can spend', () => {
+  const [sponsor, payer, alice, bob] = Array.from({ length: 4 }, key);
+  const pool = new ReferencePool([[accountId(sponsor), SOL], [accountId(payer), SOL]]);
+  assert.equal(pool.seedStock(funding(sponsor)), undefined);
+  const lotId = pool.events().at(-1).id;
+  const issued = pool.shield(funding(payer), ownerId(alice));
+  const holder = pool.holder();
+  const delivered = holder.transfer({ ...issued, secret: alice }, ownerId(bob));
+  for (const receipt of [issued, delivered]) {
+    assert.deepEqual(Object.keys(receipt), ['handle']);
+    assert.match(receipt.handle, /^[0-9a-f]{64}$/);
+    assert(Object.isFrozen(receipt));
+  }
+  assert.notEqual(delivered.handle, issued.handle);
+  assert.deepEqual(Object.keys(holder).sort(), ['amount', 'offerToStock', 'transfer', 'withdraw']);
+  assert.equal(holder.amount({ ...delivered, secret: bob }), SOL);
+  const oldOwnerQuery = () => holder.amount({ ...delivered, secret: alice });
+  const refusal = /^Error: invalid or stale spending authorization$/;
+  assert.throws(oldOwnerQuery, refusal);
+  assert.throws(() => holder.amount({ ...issued, secret: bob }), /stale/);
+  assert.throws(() => holder.amount({ id: lotId, version: pool.lot(lotId).version, secret: bob }), /stale/);
+  for (const event of pool.publicObserver().events()) {
+    assert(!Object.values(event).includes(issued.handle));
+    assert(!Object.values(event).includes(delivered.handle));
+  }
+  assert.equal(pool.events().at(-1).id, lotId);
+  holder.withdraw({ ...delivered, secret: bob }, accountId(key()));
+  assert.throws(oldOwnerQuery, refusal);
 });
 
 function actors() {

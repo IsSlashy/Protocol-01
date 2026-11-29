@@ -10,10 +10,12 @@ Depuis la racine du dépôt, lancer `node --test verify/note-ownership/model.tes
 | --- | --- |
 | Un contributeur volontaire fournit 1 SOL de stock. | Le coffre contient 1 SOL et le lot 1 existe. Le contributeur ne conserve aucun droit de dépense sur ce lot. |
 | Alice recharge 1 SOL. | Le coffre reçoit son apport, un nouveau lot de 1 SOL entre en stock et le lot 1 passe sous le contrôle du secret d’Alice. Une absence de stock de même coupure laisse son solde et son compteur de recharges intacts. |
-| Alice paie Bob. | Le lot 1 garde sa valeur de 1 SOL et son identifiant. Son autorisation passe au secret de Bob. L’ordre d’Alice déjà utilisé et son secret présenté avec la nouvelle version sont refusés. |
+| Alice paie Bob. | Le registre conserve le lot 1. Bob reçoit un nouveau reçu aléatoire et peut vérifier sa valeur de 1 SOL avec son propre secret. Le reçu d’Alice devient caduc. Son secret ne permet pas d’utiliser le reçu de Bob. |
 | Bob retire. | Le compte de destination simulé reçoit 1 SOL une seule fois. Il reste 1 SOL dans le coffre, qui couvre le lot de remplacement. |
 
 Le fonds initial est un apport explicite. Les opérations ignorent les frais pour isoler la conservation du principal. Les appels s’exécutent en séquence dans un seul processus. Le scénario « retour à Alice » vérifie qu’un ancien ordre reste caduc après deux changements de détenteur. Un détenteur peut également remettre volontairement son lot au stock.
+
+Le reçu remis à chaque attribution ou transfert contient un seul champ, `handle`, tiré sur 32 octets aléatoires. L’interface `holder()` exige à la fois ce reçu et le secret du détenteur pour consulter le montant ou disposer de la note. Le numéro de lot, la version, les identités et les mouvements antérieurs ne figurent pas dans le reçu. Les essais accèdent séparément au journal privilégié du registre pour vérifier la continuité du lot. Le modèle ne simule pas le canal qui transmet le reçu au bénéficiaire.
 
 À la recharge, le modèle tire uniformément un lot parmi tous les lots déjà en stock de la même coupure, avant de créer le nouveau lot. Le test de visibilité suit deux paiements de 1 SOL dont les retraits se font en ordre inverse. À partir des seuls événements simulés de recharge, de transfert et de retrait, le même identifiant de lot permet de retrouver le payeur de chaque retrait malgré le tirage aléatoire.
 
