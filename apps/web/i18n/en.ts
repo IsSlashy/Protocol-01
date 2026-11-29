@@ -4,6 +4,15 @@ import { securityPageEn } from './security';
 import { xlockEn } from './xlock';
 
 const en = {
+  envelopeTest: {
+    title: 'Try the V1 envelope', intro: 'Send an encrypted sample between two browser profiles. The amount is test data and has no monetary value.',
+    receive: 'Receive an envelope', receiveHelp: 'Give this address to the sender. Open their link in this browser profile, where the test key is saved.',
+    myAddress: 'My test address', opened: 'Decrypted sample · {amount} SOL',
+    keyError: 'The browser could not open the test key storage.', linkError: 'This profile could not open the link. Check the link and the recipient profile.',
+    send: 'Send an envelope', to: 'Recipient’s test address', faceValue: 'Sample amount', create: 'Create encrypted link',
+    addressError: 'Enter a valid test address from the recipient.', link: 'Link to share with the recipient',
+    copy: 'Copy', copied: 'Copied', copyManually: 'Text selected. Use your browser’s copy command.',
+  },
   // ── Navigation ─────────────────────────────────────────────
   nav: {
     docs: 'Docs',

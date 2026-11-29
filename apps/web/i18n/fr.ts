@@ -5,6 +5,15 @@ import { securityPageFr } from './security';
 import { xlockFr } from './xlock';
 
 const fr: Translations = {
+  envelopeTest: {
+    title: 'Essayer l’enveloppe V1', intro: 'Transférez un exemple chiffré entre deux profils de navigateur. Le montant est une donnée de test sans valeur monétaire.',
+    receive: 'Recevoir une enveloppe', receiveHelp: 'Donnez cette adresse à l’expéditeur. Ouvrez son lien dans ce profil de navigateur qui conserve votre clé de test.',
+    myAddress: 'Mon adresse de test', opened: 'Exemple déchiffré · {amount} SOL',
+    keyError: 'Le navigateur ne peut pas accéder au stockage des clés de test.', linkError: 'Ce profil ne peut pas ouvrir le lien. Vérifiez le lien et le profil destinataire.',
+    send: 'Envoyer une enveloppe', to: 'Adresse de test du destinataire', faceValue: 'Montant de test', create: 'Créer le lien chiffré',
+    addressError: 'Saisissez une adresse de test valide donnée par le destinataire.', link: 'Lien à transmettre au destinataire',
+    copy: 'Copier', copied: 'Copié', copyManually: 'Texte sélectionné. Utilisez la commande de copie du navigateur.',
+  },
   // ── Navigation ─────────────────────────────────────────────
   nav: {
     docs: 'Docs',

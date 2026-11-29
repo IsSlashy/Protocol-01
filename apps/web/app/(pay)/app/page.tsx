@@ -290,6 +290,9 @@ export default async function PayPage() {
             <h1 className="styx-h1" style={SERIF_H1} data-app-veil="lines">
               {t(v2 ? "v2.page.h1" : "pay.page.h1")}
             </h1>
+            {process.env.NODE_ENV === "development" && (
+              <a className="styx-btn-ghost" href="/dev/enveloppes">{t("envelopeTest.title")}</a>
+            )}
 
             {/* The two admissions a visitor meets before the tool: that this is
                 devnet, and the v1 trust point. Amber, one rule each, rendered
