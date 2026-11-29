@@ -15,6 +15,8 @@ Depuis la racine du dépôt, lancer `node --test verify/note-ownership/model.tes
 
 Le fonds initial est un apport explicite. Les opérations ignorent les frais pour isoler la conservation du principal. Les appels s’exécutent en séquence dans un seul processus. Le scénario « retour à Alice » vérifie qu’un ancien ordre reste caduc après deux changements de détenteur. Un détenteur peut également remettre volontairement son lot au stock.
 
+À la recharge, le modèle tire uniformément un lot parmi tous les lots déjà en stock de la même coupure, avant de créer le nouveau lot. Le test de visibilité suit deux paiements de 1 SOL dont les retraits se font en ordre inverse. À partir des seuls événements simulés de recharge, de transfert et de retrait, le même identifiant de lot permet de retrouver le payeur de chaque retrait malgré le tirage aléatoire.
+
 ## Écart avec une mise en service
 
 Le modèle observe les ouvertures, les versions et l’identifiant stable à chaque étape. L’opérateur de ce processus peut lire la mémoire. Les refus testés portent sur l’API du registre et supposent que son exécution est honnête. Les comptes de destination sont des identifiants de test. Ce parcours permet d’observer directement le lien entre l’apport, le lot et le retrait.
