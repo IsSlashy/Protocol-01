@@ -3,6 +3,7 @@
 import { useEffect, useMemo, useState, type ReactNode } from "react";
 import type { Connection, PublicKey, Transaction } from "@solana/web3.js";
 import clsx from "clsx";
+import { trialMark } from "@/lib/v2/trialClock";
 import QRCode from "react-qr-code";
 import { Copy } from "lucide-react";
 import { useT } from "@/i18n";
@@ -345,6 +346,11 @@ function PrivateBalance() {
     }
   }, [wallet, tick, state]);
   const ready = balance ? balance.v2.ready + balance.v1.lamports : null;
+  const privateReady = balance?.v2.ready;
+  const privateTotal = balance?.v2.lamports;
+  useEffect(() => {
+    if (privateReady !== undefined && privateTotal !== undefined) trialMark("balance.rendered", privateReady.toString() + "/" + privateTotal.toString());
+  }, [privateReady, privateTotal]);
   const maturing = balance ? balance.v2.maturing.reduce((s, n) => s + n.v, 0n) : 0n;
   const wait = balance && balance.v2.maturing.length ? Math.max(...balance.v2.maturing.map((n) => n.secondsLeft)) : 0;
   // the earliest every maturing note could be ready, when the wallet shows a range (fix/maturity-display 2026-10-15)

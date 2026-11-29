@@ -4,6 +4,14 @@ import { isolationHeaderRules } from "./lib/isolation/headers.mjs";
 /** @type {import('next').NextConfig} */
 const nextConfig = {
   reactStrictMode: true,
+  webpack(config, { isServer, webpack }) {
+    // The browser STARK worker supplies WASM bytes. Only the Node loader reads files.
+    if (!isServer) config.plugins.push(new webpack.IgnorePlugin({
+      resourceRegExp: /^node:(?:fs\/promises|path)$/,
+      contextRegExp: /stark-prover[\\/]dist$/,
+    }));
+    return config;
+  },
   // get-starknet-core ships a pre-minified ESM dist; re-minifying it into the
   // scope-hoisted SSR chunk collides identifiers ("Identifier 'x' has already
   // been declared") and kills the app prerender. Loading it as a runtime

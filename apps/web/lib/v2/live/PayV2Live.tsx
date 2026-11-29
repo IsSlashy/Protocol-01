@@ -48,6 +48,7 @@ import { powFetch } from "@protocol-01/pool-core/transport/pow";
 import { workerPowSolver } from "./powSolver";
 import { ohttpRouteFromEnv, withSealedStatus } from "./ohttpRoute";
 import { gridSync, watchLast } from "./gridSync";
+import { trialMark } from "../trialClock";
 
 const SYNC_MS = 20_000;
 /** the store of a private balance made the earlier way (setup dialog, backup file), one per browser */
@@ -124,13 +125,16 @@ export function walletDepositSigner(o: { connection: Connection; owner: PublicKe
           tx.recentBlockhash = bh.blockhash;
           return tx;
         });
+        trialMark("phantom.request");
         const signed = await signAll(txs);
+        trialMark("phantom.signed");
         const sigs: string[] = [];
         for (const s of signed) {
           const sig = await o.connection.sendRawTransaction(s.serialize());
           const res = await o.connection.confirmTransaction({ signature: sig, ...bh }, "confirmed");
           if (res.value.err) throw new Error("a deposit failed on chain");
           sigs.push(sig);
+          trialMark("deposit.confirmed", sig);
         }
         return sigs;
       },
@@ -145,7 +149,9 @@ export function walletDepositSigner(o: { connection: Connection; owner: PublicKe
         bh = await o.connection.getLatestBlockhash("confirmed");
         tx.feePayer = o.owner;
         tx.recentBlockhash = bh.blockhash;
+        trialMark("phantom.request");
         signed = await o.signOne(tx);
+        trialMark("phantom.signed");
       } catch (e) {
         // [2026-10-09] Nothing was broadcast (the wallet refused, often for lack of SOL): pool-core's deposit() then
         // lets the next deposit go at once instead of after the one-hour spacing (DepositSigner.sendDeposit).
@@ -154,6 +160,7 @@ export function walletDepositSigner(o: { connection: Connection; owner: PublicKe
       const sig = await o.connection.sendRawTransaction(signed.serialize());
       const res = await o.connection.confirmTransaction({ signature: sig, ...bh }, "confirmed");
       if (res.value.err) throw new Error("the deposit failed on chain");
+      trialMark("deposit.confirmed", sig);
       return sig;
     },
   };
@@ -368,6 +375,7 @@ export default function PayV2Live(props: {
         // payment leaves; a failed read is read again by the payment
         core.preload?.().catch(() => {});
         const off = core.on((e) => {
+          if (["depositConfirmed", "proofStarted", "proofComputed", "transactionSent", "confirmed", "noteReady", "failed"].includes(e.kind)) trialMark(e.kind);
           if (e.kind === "migrationSent") void lw.sync().catch(() => {});
         });
         // founder 2026-10-15: no v1 pool scan at open, for every wallet; it runs on the user's request only (v1Funds)

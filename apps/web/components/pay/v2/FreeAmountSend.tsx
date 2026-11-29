@@ -5,6 +5,7 @@ import { Loader2 } from "lucide-react";
 import QRCode from "react-qr-code";
 import { useT } from "@/i18n";
 import { usePayV2 } from "@/lib/pay-v2/wire";
+import { trialMark } from "@/lib/v2/trialClock";
 import type { EnvelopeDelivery, PaymentPlan, PreparedPayment, SendResult, Payee } from "@/lib/pay-v2/core";
 import { checkFreeAmount, EXIT_GRID_LAMPORTS, formatSol, parseRecipient, requestAmount } from "@/lib/pay-v2/amount";
 import SuccessBurst from "../SuccessBurst";
@@ -349,6 +350,7 @@ export default function FreeAmountSend({
       return;
     }
     setSending(true);
+    trialMark("send.click");
     onBusyChange?.(true);
     setError(null);
     setBackupRefused(false);
@@ -377,6 +379,7 @@ export default function FreeAmountSend({
   pressNow.current = { depositor, key: `${any.ok ? any.lamports : ""}|${byLink ? (delivery?.recipient ?? "link") : toText.trim()}` };
   async function startSchedule() {
     if (!wallet || !depositor || !scheduleReady || !any.ok || !recipient || scheduled || needsSetup || startingRef.current) return;
+    trialMark("schedule.click");
     // nothing missing (what is maturing covers it): a send that only waits, no deposit (2026-10-16; topUp is null then)
     const pieces = topUp ?? (missing === 0n ? [] : null);
     if (!pieces) return setError(t("v2.schedule.failed").replace("{reason}", t("v2.errors.depositGeneric")));
