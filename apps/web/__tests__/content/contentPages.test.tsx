@@ -5,7 +5,7 @@ import en from '@/i18n/en';
 import fr from '@/i18n/fr';
 import FounderPage from '@/app/founder/page';
 import CareersPage from '@/app/careers/page';
-import ExplorerPage from '@/app/explorer/page';
+import ExplorerPage from '@/app/explorer/ExplorerView';
 import UpdatesPage from '@/app/updates/page';
 import ExtensionPage from '@/app/extension/page';
 import CardPage from '@/app/card/page';

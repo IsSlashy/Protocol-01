@@ -9,6 +9,22 @@
  * an external audit, mainnet, or a post-quantum property beyond the static-address records (ML-KEM-768 + X25519).
  */
 export const v2SiteEn = {
+  envelopes: {
+    how1: 'When you shield 1 SOL, your Phantom wallet funds a new 1 SOL envelope in the pool. The deposit amount and time are public.',
+    how2: 'The diagram shows the intended exchange. At deposit, the pool would give you an older note of the same value that only you could spend. This step is still under development.',
+    how3: 'In the devnet payment test, the recipient received exactly 1 SOL. Their note contained no sender Phantom address. When the pool is quiet, timing and amount can still link transactions.',
+    diagramAria: 'Planned exchange. A new 1 SOL note enters the pool alongside other unspent notes. A different, older 1 SOL note leaves the pool.',
+    olderNote: 'same value · 1 SOL',
+    caption: 'Planned exchange at deposit · 1 SOL example',
+    choose: 'Choose an envelope',
+    estimate: 'Deposit estimate · 29 Nov 2026',
+    face: 'Envelope value',
+    depositFee: 'Deposit fee (1%)',
+    reserve: 'Send fee reserve',
+    contribution: 'Pool contribution',
+    total: 'Total before network fees',
+    nav: 'Envelopes',
+  },
   hero: {
     desc3: 'In the fixed-envelope beta on Solana devnet, a Styx wallet received exactly 1 SOL. The received note contained no Phantom address for the sender.',
     receipt: 'View the devnet payment',
@@ -42,7 +58,7 @@ export const v2SiteEn = {
     body: 'Styx v2 has run on Solana devnet since 2026-10-07. No real funds. Not externally audited. v1 stays on devnet as the fallback and will not go to mainnet.',
   },
   footer: {
-    caveat: 'Live on Solana devnet since 2026-10-07. Test SOL, no real funds. Not externally audited.',
+    caveat: 'Solana devnet beta. Test SOL only. Not externally audited.',
     changelog: 'Changelog',
   },
   docs: {
@@ -225,6 +241,22 @@ export const v2SiteEn = {
 };
 
 export const v2SiteFr: typeof v2SiteEn = {
+  envelopes: {
+    how1: 'Quand vous déposez 1 SOL depuis Phantom, vous financez une nouvelle enveloppe de 1 SOL dans le pool. Le montant et l’heure du dépôt sont publics.',
+    how2: 'Le schéma illustre l’échange prévu. À la recharge, le pool vous attribuerait une note plus ancienne du même montant que vous seul pourriez dépenser. Cette étape reste en développement.',
+    how3: 'Lors du paiement testé sur le devnet, le destinataire a reçu exactement 1 SOL. Sa note ne contenait pas l’adresse Phantom de l’expéditeur. Quand le pool est peu actif, l’heure et le montant peuvent encore relier les transactions.',
+    diagramAria: 'Échange prévu. Une nouvelle note de 1 SOL entre dans le pool parmi les autres notes non dépensées. Une autre note de 1 SOL, plus ancienne, en sort.',
+    olderNote: 'même montant · 1 SOL',
+    caption: 'Échange prévu à la recharge · Exemple de 1 SOL',
+    choose: 'Choisir une enveloppe',
+    estimate: 'Estimation de recharge · 29 nov. 2026',
+    face: 'Valeur de l’enveloppe',
+    depositFee: 'Frais de recharge (1 %)',
+    reserve: 'Réserve du premier envoi',
+    contribution: 'Contribution au pool',
+    total: 'Total hors frais réseau',
+    nav: 'Enveloppes',
+  },
   hero: {
     desc3: 'Dans la bêta des enveloppes à montant fixe sur le devnet Solana, un portefeuille Styx a reçu exactement 1 SOL. La note reçue ne contenait pas l’adresse Phantom de l’expéditeur.',
     receipt: 'Voir le paiement sur le devnet',
@@ -258,7 +290,7 @@ export const v2SiteFr: typeof v2SiteEn = {
     body: 'Styx v2 tourne sur le devnet Solana depuis le 2026-10-07. Aucun fonds réel. Pas d’audit externe. La v1 reste sur le devnet en solution de repli et n’ira pas sur le mainnet.',
   },
   footer: {
-    caveat: 'En ligne sur le devnet Solana depuis le 2026-10-07. SOL de test, aucun fonds réel. Pas d’audit externe.',
+    caveat: 'Bêta sur le devnet Solana. SOL de test uniquement. Pas d’audit externe.',
     changelog: 'Journal des versions',
   },
   docs: {

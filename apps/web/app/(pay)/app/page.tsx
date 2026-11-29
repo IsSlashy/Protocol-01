@@ -7,6 +7,8 @@ import PayApp from "@/components/pay/PayApp";
 import { getServerT } from "@/i18n/server";
 import { isStyxV2 } from "@/lib/pay-v2/switch";
 import AppVeil from "./_frame/AppVeil";
+import EnvelopeAmounts from "../../enveloppes/EnvelopeAmounts";
+import ClassicPaymentLink from "./ClassicPaymentLink";
 import "./app.css";
 
 /**
@@ -246,12 +248,29 @@ const LIMITS = [1, 2, 3, 4, 5] as const;
  * here — a share card in the wrong language is a smaller defect than a caveat
  * that does not render, and this pass is spending its risk on the second one.
  */
-export default async function PayPage() {
+export default async function PayPage({ searchParams }: { searchParams?: Promise<{ wallet?: string }> } = {}) {
   const t = await getServerT();
   /* v2 switch (founder 2026-10-04): ON, /app is the app alone (the header, the devnet line, the sheet with its
      badges); the trust point, the facts, the prose, the limits and the close are not rendered. OFF, today's page
      exactly, so every section below that reads P renders with pay.page.*. */
   const v2 = isStyxV2();
+  if (v2 && (await searchParams)?.wallet !== "classic") {
+    return (
+      <StyxShell>
+        <ClassicPaymentLink />
+        <section className="styx-container-narrow styx-hero space-y-5">
+          <p className="styx-overline">Solana devnet</p>
+          <h1 className="styx-h2">{t("v2site.hero.beta")}</h1>
+          <p className="styx-lede">{t("v2site.hero.availability")}</p>
+          <EnvelopeAmounts />
+          <div className="styx-btn-row">
+            <a className="styx-btn" href="/enveloppes">{t("v2site.hero.currentApp")}</a>
+            <a className="styx-btn-ghost" href="/app?wallet=classic">{t("v2site.hero.classic")}</a>
+          </div>
+        </section>
+      </StyxShell>
+    );
+  }
   const P = "pay.page";
 
   /* The keyed rows of each limit. Limit 2 carries the devnet pair itself, which
@@ -501,9 +520,6 @@ export default async function PayPage() {
           <div className="styx-btn-row styx-app-close-links">
             <a className="styx-btn-ghost" href="/docs">
               {t("pay.page.closeDocs")}
-            </a>
-            <a className="styx-btn-ghost" href="/explorer">
-              {t("pay.page.closeExplorer")}
             </a>
             <a className="styx-btn" href="#app">
               {t("pay.page.closeBack")}

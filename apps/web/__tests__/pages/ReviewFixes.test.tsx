@@ -4,7 +4,7 @@ import en from '@/i18n/en';
 import fr from '@/i18n/fr';
 import StyxHeader from '@/app/_styx/StyxHeader';
 import StyxFooter from '@/app/_styx/StyxFooter';
-import ExplorerPage from '@/app/explorer/page';
+import ExplorerPage from '@/app/explorer/ExplorerView';
 import RoadmapPage from '@/app/roadmap/page';
 
 /**
@@ -61,7 +61,6 @@ describe('the header on a phone', () => {
     expect(labels).toEqual([
       en.nav.docs,
       en.nav.roadmap,
-      en.nav.explorer,
       en.footer.whitepaper,
       en.footer.updates,
       en.footer.extensionPaused,
@@ -118,7 +117,6 @@ describe('the footer', () => {
     }
     for (const key of [
       'devnetApp',
-      'explorer',
       'roadmap',
       'updates',
       'documentation',

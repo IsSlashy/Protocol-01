@@ -42,7 +42,6 @@ const ROUTES = [
   "/demo/auth",
   "/demo/pitch",
   "/docs",
-  "/explorer",
   "/extension",
   "/founder",
   "/licenses",

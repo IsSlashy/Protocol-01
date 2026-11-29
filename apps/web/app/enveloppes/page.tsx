@@ -2,6 +2,7 @@ import type { Metadata } from "next";
 import StyxShell from "../_styx/StyxShell";
 import { getServerT } from "@/i18n/server";
 import { depositReceipt, paymentReceipt, poolConfig } from "./receipts";
+import EnvelopeAmounts from "./EnvelopeAmounts";
 
 export const metadata: Metadata = { title: "Styx · Fixed envelopes · Solana devnet" };
 
@@ -35,12 +36,10 @@ export default async function EnvelopesPage() {
         </section>
         <section aria-labelledby="funding" className="space-y-3">
           <h2 id="funding" className="styx-h3">{t("v2site.hero.funding")}</h2>
-          <ul className="flex flex-wrap gap-2">
-            {[1, 2, 3, 4, 5, 10, 20, 50, 100].map(sol => <li className="styx-chip" key={sol}>{sol} SOL</li>)}
-          </ul>
+          <EnvelopeAmounts />
           <a className="styx-link" href={poolConfig}>{t("v2site.hero.pool")}</a>
         </section>
-        <a className="styx-btn-ghost" href="/app">{t("v2site.hero.classic")}</a>
+        <a className="styx-btn-ghost" href="/app?wallet=classic">{t("v2site.hero.classic")}</a>
       </article>
     </StyxShell>
   );

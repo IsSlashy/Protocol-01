@@ -1,0 +1,12 @@
+.panel { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 17rem), 1fr)); gap: clamp(2rem, 5vw, 4rem); padding-block: 1.5rem; }
+.panel fieldset { min-width: 0; }
+.amounts { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: .55rem; margin-top: 1rem; }
+.amounts label { position: relative; cursor: pointer; }
+.amounts input { position: absolute; width: 1px; height: 1px; opacity: 0; }
+.amounts span { display: flex; align-items: baseline; justify-content: center; gap: .3em; border: 1px solid var(--styx-rule-strong); padding: .65rem .2rem; font: 1.2rem var(--styx-mono); }
+.amounts small { font-size: .7em; }
+.amounts input:checked + span { color: var(--styx-bg); background: var(--styx-fg); }
+.amounts input:focus-visible + span { outline: 2px solid currentColor; outline-offset: 2px; }
+.terms > div { display: flex; align-items: baseline; justify-content: space-between; flex-wrap: wrap; column-gap: .8rem; padding-block: .5rem; border-bottom: 1px solid var(--styx-rule-strong); }
+.terms dd { margin: 0; font-family: var(--styx-mono); }
+.terms > div:last-child { font-weight: 600; border-bottom: 0; }

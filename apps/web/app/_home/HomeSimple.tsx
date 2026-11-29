@@ -9,6 +9,7 @@ import HomeHow from "./HomeHow";
 import StyxScene from "../_styx/StyxScene";
 import StyxVeil from "../_styx/StyxVeil";
 import { paymentReceipt } from "../enveloppes/receipts";
+import EnvelopeAmounts from "../enveloppes/EnvelopeAmounts";
 
 /** The height of Spizz's bar (styx-fe, .site-header at 1440 x 900), whose box his veil covers as text. */
 const SPIZZ_BAR = 73;
@@ -106,17 +107,21 @@ export default function HomeSimple() {
         <div className="styx-container">
           <div className="styx-landing-app-head">
             <h2 id="landing-app-title" className="styx-h2">
-              <span className="styx-em">{t(beta ? "v2site.hero.classic" : "landing.appTitle")}</span>
+              <span className="styx-em">{t(beta ? "v2site.hero.beta" : "landing.appTitle")}</span>
             </h2>
           </div>
           {/* `styx-pay` is the skin that brings components/pay/* into the site's
               language (app/_styx/styx-pay.css). It follows its ground: here the
               paper page, so the app reads ink on paper. */}
-          <div className="styx-pay">
+          {beta ? <>
+            <p className="styx-lede">{t("v2site.hero.availability")}</p>
+            <EnvelopeAmounts />
+            <a className="styx-btn-ghost" href="/app?wallet=classic">{t("v2site.hero.classic")}</a>
+          </> : <div className="styx-pay">
             <WalletProvider network="devnet">
               <PayApp />
             </WalletProvider>
-          </div>
+          </div>}
           {!beta && <p className="styx-app-hero-warn styx-landing-app-warn">
             <span className="styx-app-hero-warn-tag">{t("pay.page.devnetTag")}</span>
             {t("homeSimple.devnetShort")}

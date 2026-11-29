@@ -200,7 +200,7 @@ function paintPool(
   ctx.globalAlpha = 1;
 }
 
-export default function PoolDiagram() {
+export default function PoolDiagram({ envelopeBeta = false }: { envelopeBeta?: boolean }) {
   const t = useT();
   // The server renders the wide view; a phone switches to the tight one after hydration.
   const [narrow, setNarrow] = useState(false);
@@ -546,7 +546,7 @@ export default function PoolDiagram() {
           ref={svgRef}
           viewBox={`${VIEW_LEFT} ${VIEW_TOP} ${viewWidth} ${VIEW_HEIGHT}`}
           role="img"
-          aria-label={t("landing.poolAria")}
+          aria-label={t(envelopeBeta ? "v2site.envelopes.diagramAria" : "landing.poolAria")}
         >
           <g shapeRendering="crispEdges">
             {RING.map((cell) => (
@@ -599,7 +599,7 @@ export default function PoolDiagram() {
             {t("landing.poolOldTitle")}
           </text>
           <text className="styx-pool-box-note" x={POOL.cx} y={LEAVES.bottom.y + 48}>
-            {t("landing.poolOldNote")}
+            {t(envelopeBeta ? "v2site.envelopes.olderNote" : "landing.poolOldNote")}
           </text>
 
           {/* The crisp layer: notes out in the channels, and the frames that mark notes wherever they are. */}
@@ -639,6 +639,7 @@ export default function PoolDiagram() {
           {among.join(" ")}
         </p>
       ) : null}
+      {envelopeBeta && <figcaption className="styx-pool-among">{t("v2site.envelopes.caption")}</figcaption>}
     </figure>
   );
 }

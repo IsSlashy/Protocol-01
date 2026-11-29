@@ -45,7 +45,6 @@ const SECTIONS: {
     links: [
       { labelKey: "footer.whitepaper", href: "/whitepaper" },
       { labelKey: "footer.devnetApp", href: "/app" },
-      { labelKey: "footer.explorer", href: "/explorer" },
       { labelKey: "footer.roadmap", href: "/roadmap" },
       { labelKey: "footer.updates", href: "/updates" },
     ],
@@ -73,7 +72,10 @@ function sections(): typeof SECTIONS {
   if (!isStyxV2()) return SECTIONS;
   return SECTIONS.map((s) =>
     s.titleKey === "footer.colProtocol"
-      ? { ...s, links: [...s.links, { labelKey: "v2site.footer.changelog", href: "/changelog" }] }
+      ? { ...s, links: [...s.links.flatMap(link => link.href === "/app" ? [
+        { labelKey: "v2site.envelopes.nav", href: "/app" },
+        { labelKey: "v2site.hero.classic", href: "/app?wallet=classic" },
+      ] : [link]), { labelKey: "v2site.footer.changelog", href: "/changelog" }] }
       : s,
   );
 }

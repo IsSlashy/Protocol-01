@@ -12,13 +12,15 @@ vi.mock('@/components/WalletProvider', () => ({
   WalletProvider: ({ children }: { children: React.ReactNode }) => <>{children}</>,
 }));
 
-it('opens the fixed-envelope beta from the public hero and labels the embedded wallet separately', () => {
+it('shows only fixed envelope amounts on the public landing and preserves access to the classic wallet', () => {
   vi.stubEnv('NEXT_PUBLIC_STYX_V2', '1');
   try {
     render(<Home />);
     expect(screen.getByRole('link', { name: en.v2site.hero.currentApp })).toHaveAttribute('href', '/enveloppes');
-    const classic = screen.getByRole('region', { name: en.v2site.hero.classic });
-    expect(within(classic).getByTestId('pay-app-stub')).toBeInTheDocument();
+    const beta = screen.getByRole('region', { name: en.v2site.hero.beta });
+    expect(within(beta).getAllByRole('radio').map(input => input.getAttribute('value'))).toEqual(['1','2','3','4','5','10','20','50','100']);
+    expect(within(beta).getByRole('link', { name: en.v2site.hero.classic })).toHaveAttribute('href', '/app?wallet=classic');
+    expect(screen.queryByTestId('pay-app-stub')).toBeNull();
   } finally {
     vi.unstubAllEnvs();
   }
@@ -95,7 +97,6 @@ describe('Homepage, the Styx Protocol landing page', () => {
       expect(links.map((l) => l.getAttribute('href'))).toEqual([
         '/docs',
         '/roadmap',
-        '/explorer',
         '/whitepaper',
         '/updates',
         '/extension',
@@ -106,7 +107,6 @@ describe('Homepage, the Styx Protocol landing page', () => {
       expect(links.map((l) => l.textContent)).toEqual([
         'Docs',
         'Roadmap',
-        'Explorer',
         en.footer.whitepaper,
         en.footer.updates,
         en.footer.extensionPaused,
@@ -117,7 +117,6 @@ describe('Homepage, the Styx Protocol landing page', () => {
       expect(links.filter((l) => !l.hasAttribute('data-more')).map((l) => l.textContent)).toEqual([
         'Docs',
         'Roadmap',
-        'Explorer',
       ]);
     });
 
@@ -155,10 +154,9 @@ describe('Homepage, the Styx Protocol landing page', () => {
       expect(roadmapLink).toBeDefined();
     });
 
-    it('links to /explorer by name from the bar (the live pulse it replaced left on 2026-09-30)', () => {
-      const header = screen.getByRole('banner');
-      const explorer = within(header).getByRole('link', { name: en.nav.explorer });
-      expect(explorer).toHaveAttribute('href', '/explorer');
+    it('omits the retired explorer from the header and footer', () => {
+      expect(document.querySelector('a[href="/explorer"]')).toBeNull();
+      expect(screen.queryByRole('link', { name: en.nav.explorer })).toBeNull();
       expect(screen.queryByRole('link', { name: 'Live' })).toBeNull();
     });
   });

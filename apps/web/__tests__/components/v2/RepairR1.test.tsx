@@ -91,11 +91,11 @@ describe('each older pool with its own crowd (verifier item 6, founder point 3)'
 });
 
 describe('the home hero with the switch (gate r1 mustFix)', () => {
-  it('ON: the hero says the code is private, never "Source available"', async () => {
+  it('ON: the hero reports the fixed-envelope trial and does not advertise source availability', async () => {
     vi.stubEnv('NEXT_PUBLIC_STYX_V2', '1');
     const { default: HomeSimple } = await import('@/app/_home/HomeSimple');
     const { container } = render(<HomeSimple />);
-    expect(container.textContent).toContain(en.v2.hero.desc4);
+    expect(container.textContent).toContain(en.v2site.hero.desc3);
     expect(container.textContent).not.toMatch(/source available|open source/i);
   });
 

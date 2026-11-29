@@ -173,17 +173,17 @@ describe('the v2 motion: the crowd and the split', () => {
 });
 
 describe('the home How it works and the switch', () => {
-  it('ON: the three v2 points and PoolDiagramV2, with no amber block (no "Any amount", no "Your older notes")', () => {
+  it('the public beta shows the original equal-value exchange and distinguishes it from the measured payment', () => {
     vi.stubEnv('NEXT_PUBLIC_STYX_V2', '1');
     const { container } = render(<HomeHow />);
     const text = container.textContent!;
-    for (const k of ['how1', 'how2', 'how3'] as const) expect(text, k).toContain(en.v2.landing[k]);
-    expect(screen.getByRole('img', { name: d.aria })).toBeInTheDocument();
-    expect(container.querySelector('.styx-landing-exchange')).toBeNull();
-    // The v1 exchange admission (landing.exchange*) left the landing on 2026-10-02 (spizz/landing-tweaks); the
-    // .styx-landing-exchange check above covers it.
-    for (const gone of ['Any amount', 'Your older notes']) expect(text).not.toContain(gone);
-    expect(text).not.toMatch(/\bv[12]\b/i);
+    for (const k of ['how1', 'how2', 'how3'] as const) expect(text, k).toContain(en.v2site.envelopes[k]);
+    const graphic = screen.getByRole('img', { name: en.v2site.envelopes.diagramAria });
+    expect(within(graphic).getByText(en.landing.poolNewTitle)).toBeInTheDocument();
+    expect(within(graphic).getByText(en.v2site.envelopes.olderNote)).toBeInTheDocument();
+    expect(container.querySelector('figcaption')).toHaveTextContent(en.v2site.envelopes.caption);
+    expect(screen.queryByRole('img', { name: d.aria })).toBeNull();
+    expect(text).not.toContain(d.change);
   });
 
   it('ON: the diagram words carry no banned property word (founder 2026-10-04)', () => {

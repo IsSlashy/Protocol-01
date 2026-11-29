@@ -2,7 +2,6 @@
 
 import { useT } from "@/i18n";
 import PoolDiagram from "../_styx/PoolDiagram";
-import PoolDiagramV2 from "../_styx/PoolDiagramV2";
 import { isStyxV2 } from "@/lib/pay-v2/switch";
 
 /**
@@ -18,10 +17,8 @@ import { isStyxV2 } from "@/lib/pay-v2/switch";
  */
 export default function HomeHow() {
   const t = useT();
-  // v2 switch (founder 2026-10-04, points 5 and 6, then the lighter copy): ON, the three v2 points and PoolDiagramV2;
-  // OFF, the v1 points and the v1 diagram. Neither has the older-note exchange block any more (see above).
-  const v2 = isStyxV2();
-  const L = v2 ? "v2.landing" : "landing";
+  const beta = isStyxV2();
+  const L = beta ? "v2site.envelopes" : "landing";
   const points = [
     { n: "01", text: t(`${L}.how1`) },
     { n: "02", text: t(`${L}.how2`) },
@@ -48,7 +45,7 @@ export default function HomeHow() {
               ))}
             </ol>
           </div>
-          {v2 ? <PoolDiagramV2 /> : <PoolDiagram />}
+          <PoolDiagram envelopeBeta={beta} />
         </div>
       </div>
     </section>

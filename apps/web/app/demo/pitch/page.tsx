@@ -395,11 +395,7 @@ function Slide3Stack() {
       </div>
       <p className="styx-note" style={{ marginTop: "1.1rem" }}>
         Four programs, all executable on devnet when read with getMultipleAccounts at slot 505,697,136
-        on 2026-09-29. Their ids are in the README&apos;s Architecture table; the pool&apos;s is on{" "}
-        <a className="styx-link" href="/explorer">
-          /explorer
-        </a>
-        , cluster devnet.
+        on 2026-09-29. Their IDs are in the Architecture table in the README.
       </p>
     </div>
   );

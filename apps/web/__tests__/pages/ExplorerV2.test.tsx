@@ -7,7 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, render, screen } from '@testing-library/react';
 import en from '@/i18n/en';
 import fr from '@/i18n/fr';
-import ExplorerPage from '@/app/explorer/page';
+import ExplorerPage from '@/app/explorer/ExplorerView';
 import type { NetworkMetrics } from '@/lib/metrics/types';
 import type { V2Metrics } from '@/lib/metrics/v2';
 

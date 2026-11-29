@@ -3,6 +3,7 @@
 import { memo, useCallback, useEffect, useRef, useState } from "react";
 import { usePathname } from "next/navigation";
 import { useLocale, useT, type Locale } from "@/i18n";
+import { isStyxV2 } from "@/lib/pay-v2/switch";
 
 /**
  * StyxHeader: the shared navigation bar, Spizz's minimal header (styx-fe,
@@ -44,7 +45,6 @@ const LINKS: {
   { href: "/docs", i18nKey: "nav.docs" },
   // /sdk-demo left the bar on 2026-10-16 with the v1 SDKs it shows (retired).
   { href: "/roadmap", i18nKey: "nav.roadmap" },
-  { href: "/explorer", i18nKey: "nav.explorer" },
   { href: "/whitepaper", i18nKey: "footer.whitepaper", more: true },
   { href: "/updates", i18nKey: "footer.updates", more: true },
   { href: "/extension", i18nKey: "footer.extensionPaused", more: true },
@@ -198,7 +198,7 @@ function StyxHeader({ overlay = false }: { overlay?: boolean }) {
         </nav>
 
         <a href="/app" className="styx-btn styx-header-cta">
-          {t("nav.app")}
+          {t(isStyxV2() ? "v2site.envelopes.nav" : "nav.app")}
         </a>
       </div>
     </header>

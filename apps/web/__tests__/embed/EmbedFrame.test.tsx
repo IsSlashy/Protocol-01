@@ -1142,8 +1142,10 @@ describe('framedesign-2026-10-20 (founder): this site balance withdraws to the u
     fireEvent.click(screen.getByTestId('embed-withdraw-stop'));
     expect((await screen.findByTestId('embed-withdraw-stopped')).textContent).toBe(en.v2.embed.withdrawStopped);
     w.withdraw.mockImplementationOnce(async () => ({ planId: 'w2', attempts: 1, slot: 8n }));
-    fireEvent.click(screen.getByTestId('embed-withdraw-go'));
-    expect((await screen.findByTestId('embed-withdraw')).getAttribute('data-step')).toBe('done');
+    const retry = screen.getByTestId('embed-withdraw-go');
+    await waitFor(() => expect(retry).toBeEnabled());
+    fireEvent.click(retry);
+    await waitFor(() => expect(screen.getByTestId('embed-withdraw')).toHaveAttribute('data-step', 'done'));
     expect(screen.getByTestId('embed-withdraw').querySelector('[data-testid=embed-amount-line]')!.textContent).toBe('0.9993 SOL withdrawn');
     // the partner page: its ready and heights only, nothing of the withdrawal, the address or the amount
     expect(kinds()).toEqual(['styx:ready']);

@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { render } from '@testing-library/react';
+import { fireEvent, render } from '@testing-library/react';
 import en from '@/i18n/en';
 import fr from '@/i18n/fr';
 
@@ -25,17 +25,28 @@ vi.mock('@/i18n/server', async () => {
   return { getServerT: async () => lookup, getServerLocale: async () => 'en' };
 });
 
-async function renderPage() {
+async function renderPage(wallet?: string) {
   const { default: PayPage } = await import('@/app/(pay)/app/page');
-  return render(await PayPage());
+  return render(await PayPage({ searchParams: Promise.resolve({ wallet }) }));
 }
 
 afterEach(() => vi.unstubAllEnvs());
 
 describe('/app with the v2 switch', () => {
-  it('ON: the app alone, with its header, the devnet line and the badges, "not audited" among them', async () => {
+  it('opens on the fixed amounts and links to the classic balances', async () => {
     vi.stubEnv('NEXT_PUBLIC_STYX_V2', '1');
-    const { container, getByTestId } = await renderPage();
+    const page = await renderPage();
+    expect(page.getByRole('heading', { level: 1, name: en.v2site.hero.beta })).toBeInTheDocument();
+    expect(page.getAllByRole('radio')).toHaveLength(9);
+    fireEvent.click(page.getByRole('radio', { name: '3 SOL' }));
+    expect(page.getByText('3.030650469 SOL')).toBeInTheDocument();
+    expect(page.queryByTestId('pay-app-stub')).toBeNull();
+    expect(page.getAllByRole('link', { name: en.v2site.hero.classic })[0]).toHaveAttribute('href', '/app?wallet=classic');
+  });
+
+  it('classic: the app alone, with its header, devnet status and badges', async () => {
+    vi.stubEnv('NEXT_PUBLIC_STYX_V2', '1');
+    const { container, getByTestId } = await renderPage('classic');
     const text = container.textContent!;
     const pp = en.pay.page;
     expect(getByTestId('pay-app-stub')).toBeInTheDocument();
