@@ -20,16 +20,25 @@ describe('fixed envelope era', () => {
     expect(isEnvelopeClaimAmount(6n * LAMPORTS_PER_SOL + F, profile)).toBe(false);
     expect(() => envelopeClaimAmount(100, DEFAULT_POOL_PARAMS)).toThrow();
   });
-  it('recognizes only the native SOL profile with claims enabled and all funding doors in order', () => {
+  it('recognizes both exact native SOL envelope tables, preserving the six-door configuration', () => {
+    const legacyDoors = [1n, 5n, 10n, 20n, 50n, 100n].map(sol => sol * LAMPORTS_PER_SOL);
     expect(isFixedEnvelopePool(profile)).toBe(true);
+    expect(isFixedEnvelopePool({ ...profile, doors: legacyDoors })).toBe(true);
     for (const changed of [DEFAULT_POOL_PARAMS, { ...profile, claimsOn: false }, { ...profile, a: 1n },
-      { ...profile, F: F + 1n }, { ...profile, doors: [...profile.doors].reverse() }]) {
+      { ...profile, F: F + 1n }, { ...profile, doors: [...profile.doors].reverse() },
+      { ...profile, doors: legacyDoors.slice(0, -1) }, { ...profile, doors: [...legacyDoors, 2n * LAMPORTS_PER_SOL] },
+      { ...profile, doors: profile.doors.map(door => door === 3n * LAMPORTS_PER_SOL ? 4n * LAMPORTS_PER_SOL : door) }]) {
       expect(isFixedEnvelopePool(changed)).toBe(false);
     }
+  });
+  it('initializes new envelope pools with nine ordered doors in the ten wire slots', () => {
+    const expected = [1n, 2n, 3n, 4n, 5n, 10n, 20n, 50n, 100n].map(sol => sol * LAMPORTS_PER_SOL);
+    expect(ENVELOPE_FUNDING_DOORS).toEqual(expected);
     const params = launchParams({ fixedEnvelopes: true });
+    expect(params).toHaveLength(32);
     expect(params[2]).toBe(ENVELOPE_NOTE_CAP);
     expect(params[13]).toBeGreaterThanOrEqual(params[2]);
-    expect(params.slice(20)).toEqual([1n, 6n, ...ENVELOPE_FUNDING_DOORS, 0n, 0n, 0n, 0n]);
+    expect(params.slice(20)).toEqual([1n, 9n, ...expected, 0n]);
     expect(launchParams()[2]).toBe(DEFAULT_POOL_PARAMS.C_note);
     expect(() => launchParams({ fixedEnvelopes: true, claims: 0n })).toThrow();
   });

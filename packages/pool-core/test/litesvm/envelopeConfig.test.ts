@@ -1,17 +1,32 @@
 import { describe, expect, it } from 'vitest';
-import { launchParams, readConfigParams, vpConfigPropose } from '../../src/chain/admin.js';
-import { pdas } from '../../src/chain/ix.js';
+import { launchParams, queueState, readConfigParams, vpConfigApply, vpConfigPropose } from '../../src/chain/admin.js';
+import { pdas, TREASURY_AUTHORITY, ZK_SHIELDED } from '../../src/chain/ix.js';
+import { poolLogsOf } from '../../src/chain/logs.js';
+import { readPoolAccounts } from '../../src/relayer/chainView.js';
 import { ERA, startWorld } from './world.js';
+
+const SOL = 1_000_000_000n;
+// The six-door era's on-chain parameter block, with a 20-second timelock in this fixture.
+// Keep it independent of the current SDK launch values to exercise existing accounts.
+const legacyEnvelopeParams = [
+  0n, 650_000n, 100_000_650_000n, 2_250_000n, 1_600_000n, 469n, 10_000_000n, 150n,
+  0n, 0n, 0n, 750n, 2_250n, 100_000_650_000n, 13_000_000_000n, 1_000_000_000_000n,
+  20n, 1_400_000n, 0n, 100_000_000_000n, 1n, 6n,
+  SOL, 5n * SOL, 10n * SOL, 20n * SOL, 50n * SOL, 100n * SOL, 0n, 0n, 0n, 0n,
+];
+const nineDoors = [1n, 2n, 3n, 4n, 5n, 10n, 20n, 50n, 100n].map(face => face * SOL);
 
 describe('pool configuration proposals', () => {
   it.each([
-    { name: 'legacy', fixedEnvelopes: false },
-    { name: 'fixed envelopes', fixedEnvelopes: true },
-  ])('preserves the $name profile in its era', async ({ fixedEnvelopes }) => {
-    const world = await startWorld({ claims: true, fixedEnvelopes, operatorBuffers: 0 });
+    { name: 'standard', fixedEnvelopes: false, initialParams: undefined },
+    { name: 'six-door envelopes', fixedEnvelopes: true, initialParams: legacyEnvelopeParams },
+    { name: 'nine-door envelopes', fixedEnvelopes: true, initialParams: undefined },
+  ])('preserves the $name profile in its era', async ({ fixedEnvelopes, initialParams }) => {
+    const world = await startWorld({ claims: true, fixedEnvelopes, initialParams, operatorBuffers: 0 });
     try {
       const read = async () => readConfigParams((await world.bridge.get(pdas.config(ERA)))!.data);
       const live = await read();
+      if (fixedEnvelopes && !initialParams) expect(live.params.slice(21)).toEqual([9n, ...nineDoors, 0n]);
       const propose = (params: bigint[]) => world.must([
         vpConfigPropose(world.operator.publicKey, ERA, params, live.treasuryShare, live.depositFeeBps),
       ], 'vp_config_propose');
@@ -30,6 +45,7 @@ describe('pool configuration proposals', () => {
         expect(await read(), label).toEqual(saved);
       };
       await refused('switch to the other profile', launchParams({ fixedEnvelopes: !fixedEnvelopes, claims: 1n }));
+      if (!fixedEnvelopes) await refused('switch to six-door envelopes', legacyEnvelopeParams);
 
       if (fixedEnvelopes) {
         // Keep the 100-SOL face plus fee relation intact when changing F, so this checks the fee itself.
@@ -45,6 +61,61 @@ describe('pool configuration proposals', () => {
         const claimsOff = live.params.slice();
         claimsOff[20] = 0n;
         await refused('turn off redemption by link', claimsOff);
+      }
+    } finally {
+      await world.close();
+    }
+  });
+
+  it('retains the six live doors until the migration is due, then mints one note per public deposit', async () => {
+    const world = await startWorld({ claims: true, initialParams: legacyEnvelopeParams, depositFeeBps: 37n, operatorBuffers: 0 });
+    try {
+      const read = async () => readConfigParams((await world.bridge.get(pdas.config(ERA)))!.data);
+      const original = await read();
+      const extended = [...original.params.slice(0, 21), 9n, ...nineDoors, 0n];
+      const propose = (params: bigint[]) => world.must([vpConfigPropose(world.operator.publicKey, ERA, params, original.treasuryShare, original.depositFeeBps)], 'vp_config_propose');
+      const apply = () => world.must([vpConfigApply(world.operator.publicKey, ERA)], 'vp_config_apply');
+      const { queue } = await readPoolAccounts(world.conn, ERA);
+      const tail = async () => queueState((await world.bridge.get(queue))!.data).tail;
+      const treasury = async () => BigInt((await world.bridge.get(TREASURY_AUTHORITY))?.lamports ?? 0);
+      let nonce = 0;
+      const deposit = (door: bigint) => {
+        const commitment = new Uint8Array(32);
+        commitment[0] = ++nonce;
+        return world.depositAs(world.operator, door, commitment);
+      };
+
+      await propose(extended);
+      const pending = await read();
+      expect(pending.params).toEqual(legacyEnvelopeParams);
+      expect(pending.pending).toEqual(extended);
+      expect(pending.pendingSlot).toBe(BigInt(world.unix) + legacyEnvelopeParams[16]);
+      await expect(apply()).rejects.toThrow(/Custom\(9137\)/);
+      await expect(deposit(2n * SOL)).rejects.toThrow(/Custom\(9105\)/);
+      expect(await tail()).toBe(0n);
+      await deposit(SOL);
+      expect(await tail()).toBe(1n);
+      expect((await read()).params[21]).toBe(6n);
+
+      await world.warp(50); // 20 seconds in the simulated clock.
+      await apply();
+      const active = await read();
+      expect(active.params).toEqual(extended);
+      expect(active.depositFeeBps).toBe(37n);
+      expect(active.treasuryShare).toBe(original.treasuryShare);
+      await expect(propose(legacyEnvelopeParams)).rejects.toThrow(/Custom\(9102\)/);
+      expect(await read()).toEqual(active);
+
+      for (const door of nineDoors) {
+        const seq = await tail();
+        const before = await treasury();
+        const sig = await deposit(door);
+        const tx = world.shim.landed.find(entry => entry.sig === sig)!;
+        const fee = door * 37n / 10_000n;
+        expect(tx.ixs?.filter(ix => ix.p === ZK_SHIELDED.toBase58())).toHaveLength(1);
+        expect(poolLogsOf(tx.logs)).toEqual([expect.objectContaining({ kind: 'deposit', seq, door: door - fee })]);
+        expect(await tail()).toBe(seq + 1n);
+        expect(await treasury() - before).toBe(fee);
       }
     } finally {
       await world.close();

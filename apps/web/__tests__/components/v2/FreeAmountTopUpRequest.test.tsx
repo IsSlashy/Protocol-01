@@ -48,10 +48,10 @@ describe('single-denomination envelope top-up', () => {
     const w = { ...wallet(), poolParams: () => envelopeParams, planDeposit: vi.fn() };
     renderWith(<FreeAmountTopUp />, w);
     const select = screen.getByRole('combobox', { name: t.envelopeDoor }) as HTMLSelectElement;
-    expect(Array.from(select.options).slice(1).map(o => o.textContent)).toEqual(['1 SOL', '5 SOL', '10 SOL', '20 SOL', '50 SOL', '100 SOL']);
+    expect(Array.from(select.options).slice(1).map(o => o.textContent)).toEqual(['1 SOL', '2 SOL', '3 SOL', '4 SOL', '5 SOL', '10 SOL', '20 SOL', '50 SOL', '100 SOL']);
     expect(screen.queryByLabelText(t.amountLabel)).toBeNull();
     expect(screen.getByRole('button', { name: t.envelopeConfirm })).toBeDisabled();
-    fireEvent.change(select, { target: { value: '3000000000' } });
+    fireEvent.change(select, { target: { value: '6000000000' } });
     expect(screen.getByRole('button', { name: t.envelopeConfirm })).toBeDisabled();
     fireEvent.change(select, { target: { value: '1000000000' } });
     expect(screen.getByTestId('v2-deposit-fee')).toHaveTextContent(t.fee.replace('{fee}', '0.01').replace('{pct}', '1').replace('{net}', '0.99'));
@@ -66,6 +66,35 @@ describe('single-denomination envelope top-up', () => {
     expect(screen.queryByText(t.doneBody)).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: t.button }));
     expect(screen.getByRole('combobox')).toHaveValue('');
+  });
+
+  it.each([2n, 3n, 4n])('deposits the %s SOL door exactly once without splitting it', async sol => {
+    vi.stubEnv('NEXT_PUBLIC_STYX_FIXED_ENVELOPES', '1');
+    const w = { ...wallet(), poolParams: () => envelopeParams, planDeposit: vi.fn() };
+    renderWith(<FreeAmountTopUp />, w);
+    const amount = sol * 1_000_000_000n;
+    fireEvent.change(screen.getByRole('combobox'), { target: { value: String(amount) } });
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: t.envelopeConfirm })));
+    expect(w.deposit).toHaveBeenCalledExactlyOnceWith(amount, signer);
+    expect(w.planDeposit).not.toHaveBeenCalled();
+  });
+
+  it('offers only the six configured doors on an older envelope pool', async () => {
+    vi.stubEnv('NEXT_PUBLIC_STYX_FIXED_ENVELOPES', '1');
+    const sizes = [1n, 5n, 10n, 20n, 50n, 100n];
+    const doors = sizes.map(sol => sol * 1_000_000_000n);
+    const w = { ...wallet(), poolParams: () => ({ ...envelopeParams, doors }) };
+    renderWith(<FreeAmountTopUp />, w);
+    const select = screen.getByRole('combobox') as HTMLSelectElement;
+    expect(Array.from(select.options).slice(1).map(o => o.textContent)).toEqual(sizes.map(sol => `${sol} SOL`));
+    for (const sol of [2n, 3n, 4n]) {
+      fireEvent.change(select, { target: { value: String(sol * 1_000_000_000n) } });
+      expect(screen.getByRole('button', { name: t.envelopeConfirm })).toBeDisabled();
+    }
+    expect(w.deposit).not.toHaveBeenCalled();
+    fireEvent.change(select, { target: { value: '5000000000' } });
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: t.envelopeConfirm })));
+    expect(w.deposit).toHaveBeenCalledExactlyOnceWith(5_000_000_000n, signer);
   });
 
   it('requires the local profile, a matching pool, a signer and a fresh backup', () => {

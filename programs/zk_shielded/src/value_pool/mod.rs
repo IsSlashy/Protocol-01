@@ -442,13 +442,21 @@ pub fn doors_for(f: u64, v_min: u64) -> ([u64; 10], usize) {
     (out, n)
 }
 
-// A separate opt-in era profile, encoded in the existing public deposit-door table.
-const ENVELOPE_DOORS: [u64; 10] = [
+// Both envelope profiles use the existing ten-entry table and keep unused entries zero.
+const LEGACY_ENVELOPE_DOORS: [u64; 10] = [
     1_000_000_000, 5_000_000_000, 10_000_000_000, 20_000_000_000,
     50_000_000_000, 100_000_000_000, 0, 0, 0, 0,
 ];
+const ENVELOPE_DOORS_9: [u64; 10] = [
+    1_000_000_000, 2_000_000_000, 3_000_000_000, 4_000_000_000, 5_000_000_000,
+    10_000_000_000, 20_000_000_000, 50_000_000_000, 100_000_000_000, 0,
+];
 fn envelope_doors(p: &[u64; N_PARAMS]) -> bool {
-    p[P_NDOORS] == 6 && p[P_DOORS..] == ENVELOPE_DOORS
+    match p[P_NDOORS] {
+        6 => p[P_DOORS..] == LEGACY_ENVELOPE_DOORS,
+        9 => p[P_DOORS..] == ENVELOPE_DOORS_9,
+        _ => false,
+    }
 }
 
 /// Every invariant of SD 7.5 and 7.6 on a parameter block. `era_vmin` is the
@@ -464,7 +472,7 @@ pub fn validate_params(p: &[u64; N_PARAMS], era_vmin: Option<u64>) -> Result<()>
     }
     if envelope_doors(p) {
         require!(p[P_ASSET] == 0 && p[P_F] == 650_000 && p[P_CNOTE] == 100_000_000_000 + p[P_F]
-            && p[P_CLAIMS] == 1 && ENVELOPE_DOORS[0] > p[P_F] + p[P_VMIN] + DEPOSIT_COST,
+            && p[P_CLAIMS] == 1 && p[P_DOORS] > p[P_F] + p[P_VMIN] + DEPOSIT_COST,
             VpError::ConfigInvariant);
     } else {
         let (doors, n) = doors_for(p[P_F], p[P_VMIN]);
@@ -672,6 +680,28 @@ mod tests {
         assert_eq!(p[P_DOORS + 9], 5_000_000_000);
         assert_eq!(v_exit_for(650_000), 1_600_000);
         assert_eq!(v_exit_for(600_000), 1_500_000);
+    }
+
+    #[test]
+    fn envelope_profiles_require_the_complete_table_and_zero_padding() {
+        for (count, doors) in [(6, LEGACY_ENVELOPE_DOORS), (9, ENVELOPE_DOORS_9)] {
+            let mut p = launch_params();
+            p[P_CNOTE] = 100_000_000_000 + p[P_F];
+            p[P_LOUT] = p[P_CNOTE];
+            p[P_CLAIMS] = 1;
+            p[P_NDOORS] = count;
+            p[P_DOORS..].copy_from_slice(&doors);
+            validate_params(&p, None).unwrap();
+
+            let mut wrong_count = p;
+            wrong_count[P_NDOORS] -= 1;
+            assert!(validate_params(&wrong_count, None).is_err());
+            let mut extra = p;
+            extra[P_DOORS + count as usize] = 1;
+            assert!(validate_params(&extra, None).is_err());
+            p.swap(P_DOORS, P_DOORS + 1);
+            assert!(validate_params(&p, None).is_err());
+        }
     }
     /// WP10c (founder point 51): a window of three checkpoints at launch; two stays valid; nothing else is
     #[test]
