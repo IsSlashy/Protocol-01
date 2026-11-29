@@ -194,7 +194,7 @@ export interface PaymentPlan {
    * the check could not run (prepare needs confirmSelfLink too).
    */
   selfLink?: { kind: 'own-deposit-wallet' | 'funder' | 'funders-unknown'; address: string; wallets?: string[] };
-  /** WP10d point 58: an exact exit can be matched by its amount (prepare needs confirmExactExit); the diluted plan instead */
+  /** On envelope pools a matching public amount blocks preparation. Historical pools accept confirmExactExit. */
   exactExit?: 'not-standard' | 'equals-received';
   /** WP10e item 4: the shifted exit: parts on the 0.0001 SOL grid, their total, what stays private, what the rest of the balance adds */
   dilution?: { pieces: bigint[]; kept: bigint; total: bigint; topUp: bigint; noOtherBalance: boolean };

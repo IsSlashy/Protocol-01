@@ -79,6 +79,8 @@ export interface ScanHit {
 
 /** Recoverable mode: the derived deposits (by X) and requests (S_i) of a window of indices, found with no vault entry. */
 export interface RecoverScan {
+  /** Used to recover the deposit signer when the mirror attributes the instruction to this envelope pool. */
+  envelopePool?: Uint8Array;
   deposits: Map<string, { i: bigint; beta: Uint8Array; psi: Uint8Array; r: Uint8Array }>;
   requests: { i: bigint; S: Uint8Array; beta: Uint8Array; o: Uint8Array }[];
   /** the seed of change secrets: an own change is found by its self tag, its value read under the self pad (79) */
@@ -177,7 +179,9 @@ export async function scanEvents(h: NoteHashes, nk: Uint8Array, vault: Vault, ev
         // recoverable mode, from the words alone: the deposit of index i, its secrets derived again
         const id = `note:${toHex(ev.log.leaf)}`;
         const rho = concat(u64le(ev.log.seq), new Uint8Array(24));
-        const address = ev.log.migrated ? '' : new PublicKey(ev.meta.feePayer).toBase58();
+        const source = ev.depositor && recover?.envelopePool && toHex(ev.depositor.pool) === toHex(recover.envelopePool)
+          ? ev.depositor.signer : ev.meta.feePayer;
+        const address = ev.log.migrated ? '' : new PublicKey(source).toBase58();
         const data = {
           v: ev.log.door.toString(), a: '0', kind: '1', okind: '0', d: '0', beta: toHex(found.beta), rho: toHex(rho), psi: toHex(found.psi), r: toHex(found.r),
           s: toHex(ZERO64), cm: toHex(ev.log.leaf), idx: String(ev.log.idx), g: String(ev.log.tree), era: era.toString(),
