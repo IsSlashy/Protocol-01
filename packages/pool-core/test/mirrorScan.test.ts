@@ -4,9 +4,66 @@
  * now shared: one backward pass serves every older epoch, and a newer epoch reads only the signatures since.
  */
 import { describe, expect, it } from 'vitest';
+import { PublicKey } from '@solana/web3.js';
+import { encodeWindow } from '../src/mirror/index.js';
 import { memoryRecordStore, rpcEpochSource, type MirrorRpc } from '../src/mirror/rpcSource.js';
 
 describe('the mirror signature scan', () => {
+  it('bounds reads across concurrent windows and emits the exact serial bytes despite out-of-order replies', async () => {
+    const rows = Array.from({ length: 24 }, (_, slot) => ({ slot, signature: String(slot), err: null })).reverse();
+    async function run(readConcurrency: number) {
+      let current = 0, peak = 0;
+      const calls: string[] = [], finished: number[] = [];
+      async function timed<T>(call: string, ms: number, value: T) {
+        current++;
+        peak = Math.max(peak, current);
+        calls.push(call);
+        try {
+          await new Promise<void>(resolve => setTimeout(resolve, ms));
+          return value;
+        } finally { current--; }
+      }
+      const rpc: MirrorRpc = {
+        finalizedSlot: () => timed('slot', 1, 30),
+        signatures: (_program, opts) => timed('page', 1, opts.before ? [] : rows),
+        transaction: async sig => {
+          const slot = Number(sig);
+          const signer = new PublicKey(new Uint8Array(32).fill(slot + 1)).toBase58();
+          const f = Buffer.concat([Buffer.from('P1V2DEP'), Buffer.from([slot])]).toString('base64');
+          const tx = await timed('tx:' + sig, slot % 4 === 0 ? 8 : 1, { slot, err: null, blockTime: 100 + slot,
+            logMessages: ['Program data: ' + f], accountKeys: [signer], preBalances: [0], postBalances: [0],
+            deposit: { pool: signer, signer, field: f } });
+          finished.push(slot);
+          return slot === 10 ? null : tx;
+        },
+        firstFunder: (signer, slot) => timed('funder:' + slot, 2, signer),
+      };
+      const src = rpcEpochSource(rpc, { firstSlot: 0, epochSlots: 8, records: memoryRecordStore(), readConcurrency });
+      const epochs = [0n, 1n, 2n];
+      const windows = await Promise.all(epochs.map(async e => encodeWindow(e, await src.events(e))));
+      return { windows, peak, calls: calls.sort(), finished };
+    }
+    const serial = await run(1);
+    const parallel = await run(4);
+    expect(parallel.peak).toBe(4);
+    expect(serial.peak).toBe(1);
+    expect(parallel.calls).toEqual(serial.calls);
+    expect(parallel.finished.indexOf(1)).toBeLessThan(parallel.finished.indexOf(0));
+    expect(parallel.windows.every((w, i) => Buffer.from(w).equals(serial.windows[i]))).toBe(true);
+  });
+
+  it('rejects the complete window on a transaction read error and can rebuild after the error', async () => {
+    let fail = true;
+    const rpc: MirrorRpc = {
+      finalizedSlot: async () => 8,
+      signatures: async (_program, opts) => opts.before ? [] : [3, 2, 1].map(slot => ({ slot, signature: String(slot), err: null })),
+      transaction: async sig => { if (sig === '2' && fail) throw new Error('RPC unavailable'); return null; },
+    };
+    const src = rpcEpochSource(rpc, { firstSlot: 0, epochSlots: 4, records: memoryRecordStore() });
+    await expect(src.events(0n)).rejects.toThrow('RPC unavailable');
+    fail = false;
+    await expect(src.events(0n)).resolves.toEqual([]);
+  });
   it('serves epochs in order with about one pass over the history, and still sees a later signature', async () => {
     // 60 epochs of 750 slots, 40 signatures per epoch, pages of 10
     const sigs: { signature: string; slot: number; err: unknown }[] = [];

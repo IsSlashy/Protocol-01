@@ -114,6 +114,26 @@ export class LocalTree {
   root(): Uint8Array {
     return this.get(TREE_DEPTH, 0);
   }
+  /** Read the tree after its first count appends, even if more leaves arrive later. */
+  prefix(count: number): Pick<LocalTree, 'root' | 'siblings'> {
+    if (!Number.isSafeInteger(count) || count < 0 || count > this.size) throw new RangeError('invalid Merkle prefix');
+    const node = (level: number, index: number): Uint8Array => {
+      // Complete subtrees never change. Only the subtree crossing the cutoff needs hashing.
+      const width = 2 ** level;
+      const start = index * width;
+      if (start >= count) return this.h.zeros()[level];
+      if (count === this.size || start + width <= count) return this.get(level, index);
+      return this.h.node(node(level - 1, index * 2), node(level - 1, index * 2 + 1));
+    };
+    return {
+      root: () => node(TREE_DEPTH, 0).slice(),
+      siblings: idx => {
+        const path: Uint8Array[] = [];
+        for (let level = 0; level < TREE_DEPTH; level++) path.push(node(level, (idx >> level) ^ 1).slice());
+        return path;
+      },
+    };
+  }
   siblings(idx: number): Uint8Array[] {
     const out: Uint8Array[] = [];
     let i = idx;

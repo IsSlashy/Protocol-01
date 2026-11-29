@@ -30,6 +30,29 @@ async function setup(before = 0) {
 }
 
 describe('fixed-envelope wallet release', () => {
+  it('rescans a deposited note after a failed finalized read without a second deposit or another window', async () => {
+    const w = world({ params: fixed });
+    let unavailable = false;
+    const a = w.mk({ wrapChain: chain => ({ ...chain, finalizedState: async n => {
+      if (unavailable) throw new Error('finalized RPC unavailable');
+      return { row: await chain.checkpointRow!(n), accumulator: await chain.accumulator() };
+    } }) });
+    await a.wal.create();
+    const payer = fresh();
+    await a.wal.deposit(SOL, { address: payer.toBase58(), sendDeposit: async (door, x) => w.sim.deposit(payer.toBytes(), door, x) });
+    w.sim.endEpoch();
+    unavailable = true;
+    await expect(a.wal.sync()).rejects.toThrow('finalized RPC unavailable');
+    expect(a.wal.balance().v2.ready).toBe(0n);
+    unavailable = false;
+    await a.wal.sync();
+    const ready = a.wal.balance().v2.ready;
+    expect(ready).toBeGreaterThan(0n);
+    await a.wal.sync();
+    expect(a.wal.balance().v2.ready).toBe(ready);
+    expect(a.events.filter(e => e.kind === 'depositConfirmed')).toHaveLength(1);
+  });
+
   it('allows a private payment with a traffic warning and holds a public withdrawal even past the historical deadline', async () => {
     const { w, a, sync, address, internal, exit } = await setup();
     const fund = vi.fn();

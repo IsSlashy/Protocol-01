@@ -145,8 +145,31 @@ export const FUNDER_PAGES = 3;
 /** fix 6: the first successful transactions of a wallet the mirror reads for a SOL transfer into it */
 export const FUNDER_TXS = 3;
 
-export function rpcEpochSource(rpc: MirrorRpc, o: { epochSlots: number; firstSlot: number; records: RecordStore; program?: PublicKey }): EpochSource {
+export function rpcEpochSource(rpc: MirrorRpc, o: { epochSlots: number; firstSlot: number; records: RecordStore; program?: PublicKey; readConcurrency?: number }): EpochSource {
   const program = o.program ?? ZK_SHIELDED;
+  const concurrency = o.readConcurrency ?? 4;
+  if (!Number.isInteger(concurrency) || concurrency < 1 || concurrency > 4) throw new RangeError('mirror read concurrency must be 1 through 4');
+  // Shared by all windows of this mirror, including signature pages, record recovery and funding
+  // lookups. Each of the latter follows its own sequential RPC chain and stops at the first match.
+  let reading = 0;
+  const waiting: Array<() => void> = [];
+  async function read<T>(op: () => Promise<T>): Promise<T> {
+    if (reading < concurrency) reading++;
+    else await new Promise<void>(resolve => waiting.push(resolve));
+    try { return await op(); }
+    finally {
+      const next = waiting.shift();
+      if (next) next();
+      else reading--;
+    }
+  }
+  async function* transactionsInOrder(signatures: string[]) {
+    for (let i = 0; i < signatures.length; i += concurrency) {
+      const group = signatures.slice(i, i + concurrency);
+      const txs = await Promise.all(group.map(sig => read(() => rpc.transaction(sig))));
+      for (const [j, sig] of group.entries()) yield [sig, txs[j]] as const;
+    }
+  }
   const startOf = (e: bigint) => o.firstSlot + Number(e) * o.epochSlots;
   const scan: { desc: { signature: string; slot: number; err: unknown }[]; done: boolean } = { desc: [], done: false };
   // fix 6: one lookup per deposit wallet (an answer is kept, a failure is tried again at the wallet's next deposit)
@@ -157,7 +180,7 @@ export function rpcEpochSource(rpc: MirrorRpc, o: { epochSlots: number; firstSlo
     if (!rpc.firstFunder) return ZERO32;
     let f: string | null;
     try {
-      f = await rpc.firstFunder(address, beforeSlot);
+      f = await read(() => rpc.firstFunder!(address, beforeSlot));
     } catch {
       return ZERO32;
     }
@@ -170,7 +193,7 @@ export function rpcEpochSource(rpc: MirrorRpc, o: { epochSlots: number; firstSlo
   const locked = <T>(f: () => Promise<T>): Promise<T> => { const r = scanLock.then(f); scanLock = r.then(() => {}, () => {}); return r; };
   return {
     async lastCompletedEpoch() {
-      const fin = await rpc.finalizedSlot();
+      const fin = await read(() => rpc.finalizedSlot());
       return BigInt(Math.floor((fin - o.firstSlot) / o.epochSlots) - 1);
     },
     async events(e) {
@@ -185,7 +208,7 @@ export function rpcEpochSource(rpc: MirrorRpc, o: { epochSlots: number; firstSlo
           const top = scan.desc[0]?.signature;
           const topSlot = scan.desc[0]?.slot ?? -1;
           outer: for (;;) {
-            const page = await rpc.signatures(program, { before, limit: 1_000 });
+            const page = await read(() => rpc.signatures(program, { before, limit: 1_000 }));
             if (page.length === 0) { if (!top) scan.done = true; break; }
             for (const s of page) { if (s.signature === top || s.slot < topSlot) break outer; fresh.push(s); }
             before = page[page.length - 1].signature;
@@ -194,7 +217,7 @@ export function rpcEpochSource(rpc: MirrorRpc, o: { epochSlots: number; firstSlo
           scan.desc = [...fresh, ...scan.desc];
         }
         while (!scan.done && scan.desc[scan.desc.length - 1].slot >= lo) {
-          const page = await rpc.signatures(program, { before: scan.desc[scan.desc.length - 1].signature, limit: 1_000 });
+          const page = await read(() => rpc.signatures(program, { before: scan.desc[scan.desc.length - 1].signature, limit: 1_000 }));
           if (page.length === 0) { scan.done = true; break; }
           scan.desc.push(...page);
         }
@@ -203,8 +226,7 @@ export function rpcEpochSource(rpc: MirrorRpc, o: { epochSlots: number; firstSlo
       });
       sigs.reverse(); // landing order
       const out: Uint8Array[] = [];
-      for (const sig of sigs) {
-        const tx = await rpc.transaction(sig);
+      for await (const [sig, tx] of transactionsInOrder(sigs)) {
         if (!tx || tx.err) continue;
         const fields: Uint8Array[] = [];
         for (const line of tx.logMessages) {
@@ -226,7 +248,7 @@ export function rpcEpochSource(rpc: MirrorRpc, o: { epochSlots: number; firstSlo
           if (!got && bi !== undefined && rpc.chunkData) {
             // w1fix: the read stops at the last chunk whose records hash to the landed value (a fresh worker read the
             // flow before it too: about 2,000 transactions for a window of 20 payments, 3 minutes on devnet)
-            got = recordsFromChunks(await rpc.chunkData(tx.accountKeys[bi], sig, CHUNK_SCAN, (d) => !!recordsFromChunks(d, hashHex)), hashHex);
+            got = recordsFromChunks(await read(() => rpc.chunkData!(tx.accountKeys[bi], sig, CHUNK_SCAN, (d) => !!recordsFromChunks(d, hashHex))), hashHex);
             if (got) o.records.put(got);
           }
           records = got ?? records;
