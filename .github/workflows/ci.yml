@@ -126,7 +126,12 @@ jobs:
         #
         # pool-core and stark-prover run in their own job below (real proofs):
         # sharing this runner they starved the web suite's reporter the same way.
-        run: pnpm turbo run test --continue --concurrency=2 --filter='!@protocol-01/pool-core' --filter='!@protocol-01/stark-prover'
+        run: pnpm turbo run test --continue --concurrency=2 --filter='!@protocol-01/pool-core' --filter='!@protocol-01/stark-prover' --filter='!@protocol-01/web'
+
+      # The local jsdom config allows 8 forks. Sharing this runner with the
+      # extension timed out the reporter after all 178 web test files passed.
+      - name: Test — apps/web main suite
+        run: pnpm --filter @protocol-01/web run test --poolOptions.forks.maxForks=2
 
       # `turbo run test` calls each package's own `test` script. For apps/web
       # that is `vitest run` against vitest.config.ts, whose `include` covers
