@@ -169,7 +169,7 @@ export interface LiveExtras {
   /** WP10d point 55: the guard decisions kept in this browser (the local flow record), oldest first */
   flowRecord(): Promise<GuardDecisionRecord[]>;
   /** option d (wallet-2026-11-04): finishes a one-time deposit whose funding was stopped part way (pool-core) */
-  resumeOneTime(id: string, keys: Parameters<StyxWallet["resumeOneTime"]>[1]): Promise<string>;
+  resumeOneTime: StyxWallet["resumeOneTime"];
 }
 
 export async function liveWallet(o: {
@@ -562,7 +562,7 @@ export async function liveWallet(o: {
       ownWallet: (address: string) => core.connect(address),
       selfLinkFor: (address: string) => core.selfLinkFor(address),
       pendingOneTime: () => (open ? core.pendingOneTime().map((p) => ({ id: p.id, door: p.door, address: p.address, sentAt: p.sentAt })) : []),
-      resumeOneTime: (id, keys) => core.resumeOneTime(id, keys),
+      resumeOneTime: (id, keys, accepted) => core.resumeOneTime(id, keys, accepted),
       async saveEnvelopeShare(claim, sealed) {
         const row = core.claimRefunds().find(c => c.link === claim);
         if (!protectedRecords || !row || !isSealedEnvelopeShare(sealed)) throw new Error("No sealed envelope to save");

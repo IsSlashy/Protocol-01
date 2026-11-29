@@ -31,7 +31,7 @@ describe('the relayer read path (Tor reads, founder point 27)', () => {
 
   it('covers the reads the app makes: sync, balances, guard crowd, lookups, slots, and the wallet deposit send', () => {
     for (const m of ['getAccountInfo', 'getMultipleAccounts', 'getProgramAccounts', 'getBalance', 'getSlot', 'getLatestBlockhash',
-      'getSignatureStatuses', 'getSignaturesForAddress', 'getTransaction', 'getBlockTime', 'getGenesisHash', 'sendTransaction']) {
+      'getSignatureStatuses', 'getSignaturesForAddress', 'getTransaction', 'getFirstAvailableBlock', 'getBlockTime', 'getGenesisHash', 'sendTransaction']) {
       expect(READ_METHODS.has(m), m).toBe(true);
     }
   });

@@ -90,6 +90,8 @@ export interface DepositSigner {
 /** Option d: where the core gets the signer of a one-time deposit key it drew (chain/oneTimeSigner.ts). */
 export interface OneTimeKeys {
   fresh?(address: string): Promise<boolean>;
+  /** Confirms that old signatures have expired, the address still holds funding and it never completed a spend. */
+  verifyRequote?(address: string, createdAt: number): Promise<void>;
   /**
    * `beforeBroadcast` (D17, merge-2026-11-08 repair): the core's spacing check, which the signer calls once the key holds
    * its funding, right before it signs the deposit. A throw stops the deposit with the funding still on the key: the

@@ -4,7 +4,7 @@
  * like the deposits of one wallet, reads the key's funders once the funding arrived, and finishes a deposit whose page
  * closed while it waited.
  */
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { Keypair } from '@solana/web3.js';
 import { crowd, fresh, world } from './world.js';
 import { depositKeySeed, msFromWords } from '../src/keys.js';
@@ -32,6 +32,43 @@ it.each(['six-to-nine', 'fee-change'])('keeps partly funded keys pending before 
   await expect(A.wal.resumeOneTime(pending.id, resume.signer.oneTimeKeys!)).rejects.toThrow('deposit terms changed');
   expect(resume.bound).toHaveLength(0);
   expect(A.wal.pendingOneTime()).toEqual([pending]);
+  const old = A.wal.vault().get(pending.id)!;
+  const accepted = { address: pending.address, expectedFee: 12_500_000n };
+  const verified = vi.fn(async () => {});
+  const send = vi.fn(async (_door: bigint, _x: Uint8Array, _fee?: bigint) => 'repriced-sig');
+  const signer: OneTimeKeys = {
+    verifyRequote: verified,
+    bind(key) {
+      expect(key.address).toBe(pending.address);
+      return { address: key.address, oneTime: { index: key.index }, sendDeposit: send };
+    },
+  };
+  await expect(A.wal.resumeOneTime(pending.id, signer, { ...accepted, expectedFee: 0n })).rejects.toMatchObject({ code: 'deposit-quote', quote: { fee: accepted.expectedFee } });
+  await expect(A.wal.resumeOneTime(pending.id, signer, { ...accepted, address: 'other' })).rejects.toMatchObject({ code: 'deposit-quote' });
+  expect(verified).not.toHaveBeenCalled();
+  verified.mockRejectedValueOnce(Object.assign(new Error('already spent'), { code: 'key-used' }));
+  await expect(A.wal.resumeOneTime(pending.id, signer, accepted)).rejects.toMatchObject({ code: 'key-used' });
+  expect(A.wal.vault().get(pending.id)).toEqual(old);
+  verified.mockImplementationOnce(async () => { live = { ...live, depositFeeBps: 150n }; });
+  await expect(A.wal.resumeOneTime(pending.id, signer, accepted)).rejects.toMatchObject({ code: 'deposit-quote' });
+  expect(A.wal.vault().get(pending.id)).toEqual(old);
+  live = { ...live, depositFeeBps: 125n };
+  let finishCheck!: () => void;
+  let started!: () => void;
+  const checking = new Promise<void>(resolve => { started = resolve; });
+  verified.mockImplementationOnce(() => new Promise(resolve => { finishCheck = resolve; started(); }));
+  const running = A.wal.resumeOneTime(pending.id, signer, accepted);
+  await checking;
+  await expect(A.wal.resumeOneTime(pending.id, signer, accepted)).rejects.toMatchObject({ code: 'funding-busy' });
+  expect(send).not.toHaveBeenCalled();
+  finishCheck();
+  await expect(running).resolves.toBe('repriced-sig');
+  expect(verified).toHaveBeenCalledWith(pending.address, pending.sentAt);
+  expect(send.mock.calls).toHaveLength(1);
+  const [door, x, fee] = send.mock.calls[0];
+  expect([door, Buffer.from(x).toString('hex'), fee]).toEqual([face, old.data.x, accepted.expectedFee]);
+  expect(A.wal.vault().get(pending.id)).toMatchObject({ value: '1000650000', data: { expectedEnvelopeFee: '12500000', address: pending.address } });
+  expect(A.wal.pendingOneTime()).toEqual([]);
 });
 
 /**

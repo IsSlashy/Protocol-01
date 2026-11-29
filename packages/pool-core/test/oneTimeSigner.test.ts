@@ -66,6 +66,27 @@ function screen(o: { stopAfter?: number } = {}) {
 const opts = (c: OneTimeConnection, s: ReturnType<typeof screen>, funders: () => Promise<string[]> = async () => [FUNDER]) => ({ connection: c, era: 0n, show: s.show, funders: async () => funders(), pollMs: 1 });
 
 describe('the one-time key signer', () => {
+  it('requires finalized expiry and a funded key with complete readable history to reprice', async () => {
+    const { c, raw, sent } = conn([10_000_000n], { history: 1 });
+    const tx = { meta: { err: null, preBalances: [0], postBalances: [10_000_000] }, transaction: { message: { accountKeys: [{ pubkey: key.address, signer: false }] } } };
+    const epoch = vi.fn(async () => ({ absoluteSlot: 200, blockHeight: 101 }));
+    const history = vi.fn(async () => [{ result: tx }]);
+    const blockTime = vi.fn(async () => 10);
+    Object.assign(c, { rpcEndpoint: 'https://example.invalid', getEpochInfo: epoch, getFirstAvailableBlock: async () => 5, getBlockTime: blockTime, _rpcBatchRequest: history });
+    const verify = oneTimeKeys(opts(c, screen())).verifyRequote!;
+    epoch.mockResolvedValueOnce({ absoluteSlot: 199, blockHeight: 100 });
+    await verify(key.address, 1000);
+    expect(epoch).toHaveBeenCalledTimes(2);
+    expect(raw.getBalance).toHaveBeenCalledWith(new PublicKey(key.address), { commitment: 'finalized', minContextSlot: 200 });
+    expect(history).toHaveBeenCalledWith([{ methodName: 'getTransaction', args: ['s0', { encoding: 'jsonParsed', commitment: 'finalized', maxSupportedTransactionVersion: 1 }] }]);
+    blockTime.mockResolvedValueOnce(1500);
+    await expect(verify(key.address, 1000)).rejects.toMatchObject({ code: 'requote-unverified' });
+    history.mockResolvedValueOnce([{ result: null as unknown as typeof tx }]);
+    await expect(verify(key.address, 1000)).rejects.toMatchObject({ code: 'requote-unverified' });
+    tx.transaction.message.accountKeys[0].signer = true;
+    await expect(verify(key.address, 1000)).rejects.toMatchObject({ code: 'key-used' });
+    expect(sent).toEqual([]);
+  });
   it('asks the exact net funding and signs the quoted treasury fee and face on the new instruction', async () => {
     const face = 1_000_000_000n;
     const fee = 10_000_000n;
