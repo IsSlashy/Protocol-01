@@ -25,6 +25,7 @@ import { readPoolAccounts } from '../relayer/chainView';
 import { vpDeposit, vpDepositEnvelope } from './ix';
 import { F } from '../constants';
 import { assertDepositTerms } from '../fixedEnvelope';
+import { rawBatchOfConnection, readTxsAnyVersion } from './txLogs';
 
 /** What the screen shows of one funding. */
 export interface FundingRequest {
@@ -53,7 +54,8 @@ export interface FundingView {
   close(): void;
 }
 
-export type OneTimeConnection = Pick<Connection, 'getBalance' | 'getSignaturesForAddress' | 'getLatestBlockhash' | 'sendRawTransaction' | 'confirmTransaction' | 'getAccountInfo'>;
+export type OneTimeConnection = Pick<Connection, 'getBalance' | 'getSignaturesForAddress' | 'getLatestBlockhash' | 'sendRawTransaction' | 'confirmTransaction' | 'getAccountInfo'>
+  & Partial<Pick<Connection, 'getEpochInfo' | 'getFirstAvailableBlock' | 'getBlockTime' | 'rpcEndpoint'>>;
 
 export interface OneTimeSignerOptions {
   connection: OneTimeConnection;
@@ -106,10 +108,65 @@ export function oneTimeKeys(o: OneTimeSignerOptions): OneTimeKeys {
       const s = await o.connection.getSignaturesForAddress(new PublicKey(address), { limit: 1 }, 'confirmed');
       return s.length === 0;
     },
+    async verifyRequote(address, createdAt) {
+      try {
+        await verifyRequote(o, new PublicKey(address), createdAt);
+      } catch (error) {
+        if ((error as { code?: string })?.code === 'key-used') throw error;
+        throw Object.assign(new Error('Cannot verify the funding address history yet'), { code: 'requote-unverified' });
+      }
+    },
     bind(key, b) {
       return oneTimeSigner(o, key, b);
     },
   };
+}
+
+// Previous clients only kept the signature after confirmation. A lost RPC response
+// is indistinguishable from an unsent deposit in those vaults.
+async function verifyRequote(o: OneTimeSignerOptions, key: PublicKey, createdAt: number): Promise<void> {
+  const c = o.connection;
+  const uncertain = () => Object.assign(new Error('Cannot verify the funding address history yet'), { code: 'requote-unverified' });
+  if (!c.getEpochInfo || !c.getFirstAvailableBlock || !c.getBlockTime || !c.rpcEndpoint) throw uncertain();
+  const batch = rawBatchOfConnection(c as Pick<Connection, 'rpcEndpoint'>);
+  // All one-time deposits use a fresh confirmed blockhash, never a durable nonce.
+  const { lastValidBlockHeight } = await c.getLatestBlockhash('confirmed');
+  const deadline = Date.now() + 180_000;
+  let root = await c.getEpochInfo('finalized');
+  while (root.blockHeight === undefined || root.blockHeight <= lastValidBlockHeight) {
+    if (Date.now() >= deadline) throw uncertain();
+    await new Promise(resolve => setTimeout(resolve, o.pollMs ?? 3_000));
+    root = await c.getEpochInfo('finalized');
+  }
+  // A pruned node cannot establish whether this key already spent and later received more SOL.
+  const first = await c.getFirstAvailableBlock();
+  if (first > 0) {
+    const time = await c.getBlockTime(first);
+    if (time === null || !Number.isFinite(createdAt) || time >= createdAt) throw uncertain();
+  }
+  const held = await c.getBalance(key, { commitment: 'finalized', minContextSlot: root.absoluteSlot });
+  if (!Number.isSafeInteger(held) || held <= 0) throw uncertain();
+  let before: string | undefined;
+  let foundFunding = false;
+  for (;;) {
+    const rows = await c.getSignaturesForAddress(key, { limit: 20, before, minContextSlot: root.absoluteSlot }, 'finalized');
+    const sigs = rows.filter(row => !row.err).map(row => row.signature);
+    type FundingTx = { meta: { err: unknown; preBalances: number[]; postBalances: number[] }; transaction: { message: { accountKeys: { pubkey: string; signer: boolean }[] } } };
+    const txs = await readTxsAnyVersion(batch, sigs, { commitment: 'finalized', encoding: 'jsonParsed' }) as (FundingTx | null)[];
+    for (const tx of txs) {
+      if (!tx?.meta || tx.meta.err !== null) throw uncertain();
+      const accounts = tx.transaction.message.accountKeys;
+      const i = accounts.findIndex(a => a.pubkey === key.toBase58());
+      if (i < 0 || typeof accounts[i].signer !== 'boolean') throw uncertain();
+      if (accounts[i].signer) throw Object.assign(new Error('The funding key already signed a successful transaction'), { code: 'key-used' });
+      if (tx.meta.postBalances[i] > tx.meta.preBalances[i]) foundFunding = true;
+    }
+    if (rows.length < 20) break;
+    const next = rows[rows.length - 1].signature;
+    if (before === next || Date.now() >= deadline) throw uncertain();
+    before = next;
+  }
+  if (!foundFunding) throw uncertain();
 }
 
 export function oneTimeSigner(o: OneTimeSignerOptions, key: { index: bigint; seed: Uint8Array; address: string }, b: { resume?: boolean; beforeBroadcast?: () => void } = {}): DepositSigner {

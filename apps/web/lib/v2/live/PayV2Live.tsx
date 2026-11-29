@@ -552,9 +552,9 @@ export default function PayV2Live(props: {
     const o: OneTimeSignerOptions = { connection, era: v2Era(), show: (req) => fund.show(req), funders: (a) => fundersOf(connection, new PublicKey(a)) };
     return {
       source: oneTimeDepositSource(o),
-      resume: (id) => {
+      resume: (id, accepted) => {
         if (!live) return Promise.reject(new Error("the private balance is not open"));
-        return live.view().resumeOneTime(id, oneTimeKeys(o));
+        return live.view().resumeOneTime(id, oneTimeKeys(o), accepted);
       },
     };
   }, [connection, fund, live]);

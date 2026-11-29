@@ -17,7 +17,7 @@ import type { HttpReply } from './handlers';
 export const READ_METHODS: ReadonlySet<string> = new Set([
   'getAccountInfo', 'getMultipleAccounts', 'getProgramAccounts', 'getBalance', 'getSlot', 'getBlockHeight',
   'getLatestBlockhash', 'isBlockhashValid', 'getSignatureStatuses', 'getSignaturesForAddress', 'getTransaction',
-  'getBlockTime', 'getGenesisHash', 'getMinimumBalanceForRentExemption', 'getEpochInfo', 'getFeeForMessage',
+  'getBlockTime', 'getFirstAvailableBlock', 'getGenesisHash', 'getMinimumBalanceForRentExemption', 'getEpochInfo', 'getFeeForMessage',
   'getTokenAccountBalance', 'getTokenAccountsByOwner', 'getVersion', 'getHealth', 'simulateTransaction',
   'sendTransaction',
 ]);

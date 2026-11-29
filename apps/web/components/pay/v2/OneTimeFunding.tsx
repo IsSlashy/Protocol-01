@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import QRCode from "react-qr-code";
 import { Loader2 } from "lucide-react";
 import { useT } from "@/i18n";
@@ -83,6 +83,11 @@ export function PendingDeposits() {
   useEffect(() => wallet?.on(() => setTick((n) => n + 1)), [wallet]);
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  type Quote = { id: string; address: string; face: bigint; noteValue: bigint; previousTotal: bigint; total: bigint; fee: bigint };
+  const [quote, setQuote] = useState<Quote | null>(null);
+  const review = useRef<HTMLParagraphElement>(null);
+  const returnFocus = useRef<string | null>(null);
+  useEffect(() => { if (quote) review.current?.focus(); }, [quote]);
   if (!wallet?.pendingOneTime || !oneTimeDeposit) return null;
   let pending: { id: string; door: bigint; address: string; sentAt: number }[] = [];
   try {
@@ -95,14 +100,25 @@ export function PendingDeposits() {
   pending = pending.filter((p) => p.id === busy || p.address !== running);
   if (pending.length === 0) return null;
   const shown = pending.find((p) => p.id === busy && p.address === running);
-  const finish = async (id: string) => {
-    setBusy(id);
+  const finish = async (p: typeof pending[number], accepted?: Quote) => {
+    setBusy(p.id);
     setError(null);
     try {
-      await oneTimeDeposit.resume(id);
+      if (accepted) await oneTimeDeposit.resume(p.id, { address: accepted.address, expectedFee: accepted.fee });
+      else await oneTimeDeposit.resume(p.id);
+      setQuote(null);
     } catch (e) {
-      const code = (e as { code?: string } | null)?.code;
-      setError(code === "key-used" ? t("v2.fund.finishUsed") : code === "funding-stopped" || code === "funding-stopped-partly" ? null : t("v2.fund.finishFailed").replace("{reason}", t(errorKey(e, "depositGeneric"))));
+      const reason = e as { code?: string; quote?: Omit<Quote, "id"> } | null;
+      const next = reason?.quote;
+      if (reason?.code === "deposit-quote" && next?.face === p.door && next.address === p.address) {
+        setQuote({ ...next, id: p.id });
+      } else {
+        setQuote(null);
+        const code = reason?.code;
+        setError(code === "key-used" ? t("v2.fund.finishUsed") : code === "funding-busy" ? t("v2.fund.inUse") :
+          code === "requote-unverified" ? t("v2.fund.unverified") : code === "deposit-quote" ? t("v2.fund.changedAgain") :
+          code === "funding-stopped" || code === "funding-stopped-partly" ? null : t("v2.fund.finishFailed").replace("{reason}", t(errorKey(e, "depositGeneric"))));
+      }
     } finally {
       setBusy(null);
       setTick((n) => n + 1);
@@ -114,13 +130,23 @@ export function PendingDeposits() {
       {pending.map((p) => (
         <div key={p.id} className="flex flex-wrap items-center justify-between gap-3">
           <p className="text-xs text-p01-text-muted">{t("v2.fund.pendingBody").replace("{amount}", formatSol(p.door))}</p>
-          <button type="button" className="btn-secondary px-3 py-1 text-xs" disabled={busy !== null} onClick={() => void finish(p.id)}>
+          {quote?.id === p.id && quote.address === p.address ? <div className="w-full space-y-2 text-xs">
+            <p role="status" tabIndex={-1} ref={review}>{t("v2.fund.newTerms").replace("{old}", formatSol(quote.previousTotal)).replace("{total}", formatSol(quote.total))}</p>
+            <p>{t("v2.fund.newCredit").replace("{credit}", formatSol(quote.noteValue)).replace("{fee}", formatSol(quote.fee))}</p>
+            <p className="break-all font-mono">{quote.address}</p>
+            {busy === p.id && !shown && <p role="status">{t("v2.fund.checkingHistory")}</p>}
+            <div className="flex gap-3">
+              <button type="button" className="btn-secondary px-3 py-1" disabled={busy !== null} onClick={() => void finish(p, quote)}>{t("v2.fund.acceptTerms")}</button>
+              <button type="button" className="styx-app-link px-3 py-1" disabled={busy !== null} onClick={() => { returnFocus.current = p.id; setQuote(null); }}>{t("v2.fund.keepPending")}</button>
+            </div>
+          </div> : <button type="button" className="btn-secondary px-3 py-1 text-xs" disabled={busy !== null} onClick={() => void finish(p)}
+            ref={button => { if (button && returnFocus.current === p.id) { returnFocus.current = null; button.focus(); } }}>
             {busy === p.id ? t("v2.fund.finishing") : t("v2.fund.finish")}
-          </button>
+          </button>}
         </div>
       ))}
       {shown && oneTimeDeposit.funding && <FundingCard funding={oneTimeDeposit.funding} />}
-      {error && <p className={WARN}>{error}</p>}
+      {error && <p role="alert" className={WARN}>{error}</p>}
     </div>
   );
 }

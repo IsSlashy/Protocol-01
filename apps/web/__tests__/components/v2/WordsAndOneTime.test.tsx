@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 import type { Connection, PublicKey } from '@solana/web3.js';
 import { Keypair } from '@solana/web3.js';
 import en from '@/i18n/en';
@@ -236,6 +237,30 @@ describe('option d in the send: a one-time address by default, the wallet as the
 });
 
 describe('a deposit that waits for its funding', () => {
+  it('shows and cancels stale terms, then resumes only after accepting the exact fee on the same address', async () => {
+    const pending = [{ id: 'dep:changed', door: SOL, address: KEY, sentAt: 1 }];
+    const quote = { address: KEY, face: SOL, previousTotal: SOL + 469n, total: 1_010_650_469n, noteValue: 1_000_650_000n, fee: 10_000_000n };
+    const changed = Object.assign(new Error('changed'), { code: 'deposit-quote', quote });
+    const user = userEvent.setup();
+    const resume = vi.fn().mockRejectedValueOnce(changed).mockRejectedValueOnce(changed).mockResolvedValueOnce('sig');
+    render(<PayV2Context.Provider value={{ wallet: fakeWallet({ pending }), depositSigner: null, oneTimeDeposit: { source, funding: null, resume } }}>
+      <PendingDeposits />
+    </PayV2Context.Provider>);
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: f.finish })));
+    expect(screen.getByRole('status').textContent).toContain('1.010650469 SOL');
+    expect(screen.getByRole('status')).toHaveFocus();
+    expect(screen.getByText(KEY)).toBeInTheDocument();
+    await user.tab();
+    expect(screen.getByRole('button', { name: f.acceptTerms })).toHaveFocus();
+    await user.tab();
+    await user.keyboard('{Enter}');
+    expect(resume).toHaveBeenCalledTimes(1);
+    expect(screen.getByRole('button', { name: f.finish })).toHaveFocus();
+    await user.keyboard('{Enter}');
+    await user.tab();
+    await user.keyboard('{Enter}');
+    expect(resume.mock.calls).toEqual([[pending[0].id], [pending[0].id], [pending[0].id, { address: KEY, expectedFee: quote.fee }]]);
+  });
   it('is listed with Finish it, which goes through the same address; one already through says so', async () => {
     const pending = [{ id: 'dep:aa', door: 500_000_000n, address: KEY, sentAt: 1 }];
     const resume = vi.fn(async () => 'sig');

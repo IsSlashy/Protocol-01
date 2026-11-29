@@ -26,7 +26,7 @@ import { ROUTE_NOTICE_PLAIN } from '../transport/ohttp';
 import { isCatchingUp } from '../transport/http';
 import { buildAttempt, encodeStatement, planVjs, residualR4, writeHandoff, PlanError, pkLimbs, type Attempt, type BuilderContext, type Payee, type RootContext, type VjsPlan } from '../vjs';
 import { decodeSubmission, encodeSubmission, type Submission } from '../relayer/submission';
-import { MAX_AUTO_RETRIES, mintedValue, OWN_EXIT_CAP_MAX_SECONDS, OWN_EXIT_CAP_MIN_SECONDS, V1_POOL_DENOMINATIONS, type PoolParams } from '../constants';
+import { KAPPA, MAX_AUTO_RETRIES, mintedValue, OWN_EXIT_CAP_MAX_SECONDS, OWN_EXIT_CAP_MIN_SECONDS, V1_POOL_DENOMINATIONS, type PoolParams } from '../constants';
 import { mergeNoteCopies, noteFromEntry, scanEvents, type RecoverScan, type StaticScan } from './scan';
 import type { Balance, ClaimRefund, CreatedWallet, DepositSigner, OneTimeKeys, PaymentPlan, PayTo, PreparedPayment, SendResult, StyxEvent, StyxListener, StyxWalletDeps } from './types';
 import { claimExpiry, claimNoteFromLink, decodeClaimLink, encodeClaimLink, newLinkKey, refundNote, type ClaimLink } from '../claim';
@@ -87,7 +87,24 @@ const RESTORED_KEY = 'wallet:restored';
 const OTK_CTR_KEY = 'wallet:otkctr';
 /** option d: how many used keys a draw skips before it gives up (a restore skips the ones it found with no read) */
 const OTK_TRIES = 64;
-type OneTimeKeysBind = OneTimeKeys['bind'];
+const activeFundingKeys = new Set<string>();
+
+async function withFundingKey<T>(address: string, work: () => Promise<T>, requote = false): Promise<T> {
+  const busy = () => Object.assign(new Error('This funding address is in use'), { code: 'funding-busy' });
+  if (activeFundingKeys.has(address)) throw busy();
+  activeFundingKeys.add(address);
+  try {
+    const locks = globalThis.navigator?.locks;
+    if (locks) return await locks.request(`styx:deposit:${address}`, { ifAvailable: true }, (lock: unknown) => {
+      if (!lock) throw busy();
+      return work();
+    });
+    if (requote && typeof window !== 'undefined') throw Object.assign(new Error('Browser lock unavailable'), { code: 'requote-unverified' });
+    return await work();
+  } finally {
+    activeFundingKeys.delete(address);
+  }
+}
 /**
  * Self-submission (SD 8 "Refusal"): what the fresh key is funded with, the per-flow buffer figure of SD 8
  * (1,240,648,680 lamports: buffer and receipts rent plus the Solana fees), and the share of F it gets back (649,062).
@@ -933,7 +950,8 @@ export function createStyxWallet(deps: StyxWalletDeps) {
       if (quote) data.expectedEnvelopeFee = quote.fee.toString();
       await v.writePending([{ id, type: 'deposit', value: (quote?.noteValue ?? mintedValue(door, p.depositFeeBps)).toString(), clear: { kind: 'never' }, data }]);
       emit({ kind: 'backupWritten', ids: [id] });
-      return sendPendingDeposit(v, id, door, x, signer, quote?.fee);
+      const send = () => sendPendingDeposit(v, id, door, x, signer, quote?.fee);
+      return signer.oneTime ? withFundingKey(signer.address, send) : send();
     },
     /**
      * Option d (wallet-2026-11-04): the one-time deposits this device started that were neither sent (depositedAt) nor
@@ -950,7 +968,7 @@ export function createStyxWallet(deps: StyxWalletDeps) {
      * Option d: finishes one-time deposit `id` with the same key and the same note secrets (a page closed while it
      * waited for its funding). The signer refuses a key that already spent its funding (`resume`).
      */
-    async resumeOneTime(id: string, keys2: { bind: OneTimeKeysBind }): Promise<string> {
+    async resumeOneTime(id: string, keys2: OneTimeKeys, accepted?: { address: string; expectedFee: bigint }): Promise<string> {
       // privacy-2026-11 fix 2: a deposit ends the top-ups drawn so far (merge-2026-11-08 repair: a resume is a deposit too)
       topUpDraws.clear();
       const v = need(vault, 'resume');
@@ -965,13 +983,43 @@ export function createStyxWallet(deps: StyxWalletDeps) {
       const chain = e.data.chain;
       const last = lastDeposit(v, () => true, { chain, except: id, presses: true });
       if (last > 0 && now() - last < SPREAD_MIN_S) throw spacingError(last);
-      const expectedFee = e.data.expectedEnvelopeFee === undefined ? undefined : BigInt(e.data.expectedEnvelopeFee);
       const face = BigInt(e.data.door);
-      const live = await deps.chain.params();
-      assertDepositTerms(face, expectedFee, { netEnvelopeDeposits: isNetEnvelopePool(live), depositFeeBps: live.depositFeeBps });
-      const signer = keys2.bind({ index, seed, address }, { resume: true, beforeBroadcast: broadcastGate(v, { id, chain }) });
-      if (signer.address !== address || signer.oneTime?.index !== index) throw new Error('one-time signer: not the key asked');
-      return sendPendingDeposit(v, id, face, fromHex(e.data.x), signer, expectedFee);
+      return withFundingKey(address, async () => {
+        let expectedFee = e.data.expectedEnvelopeFee === undefined ? undefined : BigInt(e.data.expectedEnvelopeFee);
+        const live = await deps.chain.params();
+        const net = isNetEnvelopePool(live);
+        const quote = net && live.doors.includes(face) ? envelopeDepositQuote(face, live) : undefined;
+        const changed = quote !== undefined && quote.fee !== expectedFee;
+        if (changed && (!accepted || accepted.expectedFee !== quote.fee || accepted.address !== address)) {
+          const previousTotal = face + KAPPA + (expectedFee === undefined ? 0n : live.F + expectedFee);
+          throw Object.assign(new Error('The deposit terms changed. Review a new quote before signing.'), {
+            code: 'deposit-quote', quote: { ...quote, address, previousTotal },
+          });
+        }
+        if (accepted && !changed) throw new PlanError('deposit-quote', 'The deposit quote changed again. Review it again.');
+        if (changed || e.data.repriced === '1') {
+          if (!keys2.verifyRequote) throw Object.assign(new Error('Cannot verify the funding history'), { code: 'requote-unverified' });
+          await keys2.verifyRequote(address, Number(e.data.sentAt));
+          const current = await deps.chain.params();
+          if (vault !== v || v.get(id) !== e) throw new PlanError('deposit-key', 'The pending deposit changed during verification');
+          if (!isNetEnvelopePool(current) || envelopeDepositQuote(face, current).fee !== quote?.fee) {
+            throw new PlanError('deposit-quote', 'The quote changed during verification. Review it again.');
+          }
+          if (changed) {
+            expectedFee = quote.fee;
+            await v.update(id, { value: quote.noteValue.toString(), data: { expectedEnvelopeFee: expectedFee.toString(), repriced: '1' } });
+          }
+        }
+        assertDepositTerms(face, expectedFee, { netEnvelopeDeposits: net, depositFeeBps: live.depositFeeBps });
+        const pending = v.get(id);
+        const spacing = broadcastGate(v, { id, chain });
+        const signer = keys2.bind({ index, seed, address }, { resume: true, beforeBroadcast() {
+          if (vault !== v || v.get(id) !== pending) throw new PlanError('deposit-key', 'The pending deposit changed before signing');
+          spacing();
+        } });
+        if (signer.address !== address || signer.oneTime?.index !== index) throw new Error('one-time signer: not the key asked');
+        return sendPendingDeposit(v, id, face, fromHex(e.data.x), signer, expectedFee);
+      }, !!accepted || e.data.repriced === '1');
     },
     /**
      * WP10f item 2 (replaces the single approval for several doors of founder point 22): several doors from one wallet

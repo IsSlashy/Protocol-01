@@ -327,7 +327,7 @@ export interface OneTimeDepositView {
   /** the funding shown now, null when none waits */
   funding: OneTimeFundingView | null;
   /** finishes a deposit whose funding was stopped part way, with the same address (pool-core resumeOneTime) */
-  resume(id: string): Promise<string>;
+  resume(id: string, accepted?: { address: string; expectedFee: bigint }): Promise<string>;
 }
 
 export interface ClaimRefundView {
