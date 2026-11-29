@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { randomBytes } from 'node:crypto';
 import test from 'node:test';
-import { accountId, ownerId, ReferencePool, SOL } from './model.mjs';
+import { accountId, auditDigest, ownerId, ReferencePool, SOL } from './model.mjs';
 
 const key = () => randomBytes(32);
 const funding = (secret, face = SOL, nonce = 0n) => ({ secret, face, nonce });
@@ -90,24 +90,86 @@ test('returning to the same owner commitment cannot revive an earlier authorizat
   assert.equal(pool.lot(third.id).owner, ownerId(alice));
 });
 
-test('with two identical payments, observable lot IDs reveal which payer funded each withdrawal', () => {
-  const sponsor = key();
-  const payers = [key(), key()];
-  const beneficiaries = [key(), key()];
-  const destinations = [accountId(key()), accountId(key())];
+function actors() {
+  return { sponsor: key(), payers: [key(), key()], owners: [key(), key()], beneficiaries: [key(), key()], destinations: [accountId(key()), accountId(key())] };
+}
+
+function twoPayments({ sponsor, payers, owners, beneficiaries, destinations }, swap) {
   const pool = new ReferencePool([[accountId(sponsor), 2n * SOL], ...payers.map(p => [accountId(p), SOL])]);
   pool.seedStock(funding(sponsor));
   pool.seedStock(funding(sponsor, SOL, 1n));
-  const owners = [key(), key()];
   const lots = payers.map((payer, i) => pool.shield(funding(payer), ownerId(owners[i])));
-  const receipts = lots.map((lot, i) => pool.transfer({ ...lot, secret: owners[i] }, ownerId(beneficiaries[i])));
+  const partner = i => swap ? 1 - i : i;
+  const receipts = lots.map((lot, i) => pool.transfer({ ...lot, secret: owners[i] }, ownerId(beneficiaries[partner(i)])));
   // Reverse the order of the exits. The observer does not get wallet secrets or a ground-truth pairing.
-  for (const i of [1, 0]) pool.withdraw({ ...receipts[i], secret: beneficiaries[i] }, destinations[i]);
-  const observed = pool.events();
+  for (const i of [1, 0]) pool.withdraw({ ...receipts[partner(i)], secret: beneficiaries[i] }, destinations[i]);
+  return pool;
+}
+
+function stableIdLinks(observed) {
   const links = observed.filter(e => e.action === 'withdraw').map(exit => {
-    const path = observed.filter(e => e.id === exit.id);
+    const path = observed.filter(e => e.id === exit.id && e.action !== 'seed');
     assert.deepEqual(path.map(e => e.action), ['shield', 'transfer', 'withdraw']);
     return [exit.destination, path[0].payer];
   });
-  assert.deepEqual(new Map(links), new Map(destinations.map((destination, i) => [destination, accountId(payers[i])])));
+  return new Map(links);
+}
+
+test('with two identical payments, observable lot IDs reveal which payer funded each withdrawal', () => {
+  const people = actors();
+  const links = stableIdLinks(twoPayments(people, false).events());
+  assert.deepEqual(links, new Map(people.destinations.map((destination, i) => [destination, accountId(people.payers[i])])));
+});
+
+test('swapping both private recipients preserves every public field except the fresh audit digests', () => {
+  const people = actors();
+  const straight = twoPayments(people, false);
+  const crossed = twoPayments(people, true);
+  assert.notDeepEqual(stableIdLinks(straight.events()), stableIdLinks(crossed.events()));
+  const metadata = pool => {
+    const observer = pool.publicObserver();
+    assert.deepEqual(Object.keys(observer), ['events']);
+    const rows = observer.events();
+    assert(Object.isFrozen(rows) && rows.every(Object.isFrozen));
+    for (const row of rows) {
+      const allowed = { seed: ['amount','digest','payer'], shield: ['amount','digest','payer'],
+        internal: ['digest'], withdraw: ['amount','destination','digest'] }[row.action];
+      assert.deepEqual(Object.keys(row).sort(), [...allowed, 'action'].sort());
+    }
+    assert(pool.auditIntact());
+    return rows.map(({ digest, ...data }) => data);
+  };
+  assert.deepEqual(metadata(straight), metadata(crossed));
+  const rows = [...straight.publicObserver().events(), ...crossed.publicObserver().events()];
+  assert(rows.every(e => /^[0-9a-f]{64}$/.test(e.digest)));
+  assert.equal(new Set(rows.map(e => e.digest)).size, rows.length);
+});
+
+test('the audit digest binds the private change, fresh salt and preceding digest', () => {
+  const previous = '00'.repeat(32);
+  const salt = key();
+  const transition = ['transfer', 1, SOL.toString(), '1', ownerId(key()), ownerId(key()), null, null];
+  const original = auditDigest(previous, salt, transition);
+  assert.equal(original, auditDigest(previous, salt, [...transition]));
+  assert.notEqual(original, auditDigest('01'.repeat(32), salt, transition));
+  assert.notEqual(original, auditDigest(previous, key(), transition));
+  for (const index of [1, 3, 4, 5]) {
+    const changed = [...transition];
+    changed[index] = null;
+    assert.notEqual(original, auditDigest(previous, salt, changed));
+  }
+});
+
+test('a single compatible shield before the only withdrawal still identifies a candidate', () => {
+  const [sponsor, payer, sender, receiver, dest] = Array.from({ length: 5 }, key);
+  const pool = new ReferencePool([[accountId(sponsor), SOL], [accountId(payer), SOL]]);
+  pool.seedStock(funding(sponsor));
+  const note = pool.shield(funding(payer), ownerId(sender));
+  const received = pool.transfer({ ...note, secret: sender }, ownerId(receiver));
+  pool.withdraw({ ...received, secret: receiver }, accountId(dest));
+  const rows = pool.publicObserver().events();
+  const i = rows.findIndex(e => e.action === 'withdraw');
+  const candidates = rows.slice(0, i).filter(e => e.action === 'shield' && e.amount === rows[i].amount);
+  assert.deepEqual(candidates.map(e => e.payer), [accountId(payer)]);
+  assert.equal(rows[i].destination, accountId(dest));
 });

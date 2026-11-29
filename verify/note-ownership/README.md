@@ -17,6 +17,10 @@ Le fonds initial est un apport explicite. Les opérations ignorent les frais pou
 
 À la recharge, le modèle tire uniformément un lot parmi tous les lots déjà en stock de la même coupure, avant de créer le nouveau lot. Le test de visibilité suit deux paiements de 1 SOL dont les retraits se font en ordre inverse. À partir des seuls événements simulés de recharge, de transfert et de retrait, le même identifiant de lot permet de retrouver le payeur de chaque retrait malgré le tirage aléatoire.
 
+Le test précédent lit le journal privé détaillé. Un second essai expose uniquement la vue de `publicObserver()`. Chaque apport public y indique son montant et son payeur, chaque retrait indique son montant et sa destination. Un mouvement interne produit uniquement un événement avec une empreinte. Celle-ci engage par SHA-256 la transition privée, l’empreinte précédente et un sel secret aléatoire de 32 octets renouvelé pour chaque événement. L’observateur reçoit des enregistrements en lecture seule. Le registre de recherche conserve les ouvertures et vérifie leur cohérence.
+
+L’essai permute les deux bénéficiaires en conservant les mêmes payeurs, destinations et ordre public. Les champs publics autres que les empreintes restent identiques dans les deux histoires. Aucune empreinte ne se répète et la jointure par numéro de lot ne figure plus dans cette vue. Un autre scénario donne pourtant le bon payeur à partir d’un seul apport admissible de 1 SOL avant un unique retrait de 1 SOL. Ce contrôle concerne ces événements simulés. Il n’étudie pas le trafic réseau, ne vérifie pas les dépenses en zéro connaissance et ne fournit aucune borne générale du risque de corrélation.
+
 ## Écart avec une mise en service
 
 Le modèle observe les ouvertures, les versions et l’identifiant stable à chaque étape. L’opérateur de ce processus peut lire la mémoire. Les refus testés portent sur l’API du registre et supposent que son exécution est honnête. Les comptes de destination sont des identifiants de test. Ce parcours permet d’observer directement le lien entre l’apport, le lot et le retrait.
