@@ -9,11 +9,14 @@
  * Envelope V61, fresh deployment, one reusable operator buffer and one simultaneous payment:
  *   node --import tsx scripts/bench/ops/launch-budget.mts --profile envelopes-v61 [--check]
  *     [--launch-funds N] [--relayer-funds N] [--crank-funds N] [--reserve-funds N]
+ *     [--fee-reserve-available N --fee-reserve-target N]
  *     [--deployment-fees N] [--stop-loss N] [--relayer-floor N] [--priority-fee N]
  * All funding flags are lamports in distinct, non-personal accounts. Count each lamport once.
- * Reserve means unallocated, withdrawable protocol/sponsor cash, excluding all private customer notes.
+ * Reserve means unallocated, withdrawable protocol/sponsor cash. Separately, fee-reserve-available is the
+ * on-chain reserve's excess over rent; it can only fund its relayer, up to its immutable target.
  * A check requires a positive allowance for deployment transactions and funds already allocated to each payer.
- * The V61 defaults are the local trial's zk_shielded (476288 bytes) and verifier (682648 bytes), both 2026-11-29.
+ * The V61 defaults are the local zk_shielded with the fee reserve and authority handover (491824 bytes)
+ * and the trial's verifier (682648 bytes).
  * Override them with the final mainnet artifacts' byte lengths.
  *
  * Sources of the defaults:
@@ -38,7 +41,7 @@ import { parseArgs } from 'node:util';
 
 const common = ['rent-per-byte', 'zk-so', 'verifier-so', 'alt-addresses', 'float', 'crank', 'zk-data', 'verifier-data'];
 const legacy = ['buffer', 'frags', 'parts'];
-const funding = ['launch-funds', 'relayer-funds', 'crank-funds', 'reserve-funds', 'deployment-fees', 'stop-loss', 'relayer-floor', 'priority-fee'];
+const funding = ['launch-funds', 'relayer-funds', 'crank-funds', 'reserve-funds', 'fee-reserve-available', 'fee-reserve-target', 'deployment-fees', 'stop-loss', 'relayer-floor', 'priority-fee'];
 const strings = Object.fromEntries(['profile', ...common, ...legacy, ...funding].map(k => [k, { type: 'string' as const }]));
 const { values } = parseArgs({ options: { ...strings, check: { type: 'boolean' } } as Record<string, { type: 'string' | 'boolean' }> });
 const envelopes = values.profile === 'envelopes-v61';
@@ -59,7 +62,7 @@ function num(k: string, fallback: number): number {
   return n;
 }
 const R = num('rent-per-byte', 5_080);
-const ZK = num('zk-so', envelopes ? 476_288 : 464_576);
+const ZK = num('zk-so', envelopes ? 491_824 : 464_576);
 const VER = num('verifier-so', envelopes ? 682_648 : 523_536);
 const ALT_N = num('alt-addresses', envelopes ? 17 : 19);
 const ZK_DATA = num('zk-data', 0);
@@ -121,7 +124,9 @@ async function envelopeBudget() {
   const { budgetFromEnv, FLOW_COST_LAMPORTS, MAX_POOL_PRIORITY_FEE_LAMPORTS } = await import('../../../packages/pool-core/src/relayer/guards.ts');
   const { LEASE_BOND, RES_BYTES, RES_BOND } = await import('../../../packages/pool-core/src/chain/operator.ts');
   const { AGGREGATE_BYTES, RECEIPTS, PHASE2_PARTS } = await import('../../../packages/pool-core/src/chain/ix.ts');
+  const { FEE_RESERVE_BYTES, FEE_RESERVE_CONFIG_EXTENSION_BYTES } = await import('../../../packages/pool-core/src/chain/feeReserve.ts');
   const max = (a: bigint, b: bigint) => a > b ? a : b;
+  const min = (a: bigint, b: bigint) => a < b ? a : b;
   const crankNeed = unsigned('crank', 50_000_000n);
   if (!R || !ZK || !VER || ALT_N > 256 || zkData < ZK + 45 || verData < VER + 45 || !crankNeed) {
     throw new Error('Check the positive rent, program sizes, data account sizes, lookup table capacity and crank target.');
@@ -134,9 +139,10 @@ async function envelopeBudget() {
   const programs = verifier + accountRent(36) + accountRent(zkData);
   const deployPeak = max(verifier + accountRent(VER + 37), programs + accountRent(ZK + 37));
   const pool = POOL.reduce((sum, [, size]) => sum + accountRent(size), 0n);
+  const feeReserveRent = accountRent(FEE_RESERVE_BYTES) + BigInt(FEE_RESERVE_CONFIG_EXTENSION_BYTES) * BigInt(R);
   const buffer = accountRent(BUFFER_BYTES) + accountRent(104);
   const deploymentFees = unsigned('deployment-fees', 0n);
-  const launchNeed = max(deployPeak, programs + pool + buffer) + deploymentFees;
+  const launchNeed = max(deployPeak, programs + pool + buffer + feeReserveRent) + deploymentFees;
 
   const priority = unsigned('priority-fee', 0n);
   if (priority > MAX_POOL_PRIORITY_FEE_LAMPORTS) throw new Error('The priority fee exceeds the default V61 relayer limit.');
@@ -158,23 +164,30 @@ async function envelopeBudget() {
     { name: 'Crank', need: crankNeed, funds: unsigned('crank-funds', 0n) },
   ];
   const reserve = unsigned('reserve-funds', 0n);
+  const feeReserve = unsigned('fee-reserve-available', 0n);
+  const feeReserveTarget = unsigned('fee-reserve-target', 0n);
+  if (feeReserve > 0n && feeReserveTarget < accountRent(0)) throw new Error('Supply the on-chain reserve target with --fee-reserve-target.');
   const gaps = rows.map(row => max(row.need - row.funds, 0n));
   const operatingGap = gaps[1] + gaps[2];
-  const capitalGap = gaps[0] + max(operatingGap - reserve, 0n);
+  const requestedRefill = min(feeReserve, max(feeReserveTarget - rows[1].funds, 0n));
+  const refill = rows[1].funds === 0n && requestedRefill < accountRent(0) ? 0n : requestedRefill;
+  const capitalGap = gaps[0] + max(operatingGap - min(refill, gaps[1]) - reserve, 0n);
 
   console.log('Enveloppes V61 · financement de la première opération · montants en lamports');
   console.log(`Déploiement neuf, vérifieur en premier. Binaires de ${ZK} et ${VER} octets. Loyer supposé de ${R} lamports par octet, avec 128 octets par compte.`);
-  console.log('Les tailles par défaut proviennent des binaires locaux du 29/11/2026 et le loyer par défaut de la mesure du 03/11/2026. Vérifier ces hypothèses pour le lancement.');
+  console.log('Les tailles par défaut proviennent des binaires locaux. Le loyer par défaut est la mesure du 03/11/2026. Vérifier ces hypothèses pour le lancement.');
   console.log(`Programmes ${programs}, comptes de pool ${pool}, buffer opérateur et bail ${buffer}. Pic de déploiement ${deployPeak}. Frais de mise en service prévus ${deploymentFees}.`);
+  console.log(`Activation de la réserve de frais et extension de la configuration incluses dans le lancement pour ${feeReserveRent} lamports de loyer.`);
   console.log(`Un flux direct, un buffer réutilisable, aucune autre tâche en cours. Besoin par flux ${perFlow} (SDK ${sdkFlow}, au loyer indiqué ${flowAtRent}), dont ${flowCost} de frais modélisés.`);
   console.log(`Premier paiement de cette clé de relais. Son compte de préparation de 4096 octets immobilise ${firstStage} lamports supplémentaires, une seule fois.`);
   console.log(`Seuil d’arrêt du relais ${stop}, plancher ${floor}. Les valeurs doivent correspondre au worker déployé.`);
   console.log('Poste | besoin | fonds externes déjà attribués | déficit');
   rows.forEach((row, index) => console.log(`${row.name} | ${row.need} | ${row.funds} | ${gaps[index]}`));
   console.log(`Réserve de service non attribuée et disponible hors fonds clients | ${reserve}`);
+  console.log(`Réserve de frais sur chaîne hors loyer | ${feeReserve} | cible du relais ${feeReserveTarget} | versement possible ${refill}`);
   console.log(`Déficit de capital après affectation éventuelle de la réserve au fonctionnement | ${capitalGap}`);
   console.log(`Déficit sur les comptes payeurs avant toute affectation | ${gaps[0] + operatingGap}`);
-  console.log('Saisir des soldes distincts, provenant du protocole ou de tiers. Affecter manuellement la réserve avant de la déclarer sur un compte payeur. Seuls les frais déjà encaissés et disponibles peuvent y figurer.');
+  console.log('Saisir des soldes distincts, provenant du protocole ou de tiers. Affecter la réserve de service ou exécuter le versement de la réserve de frais avant de compter ces fonds sur le compte payeur.');
   if (!deploymentFees) console.log('Renseigner une provision positive de frais de mise en service avec --deployment-fees.');
   const ready = gaps.every(gap => gap === 0n) && deploymentFees > 0n;
   console.log(ready ? 'Première opération couverte selon les montants déclarés.' : 'Financement de la première opération incomplet.');

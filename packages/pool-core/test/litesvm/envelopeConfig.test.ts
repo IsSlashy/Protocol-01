@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { Keypair } from '@solana/web3.js';
 import { launchParams, queueState, readConfigParams, vpConfigApply, vpConfigPropose } from '../../src/chain/admin.js';
 import { pdas, TREASURY_AUTHORITY, ZK_SHIELDED } from '../../src/chain/ix.js';
+import { vpInitFeeReserve } from '../../src/chain/feeReserve.js';
 import { poolLogsOf } from '../../src/chain/logs.js';
 import { readPoolAccounts } from '../../src/relayer/chainView.js';
 import { makeWallet } from './wallets.js';
@@ -29,7 +30,12 @@ describe('pool configuration proposals', () => {
       const read = async () => readConfigParams((await world.bridge.get(pdas.config(ERA)))!.data);
       const live = await read();
       if (fixedEnvelopes && !initialParams) expect(live.params.slice(21)).toEqual([9n, ...nineDoors, 0n]);
-      else await expect(world.depositAs(world.operator, SOL, new Uint8Array(32), 0n)).rejects.toThrow(/Custom\(9105\)/);
+      else {
+        await expect(world.depositAs(world.operator, SOL, new Uint8Array(32), 0n)).rejects.toThrow(/Custom\(9105\)/);
+        await expect(world.must([vpInitFeeReserve(world.operator.publicKey, ERA, world.relayerKey.publicKey, SOL)], 'historical profile'))
+          .rejects.toThrow(/ConfigInvariant/);
+        expect(await world.bridge.get(pdas.feeReserve(ERA))).toBeNull();
+      }
       const propose = (params: bigint[]) => world.must([
         vpConfigPropose(world.operator.publicKey, ERA, params, live.treasuryShare, live.depositFeeBps),
       ], 'vp_config_propose');

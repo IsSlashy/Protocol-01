@@ -127,6 +127,7 @@ pub const M_TRE: &[u8; 8] = b"P1V2TRE\0";
 pub const M_NFT: &[u8; 8] = b"P1V2NFT\0";
 pub const M_ACC: &[u8; 8] = b"P1V2ACC\0";
 pub const M_STG: &[u8; 8] = b"P1V2STG\0";
+pub const M_FEE_RESERVE: &[u8; 8] = b"P1V2FEE\0";
 
 // ---- seeds ----
 pub const S_CFG: &[u8] = b"p01v2-config";
@@ -135,6 +136,7 @@ pub const S_POT: &[u8] = b"p01v2-pot";
 pub const S_ACC: &[u8] = b"p01v2-acc";
 pub const S_TRE: &[u8] = b"p01v2-tree";
 pub const S_STG: &[u8] = b"p01v2-stage";
+pub const S_FEE_RESERVE: &[u8] = b"p01v2-fee-reserve";
 pub const S_CONSUMER: &[u8] = b"p01v2-consumer";
 
 /// p01_stark_verifier_v2 (wp6-interface).
@@ -169,6 +171,10 @@ pub const N_PARAMS: usize = 32;
 
 // ---- config (888 bytes) ----
 pub const CFG_SIZE: usize = 920;
+/// Only installation of the fee reserve extends the configuration with its eight-byte marker.
+pub const CFG_FEE_RESERVE_SIZE: usize = CFG_SIZE + 8;
+/// Fee reserve layout: magic, era, immutable relayer pubkey, immutable liquid funding target.
+pub const FEE_RESERVE_SIZE: usize = 56;
 pub const C_AUTH: usize = 16;
 pub const C_P: usize = 48;
 pub const C_PEND: usize = 304;

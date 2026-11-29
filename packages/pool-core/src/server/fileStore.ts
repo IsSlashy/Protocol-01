@@ -11,9 +11,13 @@ const enc = (k: string) => Buffer.from(k, 'utf8').toString('hex');
 const dec = (f: string) => Buffer.from(f, 'hex').toString('utf8');
 
 export class FileStore implements KeyValueStore {
-  constructor(readonly dir: string) { mkdirSync(dir, { recursive: true }); }
+  constructor(readonly dir: string, private readonly strictReads = false) { mkdirSync(dir, { recursive: true }); }
   async get(k: string) {
-    try { return new Uint8Array(readFileSync(join(this.dir, enc(k)))); } catch { return undefined; }
+    try { return new Uint8Array(readFileSync(join(this.dir, enc(k)))); }
+    catch (error) {
+      if (this.strictReads && (error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+      return undefined;
+    }
   }
   async put(k: string, v: Uint8Array) {
     const f = join(this.dir, enc(k));
