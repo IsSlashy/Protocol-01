@@ -328,7 +328,7 @@ function useSlot(connection: Connection): bigint | null {
  */
 function PrivateBalance({ envelopeTrial }: { envelopeTrial: boolean }) {
   const t = useT();
-  const { wallet, setup, privateBalance, opening, retryEnvelopePool } = usePayV2();
+  const { wallet, setup, privateBalance, opening, retryEnvelopePool, mirrorUnavailable } = usePayV2();
   const [tick, setTick] = useState(0);
   const [, setSyncTick] = useState(0);
   const [setupOpen, setSetupOpen] = useState(false);
@@ -349,10 +349,10 @@ function PrivateBalance({ envelopeTrial }: { envelopeTrial: boolean }) {
   })();
   // the time so far moves once a second while a sync runs
   useEffect(() => {
-    if (sync?.phase !== "syncing") return;
+    if (mirrorUnavailable || sync?.phase !== "syncing") return;
     const timer = setInterval(() => setSyncTick((n) => n + 1), 1_000);
     return () => clearInterval(timer);
-  }, [sync?.phase]);
+  }, [sync?.phase, mirrorUnavailable]);
   const balance = useMemo(() => {
     try {
       return wallet?.balance() ?? null;
@@ -440,6 +440,8 @@ function PrivateBalance({ envelopeTrial }: { envelopeTrial: boolean }) {
       ) : ready === null ? (
         // while the integration opens it: a neutral line, never "not connected" (founder 2026-10-07)
         <p className="mt-1 text-sm text-p01-text-muted">{t(opening && !wallet ? "v2.app.opening" : "v2.app.balanceOff")}</p>
+      ) : mirrorUnavailable && !sync?.everSynced ? (
+        <p className="mt-1 text-sm text-p01-text-muted" role="status">{t("v2site.envelopes.balanceUnavailable")}</p>
       ) : sync && !sync.everSynced ? (
         // the balance is not known before the first sync ends: its progress, or why it stopped
         syncLine ? (
@@ -452,6 +454,7 @@ function PrivateBalance({ envelopeTrial }: { envelopeTrial: boolean }) {
       ) : (
         <>
           <p className="mt-1 font-mono text-2xl text-p01-text">{formatSol(ready - readyReserve)} SOL</p>
+          {mirrorUnavailable && <p className="mt-1 text-xs text-p01-text-muted" role="status">{t("v2site.envelopes.lastKnownBalance")}</p>}
           {readyReserve > 0n && <p className="mt-1 text-xs text-p01-text-muted">{t("v2.app.firstSendReserve").replace("{reserve}", formatSol(readyReserve))}</p>}
           {envelopeTrial && balance && balance.v1.lamports > 0n && (
             <p className="mt-1 text-xs text-p01-text-muted">
@@ -471,7 +474,7 @@ function PrivateBalance({ envelopeTrial }: { envelopeTrial: boolean }) {
               <FreshBackupButton onDone={() => setTick((n) => n + 1)} />
             </div>
           )}
-          {syncFailed}
+          {!mirrorUnavailable && syncFailed}
         </>
       )}
       {restored && <p className="mt-1 text-xs text-p01-cyan">{t("v2.restore.done")}</p>}

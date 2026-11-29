@@ -11,6 +11,7 @@ import type { DepositSigner, OneTimeDepositView, PrivateBalanceView, StyxWalletV
  */
 export interface PayV2Value {
   relayReady?: boolean;
+  mirrorUnavailable?: boolean;
   wallet: StyxWalletView | null;
   depositSigner: DepositSigner | null;
   /** create or unlock at the first send (point 8); absent = the integration has not wired it */

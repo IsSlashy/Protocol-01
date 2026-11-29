@@ -66,12 +66,14 @@ export function v2Era(): bigint {
   return 0n;
 }
 
+const envelopeServiceConfigured = Boolean(process.env.NEXT_PUBLIC_STYX_ENVELOPE_OHTTP_KEY_PIN);
+
 export const browserFetch: FetchLike = async (url, init) => {
   const endpoint = new URL(url);
   const local = endpoint.origin === location.origin || (endpoint.protocol === "http:" && /^[a-z2-7]{56}\.onion$/.test(endpoint.hostname));
   if (!local || !endpoint.pathname.startsWith("/envelope-service/api/v2/") ||
       (init?.method === "POST" && endpoint.pathname !== "/envelope-service/api/v2/ohttp")) throw new Error("Unexpected envelope service route");
-  if (!process.env.NEXT_PUBLIC_STYX_ENVELOPE_OHTTP_KEY_PIN) throw new Error("Envelope service unavailable");
+  if (!envelopeServiceConfigured) throw new Error("Envelope service unavailable");
   const r = await fetch(url, { method: init?.method, body: init?.body ? init.body.slice().buffer : undefined, headers: init?.headers, cache: "no-store" });
   return { ok: r.ok, status: r.status, arrayBuffer: () => r.arrayBuffer(), json: () => r.json() };
 };
@@ -232,6 +234,7 @@ export default function PayV2Live(props: {
   const [plugged, setPlugged] = useState<{ cannotOpen: boolean; waiting?: boolean } | null>(null);
   const [opening, setOpening] = useState(true);
   const [relayReady, setRelayReady] = useState(false);
+  const [mirrorUnavailable, setMirrorUnavailable] = useState(!envelopeServiceConfigured);
   const [envelopePoolBlocked, setEnvelopePoolBlocked] = useState(false);
   const [openAttempt, setOpenAttempt] = useState(0);
   const openRef = useRef(props.openWithSignature);
@@ -373,7 +376,12 @@ export default function PayV2Live(props: {
       }
       // the mirror read in time (a window that does not answer is tried again); privacy-2026-11 fix 7: the first sync
       // asks the same tail whatever this device holds, so the site cannot date its last session (pool-core catchUpPlan)
-      const timedMirror = httpMirror(routes.mirrorBase, timedFetch(browserFetch, MIRROR_TIMEOUT_MS), { tail: true });
+      const mirrorFetch: FetchLike = async (url, init) => {
+        const response = await browserFetch(url, init);
+        if (!gone && (response.ok || response.status === 503)) setMirrorUnavailable(!response.ok);
+        return response;
+      };
+      const timedMirror = httpMirror(routes.mirrorBase, timedFetch(mirrorFetch, MIRROR_TIMEOUT_MS), { tail: true });
       // speed2-2026-10-15 item 1: the core's own ?last answers time the next sync on the mirror's grid (attach)
       let lastSeen: ((epoch: bigint) => void) | null = null;
       const watchedMirror = watchLast(timedMirror, (e) => lastSeen?.(e));
@@ -605,6 +613,7 @@ export default function PayV2Live(props: {
     if (!live) return { wallet: null, depositSigner: null, setup: null, privateBalance, opening };
     return {
       relayReady,
+      mirrorUnavailable,
       wallet: live.view(),
       setup: live.setup,
       privateBalance,
@@ -639,7 +648,7 @@ export default function PayV2Live(props: {
           },
     };
     // `version` re-creates the view after an unlock so the screens re-plan with the open wallet
-  }, [live, version, signOne, signAll, connection, ownerKey, privateBalance, opening, frameStore, wordsStore, oneTime, funding, envelopePoolBlocked, relayReady]);
+  }, [live, version, signOne, signAll, connection, ownerKey, privateBalance, opening, frameStore, wordsStore, oneTime, funding, envelopePoolBlocked, relayReady, mirrorUnavailable]);
 
   return <PayV2Context.Provider value={value}>{props.children}</PayV2Context.Provider>;
 }
