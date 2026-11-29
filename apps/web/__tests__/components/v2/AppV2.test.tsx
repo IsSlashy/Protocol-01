@@ -1,5 +1,9 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { encodeStatic } from '@protocol-01/pool-core';
+import { ml_kem768_x25519 } from '@noble/post-quantum/hybrid.js';
+import * as shortLinkRead from '@/lib/net/shortLinkRead';
 import type { Connection, PublicKey } from '@solana/web3.js';
 import en from '@/i18n/en';
 import fr from '@/i18n/fr';
@@ -111,6 +115,39 @@ const a = en.v2.app;
 
 describe('fixed envelopes: top up, send and receive', () => {
   afterEach(() => vi.unstubAllEnvs());
+
+  it('can paste a recipient link when planning synchronously notifies the private balance', async () => {
+    vi.stubEnv('NEXT_PUBLIC_STYX_FIXED_ENVELOPES', '1');
+    const wallet = fakeWallet({ ready: SOL + 650_000n, guards: [HOLD] });
+    const params = wallet.poolParams();
+    vi.mocked(wallet.poolParams).mockReturnValue({ ...params, a: 0n, claimsOn: true, F: 650_000n, C_note: ENVELOPE_NOTE_CAP, doors: ENVELOPE_FUNDING_DOORS });
+    const balance = wallet.balance();
+    vi.mocked(wallet.balance).mockReturnValue({ ...balance, v2: { ...balance.v2, envelopes: [{ id: 'local-one', faceSol: 1, feeReserve: 650_000n }] } });
+    const planner = vi.mocked(wallet.planPayment);
+    const original = planner.getMockImplementation()!;
+    planner.mockImplementation(input => { wallet.emit('guardDecision'); return original(input); });
+    const address = encodeStatic({ d: 1, o: new Uint8Array(32).fill(2), pk: ml_kem768_x25519.keygen().publicKey });
+    const resolver = vi.spyOn(shortLinkRead, 'openShortLinkHere').mockResolvedValue({ payload: 'address=' + address });
+    const errors = vi.spyOn(console, 'error');
+    try {
+      const user = userEvent.setup();
+      const { container } = renderApp({ wallet, depositSigner: signer });
+      const tabs = within(container.querySelector('.styx-app-tabs') as HTMLElement);
+      await user.click(tabs.getByRole('button', { name: a.tabSend }));
+      await user.click(within(screen.getByRole('group', { name: en.v2.send.envelopeFace })).getByRole('radio'));
+      await user.click(screen.getByLabelText(en.v2.send.envelopeRecipient));
+      await user.paste('http://localhost:4391/r#' + 'A'.repeat(43));
+      await waitFor(() => expect(planner).toHaveBeenCalledTimes(1));
+      expect(screen.getByLabelText(en.v2.send.envelopeRecipient)).toHaveValue(address);
+      expect(planner).toHaveBeenCalledWith({ to: { kind: 'static', text: address }, amountLamports: SOL, source: 'v2-balance', envelopeNoteId: 'local-one' });
+      expect(errors.mock.calls.map(args => args.join(' ')).filter(line => line.includes('while rendering a different component'))).toEqual([]);
+      expect(wallet.prepare).not.toHaveBeenCalled();
+      expect(wallet.send).not.toHaveBeenCalled();
+    } finally {
+      errors.mockRestore();
+      resolver.mockRestore();
+    }
+  });
 
   it('opens a connected wallet on top-up without asking for a recipient; an empty Send links back to it', () => {
     vi.stubEnv('NEXT_PUBLIC_STYX_FIXED_ENVELOPES', '1');
