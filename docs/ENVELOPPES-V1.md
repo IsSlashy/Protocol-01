@@ -39,3 +39,7 @@ Dans une application de développement reliée à cette ère, `NEXT_PUBLIC_STYX_
 3. **Corrélation du dépôt au retrait.** Les adresses publiques, montants et heures d’entrée et de sortie restent observables. Une mesure en trafic réel doit rendre compte du taux de rapprochements corrects, du délai et du taux de paiements servis. Une coupure rarement utilisée peut être reconnaissable.
 4. **Portée des coupures.** Le wallet officiel vérifie le montant demandé pour un lien. La preuve actuelle autorise des valeurs privées dans un intervalle. Imposer les 24 coupures à tout client indépendant exige une contrainte vérifiée par le programme pour les notes d’enveloppes.
 5. **Parcours utilisateur.** La simulation établit le règlement de fonds de test. Avant un usage public, il reste à vérifier le parcours avec deux véritables sessions Phantom, mesurer les délais, et faire examiner indépendamment les hypothèses de sécurité de la version retenue.
+
+## Paiement directement au destinataire
+
+Le portefeuille dispose aussi d’une demande de paiement. Dans un pool avec les liens au porteur désactivés, le programme vérifie la dépense de la note ordinaire par STARK et le destinataire découvre son paiement dans son portefeuille. Le test existant a réglé 0,37 SOL de cette façon. Il offre un point de départ pour un lien qui avertit le destinataire d’un paiement déjà acquis. Ce mode change le moment où le destinataire devient propriétaire et le rôle du remboursement après expiration. [Test de paiement sur demande](../packages/pool-core/test/litesvm/real.test.ts)
