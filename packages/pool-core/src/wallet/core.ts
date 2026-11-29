@@ -18,7 +18,7 @@ import { decodeStatic, encodeStatic, staticKeys } from '../staticAddr';
 import { depositFunder, PoolReplica, SyncError, type SyncedEvent, type TxMeta } from '../sync';
 import { guardSend, type GuardInput, type GuardVerdict, type PoolDeposit, type PoolExit } from '../guard';
 import { routeSend } from '../routing';
-import { isEnvelopeClaimAmount, isFixedEnvelopePool } from '../fixedEnvelope';
+import { assertDepositTerms, depositFaceForValue, envelopeDepositQuote, isEnvelopeClaimAmount, isFixedEnvelopePool, isNetEnvelopePool } from '../fixedEnvelope';
 import { drawIndex, oneDoorReach, planTopUp, SPREAD_MAX_S, SPREAD_MIN_S, topUpChoices, twoDoorReach } from '../topup';
 import { moveAmount } from '../moveAmount';
 import { encodeMigration, encodeSweep, migrationPda } from '../migrate';
@@ -116,6 +116,8 @@ export function createStyxWallet(deps: StyxWalletDeps) {
    */
   let verified: { slot: bigint | null } | null = null;
   let vault: Vault | null = null;
+  // The current session's transaction receipts resolve locally to the expected deposit commitment.
+  const depositReceipts = new Map<string, string>();
   let mode: WalletMode = 'everlasting';
   let params: PoolParams | null = null;
   const replica = new PoolReplica(h);
@@ -242,10 +244,10 @@ export function createStyxWallet(deps: StyxWalletDeps) {
   }
 
   /** The signature of pending deposit entry `id`, its failure marked (notSentAt) when nothing was broadcast. */
-  async function sendPendingDeposit(v: Vault, id: string, door: bigint, x: Uint8Array, signer: DepositSigner): Promise<string> {
+  async function sendPendingDeposit(v: Vault, id: string, door: bigint, x: Uint8Array, signer: DepositSigner, expectedFee?: bigint): Promise<string> {
     let sig: string;
     try {
-      sig = await signer.sendDeposit(door, x);
+      sig = expectedFee === undefined ? await signer.sendDeposit(door, x) : await signer.sendDeposit(door, x, expectedFee);
     } catch (e) {
       // [2026-10-09] Refused in the wallet (or not enough SOL to sign): nothing was broadcast, so the entry must not
       // hold this wallet's next deposit for an hour nor count as money at risk. Its secrets stay: an x that never
@@ -261,12 +263,14 @@ export function createStyxWallet(deps: StyxWalletDeps) {
       const fr = await fundersOf(signer);
       await v.update(id, { data: { funders: fr.funders, fundersUnknown: fr.unknown ? '1' : '', depositedAt: String(now()) } }).catch(() => {});
     }
+    if (vault === v) depositReceipts.set(sig, id);
     emit({ kind: 'signatureGiven', what: 'deposit', address: signer.address });
     emit({ kind: 'depositSent', signature: sig, door });
     return sig;
   }
 
   async function open(ms: Uint8Array, m: WalletMode) {
+    depositReceipts.clear();
     verified = null;
     keys = deriveKeys(ms);
     msMem = ms;
@@ -369,16 +373,28 @@ export function createStyxWallet(deps: StyxWalletDeps) {
     return f ? { funder: new PublicKey(f).toBase58() } : {};
   };
 
+  function depositFaces() {
+    const p = params;
+    const cache = new Map<bigint, bigint>();
+    return (value: bigint) => {
+      if (!p) return value;
+      let face = cache.get(value);
+      if (face === undefined) {
+        face = depositFaceForValue(value, p);
+        cache.set(value, face);
+      }
+      return face;
+    };
+  }
+
   function poolData(): { deposits: PoolDeposit[]; exits: PoolExit[] } {
     const deposits: PoolDeposit[] = [];
     const exits: PoolExit[] = [];
-    // WP10d item 3 (live finding 2026-10-06): a deposit log carries the minted value (door - fee); the guard works in
-    // doors, like the wallet's own deposit record, so a minted value is mapped back to its door (one to one)
-    const p = params;
-    const doorOf = new Map<bigint, bigint>((p?.doors ?? []).map((d) => [mintedValue(d, p?.depositFeeBps), d]));
+    // Pool logs carry the credited value. The guard also compares public deposit denominations.
+    const faceOf = depositFaces();
     for (const ev of replica.events) {
       // a migration's payer is our relayer for everyone: each migrated note counts as its own source
-      if (ev.kind === 'deposit') deposits.push({ address: ev.log.migrated ? `mig:${toHex(ev.log.x)}` : new PublicKey(ev.meta.feePayer).toBase58(), door: ev.log.migrated ? ev.log.door : (doorOf.get(ev.log.door) ?? ev.log.door), time: ev.meta.unixTs, g: ev.log.tree, ...(ev.log.migrated ? {} : funderOf(ev.meta)) });
+      if (ev.kind === 'deposit') deposits.push({ address: ev.log.migrated ? `mig:${toHex(ev.log.x)}` : new PublicKey(ev.meta.feePayer).toBase58(), door: ev.log.migrated ? ev.log.door : faceOf(ev.log.door), noteValue: ev.log.door, time: ev.meta.unixTs, g: ev.log.tree, ...(ev.log.migrated ? {} : funderOf(ev.meta)) });
       if (ev.kind === 'vjs' && ev.meta.vOut > 0n) exits.push({ recipient: new PublicKey(ev.meta.recipient).toBase58(), amount: ev.meta.vOut, time: ev.meta.unixTs });
     }
     return { deposits, exits };
@@ -398,8 +414,7 @@ export function createStyxWallet(deps: StyxWalletDeps) {
    * door (the note holds the minted value), the landing time and the tree, all from the chain.
    */
   function recoveredDeposits(v: Vault): { address: string; door: bigint; time: number; g: number; migrated: boolean }[] {
-    const p = params;
-    const doorOf = new Map<bigint, bigint>((p?.doors ?? []).map((d) => [mintedValue(d, p?.depositFeeBps), d]));
+    const faceOf = depositFaces();
     const out: { address: string; door: bigint; time: number; g: number; migrated: boolean }[] = [];
     for (const e of v.all()) {
       if (e.type !== 'note' || e.data.kind !== '1' || e.data.index === undefined || !e.data.landedAt) continue;
@@ -408,7 +423,7 @@ export function createStyxWallet(deps: StyxWalletDeps) {
       const address = migrated ? (e.data.x ? `mig:${e.data.x}` : '') : e.data.address;
       if (!address) continue;
       const minted = BigInt(e.data.v);
-      out.push({ address, door: migrated ? minted : (doorOf.get(minted) ?? minted), time: Number(e.data.landedAt), g: Number(e.data.g ?? '0'), migrated });
+      out.push({ address, door: migrated ? minted : faceOf(minted), time: Number(e.data.landedAt), g: Number(e.data.g ?? '0'), migrated });
     }
     return out;
   }
@@ -831,7 +846,7 @@ export function createStyxWallet(deps: StyxWalletDeps) {
       const m = new TextDecoder().decode((await deps.storage.get(MODE_KEY)) ?? new Uint8Array()) as WalletMode;
       await open(ms, m === 'recoverable' ? 'recoverable' : 'everlasting');
     },
-    lock() { keys = null; nk = null; msMem = null; vault = null; verified = null; unsubscribeLogs?.(); unsubscribeLogs = null; },
+    lock() { keys = null; nk = null; msMem = null; vault = null; depositReceipts.clear(); verified = null; unsubscribeLogs?.(); unsubscribeLogs = null; },
     mode: () => mode,
     nk: () => need(nk, 'nk'),
     vault: () => need(vault, 'vault'),
@@ -839,20 +854,37 @@ export function createStyxWallet(deps: StyxWalletDeps) {
     replica,
     sync,
     notes: ownNotes,
+    depositStatus(signature: string) {
+      const id = depositReceipts.get(signature);
+      const entry = id && vault?.get(id);
+      if (!entry) return null;
+      const note = entry.data.noteId && ownNotes().find(n => n.id === entry.data.noteId);
+      if (!note || note.state === 'pending') return { state: 'submitted' as const, credited: BigInt(entry.value) };
+      if (note.state !== 'maturing') return { state: note.state, credited: note.v };
+      const wait = maturityLeft(note);
+      return { state: note.state, credited: note.v, secondsLeft: wait.seconds, secondsLeftMin: wait.minSeconds };
+    },
     async preload() { await deps.relayer.submitter(); },
     connect(address: string) { connected = address; emit({ kind: 'walletConnected', address }); },
     balance(): Balance {
       const notes = ownNotes().filter((n) => n.state !== 'spent');
       const ready = notes.filter((n) => n.state === 'ready').reduce((s, n) => s + n.v, 0n);
+      const netPool = params && isNetEnvelopePool(params) ? params : null;
+      // Deposits under the older table mint multiples of 100,000 lamports. Only a prepaid
+      // public deposit can match a whole-SOL face plus F. Transfers and migrations have no reserve.
+      const reserveOf = (n: OwnNote) => netPool && n.kind === 1 && netPool.doors.includes(n.v - netPool.F)
+        && vault?.get(n.id)?.data.publicDeposit === '1' ? netPool.F : 0n;
+      const readyFeeReserve = notes.reduce((sum, n) => sum + (n.state === 'ready' ? reserveOf(n) : 0n), 0n);
       const crowd = poolData().deposits.length;
       const maturing = notes.filter((n) => n.state === 'maturing').map((n) => {
         const m = maturityLeft(n);
-        return { id: n.id, v: n.v, secondsLeft: m.seconds, ...(m.minSeconds !== undefined ? { secondsLeftMin: m.minSeconds } : {}), crowd };
+        const feeReserve = reserveOf(n);
+        return { id: n.id, v: n.v, ...(feeReserve ? { feeReserve } : {}), secondsLeft: m.seconds, ...(m.minSeconds !== undefined ? { secondsLeftMin: m.minSeconds } : {}), crowd };
       });
       const v1 = heldV1();
       const v1L = v1.reduce((s, n) => s + n.lamports, 0n);
       const v2L = ready + maturing.reduce((s, n) => s + n.v, 0n);
-      return { totalLamports: v1L + v2L, v1: { notes: v1, lamports: v1L }, v2: { ready, maturing, lamports: v2L }, backup: need(vault, 'vault').backupState() };
+      return { totalLamports: v1L + v2L, v1: { notes: v1, lamports: v1L }, v2: { ready, ...(readyFeeReserve ? { readyFeeReserve } : {}), maturing, lamports: v2L }, backup: need(vault, 'vault').backupState() };
     },
     /**
      * Deposit one door from a one-time address. The new secrets are written, pending, to the vault and a local medium BEFORE the signature.
@@ -864,12 +896,16 @@ export function createStyxWallet(deps: StyxWalletDeps) {
      * screen at the user's confirm). The doors of one chain go back to back; the first still waits out the hour after
      * any other deposit of this wallet, and any deposit outside the chain still waits out the hour after it.
      */
-    async deposit(door: bigint, signer0: DepositSigner, o?: { chain?: string }): Promise<string> {
+    async deposit(door: bigint, signer0: DepositSigner, o?: { chain?: string; expectedFee?: bigint | null }): Promise<string> {
       // privacy-2026-11 fix 2: a deposit ends the top-ups drawn so far; the next payment draws its own door
       topUpDraws.clear();
       const v = need(vault, 'deposit');
       const p = need(params, 'params');
       if (!p.doors.includes(door)) throw new PlanError('door', 'deposits are made in doors only');
+      const quote = isNetEnvelopePool(p) ? envelopeDepositQuote(door, p) : null;
+      if (o?.expectedFee !== undefined && (quote?.fee ?? null) !== o.expectedFee) {
+        throw new PlanError('deposit-quote', 'The pool deposit quote changed. Review the new amount before signing.');
+      }
       if (o?.chain !== undefined && !CHAIN.test(o.chain)) throw new PlanError('deposit-spacing', 'a chained funding is named by 32 hex digits');
       if (v.backupState().blockNewNotes) throw new PlanError('backup', 'back up the wallet before adding new notes');
       // option d (wallet-2026-11-04): the one-time deposits of this balance are spaced like the deposits of one wallet,
@@ -894,9 +930,10 @@ export function createStyxWallet(deps: StyxWalletDeps) {
       // then they are unknown (fix3's safe side: an exit to another wallet asks first)
       const fr = signer.oneTime ? { funders: '', unknown: true } : await fundersOf(signer);
       const data: Record<string, string> = { x: toHex(x), door: door.toString(), address: signer.address, beta: toHex(sec.beta), psi: toHex(sec.psi), r: toHex(sec.r), funders: fr.funders, ...(fr.unknown ? { fundersUnknown: '1' } : {}), ...(o?.chain ? { chain: o.chain } : {}), ...(signer.oneTime ? { otk: signer.oneTime.index.toString() } : {}), sentAt: String(now()) };
-      await v.writePending([{ id, type: 'deposit', value: mintedValue(door, p.depositFeeBps).toString(), clear: { kind: 'never' }, data }]);
+      if (quote) data.expectedEnvelopeFee = quote.fee.toString();
+      await v.writePending([{ id, type: 'deposit', value: (quote?.noteValue ?? mintedValue(door, p.depositFeeBps)).toString(), clear: { kind: 'never' }, data }]);
       emit({ kind: 'backupWritten', ids: [id] });
-      return sendPendingDeposit(v, id, door, x, signer);
+      return sendPendingDeposit(v, id, door, x, signer, quote?.fee);
     },
     /**
      * Option d (wallet-2026-11-04): the one-time deposits this device started that were neither sent (depositedAt) nor
@@ -928,9 +965,13 @@ export function createStyxWallet(deps: StyxWalletDeps) {
       const chain = e.data.chain;
       const last = lastDeposit(v, () => true, { chain, except: id, presses: true });
       if (last > 0 && now() - last < SPREAD_MIN_S) throw spacingError(last);
+      const expectedFee = e.data.expectedEnvelopeFee === undefined ? undefined : BigInt(e.data.expectedEnvelopeFee);
+      const face = BigInt(e.data.door);
+      const live = await deps.chain.params();
+      assertDepositTerms(face, expectedFee, { netEnvelopeDeposits: isNetEnvelopePool(live), depositFeeBps: live.depositFeeBps });
       const signer = keys2.bind({ index, seed, address }, { resume: true, beforeBroadcast: broadcastGate(v, { id, chain }) });
       if (signer.address !== address || signer.oneTime?.index !== index) throw new Error('one-time signer: not the key asked');
-      return sendPendingDeposit(v, id, BigInt(e.data.door), fromHex(e.data.x), signer);
+      return sendPendingDeposit(v, id, face, fromHex(e.data.x), signer, expectedFee);
     },
     /**
      * WP10f item 2 (replaces the single approval for several doors of founder point 22): several doors from one wallet

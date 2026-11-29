@@ -181,7 +181,7 @@ export async function scanEvents(h: NoteHashes, nk: Uint8Array, vault: Vault, ev
         const data = {
           v: ev.log.door.toString(), a: '0', kind: '1', okind: '0', d: '0', beta: toHex(found.beta), rho: toHex(rho), psi: toHex(found.psi), r: toHex(found.r),
           s: toHex(ZERO64), cm: toHex(ev.log.leaf), idx: String(ev.log.idx), g: String(ev.log.tree), era: era.toString(),
-          landedAt: String(ev.meta.unixTs), address, index: found.i.toString(), x: toHex(ev.log.x), ...(ev.log.migrated ? { migrated: '1' } : {}),
+          landedAt: String(ev.meta.unixTs), address, index: found.i.toString(), x: toHex(ev.log.x), ...(ev.log.migrated ? { migrated: '1' } : { publicDeposit: '1' }),
         };
         await vault.writePending([{ id, type: 'note', value: ev.log.door.toString(), clear: { kind: 'never' }, data }]);
         await vault.confirm(id);
@@ -196,7 +196,7 @@ export async function scanEvents(h: NoteHashes, nk: Uint8Array, vault: Vault, ev
       const data = {
         v: ev.log.door.toString(), a: '0', kind: '1', okind: '0', d: '0', beta: dep.data.beta, rho: toHex(rho), psi: dep.data.psi, r: dep.data.r,
         s: toHex(ZERO64), cm: toHex(ev.log.leaf), idx: String(ev.log.idx), g: String(ev.log.tree), era: era.toString(),
-        landedAt: String(ev.meta.unixTs), address: dep.data.address ?? '',
+        landedAt: String(ev.meta.unixTs), address: dep.data.address ?? '', ...(ev.log.migrated ? { migrated: '1' } : { publicDeposit: '1' }),
       };
       await vault.writePending([{ id, type: 'note', value: ev.log.door.toString(), clear: { kind: 'never' }, data }]);
       await vault.confirm(id);

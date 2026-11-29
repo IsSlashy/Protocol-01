@@ -10,7 +10,7 @@
 //! InstructionFallbackNotFound (101) before it reads anything else, and any
 //! registered one with something else (a deserialization or account error). So
 //! 101 means "not in this binary". The mainnet build must answer 101 to exactly
-//! the instructions it gates out and dispatch the 14 vp_* it keeps; the default
+//! the instructions it gates out and dispatch the 15 vp_* it keeps; the default
 //! build must dispatch all of them. vp_pause and vp_brake are also sent with
 //! their D7 argument layout (2026-11-04) and with the layout before it.
 use std::collections::BTreeSet;
@@ -28,8 +28,8 @@ use solana_transaction::Transaction;
 use solana_transaction_error::TransactionError;
 
 /// The v2 value pool: in both builds.
-const V2: [&str; 14] = [
-    "vp_init_era", "vp_open_tree", "vp_deposit", "vp_flush", "vp_checkpoint", "vp_stage_write", "vp_vjs",
+const V2: [&str; 15] = [
+    "vp_init_era", "vp_open_tree", "vp_deposit", "vp_deposit_envelope", "vp_flush", "vp_checkpoint", "vp_stage_write", "vp_vjs",
     "vp_reserve", "vp_expire_reservation", "vp_expire_lease", "vp_pause", "vp_brake", "vp_config_propose",
     "vp_config_apply",
 ];

@@ -1,18 +1,19 @@
 "use client";
 
-import { useEffect, useMemo, useRef, useState } from "react";
-import { Loader2 } from "lucide-react";
+import { useEffect, useId, useMemo, useRef, useState } from "react";
+import { Check, Circle, Loader2 } from "lucide-react";
 import { useT } from "@/i18n";
 import { errorKey, isBackupRefusal } from "@/lib/pay-v2/errors";
 import { useNoteState } from "@/app/_styx/scene/useNoteState";
 import { usePayV2 } from "@/lib/pay-v2/wire";
 import { checkFreeAmount, formatSol, splitIntoDoors } from "@/lib/pay-v2/amount";
 import { depositFee, KAPPA } from "@protocol-01/pool-core";
-import { isFixedEnvelopePool } from "@protocol-01/pool-core/fixed-envelope";
+import { envelopeAmount, envelopeDepositQuote, isFixedEnvelopePool, isNetEnvelopePool } from "@protocol-01/pool-core/fixed-envelope";
 import SuccessBurst from "../SuccessBurst";
-import { AmountField, INPUT, LABEL, PRIMARY, WARN, setupState } from "./parts";
+import { AmountField, formatWait, INPUT, LABEL, PRIMARY, WARN, setupState } from "./parts";
 import SetupDialog from "./SetupDialog";
 import { FreshBackupButton } from "./FreshBackup";
+import styles from "./FreeAmountTopUp.module.css";
 
 /** The smallest door (0.005 SOL): a top-up is a sum of doors, so it is a multiple of this. */
 const STEP = 5_000_000n;
@@ -25,7 +26,7 @@ const STEP = 5_000_000n;
  * private balance open on this device yet, the button opens the create or unlock dialog first (point 8) and nothing
  * is deposited before it (hotfix 2026-10-07).
  */
-export default function FreeAmountTopUp({ onBusyChange }: { onBusyChange?: (busy: boolean) => void }) {
+export default function FreeAmountTopUp({ onBusyChange, onSend }: { onBusyChange?: (busy: boolean) => void; onSend?: () => void }) {
   const t = useT();
   const { wallet, depositSigner, setup } = usePayV2();
   const [amountText, setAmountText] = useState("");
@@ -33,7 +34,8 @@ export default function FreeAmountTopUp({ onBusyChange }: { onBusyChange?: (busy
   const [override, setOverride] = useState(false);
   const [progress, setProgress] = useState<{ n: number; count: number } | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [done, setDone] = useState<"classic" | "envelope" | null>(null);
+  const [done, setDone] = useState<"classic" | { signature: string | null; funding?: { face: bigint; reserve: bigint } } | null>(null);
+  const statusId = useId();
   const depositing = useRef(false);
   const [setupOpen, setSetupOpen] = useState(false);
   const [backupRefused, setBackupRefused] = useState(false);
@@ -44,6 +46,7 @@ export default function FreeAmountTopUp({ onBusyChange }: { onBusyChange?: (busy
   const params = useMemo(() => safe(() => wallet?.poolParams() ?? null), [wallet, tick]);
   const envelopeRequested = process.env.NEXT_PUBLIC_STYX_FIXED_ENVELOPES === "1";
   const envelopePool = !!params && isFixedEnvelopePool(params);
+  const netPool = !!params && isNetEnvelopePool(params);
   const envelope = envelopeRequested || envelopePool;
   const localEnvelope = envelopeRequested && envelopePool && process.env.NODE_ENV !== "production"
     && typeof window !== "undefined" && ["localhost", "127.0.0.1", "[::1]"].includes(window.location.hostname);
@@ -66,14 +69,15 @@ export default function FreeAmountTopUp({ onBusyChange }: { onBusyChange?: (busy
     // WP10f item 2: never several doors at once from one wallet (the core refuses it): an hour at least between two
     return pieces ? { pieces, spreadSeconds: pieces.map((_, i) => (i === 0 ? 0 : 3_600)) } : null;
   }, [wallet, params, target, envelope, localEnvelope, door]);
+  const quote = netPool && params && plan ? safe(() => envelopeDepositQuote(plan.pieces[0], params)) : null;
 
   const backup = balance?.backup;
   const blocked = !!backup?.blockNewNotes && (envelope || !override);
   const busy = progress !== null;
-  const canDeposit = !!wallet && !!depositSigner && !!plan && !blocked && !busy;
+  const canDeposit = !!wallet && !!depositSigner && !!plan && (!netPool || !!quote) && !blocked && !busy;
 
   async function deposit() {
-    if (!wallet || !depositSigner || !plan || blocked || busy || depositing.current) return;
+    if (!wallet || !depositSigner || !plan || !canDeposit || depositing.current) return;
     if (setup && setupState(setup) !== "ready") return setSetupOpen(true);
     depositing.current = true;
     setError(null);
@@ -84,17 +88,26 @@ export default function FreeAmountTopUp({ onBusyChange }: { onBusyChange?: (busy
         if (i > 0 && plan.spreadSeconds[i] > 0) await new Promise((r) => setTimeout(r, plan.spreadSeconds[i] * 1000));
         const live = safe(() => wallet.poolParams());
         const liveEnvelope = !!live && isFixedEnvelopePool(live);
-        if (liveEnvelope !== envelopePool || (envelope && (!localEnvelope || !liveEnvelope || !live.doors.includes(plan.pieces[i])
+        if (liveEnvelope !== envelopePool || (envelope && (!localEnvelope || !liveEnvelope || isNetEnvelopePool(live) !== netPool || !live.doors.includes(plan.pieces[i])
           || depositFee(plan.pieces[i], live.depositFeeBps) !== depositFee(plan.pieces[i], params?.depositFeeBps)))) {
           setError(t("v2.topup.envelopeChanged"));
           setTick(n => n + 1);
           return;
         }
         setProgress({ n: i + 1, count: plan.pieces.length });
-        await wallet.deposit(plan.pieces[i], depositSigner);
+        const funding = quote ? { face: quote.face, reserve: quote.noteValue - quote.face } : undefined;
+        if (envelope) setDone({ signature: null, funding });
+        const signature = envelope
+          ? await wallet.deposit(plan.pieces[i], depositSigner, { expectedFee: quote?.fee ?? null })
+          : await wallet.deposit(plan.pieces[i], depositSigner);
+        if (envelope) {
+          setDone({ signature, funding });
+          return;
+        }
       }
-      setDone(envelope ? "envelope" : "classic");
+      setDone("classic");
     } catch (e) {
+      setDone(null);
       setError(t("v2.topup.failed").replace("{reason}", t(errorKey(e, "depositGeneric"))));
       setBackupRefused(isBackupRefusal(e));
     } finally {
@@ -104,15 +117,64 @@ export default function FreeAmountTopUp({ onBusyChange }: { onBusyChange?: (busy
     }
   }
 
-  if (done) {
+  function newDeposit() {
+    setDone(null);
+    setAmountText("");
+    setDoor(null);
+  }
+
+  if (done && done !== "classic") {
+    const signature = done.signature;
+    const note = signature ? safe(() => wallet?.depositStatus?.(signature)) : null;
+    const sync = safe(() => wallet?.syncState?.()) ?? null;
+    const failed = !!signature && sync?.phase === "failed";
+    const ready = note?.state === "ready" && !failed;
+    const spent = note?.state === "spent";
+    const maturing = note?.state === "maturing";
+    const minimum = ready && envelopePool && params ? envelopeAmount(1, params, "direct") + params.F : null;
+    let description = t(signature ? "v2.topup.envelopeSubmittedBody" : "v2.topup.envelopeConfirm");
+    if (ready && done.funding && note.credited === done.funding.face + done.funding.reserve) {
+      description = t("v2.topup.netReady").replace("{face}", formatSol(done.funding.face)).replace("{reserve}", formatSol(done.funding.reserve));
+    } else if (ready) description = t("v2.topup.envelopeReady").replace("{amount}", formatSol(note.credited));
+    else if (spent) description = t("v2.topup.envelopeSpent");
+    else if (maturing) description = t("v2.topup.envelopeMaturing").replace("{amount}", formatSol(note.credited));
+    function openSend() {
+      if (!signature || !onSend) return;
+      if (safe(() => wallet?.depositStatus?.(signature)?.state) === "ready" &&
+          safe(() => wallet?.syncState?.()?.phase) !== "failed") onSend();
+      else setTick(n => n + 1);
+    }
     return (
       <div className="space-y-2">
-        <SuccessBurst label={t(done === "envelope" ? "v2.topup.envelopeSubmitted" : "v2.topup.doneTitle")} />
-        <div className="card p-4">
-          <p className="font-display text-sm text-p01-text">{t(done === "envelope" ? "v2.topup.envelopeSubmitted" : "v2.topup.doneTitle")}</p>
-          <p className="mt-1 text-xs text-p01-text-muted">{t(done === "envelope" ? "v2.topup.envelopeSubmittedBody" : "v2.topup.doneBody")}</p>
+        <DepositNotice phase={ready ? "ready" : spent ? "spent" : failed ? "paused" : "pending"} />
+        <div className="card space-y-2 p-4">
+          <p id={statusId} aria-live="polite" className="text-sm text-p01-text">{description}</p>
+          <progress aria-labelledby={statusId} max={3} value={ready || spent ? 3 : maturing ? 2 : signature ? 1 : 0}
+            className={ready ? styles.complete : styles.progress} />
+          {!failed && maturing && note.secondsLeft !== undefined && note.secondsLeft > 0 && (
+            <p className="text-xs text-p01-text-muted">{t("v2.topup.envelopeEstimate").replace("{wait}", formatWait(note.secondsLeft, note.secondsLeftMin))}</p>
+          )}
+          {minimum !== null && balance && balance.v2.ready < minimum &&
+            <p className="text-xs text-p01-text-muted">{t("v2.topup.envelopeBelowMinimum")
+              .replace("{available}", formatSol(balance.v2.ready)).replace("{minimum}", formatSol(minimum))}</p>}
+          {failed && <p role="alert" className={WARN}>{t(sync.error === "check" ? "v2.app.syncFailedCheck" : "v2.app.syncFailedNetwork")}</p>}
         </div>
-        <button type="button" className="btn-secondary w-full" onClick={() => { setDone(null); setAmountText(""); setDoor(null); }}>
+        {onSend && <button type="button" className={PRIMARY} style={{ visibility: ready ? "visible" : "hidden" }}
+          disabled={!ready} onClick={openSend}>{t("v2.app.tabSend")}</button>}
+        {failed && wallet?.resync && <button type="button" className="btn-secondary w-full" onClick={() => wallet.resync?.()}>{t("v2.app.syncRetry")}</button>}
+        {(ready || spent) && <button type="button" className="btn-secondary w-full" onClick={newDeposit}>{t("v2.topup.envelopeNew")}</button>}
+      </div>
+    );
+  }
+  if (done === "classic") {
+    return (
+      <div className="space-y-2">
+        <SuccessBurst label={t("v2.topup.doneTitle")} />
+        <div className="card p-4">
+          <p className="font-display text-sm text-p01-text">{t("v2.topup.doneTitle")}</p>
+          <p className="mt-1 text-xs text-p01-text-muted">{t("v2.topup.doneBody")}</p>
+        </div>
+        <button type="button" className="btn-secondary w-full" onClick={newDeposit}>
           {t("v2.topup.button")}
         </button>
       </div>
@@ -123,7 +185,7 @@ export default function FreeAmountTopUp({ onBusyChange }: { onBusyChange?: (busy
     <div className="space-y-4">
       {!wallet && !envelope && <div className="card p-4 text-sm text-p01-text-muted">{t("v2.topup.notConnected")}</div>}
       {envelope ? <div>
-        <label htmlFor="p01-envelope-deposit" className={LABEL}>{t("v2.topup.envelopeDoor")}</label>
+        <label htmlFor="p01-envelope-deposit" className={LABEL}>{t(netPool ? "v2.topup.netFaceLabel" : "v2.topup.envelopeDoor")}</label>
         <select id="p01-envelope-deposit" className={INPUT} value={door?.toString() ?? ""}
           disabled={!localEnvelope || busy} onChange={event => {
             setDoor(params?.doors.find(value => value.toString() === event.target.value) ?? null);
@@ -156,7 +218,13 @@ export default function FreeAmountTopUp({ onBusyChange }: { onBusyChange?: (busy
           {t("v2.topup.spread")}
         </p>
       )}
-      {plan && params && (envelope || (params.depositFeeBps ?? 0n) > 0n) && (() => {
+      {quote && <div className="space-y-1 text-sm text-p01-text" data-testid="envelope-net-quote">
+        <p>{t("v2.topup.netReserve").replace("{credit}", formatSol(quote.noteValue))
+          .replace("{reserve}", formatSol(quote.noteValue - quote.face)).replace("{face}", formatSol(quote.face))}</p>
+        <p>{t("v2.topup.netFee").replace("{fee}", formatSol(quote.fee))}</p>
+        <p>{t("v2.topup.netTotal").replace("{total}", formatSol(quote.total)).replace("{extra}", formatSol(KAPPA))}</p>
+      </div>}
+      {plan && params && !netPool && (envelope || (params.depositFeeBps ?? 0n) > 0n) && (() => {
         // the treasury fee (founder points 30 and 34), shown before the user signs
         const fee = plan.pieces.reduce((a, p) => a + depositFee(p, params.depositFeeBps), 0n);
         const total = plan.pieces.reduce((a, p) => a + p, 0n);
@@ -169,7 +237,10 @@ export default function FreeAmountTopUp({ onBusyChange }: { onBusyChange?: (busy
           </p>
         );
       })()}
-      {plan && envelope && <p className="text-xs text-p01-text-muted">{t("v2.topup.envelopeCosts").replace("{extra}", formatSol(KAPPA))}</p>}
+      {plan && envelope && !netPool && <div className="space-y-1 text-xs text-p01-text-muted">
+        <p>{t("v2.topup.legacyFunding")}</p>
+        <p>{t("v2.topup.envelopeCosts").replace("{extra}", formatSol(KAPPA))}</p>
+      </div>}
       {backup?.blockNewNotes ? (
         <div className={WARN} data-testid="v2-backup-block">
           <p>{t("v2.topup.backupBlock")}</p>
@@ -200,6 +271,24 @@ export default function FreeAmountTopUp({ onBusyChange }: { onBusyChange?: (busy
       {setupOpen && setup && <SetupDialog setup={setup} onClose={() => setSetupOpen(false)} />}
     </div>
   );
+}
+
+function DepositNotice({ phase }: { phase: "pending" | "ready" | "spent" | "paused" }) {
+  const t = useT();
+  const [dismissed, setDismissed] = useState(false);
+  useEffect(() => {
+    setDismissed(false);
+    if (phase !== "ready") return;
+    const timer = window.setTimeout(() => setDismissed(true), 4500);
+    return () => window.clearTimeout(timer);
+  }, [phase]);
+  const hidden = phase === "ready" && dismissed;
+  const Icon = phase === "ready" ? Check : phase === "pending" ? Loader2 : Circle;
+  return <div role="status" aria-atomic="true" aria-hidden={hidden} className={styles.notice}
+    data-phase={phase} data-dismissed={hidden}>
+    <Icon aria-hidden="true" className={styles.icon} />
+    <span>{t(phase === "ready" ? "v2.topup.envelopeReceived" : phase === "pending" ? "v2.topup.envelopeInProgress" : "v2.topup.envelopeSubmitted")}</span>
+  </div>;
 }
 
 function safe<T>(f: () => T): T | null {

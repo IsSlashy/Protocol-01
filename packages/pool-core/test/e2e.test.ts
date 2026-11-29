@@ -84,13 +84,16 @@ describe('end to end: deposit, request, guard, prove before the click, send, rec
     const A = W.mk(); const B = W.mk();
     await A.wal.create(); await B.wal.create();
     const oneTime = new PublicKey(randomBytes(platformCsprng, 32));
-    await A.wal.deposit(1_000_000_000n, { address: oneTime.toBase58(), sendDeposit: async (door, x) => W.sim.deposit(oneTime.toBytes(), door, x) });
+    const fundingSignature = await A.wal.deposit(1_000_000_000n, { address: oneTime.toBase58(), sendDeposit: async (door, x) => W.sim.deposit(oneTime.toBytes(), door, x) });
+    expect(A.wal.depositStatus(fundingSignature)).toEqual({ state: 'submitted', credited: 1_000_000_000n });
+    expect(B.wal.depositStatus(fundingSignature)).toBeNull();
     W.sim.endEpoch();
     crowd(W.sim);
     W.sim.endEpoch(); W.sim.endEpoch();
     W.setClock(W.sim.unixTs + 400);
     await A.wal.sync(); await B.wal.sync();
     expect(A.wal.balance().v2.ready).toBe(1_000_000_000n);
+    expect(A.wal.depositStatus(fundingSignature)).toEqual({ state: 'ready', credited: 1_000_000_000n });
 
     const req = await B.wal.createRequest({ amountLamports: 370_000_000n });
     // founder 2026-10-16: an unpaid request's short link is kept
@@ -108,6 +111,7 @@ describe('end to end: deposit, request, guard, prove before the click, send, rec
     W.sim.endEpoch();
     await A.wal.sync(); await B.wal.sync();
     expect(B.wal.balance().v2.lamports).toBe(370_000_000n);
+    expect(A.wal.depositStatus(fundingSignature)).toEqual({ state: 'spent', credited: 1_000_000_000n });
     expect(A.wal.balance().v2.lamports).toBe(1_000_000_000n - 370_000_000n - plan.fee - plan.abandonLamports);
     // founder 2026-10-16: paid, the request's text is given back (the same text) so the app deletes its short link
     expect(B.wal.shortLinksDone()).toEqual([{ kind: 'request', text: req.text }]);

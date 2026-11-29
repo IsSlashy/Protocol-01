@@ -60,6 +60,8 @@ export const pdas = {
 
 /** Addresses a pool transaction names; the keypair accounts come from the config and tree states. */
 export interface PoolAccounts {
+  /** A live account read includes the funding terms of the current era. */
+  netEnvelopeDeposits?: boolean;
   era: bigint;
   queue: PublicKey;
   cptable: PublicKey;
@@ -99,13 +101,25 @@ export const TREASURY_AUTHORITY = new PublicKey('9MXYTFcskcyU5G7WGvhBwaNA5jeyg9a
 /* ---------------- value pool ---------------- */
 
 export function vpDeposit(signer: PublicKey, pa: PoolAccounts, door: bigint, x: bigint[]): TransactionInstruction[] {
+  return depositInstructions(signer, pa, door, x);
+}
+
+export function vpDepositEnvelope(signer: PublicKey, pa: PoolAccounts, face: bigint, expectedFee: bigint, x: bigint[]): TransactionInstruction[] {
+  if (face <= 0n || face > 0xffff_ffff_ffff_ffffn) throw new RangeError('Invalid envelope face');
+  return depositInstructions(signer, pa, face, x, expectedFee);
+}
+
+function depositInstructions(signer: PublicKey, pa: PoolAccounts, door: bigint, x: bigint[], expectedFee?: bigint): TransactionInstruction[] {
   if (x.length !== 4) throw new Error('X: 4 limbs');
-  const data = concat(disc('vp_deposit'), u64le(door), ...x.map(u64le));
+  if (expectedFee !== undefined && (expectedFee < 0n || expectedFee > 0xffff_ffff_ffff_ffffn)) throw new RangeError('Invalid expected deposit fee');
+  const prefix = expectedFee === undefined ? concat(disc('vp_deposit'), u64le(door))
+    : concat(disc('vp_deposit_envelope'), u64le(door), u64le(expectedFee));
+  const data = concat(prefix, ...x.map(u64le));
   const keys = [
     s(signer), w(pdas.config(pa.era)), w(pdas.vault(pa.era)), w(pdas.pot(pa.era)), w(pa.queue),
     w(pdas.tree(pa.era, pa.currentTree)), w(pdas.tree(pa.era, pa.currentTree + 1)), r(SYSVAR_INSTRUCTIONS_PUBKEY), r(SystemProgram.programId),
   ];
-  if ((pa.depositFeeBps ?? 0n) > 0n) keys.push(w(TREASURY_AUTHORITY));
+  if ((expectedFee ?? pa.depositFeeBps ?? 0n) > 0n) keys.push(w(TREASURY_AUTHORITY));
   return [
     ComputeBudgetProgram.setComputeUnitLimit({ units: DEPOSIT_CU }),
     ComputeBudgetProgram.setComputeUnitPrice({ microLamports: DEPOSIT_CU_PRICE_MICROLAMPORTS }),

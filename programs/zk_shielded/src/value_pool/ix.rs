@@ -281,14 +281,15 @@ fn tvl_check(c: &[u8], add: u64) -> Result<()> {
 // ------------------------------------------------------------------- deposit
 
 /// rem: [config (w), vault (w), pot (w), queue (w), current tree (w), next tree (w), instructions sysvar, system,
-/// TREASURY_AUTHORITY (w, only when the deposit fee is not 0: founder points 30 and 34)]. The note is minted
-/// for door - fee; the fee goes to the treasury; the log's amount field carries the minted value.
-pub fn deposit<'info>(signer: &Ai<'info>, rem: &[Ai<'info>], door: u64, x: [u64; 4]) -> Result<()> {
+/// TREASURY_AUTHORITY (w, only when the deposit fee is nonzero)]. The log carries the value credited to the vault.
+/// For a net envelope the signed fee is separate and the note funds both its face value and the private send fee.
+pub fn deposit<'info>(signer: &Ai<'info>, rem: &[Ai<'info>], door: u64, expected_fee: Option<u64>, x: [u64; 4]) -> Result<()> {
     require!(rem.len() >= 8, VpError::Account);
     let (config, vault, pot, queue, cur, next, ixs, system) = (&rem[0], &rem[1], &rem[2], &rem[3], &rem[4], &rem[5], &rem[6], &rem[7]);
     let era = cfg_era(config)?;
     let p;
     let fee;
+    let value;
     {
         let c = config.try_borrow_data()?;
         require!(rd(&c, C_PAUSED) & DEPOSITS_PAUSED == 0, VpError::Paused);
@@ -299,10 +300,20 @@ pub fn deposit<'info>(signer: &Ai<'info>, rem: &[Ai<'info>], door: u64, x: [u64;
         p = rd_params(&c, C_P);
         let n = p[P_NDOORS] as usize;
         require!(p[P_DOORS..P_DOORS + n].contains(&door), VpError::Door);
+        require!(expected_fee.is_some() == net_envelope_doors(&p), VpError::Door);
         fee = deposit_fee(door, rd(&c, C_DFEE));
-        tvl_check(&c, door - fee)?;
+        value = match expected_fee {
+            Some(quote) => {
+                require!(fee == quote, VpError::DepositFeeChanged);
+                require!(p[P_F] == 650_000, VpError::ConfigInvariant);
+                let credit = door.checked_add(p[P_F]).ok_or(error!(VpError::ValueBound))?;
+                require!(credit <= p[P_CNOTE], VpError::ValueBound);
+                credit
+            }
+            None => door - fee,
+        };
+        tvl_check(&c, value)?;
     }
-    let value = door - fee;
     one_deposit(ixs)?;
     let xd = canonical4(&x)?;
     let target = place(config, queue, cur, next, era)?;
@@ -345,13 +356,13 @@ pub fn deposit<'info>(signer: &Ai<'info>, rem: &[Ai<'info>], door: u64, x: [u64;
     Ok(())
 }
 
-/// Exactly one vp_deposit in the transaction, at top level.
+/// Exactly one instruction creating a deposit leaf in the transaction, at top level.
 fn one_deposit(ixs: &Ai) -> Result<()> {
     require!(get_stack_height() == 1, VpError::OneDeposit);
     require!(ixs.key == &anchor_lang::solana_program::sysvar::instructions::ID, VpError::OneDeposit);
-    // vp_deposit, vp_migrate_v1 and vp_sweep_migrate each create a deposit leaf
     let discs = [
         <crate::instruction::VpDeposit as anchor_lang::Discriminator>::DISCRIMINATOR,
+        <crate::instruction::VpDepositEnvelope as anchor_lang::Discriminator>::DISCRIMINATOR,
         #[cfg(not(feature = "mainnet"))] <crate::instruction::VpMigrateV1 as anchor_lang::Discriminator>::DISCRIMINATOR,
         #[cfg(not(feature = "mainnet"))] <crate::instruction::VpSweepMigrate as anchor_lang::Discriminator>::DISCRIMINATOR,
     ];

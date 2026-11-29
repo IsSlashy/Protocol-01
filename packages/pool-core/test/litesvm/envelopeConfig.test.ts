@@ -1,8 +1,10 @@
 import { describe, expect, it } from 'vitest';
+import { Keypair } from '@solana/web3.js';
 import { launchParams, queueState, readConfigParams, vpConfigApply, vpConfigPropose } from '../../src/chain/admin.js';
 import { pdas, TREASURY_AUTHORITY, ZK_SHIELDED } from '../../src/chain/ix.js';
 import { poolLogsOf } from '../../src/chain/logs.js';
 import { readPoolAccounts } from '../../src/relayer/chainView.js';
+import { makeWallet } from './wallets.js';
 import { ERA, startWorld } from './world.js';
 
 const SOL = 1_000_000_000n;
@@ -27,6 +29,7 @@ describe('pool configuration proposals', () => {
       const read = async () => readConfigParams((await world.bridge.get(pdas.config(ERA)))!.data);
       const live = await read();
       if (fixedEnvelopes && !initialParams) expect(live.params.slice(21)).toEqual([9n, ...nineDoors, 0n]);
+      else await expect(world.depositAs(world.operator, SOL, new Uint8Array(32), 0n)).rejects.toThrow(/Custom\(9105\)/);
       const propose = (params: bigint[]) => world.must([
         vpConfigPropose(world.operator.publicKey, ERA, params, live.treasuryShare, live.depositFeeBps),
       ], 'vp_config_propose');
@@ -68,22 +71,29 @@ describe('pool configuration proposals', () => {
   });
 
   it('retains the six live doors until the migration is due, then mints one note per public deposit', async () => {
-    const world = await startWorld({ claims: true, initialParams: legacyEnvelopeParams, depositFeeBps: 37n, operatorBuffers: 0 });
+    const world = await startWorld({ claims: true, initialParams: legacyEnvelopeParams, depositFeeBps: 100n, operatorBuffers: 0 });
     try {
       const read = async () => readConfigParams((await world.bridge.get(pdas.config(ERA)))!.data);
       const original = await read();
       const extended = [...original.params.slice(0, 21), 9n, ...nineDoors, 0n];
-      const propose = (params: bigint[]) => world.must([vpConfigPropose(world.operator.publicKey, ERA, params, original.treasuryShare, original.depositFeeBps)], 'vp_config_propose');
+      const propose = (params: bigint[], feeBps = original.depositFeeBps) => world.must([vpConfigPropose(world.operator.publicKey, ERA, params, original.treasuryShare, feeBps)], 'vp_config_propose');
       const apply = () => world.must([vpConfigApply(world.operator.publicKey, ERA)], 'vp_config_apply');
       const { queue } = await readPoolAccounts(world.conn, ERA);
       const tail = async () => queueState((await world.bridge.get(queue))!.data).tail;
       const treasury = async () => BigInt((await world.bridge.get(TREASURY_AUTHORITY))?.lamports ?? 0);
       let nonce = 0;
-      const deposit = (door: bigint) => {
+      const deposit = (door: bigint, expectedEnvelopeFee?: bigint) => {
         const commitment = new Uint8Array(32);
         commitment[0] = ++nonce;
-        return world.depositAs(world.operator, door, commitment);
+        return world.depositAs(world.operator, door, commitment, expectedEnvelopeFee);
       };
+      const balances = async () => ({
+        vault: BigInt((await world.bridge.get(pdas.vault(ERA)))!.lamports),
+        pot: BigInt((await world.bridge.get(pdas.pot(ERA)))!.lamports),
+        treasury: await treasury(),
+        totalIn: Buffer.from((await world.bridge.get(pdas.config(ERA)))!.data).readBigUInt64LE(608),
+        tail: await tail(),
+      });
 
       await propose(extended);
       const pending = await read();
@@ -93,11 +103,16 @@ describe('pool configuration proposals', () => {
       await expect(apply()).rejects.toThrow(/Custom\(9137\)/);
       await expect(deposit(2n * SOL)).rejects.toThrow(/Custom\(9105\)/);
       expect(await tail()).toBe(0n);
+      const historicalWallet = makeWallet(world);
+      await historicalWallet.create();
       const beforeMigration = await treasury();
-      const firstSig = await deposit(SOL);
+      const firstSig = await historicalWallet.deposit(SOL, {
+        address: world.operator.publicKey.toBase58(),
+        sendDeposit: (face, x, fee) => world.depositAs(world.operator, face, x, fee),
+      });
       const first = world.shim.landed.find(tx => tx.sig === firstSig)!;
-      expect(poolLogsOf(first.logs)).toEqual([expect.objectContaining({ kind: 'deposit', seq: 0n, door: 996_300_000n })]);
-      expect(await treasury() - beforeMigration).toBe(3_700_000n);
+      expect(poolLogsOf(first.logs)).toEqual([expect.objectContaining({ kind: 'deposit', seq: 0n, door: 990_000_000n })]);
+      expect(await treasury() - beforeMigration).toBe(10_000_000n);
       expect(await tail()).toBe(1n);
       const oldQueue = (await world.bridge.get(queue))!.data;
       expect((await read()).params[21]).toBe(6n);
@@ -106,23 +121,57 @@ describe('pool configuration proposals', () => {
       await apply();
       const active = await read();
       expect(active.params).toEqual(extended);
-      expect(active.depositFeeBps).toBe(37n);
+      expect(active.depositFeeBps).toBe(100n);
       expect(active.treasuryShare).toBe(original.treasuryShare);
       expect((await world.bridge.get(queue))!.data).toEqual(oldQueue);
       await expect(propose(legacyEnvelopeParams)).rejects.toThrow(/Custom\(9102\)/);
       expect(await read()).toEqual(active);
 
+      const beforeRefusals = await balances();
+      // The first transfer to the vault can succeed, but this payer cannot cover the treasury transfer.
+      const shortPayer = Keypair.generate();
+      await world.bridge.call('airdrop', { to: shortPayer.publicKey.toBase58(), lamports: 1_003_000_000 });
+      await expect(world.depositAs(shortPayer, SOL, new Uint8Array(32), 10_000_000n)).rejects.toThrow(/insufficient lamports/i);
+      expect(await balances()).toEqual(beforeRefusals);
+      await expect(deposit(SOL)).rejects.toThrow(/Custom\(9105\)/);
+      await expect(deposit(6n * SOL, 60_000_000n)).rejects.toThrow(/Custom\(9105\)/);
+      await propose(extended, 37n);
+      await world.warp(50);
+      await apply();
+      expect((await read()).depositFeeBps).toBe(37n);
+      await expect(deposit(SOL, 10_000_000n)).rejects.toThrow(/Custom\(9151\)/);
+      expect(await balances()).toEqual(beforeRefusals);
+
       for (const door of nineDoors) {
-        const seq = await tail();
-        const before = await treasury();
-        const sig = await deposit(door);
-        const tx = world.shim.landed.find(entry => entry.sig === sig)!;
+        const before = await balances();
         const fee = door * 37n / 10_000n;
+        const credit = door + 650_000n;
+        const sig = await deposit(door, fee);
+        const tx = world.shim.landed.find(entry => entry.sig === sig)!;
         expect(tx.ixs?.filter(ix => ix.p === ZK_SHIELDED.toBase58())).toHaveLength(1);
-        expect(poolLogsOf(tx.logs)).toEqual([expect.objectContaining({ kind: 'deposit', seq, door: door - fee })]);
-        expect(await tail()).toBe(seq + 1n);
-        expect(await treasury() - before).toBe(fee);
+        expect(poolLogsOf(tx.logs)).toEqual([expect.objectContaining({ kind: 'deposit', seq: before.tail, door: credit })]);
+        expect(await balances()).toEqual({
+          vault: before.vault + credit, pot: before.pot + 469n, treasury: before.treasury + fee,
+          totalIn: before.totalIn + credit, tail: before.tail + 1n,
+        });
       }
+      await world.checkpoint();
+      await world.checkpoint();
+      await historicalWallet.sync();
+      expect(historicalWallet.balance().v2.ready).toBe(990_000_000n);
+      expect(historicalWallet.balance().v2.readyFeeReserve ?? 0n).toBe(0n);
+    } finally {
+      await world.close();
+    }
+  });
+
+  it('counts the send fee held in the note against the pool TVL limit', async () => {
+    const world = await startWorld({ fixedEnvelopes: true, tvl: SOL, operatorBuffers: 0 });
+    try {
+      const vault = pdas.vault(ERA);
+      const before = (await world.bridge.get(vault))!.lamports;
+      await expect(world.depositAs(world.operator, SOL, new Uint8Array(32), 0n)).rejects.toThrow(/Custom\(9108\)/);
+      expect((await world.bridge.get(vault))!.lamports).toBe(before);
     } finally {
       await world.close();
     }

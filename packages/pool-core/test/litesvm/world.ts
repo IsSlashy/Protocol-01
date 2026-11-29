@@ -7,7 +7,7 @@
 import { AddressLookupTableProgram, Connection, Keypair, PublicKey, Transaction, type TransactionInstruction } from '@solana/web3.js';
 import { Bridge, startShim, type BridgeIx, type Shim } from './shim.js';
 import { createOwned, cptableBytes, headTree, launchParams, NFT_BYTES, QUEUE_BYTES, queueState, treesOf, vpCheckpoint, vpFlush, vpInitEra, vpOpenTree } from '../../src/chain/admin.js';
-import { pdas, poolLookupAddresses, vpDeposit, VERIFIER_V2, ZK_SHIELDED } from '../../src/chain/ix.js';
+import { pdas, poolLookupAddresses, vpDeposit, vpDepositEnvelope, VERIFIER_V2, ZK_SHIELDED } from '../../src/chain/ix.js';
 import { readU64le } from '../../src/felt.js';
 import { initOperatorBuffer } from '../../src/chain/operator.js';
 import { BUFFER_BYTES } from '../../src/constants.js';
@@ -41,7 +41,7 @@ export interface World {
   crank(): Promise<number>;
   checkpoint(): Promise<void>;
   /** x: the 32-byte digest (4 u64 LE limbs) the wallet hands over */
-  depositAs(who: Keypair, door: bigint, x: Uint8Array): Promise<string>;
+  depositAs(who: Keypair, door: bigint, x: Uint8Array, expectedEnvelopeFee?: bigint): Promise<string>;
   chain(): PoolChain;
   close(): Promise<void>;
   /** WP10c: the relayer key's operator buffers */
@@ -103,10 +103,13 @@ export async function startWorld(o: { alt?: boolean; claims?: boolean; operatorB
       const cfg = (await bridge.get(pdas.config(ERA)))!.data;
       await wd.must(vpCheckpoint(operator.publicKey, ERA, new PublicKey(cfg.slice(792, 824)), treesOf(cfg).current, new PublicKey(cfg.slice(760, 792))), 'vp_checkpoint');
     },
-    async depositAs(who, door, x) {
+    async depositAs(who, door, x, expectedEnvelopeFee) {
       const pa = await readPoolAccounts(conn, ERA);
       const limbs = [0, 1, 2, 3].map((i) => readU64le(x, 8 * i));
-      return wd.sendWire(vpDeposit(who.publicKey, pa, door, limbs), [who]);
+      const ixs = expectedEnvelopeFee === undefined
+        ? vpDeposit(who.publicKey, pa, door, limbs)
+        : vpDepositEnvelope(who.publicKey, pa, door, expectedEnvelopeFee, limbs);
+      return wd.sendWire(ixs, [who]);
     },
     chain() {
       const base = connectionPoolChain(conn, ERA);

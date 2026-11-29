@@ -983,7 +983,10 @@ pub mod zk_shielded {
         value_pool::ix::open_tree(&ctx.accounts.signer.to_account_info(), ctx.remaining_accounts, era, g)
     }
     pub fn vp_deposit<'info>(ctx: Context<'_, '_, 'info, 'info, VpCtx<'info>>, door: u64, x: [u64; 4]) -> Result<()> {
-        value_pool::ix::deposit(&ctx.accounts.signer.to_account_info(), ctx.remaining_accounts, door, x)
+        value_pool::ix::deposit(&ctx.accounts.signer.to_account_info(), ctx.remaining_accounts, door, None, x)
+    }
+    pub fn vp_deposit_envelope<'info>(ctx: Context<'_, '_, 'info, 'info, VpCtx<'info>>, face: u64, expected_fee: u64, x: [u64; 4]) -> Result<()> {
+        value_pool::ix::deposit(&ctx.accounts.signer.to_account_info(), ctx.remaining_accounts, face, Some(expected_fee), x)
     }
     pub fn vp_flush<'info>(ctx: Context<'_, '_, 'info, 'info, VpCtx<'info>>) -> Result<()> {
         value_pool::ix::flush(&ctx.accounts.signer.to_account_info(), ctx.remaining_accounts)

@@ -67,6 +67,6 @@ export async function walletWithNote(W: World, lamports: bigint, h: Hooks = {}) 
   const wal = makeWallet(W, h);
   await wal.create();
   const oneTime = await fund(W, Number(lamports) + 1_000_000_000);
-  await wal.deposit(lamports, { address: oneTime.publicKey.toBase58(), sendDeposit: (door, x) => W.depositAs(oneTime, door, x) });
+  await wal.deposit(lamports, { address: oneTime.publicKey.toBase58(), sendDeposit: (door, x, fee) => W.depositAs(oneTime, door, x, fee) });
   return wal;
 }

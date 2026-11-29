@@ -41,31 +41,32 @@ afterEach(() => vi.unstubAllEnvs());
 const envelopeParams = {
   ...wallet().poolParams(), a: 0n, claimsOn: true, C_note: ENVELOPE_NOTE_CAP, doors: ENVELOPE_FUNDING_DOORS, depositFeeBps: 100n,
 };
+const sixDoorParams = { ...envelopeParams, doors: [1n, 5n, 10n, 20n, 50n, 100n].map(sol => sol * 1_000_000_000n) };
 
 describe('single-denomination envelope top-up', () => {
   it('quotes gross, fee and net before the signer is asked, then deposits only the selected public door', async () => {
     vi.stubEnv('NEXT_PUBLIC_STYX_FIXED_ENVELOPES', '1');
     const w = { ...wallet(), poolParams: () => envelopeParams, planDeposit: vi.fn() };
     renderWith(<FreeAmountTopUp />, w);
-    const select = screen.getByRole('combobox', { name: t.envelopeDoor }) as HTMLSelectElement;
+    const select = screen.getByRole('combobox', { name: t.netFaceLabel }) as HTMLSelectElement;
     expect(Array.from(select.options).slice(1).map(o => o.textContent)).toEqual(['1 SOL', '2 SOL', '3 SOL', '4 SOL', '5 SOL', '10 SOL', '20 SOL', '50 SOL', '100 SOL']);
     expect(screen.queryByLabelText(t.amountLabel)).toBeNull();
     expect(screen.getByRole('button', { name: t.envelopeConfirm })).toBeDisabled();
     fireEvent.change(select, { target: { value: '6000000000' } });
     expect(screen.getByRole('button', { name: t.envelopeConfirm })).toBeDisabled();
     fireEvent.change(select, { target: { value: '1000000000' } });
-    expect(screen.getByTestId('v2-deposit-fee')).toHaveTextContent(t.fee.replace('{fee}', '0.01').replace('{pct}', '1').replace('{net}', '0.99'));
-    expect(screen.getByText(t.envelopeCosts.replace('{extra}', '0.000000469'))).toBeVisible();
+    expect(screen.getByText(t.netReserve.replace('{face}', '1').replace('{credit}', '1.00065').replace('{reserve}', '0.00065'))).toBeVisible();
+    expect(screen.getByText(t.netFee.replace('{fee}', '0.01'))).toBeVisible();
+    expect(screen.getByText(t.netTotal.replace('{total}', '1.010650469').replace('{extra}', '0.000000469'))).toBeVisible();
     fireEvent.change(select, { target: { value: '100000000000' } });
-    expect(screen.getByTestId('v2-deposit-fee')).toHaveTextContent(t.fee.replace('{fee}', '1').replace('{pct}', '1').replace('{net}', '99'));
+    expect(screen.getByText(t.netTotal.replace('{total}', '101.000650469').replace('{extra}', '0.000000469'))).toBeVisible();
     expect(w.deposit).not.toHaveBeenCalled();
     expect(w.planDeposit).not.toHaveBeenCalled();
     await act(async () => fireEvent.click(screen.getByRole('button', { name: t.envelopeConfirm })));
-    expect(w.deposit).toHaveBeenCalledExactlyOnceWith(100_000_000_000n, signer);
+    expect(w.deposit).toHaveBeenCalledExactlyOnceWith(100_000_000_000n, signer, { expectedFee: 1_000_000_000n });
     expect(await screen.findByText(t.envelopeSubmittedBody)).toBeVisible();
     expect(screen.queryByText(t.doneBody)).toBeNull();
-    fireEvent.click(screen.getByRole('button', { name: t.button }));
-    expect(screen.getByRole('combobox')).toHaveValue('');
+    expect(screen.queryByRole('button', { name: t.envelopeNew })).toBeNull();
   });
 
   it.each([2n, 3n, 4n])('deposits the %s SOL door exactly once without splitting it', async sol => {
@@ -75,15 +76,106 @@ describe('single-denomination envelope top-up', () => {
     const amount = sol * 1_000_000_000n;
     fireEvent.change(screen.getByRole('combobox'), { target: { value: String(amount) } });
     await act(async () => fireEvent.click(screen.getByRole('button', { name: t.envelopeConfirm })));
-    expect(w.deposit).toHaveBeenCalledExactlyOnceWith(amount, signer);
+    expect(w.deposit).toHaveBeenCalledExactlyOnceWith(amount, signer, { expectedFee: amount / 100n });
     expect(w.planDeposit).not.toHaveBeenCalled();
+  });
+
+  it('tracks only the returned signature, starts an amber notice before signature, and leaves Send in place after the received notice fades', async () => {
+    vi.stubEnv('NEXT_PUBLIC_STYX_FIXED_ENVELOPES', '1');
+    vi.useFakeTimers();
+    try {
+      const signature = 'this-deposit';
+      const credit = 1_000_650_000n;
+      let resolveSignature!: (submitted: string) => void;
+      let wake = () => {};
+      let state: 'submitted' | 'maturing' | 'ready' = 'submitted';
+      const onSend = vi.fn();
+      const w = {
+        ...wallet(), poolParams: () => envelopeParams,
+        deposit: vi.fn(() => new Promise<string>(resolve => { resolveSignature = resolve; })),
+        depositStatus: vi.fn((sig: string) => sig === signature ? { state, credited: credit, secondsLeft: 180, secondsLeftMin: 90 } : null),
+        on: (listener: (e: { kind: string }) => void) => { wake = () => listener({ kind: 'noteReady' }); return () => {}; },
+      };
+      // Another note is already ready. This deposit still needs its own checkpoint.
+      const balance = w.balance();
+      w.balance.mockReturnValue({ ...balance, v2: { ...balance.v2, ready: 5_000_000_000n, lamports: 5_000_000_000n } });
+      renderWith(<FreeAmountTopUp onSend={onSend} />, w);
+      fireEvent.change(screen.getByRole('combobox'), { target: { value: '1000000000' } });
+      fireEvent.click(screen.getByRole('button', { name: t.envelopeConfirm }));
+      const notice = screen.getByRole('status');
+      expect(notice).toHaveAttribute('data-phase', 'pending');
+      expect(screen.getByRole('progressbar')).toHaveAttribute('value', '0');
+      expect(w.depositStatus).not.toHaveBeenCalled();
+      await act(async () => resolveSignature(signature));
+      act(() => wake());
+      expect(w.depositStatus).toHaveBeenCalledWith(signature);
+      expect(screen.getByRole('progressbar')).toHaveAttribute('value', '1');
+      expect(screen.queryByRole('button', { name: en.v2.app.tabSend })).toBeNull();
+      state = 'maturing';
+      act(() => wake());
+      expect(screen.getByRole('progressbar')).toHaveAttribute('value', '2');
+      expect(screen.getByText(t.envelopeEstimate.replace('{wait}', '2-3 min'))).toBeVisible();
+      state = 'ready';
+      act(() => wake());
+      expect(notice).toBe(screen.getByRole('status'));
+      expect(notice).toHaveAttribute('data-phase', 'ready');
+      expect(notice).toHaveTextContent(t.envelopeReceived);
+      expect(screen.getByText(t.netReady.replace('{face}', '1').replace('{reserve}', '0.00065'))).toBeVisible();
+      const send = screen.getByRole('button', { name: en.v2.app.tabSend });
+      act(() => { vi.advanceTimersByTime(5000); });
+      expect(notice).toBeInTheDocument();
+      expect(notice).toHaveAttribute('data-dismissed', 'true');
+      expect(screen.getByRole('button', { name: en.v2.app.tabSend })).toBe(send);
+      expect(onSend).not.toHaveBeenCalled();
+      expect(w.send).not.toHaveBeenCalled();
+      fireEvent.click(send);
+      expect(onSend).toHaveBeenCalledOnce();
+      expect(w.send).not.toHaveBeenCalled();
+    } finally { vi.useRealTimers(); }
+  });
+
+  it('retries sync without depositing again; an old net credit of 0.99 SOL stays distinct from a 1 SOL face', async () => {
+    vi.stubEnv('NEXT_PUBLIC_STYX_FIXED_ENVELOPES', '1');
+    let wake = () => {};
+    let state: 'submitted' | 'ready' | 'spent' = 'submitted';
+    let failed = true;
+    const onSend = vi.fn();
+    const w = {
+      ...wallet(), poolParams: () => sixDoorParams,
+      depositStatus: (sig: string) => sig === 'sig' ? { state, credited: 990_000_000n } : null,
+      on: (listener: (e: { kind: string }) => void) => { wake = () => listener({ kind: 'syncState' }); return () => {}; },
+      syncState: () => ({ phase: failed ? 'failed' as const : 'synced' as const, error: failed ? 'network' as const : null,
+        everSynced: true, startedAt: null, done: 1, total: 1 }),
+      resync: vi.fn(() => { failed = false; state = 'ready'; wake(); }),
+    };
+    const balance = w.balance();
+    w.balance.mockReturnValue({ ...balance, v2: { ...balance.v2, ready: 990_000_000n, lamports: 990_000_000n } });
+    renderWith(<FreeAmountTopUp onSend={onSend} />, w);
+    fireEvent.change(screen.getByRole('combobox'), { target: { value: '1000000000' } });
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: t.envelopeConfirm })));
+    expect(screen.getByRole('alert')).toHaveTextContent(en.v2.app.syncFailedNetwork);
+    expect(screen.getByRole('status')).toHaveAttribute('data-phase', 'paused');
+    expect(screen.queryByRole('button', { name: en.v2.app.tabSend })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: en.v2.app.syncRetry }));
+    expect(w.resync).toHaveBeenCalledOnce();
+    expect(w.deposit).toHaveBeenCalledOnce();
+    expect(screen.getByText(t.envelopeReady.replace('{amount}', '0.99'))).toBeVisible();
+    expect(screen.getByText(t.envelopeBelowMinimum.replace('{available}', '0.99').replace('{minimum}', '1.00065'))).toBeVisible();
+    expect(onSend).not.toHaveBeenCalled();
+    // The note was consumed before the click; opening Send requires a fresh reading.
+    state = 'spent';
+    fireEvent.click(screen.getByRole('button', { name: en.v2.app.tabSend }));
+    expect(onSend).not.toHaveBeenCalled();
+    expect(screen.getByText(t.envelopeSpent)).toBeVisible();
+    fireEvent.click(screen.getByRole('button', { name: t.envelopeNew }));
+    expect(screen.getByRole('combobox')).toHaveValue('');
+    expect(w.deposit).toHaveBeenCalledOnce();
   });
 
   it('offers only the six configured doors on an older envelope pool', async () => {
     vi.stubEnv('NEXT_PUBLIC_STYX_FIXED_ENVELOPES', '1');
     const sizes = [1n, 5n, 10n, 20n, 50n, 100n];
-    const doors = sizes.map(sol => sol * 1_000_000_000n);
-    const w = { ...wallet(), poolParams: () => ({ ...envelopeParams, doors }) };
+    const w = { ...wallet(), poolParams: () => sixDoorParams };
     renderWith(<FreeAmountTopUp />, w);
     const select = screen.getByRole('combobox') as HTMLSelectElement;
     expect(Array.from(select.options).slice(1).map(o => o.textContent)).toEqual(sizes.map(sol => `${sol} SOL`));
@@ -93,8 +185,11 @@ describe('single-denomination envelope top-up', () => {
     }
     expect(w.deposit).not.toHaveBeenCalled();
     fireEvent.change(select, { target: { value: '5000000000' } });
+    expect(screen.getByText(t.legacyFunding)).toBeVisible();
+    expect(screen.getByText(t.fee.replace('{fee}', '0.05').replace('{pct}', '1').replace('{net}', '4.95'))).toBeVisible();
+    expect(screen.queryByTestId('envelope-net-quote')).toBeNull();
     await act(async () => fireEvent.click(screen.getByRole('button', { name: t.envelopeConfirm })));
-    expect(w.deposit).toHaveBeenCalledExactlyOnceWith(5_000_000_000n, signer);
+    expect(w.deposit).toHaveBeenCalledExactlyOnceWith(5_000_000_000n, signer, { expectedFee: null });
   });
 
   it('requires the local profile, a matching pool, a signer and a fresh backup', () => {
@@ -132,14 +227,14 @@ describe('single-denomination envelope top-up', () => {
     const w = { ...wallet(), poolParams: vi.fn(() => ({ ...envelopeParams, depositFeeBps: 0n })) };
     renderWith(<FreeAmountTopUp />, w);
     fireEvent.change(screen.getByRole('combobox'), { target: { value: '5000000000' } });
-    expect(screen.getByTestId('v2-deposit-fee')).toHaveTextContent(t.fee.replace('{fee}', '0').replace('{pct}', '0').replace('{net}', '5'));
+    expect(screen.getByText(t.netFee.replace('{fee}', '0'))).toBeVisible();
     w.poolParams.mockReturnValue(envelopeParams);
     await act(async () => fireEvent.click(screen.getByRole('button', { name: t.envelopeConfirm })));
     expect(w.deposit).not.toHaveBeenCalled();
     expect(screen.getByText(t.envelopeChanged)).toBeVisible();
-    expect(screen.getByTestId('v2-deposit-fee')).toHaveTextContent(t.fee.replace('{fee}', '0.05').replace('{pct}', '1').replace('{net}', '4.95'));
+    expect(screen.getByText(t.netFee.replace('{fee}', '0.05'))).toBeVisible();
     await act(async () => fireEvent.click(screen.getByRole('button', { name: t.envelopeConfirm })));
-    expect(w.deposit).toHaveBeenCalledExactlyOnceWith(5_000_000_000n, signer);
+    expect(w.deposit).toHaveBeenCalledExactlyOnceWith(5_000_000_000n, signer, { expectedFee: 50_000_000n });
   });
 });
 

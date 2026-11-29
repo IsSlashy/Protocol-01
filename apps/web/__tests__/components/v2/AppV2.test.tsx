@@ -160,6 +160,17 @@ describe('fixed envelopes: top up, send and receive', () => {
     expect(screen.getByRole('button', { name: a.tabReceive })).toHaveAttribute('aria-current', 'true');
     expect(window.location.hash).toBe('');
   });
+
+  it('separates a prepaid transfer fee from the face without rounding an older note', () => {
+    vi.stubEnv('NEXT_PUBLIC_STYX_FIXED_ENVELOPES', '1');
+    const wallet = fakeWallet({ ready: 1_990_650_000n });
+    const balance = wallet.balance();
+    vi.mocked(wallet.balance).mockReturnValue({ ...balance, v2: { ...balance.v2, readyFeeReserve: 650_000n } });
+    renderApp({ wallet, depositSigner: signer });
+    const card = within(screen.getByTestId('v2-balance'));
+    expect(card.getByText('1.99 SOL')).toBeVisible();
+    expect(card.getByText(a.firstSendReserve.replace('{reserve}', '0.00065'))).toBeVisible();
+  });
 });
 
 describe('/app v2: the private balance and three tabs', () => {

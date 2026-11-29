@@ -30,7 +30,8 @@ import {
   parseRelayerEndpoints, readU64le, relayerRoute, sealedLinkPoster, sealedXLockPoster, shortLinkClient, workerBackend, xLockClient, type FetchLike, type LinkPoster, type XLockClient,
   type PoolParams,
 } from "@protocol-01/pool-core";
-import { oneTimeDepositSource, oneTimeKeys, pdas, rawBatchOfConnection, readPoolAccounts, readTxsAnyVersion, vpDeposit, ZK_SHIELDED, type OneTimeSignerOptions } from "@protocol-01/pool-core/chain";
+import { oneTimeDepositSource, oneTimeKeys, pdas, rawBatchOfConnection, readPoolAccounts, readTxsAnyVersion, vpDeposit, vpDepositEnvelope, ZK_SHIELDED, type OneTimeSignerOptions, type PoolAccounts } from "@protocol-01/pool-core/chain";
+import { assertDepositTerms } from "@protocol-01/pool-core/fixed-envelope";
 import { findPoolV3 } from "@/lib/privacy/pool/denominatedPool";
 import { openPrivateBalance, openWordsBalance, restorePrivateBalance, sealClearBalance, sealedRecords, sealedStorage, wordsSession, type OpenOptions, type PrivateBalance, type WordsSession } from "@protocol-01/pool-core/easy";
 import { sha256 } from "@noble/hashes/sha2.js";
@@ -106,6 +107,13 @@ export function markNotSent(e: unknown): Error {
 /** The connected wallet signs one vp_deposit per door (the deposit is public: its amount and time). */
 export function walletDepositSigner(o: { connection: Connection; owner: PublicKey; era: bigint; signOne: (tx: Transaction) => Promise<Transaction>; signAll?: ((txs: Transaction[]) => Promise<Transaction[]>) | null }): DepositSigner {
   const signAll = o.signAll;
+  function transaction(pa: PoolAccounts, door: bigint, x: Uint8Array, expectedEnvelopeFee?: bigint) {
+    assertDepositTerms(door, expectedEnvelopeFee, pa);
+    const limbs = [0, 1, 2, 3].map((i) => readU64le(x, 8 * i));
+    const ixs = expectedEnvelopeFee === undefined ? vpDeposit(o.owner, pa, door, limbs)
+      : vpDepositEnvelope(o.owner, pa, door, expectedEnvelopeFee, limbs);
+    return new Transaction().add(...ixs);
+  }
   return {
     address: o.owner.toBase58(),
     // WP10d point 54: who funded this deposit wallet, read from its own recent history (the RPC already reads this
@@ -115,12 +123,11 @@ export function walletDepositSigner(o: { connection: Connection; owner: PublicKe
     lamports: async () => BigInt(await o.connection.getBalance(o.owner, "confirmed")),
     // several doors under one wallet approval: one vp_deposit transaction each (the pool takes one per transaction)
     ...(signAll ? {
-      async sendDeposits(items: { door: bigint; x: Uint8Array }[]) {
+      async sendDeposits(items: { door: bigint; x: Uint8Array; expectedEnvelopeFee?: bigint }[]) {
         const pa = await readPoolAccounts(o.connection, o.era);
         const bh = await o.connection.getLatestBlockhash("confirmed");
         const txs = items.map((it) => {
-          const limbs = [0, 1, 2, 3].map((i) => readU64le(it.x, 8 * i));
-          const tx = new Transaction().add(...vpDeposit(o.owner, pa, it.door, limbs));
+          const tx = transaction(pa, it.door, it.x, it.expectedEnvelopeFee);
           tx.feePayer = o.owner;
           tx.recentBlockhash = bh.blockhash;
           return tx;
@@ -139,13 +146,12 @@ export function walletDepositSigner(o: { connection: Connection; owner: PublicKe
         return sigs;
       },
     } : {}),
-    async sendDeposit(door, x) {
+    async sendDeposit(door, x, expectedEnvelopeFee) {
       let signed: Transaction;
       let bh: Awaited<ReturnType<Connection["getLatestBlockhash"]>>;
       try {
         const pa = await readPoolAccounts(o.connection, o.era);
-        const limbs = [0, 1, 2, 3].map((i) => readU64le(x, 8 * i));
-        const tx = new Transaction().add(...vpDeposit(o.owner, pa, door, limbs));
+        const tx = transaction(pa, door, x, expectedEnvelopeFee);
         bh = await o.connection.getLatestBlockhash("confirmed");
         tx.feePayer = o.owner;
         tx.recentBlockhash = bh.blockhash;

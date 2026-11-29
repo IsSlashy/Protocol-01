@@ -9,10 +9,30 @@ import { Keypair } from '@solana/web3.js';
 import { crowd, fresh, world } from './world.js';
 import { depositKeySeed, msFromWords } from '../src/keys.js';
 import type { DepositSigner, OneTimeKeys } from '../src/wallet/types.js';
+import { DEFAULT_POOL_PARAMS } from '../src/constants';
+import { ENVELOPE_FUNDING_DOORS, ENVELOPE_NOTE_CAP } from '../src/fixedEnvelope';
 
 type W = ReturnType<typeof world>;
 const DOOR = 50_000_000n;
 const addressOf = (words: string[], i: bigint) => Keypair.fromSeed(depositKeySeed(msFromWords(words), i)).publicKey.toBase58();
+
+it.each(['six-to-nine', 'fee-change'])('keeps partly funded keys pending before binding a signer if the approved terms changed: %s', async (change) => {
+  const face = 1_000_000_000n;
+  const nine = { ...DEFAULT_POOL_PARAMS, C_note: ENVELOPE_NOTE_CAP, claimsOn: true, doors: ENVELOPE_FUNDING_DOORS, depositFeeBps: 100n };
+  const six = { ...nine, doors: nine.doors.filter(d => d === face || d >= 5n * face) };
+  let live = change === 'six-to-nine' ? six : nine;
+  const W = world();
+  const A = W.mk({ wrapChain: chain => ({ ...chain, params: async () => live }) });
+  await A.wal.create();
+  const held = source(W, { send: async () => { throw new Error('funding stopped partway'); } });
+  await expect(A.wal.deposit(face, held.signer)).rejects.toThrow('funding stopped partway');
+  const [pending] = A.wal.pendingOneTime();
+  live = { ...nine, depositFeeBps: 125n };
+  const resume = source(W);
+  await expect(A.wal.resumeOneTime(pending.id, resume.signer.oneTimeKeys!)).rejects.toThrow('deposit terms changed');
+  expect(resume.bound).toHaveLength(0);
+  expect(A.wal.pendingOneTime()).toEqual([pending]);
+});
 
 /**
  * a source whose keys "receive" their funding at once (or once `funded` settles) and land their deposit in the
