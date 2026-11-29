@@ -22,7 +22,7 @@ describe('fixed envelope limits on the real pool', () => {
   }, 120_000);
   afterAll(async () => { await W?.close(); });
 
-  it('credits 1 and 100 SOL net from separate recipient-encrypted links and pays 100 SOL to a fresh public address', async () => {
+  it('credits 1, 3 and 100 SOL net through sealed links and pays 100 SOL to a fresh public address', async () => {
     const sender = await walletWithNote(W, 100n * SOL);
     await sender.vault().restoreTest();
     const topUp = await fund(W, Number(6n * SOL));
@@ -45,7 +45,7 @@ describe('fixed envelope limits on the real pool', () => {
     expect(isFixedEnvelopePool(sender.poolParams())).toBe(true);
     expect(receiver.balance().v2.lamports).toBe(0n);
 
-    for (const face of [1, 100]) {
+    for (const face of [1, 3, 100]) {
       await sender.vault().restoreTest();
       const before = receiver.balance().v2.lamports;
       const amount = envelopeClaimAmount(face, sender.poolParams());
@@ -69,7 +69,7 @@ describe('fixed envelope limits on the real pool', () => {
       expect(receiver.balance().v2.lamports - before).toBe(BigInt(face) * SOL);
     }
 
-    expect(receiver.balance().v2.lamports).toBe(101n * SOL);
+    expect(receiver.balance().v2.lamports).toBe(104n * SOL);
     const destination = Keypair.generate().publicKey;
     expect((await W.bridge.get(destination))?.lamports ?? 0).toBe(0);
     await receiver.vault().restoreTest();
@@ -78,6 +78,6 @@ describe('fixed envelope limits on the real pool', () => {
     await receiver.send(await receiver.prepare(exit, { confirmExactExit: true }), { waitLandingMs: 120_000 });
     expect((await W.bridge.get(destination))?.lamports).toBe(Number(100n * SOL));
     await checkpointAndSync(1, receiver);
-    expect(receiver.balance().v2.lamports).toBe(SOL - exit.fee - exit.abandonLamports);
+    expect(receiver.balance().v2.lamports).toBe(4n * SOL - exit.fee - exit.abandonLamports);
   }, 900_000);
 });
