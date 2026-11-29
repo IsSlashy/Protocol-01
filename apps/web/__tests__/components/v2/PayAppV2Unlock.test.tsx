@@ -6,9 +6,12 @@
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, cleanup, render, screen, waitFor } from '@testing-library/react';
+import { StrictMode } from 'react';
 import { localKeyFromSignature, unlockMessage } from '@protocol-01/pool-core/local-key';
 
 const WALLET = '7gTQmHpHc3Cvt1BSTrTeYxvYxDrUqoSVW1uMJSQi2Hcu';
+const OTHER_WALLET = '7MNnTJmxb2vJ7WWi15fNMHYhwvmvJyY5XMegUjDKEKKT';
+let connectedAccount: string | null = WALLET;
 const SIGNATURE = new Uint8Array(64).map((_, i) => (i * 7 + 11) & 0xff);
 const signMessage = vi.fn(async (message: Uint8Array) => (void message, Uint8Array.from(SIGNATURE)));
 const deriveMeta = vi.fn(async (sig: Uint8Array) => (void sig, { meta: 'p01pq:meta-under-test', spendPub: 'spend', viewPub: 'view' }));
@@ -18,8 +21,8 @@ const seen = vi.hoisted(() => ({ live: null as null | LiveProps, mounts: 0, app:
 
 vi.mock('@solana/wallet-adapter-react', () => ({
   useWallet: () => ({
-    publicKey: { toBase58: () => WALLET, toString: () => WALLET },
-    connected: true,
+    publicKey: connectedAccount && { toBase58: () => connectedAccount, toString: () => connectedAccount },
+    connected: !!connectedAccount,
     connecting: false,
     disconnect: vi.fn(),
     connect: vi.fn(),
@@ -77,6 +80,7 @@ const unlock = () => unlockMessage({ domain: window.location.origin, address: WA
 const unlockAsks = () => signMessage.mock.calls.filter((c) => text(c[0]) === unlock()).length;
 
 beforeEach(() => {
+  connectedAccount = WALLET;
   vi.stubEnv('NEXT_PUBLIC_STYX_V2', '1');
   window.localStorage.clear();
   signMessage.mockClear();
@@ -89,34 +93,58 @@ afterEach(() => {
 });
 
 describe('privacy-2026-11 fix 11: /app opens the private balance with its own signature alone', () => {
-  it('connected: the private balance is mounted, no "Sign to create your keys", nothing signed yet', async () => {
-    render(<PayApp />);
-    await waitFor(() => expect(seen.live).not.toBeNull());
+  it('requests the unlock message once when Phantom connects, including under Strict Mode', async () => {
+    connectedAccount = null;
+    const app = render(<StrictMode><PayApp /></StrictMode>);
+    expect(signMessage).not.toHaveBeenCalled();
+    connectedAccount = WALLET;
+    app.rerender(<StrictMode><PayApp /></StrictMode>);
+    await waitFor(() => expect(hex(seen.live?.localKey ?? null)).toBe(hex(localKeyFromSignature(SIGNATURE, WALLET))));
     expect(screen.queryByRole('button', { name: /Sign to create your keys/i })).toBeNull();
-    expect(seen.live!.localKey).toBeNull();
     expect(seen.app!.meta).toBeNull();
     expect(typeof seen.app!.v1Identity).toBe('function');
-    expect(signMessage).not.toHaveBeenCalled();
+    expect(signMessage).toHaveBeenCalledTimes(1);
+    expect(text(signMessage.mock.calls[0][0])).toBe(unlock());
     expect(deriveMeta).not.toHaveBeenCalled();
   });
 
-  it('one signature opens it: the unlock message, its local key, and no v1 identity', async () => {
-    render(<PayApp />);
-    await waitFor(() => expect(seen.live).not.toBeNull());
+  it('offers a manual retry after a refusal without repeating the automatic prompt', async () => {
+    signMessage.mockRejectedValueOnce(new Error('User rejected the request'));
+    const app = render(<StrictMode><PayApp /></StrictMode>);
+    await waitFor(() => expect(signMessage).toHaveBeenCalledTimes(1));
+    app.rerender(<StrictMode><PayApp /></StrictMode>);
+    expect(seen.live!.localKey).toBeNull();
+    expect(signMessage).toHaveBeenCalledTimes(1);
     await act(async () => {
       expect(await seen.live!.openWithSignature()).toBe(true);
     });
-    expect(signMessage).toHaveBeenCalledTimes(1);
-    expect(text(signMessage.mock.calls[0][0])).toBe(unlock());
+    expect(unlockAsks()).toBe(2);
     await waitFor(() => expect(hex(seen.live!.localKey)).toBe(hex(localKeyFromSignature(SIGNATURE, WALLET))));
-    expect(deriveMeta).not.toHaveBeenCalled();
-    expect(seen.app!.meta).toBeNull();
+  });
+
+  it('ignores an approval from the previous account and asks again after disconnecting', async () => {
+    let approveFirst!: (signature: Uint8Array) => void;
+    signMessage.mockImplementationOnce(() => new Promise((resolve) => { approveFirst = resolve; }));
+    const app = render(<PayApp />);
+    await waitFor(() => expect(unlockAsks()).toBe(1));
+    connectedAccount = OTHER_WALLET;
+    app.rerender(<PayApp />);
+    const expected = hex(localKeyFromSignature(SIGNATURE, OTHER_WALLET));
+    await waitFor(() => expect(hex(seen.live!.localKey)).toBe(expected));
+    await act(async () => approveFirst(new Uint8Array(64).fill(3)));
+    expect(hex(seen.live!.localKey)).toBe(expected);
+    connectedAccount = null;
+    app.rerender(<PayApp />);
+    connectedAccount = OTHER_WALLET;
+    app.rerender(<PayApp />);
+    await waitFor(() => expect(hex(seen.live!.localKey)).toBe(expected));
+    const otherMessage = unlockMessage({ domain: window.location.origin, address: OTHER_WALLET });
+    expect(signMessage.mock.calls.map(([m]) => text(m))).toEqual([unlock(), otherMessage, otherMessage]);
   });
 
   it('the v1 identity on demand: derived once, handed to the older pools, the balance not reopened nor asked again', async () => {
     render(<PayApp />);
     await waitFor(() => expect(seen.live).not.toBeNull());
-    await act(async () => void (await seen.live!.openWithSignature()));
     await waitFor(() => expect(seen.live!.localKey).not.toBeNull());
     const key = seen.live!.localKey;
     let meta: string | null = null;
@@ -146,5 +174,6 @@ describe('privacy-2026-11 fix 11: /app opens the private balance with its own si
     render(<PayApp />);
     expect(await screen.findByRole('button', { name: /Sign to create your keys/i })).toBeTruthy();
     expect(seen.live).toBeNull();
+    expect(signMessage).not.toHaveBeenCalled();
   });
 });
