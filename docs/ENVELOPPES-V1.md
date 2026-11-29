@@ -31,6 +31,8 @@ Les lectures groupées proviennent du même état finalisé. Les racines, les ch
 
 Pour reproduire la lecture depuis le checkout configuré pour l’instance locale, utiliser `node --import tsx scripts/bench/ops/envelope-sync.mts --rpc http://127.0.0.1:4391/api/v2/read --mirror http://127.0.0.1:4392`. Le banc vérifie le réseau, le propriétaire du compte et l’égalité des résultats avant d’afficher une mesure.
 
+La suite générale de `packages/pool-core` a passé **1 143 tests dans 125 fichiers**, en série. Les **7 essais ciblés LiteSVM** sur les binaires de l’instance et les **8 tests du calculateur de lancement** ont également réussi. Le site de production a compilé avec Node 24 dans une installation indépendante puis servi `/app` en HTTP 200. [Qualification des binaires et du site](PREPARATION-MAINNET-ENVELOPPES.md#binaires-de-qualification) · [Tests du budget](../scripts/bench/ops/launch-budget.test.mjs)
+
 ## Ce qui fonctionne en local
 
 Dans l’onglet Envoyer, chaque choix correspond à une note disponible du portefeuille. Deux notes de 1 SOL donnent deux choix. Le SDK conserve la note choisie lors de la préparation et la réserve dès sa remise au relais. Un envoi direct livre la valeur faciale entière. Si la note reçue contient uniquement sa valeur faciale, un nouvel envoi exige des frais disponibles séparément. Les essais vérifient que le principal d’une autre enveloppe utilisée pour sa provision reste au portefeuille. [Sélection et réenvoi d’une note](../packages/pool-core/test/selectedEnvelope.test.ts)
