@@ -206,6 +206,7 @@ export default function FreeAmountTopUp({ onBusyChange, onSend }: { onBusyChange
         onChange={setAmountText}
       />}
       <p className="text-xs text-p01-text-muted">{t("v2.topup.publicLine")}</p>
+      {envelope && <p className={WARN}>{t("v2.topup.strictAvailability")}</p>}
       {plan && !envelope && (
         <p className="font-mono text-xs text-p01-text-dim" data-testid="v2-pieces">
           {t("v2.topup.pieces")

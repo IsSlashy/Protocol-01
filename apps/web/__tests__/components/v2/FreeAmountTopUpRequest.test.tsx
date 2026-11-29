@@ -48,6 +48,7 @@ describe('single-denomination envelope top-up', () => {
     vi.stubEnv('NEXT_PUBLIC_STYX_FIXED_ENVELOPES', '1');
     const w = { ...wallet(), poolParams: () => envelopeParams, planDeposit: vi.fn() };
     renderWith(<FreeAmountTopUp />, w);
+    expect(screen.getByText(t.strictAvailability)).toBeVisible();
     const select = screen.getByRole('combobox', { name: t.netFaceLabel }) as HTMLSelectElement;
     expect(Array.from(select.options).slice(1).map(o => o.textContent)).toEqual(['1 SOL', '2 SOL', '3 SOL', '4 SOL', '5 SOL', '10 SOL', '20 SOL', '50 SOL', '100 SOL']);
     expect(screen.queryByLabelText(t.amountLabel)).toBeNull();

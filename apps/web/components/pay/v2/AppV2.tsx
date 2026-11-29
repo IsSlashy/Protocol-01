@@ -187,8 +187,10 @@ export default function AppV2(props: {
             <OldV1Funds needsSignature={!props.meta} />
             {/* this balance never locks a link (the X lock is the SDK frame's): a restored free link is copied again */}
             <UnclaimedLinks slot={slot} neverLocked />
-            <PartnerBalances />
-            <BringInBalance />
+            {!envelopeTrial && <>
+              <PartnerBalances />
+              <BringInBalance />
+            </>}
             {/* privacy-2026-11 fix 11: the older pools' tools read with the v1 identity, asked here when it is not given;
                 words mode (no wallet, owner null): no older pools' tools */}
             {props.owner &&

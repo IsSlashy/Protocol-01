@@ -93,7 +93,7 @@ export default function UnclaimedLinks({ slot, neverLocked = false }: { slot: bi
                 )}
                 {!sealedOnly && c.locked && <LockedRow locked={c.locked} />}
                 {!expired && slot !== null && (
-                  <p className="styx-tool-note">{t("v2.takeBack.waiting").replace("{wait}", formatWait(slotsToSeconds(c.tExp - slot)))}</p>
+                  <p className="styx-tool-note">{t(sealedOnly ? "v2.takeBack.strictWaiting" : "v2.takeBack.waiting").replace("{wait}", formatWait(slotsToSeconds(c.tExp - slot)))}</p>
                 )}
               </div>
               {expired && (

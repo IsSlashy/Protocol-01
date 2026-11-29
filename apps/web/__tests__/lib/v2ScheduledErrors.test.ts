@@ -39,6 +39,19 @@ async function failure(w: StyxWalletView, pieces: bigint[] = [5_000_000n]) {
 
 afterEach(() => vi.restoreAllMocks());
 
+it('refuses a scheduled deposit or send from the dedicated envelope pool at each entry point', async () => {
+  const { ENVELOPE_FUNDING_DOORS, ENVELOPE_NOTE_CAP } = await import('@protocol-01/pool-core/fixed-envelope');
+  for (const pieces of [[], [SOL]]) {
+    const w = wallet();
+    const params = w.poolParams();
+    w.poolParams = () => ({ ...params, a: 0n, claimsOn: true, F: 650_000n, C_note: ENVELOPE_NOTE_CAP, doors: ENVELOPE_FUNDING_DOORS });
+    expect((await failure(w, pieces)).code).toBe('envelope-schedule');
+    expect(w.deposit).not.toHaveBeenCalled();
+    expect(w.prepare).not.toHaveBeenCalled();
+    expect(w.send).not.toHaveBeenCalled();
+  }
+});
+
 describe('framedesign-2026-10-20: a chained funding (founder: several deposits in a row, chosen per funding)', () => {
   const CHAIN = 'c'.repeat(32);
   it('its doors go back to back under the chain name, no wait drawn; without a chain the wait is drawn as before', async () => {

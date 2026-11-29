@@ -7,7 +7,7 @@ const names = new Set(["phantom.request", "phantom.signed", "deposit.confirmed",
 
 export async function POST(request: Request) {
   const dir = process.env.STYX_DEVNET_CLOCK_DIR;
-  if (process.env.NODE_ENV !== "development" || !dir || request.headers.get("host") !== "127.0.0.1:4391" ||
+  if (process.env.NEXT_PUBLIC_STYX_TRIAL_CLOCK !== "1" || process.env.NODE_ENV !== "development" || !dir || request.headers.get("host") !== "127.0.0.1:4391" ||
     request.headers.get("origin") !== "http://127.0.0.1:4391") return new Response(null, {status:404});
   const body = await request.text();
   if (body.length > 256) return new Response(null, {status:400});
