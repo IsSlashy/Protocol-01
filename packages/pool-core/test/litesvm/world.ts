@@ -53,7 +53,7 @@ export interface World {
 /** o.alt: the pool's address lookup table exists and the relayer uses it (claims need it: v0 pool transactions).
  * o.claims: the claims switch on in the era's parameters, and the Ed25519 precompile stand-in (P01_CPI_CALLER_SO, a
  * no-op program; the shim checks every Ed25519 instruction on the host first). */
-export async function startWorld(o: { alt?: boolean; claims?: boolean; operatorBuffers?: number; svc?: Partial<Parameters<typeof createService>[0]>; depositFeeBps?: bigint; delay?: bigint } = {}): Promise<World> {
+export async function startWorld(o: { alt?: boolean; claims?: boolean; operatorBuffers?: number; svc?: Partial<Parameters<typeof createService>[0]>; depositFeeBps?: bigint; delay?: bigint; fixedEnvelopes?: boolean; tvl?: bigint } = {}): Promise<World> {
   const bridge = new Bridge(need('P01_LITESVM_BRIDGE'));
   await bridge.call('add_program', { program: ZK_SHIELDED.toBase58(), path: need('P01_ZK_SO') });
   await bridge.call('add_program', { program: VERIFIER_V2.toBase58(), path: need('P01_VERIFIER_V2_SO') });
@@ -122,7 +122,14 @@ export async function startWorld(o: { alt?: boolean; claims?: boolean; operatorB
   // run2 relayer (D9): o.depositFeeBps sets the era's deposit fee (devnet runs at 100 bps, ops-2 2.1), so a deposit
   // pays the treasury in a third system CPI as it does there; 0 by default, as before. o.delay: P_DELAY in seconds
   // (task 4: a config change applied within a test; the launch value, 14 days, by default)
-  await wd.must([vpInitEra(operator.publicKey, ERA, launchParams({ E: BigInt(E), ...(o.claims ? { claims: 1n } : {}), ...(o.delay !== undefined ? { delay: o.delay } : {}) }), new Uint8Array(32).fill(0x5a), ROWS, q.publicKey, c.publicKey, undefined, o.depositFeeBps ?? 0n)], 'vp_init_era');
+  const params = launchParams({
+    E: BigInt(E),
+    ...(o.claims ? { claims: 1n } : {}),
+    ...(o.delay !== undefined ? { delay: o.delay } : {}),
+    ...(o.fixedEnvelopes ? { fixedEnvelopes: true } : {}),
+    ...(o.tvl !== undefined ? { tvl: o.tvl } : {}),
+  });
+  await wd.must([vpInitEra(operator.publicKey, ERA, params, new Uint8Array(32).fill(0x5a), ROWS, q.publicKey, c.publicKey, undefined, o.depositFeeBps ?? 0n)], 'vp_init_era');
   await wd.must([createOwned(operator.publicKey, n0.publicKey, NFT_BYTES, await rent(NFT_BYTES))], 'create nullifier tree 0');
   await wd.must([vpOpenTree(operator.publicKey, ERA, 0, n0.publicKey)], 'vp_open_tree 0');
   await wd.checkpoint();
