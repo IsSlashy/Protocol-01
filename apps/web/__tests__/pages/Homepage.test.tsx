@@ -12,6 +12,18 @@ vi.mock('@/components/WalletProvider', () => ({
   WalletProvider: ({ children }: { children: React.ReactNode }) => <>{children}</>,
 }));
 
+it('opens the fixed-envelope beta from the public hero and labels the embedded wallet separately', () => {
+  vi.stubEnv('NEXT_PUBLIC_STYX_V2', '1');
+  try {
+    render(<Home />);
+    expect(screen.getByRole('link', { name: en.v2site.hero.currentApp })).toHaveAttribute('href', '/enveloppes');
+    const classic = screen.getByRole('region', { name: en.v2site.hero.classic });
+    expect(within(classic).getByTestId('pay-app-stub')).toBeInTheDocument();
+  } finally {
+    vi.unstubAllEnvs();
+  }
+});
+
 /**
  * Updated on 2026-08-11 for the Styx Protocol rebrand of `/`.
  *

@@ -285,7 +285,7 @@ export default async function PayPage() {
         <div className="styx-container styx-app-head">
           <div className="styx-app-words">
             <p className="styx-overline" data-app-veil="lines">
-              {t("pay.page.overline")}
+              {t(v2 ? "v2site.hero.classic" : "pay.page.overline")}
             </p>
             <h1 className="styx-h1" style={SERIF_H1} data-app-veil="lines">
               {t(v2 ? "v2.page.h1" : "pay.page.h1")}
@@ -295,6 +295,7 @@ export default async function PayPage() {
                 devnet, and the v1 trust point. Amber, one rule each, rendered
                 from HTML like everything else on this page. */}
             <div className="styx-app-admissions">
+              {v2 && <a className="styx-link" href="/enveloppes">{t("v2site.hero.currentApp")}</a>}
               <p className="styx-app-hero-warn" data-app-veil="block">
                 <span className="styx-app-hero-warn-tag">{t("pay.page.devnetTag")}</span>
                 {t(v2 ? "v2site.app.devnetBody" : "pay.page.devnetBody")}

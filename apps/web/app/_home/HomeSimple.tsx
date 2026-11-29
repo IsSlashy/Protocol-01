@@ -8,6 +8,7 @@ import { isStyxV2 } from "@/lib/pay-v2/switch";
 import HomeHow from "./HomeHow";
 import StyxScene from "../_styx/StyxScene";
 import StyxVeil from "../_styx/StyxVeil";
+import { paymentReceipt } from "../enveloppes/receipts";
 
 /** The height of Spizz's bar (styx-fe, .site-header at 1440 x 900), whose box his veil covers as text. */
 const SPIZZ_BAR = 73;
@@ -59,6 +60,7 @@ const SPIZZ_BAR = 73;
  */
 export default function HomeSimple() {
   const t = useT();
+  const beta = isStyxV2();
   const stageRef = useRef<HTMLDivElement | null>(null);
   const [veiled, setVeiled] = useState(false);
   const onVeil = useCallback(() => setVeiled(true), []);
@@ -71,25 +73,25 @@ export default function HomeSimple() {
           {/* Spizz's two lines: the break is his, the space after it is only
               there so the heading's name reads as one sentence. */}
           <h1 className="styx-landing-title" data-veil-anchor="lines">
-            {t("landing.titleLine1")}
+            {t(beta ? "v2site.hero.headline" : "landing.titleLine1")}
             <br /> {t("landing.titleLine2")}
           </h1>
         </div>
         {/* Beside the stage, not in it, so a phone can let it follow the scene. */}
         <div className="styx-landing-aside" data-veil-anchor="lines">
           <p className="styx-landing-lede">
-            {isStyxV2() ? (
+            {beta ? (
               <>
                 {t("v2site.hero.desc3")}{" "}
-                <a href="https://explorer.solana.com/tx/48RacVMSwwHnDPHAQwKV4muTjfw7qjFjiANKj1zPUBt5TQrh2SNZTDUjJqjGQpmMynUG617BpYz8bcsjQPAmftaG?cluster=devnet">
+                <a href={paymentReceipt}>
                   {t("v2site.hero.receipt")}
                 </a>
               </>
             ) : <>{t("hero.desc3")} {t("hero.desc4")}</>}
           </p>
           <div className="styx-landing-actions">
-            <a className="styx-btn" href="#app">
-              {t(isStyxV2() ? "v2site.hero.currentApp" : "hero.tryStyx")}
+            <a className="styx-btn" href={beta ? "/enveloppes" : "#app"}>
+              {t(beta ? "v2site.hero.currentApp" : "hero.tryStyx")}
             </a>
             <a className="styx-btn-ghost" href="/docs">
               {t("hero.documentation")}
@@ -104,7 +106,7 @@ export default function HomeSimple() {
         <div className="styx-container">
           <div className="styx-landing-app-head">
             <h2 id="landing-app-title" className="styx-h2">
-              <span className="styx-em">{t("landing.appTitle")}</span>
+              <span className="styx-em">{t(beta ? "v2site.hero.classic" : "landing.appTitle")}</span>
             </h2>
           </div>
           {/* `styx-pay` is the skin that brings components/pay/* into the site's
@@ -115,10 +117,10 @@ export default function HomeSimple() {
               <PayApp />
             </WalletProvider>
           </div>
-          <p className="styx-app-hero-warn styx-landing-app-warn">
+          {!beta && <p className="styx-app-hero-warn styx-landing-app-warn">
             <span className="styx-app-hero-warn-tag">{t("pay.page.devnetTag")}</span>
-            {t(isStyxV2() ? "v2site.home.devnetShort" : "homeSimple.devnetShort")}
-          </p>
+            {t("homeSimple.devnetShort")}
+          </p>}
         </div>
       </section>
 
