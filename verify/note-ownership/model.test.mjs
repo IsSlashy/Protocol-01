@@ -67,9 +67,12 @@ test('consecutive shields allocate distinct older lots and a voluntary offer rev
   assert.notEqual(second.id, first.id);
   assert.deepEqual(pool.totals(), { vault: 3n * SOL, stock: SOL, held: 2n * SOL });
   pool.offerToStock({ ...first, secret: a });
+  assert.equal(pool.lot(original).state, 'stock');
+  assert.equal(pool.lot(original).owner, null);
   assert.throws(() => pool.offerToStock({ ...first, secret: a }), /stale/);
   const third = pool.shield(funding(payerC), ownerId(c));
-  assert.equal(third.id, original);
+  assert.notEqual(third.id, second.id);
+  assert.equal(pool.lot(third.id).owner, ownerId(c));
   assert.throws(() => pool.transfer({ ...third, secret: a }, ownerId(b)), /spending authorization/);
   assert.deepEqual(pool.totals(), { vault: 4n * SOL, stock: 2n * SOL, held: 2n * SOL });
 });
@@ -85,4 +88,26 @@ test('returning to the same owner commitment cannot revive an earlier authorizat
   assert(third.version > originalOrder.version);
   assert.throws(() => pool.transfer(originalOrder, ownerId(bob)), /stale/);
   assert.equal(pool.lot(third.id).owner, ownerId(alice));
+});
+
+test('with two identical payments, observable lot IDs reveal which payer funded each withdrawal', () => {
+  const sponsor = key();
+  const payers = [key(), key()];
+  const beneficiaries = [key(), key()];
+  const destinations = [accountId(key()), accountId(key())];
+  const pool = new ReferencePool([[accountId(sponsor), 2n * SOL], ...payers.map(p => [accountId(p), SOL])]);
+  pool.seedStock(funding(sponsor));
+  pool.seedStock(funding(sponsor, SOL, 1n));
+  const owners = [key(), key()];
+  const lots = payers.map((payer, i) => pool.shield(funding(payer), ownerId(owners[i])));
+  const receipts = lots.map((lot, i) => pool.transfer({ ...lot, secret: owners[i] }, ownerId(beneficiaries[i])));
+  // Reverse the order of the exits. The observer does not get wallet secrets or a ground-truth pairing.
+  for (const i of [1, 0]) pool.withdraw({ ...receipts[i], secret: beneficiaries[i] }, destinations[i]);
+  const observed = pool.events();
+  const links = observed.filter(e => e.action === 'withdraw').map(exit => {
+    const path = observed.filter(e => e.id === exit.id);
+    assert.deepEqual(path.map(e => e.action), ['shield', 'transfer', 'withdraw']);
+    return [exit.destination, path[0].payer];
+  });
+  assert.deepEqual(new Map(links), new Map(destinations.map((destination, i) => [destination, accountId(payers[i])])));
 });
