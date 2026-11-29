@@ -26,7 +26,7 @@ import { isRecipientClaimAddress, isRecipientClaimFragment, sealRecipientClaim }
 /** WP10d point 58: the first standard part leaves at a random moment of this span (the page stays open) */
 export const DILUTED_SPREAD_SECONDS = EXIT_SPREAD_SECONDS;
 
-/** A public Styx address or its /pay link. Validate the hybrid key before funding a scheduled payment. */
+/** A public Styx address or its /pay link. Validate the hybrid key before planning a payment. */
 function directRecipient(text: string) {
   const to = parseRecipient(text);
   if (to?.kind !== "static") return null;
@@ -61,11 +61,13 @@ function directRecipient(text: string) {
  */
 export default function FreeAmountSend({
   onBusyChange,
+  onTopUp,
   initialTo,
   initialAmount,
   initialAsLink,
 }: {
   onBusyChange?: (busy: boolean) => void;
+  onTopUp?: () => void;
   /** filled in from a /pay link (founder 2026-10-07): the request or Styx address, and the amount a request names */
   initialTo?: string;
   initialAmount?: string;
@@ -134,7 +136,7 @@ export default function FreeAmountSend({
   const envelopeProfile = envelopeProfileRequested || envelopePool;
   const byLink = asLink ?? envelopeProfile;
   const fixedEnvelope = byLink && envelopeProfile;
-  const spendable = balance ? balance.v2.ready + (fixedEnvelope ? 0n : balance.v1.lamports) : null;
+  const spendable = balance ? balance.v2.ready + (envelopeProfile ? 0n : balance.v1.lamports) : null;
   const canIssueEnvelope = envelopeProfileRequested && envelopePool && process.env.NODE_ENV !== "production"
     && typeof window !== "undefined" && ["localhost", "127.0.0.1", "[::1]"].includes(window.location.hostname);
   const address = recipientAddress.trim();
@@ -160,7 +162,7 @@ export default function FreeAmountSend({
   // (a plan would offer a deposit the user may not need); the screen says it waits.
   const syncWait = !needsSetup && !!wallet?.syncState && safe(() => wallet.syncState!().everSynced) !== true;
   // Above the private balance with a wallet to deposit from: no refusal, a scheduled send (point 21).
-  const short = !syncWait && any.ok && spendable !== null && any.lamports + limits.fee > spendable && !!wallet && !!depositor;
+  const short = !envelopeProfile && !syncWait && any.ok && spendable !== null && any.lamports + limits.fee > spendable && !!wallet && !!depositor;
   const check = short || syncWait ? any : checkFreeAmount(paymentText, { ...limits, spendable });
   const missing = short && any.ok ? missingFor({ amount: any.lamports, fee: limits.fee, ready: spendable ?? 0n, maturing }) : 0n;
   // Max (founder 2026-10-07): the private balance less the fee, on the 0.0001 SOL grid for a withdrawal
@@ -183,7 +185,11 @@ export default function FreeAmountSend({
   const asked = recipient?.kind === "request" ? requestAmount(recipient.text) : 0n;
 
   let alert: string | null = null;
-  if (!check.ok && check.reason !== "empty") {
+  if (envelopeProfile && !check.ok && check.reason === "overBalance" && any.ok && spendable !== null) {
+    const needed = any.lamports + limits.fee;
+    alert = needed <= spendable + maturing ? t("v2.send.waitForBalance")
+      : t("v2.send.privateCreditNeeded").replace("{needed}", formatSol(needed)).replace("{ready}", formatSol(spendable));
+  } else if (!check.ok && check.reason !== "empty") {
     alert = t(byLink && check.reason === "belowMin" ? "v2.send.linkBelowMin" : `v2.send.${check.reason}`).replace("{min}", formatSol(limits.min));
   } else if (!byLink && toText.trim() && !recipient) {
     alert = t(envelopeProfile && !byLink ? "v2.send.envelopeWithdrawalAddress" : "v2.send.toInvalid");
@@ -193,16 +199,16 @@ export default function FreeAmountSend({
 
   // The plan's whole input as one string, so the plan is redone only when the payment itself changes.
   // a running scheduled send carries the payment alone: no second, direct plan once its deposit lands
-  const planKey = check.ok && recipient && !alert && !short && !syncWait && !scheduled ? JSON.stringify({ a: check.lamports.toString(), to: recipient }) : null;
+  const planKey = check.ok && recipient && !alert && !short && !syncWait && !scheduled && (!envelopeProfile || spendable !== null) ? JSON.stringify({ a: check.lamports.toString(), to: recipient }) : null;
   const planned = useMemo((): { plan: PaymentPlan } | { error: string } | null => {
     if (!wallet || !planKey) return null;
     const { a, to } = JSON.parse(planKey) as { a: string; to: Payee };
     try {
-      return { plan: wallet.planPayment({ to, amountLamports: BigInt(a), source: fixedEnvelope ? "v2-balance" : "auto" }) };
+      return { plan: wallet.planPayment({ to, amountLamports: BigInt(a), source: envelopeProfile ? "v2-balance" : "auto" }) };
     } catch (e) {
       return { error: t(errorKey(e, "generic")) };
     }
-  }, [wallet, planKey, fixedEnvelope, t]);
+  }, [wallet, planKey, envelopeProfile, t]);
 
   // The first send on this device opens the create or unlock dialog (point 8) once the payment is fully typed.
   const scheduleReady = short && !!recipient && !alert;
@@ -279,7 +285,7 @@ export default function FreeAmountSend({
   }
 
   const discreet = verdict === "discreet" || (verdict === "send" && discreetChosen);
-  const canSend = !!wallet && !!prepared && !!usable && (!fixedEnvelope || prepared.plan === usable)
+  const canSend = !!wallet && !!prepared && !!usable && (!envelopeProfile || prepared.plan === usable)
     && !held && !sending && !alert && !blocked && !diluted;
 
   // Point 84 (founder 2026-10-07): a held own withdrawal leaves at the latest 12 minutes after the click. The
@@ -408,7 +414,7 @@ export default function FreeAmountSend({
         if (again && again.join("+") !== pieces.join("+")) return setWalletCap({ a: any.lamports, cap: budget, has });
       }
     }
-    void runSchedule(recipient, any.lamports, pieces, delivery);
+    void runSchedule(recipient, any.lamports, pieces);
   }
 
   // A scheduled send saved before a reload resumes once the wallet is open: what was deposited stays deposited, so it
@@ -419,54 +425,48 @@ export default function FreeAmountSend({
     resumed.current = true;
     void wallet.scheduleStore
       .load()
-      .then((saved) => saved && runSchedule(saved.to, BigInt(saved.amountLamports), [], saved.envelope))
+      .then((saved) => saved && runSchedule(saved.to, BigInt(saved.amountLamports), [], saved))
       .catch(() => {});
   }, [wallet, depositor, needsSetup, syncWait]);
 
-  async function runSchedule(to: Payee, amountLamports: bigint, pieces: bigint[], selected?: EnvelopeDelivery) {
+  function runSchedule(to: Payee, amountLamports: bigint, pieces: bigint[], saved?: { envelope?: EnvelopeDelivery }) {
     if (!wallet || !depositor) return;
+    const selected = saved?.envelope;
     const currentPool = safe(() => wallet.poolParams());
-    const directSchedule = to.kind === "static" && !!selected;
-    if ((to.kind === "claim" && !currentPool) || (selected && to.kind !== "claim" && !directSchedule)
-      || (envelopeProfile && to.kind !== "address" && to.kind !== "claim" && !directSchedule)) {
+    const privateOnly = envelopeProfile || (!!currentPool && isFixedEnvelopePool(currentPool)) || !!selected;
+    if (privateOnly && (!saved || pieces.length > 0)) return;
+    if (to.kind === "claim" && !currentPool) {
       setError(t("v2.send.envelopeSchedule"));
       return;
     }
-    const requiresEnvelope = directSchedule || (to.kind === "claim" && (envelopeProfileRequested || (!!currentPool && isFixedEnvelopePool(currentPool)) || !!selected));
     const validateEnvelope = () => {
       const current = wallet.poolParams();
-      if (!canIssueEnvelope || !selected || !isFixedEnvelopePool(current)) throw new Error("Envelope profile unavailable");
+      if (!isFixedEnvelopePool(current)) throw new Error("Envelope profile unavailable");
+      if (to.kind === "address" && !selected) return;
+      if (!canIssueEnvelope || !selected || (to.kind !== "claim" && to.kind !== "static")) throw new Error("Invalid envelope delivery");
       const addressMatches = to.kind === "static" ? directRecipient(selected.recipient)?.text === to.text : isRecipientClaimAddress(selected.recipient);
-      if (!addressMatches || envelopeAmount(selected.faceSol, current, directSchedule ? "direct" : "claim") !== amountLamports) {
+      if (!addressMatches || envelopeAmount(selected.faceSol, current, to.kind === "static" ? "direct" : "claim") !== amountLamports) {
         throw new Error("Envelope amount or recipient changed");
       }
     };
-    if (requiresEnvelope) {
-      if (startingRef.current) return;
-      startingRef.current = true;
-      setStarting(true);
+    if (privateOnly) {
       try {
         validateEnvelope();
-        if (!wallet.scheduleStore) throw new Error("Envelope schedule storage unavailable");
-        await wallet.scheduleStore.save({ to, amountLamports: amountLamports.toString(), envelope: selected });
       } catch {
         setError(t("v2.send.envelopeSchedule"));
         return;
-      } finally {
-        startingRef.current = false;
-        setStarting(false);
       }
     }
     setError(null);
     onBusyChange?.(true);
-    if (!requiresEnvelope) void wallet.scheduleStore?.save({ to, amountLamports: amountLamports.toString() }).catch(() => {});
+    if (!saved) void wallet.scheduleStore?.save({ to, amountLamports: amountLamports.toString() }).catch(() => {});
     const run = scheduleSend({
       wallet,
       signer: depositor,
       to,
       amountLamports,
       pieces,
-      validateEnvelope: requiresEnvelope ? validateEnvelope : undefined,
+      validateEnvelope: privateOnly ? validateEnvelope : undefined,
       onState: (state) => {
         setSchedule(state.phase === "sent" ? { ...state, claimLink: undefined } : state);
         if (state.phase === "sent") {
@@ -598,6 +598,16 @@ export default function FreeAmountSend({
 
   const running = !!scheduled;
   const busy = sending || running || starting || !!withdrawing;
+
+  if (envelopePool && !needsSetup && !syncWait && spendable === 0n && !busy && !diluted && !error && !schedule) {
+    return (
+      <div className="card min-w-0 space-y-4 p-4" data-testid="v2-send-card">
+        <p className="font-display text-sm text-p01-text">{t("v2.send.title")}</p>
+        <p role="status">{t(maturing > 0n ? "v2.send.waitForBalance" : onTopUp ? "v2.send.fundFirst" : "v2.send.receiveFirst")}</p>
+        {onTopUp && <button type="button" className={PRIMARY} onClick={onTopUp}>{t("v2.app.tabTopUp")}</button>}
+      </div>
+    );
+  }
 
   return (
     <div className="card min-w-0 space-y-4 p-4" data-testid="v2-send-card">

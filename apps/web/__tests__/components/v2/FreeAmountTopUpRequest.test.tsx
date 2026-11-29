@@ -5,6 +5,7 @@ import FreeAmountTopUp from '@/components/pay/v2/FreeAmountTopUp';
 import RequestBlock from '@/components/pay/v2/RequestBlock';
 import { PayV2Context } from '@/lib/pay-v2/wire';
 import { splitIntoDoors } from '@/lib/pay-v2/amount';
+import { ENVELOPE_FUNDING_DOORS, ENVELOPE_NOTE_CAP } from '@protocol-01/pool-core/fixed-envelope';
 import type { BalanceView, DepositSigner, StyxWalletView } from '@/lib/pay-v2/core';
 
 const DOORS = [5_000_000n, 10_000_000n, 20_000_000n, 50_000_000n, 100_000_000n, 200_000_000n, 500_000_000n, 1_000_000_000n, 2_000_000_000n, 5_000_000_000n];
@@ -36,6 +37,82 @@ const t = en.v2.topup;
 const r = en.v2.request;
 
 afterEach(() => vi.unstubAllEnvs());
+
+const envelopeParams = {
+  ...wallet().poolParams(), a: 0n, claimsOn: true, C_note: ENVELOPE_NOTE_CAP, doors: ENVELOPE_FUNDING_DOORS, depositFeeBps: 100n,
+};
+
+describe('single-denomination envelope top-up', () => {
+  it('quotes gross, fee and net before the signer is asked, then deposits only the selected public door', async () => {
+    vi.stubEnv('NEXT_PUBLIC_STYX_FIXED_ENVELOPES', '1');
+    const w = { ...wallet(), poolParams: () => envelopeParams, planDeposit: vi.fn() };
+    renderWith(<FreeAmountTopUp />, w);
+    const select = screen.getByRole('combobox', { name: t.envelopeDoor }) as HTMLSelectElement;
+    expect(Array.from(select.options).slice(1).map(o => o.textContent)).toEqual(['1 SOL', '5 SOL', '10 SOL', '20 SOL', '50 SOL', '100 SOL']);
+    expect(screen.queryByLabelText(t.amountLabel)).toBeNull();
+    expect(screen.getByRole('button', { name: t.envelopeConfirm })).toBeDisabled();
+    fireEvent.change(select, { target: { value: '3000000000' } });
+    expect(screen.getByRole('button', { name: t.envelopeConfirm })).toBeDisabled();
+    fireEvent.change(select, { target: { value: '1000000000' } });
+    expect(screen.getByTestId('v2-deposit-fee')).toHaveTextContent(t.fee.replace('{fee}', '0.01').replace('{pct}', '1').replace('{net}', '0.99'));
+    expect(screen.getByText(t.envelopeCosts.replace('{extra}', '0.000000469'))).toBeVisible();
+    fireEvent.change(select, { target: { value: '100000000000' } });
+    expect(screen.getByTestId('v2-deposit-fee')).toHaveTextContent(t.fee.replace('{fee}', '1').replace('{pct}', '1').replace('{net}', '99'));
+    expect(w.deposit).not.toHaveBeenCalled();
+    expect(w.planDeposit).not.toHaveBeenCalled();
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: t.envelopeConfirm })));
+    expect(w.deposit).toHaveBeenCalledExactlyOnceWith(100_000_000_000n, signer);
+    expect(await screen.findByText(t.envelopeSubmittedBody)).toBeVisible();
+    expect(screen.queryByText(t.doneBody)).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: t.button }));
+    expect(screen.getByRole('combobox')).toHaveValue('');
+  });
+
+  it('requires the local profile, a matching pool, a signer and a fresh backup', () => {
+    const ready = { ...wallet(), poolParams: () => envelopeParams };
+    vi.stubEnv('NEXT_PUBLIC_STYX_FIXED_ENVELOPES', '1');
+    for (const loading of [null, { ...ready, poolParams: () => { throw new Error('syncing'); } }]) {
+      const view = renderWith(<FreeAmountTopUp />, loading);
+      expect(screen.getByRole('status')).toHaveTextContent(t.envelopeOpening);
+      expect(screen.queryByRole('alert')).toBeNull();
+      expect(screen.getByRole('button', { name: t.envelopeConfirm })).toBeDisabled();
+      view.unmount();
+    }
+    for (const [flag, w] of [['0', ready], ['1', wallet()]] as const) {
+      vi.stubEnv('NEXT_PUBLIC_STYX_FIXED_ENVELOPES', flag);
+      const view = renderWith(<FreeAmountTopUp />, w);
+      expect(screen.getByRole('combobox')).toBeDisabled();
+      expect(screen.getByRole('alert')).toHaveTextContent(t.envelopeUnavailable);
+      expect(screen.queryByLabelText(t.amountLabel)).toBeNull();
+      expect(screen.getByRole('button', { name: t.envelopeConfirm })).toBeDisabled();
+      view.unmount();
+    }
+    vi.stubEnv('NEXT_PUBLIC_STYX_FIXED_ENVELOPES', '1');
+    for (const [w, sign] of [[ready, null], [{ ...wallet({ blockNewNotes: true }), poolParams: ready.poolParams }, signer]] as const) {
+      const view = renderWith(<FreeAmountTopUp />, w, sign);
+      fireEvent.change(screen.getByRole('combobox'), { target: { value: '1000000000' } });
+      expect(screen.getByRole('button', { name: t.envelopeConfirm })).toBeDisabled();
+      expect(screen.queryByRole('checkbox')).toBeNull();
+      expect(w.deposit).not.toHaveBeenCalled();
+      view.unmount();
+    }
+  });
+
+  it('rechecks the fee on click and displays a new quote before accepting the deposit', async () => {
+    vi.stubEnv('NEXT_PUBLIC_STYX_FIXED_ENVELOPES', '1');
+    const w = { ...wallet(), poolParams: vi.fn(() => ({ ...envelopeParams, depositFeeBps: 0n })) };
+    renderWith(<FreeAmountTopUp />, w);
+    fireEvent.change(screen.getByRole('combobox'), { target: { value: '5000000000' } });
+    expect(screen.getByTestId('v2-deposit-fee')).toHaveTextContent(t.fee.replace('{fee}', '0').replace('{pct}', '0').replace('{net}', '5'));
+    w.poolParams.mockReturnValue(envelopeParams);
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: t.envelopeConfirm })));
+    expect(w.deposit).not.toHaveBeenCalled();
+    expect(screen.getByText(t.envelopeChanged)).toBeVisible();
+    expect(screen.getByTestId('v2-deposit-fee')).toHaveTextContent(t.fee.replace('{fee}', '0.05').replace('{pct}', '1').replace('{net}', '4.95'));
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: t.envelopeConfirm })));
+    expect(w.deposit).toHaveBeenCalledExactlyOnceWith(5_000_000_000n, signer);
+  });
+});
 
 describe('doors', () => {
   it('splits a top-up into the fewest doors, largest first, and refuses what no door sum reaches', () => {

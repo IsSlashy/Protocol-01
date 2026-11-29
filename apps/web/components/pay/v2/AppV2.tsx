@@ -14,6 +14,7 @@ import type { PoolToken } from "@/lib/privacy/pool/denominatedPool";
 import PoolPanel from "../PoolPanel";
 import SubscriptionsPanel from "../SubscriptionsPanel";
 import FreeAmountSend from "./FreeAmountSend";
+import FreeAmountTopUp from "./FreeAmountTopUp";
 import RequestBlock from "./RequestBlock";
 import SubscriptionsV2Pane, { useSubscriptionsV2 } from "./SubscriptionsV2Pane";
 import ClaimBlock from "./ClaimBlock";
@@ -31,9 +32,8 @@ import BringInBalance from "./BringInBalance";
 import { PendingDeposits } from "./OneTimeFunding";
 
 /**
- * /app with the v2 switch on (founder 2026-10-04 point 21, "trop d'info"): the private balance and three tabs, Send,
- * Receive and Subscriptions, in the classic style. There is no Shield or Top up tab: a send the private balance does
- * not cover deposits the missing part itself and leaves when the guard allows (FreeAmountSend). The old-note tools
+ * The envelope trial opens on a public top-up for a connected wallet, or on Receive for a words-only wallet.
+ * Outside the trial, Send can schedule funding for a payment. The old-note tools
  * sit in one collapsed Advanced section, one line each (PoolPanel `tools`), mounted only once it is opened so their
  * scans never run on a plain visit. Subscriptions shows the v2 flow when the integration provides it, and the
  * existing subscriptions of the older pools otherwise (v2 subscriptions stay behind their own switch). A link payment
@@ -42,11 +42,12 @@ import { PendingDeposits } from "./OneTimeFunding";
  * asks, with "Look for my old v1 funds" at the top of Advanced (OldV1Funds); nothing scans the v1 pools at open.
  */
 
-type V2Tab = "send" | "receive" | "subs";
+type V2Tab = "topup" | "send" | "receive" | "subs";
 // Point 95 (founder 2026-10-07): subscriptions are parked for deeper work; v2 is send and receive. The tab and its
 // code stay for the day they come back (set SUBS_PARKED to false).
 const SUBS_PARKED = true;
 const TABS: { id: V2Tab; key: string }[] = [
+  { id: "topup", key: "v2.app.tabTopUp" },
   { id: "send", key: "v2.app.tabSend" },
   { id: "receive", key: "v2.app.tabReceive" },
   ...(SUBS_PARKED ? [] : [{ id: "subs" as const, key: "v2.app.tabSubs" }]),
@@ -83,15 +84,19 @@ export default function AppV2(props: {
   useEffect(() => {
     if (openedLink || openedPay || openedIntent || openedInbox) window.history.replaceState(null, "", window.location.pathname + window.location.search);
   }, [openedLink, openedPay, openedIntent, openedInbox]);
-  const firstTab = openedLink || openedInbox ? "receive" : "send";
+  const envelopeTrial = process.env.NEXT_PUBLIC_STYX_FIXED_ENVELOPES === "1";
+  const showTopUp = envelopeTrial && !!props.owner;
+  const firstTab = openedLink || openedInbox ? "receive" : openedPay || openedIntent ? "send"
+    : showTopUp ? "topup" : envelopeTrial ? "receive" : "send";
   const [tab, setTab] = useState<V2Tab>(firstTab);
   const [visited, setVisited] = useState<ReadonlySet<V2Tab>>(() => new Set<V2Tab>([firstTab]));
   const slot = useSlot(props.connection);
   const [sendBusy, setSendBusy] = useState(false);
+  const [topUpBusy, setTopUpBusy] = useState(false);
   const [toolsOpened, setToolsOpened] = useState(false);
   useEffect(() => setVisited((prev) => (prev.has(tab) ? prev : new Set([...prev, tab]))), [tab]);
   const { onSendBusy } = props;
-  useEffect(() => onSendBusy?.(sendBusy), [sendBusy, onSendBusy]);
+  useEffect(() => onSendBusy?.(sendBusy || topUpBusy), [sendBusy, topUpBusy, onSendBusy]);
   const show = (id: V2Tab) => (tab === id ? undefined : "hidden");
   // Receive says once, at its top, what this build has not connected (not inside each card).
   const { wallet, opening } = usePayV2();
@@ -99,12 +104,12 @@ export default function AppV2(props: {
 
   return (
     <div className="styx-app-ready" data-variant="v2">
-      <PrivateBalance />
+      <PrivateBalance envelopeTrial={envelopeTrial} />
       <BackupReminder />
       <PendingDeposits />
       <div className="styx-app-toolbar">
         <div className="styx-app-tabs">
-          {TABS.map(({ id, key }) => (
+          {TABS.filter(({ id }) => id !== "topup" || showTopUp).map(({ id, key }) => (
             <button
               key={id}
               onClick={() => setTab(id)}
@@ -113,7 +118,7 @@ export default function AppV2(props: {
               aria-current={tab === id ? "true" : undefined}
             >
               {t(key)}
-              {id === "send" && sendBusy && <span className="styx-app-busy" role="img" aria-label={t("pay.tabs.busyLabel")} />}
+              {((id === "send" && sendBusy) || (id === "topup" && topUpBusy)) && <span className="styx-app-busy" role="img" aria-label={t("pay.tabs.busyLabel")} />}
             </button>
           ))}
         </div>
@@ -121,10 +126,16 @@ export default function AppV2(props: {
         {props.walletButton}
       </div>
 
+      {showTopUp && visited.has("topup") && (
+        <div className={clsx("styx-app-pane", show("topup"))}>
+          <FreeAmountTopUp onBusyChange={setTopUpBusy} />
+        </div>
+      )}
       {visited.has("send") && (
         <div className={clsx("styx-app-pane", show("send"))}>
           <FreeAmountSend
             onBusyChange={setSendBusy}
+            onTopUp={showTopUp ? () => setTab("topup") : undefined}
             initialTo={openedPay?.text ?? (openedIntent?.mode === "send" ? openedIntent.to : undefined)}
             initialAmount={openedPay && openedPay.amount > 0n ? formatSol(openedPay.amount) : openedIntent?.amount}
             initialAsLink={openedIntent?.mode === "link"}
@@ -311,7 +322,7 @@ function useSlot(connection: Connection): bigint | null {
  * Plug and play (founder 2026-10-07 point 78): "Restore my private balance" from the 24 words, offered while a
  * restore would replace nothing, and the only way in when this browser keeps a balance the signature cannot open.
  */
-function PrivateBalance() {
+function PrivateBalance({ envelopeTrial }: { envelopeTrial: boolean }) {
   const t = useT();
   const { wallet, setup, privateBalance, opening } = usePayV2();
   const [tick, setTick] = useState(0);
@@ -345,7 +356,7 @@ function PrivateBalance() {
       return null;
     }
   }, [wallet, tick, state]);
-  const ready = balance ? balance.v2.ready + balance.v1.lamports : null;
+  const ready = balance ? balance.v2.ready + (envelopeTrial ? 0n : balance.v1.lamports) : null;
   const privateReady = balance?.v2.ready;
   const privateTotal = balance?.v2.lamports;
   useEffect(() => {
@@ -430,6 +441,11 @@ function PrivateBalance() {
       ) : (
         <>
           <p className="mt-1 font-mono text-2xl text-p01-text">{formatSol(ready)} SOL</p>
+          {envelopeTrial && balance && balance.v1.lamports > 0n && (
+            <p className="mt-1 text-xs text-p01-text-muted">
+              {t("v2.app.olderBalance").replace("{amount}", formatSol(balance.v1.lamports))}
+            </p>
+          )}
           {maturing > 0n && (
             <p className="mt-1 text-xs text-p01-text-dim">
               {t("v2.app.balanceMaturing").replace("{amount}", formatSol(maturing)).replace("{wait}", formatWait(wait, waitMin))}
