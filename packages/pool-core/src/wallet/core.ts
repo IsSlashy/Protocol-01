@@ -607,6 +607,19 @@ export function createStyxWallet(deps: StyxWalletDeps) {
     const pool = poolData(true);
     const v = guardSend({ kind, amount, landingTime, discreetEarliestLanding, g, params: p, recipient, own: record, pool, ownWithdrawal: own || (strict && kind === 'exit'), releaseKey });
     if (strict) {
+      // Low traffic is advisory for private envelopes. Retain the evidence for the sender's warning.
+      if (kind === 'internal') {
+        for (const reason of v.reasons) {
+          if (reason.blocking && ['crowd', 'timing', 'top-up-sum', 'top-up-combo'].includes(reason.code)) {
+            reason.blocking = false;
+            v.notice = true;
+          }
+        }
+        if (v.notice && !v.reasons.some(r => r.blocking)) {
+          v.verdict = 'send';
+          v.waitSeconds = 0;
+        }
+      }
       // A reused public destination is visible on chain. A fulfilled private request is recognizable to its issuer.
       for (const reason of v.reasons) if (reason.code === 'recurrence') reason.blocking = true;
       if (verified?.slot == null || !strictClock || !cp || BigInt(cp.tree) !== p.g || spends.some(note => note.g !== p.g)) {

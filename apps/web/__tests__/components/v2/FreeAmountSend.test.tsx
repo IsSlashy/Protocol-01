@@ -405,6 +405,21 @@ describe('fixed-denomination payment links', () => {
     }
   });
 
+  it('lets the sender submit an available private envelope after a low-traffic notice', async () => {
+    vi.stubEnv('NEXT_PUBLIC_STYX_FIXED_ENVELOPES', '1');
+    const w = envelopeWallet({ ...SEND, crowd: 1, notice: true, reasons: [{ code: 'crowd', blocking: false, detail: '' }] });
+    renderSend(w);
+    fireEvent.click(envelopeRadio(1));
+    const recipient = encodeStatic({ d: 1, o: new Uint8Array(32).fill(2), pk: ml_kem768_x25519.keygen().publicKey });
+    fireEvent.change(screen.getByLabelText(s.envelopeRecipient), { target: { value: recipient } });
+    expect(await screen.findByText(s.envelopeLowTraffic)).toBeVisible();
+    expect(screen.queryByTestId('v2-guard-hold')).toBeNull();
+    await waitFor(() => expect(sendButton()).toBeEnabled());
+    expect(w.send).not.toHaveBeenCalled();
+    fireEvent.click(sendButton());
+    await waitFor(() => expect(w.send).toHaveBeenCalledOnce());
+  });
+
   it.each(['private', 'withdrawal'] as const)('requires a current decision and a separate send click for a strict %s', async kind => {
     vi.stubEnv('NEXT_PUBLIC_STYX_FIXED_ENVELOPES', '1');
     const guard: GuardVerdict = { ...SEND, verdict: 'discreet', waitSeconds: 150, reasons: [] };
@@ -421,7 +436,8 @@ describe('fixed-denomination payment links', () => {
       fireEvent.change(screen.getByLabelText(s.envelopeRecipient), { target: { value: envelopeAddress } });
     }
     expect(await screen.findByText(en.v2.guardReasons.projected)).toBeVisible();
-    expect(screen.getByText(s.strictAvailability)).toBeVisible();
+    if (kind === 'withdrawal') expect(screen.getByText(s.strictAvailability)).toBeVisible();
+    else expect(screen.queryByText(s.strictAvailability)).toBeNull();
     expect(sendButton()).toBeDisabled();
     expect(screen.queryByTestId('v2-own-withdraw')).toBeNull();
     expect(screen.queryByTestId('v2-own-cap')).toBeNull();
