@@ -6,6 +6,16 @@
  *     [--buffer 176416] [--frags 8] [--parts 3] [--alt-addresses 19] [--float 100000000] [--crank 50000000]
  *     [--zk-data 0] [--verifier-data 0]
  *
+ * Envelope V61, fresh deployment, one reusable operator buffer and one simultaneous payment:
+ *   node --import tsx scripts/bench/ops/launch-budget.mts --profile envelopes-v61 [--check]
+ *     [--launch-funds N] [--relayer-funds N] [--crank-funds N] [--reserve-funds N]
+ *     [--deployment-fees N] [--stop-loss N] [--relayer-floor N] [--priority-fee N]
+ * All funding flags are lamports in distinct, non-personal accounts. Count each lamport once.
+ * Reserve means unallocated, withdrawable protocol/sponsor cash, excluding all private customer notes.
+ * A check requires a positive allowance for deployment transactions and funds already allocated to each payer.
+ * The V61 defaults are the local trial's zk_shielded (476288 bytes) and verifier (682648 bytes), both 2026-11-29.
+ * Override them with the final mainnet artifacts' byte lengths.
+ *
  * Sources of the defaults:
  *   rent-per-byte 5080   mainnet getMinimumBalanceForRentExemption, 2026-11-03 (logs/ops/m01-chain.json: 920 B ->
  *                        5,323,840 = (920 + 128) x 5,080; the same on devnet)
@@ -24,17 +34,34 @@
  * Pool account sizes: MAINNET-BUDGET.md section 1 (devnet reads of 2026-10-05), config, queue and tree state read again
  * on devnet on 2026-11-03 (m01-chain.json).
  */
-const argv = process.argv.slice(2);
-const num = (k: string, d: number) => { const i = argv.indexOf(`--${k}`); return i >= 0 ? Number(argv[i + 1]) : d; };
+import { parseArgs } from 'node:util';
+
+const common = ['rent-per-byte', 'zk-so', 'verifier-so', 'alt-addresses', 'float', 'crank', 'zk-data', 'verifier-data'];
+const legacy = ['buffer', 'frags', 'parts'];
+const funding = ['launch-funds', 'relayer-funds', 'crank-funds', 'reserve-funds', 'deployment-fees', 'stop-loss', 'relayer-floor', 'priority-fee'];
+const strings = Object.fromEntries(['profile', ...common, ...legacy, ...funding].map(k => [k, { type: 'string' as const }]));
+const { values } = parseArgs({ options: { ...strings, check: { type: 'boolean' } } as Record<string, { type: 'string' | 'boolean' }> });
+const envelopes = values.profile === 'envelopes-v61';
+if (values.profile !== undefined && !envelopes) throw new Error('Unknown profile. Use --profile envelopes-v61 or omit --profile for the historical model.');
+const incompatible = (envelopes ? legacy : [...funding, 'check']).find(k => values[k] !== undefined);
+if (incompatible) throw new Error(`--${incompatible} is unavailable in this profile.`);
+
+function unsigned(k: string, fallback: bigint): bigint {
+  const raw = values[k];
+  if (raw === undefined) return fallback;
+  if (typeof raw !== 'string' || !/^\d+$/.test(raw)) throw new Error(`--${k} requires a nonnegative integer.`);
+  return BigInt(raw);
+}
+function num(k: string, fallback: number): number {
+  if (!envelopes) return values[k] === undefined ? fallback : Number(values[k]);
+  const n = Number(unsigned(k, BigInt(fallback)));
+  if (!Number.isSafeInteger(n)) throw new Error(`--${k} exceeds the safe integer range.`);
+  return n;
+}
 const R = num('rent-per-byte', 5_080);
-const ZK = num('zk-so', 464_576);
-const VER = num('verifier-so', 523_536);
-const BUF = num('buffer', 176_416);
-const FRAGS = num('frags', 8);
-const PARTS = num('parts', 3);
-const ALT_N = num('alt-addresses', 19);
-const FLOAT = num('float', 100_000_000);
-const CRANK = num('crank', 50_000_000);
+const ZK = num('zk-so', envelopes ? 476_288 : 464_576);
+const VER = num('verifier-so', envelopes ? 682_648 : 523_536);
+const ALT_N = num('alt-addresses', envelopes ? 17 : 19);
 const ZK_DATA = num('zk-data', 0);
 const VER_DATA = num('verifier-data', 0);
 
@@ -48,32 +75,108 @@ const POOL: [string, number][] = [
 ];
 const zkData = ZK_DATA || ZK + 45;
 const verData = VER_DATA || VER + 45;
-const rows: [string, number, number][] = [
-  ['zk_shielded program account', 36, rent(36)],
-  [`zk_shielded program data (${ZK_DATA ? 'given size' : 'exact size'})`, zkData, rent(zkData)],
-  ['p01_stark_verifier_v2 program account', 36, rent(36)],
-  [`p01_stark_verifier_v2 program data (${VER_DATA ? 'given size' : 'exact size'})`, verData, rent(verData)],
-  ...POOL.map(([n, b]) => [n, b, rent(b)] as [string, number, number]),
-  ['one operator buffer', BUF, rent(BUF)],
-  ['its lease record', 104, rent(104)],
-  ['relayer float (founder item)', 0, FLOAT],
-  ['crank first funding (founder item)', 0, CRANK],
-];
-const total = rows.reduce((a, r) => a + r[2], 0);
-console.log(`rent ${R} lamports per byte: (bytes + 128) x ${R}`);
-console.log('item | bytes | lamports | SOL');
-for (const [n, b, l] of rows) console.log(`${n} | ${b ? fmt(b) : '-'} | ${fmt(l)} | ${sol(l)}`);
-console.log(`locked at launch | | ${fmt(total)} | ${sol(total)}`);
-const pool = POOL.reduce((a, [, b]) => a + rent(b), 0);
-console.log(`  of which pool accounts ${fmt(pool)} (${sol(pool)} SOL), programs ${fmt(rent(36) * 2 + rent(zkData) + rent(verData))}`);
-// the deploy of zk_shielded holds its buffer (37 B + code) next to the program data until the CLI closes it
-// (measured on devnet 2026-10-06, MAINNET-BUDGET.md section 6); the pool accounts come after both deploys
-const zkBuf = rent(ZK + 37); const verBuf = rent(VER + 37);
-const programs = rent(36) * 2 + rent(zkData) + rent(verData);
-const peak = programs + zkBuf;
-console.log(`deploy peak, verifier first then zk_shielded: both programs + the zk deploy buffer ${fmt(zkBuf)} = ${fmt(peak)} (${sol(peak)} SOL); the verifier's own buffer ${fmt(verBuf)} is back before`);
-console.log(`the deployer holds at most max(deploy peak, locked at launch) = ${sol(Math.max(peak, total))} SOL, plus the transaction fees of the deploy`);
-const receipts = FRAGS * rent(80) + PARTS * rent(104);
-console.log(`per flow in flight (returned when it lands): ${FRAGS + PARTS} receipts ${fmt(receipts)}, lease bond 10,000,000, two reservations of 72 B, 2 x (rent ${fmt(rent(72))} + bond 1,000,000)`);
-console.log(`a further tree (state + nullifier tree): ${fmt(rent(1_168) + rent(224_144))} (${sol(rent(1_168) + rent(224_144))} SOL); a further operator buffer + lease record: ${fmt(rent(BUF) + rent(104))}`);
-console.log(`formulas: program data (code + 45 + 128) x R; deploy buffer (code + 37 + 128) x R; operator buffer (BUF + 128) x R; receipts R x (208 x frags + 232 x parts); ALT (56 + 32 n + 128) x R`);
+if (envelopes) await envelopeBudget();
+else historicalBudget();
+
+function historicalBudget() {
+  const BUF = num('buffer', 176_416);
+  const FRAGS = num('frags', 8);
+  const PARTS = num('parts', 3);
+  const FLOAT = num('float', 100_000_000);
+  const CRANK = num('crank', 50_000_000);
+  const rows: [string, number, number][] = [
+    ['zk_shielded program account', 36, rent(36)],
+    [`zk_shielded program data (${ZK_DATA ? 'given size' : 'exact size'})`, zkData, rent(zkData)],
+    ['p01_stark_verifier_v2 program account', 36, rent(36)],
+    [`p01_stark_verifier_v2 program data (${VER_DATA ? 'given size' : 'exact size'})`, verData, rent(verData)],
+    ...POOL.map(([n, b]) => [n, b, rent(b)] as [string, number, number]),
+    ['one operator buffer', BUF, rent(BUF)],
+    ['its lease record', 104, rent(104)],
+    ['relayer float (founder item)', 0, FLOAT],
+    ['crank first funding (founder item)', 0, CRANK],
+  ];
+  const total = rows.reduce((a, r) => a + r[2], 0);
+  console.log(`rent ${R} lamports per byte: (bytes + 128) x ${R}`);
+  console.log('item | bytes | lamports | SOL');
+  for (const [n, b, l] of rows) console.log(`${n} | ${b ? fmt(b) : '-'} | ${fmt(l)} | ${sol(l)}`);
+  console.log(`locked at launch | | ${fmt(total)} | ${sol(total)}`);
+  const pool = POOL.reduce((a, [, b]) => a + rent(b), 0);
+  console.log(`  of which pool accounts ${fmt(pool)} (${sol(pool)} SOL), programs ${fmt(rent(36) * 2 + rent(zkData) + rent(verData))}`);
+  // the deploy of zk_shielded holds its buffer (37 B + code) next to the program data until the CLI closes it
+  // (measured on devnet 2026-10-06, MAINNET-BUDGET.md section 6); the pool accounts come after both deploys
+  const zkBuf = rent(ZK + 37); const verBuf = rent(VER + 37);
+  const programs = rent(36) * 2 + rent(zkData) + rent(verData);
+  const peak = programs + zkBuf;
+  console.log(`deploy peak, verifier first then zk_shielded: both programs + the zk deploy buffer ${fmt(zkBuf)} = ${fmt(peak)} (${sol(peak)} SOL); the verifier's own buffer ${fmt(verBuf)} is back before`);
+  console.log(`the deployer holds at most max(deploy peak, locked at launch) = ${sol(Math.max(peak, total))} SOL, plus the transaction fees of the deploy`);
+  const receipts = FRAGS * rent(80) + PARTS * rent(104);
+  console.log(`per flow in flight (returned when it lands): ${FRAGS + PARTS} receipts ${fmt(receipts)}, lease bond 10,000,000, two reservations of 72 B, 2 x (rent ${fmt(rent(72))} + bond 1,000,000)`);
+  console.log(`a further tree (state + nullifier tree): ${fmt(rent(1_168) + rent(224_144))} (${sol(rent(1_168) + rent(224_144))} SOL); a further operator buffer + lease record: ${fmt(rent(BUF) + rent(104))}`);
+  console.log(`formulas: program data (code + 45 + 128) x R; deploy buffer (code + 37 + 128) x R; operator buffer (BUF + 128) x R; receipts R x (208 x frags + 232 x parts); ALT (56 + 32 n + 128) x R`);
+}
+
+async function envelopeBudget() {
+  const { BUFFER_BYTES } = await import('../../../packages/pool-core/src/constants.ts');
+  const { perFlowLamports } = await import('../../../packages/pool-core/src/relayer/service.ts');
+  const { budgetFromEnv, FLOW_COST_LAMPORTS, MAX_POOL_PRIORITY_FEE_LAMPORTS } = await import('../../../packages/pool-core/src/relayer/guards.ts');
+  const { LEASE_BOND, RES_BYTES, RES_BOND } = await import('../../../packages/pool-core/src/chain/operator.ts');
+  const { AGGREGATE_BYTES, RECEIPTS, PHASE2_PARTS } = await import('../../../packages/pool-core/src/chain/ix.ts');
+  const max = (a: bigint, b: bigint) => a > b ? a : b;
+  const crankNeed = unsigned('crank', 50_000_000n);
+  if (!R || !ZK || !VER || ALT_N > 256 || zkData < ZK + 45 || verData < VER + 45 || !crankNeed) {
+    throw new Error('Check the positive rent, program sizes, data account sizes, lookup table capacity and crank target.');
+  }
+  const accountRent = (size: number) => {
+    if (!Number.isSafeInteger(size)) throw new Error('The account size exceeds the safe integer range.');
+    return (BigInt(size) + 128n) * BigInt(R);
+  };
+  const verifier = accountRent(36) + accountRent(verData);
+  const programs = verifier + accountRent(36) + accountRent(zkData);
+  const deployPeak = max(verifier + accountRent(VER + 37), programs + accountRent(ZK + 37));
+  const pool = POOL.reduce((sum, [, size]) => sum + accountRent(size), 0n);
+  const buffer = accountRent(BUFFER_BYTES) + accountRent(104);
+  const deploymentFees = unsigned('deployment-fees', 0n);
+  const launchNeed = max(deployPeak, programs + pool + buffer) + deploymentFees;
+
+  const priority = unsigned('priority-fee', 0n);
+  if (priority > MAX_POOL_PRIORITY_FEE_LAMPORTS) throw new Error('The priority fee exceeds the default V61 relayer limit.');
+  const flowCost = FLOW_COST_LAMPORTS + priority;
+  const sdkFlow = perFlowLamports({ operator: true, bufferRentLamports: 0, flowCostLamports: flowCost });
+  const receipts = BigInt(RECEIPTS - PHASE2_PARTS) * accountRent(80) + BigInt(PHASE2_PARTS) * accountRent(112);
+  const flowAtRent = flowCost + receipts + LEASE_BOND + 2n * (accountRent(RES_BYTES) + RES_BOND) + accountRent(AGGREGATE_BYTES);
+  const perFlow = max(sdkFlow, flowAtRent);
+  const floor = unsigned('relayer-floor', 0n);
+  const stop = unsigned('stop-loss', budgetFromEnv({}).stopLossWorthLamports);
+  if (stop === 0n) throw new Error('--stop-loss must be positive, as required by the relayer.');
+  // vp_stage_write pays rent for STG_SIZE (value_pool/mod.rs) from the submitter on its first call.
+  // This persistent account is absent from both perFlowLamports and the worker's chainWorth.
+  const firstStage = accountRent(4_096);
+  const relayerNeed = max(unsigned('float', 0n), firstStage + max(floor + perFlow, stop + flowCost));
+  const rows = [
+    { name: 'Lancement', need: launchNeed, funds: unsigned('launch-funds', 0n) },
+    { name: 'Relais', need: relayerNeed, funds: unsigned('relayer-funds', 0n) },
+    { name: 'Crank', need: crankNeed, funds: unsigned('crank-funds', 0n) },
+  ];
+  const reserve = unsigned('reserve-funds', 0n);
+  const gaps = rows.map(row => max(row.need - row.funds, 0n));
+  const operatingGap = gaps[1] + gaps[2];
+  const capitalGap = gaps[0] + max(operatingGap - reserve, 0n);
+
+  console.log('Enveloppes V61 · financement de la première opération · montants en lamports');
+  console.log(`Déploiement neuf, vérifieur en premier. Binaires de ${ZK} et ${VER} octets. Loyer supposé de ${R} lamports par octet, avec 128 octets par compte.`);
+  console.log('Les tailles par défaut proviennent des binaires locaux du 29/11/2026 et le loyer par défaut de la mesure du 03/11/2026. Vérifier ces hypothèses pour le lancement.');
+  console.log(`Programmes ${programs}, comptes de pool ${pool}, buffer opérateur et bail ${buffer}. Pic de déploiement ${deployPeak}. Frais de mise en service prévus ${deploymentFees}.`);
+  console.log(`Un flux direct, un buffer réutilisable, aucune autre tâche en cours. Besoin par flux ${perFlow} (SDK ${sdkFlow}, au loyer indiqué ${flowAtRent}), dont ${flowCost} de frais modélisés.`);
+  console.log(`Premier paiement de cette clé de relais. Son compte de préparation de 4096 octets immobilise ${firstStage} lamports supplémentaires, une seule fois.`);
+  console.log(`Seuil d’arrêt du relais ${stop}, plancher ${floor}. Les valeurs doivent correspondre au worker déployé.`);
+  console.log('Poste | besoin | fonds externes déjà attribués | déficit');
+  rows.forEach((row, index) => console.log(`${row.name} | ${row.need} | ${row.funds} | ${gaps[index]}`));
+  console.log(`Réserve de service non attribuée et disponible hors fonds clients | ${reserve}`);
+  console.log(`Déficit de capital après affectation éventuelle de la réserve au fonctionnement | ${capitalGap}`);
+  console.log(`Déficit sur les comptes payeurs avant toute affectation | ${gaps[0] + operatingGap}`);
+  console.log('Saisir des soldes distincts, provenant du protocole ou de tiers. Affecter manuellement la réserve avant de la déclarer sur un compte payeur. Seuls les frais déjà encaissés et disponibles peuvent y figurer.');
+  if (!deploymentFees) console.log('Renseigner une provision positive de frais de mise en service avec --deployment-fees.');
+  const ready = gaps.every(gap => gap === 0n) && deploymentFees > 0n;
+  console.log(ready ? 'Première opération couverte selon les montants déclarés.' : 'Financement de la première opération incomplet.');
+  if (values.check && !ready) process.exitCode = 1;
+}
