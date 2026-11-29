@@ -31,6 +31,8 @@ Les lectures groupées proviennent du même état finalisé. Les racines, les ch
 
 Pour reproduire la lecture depuis le checkout configuré pour l’instance locale, utiliser `node --import tsx scripts/bench/ops/envelope-sync.mts --rpc http://127.0.0.1:4391/api/v2/read --mirror http://127.0.0.1:4392`. Le banc vérifie le réseau, le propriétaire du compte et l’égalité des résultats avant d’afficher une mesure.
 
+La suite générale de `packages/pool-core` a passé **1 143 tests dans 125 fichiers**, en série. Les **7 essais ciblés LiteSVM** sur les binaires de l’instance et les **8 tests du calculateur de lancement** ont également réussi. Le site de production a compilé avec Node 24 dans une installation indépendante puis servi `/app` en HTTP 200. [Qualification des binaires et du site](PREPARATION-MAINNET-ENVELOPPES.md#binaires-de-qualification) · [Tests du budget](../scripts/bench/ops/launch-budget.test.mjs)
+
 ## Ce qui fonctionne en local
 
 Le portefeuille envoie une enveloppe pour un montant net de 1, 2, 3, 4 ou 5 SOL, puis de 5 en 5 jusqu’à 100 SOL. Tous les montants utilisent le même pool. Avec l’adresse de réception Styx du destinataire, le paiement lui appartient dès le règlement. Il peut ouvrir son portefeuille pour découvrir la note chiffrée. L’expéditeur peut lui partager le même lien de réception générique que pour tout autre paiement. Avec une ancienne adresse d’enveloppe `p01pq:`, le portefeuille propose le lien chiffré à réclamer.
