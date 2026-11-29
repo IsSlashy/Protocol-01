@@ -110,6 +110,7 @@ export const v2En = {
   },
   guardReasons: {
     guardData: 'The wallet could not verify a current checkpoint from the pool.',
+    recurrence: 'You have already paid this recipient. Another payment could connect the two.',
     crowd: 'Too few independent funding groups could have paid this amount.',
     timing: 'Too few other funding groups entered after your deposit. Its timing could identify it.',
     sum: 'Too few other deposit combinations match this payment amount.',
@@ -380,6 +381,7 @@ export const v2En = {
     tabTopUp: 'Top up',
     olderBalance: 'Earlier pools hold another {amount} SOL. Open Advanced to view your options.',
     firstSendReserve: 'An additional {reserve} SOL is set aside for first transfers.',
+    envelopePoolBlocked: 'Styx could not verify the envelope pool on this network. Deposits, withdrawals and opening payment links are blocked.',
     pendingReserve: 'These pending notes also hold {reserve} SOL for first transfers.',
     tabReceive: 'Receive',
     tabSubs: 'Subscriptions',
@@ -962,6 +964,7 @@ export const v2Fr: typeof v2En = {
   },
   guardReasons: {
     guardData: 'Le portefeuille n’a pas pu vérifier un point de contrôle récent du pool.',
+    recurrence: 'Vous avez déjà payé ce destinataire. Un nouveau paiement pourrait permettre de relier les deux.',
     crowd: 'Trop peu de groupes de portefeuilles indépendants auraient pu payer ce montant.',
     timing: 'Trop peu d’autres groupes ont déposé depuis votre dépôt. L’heure du paiement pourrait le révéler.',
     sum: 'Trop peu d’autres combinaisons de dépôts correspondent au montant du paiement.',
@@ -1230,6 +1233,7 @@ export const v2Fr: typeof v2En = {
     tabTopUp: 'Recharger',
     olderBalance: 'Vous avez aussi {amount} SOL dans les anciens pools. Consultez les options dans Avancé.',
     firstSendReserve: 'En plus de ce solde, {reserve} SOL sont réservés aux premiers envois.',
+    envelopePoolBlocked: 'Styx ne peut pas vérifier le pool d’enveloppes sur ce réseau. Les dépôts, les retraits et l’ouverture des liens de paiement sont bloqués.',
     pendingReserve: 'Ces notes en attente comprennent également une réserve de {reserve} SOL pour les premiers envois.',
     tabReceive: 'Recevoir',
     tabSubs: 'Abonnements',
