@@ -29,6 +29,7 @@ export function auditDigest(previous, salt, transition) {
 export class ReferencePool {
   #accounts = new Map();
   #lots = new Map();
+  #handles = new Map();
   #vault = 0n;
   #events = [];
 
@@ -58,6 +59,16 @@ export class ReferencePool {
 
   publicObserver() {
     return Object.freeze({ events: () => Object.freeze(this.#events.map(event => event.public)) });
+  }
+
+  // Give holders this restricted API. The diagnostic ledger and its clear history are private.
+  holder() {
+    return Object.freeze({
+      amount: ({ handle, secret }) => this.#held(handle, secret).face,
+      transfer: (order, newOwner) => this.transfer(order, newOwner),
+      offerToStock: order => this.offerToStock(order),
+      withdraw: (order, destination) => this.withdraw(order, destination),
+    });
   }
 
   auditIntact() {
@@ -104,7 +115,6 @@ export class ReferencePool {
     this.#vault += face;
     account.balance -= face;
     account.nonce++;
-    return id;
   }
 
   // Voluntary, irrevocable contribution of collateral. Creates no operator spending right.
@@ -112,9 +122,8 @@ export class ReferencePool {
     const payer = accountId(secret);
     const account = this.#fundingAccount(payer, nonce, face);
     const event = this.#event('seed', { id: this.#lots.size + 1, face, version: 0n, owner: null }, { party: payer });
-    const id = this.#fundStock(account, face);
+    this.#fundStock(account, face);
     this.#events.push(event);
-    return id;
   }
 
   shield({ secret, nonce, face }, newOwner) {
@@ -127,50 +136,63 @@ export class ReferencePool {
     }
     if (candidates.length === 0) throw new Error('no older stock of this denomination');
     const older = candidates[randomInt(candidates.length)];
+    const receipt = this.#freshReceipt();
     const event = this.#event('shield', older, { party: payer, nextOwner: newOwner, replacement: this.#lots.size + 1 });
     // Both state changes happen together after all preconditions have passed.
     this.#fundStock(account, face);
     older.state = 'held';
     older.owner = newOwner;
     older.version++;
+    this.#handles.set(receipt.handle, older);
     this.#events.push(event);
-    return { id: older.id, version: older.version };
+    return receipt;
   }
 
-  #held({ id, version, secret }) {
-    const lot = this.#lots.get(id);
-    if (!lot || lot.state !== 'held' || lot.version !== version) throw new Error('inactive or stale lot');
-    if (ownerId(secret) !== lot.owner) throw new Error('invalid spending authorization');
+  #freshReceipt() {
+    let handle;
+    do { handle = randomBytes(32).toString('hex'); } while (this.#handles.has(handle));
+    return Object.freeze({ handle });
+  }
+
+  #held(handle, secret) {
+    const owner = ownerId(secret);
+    const lot = this.#handles.get(handle);
+    if (!lot || lot.state !== 'held' || owner !== lot.owner) throw new Error('invalid or stale spending authorization');
     return lot;
   }
 
-  transfer(order, newOwner) {
-    const lot = this.#held(order);
+  transfer({ handle, secret }, newOwner) {
+    const lot = this.#held(handle, secret);
     checkId(newOwner);
     if (newOwner === lot.owner) throw new Error('owner unchanged');
+    const receipt = this.#freshReceipt();
     const event = this.#event('transfer', lot, { nextOwner: newOwner });
     lot.owner = newOwner;
     lot.version++;
+    this.#handles.set(handle, null);
+    this.#handles.set(receipt.handle, lot);
     this.#events.push(event);
-    return { id: lot.id, version: lot.version };
+    return receipt;
   }
 
-  offerToStock(order) {
-    const lot = this.#held(order);
+  offerToStock({ handle, secret }) {
+    const lot = this.#held(handle, secret);
     const event = this.#event('offer', lot);
     lot.owner = null;
     lot.state = 'stock';
     lot.version++;
+    this.#handles.set(handle, null);
     this.#events.push(event);
   }
 
-  withdraw(order, destination) {
-    const lot = this.#held(order);
+  withdraw({ handle, secret }, destination) {
+    const lot = this.#held(handle, secret);
     const account = this.account(destination);
     const event = this.#event('withdraw', lot, { party: destination });
     lot.owner = null;
     lot.state = 'withdrawn';
     lot.version++;
+    this.#handles.set(handle, null);
     this.#vault -= lot.face;
     this.#accounts.set(destination, { ...account, balance: account.balance + lot.face });
     this.#events.push(event);
