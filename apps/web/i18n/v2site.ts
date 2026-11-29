@@ -10,7 +10,9 @@
  */
 export const v2SiteEn = {
   hero: {
-    desc3: 'Send SOL without your wallet or the amount showing on chain.',
+    desc3: 'In the fixed-envelope beta on Solana devnet, a Styx wallet received exactly 1 SOL. The received note contained no Phantom address for the sender.',
+    receipt: 'View the devnet payment',
+    currentApp: 'Open the devnet app',
   },
   home: {
     devnetShort: 'Solana devnet, live since 2026-10-07. No real funds. Not externally audited.',
@@ -207,7 +209,9 @@ export const v2SiteEn = {
 
 export const v2SiteFr: typeof v2SiteEn = {
   hero: {
-    desc3: 'Envoyez des SOL sans que votre portefeuille ni le montant n’apparaissent sur la blockchain.',
+    desc3: 'Dans la bêta des enveloppes à montant fixe sur le devnet Solana, un portefeuille Styx a reçu exactement 1 SOL. La note reçue ne contenait pas l’adresse Phantom de l’expéditeur.',
+    receipt: 'Voir le paiement sur le devnet',
+    currentApp: 'Ouvrir l’application devnet',
   },
   home: {
     devnetShort: 'Devnet Solana, en ligne depuis le 2026-10-07. Aucun fonds réel. Pas d’audit externe.',

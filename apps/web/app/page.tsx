@@ -48,7 +48,7 @@ import { isStyxV2 } from "@/lib/pay-v2/switch";
 // [2026-10-07] With the v2 switch on (styx.cash since 2026-10-07): any amount from one private balance, no older note
 // handed out. Same discipline: devnet, test SOL, no external audit, no mainnet.
 const DESCRIPTION = isStyxV2()
-  ? "Pay anyone on Solana, any amount, from a private balance. The payment on chain shows neither your wallet nor the amount. Live on Solana devnet."
+  ? "Styx fixed-envelope beta on Solana devnet. A recipient received exactly 1 test SOL. The received note contained no Phantom address for the sender."
   : "Private payments on Solana. 1 SOL notes in a shielded pool, hash-based STARK proofs checked on-chain, and a deployment that knows the older note it hands you. Devnet only, test SOL, not externally audited, no mainnet deployment.";
 
 export const metadata: Metadata = {

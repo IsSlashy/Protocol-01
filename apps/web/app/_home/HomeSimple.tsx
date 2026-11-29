@@ -78,11 +78,18 @@ export default function HomeSimple() {
         {/* Beside the stage, not in it, so a phone can let it follow the scene. */}
         <div className="styx-landing-aside" data-veil-anchor="lines">
           <p className="styx-landing-lede">
-            {t(isStyxV2() ? "v2site.hero.desc3" : "hero.desc3")} {t(isStyxV2() ? "v2.hero.desc4" : "hero.desc4")}
+            {isStyxV2() ? (
+              <>
+                {t("v2site.hero.desc3")}{" "}
+                <a href="https://explorer.solana.com/tx/48RacVMSwwHnDPHAQwKV4muTjfw7qjFjiANKj1zPUBt5TQrh2SNZTDUjJqjGQpmMynUG617BpYz8bcsjQPAmftaG?cluster=devnet">
+                  {t("v2site.hero.receipt")}
+                </a>
+              </>
+            ) : <>{t("hero.desc3")} {t("hero.desc4")}</>}
           </p>
           <div className="styx-landing-actions">
             <a className="styx-btn" href="#app">
-              {t("hero.tryStyx")}
+              {t(isStyxV2() ? "v2site.hero.currentApp" : "hero.tryStyx")}
             </a>
             <a className="styx-btn-ghost" href="/docs">
               {t("hero.documentation")}
