@@ -92,7 +92,8 @@ export interface GuardInput {
 }
 
 export type ReasonCode =
-  | 'crowd' | 'timing' | 'top-up-sum' | 'top-up-combo' | 'exchange-inflow' | 'payee-edge' | 'recurrence' | 'fiat-clock' | 'young-note' | 'exit-crowd';
+  | 'crowd' | 'timing' | 'top-up-sum' | 'top-up-combo' | 'exchange-inflow' | 'payee-edge' | 'recurrence' | 'fiat-clock' | 'young-note' | 'exit-crowd'
+  | 'self-link' | 'funders-unknown' | 'exact-exit' | 'request-time' | 'guard-data';
 
 export interface GuardReason { code: ReasonCode; blocking: boolean; crowd?: number; detail: string }
 

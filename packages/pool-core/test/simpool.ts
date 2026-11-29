@@ -9,7 +9,7 @@ import { PROFILE_V61, mintedValue } from '../src/constants.js';
 import { concat, toHex, u32le, u64le } from '../src/felt.js';
 import { LocalTree, type NoteHashes, type V2Wasm } from '../src/hashes.js';
 import { depositLeaf } from '../src/notes.js';
-import { accStep, encodeTxMeta } from '../src/sync.js';
+import { accStep, encodeDepositAttribution, encodeTxMeta } from '../src/sync.js';
 import { parsePoolLog } from '../src/chain/logs.js';
 import { computeExt, decodeStatement, pkFromLimbs } from '../src/vjs.js';
 import { ed25519Verify } from '../src/relayer/claimSig.js';
@@ -62,7 +62,8 @@ export class SimPool {
     const v = mintedValue(door, this.depositFeeBps);
     const leaf = depositLeaf(this.h, v, 0n, this.seq, x);
     const idx = this.tree.append(leaf);
-    this.push(this.meta(feePayer, funder), concat(ascii('P1V2DEP'), u64le(this.seq), u64le(v), x, leaf, u32le(0), u32le(idx)));
+    this.push(this.meta(feePayer, funder), encodeDepositAttribution({ pool: this.config, signer: feePayer, funder: funder ?? null }),
+      concat(ascii('P1V2DEP'), u64le(this.seq), u64le(v), x, leaf, u32le(0), u32le(idx)));
     this.seq += 1n;
     this.unixTs += 1;
     return `depsig${idx}`;
