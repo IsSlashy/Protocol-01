@@ -1,0 +1,6 @@
+{
+  "name": "styx-enveloppes-devnet",
+  "private": true,
+  "type": "module",
+  "dependencies": { "jose": "6.2.18" }
+}

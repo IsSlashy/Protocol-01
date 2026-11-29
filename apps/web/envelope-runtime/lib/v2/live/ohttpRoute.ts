@@ -14,9 +14,10 @@ function hexBytes(h: string): Uint8Array {
 }
 
 export function ohttpRouteFromEnv(origin: string, via?: string | null): OhttpRoute | null {
-  const relay = process.env.NEXT_PUBLIC_STYX_ENVELOPE_OHTTP_RELAY_URL;
-  const keyHex = process.env.NEXT_PUBLIC_STYX_ENVELOPE_OHTTP_KEY_CONFIG;
-  const pin = process.env.NEXT_PUBLIC_STYX_ENVELOPE_OHTTP_KEY_PIN;
+  const production = new URL(origin).origin === "https://styx.cash";
+  const relay = production ? "/envelope-service/api/v2/ohttp" : process.env.NEXT_PUBLIC_STYX_ENVELOPE_OHTTP_RELAY_URL;
+  const keyHex = production ? "0100201c37c576454e63abd71d7fded667895b0bf5083acd77a78087dadda56e30d00a000400010001" : process.env.NEXT_PUBLIC_STYX_ENVELOPE_OHTTP_KEY_CONFIG;
+  const pin = production ? "25d19ded2fba5d67e657dbcb2f6dc5fd2bfbd5a4d09d7cefe51aa416b2143c9f" : process.env.NEXT_PUBLIC_STYX_ENVELOPE_OHTTP_KEY_PIN;
   if (relay !== "/envelope-service/api/v2/ohttp" || !keyHex || !pin) return null;
   // under Tor (founder 2026-10-10, double layer) the .onion base carries the sealed requests, whatever the relay URL says
   return { relayUrl: via ? `${via}/api/v2/ohttp` : new URL(relay, origin).toString(), keyConfig: hexBytes(keyHex), pin, authority: new URL(origin).host };

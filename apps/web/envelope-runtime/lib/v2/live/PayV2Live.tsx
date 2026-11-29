@@ -66,15 +66,13 @@ export function v2Era(): bigint {
   return 0n;
 }
 
-const envelopeServiceConfigured = Boolean(process.env.NEXT_PUBLIC_STYX_ENVELOPE_OHTTP_KEY_PIN);
-
 export const browserFetch: FetchLike = async (url, init) => {
   const endpoint = new URL(url);
   const local = endpoint.origin === location.origin || (endpoint.protocol === "http:" && /^[a-z2-7]{56}\.onion$/.test(endpoint.hostname));
   if (!local || !endpoint.pathname.startsWith("/envelope-service/api/v2/") ||
       (init?.method === "POST" && endpoint.pathname !== "/envelope-service/api/v2/ohttp")) throw new Error("Unexpected envelope service route");
   const publicMirrorRead = endpoint.pathname === "/envelope-service/api/v2/mirror" && (!init?.method || init.method === "GET");
-  if (!publicMirrorRead && !envelopeServiceConfigured) throw new Error("Envelope service unavailable");
+  if (!publicMirrorRead && !ohttpRouteFromEnv(location.origin)) throw new Error("Envelope service unavailable");
   const r = await fetch(url, { method: init?.method, body: init?.body ? init.body.slice().buffer : undefined, headers: init?.headers, cache: "no-store" });
   return { ok: r.ok, status: r.status, arrayBuffer: () => r.arrayBuffer(), json: () => r.json() };
 };
@@ -269,6 +267,7 @@ export default function PayV2Live(props: {
     let gone = false;
     let stop: (() => void) | null = null;
     let offReads: (() => void) | null = null;
+    let relayRetry: ReturnType<typeof setTimeout> | undefined;
     // the connection is being replaced (below): the next run says when the balance is open
     let handover = false;
     const fixedEnvelopes = true;
@@ -407,9 +406,15 @@ export default function PayV2Live(props: {
       // A classic worker can answer these HTTP routes too. Only accept the distinct
       // submitter of the isolated devnet deployment, with its own sealed transport.
       if (linkRoute) {
-        void Promise.all([deps.relayer.submitter(), timedMirror.lastCompletedEpoch()]).then(([key]) => {
-          if (!gone) setRelayReady(new PublicKey(key).toBase58() === "BSkRdfdNY4aoYE99szB95wMkzTDAmzChFaRU6ZMoZ4g9");
-        }).catch(() => {});
+        const checkRelay = async () => {
+          try {
+            const [key] = await Promise.all([deps.relayer.submitter(), timedMirror.lastCompletedEpoch()]);
+            if (!gone) setRelayReady(new PublicKey(key).toBase58() === "BSkRdfdNY4aoYE99szB95wMkzTDAmzChFaRU6ZMoZ4g9");
+          } catch {
+            if (!gone) relayRetry = setTimeout(checkRelay, 30_000);
+          }
+        };
+        void checkRelay();
       }
 
       /** the screens around one open core; returns how to stop them */
@@ -547,6 +552,7 @@ export default function PayV2Live(props: {
       .finally(() => !gone && !handover && setOpening(false));
     return () => {
       gone = true;
+      clearTimeout(relayRetry);
       stop?.();
       offReads?.();
       pbRef.current?.close();

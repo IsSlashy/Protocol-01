@@ -1,4 +1,5 @@
 import { NextRequest } from "next/server";
+import { getVercelOidcToken } from "@vercel/oidc";
 import { POW_HEADER } from "@protocol-01/pool-core/pow";
 import { SUBMISSION_BYTES } from "@protocol-01/pool-core/envelope/relayer/submission";
 import { handleMirror } from "@protocol-01/pool-core/envelope/server";
@@ -8,6 +9,7 @@ import { mirrorQuery, withMirrorCache } from "@/lib/v2/mirrorCache";
 export const dynamic = "force-dynamic";
 export const maxDuration = 90;
 const noStore = { "cache-control": "no-store" };
+const productionRelay = "https://styx-enveloppes-devnet-production.up.railway.app";
 type Context = { params: Promise<{ resource: string }> };
 
 // This deployment has its own signer and mirror. Never use the classic worker URL or credentials here.
@@ -27,14 +29,16 @@ async function forward(request: NextRequest, context: Context) {
     }
   }
   if (post ? resource !== "ohttp" : !["pow", "relay"].includes(resource)) return new Response(null, { status: 404 });
-  const base = process.env.STYX_ENVELOPE_WORKER_URL;
-  const token = process.env.STYX_ENVELOPE_WORKER_TOKEN;
-  if (!base || !token) return new Response(null, { status: 503, headers: noStore });
+  const production = process.env.VERCEL_ENV === "production";
+  const base = production ? productionRelay : process.env.STYX_ENVELOPE_WORKER_URL;
+  if (!base) return new Response(null, { status: 503, headers: noStore });
   try {
     const target = new URL(base);
     if (target.protocol !== "https:" || target.username || target.password) throw new Error();
     target.pathname = "/api/v2/" + resource;
     target.search = "";
+    const token = production ? await getVercelOidcToken({ audience: productionRelay }) : process.env.STYX_ENVELOPE_WORKER_TOKEN;
+    if (!token) return new Response(null, { status: 503, headers: noStore });
     const headers = new Headers({ authorization: "Bearer " + token });
     let body: ArrayBuffer | undefined;
     if (post) {
