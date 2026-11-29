@@ -22,6 +22,8 @@ Le relais avance les frais réseau et le solde minimum des comptes temporaires d
 
 Avec le tampon de preuve et le compte de préparation du relais déjà financés, le modèle V61 prévoit 0,046680160 SOL disponibles pour un paiement simultané, avant la réserve de sécurité. Le premier paiement d’un nouvel opérateur doit aussi financer son compte de préparation de 4 096 octets. Les 0,01 SOL de recette d’une première recharge de 1 SOL ne couvrent donc pas à eux seuls l’avance du relais. Une dotation de lancement appartenant au protocole ou les fonds d’un opérateur indépendant peuvent couvrir le démarrage. Le déploiement des programmes et l’ouverture du pool ont leur propre budget.
 
+L’adresse de trésorerie compilée dans ce binaire est celle du devnet. Avant un déploiement mainnet, la destination des recettes, son contrôle et le financement de démarrage doivent être établis pour le réseau de production. [Autorité de trésorerie](../programs/zk_shielded/src/fee.rs)
+
 Le feu vert mainnet demande deux vérifications distinctes.
 
 1. Avant l’ouverture des dépôts, vérifier la provenance des fonds et les soldes disponibles du déployeur, du relais et du compte de maintenance. Exécuter une recharge, un premier envoi et un retrait avec des fonds de test, vérifier le montant net reçu et constater zéro lamport débité au fondateur. Les frais d’exploitation transitent par des comptes communs à l’activité du protocole pour éviter un virement public du payeur vers le relais à chaque envoi.
