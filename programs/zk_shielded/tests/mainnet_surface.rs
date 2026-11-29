@@ -28,10 +28,10 @@ use solana_transaction::Transaction;
 use solana_transaction_error::TransactionError;
 
 /// The v2 value pool: in both builds.
-const V2: [&str; 15] = [
+const V2: [&str; 18] = [
     "vp_init_era", "vp_open_tree", "vp_deposit", "vp_deposit_envelope", "vp_flush", "vp_checkpoint", "vp_stage_write", "vp_vjs",
     "vp_reserve", "vp_expire_reservation", "vp_expire_lease", "vp_pause", "vp_brake", "vp_config_propose",
-    "vp_config_apply",
+    "vp_config_apply", "vp_init_fee_reserve", "vp_refill_relayer", "vp_transfer_config_authority",
 ];
 /// Gated out of the mainnet build.
 const OUT: [&str; 33] = [

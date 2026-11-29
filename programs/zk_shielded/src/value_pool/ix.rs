@@ -22,6 +22,8 @@ type Ai<'info> = AccountInfo<'info>;
 pub mod migrate;
 #[path = "reserve.rs"]
 pub mod reserve;
+#[path = "fee_reserve.rs"]
+pub mod fee_reserve;
 
 fn pda(seeds: &[&[u8]]) -> (Pubkey, u8) {
     Pubkey::find_program_address(seeds, &crate::ID)
@@ -54,7 +56,8 @@ fn chk_cfg(ai: &Ai, era: u64) -> Result<()> {
 fn cfg_era(ai: &Ai) -> Result<u64> {
     require!(ai.owner == &crate::ID, VpError::Account);
     let d = ai.try_borrow_data()?;
-    require!(d.len() == CFG_SIZE && &d[0..8] == M_CFG, VpError::Account);
+    require!(d.len() == CFG_SIZE || (d.len() == CFG_FEE_RESERVE_SIZE && &d[CFG_SIZE..] == M_FEE_RESERVE), VpError::Account);
+    require!(&d[0..8] == M_CFG, VpError::Account);
     let era = rd(&d, 8);
     drop(d);
     chk_cfg(ai, era)?;
@@ -281,7 +284,7 @@ fn tvl_check(c: &[u8], add: u64) -> Result<()> {
 // ------------------------------------------------------------------- deposit
 
 /// rem: [config (w), vault (w), pot (w), queue (w), current tree (w), next tree (w), instructions sysvar, system,
-/// TREASURY_AUTHORITY (w, only when the deposit fee is nonzero)]. The log carries the value credited to the vault.
+/// fee destination (w, only when the deposit fee is nonzero)]. The log carries the value credited to the vault.
 /// For a net envelope the signed fee is separate and the note funds both its face value and the private send fee.
 pub fn deposit<'info>(signer: &Ai<'info>, rem: &[Ai<'info>], door: u64, expected_fee: Option<u64>, x: [u64; 4]) -> Result<()> {
     require!(rem.len() >= 8, VpError::Account);
@@ -320,9 +323,13 @@ pub fn deposit<'info>(signer: &Ai<'info>, rem: &[Ai<'info>], door: u64, expected
     pay(signer, vault, system, value)?;
     pay(signer, pot, system, KAPPA)?;
     if fee > 0 {
-        let treasury = rem.get(8).ok_or(error!(VpError::Account))?;
-        require!(*treasury.key == crate::fee::TREASURY_AUTHORITY, VpError::Account);
-        pay(signer, treasury, system, fee)?;
+        let destination = rem.get(8).ok_or(error!(VpError::Account))?;
+        if config.data_len() == CFG_FEE_RESERVE_SIZE {
+            fee_reserve::check(destination, era)?;
+        } else {
+            require!(*destination.key == crate::fee::TREASURY_AUTHORITY, VpError::Account);
+        }
+        pay(signer, destination, system, fee)?;
     }
     let (seq, idx, leaf);
     {
@@ -1090,6 +1097,18 @@ pub fn pause_convert<'info>(signer: &Ai<'info>, rem: &[Ai<'info>], preimage: [u8
     require!(stored_key(&c, C_AUTH) == *signer.key, VpError::Authority);
     require!(hashv(&[&preimage[..]]).to_bytes() == rd32(&c, C_PAUSE_HEAD), VpError::PausePreimage);
     wr32(&mut c, C_PAUSE_HEAD, &pause_commit(&preimage, &brake_head));
+    Ok(())
+}
+
+/// The incoming authority signs alongside the current one. Only the authority field moves.
+pub fn transfer_config_authority(authority: &Ai, rem: &[Ai]) -> Result<()> {
+    require!(rem.len() == 2, VpError::Account);
+    let (config, next) = (&rem[0], &rem[1]);
+    cfg_era(config)?;
+    let mut c = config.try_borrow_mut_data()?;
+    require!(stored_key(&c, C_AUTH) == *authority.key && next.is_signer && next.key != authority.key, VpError::Authority);
+    require!(rd(&c, C_PEND_AT) == 0, VpError::ConfigInvariant);
+    wr32(&mut c, C_AUTH, &next.key.to_bytes());
     Ok(())
 }
 

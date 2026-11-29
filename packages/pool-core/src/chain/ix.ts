@@ -47,6 +47,7 @@ export const pdas = {
   config: (era: bigint) => pda([utf8('p01v2-config'), u64le(era)]),
   vault: (era: bigint) => pda([utf8('p01v2-vault'), u64le(era)]),
   pot: (era: bigint) => pda([utf8('p01v2-pot'), u64le(era)]),
+  feeReserve: (era: bigint) => pda([utf8('p01v2-fee-reserve'), u64le(era)]),
   acc: (era: bigint) => pda([utf8('p01v2-acc'), u64le(era)]),
   tree: (era: bigint, g: number) => pda([utf8('p01v2-tree'), u64le(era), u32le(g)]),
   stage: (submitter: PublicKey) => pda([utf8('p01v2-stage'), submitter.toBytes()]),
@@ -62,6 +63,8 @@ export const pdas = {
 export interface PoolAccounts {
   /** A live account read includes the funding terms of the current era. */
   netEnvelopeDeposits?: boolean;
+  /** Enabled once the era's authority installs its immutable public deposit-fee reserve. */
+  feeReserveActive?: boolean;
   era: bigint;
   queue: PublicKey;
   cptable: PublicKey;
@@ -119,7 +122,9 @@ function depositInstructions(signer: PublicKey, pa: PoolAccounts, door: bigint, 
     s(signer), w(pdas.config(pa.era)), w(pdas.vault(pa.era)), w(pdas.pot(pa.era)), w(pa.queue),
     w(pdas.tree(pa.era, pa.currentTree)), w(pdas.tree(pa.era, pa.currentTree + 1)), r(SYSVAR_INSTRUCTIONS_PUBKEY), r(SystemProgram.programId),
   ];
-  if ((expectedFee ?? pa.depositFeeBps ?? 0n) > 0n) keys.push(w(TREASURY_AUTHORITY));
+  if ((expectedFee ?? pa.depositFeeBps ?? 0n) > 0n) {
+    keys.push(w(expectedFee !== undefined && pa.feeReserveActive ? pdas.feeReserve(pa.era) : TREASURY_AUTHORITY));
+  }
   return [
     ComputeBudgetProgram.setComputeUnitLimit({ units: DEPOSIT_CU }),
     ComputeBudgetProgram.setComputeUnitPrice({ microLamports: DEPOSIT_CU_PRICE_MICROLAMPORTS }),

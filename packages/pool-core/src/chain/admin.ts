@@ -90,6 +90,12 @@ export function vpConfigApply(signer: PublicKey, era: bigint): TransactionInstru
   return new TransactionInstruction({ programId: ZK_SHIELDED, keys: [s(signer), w(pdas.config(era))], data: Buffer.from(disc('vp_config_apply')) });
 }
 
+/** Both parties sign the change of the era's configuration authority. */
+export function vpTransferConfigAuthority(current: PublicKey, next: PublicKey, era: bigint): TransactionInstruction {
+  const keys = [s(current), w(pdas.config(era)), { pubkey: next, isSigner: true, isWritable: false }];
+  return new TransactionInstruction({ programId: ZK_SHIELDED, keys, data: Buffer.from(disc('vp_transfer_config_authority')) });
+}
+
 /** the live params block and the pending one, the treasury share and the deposit fee of a config account */
 export function readConfigParams(cfg: Uint8Array): { params: bigint[]; pending: bigint[]; pendingSlot: bigint; treasuryShare: bigint; depositFeeBps: bigint } {
   const at = (o: number) => readU64le(cfg, o);

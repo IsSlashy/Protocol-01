@@ -988,6 +988,12 @@ pub mod zk_shielded {
     pub fn vp_deposit_envelope<'info>(ctx: Context<'_, '_, 'info, 'info, VpCtx<'info>>, face: u64, expected_fee: u64, x: [u64; 4]) -> Result<()> {
         value_pool::ix::deposit(&ctx.accounts.signer.to_account_info(), ctx.remaining_accounts, face, Some(expected_fee), x)
     }
+    pub fn vp_init_fee_reserve<'info>(ctx: Context<'_, '_, 'info, 'info, VpCtx<'info>>, target_lamports: u64) -> Result<()> {
+        value_pool::ix::fee_reserve::init(&ctx.accounts.signer.to_account_info(), ctx.remaining_accounts, target_lamports)
+    }
+    pub fn vp_refill_relayer<'info>(ctx: Context<'_, '_, 'info, 'info, VpCtx<'info>>) -> Result<()> {
+        value_pool::ix::fee_reserve::refill(ctx.remaining_accounts)
+    }
     pub fn vp_flush<'info>(ctx: Context<'_, '_, 'info, 'info, VpCtx<'info>>) -> Result<()> {
         value_pool::ix::flush(&ctx.accounts.signer.to_account_info(), ctx.remaining_accounts)
     }
@@ -1022,6 +1028,10 @@ pub mod zk_shielded {
     }
     pub fn vp_config_propose<'info>(ctx: Context<'_, '_, 'info, 'info, VpCtx<'info>>, params: [u64; 32], treasury_share: u64, deposit_fee_bps: u64) -> Result<()> {
         value_pool::ix::config_propose(&ctx.accounts.signer.to_account_info(), ctx.remaining_accounts, params, treasury_share, deposit_fee_bps)
+    }
+    /// Both the outgoing and incoming authorities approve the same handover.
+    pub fn vp_transfer_config_authority<'info>(ctx: Context<'_, '_, 'info, 'info, VpCtx<'info>>) -> Result<()> {
+        value_pool::ix::transfer_config_authority(&ctx.accounts.signer.to_account_info(), ctx.remaining_accounts)
     }
     pub fn vp_config_apply<'info>(ctx: Context<'_, '_, 'info, 'info, VpCtx<'info>>) -> Result<()> {
         value_pool::ix::config_apply(&ctx.accounts.signer.to_account_info(), ctx.remaining_accounts)

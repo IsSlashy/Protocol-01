@@ -14,7 +14,7 @@ function budget(...args) {
 const profile = ['--profile', 'envelopes-v61'];
 // Illustrative operator settings. The production worker's default stop-loss is tested separately.
 const settings = [...profile, '--check', '--deployment-fees', '1000000', '--stop-loss', '20000000'];
-const launchAndCrank = ['--launch-funds', '8511635760', '--crank-funds', '50000000'];
+const launchAndCrank = ['--launch-funds', '8591534000', '--crank-funds', '50000000'];
 
 test('historical defaults and overrides remain available', () => {
   const defaults = budget();
@@ -29,16 +29,17 @@ test('zero external capital reports the entire shortfall and fails the funding c
   assert.match(dryRun.stdout, /^Relais \| 15021887920 \| 0 \| 15021887920$/m);
   const check = budget(...settings);
   assert.equal(check.status, 1);
-  assert.match(check.stdout, /^Lancement \| 8511635760 \| 0 \| 8511635760$/m);
+  assert.match(check.stdout, /975360 lamports de loyer/);
+  assert.match(check.stdout, /^Lancement \| 8591534000 \| 0 \| 8591534000$/m);
   assert.match(check.stdout, /Besoin par flux 46680160/);
   assert.match(check.stdout, /immobilise 21457920 lamports supplémentaires/);
   assert.match(check.stdout, /^Relais \| 68138080 \| 0 \| 68138080$/m);
   assert.match(check.stdout, /^Crank \| 50000000 \| 0 \| 50000000$/m);
-  assert.match(check.stdout, /avant toute affectation \| 8629773840/);
+  assert.match(check.stdout, /avant toute affectation \| 8709672080/);
 });
 
 test('a settled 1 SOL top-up at 1% creates only 10,000,000 available lamports', () => {
-  const check = budget(...settings, ...launchAndCrank, '--reserve-funds', '10000000');
+  const check = budget(...settings, ...launchAndCrank, '--fee-reserve-available', '10000000', '--fee-reserve-target', '68138080');
   assert.equal(check.status, 1);
   assert.match(check.stdout, /réserve au fonctionnement \| 58138080/);
   assert.match(check.stdout, /avant toute affectation \| 68138080/);
@@ -51,7 +52,14 @@ test('unassigned reserve cannot pay a transaction or cover launch costs', () => 
   assert.match(unassigned.stdout, /avant toute affectation \| 68138080/);
   const noLaunch = budget(...settings, '--reserve-funds', '9999999999');
   assert.equal(noLaunch.status, 1);
-  assert.match(noLaunch.stdout, /réserve au fonctionnement \| 8511635760/);
+  assert.match(noLaunch.stdout, /réserve au fonctionnement \| 8591534000/);
+});
+
+test('the on-chain fee reserve can cover only its relayer and never over its immutable target', () => {
+  const capped = budget(...settings, '--launch-funds', '8591534000', '--fee-reserve-available', '500000000', '--fee-reserve-target', '68138080');
+  assert.equal(capped.status, 1);
+  assert.match(capped.stdout, /versement possible 68138080/);
+  assert.match(capped.stdout, /réserve au fonctionnement \| 50000000/);
 });
 
 test('the check passes only with fees budgeted and all three payers funded', () => {

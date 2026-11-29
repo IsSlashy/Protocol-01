@@ -6,6 +6,7 @@
 import { PublicKey, type Connection } from '@solana/web3.js';
 import { readU64le } from '../felt';
 import { pdas, vjsPriorityFee, type VjsBudget } from '../chain/ix';
+import { feeReserveActive } from '../chain/feeReserve';
 import { paramsFromConfig } from '../chain/poolChain';
 import { isNetEnvelopePool } from '../fixedEnvelope';
 import type { RelayerPoolView } from './checks';
@@ -76,6 +77,7 @@ export async function readPoolAccounts(conn: Connection, era: bigint): Promise<i
     era, queue: new PublicKey(cfg.queue), cptable: new PublicKey(cfg.cptable), currentTree: cfg.currentTree,
     treasuryShare: cd.length >= 896 ? readU64le(cd, 888) : 0n,
     depositFeeBps: params.depositFeeBps, netEnvelopeDeposits: isNetEnvelopePool(params),
+    feeReserveActive: feeReserveActive(cd),
     vjsBudget: cfg.vjsBudget,
     nfTree: (g) => { const k = trees.get(g); if (!k) throw new Error(`nullifier tree of ${g} unknown`); return k; },
   };
