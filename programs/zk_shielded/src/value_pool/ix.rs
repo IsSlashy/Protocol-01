@@ -1092,6 +1092,8 @@ pub fn config_propose<'info>(signer: &Ai<'info>, rem: &[Ai<'info>], params: [u64
     require!(stored_key(&c, C_AUTH) == *signer.key, VpError::Authority);
     let cur = rd_params(&c, C_P);
     validate_params(&params, Some(cur[P_VMIN]))?;
+    // Outstanding envelope links promise a fixed net value after redemption.
+    require!(envelope_doors(&params) == envelope_doors(&cur), VpError::ConfigInvariant);
     validate_treasury_share(&params, treasury_share)?;
     validate_deposit_fee(&params, deposit_fee_bps)?;
     let now = u64::try_from(Clock::get()?.unix_timestamp).unwrap_or(0);

@@ -442,6 +442,15 @@ pub fn doors_for(f: u64, v_min: u64) -> ([u64; 10], usize) {
     (out, n)
 }
 
+// A separate opt-in era profile, encoded in the existing public deposit-door table.
+const ENVELOPE_DOORS: [u64; 10] = [
+    1_000_000_000, 5_000_000_000, 10_000_000_000, 20_000_000_000,
+    50_000_000_000, 100_000_000_000, 0, 0, 0, 0,
+];
+fn envelope_doors(p: &[u64; N_PARAMS]) -> bool {
+    p[P_NDOORS] == 6 && p[P_DOORS..] == ENVELOPE_DOORS
+}
+
 /// Every invariant of SD 7.5 and 7.6 on a parameter block. `era_vmin` is the
 /// era's fixed note minimum (None when the era opens).
 pub fn validate_params(p: &[u64; N_PARAMS], era_vmin: Option<u64>) -> Result<()> {
@@ -453,11 +462,13 @@ pub fn validate_params(p: &[u64; N_PARAMS], era_vmin: Option<u64>) -> Result<()>
     if let Some(vm) = era_vmin {
         require!(p[P_VMIN] == vm, VpError::ConfigInvariant);
     }
-    let (doors, n) = doors_for(p[P_F], p[P_VMIN]);
-    require!(p[P_NDOORS] as usize == n && n > 0, VpError::ConfigInvariant);
-    for i in 0..10 {
-        let want = if i < n { doors[i] } else { 0 };
-        require!(p[P_DOORS + i] == want, VpError::ConfigInvariant);
+    if envelope_doors(p) {
+        require!(p[P_ASSET] == 0 && p[P_F] == 650_000 && p[P_CNOTE] == 100_000_000_000 + p[P_F]
+            && p[P_CLAIMS] == 1 && ENVELOPE_DOORS[0] > p[P_F] + p[P_VMIN] + DEPOSIT_COST,
+            VpError::ConfigInvariant);
+    } else {
+        let (doors, n) = doors_for(p[P_F], p[P_VMIN]);
+        require!(n > 0 && p[P_NDOORS] == n as u64 && p[P_DOORS..] == doors, VpError::ConfigInvariant);
     }
     // WP10c (founder point 51): a window of two or three checkpoints (3 at launch: one missed checkpoint of the crank
     // no longer expires an edge proof)

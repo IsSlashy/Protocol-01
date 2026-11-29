@@ -13,6 +13,7 @@
     "./prover/worker": "./src/prover/worker.ts",
     "./guard": "./src/guard.ts",
     "./routing": "./src/routing.ts",
+    "./fixed-envelope": "./src/fixedEnvelope.ts",
     "./notes": "./src/notes.ts",
     "./vjs": "./src/vjs.ts",
     "./link-floor": "./src/linkFloor.ts",
