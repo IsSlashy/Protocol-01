@@ -81,7 +81,7 @@ describe('single-denomination envelope top-up', () => {
     expect(w.planDeposit).not.toHaveBeenCalled();
   });
 
-  it('tracks only the returned signature, starts an amber notice before signature, and leaves Send in place after the received notice fades', async () => {
+  it('moves the ferryman only on wallet milestones and leaves Send in place after arrival fades', async () => {
     vi.stubEnv('NEXT_PUBLIC_STYX_FIXED_ENVELOPES', '1');
     vi.useFakeTimers();
     try {
@@ -105,27 +105,48 @@ describe('single-denomination envelope top-up', () => {
       fireEvent.click(screen.getByRole('button', { name: t.envelopeConfirm }));
       const notice = screen.getByRole('status');
       expect(notice).toHaveAttribute('data-phase', 'pending');
-      expect(screen.getByRole('progressbar')).toHaveAttribute('value', '0');
+      expect(notice).toHaveAttribute('data-step', 'signing');
+      expect(notice).toHaveTextContent(t.envelopeInProgress);
+      expect(screen.queryByRole('progressbar')).toBeNull();
+      const poster = notice.querySelector('img')!;
+      expect(poster).toHaveAttribute('alt', '');
+      expect(poster).toHaveAttribute('src', '/styx/ferryman-poster.jpg');
+      expect(poster.closest('[aria-hidden="true"]')).toHaveStyle({ backgroundImage: 'url("/styx/calm-river.jpg")' });
+      const clip = notice.querySelector('video')!;
+      expect(clip).toHaveAttribute('src', '/styx/ferryman.mp4');
+      expect(clip).toHaveAttribute('playsinline');
+      expect(clip.muted).toBe(true);
+      expect(clip.loop).toBe(false);
+      Object.defineProperty(clip, 'paused', { value: false });
+      const pause = vi.spyOn(clip, 'pause').mockImplementation(() => {});
+      clip.currentTime = 4;
+      fireEvent.timeUpdate(clip);
+      expect(pause).toHaveBeenCalledOnce();
+      act(() => { vi.advanceTimersByTime(12_000); });
+      expect(notice).toHaveAttribute('data-step', 'signing');
       expect(w.depositStatus).not.toHaveBeenCalled();
       await act(async () => resolveSignature(signature));
       act(() => wake());
       expect(w.depositStatus).toHaveBeenCalledWith(signature);
-      expect(screen.getByRole('progressbar')).toHaveAttribute('value', '1');
+      expect(notice).toHaveAttribute('data-step', 'submitted');
       expect(screen.queryByRole('button', { name: en.v2.app.tabSend })).toBeNull();
       state = 'maturing';
       act(() => wake());
-      expect(screen.getByRole('progressbar')).toHaveAttribute('value', '2');
+      expect(notice).toHaveAttribute('data-step', 'maturing');
       expect(screen.getByText(t.envelopeEstimate.replace('{wait}', '2-3 min'))).toBeVisible();
       state = 'ready';
       act(() => wake());
       expect(notice).toBe(screen.getByRole('status'));
       expect(notice).toHaveAttribute('data-phase', 'ready');
+      expect(notice).toHaveAttribute('data-step', 'arrived');
+      expect(notice.querySelector('video')).toBeNull();
       expect(notice).toHaveTextContent(t.envelopeReceived);
       expect(screen.getByText(t.netReady.replace('{face}', '1').replace('{reserve}', '0.00065'))).toBeVisible();
       const send = screen.getByRole('button', { name: en.v2.app.tabSend });
       act(() => { vi.advanceTimersByTime(5000); });
       expect(notice).toBeInTheDocument();
       expect(notice).toHaveAttribute('data-dismissed', 'true');
+      expect(screen.getByText(t.netReady.replace('{face}', '1').replace('{reserve}', '0.00065'))).toBeVisible();
       expect(screen.getByRole('button', { name: en.v2.app.tabSend })).toBe(send);
       expect(onSend).not.toHaveBeenCalled();
       expect(w.send).not.toHaveBeenCalled();
@@ -133,6 +154,39 @@ describe('single-denomination envelope top-up', () => {
       expect(onSend).toHaveBeenCalledOnce();
       expect(w.send).not.toHaveBeenCalled();
     } finally { vi.useRealTimers(); }
+  });
+
+  it('uses the poster under reduced motion, follows preference changes and keeps the receipt when the clip fails', async () => {
+    vi.stubEnv('NEXT_PUBLIC_STYX_FIXED_ENVELOPES', '1');
+    const preference = new EventTarget() as MediaQueryList & { matches: boolean };
+    Object.defineProperty(preference, 'matches', { writable: true, value: true });
+    const off = vi.spyOn(preference, 'removeEventListener');
+    const originalMatchMedia = window.matchMedia;
+    window.matchMedia = () => preference;
+    try {
+      const w = { ...wallet(), poolParams: () => envelopeParams };
+      const view = renderWith(<FreeAmountTopUp />, w);
+      fireEvent.change(screen.getByRole('combobox'), { target: { value: '1000000000' } });
+      await act(async () => fireEvent.click(screen.getByRole('button', { name: t.envelopeConfirm })));
+      const notice = screen.getByRole('status');
+      expect(notice.querySelector('img')).toHaveAttribute('src', '/styx/ferryman-poster.jpg');
+      expect(notice.querySelector('video')).toBeNull();
+      expect(screen.getByText(t.envelopeSubmittedBody)).toBeVisible();
+      function setReduced(value: boolean) {
+        act(() => { preference.matches = value; preference.dispatchEvent(new Event('change')); });
+      }
+      setReduced(false);
+      expect(notice.querySelector('video')).toHaveAttribute('src', '/styx/ferryman.mp4');
+      setReduced(true);
+      expect(notice.querySelector('video')).toBeNull();
+      setReduced(false);
+      fireEvent.error(notice.querySelector('video')!);
+      expect(notice.querySelector('video')).toBeNull();
+      expect(notice.querySelector('img')).toHaveAttribute('src', '/styx/ferryman-poster.jpg');
+      expect(w.deposit).toHaveBeenCalledOnce();
+      view.unmount();
+      expect(off).toHaveBeenCalledWith('change', expect.any(Function));
+    } finally { window.matchMedia = originalMatchMedia; }
   });
 
   it('retries sync without depositing again; an old net credit of 0.99 SOL stays distinct from a 1 SOL face', async () => {
@@ -156,6 +210,7 @@ describe('single-denomination envelope top-up', () => {
     await act(async () => fireEvent.click(screen.getByRole('button', { name: t.envelopeConfirm })));
     expect(screen.getByRole('alert')).toHaveTextContent(en.v2.app.syncFailedNetwork);
     expect(screen.getByRole('status')).toHaveAttribute('data-phase', 'paused');
+    expect(screen.getByRole('status').querySelector('video')).toBeNull();
     expect(screen.queryByRole('button', { name: en.v2.app.tabSend })).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: en.v2.app.syncRetry }));
     expect(w.resync).toHaveBeenCalledOnce();

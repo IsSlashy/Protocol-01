@@ -1,43 +1,65 @@
-.notice {
-  display: flex;
-  align-items: center;
-  gap: 0.6rem;
-  min-height: 2.75rem;
-  padding: 0.6rem 0.85rem;
-  color: #f8cb75;
-  background: #302718;
-  border: 1px solid #775e30;
-  border-radius: 0.65rem;
-  transition: opacity 300ms ease, visibility 300ms;
+.crossing {
+  overflow: hidden;
+  border: 1px solid #3e3e3a;
+  border-radius: 0.7rem;
+  color: #f6f4ec;
+  background: #0b0b0a;
+  transition: opacity 450ms ease, visibility 450ms;
 }
-.notice[data-phase="ready"] {
-  color: #96e6ad;
-  background: #152c1c;
-  border-color: #356c45;
-}
-.notice[data-dismissed="true"] {
+
+.crossing[data-dismissed="true"] {
   opacity: 0;
   visibility: hidden;
 }
-.icon {
-  width: 1.2rem;
-  height: 1.2rem;
-  flex-shrink: 0;
+
+.river {
+  position: relative;
+  isolation: isolate;
+  height: clamp(6.5rem, 21vw, 8.5rem);
+  background-position: center 64%;
+  background-size: cover;
 }
-.notice[data-phase="pending"] .icon {
-  animation: spin 1.2s linear infinite;
+
+.route {
+  position: absolute;
+  inset: 0 min(18%, 4.5rem);
 }
-.progress, .complete {
+
+.boat {
+  position: absolute;
+  left: 0;
+  bottom: 1%;
+  width: clamp(4.5rem, 28vw, 8rem);
+  height: 100%;
+  transform: translateX(-50%);
+  mix-blend-mode: screen;
+  transition: left 800ms ease-in-out;
+}
+
+.crossing[data-step="submitted"] .boat { left: 27%; }
+.crossing[data-step="maturing"] .boat { left: 60%; }
+.crossing[data-step="arrived"] .boat { left: 100%; }
+
+.boat img, .boat video {
+  position: absolute;
+  inset: 0;
   width: 100%;
-  accent-color: #e5b557;
+  height: 100%;
+  object-fit: contain;
 }
-.complete {
-  accent-color: #73cc91;
+
+.caption {
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+  padding: 0.5rem 0.85rem 0.65rem;
+  margin: 0;
+  line-height: 1.35;
+  font-size: 0.875rem;
+  font-weight: 600;
 }
-@keyframes spin {
-  to { transform: rotate(360deg); }
-}
+
 @media (prefers-reduced-motion: reduce) {
-  .notice { transition: none; }
-  .notice[data-phase="pending"] .icon { animation: none; }
+  .crossing, .boat { transition: none; }
+  .boat video { display: none; }
 }
