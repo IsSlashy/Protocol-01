@@ -8,6 +8,10 @@
  */
 
 const PREFIX = "styx-claim:";
+export const RECIPIENT_CLAIM_PREFIX = "styx-sealed-claim:";
+export function isRecipientClaimFragment(text: string): boolean {
+  return text.startsWith(RECIPIENT_CLAIM_PREFIX);
+}
 const LINK_BYTES = 1 + 8 + 64 + 64 + 32 + 8 + 32 + 32 + 32;
 const AT_V = 1;
 const AT_TEXP = 1 + 8 + 64 + 64 + 32;

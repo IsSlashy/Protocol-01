@@ -12,6 +12,7 @@ import { errorKey, isBackupRefusal } from "@/lib/pay-v2/errors";
 import { depositPieces, doorBudget, missingFor, scheduleSend, type Scheduled, type ScheduleState } from "@/lib/pay-v2/scheduled";
 import { depositFee, EXIT_SPREAD_SECONDS } from "@protocol-01/pool-core";
 import { linkMinimum } from "@protocol-01/pool-core/link-floor";
+import { ENVELOPE_DENOMINATIONS_SOL, envelopeClaimAmount, isEnvelopeDenominationSol, isFixedEnvelopePool } from "@protocol-01/pool-core/fixed-envelope";
 import { AmountField, countPhrase, formatWait, INPUT, LABEL, PRIMARY, WARN } from "./parts";
 import SetupDialog from "./SetupDialog";
 import { FreshBackupButton } from "./FreshBackup";
@@ -71,6 +72,7 @@ export default function FreeAmountSend({
   const [amountText, setAmountText] = useState(initialAmount ?? "");
   const [toText, setToText] = useState(initialTo ?? "");
   const [asLink, setAsLink] = useState(initialAsLink ?? false);
+  const [envelopeFace, setEnvelopeFace] = useState<number | null>(null);
   const [copied, setCopied] = useState(false);
   const [shared, setShared] = useState(false);
   const [discreetChosen, setDiscreetChosen] = useState(false);
@@ -88,10 +90,10 @@ export default function FreeAmountSend({
   // frame's r2 and r5 runs: a clean-up during the send cancelled its proof; here a wallet view replaced mid-send would)
   const sendingRef = useRef(false);
 
-  const params = useMemo(() => safe(() => wallet?.poolParams() ?? null), [wallet]);
   // The core's events (a deposit confirmed, a note ready, a payment landed) refresh the balance shown.
   const [tick, setTick] = useState(0);
   useEffect(() => wallet?.on(() => setTick((n) => n + 1)), [wallet]);
+  const params = useMemo(() => safe(() => wallet?.poolParams() ?? null), [wallet, tick]);
   // fix-2026-10-11 D1: the relayer was slow to answer the hand-over: still processing, never "unavailable"
   const [processing, setProcessing] = useState(false);
   useEffect(() => wallet?.on((e) => e.kind === "stillProcessing" && setProcessing(true)), [wallet]);
@@ -107,22 +109,31 @@ export default function FreeAmountSend({
   const parsed = parseRecipient(toText);
   // A payment link (WP10e point 63) needs no recipient: the wallet draws the link's one-time key.
   const byLink = asLink;
+  const envelopeProfileRequested = process.env.NEXT_PUBLIC_STYX_FIXED_ENVELOPES === "1";
+  const envelopePool = params?.a !== undefined && isFixedEnvelopePool({ ...params, a: params.a });
+  const fixedEnvelope = byLink && (envelopeProfileRequested || envelopePool);
+  const canIssueEnvelope = envelopeProfileRequested && envelopePool && process.env.NODE_ENV !== "production"
+    && typeof window !== "undefined" && ["localhost", "127.0.0.1", "[::1]"].includes(window.location.hostname);
+  const gross = fixedEnvelope && canIssueEnvelope && envelopeFace !== null && params
+    ? safe(() => envelopeClaimAmount(envelopeFace, params)) : null;
+  const paymentText = fixedEnvelope ? (gross === null ? "" : formatSol(gross)) : amountText;
   const recipient: Payee | null = byLink ? { kind: "claim" } : parsed;
   const toAddress = recipient?.kind === "address";
   const limits = {
+    cap: fixedEnvelope ? params?.C_note : undefined,
     fee: params?.F ?? 0n,
     // privacy-2026-11 fix 10: a payment link carries at least the link minimum, so its claim keeps something after F
     min: toAddress ? (params?.V_exit ?? 0n) : byLink && params ? linkMinimum(params) : (params?.V_min ?? 0n),
     grid: toAddress ? EXIT_GRID_LAMPORTS : undefined,
   };
-  const any = checkFreeAmount(amountText, { ...limits, spendable: null });
+  const any = checkFreeAmount(paymentText, { ...limits, spendable: null });
   const needsSetup = !!setup && safe(() => setup.state()) !== "ready";
   // Hotfix 2026-10-07: until the first sync of an open balance ends, its notes read as empty, so nothing is planned
   // (a plan would offer a deposit the user may not need); the screen says it waits.
   const syncWait = !needsSetup && !!wallet?.syncState && safe(() => wallet.syncState!().everSynced) !== true;
   // Above the private balance with a wallet to deposit from: no refusal, a scheduled send (point 21).
   const short = !syncWait && any.ok && spendable !== null && any.lamports + limits.fee > spendable && !!wallet && !!depositor;
-  const check = short || syncWait ? any : checkFreeAmount(amountText, { ...limits, spendable });
+  const check = short || syncWait ? any : checkFreeAmount(paymentText, { ...limits, spendable });
   const missing = short && any.ok ? missingFor({ amount: any.lamports, fee: limits.fee, ready: spendable ?? 0n, maturing }) : 0n;
   // Max (founder 2026-10-07): the private balance less the fee, on the 0.0001 SOL grid for a withdrawal
   const maxAmount = (() => {
@@ -240,7 +251,8 @@ export default function FreeAmountSend({
   }
 
   const discreet = verdict === "discreet" || (verdict === "send" && discreetChosen);
-  const canSend = !!wallet && !!prepared && !!usable && !held && !sending && !alert && !blocked && !diluted;
+  const canSend = !!wallet && !!prepared && !!usable && (!fixedEnvelope || prepared.plan === usable)
+    && !held && !sending && !alert && !blocked && !diluted;
 
   // Point 84 (founder 2026-10-07): a held own withdrawal leaves at the latest 12 minutes after the click. The
   // core's withdraw waits for the exit guard until a time limit it draws (8 to 12 minutes); nothing is proved or sent
@@ -274,7 +286,7 @@ export default function FreeAmountSend({
   }
 
   async function submit() {
-    if (!wallet || !prepared || !usable || held || sending) return;
+    if (!wallet || !prepared || !canSend) return;
     setSending(true);
     onBusyChange?.(true);
     setError(null);
@@ -460,6 +472,7 @@ export default function FreeAmountSend({
             setCopied(false);
             setShared(false);
             setAmountText("");
+            setEnvelopeFace(null);
             setToText("");
           }}
         >
@@ -476,7 +489,27 @@ export default function FreeAmountSend({
     <div className="card min-w-0 space-y-4 p-4" data-testid="v2-send-card">
       <p className="font-display text-sm text-p01-text">{t("v2.send.title")}</p>
       {!wallet && <p className="text-xs text-p01-text-muted">{t("v2.send.notConnected")}</p>}
-      <AmountField
+      {fixedEnvelope && <div>
+        <label htmlFor="p01-envelope-face" className={LABEL}>{t("v2.send.envelopeFace")}</label>
+        <select id="p01-envelope-face" className={INPUT} value={envelopeFace ?? ""}
+          disabled={busy || !canIssueEnvelope} onChange={event => {
+            const face = Number(event.target.value);
+            setEnvelopeFace(isEnvelopeDenominationSol(face) ? face : null);
+          }}>
+          <option value="">{t("v2.send.envelopeChoose")}</option>
+          {ENVELOPE_DENOMINATIONS_SOL.map(face => <option key={face} value={face}
+            disabled={!canIssueEnvelope || !params || safe(() => envelopeClaimAmount(face, params)) === null}>{face} SOL</option>)}
+        </select>
+        {canIssueEnvelope && params && <p className="mt-1 text-xs text-p01-text-muted">
+          {t("v2.send.envelopeLimit").replace("{cap}", formatSol(params.C_note))}
+        </p>}
+        {gross !== null && params && <p className="mt-1 text-xs text-p01-text-muted">
+          {t("v2.send.envelopeNet").replace("{face}", String(envelopeFace)).replace("{gross}", formatSol(gross)).replace("{fee}", formatSol(params.F))}
+        </p>}
+        {(!canIssueEnvelope || (envelopeFace !== null && gross === null) || alert) &&
+          <p role="alert" className={WARN}>{alert ?? t("v2.send.envelopeUnavailable")}</p>}
+      </div>}
+      {!fixedEnvelope && <AmountField
         id="p01-v2-amount"
         label={t("v2.send.amountLabel")}
         value={amountText}
@@ -484,8 +517,8 @@ export default function FreeAmountSend({
         alert={alert}
         disabled={busy}
         onChange={setAmountText}
-      />
-      {maxAmount !== null && (
+      />}
+      {!fixedEnvelope && maxAmount !== null && (
         <button
           type="button"
           onClick={() => setAmountText(formatSol(maxAmount))}
@@ -543,7 +576,7 @@ export default function FreeAmountSend({
         {(byLink || !toText.trim() || parsed?.kind === "address") && (
           <button
             type="button"
-            onClick={() => setAsLink(!byLink)}
+            onClick={() => { setEnvelopeFace(null); setAsLink(!byLink); }}
             disabled={busy}
             className="mt-1.5 text-xs text-p01-text-muted underline underline-offset-2 hover:text-p01-cyan disabled:opacity-50"
             data-testid="v2-by-link"
@@ -697,7 +730,7 @@ export default function FreeAmountSend({
       )}
       {prepared && !sending && <p className="text-xs text-p01-cyan">{t("v2.send.ready")}</p>}
 
-      {feeOnly && !running && maxAmount !== null && (
+      {feeOnly && !fixedEnvelope && !running && maxAmount !== null && (
         <div className={WARN} data-testid="v2-fee-only">
           <p>{t("v2.send.feeOnly").replace("{amount}", formatSol(maxAmount))}</p>
           <button type="button" className="btn-secondary mt-2 px-3 py-1 text-xs" onClick={() => setAmountText(formatSol(maxAmount))}>

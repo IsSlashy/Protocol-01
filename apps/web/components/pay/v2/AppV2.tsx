@@ -139,7 +139,8 @@ export default function AppV2(props: {
           {/* Two cards, side by side from 768px: ask for a payment, claim a link. */}
           <div className="styx-receive-grid">
             <RequestBlock inlineNotice={false} />
-            <ClaimBlock slot={slot} initialLink={openedLink} inlineNotice={false} />
+            <ClaimBlock key={props.owner?.toBase58() ?? "words"} slot={slot} initialLink={openedLink}
+              v1Identity={props.v1Identity} inlineNotice={false} />
           </div>
         </div>
       )}

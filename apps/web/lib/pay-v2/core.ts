@@ -119,6 +119,8 @@ export interface BalanceView {
 }
 
 export interface PoolParamsView {
+  a?: bigint;
+  claimsOn?: boolean;
   F: bigint;
   V_min: bigint;
   V_exit: bigint;

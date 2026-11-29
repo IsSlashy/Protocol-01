@@ -18,6 +18,7 @@ import { decodeStatic, encodeStatic, staticKeys } from '../staticAddr';
 import { depositFunder, PoolReplica, SyncError, type SyncedEvent, type TxMeta } from '../sync';
 import { guardSend, type GuardInput, type GuardVerdict, type PoolDeposit, type PoolExit } from '../guard';
 import { routeSend } from '../routing';
+import { isEnvelopeClaimAmount, isFixedEnvelopePool } from '../fixedEnvelope';
 import { drawIndex, oneDoorReach, planTopUp, SPREAD_MAX_S, SPREAD_MIN_S, topUpChoices, twoDoorReach } from '../topup';
 import { moveAmount } from '../moveAmount';
 import { encodeMigration, encodeSweep, migrationPda } from '../migrate';
@@ -1161,6 +1162,9 @@ export function createStyxWallet(deps: StyxWalletDeps) {
     /** Route, plan inputs and run the guard; nothing leaves the device. */
     planPayment(o: { to: PayTo; amountLamports: bigint; source?: 'v2-balance' | 'public-wallet' | 'v1-note' | 'auto'; requestSeenAt?: number }): PaymentPlan {
       const p = need(params, 'params');
+      if (o.to.kind === 'claim' && isFixedEnvelopePool(p) && !isEnvelopeClaimAmount(o.amountLamports, p)) {
+        throw new PlanError('envelope-amount', 'Select a supported net envelope value and include the claim fee.');
+      }
       // privacy-2026-11 fix 10: a link payment carries at least the link minimum, so its claim keeps a note after F
       if (o.to.kind === 'claim' && o.amountLamports < linkMinimum(p)) throw new PlanError('link-minimum', `a payment link carries at least ${linkMinimum(p)} lamports, so its claim keeps something after the fee`);
       const notes = ownNotes();

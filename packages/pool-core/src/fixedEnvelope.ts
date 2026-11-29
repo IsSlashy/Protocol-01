@@ -22,7 +22,14 @@ export function envelopeClaimAmount(faceSol: number, params: { F: bigint; C_note
   return amount;
 }
 
-export function isFixedEnvelopePool(p: { a: bigint; claimsOn?: boolean; F: bigint; C_note: bigint; doors: readonly bigint[] }): boolean {
+/** Checks the gross claim embedded in a note without rounding partial SOL. */
+export function isEnvelopeClaimAmount(amount: bigint, params: { F: bigint; C_note: bigint }): boolean {
+  const net = amount - params.F;
+  return amount <= params.C_note && net > 0n && net % LAMPORTS_PER_SOL === 0n &&
+    isEnvelopeDenominationSol(Number(net / LAMPORTS_PER_SOL));
+}
+
+export function isFixedEnvelopePool(p: { a?: bigint; claimsOn?: boolean; F: bigint; C_note: bigint; doors: readonly bigint[] }): boolean {
   return p.a === 0n && p.claimsOn === true && p.F === F && p.C_note === ENVELOPE_NOTE_CAP &&
     p.doors.length === ENVELOPE_FUNDING_DOORS.length &&
     ENVELOPE_FUNDING_DOORS.every((door, index) => p.doors[index] === door);
