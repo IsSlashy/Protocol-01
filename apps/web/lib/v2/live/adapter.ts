@@ -490,7 +490,7 @@ export async function liveWallet(o: {
         if (!p) throw new Error("no pool parameters yet");
         // verify8 L1 (2026-10-18): the deposit fee too, else the screens count a door at its face value (the funding
         // tab's "stays" line, /app's deposit-fee notices)
-        return { F: p.F, V_min: p.V_min, V_exit: p.V_exit, C_note: p.C_note, doors: p.doors, depositFeeBps: p.depositFeeBps };
+        return { a: p.a, claimsOn: p.claimsOn, F: p.F, V_min: p.V_min, V_exit: p.V_exit, C_note: p.C_note, doors: p.doors, depositFeeBps: p.depositFeeBps };
       },
       planPayment(x) {
         return core.planPayment(x as Parameters<StyxWallet["planPayment"]>[0]) as unknown as PaymentPlan;

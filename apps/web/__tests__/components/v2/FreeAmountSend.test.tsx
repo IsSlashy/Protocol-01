@@ -7,6 +7,7 @@ import SendForm from '@/components/pay/SendForm';
 import { PayV2Context } from '@/lib/pay-v2/wire';
 import type { GuardVerdict, PaymentPlan, PreparedPayment, StyxWalletView } from '@/lib/pay-v2/core';
 import { formatSol } from '@/lib/pay-v2/amount';
+import { ENVELOPE_FUNDING_DOORS, ENVELOPE_NOTE_CAP } from '@protocol-01/pool-core/fixed-envelope';
 import type { Asset, ChainStealthAdapter } from '@/lib/privacy/chains/types';
 
 /**
@@ -70,6 +71,73 @@ const toField = () => screen.getByLabelText(s.toLabel);
 const sendButton = () => screen.getByRole('button', { name: new RegExp(`^(${s.button}|${s.buttonDiscreet})$`) });
 
 afterEach(() => vi.unstubAllEnvs());
+
+function envelopeWallet(guard = SEND) {
+  const w = fakeWallet({}, guard);
+  const params = w.poolParams();
+  const balance = w.balance();
+  w.poolParams = () => ({ ...params, a: 0n, claimsOn: true, C_note: ENVELOPE_NOTE_CAP, doors: ENVELOPE_FUNDING_DOORS });
+  w.balance = () => ({ ...balance, totalLamports: 101_000_000_000n, v2: { ...balance.v2, ready: 101_000_000_000n, lamports: 101_000_000_000n } });
+  return w;
+}
+
+describe('fixed-denomination payment links', () => {
+  it('offers all 24 net amounts, covers the claim fee, and sends the maximum through the existing link route', async () => {
+    vi.stubEnv('NEXT_PUBLIC_STYX_FIXED_ENVELOPES', '1');
+    const w = envelopeWallet();
+    renderSend(w);
+    fireEvent.change(amountField(), { target: { value: '0.4' } });
+    fireEvent.click(screen.getByRole('button', { name: s.linkInstead }));
+    const select = screen.getByRole('combobox', { name: s.envelopeFace }) as HTMLSelectElement;
+    expect(Array.from(select.options).slice(1).map(o => Number(o.value))).toEqual([
+      1, 2, 3, 4, 5, 10, 15, 20, 25, 30, 35, 40, 45, 50, 55, 60, 65, 70, 75, 80, 85, 90, 95, 100,
+    ]);
+    expect(screen.queryByLabelText(s.amountLabel)).toBeNull();
+    expect(w.planPayment).not.toHaveBeenCalled();
+    fireEvent.change(select, { target: { value: '100' } });
+    const gross = 100_000_650_000n;
+    expect(w.planPayment).toHaveBeenCalledWith({ to: { kind: 'claim' }, amountLamports: gross, source: 'auto' });
+    expect(screen.getByText(s.envelopeNet.replace('{face}', '100').replace('{gross}', '100.00065').replace('{fee}', '0.00065'))).toBeVisible();
+    await waitFor(() => expect(sendButton()).toBeEnabled());
+    await act(async () => fireEvent.click(sendButton()));
+    expect(w.send).toHaveBeenCalledWith(expect.objectContaining({ plan: expect.objectContaining({ amount: gross, to: { kind: 'claim' } }) }), { mode: 'immediate' });
+  });
+
+  it('keeps a private payment on hold and restores a free address draft when leaving link mode', async () => {
+    vi.stubEnv('NEXT_PUBLIC_STYX_FIXED_ENVELOPES', '1');
+    const w = envelopeWallet({ ...SEND, verdict: 'hold', waitSeconds: 60 });
+    renderSend(w);
+    fireEvent.change(amountField(), { target: { value: '0.4' } });
+    fireEvent.click(screen.getByRole('button', { name: s.linkInstead }));
+    fireEvent.change(screen.getByRole('combobox'), { target: { value: '1' } });
+    await screen.findByTestId('v2-guard-hold');
+    expect(sendButton()).toBeDisabled();
+    expect(w.prepare).not.toHaveBeenCalled();
+    expect(w.send).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: s.linkBack }));
+    expect(amountField()).toHaveValue('0.4');
+    expect(screen.queryByRole('combobox')).toBeNull();
+  });
+
+  it('does not plan or prove when the pool profile is absent, mismatched or enabled without a local opt-in', () => {
+    const locked = fakeWallet();
+    locked.poolParams = () => { throw new Error('unavailable'); };
+    for (const [flag, w] of [['1', locked], ['1', fakeWallet()], ['0', envelopeWallet()]] as const) {
+      vi.stubEnv('NEXT_PUBLIC_STYX_FIXED_ENVELOPES', flag);
+      const view = renderSend(w);
+      fireEvent.change(amountField(), { target: { value: '1' } });
+      fireEvent.click(screen.getByRole('button', { name: s.linkInstead }));
+      expect(screen.getByRole('combobox')).toBeDisabled();
+      expect(screen.queryByLabelText(s.amountLabel)).toBeNull();
+      expect(screen.getByRole('alert')).toHaveTextContent(s.envelopeUnavailable);
+      fireEvent.change(screen.getByRole('combobox'), { target: { value: '100' } });
+      expect(sendButton()).toBeDisabled();
+      expect(w.planPayment).not.toHaveBeenCalled();
+      expect(w.prepare).not.toHaveBeenCalled();
+      view.unmount();
+    }
+  });
+});
 
 describe('the free amount send', () => {
   it('a wallet view replaced while a send runs never cancels the payment the send holds (sdkv2-2026-10-17)', async () => {
@@ -414,6 +482,16 @@ describe('the scheduled send across a reload (founder point 22)', () => {
 
 describe('SendForm and the switch', () => {
   const props = { adapter: { quoteFees: () => ({ networkFee: 0.000005, protocolFee: 0, minSend: 0.002, estTime: '~10s', approvals: 1 }) } as unknown as ChainStealthAdapter, asset: { symbol: 'SOL', chain: 'solana' } as unknown as Asset, meta: null, owner: null };
+
+  it('opens the fixed-envelope amount picker from the ordinary Send form only in link mode', () => {
+    vi.stubEnv('NEXT_PUBLIC_STYX_V2', '1');
+    vi.stubEnv('NEXT_PUBLIC_STYX_FIXED_ENVELOPES', '1');
+    render(<PayV2Context.Provider value={{ wallet: envelopeWallet(), depositSigner: null }}><SendForm {...props} /></PayV2Context.Provider>);
+    expect(screen.queryByRole('combobox', { name: s.envelopeFace })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: s.linkInstead }));
+    expect(screen.getByRole('combobox', { name: s.envelopeFace })).toBeEnabled();
+    expect(screen.queryByLabelText(s.amountLabel)).toBeNull();
+  });
 
   it('ON: the free amount field replaces the note picker', () => {
     vi.stubEnv('NEXT_PUBLIC_STYX_V2', '1');
