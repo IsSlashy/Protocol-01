@@ -275,15 +275,25 @@ export default function FreeAmountSend({
   // The plan's whole input as one string, so the plan is redone only when the payment itself changes.
   // a running scheduled send carries the payment alone: no second, direct plan once its deposit lands
   const planKey = check.ok && recipient && !alert && !short && !syncWait && !scheduled && (!envelopeProfile || (canIssueEnvelope && spendable !== null)) ? JSON.stringify({ a: check.lamports.toString(), to: recipient, ...(fixedEnvelope && selectedEnvelope ? { envelopeNoteId: selectedEnvelope.id } : {}) }) : null;
-  const planned = useMemo((): { plan: PaymentPlan } | { error: string } | null => {
-    if (!wallet || !planKey) return null;
+  const planRequest = useMemo(() => wallet && planKey ? { wallet, planKey, envelopeProfile, guardCheck } : null,
+    [wallet, planKey, envelopeProfile, guardCheck]);
+  const [assessment, setAssessment] = useState<{
+    request: NonNullable<typeof planRequest>;
+    result: { plan: PaymentPlan } | { error: string };
+  } | null>(null);
+  // The SDK notifies wallet subscribers synchronously while planning. Run it after React commits.
+  useEffect(() => {
+    if (!planRequest) { setAssessment(null); return; }
+    const { wallet, planKey, envelopeProfile } = planRequest;
     const { a, to, envelopeNoteId } = JSON.parse(planKey) as { a: string; to: Payee; envelopeNoteId?: string };
     try {
-      return { plan: wallet.planPayment({ to, amountLamports: BigInt(a), source: envelopeProfile ? "v2-balance" : "auto", ...(envelopeNoteId !== undefined ? { envelopeNoteId } : {}) }) };
+      const plan = wallet.planPayment({ to, amountLamports: BigInt(a), source: envelopeProfile ? "v2-balance" : "auto", ...(envelopeNoteId !== undefined ? { envelopeNoteId } : {}) });
+      setAssessment({ request: planRequest, result: { plan } });
     } catch (e) {
-      return { error: t(errorKey(e, "generic")) };
+      setAssessment({ request: planRequest, result: { error: errorKey(e, "generic") } });
     }
-  }, [wallet, planKey, envelopeProfile, t, guardCheck]);
+  }, [planRequest]);
+  const planned = assessment && assessment.request === planRequest ? assessment.result : null;
 
   const planFailed = planned !== null && "error" in planned;
   useEffect(() => {
@@ -797,7 +807,7 @@ export default function FreeAmountSend({
           {t("v2.send.syncWait")}
         </p>
       )}
-      {planned && "error" in planned && <p className="text-sm text-p01-red">{t("v2.send.planError").replace("{reason}", planned.error)}</p>}
+      {planned && "error" in planned && <p className="text-sm text-p01-red">{t("v2.send.planError").replace("{reason}", t(planned.error))}</p>}
       {plan && plan.route.route !== "v2" && <p className={WARN}>{t("v2.send.refused")}</p>}
 
       {!envelopeProfile && usable && usable.guard.notice && (
