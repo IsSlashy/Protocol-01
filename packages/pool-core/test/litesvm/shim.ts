@@ -23,7 +23,7 @@ import { expect } from 'vitest';
 import { namedCuLimit, txKind, type IxLike } from '../../src/chain/cuLimits.js';
 
 export interface BridgeIx { p: string; a: [string, boolean, boolean][]; d: string }
-export interface ExecResult { ok: boolean; err?: string; logs: string[]; cu: number; slot: number; unix: number }
+export interface ExecResult { ok: boolean; err?: string; logs: string[]; cu: number; slot: number; unix: number; preBalances?: number[]; postBalances?: number[] }
 
 export class Bridge {
   private proc: ChildProcessWithoutNullStreams;
@@ -61,7 +61,7 @@ export class Bridge {
   close() { this.proc.kill(); }
 }
 
-interface Landed { sig: string; slot: number; unix: number; ok: boolean; err?: string; logs: string[]; keys: string[]; legacy: unknown | null; fee: number; v1?: unknown | null; cu?: number; kind?: string; limit?: number | null; ixs?: BridgeIx[]; bytes?: number | null }
+interface Landed extends Pick<ExecResult, 'preBalances' | 'postBalances'> { sig: string; slot: number; unix: number; ok: boolean; err?: string; logs: string[]; keys: string[]; legacy: unknown | null; fee: number; v1?: unknown | null; cu?: number; kind?: string; limit?: number | null; ixs?: BridgeIx[]; bytes?: number | null }
 
 const SYSTEM = '11111111111111111111111111111111';
 
@@ -212,6 +212,8 @@ export async function startShim(bridge: Bridge): Promise<Shim> {
     const sig = sigOverride ?? (d.sig === bs58.encode(new Uint8Array(64)) ? bs58.encode(Buffer.from(`synthetic-${++counter}`.padEnd(64, '.'))) : d.sig);
     const k = cuRow(d.ixs, r, { env: d.v1 ? 'v1' : d.legacy ? 'legacy' : 'other', bytes: d.bytes ?? null });
     const l: Landed = { sig, slot: r.slot, unix: r.unix, ok: r.ok, err: r.err, logs: r.logs, keys: d.keys, legacy: d.legacy, fee: 5_000 * d.header.s, v1: d.v1 ?? null, cu: r.cu, kind: k.kind, limit: k.limit, ixs: d.ixs, bytes: d.bytes ?? null };
+    l.preBalances = r.preBalances;
+    l.postBalances = r.postBalances;
     landed.push(l); bySig.set(sig, l);
     for (const [id, s] of subs) {
       if (s.kind === 'sig' && s.key === sig) {
@@ -225,12 +227,12 @@ export async function startShim(bridge: Bridge): Promise<Shim> {
     return l;
   }
   async function exec(payer: string, ixs: BridgeIx[]) {
-    const r = await bridge.call<ExecResult>('exec', { payer, ixs });
     // the same message compiled as a legacy transaction, so getTransaction serves it to the mirror like any other
     const m = new Transaction({ feePayer: new PublicKey(payer), blockhash: PublicKey.default.toBase58(), lastValidBlockHeight: 0 })
       .add(...ixs.map((ix) => new TransactionInstruction({ programId: new PublicKey(ix.p), keys: ix.a.map(([k, sg, wr]) => ({ pubkey: new PublicKey(k), isSigner: sg, isWritable: wr })), data: Buffer.from(ix.d, 'base64') })))
       .compileMessage();
     const keys = m.accountKeys.map((k) => k.toBase58());
+    const r = await bridge.call<ExecResult>('exec', { payer, ixs, balanceKeys: keys });
     const legacy = { accountKeys: keys, recentBlockhash: m.recentBlockhash, header: m.header, instructions: m.instructions.map((i) => ({ ...i, stackHeight: null })) };
     const l = await record({ sig: bs58.encode(new Uint8Array(64)), payer, ixs, keys, header: { s: m.header.numRequiredSignatures, rs: 0, ru: 0 }, legacy }, r);
     return { ...r, sig: l.sig };
@@ -274,7 +276,7 @@ export async function startShim(bridge: Bridge): Promise<Shim> {
             const c = await bridge.call<{ slot: number; unix: number }>('clock');
             return (await record(d, { ok: false, err: `InstructionError(${bad.i}, Custom(${bad.code}))`, logs: [`host Ed25519 precompile check: instruction ${bad.i} refused with ${bad.code}`], cu: 0, slot: c.slot, unix: c.unix })).sig;
           }
-          const r = await bridge.call<ExecResult>('exec', { payer: d.payer, ixs: d.ixs });
+          const r = await bridge.call<ExecResult>('exec', { payer: d.payer, ixs: d.ixs, balanceKeys: d.keys });
           return (await record(d, r)).sig;
         } finally {
           if (real) inFlight.delete(d.sig);
@@ -303,7 +305,7 @@ export async function startShim(bridge: Bridge): Promise<Shim> {
         return {
           slot: l.slot, blockTime: l.unix, version: l.v1 ? 1 : 'legacy',
           transaction: { signatures: [l.sig], message: parsed ? { accountKeys: l.keys.map((k, i) => ({ pubkey: k, signer: i === 0, writable: true, source: 'transaction' })), instructions: (l.ixs ?? []).map(parsedIx) } : l.v1 ?? l.legacy },
-          meta: { err: l.ok ? null : { InstructionError: l.err }, fee: l.fee, logMessages: l.logs, preBalances: l.keys.map(() => 0), postBalances: l.keys.map(() => 0), innerInstructions: [], loadedAddresses: { writable: [], readonly: [] }, preTokenBalances: [], postTokenBalances: [], rewards: [], status: l.ok ? { Ok: null } : { Err: l.err }, computeUnitsConsumed: 0 },
+          meta: { err: l.ok ? null : { InstructionError: l.err }, fee: l.fee, logMessages: l.logs, preBalances: l.preBalances ?? l.keys.map(() => 0), postBalances: l.postBalances ?? l.keys.map(() => 0), innerInstructions: [], loadedAddresses: { writable: [], readonly: [] }, preTokenBalances: [], postTokenBalances: [], rewards: [], status: l.ok ? { Ok: null } : { Err: l.err }, computeUnitsConsumed: 0 },
         };
       }
       case 'getVersion': return { 'solana-core': 'litesvm-bridge', 'feature-set': 0 };

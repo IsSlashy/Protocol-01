@@ -91,10 +91,19 @@ fn handle(svm: &mut LiteSVM, r: &Value) -> Value {
             let n = msg.header.num_required_signatures as usize;
             let tx = Transaction { signatures: vec![Signature::default(); n], message: msg };
             let c: Clock = svm.get_sysvar();
-            match svm.send_transaction(tx) {
+            // Preserve the RPC message order, including keys resolved from lookup tables.
+            let keys: Vec<Address> = r["balanceKeys"].as_array().into_iter().flatten().map(addr).collect();
+            let balances = |vm: &LiteSVM| -> Vec<u64> {
+                keys.iter().map(|key| vm.get_balance(key).unwrap_or(0)).collect()
+            };
+            let before = balances(svm);
+            let mut result = match svm.send_transaction(tx) {
                 Ok(m) => json!({ "ok": true, "logs": m.logs, "cu": m.compute_units_consumed, "slot": c.slot, "unix": c.unix_timestamp }),
                 Err(f) => json!({ "ok": false, "err": format!("{:?}", f.err), "logs": f.meta.logs, "cu": f.meta.compute_units_consumed, "slot": c.slot, "unix": c.unix_timestamp }),
-            }
+            };
+            result["preBalances"] = json!(before);
+            result["postBalances"] = json!(balances(svm));
+            result
         }
         "v1_note" => v1_note(svm, r),
         op => json!({ "error": format!("unknown op {op}") }),
