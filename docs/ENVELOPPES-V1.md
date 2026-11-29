@@ -8,7 +8,7 @@ Le parcours reprend la forme de la V1. La dépense se règle avec le vérificate
 
 | Opération | Ce que l’essai vérifie |
 | --- | --- |
-| Alimenter le pool | Les portes de dépôt publiques acceptent 1, 5, 10, 20, 50 ou 100 SOL. Un solde privé déjà alimenté sert à plusieurs paiements. |
+| Alimenter le pool | Le profil actuel accepte un dépôt public de 1, 2, 3, 4, 5, 10, 20, 50 ou 100 SOL. Chaque dépôt crée une note privée après les frais. Un pool ouvert avec les six montants historiques les conserve jusqu’à l’application de la nouvelle configuration. |
 | Envoyer | En paiement direct, le test constate un débit de 3,00065 SOL pour 3 SOL crédités. Avec un lien à réclamer pour le même montant, les deux opérations ont chacune des frais de 0,00065 SOL, soit au minimum 3,00130 SOL de solde privé disponible. Ce calcul porte sur les frais du protocole entre soldes privés. |
 | Recevoir | Le lien partagé contient le paiement chiffré pour l’adresse hybride du destinataire. Trois enveloppes créditent successivement 1, 3 et 100 SOL au même destinataire. Son solde privé atteint 104 SOL. L’expéditeur connaît le secret de l’enveloppe qu’il a créée. |
 | Retirer | Le destinataire retire exactement 100 SOL vers une nouvelle adresse Solana. Il paie les frais avec le reste de son solde. |
