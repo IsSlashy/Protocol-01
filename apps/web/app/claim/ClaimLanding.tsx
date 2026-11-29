@@ -5,7 +5,7 @@ import { useConnection } from "@solana/wallet-adapter-react";
 import { useLocale, useT } from "@/i18n";
 import StyxScene from "../_styx/StyxScene";
 import { formatSol } from "@/lib/pay-v2/amount";
-import { claimLinkFromFragment, readClaimLink, slotsToSeconds } from "@/lib/pay-v2/claimLink";
+import { claimLinkFromFragment, isRecipientClaimFragment, readClaimLink, slotsToSeconds } from "@/lib/pay-v2/claimLink";
 import { formatWait } from "@/components/pay/v2/parts";
 import { KEPT_CLAIM, keepInEntry, keptInEntry } from "@/lib/pay-v2/keptFragment";
 import { LAUNCH_FLOORS, mergeCredit } from "@protocol-01/pool-core/link-floor";
@@ -67,6 +67,17 @@ export default function ClaimLanding({ go }: { go?: (url: string) => void }) {
   let body;
   if (link === undefined) {
     body = null;
+  } else if (link && isRecipientClaimFragment(link)) {
+    body = (
+      <div className="styx-claim-words" data-state="sealed">
+        <h1 className="styx-h1 styx-claim-title">{t("v2.claim.sealedTitle")}</h1>
+        <p className="styx-claim-line">{t("v2.claim.sealedOpen")}</p>
+        <button type="button" className="styx-btn styx-claim-button"
+          onClick={() => (go ?? ((url: string) => window.location.assign(url)))(`/app#claim=${encodeURIComponent(link)}`)}>
+          {t("v2.claimPage.button")}
+        </button>
+      </div>
+    );
   } else if (!link || !info || expired || tooSmall) {
     const kind = !link ? "empty" : !info ? "invalid" : expired ? "expired" : "tooSmall";
     body = (

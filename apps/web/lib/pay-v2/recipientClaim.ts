@@ -1,18 +1,12 @@
 import { decryptNote, encryptNote } from '../privacy/pool/noteCrypto';
-import { readClaimLink } from './claimLink';
-
-const PREFIX = 'styx-sealed-claim:';
+import { readClaimLink, RECIPIENT_CLAIM_PREFIX as PREFIX } from './claimLink';
+export { isRecipientClaimFragment } from './claimLink';
 const maxFragmentLength = 4096;
 
 function isSettlementClaim(text: string): boolean {
   return (
     text.length < 512 && /^styx-claim:[A-Za-z0-9_-]+$/.test(text) && readClaimLink(text) !== null
   );
-}
-
-/** Recognize the fragment before passing any payment data to a URL shortener or claim parser. */
-export function isRecipientClaimFragment(text: string): boolean {
-  return text.startsWith(PREFIX);
 }
 
 /** Pass the returned ciphertext to claimShareUrl. The sender constructed the underlying bearer claim. */

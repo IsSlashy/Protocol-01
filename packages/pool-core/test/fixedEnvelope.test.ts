@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { launchParams } from '../src/chain/admin';
 import { DEFAULT_POOL_PARAMS, F, LAMPORTS_PER_SOL } from '../src/constants';
-import { ENVELOPE_DENOMINATIONS_SOL, ENVELOPE_FUNDING_DOORS, ENVELOPE_NOTE_CAP, envelopeClaimAmount, isEnvelopeDenominationSol, isFixedEnvelopePool } from '../src/fixedEnvelope';
+import { ENVELOPE_DENOMINATIONS_SOL, ENVELOPE_FUNDING_DOORS, ENVELOPE_NOTE_CAP, envelopeClaimAmount, isEnvelopeClaimAmount, isEnvelopeDenominationSol, isFixedEnvelopePool } from '../src/fixedEnvelope';
 
 describe('fixed envelope era', () => {
   const profile = { ...DEFAULT_POOL_PARAMS, claimsOn: true, C_note: ENVELOPE_NOTE_CAP, doors: ENVELOPE_FUNDING_DOORS };
@@ -10,11 +10,14 @@ describe('fixed envelope era', () => {
     expect(ENVELOPE_DENOMINATIONS_SOL).toEqual(faces);
     for (const face of faces) {
       expect(envelopeClaimAmount(face, profile) - F).toBe(BigInt(face) * LAMPORTS_PER_SOL);
+      expect(isEnvelopeClaimAmount(envelopeClaimAmount(face, profile), profile)).toBe(true);
     }
     for (const value of [0, 1.5, 6, 101, Infinity, NaN]) {
       expect(() => envelopeClaimAmount(value, profile)).toThrow();
     }
     expect(isEnvelopeDenominationSol('1')).toBe(false);
+    expect(isEnvelopeClaimAmount(LAMPORTS_PER_SOL + F + 1n, profile)).toBe(false);
+    expect(isEnvelopeClaimAmount(6n * LAMPORTS_PER_SOL + F, profile)).toBe(false);
     expect(() => envelopeClaimAmount(100, DEFAULT_POOL_PARAMS)).toThrow();
   });
   it('recognizes only the native SOL profile with claims enabled and all funding doors in order', () => {

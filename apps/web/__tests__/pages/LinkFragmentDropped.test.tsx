@@ -52,6 +52,18 @@ afterEach(() => {
 });
 
 describe('/claim drops the link from the address bar', () => {
+  it('hands a sealed envelope to the wallet without opening it on the landing page', async () => {
+    const sealed = 'styx-sealed-claim:p01enc1:local-ciphertext-fixture';
+    window.history.replaceState(null, '', `/claim#${sealed}`);
+    const { default: ClaimLanding } = await import('@/app/claim/ClaimLanding');
+    const go = vi.fn();
+    render(<ClaimLanding go={go} />);
+    await screen.findByText(en.v2.claim.sealedTitle);
+    nowhereButTheEntry(sealed);
+    screen.getByRole('button', { name: c.button }).click();
+    expect(go).toHaveBeenCalledWith(`/app#claim=${encodeURIComponent(sealed)}`);
+    expect(screen.queryByTestId('claim-amount')).toBeNull();
+  });
   it('after mount the address holds no fragment; the claim still shows, and Claim opens /app with the link', async () => {
     const link = makeLink(500_000_000n, 10_000n);
     window.history.replaceState(null, '', `/claim#${link}`);

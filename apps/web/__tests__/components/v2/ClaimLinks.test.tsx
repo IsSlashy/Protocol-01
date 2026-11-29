@@ -48,6 +48,39 @@ const tb = en.v2.takeBack;
 
 afterEach(() => vi.clearAllMocks());
 
+describe('recipient-encrypted envelopes', () => {
+  const open = vi.hoisted(() => vi.fn());
+  vi.mock('@/lib/privacy/shieldClient', () => ({ openRecipientClaimForIdentity: open }));
+  const pool = () => ({ a: 0n, claimsOn: true, F: 650_000n, C_note: 100n * SOL + 650_000n,
+    V_min: 2_250_000n, V_exit: 1_600_000n, doors: [1n, 5n, 10n, 20n, 50n, 100n].map(v => v * SOL) });
+  const sealed = 'styx-sealed-claim:p01enc1:local-ciphertext-fixture';
+  it('opens with the selected identity, then claims only on confirmation', async () => {
+    const bearer = makeLink(3n * SOL + 650_000n, 9_000n);
+    const claim = vi.fn(async () => ({ planId: 'c', attempts: 1, slot: 5n, credited: 3n * SOL }));
+    open.mockResolvedValueOnce(bearer);
+    withCore({ wallet: wallet({ claim, poolParams: pool }), depositSigner: null },
+      <ClaimBlock slot={1n} v1Identity={async () => 'recipient'} initialLink={`https://example.test/claim#${sealed}`} />);
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: c.openEnvelope })));
+    expect(open).toHaveBeenCalledWith('recipient', sealed);
+    expect(claim).not.toHaveBeenCalled();
+    expect(document.body.innerHTML).not.toContain(bearer);
+    expect(screen.getByTestId('v2-claim-credit').textContent).toContain('3 SOL');
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: c.button })));
+    expect(claim).toHaveBeenCalledWith(bearer);
+    expect(window.location.href).not.toContain(bearer);
+  });
+  it('keeps the claim disabled when the selected identity cannot open the envelope', async () => {
+    const claim = vi.fn();
+    open.mockRejectedValueOnce(new Error());
+    withCore({ wallet: wallet({ claim, poolParams: pool }), depositSigner: null },
+      <ClaimBlock slot={1n} v1Identity={async () => 'another recipient'} initialLink={sealed} />);
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: c.openEnvelope })));
+    expect(screen.getByText(c.openError)).toBeTruthy();
+    expect(screen.getByRole('button', { name: c.button })).toHaveProperty('disabled', true);
+    expect(claim).not.toHaveBeenCalled();
+  });
+});
+
 describe('privacy-2026-11 fix 10: the claim card says what reaches the balance', () => {
   const params = () => ({ F: 650_000n, V_min: 2_250_000n, V_exit: 1_600_000n, C_note: 10n * SOL, doors: [] });
 

@@ -6,7 +6,8 @@ import { useT } from "@/i18n";
 import { usePayV2 } from "@/lib/pay-v2/wire";
 import { errorKey, isBackupRefusal } from "@/lib/pay-v2/errors";
 import { formatSol } from "@/lib/pay-v2/amount";
-import { readClaimLink, slotsToSeconds } from "@/lib/pay-v2/claimLink";
+import { claimLinkFromFragment, isRecipientClaimFragment, readClaimLink, slotsToSeconds } from "@/lib/pay-v2/claimLink";
+import { isFixedEnvelopePool } from "@protocol-01/pool-core/fixed-envelope";
 import { mergeCredit } from "@protocol-01/pool-core/link-floor";
 import { useShortLinkPaste } from "@/lib/pay-v2/shortLink";
 import { formatWait, INPUT, LABEL, PRIMARY, WARN } from "./parts";
@@ -39,6 +40,7 @@ const isUnlanded = (e: unknown) => typeof e === "object" && e !== null && (e as 
 export default function ClaimBlock(props: {
   slot: bigint | null;
   initialLink?: string | null;
+  v1Identity?: (() => Promise<string | null>) | null;
   /** off: the page around it says once what is not connected (/app Receive) */
   inlineNotice?: boolean;
 }) {
@@ -52,6 +54,8 @@ export default function ClaimBlock(props: {
     }
   })();
   const [text, setText] = useState(props.initialLink ?? "");
+  const [address, setAddress] = useState("");
+  const [opened, setOpened] = useState<{ sealed: string; claim: string } | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [done, setDone] = useState<bigint | null>(null);
@@ -72,13 +76,40 @@ export default function ClaimBlock(props: {
 
   // founder 2026-10-16: a pasted short link (/r#...) becomes the claim link it holds
   useShortLinkPaste(text, (payload) => payload.startsWith("styx-claim:") && setText(payload));
-  const link = text.trim() ? readClaimLink(text) : null;
+  const hashAt = text.indexOf("#");
+  const fragment = hashAt >= 0 ? claimLinkFromFragment(text.slice(hashAt)) : text.trim();
+  const sealed = fragment && isRecipientClaimFragment(fragment) ? fragment : null;
+  const link = sealed ? (opened?.sealed === sealed ? readClaimLink(opened.claim) : null) : readClaimLink(text);
+  const envelopePool = !!params && isFixedEnvelopePool(params);
   const expired = !!link && props.slot !== null && props.slot > link.tExp;
   const needsSetup = !!setup && safeState(setup) !== "ready";
   // what the claim credits (null until the pool's config is read); 0 = too small, nothing would be kept
   const credit = link && params ? mergeCredit(link.amount, params) : null;
   const tooSmall = credit === 0n;
   const canClaim = !!wallet?.claim && !!link && !expired && !tooSmall && !busy;
+
+  async function useEnvelopeIdentity(action: "address" | "open") {
+    if (busy || !props.v1Identity || !envelopePool) return;
+    setBusy(true);
+    setError(null);
+    try {
+      const meta = await props.v1Identity();
+      if (!meta) throw new Error();
+      const worker = await import("@/lib/privacy/shieldClient");
+      if (action === "address") {
+        const publicAddress = await worker.fetchNoteReceiveAddress(meta);
+        if (alive.current) setAddress(publicAddress);
+      } else if (sealed) {
+        const claim = await worker.openRecipientClaimForIdentity(meta, sealed);
+        if (!readClaimLink(claim)) throw new Error();
+        if (alive.current) setOpened({ sealed, claim });
+      }
+    } catch {
+      if (alive.current) setError(t(action === "open" ? "v2.claim.openError" : "v2.claim.identityError"));
+    } finally {
+      if (alive.current) setBusy(false);
+    }
+  }
 
   async function claim() {
     if (!wallet?.claim || !link || !canClaim) return;
@@ -131,6 +162,12 @@ export default function ClaimBlock(props: {
   return (
     <div className="card space-y-3 p-4" data-testid="v2-claim">
       <p className="font-display text-sm text-p01-text">{t("v2.claim.title")}</p>
+      {envelopePool && props.v1Identity && <div>
+        <button type="button" className="btn-secondary px-3 py-1 text-xs" disabled={busy}
+          onClick={() => void useEnvelopeIdentity("address")}>{t("v2.claim.showAddress")}</button>
+        {address && <textarea aria-label={t("v2.claim.showAddress")} className={INPUT}
+          value={address} readOnly onFocus={event => event.target.select()} />}
+      </div>}
       {wallet && !wallet.claim && props.inlineNotice !== false && <p className="text-xs text-p01-text-muted">{t("v2.claim.notConnected")}</p>}
       <div>
         <label htmlFor="p01-v2-claim" className={LABEL}>
@@ -141,6 +178,7 @@ export default function ClaimBlock(props: {
           value={text}
           onChange={(e) => {
             setText(e.target.value);
+            setOpened(null);
             setError(null);
           }}
           placeholder="styx-claim:…"
@@ -150,7 +188,12 @@ export default function ClaimBlock(props: {
           className={INPUT}
         />
       </div>
-      {text.trim() && !link && (
+      {sealed && !link && <div>
+        <p className="text-xs">{t(!envelopePool || !props.v1Identity ? "v2.claim.connectEnvelope" : "v2.claim.sealedOpen")}</p>
+        <button type="button" className="btn-secondary px-3 py-1 text-xs" disabled={busy || !envelopePool || !props.v1Identity}
+          onClick={() => void useEnvelopeIdentity("open")}>{t("v2.claim.openEnvelope")}</button>
+      </div>}
+      {text.trim() && !link && !sealed && (
         <p role="alert" className="text-xs text-p01-yellow">
           {t("v2.claim.invalid")}
         </p>
@@ -170,7 +213,7 @@ export default function ClaimBlock(props: {
           {t("v2.claim.tooSmall").replace("{fee}", formatSol(params.F)).replace("{min}", formatSol(params.V_min))}
         </p>
       )}
-      {link && !expired && !tooSmall && (
+      {link && !sealed && !expired && !tooSmall && (
         <p className={WARN} data-testid="v2-claim-bearer">
           {t("v2.claim.bearer")}
         </p>
