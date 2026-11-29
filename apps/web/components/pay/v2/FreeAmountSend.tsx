@@ -313,12 +313,9 @@ export default function FreeAmountSend({
   const strictRefusal = usable && refusal?.plan === usable ? refusal.guard : null;
   const guard = strictRefusal ?? usable?.guard;
   const verdict = guard?.verdict ?? null;
-  // Point 82 (founder 2026-10-07): the SENDER never waits. The core gives every send the verdict 'send', with the
-  // notice when the crowd is small (the receiver could match it by time); only the user's OWN withdrawal (to the
-  // connected wallet, an earlier exit wallet, or a deposit wallet or its funders) can still be held, and only it
-  // carries the exact-amount check and the shifted withdrawal (pool-core wallet/core.ts guardFor, linkChecks).
+  // The wallet marks low traffic as advisory for private envelopes. Public withdrawals use its stricter release rules.
   const strictBlocked = !!(envelopeProfile && usable && (strictRefusal || verdict !== "send" ||
-    guard?.notice || guard?.reasons.some(reason => reason.blocking) || usable.selfLink || usable.exactExit || usable.requestTime));
+    (toAddress && guard?.notice) || guard?.reasons.some(reason => reason.blocking) || usable.selfLink || usable.exactExit || usable.requestTime));
   const held = verdict === "hold" || strictBlocked;
   const reasons = new Set((guard?.reasons ?? []).filter(r => r.blocking).map(r => guardReasonCopy[r.code] ?? "unknown"));
   if (usable?.selfLink) reasons.add(usable.selfLink.kind === "funders-unknown" ? "unknownFunders" : "linkedAddress");
@@ -810,6 +807,9 @@ export default function FreeAmountSend({
       {planned && "error" in planned && <p className="text-sm text-p01-red">{t("v2.send.planError").replace("{reason}", t(planned.error))}</p>}
       {plan && plan.route.route !== "v2" && <p className={WARN}>{t("v2.send.refused")}</p>}
 
+      {envelopeProfile && !toAddress && usable?.guard.notice && !strictBlocked && (
+        <p className="text-xs text-p01-text-muted" data-testid="v2-guard-notice">{t("v2.send.envelopeLowTraffic")}</p>
+      )}
       {!envelopeProfile && usable && usable.guard.notice && (
         <p className="text-xs text-p01-text-muted" data-testid="v2-guard-notice">
           {t("v2.send.smallCrowd").replace("{entered}", countPhrase(t, usable.guard.crowd, "v2.send.enteredOne", "v2.send.enteredMany"))}
@@ -824,7 +824,7 @@ export default function FreeAmountSend({
         <div className={WARN} role="status" data-testid="v2-guard-hold">
           <p className="font-medium">{t("v2.send.strictHold")}</p>
           <ul className="mt-1 list-disc pl-4">{Array.from(reasons, key => <li key={key}>{t(`v2.guardReasons.${key}`)}</li>)}</ul>
-          <p className="mt-1">{t("v2.send.strictAvailability")}</p>
+          {toAddress && <p className="mt-1">{t("v2.send.strictAvailability")}</p>}
           <button type="button" className="btn-secondary mt-2" disabled={sending} onClick={() => {
             setError(null);
             wallet?.resync?.();

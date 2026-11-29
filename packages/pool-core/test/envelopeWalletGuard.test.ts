@@ -30,14 +30,17 @@ async function setup(before = 0) {
 }
 
 describe('fixed-envelope wallet release', () => {
-  it('keeps one eligible wallet and common-funded addresses on hold after the historical withdrawal deadline', async () => {
+  it('allows a private payment with a traffic warning and holds a public withdrawal even past the historical deadline', async () => {
     const { w, a, sync, address, internal, exit } = await setup();
     const fund = vi.fn();
     a.wal.connect(address);
-    for (const plan of [internal(), exit()]) {
-      expect(plan.guard).toMatchObject({ verdict: 'hold', crowd: 1 });
-      await expect(a.wal.prepare(plan, { confirmSelfLink: true, confirmExactExit: true })).rejects.toMatchObject({ name: 'GuardHoldError' });
-    }
+    const payment = internal();
+    expect(payment.guard).toMatchObject({ verdict: 'send', crowd: 1, notice: true, waitSeconds: 0 });
+    expect(payment.guard.reasons).toContainEqual(expect.objectContaining({ code: 'crowd', blocking: false }));
+    expect(payment.guard.reasons.some(reason => reason.blocking)).toBe(false);
+    const withdrawal = exit();
+    expect(withdrawal.guard).toMatchObject({ verdict: 'hold', crowd: 1 });
+    await expect(a.wal.prepare(withdrawal, { confirmSelfLink: true, confirmExactExit: true })).rejects.toMatchObject({ name: 'GuardHoldError' });
     await expect(a.wal.selfSubmit(internal(), { costsShown: true, fund, run: vi.fn() })).rejects.toMatchObject({ code: 'self-submit-disabled' });
     expect(fund).not.toHaveBeenCalled();
     await expect(a.wal.withdraw({ address, amountLamports: SOL, pollMs: 0 })).rejects.toMatchObject({ name: 'GuardHoldError' });
@@ -51,12 +54,13 @@ describe('fixed-envelope wallet release', () => {
 
   it('reevaluates timing and fresh funding, then blocks an already prepared payment when the live maturity changes', async () => {
     const { w, a, sync, internal, exit, source, funder, changeParams } = await setup(20);
-    const held = internal();
+    expect(internal().guard.reasons).toContainEqual(expect.objectContaining({ code: 'timing', blocking: false }));
+    const held = exit();
     expect(held.guard.reasons).toContainEqual(expect.objectContaining({ code: 'timing', blocking: true }));
     addPeers(w, 22);
     await sync();
     w.setClock(w.sim.unixTs - 260);
-    const futureOnly = internal();
+    const futureOnly = exit();
     expect(futureOnly.guard.verdict).toBe('hold');
     await expect(a.wal.prepare(futureOnly)).rejects.toMatchObject({ name: 'GuardHoldError' });
     expect(a.events.some(e => e.kind === 'proofStarted')).toBe(false);
@@ -99,8 +103,9 @@ describe('fixed-envelope wallet release', () => {
     const pp = await a.wal.prepare(internal());
     const ready = a.wal.balance().v2.ready;
     const before = w.requests.filter(r => r.url.includes('/relay') && r.body?.length).length;
-    const off = a.wal.on(e => { if (e.kind === 'backupWritten') changeParams({ maturitySeconds: 100_000 }); });
-    await expect(a.wal.send(pp)).rejects.toMatchObject({ name: 'GuardHoldError' });
+    const windowSlots = a.wal.poolParams().windowSlots;
+    const off = a.wal.on(e => { if (e.kind === 'backupWritten') changeParams({ windowSlots: windowSlots + 1 }); });
+    await expect(a.wal.send(pp)).rejects.toMatchObject({ code: 'pool-changed' });
     off();
     expect(w.requests.filter(r => r.url.includes('/relay') && r.body?.length)).toHaveLength(before);
     expect(a.wal.balance().v2.ready).toBe(ready);
@@ -110,7 +115,7 @@ describe('fixed-envelope wallet release', () => {
     expect(internal().guard.verdict).toBe('send');
   });
 
-  it('keeps claim and take-back openings recoverable when a link lacks current crowd evidence', async () => {
+  it('requires a verified checkpoint to claim and allows recovery after expiry with low traffic', async () => {
     const { w, a, sync } = await setup();
     addPeers(w, 25);
     await sync();
@@ -129,9 +134,8 @@ describe('fixed-envelope wallet release', () => {
     w.sim.slot = refund.tExp + 1n;
     w.sim.unixTs += 8 * 86_400;
     await sync();
-    const before = a.events.filter(e => e.kind === 'proofStarted' || e.kind === 'transactionSent').length;
-    await expect(a.wal.refundClaim(refund.id)).rejects.toMatchObject({ name: 'GuardHoldError' });
-    expect(a.events.filter(e => e.kind === 'proofStarted' || e.kind === 'transactionSent')).toHaveLength(before);
-    expect(a.wal.claimRefunds().some(e => e.id === refund.id && !e.refunded)).toBe(true);
+    const recovered = await a.wal.refundClaim(refund.id, { waitLandingMs: 15_000 });
+    expect(recovered.slot).toBeTruthy();
+    expect(a.wal.claimRefunds().some(e => e.id === refund.id && !e.refunded)).toBe(false);
   });
 });

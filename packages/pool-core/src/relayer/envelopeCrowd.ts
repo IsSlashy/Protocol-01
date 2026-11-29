@@ -38,7 +38,9 @@ export function envelopeDepositGroups(events: readonly SyncedEvent[], pool: Uint
 /** Caches the most recent public checkpoint query without retaining per-payment data. */
 export function envelopeCrowdCheck(replica: { events: SyncedEvent[] }, pool: Uint8Array) {
   let last: { key: string; end?: SyncedEvent; thresholdLeaf?: number } | undefined;
-  return (st: PublicBounds, timestamp: bigint, maturity: number): boolean => {
+  return (st: PublicBounds & Pick<Statement, 'vOut'>, timestamp: bigint, maturity: number): boolean => {
+    // The proof binds vOut. Only a public payout needs the independent-depositor floor.
+    if (st.vOut === 0n) return true;
     const key = [replica.events.length, st.tLo, timestamp, st.g, maturity].join('/');
     const end = replica.events[replica.events.length - 1];
     if (last?.key !== key || last.end !== end) {

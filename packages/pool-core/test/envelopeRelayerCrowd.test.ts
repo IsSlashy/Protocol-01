@@ -8,7 +8,7 @@ import { createMirror, decodeWindow, encodeWindow } from '../src/mirror';
 import { connectionMirrorRpc, memoryRecordStore, rpcEpochSource } from '../src/mirror/rpcSource';
 import { PoolReplica, type DepositAttribution, type SyncedEvent } from '../src/sync';
 import { MemoryStore } from '../src/vault';
-import { envelopeDepositGroups } from '../src/relayer/envelopeCrowd';
+import { envelopeCrowdCheck, envelopeDepositGroups } from '../src/relayer/envelopeCrowd';
 import { readRelayerView } from '../src/relayer/chainView';
 import { ENVELOPE_FUNDING_DOORS, ENVELOPE_NOTE_CAP } from '../src/fixedEnvelope';
 import { F } from '../src/constants';
@@ -29,6 +29,14 @@ function event(i: number): Dep {
   };
 }
 describe('public envelope deposit floor', () => {
+  it('admits zero public output with one group and still refuses a public payout at the same checkpoint', () => {
+    const check = envelopeCrowdCheck({ events: [event(0)] }, pool.toBytes());
+    const admission = (vOut: bigint) => check({ ...stmt, vOut }, BigInt(now), 60);
+    expect(admission(1_000_000_000n)).toBe(false);
+    expect(admission(0n)).toBe(true);
+    expect(admission(1n)).toBe(false);
+  });
+
   it('selects the guard from the on-chain config and refuses a fixed profile lacking any history provider', async () => {
     const data = Buffer.alloc(920);
     data.write('P1V2CFG');

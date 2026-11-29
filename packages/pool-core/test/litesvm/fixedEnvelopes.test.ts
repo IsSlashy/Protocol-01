@@ -22,6 +22,26 @@ describe('fixed envelope limits on the real pool', () => {
   }, 120_000);
   afterAll(async () => { await W?.close(); });
 
+  it('settles a direct 1 SOL envelope with a single depositor and credits its recipient', async () => {
+    const sender = makeWallet(W);
+    const receiver = makeWallet(W);
+    await sender.create();
+    await receiver.create();
+    const funder = await fund(W, Number(3n * SOL));
+    const signer = Keypair.generate();
+    await W.sendWire([SystemProgram.transfer({ fromPubkey: funder.publicKey, toPubkey: signer.publicKey, lamports: 2n * SOL })], [funder]);
+    await sender.deposit(SOL, { address: signer.publicKey.toBase58(), funders: async () => [funder.publicKey.toBase58()], sendDeposit: (door, x, fee) => W.depositAs(signer, door, x, fee) });
+    await checkpointAndSync(3, sender, receiver);
+    await sender.vault().restoreTest();
+    const envelope = sender.balance().v2.envelopes!.find(note => note.faceSol === 1)!;
+    const payment = sender.planPayment({ to: { kind: 'static', text: (await receiver.staticAddress()).text }, amountLamports: SOL, envelopeNoteId: envelope.id });
+    expect(payment.guard).toMatchObject({ verdict: 'send', crowd: 1, notice: true });
+    await sender.send(await sender.prepare(payment), { waitLandingMs: 120_000 });
+    await checkpointAndSync(3, sender, receiver);
+    expect(receiver.balance().v2.ready).toBe(SOL);
+    expect(sender.balance().v2.lamports).toBe(0n);
+  }, 180_000);
+
   it('credits 1, 3 and 100 SOL net, pays a fresh public address when eligible and holds a matching received amount', async () => {
     const sender = await walletWithNote(W, 100n * SOL);
     await sender.vault().restoreTest();

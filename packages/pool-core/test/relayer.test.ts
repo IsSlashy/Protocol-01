@@ -62,7 +62,8 @@ describe('relayer: principal goal (c) and M9', () => {
     const H = harness(() => view(reason === 'envelope-profile' ? { envelopeProfileMismatch: !sufficient } : { envelopeCrowd: () => sufficient }), true, {
       requireEnvelopeProfile: reason === 'envelope-profile', verifyProof: () => { proofs++; return true; },
     });
-    const sub = makeSub();
+    const statement = reason === 'envelope-crowd' ? { vOut: 1_000_000_000n } : {};
+    const sub = makeSub(statement);
     const id = jobIdOf(sub.statement);
     const body = encodeSubmission(sub);
     await H.relayer.submit('test', body); await H.relayer.idle();
@@ -72,7 +73,7 @@ describe('relayer: principal goal (c) and M9', () => {
     expect(H.relayer.status(id)).toMatchObject({ state: 'refused', reason });
     expect(proofs).toBe(0); expect(H.flows).toHaveLength(0);
     sufficient = true;
-    const deferred = makeSub({}, 'discreet');
+    const deferred = makeSub(statement, 'discreet');
     const deferredId = jobIdOf(deferred.statement);
     await H.relayer.submit('test', encodeSubmission(deferred)); await H.relayer.idle();
     expect(H.relayer.status(deferredId).state).toBe('discreet');
