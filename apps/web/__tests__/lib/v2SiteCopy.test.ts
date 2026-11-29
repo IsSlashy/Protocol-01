@@ -28,7 +28,7 @@ describe('v2site: the status, the figures and the wording rules', () => {
 
   it('says devnet, the launch date and no external audit wherever it gives the status', () => {
     for (const d of [en.v2site, fr.v2site]) {
-      for (const s of [d.status.body, d.footer.caveat, d.home.devnetShort, d.app.devnetBody, d.docs.statusBody]) {
+      for (const s of [d.status.body, d.footer.caveat, d.app.devnetBody, d.docs.statusBody]) {
         expect(s).toMatch(/devnet/i);
         expect(s).toMatch(/2026-10-07/);
         expect(s).toMatch(/externally audited|audit externe/i);
@@ -38,7 +38,7 @@ describe('v2site: the status, the figures and the wording rules', () => {
 
   it('the home and the app lines never say v1 or v2 (founder 2026-10-04)', () => {
     for (const d of [en.v2site, fr.v2site]) {
-      for (const s of [d.hero.desc3, d.home.devnetShort, d.app.devnetBody, d.footer.caveat, d.footer.changelog]) expect(s).not.toMatch(/\bv[12]\b/i);
+      for (const s of [d.hero.desc3, d.app.devnetBody, d.footer.caveat, d.footer.changelog]) expect(s).not.toMatch(/\bv[12]\b/i);
     }
   });
 

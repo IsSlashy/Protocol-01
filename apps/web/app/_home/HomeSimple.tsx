@@ -108,10 +108,10 @@ export default function HomeSimple() {
               <PayApp />
             </WalletProvider>
           </div>
-          <p className="styx-app-hero-warn styx-landing-app-warn">
+          {!isStyxV2() && <p className="styx-app-hero-warn styx-landing-app-warn">
             <span className="styx-app-hero-warn-tag">{t("pay.page.devnetTag")}</span>
-            {t(isStyxV2() ? "v2site.home.devnetShort" : "homeSimple.devnetShort")}
-          </p>
+            {t("homeSimple.devnetShort")}
+          </p>}
         </div>
       </section>
 

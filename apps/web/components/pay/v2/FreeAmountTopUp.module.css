@@ -1,6 +1,6 @@
 .crossing {
   overflow: hidden;
-  color: #f6f4ec;
+  color: var(--styx-fg, inherit);
   transition: opacity 450ms ease, visibility 450ms;
 }
 
@@ -21,8 +21,8 @@
 .water {
   position: absolute;
   inset: 0;
-  background-color: #8795a2;
-  background-size: 100% auto;
+  background-color: #687d8c;
+  background-size: max(100%, 38rem) auto;
   background-position: center 81%;
   background-blend-mode: screen;
   clip-path: inset(0 var(--remaining, 88%) 0 0 round 999px);
