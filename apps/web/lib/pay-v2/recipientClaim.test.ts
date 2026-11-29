@@ -8,7 +8,7 @@ import {
 import { clearPoolState, handlePoolRequest, setPoolSeed } from '../privacy/worker/poolHandlers';
 import { encryptNote } from '../privacy/pool/noteCrypto';
 import { claimLinkFromFragment, claimShareUrl, readClaimLink } from './claimLink';
-import { isRecipientClaimFragment, sealRecipientClaim } from './recipientClaim';
+import { isRecipientClaimAddress, isRecipientClaimFragment, sealRecipientClaim } from './recipientClaim';
 
 function settlementClaim(): string {
   return encodeClaimLink({
@@ -24,6 +24,23 @@ function settlementClaim(): string {
 }
 
 afterEach(clearPoolState);
+
+it('preflights the canonical address and both public keys before any payment is created', async () => {
+  setPoolSeed('receiver', randomBytes(64));
+  const { address } = await handlePoolRequest({ kind: 'poolNoteAddress', meta: 'receiver' });
+  expect(isRecipientClaimAddress(address)).toBe(true);
+  expect(isRecipientClaimAddress(address + '\n')).toBe(false);
+  const raw = Buffer.from(address.slice(6), 'base64');
+  const invalidX = Buffer.from(raw);
+  invalidX.fill(0, 0, 32);
+  const invalidKem = Buffer.from(raw);
+  invalidKem.fill(255, 32, 35);
+  for (const bytes of [invalidX, invalidKem]) {
+    const invalid = 'p01pq:' + bytes.toString('base64');
+    expect(isRecipientClaimAddress(invalid)).toBe(false);
+    expect(() => sealRecipientClaim(settlementClaim(), invalid)).toThrow('Invalid recipient address');
+  }
+});
 
 it('hands the original settlement claim to the intended V1 identity through a URL fragment', async () => {
   const signature = randomBytes(64);
