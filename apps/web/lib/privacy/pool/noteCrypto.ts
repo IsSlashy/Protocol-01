@@ -149,6 +149,28 @@ export function encryptNote(address: string, plaintext: Uint8Array): string {
  * Throws if the blob is not addressed to this wallet or is corrupted.
  */
 export function decryptNote(walletSeed: Uint8Array, blob: string): Uint8Array {
+  return openEncryptedNote(walletSeed, blob);
+}
+
+/** Reuse each recipient keypair only for the duration of one synchronous local scan. */
+export function withNoteDecryptionKeys<T>(scan: (decrypt: typeof decryptNote) => T): T {
+  const keysBySeed = new Map<Uint8Array, NoteEncryptionKeys>();
+  try {
+    return scan((seed, blob) => openEncryptedNote(seed, blob, keysBySeed));
+  } finally {
+    for (const keys of keysBySeed.values()) {
+      keys.x25519Sec.fill(0);
+      keys.kemSec.fill(0);
+    }
+    keysBySeed.clear();
+  }
+}
+
+function openEncryptedNote(
+  walletSeed: Uint8Array,
+  blob: string,
+  keysBySeed?: Map<Uint8Array, NoteEncryptionKeys>,
+): Uint8Array {
   const trimmed = blob.trim();
   if (!trimmed.startsWith(BLOB_PREFIX)) {
     throw new Error('Invalid encrypted note: missing p01enc1: prefix');
@@ -164,7 +186,11 @@ export function decryptNote(walletSeed: Uint8Array, blob: string): Uint8Array {
   const nonce = raw.slice(off, off += NONCE_LEN);
   const ct = raw.slice(off);
 
-  const keys = deriveNoteEncryptionKeys(walletSeed);
+  let keys = keysBySeed?.get(walletSeed);
+  if (!keys) {
+    keys = deriveNoteEncryptionKeys(walletSeed);
+    keysBySeed?.set(walletSeed, keys);
+  }
   const classicSecret = nacl.scalarMult(keys.x25519Sec, ephPub);
   const kemSecret = ml_kem768.decapsulate(kemCt, keys.kemSec);
   const key = hkdf(sha256, concatBytes(classicSecret, kemSecret), keys.x25519Pub, INFO_HYBRID, 32);

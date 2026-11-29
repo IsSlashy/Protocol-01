@@ -24,6 +24,7 @@
 
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { utf8ToBytes } from '@noble/hashes/utils.js';
+import nacl from 'tweetnacl';
 
 import { derivePoolSeedLegacy, derivePoolSeedSalted } from './seedDerivation';
 import {
@@ -305,6 +306,29 @@ describe('importing a received note', () => {
       spent: false,
       spentKnown: false,
     });
+  });
+
+  it('derives each needed keypair once per local scan and erases its secret afterwards', async () => {
+    const current = seal(shareable());
+    const older = seal(shareable({ leafIndex: LEAF + 1 }), createNoteEncryptionAddress(LEGACY_SEED));
+    const derive = vi.spyOn(nacl.box.keyPair, 'fromSecretKey');
+    try {
+      const scan = (blobs: string[]) => handlePoolRequest({ kind: 'poolScanLocal' as const, meta: META, blobs });
+      const result = await scan(['bad blob', current, older, current, older]);
+      expect(result.skipped).toBe(1);
+      expect(result.notes).toHaveLength(2);
+      expect(result.notes.find(note => note.leafIndex === LEAF)?.derivation).toBe(2);
+      expect(result.notes.find(note => note.leafIndex === LEAF + 1)?.derivation).toBe(1);
+      expect(derive).toHaveBeenCalledTimes(2);
+      for (const call of derive.mock.results) {
+        if (call.type !== 'return') throw new Error('Expected a derived keypair');
+        expect(call.value.secretKey).toEqual(new Uint8Array(32));
+      }
+      expect((await scan([current])).notes).toHaveLength(1);
+      expect(derive).toHaveBeenCalledTimes(3);
+    } finally {
+      derive.mockRestore();
+    }
   });
 
   it('carries the Merkle path through into the stored blob', async () => {

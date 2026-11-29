@@ -63,6 +63,7 @@ import {
   encryptNote,
   isEncryptedNoteBlob,
   isNoteEncryptionAddress,
+  withNoteDecryptionKeys,
 } from '../pool/noteCrypto';
 import type { StoredMerklePath } from '../pool/unshieldFromPath';
 import { recoverNotes, scanPoolForSeed, type RecoveredNote } from '../pool/poolNotes';
@@ -1759,16 +1760,30 @@ function requirePool(token: PoolToken, denomination: number): PoolConfig {
  */
 function handlePoolScanLocal(req: PoolScanLocalRequest): PoolScanLocalResponse {
   const candidates = seedsInSearchOrder(requireSeeds(req.meta));
+  return withNoteDecryptionKeys(decrypt => scanLocalBlobs(req.blobs ?? [], candidates, decrypt));
+}
+
+function scanLocalBlobs(
+  blobs: readonly string[],
+  candidates: readonly SeedCandidate[],
+  decrypt: typeof decryptNote,
+): PoolScanLocalResponse {
   const notes: PoolNoteView[] = [];
   const seen = new Set<string>();
+  const decoder = new TextDecoder();
   let skipped = 0;
 
-  for (const blob of req.blobs ?? []) {
+  for (const blob of blobs) {
     let placed = false;
     for (const candidate of candidates) {
       let note: Record<string, unknown>;
       try {
-        note = JSON.parse(new TextDecoder().decode(decryptNote(candidate.seed, blob)));
+        const plaintext = decrypt(candidate.seed, blob);
+        try {
+          note = JSON.parse(decoder.decode(plaintext));
+        } finally {
+          plaintext.fill(0);
+        }
       } catch {
         continue; // not this seed's blob — try the next derivation
       }
