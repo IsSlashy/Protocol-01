@@ -957,6 +957,41 @@ pub mod p01_stark_verifier_v2 {
         Ok(())
     }
 
+    /// Read-only check of a 1 SOL stock assignment against a complete set of per-flow fragment
+    /// receipts. It returns a proof digest. Settlement must separately authenticate the inventory
+    /// snapshot and apply the collateral, nullifier and successor together.
+    #[cfg(feature = "stock-assignment")]
+    pub fn verify_stock_assignment<'info>(
+        ctx: Context<'_, '_, 'info, 'info, InspectStock<'info>>,
+        public_inputs: [u64; PI_LIMBS],
+    ) -> Result<()> {
+        use p01_compact_v2::verify::{finalize_in, FragmentReceipt};
+        use p01_vjs::stock_transfer::{StockTransferAir, CIRCUIT};
+
+        let buffer = ctx.accounts.buffer.to_account_info();
+        let header = read_buffer(&buffer)?;
+        require!(!header.is_protocol_owned(), VerifierError::WrongBuffer);
+        require!(ctx.remaining_accounts.len() == NUM_FRAGMENTS, VerifierError::Receipt);
+        let mut receipts = [FragmentReceipt::EMPTY; NUM_FRAGMENTS];
+        for (f, (acc, out)) in ctx.remaining_accounts.iter().zip(receipts.iter_mut()).enumerate() {
+            let (state, transcript_state) = read_receipt(acc, Kind::PerFlow, buffer.key, f as u8)?;
+            require!(state == 1, VerifierError::ReceiptState);
+            *out = FragmentReceipt { fragment: f as u8, transcript_state };
+        }
+        let data = buffer.try_borrow_data()?;
+        let proof = &data[BUF_PROOF..BUF_PROOF + S::PROOF_BYTES];
+        let statement = PublicStatement::<S>::new(CIRCUIT, public_inputs);
+        let (_, digest) = finalize_in::<StockTransferAir, SolSha>(
+            proof, &statement, &CONSUMER_PROGRAM.to_bytes(), &ctx.accounts.submitter.key().to_bytes(),
+            &receipts, &mut scratch(),
+        ).map_err(verr)?;
+        let mut result = [0; 34];
+        result[..2].copy_from_slice(&CIRCUIT.to_le_bytes());
+        result[2..].copy_from_slice(&digest);
+        set_return_data(&result);
+        Ok(())
+    }
+
     /// CU measurement only (feature `cu-probe`, never in the deployed build):
     /// replay + DEEP precompute + `n` queries from `first_q`, batch inversion
     /// on or off. Writes nothing.
@@ -1249,6 +1284,14 @@ pub struct ClosePerFlow<'info> {
     pub authority: Signer<'info>,
     /// CHECK: `read_buffer`.
     #[account(mut)]
+    pub buffer: UncheckedAccount<'info>,
+}
+
+#[cfg(feature = "stock-assignment")]
+#[derive(Accounts)]
+pub struct InspectStock<'info> {
+    pub submitter: Signer<'info>,
+    /// CHECK: read_buffer checks the program owner, fixed layout and size.
     pub buffer: UncheckedAccount<'info>,
 }
 

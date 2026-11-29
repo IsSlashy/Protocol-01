@@ -4,6 +4,10 @@ Ce modèle JavaScript décrit un **nouveau type de note** sur un registre fictif
 
 Depuis la racine du dépôt, lancer `node --test verify/note-ownership/model.test.mjs`.
 
+Le dépôt contient aussi un circuit Rust pour l’attribution de 1 SOL. Les tests construisent une preuve STARK et vérifient une instruction Solana en lecture seule sur LiteSVM. Le registre en mémoire ci-dessous illustre séparément le parcours financier envisagé. [État du règlement et limites de l’essai](../../docs/ENVELOPPES-V1.md#attribution-dune-ancienne-note-au-shield)
+
+Pour vérifier la preuve native et les rangs sur son transcript, lancer depuis la racine `cargo test --locked --release --manifest-path v2/Cargo.toml -p p01-vjs --features prover,stock-transfer --test stock_shield --test stock_transfer --test zk_ranks`. Pour le test du bytecode, construire le vérificateur avec `--features stock-assignment`, placer ce fichier et le programme de test `p01_v2_consumer_mock.so` dans `P01_SBF_OUT_DIR`, puis lancer `cargo test --locked --release -p p01_stark_verifier_v2 --features stock-assignment --test stock_assignment` avec `P01_SVM_GATES=devnet`.
+
 ## Trajet de 1 SOL simulé
 
 | Action | Résultat |

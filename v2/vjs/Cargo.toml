@@ -19,6 +19,8 @@ prover = ["p01-compact-v2/prover"]
 # Symbolic evaluation of the constraints (the value template's SMT-LIB and
 # text emitters, the exhaustive enumeration). Tests and tools only.
 std = []
+# Experimental circuit for a 1 SOL stock allocation at shield.
+stock-transfer = []
 
 [[example]]
 name = "vjs_timing"

@@ -59,7 +59,38 @@ fn real_layouts() -> Vec<(String, Challenges<S>)> {
     let pr = prove_h::<Prog>(&honest(&sc), &mut rng("v2-coincidence"));
     v.push(("forced coincidence".into(), challenges_h::<Prog>(&pr, &sc.p)));
     oracle::set(None);
+    #[cfg(feature = "stock-transfer")]
+    v.push(("stock assignment".into(), stock_layout()));
     v
+}
+
+#[cfg(feature = "stock-transfer")]
+fn stock_layout() -> Challenges<S> {
+    use p01_compact_v2::proof::ProofView;
+    use p01_compact_v2::prover::{prove, ProverInput};
+    use p01_compact_v2::statement::digest_for_proof;
+    use p01_compact_v2::verify::replay_transcript;
+    use p01_vjs::stock_transfer::prover::{build, owner_key, StockTransferWitness};
+    use p01_vjs::stock_transfer::{stock_scope, StockTransferAir};
+
+    assert_eq!(<StockTransferAir as AirProver>::WITNESS_ROWS, W);
+    let mut f = Felts::new("stock rank test");
+    let note = StockTransferWitness {
+        spending_key: f.arr(),
+        lot_serial: f.arr(),
+        old_blind: f.arr(),
+        new_owner: owner_key(f.arr()),
+        new_blind: f.arr(),
+        index: 1,
+        siblings: core::array::from_fn(|_| f.arr()),
+    };
+    let scope = stock_scope::<Sha2Backend>(&DEPLOYMENT, 1);
+    let (assignment, trace) = build(&note, scope, f.arr()).unwrap();
+    let public = assignment.public();
+    let input = ProverInput { trace: &trace, public_inputs: &public, deployment: &DEPLOYMENT, submitter: &SUBMITTER };
+    let proof = prove::<StockTransferAir, Sha2Backend, _>(&input, &mut rng("stock-ranks")).unwrap();
+    let digest = digest_for_proof::<S, Sha2Backend>(&proof, &public, &DEPLOYMENT, &SUBMITTER).unwrap();
+    replay_transcript::<S, Sha2Backend>(&digest, &ProofView::new(&proof).unwrap()).unwrap()
 }
 
 fn rank_base(mut m: Vec<Vec<Felt>>) -> usize {

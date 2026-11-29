@@ -35,6 +35,10 @@ pub mod instance;
 pub mod layout;
 pub mod native;
 pub mod p2;
+#[cfg(feature = "stock-transfer")]
+pub mod stock_transfer;
+#[cfg(feature = "stock-transfer")]
+pub mod stock_shield;
 #[cfg(feature = "std")]
 pub mod smt;
 #[cfg(feature = "std")]

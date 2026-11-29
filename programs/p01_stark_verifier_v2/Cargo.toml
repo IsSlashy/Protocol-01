@@ -19,6 +19,8 @@ default = []
 idl-build = ["anchor-lang/idl-build"]
 # CU measurement instruction (probe_queries); never in the deployed build.
 cu-probe = []
+# Isolated stock allocation proof verification. The VJS settlement entry point stays circuit 8.
+stock-assignment = ["p01-vjs/stock-transfer"]
 
 [dependencies]
 anchor-lang = "0.32.1"
