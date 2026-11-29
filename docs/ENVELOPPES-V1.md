@@ -9,7 +9,7 @@ Le parcours reprend la forme de la V1. La dépense se règle avec le vérificate
 | Opération | Ce que l’essai vérifie |
 | --- | --- |
 | Alimenter le pool | Les portes de dépôt publiques acceptent 1, 5, 10, 20, 50 ou 100 SOL. Un solde privé déjà alimenté sert à plusieurs paiements. |
-| Envoyer | Le portefeuille vérifie les 24 coupures. Pour 3 SOL nets, il crée une note de 3,00065 SOL. Les frais d’émission s’ajoutent séparément. |
+| Envoyer | Le portefeuille vérifie les 24 coupures. Pour 3 SOL nets, il crée une note de 3,00065 SOL. Les frais d’émission de 0,00065 SOL s’ajoutent, soit au minimum 3,00130 SOL de solde privé disponible. Un dépôt unique de 1 SOL depuis un portefeuille vide ne suffit donc pas pour envoyer 1 SOL net. |
 | Recevoir | Le lien partagé contient le paiement chiffré pour l’adresse hybride du destinataire. Trois enveloppes créditent successivement 1, 3 et 100 SOL au même destinataire. Son solde privé atteint 104 SOL. L’expéditeur connaît le secret de l’enveloppe qu’il a créée. |
 | Retirer | Le destinataire retire exactement 100 SOL vers une nouvelle adresse Solana. Il paie les frais avec le reste de son solde. |
 | Remplir un arbre | Le moteur utilise des arbres de 4 194 304 positions et passe à l’arbre suivant une fois que celui-ci est ouvert et financé. Une transaction peut consommer plusieurs positions. |
