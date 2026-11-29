@@ -64,6 +64,11 @@ describe('mirror from RPC', () => {
     expect(() => rep.verify({ acc: sim.acc, index: sim.accIndex })).not.toThrow();
     expect(() => rep.verify({ acc: new Uint8Array(32).fill(1), index: sim.accIndex })).toThrow(/accumulator/);
     expect(() => rep.verify({ acc: sim.acc, index: sim.accIndex + 1n })).toThrow(/accumulator/);
+    expect(rep.depositCount).toBe(3);
+    rep.reset();
+    expect(rep.depositCount).toBe(0);
+    rep.apply(win);
+    expect(rep.depositCount).toBe(3);
   });
 
   it('the record store returns records by their hash only', () => {
