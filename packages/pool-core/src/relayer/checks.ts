@@ -26,6 +26,10 @@ export interface RelayerPoolView {
   pool: Uint8Array;
   /** WP10c: the pool constants of the chain config (C_note, V_min, V_exit, W) for the cheap checks */
   bounds?: { cNote: bigint; vMin: bigint; vExit: bigint; windowSlots: bigint };
+  /** Present on fixed-envelope pools: a necessary count derived solely from public deposits. */
+  envelopeCrowd?: (st: Statement) => boolean;
+  /** The operator requires a fixed-envelope instance but the live pool no longer matches it. */
+  envelopeProfileMismatch?: boolean;
   /**
    * run2 relayer review (2026-11-09): what one pool transaction pays as priority fee under the config's P_CULIM and
    * P_CUPRICE as this view read them (chain/ix.ts vjsPriorityFee); absent: 0 (the launch config)
@@ -33,12 +37,14 @@ export interface RelayerPoolView {
   poolPriorityFeeLamports?: bigint;
 }
 
-export type CheckFailure = 'proof' | 'nullifier' | 'era' | 'limiter' | 'queue' | 'tree-room' | 'thi-margin' | 'ext' | 'fee' | 'claim-sig';
+export type CheckFailure = 'proof' | 'nullifier' | 'era' | 'limiter' | 'queue' | 'tree-room' | 'thi-margin' | 'ext' | 'fee' | 'claim-sig' | 'envelope-crowd' | 'envelope-profile';
 
 export interface CheckResult { ok: boolean; failures: CheckFailure[]; statement: Statement; openNextTree: boolean }
 
 export function preUploadChecks(sub: Submission, view: RelayerPoolView, verifyProof: (s: Submission) => boolean, claimOk: (s: Submission) => boolean = (s) => !s.claimSig && decodeStatement(s.statement).pk.every((b) => b === 0)): CheckResult {
   const st = decodeStatement(sub.statement);
+  if (view.envelopeProfileMismatch) return { ok: false, failures: ['envelope-profile'], statement: st, openNextTree: false };
+  if (view.envelopeCrowd && !view.envelopeCrowd(st)) return { ok: false, failures: ['envelope-crowd'], statement: st, openNextTree: false };
   const failures: CheckFailure[] = [];
   // ext binds the recipient and both records: a swapped record or recipient never uploads
   const ext = computeExt(view.pool, sub.recipient, sub.records[0], sub.records[1], st.era, st.g);

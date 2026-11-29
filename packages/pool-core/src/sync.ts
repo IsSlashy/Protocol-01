@@ -18,6 +18,20 @@ import { RECORD_BYTES } from './constants';
 
 export const TXM_TAG = 'P1V2TXM';
 export const TXM_BYTES = 7 + 8 + 8 + 32 + 32 + 8 + 2 * RECORD_BYTES;
+/** Optional mirror record immediately preceding one authenticated, public deposit log. */
+const DEPOSITOR_TAG = new TextEncoder().encode('P1V2DPR');
+export interface DepositAttribution { pool: Uint8Array; signer: Uint8Array; funder: Uint8Array | null }
+export function encodeDepositAttribution(a: DepositAttribution): Uint8Array {
+  if (a.pool.length !== 32 || a.signer.length !== 32 || (a.funder !== null && a.funder.length !== 32)) throw new Error('Invalid deposit attribution');
+  return concat(DEPOSITOR_TAG, a.pool, a.signer, a.funder ?? new Uint8Array(32));
+}
+function depositAttribution(b: Uint8Array): DepositAttribution | null {
+  if (b.length !== 103 || !DEPOSITOR_TAG.every((v, i) => b[i] === v)) return null;
+  const signer = b.slice(39, 71);
+  if (!signer.some(v => v !== 0)) return null;
+  const funder = b.slice(71);
+  return { pool: b.slice(7, 39), signer, funder: funder.some(v => v !== 0) ? funder : null };
+}
 /** WP10c: the meta of a transaction without records (a deposit, a flush, a checkpoint): the same fields, no records
  * (2,688 zero bytes less per transaction, so a busy epoch takes fewer window pages) */
 export const TXS_TAG = 'P1V2TXS';
@@ -73,7 +87,7 @@ export function accStep(acc: Uint8Array, index: bigint, l: Extract<PoolLog, { ki
 }
 
 export type SyncedEvent =
-  | { kind: 'deposit'; log: Extract<PoolLog, { kind: 'deposit' }>; meta: TxMeta }
+  | { kind: 'deposit'; log: Extract<PoolLog, { kind: 'deposit' }>; meta: TxMeta; depositor?: DepositAttribution }
   | { kind: 'vjs'; log: Extract<PoolLog, { kind: 'vjs' }>; meta: TxMeta }
   | { kind: 'checkpoint'; log: Extract<PoolLog, { kind: 'checkpoint' }> };
 
@@ -135,9 +149,13 @@ export class PoolReplica {
     if (epoch !== this.nextEpoch) throw new SyncError(`window ${epoch} out of order (expected ${this.nextEpoch})`);
     const out: SyncedEvent[] = [];
     let meta: TxMeta | null = null;
+    let previousAttribution: DepositAttribution | null = null;
     const span: { lo: bigint; hi: bigint } = { lo: -1n, hi: -1n };
     const slotSeen = (x: bigint) => { if (span.lo < 0n || x < span.lo) span.lo = x; if (x > span.hi) span.hi = x; };
     for (const ev of events) {
+      const depositor = previousAttribution;
+      previousAttribution = depositAttribution(ev);
+      if (previousAttribution) continue;
       const m = decodeTxMeta(ev);
       if (m) { meta = m; slotSeen(m.slot); continue; }
       const log = parsePoolLog(ev);
@@ -145,7 +163,7 @@ export class PoolReplica {
       if (log.kind === 'deposit') {
         if (!meta) throw new SyncError('deposit without its transaction meta');
         this.place(log.tree, log.idx, log.leaf);
-        out.push({ kind: 'deposit', log, meta });
+        out.push({ kind: 'deposit', log, meta, ...(depositor && !log.migrated ? { depositor } : {}) });
       } else if (log.kind === 'vjs') {
         if (!meta) throw new SyncError('vjs without its transaction meta');
         if (toHex(sha256(concat(meta.records[0], meta.records[1]))) !== toHex(log.recordsHash)) throw new SyncError('records do not match the landed hash');
