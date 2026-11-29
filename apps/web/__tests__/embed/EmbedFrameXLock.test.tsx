@@ -325,15 +325,16 @@ describe('change too small to keep, said before the click (the lead 2026-10-18, 
 
 describe('the free link, the same shape as the locked one', () => {
   it('devnet r1: while its short link is being made no long link is shown (nor copied); then the short link on the claim page; the long one only when none could be made', async () => {
-    let done: (u: string | null) => void = () => {};
-    wallet({ short: () => new Promise<string | null>((r) => (done = r)) });
+    const pending = Promise.withResolvers<string | null>();
+    const w = wallet({ short: () => pending.promise });
     const a = await frame('test');
     fireEvent.click(await payLink());
     expect(await screen.findByTestId('embed-sent-making')).toHaveTextContent(en.v2.embed.makingLink);
     expect(screen.queryByTestId('embed-link-url')).toBeNull();
     expect(screen.queryByTestId('embed-copy')).toBeNull();
     for (const s of ['styx-claim', '/claim#']) expect(document.body.innerHTML).not.toContain(s);
-    await act(async () => done(SHORT));
+    await waitFor(() => expect(w.shortLink).toHaveBeenCalledWith('claim', CLAIM));
+    await act(async () => pending.resolve(SHORT));
     expect((await screen.findByTestId('embed-link-url')).textContent).toBe(`${SHOP}/r#${SECRET}`);
     a.unmount();
     // the fallback, as before: no short link could be made, the full link
