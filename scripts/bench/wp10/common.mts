@@ -19,6 +19,7 @@ export function args(argv = process.argv.slice(2)): Record<string, string> {
 }
 
 export function rpcUrl(envName = 'HELIUS_API_KEY'): string {
+  if (envName === 'public-devnet') return 'https://api.devnet.solana.com';
   const k = process.env[envName];
   if (!k) throw new Error(`${envName} is not set`);
   return `https://devnet.helius-rpc.com/?api-key=${k}`;

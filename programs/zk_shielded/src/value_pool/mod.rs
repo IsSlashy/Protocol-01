@@ -136,7 +136,7 @@ pub const S_STG: &[u8] = b"p01v2-stage";
 pub const S_CONSUMER: &[u8] = b"p01v2-consumer";
 
 /// p01_stark_verifier_v2 (wp6-interface).
-pub const VERIFIER_V2: Pubkey = pubkey!("DpqfTShwGBKQVe21EDHpg6rxkWsMYVVmbMUuK33nnAJN");
+pub const VERIFIER_V2: Pubkey = pubkey!("EPxd3hsCPTbyXf5LoDxTz9sd7Tky32oAfP3dgJJUFcmu");
 pub const CIRCUIT_VJS: u16 = 8;
 
 // ---- params block P: 32 x u64 ----

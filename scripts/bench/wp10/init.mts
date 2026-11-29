@@ -32,7 +32,7 @@ if (!(await conn.getAccountInfo(pdas.config(ERA)))) {
   const head = pauseCommit(fromHex32(a['pause-head-hex'] ?? ''), fromHex32(a['brake-head-hex'] ?? ''));
   const q = Keypair.generate(); const c = Keypair.generate();
   state.createQueueCpt = await send(conn, [createOwned(auth.publicKey, q.publicKey, QUEUE_BYTES, await rent(QUEUE_BYTES)), createOwned(auth.publicKey, c.publicKey, cptableBytes(rows), await rent(cptableBytes(rows)))], [auth, q, c], 'create queue and checkpoint table', log);
-  const params = launchParams({ E: 750n, delay: BigInt(a.delay ?? 150), claims: BigInt(a.claims ?? 1) });
+  const params = launchParams({ fixedEnvelopes: true, E: 750n, delay: BigInt(a.delay ?? 150), claims: BigInt(a.claims ?? 1) });
   state.initEra = await send(conn, [vpInitEra(auth.publicKey, ERA, params, head, rows, q.publicKey, c.publicKey, undefined, BigInt(a['fee-bps'] ?? 100))], [auth], 'vp_init_era', log);
   state.queue = q.publicKey.toBase58(); state.cptable = c.publicKey.toBase58();
 }

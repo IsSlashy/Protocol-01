@@ -10,8 +10,8 @@ import {
 import { concat, u32le, u64le, utf8 } from '../felt';
 import { BUFFER_BYTES, CHUNK_BYTES, CHUNKS, FRAGMENTS, LAST_CHUNK_BYTES, PAYLOAD_BYTES } from '../constants';
 
-export const ZK_SHIELDED = new PublicKey('GbVM5yvetrSD194Hnn1BXnR56F8ZWNKnij7DoVP9j27c');
-export const VERIFIER_V2 = new PublicKey('DpqfTShwGBKQVe21EDHpg6rxkWsMYVVmbMUuK33nnAJN');
+export const ZK_SHIELDED = new PublicKey('5oHDafYpAwjBszmUompHeZSh3BEXJfLdSxu9M2kfQcUR');
+export const VERIFIER_V2 = new PublicKey('EPxd3hsCPTbyXf5LoDxTz9sd7Tky32oAfP3dgJJUFcmu');
 export const VERIFY_CU = 1_400_000;
 /**
  * The one compute limit every deposit asks, whatever its door, fee, refund or tree: part of every deposit's look.

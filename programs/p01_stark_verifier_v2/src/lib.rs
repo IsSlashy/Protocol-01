@@ -38,10 +38,10 @@ use p01_compact_v2::proof::ProofView;
 use p01_compact_v2::verify::{recombine_quotient, replay_transcript_into, verify_fragment_in, Scratch};
 use p01_compact_v2::{Ext, EXT_BYTES};
 
-declare_id!("DpqfTShwGBKQVe21EDHpg6rxkWsMYVVmbMUuK33nnAJN");
+declare_id!("EPxd3hsCPTbyXf5LoDxTz9sd7Tky32oAfP3dgJJUFcmu");
 
 /// The one consuming program (the "deployment" of every statement): zk_shielded.
-pub const CONSUMER_PROGRAM: Pubkey = pubkey!("GbVM5yvetrSD194Hnn1BXnR56F8ZWNKnij7DoVP9j27c");
+pub const CONSUMER_PROGRAM: Pubkey = pubkey!("5oHDafYpAwjBszmUompHeZSh3BEXJfLdSxu9M2kfQcUR");
 
 /// The pinned shape: V61 (F_p^4, q = 61, grinding 20; lane ext4). The F_p^3
 /// shapes V48 (D-V2) and its fallback V36 (feature `shape-v36`) are retired:

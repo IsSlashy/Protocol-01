@@ -46,7 +46,7 @@ pub mod value_pool;
 #[cfg(not(feature = "mainnet"))] use compliance::*;
 #[cfg(not(feature = "mainnet"))] use instructions::*;
 
-declare_id!("GbVM5yvetrSD194Hnn1BXnR56F8ZWNKnij7DoVP9j27c");
+declare_id!("5oHDafYpAwjBszmUompHeZSh3BEXJfLdSxu9M2kfQcUR");
 
 #[program]
 pub mod zk_shielded {
