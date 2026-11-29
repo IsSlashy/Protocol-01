@@ -93,8 +93,13 @@ describe('pool configuration proposals', () => {
       await expect(apply()).rejects.toThrow(/Custom\(9137\)/);
       await expect(deposit(2n * SOL)).rejects.toThrow(/Custom\(9105\)/);
       expect(await tail()).toBe(0n);
-      await deposit(SOL);
+      const beforeMigration = await treasury();
+      const firstSig = await deposit(SOL);
+      const first = world.shim.landed.find(tx => tx.sig === firstSig)!;
+      expect(poolLogsOf(first.logs)).toEqual([expect.objectContaining({ kind: 'deposit', seq: 0n, door: 996_300_000n })]);
+      expect(await treasury() - beforeMigration).toBe(3_700_000n);
       expect(await tail()).toBe(1n);
+      const oldQueue = (await world.bridge.get(queue))!.data;
       expect((await read()).params[21]).toBe(6n);
 
       await world.warp(50); // 20 seconds in the simulated clock.
@@ -103,6 +108,7 @@ describe('pool configuration proposals', () => {
       expect(active.params).toEqual(extended);
       expect(active.depositFeeBps).toBe(37n);
       expect(active.treasuryShare).toBe(original.treasuryShare);
+      expect((await world.bridge.get(queue))!.data).toEqual(oldQueue);
       await expect(propose(legacyEnvelopeParams)).rejects.toThrow(/Custom\(9102\)/);
       expect(await read()).toEqual(active);
 
