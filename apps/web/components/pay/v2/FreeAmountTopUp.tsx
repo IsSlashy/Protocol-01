@@ -5,7 +5,6 @@ import { Check, Loader2 } from "lucide-react";
 import { useT } from "@/i18n";
 import { errorKey, isBackupRefusal } from "@/lib/pay-v2/errors";
 import { useNoteState } from "@/app/_styx/scene/useNoteState";
-import { SCENE_POSTER, SCENE_VIDEO } from "@/app/_styx/StyxScene";
 import { CALM_STILL } from "@/app/_styx/StyxCalmGround";
 import { usePayV2 } from "@/lib/pay-v2/wire";
 import { checkFreeAmount, formatSol, splitIntoDoors } from "@/lib/pay-v2/amount";
@@ -280,16 +279,6 @@ function DepositCrossing({ phase, step }: {
 }) {
   const t = useT();
   const [dismissed, setDismissed] = useState(false);
-  const [allowMotion, setAllowMotion] = useState(false);
-  const [clipFailed, setClipFailed] = useState(false);
-  useEffect(() => {
-    if (!window.matchMedia) return;
-    const preference = window.matchMedia("(prefers-reduced-motion: reduce)");
-    const update = () => setAllowMotion(!preference.matches);
-    update();
-    preference.addEventListener("change", update);
-    return () => preference.removeEventListener("change", update);
-  }, []);
   useEffect(() => {
     setDismissed(false);
     if (phase !== "ready") return;
@@ -299,16 +288,8 @@ function DepositCrossing({ phase, step }: {
   const hidden = phase === "ready" && dismissed;
   return <div role="status" aria-atomic="true" className={styles.crossing}
     data-phase={phase} data-step={step} data-dismissed={hidden} aria-hidden={hidden}>
-    <div className={styles.river} aria-hidden="true" style={{ backgroundImage: `url(${CALM_STILL})` }}>
-      <div className={styles.route}>
-        <div className={styles.boat}>
-          <img src={SCENE_POSTER} alt="" width={1440} height={1440} />
-          {phase === "pending" && allowMotion && !clipFailed &&
-            <video src={SCENE_VIDEO} poster={SCENE_POSTER} muted autoPlay playsInline disablePictureInPicture
-              onError={() => setClipFailed(true)}
-              onTimeUpdate={({ currentTarget: clip }) => { if (clip.currentTime >= 4 && !clip.paused) clip.pause(); }} />}
-        </div>
-      </div>
+    <div className={styles.river} aria-hidden="true">
+      <span className={styles.water} style={{ backgroundImage: `url(${CALM_STILL})` }} />
     </div>
     <p className={styles.caption}>
       {phase === "ready" && <Check aria-hidden="true" size={16} />}

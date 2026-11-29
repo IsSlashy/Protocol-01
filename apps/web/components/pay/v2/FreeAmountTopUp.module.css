@@ -1,9 +1,6 @@
 .crossing {
   overflow: hidden;
-  border: 1px solid #3e3e3a;
-  border-radius: 0.7rem;
   color: #f6f4ec;
-  background: #0b0b0a;
   transition: opacity 450ms ease, visibility 450ms;
 }
 
@@ -14,45 +11,43 @@
 
 .river {
   position: relative;
-  isolation: isolate;
-  height: clamp(6.5rem, 21vw, 8.5rem);
-  background-position: center 64%;
-  background-size: cover;
+  height: 0.5rem;
+  overflow: hidden;
+  border-radius: 999px;
+  background: #222428;
+  box-shadow: inset 0 0 0 1px #ffffff14;
 }
 
-.route {
-  position: absolute;
-  inset: 0 min(18%, 4.5rem);
-}
-
-.boat {
-  position: absolute;
-  left: 0;
-  bottom: 1%;
-  width: clamp(4.5rem, 28vw, 8rem);
-  height: 100%;
-  transform: translateX(-50%);
-  mix-blend-mode: screen;
-  transition: left 800ms ease-in-out;
-}
-
-.crossing[data-step="submitted"] .boat { left: 27%; }
-.crossing[data-step="maturing"] .boat { left: 60%; }
-.crossing[data-step="arrived"] .boat { left: 100%; }
-
-.boat img, .boat video {
+.water {
   position: absolute;
   inset: 0;
-  width: 100%;
-  height: 100%;
-  object-fit: contain;
+  background-color: #8795a2;
+  background-size: 100% auto;
+  background-position: center 81%;
+  background-blend-mode: screen;
+  clip-path: inset(0 var(--remaining, 88%) 0 0 round 999px);
+  transition: clip-path 650ms ease-out;
+}
+
+.crossing[data-step="submitted"] { --remaining: 60%; }
+.crossing[data-step="maturing"] { --remaining: 25%; }
+.crossing[data-step="arrived"] { --remaining: 0%; }
+.crossing[data-phase="ready"] .water { background-color: #b4bdc3; }
+
+@media (prefers-reduced-motion: no-preference) {
+  .crossing[data-phase="pending"] .water {
+    animation: current 4s ease-in-out infinite alternate;
+  }
+  @keyframes current {
+    to { background-position: center 85%; }
+  }
 }
 
 .caption {
   display: flex;
   align-items: center;
   gap: 0.45rem;
-  padding: 0.5rem 0.85rem 0.65rem;
+  padding: 0.45rem 0 0;
   margin: 0;
   line-height: 1.35;
   font-size: 0.875rem;
@@ -60,6 +55,5 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .crossing, .boat { transition: none; }
-  .boat video { display: none; }
+  .crossing, .water { transition: none; }
 }
