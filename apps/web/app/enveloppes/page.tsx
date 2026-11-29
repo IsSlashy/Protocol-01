@@ -3,6 +3,7 @@ import StyxShell from "../_styx/StyxShell";
 import { getServerT } from "@/i18n/server";
 import { depositReceipt, paymentReceipt, poolConfig } from "./receipts";
 import EnvelopeAmounts from "./EnvelopeAmounts";
+import WalletEntrance from "./WalletEntrance";
 
 export const metadata: Metadata = { title: "Styx · Fixed envelopes · Solana devnet" };
 
@@ -14,7 +15,7 @@ export default async function EnvelopesPage() {
         <header className="space-y-3">
           <p className="styx-overline">{t("v2site.hero.measured")}</p>
           <h1 className="styx-h2">{t("v2site.hero.beta")}</h1>
-          <p className="styx-lede">{t("v2site.hero.availability")}</p>
+          <WalletEntrance />
         </header>
         <section aria-labelledby="receipt" className="space-y-4">
           <h2 id="receipt" className="styx-h3">{t("v2site.hero.outcome")}</h2>
@@ -39,7 +40,6 @@ export default async function EnvelopesPage() {
           <EnvelopeAmounts />
           <a className="styx-link" href={poolConfig}>{t("v2site.hero.pool")}</a>
         </section>
-        <a className="styx-btn-ghost" href="/app?wallet=classic">{t("v2site.hero.classic")}</a>
       </article>
     </StyxShell>
   );

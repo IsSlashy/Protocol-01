@@ -10,6 +10,7 @@ import StyxScene from "../_styx/StyxScene";
 import StyxVeil from "../_styx/StyxVeil";
 import { paymentReceipt } from "../enveloppes/receipts";
 import EnvelopeAmounts from "../enveloppes/EnvelopeAmounts";
+import WalletEntrance from "../enveloppes/WalletEntrance";
 
 /** The height of Spizz's bar (styx-fe, .site-header at 1440 x 900), whose box his veil covers as text. */
 const SPIZZ_BAR = 73;
@@ -114,9 +115,8 @@ export default function HomeSimple() {
               language (app/_styx/styx-pay.css). It follows its ground: here the
               paper page, so the app reads ink on paper. */}
           {beta ? <>
-            <p className="styx-lede">{t("v2site.hero.availability")}</p>
+            <WalletEntrance />
             <EnvelopeAmounts />
-            <a className="styx-btn-ghost" href="/app?wallet=classic">{t("v2site.hero.classic")}</a>
           </> : <div className="styx-pay">
             <WalletProvider network="devnet">
               <PayApp />

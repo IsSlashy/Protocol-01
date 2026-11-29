@@ -41,7 +41,8 @@ describe('/app with the v2 switch', () => {
     fireEvent.click(page.getByRole('radio', { name: '3 SOL' }));
     expect(page.getByText('3.030650469 SOL')).toBeInTheDocument();
     expect(page.queryByTestId('pay-app-stub')).toBeNull();
-    expect(page.getAllByRole('link', { name: en.v2site.hero.classic })[0]).toHaveAttribute('href', '/app?wallet=classic');
+    expect(page.getByRole('button', { name: en.v2site.envelopes.phantom })).toBeEnabled();
+    expect(page.getByRole('link', { name: en.v2site.envelopes.styxWallet })).toHaveAttribute('href', '/app?wallet=styx');
   });
 
   it('classic: the app alone, with its header, devnet status and badges', async () => {

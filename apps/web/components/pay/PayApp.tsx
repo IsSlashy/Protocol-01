@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useConnection, useWallet } from "@solana/wallet-adapter-react";
 import { Keypair, Transaction } from "@solana/web3.js";
 import { Buffer } from "buffer";
@@ -88,7 +88,7 @@ const TAB_LABEL_KEY: Record<Tab, string> = {
   subs: "pay.tabs.subs",
 };
 
-export default function PayApp() {
+export default function PayApp({ openConnectedPhantom = false }: { openConnectedPhantom?: boolean } = {}) {
   /* Every visible string in this file used to be English written into the JSX,
      on a site that serves French by country. They live in i18n as `pay.*` now;
      see the block header in i18n/en.ts for why. `t()` takes a dotted key and
@@ -98,6 +98,7 @@ export default function PayApp() {
   const {
     publicKey,
     connected,
+    wallet: selectedWallet,
     signMessage,
     signTransaction,
     signAllTransactions,
@@ -622,6 +623,22 @@ export default function PayApp() {
     return !!k && k.length === v2LocalKey.length && k.every((x, i) => x === v2LocalKey[i]);
   }, [signV2Message, v2LocalKey]);
 
+  const startDerivation = useRef(deriveSolana);
+  startDerivation.current = deriveSolana;
+  const prompted = useRef<string | null>(null);
+  const phantomOwner = openConnectedPhantom && selectedWallet?.adapter.name === "Phantom" && connected && signMessage ? solWalletKey : null;
+  useEffect(() => {
+    if (!phantomOwner) { prompted.current = null; return; }
+    if (identity || prompted.current === phantomOwner) return;
+    let active = true;
+    queueMicrotask(() => {
+      if (!active) return;
+      prompted.current = phantomOwner;
+      void startDerivation.current();
+    });
+    return () => { active = false; };
+  }, [phantomOwner, identity]);
+
   function reset() {
     setV2LocalKey(null);
     setIdentities({});
@@ -755,6 +772,14 @@ export default function PayApp() {
             </details>
           </div>
           <div className="styx-app-gate-actions">
+          {isStyxV2() && (
+            <a className="btn-secondary text-center" href="/app?wallet=styx" onClick={event => {
+              const fragment = window.location.hash;
+              if (/^#(?:claim|request|address|intent)=/.test(fragment)) {
+                event.currentTarget.hash = fragment;
+              }
+            }}>{t("v2site.envelopes.styxWallet")}</a>
+          )}
           {/* ⚠️ ORDER IS THE ARGUMENT HERE.
               A wallet was only ever needed to make a seed recoverable and to
               sign the pre-fund; the funder does the second job now and the

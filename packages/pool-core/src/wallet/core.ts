@@ -663,8 +663,10 @@ export function createStyxWallet(deps: StyxWalletDeps) {
   return {
     on(l: StyxListener) { listeners.add(l); return () => listeners.delete(l); },
     hashes: h,
-    async create(o: { mode?: WalletMode } = {}): Promise<CreatedWallet> {
-      const ms = newMasterSecret(rng); // from the CSPRNG, never from a wallet signature
+    async create(o: { mode?: WalletMode; ms?: Uint8Array } = {}): Promise<CreatedWallet> {
+      // A words session already drew its master secret to derive the store name and sealing key.
+      if (o.ms && o.ms.length !== 32) throw new Error('ms: 32 bytes');
+      const ms = o.ms ? o.ms.slice() : newMasterSecret(rng);
       const m = o.mode ?? 'everlasting';
       await deps.storage.put(MS_KEY, ms);
       await deps.storage.put(MODE_KEY, new TextEncoder().encode(m));

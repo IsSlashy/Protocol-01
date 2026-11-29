@@ -259,6 +259,7 @@ export interface SyncView {
  * no step, opened by the wallet's signature, restored from the 24 words alone. The screens only show its state.
  */
 export interface PrivateBalanceView {
+  readonly wordsMode?: boolean;
   /** the 24 words are written down; urgent: the balance holds funds while they are not */
   backup(): { wordsNoted: boolean; urgent: boolean };
   /** asks the connected wallet for one signature (it sends nothing) before the words are shown */

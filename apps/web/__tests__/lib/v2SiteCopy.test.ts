@@ -30,7 +30,7 @@ describe('v2site: the status, the figures and the wording rules', () => {
     for (const d of [en.v2site, fr.v2site]) {
       for (const s of [d.status.body, d.footer.caveat, d.home.devnetShort, d.app.devnetBody, d.docs.statusBody]) {
         expect(s).toMatch(/devnet/i);
-        if (s === d.footer.caveat) expect(s).toMatch(/beta|bêta/i);
+        if (s === d.footer.caveat) expect(s).not.toMatch(/beta|bêta/i);
         else expect(s).toMatch(/2026-10-07/);
         expect(s).toMatch(/externally audited|audit externe/i);
       }

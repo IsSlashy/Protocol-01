@@ -74,7 +74,7 @@ function sections(): typeof SECTIONS {
     s.titleKey === "footer.colProtocol"
       ? { ...s, links: [...s.links.flatMap(link => link.href === "/app" ? [
         { labelKey: "v2site.envelopes.nav", href: "/app" },
-        { labelKey: "v2site.hero.classic", href: "/app?wallet=classic" },
+        { labelKey: "v2site.envelopes.walletTitle", href: "/app?wallet=styx" },
       ] : [link]), { labelKey: "v2site.footer.changelog", href: "/changelog" }] }
       : s,
   );

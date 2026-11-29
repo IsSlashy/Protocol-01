@@ -19,7 +19,8 @@ it('shows only fixed envelope amounts on the public landing and preserves access
     expect(screen.getByRole('link', { name: en.v2site.hero.currentApp })).toHaveAttribute('href', '/enveloppes');
     const beta = screen.getByRole('region', { name: en.v2site.hero.beta });
     expect(within(beta).getAllByRole('radio').map(input => input.getAttribute('value'))).toEqual(['1','2','3','4','5','10','20','50','100']);
-    expect(within(beta).getByRole('link', { name: en.v2site.hero.classic })).toHaveAttribute('href', '/app?wallet=classic');
+    expect(within(beta).getByRole('button', { name: en.v2site.envelopes.phantom })).toBeEnabled();
+    expect(within(beta).getByRole('link', { name: en.v2site.envelopes.styxWallet })).toHaveAttribute('href', '/app?wallet=styx');
     expect(screen.queryByTestId('pay-app-stub')).toBeNull();
   } finally {
     vi.unstubAllEnvs();

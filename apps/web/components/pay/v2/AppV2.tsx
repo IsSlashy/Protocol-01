@@ -51,7 +51,8 @@ const TABS: { id: V2Tab; key: string }[] = [
 
 export default function AppV2(props: {
   meta: string;
-  owner: PublicKey;
+  /** the connected wallet; null in words mode (wallet-2026-11-04): no older pools' tools, no subscriptions */
+  owner: PublicKey | null;
   connection: Connection;
   signOne: ((tx: Transaction) => Promise<Transaction>) | null;
   token: PoolToken;
@@ -72,8 +73,9 @@ export default function AppV2(props: {
   useEffect(() => {
     if (openedLink || openedPay || openedIntent) window.history.replaceState(null, "", window.location.pathname + window.location.search);
   }, [openedLink, openedPay, openedIntent]);
-  const [tab, setTab] = useState<V2Tab>(openedLink ? "receive" : "send");
-  const [visited, setVisited] = useState<ReadonlySet<V2Tab>>(() => new Set<V2Tab>([openedLink ? "receive" : "send"]));
+  const initialTab = openedLink || (!props.owner && !openedPay && !openedIntent) ? "receive" : "send";
+  const [tab, setTab] = useState<V2Tab>(initialTab);
+  const [visited, setVisited] = useState<ReadonlySet<V2Tab>>(() => new Set<V2Tab>([initialTab]));
   const slot = useSlot(props.connection);
   const [sendBusy, setSendBusy] = useState(false);
   const [toolsOpened, setToolsOpened] = useState(false);
@@ -133,7 +135,7 @@ export default function AppV2(props: {
           </div>
         </div>
       )}
-      {visited.has("subs") && (
+      {visited.has("subs") && props.owner && (
         <div className={clsx("styx-app-pane", show("subs"))}>
           <SubscriptionsTab meta={props.meta} owner={props.owner} connection={props.connection} />
         </div>
@@ -159,15 +161,17 @@ export default function AppV2(props: {
             {/* this balance never locks a link (the X lock is the SDK frame's): a restored free link is copied again */}
             <UnclaimedLinks slot={slot} neverLocked />
             <PartnerBalances />
-            <PoolPanel
-              tools
-              token={props.token}
-              meta={props.meta}
-              owner={props.owner}
-              connection={props.connection}
-              signOne={props.signOne}
-              onBusyChange={props.onToolsBusy}
-            />
+            {props.owner && (
+              <PoolPanel
+                tools
+                token={props.token}
+                meta={props.meta}
+                owner={props.owner}
+                connection={props.connection}
+                signOne={props.signOne}
+                onBusyChange={props.onToolsBusy}
+              />
+            )}
           </div>
         )}
       </details>

@@ -66,3 +66,13 @@ export function idbStore(name: string, idb?: IDBFactory): RawStore {
     },
   };
 }
+
+/** Words mode: whether this browser keeps a words-mode balance (an IndexedDB store named pool-core WORDS_STORE_PREFIX). */
+export async function wordsBalanceOnDevice(prefix: string, idb: Pick<IDBFactory, "databases"> | undefined = typeof indexedDB === "undefined" ? undefined : indexedDB): Promise<boolean> {
+  if (!idb?.databases) return false;
+  try {
+    return (await idb.databases()).some((d) => !!d.name && d.name.startsWith(prefix));
+  } catch {
+    return false;
+  }
+}

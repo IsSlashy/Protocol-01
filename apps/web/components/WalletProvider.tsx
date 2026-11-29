@@ -35,11 +35,13 @@ import "./pay/wallet-adapter.css";
 interface WalletProviderProps {
   children: React.ReactNode;
   network?: "mainnet-beta" | "devnet" | "testnet";
+  autoConnect?: boolean;
 }
 
 export function WalletProvider({
   children,
   network = "devnet",
+  autoConnect = true,
 }: WalletProviderProps) {
   // RPC endpoint — prefer Helius if NEXT_PUBLIC_HELIUS_API_KEY is set, else public RPC
   // Under Tor (founder 2026-10-04 point 27, v2 switch on): every read goes through our relayer's .onion, sealed to the
@@ -91,7 +93,7 @@ export function WalletProvider({
 
   return (
     <ConnectionContext.Provider value={value}>
-      <SolanaWalletProvider wallets={wallets} autoConnect>
+      <SolanaWalletProvider wallets={wallets} autoConnect={autoConnect}>
         <WalletModalProvider>{children}</WalletModalProvider>
       </SolanaWalletProvider>
     </ConnectionContext.Provider>

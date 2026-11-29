@@ -14,6 +14,11 @@
  * local key PayApp derives from the "Sign to create your keys" signature, one store per wallet address, the completed
  * mirror windows kept in a store of their own. A balance made the earlier way (the setup dialog, a backup file) keeps
  * opening as before.
+ *
+ * Words mode (founder picks 2026-10-15; wallet-2026-11-04): with `words`, no wallet at all. The balance's store and
+ * local key come from the 24 words (pool-core easy.ts wordsSession, openWordsBalance): made silently for new words,
+ * reopened or brought back from the pool for typed ones. No v1 funds, no deposit from a wallet.
+ *
  */
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Transaction, type Connection, type PublicKey } from "@solana/web3.js";
@@ -24,7 +29,7 @@ import {
 } from "@protocol-01/pool-core";
 import { pdas, rawBatchOfConnection, readPoolAccounts, readTxsAnyVersion, vpDeposit, ZK_SHIELDED } from "@protocol-01/pool-core/chain";
 import { findPoolV3 } from "@/lib/privacy/pool/denominatedPool";
-import { openPrivateBalance, restorePrivateBalance, type OpenOptions, type PrivateBalance } from "@protocol-01/pool-core/easy";
+import { openPrivateBalance, openWordsBalance, restorePrivateBalance, wordsSession, type OpenOptions, type PrivateBalance, type WordsSession } from "@protocol-01/pool-core/easy";
 import { sha256 } from "@noble/hashes/sha2.js";
 import { bytesToHex, utf8ToBytes } from "@noble/hashes/utils.js";
 import { PayV2Context, type PayV2Value } from "@/lib/pay-v2/wire";
@@ -183,9 +188,16 @@ export default function PayV2Live(props: {
   signing?: boolean;
   /** sdkv2: a partner site's frame balance (with a local key of the frame's own); absent everywhere else */
   frame?: FrameBalance | null;
+  /** words mode: the balance of these 24 words, no wallet (owner null); its store and local key come from the words */
+  words?: WordsSession | null;
+  /**
+   * words mode: a restore from other words opens THEIR balance in place of this one (a session of their own: their
+   * store, their local key), never rewrites this store under these words' key
+   */
+  onWords?: ((s: WordsSession) => void) | null;
   children: ReactNode;
 }) {
-  const { meta, owner, connection, signOne, signAll, localKey, frame } = props;
+  const { meta, owner, connection, signOne, signAll, localKey, frame, words } = props;
   const [live, setLive] = useState<LiveWallet | null>(null);
   const [version, setVersion] = useState(0);
   const [plugged, setPlugged] = useState<{ cannotOpen: boolean; waiting?: boolean } | null>(null);
@@ -202,7 +214,11 @@ export default function PayV2Live(props: {
   const ownerKey = owner?.toBase58() ?? "";
   const frameStore = frame?.storeName ?? null;
   const frameWords = frame?.words ?? null;
-
+  const wordsRef = useRef(words ?? null);
+  wordsRef.current = words ?? null;
+  const onWordsRef = useRef(props.onWords ?? null);
+  onWordsRef.current = props.onWords ?? null;
+  const wordsStore = words?.storeName ?? null;
   useEffect(() => {
     let gone = false;
     let stop: (() => void) | null = null;
@@ -214,8 +230,8 @@ export default function PayV2Live(props: {
       const era = v2Era();
       const origin = window.location.origin;
       const earlier = idbStore(EARLIER_STORE);
-      // a partner frame keeps its own store only, and opens nothing before /app handed it a balance
-      const madeEarlier = !frameStore && !!(await earlier.get("wallet:ms"));
+      // a partner frame keeps its own store only, and opens nothing before /app handed it a balance; words mode too
+      const madeEarlier = !frameStore && !wordsStore && !!(await earlier.get("wallet:ms"));
       const frameHolds = frameStore ? !!(await idbStore(frameStore).get("wallet:ms")) : false;
       if (frameStore && !frameHolds && !frameWords) {
         if (!gone) {
@@ -225,15 +241,17 @@ export default function PayV2Live(props: {
         return;
       }
       // decision 80: no setup step; until the private balance's signature is given the card says so and asks again
-      if (!madeEarlier && !localKey && openRef.current) {
+      if (!wordsStore && !madeEarlier && !localKey && openRef.current) {
         if (!gone) {
           setLive(null);
           setPlugged({ cannotOpen: false, waiting: true });
         }
         return;
       }
-      const plug = !!localKey && !madeEarlier;
-      const store = plug ? idbStore(frameStore ?? balanceStoreName(ownerKey)) : earlier;
+      const session = wordsStore ? wordsRef.current : null;
+      const key = session ? session.localKey : localKey;
+      const plug = !!key && !madeEarlier;
+      const store = plug ? idbStore(frameStore ?? wordsStore ?? balanceStoreName(ownerKey)) : earlier;
       const medium = chosenMedium(store);
       const v1 = v1Bridge(meta, ownerKey);
       // Under Tor (founder 2026-10-04 points 26 and 27) the relayer, the reads and the mirror are our .onion endpoint.
@@ -389,7 +407,8 @@ export default function PayV2Live(props: {
         };
 
       // plug and play: made or opened by pool-core, no step; the module counts and keeps the windows itself
-      const open: OpenOptions = { deps: { ...deps, mirror: watchedMirror }, storage: store, windows: idbStore(WINDOWS_STORE), localKey: localKey! };
+      // words mode: no v1 notes (they belong to a wallet's v1 identity)
+      const open: OpenOptions = { deps: { ...deps, mirror: watchedMirror, ...(session ? { v1Notes: () => [] } : {}) }, storage: store, windows: idbStore(WINDOWS_STORE), localKey: key! };
       // the screens around the private balance; the balance itself is closed only when this unmounts
       const show = async (pb: PrivateBalance) => {
         if (gone) return pb.close();
@@ -406,6 +425,15 @@ export default function PayV2Live(props: {
         // the balance made here is replaced only while it holds nothing; one this signature cannot open must open
         // under the words (pool-core refuses, with a code, before anything changes)
         if (pb && !pb.canRestore()) throw Object.assign(new Error("this private balance holds notes or requests"), { code: "not-empty" });
+        // words mode: the store and the local key belong to the session's words, so other words open as a session of
+        // their own (refused here, with pool-core's code, when they are not 24 valid words); the same words: nothing to do
+        if (session) {
+          const next = wordsSession({ words });
+          if (next.storeName === session.storeName) return;
+          if (!onWordsRef.current) throw Object.assign(new Error("this words balance cannot switch here"), { code: "not-ready" });
+          onWordsRef.current(next);
+          return;
+        }
         if (pb) await pb.restore(words);
         const next = pb ?? (await restorePrivateBalance({ ...open, words }));
         // the screens' own keys of the balance that was here (its static address, a scheduled send, the flow record):
@@ -414,8 +442,15 @@ export default function PayV2Live(props: {
         await show(next);
       };
       try {
-        // a partner frame's first open: the balance /app derived for this site, from its words
-        await show(await (frameStore && !frameHolds && frameWords ? restorePrivateBalance({ ...open, words: frameWords }) : openPrivateBalance(open)));
+        // a partner frame's first open: the balance /app derived for this site, from its words; words mode: the store of
+        // these words, else a new balance made from them, else (typed words) brought back from the pool
+        await show(
+          await (session
+            ? openWordsBalance({ ...open, session })
+            : frameStore && !frameHolds && frameWords
+              ? restorePrivateBalance({ ...open, words: frameWords })
+              : openPrivateBalance(open)),
+        );
       } catch (e) {
         if ((e as { name?: string } | null)?.name !== "WrongLocalKeyError") throw e;
         // kept here under another signature of this wallet: only its 24 words open it
@@ -434,7 +469,7 @@ export default function PayV2Live(props: {
       restoreRef.current = null;
       partnerRef.current = null;
     };
-  }, [meta, ownerKey, connection, localKey, frameStore, frameWords]);
+  }, [meta, ownerKey, connection, localKey, frameStore, frameWords, wordsStore]);
 
   const privateBalance = useMemo((): PrivateBalanceView | null => {
     if (!plugged) return null;
@@ -460,7 +495,9 @@ export default function PayV2Live(props: {
     return {
       cannotOpen: plugged.cannotOpen,
       backup: () => pb().backup(),
-      confirm: async () => (confirmRef.current ? confirmRef.current() : false),
+      // words mode: whoever has this page open opened it with the words; there is no wallet to ask
+      confirm: async () => (wordsStore ? true : confirmRef.current ? confirmRef.current() : false),
+      ...(wordsStore ? { wordsMode: true } : {}),
       words: () => pb().words(),
       markWordsNoted: () => pb().markWordsNoted(),
       canRestore: () => (pbRef.current ? pbRef.current.canRestore() : plugged.cannotOpen),
@@ -470,7 +507,7 @@ export default function PayV2Live(props: {
       },
     };
     // `version` and `live` re-create it after a restore
-  }, [plugged, live, version, props.signing]);
+  }, [plugged, live, version, props.signing, wordsStore]);
 
   const value = useMemo((): PayV2Value => {
     if (!live) return { wallet: null, depositSigner: null, setup: null, privateBalance, opening };
@@ -480,7 +517,7 @@ export default function PayV2Live(props: {
       privateBalance,
       // the same scan the page made at every open until 2026-10-15; the notes it finds are the core's v1 notes (the one
       // balance, migrate_v1), exactly as before
-      v1Funds: frameStore ? undefined : {
+      v1Funds: frameStore || wordsStore ? undefined : {
         async find() {
           const v1 = v1Ref.current;
           if (!v1) throw new Error("the private balance is not open");
@@ -501,7 +538,7 @@ export default function PayV2Live(props: {
           },
     };
     // `version` re-creates the view after an unlock so the screens re-plan with the open wallet
-  }, [live, version, signOne, signAll, connection, ownerKey, privateBalance, opening, frameStore]);
+  }, [live, version, signOne, signAll, connection, ownerKey, privateBalance, opening, frameStore, wordsStore]);
 
   return <PayV2Context.Provider value={value}>{props.children}</PayV2Context.Provider>;
 }
