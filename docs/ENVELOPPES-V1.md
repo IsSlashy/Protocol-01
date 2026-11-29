@@ -1,5 +1,36 @@
 # Enveloppes Styx sur Solana
 
+## Pointage du 29 novembre 2026
+
+Sur le devnet isolé, une recharge a effectivement financé un paiement direct de **1 SOL net** à un autre portefeuille Styx. Le retrait public du destinataire reste bloqué dans les conditions observées. L’attribution d’une ancienne note au moment de la recharge attend encore son règlement atomique. **Le mainnet reste fermé.** [Reçus et vérifications](#paiement-directement-au-destinataire) · [État des programmes et conditions d’ouverture](PREPARATION-MAINNET-ENVELOPPES.md) · [Budget de lancement](BUDGET-ENVELOPPES-MAINNET.md)
+
+### Du dépôt au solde disponible
+
+| Étape de l’essai devnet instrumenté, avant les optimisations | Durée observée |
+| --- | ---: |
+| Horodatage du bloc du dépôt → note de recharge disponible dans le portefeuille technique | environ 2 min 10 s |
+| Déclenchement de l’envoi par le portefeuille → règlement détecté | 7,20 s |
+| Règlement détecté → 1 SOL visible et disponible chez le destinataire | 2 min 48,30 s |
+| Déclenchement de l’envoi → disponibilité chez le destinataire | **2 min 55,50 s** |
+
+L’essai concerne un paiement direct V61, aux slots **527446576** et **527447160**. L’horodatage du bloc est à la seconde. Les trois autres durées utilisent l’horloge du banc d’essai. L’attente dépend de la position du paiement dans la fenêtre de 750 slots et de la finalisation. Ce parcours ne comporte pas de retrait public confirmé. [Dépôt](https://explorer.solana.com/tx/5X5tvh8vk15aqcw2Ce7cFB9jEebsfACBwgWXDvYdY2xj8pMW7mxhyecbhCTeXKe4EwErjRV7cLUMLbLMTWUTC3rr?cluster=devnet) · [Paiement](https://explorer.solana.com/tx/48RacVMSwwHnDPHAQwKV4muTjfw7qjFjiANKj1zPUBt5TQrh2SNZTDUjJqjGQpmMynUG617BpYz8bcsjQPAmftaG?cluster=devnet)
+
+### Travail économisé par synchronisation
+
+Sur le SDK optimisé, une copie en mémoire du portefeuille technique sans la note enregistrée a retrouvé et déchiffré la sortie du règlement historique. Au slot de contrôle 527472546, la première synchronisation a pris **495,2 ms** jusqu’à l’affichage du solde de **1 SOL**, après **89,7 ms** d’ouverture. Elle a effectué 16 lectures du miroir local (2 895 175 octets) et 3 lectures RPC. Les trois synchronisations suivantes ont pris **350,3 ms en médiane**, avec 1 lecture du miroir et 3 lectures RPC chacune. Le serveur disposait déjà des fenêtres finalisées.
+
+L’enveloppe reçue contient 1 SOL net et sa réserve de frais est nulle. Le projet de retrait de 0,5 SOL reste en attente avec **1 groupe admissible sur les 20 requis**. Le payeur technique avait 0,001344167 SOL disponibles pour une nouvelle recharge facturée 1,010655833 SOL. Le faucet RPC officiel a renvoyé le code 410. Il n’y a donc pas de nouvelle mesure complète après optimisation.
+
+| Mesure médiane sur les mêmes données devnet finalisées | Avant | Après |
+| --- | ---: | ---: |
+| Lire la configuration, la ligne du point de contrôle et l’accumulateur via le proxy de l’application, 10 paires alternées | 276,06 ms · 3 appels | 88,57 ms · 1 appel |
+| Reconstituer localement la racine et un chemin de Merkle, 9 feuilles au slot 527472546 | 0,850 ms | 0,004 ms |
+| Construire les deux fenêtres du dépôt et du paiement, à partir d’un miroir local vide | 3,942 s | 3,163 s |
+
+Les lectures groupées proviennent du même état finalisé. Les racines, les chemins testés et les octets des fenêtres correspondent aux anciennes lectures. Pour le miroir, quatre lectures au maximum se partagent la capacité disponible. Les deux versions ont fait 44 appels RPC et lu 134 935 octets. La comparaison directe avec le fichier historique utilise deux mesures par version en ordre alterné. L’état du cache d’Helius est inconnu. Le portefeuille conserve les contrôles de preuve, de finalité et de retrait. Ces mesures isolent des étapes différentes, dont certaines peuvent déjà être en cache au moment du paiement. Un gain de bout en bout demande une nouvelle série d’envois couvrant différentes positions dans la fenêtre. [Banc de synchronisation](../scripts/bench/ops/envelope-sync.mts) · [Banc du miroir](../scripts/bench/ops/mirror-read.mts) · [Tests des chemins de Merkle](../packages/pool-core/test/checkpointView.test.ts)
+
+Pour reproduire la lecture depuis le checkout configuré pour l’instance locale, utiliser `node --import tsx scripts/bench/ops/envelope-sync.mts --rpc http://127.0.0.1:4391/api/v2/read --mirror http://127.0.0.1:4392`. Le banc vérifie le réseau, le propriétaire du compte et l’égalité des résultats avant d’afficher une mesure.
+
 ## Ce qui fonctionne en local
 
 Dans l’onglet Envoyer, chaque choix correspond à une note disponible du portefeuille. Deux notes de 1 SOL donnent deux choix. Le SDK conserve la note choisie lors de la préparation et la réserve dès sa remise au relais. Un envoi direct livre la valeur faciale entière. Si la note reçue contient uniquement sa valeur faciale, un nouvel envoi exige des frais disponibles séparément. Les essais vérifient que le principal d’une autre enveloppe utilisée pour sa provision reste au portefeuille. [Sélection et réenvoi d’une note](../packages/pool-core/test/selectedEnvelope.test.ts)
@@ -26,7 +57,7 @@ Le relais avance les frais réseau et le solde minimum des comptes temporaires d
 
 L’autorité de l’ère active une réserve distincte du coffre privé et fixe son relais destinataire et sa cible. Une recharge à frais positifs verse la commission à cette réserve dans la transaction du dépôt. Si le relais passe sous 80 % de la cible, le service peut transférer le surplus disponible de la réserve, dans la limite de la cible et en laissant le minimum de loyer du compte intact. La vérification a lieu toutes les cinq minutes par défaut. Le relais paie la transaction et consigne le débit, le crédit net et les frais après finalisation. Un tiers peut également payer les frais réseau du premier réapprovisionnement si le relais a zéro SOL. La clé destinataire et la cible sont fixées pour l’ère. [Réserve du programme](../programs/zk_shielded/src/value_pool/fee_reserve.rs) · [Service de réapprovisionnement](../packages/pool-core/src/server/feeReserve.ts)
 
-Avec le tampon de preuve et le compte de préparation du relais déjà financés, le modèle V61 prévoit 0,046680160 SOL disponibles pour un paiement simultané, avant la réserve de sécurité. Le premier paiement d’un nouvel opérateur doit aussi financer son compte de préparation de 4 096 octets. Les 0,01 SOL de recette d’une première recharge de 1 SOL ne couvrent donc pas à eux seuls l’avance du relais. Une dotation de lancement appartenant au protocole ou les fonds d’un opérateur indépendant peuvent couvrir le démarrage. Le déploiement des programmes et l’ouverture du pool ont leur propre budget.
+Avec le tampon de preuve et le compte de préparation du relais déjà financés, le SDK V61 prévoit 0,046680160 SOL disponibles pour un paiement simultané. Le budget de lancement porte cette avance à 0,046690160 SOL pour couvrir les frais observés, avant la réserve de sécurité. Le premier paiement d’un nouvel opérateur doit aussi financer son compte de préparation de 4 096 octets. Les 0,01 SOL de recette d’une première recharge de 1 SOL ne couvrent donc pas à eux seuls l’avance du relais. Une dotation de lancement appartenant au protocole ou les fonds d’un opérateur indépendant peuvent couvrir le démarrage. Le déploiement des programmes et l’ouverture du pool ont leur propre budget.
 
 L’adresse de trésorerie compilée dans ce binaire est celle du devnet. Avant un déploiement mainnet, la destination des recettes, son contrôle et le financement de démarrage doivent être établis pour le réseau de production. [Autorité de trésorerie](../programs/zk_shielded/src/fee.rs)
 

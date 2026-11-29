@@ -137,20 +137,24 @@ async function envelopeBudget() {
   };
   const verifier = accountRent(36) + accountRent(verData);
   const programs = verifier + accountRent(36) + accountRent(zkData);
-  const deployPeak = max(verifier + accountRent(VER + 37), programs + accountRent(ZK + 37));
+  // Loader v3 drains the upload buffer to the payer before funding ProgramData in the same transaction.
+  // With fresh sequential deployments and exact or larger ProgramData, the final pair is also the peak.
   const pool = POOL.reduce((sum, [, size]) => sum + accountRent(size), 0n);
   const feeReserveRent = accountRent(FEE_RESERVE_BYTES) + BigInt(FEE_RESERVE_CONFIG_EXTENSION_BYTES) * BigInt(R);
   const buffer = accountRent(BUFFER_BYTES) + accountRent(104);
   const deploymentFees = unsigned('deployment-fees', 0n);
-  const launchNeed = max(deployPeak, programs + pool + buffer + feeReserveRent) + deploymentFees;
+  const launchNeed = programs + pool + buffer + feeReserveRent + deploymentFees;
 
   const priority = unsigned('priority-fee', 0n);
   if (priority > MAX_POOL_PRIORITY_FEE_LAMPORTS) throw new Error('The priority fee exceeds the default V61 relayer limit.');
-  const flowCost = FLOW_COST_LAMPORTS + priority;
-  const sdkFlow = perFlowLamports({ operator: true, bufferRentLamports: 0, flowCostLamports: flowCost });
+  // First funded-envelope settlement window on devnet, slots 527446576–527447160, including relay maintenance.
+  const observedFirstFlowFees = 440_000n;
+  const sdkFees = FLOW_COST_LAMPORTS + priority;
+  const flowCost = max(FLOW_COST_LAMPORTS, observedFirstFlowFees) + priority;
+  const sdkFlow = perFlowLamports({ operator: true, bufferRentLamports: 0, flowCostLamports: sdkFees });
   const receipts = BigInt(RECEIPTS - PHASE2_PARTS) * accountRent(80) + BigInt(PHASE2_PARTS) * accountRent(112);
   const flowAtRent = flowCost + receipts + LEASE_BOND + 2n * (accountRent(RES_BYTES) + RES_BOND) + accountRent(AGGREGATE_BYTES);
-  const perFlow = max(sdkFlow, flowAtRent);
+  const perFlow = max(sdkFlow + (flowCost - sdkFees), flowAtRent);
   const floor = unsigned('relayer-floor', 0n);
   const stop = unsigned('stop-loss', budgetFromEnv({}).stopLossWorthLamports);
   if (stop === 0n) throw new Error('--stop-loss must be positive, as required by the relayer.');
@@ -175,10 +179,10 @@ async function envelopeBudget() {
 
   console.log('Enveloppes V61 · financement de la première opération · montants en lamports');
   console.log(`Déploiement neuf, vérifieur en premier. Binaires de ${ZK} et ${VER} octets. Loyer supposé de ${R} lamports par octet, avec 128 octets par compte.`);
-  console.log('Les tailles par défaut proviennent des binaires locaux. Le loyer par défaut est la mesure du 03/11/2026. Vérifier ces hypothèses pour le lancement.');
-  console.log(`Programmes ${programs}, comptes de pool ${pool}, buffer opérateur et bail ${buffer}. Pic de déploiement ${deployPeak}. Frais de mise en service prévus ${deploymentFees}.`);
+  console.log('Les tailles par défaut proviennent des binaires V61. Le loyer par défaut a été vérifié sur mainnet le 29/11/2026. Vérifier ces hypothèses pour le lancement.');
+  console.log(`Programmes ${programs}, comptes de pool ${pool}, buffer opérateur et bail ${buffer}. Pic de déploiement séquentiel des programmes ${programs} (le chargeur réaffecte le tampon). Frais de mise en service prévus ${deploymentFees}.`);
   console.log(`Activation de la réserve de frais et extension de la configuration incluses dans le lancement pour ${feeReserveRent} lamports de loyer.`);
-  console.log(`Un flux direct, un buffer réutilisable, aucune autre tâche en cours. Besoin par flux ${perFlow} (SDK ${sdkFlow}, au loyer indiqué ${flowAtRent}), dont ${flowCost} de frais modélisés.`);
+  console.log(`Un flux direct, un buffer réutilisable, aucune autre tâche en cours. Besoin par flux ${perFlow} (SDK ${sdkFlow}, au loyer indiqué ${flowAtRent}), dont ${flowCost} de frais provisionnés. Frais du modèle SDK ${FLOW_COST_LAMPORTS}, premier cycle observé ${observedFirstFlowFees}, priorité additionnelle ${priority}.`);
   console.log(`Premier paiement de cette clé de relais. Son compte de préparation de 4096 octets immobilise ${firstStage} lamports supplémentaires, une seule fois.`);
   console.log(`Seuil d’arrêt du relais ${stop}, plancher ${floor}. Les valeurs doivent correspondre au worker déployé.`);
   console.log('Poste | besoin | fonds externes déjà attribués | déficit');
@@ -189,6 +193,12 @@ async function envelopeBudget() {
   console.log(`Déficit sur les comptes payeurs avant toute affectation | ${gaps[0] + operatingGap}`);
   console.log('Saisir des soldes distincts, provenant du protocole ou de tiers. Affecter la réserve de service ou exécuter le versement de la réserve de frais avant de compter ces fonds sur le compte payeur.');
   if (!deploymentFees) console.log('Renseigner une provision positive de frais de mise en service avec --deployment-fees.');
+  // One signature per 1,000-byte write, eight signatures to create buffers and deploy,
+  // nine for the example era, two for the operator buffer and one to activate the fee reserve.
+  const exampleDeploymentFees = (BigInt(Math.ceil(ZK / 1_000)) + BigInt(Math.ceil(VER / 1_000)) + 20n) * 5_000n;
+  if (deploymentFees > 0n && deploymentFees < exampleDeploymentFees) {
+    console.log(`Provision de lancement inférieure au scénario indicatif de ${exampleDeploymentFees} lamports (écritures de 1000 octets, 5000 par signature). Le contrôle utilise votre provision déclarée. Vérifier les messages de la CLI.`);
+  }
   const ready = gaps.every(gap => gap === 0n) && deploymentFees > 0n;
   console.log(ready ? 'Première opération couverte selon les montants déclarés.' : 'Financement de la première opération incomplet.');
   if (values.check && !ready) process.exitCode = 1;
