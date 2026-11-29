@@ -6,7 +6,7 @@ import { WalletProvider } from "@/components/WalletProvider";
 import { useT } from "@/i18n";
 import { isMobileBrowser, walletBrowseLinks } from "@/lib/pay/walletDeepLinks";
 
-function WalletChoices() {
+export function WalletChoices() {
   const t = useT();
   const { wallets, wallet, select } = useWallet();
   const busy = useRef(false);

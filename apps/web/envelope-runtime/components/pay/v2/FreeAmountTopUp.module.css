@@ -1,0 +1,116 @@
+.amountPicker {
+  border: 0;
+  margin: 0;
+  padding: 0;
+  min-inline-size: 0;
+}
+
+.denominations {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.35rem;
+}
+
+.denomination {
+  position: relative;
+  cursor: pointer;
+}
+
+.denomination input {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  clip-path: inset(50%);
+  overflow: hidden;
+}
+
+.denomination span {
+  display: inline-flex;
+  align-items: baseline;
+  justify-content: center;
+  gap: 0.22rem;
+  padding: 0.65rem 0.62rem;
+  min-height: 2.75rem;
+  min-width: 3.35rem;
+  border: 1px solid var(--color-p01-border-hover);
+  border-radius: 0.4rem;
+  background: var(--color-p01-surface);
+  color: var(--color-p01-text);
+  font: 600 0.95rem/1.35 var(--styx-mono, monospace);
+  font-variant-numeric: tabular-nums;
+}
+
+.denomination small { font-size: 0.625rem; color: var(--color-p01-text-muted); }
+.denomination input:checked + span {
+  background: var(--color-p01-text);
+  border-color: var(--color-p01-text);
+  color: var(--color-p01-surface);
+}
+.denomination input:checked + span small { color: inherit; }
+.denomination input:focus-visible + span { outline: 2px solid var(--color-p01-cyan); outline-offset: 2px; }
+@media (hover: hover) {
+  .denomination:hover input:enabled + span { border-color: var(--color-p01-text); }
+}
+@media (forced-colors: active) {
+  .denomination input:checked + span { background: Highlight; color: HighlightText; forced-color-adjust: none; }
+}
+
+.crossing {
+  overflow: hidden;
+  color: var(--styx-fg, inherit);
+  transition: opacity 450ms ease, visibility 450ms;
+}
+
+.crossing[data-dismissed="true"] {
+  opacity: 0;
+  visibility: hidden;
+}
+
+.river {
+  position: relative;
+  height: 0.5rem;
+  overflow: hidden;
+  border-radius: 999px;
+  background: #222428;
+  box-shadow: inset 0 0 0 1px #ffffff14;
+}
+
+.water {
+  position: absolute;
+  inset: 0;
+  background-color: #687d8c;
+  background-size: max(100%, 38rem) auto;
+  background-position: center 81%;
+  background-blend-mode: screen;
+  clip-path: inset(0 var(--remaining, 88%) 0 0 round 999px);
+  transition: clip-path 650ms ease-out;
+}
+
+.crossing[data-step="submitted"] { --remaining: 60%; }
+.crossing[data-step="maturing"] { --remaining: 25%; }
+.crossing[data-step="arrived"] { --remaining: 0%; }
+.crossing[data-phase="ready"] .water { background-color: #b4bdc3; }
+
+@media (prefers-reduced-motion: no-preference) {
+  .crossing[data-phase="pending"] .water {
+    animation: current 4s ease-in-out infinite alternate;
+  }
+  @keyframes current {
+    to { background-position: center 85%; }
+  }
+}
+
+.caption {
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+  padding: 0.45rem 0 0;
+  margin: 0;
+  line-height: 1.35;
+  font-size: 0.875rem;
+  font-weight: 600;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .crossing, .water { transition: none; }
+}

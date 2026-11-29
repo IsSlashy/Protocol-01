@@ -45,29 +45,17 @@ describe('/app with the v2 switch', () => {
     expect(page.getByRole('link', { name: en.v2site.envelopes.styxWallet })).toHaveAttribute('href', '/app?wallet=styx');
   });
 
-  it('classic: the app alone, with its header, devnet status and badges', async () => {
+  it.each(['classic', 'phantom'])('uses the compact wallet frame on %s links', async (mode) => {
     vi.stubEnv('NEXT_PUBLIC_STYX_V2', '1');
-    const { container, getByTestId } = await renderPage('classic');
-    const text = container.textContent!;
-    const pp = en.pay.page;
-    expect(getByTestId('pay-app-stub')).toBeInTheDocument();
-    for (const kept of [pp.devnetTag, pp.chipDevnet, pp.chipNotAudited, pp.chipNoMainnet]) expect(text).toContain(kept);
-    // the devnet line with the launch date (docs essentials, 2026-10-07)
-    expect(text).toContain(en.v2site.app.devnetBody);
-    expect(text).not.toContain(pp.devnetBody);
-    // The title names the two tabs and no shield (founder 2026-10-04; subscriptions parked, point 95).
-    expect(container.querySelector('h1')!.textContent).toBe('Send and receive.');
-    expect(fr.v2.page.h1).toBe('Envoyer et recevoir.');
-    expect(text).not.toContain(pp.h1);
-    // The four lower sections and the trust point are not rendered.
-    for (const gone of [pp.trustTag, en.v2.page.trustTag, pp.factsLabel, pp.factProofLabel, pp.howTitle, pp.ctaLimits, pp.limitsTitle, en.v2.page.limitsTitle, en.v2.page.limit1Title, pp.closeTitle]) {
-      expect(text).not.toContain(gone);
+    const page = await renderPage(mode);
+    expect(page.getByRole('heading', { level: 1 })).toHaveTextContent(en.v2site.envelopes.walletTitle);
+    if (mode === 'classic') expect(page.getByTestId('pay-app-stub')).toBeInTheDocument();
+    else {
+      expect(page.queryByTestId('pay-app-stub')).toBeNull();
+      expect(page.getByRole('button', { name: en.v2site.envelopes.phantom })).toBeEnabled();
     }
-    for (const id of ['how', 'limits']) expect(container.querySelector(`#${id}`)).toBeNull();
-    for (const cls of ['.styx-app-facts', '.styx-app-limits', '.styx-app-close', '.styx-app-limit']) expect(container.querySelector(cls)).toBeNull();
-    expect(container.querySelector('[data-testid="v2-older-pools"]')).toBeNull();
-    expect(text).not.toMatch(/\bv[12]\b/i);
-    expect(text).not.toMatch(/(pay|v2)\.page\./);
+    expect(page.getByText('Solana devnet', { exact: true })).toBeInTheDocument();
+    expect(page.queryByText(en.pay.page.panelNoteSummary)).toBeNull();
   });
 
   it('ON: the words of the in-app IP line and the settings stay honest (they live in the app now)', () => {

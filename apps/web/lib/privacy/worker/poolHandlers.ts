@@ -64,6 +64,7 @@ import {
   isEncryptedNoteBlob,
   isNoteEncryptionAddress,
 } from '../pool/noteCrypto';
+import { openRecipientClaim } from '@/envelope-runtime/lib/pay-v2/recipientClaim';
 import type { StoredMerklePath } from '../pool/unshieldFromPath';
 import { recoverNotes, scanPoolForSeed, type RecoveredNote } from '../pool/poolNotes';
 import { recoverStuckFloat, refusalSentence, type SweepRefusal } from '../pool/recoverFloat';
@@ -579,6 +580,17 @@ export interface PoolNoteAddressResponse {
   kind: 'poolNoteAddress';
   /** `p01pq:<base64>`, derived from the ACTIVE seed: the address to publish. */
   address: string;
+}
+
+interface OpenRecipientClaimRequest {
+  kind: 'openRecipientClaim';
+  meta: string;
+  fragment: string;
+}
+
+interface OpenRecipientClaimResponse {
+  kind: 'openRecipientClaim';
+  claimText: string;
 }
 
 /**
@@ -1124,6 +1136,7 @@ export type PoolRequest =
   | PoolIssueAddressRequest
   | PoolLicenseKeyRequest
   | PoolNoteAddressRequest
+  | OpenRecipientClaimRequest
   | PoolOpenRecordsRequest
   | PoolRecoverRequest
   | PoolRecoverSubscriptionsRequest
@@ -1516,6 +1529,7 @@ export type PoolResponse =
   | PoolIssueAddressResponse
   | PoolLicenseKeyResponse
   | PoolNoteAddressResponse
+  | OpenRecipientClaimResponse
   | PoolOpenRecordsResponse
   | PoolRecoverResponse
   | PoolRecoverSubscriptionsResponse
@@ -4739,6 +4753,17 @@ export async function handlePoolRequest<R extends PoolRequest>(
     case 'poolNoteAddress':
       res = handlePoolNoteAddress(req);
       break;
+    case 'openRecipientClaim': {
+      const candidates = seedsInSearchOrder(requireSeeds(req.meta));
+      let claimText: string | null = null;
+      for (const { seed } of candidates) {
+        claimText = openRecipientClaim(req.fragment, seed);
+        if (claimText) break;
+      }
+      if (!claimText) throw new Error('This payment link could not be opened by this identity.');
+      res = { kind: 'openRecipientClaim', claimText };
+      break;
+    }
     case 'poolIssueAddress':
       res = handlePoolIssueAddress(req);
       break;

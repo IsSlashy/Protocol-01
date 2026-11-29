@@ -1,0 +1,215 @@
+import type { DepositSigner, Payee, StyxWalletView } from "@/envelope-runtime/lib/pay-v2/core";
+import { isFixedEnvelopePool } from "@protocol-01/pool-core/envelope/fixed-envelope";
+import { stageError } from "@/envelope-runtime/lib/pay-v2/errors";
+
+/**
+ * The scheduled send of /app with the v2 switch on (founder 2026-10-04 point 21): when the private balance does not
+ * cover a payment, the send deposits the missing doors from the connected wallet, then leaves by itself as soon as the
+ * wallet guard allows (maturity and crowd). It is built only from the core's names in wp9core-api.md: planDeposit,
+ * deposit, planPayment and its guard verdict (waitSeconds), prepare, send, on. The guard is never bypassed: a 'hold'
+ * verdict waits, a 'discreet' one sends in discreet mode, and only 'send' or 'discreet' ever reaches wallet.send.
+ *
+ * It runs while the page is open. Surviving a reload (the deposit done, the send still waiting) is the integration's
+ * part: it can resume a schedule by calling scheduleSend with no pieces left to deposit.
+ */
+
+/** The smallest door (0.005 SOL): what a deposit is rounded up to. */
+export const DOOR_STEP = 5_000_000n;
+/** How often a waiting send asks the guard again when no event of the core wakes it first. */
+const RECHECK_MS = 30_000;
+
+export type ScheduleState =
+  // nextInSeconds (WP10f item 2): the wait drawn before door n, when it is not the first
+  | { phase: "depositing"; n: number; count: number; nextInSeconds?: number }
+  // reason (point 82): 'deposit', the next checkpoint must hold the deposit (protocol); 'crowd', an own withdrawal held
+  // waitMinSeconds (fix/maturity-display 2026-10-15): the earliest case, when the wallet shows the wait as a range
+  | { phase: "waiting"; waitSeconds: number | null; waitMinSeconds?: number; reason?: "deposit" | "crowd" }
+  | { phase: "leaving" }
+  | { phase: "sent"; slot: bigint; claimLink?: string }
+  // deposits: how many doors were deposited before it stopped (they stay in the private balance)
+  | { phase: "cancelled"; deposited: boolean; deposits?: number }
+  | { phase: "failed"; error: unknown; deposited: boolean; deposits?: number };
+
+/**
+ * What must be deposited before a payment can leave: the amount and its fee, less what is ready and what is still
+ * maturing, rounded up to the smallest door. 0 when what is maturing already covers it.
+ */
+export function missingFor(o: { amount: bigint; fee: bigint; ready: bigint; maturing: bigint }): bigint {
+  const short = o.amount + o.fee - o.ready - o.maturing;
+  if (short <= 0n) return 0n;
+  return ((short + DOOR_STEP - 1n) / DOOR_STEP) * DOOR_STEP;
+}
+
+/**
+ * The doors the scheduled send of `pay` deposits when `missing` > 0: the core's planPaymentTopUp, which keeps the
+ * payment to one VJS (at most two notes of one tree) and avoids a top-up that adds up to the payment (SD 9). A
+ * greedy split into doors would leave three or more notes no VJS can spend, so without the core's planner nothing is
+ * scheduled (null). privacy-2026-11 fix 2: the core draws the door among the quiet ones (and keeps its draw for this
+ * payment until a deposit); `maxDoorSum` (what the deposit wallet can pay, once read) keeps the draw within it.
+ */
+export function depositPieces(wallet: StyxWalletView, missing: bigint, pay: { amountLamports: bigint }, maxDoorSum?: bigint): bigint[] | null {
+  if (missing <= 0n) return [];
+  if (!wallet.planPaymentTopUp) return null;
+  return wallet.planPaymentTopUp(maxDoorSum === undefined ? { amountLamports: pay.amountLamports } : { amountLamports: pay.amountLamports, maxDoorSum });
+}
+
+/** a deposit's network fee and margin, beyond its door, the wallet must hold (one signature, a few accounts) */
+export const DEPOSIT_FEE_MARGIN_LAMPORTS = 100_000n;
+
+/**
+ * privacy-2026-11 fix 2: what the deposit wallet can put into doors, from its SOL and the number of doors (each pays
+ * its own transaction): null when the read failed (the draw is then kept as it is).
+ */
+export function doorBudget(lamports: bigint | null, doors: number): bigint | null {
+  if (lamports === null) return null;
+  const b = lamports - BigInt(Math.max(1, doors)) * DEPOSIT_FEE_MARGIN_LAMPORTS;
+  return b > 0n ? b : 0n;
+}
+
+const WAITING_CODES = new Set(["insufficient", "hold"]);
+
+/**
+ * How long a waiting send naps before it asks again: the wait left, at most the recheck. speed2-2026-10-15: a wait the
+ * core shows as over (0 s, its next checkpoint is due) naps the full recheck; the sync's events wake it anyway. A 0 ms
+ * nap asked the core again at once, again and again, until the note was ready.
+ */
+function napMs(waitSeconds: number | null, recheckMs: number): number {
+  return waitSeconds !== null && waitSeconds > 0 ? Math.min(recheckMs, waitSeconds * 1000) : recheckMs;
+}
+
+/**
+ * The longest maturity left on the balance, in seconds (null when nothing is maturing), and the earliest every maturing
+ * note could be ready when the wallet is not sure.
+ */
+function maturityRange(wallet: StyxWalletView): { waitSeconds: number | null; waitMinSeconds?: number } {
+  try {
+    const m = wallet.balance().v2.maturing;
+    if (!m.length) return { waitSeconds: null };
+    const waitSeconds = Math.max(...m.map((n) => n.secondsLeft));
+    return m.some((n) => n.secondsLeftMin !== undefined) ? { waitSeconds, waitMinSeconds: Math.max(...m.map((n) => n.secondsLeftMin ?? n.secondsLeft)) } : { waitSeconds };
+  } catch {
+    return { waitSeconds: null };
+  }
+}
+
+export interface Scheduled {
+  /** Stops the send if it has not started to leave; what was deposited stays in the private balance. */
+  cancel(): void;
+  done: Promise<void>;
+}
+
+export function scheduleSend(o: {
+  wallet: StyxWalletView;
+  signer: DepositSigner;
+  to: Payee;
+  amountLamports: bigint;
+  pieces: bigint[];
+  onState(state: ScheduleState): void;
+  recheckMs?: number;
+  /**
+   * framedesign-2026-10-20 (founder decision: several deposits in a row, an explicit choice per funding, after the
+   * warning that they can be added up and linked to the payment): the name of that chained funding. Its doors go one
+   * right after the other, each its own wallet signature, with no wait drawn between them (pool-core deposit's chain).
+   */
+  chain?: string;
+}): Scheduled {
+  const { wallet } = o;
+  function requireClassicPool() {
+    if (true || isFixedEnvelopePool(wallet.poolParams())) {
+      throw Object.assign(new Error("Envelope payments require an explicit send"), { code: "envelope-schedule" });
+    }
+  }
+  let cancelled = false;
+  let leaving = false;
+  let deposited = false;
+  let deposits = 0;
+  // the step running, named in a failure that has no code of its own (founder 2026-10-07)
+  let stage: "deposit" | "plan" | "prove" | "send" = "deposit";
+  let wake: (() => void) | null = null;
+
+  /** Resolves on the next core event, after `ms`, or at a cancel, whichever comes first. */
+  function nap(ms: number) {
+    return new Promise<void>((resolve) => {
+      const timer = setTimeout(done, ms);
+      const off = wallet.on(() => done());
+      wake = done;
+      function done() {
+        clearTimeout(timer);
+        off();
+        wake = null;
+        resolve();
+      }
+    });
+  }
+
+  async function run() {
+    // WP10f item 2 (forensics pass 2: 10M + 50M doors from one wallet in the same second published the amount; this
+    // replaces the single approval of founder point 22): one door at a time, the next one after a random wait of 1 to
+    // 6 hours drawn by the core; the core refuses a second door from the same wallet within the hour anyway
+    for (let i = 0; i < o.pieces.length; i++) {
+      if (cancelled) return o.onState({ phase: "cancelled", deposited, deposits });
+      if (i > 0 && !o.chain) {
+        const s = wallet.depositSpreadSeconds?.() ?? 3_600;
+        const until = Date.now() + s * 1000;
+        o.onState({ phase: "depositing", n: i + 1, count: o.pieces.length, nextInSeconds: s });
+        while (!cancelled && Date.now() < until) await nap(until - Date.now());
+        if (cancelled) return o.onState({ phase: "cancelled", deposited, deposits });
+      }
+      o.onState({ phase: "depositing", n: i + 1, count: o.pieces.length });
+      requireClassicPool();
+      await (o.chain ? wallet.deposit(o.pieces[i], o.signer, { chain: o.chain }) : wallet.deposit(o.pieces[i], o.signer));
+      deposited = true;
+      deposits = i + 1;
+    }
+    for (;;) {
+      if (cancelled) return o.onState({ phase: "cancelled", deposited, deposits });
+      stage = "plan";
+      let plan;
+      try {
+        requireClassicPool();
+        plan = wallet.planPayment({ to: o.to, amountLamports: o.amountLamports, source: "auto" });
+      } catch (e) {
+        const code = typeof e === "object" && e !== null && "code" in e ? String((e as { code: unknown }).code) : "";
+        if (!WAITING_CODES.has(code)) throw e;
+        const range = maturityRange(wallet);
+        const wait = range.waitSeconds;
+        o.onState({ phase: "waiting", ...range, reason: "deposit" });
+        await nap(napMs(wait, o.recheckMs ?? RECHECK_MS));
+        continue;
+      }
+      // The core answers a balance that only maturing notes cover with a refused plan ('insufficient'), not a throw:
+      // wait for the maturity like the thrown case above.
+      if (plan.route.route === "refused" && WAITING_CODES.has(plan.route.reason ?? "")) {
+        const range = maturityRange(wallet);
+        const wait = range.waitSeconds;
+        o.onState({ phase: "waiting", ...range, reason: "deposit" });
+        await nap(napMs(wait, o.recheckMs ?? RECHECK_MS));
+        continue;
+      }
+      if (plan.route.route !== "v2") throw Object.assign(new Error("refused"), { code: plan.route.reason ?? "refused" });
+      if (plan.guard.verdict === "hold") {
+        o.onState({ phase: "waiting", waitSeconds: plan.guard.waitSeconds, reason: "crowd" });
+        await nap(Math.min(o.recheckMs ?? RECHECK_MS, (plan.guard.waitSeconds ?? Infinity) * 1000));
+        continue;
+      }
+      leaving = true;
+      o.onState({ phase: "leaving" });
+      stage = "prove";
+      const prepared = await wallet.prepare(plan);
+      stage = "send";
+      try { requireClassicPool(); } catch (error) { prepared.cancel(); throw error; }
+      const result = await wallet.send(prepared, { mode: plan.guard.verdict === "discreet" ? "discreet" : "immediate" });
+      return o.onState({ phase: "sent", slot: result.slot, claimLink: result.claimLink });
+    }
+  }
+
+  const done = run().catch((error) => o.onState({ phase: "failed", error: stageError(stage, error), deposited, deposits }));
+  return {
+    cancel() {
+      if (leaving) return;
+      cancelled = true;
+      wake?.();
+    },
+    done,
+  };
+}

@@ -1,0 +1,142 @@
+/**
+ * Pool constants of the value pool, tree mode (SPEC-DELTA-V2-VALUE 7.6, 1.2, 6)
+ * and the five-minute parameters (founder 2026-09-28). Everything time-related
+ * is a parameter (PoolParams), never a constant baked into a proof.
+ */
+
+export const LAMPORTS_PER_SOL = 1_000_000_000n;
+
+/** Flat fee F of every VJS (D-V11, tree mode). */
+export const F = 650_000n;
+/** Smallest exit payout (tree mode). */
+export const V_EXIT = 1_600_000n;
+/** Exit grid: 0.0001 SOL. */
+export const EXIT_GRID = 100_000n;
+/** Exit payouts are below 2^40. */
+export const V_OUT_LIMIT = 1n << 40n;
+/** Smallest created note (tree mode, public input 37). */
+export const V_MIN = 2_250_000n;
+/** Per-note cap (D-V6). */
+export const C_NOTE = 10_000_000_000n;
+/** kappa: what a deposit pays to the fee pot. */
+export const KAPPA = 469n;
+/** Deposit doors (7.6): 0.005 SOL to 5 SOL, 1-2-5. 0.001 and 0.002 are refused. */
+export const DOORS: readonly bigint[] = [
+  5_000_000n, 10_000_000n, 20_000_000n, 50_000_000n, 100_000_000n,
+  200_000_000n, 500_000_000n, 1_000_000_000n, 2_000_000_000n, 5_000_000_000n,
+];
+/** The v1 native-SOL pools whose notes migrate_v1 moves into v2 (founder 2026-10-04 points 3 and 4); no send takes a v1 path. */
+export const V1_POOL_DENOMINATIONS: readonly bigint[] = [100_000_000n, 1_000_000_000n, 10_000_000_000n];
+
+/** Commitment tree depth (2^22 positions). */
+export const TREE_DEPTH = 22;
+/** Profile V61 shape (F_p^4, q = 61, grinding 20; lane ext4, v2/compact-v2 ProfileV61). */
+export const PROOF_BYTES_V61 = 230_144;
+export const RECORD_BYTES = 1_344;
+export const BUFFER_HEADER_BYTES = 64;
+export const BUFFER_BYTES = 232_896;
+export const PAYLOAD_BYTES = PROOF_BYTES_V61 + 2 * RECORD_BYTES; // 232,832
+export const CHUNK_BYTES = 3_840;
+export const CHUNKS = 61;
+export const LAST_CHUNK_BYTES = PAYLOAD_BYTES - (CHUNKS - 1) * CHUNK_BYTES; // 2,432
+export const FRAGMENTS = 16;
+export const CIRCUIT_ID = 8;
+/** The wasm prover's profile code of V61 (v2/wasm `Profile::from_code`; 48 and 36 are refused). */
+export const PROFILE_V61 = 61;
+/** Public inputs: 40 felts. */
+export const PUBLIC_FELTS = 40;
+/** Witness bytes of the wasm codec (v2/wasm/src/codec.rs). */
+export const WITNESS_BYTES = 8 * (4 + 2 * (4 + 1 + 12 + 5 + 4 + 1 + 4 + 8 + 8 + 8 + 1 + 4 * TREE_DEPTH) + 2 * (2 + 4 + 8 + 8) + 1);
+
+/** Wallet guard (D-V12 and principal goal (b)). */
+export const GUARD_THRESHOLD = 20;
+/** Window over which the sender's own deposits are checked [E: 7 days]. */
+export const GUARD_WINDOW_SECONDS = 7 * 24 * 3600;
+/**
+ * WP10f item 3 (forensics pass 2, L3 and L4: the payer knows when it paid, and the payee's withdrawal was the only exit
+ * in its window): the user's own withdrawal of a private balance that received payments leaves only once at least
+ * EXIT_CROWD_MIN + U{0..EXIT_CROWD_SPREAD} withdrawals to other wallets landed since the latest payment received (drawn
+ * once per received payment, from a wallet secret): never alone in its window, placed uniformly among the next 40.
+ * Constants of the core (point 64), chosen by measurement (test/wp10f.measure.test.ts). Point 84 bounds the wait.
+ */
+export const EXIT_CROWD_MIN = 1;
+export const EXIT_CROWD_SPREAD = 39;
+/**
+ * Point 84 (founder 2026-10-07): the user's own withdrawal waits for the guard at most about 10 minutes. It leaves at
+ * the latest at a time limit after the click, drawn per withdrawal uniformly in [OWN_EXIT_CAP_MIN_SECONDS,
+ * OWN_EXIT_CAP_MAX_SECONDS] (the CSPRNG), so that the limit is not a fixed tell. Constants of the core (point 64): no
+ * caller sets them.
+ */
+export const OWN_EXIT_CAP_MIN_SECONDS = 8 * 60;
+export const OWN_EXIT_CAP_MAX_SECONDS = 12 * 60;
+
+/** Backups (SD 9 backups items 3 and 4). */
+export const BACKUP_WARN_LAMPORTS = 100_000_000n;
+export const BACKUP_WARN_SECONDS = 24 * 3600;
+export const BACKUP_BLOCK_LAMPORTS = 1_000_000_000n;
+
+/** Retries (SD 8 "Forced retries"): at most two automatic retries, three attempts per request. */
+export const MAX_AUTO_RETRIES = 2;
+export const MAX_ATTEMPTS_PER_REQUEST = 3;
+/** Recoverable mode: attempt index is a u8 (R2): a 256th attempt is refused. */
+export const MAX_ATTEMPT_INDEX = 255;
+/**
+ * restore-attempts 2026-10-16 (verify4 F5): the words alone look for an own output at every attempt index when its VJS
+ * spends a note the wallet knows. A link redemption spends the link's note, which the holder's words do not name: it
+ * is looked for at the first REDEEM_ATTEMPTS indices only, so a redemption at a later index is refused.
+ */
+export const REDEEM_ATTEMPTS = 16;
+
+/** Pool parameters: configuration, never circuit constants. */
+export interface PoolParams {
+  /** asset index a */
+  a: bigint;
+  F: bigint;
+  V_min: bigint;
+  V_exit: bigint;
+  C_note: bigint;
+  doors: readonly bigint[];
+  /** epoch length E in slots (five-minute decision: 750) */
+  epochSlots: number;
+  /** discreet window W = 2E in slots */
+  windowSlots: number;
+  /** slot duration in milliseconds (400 on Solana) */
+  slotMs: number;
+  /** maturity of a fresh deposit in seconds (at most 300, founder) */
+  maturitySeconds: number;
+  /** speed2-2026-10-15: the chain's maturity parameter P(8) in seconds, for the screens' wait only; absent = maturitySeconds */
+  chainMaturitySeconds?: number;
+  /** era and current tree */
+  era: bigint;
+  g: bigint;
+  /** treasury fee on a deposit, basis points (config; founder points 30 and 34: 100 at launch); absent = 0 */
+  depositFeeBps?: bigint;
+  /** the D-V13 claims switch (P_CLAIMS = 1); absent = off. On: every VJS names a PK (WP10d point 60 (b)) */
+  claimsOn?: boolean;
+}
+
+/** The treasury fee of a deposit of `door` lamports, rounded up as the program does (value_pool::deposit_fee). */
+export function depositFee(door: bigint, bps: bigint | undefined): bigint {
+  const b = bps ?? 0n;
+  return (door * b + 9_999n) / 10_000n;
+}
+
+/** The value of the note a deposit of `door` mints: door - fee. */
+export function mintedValue(door: bigint, bps: bigint | undefined): bigint {
+  return door - depositFee(door, bps);
+}
+
+export const DEFAULT_POOL_PARAMS: PoolParams = {
+  a: 0n,
+  F,
+  V_min: V_MIN,
+  V_exit: V_EXIT,
+  C_note: C_NOTE,
+  doors: DOORS,
+  epochSlots: 750,
+  windowSlots: 2_250, // W = 3E (WP10c, founder point 51)
+  slotMs: 400,
+  maturitySeconds: 300,
+  era: 0n,
+  g: 0n,
+};

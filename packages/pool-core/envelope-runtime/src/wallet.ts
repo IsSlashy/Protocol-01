@@ -1,0 +1,4 @@
+/** The wallet facade (COORD wp9core-api.md). */
+export * from './wallet/types';
+export { createStyxWallet, GuardHoldError, LANDING_POLL_MS, type StyxWallet } from './wallet/core';
+export { scanEvents, noteFromEntry } from './wallet/scan';

@@ -1,0 +1,41 @@
+import { NextRequest } from "next/server";
+import { POW_HEADER } from "@protocol-01/pool-core/pow";
+import { SUBMISSION_BYTES } from "@protocol-01/pool-core/envelope/relayer/submission";
+
+export const dynamic = "force-dynamic";
+export const maxDuration = 90;
+const noStore = { "cache-control": "no-store" };
+type Context = { params: Promise<{ resource: string }> };
+
+// This deployment has its own signer and mirror. Never use the classic worker URL or credentials here.
+async function forward(request: NextRequest, context: Context) {
+  const { resource } = await context.params;
+  const post = request.method === "POST";
+  if (post ? resource !== "ohttp" : !["mirror", "pow", "relay"].includes(resource)) return new Response(null, { status: 404 });
+  const base = process.env.STYX_ENVELOPE_WORKER_URL;
+  const token = process.env.STYX_ENVELOPE_WORKER_TOKEN;
+  if (!base || !token) return new Response(null, { status: 503, headers: noStore });
+  try {
+    const target = new URL(base);
+    if (target.protocol !== "https:" || target.username || target.password) throw new Error();
+    target.pathname = "/api/v2/" + resource;
+    target.search = resource === "mirror" ? request.nextUrl.search : "";
+    const headers = new Headers({ authorization: "Bearer " + token });
+    let body: ArrayBuffer | undefined;
+    if (post) {
+      const limit = SUBMISSION_BYTES + 4096;
+      if (Number(request.headers.get("content-length")) > limit) return new Response(null, { status: 413 });
+      body = await request.arrayBuffer();
+      if (body.byteLength > limit) return new Response(null, { status: 413 });
+      headers.set("content-type", "message/ohttp-req");
+      const solution = request.headers.get(POW_HEADER);
+      if (solution) headers.set(POW_HEADER, solution);
+    }
+    const res = await fetch(target, { method: request.method, body, headers, cache: "no-store", redirect: "error", signal: AbortSignal.timeout(60_000) });
+    return new Response(res.body, { status: res.status, headers: { ...noStore, "content-type": res.headers.get("content-type") ?? "application/octet-stream" } });
+  } catch {
+    return new Response(null, { status: 503, headers: noStore });
+  }
+}
+
+export { forward as GET, forward as POST };

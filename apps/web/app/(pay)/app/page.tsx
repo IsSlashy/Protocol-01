@@ -11,6 +11,7 @@ import EnvelopeAmounts from "../../enveloppes/EnvelopeAmounts";
 import ClassicPaymentLink from "./ClassicPaymentLink";
 import WalletEntrance from "../../enveloppes/WalletEntrance";
 import StyxWallet from "../../enveloppes/StyxWallet";
+import PhantomWallet from "@/components/pay/v2/PhantomBalance";
 import "./app.css";
 
 /**
@@ -257,16 +258,21 @@ export default async function PayPage({ searchParams }: { searchParams?: Promise
      exactly, so every section below that reads P renders with pay.page.*. */
   const v2 = isStyxV2();
   const method = (await searchParams)?.wallet;
-  if (v2 && method === "styx") {
+  if (v2 && (method === "styx" || method === "phantom" || method === "classic" || method === "words-classic")) {
     return <StyxShell>
       <section className="styx-container-narrow styx-hero space-y-5">
         <p className="styx-overline">Solana devnet</p>
         <h1 className="styx-h2">{t("v2site.envelopes.walletTitle")}</h1>
-        <div className="styx-pay"><StyxWallet /></div>
+        <div className="styx-pay">
+          {method === "styx" || method === "words-classic" ? <StyxWallet previous={method === "words-classic"} /> :
+            <WalletProvider network="devnet">{method === "phantom" ? <PhantomWallet /> : <PayApp />}</WalletProvider>}
+        </div>
+        {(method === "phantom" || method === "styx") &&
+          <a className="styx-link" href={method === "styx" ? "/app?wallet=words-classic" : "/app?wallet=classic"}>{t("v2site.envelopes.previous")}</a>}
       </section>
     </StyxShell>;
   }
-  if (v2 && method !== "classic" && method !== "phantom") {
+  if (v2) {
     return (
       <StyxShell>
         <ClassicPaymentLink />
@@ -388,7 +394,7 @@ export default async function PayPage({ searchParams }: { searchParams?: Promise
                     components/pay/styx-app.css for the app's own pieces). */}
                 <div className="styx-pay mx-auto w-full max-w-md md:max-w-2xl lg:max-w-5xl">
                   <WalletProvider network="devnet">
-                    <PayApp openConnectedPhantom={method === "phantom"} />
+                    <PayApp />
                   </WalletProvider>
                 </div>
               </div>

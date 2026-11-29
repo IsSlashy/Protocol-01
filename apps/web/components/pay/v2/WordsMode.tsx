@@ -34,7 +34,7 @@ export function underTor(): boolean {
   return !!env && torSignal(env);
 }
 
-export function WordsGate({ onOpen }: { onOpen: (s: WordsSession) => void }) {
+export function WordsGate({ onOpen, storePrefix = WORDS_STORE_PREFIX }: { onOpen: (s: WordsSession) => void; storePrefix?: string }) {
   const t = useT();
   const [kept, setKept] = useState<boolean | null>(null);
   const [tor] = useState(underTor);
@@ -50,7 +50,7 @@ export function WordsGate({ onOpen }: { onOpen: (s: WordsSession) => void }) {
   };
   useEffect(() => {
     let gone = false;
-    void wordsBalanceOnDevice(WORDS_STORE_PREFIX).then((k) => {
+    void wordsBalanceOnDevice(storePrefix).then((k) => {
       if (gone) return;
       setKept(k);
       if (tor && !k) open(wordsSession());

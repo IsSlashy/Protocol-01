@@ -2711,6 +2711,12 @@ export async function fetchNoteReceiveAddress(meta: string): Promise<string> {
   return res.address;
 }
 
+/** Hand the returned bearer claim straight to the settlement wallet in memory. */
+export async function openRecipientClaimForIdentity(meta: string, fragment: string): Promise<string> {
+  const res = await poolRequest({ kind: 'openRecipientClaim', meta, fragment });
+  return res.claimText;
+}
+
 // ---------------------------------------------------------------------------
 // Local persistence — encrypted values, opaque index (leak L5)
 // ---------------------------------------------------------------------------
