@@ -13,6 +13,8 @@
   <a href="https://x.com/Styx_PQ">X @Styx_PQ</a>
 </p>
 
+**Fixed envelopes on the isolated devnet, 2026-11-29.** A direct V61 payment delivered 1 SOL to a separate Styx wallet. The public withdrawal remains gated at the observed traffic level. Assigning an existing note at deposit still requires atomic settlement before this version can launch on mainnet. [Payment and timing measurements](docs/ENVELOPPES-V1.md) · [Mainnet readiness](docs/PREPARATION-MAINNET-ENVELOPPES.md) · [Launch budget](docs/BUDGET-ENVELOPPES-MAINNET.md)
+
 > **Status (2026-10-07): Styx v2 has run on Solana devnet at styx.cash since 2026-10-07, 10:11 Paris time. Devnet
 > only: test SOL, no real funds, no mainnet deployment. Not externally audited.** v1 stays deployed on devnet as the
 > fallback and will not go to mainnet. Every figure below names its source and date; the sources are
