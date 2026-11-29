@@ -1,4 +1,6 @@
 import { decryptNote, encryptNote } from '../privacy/pool/noteCrypto';
+import { isRecipientClaimAddress } from './recipientClaimAddress';
+export { isRecipientClaimAddress } from './recipientClaimAddress';
 import { readClaimLink, RECIPIENT_CLAIM_PREFIX as PREFIX } from './claimLink';
 export { isRecipientClaimFragment } from './claimLink';
 const maxFragmentLength = 4096;
@@ -12,6 +14,7 @@ function isSettlementClaim(text: string): boolean {
 /** Pass the returned ciphertext to claimShareUrl. The sender constructed the underlying bearer claim. */
 export function sealRecipientClaim(claimText: string, recipientAddress: string): string {
   if (!isSettlementClaim(claimText)) throw new Error('Invalid settlement claim.');
+  if (!isRecipientClaimAddress(recipientAddress)) throw new Error('Invalid recipient address.');
   const plain = new TextEncoder().encode(claimText);
   try {
     return PREFIX + encryptNote(recipientAddress, plain);
