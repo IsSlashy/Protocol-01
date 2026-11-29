@@ -366,15 +366,12 @@ export default function PayApp() {
   // A derived identity belongs to ONE wallet — drop it (and the worker's
   // secret sessions) whenever that chain's wallet disconnects or switches.
   const solWalletKey = solPub ? solPub.toBase58() : null;
-  // Plug and play (founder 2026-10-07 points 78 and 80): the v2 private balance's local key, from a SECOND signature
-  // over its own message (pool-core unlockMessage), asked right after "Sign to create your keys". Memory only, dropped
-  // with the identity; it seals the device's copy of the balance's master secret, which is random from the CSPRNG.
-  const [v2LocalKey, setV2LocalKey] = useState<Uint8Array | null>(null);
+  // The unlock message seals the device's private balance. Its derived key belongs to one connected account.
+  const [unlockedV2, setUnlockedV2] = useState<{ owner: string; key: Uint8Array } | null>(null);
   const [v2Signing, setV2Signing] = useState(false);
   // the wallet the Solana identity was derived for (privacy-2026-11 fix 11): v1Identity never hands out another's
   const identityWallet = useRef<string | null>(null);
   useEffect(() => {
-    setV2LocalKey(null);
     setIdentities((prev) => {
       if (!prev.solana) return prev;
       void clearStealthSessions();
@@ -417,6 +414,8 @@ export default function PayApp() {
   // send and receive. privacy-2026-11 fix 11 (plan review P7): it opens with its own signature alone (unlockMessage);
   // the v1 identity ("Sign to create your keys") is asked only for the older pools, when the user asks
   const v2Route = isStyxV2() && chain === "solana" && !!solPub;
+  const v2Owner = chainConnected && v2Route && (!keyIsDevice || keyBackedUp) ? solWalletKey : null;
+  const v2LocalKey = unlockedV2 && unlockedV2.owner === v2Owner ? unlockedV2.key : null;
   const step: 0 | 1 | 2 = inWords ? 2 : !chainConnected ? 0 : v2Route ? (v2LocalKey ? 2 : 1) : !identity ? 1 : 2;
 
   /**
@@ -612,26 +611,48 @@ export default function PayApp() {
   /** The private balance's own signature (decision 80): unlockMessage, which says it moves no funds. */
   const signV2Message = useCallback(async (): Promise<Uint8Array | null> => {
     const doSign = p01Keypair ? async (m: Uint8Array) => nacl.sign.detached(m, p01Keypair.secretKey) : signMessage;
-    if (!solPub || !doSign) return null;
-    const sig = await doSign(new TextEncoder().encode(unlockMessage({ domain: window.location.origin, address: solPub.toBase58() })));
-    const k = localKeyFromSignature(sig, solPub.toBase58());
+    if (!solWalletKey || !doSign) return null;
+    const sig = await doSign(new TextEncoder().encode(unlockMessage({ domain: window.location.origin, address: solWalletKey })));
+    const k = localKeyFromSignature(sig, solWalletKey);
     sig.fill(0);
     return k;
-  }, [p01Keypair, signMessage, solPub]);
+  }, [p01Keypair, signMessage, solWalletKey]);
 
-  /** Opens (or makes) the private balance: one signature; refused, the card offers to sign again. */
-  const openV2Balance = useCallback(async (): Promise<boolean> => {
-    setV2Signing(true);
-    try {
-      const k = await signV2Message();
-      if (k) setV2LocalKey(k);
-      return !!k;
-    } catch {
-      return false;
-    } finally {
-      setV2Signing(false);
-    }
-  }, [signV2Message]);
+  const canSignV2 = !!(p01Keypair || signMessage);
+  const currentSigner = useRef(signV2Message);
+  useEffect(() => { currentSigner.current = signV2Message; }, [signV2Message]);
+  const retryUnlock = useRef<(() => Promise<boolean>) | null>(null);
+  useEffect(() => {
+    setUnlockedV2(null);
+    setV2Signing(false);
+    if (!v2Owner || !canSignV2) return;
+
+    let active = true;
+    let pending: Promise<boolean> | null = null;
+    const open = (): Promise<boolean> => {
+      if (pending) return pending;
+      setV2Signing(true);
+      pending = currentSigner.current().then((key) => {
+        if (!active || !key) return false;
+        setUnlockedV2({ owner: v2Owner, key });
+        return true;
+      }).catch(() => false).then((opened) => {
+        // Keep a successful opening for this connection. A refusal can be retried by clicking the card.
+        if (!opened) pending = null;
+        if (active) setV2Signing(false);
+        return opened;
+      });
+      return pending;
+    };
+    retryUnlock.current = open;
+    // Strict Mode can tear down the first effect on mount. Only a live connection should open a wallet prompt.
+    queueMicrotask(() => { if (active) void open(); });
+    return () => {
+      active = false;
+      retryUnlock.current = null;
+    };
+  }, [v2Owner, canSignV2]);
+  const openV2Balance = useCallback(() => retryUnlock.current?.() ?? Promise.resolve(false), []);
 
   /**
    * Before the v2 private balance shows its 24 words: the connected wallet signs the private balance's message again,
@@ -644,7 +665,7 @@ export default function PayApp() {
   }, [signV2Message, v2LocalKey]);
 
   function reset() {
-    setV2LocalKey(null);
+    setUnlockedV2(null);
     setIdentities({});
     void clearStealthSessions();
     // ⚠️ A DEVICE KEY IS NOT DROPPED HERE, and that is deliberate.
@@ -967,8 +988,9 @@ export default function PayApp() {
           Subscriptions, no Shield tab, the old-note tools under Advanced (components/pay/v2/AppV2.tsx). Solana only,
           like the pools; every other chain keeps the classic send and receive below. privacy-2026-11 fix 11: no v1
           identity first; the balance's card asks its own signature, the older pools ask theirs when used. */}
-      {chainConnected && v2Route && solPub && (!keyIsDevice || keyBackedUp) && (
+      {v2Owner && solPub && (
         <PayV2Live
+          key={v2Owner}
           v1Identity={v1Identity}
           owner={solPub}
           connection={connection}
