@@ -18,6 +18,8 @@ export interface PayV2Value {
   privateBalance?: PrivateBalanceView | null;
   /** the integration is still opening the private balance (the screens say so, never "not connected") */
   opening?: boolean;
+  /** The requested envelope profile could not be verified. Reopen only after a new chain read. */
+  retryEnvelopePool?: () => void;
   /**
    * Founder 2026-10-15: the v1 pool scan runs on demand only ("Look for my old v1 funds"), the same for every wallet.
    * What it finds joins the balance and pays through migrate_v1, as before. Absent: this build finds no v1 notes.

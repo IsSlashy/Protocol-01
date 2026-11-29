@@ -11,19 +11,20 @@
  */
 import React from 'react';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
-import { cleanup, render } from '@testing-library/react';
+import { act, cleanup, render } from '@testing-library/react';
 vi.unmock('@solana/web3.js');
 import { Keypair, type Transaction } from '@solana/web3.js';
 import { createGateway, keyConfigPin } from '../../../../../packages/pool-core/src/ohttp/index';
 import { handleOhttp, handleOhttpRead } from '../../../../../packages/pool-core/src/server/handlers';
 import { createReadGuard } from '../../../../../packages/pool-core/src/server/read';
 import { pdas, ZK_SHIELDED } from '@protocol-01/pool-core/chain';
+import { ENVELOPE_FUNDING_DOORS, ENVELOPE_NOTE_CAP } from '@protocol-01/pool-core/fixed-envelope';
 import type { PayV2Value } from '@/lib/pay-v2/wire';
 
 type Deps = {
   relayer: { submitter(): Promise<Uint8Array>; status?: (id: string) => Promise<unknown> };
   mirror: { lastCompletedEpoch(): Promise<bigint> };
-  chain: { onLogs(cb: () => void, awaiting: () => boolean): () => void };
+  chain: { params(): Promise<unknown>; onLogs(cb: () => void, awaiting: () => boolean): () => void };
   v1Notes: () => { id: string; lamports: bigint }[];
 };
 const h = vi.hoisted(() => ({
@@ -114,13 +115,15 @@ afterAll(() => {
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const SUBMITTER = new Uint8Array(32).fill(21);
 
-async function boot(frame?: { storeName: string; words: string[] }) {
+type PoolFixture = 'missing' | 'historical' | 'envelopes';
+async function boot(frame?: { storeName: string; words: string[] }, strictPool?: PoolFixture) {
   vi.resetModules();
   Object.assign(h, { opens: 0, syncs: 0, last: 0n, deps: null, v1Scans: 0, v1Found: [], listeners: new Set(), restores: 0, restoredWords: null });
   const rb = (n: number) => Uint8Array.from({ length: n }, () => Math.floor(Math.random() * 256));
   const gw = await createGateway({ keyId: 1, secretKey: rb(32), randomBytes: rb });
   const origin = window.location.origin;
   vi.stubEnv('NEXT_PUBLIC_STYX_V2', '1');
+  if (strictPool) vi.stubEnv('NEXT_PUBLIC_STYX_FIXED_ENVELOPES', '1');
   vi.stubEnv('NEXT_PUBLIC_P01_V2_RELAYER_ENDPOINTS', origin);
   vi.stubEnv('NEXT_PUBLIC_P01_V2_OHTTP_RELAY_URL', '/api/v2/ohttp');
   vi.stubEnv('NEXT_PUBLIC_P01_V2_OHTTP_KEY_CONFIG', Buffer.from(gw.config).toString('hex'));
@@ -129,6 +132,18 @@ async function boot(frame?: { storeName: string; words: string[] }) {
   const cfgBytes = new Uint8Array(912);
   cfgBytes.set(new TextEncoder().encode('P1V2CFG'));
   new DataView(cfgBytes.buffer).setBigUint64(48 + 8 * 11, 10n, true);
+  let pool: PoolFixture = 'historical';
+  function setPool(next: PoolFixture) {
+    pool = next;
+    const table = new DataView(cfgBytes.buffer);
+    const set = (i: number, v: bigint) => table.setBigUint64(48 + 8 * i, v, true);
+    set(20, next === 'envelopes' ? 1n : 0n);
+    set(1, 650_000n);
+    set(2, ENVELOPE_NOTE_CAP);
+    set(21, BigInt(ENVELOPE_FUNDING_DOORS.length));
+    ENVELOPE_FUNDING_DOORS.forEach((door, i) => set(22 + i, door));
+  }
+  if (strictPool) setPool(strictPool);
   const config = pdas.config(0n).toBase58();
   const calls: { path: string; search: string }[] = [];
   const methods: { method: string; at: number }[] = [];
@@ -137,7 +152,7 @@ async function boot(frame?: { storeName: string; words: string[] }) {
     const one = (x: { id: unknown; method: string; params?: unknown[] }) => (methods.push({ method: x.method, at: Date.now() }), {
       jsonrpc: '2.0', id: x.id,
       result: x.method === 'getAccountInfo'
-        ? { context: { slot: 1 }, value: x.params?.[0] === config ? { data: [Buffer.from(cfgBytes).toString('base64'), 'base64'], executable: false, lamports: 1, owner: ZK_SHIELDED.toBase58(), rentEpoch: 0 } : null }
+        ? { context: { slot: 1 }, value: x.params?.[0] === config && pool !== 'missing' ? { data: [Buffer.from(cfgBytes).toString('base64'), 'base64'], executable: false, lamports: 1, owner: ZK_SHIELDED.toBase58(), rentEpoch: 0 } : null }
         : x.method === 'getSlot' ? 900 : x.method === 'getSignaturesForAddress' ? [] : null,
     });
     const req = JSON.parse(text);
@@ -177,8 +192,10 @@ async function boot(frame?: { storeName: string; words: string[] }) {
     return <PayV2Live v1Identity={async () => "meta"} owner={owner.publicKey} connection={connection} signOne={signOne} localKey={new Uint8Array(32).fill(7)}><Grab /></PayV2Live>;
   }
   render(<WalletProvider><App owner={Keypair.generate()} /></WalletProvider>);
-  await wait(() => expect(h.opens + h.restores).toBe(1));
+  if (strictPool && strictPool !== 'envelopes') await wait(() => expect(value?.retryEnvelopePool).toBeTypeOf('function'));
+  else await wait(() => expect(h.opens + h.restores).toBe(1));
   return {
+    setPool,
     deps: () => h.deps as Deps,
     keyReads: () => calls.filter((c) => c.path === '/api/v2/ohttp').length,
     lastReads: () => calls.filter((c) => c.path === '/api/v2/mirror' && c.search === '?last=1').length,
@@ -197,6 +214,23 @@ afterEach(() => {
 });
 
 describe('the page at open (speed2-2026-10-15)', () => {
+  it.each(['historical', 'missing'] as const)('keeps every wallet action offline on a %s envelope configuration and rereads it on retry', async first => {
+    const ui = await boot(undefined, first);
+    expect(h.opens + h.restores).toBe(0);
+    expect(ui.value()).toMatchObject({ wallet: null, depositSigner: null, privateBalance: null, opening: false });
+    expect(ui.value()?.oneTimeDeposit).toBeUndefined();
+    expect(ui.keyReads()).toBe(0);
+    ui.setPool('envelopes');
+    act(() => ui.value()?.retryEnvelopePool?.());
+    await wait(() => expect(ui.value()?.wallet).toBeTruthy());
+    expect(h.opens).toBe(1);
+    ui.setPool('historical');
+    await act(async () => { await expect(ui.deps().chain.params()).rejects.toMatchObject({ code: 'envelope-profile' }); });
+    expect(ui.value()).toMatchObject({ wallet: null, depositSigner: null, privateBalance: null });
+    ui.setPool('envelopes');
+    await expect(ui.deps().chain.params()).rejects.toMatchObject({ code: 'envelope-profile' });
+    expect(ui.methods.some(x => x.method === 'sendTransaction')).toBe(false);
+  });
   it('item 3: the relayer\'s key is read once at open, before any payment', async () => {
     const t = await boot();
     await wait(() => expect(t.keyReads()).toBe(1));

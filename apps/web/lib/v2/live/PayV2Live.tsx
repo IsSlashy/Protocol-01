@@ -31,7 +31,7 @@ import {
   type PoolParams,
 } from "@protocol-01/pool-core";
 import { oneTimeDepositSource, oneTimeKeys, pdas, rawBatchOfConnection, readPoolAccounts, readTxsAnyVersion, vpDeposit, vpDepositEnvelope, ZK_SHIELDED, type OneTimeSignerOptions, type PoolAccounts } from "@protocol-01/pool-core/chain";
-import { assertDepositTerms } from "@protocol-01/pool-core/fixed-envelope";
+import { assertDepositTerms, isFixedEnvelopePool } from "@protocol-01/pool-core/fixed-envelope";
 import { findPoolV3 } from "@/lib/privacy/pool/denominatedPool";
 import { openPrivateBalance, openWordsBalance, restorePrivateBalance, sealClearBalance, sealedRecords, sealedStorage, wordsSession, type OpenOptions, type PrivateBalance, type WordsSession } from "@protocol-01/pool-core/easy";
 import { sha256 } from "@noble/hashes/sha2.js";
@@ -219,6 +219,8 @@ export default function PayV2Live(props: {
   const [version, setVersion] = useState(0);
   const [plugged, setPlugged] = useState<{ cannotOpen: boolean; waiting?: boolean } | null>(null);
   const [opening, setOpening] = useState(true);
+  const [envelopePoolBlocked, setEnvelopePoolBlocked] = useState(false);
+  const [openAttempt, setOpenAttempt] = useState(0);
   const openRef = useRef(props.openWithSignature);
   openRef.current = props.openWithSignature;
   const pbRef = useRef<PrivateBalance | null>(null);
@@ -252,6 +254,12 @@ export default function PayV2Live(props: {
     let offReads: (() => void) | null = null;
     // the connection is being replaced (below): the next run says when the balance is open
     let handover = false;
+    const fixedEnvelopes = process.env.NEXT_PUBLIC_STYX_FIXED_ENVELOPES === "1";
+    if (fixedEnvelopes) {
+      setLive(null);
+      setPlugged(null);
+      setEnvelopePoolBlocked(false);
+    }
     setOpening(true);
     (async () => {
       const era = v2Era();
@@ -303,7 +311,22 @@ export default function PayV2Live(props: {
       }
       const routed = !!reads && connection.rpcEndpoint === reads.endpoint;
       // point 86: on our read route the landings come from a polled feed; speed2-2026-10-15: every LANDING_POLL_MS (1 s)
-      const chain = connectionPoolChain(connection, era, routed ? { pollLogsMs: LANDING_POLL_MS } : {});
+      const source = connectionPoolChain(connection, era, routed ? { pollLogsMs: LANDING_POLL_MS } : {});
+      let envelopeDenied = false;
+      const profileError = () => Object.assign(new Error("Envelope pool profile could not be verified"), { code: "envelope-profile" });
+      const chain = fixedEnvelopes ? {
+        ...source,
+        async params() {
+          if (gone || envelopeDenied) throw profileError();
+          try {
+            const current = await source.params();
+            if (!gone && !envelopeDenied && isFixedEnvelopePool(current)) return current;
+          } catch { /* An unreadable pool has no verified profile. */ }
+          envelopeDenied = true;
+          if (!gone) setEnvelopePoolBlocked(true);
+          throw profileError();
+        },
+      } : source;
       const readsKind = routed ? () => reads!.kind() : undefined;
       // the route line follows a fall back of the reads to the site's plain proxy
       if (routed) offReads = reads!.onKind(() => setVersion((n) => n + 1));
@@ -311,6 +334,7 @@ export default function PayV2Live(props: {
       try {
         chainParams = await chain.params();
       } catch {
+        if (fixedEnvelopes) return;
         chainParams = null; // no v2 config on this cluster yet: the screens say the balance is not connected
       }
       // a page that went (or a run replaced by the next) opens no balance: its sync would run to its end unseen
@@ -495,7 +519,7 @@ export default function PayV2Live(props: {
         if (!gone) setPlugged({ cannotOpen: true });
       }
     })()
-      .catch(() => setLive(null))
+      .catch(() => { if (!gone) setLive(null); })
       .finally(() => !gone && !handover && setOpening(false));
     return () => {
       gone = true;
@@ -507,7 +531,7 @@ export default function PayV2Live(props: {
       restoreRef.current = null;
       partnerRef.current = null;
     };
-  }, [ownerKey, connection, localKey, frameStore, frameWords, wordsStore]);
+  }, [ownerKey, connection, localKey, frameStore, frameWords, wordsStore, openAttempt]);
 
   const privateBalance = useMemo((): PrivateBalanceView | null => {
     if (!plugged) return null;
@@ -560,6 +584,9 @@ export default function PayV2Live(props: {
   }, [connection, fund, live]);
 
   const value = useMemo((): PayV2Value => {
+    if (envelopePoolBlocked) {
+      return { wallet: null, depositSigner: null, setup: null, privateBalance: null, opening: false, retryEnvelopePool: () => setOpenAttempt(n => n + 1) };
+    }
     if (!live) return { wallet: null, depositSigner: null, setup: null, privateBalance, opening };
     return {
       wallet: live.view(),
@@ -596,7 +623,7 @@ export default function PayV2Live(props: {
           },
     };
     // `version` re-creates the view after an unlock so the screens re-plan with the open wallet
-  }, [live, version, signOne, signAll, connection, ownerKey, privateBalance, opening, frameStore, wordsStore, oneTime, funding]);
+  }, [live, version, signOne, signAll, connection, ownerKey, privateBalance, opening, frameStore, wordsStore, oneTime, funding, envelopePoolBlocked]);
 
   return <PayV2Context.Provider value={value}>{props.children}</PayV2Context.Provider>;
 }

@@ -29,6 +29,7 @@ const guardReasonCopy: Record<string, string> = {
   crowd: "crowd", timing: "timing", "top-up-sum": "sum", "top-up-combo": "sum", "exit-crowd": "exits",
   "payee-edge": "linkedAddress", "self-link": "linkedAddress", "funders-unknown": "unknownFunders",
   "exchange-inflow": "exchange", "exact-exit": "distinctAmount", "request-time": "requestTiming", "guard-data": "guardData",
+  recurrence: "recurrence",
 };
 
 function holdFrom(error: unknown): GuardVerdict | null {

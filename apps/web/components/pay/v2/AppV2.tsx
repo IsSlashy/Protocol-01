@@ -325,7 +325,7 @@ function useSlot(connection: Connection): bigint | null {
  */
 function PrivateBalance({ envelopeTrial }: { envelopeTrial: boolean }) {
   const t = useT();
-  const { wallet, setup, privateBalance, opening } = usePayV2();
+  const { wallet, setup, privateBalance, opening, retryEnvelopePool } = usePayV2();
   const [tick, setTick] = useState(0);
   const [, setSyncTick] = useState(0);
   const [setupOpen, setSetupOpen] = useState(false);
@@ -403,7 +403,12 @@ function PrivateBalance({ envelopeTrial }: { envelopeTrial: boolean }) {
   return (
     <div className="card mb-4 p-4" data-testid="v2-balance">
       <p className="text-xs uppercase tracking-wider text-p01-text-muted">{t("v2.app.balanceLabel")}</p>
-      {privateBalance?.signToOpen ? (
+      {retryEnvelopePool ? (
+        <div className="mt-1">
+          <p role="alert" className="text-sm">{t("v2.app.envelopePoolBlocked")}</p>
+          <button type="button" className="btn-secondary mt-2" onClick={retryEnvelopePool}>{t("v2.send.strictRecheck")}</button>
+        </div>
+      ) : privateBalance?.signToOpen ? (
         // decision 80: no setup step; the private balance waits only for its own signature
         privateBalance.signing ? (
           <p className="mt-1 text-sm text-p01-text-muted">{t("v2.app.signingNow")}</p>
