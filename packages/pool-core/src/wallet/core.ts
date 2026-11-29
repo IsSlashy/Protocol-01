@@ -906,7 +906,7 @@ export function createStyxWallet(deps: StyxWalletDeps) {
       await v.writePending([{ id, type: 'exited', value: '0', clear: { kind: 'never' }, data: { to: new PublicKey(ev.meta.recipient).toBase58(), v: ev.meta.vOut.toString(), at: String(ev.meta.unixTs) } }]);
     }
     for (const hit of hits) if (hit.kind === 'deposit') emit({ kind: 'depositConfirmed', noteId: hit.noteId, door: hit.v, slot: hit.slot });
-    const crowd = poolData().deposits.length;
+    const crowd = replica.depositCount;
     for (const n of ownNotes()) {
       if (n.state === 'ready' && hits.some((x) => x.noteId === n.id)) emit({ kind: 'noteReady', noteId: n.id, v: n.v });
       if (n.state === 'maturing') emit({ kind: 'maturity', noteId: n.id, secondsLeft: maturityLeft(n).seconds, crowd });
@@ -1035,7 +1035,7 @@ export function createStyxWallet(deps: StyxWalletDeps) {
         return faceSol === null ? [] : [{ id: n.id, faceSol, feeReserve }];
       }) : undefined;
       const readyFeeReserve = notes.reduce((sum, n) => sum + (n.state === 'ready' ? feeReserveOf(n) : 0n), 0n);
-      const crowd = poolData().deposits.length;
+      const crowd = replica.depositCount;
       const maturing = notes.filter((n) => n.state === 'maturing').map((n) => {
         const m = maturityLeft(n);
         const feeReserve = feeReserveOf(n);

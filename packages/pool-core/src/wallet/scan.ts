@@ -148,6 +148,7 @@ export async function scanEvents(h: NoteHashes, nk: Uint8Array, vault: Vault, ev
     const id = await staticNote(h, nk, vault, e.data, k.beta!);
     if (id) { await vault.update(e.id, { data: { noteId: id } }); hits.push({ noteId: id, v: BigInt(e.data.v), kind: 'received', slot: 0n }); }
   }
+  if (!events.some(ev => ev.kind === 'deposit' || ev.kind === 'vjs')) return hits;
   const byX = new Map<string, VaultEntry>();
   const byCm = new Map<string, VaultEntry>();
   const requests: VaultEntry[] = [];

@@ -111,6 +111,9 @@ export function refusedWindow(e: unknown): bigint | null {
 
 /** The wallet's copy of the pool: trees, nullifiers, checkpoints, the accumulator. */
 export class PoolReplica {
+  /** All public deposit events in accepted windows, including migrations. Used only for display. */
+  private appliedDeposits = 0;
+  get depositCount(): number { return this.appliedDeposits; }
   readonly trees = new Map<number, LocalTree>();
   /** leaves by tree, by position (positions are handed out at queue time) */
   private readonly pending = new Map<number, Map<number, Uint8Array>>();
@@ -148,6 +151,7 @@ export class PoolReplica {
     const { epoch, events } = decodeWindow(windowBytes);
     if (epoch !== this.nextEpoch) throw new SyncError(`window ${epoch} out of order (expected ${this.nextEpoch})`);
     const out: SyncedEvent[] = [];
+    let deposits = 0;
     let meta: TxMeta | null = null;
     let previousAttribution: DepositAttribution | null = null;
     const span: { lo: bigint; hi: bigint } = { lo: -1n, hi: -1n };
@@ -163,6 +167,7 @@ export class PoolReplica {
       if (log.kind === 'deposit') {
         if (!meta) throw new SyncError('deposit without its transaction meta');
         this.place(log.tree, log.idx, log.leaf);
+        deposits++;
         out.push({ kind: 'deposit', log, meta, ...(depositor && !log.migrated ? { depositor } : {}) });
       } else if (log.kind === 'vjs') {
         if (!meta) throw new SyncError('vjs without its transaction meta');
@@ -183,6 +188,7 @@ export class PoolReplica {
     if (span.lo >= 0n) this.windowSlots.push({ epoch, lo: span.lo, hi: span.hi });
     this.nextEpoch = epoch + 1n;
     this.events.push(...out);
+    this.appliedDeposits += deposits;
     return out;
   }
 
@@ -193,6 +199,7 @@ export class PoolReplica {
     this.nullifiers.clear();
     this.checkpoints.length = 0;
     this.events.length = 0;
+    this.appliedDeposits = 0;
     this.windowSlots.length = 0;
     this.acc = new Uint8Array(32);
     this.accIndex = 0n;
