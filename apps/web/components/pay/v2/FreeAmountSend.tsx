@@ -13,7 +13,7 @@ import { depositPieces, doorBudget, missingFor, scheduleSend, type Scheduled, ty
 import { decodeStatic, depositFee, EXIT_SPREAD_SECONDS } from "@protocol-01/pool-core";
 import { ml_kem768_x25519 } from "@noble/post-quantum/hybrid.js";
 import { linkMinimum } from "@protocol-01/pool-core/link-floor";
-import { ENVELOPE_DENOMINATIONS_SOL, envelopeAmount, isEnvelopeDenominationSol, isFixedEnvelopePool } from "@protocol-01/pool-core/fixed-envelope";
+import { envelopeAmount, isFixedEnvelopePool } from "@protocol-01/pool-core/fixed-envelope";
 import { AmountField, countPhrase, formatWait, INPUT, LABEL, PRIMARY, WARN } from "./parts";
 import SetupDialog from "./SetupDialog";
 import { FreshBackupButton } from "./FreshBackup";
@@ -102,7 +102,7 @@ export default function FreeAmountSend({
     if (initialAsLink) return true;
     return initialTo && parseRecipient(initialTo)?.kind !== "static" ? false : null;
   });
-  const [envelopeFace, setEnvelopeFace] = useState<number | null>(null);
+  const [envelopeNoteId, setEnvelopeNoteId] = useState<string | null>(null);
   const [recipientAddress, setRecipientAddress] = useState(initialTo ?? "");
   const [directSent, setDirectSent] = useState(false);
   const [deliveryError, setDeliveryError] = useState(false);
@@ -148,6 +148,12 @@ export default function FreeAmountSend({
   const envelopeProfileRequested = process.env.NEXT_PUBLIC_STYX_FIXED_ENVELOPES === "1";
   const envelopePool = !!params && isFixedEnvelopePool(params);
   const envelopeProfile = envelopeProfileRequested || envelopePool;
+  const envelopes = balance?.v2.envelopes ?? [];
+  // Session-local numbers keep duplicate faces distinguishable as other notes leave the wallet.
+  const envelopeNumbers = useMemo(() => new Map<string, number>(), [wallet]);
+  for (const n of envelopes) if (!envelopeNumbers.has(n.id)) envelopeNumbers.set(n.id, envelopeNumbers.size + 1);
+  const selectedEnvelope = envelopes.find(n => n.id === envelopeNoteId);
+  const envelopeFace = selectedEnvelope?.faceSol ?? null;
   const byLink = asLink ?? envelopeProfile;
   const fixedEnvelope = byLink && envelopeProfile;
   const spendable = balance ? balance.v2.ready + (envelopeProfile ? 0n : balance.v1.lamports) : null;
@@ -177,7 +183,7 @@ export default function FreeAmountSend({
   const syncWait = !needsSetup && !!wallet?.syncState && safe(() => wallet.syncState!().everSynced) !== true;
   // Above the private balance with a wallet to deposit from: no refusal, a scheduled send (point 21).
   const short = !envelopeProfile && !syncWait && any.ok && spendable !== null && any.lamports + limits.fee > spendable && !!wallet && !!depositor;
-  const check = short || syncWait ? any : checkFreeAmount(paymentText, { ...limits, spendable });
+  const check = short || syncWait || fixedEnvelope ? any : checkFreeAmount(paymentText, { ...limits, spendable });
   const missing = short && any.ok ? missingFor({ amount: any.lamports, fee: limits.fee, ready: spendable ?? 0n, maturing }) : 0n;
   // Max (founder 2026-10-07): the private balance less the fee, on the 0.0001 SOL grid for a withdrawal
   const maxAmount = (() => {
@@ -213,17 +219,24 @@ export default function FreeAmountSend({
 
   // The plan's whole input as one string, so the plan is redone only when the payment itself changes.
   // a running scheduled send carries the payment alone: no second, direct plan once its deposit lands
-  const planKey = check.ok && recipient && !alert && !short && !syncWait && !scheduled && (!envelopeProfile || (canIssueEnvelope && spendable !== null)) ? JSON.stringify({ a: check.lamports.toString(), to: recipient }) : null;
+  const planKey = check.ok && recipient && !alert && !short && !syncWait && !scheduled && (!envelopeProfile || (canIssueEnvelope && spendable !== null)) ? JSON.stringify({ a: check.lamports.toString(), to: recipient, ...(fixedEnvelope && selectedEnvelope ? { envelopeNoteId: selectedEnvelope.id } : {}) }) : null;
   const planned = useMemo((): { plan: PaymentPlan } | { error: string } | null => {
     if (!wallet || !planKey) return null;
-    const { a, to } = JSON.parse(planKey) as { a: string; to: Payee };
+    const { a, to, envelopeNoteId } = JSON.parse(planKey) as { a: string; to: Payee; envelopeNoteId?: string };
     try {
-      return { plan: wallet.planPayment({ to, amountLamports: BigInt(a), source: envelopeProfile ? "v2-balance" : "auto" }) };
+      return { plan: wallet.planPayment({ to, amountLamports: BigInt(a), source: envelopeProfile ? "v2-balance" : "auto", ...(envelopeNoteId !== undefined ? { envelopeNoteId } : {}) }) };
     } catch (e) {
       return { error: t(errorKey(e, "generic")) };
     }
   }, [wallet, planKey, envelopeProfile, t, guardCheck]);
 
+  const planFailed = planned !== null && "error" in planned;
+  useEffect(() => {
+    if (!fixedEnvelope || !planFailed || !wallet) return;
+    return wallet.on(event => {
+      if (event.kind === "noteReady" || (event.kind === "syncState" && safe(() => wallet.syncState?.().phase) === "synced")) setGuardCheck(n => n + 1);
+    });
+  }, [wallet, fixedEnvelope, planFailed]);
   // The first send on this device opens the create or unlock dialog (point 8) once the payment is fully typed.
   const scheduleReady = short && !!recipient && !alert;
   useEffect(() => {
@@ -596,7 +609,7 @@ export default function FreeAmountSend({
             setCopied(false);
             setShared(false);
             setAmountText("");
-            setEnvelopeFace(null);
+            setEnvelopeNoteId(null);
             setRecipientAddress("");
             setDeliveryError(false);
             setHistoryError(false);
@@ -628,20 +641,23 @@ export default function FreeAmountSend({
       {!wallet && <p className="text-xs text-p01-text-muted">{t("v2.send.notConnected")}</p>}
       {fixedEnvelope && <div>
         <label htmlFor="p01-envelope-face" className={LABEL}>{t("v2.send.envelopeFace")}</label>
-        <select id="p01-envelope-face" className={INPUT} value={envelopeFace ?? ""}
-          disabled={busy || !canIssueEnvelope} onChange={event => {
-            const face = Number(event.target.value);
-            setEnvelopeFace(isEnvelopeDenominationSol(face) ? face : null);
-          }}>
+        <select id="p01-envelope-face" className={INPUT} value={selectedEnvelope ? envelopeNumbers.get(selectedEnvelope.id) : ""}
+          disabled={busy || !canIssueEnvelope || !envelopes.length}
+          onChange={event => setEnvelopeNoteId(envelopes.find(n => envelopeNumbers.get(n.id) === Number(event.target.value))?.id ?? null)}>
           <option value="">{t("v2.send.envelopeChoose")}</option>
-          {ENVELOPE_DENOMINATIONS_SOL.map(face => <option key={face} value={face}
-            disabled={!canIssueEnvelope || !params || safe(() => envelopeAmount(face, params, direct ? "direct" : "claim")) === null}>{face} SOL</option>)}
+          {envelopes.map(note => <option key={note.id} value={envelopeNumbers.get(note.id)}>
+            {t("v2.send.envelopeOption").replace("{number}", String(envelopeNumbers.get(note.id))).replace("{face}", String(note.faceSol))}
+          </option>)}
         </select>
-        {canIssueEnvelope && params && <p className="mt-1 text-xs text-p01-text-muted">
-          {t("v2.send.envelopeLimit").replace("{cap}", formatSol(params.C_note))}
+        {canIssueEnvelope && !envelopes.length && <p role="status" className="mt-1 text-xs text-p01-text-muted">
+          {t(maturing > 0n ? "v2.send.waitForBalance" : "v2.send.noEnvelope")}
         </p>}
         {gross !== null && params && <p className="mt-1 text-xs text-p01-text-muted">
           {t(direct ? "v2.send.directNet" : "v2.send.envelopeNet").replace("{face}", String(envelopeFace)).replace("{gross}", formatSol(gross)).replace("{fee}", formatSol(params.F))}
+        </p>}
+        {selectedEnvelope && params && validAddress && <p className="mt-1 text-xs text-p01-text-muted">
+          {t("v2.send.envelopeReserves").replace("{prepaid}", formatSol(selectedEnvelope.feeReserve))
+            .replace("{separate}", formatSol((direct ? params.F : 2n * params.F) - selectedEnvelope.feeReserve))}
         </p>}
         {(!canIssueEnvelope || (envelopeFace !== null && gross === null) || alert) &&
           <p role="alert" className={WARN}>{alert ?? t("v2.send.envelopeUnavailable")}</p>}
@@ -719,7 +735,7 @@ export default function FreeAmountSend({
         {(byLink || envelopeProfile || !toText.trim() || parsed?.kind === "address") && (
           <button
             type="button"
-            onClick={() => { setEnvelopeFace(null); setAsLink(!byLink); }}
+            onClick={() => { setEnvelopeNoteId(null); setAsLink(!byLink); }}
             disabled={busy}
             className="mt-1.5 text-xs text-p01-text-muted underline underline-offset-2 hover:text-p01-cyan disabled:opacity-50"
             data-testid="v2-by-link"

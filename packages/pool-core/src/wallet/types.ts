@@ -174,7 +174,7 @@ export interface MaturingNote {
 export interface Balance {
   totalLamports: bigint;
   v1: { notes: V1NoteRef[]; lamports: bigint };
-  v2: { ready: bigint; readyFeeReserve?: bigint; maturing: MaturingNote[]; lamports: bigint };
+  v2: { ready: bigint; readyFeeReserve?: bigint; envelopes?: { id: string; faceSol: number; feeReserve: bigint }[]; maturing: MaturingNote[]; lamports: bigint };
   backup: BackupState;
 }
 

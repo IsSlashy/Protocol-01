@@ -18,15 +18,18 @@ async function checkpointAndSync(checkpoints: number, ...wallets: ReturnType<typ
 
 describe('fixed envelope limits on the real pool', () => {
   beforeAll(async () => {
-    W = await startWorld({ alt: true, claims: true, fixedEnvelopes: true, tvl: 3_000n * SOL });
+    W = await startWorld({ alt: true, claims: true, fixedEnvelopes: true, tvl: 4_000n * SOL });
   }, 120_000);
   afterAll(async () => { await W?.close(); });
 
   it('credits 1, 3 and 100 SOL net, pays a fresh public address when eligible and holds a matching received amount', async () => {
     const sender = await walletWithNote(W, 100n * SOL);
     await sender.vault().restoreTest();
-    const topUp = await fund(W, Number(11n * SOL));
-    await sender.deposit(10n * SOL, { address: topUp.publicKey.toBase58(), sendDeposit: (door, x, fee) => W.depositAs(topUp, door, x, fee) });
+    for (const face of [1n, 2n, 3n, 4n, 5n]) {
+      await sender.vault().restoreTest();
+      const topUp = await fund(W, Number((face + 1n) * SOL));
+      await sender.deposit(face * SOL, { address: topUp.publicKey.toBase58(), sendDeposit: (door, x, fee) => W.depositAs(topUp, door, x, fee) });
+    }
     const directSender = await walletWithNote(W, 3n * SOL);
     const publicSender = makeWallet(W);
     await publicSender.create();
@@ -41,11 +44,11 @@ describe('fixed envelope limits on the real pool', () => {
 
     // Independent depositors have enough balance for the largest envelope and its fee.
     for (let i = 0; i < 25; i++) {
-      const sponsor = await fund(W, Number(104n * SOL));
+      const sponsor = await fund(W, Number(118n * SOL));
       const peer = Keypair.generate();
-      await W.sendWire([SystemProgram.transfer({ fromPubkey: sponsor.publicKey, toPubkey: peer.publicKey, lamports: 102n * SOL })], [sponsor]);
+      await W.sendWire([SystemProgram.transfer({ fromPubkey: sponsor.publicKey, toPubkey: peer.publicKey, lamports: 116n * SOL })], [sponsor]);
       await W.warp(8);
-      for (const door of [100n * SOL, SOL]) {
+      for (const door of [100n, 1n, 2n, 3n, 4n, 5n].map(face => face * SOL)) {
         const blind = randomBytes(platformCsprng, 32).map((b, j) => j % 8 === 7 ? b & 0x3f : b);
         await W.depositAs(peer, door, blind, 0n);
       }
@@ -65,7 +68,8 @@ describe('fixed envelope limits on the real pool', () => {
       await sender.vault().restoreTest();
       const before = receiver.balance().v2.lamports;
       const amount = envelopeClaimAmount(face, sender.poolParams());
-      const payment = sender.planPayment({ to: { kind: 'claim' }, amountLamports: amount });
+      const envelope = sender.balance().v2.envelopes!.find(n => n.faceSol === face)!;
+      const payment = sender.planPayment({ to: { kind: 'claim' }, amountLamports: amount, envelopeNoteId: envelope.id });
       expect(payment.route.route).toBe('v2');
       expect(payment.guard.verdict, JSON.stringify(payment.guard.reasons)).toBe('send');
       const sent = await sender.send(await sender.prepare(payment), { waitLandingMs: 120_000 });

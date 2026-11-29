@@ -26,7 +26,8 @@ import { ROUTE_NOTICE_PLAIN } from '../transport/ohttp';
 import { isCatchingUp } from '../transport/http';
 import { buildAttempt, encodeStatement, planVjs, residualR4, writeHandoff, PlanError, pkLimbs, type Attempt, type BuilderContext, type Payee, type RootContext, type VjsPlan } from '../vjs';
 import { decodeSubmission, encodeSubmission, type Submission } from '../relayer/submission';
-import { KAPPA, MAX_AUTO_RETRIES, mintedValue, OWN_EXIT_CAP_MAX_SECONDS, OWN_EXIT_CAP_MIN_SECONDS, V1_POOL_DENOMINATIONS, type PoolParams } from '../constants';
+import { KAPPA, LAMPORTS_PER_SOL, MAX_AUTO_RETRIES, mintedValue, OWN_EXIT_CAP_MAX_SECONDS, OWN_EXIT_CAP_MIN_SECONDS, V1_POOL_DENOMINATIONS, type PoolParams } from '../constants';
+import { envelopeInputs, noteFace } from './envelopeNotes';
 import { mergeNoteCopies, noteFromEntry, scanEvents, type RecoverScan, type StaticScan } from './scan';
 import type { Balance, ClaimRefund, CreatedWallet, DepositSigner, OneTimeKeys, PaymentPlan, PayTo, PreparedPayment, SendResult, StyxEvent, StyxListener, StyxWalletDeps } from './types';
 import { claimExpiry, claimNoteFromLink, decodeClaimLink, encodeClaimLink, newLinkKey, refundNote, type ClaimLink } from '../claim';
@@ -141,8 +142,9 @@ export function createStyxWallet(deps: StyxWalletDeps) {
   interface Running { at: Attempt; pub: Uint8Array; proof: Promise<Uint8Array>; cancel: () => void; startedAt: number }
   interface GuardArgs { kind: GuardInput['kind']; amount: bigint; recipient: string | undefined; spends: OwnNote[]; requestAt?: number }
   let strictClock: { slot: bigint; unixTs: number } | undefined;
-  interface Prep { plan: PaymentPlan; payee: Payee; startedAt: number; submitter: Uint8Array; guard: GuardArgs; ctx?: BuilderContext; vp?: VjsPlan; next?: Running; pad?: Uint8Array }
+  interface Prep { plan: PaymentPlan; payee: Payee; startedAt: number; submitter: Uint8Array; guard: GuardArgs; envelopeInputs?: string[]; ctx?: BuilderContext; vp?: VjsPlan; next?: Running; pad?: Uint8Array }
   const prepared = new Map<string, Prep>();
+  const recordingEnvelope = new Set<string>();
   /** WP10d point 59: when this wallet first saw each request (local only) */
   const requestSeen = new Map<string, number>();
 
@@ -390,6 +392,24 @@ export function createStyxWallet(deps: StyxWalletDeps) {
     return out;
   }
 
+  function feeReserveOf(n: OwnNote): bigint {
+    return params && n.kind === 1 && isNetEnvelopePool(params) && params.doors.includes(n.v - params.F)
+      && vault?.get(n.id)?.data.publicDeposit === '1' ? params.F : 0n;
+  }
+
+  /** The encrypted vault retains each handed-off attempt until a synced checkpoint closes its window.
+   * An outstanding attempt can still land, including after this process has restarted. */
+  function availableEnvelopeNotes(notes: OwnNote[], planId?: string): OwnNote[] {
+    const v = need(vault, 'notes');
+    const excluded = new Set<string>();
+    for (const entry of v.all()) {
+      if (entry.type !== 'vjs-attempt' || (planId && entry.id.startsWith(`attempt:${planId}:`))) continue;
+      excluded.add(entry.data.nf1);
+      excluded.add(entry.data.nf2);
+    }
+    return notes.filter(n => n.state === 'ready' && !recordingEnvelope.has(n.id) && !excluded.has(v.get(n.id)?.data.nf ?? ''));
+  }
+
   /** privacy-2026-11 fix 6: the deposit wallet's first funder, when the mirror window carries it */
   const funderOf = (m: TxMeta): { funder?: string } => {
     const f = depositFunder(m);
@@ -635,6 +655,11 @@ export function createStyxWallet(deps: StyxWalletDeps) {
     await sync();
     const p = need(params, 'params');
     if (!isFixedEnvelopePool(p)) throw new PlanError('pool-changed', 'The envelope profile changed. Reopen the wallet.');
+    const pinned = prepared.get(id)?.envelopeInputs;
+    if (pinned) {
+      const ready = new Set(availableEnvelopeNotes(ownNotes(), id).map(n => n.id));
+      if (pinned.some(noteId => !ready.has(noteId))) throw new PlanError('envelope-note', 'A selected input is no longer available.');
+    }
     const g = guardFor(args.kind, args.amount, args.recipient, args.spends, id, phase, args.requestAt);
     if (g.verdict !== 'send') held(id, g);
     if (expected && (p.era !== expected.era || p.F !== expected.F || p.C_note !== expected.C_note || p.V_min !== expected.V_min || p.V_exit !== expected.V_exit || p.windowSlots !== expected.windowSlots || p.epochSlots !== expected.epochSlots)) {
@@ -974,22 +999,22 @@ export function createStyxWallet(deps: StyxWalletDeps) {
     balance(): Balance {
       const notes = ownNotes().filter((n) => n.state !== 'spent');
       const ready = notes.filter((n) => n.state === 'ready').reduce((s, n) => s + n.v, 0n);
-      const netPool = params && isNetEnvelopePool(params) ? params : null;
-      // Deposits under the older table mint multiples of 100,000 lamports. Only a prepaid
-      // public deposit can match a whole-SOL face plus F. Transfers and migrations have no reserve.
-      const reserveOf = (n: OwnNote) => netPool && n.kind === 1 && netPool.doors.includes(n.v - netPool.F)
-        && vault?.get(n.id)?.data.publicDeposit === '1' ? netPool.F : 0n;
-      const readyFeeReserve = notes.reduce((sum, n) => sum + (n.state === 'ready' ? reserveOf(n) : 0n), 0n);
+      const envelopes = params && isFixedEnvelopePool(params) ? availableEnvelopeNotes(notes).flatMap(n => {
+        const feeReserve = feeReserveOf(n);
+        const faceSol = noteFace(n, feeReserve);
+        return faceSol === null ? [] : [{ id: n.id, faceSol, feeReserve }];
+      }) : undefined;
+      const readyFeeReserve = notes.reduce((sum, n) => sum + (n.state === 'ready' ? feeReserveOf(n) : 0n), 0n);
       const crowd = poolData().deposits.length;
       const maturing = notes.filter((n) => n.state === 'maturing').map((n) => {
         const m = maturityLeft(n);
-        const feeReserve = reserveOf(n);
+        const feeReserve = feeReserveOf(n);
         return { id: n.id, v: n.v, ...(feeReserve ? { feeReserve } : {}), secondsLeft: m.seconds, ...(m.minSeconds !== undefined ? { secondsLeftMin: m.minSeconds } : {}), crowd };
       });
       const v1 = heldV1();
       const v1L = v1.reduce((s, n) => s + n.lamports, 0n);
       const v2L = ready + maturing.reduce((s, n) => s + n.v, 0n);
-      return { totalLamports: v1L + v2L, v1: { notes: v1, lamports: v1L }, v2: { ready, ...(readyFeeReserve ? { readyFeeReserve } : {}), maturing, lamports: v2L }, backup: need(vault, 'vault').backupState() };
+      return { totalLamports: v1L + v2L, v1: { notes: v1, lamports: v1L }, v2: { ready, ...(envelopes ? { envelopes } : {}), ...(readyFeeReserve ? { readyFeeReserve } : {}), maturing, lamports: v2L }, backup: need(vault, 'vault').backupState() };
     },
     /**
      * Deposit one door from a one-time address. The new secrets are written, pending, to the vault and a local medium BEFORE the signature.
@@ -1340,7 +1365,7 @@ export function createStyxWallet(deps: StyxWalletDeps) {
       return this.send(pp, { waitLandingMs: o.waitLandingMs, via: async (body) => { await o.run(decodeSubmission(body), kp); } });
     },
     /** Route, plan inputs and run the guard; nothing leaves the device. */
-    planPayment(o: { to: PayTo; amountLamports: bigint; source?: 'v2-balance' | 'public-wallet' | 'v1-note' | 'auto'; requestSeenAt?: number }): PaymentPlan {
+    planPayment(o: { to: PayTo; amountLamports: bigint; envelopeNoteId?: string; source?: 'v2-balance' | 'public-wallet' | 'v1-note' | 'auto'; requestSeenAt?: number }): PaymentPlan {
       const p = need(params, 'params');
       if (o.to.kind === 'claim' && isFixedEnvelopePool(p) && !isEnvelopeClaimAmount(o.amountLamports, p)) {
         throw new PlanError('envelope-amount', 'Select a supported net envelope value and include the claim fee.');
@@ -1348,9 +1373,23 @@ export function createStyxWallet(deps: StyxWalletDeps) {
       // privacy-2026-11 fix 10: a link payment carries at least the link minimum, so its claim keeps a note after F
       if (o.to.kind === 'claim' && o.amountLamports < linkMinimum(p)) throw new PlanError('link-minimum', `a payment link carries at least ${linkMinimum(p)} lamports, so its claim keeps something after the fee`);
       const notes = ownNotes();
+      const envelopeSend = o.to.kind === 'claim' || o.to.kind === 'static';
+      let selected: OwnNote[] | undefined;
+      if (o.envelopeNoteId !== undefined || (isNetEnvelopePool(p) && envelopeSend)) {
+        if (!envelopeSend || !isFixedEnvelopePool(p)) throw new PlanError('envelope-note', 'A selected envelope requires a private envelope payment.');
+        const net = o.amountLamports - (o.to.kind === 'claim' ? p.F : 0n);
+        const ready = availableEnvelopeNotes(notes);
+        const matching = ready.filter(n => {
+          if (o.envelopeNoteId !== undefined && n.id !== o.envelopeNoteId) return false;
+          const face = noteFace(n, feeReserveOf(n));
+          return face !== null && BigInt(face) * LAMPORTS_PER_SOL === net;
+        });
+        if (matching.length !== 1) throw new PlanError('envelope-note', 'Select one available note of the exact envelope face.');
+        selected = envelopeInputs(matching[0], ready, o.amountLamports + p.F, p, feeReserveOf);
+      }
       const v2Ready = notes.filter((n) => n.state === 'ready').reduce((s, n) => s + n.v, 0n);
       const route = routeSend({
-        amount: o.amountLamports, source: o.source ?? 'v2-balance', to: o.to.kind === 'address' ? { kind: 'address', address: o.to.address } : { kind: 'request' },
+        amount: o.amountLamports, source: selected ? 'v2-balance' : o.source ?? 'v2-balance', to: o.to.kind === 'address' ? { kind: 'address', address: o.to.address } : { kind: 'request' },
         v2Ready, v1Notes: heldV1(), publicLamports: 0n, params: p, v1PoolAccounts: deps.v1PoolAccounts ?? [],
       });
       const id = `pay:${toHex(randomBytes(rng, 8))}`;
@@ -1369,7 +1408,7 @@ export function createStyxWallet(deps: StyxWalletDeps) {
           return linkChecks({ id, route, amount: o.amountLamports, to: o.to, guard: guardFor(kind, o.amountLamports, recipient, [], id), fee: p.F, abandonLamports: 0n }, o.requestSeenAt);
         }
       }
-      const vp = planVjs(notes, payee, p, id);
+      const vp = planVjs(selected ?? notes, payee, p, id, selected?.[0].id);
       const spends = vp.inputs.filter((n): n is OwnNote => !!n);
       const requestAt = o.to.kind === 'request' ? requestFirstSeen(o.to.text, o.requestSeenAt) : undefined;
       const recipient = o.to.kind === 'address' ? o.to.address : isFixedEnvelopePool(p) && payee.kind === 'request' ? toHex(payee.request.o) : undefined;
@@ -1378,7 +1417,7 @@ export function createStyxWallet(deps: StyxWalletDeps) {
       const plan: PaymentPlan = { id, route, amount: o.amountLamports, to: o.to, guard: g, fee: vp.fee, abandonLamports: vp.delta };
       if (g.youngNote) plan.youngNoteWarning = `This payment spends money that arrived less than an hour ago. ${g.crowd} other people have entered since. Topping up ahead of time makes payments harder to tie to you.`;
       linkChecks(plan, o.requestSeenAt);
-      prepared.set(id, { plan, payee, startedAt: 0, submitter: new Uint8Array(32), guard: ga });
+      prepared.set(id, { plan, payee, startedAt: 0, submitter: new Uint8Array(32), guard: ga, envelopeInputs: selected?.map(n => n.id) });
       return plan;
     },
     /**
@@ -1406,7 +1445,13 @@ export function createStyxWallet(deps: StyxWalletDeps) {
       emit({ kind: 'routeNotice', oblivious: ri.oblivious, message: ri.notice });
       st.pad = padKey();
       st.ctx = { w: deps.w, h, rng, vault: vault!, sk: keys!.sk, nk: nk!, self: keys!.self, mode, params: params!, pool: deps.pool.config, deployment: deps.pool.deployment, submitter: st.submitter, padPk: st.pad ? ed25519.getPublicKey(st.pad) : undefined };
-      st.vp = planVjs(ownNotes(), st.payee, params!, plan.id);
+      const notes = ownNotes();
+      const pinned = st.envelopeInputs?.map(id => {
+        const note = notes.find(n => n.id === id && n.state === 'ready');
+        if (!note) throw new PlanError('envelope-note', 'A selected input is no longer available. Review your envelopes.');
+        return note;
+      });
+      st.vp = planVjs(pinned ?? notes, st.payee, params!, plan.id, pinned?.[0].id);
       st.guard.spends = st.vp.inputs.filter((n): n is OwnNote => !!n);
       st.next = await startAttempt(st.ctx, st.vp, st.submitter, plan.id, st.guard);
       st.startedAt = st.next.startedAt;
@@ -1479,7 +1524,15 @@ export function createStyxWallet(deps: StyxWalletDeps) {
         const beforeSubmit = () => strictCheck(st.guard, pp.plan.id, 'recheck', ctx.params, at);
         await beforeSubmit();
         if (!isFixedEnvelopePool(need(params, 'params'))) recheck('recheck');
-        await writeHandoff(ctx, vp, at); // throws when no local medium takes it: nothing is handed over
+        if (st.envelopeInputs) {
+          // Cover the async write before the durable attempt appears, including two sends in this wallet.
+          const ids = st.envelopeInputs;
+          const ready = new Set(availableEnvelopeNotes(vp.inputs.filter((n): n is OwnNote => !!n), pp.plan.id).map(n => n.id));
+          if (ids.some(id => !ready.has(id))) throw new PlanError('envelope-note', 'A selected input is already in use.');
+          ids.forEach(id => recordingEnvelope.add(id));
+          try { await writeHandoff(ctx, vp, at); }
+          finally { ids.forEach(id => recordingEnvelope.delete(id)); }
+        } else await writeHandoff(ctx, vp, at);
         // the lock's draft beside the link's opening, under the same rule: no local medium, nothing handed over
         if (o.xLock) await vault!.update(`refund:${toHex(at.statement.cm1)}`, { data: lockDraftData(o.xLock) });
         const extra: Record<string, string> = { landedAt: '' };

@@ -82,7 +82,9 @@ function envelopeWallet(guard = SEND) {
   const params = w.poolParams();
   const balance = w.balance();
   w.poolParams = () => ({ ...params, a: 0n, claimsOn: true, C_note: ENVELOPE_NOTE_CAP, doors: ENVELOPE_FUNDING_DOORS });
-  w.balance = () => ({ ...balance, totalLamports: 101_000_000_000n, v2: { ...balance.v2, ready: 101_000_000_000n, lamports: 101_000_000_000n } });
+  const envelopes = [1, 1, 3, 100].map((faceSol, i) => ({ id: 'local-note-' + i, faceSol, feeReserve: 650_000n }));
+  const ready = envelopes.reduce((sum, n) => sum + BigInt(n.faceSol) * 1_000_000_000n + n.feeReserve, 0n);
+  w.balance = () => ({ ...balance, totalLamports: balance.v1.lamports + ready, v2: { ...balance.v2, ready, lamports: ready, envelopes } });
   return w;
 }
 
@@ -90,7 +92,7 @@ function setPrivateCredit(wallet: StyxWalletView, ready: bigint, maturing = 0n) 
   const balance = wallet.balance();
   wallet.balance = () => ({
     ...balance, totalLamports: balance.v1.lamports + ready + maturing,
-    v2: { ready, lamports: ready + maturing, maturing: maturing > 0n ? [{ id: 'pending', v: maturing, secondsLeft: 60, crowd: 25 }] : [] },
+    v2: { ready, lamports: ready + maturing, envelopes: ready >= 1_000_000_000n ? [{ id: 'received-note', faceSol: 1, feeReserve: 0n }] : [], maturing: maturing > 0n ? [{ id: 'pending', v: maturing, secondsLeft: 60, crowd: 25 }] : [] },
   });
 }
 
@@ -145,8 +147,11 @@ describe('fixed-denomination payment links', () => {
       fireEvent.change(screen.getByRole('combobox'), { target: { value: '1' } });
       fireEvent.change(screen.getByLabelText(s.envelopeRecipient), { target: { value: recipient } });
     }
-    const needed = kind === 'claim' ? '1.0013' : '1.00065';
-    expect(screen.getByRole('alert')).toHaveTextContent(s.privateCreditNeeded.replace('{needed}', needed).replace('{ready}', '0.125'));
+    if (kind === 'withdrawal') expect(screen.getByRole('alert')).toHaveTextContent(s.privateCreditNeeded.replace('{needed}', '1.00065').replace('{ready}', '0.125'));
+    else {
+      expect(screen.getByRole('combobox')).toBeDisabled();
+      expect(screen.getByText(s.noEnvelope)).toBeVisible();
+    }
     expect(screen.queryByRole('button', { name: en.v2.schedule.button })).toBeNull();
     expect(sendButton()).toBeDisabled();
     expect(w.planPaymentTopUp).not.toHaveBeenCalled();
@@ -165,11 +170,13 @@ describe('fixed-denomination payment links', () => {
     render(<PayV2Context.Provider value={{ wallet: w, depositSigner: signer }}><FreeAmountSend /></PayV2Context.Provider>);
     fireEvent.change(screen.getByRole('combobox'), { target: { value: '1' } });
     fireEvent.change(screen.getByLabelText(s.envelopeRecipient), { target: { value: envelopeAddress } });
-    expect(screen.getByRole('alert')).toHaveTextContent(s.waitForBalance);
+    expect(screen.getByText(s.waitForBalance)).toBeVisible();
     expect(screen.queryByRole('button', { name: en.v2.schedule.button })).toBeNull();
     expect(w.planPayment).not.toHaveBeenCalled();
     setPrivateCredit(w, 1_125_000_000n);
     act(() => { for (const [listener] of vi.mocked(w.on).mock.calls) listener({ kind: 'noteReady' }); });
+    expect(w.prepare).not.toHaveBeenCalled();
+    fireEvent.change(screen.getByRole('combobox'), { target: { value: '1' } });
     await waitFor(() => expect(sendButton()).toBeEnabled());
     expect(w.prepare).toHaveBeenCalledOnce();
     expect(w.send).not.toHaveBeenCalled();
@@ -184,7 +191,7 @@ describe('fixed-denomination payment links', () => {
     fireEvent.change(screen.getByRole('combobox', { name: s.envelopeFace }), { target: { value: '3' } });
     fireEvent.change(screen.getByLabelText(s.envelopeRecipient), { target: { value: 'https://example.test/pay#address=' + address } });
     await waitFor(() => expect(w.prepare).toHaveBeenCalled());
-    expect(w.planPayment).toHaveBeenCalledWith({ to: { kind: 'static', text: address }, amountLamports: 3_000_000_000n, source: 'v2-balance' });
+    expect(w.planPayment).toHaveBeenCalledWith({ to: { kind: 'static', text: address }, amountLamports: 3_000_000_000n, source: 'v2-balance', envelopeNoteId: 'local-note-2' });
     const sendButton = screen.getByRole('button', { name: s.button });
     await waitFor(() => expect(sendButton).toBeEnabled());
     fireEvent.click(sendButton);
@@ -192,7 +199,51 @@ describe('fixed-denomination payment links', () => {
     expect(screen.getByText(window.location.origin + '/app#received')).toBeVisible();
     expect(screen.queryByTestId('v2-claim-link')).toBeNull();
   });
-  it('offers all 24 net amounts, covers the claim fee, and sends the maximum through the existing link route', async () => {
+
+  it('pins the selected duplicate through refresh and clears it when only the other note remains', async () => {
+    vi.stubEnv('NEXT_PUBLIC_STYX_FIXED_ENVELOPES', '1');
+    const w = envelopeWallet();
+    const balance = w.balance();
+    let inventory = [...balance.v2.envelopes!];
+    w.balance = () => ({ ...balance, v2: { ...balance.v2, envelopes: inventory } });
+    renderSend(w);
+    const select = screen.getByRole('combobox') as HTMLSelectElement;
+    fireEvent.change(select, { target: { value: '2' } });
+    fireEvent.change(screen.getByLabelText(s.envelopeRecipient), { target: { value: envelopeAddress } });
+    await waitFor(() => expect(sendButton()).toBeEnabled());
+    expect(w.planPayment).toHaveBeenLastCalledWith(expect.objectContaining({ envelopeNoteId: 'local-note-1' }));
+    const refresh = () => act(() => { for (const [listener] of vi.mocked(w.on).mock.calls) listener({ kind: 'noteReady' }); });
+    inventory = [inventory[1], inventory[0]];
+    refresh();
+    expect(select.value).toBe('2');
+    expect(w.planPayment).toHaveBeenCalledTimes(1);
+    inventory = inventory.slice(1);
+    refresh();
+    expect(select.value).toBe('');
+    expect(sendButton()).toBeDisabled();
+    expect(w.cancel).toHaveBeenCalled();
+    expect(w.planPayment).toHaveBeenCalledTimes(1);
+    expect(w.send).not.toHaveBeenCalled();
+  });
+
+  it('retains the face of a received note and rechecks its separate fee when private credit arrives', async () => {
+    vi.stubEnv('NEXT_PUBLIC_STYX_FIXED_ENVELOPES', '1');
+    const w = envelopeWallet();
+    setPrivateCredit(w, 1_000_000_000n);
+    vi.mocked(w.planPayment).mockImplementationOnce(() => { throw Object.assign(new Error(), { code: 'envelope-fee' }); });
+    renderSend(w);
+    const address = encodeStatic({ d: 1, o: new Uint8Array(32).fill(2), pk: ml_kem768_x25519.keygen().publicKey });
+    fireEvent.change(screen.getByRole('combobox'), { target: { value: '1' } });
+    fireEvent.change(screen.getByLabelText(s.envelopeRecipient), { target: { value: address } });
+    expect(screen.getByText(s.envelopeReserves.replace('{prepaid}', '0').replace('{separate}', '0.00065'))).toBeVisible();
+    expect(screen.getByText(s.planError.replace('{reason}', s.separateFeesNeeded))).toBeVisible();
+    expect(w.prepare).not.toHaveBeenCalled();
+    setPrivateCredit(w, 1_010_000_000n);
+    act(() => { for (const [listener] of vi.mocked(w.on).mock.calls) listener({ kind: 'noteReady' }); });
+    await waitFor(() => expect(sendButton()).toBeEnabled());
+    expect(w.planPayment).toHaveBeenLastCalledWith(expect.objectContaining({ envelopeNoteId: 'received-note', amountLamports: 1_000_000_000n }));
+  });
+  it('lists each available note individually and sends the selected 100 SOL envelope through the link route', async () => {
     vi.stubEnv('NEXT_PUBLIC_STYX_FIXED_ENVELOPES', '1');
     const w = envelopeWallet();
     const gross = 100_000_650_000n;
@@ -202,19 +253,20 @@ describe('fixed-denomination payment links', () => {
     w.saveEnvelopeShare = vi.fn(async () => {});
     renderSend(w);
     const select = screen.getByRole('combobox', { name: s.envelopeFace }) as HTMLSelectElement;
-    expect(Array.from(select.options).slice(1).map(o => Number(o.value))).toEqual([
-      1, 2, 3, 4, 5, 10, 15, 20, 25, 30, 35, 40, 45, 50, 55, 60, 65, 70, 75, 80, 85, 90, 95, 100,
+    expect(Array.from(select.options).slice(1).map(o => o.textContent)).toEqual([
+      'Envelope 1 · 1 SOL', 'Envelope 2 · 1 SOL', 'Envelope 3 · 3 SOL', 'Envelope 4 · 100 SOL',
     ]);
+    expect(document.body.innerHTML).not.toContain('local-note-');
     expect(screen.queryByLabelText(s.amountLabel)).toBeNull();
     expect(w.planPayment).not.toHaveBeenCalled();
-    fireEvent.change(select, { target: { value: '100' } });
+    fireEvent.change(select, { target: { value: '4' } });
     const recipient = screen.getByLabelText(s.envelopeRecipient);
     fireEvent.change(recipient, { target: { value: ADDRESS } });
     expect(w.planPayment).not.toHaveBeenCalled();
     expect(w.prepare).not.toHaveBeenCalled();
     expect(screen.getByRole('alert')).toHaveTextContent(s.envelopeAddressInvalid);
     fireEvent.change(recipient, { target: { value: envelopeAddress } });
-    expect(w.planPayment).toHaveBeenCalledWith({ to: { kind: 'claim' }, amountLamports: gross, source: 'v2-balance' });
+    expect(w.planPayment).toHaveBeenCalledWith({ to: { kind: 'claim' }, amountLamports: gross, source: 'v2-balance', envelopeNoteId: 'local-note-3' });
     expect(screen.getByText(s.envelopeNet.replace('{face}', '100').replace('{gross}', '100.00065').replace('{fee}', '0.00065'))).toBeVisible();
     await waitFor(() => expect(sendButton()).toBeEnabled());
     await act(async () => fireEvent.click(sendButton()));
@@ -255,6 +307,10 @@ describe('fixed-denomination payment links', () => {
     expect(amountField()).toHaveValue('0.4');
     expect(screen.queryByRole('combobox')).toBeNull();
     w.planPayment = vi.fn(w.planPayment);
+    const privateAddress = encodeStatic({ d: 1, o: new Uint8Array(32).fill(2), pk: ml_kem768_x25519.keygen().publicKey });
+    fireEvent.change(toField(), { target: { value: privateAddress } });
+    expect(screen.getByRole('alert')).toHaveTextContent(s.envelopeWithdrawalAddress);
+    expect(w.planPayment).not.toHaveBeenCalled();
     fireEvent.change(toField(), { target: { value: REQ_OPEN } });
     expect(screen.getByRole('alert')).toHaveTextContent(s.envelopeWithdrawalAddress);
     expect(w.planPayment).not.toHaveBeenCalled();

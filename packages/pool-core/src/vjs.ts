@@ -71,7 +71,7 @@ export function sameNote(a: OwnNote, b: OwnNote): boolean {
  * anything else, inputs that give a change of 0 or at least V_min; otherwise
  * the smallest abandoned change. Two inputs always come from one tree.
  */
-export function planVjs(notes: OwnNote[], payee: Payee, p: PoolParams, id: string): VjsPlan {
+export function planVjs(notes: OwnNote[], payee: Payee, p: PoolParams, id: string, primaryId?: string): VjsPlan {
   const ready = notes.filter((n) => n.state === 'ready' && n.v > 0n);
   let payeeNote = 0n;
   let vOut = 0n;
@@ -86,12 +86,14 @@ export function planVjs(notes: OwnNote[], payee: Payee, p: PoolParams, id: strin
   const need = payeeNote + vOut + p.F;
   type Cand = { ins: [OwnNote, OwnNote | null]; sum: bigint };
   const cands: Cand[] = [];
-  for (const a of ready) cands.push({ ins: [a, null], sum: a.v });
+  for (const a of ready) if (primaryId === undefined || a.id === primaryId) cands.push({ ins: [a, null], sum: a.v });
   for (let i = 0; i < ready.length; i++)
     for (let j = i + 1; j < ready.length; j++) {
       if (ready[i].g !== ready[j].g || ready[i].era !== ready[j].era) continue; // never two trees in one VJS
       if (sameNote(ready[i], ready[j])) continue; // dupnote 2026-10-16: never one note twice (nf_1 = nf_2, always refused)
-      const [x, y] = ready[i].v >= ready[j].v ? [ready[i], ready[j]] : [ready[j], ready[i]];
+      if (primaryId !== undefined && ready[i].id !== primaryId && ready[j].id !== primaryId) continue;
+      const first = primaryId === undefined ? ready[i].v >= ready[j].v : ready[i].id === primaryId;
+      const [x, y] = first ? [ready[i], ready[j]] : [ready[j], ready[i]];
       cands.push({ ins: [x, y], sum: x.v + y.v });
     }
   const feasible = cands.filter((c) => c.sum >= need);

@@ -114,7 +114,7 @@ export interface BalanceView {
   totalLamports: bigint;
   v1: { notes: { id: string; lamports: bigint }[]; lamports: bigint };
   // secondsLeftMin (fix/maturity-display 2026-10-15): the earliest case when the wait is shown as a range
-  v2: { ready: bigint; readyFeeReserve?: bigint; maturing: { id: string; v: bigint; feeReserve?: bigint; secondsLeft: number; secondsLeftMin?: number; crowd: number }[]; lamports: bigint };
+  v2: { ready: bigint; readyFeeReserve?: bigint; envelopes?: { id: string; faceSol: number; feeReserve: bigint }[]; maturing: { id: string; v: bigint; feeReserve?: bigint; secondsLeft: number; secondsLeftMin?: number; crowd: number }[]; lamports: bigint };
   backup: BackupState;
 }
 
@@ -169,7 +169,7 @@ export type ShortLinkKindView = "address" | "request" | "claim";
 export interface StyxWalletView {
   balance(): BalanceView;
   poolParams(): PoolParamsView;
-  planPayment(o: { to: Payee; amountLamports: bigint; source?: "v2-balance" | "public-wallet" | "v1-note" | "auto" }): PaymentPlan;
+  planPayment(o: { to: Payee; amountLamports: bigint; envelopeNoteId?: string; source?: "v2-balance" | "public-wallet" | "v1-note" | "auto" }): PaymentPlan;
   prepare(plan: PaymentPlan, o?: { confirmSelfLink?: boolean; confirmExactExit?: boolean }): Promise<PreparedPayment>;
   /** WP10d point 58, WP10e item 4: withdraw the shifted amount (absent: the screen offers the exact exit after the warning only) */
   exitDiluted?(o: DilutedExitView): Promise<{ pieces: bigint[]; kept: bigint; results: SendResult[] }>;
