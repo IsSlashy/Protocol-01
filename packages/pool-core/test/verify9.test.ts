@@ -15,7 +15,8 @@ import { Keypair } from '@solana/web3.js';
 import { getBase58Decoder } from '@solana/kit';
 import { connectionMirrorRpc, recordsFromChunks } from '../src/mirror/rpcSource.js';
 import { VERIFIER_V2 } from '../src/chain/ix.js';
-import { createMirror, encodeWindow, WINDOW_BYTES, type EpochSource } from '../src/mirror/index.js';
+import { compactWindow, createMirror, encodeWindow, WINDOW_BYTES, type EpochSource } from '../src/mirror/index.js';
+import { concat } from '../src/felt.js';
 import { FileStore } from '../src/server/fileStore.js';
 import { createCatchUp, heldWindows, type CatchUp } from '../src/relayer/catchUp.js';
 import { createService } from '../src/relayer/service.js';
@@ -75,7 +76,7 @@ function source(n: { last: bigint }) {
   };
   return { src, built, hooks };
 }
-/** the worker's volume (FileStore keys windows as win:<epoch>) */
+/** the worker's volume (FileStore keys windows as cwin:<epoch> since D74, win:<epoch> before) */
 const volume = () => {
   const m = new Map<string, Uint8Array>();
   return { m, get: async (k: string) => m.get(k), put: async (k: string, v: Uint8Array) => { m.set(k, v); }, keys: async () => [...m.keys()], size: async (k: string) => m.get(k)?.length };
@@ -246,7 +247,8 @@ describe('verify9 repair: the windows already on the volume count as pulled', ()
     const n = { last: 299n };
     const vol = volume();
     await createCatchUp(new PoolReplica(h), createMirror(source(n).src, vol)).pass();
-    for (let e = 100n; e < 150n; e++) vol.m.delete(`win:${e}`);
+    // D74: the worker keeps its windows compact, under cwin:<e>
+    for (let e = 100n; e < 150n; e++) vol.m.delete(`cwin:${e}`);
     const s = source(n);
     let cu!: CatchUp;
     const rep = watched([50n, 200n], () => cu);
@@ -298,7 +300,7 @@ describe('verify9 repair: the windows already on the volume count as pulled', ()
     const n = { last: 299n };
     const vol = volume();
     await createCatchUp(new PoolReplica(h), createMirror(source(n).src, vol)).pass();
-    await vol.put('win:150', vol.m.get('win:150')!.subarray(0, 1_000));
+    await vol.put('cwin:150', vol.m.get('cwin:150')!.subarray(0, 5)); // D74: a truncated compact window
     const s = source(n);
     let cu!: CatchUp;
     const rep = watched([100n, 200n], () => cu);
@@ -313,20 +315,23 @@ describe('verify9 repair: the windows already on the volume count as pulled', ()
     const n = { last: 299n };
     const vol = volume();
     await createCatchUp(new PoolReplica(h), createMirror(source(n).src, vol)).pass();
-    await vol.put('win:150', encodeWindow(151n, [])); // whole, but not window 150: the replica refuses it
+    // D74: the store now refuses a window of another epoch itself; a padded window whose first page is window 150 and
+    // whose second page is not still passes the store's check, and the replica refuses it
+    vol.m.delete('cwin:150');
+    await vol.put('win:150', concat(encodeWindow(150n, []), encodeWindow(151n, [])));
     let cu!: CatchUp;
     const lines: string[] = [];
     const rep = watched([100n], () => cu);
     cu = createCatchUp(rep, createMirror(source(n).src, vol), { log: (l) => lines.push(l), held: () => heldWindows(vol) });
-    await expect(cu.pass()).rejects.toThrow(/out of order/);
+    await expect(cu.pass()).rejects.toThrow(/different epochs/);
     expect(rep.seen).toEqual([[100n, true]]); // counted until the replay reached it
     expect(cu.ready()).toBe(false);
     expect(lines.at(-1)).toMatch(/^catch-up: stopped at window 150 of 299: /);
-    await expect(cu.pass()).rejects.toThrow(/out of order/);
+    await expect(cu.pass()).rejects.toThrow(/different epochs/);
     expect(cu.ready()).toBe(false);
     expect(lines.some((l) => /the replica is at window 150, 150 to pull/.test(l))).toBe(true); // loud: 150 not counted
     // the window put right and the worker restarted (the mirror keeps the copy it read in memory): ready at once again
-    await vol.put('win:150', encodeWindow(150n, []));
+    await vol.put('cwin:150', compactWindow(encodeWindow(150n, [])));
     const again = createCatchUp(new PoolReplica(h), createMirror(source(n).src, vol), { held: () => heldWindows(vol) });
     await again.pass();
     expect(again.state()).toEqual({ next: 300n, last: 299n, ready: true });
@@ -339,10 +344,11 @@ describe('verify9 repair: the windows already on the volume count as pulled', ()
     n.last = 300n;
     let release!: () => void;
     const gate = new Promise<void>((r) => { release = r; });
-    const slow = { ...vol, get: async (k: string) => { if (k === 'win:200') await gate; return vol.get(k); } };
+    const slow = { ...vol, get: async (k: string) => { if (k === 'cwin:200') await gate; return vol.get(k); } };
     const mirror = createMirror(source(n).src, slow);
     const replica = new PoolReplica(h);
-    const cu = createCatchUp(replica, mirror, { held: () => heldWindows(slow) });
+    // D74: heldWindows reads each compact window to check it; only the replay's read of window 200 is slow here
+    const cu = createCatchUp(replica, mirror, { held: () => heldWindows(vol) });
     const views: bigint[] = [];
     const ran: string[] = [];
     const logs: string[] = [];

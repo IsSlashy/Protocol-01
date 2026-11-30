@@ -163,13 +163,13 @@ describe('the worker builds a range from the windows it keeps (createMirror.rang
     expect(same(r, want)).toBe(true);
     expect(same(await a.range!(256n, 256n), want)).toBe(true);
     // every window it read is on the volume, and so is the range
-    expect(store.m.has('win:300')).toBe(true);
+    expect(store.m.has('cwin:300')).toBe(true); // D74: kept compact
     expect(store.m.has('rng:256:256')).toBe(true);
     const b = createMirror(source(600n), store);
     const again = await b.range!(256n, 256n);
     expect(same(again, want)).toBe(true);
     // a range kept on the volume is not rebuilt (no window read for it)
-    expect(store.gets.filter((k) => k.startsWith('win:')).length).toBeGreaterThan(0);
+    expect(store.gets.filter((k) => /^c?win:/.test(k)).length).toBeGreaterThan(0);
     store.gets.length = 0;
     await createMirror(source(600n), store).range!(256n, 256n);
     expect(store.gets).toEqual(['rng:256:256']);
@@ -184,10 +184,10 @@ describe('the worker builds a range from the windows it keeps (createMirror.rang
     const r = await handleMirror(m, new URLSearchParams('range=272-287'));
     expect(r.status).toBe(404);
     // refused before any window is read
-    expect(store.gets.filter((k) => k.startsWith('win:'))).toEqual([]);
+    expect(store.gets.filter((k) => /^c?win:/.test(k))).toEqual([]);
     expect((await handleMirror(m, new URLSearchParams('range=256-511'))).status).toBe(404);
     expect([...store.m.keys()].filter((k) => k.startsWith('rng:'))).toEqual(['rng:16:256']);
-    expect(store.m.has('win:272')).toBe(false);
+    expect(store.m.has('win:272') || store.m.has('cwin:272')).toBe(false);
     for (const q of ['range=1-16', 'range=0-31', 'range=016-31', 'range=', 'range=16']) expect((await handleMirror(m, new URLSearchParams(q))).status).toBe(400);
     await expect(m.range!(8n, 16n)).rejects.toThrow(/not aligned/);
     await expect(m.range!(0n, 32n)).rejects.toThrow(/not aligned/);
