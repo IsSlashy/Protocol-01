@@ -77,7 +77,10 @@ export function openStaticRecord(
   rec: Uint8Array, sk: Uint8Array, o: { nf1: Uint8Array; j: number; cm: Uint8Array; pool: Uint8Array },
 ): { v: bigint; d: number; psi: Uint8Array; r: Uint8Array } | null {
   if (rec.length !== RECORD_BYTES) return null;
-  const ss = ml_kem768_x25519.decapsulate(rec.subarray(TAG_BYTES, TAG_BYTES + KEM_BYTES), sk);
+  // A record is chain data that anyone writes. One whose X25519 part is a low-order point (all zero is enough) makes the
+  // decapsulation throw: it is not for this address, and it never stops a scan (v1-code finding, 2026-11-30)
+  let ss: Uint8Array;
+  try { ss = ml_kem768_x25519.decapsulate(rec.subarray(TAG_BYTES, TAG_BYTES + KEM_BYTES), sk); } catch { return null; }
   const t = tagOf(ss, o.nf1, o.j);
   for (let k = 0; k < TAG_BYTES; k++) if (t[k] !== rec[k]) return null;
   let p: Uint8Array;

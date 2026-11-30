@@ -123,6 +123,29 @@ export class SimPool {
   }
 
   /**
+   * Review 2026-11-30 test support: a private payment by someone else (v_out 0) whose two records it chose, landed
+   * without a proof (a real one binds the records it chose just the same). `records` gets the VJS's nf1 and outputs.
+   */
+  otherVjs(records: (o: { nf1: Uint8Array; cm1: Uint8Array; cm2: Uint8Array }) => [Uint8Array, Uint8Array], rnd: () => Uint8Array) {
+    const felt = () => rnd().map((b, k) => (k % 8 === 7 ? b & 0x3f : b));
+    const [nf1, nf2, cm1, cm2] = [felt(), felt(), felt(), felt()];
+    const recs = records({ nf1, cm1, cm2 });
+    const i1 = this.tree.append(cm1); const i2 = this.tree.append(cm2);
+    const log = concat(
+      ascii('P1V2VJS'), u32le(0), nf1, nf2, cm1, cm2, u32le(0), u32le(i1), u32le(i2),
+      u64le(this.seq), u64le(this.seq + 1n), sha256(concat(recs[0], recs[1])), u64le(0n),
+    );
+    this.seq += 2n;
+    const parsed = parsePoolLog(log);
+    if (!parsed || parsed.kind !== 'vjs') throw new Error('log');
+    this.acc = accStep(this.acc, this.accIndex, parsed); this.accIndex += 1n;
+    this.push(this.meta(new Uint8Array(32).fill(22), new Uint8Array(32), 0n, recs), log);
+    this.unixTs += 1;
+    for (const l of this.listeners) l([log]);
+    return { nf1, cm1, cm2 };
+  }
+
+  /**
    * WP10f test support: a withdrawal by someone else (a VJS with v_out > 0 to `recipient`), landed without a proof: the
    * crowd of other withdrawals the exit-crowd rule waits for. Random canonical nullifiers and commitments.
    */
