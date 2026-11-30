@@ -61,6 +61,12 @@ describe('the expected config authority, per network (envelope runtime)', () => 
     }
     const other = Keypair.generate().publicKey;
     expect(() => assertPoolAuthority(pdas.config(1n), config(other), other)).not.toThrow();
+    // a config cut one byte short is refused even when the 31 bytes it has would read as the expected key (a key whose
+    // first byte is zero: a 31-byte read pads it back)
+    const zeroLed = new PublicKey(Uint8Array.from({ length: 32 }, (_, k) => (k === 0 ? 0 : k)));
+    const short = Buffer.concat([config(zeroLed).subarray(0, 16), Buffer.from(zeroLed.toBytes().subarray(1))]);
+    expect(short).toHaveLength(47);
+    expect(() => assertPoolAuthority(pdas.config(1n), short, zeroLed)).toThrow(PoolAuthorityError);
   });
 });
 
