@@ -77,6 +77,9 @@ describe('D76: the envelope pool draws its keys from its own secret', () => {
       poolSecret(newMasterSecret(platformCsprng), pool),
     ];
     expect(new Set([hex(s), hex(ms), ...others.map(hex)]).size).toBe(6);
+    // the layout every address and deposit of the pool depends on: HKDF-SHA256(ms, empty salt, label || program id ||
+    // config), a vector computed with @noble/hashes directly (2026-11-30)
+    expect(hex(poolSecret(new Uint8Array(32).fill(1), pool))).toBe('9cc6cbae96370a27e2615ab7a6ee8a6c2786dc87ca1431758b0e4d4b28b08f0f');
     expect(() => poolSecret(ms.subarray(1), pool)).toThrow(/32 bytes/);
     expect(() => poolSecret(ms, { ...pool, config: new Uint8Array(31) })).toThrow(/32-byte/);
     expect(() => poolSecret(ms, { ...pool, deployment: new Uint8Array(33) })).toThrow(/32-byte/);
@@ -282,6 +285,9 @@ describe('D76: the envelope pool draws its keys from its own secret', () => {
     // a new device, the words only
     const back = w.mk();
     await back.wal.restore({ words, mode: 'recoverable' });
+    // its backups brought back an address of the earlier keys at d = 2: the pool's own d = 2 is still scanned
+    const oldBeta2 = betaStatic(ms, 2);
+    await back.wal.vault().writePending([{ id: 'static:2', type: 'static', value: '0', clear: { kind: 'never' }, data: { d: '2', beta: hex(oldBeta2), o: hex(h.owner(nk, 2n, oldBeta2)) } }]);
     await back.wal.sync();
     // the other era's address is found from its backed-up entry only: the words alone scan this pool's secret and the
     // words' own (an era change must add the earlier configs to the restore scan)
