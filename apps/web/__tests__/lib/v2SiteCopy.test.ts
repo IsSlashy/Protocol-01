@@ -120,9 +120,21 @@ describe('fixed envelopes and v2 parked (D72, D73, 2026-11-30)', () => {
     expect(en.v2site.roadmap.mainnetDesc).not.toMatch(/Mainnet is for v2 only/);
   });
 
-  it('the /docs private-route paragraph says one operator runs both halves', () => {
+  it('the roadmap says mainnet is for V1 fixed envelopes, with no date and no promise of timing (D78, 2026-11-30)', () => {
+    expect(en.v2site.roadmap.mainnetDesc).toMatch(/^Mainnet is for V1 fixed envelopes \(founder decision D78, 2026-11-30\)\. No date is set, and these pages make no promise about when\./);
+    expect(fr.v2site.roadmap.mainnetDesc).toMatch(/^Le mainnet est pour les enveloppes fixes V1 \(décision du fondateur D78, 2026-11-30\)\. Aucune date n’est fixée, et ces pages ne promettent rien sur le moment\./);
+    for (const d of [en.v2site, fr.v2site]) {
+      expect(d.roadmap.mainnetDesc).not.toMatch(/\b20\d\d-\d\d-\d\d\b(?!\))|\b(Q[1-4]|quarter|trimestre|weeks?|semaines?|months?|mois)\b/i);
+    }
+  });
+
+  it('the private-route lines say one operator runs both halves (/docs, and the send screens since D77, 2026-11-30)', () => {
     expect(en.v2site.docs.tor1).toMatch(/Styx runs both this site and the worker/);
     expect(fr.v2site.docs.tor1).toMatch(/Styx exploite ce site et le worker/);
+    for (const k of ['routePrivate', 'routePrivateSiteReads'] as const) {
+      expect(en.v2.send[k], k).toMatch(/Styx runs both\./);
+      expect(fr.v2.send[k], k).toMatch(/Styx exploite les deux\./);
+    }
   });
 
   it('the envelope screens no longer describe a privacy check that holds every send', () => {

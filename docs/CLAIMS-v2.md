@@ -192,7 +192,8 @@ This file backs `docs/WHITEPAPER-v2.md`. Every sentence of the paper that states
 - `internal:v1-envelopes-2026-11-30/privacy/FINDINGS.txt`: the adversarial privacy review of V1, read only, 2026-11-30 (cited as "privacy audit", with its question or finding number).
 - `internal:v1-envelopes-2026-11-30/deploy/FINDINGS.txt`: what is deployed, read 2026-11-30 12:21Z to 12:48Z (cited as "deployment audit", with its section number).
 - `internal:frontier-2026-11-03/reports/run2-hold-adaptive.txt`: the hold study, runs of 2026-11-27, file written 2026-11-28 08:17 Paris.
-- `internal:frontier-2026-11-03/PLAN.md`: the founder's decision log, D72 and D73 (2026-11-30).
+- `internal:frontier-2026-11-03/PLAN.md`: the founder's decision log, D72, D73, D75, D77 and D78 (2026-11-30).
+- `internal:v1-envelopes-2026-11-30/code/FINDINGS.txt`: the code review of 2026-11-30, item 6, with its tests on a simulated pool (code/received).
 - `trial:3f9db78c/docs/ENVELOPPES-V1.md`: the trial record of 2026-11-29 on the trial branch, commit 3f9db78c, which is not an ancestor of master.
 
 | ID | Fact, as stated | Stated in | Evidence | Type |
@@ -213,3 +214,6 @@ This file backs `docs/WHITEPAPER-v2.md`. Every sentence of the paper that states
 | E14 | The deployed V1 program bytes match local build files, and no record ties them to a commit. | README; LEAK-LEDGER EV4 | deployment audit 5 | internal log |
 | E15 | On devnet the V1 pool saw 6 deposits from 2 payers, both our test wallets, and 2 payments, from 2026-11-29 01:55Z to 2026-11-30 12:27Z. | README; LEAK-LEDGER EV2 | deployment audit 4e (all 503 finalized signatures of the pool program) | chain read |
 | E16 | Tor Browser is not tested with envelopes and likely does not work there. | README | deployment audit 7 (the envelope client's onion base and its OHTTP route for other origins); not tested | internal log |
+| E17 | Today a received envelope cannot be sent on or withdrawn without other private funds or other withdrawals; the fix (deposits prepay the recipient's next move, withdrawals counted against same-amount withdrawals) is decided and not live. | README | code review item 6 (envelopeNotes.ts line 29, the envelope-fee plan error; the withdrawal guard held with a crowd of 1 against 20); PLAN.md D75 | internal log |
+| E18 | Mainnet is for V1 fixed envelopes; no date is set. | README; site roadmap row; changelog | PLAN.md D78 | internal log |
+| E19 | The send-screen route line says Styx runs both halves of the private route. | changelog; site route lines | PLAN.md D77; web SetupAndErrors.test.tsx (the line pinned whole) | repo test; internal log |

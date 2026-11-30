@@ -24,6 +24,9 @@ describe('/roadmap with the v2 switch on: V1 envelopes run, v2 is parked (D73, 2
     expect(within(steps).queryByText('Styx v2')).toBeNull();
     expect(within(steps).getByText('External Security Audit')).toBeInTheDocument();
     expect(within(steps).getByText('Mainnet Launch')).toBeInTheDocument();
+    // D78 (founder, 2026-11-30): mainnet is for V1 fixed envelopes, with no date.
+    expect(within(steps).getByText(en.v2site.roadmap.mainnetDesc)).toBeInTheDocument();
+    expect(within(steps).queryByText(/Mainnet is for v2 only/)).toBeNull();
   });
 
   it('lists V1 fixed envelopes as in use and v2 as parked, at the top of Privacy Core', () => {

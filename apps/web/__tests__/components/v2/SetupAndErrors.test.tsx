@@ -186,17 +186,19 @@ describe('the first-send dialog (point 8)', () => {
 });
 
 describe('the route line about the IP address (point 9)', () => {
-  it('private route on (point 86): our website sees the IP, not what is sent or read; the relayer opens it without the IP; Helius sees only the relayer', async () => {
+  it('private route on (point 86, D77): our website sees the IP, not the content; the relayer sees the content, not the IP; Styx runs both; Helius sees only the relayer', async () => {
     renderSend({ wallet: fakeWallet({ oblivious: true }), depositSigner: null });
     startSend();
     expect(await screen.findByText(s.routePrivate)).toBeTruthy();
     expect(screen.queryByText(s.routePlain)).toBeNull();
     // launch (point 74): the OHTTP relay is our own website, so the line says that it sees the IP, not the payment;
-    // point 86: the reads and the deposits take the same sealed route
-    expect(s.routePrivate).toMatch(/Payment, reads and deposits go sealed via our website: it sees your IP, not their content\. Our relayer opens them without your IP\./);
-    expect(s.routePrivate).toMatch(/Helius sees only our relayer/);
-    expect(fr.v2.send.routePrivate).toMatch(/Paiement, lectures et dépôts scellés via notre site : il voit votre IP, pas leur contenu\. Notre relayeur les ouvre sans votre IP\./);
-    expect(fr.v2.send.routePrivate).toMatch(/Helius ne voit que lui/);
+    // point 86: the reads and the deposits take the same sealed route, so the line speaks of "the content", all of it;
+    // D77 (founder, 2026-11-30): the line says that Styx runs both halves. Pinned whole, in both languages.
+    expect(s.routePrivate).toBe('Sealed via our website: it sees your IP, not the content. Our relayer sees the content, not your IP. Styx runs both. Helius sees only our relayer.');
+    expect(fr.v2.send.routePrivate).toBe('Scellé via notre site : il voit votre IP, pas le contenu. Notre relayeur voit le contenu, pas votre IP. Styx exploite les deux. Helius ne voit que le relayeur.');
+    // reads through the site (reads: 'site'): the payment is sealed, the site sees the reads and the deposits
+    expect(s.routePrivateSiteReads).toBe('Payment sealed: our website sees your IP, our relayer the payment. Styx runs both. Our website sees reads and deposits. Helius sees only us.');
+    expect(fr.v2.send.routePrivateSiteReads).toBe('Paiement scellé : notre site voit votre IP, notre relayeur le paiement. Styx exploite les deux. Notre site voit lectures et dépôts. Helius ne voit que nous.');
   });
 
   it('point 86: no route line, in EN or FR, says that Helius sees the IP; none claims Tor outside Tor', () => {

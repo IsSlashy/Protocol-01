@@ -164,7 +164,7 @@ export const v2SiteEn = {
     envelopesTitle: 'V1 fixed envelopes',
     envelopesDesc: 'Running on Solana devnet since 2026-11-29, in a deployment kept apart from v2, with its own programs and relay. You pay with a fixed envelope: 1, 2, 3 or 4 SOL, then 5 to 100 SOL in steps of 5. The payment carries no address of the wallet that paid, and our relay signs it. Deposits are public, and timing can still pair a payment with its deposit: in our simulation of 2026-11-27, a receiver who sees every deposit was right 99.89 % of the time at 1.43 deposits a day able to pay the amount. Not externally audited, no mainnet.',
     parked: 'Parked since 2026-11-30',
-    mainnetDesc: 'No mainnet date. With v2 parked since 2026-11-30, these pages do not say which line goes to mainnet. The conditions set on 2026-10-07 stand: the external review, an attack test on the new record format, and a pass that trims the programs’ size and launch cost. The original v1 pool never goes to mainnet.',
+    mainnetDesc: 'Mainnet is for V1 fixed envelopes (founder decision D78, 2026-11-30). No date is set, and these pages make no promise about when. v2 stays parked. The original v1 pool never goes to mainnet.',
   },
   whitepaper: {
     v1Title: 'This paper describes v1',
@@ -434,7 +434,7 @@ export const v2SiteFr: typeof v2SiteEn = {
     envelopesTitle: 'Enveloppes fixes V1',
     envelopesDesc: 'Tourne sur le devnet Solana depuis le 2026-11-29, dans un déploiement séparé de la v2, avec ses propres programmes et son propre relais. Vous payez avec une enveloppe de montant fixe : 1, 2, 3 ou 4 SOL, puis de 5 à 100 SOL par pas de 5. Le paiement ne porte l’adresse d’aucun portefeuille payeur, et notre relais le signe. Les dépôts sont publics, et l’heure peut encore rapprocher un paiement de son dépôt : dans notre simulation du 2026-11-27, un destinataire qui voit chaque dépôt avait raison dans 99,89 % des cas à 1,43 dépôt par jour capable de payer le montant. Pas d’audit externe, pas de mainnet.',
     parked: 'Mise de côté depuis le 2026-11-30',
-    mainnetDesc: 'Aucune date pour le mainnet. Avec la v2 mise de côté depuis le 2026-11-30, ces pages ne disent pas quelle ligne ira sur le mainnet. Les conditions fixées le 2026-10-07 tiennent : la revue externe, un test d’attaque sur le nouveau format d’enregistrement et une passe qui réduit la taille des programmes et le coût de lancement. Le pool v1 d’origine n’ira jamais sur le mainnet.',
+    mainnetDesc: 'Le mainnet est pour les enveloppes fixes V1 (décision du fondateur D78, 2026-11-30). Aucune date n’est fixée, et ces pages ne promettent rien sur le moment. La v2 reste mise de côté. Le pool v1 d’origine n’ira jamais sur le mainnet.',
   },
   whitepaper: {
     v1Title: 'Ce livre blanc décrit la v1',

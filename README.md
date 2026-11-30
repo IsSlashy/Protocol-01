@@ -17,7 +17,7 @@
 > any-amount balance, is parked. Devnet only: test SOL, no real funds, no mainnet deployment. Not externally
 > audited.** In this file "V1" means the fixed envelopes built on 2026-11-29; "the original v1 pool" means the older
 > denominated pool described near the end, a different thing. Every figure below names its source and date. The V1
-> sources are this repository, the founder's decision log (D72 and D73, 2026-11-30), the receiver simulation of
+> sources are this repository, the founder's decision log (D72, D73, D75 and D78, 2026-11-30), the receiver simulation of
 > 2026-11-27 and two internal audits of 2026-11-30, one on privacy and one on what is deployed: internal logs, not yet
 > published, available to reviewers on request. The v2 sources are [`docs/CHANGELOG-v2.md`](docs/CHANGELOG-v2.md) and
 > [`docs/WHITEPAPER-v2.md`](docs/WHITEPAPER-v2.md), whose claims ledger is [`docs/CLAIMS-v2.md`](docs/CLAIMS-v2.md).
@@ -98,6 +98,11 @@ payment: your browser proves (STARK, no trusted setup)
 - **Tor Browser:** not tested with envelopes. The envelope client points at an onion path that our Tor gateway,
   deployed 2026-10-10, predates, so it likely does not work there (deployment audit, 2026-11-30). Neither Tor nor the
   private route protects every payment.
+- **A received envelope cannot move on its own yet.** Today a recipient cannot send on or withdraw a received
+  envelope without other private funds or other withdrawals: it carries no fee for its next move, and a withdrawal
+  waits for others (code review tests of 2026-11-30, on a simulated pool). A fix is decided and not live yet: each
+  envelope deposit will prepay the recipient's next move, and the withdrawal check will count withdrawals of the
+  same amount (founder decision D75, 2026-11-30).
 - **Devnet only, no external audit.** One hot key is both the upgrade authority of the two V1
   programs and the pool's configuration authority, and the deployed program bytes match local build files but no
   record ties them to a commit (deployment audit, 2026-11-30).
@@ -199,15 +204,17 @@ the balance comes from a wallet signature; the 24 words do not depend on it.
 and one on what is deployed (internal logs, available to reviewers on request). The privacy review's bottom line: at
 devnet traffic, a receiver who reads the chain can name the payer's wallet for nearly every payment sent right after
 its deposit, which is the timing limit above (D72). Their open findings are listed under "What V1 does not hide" and in
-[`docs/LEAK-LEDGER.md`](docs/LEAK-LEDGER.md); the ones being fixed now are added when the fixes land.
+[`docs/LEAK-LEDGER.md`](docs/LEAK-LEDGER.md); the ones being fixed now are added when the fixes land. Mainnet is for V1
+fixed envelopes (founder decision D78, 2026-11-30): no date is set, and this file promises none.
 
 **v2 (parked).** v2's evidence is internal: unit, end-to-end and litesvm tests on the real programs, targeted mutation runs, and three
 internal attack passes on the live devnet traffic. The third (2026-10-07; 1,222 pool transactions, 64 scored cases,
 four viewpoints, three attackers) found no structural or record link between a payer and a payee; every right guess
 came from the accepted timing and amount limits above, or from a tie through Helius closed the same day. Two fixes made
 after it, one deposit shape and one size for sealed requests, are in production with their live checks pending. **There
-has been no external audit.** Before any mainnet launch: an external review, an attack test on the new record format,
-and a pass that trims the programs' size and launch cost. The design (security profile R: Poseidon2, a four-element
+has been no external audit.** The conditions set on 2026-10-07 for a v2 mainnet launch were an external review, an
+attack test on the new record format, and a pass that trims the programs' size and launch cost; mainnet is now for
+V1 fixed envelopes (D78, 2026-11-30). The design (security profile R: Poseidon2, a four-element
 fingerprint, verifier challenges from a cubic extension field) and its figures are in
 [`docs/WHITEPAPER-v2.md`](docs/WHITEPAPER-v2.md).
 
