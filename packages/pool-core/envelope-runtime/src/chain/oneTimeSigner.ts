@@ -179,8 +179,9 @@ export function oneTimeSigner(o: OneTimeSignerOptions, key: { index: bigint; see
     address: key.address,
     oneTime: { index: key.index },
     funders: async () => (await o.funders(key.address)).filter((a) => a !== key.address),
-    async sendDeposit(door, x, expectedEnvelopeFee) {
-      const need = oneTimeFunding(door, lps) + (expectedEnvelopeFee === undefined ? 0n : F + expectedEnvelopeFee);
+    async sendDeposit(door, x, expectedEnvelopeFee, expectedPrepaid) {
+      // D75: the key holds the door, the credit beyond it the quote showed (F or 3F) and the deposit fee
+      const need = oneTimeFunding(door, lps) + (expectedEnvelopeFee === undefined ? 0n : (expectedPrepaid ?? F) + expectedEnvelopeFee);
       if (b.resume) {
         // a key at 0 with a history spent its funding already: never funded twice
         const [held, hist] = await Promise.all([balance(), o.connection.getSignaturesForAddress(kp.publicKey, { limit: 1 }, 'confirmed')]);
@@ -211,10 +212,10 @@ export function oneTimeSigner(o: OneTimeSignerOptions, key: { index: bigint; see
         }
         // funded: from here on the key holds the user's SOL, so no failure is "not sent": the deposit stays pending
         const pa = await readPoolAccounts(o.connection as Connection, o.era);
-        assertDepositTerms(door, expectedEnvelopeFee, pa);
+        assertDepositTerms(door, expectedEnvelopeFee, pa, expectedPrepaid);
         const limbs = [0, 1, 2, 3].map((i) => readU64le(x, 8 * i));
         const ixs = expectedEnvelopeFee === undefined ? vpDeposit(kp.publicKey, pa, door, limbs)
-          : vpDepositEnvelope(kp.publicKey, pa, door, expectedEnvelopeFee, limbs);
+          : vpDepositEnvelope(kp.publicKey, pa, door, expectedEnvelopeFee, limbs, expectedPrepaid);
         if (st.kind === 'over') {
           const back = (await o.funders(key.address)).find((a) => a !== key.address);
           if (!back) throw Object.assign(new Error('more than asked arrived and its sender could not be read'), { code: 'over-funded' });

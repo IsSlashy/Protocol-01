@@ -363,6 +363,8 @@ interface JsonTx {
 
 const depositDisc = Buffer.from(disc('vp_deposit'));
 const envelopeDisc = Buffer.from(disc('vp_deposit_envelope'));
+/** D75: the door + 3F deposit names the credit it expects after the fee (64 data bytes, 88 base58 characters at most) */
+const prepaidEnvelopeDisc = Buffer.from(disc('vp_deposit_envelope_prepaid'));
 const base58 = getBase58Encoder();
 
 /** Attribute a successful outer deposit only when its own runtime frame emitted the matching commitment. */
@@ -373,10 +375,11 @@ function authenticatedDeposit(t: JsonTx, keys: string[], pidx: number): RawTx['d
   if (poolInstructions.length !== 1) return;
   const ix = poolInstructions[0];
   const signerIndex = ix.accounts[0];
-  if (ix.data.length > 77 || !(signerIndex >= 0 && signerIndex < (msg.header?.numRequiredSignatures ?? 0)) || !keys[ix.accounts[1]]) return;
+  if (ix.data.length > 88 || !(signerIndex >= 0 && signerIndex < (msg.header?.numRequiredSignatures ?? 0)) || !keys[ix.accounts[1]]) return;
   const data = Buffer.from(base58.encode(ix.data));
   if (!(data.length === 48 && data.subarray(0, 8).equals(depositDisc)) &&
-      !(data.length === 56 && data.subarray(0, 8).equals(envelopeDisc))) return;
+      !(data.length === 56 && data.subarray(0, 8).equals(envelopeDisc)) &&
+      !(data.length === 64 && data.subarray(0, 8).equals(prepaidEnvelopeDisc))) return;
   const program = keys[pidx];
   const stack: string[] = [];
   let deposit: RawTx['deposit'];

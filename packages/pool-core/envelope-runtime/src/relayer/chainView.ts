@@ -8,7 +8,7 @@ import { readU64le } from '../../../src/felt';
 import { pdas, vjsPriorityFee, ZK_SHIELDED, type VjsBudget } from '../chain/ix';
 import { feeReserveActive } from '../chain/feeReserve';
 import { paramsFromConfig } from '../chain/poolChain';
-import { isFixedEnvelopePool, isNetEnvelopePool } from '../fixedEnvelope';
+import { envelopePrepaid, isFixedEnvelopePool, isNetEnvelopePool } from '../fixedEnvelope';
 import type { Statement } from '../vjs';
 import type { RelayerPoolView } from './checks';
 
@@ -90,7 +90,7 @@ export async function readPoolAccounts(conn: Connection, era: bigint): Promise<i
   return {
     era, queue: new PublicKey(cfg.queue), cptable: new PublicKey(cfg.cptable), currentTree: cfg.currentTree,
     treasuryShare: cd.length >= 896 ? readU64le(cd, 888) : 0n,
-    depositFeeBps: params.depositFeeBps, netEnvelopeDeposits: isNetEnvelopePool(params),
+    depositFeeBps: params.depositFeeBps, netEnvelopeDeposits: isNetEnvelopePool(params), envelopePrepaid: envelopePrepaid(params),
     feeReserveActive: feeReserveActive(cd),
     vjsBudget: cfg.vjsBudget,
     nfTree: (g) => { const k = trees.get(g); if (!k) throw new Error(`nullifier tree of ${g} unknown`); return k; },

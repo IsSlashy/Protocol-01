@@ -57,6 +57,12 @@ export interface GuardInput {
    * notes with change: every deposit worth at least the amount plus the fee can fund those.
    */
   face?: bigint;
+  /**
+   * D75 C2 (founder 2026-11-30): the user's own withdrawal of exactly a whole envelope face. In a fixed-envelope pool
+   * that is the common withdrawal, so the payer who knows the payment's time and face sees it among the withdrawals
+   * of the same amount: the exit crowd counts only those, to other wallets, since the latest received payment.
+   */
+  sameAmountExits?: boolean;
   /** lower bound of the landing second the receiver will see (unix seconds) */
   landingTime: number;
   /** earliest landing of the discreet send (t_lo + E), when the discreet option exists */
@@ -408,8 +414,8 @@ function evaluate(inp: GuardInput, T: number): Eval {
     const tR = Math.max(...received.map((x) => x.time));
     const need = exitCrowdTarget(inp.releaseKey, tR);
     const mine = new Set([...inp.own.exits.map((x) => x.recipient), ...(inp.recipient !== undefined ? [inp.recipient] : [])]);
-    const others = new Set(inp.pool.exits.filter((x) => x.time > tR && x.time <= T && !mine.has(x.recipient)).map((x) => x.recipient));
-    note({ code: 'exit-crowd', blocking: others.size < need, crowd: others.size + 1, detail: `${others.size} withdrawals to other wallets landed since your latest received payment` });
+    const others = new Set(inp.pool.exits.filter((x) => x.time > tR && x.time <= T && !mine.has(x.recipient) && (!inp.sameAmountExits || x.amount === inp.amount)).map((x) => x.recipient));
+    note({ code: 'exit-crowd', blocking: others.size < need, crowd: others.size + 1, detail: `${others.size} withdrawals${inp.sameAmountExits ? ' of this amount' : ''} to other wallets landed since your latest received payment` });
   }
   // (5) recurrence and the fiat clock: shown, not blocking
   if (inp.recipient !== undefined && (inp.own.payees.some((x) => x.id === inp.recipient) || inp.own.exits.some((x) => x.recipient === inp.recipient)))
