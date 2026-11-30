@@ -26,6 +26,7 @@ import {
 } from '../src/fixedEnvelope';
 import { connectionMirrorRpc } from '../src/mirror/rpcSource';
 import { envelopeInputs } from '../src/wallet/envelopeNotes';
+import type { OneTimeKeys } from '../src/wallet/types';
 import { makeTree, makeWallet } from './fixture';
 import { exitCrowd, fresh, world } from './world';
 
@@ -344,5 +345,54 @@ describe('D75 on the simulated pool', () => {
     await checkpoint();
     expect(b.balance().v2.envelopes!.map(e => [e.faceSol, e.feeReserve])).toEqual([[1, 0n]]);
     expect(a.balance().v2.envelopes!.map(e => [e.faceSol, e.feeReserve])).toEqual([[2, 3n * F]]);
+  }, 240_000);
+
+  it('a one-time deposit quoted at door + F and resumed after the switch takes door + 3F only from a quote that names it', async () => {
+    const w = world({ params: legacyParams });
+    let cap = ENVELOPE_NOTE_CAP;
+    const switchable = (c: { params: () => Promise<typeof legacy> }) => ({ ...c, params: async () => ({ ...(await c.params()), C_note: cap }) });
+    const a = w.mk({ wrapChain: switchable as never }).wal;
+    await a.create();
+    const funder = fresh();
+    const sent: [bigint, bigint | undefined, bigint | undefined][] = [];
+    let funded = false;
+    let flipDuringCheck = false;
+    const keys: OneTimeKeys = {
+      fresh: async () => true,
+      // the pool switches back while the requote is being verified
+      verifyRequote: async () => { if (flipDuringCheck) { cap = ENVELOPE_NOTE_CAP; flipDuringCheck = false; } },
+      bind: (key) => ({
+        address: key.address, oneTime: { index: key.index }, funders: async () => [funder.toBase58()],
+        sendDeposit: async (door, xx, fee, prepaidFee) => {
+          if (!funded) throw new Error('the funding stopped part way');
+          sent.push([door, fee, prepaidFee]);
+          return w.sim.deposit(new PublicKey(key.address).toBytes(), door + (prepaidFee ?? F), xx, funder.toBytes());
+        },
+      }),
+    };
+    await a.vault().restoreTest();
+    await expect(a.deposit(SOL, { address: fresh().toBase58(), sendDeposit: async () => 'unused', oneTimeKeys: keys })).rejects.toThrow(/part way/);
+    const [pending] = a.pendingOneTime();
+    expect(pending.door).toBe(SOL);
+    cap = PREPAID_ENVELOPE_NOTE_CAP;
+    funded = true;
+    // the credit changed: refused with the new quote, then refused from an acceptance that does not name it
+    const first = await a.resumeOneTime(pending.id, keys).catch((e: unknown) => e);
+    expect(first).toMatchObject({ code: 'deposit-quote', quote: { face: SOL, noteValue: SOL + 3n * F, fee: 0n, previousTotal: SOL + F + KAPPA } });
+    await expect(a.resumeOneTime(pending.id, keys, { address: pending.address, expectedFee: 0n })).rejects.toMatchObject({ code: 'deposit-quote' });
+    await expect(a.resumeOneTime(pending.id, keys, { address: pending.address, expectedFee: 0n, noteValue: SOL + F })).rejects.toMatchObject({ code: 'deposit-quote' });
+    // the terms move again during the verification: nothing is signed
+    flipDuringCheck = true;
+    await expect(a.resumeOneTime(pending.id, keys, { address: pending.address, expectedFee: 0n, noteValue: SOL + 3n * F })).rejects.toMatchObject({ code: 'deposit-quote' });
+    expect(sent).toEqual([]);
+    cap = PREPAID_ENVELOPE_NOTE_CAP;
+    await a.resumeOneTime(pending.id, keys, { address: pending.address, expectedFee: 0n, noteValue: SOL + 3n * F });
+    expect(sent).toEqual([[SOL, 0n, 3n * F]]);
+    for (let i = 0; i < 25; i++) w.sim.deposit(fresh().toBytes(), SOL + 3n * F, new Uint8Array(32).fill(i + 1), fresh().toBytes());
+    w.sim.unixTs += 3_600;
+    w.sim.endEpoch();
+    w.setClock(w.sim.unixTs);
+    await a.sync();
+    expect(a.balance().v2.envelopes!.map(e => [e.faceSol, e.feeReserve])).toEqual([[1, 3n * F]]);
   }, 240_000);
 });
