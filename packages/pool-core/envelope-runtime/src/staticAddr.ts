@@ -21,7 +21,14 @@ import { randomBytes, type Csprng } from '../../src/rng';
 import { BODY_BYTES, KEM_BYTES, TAG_BYTES } from './records';
 import { RECORD_BYTES } from './constants';
 
-export const STATIC_VERSION = 1;
+/**
+ * The version byte this runtime writes (review F7, 2026-11-30): 2 names the fixed-envelope pool. The classic wallet
+ * reads version 1 only, so it refuses an envelope address instead of paying it into the classic pool, which this
+ * wallet never scans. Version 1 is the byte both runtimes wrote before: still read here, so an envelope address
+ * shared before 2026-11-30 stays payable (it cannot be told from a classic one).
+ */
+export const STATIC_VERSION = 2;
+export const LEGACY_STATIC_VERSION = 1;
 export const STATIC_PK_BYTES = 1_216;
 /** version 1, d 4, o_d 32, X-Wing public key 1,216 */
 export const STATIC_RAW_BYTES = 1 + 4 + 32 + STATIC_PK_BYTES;
@@ -42,7 +49,7 @@ export function encodeStatic(a: StaticAddress): string {
 
 export function decodeStatic(text: string): StaticAddress {
   const raw = fromBase64url(text.trim());
-  if (raw.length !== STATIC_RAW_BYTES || raw[0] !== STATIC_VERSION) throw new Error('not a Styx static address');
+  if (raw.length !== STATIC_RAW_BYTES || (raw[0] !== STATIC_VERSION && raw[0] !== LEGACY_STATIC_VERSION)) throw new Error('not a Styx static address');
   return { d: new DataView(raw.buffer, raw.byteOffset).getUint32(1, true), o: raw.slice(5, 37), pk: raw.slice(37) };
 }
 

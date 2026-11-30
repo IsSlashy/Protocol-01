@@ -773,7 +773,9 @@ export default function PayApp({ openConnectedPhantom = false }: { openConnected
           </div>
           <div className="styx-app-gate-actions">
           {isStyxV2() && (
-            <a className="btn-secondary text-center" href="/app?wallet=styx" onClick={event => {
+            // review F7 (2026-11-30): this is the previous wallet, so its words option is the previous words wallet:
+            // a link of that pool carried along stays in that pool
+            <a className="btn-secondary text-center" href="/app?wallet=words-classic" onClick={event => {
               const fragment = window.location.hash;
               if (/^#(?:claim|request|address|intent)=/.test(fragment)) {
                 event.currentTarget.hash = fragment;

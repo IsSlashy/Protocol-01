@@ -6,7 +6,18 @@ import { WalletProvider } from "@/components/WalletProvider";
 import { useT } from "@/i18n";
 import { isMobileBrowser, walletBrowseLinks } from "@/lib/pay/walletDeepLinks";
 
-export function WalletChoices() {
+/**
+ * A payment opened on the entrance (an envelope claim link, a Styx address or a request: review F7, 2026-11-30) goes
+ * on to the envelope wallet the user picks, still in the fragment. Never into the mobile browse link: that URL is a
+ * path on Phantom's server.
+ */
+function paymentFragment(): string {
+  const hash = typeof window === "undefined" ? "" : window.location.hash;
+  return /^#(?:claim|request|address|intent)=/.test(hash) ? hash : "";
+}
+
+/** `go` is the navigation once Phantom is connected (replaced in tests). */
+export function WalletChoices({ go }: { go?: (url: string) => void } = {}) {
   const t = useT();
   const { wallets, wallet, select } = useWallet();
   const busy = useRef(false);
@@ -20,8 +31,9 @@ export function WalletChoices() {
 
   useEffect(() => {
     if (state === "authorized" && wallet?.adapter.name === "Phantom" && wallet.adapter.connected) {
-      window.location.assign("/app?wallet=phantom");
+      (go ?? ((url: string) => window.location.assign(url)))("/app?wallet=phantom" + paymentFragment());
     }
+    // `go` is a test seam, not a dependency
   }, [state, wallet]);
 
   async function connect() {
@@ -54,7 +66,10 @@ export function WalletChoices() {
       <button type="button" className="styx-btn" disabled={state === "connecting" || state === "authorized"} onClick={connect}>
         {t(state === "connecting" || state === "authorized" ? "v2site.envelopes.connecting" : "v2site.envelopes.phantom")}
       </button>
-      <a className="styx-btn-ghost" href="/app?wallet=styx">{t("v2site.envelopes.styxWallet")}</a>
+      <a className="styx-btn-ghost" href="/app?wallet=styx" onClick={event => {
+        const fragment = paymentFragment();
+        if (fragment) event.currentTarget.hash = fragment;
+      }}>{t("v2site.envelopes.styxWallet")}</a>
     </div>
     {state === "missing" && <p className="styx-note" role="status">
       {t("v2site.envelopes.noPhantom")}{" "}

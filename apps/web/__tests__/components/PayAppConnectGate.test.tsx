@@ -213,3 +213,23 @@ describe("a phone browser with no wallet opens the page in Phantom or Solflare (
     expect(screen.getByRole("button", { name: /connect phantom/i })).toBeInTheDocument();
   });
 });
+
+describe("review F7 (2026-11-30): the words option of this wallet keeps a link in its own pool", () => {
+  afterEach(() => {
+    vi.unstubAllEnvs();
+    window.history.replaceState(null, "", "/");
+  });
+
+  it("opens the previous words wallet, never the envelope one, and carries the link's fragment there", () => {
+    vi.stubEnv("NEXT_PUBLIC_STYX_V2", "1");
+    walletState = { wallets: [phantom], connected: false };
+    window.history.replaceState(null, "", "/app?wallet=classic#claim=styx-claim%3AAg");
+    render(<PayApp />);
+    const words = screen.getByRole("link", { name: /use the styx wallet/i }) as HTMLAnchorElement;
+    expect(words).toHaveAttribute("href", "/app?wallet=words-classic");
+    words.addEventListener("click", (event) => event.preventDefault());
+    words.click();
+    expect(words.search).toBe("?wallet=words-classic");
+    expect(words.hash).toBe("#claim=styx-claim%3AAg");
+  });
+});

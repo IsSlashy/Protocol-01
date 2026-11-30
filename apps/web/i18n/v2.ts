@@ -553,6 +553,7 @@ export const v2En = {
     credit: 'After the {fee} SOL fee, {credit} SOL reach your private balance.',
     tooSmallTitle: 'This link is too small to claim',
     tooSmallBody: 'It carries {amount} SOL. A claim pays a {fee} SOL fee and keeps the rest only from {min} SOL, so nothing would reach you. Nothing was claimed.',
+    envelopeWallet: 'Sent from the Styx wallet with envelopes? Claim it there.',
   },
   payPage: {
     overlineRequest: 'Payment request',
@@ -1415,6 +1416,7 @@ export const v2Fr: typeof v2En = {
     credit: 'Après les frais de {fee} SOL, {credit} SOL arrivent dans votre solde privé.',
     tooSmallTitle: 'Ce lien est trop petit pour être réclamé',
     tooSmallBody: 'Il porte {amount} SOL. Une réclamation paie {fee} SOL de frais et ne garde le reste qu’à partir de {min} SOL : rien ne vous arriverait. Rien n’a été réclamé.',
+    envelopeWallet: 'Envoyé depuis le portefeuille Styx à enveloppes ? Réclamez-le là.',
   },
   payPage: {
     overlineRequest: 'Demande de paiement',

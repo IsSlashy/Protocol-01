@@ -7,6 +7,7 @@ import StyxScene from "../_styx/StyxScene";
 import { formatSol } from "@/lib/pay-v2/amount";
 import { appPayPath, payLinkExpired, readPayFragment, type PayLink } from "@/lib/pay-v2/payLink";
 import { KEPT_PAY, keepInEntry, keptInEntry } from "@/lib/pay-v2/keptFragment";
+import { fragmentPool } from "@/lib/pay-v2/linkPool";
 
 /** a fragment that names a payment; anything else (none, "#app", the skip link) is not a payment link */
 const PAY_FRAGMENT = /^#(request|address)=/;
@@ -34,6 +35,11 @@ export default function PayLanding({ forward }: { forward?: (url: string) => voi
       setLink(readPayFragment(hash));
     };
     const hash = window.location.hash;
+    // review F7 (2026-11-30): an envelope address or request goes to the envelope entrance, never to the previous wallet
+    if (fragmentPool(hash) === "envelope") {
+      (forward ?? ((url: string) => window.location.replace(url)))(`/app?pool=envelope${hash}`);
+      return;
+    }
     const kept = keptInEntry(KEPT_PAY);
     if (PAY_FRAGMENT.test(hash)) take(hash);
     else if (!hash && kept && PAY_FRAGMENT.test(kept)) setLink(readPayFragment(kept));

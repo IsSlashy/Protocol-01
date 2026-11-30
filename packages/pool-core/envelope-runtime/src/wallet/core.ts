@@ -11,7 +11,7 @@ import { NoteHashes } from '../hashes';
 import { betaI, betaStatic, claimSecrets, depI, depositKeySeed, deriveKeys, msFromWords, newMasterSecret, reqI, wordsOf, type MasterKeys, type WalletMode } from '../keys';
 import { shortLinkPayload, shortLinkSecrets, shortLinkWalletKey, type ShortLinkKind } from '../shortLink';
 import { lockClaimLink, lockDraftData, lockDraftOf, xLockOwner, xLockWalletKey, type LockDraft } from '../xlock';
-import { decodeRequest, depositX, encodeRequest, freshNoteSecrets, freshRequestSecret, type OwnNote } from '../notes';
+import { decodeRequest, depositX, encodeRequest, freshNoteSecrets, freshRequestSecret, REQUEST_VERSION, type OwnNote } from '../notes';
 import { platformCsprng, randomBytes } from '../../../src/rng';
 import { restoreEntries, Vault } from '../vault';
 import { decodeStatic, encodeStatic, staticKeys } from '../staticAddr';
@@ -1318,7 +1318,7 @@ export function createStyxWallet(deps: StyxWalletDeps) {
       const data = { S: toHex(S), beta: toHex(beta), o: toHex(oo), amount: amount.toString(), ...(o.expiry ? { expiry: o.expiry.toString() } : {}) };
       await v.writePending([{ id, type: 'request', value: amount.toString(), clear: { kind: 'until-paid' }, data }]);
       emit({ kind: 'backupWritten', ids: [id] });
-      return { id, text: encodeRequest({ version: 1, o: oo, S, amount, expiry: o.expiry ?? 0n }) };
+      return { id, text: encodeRequest({ version: REQUEST_VERSION, o: oo, S, amount, expiry: o.expiry ?? 0n }) };
     },
     /**
      * A static X-Wing address (advanced). Its blind beta_d (fresh in everlasting mode, derived in recoverable mode) is
@@ -1364,7 +1364,7 @@ export function createStyxWallet(deps: StyxWalletDeps) {
       const out: { kind: 'request' | 'claim'; text: string }[] = [];
       for (const e of v.all()) {
         if (e.type !== 'request' || e.data.paid !== '1' || !e.data.S || !e.data.o) continue;
-        out.push({ kind: 'request', text: encodeRequest({ version: 1, o: fromHex(e.data.o), S: fromHex(e.data.S), amount: BigInt(e.data.amount ?? '0'), expiry: BigInt(e.data.expiry ?? '0') }) });
+        out.push({ kind: 'request', text: encodeRequest({ version: REQUEST_VERSION, o: fromHex(e.data.o), S: fromHex(e.data.S), amount: BigInt(e.data.amount ?? '0'), expiry: BigInt(e.data.expiry ?? '0') }) });
       }
       const slot = verified.slot;
       for (const c of this.claimRefunds()) {
