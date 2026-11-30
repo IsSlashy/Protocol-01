@@ -233,9 +233,18 @@ export async function liveWallet(o: {
   const runSync = (): Promise<void> => (plug ? plug.sync() : open ? runner!.run() : Promise.resolve());
   if (plug) plug.on((e) => PLUG_EVENTS.has(e.kind) && ping(e.kind));
 
+  /** D76: false only for an address of this wallet made before this pool had its own keys (a closed vault keeps it) */
+  const isCurrent = (text: string) => {
+    try {
+      return core.isCurrentStatic(text);
+    } catch {
+      return true;
+    }
+  };
   /** the static Styx address, made once and kept (never waited for by a screen) */
   async function makeAddress() {
-    if (address) return;
+    // D76: an address kept from before this pool had its own keys is replaced; payments to it are still found
+    if (address && isCurrent(address)) return;
     try {
       address = (await core.staticAddress()).text;
       await recs.put(ADDRESS_KEY, address);
