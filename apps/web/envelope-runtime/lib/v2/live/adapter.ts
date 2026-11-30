@@ -245,11 +245,13 @@ export async function liveWallet(o: {
   async function makeAddress() {
     // D76: an address kept from before this pool had its own keys is replaced; payments to it are still found
     if (address && isCurrent(address)) return;
+    // a new one that cannot be made now (a backup is due) leaves the kept one on screen: payments to it are found
+    const kept = address;
     try {
       address = (await core.staticAddress()).text;
       await recs.put(ADDRESS_KEY, address);
     } catch {
-      address = null;
+      address = kept;
     }
     ping("walletReady");
   }

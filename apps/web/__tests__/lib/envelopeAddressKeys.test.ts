@@ -26,12 +26,12 @@ function rawStore(): RawStore & { m: Map<string, unknown> } {
 }
 
 /** the adapter around an open plug-and-play balance whose core says which address is current */
-async function open(store: RawStore, isCurrentStatic: (text: string) => boolean) {
-  const staticAddress = vi.fn(async () => ({ d: 2, text: NEW }));
+async function open(store: RawStore, isCurrentStatic: (text: string) => boolean, made: () => Promise<{ d: number; text: string }> = async () => ({ d: 2, text: NEW })) {
+  const staticAddress = vi.fn(made);
   const core = { on: () => () => {}, staticAddress, isCurrentStatic, shortLinksDone: () => [], syncVerified: () => true };
   const pb = { wallet: core, sync: async () => {}, syncState: () => ({ phase: 'idle' }), on: () => () => {} };
   const live = await liveWallet({ core: core as never, chainParams: null, medium: {} as never, store, plug: pb as never });
-  await vi.waitFor(() => expect(live.view().address()).not.toBe(''));
+  await vi.waitFor(() => expect(live.view().address?.()).not.toBe(''));
   return { live, staticAddress };
 }
 
@@ -41,11 +41,24 @@ describe('the envelope wallet shows an address of its own pool keys (D76)', () =
     store.m.set(ADDRESS_KEY, OLD);
     const first = await open(store, (t) => t === NEW);
     expect(first.staticAddress).toHaveBeenCalledTimes(1);
-    expect(first.live.view().address()).toBe(NEW);
+    expect(first.live.view().address?.()).toBe(NEW);
     expect(store.m.get(ADDRESS_KEY)).toBe(NEW);
     const again = await open(store, (t) => t === NEW);
     expect(again.staticAddress).not.toHaveBeenCalled();
-    expect(again.live.view().address()).toBe(NEW);
+    expect(again.live.view().address?.()).toBe(NEW);
+  });
+
+  it('a new address that cannot be made now (a backup is due) leaves the kept one on screen', async () => {
+    const store = rawStore();
+    store.m.set(ADDRESS_KEY, OLD);
+    const due = await open(store, (t) => t === NEW, async () => { throw Object.assign(new Error('back up the wallet before adding new notes'), { code: 'backup' }); });
+    expect(due.staticAddress).toHaveBeenCalledTimes(1);
+    expect(due.live.view().address?.()).toBe(OLD);
+    expect(store.m.get(ADDRESS_KEY)).toBe(OLD);
+    // once the backup is done, the next open replaces it
+    const later = await open(store, (t) => t === NEW);
+    expect(later.staticAddress).toHaveBeenCalledTimes(1);
+    expect(later.live.view().address?.()).toBe(NEW);
   });
 
   it('a core that cannot tell (closed vault) keeps the address shown', async () => {
@@ -53,7 +66,7 @@ describe('the envelope wallet shows an address of its own pool keys (D76)', () =
     store.m.set(ADDRESS_KEY, OLD);
     const kept = await open(store, () => { throw new Error('static address: wallet not open'); });
     expect(kept.staticAddress).not.toHaveBeenCalled();
-    expect(kept.live.view().address()).toBe(OLD);
+    expect(kept.live.view().address?.()).toBe(OLD);
     expect(store.m.get(ADDRESS_KEY)).toBe(OLD);
   });
 });
