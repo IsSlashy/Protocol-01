@@ -48,47 +48,61 @@ function bounded(max) {
 }
 
 /**
+ * Failures that belong to the token itself (jose error codes): only these go to the negative cache. A key-set fetch
+ * that fails or times out, an unknown key id (a rotation the key set has not caught up with yet) or any other error is
+ * retryable: never cached, answered 503 (lead review of 68cbcaf0: Vercel reuses one OIDC token for many requests, so a
+ * cached transient failure would refuse that instance for a minute).
+ */
+export const TOKEN_FAILURES = new Set([
+  'ERR_JWS_SIGNATURE_VERIFICATION_FAILED', 'ERR_JWT_EXPIRED', 'ERR_JWT_CLAIM_VALIDATION_FAILED', 'ERR_JWS_INVALID',
+  'ERR_JWT_INVALID', 'ERR_JOSE_ALG_NOT_ALLOWED', 'ERR_JOSE_NOT_SUPPORTED',
+]);
+
+/**
  * F10: the authorization check, with a positive cache (a verified token until its expiry, at most positiveMs) and a
- * negative cache (a refused header for negativeMs), both bounded, keyed by the header's SHA-256. A repeated bad header
- * costs one hash, never a signature check or a key-set fetch. `verifyBucket` caps the signature checks of headers seen
- * for the first time; a cached good token never waits on it.
+ * negative cache (a header refused for a token failure, for negativeMs), both bounded, keyed by the header's SHA-256.
+ * A repeated bad token costs one hash, never a signature check or a key-set fetch. `verifyBucket` caps the signature
+ * checks of headers seen for the first time; a cached good token never waits on it.
+ * verdict(): 'ok', 'refused' (403), 'throttled' (429: the verify bucket is empty) or 'unavailable' (503: retryable).
  */
 export function createAuth({ keys, staticToken = null, now = () => Date.now(), verify = jwtVerify, max = 1024, negativeMs = 60_000, positiveMs = 300_000, verifyBucket = null }) {
   const expected = staticToken ? digest('Bearer ' + staticToken) : null;
   const good = bounded(max);
   const bad = bounded(max);
-  const stats = { verified: 0, refusedCached: 0, throttled: 0 };
-  async function check(header = '') {
-    if (typeof header !== 'string' || !header.startsWith('Bearer ') || header.length > 8000) return false;
+  const stats = { verified: 0, refusedCached: 0, throttled: 0, unavailable: 0 };
+  async function verdict(header = '') {
+    if (typeof header !== 'string' || !header.startsWith('Bearer ') || header.length > 8000) return 'refused';
     const key = digest(header).toString('hex');
     const t = now();
     const ok = good.get(key);
     if (ok !== undefined) {
-      if (t < ok) return true;
+      if (t < ok) return 'ok';
       good.delete(key);
     }
     const no = bad.get(key);
     if (no !== undefined) {
-      if (t < no) { stats.refusedCached++; return false; }
+      if (t < no) { stats.refusedCached++; return 'refused'; }
       bad.delete(key);
     }
-    if (expected && timingSafeEqual(expected, digest(header))) return true;
-    if (verifyBucket && !verifyBucket.take()) { stats.throttled++; return false; }
+    if (expected && timingSafeEqual(expected, digest(header))) return 'ok';
+    if (verifyBucket && !verifyBucket.take()) { stats.throttled++; return 'throttled'; }
+    let payload;
     try {
       stats.verified++;
-      const { payload } = await verify(header.slice(7), keys, {
+      ({ payload } = await verify(header.slice(7), keys, {
         algorithms: ['RS256'], issuer: ISSUER, audience: AUDIENCE, subject: SUBJECT,
         requiredClaims: ['exp', 'iat', 'project_id', 'owner_id'],
-      });
-      if (payload.project_id !== PROJECT_ID || payload.owner_id !== OWNER_ID) throw new Error('project');
-      good.set(key, Math.min(Number(payload.exp) * 1000, t + positiveMs));
-      return true;
-    } catch {
-      bad.set(key, t + negativeMs);
-      return false;
+      }));
+    } catch (e) {
+      if (TOKEN_FAILURES.has(e?.code)) { bad.set(key, t + negativeMs); return 'refused'; }
+      stats.unavailable++;
+      return 'unavailable';
     }
+    if (payload.project_id !== PROJECT_ID || payload.owner_id !== OWNER_ID) { bad.set(key, t + negativeMs); return 'refused'; }
+    good.set(key, Math.min(Number(payload.exp) * 1000, t + positiveMs));
+    return 'ok';
   }
-  return { check, stats, sizes: () => ({ good: good.size, bad: bad.size }) };
+  return { verdict, check: async header => (await verdict(header)) === 'ok', stats, sizes: () => ({ good: good.size, bad: bad.size }) };
 }
 
 /** F10: one global token bucket (this relay sees Vercel, never the visitor): perMinute refill, burst capacity. */
@@ -131,13 +145,17 @@ export function bucketsFrom(env, now) {
 
 /**
  * The request handler. /healthz is static (it says nothing about the inner worker). Every other path needs the
- * authorization above, then only the three routes reach the inner worker, ohttp and pow through their buckets.
+ * authorization above (403 refused, 429 verify bucket empty, 503 key set unreachable), then only the three routes
+ * reach the inner worker, ohttp and pow through their buckets.
  */
 export function createHandler({ auth, buckets, active, inner, fetchImpl = fetch }) {
   return async (req, res) => {
     const end = (status, extra = {}) => { res.writeHead(status, { 'cache-control': 'no-store', ...extra }); res.end(); };
     if (req.url === '/healthz' && req.method === 'GET') return end(200);
-    if (!await auth.check(req.headers.authorization)) return end(403);
+    const v = await auth.verdict(req.headers.authorization);
+    if (v === 'throttled') return end(429, { 'retry-after': '1' });
+    if (v === 'unavailable') return end(503, { 'retry-after': '1' });
+    if (v !== 'ok') return end(403);
     if (ROUTES.get(req.url) !== req.method) return end(404);
     if (!active) return end(503);
     const bucket = buckets[req.url];

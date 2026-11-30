@@ -1,13 +1,14 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
-import { SignJWT, createLocalJWKSet, exportJWK, generateKeyPair } from 'jose';
+import { SignJWT, createLocalJWKSet, errors, exportJWK, generateKeyPair, jwtVerify } from 'jose';
 import {
   AUDIENCE, ISSUER, OWNER_ID, PROJECT_ID, SUBJECT,
   bucketsFrom, createAuth, createBucket, createHandler, staticTokenFrom, waitReady,
 } from './server.mjs';
 
 const TOKEN = 'ab'.repeat(32);
+const tokenError = () => new errors.JWSSignatureVerificationFailed();
 
 async function oidc() {
   const { privateKey, publicKey } = await generateKeyPair('RS256');
@@ -79,7 +80,7 @@ test('auth: a refused header is cached and costs no second verification', async 
   const { keys } = await oidc();
   let t = 0;
   let calls = 0;
-  const auth = createAuth({ keys, now: () => t, negativeMs: 1000, verify: async () => { calls++; throw new Error('bad'); } });
+  const auth = createAuth({ keys, now: () => t, negativeMs: 1000, verify: async () => { calls++; throw tokenError(); } });
   assert.equal(await auth.check('Bearer junk'), false);
   assert.equal(await auth.check('Bearer junk'), false);
   assert.equal(calls, 1);
@@ -117,7 +118,7 @@ test('auth: a good token is cached until its expiry, capped by positiveMs', asyn
 test('auth: an expired cached token is verified again', async () => {
   let t = 0;
   let calls = 0;
-  const verify = async () => { calls++; if (t >= 10_000) throw new Error('expired'); return { payload: { project_id: PROJECT_ID, owner_id: OWNER_ID, exp: 10 } }; };
+  const verify = async () => { calls++; if (t >= 10_000) throw new errors.JWTExpired('expired', {}); return { payload: { project_id: PROJECT_ID, owner_id: OWNER_ID, exp: 10 } }; };
   const auth = createAuth({ keys: null, now: () => t, verify, positiveMs: 60_000 });
   assert.equal(await auth.check('Bearer good'), true);
   t = 10_000;
@@ -126,7 +127,7 @@ test('auth: an expired cached token is verified again', async () => {
 });
 
 test('auth: the caches are bounded', async () => {
-  const auth = createAuth({ keys: null, max: 4, verify: async () => { throw new Error('bad'); } });
+  const auth = createAuth({ keys: null, max: 4, verify: async () => { throw tokenError(); } });
   for (let i = 0; i < 20; i++) await auth.check('Bearer junk' + i);
   assert.equal(auth.sizes().bad, 4);
 });
@@ -135,7 +136,7 @@ test('auth: new headers wait on the verify bucket, cached good tokens do not', a
   let t = 0;
   const verifyBucket = createBucket({ perMinute: 60, burst: 2, now: () => t });
   let calls = 0;
-  const verify = async (jwt) => { calls++; if (jwt !== 'good') throw new Error('bad'); return { payload: { project_id: PROJECT_ID, owner_id: OWNER_ID, exp: 1e6 } }; };
+  const verify = async (jwt) => { calls++; if (jwt !== 'good') throw tokenError(); return { payload: { project_id: PROJECT_ID, owner_id: OWNER_ID, exp: 1e6 } }; };
   const auth = createAuth({ keys: null, now: () => t, verify, verifyBucket });
   assert.equal(await auth.check('Bearer good'), true);
   assert.equal(await auth.check('Bearer bad1'), false);
@@ -216,7 +217,7 @@ function fakeInner() {
 
 test('handler: /healthz is static and never calls the inner worker', async () => {
   const inner = fakeInner();
-  const auth = createAuth({ keys: null, verify: async () => { throw new Error(); } });
+  const auth = createAuth({ keys: null, verify: async () => { throw tokenError(); } });
   const s = await serve(createHandler({ auth, buckets: {}, active: true, inner: 'http://inner', fetchImpl: inner.fetchImpl }));
   try {
     const r = await fetch(s.base + '/healthz');
@@ -231,7 +232,7 @@ test('handler: unauthenticated requests get 403 and leave the buckets full', asy
   const inner = fakeInner();
   let t = 0;
   const buckets = bucketsFrom({ STYX_RELAY_OHTTP_BURST: '1' }, () => t);
-  const auth = createAuth({ keys: null, verify: async () => { throw new Error(); } });
+  const auth = createAuth({ keys: null, verify: async () => { throw tokenError(); } });
   const s = await serve(createHandler({ auth, buckets, active: true, inner: 'http://inner', fetchImpl: inner.fetchImpl }));
   try {
     for (let i = 0; i < 3; i++) {
@@ -303,6 +304,68 @@ test('handler: a real OIDC token reaches the inner worker', async () => {
     assert.equal((await fetch(s.base + '/api/v2/relay', { headers: { authorization: await sign() } })).status, 200);
     assert.equal((await fetch(s.base + '/api/v2/relay', { headers: { authorization: 'Bearer ' + TOKEN } })).status, 403);
   } finally { await s.close(); }
+});
+
+// lead review of 68cbcaf0: (a) only token failures are cached, (b) an empty verify bucket is 429, not 403
+test('auth: a key-set failure is retryable and never cached; the same token passes once the key set answers', async () => {
+  const { keys, sign } = await oidc();
+  const header = await sign();
+  let fail = [new errors.JWKSTimeout(), new TypeError('fetch failed'), new errors.JWKSNoMatchingKey(), new errors.JWKSInvalid('bad set')];
+  let calls = 0;
+  const flaky = async (protectedHeader, token) => {
+    const e = fail.shift();
+    if (e) throw e;
+    return keys(protectedHeader, token);
+  };
+  const auth = createAuth({ keys: flaky, verify: async (jwt, k, o) => { calls++; return jwtVerify(jwt, k, o); } });
+  for (let i = 0; i < 4; i++) assert.equal(await auth.verdict(header), 'unavailable');
+  assert.equal(auth.sizes().bad, 0);
+  assert.equal(auth.stats.unavailable, 4);
+  assert.equal(await auth.verdict(header), 'ok');
+  assert.equal(calls, 5);
+  fail = [];
+});
+
+test('auth: real token failures from jose are refused and cached', async () => {
+  const { keys, sign } = await oidc();
+  let calls = 0;
+  const auth = createAuth({ keys, verify: async (jwt, k, o) => { calls++; return jwtVerify(jwt, k, o); } });
+  const other = await oidc();
+  const past = Math.floor(Date.now() / 1000) - 60;
+  for (const h of [await sign({}, { aud: 'https://other.example' }), await sign({}, { exp: past }), await other.sign(), 'Bearer not.a.jwt', await sign({ project_id: 'prj_other' })]) {
+    assert.equal(await auth.verdict(h), 'refused');
+    assert.equal(await auth.verdict(h), 'refused');
+  }
+  assert.equal(calls, 5);
+  assert.equal(auth.sizes().bad, 5);
+});
+
+test('auth: an empty verify bucket answers throttled, not refused, and caches nothing', async () => {
+  const verifyBucket = createBucket({ perMinute: 1, burst: 1, now: () => 0 });
+  const verify = async () => { throw tokenError(); };
+  const auth = createAuth({ keys: null, verify, verifyBucket, now: () => 0 });
+  assert.equal(await auth.verdict('Bearer a'), 'refused');
+  assert.equal(await auth.verdict('Bearer b'), 'throttled');
+  assert.equal(auth.sizes().bad, 1);
+});
+
+test('handler: throttled answers 429, a key-set failure 503, both with retry-after and before any bucket', async () => {
+  const inner = fakeInner();
+  const buckets = bucketsFrom({ STYX_RELAY_OHTTP_BURST: '1' });
+  const throttled = { verdict: async () => 'throttled' };
+  const down = { verdict: async () => 'unavailable' };
+  const a = await serve(createHandler({ auth: throttled, buckets, active: true, inner: 'http://inner', fetchImpl: inner.fetchImpl }));
+  const b = await serve(createHandler({ auth: down, buckets, active: true, inner: 'http://inner', fetchImpl: inner.fetchImpl }));
+  try {
+    const r1 = await fetch(a.base + '/api/v2/ohttp', { method: 'POST', body: 'x', headers: { authorization: 'Bearer x' } });
+    assert.equal(r1.status, 429);
+    assert.equal(r1.headers.get('retry-after'), '1');
+    const r2 = await fetch(b.base + '/api/v2/ohttp', { method: 'POST', body: 'x', headers: { authorization: 'Bearer x' } });
+    assert.equal(r2.status, 503);
+    assert.equal(r2.headers.get('retry-after'), '1');
+    assert.equal(buckets['/api/v2/ohttp'].level(), 1);
+    assert.equal(inner.seen.length, 0);
+  } finally { await a.close(); await b.close(); }
 });
 
 test('importing the module does not start the server', async () => {
