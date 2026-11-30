@@ -169,6 +169,14 @@ export function decodeRange(b: Uint8Array, from: bigint, count: bigint): Uint8Ar
   return out;
 }
 
+/**
+ * D74 (2026-11-30): a stored compact window (`cwin:<e>`) reads as the window of epoch e: the same structural check a
+ * range applies to each of its windows (checkCompact), without expanding it. heldWindows uses it at a restart.
+ */
+export function isCompactWindowOf(c: Uint8Array, e: bigint): boolean {
+  try { checkCompact(c, e); return true; } catch { return false; }
+}
+
 /** a compact window of epoch e that expands to a window decodeWindow takes (its trimmed zeros read as zeros) */
 function checkCompact(c: Uint8Array, e: bigint): void {
   if (c.length < 4) throw new Error('range: window truncated');
@@ -210,7 +218,39 @@ export async function mirrorRange(m: Mirror, from: bigint, count: bigint): Promi
 
 /** WP10c: a completed window never changes; a worker keeps the ones it built on its volume, so a restart does not
  * rebuild them from the chain (the Railway worker's first catch-up took tens of minutes) */
-export interface WindowStore { get(k: string): Promise<Uint8Array | undefined>; put(k: string, v: Uint8Array): Promise<void> }
+export interface WindowStore {
+  get(k: string): Promise<Uint8Array | undefined>;
+  put(k: string, v: Uint8Array): Promise<void>;
+  /** D74: lets a padded window be replaced by its compact copy (FileStore and MemoryStore have it) */
+  delete?(k: string): Promise<void>;
+}
+
+/**
+ * D74 (founder 2026-11-30, "Purger puis corriger"): the volume keeps each window compact (compactWindow, under
+ * `cwin:<e>`), not padded to 262,144 B a page under `win:<e>`: padded, 18,344 windows filled the 5 GB volume of the
+ * v2 worker on 2026-11-11 (about 481 windows a day). A volume written before keeps its padded windows: they are read
+ * as before, and each one read is stored compact and its padded copy removed. A stored window is used only when it is
+ * whole and of its epoch; anything else is built again from the source.
+ */
+export const COMPACT_WINDOW_KEY = (e: bigint | string) => `cwin:${e}`;
+export const PADDED_WINDOW_KEY = (e: bigint | string) => `win:${e}`;
+const epochOf = (w: Uint8Array) => new DataView(w.buffer, w.byteOffset, w.byteLength).getBigUint64(0, true);
+const wholeWindowOf = (w: Uint8Array | undefined, e: bigint): w is Uint8Array =>
+  !!w && w.length > 0 && w.length % WINDOW_BYTES === 0 && epochOf(w) === e;
+
+/** the window of epoch e kept on `store`, compact first, then a padded one (migrated to compact once read), else undefined */
+async function keptWindow(store: WindowStore, e: bigint): Promise<Uint8Array | undefined> {
+  // checked before it is expanded: a forged or torn length must not allocate gigabytes (checkCompact bounds the pages)
+  const c = await store.get(COMPACT_WINDOW_KEY(e)).catch(() => undefined);
+  if (c && isCompactWindowOf(c, e)) return expandWindow(c);
+  const p = await store.get(PADDED_WINDOW_KEY(e)).catch(() => undefined);
+  if (!wholeWindowOf(p, e)) return undefined;
+  if (store.delete) {
+    const moved = await store.put(COMPACT_WINDOW_KEY(e), compactWindow(p)).then(() => true, () => false);
+    if (moved) await store.delete(PADDED_WINDOW_KEY(e)).catch(() => {});
+  }
+  return p;
+}
 
 export function createMirror(src: EpochSource, store?: WindowStore): Mirror {
   const cache = new Map<string, Uint8Array>();
@@ -238,15 +278,19 @@ export function createMirror(src: EpochSource, store?: WindowStore): Mirror {
     const hit = cache.get(k);
     if (hit) return Promise.resolve(hit);
     return shared(building, k, async () => {
-      const kept = store ? await store.get(`win:${k}`).catch(() => undefined) : undefined;
-      if (kept && kept.length > 0 && kept.length % WINDOW_BYTES === 0) {
+      const kept = store ? await keptWindow(store, e) : undefined;
+      if (kept) {
         if (keep) remember(k, kept);
         return kept;
       }
       if (e > (await src.lastCompletedEpoch())) throw new Error('epoch not completed');
       const w = encodeWindow(e, await src.events(e));
       if (keep || !store) remember(k, w);
-      if (store) await store.put(`win:${k}`, w).catch(() => {});
+      if (store) {
+        // D74: a padded copy left here was not whole (keptWindow refused it): the compact one replaces it
+        const stored = await store.put(COMPACT_WINDOW_KEY(k), compactWindow(w)).then(() => true, () => false);
+        if (stored && store.delete) await store.delete(PADDED_WINDOW_KEY(k)).catch(() => {});
+      }
       return w;
     });
   };
