@@ -212,3 +212,23 @@ impl<H: Sha256> StarkTranscript<H> {
         Ok(())
     }
 }
+
+#[cfg(feature = "threads")]
+impl<H: Sha256> StarkTranscript<H> {
+    /// Prover, threaded build (founder decision D22): [`StarkTranscript::grind`]
+    /// with the search handed to the caller. `search` receives the test "this
+    /// nonce meets the work at the current state" (`Transcript::pow_ok`, a
+    /// pure function of the nonce, callable from several threads) and must
+    /// return the smallest nonce that passes it, which is what `grind` finds.
+    /// The nonce then enters the transcript through
+    /// [`StarkTranscript::verify_pow`], the verifier's own step, which checks
+    /// it and absorbs it. No step is added and none is changed: the state
+    /// after is `grind`'s whenever the nonce is `grind`'s.
+    pub fn grind_by(&mut self, search: impl FnOnce(&(dyn Fn(u64) -> bool + Sync)) -> Option<u64>) -> Result<u64, Error> {
+        self.expect(Step::Grinding)?;
+        let (state, bits) = (self.t.state(), self.p.grinding_bits);
+        let nonce = search(&|nonce| Transcript::<H>::pow_ok_at(&state, bits, nonce)).ok_or(Error::PowRejected)?;
+        self.verify_pow(nonce)?;
+        Ok(nonce)
+    }
+}

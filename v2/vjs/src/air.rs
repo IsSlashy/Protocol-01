@@ -575,7 +575,7 @@ mod prover_half {
             let mut out = Vec::with_capacity(n);
             let mut cur = [Felt::ZERO; W_C];
             let mut nxt = [Felt::ZERO; W_C];
-            for pt in 0..n {
+            p01_compact_v2::par_for!(grain 64; [cur, nxt] out; for pt in 0..n {
                 let x = xs[pt];
                 for c in 0..W_C {
                     cur[c] = lde.cur(c, pt);
@@ -617,7 +617,7 @@ mod prover_half {
                     acc.reduce()
                 });
                 out.push(Ext::new(q[0], q[1], q[2], q[3]));
-            }
+            });
             out
         }
     }

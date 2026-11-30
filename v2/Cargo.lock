@@ -120,6 +120,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "p01-par"
+version = "0.1.0"
+dependencies = [
+ "p01-compact-v2",
+ "p01-poseidon2",
+ "p01-transcript-v2",
+ "p01-vjs",
+]
+
+[[package]]
 name = "p01-poseidon2"
 version = "0.1.0"
 

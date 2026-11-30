@@ -98,7 +98,7 @@ impl CapTree {
                 break;
             }
             let next: alloc::vec::Vec<[u8; 32]> =
-                prev.as_chunks::<2>().0.iter().map(|p| node_hash::<H>(&p[0], &p[1])).collect();
+                crate::par_map_slice!(grain 256; [] prev.as_chunks::<2>().0 => |p| node_hash::<H>(&p[0], &p[1]));
             levels.push(next);
         }
         CapTree { levels }

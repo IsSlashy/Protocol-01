@@ -122,3 +122,10 @@ impl From<p01_transcript_v2::Error> for Error {
         Error::Transcript(e)
     }
 }
+
+/// The prover's parallel stages (founder decision D22): macros that expand to
+/// the plain loops unless the feature `threads` is on.
+pub mod par;
+
+#[cfg(feature = "threads")]
+extern crate std;

@@ -2,22 +2,24 @@
  * The prover worker's runtime (D22, run2 lane threads, repaired 2026-11-10): the threaded build only when the switch is
  * on, the worker is cross-origin isolated, has SharedArrayBuffer and the threaded build loads in time; the
  * single-thread blob otherwise, and after a threaded proof that threw, did not settle or was refused by the
- * single-thread verifier. Every request is answered and none can stall the queue. The thread count is the device's,
- * clamped, never the witness's. The JS copy of the witness is zeroed after every request. The last block proves with
- * the real blob.
+ * single-thread verifier. Every request is answered and none can stall the queue. The thread count is one constant
+ * (D38), never the device's or the witness's. The JS copy of the witness is zeroed after every request. The last block
+ * proves with the real blobs, the shipped threaded build among them (A2, 2026-11-28: its pool workers on Node threads).
  */
+import { Worker } from 'node:worker_threads';
 import { describe, expect, it, vi } from 'vitest';
 import {
-  chooseProver, envOf, MAX_PROVER_THREADS, PROVER_THREADS_ENABLED, proverThreads, proverWorker, SHIPPED_OPTIONS, startThreaded,
+  chooseProver, envOf, PROVER_THREAD_COUNT, PROVER_THREADS_ENABLED, proverWorker, SHIPPED_OPTIONS, startThreaded,
   THREADED_LOAD_DEADLINE_MS, THREADED_PAGE_DEADLINE_MS, THREADED_PROVE_DEADLINE_MS,
   type ProverEntry, type ProverReply, type RuntimeOptions, type SingleEntry, type ThreadedBuild, type WorkerEnv,
 } from '../src/prover/runtime.js';
-import { threadedBuild } from '../src/prover/threaded.js';
+import { shippedThreadedBuild, threadedBuild } from '../src/prover/threaded.js';
+import { MT_THREADS, type MtPoolWorker } from '../src/prover/threadedLoader.js';
 import { buildAttempt, encodeStatement, planVjs } from '../src/vjs.js';
 import { DEFAULT_POOL_PARAMS as P, PROFILE_V61, PROOF_BYTES_V61 } from '../src/constants.js';
 import { builder, makeTree, makeWallet, rootCtx, w } from './fixture.js';
 
-const ISOLATED: WorkerEnv = { crossOriginIsolated: true, hasSharedArrayBuffer: true, hardwareConcurrency: 6 };
+const ISOLATED: WorkerEnv = { crossOriginIsolated: true, hasSharedArrayBuffer: true };
 /** the switch on, deadlines far away: the tests of everything but the deadlines */
 const ON: RuntimeOptions = { threadsEnabled: true, loadDeadlineMs: 60_000, proveDeadlineMs: 60_000 };
 /** the switch on, short deadlines: the tests of a load or a proof that never settles */
@@ -84,27 +86,17 @@ function harness(env: WorkerEnv, threaded: ThreadedBuild, singleEntry: SingleEnt
 }
 
 describe('thread count', () => {
-  it('is the device\'s logical processors, at least 1 and at most MAX_PROVER_THREADS', () => {
-    expect(MAX_PROVER_THREADS).toBe(8);
-    expect(proverThreads(undefined)).toBe(1);
-    expect(proverThreads(0)).toBe(1);
-    expect(proverThreads(-4)).toBe(1);
-    expect(proverThreads(Number.NaN)).toBe(1);
-    expect(proverThreads(Number.POSITIVE_INFINITY)).toBe(1);
-    expect(proverThreads(1)).toBe(1);
-    expect(proverThreads(4.9)).toBe(4);
-    expect(proverThreads(7)).toBe(7);
-    expect(proverThreads(8)).toBe(8);
-    expect(proverThreads(9)).toBe(8);
-    expect(proverThreads(32)).toBe(8);
+  it('is one constant for every client (D38): 4, the loader\'s MT_THREADS', () => {
+    expect(PROVER_THREAD_COUNT).toBe(4);
+    expect(PROVER_THREAD_COUNT).toBe(MT_THREADS);
   });
 });
 
 describe('the environment', () => {
-  it('reads isolation, SharedArrayBuffer (a constructor, nothing else) and the core count from a worker global', () => {
-    expect(envOf({ crossOriginIsolated: true, SharedArrayBuffer, navigator: { hardwareConcurrency: 12 } }))
-      .toEqual({ crossOriginIsolated: true, hasSharedArrayBuffer: true, hardwareConcurrency: 12 });
-    expect(envOf({ crossOriginIsolated: false })).toEqual({ crossOriginIsolated: false, hasSharedArrayBuffer: false, hardwareConcurrency: undefined });
+  it('reads isolation and SharedArrayBuffer (a constructor, nothing else) from a worker global, never the core count', () => {
+    const g = { crossOriginIsolated: true, SharedArrayBuffer, navigator: { hardwareConcurrency: 12 } };
+    expect(envOf(g)).toEqual({ crossOriginIsolated: true, hasSharedArrayBuffer: true });
+    expect(envOf({ crossOriginIsolated: false })).toEqual({ crossOriginIsolated: false, hasSharedArrayBuffer: false });
     expect(envOf({ SharedArrayBuffer: {} }).hasSharedArrayBuffer).toBe(false);
     expect(envOf({ SharedArrayBuffer: undefined }).hasSharedArrayBuffer).toBe(false);
     expect(envOf({}).crossOriginIsolated).toBeUndefined();
@@ -112,9 +104,10 @@ describe('the environment', () => {
 });
 
 describe('the threads switch', () => {
-  // FOUNDER DECISION PENDING (reports/run2-threads.md, "Review and repair", question 1, 2026-11-10): threads change
-  // proof time by browser class and by core count. Turning the switch on means changing this test and citing the
-  // decision (PLAN.md number and date) here. Shipping a threaded blob in ./threaded.ts is not that decision.
+  // FOUNDER DECISION D38 (PLAN.md, 2026-11-10): threads on, with one thread count for everyone, once part 2 has
+  // measured them; until then the switch stays false. Part 2 (2026-11-28) measured one machine, and condition 1 of
+  // reports/run2-threads.md 14.4 asks for two: it stays false. Turning it on means changing this test and citing the
+  // decision (PLAN.md number and date) here. Shipping the threaded build in ./threaded.ts is not that decision.
   it('the threads switch is off', () => {
     expect(PROVER_THREADS_ENABLED).toBe(false);
     expect(SHIPPED_OPTIONS).toEqual({ threadsEnabled: false, loadDeadlineMs: THREADED_LOAD_DEADLINE_MS, proveDeadlineMs: THREADED_PROVE_DEADLINE_MS });
@@ -182,12 +175,20 @@ describe('the choice', () => {
     expect(t.load).not.toHaveBeenCalled();
   });
 
-  it('the package ships no threaded build yet: even with the switch on, an isolated worker proves single-thread', async () => {
-    expect(threadedBuild.available).toBe(false);
-    await expect(threadedBuild.load(4)).rejects.toThrow();
-    expect(threadedBuild.dispose()).toBeUndefined();
-    const c = await chooseProver(ISOLATED, threadedBuild, () => entry(1), ON);
-    expect(c).toMatchObject({ mode: 'single', reason: 'threaded-unavailable', threads: 1 });
+  it('the package ships the threaded build (A2): available, and with the shipped options an isolated worker never loads it', async () => {
+    expect(threadedBuild.available).toBe(true);
+    const load = vi.spyOn(threadedBuild, 'load');
+    try {
+      const c = await chooseProver(ISOLATED, threadedBuild, () => entry(1));
+      expect(c).toMatchObject({ mode: 'single', reason: 'threads-off', threads: 1 });
+      const hs = harness(ISOLATED, threadedBuild, entry(1), SHIPPED_OPTIONS);
+      expect(await hs.probe(1)).toEqual({ id: 1, mode: 'single', reason: 'threads-off', threads: 1 });
+      await hs.prove(2);
+      expect(hs.notices()).toEqual([]);
+      expect(load).not.toHaveBeenCalled();
+    } finally {
+      load.mockRestore();
+    }
   });
 
   it('a threaded build that fails to start: single-thread (threaded-init-failed), and it is disposed', async () => {
@@ -216,16 +217,16 @@ describe('the choice', () => {
     expect(t.dispose).toHaveBeenCalledTimes(1);
   });
 
-  it('isolated, SharedArrayBuffer, the switch on, a threaded build that starts: threaded, with the device\'s clamped thread count', async () => {
+  it('isolated, SharedArrayBuffer, the switch on, a threaded build that starts: threaded, on PROVER_THREAD_COUNT threads', async () => {
     const e = entry(9);
     const t = threadedOf(e);
     const single = vi.fn(() => entry(1));
-    const c = await chooseProver({ ...ISOLATED, hardwareConcurrency: 24 }, t, single, ON);
+    const c = await chooseProver(ISOLATED, t, single, ON);
     expect(c.mode).toBe('threaded');
     expect(c.reason).toBeNull();
-    expect(c.threads).toBe(8);
+    expect(c.threads).toBe(4);
     expect(c.entry).toBe(e);
-    expect(t.load).toHaveBeenCalledWith(8);
+    expect(t.load).toHaveBeenCalledWith(4);
     expect(t.dispose).not.toHaveBeenCalled();
     expect(single).not.toHaveBeenCalled();
   });
@@ -234,8 +235,8 @@ describe('the choice', () => {
 describe('the worker handler', () => {
   it('a probe answers the choice and transfers nothing; the choice is made once', async () => {
     const t = threadedOf(entry(9));
-    const hs = harness({ ...ISOLATED, hardwareConcurrency: 3 }, t);
-    expect(await hs.probe(1)).toEqual({ id: 1, mode: 'threaded', reason: null, threads: 3 });
+    const hs = harness(ISOLATED, t);
+    expect(await hs.probe(1)).toEqual({ id: 1, mode: 'threaded', reason: null, threads: 4 });
     expect(hs.all[0]!.transfer).toEqual([]);
     await hs.prove(2);
     await hs.probe(3);
@@ -321,7 +322,7 @@ describe('the worker handler', () => {
     const witness = await hs.prove(1);
     expect(hs.answers()[0]!.reply).toEqual({ id: 1, error: 'threaded: witness refused' });
     expect([...witness]).toEqual([0, 0, 0, 0]);
-    expect(await hs.probe(2)).toEqual({ id: 2, mode: 'threaded', reason: null, threads: 6 });
+    expect(await hs.probe(2)).toEqual({ id: 2, mode: 'threaded', reason: null, threads: 4 });
     await hs.prove(3);
     expect(te.calls).toHaveLength(2);
     expect(t.dispose).not.toHaveBeenCalled();
@@ -657,8 +658,19 @@ describe('the page\'s order to prove single-thread', () => {
   });
 });
 
-describe('with the real v2 blob', () => {
-  it('the handler proves a payment witness single-thread and through a threaded entry; a tampered threaded proof is refused and proved again', async () => {
+/** A pool worker of the threaded build on a Node worker thread (in a browser: webSpawn's Blob URL worker). */
+function nodeSpawn(source: string): MtPoolWorker {
+  const t = new Worker(source, { eval: true });
+  return {
+    post: (m) => t.postMessage(m),
+    onMessage: (h) => t.on('message', h),
+    onError: (h) => t.on('error', h),
+    terminate: () => t.terminate(),
+  };
+}
+
+describe('with the real v2 blobs', () => {
+  it('the handler proves a payment witness single-thread, through a threaded entry and with the shipped threaded build; a tampered threaded proof is refused and proved again', async () => {
     const wal = makeWallet();
     const { tree, notes } = makeTree(wal, [1_000_000_000n]);
     const ctx = builder(wal);
@@ -674,8 +686,12 @@ describe('with the real v2 blob', () => {
         return p;
       },
     };
+    // the shipped threaded build (../src/prover/threaded.ts: the blob's twin and its glue, imported by `load`)
+    const shipped = shippedThreadedBuild(nodeSpawn);
     for (const [env, threaded, mode, after] of [
       [{ ...ISOLATED, crossOriginIsolated: false }, threadedBuild, 'single', 'not-isolated'],
+      // the shipped threaded build on PROVER_THREAD_COUNT threads, its pool workers on Node threads
+      [ISOLATED, shipped, 'threaded', null],
       // the same blob standing in for a threaded build: the plumbing a threaded build goes through
       [ISOLATED, { available: true, load: async () => w, dispose: () => {} }, 'threaded', null],
       // a threaded build whose proof has one bit wrong
@@ -684,7 +700,7 @@ describe('with the real v2 blob', () => {
       const replies: ProverReply[] = [];
       const handle = proverWorker(env, threaded, () => w, (r) => { if (!('threaded' in r)) replies.push(r); }, ON);
       await handle({ id: 1, probe: true });
-      expect(replies[0]).toMatchObject({ mode });
+      expect(replies[0]).toMatchObject({ mode, threads: mode === 'threaded' ? 4 : 1 });
       const witness = a.witness.slice();
       await handle({ id: 2, witness, statement: pub, deployment: ctx.deployment, submitter: ctx.submitter });
       const proof = (replies[1] as { proof: Uint8Array }).proof;
@@ -698,5 +714,6 @@ describe('with the real v2 blob', () => {
       expect(replies[2]).toMatchObject({ reason: after });
     }
     expect(tampered).toBe(1);
+    await shipped.dispose();
   }, 900_000);
 });

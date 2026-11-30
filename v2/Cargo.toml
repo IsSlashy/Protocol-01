@@ -10,6 +10,7 @@ members = [
     "poseidon2",   # WP2: p01-poseidon2, Poseidon2 Goldilocks t=12 (8+22), sponge, digest, tree
     "compact-v2",  # WP4, WP4b: p01-compact-v2, the compact proof (profile V61 since lane ext4; R, V48 and V36 retired): prover, no_std verifier core, test AIR, leases
     "vjs",         # WP5: p01-vjs, the value join-split AIR (profiles V48 and V36) with the monthly-envelope branch
+    "par",         # run2 (D22): p01-par, the fork-join thread pool of the threaded prover build
 ]
 # WP2: the Plonky3 differential is its own workspace (own Cargo.lock), so the
 # git dependency on Plonky3 never enters this lock file or the other crates' builds.

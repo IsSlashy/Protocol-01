@@ -412,23 +412,23 @@ pub fn deep_layer0<S: Shape>(
     p_lo[1] -= pre.c_z + pre.slope;
     let p_n = c[n - 1];
     drop(c);
-    let num_lo = plan.evaluate_ext(&p_lo);
+    let num_lo = crate::par_or!(plan.evaluate_ext(&p_lo), crate::par::evaluate_ext(plan, &p_lo));
     drop(p_lo);
     // x^n on D0 repeats with period |D0| / n.
     let period = S::LDE_SIZE / n;
     let xn: Vec<Felt> = xs[..period].iter().map(|x| x.exp(n as u64)).collect();
     let s = pre.z + pre.zg;
     let zzg = pre.z * pre.zg;
-    let dens: Vec<Ext> = xs.iter().map(|&x| Ext::from_base(x * x) - s.mul_base(x) + zzg).collect();
-    let inv = ntt::batch_inverse_ext(&dens).ok_or(Error::DeepDenominatorZero)?;
+    let dens: Vec<Ext> = crate::par_map_slice!(grain 256; [] xs => |&x| Ext::from_base(x * x) - s.mul_base(x) + zzg);
+    let inv = crate::par_or!(ntt::batch_inverse_ext(&dens), crate::par::batch_inverse_ext(&dens)).ok_or(Error::DeepDenominatorZero)?;
     drop(dens);
-    Ok((0..S::LDE_SIZE)
-        .map(|p| {
+    Ok(crate::par_map!(grain 256; [] 0..S::LDE_SIZE =>
+        |p| {
             let num = num_lo[p] + p_n.mul_base(xn[p % period]);
             let r = Ext::new(lde[wc][p], lde[wc + 1][p], lde[wc + 2][p], lde[wc + 3][p]);
             num * inv[p] + r
-        })
-        .collect())
+        }
+    ))
 }
 
 /// The prover's stages, in order, for a profiling clock
@@ -623,23 +623,23 @@ fn prove_steps<S: Shape, A: AirProver<Shape = S>, H: Sha256, R: Csprng, K: StepH
     // One plan for every LDE of n coefficients onto D0 (the trace-tree
     // columns here, the quotient chunks in step 6).
     let plan = ntt::LdePlan::new(S::TRACE_LEN_LOG2, S::LDE_LOG2, SHIFT);
-    let lde: Vec<Vec<Felt>> = trace_coeffs.iter().map(|c| plan.evaluate(c)).collect();
+    let lde: Vec<Vec<Felt>> = crate::par_map_slice!(grain 1; [] trace_coeffs => |c| plan.evaluate(c));
     let (xs, xs_inv) = lde_points::<S>();
     hook.stage_done(Stage::TraceLde);
 
     // 4. The trace tree over salted pair leaves; commit its cap. R is inside.
     let mut lo = vec![0u8; S::ROW_BYTES];
     let mut hi = vec![0u8; S::ROW_BYTES];
-    let trace_leaves: Vec<[u8; 32]> = (0..S::PAIR_LEAVES)
-        .map(|j| {
+    let trace_leaves: Vec<[u8; 32]> = crate::par_map!(grain 64; [lo, hi] 0..S::PAIR_LEAVES =>
+        |j| {
             for (c, col) in lde.iter().enumerate() {
                 lo[c * FELT_BYTES..(c + 1) * FELT_BYTES].copy_from_slice(&col[j].to_le_bytes());
                 hi[c * FELT_BYTES..(c + 1) * FELT_BYTES].copy_from_slice(&col[j + S::PAIR_LEAVES].to_le_bytes());
             }
             let salt = leaf_salt::<H>(&seed, tree_id::TRACE, j as u32);
             salted_leaf_hash::<H>(tree_id::TRACE, &salt, &lo, &hi)
-        })
-        .collect();
+        }
+    );
     let trace_tree = CapTree::build::<H>(trace_leaves);
     let trace_cap = trace_tree.cap_bytes();
     hook.stage_done(Stage::TraceTree);
@@ -668,29 +668,29 @@ fn prove_steps<S: Shape, A: AirProver<Shape = S>, H: Sha256, R: Csprng, K: StepH
         return Err(Error::Air);
     }
     hook.stage_done(Stage::Composition);
-    let mut q = ntt::coset_interpolate_ext(&q_evals, SHIFT);
+    let mut q = crate::par_or!(ntt::coset_interpolate_ext(&q_evals, SHIFT), crate::par::coset_interpolate_ext(&q_evals, SHIFT));
     if q[S::COMPOSITION_DEGREE_BOUND..].iter().any(|c| !c.is_zero()) {
         return Err(Error::Air);
     }
     q.truncate(S::COMPOSITION_DEGREE_BOUND);
     let chunks = randomized_split::<S>(&q, &randomizers)?;
     hook.stage_done(Stage::CompositionSplit);
-    let chunk_lde: Vec<Vec<Ext>> = chunks.iter().map(|c| plan.evaluate_ext(c)).collect();
+    let chunk_lde: Vec<Vec<Ext>> = crate::par_map_slice!(grain 1; [] chunks => |c| plan.evaluate_ext(c));
     hook.stage_done(Stage::ChunkLde);
 
     // 7. The quotient tree over salted pair leaves; commit its cap.
     let mut qlo = [0u8; QROW_BYTES];
     let mut qhi = [0u8; QROW_BYTES];
-    let quot_leaves: Vec<[u8; 32]> = (0..S::PAIR_LEAVES)
-        .map(|j| {
+    let quot_leaves: Vec<[u8; 32]> = crate::par_map!(grain 64; [qlo, qhi] 0..S::PAIR_LEAVES =>
+        |j| {
             for (k, col) in chunk_lde.iter().enumerate() {
                 qlo[k * EXT_BYTES..(k + 1) * EXT_BYTES].copy_from_slice(&col[j].to_bytes());
                 qhi[k * EXT_BYTES..(k + 1) * EXT_BYTES].copy_from_slice(&col[j + S::PAIR_LEAVES].to_bytes());
             }
             let salt = leaf_salt::<H>(&seed, tree_id::QUOTIENT, j as u32);
             salted_leaf_hash::<H>(tree_id::QUOTIENT, &salt, &qlo, &qhi)
-        })
-        .collect();
+        }
+    );
     let quot_tree = CapTree::build::<H>(quot_leaves);
     let quot_cap = quot_tree.cap_bytes();
     hook.stage_done(Stage::QuotientTree);
@@ -729,9 +729,9 @@ fn prove_steps<S: Shape, A: AirProver<Shape = S>, H: Sha256, R: Csprng, K: StepH
     hook.stage_done(Stage::DeepLayer0);
 
     // 11. Fold 0 into layer 1, then commit, draw and fold layers 1..=4.
-    let mut cur: Vec<Ext> = (0..S::PAIR_LEAVES)
-        .map(|j| fold_pair(layer0[j], layer0[j + S::PAIR_LEAVES], xs_inv[j], co.beta0))
-        .collect();
+    let mut cur: Vec<Ext> = crate::par_map!(grain 256; [] 0..S::PAIR_LEAVES =>
+             |j| fold_pair(layer0[j], layer0[j + S::PAIR_LEAVES], xs_inv[j], co.beta0)
+    );
     let omega_inv = S::OMEGA_LDE.inv().expect("a root of unity is non-zero");
     let mut layers: Vec<Vec<Ext>> = Vec::with_capacity(FRI_COMMITTED_LAYERS);
     let mut fri_trees: Vec<CapTree> = Vec::with_capacity(FRI_COMMITTED_LAYERS);
@@ -739,8 +739,8 @@ fn prove_steps<S: Shape, A: AirProver<Shape = S>, H: Sha256, R: Csprng, K: StepH
     for i in 1..=FRI_COMMITTED_LAYERS {
         let half = cur.len() / 2;
         debug_assert_eq!(cur.len(), fri_layer_size::<S>(i));
-        let leaves: Vec<[u8; 32]> =
-            (0..half).map(|pos| leaf_hash::<H>(tree_id::fri(i), &cur[pos].to_bytes(), &cur[pos + half].to_bytes())).collect();
+        let leaves: Vec<[u8; 32]> = crate::par_map!(grain 256; [] 0..half =>
+                          |pos| leaf_hash::<H>(tree_id::fri(i), &cur[pos].to_bytes(), &cur[pos + half].to_bytes()));
         let tree = CapTree::build::<H>(leaves);
         let cap = tree.cap_bytes();
         ts.commit_fri_layer(&cap)?;
@@ -749,10 +749,10 @@ fn prove_steps<S: Shape, A: AirProver<Shape = S>, H: Sha256, R: Csprng, K: StepH
         let step = omega_inv.exp(1u64 << i);
         let mut y_inv = SHIFT_INV.exp(1u64 << i);
         let mut next = Vec::with_capacity(half);
-        for pos in 0..half {
+        crate::par_for!(grain 256; [y_inv = |start: usize| y_inv * step.exp(start as u64)] next; for pos in 0..half {
             next.push(fold_pair(cur[pos], cur[pos + half], y_inv, beta));
             y_inv *= step;
-        }
+        });
         layers.push(core::mem::replace(&mut cur, next));
         fri_trees.push(tree);
         fri_caps.push(cap);
@@ -777,7 +777,7 @@ fn prove_steps<S: Shape, A: AirProver<Shape = S>, H: Sha256, R: Csprng, K: StepH
     hook.stage_done(Stage::FinalPoly);
 
     // 13. Grinding, then the query positions.
-    let nonce = ts.grind()?;
+    let nonce = crate::par_or!(ts.grind(), crate::par::grind(&mut ts))?;
     let mut positions = S::Positions::filled(0);
     ts.draw_query_positions(positions.as_mut())?;
     hook.stage_done(Stage::Grinding);

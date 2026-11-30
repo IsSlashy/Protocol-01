@@ -16,6 +16,10 @@ sha2 = ["p01-compact-v2/sha2"]
 # The prover half of the AIR (`AirProver`), the witness builder and the
 # native reference of the relation that builds it.
 prover = ["p01-compact-v2/prover"]
+# The threaded build of the prover (founder decision D22): the composition's
+# loop over the points runs on the proof's executor. Never enabled by the
+# single-thread client blob.
+threads = ["prover", "p01-compact-v2/threads"]
 # Symbolic evaluation of the constraints (the value template's SMT-LIB and
 # text emitters, the exhaustive enumeration). Tests and tools only.
 std = []

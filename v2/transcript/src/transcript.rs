@@ -180,3 +180,13 @@ impl<H: Sha256> Transcript<H> {
         }
     }
 }
+
+#[cfg(feature = "threads")]
+impl<H: Sha256> Transcript<H> {
+    /// [`Transcript::pow_ok`] at the state `state`: the same test, for a
+    /// search that carries the state by value (the threaded prover build,
+    /// founder decision D22).
+    pub fn pow_ok_at(state: &[u8; 32], bits: u8, nonce: u64) -> bool {
+        Transcript::<H> { state: *state, _h: PhantomData }.pow_ok(bits, nonce)
+    }
+}

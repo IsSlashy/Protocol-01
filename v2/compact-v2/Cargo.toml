@@ -24,6 +24,11 @@ prover = ["alloc"]
 # A test AIR for every shape (V61) and a deterministic randomness source,
 # for this crate's tests and WP6's. Never enabled by a verifier or client build.
 test-air = ["prover", "sha2"]
+# The threaded build of the prover (founder decision D22): the parallel stages
+# of `par` run on the executor installed for a proof (`par::with_executor`).
+# Needs std. Never enabled by a verifier or by the single-thread client blob,
+# whose bytes it must not change.
+threads = ["prover", "p01-transcript-v2/threads"]
 
 [[example]]
 name = "prove_timing"

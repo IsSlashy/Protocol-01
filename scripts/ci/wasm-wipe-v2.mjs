@@ -43,7 +43,7 @@ import { fileURLToPath } from 'node:url';
 
 export const REPO = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
 export const CANONICAL = 'packages/pool-core/wasm/p01_v2_bg.wasm';
-/** fill_felts printed: 353 lines in the blob fdaf3076 (2026-11-09); the prover's function is about 70,000. */
+/** fill_felts printed: 379 lines in the blob 4a6ef588 (2026-11-28; 353 in fdaf3076 of 2026-11-09); the prover's function is about 70,000. */
 export const MAX_LINES = 2000;
 
 /** S-expression tree of one balanced expression of `text` from `start`: a node is [head, ...children]. */
