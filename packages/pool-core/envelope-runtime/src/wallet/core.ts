@@ -600,14 +600,11 @@ export function createStyxWallet(deps: StyxWalletDeps) {
   }
 
   /**
-   * F2 (2026-11-30): the envelope face an internal send shows its receiver, in lamports: the face of the principal note
-   * it spends (the first input, envelopeInputs), else the payment amount when it is a face (a direct payment) or the
-   * amount less F (a claim link carries F). undefined when none is a face: the guard then counts by value, as before.
+   * F2 (2026-11-30): the envelope face of a private envelope send, in lamports, by planPayment's own rule: the amount of
+   * a payment to a Styx address, the amount less F of a claim link (it carries F), the credited value of a claim or a
+   * refund. undefined when it is no face: the guard then counts by value, as before.
    */
-  function envelopeFaceOf(amount: bigint, spends: OwnNote[], p: PoolParams): bigint | undefined {
-    const principal = spends[0];
-    const sol = principal ? noteFace(principal, feeReserveOf(principal)) : null;
-    if (sol !== null) return BigInt(sol) * LAMPORTS_PER_SOL;
+  function envelopeFaceOf(amount: bigint, p: PoolParams): bigint | undefined {
     for (const v of [amount, amount - p.F]) {
       if (v > 0n && v % LAMPORTS_PER_SOL === 0n && ENVELOPE_DENOMINATIONS_SOL.includes(Number(v / LAMPORTS_PER_SOL))) return v;
     }
@@ -625,9 +622,9 @@ export function createStyxWallet(deps: StyxWalletDeps) {
     const releaseKey = sha256(new Uint8Array([...need(nk, 'keys'), ...new TextEncoder().encode('p01-guard-release-key')]));
     const record = ownRecord();
     const pool = poolData(true);
-    // F2 (2026-11-30): an internal send on a net envelope pool spends one note of the exact face; the guard counts
-    // only deposits of that face
-    const face = strict && kind === 'internal' && isNetEnvelopePool(p) ? envelopeFaceOf(amount, spends, p) : undefined;
+    // F2 (2026-11-30): an envelope send on a net envelope pool spends one note of the exact face; the guard counts only
+    // deposits of that face. A request payment spends notes with change, as an exit does: counted by value, as before
+    const face = strict && kind === 'internal' && requestAt === undefined && isNetEnvelopePool(p) ? envelopeFaceOf(amount, p) : undefined;
     const v = guardSend({ kind, amount, ...(face !== undefined ? { face } : {}), landingTime, discreetEarliestLanding, g, params: p, recipient, own: record, pool, ownWithdrawal: own || (strict && kind === 'exit'), releaseKey });
     if (strict) {
       // Low traffic is advisory for private envelopes. Retain the evidence for the sender's warning.
@@ -657,7 +654,7 @@ export function createStyxWallet(deps: StyxWalletDeps) {
           : { code: 'self-link', blocking: true, detail: 'The destination is a deposit address of this wallet or funded one.' });
         if (publicExitRisk(amount, recipient, lr, p)) v.reasons.push({ code: 'exact-exit', blocking: true, detail: 'The public amount matches a received payment or falls outside the standard withdrawal sizes.' });
       }
-      if (requestAt !== undefined && requestTimeCheck({ requestSeenAt: requestAt, now: landingTime, amount, params: p, ownDeposits: record.deposits, ownAddresses: record.addresses, poolDeposits: pool.deposits, ...(face !== undefined ? { face } : {}) })) {
+      if (requestAt !== undefined && requestTimeCheck({ requestSeenAt: requestAt, now: landingTime, amount, params: p, ownDeposits: record.deposits, ownAddresses: record.addresses, poolDeposits: pool.deposits })) {
         v.reasons.push({ code: 'request-time', blocking: true, detail: 'Too few other wallets have funded this request amount since it was seen.' });
       }
       if (v.verdict === 'send' && v.reasons.some(r => r.blocking)) { v.verdict = 'hold'; v.waitSeconds = null; }

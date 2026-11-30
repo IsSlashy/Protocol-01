@@ -45,11 +45,17 @@ describe('envelope wallet: the guard counts the face it spends (F2)', () => {
     // a public withdrawal spends any notes with change: every 10 SOL note can pay 1 SOL plus the fee
     const exit = sender.planPayment({ to: { kind: 'address', address: fresh().toBase58() }, amountLamports: SOL });
     expect(crowdOf(exit.guard)).toMatchObject({ crowd: 31, blocking: false });
+    // a request payment spends notes with change too, whatever the amount: counted by value, as before
+    const request = (await receiver.createRequest({ amountLamports: SOL })).text;
+    const paid = sender.planPayment({ to: { kind: 'request', text: request }, amountLamports: SOL });
+    expect(crowdOf(paid.guard), JSON.stringify(paid.guard.reasons)).toMatchObject({ crowd: 31 });
 
     peers(SOL, 25);
     await checkpoint();
     const crowded = sender.planPayment({ to, amountLamports: SOL });
     expect(crowdOf(crowded.guard), JSON.stringify(crowded.guard.reasons)).toMatchObject({ crowd: 26, blocking: false });
     expect(crowded.guard.notice ?? false).toBe(false);
+    const crowdedLink = sender.planPayment({ to: { kind: 'claim' }, amountLamports: SOL + F });
+    expect(crowdOf(crowdedLink.guard), JSON.stringify(crowdedLink.guard.reasons)).toMatchObject({ crowd: 26, blocking: false });
   });
 });

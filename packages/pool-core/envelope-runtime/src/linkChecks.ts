@@ -50,8 +50,6 @@ export interface RequestTimeInput {
   ownDeposits: readonly PoolDeposit[];
   ownAddresses: readonly string[];
   poolDeposits: readonly PoolDeposit[];
-  /** fixed envelopes: the face of the one note the payment spends; only deposits of that face count (GuardInput.face) */
-  face?: bigint;
 }
 
 export interface RequestTimeWarning {
@@ -72,15 +70,13 @@ export function requestTimeCheck(i: RequestTimeInput): RequestTimeWarning | null
   const own = new Set([...i.ownAddresses, ...i.ownDeposits.map((d) => d.address)]);
   // privacy-2026-11 fix 6 (P9): counted as the guard counts, one per group of wallets linked by a first funder
   const groups = crowdGroups(i.poolDeposits, own);
-  const after = i.ownDeposits.filter((d) => d.time >= from && d.time <= i.now && (i.face === undefined || d.door === i.face));
+  const after = i.ownDeposits.filter((d) => d.time >= from && d.time <= i.now);
   if (after.length === 0) return null;
   const need = i.amount + i.params.F;
   // others whose minted notes (door minus the deposit fee, as in the guard) could pay it in the same span as the payer (from the request, lookback included, to now)
   const sums = new Map<string, bigint>();
   for (const d of i.poolDeposits) if (d.time >= from && d.time <= i.now && !groups.own(d.address)) sums.set(d.address, (sums.get(d.address) ?? 0n) + (d.noteValue ?? mintedValue(d.door, i.params.depositFeeBps)));
-  const othersSince = i.face !== undefined
-    ? new Set(i.poolDeposits.filter((d) => d.time >= from && d.time <= i.now && !groups.own(d.address) && d.door === i.face).map((d) => groups.key(d.address))).size
-    : new Set([...sums].filter(([, s]) => s >= need).map(([a]) => groups.key(a))).size;
+  const othersSince = new Set([...sums].filter(([, s]) => s >= need).map(([a]) => groups.key(a))).size;
   // WP10e point 64: the guard's threshold, a constant of the core
   if (othersSince + 1 >= GUARD_THRESHOLD) return null;
   return { ownDepositsAfter: after.length, othersSince, threshold: GUARD_THRESHOLD };

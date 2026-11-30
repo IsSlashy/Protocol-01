@@ -6,7 +6,6 @@
  */
 import { describe, expect, it } from 'vitest';
 import { guardSend, type GuardInput, type PoolDeposit } from '../src/guard';
-import { requestTimeCheck } from '../src/linkChecks';
 import { DEFAULT_POOL_PARAMS, F, LAMPORTS_PER_SOL as SOL } from '../src/constants';
 import { ENVELOPE_FUNDING_DOORS, ENVELOPE_NOTE_CAP } from '../src/fixedEnvelope';
 
@@ -87,14 +86,4 @@ describe('envelope guard: only deposits of the face being spent count (F2)', () 
     expect(v.waitSeconds).toBe(Math.ceil(14 / (6 / 604_800)) + p.maturitySeconds);
   });
 
-  it('the request-time check counts the same face too', () => {
-    const requestSeenAt = T - 600;
-    const me = [mine(SOL, 300)];
-    const pool = peers(30, 10n * SOL, 200);
-    const base = { requestSeenAt, now: T, amount: SOL, params: p, ownDeposits: me, ownAddresses: ['me0'], poolDeposits: [...pool, ...me] };
-    expect(requestTimeCheck(base)).toBeNull();
-    expect(requestTimeCheck({ ...base, face: SOL })).toMatchObject({ othersSince: 0, ownDepositsAfter: 1 });
-    // an own deposit of another face after the request is no anchor for this face
-    expect(requestTimeCheck({ ...base, face: 10n * SOL })).toBeNull();
-  });
 });
