@@ -75,6 +75,70 @@ describe('v2site: the status, the figures and the wording rules', () => {
   });
 });
 
+/**
+ * Fixed envelopes and v2 parked (founder D72 and D73, 2026-11-30; privacy audit F8 and deploy audit of 2026-11-30):
+ * the envelope lines say what V1 keeps (no payer wallet address in a payment) next to what it does not hide yet (a
+ * payment right after adding money can be matched to its deposit by its timing, with the simulation figure and date);
+ * the bench times say they are bench times; v2 is parked in the words only and its app stays open.
+ */
+describe('fixed envelopes and v2 parked (D72, D73, 2026-11-30)', () => {
+  it('the envelope test lines pair the kept property with the timing residual, figure and date', () => {
+    expect(en.v2site.hero.limits).toMatch(/no address of the wallet that paid/);
+    expect(en.v2site.hero.limits).toMatch(/99\.89 %/);
+    expect(en.v2site.hero.limits).toMatch(/simulation of 2026-11-27/);
+    expect(en.v2site.hero.limits).toMatch(/matched to its deposit/);
+    expect(fr.v2site.hero.limits).toMatch(/99,89 %/);
+    expect(fr.v2site.hero.limits).toMatch(/simulation du 2026-11-27/);
+    for (const d of [en.v2site, fr.v2site]) {
+      for (const s of [d.hero.desc3, d.hero.limits, d.envelopes.how3]) expect(s).toMatch(/140 s/);
+      for (const s of [d.hero.desc3, d.hero.limits, d.envelopes.how3]) expect(s).not.toMatch(/sender Phantom address|Phantom address for the sender|adresse Phantom de l’expéditeur/);
+    }
+  });
+
+  it('the /enveloppes times say they come from one bench run, with its date', () => {
+    expect(en.v2site.hero.details).toMatch(/29 November 2026/);
+    expect(en.v2site.hero.details).toMatch(/single instrumented run/);
+    expect(en.v2site.hero.details).toMatch(/test key, not a Phantom session/);
+    expect(fr.v2site.hero.details).toMatch(/29 novembre 2026/);
+    expect(fr.v2site.hero.details).toMatch(/banc d’essai/);
+    for (const k of ['second', 'third'] as const) {
+      expect(en.v2site.hero[k]).toMatch(/\(bench clock\)$/);
+      expect(fr.v2site.hero[k]).toMatch(/\(horloge du banc\)$/);
+    }
+  });
+
+  it('the status lines say v2 is parked and that its app stays open', () => {
+    for (const s of [en.v2site.status.body, en.v2site.docs.statusBody, en.v2site.roadmap.v2Desc, en.v2site.app.devnetBody]) {
+      expect(s).toMatch(/parked since 2026-11-30/i);
+      expect(s).toMatch(/stays open/);
+    }
+    for (const s of [fr.v2site.status.body, fr.v2site.docs.statusBody, fr.v2site.roadmap.v2Desc, fr.v2site.app.devnetBody]) {
+      expect(s).toMatch(/mise? de côté depuis le 2026-11-30/i);
+      expect(s).toMatch(/reste ouvert/);
+    }
+    for (const d of [en.v2site, fr.v2site]) expect(d.roadmap.v2Desc).not.toMatch(/^(Live|En ligne)/);
+    expect(en.v2site.roadmap.mainnetDesc).not.toMatch(/Mainnet is for v2 only/);
+  });
+
+  it('every private-route line says one operator runs both halves', () => {
+    for (const s of [en.v2site.docs.tor1, en.v2.send.routePrivate, en.v2.send.routePrivateSiteReads]) expect(s).toMatch(/Styx runs both/);
+    for (const s of [fr.v2site.docs.tor1, fr.v2.send.routePrivate, fr.v2.send.routePrivateSiteReads]) expect(s).toMatch(/Styx exploite/);
+  });
+
+  it('the envelope screens no longer describe a privacy check that holds every send', () => {
+    for (const s of [en.v2.topup.envelopeReady, en.v2.topup.netReady]) {
+      expect(s).not.toMatch(/separate privacy check applies|also requires a privacy check/);
+      expect(s).toMatch(/Low traffic does not hold a payment inside the pool/);
+    }
+    for (const s of [fr.v2.topup.envelopeReady, fr.v2.topup.netReady]) {
+      expect(s).not.toMatch(/distinct s’applique|sont soumis au contrôle/);
+      expect(s).toMatch(/Un faible trafic ne retient pas/);
+    }
+    expect(en.v2.topup.publicLine).not.toMatch(/built not to show/);
+    expect(fr.v2.topup.publicLine).not.toMatch(/faite pour ne pas montrer/);
+  });
+});
+
 describe('the app and home v2 words after point 82 and the launch (2026-10-07)', () => {
   it('limit 4 no longer says the send is held', () => {
     for (const d of [en.v2.page, fr.v2.page]) {

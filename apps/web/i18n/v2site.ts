@@ -7,17 +7,22 @@
  * launch logs of 2026-10-07, pool-core constants.ts). The home and the app never say "v1" or "v2" (founder
  * 2026-10-04); the content pages may. Never claimed: protection against timing in quiet periods (founder point 82),
  * an external audit, mainnet, or a post-quantum property beyond the static-address records (ML-KEM-768 + X25519).
+ *
+ * 2026-11-30 (founder D72 and D73, frontier PLAN.md): v2 is parked in the docs only and its classic app stays open.
+ * The envelope lines say the payer's wallet address is not in a payment AND that a payment made right after adding
+ * money can be matched to its deposit by its timing (run2-hold-adaptive.txt T1 row V4, simulation 2026-11-27). The
+ * /enveloppes times are one instrumented bench run of 2026-11-29 (trial ENVELOPPES-V1.md, commit 3f9db78c).
  */
 export const v2SiteEn = {
   envelopes: {
-    how1: 'When you shield 1 SOL, your Phantom wallet funds a new 1 SOL envelope in the pool. The deposit amount and time are public.',
+    how1: 'When you shield 1 SOL, your Phantom wallet funds a new 1 SOL envelope in the pool. The deposit’s amount, its time and the wallet that paid it are public.',
     how2: 'The diagram shows the intended exchange. At deposit, the pool would give you an older note of the same value that only you could spend. This step is still under development.',
-    how3: 'In the devnet payment test, the recipient received exactly 1 SOL. Their note contained no sender Phantom address. When the pool is quiet, timing and amount can still link transactions.',
+    how3: 'In the devnet payment test, the recipient received exactly 1 SOL. Their note held no address of the wallet that paid. That payment left 140 s after the only envelope deposit before it, so its timing pointed to that deposit. When the pool is quiet, timing and amount can still link transactions.',
     diagramAria: 'Planned exchange. A new 1 SOL note enters the pool alongside other unspent notes. A different, older 1 SOL note leaves the pool.',
     olderNote: 'same value · 1 SOL',
     caption: 'Planned exchange at deposit · 1 SOL example',
     choose: 'Choose an envelope',
-    estimate: 'Deposit estimate · 29 Nov 2026',
+    estimate: 'Deposit estimate · devnet pool settings, 29 Nov 2026',
     face: 'Envelope value',
     depositFee: 'Deposit fee (1%)',
     reserve: 'Send fee reserve',
@@ -38,7 +43,7 @@ export const v2SiteEn = {
     cancelled: 'Phantom did not connect. You can try again.',
   },
   hero: {
-    desc3: 'A Styx wallet received a fixed envelope of exactly 1 SOL on Solana devnet. The received note contained no Phantom address for the sender.',
+    desc3: 'On Solana devnet, a Styx wallet received a fixed envelope of exactly 1 SOL. Our relay signed the payment, so no payer wallet address is in it. It left 140 s after the deposit that funded it, and that timing alone points to the deposit.',
     receipt: 'View the devnet payment',
     headline: 'Fixed envelopes',
     currentApp: 'View the envelope payment',
@@ -46,14 +51,14 @@ export const v2SiteEn = {
     beta: 'Fixed-value envelopes',
     measured: 'Devnet test · 29 November 2026',
     outcome: '1 SOL received',
-    details: 'One fixed-value envelope was funded and paid directly to a second Styx wallet. These times were measured during that payment.',
+    details: 'On 29 November 2026, one envelope of 1 SOL was funded from a test key, not a Phantom session, and paid directly to a second Styx wallet. The times below come from that single instrumented run, before later optimisations. The deposit time is the block’s; the two send times were read on our test bench’s clock.',
     first: 'Deposit to spendable note',
     firstTime: 'About 2 min 10 s',
-    second: 'Send to settlement detected',
+    second: 'Send to settlement detected (bench clock)',
     secondTime: '7.20 s',
-    third: 'Send to funds available to the recipient',
+    third: 'Send to funds available to the recipient (bench clock)',
     thirdTime: '2 min 55.50 s',
-    limits: 'The recipient saw no sender Phantom address in the note. The public withdrawal did not complete during this test.',
+    limits: 'Our relay signed the payment on chain, and the note the recipient opened held no address of the wallet that paid. The payment was still linkable: the only envelope deposit before it came 140 s earlier, and anyone reading the chain can pair the two by time. Any payment made right after adding money can be matched to its deposit this way. In our simulation of 2026-11-27, a receiver who sees every deposit was right 99.89 % of the time at 1.43 deposits a day able to pay the amount; for envelopes only deposits of the same amount count, so the crowd is smaller still. The public withdrawal did not complete during this test.',
     deposit: 'View the deposit',
     funding: 'Deposit amounts in the test pool',
     pool: 'View the test pool configuration',
@@ -62,11 +67,11 @@ export const v2SiteEn = {
     devnetShort: 'Solana devnet, live since 2026-10-07. No real funds. Not externally audited.',
   },
   app: {
-    devnetBody: 'Live on Solana devnet since 2026-10-07. No real funds. Not externally audited, and there is no mainnet deployment. Anything you move here you should be able to afford to lose.',
+    devnetBody: 'This private balance has run on Solana devnet since 2026-10-07 and is parked since 2026-11-30: it stays open for balances already in it, and styx.cash now runs fixed envelopes. No real funds. Not externally audited, and there is no mainnet deployment. Anything you move here you should be able to afford to lose.',
   },
   status: {
     tag: 'Devnet only',
-    body: 'Styx v2 has run on Solana devnet since 2026-10-07. No real funds. Not externally audited. v1 stays on devnet as the fallback and will not go to mainnet.',
+    body: 'Since 2026-11-29, styx.cash runs fixed envelopes on Solana devnet. Styx v2, on devnet since 2026-10-07, is parked since 2026-11-30: its app stays open for balances already in it. No real funds. Not externally audited. The original v1 pool stays on devnet as the fallback and will not go to mainnet.',
   },
   footer: {
     caveat: 'Solana devnet. Test SOL only. Not externally audited.',
@@ -74,10 +79,10 @@ export const v2SiteEn = {
   },
   docs: {
     navGroup: 'Styx v2',
-    title: 'Styx v2 on devnet',
-    lede: 'Since 2026-10-07, styx.cash runs Styx v2 on Solana devnet: one private balance that pays any amount up to 10 SOL, to a Styx address, a payment request, a link or a Solana address. The chapters after this one describe v1.',
-    statusTitle: 'Status on 2026-10-07',
-    statusBody: 'Live on Solana devnet since 2026-10-07: test SOL, no real funds, no mainnet deployment. Not externally audited. On devnet, most of the crowd you hide in is our own test wallets. v1 stays deployed on devnet as the fallback.',
+    title: 'Styx v2 on devnet, parked',
+    lede: 'Since 2026-10-07, styx.cash has run Styx v2 on Solana devnet: one private balance that pays any amount up to 10 SOL, to a Styx address, a payment request, a link or a Solana address. Since 2026-11-30 v2 is parked, for security reasons and constraints, so that fixed envelopes are available and keep their promise; its app stays open for balances already in it. Envelopes do not hide everything yet: a payment made right after adding money can be matched to its deposit by its timing (see /enveloppes). This chapter describes v2 as it runs for those balances. The chapters after this one describe the original v1 pool.',
+    statusTitle: 'Status on 2026-11-30',
+    statusBody: 'It has run on Solana devnet since 2026-10-07 and is parked since 2026-11-30: nothing is switched off, and the app stays open for balances already in it. Test SOL, no real funds, no mainnet deployment. Not externally audited. On devnet, most of the crowd you hide in is our own test wallets. The original v1 pool stays deployed on devnet as the fallback.',
     todayTitle: 'What the app does today',
     today1: 'Your private balance opens by itself. Connecting asks for two signatures: one makes your keys, one unlocks the copy of your private balance kept encrypted in this browser. Neither sends a transaction, moves funds or costs anything. The balance then syncs in the background.',
     today2: 'Later, the app asks you to write down 24 words. Those words alone restore the private balance in another browser: no file is needed.',
@@ -118,7 +123,7 @@ export const v2SiteEn = {
     built4: 'Your own records, your change and your deposits, are hidden under keys derived from your private balance’s random secret. That hiding rests on the hash function: it is computational, not unconditional.',
     built5: 'Solana signatures stay Ed25519: your wallet signs your deposits. Our relayer signs and pays each payment, so your wallet does not sign it.',
     torTitle: 'Using Styx with Tor Browser',
-    tor1: 'There are two routes. Route 1, the private route, is for everyone and needs nothing installed: this site passes your requests on sealed, so it sees your IP address but not what you do, and our worker sees what you do but not your IP address. Route 2 is Tor, optional, for people who already use Tor Browser. Nobody is asked to use Tor.',
+    tor1: 'There are two routes. Route 1, the private route, is for everyone and needs nothing installed: this site passes your requests on sealed, so it sees your IP address but not what you do, and our worker sees what you do but not your IP address. Styx runs both this site and the worker, so that split holds only while their logs are never joined. Route 2 is Tor, optional, for people who already use Tor Browser. Nobody is asked to use Tor.',
     tor2: 'In Tor Browser, open styx.cash as usual. The app recognises Tor Browser and checks that it can reach our .onion address (a server address that works only through Tor) within 15 seconds. It then sends every request there, sealed as on route 1. Our onion gateway sees only Tor’s own local address; this site and our worker never see your IP address. Helius sees only our servers, never you.',
     tor3: 'If the .onion address does not answer within 15 seconds, the app uses route 1 through Tor instead. This site then sees a Tor exit’s address (the last Tor relay on the way), not yours.',
     tor4: 'You need a Solana wallet extension installed in Tor Browser: the app asks it for a signature to create your keys. Without one, the app cannot be used in Tor Browser.',
@@ -131,16 +136,16 @@ export const v2SiteEn = {
     changelogLink: 'the v2 changelog',
   },
   roadmap: {
-    v2Desc: 'Live on Solana devnet at styx.cash since 2026-10-07: one private balance that pays any amount up to 10 SOL. Built on security profile R: the Poseidon2 hash, a four-element fingerprint, verifier challenges from a cubic extension field and a new verifier program. Our third internal attack test (2026-10-07) found no link between payer and payee beyond the accepted timing and amount limits. Next: the live checks of its two last fixes, an attack test on the new record format, and the external review. Subscriptions are parked for deeper work.',
-    mainnetDesc: 'Mainnet is for v2 only, after the external review, an attack test on the new record format, and a pass that trims the programs’ size and launch cost. v1 never goes to mainnet.',
+    v2Desc: 'Parked since 2026-11-30, for security reasons and constraints, so that fixed envelopes are available and keep their promise. Nothing is switched off: the v2 app stays open at styx.cash for balances already in it. v2 has run on Solana devnet since 2026-10-07: one private balance that pays any amount up to 10 SOL, built on security profile R (the Poseidon2 hash, a four-element fingerprint, verifier challenges from a cubic extension field and a new verifier program). Our third internal attack test (2026-10-07) found no link between payer and payee beyond the accepted timing and amount limits. Its open items stay open: the live checks of its two last fixes, an attack test on the new record format, and the external review. Subscriptions are parked for deeper work.',
+    mainnetDesc: 'No mainnet date. With v2 parked since 2026-11-30, these pages do not say which line goes to mainnet. The conditions set on 2026-10-07 stand: the external review, an attack test on the new record format, and a pass that trims the programs’ size and launch cost. The original v1 pool never goes to mainnet.',
   },
   whitepaper: {
     v1Title: 'This paper describes v1',
     v1Body: 'It was written before Styx v2, which has run on Solana devnet since 2026-10-07. The v2 white paper describes v2 as it runs and compares the two; what changed release by release is in the changelog.',
     changelogLink: 'Read the v2 changelog',
     v2PaperLink: 'Read the v2 white paper',
-    v2Title: 'Styx v2, as it runs on devnet',
-    v2Body: 'This edition describes v2 on Solana devnet on 2026-10-07: not externally audited, no mainnet. The v1 paper of 2026-09-23 stays online.',
+    v2Title: 'Styx v2, as it runs on devnet, now parked',
+    v2Body: 'This edition describes v2 on Solana devnet on 2026-10-07: not externally audited, no mainnet. v2 is parked since 2026-11-30; styx.cash now runs fixed envelopes. The v1 paper of 2026-09-23 stays online.',
     v1PaperLink: 'Read the v1 white paper',
   },
   founder: {
@@ -253,14 +258,14 @@ export const v2SiteEn = {
 
 export const v2SiteFr: typeof v2SiteEn = {
   envelopes: {
-    how1: 'Quand vous déposez 1 SOL depuis Phantom, vous financez une nouvelle enveloppe de 1 SOL dans le pool. Le montant et l’heure du dépôt sont publics.',
+    how1: 'Quand vous déposez 1 SOL depuis Phantom, vous financez une nouvelle enveloppe de 1 SOL dans le pool. Le montant du dépôt, son heure et le portefeuille qui l’a payé sont publics.',
     how2: 'Le schéma illustre l’échange prévu. À la recharge, le pool vous attribuerait une note plus ancienne du même montant que vous seul pourriez dépenser. Cette étape reste en développement.',
-    how3: 'Lors du paiement testé sur le devnet, le destinataire a reçu exactement 1 SOL. Sa note ne contenait pas l’adresse Phantom de l’expéditeur. Quand le pool est peu actif, l’heure et le montant peuvent encore relier les transactions.',
+    how3: 'Lors du paiement testé sur le devnet, le destinataire a reçu exactement 1 SOL. Sa note ne contenait l’adresse d’aucun portefeuille payeur. Ce paiement est parti 140 s après le seul dépôt d’enveloppe qui le précédait : son heure désignait donc ce dépôt. Quand le pool est peu actif, l’heure et le montant peuvent encore relier les transactions.',
     diagramAria: 'Échange prévu. Une nouvelle note de 1 SOL entre dans le pool parmi les autres notes non dépensées. Une autre note de 1 SOL, plus ancienne, en sort.',
     olderNote: 'même montant · 1 SOL',
     caption: 'Échange prévu à la recharge · Exemple de 1 SOL',
     choose: 'Choisir une enveloppe',
-    estimate: 'Estimation de recharge · 29 nov. 2026',
+    estimate: 'Estimation de recharge · réglages du pool devnet, 29 nov. 2026',
     face: 'Valeur de l’enveloppe',
     depositFee: 'Frais de recharge (1 %)',
     reserve: 'Réserve du premier envoi',
@@ -281,7 +286,7 @@ export const v2SiteFr: typeof v2SiteEn = {
     cancelled: 'La connexion à Phantom n’a pas abouti. Vous pouvez réessayer.',
   },
   hero: {
-    desc3: 'Sur le devnet Solana, un portefeuille Styx a reçu une enveloppe d’exactement 1 SOL. La note reçue ne contenait pas l’adresse Phantom de l’expéditeur.',
+    desc3: 'Sur le devnet Solana, un portefeuille Styx a reçu une enveloppe d’exactement 1 SOL. Notre relais a signé le paiement : aucune adresse de portefeuille payeur n’y figure. Il est parti 140 s après le dépôt qui l’a financé, et cette heure suffit à désigner ce dépôt.',
     receipt: 'Voir le paiement sur le devnet',
     headline: 'Enveloppes fixes',
     currentApp: 'Voir le paiement par enveloppe',
@@ -289,14 +294,14 @@ export const v2SiteFr: typeof v2SiteEn = {
     beta: 'Enveloppes à montant fixe',
     measured: 'Essai devnet · 29 novembre 2026',
     outcome: '1 SOL reçu',
-    details: 'Une recharge a financé une enveloppe de 1 SOL, envoyée directement à un deuxième portefeuille Styx. Les délais ci-dessous ont été mesurés pendant ce paiement.',
+    details: 'Le 29 novembre 2026, une enveloppe de 1 SOL a été financée depuis une clé de test, pas depuis une session Phantom, puis envoyée directement à un deuxième portefeuille Styx. Les délais ci-dessous viennent de ce seul essai instrumenté, avant les optimisations suivantes. L’heure du dépôt est celle du bloc ; les deux délais d’envoi ont été lus sur l’horloge de notre banc d’essai.',
     first: 'Du dépôt à la note disponible',
     firstTime: 'Environ 2 min 10 s',
-    second: 'De l’envoi à la détection du règlement',
+    second: 'De l’envoi à la détection du règlement (horloge du banc)',
     secondTime: '7,20 s',
-    third: 'De l’envoi aux fonds disponibles chez le destinataire',
+    third: 'De l’envoi aux fonds disponibles chez le destinataire (horloge du banc)',
     thirdTime: '2 min 55,50 s',
-    limits: 'La note reçue ne contenait pas l’adresse Phantom de l’expéditeur. Le retrait public n’a pas abouti pendant cet essai.',
+    limits: 'Notre relais a signé le paiement sur la chaîne, et la note ouverte par le destinataire ne contenait l’adresse d’aucun portefeuille payeur. Le paiement restait pourtant rattachable : le seul dépôt d’enveloppe qui le précédait avait eu lieu 140 s plus tôt, et quiconque lit la chaîne peut rapprocher les deux par l’heure. Tout paiement fait juste après une recharge peut être rattaché à son dépôt de cette façon. Dans notre simulation du 2026-11-27, un destinataire qui voit chaque dépôt avait raison dans 99,89 % des cas à 1,43 dépôt par jour capable de payer le montant ; pour les enveloppes, seuls comptent les dépôts du même montant, la foule est donc plus petite encore. Le retrait public n’a pas abouti pendant cet essai.',
     deposit: 'Voir le dépôt',
     funding: 'Montants de recharge du pool d’essai',
     pool: 'Voir la configuration du pool d’essai',
@@ -305,11 +310,11 @@ export const v2SiteFr: typeof v2SiteEn = {
     devnetShort: 'Devnet Solana, en ligne depuis le 2026-10-07. Aucun fonds réel. Pas d’audit externe.',
   },
   app: {
-    devnetBody: 'En ligne sur le devnet Solana depuis le 2026-10-07. Aucun fonds réel. Pas d’audit externe, et aucun déploiement sur le mainnet. Ne déplacez ici que ce que vous pouvez vous permettre de perdre.',
+    devnetBody: 'Ce solde privé tourne sur le devnet Solana depuis le 2026-10-07 et il est mis de côté depuis le 2026-11-30 : il reste ouvert pour les soldes déjà déposés, et styx.cash fait désormais tourner les enveloppes fixes. Aucun fonds réel. Pas d’audit externe, et aucun déploiement sur le mainnet. Ne déplacez ici que ce que vous pouvez vous permettre de perdre.',
   },
   status: {
     tag: 'Devnet uniquement',
-    body: 'Styx v2 tourne sur le devnet Solana depuis le 2026-10-07. Aucun fonds réel. Pas d’audit externe. La v1 reste sur le devnet en solution de repli et n’ira pas sur le mainnet.',
+    body: 'Depuis le 2026-11-29, styx.cash fait tourner les enveloppes fixes sur le devnet Solana. Styx v2, sur le devnet depuis le 2026-10-07, est mise de côté depuis le 2026-11-30 : son application reste ouverte pour les soldes déjà déposés. Aucun fonds réel. Pas d’audit externe. Le pool v1 d’origine reste sur le devnet en solution de repli et n’ira pas sur le mainnet.',
   },
   footer: {
     caveat: 'Devnet Solana. SOL de test uniquement. Pas d’audit externe.',
@@ -317,10 +322,10 @@ export const v2SiteFr: typeof v2SiteEn = {
   },
   docs: {
     navGroup: 'Styx v2',
-    title: 'Styx v2 sur le devnet',
-    lede: 'Depuis le 2026-10-07, styx.cash fait tourner Styx v2 sur le devnet Solana : un seul solde privé qui paie n’importe quel montant jusqu’à 10 SOL, vers une adresse Styx, une demande de paiement, un lien ou une adresse Solana. Les chapitres suivants décrivent la v1.',
-    statusTitle: 'État au 2026-10-07',
-    statusBody: 'En ligne sur le devnet Solana depuis le 2026-10-07 : SOL de test, aucun fonds réel, aucun déploiement sur le mainnet. Pas d’audit externe. Sur le devnet, la foule dans laquelle vous vous cachez est surtout faite de nos propres portefeuilles de test. La v1 reste déployée sur le devnet en solution de repli.',
+    title: 'Styx v2 sur le devnet, mise de côté',
+    lede: 'Depuis le 2026-10-07, styx.cash fait tourner Styx v2 sur le devnet Solana : un seul solde privé qui paie n’importe quel montant jusqu’à 10 SOL, vers une adresse Styx, une demande de paiement, un lien ou une adresse Solana. Depuis le 2026-11-30, la v2 est mise de côté, pour des raisons de sécurité et de contraintes, afin que les enveloppes fixes soient disponibles et tiennent leur promesse ; son application reste ouverte pour les soldes déjà déposés. Les enveloppes ne cachent pas encore tout : un paiement fait juste après une recharge peut être rattaché à son dépôt par son heure (voir /enveloppes). Ce chapitre décrit la v2 telle qu’elle tourne pour ces soldes. Les chapitres suivants décrivent le pool v1 d’origine.',
+    statusTitle: 'État au 2026-11-30',
+    statusBody: 'Elle tourne sur le devnet Solana depuis le 2026-10-07 et elle est mise de côté depuis le 2026-11-30 : rien n’est éteint, et l’application reste ouverte pour les soldes déjà déposés. SOL de test, aucun fonds réel, aucun déploiement sur le mainnet. Pas d’audit externe. Sur le devnet, la foule dans laquelle vous vous cachez est surtout faite de nos propres portefeuilles de test. Le pool v1 d’origine reste déployé sur le devnet en solution de repli.',
     todayTitle: 'Ce que fait l’application aujourd’hui',
     today1: 'Votre solde privé s’ouvre tout seul. La connexion demande deux signatures : l’une crée vos clés, l’autre déverrouille la copie de votre solde privé gardée chiffrée dans ce navigateur. Aucune n’envoie de transaction, ne déplace de fonds ni ne coûte quoi que ce soit. Le solde se synchronise ensuite en arrière-plan.',
     today2: 'Plus tard, l’application vous demande de noter 24 mots. Ces mots suffisent à restaurer le solde privé dans un autre navigateur : aucun fichier n’est nécessaire.',
@@ -361,7 +366,7 @@ export const v2SiteFr: typeof v2SiteEn = {
     built4: 'Vos propres enregistrements, votre monnaie rendue et vos dépôts, sont masqués sous des clés dérivées du secret aléatoire de votre solde privé. Ce masquage repose sur la fonction de hachage : il est calculatoire, pas inconditionnel.',
     built5: 'Les signatures Solana restent en Ed25519 : votre portefeuille signe vos dépôts. Notre relais signe et paie chaque paiement, donc votre portefeuille ne le signe pas.',
     torTitle: 'Utiliser Styx avec Tor Browser',
-    tor1: 'Il y a deux routes. La route 1, la route privée, est pour tout le monde et ne demande rien à installer : ce site transmet vos requêtes scellées, il voit donc votre adresse IP mais pas ce que vous faites, et notre worker voit ce que vous faites mais pas votre adresse IP. La route 2 passe par Tor, elle est facultative, pour ceux qui utilisent déjà Tor Browser. Personne n’est invité à utiliser Tor.',
+    tor1: 'Il y a deux routes. La route 1, la route privée, est pour tout le monde et ne demande rien à installer : ce site transmet vos requêtes scellées, il voit donc votre adresse IP mais pas ce que vous faites, et notre worker voit ce que vous faites mais pas votre adresse IP. Styx exploite ce site et le worker : cette séparation ne tient que si leurs journaux ne sont jamais rapprochés. La route 2 passe par Tor, elle est facultative, pour ceux qui utilisent déjà Tor Browser. Personne n’est invité à utiliser Tor.',
     tor2: 'Dans Tor Browser, ouvrez styx.cash comme d’habitude. L’app reconnaît Tor Browser et vérifie qu’elle joint notre adresse .onion (une adresse de serveur joignable seulement par Tor) en moins de 15 secondes. Elle y envoie alors chaque requête, scellée comme sur la route 1. Notre passerelle onion ne voit que l’adresse locale de Tor ; ce site et notre worker ne voient jamais votre adresse IP. Helius ne voit que nos serveurs, jamais vous.',
     tor3: 'Si l’adresse .onion ne répond pas en 15 secondes, l’app prend à la place la route 1 à travers Tor. Ce site voit alors l’adresse d’une sortie Tor (le dernier relais Tor du trajet), pas la vôtre.',
     tor4: 'Il vous faut une extension de portefeuille Solana installée dans Tor Browser : l’app lui demande une signature pour créer vos clés. Sans elle, l’app ne peut pas servir dans Tor Browser.',
@@ -374,16 +379,16 @@ export const v2SiteFr: typeof v2SiteEn = {
     changelogLink: 'le journal des versions v2',
   },
   roadmap: {
-    v2Desc: 'En ligne sur le devnet Solana à styx.cash depuis le 2026-10-07 : un seul solde privé qui paie n’importe quel montant jusqu’à 10 SOL. Construite sur le profil de sécurité R : le hachage Poseidon2, une empreinte de quatre éléments, des défis du vérifieur tirés d’une extension cubique et un nouveau programme vérifieur. Notre troisième test d’attaque interne (2026-10-07) n’a trouvé aucun lien entre payeur et destinataire au-delà des limites acceptées d’horaire et de montant. Ensuite : les vérifications en direct de ses deux dernières corrections, un test d’attaque sur le nouveau format d’enregistrement et la revue externe. Les abonnements sont en pause pour un travail plus approfondi.',
-    mainnetDesc: 'Le mainnet est réservé à la v2, après la revue externe, un test d’attaque sur le nouveau format d’enregistrement et une passe qui réduit la taille des programmes et le coût de lancement. La v1 n’ira jamais sur le mainnet.',
+    v2Desc: 'Mise de côté depuis le 2026-11-30, pour des raisons de sécurité et de contraintes, afin que les enveloppes fixes soient disponibles et tiennent leur promesse. Rien n’est éteint : l’application v2 reste ouverte sur styx.cash pour les soldes déjà déposés. La v2 tourne sur le devnet Solana depuis le 2026-10-07 : un seul solde privé qui paie n’importe quel montant jusqu’à 10 SOL, construite sur le profil de sécurité R (le hachage Poseidon2, une empreinte de quatre éléments, des défis du vérifieur tirés d’une extension cubique et un nouveau programme vérifieur). Notre troisième test d’attaque interne (2026-10-07) n’a trouvé aucun lien entre payeur et destinataire au-delà des limites acceptées d’horaire et de montant. Ses points ouverts le restent : les vérifications en direct de ses deux dernières corrections, un test d’attaque sur le nouveau format d’enregistrement et la revue externe. Les abonnements sont en pause pour un travail plus approfondi.',
+    mainnetDesc: 'Aucune date pour le mainnet. Avec la v2 mise de côté depuis le 2026-11-30, ces pages ne disent pas quelle ligne ira sur le mainnet. Les conditions fixées le 2026-10-07 tiennent : la revue externe, un test d’attaque sur le nouveau format d’enregistrement et une passe qui réduit la taille des programmes et le coût de lancement. Le pool v1 d’origine n’ira jamais sur le mainnet.',
   },
   whitepaper: {
     v1Title: 'Ce livre blanc décrit la v1',
     v1Body: 'Il a été écrit avant Styx v2, qui tourne sur le devnet Solana depuis le 2026-10-07. Le livre blanc v2 décrit la v2 telle qu’elle tourne et compare les deux ; le détail des versions est dans le journal des versions.',
     changelogLink: 'Lire le journal des versions v2',
     v2PaperLink: 'Lire le livre blanc v2',
-    v2Title: 'Styx v2, telle qu’elle tourne sur devnet',
-    v2Body: 'Cette édition décrit la v2 sur le devnet Solana au 2026-10-07 : pas d’audit externe, pas de mainnet. Le livre blanc v1 du 2026-09-23 reste en ligne.',
+    v2Title: 'Styx v2, telle qu’elle tourne sur devnet, mise de côté',
+    v2Body: 'Cette édition décrit la v2 sur le devnet Solana au 2026-10-07 : pas d’audit externe, pas de mainnet. La v2 est mise de côté depuis le 2026-11-30 ; styx.cash fait désormais tourner les enveloppes fixes. Le livre blanc v1 du 2026-09-23 reste en ligne.',
     v1PaperLink: 'Lire le livre blanc v1',
   },
   founder: {
