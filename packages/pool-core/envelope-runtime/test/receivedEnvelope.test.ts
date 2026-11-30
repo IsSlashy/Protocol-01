@@ -15,10 +15,12 @@
  * the pool's note cap and never sends a door + 3F deposit to it (vp_deposit_envelope_prepaid, which it does not know).
  */
 import { getBase58Decoder } from '@solana/kit';
-import { PublicKey } from '@solana/web3.js';
+import { Keypair, PublicKey } from '@solana/web3.js';
 import { describe, expect, it } from 'vitest';
 import { concat, u32le, u64le } from '../../src/felt';
 import { disc, vpDepositEnvelope, ZK_SHIELDED, type PoolAccounts } from '../src/chain/ix';
+import { oneTimeSigner } from '../src/chain/oneTimeSigner';
+import { LAMPORTS_PER_SIGNATURE, oneTimeFunding } from '../src/oneTimeDeposit';
 import { DEFAULT_POOL_PARAMS as p, F, KAPPA, LAMPORTS_PER_SOL as SOL } from '../src/constants';
 import {
   assertDepositTerms, depositFaceForValue, ENVELOPE_FACE_CAP, ENVELOPE_FUNDING_DOORS, ENVELOPE_NOTE_CAP, envelopeAmount, envelopeDepositQuote,
@@ -123,6 +125,22 @@ describe('D75: deposits only under the rule the program applies (pure)', () => {
     for (const bad of [0n, 2n * F, 4n * F]) expect(() => vpDepositEnvelope(PublicKey.default, pa, SOL, 0n, x, bad)).toThrow(/credit/);
   });
 
+  it('a one-time key asks for the door, the quoted credit and the deposit fee', async () => {
+    const seed = new Uint8Array(32).fill(7);
+    const address = Keypair.fromSeed(seed).publicKey.toBase58();
+    const asked: bigint[] = [];
+    const signer = oneTimeSigner({
+      connection: { getBalance: async () => 0, getSignaturesForAddress: async () => [] } as never, era: 0n, funders: async () => [], pollMs: 1,
+      // the user stops waiting at once: nothing arrived, nothing is sent
+      show: (r) => { asked.push(r.need); return { update() {}, stopped: Promise.resolve(), close() {} }; },
+    }, { index: 0n, seed, address });
+    for (const [fee, credit] of [[0n, 3n * F], [7n, 3n * F], [0n, F], [0n, undefined]] as const) {
+      await expect(signer.sendDeposit(SOL, new Uint8Array(32), fee, credit)).rejects.toMatchObject({ code: 'funding-stopped' });
+    }
+    const base = oneTimeFunding(SOL, LAMPORTS_PER_SIGNATURE);
+    expect(asked).toEqual([base + 3n * F, base + 3n * F + 7n, base + F, base + F]);
+  });
+
   it('the mirror attributes a deposit of either form to its signer, and nothing else', async () => {
     const b58 = getBase58Decoder();
     const signer = fresh().toBase58();
@@ -185,6 +203,10 @@ function setup(params: typeof legacyParams, names: string[]) {
     const plan = from.planPayment({ to, amountLamports: amount, envelopeNoteId: id });
     expect(plan.guard.verdict, JSON.stringify(plan.guard.reasons)).toBe('send');
     expect(plan.amount).toBe(amount);
+    // the guard reads the face under the fees the payment passes on: it counts the 25 or more deposits of 1 SOL
+    const crowd = plan.guard.reasons.find(r => r.code === 'crowd');
+    expect(crowd?.detail, JSON.stringify(plan.guard.reasons)).toMatch(/this envelope face/);
+    expect(crowd?.crowd ?? 0).toBeGreaterThanOrEqual(25);
     await from.vault().restoreTest();
     const sent = await from.send(await from.prepare(plan), { waitLandingMs: 15_000 });
     await checkpoint();
