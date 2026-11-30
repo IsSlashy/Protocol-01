@@ -7,7 +7,8 @@
  *   2. its bytes decode as the window or the range asked (decodeWindow with the epoch, decodeRange, RANGE_MAX_BYTES),
  *   3. and, when a second RPC is configured (STYX_ENVELOPE_CHECK_RPC_URL), that RPC built the same bytes.
  * A window that passes the three is kept a day at the edge (CHECKED_CACHE); without a second RPC, an hour
- * (SINGLE_CACHE). Anything else is served with no-store. A wrong window can live a day at most, never a year.
+ * (SINGLE_CACHE). Anything else is served with no-store, including a check slower than CHECK_TIMEOUT_MS. A wrong
+ * window can live a day at most, never a year.
  */
 import { decodeRange, decodeWindow, RANGE_MAX_BYTES, type Mirror } from '@protocol-01/pool-core/mirror';
 import { handleMirror } from '@protocol-01/pool-core/envelope/server';
@@ -25,8 +26,13 @@ export interface EnvelopeMirrorSources {
   primary: () => Promise<Mirror>;
   /** the second RPC's mirror, absent when the cross-check is off */
   check?: () => Promise<Mirror>;
+  /** the cross-check gives up after this long and the answer goes out with no-store (default CHECK_TIMEOUT_MS) */
+  checkTimeoutMs?: number;
   warn?: (line: string) => void;
 }
+
+/** under the route's maxDuration (90 s) with the primary build in front of it; a slow public RPC must not cost a 504 */
+export const CHECK_TIMEOUT_MS = 20_000;
 
 const bytesOf = (b: Uint8Array | string) => (typeof b === 'string' ? new TextEncoder().encode(b) : b);
 const sameBytes = (a: Uint8Array, b: Uint8Array) => a.length === b.length && a.every((x, i) => x === b[i]);
@@ -73,10 +79,17 @@ export async function envelopeMirrorReply(q: EnvelopeQuery, src: EnvelopeMirrorS
   if (newest + FINALITY_MARGIN > await primary.lastCompletedEpoch()) return respond(reply, NO_STORE);
   if (!src.check) return respond(reply, SINGLE_CACHE);
   let second: Reply;
+  let timer: ReturnType<typeof setTimeout> | undefined;
   try {
-    second = await handleMirror(await src.check(), params);
+    const check = src.check;
+    second = await Promise.race([
+      (async () => handleMirror(await check(), params))(),
+      new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error('check timeout')), src.checkTimeoutMs ?? CHECK_TIMEOUT_MS); }),
+    ]);
   } catch {
     return respond(reply, NO_STORE);
+  } finally {
+    clearTimeout(timer);
   }
   if (second.status !== 200) return respond(reply, NO_STORE);
   if (!sameBytes(bytes, bytesOf(second.body))) {

@@ -5,7 +5,7 @@ import { encodeRange, encodeWindow, RANGE_MAX_BYTES, type Mirror } from '@protoc
 import { pdas, ZK_SHIELDED as envelopes } from '@protocol-01/pool-core/envelope/chain';
 import { GET } from '@/app/envelope-service/api/v2/[resource]/route';
 import { envelopeEndpoints } from '@/lib/v2/envelopeMirror';
-import { CHECKED_CACHE, envelopeMirrorReply, FINALITY_MARGIN, NO_STORE, shapeError, SINGLE_CACHE, type EnvelopeQuery } from '@/lib/v2/envelopeMirrorCache';
+import { CHECK_TIMEOUT_MS, CHECKED_CACHE, envelopeMirrorReply, FINALITY_MARGIN, NO_STORE, shapeError, SINGLE_CACHE, type EnvelopeQuery } from '@/lib/v2/envelopeMirrorCache';
 import { LAST_CACHE, mirrorQuery, WINDOW_CACHE } from '@/lib/v2/mirrorCache';
 
 vi.unmock('@solana/web3.js');
@@ -110,6 +110,17 @@ describe('envelope mirror cache (F5)', () => {
     expect(behind.headers.get('cache-control')).toBe(NO_STORE);
     // a second RPC that has not reached the epoch is not a disagreement
     expect(quiet).not.toHaveBeenCalled();
+  });
+
+  it('a second RPC slower than the check timeout gives no-store, not a hung answer', async () => {
+    const started = Date.now();
+    const slow = await envelopeMirrorReply(q('epoch=5'), { primary: async () => fakeMirror(40n), check: () => new Promise<Mirror>(() => {}), checkTimeoutMs: 20 });
+    expect(Date.now() - started).toBeLessThan(5_000);
+    expect(slow.status).toBe(200);
+    expect(slow.headers.get('cache-control')).toBe(NO_STORE);
+    const quick = await envelopeMirrorReply(q('epoch=5'), { primary: async () => fakeMirror(40n), check: async () => fakeMirror(40n), checkTimeoutMs: 1_000 });
+    expect(quick.headers.get('cache-control')).toBe(CHECKED_CACHE);
+    expect(CHECK_TIMEOUT_MS).toBeLessThan(90_000 / 2);
   });
 
   it('the second RPC is not asked for an answer that is not cached anyway', async () => {
