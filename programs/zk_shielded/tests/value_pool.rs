@@ -53,6 +53,9 @@ mod flush_bound;
 // [T1 pool pass 2, 2026-11-04] the edges the SBF mutation pass showed untested
 #[path = "value_pool/edges.rs"]
 mod edges;
+// S1/N1 (2026-11-30): era 0 opens only under the program's upgrade authority
+#[path = "value_pool/era0_gate.rs"]
+mod era0_gate;
 
 #[path = "../../../v2/vjs/tests/common/mod.rs"]
 #[allow(dead_code)]
@@ -104,11 +107,27 @@ mod code {
     pub const AUTHORITY: u32 = 9139;
 }
 
+// v1 lane program (2026-11-30): the ids the crates declare, not a copy of them. The envelope line pins other ids
+// (23901909, 2026-11-29: zk_shielded 5oHDafYp..., verifier v2 EPxd3hsC...); an Anchor program refuses an instruction
+// sent to an id other than its declare_id, so a copied id ran no test there.
 fn pool_id() -> Address {
-    Address::from_str("GbVM5yvetrSD194Hnn1BXnR56F8ZWNKnij7DoVP9j27c").unwrap()
+    Address::new_from_array(zk_shielded::ID.to_bytes())
 }
 fn verifier_id() -> Address {
-    Address::from_str("DpqfTShwGBKQVe21EDHpg6rxkWsMYVVmbMUuK33nnAJN").unwrap()
+    Address::new_from_array(vp::VERIFIER_V2.to_bytes())
+}
+/// S1/N1 (2026-11-30): the ProgramData account of zk_shielded, the upgradeable loader's PDA of the program id.
+fn programdata_id() -> Address {
+    Address::find_program_address(&[pool_id().as_ref()], &Address::from_str("BPFLoaderUpgradeab1e11111111111111111111111").unwrap()).0
+}
+/// S1/N1: litesvm's add_program writes the ProgramData account of an immutable program; era 0 opens only under the
+/// upgrade authority, so a rig names one there (None: immutable again). Bytes 12 to 45: Option<Pubkey>.
+fn set_upgrade_authority(svm: &mut LiteSVM, who: Option<&Address>) {
+    let pd = programdata_id();
+    let mut acc: Account = svm.get_account(&pd).expect("the ProgramData account of zk_shielded");
+    acc.data[12] = who.is_some() as u8;
+    acc.data[13..45].copy_from_slice(&who.map(|k| k.to_bytes()).unwrap_or([0u8; 32]));
+    svm.set_account(pd, acc).unwrap();
 }
 fn system_id() -> Address {
     Address::from_str("11111111111111111111111111111111").unwrap()
@@ -285,6 +304,8 @@ impl Pool {
         svm.add_program(verifier_id(), &veb).expect("add_program verifier v2");
         let payer = Keypair::new();
         let relayer = Keypair::new_from_array([0x22; 32]);
+        // S1/N1: the payer holds the upgrade authority, so it opens era 0 as before
+        set_upgrade_authority(&mut svm, Some(&payer.pubkey()));
         svm.airdrop(&payer.pubkey(), 100_000_000_000_000).unwrap();
         svm.airdrop(&relayer.pubkey(), 100_000_000_000).unwrap();
         svm.warp_to_slot(10_000);
@@ -457,6 +478,8 @@ impl Pool {
         let mut rem = rem;
         if self.era > 0 {
             rem.push(AccountMeta::new(cfg_pda(self.era - 1), false));
+        } else {
+            rem.push(AccountMeta::new_readonly(programdata_id(), false));
         }
         let s = self.send(&[vp_ix("vp_init_era", &p, rem, &args)], &[])?;
         self.queue = q.pubkey();

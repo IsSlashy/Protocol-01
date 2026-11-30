@@ -2,12 +2,15 @@ import { PublicKey, type Connection } from '@solana/web3.js';
 import { expect, it, vi } from 'vitest';
 import { pdas, ZK_SHIELDED } from '../src/chain/ix';
 import { connectionPoolChain } from '../src/chain/poolChain';
+import { POOL_AUTHORITIES } from '../src/chain/poolAuthority';
 
 it('checks the finalized config pointer in the same bank as the checkpoint and accumulator', async () => {
   const key = (n: number) => new PublicKey(Buffer.alloc(32, n));
   const config = (table: PublicKey) => {
     const b = Buffer.alloc(920);
     b.write('P1V2CFG');
+    // S1/N1: the devnet era 0 authority, which params() requires of this config
+    b.set(new PublicKey(POOL_AUTHORITIES.devnet!.authority).toBytes(), 16);
     b.set(table.toBytes(), 792);
     return { data: b, owner: ZK_SHIELDED };
   };

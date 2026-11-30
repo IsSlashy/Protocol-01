@@ -10,6 +10,7 @@ import { concat, readU64le, u32le, u64le } from '../felt';
 import { C_NOTE, DOORS, F, V_EXIT, V_MIN } from '../constants';
 import { ENVELOPE_FUNDING_DOORS, ENVELOPE_NOTE_CAP } from '../fixedEnvelope';
 import { disc, pdas, ZK_SHIELDED } from './ix';
+export { assertPoolAuthority, configAuthority, expectedPoolAuthority, POOL_AUTHORITIES, PoolAuthorityError, type PoolNetwork } from './poolAuthority';
 
 const w = (pubkey: PublicKey): AccountMeta => ({ pubkey, isSigner: false, isWritable: true });
 const r = (pubkey: PublicKey): AccountMeta => ({ pubkey, isSigner: false, isWritable: false });
@@ -39,11 +40,20 @@ export function createOwned(payer: PublicKey, account: PublicKey, space: number,
   return SystemProgram.createAccount({ fromPubkey: payer, newAccountPubkey: account, lamports, space, programId: ZK_SHIELDED });
 }
 
-/** pauseCommitment: SHA-256(tag || pause head || brake head) of the era's two hash chains (D7, 2026-11-04; chain/brake.ts pauseCommit) */
+/** The upgradeable loader (loader v3) and a program's ProgramData account, the loader's PDA of the program id. */
+export const LOADER_V3 = new PublicKey('BPFLoaderUpgradeab1e11111111111111111111111');
+export const programDataAddress = (program: PublicKey = ZK_SHIELDED): PublicKey => PublicKey.findProgramAddressSync([program.toBytes()], LOADER_V3)[0];
+
+/**
+ * pauseCommitment: SHA-256(tag || pause head || brake head) of the era's two hash chains (D7, 2026-11-04; chain/brake.ts pauseCommit).
+ * S1/N1 (2026-11-30): era 0 names the program's ProgramData account and `authority` must be the program's upgrade
+ * authority; a later era names the previous era's config (`prevConfig`) and `authority` must be that era's authority.
+ */
 export function vpInitEra(authority: PublicKey, era: bigint, params: bigint[], pauseCommitment: Uint8Array, rows: number, queue: PublicKey, cptable: PublicKey, prevConfig?: PublicKey, depositFeeBps = 0n): TransactionInstruction {
   if (params.length !== 32 || pauseCommitment.length !== 32) throw new Error('params: 32 u64, pause commitment: 32 bytes');
+  if ((era === 0n) !== (prevConfig === undefined)) throw new Error('era 0 names no previous config; a later era names the config of the era before it');
   const keys = [s(authority), w(pdas.config(era)), w(pdas.vault(era)), w(pdas.pot(era)), w(pdas.acc(era)), w(queue), w(cptable), r(SystemProgram.programId)];
-  if (prevConfig) keys.push(w(prevConfig));
+  keys.push(prevConfig ? w(prevConfig) : r(programDataAddress()));
   return new TransactionInstruction({ programId: ZK_SHIELDED, keys, data: Buffer.from(concat(disc('vp_init_era'), u64le(era), ...params.map(u64le), pauseCommitment, u64le(BigInt(rows)), u64le(depositFeeBps))) });
 }
 

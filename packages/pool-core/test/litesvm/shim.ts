@@ -21,6 +21,7 @@ import { AddressLookupTableAccount, ComputeBudgetProgram, PublicKey, Transaction
 import { appendFileSync } from 'node:fs';
 import { expect } from 'vitest';
 import { namedCuLimit, txKind, type IxLike } from '../../src/chain/cuLimits.js';
+import { LOADER_V3, programDataAddress } from '../../src/chain/admin.js';
 
 export interface BridgeIx { p: string; a: [string, boolean, boolean][]; d: string }
 export interface ExecResult { ok: boolean; err?: string; logs: string[]; cu: number; slot: number; unix: number; preBalances?: number[]; postBalances?: number[] }
@@ -59,6 +60,21 @@ export class Bridge {
     return { ...r, data: Uint8Array.from(Buffer.from(r.data, 'base64')) };
   }
   close() { this.proc.kill(); }
+}
+
+/**
+ * S1/N1 (2026-11-30): litesvm's add_program writes the ProgramData account of an immutable program (no upgrade
+ * authority), and the pool opens era 0 only under its upgrade authority: name `who` there (null: immutable again).
+ * Bytes 12 to 45 of the account: the Option<Pubkey> of UpgradeableLoaderState::ProgramData.
+ */
+export async function setUpgradeAuthority(bridge: Bridge, program: PublicKey, who: PublicKey | null): Promise<void> {
+  const pd = programDataAddress(program);
+  const a = await bridge.get(pd);
+  if (!a || a.owner !== LOADER_V3.toBase58() || a.data.length < 45) throw new Error(`no ProgramData account for ${program.toBase58()}`);
+  const d = Uint8Array.from(a.data);
+  d[12] = who ? 1 : 0;
+  d.set(who ? who.toBytes() : new Uint8Array(32), 13);
+  await bridge.call('set_account', { key: pd.toBase58(), lamports: a.lamports, owner: a.owner, data: Buffer.from(d).toString('base64') });
 }
 
 interface Landed extends Pick<ExecResult, 'preBalances' | 'postBalances'> { sig: string; slot: number; unix: number; ok: boolean; err?: string; logs: string[]; keys: string[]; legacy: unknown | null; fee: number; v1?: unknown | null; cu?: number; kind?: string; limit?: number | null; ixs?: BridgeIx[]; bytes?: number | null }

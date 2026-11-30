@@ -71,7 +71,7 @@ afterAll(async () => { await W?.close(); });
 describe('v1 transactions in the open epoch (litesvm, real programs, fix-2026-10-11 D2)', () => {
   it('a junk v1 transaction and a v1 vp_vjs: the polled wallet feed sees the landing, the next flow in the epoch lands', async () => {
     // the payer follows its landing on the polled feed, as the app does over the read route
-    const polled = () => ({ ...connectionPoolChain(W.conn, ERA, { pollLogsMs: 100, idleCheckMs: 20 }), clock: async () => ({ slot: BigInt(W.slot), unixTs: W.unix }) });
+    const polled = () => ({ ...connectionPoolChain(W.conn, ERA, { pollLogsMs: 100, idleCheckMs: 20, authority: W.operator.publicKey }), clock: async () => ({ slot: BigInt(W.slot), unixTs: W.unix }) });
     const A = await walletWithNote(W, 1_000_000_000n, { chain: polled });
     const C = await walletWithNote(W, 1_000_000_000n, { chain: polled });
     const B = makeWallet(W);

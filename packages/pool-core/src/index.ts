@@ -25,6 +25,8 @@ export { moveAmount } from './moveAmount';
 // option d (wallet-2026-11-04): what a one-time deposit key is funded with, as a Solana Pay request
 export * from './oneTimeDeposit';
 export { connectionPoolChain, observedSlotMs, paramsFromConfig } from './chain/poolChain';
+// S1/N1 (2026-11-30): the config authority each deployment must carry (fails closed where none is set)
+export { assertPoolAuthority, configAuthority, expectedPoolAuthority, POOL_AUTHORITIES, PoolAuthorityError, type PoolNetwork } from './chain/poolAuthority';
 export * from './envelope';
 export * from './claim';
 export * from './linkFloor';

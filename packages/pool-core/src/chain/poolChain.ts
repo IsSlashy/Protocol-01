@@ -14,6 +14,7 @@ import { pdas, ZK_SHIELDED } from './ix';
 import type { PoolParams } from '../constants';
 import type { PoolChain } from '../wallet/types';
 import { rawRpcOfConnection, readTxLogs, type RawRpcCall } from './txLogs';
+import { assertPoolAuthority, expectedPoolAuthority } from './poolAuthority';
 
 export const SLOT_MS = 400;
 
@@ -141,9 +142,15 @@ function checkpointFrom(b: Uint8Array, n: bigint) {
   return { tree: dv.getUint32(offset, true), count: dv.getUint32(offset + 4, true), slot: readU64le(b, offset + 8), root: b.slice(offset + 32, offset + 64) };
 }
 
-export function connectionPoolChain(conn: Connection, era: bigint, o: { pollLogsMs?: number; idleCheckMs?: number; raw?: RawRpcCall } = {}): PoolChain {
+/**
+ * o.authority (S1/N1, 2026-11-30): the config authority this pool must carry; by default the entry of
+ * chain/poolAuthority.ts for its config account. params() refuses a config the program does not own or that names
+ * another authority, so the wallet never reads the profile of such a pool (no entry: always refused).
+ */
+export function connectionPoolChain(conn: Connection, era: bigint, o: { pollLogsMs?: number; idleCheckMs?: number; raw?: RawRpcCall; authority?: PublicKey } = {}): PoolChain {
   let tableHint: PublicKey | undefined;
   const configKey = pdas.config(era);
+  const authority = o.authority ?? expectedPoolAuthority(configKey);
   const accumulatorKey = pdas.acc(era);
   async function finalizedTableKey() {
     const c = await conn.getAccountInfo(configKey, 'finalized');
@@ -154,6 +161,8 @@ export function connectionPoolChain(conn: Connection, era: bigint, o: { pollLogs
     async params() {
       const a = await conn.getAccountInfo(configKey, 'confirmed');
       if (!a) throw new Error('v2 config missing');
+      if (!a.owner.equals(ZK_SHIELDED)) throw new Error('v2 config not owned by the pool program');
+      assertPoolAuthority(configKey, a.data, authority);
       const params = paramsFromConfig(a.data);
       tableHint = a.data.length >= 824 ? new PublicKey(a.data.subarray(792, 824)) : undefined;
       return params;

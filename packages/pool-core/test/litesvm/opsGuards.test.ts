@@ -9,7 +9,7 @@ import { createHash, randomBytes } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { Keypair, type TransactionInstruction } from '@solana/web3.js';
-import { Bridge, type ExecResult } from './shim.js';
+import { Bridge, setUpgradeAuthority, type ExecResult } from './shim.js';
 import { createOwned, cptableBytes, launchParams, QUEUE_BYTES, vpInitEra } from '../../src/chain/admin.js';
 import { pdas, ZK_SHIELDED } from '../../src/chain/ix.js';
 import { u64le } from '../../src/felt.js';
@@ -62,6 +62,7 @@ beforeAll(async () => {
   bridge = new Bridge(need('P01_LITESVM_BRIDGE'));
   await bridge.call('add_program', { program: ZK_SHIELDED.toBase58(), path: need('P01_ZK_SO') });
   await bridge.call('airdrop', { to: op.publicKey.toBase58(), lamports: 100_000_000_000 });
+  await setUpgradeAuthority(bridge, ZK_SHIELDED, op.publicKey); // S1/N1: era 0 opens under the upgrade authority
   await setClock(T2026);
   const q = Keypair.generate();
   const c = Keypair.generate();

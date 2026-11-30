@@ -128,7 +128,27 @@ fn all_zero(d: &[u8]) -> bool {
 
 // ------------------------------------------------------------------ init_era
 
-/// rem: [config, vault, pot, acc, queue, cptable, system, (previous era's config when era > 0)]
+/// The upgradeable loader (loader v3). A constant of its own: solana_program's module for it is deprecated since 2.3.
+pub const LOADER_V3: Pubkey = pubkey!("BPFLoaderUpgradeab1e11111111111111111111111");
+/// Bytes of a ProgramData account before its ELF: bincode of UpgradeableLoaderState::ProgramData, a u32 tag (3), the
+/// slot of the last deployment (u64), then Option<Pubkey> (one tag byte, 1 = Some, and the key; zeros under None).
+pub const PROGRAMDATA_META: usize = 45;
+
+/// S1/N1 (2026-11-30): era 0 has no previous era whose authority could sign for it, so only the program's upgrade
+/// authority opens it. `programdata` must be this program's ProgramData account (the loader's PDA of the program id,
+/// owned by the loader) and must name the signer as its upgrade authority. An immutable program (no upgrade
+/// authority) or a program under another loader cannot open era 0.
+fn chk_upgrade_authority(signer: &Ai, programdata: &Ai) -> Result<()> {
+    let (key, _) = Pubkey::find_program_address(&[crate::ID.as_ref()], &LOADER_V3);
+    require!(programdata.key == &key && programdata.owner == &LOADER_V3, VpError::Account);
+    let d = programdata.try_borrow_data()?;
+    require!(d.len() >= PROGRAMDATA_META && d[0..4] == 3u32.to_le_bytes(), VpError::Account);
+    require!(d[12] == 1 && &d[13..PROGRAMDATA_META] == signer.key.as_ref(), VpError::Authority);
+    Ok(())
+}
+
+/// rem: [config, vault, pot, acc, queue, cptable, system, then era 0: the program's ProgramData account (S1/N1), signer
+/// = its upgrade authority; era > 0: the previous era's config, signer = its authority]
 /// `pause_commitment` = pause_commit(pause_head, brake_head) of the era's two hash chains (D7, 2026-11-04),
 /// computed off-chain; the program cannot check it (only the heads' holders can open it later).
 pub fn init_era<'info>(signer: &Ai<'info>, rem: &[Ai<'info>], era: u64, params: [u64; N_PARAMS], pause_commitment: [u8; 32], rows: u64, deposit_fee_bps: u64) -> Result<()> {
@@ -146,6 +166,8 @@ pub fn init_era<'info>(signer: &Ai<'info>, rem: &[Ai<'info>], era: u64, params: 
         let mut pd = prev.try_borrow_mut_data()?;
         require!(stored_key(&pd, C_AUTH) == *signer.key, VpError::Authority);
         wr(&mut pd, C_CLOSED, 1);
+    } else {
+        chk_upgrade_authority(signer, rem.get(7).ok_or(error!(VpError::Account))?)?;
     }
     create_pda(signer, config, system, &[S_CFG, &eb], CFG_SIZE)?;
     create_pda(signer, vault, system, &[S_VLT, &eb], VLT_SIZE)?;

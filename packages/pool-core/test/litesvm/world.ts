@@ -5,7 +5,7 @@
  * mirror run as createService over the local RPC (test/litesvm/shim.ts).
  */
 import { AddressLookupTableProgram, Connection, Keypair, PublicKey, Transaction, type TransactionInstruction } from '@solana/web3.js';
-import { Bridge, startShim, type BridgeIx, type Shim } from './shim.js';
+import { Bridge, setUpgradeAuthority, startShim, type BridgeIx, type Shim } from './shim.js';
 import { createOwned, cptableBytes, headTree, launchParams, NFT_BYTES, QUEUE_BYTES, queueState, treesOf, vpCheckpoint, vpFlush, vpInitEra, vpOpenTree } from '../../src/chain/admin.js';
 import { pdas, poolLookupAddresses, vpDeposit, vpDepositEnvelope, VERIFIER_V2, ZK_SHIELDED } from '../../src/chain/ix.js';
 import { readU64le } from '../../src/felt.js';
@@ -64,6 +64,8 @@ export async function startWorld(o: { alt?: boolean; claims?: boolean; operatorB
   const relayerKey = Keypair.generate();
   await bridge.call('airdrop', { to: operator.publicKey.toBase58(), lamports: 1_000_000_000_000 });
   await bridge.call('airdrop', { to: relayerKey.publicKey.toBase58(), lamports: 100_000_000_000 });
+  // S1/N1 (2026-11-30): era 0 opens only under the program's upgrade authority; the operator holds it here
+  await setUpgradeAuthority(bridge, ZK_SHIELDED, operator.publicKey);
   const rent = async (n: number) => (await bridge.call<{ lamports: number }>('rent', { len: n })).lamports;
 
   const wd: World = {
@@ -112,7 +114,8 @@ export async function startWorld(o: { alt?: boolean; claims?: boolean; operatorB
       return wd.sendWire(ixs, [who]);
     },
     chain() {
-      const base = connectionPoolChain(conn, ERA);
+      // S1/N1: the operator is this pool's config authority (the client table names the devnet one)
+      const base = connectionPoolChain(conn, ERA, { authority: operator.publicKey });
       return { ...base, clock: async () => ({ slot: BigInt(wd.slot), unixTs: wd.unix }) };
     },
     async close() { await shim.close(); },

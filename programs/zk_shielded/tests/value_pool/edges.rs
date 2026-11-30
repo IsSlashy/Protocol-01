@@ -109,8 +109,9 @@ impl Pool {
             AccountMeta::new(*cpt, false),
             AccountMeta::new_readonly(system_id(), false),
         ];
-        if let Some(p) = prev {
-            rem.push(AccountMeta::new(p, false));
+        match prev {
+            Some(p) => rem.push(AccountMeta::new(p, false)),
+            None => rem.push(AccountMeta::new_readonly(programdata_id(), false)),
         }
         vp_ix("vp_init_era", &self.payer.pubkey(), rem, &args)
     }
