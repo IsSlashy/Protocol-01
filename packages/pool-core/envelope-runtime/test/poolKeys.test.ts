@@ -12,14 +12,15 @@ import { ed25519 } from '@noble/curves/ed25519.js';
 import { F, LAMPORTS_PER_SOL as SOL } from '../src/constants';
 import { ENVELOPE_FUNDING_DOORS, ENVELOPE_NOTE_CAP } from '../src/fixedEnvelope';
 import { betaI, betaStatic, depI, depositKeySeed, deriveKeys, msFromWords, newMasterSecret, poolSecret, reqI, wordsOf } from '../src/keys';
-import { decodeRequest, depositX, encodeRequest, LEGACY_REQUEST_VERSION } from '../src/notes';
+import { decodeRequest, depositX, encodeRequest, LEGACY_REQUEST_VERSION, requestTag } from '../src/notes';
 import { decodeStatic, encodeStatic, staticKeys } from '../src/staticAddr';
 import { scanEvents } from '../src/wallet/scan';
 import type { DepositSigner } from '../src/wallet/types';
 import { platformCsprng, randomBytes } from '../../src/rng';
 import { NoteHashes as ClassicHashes } from '../../src/hashes';
 import * as ck from '../../src/keys';
-import { depositX as classicDepositX } from '../../src/notes';
+import { depositX as classicDepositX, requestTag as classicRequestTag } from '../../src/notes';
+import { fromHex } from '../../src/felt';
 import { encodeStatic as classicEncodeStatic, staticKeys as classicStaticKeys } from '../../src/staticAddr';
 import { loadV2WasmNode } from '../../src/prover/nodeWasm';
 import { h, makeWallet } from './fixture';
@@ -31,8 +32,15 @@ const signerAddress = (seed: Uint8Array) => new PublicKey(ed25519.getPublicKey(s
 const D = [1, 2, 3, 4, 5];
 const I = Array.from({ length: 12 }, (_, k) => BigInt(k));
 
-/** what the classic wallet hands out for these words (packages/pool-core/src and its own WASM), first addresses and indices */
-function classicValues(words: string[]): Map<string, string> {
+/** where an envelope note sits (leaf index, tree, era, rho) and the first nullifier of a payment that carries records */
+type At = { nf1: Uint8Array; rho: Uint8Array; idx: bigint; g: bigint; era: bigint };
+
+/**
+ * what the classic wallet hands out for these words (packages/pool-core/src and its own WASM), first addresses and
+ * indices: also the nullifier deposit i would have at the envelope note's very position, and the tag of request i in
+ * a record of the same payment (the same nf_1)
+ */
+function classicValues(words: string[], at: At): Map<string, string> {
   const ch = new ClassicHashes(loadV2WasmNode());
   const ms = ck.msFromWords(words);
   const nk = ch.nk(ck.deriveKeys(ms).sk);
@@ -43,9 +51,13 @@ function classicValues(words: string[]): Map<string, string> {
   }
   for (const i of I) {
     const { psi, r } = ck.depI(ms, i);
-    out.set(hex(classicDepositX(ch, nk, 0n, ck.betaI(ms, i), psi, r).x), `deposit${i}.x`);
-    out.set(hex(ch.owner(nk, 0n, ck.betaI(ms, i))), `request${i}.o`);
-    out.set(hex(ck.reqI(ms, i)), `request${i}.S`);
+    const beta = ck.betaI(ms, i);
+    out.set(hex(classicDepositX(ch, nk, 0n, beta, psi, r).x), `deposit${i}.x`);
+    out.set(hex(ch.nullifier(nk, beta, at.rho, psi, at.idx, at.g, at.era)), `deposit${i}.nf`);
+    out.set(hex(ch.owner(nk, 0n, beta)), `request${i}.o`);
+    const S = ck.reqI(ms, i);
+    out.set(hex(S), `request${i}.S`);
+    out.set(hex(classicRequestTag(S.subarray(0, 32), at.nf1, 0, 0)), `request${i}.tag`);
   }
   return out;
 }
@@ -91,16 +103,10 @@ describe('D76: the envelope pool draws its keys from its own secret', () => {
     const { words } = await o.wal.create({ mode: 'recoverable' });
     const ms = msFromWords(words);
     const nk = h.nk(deriveKeys(ms).sk);
-    const classic = classicValues(words);
-    // the link v1-code measured: the envelope primitives over the words' secret give the classic values
-    expect(classic.get(hex(h.owner(nk, 1n, betaStatic(ms, 1))))).toBe('static1.o');
-    expect(classic.get(hex(staticKeys(ms, 1).pk))).toBe('static1.pk');
-    const d0 = depI(ms, 0n);
-    expect(classic.get(hex(depositX(h, nk, 0n, betaI(ms, 0n), d0.psi, d0.r).x))).toBe('deposit0.x');
-    expect(classic.get(hex(reqI(ms, 0n)))).toBe('request0.S');
 
     // what the wallet hands out now, through its own API
     const got = new Map<string, string>();
+    const nf1 = randomBytes(platformCsprng, 32);
     for (let k = 0; k < 3; k++) {
       const a = decodeStatic((await o.wal.staticAddress()).text);
       got.set(`static${a.d}.o`, hex(a.o));
@@ -110,8 +116,29 @@ describe('D76: the envelope pool draws its keys from its own secret', () => {
       const q = decodeRequest((await o.wal.createRequest({ amountLamports: SOL })).text);
       got.set(`request${k}.o`, hex(q.o));
       got.set(`request${k}.S`, hex(q.S));
+      // the tag a payer puts in its record for this request, in a payment of first nullifier nf_1
+      got.set(`request${k}.tag`, hex(requestTag(q.S.subarray(0, 32), nf1, 0, 0)));
     }
     await o.wal.deposit(SOL, plainSigner(w, (x) => got.set('deposit.x', hex(x))));
+    // the deposit lands: its note's nullifier is public once the note is spent
+    w.sim.endEpoch();
+    w.setClock(w.sim.unixTs);
+    await o.wal.sync();
+    const note = o.wal.vault().all().find((e) => e.type === 'note');
+    expect(note?.data.nf).toMatch(/^[0-9a-f]{64}$/);
+    got.set('deposit.nf', note!.data.nf);
+    const at: At = { nf1, rho: fromHex(note!.data.rho), idx: BigInt(note!.data.idx), g: BigInt(note!.data.g), era: BigInt(note!.data.era) };
+    const classic = classicValues(words, at);
+    // the link v1-code measured: the envelope primitives over the words' secret give the classic values, the nullifier
+    // of a same-index note at the same position and the request tag of the same payment included
+    expect(classic.get(hex(h.owner(nk, 1n, betaStatic(ms, 1))))).toBe('static1.o');
+    expect(classic.get(hex(staticKeys(ms, 1).pk))).toBe('static1.pk');
+    const d0 = depI(ms, 0n);
+    expect(classic.get(hex(depositX(h, nk, 0n, betaI(ms, 0n), d0.psi, d0.r).x))).toBe('deposit0.x');
+    expect(classic.get(hex(reqI(ms, 0n)))).toBe('request0.S');
+    expect(classic.get(hex(requestTag(reqI(ms, 0n).subarray(0, 32), nf1, 0, 0)))).toBe('request0.tag');
+    const d3 = depI(ms, 3n);
+    expect(classic.get(hex(h.nullifier(nk, betaI(ms, 3n), at.rho, d3.psi, at.idx, at.g, at.era)))).toBe('deposit3.nf');
     await o.wal.vault().restoreTest();
     // a one-time deposit key, drawn by the core for one deposit (the page closes before its funding: it stays pending)
     w.setClock(w.clock() + 7_200);
@@ -129,7 +156,7 @@ describe('D76: the envelope pool draws its keys from its own secret', () => {
     await expect(o.wal.deposit(2n * SOL, oneTime)).rejects.toThrow(/page closed/);
     expect(bound).toHaveLength(1);
     got.set('signer', bound[0].address);
-    expect(got.size).toBe(14);
+    expect(got.size).toBe(18);
 
     const legacy = legacySigners(ms);
     const same = [...got].filter(([, v]) => classic.has(v) || legacy.has(v)).map(([k, v]) => `${k}=${classic.get(v) ?? legacy.get(v)}`);
