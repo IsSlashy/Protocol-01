@@ -194,7 +194,7 @@ const fr: Translations = {
     cardKemLabel: 'Encapsulation de clé',
     cardKemNote: 'Adresses furtives hybrides. La moitié fondée sur les réseaux suit FIPS 203 ; les deux moitiés sont dérivées de la clé Ed25519 du portefeuille.',
     cardStatusLabel: 'État',
-    cardStatusNote: 'Déployé et en fonctionnement. Il n’existe aucun déploiement sur le mainnet, et la v1 n’ira pas sur mainnet.',
+    cardStatusNote: 'Déployé et en fonctionnement. Il n’existe aucun déploiement sur le mainnet ; le pool v1 d’origine reste sur le devnet en solution de repli.',
     cardAuditLabel: 'Audits',
     cardAuditValue: 'Interne uniquement',
     cardAuditNote: 'Un audit interne, assisté par IA : 79 constats confirmés, dont 1 critique. Pas encore d’audit externe (README.md, Security status).',
@@ -202,7 +202,7 @@ const fr: Translations = {
     projectNoteInterest: 'Choisir un centre d’intérêt étiquette l’enregistrement, cela ne réserve aucune version. Les téléchargements bêta de l’extension sont en pause, et un retrait complet ne peut pas aboutir sur un téléphone aujourd’hui : la version installée embarque un prouveur plus ancien que le vérifieur déployé.',
     roadmapLink: 'Les deux sont sur la feuille de route, et aucun n’a de date.',
     admissionTitle: 'À lire avant de vous inscrire',
-    admissionBody: 'Styx v2 tourne sur le devnet Solana depuis le 2026-10-07. SOL de test, aucun fonds réel. Pas d’audit externe. La v1 reste sur le devnet en solution de repli et n’ira pas sur le mainnet. Sur un pool calme, l’heure et le montant peuvent encore trahir un paiement.',
+    admissionBody: 'Styx v2 tourne sur le devnet Solana depuis le 2026-10-07. SOL de test, aucun fonds réel. Pas d’audit externe. Le pool v1 d’origine reste sur le devnet en solution de repli. Sur un pool calme, l’heure et le montant peuvent encore trahir un paiement.',
   },
 
   // \u2500\u2500 Footer \u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500
@@ -1113,7 +1113,7 @@ const fr: Translations = {
   // ── Pages de contenu : la ligne d'état devnet ───────────
   contentStatus: {
     tag: 'Devnet uniquement',
-    body: 'SOL de test, aucun fonds réel. Pas d’audit externe, et la v1 n’ira pas sur mainnet.',
+    body: 'SOL de test, aucun fonds réel. Pas d’audit externe. Le pool v1 d’origine reste sur le devnet en solution de repli.',
   },
 
   // ── Founder ─────────────────────────────────────────────

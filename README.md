@@ -292,7 +292,8 @@ what the partner must disclose to its users. Those are for counsel.
 
 This section is about the original v1 pool, not V1 fixed envelopes. The original v1 pool moved fixed notes of 0.1, 1 or 10 SOL (earlier 1 SOL only) through the same `zk_shielded` program and the v1 verifier.
 It stays on devnet as the fallback: v1 notes you hold count in your v2 balance and move into v2 when a send needs them.
-Notes of the closed 100, 500 and 1,000 SOL pools cannot move. v1 will not go to mainnet. Its internal, AI-assisted
+Notes of the closed 100, 500 and 1,000 SOL pools cannot move. The original v1 pool stays on devnet as a fallback
+(founder decision, 2026-10-06); mainnet is for V1 fixed envelopes (D78, 2026-11-30). Its internal, AI-assisted
 audit reported 79 confirmed findings, one critical; its full leak list is [`docs/LEAK-LEDGER.md`](docs/LEAK-LEDGER.md)
 (in French), its paper [`docs/WHITEPAPER.md`](docs/WHITEPAPER.md).
 

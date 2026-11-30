@@ -1,4 +1,6 @@
 import { describe, expect, it } from 'vitest';
+import { readFileSync } from 'node:fs';
+import path from 'node:path';
 import en from '@/i18n/en';
 import fr from '@/i18n/fr';
 
@@ -147,6 +149,20 @@ describe('fixed envelopes and v2 parked (D72, D73, 2026-11-30)', () => {
       expect(en.v2.send[k], k).toMatch(/Styx runs both\./);
       expect(fr.v2.send[k], k).toMatch(/Styx exploite les deux\./);
     }
+  });
+
+  it('names the original v1 pool wherever a visitor reads about v1 and mainnet, since V1 now names the envelopes (D78)', () => {
+    const lines = [
+      en.waitlist.cardStatusNote, en.waitlist.admissionBody, en.contentStatus.body, en.v2site.explorer.v1.lede,
+      fr.waitlist.cardStatusNote, fr.waitlist.admissionBody, fr.contentStatus.body, fr.v2site.explorer.v1.lede,
+    ];
+    for (const s of lines) {
+      expect(s).toMatch(/[Tt]he original v1 pool stays (deployed )?on devnet as a fallback|[Ll]e pool v1 d’origine reste (déployé )?sur le devnet en (solution de repli|secours)/);
+      expect(s).not.toMatch(/v1 will not go to mainnet|v1 never goes to mainnet|n’ira (pas|jamais) sur (le )?mainnet/);
+    }
+    const pitch = readFileSync(path.resolve(__dirname, '../../app/demo/pitch/page.tsx'), 'utf8');
+    expect(pitch).not.toMatch(/v1 will not go to mainnet/);
+    expect(pitch).toMatch(/the original v1 pool stays on devnet as a fallback/);
   });
 
   it('the envelope screens no longer describe a privacy check that holds every send', () => {

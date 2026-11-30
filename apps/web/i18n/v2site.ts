@@ -270,7 +270,7 @@ export const v2SiteEn = {
     v1: {
       badge: 'V1 (FALLBACK)',
       title: 'v1, the fallback',
-      lede: 'v1 stays deployed on devnet as the fallback and will not go to mainnet. Its figures, pools and circuits below are read and shown as before.',
+      lede: 'The original v1 pool stays deployed on devnet as a fallback. Its figures, pools and circuits below are read and shown as before.',
     },
   },
   changelog: {
@@ -535,7 +535,7 @@ export const v2SiteFr: typeof v2SiteEn = {
     v1: {
       badge: 'V1 (SECOURS)',
       title: 'La v1, en secours',
-      lede: 'La v1 reste déployée sur le devnet en secours et n’ira pas sur le mainnet. Ses chiffres, ses pools et ses circuits ci-dessous sont lus et affichés comme avant.',
+      lede: 'Le pool v1 d’origine reste déployé sur le devnet en secours. Ses chiffres, ses pools et ses circuits ci-dessous sont lus et affichés comme avant.',
     },
   },
   changelog: {
