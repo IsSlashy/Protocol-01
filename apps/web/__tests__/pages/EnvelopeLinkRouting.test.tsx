@@ -2,16 +2,17 @@
  * Review F7 (2026-11-30): a shared payment opens in the wallet of its pool. The envelope wallet's claim links carry
  * format 3 (sealed claims are envelope only), its Styx addresses and requests version 2, and its own share URLs say
  * ?pool=envelope; links of the previous wallet keep the old bytes and still open the previous wallet. Before this,
- * /claim opened every link in the previous wallet, /app sent every payment fragment there, and the previous wallet's
- * words option opened the envelope one.
+ * /claim, /pay and /app opened every link in the previous wallet, and the previous wallet's words option opened the
+ * envelope one; with the new byte alone, /pay would show an envelope address or request as damaged, a short link's too.
  */
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import en from '@/i18n/en';
 import { encodeRequest as classicRequest } from '../../../../packages/pool-core/src/notes';
 import { encodeStatic as classicStatic } from '../../../../packages/pool-core/src/staticAddr';
 import { encodeRequest, encodeStatic, REQUEST_VERSION } from '@protocol-01/pool-core/envelope';
 import { claimLinkPool, fragmentPool, payTextPool } from '@/lib/pay-v2/linkPool';
+import { KEPT_PAY } from '@/lib/pay-v2/keptFragment';
 import { payLinkFromUrl, payShareUrl } from '@/envelope-runtime/lib/pay-v2/payLink';
 import { readClaimLink } from '@/envelope-runtime/lib/pay-v2/claimLink';
 import { readClaimLink as classicReadClaimLink } from '@/lib/pay-v2/claimLink';
@@ -219,20 +220,29 @@ describe('/claim: the button opens the wallet of the link', () => {
   });
 });
 
-describe('/pay: an envelope address or request goes to the envelope entrance', () => {
-  async function mount(hash: string) {
-    window.history.replaceState(null, '', `/pay${hash}`);
+describe('/pay: an envelope address or request is paid from the envelope entrance', () => {
+  async function mount(hash: string, kept?: string) {
+    window.history.replaceState(kept ? { [KEPT_PAY]: kept } : null, '', `/pay${hash}`);
     const forward = vi.fn();
     const { default: PayLanding } = await import('@/app/pay/PayLanding');
     render(<PayLanding forward={forward} />);
     return forward;
   }
 
-  it('forwards an envelope one with its fragment', async () => {
-    for (const hash of [`#address=${ENVELOPE_ADDRESS}`, `#request=${ENVELOPE_REQUEST}`]) {
-      const forward = await mount(hash);
-      expect(forward).toHaveBeenCalledWith(`/app?pool=envelope${hash}`);
+  it('an envelope one: read with the envelope decoders, its button opens the envelope entrance', async () => {
+    for (const [kind, text] of [['address', ENVELOPE_ADDRESS], ['request', ENVELOPE_REQUEST]] as const) {
+      const forward = await mount(`#${kind}=${text}`);
+      expect(forward).not.toHaveBeenCalled();
+      expect(await screen.findByTestId('pay-connect')).toHaveAttribute('href', `/app?pool=envelope#${kind}=${text}`);
+      cleanup();
     }
+  });
+
+  it('opened from a short link (/r keeps it in the tab entry, not in the address): the same, with nothing in the address', async () => {
+    const forward = await mount('', `#address=${ENVELOPE_ADDRESS}`);
+    expect(forward).not.toHaveBeenCalled();
+    expect(await screen.findByTestId('pay-connect')).toHaveAttribute('href', `/app?pool=envelope#address=${ENVELOPE_ADDRESS}`);
+    expect(window.location.hash).toBe('');
   });
 
   it("keeps the previous wallet's own page for one of its links", async () => {

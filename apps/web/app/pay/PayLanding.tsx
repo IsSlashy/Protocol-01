@@ -6,11 +6,26 @@ import { useLocale, useT } from "@/i18n";
 import StyxScene from "../_styx/StyxScene";
 import { formatSol } from "@/lib/pay-v2/amount";
 import { appPayPath, payLinkExpired, readPayFragment, type PayLink } from "@/lib/pay-v2/payLink";
+// the envelope reader takes both bytes: an envelope address or request (version 2) and one of before (version 1)
+import { readPayFragment as readEnvelopePayFragment } from "@/envelope-runtime/lib/pay-v2/payLink";
 import { KEPT_PAY, keepInEntry, keptInEntry } from "@/lib/pay-v2/keptFragment";
 import { fragmentPool } from "@/lib/pay-v2/linkPool";
 
 /** a fragment that names a payment; anything else (none, "#app", the skip link) is not a payment link */
 const PAY_FRAGMENT = /^#(request|address)=/;
+
+/**
+ * Review F7 (2026-11-30): the link's own byte names its pool. An envelope address or request is read with the envelope
+ * wallet's decoders and paid from the envelope entrance (/app?pool=envelope, where the payer picks Phantom or the
+ * words); one of the previous wallet is read and paid there, as before.
+ */
+type ShownLink = PayLink & { envelope: boolean };
+function readFragment(hash: string): ShownLink | null {
+  const envelope = fragmentPool(hash) === "envelope";
+  const link = envelope ? readEnvelopePayFragment(hash) : readPayFragment(hash);
+  return link && { ...link, envelope };
+}
+const payPath = (link: ShownLink) => (link.envelope ? `/app?pool=envelope#${link.kind}=${link.text}` : appPayPath(link));
 
 /**
  * The /pay page's content: the link read from the fragment, here in the browser, with the core's decoders. Then the
@@ -27,22 +42,17 @@ export default function PayLanding({ forward }: { forward?: (url: string) => voi
   const t = useT();
   const { locale } = useLocale();
   // undefined until the fragment has been read (after hydration), then the payment or null (damaged)
-  const [link, setLink] = useState<PayLink | null | undefined>(undefined);
+  const [link, setLink] = useState<ShownLink | null | undefined>(undefined);
 
   useEffect(() => {
     const take = (hash: string) => {
       keepInEntry(KEPT_PAY, hash);
-      setLink(readPayFragment(hash));
+      setLink(readFragment(hash));
     };
     const hash = window.location.hash;
-    // review F7 (2026-11-30): an envelope address or request goes to the envelope entrance, never to the previous wallet
-    if (fragmentPool(hash) === "envelope") {
-      (forward ?? ((url: string) => window.location.replace(url)))(`/app?pool=envelope${hash}`);
-      return;
-    }
     const kept = keptInEntry(KEPT_PAY);
     if (PAY_FRAGMENT.test(hash)) take(hash);
-    else if (!hash && kept && PAY_FRAGMENT.test(kept)) setLink(readPayFragment(kept));
+    else if (!hash && kept && PAY_FRAGMENT.test(kept)) setLink(readFragment(kept));
     else {
       (forward ?? ((url: string) => window.location.replace(url)))(`/app${hash}`);
       return;
@@ -89,7 +99,7 @@ export default function PayLanding({ forward }: { forward?: (url: string) => voi
         </p>
         <div className="styx-btn-row styx-claim-actions">
           {/* a plain navigation: the payment rides in the fragment, which the request for /app does not carry */}
-          <a href={appPayPath(link)} className="styx-btn styx-claim-button" data-testid="pay-connect">
+          <a href={payPath(link)} className="styx-btn styx-claim-button" data-testid="pay-connect">
             {t("v2.payPage.button")}
           </a>
         </div>
