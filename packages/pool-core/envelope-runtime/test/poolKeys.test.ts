@@ -196,6 +196,15 @@ describe('D76: the envelope pool draws its keys from its own secret', () => {
     const hits = await scanEvents(h, wal.nk, wal.vault, [], 0n, { pool: new Uint8Array(32), keys: [key(wrong), key(right)] });
     expect(hits.map((x) => [x.kind, x.v])).toEqual([['received', SOL]]);
     expect(wal.vault.get(`note:${hex(cm)}`)?.data.beta).toBe(hex(right));
+    expect(wal.vault.get('sdet:1')?.data.noteId).toBe(`note:${hex(cm)}`);
+    // the other order: the blind that checks first, then one that does not
+    const other = makeWallet();
+    const cm2 = h.leaf(SOL, 0n, 0n, rho, h.noteX(h.owner(other.nk, 1n, right), psi, r), r);
+    await other.vault.writePending([{ id: 'sdet:1', type: 'static-detected', value: SOL.toString(), clear: { kind: 'never' },
+      data: { v: SOL.toString(), d: '1', psi: hex(psi), r: hex(r), rho: hex(rho), cm: hex(cm2), idx: '3', g: '0', era: '0', landedAt: '1800000000' } }]);
+    const hits2 = await scanEvents(h, other.nk, other.vault, [], 0n, { pool: new Uint8Array(32), keys: [key(right), key(wrong)] });
+    expect(hits2.map((x) => [x.kind, x.v])).toEqual([['received', SOL]]);
+    expect(other.vault.get('sdet:1')?.data.noteId).toBe(`note:${hex(cm2)}`);
   });
 
   it('the words find what was made before D76 and since, on the device that made it and after a restore', async () => {
@@ -216,6 +225,8 @@ describe('D76: the envelope pool draws its keys from its own secret', () => {
     await dev.wal.create({ mode: 'recoverable', ms });
     await dev.wal.vault().writePending([{ id: 'static:1', type: 'static', value: '0', clear: { kind: 'never' }, data: { d: '1', beta: hex(oldBeta), o: hex(h.owner(nk, 1n, oldBeta)) } }]);
     expect(dev.wal.isCurrentStatic(oldAddress)).toBe(false);
+    // the same address in the envelope bytes (F7) is still of the earlier keys
+    expect(dev.wal.isCurrentStatic(encodeStatic(decodeStatic(oldAddress)))).toBe(false);
     const newAddress = (await dev.wal.staticAddress()).text;
     expect(decodeStatic(newAddress).d).toBe(2);
     expect(dev.wal.isCurrentStatic(newAddress)).toBe(true);
