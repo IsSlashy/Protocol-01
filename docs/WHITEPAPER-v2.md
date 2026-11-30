@@ -2,6 +2,8 @@
 
 **White paper, v2 edition, 2026-10-07.** Volta Team, <https://styx.cash>.
 
+**Parked since 2026-11-30.** For security reasons and constraints, v2 is parked so that V1 fixed envelopes are available and keep their promise (founder decision, 2026-11-30). Nothing is switched off: the v2 app stays open for balances already in it. This paper is unchanged and describes v2 as it ran on 2026-10-07. V1 fixed envelopes are not the v1 this paper compares in section 8; what they do and what they do not hide yet are in the repository README and in the changelog entry of 2026-11-30.
+
 **Status in one line.** Styx v2 runs on Solana **devnet only**, at styx.cash since 2026-10-07, 10:11 Paris time. It has not been externally audited and it is not on mainnet. v1 stays deployed on devnet as a fallback and will not go to mainnet; its white paper of 2026-09-23 stays online. This paper describes v2 as it runs on devnet on the date above, what it hides and from whom as we measured it, and what it does not do. [W1, W2, W3] Sections 1, 2.4, 3.4, 3.10, 5.6 and 9 were updated on 2026-10-15 for the optional Tor route and that day's release. Sections 3.4 and 9 were updated again on 2026-10-18, for the faster initial sync of 2026-10-17 and the Tor Browser storage test of 2026-10-17.
 
 Section 1 is written to be read on its own. Section 8 compares v1 and v2 in one table.

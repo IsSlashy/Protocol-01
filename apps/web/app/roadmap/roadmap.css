@@ -333,7 +333,8 @@
   background: var(--styx-fg);
 }
 
-.styx-roadmap-shipped > li[data-state="paused"] .styx-roadmap-item-title::before {
+.styx-roadmap-shipped > li[data-state="paused"] .styx-roadmap-item-title::before,
+.styx-roadmap-shipped > li[data-state="parked"] .styx-roadmap-item-title::before {
   background: repeating-linear-gradient(135deg, var(--styx-fg) 0 1.5px, transparent 1.5px 3px);
   border: 1px solid var(--styx-fg);
 }

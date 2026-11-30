@@ -660,15 +660,81 @@ const docsArchLayers = [
 type T = (key: string) => string;
 
 /**
- * The v2 chapter (docs essentials, 2026-10-07), first in the rail with the v2 switch on: the status, what the app does
+ * The v2 chapter (docs essentials, 2026-10-07), with the v2 switch on: first in the rail until 2026-11-30, second
+ * since, after the V1 envelopes chapter (D73: v2 parked in the docs). The status, what the app does
  * today (founder point 82: sends leave at once; own withdrawals keep their guard), the dated figures, the two programs
  * v2 runs on, how it is built with the post-quantum claim scoped, using Styx with Tor Browser (2026-10-15), the five
  * limits of the v2 app, and the changelog.
  * Off, the docs are today's v1 chapters only.
  */
 const V2_GROUP: NavGroupDef = { labelKey: "v2site.docs.navGroup", ids: ["v2"] };
+/**
+ * Since 2026-11-30 (founder decisions D72 and D73) the rail opens on V1 fixed envelopes, what runs on devnet, then the
+ * v2 chapter, parked, then the v1 chapters. The envelope chapter is short and uses the sources of the README's V1
+ * sections; its keys are v2site.envelopeDocs.
+ */
+const ENVELOPES_GROUP: NavGroupDef = { labelKey: "v2site.envelopeDocs.navGroup", ids: ["envelopes"] };
 function navGroups(): NavGroupDef[] {
-  return isStyxV2() ? [V2_GROUP, ...NAV_GROUPS] : NAV_GROUPS;
+  return isStyxV2() ? [ENVELOPES_GROUP, V2_GROUP, ...NAV_GROUPS] : NAV_GROUPS;
+}
+
+const ENV_WHAT = [1, 2, 3, 4] as const;
+const ENV_LIMITS = [1, 2, 3, 4, 5, 6] as const;
+
+function EnvelopesTopic({ t, n, group }: { t: T; n: number; group: string }) {
+  return (
+    <article className="styx-docs-article" data-testid="docs-envelopes">
+      <Eyebrow n={n} group={group} />
+      <h1 className="styx-docs-title">{t("v2site.envelopeDocs.title")}</h1>
+      <p className="styx-docs-lede">{t("v2site.envelopeDocs.lede")}</p>
+
+      <Admission title={t("v2site.envelopeDocs.statusTitle")}>
+        <p>{t("v2site.envelopeDocs.statusBody")}</p>
+      </Admission>
+
+      <section id="envelopes-what">
+        <h2 className="styx-docs-heading">{t("v2site.envelopeDocs.whatTitle")}</h2>
+        <ul className="styx-points styx-docs-points">
+          {ENV_WHAT.map((i) => (
+            <li key={i}>{t(`v2site.envelopeDocs.what${i}`)}</li>
+          ))}
+        </ul>
+      </section>
+
+      <section id="envelopes-hides">
+        <h2 className="styx-docs-heading">{t("v2site.envelopeDocs.hidesTitle")}</h2>
+        <ul className="styx-points styx-docs-points">
+          <li>{t("v2site.envelopeDocs.hides1")}</li>
+        </ul>
+      </section>
+
+      {/* What it concedes, hollow marks, as in the v2 chapter. */}
+      <section id="envelopes-limits">
+        <h2 className="styx-docs-heading">{t("v2site.envelopeDocs.limitsTitle")}</h2>
+        <ul className="styx-points styx-points-hollow styx-docs-points">
+          {ENV_LIMITS.map((i) => (
+            <li key={i}>{t(`v2site.envelopeDocs.limit${i}`)}</li>
+          ))}
+        </ul>
+      </section>
+
+      <p className="styx-docs-lede" id="envelopes-sources">
+        {t("v2site.envelopeDocs.sources")}{" "}
+        <a href="/enveloppes" className="styx-link">{t("v2site.envelopeDocs.trialLink")}</a>.
+      </p>
+    </article>
+  );
+}
+
+function envelopePassages(t: T): string[] {
+  return [
+    t("v2site.envelopeDocs.lede"),
+    t("v2site.envelopeDocs.statusBody"),
+    ...ENV_WHAT.map((i) => t(`v2site.envelopeDocs.what${i}`)),
+    t("v2site.envelopeDocs.hides1"),
+    ...ENV_LIMITS.map((i) => t(`v2site.envelopeDocs.limit${i}`)),
+    t("v2site.envelopeDocs.sources"),
+  ];
 }
 
 /** The devnet programs v2 runs on (WP10-DEPLOY sections 3 and 5; read executable on 2026-10-07, slot 508,483,072). */
@@ -1008,6 +1074,7 @@ function SecurityTopic({ t, n, group }: { t: T; n: number; group: string }) {
 }
 
 function TopicContent({ id, t, n, group }: { id: string; t: T; n: number; group: string }) {
+  if (id === "envelopes") return <EnvelopesTopic t={t} n={n} group={group} />;
   if (id === "v2") return <V2Topic t={t} n={n} group={group} />;
   if (id === "architecture") return <ArchitectureTopic t={t} n={n} group={group} />;
   if (id === "security") return <SecurityTopic t={t} n={n} group={group} />;
@@ -1017,6 +1084,7 @@ function TopicContent({ id, t, n, group }: { id: string; t: T; n: number; group:
 
 /** Everything a chapter shows after its title, for the search. */
 function chapterPassages(id: string, t: T): string[] {
+  if (id === "envelopes") return envelopePassages(t);
   if (id === "v2") return v2Passages(t);
   if (id === "architecture") {
     return [
@@ -1047,7 +1115,7 @@ function chapterPassages(id: string, t: T): string[] {
 }
 
 function DocsBody({ t }: { t: T }) {
-  // The rail with the v2 chapter first when the switch is on; the order drives the pager and the hash links.
+  // The rail with the envelope and v2 chapters ahead when the switch is on; the order drives the pager and the hash links.
   const NAV = navGroups();
   const TOPIC_ORDER = NAV.flatMap((g) => g.ids);
   const [activeId, setActiveId] = useState<string>(TOPIC_ORDER[0]);
@@ -1055,6 +1123,7 @@ function DocsBody({ t }: { t: T }) {
   const [searchOpen, setSearchOpen] = useState(false);
 
   const titleFor = (id: string): string => {
+    if (id === "envelopes") return t("v2site.envelopeDocs.title");
     if (id === "v2") return t("v2site.docs.title");
     if (SPECIAL_TITLE_KEYS[id]) return t(SPECIAL_TITLE_KEYS[id]);
     const tech = technologies.find((x) => x.id === id);
