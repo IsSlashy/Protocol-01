@@ -104,7 +104,7 @@ export function PendingDeposits() {
     setBusy(p.id);
     setError(null);
     try {
-      if (accepted) await oneTimeDeposit.resume(p.id, { address: accepted.address, expectedFee: accepted.fee });
+      if (accepted) await oneTimeDeposit.resume(p.id, { address: accepted.address, expectedFee: accepted.fee, noteValue: accepted.noteValue });
       else await oneTimeDeposit.resume(p.id);
       setQuote(null);
     } catch (e) {

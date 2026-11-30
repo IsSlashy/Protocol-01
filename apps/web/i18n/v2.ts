@@ -120,6 +120,9 @@ export const v2En = {
     envelopeLimit: 'Available sizes must fit the pool’s {cap} SOL note limit, including the claim fee.',
     envelopeNet: 'At today’s claim fee, the recipient gets {face} SOL. The link holds {gross} SOL, including the {fee} SOL claim fee. Sending costs extra.',
     envelopeUnavailable: 'Envelope transfers are currently unavailable.',
+    directCarries: 'The recipient gets {face} SOL and {carried} SOL of prepaid fees, enough to send it on once. The sender pays a {fee} SOL protocol fee.',
+    envelopeNetCarries: 'The link holds {gross} SOL, including the {fee} SOL claim fee. The recipient keeps {face} SOL and {carried} SOL of fees to send it on once.',
+    withdrawalWaits: 'A withdrawal of money you received waits until enough other withdrawals land after it arrived. There is no time limit, so check again later.',
   },
   links: {
     selfTitle: 'This goes back to your own wallet',
@@ -191,6 +194,8 @@ export const v2En = {
     envelopeChanged: 'The deposit terms have changed. Review the amount and fees before confirming.',
     envelopeSubmitted: 'Deposit submitted',
     envelopeSubmittedBody: 'Your private balance will show the credit after the pool confirms your deposit.',
+    netReserveCarries: 'Your private balance will receive {credit} SOL, including {reserve} SOL of prepaid fees: the first transfer of {face} SOL and one more by its recipient.',
+    netReadyCarries: 'Your envelope holds {face} SOL and {reserve} SOL of prepaid fees, for its first transfer and one more by its recipient. Sending or withdrawing also requires a privacy check.',
   },
   request: {
     title: 'Ask for a payment',
@@ -986,6 +991,9 @@ export const v2Fr: typeof v2En = {
     envelopeLimit: 'Les coupures disponibles respectent le plafond de {cap} SOL par note, frais de réception inclus.',
     envelopeNet: 'Avec les frais actuels, le destinataire reçoit {face} SOL. Le lien contient {gross} SOL, dont {fee} SOL de réception. Les frais d’envoi sont en plus.',
     envelopeUnavailable: 'Les transferts d’enveloppes sont momentanément indisponibles.',
+    directCarries: 'Le destinataire reçoit {face} SOL et {carried} SOL de frais prépayés, de quoi la renvoyer une fois. L’expéditeur paie {fee} SOL de frais de protocole.',
+    envelopeNetCarries: 'Le lien contient {gross} SOL, dont {fee} SOL de réception. Le destinataire garde {face} SOL et {carried} SOL de frais pour la renvoyer une fois.',
+    withdrawalWaits: 'Un retrait d’argent reçu attend que suffisamment d’autres retraits arrivent après sa réception. Sans limite de temps : vérifiez plus tard.',
   },
   links: {
     selfTitle: 'Cet envoi revient vers votre propre wallet',
@@ -1057,6 +1065,8 @@ export const v2Fr: typeof v2En = {
     envelopeChanged: 'Les conditions du dépôt ont changé. Vérifiez le montant et les frais avant de confirmer.',
     envelopeSubmitted: 'Dépôt transmis',
     envelopeSubmittedBody: 'Le crédit apparaîtra dans votre solde privé après confirmation du dépôt par le pool.',
+    netReserveCarries: 'Votre solde privé recevra {credit} SOL, dont {reserve} SOL de frais prépayés : le premier envoi de {face} SOL et un envoi de plus par son destinataire.',
+    netReadyCarries: 'Votre enveloppe contient {face} SOL et {reserve} SOL de frais prépayés, pour son premier envoi et un de plus par son destinataire. L’envoi et le retrait sont soumis au contrôle de confidentialité.',
   },
   request: {
     title: 'Demander un paiement',

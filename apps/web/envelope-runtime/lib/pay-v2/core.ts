@@ -142,9 +142,10 @@ export interface DepositPlan {
 
 export interface DepositSigner {
   address: string;
-  sendDeposit(door: bigint, x: Uint8Array, expectedEnvelopeFee?: bigint): Promise<string>;
+  /** D75: `expectedPrepaid` is the credit beyond the door the quote showed (F or 3F); the signer rechecks it live */
+  sendDeposit(door: bigint, x: Uint8Array, expectedEnvelopeFee?: bigint, expectedPrepaid?: bigint): Promise<string>;
   /** several doors under one wallet approval, one transaction each (founder 2026-10-04 point 22) */
-  sendDeposits?(items: { door: bigint; x: Uint8Array; expectedEnvelopeFee?: bigint }[]): Promise<string[]>;
+  sendDeposits?(items: { door: bigint; x: Uint8Array; expectedEnvelopeFee?: bigint; expectedPrepaid?: bigint }[]): Promise<string[]>;
   /** WP10d point 54: the wallets that funded this deposit wallet (kept in the local vault only) */
   funders?(): Promise<string[]>;
   /**
@@ -327,7 +328,7 @@ export interface OneTimeDepositView {
   /** the funding shown now, null when none waits */
   funding: OneTimeFundingView | null;
   /** finishes a deposit whose funding was stopped part way, with the same address (pool-core resumeOneTime) */
-  resume(id: string, accepted?: { address: string; expectedFee: bigint }): Promise<string>;
+  resume(id: string, accepted?: { address: string; expectedFee: bigint; noteValue?: bigint }): Promise<string>;
 }
 
 export interface ClaimRefundView {

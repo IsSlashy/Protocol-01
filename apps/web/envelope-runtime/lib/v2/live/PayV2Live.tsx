@@ -113,11 +113,11 @@ export function markNotSent(e: unknown): Error {
 /** The connected wallet signs one vp_deposit per door (the deposit is public: its amount and time). */
 export function walletDepositSigner(o: { connection: Connection; owner: PublicKey; era: bigint; signOne: (tx: Transaction) => Promise<Transaction>; signAll?: ((txs: Transaction[]) => Promise<Transaction[]>) | null }): DepositSigner {
   const signAll = o.signAll;
-  function transaction(pa: PoolAccounts, door: bigint, x: Uint8Array, expectedEnvelopeFee?: bigint) {
-    assertDepositTerms(door, expectedEnvelopeFee, pa);
+  function transaction(pa: PoolAccounts, door: bigint, x: Uint8Array, expectedEnvelopeFee?: bigint, expectedPrepaid?: bigint) {
+    assertDepositTerms(door, expectedEnvelopeFee, pa, expectedPrepaid);
     const limbs = [0, 1, 2, 3].map((i) => readU64le(x, 8 * i));
     const ixs = expectedEnvelopeFee === undefined ? vpDeposit(o.owner, pa, door, limbs)
-      : vpDepositEnvelope(o.owner, pa, door, expectedEnvelopeFee, limbs);
+      : vpDepositEnvelope(o.owner, pa, door, expectedEnvelopeFee, limbs, expectedPrepaid);
     return new Transaction().add(...ixs);
   }
   return {
@@ -129,11 +129,11 @@ export function walletDepositSigner(o: { connection: Connection; owner: PublicKe
     lamports: async () => BigInt(await o.connection.getBalance(o.owner, "confirmed")),
     // several doors under one wallet approval: one vp_deposit transaction each (the pool takes one per transaction)
     ...(signAll ? {
-      async sendDeposits(items: { door: bigint; x: Uint8Array; expectedEnvelopeFee?: bigint }[]) {
+      async sendDeposits(items: { door: bigint; x: Uint8Array; expectedEnvelopeFee?: bigint; expectedPrepaid?: bigint }[]) {
         const pa = await readPoolAccounts(o.connection, o.era);
         const bh = await o.connection.getLatestBlockhash("confirmed");
         const txs = items.map((it) => {
-          const tx = transaction(pa, it.door, it.x, it.expectedEnvelopeFee);
+          const tx = transaction(pa, it.door, it.x, it.expectedEnvelopeFee, it.expectedPrepaid);
           tx.feePayer = o.owner;
           tx.recentBlockhash = bh.blockhash;
           return tx;
@@ -152,12 +152,12 @@ export function walletDepositSigner(o: { connection: Connection; owner: PublicKe
         return sigs;
       },
     } : {}),
-    async sendDeposit(door, x, expectedEnvelopeFee) {
+    async sendDeposit(door, x, expectedEnvelopeFee, expectedPrepaid) {
       let signed: Transaction;
       let bh: Awaited<ReturnType<Connection["getLatestBlockhash"]>>;
       try {
         const pa = await readPoolAccounts(o.connection, o.era);
-        const tx = transaction(pa, door, x, expectedEnvelopeFee);
+        const tx = transaction(pa, door, x, expectedEnvelopeFee, expectedPrepaid);
         bh = await o.connection.getLatestBlockhash("confirmed");
         tx.feePayer = o.owner;
         tx.recentBlockhash = bh.blockhash;
