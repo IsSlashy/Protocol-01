@@ -46,6 +46,17 @@ export interface GuardInput {
   kind: 'internal' | 'exit' | 'v1';
   /** what the receiver sees: the payee note's value, the exit's v_out, or the v1 denomination */
   amount: bigint;
+  /**
+   * Fixed envelopes (V1, review F2 of 2026-11-30): the face of the one note an internal envelope send spends, in
+   * lamports (src/wallet/envelopeNotes.ts: the principal is one note of the exact face; a companion covers only the
+   * fee and returns its own face as change). The receiver who sees that face knows the money entered through a
+   * deposit at that face's door, directly or through earlier payments of that face, so only deposits of that face can
+   * hide the sender: with `face` set the crowd, the timing check and the wait count deposits of that face only, the
+   * sender's own deposits of other faces are no timing anchor, and the top-up sum checks (a payment funded by several
+   * deposits, which an envelope send never is) do not run. Unset for exits and classic payments, which spend any
+   * notes with change: every deposit worth at least the amount plus the fee can fund those.
+   */
+  face?: bigint;
   /** lower bound of the landing second the receiver will see (unix seconds) */
   landingTime: number;
   /** earliest landing of the discreet send (t_lo + E), when the discreet option exists */
@@ -297,6 +308,8 @@ function evaluate(inp: GuardInput, T: number): Eval {
   // hop back joins them (fix 6's groups plus every funder the record names, own.fundedBy); for the sum check only
   const reach = inp.own.fundedBy?.length ? crowdGroups(inp.pool.deposits, ownSet, [...(inp.own.links ?? []), ...inp.own.fundedBy]) : groups;
   const inTree = inp.pool.deposits.filter((d) => d.g === inp.g && mature(d, T, p));
+  // F2 (2026-11-30): an envelope send spends one note of the exact face (GuardInput.face)
+  const face = inp.face;
   const reasons: GuardReason[] = [];
   let crowd = Number.POSITIVE_INFINITY;
   const note = (r: GuardReason) => { reasons.push(r); if (r.crowd !== undefined) crowd = Math.min(crowd, r.crowd); };
@@ -308,23 +321,29 @@ function evaluate(inp: GuardInput, T: number): Eval {
   const funded = new Map<string, bigint>();
   // (what a deposit could fund is its minted value: the door less the treasury fee)
   for (const d of inTree) if (d.time >= T - window && !groups.own(d.address)) funded.set(d.address, (funded.get(d.address) ?? 0n) + (d.noteValue ?? mintedValue(d.door, p.depositFeeBps)));
-  const eligible = new Set([...funded].filter(([, s]) => s >= need).map(([a]) => a));
+  // an envelope face: only a deposit of that face holds a note that pays it (a larger door's note is another face)
+  const eligible = face !== undefined
+    ? new Set(inTree.filter((d) => d.time >= T - window && !groups.own(d.address) && d.door === face).map((d) => d.address))
+    : new Set([...funded].filter(([, s]) => s >= need).map(([a]) => a));
   const crowdN = new Set([...eligible].map(groups.key)).size + 1;
-  note({ code: 'crowd', blocking: crowdN < threshold, crowd: crowdN, detail: `${crowdN} wallet groups (one per first funder) with mature notes in tree ${inp.g} that could pay this amount` });
+  note({ code: 'crowd', blocking: crowdN < threshold, crowd: crowdN, detail: face !== undefined
+    ? `${crowdN} wallet groups (one per first funder) with mature deposits of this envelope face in tree ${inp.g}`
+    : `${crowdN} wallet groups (one per first funder) with mature notes in tree ${inp.g} that could pay this amount` });
 
   // (2) timing: eligible funders who entered since the sender's latest mature deposit in this tree
   // every own deposit landed by T counts, mature or not: a note is spendable once a checkpoint holds it, which can be
   // sooner than maturitySeconds, and the receiver weighs every deposit spendable at the landing it sees (WP10d item 3,
   // live finding 2026-10-06: a payment 169 s after its own deposits passed with no timing check)
-  const ownMature = inp.own.deposits.filter((d) => d.g === inp.g && d.time <= T);
+  const ownMature = inp.own.deposits.filter((d) => d.g === inp.g && d.time <= T && (face === undefined || d.door === face));
   if (ownMature.length) {
     const tS = Math.max(...ownMature.map((d) => d.time));
     const since = new Set(inTree.filter((d) => d.time >= tS && eligible.has(d.address)).map((d) => groups.key(d.address)));
     note({ code: 'timing', blocking: since.size + 1 < threshold, crowd: since.size + 1, detail: `${since.size} other wallet groups who could pay this amount entered since your last deposit` });
   }
 
-  // (3) top-up trap: any subset of the own recent deposits (whatever the addresses) whose sum matches
-  const ownRecent = ownMature.filter((d) => d.time >= T - window).sort((a, b) => b.time - a.time).slice(0, MAX_OWN_SUBSET_DEPOSITS);
+  // (3) top-up trap: any subset of the own recent deposits (whatever the addresses) whose sum matches. Not for an
+  // envelope face: one note of that face pays it, never a sum of deposits
+  const ownRecent = face !== undefined ? [] : ownMature.filter((d) => d.time >= T - window).sort((a, b) => b.time - a.time).slice(0, MAX_OWN_SUBSET_DEPOSITS);
   const m = ownRecent.length;
   let worstSum = Number.POSITIVE_INFINITY;
   let worstCombo = Number.POSITIVE_INFINITY;
@@ -426,7 +445,7 @@ export function guardSend(inp: GuardInput): GuardVerdict {
   const groups = crowdGroups(inp.pool.deposits, []);
   const recent = onlyExit
     ? new Set(inp.pool.exits.filter((x) => x.time >= T - window && x.time <= T).map((x) => x.recipient))
-    : new Set(inp.pool.deposits.filter((d) => d.g === inp.g && d.time >= T - window && d.time <= T).map((d) => groups.key(d.address)));
+    : new Set(inp.pool.deposits.filter((d) => d.g === inp.g && d.time >= T - window && d.time <= T && (inp.face === undefined || d.door === inp.face)).map((d) => groups.key(d.address)));
   const rate = recent.size / window;
   const tR = Math.max(0, ...(inp.own.received ?? []).map((x) => x.time));
   const missing = onlyExit ? Math.max(1, exitCrowdTarget(inp.releaseKey, tR) - (ex!.crowd! - 1)) : Math.max(1, threshold - now.crowd);
