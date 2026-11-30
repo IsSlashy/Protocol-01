@@ -2,9 +2,9 @@ import { NextRequest } from "next/server";
 import { getVercelOidcToken } from "@vercel/oidc";
 import { POW_HEADER } from "@protocol-01/pool-core/pow";
 import { SUBMISSION_BYTES } from "@protocol-01/pool-core/envelope/relayer/submission";
-import { handleMirror } from "@protocol-01/pool-core/envelope/server";
-import { envelopeMirror } from "@/lib/v2/envelopeMirror";
-import { mirrorQuery, withMirrorCache } from "@/lib/v2/mirrorCache";
+import { envelopeEndpoints, envelopeMirror } from "@/lib/v2/envelopeMirror";
+import { envelopeMirrorReply } from "@/lib/v2/envelopeMirrorCache";
+import { mirrorQuery } from "@/lib/v2/mirrorCache";
 
 export const dynamic = "force-dynamic";
 export const maxDuration = 90;
@@ -20,10 +20,13 @@ async function forward(request: NextRequest, context: Context) {
     const query = mirrorQuery(request.nextUrl.searchParams);
     if (!query) return new Response(null, { status: 400, headers: noStore });
     try {
-      const reply = await handleMirror(await envelopeMirror(), request.nextUrl.searchParams);
-      return withMirrorCache(new Response(reply.body as BodyInit, {
-        status: reply.status, headers: { "content-type": reply.contentType },
-      }), query.cache);
+      // F5: bounded edge cache, finalized and checked windows only (lib/v2/envelopeMirrorCache.ts)
+      const { primary, check } = envelopeEndpoints();
+      return await envelopeMirrorReply(query, {
+        primary: () => envelopeMirror(primary),
+        check: check ? () => envelopeMirror(check) : undefined,
+        warn: console.warn,
+      });
     } catch {
       return new Response(null, { status: 503, headers: noStore });
     }
