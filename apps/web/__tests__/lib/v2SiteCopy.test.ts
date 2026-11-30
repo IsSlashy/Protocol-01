@@ -123,6 +123,18 @@ describe('fixed envelopes and v2 parked (D72, D73, 2026-11-30)', () => {
   it('the roadmap says mainnet is for V1 fixed envelopes, with no date and no promise of timing (D78, 2026-11-30)', () => {
     expect(en.v2site.roadmap.mainnetDesc).toMatch(/^Mainnet is for V1 fixed envelopes \(founder decision D78, 2026-11-30\)\. No date is set, and these pages make no promise about when\./);
     expect(fr.v2site.roadmap.mainnetDesc).toMatch(/^Le mainnet est pour les enveloppes fixes V1 \(décision du fondateur D78, 2026-11-30\)\. Aucune date n’est fixée, et ces pages ne promettent rien sur le moment\./);
+    // The original v1 pool: parked, on devnet as a fallback (founder decision, 2026-10-06); nothing sourced says more.
+    expect(en.v2site.roadmap.mainnetDesc).toMatch(/ The original v1 pool stays on devnet as a fallback \(founder decision, 2026-10-06\)\.$/);
+    expect(fr.v2site.roadmap.mainnetDesc).toMatch(/ Le pool v1 d’origine reste sur le devnet en solution de repli \(décision du fondateur, 2026-10-06\)\.$/);
+    expect(en.v2site.status.body).toMatch(/The original v1 pool stays on devnet as a fallback \(founder decision, 2026-10-06\)\./);
+    expect(fr.v2site.status.body).toMatch(/Le pool v1 d’origine reste sur le devnet en solution de repli \(décision du fondateur, 2026-10-06\)\./);
+    for (const s of [en.v2site.roadmap.mainnetDesc, en.v2site.status.body, fr.v2site.roadmap.mainnetDesc, fr.v2site.status.body]) {
+      expect(s).not.toMatch(/never goes to mainnet|will not go to mainnet|n’ira (jamais|pas) sur le mainnet/);
+    }
+    // The external review: not done, no date, and no longer tied to a mainnet deployment (2026-11-30).
+    expect(en.roadmap.items.securityAudit.desc).toMatch(/\(79 confirmed findings, 1 critical\)\. Not done yet, and no date is set\.$/);
+    expect(fr.roadmap.items.securityAudit.desc).toMatch(/\(79 constats confirmés, 1 critique\)\. Pas encore fait, et aucune date n’est fixée\.$/);
+    for (const d of [en, fr]) expect(d.roadmap.items.securityAudit.desc).not.toMatch(/mainnet/);
     for (const d of [en.v2site, fr.v2site]) {
       expect(d.roadmap.mainnetDesc).not.toMatch(/\b20\d\d-\d\d-\d\d\b(?!\))|\b(Q[1-4]|quarter|trimestre|weeks?|semaines?|months?|mois)\b/i);
     }

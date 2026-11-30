@@ -504,7 +504,7 @@ const fr: Translations = {
       },
       securityAudit: {
         title: 'Audit de s\u00e9curit\u00e9 externe',
-        desc: 'Un examen externe par des cryptographes indépendants et des auditeurs Solana, à partir de l’audit interne assisté par IA (79 constats confirmés, 1 critique), avant tout déploiement mainnet.',
+        desc: 'Un examen externe par des cryptographes indépendants et des auditeurs Solana, à partir de l’audit interne assisté par IA (79 constats confirmés, 1 critique). Pas encore fait, et aucune date n’est fixée.',
       },
       trustedSetup: {
         title: 'C\u00e9r\u00e9monie de setup de confiance : Retir\u00e9e',

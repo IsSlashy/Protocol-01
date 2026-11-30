@@ -542,7 +542,7 @@ const en = {
       },
       securityAudit: {
         title: 'External Security Audit',
-        desc: 'An external review by independent cryptographers and Solana auditors, starting from the internal AI-assisted audit (79 confirmed findings, 1 critical), before any mainnet deployment.',
+        desc: 'An external review by independent cryptographers and Solana auditors, starting from the internal AI-assisted audit (79 confirmed findings, 1 critical). Not done yet, and no date is set.',
       },
       trustedSetup: {
         title: 'Trusted Setup Ceremony: Retired',
