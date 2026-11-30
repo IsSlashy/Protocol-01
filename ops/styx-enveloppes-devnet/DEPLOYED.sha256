@@ -1,6 +1,8 @@
 # The files of the Railway deployment 0f7961a3 of styx-enveloppes-devnet (image sha256:cd04620b3497...), live on
-# 2026-11-30. Measured on 2026-11-30 inside the running container (sha256sum of /app files over railway ssh) and
-# again from git (git show <rev>:ops/styx-enveloppes-devnet/<file> | sha256sum); both agree.
+# 2026-11-30. package.json, package-lock.json, server.mjs and worker.mjs: sha256sum in /app of the running container
+# over railway ssh, 2026-11-30T13:43:27Z. Dockerfile and railway.json are not copied into the image: compared (cmp)
+# with the folder the CLI uploaded, C:/Users/Slashy/AppData/Local/Styx/railway-enveloppes-deploy/image, 2026-11-30
+# about 12:40 UTC. All five wrapper files also equal git show 472113ff:ops/styx-enveloppes-devnet/<file>.
 # Format: <sha256> <wrapper-rev|worker-rev> <revision> <file>. build-relay.sh checks the lines of the revisions it built.
 f4705f990740a1a08cdafc62b90a83578ec4b2de78399c7aa5a923c094844df6 wrapper-rev 472113ff4cac86f3e624481d2e4c0ac53bc05b49 Dockerfile
 a12cd4a716defd2a7d357dcdcb0257732f97be7e450c4eb1fa1c236955e9b177 wrapper-rev 472113ff4cac86f3e624481d2e4c0ac53bc05b49 package.json
