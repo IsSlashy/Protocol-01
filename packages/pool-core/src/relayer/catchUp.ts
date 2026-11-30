@@ -11,7 +11,7 @@
  * Only whole windows count (a truncated file is built again from the RPC), never past one the replay refused; a job
  * taken meanwhile waits for the replay (relayer/service.ts: every read of the replica pulls it first).
  */
-import { WINDOW_BYTES, type Mirror } from '../mirror/index';
+import { isCompactWindowOf, WINDOW_BYTES, type Mirror } from '../mirror/index';
 import type { MirrorClient } from '../sync';
 
 export interface CatchUpConfig {
@@ -37,18 +37,27 @@ export interface CatchUp {
 }
 
 /**
- * verify9-2026-10-18: the epochs whose window a worker's volume holds whole: mirror/index.ts keeps window e under
- * `win:<e>`, a whole number of WINDOW_BYTES pages, and builds any other length again. `size` (FileStore: one stat)
- * spares reading every window; without it the window is read.
+ * verify9-2026-10-18: the epochs whose window a worker's volume holds whole. A padded window `win:<e>` (volumes written
+ * before D74) counts when it is a whole number of WINDOW_BYTES pages; `size` (FileStore: one stat) spares reading it.
+ * D74 (2026-11-30): a compact window `cwin:<e>` (mirror/index.ts) is small and its length says nothing, so it is read
+ * and counts when it passes the structural check of its epoch (isCompactWindowOf). An epoch held both ways counts once.
  */
 export async function heldWindows(store: { keys(): Promise<string[]>; get(k: string): Promise<Uint8Array | undefined>; size?(k: string): Promise<number | undefined> }): Promise<bigint[]> {
-  const out: bigint[] = [];
+  const out = new Set<bigint>();
   for (const k of await store.keys()) {
-    if (!/^win:\d+$/.test(k)) continue;
+    const m = /^(c?win):(\d+)$/.exec(k);
+    if (!m) continue;
+    const e = BigInt(m[2]);
+    if (out.has(e)) continue;
+    if (m[1] === 'cwin') {
+      const c = await store.get(k).catch(() => undefined);
+      if (c && isCompactWindowOf(c, e)) out.add(e);
+      continue;
+    }
     const n = store.size ? await store.size(k) : (await store.get(k))?.length;
-    if (n && n % WINDOW_BYTES === 0) out.push(BigInt(k.slice(4)));
+    if (n && n % WINDOW_BYTES === 0) out.add(e);
   }
-  return out;
+  return [...out];
 }
 
 export function createCatchUp(
