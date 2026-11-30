@@ -76,8 +76,8 @@
     "wasm"
   ],
   "scripts": {
-    "typecheck": "tsc --noEmit",
-    "test": "vitest run && vitest run -c vitest.timing.config.ts",
+    "typecheck": "tsc --noEmit && tsc --noEmit -p envelope-runtime",
+    "test": "vitest run && vitest run -c vitest.timing.config.ts && vitest run -c envelope-runtime/vitest.config.ts",
     "test:litesvm": "vitest run -c vitest.litesvm.config.ts"
   },
   "dependencies": {

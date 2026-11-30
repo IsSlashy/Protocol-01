@@ -30,10 +30,14 @@
  * device; nothing here logs, stores or sends anything else.
  *
  * WHAT IS ZEROED, AND WHAT IS NOT. After every request the handler zeroes the worker's JS copy of the witness (the
- * message's Uint8Array). It cannot zero the copies inside a wasm memory: the wasm-bindgen glue copies the witness into
- * the build's linear memory (wasm/p01_v2.js vjs_prove, passArray8ToWasm0), and that copy and the trace derived from it
- * stay there until the allocator reuses the bytes. That is so for the single-thread blob today; a threaded build keeps
- * them in a SharedArrayBuffer that every pool worker maps, which is why a dropped threaded build is disposed.
+ * message's Uint8Array). The copies inside the wasm memory are the blob's to wipe: the wasm-bindgen glue copies the
+ * witness into the build's linear memory (wasm/p01_v2.js vjs_prove, passArray8ToWasm0), and the single-thread blob
+ * shipped here since 2026-11-30 (sha256 4a6ef588..., scope item A6, source v2/wasm/src/seal.rs at feat/run2-prover
+ * 1378e011) zeroes every heap block as it frees it and wipes the stack below its exports. ../../test/wipe.test.ts
+ * scans that blob's memory after the checks, after a proof and after a refused witness and finds none of the witness
+ * (its windows that are the blob's own public constants left out). A trap stops a blob before it wipes. A threaded
+ * build (off, see PROVER_THREADS_ENABLED) would keep its copies in a SharedArrayBuffer that every pool worker maps,
+ * which is why a dropped threaded build is disposed.
  */
 import { PROFILE_V61, PROOF_BYTES_V61 } from '../constants';
 

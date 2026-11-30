@@ -11,6 +11,9 @@
  *   node scripts/ci/wasm-repro-v2.mjs --write [--work-dir DIR]
  *       the reship: build once with the recipe, write the canonical blob, its
  *       glue and its twin, then run the check above on them
+ *   node scripts/ci/wasm-repro-v2.mjs --envelope
+ *       only the pin of the envelope runtime's copy (ENVELOPE below), no
+ *       toolchain needed; the two modes above run it too and fail on it
  *
  * Exit 0 = PASS, 1 = FAIL, 2 = usage error.
  *
@@ -164,15 +167,69 @@ export function compareV2({ builds = [], shipped, twinTextValue }) {
   return { ok: problems.length === 0, problems, notes };
 }
 
+/**
+ * The envelope runtime's copy of the v2 blob (fixed envelopes, V1: packages/pool-core/envelope-runtime). It is NOT
+ * the canonical blob above: its source is v2/wasm at feat/run2-prover 1378e011 (scope item A6: the blob zeroes every
+ * heap block it frees and wipes the stack below its exports), shipped from that branch's bd8d028e, where this recipe
+ * built it five times at one hash (run2 lane prover-d22, 2026-11-28). The v2/wasm of this tree builds the canonical
+ * blob, not this one, so the check pins the copy instead: the blob's sha256, its glue's sha256, and its inlined twin
+ * must decode to the blob. Any other bytes fail, the blob of before A6 (sha256 fdaf3076...) included.
+ */
+export const ENVELOPE = {
+  wasm: 'packages/pool-core/envelope-runtime/wasm/p01_v2_bg.wasm',
+  glue: 'packages/pool-core/envelope-runtime/wasm/p01_v2.js',
+  twin: 'packages/pool-core/envelope-runtime/src/prover/v2WasmData.ts',
+  wasmSha256: '4a6ef588003917351ab043361c9c930c8cb25d32c0c6cc53551232b68131fd10',
+  wasmBytes: 426_602,
+  glueSha256: '53a89f42ebc61cecc18b88b054801b83e0ccd3bad3c9028a6fe9916bbf3d5476',
+  source: 'v2/wasm at feat/run2-prover 1378e011 (A6), artifacts of bd8d028e',
+};
+
+/** The envelope copy against its pin. Inputs are the bytes read from ENVELOPE's paths (null = missing). */
+export function compareEnvelope({ wasm, glue, twinTextValue }, pin = ENVELOPE) {
+  const problems = [];
+  const notes = [];
+  if (wasm == null) problems.push(`${pin.wasm} is missing`);
+  else {
+    const got = sha256(wasm);
+    if (got !== pin.wasmSha256 || wasm.length !== pin.wasmBytes) {
+      problems.push(`${pin.wasm} is sha256 ${got} (${wasm.length} B), not the pinned ${pin.wasmSha256} (${pin.wasmBytes} B, ${pin.source})`);
+    } else notes.push(`${pin.wasm}: the pinned blob (${pin.source})`);
+  }
+  if (glue == null) problems.push(`${pin.glue} is missing`);
+  else if (sha256(glue) !== pin.glueSha256) problems.push(`${pin.glue} is sha256 ${sha256(glue)}, not the pinned glue ${pin.glueSha256}`);
+  if (twinTextValue == null) problems.push(`twin ${pin.twin} is missing`);
+  else {
+    const { base64, problem } = extractTwinBase64(twinTextValue);
+    if (base64 === null) problems.push(`twin ${pin.twin} ${problem}`);
+    else {
+      const bytes = Buffer.from(base64, 'base64');
+      if (wasm != null && bytes.equals(wasm)) notes.push(`twin ${pin.twin}: identical to ${pin.wasm}`);
+      else problems.push(`twin ${pin.twin} decodes to sha256 ${sha256(bytes)} (${bytes.length} B), not ${pin.wasm}`);
+    }
+  }
+  return { ok: problems.length === 0, problems, notes };
+}
+
+/** compareEnvelope on the files of a checkout. */
+export function checkEnvelope(repo = REPO) {
+  const read = (rel, enc) => (existsSync(resolve(repo, rel)) ? readFileSync(resolve(repo, rel), enc) : null);
+  return compareEnvelope({ wasm: read(ENVELOPE.wasm), glue: read(ENVELOPE.glue), twinTextValue: read(ENVELOPE.twin, 'utf8') });
+}
+
 const BUILD_ENV_OVERRIDES =
   /^(RUSTFLAGS|RUSTDOCFLAGS|CARGO_ENCODED_RUSTFLAGS|CARGO_ENCODED_RUSTDOCFLAGS|RUSTC|RUSTC_WRAPPER|RUSTC_WORKSPACE_WRAPPER|CARGO_INCREMENTAL|CARGO_TARGET_DIR|CARGO_BUILD_.+|CARGO_PROFILE_.+|CARGO_TARGET_.+_(RUSTFLAGS|LINKER|RUNNER))$/i;
 
 function parseArgs(argv) {
-  const opts = { runs: 2, workDir: null, cargoHome: null, write: false };
+  const opts = { runs: 2, workDir: null, cargoHome: null, write: false, envelope: false };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a === '--write') {
       opts.write = true;
+      continue;
+    }
+    if (a === '--envelope') {
+      opts.envelope = true;
       continue;
     }
     const v = argv[++i];
@@ -228,6 +285,17 @@ function main(argv) {
   } catch (e) {
     console.error(`wasm-repro-v2: ${e.message}`);
     return 2;
+  }
+  const envelope = checkEnvelope();
+  for (const n of envelope.notes) console.log(`  note: ${n}`);
+  if (!envelope.ok) {
+    console.log(`WASM-REPRO-V2 FAIL: the envelope runtime's copy, ${envelope.problems.length} problem(s)`);
+    for (const p of envelope.problems) console.log(`  - ${p}`);
+    return 1;
+  }
+  if (opts.envelope) {
+    console.log(`WASM-REPRO-V2 ENVELOPE PASS: ${ENVELOPE.wasm} is the pinned blob, its glue is pinned, its twin decodes to it`);
+    return 0;
   }
   const workDir = resolve(opts.workDir ?? join(tmpdir(), `p01-wasm-repro-v2-${process.pid}`));
   const env = {};
