@@ -254,13 +254,15 @@ describe('RoadmapPage -- Styx Protocol development roadmap', () => {
 
     // [G23] The line named three audit firms with no engagement recorded
     // anywhere; naming them implied one. It now says who the review needs and
-    // what it starts from (docs/CLAIMS.md K24, K18).
+    // what it starts from (docs/CLAIMS.md K24, K18). Since 2026-11-30 it no longer ties the review to a mainnet
+    // deployment, which is not the plan of record (D20, 2026-11-04); it says only that it is not done and has no date.
     it('describes the external review without naming firms that are not engaged', () => {
       expect(
         screen.getByText(
-          'An external review by independent cryptographers and Solana auditors, starting from the internal AI-assisted audit (79 confirmed findings, 1 critical), before any mainnet deployment.',
+          'An external review by independent cryptographers and Solana auditors, starting from the internal AI-assisted audit (79 confirmed findings, 1 critical). Not done yet, and no date is set.',
         ),
       ).toBeInTheDocument();
+      expect(document.body.textContent ?? '').not.toMatch(/before any mainnet deployment/);
       expect(document.body.textContent ?? '').not.toMatch(/OtterSec|Neodyme|Trail of Bits/);
     });
 

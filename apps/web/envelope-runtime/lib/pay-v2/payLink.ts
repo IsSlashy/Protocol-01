@@ -25,7 +25,9 @@ const BASE64URL = /^[A-Za-z0-9_-]+$/;
 
 /** The link to share: the site's own origin (production or a preview), /pay, then the payload after the "#". */
 export function payShareUrl(kind: PayLinkKind, text: string, origin: string): string {
-  return `${origin}/app?wallet=styx#${kind}=${text}`;
+  // review F7 (2026-11-30): the envelope entrance, where the payer picks Phantom or the words; ?pool=envelope keeps
+  // the payment out of the previous wallet even for an address of before 2026-11-30, which carries no pool byte
+  return `${origin}/app?pool=envelope#${kind}=${text}`;
 }
 
 /** The fragment of a /pay or /app link as the payment it carries; null when it is not one the core reads. */
@@ -62,7 +64,9 @@ export function payLinkFromUrl(text: string): PayLink | null {
   } catch {
     return null;
   }
-  if (!/^\/pay\/?$/.test(url.pathname) && !(url.pathname === "/app" && url.searchParams.get("wallet") === "styx")) return null;
+  // /app?pool=envelope is the link this wallet shares since review F7 (2026-11-30); /app?wallet=styx the one before
+  const app = url.pathname === "/app" && (url.searchParams.get("pool") === "envelope" || url.searchParams.get("wallet") === "styx");
+  if (!/^\/pay\/?$/.test(url.pathname) && !app) return null;
   return readPayFragment(url.hash);
 }
 

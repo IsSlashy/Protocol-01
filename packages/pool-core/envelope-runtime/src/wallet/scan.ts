@@ -113,14 +113,25 @@ function requestPayment(h: NoteHashes, amounts: bigint[], o: Uint8Array, S: Uint
   return null;
 }
 
+/**
+ * The commitment a detected static-address payment opens to under blind beta_d, or null when its fields do not hash.
+ * v, d, psi and r come from the record's payload, which the payer chose: a value the hashes refuse (not a field element)
+ * is a record without the matching note, and never stops a scan (v1-code finding, 2026-11-30).
+ */
+function staticCm(h: NoteHashes, nk: Uint8Array, det: Record<string, string>, beta: Uint8Array): string | null {
+  try {
+    const r = fromHex(det.r);
+    const x = h.noteX(h.owner(nk, BigInt(det.d), beta), fromHex(det.psi), r);
+    return toHex(h.leaf(BigInt(det.v), 0n, 0n, fromHex(det.rho), x, r));
+  } catch {
+    return null;
+  }
+}
+
 /** A detected static-address payment becomes a spendable note once beta_d is known and the commitment checks. */
 async function staticNote(h: NoteHashes, nk: Uint8Array, vault: Vault, det: Record<string, string>, beta: Uint8Array): Promise<string | null> {
-  const v = BigInt(det.v);
+  if (staticCm(h, nk, det, beta) !== det.cm) return null; // a record without the matching note: ignored
   const psi = fromHex(det.psi);
-  const r = fromHex(det.r);
-  const o = h.owner(nk, BigInt(det.d), beta);
-  const cm = h.leaf(v, 0n, 0n, fromHex(det.rho), h.noteX(o, psi, r), r);
-  if (toHex(cm) !== det.cm) return null; // a record without the matching note: ignored
   const id = `note:${det.cm}`;
   if (vault.get(id)) return id;
   const data = {
@@ -143,9 +154,13 @@ export async function scanEvents(h: NoteHashes, nk: Uint8Array, vault: Vault, ev
   // detections made from the words alone become notes once the backed-up blind is back (M19 (iii))
   for (const e of vault.all()) {
     if (e.type !== 'static-detected' || e.data.noteId) continue;
-    const k = statics?.keys.find((x) => String(x.d) === e.data.d && x.beta);
-    if (!k) continue;
-    const id = await staticNote(h, nk, vault, e.data, k.beta!);
+    // D76: one d can have two keys (this pool's own and the words' own): the blind whose note checks is the one
+    let id: string | null = null;
+    for (const k of statics?.keys ?? []) {
+      if (String(k.d) !== e.data.d || !k.beta) continue;
+      id = await staticNote(h, nk, vault, e.data, k.beta);
+      if (id) break;
+    }
     if (id) { await vault.update(e.id, { data: { noteId: id } }); hits.push({ noteId: id, v: BigInt(e.data.v), kind: 'received', slot: 0n }); }
   }
   if (!events.some(ev => ev.kind === 'deposit' || ev.kind === 'vjs')) return hits;
@@ -348,6 +363,8 @@ export async function scanEvents(h: NoteHashes, nk: Uint8Array, vault: Vault, ev
             v: got.v.toString(), d: String(got.d), psi: toHex(got.psi), r: toHex(got.r), rho: toHex(nfs[j]), cm: toHex(cms[j]),
             idx: String(idxs[j]), g: String(l.outTree), era: era.toString(), landedAt: String(ev.meta.unixTs),
           };
+          // with the blind at hand, a record whose note does not check is no payment: no detection, no hit
+          if (k.beta && staticCm(h, nk, det, k.beta) !== det.cm) continue;
           const did = `sdet:${det.cm}`;
           if (!vault.get(did)) await vault.writePending([{ id: did, type: 'static-detected', value: det.v, clear: { kind: 'never' }, data: det }]);
           const id = k.beta ? await staticNote(h, nk, vault, det, k.beta) : null;

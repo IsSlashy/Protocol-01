@@ -83,7 +83,10 @@ export function noteNullifier(h: NoteHashes, nk: Uint8Array, n: OwnNote): Uint8A
 
 export const REQUEST_SECRET_BYTES = 184;
 export const REQUEST_RAW_BYTES = 233;
-export const REQUEST_VERSION = 1;
+/** Envelope requests carry version 2 (review F7, 2026-11-30): the classic wallet reads version 1 only. Version 1, the
+ *  byte both runtimes wrote before, is still read. */
+export const REQUEST_VERSION = 2;
+export const LEGACY_REQUEST_VERSION = 1;
 
 export interface RequestSecret {
   /** S = t_key (32) || pad_0 (8) || pad_1 (8) || pad_2 (8) || psi (64) || r (64); the raw pads only reopen records paid before C3 (requestPad) */
@@ -124,7 +127,7 @@ export function encodeRequest(q: RequestCode): string {
 export function decodeRequest(text: string): RequestCode {
   const raw = fromBase64url(text.trim());
   if (raw.length !== REQUEST_RAW_BYTES) throw new Error('not a Styx request');
-  if (raw[0] !== REQUEST_VERSION) throw new Error('request version');
+  if (raw[0] !== REQUEST_VERSION && raw[0] !== LEGACY_REQUEST_VERSION) throw new Error('request version');
   const S = raw.slice(33, 217);
   if (!limbsCanonical(S.subarray(56))) throw new Error('request secret not canonical');
   return { version: raw[0], o: raw.slice(1, 33), S, amount: readU64le(raw, 217), expiry: readU64le(raw, 225) };

@@ -30,7 +30,12 @@ import "./roadmap.css";
  *    moved to planned, since the mobile app is paused;
  *  - every description is printed: the ones this page used to withhold were
  *    rewritten in both dictionaries the same day, so the old WITHHELD_DESC
- *    list is gone.
+ *    list is gone;
+ *  - with the v2 switch on, since 2026-11-30 (founder decision D73): V1 fixed
+ *    envelopes lead Privacy Core as what runs on devnet, and v2 leaves the
+ *    in-progress phase for the shipped list, marked parked. Parked work is
+ *    counted with paused work, never as in use. The switch off renders the
+ *    lists as before.
  *
  * Load-bearing, kept: one h1 (the masthead's), the phases as buttons whose
  * names hold SHIPPED / IN PROGRESS / PLANNED, "Next" open on mount, the six
@@ -39,7 +44,7 @@ import "./roadmap.css";
  */
 
 type PhaseStatus = "shipped" | "next" | "future";
-type ItemState = "done" | "paused" | "retired";
+type ItemState = "done" | "paused" | "parked" | "retired";
 
 type CategoryKey = "privacyCore" | "poolsNotes" | "payments" | "infrastructure" | "appsSdk" | "ecosystem";
 
@@ -63,6 +68,8 @@ interface ShippedItem {
  *  - done: in use on devnet, or a completed change (a migration, a release);
  *  - paused: built, and it lives in the mobile app, the extension or the
  *    hosted relayer nodes, which are paused or retired (README);
+ *  - parked: built and still open, set aside by a decision (v2, 2026-11-30,
+ *    D73); counted with paused work;
  *  - retired: removed, closed on devnet, deleted or disabled.
  */
 const SHIPPED: ShippedItem[] = [
@@ -120,6 +127,18 @@ const SHIPPED: ShippedItem[] = [
 /** In progress, the current focus first. */
 const NEXT: string[] = ["v2", "securityAudit", "mainnetLaunch", "networkMapping"];
 
+/**
+ * The v2 switch on, since 2026-11-30 (D73): V1 fixed envelopes run on devnet
+ * (deployed 2026-11-29, master 472113ff), and v2 is parked in these pages while
+ * its app stays open. Both rows lead Privacy Core, which is open on mount.
+ */
+const V2_SHIPPED: ShippedItem[] = [
+  { stem: "v1Envelopes", category: "privacyCore", state: "done" },
+  { stem: "v2", category: "privacyCore", state: "parked" },
+];
+const shippedItems = (): ShippedItem[] => (isStyxV2() ? [...V2_SHIPPED, ...SHIPPED] : SHIPPED);
+const nextItems = (): string[] => (isStyxV2() ? NEXT.filter((stem) => stem !== "v2") : NEXT);
+
 /** Planned. */
 const FUTURE: string[] = ["coverTraffic", "iosBuild", "desktopApp", "cliTool"];
 
@@ -132,9 +151,15 @@ const PHASES: { status: PhaseStatus; labelKey: string; titleKey: string; subKey:
   { status: "future", labelKey: "roadmap.planned", titleKey: "roadmap.future", subKey: "roadmap.futureSub" },
 ];
 
-const title = (stem: string) => `roadmap.items.${stem}.title`;
-/** With the v2 switch on (live on devnet since 2026-10-07), the rows about v2 and mainnet say where they stand now. */
-const V2_DESC: Record<string, string> = { v2: "v2site.roadmap.v2Desc", mainnetLaunch: "v2site.roadmap.mainnetDesc" };
+/** The envelopes row exists only with the switch on, so its title needs no switch of its own. */
+const V2_TITLE: Record<string, string> = { v1Envelopes: "v2site.roadmap.envelopesTitle" };
+const title = (stem: string) => V2_TITLE[stem] ?? `roadmap.items.${stem}.title`;
+/** With the v2 switch on, the rows about the envelopes, v2 and mainnet say where they stand now. */
+const V2_DESC: Record<string, string> = {
+  v1Envelopes: "v2site.roadmap.envelopesDesc",
+  v2: "v2site.roadmap.v2Desc",
+  mainnetLaunch: "v2site.roadmap.mainnetDesc",
+};
 const desc = (stem: string) => (isStyxV2() && V2_DESC[stem]) || `roadmap.items.${stem}.desc`;
 
 /**
@@ -149,12 +174,13 @@ type CellState = "done" | "paused" | "gone" | "now" | "planned";
 const CELL_ORDER: CellState[] = ["done", "paused", "gone", "now", "planned"];
 
 function cellsOf(): CellState[] {
-  const count = (s: ItemState) => SHIPPED.filter((it) => it.state === s).length;
+  const shipped = shippedItems();
+  const count = (s: ItemState) => shipped.filter((it) => it.state === s).length;
   const n: Record<CellState, number> = {
     done: count("done"),
-    paused: count("paused"),
+    paused: count("paused") + count("parked"),
     gone: count("retired"),
-    now: NEXT.length,
+    now: nextItems().length,
     planned: FUTURE.length,
   };
   return CELL_ORDER.flatMap((state) => Array.from({ length: n[state] }, () => state));
@@ -164,12 +190,14 @@ function ShippedList({ t }: { t: (k: string) => string }) {
   const [open, setOpen] = useState<Record<string, boolean>>({ privacyCore: true });
   const stateLabel: Partial<Record<ItemState, string>> = {
     paused: t("roadmap.statusPaused"),
+    parked: t("v2site.roadmap.parked"),
     retired: t("roadmap.statusRetired"),
   };
+  const shipped = shippedItems();
   return (
     <div className="styx-roadmap-categories">
       {CATEGORY_ORDER.map((cat) => {
-        const items = SHIPPED.filter((it) => it.category === cat);
+        const items = shipped.filter((it) => it.category === cat);
         const isOpen = !!open[cat];
         return (
           <div key={cat} className="styx-roadmap-category" data-open={isOpen ? "true" : "false"}>
@@ -231,11 +259,13 @@ export default function RoadmapPage() {
   const [activeTab, setActiveTab] = useState<PhaseStatus>("next");
 
   const cells = cellsOf();
+  const shipped = shippedItems();
+  const next = nextItems();
   const counts = {
-    done: SHIPPED.filter((it) => it.state === "done").length,
-    paused: SHIPPED.filter((it) => it.state === "paused").length,
-    retired: SHIPPED.filter((it) => it.state === "retired").length,
-    next: NEXT.length,
+    done: shipped.filter((it) => it.state === "done").length,
+    paused: shipped.filter((it) => it.state === "paused" || it.state === "parked").length,
+    retired: shipped.filter((it) => it.state === "retired").length,
+    next: next.length,
     future: FUTURE.length,
   };
   const active = PHASES.find((p) => p.status === activeTab)!;
@@ -333,7 +363,7 @@ export default function RoadmapPage() {
             {activeTab === "shipped" ? (
               <ShippedList t={t} />
             ) : (
-              <StepList stems={activeTab === "next" ? NEXT : FUTURE} t={t} />
+              <StepList stems={activeTab === "next" ? next : FUTURE} t={t} />
             )}
           </div>
         </div>

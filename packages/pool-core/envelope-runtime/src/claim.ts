@@ -79,7 +79,14 @@ export function claimMessage(w: { vjs_digest(proof: Uint8Array, pub: Uint8Array,
 export interface ClaimLink { v: bigint; psi: Uint8Array; r: Uint8Array; oRef: Uint8Array; tExp: bigint; pkB: Uint8Array; key?: Uint8Array; cm: Uint8Array; rho: Uint8Array }
 
 const LINK_BYTES = 1 + 8 + 64 + 64 + 32 + 8 + 32 + 32 + 32;
-const LINK_FORMAT = 2;
+/**
+ * Envelope bearer links are format 3 (review F7, 2026-11-30): the same bytes as format 2 under another first byte, so
+ * the classic wallet, which reads format 2 only, refuses an envelope link instead of looking for its note in the
+ * classic pool, and the site routes it to the envelope wallet. Format 2, which both runtimes wrote before, is still
+ * read (links shared before 2026-11-30, and the links this wallet keeps for a take-back).
+ */
+export const LINK_FORMAT = 3;
+export const LEGACY_LINK_FORMAT = 2;
 
 /** a fresh one-time link key and its public key (the note's PK) */
 export function newLinkKey(rand: (n: number) => Uint8Array): { key: Uint8Array; pkB: Uint8Array } {
@@ -101,7 +108,7 @@ export function decodeClaimLink(text: string): ClaimLink {
   const b = fromBase64url(text.slice(11));
   if (b.length !== LINK_BYTES) throw new Error('claim link');
   if (b[0] === 1) throw new Error('an older link format, bound to a wallet key: ask the payer for a new link');
-  if (b[0] !== LINK_FORMAT) throw new Error('claim link');
+  if (b[0] !== LINK_FORMAT && b[0] !== LEGACY_LINK_FORMAT) throw new Error('claim link');
   const dv = new DataView(b.buffer, b.byteOffset);
   let o = 1;
   const take = (n: number) => { const x = b.slice(o, o + n); o += n; return x; };
