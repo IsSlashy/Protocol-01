@@ -352,21 +352,25 @@ describe('D9: the deposit limit (run2 relayer, 2026-11-09)', () => {
     expect(cuLimitFor({ base: 305_900, tries: 16 })).toBe(363_000);
   });
 
-  it('DEPOSIT_TRIES is the most failed tries of one deposit on this program id, eras 0..7 and trees 0..255 (16; 10 over eras 0..3 and trees 0..63)', () => {
+  it('DEPOSIT_TRIES covers the most failed tries of one deposit on the program id under test, eras 0..7 and trees 0..255', () => {
+    // derived from ZK_SHIELDED, never assumed: 16 over eras 0..7 and 10 over eras 0..3 and trees 0..63 on GbVM5 (era 2,
+    // tree 247), 16 and 12 on 5oHDaf (era 2, tree 80), computed 2026-12-01. A program id whose worst deposit needs more
+    // than DEPOSIT_TRIES fails here: its DEPOSIT_CU must be derived again before it is used.
     let wide = 0;
     let near = 0;
+    let at = '';
     for (let e = 0; e < 8; e++) {
       const c = tries([enc('p01v2-config'), u64(e)]);
       const t = Array.from({ length: 257 }, (_, g) => tries([enc('p01v2-tree'), u64(e), u32(g)]));
       for (let g = 0; g < 256; g++) {
         // a deposit into tree g (config + tree g), and the one that closes tree g (+ tree g + 1)
         const worst = c + t[g] + t[g + 1];
-        wide = Math.max(wide, worst);
+        if (worst > wide) { wide = worst; at = `era ${e} tree ${g}`; }
         if (e < 4 && g < 64) near = Math.max(near, worst);
       }
     }
-    expect(wide).toBe(DEPOSIT_TRIES);
-    expect(near).toBe(10);
+    console.log(`D9 deposit tries on ${ZK_SHIELDED.toBase58()}: at most ${wide} (${at}), ${near} over eras 0..3 and trees 0..63; DEPOSIT_TRIES ${DEPOSIT_TRIES}`);
+    expect(wide).toBeLessThanOrEqual(DEPOSIT_TRIES);
     // the same seeds as the deposit's accounts (chain/ix.ts pdas)
     expect(PublicKey.findProgramAddressSync([enc('p01v2-tree'), u64(2), u32(247)], ZK_SHIELDED)[0].equals(pdas.tree(2n, 247))).toBe(true);
     expect(PublicKey.findProgramAddressSync([enc('p01v2-config'), u64(2)], ZK_SHIELDED)[0].equals(pdas.config(2n))).toBe(true);

@@ -6,12 +6,12 @@
  * The shapes: a deposit [limit, price, vp_deposit] (chain/ix.ts vpDeposit), and a one-time deposit that sends an
  * over-funding back in the same transaction [limit, price, vp_deposit, transfer] (chain/oneTimeSigner.ts), each with
  * the era's deposit fee at 0, 100 (devnet, reports/ops-2.md 2.1) and 500 bps (DEPOSIT_FEE_BPS_MAX): a fee above 0 is a
- * third system CPI, to the treasury. Every door, random notes, era 0 and tree 0, whose config and tree PDAs need no
- * failed bump try on this program id (logs/run2/relayer/m01). Then deposits that roll tree g over to tree g + 1,
- * for P01_CU_ROLL trees in a row (default 8), and deposits in each new tree: tree 1's PDA needs 3 failed tries (m01),
- * so tree 0 against tree 1 measures the per-try cost the rule adds, on the real programs; each rollover searches
- * three PDAs (config, tree g, tree g + 1) and is the costliest deposit. The failed tries of each search come from
- * its bump (255 less the bump), as the program searches it.
+ * third system CPI, to the treasury. Every door, random notes, era 0 and tree 0. Then deposits that roll tree g over
+ * to tree g + 1, for P01_CU_ROLL trees in a row (default 8), and deposits in each new tree: the deposits of the first
+ * new tree whose PDA needs another number of failed tries than tree 0's measure the per-try cost the rule adds, on
+ * the real programs; each rollover searches three PDAs (config, tree g, tree g + 1) and is the costliest deposit. The
+ * failed tries of each search come from its bump (255 less the bump), as the program searches it, on the program id
+ * under test (config, tree 0 and tree 1 of era 0: 0, 0 and 3 on GbVM5; 5, 0 and 1 on 5oHDaf).
  * P01_CU_N (default 40) deposits per shape and fee; P01_CU_MEASURE=1 sends every deposit with the 1,400,000 cap as
  * its limit (a limit below the compute would fail the deposit rather than measure it: the rollover ran out at
  * 310,000, logs/run2/relayer/m03), prints the maxima and checks nothing against the base (the re-measurement after a
@@ -113,14 +113,15 @@ describe('D9: every deposit shape against DEPOSIT_CU (litesvm, real programs)', 
   it(`deposits that roll tree g over to tree g + 1 for ${ROLL} trees, then deposits in each new tree: ${PDA_TRY_CU} CU per failed try`, async () => {
     const fee = 100n;
     const W = await world(fee);
-    // m01 on this program id: config era 0 and tree 0 need no failed try, tree 1 needs 3
-    expect([triesConfig, triesTree(0), triesTree(1)]).toEqual([0, 0, 3]);
+    // the failed tries on the program id under test, derived (logs/run2/relayer/m01 had GbVM5's 0, 0, 3)
+    log(`${ZK_SHIELDED.toBase58()}: config ${triesConfig}, trees 0..${ROLL} ${Array.from({ length: ROLL + 1 }, (_, g) => triesTree(g)).join(', ')} failed tries`);
     const before: number[] = [];
     for (let i = 0; i < N; i++) before.push(await deposit(W, fee, null, 0, triesConfig + triesTree(0), door(SMALL)));
     // the queue holds at most N + 2 + ceil(N / ROLL) deposits here (452 at N 400), below its 1,024 (value_pool/mod.rs Q_CAP)
     const nftRent = (await W.bridge.call<{ lamports: number }>('rent', { len: NFT_BYTES })).lamports;
     const rolls: number[] = [];
-    let tree1: number[] = [];
+    // the deposits in each new tree g + 1 (after the rollover), by tree
+    const inTree = new Map<number, number[]>();
     for (let g = 0; g < ROLL; g++) {
       // at an even g the queue is flushed first: the rollover then finds it empty and also finalizes tree g
       // (value_pool/ix.rs place, finalize_tree), its costlier path; at an odd g the leaves of tree g wait in the queue
@@ -150,18 +151,29 @@ describe('D9: every deposit shape against DEPOSIT_CU (litesvm, real programs)', 
       const after: number[] = [];
       const m = g === 0 ? N : Math.max(1, Math.ceil(N / ROLL));
       for (let i = 0; i < m; i++) after.push(await deposit(W, fee, null, g + 1, triesConfig + triesTree(g + 1), door(SMALL)));
-      if (g === 0) tree1 = after;
+      inTree.set(g + 1, after);
       if (!MEASURE) {
         expect(r.cu - PDA_TRY_CU * tries).toBeLessThanOrEqual(DEPOSIT_KIND.base);
         for (const cu of after) expect(cu - PDA_TRY_CU * (triesConfig + triesTree(g + 1))).toBeLessThanOrEqual(DEPOSIT_KIND.base);
       }
     }
     const med = (xs: number[]) => [...xs].sort((x, y) => x - y)[xs.length >> 1];
-    const t1 = triesTree(1);
-    log(`fee ${fee} bps: tree 0 median ${med(before)}, tree 1 median ${med(tree1)} (difference ${med(tree1) - med(before)}, ${t1} x ${PDA_TRY_CU} = ${t1 * PDA_TRY_CU}); rollovers without failed tries ${Math.min(...rolls)} to ${Math.max(...rolls)} over ${rolls.length}`);
+    // the first new tree whose PDA needs another number of failed tries than tree 0's (tree 1 on GbVM5 and 5oHDaf)
+    const h = Array.from({ length: ROLL }, (_, i) => i + 1).find((g) => triesTree(g) !== triesTree(0));
+    log(`fee ${fee} bps: rollovers without failed tries ${Math.min(...rolls)} to ${Math.max(...rolls)} over ${rolls.length}`);
+    if (h === undefined) {
+      // no tree up to ROLL differs from tree 0 on this program id (at most one random id in 2^ROLL): the per-try cost is
+      // not measured here, only that equal tries cost the same
+      log(`fee ${fee} bps: trees 0..${ROLL} all need ${triesTree(0)} failed tries on this program id: no per-try measurement`);
+      expect(Math.abs(med(inTree.get(1)!) - med(before))).toBeLessThanOrEqual(600);
+      return;
+    }
+    const dt = triesTree(h) - triesTree(0);
+    const th = inTree.get(h)!;
+    log(`fee ${fee} bps: tree 0 median ${med(before)}, tree ${h} median ${med(th)} over ${th.length} (difference ${med(th) - med(before)}, ${dt} x ${PDA_TRY_CU} = ${dt * PDA_TRY_CU})`);
     // the model the rule rests on: each failed try costs PDA_TRY_CU, within the deposits' own spread (the data-dependent
     // branches of the field arithmetic, a few hundred CU over a thousand deposits, rp4-cu.jsonl)
-    expect(Math.abs(med(tree1) - med(before) - t1 * PDA_TRY_CU)).toBeLessThanOrEqual(600);
+    expect(Math.abs(med(th) - med(before) - dt * PDA_TRY_CU)).toBeLessThanOrEqual(600);
   }, 900_000);
 
   // Review 2026-11-09 (the shape the lane had not measured): a one-time deposit that closes tree g while the queue is

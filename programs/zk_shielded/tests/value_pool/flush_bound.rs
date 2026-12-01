@@ -10,8 +10,9 @@
 //! This test runs every batch size (1 to 32 leaves) at the all-left position, at the position with the most
 //! right children, and at seeded random aligned positions, checks the program's state after each transaction
 //! against a port of the step machine (so the shapes in the bound are the program's), checks the PDA term to the
-//! CU on the same batch in tree 0 (0 failed tries) and tree 1 (3), measures the finalising call, and holds every
-//! transaction under FLUSH_BOUND_F0 + 1,500 x (failed tries).
+//! CU on the same batch in tree 0 and tree 1 (their failed tries derived from the program id under test: 0 and 3 on
+//! GbVM5, 0 and 1 on 5oHDaf), measures the finalising call, and holds every transaction under FLUSH_BOUND_F0 +
+//! 1,500 x (failed tries).
 
 use super::*;
 
@@ -260,7 +261,8 @@ fn value_pool_flush_worst_case() {
             }
         }
     }
-    measure(&format!("flush worst measured on tree 0 (bump 255 for both PDAs): {} CU at {}", worst.0, worst.1));
+    let (fc0, ft0) = (failed_tries(&[b"p01v2-config", &0u64.to_le_bytes()]), failed_tries(&[b"p01v2-tree", &0u64.to_le_bytes(), &0u32.to_le_bytes()]));
+    measure(&format!("flush worst measured on tree 0 of era 0 (config {fc0}, tree {ft0} failed tries on {}): {} CU at {}", pool_id(), worst.0, worst.1));
 
     // the PDA term to the CU: the same batch (position, frontier, leaves) in tree 0 and in tree 1
     let same: Vec<(u64, u64, Vec<[u8; 32]>, Vec<[u8; 32]>)> = [(3u64, (1u64 << DEPTH) - 16), (3, 8), (5, 64), (0, 6)]
@@ -290,8 +292,12 @@ fn value_pool_flush_worst_case() {
     measure(&format!("flush finalising tree 0 (one leaf at 4,194,302, 9 levels): tx cu {fin:?}"));
     flush_batch(&mut pl, 1, 0, 0, "tree1-first");
 
+    // the failed tries of trees 0 and 1 of era 0, derived from the program id under test (the config's are the same
+    // on both sides): the same batch costs exactly 1,500 CU per failed try more (or less) in tree 1. A program id
+    // whose two trees need the same tries checks only that nothing else changed (a third of random ids).
     let ft1 = failed_tries(&[b"p01v2-tree", &0u64.to_le_bytes(), &1u32.to_le_bytes()]);
-    assert_eq!(ft1, 3, "tree 1 of era 0 needs three failed tries on this program id");
+    let per_try = ft1 as i64 - ft0 as i64;
+    measure(&format!("trees 0 and 1 of era 0 on {}: {ft0} and {ft1} failed tries; the same batch differs by {per_try} x {PDA_TRY} CU", pool_id()));
     for ((k, s, fr, lv), c0) in same.iter().zip(&on0) {
         // tree 1 holds one leaf at 0: move it to the same start
         set_position(&mut pl, 1, *s, fr);
@@ -300,7 +306,7 @@ fn value_pool_flush_worst_case() {
         let d: Vec<i64> = c1.iter().zip(c0).map(|(a, b)| *a as i64 - *b as i64).collect();
         measure(&format!("same batch k={k} start={s}: tree 0 {c0:?}, tree 1 {c1:?}, difference {d:?}"));
         for x in d {
-            assert_eq!(x, (PDA_TRY * ft1) as i64, "the tree PDA's failed tries cost 1,500 CU each, nothing else changed");
+            assert_eq!(x, PDA_TRY as i64 * per_try, "the tree PDA's failed tries cost 1,500 CU each, nothing else changed");
         }
     }
 }

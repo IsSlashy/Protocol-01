@@ -8,9 +8,14 @@
  * merge-2026-11-08 repair (review): two keys one wallet funded, and a payment their doors make together, the case
  * where that one hop does find the wallet: the payer's plan carries the notice. The shim now answers jsonParsed for
  * system transfers (shim.ts parsedIx), so the mirror's windows carry each key's first funder here too (fix 6).
+ * Lane program 2026-12-01: the mirror reads a key's funder strictly before its deposit's slot (rpcSource.ts
+ * firstFunder, 886ea7b9), as on a cluster, where the funding is seen at 'confirmed' only once its block is closed and
+ * the deposit then lands in a later one. The litesvm clock moves only when a test warps it, so a funding and its
+ * deposit shared one slot here and the mirror found no funder: the paying screen now closes the funding's slot before
+ * the source reads the key (oneTimeConnection).
  */
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { Keypair, PublicKey, SystemProgram } from '@solana/web3.js';
+import { Keypair, PublicKey, SystemProgram, type Connection } from '@solana/web3.js';
 import { oneTimeDepositSource, type FundingProgress, type FundingRequest, type FundingView } from '../../src/chain/oneTimeSigner.js';
 import { oneTimeFunding } from '../../src/oneTimeDeposit.js';
 import { depositKeySeed } from '../../src/keys.js';
@@ -46,8 +51,11 @@ function payingScreen(from: Keypair, pay: (p: FundingProgress, n: number) => big
   const seen = { req: null as FundingRequest | null, updates: [] as FundingProgress[], paid: [] as bigint[], closed: 0, errors: [] as unknown[] };
   let paidAtHeld: bigint | null = null;
   let busy = false;
+  // the payment in flight: it lands, then its slot closes (the clock moves one slot) before the key is read again
+  let inflight: Promise<unknown> = Promise.resolve();
   return {
     seen,
+    settled: () => inflight,
     show(req: FundingRequest): FundingView {
       seen.req = req;
       return {
@@ -62,7 +70,8 @@ function payingScreen(from: Keypair, pay: (p: FundingProgress, n: number) => big
           paidAtHeld = p.held;
           seen.paid.push(amount);
           busy = true;
-          W.sendWire([SystemProgram.transfer({ fromPubkey: from.publicKey, toPubkey: new PublicKey(ask.to), lamports: amount })], [from])
+          inflight = W.sendWire([SystemProgram.transfer({ fromPubkey: from.publicKey, toPubkey: new PublicKey(ask.to), lamports: amount })], [from])
+            .then(() => W.warp(1))
             .catch((e: unknown) => seen.errors.push(e))
             .finally(() => { busy = false; });
         },
@@ -71,6 +80,21 @@ function payingScreen(from: Keypair, pay: (p: FundingProgress, n: number) => big
       };
     },
   };
+}
+
+/**
+ * The connection a one-time source reads through, as on a cluster: a key's balance is read only after the screen's
+ * payment in flight has landed and its slot has closed, so the deposit the source then sends lands in a later slot
+ * than its funding (the mirror's funder read needs that, rpcSource.ts firstFunder).
+ */
+function oneTimeConnection(screen: { settled: () => Promise<unknown> }): Connection {
+  return new Proxy(W.conn, {
+    get(target, k) {
+      if (k === 'getBalance') return async (...a: Parameters<Connection['getBalance']>) => { await screen.settled(); return target.getBalance(...a); };
+      const v = Reflect.get(target, k, target);
+      return typeof v === 'function' ? v.bind(target) : v;
+    },
+  });
 }
 
 const cuOf = (logs: string[]) => logs.map((l) => new RegExp(`^Program ${ZK_SHIELDED.toBase58()} consumed (\\d+) of`).exec(l)).find(Boolean)?.[1];
@@ -87,7 +111,7 @@ describe('one-time deposit keys on the real programs (litesvm)', () => {
     const doorA = 1_000_000_000n;
     const needA = oneTimeFunding(doorA);
     const sa = payingScreen(P, (p, n) => (n === 0 ? 200_000_000n : p.ask));
-    const sigA = await A.deposit(doorA, oneTimeDepositSource({ connection: W.conn, era: ERA, show: sa.show, funders: sendersOf, pollMs: 20 }));
+    const sigA = await A.deposit(doorA, oneTimeDepositSource({ connection: oneTimeConnection(sa), era: ERA, show: sa.show, funders: sendersOf, pollMs: 20 }));
     expect(sa.seen.errors).toEqual([]);
     const keyA = sa.seen.req!.address;
     // key 0 of A's words, never one of A's other keys
@@ -113,7 +137,7 @@ describe('one-time deposit keys on the real programs (litesvm)', () => {
     const extra = 123_456_789n;
     const qBefore = await balance(Q.publicKey);
     const sb = payingScreen(Q, (p) => p.ask + extra);
-    const sigB = await B.deposit(doorB, oneTimeDepositSource({ connection: W.conn, era: ERA, show: sb.show, funders: sendersOf, pollMs: 20 }));
+    const sigB = await B.deposit(doorB, oneTimeDepositSource({ connection: oneTimeConnection(sb), era: ERA, show: sb.show, funders: sendersOf, pollMs: 20 }));
     expect(sb.seen.errors).toEqual([]);
     const keyB = sb.seen.req!.address;
     expect(await balance(keyB)).toBe(0n);
@@ -192,9 +216,13 @@ describe('one-time deposit keys on the real programs (litesvm)', () => {
       // D17: an hour apart, like the deposits of one wallet (9,003 slots of 400 ms: 3,601 s)
       if (i) await W.warp(9_003);
       const s = payingScreen(P, (p) => p.ask);
-      await C.deposit(door, oneTimeDepositSource({ connection: W.conn, era: ERA, show: s.show, funders: sendersOf, pollMs: 20 }));
+      await C.deposit(door, oneTimeDepositSource({ connection: oneTimeConnection(s), era: ERA, show: s.show, funders: sendersOf, pollMs: 20 }));
       expect(s.seen.errors).toEqual([]);
-      keys.push(s.seen.req!.address);
+      const key = s.seen.req!.address;
+      // as on a cluster: the key's funding landed in an earlier slot than its deposit
+      const named = W.shim.landed.filter((l) => l.ok && l.keys.includes(key));
+      expect(named.find((l) => l.keys[0] !== key)!.slot).toBeLessThan(named.find((l) => l.keys[0] === key)!.slot);
+      keys.push(key);
     }
     expect(new Set(keys).size).toBe(2);
     // the wallet read each key's funder after its funding: P for both

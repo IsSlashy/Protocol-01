@@ -8,7 +8,7 @@ import { describe, expect, it } from 'vitest';
 import {
   AddressLookupTableAccount, Keypair, PublicKey, Transaction, TransactionMessage, VersionedTransaction, type AccountMeta, type TransactionInstruction,
 } from '@solana/web3.js';
-import { aggregateOf, aggregateReceipts, ed25519Ix, pdas, poolLookupAddresses, receiptsOf, vpVjs, type PoolAccounts } from '../src/chain/ix.js';
+import { aggregateOf, aggregateReceipts, ed25519Ix, pdas, poolLookupAddresses, receiptsOf, VERIFIER_V2, vpVjs, type PoolAccounts } from '../src/chain/ix.js';
 
 const BH = '11111111111111111111111111111111';
 const k = () => Keypair.generate().publicKey;
@@ -66,9 +66,10 @@ describe('D12 wire sizes: the pool transaction names the aggregate', () => {
     console.log(`WIRE D12 aggregate_receipts legacy: per-flow ${pf} B, leased ${ls} B`);
     expect(pf).toBeLessThanOrEqual(1_232);
     expect(ls).toBeLessThanOrEqual(1_232);
-    // the leased aggregate is bound to the nonce: another nonce, another address
+    // the leased aggregate is bound to the nonce: another nonce, another address. The aggregate is a PDA of the configured
+    // verifier (VERIFIER_V2: EPxd3h... on the envelope line since 23901909, DpqfT... on master), never a literal id here.
     expect(aggregateOf(buffer, 7n).equals(aggregateOf(buffer, 8n))).toBe(false);
     expect(aggregateOf(buffer).equals(aggregateOf(buffer, 0n))).toBe(false);
-    expect(aggregateOf(buffer).equals(PublicKey.findProgramAddressSync([new TextEncoder().encode('p01v2-agg'), buffer.toBytes()], new PublicKey('DpqfTShwGBKQVe21EDHpg6rxkWsMYVVmbMUuK33nnAJN'))[0])).toBe(true);
+    expect(aggregateOf(buffer).equals(PublicKey.findProgramAddressSync([new TextEncoder().encode('p01v2-agg'), buffer.toBytes()], VERIFIER_V2)[0])).toBe(true);
   });
 });
