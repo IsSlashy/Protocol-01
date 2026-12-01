@@ -4,6 +4,11 @@
   "outputDirectory": "apps/web/.next",
   "installCommand": "pnpm install --ignore-scripts",
   "framework": "nextjs",
+  "git": {
+    "deploymentEnabled": {
+      "save/**": false
+    }
+  },
   "crons": [
     {
       "path": "/api/waitlist/remind",
