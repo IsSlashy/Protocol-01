@@ -20,6 +20,7 @@ import { describe, expect, it } from 'vitest';
 import { concat, u32le, u64le } from '../../src/felt';
 import { disc, vpDepositEnvelope, ZK_SHIELDED, type PoolAccounts } from '../src/chain/ix';
 import { oneTimeSigner } from '../src/chain/oneTimeSigner';
+import { depositKeySeed, msFromWords } from '../src/keys';
 import { LAMPORTS_PER_SIGNATURE, oneTimeFunding } from '../src/oneTimeDeposit';
 import { DEFAULT_POOL_PARAMS as p, F, KAPPA, LAMPORTS_PER_SOL as SOL } from '../src/constants';
 import {
@@ -410,6 +411,71 @@ describe('D75 on the simulated pool', () => {
     cap = PREPAID_ENVELOPE_NOTE_CAP;
     await a.resumeOneTime(pending.id, keys, { address: pending.address, expectedFee: 0n, noteValue: SOL + 3n * F });
     expect(sent).toEqual([[SOL, 0n, 3n * F]]);
+    for (let i = 0; i < 25; i++) w.sim.deposit(fresh().toBytes(), SOL + 3n * F, new Uint8Array(32).fill(i + 1), fresh().toBytes());
+    w.sim.unixTs += 3_600;
+    w.sim.endEpoch();
+    w.setClock(w.sim.unixTs);
+    await a.sync();
+    expect(a.balance().v2.envelopes!.map(e => [e.faceSol, e.feeReserve])).toEqual([[1, 3n * F]]);
+  }, 240_000);
+
+  it('a one-time deposit drawn before D76 (its key from the words), quoted at door + F and resumed after the switch, keeps its key and lands only at the terms accepted', async () => {
+    const w = world({ params: legacyParams });
+    let cap = ENVELOPE_NOTE_CAP;
+    const switchable = (c: { params: () => Promise<typeof legacy> }) => ({ ...c, params: async () => ({ ...(await c.params()), C_note: cap }) });
+    const a = w.mk({ wrapChain: switchable as never }).wal;
+    const { words } = await a.create({ mode: 'recoverable' });
+    const ms = msFromWords(words);
+    const funder = fresh();
+    const bound: { index: bigint; seed: Uint8Array; address: string }[] = [];
+    const sent: [string, bigint, bigint | undefined, bigint | undefined][] = [];
+    let funded = false;
+    const keys: OneTimeKeys = {
+      fresh: async () => true,
+      verifyRequote: async () => {},
+      bind: (key) => {
+        bound.push(key);
+        return {
+          address: key.address, oneTime: { index: key.index }, funders: async () => [funder.toBase58()],
+          sendDeposit: async (door, xx, fee, prepaidFee) => {
+            if (!funded) throw new Error('the funding stopped part way');
+            sent.push([key.address, door, fee, prepaidFee]);
+            // the simulated program credits the door plus the credit the signed instruction names
+            return w.sim.deposit(new PublicKey(key.address).toBytes(), door + (prepaidFee ?? F), xx, funder.toBytes());
+          },
+        };
+      },
+    };
+    await a.vault().restoreTest();
+    await expect(a.deposit(SOL, { address: fresh().toBase58(), sendDeposit: async () => 'unused', oneTimeKeys: keys })).rejects.toThrow(/part way/);
+    const [pending] = a.pendingOneTime();
+    expect(pending.door).toBe(SOL);
+    // the entry as a version before D76 wrote it: the same index, its key from the words' secret itself, quoted at door + F
+    const hex = (b: Uint8Array) => Buffer.from(b).toString('hex');
+    const legacySeed = depositKeySeed(ms, pending.index);
+    const legacyAddress = Keypair.fromSeed(legacySeed).publicKey.toBase58();
+    const poolAddress = pending.address;
+    expect(legacyAddress).not.toBe(poolAddress);
+    await a.vault().update(pending.id, { data: { address: legacyAddress } });
+    expect(a.vault().get(pending.id)!.value).toBe((SOL + F).toString());
+    cap = PREPAID_ENVELOPE_NOTE_CAP;
+    funded = true;
+    bound.length = 0;
+    // fail closed: the credit changed, so nothing is bound or signed without an acceptance that names the new credit
+    // and the key the entry was drawn with (the pool key's address for the same index is another key)
+    const first = await a.resumeOneTime(pending.id, keys).catch((e: unknown) => e);
+    expect(first).toMatchObject({ code: 'deposit-quote', quote: { face: SOL, noteValue: SOL + 3n * F, fee: 0n, address: legacyAddress, previousTotal: SOL + F + KAPPA } });
+    await expect(a.resumeOneTime(pending.id, keys, { address: legacyAddress, expectedFee: 0n })).rejects.toMatchObject({ code: 'deposit-quote' });
+    await expect(a.resumeOneTime(pending.id, keys, { address: legacyAddress, expectedFee: 0n, noteValue: SOL + F })).rejects.toMatchObject({ code: 'deposit-quote' });
+    await expect(a.resumeOneTime(pending.id, keys, { address: poolAddress, expectedFee: 0n, noteValue: SOL + 3n * F })).rejects.toMatchObject({ code: 'deposit-quote' });
+    expect(bound).toEqual([]);
+    expect(sent).toEqual([]);
+    expect(a.vault().get(pending.id)!.value).toBe((SOL + F).toString());
+    // resumed at the accepted terms, under the words key it was drawn with: the entry, the credit asked and the note agree
+    await a.resumeOneTime(pending.id, keys, { address: legacyAddress, expectedFee: 0n, noteValue: SOL + 3n * F });
+    expect(bound.map(k => [k.index, k.address, hex(k.seed)])).toEqual([[pending.index, legacyAddress, hex(legacySeed)]]);
+    expect(sent).toEqual([[legacyAddress, SOL, 0n, 3n * F]]);
+    expect(a.vault().get(pending.id)!.value).toBe((SOL + 3n * F).toString());
     for (let i = 0; i < 25; i++) w.sim.deposit(fresh().toBytes(), SOL + 3n * F, new Uint8Array(32).fill(i + 1), fresh().toBytes());
     w.sim.unixTs += 3_600;
     w.sim.endEpoch();
