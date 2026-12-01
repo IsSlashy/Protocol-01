@@ -182,6 +182,37 @@ describe('the entrance carries a payment into the envelope wallet the user picks
     expect(words.search).toBe('?wallet=styx');
     expect(words.hash).toBe(hash);
   });
+
+  it('the words with a payment: the click never reaches a window listener (Lenis anchors would throw on it)', async () => {
+    const hash = `#address=${ENVELOPE_ADDRESS}`;
+    await mount(`/app?pool=envelope${hash}`);
+    const words = screen.getByRole('link', { name: en.v2site.envelopes.styxWallet }) as HTMLAnchorElement;
+    const onWindow = vi.fn();
+    window.addEventListener('click', onWindow);
+    words.addEventListener('click', (event) => event.preventDefault());
+    try {
+      words.click();
+      expect(words.hash).toBe(hash);
+      expect(onWindow).not.toHaveBeenCalled();
+    } finally {
+      window.removeEventListener('click', onWindow);
+    }
+  });
+
+  it('the words with no payment: the click is left alone', async () => {
+    await mount('/app');
+    const words = screen.getAllByRole('link', { name: en.v2site.envelopes.styxWallet }).at(-1) as HTMLAnchorElement;
+    const onWindow = vi.fn();
+    window.addEventListener('click', onWindow);
+    words.addEventListener('click', (event) => event.preventDefault());
+    try {
+      words.click();
+      expect(words.hash).toBe('');
+      expect(onWindow).toHaveBeenCalledTimes(1);
+    } finally {
+      window.removeEventListener('click', onWindow);
+    }
+  });
 });
 
 describe('/claim: the button opens the wallet of the link', () => {

@@ -84,6 +84,22 @@ export function wordsStoreTag(ms: Uint8Array): Uint8Array {
   return hk(ms, utf8('P01/v2/words-store'), 8);
 }
 
+/** D76: the label of the envelope pool's own secret (poolSecret) */
+export const POOL_SECRET_LABEL = 'P01/env/pool-secret';
+
+/**
+ * D76 (founder 2026-11-30): this pool's own secret, HKDF-SHA256(ms, "P01/env/pool-secret" || program id || config),
+ * so the same 24 words give unrelated public values in each pool. Everything a payer, a payee or the chain sees comes
+ * from it: the static addresses (xwingSeed, betaStatic), the requests (betaI, reqI), the deposits (betaI, depI) and the
+ * one-time deposit keys (depositKeySeed). deriveKeys stays on ms: sk, bk and self never appear on their own, every
+ * public value mixes them with a blind or a nullifier of this pool, and the notes and backups made before still open.
+ */
+export function poolSecret(ms: Uint8Array, pool: { deployment: Uint8Array; config: Uint8Array }): Uint8Array {
+  if (ms.length !== 32) throw new Error('ms: 32 bytes');
+  if (pool.deployment.length !== 32 || pool.config.length !== 32) throw new Error('pool: 32-byte program id and config');
+  return hk(ms, concat(utf8(POOL_SECRET_LABEL), pool.deployment, pool.config), 32);
+}
+
 // keep the generator reachable for tests of the wordlist only
 export const _generateMnemonic = generateMnemonic;
 

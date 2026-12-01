@@ -223,7 +223,7 @@ const en = {
     cardKemLabel: 'Key encapsulation',
     cardKemNote: 'Hybrid stealth addresses. The lattice half follows FIPS 203; both halves are keyed from the Ed25519 wallet key.',
     cardStatusLabel: 'Status',
-    cardStatusNote: 'Deployed and running there. There is no mainnet deployment, and v1 will not go to mainnet.',
+    cardStatusNote: 'Deployed and running there. There is no mainnet deployment; the original v1 pool stays on devnet as a fallback.',
     cardAuditLabel: 'Audits',
     // README.md at 869de581, "Security status": an internal, AI-assisted
     // audit, 79 confirmed findings, 1 critical; not an external human audit.
@@ -235,7 +235,7 @@ const en = {
     admissionTitle: 'Read this before you sign up',
     // v2 since 2026-10-20 (founder): the status line (v2site.status.body, README "Status" of 2026-10-07) and the
     // quiet-pool limit (white paper v2, sections 2 and 5.5). The v1 text it replaces named the 63-bit blinding.
-    admissionBody: 'Styx v2 has run on Solana devnet since 2026-10-07. Test SOL, no real funds. Not externally audited. v1 stays on devnet as the fallback and will not go to mainnet. On a quiet pool, timing and amount can still give a payment away.',
+    admissionBody: 'Styx v2 has run on Solana devnet since 2026-10-07. Test SOL, no real funds. Not externally audited. The original v1 pool stays on devnet as a fallback. On a quiet pool, timing and amount can still give a payment away.',
   },
 
   // ── Footer ─────────────────────────────────────────────────
@@ -542,7 +542,7 @@ const en = {
       },
       securityAudit: {
         title: 'External Security Audit',
-        desc: 'An external review by independent cryptographers and Solana auditors, starting from the internal AI-assisted audit (79 confirmed findings, 1 critical), before any mainnet deployment.',
+        desc: 'An external review by independent cryptographers and Solana auditors, starting from the internal AI-assisted audit (79 confirmed findings, 1 critical). Not done yet, and no date is set.',
       },
       trustedSetup: {
         title: 'Trusted Setup Ceremony: Retired',
@@ -1165,11 +1165,12 @@ const en = {
 
   // ── Content pages: the devnet status line ───────────────
   // The one-line admission the content pages (founder, careers, explorer,
-  // extension) carry in amber. Source: README.md at 869de581, "Status: devnet
-  // only. Not externally audited." and "v1 will not go to mainnet."
+  // extension) carry in amber, with the v2 switch off. Source: README.md at 869de581, "Status: devnet
+  // only. Not externally audited."; since 2026-11-30 it names the original v1 pool, which stays on devnet as a
+  // fallback (founder decision, 2026-10-06), so that "v1" is not read as V1 fixed envelopes.
   contentStatus: {
     tag: 'Devnet only',
-    body: 'Test SOL, no real funds. Not externally audited, and v1 will not go to mainnet.',
+    body: 'Test SOL, no real funds. Not externally audited. The original v1 pool stays on devnet as a fallback.',
   },
 
   // ── Founder ─────────────────────────────────────────────

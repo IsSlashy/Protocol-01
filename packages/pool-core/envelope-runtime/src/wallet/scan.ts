@@ -154,9 +154,13 @@ export async function scanEvents(h: NoteHashes, nk: Uint8Array, vault: Vault, ev
   // detections made from the words alone become notes once the backed-up blind is back (M19 (iii))
   for (const e of vault.all()) {
     if (e.type !== 'static-detected' || e.data.noteId) continue;
-    const k = statics?.keys.find((x) => String(x.d) === e.data.d && x.beta);
-    if (!k) continue;
-    const id = await staticNote(h, nk, vault, e.data, k.beta!);
+    // D76: one d can have two keys (this pool's own and the words' own): the blind whose note checks is the one
+    let id: string | null = null;
+    for (const k of statics?.keys ?? []) {
+      if (String(k.d) !== e.data.d || !k.beta) continue;
+      id = await staticNote(h, nk, vault, e.data, k.beta);
+      if (id) break;
+    }
     if (id) { await vault.update(e.id, { data: { noteId: id } }); hits.push({ noteId: id, v: BigInt(e.data.v), kind: 'received', slot: 0n }); }
   }
   if (!events.some(ev => ev.kind === 'deposit' || ev.kind === 'vjs')) return hits;

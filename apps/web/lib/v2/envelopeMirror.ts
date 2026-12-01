@@ -22,13 +22,26 @@ async function openArchive(endpoint: string) {
   return connectionMirrorRpc({ rpcEndpoint: endpoint }, raw);
 }
 
-let archive: Promise<MirrorRpc> | undefined;
+const archives = new Map<string, Promise<MirrorRpc>>();
+
+/**
+ * The archive RPC (the first of P01_V2_RPC_URLS, else P01_FUNDER_RPC) and the second RPC that cross-checks a window
+ * before the edge keeps it (F5, 2026-11-30: STYX_ENVELOPE_CHECK_RPC_URL; off when absent or equal to the first).
+ */
+export function envelopeEndpoints(env: Record<string, string | undefined> = process.env): { primary?: string; check?: string } {
+  const primary = (env.P01_V2_RPC_URLS ?? '').split(',')[0].trim() || env.P01_FUNDER_RPC?.trim() || undefined;
+  const check = (env.STYX_ENVELOPE_CHECK_RPC_URL ?? '').trim();
+  return { primary, check: check && check !== primary ? check : undefined };
+}
 
 /** One finalized head and one signature pagination per request, including a whole range of 256 windows. */
-export async function envelopeMirror(): Promise<Mirror> {
-  const endpoint = (process.env.P01_V2_RPC_URLS ?? '').split(',')[0].trim() || process.env.P01_FUNDER_RPC;
+export async function envelopeMirror(endpoint = envelopeEndpoints().primary): Promise<Mirror> {
   if (!endpoint) throw new Error('Envelope archive RPC unavailable');
-  archive ??= openArchive(endpoint).catch(error => { archive = undefined; throw error; });
+  let archive = archives.get(endpoint);
+  if (!archive) {
+    archive = openArchive(endpoint).catch(error => { archives.delete(endpoint); throw error; });
+    archives.set(endpoint, archive);
+  }
   const rpc = await archive;
   const slot = await rpc.finalizedSlot();
   if (!Number.isSafeInteger(slot) || slot < FIRST_SLOT) throw new Error('Invalid finalized devnet slot');

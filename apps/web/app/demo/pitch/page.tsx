@@ -47,7 +47,8 @@ import "./pitch.css";
      · THE MOBILE APP AND THE EXTENSION ARE PAUSED: their released builds make
        proofs the current verifier rejects.
      · THE AUDIT: an internal, AI-assisted audit, 79 confirmed findings, 1 of
-       them critical; no external audit. v1 will not go to mainnet.
+       them critical; no external audit. The original v1 pool stays on devnet as a
+       fallback (founder decision, 2026-10-06; wording of 2026-11-30).
      · MATURITY IS NOT ENFORCED ON CHAIN (unshield_denominated_stark_v3.rs:
        "Maturity is a UX/SDK concern in V3"), and the client pins min_epoch to
        0 on every path (denominatedPool.ts, UNSHIELD_MIN_EPOCH = 0n).
@@ -280,7 +281,7 @@ function Slide1Title() {
             <p className="styx-admission-title">Read this before the other nine</p>
             <p className="styx-admission-body">
               Styx runs on Solana devnet, with test SOL. It has had an internal, AI-assisted audit
-              and no external one, and v1 will not go to mainnet. You pay this deployment in public;
+              and no external one, and the original v1 pool stays on devnet as a fallback. You pay this deployment in public;
               the note you later spend is an older one, so a chain reader cannot match the spend to
               your payment by its fingerprint. The deployment knows which note it gave you, and on a
               quiet pool the timing can pair them. Every slide after this one is written to that
@@ -814,7 +815,7 @@ function Slide10Closing() {
         </span>
       </div>
       <p className="styx-note" style={{ marginTop: "1.75rem" }}>
-        Thank you for listening. Devnet only, not externally audited, and v1 will not go to mainnet.
+        Thank you for listening. Devnet only, not externally audited, and the original v1 pool stays on devnet as a fallback.
       </p>
     </div>
   );

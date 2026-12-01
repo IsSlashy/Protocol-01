@@ -8,7 +8,7 @@ import { Keypair, PublicKey } from '@solana/web3.js';
 import { fromHex, toHex } from '../../../src/felt';
 import { sha256 } from '@noble/hashes/sha2.js';
 import { NoteHashes } from '../hashes';
-import { betaI, betaStatic, claimSecrets, depI, depositKeySeed, deriveKeys, msFromWords, newMasterSecret, reqI, wordsOf, type MasterKeys, type WalletMode } from '../keys';
+import { betaI, betaStatic, claimSecrets, depI, depositKeySeed, deriveKeys, msFromWords, newMasterSecret, poolSecret, reqI, wordsOf, type MasterKeys, type WalletMode } from '../keys';
 import { shortLinkPayload, shortLinkSecrets, shortLinkWalletKey, type ShortLinkKind } from '../shortLink';
 import { lockClaimLink, lockDraftData, lockDraftOf, xLockOwner, xLockWalletKey, type LockDraft } from '../xlock';
 import { decodeRequest, depositX, encodeRequest, freshNoteSecrets, freshRequestSecret, REQUEST_VERSION, type OwnNote } from '../notes';
@@ -114,6 +114,12 @@ export const SELF_SUBMIT_FUND_LAMPORTS = 1_240_648_680n;
 export const SELF_SUBMIT_F_SHARE_LAMPORTS = 649_062n;
 /** after a restore from the words, the static addresses 1..STATIC_GAP are scanned even without a vault entry (M19 (iii)) */
 const STATIC_GAP = 3;
+/**
+ * D76: a static address made from this pool's own secret (keys.ts poolSecret) says so in its vault entry, with the
+ * config it was made under (the config is a PDA of the era); an entry without it is one made before, from the words'
+ * secret itself, and is still scanned under that key.
+ */
+const POOL_KEYS = 'pool';
 /** keep-windows 2026-10-15: how long the check waits before it reads the accumulator again (a read behind the mirror) */
 const REREAD_MS = 2_000;
 
@@ -128,6 +134,8 @@ export function createStyxWallet(deps: StyxWalletDeps) {
   let keys: MasterKeys | null = null;
   let nk: Uint8Array | null = null;
   let msMem: Uint8Array | null = null;
+  /** D76: this pool's own secret (keys.ts poolSecret); every new address, request, deposit and one-time key comes from it */
+  let pms: Uint8Array | null = null;
   /**
    * verify3 F7: set when this session's latest sync verified against the chain (verifySynced), with the checkpoint slot
    * the chain's row confirmed; null before one and from the start of every sync. The short-link cleanup waits for it.
@@ -219,7 +227,7 @@ export function createStyxWallet(deps: StyxWalletDeps) {
     let i = await readNumber(OTK_CTR_KEY);
     for (let n = 0; n < OTK_TRIES; n++, i++) {
       await deps.storage.put(OTK_CTR_KEY, new TextEncoder().encode((i + 1n).toString()));
-      const seed = depositKeySeed(keys!.ms, i);
+      const seed = depositKeySeed(need(pms, 'deposit key'), i);
       const address = new PublicKey(ed25519.getPublicKey(seed)).toBase58();
       if (named.has(address)) continue;
       if (src.fresh && !(await src.fresh(address))) continue;
@@ -305,6 +313,7 @@ export function createStyxWallet(deps: StyxWalletDeps) {
     verified = null;
     keys = deriveKeys(ms);
     msMem = ms;
+    pms = poolSecret(ms, deps.pool);
     nk = h.nk(keys.sk);
     mode = m;
     vault = new Vault(deps.storage, deps.media, keys.bk, rng, m);
@@ -351,24 +360,27 @@ export function createStyxWallet(deps: StyxWalletDeps) {
     let sec = freshNoteSecrets(rng);
     if (mode === 'recoverable') {
       const i = await nextIndex();
-      sec = { ...sec, beta: betaI(keys!.ms, i), ...depI(keys!.ms, i) };
+      const ps = need(pms, 'deposit');
+      sec = { ...sec, beta: betaI(ps, i), ...depI(ps, i) };
     }
     return sec;
   }
 
   /**
    * Recoverable mode (SPEC-DELTA 4.1, "recovery from the 24 words finds everything by scanning"): the deposits and
-   * requests of the indices from `from` to 2 x RECOVER_GAP past it, matched by the scan like vault entries.
+   * requests of the indices from `from` to 2 x RECOVER_GAP past it, matched by the scan like vault entries. D76: each
+   * index under this pool's own secret, and under the words' secret itself for what was made before (one counter).
    */
   function recoverScan(from: bigint): RecoverScan {
-    const ms = keys!.ms;
     const deposits = new Map<string, { i: bigint; beta: Uint8Array; psi: Uint8Array; r: Uint8Array }>();
     const requests: { i: bigint; S: Uint8Array; beta: Uint8Array; o: Uint8Array }[] = [];
     for (let i = from; i < from + 2n * RECOVER_GAP; i++) {
-      const beta = betaI(ms, i);
-      const { psi, r } = depI(ms, i);
-      deposits.set(toHex(depositX(h, nk!, 0n, beta, psi, r).x), { i, beta, psi, r });
-      requests.push({ i, S: reqI(ms, i), beta, o: h.owner(nk!, 0n, beta) });
+      for (const ms of [need(pms, 'recover'), keys!.ms]) {
+        const beta = betaI(ms, i);
+        const { psi, r } = depI(ms, i);
+        deposits.set(toHex(depositX(h, nk!, 0n, beta, psi, r).x), { i, beta, psi, r });
+        requests.push({ i, S: reqI(ms, i), beta, o: h.owner(nk!, 0n, beta) });
+      }
     }
     return { deposits, requests, self: keys!.self, envelopePool: isFixedEnvelopePool(need(params, 'params')) ? deps.pool.config : undefined };
   }
@@ -780,18 +792,39 @@ export function createStyxWallet(deps: StyxWalletDeps) {
     return plan;
   }
 
-  /** the static addresses to scan: those in the vault (with beta_d), and 1..STATIC_GAP after a restore from the words */
-  async function staticScan(v: Vault): Promise<StaticScan | undefined> {
+  /** D76: the secret a static entry was made from: the pool's under the config it names, or (unmarked) the words' own */
+  function staticSecret(data: Record<string, string>): Uint8Array {
     const ms = need(msMem, 'static');
-    const known = new Map<number, Uint8Array>();
-    for (const e of v.all()) if (e.type === 'static') known.set(Number(e.data.d), fromHex(e.data.beta));
-    const restored = !!(await deps.storage.get(RESTORED_KEY));
-    const ds = new Set<number>(known.keys());
-    if (restored) for (let d = 1; d <= STATIC_GAP; d++) ds.add(d);
+    if (data.keys !== POOL_KEYS) return ms;
+    return data.pool && data.pool !== toHex(deps.pool.config)
+      ? poolSecret(ms, { deployment: deps.pool.deployment, config: fromHex(data.pool) })
+      : need(pms, 'static');
+  }
+
+  /**
+   * the static addresses to scan: those in the vault (with beta_d), and 1..STATIC_GAP after a restore from the words.
+   * D76: an entry is scanned under the secret it was made from (staticSecret); after a restore, each d under this
+   * pool's own secret and under the words' secret itself.
+   */
+  async function staticScan(v: Vault): Promise<StaticScan | undefined> {
+    const secrets = { pool: need(pms, 'static'), legacy: need(msMem, 'static') };
+    const ds = new Map<string, { d: number; ms: Uint8Array; beta?: Uint8Array }>();
+    for (const e of v.all()) {
+      if (e.type !== 'static') continue;
+      const kind = e.data.keys === POOL_KEYS ? 'pool' : 'legacy';
+      ds.set(`${kind}:${Number(e.data.d)}`, { d: Number(e.data.d), ms: staticSecret(e.data), beta: fromHex(e.data.beta) });
+    }
+    // recoverable mode: beta_d derives from the secret, so a payment to a static address is spendable from the words alone
+    if (await deps.storage.get(RESTORED_KEY)) {
+      for (let d = 1; d <= STATIC_GAP; d++) {
+        for (const kind of ['pool', 'legacy'] as const) {
+          const ms = secrets[kind];
+          if (!ds.has(`${kind}:${d}`)) ds.set(`${kind}:${d}`, { d, ms, beta: mode === 'recoverable' ? betaStatic(ms, d) : undefined });
+        }
+      }
+    }
     if (ds.size === 0) return undefined;
-    // recoverable mode: beta_d derives from ms, so a payment to a static address is spendable from the words alone
-    const blind = (d: number) => known.get(d) ?? (mode === 'recoverable' ? betaStatic(ms, d) : undefined);
-    return { pool: deps.pool.config, keys: [...ds].map((d) => ({ d, sk: staticKeys(ms, d).sk, beta: blind(d) })) };
+    return { pool: deps.pool.config, keys: [...ds.values()].map((k) => ({ d: k.d, sk: staticKeys(k.ms, k.d).sk, beta: k.beta })) };
   }
 
   /** WP10c: the job id of a statement on the worker (relayer/index.ts jobIdOf), computed on the device */
@@ -1030,7 +1063,7 @@ export function createStyxWallet(deps: StyxWalletDeps) {
       const m = new TextDecoder().decode((await deps.storage.get(MODE_KEY)) ?? new Uint8Array()) as WalletMode;
       await open(ms, m === 'recoverable' ? 'recoverable' : 'everlasting');
     },
-    lock() { keys = null; nk = null; msMem = null; vault = null; depositReceipts.clear(); verified = null; unsubscribeLogs?.(); unsubscribeLogs = null; },
+    lock() { keys = null; nk = null; msMem = null; pms = null; vault = null; depositReceipts.clear(); verified = null; unsubscribeLogs?.(); unsubscribeLogs = null; },
     mode: () => mode,
     nk: () => need(nk, 'nk'),
     vault: () => need(vault, 'vault'),
@@ -1142,9 +1175,10 @@ export function createStyxWallet(deps: StyxWalletDeps) {
       const e = v.get(id);
       if (!e || e.type !== 'deposit' || e.data.otk === undefined || e.status === 'confirmed' || e.data.landedAt || e.data.notSentAt || e.data.depositedAt) throw new PlanError('deposit-key', 'no one-time deposit waits under this id');
       const index = BigInt(e.data.otk);
-      const seed = depositKeySeed(keys!.ms, index);
-      const address = new PublicKey(ed25519.getPublicKey(seed)).toBase58();
-      if (address !== e.data.address) throw new PlanError('deposit-key', 'this deposit was not made with a key of these words');
+      // D76: a key drawn before is the words' secret's own, a key drawn since is this pool's; the entry names its address
+      const seed = [need(pms, 'resume'), keys!.ms].map((ms) => depositKeySeed(ms, index)).find((s) => new PublicKey(ed25519.getPublicKey(s)).toBase58() === e.data.address);
+      if (!seed) throw new PlanError('deposit-key', 'this deposit was not made with a key of these words');
+      const address = e.data.address;
       // merge-2026-11-08 repair (D17): spaced like any deposit of the balance, from every other one (not its own press),
       // here and again once the key holds its funding
       const chain = e.data.chain;
@@ -1321,8 +1355,8 @@ export function createStyxWallet(deps: StyxWalletDeps) {
       if (v.backupState().blockNewNotes) throw new PlanError('backup', 'back up the wallet before adding new notes');
       // a fresh 12-felt owner blind and request secret per request; recoverable mode: beta_i and req_i of the next index
       const i = mode === 'recoverable' ? await nextIndex() : null;
-      const beta = i !== null ? betaI(need(msMem, 'request'), i) : freshNoteSecrets(rng).beta;
-      const S = i !== null ? reqI(need(msMem, 'request'), i) : freshRequestSecret(rng);
+      const beta = i !== null ? betaI(need(pms, 'request'), i) : freshNoteSecrets(rng).beta;
+      const S = i !== null ? reqI(need(pms, 'request'), i) : freshRequestSecret(rng);
       const oo = h.owner(nk!, 0n, beta);
       const amount = o.amountLamports ?? 0n;
       const id = `req:${toHex(randomBytes(rng, 8))}`;
@@ -1339,14 +1373,27 @@ export function createStyxWallet(deps: StyxWalletDeps) {
     async staticAddress(): Promise<{ d: number; text: string }> {
       const v = need(vault, 'static address');
       if (v.backupState().blockNewNotes) throw new PlanError('backup', 'back up the wallet before adding new notes');
-      const ms = need(msMem, 'static address');
+      // D76: from this pool's own secret only
+      const ms = need(pms, 'static address');
       const d = 1 + v.all().filter((e) => e.type === 'static').reduce((mx, e) => Math.max(mx, Number(e.data.d)), 0);
       const beta = mode === 'recoverable' ? betaStatic(ms, d) : freshNoteSecrets(rng).beta;
       const o = h.owner(nk!, BigInt(d), beta);
       const id = `static:${d}`;
-      await v.writePending([{ id, type: 'static', value: '0', clear: { kind: 'never' }, data: { d: String(d), beta: toHex(beta), o: toHex(o) } }]);
+      await v.writePending([{ id, type: 'static', value: '0', clear: { kind: 'never' }, data: { d: String(d), beta: toHex(beta), o: toHex(o), keys: POOL_KEYS, pool: toHex(deps.pool.config) } }]);
       emit({ kind: 'backupWritten', ids: [id] });
       return { d, text: encodeStatic({ d, o, pk: staticKeys(ms, d).pk }) };
+    },
+    /**
+     * D76: true when `text` is a static address of this wallet made from this pool's own secret, so a screen that kept
+     * an older address (made from the words' secret itself, still scanned) shows a new one instead.
+     */
+    isCurrentStatic(text: string): boolean {
+      const v = need(vault, 'static address');
+      let d: number;
+      try { d = decodeStatic(text).d; } catch { return false; }
+      const e = v.get(`static:${d}`);
+      if (!e || e.type !== 'static' || e.data.keys !== POOL_KEYS) return false;
+      return text === encodeStatic({ d, o: fromHex(e.data.o), pk: staticKeys(staticSecret(e.data), d).pk });
     },
     /**
      * Short links (founder 2026-10-16, shortLink.ts): s and the owner token of one long link, from this wallet's own

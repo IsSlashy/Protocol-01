@@ -68,7 +68,12 @@ export function WalletChoices({ go }: { go?: (url: string) => void } = {}) {
       </button>
       <a className="styx-btn-ghost" href="/app?wallet=styx" onClick={event => {
         const fragment = paymentFragment();
-        if (fragment) event.currentTarget.hash = fragment;
+        if (!fragment) return;
+        event.currentTarget.hash = fragment;
+        // The link now names this same path with a payment fragment. The site's smooth scroll (Lenis, anchors on,
+        // components/SmoothScroll.tsx) reads any same-path hash link clicked on the window as an in-page anchor and
+        // throws on "#address=...", so the click stops here and the browser simply follows the link.
+        event.stopPropagation();
       }}>{t("v2site.envelopes.styxWallet")}</a>
     </div>
     {state === "missing" && <p className="styx-note" role="status">
