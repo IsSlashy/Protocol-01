@@ -115,6 +115,8 @@ pub enum VpError {
     BrakeState, // 9150
     #[msg("value pool: the deposit fee differs from the signed quote")]
     DepositFeeChanged, // 9151
+    #[msg("value pool: the envelope deposit credit differs from the signed quote")]
+    DepositCreditChanged, // 9152
 }
 
 // ---- magics ----
@@ -465,6 +467,13 @@ fn net_envelope_doors(p: &[u64; N_PARAMS]) -> bool {
 fn envelope_doors(p: &[u64; N_PARAMS]) -> bool {
     (p[P_NDOORS] == 6 && p[P_DOORS..] == LEGACY_ENVELOPE_DOORS) || net_envelope_doors(p)
 }
+/// The largest envelope face, 100 SOL. An envelope era's note cap is this plus the credit its deposits carry.
+const ENVELOPE_FACE_CAP: u64 = 100_000_000_000;
+/// D75: what an envelope deposit credits beyond its face: F in a door + F era (cap 100 SOL + F, either profile),
+/// 3F in a door + 3F era (cap 100 SOL + 3F, nine doors only, validate_params). None outside an envelope profile.
+fn envelope_prepaid(p: &[u64; N_PARAMS]) -> Option<u64> {
+    if envelope_doors(p) { p[P_CNOTE].checked_sub(ENVELOPE_FACE_CAP) } else { None }
+}
 
 /// Every invariant of SD 7.5 and 7.6 on a parameter block. `era_vmin` is the
 /// era's fixed note minimum (None when the era opens).
@@ -478,7 +487,9 @@ pub fn validate_params(p: &[u64; N_PARAMS], era_vmin: Option<u64>) -> Result<()>
         require!(p[P_VMIN] == vm, VpError::ConfigInvariant);
     }
     if envelope_doors(p) {
-        require!(p[P_ASSET] == 0 && p[P_F] == 650_000 && p[P_CNOTE] == 100_000_000_000 + p[P_F]
+        // D75: the cap is 100 SOL + F (door + F), or 100 SOL + 3F (door + 3F) with the nine doors only
+        require!(p[P_ASSET] == 0 && p[P_F] == 650_000
+            && (p[P_CNOTE] == ENVELOPE_FACE_CAP + p[P_F] || (p[P_CNOTE] == ENVELOPE_FACE_CAP + 3 * p[P_F] && net_envelope_doors(p)))
             && p[P_CLAIMS] == 1 && p[P_DOORS] > p[P_F] + p[P_VMIN] + DEPOSIT_COST,
             VpError::ConfigInvariant);
     } else {
@@ -709,6 +720,37 @@ mod tests {
             p.swap(P_DOORS, P_DOORS + 1);
             assert!(validate_params(&p, None).is_err());
         }
+    }
+
+    /// D75: a door + 3F era has the note cap 100 SOL + 3F and the nine doors; the six-door profile keeps 100 SOL + F;
+    /// no other cap is an envelope pool. The credit beyond the face follows the cap.
+    #[test]
+    fn envelope_cap_is_door_plus_f_or_door_plus_3f_with_nine_doors() {
+        let f = 650_000u64;
+        assert_eq!(ENVELOPE_FACE_CAP, 100_000_000_000);
+        for (count, doors) in [(6, LEGACY_ENVELOPE_DOORS), (9, ENVELOPE_DOORS_9)] {
+            let mut p = launch_params();
+            p[P_CLAIMS] = 1;
+            p[P_NDOORS] = count;
+            p[P_DOORS..].copy_from_slice(&doors);
+            for (k, ok) in [(0u64, false), (1, true), (2, false), (3, count == 9), (4, false)] {
+                p[P_CNOTE] = ENVELOPE_FACE_CAP + k * f;
+                p[P_LOUT] = p[P_CNOTE];
+                assert_eq!(validate_params(&p, None).is_ok(), ok, "{count} doors, cap 100 SOL + {k}F");
+                assert_eq!(envelope_prepaid(&p), Some(k * f));
+            }
+            for cap in [ENVELOPE_FACE_CAP + 3 * f - 1, ENVELOPE_FACE_CAP + 3 * f + 1, ENVELOPE_FACE_CAP + f + 1] {
+                p[P_CNOTE] = cap;
+                p[P_LOUT] = cap;
+                assert!(validate_params(&p, None).is_err(), "{count} doors, cap {cap}");
+            }
+            // the exit limit must cover the larger cap too
+            p[P_CNOTE] = ENVELOPE_FACE_CAP + 3 * f;
+            p[P_LOUT] = ENVELOPE_FACE_CAP + f;
+            assert!(validate_params(&p, None).is_err());
+        }
+        // not an envelope pool: no credit beyond the door
+        assert_eq!(envelope_prepaid(&launch_params()), None);
     }
     /// WP10c (founder point 51): a window of three checkpoints at launch; two stays valid; nothing else is
     #[test]

@@ -983,10 +983,14 @@ pub mod zk_shielded {
         value_pool::ix::open_tree(&ctx.accounts.signer.to_account_info(), ctx.remaining_accounts, era, g)
     }
     pub fn vp_deposit<'info>(ctx: Context<'_, '_, 'info, 'info, VpCtx<'info>>, door: u64, x: [u64; 4]) -> Result<()> {
-        value_pool::ix::deposit(&ctx.accounts.signer.to_account_info(), ctx.remaining_accounts, door, None, x)
+        value_pool::ix::deposit(&ctx.accounts.signer.to_account_info(), ctx.remaining_accounts, door, None, None, x)
     }
     pub fn vp_deposit_envelope<'info>(ctx: Context<'_, '_, 'info, 'info, VpCtx<'info>>, face: u64, expected_fee: u64, x: [u64; 4]) -> Result<()> {
-        value_pool::ix::deposit(&ctx.accounts.signer.to_account_info(), ctx.remaining_accounts, face, Some(expected_fee), x)
+        value_pool::ix::deposit(&ctx.accounts.signer.to_account_info(), ctx.remaining_accounts, face, Some(expected_fee), None, x)
+    }
+    /// D75: the envelope deposit of a door + 3F era; the signer names the credit (face + 3F), which the pool rechecks.
+    pub fn vp_deposit_envelope_prepaid<'info>(ctx: Context<'_, '_, 'info, 'info, VpCtx<'info>>, face: u64, expected_fee: u64, expected_credit: u64, x: [u64; 4]) -> Result<()> {
+        value_pool::ix::deposit(&ctx.accounts.signer.to_account_info(), ctx.remaining_accounts, face, Some(expected_fee), Some(expected_credit), x)
     }
     pub fn vp_init_fee_reserve<'info>(ctx: Context<'_, '_, 'info, 'info, VpCtx<'info>>, target_lamports: u64) -> Result<()> {
         value_pool::ix::fee_reserve::init(&ctx.accounts.signer.to_account_info(), ctx.remaining_accounts, target_lamports)

@@ -41,7 +41,8 @@ export interface World {
   crank(): Promise<number>;
   checkpoint(): Promise<void>;
   /** x: the 32-byte digest (4 u64 LE limbs) the wallet hands over */
-  depositAs(who: Keypair, door: bigint, x: Uint8Array, expectedEnvelopeFee?: bigint): Promise<string>;
+  /** D75: `prepaid` is the credit beyond the door the envelope deposit names, F (vp_deposit_envelope) or 3F (prepaid) */
+  depositAs(who: Keypair, door: bigint, x: Uint8Array, expectedEnvelopeFee?: bigint, prepaid?: bigint): Promise<string>;
   chain(): PoolChain;
   close(): Promise<void>;
   /** WP10c: the relayer key's operator buffers */
@@ -105,12 +106,12 @@ export async function startWorld(o: { alt?: boolean; claims?: boolean; operatorB
       const cfg = (await bridge.get(pdas.config(ERA)))!.data;
       await wd.must(vpCheckpoint(operator.publicKey, ERA, new PublicKey(cfg.slice(792, 824)), treesOf(cfg).current, new PublicKey(cfg.slice(760, 792))), 'vp_checkpoint');
     },
-    async depositAs(who, door, x, expectedEnvelopeFee) {
+    async depositAs(who, door, x, expectedEnvelopeFee, prepaid) {
       const pa = await readPoolAccounts(conn, ERA);
       const limbs = [0, 1, 2, 3].map((i) => readU64le(x, 8 * i));
       const ixs = expectedEnvelopeFee === undefined
         ? vpDeposit(who.publicKey, pa, door, limbs)
-        : vpDepositEnvelope(who.publicKey, pa, door, expectedEnvelopeFee, limbs);
+        : vpDepositEnvelope(who.publicKey, pa, door, expectedEnvelopeFee, limbs, prepaid);
       return wd.sendWire(ixs, [who]);
     },
     chain() {

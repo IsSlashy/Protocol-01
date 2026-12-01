@@ -5,7 +5,16 @@ export const ENVELOPE_DENOMINATIONS_SOL: readonly number[] = Object.freeze([
   1, 2, 3, 4, ...Array.from({ length: 20 }, (_, index) => 5 * (index + 1)),
 ]);
 
-export const ENVELOPE_NOTE_CAP = 100n * LAMPORTS_PER_SOL + F;
+/** The largest envelope face. */
+export const ENVELOPE_FACE_CAP = 100n * LAMPORTS_PER_SOL;
+/** Note cap of a pool whose deposits credit the door plus one fee F (the devnet program deployed 2026-11-29). */
+export const ENVELOPE_NOTE_CAP = ENVELOPE_FACE_CAP + F;
+/**
+ * D75 (founder 2026-11-30): note cap of a pool whose deposits credit the door plus three fees, taken with
+ * vp_deposit_envelope_prepaid; the program accepts it with the nine doors only (validate_params). The wallet and relay
+ * profile functions of this tree still read only ENVELOPE_NOTE_CAP: the D75 client lane carries theirs.
+ */
+export const PREPAID_ENVELOPE_NOTE_CAP = ENVELOPE_FACE_CAP + 3n * F;
 /** Public deposit denominations for newly initialized envelope pools. */
 export const ENVELOPE_FUNDING_DOORS = Object.freeze(
   [1n, 2n, 3n, 4n, 5n, 10n, 20n, 50n, 100n].map(sol => sol * LAMPORTS_PER_SOL),

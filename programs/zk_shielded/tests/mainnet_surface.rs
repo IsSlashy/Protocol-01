@@ -10,11 +10,10 @@
 //! InstructionFallbackNotFound (101) before it reads anything else, and any
 //! registered one with something else (a deserialization or account error). So
 //! 101 means "not in this binary". The mainnet build must answer 101 to exactly
-//! the instructions it gates out and dispatch the 15 vp_* it keeps; the default
+//! the instructions it gates out and dispatch the 19 vp_* it keeps; the default
 //! build must dispatch all of them. vp_pause and vp_brake are also sent with
 //! their D7 argument layout (2026-11-04) and with the layout before it.
 use std::collections::BTreeSet;
-use std::str::FromStr;
 
 use litesvm::LiteSVM;
 use sha2::{Digest, Sha256};
@@ -28,8 +27,8 @@ use solana_transaction::Transaction;
 use solana_transaction_error::TransactionError;
 
 /// The v2 value pool: in both builds.
-const V2: [&str; 18] = [
-    "vp_init_era", "vp_open_tree", "vp_deposit", "vp_deposit_envelope", "vp_flush", "vp_checkpoint", "vp_stage_write", "vp_vjs",
+const V2: [&str; 19] = [
+    "vp_init_era", "vp_open_tree", "vp_deposit", "vp_deposit_envelope", "vp_deposit_envelope_prepaid", "vp_flush", "vp_checkpoint", "vp_stage_write", "vp_vjs",
     "vp_reserve", "vp_expire_reservation", "vp_expire_lease", "vp_pause", "vp_brake", "vp_config_propose",
     "vp_config_apply", "vp_init_fee_reserve", "vp_refill_relayer", "vp_transfer_config_authority",
 ];
@@ -80,10 +79,15 @@ fn registered() -> Vec<(String, bool)> {
     out
 }
 
+/// The id the crate declares (lane program 2026-12-01): an Anchor program answers every instruction sent to another id
+/// with DeclaredProgramIdMismatch (4100), so a copied id (GbVM5, before the envelope line's 5oHDaf) tested nothing.
+fn pool_id() -> Address {
+    Address::new_from_array(zk_shielded::ID.to_bytes())
+}
+
 /// Some(code) when the instruction failed with Custom(code), None for any other outcome.
 fn custom_code(svm: &mut LiteSVM, payer: &Keypair, data: Vec<u8>) -> Option<u32> {
-    let program = Address::from_str("GbVM5yvetrSD194Hnn1BXnR56F8ZWNKnij7DoVP9j27c").unwrap();
-    let ix = Instruction { program_id: program, accounts: vec![AccountMeta::new(payer.pubkey(), true)], data };
+    let ix = Instruction { program_id: pool_id(), accounts: vec![AccountMeta::new(payer.pubkey(), true)], data };
     svm.expire_blockhash();
     let tx = Transaction::new(&[payer], Message::new(&[ix], Some(&payer.pubkey())), svm.latest_blockhash());
     match svm.send_transaction(tx) {
@@ -119,8 +123,8 @@ fn the_instruction_surface_of_the_binary() {
     let so = std::fs::read(&path).unwrap();
     eprintln!("[so] zk_shielded {} bytes ({flavor})", so.len());
     let mut svm = LiteSVM::new().with_transaction_history(0);
-    svm.add_program(Address::from_str("GbVM5yvetrSD194Hnn1BXnR56F8ZWNKnij7DoVP9j27c").unwrap(), &so)
-        .expect("add_program");
+    svm.add_program(pool_id(), &so).expect("add_program");
+    eprintln!("[so] loaded at {}", pool_id());
     let payer = Keypair::new();
     svm.airdrop(&payer.pubkey(), 10_000_000_000).unwrap();
 
@@ -150,6 +154,12 @@ fn the_instruction_surface_of_the_binary() {
         assert_eq!(custom_code(&mut svm, &payer, with(n, 64)), Some(VP_ACCOUNT), "{n}: 64 bytes of arguments");
         assert_eq!(custom_code(&mut svm, &payer, with(n, old)), Some(DID_NOT_DESERIALIZE), "{n}: the pre-D7 layout");
     }
+    // D75 (lane program 2026-12-01): the envelope deposits in both builds, each with its own layout: face, fee and
+    // X (48 bytes), and face, fee, credit and X (56 bytes, 64 with the discriminator)
+    assert_eq!(custom_code(&mut svm, &payer, with("vp_deposit_envelope", 48)), Some(VP_ACCOUNT), "vp_deposit_envelope");
+    assert_eq!(custom_code(&mut svm, &payer, with("vp_deposit_envelope_prepaid", 56)), Some(VP_ACCOUNT), "vp_deposit_envelope_prepaid");
+    assert_eq!(with("vp_deposit_envelope_prepaid", 56).len(), 64);
+    assert_eq!(custom_code(&mut svm, &payer, with("vp_deposit_envelope_prepaid", 48)), Some(DID_NOT_DESERIALIZE), "the prepaid deposit without its credit");
     let conv = custom_code(&mut svm, &payer, with("vp_pause_convert", 64));
     assert_eq!(conv, Some(if mainnet { FALLBACK_NOT_FOUND } else { VP_ACCOUNT }), "vp_pause_convert, {flavor}");
 }

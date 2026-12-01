@@ -8,7 +8,7 @@ import {
 } from '@solana/web3.js';
 import { concat, readU64le, u32le, u64le } from '../felt';
 import { C_NOTE, DOORS, F, V_EXIT, V_MIN } from '../constants';
-import { ENVELOPE_FUNDING_DOORS, ENVELOPE_NOTE_CAP } from '../fixedEnvelope';
+import { ENVELOPE_FACE_CAP, ENVELOPE_FUNDING_DOORS, ENVELOPE_NOTE_CAP } from '../fixedEnvelope';
 import { disc, pdas, ZK_SHIELDED } from './ix';
 export { assertPoolAuthority, configAuthority, expectedPoolAuthority, POOL_AUTHORITIES, PoolAuthorityError, type PoolNetwork } from './poolAuthority';
 
@@ -22,14 +22,17 @@ export const cptableBytes = (rows: number) => 32 + 64 * rows;
 export const FLUSH_CU = 1_400_000;
 
 /** The params block P (32 x u64), launch values of wp8-interface ("vp::launch_params"); overrides by index name. */
-export function launchParams(o: Partial<{ fixedEnvelopes: boolean; E: bigint; windowCheckpoints: bigint; L_out: bigint; L_fee: bigint; tvl: bigint; delay: bigint; claims: bigint; migCap: bigint; deltaDep: bigint; deltaExit: bigint }> = {}): bigint[] {
+export function launchParams(o: Partial<{ fixedEnvelopes: boolean; envelopePrepaid: bigint; E: bigint; windowCheckpoints: bigint; L_out: bigint; L_fee: bigint; tvl: bigint; delay: bigint; claims: bigint; migCap: bigint; deltaDep: bigint; deltaExit: bigint }> = {}): bigint[] {
   const E = o.E ?? 750n;
   const P = new Array<bigint>(32).fill(0n);
   const doors = o.fixedEnvelopes ? ENVELOPE_FUNDING_DOORS : DOORS;
   if (o.fixedEnvelopes && o.claims === 0n) throw new Error('Fixed envelopes require claim links');
-  P[0] = 0n; P[1] = F; P[2] = o.fixedEnvelopes ? ENVELOPE_NOTE_CAP : C_NOTE; P[3] = V_MIN; P[4] = V_EXIT; P[5] = 469n; P[6] = 10_000_000n; P[7] = 150n;
+  // D75: o.envelopePrepaid is the credit a deposit carries beyond its door, F (the default) or 3F; the cap names it
+  if (o.envelopePrepaid !== undefined && (!o.fixedEnvelopes || (o.envelopePrepaid !== F && o.envelopePrepaid !== 3n * F))) throw new Error('An envelope deposit credits F or 3F beyond its door');
+  const envelopeCap = o.envelopePrepaid === undefined ? ENVELOPE_NOTE_CAP : ENVELOPE_FACE_CAP + o.envelopePrepaid;
+  P[0] = 0n; P[1] = F; P[2] = o.fixedEnvelopes ? envelopeCap : C_NOTE; P[3] = V_MIN; P[4] = V_EXIT; P[5] = 469n; P[6] = 10_000_000n; P[7] = 150n;
   P[8] = o.deltaDep ?? 0n; P[9] = o.deltaExit ?? 0n; P[10] = 0n; P[11] = E; P[12] = (o.windowCheckpoints ?? 3n) * E; // W = 3E (WP10c, founder point 51); 2 still valid
-  P[13] = o.L_out ?? (o.fixedEnvelopes ? ENVELOPE_NOTE_CAP : 100_000_000_000n); P[14] = o.L_fee ?? 20_000n * F; P[15] = o.tvl ?? 1_000_000_000_000n; P[16] = o.delay ?? 1_209_600n;
+  P[13] = o.L_out ?? (o.fixedEnvelopes ? envelopeCap : 100_000_000_000n); P[14] = o.L_fee ?? 20_000n * F; P[15] = o.tvl ?? 1_000_000_000_000n; P[16] = o.delay ?? 1_209_600n;
   P[17] = 1_400_000n; P[18] = 0n; P[19] = o.migCap ?? 100_000_000_000n; P[20] = o.claims ?? (o.fixedEnvelopes ? 1n : 0n); P[21] = BigInt(doors.length);
   doors.forEach((d, k) => { P[22 + k] = d; });
   return P;

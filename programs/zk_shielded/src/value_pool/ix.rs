@@ -308,7 +308,10 @@ fn tvl_check(c: &[u8], add: u64) -> Result<()> {
 /// rem: [config (w), vault (w), pot (w), queue (w), current tree (w), next tree (w), instructions sysvar, system,
 /// fee destination (w, only when the deposit fee is nonzero)]. The log carries the value credited to the vault.
 /// For a net envelope the signed fee is separate and the note funds both its face value and the private send fee.
-pub fn deposit<'info>(signer: &Ai<'info>, rem: &[Ai<'info>], door: u64, expected_fee: Option<u64>, x: [u64; 4]) -> Result<()> {
+/// D75: the era's cap sets the credit beyond the face (envelope_prepaid): F, taken by vp_deposit_envelope, or 3F,
+/// taken by vp_deposit_envelope_prepaid, which also signs the credit (`expected_credit`, face + 3F). Each instruction
+/// is refused in the other era, so a quote never lands as a note of another value.
+pub fn deposit<'info>(signer: &Ai<'info>, rem: &[Ai<'info>], door: u64, expected_fee: Option<u64>, expected_credit: Option<u64>, x: [u64; 4]) -> Result<()> {
     require!(rem.len() >= 8, VpError::Account);
     let (config, vault, pot, queue, cur, next, ixs, system) = (&rem[0], &rem[1], &rem[2], &rem[3], &rem[4], &rem[5], &rem[6], &rem[7]);
     let era = cfg_era(config)?;
@@ -331,11 +334,19 @@ pub fn deposit<'info>(signer: &Ai<'info>, rem: &[Ai<'info>], door: u64, expected
             Some(quote) => {
                 require!(fee == quote, VpError::DepositFeeChanged);
                 require!(p[P_F] == 650_000, VpError::ConfigInvariant);
-                let credit = door.checked_add(p[P_F]).ok_or(error!(VpError::ValueBound))?;
+                let prepaid = envelope_prepaid(&p).ok_or(error!(VpError::ConfigInvariant))?;
+                let credit = door.checked_add(prepaid).ok_or(error!(VpError::ValueBound))?;
+                match expected_credit {
+                    None => require!(prepaid == p[P_F], VpError::DepositCreditChanged),
+                    Some(signed) => require!(prepaid == 3 * p[P_F] && signed == credit, VpError::DepositCreditChanged),
+                }
                 require!(credit <= p[P_CNOTE], VpError::ValueBound);
                 credit
             }
-            None => door - fee,
+            None => {
+                require!(expected_credit.is_none(), VpError::DepositCreditChanged);
+                door - fee
+            }
         };
         tvl_check(&c, value)?;
     }
@@ -392,6 +403,7 @@ fn one_deposit(ixs: &Ai) -> Result<()> {
     let discs = [
         <crate::instruction::VpDeposit as anchor_lang::Discriminator>::DISCRIMINATOR,
         <crate::instruction::VpDepositEnvelope as anchor_lang::Discriminator>::DISCRIMINATOR,
+        <crate::instruction::VpDepositEnvelopePrepaid as anchor_lang::Discriminator>::DISCRIMINATOR,
         #[cfg(not(feature = "mainnet"))] <crate::instruction::VpMigrateV1 as anchor_lang::Discriminator>::DISCRIMINATOR,
         #[cfg(not(feature = "mainnet"))] <crate::instruction::VpSweepMigrate as anchor_lang::Discriminator>::DISCRIMINATOR,
     ];
@@ -1146,9 +1158,11 @@ pub fn config_propose<'info>(signer: &Ai<'info>, rem: &[Ai<'info>], params: [u64
     validate_params(&params, Some(cur[P_VMIN]))?;
     // A legacy era stays legacy. An envelope era can add the 2/3/4 SOL doors once;
     // the original six and the fee promised by outstanding links remain usable.
+    // D75: a nine-door era can move once from door + F to door + 3F (cap 100 SOL + 3F, validate_params), never back:
+    // a door + 3F note pays a 100 SOL face with 2F, above a door + F cap.
     let is_envelope = envelope_doors(&cur);
     require!(envelope_doors(&params) == is_envelope
-        && (!is_envelope || params[P_NDOORS] >= cur[P_NDOORS]), VpError::ConfigInvariant);
+        && (!is_envelope || (params[P_NDOORS] >= cur[P_NDOORS] && params[P_CNOTE] >= cur[P_CNOTE])), VpError::ConfigInvariant);
     validate_treasury_share(&params, treasury_share)?;
     validate_deposit_fee(&params, deposit_fee_bps)?;
     let now = u64::try_from(Clock::get()?.unix_timestamp).unwrap_or(0);

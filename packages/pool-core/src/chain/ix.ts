@@ -8,7 +8,7 @@ import {
   ComputeBudgetProgram, PublicKey, SystemProgram, SYSVAR_INSTRUCTIONS_PUBKEY, TransactionInstruction, type AccountMeta,
 } from '@solana/web3.js';
 import { concat, u32le, u64le, utf8 } from '../felt';
-import { BUFFER_BYTES, CHUNK_BYTES, CHUNKS, FRAGMENTS, LAST_CHUNK_BYTES, PAYLOAD_BYTES } from '../constants';
+import { BUFFER_BYTES, CHUNK_BYTES, CHUNKS, F, FRAGMENTS, LAST_CHUNK_BYTES, PAYLOAD_BYTES } from '../constants';
 
 export const ZK_SHIELDED = new PublicKey('5oHDafYpAwjBszmUompHeZSh3BEXJfLdSxu9M2kfQcUR');
 export const VERIFIER_V2 = new PublicKey('EPxd3hsCPTbyXf5LoDxTz9sd7Tky32oAfP3dgJJUFcmu');
@@ -107,16 +107,27 @@ export function vpDeposit(signer: PublicKey, pa: PoolAccounts, door: bigint, x: 
   return depositInstructions(signer, pa, door, x);
 }
 
-export function vpDepositEnvelope(signer: PublicKey, pa: PoolAccounts, face: bigint, expectedFee: bigint, x: bigint[]): TransactionInstruction[] {
+/**
+ * D75: a door + F era takes vp_deposit_envelope(face, expected fee). A door + 3F era takes
+ * vp_deposit_envelope_prepaid(face, expected fee, expected credit), the credit being face + 3F, which the program
+ * rechecks. The door + F program does not know the second instruction and refuses it whole, so a door + 3F quote never
+ * lands as a door + F note; any other credit is refused here.
+ * (Lane program 2026-12-01: the builder of the D75 client lane, v1/received-20261130 envelope-runtime/src/chain/ix.ts,
+ * byte for byte; the D75 program refuses each instruction in the other era, DepositCreditChanged 9152.)
+ */
+export function vpDepositEnvelope(signer: PublicKey, pa: PoolAccounts, face: bigint, expectedFee: bigint, x: bigint[], prepaid: bigint = F): TransactionInstruction[] {
   if (face <= 0n || face > 0xffff_ffff_ffff_ffffn) throw new RangeError('Invalid envelope face');
-  return depositInstructions(signer, pa, face, x, expectedFee);
+  if (prepaid !== F && prepaid !== 3n * F) throw new RangeError('Unsupported envelope deposit credit');
+  if (face + prepaid > 0xffff_ffff_ffff_ffffn) throw new RangeError('Invalid envelope face');
+  return depositInstructions(signer, pa, face, x, expectedFee, prepaid);
 }
 
-function depositInstructions(signer: PublicKey, pa: PoolAccounts, door: bigint, x: bigint[], expectedFee?: bigint): TransactionInstruction[] {
+function depositInstructions(signer: PublicKey, pa: PoolAccounts, door: bigint, x: bigint[], expectedFee?: bigint, prepaid: bigint = F): TransactionInstruction[] {
   if (x.length !== 4) throw new Error('X: 4 limbs');
   if (expectedFee !== undefined && (expectedFee < 0n || expectedFee > 0xffff_ffff_ffff_ffffn)) throw new RangeError('Invalid expected deposit fee');
   const prefix = expectedFee === undefined ? concat(disc('vp_deposit'), u64le(door))
-    : concat(disc('vp_deposit_envelope'), u64le(door), u64le(expectedFee));
+    : prepaid === F ? concat(disc('vp_deposit_envelope'), u64le(door), u64le(expectedFee))
+      : concat(disc('vp_deposit_envelope_prepaid'), u64le(door), u64le(expectedFee), u64le(door + prepaid));
   const data = concat(prefix, ...x.map(u64le));
   const keys = [
     s(signer), w(pdas.config(pa.era)), w(pdas.vault(pa.era)), w(pdas.pot(pa.era)), w(pa.queue),
