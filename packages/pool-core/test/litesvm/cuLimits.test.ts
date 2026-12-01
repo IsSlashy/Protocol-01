@@ -3,6 +3,9 @@
  * the limit chain/cuLimits.ts gives it (withCuLimit, as the runner and the service send it), on random keys, buffers
  * and nullifiers. Each one must land under its limit, and its compute without the failed PDA bump tries (1,500 CU
  * each, counted here from the bumps the seeds give) must stay within the base the limit was derived from.
+ * Lane program 2026-12-01: vp_reserve and vp_expire_reservation also search the config PDA of their era, whose failed
+ * tries depend on the program id (0 at era 0 on GbVM5, where the bases were measured; 5 on 5oHDaf, where the expire ran
+ * out of its former 10,000): they are counted here like the others (CONFIG_KINDS), so the bases hold on any program id.
  * P01_CU_N sets the instances per kind (default 48); P01_CU_LIMITS_OUT receives the per-kind summary.
  * P01_CU_MEASURE=1 is the re-measurement at a new proof shape (T7 merge, 2026-11-04): the kinds that depend on the
  * shape have no limit there (cuLimitsAt), so such a transaction gets a SetComputeUnitLimit at the 1,400,000 cap
@@ -38,11 +41,15 @@ const receiptTries = (buf: PublicKey, nonce?: bigint) => {
 // a fresh reservation searches its bump twice (create_pda, then pda(&seeds).1, value_pool/reserve.rs)
 const reserveTries = (nf1: Uint8Array, nf2: Uint8Array) => 2 * (tries([utf8('p01v2-nfres'), u64le(ERA), nfValue(nf1)], ZK_SHIELDED) + tries([utf8('p01v2-nfres'), u64le(ERA), nfValue(nf2)], ZK_SHIELDED));
 const stageTries = (k: PublicKey) => tries([utf8('p01v2-stage'), k.toBytes()], ZK_SHIELDED);
+/** the kinds whose handler searches the config PDA of ERA once (reserve.rs: chk_cfg in reserve, cfg_era in expire) */
+const CONFIG_KINDS = new Set(['vp_reserve', 'vp_expire_reservation', 'system.0+init_buffer+vp_reserve', 'lease+vp_reserve']);
+const configTries = () => tries([utf8('p01v2-config'), u64le(ERA)], ZK_SHIELDED);
 const nf = () => randomBytes(platformCsprng, 32).map((b, j) => (j % 8 === 7 ? b & 0x3f : b));
 const payload = () => randomBytes(platformCsprng, PAYLOAD_BYTES);
 
 /** the transaction as the relayer sends it (withCuLimit), on the real programs: it must land; one row */
-async function run(kind: string, ixs: TransactionInstruction[], payer: Keypair, t: number, variant = ''): Promise<void> {
+async function run(kind: string, ixs: TransactionInstruction[], payer: Keypair, perFlow: number, variant = ''): Promise<void> {
+  const t = perFlow + (CONFIG_KINDS.has(kind) ? configTries() : 0);
   const limited = withCuLimit(ixs);
   const all = MEASURE && namedCuLimit(limited.map(ixLike)) === null ? [ComputeBudgetProgram.setComputeUnitLimit({ units: 1_400_000 }), ...limited] : limited;
   expect(txKind(all.map(ixLike))).toBe(kind);
@@ -167,6 +174,7 @@ describe('privacy-2026-11 fix 8: the relayer non-pool transactions under their l
     }
     if (process.env.P01_CU_LIMITS_OUT) writeFileSync(process.env.P01_CU_LIMITS_OUT, JSON.stringify(summary, null, 1));
     for (const [k, s] of Object.entries(summary)) console.log(`FIX8-CU ${k}: n ${s.n}, cu max ${s.cuMax}, base ${s.baseMin} to ${s.baseMax} (stated ${s.statedBase}), tries max ${s.triesMax} (bound ${s.tries}), limit ${s.limit}`);
+    console.log(`FIX8-CU config PDA of era ${ERA} on ${ZK_SHIELDED.toBase58()}: ${configTries()} failed tries, counted in ${[...CONFIG_KINDS].join(', ')}`);
     if (MEASURE) return;
     // every kind of the table was measured here but the verify transactions, which need a real proof: their bases
     // come from every flow of the full litesvm suite (cu-*.jsonl of the privacy-2026-11 logs), where each one ran
@@ -178,5 +186,9 @@ describe('privacy-2026-11 fix 8: the relayer non-pool transactions under their l
       expect(s.triesMax, k).toBeLessThanOrEqual(CU_KINDS[k].tries);
       expect(s.cuMax, k).toBeLessThanOrEqual(CU_LIMITS[k]);
     }
+    // the config search costs what the model says: the expire's compute less its counted tries is the same on every
+    // row (no per-flow search), within 200 CU
+    const expire = rows.filter((r) => r.kind === 'vp_expire_reservation').map((r) => r.base);
+    expect(Math.max(...expire) - Math.min(...expire)).toBeLessThanOrEqual(200);
   });
 });

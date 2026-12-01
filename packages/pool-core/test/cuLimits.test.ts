@@ -108,6 +108,22 @@ function builtKinds(R = key()): Record<string, TransactionInstruction[]> {
   };
 }
 
+/** the failed bump tries of one find_program_address on the pool program: 255 less the bump */
+const tries = (seeds: Uint8Array[]) => 255 - PublicKey.findProgramAddressSync(seeds, ZK_SHIELDED)[1];
+const u64 = (n: number) => { const b = new Uint8Array(8); new DataView(b.buffer).setBigUint64(0, BigInt(n), true); return b; };
+const u32 = (n: number) => u64(n).subarray(0, 4);
+const enc = (t: string) => new TextEncoder().encode(t);
+/**
+ * The kinds whose handler searches the config PDA of its era (value_pool/reserve.rs: reserve calls chk_cfg, expire
+ * calls cfg_era; both call cfg_key, a find_program_address), with the per-flow tries they cover besides it
+ */
+const CONFIG_SEARCH: Record<string, number> = {
+  vp_reserve: TRIES.reserve,
+  vp_expire_reservation: TRIES.none,
+  'system.0+init_buffer+vp_reserve': TRIES.receiptsReserve,
+  'lease+vp_reserve': TRIES.receiptsReserve,
+};
+
 describe('privacy-2026-11 fix 8: compute limits of the non-pool transactions', () => {
   it('the two builtin program ids it names as text are web3.js own', () => {
     expect(BUDGET_PROGRAM_ID).toBe(ComputeBudgetProgram.programId.toBase58());
@@ -119,7 +135,7 @@ describe('privacy-2026-11 fix 8: compute limits of the non-pool transactions', (
     expect(CU_MARGIN).toEqual({ percent: 10, min: 3_000 });
     expect(BUMP_TAIL).toBe(2 ** -30);
     expect(RECEIPTS).toBe(20);
-    expect(TRIES).toEqual({ none: 0, stage: 29, aggregate: 29, receipts: 76, reserve: 68, receiptsReserve: 97 });
+    expect(TRIES).toEqual({ none: 0, stage: 29, aggregate: 29, receipts: 76, reserve: 68, receiptsReserve: 97, config: 29 });
     expect(cuLimitFor({ base: 1_773, tries: 0 })).toBe(5_000); // 1,773 + 3,000 = 4,773
     expect(cuLimitFor({ base: 50_000, tries: 0 })).toBe(55_000); // 10 % above 30,000
     expect(cuLimitFor({ base: 6_000, tries: 29 })).toBe(55_000); // 49,500 x 1.1 = 54,450
@@ -161,33 +177,51 @@ describe('privacy-2026-11 fix 8: compute limits of the non-pool transactions', (
   });
 
   it('the limits as measured at V61 (2026-11-04, litesvm, 400 per cheap kind): base + 1,500 per covered try, + max(10 %, 3,000), up to 1,000', () => {
+    // lane program 2026-12-01: the kinds that search the config PDA of their era cover 29 tries more (TRIES.config)
     expect(CU_LIMITS).toEqual({
       write_chunk: 6_000, // 2,600 + 3,000
       vp_stage_write: 55_000, // 6,300 + 29 tries = 49,800, + 10 %
       'system.0+init_buffer': 232_000, // 96,400 + 76 tries = 210,400, + 10 %
-      'system.0+init_buffer+vp_reserve': 289_000, // 117,100 + 97 tries = 262,600, + 10 %
-      vp_reserve: 136_000, // 20,900 + 68 tries = 122,900, + 10 %
+      'system.0+init_buffer+vp_reserve': 337_000, // 117,100 + (97 + 29) tries = 306,100, + 10 % (289,000 before)
+      vp_reserve: 184_000, // 20,900 + (68 + 29) tries = 166,400, + 10 % (136,000 before)
       lease: 235_000, // 99,000 + 76 tries = 213,000, + 10 %
-      'lease+vp_reserve': 292_000, // 119,700 + 97 tries = 265,200, + 10 %
+      'lease+vp_reserve': 340_000, // 119,700 + (97 + 29) tries = 308,700, + 10 % (292,000 before)
       release_lease: 22_000, // 18,400 + 3,000
       close_per_flow: 21_000, // 17,300 + 3,000
-      vp_expire_reservation: 10_000, // 6,400 + 3,000
+      vp_expire_reservation: 55_000, // 6,400 + 29 tries = 49,900, + 10 % (10,000 before: ran out on 5oHDaf)
       verify_fragment: 1_038_000, // 943,200 + 10 %: 1,037,520
       verify_phase2_part: 1_038_000, // 942,800 + 10 %: 1,037,080
       aggregate_receipts: 76_000, // 25,200 + 29 tries = 68,700, + 10 %
     });
   });
 
-  it('the bump tries each kind covers: one search for a new stage or the aggregate, the receipts, two reservations searched twice each', () => {
+  it('the bump tries each kind covers: one search for a new stage or the aggregate, the receipts, two reservations searched twice each, the config of the era', () => {
     expect(CU_KINDS.write_chunk.tries).toBe(TRIES.none);
     expect(CU_KINDS.vp_stage_write.tries).toBe(TRIES.stage);
     expect(CU_KINDS.aggregate_receipts.tries).toBe(TRIES.aggregate);
     expect(CU_KINDS['system.0+init_buffer'].tries).toBe(TRIES.receipts);
     expect(CU_KINDS.lease.tries).toBe(TRIES.receipts);
-    expect(CU_KINDS.vp_reserve.tries).toBe(TRIES.reserve);
-    expect(CU_KINDS['system.0+init_buffer+vp_reserve'].tries).toBe(TRIES.receiptsReserve);
-    expect(CU_KINDS['lease+vp_reserve'].tries).toBe(TRIES.receiptsReserve);
-    for (const k of ['release_lease', 'close_per_flow', 'vp_expire_reservation', 'verify_fragment', 'verify_phase2_part']) expect(CU_KINDS[k].tries, k).toBe(TRIES.none);
+    // vp_reserve and vp_expire_reservation also search the config PDA of their era (chk_cfg, cfg_era)
+    for (const [k, perFlow] of Object.entries(CONFIG_SEARCH)) expect(CU_KINDS[k].tries, k).toBe(perFlow + TRIES.config);
+    for (const k of ['release_lease', 'close_per_flow', 'verify_fragment', 'verify_phase2_part']) expect(CU_KINDS[k].tries, k).toBe(TRIES.none);
+  });
+
+  it('lane program 2026-12-01: the config search is covered on the program id under test, eras 0..63, and on any id but a 2^-30 share per era', () => {
+    // its failed tries are fixed by the program id and the era, not drawn per flow: 5 at era 0 on 5oHDaf, where
+    // vp_expire_reservation (base 6,400, stated tries 0) ran out at its former limit of 10,000
+    const cfg = Array.from({ length: 64 }, (_, e) => tries([enc('p01v2-config'), u64(e)]));
+    const worst = Math.max(...cfg);
+    console.log(`config PDA failed tries on ${ZK_SHIELDED.toBase58()}, eras 0..7: ${cfg.slice(0, 8).join(', ')}; at most ${worst} over eras 0..63 (era ${cfg.indexOf(worst)}), covered ${TRIES.config}; former expire limit 10,000 vs ${CU_KINDS.vp_expire_reservation.base + PDA_TRY_CU * worst} needed at that era`);
+    expect(PublicKey.findProgramAddressSync([enc('p01v2-config'), u64(5)], ZK_SHIELDED)[0].equals(pdas.config(5n))).toBe(true);
+    expect(worst).toBeLessThanOrEqual(TRIES.config);
+    expect(TRIES.config).toBe(bumpTriesBound(1));
+    expect(Object.keys(CONFIG_SEARCH).sort()).toEqual(Object.keys(CU_KINDS).filter((k) => k.includes('reserv')).sort());
+    for (const [k, perFlow] of Object.entries(CONFIG_SEARCH)) {
+      // the limit holds the kind at its base with its per-flow tries at their bound and this id's worst era
+      expect(CU_LIMITS[k], k).toBeGreaterThanOrEqual(CU_KINDS[k].base + PDA_TRY_CU * (perFlow + worst));
+      // and any era of a random program id, but for a 2^-30 share (29 failed tries)
+      expect(CU_LIMITS[k], k).toBeGreaterThanOrEqual(CU_KINDS[k].base + PDA_TRY_CU * (perFlow + bumpTriesBound(1)));
+    }
   });
 
   it('every non-pool kind gets its own fixed limit, the same for every flow, below what it asked before unless the default itself fell short', () => {
@@ -336,11 +370,6 @@ describe('privacy-2026-11 fix 8: compute limits of the non-pool transactions', (
 });
 
 describe('D9: the deposit limit (run2 relayer, 2026-11-09)', () => {
-  /** the failed bump tries of one find_program_address on the pool program: 255 less the bump */
-  const tries = (seeds: Uint8Array[]) => 255 - PublicKey.findProgramAddressSync(seeds, ZK_SHIELDED)[1];
-  const u64 = (n: number) => { const b = new Uint8Array(8); new DataView(b.buffer).setBigUint64(0, BigInt(n), true); return b; };
-  const u32 = (n: number) => u64(n).subarray(0, 4);
-  const enc = (t: string) => new TextEncoder().encode(t);
 
   it('DEPOSIT_CU is the rule of fix 8 over the deposit base and its tries: 364,000 (D36)', () => {
     expect(DEPOSIT_KIND).toEqual({ base: 306_700, tries: DEPOSIT_TRIES });

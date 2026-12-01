@@ -109,6 +109,17 @@ export function bumpTriesBound(searches: number, twice = 0): number {
  * value_pool/reserve.rs); the aggregation (D12) searches the aggregate's bump once (find_aggregate) and reads the
  * receipts at their stored bumps. The other kinds read stored bumps and search none (the close paths too, with the
  * receipts or with the aggregate: check_flow_accounts).
+ *
+ * `config`, lane program 2026-12-01: vp_reserve and vp_expire_reservation also search the config PDA of their era
+ * (chk_cfg and cfg_era, value_pool/ix.rs cfg_key), every one of them, paid or permissionless. Its failed tries are
+ * not drawn per flow: the program id and the era fix them (on GbVM5 eras 0..7 need 0, 0, 3, 0, 3, 0, 0, 1; on 5oHDaf
+ * 5, 4, 3, 1, 2, 2, 2, 0, computed 2026-12-01). The table was measured on GbVM5 at era 0 (none), so on 5oHDaf
+ * vp_expire_reservation (6,372 + 5 x 1,500 = 13,872 expected) ran out at its 10,000 limit (litesvm b1s, 2026-11-30)
+ * and a relayer's expire failed, the reservation rent locked until another caller paid more. One value per kind for
+ * ANY program id: the config search gets its own bound, the tries of one search at BUMP_TAIL (29). Over random program
+ * ids a given era needs more with chance BUMP_TAIL; the id under test is checked for eras 0..63 (test/cuLimits.test.ts),
+ * so a key that fails is found before it is used, and for every id within it the per-flow searches keep their own
+ * BUMP_TAIL.
  */
 export const TRIES = Object.freeze({
   none: 0,
@@ -117,6 +128,7 @@ export const TRIES = Object.freeze({
   receipts: bumpTriesBound(RECEIPTS),
   reserve: bumpTriesBound(0, 2),
   receiptsReserve: bumpTriesBound(RECEIPTS, 2),
+  config: bumpTriesBound(1),
 });
 /** on top of the worst case: 10 % for the cluster's runtime against litesvm's, and at least 3,000 CU */
 export const CU_MARGIN = { percent: 10, min: 3_000 } as const;
@@ -136,7 +148,8 @@ export interface CuKind { base: number; tries: number; perShape?: true }
 export const CU_MEASURED_SHAPE = { receipts: 20, payloadBytes: 232_832 } as const;
 export interface ProofShape { receipts: number; payloadBytes: number }
 /**
- * The bases: the largest compute less the failed bump tries, rounded up to 100 CU. Measured at V61 (20 receipts,
+ * The bases: the largest compute less the failed bump tries (the config search's included: none on GbVM5 at era 0),
+ * rounded up to 100 CU. Measured at V61 (20 receipts,
  * 232,832 bytes) on the T7 merged tree (ext4-ceiling, prover-speed, ops, spend-brake, perfect-circuits, privacy;
  * programs built 2026-11-04, logs of frontier-2026-11-03/logs/t7). Every kind was measured again, not only the ones
  * that depend on the shape: the merge also moved vp_reserve (20,761 on master 5d2ef286, 20,881 merged) and
@@ -166,13 +179,13 @@ export const CU_KINDS: Record<string, CuKind> = {
   write_chunk: { base: 2_600, tries: TRIES.none },
   vp_stage_write: { base: 6_300, tries: TRIES.stage },
   'system.0+init_buffer': { base: 96_400, tries: TRIES.receipts, perShape: true },
-  'system.0+init_buffer+vp_reserve': { base: 117_100, tries: TRIES.receiptsReserve, perShape: true },
-  vp_reserve: { base: 20_900, tries: TRIES.reserve },
+  'system.0+init_buffer+vp_reserve': { base: 117_100, tries: TRIES.receiptsReserve + TRIES.config, perShape: true },
+  vp_reserve: { base: 20_900, tries: TRIES.reserve + TRIES.config },
   lease: { base: 99_000, tries: TRIES.receipts, perShape: true },
-  'lease+vp_reserve': { base: 119_700, tries: TRIES.receiptsReserve, perShape: true },
+  'lease+vp_reserve': { base: 119_700, tries: TRIES.receiptsReserve + TRIES.config, perShape: true },
   release_lease: { base: 18_400, tries: TRIES.none, perShape: true },
   close_per_flow: { base: 17_300, tries: TRIES.none, perShape: true },
-  vp_expire_reservation: { base: 6_400, tries: TRIES.none },
+  vp_expire_reservation: { base: 6_400, tries: TRIES.config },
   verify_fragment: { base: 943_200, tries: TRIES.none, perShape: true },
   verify_phase2_part: { base: 942_800, tries: TRIES.none, perShape: true },
   aggregate_receipts: { base: 25_200, tries: TRIES.aggregate, perShape: true },
@@ -183,9 +196,11 @@ export const CU_KINDS: Record<string, CuKind> = {
  * follows the same rule, over the deposit's own base and tries; one value for every deposit.
  * The tries: a deposit searches the config PDA of its era and the tree PDA of the current tree, and a deposit that
  * closes a tree also the next tree's (value_pool/ix.rs cfg_era, place). These bumps do not vary with the payment: they
- * are fixed per program id, era and tree. On GbVM5yvetrSD194Hnn1BXnR56F8ZWNKnij7DoVP9j27c (ZK_SHIELDED) the most failed
- * tries of one deposit over eras 0..7 and trees 0..255 are 16 (era 2, the deposit that closes tree 247: config 3, tree
- * 247 8, tree 248 5), and 10 over eras 0..3 and trees 0..63 (logs/run2/relayer/m01, recomputed in test/cuLimits.test.ts).
+ * are fixed per program id, era and tree. On GbVM5yvetrSD194Hnn1BXnR56F8ZWNKnij7DoVP9j27c the most failed tries of one
+ * deposit over eras 0..7 and trees 0..255 are 16 (era 2, the deposit that closes tree 247: config 3, tree 247 8, tree
+ * 248 5), and 10 over eras 0..3 and trees 0..63 (logs/run2/relayer/m01); on 5oHDafYpAwjBszmUompHeZSh3BEXJfLdSxu9M2kfQcUR
+ * also 16 (era 2, tree 80: config 3, tree 80 0, tree 81 13), 12 over eras 0..3 and trees 0..63 (2026-12-01).
+ * test/cuLimits.test.ts derives it for the program id under test and fails when DEPOSIT_TRIES does not cover it.
  * A tree holds 4,194,304 positions, so 256 trees are about a billion deposits per era.
  * The base: the largest deposit less its failed tries, rounded up to 100, on the T7 programs in litesvm (P01_CU_MEASURE=1,
  * each deposit at the 1,400,000 cap, 2026-11-09, test/litesvm/depositCu.test.ts, logs/run2/relayer/m02 to m05; the
