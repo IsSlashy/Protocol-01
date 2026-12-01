@@ -166,11 +166,11 @@ describe('fixed envelopes and v2 parked (D72, D73, 2026-11-30)', () => {
   });
 
   it('the envelope screens no longer describe a privacy check that holds every send', () => {
-    for (const s of [en.v2.topup.envelopeReady, en.v2.topup.netReady]) {
+    for (const s of [en.v2.topup.envelopeReady, en.v2.topup.netReady, en.v2.topup.netReadyCarries]) {
       expect(s).not.toMatch(/separate privacy check applies|also requires a privacy check/);
       expect(s).toMatch(/Low traffic does not hold a payment inside the pool/);
     }
-    for (const s of [fr.v2.topup.envelopeReady, fr.v2.topup.netReady]) {
+    for (const s of [fr.v2.topup.envelopeReady, fr.v2.topup.netReady, fr.v2.topup.netReadyCarries]) {
       expect(s).not.toMatch(/distinct s’applique|sont soumis au contrôle/);
       expect(s).toMatch(/Un faible trafic ne retient pas/);
     }

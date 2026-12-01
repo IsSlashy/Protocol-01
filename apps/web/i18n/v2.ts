@@ -195,7 +195,7 @@ export const v2En = {
     envelopeSubmitted: 'Deposit submitted',
     envelopeSubmittedBody: 'Your private balance will show the credit after the pool confirms your deposit.',
     netReserveCarries: 'Your private balance will receive {credit} SOL, including {reserve} SOL of prepaid fees: the first transfer of {face} SOL and one more by its recipient.',
-    netReadyCarries: 'Your envelope holds {face} SOL and {reserve} SOL of prepaid fees, for its first transfer and one more by its recipient. Sending or withdrawing also requires a privacy check.',
+    netReadyCarries: 'Your envelope holds {face} SOL and {reserve} SOL of prepaid fees, for its first transfer and one more by its recipient. Low traffic does not hold a payment inside the pool: it leaves at once, with a notice. A withdrawal to a public address can be paused by the privacy check.',
   },
   request: {
     title: 'Ask for a payment',
@@ -1066,7 +1066,7 @@ export const v2Fr: typeof v2En = {
     envelopeSubmitted: 'Dépôt transmis',
     envelopeSubmittedBody: 'Le crédit apparaîtra dans votre solde privé après confirmation du dépôt par le pool.',
     netReserveCarries: 'Votre solde privé recevra {credit} SOL, dont {reserve} SOL de frais prépayés : le premier envoi de {face} SOL et un envoi de plus par son destinataire.',
-    netReadyCarries: 'Votre enveloppe contient {face} SOL et {reserve} SOL de frais prépayés, pour son premier envoi et un de plus par son destinataire. L’envoi et le retrait sont soumis au contrôle de confidentialité.',
+    netReadyCarries: 'Votre enveloppe contient {face} SOL et {reserve} SOL de frais prépayés, pour son premier envoi et un de plus par son destinataire. Un faible trafic ne retient pas un paiement à l’intérieur du pool : il part tout de suite, avec un avertissement. Un retrait vers une adresse publique peut être suspendu par le contrôle de confidentialité.',
   },
   request: {
     title: 'Demander un paiement',
