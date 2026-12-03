@@ -19,7 +19,7 @@ import { platformCsprng, randomBytes } from '../../src/rng.js';
 import { PoolReplica, type SyncedEvent } from '../../src/sync.js';
 import type { Statement } from '../../src/vjs.js';
 import { h } from '../fixture.js';
-import { fund } from './wallets.js';
+import { fund, makeWallet } from './wallets.js';
 import { ERA, startWorld, type World } from './world.js';
 
 const SOL = 1_000_000_000n;
@@ -48,6 +48,16 @@ async function depositFrom(W: World, door: bigint, prepaid: bigint) {
   return { sig, payer: payer.publicKey.toBase58(), source: source.publicKey.toBase58() };
 }
 
+/** the era's move from door + F to door + 3F by the config timelock (P_DELAY 20 s in these worlds) */
+async function move(W: World, after?: () => Promise<void>) {
+  const live = await readConfigParams((await W.bridge.get(pdas.config(ERA)))!.data);
+  const moved = live.params.map((v, i) => (i === 2 || i === 13 ? CAP_3F : v));
+  await W.must([vpConfigPropose(W.operator.publicKey, ERA, moved, live.treasuryShare, live.depositFeeBps)], 'vp_config_propose');
+  await after?.();
+  await W.warp(50);
+  await W.must([vpConfigApply(W.operator.publicKey, ERA)], 'vp_config_apply');
+}
+
 describe('D75 relay on litesvm: door + F and door + 3F eras', () => {
   it('the relay view, the pool read and the mirror take the era on both sides of its move to door + 3F', async () => {
     const W = await startWorld({ claims: true, fixedEnvelopes: true, delay: 20n, operatorBuffers: 0, tvl: 4_000n * SOL });
@@ -56,13 +66,8 @@ describe('D75 relay on litesvm: door + F and door + 3F eras', () => {
       expect(await relaySide(W)).toEqual({ mismatch: false, crowd: true, cNote: CAP_F, net: true, prepaid: F });
       const before = await depositFrom(W, SOL, F);
 
-      // the move, by the config timelock
-      const live = await readConfigParams((await W.bridge.get(pdas.config(ERA)))!.data);
-      const moved = live.params.map((v, i) => (i === 2 || i === 13 ? CAP_3F : v));
-      await W.must([vpConfigPropose(W.operator.publicKey, ERA, moved, live.treasuryShare, live.depositFeeBps)], 'vp_config_propose');
-      expect(await relaySide(W)).toEqual({ mismatch: false, crowd: true, cNote: CAP_F, net: true, prepaid: F });
-      await W.warp(50);
-      await W.must([vpConfigApply(W.operator.publicKey, ERA)], 'vp_config_apply');
+      // the move, by the config timelock (still door + F while it is pending)
+      await move(W, async () => expect(await relaySide(W)).toEqual({ mismatch: false, crowd: true, cNote: CAP_F, net: true, prepaid: F }));
 
       // door + 3F
       expect(await relaySide(W)).toEqual({ mismatch: false, crowd: true, cNote: CAP_3F, net: true, prepaid: 3n * F });
@@ -92,4 +97,35 @@ describe('D75 relay on litesvm: door + F and door + 3F eras', () => {
       await W.close();
     }
   }, 300_000);
+
+  it('after the move, a public payout lands: the relay (envelope profile required) and the wallet count the door + 3F depositors the mirror attributes', async () => {
+    const W = await startWorld({ alt: true, claims: true, fixedEnvelopes: true, delay: 20n, tvl: 4_000n * SOL, svc: { requireEnvelopeProfile: true } });
+    try {
+      // the payer's own door + F deposit before the move, funded by a public transfer
+      const sender = makeWallet(W);
+      await sender.create();
+      const sponsor = await fund(W, Number(4n * SOL));
+      const signer = Keypair.generate();
+      await W.sendWire([SystemProgram.transfer({ fromPubkey: sponsor.publicKey, toPubkey: signer.publicKey, lamports: 3n * SOL })], [sponsor]);
+      await W.warp(8);
+      await sender.deposit(SOL, { address: signer.publicKey.toBase58(), funders: async () => [sponsor.publicKey.toBase58()], sendDeposit: (door, x, fee) => W.depositAs(signer, door, x, fee) });
+      await move(W);
+      // a public payout needs GUARD_THRESHOLD (20) depositor groups: all but the payer's come from door + 3F deposits
+      for (let i = 0; i < 25; i++) await depositFrom(W, SOL, 3n * F);
+      for (let i = 0; i < 3; i++) await W.checkpoint();
+      await sender.sync();
+      sender.lock();
+      await sender.unlock();
+      await sender.sync();
+      expect(sender.balance().v2.ready).toBe(SOL + F);
+      await sender.vault().restoreTest();
+      const destination = Keypair.generate().publicKey;
+      const plan = sender.planPayment({ to: { kind: 'address', address: destination.toBase58() }, amountLamports: SOL });
+      expect(plan.guard.verdict, JSON.stringify(plan.guard.reasons)).toBe('send');
+      await sender.send(await sender.prepare(plan), { waitLandingMs: 120_000 });
+      expect((await W.bridge.get(destination))?.lamports).toBe(Number(SOL));
+    } finally {
+      await W.close();
+    }
+  }, 600_000);
 });
