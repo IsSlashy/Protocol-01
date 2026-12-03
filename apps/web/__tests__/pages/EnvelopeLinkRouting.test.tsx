@@ -56,9 +56,10 @@ const req = { o: new Uint8Array(32).fill(3), S: new Uint8Array(184), amount: 1_0
 const ENVELOPE_REQUEST = encodeRequest({ ...req, version: REQUEST_VERSION });
 const CLASSIC_REQUEST = classicRequest({ ...req, version: 1 });
 
-afterEach(() => {
+afterEach(async () => {
   wallets.selected = null;
   window.history.replaceState(null, '', '/');
+  (await import('@/app/enveloppes/WalletEntrance')).forgetHeldPayment();
 });
 
 describe('the pool a link names', () => {
@@ -212,6 +213,83 @@ describe('the entrance carries a payment into the envelope wallet the user picks
     } finally {
       window.removeEventListener('click', onWindow);
     }
+  });
+});
+
+describe('D83: the entrance takes an envelope payment off the address bar at once and keeps it in page memory', () => {
+  async function mountEntrance(url: string) {
+    window.history.replaceState(null, '', url);
+    const { default: WalletEntrance } = await import('@/app/enveloppes/WalletEntrance');
+    render(<WalletEntrance />);
+  }
+  const ENVELOPE_LINKS = () => [
+    `/app?pool=envelope#claim=${encodeURIComponent(ENVELOPE_CLAIM)}`, `/app#claim=${encodeURIComponent(ENVELOPE_CLAIM)}`,
+    `/app#address=${ENVELOPE_ADDRESS}`, `/app?pool=envelope#request=${ENVELOPE_REQUEST}`, `/enveloppes#claim=${encodeURIComponent(SEALED_CLAIM)}`,
+    `/app?pool=envelope#address=${CLASSIC_ADDRESS}`,
+  ];
+
+  it('an envelope payment leaves the URL on load; the path and query stay; history gets no new entry', async () => {
+    for (const url of ENVELOPE_LINKS()) {
+      const before = window.history.length;
+      await mountEntrance(url);
+      await waitFor(() => expect(window.location.hash, url).toBe(''));
+      const u = new URL(url, 'http://localhost');
+      expect(window.location.pathname + window.location.search).toBe(u.pathname + u.search);
+      expect(window.history.length).toBe(before);
+      cleanup();
+      (await import('@/app/enveloppes/WalletEntrance')).forgetHeldPayment();
+    }
+  });
+
+  it('the held payment still goes to the wallet picked: the words link and Phantom', async () => {
+    const hash = `#address=${ENVELOPE_ADDRESS}`;
+    await mountEntrance(`/app?pool=envelope${hash}`);
+    await waitFor(() => expect(window.location.hash).toBe(''));
+    const words = screen.getByRole('link', { name: en.v2site.envelopes.styxWallet }) as HTMLAnchorElement;
+    words.addEventListener('click', (event) => event.preventDefault());
+    words.click();
+    expect(words.search).toBe('?wallet=styx');
+    expect(words.hash).toBe(hash);
+    cleanup();
+    const go = vi.fn();
+    const { WalletChoices } = await import('@/app/enveloppes/WalletEntrance');
+    render(<WalletChoices go={go} />);
+    fireEvent.click(screen.getByRole('button', { name: en.v2site.envelopes.phantom }));
+    await waitFor(() => expect(go).toHaveBeenCalledWith(`/app?wallet=phantom${hash}`));
+  });
+
+  it('a payment of the previous wallet is left in the URL for ClassicPaymentLink, and nothing is held', async () => {
+    for (const hash of [`#claim=${encodeURIComponent(CLASSIC_CLAIM)}`, `#address=${CLASSIC_ADDRESS}`, '#intent=abc', '#main']) {
+      await mountEntrance(`/app?pool=other${hash}`);
+      await new Promise((r) => setTimeout(r, 0));
+      expect(window.location.hash).toBe(hash);
+      const words = screen.getByRole('link', { name: en.v2site.envelopes.styxWallet }) as HTMLAnchorElement;
+      words.addEventListener('click', (event) => event.preventDefault());
+      words.click();
+      expect(words.hash).toBe(hash === '#main' ? '' : hash);
+      cleanup();
+    }
+  });
+
+  it('an envelope payment pasted later into the same tab leaves the URL too', async () => {
+    await mountEntrance('/app');
+    const hash = `#claim=${encodeURIComponent(ENVELOPE_CLAIM)}`;
+    window.location.hash = hash;
+    window.dispatchEvent(new HashChangeEvent('hashchange'));
+    await waitFor(() => expect(window.location.hash).toBe(''));
+    const words = screen.getByRole('link', { name: en.v2site.envelopes.styxWallet }) as HTMLAnchorElement;
+    words.addEventListener('click', (event) => event.preventDefault());
+    words.click();
+    expect(words.hash).toBe(hash);
+  });
+
+  it('the Phantom wallet page (WalletChoices alone) does not touch the URL: AppV2 clears it after the wallet opens', async () => {
+    const hash = `#claim=${encodeURIComponent(ENVELOPE_CLAIM)}`;
+    window.history.replaceState(null, '', `/app?wallet=phantom${hash}`);
+    const { WalletChoices } = await import('@/app/enveloppes/WalletEntrance');
+    render(<WalletChoices go={vi.fn()} />);
+    await new Promise((r) => setTimeout(r, 0));
+    expect(window.location.hash).toBe(hash);
   });
 });
 

@@ -5,15 +5,45 @@ import { useWallet } from "@solana/wallet-adapter-react";
 import { WalletProvider } from "@/components/WalletProvider";
 import { useT } from "@/i18n";
 import { isMobileBrowser, walletBrowseLinks } from "@/lib/pay/walletDeepLinks";
+import { fragmentPool } from "@/lib/pay-v2/linkPool";
+
+const PAYMENT_FRAGMENT = /^#(?:claim|request|address|intent)=/;
+
+/**
+ * D83 (founder 2026-12-03): an envelope payment opened on the entrance leaves the address bar at once, as the v2 app
+ * does (AppV2 replaceState), because a claim link is a bearer secret and the entrance used to keep it in the URL and
+ * the browser history until a wallet was picked. It is held in this page's memory only: a reload or Back loses it, and
+ * the link has to be opened again (the founder's choice). A classic payment is left alone: ClassicPaymentLink sends it
+ * on to the previous wallet with its fragment.
+ */
+let heldPayment = "";
+
+/** Tests only: forget the payment this page took off the address bar. */
+export function forgetHeldPayment(): void {
+  heldPayment = "";
+}
+
+function isEnvelopePayment(url: URL): boolean {
+  return PAYMENT_FRAGMENT.test(url.hash) && (url.searchParams.get("pool") === "envelope" || fragmentPool(url.hash) === "envelope");
+}
+
+/** Takes an envelope payment off the address bar into page memory; called on load and on every hash change. */
+function holdEnvelopePayment(): void {
+  const url = new URL(window.location.href);
+  if (!isEnvelopePayment(url)) return;
+  heldPayment = url.hash;
+  window.history.replaceState(window.history.state, "", url.pathname + url.search);
+}
 
 /**
  * A payment opened on the entrance (an envelope claim link, a Styx address or a request: review F7, 2026-11-30) goes
- * on to the envelope wallet the user picks, still in the fragment. Never into the mobile browse link: that URL is a
- * path on Phantom's server.
+ * on to the envelope wallet the user picks, in the fragment of that navigation only. Never into the mobile browse
+ * link: that URL is a path on Phantom's server.
  */
 function paymentFragment(): string {
+  if (heldPayment) return heldPayment;
   const hash = typeof window === "undefined" ? "" : window.location.hash;
-  return /^#(?:claim|request|address|intent)=/.test(hash) ? hash : "";
+  return PAYMENT_FRAGMENT.test(hash) ? hash : "";
 }
 
 /** `go` is the navigation once Phantom is connected (replaced in tests). */
@@ -86,6 +116,12 @@ export function WalletChoices({ go }: { go?: (url: string) => void } = {}) {
   </div>;
 }
 
+/** The entrance (/app and /enveloppes). The Phantom wallet page reuses WalletChoices without this: AppV2 clears it. */
 export default function WalletEntrance() {
+  useEffect(() => {
+    holdEnvelopePayment();
+    window.addEventListener("hashchange", holdEnvelopePayment);
+    return () => window.removeEventListener("hashchange", holdEnvelopePayment);
+  }, []);
   return <WalletProvider network="devnet" autoConnect={false}><WalletChoices /></WalletProvider>;
 }
