@@ -7,7 +7,7 @@
  * keeps door + F; the era never moves back. A note deposited at door + F before the move stays spendable after it.
  */
 import { describe, expect, it } from 'vitest';
-import { PublicKey, type TransactionInstruction } from '@solana/web3.js';
+import { Keypair, PublicKey, SystemProgram, type TransactionInstruction } from '@solana/web3.js';
 import { launchParams, queueState, readConfigParams, vpConfigApply, vpConfigPropose } from '../../src/chain/admin.js';
 import { DEPOSIT_CU, pdas, TREASURY_AUTHORITY, vpDeposit, vpDepositEnvelope, ZK_SHIELDED } from '../../src/chain/ix.js';
 import { DEPOSIT_KIND, PDA_TRY_CU } from '../../src/chain/cuLimits.js';
@@ -182,30 +182,35 @@ describe('D75: door + 3F envelope deposits on the real pool (litesvm)', () => {
       await W.warp(50);
       await W.must([vpConfigApply(W.operator.publicKey, ERA)], 'vp_config_apply');
       expect((await P.read()).params[2]).toBe(CAP_3F);
-      // other depositors of the door + 3F era
+      // other depositors of the door + 3F era, each funded by a public transfer before its deposit: the relay's mirror
+      // reads that funder, so these 64-byte deposits count for the relay's envelope crowd check
       for (let i = 0; i < 25; i++) {
-        const k = await fund(W, Number(2n * SOL));
+        const source = await fund(W, Number(3n * SOL));
+        const k = Keypair.generate();
+        await W.sendWire([SystemProgram.transfer({ fromPubkey: source.publicKey, toPubkey: k.publicKey, lamports: 2n * SOL })], [source]);
+        await W.warp(2);
         await W.depositAs(k, SOL, note(), 0n, 3n * F);
       }
       await W.crank(); await W.checkpoint(); await W.checkpoint(); await W.checkpoint();
-      // the wallet refuses to sync across a profile change ('pool-changed': reopen it). This tree's wallet reads a
-      // door + 3F pool as no envelope profile (the D75 client lane's reads it) and pays the standard way: what is
-      // checked here is that the program takes the old note's spend under the new cap.
-      await expect(A.sync()).rejects.toMatchObject({ code: 'pool-changed' });
+      // relay lane 2026-12-03: fixedEnvelope.ts is now the D75 client lane's text, so this tree's wallet and the relay
+      // read the door + 3F pool as an envelope pool too: the wallet syncs across the move ('pool-changed' no more), its
+      // door + F note stays a 1 SOL envelope, and the relay keeps its envelope checks (profile, crowd) after the move.
+      await A.sync();
       A.lock();
       await A.unlock();
       await A.sync();
       expect(A.balance().v2.ready).toBe(SOL + F);
+      const envelope = A.balance().v2.envelopes!.find((n) => n.faceSol === 1)!;
+      expect(envelope).toBeDefined();
       const B = makeWallet(W);
       await B.create();
-      const req = await B.createRequest({ amountLamports: 100_000_000n });
-      const plan = A.planPayment({ to: { kind: 'request', text: req.text }, amountLamports: 100_000_000n });
+      const plan = A.planPayment({ to: { kind: 'static', text: (await B.staticAddress()).text }, amountLamports: SOL, envelopeNoteId: envelope.id });
       expect(plan.guard.verdict, JSON.stringify(plan.guard.reasons)).toBe('send');
       // the proof pins the live cap, 100 SOL + 3F (vp_vjs refuses another C_NOTE: Pinned), over a door + F input
       await A.send(await A.prepare(plan), { waitLandingMs: 120_000 });
       await W.checkpoint(); await W.checkpoint(); await W.checkpoint();
       await B.sync();
-      expect(B.balance().v2.ready).toBe(100_000_000n);
+      expect(B.balance().v2.ready).toBe(SOL);
     } finally {
       await W.close();
     }
