@@ -9,7 +9,8 @@
  *    P_DELAY either), and neither the authority that installed it nor the next one can redirect it. Only a new era
  *    has a new reserve.
  * 3. vp_refill_relayer is permissionless: any signer triggers it, it pays only the stored relayer, up to its target,
- *    and leaves the reserve its rent.
+ *    and leaves the reserve its rent. D79 (lane program v1, 2026-12-03): and at most one target per period (one day
+ *    unless the authority sets another): a refill past that waits for the next period (test/litesvm/feeReserveCap).
  */
 import { Keypair, type PublicKey } from '@solana/web3.js';
 import { describe, expect, it } from 'vitest';
@@ -102,7 +103,7 @@ describe('S3 pins: authority handover, fee reserve relayer, refill', () => {
     }
   });
 
-  it('refill: any signer, only the stored relayer, up to its target, never below the reserve rent', async () => {
+  it('refill: any signer, only the stored relayer, up to its target, never below the reserve rent, one target a period', async () => {
     const w = await startWorld({ fixedEnvelopes: true, claims: true, depositFeeBps: 100n, operatorBuffers: 0 });
     try {
       const a = w.operator; const stranger = Keypair.generate();
@@ -120,12 +121,22 @@ describe('S3 pins: authority handover, fee reserve relayer, refill', () => {
       // at its target: nothing moves
       await w.sendWire([vpRefillRelayer(stranger.publicKey, ERA, relayer)], [stranger]);
       expect(await balance(w, relayer)).toBe(4_000_000n);
-      // the relayer spends below its target: the next refill tops it up from what the reserve holds, never its rent
+      // the relayer spends below its target: D79, the period that opened at the first refill gave its one target, so
+      // the refill waits for the next period (one day)
       await w.bridge.call('set_account', { key: relayer.toBase58(), lamports: 1_000_000, owner: '11111111111111111111111111111111', data: '' });
+      await w.sendWire([vpRefillRelayer(stranger.publicKey, ERA, relayer)], [stranger]);
+      expect(await balance(w, relayer)).toBe(1_000_000n);
+      expect(await balance(w, reserveKey)).toBe(floor + 6_000_000n);
+      await w.warp(216_000); // 86,400 s
+      // the next period tops it up from what the reserve holds, never its rent
       await w.sendWire([vpRefillRelayer(stranger.publicKey, ERA, relayer)], [stranger]);
       expect(await balance(w, relayer)).toBe(4_000_000n);
       expect(await balance(w, reserveKey)).toBe(floor + 3_000_000n);
       await w.bridge.call('set_account', { key: relayer.toBase58(), lamports: 900_000, owner: '11111111111111111111111111111111', data: '' });
+      await w.sendWire([vpRefillRelayer(stranger.publicKey, ERA, relayer)], [stranger]);
+      expect(await balance(w, relayer)).toBe(1_900_000n); // 1,000,000: what this period had left of its target
+      expect(await balance(w, reserveKey)).toBe(floor + 2_000_000n);
+      await w.warp(216_000);
       await w.sendWire([vpRefillRelayer(stranger.publicKey, ERA, relayer)], [stranger]);
       expect(await balance(w, relayer)).toBe(3_900_000n);
       expect(await balance(w, reserveKey)).toBe(floor);

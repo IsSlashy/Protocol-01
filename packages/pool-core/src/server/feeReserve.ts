@@ -1,13 +1,15 @@
 import { SystemProgram, Transaction, type Connection, type Keypair } from '@solana/web3.js';
 import { createHash } from 'node:crypto';
-import { decodeFeeReserve, feeReserveActive, pdas, vpRefillRelayer, ZK_SHIELDED } from '../chain/index';
+import { decodeFeeReserve, feeReserveActive, pdas, refillPreview, vpRefillRelayer, ZK_SHIELDED } from '../chain/index';
+import { withCuLimit } from '../chain/cuLimits';
 import { b58 } from '../relayer/runner';
 import type { KeyValueStore } from '../vault';
 
 type ReserveRpc = Pick<Connection, 'getGenesisHash' | 'getMultipleAccountsInfo' | 'getMinimumBalanceForRentExemption' |
   'getLatestBlockhash' | 'getFeeForMessage' | 'sendRawTransaction' | 'getSignatureStatuses' | 'getEpochInfo' | 'getTransaction'>;
 type Pending = { signature: string; lastValidBlockHeight: number };
-type Options = { conn: ReserveRpc; era: bigint; signer: Keypair; store?: KeyValueStore; log(line: string): void };
+/** `now`: the wall clock in ms (Date.now), the estimate of the cluster clock that the refill cap of D79 reads. */
+type Options = { conn: ReserveRpc; era: bigint; signer: Keypair; store?: KeyValueStore; log(line: string): void; now?: () => number };
 const CONFIG_MAGIC = Buffer.from('P1V2CFG\0');
 
 /** Five minutes between checks by default. Zero disables the observer; a positive interval is at least one minute. */
@@ -32,7 +34,7 @@ function parsePending(raw: Uint8Array): Pending {
 }
 
 /** The account snapshot, funding instruction and journal are independent of all user payment/submit handlers. */
-export function createFeeReserveWorker({ conn, era, signer, store, log }: Options) {
+export function createFeeReserveWorker({ conn, era, signer, store, log, now = Date.now }: Options) {
   const reserve = pdas.feeReserve(era);
   const poolConfig = pdas.config(era);
   const relayer = signer.publicKey;
@@ -102,6 +104,8 @@ export function createFeeReserveWorker({ conn, era, signer, store, log }: Option
       config = decodeFeeReserve(pool.data);
     } catch { return report('ineligible-reserve'); }
     if (config.era !== era || !config.relayer.equals(relayer) || config.targetLamports <= 0n) return report('ineligible-reserve');
+    // D79: a reserve installed before the refill cap refuses refills until the authority migrates it (vp_set_refill_period)
+    if (config.layout !== 2) return report('legacy-reserve');
     if (!store || !journalKey) return report('read-only-no-journal');
     if (!feePayer || feePayer.executable || feePayer.data.length !== 0 || !feePayer.owner.equals(SystemProgram.programId)) return report('unfunded-or-invalid-relayer');
     const balance = lamports(feePayer.lamports);
@@ -110,13 +114,18 @@ export function createFeeReserveWorker({ conn, era, signer, store, log }: Option
     const rent = lamports(await conn.getMinimumBalanceForRentExemption(pool.data.length, 'finalized'));
     const available = lamports(pool.lamports) - rent;
     if (available <= 0n) return report('reserve-empty');
+    // D79: at most one target per period; the program reads the cluster clock, this the wall clock (an estimate)
+    const amount = refillPreview(config, { relayerLamports: balance, reserveLamports: lamports(pool.lamports), reserveRent: rent, now: BigInt(Math.floor(now() / 1000)) });
+    const cap = `period_start=${config.periodStart} period_secs=${config.periodSecs} refilled=${config.refilledLamports}`;
+    if (amount === 0n) return report('period-cap', cap);
     const lt = await conn.getLatestBlockhash('confirmed');
-    const tx = new Transaction({ feePayer: relayer, ...lt }).add(vpRefillRelayer(relayer, era, relayer));
+    const tx = new Transaction({ feePayer: relayer, ...lt }).add(...withCuLimit([vpRefillRelayer(relayer, era, relayer)]));
     const price = (await conn.getFeeForMessage(tx.compileMessage(), 'confirmed')).value;
     if (price === null) return report('fee-unavailable');
     const fee = lamports(price);
     if (balance < fee) return report('relayer-cannot-pay-fee');
     if (available <= fee || config.targetLamports - balance <= fee) return report('refill-below-fee');
+    if (amount <= fee) return report('period-cap', cap);
     tx.sign(signer);
     const signature = b58(tx.signature!);
     const bytes = tx.serialize();

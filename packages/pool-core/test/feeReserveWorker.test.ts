@@ -1,9 +1,10 @@
-import { Keypair, PublicKey, SystemProgram, Transaction, type AccountInfo, type Connection } from '@solana/web3.js';
+import { ComputeBudgetProgram, Keypair, PublicKey, SystemProgram, Transaction, type AccountInfo, type Connection } from '@solana/web3.js';
 import { mkdtempSync, mkdirSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import { pdas, vpRefillRelayer, ZK_SHIELDED } from '../src/chain/index';
+import { CU_LIMITS } from '../src/chain/cuLimits';
 import { b58 } from '../src/relayer/runner';
 import { createFeeReserveWorker, reserveInterval } from '../src/server/feeReserve';
 import { FileStore } from '../src/server/fileStore';
@@ -21,11 +22,13 @@ function setup() {
   configBytes.write('P1V2CFG\0');
   configBytes.writeBigUInt64LE(era, 8);
   configBytes.write('P1V2FEE\0', 920);
-  const reserveBytes = Buffer.alloc(56);
+  // D79: the reserve layout of 80 bytes (period one day, no period yet)
+  const reserveBytes = Buffer.alloc(80);
   reserveBytes.write('P1V2FEE\0');
   reserveBytes.writeBigUInt64LE(era, 8);
   signer.publicKey.toBuffer().copy(reserveBytes, 16);
   reserveBytes.writeBigUInt64LE(BigInt(target), 48);
+  reserveBytes.writeBigUInt64LE(86_400n, 56);
   const config = { owner: ZK_SHIELDED, executable: false, lamports: 1_000_000, data: configBytes };
   const reserve = { owner: ZK_SHIELDED, executable: false, lamports: 1_500_000, data: reserveBytes };
   const payer = { owner: SystemProgram.programId, executable: false, lamports: 100_000, data: Buffer.alloc(0) };
@@ -92,12 +95,29 @@ describe('common fee reserve scheduler', () => {
     ['relayer cannot pay the network fee', f => { f.payer.lamports = 0; }, 'relayer-cannot-pay-fee'],
     ['fee exceeds benefit', f => { f.reserve.lamports = 103_000; }, 'refill-below-fee'],
     ['unknown network fee', f => { f.rpc.getFeeForMessage.mockResolvedValue({ value: null }); }, 'fee-unavailable'],
+    // D79: a reserve of before the cap refuses refills until migrated; a period that gave its target waits
+    ['reserve of before D79', f => { f.reserve.data = f.reserve.data.subarray(0, 56); }, 'legacy-reserve'],
+    ['period target given', f => { f.reserve.data.writeBigUInt64LE(BigInt(Math.floor(Date.now() / 1000)), 64); f.reserve.data.writeBigUInt64LE(BigInt(target), 72); }, 'period-cap'],
+    ['period left below the fee', f => { f.reserve.data.writeBigUInt64LE(BigInt(Math.floor(Date.now() / 1000)), 64); f.reserve.data.writeBigUInt64LE(BigInt(target - 4_000), 72); }, 'period-cap'],
   ])('makes no transfer for %s', async (_reason, mutate, expected) => {
     const f = setup();
     mutate(f);
     expect(await f.run().tick()).toBe(expected);
     expect(f.rpc.sendRawTransaction).not.toHaveBeenCalled();
     expect(await f.store.keys()).toEqual([]);
+  });
+
+  it('D79: a period that gave its target is read from the reserve alone, before any blockhash or fee', async () => {
+    const f = setup();
+    f.reserve.data.writeBigUInt64LE(BigInt(Math.floor(Date.now() / 1000)), 64);
+    f.reserve.data.writeBigUInt64LE(BigInt(target), 72);
+    expect(await f.run().tick()).toBe('period-cap');
+    expect(f.rpc.getLatestBlockhash).not.toHaveBeenCalled();
+    expect(f.rpc.getFeeForMessage).not.toHaveBeenCalled();
+    expect(f.log).toHaveBeenCalledWith(`fee reserve: state=period-cap era=7 period_start=${f.reserve.data.readBigUInt64LE(64)} period_secs=86400 refilled=${target}`);
+    // the period is over by the wall clock: the refill goes ahead
+    f.reserve.data.writeBigUInt64LE(BigInt(Math.floor(Date.now() / 1000) - 86_400), 64);
+    expect(await f.run().tick()).toBe('submitted');
   });
 
   it('waits if the journal is absent, corrupt or cannot be written', async () => {
@@ -130,11 +150,15 @@ describe('common fee reserve scheduler', () => {
       const signature = b58(tx.signature!);
       expect(tx.verifySignatures()).toBe(true);
       expect(tx.feePayer?.equals(signer.publicKey)).toBe(true);
-      expect(tx.instructions).toHaveLength(1);
+      // D79: the refill goes with its kind's compute limit (chain/cuLimits.ts) first
+      expect(tx.instructions).toHaveLength(2);
+      const limit = ComputeBudgetProgram.setComputeUnitLimit({ units: CU_LIMITS.vp_refill_relayer });
+      expect(tx.instructions[0].programId).toEqual(limit.programId);
+      expect(tx.instructions[0].data).toEqual(limit.data);
       const expected = vpRefillRelayer(signer.publicKey, era, signer.publicKey);
-      expect(tx.instructions[0].programId).toEqual(expected.programId);
-      expect(tx.instructions[0].data).toEqual(expected.data);
-      expect(tx.instructions[0].keys.map(k => k.pubkey)).toEqual(expected.keys.map(k => k.pubkey));
+      expect(tx.instructions[1].programId).toEqual(expected.programId);
+      expect(tx.instructions[1].data).toEqual(expected.data);
+      expect(tx.instructions[1].keys.map(k => k.pubkey)).toEqual(expected.keys.map(k => k.pubkey));
       expect(f.rpc.sendRawTransaction).toHaveBeenCalledWith(expect.any(Uint8Array), { skipPreflight: false, preflightCommitment: 'confirmed', maxRetries: 2 });
       const message = tx.compileMessage();
       const keys = message.staticAccountKeys;

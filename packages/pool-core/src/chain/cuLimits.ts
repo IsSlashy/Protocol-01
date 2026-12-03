@@ -27,6 +27,7 @@ const NAMES = [
   'write_chunk', 'verify_fragment', 'verify_phase2_part', 'aggregate_receipts', 'init_buffer', 'close_per_flow', 'init_operator_buffer', 'init_pool_buffer', 'lease',
   'release_lease', 'close_operator_buffer', 'vp_stage_write', 'vp_vjs', 'vp_deposit', 'vp_deposit_envelope', 'vp_flush', 'vp_checkpoint', 'vp_reserve',
   'vp_expire_reservation', 'vp_expire_lease', 'vp_migrate_v1', 'vp_sweep_migrate', 'vp_open_tree', 'vp_init_era', 'vp_config_propose', 'vp_config_apply',
+  'vp_init_fee_reserve', 'vp_refill_relayer', 'vp_set_refill_period', 'vp_sweep_fee_reserve',
 ] as const;
 const hex = (b: Uint8Array) => Array.from(b, (x) => x.toString(16).padStart(2, '0')).join('');
 const BY_DISC = new Map<string, string>(NAMES.map((n) => [hex(disc(n)), n]));
@@ -129,6 +130,7 @@ export const TRIES = Object.freeze({
   reserve: bumpTriesBound(0, 2),
   receiptsReserve: bumpTriesBound(RECEIPTS, 2),
   config: bumpTriesBound(1),
+  feeReserve: bumpTriesBound(1),
 });
 /** on top of the worst case: 10 % for the cluster's runtime against litesvm's, and at least 3,000 CU */
 export const CU_MARGIN = { percent: 10, min: 3_000 } as const;
@@ -177,18 +179,34 @@ export interface ProofShape { receipts: number; payloadBytes: number }
  */
 export const CU_KINDS: Record<string, CuKind> = {
   write_chunk: { base: 2_600, tries: TRIES.none },
-  vp_stage_write: { base: 6_300, tries: TRIES.stage },
+  vp_stage_write: { base: 6_400, tries: TRIES.stage },
   'system.0+init_buffer': { base: 96_400, tries: TRIES.receipts, perShape: true },
   'system.0+init_buffer+vp_reserve': { base: 117_100, tries: TRIES.receiptsReserve + TRIES.config, perShape: true },
   vp_reserve: { base: 20_900, tries: TRIES.reserve + TRIES.config },
   lease: { base: 99_000, tries: TRIES.receipts, perShape: true },
-  'lease+vp_reserve': { base: 119_700, tries: TRIES.receiptsReserve + TRIES.config, perShape: true },
+  'lease+vp_reserve': { base: 119_800, tries: TRIES.receiptsReserve + TRIES.config, perShape: true },
   release_lease: { base: 18_400, tries: TRIES.none, perShape: true },
   close_per_flow: { base: 17_300, tries: TRIES.none, perShape: true },
   vp_expire_reservation: { base: 6_400, tries: TRIES.config },
   verify_fragment: { base: 943_200, tries: TRIES.none, perShape: true },
   verify_phase2_part: { base: 942_800, tries: TRIES.none, perShape: true },
   aggregate_receipts: { base: 25_200, tries: TRIES.aggregate, perShape: true },
+  // D79 (founder 2026-12-01, "cap + sweep"; lane program v1, 2026-12-03): the fee reserve's three kinds, each sent alone
+  // with its limit (the relayer's refill through withCuLimit, the authority's period and sweep by the same rule). Each
+  // searches two PDAs fixed by the program id and the era, the config (cfg_era) and the reserve (fee_reserve::check):
+  // TRIES.config + TRIES.feeReserve, each search at its own BUMP_TAIL bound like the config's. Bases: the largest compute
+  // less the fixed tries (5 at era 0 on 5oHDaf: config 5, reserve 0), the limit instruction's 150 included, rounded up to
+  // 100; litesvm, test/litesvm/feeReserveCap.test.ts on the lane's .so files of 2026-12-03 (logs d79b): vp_refill_relayer
+  // 7,326 (the first refill of an empty relayer; 6,831 to a funded one; 5,933 capped or nothing to do), vp_sweep_fee_reserve
+  // 6,613 (5,769 with nothing above the floor), vp_set_refill_period 7,870 (the migration of a 56-byte reserve; 5,253 on
+  // the 80-byte layout); the mainnet build 90 below each.
+  // The two new instructions cost every other zk_shielded instruction 6 CU (litesvm, test/litesvm/cuLimits.test.ts,
+  // 2026-12-03, logs g79c, against g1 of 2026-12-01 on the same id; the verifier's kinds unchanged): vp_stage_write
+  // 6,300 to 6,306 and lease+vp_reserve 119,699 to 119,705 passed their bases, now 6,400 and 119,800; their limits
+  // stay 55,000 and 340,000. vp_reserve 20,899, vp_expire_reservation 6,392, init_buffer+vp_reserve 117,074 stay within.
+  vp_refill_relayer: { base: 7_400, tries: TRIES.config + TRIES.feeReserve },
+  vp_set_refill_period: { base: 7_900, tries: TRIES.config + TRIES.feeReserve },
+  vp_sweep_fee_reserve: { base: 6_700, tries: TRIES.config + TRIES.feeReserve },
 };
 
 /**

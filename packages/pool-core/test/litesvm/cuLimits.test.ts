@@ -44,6 +44,8 @@ const stageTries = (k: PublicKey) => tries([utf8('p01v2-stage'), k.toBytes()], Z
 /** the kinds whose handler searches the config PDA of ERA once (reserve.rs: chk_cfg in reserve, cfg_era in expire) */
 const CONFIG_KINDS = new Set(['vp_reserve', 'vp_expire_reservation', 'system.0+init_buffer+vp_reserve', 'lease+vp_reserve']);
 const configTries = () => tries([utf8('p01v2-config'), u64le(ERA)], ZK_SHIELDED);
+/** D79 (2026-12-03): the fee reserve kinds, measured in feeReserveCap.test.ts */
+const D79_KINDS = new Set(['vp_refill_relayer', 'vp_set_refill_period', 'vp_sweep_fee_reserve']);
 const nf = () => randomBytes(platformCsprng, 32).map((b, j) => (j % 8 === 7 ? b & 0x3f : b));
 const payload = () => randomBytes(platformCsprng, PAYLOAD_BYTES);
 
@@ -180,7 +182,9 @@ describe('privacy-2026-11 fix 8: the relayer non-pool transactions under their l
     // come from every flow of the full litesvm suite (cu-*.jsonl of the privacy-2026-11 logs), where each one ran
     // with its limit (the suite's flows land)
     // (the aggregation, D12, too: it reads 20 verified receipts, so its base also comes from the suite's flows)
-    expect(Object.keys(summary).sort()).toEqual(Object.keys(CU_KINDS).filter((k) => !k.startsWith('verify_') && k !== 'aggregate_receipts').sort());
+    // (the D79 fee reserve kinds are measured against their bases, tries and limits in feeReserveCap.test.ts, on the
+    // reserve states they need: an empty or funded relayer, a capped period, a migration, a sweep that moves or not)
+    expect(Object.keys(summary).sort()).toEqual(Object.keys(CU_KINDS).filter((k) => !k.startsWith('verify_') && k !== 'aggregate_receipts' && !D79_KINDS.has(k)).sort());
     for (const [k, s] of Object.entries(summary)) {
       expect(s.baseMax, k).toBeLessThanOrEqual(CU_KINDS[k].base);
       expect(s.triesMax, k).toBeLessThanOrEqual(CU_KINDS[k].tries);
