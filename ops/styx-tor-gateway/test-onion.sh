@@ -5,7 +5,8 @@
 # SOCKS 127.0.0.1:9050 (a Tor daemon or the Tor Expert Bundle), N = 10 reads per method. Prints one TSV line per call
 # (name, HTTP status, seconds, bytes), then the read-path stats and a PASS/FAIL line; exit 1 on any failed check.
 # Read-only on the relayer: reads, the shared PoW challenge, the mirror, the submitter key, the OHTTP key config,
-# the status of an unknown job; the oversize POST is refused by the gateway itself (413) before any upstream call.
+# the status of an unknown job, and (v1-route 2026-12-03) the envelope service's PoW challenge, last mirror window and
+# relay key; the oversize POSTs are refused by the gateway itself (413) before any upstream call.
 set -u
 ONION=${1:?usage: test-onion.sh <onion host> [socks host:port] [N]}
 SOCKS=${2:-127.0.0.1:9050}
@@ -59,6 +60,22 @@ else printf 'cors-preflight\t-\t-\t0\tFAIL\n'; FAIL=1; fi
 H=$(curl -s --socks5-hostname "$SOCKS" --max-time 60 -o "$TMP/h" -D - -H 'Origin: https://evil.example' "$BASE/api/v2/pow" 2>/dev/null | tr -d '\r')
 if echo "$H" | grep -qi '^access-control-allow-origin'; then printf 'cors-other-origin\t-\t-\t0\tFAIL\n'; FAIL=1
 else printf 'cors-other-origin\tnone\t-\t0\tPASS\n'; fi
+# v1-route 2026-12-03: the envelope service through the same gateway (the site forwards it to the envelope relay):
+# its shared PoW challenge, the mirror's last window, the relay key, the preflight of a sealed POST; nothing else
+call env-pow 200 "$BASE/envelope-service/api/v2/pow"
+grep -q '"challenge"' "$TMP/env-pow" || { echo "envelope pow: no challenge" >&2; FAIL=1; }
+call env-mirror-last 200 "$BASE/envelope-service/api/v2/mirror?last=1"
+grep -q '"epoch"' "$TMP/env-mirror-last" || { echo "envelope mirror: no epoch" >&2; FAIL=1; }
+call env-relay-key 200 "$BASE/envelope-service/api/v2/relay"
+[ "$(wc -c < "$TMP/env-relay-key" | tr -d ' ')" = 32 ] || { echo "envelope relay key: not 32 bytes" >&2; FAIL=1; }
+H=$(curl -s --socks5-hostname "$SOCKS" --max-time 60 -o "$TMP/h" -D - -X OPTIONS -H 'Origin: https://styx.cash' \
+  -H 'Access-Control-Request-Method: POST' -H 'Access-Control-Request-Headers: content-type, x-styx-pow' "$BASE/envelope-service/api/v2/ohttp" 2>/dev/null | tr -d '\r')
+if echo "$H" | grep -q '^HTTP/1.1 204' && echo "$H" | grep -qi '^access-control-allow-origin: https://styx.cash$' \
+  && echo "$H" | grep -qi '^access-control-allow-headers:.*x-styx-pow'; then printf 'env-cors-preflight\t204\t-\t0\tPASS\n'
+else printf 'env-cors-preflight\t-\t-\t0\tFAIL\n'; FAIL=1; fi
+call env-outside-sweep 404 "$BASE/envelope-service/api/v2/sweep"
+call env-outside-noslash 404 "$BASE/envelope-service/api/v2"
+call env-outside-page 404 "$BASE/enveloppes"
 # outside /api/v2/: 404 from the gateway, nothing forwarded
 call outside-root 404 "$BASE/"
 call outside-api 404 "$BASE/api/health"
@@ -67,6 +84,7 @@ call outside-app 404 "$BASE/app"
 # a body over the gateway's 256 KB limit: refused at the gateway (413)
 head -c 300000 /dev/zero > "$TMP/big.bin"
 call oversize-post 413 -X POST -H 'content-type: application/octet-stream' --data-binary @- "$BASE/api/v2/relay" < "$TMP/big.bin"
+call env-oversize-post 413 -X POST -H 'content-type: message/ohttp-req' --data-binary @- "$BASE/envelope-service/api/v2/ohttp" < "$TMP/big.bin"
 
 for m in getHealth getSlot; do
   cat "$TMP"/read-$m-*.t | sort -n | awk -v m="$m" '{ a[NR] = $1 } END {
