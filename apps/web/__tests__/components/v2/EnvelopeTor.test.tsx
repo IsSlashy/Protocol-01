@@ -309,17 +309,31 @@ describe('the envelope wallet under the Tor Browser signal (v1-route 2026-12-03)
   it('a payment: the PoW challenge and the sealed submission through the .onion, opened whole by the envelope relay', async () => {
     const t = await openUnderTor();
     await wait(() => expect(h.deps).toBeTruthy());
+    // the relay key check (relayReady) first, so the window below holds the payment; the page's sync may still read
+    await wait(() => expect(t.opened.some((x) => x.method === 'GET' && x.path === '/api/v2/relay')).toBe(true));
     const submission = Uint8Array.from({ length: SUBMISSION_BYTES }, (_, i) => (i * 7) & 255);
     const before = t.calls.length;
+    const openedBefore = t.opened.length;
     await h.deps!.relayer.submit(submission);
-    const posts = t.calls.slice(before).filter((c) => c.method === 'POST');
-    expect(posts.map((c) => c.base + c.path)).toEqual([`${ONION}/envelope-service/api/v2/ohttp`]);
-    expect(posts[0].pow).toBe('1.test');
-    expect(posts[0].size).toBeLessThanOrEqual(262_144);
-    const got = t.opened.at(-1)!;
-    expect(got.method).toBe('POST');
-    expect(got.path).toBe('/api/v2/relay');
-    expect(Buffer.from(got.body).equals(Buffer.from(submission))).toBe(true);
+    const during = t.calls.slice(before);
+    // every request of the window on the onion: the PoW challenge, the sealed POST, and any sealed read of the sync
+    for (const c of during) expect(c.base).toBe(ONION);
+    for (const c of during) expect(`${c.method} ${c.path}`).toMatch(ONION_PATHS);
+    const posts = during.filter((c) => c.method === 'POST' && c.path.startsWith('/envelope-service/'));
+    expect(posts.length).toBeGreaterThanOrEqual(1);
+    for (const p of posts) {
+      expect(p.path).toBe('/envelope-service/api/v2/ohttp');
+      expect(p.pow).toBe('1.test');
+      expect(p.type).toBe('message/ohttp-req');
+      expect(p.size).toBeLessThanOrEqual(262_144);
+    }
+    // the PoW challenge of this minute may already be held from the key check: its GET went to the onion (test 1)
+    // what the envelope relay opened in the window: the submission, whole, once (a repeated key check aside)
+    const inner = t.opened.slice(openedBefore);
+    for (const x of inner) expect(`${x.base} ${x.method} ${x.path}`).toMatch(new RegExp(`^${ONION.replace(/\./g, '\\.')} (GET|POST) /api/v2/relay$`));
+    const sent = inner.filter((x) => x.method === 'POST');
+    expect(sent.length).toBe(1);
+    expect(Buffer.from(sent[0].body).equals(Buffer.from(submission))).toBe(true);
     expect(t.at(t.origin)).toEqual([]);
     // the send screen's route line names Tor (FreeAmountSend shows v2.send.routeTor on a notice naming Tor)
     expect(h.deps!.relayer.route).toEqual({ oblivious: true, notice: 'Through Tor: our relayer and the RPC do not see your IP.' });

@@ -221,7 +221,7 @@ describe('the envelope service route under Tor', () => {
     const gw = await stubPreview();
     const route = envelopeRoutes(ORIGIN, ONION);
     const sent: { url: string; method: string; body?: Uint8Array; headers: Record<string, string> }[] = [];
-    let opened: { method: string; path: string; body: Uint8Array } | null = null;
+    let opened: ReturnType<typeof decodeRequest> | null = null;
     const fetchFn = powFetch(async (url, init) => {
       sent.push({ url, method: init?.method ?? 'GET', body: init?.body, headers: init?.headers ?? {} });
       if (url.endsWith('/api/v2/pow')) {
