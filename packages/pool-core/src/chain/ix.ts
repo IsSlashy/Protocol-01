@@ -63,6 +63,8 @@ export const pdas = {
 export interface PoolAccounts {
   /** A live account read includes the funding terms of the current era. */
   netEnvelopeDeposits?: boolean;
+  /** D75: the credit beyond the door of this era's envelope deposits (F or 3F); null when this client does not know it. */
+  envelopePrepaid?: bigint | null;
   /** Enabled once the era's authority installs its immutable public deposit-fee reserve. */
   feeReserveActive?: boolean;
   era: bigint;

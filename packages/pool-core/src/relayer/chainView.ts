@@ -8,7 +8,7 @@ import { readU64le } from '../felt';
 import { pdas, vjsPriorityFee, ZK_SHIELDED, type VjsBudget } from '../chain/ix';
 import { feeReserveActive } from '../chain/feeReserve';
 import { paramsFromConfig } from '../chain/poolChain';
-import { isFixedEnvelopePool, isNetEnvelopePool } from '../fixedEnvelope';
+import { envelopePrepaid, isFixedEnvelopePool, isNetEnvelopePool } from '../fixedEnvelope';
 import type { Statement } from '../vjs';
 import type { RelayerPoolView } from './checks';
 
@@ -43,6 +43,12 @@ export function treeRoom(b: Uint8Array): number {
   return TREE_CAPACITY - Number(readU64le(b, 56));
 }
 
+/**
+ * 'fixed' for an envelope pool of either deposit rule (D75, relay 2026-12-03): the door + F cap (100 SOL + F, six or
+ * nine doors, the devnet program of 2026-11-29) and the door + 3F cap (100 SOL + 3F, nine doors only). The relay ships
+ * before the era moves from one to the other, so it takes both; any other cap or door table is 'mismatch' when the
+ * envelope profile is required (P01_V2_REQUIRE_ENVELOPE_PROFILE=1), else 'historical'.
+ */
 export function envelopeRelayProfile(params: Parameters<typeof isFixedEnvelopePool>[0], required = false) {
   if (isFixedEnvelopePool(params)) return 'fixed';
   return required ? 'mismatch' : 'historical';
@@ -90,7 +96,7 @@ export async function readPoolAccounts(conn: Connection, era: bigint): Promise<i
   return {
     era, queue: new PublicKey(cfg.queue), cptable: new PublicKey(cfg.cptable), currentTree: cfg.currentTree,
     treasuryShare: cd.length >= 896 ? readU64le(cd, 888) : 0n,
-    depositFeeBps: params.depositFeeBps, netEnvelopeDeposits: isNetEnvelopePool(params),
+    depositFeeBps: params.depositFeeBps, netEnvelopeDeposits: isNetEnvelopePool(params), envelopePrepaid: envelopePrepaid(params),
     feeReserveActive: feeReserveActive(cd),
     vjsBudget: cfg.vjsBudget,
     nfTree: (g) => { const k = trees.get(g); if (!k) throw new Error(`nullifier tree of ${g} unknown`); return k; },
