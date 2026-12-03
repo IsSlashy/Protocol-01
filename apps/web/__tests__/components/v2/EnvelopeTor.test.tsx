@@ -39,6 +39,7 @@ const h = vi.hoisted(() => ({
   opens: 0,
   deps: null as null | { relayer: { submit(b: Uint8Array): Promise<Uint8Array>; submitter(): Promise<Uint8Array>; route: { oblivious: boolean; notice: string } }; mirror: { lastCompletedEpoch(): Promise<bigint> }; chain: { params(): Promise<unknown> } },
   ws: [] as string[],
+  readModes: [] as { base: unknown; mode: unknown }[],
 }));
 
 // a real ConnectionContext: the Connection WalletProvider hands out is the one the page uses
@@ -143,6 +144,19 @@ async function boot(o: { tor: boolean; readRelay?: 'ok' | 'missing' }) {
   h.opens = 0;
   h.deps = null;
   h.ws = [];
+  h.readModes = [];
+  // every ask of the page read route, with its mode: the Connection (WalletProvider) and the envelope core (PayV2Live),
+  // on a fresh read route module per test (its page routes are per module)
+  vi.doMock('@/lib/net/readRoute', async () => {
+    const real = await vi.importActual<typeof import('@/lib/net/readRoute')>('@/lib/net/readRoute');
+    return {
+      ...real,
+      pageReadRoute: (base?: string | null, mode?: { sealedOnly?: boolean }) => {
+        h.readModes.push({ base, mode });
+        return real.pageReadRoute(base, mode);
+      },
+    };
+  });
   vi.stubGlobal('WebSocket', FailingSocket);
   if (o.tor) {
     vi.spyOn(navigator, 'userAgent', 'get').mockReturnValue(TB_UA);
@@ -281,6 +295,10 @@ describe('the envelope wallet under the Tor Browser signal (v1-route 2026-12-03)
     for (const p of paths) expect(p).toMatch(ONION_PATHS);
     expect(t.opened.map((x) => `${x.base} ${x.method} ${x.path} ${x.body.length}`)).toEqual([`${ONION} GET /api/v2/relay 0`]);
     expect(t.methodsAt(ONION)).toContain('getAccountInfo');
+    // the Connection and the envelope core (its route line, its feed) ask the page read route in the sealed-only mode
+    // only, on the onion: no route of theirs can move to the plain proxy
+    expect(h.readModes.length).toBeGreaterThanOrEqual(2);
+    for (const r of h.readModes) expect(r).toEqual({ base: ONION, mode: { sealedOnly: true } });
     // every sealed POST to the relay carried the PoW solution and the OHTTP type
     for (const c of t.at(ONION).filter((c) => c.path === '/envelope-service/api/v2/ohttp')) {
       expect(c.pow).toBe('1.test');
@@ -369,6 +387,10 @@ describe('the envelope wallet outside Tor: unchanged', () => {
     expect(t.opened.map((x) => `${x.base} ${x.method} ${x.path}`)).toEqual([`${t.origin} GET /api/v2/relay`, `${t.origin} POST /api/v2/relay`]);
     for (const x of ['getLatestBlockhash', 'sendTransaction', 'getSignatureStatuses']) expect(t.methodsAt(t.origin)).toContain(x);
     expect(h.ws).toEqual([]);
+    // the Connection and the envelope core on this site's route, sealed-only
+    expect(h.readModes.length).toBeGreaterThanOrEqual(2);
+    for (const r of h.readModes) expect(r.mode).toEqual({ sealedOnly: true });
+    for (const r of h.readModes) expect(r.base ?? null).toBeNull();
     // the route line of the private route, as before
     expect(h.deps!.relayer.route.oblivious).toBe(true);
     expect(h.deps!.relayer.route.notice).not.toMatch(/Tor/);
