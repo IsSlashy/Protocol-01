@@ -88,8 +88,13 @@ function fetchLike(f: typeof fetch): FetchLike {
 /**
  * `held` (a .onion route under the Tor Browser signal): every call waits for the Tor detection; the route it gives
  * back (our site's, the probe failed) carries the call instead of this one, null keeps it here.
+ *
+ * `sealedOnly` (v1-route 2026-12-03, the envelope pages: ENVELOPE_READS): a build that carries a read key never sends a
+ * call in clear. A 404 of the relay or of the gateway fails that call (the next one is sealed again) instead of moving
+ * the page to the plain proxy for good, and a key that does not match its pin refuses every call. A build without a
+ * read key keeps the plain proxy, and kind() says 'site' as before.
  */
-export function createReadRoute(o: { origin: string; ohttp: OhttpRoute | null; fetchFn?: typeof fetch; held?: () => Promise<ReadRoute | null> }): ReadRoute {
+export function createReadRoute(o: { origin: string; ohttp: OhttpRoute | null; fetchFn?: typeof fetch; held?: () => Promise<ReadRoute | null>; sealedOnly?: boolean }): ReadRoute {
   const base = o.fetchFn ?? ((input: RequestInfo | URL, init?: RequestInit) => globalThis.fetch(input, init));
   const endpoint = `${o.origin}${SITE_READ_PATH}`;
   const site = plainReader(endpoint, fetchLike(base));
@@ -99,14 +104,16 @@ export function createReadRoute(o: { origin: string; ohttp: OhttpRoute | null; f
   } catch {
     sealed = null; // a key config that does not match its pin: no OHTTP read route in this build
   }
-  let kind: ReadKind = sealed ? "ohttp" : "site";
+  const refused = !!o.sealedOnly && !!o.ohttp && !sealed;
+  let kind: ReadKind = sealed || refused ? "ohttp" : "site";
   const listeners = new Set<(k: ReadKind) => void>();
   async function read(text: string) {
+    if (refused) throw new ReadRouteMissing("this build's sealed read route does not match its pin");
     if (kind === "ohttp" && sealed) {
       try {
         return await sealed(text);
       } catch (e) {
-        if (!(e instanceof ReadRouteMissing)) throw e;
+        if (!(e instanceof ReadRouteMissing) || o.sealedOnly) throw e;
         // the site or the worker has no OHTTP read route: the plain proxy from now on, and the screens say so
         if (kind === "ohttp") {
           kind = "site";
@@ -193,25 +200,30 @@ export function readRouteBase(endpoint: string): string | null {
   return endpoint.endsWith(SITE_READ_PATH) ? endpoint.slice(0, -SITE_READ_PATH.length) : null;
 }
 
+/** v1-route 2026-12-03: the read route mode of the envelope pages (createReadRoute sealedOnly) */
+export const ENVELOPE_READS = { sealedOnly: true } as const;
+
 const pages = new Map<string, ReadRoute>();
 /**
  * The one read route of this page for a base (browser only): our site, or the .onion under Tor. The Connection, the
  * v2 core and the route line share it. The .onion's holds every call until the Tor detection answered
  * (tor-2026-10-14): the page starts on it under the Tor Browser signal, and our site gets a call only if the probe
- * failed.
+ * failed. `mode` (ENVELOPE_READS on the envelope pages) goes with the route a held call moves to.
  */
-export function pageReadRoute(torBase?: string | null): ReadRoute | null {
+export function pageReadRoute(torBase?: string | null, mode: { sealedOnly?: boolean } = {}): ReadRoute | null {
   if (typeof window === "undefined") return null;
   const origin = window.location.origin;
   const base = torBase || origin;
-  let r = pages.get(base);
+  const sealedOnly = mode.sealedOnly === true;
+  const key = sealedOnly ? `${base} sealed` : base;
+  let r = pages.get(key);
   if (!r) {
     const held = base === origin ? undefined : async () => {
       const b = await torBaseOnce();
-      return b === base ? null : pageReadRoute(b);
+      return b === base ? null : pageReadRoute(b, mode);
     };
-    r = createReadRoute({ origin: base, ohttp: ohttpReadRouteFromEnv(origin, base === origin ? null : base), held });
-    pages.set(base, r);
+    r = createReadRoute({ origin: base, ohttp: ohttpReadRouteFromEnv(origin, base === origin ? null : base), held, ...(sealedOnly ? { sealedOnly } : {}) });
+    pages.set(key, r);
   }
   return r;
 }

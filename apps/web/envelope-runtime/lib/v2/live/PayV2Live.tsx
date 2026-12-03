@@ -43,11 +43,11 @@ import { chosenMedium } from "@/envelope-runtime/lib/v2/live/backupMedia";
 import { idbStore, memoryRawStore } from "@/envelope-runtime/lib/v2/live/idbStore";
 import { ADDRESS_KEY, FLOW_RECORD_KEY, liveWallet, meteredMirror, MIRROR_TIMEOUT_MS, SCHEDULE_KEY, timedFetch, type LiveWallet } from "@/envelope-runtime/lib/v2/live/adapter";
 import { lazyV1Bridge } from "@/envelope-runtime/lib/v2/live/v1Bridge";
-import { torBaseOnce } from "@/lib/net/torRoute";
-import { linksGeneration, noteLinksGeneration, onLinksGeneration, pageReadRoute, readRouteBase } from "@/lib/net/readRoute";
+import { onionEndpoints, torBaseOnce } from "@/lib/net/torRoute";
+import { ENVELOPE_READS, linksGeneration, noteLinksGeneration, onLinksGeneration, pageReadRoute, readRouteBase } from "@/lib/net/readRoute";
 import { powFetch } from "@protocol-01/pool-core/envelope/transport/pow";
 import { workerPowSolver } from "@/envelope-runtime/lib/v2/live/powSolver";
-import { ohttpRouteFromEnv } from "@/envelope-runtime/lib/v2/live/ohttpRoute";
+import { envelopeRoutes, ohttpRouteFromEnv, withTorNotice } from "@/envelope-runtime/lib/v2/live/ohttpRoute";
 import { gridSync, watchLast } from "@/envelope-runtime/lib/v2/live/gridSync";
 import { trialMark } from "@/envelope-runtime/lib/v2/trialClock";
 
@@ -66,9 +66,15 @@ export function v2Era(): bigint {
   return 0n;
 }
 
+/**
+ * The only service requests of the envelope wallet: this site's /envelope-service/api/v2/ (or, under Tor, the same
+ * paths on our relayer's .onion, v1-route 2026-12-03: an onion of the build's relayer list only), a POST only as a
+ * sealed request, a GET only of a public answer (the mirror) unless the build has the sealed route.
+ */
 export const browserFetch: FetchLike = async (url, init) => {
   const endpoint = new URL(url);
-  const local = endpoint.origin === location.origin || (endpoint.protocol === "http:" && /^[a-z2-7]{56}\.onion$/.test(endpoint.hostname));
+  const ourOnion = endpoint.protocol === "http:" && onionEndpoints(process.env.NEXT_PUBLIC_P01_V2_RELAYER_ENDPOINTS ?? "").some((b) => new URL(b).origin === endpoint.origin);
+  const local = endpoint.origin === location.origin || ourOnion;
   if (!local || !endpoint.pathname.startsWith("/envelope-service/api/v2/") ||
       (init?.method === "POST" && endpoint.pathname !== "/envelope-service/api/v2/ohttp")) throw new Error("Unexpected envelope service route");
   const publicMirrorRead = endpoint.pathname === "/envelope-service/api/v2/mirror" && (!init?.method || init.method === "GET");
@@ -113,11 +119,11 @@ export function markNotSent(e: unknown): Error {
 /** The connected wallet signs one vp_deposit per door (the deposit is public: its amount and time). */
 export function walletDepositSigner(o: { connection: Connection; owner: PublicKey; era: bigint; signOne: (tx: Transaction) => Promise<Transaction>; signAll?: ((txs: Transaction[]) => Promise<Transaction[]>) | null }): DepositSigner {
   const signAll = o.signAll;
-  function transaction(pa: PoolAccounts, door: bigint, x: Uint8Array, expectedEnvelopeFee?: bigint) {
-    assertDepositTerms(door, expectedEnvelopeFee, pa);
+  function transaction(pa: PoolAccounts, door: bigint, x: Uint8Array, expectedEnvelopeFee?: bigint, expectedPrepaid?: bigint) {
+    assertDepositTerms(door, expectedEnvelopeFee, pa, expectedPrepaid);
     const limbs = [0, 1, 2, 3].map((i) => readU64le(x, 8 * i));
     const ixs = expectedEnvelopeFee === undefined ? vpDeposit(o.owner, pa, door, limbs)
-      : vpDepositEnvelope(o.owner, pa, door, expectedEnvelopeFee, limbs);
+      : vpDepositEnvelope(o.owner, pa, door, expectedEnvelopeFee, limbs, expectedPrepaid);
     return new Transaction().add(...ixs);
   }
   return {
@@ -129,11 +135,11 @@ export function walletDepositSigner(o: { connection: Connection; owner: PublicKe
     lamports: async () => BigInt(await o.connection.getBalance(o.owner, "confirmed")),
     // several doors under one wallet approval: one vp_deposit transaction each (the pool takes one per transaction)
     ...(signAll ? {
-      async sendDeposits(items: { door: bigint; x: Uint8Array; expectedEnvelopeFee?: bigint }[]) {
+      async sendDeposits(items: { door: bigint; x: Uint8Array; expectedEnvelopeFee?: bigint; expectedPrepaid?: bigint }[]) {
         const pa = await readPoolAccounts(o.connection, o.era);
         const bh = await o.connection.getLatestBlockhash("confirmed");
         const txs = items.map((it) => {
-          const tx = transaction(pa, it.door, it.x, it.expectedEnvelopeFee);
+          const tx = transaction(pa, it.door, it.x, it.expectedEnvelopeFee, it.expectedPrepaid);
           tx.feePayer = o.owner;
           tx.recentBlockhash = bh.blockhash;
           return tx;
@@ -152,12 +158,12 @@ export function walletDepositSigner(o: { connection: Connection; owner: PublicKe
         return sigs;
       },
     } : {}),
-    async sendDeposit(door, x, expectedEnvelopeFee) {
+    async sendDeposit(door, x, expectedEnvelopeFee, expectedPrepaid) {
       let signed: Transaction;
       let bh: Awaited<ReturnType<Connection["getLatestBlockhash"]>>;
       try {
         const pa = await readPoolAccounts(o.connection, o.era);
-        const tx = transaction(pa, door, x, expectedEnvelopeFee);
+        const tx = transaction(pa, door, x, expectedEnvelopeFee, expectedPrepaid);
         bh = await o.connection.getLatestBlockhash("confirmed");
         tx.feePayer = o.owner;
         tx.recentBlockhash = bh.blockhash;
@@ -317,8 +323,9 @@ export default function PayV2Live(props: {
       const v1 = lazyV1Bridge(() => (metaRef.current?.owner === ownerKey ? metaRef.current.meta : null), ownerKey);
       // Under Tor (founder 2026-10-04 points 26 and 27) the relayer, the reads and the mirror are our .onion endpoint.
       const tor = await torBaseOnce();
-      // point 86: on our read route (no WebSocket) the landings come from a polled feed, read only while one is awaited
-      const reads = pageReadRoute(tor);
+      // point 86: on our read route (no WebSocket) the landings come from a polled feed, read only while one is awaited.
+      // v1-route 2026-12-03: the sealed-only route of the envelope pages (the same one WalletProvider sealedReads made)
+      const reads = pageReadRoute(tor, ENVELOPE_READS);
       // tor-2026-10-14: a Connection of another read route is being replaced by the one of the route the detection
       // picked; this run neither reads nor subscribes on it (a subscription there opened WebSockets for the life of
       // the page), the next run opens the balance on the new one
@@ -356,14 +363,17 @@ export default function PayV2Live(props: {
       }
       // a page that went (or a run replaced by the next) opens no balance: its sync would run to its end unseen
       if (gone) return;
-      const fixedBase = (tor ?? origin) + "/envelope-service";
+      // v1-route 2026-12-03: under Tor the mirror, the proof of work and the sealed requests go through the .onion's
+      // /envelope-service, sealed to the same pinned key as outside Tor (envelopeRoutes); outside Tor nothing changes
+      const service = envelopeRoutes(origin, tor);
+      const fixedBase = service.base;
       const routes = { mirrorBase: fixedBase, relayerEndpoints: [fixedBase] };
       const endpoints = parseRelayerEndpoints(routes.relayerEndpoints.join(","));
       // WP10c (point 47b): every relayer POST carries the anonymous proof of work, solved in a Web Worker
       const relayFetch = powFetch(browserFetch, workerPowSolver());
       // founder 2026-10-16: short links, put sealed like a submission (the same route, its proof of work), under Tor
       // through the .onion; a build without the OHTTP route makes none (the full link stays the one shown)
-      const linkRoute = ohttpRouteFromEnv(fixedBase);
+      const linkRoute = service.ohttp;
       // Full fragment links open the same deployment. The classic short-link directory belongs to another pool.
       const links = undefined;
       // xlock2-2026-10-18: the X lock's sealed POSTs (a lock put, a free link payment's dummy, a cancel), the same
@@ -387,10 +397,11 @@ export default function PayV2Live(props: {
       const watchedMirror = watchLast(timedMirror, (e) => lastSeen?.(e));
       const deps = {
         w: loadV2WasmInline(),
-        // under Tor, double layer (founder 2026-10-10): sealed to the worker through the .onion when this build has the
-        // OHTTP route, so the onion and our site see sealed bodies only; the plain onion relayer otherwise.
-        // speed2-2026-10-15 item 4: the OHTTP route's job status is a sealed read of this page's read route
-        relayer: relayerRoute({ endpoints, ohttp: linkRoute }, relayFetch),
+        // under Tor, double layer (founder 2026-10-10): sealed to the envelope relay through the .onion, so the onion and
+        // our site see sealed bodies only, and the route line says Tor (v1-route 2026-12-03); without the OHTTP route a
+        // payment is refused (browserFetch posts sealed requests only). No job status here: the classic read route's
+        // status would ask the classic worker about an envelope job; the wallet waits on the chain
+        relayer: withTorNotice(relayerRoute({ endpoints, ohttp: linkRoute }, relayFetch), !!tor && !!linkRoute),
         prover: createProverClient(workerBackend(() => new Worker(new URL("./prover.worker.ts", import.meta.url), { type: "module" }))),
         chain,
         pool: { config: pdas.config(era).toBytes(), deployment: ZK_SHIELDED.toBytes() },

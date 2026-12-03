@@ -134,7 +134,9 @@ export default function FreeAmountTopUp({ onBusyChange, onSend }: { onBusyChange
     const minimum = ready && envelopePool && params ? envelopeAmount(1, params, "direct") + params.F : null;
     let description = t(signature ? "v2.topup.envelopeSubmittedBody" : "v2.topup.envelopeConfirm");
     if (ready && done.funding && note.credited === done.funding.face + done.funding.reserve) {
-      description = t("v2.topup.netReady").replace("{face}", formatSol(done.funding.face)).replace("{reserve}", formatSol(done.funding.reserve));
+      // D75: a door + 3F deposit carries fees beyond its first transfer
+      description = t(params && done.funding.reserve > params.F ? "v2.topup.netReadyCarries" : "v2.topup.netReady")
+        .replace("{face}", formatSol(done.funding.face)).replace("{reserve}", formatSol(done.funding.reserve));
     } else if (ready) description = t("v2.topup.envelopeReady").replace("{amount}", formatSol(note.credited));
     else if (spent) description = t("v2.topup.envelopeSpent");
     else if (maturing) description = t("v2.topup.envelopeMaturing").replace("{amount}", formatSol(note.credited));
@@ -220,7 +222,7 @@ export default function FreeAmountTopUp({ onBusyChange, onSend }: { onBusyChange
         </p>
       )}
       {quote && <div className="space-y-1 text-sm text-p01-text" data-testid="envelope-net-quote">
-        <p>{t("v2.topup.netReserve").replace("{credit}", formatSol(quote.noteValue))
+        <p>{t(params && quote.noteValue - quote.face > params.F ? "v2.topup.netReserveCarries" : "v2.topup.netReserve").replace("{credit}", formatSol(quote.noteValue))
           .replace("{reserve}", formatSol(quote.noteValue - quote.face)).replace("{face}", formatSol(quote.face))}</p>
         <p>{t("v2.topup.netFee").replace("{fee}", formatSol(quote.fee))}</p>
         <p>{t("v2.topup.netTotal").replace("{total}", formatSol(quote.total)).replace("{extra}", formatSol(KAPPA))}</p>

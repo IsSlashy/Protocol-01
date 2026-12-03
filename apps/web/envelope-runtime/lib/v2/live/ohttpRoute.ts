@@ -24,6 +24,30 @@ export function ohttpRouteFromEnv(origin: string, via?: string | null): OhttpRou
 }
 
 /**
+ * v1-route 2026-12-03 (founder: the envelope shield and payments under Tor, like v2): the envelope service of a page.
+ * Outside Tor: this site's /envelope-service, sealed to the envelope relay's pinned key, as before. Under Tor (`tor`,
+ * the .onion base lib/net/torRoute.ts detected): the mirror, the proof of work and the sealed requests go to the
+ * .onion's /envelope-service, which the onion gateway (ops/styx-tor-gateway) forwards to this site and the site to the
+ * envelope relay: our site and the relay never see the IP, the onion and our site see sealed bodies only. The key, its
+ * pin and the inner authority stay those of the page's origin (a .onion base is never read as another deployment).
+ */
+export function envelopeRoutes(origin: string, tor: string | null): { base: string; ohttp: OhttpRoute | null } {
+  const base = `${tor ?? origin}/envelope-service`;
+  return { base, ohttp: ohttpRouteFromEnv(origin, tor ? base : null) };
+}
+
+/** the classic app's route notice under Tor (lib/v2/live/PayV2Live.tsx): the send screen then says "Through Tor" */
+export const TOR_ROUTE_NOTICE = "Through Tor: our relayer and the RPC do not see your IP.";
+
+/**
+ * v1-route 2026-12-03: the relayer of the page names Tor when its sealed requests go through the .onion (the send
+ * screen's route line, FreeAmountSend v2.send.routeTor), as the classic app does; any other route keeps its notice.
+ */
+export function withTorNotice(relayer: RoutedRelayer, sealedThroughTor: boolean): RoutedRelayer {
+  return sealedThroughTor && relayer.route.oblivious ? { ...relayer, route: { oblivious: true, notice: TOR_ROUTE_NOTICE } } : relayer;
+}
+
+/**
  * speed2-2026-10-15 item 4: the relayer of the page with a job status. The plain route keeps its own (the relayer sees
  * the IP there anyway); the OHTTP route, which has none, asks it as a sealed read of the page's read route, and when
  * that route cannot answer sealed the wallet waits on the chain alone, as before.

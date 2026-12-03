@@ -265,7 +265,7 @@ export default async function PayPage({ searchParams }: { searchParams?: Promise
         <h1 className="styx-h2">{t("v2site.envelopes.walletTitle")}</h1>
         <div className="styx-pay">
           {method === "styx" || method === "words-classic" ? <StyxWallet previous={method === "words-classic"} /> :
-            <WalletProvider network="devnet">{method === "phantom" ? <PhantomWallet /> : <PayApp />}</WalletProvider>}
+            <WalletProvider network="devnet" sealedReads={method === "phantom"}>{method === "phantom" ? <PhantomWallet /> : <PayApp />}</WalletProvider>}
         </div>
         {(method === "phantom" || method === "styx") &&
           <a className="styx-link" href={method === "styx" ? "/app?wallet=words-classic" : "/app?wallet=classic"}>{t("v2site.envelopes.previous")}</a>}

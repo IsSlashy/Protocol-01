@@ -18,7 +18,7 @@ import { decodeStatic, encodeStatic, staticKeys } from '../staticAddr';
 import { depositFunder, PoolReplica, SyncError, type SyncedEvent, type TxMeta } from '../sync';
 import { guardSend, type GuardInput, type GuardVerdict, type PoolDeposit, type PoolExit } from '../guard';
 import { routeSend } from '../routing';
-import { assertDepositTerms, depositFaceForValue, envelopeDepositQuote, ENVELOPE_DENOMINATIONS_SOL, isEnvelopeClaimAmount, isFixedEnvelopePool, isNetEnvelopePool } from '../fixedEnvelope';
+import { assertDepositTerms, depositFaceForValue, envelopeAmount, envelopeDepositQuote, ENVELOPE_DENOMINATIONS_SOL, envelopePrepaid, envelopeReserveOf, isEnvelopeClaimAmount, isFixedEnvelopePool, isNetEnvelopePool } from '../fixedEnvelope';
 import { drawIndex, oneDoorReach, planTopUp, SPREAD_MAX_S, SPREAD_MIN_S, topUpChoices, twoDoorReach } from '../topup';
 import { moveAmount } from '../moveAmount';
 import { encodeMigration, encodeSweep, migrationPda } from '../migrate';
@@ -280,10 +280,11 @@ export function createStyxWallet(deps: StyxWalletDeps) {
   }
 
   /** The signature of pending deposit entry `id`, its failure marked (notSentAt) when nothing was broadcast. */
-  async function sendPendingDeposit(v: Vault, id: string, door: bigint, x: Uint8Array, signer: DepositSigner, expectedFee?: bigint): Promise<string> {
+  async function sendPendingDeposit(v: Vault, id: string, door: bigint, x: Uint8Array, signer: DepositSigner, expectedFee?: bigint, expectedPrepaid?: bigint): Promise<string> {
     let sig: string;
     try {
-      sig = expectedFee === undefined ? await signer.sendDeposit(door, x) : await signer.sendDeposit(door, x, expectedFee);
+      // D75: the credit beyond the door that the quote showed goes with the fee; the signer refuses a pool naming another
+      sig = expectedFee === undefined ? await signer.sendDeposit(door, x) : await signer.sendDeposit(door, x, expectedFee, expectedPrepaid);
     } catch (e) {
       // [2026-10-09] Refused in the wallet (or not enough SOL to sign): nothing was broadcast, so the entry must not
       // hold this wallet's next deposit for an hour nor count as money at risk. Its secrets stay: an x that never
@@ -409,9 +410,13 @@ export function createStyxWallet(deps: StyxWalletDeps) {
     return out;
   }
 
+  /**
+   * D75: the fees a note carries beyond its envelope face, read from its value whatever its origin: a deposit of
+   * door + F or door + 3F, a direct payment received with face + 2F or face + F, a claimed link with face + F. They pay
+   * that note's next send (envelopeAmount).
+   */
   function feeReserveOf(n: OwnNote): bigint {
-    return params && n.kind === 1 && isNetEnvelopePool(params) && params.doors.includes(n.v - params.F)
-      && vault?.get(n.id)?.data.publicDeposit === '1' ? params.F : 0n;
+    return params && n.okind === 0 && isNetEnvelopePool(params) ? envelopeReserveOf(n.v, params) ?? 0n : 0n;
   }
 
   /** The encrypted vault retains each handed-off attempt until a synced checkpoint closes its window.
@@ -616,12 +621,13 @@ export function createStyxWallet(deps: StyxWalletDeps) {
    * a payment to a Styx address, the amount less F of a claim link (it carries F), the credited value of a claim or a
    * refund. undefined when it is no face: the guard then counts by value, as before.
    */
+  /** D75: an envelope payment is its face plus the fees it passes on (none, F or 2F) */
   function envelopeFaceOf(amount: bigint, p: PoolParams): bigint | undefined {
-    for (const v of [amount, amount - p.F]) {
-      if (v > 0n && v % LAMPORTS_PER_SOL === 0n && ENVELOPE_DENOMINATIONS_SOL.includes(Number(v / LAMPORTS_PER_SOL))) return v;
-    }
-    return undefined;
+    const reserve = envelopeReserveOf(amount, p);
+    return reserve === null ? undefined : amount - reserve;
   }
+
+  const isWholeFace = (amount: bigint) => ENVELOPE_DENOMINATIONS_SOL.some(sol => BigInt(sol) * LAMPORTS_PER_SOL === amount);
 
   function guardFor(kind: GuardInput['kind'], amount: bigint, recipient: string | undefined, spends: OwnNote[], planId = '', phase: 'plan' | 'send' | 'recheck' = 'plan', requestAt?: number): GuardVerdict {
     const p = need(params, 'params');
@@ -637,7 +643,9 @@ export function createStyxWallet(deps: StyxWalletDeps) {
     // F2 (2026-11-30): an envelope send on a net envelope pool spends one note of the exact face; the guard counts only
     // deposits of that face. A request payment spends notes with change, as an exit does: counted by value, as before
     const face = strict && kind === 'internal' && requestAt === undefined && isNetEnvelopePool(p) ? envelopeFaceOf(amount, p) : undefined;
-    const v = guardSend({ kind, amount, ...(face !== undefined ? { face } : {}), landingTime, discreetEarliestLanding, g, params: p, recipient, own: record, pool, ownWithdrawal: own || (strict && kind === 'exit'), releaseKey });
+    // D75 C2: a withdrawal of exactly a whole face hides among the withdrawals of that amount since the latest receipt
+    const sameAmountExits = strict && kind === 'exit' && isWholeFace(amount);
+    const v = guardSend({ kind, amount, ...(face !== undefined ? { face } : {}), ...(sameAmountExits ? { sameAmountExits } : {}), landingTime, discreetEarliestLanding, g, params: p, recipient, own: record, pool, ownWithdrawal: own || (strict && kind === 'exit'), releaseKey });
     if (strict) {
       // Low traffic is advisory for private envelopes. Retain the evidence for the sender's warning.
       if (kind === 'internal') {
@@ -749,9 +757,10 @@ export function createStyxWallet(deps: StyxWalletDeps) {
   }
 
   function publicExitRisk(amount: bigint, recipient: string, lr: ReturnType<typeof linkRecord>, p: PoolParams) {
-    const risk = exactExitRisk(amount, lr.received, p.F, lr.exitedTo.get(recipient));
-    if (risk === 'not-standard' && isFixedEnvelopePool(p) && ENVELOPE_DENOMINATIONS_SOL.some(sol => BigInt(sol) * 1_000_000_000n === amount)) return null;
-    return risk;
+    // D75 C2: a whole face is the common withdrawal of a fixed-envelope pool, the received one included; it waits for
+    // withdrawals of the same amount instead (guardFor, sameAmountExits) and is not refused as the received amount
+    if (isFixedEnvelopePool(p) && isWholeFace(amount)) return null;
+    return exactExitRisk(amount, lr.received, p.F, lr.exitedTo.get(recipient));
   }
 
   function requestFirstSeen(text: string, supplied?: number): number {
@@ -1141,7 +1150,7 @@ export function createStyxWallet(deps: StyxWalletDeps) {
       if (quote) data.expectedEnvelopeFee = quote.fee.toString();
       await v.writePending([{ id, type: 'deposit', value: (quote?.noteValue ?? mintedValue(door, p.depositFeeBps)).toString(), clear: { kind: 'never' }, data }]);
       emit({ kind: 'backupWritten', ids: [id] });
-      const send = () => sendPendingDeposit(v, id, door, x, signer, quote?.fee);
+      const send = () => sendPendingDeposit(v, id, door, x, signer, quote?.fee, quote ? quote.noteValue - door : undefined);
       return signer.oneTime ? withFundingKey(signer.address, send) : send();
     },
     /**
@@ -1159,7 +1168,7 @@ export function createStyxWallet(deps: StyxWalletDeps) {
      * Option d: finishes one-time deposit `id` with the same key and the same note secrets (a page closed while it
      * waited for its funding). The signer refuses a key that already spent its funding (`resume`).
      */
-    async resumeOneTime(id: string, keys2: OneTimeKeys, accepted?: { address: string; expectedFee: bigint }): Promise<string> {
+    async resumeOneTime(id: string, keys2: OneTimeKeys, accepted?: { address: string; expectedFee: bigint; noteValue?: bigint }): Promise<string> {
       // privacy-2026-11 fix 2: a deposit ends the top-ups drawn so far (merge-2026-11-08 repair: a resume is a deposit too)
       topUpDraws.clear();
       const v = need(vault, 'resume');
@@ -1178,12 +1187,16 @@ export function createStyxWallet(deps: StyxWalletDeps) {
       const face = BigInt(e.data.door);
       return withFundingKey(address, async () => {
         let expectedFee = e.data.expectedEnvelopeFee === undefined ? undefined : BigInt(e.data.expectedEnvelopeFee);
+        // D75: the credit beyond the door this deposit was quoted with (its entry's value): F or 3F
+        let prepaid = expectedFee === undefined ? undefined : BigInt(e.value) - face;
         const live = await deps.chain.params();
         const net = isNetEnvelopePool(live);
         const quote = net && live.doors.includes(face) ? envelopeDepositQuote(face, live) : undefined;
-        const changed = quote !== undefined && quote.fee !== expectedFee;
-        if (changed && (!accepted || accepted.expectedFee !== quote.fee || accepted.address !== address)) {
-          const previousTotal = face + KAPPA + (expectedFee === undefined ? 0n : live.F + expectedFee);
+        const credit = quote !== undefined && quote.noteValue - face !== prepaid;
+        const changed = quote !== undefined && (quote.fee !== expectedFee || credit);
+        // a new credit is taken only when the accepted quote names it
+        if (changed && (!accepted || accepted.expectedFee !== quote.fee || accepted.address !== address || (credit && accepted.noteValue !== quote.noteValue))) {
+          const previousTotal = face + KAPPA + (expectedFee === undefined ? 0n : (prepaid ?? live.F) + expectedFee);
           throw Object.assign(new Error('The deposit terms changed. Review a new quote before signing.'), {
             code: 'deposit-quote', quote: { ...quote, address, previousTotal },
           });
@@ -1194,15 +1207,17 @@ export function createStyxWallet(deps: StyxWalletDeps) {
           await keys2.verifyRequote(address, Number(e.data.sentAt));
           const current = await deps.chain.params();
           if (vault !== v || v.get(id) !== e) throw new PlanError('deposit-key', 'The pending deposit changed during verification');
-          if (!isNetEnvelopePool(current) || envelopeDepositQuote(face, current).fee !== quote?.fee) {
+          const again = isNetEnvelopePool(current) ? envelopeDepositQuote(face, current) : undefined;
+          if (!again || again.fee !== quote?.fee || again.noteValue !== quote.noteValue) {
             throw new PlanError('deposit-quote', 'The quote changed during verification. Review it again.');
           }
           if (changed) {
             expectedFee = quote.fee;
+            prepaid = quote.noteValue - face;
             await v.update(id, { value: quote.noteValue.toString(), data: { expectedEnvelopeFee: expectedFee.toString(), repriced: '1' } });
           }
         }
-        assertDepositTerms(face, expectedFee, { netEnvelopeDeposits: net, depositFeeBps: live.depositFeeBps });
+        assertDepositTerms(face, expectedFee, { netEnvelopeDeposits: net, depositFeeBps: live.depositFeeBps, envelopePrepaid: envelopePrepaid(live) }, prepaid);
         const pending = v.get(id);
         const spacing = broadcastGate(v, { id, chain });
         const signer = keys2.bind({ index, seed, address }, { resume: true, beforeBroadcast() {
@@ -1210,7 +1225,7 @@ export function createStyxWallet(deps: StyxWalletDeps) {
           spacing();
         } });
         if (signer.address !== address || signer.oneTime?.index !== index) throw new Error('one-time signer: not the key asked');
-        return sendPendingDeposit(v, id, face, fromHex(e.data.x), signer, expectedFee);
+        return sendPendingDeposit(v, id, face, fromHex(e.data.x), signer, expectedFee, prepaid);
       }, !!accepted || e.data.repriced === '1');
     },
     /**
@@ -1469,12 +1484,19 @@ export function createStyxWallet(deps: StyxWalletDeps) {
       let selected: OwnNote[] | undefined;
       if (o.envelopeNoteId !== undefined || (isNetEnvelopePool(p) && envelopeSend)) {
         if (!envelopeSend || !isFixedEnvelopePool(p)) throw new PlanError('envelope-note', 'A selected envelope requires a private envelope payment.');
-        const net = o.amountLamports - (o.to.kind === 'claim' ? p.F : 0n);
+        const delivery = o.to.kind === 'claim' ? 'claim' : 'direct';
         const ready = availableEnvelopeNotes(notes);
+        // D75: a payment passes on what its note carries beyond the face, less the fee it spends (envelopeAmount)
         const matching = ready.filter(n => {
           if (o.envelopeNoteId !== undefined && n.id !== o.envelopeNoteId) return false;
-          const face = noteFace(n, feeReserveOf(n));
-          return face !== null && BigInt(face) * LAMPORTS_PER_SOL === net;
+          const reserve = feeReserveOf(n);
+          const face = noteFace(n, reserve);
+          if (face === null) return false;
+          try {
+            return envelopeAmount(face, p, delivery, reserve) === o.amountLamports;
+          } catch {
+            return false;
+          }
         });
         if (matching.length !== 1) throw new PlanError('envelope-note', 'Select one available note of the exact envelope face.');
         selected = envelopeInputs(matching[0], ready, o.amountLamports + p.F, p, feeReserveOf);

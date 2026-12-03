@@ -217,8 +217,11 @@ export default function FreeAmountSend({
   const address = recipientAddress.trim();
   const direct = useMemo(() => fixedEnvelope ? directRecipient(address) : null, [fixedEnvelope, address]);
   const validAddress = useMemo(() => !!direct || (fixedEnvelope && isRecipientClaimAddress(address)), [direct, fixedEnvelope, address]);
+  // D75: the payment passes on the fees its envelope carries beyond the face, less the one it spends
+  const reserve = selectedEnvelope?.feeReserve ?? 0n;
   const gross = fixedEnvelope && canIssueEnvelope && envelopeFace !== null && params
-    ? safe(() => envelopeAmount(envelopeFace, params, direct ? "direct" : "claim")) : null;
+    ? safe(() => envelopeAmount(envelopeFace, params, direct ? "direct" : "claim", reserve)) : null;
+  const carried = gross !== null && envelopeFace !== null && params ? gross - BigInt(envelopeFace) * 1_000_000_000n - (direct ? 0n : params.F) : 0n;
   const delivery = fixedEnvelope && validAddress && envelopeFace !== null ? { faceSol: envelopeFace, recipient: direct?.text ?? address } : undefined;
   const paymentText = fixedEnvelope ? (gross === null ? "" : formatSol(gross)) : amountText;
   const typedRecipient = envelopeProfile && parsed?.kind !== "address" ? null : parsed;
@@ -459,7 +462,7 @@ export default function FreeAmountSend({
       const current = wallet.poolParams();
       if (!canIssueEnvelope || !isFixedEnvelopePool(current)) return false;
       if (!fixedEnvelope) return usable.to.kind === "address";
-      return !!delivery && envelopeAmount(delivery.faceSol, current, direct ? "direct" : "claim") === usable.amount &&
+      return !!delivery && envelopeAmount(delivery.faceSol, current, direct ? "direct" : "claim", reserve) === usable.amount &&
         (!direct || (usable.to.kind === "static" && usable.to.text === delivery.recipient));
     })) {
       setError(t("v2.send.envelopeUnavailable"));
@@ -709,11 +712,12 @@ export default function FreeAmountSend({
           {t(maturing > 0n ? "v2.send.waitForBalance" : "v2.send.noEnvelope")}
         </p>}
         {gross !== null && params && <p className="mt-1 text-xs text-p01-text-muted">
-          {t(direct ? "v2.send.directNet" : "v2.send.envelopeNet").replace("{face}", String(envelopeFace)).replace("{gross}", formatSol(gross)).replace("{fee}", formatSol(params.F))}
+          {t(carried > 0n ? (direct ? "v2.send.directCarries" : "v2.send.envelopeNetCarries") : direct ? "v2.send.directNet" : "v2.send.envelopeNet")
+            .replace("{face}", String(envelopeFace)).replace("{gross}", formatSol(gross)).replace("{fee}", formatSol(params.F)).replace("{carried}", formatSol(carried))}
         </p>}
         {selectedEnvelope && params && validAddress && <p className="mt-1 text-xs text-p01-text-muted">
           {t("v2.send.envelopeReserves").replace("{prepaid}", formatSol(selectedEnvelope.feeReserve))
-            .replace("{separate}", formatSol((direct ? params.F : 2n * params.F) - selectedEnvelope.feeReserve))}
+            .replace("{separate}", formatSol((direct ? params.F : 2n * params.F) > selectedEnvelope.feeReserve ? (direct ? params.F : 2n * params.F) - selectedEnvelope.feeReserve : 0n))}
         </p>}
         {(!canIssueEnvelope || (envelopeFace !== null && gross === null) || alert) &&
           <p role="alert" className={WARN}>{alert ?? t("v2.send.envelopeUnavailable")}</p>}
@@ -827,6 +831,7 @@ export default function FreeAmountSend({
           <p className="font-medium">{t("v2.send.strictHold")}</p>
           <ul className="mt-1 list-disc pl-4">{Array.from(reasons, key => <li key={key}>{t(`v2.guardReasons.${key}`)}</li>)}</ul>
           {toAddress && <p className="mt-1">{t("v2.send.strictAvailability")}</p>}
+          {toAddress && guard?.reasons.some(r => r.code === "exit-crowd" && r.blocking) && <p className="mt-1" data-testid="v2-withdrawal-waits">{t("v2.send.withdrawalWaits")}</p>}
           <button type="button" className="btn-secondary mt-2" disabled={sending} onClick={() => {
             setError(null);
             wallet?.resync?.();

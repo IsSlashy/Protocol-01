@@ -59,13 +59,13 @@ export interface DepositSigner {
    * entry does not hold the wallet's next deposit for an hour. Any later failure must not carry it: a broadcast
    * deposit may still land.
    */
-  sendDeposit(door: bigint, x: Uint8Array, expectedEnvelopeFee?: bigint): Promise<string>;
+  sendDeposit(door: bigint, x: Uint8Array, expectedEnvelopeFee?: bigint, expectedPrepaid?: bigint): Promise<string>;
   /**
    * Several doors under one wallet approval (founder 2026-10-04 point 22), where the signer allows it: one
    * transaction per door (the pool takes exactly one deposit per transaction), signed together. One signature
    * string per item, in order.
    */
-  sendDeposits?(items: { door: bigint; x: Uint8Array; expectedEnvelopeFee?: bigint }[]): Promise<string[]>;
+  sendDeposits?(items: { door: bigint; x: Uint8Array; expectedEnvelopeFee?: bigint; expectedPrepaid?: bigint }[]): Promise<string[]>;
   /**
    * WP10d point 54: the wallets that funded this deposit wallet, read by the app from the deposit wallet's own
    * history at deposit time (the same RPC that already reads that wallet). Kept in the vault only, so the wallet can

@@ -14,7 +14,7 @@ import {
 } from "@solana/wallet-adapter-wallets";
 import { RpcConnectionManager, type SolanaCluster } from "@protocol-01/rpc-config";
 import { heldTorBase, routesFor, torBaseOnce } from "@/lib/net/torRoute";
-import { appRpc, pageReadRoute } from "@/lib/net/readRoute";
+import { appRpc, ENVELOPE_READS, pageReadRoute } from "@/lib/net/readRoute";
 import { isStyxV2 } from "@/lib/pay-v2/switch";
 
 /**
@@ -36,12 +36,19 @@ interface WalletProviderProps {
   children: React.ReactNode;
   network?: "mainnet-beta" | "devnet" | "testnet";
   autoConnect?: boolean;
+  /**
+   * v1-route 2026-12-03: the envelope wallets. Their Connection is the read route in its sealed-only mode
+   * (lib/net/readRoute.ts ENVELOPE_READS): with a read key in the build, no call of theirs (a read, the deposit, its
+   * confirmation) ever goes in clear to the site's plain read proxy.
+   */
+  sealedReads?: boolean;
 }
 
 export function WalletProvider({
   children,
   network = "devnet",
   autoConnect = true,
+  sealedReads = false,
 }: WalletProviderProps) {
   // RPC endpoint — prefer Helius if NEXT_PUBLIC_HELIUS_API_KEY is set, else public RPC
   // Under Tor (founder 2026-10-04 point 27, v2 switch on): every read goes through our relayer's .onion, sealed to the
@@ -74,7 +81,7 @@ export function WalletProvider({
   }, [network, torBase]);
   // v2: the one Connection on the read route of this page (its confirmations polled: no WebSocket goes out); else the
   // Connection ConnectionProvider would make (same endpoint, same commitment), so the tree keeps one shape
-  const connection = useMemo(() => (rpc.routed ? pageReadRoute(rpc.torBase)?.connection() : null) ?? new Connection(rpc.endpoint, { commitment: "confirmed" }), [rpc]);
+  const connection = useMemo(() => (rpc.routed ? pageReadRoute(rpc.torBase, sealedReads ? ENVELOPE_READS : {})?.connection() : null) ?? new Connection(rpc.endpoint, { commitment: "confirmed" }), [rpc, sealedReads]);
   const value = useMemo(() => ({ connection }), [connection]);
 
   // Wallets that do not announce themselves. Phantom and Solflare are not here:

@@ -64,6 +64,14 @@ describe('/docs with the switch on', () => {
     expect(f.limit4).toMatch(/Styx exploite les deux/);
     expect(e.limit5).toMatch(/^A warning, not a stop/);
     expect(e.limit6).toMatch(/Neither Tor nor the private route protects every payment/);
+    // v1-route 2026-12-03: the envelope wallet under Tor (EnvelopeTor.test.tsx, envelopeRoute.test.ts, the onion
+    // gateway's test-routes.sh), said with what was not tested: Tor Browser itself and the real Tor network
+    expect(e.limit6).toMatch(/^Tor Browser: .*our \.onion address.*chain reads, its deposits and its payments.*"Through Tor"/);
+    expect(e.limit6).toMatch(/Tested on 2026-12-03 .*not yet in Tor Browser itself or on the real Tor network\./);
+    expect(f.limit6).toMatch(/Testé le 2026-12-03 .*pas encore dans Tor Browser lui-même ni sur le vrai réseau Tor\./);
+    expect(f.limit6).toMatch(/« Par Tor »/);
+    expect(f.limit6).toMatch(/Ni Tor ni la route privée ne protègent chaque paiement/);
+    for (const d of [e, f]) expect(d.limit6).not.toMatch(new RegExp('probabl|likely|[\\u2013\\u2014]'));
     for (const d of [e, f]) {
       expect(d.statusBody).toMatch(/2026-11-30/);
       expect(d.statusBody).toMatch(/externally audited|audit externe/i);
