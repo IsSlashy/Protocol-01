@@ -38,5 +38,6 @@ function StyxSession({ previous }: { previous: boolean }) {
 }
 
 export default function StyxWallet({ previous = false }: { previous?: boolean }) {
-  return <WalletProvider network="devnet" autoConnect={false}><StyxSession previous={previous} /></WalletProvider>;
+  // v1-route 2026-12-03: the envelope wallet (not the earlier words wallet) reads on the sealed-only route
+  return <WalletProvider network="devnet" autoConnect={false} sealedReads={!previous}><StyxSession previous={previous} /></WalletProvider>;
 }

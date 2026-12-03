@@ -95,9 +95,14 @@ payment: your browser proves (STARK, no trusted setup)
 - **A warning, not a stop.** When few people use the pool, a payment inside the pool shows one line and leaves anyway
   ([`core.ts`](packages/pool-core/envelope-runtime/src/wallet/core.ts), lines 614 to 627). Only a withdrawal to a
   public address can be paused by the privacy check.
-- **Tor Browser:** not tested with envelopes. The envelope client points at an onion path that our Tor gateway,
-  deployed 2026-10-10, predates, so it likely does not work there (deployment audit, 2026-11-30). Neither Tor nor the
-  private route protects every payment.
+- **Tor Browser:** when the app recognises Tor Browser and reaches our .onion address, the envelope wallet sends its
+  chain reads, its deposits and its payments there, sealed as on the private route, as v2 does
+  ([`ohttpRoute.ts`](apps/web/envelope-runtime/lib/v2/live/ohttpRoute.ts), `envelopeRoutes`); the onion gateway
+  forwards the four envelope service paths ([`nginx.conf`](ops/styx-tor-gateway/nginx.conf)), so it needs the gateway
+  of 2026-12-03 deployed (the one deployed 2026-10-10 forwards `/api/v2/` only). Tested on 2026-12-03 in the web test
+  suite and against the gateway's configuration run locally
+  ([`test-routes.sh`](ops/styx-tor-gateway/test/test-routes.sh)), not yet in Tor Browser itself or on the real Tor
+  network. Neither Tor nor the private route protects every payment.
 - **A received envelope cannot move on its own yet.** Today a recipient cannot send on or withdraw a received
   envelope without other private funds or other withdrawals: it carries no fee for its next move, and a withdrawal
   waits for others (code review tests of 2026-11-30, on a simulated pool). A fix is decided and not live yet: each
