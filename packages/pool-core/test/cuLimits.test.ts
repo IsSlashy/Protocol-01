@@ -16,6 +16,7 @@ import {
   vpVjs, writeChunk, ZK_SHIELDED,
 } from '../src/chain/ix.js';
 import { leaseBuffer, OPERATOR_LEASE_MAX_SLOTS, releaseLease, vpExpireReservation, vpReserve } from '../src/chain/operator.js';
+import { vpRefillRelayer, vpSetRefillPeriod, vpSweepFeeReserve } from '../src/chain/feeReserve.js';
 import { vpFlush } from '../src/chain/admin.js';
 import { STAGE_WRITE_BYTES } from '../src/chain/flow.js';
 import { CHUNKS, FRAGMENTS, PAYLOAD_BYTES, RECORD_BYTES } from '../src/constants.js';
@@ -105,6 +106,10 @@ function builtKinds(R = key()): Record<string, TransactionInstruction[]> {
     vp_expire_reservation: [vpExpireReservation(R, 0n, key(), key())],
     // D12: the leased aggregation names the lease record too (its largest)
     aggregate_receipts: [aggregateReceipts(R, b, { record: pdas.lease(b), nonce: 7n })],
+    // D79 (lane program v1, 2026-12-03): the fee reserve's refill (anyone) and the authority's period and sweep
+    vp_refill_relayer: [vpRefillRelayer(R, 0n, key())],
+    vp_set_refill_period: [vpSetRefillPeriod(R, 0n, 86_400n)],
+    vp_sweep_fee_reserve: [vpSweepFeeReserve(R, 0n)],
   };
 }
 
@@ -123,6 +128,11 @@ const CONFIG_SEARCH: Record<string, number> = {
   'system.0+init_buffer+vp_reserve': TRIES.receiptsReserve,
   'lease+vp_reserve': TRIES.receiptsReserve,
 };
+/**
+ * D79: the kinds of the fee reserve (value_pool/fee_reserve.rs) search two PDAs fixed by the program id and the era:
+ * the config (cfg_era) and the reserve (fee_reserve::check); each search gets its own bound, like the config's above
+ */
+const FEE_RESERVE_SEARCH = ['vp_refill_relayer', 'vp_set_refill_period', 'vp_sweep_fee_reserve'];
 
 describe('privacy-2026-11 fix 8: compute limits of the non-pool transactions', () => {
   it('the two builtin program ids it names as text are web3.js own', () => {
@@ -135,7 +145,7 @@ describe('privacy-2026-11 fix 8: compute limits of the non-pool transactions', (
     expect(CU_MARGIN).toEqual({ percent: 10, min: 3_000 });
     expect(BUMP_TAIL).toBe(2 ** -30);
     expect(RECEIPTS).toBe(20);
-    expect(TRIES).toEqual({ none: 0, stage: 29, aggregate: 29, receipts: 76, reserve: 68, receiptsReserve: 97, config: 29 });
+    expect(TRIES).toEqual({ none: 0, stage: 29, aggregate: 29, receipts: 76, reserve: 68, receiptsReserve: 97, config: 29, feeReserve: 29 });
     expect(cuLimitFor({ base: 1_773, tries: 0 })).toBe(5_000); // 1,773 + 3,000 = 4,773
     expect(cuLimitFor({ base: 50_000, tries: 0 })).toBe(55_000); // 10 % above 30,000
     expect(cuLimitFor({ base: 6_000, tries: 29 })).toBe(55_000); // 49,500 x 1.1 = 54,450
@@ -171,7 +181,7 @@ describe('privacy-2026-11 fix 8: compute limits of the non-pool transactions', (
     // (V48's 11 receipts and 176,352 bytes, each alone)
     for (const shape of [{ receipts: 11, payloadBytes: CU_MEASURED_SHAPE.payloadBytes }, { receipts: CU_MEASURED_SHAPE.receipts, payloadBytes: 176_352 }]) {
       const other = cuLimitsAt(CU_KINDS, shape);
-      expect(Object.keys(other).sort(), JSON.stringify(shape)).toEqual(['vp_expire_reservation', 'vp_reserve', 'vp_stage_write', 'write_chunk']);
+      expect(Object.keys(other).sort(), JSON.stringify(shape)).toEqual(['vp_expire_reservation', 'vp_refill_relayer', 'vp_reserve', 'vp_set_refill_period', 'vp_stage_write', 'vp_sweep_fee_reserve', 'write_chunk']);
       for (const k of Object.keys(other)) expect(other[k], k).toBe(CU_LIMITS[k]);
     }
   });
@@ -192,6 +202,10 @@ describe('privacy-2026-11 fix 8: compute limits of the non-pool transactions', (
       verify_fragment: 1_038_000, // 943,200 + 10 %: 1,037,520
       verify_phase2_part: 1_038_000, // 942,800 + 10 %: 1,037,080
       aggregate_receipts: 76_000, // 25,200 + 29 tries = 68,700, + 10 %
+      // D79 (lane program v1, 2026-12-03): config + reserve searches, 58 tries
+      vp_refill_relayer: 104_000, // 7,400 + 58 tries = 94,400, + 10 %
+      vp_set_refill_period: 105_000, // 7,900 + 58 tries = 94,900, + 10 %
+      vp_sweep_fee_reserve: 104_000, // 6,700 + 58 tries = 93,700, + 10 %
     });
   });
 
@@ -204,6 +218,8 @@ describe('privacy-2026-11 fix 8: compute limits of the non-pool transactions', (
     // vp_reserve and vp_expire_reservation also search the config PDA of their era (chk_cfg, cfg_era)
     for (const [k, perFlow] of Object.entries(CONFIG_SEARCH)) expect(CU_KINDS[k].tries, k).toBe(perFlow + TRIES.config);
     for (const k of ['release_lease', 'close_per_flow', 'verify_fragment', 'verify_phase2_part']) expect(CU_KINDS[k].tries, k).toBe(TRIES.none);
+    // D79: the fee reserve kinds search the config and the reserve of their era
+    for (const k of FEE_RESERVE_SEARCH) expect(CU_KINDS[k].tries, k).toBe(TRIES.config + TRIES.feeReserve);
   });
 
   it('lane program 2026-12-01: the config search is covered on the program id under test, eras 0..63, and on any id but a 2^-30 share per era', () => {
@@ -215,12 +231,27 @@ describe('privacy-2026-11 fix 8: compute limits of the non-pool transactions', (
     expect(PublicKey.findProgramAddressSync([enc('p01v2-config'), u64(5)], ZK_SHIELDED)[0].equals(pdas.config(5n))).toBe(true);
     expect(worst).toBeLessThanOrEqual(TRIES.config);
     expect(TRIES.config).toBe(bumpTriesBound(1));
-    expect(Object.keys(CONFIG_SEARCH).sort()).toEqual(Object.keys(CU_KINDS).filter((k) => k.includes('reserv')).sort());
+    expect(Object.keys(CONFIG_SEARCH).sort()).toEqual(Object.keys(CU_KINDS).filter((k) => k.includes('reserv') && !FEE_RESERVE_SEARCH.includes(k)).sort());
     for (const [k, perFlow] of Object.entries(CONFIG_SEARCH)) {
       // the limit holds the kind at its base with its per-flow tries at their bound and this id's worst era
       expect(CU_LIMITS[k], k).toBeGreaterThanOrEqual(CU_KINDS[k].base + PDA_TRY_CU * (perFlow + worst));
       // and any era of a random program id, but for a 2^-30 share (29 failed tries)
       expect(CU_LIMITS[k], k).toBeGreaterThanOrEqual(CU_KINDS[k].base + PDA_TRY_CU * (perFlow + bumpTriesBound(1)));
+    }
+  });
+
+  it('D79: the config and fee reserve searches are covered on the program id under test, eras 0..63, and on any id but a 2^-30 share per era each', () => {
+    const cfg = Array.from({ length: 64 }, (_, e) => tries([enc('p01v2-config'), u64(e)]));
+    const res = Array.from({ length: 64 }, (_, e) => tries([enc('p01v2-fee-reserve'), u64(e)]));
+    const both = cfg.map((c, e) => c + res[e]);
+    const worst = Math.max(...both);
+    console.log(`fee reserve PDA failed tries on ${ZK_SHIELDED.toBase58()}, eras 0..7: ${res.slice(0, 8).join(', ')}; config + reserve at most ${worst} over eras 0..63 (era ${both.indexOf(worst)}), covered ${TRIES.config + TRIES.feeReserve}`);
+    expect(PublicKey.findProgramAddressSync([enc('p01v2-fee-reserve'), u64(3)], ZK_SHIELDED)[0].equals(pdas.feeReserve(3n))).toBe(true);
+    expect(Math.max(...res)).toBeLessThanOrEqual(TRIES.feeReserve);
+    expect(TRIES.feeReserve).toBe(bumpTriesBound(1));
+    for (const k of FEE_RESERVE_SEARCH) {
+      expect(CU_LIMITS[k], k).toBeGreaterThanOrEqual(CU_KINDS[k].base + PDA_TRY_CU * worst);
+      expect(CU_LIMITS[k], k).toBeGreaterThanOrEqual(CU_KINDS[k].base + PDA_TRY_CU * 2 * bumpTriesBound(1));
     }
   });
 

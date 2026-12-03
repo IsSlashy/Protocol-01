@@ -10,7 +10,7 @@
 //! InstructionFallbackNotFound (101) before it reads anything else, and any
 //! registered one with something else (a deserialization or account error). So
 //! 101 means "not in this binary". The mainnet build must answer 101 to exactly
-//! the instructions it gates out and dispatch the 19 vp_* it keeps; the default
+//! the instructions it gates out and dispatch the 21 vp_* it keeps; the default
 //! build must dispatch all of them. vp_pause and vp_brake are also sent with
 //! their D7 argument layout (2026-11-04) and with the layout before it.
 use std::collections::BTreeSet;
@@ -27,10 +27,11 @@ use solana_transaction::Transaction;
 use solana_transaction_error::TransactionError;
 
 /// The v2 value pool: in both builds.
-const V2: [&str; 19] = [
+const V2: [&str; 21] = [
     "vp_init_era", "vp_open_tree", "vp_deposit", "vp_deposit_envelope", "vp_deposit_envelope_prepaid", "vp_flush", "vp_checkpoint", "vp_stage_write", "vp_vjs",
     "vp_reserve", "vp_expire_reservation", "vp_expire_lease", "vp_pause", "vp_brake", "vp_config_propose",
     "vp_config_apply", "vp_init_fee_reserve", "vp_refill_relayer", "vp_transfer_config_authority",
+    "vp_set_refill_period", "vp_sweep_fee_reserve",
 ];
 /// Gated out of the mainnet build.
 const OUT: [&str; 33] = [
@@ -160,6 +161,10 @@ fn the_instruction_surface_of_the_binary() {
     assert_eq!(custom_code(&mut svm, &payer, with("vp_deposit_envelope_prepaid", 56)), Some(VP_ACCOUNT), "vp_deposit_envelope_prepaid");
     assert_eq!(with("vp_deposit_envelope_prepaid", 56).len(), 64);
     assert_eq!(custom_code(&mut svm, &payer, with("vp_deposit_envelope_prepaid", 48)), Some(DID_NOT_DESERIALIZE), "the prepaid deposit without its credit");
+    // D79 (lane program 2026-12-03): the refill period takes its seconds (8 bytes), the sweep nothing; in both builds
+    assert_eq!(custom_code(&mut svm, &payer, with("vp_set_refill_period", 8)), Some(VP_ACCOUNT), "vp_set_refill_period");
+    assert_eq!(custom_code(&mut svm, &payer, with("vp_set_refill_period", 0)), Some(DID_NOT_DESERIALIZE), "vp_set_refill_period without its period");
+    assert_eq!(custom_code(&mut svm, &payer, with("vp_sweep_fee_reserve", 0)), Some(VP_ACCOUNT), "vp_sweep_fee_reserve");
     let conv = custom_code(&mut svm, &payer, with("vp_pause_convert", 64));
     assert_eq!(conv, Some(if mainnet { FALLBACK_NOT_FOUND } else { VP_ACCOUNT }), "vp_pause_convert, {flavor}");
 }

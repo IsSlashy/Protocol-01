@@ -117,6 +117,8 @@ pub enum VpError {
     DepositFeeChanged, // 9151
     #[msg("value pool: the envelope deposit credit differs from the signed quote")]
     DepositCreditChanged, // 9152
+    #[msg("value pool: fee reserve installed before the refill cap (D79): vp_set_refill_period migrates it")]
+    ReserveLayout, // 9153
 }
 
 // ---- magics ----
@@ -175,8 +177,26 @@ pub const N_PARAMS: usize = 32;
 pub const CFG_SIZE: usize = 920;
 /// Only installation of the fee reserve extends the configuration with its eight-byte marker.
 pub const CFG_FEE_RESERVE_SIZE: usize = CFG_SIZE + 8;
-/// Fee reserve layout: magic, era, immutable relayer pubkey, immutable liquid funding target.
-pub const FEE_RESERVE_SIZE: usize = 56;
+/// Fee reserve layout (D79, founder 2026-12-01 "cap + sweep"): magic, era, immutable relayer pubkey, immutable liquid
+/// funding target, then the refill period in seconds, the unix time its current period started (0: none yet) and the
+/// lamports refilled in that period. The length is the version: a reserve installed before D79 has the first four
+/// fields only (FEE_RESERVE_SIZE_V1); deposits still pay into it and the authority may sweep it, but refill waits
+/// until vp_set_refill_period migrates it.
+pub const FEE_RESERVE_SIZE: usize = 80;
+pub const FEE_RESERVE_SIZE_V1: usize = 56;
+pub const FR_RELAYER: usize = 16;
+pub const FR_TARGET: usize = 48;
+pub const FR_PERIOD: usize = 56;
+pub const FR_START: usize = 64;
+pub const FR_USED: usize = 72;
+/// D79 (a): at most one target of refills per period. One day by default: the crank's own refill cap is daily
+/// (server/crank.ts maxPerDayLamports), the relayer gets its rent advance back in the same payment and earns about
+/// 214,062 lamports per payment (BUDGET-LANCEMENT-2026-12-01, devnet sample of 2026-11-29), so honest refills are rare,
+/// and a leaked relayer key takes at most one target a day while monitoring notices and the authority sweeps.
+pub const REFILL_PERIOD_DEFAULT: u64 = 86_400;
+/// The bounds vp_set_refill_period accepts: one hour to 30 days (P_DELAY_MAX).
+pub const REFILL_PERIOD_MIN: u64 = 3_600;
+pub const REFILL_PERIOD_MAX: u64 = P_DELAY_MAX;
 pub const C_AUTH: usize = 16;
 pub const C_P: usize = 48;
 pub const C_PEND: usize = 304;
@@ -536,6 +556,21 @@ pub fn validate_deposit_fee(p: &[u64; N_PARAMS], bps: u64) -> Result<()> {
     Ok(())
 }
 
+/// D79 (a): one refill of the relayer at unix time `now`. A period opens at the first refill that moves lamports once
+/// the previous one is over (`now >= start + period`; a clock behind `start` keeps the period, which fails closed),
+/// and the refills of one period add up to at most `target`. Returns what moves (the relayer's shortfall to its target,
+/// within what the reserve holds above its rent and what the period has left) and the period state after it.
+pub fn refill_step(target: u64, relayer: u64, available: u64, period: u64, start: u64, used: u64, now: u64) -> (u64, u64, u64) {
+    let (start, used) = if now >= start.saturating_add(period) { (now, 0) } else { (start, used) };
+    let amount = target.saturating_sub(relayer).min(available).min(target.saturating_sub(used));
+    (amount, start, used + amount)
+}
+
+/// D79 (b): what a sweep moves to the treasury: everything above the floor, the reserve's rent plus one target.
+pub fn sweep_amount(lamports: u64, rent: u64, target: u64) -> u64 {
+    lamports.saturating_sub(rent.saturating_add(target))
+}
+
 /// The launch parameter block (C.5, five-minute parameters).
 pub fn launch_params() -> [u64; N_PARAMS] {
     let mut p = [0u64; N_PARAMS];
@@ -777,5 +812,49 @@ mod tests {
         validate_deposit_fee(&p, 100).unwrap();
         validate_deposit_fee(&p, DEPOSIT_FEE_BPS_MAX).unwrap();
         assert!(validate_deposit_fee(&p, DEPOSIT_FEE_BPS_MAX + 1).is_err());
+    }
+    /// D79 (a): the drain loop of a leaked relayer key (spend everything, refill, again) takes one target per period.
+    #[test]
+    fn refill_cap_per_period() {
+        let (t, d) = (2_500_000_000u64, REFILL_PERIOD_DEFAULT);
+        let now = 1_796_300_000u64; // 2026-12-03 in unix seconds
+        // the first refill opens a period at now, up to the shortfall
+        assert_eq!(refill_step(t, 2_000_000_000, u64::MAX, d, 0, 0, now), (500_000_000, now, 500_000_000));
+        // the loop: the relayer empties itself and asks again; the period's budget runs out at one target
+        let (mut start, mut used, mut taken) = (0, 0, 0u64);
+        for i in 0..10 {
+            let (a, s, u) = refill_step(t, 0, u64::MAX, d, start, used, now + i);
+            (start, used) = (s, u);
+            taken += a;
+        }
+        assert_eq!((taken, start, used), (t, now, t));
+        // one second before the period's end: nothing; at its end: a new period, one target again
+        assert_eq!(refill_step(t, 0, u64::MAX, d, start, used, now + d - 1), (0, now, t));
+        assert_eq!(refill_step(t, 0, u64::MAX, d, start, used, now + d), (t, now + d, t));
+        // partial refills add up within the period
+        assert_eq!(refill_step(t, t - 300, u64::MAX, d, now, t - 1_000, now + 5), (300, now, t - 700));
+        assert_eq!(refill_step(t, 0, u64::MAX, d, now, t - 700, now + 6), (700, now, t));
+        // never more than the reserve holds above its rent, nor above the target, nor anything at the target
+        assert_eq!(refill_step(t, 0, 123, d, 0, 0, now), (123, now, 123));
+        assert_eq!(refill_step(t, t, u64::MAX, d, 0, 0, now), (0, now, 0));
+        assert_eq!(refill_step(t, t + 1, u64::MAX, d, 0, 0, now), (0, now, 0));
+        // a clock behind the period's start keeps the period (fails closed)
+        assert_eq!(refill_step(t, 0, u64::MAX, d, now, t, now - 10), (0, now, t));
+        // no overflow at the top of the range
+        assert_eq!(refill_step(t, 0, u64::MAX, REFILL_PERIOD_MAX, u64::MAX - 5, t, u64::MAX - 1), (0, u64::MAX - 5, t));
+        assert_eq!(refill_step(u64::MAX, 0, u64::MAX, d, 0, 0, u64::MAX), (u64::MAX, u64::MAX, u64::MAX));
+        assert!(REFILL_PERIOD_MIN <= REFILL_PERIOD_DEFAULT && REFILL_PERIOD_DEFAULT <= REFILL_PERIOD_MAX);
+        assert_eq!((REFILL_PERIOD_MIN, REFILL_PERIOD_MAX), (3_600, 2_592_000));
+        assert_eq!((FEE_RESERVE_SIZE_V1, FEE_RESERVE_SIZE, FR_USED + 8), (56, 80, 80));
+    }
+    /// D79 (b): the sweep leaves the rent and one target, and moves the rest.
+    #[test]
+    fn sweep_leaves_rent_and_one_target() {
+        let (rent, t) = (1_447_680u64, 2_500_000_000u64);
+        assert_eq!(sweep_amount(rent + t + 30_000_000, rent, t), 30_000_000);
+        assert_eq!(sweep_amount(rent + t, rent, t), 0);
+        assert_eq!(sweep_amount(rent + t - 1, rent, t), 0);
+        assert_eq!(sweep_amount(rent, rent, t), 0);
+        assert_eq!(sweep_amount(u64::MAX, rent, u64::MAX), 0);
     }
 }

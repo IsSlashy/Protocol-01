@@ -998,6 +998,14 @@ pub mod zk_shielded {
     pub fn vp_refill_relayer<'info>(ctx: Context<'_, '_, 'info, 'info, VpCtx<'info>>) -> Result<()> {
         value_pool::ix::fee_reserve::refill(ctx.remaining_accounts)
     }
+    /// D79: the authority sets the refill period (seconds); a reserve installed before D79 is migrated to its layout.
+    pub fn vp_set_refill_period<'info>(ctx: Context<'_, '_, 'info, 'info, VpCtx<'info>>, period_secs: u64) -> Result<()> {
+        value_pool::ix::fee_reserve::set_period(&ctx.accounts.signer.to_account_info(), ctx.remaining_accounts, period_secs)
+    }
+    /// D79: the authority sweeps the reserve above its rent plus one target to the treasury of this build.
+    pub fn vp_sweep_fee_reserve<'info>(ctx: Context<'_, '_, 'info, 'info, VpCtx<'info>>) -> Result<()> {
+        value_pool::ix::fee_reserve::sweep(&ctx.accounts.signer.to_account_info(), ctx.remaining_accounts)
+    }
     pub fn vp_flush<'info>(ctx: Context<'_, '_, 'info, 'info, VpCtx<'info>>) -> Result<()> {
         value_pool::ix::flush(&ctx.accounts.signer.to_account_info(), ctx.remaining_accounts)
     }

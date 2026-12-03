@@ -39,7 +39,7 @@ describe('opt-in net-envelope fee reserve', () => {
 
       await world.sendWire([init(authority.publicKey)], [authority]);
       const installed = (await world.bridge.get(reserve))!;
-      expect(decodeFeeReserve(installed.data)).toEqual({ era: ERA, relayer: recipient, targetLamports: target });
+      expect(decodeFeeReserve(installed.data)).toEqual({ era: ERA, relayer: recipient, targetLamports: target, layout: 2, periodSecs: 86_400n, periodStart: 0n, refilledLamports: 0n });
       expect(installed.lamports).toBe(Number(await rent(FEE_RESERVE_BYTES)));
       const config = (await world.bridge.get(cfg))!;
       expect(feeReserveActive(config.data)).toBe(true);
