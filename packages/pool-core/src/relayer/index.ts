@@ -128,7 +128,9 @@ export interface Relayer {
   status(id: string): JobStatus;
   /**
    * WP10c durable worker: after a restart, the jobs accepted before it (persisted in the store) run again through
-   * every check, and the stored discreet sends are counted again. Returns the number of jobs taken back.
+   * every check, and the stored discreet sends are counted again. Returns the number of jobs taken back. Before that
+   * (audit 2026-12-04, R-13) the hourly and daily caps a previous run kept in the store are taken back, and from then
+   * on every change of them is written there.
    * `first` (run2 relayer, D25): the ids of the jobs a lease was kept for; they are taken first and start at once.
    */
   resume(first?: readonly string[]): Promise<number>;
@@ -626,6 +628,9 @@ export function createRelayer(cfg: RelayerConfig): Relayer {
     },
     async resume(first = []) {
       let n = 0;
+      // audit 2026-12-04 (R-13): the hourly and daily caps of a previous run, before any job is taken back or admitted
+      const caps = await adm.restore(cfg.store);
+      if (caps !== 'none' && caps !== 'already') log(`admission: the stored caps of this hour and day: ${caps}`);
       discreetStored = (await cfg.store.keys()).filter((k) => k.startsWith('discreet:')).length;
       // D25, review 2026-11-09: the jobs a lease was kept for come first (the store lists its keys in no useful order;
       // behind maxRunning other jobs waiting for the buffer only it may take, such a job never ran)

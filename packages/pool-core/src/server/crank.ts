@@ -23,6 +23,7 @@ import { PublicKey, SystemProgram } from '@solana/web3.js';
 import { headTree, queueState, treesOf, vpCheckpoint, vpFlush } from '../chain/admin';
 import { pdas } from '../chain/ix';
 import { readU64le } from '../felt';
+import type { KeyValueStore } from '../vault';
 
 export interface CheckpointInput {
   slot: bigint;
@@ -151,13 +152,36 @@ export interface CrankConfig {
   };
   log?: (line: string) => void;
   now?: () => number;
+  /**
+   * Audit 2026-12-04 (R-13): where the day's refill total is kept, so a restart in the same clock day does not give
+   * the crank a fresh `maxPerDayLamports`. Without it the total lives in memory only, as before.
+   */
+  store?: KeyValueStore;
 }
+
+/** R-13: the store key of the crank's refill total of the current clock day */
+export const CRANK_REFILL_KEY = 'crank:refill';
 
 export interface CrankTick { flushed: number; checkpoint: 'leaves' | 'keep-alive' | null; refilled: bigint }
 
 export function createCrank(c: CrankConfig): { tick(): Promise<CrankTick>; refilledToday(): bigint } {
   const now = c.now ?? (() => Date.now());
   let day = -1; let today = 0n; let heldLogged = -1;
+  // R-13: the day's total a previous run kept, read once before the first refill decision; written before each transfer
+  let loaded = !c.store;
+  async function loadToday(): Promise<void> {
+    loaded = true;
+    const raw = await c.store!.get(CRANK_REFILL_KEY).catch(() => undefined);
+    if (!raw) return;
+    try {
+      const o = JSON.parse(new TextDecoder().decode(raw)) as { day?: unknown; today?: unknown };
+      if (!Number.isSafeInteger(o.day) || typeof o.today !== 'string' || BigInt(o.today) < 0n) throw new Error('shape');
+      day = o.day as number; today = BigInt(o.today);
+    } catch { c.log?.('crank: the stored refill total is unreadable, the day counts from zero'); }
+  }
+  const saveToday = async () => {
+    await c.store?.put(CRANK_REFILL_KEY, new TextEncoder().encode(JSON.stringify({ day, today: today.toString() })));
+  };
   async function cfgBytes(): Promise<Uint8Array> {
     const a = await c.conn.getAccountInfo(pdas.config(c.era), 'confirmed');
     if (!a) throw new Error('v2 config missing');
@@ -166,6 +190,7 @@ export function createCrank(c: CrankConfig): { tick(): Promise<CrankTick>; refil
   async function refill(): Promise<bigint> {
     const r = c.refill;
     if (!r) return 0n;
+    if (!loaded) await loadToday();
     const d = Math.floor(now() / 86_400_000);
     if (d !== day) { day = d; today = 0n; }
     const bal = BigInt(await c.conn.getBalance(c.crank.publicKey, 'confirmed'));
@@ -175,8 +200,18 @@ export function createCrank(c: CrankConfig): { tick(): Promise<CrankTick>; refil
       if (heldLogged !== day) { heldLogged = day; c.log?.('crank: refill held (daily cap or no margin); logged once a day'); }
       return 0n;
     }
-    const sig = await c.send([SystemProgram.transfer({ fromPubkey: r.from.publicKey, toPubkey: c.crank.publicKey, lamports: amount })], [r.from]);
+    // R-13: counted and written before the transfer is sent, so a stop between the two over-counts, never under-counts;
+    // a send that throws takes it back, as before (the total only counted a transfer whose send returned)
     today += amount;
+    await saveToday();
+    let sig: string;
+    try {
+      sig = await c.send([SystemProgram.transfer({ fromPubkey: r.from.publicKey, toPubkey: c.crank.publicKey, lamports: amount })], [r.from]);
+    } catch (e) {
+      today -= amount;
+      await saveToday().catch(() => {});
+      throw e;
+    }
     c.log?.(`crank: refilled ${amount} lamports (${sig})`);
     return amount;
   }

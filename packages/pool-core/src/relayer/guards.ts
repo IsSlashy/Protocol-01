@@ -11,6 +11,7 @@
 import { toHex } from '../felt';
 import { F, KAPPA } from '../constants';
 import type { Statement } from '../vjs';
+import type { KeyValueStore } from '../vault';
 
 export type CheapReject =
   | 'size' | 'decode' | 'fee' | 'v-out' | 'bounds' | 'era' | 'stale' | 'window' | 'nullifier-pair' | 'nullifier';
@@ -202,7 +203,20 @@ export interface AbuseCounters {
   lossToday: bigint;
 }
 
-/** Admission control: bounded queue, breaker, hourly caps, float cap. In memory, aggregate only. */
+/**
+ * Audit 2026-12-04 (R-13): the key under which the relayer's store keeps the caps of the current hour and day (the
+ * hour's flows and float, the day's net loss), so a restart in the same hour or day does not start them from zero.
+ * Aggregate only: no job, no key, no amount of any one flow.
+ */
+export const ADMISSION_CAPS_KEY = 'guards:caps';
+
+/** what `restore` found in the store */
+export type CapsRestore = 'restored' | 'none' | 'other-day' | 'unreadable' | 'already';
+
+/**
+ * Admission control: bounded queue, breaker, hourly caps, float cap. Aggregate only. In memory, except the hourly and
+ * daily caps once `restore` has named a store (audit 2026-12-04, R-13): they are written there after each change.
+ */
 export function createAdmission(cfg: AbuseConfig, now: () => number) {
   let hour = -1;
   let flowsHour = 0;
@@ -215,6 +229,19 @@ export function createAdmission(cfg: AbuseConfig, now: () => number) {
   const failures: number[] = [];
   let openUntil = 0;
   let halfOpenTrial = false;
+  // R-13: the store the caps are kept in (set by restore), and the chain of writes (each write takes the state at its
+  // own turn, so the last write always holds the latest state, whatever order the callers ran in)
+  let capsStore: KeyValueStore | undefined;
+  let saving: Promise<void> = Promise.resolve();
+  const saveCaps = () => {
+    const store = capsStore;
+    if (!store) return;
+    saving = saving
+      .then(() => store.put(ADMISSION_CAPS_KEY, new TextEncoder().encode(JSON.stringify({
+        hour, flowsHour, floatHour: floatHour.toString(), day, lossDay: lossDay.toString(),
+      }))))
+      .catch(() => {}); // a failed write is redone by the next change; nothing waits on it
+  };
   const c: AbuseCounters = {
     received: 0,
     rejected: { size: 0, decode: 0, fee: 0, 'v-out': 0, bounds: 0, era: 0, stale: 0, window: 0, 'nullifier-pair': 0, nullifier: 0 },
@@ -253,6 +280,36 @@ export function createAdmission(cfg: AbuseConfig, now: () => number) {
       if (running === 0 && queue.length === 0) return Promise.resolve();
       return new Promise<void>((r) => drainWaiters.push(r));
     },
+    /**
+     * R-13: take back the caps a previous run of this relayer kept in `store` for the current hour and day, and keep
+     * them there from now on. Called once at start, before any job is taken back or admitted (relayer resume()). A
+     * record of another hour or day counts nothing; an unreadable one counts nothing and is overwritten.
+     */
+    async restore(store: KeyValueStore): Promise<CapsRestore> {
+      if (capsStore) return 'already';
+      capsStore = store;
+      roll();
+      const raw = await store.get(ADMISSION_CAPS_KEY).catch(() => undefined);
+      if (!raw) return 'none';
+      let rec: { hour: number; flowsHour: number; floatHour: bigint; day: number; lossDay: bigint };
+      try {
+        const o = JSON.parse(new TextDecoder().decode(raw)) as Record<string, unknown>;
+        if (!Number.isSafeInteger(o.hour) || !Number.isSafeInteger(o.day) || !Number.isSafeInteger(o.flowsHour) || (o.flowsHour as number) < 0) throw new Error('shape');
+        if (typeof o.floatHour !== 'string' || typeof o.lossDay !== 'string') throw new Error('shape');
+        rec = { hour: o.hour as number, flowsHour: o.flowsHour as number, floatHour: BigInt(o.floatHour), day: o.day as number, lossDay: BigInt(o.lossDay) };
+        if (rec.floatHour < 0n) throw new Error('shape');
+      } catch {
+        saveCaps();
+        return 'unreadable';
+      }
+      let took = false;
+      if (rec.hour === hour) { flowsHour += rec.flowsHour; floatHour += rec.floatHour; took = true; }
+      if (rec.day === day) { lossDay += rec.lossDay; took = true; }
+      saveCaps();
+      return took ? 'restored' : 'other-day';
+    },
+    /** resolves once every write of the caps asked so far has settled (tests, and a clean stop) */
+    capsSaved(): Promise<void> { return saving; },
     received() { c.received++; },
     rejected(r: CheapReject) { c.rejected[r]++; },
     shed(s: Shed) { c.shed[s]++; },
@@ -285,6 +342,7 @@ export function createAdmission(cfg: AbuseConfig, now: () => number) {
       if (floatHour + cost > cfg.floatLamportsPerHour) { c.shed.float++; return 'float'; }
       if (lossDay + cost > cfg.lossLamportsPerDay) { c.shed.loss++; return 'loss'; }
       flowsHour++; floatHour += cost; c.flows.started++;
+      saveCaps();
       return null;
     },
     /** a flow's outcome feeds the breaker */
@@ -293,6 +351,7 @@ export function createAdmission(cfg: AbuseConfig, now: () => number) {
       roll();
       // the day's net loss: a failed flow's fees count in full, a landed flow's margin over its fees counts against it
       lossDay += ok ? cost - earned : cost;
+      saveCaps();
       if (ok) {
         c.flows.landed++;
         if (openUntil !== 0) { openUntil = 0; halfOpenTrial = false; failures.length = 0; }

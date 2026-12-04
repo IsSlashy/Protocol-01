@@ -143,6 +143,8 @@ export async function main(): Promise<void> {
       conn, crank: crankKey, era: BigInt(process.env.P01_V2_ERA ?? '0'), send: (ixs, signers) => sendLegacy(conn, ixs, signers),
       keepAliveSlots: big('P01_V2_CRANK_KEEPALIVE_SLOTS', 1_050n), log: (l) => console.log(l),
       grid: cg.grid, nearSlots: cg.nearSlots,
+      // audit 2026-12-04 (R-13): the day's refill total survives a restart (beside the jobs, on the same volume)
+      store: stateDir ? new FileStore(join(stateDir, 'crank')) : undefined,
       refill: {
         from: signer, minLamports: big('P01_V2_CRANK_MIN_LAMPORTS', 20_000_000n), targetLamports: big('P01_V2_CRANK_TARGET_LAMPORTS', 50_000_000n),
         maxPerDayLamports: big('P01_V2_CRANK_MAX_PER_DAY_LAMPORTS', 50_000_000n), fund: (a) => svc.canSpend(a),
