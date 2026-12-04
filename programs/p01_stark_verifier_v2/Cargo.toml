@@ -15,7 +15,9 @@ no-entrypoint = []
 no-idl = []
 no-log-ix-name = []
 cpi = ["no-entrypoint"]
-default = []
+# Audit 2026-12-04 (P-3): no Anchor IDL instructions in the deployed build (the canonical IDL account could be squatted
+# by the first caller); tests/idl_surface.rs refuses a .so that answers the IDL tag with anything but 1000.
+default = ["no-idl"]
 idl-build = ["anchor-lang/idl-build"]
 # CU measurement instruction (probe_queries); never in the deployed build.
 cu-probe = []

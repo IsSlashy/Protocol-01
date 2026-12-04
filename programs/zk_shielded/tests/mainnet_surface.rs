@@ -167,4 +167,38 @@ fn the_instruction_surface_of_the_binary() {
     assert_eq!(custom_code(&mut svm, &payer, with("vp_sweep_fee_reserve", 0)), Some(VP_ACCOUNT), "vp_sweep_fee_reserve");
     let conv = custom_code(&mut svm, &payer, with("vp_pause_convert", 64));
     assert_eq!(conv, Some(if mainnet { FALLBACK_NOT_FOUND } else { VP_ACCOUNT }), "vp_pause_convert, {flavor}");
+
+    // Audit 2026-12-04 (P-3): no Anchor IDL instruction in either build (Cargo.toml: no-idl in default and mainnet).
+    // With them, IdlCreateBuffer then IdlCloseAccount take the rent of any pre-created zeroed account the program owns
+    // (a nullifier tree, the queue, the checkpoint table before their init) and IdlCreate squats the canonical IDL
+    // account. A no-idl build answers every instruction under the IDL tag with IdlInstructionStub before reading an
+    // account; with the IDL compiled in, these calls (one account only) fail on their accounts instead.
+    for (variant, args) in idl_variants() {
+        let mut d = IDL_IX_TAG_LE.to_vec();
+        d.push(variant);
+        d.extend_from_slice(&args);
+        assert_eq!(custom_code(&mut svm, &payer, d), Some(IDL_INSTRUCTION_STUB), "IDL instruction {variant} in the {flavor} build");
+    }
+    for s in [&b"IdlCreateBuffer"[..], &b"IdlCloseAccount"[..], &b"IdlCreateAccount"[..], &b"IdlSetAuthority"[..]] {
+        assert!(!so.windows(s.len()).any(|w| w == s), "{flavor} build carries {:?}", std::str::from_utf8(s).unwrap());
+    }
+}
+
+/// anchor-lang 0.32.1 src/idl.rs: IDL_IX_TAG 0x0a69e9a778bcf440, little endian in the instruction data.
+const IDL_IX_TAG_LE: [u8; 8] = 0x0a69e9a778bcf440u64.to_le_bytes();
+/// anchor-lang 0.32.1 src/error.rs: ErrorCode::IdlInstructionStub.
+const IDL_INSTRUCTION_STUB: u32 = 1000;
+
+/// Every IdlInstruction variant (anchor-lang 0.32.1 src/idl.rs, borsh) with arguments of its layout: Create { data_len },
+/// CreateBuffer, Write { data }, SetBuffer, SetAuthority { new_authority }, Close, Resize { data_len }.
+fn idl_variants() -> Vec<(u8, Vec<u8>)> {
+    vec![
+        (0, 64u64.to_le_bytes().to_vec()),
+        (1, vec![]),
+        (2, [&4u32.to_le_bytes()[..], &[1u8, 2, 3, 4][..]].concat()),
+        (3, vec![]),
+        (4, vec![9u8; 32]),
+        (5, vec![]),
+        (6, 64u64.to_le_bytes().to_vec()),
+    ]
 }

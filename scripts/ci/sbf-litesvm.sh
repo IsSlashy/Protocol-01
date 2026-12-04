@@ -20,7 +20,7 @@
 #   cu        the verifier suites that load a program (cu_budget, l2_presized_buffers,
 #             cu_microbench)
 #   v2        cargo-build-sbf p01_stark_verifier_v2 (and its cu-probe build) and
-#             the consumer mock, then the verifier_v2 and cu_v2 suites
+#             the consumer mock, then the verifier_v2, cu_v2 and idl_surface suites
 #
 # Environment (all optional):
 #   P01_SBF_OUT_DIR     where the .so files land   (default target/sbf-litesvm/deploy)
@@ -254,7 +254,7 @@ stage_v2() {
   build_one programs/p01_stark_verifier_v2/tests/consumer_mock/Cargo.toml p01_v2_consumer_mock
   endgroup
   local s
-  for s in verifier_v2 cu_v2; do
+  for s in verifier_v2 cu_v2 idl_surface; do
     group "v2 suite $s"
     run_suite p01_stark_verifier_v2 "$s" "P01_SBF_OUT_DIR=$(native "$OUT")"       || failures=$((failures + 1))
     endgroup

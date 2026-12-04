@@ -14,10 +14,14 @@ no-entrypoint = []
 no-idl = []
 no-log-ix-name = []
 cpi = ["no-entrypoint"]
-default = []
+# Audit 2026-12-04 (P-3): no Anchor IDL instructions in any build. With them, anyone can seize a pre-created zeroed
+# account the program owns (IdlCreateBuffer then IdlCloseAccount takes its rent) and squat the canonical IDL account.
+# On by default and in mainnet, so a build with --no-default-features --features mainnet keeps it off too;
+# tests/mainnet_surface.rs refuses a .so that answers the IDL tag with anything but IdlInstructionStub (1000).
+default = ["no-idl"]
 idl-build = ["anchor-lang/idl-build", "anchor-spl/idl-build"]
 # [LEAN 2026-10-10] The mainnet binary: the v2 value pool (vp_*) only, see lib.rs.
-mainnet = []
+mainnet = ["no-idl"]
 
 [dependencies]
 anchor-lang = { version = "0.32.1", features = ["init-if-needed"] }
