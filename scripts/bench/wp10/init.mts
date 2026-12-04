@@ -13,7 +13,7 @@ import { writeFileSync } from 'node:fs';
 import { AddressLookupTableProgram, Keypair, PublicKey, SystemProgram, TransactionInstruction } from '@solana/web3.js';
 import { args, devnet, loadKey, send } from './common.mts';
 import { fromHex32, pauseCommit } from '../../../packages/pool-core/src/chain/brake.ts';
-import { createOwned, cptableBytes, launchParams, NFT_BYTES, QUEUE_BYTES, vpInitEra, vpOpenTree } from '../../../packages/pool-core/src/chain/admin.ts';
+import { cptableBytes, initEraIxs, launchParams, NFT_BYTES, openTreeIxs, QUEUE_BYTES } from '../../../packages/pool-core/src/chain/admin.ts';
 import { disc, pdas, poolLookupAddresses, VERIFIER_V2 } from '../../../packages/pool-core/src/chain/ix.ts';
 import { readPoolAccounts } from '../../../packages/pool-core/src/relayer/chainView.ts';
 import { BUFFER_BYTES } from '../../../packages/pool-core/src/constants.ts';
@@ -31,15 +31,16 @@ if (!(await conn.getAccountInfo(pdas.config(ERA)))) {
   // D7 (2026-11-04): vp_init_era takes the commitment to the heads of the pause chain and the brake chain
   const head = pauseCommit(fromHex32(a['pause-head-hex'] ?? ''), fromHex32(a['brake-head-hex'] ?? ''));
   const q = Keypair.generate(); const c = Keypair.generate();
-  state.createQueueCpt = await send(conn, [createOwned(auth.publicKey, q.publicKey, QUEUE_BYTES, await rent(QUEUE_BYTES)), createOwned(auth.publicKey, c.publicKey, cptableBytes(rows), await rent(cptableBytes(rows)))], [auth, q, c], 'create queue and checkpoint table', log);
   const params = launchParams({ fixedEnvelopes: true, E: 750n, delay: BigInt(a.delay ?? 150), claims: BigInt(a.claims ?? 1) });
-  state.initEra = await send(conn, [vpInitEra(auth.publicKey, ERA, params, head, rows, q.publicKey, c.publicKey, undefined, BigInt(a['fee-bps'] ?? 100))], [auth], 'vp_init_era', log);
+  // audit 2026-12-04 (P-3): the queue and the checkpoint table are created and handed to vp_init_era in one transaction
+  const rents = { queue: await rent(QUEUE_BYTES), cptable: await rent(cptableBytes(rows)) };
+  state.initEra = await send(conn, initEraIxs(auth.publicKey, ERA, params, head, rows, q.publicKey, c.publicKey, rents, undefined, BigInt(a['fee-bps'] ?? 100)), [auth, q, c], 'create queue and checkpoint table + vp_init_era', log);
   state.queue = q.publicKey.toBase58(); state.cptable = c.publicKey.toBase58();
 }
 if (!(await conn.getAccountInfo(pdas.tree(ERA, 0)))) {
   const n0 = Keypair.generate();
-  state.createNft0 = await send(conn, [createOwned(auth.publicKey, n0.publicKey, NFT_BYTES, await rent(NFT_BYTES))], [auth, n0], 'create nullifier tree 0', log);
-  state.openTree0 = await send(conn, [vpOpenTree(auth.publicKey, ERA, 0, n0.publicKey)], [auth], 'vp_open_tree 0', log);
+  // audit 2026-12-04 (P-3): created and opened in one transaction, never a zeroed account the pool owns in between
+  state.openTree0 = await send(conn, openTreeIxs(auth.publicKey, ERA, 0, n0.publicKey, await rent(NFT_BYTES)), [auth, n0], 'create nullifier tree 0 + vp_open_tree 0', log);
   state.nfTree0 = n0.publicKey.toBase58();
 }
 
@@ -73,4 +74,4 @@ state.leasedBuffers = buffers;
 const cfg = await conn.getAccountInfo(pdas.config(ERA));
 state.configBytes = cfg?.data.length; state.authorityLamports = await conn.getBalance(auth.publicKey);
 if (a.state) writeFileSync(a.state, JSON.stringify(state, null, 1));
-console.log(JSON.stringify({ ...state, createQueueCpt: undefined }, null, 1).slice(0, 2000));
+console.log(JSON.stringify(state, null, 1).slice(0, 2000));

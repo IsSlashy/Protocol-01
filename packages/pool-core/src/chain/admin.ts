@@ -60,10 +60,40 @@ export function vpInitEra(authority: PublicKey, era: bigint, params: bigint[], p
   return new TransactionInstruction({ programId: ZK_SHIELDED, keys, data: Buffer.from(concat(disc('vp_init_era'), u64le(era), ...params.map(u64le), pauseCommitment, u64le(BigInt(rows)), u64le(depositFeeBps))) });
 }
 
-/** vp_open_tree(era, g): the nullifier tree account is created (NFT_BYTES, zero) in an earlier transaction. */
+/**
+ * vp_open_tree(era, g) on a nullifier tree account created (NFT_BYTES, zero) before it. Send it with its creation in
+ * one transaction (openTreeIxs): see there.
+ */
 export function vpOpenTree(payer: PublicKey, era: bigint, g: number, nfTree: PublicKey): TransactionInstruction {
   const keys = [s(payer), w(pdas.config(era)), w(pdas.tree(era, g)), w(nfTree), r(SystemProgram.programId)];
   return new TransactionInstruction({ programId: ZK_SHIELDED, keys, data: Buffer.from(concat(disc('vp_open_tree'), u64le(era), u32le(g))) });
+}
+
+/**
+ * Audit 2026-12-04 (P-3): the nullifier tree account created and opened in ONE transaction (signed by the payer and the
+ * account's own key). Created in a transaction of its own, the zeroed program-owned account waited for vp_open_tree,
+ * and a program built with the Anchor IDL instructions let anyone take its rent first (IdlCreateBuffer, then
+ * IdlCloseAccount) and fail the opening (VpError::OpenTree). In one transaction a failed opening also gives the rent
+ * back instead of leaving an orphan account.
+ */
+export function openTreeIxs(payer: PublicKey, era: bigint, g: number, nfTree: PublicKey, rentLamports: number): TransactionInstruction[] {
+  return [createOwned(payer, nfTree, NFT_BYTES, rentLamports), vpOpenTree(payer, era, g, nfTree)];
+}
+
+/**
+ * Audit 2026-12-04 (P-3): the queue and the checkpoint table created and handed to vp_init_era in ONE transaction
+ * (signed by the authority and the two accounts' keys), for the reason of openTreeIxs. `rents`: the rent-exempt
+ * minimum of QUEUE_BYTES and of cptableBytes(rows).
+ */
+export function initEraIxs(
+  authority: PublicKey, era: bigint, params: bigint[], pauseCommitment: Uint8Array, rows: number, queue: PublicKey, cptable: PublicKey,
+  rents: { queue: number; cptable: number }, prevConfig?: PublicKey, depositFeeBps = 0n,
+): TransactionInstruction[] {
+  return [
+    createOwned(authority, queue, QUEUE_BYTES, rents.queue),
+    createOwned(authority, cptable, cptableBytes(rows), rents.cptable),
+    vpInitEra(authority, era, params, pauseCommitment, rows, queue, cptable, prevConfig, depositFeeBps),
+  ];
 }
 
 /** One vp_flush (at most 13 permutations); call until the queue head reaches its tail. */

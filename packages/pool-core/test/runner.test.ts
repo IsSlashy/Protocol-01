@@ -138,7 +138,9 @@ describe('chain runner', () => {
 
 
 describe('chain runner: opening the next tree (SD 8 check 5)', () => {
-  it('with openNextTree the relayer creates the next nullifier tree and sends vp_open_tree(g + 1) before tx A; without it, nothing extra', async () => {
+  // audit 2026-12-04 (P-3), founder go 2026-12-04: the creation and vp_open_tree(g + 1) travel in ONE transaction, so no
+  // zeroed account the pool owns waits between two transactions (the old shape sent them apart)
+  it('with openNextTree the relayer creates the next nullifier tree and sends vp_open_tree(g + 1) in the same transaction, before tx A; without it, nothing extra', async () => {
     const run = async (open: boolean) => {
       const log: Sent[] = [];
       const clock = { t: 0 };
@@ -157,12 +159,13 @@ describe('chain runner: opening the next tree (SD 8 check 5)', () => {
     };
     const plain = await run(false);
     const opened = await run(true);
-    expect(opened.length).toBe(plain.length + 2);
+    expect(opened.length).toBe(plain.length + 1);
     const create = opened[0].ixs.find((ix) => ix.programId.equals(SystemProgram.programId))!;
     expect(create).toBeDefined();
     expect(create.data.readUInt32LE(0)).toBe(0); // CreateAccount
     expect(create.data.readBigUInt64LE(12)).toBe(224_144n); // space of a nullifier tree
-    const open = opened[1].ixs.find((ix) => ix.programId.equals(ZK_SHIELDED))!;
+    const open = opened[0].ixs.find((ix) => ix.programId.equals(ZK_SHIELDED))!;
+    expect(opened[0].ixs.indexOf(create)).toBeLessThan(opened[0].ixs.indexOf(open));
     expect(Buffer.from(open.data.subarray(0, 8))).toEqual(Buffer.from(disc('vp_open_tree')));
     expect(open.data.readUInt32LE(16)).toBe(5); // g = current tree + 1
     expect(open.keys[3].pubkey.equals(create.keys[1].pubkey)).toBe(true);

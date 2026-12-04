@@ -7,7 +7,7 @@
  * transactions at `confirmed` through a WebSocket signature subscription
  * (lever 3), never HTTP polling. Every signature is the relayer's own key.
  */
-import { createOwned, NFT_BYTES, vpOpenTree } from '../chain/admin';
+import { openTreeIxs } from '../chain/admin';
 import { createPrivateKey, sign as edSign } from 'node:crypto';
 import { Keypair, PublicKey, Transaction, TransactionMessage, VersionedTransaction, type AddressLookupTableAccount, type TransactionInstruction } from '@solana/web3.js';
 import { compileV1, encodeV1, type Lifetime } from '../chain/txv1';
@@ -570,8 +570,8 @@ export function createChainRunner(cfg: ChainRunnerConfig): FlowTransport & Buffe
         // SD 8 check 5: the current tree has no room for this flow's leaves and the next one is not open
         if (cfg.nftRentLamports === undefined) throw new Error('opening the next tree needs nftRentLamports');
         const nft = Keypair.generate();
-        await send([createOwned(cfg.signer.publicKey, nft.publicKey, NFT_BYTES, cfg.nftRentLamports)], [nft], cfg.rpcs[0]);
-        await send([vpOpenTree(cfg.signer.publicKey, pa.era, pa.currentTree + 1, nft.publicKey)], [], cfg.rpcs[0]);
+        // audit 2026-12-04 (P-3): created and opened in one transaction, never a zeroed program-owned account in between
+        await send(openTreeIxs(cfg.signer.publicKey, pa.era, pa.currentTree + 1, nft.publicKey, cfg.nftRentLamports), [nft], cfg.rpcs[0]);
       }
       const submitter = cfg.signer.publicKey;
       const rpc0 = cfg.rpcs[0];
