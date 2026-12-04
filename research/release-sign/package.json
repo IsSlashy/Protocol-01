@@ -1,0 +1,11 @@
+{
+  "name": "styx-release-sign",
+  "private": true,
+  "type": "module",
+  "version": "0.1.0",
+  "description": "Signs a delivery manifest with Ed25519 and SLH-DSA-SHA2-256s (FIPS 205); a delivery is accepted only when both verify.",
+  "dependencies": {
+    "@noble/curves": "2.2.0",
+    "@noble/post-quantum": "0.6.1"
+  }
+}
